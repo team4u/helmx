@@ -1,6 +1,8 @@
 /**
  * builtin:swarm single-source-of-truth group store & runtime facade.
  * Persistence order: append+datasync board.jsonl BEFORE atomicWriteFile meta.json.
+ * Commit boundary: worker protection is acquired before meta.json is written and released after it;
+ * only `commitMetaLocked` rejections are pre-commit (WAL rollback), `afterMetaCommit` never throws.
  */
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir } from 'node:fs/promises'
@@ -35,7 +37,12 @@ import { reconcileOrphanConversations, reconcileOrphanWorktreeHolds } from './re
 import { createWakeDispatcher } from './wake-dispatcher.js'
 import { createBoardProjections } from './projections.js'
 import { createMemberHealing } from './member-healing.js'
-import { appendPostAndPersistMetaLocked, ensureGroupPostsLoaded, loadGroupFromDisk } from './group-disk.js'
+import {
+  appendPostAndPersistMetaLocked,
+  commitMetaAndRelease,
+  ensureGroupPostsLoaded,
+  loadGroupFromDisk,
+} from './group-disk.js'
 
 const generateGroupId = (): string => `grp_${Date.now().toString(36)}_${randomUUID().replaceAll('-', '').slice(0, 8)}`
 
@@ -118,7 +125,34 @@ function createManagedWorkerRegistry(
     }
   }
 
-  const syncRecordWorkerHolds = (
+  /**
+   * Pre-commit phase: register protection for every active member of the record about to be committed.
+   * Runs before `meta.json` is written so a host refusal aborts the commit instead of leaving a
+   * committed active member unprotected; re-running on every commit also repairs holds that were
+   * skipped earlier (e.g. the conversation was not readable yet). Returns the holds it newly acquired
+   * so the caller can release them if the durable commit fails.
+   */
+  const acquireRecordWorkerHolds = (record: CollabGroupRecord): number[] => {
+    if (isStopping() || !getCoordinator().isActive() || record.status !== 'active') return []
+    const acquired: number[] = []
+    try {
+      for (const m of record.members) {
+        if (m.lifecycle !== 'active' || managedWorkerReleases.has(m.conversationId)) continue
+        ensureWorkerManaged(m.conversationId)
+        if (managedWorkerReleases.has(m.conversationId)) acquired.push(m.conversationId)
+      }
+    } catch (err) {
+      for (const id of acquired) releaseManagedWorker(id)
+      throw err
+    }
+    return acquired
+  }
+
+  /**
+   * Post-commit phase: release protection for members that left (archived, or the whole group closed).
+   * Release-only so it cannot fail the commit; individual release errors are reported by `releaseManagedWorker`.
+   */
+  const releaseStaleRecordWorkerHolds = (
     record: CollabGroupRecord,
     onClosedGroup: (groupId: string) => void,
   ): void => {
@@ -129,8 +163,7 @@ function createManagedWorkerRegistry(
       return
     }
     for (const m of record.members) {
-      if (m.lifecycle === 'active') ensureWorkerManaged(m.conversationId)
-      else releaseManagedWorker(m.conversationId)
+      if (m.lifecycle !== 'active') releaseManagedWorker(m.conversationId)
     }
   }
 
@@ -140,7 +173,8 @@ function createManagedWorkerRegistry(
     releaseAll: () => {
       for (const id of [...managedWorkerReleases.keys()]) releaseManagedWorker(id)
     },
-    syncRecordWorkerHolds,
+    acquireRecordWorkerHolds,
+    releaseStaleRecordWorkerHolds,
   }
 }
 
@@ -263,13 +297,38 @@ export function createCollabGroupRuntime(
   const getBusyActiveMemberNames = (group: CollabGroupRecord, excludeConvId?: number): Set<string> =>
     collectBusyActiveMemberNames(group, getCoordinator(), excludeConvId)
 
-  const persistMetaLocked = async (record: CollabGroupRecord): Promise<CollabGroupRecord> => {
+  /**
+   * Durable commit boundary: validate -> protect active workers -> atomic `meta.json` -> memory cache.
+   * Rejects only while nothing has been committed (protection refusal, write failure); newly acquired
+   * holds are released again so a failed commit leaves protection exactly as it was.
+   */
+  const commitMetaLocked = async (record: CollabGroupRecord): Promise<CollabGroupRecord> => {
     const clean = assertCollabGroupRecord(redactObject(structuredClone(record)))
-    await mkdir(groupDirOf(clean.id), { recursive: true })
-    await ctx.host.atomicWriteFile(metaPathOf(clean.id), `${JSON.stringify(clean, null, 2)}\n`)
+    const acquired = workerHolds.acquireRecordWorkerHolds(clean)
+    try {
+      await mkdir(groupDirOf(clean.id), { recursive: true })
+      await ctx.host.atomicWriteFile(metaPathOf(clean.id), `${JSON.stringify(clean, null, 2)}\n`)
+    } catch (commitErr) {
+      for (const id of acquired) workerHolds.releaseManagedWorker(id)
+      throw commitErr
+    }
     groupsById.set(clean.id, clean)
-    workerHolds.syncRecordWorkerHolds(clean, (id) => dispatcher.forgetGroupReportState(id))
     return clean
+  }
+
+  /**
+   * Post-commit effects for a record that is already durable. Must never surface as a failure of the
+   * commit: callers (and the WAL rollback in group-disk) would otherwise treat a committed headSeq as
+   * uncommitted, so an unexpected throw is reported and the releases are retried by the next commit.
+   */
+  const afterMetaCommit = (saved: CollabGroupRecord): void => {
+    try {
+      workerHolds.releaseStaleRecordWorkerHolds(saved, (id) => dispatcher.forgetGroupReportState(id))
+    } catch (err) {
+      if (!isLifecycleTeardownError(err)) {
+        getCoordinator().reportError(`协作组 '${saved.id}'（headSeq=${saved.headSeq}）提交后释放会话保护失败`, err)
+      }
+    }
   }
 
   const diskPorts = {
@@ -278,9 +337,14 @@ export function createCollabGroupRuntime(
     metaPathOf,
     boardPathOf,
     runGroupLocked,
-    persistMeta: persistMetaLocked,
+    commitMeta: commitMetaLocked,
+    afterMetaCommit,
     logDiagnostic,
   }
+
+  /** Full commit for store-level callers (no pending WAL rollback): durable meta + post-commit releases. */
+  const persistMetaLocked = (record: CollabGroupRecord): Promise<CollabGroupRecord> =>
+    commitMetaAndRelease(diskPorts, record)
 
   const syncCoordinatorProjectionSafely = (
     coordinatorConversationId: number,

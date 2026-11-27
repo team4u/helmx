@@ -2189,6 +2189,253 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   }
 })
 
+test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta write failure roll back WAL and compensate holds, post-commit release failure keeps committed state, with idempotent dedup, blocked side effects and clean restart', { timeout: 60_000 }, async () => {
+  const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { dirname, join } = await import('node:path')
+  const { createCollabGroupRuntime } = await import('../src/swarm/group-store.js')
+
+  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-commit-boundary-'))
+  try {
+    // Fault knobs model the host side, which outlives plugin runtime restarts inside one test.
+    const faults = { metaWrite: false, manage: 'none' as 'none' | 'acquire' | 'release' }
+    const hiddenConvs = new Set<number>()
+    const managed = new Set<number>()
+    const reported: Array<{ title: string; detail: unknown }> = []
+    const locks = new Map<string, Promise<unknown>>()
+
+    const makeRuntime = () => {
+      const docState = new Map<string, unknown>()
+      const sessionState = new Map<number, unknown>()
+      const fakeCtx = {
+        pluginId: 'builtin:swarm',
+        dataDir,
+        doc: <T>(name: string, initial: T) => ({
+          get: () => (docState.get(name) as T) ?? initial,
+          set: (val: T) => { docState.set(name, val) },
+          update: (fn: (cur: T) => T) => { docState.set(name, fn((docState.get(name) as T) ?? initial)) },
+          flush: async () => {},
+        }),
+        sessionDoc: <T>(_name: string, initial: T) => ({
+          get: (cid: number) => (sessionState.get(cid) as T) ?? initial,
+          set: (cid: number, val: T) => { sessionState.set(cid, val) },
+          update: () => {},
+          delete: (cid: number) => { sessionState.delete(cid) },
+          listConversationIds: () => [...sessionState.keys()],
+          flush: async () => {},
+        }),
+        host: {
+          isClosing: false,
+          redact: (txt: string) => txt,
+          manageConversation: (id: number) => {
+            if (faults.manage === 'acquire') throw new Error(`simulated manageConversation refusal #${id}`)
+            managed.add(id)
+            return () => {
+              if (faults.manage === 'release') throw new Error(`simulated release refusal #${id}`)
+              managed.delete(id)
+            }
+          },
+          withFileLock: async <T>(lockPath: string, fn: () => Promise<T>): Promise<T> => {
+            const prev = locks.get(lockPath) ?? Promise.resolve()
+            const run = prev.then(fn, fn)
+            const tail = run.then(() => undefined, () => undefined)
+            locks.set(lockPath, tail)
+            return run
+          },
+          atomicWriteFile: async (filePath: string, content: string) => {
+            if (faults.metaWrite && filePath.endsWith('meta.json')) {
+              throw new Error('simulated meta.json ENOSPC')
+            }
+            mkdirSync(dirname(filePath), { recursive: true })
+            writeFileSync(filePath, content, 'utf8')
+          },
+          submitInput: async () => ({ submissionId: 'sub-faux' }),
+          submitInputGuarded: async () => ({ submissionId: 'sub-faux' }),
+          getConversationSubmission: async () => undefined,
+          invokeAction: async () => ({}),
+        },
+      } as never
+
+      const fakeCoordinator = {
+        isActive: () => true,
+        isShutdown: () => false,
+        getConfig: () => resolveSwarmConfig({}),
+        writeIndex: () => {},
+        getDocs: () => ({
+          boardBadges: {
+            get: () => ({ byConversation: {} }),
+            set: () => {},
+            update: () => {},
+            flush: async () => {},
+          },
+          boardView: {
+            get: (cid: number) => sessionState.get(cid) ?? null,
+            set: (cid: number, val: unknown) => { sessionState.set(cid, val) },
+            update: () => {},
+            delete: (cid: number) => { sessionState.delete(cid) },
+            listConversationIds: () => [...sessionState.keys()],
+            flush: async () => {},
+          },
+        }),
+        settlingWorkers: new Set<number>(),
+        reportError: (title: string, detail: unknown) => { reported.push({ title, detail }) },
+        enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
+        track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
+        readConversationOrUndefined: (id: number) =>
+          hiddenConvs.has(id)
+            ? undefined
+            : {
+                id,
+                title: `conv-${id}`,
+                profileId: 'assistant',
+                nodeId: 'local',
+                cwd: dataDir,
+                model: 'faux/faux-1',
+                thinkingLevel: 'off' as const,
+                unread: false,
+                pinned: false,
+                pendingAskCount: 0,
+                status: 'idle' as const,
+                tags: [],
+                createdAt: 1,
+                updatedAt: 1,
+                stateChangeSeq: 1,
+                completionSeq: 0,
+              },
+      } as never
+
+      return createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
+    }
+
+    const groupDir = (id: string) => join(dataDir, 'groups', id)
+    const readDisk = (id: string) => {
+      const meta = JSON.parse(readFileSync(join(groupDir(id), 'meta.json'), 'utf8')) as {
+        headSeq: number
+        members: Array<{ name: string; lifecycle: string }>
+      }
+      const boardPath = join(groupDir(id), 'board.jsonl')
+      const raw = existsSync(boardPath) ? readFileSync(boardPath, 'utf8') : ''
+      return { meta, lines: raw === '' ? [] : raw.replace(/\n$/, '').split('\n') }
+    }
+    // The corruption class under test is a committed meta.headSeq paired with a truncated board; it must be unreachable.
+    const assertDiskConsistent = (id: string, expectedHeadSeq: number, expectedMembers: number) => {
+      const { meta, lines } = readDisk(id)
+      assert.ok(meta.headSeq === expectedHeadSeq, `meta.headSeq ${meta.headSeq} !== ${expectedHeadSeq}`)
+      assert.ok(lines.length === meta.headSeq, `board.jsonl lines ${lines.length} !== meta.headSeq ${meta.headSeq}`)
+      assert.ok(meta.members.length === expectedMembers, `members ${meta.members.length} !== ${expectedMembers}`)
+      lines.forEach((line, i) => assert.ok(JSON.parse(line).seq === i + 1, `board line ${i + 1} seq mismatch`))
+    }
+    const newMember = (name: string, conversationId: number, dispatchKey: string) => ({
+      name, conversationId, profileId: 'assistant', nodeId: 'local', cwd: dataDir, lifecycle: 'active' as const,
+      access: 'readwrite' as const, isolation: 'inherit' as const, dispatchKey, createdAt: 1001,
+    })
+    const comment = (body: string, idempotencyKey: string) => ({
+      from: 'author', kind: 'comment' as const, to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, refs: [], body, idempotencyKey,
+    })
+
+    const store = makeRuntime()
+    await store.loadAllFromDisk()
+    const created = await store.createGroup({ coordinatorConversationId: 101, title: 'Commit Boundary' })
+    await store.addMemberWithBrief(created.id, newMember('author', 201, 'dk-author'), 'author brief')
+    assertDiskConsistent(created.id, 1, 1)
+    assert.ok(managed.has(201), 'committed active member is protected')
+
+    // A) Protection refusal is pre-commit: member and brief are not committed, the WAL line is rolled back,
+    //    no hold lingers, and the retry once the refusal clears commits exactly once (dispatchKey dedup).
+    faults.manage = 'acquire'
+    await assert.rejects(
+      () => store.addMemberWithBrief(created.id, newMember('buddy', 202, 'dk-buddy'), 'buddy brief'),
+      /simulated manageConversation refusal #202/,
+    )
+    assertDiskConsistent(created.id, 1, 1)
+    assert.equal(store.getGroup(created.id)?.members.length, 1, 'refused member absent from memory too')
+    assert.equal(store.getPosts(created.id).length, 1, 'rolled-back brief not cached')
+    assert.equal(managed.has(202), false)
+    faults.manage = 'none'
+    await store.addMemberWithBrief(created.id, newMember('buddy', 202, 'dk-buddy'), 'buddy brief')
+    assertDiskConsistent(created.id, 2, 2)
+    assert.ok(managed.has(202))
+    await store.addMemberWithBrief(created.id, newMember('buddy', 202, 'dk-buddy'), 'buddy brief')
+    assertDiskConsistent(created.id, 2, 2)
+
+    // B) Durable meta failure after protection was acquired compensates the hold and truncates the board;
+    //    the same idempotencyKey then commits exactly once and a further retry dedups to the committed post.
+    faults.metaWrite = true
+    await assert.rejects(
+      () => store.addMemberWithBrief(created.id, newMember('carol', 203, 'dk-carol'), 'carol brief'),
+      /simulated meta\.json ENOSPC/,
+    )
+    assertDiskConsistent(created.id, 2, 2)
+    assert.equal(managed.has(203), false, 'hold acquired for the aborted member is released again')
+    await assert.rejects(() => store.appendPost(created.id, comment('retry-once', 'ik-1')), /simulated meta\.json ENOSPC/)
+    assertDiskConsistent(created.id, 2, 2)
+    assert.equal(store.getPosts(created.id).length, 2)
+    faults.metaWrite = false
+    assert.equal((await store.appendPost(created.id, comment('retry-once', 'ik-1'))).seq, 3)
+    assertDiskConsistent(created.id, 3, 2)
+    assert.equal((await store.appendPost(created.id, comment('retry-once', 'ik-1'))).seq, 3, 'idempotent retry returns the committed post')
+    assertDiskConsistent(created.id, 3, 2)
+    await store.addMemberWithBrief(created.id, newMember('carol', 203, 'dk-carol'), 'carol brief')
+    assertDiskConsistent(created.id, 4, 3)
+    assert.ok(managed.has(203))
+
+    // C) Post-commit release failure is reported and never surfaces as a failed commit: the archived member is
+    //    durable in memory and on disk, and later appends keep committing.
+    faults.manage = 'release'
+    reported.length = 0
+    await store.mutateGroup(created.id, (draft) => {
+      const carol = draft.members.find((m) => m.name === 'carol')!
+      carol.lifecycle = 'archived'
+      carol.archivedAt = 3000
+      draft.updatedAt = 3000
+      return { group: draft, result: undefined }
+    })
+    assert.ok(store.getGroup(created.id)?.members.find((m) => m.name === 'carol')?.lifecycle === 'archived')
+    assert.ok(readDisk(created.id).meta.members.find((m) => m.name === 'carol')?.lifecycle === 'archived')
+    assert.ok(reported.some((e) => e.title.includes('#203')), 'release failure reported, not swallowed')
+    assert.equal((await store.appendPost(created.id, comment('still-committing', 'ik-2'))).seq, 5)
+    assertDiskConsistent(created.id, 5, 3)
+    faults.manage = 'none'
+
+    // D) An active member whose conversation was unreadable at commit time stays unprotected only until the next
+    //    commit of its group: while protection cannot be registered, new side effects are blocked; once it can,
+    //    that commit repairs the hold.
+    hiddenConvs.add(204)
+    await store.addMemberWithBrief(created.id, newMember('dave', 204, 'dk-dave'), 'dave brief')
+    assertDiskConsistent(created.id, 6, 4)
+    assert.equal(managed.has(204), false, 'unreadable conversation needs no deletion protection yet')
+    hiddenConvs.clear()
+    faults.manage = 'acquire'
+    await assert.rejects(() => store.appendPost(created.id, comment('blocked', 'ik-3')), /simulated manageConversation refusal #204/)
+    assertDiskConsistent(created.id, 6, 4)
+    assert.equal(store.getPosts(created.id).length, 6)
+    faults.manage = 'none'
+    await store.updateGroup(created.id, { title: 'Commit Boundary (repaired)' })
+    assert.ok(managed.has(204), 'next commit registers the missing hold')
+
+    // Restart: everything committed above is read back without swarm_doc_corrupt or WAL tail repair.
+    const diagnostics: string[] = []
+    const originalError = console.error
+    console.error = (...args: unknown[]) => { diagnostics.push(args.map(String).join(' ')) }
+    try {
+      const restarted = makeRuntime()
+      await restarted.loadAllFromDisk()
+      assert.equal(restarted.getGroup(created.id)?.headSeq, 6)
+      assert.equal(restarted.getPosts(created.id).length, 6)
+      assert.equal(
+        restarted.getGroup(created.id)?.members.map((m) => m.lifecycle).join(','),
+        'active,active,archived,active',
+      )
+      assertDiskConsistent(created.id, 6, 4)
+    } finally {
+      console.error = originalError
+    }
+    assert.equal(diagnostics.length, 0, `restart must not need WAL repair: ${diagnostics.join(' | ')}`)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct requestId, stops on exhaustion with visible failure, and enforces 3-phase boot reconciliation order', { timeout: 60_000 }, async (t) => {
   const { mkdirSync, writeFileSync } = await import('node:fs')
   const { dirname, join } = await import('node:path')

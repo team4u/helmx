@@ -21,7 +21,13 @@ export interface SwarmDiskPorts {
   readonly metaPathOf: (groupId: string) => string
   readonly boardPathOf: (groupId: string) => string
   readonly runGroupLocked: <T>(groupId: string, fn: () => Promise<T>) => Promise<T>
-  readonly persistMeta: (record: CollabGroupRecord) => Promise<CollabGroupRecord>
+  /**
+   * Durable meta commit (validate -> protect active workers -> atomic `meta.json` -> memory cache).
+   * Rejects only while nothing is committed; once it resolves the record is on disk.
+   */
+  readonly commitMeta: (record: CollabGroupRecord) => Promise<CollabGroupRecord>
+  /** Post-commit releases for an already durable record; never throws (failures are reported inside). */
+  readonly afterMetaCommit: (record: CollabGroupRecord) => void
   readonly logDiagnostic: (message: string) => void
 }
 
@@ -55,10 +61,12 @@ export async function readAndHealBoardPostsLocked(
 
 /**
  * WAL write order: append + datasync `board.jsonl` BEFORE committing `meta.json`,
- * truncating `board.jsonl` back to `priorByteLength` if metadata commit fails.
+ * truncating `board.jsonl` back to `priorByteLength` if the meta commit fails.
+ * The rollback window covers `commitMeta` only: post-commit releases run after it, so a committed
+ * headSeq can never be paired with a truncated board (that state is unrecoverable on restart).
  */
 export async function appendPostAndPersistMetaLocked(
-  ports: Pick<SwarmDiskPorts, 'groupDirOf' | 'boardPathOf' | 'persistMeta' | 'logDiagnostic'>,
+  ports: Pick<SwarmDiskPorts, 'groupDirOf' | 'boardPathOf' | 'commitMeta' | 'afterMetaCommit' | 'logDiagnostic'>,
   groupId: string,
   post: BoardPost,
   next: CollabGroupRecord,
@@ -81,14 +89,27 @@ export async function appendPostAndPersistMetaLocked(
   } finally {
     await handle.close()
   }
+  let saved: CollabGroupRecord
   try {
-    return await ports.persistMeta(next)
+    saved = await ports.commitMeta(next)
   } catch (metaErr) {
     await truncate(boardPath, priorByteLength).catch((truncErr) => {
       ports.logDiagnostic(`回滚截断协作组 '${groupId}' board.jsonl 失败：${errorMessageOf(truncErr)}`)
     })
     throw metaErr
   }
+  ports.afterMetaCommit(saved)
+  return saved
+}
+
+/** Commit `meta.json` and run the post-commit releases (for callers with no pending WAL rollback). */
+export async function commitMetaAndRelease(
+  ports: Pick<SwarmDiskPorts, 'commitMeta' | 'afterMetaCommit'>,
+  record: CollabGroupRecord,
+): Promise<CollabGroupRecord> {
+  const saved = await ports.commitMeta(record)
+  ports.afterMetaCommit(saved)
+  return saved
 }
 
 /** Load and validate one persisted swarm group (`meta.json` + active WAL recovery) under its group lock. */
@@ -127,7 +148,7 @@ export function loadGroupFromDisk(
     if (record.status === 'active') {
       posts = await readAndHealBoardPostsLocked(ports, groupId, record.headSeq)
       if (!record.coordinatorDetached && ports.isCoordinatorMissing(record.coordinatorConversationId)) {
-        record = await ports.persistMeta({ ...record, coordinatorDetached: true, updatedAt: Date.now() })
+        record = await commitMetaAndRelease(ports, { ...record, coordinatorDetached: true, updatedAt: Date.now() })
       }
     }
     return { record, posts }
