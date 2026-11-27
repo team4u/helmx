@@ -8,6 +8,8 @@ import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import * as React from 'react'
 import { act } from 'react'
+import type { ToolViewProps } from '@helmx/protocol'
+import { buildToolViewProps, type ToolTrace } from '../src/conversation/timeline-model.js'
 import { ensureHappyDom } from './helpers/dom-harness.js'
 import {
   DEFAULT_SWARM_CONVERSATIONS,
@@ -211,8 +213,12 @@ describe('swarm-client-interactions', () => {
       const text = errMount.host.textContent ?? ''
       assert.match(text, /Close swarm group/)
       assert.match(text, /swarm_worktree_unmerged: author worktree has 3 unmerged commits/, '错误首行原样呈现')
+      assert.doesNotMatch(text, /resolve or keepWorktree/, '仅展示首行诊断')
       assert.equal(errMount.host.querySelector('.trace-row-error') !== null, true, '错误行样式')
+      const light = errMount.host.querySelector('.helmx-status-light')
       assert.equal(errMount.host.querySelectorAll('.helmx-status-light').length, 1, '主状态灯唯一')
+      assert.equal(light?.getAttribute('data-tone'), 'failed', '失败灯 tone')
+      assert.equal(light?.querySelector('.helmx-sr-only')?.textContent, 'Failed', '失败灯标签')
     } finally {
       errMount.unmount()
     }
@@ -233,6 +239,154 @@ describe('swarm-client-interactions', () => {
       assert.match(text, /受阻/, 'kind 自然语言动词')
     } finally {
       zhMount.unmount()
+    }
+  })
+
+  test('SwarmToolView：status=done+isError=true 与 status=error 同判失败（失败灯、错误样式、错误首行优先），非字符串 result 不编造诊断，running/done 不回归', { timeout: 60_000 }, async () => {
+    const spy = h.makeSpyCtx({ conversationId: 50 })
+    const lightOf = (host: HTMLElement): HTMLElement | null => host.querySelector('.helmx-status-light')
+    const lightLabelOf = (host: HTMLElement): string => lightOf(host)?.querySelector('.helmx-sr-only')?.textContent ?? ''
+
+    // 宿主归一化（buildToolViewProps）保留 ToolTrace 的 status='done'，仅以 isError=true 标记失败；
+    // 协议允许该形态，视图不得显示成功色或隐藏错误首行
+    const trace: ToolTrace = {
+      key: 'tool:call-e3',
+      callId: 'call-e3',
+      toolName: 'swarm_dispatch_worker',
+      input: { name: 'author', prompt: 'Implement token refresh in isolated worktree' },
+      status: 'done',
+      isError: true,
+      resultText: '\n   \nswarm_node_offline: node code2 is offline (409)\nretry after the node reconnects',
+      durationMs: 1500,
+      presentationMeta: { groupId: 'grp-live', workerConversationId: 51, memberName: 'author' },
+    }
+    const doneErrorProps = buildToolViewProps(trace, 50)
+    assert.equal(doneErrorProps.status, 'done', '前置：宿主归一化保留 status=done')
+    assert.equal(doneErrorProps.isError, true, '前置：宿主归一化透传 isError=true')
+    const doneErrMount = await h.mount(spy, e(h.components.SwarmToolView, doneErrorProps))
+    try {
+      const row = doneErrMount.host.querySelector<HTMLElement>('.trace-row.sw-trace-row')
+      assert.ok(row !== null && row.classList.contains('trace-row-error') === true, 'done+isError 行挂错误样式')
+      assert.equal(lightOf(doneErrMount.host)?.getAttribute('data-tone'), 'failed', 'done+isError 灯为 failed 而非 done')
+      assert.equal(lightLabelOf(doneErrMount.host), 'Failed', 'done+isError 标签为 Failed')
+      const summary = doneErrMount.host.querySelector('.trace-tool-summary')
+      assert.ok(summary?.classList.contains('sw-trace-error') === true, '摘要染错误色')
+      const firstLine = 'swarm_node_offline: node code2 is offline (409)'
+      assert.equal(summary?.textContent, firstLine, '跳过前导空行取首个非空诊断行，不拼接后续行')
+      assert.equal(summary?.getAttribute('title'), firstLine, 'title 与可见摘要一致')
+      assert.doesNotMatch(doneErrMount.host.textContent ?? '', /Implement token refresh/, '错误首行优先于业务摘要')
+      assert.match(doneErrMount.host.textContent ?? '', /1\.5s/, '已结束调用照常展示耗时')
+      const btn = doneErrMount.host.querySelector<HTMLButtonElement>('button.sw-trace-row-btn')
+      assert.ok(btn !== null, '失败不丢失成员跳转目标')
+      const ariaLabel = btn?.getAttribute('aria-label') ?? ''
+      assert.match(ariaLabel, /swarm_node_offline: node code2 is offline \(409\)/, 'aria-label 携带错误首行（读屏与可见一致）')
+      assert.doesNotMatch(ariaLabel, /Implement token refresh/)
+      await act(async () => {
+        btn!.click()
+      })
+      assert.deepEqual(spy.drawerCalls, [51], '失败行仍可打开成员会话抽屉')
+    } finally {
+      doneErrMount.unmount()
+    }
+
+    // isError=true 但 result 缺省 / 对象 / 数组：不序列化非字符串冒充诊断，回退业务摘要；失败灯与错误样式仍如实
+    const nonStringResults: Array<[string, undefined | Record<string, unknown> | unknown[], 'done' | 'error']> = [
+      ['missing', undefined, 'error'],
+      ['object', { code: 'swarm_worktree_unmerged' }, 'done'],
+      ['array', ['swarm_worktree_unmerged'], 'done'],
+    ]
+    for (const [label, result, status] of nonStringResults) {
+      const m = await h.mount(
+        spy,
+        e(h.components.SwarmToolView, toolViewProps({
+          callId: `call-e-ns-${label}`,
+          toolName: 'swarm_abort_worker',
+          input: { name: 'author' },
+          status,
+          isError: true,
+          presentationMeta: { workerConversationId: 51, memberName: 'author' },
+          ...(result !== undefined ? { result } : {}),
+        })),
+      )
+      try {
+        const text = m.host.textContent ?? ''
+        assert.equal(lightOf(m.host)?.getAttribute('data-tone'), 'failed', `${label}：失败灯`)
+        assert.equal(lightLabelOf(m.host), 'Failed', `${label}：失败标签`)
+        assert.ok(m.host.querySelector('.trace-row-error') !== null, `${label}：错误样式`)
+        assert.equal(m.host.querySelector('.trace-tool-summary.sw-trace-error')?.textContent, '@author', `${label}：回退业务摘要并染错误色`)
+        assert.doesNotMatch(text, /swarm_worktree_unmerged|object|"code"/, `${label}：不编造诊断文案`)
+      } finally {
+        m.unmount()
+      }
+    }
+
+    // 回归：isError 缺省 / 显式 false 的 done 与 running 不得被误判为失败
+    const regressions: Array<[ToolViewProps, string, string]> = [
+      [
+        toolViewProps({
+          callId: 'call-ok-done',
+          toolName: 'swarm_board_post',
+          input: { to: ['verifier'], kind: 'handoff', body: 'Token refresh implemented.' },
+          result: 'Posted #2 [handoff] -> verifier (wake=true).',
+          presentationMeta: { groupId: 'grp-live', postKind: 'handoff', seq: 2 },
+          isError: false,
+          durationMs: 4200,
+        }),
+        'done',
+        'Done',
+      ],
+      [
+        toolViewProps({
+          callId: 'call-ok-running',
+          toolName: 'swarm_abort_worker',
+          input: { groupId: 'grp-live', name: 'someone-new' },
+          status: 'running',
+          startedAt: 1000,
+        }),
+        'working',
+        'Running',
+      ],
+    ]
+    for (const [props, tone, label] of regressions) {
+      const m = await h.mount(spy, e(h.components.SwarmToolView, props))
+      try {
+        assert.equal(lightOf(m.host)?.getAttribute('data-tone'), tone, `${label}：灯 tone`)
+        assert.equal(lightLabelOf(m.host), label, `${label}：灯标签`)
+        assert.ok(m.host.querySelector('.trace-row-error') === null, `${label}：无错误样式`)
+        assert.ok(m.host.querySelector('.sw-trace-error') === null, `${label}：摘要不染错误色`)
+        assert.ok(m.host.textContent?.includes(label) === true, `${label}：标签文本在 DOM`)
+      } finally {
+        m.unmount()
+      }
+    }
+    assert.deepEqual(spy.drawerCalls, [51], '回归行未新增抽屉调用')
+
+    // zh-CN：done+isError 的失败灯与错误首行本地化
+    const zhSpy = h.makeSpyCtx({ conversationId: 50, locale: 'zh-CN' })
+    const zhErrMount = await h.mount(
+      zhSpy,
+      e(h.components.SwarmToolView, toolViewProps({
+        callId: 'call-e-zh',
+        toolName: 'swarm_close_group',
+        input: { groupId: 'grp-live' },
+        status: 'done',
+        isError: true,
+        result: 'swarm_worktree_unmerged: author worktree has 3 unmerged commits\nresolve or keepWorktree',
+        durationMs: 300,
+      })),
+      DEFAULT_SWARM_CONVERSATIONS,
+    )
+    try {
+      const text = zhErrMount.host.textContent ?? ''
+      assert.match(text, /结单协同编组/, 'zh-CN 工具名')
+      assert.equal(lightOf(zhErrMount.host)?.getAttribute('data-tone'), 'failed')
+      assert.equal(lightLabelOf(zhErrMount.host), '失败')
+      assert.equal(zhErrMount.host.querySelector('.trace-tool-summary.sw-trace-error')?.textContent, 'swarm_worktree_unmerged: author worktree has 3 unmerged commits', '错误首行原样呈现')
+      assert.doesNotMatch(text, /resolve or keepWorktree/, '仅展示首行诊断')
+      assert.match(text, /300ms/, '耗时照常展示')
+      assert.ok(zhErrMount.host.querySelector('button.sw-trace-row-btn.trace-row-error') !== null, '编组级失败行保留工作台跳转按钮并挂错误样式')
+    } finally {
+      zhErrMount.unmount()
     }
   })
 

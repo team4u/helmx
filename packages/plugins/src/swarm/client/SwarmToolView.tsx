@@ -38,6 +38,19 @@ const TOOL_TITLES: Readonly<Record<string, typeof C.TRACE_DISPATCH>> = {
   swarm_close_group: C.TRACE_CLOSE_GROUP,
 }
 
+/**
+ * 错误诊断只信任字符串 result 的首个非空行；非字符串（结构化输出 / 缺省）不编造诊断文案，
+ * 由调用方回退到业务摘要，失败事实仍由状态灯与错误样式承载。
+ */
+function firstDiagnosticLine(result: unknown): string {
+  if (typeof result !== 'string') return ''
+  for (const line of result.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed !== '') return trimmed
+  }
+  return ''
+}
+
 function buildTraceSummary(facts: SwarmToolFacts, locale: HelmxLocale): string {
   const parts: string[] = []
   switch (facts.toolName) {
@@ -107,7 +120,9 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
 
   const clickTarget = useMemo(() => resolveSwarmToolClickTarget(facts, { memberLookup }), [facts, memberLookup])
   const isRunning = props.status === 'running'
-  const isError = props.status === 'error'
+  // 协议 isError 独立于 status：宿主归一化可传 status='done' + isError=true（调用已结束但结果为错误），
+  // 只看 status 会把失败行渲染成成功并隐藏错误摘要，故两者任一成立即为失败。
+  const isError = props.status === 'error' || props.isError === true
   useToolActivity(props.callId, isRunning)
 
   const nowMs = useElapsedNowMs(isRunning)
@@ -117,7 +132,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
 
   const lightTone: StatusLightTone = isRunning ? 'working' : isError ? 'failed' : 'done'
   const lightLabel = isRunning ? C.traceStatusRunning(locale) : isError ? C.traceStatusError(locale) : C.traceStatusDone(locale)
-  const errorLine = isError && typeof props.result === 'string' ? (props.result.split(/\r?\n/, 1)[0] ?? '').trim() : ''
+  const errorLine = isError ? firstDiagnosticLine(props.result) : ''
   const title = resolveLocalizedText(TOOL_TITLES[props.toolName] ?? C.TRACE_UNKNOWN_TOOL, locale)
   const summary = buildTraceSummary(facts, locale)
   const displaySummary = isError && errorLine ? errorLine : summary
@@ -159,7 +174,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
       <button
         type="button"
         className={`trace-row sw-trace-row sw-trace-row-btn${isError ? ' trace-row-error' : ''}`}
-        aria-label={`${[title, summary, seqBadge].filter(Boolean).join(' ')} — ${labelTarget}`}
+        aria-label={`${[title, displaySummary, seqBadge].filter(Boolean).join(' ')} — ${labelTarget}`}
         onClick={() => {
           if (clickTarget.kind === 'member') ctx.openConversationDrawer(clickTarget.conversationId)
           else {
