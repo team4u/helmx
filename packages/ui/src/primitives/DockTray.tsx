@@ -18,6 +18,7 @@
 import { useId } from 'react'
 import type { ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
+import { joinClass } from '../join-class.js'
 import { StatusLight } from './StatusLight.js'
 
 function withPrefix(base: string, prefix: string | undefined, suffix: string): string {
@@ -75,12 +76,10 @@ export function DockTray({
   children,
 }: DockTrayProps): ReactNode {
   const listId = useId()
-  const rootClass = [
+  const rootClass = joinClass(
     withPrefix('dock-tray', classPrefix, ''),
-    warn ? withPrefix('dock-tray-warn', classPrefix, '-warn') : '',
-  ]
-    .filter(Boolean)
-    .join(' ')
+    warn ? withPrefix('dock-tray-warn', classPrefix, '-warn') : undefined,
+  )
 
   return (
     <div className={rootClass} role="region" aria-label={regionLabel}>
@@ -167,12 +166,10 @@ export function DockTrayRow({
   classPrefix,
 }: DockTrayRowProps): ReactNode {
   const activatable = onOpen !== undefined
-  const mainClass = [
+  const mainClass = joinClass(
     withPrefix('dock-tray-row-main', classPrefix, '-row-main'),
-    activatable ? withPrefix('dock-tray-row-clickable', classPrefix, '-row-clickable') : '',
-  ]
-    .filter(Boolean)
-    .join(' ')
+    activatable ? withPrefix('dock-tray-row-clickable', classPrefix, '-row-clickable') : undefined,
+  )
 
   const content = (
     <>

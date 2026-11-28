@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState, forwardRef } from 'react'
 import * as TabsPrimitive from '@radix-ui/react-tabs'
+import { joinClass } from '../join-class.js'
 import type {
   TabsVariant,
   TabsSize,
@@ -109,14 +110,12 @@ const TabsRoot = forwardRef<React.ComponentRef<typeof TabsPrimitive.Root>, TabsP
       size,
     }
 
-    const rootClass = [
+    const rootClass = joinClass(
       'helmx-tabs',
       ROOT_VARIANT_CLASS[variant],
       size ? ROOT_SIZE_CLASS[size] : undefined,
       className,
-    ]
-      .filter(Boolean)
-      .join(' ')
+    )
 
     return (
       <TabsContext.Provider value={contextValue}>
@@ -194,13 +193,11 @@ export const TabsList = forwardRef<React.ComponentRef<typeof TabsPrimitive.List>
     }, [scrollable, syncOverflow, childCount])
 
     const defaultBaseClass = LIST_VARIANT_CLASS[resolvedVariant]
-    const listClass = [
+    const listClass = joinClass(
       hasClassToken(className, defaultBaseClass) ? undefined : defaultBaseClass,
       scrollable && !hasClassToken(className, 'helmx-tabs-scrollable') ? 'helmx-tabs-scrollable' : undefined,
-      className || undefined,
-    ]
-      .filter(Boolean)
-      .join(' ')
+      className,
+    )
 
     return (
       <TabsListContext.Provider value={{ variant: resolvedVariant }}>
@@ -236,13 +233,11 @@ export const TabsTrigger = forwardRef<React.ComponentRef<typeof TabsPrimitive.Tr
     const defaultBaseClass = TRIGGER_VARIANT_CLASS[resolvedVariant]
     const activeToken = TRIGGER_ACTIVE_CLASS[resolvedVariant]
 
-    const triggerClass = [
+    const triggerClass = joinClass(
       hasClassToken(className, defaultBaseClass) ? undefined : defaultBaseClass,
       isActive && !hasClassToken(className, activeToken) ? activeToken : undefined,
-      className || undefined,
-    ]
-      .filter(Boolean)
-      .join(' ')
+      className,
+    )
 
     const suppressNextClickRef = useRef(false)
 
@@ -305,7 +300,7 @@ export interface TabsContentProps extends React.ComponentPropsWithoutRef<typeof 
 
 export const TabsContent = forwardRef<React.ComponentRef<typeof TabsPrimitive.Content>, TabsContentProps>(
   function TabsContent({ className = '', ...props }, ref) {
-    const contentClass = ['tabs-content', className].filter(Boolean).join(' ')
+    const contentClass = joinClass('tabs-content', className)
     return <TabsPrimitive.Content ref={ref} className={contentClass} {...props} />
   },
 )
@@ -317,7 +312,7 @@ export const TabCount = forwardRef<HTMLSpanElement, TabCountProps>(function TabC
   { className = '', ...props },
   ref,
 ) {
-  const countClass = ['helmx-tab-count', 'tabular-nums', className].filter(Boolean).join(' ')
+  const countClass = joinClass('helmx-tab-count', 'tabular-nums', className)
   return <span ref={ref} className={countClass} {...props} />
 })
 
@@ -357,7 +352,7 @@ export function SegmentedControl<T extends string = string>({
       className={rootClassName}
       style={style}
     >
-      <TabsList className={['segmented-control', className].filter(Boolean).join(' ')} aria-label={ariaLabel}>
+      <TabsList className={joinClass('segmented-control', className)} aria-label={ariaLabel}>
         {items.map((item) => (
           <TabsTrigger
             key={item.value}

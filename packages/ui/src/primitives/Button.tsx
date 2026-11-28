@@ -13,6 +13,7 @@
  */
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
+import { joinClass } from '../join-class.js'
 
 export type ButtonVariant = 'secondary' | 'primary' | 'ghost' | 'danger' | 'inline'
 export type ButtonSize = 'xs' | 'sm' | 'md'
@@ -85,10 +86,6 @@ const ICON_PX: Record<ButtonSize, number> = {
 }
 
 const INLINE_ICON_PX = 11
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
-}
 
 function renderIconNode(
   icon: string | React.ReactNode | undefined,

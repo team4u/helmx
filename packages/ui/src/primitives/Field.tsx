@@ -12,7 +12,8 @@
  *   `role="group" aria-labelledby`).
  */
 import * as React from 'react'
-import { FieldContext, type FieldContextValue } from './field-context.js'
+import { joinClass } from '../join-class.js'
+import { FieldContext, mergeAriaDescribedBy, type FieldContextValue } from './field-context.js'
 
 export type FieldLayout = 'vertical' | 'horizontal'
 
@@ -38,10 +39,6 @@ export interface FieldProps {
   htmlFor?: string | false
   className?: string
   children?: React.ReactNode
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 function hasRenderableContent(node: React.ReactNode): boolean {
@@ -95,7 +92,7 @@ export function Field({
   const errorId = hasError ? `${generatedId}-error` : undefined
   const hintId = hasHint ? `${generatedId}-hint` : undefined
   // Error is listed before hint so screen readers announce the failure reason first.
-  const describedBy = [errorId, hintId].filter(Boolean).join(' ') || undefined
+  const describedBy = mergeAriaDescribedBy(errorId, hintId)
 
   const contextValue = React.useMemo<FieldContextValue>(
     () => ({

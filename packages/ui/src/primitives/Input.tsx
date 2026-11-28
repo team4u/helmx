@@ -10,6 +10,7 @@
  * - React.forwardRef preserves full native DOM ref access.
  */
 import * as React from 'react'
+import { joinClass } from '../join-class.js'
 import { useFieldControlProps } from './field-context.js'
 
 export type InputSize = 'sm' | 'md'
@@ -41,10 +42,6 @@ export interface TextareaProps extends React.ComponentPropsWithoutRef<'textarea'
 const INPUT_SIZE_CLASS: Record<InputSize, string> = {
   md: 'input',
   sm: 'input input-sm',
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 function hasAffix(node: React.ReactNode): boolean {

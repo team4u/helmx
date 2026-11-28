@@ -1,5 +1,6 @@
 import React from 'react'
 import { HelmxIcon } from '../icons.js'
+import { joinClass } from '../join-class.js'
 import { useToggleControl } from './toggle-control.js'
 
 export interface CheckboxProps {
@@ -54,8 +55,8 @@ export function Checkbox({
     'aria-describedby': ariaDescribedBy,
   })
 
-  const wrapClass = ['helmx-checkbox-wrap', disabled && 'is-disabled', className].filter(Boolean).join(' ')
-  const buttonClass = ['helmx-checkbox', checked && 'is-checked', indeterminate && 'is-indeterminate'].filter(Boolean).join(' ')
+  const wrapClass = joinClass('helmx-checkbox-wrap', disabled && 'is-disabled', className)
+  const buttonClass = joinClass('helmx-checkbox', checked && 'is-checked', indeterminate && 'is-indeterminate')
 
   return (
     <span className={wrapClass} style={style} title={title}>

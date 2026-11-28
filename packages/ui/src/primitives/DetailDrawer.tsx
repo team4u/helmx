@@ -24,11 +24,8 @@ import { useRef, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
+import { joinClass } from '../join-class.js'
 import { Dialog, DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogTitle } from './Dialog.js'
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
-}
 
 export interface DetailDrawerProps {
   /** Whether the drawer is open (fully controlled; onClose fires on Escape / outside click / close button). */

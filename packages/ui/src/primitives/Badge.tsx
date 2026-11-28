@@ -4,6 +4,7 @@
  */
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
+import { joinClass } from '../join-class.js'
 
 export type BadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'err'
 
@@ -22,10 +23,6 @@ const TONE_CLASS: Record<BadgeTone, string> = {
   ok: 'badge badge-ok',
   warn: 'badge badge-warn',
   err: 'badge badge-err',
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 export const Badge = React.forwardRef<HTMLSpanElement, BadgeProps>(function Badge(

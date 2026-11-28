@@ -1,4 +1,5 @@
 import type { CSSProperties, HTMLAttributes, ReactNode } from 'react'
+import { joinClass } from '../join-class.js'
 
 export type MasterDetailMobilePane = 'master' | 'detail'
 
@@ -17,10 +18,6 @@ export interface MasterDetailProps extends Omit<HTMLAttributes<HTMLDivElement>, 
   detailLabel?: string
   masterClassName?: string
   detailClassName?: string
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 /**

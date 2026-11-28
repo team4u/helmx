@@ -10,10 +10,7 @@
  */
 import type { ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
-}
+import { joinClass } from '../join-class.js'
 
 function hasRenderable(node: ReactNode): boolean {
   return node !== undefined && node !== null && typeof node !== 'boolean'

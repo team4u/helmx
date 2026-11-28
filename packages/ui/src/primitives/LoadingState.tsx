@@ -11,10 +11,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
-}
+import { joinClass } from '../join-class.js'
 
 export interface LoadingStateProps {
   /** Loading message (defaults to the shared UI locale "Loading…"). */

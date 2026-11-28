@@ -1,4 +1,5 @@
 import React from 'react'
+import { joinClass } from '../join-class.js'
 import { useToggleControl } from './toggle-control.js'
 
 export interface SwitchProps {
@@ -50,8 +51,8 @@ export function Switch({
     'aria-describedby': ariaDescribedBy,
   })
 
-  const wrapClass = ['helmx-switch-wrap', disabled && 'is-disabled', className].filter(Boolean).join(' ')
-  const buttonClass = ['helmx-switch', checked && 'is-checked'].filter(Boolean).join(' ')
+  const wrapClass = joinClass('helmx-switch-wrap', disabled && 'is-disabled', className)
+  const buttonClass = joinClass('helmx-switch', checked && 'is-checked')
 
   return (
     <span className={wrapClass} style={style} title={title}>

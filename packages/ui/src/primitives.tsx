@@ -22,10 +22,7 @@ import { EmptyState } from './primitives/EmptyState.js'
 import { LoadingState } from './primitives/LoadingState.js'
 import { useUiScopeId } from './ui-scope-context.js'
 import { ScreenToolbarContext } from './primitives/screen-toolbar-context.js'
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
-}
+import { joinClass } from './join-class.js'
 
 function hasRenderable(node: ReactNode): boolean {
   return node !== undefined && node !== null && typeof node !== 'boolean'

@@ -6,6 +6,7 @@
  */
 import * as React from 'react'
 import { CopyButton } from '../copy-button.js'
+import { joinClass } from '../join-class.js'
 
 export interface MonoIdProps extends React.ComponentPropsWithoutRef<'span'> {
   /** Full raw identifier copied to the clipboard and shown in the hover title. */
@@ -16,10 +17,6 @@ export interface MonoIdProps extends React.ComponentPropsWithoutRef<'span'> {
   copyable?: boolean
   /** Optional visible label passed to `CopyButton`. */
   copyLabel?: string
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 export const MonoId = React.forwardRef<HTMLSpanElement, MonoIdProps>(function MonoId(

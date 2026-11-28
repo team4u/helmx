@@ -3,10 +3,7 @@ import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { HelmxIcon } from '../icons.js'
 import { useOverlayChildStyle } from './overlay-stack.js'
 import { useUiScopeId } from '../ui-scope-context.js'
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
-}
+import { joinClass } from '../join-class.js'
 
 function hasRenderable(node: React.ReactNode): boolean {
   return node !== undefined && node !== null && typeof node !== 'boolean'
@@ -54,7 +51,7 @@ export const PopoverContent = React.forwardRef<
       align={align}
       sideOffset={sideOffset}
       data-plugin-id={pluginScopeId}
-      className={`helmx-popover-content ${className}`.trim()}
+      className={joinClass('helmx-popover-content', className)}
       style={layeredStyle}
       {...props}
     >
@@ -80,7 +77,7 @@ export const PopoverArrow = React.forwardRef<
     ref={ref}
     width={width}
     height={height}
-    className={`helmx-popover-arrow ${className}`.trim()}
+    className={joinClass('helmx-popover-arrow', className)}
     {...props}
   />
 ))

@@ -14,6 +14,7 @@ import * as React from 'react'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import { useOverlayChildStyle } from './overlay-stack.js'
 import { useUiScopeId } from '../ui-scope-context.js'
+import { joinClass } from '../join-class.js'
 
 export interface TooltipProviderProps extends TooltipPrimitive.TooltipProviderProps {}
 
@@ -78,7 +79,7 @@ export const TooltipContent = React.forwardRef<
       sideOffset={sideOffset}
       align={align}
       data-plugin-id={pluginScopeId}
-      className={`helmx-tooltip-content ${className}`.trim()}
+      className={joinClass('helmx-tooltip-content', className)}
       style={layeredStyle}
       {...props}
     >
@@ -98,7 +99,7 @@ export const TooltipArrow = React.forwardRef<
     ref={ref}
     width={width}
     height={height}
-    className={`helmx-tooltip-arrow ${className}`.trim()}
+    className={joinClass('helmx-tooltip-arrow', className)}
     {...props}
   />
 ))

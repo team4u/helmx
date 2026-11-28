@@ -17,6 +17,7 @@ import { useRef, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
+import { joinClass } from '../join-class.js'
 import {
   Dialog,
   DialogClose,
@@ -78,10 +79,6 @@ const SIZE_CLASS: Record<ModalDialogSize, string> = {
   md: 'helmx-modal-md',
   lg: 'helmx-modal-lg',
   fullscreen: 'helmx-modal-fullscreen',
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 function hasRenderable(node: ReactNode): boolean {

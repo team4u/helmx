@@ -4,6 +4,7 @@
  * host CSS classes backed by `--space-1..5` (zero inline style gap hacks).
  */
 import * as React from 'react'
+import { joinClass } from '../join-class.js'
 
 export type StackDirection = 'vertical' | 'horizontal'
 export type StackGap = 'none' | 'xs' | 'sm' | 'md' | 'lg' | 'xl'
@@ -52,10 +53,6 @@ const JUSTIFY_CLASS: Record<StackJustify, string> = {
   center: 'helmx-stack-justify-center',
   end: 'helmx-stack-justify-end',
   between: 'helmx-stack-justify-between',
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 export const Stack = React.forwardRef<HTMLDivElement, StackProps>(function Stack(

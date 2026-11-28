@@ -15,6 +15,7 @@ import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu'
 import { HelmxIcon } from '../icons.js'
 import { useOverlayChildStyle } from './overlay-stack.js'
 import { useUiScopeId } from '../ui-scope-context.js'
+import { joinClass } from '../join-class.js'
 
 export interface DropdownMenuPortalProps extends DropdownMenuPrimitive.DropdownMenuPortalProps {
   /** Explicitly render inline (do not mount into document.body). */
@@ -60,7 +61,7 @@ export const DropdownMenuContent = React.forwardRef<
       sideOffset={sideOffset}
       align={align}
       data-plugin-id={pluginScopeId}
-      className={`helmx-dropdown-content ${className}`.trim()}
+      className={joinClass('helmx-dropdown-content', className)}
       style={layeredStyle}
       {...props}
     >
@@ -117,15 +118,13 @@ export const DropdownMenuItem = React.forwardRef<
         ? icon
         : null
 
-  const itemClass = [
+  const itemClass = joinClass(
     'helmx-dropdown-item',
     'popover-item',
     danger ? 'helmx-dropdown-item-danger popover-item-danger' : undefined,
     hasDesc ? 'helmx-dropdown-item-has-desc' : undefined,
-    className || undefined,
-  ]
-    .filter(Boolean)
-    .join(' ')
+    className,
+  )
 
   return (
     <DropdownMenuPrimitive.Item
@@ -169,7 +168,7 @@ export const DropdownMenuSeparator = React.forwardRef<
 >(({ className = '', ...props }, ref) => (
   <DropdownMenuPrimitive.Separator
     ref={ref}
-    className={`helmx-dropdown-separator popover-separator ${className}`.trim()}
+    className={joinClass('helmx-dropdown-separator', 'popover-separator', className)}
     {...props}
   />
 ))
@@ -183,7 +182,7 @@ export const DropdownMenuLabel = React.forwardRef<
 >(({ className = '', ...props }, ref) => (
   <DropdownMenuPrimitive.Label
     ref={ref}
-    className={`helmx-dropdown-label ${className}`.trim()}
+    className={joinClass('helmx-dropdown-label', className)}
     {...props}
   />
 ))
@@ -199,7 +198,7 @@ export const DropdownMenuArrow = React.forwardRef<
     ref={ref}
     width={width}
     height={height}
-    className={`helmx-dropdown-arrow ${className}`.trim()}
+    className={joinClass('helmx-dropdown-arrow', className)}
     {...props}
   />
 ))

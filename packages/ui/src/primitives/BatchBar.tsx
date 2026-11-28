@@ -1,6 +1,7 @@
 import type { HTMLAttributes, ReactNode } from 'react'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
+import { joinClass } from '../join-class.js'
 import { Button } from './Button.js'
 
 export interface BatchBarProps extends HTMLAttributes<HTMLDivElement> {
@@ -18,10 +19,6 @@ export interface BatchBarProps extends HTMLAttributes<HTMLDivElement> {
   onExit?: () => void
   /** Action buttons displayed in the secondary action row. */
   actions?: ReactNode
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 function hasRenderable(node: ReactNode): boolean {

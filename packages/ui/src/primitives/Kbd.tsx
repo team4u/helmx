@@ -4,6 +4,7 @@
  * 18px `sm` monospace keycap badge).
  */
 import * as React from 'react'
+import { joinClass } from '../join-class.js'
 
 export type KbdSize = 'sm' | 'md'
 
@@ -12,10 +13,6 @@ export interface KbdProps extends React.ComponentPropsWithoutRef<'kbd'> {
   size?: KbdSize
   /** Hide automatically on narrow viewports (`<= 680px`) and coarse touch devices. */
   desktopOnly?: boolean
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 export const Kbd = React.forwardRef<HTMLElement, KbdProps>(function Kbd(

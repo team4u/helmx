@@ -11,6 +11,7 @@
  */
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
+import { joinClass } from '../join-class.js'
 import { shouldTriggerSurfaceClick } from './interactive-surface.js'
 
 export type CardVariant = 'elevated' | 'subtle'
@@ -94,10 +95,6 @@ const CARD_GRID_GAP_CLASS: Record<CardGridGap, string> = {
   sm: 'helmx-card-grid-gap-sm',
   md: 'helmx-card-grid-gap-md',
   lg: 'helmx-card-grid-gap-lg',
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 function hasNode(node: React.ReactNode): boolean {

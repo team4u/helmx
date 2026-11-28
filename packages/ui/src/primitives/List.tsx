@@ -11,6 +11,7 @@
  *   non-button row body with full slot alignment.
  */
 import * as React from 'react'
+import { joinClass } from '../join-class.js'
 import { shouldTriggerSurfaceClick } from './interactive-surface.js'
 
 export type ListDensity = 'default' | 'compact'
@@ -67,10 +68,6 @@ const LIST_ROW_TONE_CLASS: Record<ListRowTone, string | undefined> = {
   default: undefined,
   warn: 'helmx-list-row-warn',
   danger: 'helmx-list-row-danger',
-}
-
-function joinClass(...parts: Array<string | undefined>): string {
-  return parts.filter(Boolean).join(' ')
 }
 
 function hasNode(node: React.ReactNode): boolean {

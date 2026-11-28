@@ -9,6 +9,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
 import { useOverlayChildStyle } from './overlay-stack.js'
 import { useUiScopeId } from '../ui-scope-context.js'
+import { joinClass } from '../join-class.js'
 import type {
   MultiSelectChangeEvent,
   SelectChangeEvent,
@@ -145,7 +146,7 @@ function SingleSelectInner<T extends string = string>({
 
   return (
     <div
-      className={['helmx-select', size ? `helmx-select-${size}` : '', className].filter(Boolean).join(' ')}
+      className={joinClass('helmx-select', size ? `helmx-select-${size}` : undefined, className)}
       style={style}
     >
       <RadixSelect.Root
@@ -551,9 +552,7 @@ function MultiSelectInner<T extends string = string>({
 
   return (
     <div
-      className={['helmx-select', 'helmx-select-multi', size ? `helmx-select-${size}` : '', className]
-        .filter(Boolean)
-        .join(' ')}
+      className={joinClass('helmx-select', 'helmx-select-multi', size ? `helmx-select-${size}` : undefined, className)}
       style={style}
     >
       <Popover open={isOpen} onOpenChange={handleOpenChange}>

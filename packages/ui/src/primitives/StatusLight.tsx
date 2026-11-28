@@ -17,6 +17,7 @@
  * ring / aborted diamond).
  */
 import { isValidElement, useId, type ReactNode } from 'react'
+import { joinClass } from '../join-class.js'
 import {
   normalizeStatusLightTone,
   statusLightDotClass,
@@ -81,8 +82,7 @@ export function StatusLight(props: StatusLightProps): ReactNode {
   const srLabelId = useId()
   const tone: StatusLightTone =
     props.tone !== undefined ? props.tone : normalizeStatusLightTone(props.status)
-  const classes = ['helmx-status-light', `helmx-status-light-${tone}`]
-  if (props.className !== undefined && props.className !== '') classes.push(props.className)
+  const className = joinClass('helmx-status-light', `helmx-status-light-${tone}`, props.className)
   const textLabel = labelToText(props.label)
   const hasRichLabel =
     textLabel === undefined &&
@@ -104,7 +104,7 @@ export function StatusLight(props: StatusLightProps): ReactNode {
   const ariaLabelledBy = ariaLabel === undefined && hasRichLabel ? srLabelId : undefined
   return (
     <span
-      className={classes.join(' ')}
+      className={className}
       data-tone={tone}
       role="img"
       {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
