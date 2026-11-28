@@ -83,6 +83,12 @@ export interface EnsureCoordinatorGroupInput {
   conversationId: number; title: string; objective?: string; reuseExisting?: boolean; createKey?: string
 }
 
+const inflightGroupCreations = new WeakMap<SwarmCoordinator, Map<number, Promise<unknown>>>()
+
+export function getInflightGroupCreation(coordinator: SwarmCoordinator, conversationId: number): Promise<unknown> | undefined {
+  return inflightGroupCreations.get(coordinator)?.get(conversationId)
+}
+
 export function assertCoordinatorAuthority(conversationId: number | undefined, group: CollabGroupRecord): void {
   if (conversationId !== undefined && conversationId !== group.coordinatorConversationId) {
     throw swarmError(
@@ -174,7 +180,7 @@ export async function ensureCoordinatorGroup(
   const err = checkCoordinatorEligibility(conv, ctx.host.getConversationOwnership(targetId))
   if (err) throw new HelmxError(err.code, err.message, err.status, err.details)
 
-  return enqueueDispatch(`coord:${targetId}`, async () => {
+  const promise = enqueueDispatch(`coord:${targetId}`, async () => {
     const syncAndReturn = async (groupId: string): Promise<{ groupId: string; group: BoardViewDoc['group'] }> => {
       const latest = readConversationOrUndefined(targetId)
       if (latest && !latest.tags.includes(COORDINATOR_TAG)) await setConversationTags(ctx, latest, COORDINATOR_TAG, [ARCHIVED_COORDINATOR_TAG])
@@ -193,6 +199,21 @@ export async function ensureCoordinatorGroup(
     })
     return syncAndReturn(created.id)
   })
+  let byConv = inflightGroupCreations.get(coordinator)
+  if (byConv === undefined) {
+    byConv = new Map()
+    inflightGroupCreations.set(coordinator, byConv)
+  }
+  byConv.set(targetId, promise)
+  void promise.then(
+    () => {
+      if (byConv?.get(targetId) === promise) byConv.delete(targetId)
+    },
+    () => {
+      if (byConv?.get(targetId) === promise) byConv.delete(targetId)
+    },
+  )
+  return promise
 }
 
 /** closeGroup 收尾各阶段共享的依赖：宿主 / 协调者句柄与影响收尾的开关（布尔项已按 `=== true` 归一）。 */

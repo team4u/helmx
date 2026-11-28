@@ -318,6 +318,13 @@ export const groupNotFoundError = (groupId: string): HelmxError =>
   swarmError('swarm_group_not_found', `协作组 '${groupId}' 不存在`, 404, { groupId })
 export const groupClosedError = (groupId: string, detail = '已结单'): HelmxError =>
   swarmError('swarm_group_closed', `协作组 '${groupId}' ${detail}`, 409, { groupId })
+export const coordinatorActiveSpawnError = (conversationId: number, groupId: string): HelmxError =>
+  swarmError(
+    'swarm_coordinator_active',
+    `会话 #${conversationId} 已有活跃 Swarm 协作组 '${groupId}'，请通过 swarm_dispatch_worker 在看板内派工，或先调用 swarm_close_group 结单后再使用 subagent / SubagentWorkflow`,
+    409,
+    { groupId, conversationId },
+  )
 
 export async function setConversationTags(
   ctx: HelmxPluginContext,

@@ -16,6 +16,7 @@ import {
   createGroupHandlers,
   createSwarmDispatchGuard,
   ensureCoordinatorGroup,
+  getInflightGroupCreation,
   type EnsureCoordinatorGroupInput,
   type ListGroupSummary,
 } from './actions-group.js'
@@ -25,6 +26,7 @@ import { createBoardHandlers } from './actions-board.js'
 export {
   checkCoordinatorEligibility,
   ensureCoordinatorGroup,
+  getInflightGroupCreation,
   type DispatchInput,
   type EnsureCoordinatorGroupInput,
   type ListGroupSummary,
@@ -123,6 +125,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       'Start a coordinated multi-agent peer blackboard collaboration (`swarm_create_group`) when dividing non-overlapping work across multiple concurrent peer agents.',
     promptGuidelines: [
       'Use swarm_create_group only in a top-level human conversation when dynamic parallel division, live peer handoffs, or writer/reviewer verification warrants a peer squad.',
+      'When a task needs multi-role peer collaboration or cross-review, create the group upfront and dispatch readonly scouts or specialists via swarm_dispatch_worker rather than scattering background subagent calls first and opening a group mid-flight.',
       'Do not use swarm_create_group for small sequential tasks, single subtasks, or fixed deterministic pipelines (use subagent / SubagentWorkflow when available).',
       'Once active, call load_skill({ skillId: "swarm" }) when available before dispatching workers via swarm_dispatch_worker.',
     ],

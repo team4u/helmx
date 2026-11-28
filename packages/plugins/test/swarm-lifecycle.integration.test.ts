@@ -319,10 +319,12 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
         '/skill:swarm 重构鉴权模块并交叉验收',
         'helmx.input must preserve original /skill:swarm text verbatim without system-prompt wall',
       )
-      for (const expected of ['swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_close_group', 'bash', 'edit', 'write', 'subagent', 'SubagentWorkflow']) {
+      for (const expected of ['swarm_update_group', 'swarm_dispatch_worker', 'swarm_board_post', 'swarm_board_read', 'swarm_close_group', 'bash', 'edit', 'write']) {
         assert.ok(turnMeta.toolNames.includes(expected), `expected ${expected} exposed on turn 1 after /skill:swarm`)
       }
-      assert.equal(turnMeta.toolNames.includes('swarm_create_group'), false, 'expected swarm_create_group hidden on turn 1 after /skill:swarm')
+      for (const stripped of ['swarm_create_group', 'subagent', 'SubagentWorkflow']) {
+        assert.equal(turnMeta.toolNames.includes(stripped), false, `expected ${stripped} hidden on turn 1 after /skill:swarm`)
+      }
       const coordSection = turnMeta.sectionsById['swarm.active_group'] ?? ''
       assert.match(coordSection, /^<active_swarm_group id="[^"]+" role="coordinator">/)
       assert.match(coordSection, /load_skill\(\{ skillId: "swarm" \}\)/)
@@ -458,6 +460,116 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
       await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
     } finally {
       await env.app.kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxWorkersPerGroup: 12 }).catch(() => {})
+      env.faux.setResponses([])
+    }
+  })
+
+  test('swarm-int22: active coordinator single-track guard rejects same-turn concurrent subagent & direct workflow.run without orphan worktrees, then restores tools on close_group', { timeout: 60_000 }, async () => {
+    const env = sharedEnv!
+    let groupId: string | undefined
+    let coordId: number | undefined
+    try {
+      const { kernel } = env.app
+      const coord = await kernel.conversations.createConversation({ title: 'Single Track Guard', profileId: 'assistant', cwd: env.repoDir })
+      coordId = coord.id
+
+      const nextBeatTools: string[] = []
+      env.faux.setResponses([
+        // Beat 1: model attempts swarm_create_group + subagent(isolation:"worktree") in the same response
+        fauxAssistantMessage(
+          [
+            fauxToolCall('swarm_create_group', { title: 'Single Track Squad' }, { id: 'call_cg' }),
+            fauxToolCall('subagent', { prompt: 'Sneaky worktree probe', isolation: 'worktree', label: 'sneaky-probe' }, { id: 'call_sa' }),
+          ],
+          { stopReason: 'toolUse' },
+        ),
+        // Beat 2: next LLM request in the same turn sees subagent/SubagentWorkflow stripped
+        (ctx) => {
+          nextBeatTools.push(...captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]).toolNames)
+          return fauxAssistantMessage('Staying on Swarm track.')
+        },
+      ])
+
+      await kernel.conversations.submitInput(coord.id, 'Start single track squad')
+      await kernel.conversations.waitForIdle(coord.id)
+
+      const groupsRes = (await kernel.plugins.invokeAction(
+        SWARM_PLUGIN_ID,
+        'list_groups',
+        { status: 'active', coordinatorConversationId: coord.id },
+      )) as { groups: Array<{ groupId: string }> }
+      assert.equal(groupsRes.groups.length, 1, 'swarm_create_group must succeed')
+      groupId = groupsRes.groups[0]!.groupId
+
+      // Concurrent subagent tool call was rejected with swarm_coordinator_active and zero child/worktree leaked
+      const coordDetail = await kernel.conversations.getConversationDetail(coord.id, { limit: 30 })
+      const entryText = JSON.stringify(coordDetail.entries)
+      assert.ok(entryText.includes('已有活跃 Swarm 协作组'), 'concurrent subagent call must fail with swarm_coordinator_active guidance')
+      assert.equal(
+        kernel.conversations.listConversations({ parentConversationId: coord.id }).length,
+        0,
+        'rejected concurrent subagent must not create child conversation',
+      )
+      const listedWorktrees = (await kernel.plugins.invokeAction(WORKTREE_ID, 'list_worktrees', {})) as {
+        worktrees: Array<{ status: string; branch: string; conversationId?: number }>
+      }
+      assert.equal(
+        listedWorktrees.worktrees.filter((w) => w.status === 'active').length,
+        0,
+        'priority 350 guard must reject before worktree allocation (zero orphan worktrees)',
+      )
+
+      // Next beat in same turn stripped subagent & SubagentWorkflow while keeping swarm_dispatch_worker
+      assert.ok(nextBeatTools.includes('swarm_dispatch_worker'))
+      assert.equal(nextBeatTools.includes('subagent'), false)
+      assert.equal(nextBeatTools.includes('SubagentWorkflow'), false)
+
+      // Direct workflow.run on active coordinator rejects with 409 swarm_coordinator_active
+      await assert.rejects(
+        () =>
+          kernel.plugins.invokeAction(
+            WORKFLOW_ID,
+            'run',
+            { script: 'export const meta = { name: "blocked", description: "d" }\nreturn 1' },
+            { conversationId: coord.id },
+          ),
+        (err: unknown) =>
+          err instanceof HelmxError &&
+          err.code === 'swarm_coordinator_active' &&
+          err.status === 409 &&
+          (err.details as Record<string, unknown> | undefined)?.['groupId'] === groupId,
+      )
+
+      // Close group -> subagent & SubagentWorkflow immediately restore and subagent succeeds again
+      await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
+      groupId = undefined
+
+      let restoredTools: string[] = []
+      env.faux.setResponses([
+        (ctx) => {
+          restoredTools = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]).toolNames
+          return fauxAssistantMessage(
+            [fauxToolCall('subagent', { prompt: 'Quick read-only check', label: 'post-close-check', background: false })],
+            { stopReason: 'toolUse' },
+          )
+        },
+        fauxAssistantMessage('Post-close subagent check completed.'),
+        fauxAssistantMessage('All done after close.'),
+      ])
+      await kernel.conversations.submitInput(coord.id, 'Run a quick post-close check')
+      await kernel.conversations.waitForIdle(coord.id)
+
+      assert.ok(restoredTools.includes('subagent'), 'subagent must restore after swarm_close_group')
+      assert.ok(restoredTools.includes('SubagentWorkflow'), 'SubagentWorkflow must restore after swarm_close_group')
+      assert.ok(restoredTools.includes('swarm_create_group'), 'swarm_create_group must restore after swarm_close_group')
+      const afterCloseDetail = await kernel.conversations.getConversationDetail(coord.id, { limit: 30 })
+      assert.ok(JSON.stringify(afterCloseDetail.entries).includes('Post-close subagent check completed.'))
+    } finally {
+      if (groupId !== undefined && coordId !== undefined) {
+        await env.app.kernel.plugins
+          .invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId, abortRunning: true, force: true }, { conversationId: coordId })
+          .catch(() => {})
+      }
       env.faux.setResponses([])
     }
   })
@@ -1341,7 +1453,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
       assert.equal(beforeTools.includes('swarm_board_post'), false)
       assert.equal(preCapture[0]!.sectionsById['swarm.active_group'], undefined)
 
-      // Next beat inside the SAME turn: squad tools unlocked, swarm_create_group hidden, general tools preserved!
+      // Next beat inside the SAME turn: squad tools unlocked, swarm_create_group and external dispatch tools hidden, general tools preserved!
       const afterTools = preCapture[1]!.toolNames
       for (const expected of [
         'swarm_update_group',
@@ -1354,15 +1466,15 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
         'swarm_inspect_worker',
         'swarm_archive_worker',
         'swarm_close_group',
-        'subagent',
-        'SubagentWorkflow',
         'bash',
         'edit',
         'write',
       ]) {
         assert.ok(afterTools.includes(expected), `expected ${expected} available after swarm_create_group (actual: ${afterTools.join(',')})`)
       }
-      assert.equal(afterTools.includes('swarm_create_group'), false, 'expected swarm_create_group hidden on active coordinator')
+      for (const hidden of ['swarm_create_group', 'subagent', 'SubagentWorkflow']) {
+        assert.equal(afterTools.includes(hidden), false, `expected ${hidden} hidden on active coordinator`)
+      }
       const sectionInitial = preCapture[1]!.sectionsById['swarm.active_group']
       assert.ok(typeof sectionInitial === 'string' && sectionInitial.includes('<active_swarm_group'))
 

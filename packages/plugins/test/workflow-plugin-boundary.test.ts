@@ -1035,6 +1035,17 @@ test('builtin:workflow 提供规划阶段编排工具白名单，且分叉上下
     assert.equal(caps[0]!.pluginId, WORKFLOW_PLUGIN_ID)
     assert.deepEqual([...caps[0]!.impl.toolNames], ['subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME])
     assert.ok(WORKFLOW_FORKED_CONTEXT_SECTION.includes(FORKED_CHILD_CONTEXT_GUIDANCE))
+
+    for (const toolName of ['subagent', 'SubagentWorkflow'] as const) {
+      const tool = host.listTools().find((t) => t.name === toolName)
+      assert.ok(tool, `expected ${toolName} registered`)
+      assert.equal(/swarm/i.test(tool.description), false, `${toolName}.description must not mention swarm (zero phantom prompts when swarm is disabled)`)
+      assert.equal(
+        /swarm/i.test(JSON.stringify(tool.promptGuidelines ?? [])),
+        false,
+        `${toolName}.promptGuidelines must not mention swarm (zero phantom prompts when swarm is disabled)`,
+      )
+    }
   } finally {
     await host.dispose()
   }

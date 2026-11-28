@@ -18,12 +18,14 @@ import { resolvePluginClientAssets } from './asset-paths.js'
 import { compactOneLine, rankSearchCandidates } from './search-utils.js'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
+  CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
   PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID,
   WORKFLOW_RUNS_DOC,
   WORKFLOW_RUN_BADGES_DOC,
   WORKFLOW_SKILL_ID,
   type ConversationDepthCapability,
+  type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
   type SavedWorkflowSummary,
   type WorkflowRunSessionDocState,
@@ -89,6 +91,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         kv: depthKv,
         configuredMaxSubagentDepth: () => readMaxSubagentDepth(ctx),
         externalDepthSources: () => ctx.consume<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID),
+        externalSpawnGuards: () => ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID),
       })
 
       const backgroundPolicy = createBackgroundPolicy({

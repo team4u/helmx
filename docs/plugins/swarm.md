@@ -16,6 +16,8 @@ helmx swarm create-group --conversation-id 42 --title '检查导出模块' --jso
 
 Swarm 成员通过 `helmx.conversation-depth` 上报 `depth = 1`，统一复用 [`builtin:workflow`](workflow.md) 的 `maxSubagentDepth` 上限（默认 `1`，即成员默认不可再派子代理或工作流，在 `before_turn` 自动剥离派工工具并抑制 `<available_profiles>` 协作目录，并在派生入口拦截 `403 subagent_depth_exceeded`）。本插件同时向 `PluginHost` 提供 `helmx.dispatch-tools`（`['swarm_dispatch_worker']`）与 `helmx.planning-orchestration-tools`（`[...SWARM_TOOL_NAMES]`），供深度守卫与 [`builtin:orchestrator`](orchestrator.md) 规划阶段协同放行。使用 `forkFrom`（`'coordinator'` 或既有成员名）热分叉的成员还会持久化 `forked: true`：每回合经共享 `FORKED_CHILD_CONTEXT_GUIDANCE` 边界助手在 `<active_swarm_group>` 注入上下文边界规则（将分叉点之前的历史视作只读背景，不重复派发继承来的委托指令），且即使全局上限调高仍始终保持叶子收口；人工 `conversations fork` 会话不受影响。
 
+活跃协作组的主控会话同样执行单轨隔离：在组未结单前，`before_turn` 会消费 `helmx.dispatch-tools` 自动剥离其他插件的派工工具（如 `subagent` / `SubagentWorkflow`），并通过 `helmx.conversation-spawn-guard` 在工作流入口前置拦截 `SubagentWorkflow` / `builtin:workflow.run`，同时 `agent_spawn` 钩子（`priority: 350`）对主控发起的新派生直接返回 `409 swarm_coordinator_active`，避免同一顶层会话内双轨混派；重启 `reattach`、Swarm 自身经 `swarm_dispatch_worker` 的派工，以及 `maxSubagentDepth >= 2` 时非分叉成员的内部派生均不受影响。调用 `swarm_close_group` 结单后，主控会话立即自动恢复原有派工工具。
+
 ## 看板消息
 
 每个协作组维护一条单线递增序号的共享黑板。`board_post` 的 `to` 决定谁收到消息，可填 `coordinator` 或活跃成员名（可选前导 `@`）；只有主控和人工调用可以用 `all`。找不到或已归档的收件人会使操作失败；剔除发帖者自身后没有任何活跃可唤醒目标（如自寻址或空组 `all`）会返回 `409 swarm_no_active_targets`，防止静默掉棒。
