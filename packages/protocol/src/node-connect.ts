@@ -20,6 +20,7 @@ export interface NodeConnectGuide {
   connectCommand: string
   /** Start the daemon in the background: reuses the identity already bound on disk, no token needed. */
   startDaemonCommand: string
+  /** One-step enrollment and OS auto-start service install (launchd / systemd --user / schtasks). */
   serviceInstallCommand: string
   doctorCommand: string
 }
@@ -102,7 +103,7 @@ export function buildNodeConnectGuide(
     oneLineCommand: `helmx-node start -d --hub ${hubArg} --token ${tokenArg}`,
     connectCommand: `helmx-node connect ${hubArg} --token ${tokenArg}`,
     startDaemonCommand: 'helmx-node start -d',
-    serviceInstallCommand: 'helmx-node service install',
+    serviceInstallCommand: `helmx-node service install --hub ${hubArg} --token ${tokenArg}`,
     doctorCommand: 'helmx-node doctor',
   }
 }

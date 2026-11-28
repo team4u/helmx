@@ -22,7 +22,7 @@ helmx start
 | `helmx start` | 安装（如需）并前台启动本机 Hub；`-d` 后台常驻（关终端不停）。 |
 | `helmx stop` | 优雅停止 Hub：优先走 Hub 自己的控制通道（Linux/macOS/Windows 行为一致），验证不了进程身份时退回 pid 记录身份证明并显式报错。 |
 | `helmx restart` | 优雅停止后按粘性启动配置后台重启。 |
-| `helmx service install` | 注册开机自启的系统服务（launchd / systemd --user / schtasks），以前台 `helmx start` 运行、由 OS 监督器负责重启；macOS/Linux 会快照当前终端 `PATH`、优先使用稳定 `node` 符号链接，并在重装时重载/重启已运行服务（此前以 `-d` 启动需先 `stop`；`helmx service status` 可查看服务内 `PATH`）。 |
+| `helmx service install` | 注册开机自启的系统服务（launchd / systemd --user / schtasks），以前台 `helmx start` 运行、由 OS 监督器负责重启；macOS/Linux 会快照当前终端 `PATH`、优先使用稳定 `node` 符号链接；重装或此前已以 `-d` 启动时会自动安全停旧再由系统服务接管启动；Linux 会检查并提示 `systemd` 用户 `linger` 状态（`helmx service status` 可查看服务内 `PATH`）。 |
 | `helmx update` | 主动更新：检查 → 校验暂存 → 空闲时切换重启（未安装时先安装）。 |
 | `helmx update --check --json` | 只读查询可用的更新。 |
 | `helmx status` | 登录态 + 本机 Hub 进程/版本/健康快照（本机未安装时只报登录态）。 |
@@ -70,8 +70,11 @@ helmx models default --set '<provider/model>' --json
 
 ```bash
 npm install -g @helmx/node
-helmx-node start -d --hub 'https://hub.example.com' --token 'dev-win:<secret>'
+# 长期运行推荐：一步绑定并注册为开机自启系统服务
+helmx-node service install --hub 'https://hub.example.com' --token 'dev-win:<secret>'
 ```
+
+如果只是容器或临时调试（不注册系统服务），也可用 `helmx-node start -d --hub 'https://hub.example.com' --token 'dev-win:<secret>'` 后台运行；后续随时可执行 `helmx-node service install` 无缝切由系统服务接管。Linux 服务器若需在 SSH 退出后继续保持常驻，按 `install`/`doctor` 提示启用 `sudo loginctl enable-linger <user>` 即可。
 
 在「计算节点」页面或用 `helmx nodes list` 确认节点在线。创建会话时选 `dev-win`，工作目录填那台机器上的绝对路径。也可以先用 CLI 确认目标仓库，以下是从控制端检查 Windows 节点的例子。
 

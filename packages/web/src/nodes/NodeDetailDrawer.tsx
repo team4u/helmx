@@ -630,7 +630,6 @@ export function NodeDetailDrawer({
                   <div className="text-subtle">{t('nodes.drawer.installLabel')}</div>
                   <CopyableCommandRow text={guide.installCommand} label={t('nodes.drawer.copyCommand')} />
 
-                  <div className="text-subtle">{t('nodes.drawer.oneLineLabel')}</div>
                   <div className="node-endpoint-picker">
                     <div className="node-endpoint-header">
                       <span className="text-subtle">{t('nodes.drawer.hubUrlLabel')}</span>
@@ -712,13 +711,17 @@ export function NodeDetailDrawer({
                       </Callout>
                     )}
                   </div>
+
+                  <div className="text-subtle">{t('nodes.drawer.serviceInstallLabel')}</div>
+                  <CopyableCommandRow text={guide.serviceInstallCommand} label={t('nodes.drawer.copyCommand')} />
+
+                  <div className="text-subtle">{t('nodes.drawer.oneLineLabel')}</div>
                   <CopyableCommandRow text={guide.oneLineCommand} label={t('nodes.drawer.copyCommand')} />
 
                   <div className="text-subtle">
                     {t('nodes.drawer.maintenanceLabel')}
                   </div>
                   <CopyableCommandRow text={guide.startDaemonCommand} />
-                  <CopyableCommandRow text={guide.serviceInstallCommand} />
                   <CopyableCommandRow text={guide.doctorCommand} />
                 </Stack>
               )}

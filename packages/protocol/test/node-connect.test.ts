@@ -21,7 +21,7 @@ test('node-connect: buildNodeConnectGuide formats normal URLs/tokens & placehold
   assert.equal(normal.oneLineCommand, 'helmx-node start -d --hub https://hub.example.com:3202 --token gpu-1:sec_abc-123')
   assert.equal(normal.connectCommand, 'helmx-node connect https://hub.example.com:3202 --token gpu-1:sec_abc-123')
   assert.equal(normal.startDaemonCommand, 'helmx-node start -d')
-  assert.equal(normal.serviceInstallCommand, 'helmx-node service install')
+  assert.equal(normal.serviceInstallCommand, 'helmx-node service install --hub https://hub.example.com:3202 --token gpu-1:sec_abc-123')
   assert.equal(normal.doctorCommand, 'helmx-node doctor')
 
   const placeholder = buildNodeConnectGuide('<HUB_URL>', { nodeId: 'gpu-1', token: '<TOKEN>' })
@@ -29,17 +29,23 @@ test('node-connect: buildNodeConnectGuide formats normal URLs/tokens & placehold
   assert.equal(placeholder.loopbackWarning, false)
   assert.equal(placeholder.oneLineCommand, 'helmx-node start -d --hub <HUB_URL> --token <TOKEN>')
   assert.equal(placeholder.connectCommand, 'helmx-node connect <HUB_URL> --token <TOKEN>')
+  assert.equal(placeholder.serviceInstallCommand, 'helmx-node service install --hub <HUB_URL> --token <TOKEN>')
 
   const ipv6 = buildNodeConnectGuide('http://[::1]:3202/', { nodeId: 'gpu-1', token: 'gpu-1:sec' })
   assert.equal(ipv6.hubUrl, 'http://[::1]:3202')
   assert.equal(ipv6.loopbackWarning, true)
   assert.equal(ipv6.oneLineCommand, "helmx-node start -d --hub 'http://[::1]:3202' --token gpu-1:sec")
+  assert.equal(ipv6.serviceInstallCommand, "helmx-node service install --hub 'http://[::1]:3202' --token gpu-1:sec")
 
   const special = buildNodeConnectGuide('https://hub.example.com/a?x=1&y=2', {
     nodeId: 'gpu-1',
     token: "tok'with space",
   })
   assert.equal(special.oneLineCommand, "helmx-node start -d --hub 'https://hub.example.com/a?x=1&y=2' --token 'tok'\\''with space'")
+  assert.equal(
+    special.serviceInstallCommand,
+    "helmx-node service install --hub 'https://hub.example.com/a?x=1&y=2' --token 'tok'\\''with space'",
+  )
 })
 
 test('node-connect: loopback detection, listen summary formatting, and default URL selection', { timeout: 60_000 }, () => {

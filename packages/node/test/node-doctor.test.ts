@@ -450,3 +450,59 @@ test('doctor reports hub error truthfully when Hub is unreachable', { timeout: 6
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('doctor reports Linux systemd user linger status only when helmx-node.service exists', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('helmx-node-doctor-linger-');
+  const home = path.join(dir, 'home');
+  const lingerDir = path.join(dir, 'linger');
+  const token = 'doctor-linger:secret-1';
+  const hub = await startDoctorHub(token);
+  t.after(async () => {
+    await hub.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+
+  await writeNodeIdentity(dir, { nodeId: 'doctor-linger', token, hubUrl: hub.url });
+  await fs.mkdir(lingerDir, { recursive: true });
+
+  // No unit installed -> no service check
+  const noService = await runNodeDoctor({
+    dataDir: dir,
+    platform: 'linux',
+    serviceHome: home,
+    lingerDir,
+    lingerUsername: 'alice',
+    checkPrivilege: async () => ({ isRoot: false, passwordlessSudo: false }),
+  });
+  assert.equal(noService.checks.some((c) => c.id === 'service'), false);
+
+  // Unit exists + linger disabled -> warn, overall ok=true
+  const unitDir = path.join(home, '.config', 'systemd', 'user');
+  await fs.mkdir(unitDir, { recursive: true });
+  await fs.writeFile(path.join(unitDir, 'helmx-node.service'), '[Service]\nExecStart=/usr/bin/node /opt/cli.js start\n', 'utf8');
+  const disabled = await runNodeDoctor({
+    dataDir: dir,
+    platform: 'linux',
+    serviceHome: home,
+    lingerDir,
+    lingerUsername: 'alice',
+    checkPrivilege: async () => ({ isRoot: false, passwordlessSudo: false }),
+  });
+  assert.equal(disabled.ok, true);
+  const warnCheck = disabled.checks.find((c) => c.id === 'service');
+  assert.equal(warnCheck?.status, 'warn');
+  assert.match(warnCheck?.message ?? '', /sudo loginctl enable-linger alice/);
+
+  // Linger enabled -> ok
+  await fs.writeFile(path.join(lingerDir, 'alice'), '', 'utf8');
+  const enabled = await runNodeDoctor({
+    dataDir: dir,
+    platform: 'linux',
+    serviceHome: home,
+    lingerDir,
+    lingerUsername: 'alice',
+    checkPrivilege: async () => ({ isRoot: false, passwordlessSudo: false }),
+  });
+  assert.equal(enabled.ok, true);
+  assert.equal(enabled.checks.find((c) => c.id === 'service')?.status, 'ok');
+});

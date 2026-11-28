@@ -40,7 +40,7 @@ Commands:
   status                                Show identity binding, background process, and runtime state summary
   upgrade [--check] [--version <ver>]   Self-upgrade (--check only queries; executing requires a managed daemon)
   doctor                                Read-only diagnostics (identity 0600 / privileges / Hub reachability)
-  service install|uninstall|status      Manage OS startup service (launchd / systemd --user / schtasks)
+  service install|uninstall|status      Manage OS startup service (install accepts --hub/--token for one-step enrollment)
 
 Options:
   --token <token>        JOIN token (nodeId:secret)
@@ -68,7 +68,7 @@ const COMMAND_FLAGS: Record<string, ReadonlySet<string>> = {
   status: new Set(['data-dir', 'json']),
   upgrade: new Set(['version', 'registry', 'check', 'force', 'data-dir', 'json']),
   doctor: new Set(['hub', 'data-dir', 'json']),
-  service: new Set(['hub', 'data-dir', 'json']),
+  service: new Set(['token', 'hub', 'data-dir', 'json']),
 };
 /** Expected positional argument counts per command. */
 const COMMAND_POSITIONALS: Record<string, { min: number; max: number }> = {
@@ -162,6 +162,9 @@ function validateCli(parsed: ParsedCli): void {
     if (action !== 'install' && action !== 'uninstall' && action !== 'status') {
       throw new UsageError(`service requires subcommand install|uninstall|status, got ${JSON.stringify(action ?? '(empty)')}`);
     }
+    if (action !== 'install' && (parsed.flags.has('token') || parsed.flags.has('hub'))) {
+      throw new UsageError(`service ${action} does not support --token or --hub (only service install accepts them)`);
+    }
   }
   if (parsed.command === 'upgrade') {
     // `--check` is read-only; forbid combining with `--version` or `--force` to avoid ambiguity.
@@ -180,6 +183,9 @@ export async function runNodeCli(argv: readonly string[] = [], ioInput: Partial<
     isAlive: ioInput.isAlive,
     ...(ioInput.readyTimeoutMs !== undefined ? { readyTimeoutMs: ioInput.readyTimeoutMs } : {}),
     ...(ioInput.serviceEntry !== undefined ? { serviceEntry: ioInput.serviceEntry } : {}),
+    ...(ioInput.serviceOptions !== undefined ? { serviceOptions: ioInput.serviceOptions } : {}),
+    ...(ioInput.probeRegistration !== undefined ? { probeRegistration: ioInput.probeRegistration } : {}),
+    ...(ioInput.probeTimeoutMs !== undefined ? { probeTimeoutMs: ioInput.probeTimeoutMs } : {}),
     ...(ioInput.installMode !== undefined ? { installMode: ioInput.installMode } : {}),
   };
   const emit = (value: unknown): void => {

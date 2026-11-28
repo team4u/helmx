@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { join } from 'node:path'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
+  checkLinuxLinger,
   controlEndpoint,
   controlRequest,
   createControlServer,
@@ -422,6 +423,8 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
   assert.equal(linuxInstall.nodePath, '/usr/bin/node')
   assert.equal(linuxInstall.envPath, complexLinuxPath)
   assert.deepEqual(linuxCalls, [
+    ['systemctl', '--user', 'is-active', 'helmx-test.service'],
+    ['systemctl', '--user', 'stop', 'helmx-test.service'],
     ['systemctl', '--user', 'daemon-reload'],
     ['systemctl', '--user', 'enable', 'helmx-test.service'],
     ['systemctl', '--user', 'restart', 'helmx-test.service'],
@@ -539,4 +542,197 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
     }),
     /control character/,
   )
+})
+
+test('installOsService orders stop -> beforeStart -> write -> register/start, checks Linux linger, and handles Windows Run + RestartOnFailure', { timeout: 60_000 }, async (t) => {
+  const root = useTempDir(t, 'helmx-os-service-ext-')
+  const dataDir = join(root, 'data')
+  const home = join(root, 'home')
+  const cliEntry = join(root, 'cli.js')
+  const lingerDir = join(root, 'linger')
+  await fsp.mkdir(lingerDir, { recursive: true })
+
+  // 1. Linux fresh inactive install skips `stop`, runs `beforeStart` before unit writes, and reports linger warning when missing
+  const freshTrace: string[] = []
+  const freshExec: ServiceExec = {
+    run: async (_cmd, args) => {
+      freshTrace.push(`exec:${args.join(' ')}`)
+      if (args.includes('is-active')) return { code: 3, stdout: 'inactive\n', stderr: '' }
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  }
+  const freshInstall = await installOsService(cliEntry, dataDir, testProfile, {
+    platform: 'linux',
+    nodePath: '/usr/bin/node',
+    env: { PATH: '/usr/bin' },
+    execCommand: freshExec,
+    serviceHome: home,
+    lingerDir,
+    lingerUsername: 'alice',
+    beforeStart: async () => {
+      const targetExists = await fsp.stat(join(home, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false)
+      assert.equal(targetExists, false, 'beforeStart must run before writing platform unit file')
+      freshTrace.push('beforeStart')
+    },
+  })
+  assert.equal(freshInstall.started, true)
+  assert.equal(freshInstall.lingerEnabled, false)
+  assert.match(freshInstall.lingerWarning ?? '', /sudo loginctl enable-linger alice/)
+  assert.deepEqual(freshTrace, [
+    'exec:--user is-active helmx-test.service',
+    'beforeStart',
+    'exec:--user daemon-reload',
+    'exec:--user enable helmx-test.service',
+    'exec:--user restart helmx-test.service',
+  ])
+
+  const statusDisabled = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
+    platform: 'linux',
+    execCommand: { run: async () => ({ code: 0, stdout: 'active\n', stderr: '' }) },
+    serviceHome: home,
+    lingerDir,
+    lingerUsername: 'alice',
+  })
+  assert.equal(statusDisabled.lingerEnabled, false)
+  assert.match(statusDisabled.lingerWarning ?? '', /enable-linger alice/)
+
+  // Creating linger marker flips lingerEnabled=true and clears warning
+  await fsp.writeFile(join(lingerDir, 'alice'), '', 'utf8')
+  const statusEnabled = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
+    platform: 'linux',
+    execCommand: { run: async () => ({ code: 0, stdout: 'active\n', stderr: '' }) },
+    serviceHome: home,
+    lingerDir,
+    lingerUsername: 'alice',
+  })
+  assert.equal(statusEnabled.lingerEnabled, true)
+  assert.equal(statusEnabled.lingerWarning, undefined)
+
+  // 2. Throwing in `beforeStart` aborts AFTER stopping active service and BEFORE writing new unit files or starting
+  const abortHome = join(root, 'abort-home')
+  const abortTrace: string[] = []
+  await assert.rejects(
+    installOsService(cliEntry, dataDir, testProfile, {
+      platform: 'linux',
+      nodePath: '/usr/bin/node',
+      env: { PATH: '/usr/bin' },
+      serviceHome: abortHome,
+      execCommand: {
+        run: async (_cmd, args) => {
+          abortTrace.push(args.join(' '))
+          if (args.includes('is-active')) return { code: 0, stdout: 'active\n', stderr: '' }
+          return { code: 0, stdout: '', stderr: '' }
+        },
+      },
+      beforeStart: async () => {
+        abortTrace.push('beforeStart-throws')
+        throw new Error('control channel unreachable')
+      },
+    }),
+    /control channel unreachable/,
+  )
+  assert.deepEqual(abortTrace, [
+    '--user is-active helmx-test.service',
+    '--user stop helmx-test.service',
+    'beforeStart-throws',
+  ])
+  assert.equal(
+    await fsp.stat(join(abortHome, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false),
+    false,
+  )
+
+  // 3. macOS: unload -> beforeStart -> load
+  const darwinTrace: string[] = []
+  await installOsService(cliEntry, dataDir, testProfile, {
+    platform: 'darwin',
+    nodePath: '/opt/homebrew/bin/node',
+    env: { PATH: '/opt/homebrew/bin:/usr/bin' },
+    serviceHome: home,
+    execCommand: {
+      run: async (_cmd, args) => {
+        darwinTrace.push(args.join(' '))
+        return { code: 0, stdout: '', stderr: '' }
+      },
+    },
+    beforeStart: async () => {
+      darwinTrace.push('beforeStart')
+    },
+  })
+  assert.deepEqual(darwinTrace, [
+    'list ai.helmx.test',
+    `unload -w ${join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
+    'beforeStart',
+    `load -w ${join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
+  ])
+
+  // 4. Windows: RestartOnFailure XML, Query -> /End -> beforeStart -> /Create -> /Run, and non-interactive /Run warning
+  const winSpec = renderServiceSpec({
+    platform: 'win32',
+    nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    cliEntryPath: 'C:\\helmx\\cli.js',
+    dataDir: 'C:\\data',
+    profile: testProfile,
+    serviceHome: 'C:\\Users\\test',
+  })
+  assert.ok(winSpec.content.includes('<RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>'))
+
+  // On POSIX hosts path.win32.join mixes `/` and `\`; keeping both dir segments nested inside `root`
+  // ensures test writes stay isolated inside the temp dir on every OS.
+  const winDataDir = join(root, 'win-data')
+  const winHome = join(root, 'win-home')
+  const winTrace: string[] = []
+  const winOk = await installOsService(join(root, 'cli.js'), winDataDir, testProfile, {
+    platform: 'win32',
+    nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    serviceHome: winHome,
+    execCommand: {
+      run: async (cmd, args) => {
+        winTrace.push(`${cmd} ${args.join(' ')}`)
+        if (args.includes('/Query')) return { code: 0, stdout: '"HelmxTest","Running"', stderr: '' }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+    },
+    beforeStart: async () => {
+      winTrace.push('beforeStart')
+    },
+  })
+  assert.equal(winOk.ok, true)
+  assert.equal(winOk.started, true)
+  assert.equal(winOk.startWarning, undefined)
+  const winTarget = renderServiceSpec({
+    platform: 'win32',
+    nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    cliEntryPath: join(root, 'cli.js'),
+    dataDir: winDataDir,
+    profile: testProfile,
+    serviceHome: winHome,
+  }).targetPath
+  assert.deepEqual(winTrace, [
+    'schtasks /Query /TN HelmxTest /FO CSV /NH',
+    'schtasks /End /TN HelmxTest',
+    'beforeStart',
+    `schtasks /Create /F /TN HelmxTest /XML ${winTarget}`,
+    'schtasks /Run /TN HelmxTest',
+  ])
+
+  const winRunFail = await installOsService(join(root, 'cli.js'), winDataDir, testProfile, {
+    platform: 'win32',
+    nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    serviceHome: winHome,
+    execCommand: {
+      run: async (_cmd, args) => {
+        if (args.includes('/Query')) return { code: 1, stdout: '', stderr: 'ERROR: The system cannot find the file specified.' }
+        if (args.includes('/Run')) return { code: 1, stdout: '', stderr: 'ERROR: No interactive logon session.' }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+    },
+  })
+  assert.equal(winRunFail.ok, true)
+  assert.equal(winRunFail.installed, true)
+  assert.equal(winRunFail.started, false)
+  assert.match(winRunFail.startWarning ?? '', /service registered for logon, but immediate start failed/)
+  assert.match(winRunFail.startWarning ?? '', /schtasks \/Run \/TN HelmxTest/)
+
+  // 5. checkLinuxLinger returns undefined off Linux
+  assert.equal(await checkLinuxLinger({ platform: 'darwin', lingerDir, username: 'alice' }), undefined)
 })

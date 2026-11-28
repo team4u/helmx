@@ -171,6 +171,53 @@ function describeToken(token: string): string {
 }
 
 /**
+ * Validate JOIN token, Hub URL, and existing `nodeId` compatibility without writing disk.
+ */
+export async function validateJoinTokenBind(
+  dataDir: string,
+  token: string,
+  hubUrl: string,
+): Promise<NodeIdentity> {
+  const parsed = parseJoinToken(token);
+  if (parsed === null) {
+    throw new Error(`invalid JOIN token format (expected nodeId:secret, nodeId without colons and not 'local'): ${describeToken(token)}`);
+  }
+  try {
+    assertValidHubUrl(hubUrl);
+  } catch (error) {
+    throw new Error(`JOIN bind failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const resolvedDataDir = path.resolve(dataDir);
+  const existing = await readNodeIdentity(resolvedDataDir);
+  if (existing !== null && existing.nodeId !== parsed.nodeId) {
+    throw new Error(
+      `dataDir is already bound to node ${existing.nodeId}, refusing to rebind to ${parsed.nodeId}; remove ${path.join(dataDir, 'node.json')} first if changing nodes`,
+    );
+  }
+  return { nodeId: parsed.nodeId, token, hubUrl };
+}
+
+/**
+ * Update `hubUrl` on an existing bound identity (`<dataDir>/node.json`) under lock.
+ */
+export async function updateNodeIdentityHubUrl(
+  dataDir: string,
+  hubUrl: string,
+): Promise<NodeIdentity> {
+  assertValidHubUrl(hubUrl);
+  const resolvedDataDir = path.resolve(dataDir);
+  return await withIdentityLock(resolvedDataDir, async () => {
+    const existing = await readNodeIdentity(resolvedDataDir);
+    if (existing === null) {
+      throw new Error(`node identity not found (${path.join(dataDir, 'node.json')}); bind one first`);
+    }
+    const updated: NodeIdentity = { ...existing, hubUrl };
+    await writeNodeIdentity(resolvedDataDir, updated);
+    return updated;
+  });
+}
+
+/**
  * Persist JOIN identity binding: saves new identity, rotates token for the same `nodeId`, or
  * rejects a different `nodeId` explicitly (requires manual cleanup of `node.json`).
  */

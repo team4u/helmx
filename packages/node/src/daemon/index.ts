@@ -24,6 +24,8 @@ import {
   readNodeIdentity,
   resolveNodeDataDir,
   resolveRunIdentity,
+  updateNodeIdentityHubUrl,
+  validateJoinTokenBind,
   writeNodeIdentity,
   type NodeIdentity,
 } from './identity.js';
@@ -36,11 +38,14 @@ import {
 import { createDaemonUpgradeController } from './upgrade-rpc.js';
 
 export {
+  assertValidHubUrl,
   bindIdentityFromJoinToken,
   collectNodeHealth,
   parseJoinToken,
   readNodeIdentity,
   resolveNodeDataDir,
+  updateNodeIdentityHubUrl,
+  validateJoinTokenBind,
   writeNodeIdentity,
   type HubSideFunctions,
   type NodeIdentity,

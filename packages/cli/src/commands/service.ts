@@ -2,7 +2,14 @@
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { installOsService, uninstallOsService, getOsServiceStatus, type OsServiceProfile, type OsServiceStatus } from '@helmx/env-io'
+import {
+  installOsService,
+  uninstallOsService,
+  getOsServiceStatus,
+  type OsServiceProfile,
+  type OsServiceStatus,
+  type ServiceOperationOptions,
+} from '@helmx/env-io'
 import { flagValue } from '../args.js'
 import { CliError } from '../errors.js'
 import { assertNoExtraPositionals, requirePositional, type CommandSpec } from './shared.js'
@@ -57,25 +64,68 @@ function hubServiceProfile(dataDir: string, explicitDataDir?: string): OsService
   }
 }
 
-async function runServiceAction(action: ServiceAction, ctx: Parameters<NonNullable<CommandSpec['run']>>[0], dataDirFlag: string | undefined): Promise<number> {
+export interface HubServiceActionOptions {
+  serviceEntry?: string
+  serviceOptions?: Partial<ServiceOperationOptions>
+  launcherRoot?: string
+  isAlive?: (pid: number) => boolean
+}
+
+async function stopLingeringHubIfPresent(
+  ctx: Parameters<NonNullable<CommandSpec['run']>>[0],
+  options: HubServiceActionOptions,
+): Promise<number | undefined> {
+  const launcher = await import('../launcher/index.js')
+  const root = options.launcherRoot ?? launcher.resolveInstallRoot(ctx.env)
+  const existing = await launcher.readPidRecord(root)
+  if (existing === null) return undefined
+  const io = options.isAlive !== undefined ? { ...ctx.io, isAlive: options.isAlive } : ctx.io
+  try {
+    const stopped = await launcher.stopHubGraceful(root, io)
+    return stopped.wasRunning ? stopped.pid : undefined
+  } catch (error) {
+    if (error instanceof launcher.UsageError) throw new CliError(error.message, error.code)
+    throw error
+  }
+}
+
+export async function runHubServiceAction(
+  action: ServiceAction,
+  ctx: Parameters<NonNullable<CommandSpec['run']>>[0],
+  dataDirFlag: string | undefined,
+  options: HubServiceActionOptions = {},
+): Promise<number> {
   const dataDir = dataDirFlag !== undefined ? path.resolve(ctx.cwd, dataDirFlag) : ctx.dataDir
-  const entry = resolveCliServiceEntry()
+  const entry = options.serviceEntry ?? resolveCliServiceEntry()
+  const serviceOpts = options.serviceOptions ?? {}
+
   if (action === 'install') {
+    let stoppedPreviousPid: number | undefined
     const result = await installOsService(entry, dataDir, hubServiceProfile(dataDir, dataDirFlag), {
-      env: ctx.env,
+      ...serviceOpts,
+      env: serviceOpts.env ?? ctx.env,
+      beforeStart: async () => {
+        if (serviceOpts.beforeStart !== undefined) await serviceOpts.beforeStart()
+        stoppedPreviousPid = await stopLingeringHubIfPresent(ctx, options)
+      },
     })
     if (!result.ok) {
       throw new CliError(result.message, 'service_error', 1, { action, ...result })
     }
     if (ctx.json) {
-      ctx.io.out(`${JSON.stringify({ action, ...result }, null, 2)}\n`)
+      ctx.io.out(
+        `${JSON.stringify({ action, ...result, ...(stoppedPreviousPid !== undefined ? { stoppedPreviousPid } : {}) }, null, 2)}\n`,
+      )
     } else {
       const lines = [
+        ...(stoppedPreviousPid !== undefined ? [`stopped previous hub (pid ${stoppedPreviousPid})`] : []),
         result.message,
         `config:  ${result.configPath}`,
         ...(result.targetPath !== undefined ? [`active:  ${result.targetPath}`] : []),
         ...(result.nodePath !== undefined ? [`node:    ${result.nodePath}`] : []),
         ...(result.platform !== 'win32' ? [`path:    ${result.envPath ?? '(not set)'}`] : []),
+        ...(result.startWarning !== undefined ? [`warn:    ${result.startWarning}`] : []),
+        ...(result.lingerWarning !== undefined ? [`warn:    ${result.lingerWarning}`] : []),
         'the service runs "helmx start" (foreground); the OS supervisor restarts it on failure and at login',
       ]
       ctx.io.out(`${lines.join('\n')}\n`)
@@ -83,18 +133,25 @@ async function runServiceAction(action: ServiceAction, ctx: Parameters<NonNullab
     return 0
   }
   if (action === 'uninstall') {
-    const result = await uninstallOsService(entry, dataDir, hubServiceProfile(dataDir))
+    const result = await uninstallOsService(entry, dataDir, hubServiceProfile(dataDir), serviceOpts)
     if (!result.ok) {
       throw new CliError(result.message, 'service_error', 1, { action, ...result })
     }
+    const stoppedPreviousPid = await stopLingeringHubIfPresent(ctx, options)
     if (ctx.json) {
-      ctx.io.out(`${JSON.stringify({ action, ...result }, null, 2)}\n`)
+      ctx.io.out(
+        `${JSON.stringify({ action, ...result, ...(stoppedPreviousPid !== undefined ? { stoppedPreviousPid } : {}) }, null, 2)}\n`,
+      )
     } else {
-      ctx.io.out(`${result.message}\n`)
+      const lines = [
+        ...(stoppedPreviousPid !== undefined ? [`stopped hub (pid ${stoppedPreviousPid})`] : []),
+        result.message,
+      ]
+      ctx.io.out(`${lines.join('\n')}\n`)
     }
     return 0
   }
-  const status: OsServiceStatus = await getOsServiceStatus(entry, dataDir, hubServiceProfile(dataDir))
+  const status: OsServiceStatus = await getOsServiceStatus(entry, dataDir, hubServiceProfile(dataDir), serviceOpts)
   if (ctx.json) {
     ctx.io.out(`${JSON.stringify({ action, ...status }, null, 2)}\n`)
     return 0
@@ -107,6 +164,7 @@ async function runServiceAction(action: ServiceAction, ctx: Parameters<NonNullab
       ? [`path:      ${status.envPath ?? '(not set)'}`]
       : []),
     `config:    ${status.configPath}`,
+    ...(status.lingerWarning !== undefined ? [`warn:      ${status.lingerWarning}`] : []),
   ]
   if (status.detail !== undefined && status.detail !== '') lines.push(status.detail)
   ctx.io.out(`${lines.join('\n')}\n`)
@@ -127,7 +185,7 @@ export const serviceCommands: CommandSpec[] = [
       }
       const value = flagValue<string>(ctx.flags, 'data-dir')
       if (value?.trim() === '') throw new CliError('--data-dir requires a non-empty value', 'invalid_flag_value')
-      return await runServiceAction(action as ServiceAction, ctx, value)
+      return await runHubServiceAction(action as ServiceAction, ctx, value)
     },
   },
 ]

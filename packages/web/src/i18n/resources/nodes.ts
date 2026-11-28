@@ -107,9 +107,13 @@ export const nodesMessages = {
     en: '1. Install node daemon (first time only, requires Node.js >= 24.12):',
     'zh-CN': '1. 安装节点客户端（首次需要，需 Node.js >= 24.12）：',
   },
+  'nodes.drawer.serviceInstallLabel': {
+    en: '2. Enroll and install as an auto-start service (recommended):',
+    'zh-CN': '2. 一步接入并安装为开机自启服务（推荐）：',
+  },
   'nodes.drawer.oneLineLabel': {
-    en: '2. Connect and start background daemon:',
-    'zh-CN': '2. 接入并后台启动守护进程：',
+    en: 'Or connect as a background daemon only (no OS service):',
+    'zh-CN': '或仅后台守护进程运行（不注册系统服务）：',
   },
   'nodes.drawer.hubUrlLabel': {
     en: 'Hub access address',

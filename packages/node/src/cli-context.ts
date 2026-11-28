@@ -35,6 +35,17 @@ export interface NodeCliIo {
   launcherPollMs?: number;
   /** Service install entrypoint override (defaults to compiled `dist/cli.js`). */
   serviceEntry?: string;
+  /** Service operation options override for testing (e.g. platform, execCommand, serviceHome, lingerDir). */
+  serviceOptions?: Partial<import('./daemon/service.js').NodeServiceSpecOptions>;
+  /** Registration preflight probe override for testing `service install --token`. */
+  probeRegistration?: (input: {
+    hubUrl: string;
+    token: string;
+    nodeId: string;
+    dataDir: string;
+  }) => Promise<{ registered: boolean; rejectReason?: string }>;
+  /** Timeout for registration preflight probe (defaults to 10_000ms). */
+  probeTimeoutMs?: number;
   /** Runtime install mode override for testing (defaults to `detectNodeInstallMode()`). */
   installMode?: NodeInstallMode;
 }

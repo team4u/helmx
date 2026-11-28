@@ -130,7 +130,10 @@ function printIssuedToken(io: Io, issued: NodeIssuedToken): void {
     'Install on the managed machine (first time only, requires Node.js >= 24.12):',
     `  ${guide.installCommand}`,
     '',
-    'Start and connect on the managed machine:',
+    'Enroll and install as a boot-start OS service (recommended):',
+    `  ${guide.serviceInstallCommand}`,
+    '',
+    'Or start as a background daemon only (no OS service):',
     `  ${guide.oneLineCommand}`,
   ]
   if (otherUrls.length > 0) {
@@ -145,9 +148,8 @@ function printIssuedToken(io: Io, issued: NodeIssuedToken): void {
   }
   lines.push(
     '',
-    'Optional next steps on the managed machine:',
+    'Optional diagnostics on the managed machine:',
     `  ${guide.doctorCommand.padEnd(27)}# verify identity permissions and Hub reachability`,
-    `  ${guide.serviceInstallCommand}   # auto-start on boot (launchd / systemd --user / schtasks)`,
   )
   if (guide.loopbackWarning) {
     lines.push(

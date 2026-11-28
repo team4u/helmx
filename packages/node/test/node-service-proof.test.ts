@@ -26,6 +26,7 @@ test('Windows registration uses Task Scheduler XML so args skip cmd expansion', 
   assert.match(spec.content, /<Command>C:\\Program Files\\node\.exe<\/Command>/)
   assert.ok(spec.content.includes('%USERPROFILE% &amp; $x'))
   assert.match(spec.content, /<ExecutionTimeLimit>PT0S<\/ExecutionTimeLimit>/)
+  assert.match(spec.content, /<RestartOnFailure><Interval>PT1M<\/Interval><Count>999<\/Count><\/RestartOnFailure>/)
   assert.equal(spec.installCmd.includes('/TR'), false)
 })
 

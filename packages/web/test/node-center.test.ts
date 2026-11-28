@@ -971,6 +971,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
 
     // Primary chips visible; LAN selected by default; virtual/loopback hidden until expanded
     assert.ok(container.textContent?.includes('listening on 0.0.0.0:3202'))
+    assert.ok(container.textContent?.includes('helmx-node service install --hub http://192.168.1.10:3202 --token <TOKEN>'))
     assert.ok(container.textContent?.includes('helmx-node start -d --hub http://192.168.1.10:3202 --token <TOKEN>'))
     assert.equal(container.textContent?.includes('172.17.0.1:3202'), false)
     assert.equal(container.textContent?.includes('127.0.0.1:3202'), false)
@@ -984,6 +985,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
     await act(async () => {
       hostChip.click()
     })
+    assert.ok(container.textContent?.includes('helmx-node service install --hub http://dev-box.local:3202 --token <TOKEN>'))
     assert.ok(container.textContent?.includes('helmx-node start -d --hub http://dev-box.local:3202 --token <TOKEN>'))
 
     // Expand More -> reveals docker0 virtual chip and loopback chip
@@ -1005,6 +1007,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
     await act(async () => {
       loChip.click()
     })
+    assert.ok(container.textContent?.includes('helmx-node service install --hub http://127.0.0.1:3202 --token <TOKEN>'))
     assert.ok(container.textContent?.includes('helmx-node start -d --hub http://127.0.0.1:3202 --token <TOKEN>'))
     assert.ok(container.textContent?.includes('Loopback address is selected'))
 
@@ -1021,6 +1024,7 @@ test('NodeDetailDrawer: interactive Hub address chips, More toggle, Custom URL i
     await act(async () => {
       typeIntoControl(customInput, 'https://hub.example.com')
     })
+    assert.ok(container.textContent?.includes('helmx-node service install --hub https://hub.example.com --token <TOKEN>'))
     assert.ok(container.textContent?.includes('helmx-node start -d --hub https://hub.example.com --token <TOKEN>'))
     assert.equal(container.textContent?.includes('Loopback address is selected'), false)
 

@@ -52,7 +52,7 @@
 | `helmx start -d` | 安装（如需）+ 后台常驻启动 |
 | `helmx stop` | 优雅停止：优先 Hub 控制通道（`~/.helmx/hub-control.json` + instanceId 校验，三平台一致），不可达时退回 pid 记录 `/proc` 身份证明；验证失败显式报错绝不盲发信号 |
 | `helmx restart` | 优雅停止后按粘性 launch 配置后台重启 |
-| `helmx service <install\|uninstall\|status>` | 注册/卸载/查询开机自启系统服务（launchd / systemd --user / schtasks），以前台 `helmx start` 运行、OS 监督器负责重启；macOS/Linux `install` 会快照当前 shell `PATH`（可通过 `PATH=... helmx service install` 自定义）、优先解析 `PATH` 中的稳定 `node` 符号链接，并在已安装时重载/重启服务（此前以 `-d` 启动需先 `stop`）；`status` 会展示已配置的 `PATH` |
+| `helmx service <install\|uninstall\|status>` | 注册/卸载/查询开机自启系统服务（launchd / systemd --user / schtasks），以前台 `helmx start` 运行、OS 监督器负责重启；macOS/Linux `install` 会快照当前 shell `PATH`（可通过 `PATH=... helmx service install` 自定义）、优先解析 `PATH` 中的稳定 `node` 符号链接；若此前已以 `-d` 运行或已安装服务，会自动先停止旧实例再由系统服务接管启动（`uninstall` 亦会收尾清理残留进程）；Windows 会在注册后尝试立即启动；Linux 会检查并在 `install`/`status` 如实提示 `systemd` 用户 `linger` 状态；`status` 会展示已配置的 `PATH` |
 | `helmx status` | 登录态 + 本机 Hub 快照（`--json` 附加 `localHub`：current/running/blocked/launch/日志路径；本机无安装根时不附加） |
 
 **`helmx update [--check] [--channel <tag>] [--version <ver>] [--tarball <path> --version <ver>]`** — 主动更新（`claude update` 语义：检查 → 校验暂存 → 空闲时切换重启；未安装时先安装并启动）。`--check` 只读查询不改状态；`--tarball` 从本地 payload tgz 安装（离线/内网，`--version` 必填）；`--force` 跳过空闲门控/重装/降级守卫。忙时（在跑会话、工具、压缩、排队输入）候选版本先暂存、当前版本继续服务，下次确认空闲再切。
@@ -152,7 +152,7 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 
 **`helmx nodes endpoints`** — 查看 Hub 监听摘要及全部可达接入地址（url/kind/interface/host 表格，`--json` 返回 `HubAccessInfo`）。
 
-**`helmx nodes issue <nodeId> [--hub <url>]`** — 签发接入令牌，明文 `<nodeId>:<secret>` 仅返回一次，并由服务端生成可直接复制的 `helmx-node start -d --hub ... --token ...` 命令（省略 `--hub` 时按非回环地址优先自动选取；若最终 Hub 地址为回环地址则显式警告）。
+**`helmx nodes issue <nodeId> [--hub <url>]`** — 签发接入令牌，明文 `<nodeId>:<secret>` 仅返回一次，并由服务端生成可直接复制的一步接入系统服务命令 `helmx-node service install --hub ... --token ...`（推荐）及后台守护命令 `helmx-node start -d --hub ... --token ...`（省略 `--hub` 时按非回环地址优先自动选取；若最终 Hub 地址为回环地址则显式警告）。
 
 **`helmx nodes remove <nodeId>`** — 注销节点并断开连接。
 
@@ -265,9 +265,9 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 
 **`helmx-node upgrade [--check] [--version <v>] [--registry <url>] [--force]`** — 自升级：`@helmx/node` 自升级 → 双阶段 SHA-512 校验 → 离线安装至不可变候选目录 → 金丝雀握手 → `upgradeCommit` 唯一提交点 → 失败自动回滚并写 `update-blocked.json` 隔离。
 
-**`helmx-node doctor`** — 无副作用只读自检：`node.json` 权限（0600）、运行账户权限（检测 root / 免密 sudo 风险）、Hub WebSocket 握手连通性与 RTT（不发送 `register`，不挤占在线会话）。
+**`helmx-node doctor`** — 无副作用只读自检：`node.json` 权限（0600）、运行账户权限（检测 root / 免密 sudo 风险）、Hub WebSocket 握手连通性与 RTT（不发送 `register`，不挤占在线会话），以及 Linux 已装 `helmx-node.service` 时的 `systemd` 用户 `linger` 状态。
 
-**`helmx-node service install / uninstall / status [--hub <url>]`** — 开机自启服务管理，跨平台映射：Linux `systemd --user`、macOS `launchd` Agent、Windows `schtasks`。macOS/Linux 在本机终端执行 `install` 时会快照当前 shell 的 `PATH`（可通过 `PATH=... helmx-node service install` 自定义）并优先解析稳定 `node` 符号链接，重装已运行服务会触发重载/重启（此前若以 `start -d` 启动需先 `stop`）；`status` 会显示已写入服务定义的 `PATH`。
+**`helmx-node service install [--hub <url>] [--token <token>] | uninstall | status`** — 开机自启服务管理，跨平台映射：Linux `systemd --user`、macOS `launchd` Agent、Windows `schtasks`。`install` 支持传入 `--hub` 与 `--token` 一步完成接入：先零落盘预检握手（被 Hub 明确拒绝即报错中止，网络暂不可达时继续安装并如实标注 `pending`），再安全接管此前运行的旧服务或 `-d` 守护进程，写入 `0600` 的 `node.json`（作为 `hubUrl` 唯一真源，明文密钥与 `--hub` 均不写入服务定义文件），最后注册并立即启动服务；未传 `--token` 时要求已绑定 `node.json`（显式 `--hub` 同步更新至 `node.json`）。macOS/Linux `install` 会快照当前终端 `PATH` 并优先解析稳定 `node` 符号链接；Windows 注册失败自动重启并在无交互会话时降级提示手动 `/Run`；Linux `install`/`status` 会检查并提示 `linger` 状态；`uninstall` 在注销服务后一并优雅停止残留守护进程；`status` 显示已写入服务定义的 `PATH`。
 
 ---
 

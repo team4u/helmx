@@ -942,6 +942,301 @@ test('installNodeService snapshots caller PATH and getNodeServiceStatus reads it
   assert.equal(status.envPath, customPath);
 });
 
+test('service install requires bound identity unless --token is passed, and rejects --token/--hub on uninstall/status', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('helmx-review-svc-unbound-');
+  const home = await tempDir('helmx-review-svc-unbound-home-');
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(home, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+  const cliEntry = path.join(dir, 'cli.js');
+  await fs.writeFile(cliEntry, '', 'utf8');
+  let execCalls = 0;
+  const execCommand: ServiceExec = {
+    run: async () => {
+      execCalls += 1;
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  };
+
+  const missing = await runCli(['service', 'install', '--data-dir', dir, '--json'], {
+    serviceEntry: cliEntry,
+    serviceOptions: { platform: 'linux', serviceHome: home, execCommand },
+  });
+  assert.equal(missing.code, 1);
+  assert.equal(JSON.parse(missing.err).error.code, 'missing_identity');
+  assert.equal(execCalls, 0, 'must not invoke OS service commands when identity is unbound');
+
+  for (const sub of ['uninstall', 'status']) {
+    for (const flag of ['--token', '--hub']) {
+      const bad = await runCli(['service', sub, flag, 'val', '--data-dir', dir, '--json'], { serviceEntry: cliEntry });
+      assert.equal(bad.code, 1);
+      assert.equal(JSON.parse(bad.err).error.code, 'usage_error');
+    }
+  }
+});
+
+test('service install --hub --token performs one-step preflight registration, omits secrets/--hub from unit, and preserves state on reject', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('helmx-review-svc-onestep-');
+  const home = await tempDir('helmx-review-svc-onestep-home-');
+  const lingerDir = path.join(dir, 'linger');
+  await fs.mkdir(lingerDir, { recursive: true });
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(home, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+  const cliEntry = path.join(dir, 'cli.js');
+  await fs.writeFile(cliEntry, '', 'utf8');
+  const execTrace: string[] = [];
+  const execCommand: ServiceExec = {
+    run: async (_cmd, args) => {
+      execTrace.push(args.join(' '));
+      if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  };
+
+  // 1. Rejected token fails BEFORE touching node.json or OS service
+  const rejected = await runCli(
+    ['service', 'install', '--hub', 'https://hub.example.com', '--token', 'edge-1:bad', '--data-dir', dir, '--json'],
+    {
+      serviceEntry: cliEntry,
+      serviceOptions: { platform: 'linux', nodePath: '/usr/bin/node', serviceHome: home, execCommand, lingerDir, lingerUsername: 'alice' },
+      probeRegistration: async () => ({ registered: false, rejectReason: 'invalid token' }),
+    },
+  );
+  assert.equal(rejected.code, 1);
+  assert.equal(JSON.parse(rejected.err).error.code, 'registration_rejected');
+  assert.equal(await fs.stat(path.join(dir, 'node.json')).then(() => true, () => false), false);
+  assert.equal(execTrace.length, 0);
+
+  // 2. Registered token writes 0600 node.json and installs clean unit without --token or --hub
+  const okRes = await runCli(
+    ['service', 'install', '--hub', 'https://hub.example.com', '--token', 'edge-1:good-secret', '--data-dir', dir, '--json'],
+    {
+      serviceEntry: cliEntry,
+      serviceOptions: { platform: 'linux', nodePath: '/usr/bin/node', serviceHome: home, execCommand, lingerDir, lingerUsername: 'alice' },
+      probeRegistration: async () => ({ registered: true }),
+    },
+  );
+  assert.equal(okRes.code, 0, okRes.err);
+  const okPayload = JSON.parse(okRes.out) as {
+    ok: boolean;
+    nodeId: string;
+    hubUrl: string;
+    registration: string;
+    lingerEnabled: boolean;
+    lingerWarning?: string;
+    content: string;
+  };
+  assert.equal(okPayload.ok, true);
+  assert.equal(okPayload.nodeId, 'edge-1');
+  assert.equal(okPayload.hubUrl, 'https://hub.example.com');
+  assert.equal(okPayload.registration, 'registered');
+  assert.equal(okPayload.lingerEnabled, false);
+  assert.match(okPayload.lingerWarning ?? '', /enable-linger alice/);
+  assert.equal(okPayload.content.includes('--token'), false, 'service file must never contain token');
+  assert.equal(okPayload.content.includes('--hub'), false, 'service file must keep node.json as single hubUrl source');
+  assert.equal(okPayload.content.includes('good-secret'), false, 'service file must never contain secret');
+  const saved = JSON.parse(await fs.readFile(path.join(dir, 'node.json'), 'utf8')) as { nodeId: string; token: string; hubUrl: string };
+  assert.deepEqual(saved, { nodeId: 'edge-1', token: 'edge-1:good-secret', hubUrl: 'https://hub.example.com' });
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(path.join(dir, 'node.json'))).mode & 0o777, 0o600);
+  }
+
+  // 3. Cross-nodeId conflict rejects before probing or modifying existing identity
+  let probed = false;
+  const mismatch = await runCli(
+    ['service', 'install', '--hub', 'https://hub.example.com', '--token', 'edge-2:other', '--data-dir', dir, '--json'],
+    {
+      serviceEntry: cliEntry,
+      serviceOptions: { platform: 'linux', nodePath: '/usr/bin/node', serviceHome: home, execCommand, lingerDir, lingerUsername: 'alice' },
+      probeRegistration: async () => {
+        probed = true;
+        return { registered: true };
+      },
+    },
+  );
+  assert.equal(mismatch.code, 1);
+  assert.equal(probed, false);
+  assert.equal((JSON.parse(await fs.readFile(path.join(dir, 'node.json'), 'utf8')) as { nodeId: string }).nodeId, 'edge-1');
+
+  // 4. Unreachable Hub during preflight (registered=false, no rejectReason) succeeds with registration=pending
+  const dirPending = await tempDir('helmx-review-svc-pending-');
+  t.after(async () => {
+    await fs.rm(dirPending, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+  const pendingRes = await runCli(
+    ['service', 'install', '--hub', 'https://hub.example.com', '--token', 'edge-p:sec', '--data-dir', dirPending, '--json'],
+    {
+      serviceEntry: cliEntry,
+      serviceOptions: { platform: 'linux', nodePath: '/usr/bin/node', serviceHome: home, execCommand, lingerDir, lingerUsername: 'alice' },
+      probeRegistration: async () => ({ registered: false }),
+    },
+  );
+  assert.equal(pendingRes.code, 0, pendingRes.err);
+  assert.equal((JSON.parse(pendingRes.out) as { registration: string }).registration, 'pending');
+});
+
+test('service install/uninstall seamlessly stops standalone daemon, refuses unreachable PID, preserves/updates node.json hubUrl, and surfaces linger status', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('helmx-review-svc-takeover-');
+  const home = await tempDir('helmx-review-svc-takeover-home-');
+  const lingerDir = path.join(dir, 'linger');
+  await fs.mkdir(lingerDir, { recursive: true });
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(home, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+  const cliEntry = path.join(dir, 'cli.js');
+  await fs.writeFile(cliEntry, '', 'utf8');
+  await bindIdentityFromJoinToken(dir, 'takeover-1:sec', 'https://bound.example.com');
+
+  const { controlEndpoint, createControlServer } = await import('../src/control.js');
+  const instanceId = 'deadbeef'.repeat(4);
+  const endpoint = controlEndpoint(dir, instanceId, 'helmx-node');
+  let stopCalled = 0;
+  let mockAlive = true;
+  const controlServer = createControlServer({
+    endpoint,
+    instanceId,
+    onStatus: () => ({ pid: process.pid, state: 'registered', installMode: 'source' }),
+    onStop: async () => {
+      stopCalled += 1;
+      mockAlive = false;
+    },
+  });
+  await controlServer.listening;
+  t.after(() => controlServer.close(), { timeout: 60_000 });
+  await fs.writeFile(path.join(dir, 'node.pid'), JSON.stringify({ pid: process.pid, instanceId, endpoint }), 'utf8');
+
+  const execCommand: ServiceExec = {
+    run: async (_cmd, args) => {
+      if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  };
+
+  // 1. Install without --token stops standalone daemon, ignores ambient HELMX_HUB_URL, and keeps unit clean
+  const installRes = await runCli(
+    ['service', 'install', '--data-dir', dir, '--json'],
+    {
+      env: { ...sanitizedHostEnv(), HELMX_HUB_URL: 'https://ambient-ignored.example.com' },
+      isAlive: () => mockAlive,
+      serviceEntry: cliEntry,
+      serviceOptions: {
+        platform: 'linux',
+        nodePath: '/usr/bin/node',
+        serviceHome: home,
+        lingerDir,
+        lingerUsername: 'alice',
+        execCommand,
+      },
+    },
+  );
+  assert.equal(installRes.code, 0, installRes.err);
+  const installJson = JSON.parse(installRes.out) as {
+    ok: boolean;
+    hubUrl: string;
+    stoppedPreviousPid?: number;
+    content: string;
+    lingerEnabled?: boolean;
+  };
+  assert.equal(installJson.ok, true);
+  assert.equal(installJson.hubUrl, 'https://bound.example.com');
+  assert.equal(installJson.stoppedPreviousPid, process.pid);
+  assert.equal(installJson.lingerEnabled, false);
+  assert.equal(installJson.content.includes('--hub'), false);
+  assert.equal(stopCalled, 1);
+  assert.equal(await fs.stat(path.join(dir, 'node.pid')).then(() => true, () => false), false);
+
+  // 2. Explicit --hub without --token updates node.json (not the service unit)
+  const updateHubRes = await runCli(
+    ['service', 'install', '--hub', 'https://rebound.example.com', '--data-dir', dir, '--json'],
+    {
+      serviceEntry: cliEntry,
+      serviceOptions: {
+        platform: 'linux',
+        nodePath: '/usr/bin/node',
+        serviceHome: home,
+        lingerDir,
+        lingerUsername: 'alice',
+        execCommand,
+      },
+    },
+  );
+  assert.equal(updateHubRes.code, 0, updateHubRes.err);
+  const updateHubJson = JSON.parse(updateHubRes.out) as { hubUrl: string; content: string };
+  assert.equal(updateHubJson.hubUrl, 'https://rebound.example.com');
+  assert.equal(updateHubJson.content.includes('--hub'), false);
+  assert.equal(
+    (JSON.parse(await fs.readFile(path.join(dir, 'node.json'), 'utf8')) as { hubUrl: string }).hubUrl,
+    'https://rebound.example.com',
+  );
+
+  // 3. service status prints Linux linger warning in human output and lingerEnabled=false in --json
+  const statusHuman = await runCli(['service', 'status', '--data-dir', dir], {
+    serviceEntry: cliEntry,
+    serviceOptions: {
+      platform: 'linux',
+      serviceHome: home,
+      lingerDir,
+      lingerUsername: 'alice',
+      execCommand: { run: async () => ({ code: 0, stdout: 'active', stderr: '' }) },
+    },
+  });
+  assert.equal(statusHuman.code, 0, statusHuman.err);
+  assert.match(statusHuman.out, /warn:\s+systemd user lingering is disabled for alice/);
+
+  // 4. service uninstall stops lingering daemon (e.g. Windows orphan) and clears node.pid
+  const orphanEndpoint = controlEndpoint(dir, 'cafebabe'.repeat(4), 'helmx-node');
+  let orphanAlive = true;
+  const orphanServer = createControlServer({
+    endpoint: orphanEndpoint,
+    instanceId: 'cafebabe'.repeat(4),
+    onStatus: () => ({ pid: process.pid, state: 'registered', installMode: 'source' }),
+    onStop: async () => {
+      orphanAlive = false;
+    },
+  });
+  await orphanServer.listening;
+  t.after(() => orphanServer.close(), { timeout: 60_000 });
+  await fs.writeFile(
+    path.join(dir, 'node.pid'),
+    JSON.stringify({ pid: process.pid, instanceId: 'cafebabe'.repeat(4), endpoint: orphanEndpoint }),
+    'utf8',
+  );
+  const uninstallRes = await runCli(['service', 'uninstall', '--data-dir', dir, '--json'], {
+    isAlive: () => orphanAlive,
+    serviceEntry: cliEntry,
+    serviceOptions: { platform: 'linux', serviceHome: home, execCommand },
+  });
+  assert.equal(uninstallRes.code, 0, uninstallRes.err);
+  assert.equal((JSON.parse(uninstallRes.out) as { stoppedPreviousPid?: number }).stoppedPreviousPid, process.pid);
+  assert.equal(await fs.stat(path.join(dir, 'node.pid')).then(() => true, () => false), false);
+
+  // 5. Unreachable control channel with live PID aborts install before writing service files
+  const deadHome = await tempDir('helmx-review-svc-refuse-home-');
+  t.after(async () => {
+    await fs.rm(deadHome, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+  await fs.writeFile(
+    path.join(dir, 'node.pid'),
+    JSON.stringify({ pid: 777_777, instanceId: '00112233'.repeat(4), endpoint: path.join(dir, 'missing.sock') }),
+    'utf8',
+  );
+  const refused = await runCli(['service', 'install', '--data-dir', dir, '--json'], {
+    isAlive: (pid) => pid === 777_777,
+    serviceEntry: cliEntry,
+    serviceOptions: { platform: 'linux', serviceHome: deadHome, execCommand },
+  });
+  assert.equal(refused.code, 1);
+  assert.match(JSON.parse(refused.err).error.message, /refusing to signal an unverified process/);
+  assert.equal(
+    await fs.stat(path.join(deadHome, '.config/systemd/user/helmx-node.service')).then(() => true, () => false),
+    false,
+  );
+});
+
 test('isDirectRun resolves real path when invoked via pnpm symlink (bin smoke)', { timeout: 60_000 }, async () => {
   const selfPath = new URL(import.meta.url).pathname;
   assert.equal(isDirectRun(selfPath), false, 'test file is not the CLI entry');

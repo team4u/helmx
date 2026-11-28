@@ -122,6 +122,7 @@ test('nodes issue: POST /api/nodes/issue {nodeId}; --json prints full object, hu
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /dev-1:sec-abc/)
   assert.match(human.out, /npm install -g @helmx\/node/)
+  assert.match(human.out, /helmx-node service install --hub http:\/\/127\.0\.0\.1:3202 --token dev-1:sec-abc/)
   assert.match(human.out, /helmx-node start -d --hub http:\/\/127\.0\.0\.1:3202 --token dev-1:sec-abc/)
   assert.match(human.out, /loopback address/i)
 
@@ -139,6 +140,7 @@ test('nodes issue: POST /api/nodes/issue {nodeId}; --json prints full object, hu
   )
   assert.equal(withHub.code, 0, withHub.err)
   assert.deepEqual(ipv6Hub.hits.at(-1)?.body, { nodeId: 'dev-1', hubUrl: 'http://[::1]:3202' })
+  assert.match(withHub.out, /helmx-node service install --hub 'http:\/\/\[::1\]:3202' --token dev-1:sec-v6/)
   assert.match(withHub.out, /helmx-node start -d --hub 'http:\/\/\[::1\]:3202' --token dev-1:sec-v6/)
 
   // Missing connectGuide in human mode fails explicitly rather than fabricating fallback commands
@@ -188,6 +190,7 @@ test('nodes issue with hubAccess: chooses reachable primary URL, lists alternati
 
   const human = await runCliCaptured(['nodes', 'issue', 'gpu-1'], env)
   assert.equal(human.code, 0, human.err)
+  assert.match(human.out, /helmx-node service install --hub http:\/\/192\.168\.1\.10:3202 --token gpu-1:sec-xyz/)
   assert.match(human.out, /helmx-node start -d --hub http:\/\/192\.168\.1\.10:3202 --token gpu-1:sec-xyz/)
   assert.match(human.out, /Other reachable Hub URLs \(listening on 0\.0\.0\.0:3202\):/)
   assert.match(human.out, /http:\/\/100\.88\.1\.5:3202\s+\(vpn, tailscale0\)/)

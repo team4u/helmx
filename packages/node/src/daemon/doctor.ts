@@ -9,17 +9,19 @@
  *    immediately **without sending `register`** (which would evict a live daemon session).
  */
 
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { WebSocket } from 'ws';
+import { checkLinuxLinger } from '@helmx/env-io';
 import { readNodeIdentity, resolveNodeDataDir } from './index.js';
 
 export type NodeDoctorCheckStatus = 'ok' | 'warn' | 'error' | 'info';
 
 export interface NodeDoctorCheck {
-  id: 'identity' | 'privilege' | 'hub';
+  id: 'identity' | 'privilege' | 'hub' | 'service';
   status: NodeDoctorCheckStatus;
   message: string;
   details?: Record<string, unknown>;
@@ -41,6 +43,14 @@ export interface NodeDoctorOptions {
   checkPrivilege?: () => Promise<{ isRoot: boolean; passwordlessSudo: boolean }>;
   /** Hub WebSocket probe timeout in ms (defaults to 5000). */
   connectTimeoutMs?: number;
+  /** Test-only override for OS platform when checking systemd user lingering. */
+  platform?: NodeJS.Platform;
+  /** Test-only override for user home directory when locating systemd unit file. */
+  serviceHome?: string;
+  /** Test-only override for `/var/lib/systemd/linger`. */
+  lingerDir?: string;
+  /** Test-only override for username checked under `lingerDir`. */
+  lingerUsername?: string;
 }
 
 const SUDO_PROBE_TIMEOUT_MS = 1_500;
@@ -89,7 +99,7 @@ async function checkIdentity(dataDir: string): Promise<NodeDoctorCheck & { ident
     return {
       id: 'identity',
       status: 'error',
-      message: `node identity file is unreadable (${error instanceof Error ? error.message : String(error)}); inspect and remove ${file}, then re-bind with helmx-node start -d --hub <hubUrl> --token <token>`,
+      message: `node identity file is unreadable (${error instanceof Error ? error.message : String(error)}); inspect and remove ${file}, then re-bind with helmx-node service install --hub <hubUrl> --token <token> (or helmx-node start -d --hub <hubUrl> --token <token>)`,
       identity,
     };
   }
@@ -97,7 +107,7 @@ async function checkIdentity(dataDir: string): Promise<NodeDoctorCheck & { ident
     return {
       id: 'identity',
       status: 'error',
-      message: `node identity file not found at ${file}; bind a JOIN token first with helmx-node start -d --hub <hubUrl> --token <token>`,
+      message: `node identity file not found at ${file}; bind a JOIN token first with helmx-node service install --hub <hubUrl> --token <token> (or helmx-node start -d --hub <hubUrl> --token <token>)`,
       identity,
     };
   }
@@ -258,10 +268,41 @@ export async function runNodeDoctor(options: NodeDoctorOptions = {}): Promise<No
       message:
         identity === null
           ? 'identity invalid; skipping Hub reachability probe'
-          : 'Hub URL not configured (pass --hub, set HELMX_HUB_URL, or bind via helmx-node start -d --hub <hubUrl> --token <token>)',
+          : 'Hub URL not configured (pass --hub, set HELMX_HUB_URL, or bind via helmx-node service install --hub <hubUrl> --token <token>)',
     });
   } else {
     checks.push(await checkHub(hubUrl, identity.nodeId, connectTimeoutMs));
+  }
+
+  const platform = options.platform ?? process.platform;
+  if (platform === 'linux') {
+    const serviceHome = options.serviceHome ?? os.homedir();
+    const unitPath = path.join(serviceHome, '.config', 'systemd', 'user', 'helmx-node.service');
+    const unitExists = await fs.stat(unitPath).then(() => true, () => false);
+    if (unitExists) {
+      const linger = await checkLinuxLinger({
+        platform,
+        ...(options.lingerDir !== undefined ? { lingerDir: options.lingerDir } : {}),
+        ...(options.lingerUsername !== undefined ? { username: options.lingerUsername } : {}),
+      });
+      if (linger !== undefined) {
+        checks.push(
+          linger.enabled
+            ? {
+                id: 'service',
+                status: 'ok',
+                message: `systemd user lingering is enabled for ${linger.username}`,
+                details: { username: linger.username, lingerEnabled: true },
+              }
+            : {
+                id: 'service',
+                status: 'warn',
+                message: linger.warning!,
+                details: { username: linger.username, lingerEnabled: false },
+              },
+        );
+      }
+    }
   }
 
   return {
