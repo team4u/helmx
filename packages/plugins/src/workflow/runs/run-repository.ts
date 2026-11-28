@@ -17,6 +17,7 @@ import * as fsPromises from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   compareCodeUnit,
+  errorMessageOf,
   HelmxError,
   isValidNodeId,
   redactJsonValue,
@@ -48,9 +49,7 @@ export function newRunId(): string {
   return `wf_${randomUUID().replaceAll('-', '').slice(0, 12)}`
 }
 
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
+export const errorMessage = errorMessageOf
 
 function truncateText(text: string, maxChars: number): string {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`

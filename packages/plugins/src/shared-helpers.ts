@@ -3,12 +3,15 @@
  */
 import {
   HelmxError,
+  errorMessageOf,
   isJsonObject,
   type ConversationSummary,
   type HelmxHostApi,
   type PluginActionContext,
   type PluginKvHandle,
 } from '@helmx/protocol'
+
+export { errorMessageOf }
 
 const isPositiveInt = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
@@ -17,11 +20,6 @@ const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
   value !== null &&
   (typeof value === 'object' || typeof value === 'function') &&
   typeof (value as { then?: unknown }).then === 'function'
-
-/** Extract a human-readable string message from an unknown thrown value. */
-export function errorMessageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
 
 /** True when `err` represents a missing conversation/resource (`status === 404` or `code === 'not_found'`). */
 export function isConversationNotFoundError(err: unknown): err is HelmxError {

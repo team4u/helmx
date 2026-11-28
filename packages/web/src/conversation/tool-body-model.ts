@@ -12,6 +12,7 @@
  *   separately labeled cumulative durations — eligible model-response time and tool execution time).
  */
 
+import { isRecord } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { FoldableStep, ToolResultTruncation, ToolTrace } from './timeline-model.js'
 import { languageFromFilename } from './code-language.js'
@@ -22,8 +23,7 @@ import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
 // ---------------------------------------------------------------------------
 
 export function asRecord(value: unknown): Record<string, unknown> | undefined {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
-  return value as Record<string, unknown>
+  return isRecord(value) ? value : undefined
 }
 
 function stringField(record: Record<string, unknown> | undefined, key: string): string | undefined {

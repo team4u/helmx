@@ -4,6 +4,8 @@
 import {
   HelmxError,
   MODEL_TIER_DESCRIPTION_MAX_LENGTH,
+  formatModelShortName,
+  isRecord,
   isValidModelTierId,
   parseModelTierRef,
   type ConversationScope,
@@ -345,16 +347,22 @@ export function normalizeMaxExecutionSteps(raw: unknown, fallback = ORCHESTRATOR
   return raw
 }
 
-export function formatOrchestratorModelShortName(modelRef: string | undefined): string {
-  if (!modelRef) return ''
-  const trimmed = modelRef.trim()
-  if (!trimmed) return ''
-  if (trimmed.startsWith('tier/') && trimmed.length > 'tier/'.length) {
-    return trimmed
-  }
-  const slash = trimmed.lastIndexOf('/')
-  return slash >= 0 && slash < trimmed.length - 1 ? trimmed.slice(slash + 1) : trimmed
+export { formatModelShortName as formatOrchestratorModelShortName }
+
+export interface ResolvedOrchestratorModel {
+  readonly model: string
+  readonly thinkingLevel?: string
 }
+
+export interface ExternalTierResolver {
+  readonly externalTiers: Readonly<Record<string, ModelTierSpec>>
+  resolve(
+    modelRef: string,
+    explicitThinkingLevel: string | undefined,
+  ): ResolvedOrchestratorModel | undefined
+}
+
+const UNDEFINED_THINKING_SENTINEL = '\u0001'
 
 /**
  * Collect concrete external `ModelTierSpec` definitions from all non-Orchestrator providers
@@ -372,7 +380,7 @@ export function collectExternalTierMap(
     } catch {
       continue
     }
-    if (!tiers || typeof tiers !== 'object') continue
+    if (!isRecord(tiers)) continue
     for (const [tierId, spec] of Object.entries(tiers)) {
       if (!spec || typeof spec.model !== 'string' || !spec.model.trim()) continue
       // External tier entries must resolve to concrete provider/model refs (never nested tier/<id>).
@@ -391,7 +399,7 @@ export function resolveOrchestratorModelThroughExternalTiers(
   modelRef: string,
   explicitThinkingLevel: string | undefined,
   externalTiers: Readonly<Record<string, ModelTierSpec>>,
-): { model: string; thinkingLevel?: string } | undefined {
+): ResolvedOrchestratorModel | undefined {
   const tierId = parseModelTierRef(modelRef)
   if (tierId === undefined) {
     return {
@@ -405,5 +413,55 @@ export function resolveOrchestratorModelThroughExternalTiers(
   return {
     model: entry.model,
     ...(thinking !== undefined ? { thinkingLevel: thinking } : {}),
+  }
+}
+
+/**
+ * Build a per-snapshot memoizing resolver over an `externalTiers` map so batch projections
+ * (mounted model tiers, list/search item views, multi-conversation sessionDoc syncs) resolve
+ * each `(modelRef, explicitThinkingLevel)` and external `tierId` lookup at most once per snapshot.
+ */
+export function createExternalTierResolver(
+  externalTiers: Readonly<Record<string, ModelTierSpec>>,
+): ExternalTierResolver {
+  const resolvedCache = new Map<string, ResolvedOrchestratorModel | undefined>()
+  const tierEntryCache = new Map<string, ModelTierSpec | undefined>()
+
+  const lookupTierEntry = (tierId: string): ModelTierSpec | undefined => {
+    if (tierEntryCache.has(tierId)) {
+      return tierEntryCache.get(tierId)
+    }
+    const entry = Object.hasOwn(externalTiers, tierId) ? externalTiers[tierId] : undefined
+    tierEntryCache.set(tierId, entry)
+    return entry
+  }
+
+  return {
+    externalTiers,
+    resolve(modelRef, explicitThinkingLevel) {
+      const cacheKey = `${modelRef}\0${explicitThinkingLevel ?? UNDEFINED_THINKING_SENTINEL}`
+      if (resolvedCache.has(cacheKey)) {
+        return resolvedCache.get(cacheKey)
+      }
+      const tierId = parseModelTierRef(modelRef)
+      let result: ResolvedOrchestratorModel | undefined
+      if (tierId === undefined) {
+        result = {
+          model: modelRef,
+          ...(explicitThinkingLevel !== undefined ? { thinkingLevel: explicitThinkingLevel } : {}),
+        }
+      } else {
+        const entry = lookupTierEntry(tierId)
+        if (entry !== undefined) {
+          const thinking = explicitThinkingLevel ?? entry.thinkingLevel
+          result = {
+            model: entry.model,
+            ...(thinking !== undefined ? { thinkingLevel: thinking } : {}),
+          }
+        }
+      }
+      resolvedCache.set(cacheKey, result)
+      return result
+    },
   }
 }

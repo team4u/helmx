@@ -9,6 +9,7 @@ import {
   PROFILE_STARTERS_MAX_ITEMS,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   PROFILE_STARTER_PROMPT_MAX_LENGTH,
+  formatModelShortName,
   isValidCoreOwnerId,
 } from '@helmx/protocol/browser'
 import { assetsApi } from '../lib/api.js'
@@ -56,11 +57,8 @@ export function resolveProfileModel(p: Profile): string | undefined {
  * path is preserved in hover titles and the detail drawer.
  */
 export function formatShortModelName(model: string | undefined): string | undefined {
-  if (model === undefined) return undefined
-  const trimmed = model.trim()
-  if (trimmed === '') return undefined
-  const slashIdx = trimmed.lastIndexOf('/')
-  return slashIdx >= 0 && slashIdx < trimmed.length - 1 ? trimmed.slice(slashIdx + 1) : trimmed
+  const short = formatModelShortName(model)
+  return short !== '' ? short : undefined
 }
 
 /** Filter the profile list by search query and category tab. */

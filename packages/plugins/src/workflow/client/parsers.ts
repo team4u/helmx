@@ -3,6 +3,7 @@
  * (zero React/DOM dependencies; strict validation at every external boundary).
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
+import { formatModelShortName } from '@helmx/plugin-client'
 import type { ConversationEntry, ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
 import {
   buildWorkflowEditRequestLines,
@@ -72,11 +73,8 @@ export function stringifyPretty(value: unknown): string | undefined {
 }
 
 export function formatShortModelName(model: string | undefined): string | undefined {
-  if (model === undefined) return undefined
-  const trimmed = model.trim()
-  if (trimmed === '') return undefined
-  const slash = trimmed.lastIndexOf('/')
-  return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
+  const short = formatModelShortName(model)
+  return short !== '' ? short : undefined
 }
 
 export function isPlaceholderRunName(name: string | undefined, runId?: string): boolean {

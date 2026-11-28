@@ -14,12 +14,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   COMPOSER_STATUS_SLOT,
+  HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
+  formatModelShortName as protocolFormatModelShortName,
   type BeforeTurnHookPayload,
   type ConversationSummary,
   type HostModelsSlice,
   type ModelTiersCapability,
   type ModelTierSpec,
+  type PluginSearchProvider,
   type PluginToolResultEnvelope,
   type PluginToolSpec,
   type Profile,
@@ -46,6 +49,8 @@ import {
 import {
   assertOrchestratorId,
   collectExternalTierMap,
+  createExternalTierResolver,
+  formatOrchestratorModelShortName,
   normalizeMaxExecutionSteps,
   normalizeOrchestratorModelRef,
   normalizeOrchestratorName,
@@ -758,6 +763,152 @@ test('atomic transition: handlePlanApproved, executeExitPlanModeTool, and clearR
     assert.notEqual(handedBack.isError, true)
     assert.equal(env.kvStore.get(ORCHESTRATOR_PLUGIN_ID, 'states', '1'), undefined)
     assert.equal(readSession()?.phase, 'planning')
+  } finally {
+    await env.close()
+  }
+})
+
+test('createExternalTierResolver: memoizes tier lookups, negative misses, and snapshots across batch projections', TIMEOUT, async () => {
+  assert.equal(
+    formatOrchestratorModelShortName,
+    protocolFormatModelShortName,
+    'orchestrator must re-export canonical @helmx/protocol formatModelShortName',
+  )
+
+  // 1. Direct resolver unit check with Proxy counting own-property/get accesses on externalTiers
+  let propertyLookups = 0
+  const rawExternalTiers: Record<string, ModelTierSpec> = {
+    architect: { model: 'faux/flagship', thinkingLevel: 'high' },
+    coder: { model: 'faux/coder', thinkingLevel: 'low' },
+  }
+  const trackedTiers = new Proxy(rawExternalTiers, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'string') propertyLookups += 1
+      return Reflect.get(target, prop, receiver) as ModelTierSpec | undefined
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      if (typeof prop === 'string') propertyLookups += 1
+      return Reflect.getOwnPropertyDescriptor(target, prop)
+    },
+  })
+
+  const resolver = createExternalTierResolver(trackedTiers)
+  const firstCoder = resolver.resolve('tier/coder', undefined)
+  assert.deepEqual(firstCoder, { model: 'faux/coder', thinkingLevel: 'low' })
+  const lookupsAfterFirstCoder = propertyLookups
+  assert.ok(lookupsAfterFirstCoder > 0)
+
+  // Repeated identical resolution returns cached object reference with zero extra property accesses.
+  for (let i = 0; i < 5; i++) {
+    assert.equal(resolver.resolve('tier/coder', undefined), firstCoder)
+  }
+  assert.equal(propertyLookups, lookupsAfterFirstCoder)
+
+  // Distinct explicit thinking level for the same tier reuses cached tier entry (still zero extra property accesses).
+  const coderHigh = resolver.resolve('tier/coder', 'high')
+  assert.deepEqual(coderHigh, { model: 'faux/coder', thinkingLevel: 'high' })
+  assert.equal(resolver.resolve('tier/coder', 'high'), coderHigh)
+  assert.equal(propertyLookups, lookupsAfterFirstCoder)
+
+  // Negative miss for missing tier is also memoized.
+  assert.equal(resolver.resolve('tier/missing', undefined), undefined)
+  const lookupsAfterMiss = propertyLookups
+  assert.equal(resolver.resolve('tier/missing', undefined), undefined)
+  assert.equal(resolver.resolve('tier/missing', 'medium'), undefined)
+  assert.equal(propertyLookups, lookupsAfterMiss)
+
+  // Concrete model refs resolve and cache without touching externalTiers at all.
+  const concrete = resolver.resolve('faux/fast', 'medium')
+  assert.deepEqual(concrete, { model: 'faux/fast', thinkingLevel: 'medium' })
+  assert.equal(resolver.resolve('faux/fast', 'medium'), concrete)
+  assert.equal(propertyLookups, lookupsAfterMiss)
+
+  // A new snapshot resolver sees updated external tiers immediately without stale carryover.
+  const nextResolver = createExternalTierResolver({
+    ...rawExternalTiers,
+    coder: { model: 'faux/fast', thinkingLevel: 'medium' },
+  })
+  assert.deepEqual(nextResolver.resolve('tier/coder', undefined), { model: 'faux/fast', thinkingLevel: 'medium' })
+
+  // 2. Manager batch operations snapshot external tiers once per operation (not O(items) or O(conversations))
+  const conversations = [1, 2, 3, 4, 5].map((id) =>
+    makeConversationSummary({
+      id,
+      model: 'faux/flagship',
+      modelOverride: `tier/pair_${(id % 3) + 1}`,
+      effectiveModelRef: `tier/pair_${(id % 3) + 1}`,
+    }),
+  )
+  const env = await openOrchestratorUnitHost({ conversations })
+  try {
+    let getTiersCalls = 0
+    let externalTiers: Record<string, ModelTierSpec> = {
+      architect: { model: 'faux/flagship', thinkingLevel: 'high' },
+      coder: { model: 'faux/coder', thinkingLevel: 'low' },
+    }
+    const externalListeners = new Set<() => void>()
+    await env.host.register({
+      id: 'test:counted-tiers',
+      name: 'Counted Tiers',
+      definePlugin(ctx) {
+        ctx.provide<ModelTiersCapability>('helmx.model-tiers', {
+          getTiers: () => {
+            getTiersCalls += 1
+            return externalTiers
+          },
+          onChanged: (listener) => {
+            externalListeners.add(listener)
+            return () => externalListeners.delete(listener)
+          },
+        })
+      },
+    })
+
+    for (const id of ['pair_1', 'pair_2', 'pair_3']) {
+      await env.host.invokeAction(ORCHESTRATOR_PLUGIN_ID, 'set', {
+        id,
+        name: `Pair ${id}`,
+        plannerModel: 'tier/architect',
+        executorModel: 'tier/coder',
+      })
+    }
+
+    // list across 3 items reads external tiers exactly once.
+    getTiersCalls = 0
+    const listed = (await env.host.invokeAction(ORCHESTRATOR_PLUGIN_ID, 'list', {})) as {
+      items: Array<{ id: string; resolvedPlannerModel?: string; resolvedExecutorModel?: string }>
+    }
+    assert.equal(listed.items.length, 3)
+    assert.equal(getTiersCalls, 1, 'listItems must snapshot externalTiers once across all orchestrator items')
+
+    // search across 3 items reads external tiers exactly once.
+    getTiersCalls = 0
+    const searchProvider = env.host
+      .consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)
+      .find((c) => c.pluginId === ORCHESTRATOR_PLUGIN_ID)?.impl
+    assert.ok(searchProvider)
+    const searchResults = await searchProvider.search({ query: 'pair', limit: 10 }, new AbortController().signal)
+    assert.equal(searchResults.length, 3)
+    assert.equal(getTiersCalls, 1, 'searchItems must snapshot externalTiers once across all candidates')
+
+    // External tier change cascading across 3 items + 5 conversations reads external tiers exactly once.
+    getTiersCalls = 0
+    externalTiers = {
+      architect: { model: 'faux/flagship', thinkingLevel: 'high' },
+      coder: { model: 'faux/fast', thinkingLevel: 'medium' },
+    }
+    for (const fn of externalListeners) fn()
+    assert.equal(
+      getTiersCalls,
+      1,
+      'external tier change cascade must share one snapshot across mounted tiers and all conversation sessionDocs',
+    )
+    for (const id of [1, 2, 3, 4, 5]) {
+      const doc = env.host.getPublicSessionDoc(ORCHESTRATOR_PLUGIN_ID, ORCHESTRATOR_SESSION_DOC, id)
+        .value as OrchestratorSessionView | null
+      assert.equal(doc?.executorModel, 'faux/fast')
+      assert.equal(doc?.executorThinkingLevel, 'medium')
+    }
   } finally {
     await env.close()
   }

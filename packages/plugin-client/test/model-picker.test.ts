@@ -34,7 +34,11 @@ import { test } from 'node:test'
 import { act } from 'react'
 import * as ReactDOMClient from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
-import { PLUGIN_CLIENT_SHARED_EXPORTS, type HostModelsSlice } from '@helmx/protocol'
+import {
+  PLUGIN_CLIENT_SHARED_EXPORTS,
+  formatModelShortName as protocolFormatModelShortName,
+  type HostModelsSlice,
+} from '@helmx/protocol'
 import * as SDK from '../src/index.js'
 import { ModelPickerControl, type ModelPickerControlProps } from '../src/ui/ModelPicker.js'
 import {
@@ -97,6 +101,7 @@ test('model picker symbols are in the protocol manifest and really exported (bid
 })
 
 test('formatModelShortName / formatModelRowDisplay: nested route prefixes move to the source line', { timeout: 60_000 }, () => {
+  assert.equal(formatModelShortName, protocolFormatModelShortName, 'model-picker must re-export canonical @helmx/protocol formatModelShortName')
   assert.equal(formatModelShortName('anthropic/claude-3-7-sonnet'), 'claude-3-7-sonnet')
   assert.equal(formatModelShortName('magpie/auto/glm-5.3'), 'glm-5.3')
   assert.equal(formatModelShortName('tier/architect'), 'tier/architect')

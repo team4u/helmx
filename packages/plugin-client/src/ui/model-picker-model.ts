@@ -5,7 +5,9 @@
  * app re-exports instead of keeping a private copy.
  */
 import { useEffect, useRef } from 'react'
-import { MODEL_TIER_PREFIX, parseModelTierRef, type HostModelsSlice } from '@helmx/protocol/browser'
+import { formatModelShortName, parseModelTierRef, type HostModelsSlice } from '@helmx/protocol/browser'
+
+export { formatModelShortName }
 
 /** Host composer/standby panel identity (the `data-helmx-panel` DOM convention). */
 export type HelmxPanel = 'primary' | 'split'
@@ -28,21 +30,6 @@ export interface HelmxShortcutEventDetail {
     | string
   panel: HelmxPanel | 'drawer'
   drawerConversationId?: number
-}
-
-/** Short model name for picker trigger buttons (keeps `tier/<id>` explicit; concrete models show the last path segment). */
-export function formatModelShortName(modelId: string | undefined): string {
-  if (modelId === undefined) return ''
-  const trimmed = modelId.trim()
-  if (trimmed === '') return ''
-  if (trimmed.startsWith(`${MODEL_TIER_PREFIX}/`) && trimmed.length > MODEL_TIER_PREFIX.length + 1) {
-    return trimmed
-  }
-  const slashIdx = trimmed.lastIndexOf('/')
-  if (slashIdx >= 0 && slashIdx < trimmed.length - 1) {
-    return trimmed.slice(slashIdx + 1)
-  }
-  return trimmed
 }
 
 /** Split a catalog entry into primary display name and secondary source/route label. */

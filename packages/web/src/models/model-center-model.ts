@@ -14,7 +14,11 @@
  * i18n: functions that produce display copy take an optional trailing
  * Model-center pure model builders, option selectors, and validation helpers.
  */
-import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol/browser'
+import {
+  formatModelShortName,
+  type ModelProviderSummary,
+  type ProviderConfig,
+} from '@helmx/protocol/browser'
 import type { ModelDescriptor } from '../lib/api.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatTokens } from '../lib/format.js'
@@ -265,11 +269,7 @@ export function summarizeCardModels(
   maxPreview = 3,
 ): { previewNames: string[]; remainingCount: number } {
   const available = (provider.models ?? []).filter((m) => m.enabled !== false)
-  const previewNames = available.slice(0, maxPreview).map((m) => {
-    const raw = (m.name || m.id).trim()
-    const slashIdx = raw.lastIndexOf('/')
-    return slashIdx >= 0 && slashIdx < raw.length - 1 ? raw.slice(slashIdx + 1) : raw
-  })
+  const previewNames = available.slice(0, maxPreview).map((m) => formatModelShortName(m.name || m.id))
   const totalAvailable = available.length
   return {
     previewNames,

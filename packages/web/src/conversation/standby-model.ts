@@ -15,7 +15,13 @@
  * useSyncExternalStore hook.
  */
 import { useSyncExternalStore } from 'react'
-import type { ArtifactMetadata, ConversationInit, ConversationSummary, Profile } from '@helmx/protocol/browser'
+import {
+  formatModelShortName,
+  type ArtifactMetadata,
+  type ConversationInit,
+  type ConversationSummary,
+  type Profile,
+} from '@helmx/protocol/browser'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
@@ -739,17 +745,8 @@ export interface StandbyProfileOption {
 }
 
 export function formatStandbyBoundModelShort(model: string | undefined): string | undefined {
-  if (model === undefined) return undefined
-  const trimmed = model.trim()
-  if (trimmed === '') return undefined
-  if (trimmed.startsWith('tier/') && trimmed.length > 5) {
-    return trimmed
-  }
-  const slashIdx = trimmed.lastIndexOf('/')
-  if (slashIdx >= 0 && slashIdx < trimmed.length - 1) {
-    return trimmed.slice(slashIdx + 1)
-  }
-  return trimmed
+  const short = formatModelShortName(model)
+  return short !== '' ? short : undefined
 }
 
 export function buildStandbyProfileOptions(

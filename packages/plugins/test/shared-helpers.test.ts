@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { HelmxError, type ConversationSummary, type PluginKvHandle } from '@helmx/protocol'
+import {
+  HelmxError,
+  errorMessageOf as protocolErrorMessageOf,
+  type ConversationSummary,
+  type PluginKvHandle,
+} from '@helmx/protocol'
 import { makeConversationSummary } from './helpers/plugin-test-env.js'
 import {
   asConversationEntryEvent,
@@ -196,6 +201,7 @@ test('reportPluginError redacts title and detail before notification emission an
     },
   ])
 
+  assert.equal(errorMessageOf, protocolErrorMessageOf, 'shared-helpers must re-export canonical @helmx/protocol errorMessageOf')
   assert.equal(errorMessageOf(new Error('err-msg')), 'err-msg')
   assert.equal(errorMessageOf('plain-str'), 'plain-str')
   assert.doesNotThrow(() =>

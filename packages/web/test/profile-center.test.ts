@@ -152,6 +152,7 @@ test('profile-center-model: formatShortModelName strips multi-segment path prefi
     'deepseek-r1-0528',
   )
   assert.equal(formatShortModelName('anthropic/claude-3-7-sonnet'), 'claude-3-7-sonnet')
+  assert.equal(formatShortModelName('tier/scout'), 'tier/scout')
   assert.equal(formatShortModelName('glm-5'), 'glm-5')
   assert.equal(formatShortModelName('provider/'), 'provider/')
   assert.equal(formatShortModelName('  '), undefined)

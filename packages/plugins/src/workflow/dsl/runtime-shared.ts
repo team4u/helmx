@@ -3,10 +3,13 @@
  * (agent config / replay / execute, action execute): the per-run `RuntimeSharedContext`, journal
  * record shapes, error text extraction, and the two-phase restart ready gate.
  */
+import { errorMessageOf } from '@helmx/protocol'
 import type { WorkflowNodeState } from '../../contracts.js'
 import type { JournalReplay } from './journal.js'
 import type { Semaphore } from './semaphore.js'
 import type { JournalWriteInput, RunWorkflowOptions } from './types.js'
+
+export { errorMessageOf }
 
 export interface CompletedChild {
   agentId: string
@@ -27,10 +30,6 @@ export type RecordAgentAttempt = (
 export type ActionJournalPayload =
   | Omit<Extract<JournalWriteInput, { type: 'action' }>, 'scopePath' | 'scopeCallIndex'>
   | Omit<Extract<JournalWriteInput, { type: 'action_started' }>, 'scopePath' | 'scopeCallIndex'>
-
-export function errorMessageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
 
 /** Fatal answer for a call whose run was aborted or stopped before the call could proceed. */
 export function respondWorkflowAborted(ctx: RuntimeSharedContext, callId: number): void {

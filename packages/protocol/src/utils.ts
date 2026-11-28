@@ -14,7 +14,7 @@
  *   rejects whitespace/uppercase/path separators).
  */
 
-import { parseModelTierRef } from './assets.js'
+import { MODEL_TIER_PREFIX, parseModelTierRef } from './assets.js'
 import { HelmxError } from './error.js'
 
 /** Minimal XML escaping for text and double-quoted attribute positions (`& < > "`; `'` needs no escape inside double quotes). */
@@ -36,6 +36,14 @@ export function isJsonObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
+ * Loose object-record guard: any non-null, non-array `typeof object` (canonical alias of {@link isJsonObject}).
+ * Use {@link isPlainObject} when `Map`, `Date`, or class instances must fail at a strict validation boundary.
+ */
+export function isRecord(v: unknown): v is Record<string, unknown> {
+  return isJsonObject(v)
+}
+
+/**
  * Strictly plain-object check: `Object.prototype` or `null` prototype only;
  * rejects `Map`, `Date`, and class instances. For live in-memory objects crossing a
  * validation boundary (e.g. plugin-authored specs) where non-plain objects must fail.
@@ -44,6 +52,37 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
   if (!isJsonObject(v)) return false
   const proto = Object.getPrototypeOf(v)
   return proto === Object.prototype || proto === null
+}
+
+/** Extract a human-readable string message from an unknown thrown value without throwing on exotic objects. */
+export function errorMessageOf(err: unknown): string {
+  if (err instanceof Error) return err.message
+  try {
+    return String(err)
+  } catch {
+    return Object.prototype.toString.call(err)
+  }
+}
+
+/**
+ * Canonical short display name for a model or tier reference:
+ * - `undefined` or blank -> `''`
+ * - `tier/<id>` (non-empty tier suffix) -> preserved verbatim (`'tier/<id>'`)
+ * - `provider/.../model` -> last non-empty path segment after `/`
+ * - bare name or trailing-slash value (`'provider/'`) -> trimmed string verbatim
+ */
+export function formatModelShortName(modelRef: string | undefined): string {
+  if (modelRef === undefined) return ''
+  const trimmed = modelRef.trim()
+  if (trimmed === '') return ''
+  if (trimmed.startsWith(`${MODEL_TIER_PREFIX}/`) && trimmed.length > MODEL_TIER_PREFIX.length + 1) {
+    return trimmed
+  }
+  const slashIdx = trimmed.lastIndexOf('/')
+  if (slashIdx >= 0 && slashIdx < trimmed.length - 1) {
+    return trimmed.slice(slashIdx + 1)
+  }
+  return trimmed
 }
 
 /** Authoritative RegExp matching valid environment variable names (length 1..128, ASCII letter or underscore first). */
