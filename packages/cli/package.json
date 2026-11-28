@@ -16,7 +16,8 @@
   },
   "scripts": {
     "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.json && node scripts/generate-sdk-types.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node ../../scripts/test-suites.mjs --package cli"
   },
   "dependencies": {
     "@helmx/env-io": "workspace:*",

@@ -7,7 +7,7 @@
     "dev": "vite --port 3201 --strictPort",
     "build": "node scripts/build-web.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "test": "tsx --tsconfig tsconfig.test.json --test \"test/*.test.ts\""
+    "test": "node ../../scripts/test-suites.mjs --package web"
   },
   "dependencies": {
     "@helmx/plugin-client": "workspace:*",

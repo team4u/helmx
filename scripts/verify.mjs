@@ -197,6 +197,7 @@ export async function runVerify(options = {}) {
     const webPromise = buildPlan.webCommand ? runBufferedStep('web', buildPlan.webCommand) : Promise.resolve(0);
 
     let typecheckPromise = Promise.resolve(0);
+    /** @type {((code: number) => void) | undefined} */
     let tscDoneResolve;
     let tscDone = false;
 

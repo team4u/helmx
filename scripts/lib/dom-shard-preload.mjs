@@ -221,7 +221,11 @@ export function resetSharedHappyDom() {
     restoreOwnPropertyDescriptor(globalThis.window, 'innerHeight', state.baselineInnerHeightDesc);
     try {
       if (state.baselineViewport) {
-        globalThis.window?.happyDOM?.setViewport?.(state.baselineViewport);
+        const happyDomWindow =
+          /** @type {(Window & { happyDOM?: { setViewport?: (vp: { width: number, height: number }) => void } }) | undefined} */ (
+            globalThis.window
+          );
+        happyDomWindow?.happyDOM?.setViewport?.(state.baselineViewport);
       }
     } catch {
       // Ignore viewport reset errors

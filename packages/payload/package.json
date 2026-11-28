@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "tsx --test"
+    "test": "node ../../scripts/test-suites.mjs --package payload"
   },
   "devDependencies": {
     "@earendil-works/chord": "1.6.1",

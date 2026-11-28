@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowJs": true,
+    "checkJs": true,
+    "strict": false,
+    "noUncheckedIndexedAccess": false,
+    "declaration": false,
+    "sourceMap": false,
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsconfig.scripts.tsbuildinfo"
+  },
+  "include": [
+    "scripts/*.mjs",
+    "scripts/lib/*.mjs",
+    "packages/cli/scripts/*.mjs",
+    "packages/payload/build.mjs",
+    "packages/plugins/scripts/*.mjs",
+    "packages/web/scripts/*.mjs"
+  ]
+}

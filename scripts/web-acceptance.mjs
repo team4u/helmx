@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHelmx } from '../packages/hub/dist/app.js'
 import { startHub } from '../packages/kernel/dist/http/index.js'
+
 const projectRoot = fileURLToPath(new URL('..', import.meta.url))
 const sdkRoot = new URL('../packages/kernel/node_modules/@earendil-works/pi-ai/dist/', import.meta.url)
 const { createModels } = await import(new URL('models.js', sdkRoot).href)
@@ -16,8 +17,8 @@ models.setProvider(faux.provider)
 const app = await createHelmx({ dataDir, cwd: projectRoot, model: 'faux/faux-1', models })
 const testPassword = crypto.randomUUID()
 const issued = await app.kernel.auth.setup(testPassword)
-const chat = await app.kernel.createConversation({ title: 'Web acceptance: messages and attachments' })
-const history = await app.kernel.createConversation({ title: 'History pagination acceptance' })
+const chat = await app.kernel.conversations.createConversation({ title: 'Web acceptance: messages and attachments' })
+const history = await app.kernel.conversations.createConversation({ title: 'History pagination acceptance' })
 const example = [
   'This is a **fixed model response for Web acceptance**, used to verify real durable conversations and browser rendering.',
   '',
@@ -28,30 +29,126 @@ const example = [
 ].join('\n')
 faux.setResponses(Array.from({ length: 90 }, (_, i) => fauxAssistantMessage(`Pagination check ${i + 1}`)))
 for (let index = 0; index < 85; index++) {
-  await app.kernel.submitInput(history.id, `History entry ${index + 1}: ${index === 0 ? 'unique earliest search marker HelmxHistoryNeedle' : 'pagination check'}`)
-  await app.kernel.waitForIdle(history.id)
+  await app.kernel.conversations.submitInput(history.id, `History entry ${index + 1}: ${index === 0 ? 'unique earliest search marker HelmxHistoryNeedle' : 'pagination check'}`)
+  await app.kernel.conversations.waitForIdle(history.id)
 }
 faux.setResponses([
   fauxAssistantMessage([fauxToolCall('bash', { command: "printf 'helmx-web-tool-ok\\n'" })], { stopReason: 'toolUse' }),
   fauxAssistantMessage(example),
   ...Array.from({ length: 40 }, () => fauxAssistantMessage(example)),
 ])
-await app.kernel.submitInput(chat.id, 'Please run a local test command, then render Markdown, a diagram, a table, and a declarative card.')
-await app.kernel.waitForIdle(chat.id)
+await app.kernel.conversations.submitInput(chat.id, 'Please run a local test command, then render Markdown, a diagram, a table, and a declarative card.')
+await app.kernel.conversations.waitForIdle(chat.id)
 await app.kernel.artifacts.writeUploaded(chat.id, { name: 'acceptance-note.md', mimeType: 'text/markdown', bytes: new TextEncoder().encode('# Helmx Web Acceptance\n\nReal artifact file.') })
+
+const acceptanceClientDir = join(dataDir, 'web-acceptance-client')
+await mkdir(acceptanceClientDir, { recursive: true })
+await writeFile(
+  join(acceptanceClientDir, 'client.tsx'),
+  [
+    "import { Badge, Button, Card, Switch } from '@helmx/ui'",
+    "import { usePluginContext, usePluginDoc } from '@helmx/plugin-client'",
+    '',
+    'interface CatalogRow {',
+    '  conversationId: number',
+    '  label: string',
+    '}',
+    '',
+    'interface CatalogDoc {',
+    '  enabled: boolean',
+    '  rows: CatalogRow[]',
+    '}',
+    '',
+    'export function CatalogScreen() {',
+    "  const raw = usePluginDoc('catalog') as Partial<CatalogDoc> | undefined",
+    '  const ctx = usePluginContext()',
+    '  const enabled = Boolean(raw?.enabled)',
+    '  const rows = Array.isArray(raw?.rows) ? raw.rows : []',
+    '  return (',
+    '    <Card variant="subtle" title="Component acceptance sample">',
+    "      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>",
+    "        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>",
+    '          <Switch',
+    '            checked={enabled}',
+    '            label="Enable sample"',
+    "            onChange={(next) => { void ctx.callAction('toggle', { enabled: next }) }}",
+    '          />',
+    "          <Badge tone={enabled ? 'ok' : 'neutral'}>{enabled ? 'Enabled' : 'Disabled'}</Badge>",
+    '          <Badge tone="neutral">{rows.length} conversations</Badge>',
+    '        </div>',
+    "        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>",
+    '          {rows.map((row) => (',
+    "            <div key={row.conversationId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>",
+    '              <span>#{row.conversationId} {row.label}</span>',
+    '              <Button',
+    '                variant="secondary"',
+    '                size="sm"',
+    '                onClick={() => ctx.openSplitScreen(`conversation:${row.conversationId}`)}',
+    '              >',
+    '                Open in right pane',
+    '              </Button>',
+    '            </div>',
+    '          ))}',
+    '        </div>',
+    '      </div>',
+    '    </Card>',
+    '  )',
+    '}',
+    '',
+  ].join('\n'),
+)
+
 await app.kernel.plugins.register({
-  id: 'test:web-acceptance', name: 'Web acceptance widget sample', version: '1.0.0', definePlugin(ctx) {
-    const doc = ctx.doc('catalog', { enabled: false, rows: [{ conversationId: chat.id, label: 'Messages and attachments' }, { conversationId: history.id, label: 'History entries' }] }, { public: true })
-    ctx.action({ id: 'toggle', description: 'Verify Switch raw boolean argument', inputSchema: { type: 'object', properties: { enabled: { type: 'boolean' } }, required: ['enabled'], additionalProperties: false }, outputSchema: { type: 'object', properties: { enabled: { type: 'boolean' } }, required: ['enabled'] }, handler(input) { doc.update((old) => ({ ...old, enabled: input.enabled })); return { enabled: input.enabled } } })
-    ctx.ui.sidebarItem({ id: 'catalog', label: 'Component acceptance sample', icon: 'layers', target: 'screen:test:web-acceptance/catalog' })
-    ctx.ui.screen({ id: 'catalog', label: 'Component acceptance sample', docs: ['catalog'], json: { component: 'Stack', children: [
-      { component: 'Callout', title: 'Test only', text: 'This screen is only registered in the standalone acceptance server.' },
-      { component: 'KeyValueList', items: [{ label: 'Raw boolean', key: '/$docs/catalog/enabled' }, { label: 'Conversation count', key: '/$docs/catalog/rows/length' }] },
-      { component: 'Switch', label: 'Enable sample', value: '{$docs.catalog.enabled}', action: { type: 'helmx:action', actionId: 'toggle', input: { enabled: '{$value}' } } },
-      { component: 'Table', columns: [{ key: 'conversationId', label: 'Conversation' }, { key: 'label', label: 'Purpose' }], rows: '{$docs.catalog.rows}', rowActions: [{ label: 'Open in right pane', action: { type: 'helmx:open', target: 'conversation:{$row.conversationId}', split: true } }] },
-    ] } })
+  id: 'test:web-acceptance',
+  name: 'Web acceptance widget sample',
+  version: '1.0.0',
+  clientRoot: acceptanceClientDir,
+  definePlugin(ctx) {
+    const doc = ctx.doc(
+      'catalog',
+      {
+        enabled: false,
+        rows: [
+          { conversationId: chat.id, label: 'Messages and attachments' },
+          { conversationId: history.id, label: 'History entries' },
+        ],
+      },
+      { public: true },
+    )
+    ctx.action({
+      id: 'toggle',
+      description: 'Verify Switch raw boolean argument',
+      inputSchema: {
+        type: 'object',
+        properties: { enabled: { type: 'boolean' } },
+        required: ['enabled'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { enabled: { type: 'boolean' } },
+        required: ['enabled'],
+      },
+      handler(input) {
+        const nextEnabled = Boolean((/** @type {{ enabled?: unknown }} */ (input)).enabled)
+        doc.update((old) => ({ ...old, enabled: nextEnabled }))
+        return { enabled: nextEnabled }
+      },
+    })
+    ctx.ui.sidebarItem({
+      id: 'catalog',
+      label: 'Component acceptance sample',
+      icon: 'layers',
+      target: 'screen:test:web-acceptance/catalog',
+    })
+    ctx.ui.screen({
+      id: 'catalog',
+      label: 'Component acceptance sample',
+      client: { module: 'client.tsx', export: 'CatalogScreen' },
+    })
   },
 })
+
 // Second-track client.tsx acceptance fixture: real clientRoot + dynamic compile/load (for browser acceptance).
 const clientSrcDir = join(dataDir, 'client-src')
 await mkdir(join(clientSrcDir, 'parts'), { recursive: true })
@@ -87,16 +184,27 @@ await writeFile(
 )
 await writeFile(join(clientSrcDir, 'parts', 'line.ts'), "export const statusLine = () => 'Local dependency (parts/line.ts) compiled into the plugin bundle artifact'\n")
 await app.kernel.plugins.register({
-  id: 'test:client-acceptance', name: 'Web acceptance client.tsx sample', version: '1.0.0', clientRoot: clientSrcDir, definePlugin(ctx) {
+  id: 'test:client-acceptance',
+  name: 'Web acceptance client.tsx sample',
+  version: '1.0.0',
+  clientRoot: clientSrcDir,
+  definePlugin(ctx) {
     ctx.ui.sidebarItem({ id: 'client-demo', label: 'client.tsx acceptance', icon: 'code', target: 'screen:test:client-acceptance/demo' })
     ctx.ui.screen({ id: 'demo', label: 'client.tsx dynamic component', client: { module: 'client.tsx', export: 'Panel' } })
   },
 })
 
-void app.kernel.createAsk({ conversationId: chat.id, title: 'Browser acceptance: please confirm', description: 'Approval card for the acceptance server; does not control a real terminal.', fields: [{ name: 'allow', label: 'Continue test', type: 'confirm', required: true }] }).catch(console.error)
-const hub = await startHub({ kernel: app.kernel, workflows: app.workflows, port: 3202 })
+void app.kernel.asks.createAsk({
+  conversationId: chat.id,
+  title: 'Browser acceptance: please confirm',
+  description: 'Approval card for the acceptance server; does not control a real terminal.',
+  fields: [{ name: 'allow', label: 'Continue test', type: 'confirm', required: true }],
+}).catch(console.error)
+const hub = await startHub({ kernel: app.kernel, port: 3202 })
 const infoPath = process.env.HELMX_WEB_ACCEPTANCE_INFO ?? join(dataDir, 'browser.json')
 await writeFile(infoPath, JSON.stringify({ dataDir, chatId: chat.id, historyId: history.id, url: hub.url, token: issued.token }), { mode: 0o600 })
 console.log(`Standalone acceptance server ready: ${hub.url}; conversation ${chat.id}, history ${history.id}; data dir ${dataDir}`)
 console.log(`Test login password: ${testPassword} (scoped to this temporary data dir only)`)
-for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, async () => { await hub.close(); await app.close(); process.exit(0) })
+for (const signal of /** @type {const} */ (['SIGTERM', 'SIGINT'])) {
+  process.once(signal, async () => { await hub.close(); await app.close(); process.exit(0) })
+}

@@ -118,7 +118,14 @@ export function normalizeReleaseNotesInput(raw, targetVersion) {
  * (or state first release when `prevTag` is null). Pass `changelogPath: null` to bypass
  * CHANGELOG.md lookup explicitly.
  */
-export function assembleReleaseNotes({ tag, prevTag, payloadStatus, cliStatus, nodeStatus, changelogPath }) {
+export function assembleReleaseNotes({
+  tag,
+  prevTag,
+  payloadStatus,
+  cliStatus,
+  nodeStatus,
+  changelogPath = undefined,
+}) {
   if (!/^v\d+\.\d+\.\d+/.test(tag)) {
     throw new Error(`tag must look like v<semver>, got: ${tag}`);
   }

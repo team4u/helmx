@@ -39,7 +39,7 @@ const child = spawn(process.execPath, [tsxCli, path.join(repoRoot, 'packages/hub
   cwd: process.cwd(),
 });
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
+for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM'])) {
   process.on(signal, () => {
     if (child.exitCode === null && child.signalCode === null) child.kill(signal);
   });

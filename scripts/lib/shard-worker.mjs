@@ -194,6 +194,8 @@ async function main() {
   };
   /** @type {Record<string, number>} */
   const perFileTimings = {};
+  /** @type {string[]} */
+  const completedFileList = [];
   let anyFailed = false;
   let completedFiles = 0;
   let dispatchedFiles = 0;
@@ -311,8 +313,10 @@ async function main() {
           }
           await writeEvent(reporter, ev);
         }
+        const normalizedRel = relPath.split(path.sep).join('/');
         if (sawSummary) {
           completedFiles += 1;
+          completedFileList.push(normalizedRel);
         } else {
           fileSuccess = false;
           anyFailed = true;
@@ -339,6 +343,14 @@ async function main() {
         if (resetDomFn) {
           resetDomFn();
         }
+      }
+
+      if (useIpcQueue && process.connected) {
+        process.send({
+          type: 'file-done',
+          file: relPath.split(path.sep).join('/'),
+          completed: sawSummary,
+        });
       }
 
       // Yield one check-phase turn so Node's internal node:test root finishes tearing down
@@ -390,6 +402,7 @@ async function main() {
     writeJsonAtomic(timingOutputPath, {
       pool,
       files: perFileTimings,
+      completedFiles: completedFileList,
       counts: totals,
       success: !anyFailed,
     });

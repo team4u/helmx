@@ -6,7 +6,7 @@
 
 | 工作流 | 触发 | 职责 |
 | :--- | :--- | :--- |
-| `ci.yml` | push / PR | 全仓验证：typecheck → lint → `check:hygiene` → build → POSIX 全量 `test:all`、Windows `test:unit` + 跨平台路径回归 |
+| `ci.yml` | push / PR | 全仓验证：build → typecheck → lint → `check:hygiene` → POSIX 全量 `test:all`、Windows `test:unit` + `test:integration` |
 | `release.yml` | 仅 `v*` tag | 发布：verify → build → npm-publish（payload、CLI 与 node 三制品）→ notes（GitHub Release 发版记录） |
 
 `release.yml` 的 `build` 作业承担发布门槛（等价 ci.yml 的 ubuntu 通道 + npm 制品的网络验收，均在 `packages/payload/test/payload.test.ts` 单文件内执行——全部制品共享同一次组装）。

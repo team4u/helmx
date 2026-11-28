@@ -15,17 +15,19 @@ export default async function* timingReporter(source) {
   const startWall = new Map();
   /** @type {Map<string, number>} */
   const wallSpanMs = new Map();
+  let sawSummary = false;
 
   for await (const ev of source) {
     const data = ev.data;
-    if (!data) continue;
-
-    if (ev.type === 'test:summary' && typeof data.file === 'string' && typeof data.duration_ms === 'number') {
-      summaryMs.set(data.file, Math.max(1, Math.round(data.duration_ms)));
+    if (ev.type === 'test:summary') {
+      sawSummary = true;
+      if (data && typeof data.file === 'string' && typeof data.duration_ms === 'number') {
+        summaryMs.set(data.file, Math.max(1, Math.round(data.duration_ms)));
+      }
       continue;
     }
 
-    if (typeof data.file !== 'string') continue;
+    if (!data || typeof data.file !== 'string') continue;
 
     if (ev.type === 'test:start') {
       if (!startWall.has(data.file)) {
@@ -50,5 +52,5 @@ export default async function* timingReporter(source) {
     files[file] = Math.max(1, Math.round(dur));
   }
 
-  yield `${JSON.stringify({ files })}\n`;
+  yield `${JSON.stringify({ files, completedFiles: [...allFiles], sawSummary })}\n`;
 }

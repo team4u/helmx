@@ -18,7 +18,8 @@
   },
   "scripts": {
     "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node ../../scripts/test-suites.mjs --package protocol"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.6.1",

@@ -3,7 +3,7 @@
  * Parallel workspace TypeScript checker (`pnpm typecheck:only`).
  *
  * Runs all independent typecheck roots concurrently (`tsconfig.check.json`,
- * `packages/ui/tsconfig.json`, `packages/ui/tsconfig.test.json`,
+ * `tsconfig.scripts.json`, `packages/ui/tsconfig.json`, `packages/ui/tsconfig.test.json`,
  * `packages/plugin-client/tsconfig.json`, `packages/plugins/tsconfig.client.json`,
  * `packages/web/tsconfig.json`, `packages/web/tsconfig.test.json`) with per-target
  * buffered output so diagnostics never interleave, and terminates all owned child process trees
@@ -20,6 +20,7 @@ const defaultTscBin = require.resolve('typescript/bin/tsc');
 
 export const TYPECHECK_TARGETS = [
   { label: 'tsconfig.check.json', project: 'tsconfig.check.json' },
+  { label: 'tsconfig.scripts.json', project: 'tsconfig.scripts.json' },
   { label: 'packages/ui/tsconfig.json', project: 'packages/ui/tsconfig.json' },
   { label: 'packages/ui/tsconfig.test.json', project: 'packages/ui/tsconfig.test.json' },
   { label: 'packages/plugin-client/tsconfig.json', project: 'packages/plugin-client/tsconfig.json' },

@@ -9,9 +9,13 @@
  * Injected via NODE_OPTIONS=--import=... before test code loads (direct import also
  * works):
  * - equal/strictEqual/notEqual/notStrictEqual take an O(1) Object.is fast path;
- * - a shallow probe and compact summarization kick in only when an assertion is about to
- *   fail (or deepEqual/deepStrictEqual detects a dangerous object); ordinary values pass
- *   through to the native assertions 100% untouched, preserving full diff UX.
+ * - deepEqual/deepStrictEqual/notDeepEqual/notDeepStrictEqual always evaluate equality on
+ *   the raw values via Node's native assert with a private Error sentinel (so mismatch
+ *   throws immediately without calling util.inspect, and truncation can never turn a
+ *   failing assertion into a false pass);
+ * - a shallow probe and compact summarization kick in only when formatting a failure on a
+ *   dangerous object; ordinary values pass through to native assertions 100% untouched,
+ *   preserving full diff UX.
  */
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 
@@ -19,6 +23,7 @@ const MAX_PROBE_DEPTH = 2;
 const MAX_PROBE_NODES = 512;
 const MAX_KEYS_PER_NODE = 128;
 const MAX_LABEL_LEN = 120;
+const DEEP_ASSERT_SENTINEL = new Error('__helmx_safe_deep_assert_failed__');
 
 function truncateLabel(label, maxLen = MAX_LABEL_LEN) {
   if (label.length <= maxLen) return label;
@@ -86,6 +91,30 @@ export function isToxicForInspect(val) {
         const limit = Math.min(value.length, MAX_KEYS_PER_NODE);
         for (let i = 0; i < limit; i += 1) {
           const child = value[i];
+          if (typeof child !== 'object' || child === null || visited.has(child)) continue;
+          if (isDirectToxic(child)) return true;
+          visited.add(child);
+          if (visited.size >= MAX_PROBE_NODES) break;
+          if (depth + 1 < MAX_PROBE_DEPTH) queue.push({ value: child, depth: depth + 1 });
+        }
+      } else if (value instanceof Map) {
+        let count = 0;
+        for (const [k, v] of value.entries()) {
+          if (count >= MAX_KEYS_PER_NODE || visited.size >= MAX_PROBE_NODES) break;
+          count += 1;
+          for (const child of [k, v]) {
+            if (typeof child !== 'object' || child === null || visited.has(child)) continue;
+            if (isDirectToxic(child)) return true;
+            visited.add(child);
+            if (visited.size >= MAX_PROBE_NODES) break;
+            if (depth + 1 < MAX_PROBE_DEPTH) queue.push({ value: child, depth: depth + 1 });
+          }
+        }
+      } else if (value instanceof Set) {
+        let count = 0;
+        for (const child of value.values()) {
+          if (count >= MAX_KEYS_PER_NODE || visited.size >= MAX_PROBE_NODES) break;
+          count += 1;
           if (typeof child !== 'object' || child === null || visited.has(child)) continue;
           if (isDirectToxic(child)) return true;
           visited.add(child);
@@ -163,8 +192,18 @@ function sanitizeValue(val, depth = 0, seen = new Map(), disambiguate = null) {
     return label;
   }
 
+  if (val instanceof Date) {
+    return new Date(val.getTime());
+  }
+  if (val instanceof RegExp) {
+    return new RegExp(val.source, val.flags);
+  }
+
   if (depth >= MAX_PROBE_DEPTH) {
-    return Array.isArray(val) ? '[Array]' : '[Object]';
+    if (Array.isArray(val)) return '[Array]';
+    if (val instanceof Map) return `[Map (${val.size})]`;
+    if (val instanceof Set) return `[Set (${val.size})]`;
+    return '[Object]';
   }
 
   try {
@@ -176,6 +215,39 @@ function sanitizeValue(val, depth = 0, seen = new Map(), disambiguate = null) {
         out.push(sanitizeValue(val[i], depth + 1, seen, disambiguate));
       }
       if (val.length > limit) out.push(`... (${val.length - limit} more)`);
+      return out;
+    }
+
+    if (val instanceof Map) {
+      const out = new Map();
+      seen.set(val, out);
+      let count = 0;
+      for (const [k, v] of val.entries()) {
+        if (count >= MAX_KEYS_PER_NODE) {
+          out.set('...', `(${val.size - count} more)`);
+          break;
+        }
+        out.set(
+          sanitizeValue(k, depth + 1, seen, disambiguate),
+          sanitizeValue(v, depth + 1, seen, disambiguate),
+        );
+        count += 1;
+      }
+      return out;
+    }
+
+    if (val instanceof Set) {
+      const out = new Set();
+      seen.set(val, out);
+      let count = 0;
+      for (const item of val.values()) {
+        if (count >= MAX_KEYS_PER_NODE) {
+          out.add(`... (${val.size - count} more)`);
+          break;
+        }
+        out.add(sanitizeValue(item, depth + 1, seen, disambiguate));
+        count += 1;
+      }
       return out;
     }
 
@@ -284,30 +356,29 @@ function installSafeTestAssert() {
     };
   }
 
-  function wrapDeepEqual(orig, operator) {
+  function wrapDeepEqual(orig, operator, { isNegated = false } = {}) {
     return function safeDeepEqual(actual, expected, message) {
       if (arguments.length < 2) return orig.apply(this, arguments);
-      if (Object.is(actual, expected)) return;
+      if (!isNegated && Object.is(actual, expected)) return;
       if (!isToxicForInspect(actual) && !isToxicForInspect(expected)) {
         return orig.apply(this, arguments);
       }
-      const seen = new Map();
-      const disambiguate = { usedLabels: new Set(), seq: 1 };
-      const safeActual = sanitizeValue(actual, 0, seen, disambiguate);
-      const safeExpected = sanitizeValue(expected, 0, seen, disambiguate);
       try {
-        return orig.call(this, safeActual, safeExpected, message);
+        return orig.call(this, actual, expected, DEEP_ASSERT_SENTINEL);
       } catch (err) {
-        if (err instanceof AssertionError && !(message instanceof Error)) {
-          throw new AssertionError({
-            actual: safeActual,
-            expected: safeExpected,
-            message,
-            operator,
-            stackStartFn: safeDeepEqual,
-          });
-        }
-        throw err;
+        if (err !== DEEP_ASSERT_SENTINEL) throw err;
+        if (message instanceof Error) throw message;
+        const seen = new Map();
+        const disambiguate = { usedLabels: new Set(), seq: 1 };
+        const safeActual = sanitizeValue(actual, 0, seen, disambiguate);
+        const safeExpected = sanitizeValue(expected, 0, seen, disambiguate);
+        throw new AssertionError({
+          actual: safeActual,
+          expected: safeExpected,
+          message,
+          operator,
+          stackStartFn: safeDeepEqual,
+        });
       }
     };
   }
@@ -319,6 +390,8 @@ function installSafeTestAssert() {
     const origNotStrictEqual = target.notStrictEqual;
     const origDeepEqual = target.deepEqual;
     const origDeepStrictEqual = target.deepStrictEqual;
+    const origNotDeepEqual = target.notDeepEqual;
+    const origNotDeepStrictEqual = target.notDeepStrictEqual;
 
     target.strictEqual = wrapStrictEqual(origStrictEqual);
     target.notStrictEqual = wrapNotStrictEqual(origNotStrictEqual);
@@ -326,6 +399,10 @@ function installSafeTestAssert() {
     target.notEqual = strictMode ? target.notStrictEqual : wrapLooseNotEqual(origNotEqual);
     target.deepStrictEqual = wrapDeepEqual(origDeepStrictEqual, 'deepStrictEqual');
     target.deepEqual = strictMode ? target.deepStrictEqual : wrapDeepEqual(origDeepEqual, 'deepEqual');
+    target.notDeepStrictEqual = wrapDeepEqual(origNotDeepStrictEqual, 'notDeepStrictEqual', { isNegated: true });
+    target.notDeepEqual = strictMode
+      ? target.notDeepStrictEqual
+      : wrapDeepEqual(origNotDeepEqual, 'notDeepEqual', { isNegated: true });
   }
 
   patchTarget(looseAssert, { strictMode: false });

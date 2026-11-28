@@ -15,10 +15,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as ts from 'typescript'
 import { pruneDist, resolveTsBuildInfoFile, runCleanDistCli } from '../../../scripts/lib/prune-dist.mjs'
 import {
@@ -60,6 +60,7 @@ import {
   verifyUsageText,
 } from '../../../scripts/verify.mjs'
 import { pruneTsxCacheIfBloated } from '../../../scripts/lib/tsx-cache-hygiene.mjs'
+import { FULL_TIER_TRIGGERS } from '../../../scripts/lib/workspace-meta.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
@@ -1106,6 +1107,7 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
     TYPECHECK_TARGETS.map((t) => t.project),
     [
       'tsconfig.check.json',
+      'tsconfig.scripts.json',
       'packages/ui/tsconfig.json',
       'packages/ui/tsconfig.test.json',
       'packages/plugin-client/tsconfig.json',
@@ -1114,6 +1116,23 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
       'packages/web/tsconfig.test.json',
     ],
   )
+  assert.ok(FULL_TIER_TRIGGERS.has('tsconfig.scripts.json'), 'tsconfig.scripts.json must trigger full-tier checks')
+  const scriptsTsconfig = JSON.parse(readFileSync(path.join(repoRoot, 'tsconfig.scripts.json'), 'utf8')) as {
+    compilerOptions?: { allowJs?: boolean; checkJs?: boolean; noEmit?: boolean }
+    include?: string[]
+  }
+  assert.equal(scriptsTsconfig.compilerOptions?.allowJs, true)
+  assert.equal(scriptsTsconfig.compilerOptions?.checkJs, true)
+  assert.equal(scriptsTsconfig.compilerOptions?.noEmit, true)
+  assert.ok(scriptsTsconfig.include?.includes('scripts/*.mjs'))
+  assert.ok(scriptsTsconfig.include?.includes('scripts/lib/*.mjs'))
+
+  const syntaxCheck = spawnSync(process.execPath, ['--check', path.join(repoRoot, 'scripts', 'web-acceptance.mjs')], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    timeout: 60_000,
+  })
+  assert.equal(syntaxCheck.status, 0, `web-acceptance.mjs syntax check failed: ${syntaxCheck.stderr}`)
 
   assert.deepEqual(parseVerifyArgs([], {}), { force: false, skipTests: false, quiet: false })
   assert.deepEqual(parseVerifyArgs(['--', '-f', '--skip-tests', '-q'], {}), {
@@ -1142,4 +1161,327 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
   assert.equal(cliErr.status, 2)
   assert.ok(cliErr.stderr.includes('Unknown argument'))
   assert.ok(verifyUsageText().includes('--skip-tests'))
+})
+
+test('safe-test-assert: compares raw values before sanitizing (no false passes on deep/Date/Map/Set/long-array diffs) and wraps notDeepEqual/notDeepStrictEqual', { timeout: 60_000 }, async () => {
+  const preloadUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'safe-test-assert.mjs')).href
+  await import(preloadUrl)
+  const looseAssert: typeof import('node:assert') = (await import('node:assert')).default
+  const strictAssert: typeof import('node:assert/strict') = (await import('node:assert/strict')).default
+  const { deepStrictEqual: esmDeepStrictEqual, notDeepStrictEqual: esmNotDeepStrictEqual } = await import('node:assert/strict')
+
+  const makeCyclicEl = (id: string): Record<string, unknown> => {
+    const fiber: Record<string, unknown> = { memoizedProps: {}, return: null, stateNode: null }
+    fiber.child = fiber
+    fiber.return = fiber
+    fiber.memoizedProps = { items: Array.from({ length: 5000 }, (_, i) => ({ i, parent: fiber })) }
+    const el: Record<string, unknown> = {
+      nodeType: 1,
+      nodeName: 'DIV',
+      id,
+      className: 'box active',
+      __reactFiber$xyz: fiber,
+      ownerDocument: null,
+    }
+    fiber.stateNode = el
+    el.ownerDocument = { nodeType: 9, nodeName: '#document', body: el }
+    return el
+  }
+
+  const el = makeCyclicEl('card')
+  const elStructuralClone = makeCyclicEl('card')
+  const elOther = makeCyclicEl('other-card')
+  const t0 = performance.now()
+
+  // 1. Identical values sharing a cyclic DOM/Fiber reference must pass cleanly.
+  const sameA = {
+    el,
+    nested: { a: { b: { c: 1 } } },
+    at: new Date('2026-01-01T00:00:00.000Z'),
+    re: /helmx-\d+/gi,
+    map: new Map([['k', 1]]),
+    set: new Set(['x', 'y']),
+    arr: [el, ...Array.from({ length: 140 }, (_, i) => i)],
+  }
+  const sameB = {
+    el,
+    nested: { a: { b: { c: 1 } } },
+    at: new Date('2026-01-01T00:00:00.000Z'),
+    re: /helmx-\d+/gi,
+    map: new Map([['k', 1]]),
+    set: new Set(['x', 'y']),
+    arr: [el, ...Array.from({ length: 140 }, (_, i) => i)],
+  }
+  looseAssert.deepEqual(sameA, sameB)
+  strictAssert.deepStrictEqual(sameA, sameB)
+
+  // 2. Depth > 2 nested plain object difference must fail (never silently pass via depth truncation).
+  const deepA = { el, level1: { level2: { level3: 1 } } }
+  const deepB = { el, level1: { level2: { level3: 2 } } }
+  for (const [fn, op] of [
+    [looseAssert.deepEqual, 'deepEqual'],
+    [strictAssert.deepStrictEqual, 'deepStrictEqual'],
+  ] as const) {
+    assert.throws(
+      () => fn(deepA, deepB),
+      (err: unknown) => {
+        assert.ok(err instanceof assert.AssertionError)
+        assert.equal(err.operator, op)
+        assert.equal((err.actual as Record<string, unknown>).el, '[DOM <div#card.box.active>]')
+        return true
+      },
+    )
+  }
+
+  // 3. Date timestamp difference must fail and preserve Date values in sanitized AssertionError.
+  const dateA = { el, at: new Date('2026-01-01T00:00:00.000Z') }
+  const dateB = { el, at: new Date('2026-01-02T00:00:00.000Z') }
+  for (const fn of [looseAssert.deepEqual, strictAssert.deepStrictEqual]) {
+    assert.throws(
+      () => fn(dateA, dateB),
+      (err: unknown) => {
+        assert.ok(err instanceof assert.AssertionError)
+        const actualAt = (err.actual as { at?: unknown }).at
+        const expectedAt = (err.expected as { at?: unknown }).at
+        assert.ok(actualAt instanceof Date && actualAt.toISOString() === '2026-01-01T00:00:00.000Z')
+        assert.ok(expectedAt instanceof Date && expectedAt.toISOString() === '2026-01-02T00:00:00.000Z')
+        return true
+      },
+    )
+  }
+
+  // 4. RegExp difference must fail and preserve RegExp in sanitized AssertionError.
+  assert.throws(
+    () => strictAssert.deepStrictEqual({ el, re: /alpha/i }, { el, re: /beta/g }),
+    (err: unknown) => {
+      assert.ok(err instanceof assert.AssertionError)
+      const actualRe = (err.actual as { re?: unknown }).re
+      assert.ok(actualRe instanceof RegExp && actualRe.source === 'alpha' && actualRe.flags === 'i')
+      return true
+    },
+  )
+
+  // 5. Map difference must fail and preserve sanitized Map entries (also when DOM lives inside a Map).
+  const mapA = { el, m: new Map([['k', 1]]) }
+  const mapB = { el, m: new Map([['k', 2]]) }
+  for (const fn of [looseAssert.deepEqual, strictAssert.deepStrictEqual]) {
+    assert.throws(
+      () => fn(mapA, mapB),
+      (err: unknown) => {
+        assert.ok(err instanceof assert.AssertionError)
+        const actualM = (err.actual as { m?: unknown }).m
+        const expectedM = (err.expected as { m?: unknown }).m
+        assert.ok(actualM instanceof Map && actualM.get('k') === 1)
+        assert.ok(expectedM instanceof Map && expectedM.get('k') === 2)
+        return true
+      },
+    )
+  }
+  assert.throws(
+    () => strictAssert.deepStrictEqual(new Map([['node', el]]), new Map()),
+    (err: unknown) => {
+      assert.ok(err instanceof assert.AssertionError)
+      assert.ok(err.actual instanceof Map && err.actual.get('node') === '[DOM <div#card.box.active>]')
+      return true
+    },
+  )
+
+  // 6. Set difference must fail and preserve sanitized Set values (also when DOM lives inside a Set).
+  const setA = { el, s: new Set(['a', 'b']) }
+  const setB = { el, s: new Set(['a', 'c']) }
+  for (const fn of [looseAssert.deepEqual, strictAssert.deepStrictEqual]) {
+    assert.throws(
+      () => fn(setA, setB),
+      (err: unknown) => {
+        assert.ok(err instanceof assert.AssertionError)
+        const actualS = (err.actual as { s?: unknown }).s
+        const expectedS = (err.expected as { s?: unknown }).s
+        assert.ok(actualS instanceof Set && actualS.has('b'))
+        assert.ok(expectedS instanceof Set && expectedS.has('c'))
+        return true
+      },
+    )
+  }
+  assert.throws(
+    () => strictAssert.deepStrictEqual(new Set([el]), new Set()),
+    (err: unknown) => {
+      assert.ok(err instanceof assert.AssertionError)
+      assert.ok(err.actual instanceof Set && err.actual.has('[DOM <div#card.box.active>]'))
+      return true
+    },
+  )
+
+  // 7. Array > 128 items differing past index 128 must fail on both deepEqual and deepStrictEqual.
+  const longA = [el, ...Array.from({ length: 140 }, (_, i) => i), 'tail-a']
+  const longB = [el, ...Array.from({ length: 140 }, (_, i) => i), 'tail-b']
+  for (const fn of [looseAssert.deepEqual, strictAssert.deepStrictEqual]) {
+    assert.throws(
+      () => fn(longA, longB),
+      (err: unknown) => {
+        assert.ok(err instanceof assert.AssertionError)
+        assert.equal((err.actual as unknown[])[0], '[DOM <div#card.box.active>]')
+        return true
+      },
+    )
+  }
+
+  // 8. notDeepEqual / notDeepStrictEqual must fail fast with sanitized AssertionError (including identical ref).
+  assert.throws(
+    () => strictAssert.notDeepStrictEqual([el], [el]),
+    (err: unknown) => {
+      assert.ok(err instanceof assert.AssertionError)
+      assert.equal(err.operator, 'notDeepStrictEqual')
+      assert.deepEqual(err.actual, ['[DOM <div#card.box.active>]'])
+      return true
+    },
+  )
+  assert.throws(
+    () => looseAssert.notDeepEqual([el], [el]),
+    (err: unknown) => err instanceof assert.AssertionError && err.operator === 'notDeepEqual',
+  )
+  assert.throws(
+    () => strictAssert.notDeepStrictEqual(el, el),
+    (err: unknown) => err instanceof assert.AssertionError && err.actual === '[DOM <div#card.box.active>]',
+  )
+  assert.throws(
+    () => looseAssert.notDeepEqual([el], [elStructuralClone]),
+    (err: unknown) =>
+      err instanceof assert.AssertionError &&
+      err.operator === 'notDeepEqual' &&
+      Array.isArray(err.expected) &&
+      err.expected[0] === '[DOM <div#card.box.active>] #2',
+  )
+  strictAssert.notDeepStrictEqual([el], [])
+  looseAssert.notDeepEqual([el], [elOther])
+
+  assert.throws(
+    () => esmDeepStrictEqual(deepA, deepB),
+    (err: unknown) => err instanceof assert.AssertionError && err.operator === 'deepStrictEqual',
+  )
+  assert.throws(
+    () => esmNotDeepStrictEqual([el], [el]),
+    (err: unknown) => err instanceof assert.AssertionError && err.operator === 'notDeepStrictEqual',
+  )
+
+  // 9. Custom Error message is rethrown verbatim.
+  const customErr = new TypeError('custom-deep-fail')
+  assert.throws(() => strictAssert.deepStrictEqual({ el, v: 1 }, { el, v: 2 }, customErr), (err) => err === customErr)
+
+  const elapsedMs = performance.now() - t0
+  assert.ok(elapsedMs < 500, `safe-test-assert deep regression checks took ${elapsedMs.toFixed(1)}ms (>500ms)`)
+})
+
+test('test-suites: fails non-zero when a test calls process.exit(0) early across IPC, static shard-worker, and isolated-direct paths', { timeout: 60_000 }, async () => {
+  // Lives at repo root (not node_modules/, which Node's `--test` ignores) and cleaned up in finally.
+  const fixtureDir = path.join(repoRoot, `.helmx-runner-fixtures-${process.pid}-${Date.now()}`)
+  mkdirSync(fixtureDir, { recursive: true })
+  const rel = (name: string) => path.relative(repoRoot, path.join(fixtureDir, name))
+  try {
+    // Use indirect Reflect.get(process, 'exit') so AST sharding classifies the file into the shared
+    // IPC / static shard-worker pool (modeling a third-party dep calling process.exit(0) mid-test).
+    const indirectExitBody = `const exitFn = Reflect.get(process, 'exit') as (code: number) => never; exitFn(0)`
+    writeFileSync(
+      path.join(fixtureDir, 'ipc-early-exit.test.ts'),
+      `import test from 'node:test'\ntest('early exit', { timeout: 60_000 }, () => { ${indirectExitBody} })\n`,
+    )
+    writeFileSync(
+      path.join(fixtureDir, 'ipc-sibling.test.ts'),
+      `import test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('sibling ok', { timeout: 60_000 }, () => { assert.ok(true) })\n`,
+    )
+    writeFileSync(
+      path.join(fixtureDir, 'static-early-exit.test.ts'),
+      `import test from 'node:test'\ntest('static early exit', { timeout: 60_000 }, () => { ${indirectExitBody} })\n`,
+    )
+    writeFileSync(
+      path.join(fixtureDir, 'iso-ok.test.ts'),
+      `// @test-isolation: process\nimport test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('iso ok', { timeout: 60_000 }, () => { assert.ok(true) })\n`,
+    )
+    writeFileSync(
+      path.join(fixtureDir, 'iso-early-exit.test.ts'),
+      `import test from 'node:test'\ntest('iso early exit', { timeout: 60_000 }, (t) => { t.mock.timers.enable(); ${indirectExitBody} })\n`,
+    )
+
+    const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
+    delete env.NODE_TEST_CONTEXT
+    const testSuitesScript = path.join(repoRoot, 'scripts', 'test-suites.mjs')
+
+    const [ipcRes, staticRes, isoRes, okRes] = await Promise.all([
+      // 1. IPC dynamic worker path (1 active shared pool, budget=1 >= minRequired=1 -> ipcDynamicScale=true)
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--files', rel('ipc-early-exit.test.ts'), rel('ipc-sibling.test.ts')],
+        { cwd: repoRoot, env },
+      ),
+      // 2. Static shard-worker path (shared pool + isolated pool => minRequired=2 > budget=1 -> static shards)
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--files', rel('static-early-exit.test.ts'), rel('iso-ok.test.ts')],
+        { cwd: repoRoot, env },
+      ),
+      // 3. Isolated-direct path (--test-isolation=none via mock.timers)
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--files', rel('iso-early-exit.test.ts')],
+        { cwd: repoRoot, env },
+      ),
+      // 4. Positive control: passing files complete cleanly with exit 0
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--files', rel('ipc-sibling.test.ts'), rel('iso-ok.test.ts')],
+        { cwd: repoRoot, env },
+      ),
+    ])
+
+    assert.notEqual(ipcRes.status, 0, `IPC early process.exit(0) must fail non-zero:\n${ipcRes.stderr}`)
+    assert.match(ipcRes.stderr, /node-shared=2\([^)]*w=1\)/, `expected IPC worker schedule:\n${ipcRes.stderr}`)
+    assert.match(ipcRes.stderr, /premature worker exit/, `missing premature worker exit diagnostic:\n${ipcRes.stderr}`)
+    assert.match(ipcRes.stderr, /incomplete (IPC pool|suite run)/, `missing incomplete IPC diagnostic:\n${ipcRes.stderr}`)
+
+    assert.notEqual(staticRes.status, 0, `static shard-worker early process.exit(0) must fail non-zero:\n${staticRes.stderr}`)
+    assert.match(staticRes.stderr, /incomplete static shard/, `missing incomplete static shard diagnostic:\n${staticRes.stderr}`)
+    assert.match(staticRes.stderr, /incomplete suite run/, `missing incomplete suite run diagnostic:\n${staticRes.stderr}`)
+
+    assert.notEqual(isoRes.status, 0, `isolated-direct early process.exit(0) must fail non-zero:\n${isoRes.stderr}`)
+    assert.match(isoRes.stderr, /incomplete isolated shard/, `missing incomplete isolated shard diagnostic:\n${isoRes.stderr}`)
+    assert.match(isoRes.stderr, /incomplete suite run/, `missing incomplete suite run diagnostic:\n${isoRes.stderr}`)
+
+    assert.equal(okRes.status, 0, `positive control must pass:\n${okRes.stderr}\n${okRes.stdout}`)
+    assert.doesNotMatch(okRes.stderr, /incomplete|premature/)
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true })
+  }
+})
+
+test('test-suites --package: every workspace package with test/ uses unified runner script and --package protocol passes', { timeout: 60_000 }, async () => {
+  const packagesDir = path.join(repoRoot, 'packages')
+  const dirsWithTests = readdirSync(packagesDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(path.join(packagesDir, entry.name, 'test')))
+    .map((entry) => entry.name)
+    .sort()
+  assert.ok(dirsWithTests.length >= 13, `expected at least 13 packages with test/, found ${dirsWithTests.length}`)
+
+  for (const dir of dirsWithTests) {
+    const pkg = JSON.parse(readFileSync(path.join(packagesDir, dir, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, string>
+    }
+    assert.equal(
+      pkg.scripts?.test,
+      `node ../../scripts/test-suites.mjs --package ${dir}`,
+      `packages/${dir}/package.json must route "test" through scripts/test-suites.mjs --package ${dir}`,
+    )
+  }
+
+  const testSuitesScript = path.join(repoRoot, 'scripts', 'test-suites.mjs')
+  const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '2' }
+  delete env.NODE_TEST_CONTEXT
+
+  const [badPkg, traversalPkg, protocolRes] = await Promise.all([
+    runChildAsync(process.execPath, [testSuitesScript, '--package', 'does-not-exist'], { cwd: repoRoot, env }),
+    runChildAsync(process.execPath, [testSuitesScript, '--package', '../scripts'], { cwd: repoRoot, env }),
+    runChildAsync(process.execPath, [testSuitesScript, '--package', 'protocol'], { cwd: repoRoot, env }),
+  ])
+  assert.equal(badPkg.status, 2, `unknown --package must exit 2: ${badPkg.stderr}`)
+  assert.equal(traversalPkg.status, 2, `path traversal --package must exit 2: ${traversalPkg.stderr}`)
+  assert.equal(protocolRes.status, 0, `--package protocol failed:\n${protocolRes.stderr}\n${protocolRes.stdout}`)
+  assert.match(protocolRes.stderr, /\[test-suites\] suite package\(protocol\):/)
 })

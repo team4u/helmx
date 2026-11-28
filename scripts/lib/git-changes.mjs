@@ -22,13 +22,13 @@
 import { spawnSync } from 'node:child_process';
 
 /** @typedef {{ kind: 'explicit' | 'upstream' | 'origin-head' | 'none', ref: string | null, mergeBase: string | null }} BaselineInfo */
-/** @typedef {{ path: string, status: string, origin: 'committed' | 'worktree' | 'untracked' }} ChangedFile */
+/** @typedef {{ path: string, status: string, origin: string }} ChangedFile */
 
 export class GitChangeError extends Error {}
 
 /**
  * @param {string} cwd
- * @returns {{ ref: string, via: 'upstream' | 'origin-head' } | { kind: 'none' }}
+ * @returns {{ kind: 'upstream' | 'origin-head', ref: string } | { kind: 'none' }}
  */
 function detectDefaultRef(cwd) {
   // Branch upstream: git rev-parse --symbolic-full-name @{upstream}; non-zero exit when absent.
@@ -38,7 +38,7 @@ function detectDefaultRef(cwd) {
   });
   if (up.status === 0) {
     const ref = (up.stdout ?? '').trim();
-    if (ref) return { ref, via: 'upstream' };
+    if (ref) return { kind: 'upstream', ref };
   }
   // origin/HEAD (symbolic-ref pointing at the default branch, e.g. origin/main).
   const head = spawnSync('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
@@ -47,7 +47,7 @@ function detectDefaultRef(cwd) {
   });
   if (head.status === 0) {
     const ref = (head.stdout ?? '').trim();
-    if (ref) return { ref, via: 'origin-head' };
+    if (ref) return { kind: 'origin-head', ref };
   }
   return { kind: 'none' };
 }
@@ -79,7 +79,7 @@ export function resolveBaseline({ base, cwd }) {
     throw new GitChangeError(`baseline ${detected.ref} and HEAD share no common ancestor; cannot compute merge-base`);
   }
   return {
-    kind: detected.via,
+    kind: detected.kind,
     ref: detected.ref,
     mergeBase: mb.stdout.trim(),
   };

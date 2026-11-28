@@ -50,7 +50,7 @@
  * packages/kernel/test/env-registry-races.test.ts asserts every host HELMX_* variable is
  * stripped, and injecting it would make that test fail spuriously.
  *
- * Usage: node scripts/test-suites.mjs <unit|integration|all> [extra args passed through to the node test runner]
+ * Usage: node scripts/test-suites.mjs <unit|integration|all|--package <pkgDir>|--files <path...>> [extra args passed through to the node test runner]
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -79,6 +79,7 @@ import {
   withDefaultTestConcurrency,
 } from './lib/test-concurrency.mjs';
 import { pruneTsxCacheIfBloated } from './lib/tsx-cache-hygiene.mjs';
+import { testFilesOfPackage } from './lib/workspace-meta.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packagesDir = path.join(repoRoot, 'packages');
@@ -185,9 +186,33 @@ if (suiteName === '--files') {
   }
   label = `files(${files.length})`;
   console.error(`[test-suites] suite ${label}: ${files.length} file(s)`);
+} else if (suiteName === '--package') {
+  const pkgDir = rawArgv[1];
+  if (!pkgDir || pkgDir.startsWith('-')) {
+    console.error('[test-suites] --package requires a workspace package directory name (e.g. --package protocol)');
+    process.exit(2);
+  }
+  if (pkgDir.includes('/') || pkgDir.includes('\\') || pkgDir === '.' || pkgDir === '..') {
+    console.error(`[test-suites] invalid --package directory name: ${pkgDir}`);
+    process.exit(2);
+  }
+  const pkgRoot = path.join(packagesDir, pkgDir);
+  if (!existsSync(path.join(pkgRoot, 'package.json'))) {
+    console.error(`[test-suites] unknown workspace package: ${pkgDir}`);
+    process.exit(2);
+  }
+  const rawExtraArgs = rawArgv.slice(2);
+  extraArgs = rawExtraArgs[0] === '--' ? rawExtraArgs.slice(1) : rawExtraArgs;
+  files = testFilesOfPackage(repoRoot, pkgDir);
+  if (files.length === 0) {
+    console.error(`[test-suites] package ${pkgDir} enumerated 0 test files; refusing to run`);
+    process.exit(2);
+  }
+  label = `package(${pkgDir})`;
+  console.error(`[test-suites] suite ${label}: ${files.length} file(s)`);
 } else {
   if (!SUITES[suiteName] && suiteName !== 'all') {
-    console.error(`[test-suites] usage: node scripts/test-suites.mjs <unit|integration|all|--files <path...>> [extra args...]`);
+    console.error(`[test-suites] usage: node scripts/test-suites.mjs <unit|integration|all|--package <pkgDir>|--files <path...>> [extra args...]`);
     process.exit(2);
   }
   const rawExtraArgs = rawArgv.slice(1);
@@ -360,12 +385,13 @@ if (tsxPrune.pruned > 0) {
  *   timingOutputPath: string | null,
  *   enableDomPreload?: boolean,
  *   ipcPool?: 'node-shared' | 'dom-shared',
+ *   expectedFiles?: string[],
  * }} ExecPlan
  */
 
 /** @type {ExecPlan[]} */
 const plans = [];
-/** @type {Record<string, { files: string[], cursor: number, activeWorkers: number, bootingWorkers: number, spawnedCount: number }>} */
+/** @type {Record<string, { files: string[], cursor: number, activeWorkers: number, bootingWorkers: number, spawnedCount: number, dispatched: Set<string>, completed: Set<string> }>} */
 const ipcQueues = {};
 let ipcDynamicScale = false;
 let nextIpcWorkerSeq = 0;
@@ -431,6 +457,7 @@ function makeIsolatedShardPlans(isoFiles, outDir, processIsolatedSet) {
       permits: 1,
       timingOutputPath,
       enableDomPreload: false,
+      expectedFiles: [normalizeTimingKey(repoRoot, rel)],
     };
   });
 }
@@ -528,6 +555,8 @@ if (!shardingDisabled) {
         activeWorkers: 0,
         bootingWorkers: 0,
         spawnedCount: 0,
+        dispatched: new Set(),
+        completed: new Set(),
       };
     }
     if (domFiles.length > 0) {
@@ -537,6 +566,8 @@ if (!shardingDisabled) {
         activeWorkers: 0,
         bootingWorkers: 0,
         spawnedCount: 0,
+        dispatched: new Set(),
+        completed: new Set(),
       };
     }
 
@@ -590,6 +621,7 @@ if (!shardingDisabled) {
             permits: 1,
             timingOutputPath,
             enableDomPreload: pool === 'dom-shared',
+            expectedFiles: bucket.files.map((f) => normalizeTimingKey(repoRoot, f)),
           },
         });
       });
@@ -759,6 +791,11 @@ function checkDrainComplete() {
   }
 }
 
+/**
+ * @param {string} reason
+ * @param {number} exitCode
+ * @param {NodeJS.Signals} [signal]
+ */
 function terminateAll(reason, exitCode, signal = 'SIGTERM') {
   if (forcedExitCode !== null) return;
   forcedExitCode = exitCode;
@@ -819,7 +856,7 @@ function terminateAll(reason, exitCode, signal = 'SIGTERM') {
   checkDrainComplete();
 }
 
-for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM']) {
+for (const signal of /** @type {const} */ (['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM'])) {
   process.on(signal, () => terminateAll(`received ${signal}`, SIGNAL_EXIT_CODES[signal] ?? 1, signal));
 }
 
@@ -903,6 +940,9 @@ function runPlanPool(initialPlans, maxPermits) {
 
         const q = useIpc ? ipcQueues[plan.ipcPool] : null;
         let seenFirstNext = false;
+        /** @type {string | null} */
+        let inFlightFile = null;
+        let receivedDone = false;
         if (q) {
           q.activeWorkers += 1;
           q.bootingWorkers += 1;
@@ -922,8 +962,17 @@ function runPlanPool(initialPlans, maxPermits) {
         }
 
         if (useIpc && q) {
-          child.on('message', (msg) => {
-            if (!msg || msg.type !== 'next' || !child.connected) return;
+          child.on('message', (rawMsg) => {
+            if (!rawMsg || typeof rawMsg !== 'object') return;
+            const msg = /** @type {{ type?: unknown, file?: unknown, completed?: unknown }} */ (rawMsg);
+            if (msg.type === 'file-done') {
+              inFlightFile = null;
+              if (msg.completed === true && typeof msg.file === 'string') {
+                q.completed.add(normalizeTimingKey(repoRoot, msg.file));
+              }
+              return;
+            }
+            if (msg.type !== 'next' || !child.connected) return;
             if (!seenFirstNext) {
               seenFirstNext = true;
               q.bootingWorkers = Math.max(0, q.bootingWorkers - 1);
@@ -931,8 +980,12 @@ function runPlanPool(initialPlans, maxPermits) {
             if (forcedExitCode === null && q.cursor < q.files.length) {
               const file = q.files[q.cursor];
               q.cursor += 1;
+              const normalizedFile = normalizeTimingKey(repoRoot, file);
+              inFlightFile = normalizedFile;
+              q.dispatched.add(normalizedFile);
               child.send({ type: 'run', file, index: q.cursor, total: q.files.length });
             } else {
+              receivedDone = true;
               child.send({ type: 'done' });
             }
           });
@@ -943,17 +996,26 @@ function runPlanPool(initialPlans, maxPermits) {
           if (settled) return;
           settled = true;
           activeChildren.delete(entry);
+          let effectiveCode = code;
           if (q) {
             if (!seenFirstNext) {
               seenFirstNext = true;
               q.bootingWorkers = Math.max(0, q.bootingWorkers - 1);
             }
             q.activeWorkers = Math.max(0, q.activeWorkers - 1);
+            if (effectiveCode === 0 && forcedExitCode === null && (inFlightFile !== null || !receivedDone)) {
+              const detail =
+                inFlightFile !== null
+                  ? `exited 0 mid-file (${inFlightFile}) without file-done`
+                  : 'exited 0 before receiving done signal';
+              console.error(`[test-suites] premature worker exit in ${plan.label}: ${detail}`);
+              effectiveCode = 1;
+            }
           }
           if (detached && childPid != null && forcedExitCode === null) {
             watchdogWrite(`-${childPid}`);
           }
-          done(code);
+          done(effectiveCode);
         };
 
         child.on('error', (err) => {
@@ -1017,6 +1079,7 @@ function runPlanPool(initialPlans, maxPermits) {
 
 let exitCodes = [];
 let executedPlans = plans;
+let completionFailed = false;
 try {
   const outcome = await runPlanPool(plans, workerBudget);
   executedPlans = outcome.allPlans;
@@ -1025,24 +1088,87 @@ try {
   if (forcedExitCode === null && !shardingDisabled) {
     /** @type {Record<string, number>} */
     const observed = {};
-    for (let i = 0; i < executedPlans.length; i += 1) {
-      if (exitCodes[i] !== 0) continue;
-      const outPath = executedPlans[i].timingOutputPath;
-      if (!outPath || !existsSync(outPath)) continue;
-      try {
-        const parsed = JSON.parse(readFileSync(outPath, 'utf8'));
-        const fileMap = parsed?.files;
-        if (fileMap && typeof fileMap === 'object') {
-          for (const [rawPath, dur] of Object.entries(fileMap)) {
-            if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) {
-              observed[normalizeTimingKey(repoRoot, rawPath)] = dur;
-            }
-          }
-        }
-      } catch {
-        // Ignore malformed per-shard timing output
+    /** @type {Set<string>} */
+    const completedPlannedFiles = new Set();
+
+    for (const [poolName, q] of Object.entries(ipcQueues)) {
+      for (const completedFile of q.completed) {
+        completedPlannedFiles.add(completedFile);
+      }
+      if (q.cursor !== q.files.length || q.completed.size !== q.files.length) {
+        console.error(
+          `[test-suites] incomplete IPC pool ${poolName}: dispatched=${q.cursor}/${q.files.length}, completed=${q.completed.size}/${q.files.length}`,
+        );
+        completionFailed = true;
       }
     }
+
+    for (let i = 0; i < executedPlans.length; i += 1) {
+      const plan = executedPlans[i];
+      const outPath = plan.timingOutputPath;
+      let parsed = null;
+      if (outPath && existsSync(outPath)) {
+        try {
+          parsed = JSON.parse(readFileSync(outPath, 'utf8'));
+        } catch {
+          parsed = null;
+        }
+      }
+
+      let shardComplete = true;
+      if (!plan.ipcPool) {
+        const expected = plan.expectedFiles ?? [];
+        if (plan.kind === 'shard-worker') {
+          /** @type {Set<string>} */
+          const shardCompleted = new Set();
+          if (Array.isArray(parsed?.completedFiles)) {
+            for (const rawFile of parsed.completedFiles) {
+              if (typeof rawFile === 'string') {
+                const key = normalizeTimingKey(repoRoot, rawFile);
+                shardCompleted.add(key);
+                completedPlannedFiles.add(key);
+              }
+            }
+          }
+          const missingInShard = expected.filter((f) => !shardCompleted.has(f));
+          if (exitCodes[i] === 0 && (!parsed || missingInShard.length > 0)) {
+            console.error(
+              `[test-suites] incomplete static shard ${plan.label}: exited 0 without completing ${missingInShard.length}/${expected.length} expected file(s): ${missingInShard.join(', ')}`,
+            );
+            completionFailed = true;
+            shardComplete = false;
+          }
+        } else if (plan.kind === 'isolated-direct') {
+          if (parsed?.sawSummary === true) {
+            for (const f of expected) completedPlannedFiles.add(f);
+          } else if (exitCodes[i] === 0) {
+            console.error(
+              `[test-suites] incomplete isolated shard ${plan.label}: exited 0 without test:summary (${expected.join(', ')})`,
+            );
+            completionFailed = true;
+            shardComplete = false;
+          }
+        }
+      }
+
+      if (exitCodes[i] === 0 && shardComplete && parsed?.files && typeof parsed.files === 'object') {
+        for (const [rawPath, dur] of Object.entries(parsed.files)) {
+          if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) {
+            observed[normalizeTimingKey(repoRoot, rawPath)] = dur;
+          }
+        }
+      }
+    }
+
+    const expectedPlannedFiles = files.map((f) => normalizeTimingKey(repoRoot, f));
+    const missingPlannedFiles = expectedPlannedFiles.filter((f) => !completedPlannedFiles.has(f));
+    if (missingPlannedFiles.length > 0) {
+      console.error(
+        `[test-suites] incomplete suite run: completed ${completedPlannedFiles.size}/${expectedPlannedFiles.length} planned file(s); missing: ${missingPlannedFiles.join(', ')}`,
+      );
+      completionFailed = true;
+    }
+
     if (Object.keys(observed).length > 0) {
       const updated = pruneStaleTestTimings(mergeTestTimings(timingsStore, observed), repoRoot);
       saveTestTimings(timingsCachePath, updated);
@@ -1061,6 +1187,7 @@ if (forcedExitCode !== null) {
 } else {
   const firstFailure = exitCodes.find((c) => c !== 0);
   if (firstFailure !== undefined) finalCode = firstFailure;
+  else if (completionFailed) finalCode = 1;
 }
 console.error(`[test-suites] suite ${label} finished in ${elapsed}s, exit code ${finalCode}`);
 process.exitCode = finalCode;
