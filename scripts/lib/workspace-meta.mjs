@@ -9,12 +9,14 @@
  * package's code changed). Lockfile, root tsconfig, or test infrastructure (run-tests /
  * test-suites) changes affect everything -> all tiers.
  *
- * PACKAGE_TIERS is display-only (which tier a package belongs to) and mirrors the SUITES in
- * scripts/test-suites.mjs (locked by packages/cli/test/check-changed.test.ts; changing
- * SUITES tiers must update this too).
+ * PACKAGE_TIERS and TEST_SUFFIXES are re-exported from `scripts/lib/test-tiers.mjs`, the
+ * single source of truth shared with `scripts/test-suites.mjs`.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { PACKAGE_TIERS, TEST_SUFFIXES } from './test-tiers.mjs';
+
+export { PACKAGE_TIERS, TEST_SUFFIXES };
 
 /** Root-level "affects everything" trigger files (exact paths relative to the repo root). */
 export const FULL_TIER_TRIGGERS = new Set([
@@ -30,30 +32,6 @@ export const FULL_TIER_TRIGGERS = new Set([
   'scripts/run-tests.mjs',
   'scripts/test-suites.mjs',
 ]);
-/**
- * Mirror of scripts/test-suites.mjs SUITES: package dir (or packages/-relative tier-override
- * path such as 'cli/test/launcher') -> tier (display-only; locked by
- * packages/cli/test/check-changed.test.ts; changing SUITES tiers must update this too).
- */
-export const PACKAGE_TIERS = {
-  protocol: 'unit',
-  'env-io': 'unit',
-  'test-kit': 'unit',
-  cli: 'unit',
-  web: 'unit',
-  ui: 'unit',
-  'plugin-client': 'unit',
-  'plugin-build': 'integration',
-  kernel: 'integration',
-  plugins: 'integration',
-  hub: 'integration',
-  'cli/test/launcher': 'integration',
-  node: 'integration',
-  payload: 'integration',
-  'env-io/test/update': 'integration',
-};
-
-export const TEST_SUFFIXES = ['.test.ts', '.test.tsx'];
 
 /**
  * @typedef {{ name: string, dir: string, workspaceDeps: string[] }} WorkspacePackage

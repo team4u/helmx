@@ -31,10 +31,18 @@
  * everything else falls back.
  */
 import { spawn } from 'node:child_process';
+import {
+  DEFAULT_GROUP_POLL_MS,
+  groupAlive,
+  killProcessGroup,
+  signalToExitCode,
+  terminateProcessTree,
+  watchDrain,
+} from './process-supervisor.mjs';
 
 /** Default termination timeline (milliseconds); tests may inject shorter values via the timings parameter. */
 export const DEFAULT_KILL_TIMINGS = {
-  pollMs: 100, // poll interval for owned-group liveness
+  pollMs: DEFAULT_GROUP_POLL_MS, // poll interval for owned-group liveness
   cleanupGraceMs: 25_000, // window for the child supervisor to self-clean (run-tests: 5s grace + 15s last-resort) before SIGKILL escalation
   lastResortMs: 45_000, // overall fallback: settle forcibly when due; never wait forever
 };
@@ -120,82 +128,40 @@ export function runManagedCommandDetailed(command, opts = {}) {
     let terminating = false; // an external signal arrived; termination in progress
     let forcedExitCode = null;
     let finished = false;
-    /** @type {Set<ReturnType<typeof setTimeout>>} */
-    const timers = new Set();
-    let pollTimer = null;
+    /** @type {{ cancel: () => void } | null} */
+    let terminationHandle = null;
+    /** @type {{ cancel: () => void } | null} */
+    let drainWatcher = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let lastResortTimer = null;
 
-    const later = (fn, ms) => {
-      const timer = setTimeout(fn, ms);
-      timers.add(timer);
-      return timer;
-    };
     const clearAllTimers = () => {
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
+      terminationHandle?.cancel();
+      terminationHandle = null;
+      drainWatcher?.cancel();
+      drainWatcher = null;
+      if (lastResortTimer) {
+        clearTimeout(lastResortTimer);
+        lastResortTimer = null;
       }
     };
 
-    /** Whether the owned group still has live members: leader exit does not mean the whole group stopped (grandchildren may ignore signals). */
-    const groupAlive = () => {
+    /** Whether the owned group has fully drained: leader exit does not mean the whole group stopped (grandchildren may ignore signals). */
+    const isDrained = () => {
       if (process.platform === 'win32') {
-        return child.exitCode === null && child.signalCode === null;
+        return child.exitCode !== null || child.signalCode !== null;
       }
-      if (child.pid == null) return false;
-      try {
-        process.kill(-child.pid, 0);
-        return true;
-      } catch (err) {
-        return err?.code !== 'ESRCH'; // EPERM and similar are still conservatively treated as "alive"
-      }
+      return !groupAlive(child.pid);
     };
-
-    const killGroup = (sig) => {
-      if (process.platform === 'win32' || child.pid == null) return;
-      try {
-        process.kill(-child.pid, sig);
-      } catch {
-        // The group is already gone; nothing to do.
-      }
-    };
-
-    /** Windows: taskkill the whole tree, await completion, and honestly report failure diagnostics. */
-    const windowsKillTree = () =>
-      new Promise((res) => {
-        if (child.pid == null) {
-          res();
-          return;
-        }
-        const tk = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        let out = '';
-        tk.stdout?.on('data', (d) => {
-          out += String(d);
-        });
-        tk.stderr?.on('data', (d) => {
-          out += String(d);
-        });
-        tk.on('error', (err) => {
-          console.error(`[${label}] taskkill failed to start: ${err.message}`);
-          res();
-        });
-        tk.on('exit', (code) => {
-          if (code !== 0) {
-            console.error(`[${label}] taskkill exit code ${code}: ${out.trim() || '(no output)'}`);
-          }
-          res();
-        });
-      });
 
     /** Poll the owned group until drained; settle only when the group fully disappears (POSIX); Windows settles on child exit. */
     const startGroupWatch = () => {
-      if (pollTimer || finished) return;
-      pollTimer = setInterval(() => {
-        if (!groupAlive()) finish(forcedExitCode);
-      }, t.pollMs);
+      if (drainWatcher || finished) return;
+      drainWatcher = watchDrain({
+        isDrained,
+        pollMs: t.pollMs,
+        onDrained: () => finish(forcedExitCode),
+      });
     };
 
     const finish = (code) => {
@@ -225,7 +191,7 @@ export function runManagedCommandDetailed(command, opts = {}) {
     const terminateTree = (sig, { log = true } = {}) => {
       if (finished || terminating) return;
       terminating = true;
-      forcedExitCode = sig === 'SIGINT' ? 130 : 143;
+      forcedExitCode = signalToExitCode(sig);
       if (log) {
         console.error(`[${label}] received ${sig}, terminating the child process tree (pid ${child.pid}) and waiting for its own cleanup to finish`);
       }
@@ -233,21 +199,26 @@ export function runManagedCommandDetailed(command, opts = {}) {
         finish(forcedExitCode);
         return;
       }
+      // Grant the supervisor child a generous self-cleanup window first (it may still need
+      // to kill its own detached child group); escalate to SIGKILL only if it is still
+      // alive past the window — never treat leader exit as the whole group stopping.
+      const handle = terminateProcessTree(child.pid, {
+        signal: sig,
+        graceMs: t.cleanupGraceMs,
+        label,
+        captureTaskkillOutput: true,
+      });
+      terminationHandle = handle;
       if (process.platform === 'win32') {
-        windowsKillTree().then(() => {
+        handle.taskkillPromise?.then(() => {
           if (!finished) startGroupWatch();
         });
       } else {
-        killGroup(sig);
-        // Grant the supervisor child a generous self-cleanup window first (it may still need
-        // to kill its own detached child group); escalate to SIGKILL only if it is still
-        // alive past the window — never treat leader exit as the whole group stopping.
-        later(() => killGroup('SIGKILL'), t.cleanupGraceMs);
         startGroupWatch();
       }
-      later(() => {
+      lastResortTimer = setTimeout(() => {
         console.error(`[${label}] owned group not drained within ${t.lastResortMs}ms after termination; forcing last-resort settlement.`);
-        killGroup('SIGKILL');
+        killProcessGroup(child.pid, 'SIGKILL');
         finish(forcedExitCode);
       }, t.lastResortMs);
     };
@@ -276,8 +247,7 @@ export function runManagedCommandDetailed(command, opts = {}) {
         finish(code);
         return;
       }
-      const signalExit = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 }[sig] ?? 1;
-      finish(signalExit);
+      finish(signalToExitCode(sig));
     });
   });
 }

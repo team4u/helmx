@@ -50,7 +50,7 @@
  * packages/kernel/test/env-registry-races.test.ts asserts every host HELMX_* variable is
  * stripped, and injecting it would make that test fail spuriously.
  *
- * Usage: node scripts/test-suites.mjs <unit|integration|all|--package <pkgDir>|--files <path...>> [extra args passed through to the node test runner]
+ * Usage: node scripts/test-suites.mjs <unit|integration|all|--package <pkgDir>|--files <path...>> [--force-process-isolation] [extra args passed through to the node test runner]
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -58,6 +58,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import {
+  anyGroupAlive,
+  createParentDeathWatchdog,
+  DEFAULT_GROUP_POLL_MS,
+  DEFAULT_KILL_GRACE_MS,
+  SIGNAL_EXIT_CODES,
+  signalToExitCode,
+  terminateProcessTrees,
+  watchDrain,
+} from './lib/process-supervisor.mjs';
+import {
+  buildTestWorkerEnv,
+  createDiagLogger,
+  resolveTsxDirectRunnerArgs,
+  suiteTimeoutMs,
+} from './lib/test-runtime.mjs';
+import { ALL_SUITE_ENTRIES, SUITES, TEST_SUFFIXES } from './lib/test-tiers.mjs';
 import {
   balanceShardsLpt,
   DEFAULT_PURITY_CACHE_REL,
@@ -83,22 +100,9 @@ import { testFilesOfPackage } from './lib/workspace-meta.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packagesDir = path.join(repoRoot, 'packages');
+const log = createDiagLogger('test-suites');
 
-// Suite -> package names or packages/-relative paths. Split principles live in the header comment;
-// tier changes must be mirrored in AGENTS.md's test tiering conventions and PACKAGE_TIERS in
-// scripts/lib/workspace-meta.mjs.
-const SUITES = {
-  unit: ['protocol', 'env-io', 'test-kit', 'cli', 'web', 'ui', 'plugin-client'],
-  integration: ['plugin-build', 'kernel', 'plugins', 'hub', 'node', 'payload', 'cli/test/launcher', 'env-io/test/update'],
-};
-const ALL_PACKAGES = [...SUITES.unit, ...SUITES.integration];
-
-const TEST_SUFFIXES = ['.test.ts', '.test.tsx'];
-const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 };
-const DEFAULT_SUITE_TIMEOUT_MS = 10 * 60 * 1000;
-const KILL_GRACE_MS = 5_000;
 const LAST_RESORT_MS = 15_000;
-const GROUP_POLL_MS = 100;
 const ISO_COLD_START_MS = 1_500;
 const DYNAMIC_SPAWN_MIN_WEIGHT_MS = 2_000;
 
@@ -116,7 +120,7 @@ function testFilesOf(entry) {
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch (err) {
-    console.error(`[test-suites] cannot read ${dir}: ${err.message} (package missing or not installed?)`);
+    log(`cannot read ${dir}: ${err.message} (package missing or not installed?)`);
     process.exit(2);
   }
   const result = entries
@@ -127,23 +131,24 @@ function testFilesOf(entry) {
   return result;
 }
 
-function suiteTimeoutMs() {
-  const raw = process.env.HELMX_TEST_SUITE_TIMEOUT_MS;
-  if (raw === undefined || raw === '') return DEFAULT_SUITE_TIMEOUT_MS;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0 || Math.floor(n) !== n) {
-    console.error(`[test-suites] invalid HELMX_TEST_SUITE_TIMEOUT_MS (positive integer ms required): ${raw}`);
-    process.exit(2);
+const rawInputArgv = process.argv[2] === '--' ? process.argv.slice(3) : process.argv.slice(2);
+let forceProcessIsolation = false;
+/** @type {string[]} */
+const rawArgv = [];
+let seenPassthroughSep = false;
+for (const arg of rawInputArgv) {
+  if (!seenPassthroughSep && arg === '--') {
+    seenPassthroughSep = true;
+    rawArgv.push(arg);
+    continue;
   }
-  return n;
+  if (!seenPassthroughSep && arg === '--force-process-isolation') {
+    forceProcessIsolation = true;
+    continue;
+  }
+  rawArgv.push(arg);
 }
 
-function pnpmFallbackNodePath() {
-  const fallback = path.join(repoRoot, 'node_modules', '.pnpm', 'node_modules');
-  return existsSync(fallback) ? fallback : '';
-}
-
-const rawArgv = process.argv[2] === '--' ? process.argv.slice(3) : process.argv.slice(2);
 const suiteName = rawArgv[0];
 let files;
 let extraArgs;
@@ -163,7 +168,7 @@ if (suiteName === '--files') {
   }
   extraArgs = rawArgv.slice(i);
   if (explicitFiles.length === 0) {
-    console.error('[test-suites] --files requires at least one test file path');
+    log('--files requires at least one test file path');
     process.exit(2);
   }
   const seen = new Set();
@@ -172,11 +177,11 @@ if (suiteName === '--files') {
     const abs = path.resolve(repoRoot, rawFile);
     const rel = path.relative(repoRoot, abs);
     if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-      console.error(`[test-suites] --files path must live inside repository: ${rawFile}`);
+      log(`--files path must live inside repository: ${rawFile}`);
       process.exit(2);
     }
     if (!existsSync(abs)) {
-      console.error(`[test-suites] --files target does not exist: ${rel}`);
+      log(`--files target does not exist: ${rel}`);
       process.exit(2);
     }
     if (!seen.has(rel)) {
@@ -185,47 +190,47 @@ if (suiteName === '--files') {
     }
   }
   label = `files(${files.length})`;
-  console.error(`[test-suites] suite ${label}: ${files.length} file(s)`);
+  log(`suite ${label}: ${files.length} file(s)`);
 } else if (suiteName === '--package') {
   const pkgDir = rawArgv[1];
   if (!pkgDir || pkgDir.startsWith('-')) {
-    console.error('[test-suites] --package requires a workspace package directory name (e.g. --package protocol)');
+    log('--package requires a workspace package directory name (e.g. --package protocol)');
     process.exit(2);
   }
   if (pkgDir.includes('/') || pkgDir.includes('\\') || pkgDir === '.' || pkgDir === '..') {
-    console.error(`[test-suites] invalid --package directory name: ${pkgDir}`);
+    log(`invalid --package directory name: ${pkgDir}`);
     process.exit(2);
   }
   const pkgRoot = path.join(packagesDir, pkgDir);
   if (!existsSync(path.join(pkgRoot, 'package.json'))) {
-    console.error(`[test-suites] unknown workspace package: ${pkgDir}`);
+    log(`unknown workspace package: ${pkgDir}`);
     process.exit(2);
   }
   const rawExtraArgs = rawArgv.slice(2);
   extraArgs = rawExtraArgs[0] === '--' ? rawExtraArgs.slice(1) : rawExtraArgs;
   files = testFilesOfPackage(repoRoot, pkgDir);
   if (files.length === 0) {
-    console.error(`[test-suites] package ${pkgDir} enumerated 0 test files; refusing to run`);
+    log(`package ${pkgDir} enumerated 0 test files; refusing to run`);
     process.exit(2);
   }
   label = `package(${pkgDir})`;
-  console.error(`[test-suites] suite ${label}: ${files.length} file(s)`);
+  log(`suite ${label}: ${files.length} file(s)`);
 } else {
   if (!SUITES[suiteName] && suiteName !== 'all') {
-    console.error(`[test-suites] usage: node scripts/test-suites.mjs <unit|integration|all|--package <pkgDir>|--files <path...>> [extra args...]`);
+    log('usage: node scripts/test-suites.mjs <unit|integration|all|--package <pkgDir>|--files <path...>> [--force-process-isolation] [extra args...]');
     process.exit(2);
   }
   const rawExtraArgs = rawArgv.slice(1);
   extraArgs = rawExtraArgs[0] === '--' ? rawExtraArgs.slice(1) : rawExtraArgs;
 
   if (suiteName === 'all') {
-    files = ALL_PACKAGES.flatMap(testFilesOf);
+    files = ALL_SUITE_ENTRIES.flatMap(testFilesOf);
   } else {
     files = SUITES[suiteName].flatMap(testFilesOf);
   }
 
   if (files.length === 0) {
-    console.error(`[test-suites] suite ${suiteName} enumerated 0 test files; refusing to run (directory layout change suspected)`);
+    log(`suite ${suiteName} enumerated 0 test files; refusing to run (directory layout change suspected)`);
     process.exit(2);
   }
 
@@ -235,8 +240,8 @@ if (suiteName === '--files') {
     const integrationCount = SUITES.integration.reduce((n, p) => n + testFilesOf(p).length, 0);
     const uniqueCount = new Set(files).size;
     if (files.length !== unitCount + integrationCount || uniqueCount !== files.length) {
-      console.error(
-        `[test-suites] all(${files.length}) != unit(${unitCount}) + integration(${integrationCount}) or duplicate files exist; the split invariant is broken`,
+      log(
+        `all(${files.length}) != unit(${unitCount}) + integration(${integrationCount}) or duplicate files exist; the split invariant is broken`,
       );
       process.exit(2);
     }
@@ -246,7 +251,7 @@ if (suiteName === '--files') {
   // repo test directories. Scan every package under packages/ with a test subdirectory (not
   // just the known ones), subdirectories included, to catch future additions.
   {
-    const managed = new Set(ALL_PACKAGES.flatMap(testFilesOf));
+    const managed = new Set(ALL_SUITE_ENTRIES.flatMap(testFilesOf));
     const actual = new Set();
     const walkTestDir = (dir, prefix) => {
       let entries;
@@ -269,21 +274,21 @@ if (suiteName === '--files') {
     }
     const missing = [...actual].filter((f) => !managed.has(f));
     if (missing.length > 0) {
-      console.error(`[test-suites] found test files not covered by any suite (update the SUITES tiers; path entries like 'pkg/test/subdir' cover subdirectories): ${missing.join(', ')}`);
+      log(`found test files not covered by any suite (update scripts/lib/test-tiers.mjs SUITES; path entries like 'pkg/test/subdir' cover subdirectories): ${missing.join(', ')}`);
       process.exit(2);
     }
   }
 
   label = suiteName === 'all' ? 'all(unit+integration)' : suiteName;
-  const breakdown = ALL_PACKAGES.map((p) => `${p}=${testFilesOf(p).length}`).join(' ');
-  console.error(`[test-suites] suite ${label}: ${files.length} file(s) (${breakdown})`);
+  const breakdown = ALL_SUITE_ENTRIES.map((p) => `${p}=${testFilesOf(p).length}`).join(' ');
+  log(`suite ${label}: ${files.length} file(s) (${breakdown})`);
 }
 
 let workerBudget;
 try {
   workerBudget = resolveTestConcurrency(process.env.TEST_CONCURRENCY, os.availableParallelism());
 } catch (error) {
-  console.error(`[test-suites] ${error.message}`);
+  log(error.message);
   process.exit(2);
 }
 
@@ -291,7 +296,7 @@ let workerBudgetOverride;
 try {
   workerBudgetOverride = explicitTestConcurrency(extraArgs);
 } catch (error) {
-  console.error(`[test-suites] ${error.message}`);
+  log(error.message);
   process.exit(2);
 }
 if (workerBudgetOverride !== undefined) workerBudget = workerBudgetOverride;
@@ -302,7 +307,7 @@ if (workerBudgetOverride !== undefined) workerBudget = workerBudgetOverride;
 // flags are never silently dropped on shared-pool files.
 const shardingDisabled = extraArgs.length > 0 || shouldDisableSharding(extraArgs) || workerBudgetOverride !== undefined;
 
-const timeoutMs = suiteTimeoutMs();
+const timeoutMs = suiteTimeoutMs({ prefix: 'test-suites' });
 const timingsCachePath = path.join(repoRoot, DEFAULT_TIMINGS_CACHE_REL);
 const purityCachePath = path.join(repoRoot, DEFAULT_PURITY_CACHE_REL);
 const timingsStore = loadTestTimings(timingsCachePath);
@@ -318,50 +323,13 @@ const getTs = () => {
   return cachedTs;
 };
 
-const tsxPreflightPath = requireFromRoot.resolve('tsx/preflight');
-const tsxLoaderUrl = pathToFileURL(requireFromRoot.resolve('tsx')).href;
-const tsxDirectArgs = ['--require', tsxPreflightPath, '--import', tsxLoaderUrl];
+const tsxDirectArgs = resolveTsxDirectRunnerArgs(repoRoot);
 const shardWorkerPath = path.join(repoRoot, 'scripts', 'lib', 'shard-worker.mjs');
-const safeTestAssertUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'safe-test-assert.mjs')).href;
-const domShardPreloadUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'dom-shard-preload.mjs')).href;
 const timingReporterUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'timing-reporter.mjs')).href;
 const runTestsPath = path.join(repoRoot, 'scripts', 'run-tests.mjs');
 
-function buildWorkerEnv({ enableDomPreload }) {
-  const env = { ...process.env };
-  const fallback = pnpmFallbackNodePath();
-  if (fallback) {
-    env.NODE_PATH = process.env.NODE_PATH
-      ? fallback + path.delimiter + process.env.NODE_PATH
-      : fallback;
-  }
-  if (env.TSX_TSCONFIG_PATH === undefined) {
-    env.TSX_TSCONFIG_PATH = path.join(repoRoot, 'tsconfig.dev.json');
-  }
-  if (env.NODE_COMPILE_CACHE === undefined) {
-    env.NODE_COMPILE_CACHE = path.join(repoRoot, 'node_modules', '.cache', 'v8-compile-cache');
-  }
-  const existing = env.NODE_OPTIONS?.trim() ?? '';
-  const parts = existing ? [existing] : [];
-  if (!/(?:^|\s)--max-old-space-size(?:=|\s|$)/.test(existing)) {
-    parts.push('--max-old-space-size=1536');
-  }
-  const safeImportFlag = `--import=${safeTestAssertUrl}`;
-  if (!existing.includes(safeImportFlag)) {
-    parts.push(safeImportFlag);
-  }
-  if (enableDomPreload) {
-    const domImportFlag = `--import=${domShardPreloadUrl}`;
-    if (!existing.includes(domImportFlag)) {
-      parts.push(domImportFlag);
-    }
-  }
-  env.NODE_OPTIONS = parts.join(' ');
-  return env;
-}
-
-const nodeWorkerEnv = buildWorkerEnv({ enableDomPreload: false });
-const domWorkerEnv = buildWorkerEnv({ enableDomPreload: true });
+const nodeWorkerEnv = buildTestWorkerEnv({ repoRoot, enableDomPreload: false });
+const domWorkerEnv = buildTestWorkerEnv({ repoRoot, enableDomPreload: true });
 
 const runTempDir = path.join(
   repoRoot,
@@ -373,7 +341,7 @@ const runTempDir = path.join(
 
 const tsxPrune = pruneTsxCacheIfBloated();
 if (tsxPrune.pruned > 0) {
-  console.error(`[test-suites] pruned ${tsxPrune.pruned} stale tsx cache entries (${tsxPrune.cacheDir})`);
+  log(`pruned ${tsxPrune.pruned} stale tsx cache entries (${tsxPrune.cacheDir})`);
 }
 
 /**
@@ -462,7 +430,19 @@ function makeIsolatedShardPlans(isoFiles, outDir, processIsolatedSet) {
   });
 }
 
-if (!shardingDisabled) {
+if (!shardingDisabled && forceProcessIsolation) {
+  // Full process-isolation comparison mode: bypass AST sharding and dom-shard-preload.mjs,
+  // running every file as its own `isolated-direct` `--test-isolation=process` shard while
+  // keeping the shared watchdog, concurrency cap, and completion accounting intact.
+  const timingHits = recordedCount(files);
+  mkdirSync(runTempDir, { recursive: true });
+  const isoPlans = makeIsolatedShardPlans(sortedAllFiles, runTempDir, new Set(sortedAllFiles));
+  for (const plan of isoPlans) plans.push(plan);
+  log(
+    `schedule (force-process-isolation, timings=${timingHits}/${files.length}, budget=${workerBudget}): ` +
+      `isolated=${sortedAllFiles.length}(--test-isolation=process) -> ${plans.length} shards total, at most ${workerBudget} concurrent`,
+  );
+} else if (!shardingDisabled) {
   const classifyStartMs = performance.now();
   const schedule = planFourPoolSchedule({
     getTs,
@@ -643,15 +623,22 @@ if (!shardingDisabled) {
       `isolated=${isoFiles.length}(${isoPlans.length})`;
   }
 
-  console.error(
-    `[test-suites] schedule (${classifyMs}ms, astCache=${schedule.cacheStats.hits}/${files.length}, timings=${timingHits}/${files.length}, budget=${workerBudget}): ` +
+  log(
+    `schedule (${classifyMs}ms, astCache=${schedule.cacheStats.hits}/${files.length}, timings=${timingHits}/${files.length}, budget=${workerBudget}): ` +
       `${scheduledPoolSummary} -> ${plans.length} shards total, at most ${workerBudget} concurrent`,
   );
 } else {
+  const hasExplicitIsolation = extraArgs.some(
+    (arg) => arg === '--test-isolation' || arg.startsWith('--test-isolation='),
+  );
+  const fallbackExtraArgs =
+    forceProcessIsolation && !hasExplicitIsolation
+      ? ['--test-isolation=process', ...extraArgs]
+      : extraArgs;
   plans.push({
     kind: 'run-tests-fallback',
     label: 'single',
-    args: [runTestsPath, '--skip-cache-hygiene', ...withDefaultTestConcurrency(extraArgs, workerBudget).concat(sortedAllFiles)],
+    args: [runTestsPath, '--skip-cache-hygiene', ...withDefaultTestConcurrency(fallbackExtraArgs, workerBudget).concat(sortedAllFiles)],
     permits: workerBudget,
     timingOutputPath: null,
   });
@@ -666,107 +653,32 @@ const suiteStartMs = Date.now();
 const activeChildren = new Set();
 /** @type {Set<number>} */
 const drainingPgids = new Set();
+/** @type {number | null} */
 let forcedExitCode = null;
+/** @type {ReturnType<typeof setTimeout> | null} */
 let suiteTimer = null;
-let graceTimer = null;
-let lastResortTimer = null;
-let groupWatchTimer = null;
+/** @type {{ cancel: () => void } | null} */
+let terminationHandle = null;
+/** @type {{ cancel: () => void, checkNow: () => boolean } | null} */
+let drainWatcher = null;
+/** @type {(() => void) | null} */
 let drainResolve = null;
 
 // Single POSIX parent-death watchdog for the entire suite (replaces 50+ per-shard watchdogs).
 // Tracks live detached child PGIDs via `+pid\n` / `-pid\n` / `ok\n` on stdin so if test-suites.mjs
 // itself is SIGKILLed, every active shard process group is still terminated cleanly.
-let watchdog = null;
-if (!shardingDisabled && process.platform !== 'win32') {
-  const watchdogEnv = { ...process.env };
-  delete watchdogEnv.NODE_OPTIONS;
-  const watchdogScript = `
-    const pids = new Set();
-    let ok = false;
-    let buf = '';
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => {
-      buf += chunk;
-      let nl;
-      while ((nl = buf.indexOf('\\n')) !== -1) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (line === 'ok') {
-          ok = true;
-          process.exit(0);
-        } else if (line.startsWith('+')) {
-          const p = Number(line.slice(1));
-          if (Number.isInteger(p) && p > 0) pids.add(p);
-        } else if (line.startsWith('-')) {
-          const p = Number(line.slice(1));
-          pids.delete(p);
-        }
-      }
-    });
-    process.stdin.on('end', () => {
-      if (ok || pids.size === 0) process.exit(0);
-      for (const pid of pids) {
-        try { process.kill(-pid, 'SIGTERM'); } catch {}
-      }
-      setTimeout(() => {
-        for (const pid of pids) {
-          try { process.kill(-pid, 'SIGKILL'); } catch {}
-        }
-        process.exit(0);
-      }, 1000);
-    });
-  `;
-  watchdog = spawn(process.execPath, ['-e', watchdogScript], {
-    stdio: ['pipe', 'ignore', 'ignore'],
-    env: watchdogEnv,
-    detached: true,
-  });
-  watchdog.on('error', () => {});
-  watchdog.stdin?.on('error', () => {});
-  watchdog.unref();
-}
-
-function watchdogWrite(line) {
-  if (!watchdog?.stdin || watchdog.stdin.destroyed) return;
-  try {
-    watchdog.stdin.write(`${line}\n`);
-  } catch {
-    // Ignore closed pipes
-  }
-}
-
-function disarmWatchdog() {
-  if (!watchdog?.stdin || watchdog.stdin.destroyed) return;
-  try {
-    watchdog.stdin.end('ok\n');
-  } catch {
-    // Ignore closed pipes
-  }
-}
-
-function groupAlive(pid) {
-  if (process.platform === 'win32') return false;
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code !== 'ESRCH';
-  }
-}
-
-function anyDrainingGroupAlive() {
-  for (const pid of drainingPgids) {
-    if (groupAlive(pid)) return true;
-  }
-  return false;
-}
+const watchdog = !shardingDisabled ? createParentDeathWatchdog() : null;
+const disarmWatchdog = () => watchdog?.disarm();
 
 function clearSuiteTimers() {
-  for (const t of [suiteTimer, graceTimer, lastResortTimer]) {
-    if (t) clearTimeout(t);
+  if (suiteTimer) {
+    clearTimeout(suiteTimer);
+    suiteTimer = null;
   }
-  if (groupWatchTimer) clearInterval(groupWatchTimer);
-  suiteTimer = graceTimer = lastResortTimer = groupWatchTimer = null;
+  terminationHandle?.cancel();
+  terminationHandle = null;
+  drainWatcher?.cancel();
+  drainWatcher = null;
 }
 
 function cleanupRunTempDir() {
@@ -776,18 +688,6 @@ function cleanupRunTempDir() {
     } catch {
       // Best-effort cleanup of per-run manifest/timing scratch dir
     }
-  }
-}
-
-function checkDrainComplete() {
-  if (forcedExitCode === null) return;
-  if (activeChildren.size > 0) return;
-  if (process.platform !== 'win32' && anyDrainingGroupAlive()) return;
-  clearSuiteTimers();
-  if (drainResolve) {
-    const fn = drainResolve;
-    drainResolve = null;
-    fn();
   }
 }
 
@@ -803,8 +703,10 @@ function terminateAll(reason, exitCode, signal = 'SIGTERM') {
     clearTimeout(suiteTimer);
     suiteTimer = null;
   }
-  console.error(`[test-suites] ${reason}; terminating ${activeChildren.size} active test shard(s)`);
+  log(`${reason}; terminating ${activeChildren.size} active test shard(s)`);
 
+  /** @type {number[]} */
+  const directPids = [];
   for (const entry of activeChildren) {
     const { child, isDirect } = entry;
     if (child.pid == null) continue;
@@ -818,46 +720,48 @@ function terminateAll(reason, exitCode, signal = 'SIGTERM') {
       }
       continue;
     }
-    if (process.platform === 'win32') {
-      const tk = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-      tk.on('error', (err) => console.error('[test-suites] taskkill failed to start:', err.message));
-    } else {
+    directPids.push(child.pid);
+    if (process.platform !== 'win32') {
       drainingPgids.add(child.pid);
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        // Process group already gone
-      }
     }
   }
 
-  if (process.platform !== 'win32' && drainingPgids.size > 0) {
-    graceTimer = setTimeout(() => {
-      for (const pid of drainingPgids) {
-        try {
-          process.kill(-pid, 'SIGKILL');
-        } catch {
-          // Process group drained
-        }
-      }
-    }, KILL_GRACE_MS);
-    graceTimer.unref?.();
-    groupWatchTimer = setInterval(checkDrainComplete, GROUP_POLL_MS);
+  if (directPids.length > 0) {
+    terminationHandle = terminateProcessTrees(directPids, {
+      signal,
+      graceMs: DEFAULT_KILL_GRACE_MS,
+      label: 'test-suites',
+      onDiag: log,
+      unrefGraceTimer: true,
+    });
   }
 
-  lastResortTimer = setTimeout(() => {
-    console.error('[test-suites] shards did not drain after termination; forcing exit.');
-    cleanupRunTempDir();
-    disarmWatchdog();
-    process.exit(forcedExitCode);
-  }, LAST_RESORT_MS);
-  lastResortTimer.unref?.();
-
-  checkDrainComplete();
+  drainWatcher = watchDrain({
+    isDrained: () =>
+      activeChildren.size === 0 && (process.platform === 'win32' || !anyGroupAlive(drainingPgids)),
+    pollMs: DEFAULT_GROUP_POLL_MS,
+    lastResortMs: LAST_RESORT_MS,
+    unrefLastResort: true,
+    checkImmediately: true,
+    onDrained: () => {
+      clearSuiteTimers();
+      if (drainResolve) {
+        const fn = drainResolve;
+        drainResolve = null;
+        fn();
+      }
+    },
+    onLastResort: () => {
+      log('shards did not drain after termination; forcing exit.');
+      cleanupRunTempDir();
+      disarmWatchdog();
+      process.exit(forcedExitCode ?? 1);
+    },
+  });
 }
 
 for (const signal of /** @type {const} */ (['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM'])) {
-  process.on(signal, () => terminateAll(`received ${signal}`, SIGNAL_EXIT_CODES[signal] ?? 1, signal));
+  process.on(signal, () => terminateAll(`received ${signal}`, SIGNAL_EXIT_CODES[signal], signal));
 }
 
 if (!shardingDisabled) {
@@ -958,7 +862,7 @@ function runPlanPool(initialPlans, maxPermits) {
         activeChildren.add(entry);
         const childPid = child.pid;
         if (detached && childPid != null) {
-          watchdogWrite(`+${childPid}`);
+          watchdog?.track(childPid);
         }
 
         if (useIpc && q) {
@@ -1008,23 +912,23 @@ function runPlanPool(initialPlans, maxPermits) {
                 inFlightFile !== null
                   ? `exited 0 mid-file (${inFlightFile}) without file-done`
                   : 'exited 0 before receiving done signal';
-              console.error(`[test-suites] premature worker exit in ${plan.label}: ${detail}`);
+              log(`premature worker exit in ${plan.label}: ${detail}`);
               effectiveCode = 1;
             }
           }
           if (detached && childPid != null && forcedExitCode === null) {
-            watchdogWrite(`-${childPid}`);
+            watchdog?.untrack(childPid);
           }
           done(effectiveCode);
         };
 
         child.on('error', (err) => {
-          console.error(`[test-suites] failed to start ${plan.label}: ${err.message}`);
+          log(`failed to start ${plan.label}: ${err.message}`);
           settle(1);
         });
         child.on('exit', (code, signal) => {
           if (code !== null) settle(code);
-          else settle(SIGNAL_EXIT_CODES[signal] ?? 1);
+          else settle(signalToExitCode(signal));
         });
       });
 
@@ -1064,9 +968,9 @@ function runPlanPool(initialPlans, maxPermits) {
         }
       }
       if (running === 0 && (forcedExitCode !== null || pending.length === 0)) {
-        if (forcedExitCode !== null && process.platform !== 'win32' && anyDrainingGroupAlive()) {
+        if (forcedExitCode !== null && process.platform !== 'win32' && anyGroupAlive(drainingPgids)) {
           drainResolve = finishPool;
-          checkDrainComplete();
+          drainWatcher?.checkNow();
         } else {
           finishPool();
         }
@@ -1096,8 +1000,8 @@ try {
         completedPlannedFiles.add(completedFile);
       }
       if (q.cursor !== q.files.length || q.completed.size !== q.files.length) {
-        console.error(
-          `[test-suites] incomplete IPC pool ${poolName}: dispatched=${q.cursor}/${q.files.length}, completed=${q.completed.size}/${q.files.length}`,
+        log(
+          `incomplete IPC pool ${poolName}: dispatched=${q.cursor}/${q.files.length}, completed=${q.completed.size}/${q.files.length}`,
         );
         completionFailed = true;
       }
@@ -1132,8 +1036,8 @@ try {
           }
           const missingInShard = expected.filter((f) => !shardCompleted.has(f));
           if (exitCodes[i] === 0 && (!parsed || missingInShard.length > 0)) {
-            console.error(
-              `[test-suites] incomplete static shard ${plan.label}: exited 0 without completing ${missingInShard.length}/${expected.length} expected file(s): ${missingInShard.join(', ')}`,
+            log(
+              `incomplete static shard ${plan.label}: exited 0 without completing ${missingInShard.length}/${expected.length} expected file(s): ${missingInShard.join(', ')}`,
             );
             completionFailed = true;
             shardComplete = false;
@@ -1142,8 +1046,8 @@ try {
           if (parsed?.sawSummary === true) {
             for (const f of expected) completedPlannedFiles.add(f);
           } else if (exitCodes[i] === 0) {
-            console.error(
-              `[test-suites] incomplete isolated shard ${plan.label}: exited 0 without test:summary (${expected.join(', ')})`,
+            log(
+              `incomplete isolated shard ${plan.label}: exited 0 without test:summary (${expected.join(', ')})`,
             );
             completionFailed = true;
             shardComplete = false;
@@ -1163,8 +1067,8 @@ try {
     const expectedPlannedFiles = files.map((f) => normalizeTimingKey(repoRoot, f));
     const missingPlannedFiles = expectedPlannedFiles.filter((f) => !completedPlannedFiles.has(f));
     if (missingPlannedFiles.length > 0) {
-      console.error(
-        `[test-suites] incomplete suite run: completed ${completedPlannedFiles.size}/${expectedPlannedFiles.length} planned file(s); missing: ${missingPlannedFiles.join(', ')}`,
+      log(
+        `incomplete suite run: completed ${completedPlannedFiles.size}/${expectedPlannedFiles.length} planned file(s); missing: ${missingPlannedFiles.join(', ')}`,
       );
       completionFailed = true;
     }
@@ -1189,5 +1093,5 @@ if (forcedExitCode !== null) {
   if (firstFailure !== undefined) finalCode = firstFailure;
   else if (completionFailed) finalCode = 1;
 }
-console.error(`[test-suites] suite ${label} finished in ${elapsed}s, exit code ${finalCode}`);
+log(`suite ${label} finished in ${elapsed}s, exit code ${finalCode}`);
 process.exitCode = finalCode;

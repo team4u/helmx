@@ -27,12 +27,19 @@ import {
 } from '../../../scripts/lib/git-changes.mjs'
 import {
   PACKAGE_TIERS,
+  TEST_SUFFIXES,
   classifyChange,
   computeAffectedPackages,
   loadWorkspacePackages,
   planCheckCommands,
   testFilesOfPackage,
 } from '../../../scripts/lib/workspace-meta.mjs'
+import {
+  ALL_SUITE_ENTRIES,
+  PACKAGE_TIERS as TIERS_PACKAGE_TIERS,
+  SUITES,
+  TEST_SUFFIXES as TIERS_TEST_SUFFIXES,
+} from '../../../scripts/lib/test-tiers.mjs'
 import {
   analyzeTestSource,
   applyCrossHelperBaseline,
@@ -234,19 +241,39 @@ test('classifyChange: file classification and boundaries (scripts source trigger
   assert.deepEqual(classifyChange('tsconfig.json'), { pkg: null, kind: 'outside' })
 })
 
-test('PACKAGE_TIERS mirrors test-suites.mjs SUITES; all workspace packages have a tier', { timeout: 60_000 }, () => {
-  const src = readFileSync(path.join(scriptsDir, 'test-suites.mjs'), 'utf8')
-  const unitMatch = /unit:\s*\[([^\]]*)\]/.exec(src)
-  const integrationMatch = /integration:\s*\[([^\]]*)\]/.exec(src)
-  assert.ok(unitMatch && integrationMatch, 'test-suites.mjs SUITES structure changed; update parser')
-  const names = (s: string) => [...s.matchAll(/'([^']+)'/g)].map((m) => m[1] ?? '')
-  const expected: Record<string, string> = {}
-  for (const n of names(unitMatch?.[1] ?? '')) expected[n] = 'unit'
-  for (const n of names(integrationMatch?.[1] ?? '')) expected[n] = 'integration'
-  assert.deepEqual(PACKAGE_TIERS, expected, 'changing test-suites.mjs tiers must keep workspace-meta.mjs PACKAGE_TIERS in sync')
+test('test-tiers single source of truth: SUITES, ALL_SUITE_ENTRIES, PACKAGE_TIERS, and workspace coverage invariants hold', { timeout: 60_000 }, () => {
+  // workspace-meta re-exports the exact frozen objects defined in scripts/lib/test-tiers.mjs (zero duplicate tables).
+  assert.equal(PACKAGE_TIERS, TIERS_PACKAGE_TIERS)
+  assert.equal(TEST_SUFFIXES, TIERS_TEST_SUFFIXES)
 
-  for (const p of loadWorkspacePackages(repoRoot)) {
-    assert.ok(PACKAGE_TIERS[p.dir], `new package ${p.dir} missing tier; update PACKAGE_TIERS and SUITES`)
+  // Disjoint tiers, no duplicates, and exact union in ALL_SUITE_ENTRIES.
+  const unitSet = new Set(SUITES.unit)
+  const integrationSet = new Set(SUITES.integration)
+  assert.equal(unitSet.size, SUITES.unit.length, 'SUITES.unit must not contain duplicates')
+  assert.equal(integrationSet.size, SUITES.integration.length, 'SUITES.integration must not contain duplicates')
+  for (const entry of SUITES.unit) {
+    assert.equal(integrationSet.has(entry), false, `entry ${entry} must not appear in both unit and integration tiers`)
+  }
+  assert.deepEqual(ALL_SUITE_ENTRIES, [...SUITES.unit, ...SUITES.integration])
+
+  // PACKAGE_TIERS is strictly derived from SUITES with zero missing or extra entries.
+  const expected: Record<string, 'unit' | 'integration'> = {}
+  for (const entry of SUITES.unit) expected[entry] = 'unit'
+  for (const entry of SUITES.integration) expected[entry] = 'integration'
+  assert.deepEqual(PACKAGE_TIERS, expected)
+
+  // Every workspace package under packages/ has a tier, and every path override points to a real subdirectory.
+  const workspacePackages = loadWorkspacePackages(repoRoot)
+  const workspaceDirs = new Set(workspacePackages.map((p) => p.dir))
+  for (const p of workspacePackages) {
+    assert.ok(PACKAGE_TIERS[p.dir], `new package ${p.dir} missing tier; update scripts/lib/test-tiers.mjs SUITES`)
+  }
+  for (const entry of ALL_SUITE_ENTRIES) {
+    const pkgDir = entry.split('/')[0] ?? ''
+    assert.ok(workspaceDirs.has(pkgDir), `suite entry ${entry} must reference an existing workspace package`)
+    if (entry.includes('/')) {
+      assert.ok(existsSync(path.join(repoRoot, 'packages', entry)), `suite path override packages/${entry} must exist`)
+    }
   }
   assert.ok(testFilesOfPackage(repoRoot, 'cli').some((f) => f.endsWith('.test.ts')))
 })

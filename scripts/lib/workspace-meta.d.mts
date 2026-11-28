@@ -4,8 +4,10 @@ export interface WorkspacePackage {
   workspaceDeps: string[]
 }
 
+export type { TestTier } from './test-tiers.mjs'
+export { PACKAGE_TIERS, TEST_SUFFIXES } from './test-tiers.mjs'
+
 export declare const FULL_TIER_TRIGGERS: Set<string>
-export declare const PACKAGE_TIERS: Record<string, string>
 export declare function loadWorkspacePackages(repoRoot: string): WorkspacePackage[]
 export declare function reverseClosure(seedDirs: string[], pkgs: WorkspacePackage[]): Set<string>
 export declare function classifyChange(file: string): {

@@ -3,6 +3,10 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    # Weekly full process-isolation comparison run (Sundays 03:00 UTC)
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,6 +14,7 @@ permissions:
 jobs:
   test:
     name: ${{ matrix.name }}
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -72,5 +77,32 @@ jobs:
       # back to unbalanced static sharding) while leaving CPU headroom for the spawned child processes.
       - name: Run ${{ matrix.suite }} tests
         run: pnpm test:${{ matrix.suite }}:run
+        env:
+          TEST_CONCURRENCY: '3'
+
+  test-isolated:
+    name: ubuntu-latest (full process isolation)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 12.16.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24.12.0
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and run full process-isolation tests
+        run: pnpm build && pnpm test:isolated
         env:
           TEST_CONCURRENCY: '3'

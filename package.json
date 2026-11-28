@@ -18,6 +18,7 @@
     "test:unit:run": "node scripts/test-suites.mjs unit",
     "test:integration:run": "node scripts/test-suites.mjs integration",
     "test:all:run": "node scripts/test-suites.mjs all",
+    "test:isolated": "node scripts/test-suites.mjs all --force-process-isolation",
     "test:force-exit": "node scripts/run-tests.mjs --test-force-exit \"packages/*/test/*.test.ts\" \"packages/*/test/*.test.tsx\"",
     "check:changed": "node scripts/check-changed.mjs",
     "release": "node scripts/release.mjs",

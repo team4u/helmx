@@ -61,6 +61,33 @@ import {
 } from '../../../scripts/verify.mjs'
 import { pruneTsxCacheIfBloated } from '../../../scripts/lib/tsx-cache-hygiene.mjs'
 import { FULL_TIER_TRIGGERS } from '../../../scripts/lib/workspace-meta.mjs'
+import {
+  buildTestWorkerEnv,
+  createDiagLogger,
+  DEFAULT_SUITE_TIMEOUT_MS,
+  formatDiag,
+  parseSuiteTimeoutMs,
+  pnpmFallbackNodePath,
+  resolveTsxDirectRunnerArgs,
+  SIGNAL_EXIT_CODES,
+  suiteTimeoutMs,
+} from '../../../scripts/lib/test-runtime.mjs'
+import {
+  anyGroupAlive,
+  buildParentDeathWatchdogScript,
+  createParentDeathWatchdog,
+  groupAlive,
+  SIGNAL_EXIT_CODES as SUPERVISOR_SIGNAL_EXIT_CODES,
+  signalToExitCode,
+  terminateProcessTree,
+  watchDrain,
+} from '../../../scripts/lib/process-supervisor.mjs'
+import {
+  ALL_SUITE_ENTRIES,
+  PACKAGE_TIERS,
+  SUITES,
+  TEST_SUFFIXES,
+} from '../../../scripts/lib/test-tiers.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
@@ -1484,4 +1511,332 @@ test('test-suites --package: every workspace package with test/ uses unified run
   assert.equal(traversalPkg.status, 2, `path traversal --package must exit 2: ${traversalPkg.stderr}`)
   assert.equal(protocolRes.status, 0, `--package protocol failed:\n${protocolRes.stderr}\n${protocolRes.stdout}`)
   assert.match(protocolRes.stderr, /\[test-suites\] suite package\(protocol\):/)
+})
+
+test('test-runtime: suiteTimeoutMs, pnpmFallbackNodePath, buildTestWorkerEnv, SIGNAL_EXIT_CODES, and formatDiag preserve all runner contracts', { timeout: 60_000 }, () => {
+  assert.equal(SIGNAL_EXIT_CODES, SUPERVISOR_SIGNAL_EXIT_CODES)
+  assert.deepEqual(SIGNAL_EXIT_CODES, { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 })
+
+  // Unified diagnostic formatting
+  assert.equal(formatDiag('run-tests', 'ready'), '[run-tests] ready')
+  const captured: string[] = []
+  const log = createDiagLogger('test-suites', (line) => captured.push(line))
+  log('scheduled 3 shards')
+  assert.deepEqual(captured, ['[test-suites] scheduled 3 shards'])
+
+  // Suite timeout parsing + invalid handling
+  const timeoutEnvKey = ['HELMX', 'TEST', 'SUITE', 'TIMEOUT', 'MS'].join('_')
+  assert.equal(parseSuiteTimeoutMs(undefined), DEFAULT_SUITE_TIMEOUT_MS)
+  assert.equal(parseSuiteTimeoutMs(''), DEFAULT_SUITE_TIMEOUT_MS)
+  assert.equal(parseSuiteTimeoutMs('45000'), 45_000)
+  for (const bad of ['0', '-10', '12.5', 'NaN', 'abc']) {
+    assert.throws(() => parseSuiteTimeoutMs(bad), /positive integer ms required/)
+  }
+  assert.equal(suiteTimeoutMs({ env: {}, prefix: 'run-tests' }), DEFAULT_SUITE_TIMEOUT_MS)
+  assert.equal(suiteTimeoutMs({ env: { [timeoutEnvKey]: '120000' }, prefix: 'run-tests' }), 120_000)
+  let invalidDiag = ''
+  assert.throws(
+    () =>
+      suiteTimeoutMs({
+        env: { [timeoutEnvKey]: '0' },
+        prefix: 'run-tests',
+        onInvalid: (msg) => {
+          invalidDiag = msg
+          throw new Error('rejected')
+        },
+      }),
+    /rejected/,
+  )
+  assert.ok(invalidDiag.startsWith('[run-tests] invalid HELMX_TEST_SUITE_TIMEOUT_MS'))
+
+  // Both CLI scripts exit 2 on invalid timeout env var
+  for (const script of ['run-tests.mjs', 'test-suites.mjs']) {
+    const res = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', script), 'unit'], {
+      cwd: repoRoot,
+      env: { ...process.env, [timeoutEnvKey]: '0' },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    assert.equal(res.status, 2, `${script} must exit 2 on invalid timeout env: ${res.stderr}`)
+    assert.ok(res.stderr.includes('invalid HELMX_TEST_SUITE_TIMEOUT_MS'), `${script} missing diagnostic: ${res.stderr}`)
+  }
+
+  // pnpm fallback NODE_PATH resolution
+  assert.equal(pnpmFallbackNodePath(repoRoot), path.join(repoRoot, 'node_modules', '.pnpm', 'node_modules'))
+  const emptyDir = mkdtempSync(path.join(tmpdir(), 'helmx-runtime-empty-'))
+  try {
+    assert.equal(pnpmFallbackNodePath(emptyDir), '')
+  } finally {
+    rmSync(emptyDir, { recursive: true, force: true })
+  }
+
+  // buildTestWorkerEnv: never injects HELMX_* vars, preserves caller overrides, layers preload flags idempotently
+  const baseEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? '', NODE_PATH: '/custom/node_path' }
+  const nodeEnv = buildTestWorkerEnv({ repoRoot, baseEnv, enableDomPreload: false })
+  assert.deepEqual(
+    Object.keys(nodeEnv).filter((k) => k.startsWith('HELMX_')),
+    [],
+    'buildTestWorkerEnv must never inject HELMX_* environment variables',
+  )
+  assert.equal(nodeEnv.TSX_TSCONFIG_PATH, path.join(repoRoot, 'tsconfig.dev.json'))
+  assert.equal(nodeEnv.NODE_COMPILE_CACHE, path.join(repoRoot, 'node_modules', '.cache', 'v8-compile-cache'))
+  assert.ok(nodeEnv.NODE_PATH?.endsWith(`${path.delimiter}/custom/node_path`))
+  assert.ok(nodeEnv.NODE_OPTIONS?.includes('--max-old-space-size=1536'))
+  assert.ok(nodeEnv.NODE_OPTIONS?.includes('safe-test-assert.mjs'))
+  assert.equal(nodeEnv.NODE_OPTIONS?.includes('dom-shard-preload.mjs'), false)
+
+  const domEnv = buildTestWorkerEnv({
+    repoRoot,
+    baseEnv: {
+      TSX_TSCONFIG_PATH: '/custom/tsconfig.json',
+      NODE_COMPILE_CACHE: '/custom/cache',
+      NODE_OPTIONS: '--max-old-space-size=2048 --trace-warnings',
+    },
+    enableDomPreload: true,
+  })
+  assert.equal(domEnv.TSX_TSCONFIG_PATH, '/custom/tsconfig.json')
+  assert.equal(domEnv.NODE_COMPILE_CACHE, '/custom/cache')
+  assert.ok(domEnv.NODE_OPTIONS?.includes('--max-old-space-size=2048'))
+  assert.equal(domEnv.NODE_OPTIONS?.includes('--max-old-space-size=1536'), false)
+  assert.ok(domEnv.NODE_OPTIONS?.includes('safe-test-assert.mjs'))
+  assert.ok(domEnv.NODE_OPTIONS?.includes('dom-shard-preload.mjs'))
+
+  // Re-running buildTestWorkerEnv on an already-prepared env does not duplicate --import flags
+  const twiceEnv = buildTestWorkerEnv({ repoRoot, baseEnv: domEnv, enableDomPreload: true })
+  assert.equal(twiceEnv.NODE_OPTIONS, domEnv.NODE_OPTIONS)
+
+  // Direct tsx loader args
+  const tsxArgs = resolveTsxDirectRunnerArgs(repoRoot)
+  assert.equal(tsxArgs.length, 4)
+  assert.equal(tsxArgs[0], '--require')
+  assert.equal(tsxArgs[2], '--import')
+  assert.ok(tsxArgs[3]?.startsWith('file://'))
+})
+
+test('process-supervisor: signal mapping, group liveness, drain watcher, tree termination, and parent-death watchdog protocol', { timeout: 60_000 }, async () => {
+  assert.equal(signalToExitCode('SIGHUP'), 129)
+  assert.equal(signalToExitCode('SIGINT'), 130)
+  assert.equal(signalToExitCode('SIGQUIT'), 131)
+  assert.equal(signalToExitCode('SIGTERM'), 143)
+  assert.equal(signalToExitCode('SIGUSR1'), 1)
+  assert.equal(signalToExitCode(null), 1)
+  assert.equal(signalToExitCode(undefined), 1)
+
+  // Guard invalid PIDs and win32 platform behavior
+  assert.equal(groupAlive(null), false)
+  assert.equal(groupAlive(0), false)
+  assert.equal(groupAlive(-123), false)
+  assert.equal(groupAlive(process.pid, 'win32'), false)
+  assert.equal(anyGroupAlive([process.pid], 'win32'), false)
+
+  // watchDrain: immediate settlement, delayed polling settlement, and last-resort backstop
+  let immediateCount = 0
+  watchDrain({
+    isDrained: () => true,
+    checkImmediately: true,
+    onDrained: () => {
+      immediateCount += 1
+    },
+  })
+  assert.equal(immediateCount, 1)
+
+  let ticks = 0
+  let drainedResult = false
+  let lastResortFired = false
+  await new Promise<void>((resolve) => {
+    watchDrain({
+      isDrained: () => {
+        ticks += 1
+        return ticks >= 2
+      },
+      pollMs: 15,
+      lastResortMs: 2_000,
+      onDrained: () => {
+        drainedResult = true
+        resolve()
+      },
+      onLastResort: () => {
+        lastResortFired = true
+        resolve()
+      },
+    })
+  })
+  assert.equal(drainedResult, true)
+  assert.equal(lastResortFired, false)
+
+  let backstopFired = false
+  await new Promise<void>((resolve) => {
+    watchDrain({
+      isDrained: () => false,
+      pollMs: 15,
+      lastResortMs: 45,
+      onDrained: () => {
+        resolve()
+      },
+      onLastResort: () => {
+        backstopFired = true
+        resolve()
+      },
+    })
+  })
+  assert.equal(backstopFired, true)
+
+  // Watchdog no-op handle on Windows + script multi-PID protocol check
+  const winWatchdog = createParentDeathWatchdog({ platform: 'win32' })
+  assert.equal(winWatchdog.active, false)
+  assert.equal(winWatchdog.pid, null)
+  assert.doesNotThrow(() => {
+    winWatchdog.track(12345)
+    winWatchdog.untrack(12345)
+    winWatchdog.disarm()
+  })
+  const watchdogSrc = buildParentDeathWatchdogScript(750)
+  assert.ok(watchdogSrc.includes("line === 'ok'"))
+  assert.ok(watchdogSrc.includes("line.startsWith('+')"))
+  assert.ok(watchdogSrc.includes("line.startsWith('-')"))
+  assert.ok(watchdogSrc.includes('750'))
+
+  // Live POSIX process-group liveness + watchdog track/untrack/disarm + terminateProcessTree drain
+  if (process.platform !== 'win32') {
+    const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      detached: true,
+      stdio: 'ignore',
+    })
+    assert.ok(sleeper.pid != null && sleeper.pid > 0)
+    const sleeperPid = sleeper.pid
+    const watchdog = createParentDeathWatchdog({ escalationMs: 300 })
+    try {
+      assert.equal(watchdog.active, true)
+      assert.equal(groupAlive(sleeperPid), true)
+      assert.equal(anyGroupAlive([sleeperPid]), true)
+      watchdog.track(sleeperPid)
+      watchdog.untrack(sleeperPid)
+      watchdog.disarm()
+      watchdog.disarm() // idempotent
+
+      const exitPromise = new Promise<void>((resolve) => {
+        sleeper.once('exit', () => resolve())
+      })
+      const term = terminateProcessTree(sleeperPid, { signal: 'SIGTERM', graceMs: 500, label: 'test-supervisor' })
+      try {
+        await exitPromise
+        await new Promise<void>((resolve, reject) => {
+          watchDrain({
+            isDrained: () => !groupAlive(sleeperPid),
+            pollMs: 25,
+            lastResortMs: 5_000,
+            checkImmediately: true,
+            onDrained: () => resolve(),
+            onLastResort: () => reject(new Error(`detached sleeper pid ${sleeperPid} did not drain`)),
+          })
+        })
+        assert.equal(groupAlive(sleeperPid), false)
+      } finally {
+        term.cancel()
+      }
+    } finally {
+      watchdog.disarm()
+      if (groupAlive(sleeperPid)) {
+        terminateProcessTree(sleeperPid, { signal: 'SIGKILL', graceMs: 0 })
+      }
+    }
+  }
+})
+
+test('test-tiers: single tier metadata module exports frozen disjoint suites and derived PACKAGE_TIERS', { timeout: 60_000 }, () => {
+  assert.ok(Object.isFrozen(SUITES))
+  assert.ok(Object.isFrozen(SUITES.unit))
+  assert.ok(Object.isFrozen(SUITES.integration))
+  assert.ok(Object.isFrozen(ALL_SUITE_ENTRIES))
+  assert.ok(Object.isFrozen(PACKAGE_TIERS))
+  assert.deepEqual(TEST_SUFFIXES, ['.test.ts', '.test.tsx'])
+  assert.deepEqual(ALL_SUITE_ENTRIES, [...SUITES.unit, ...SUITES.integration])
+  assert.equal(PACKAGE_TIERS['protocol'], 'unit')
+  assert.equal(PACKAGE_TIERS['kernel'], 'integration')
+  assert.equal(PACKAGE_TIERS['cli/test/launcher'], 'integration')
+  assert.equal(PACKAGE_TIERS['env-io/test/update'], 'integration')
+})
+
+test('test-suites --force-process-isolation: runs every file as --test-isolation=process without DOM preload, isolates globals, propagates failures, and is wired in package.json + CI', { timeout: 60_000 }, async () => {
+  // Verify package.json script and scheduled/dispatch CI job wiring
+  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+    scripts?: Record<string, string>
+  }
+  assert.equal(rootPkg.scripts?.['test:isolated'], 'node scripts/test-suites.mjs all --force-process-isolation')
+
+  const ciYml = readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8')
+  assert.ok(ciYml.includes('schedule:'), 'ci.yml must include a scheduled trigger for full process isolation')
+  assert.ok(ciYml.includes('workflow_dispatch:'), 'ci.yml must allow manual workflow_dispatch runs')
+  assert.ok(ciYml.includes('pnpm build && pnpm test:isolated'), 'ci.yml must run pnpm build && pnpm test:isolated')
+  assert.ok(ciYml.includes("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"))
+
+  const testSuitesScript = path.join(repoRoot, 'scripts', 'test-suites.mjs')
+  const env2: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '2' }
+  delete env2.NODE_TEST_CONTEXT
+  const env1: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
+  delete env1.NODE_TEST_CONTEXT
+
+  // Fixture dir at repo root (not node_modules/) to verify isolation, zero DOM preload, and failure propagation
+  const fixtureDir = path.join(repoRoot, `.helmx-iso-mode-fixtures-${process.pid}-${Date.now()}`)
+  mkdirSync(fixtureDir, { recursive: true })
+  const rel = (name: string) => path.relative(repoRoot, path.join(fixtureDir, name))
+  try {
+    writeFileSync(
+      path.join(fixtureDir, 'leaker.test.ts'),
+      `import test from 'node:test'
+import assert from 'node:assert/strict'
+test('leaks global and checks no dom preload', { timeout: 60_000 }, () => {
+  assert.equal(typeof (globalThis as Record<string, unknown>).document, 'undefined')
+  ;(globalThis as Record<string, unknown>).__HELMX_FORCE_ISO_LEAK__ = 'leaked'
+})
+`,
+    )
+    writeFileSync(
+      path.join(fixtureDir, 'observer.test.ts'),
+      `import test from 'node:test'
+import assert from 'node:assert/strict'
+test('observes fresh isolated process without prior global leak or dom preload', { timeout: 60_000 }, () => {
+  assert.equal(typeof (globalThis as Record<string, unknown>).document, 'undefined')
+  assert.equal((globalThis as Record<string, unknown>).__HELMX_FORCE_ISO_LEAK__, undefined)
+})
+`,
+    )
+    writeFileSync(
+      path.join(fixtureDir, 'failing.test.ts'),
+      `import test from 'node:test'
+import assert from 'node:assert/strict'
+test('fails cleanly', { timeout: 60_000 }, () => { assert.equal(1, 2) })
+`,
+    )
+
+    const [protocolRes, isoPairRes, failRes] = await Promise.all([
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--package', 'protocol', '--force-process-isolation'],
+        { cwd: repoRoot, env: env2 },
+      ),
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--files', rel('leaker.test.ts'), rel('observer.test.ts'), '--force-process-isolation'],
+        { cwd: repoRoot, env: env1 },
+      ),
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--files', rel('observer.test.ts'), rel('failing.test.ts'), '--force-process-isolation'],
+        { cwd: repoRoot, env: env2 },
+      ),
+    ])
+
+    assert.equal(protocolRes.status, 0, `--package protocol --force-process-isolation failed:\n${protocolRes.stderr}\n${protocolRes.stdout}`)
+    assert.match(protocolRes.stderr, /\[test-suites\] schedule \(force-process-isolation,/, `missing force-process-isolation schedule log:\n${protocolRes.stderr}`)
+    assert.match(protocolRes.stderr, /isolated=\d+\(--test-isolation=process\)/, `missing process-isolation shard count:\n${protocolRes.stderr}`)
+    assert.doesNotMatch(protocolRes.stderr, /astCache=|dom-shared=|node-shared=/, `force-process-isolation must bypass AST pooling:\n${protocolRes.stderr}`)
+
+    assert.equal(isoPairRes.status, 0, `isolated pair must pass cleanly:\n${isoPairRes.stderr}\n${isoPairRes.stdout}`)
+    assert.match(isoPairRes.stderr, /isolated=2\(--test-isolation=process\)/)
+
+    assert.notEqual(failRes.status, 0, `failing test must exit non-zero under --force-process-isolation:\n${failRes.stderr}`)
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true })
+  }
 })

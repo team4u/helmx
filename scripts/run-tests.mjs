@@ -33,18 +33,33 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import {
+  createParentDeathWatchdog,
+  DEFAULT_GROUP_POLL_MS,
+  DEFAULT_KILL_GRACE_MS,
+  groupAlive,
+  SIGNAL_EXIT_CODES,
+  signalToExitCode,
+  terminateProcessTree,
+  watchDrain,
+} from './lib/process-supervisor.mjs';
+import {
+  buildTestWorkerEnv,
+  createDiagLogger,
+  resolveTsxDirectRunnerArgs,
+  suiteTimeoutMs,
+} from './lib/test-runtime.mjs';
 import { pruneTsxCacheIfBloated } from './lib/tsx-cache-hygiene.mjs';
 
-const DEFAULT_SUITE_TIMEOUT_MS = 10 * 60 * 1000;
-const KILL_GRACE_MS = 5000;
 // The last-resort backstop when no exit event arrives even after the kill: this wrapper
 // always exits non-zero instead of hanging or exiting 0.
-const LAST_RESORT_MS = 15000;
+const LAST_RESORT_MS = 15_000;
 
 // This script lives at <repo root>/scripts/; anchoring to the repo root keeps dependency
 // resolution working no matter the cwd it is invoked from.
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const log = createDiagLogger('run-tests');
 
 function resolveTsxCLI() {
   // Anchor to the repo root (the script sits at <root>/scripts/) so any cwd (e.g. an IDE)
@@ -55,36 +70,15 @@ function resolveTsxCLI() {
   const bin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.tsx;
   const cli = path.resolve(path.dirname(pkgPath), bin ?? 'dist/cli.mjs');
   if (!existsSync(cli)) {
-    console.error(`[run-tests] local tsx CLI not found: ${cli} (run pnpm install first)`);
+    log(`local tsx CLI not found: ${cli} (run pnpm install first)`);
     process.exit(1);
   }
   return cli;
 }
 
-// pnpm's .bin shim stuffs node_modules/.pnpm/node_modules into NODE_PATH, which external
-// plugins dynamically loaded from a tmpdir in tests rely on to resolve @helmx/protocol;
-// when bypassing the shim and calling cli.mjs directly, rebuilding the equivalent is enough
-// — no need to enumerate every .pnpm entry.
-function pnpmFallbackNodePath() {
-  const pnpmDir = path.join(repoRoot, 'node_modules', '.pnpm');
-  const fallback = path.join(pnpmDir, 'node_modules');
-  return existsSync(fallback) ? fallback : '';
-}
-
-function suiteTimeoutMs() {
-  const raw = process.env.HELMX_TEST_SUITE_TIMEOUT_MS;
-  if (raw === undefined || raw === '') return DEFAULT_SUITE_TIMEOUT_MS;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0 || Math.floor(n) !== n) {
-    console.error(`[run-tests] invalid HELMX_TEST_SUITE_TIMEOUT_MS (positive integer ms required): ${raw}`);
-    process.exit(2);
-  }
-  return n;
-}
-
 const startMs = Date.now();
 const tsxCli = resolveTsxCLI();
-const timeoutMs = suiteTimeoutMs();
+const timeoutMs = suiteTimeoutMs({ prefix: 'run-tests' });
 
 // Internal leading wrapper flags consumed by run-tests.mjs (never injected via HELMX_* env vars):
 // - `--dom-preload`: injects `scripts/lib/dom-shard-preload.mjs` via NODE_OPTIONS (only for `dom-shared` shards)
@@ -94,7 +88,7 @@ const timeoutMs = suiteTimeoutMs();
 let enableDomPreload = false;
 let shardWorkerMode = false;
 let skipCacheHygiene = false;
-let killGraceMs = KILL_GRACE_MS;
+let killGraceMs = DEFAULT_KILL_GRACE_MS;
 const rawArgs = process.argv.slice(2);
 let argIdx = 0;
 while (argIdx < rawArgs.length) {
@@ -112,7 +106,7 @@ while (argIdx < rawArgs.length) {
     const rawGrace = arg.slice('--kill-grace-ms='.length);
     const parsedGrace = Number(rawGrace);
     if (!Number.isFinite(parsedGrace) || parsedGrace <= 0 || Math.floor(parsedGrace) !== parsedGrace) {
-      console.error(`[run-tests] invalid --kill-grace-ms (positive integer ms required): ${rawGrace}`);
+      log(`invalid --kill-grace-ms (positive integer ms required): ${rawGrace}`);
       process.exit(2);
     }
     killGraceMs = parsedGrace;
@@ -127,55 +121,10 @@ if (!skipCacheHygiene) {
   pruneTsxCacheIfBloated();
 }
 
-const childEnv = { ...process.env };
-const fallback = pnpmFallbackNodePath();
-if (fallback) {
-  childEnv.NODE_PATH = process.env.NODE_PATH
-    ? fallback + path.delimiter + process.env.NODE_PATH
-    : fallback;
-}
-// At tsx runtime the @helmx/kernel / @helmx/plugins workspace packages resolve to sources:
-// this keeps a single module identity with tests importing kernel/plugin sources via
-// relative paths (otherwise the dual dist/source identity silently corrupts things like
-// instanceof errors mapping to 500s); build artifacts are unaffected.
-if (childEnv.TSX_TSCONFIG_PATH === undefined) {
-  childEnv.TSX_TSCONFIG_PATH = path.join(repoRoot, 'tsconfig.dev.json');
-}
-if (childEnv.NODE_COMPILE_CACHE === undefined) {
-  childEnv.NODE_COMPILE_CACHE = path.join(repoRoot, 'node_modules', '.cache', 'v8-compile-cache');
-}
-
-// Inject the V8 heap cap, the safe-test-assert preload, and optional dom-shard preload (never inject any HELMX_* vars).
-{
-  const preloadUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'safe-test-assert.mjs')).href;
-  const existing = childEnv.NODE_OPTIONS?.trim() ?? '';
-  const parts = existing ? [existing] : [];
-  if (!/(?:^|\s)--max-old-space-size(?:=|\s|$)/.test(existing)) {
-    parts.push('--max-old-space-size=1536');
-  }
-  const importFlag = `--import=${preloadUrl}`;
-  if (!existing.includes(importFlag)) {
-    parts.push(importFlag);
-  }
-  if (enableDomPreload) {
-    const domPreloadUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'dom-shard-preload.mjs')).href;
-    const domImportFlag = `--import=${domPreloadUrl}`;
-    if (!existing.includes(domImportFlag)) {
-      parts.push(domImportFlag);
-    }
-  }
-  childEnv.NODE_OPTIONS = parts.join(' ');
-}
-
-function resolveTsxDirectRunnerArgs() {
-  const req = createRequire(path.join(repoRoot, 'package.json'));
-  const preflight = req.resolve('tsx/preflight');
-  const loaderUrl = pathToFileURL(req.resolve('tsx')).href;
-  return ['--require', preflight, '--import', loaderUrl];
-}
+const childEnv = buildTestWorkerEnv({ repoRoot, enableDomPreload });
 
 const runnerArgs = shardWorkerMode
-  ? [...resolveTsxDirectRunnerArgs(), path.join(repoRoot, 'scripts', 'lib', 'shard-worker.mjs'), ...forwardArgs]
+  ? [...resolveTsxDirectRunnerArgs(repoRoot), path.join(repoRoot, 'scripts', 'lib', 'shard-worker.mjs'), ...forwardArgs]
   : [tsxCli, '--test', '--test-timeout=20000', ...forwardArgs];
 
 const hasIpcChannel = typeof process.send === 'function';
@@ -207,122 +156,64 @@ if (hasIpcChannel) {
 
 // POSIX parent-death watchdog: prevents orphaned test process groups (PPID=1) if
 // run-tests.mjs itself is SIGKILLed.
-let watchdog = null;
-if (process.platform !== 'win32' && child.pid != null) {
-  const watchdogEnv = { ...process.env };
-  delete watchdogEnv.NODE_OPTIONS;
-  const watchdogScript = `
-    const pid = ${child.pid};
-    let ok = false;
-    let buf = '';
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => {
-      buf += chunk;
-      if (buf.includes('ok')) {
-        ok = true;
-        process.exit(0);
-      }
-    });
-    process.stdin.on('end', () => {
-      if (ok) process.exit(0);
-      try {
-        process.kill(-pid, 'SIGTERM');
-      } catch (err) {
-        if (err && err.code === 'ESRCH') process.exit(0);
-      }
-      setTimeout(() => {
-        try {
-          process.kill(-pid, 'SIGKILL');
-        } catch {
-          // Process group has drained
-        }
-        process.exit(0);
-      }, 1000);
-    });
-  `;
-  watchdog = spawn(process.execPath, ['-e', watchdogScript], {
-    stdio: ['pipe', 'ignore', 'ignore'],
-    env: watchdogEnv,
-    detached: true,
-  });
-  watchdog.on('error', () => {});
-  watchdog.stdin?.on('error', () => {});
-  watchdog.unref();
+const watchdog = child.pid != null ? createParentDeathWatchdog() : null;
+if (watchdog && child.pid != null) {
+  watchdog.track(child.pid);
 }
+const disarmWatchdog = () => watchdog?.disarm();
 
-function disarmWatchdog() {
-  if (!watchdog?.stdin || watchdog.stdin.destroyed) return;
-  try {
-    watchdog.stdin.end('ok');
-  } catch {
-    // Ignore closed pipes
-  }
-}
-
+/** @type {ReturnType<typeof setTimeout> | null} */
 let suiteTimer = null;
-let graceTimer = null;
+/** @type {{ cancel: () => void } | null} */
+let terminationHandle = null;
+/** @type {ReturnType<typeof setTimeout> | null} */
 let lastResortTimer = null;
-let groupWatchTimer = null;
+/** @type {{ cancel: () => void } | null} */
+let drainWatcher = null;
 // Lock the exit code when this script itself terminates the run (total timeout / forwarded
 // signal), so later exit events cannot overwrite it.
+/** @type {number | null} */
 let forcedExitCode = null;
 
-const GROUP_POLL_MS = 100;
-
-// Whether the owned test process group (tsx's own PGID) still has members: the leader's
-// exit does not mean the group stopped — grandchildren may ignore SIGTERM; only ESRCH
-// counts as drained (EPERM etc. conservatively count as alive).
-function groupAlive() {
-  if (process.platform === 'win32') return false; // Windows has no group signals; tree kill is taskkill /T /F's job
-  if (child.pid == null) return false;
-  try {
-    process.kill(-child.pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code !== 'ESRCH';
-  }
-}
-
 function clearTimers() {
-  for (const t of [suiteTimer, graceTimer, lastResortTimer]) {
-    if (t) clearTimeout(t);
+  if (suiteTimer) {
+    clearTimeout(suiteTimer);
+    suiteTimer = null;
   }
-  suiteTimer = graceTimer = lastResortTimer = null;
+  terminationHandle?.cancel();
+  terminationHandle = null;
+  if (lastResortTimer) {
+    clearTimeout(lastResortTimer);
+    lastResortTimer = null;
+  }
+  drainWatcher?.cancel();
+  drainWatcher = null;
 }
 
-function killTree(signal) {
-  if (child.pid == null) return;
-  if (process.platform === 'win32') {
-    const tk = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-    tk.on('error', (err) => console.error('[run-tests] taskkill failed to start:', err.message));
-    // Even if taskkill fails: the LAST_RESORT backstop still exits this process non-zero.
-  } else {
-    try {
-      process.kill(-child.pid, signal);
-    } catch {
-      // Nothing to do if the process group is already gone.
-    }
-    graceTimer = setTimeout(() => {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch {
-        // Same as above.
-      }
-    }, killGraceMs);
-  }
-}
-
+/**
+ * @param {string} reason
+ * @param {number} exitCode
+ * @param {NodeJS.Signals} [signal]
+ */
 function terminate(reason, exitCode, signal = 'SIGTERM') {
   if (forcedExitCode !== null) return;
   forcedExitCode = exitCode;
-  if (suiteTimer) clearTimeout(suiteTimer);
-  console.error(`[run-tests] ${reason}; terminating the test process tree (pid ${child.pid})`);
-  killTree(signal);
+  if (suiteTimer) {
+    clearTimeout(suiteTimer);
+    suiteTimer = null;
+  }
+  log(`${reason}; terminating the test process tree (pid ${child.pid})`);
+  terminationHandle = terminateProcessTree(child.pid, {
+    signal,
+    graceMs: killGraceMs,
+    label: 'run-tests',
+    onDiag: log,
+  });
   const lastResortMs = Math.max(LAST_RESORT_MS, killGraceMs + 10_000);
   lastResortTimer = setTimeout(() => {
-    console.error('[run-tests] no exit event long after termination; forcing exit.');
+    log('no exit event long after termination; forcing exit.');
     disarmWatchdog();
-    process.exit(forcedExitCode);
+    process.exit(forcedExitCode ?? 1);
   }, lastResortMs);
 }
 
@@ -338,48 +229,52 @@ child.on('exit', (code, signal) => {
   detachIpc();
   const elapsed = ((Date.now() - startMs) / 1000).toFixed(1);
   if (forcedExitCode !== null) {
+    const exitCode = forcedExitCode;
     // Forced-termination path: the leader's (tsx) exit does not mean the owned group has
     // drained — grandchildren may ignore SIGTERM. Do not clearTimers: keep the
     // KILL_GRACE_MS SIGKILL escalation and the LAST_RESORT cap, and exit only after polling
     // shows the group drained. Windows has no group signals; taskkill /T /F already killed
     // the tree, so exit immediately.
     if (process.platform === 'win32') {
-      console.error(`[run-tests] force-terminated after ${elapsed}s, exiting ${forcedExitCode}`);
+      log(`force-terminated after ${elapsed}s, exiting ${exitCode}`);
+      clearTimers();
       disarmWatchdog();
-      process.exit(forcedExitCode);
+      process.exit(exitCode);
     }
-    if (groupWatchTimer !== null) return;
-    groupWatchTimer = setInterval(() => {
-      if (!groupAlive()) {
-        console.error(
+    if (drainWatcher !== null) return;
+    drainWatcher = watchDrain({
+      isDrained: () => !groupAlive(child.pid),
+      pollMs: DEFAULT_GROUP_POLL_MS,
+      onDrained: () => {
+        log(
           // Report drainage only after the owned test process group has exited.
-          `[run-tests] force-terminated after ${((Date.now() - startMs) / 1000).toFixed(1)}s, ` +
-            `owned test process group drained, exiting ${forcedExitCode}`,
+          `force-terminated after ${((Date.now() - startMs) / 1000).toFixed(1)}s, ` +
+            `owned test process group drained, exiting ${exitCode}`,
         );
+        clearTimers();
         disarmWatchdog();
-        process.exit(forcedExitCode);
-      }
-    }, GROUP_POLL_MS);
+        process.exit(exitCode);
+      },
+    });
     return;
   }
   clearTimers();
   disarmWatchdog();
   if (code !== null) {
-    console.error(`[run-tests] suite finished in ${elapsed}s, exit code ${code}`);
+    log(`suite finished in ${elapsed}s, exit code ${code}`);
     process.exit(code);
   }
-  const signalExit = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 }[signal] ?? 1;
-  console.error(`[run-tests] suite killed by signal ${signal} after ${elapsed}s, exiting ${signalExit}`);
+  const signalExit = signalToExitCode(signal);
+  log(`suite killed by signal ${signal} after ${elapsed}s, exiting ${signalExit}`);
   process.exit(signalExit);
 });
 
 // On POSIX the child lives in its own process group, so terminal/session signals are not
 // delivered automatically and must be forwarded explicitly; the Windows console broadcasts
 // Ctrl+C, and forwarding stays as an idempotent backstop.
-process.on('SIGHUP', () => terminate('received SIGHUP', 129, 'SIGHUP'));
-process.on('SIGINT', () => terminate('received SIGINT', 130, 'SIGINT'));
-process.on('SIGQUIT', () => terminate('received SIGQUIT', 131, 'SIGQUIT'));
-process.on('SIGTERM', () => terminate('received SIGTERM', 143, 'SIGTERM'));
+for (const signal of /** @type {const} */ (['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM'])) {
+  process.on(signal, () => terminate(`received ${signal}`, SIGNAL_EXIT_CODES[signal], signal));
+}
 
 suiteTimer = setTimeout(() => {
   const hint = shardWorkerMode
