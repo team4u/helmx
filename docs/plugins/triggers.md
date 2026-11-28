@@ -40,7 +40,7 @@ Cron 与 Webhook 共享同一套互斥投递契约（`delivery.ts`）：
 
 ### Webhook 签名入站
 
-宿主挂载公开路由 `POST /api/plugins/builtin:triggers/routes/webhook/:id`（`public: true` 跳过 Token 鉴权，插件自行验签）。握手链：请求体流式限制 256 KiB（超限 `413 payload_too_large`）→ HMAC-SHA256 验签（`x-helmx-signature: sha256=<hex>` 覆盖原始 body 字节，`timingSafeEqual` 常时比较；无签名/错签名 401，ID 不存在 404，坏 UTF-8 显式 400）→ 配置一致性复核（读 body 期间端点被删、重建或经 `webhook_update` 换代 `rev` 返回 `409 webhook_changed`）→ 投递（`202 {accepted: true}`；失败显式 `500 webhook_dispatch_failed`）。
+宿主挂载公开路由 `POST /api/plugins/builtin:triggers/routes/webhook/:id`（`public: true` 跳过 Token 鉴权，插件自行验签）。握手链：先校验 `x-helmx-signature: sha256=<64-hex>` 格式头（缺失或格式非法立即 `401 unauthorized`，不查元数据也不读密钥）→ 校验端点 ID 与存在性（ID 非法或端点不存在返回完全一致的 `401 unauthorized`，防端点枚举且不触发密钥读取）→ 读取密钥并流式读取请求体（上限 256 KiB，超限 `413 payload_too_large`）执行 HMAC-SHA256 验签（覆盖原始 body 字节，`timingSafeEqual` 常时比较；验签失败返回同一 `401 unauthorized`，验签通过后坏 UTF-8 显式 `400 invalid_body`）→ 配置一致性复核（读 body 期间端点被删返回 `404 not_found`，重建或经 `webhook_update` 换代 `rev` 返回 `409 webhook_changed`）→ 投递（`202 {accepted: true}`；失败显式 `500 webhook_dispatch_failed`）。
 
 | 动作 | CLI | 说明 |
 | :--- | :--- | :--- |

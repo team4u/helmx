@@ -27,7 +27,7 @@ const originalFetch = globalThis.fetch
 describe("plugin-client-runtime", () => {
   before(() => {
     mountSharedPluginNamespaces({ realHooks: true })
-  })
+  }, { timeout: 60_000 })
 
   afterEach(() => { globalThis.fetch = originalFetch; resetPluginClientCache() }, { timeout: 60_000 })
 
@@ -406,6 +406,90 @@ describe("plugin-client-runtime", () => {
       assert.equal(events.length, 2, '共享 chunk 401 同样必须派发 helmx:unauthorized')
     } finally {
       window.removeEventListener('helmx:unauthorized', onUnauthorized)
+    }
+  })
+
+  test('模块代码抛出含 protocol \'blob:\' 或 ERR_UNSUPPORTED_ESM_URL_SCHEME 的错误时严格只执行一次且绝不重试', { timeout: 60_000 }, async () => {
+    const createObjectURL = URL.createObjectURL
+    const revokeObjectURL = URL.revokeObjectURL
+    const g = globalThis as Record<string, unknown>
+    const counterKey = '__helmx_b5_eval_counter'
+
+    try {
+      // 场景 1：模拟浏览器直接执行 URL.createObjectURL 返回的模块（无回退，抛错绝不二次求值）
+      const cases = [
+        {
+          id: 'throw-blob-msg',
+          code: `globalThis.${counterKey} = (globalThis.${counterKey} ?? 0) + 1; throw new Error("plugin failed on protocol 'blob:'")`,
+          match: /protocol 'blob:'/,
+        },
+        {
+          id: 'throw-scheme-code',
+          code: `globalThis.${counterKey} = (globalThis.${counterKey} ?? 0) + 1; const err = new Error("plugin scheme failure"); err.code = "ERR_UNSUPPORTED_ESM_URL_SCHEME"; throw err`,
+          match: /plugin scheme failure/,
+        },
+      ] as const
+
+      URL.revokeObjectURL = () => {}
+      for (const c of cases) {
+        g[counterKey] = 0
+        let urlCalls = 0
+        URL.createObjectURL = () => {
+          urlCalls += 1
+          return `data:text/javascript,${encodeURIComponent(`${c.code} // ${c.id}-${urlCalls}`)}`
+        }
+        globalThis.fetch = async () => new Response(c.code, { headers: { 'x-helmx-client-hash': `h-${c.id}` } })
+        await assert.rejects(
+          () => loadPluginClientModule('p-no-double-eval', `${c.id}.tsx`),
+          (err: unknown) =>
+            err instanceof PluginClientError &&
+            err.code === 'client_module_import_failed' &&
+            c.match.test(err.message),
+        )
+        assert.equal(g[counterKey], 1, `${c.id}: 模块代码必须严格只执行一次，不得按错误文本回退重试`)
+        assert.equal(urlCalls, 1)
+      }
+
+      // 场景 2：真实 blob: URL 工厂（Node + Happy-DOM）：能力探测按工厂函数只运行一次，抛错模块依然只执行一次
+      const createdUrls: string[] = []
+      const revokedUrls: string[] = []
+      const trackedCreateObjectURL: typeof URL.createObjectURL = (obj) => {
+        const url = createObjectURL(obj)
+        createdUrls.push(url)
+        return url
+      }
+      URL.createObjectURL = trackedCreateObjectURL
+      URL.revokeObjectURL = (url) => {
+        revokedUrls.push(url)
+        revokeObjectURL(url)
+      }
+
+      globalThis.fetch = async () =>
+        new Response('export const ok = "loaded-via-probe"', { headers: { 'x-helmx-client-hash': 'h-probe-ok' } })
+      const okMod = await loadPluginClientModule('p-blob-probe', 'ok.tsx')
+      assert.equal(okMod.module.ok, 'loaded-via-probe')
+      assert.equal(createdUrls.length, 2, '首次加载应创建模块 blob + 一次 export {} 能力探测 blob')
+
+      for (const c of cases) {
+        g[counterKey] = 0
+        const beforeCount: number = createdUrls.length
+        globalThis.fetch = async () =>
+          new Response(`${c.code} // blob-path-${c.id}`, { headers: { 'x-helmx-client-hash': `h-blob-${c.id}` } })
+        await assert.rejects(
+          () => loadPluginClientModule('p-blob-probe', `${c.id}.tsx`),
+          (err: unknown) =>
+            err instanceof PluginClientError &&
+            err.code === 'client_module_import_failed' &&
+            c.match.test(err.message),
+        )
+        assert.equal(g[counterKey], 1, `${c.id} (blob probe): 模块代码必须严格只执行一次`)
+        assert.equal(createdUrls.length, beforeCount + 1, '能力探测结果应按工厂函数缓存，不再重复探测')
+      }
+      assert.equal(revokedUrls.length, createdUrls.length, '所有创建的 blob URL（含探测 URL）均应释放')
+    } finally {
+      delete g[counterKey]
+      URL.createObjectURL = createObjectURL
+      URL.revokeObjectURL = revokeObjectURL
     }
   })
 })

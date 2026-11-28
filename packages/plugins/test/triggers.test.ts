@@ -82,7 +82,7 @@ let sharedEnv!: TestEnv
 
 before(async () => {
   sharedEnv = await makeEnv()
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await sharedEnv?.close()
@@ -485,7 +485,7 @@ test('triggers6: webhook CRUD——元数据不含 secret、重复拒绝、公�
     assert.deepEqual(after.webhooks, [])
 })
 
-test('triggers7: webhook HTTP 验签——raw 精确字节、成功 202、无签名/错签 401、未知 404', { timeout: 60_000 }, async () => {
+test('triggers7: webhook HTTP 验签——raw 精确字节、成功 202、无签名/错签/未知端点均统一 401 unauthorized', { timeout: 60_000 }, async () => {
   const env = sharedEnv
   requireTriggersRegistered(env)
     const kernel = env.app.kernel
@@ -530,11 +530,12 @@ test('triggers7: webhook HTTP 验签——raw 精确字节、成功 202、无签
     })
     assert.equal(wrongBytes.status, 401, '签名必须覆盖原始字节而非语义等价的重序列化')
 
-    // 未注册 webhook 404（先于验签）
+    // 未注册 webhook 与已知 webhook 错签返回完全一致的 401 unauthorized（防端点存在性枚举）
     const ghost = await postRaw(env, `${WEBHOOK_BASE}/ghost`, 'x', {
       'x-helmx-signature': sign(SECRET, 'x'),
     })
-    assert.equal(ghost.status, 404)
+    assert.equal(ghost.status, 401)
+    assert.deepEqual(ghost.body, badSig.body, '未知端点与已知端点错签的 401 响应体必须完全不可区分')
 })
 
 test('triggers8: webhook defang 注入防护与 UTF-8 边界', { timeout: 60_000 }, async () => {

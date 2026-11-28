@@ -21,7 +21,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { CredentialService, credentialsPath, PluginHost, SecretStash, type PluginHostBackend } from '@helmx/kernel'
 import { createTriggersPlugin } from '../src/triggers.js'
 import { TRIGGERS_PLUGIN_ID, webhookSecretKey } from '../src/triggers/contracts.js'
-import { STOP_REQUEST_WAIT_MS } from '../src/triggers/webhook.js'
+import { STOP_REQUEST_WAIT_MS, createWebhookRequestTracker } from '../src/triggers/webhook.js'
 import { MemoryDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
 
 /** POSIX 0600 断言：Windows 无 POSIX mode（NTFS 走 ACL），跳过模式位校验。 */
@@ -476,7 +476,7 @@ test('webhook_list / webhook_delete：删除清理 secret 与 doc 条目；再�
 // 公开路由 HTTP 语义
 // ---------------------------------------------------------------------------
 
-test('公开路由：无签名 401 / 错签名 401 / 不存在 404 / 正确签名 202 且原始 text 投递', { timeout: 60_000 }, async () => {
+test('公开路由：无签名/错签名/不存在端点均统一 401 unauthorized / 正确签名 202 且原始 text 投递', { timeout: 60_000 }, async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
 
@@ -491,10 +491,13 @@ test('公开路由：无签名 401 / 错签名 401 / 不存在 404 / 正确签�
     headers: { 'x-helmx-signature': 'sha256=' + '0'.repeat(64) },
     body: 'hello',
   })
-  assert.equal((await (route.handler(bad) as Promise<Response>)).status, 401)
+  const badRes = await (route.handler(bad) as Promise<Response>)
+  assert.equal(badRes.status, 401)
+  const badBody = await badRes.json()
 
   const missing = await callWebhookRoute(h.host, 'ghost', 'hello', 'topsecret')
-  assert.equal(missing.status, 404)
+  assert.equal(missing.status, 401)
+  assert.deepEqual(await missing.json(), badBody, '未知端点与已知端点错签应返回完全一致的 401 响应')
 
   const ok = await callWebhookRoute(h.host, 'hook', 'hello raw body', 'topsecret')
   assert.equal(ok.status, 202)
@@ -796,7 +799,7 @@ test('无效 UTF8：签名正确（覆盖原始字节）但 body 非法 UTF8 →
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('投递开始后删除：已在途事件完成，新请求 404', { timeout: 60_000 }, async () => {
+test('投递开始后删除：已在途事件完成，新请求 401', { timeout: 60_000 }, async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   // 用 dispatch 门禁阻塞在 handler 内部：body 已读、dispatch 未完时删除入口
@@ -814,12 +817,12 @@ test('投递开始后删除：已在途事件完成，新请求 404', { timeout:
     check()
   })
   // 注意：旧实现 dispatch 已过 doc 重查点；此请求是门内旧事件（dispatch 已开始）。
-  // 释放后重新发新请求：此时入口已删 → 404，且不再新增投递。
+  // 释放后重新发新请求：此时入口已删 → 401 unauthorized（防端点枚举），且不再新增投递。
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_delete', { id: 'hook' })
   releaseGate()
   assert.equal((await pending).status, 202)
   const after = await callWebhookRoute(h.host, 'hook', 'second', 'topsecret')
-  assert.equal(after.status, 404)
+  assert.equal(after.status, 401)
   assert.equal(h.backend.dispatched.length, 1, '已删入口不得再投递新事件')
   await h.host.dispose()
   rmSync(h.dataDir, { recursive: true, force: true })
@@ -1345,4 +1348,129 @@ test('webhook_delete：doc.flush() 失败回滚元数据且保留 secret（不�
     await h.host.dispose()
     rmSync(h.dataDir, { recursive: true, force: true })
   }
+})
+
+test('公开路由安全边界：缺失或格式非法签名绝不触发 secrets.get；未知/非法 ID 与已知端点错签返回完全一致的 401 unauthorized', { timeout: 60_000 }, async () => {
+  const h = await makeHarness()
+  try {
+    await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'known', secret: 'topsecret' })
+    const route = h.host.listRoutes().find((r) => r.path.endsWith('/webhook/:id'))!
+
+    let secretGetCalls = 0
+    const origGet = h.backend.secrets.get.bind(h.backend.secrets)
+    h.backend.secrets.get = async (pluginId, key) => {
+      secretGetCalls += 1
+      return origGet(pluginId, key)
+    }
+
+    const sendRaw = async (pathSuffix: string, sigHeader?: string) => {
+      const headers: Record<string, string> = {}
+      if (sigHeader !== undefined) headers['x-helmx-signature'] = sigHeader
+      const res = await (route.handler(
+        new Request(`http://hub/api/plugins/${encodeURIComponent(TRIGGERS_PLUGIN_ID)}/routes/webhook/${pathSuffix}`, {
+          method: 'POST',
+          headers,
+          body: 'probe-body',
+        }),
+      ) as Promise<Response>)
+      return { status: res.status, body: await res.json() }
+    }
+
+    // 1. 缺失签名与多种格式非法签名均不读取 secret
+    const missingSig = await sendRaw('known')
+    assert.equal(missingSig.status, 401)
+    assert.equal(missingSig.body.error.code, 'unauthorized')
+
+    for (const malformed of ['', 'sha256=deadbeef', `md5=${'a'.repeat(64)}`, `sha256=${'g'.repeat(64)}`]) {
+      const badFmt = await sendRaw('known', malformed)
+      assert.equal(badFmt.status, 401)
+      assert.deepEqual(badFmt.body, missingSig.body)
+    }
+    assert.equal(secretGetCalls, 0, '缺失或格式非法签名绝不能触发 host.secrets.get')
+
+    // 2. 合法签名格式但端点不存在或 ID 格式非法：同样不读 secret，且 401 响应体不可区分
+    const validFormatWrongSig = `sha256=${'0'.repeat(64)}`
+    const unknownId = await sendRaw('ghost-endpoint', validFormatWrongSig)
+    assert.equal(unknownId.status, 401)
+    assert.deepEqual(unknownId.body, missingSig.body)
+
+    const invalidId = await sendRaw('bad.id!', validFormatWrongSig)
+    assert.equal(invalidId.status, 401)
+    assert.deepEqual(invalidId.body, missingSig.body)
+    assert.equal(secretGetCalls, 0, '未知或非法 webhook ID 绝不能触发 host.secrets.get')
+
+    // 3. 路径编码损坏仍显式返回 400 invalid_path_encoding，不读 secret
+    const badEncoding = await sendRaw('%E0%A4%A', validFormatWrongSig)
+    assert.equal(badEncoding.status, 400)
+    assert.equal(badEncoding.body.error.code, 'invalid_path_encoding')
+    assert.equal(secretGetCalls, 0)
+
+    // 4. 已知端点 + 合法格式错误签名：只读一次 secret，返回与未知端点完全一致的 401 响应体
+    const knownWrongSig = await sendRaw('known', validFormatWrongSig)
+    assert.equal(knownWrongSig.status, 401)
+    assert.equal(secretGetCalls, 1)
+    assert.deepEqual(knownWrongSig.body, unknownId.body, '未知端点与已知端点错签的 401 响应体必须完全不可区分')
+  } finally {
+    await h.host.dispose()
+    rmSync(h.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('createWebhookRequestTracker：run() 同步抛错返回 rejected Promise 且不泄漏 activeCount / liveTasks', { timeout: 60_000 }, async () => {
+  let active = true
+  const tracker = createWebhookRequestTracker(() => active)
+
+  // 1. 同步抛错不泄漏计数，返回 rejected Promise
+  let syncPromise!: Promise<unknown>
+  assert.doesNotThrow(() => {
+    syncPromise = tracker.track(() => {
+      throw new Error('sync boom')
+    })
+  }, 'track() 必须捕获同步异常并返回 rejected Promise')
+  await assert.rejects(syncPromise, /sync boom/)
+  assert.equal(tracker.activeCount(), 0)
+  assert.deepEqual(tracker.liveTasks(), [])
+
+  // 2. 异步拒绝同样释放计数
+  await assert.rejects(
+    () =>
+      tracker.track(async () => {
+        assert.equal(tracker.activeCount(), 1)
+        assert.deepEqual(tracker.liveTasks(), ['webhook:inflight:1'])
+        throw new Error('async boom')
+      }),
+    /async boom/,
+  )
+  assert.equal(tracker.activeCount(), 0)
+  assert.deepEqual(tracker.liveTasks(), [])
+
+  // 3. 与正常在途请求并发时，同步抛错只释放自身计数，剩余在途完成后正常唤醒 waitForIdle
+  let releaseInflight!: () => void
+  const inflight = tracker.track(
+    () =>
+      new Promise<string>((resolve) => {
+        releaseInflight = () => resolve('ok')
+      }),
+  )
+  assert.equal(tracker.activeCount(), 1)
+  assert.deepEqual(tracker.liveTasks(), ['webhook:inflight:1'])
+
+  await assert.rejects(
+    () =>
+      tracker.track(() => {
+        assert.equal(tracker.activeCount(), 2)
+        throw new Error('concurrent sync boom')
+      }),
+    /concurrent sync boom/,
+  )
+  assert.equal(tracker.activeCount(), 1, '同步抛错后应准确归还自身计数')
+  assert.deepEqual(tracker.liveTasks(), ['webhook:inflight:1'])
+
+  active = false
+  assert.deepEqual(tracker.liveTasks(), [])
+  const waiting = tracker.waitForIdle(5_000)
+  releaseInflight()
+  assert.equal(await inflight, 'ok')
+  assert.deepEqual(await waiting, { drained: true, remaining: 0 })
+  assert.equal(tracker.activeCount(), 0)
 })

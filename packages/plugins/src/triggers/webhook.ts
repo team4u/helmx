@@ -5,7 +5,8 @@
  * - Public route POST /webhook/:id (host full path /api/plugins/builtin%3Atriggers/
  *   routes/webhook/:id; public:true skips token auth -- the plugin verifies signatures itself);
  * - HMAC-SHA256: header x-helmx-signature: sha256=<hex>, covering raw body bytes; timingSafeEqual;
- *   missing/wrong signature 401, unknown id 404, success 202 {accepted:true};
+ *   missing/malformed/wrong signature or invalid/unknown id 401 unauthorized (no existence oracle,
+ *   no secret read before signature header validation), success 202 {accepted:true};
  * - The secret lands only in credentials.json pluginSecrets['builtin:triggers']['webhook:<id>']
  *   (0600, via ctx.host.secrets) plus global secrets.addRedaction; the doc stores metadata only;
  * - webhook_create rejects conversation contexts (403 webhook_secret_context_forbidden);
@@ -53,6 +54,8 @@ export const STOP_REQUEST_WAIT_MS = 10_000
 
 const SIGNATURE_HEADER = 'x-helmx-signature'
 const SIGNATURE_PREFIX = 'sha256='
+const SIGNATURE_FORMAT_RE = /^sha256=[0-9a-f]{64}$/i
+const WEBHOOK_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 const WEBHOOK_ID_PROP: JsonSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' }
 
@@ -182,29 +185,107 @@ const acceptedResponse = (): Response =>
     headers: { 'content-type': 'application/json; charset=utf-8' },
   })
 
+const unauthorizedWebhookResponse = (): Response =>
+  webhookError(
+    401,
+    'unauthorized',
+    `signature verification failed (expected ${SIGNATURE_HEADER}: sha256=<64-hex>, covering the raw body bytes)`,
+  )
+
 function verifySignature(secret: string, body: Uint8Array, header: string): boolean {
-  if (!header.startsWith(SIGNATURE_PREFIX)) return false
+  if (!SIGNATURE_FORMAT_RE.test(header)) return false
   const hex = header.slice(SIGNATURE_PREFIX.length)
-  if (!/^[0-9a-f]{64}$/i.test(hex)) return false
   const expectedHex = createHmac('sha256', secret).update(body).digest('hex')
   const provided = Buffer.from(hex.toLowerCase(), 'utf8')
   const expected = Buffer.from(expectedHex, 'utf8')
   return timingSafeEqual(provided, expected)
 }
 
-function parseWebhookRequestId(url: string): string | Response {
+function decodeWebhookRequestId(url: string): string | Response {
   const pathPart = url.split('?')[0] ?? ''
   const rawId = pathPart.split('/').filter(Boolean).pop()
-  let id: string
   try {
-    id = rawId === undefined ? '' : decodeURIComponent(rawId)
+    return rawId === undefined ? '' : decodeURIComponent(rawId)
   } catch {
     return webhookError(400, 'invalid_path_encoding', 'the webhook id path segment has invalid encoding')
   }
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
-    return webhookError(404, 'not_found', `webhook does not exist: ${id || '(empty)'}`)
+}
+
+export interface WebhookRequestTracker {
+  track<T>(run: () => Promise<T>): Promise<T>
+  activeCount(): number
+  liveTasks(): string[]
+  waitForIdle(timeoutMs?: number): Promise<{ drained: boolean; remaining: number }>
+}
+
+/**
+ * Tracks in-flight webhook requests with an integer counter incremented before invoking `run`,
+ * so synchronous throws inside `run` never leak live tasks and always return a rejected Promise.
+ */
+export function createWebhookRequestTracker(isActive: () => boolean): WebhookRequestTracker {
+  let activeRequestCount = 0
+  const idleWaiters = new Set<() => void>()
+
+  const notifyIfIdle = (): void => {
+    if (!isActive() && activeRequestCount === 0) {
+      for (const notify of [...idleWaiters]) {
+        idleWaiters.delete(notify)
+        notify()
+      }
+    }
   }
-  return id
+
+  return {
+    track<T>(run: () => Promise<T>): Promise<T> {
+      activeRequestCount += 1
+      let released = false
+      const release = (): void => {
+        if (released) return
+        released = true
+        activeRequestCount -= 1
+        notifyIfIdle()
+      }
+
+      let pending: Promise<T>
+      try {
+        pending = Promise.resolve(run())
+      } catch (err) {
+        release()
+        return Promise.reject(err)
+      }
+      return pending.finally(release)
+    },
+
+    activeCount: () => activeRequestCount,
+
+    liveTasks: (): string[] => {
+      if (!isActive()) return []
+      return activeRequestCount > 0 ? [`webhook:inflight:${activeRequestCount}`] : []
+    },
+
+    async waitForIdle(timeoutMs: number = STOP_REQUEST_WAIT_MS): Promise<{ drained: boolean; remaining: number }> {
+      if (activeRequestCount === 0) {
+        return { drained: true, remaining: 0 }
+      }
+      let giveUpTimer: NodeJS.Timeout | undefined
+      let onIdle: (() => void) | undefined
+      const idle = new Promise<void>((resolve) => {
+        onIdle = resolve
+        idleWaiters.add(resolve)
+      })
+      const deadline = new Promise<void>((resolve) => {
+        giveUpTimer = setTimeout(resolve, timeoutMs)
+        giveUpTimer.unref?.()
+      })
+      try {
+        await Promise.race([idle, deadline])
+      } finally {
+        if (giveUpTimer !== undefined) clearTimeout(giveUpTimer)
+        if (onIdle !== undefined) idleWaiters.delete(onIdle)
+      }
+      return { drained: activeRequestCount === 0, remaining: activeRequestCount }
+    },
+  }
 }
 
 function buildUpdatedWebhookMeta(
@@ -247,8 +328,7 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
 
   const secretRedactions = new Map<string, () => void>()
   let active = false
-  const activeRequests = new Set<Promise<unknown>>()
-  const idleWaiters: Array<() => void> = []
+  const requestTracker = createWebhookRequestTracker(() => active)
 
   const setSecretRedaction = (id: string, secret: string): void => {
     secretRedactions.get(id)?.()
@@ -280,19 +360,7 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
     readDoc,
 
     trackRequest<T>(run: () => Promise<T>): Promise<T> {
-      let tracked!: Promise<T>
-      tracked = (async () => {
-        try {
-          return await run()
-        } finally {
-          activeRequests.delete(tracked)
-          if (!active && activeRequests.size === 0) {
-            for (const notify of idleWaiters.splice(0)) notify()
-          }
-        }
-      })()
-      activeRequests.add(tracked)
-      return tracked
+      return requestTracker.track(run)
     },
 
     async start(): Promise<void> {
@@ -306,32 +374,18 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
 
     async stop(): Promise<void> {
       active = false
-      if (activeRequests.size > 0) {
-        let giveUpTimer: NodeJS.Timeout | undefined
-        const idle = new Promise<void>((resolve) => {
-          idleWaiters.push(resolve)
-        })
-        const deadline = new Promise<void>((resolve) => {
-          giveUpTimer = setTimeout(resolve, STOP_REQUEST_WAIT_MS)
-          giveUpTimer.unref?.()
-        })
-        await Promise.race([idle, deadline])
-        if (giveUpTimer !== undefined) clearTimeout(giveUpTimer)
-        if (activeRequests.size > 0) {
-          console.error(
-            `[triggers] webhook stop exceeded ${STOP_REQUEST_WAIT_MS}ms waiting for in-flight requests; ${activeRequests.size} unconverged (slow clients may still be reading the body); continuing disable`,
-          )
-        }
+      const { drained, remaining } = await requestTracker.waitForIdle(STOP_REQUEST_WAIT_MS)
+      if (!drained) {
+        console.error(
+          `[triggers] webhook stop exceeded ${STOP_REQUEST_WAIT_MS}ms waiting for in-flight requests; ${remaining} unconverged (slow clients may still be reading the body); continuing disable`,
+        )
       }
       for (const release of secretRedactions.values()) release()
       secretRedactions.clear()
       mutationQueue.clear()
     },
 
-    liveTasks(): string[] {
-      if (!active) return []
-      return activeRequests.size > 0 ? [`webhook:inflight:${activeRequests.size}`] : []
-    },
+    liveTasks: () => requestTracker.liveTasks(),
 
     async persistDedicatedConversationId(id: string, rev: string, conversationId: number): Promise<void> {
       await mutationQueue.enqueue('webhooks', async () => {
@@ -509,14 +563,25 @@ function createWebhookRequestHandler(
     if (request.method !== 'POST') {
       return webhookError(404, 'not_found', `the webhook route supports POST only (got ${request.method})`)
     }
-    const parsedId = parseWebhookRequestId(request.url)
-    if (typeof parsedId !== 'string') return parsedId
-    const id = parsedId
+    const decodedId = decodeWebhookRequestId(request.url)
+    if (typeof decodedId !== 'string') return decodedId
+    const id = decodedId
 
+    // Check signature header presence and format BEFORE inspecting webhook metadata or
+    // reading secrets so unsigned/malformed probes cannot enumerate IDs or trigger secret I/O.
+    const signature = request.headers.get(SIGNATURE_HEADER)
+    if (signature === null || !SIGNATURE_FORMAT_RE.test(signature)) {
+      return unauthorizedWebhookResponse()
+    }
+
+    if (!WEBHOOK_ID_RE.test(id)) {
+      return unauthorizedWebhookResponse()
+    }
     const meta = store.readDoc().webhooks.find((w) => w.id === id)
     if (meta === undefined) {
-      return webhookError(404, 'not_found', `webhook does not exist: ${id}`)
+      return unauthorizedWebhookResponse()
     }
+
     const secret = await host.secrets.get(webhookSecretKey(id))
     if (secret === undefined || secret === '') {
       return webhookError(
@@ -525,10 +590,7 @@ function createWebhookRequestHandler(
         `webhook '${id}' is missing its secret (credentials.json and the doc are inconsistent -- please verify manually)`,
       )
     }
-    const signature = request.headers.get(SIGNATURE_HEADER)
-    if (signature === null) {
-      return webhookError(401, 'unauthorized', `missing the ${SIGNATURE_HEADER} header`)
-    }
+
     let body: Uint8Array
     try {
       body = await readBody(request, MAX_WEBHOOK_BODY_BYTES)
@@ -539,11 +601,7 @@ function createWebhookRequestHandler(
       return webhookError(400, 'invalid_body', `webhook body read failed: ${safeRedactError(host, err)}`)
     }
     if (!verifySignature(secret, body, signature)) {
-      return webhookError(
-        401,
-        'unauthorized',
-        'signature verification failed (expected x-helmx-signature: sha256=<hex>, the signature covering the raw body bytes)',
-      )
+      return unauthorizedWebhookResponse()
     }
     let text: string
     try {

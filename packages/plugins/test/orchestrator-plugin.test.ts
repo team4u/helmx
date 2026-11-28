@@ -20,6 +20,7 @@ import {
   type HostModelsSlice,
   type ModelTiersCapability,
   type ModelTierSpec,
+  type PluginToolResultEnvelope,
   type PluginToolSpec,
   type Profile,
 } from '@helmx/protocol'
@@ -91,6 +92,10 @@ function openOrchestratorUnitHost(options: {
   defaultModel?: string
   kvStore?: MemoryKvStore
   deferServices?: boolean
+  onSetRuntimeModel?: (
+    id: number,
+    target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
+  ) => Promise<void> | void
 } = {}) {
   const conversations = new Map<number, ConversationSummary>()
   for (const c of options.conversations ?? [makeConversationSummary({ id: 1, model: 'faux/flagship' })]) {
@@ -144,6 +149,9 @@ function openOrchestratorUnitHost(options: {
     },
     async setConversationRuntimeModel(id, target) {
       runtimeCalls.push({ id, target: structuredClone(target) })
+      if (options.onSetRuntimeModel !== undefined) {
+        await options.onSetRuntimeModel(id, target)
+      }
       const found = conversations.get(id)
       if (!found) throw new HelmxError('not_found', `Conversation ${id} not found`, 404)
       const next: ConversationSummary =
@@ -603,6 +611,153 @@ test('PluginHost crash recovery: reconcile clears stranded runtime override from
     )
     await env.host.dispose()
     assert.equal(env.kvStore.get(ORCHESTRATOR_PLUGIN_ID, 'states', '1'), undefined)
+  } finally {
+    await env.close()
+  }
+})
+
+test('atomic transition: handlePlanApproved, executeExitPlanModeTool, and clearRuntimeRecord roll back on flush or model-switch failure', TIMEOUT, async () => {
+  let flushError: Error | undefined
+  let runtimeModelError: Error | undefined
+  const kvStore = new MemoryKvStore({
+    onFlush: () => {
+      if (flushError !== undefined) {
+        throw flushError
+      }
+    },
+  })
+  const conv1 = makeConversationSummary({
+    id: 1,
+    model: 'faux/flagship',
+    modelOverride: 'tier/arch_code',
+    effectiveModelRef: 'tier/arch_code',
+  })
+  const env = await openOrchestratorUnitHost({
+    kvStore,
+    conversations: [conv1],
+    onSetRuntimeModel: () => {
+      if (runtimeModelError !== undefined) {
+        throw runtimeModelError
+      }
+    },
+  })
+  try {
+    await env.host.invokeAction(ORCHESTRATOR_PLUGIN_ID, 'set', {
+      id: 'arch_code',
+      name: 'Architect & Coder',
+      plannerModel: 'faux/flagship',
+      executorModel: 'faux/coder',
+      maxExecutionSteps: 5,
+    })
+    await env.dispatchEvent('conversation.upsert', { type: 'conversation.upsert', conversation: conv1 })
+    const readSession = () =>
+      env.host.getPublicSessionDoc(ORCHESTRATOR_PLUGIN_ID, ORCHESTRATOR_SESSION_DOC, 1).value as OrchestratorSessionView | null
+    assert.equal(readSession()?.phase, 'planning')
+
+    // 1a. executeExitPlanModeTool: disk flush fails -> model is NOT switched, KV reverted, stays in planning
+    flushError = new HelmxError('store_flush_failed', 'disk full on exit_plan_mode', 500)
+    const exitFlushFail = (await env.host.executeTool(
+      ORCHESTRATOR_EXIT_PLAN_MODE_TOOL,
+      { plan: 'Step 1: edit files' },
+      { conversationId: 1 },
+    )) as PluginToolResultEnvelope
+    flushError = undefined
+    assert.equal(exitFlushFail.isError, true)
+    assert.match(String(exitFlushFail.output), /persist|planning/i)
+    assert.equal(env.runtimeCalls.length, 0, 'model must not switch when statesKv.flush fails')
+    assert.equal(env.kvStore.get(ORCHESTRATOR_PLUGIN_ID, 'states', '1'), undefined)
+    assert.equal(readSession()?.phase, 'planning')
+    assert.equal(env.conversations.get(1)?.model, 'faux/flagship')
+
+    // 1b. executeExitPlanModeTool: model switch fails after flush -> KV rolled back and flushed, stays in planning
+    const flushesBeforeExitModelFail = env.kvStore.flushCount
+    runtimeModelError = new Error('executor model rejected')
+    const exitModelFail = (await env.host.executeTool(
+      ORCHESTRATOR_EXIT_PLAN_MODE_TOOL,
+      { plan: 'Step 1: edit files' },
+      { conversationId: 1 },
+    )) as PluginToolResultEnvelope
+    runtimeModelError = undefined
+    assert.equal(exitModelFail.isError, true)
+    assert.match(String(exitModelFail.output), /Staying in planning phase/)
+    assert.equal(env.kvStore.get(ORCHESTRATOR_PLUGIN_ID, 'states', '1'), undefined)
+    assert.equal(env.kvStore.flushCount, flushesBeforeExitModelFail + 2, 'must flush initial persist and rollback delete')
+    assert.equal(readSession()?.phase, 'planning')
+
+    // 2a. handlePlanApproved: disk flush fails -> rethrows, model is NOT switched, KV reverted, stays in planning
+    const runtimeCallsBeforePlanFlushFail = env.runtimeCalls.length
+    flushError = new HelmxError('store_flush_failed', 'disk full on plan.approved', 500)
+    await assert.rejects(
+      () =>
+        env.dispatchEvent(PLAN_APPROVED_EVENT, {
+          conversationId: 1,
+          modelSwitched: false,
+          filePath: '/repo/plan.md',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
+    )
+    flushError = undefined
+    assert.equal(env.runtimeCalls.length, runtimeCallsBeforePlanFlushFail, 'model must not switch when handlePlanApproved flush fails')
+    assert.equal(env.kvStore.get(ORCHESTRATOR_PLUGIN_ID, 'states', '1'), undefined)
+    assert.equal(readSession()?.phase, 'planning')
+
+    // 2b. handlePlanApproved: model switch fails after flush -> returns cleanly, KV rolled back & flushed, stays in planning
+    const flushesBeforePlanModelFail = env.kvStore.flushCount
+    runtimeModelError = new Error('runtime model switch failed')
+    await env.dispatchEvent(PLAN_APPROVED_EVENT, {
+      conversationId: 1,
+      modelSwitched: false,
+      filePath: '/repo/plan.md',
+    })
+    runtimeModelError = undefined
+    assert.equal(env.kvStore.get(ORCHESTRATOR_PLUGIN_ID, 'states', '1'), undefined)
+    assert.equal(env.kvStore.flushCount, flushesBeforePlanModelFail + 2, 'must flush initial persist and rollback delete')
+    assert.equal(readSession()?.phase, 'planning')
+
+    // 3. Successful transition + clearRuntimeRecord rollback on flush failure
+    const entered = (await env.host.executeTool(
+      ORCHESTRATOR_EXIT_PLAN_MODE_TOOL,
+      { plan: 'Step 1: edit files cleanly' },
+      { conversationId: 1 },
+    )) as PluginToolResultEnvelope
+    assert.notEqual(entered.isError, true)
+    assert.equal(readSession()?.phase, 'execution')
+    assert.ok(env.kvStore.get(ORCHESTRATOR_PLUGIN_ID, 'states', '1') !== undefined)
+    assert.equal(env.conversations.get(1)?.model, 'faux/coder')
+
+    flushError = new HelmxError('store_flush_failed', 'disk full on clearRuntimeRecord', 500)
+    await assert.rejects(
+      () =>
+        env.host.executeTool(
+          ORCHESTRATOR_HAND_BACK_TOOL,
+          { reason: 'replan', summary: 'need clarification' },
+          { conversationId: 1 },
+        ),
+      (err: unknown) => err instanceof HelmxError && err.code === 'store_flush_failed',
+    )
+    flushError = undefined
+    assert.ok(
+      env.kvStore.get(ORCHESTRATOR_PLUGIN_ID, 'states', '1') !== undefined,
+      'clearRuntimeRecord must restore statesKv entry if flush throws',
+    )
+    const statusAfterClearFail = (await env.host.invokeAction(ORCHESTRATOR_PLUGIN_ID, 'status', {
+      conversationId: 1,
+    })) as OrchestratorSessionView
+    assert.equal(
+      statusAfterClearFail.phase,
+      'execution',
+      'clearRuntimeRecord must keep runtimeCache entry intact if flush throws',
+    )
+
+    // Retry hand back after disk recovers succeeds and cleans both KV and memory
+    const handedBack = (await env.host.executeTool(
+      ORCHESTRATOR_HAND_BACK_TOOL,
+      { reason: 'replan', summary: 'need clarification' },
+      { conversationId: 1 },
+    )) as PluginToolResultEnvelope
+    assert.notEqual(handedBack.isError, true)
+    assert.equal(env.kvStore.get(ORCHESTRATOR_PLUGIN_ID, 'states', '1'), undefined)
+    assert.equal(readSession()?.phase, 'planning')
   } finally {
     await env.close()
   }

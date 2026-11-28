@@ -577,10 +577,29 @@ export function createOrchestratorManager(deps: OrchestratorManagerDeps): Orches
     orchestratorDoc.set(conv.id, buildSessionView(conv))
   }
 
+  const revertRuntimeStateKv = (
+    conversationId: number,
+    prevRuntime: OrchestratorRuntimeRecord | undefined,
+  ): void => {
+    const key = String(conversationId)
+    if (prevRuntime !== undefined) {
+      statesKv.set(key, prevRuntime)
+    } else {
+      statesKv.delete(key)
+    }
+  }
+
   const clearRuntimeRecord = async (conversationId: number): Promise<void> => {
-    runtimeCache.delete(conversationId)
+    const prevRuntime = runtimeCache.get(conversationId)
+    const prevKv = statesKv.get(String(conversationId))
     statesKv.delete(String(conversationId))
-    await statesKv.flush()
+    try {
+      await statesKv.flush()
+    } catch (err) {
+      revertRuntimeStateKv(conversationId, prevKv ?? prevRuntime)
+      throw err
+    }
+    runtimeCache.delete(conversationId)
     pendingPlanHandoffResets.delete(conversationId)
   }
 
@@ -1480,25 +1499,9 @@ export function createOrchestratorManager(deps: OrchestratorManagerDeps): Orches
         const { resolved } = resolveConfigForConversation(conv)
         if (resolved === undefined) return
 
-        let activeRuntimeOverride = false
-        let planChosenModelActive = false
-        if (!payload.modelSwitched) {
-          try {
-            await ctx.host.setConversationRuntimeModel(conv.id, {
-              model: resolved.executorModel,
-              ...(resolved.executorThinkingLevel !== undefined
-                ? { thinkingLevel: resolved.executorThinkingLevel }
-                : {}),
-              resetOnRunEnd: false,
-            })
-            activeRuntimeOverride = true
-          } catch {
-            return
-          }
-        } else {
-          planChosenModelActive = true
-        }
-
+        const prevRuntime = runtimeCache.get(conv.id)
+        const activeRuntimeOverride = !payload.modelSwitched
+        const planChosenModelActive = payload.modelSwitched
         const nextRecord: OrchestratorRuntimeRecord = {
           conversationId: conv.id,
           orchestratorId: resolved.orchestratorId,
@@ -1515,11 +1518,37 @@ export function createOrchestratorManager(deps: OrchestratorManagerDeps): Orches
           planChosenModelActive,
           updatedAt: Date.now(),
         }
-        runtimeCache.set(conv.id, nextRecord)
+
+        // Persist execution state before switching the runtime model so a flush failure
+        // cannot leave an active model override without a durable recovery record.
         statesKv.set(String(conv.id), nextRecord)
-        await statesKv.flush()
+        try {
+          await statesKv.flush()
+        } catch (err) {
+          revertRuntimeStateKv(conv.id, prevRuntime)
+          throw err
+        }
+
+        let updatedConv: ConversationSummary | undefined
+        if (!payload.modelSwitched) {
+          try {
+            updatedConv = await ctx.host.setConversationRuntimeModel(conv.id, {
+              model: resolved.executorModel,
+              ...(resolved.executorThinkingLevel !== undefined
+                ? { thinkingLevel: resolved.executorThinkingLevel }
+                : {}),
+              resetOnRunEnd: false,
+            })
+          } catch {
+            revertRuntimeStateKv(conv.id, prevRuntime)
+            await statesKv.flush().catch(() => {})
+            return
+          }
+        }
+
+        runtimeCache.set(conv.id, nextRecord)
         pendingPlanHandoffResets.add(conv.id)
-        syncSessionDocForConversation(getConversationOrUndefined(ctx.host, conv.id) ?? conv)
+        syncSessionDocForConversation(updatedConv ?? getConversationOrUndefined(ctx.host, conv.id) ?? conv)
       })
     },
 
@@ -1635,27 +1664,12 @@ export function createOrchestratorManager(deps: OrchestratorManagerDeps): Orches
         if (resolved === undefined) {
           return toolError('exit_plan_mode requires an Orchestrator (tier/<id>) on this conversation or Profile.')
         }
-        const current = runtimeCache.get(conv.id)
-        if (current?.phase === 'execution') {
+        const prevRuntime = runtimeCache.get(conv.id)
+        if (prevRuntime?.phase === 'execution') {
           return toolError('Conversation is already in execution phase.')
         }
 
         const fromModel = conv.model || conv.modelOverride || resolved.plannerModel
-        let nextSummary: ConversationSummary
-        try {
-          nextSummary = await ctx.host.setConversationRuntimeModel(conv.id, {
-            model: resolved.executorModel,
-            ...(resolved.executorThinkingLevel !== undefined
-              ? { thinkingLevel: resolved.executorThinkingLevel }
-              : {}),
-            resetOnRunEnd: false,
-          })
-        } catch (err) {
-          return toolError(
-            `Failed to switch to executor model "${resolved.executorModel}": ${ctx.host.redact(errorMessageOf(err))}. Staying in planning phase.`,
-          )
-        }
-
         const nextRecord: OrchestratorRuntimeRecord = {
           conversationId: conv.id,
           orchestratorId: resolved.orchestratorId,
@@ -1671,9 +1685,37 @@ export function createOrchestratorManager(deps: OrchestratorManagerDeps): Orches
           activeRuntimeOverride: true,
           updatedAt: Date.now(),
         }
-        runtimeCache.set(conv.id, nextRecord)
+
+        // Persist execution state before switching the runtime model so a flush failure
+        // cannot leave an active model override without a durable recovery record.
         statesKv.set(String(conv.id), nextRecord)
-        await statesKv.flush()
+        try {
+          await statesKv.flush()
+        } catch (err) {
+          revertRuntimeStateKv(conv.id, prevRuntime)
+          return toolError(
+            `Failed to persist execution state: ${ctx.host.redact(errorMessageOf(err))}. Staying in planning phase.`,
+          )
+        }
+
+        let nextSummary: ConversationSummary
+        try {
+          nextSummary = await ctx.host.setConversationRuntimeModel(conv.id, {
+            model: resolved.executorModel,
+            ...(resolved.executorThinkingLevel !== undefined
+              ? { thinkingLevel: resolved.executorThinkingLevel }
+              : {}),
+            resetOnRunEnd: false,
+          })
+        } catch (err) {
+          revertRuntimeStateKv(conv.id, prevRuntime)
+          await statesKv.flush().catch(() => {})
+          return toolError(
+            `Failed to switch to executor model "${resolved.executorModel}": ${ctx.host.redact(errorMessageOf(err))}. Staying in planning phase.`,
+          )
+        }
+
+        runtimeCache.set(conv.id, nextRecord)
         syncSessionDocForConversation(nextSummary)
 
         const toModel = nextSummary.model || resolved.executorModel

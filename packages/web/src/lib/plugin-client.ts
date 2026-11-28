@@ -414,41 +414,78 @@ async function ensureSharedLucideReact(): Promise<void> {
   g.__helmx_shared_lucide_react = await sharedLucidePromise
 }
 
+const blobEsmSupportByFactory = new WeakMap<object, Promise<boolean>>()
+
+function evaluateViaDataUrl(code: string): Promise<Record<string, unknown>> {
+  const b64 = typeof Buffer !== 'undefined'
+    ? Buffer.from(code, 'utf8').toString('base64')
+    : btoa(unescape(encodeURIComponent(code)))
+  const dataUrl = `data:text/javascript;base64,${b64}`
+  return import(/* @vite-ignore */ dataUrl) as Promise<Record<string, unknown>>
+}
+
+function supportsBlobEsmImport(createObjectURL: typeof URL.createObjectURL): Promise<boolean> {
+  const cached = blobEsmSupportByFactory.get(createObjectURL)
+  if (cached !== undefined) return cached
+
+  const probe = (async (): Promise<boolean> => {
+    let probeUrl: string | undefined
+    try {
+      probeUrl = createObjectURL(new Blob(['export {}'], { type: 'text/javascript' }))
+      await import(/* @vite-ignore */ probeUrl)
+      return true
+    } catch (err: unknown) {
+      if ((err as { code?: unknown })?.code === 'ERR_UNSUPPORTED_ESM_URL_SCHEME') {
+        return false
+      }
+      // Unexpected probe failure (e.g. browser CSP): do not fall back to data URLs;
+      // drop cached probe and let the real module import surface its own error.
+      blobEsmSupportByFactory.delete(createObjectURL)
+      return true
+    } finally {
+      if (probeUrl !== undefined) URL.revokeObjectURL(probeUrl)
+    }
+  })()
+
+  blobEsmSupportByFactory.set(createObjectURL, probe)
+  return probe
+}
+
 /**
- * 模块代码求值：浏览器环境 Blob URL 动态 import（失败即真实错误，绝不回退 data URL
- * 掩盖）；Node/无 Blob 环境用 data URL（测试与 SSR 唯一可行路径）。
- * 若插件产物引用了 `__helmx_shared_lucide_react`，先按需懒加载完整 lucide-react
- * 命名空间并挂到 globalThis，避免默认首屏加载 1.1 MB 全量图标包。
+ * 模块代码求值：
+ * - 无 `window` 或无 `URL.createObjectURL`（纯 Node / SSR）直接走 `data:` URL 动态 import；
+ * - 其余环境先通过 `URL.createObjectURL` 构造模块 URL；若返回 `blob:` URL，则按当前
+ *   `createObjectURL` 工厂函数在 WeakMap 中执行一次无副作用空模块（`export {}`）能力探测，
+ *   仅在运行时明确报 `ERR_UNSUPPORTED_ESM_URL_SCHEME`（如 Node + Happy-DOM）时改走 `data:` URL；
+ * - 实际模块代码只求值一次，绝不在 catch 中按错误文本回退重试，防止有副作用的插件代码二次执行
+ *   或掩盖真实加载错误（`client_module_import_failed`）；
+ * - 若插件产物引用了 `__helmx_shared_lucide_react`，先按需懒加载完整 lucide-react
+ *   命名空间并挂到 globalThis，避免默认首屏加载 1.1 MB 全量图标包。
  */
 async function evaluateModuleCode(code: string): Promise<Record<string, unknown>> {
   if (code.includes('__helmx_shared_lucide_react')) {
     await ensureSharedLucideReact()
   }
   if (typeof window === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    const b64 = typeof Buffer !== 'undefined'
-      ? Buffer.from(code, 'utf8').toString('base64')
-      : btoa(unescape(encodeURIComponent(code)))
-    const dataUrl = `data:text/javascript;base64,${b64}`
-    return (await import(/* @vite-ignore */ dataUrl)) as Record<string, unknown>
+    return await evaluateViaDataUrl(code)
   }
-  const blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
+  const createObjectURL = URL.createObjectURL
+  const blobUrl = createObjectURL(new Blob([code], { type: 'text/javascript' }))
+  if (blobUrl.startsWith('blob:')) {
+    let blobSupported: boolean
+    try {
+      blobSupported = await supportsBlobEsmImport(createObjectURL)
+    } catch (err) {
+      URL.revokeObjectURL(blobUrl)
+      throw err
+    }
+    if (!blobSupported) {
+      URL.revokeObjectURL(blobUrl)
+      return await evaluateViaDataUrl(code)
+    }
+  }
   try {
     return (await import(/* @vite-ignore */ blobUrl)) as Record<string, unknown>
-  } catch (err: unknown) {
-    const errCode = (err as { code?: string })?.code
-    const message = err instanceof Error ? err.message : String(err)
-    if (
-      errCode === 'ERR_UNSUPPORTED_ESM_URL_SCHEME' ||
-      message.includes('ERR_UNSUPPORTED_ESM_URL_SCHEME') ||
-      message.includes("protocol 'blob:'")
-    ) {
-      const b64 = typeof Buffer !== 'undefined'
-        ? Buffer.from(code, 'utf8').toString('base64')
-        : btoa(unescape(encodeURIComponent(code)))
-      const dataUrl = `data:text/javascript;base64,${b64}`
-      return (await import(/* @vite-ignore */ dataUrl)) as Record<string, unknown>
-    }
-    throw err
   } finally {
     URL.revokeObjectURL(blobUrl)
   }
