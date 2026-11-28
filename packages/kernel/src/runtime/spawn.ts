@@ -266,7 +266,7 @@ function inTurnSet(harness: Harness): Set<number> {
 }
 
 /** Claim exclusive turn ownership of a child conversation (synchronous, zero await); throws `409 subagent_in_use` if busy. */
-export function claimSpawnConversation(harness: Harness, childId: number): void {
+function claimSpawnConversation(harness: Harness, childId: number): void {
   const set = inTurnSet(harness)
   if (set.has(childId)) {
     throw new HelmxError('subagent_in_use', `Child conversation ${childId} already has an execution in flight; concurrent resume is not allowed`, 409, { conversationId: childId })

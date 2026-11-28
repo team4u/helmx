@@ -19,9 +19,9 @@ export const TURN_SOFT_ENTRY_BUDGET = 200
 /** Hard entry cap for turn-aligned paging: bounds pathological mega-turns with 1-displayable-entry lookahead. */
 export const TURN_HARD_ENTRY_CAP = 500
 /** Batch size per SDK scan iteration during turn-aligned paging. */
-export const TURN_SCAN_BATCH_SIZE = 100
+const TURN_SCAN_BATCH_SIZE = 100
 /** Batch size per SDK scan iteration once hard-cap lookahead has started. */
-export const TURN_LOOKAHEAD_BATCH_SIZE = 20
+const TURN_LOOKAHEAD_BATCH_SIZE = 20
 
 export type DetailConversationHandle = NonNullable<Awaited<ReturnType<Harness['conversation']>>>
 

@@ -16,7 +16,7 @@
  */
 import type { EditReplacedSpan } from '../tool-edit-diff.js'
 
-export type LineEnding = '\r\n' | '\n' | '\r'
+type LineEnding = '\r\n' | '\n' | '\r'
 
 export interface EditOperation {
   readonly oldText: string

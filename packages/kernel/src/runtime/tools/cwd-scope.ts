@@ -14,7 +14,7 @@ import { targetPathShape, type TargetPlatform } from '@helmx/protocol'
 import { isStrictlyInsideRoot, resolveTargetPath } from './target-path.js'
 
 /** Shared violation text: names the raw input, the resolved escape, and the boundary. */
-export function pathOutsideCwdText(raw: string, resolvedAbs: string, cwd: string): string {
+function pathOutsideCwdText(raw: string, resolvedAbs: string, cwd: string): string {
   return (
     `path_outside_workspace: ${raw} resolves to ${resolvedAbs}, outside the conversation cwd (${cwd}); ` +
     'this conversation is restricted to its working directory (Profile.restrictToCwd)'

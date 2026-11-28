@@ -189,7 +189,7 @@ export class AskRepo {
   }
 }
 
-export function isValidAskStatus(value: unknown): value is AskRow['status'] {
+function isValidAskStatus(value: unknown): value is AskRow['status'] {
   return value === 'pending' || value === 'answered' || value === 'cancelled' || value === 'superseded'
 }
 

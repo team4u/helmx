@@ -26,7 +26,7 @@ export interface PendingTunnel {
 }
 
 /** Established tunnel: Duplex held by the registry and actively destroyed on node replacement or shutdown. */
-export interface ActiveTunnel {
+interface ActiveTunnel {
   tunnelId: string
   nodeId: string
   duplex: Duplex

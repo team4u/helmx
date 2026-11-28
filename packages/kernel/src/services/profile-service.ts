@@ -32,7 +32,7 @@ export type { Profile }
 export const DEFAULT_PROFILE_ID = 'assistant'
 const DEFAULT_PROFILE_NAME = 'Personal Assistant'
 /** Valid thinking level enum values (aligned with pi-ai ModelThinkingLevel; single source shared with HTTP validation). */
-export const PROFILE_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+const PROFILE_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const THINKING_LEVELS = new Set<string>(PROFILE_THINKING_LEVELS)
 
 /**
@@ -458,7 +458,7 @@ export interface ProfileMutationHooks {
 }
 
 /** Attach `SYSTEM.md` text onto a persisted Profile DTO. */
-export async function enrichProfileWithSystem(
+async function enrichProfileWithSystem(
   store: Pick<ProfileStorePort, 'getSystem'>,
   profile: Profile,
 ): Promise<Profile> {
@@ -479,7 +479,7 @@ export async function getProfileWithSystem(
 }
 
 /** Disabled-model preflight for `profile.model` (`provider/modelId` or `tier/<id>`; `409 model_disabled`). */
-export function assertProfileModelEnabled(
+function assertProfileModelEnabled(
   model: string | undefined,
   assertModelEnabled?: (providerId: string, modelId: string) => void,
 ): void {
@@ -564,7 +564,7 @@ export async function replaceManagedGuardedProfile(
  * - Rejects updates with zero updatable fields (`400 validation_error`);
  * - Preflights disabled models, saves, aligns conversations, and returns the system-enriched Profile.
  */
-export async function patchManagedGuardedProfile(
+async function patchManagedGuardedProfile(
   store: Pick<ProfileStorePort, 'get' | 'getSystem' | 'save'>,
   profileId: string,
   rawInput: Record<string, unknown>,

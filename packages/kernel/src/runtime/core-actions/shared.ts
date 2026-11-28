@@ -33,7 +33,7 @@ export function requireStrictSemverField(raw: string): string {
  * (matching HTTP `JSON.stringify` serialization so `CapabilityRegistry`'s strict `jsonClone` accepts
  * optional TypeScript fields like `parentConversationId: undefined` or `description: undefined`).
  */
-export function toStrictJsonValue<T>(value: T): T {
+function toStrictJsonValue<T>(value: T): T {
   return stripUndefinedProperties(value, {
     onCycle: 'throw',
     cycleErrorMessage: 'Core action output contains a circular reference',

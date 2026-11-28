@@ -461,7 +461,7 @@ function assertValidInputAttachments(attachments: unknown): asserts attachments 
   }
 }
 
-export function normalizeBusyError(error: unknown): unknown {
+function normalizeBusyError(error: unknown): unknown {
   const name = (error as { name?: string })?.name
   if (name === 'ConversationBusy') {
     return new HelmxError('conversation_busy', 'Conversation is busy and whenBusy=reject was specified', 409)

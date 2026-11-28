@@ -25,7 +25,7 @@ import { asConversationId, asEntryId } from './sdk-ids.js'
 import type { HelmxStore } from './store.js'
 
 /** Minimal tracker port consumed by history rewind (avoids circular dependency on `conversations.ts`). */
-export interface RewindTrackerPort {
+interface RewindTrackerPort {
   hasLiveWork(conversationId: number): boolean
   isCompacting(conversationId: number): boolean
   waitTurnSettled(conversationId: number): Promise<void>
@@ -514,7 +514,7 @@ export function coveredByRewind(entryId: number, intervals: ReadonlyArray<Rewind
 }
 
 /** Edit target restriction: only human input entries may be overwritten (agent/trigger injections and control entries are rejected). */
-export function assertEditableHumanInput(
+function assertEditableHumanInput(
   entry: { kind: string; data?: unknown },
   conversationId: number,
   entryId: number,

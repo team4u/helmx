@@ -79,7 +79,7 @@ function normalizeDiagnosticError(error: PluginDiagnosticError): PluginDiagnosti
  * Projects a plugin's `configSchema` into stably sorted, secret-stripped `PluginManifestConfigField[]`.
  * Never projects runtime values or `default` for `secret: true` fields.
  */
-export function projectPluginConfigFields(
+function projectPluginConfigFields(
   configSchema: Record<string, PluginConfigFieldSchema> | null | undefined,
 ): PluginManifestConfigField[] {
   return Object.entries(configSchema ?? {})

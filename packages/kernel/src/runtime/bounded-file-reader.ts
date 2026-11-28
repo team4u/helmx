@@ -28,7 +28,7 @@ export type BoundedFileReadResult =
   | { kind: 'content'; text: string }
 
 /** Directories and missing paths (including EISDIR) count as normal absence; other errors refuse explicitly. */
-export function isAbsentFileError(error: { code: string; message: string }): boolean {
+function isAbsentFileError(error: { code: string; message: string }): boolean {
   return error.code === 'not_found' || error.code === 'is_directory' || error.message.includes('EISDIR')
 }
 

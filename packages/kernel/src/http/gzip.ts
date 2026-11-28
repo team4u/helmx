@@ -21,7 +21,7 @@ const gzipAsync = promisify(gzipCallback)
 const GZIP_MIN_BYTES = 1024
 
 /** Payloads at or above 32 KiB offload compression to async zlib so large responses do not stall the event loop, while smaller payloads stay synchronous to avoid libuv threadpool contention. */
-export const ASYNC_GZIP_THRESHOLD_BYTES = 32 * 1024
+const ASYNC_GZIP_THRESHOLD_BYTES = 32 * 1024
 
 export function compressGzip(input: Uint8Array): Buffer | Promise<Buffer> {
   if (input.byteLength < ASYNC_GZIP_THRESHOLD_BYTES) {
@@ -31,7 +31,7 @@ export function compressGzip(input: Uint8Array): Buffer | Promise<Buffer> {
 }
 
 /** Maximum JSON response size buffered for synchronous gzip compression (4 MiB, aligned with plugin-route JSON redaction cap). */
-export const GZIP_JSON_MAX_BYTES = 4 * 1024 * 1024
+const GZIP_JSON_MAX_BYTES = 4 * 1024 * 1024
 
 /** Streams already switched to streaming mode (e.g. oversized plugin JSON redaction) bypass gzip buffering immediately. */
 const streamingJsonBodies = new WeakSet<ReadableStream<Uint8Array>>()

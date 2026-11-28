@@ -597,7 +597,7 @@ export const HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD: string = renderSkillTemplate(
   helmxCliSkillVars,
 )
 
-export const HELMX_CLI_PLUGIN_CLIENT_CODE_SPLITTING_MD: string = renderSkillTemplate(
+const HELMX_CLI_PLUGIN_CLIENT_CODE_SPLITTING_MD: string = renderSkillTemplate(
   PLUGIN_CLIENT_CODE_SPLITTING_TEMPLATE,
   helmxCliSkillVars,
 )

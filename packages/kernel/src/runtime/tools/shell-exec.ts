@@ -42,8 +42,8 @@ export const MAX_OUTPUT_BYTES = 1024 * 1024
  * keeps only terminal diagnostics; overflows fail explicitly with `output_limit_exceeded` (avoiding 64 MiB duplication leaks). */
 export const STREAM_AGGREGATE_LIMIT_BYTES = 256 * 1024
 /** Model-facing `bash` tool tail budget (matches `pi-durable` defaults; excess spills to an artifact). */
-export const BASH_TAIL_MAX_LINES = 2_000
-export const BASH_TAIL_MAX_BYTES = 50 * 1024
+const BASH_TAIL_MAX_LINES = 2_000
+const BASH_TAIL_MAX_BYTES = 50 * 1024
 const BASH_SPILL_READ_CHUNK_BYTES = 256 * 1024
 const TAIL_COALESCE_CHARS = 8 * 1024
 

@@ -24,9 +24,9 @@ import {
 } from '@helmx/protocol'
 
 export const DEFAULT_SEARCH_LIMIT = 20
-export const MAX_SEARCH_LIMIT = 100
-export const DEFAULT_MAX_PER_CONVERSATION = 2
-export const MAX_SEARCH_PER_CONVERSATION = 20
+const MAX_SEARCH_LIMIT = 100
+const DEFAULT_MAX_PER_CONVERSATION = 2
+const MAX_SEARCH_PER_CONVERSATION = 20
 export const MAX_SEARCH_TERMS = 32
 export const MAX_SEARCH_QUERY_CHARS = 1000
 const SNIPPET_MAX_CHARS = 140
@@ -116,7 +116,7 @@ export interface FtsSqlQuery {
 }
 
 /** Match SQLite built-in `lower()` behavior (ASCII A-Z only; leaves non-ASCII unchanged). */
-export function asciiLower(text: string): string {
+function asciiLower(text: string): string {
   return text.replace(/[A-Z]/g, (ch) => ch.toLowerCase())
 }
 
@@ -165,12 +165,12 @@ export function parseSearchTerms(query: string): ParsedSearchQuery {
 }
 
 /** Quote a literal phrase for FTS5 `MATCH` (escaping `"` as `""` prevents syntax injection). */
-export function quoteFtsPhrase(term: string): string {
+function quoteFtsPhrase(term: string): string {
   return `"${term.replace(/"/g, '""')}"`
 }
 
 /** Build an FTS5 implicit-AND `MATCH` expression from trigram-eligible terms (>= 3 code points). */
-export function buildFtsMatchExpr(trigramTerms: readonly string[]): string {
+function buildFtsMatchExpr(trigramTerms: readonly string[]): string {
   return trigramTerms.map(quoteFtsPhrase).join(' ')
 }
 
@@ -327,7 +327,7 @@ export function buildFtsSearchSql(
  * Compute sorted, non-overlapping UTF-16 `[start, end)` highlight spans for all `terms` in `text`.
  * Runs case-insensitive RegExp directly against `text` so UTF-16 offsets never drift on Unicode case folding.
  */
-export function findHighlightRanges(text: string, terms: readonly string[]): SearchHighlightRange[] {
+function findHighlightRanges(text: string, terms: readonly string[]): SearchHighlightRange[] {
   if (text.length === 0 || terms.length === 0) return []
   const raw: SearchHighlightRange[] = []
   for (const term of terms) {

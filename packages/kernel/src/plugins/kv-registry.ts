@@ -20,9 +20,9 @@ import { redactJsonValue } from '../redact.js';
 /** Maximum serialized UTF-8 JSON size per KV entry: 256 KiB. */
 export const PLUGIN_KV_MAX_VALUE_BYTES = 256 * 1024;
 /** Default page size when `list()` omits `limit`. */
-export const PLUGIN_KV_DEFAULT_LIST_LIMIT = 1000;
+const PLUGIN_KV_DEFAULT_LIST_LIMIT = 1000;
 /** Hard upper bound on `list({ limit })`. */
-export const PLUGIN_KV_MAX_LIST_LIMIT = 1000;
+const PLUGIN_KV_MAX_LIST_LIMIT = 1000;
 
 const KV_NAMESPACE_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const KV_MAX_KEY_LENGTH = 256;

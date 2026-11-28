@@ -18,7 +18,7 @@ export function encodeSseChunk(name: string, data: unknown): Uint8Array {
 }
 
 /** Idle keepalive comment line (pre-encoded shared buffer; ignored by SSE parsers and never fabricates business events). */
-export const KEEPALIVE_CHUNK: Uint8Array = SSE_ENCODER.encode(': keepalive\n\n')
+const KEEPALIVE_CHUNK: Uint8Array = SSE_ENCODER.encode(': keepalive\n\n')
 
 /** SSE response headers (identical across all SSE event streams). */
 const SSE_RESPONSE_HEADERS: Record<string, string> = {

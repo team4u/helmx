@@ -38,15 +38,15 @@ export function asEntryId(id: number): EntryId {
   return id as EntryId
 }
 
-export function asSubmissionId(id: number): SubmissionId {
+function asSubmissionId(id: number): SubmissionId {
   return id as SubmissionId
 }
 
-export function asTaskId<R = unknown>(id: number): TaskId<R> {
+function asTaskId<R = unknown>(id: number): TaskId<R> {
   return id as TaskId<R>
 }
 
-export function asSdkCursor(cursor: unknown): Cursor | undefined {
+function asSdkCursor(cursor: unknown): Cursor | undefined {
   if (cursor === undefined) return undefined
   if (!isPlainObject(cursor)) {
     throw new HelmxError('validation_error', 'pagination cursor must be a plain object', 400)
@@ -54,7 +54,7 @@ export function asSdkCursor(cursor: unknown): Cursor | undefined {
   return cursor as Cursor
 }
 
-export function isSdkThinkingLevel(level: string): level is ModelThinkingLevel {
+function isSdkThinkingLevel(level: string): level is ModelThinkingLevel {
   return THINKING_LEVEL_SET.has(level)
 }
 

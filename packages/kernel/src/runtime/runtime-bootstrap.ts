@@ -511,7 +511,7 @@ export async function teardownKernelRuntime(deps: {
  * that startup recovery depends on (0 disables). Sourced from `HELMX_NODE_JOIN_GRACE_MS`; invalid values
  * (non-numeric / negative) fail startup explicitly rather than being silently coerced.
  */
-export const DEFAULT_NODE_JOIN_GRACE_MS = 10_000
+const DEFAULT_NODE_JOIN_GRACE_MS = 10_000
 
 export function resolveNodeJoinGraceMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env['HELMX_NODE_JOIN_GRACE_MS']

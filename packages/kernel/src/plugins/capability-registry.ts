@@ -55,7 +55,7 @@ export type { PluginRouteEntry } from './capability-registry/route-registry.js';
  * Runtime scope enforcement: bypassed when no scope or no conversation context (human call);
  * otherwise verifies `matchesConversationScope`. Missing conversations fail via `getConversation`.
  */
-export function assertScopeAllows(
+function assertScopeAllows(
   pluginId: string,
   what: string,
   scope: ConversationScope | undefined,

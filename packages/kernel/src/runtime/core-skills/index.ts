@@ -86,7 +86,7 @@ export const CORE_MANAGED_SKILLS: readonly CoreManagedSkillEntry[] = [
  * active, any on-disk skill directory still claiming one of these owners that is not declared
  * in `CORE_MANAGED_SKILLS` is retired cleanly at boot.
  */
-export const CORE_SKILL_OWNERS: readonly string[] = [
+const CORE_SKILL_OWNERS: readonly string[] = [
   'core:host',
   'core:conversations',
   'core:profiles',

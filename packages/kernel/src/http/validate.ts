@@ -355,7 +355,7 @@ export function parseActionInvokeBody(body: Record<string, unknown>): {
 // ---------------------------------------------------------------------------
 
 const MAX_PAGE_LIMIT = 500
-export const MAX_PAGE_TURNS = 50
+const MAX_PAGE_TURNS = 50
 
 /** Conversation detail pagination params: limit (1..500) and turns (1..50) are mutually exclusive; cursor must be a non-empty opaque string. */
 export function parseDetailPagination(url: URL): { limit?: number; turns?: number; cursor?: string } {

@@ -21,7 +21,7 @@ interface CapabilityEntry {
   readonly impl: unknown;
 }
 
-export function assertValidCapabilityId(capabilityId: string, pluginId?: string): void {
+function assertValidCapabilityId(capabilityId: string, pluginId?: string): void {
   if (typeof capabilityId !== 'string' || !CAPABILITY_ID_PATTERN.test(capabilityId)) {
     throw new HelmxError(
       'invalid_capability_id',

@@ -50,12 +50,12 @@ export function formatUrlHost(host: string): string {
 }
 
 /** Format a bare host and TCP port as an HTTP URL. */
-export function formatHttpUrl(host: string, port: number): string {
+function formatHttpUrl(host: string, port: number): string {
   return `http://${formatUrlHost(host)}:${port}`
 }
 
 /** Extract listen host and port from a Hub URL string when socket metadata is absent. */
-export function parseListenInfoFromUrl(hubUrl: string): HubListenInfo | undefined {
+function parseListenInfoFromUrl(hubUrl: string): HubListenInfo | undefined {
   let parsed: URL
   try {
     parsed = new URL(hubUrl)

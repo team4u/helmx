@@ -186,7 +186,7 @@ export function unwrapUpgradeCheckRpc(nodeId: string, result: unknown): NodeUpgr
 }
 
 /** Boundary validation for `nodeCheckUpgrade` result fields (honesty discipline — never pass through malformed results). */
-export function validateUpgradeCheckResult(nodeId: string, value: NodeUpgradeCheckResult): NodeUpgradeCheckResult {
+function validateUpgradeCheckResult(nodeId: string, value: NodeUpgradeCheckResult): NodeUpgradeCheckResult {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new HelmxError('node_upgrade_invalid_result', `Node ${nodeId} upgrade check result is invalid (non-object)`, 502, { nodeId })
   }
