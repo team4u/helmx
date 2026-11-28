@@ -91,6 +91,9 @@ export const CHG_COPY = {
   workbenchViewCommits: L('Inspect recent commits', '查看最近提交'),
   workbenchTruncatedHint: L('Showing top files; open in split view for full list.', '仅展示部分条目；点击分屏检视查看完整清单。'),
   heldBadge: L('Held', '已加锁'),
+  invalidWorktreeResponse: L('Invalid inspect_worktree response', 'inspect_worktree 响应格式无效'),
+  invalidWorkspaceResponse: L('Invalid inspect_workspace response', 'inspect_workspace 响应格式无效'),
+  invalidFileResponse: L('Invalid inspect file response', '单文件差异响应格式无效'),
 } as const
 
 export function statusLabelText(status: GitDiffFileStatus, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {

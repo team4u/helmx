@@ -1,15 +1,12 @@
 /**
  * Conversation right-hand Workbench `Changes` panel (`workbenchPanel` id `'changes'`).
- * In-place read-only Git diff workflow:
- * - Single compact scope bar (`SegmentedControl`) + Refresh / Split Expand icon actions;
- * - Scopes target switching strictly to the current conversation workspace & its active worktrees
- *   (hides the target selector completely when no worktrees exist);
- * - Single-open accordion rows expand on-demand colored single-file diffs right inside the drawer;
- * - Auto-refreshes when the conversation round settles and closes the drawer cleanly before opening split view.
+ * Adapts local panel state + `props.params` and delegates worktree loading, generation guards,
+ * summary/file diff caching, `since`/`baseCommit` handling, and turn-settle refresh to
+ * `useChangesInspectorModel`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './styles.css'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -24,21 +21,16 @@ import {
   SegmentedControl,
   Select,
   Stack,
-  formatCompactTimestamp,
   resolveLocalizedText,
   type LocalizedText,
   type SelectOption,
 } from '@helmx/ui'
 import {
-  useConversation,
   usePluginContext,
   usePluginLocale,
-  usePlugins,
 } from '@helmx/plugin-client'
 import type {
-  GitDiffFileResult,
   WorkspaceDiffScope,
-  WorkspaceInspectResult,
   WorktreeDiffScope,
 } from '../../contracts-types.js'
 import {
@@ -52,433 +44,97 @@ import {
 import { DiffContent } from './DiffViewer.tsx'
 import {
   buildChangesScreenTarget,
-  buildFileCacheKey,
-  filterFiles,
-  normalizeWorkspaceScopeParam,
-  normalizeWorktreeScopeParam,
-  parseGitDiffFileResult,
-  parseWorkspaceInspectResult,
-  parseWorktreeInspectResult,
-  parseWorktreeListResult,
   splitFilePath,
-  type ManagedWorktreeSummaryView,
-  type WorktreeInspectView,
+  type ChangesTargetSelection,
 } from './diff-model.ts'
+import {
+  ALL_COMMITTED_VALUE,
+  createInitialWorkbenchParamState,
+  filterActiveWorktreesForConversation,
+  formatWorktreeBranchLabel,
+  reconcileWorkbenchParamState,
+  type WorkbenchParamState,
+} from './inspector-helpers.ts'
+import { useChangesInspectorModel } from './useChangesInspectorModel.ts'
 
-const ALL_COMMITTED_VALUE = '__all__'
 const CURRENT_WORKSPACE_VALUE = '__workspace__'
 const MAX_WORKBENCH_FILES = 100
-
-function readNonEmptyString(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  return trimmed !== '' ? trimmed : undefined
-}
-
-interface ParsedWorkbenchParams {
-  wt?: string
-  workspaceScope: WorkspaceDiffScope
-  worktreeScope: WorktreeDiffScope
-  commit?: string
-  file?: string
-}
-
-function readWorkbenchChangesParams(params: Readonly<Record<string, unknown>> | undefined): ParsedWorkbenchParams {
-  const wt = readNonEmptyString(params?.['wt'])
-  const rawScope = typeof params?.['scope'] === 'string' ? params['scope'] : undefined
-  const workspaceScope = normalizeWorkspaceScopeParam(rawScope)
-  const worktreeScope = normalizeWorktreeScopeParam(rawScope)
-  const commit = readNonEmptyString(params?.['commit'])
-  const file = readNonEmptyString(params?.['file'])
-  return {
-    ...(wt !== undefined ? { wt } : {}),
-    workspaceScope: workspaceScope === 'since' ? 'working' : workspaceScope,
-    worktreeScope,
-    ...(commit !== undefined ? { commit } : {}),
-    ...(file !== undefined ? { file } : {}),
-  }
-}
 
 export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const conversationId = props.conversation?.id ?? ctx.conversationId
-  const { plugins } = usePlugins()
-  const worktreeEnabled = useMemo(
-    () => plugins.some((p) => p.id === 'builtin:worktree' && p.enabled && (p.status === undefined || p.status === 'active')),
-    [plugins],
-  )
 
-  const initialParamsRef = useRef<ParsedWorkbenchParams | null>(null)
-  if (initialParamsRef.current === null) {
-    initialParamsRef.current = readWorkbenchChangesParams(props.params)
-  }
-  const initialParams = initialParamsRef.current
-  const [activeWorktreeId, setActiveWorktreeId] = useState<string | undefined>(initialParams.wt)
-  const [workspaceScope, setWorkspaceScope] = useState<WorkspaceDiffScope>(initialParams.workspaceScope)
-  const [worktreeScope, setWorktreeScope] = useState<WorktreeDiffScope>(initialParams.worktreeScope)
-  const [selectedCommit, setSelectedCommit] = useState<string | undefined>(initialParams.commit)
-  const [expandedFile, setExpandedFile] = useState<string | undefined>(initialParams.file)
+  const [paramState, setParamState] = useState<WorkbenchParamState>(() =>
+    createInitialWorkbenchParamState(conversationId, props.params),
+  )
   const [wrapLines, setWrapLines] = useState(false)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [refreshSeq, setRefreshSeq] = useState(0)
 
-  const [worktrees, setWorktrees] = useState<ManagedWorktreeSummaryView[]>([])
-  const [summaryLoading, setSummaryLoading] = useState(false)
-  const [summaryError, setSummaryError] = useState<string | undefined>(undefined)
-  const [worktreeData, setWorktreeData] = useState<{ key: string; data: WorktreeInspectView } | undefined>(undefined)
-  const [workspaceData, setWorkspaceData] = useState<{ key: string; data: WorkspaceInspectResult } | undefined>(undefined)
+  // Reconcile prop-driven conversation/params transitions before effects run so stale targets never fire fetches.
+  if (!Object.is(paramState.conversationId, conversationId) || !Object.is(paramState.paramsRef, props.params)) {
+    setParamState(reconcileWorkbenchParamState(paramState, conversationId, props.params))
+  }
 
-  const [fileLoading, setFileLoading] = useState(false)
-  const [fileError, setFileError] = useState<string | undefined>(undefined)
-  const [fileState, setFileState] = useState<{ cacheKey: string; result: GitDiffFileResult } | undefined>(undefined)
+  const activeWorktreeId = paramState.wt
+  const activeSelection = useMemo<ChangesTargetSelection | undefined>(() => {
+    if (activeWorktreeId !== undefined) return { kind: 'worktree', worktreeId: activeWorktreeId }
+    if (conversationId !== undefined) return { kind: 'workspace', conversationId }
+    return undefined
+  }, [activeWorktreeId, conversationId])
 
-  const ctxRef = useRef(ctx)
-  ctxRef.current = ctx
-  const fileCacheRef = useRef<Map<string, GitDiffFileResult>>(new Map())
-  const listGen = useRef(0)
-  const summaryGen = useRef(0)
-  const fileGen = useRef(0)
-  const lastConvIdRef = useRef<number | undefined>(conversationId)
-  const lastHandledParamsRef = useRef<Readonly<Record<string, unknown>> | undefined>(props.params)
+  const model = useChangesInspectorModel({
+    selection: activeSelection,
+    worktreeScope: paramState.worktreeScope,
+    workspaceScope: paramState.workspaceScope,
+    ...(paramState.commit !== undefined ? { commit: paramState.commit } : {}),
+    ...(paramState.base !== undefined ? { base: paramState.base } : {}),
+    ...(paramState.file !== undefined ? { filePath: paramState.file } : {}),
+    autoSelectFirstFile: false,
+    searchQuery: paramState.searchQuery,
+    ...(conversationId !== undefined ? { fallbackConversationId: conversationId, resetKey: conversationId } : {}),
+  })
 
-  useEffect(() => {
-    const convChanged = lastConvIdRef.current !== conversationId
-    const paramsChanged = lastHandledParamsRef.current !== props.params
-    if (!convChanged && !paramsChanged) return
-
-    if (convChanged) {
-      lastConvIdRef.current = conversationId
-      fileCacheRef.current.clear()
-      setWorktrees([])
-      setWorktreeData(undefined)
-      setWorkspaceData(undefined)
-      setSummaryError(undefined)
-      setFileState(undefined)
-      setFileError(undefined)
-      setSearchQuery('')
-      if (!paramsChanged) {
-        setActiveWorktreeId(undefined)
-        setWorkspaceScope('working')
-        setWorktreeScope('all')
-        setSelectedCommit(undefined)
-        setExpandedFile(undefined)
-        return
-      }
-    }
-
-    if (paramsChanged) {
-      lastHandledParamsRef.current = props.params
-      const p = props.params
-      if (p === undefined) {
-        if (convChanged) {
-          setActiveWorktreeId(undefined)
-          setWorkspaceScope('working')
-          setWorktreeScope('all')
-          setSelectedCommit(undefined)
-          setExpandedFile(undefined)
-        }
-        return
-      }
-
-      const rawWt = p['wt']
-      const parsed = readWorkbenchChangesParams(p)
-      if (typeof rawWt === 'string') {
-        setActiveWorktreeId(parsed.wt)
-        setWorkspaceScope(parsed.workspaceScope)
-        setWorktreeScope(parsed.worktreeScope)
-        setSelectedCommit(parsed.commit)
-        setExpandedFile(parsed.file)
-        setSearchQuery('')
-      } else if (convChanged) {
-        setActiveWorktreeId(undefined)
-        setWorkspaceScope(parsed.workspaceScope)
-        setWorktreeScope('all')
-        setSelectedCommit(parsed.commit)
-        setExpandedFile(parsed.file)
-      } else {
-        if (typeof p['scope'] === 'string') {
-          setWorkspaceScope(parsed.workspaceScope)
-          setWorktreeScope(parsed.worktreeScope)
-        }
-        if (typeof p['commit'] === 'string') {
-          setSelectedCommit(parsed.commit)
-        }
-        if (typeof p['file'] === 'string') {
-          setExpandedFile(parsed.file)
-        }
-      }
-    }
-  }, [conversationId, props.params])
-
-  useEffect(() => {
-    if (conversationId === undefined || !worktreeEnabled) {
-      setWorktrees([])
-      return
-    }
-    const gen = ++listGen.current
-    void ctxRef.current
-      .callAction('list_worktrees', {}, { pluginId: 'builtin:worktree' })
-      .then((raw) => {
-        if (listGen.current !== gen) return
-        const allWt = parseWorktreeListResult(raw)
-        setWorktrees(
-          allWt.filter(
-            (w) => w.status === 'active' && (w.parentConversationId === conversationId || w.conversationId === conversationId),
-          ),
-        )
-      })
-      .catch(() => {
-        if (listGen.current !== gen) return
-        setWorktrees([])
-      })
-  }, [conversationId, worktreeEnabled, refreshSeq])
-
-  const targetKey =
-    activeWorktreeId !== undefined
-      ? `wt:${activeWorktreeId}`
-      : conversationId !== undefined
-        ? `conv:${conversationId}`
-        : ''
-  const activeScope = activeWorktreeId !== undefined ? worktreeScope : workspaceScope
-  const summaryScopeKey = `${targetKey}\u0000${activeScope}\u0000${selectedCommit ?? ''}`
-
-  const loadSummary = useCallback(async (): Promise<void> => {
-    if (conversationId === undefined && activeWorktreeId === undefined) return
-    const gen = ++summaryGen.current
-    setSummaryLoading(true)
-    setSummaryError(undefined)
-    try {
-      if (activeWorktreeId !== undefined) {
-        const raw = await ctxRef.current.callAction(
-          'inspect_worktree',
-          {
-            worktreeId: activeWorktreeId,
-            scope: worktreeScope,
-            ...(worktreeScope === 'committed' && selectedCommit !== undefined ? { commit: selectedCommit } : {}),
-          },
-          { pluginId: 'builtin:worktree' },
-        )
-        if (summaryGen.current !== gen) return
-        const parsed = parseWorktreeInspectResult(raw)
-        if (parsed === undefined) {
-          setSummaryError('Invalid inspect_worktree response')
-        } else {
-          setWorktreeData({ key: summaryScopeKey, data: parsed })
-          setWorkspaceData(undefined)
-        }
-      } else if (conversationId !== undefined) {
-        const effectiveScope = workspaceScope === 'since' ? 'working' : workspaceScope
-        const raw = await ctxRef.current.callAction('inspect_workspace', {
-          conversationId,
-          scope: effectiveScope,
-          ...(effectiveScope === 'commit' && selectedCommit !== undefined ? { commit: selectedCommit } : {}),
-        })
-        if (summaryGen.current !== gen) return
-        const parsed = parseWorkspaceInspectResult(raw)
-        if (parsed === undefined) {
-          setSummaryError('Invalid inspect_workspace response')
-        } else {
-          setWorkspaceData({ key: summaryScopeKey, data: parsed })
-          setWorktreeData(undefined)
-        }
-      }
-    } catch (err) {
-      if (summaryGen.current !== gen) return
-      setSummaryError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (summaryGen.current === gen) {
-        setSummaryLoading(false)
-      }
-    }
-  }, [conversationId, activeWorktreeId, worktreeScope, workspaceScope, selectedCommit, summaryScopeKey])
-
-  useEffect(() => {
-    void loadSummary()
-    return () => {
-      summaryGen.current += 1
-    }
-  }, [loadSummary, refreshSeq])
-
-  const conv = useConversation(conversationId, { includeDetail: false })
-  const prevWatchedRef = useRef<{ id?: number; status?: string; completionSeq?: number }>({})
-  useEffect(() => {
-    const summary = conv.summary
-    if (conversationId === undefined || summary === undefined) return
-    const prev = prevWatchedRef.current
-    if (prev.id === conversationId) {
-      const settled =
-        ((prev.status === 'working' || prev.status === 'blocked') &&
-          (summary.status === 'idle' || summary.status === 'done' || summary.status === 'error')) ||
-        (prev.completionSeq !== undefined && summary.completionSeq > prev.completionSeq)
-      if (settled) {
-        fileCacheRef.current.clear()
-        setRefreshSeq((n) => n + 1)
-      }
-    }
-    prevWatchedRef.current = {
-      id: conversationId,
-      status: summary.status,
-      completionSeq: summary.completionSeq,
-    }
-  }, [conversationId, conv.summary])
-
-  const currentWorktree = worktreeData?.key === summaryScopeKey ? worktreeData.data : undefined
-  const currentWorkspace = workspaceData?.key === summaryScopeKey ? workspaceData.data : undefined
-
-  const activeFiles = useMemo(() => {
-    if (currentWorktree !== undefined && currentWorktree.exists) return currentWorktree.files
-    if (currentWorkspace !== undefined && currentWorkspace.isGitRepo) return currentWorkspace.files
-    return []
-  }, [currentWorktree, currentWorkspace])
-
-  const filteredFiles = useMemo(() => filterFiles(activeFiles, searchQuery), [activeFiles, searchQuery])
-
-  const activeCommits = useMemo(() => {
-    if (currentWorktree !== undefined && currentWorktree.exists) return currentWorktree.commits
-    if (currentWorkspace !== undefined && currentWorkspace.isGitRepo) return currentWorkspace.commits
-    return []
-  }, [currentWorktree, currentWorkspace])
-
-  const selectedFileEntry = useMemo(
-    () => (expandedFile !== undefined ? activeFiles.find((f) => f.path === expandedFile) : undefined),
-    [activeFiles, expandedFile],
-  )
-
-  const activeSummaryHead =
-    currentWorktree?.currentHead ?? (currentWorkspace?.isGitRepo ? currentWorkspace.currentHead : undefined)
-  const activeDirtyCount =
-    currentWorktree?.summary.dirtyFileCount ??
-    (currentWorkspace?.isGitRepo ? currentWorkspace.summary.dirtyFileCount : 0)
-
-  const activeFileCacheKey =
-    targetKey !== '' && selectedFileEntry !== undefined
-      ? buildFileCacheKey({
-          targetKey,
-          head: activeSummaryHead,
-          dirtyCount: activeDirtyCount,
-          scope: activeScope,
-          commit: selectedCommit,
-          filePath: selectedFileEntry.path,
-          refreshSeq,
-        })
-      : ''
-
-  const loadSelectedFile = useCallback(async (bypassCache = false): Promise<void> => {
-    if (selectedFileEntry === undefined || activeFileCacheKey === '') return
-    if (activeWorktreeId !== undefined && (!currentWorktree || !currentWorktree.exists)) return
-    if (activeWorktreeId === undefined && (!currentWorkspace || !currentWorkspace.isGitRepo)) return
-
-    if (!bypassCache) {
-      const cached = fileCacheRef.current.get(activeFileCacheKey)
-      if (cached !== undefined) {
-        setFileState({ cacheKey: activeFileCacheKey, result: cached })
-        setFileError(undefined)
-        setFileLoading(false)
-        return
-      }
-    }
-
-    const gen = ++fileGen.current
-    setFileLoading(true)
-    setFileError(undefined)
-    try {
-      let raw: unknown
-      if (activeWorktreeId !== undefined) {
-        raw = await ctxRef.current.callAction(
-          'inspect_worktree_file',
-          {
-            worktreeId: activeWorktreeId,
-            filePath: selectedFileEntry.path,
-            ...(selectedFileEntry.oldPath !== undefined ? { oldPath: selectedFileEntry.oldPath } : {}),
-            scope: worktreeScope,
-            ...(worktreeScope === 'committed' && selectedCommit !== undefined ? { commit: selectedCommit } : {}),
-          },
-          { pluginId: 'builtin:worktree' },
-        )
-      } else if (conversationId !== undefined) {
-        const effectiveScope = workspaceScope === 'since' ? 'working' : workspaceScope
-        raw = await ctxRef.current.callAction('inspect_workspace_file', {
-          conversationId,
-          filePath: selectedFileEntry.path,
-          ...(selectedFileEntry.oldPath !== undefined ? { oldPath: selectedFileEntry.oldPath } : {}),
-          scope: effectiveScope,
-          ...(effectiveScope === 'commit' && selectedCommit !== undefined ? { commit: selectedCommit } : {}),
-        })
-      }
-      if (fileGen.current !== gen) return
-      const parsed = parseGitDiffFileResult(raw)
-      if (parsed === undefined) {
-        setFileError('Invalid inspect file response')
-      } else {
-        fileCacheRef.current.set(activeFileCacheKey, parsed)
-        setFileState({ cacheKey: activeFileCacheKey, result: parsed })
-      }
-    } catch (err) {
-      if (fileGen.current !== gen) return
-      setFileError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (fileGen.current === gen) {
-        setFileLoading(false)
-      }
-    }
-  }, [
-    selectedFileEntry,
-    activeFileCacheKey,
-    activeWorktreeId,
-    conversationId,
+  const {
+    worktreeEnabled,
+    worktrees,
+    activeScope,
+    effectiveWorkspaceScope,
+    effectiveBase,
+    summaryLoading,
+    isSummaryInitialLoading,
+    summaryError,
     currentWorktree,
     currentWorkspace,
-    worktreeScope,
-    workspaceScope,
-    selectedCommit,
-  ])
+    isUnavailableWorktree,
+    isNonGitWorkspace,
+    hasReadySummary,
+    isFilesTruncated,
+    activeFiles,
+    filteredFiles,
+    activeCommits,
+    showSearch,
+    selectedFileEntry,
+    fileLoading,
+    fileError,
+    activeFileResult,
+    activeDiffBase,
+    activeBaseCommit,
+    activeSelectedCommit,
+    scopeSegmentItems,
+    showCommitSelector,
+    commitOptions,
+    commitSelectValue,
+    refresh,
+    reloadSelectedFile,
+  } = model
 
-  useEffect(() => {
-    void loadSelectedFile(false)
-    return () => {
-      fileGen.current += 1
-    }
-  }, [loadSelectedFile])
+  const conversationWorktrees = useMemo(
+    () => (worktreeEnabled ? filterActiveWorktreesForConversation(worktrees, conversationId) : []),
+    [worktreeEnabled, worktrees, conversationId],
+  )
 
-  const triggerManualRefresh = useCallback((): void => {
-    fileCacheRef.current.clear()
-    setRefreshSeq((n) => n + 1)
-  }, [])
-
-  const activeFileResult = fileState?.cacheKey === activeFileCacheKey ? fileState.result : undefined
-  const activeDiffBase =
-    currentWorktree?.diffBase ?? (currentWorkspace?.isGitRepo ? currentWorkspace.diffBase : 'HEAD')
-  const activeBaseCommit =
-    currentWorktree?.record.baseCommit ?? (currentWorkspace?.isGitRepo ? currentWorkspace.baseCommit : undefined)
-  const activeSelectedCommit =
-    currentWorktree?.selectedCommit ?? (currentWorkspace?.isGitRepo ? currentWorkspace.selectedCommit : undefined)
-
-  const workspaceHasUnpushed =
-    currentWorkspace?.isGitRepo === true &&
-    currentWorkspace.upstream !== undefined &&
-    (currentWorkspace.commitsAheadOfUpstream ?? 0) > 0
-
-  const scopeSegmentItems = useMemo(() => {
-    if (activeWorktreeId !== undefined) {
-      return [
-        { value: 'all', label: t(CHG_COPY.scopeAll) },
-        { value: 'committed', label: t(CHG_COPY.scopeCommitted) },
-        { value: 'uncommitted', label: t(CHG_COPY.scopeUncommitted) },
-      ]
-    }
-    const items: Array<{ value: string; label: string }> = [
-      { value: 'working', label: t(CHG_COPY.scopeWorking) },
-    ]
-    if (workspaceHasUnpushed || workspaceScope === 'unpushed') {
-      items.push({ value: 'unpushed', label: t(CHG_COPY.scopeUnpushed) })
-    }
-    items.push({ value: 'commit', label: t(CHG_COPY.scopeCommit) })
-    return items
-  }, [activeWorktreeId, workspaceHasUnpushed, workspaceScope, locale])
-
-  const showTargetSelector = worktrees.length > 0 || activeWorktreeId !== undefined
+  const showTargetSelector = conversationWorktrees.length > 0 || activeWorktreeId !== undefined
   const targetSelectValue = activeWorktreeId !== undefined ? `wt:${activeWorktreeId}` : CURRENT_WORKSPACE_VALUE
   const targetOptions = useMemo<SelectOption<string>[]>(() => {
     if (!showTargetSelector) return []
@@ -490,12 +146,12 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
       },
     ]
     const seen = new Set<string>()
-    for (const wt of worktrees) {
+    for (const wt of conversationWorktrees) {
       const value = `wt:${wt.id}`
       seen.add(value)
       opts.push({
         value,
-        label: wt.nodeId && wt.nodeId !== 'local' ? `${wt.branch} (${wt.nodeId})` : wt.branch,
+        label: formatWorktreeBranchLabel(wt),
         icon: 'git-branch',
         meta: wt.nodeId && wt.nodeId !== 'local' ? wt.nodeId : 'worktree',
       })
@@ -509,56 +165,33 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
       })
     }
     return opts
-  }, [showTargetSelector, worktrees, activeWorktreeId, locale])
-
-  const showCommitSelector =
-    activeCommits.length > 0 &&
-    ((activeWorktreeId !== undefined && worktreeScope === 'committed') ||
-      (activeWorktreeId === undefined && workspaceScope === 'commit'))
-
-  const commitOptions = useMemo<SelectOption<string>[]>(() => {
-    if (!showCommitSelector) return []
-    const entries: SelectOption<string>[] = activeCommits.map((c) => ({
-      value: c.oid,
-      label: `${c.shortOid} · ${c.subject}`,
-      icon: 'git-commit',
-      meta: c.committedAt > 0 ? formatCompactTimestamp(c.committedAt) : undefined,
-    }))
-    if (activeWorktreeId !== undefined) {
-      return [{ value: ALL_COMMITTED_VALUE, label: t(CHG_COPY.allCommittedFilter), icon: 'git-branch' }, ...entries]
-    }
-    return entries
-  }, [showCommitSelector, activeCommits, activeWorktreeId, locale])
-
-  const commitSelectValue =
-    activeWorktreeId !== undefined
-      ? (selectedCommit ?? ALL_COMMITTED_VALUE)
-      : (selectedCommit ?? activeSelectedCommit ?? activeCommits[0]?.oid ?? '')
+  }, [showTargetSelector, conversationWorktrees, activeWorktreeId, locale])
 
   const handleOpenSplit = (): void => {
     const commitParam =
       activeWorktreeId !== undefined
-        ? (worktreeScope === 'committed' ? selectedCommit : undefined)
-        : (workspaceScope === 'commit' ? (selectedCommit ?? activeSelectedCommit) : undefined)
+        ? (paramState.worktreeScope === 'committed' ? paramState.commit : undefined)
+        : (effectiveWorkspaceScope === 'commit' ? (paramState.commit ?? activeSelectedCommit) : undefined)
     const target =
       activeWorktreeId !== undefined
         ? buildChangesScreenTarget({
             wt: activeWorktreeId,
-            ...(worktreeScope !== 'all' ? { scope: worktreeScope } : {}),
+            ...(paramState.worktreeScope !== 'all' ? { scope: paramState.worktreeScope } : {}),
             ...(commitParam !== undefined ? { commit: commitParam } : {}),
             ...(selectedFileEntry !== undefined ? { file: selectedFileEntry.path } : {}),
           })
         : buildChangesScreenTarget({
             conv: conversationId,
-            ...(workspaceScope !== 'working' ? { scope: workspaceScope } : {}),
+            ...(effectiveWorkspaceScope !== 'working' ? { scope: effectiveWorkspaceScope } : {}),
             ...(commitParam !== undefined ? { commit: commitParam } : {}),
+            ...(effectiveWorkspaceScope === 'since' && effectiveBase !== undefined ? { base: effectiveBase } : {}),
             ...(selectedFileEntry !== undefined ? { file: selectedFileEntry.path } : {}),
           })
     ctx.closeWorkbench()
     ctx.openSplitScreen(target)
   }
 
-  if (conversationId === undefined && activeWorktreeId === undefined) {
+  if (activeSelection === undefined) {
     return (
       <div className="chg-wb-panel">
         <EmptyState compact title={t(CHG_COPY.noTargetTitle)} />
@@ -566,15 +199,6 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
     )
   }
 
-  const isUnavailableWorktree = currentWorktree !== undefined && !currentWorktree.exists
-  const isNonGitWorkspace = currentWorkspace !== undefined && !currentWorkspace.isGitRepo
-  const hasReadySummary =
-    (currentWorktree !== undefined && currentWorktree.exists) ||
-    (currentWorkspace !== undefined && currentWorkspace.isGitRepo)
-  const showSearch = activeFiles.length >= 8 || searchQuery !== ''
-  const isFilesTruncated = Boolean(
-    currentWorktree?.filesTruncated || (currentWorkspace?.isGitRepo && currentWorkspace.filesTruncated),
-  )
   const visibleFiles = filteredFiles.slice(0, MAX_WORKBENCH_FILES)
 
   return (
@@ -586,16 +210,27 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
           value={activeScope}
           items={scopeSegmentItems}
           onValueChange={(nextScope) => {
-            setSearchQuery('')
-            setExpandedFile(undefined)
-            if (activeWorktreeId !== undefined) {
-              setWorktreeScope(nextScope as WorktreeDiffScope)
-              if (nextScope !== 'committed') setSelectedCommit(undefined)
-            } else {
+            setParamState((prev) => {
+              if (prev.wt !== undefined) {
+                const nextWtScope = nextScope as WorktreeDiffScope
+                return {
+                  ...prev,
+                  searchQuery: '',
+                  file: undefined,
+                  worktreeScope: nextWtScope,
+                  commit: nextWtScope === 'committed' ? prev.commit : undefined,
+                }
+              }
               const nextWsScope = nextScope as WorkspaceDiffScope
-              setWorkspaceScope(nextWsScope)
-              setSelectedCommit(nextWsScope === 'commit' ? (selectedCommit ?? activeCommits[0]?.oid) : undefined)
-            }
+              return {
+                ...prev,
+                searchQuery: '',
+                file: undefined,
+                workspaceScope: nextWsScope,
+                commit: nextWsScope === 'commit' ? (prev.commit ?? activeCommits[0]?.oid) : undefined,
+                base: nextWsScope === 'since' ? prev.base : undefined,
+              }
+            })
           }}
         />
         <div className="chg-wb-bar-actions">
@@ -605,7 +240,7 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
             icon="rotate-cw"
             pending={summaryLoading}
             label={t(CHG_COPY.refresh)}
-            onClick={triggerManualRefresh}
+            onClick={refresh}
           />
           <IconButton
             size="sm"
@@ -627,15 +262,30 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
               options={targetOptions}
               onChange={(ev) => {
                 const next = ev.target.value
-                setSearchQuery('')
-                setExpandedFile(undefined)
-                setSelectedCommit(undefined)
-                if (next === CURRENT_WORKSPACE_VALUE) {
-                  setActiveWorktreeId(undefined)
-                } else if (next.startsWith('wt:')) {
-                  setActiveWorktreeId(next.slice(3))
-                  setWorktreeScope('all')
-                }
+                setParamState((prev) => {
+                  if (next === CURRENT_WORKSPACE_VALUE) {
+                    return {
+                      ...prev,
+                      wt: undefined,
+                      commit: undefined,
+                      base: undefined,
+                      file: undefined,
+                      searchQuery: '',
+                    }
+                  }
+                  if (next.startsWith('wt:')) {
+                    return {
+                      ...prev,
+                      wt: next.slice(3),
+                      worktreeScope: 'all',
+                      commit: undefined,
+                      base: undefined,
+                      file: undefined,
+                      searchQuery: '',
+                    }
+                  }
+                  return prev
+                })
               }}
             />
           ) : null}
@@ -647,11 +297,13 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
               options={commitOptions}
               onChange={(ev) => {
                 const next = ev.target.value
-                setSearchQuery('')
-                setExpandedFile(undefined)
-                setSelectedCommit(
-                  activeWorktreeId !== undefined && next === ALL_COMMITTED_VALUE ? undefined : next,
-                )
+                setParamState((prev) => ({
+                  ...prev,
+                  searchQuery: '',
+                  file: undefined,
+                  base: prev.wt === undefined ? undefined : prev.base,
+                  commit: prev.wt !== undefined && next === ALL_COMMITTED_VALUE ? undefined : next,
+                }))
               }}
             />
           ) : null}
@@ -714,25 +366,25 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
         </div>
       ) : null}
 
-      {summaryLoading && currentWorktree === undefined && currentWorkspace === undefined ? (
+      {isSummaryInitialLoading ? (
         <LoadingState label={t(CHG_COPY.loadingSummary)} />
       ) : summaryError !== undefined ? (
         <Callout tone="err">
           <Stack gap="xs" align="start">
             <div className="break-word">{summaryError}</div>
-            <Button variant="secondary" size="xs" icon="rotate-cw" onClick={triggerManualRefresh}>
+            <Button variant="secondary" size="xs" icon="rotate-cw" onClick={refresh}>
               {t(CHG_COPY.retry)}
             </Button>
           </Stack>
         </Callout>
-      ) : isNonGitWorkspace ? (
+      ) : isNonGitWorkspace && currentWorkspace !== undefined && !currentWorkspace.isGitRepo ? (
         <EmptyState
           compact
           icon="folder"
           title={t(CHG_COPY.notGitTitle)}
           hint={currentWorkspace.nonGitReason === 'bare_repository' ? t(CHG_COPY.bareRepoBody) : t(CHG_COPY.notGitBody)}
         />
-      ) : isUnavailableWorktree ? (
+      ) : isUnavailableWorktree && currentWorktree !== undefined ? (
         <Callout
           tone="warn"
           title={
@@ -754,15 +406,15 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
             <SearchBox
               size="sm"
               surface="subtle"
-              value={searchQuery}
-              onChange={setSearchQuery}
+              value={paramState.searchQuery}
+              onChange={(nextQuery) => setParamState((prev) => ({ ...prev, searchQuery: nextQuery }))}
               placeholder={t(CHG_COPY.searchFiles)}
               ariaLabel={t(CHG_COPY.searchFiles)}
             />
           ) : null}
 
           {activeFiles.length === 0 ? (
-            activeWorktreeId === undefined && workspaceScope === 'working' && activeCommits.length > 0 ? (
+            activeWorktreeId === undefined && effectiveWorkspaceScope === 'working' && activeCommits.length > 0 ? (
               <EmptyState
                 compact
                 title={t(CHG_COPY.workbenchNoChanges)}
@@ -772,10 +424,14 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
                     size="xs"
                     icon="git-commit"
                     onClick={() => {
-                      setExpandedFile(undefined)
-                      setSearchQuery('')
-                      setWorkspaceScope('commit')
-                      setSelectedCommit(activeCommits[0]!.oid)
+                      setParamState((prev) => ({
+                        ...prev,
+                        file: undefined,
+                        searchQuery: '',
+                        workspaceScope: 'commit',
+                        commit: activeCommits[0]!.oid,
+                        base: undefined,
+                      }))
                     }}
                   >
                     {t(CHG_COPY.workbenchViewCommits)}
@@ -802,7 +458,12 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
                       type="button"
                       className={`chg-file-row${isExpanded ? ' is-selected' : ''}`}
                       aria-expanded={isExpanded}
-                      onClick={() => setExpandedFile((cur) => (cur === f.path ? undefined : f.path))}
+                      onClick={() =>
+                        setParamState((prev) => ({
+                          ...prev,
+                          file: prev.file === f.path ? undefined : f.path,
+                        }))
+                      }
                     >
                       <HelmxIcon
                         name={isExpanded ? 'chevron-down' : 'chevron-right'}
@@ -855,7 +516,7 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
                           baseCommit={activeBaseCommit}
                           selectedCommit={activeSelectedCommit}
                           wrapLines={wrapLines}
-                          onRetry={() => void loadSelectedFile(true)}
+                          onRetry={() => void reloadSelectedFile(true)}
                           stateClassName="chg-wb-diff-state"
                         />
                       </div>
