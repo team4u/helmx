@@ -204,9 +204,12 @@ export function createOrchestratorPhaseTransitions(
             t.name !== ORCHESTRATOR_HAND_BACK_TOOL &&
             (ORCHESTRATOR_PLAN_BASE_TOOL_WHITELIST.has(t.name) || extraAllowed.has(t.name)),
         )
+        const activeDelegationTools = tools
+          .filter((t) => extraAllowed.has(t.name) && !ORCHESTRATOR_PLAN_BASE_TOOL_WHITELIST.has(t.name))
+          .map((t) => t.name)
         const sections = [
           ...turn.sections.filter((s) => !ORCHESTRATOR_SECTION_IDS.has(s.id)),
-          { id: ORCHESTRATOR_PLAN_SECTION_ID, text: buildOrchestratorPlanningSection(resolved) },
+          { id: ORCHESTRATOR_PLAN_SECTION_ID, text: buildOrchestratorPlanningSection(resolved, activeDelegationTools) },
         ]
         projection.syncSessionDocForConversation(conv, resolver)
         return { action: 'transform', value: { ...turn, tools, sections } }

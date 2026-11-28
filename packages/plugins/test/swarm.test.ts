@@ -1291,9 +1291,11 @@ test('swarm hooks：isSwarmSkillAllowed 按统一 active 谓词判定（enabled=
   }
 
   const fakeCtx = {
+    consume: () => [],
     hook: {
       onInput: (fn: InputFn) => { onInputHandler = fn },
       onBeforeTurn: (fn: BeforeTurnFn) => { onBeforeTurnHandler = fn },
+      onAgentSpawn: () => {},
       onTurnSettled: () => {},
     },
     host: {
@@ -3022,4 +3024,115 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
     assert.equal(h.createCalls[2]!['model'], 'faux/fast')
     assert.equal(h.updateCalls.length, 3, 'explicit model without effort must not emit spurious update')
   }
+})
+
+test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in before_turn and blocks agent_spawn with 409 swarm_coordinator_active', { timeout: 60_000 }, async () => {
+  type BeforeTurnFn = (turn: {
+    conversation: { id: number; profileId: string; tags: string[] }
+    sections: Array<{ id: string; text: string }>
+    tools: Array<{ name: string }>
+  }) => Promise<{ action: string; value?: { tools: Array<{ name: string }>; sections: Array<{ id: string; text: string }> } } | undefined>
+  type AgentSpawnFn = (request: {
+    parentConversationId: number
+    prompt: string
+    reattach?: { conversationId: number }
+  }) => unknown
+
+  let onBeforeTurnHandler: BeforeTurnFn | undefined
+  let onAgentSpawnHandler: AgentSpawnFn | undefined
+  let agentSpawnPriority: number | undefined
+  let active = true
+
+  const fakeCtx = {
+    consume: (capId: string) => {
+      if (capId !== 'helmx.dispatch-tools') return []
+      return [
+        { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'SubagentWorkflow'] } },
+        { pluginId: SWARM_PLUGIN_ID, impl: { toolNames: ['swarm_dispatch_worker'] } },
+      ]
+    },
+    hook: {
+      onInput: () => {},
+      onBeforeTurn: (fn: BeforeTurnFn) => { onBeforeTurnHandler = fn },
+      onAgentSpawn: (fn: AgentSpawnFn, opts?: { priority?: number }) => {
+        onAgentSpawnHandler = fn
+        agentSpawnPriority = opts?.priority
+      },
+      onTurnSettled: () => {},
+    },
+    host: {
+      getConversationOwnership: () => 'human',
+      listPlugins: () => [{ id: SWARM_PLUGIN_ID, enabled: true, status: 'active' }],
+      profiles: { get: async () => ({ id: 'assistant', name: 'Assistant' }) },
+      skills: { list: async () => [{ id: SWARM_SKILL_ID, name: 'swarm', references: [], managedByPlugin: SWARM_PLUGIN_ID }] },
+    },
+  } as never
+
+  const activeGroup = { id: 'grp_active_1', coordinatorConversationId: 1, status: 'active' }
+  const fakeCoordinator = {
+    isActive: () => active,
+    readConversationOrUndefined: (id: number) => ({ id, title: 'T', profileId: 'assistant', tags: [], parentConversationId: undefined }),
+    groups: {
+      findActiveGroupByCoordinator: (id: number) => (id === 1 ? activeGroup : undefined),
+      findGroupByParticipant: (id: number) => (id === 1 ? { group: activeGroup, role: 'coordinator' } : undefined),
+    },
+    settlingWorkers: new Set<number>(),
+  } as never
+
+  registerSwarmHooks(fakeCtx, fakeCoordinator)
+  assert.ok(onBeforeTurnHandler && onAgentSpawnHandler)
+  assert.equal(agentSpawnPriority, 350, 'swarm onAgentSpawn guard must run outside workflow (300) and worktree (200)')
+
+  // 1) Active coordinator strips external dispatch tools + swarm_create_group while preserving swarm_dispatch_worker & general tools
+  const coordTurn = await onBeforeTurnHandler({
+    conversation: { id: 1, profileId: 'assistant', tags: [COORDINATOR_TAG] },
+    sections: [],
+    tools: [
+      { name: 'read' },
+      { name: 'bash' },
+      { name: 'subagent' },
+      { name: 'SubagentWorkflow' },
+      { name: 'swarm_create_group' },
+      { name: 'swarm_dispatch_worker' },
+    ],
+  })
+  assert.equal(coordTurn?.action, 'transform')
+  const coordToolNames = coordTurn?.value?.tools.map((t) => t.name) ?? []
+  assert.deepEqual(coordToolNames, ['read', 'bash', 'swarm_dispatch_worker'])
+  const coordSection = coordTurn?.value?.sections.find((s) => s.id === 'swarm.active_group')?.text ?? ''
+  assert.ok(coordSection.includes('never mix external subagents or workflows while active'))
+
+  // 2) Unrelated top-level conversation keeps all dispatch tools untouched
+  const normalTurn = await onBeforeTurnHandler({
+    conversation: { id: 2, profileId: 'assistant', tags: [] },
+    sections: [],
+    tools: [
+      { name: 'read' },
+      { name: 'subagent' },
+      { name: 'SubagentWorkflow' },
+      { name: 'swarm_create_group' },
+    ],
+  })
+  assert.equal(normalTurn, undefined)
+
+  // 3) onAgentSpawn blocks active coordinator with 409 swarm_coordinator_active
+  assert.throws(
+    () => onAgentSpawnHandler!({ parentConversationId: 1, prompt: 'sneaky subagent' }),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'swarm_coordinator_active' &&
+      err.status === 409 &&
+      (err.details as Record<string, unknown> | undefined)?.['groupId'] === 'grp_active_1' &&
+      (err.details as Record<string, unknown> | undefined)?.['conversationId'] === 1,
+  )
+
+  // 4) reattach on active coordinator, non-coordinator conversations, and inactive plugin are allowed
+  assert.deepEqual(
+    onAgentSpawnHandler!({ parentConversationId: 1, prompt: 'reattach', reattach: { conversationId: 99 } }),
+    { action: 'continue' },
+  )
+  assert.deepEqual(onAgentSpawnHandler!({ parentConversationId: 2, prompt: 'normal subagent' }), { action: 'continue' })
+  assert.deepEqual(onAgentSpawnHandler!({ parentConversationId: 10, prompt: 'worker nested subagent' }), { action: 'continue' })
+  active = false
+  assert.deepEqual(onAgentSpawnHandler!({ parentConversationId: 1, prompt: 'inactive plugin' }), { action: 'continue' })
 })

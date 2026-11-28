@@ -32,15 +32,22 @@ export function toolError(message: string, meta?: OrchestratorTransitionMeta): P
   }
 }
 
-export function buildOrchestratorPlanningSection(resolved: OrchestratorResolvedConfig): string {
+export function buildOrchestratorPlanningSection(
+  resolved: OrchestratorResolvedConfig,
+  activeDelegationTools: readonly string[] = [],
+): string {
   const executorLine = resolved.executorThinkingLevel
     ? `\`${resolved.executorModel}\` (thinking: \`${resolved.executorThinkingLevel}\`)`
     : `\`${resolved.executorModel}\``
+  const delegationStep =
+    activeDelegationTools.length > 0
+      ? `2. Decide whether to handle in place or delegate: active delegation tools available this turn are ${activeDelegationTools.map((name) => `\`${name}\``).join(', ')}. Choose one orchestration track matching the task shape (never mix two tracks in parallel) when parallel/isolated execution, verification, or peer collaboration helps, and stay in Planning Phase to delegate directly. Otherwise, when the task is ready for single-stream file edits, builds/fixes, or final integration in this workspace, call \`${ORCHESTRATOR_EXIT_PLAN_MODE_TOOL}({ plan })\` ALONE (never in parallel with other tools) to hand execution to ${executorLine}.`
+      : `2. Decide whether to handle directly or hand off to the Executor: when the task is ready for single-stream file edits, builds/fixes, or final integration in this workspace, call \`${ORCHESTRATOR_EXIT_PLAN_MODE_TOOL}({ plan })\` ALONE (never in parallel with other tools) to hand execution to ${executorLine}.`
   return [
     '<orchestrator_planning_mode>',
     `You are currently in the READ-ONLY **Planning Phase** of Orchestrator (\`builtin:orchestrator\`, \`tier/${resolved.orchestratorId}\`). Your Executor counterpart (${executorLine}) is standing by.`,
     READ_ONLY_PLANNING_INSPECTION_RULE,
-    `2. Decide whether to handle in place or delegate: if active delegation tools (\`subagent\`, \`SubagentWorkflow\`, \`swarm_dispatch_worker\`, etc.) are present and the task benefits from parallel/isolated execution or verification, stay in Planning Phase and delegate directly. If the task is ready for single-stream file edits, builds/fixes, or final integration in this workspace, call \`${ORCHESTRATOR_EXIT_PLAN_MODE_TOOL}({ plan })\` ALONE (never in parallel with other tools) to hand execution to ${executorLine}.`,
+    delegationStep,
     '3. Keep plans actionable and compact: include exact target files, concrete step-by-step edits, verification criteria, and a concise `Re-plan if:` list so the Executor knows when to call `hand_back_to_planner`. Do not invoke `exit_plan_mode` for pure Q&A turns.',
     '</orchestrator_planning_mode>',
   ].join('\n')

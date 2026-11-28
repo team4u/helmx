@@ -142,6 +142,17 @@ export interface ConversationDepthCapability {
   depthOf(conversationId: number): ConversationDepthFact | undefined
 }
 
+/**
+ * 跨插件会话派工前置守卫契约（由 builtin:swarm 等管理会话独占编排模式的插件提供，builtin:workflow 统一消费）：
+ * 在 `subagent` / `SubagentWorkflow` / `builtin:workflow.run` / `resume_failed` 入口同步校验，
+ * 不允许继续派工时直接抛错拒绝（避免产生孤儿 Run 或绕过 `onAgentSpawn`）。
+ */
+export const CONVERSATION_SPAWN_GUARD_CAPABILITY_ID = 'helmx.conversation-spawn-guard' as const
+
+export interface ConversationSpawnGuardCapability {
+  assertCanSpawn(conversationId: number): void
+}
+
 /** 内置编排插件 ID、托管技能 ID 与公共运行态文档名。 */
 export const WORKFLOW_PLUGIN_ID = 'builtin:workflow' as const
 export const WORKFLOW_SKILL_ID = 'workflow' as const

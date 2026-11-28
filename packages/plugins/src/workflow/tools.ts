@@ -195,12 +195,13 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     name: 'subagent',
     replay: 'safe',
     promptGuidelines: [
+      'Use subagent for a single self-contained delegated subtask; use SubagentWorkflow for predefined multi-step/parallel graphs or gated batches, and avoid it for open-ended multi-round peer review/handoff loops (use a peer collaboration board when available).',
       'Pass a short descriptive label (4-40 chars); in human conversations, omit background so tasks run in background and automatically steer results back when done (never poll or sleep).',
-      'Never pass background: false for isolation: "worktree" edits, shell gates, or multi-step tasks; pass distinct label values when intentionally running parallel copies of a similar task.',
-      'Full subagent, runtime, worktree, and lifecycle reference: load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
+      'Never pass background: false for isolation: "worktree" edits, shell gates, or multi-step tasks; pass distinct label values only when intentionally running duplicate independent probes.',
+      'Load load_skill({ skillId: "workflow" }) for execution-surface selection, or load_skill({ skillId: "workflow", path: "references/subagents.md" }) for full runtime, worktree, and lifecycle options.',
     ],
     description:
-      'Spawn a subagent for one delegated task. Human conversations default to background (returns runId; completion automatically steers results back to the parent, so even tasks you will later inspect, merge, or summarize should omit background); automated conversations (bot/helmx) run synchronously (background:true rejected). Never pass background: false for isolation:"worktree", gate, or multi-step work; reserve background:false strictly for quick seconds-long read-only lookups. Concurrent identical calls in the same parent conversation are rejected (pass distinct label values for intentional parallel attempts). Supports label, agentType (Profile ID or <namespace>:<kind> external runtime; never tier/<id>), fork, nodeId, cwd, isolation:"worktree", model (\'tier/<id>\' or \'provider/model\'), effort, gate, schema, attachments, maxSubagentDepth, and resume. See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
+      'Spawn a subagent for one self-contained delegated task (use SubagentWorkflow for predefined multi-step/parallel graphs; not for open-ended multi-round peer collaboration). Human conversations default to background (returns runId; completion automatically steers results back to the parent, so even tasks you will later inspect, merge, or summarize should omit background); automated conversations (bot/helmx) run synchronously (background:true rejected). Never pass background: false for isolation:"worktree", gate, or multi-step work; reserve background:false strictly for quick seconds-long read-only lookups. Concurrent identical calls in the same parent conversation are rejected (pass distinct label values only for duplicate independent attempts). Supports label, agentType (Profile ID or <namespace>:<kind> external runtime; never tier/<id>), fork, nodeId, cwd, isolation:"worktree", model (\'tier/<id>\' or \'provider/model\'), effort, gate, schema, attachments, maxSubagentDepth, and resume. See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -572,11 +573,12 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     name: 'SubagentWorkflow',
     replay: 'safe',
     promptGuidelines: [
+      'Use SubagentWorkflow when the execution graph is known up front (deterministic parallel fan-out, staged pipelines, shell gates, schemas, or replayable scripts); not for open-ended peer back-and-forth negotiation (use a peer collaboration board when available).',
       'Read the DSL reference before writing non-trivial scripts: load_skill({ skillId: "workflow", path: "references/dsl.md" }).',
       'Set a concise meta.name or label; for background runs, keep working and wait for the terminal steer report instead of polling.',
     ],
     description:
-      'Run a deterministic SubagentWorkflow JS script in the current conversation. Provide exactly one of script, scriptPath, or name (or only resumeFromRunId to replay). Human conversations default to background (returns handle; completion arrives as a steer follow-up — omit background so the parent turn stays responsive); automated conversations run synchronously. See load_skill({ skillId: "workflow", path: "references/dsl.md" }).',
+      'Run a deterministic SubagentWorkflow JS script in the current conversation when the execution topology is fixed up front (not for open-ended peer back-and-forth negotiation). Provide exactly one of script, scriptPath, or name (or only resumeFromRunId to replay). Human conversations default to background (returns handle; completion arrives as a steer follow-up — omit background so the parent turn stays responsive); automated conversations run synchronously. See load_skill({ skillId: "workflow", path: "references/dsl.md" }).',
     inputSchema: {
       type: 'object',
       properties: {

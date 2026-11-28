@@ -4,13 +4,15 @@ import {
   ACTIVE_SWARM_GROUP_SECTION_ID,
   ARCHIVED_WORKER_TAG,
   COORDINATOR_TAG,
+  SWARM_PLUGIN_ID,
   SWARM_SKILL_ID,
   WORKER_TAG,
+  coordinatorActiveSpawnError,
   type SwarmCoordinator,
   type WorkerAccess,
   type WorkerIsolation,
 } from './contracts.js'
-import { checkCoordinatorEligibility, ensureCoordinatorGroup } from './actions.js'
+import { checkCoordinatorEligibility, ensureCoordinatorGroup, getInflightGroupCreation } from './actions.js'
 import { collectMemberLastReplySummary } from './recovery.js'
 
 const SWARM_SLASH_RE = /^\/skill:swarm(?:\s+([\s\S]*))?$/
@@ -37,7 +39,7 @@ export function activeSwarmGroupCoordinatorSection(
   return [
     `<active_swarm_group id="${escapeXml(groupId)}" role="coordinator">`,
     skillStep,
-    '2. Do not write business code or sit inside long blocking builds yourself; delegate implementation and verification to workers (quick read-only lookups to size and split the work are fine). Dynamically decide the squad for the task itself (never follow fixed role-name templates): choose worker count, lowercase names, directory access ("readwrite" / "readonly"), workspace isolation ("worktree" / "inherit"), and optional profileId / model via swarm_dispatch_worker, writing self-contained briefs (owned files, off-limits boundaries, acceptance criteria, and next-hop @peer or coordinator) and recovering failed or off-track workers in place via swarm_switch_worker_model / swarm_abort_worker.',
+    '2. Do not write business code or sit inside long blocking builds yourself; stay on the single Swarm track while this group is active and delegate all implementation, deep reconnaissance ("readonly" scouts), blind verification, and integration checks through swarm_dispatch_worker on the shared board (never mix external subagents or workflows while active; quick read-only lookups to size and split the work are fine). Dynamically decide the squad for the task itself (never follow fixed role-name templates): choose worker count, lowercase names, directory access ("readwrite" / "readonly"), workspace isolation ("worktree" / "inherit"), and optional profileId / model via swarm_dispatch_worker, writing self-contained briefs (owned files, off-limits boundaries, acceptance criteria, and next-hop @peer or coordinator) and recovering failed or off-track workers in place via swarm_switch_worker_model / swarm_abort_worker.',
     '3. Workers dispatched via swarm_dispatch_worker run asynchronously in the background: finish your turn to respond to the user instead of sleeping or polling. A <swarm_board_report> arrives automatically whenever a worker posts to coordinator with wake=true (mid-flight review/handoff/brief/comment wakes immediately even while the sender keeps working; per-slice done wakes as soon as that sender settles without waiting for slower peers) or on any blocker / group-wide stall. Use swarm_board_read / swarm_board_status / swarm_inspect_worker only on demand (after a report, when the user asks, before merge/close, or to inspect a suspected stuck/blocked worker), cite #seq pointers in refs without copy-pasting diffs, keep wake=true strictly for the next actor who must act, and never close the group while activeWorkingMembers is non-empty.',
     '4. When all slices pass verification, merge worktree branches and call swarm_close_group (or pass keepWorktree: true to release holds while preserving unmerged branches; force: true closes past the uncommitted/unmerged guard and discards such content).',
     '</active_swarm_group>',
@@ -128,6 +130,16 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
     if (hideCreateGroup) {
       drop.add('swarm_create_group')
     }
+    if (activeCoordGroup !== undefined && typeof ctx.consume === 'function') {
+      for (const entry of ctx.consume<DispatchToolsCapability>('helmx.dispatch-tools')) {
+        if (entry.pluginId === SWARM_PLUGIN_ID) continue
+        const toolNames = entry.impl?.toolNames
+        if (!Array.isArray(toolNames)) continue
+        for (const name of toolNames) {
+          if (typeof name === 'string' && name.length > 0) drop.add(name)
+        }
+      }
+    }
     if (participant?.role === 'worker' && participant.member.forked === true) {
       for (const entry of ctx.consume<DispatchToolsCapability>('helmx.dispatch-tools')) {
         const toolNames = entry.impl?.toolNames
@@ -165,6 +177,26 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
       },
     }
   })
+
+  // 最外层单轨守卫（priority 350 > workflow 300 > worktree 200）：活跃主控不得混派外部 subagent/workflow，重启 reattach 例外。
+  const assertCoordinatorNotActive = (parentConversationId: number): { action: 'continue' } => {
+    const activeCoordGroup = groups.findActiveGroupByCoordinator(parentConversationId)
+    if (activeCoordGroup !== undefined) {
+      throw coordinatorActiveSpawnError(parentConversationId, activeCoordGroup.id)
+    }
+    return { action: 'continue' }
+  }
+  ctx.hook.onAgentSpawn((request) => {
+    if (!isActive() || request.reattach !== undefined) return { action: 'continue' }
+    const pendingCreate = getInflightGroupCreation(coordinator, request.parentConversationId)
+    if (pendingCreate !== undefined) {
+      return pendingCreate.then(
+        () => assertCoordinatorNotActive(request.parentConversationId),
+        () => assertCoordinatorNotActive(request.parentConversationId),
+      )
+    }
+    return assertCoordinatorNotActive(request.parentConversationId)
+  }, { priority: 350 })
 
   ctx.hook.onTurnSettled(async (payload) => {
     if (!isActive()) return

@@ -39,6 +39,7 @@ Map the generic roles below to whichever configured `tier/<id>` entries best fit
 ### 2. Fork Expert Consultation (Cost-Efficient Main Session)
 Keep long-running interactive sessions on a responsive workhorse tier; when hitting a deep architectural fork in the road, branch the full completed conversation context once to your strongest reasoning tier:
 - `subagent({ fork: true, model: "tier/<architect>", prompt: "Review the context and decide the cleanest architecture contract..." })`
+- When coordinating an active Swarm group (when the `swarm` skill is available), use `swarm_dispatch_worker({ name: "architect", access: "readonly", forkFrom: "coordinator", model: "tier/<architect>", prompt: "Review the context and decide the cleanest architecture contract..." })` instead of `subagent`.
 - Bring the concise decision back into the main session for implementation.
 
 ### 3. Gate-Driven Escalation Ladder

@@ -913,3 +913,96 @@ test('createExternalTierResolver: memoizes tier lookups, negative misses, and sn
     await env.close()
   }
 })
+
+test('orchestrator planning section dynamically reflects active delegation tools without phantom names', TIMEOUT, async () => {
+  const env = await openOrchestratorUnitHost({
+    conversations: [
+      makeConversationSummary({
+        id: 1,
+        model: 'faux/flagship',
+        modelOverride: 'tier/pair',
+        effectiveModelRef: 'tier/pair',
+      }),
+    ],
+  })
+  try {
+    await env.host.invokeAction(ORCHESTRATOR_PLUGIN_ID, 'set', {
+      id: 'pair',
+      name: 'Pair',
+      plannerModel: 'faux/flagship',
+      executorModel: 'faux/coder',
+    })
+
+    const runBeforeTurn = async (tools: PluginToolSpec[]) => {
+      const turn = await env.host.runHook('before_turn', {
+        conversation: env.conversations.get(1)!,
+        inputs: [],
+        tools,
+        sections: [],
+        messages: [],
+      } satisfies BeforeTurnHookPayload)
+      assert.equal(turn.action, 'transform')
+      assert.equal(turn.action === 'transform', true)
+      return turn.action === 'transform'
+        ? (turn.value.sections.find((s) => s.id === ORCHESTRATOR_PLAN_SECTION_ID)?.text ?? '')
+        : ''
+    }
+
+    // 1) No delegation plugins active -> zero delegation tool names injected
+    const noDelegationText = await runBeforeTurn([
+      makeToolSpec('read'),
+      makeToolSpec('edit'),
+      makeToolSpec(ORCHESTRATOR_EXIT_PLAN_MODE_TOOL),
+      makeToolSpec(ORCHESTRATOR_HAND_BACK_TOOL),
+    ])
+    assert.equal(noDelegationText.includes('subagent'), false)
+    assert.equal(noDelegationText.includes('SubagentWorkflow'), false)
+    assert.equal(noDelegationText.includes('swarm_create_group'), false)
+    assert.equal(noDelegationText.includes('swarm_dispatch_worker'), false)
+
+    // 2) Workflow + pre-group Swarm active -> mentions live tools (swarm_create_group) and never phantom swarm_dispatch_worker
+    await env.host.register({
+      id: 'test:wf-cap',
+      name: 'WF Cap',
+      definePlugin(ctx) {
+        ctx.provide('helmx.dispatch-tools', { toolNames: ['subagent', 'SubagentWorkflow'] })
+      },
+    })
+    await env.host.register({
+      id: 'test:swarm-cap',
+      name: 'Swarm Cap',
+      definePlugin(ctx) {
+        ctx.provide(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {
+          toolNames: ['swarm_create_group', 'swarm_dispatch_worker'],
+        })
+      },
+    })
+    const withDelegationText = await runBeforeTurn([
+      makeToolSpec('read'),
+      makeToolSpec('edit'),
+      makeToolSpec('subagent'),
+      makeToolSpec('SubagentWorkflow'),
+      makeToolSpec('swarm_create_group'),
+      makeToolSpec(ORCHESTRATOR_EXIT_PLAN_MODE_TOOL),
+    ])
+    assert.ok(withDelegationText.includes('`subagent`'))
+    assert.ok(withDelegationText.includes('`SubagentWorkflow`'))
+    assert.ok(withDelegationText.includes('`swarm_create_group`'))
+    assert.ok(withDelegationText.includes('never mix two tracks in parallel'))
+    assert.equal(withDelegationText.includes('swarm_dispatch_worker'), false, 'must not inject un-exposed swarm_dispatch_worker')
+
+    // 3) Disabling provider plugins clears all delegation tool names immediately
+    await env.host.disable('test:wf-cap', { force: true })
+    await env.host.disable('test:swarm-cap', { force: true })
+    const afterDisableText = await runBeforeTurn([
+      makeToolSpec('read'),
+      makeToolSpec(ORCHESTRATOR_EXIT_PLAN_MODE_TOOL),
+    ])
+    assert.equal(afterDisableText.includes('subagent'), false)
+    assert.equal(afterDisableText.includes('SubagentWorkflow'), false)
+    assert.equal(afterDisableText.includes('swarm_create_group'), false)
+    assert.equal(afterDisableText.includes('swarm_dispatch_worker'), false)
+  } finally {
+    await env.close()
+  }
+})

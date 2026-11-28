@@ -10,6 +10,7 @@ import {
   HARD_MAX_SUBAGENT_DEPTH,
   type ConversationDepthCapability,
   type ConversationDepthFact,
+  type ConversationSpawnGuardCapability,
 } from '../contracts.js'
 
 /** 受管子代理登记条目（持久事实）。 */
@@ -106,6 +107,7 @@ export function createManagedSubagentRegistry(deps: {
   kv: PluginKvHandle<ManagedSubagentEntry>
   configuredMaxSubagentDepth: () => number
   externalDepthSources?: () => ReadonlyArray<ProvidedCapability<ConversationDepthCapability>>
+  externalSpawnGuards?: () => ReadonlyArray<ProvidedCapability<ConversationSpawnGuardCapability>>
 }): ManagedSubagentRegistry {
   const { kv } = deps
   const entries = new Map<number, ManagedSubagentEntry>()
@@ -197,6 +199,11 @@ export function createManagedSubagentRegistry(deps: {
   }
 
   function assertCanSpawn(conversationId: number): void {
+    if (deps.externalSpawnGuards !== undefined) {
+      for (const provider of deps.externalSpawnGuards()) {
+        provider.impl?.assertCanSpawn?.(conversationId)
+      }
+    }
     const facts = depthFactsOf(conversationId)
     if (!facts.managed || facts.depth + 1 <= facts.maxSubagentDepth) return
     throw depthExceededError(facts.depth, facts.maxSubagentDepth, conversationId)

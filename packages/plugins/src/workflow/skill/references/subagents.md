@@ -2,7 +2,7 @@
 
 ## `subagent`
 
-Use the `subagent` tool for one delegated task. Required input is `prompt`; useful options include `label`, `agentType`, `fork`, `nodeId`, `cwd`, `isolation: "worktree"`, `model`, `effort`, `gate`, `schema`, `attachments`, `maxSubagentDepth`, `resume`, and `background`.
+Use the `subagent` tool for **one** self-contained delegated task (use `SubagentWorkflow` for predefined multi-step/parallel graphs; check `<available_skills>` when open-ended multi-round peer collaboration is needed, and never mix `subagent` with an active peer collaboration group). Required input is `prompt`; useful options include `label`, `agentType`, `fork`, `nodeId`, `cwd`, `isolation: "worktree"`, `model`, `effort`, `gate`, `schema`, `attachments`, `maxSubagentDepth`, `resume`, and `background`.
 
 - Use a short `label` so the task card and child conversation are identifiable.
 - Human-owned conversations default to background. Keep working and wait for the automatic steer report; do not poll or sleep.

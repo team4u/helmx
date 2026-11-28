@@ -11,10 +11,12 @@ import {
 } from './shared-helpers.js'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
+  CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
   PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID,
   WORKTREE_PLUGIN_ID,
   type ConversationDepthCapability,
+  type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
 } from './contracts.js'
 import {
@@ -26,6 +28,7 @@ import {
   SWARM_TOOL_NAMES,
   asConversationUpsertEvent,
   assertIndexDoc,
+  coordinatorActiveSpawnError,
   resolveSwarmConfig,
   type BoardBadgesDoc,
   type BoardViewDoc,
@@ -126,6 +129,15 @@ export function createSwarmPlugin(): PluginDefinition {
           return {
             depth: 1,
             ...(found.member.forked === true ? { leaf: true } : {}),
+          }
+        },
+      })
+      ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
+        assertCanSpawn(conversationId) {
+          if (!active) return
+          const activeCoordGroup = groupsRuntime.findActiveGroupByCoordinator(conversationId)
+          if (activeCoordGroup !== undefined) {
+            throw coordinatorActiveSpawnError(conversationId, activeCoordGroup.id)
           }
         },
       })

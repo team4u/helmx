@@ -14,7 +14,7 @@ Use `builtin:swarm` for horizontal, adaptive peer collaboration on a single shar
   - Multiple non-overlapping code slices or deep investigation tracks benefit from running concurrently **and** coordinating findings or cross-module contracts on a shared board.
   - Implementation slices need iterative **writer <-> read-only verifier** handoff/review/fix loops before coordinator merge.
   - The squad shape cannot be scripted up front—you may need to recruit extra specialists, steer/abort a stuck peer, or switch a worker's model mid-task while keeping the user conversation responsive.
-- **Do NOT open a swarm group when**:
+- **Do NOT open a swarm group when** *(pre-activation selection only — once you decide a task warrants a peer squad, create the group upfront and dispatch `readonly` scouts via `swarm_dispatch_worker` instead of scattering background `subagent` calls first; while a group is active, other dispatch tools are stripped from the coordinator and `agent_spawn` returns `409 swarm_coordinator_active`)*:
   - **Small or tightly sequential work**: handle it directly in the current conversation.
   - **One isolated subtask** (single lookup, one blind review, one bounded fix): use `subagent` (when enabled) instead of creating a group.
   - **Fixed, repeatable pipelines** (fan-out batch audits without peer cross-talk, staged pipelines, strict `gate`/schema checkpoints, saved/scheduled runs, or orchestration inside a child/automated session): use `SubagentWorkflow` (`workflow` skill, when enabled).
@@ -27,6 +27,7 @@ Use `builtin:swarm` for horizontal, adaptive peer collaboration on a single shar
 ## 2. Coordinator Rule: Do Not Do the Work (and Do Not Become the Bottleneck)
 
 - The coordinator conversation (`swarm-coordinator`) decomposes work, dispatches named peer roles (`swarm_dispatch_worker`), resolves cross-slice blockers, and oversees final branch merging and group closure.
+- **Single-track delegation while active**: Keep all delegation on the Swarm blackboard until `swarm_close_group` closes the group—never mix external `subagent` or `SubagentWorkflow` runs alongside an active group. Route deep exploration (`access: 'readonly'`), independent blind verification, `forkFrom: 'coordinator'` expert consultations, and integration checks through `swarm_dispatch_worker`.
 - Do not write business code or sit inside long blocking builds/tests directly in an active coordinator session; delegate implementation, testing, and review fixes to workers so blackboard scheduling and user replies stay responsive. Quick read-only lookups (`read`, `rg`, `git status`, `git diff`) to size and split the work are fine; when deep exploration is needed, dispatch a fast `readonly` scout or start known independent slices first rather than blocking the coordinator turn.
 
 ## 3. Dynamic Role Sizing, Self-Contained Briefs, and Workspace Isolation
