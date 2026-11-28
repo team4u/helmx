@@ -410,6 +410,9 @@ importers:
       '@happy-dom/global-registrator':
         specifier: ^21.0.4
         version: 21.0.4
+      '@helmx/test-kit':
+        specifier: workspace:*
+        version: link:../test-kit
       '@types/react':
         specifier: ^19.0.0
         version: 19.3.0
@@ -496,6 +499,9 @@ importers:
 
   packages/test-kit:
     devDependencies:
+      '@happy-dom/global-registrator':
+        specifier: ^21.0.4
+        version: 21.0.4
       '@helmx/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -539,6 +545,9 @@ importers:
       '@happy-dom/global-registrator':
         specifier: ^21.0.4
         version: 21.0.4
+      '@helmx/test-kit':
+        specifier: workspace:*
+        version: link:../test-kit
       '@types/react':
         specifier: ^19.0.0
         version: 19.3.0

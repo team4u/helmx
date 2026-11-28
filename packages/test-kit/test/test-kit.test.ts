@@ -36,6 +36,12 @@ import {
 } from '../src/node.js'
 import { startMockHub } from '../src/http.js'
 import { createGitTemplate, initGitRepo } from '../src/git.js'
+import {
+  NoopResizeObserver,
+  ensureHappyDom,
+  getBaselineFetch,
+  resetHappyDom,
+} from '../src/dom.js'
 
 const SRC_INDEX_PATH = fileURLToPath(new URL('../src/index.ts', import.meta.url))
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
@@ -559,4 +565,92 @@ test('initGitRepo and createGitTemplate: repository bootstrap and isolated cpSyn
     [],
     'setup throwing must not leave temp template dirs behind',
   )
+})
+
+test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, and full global/DOM reset', { timeout: 60_000 }, async () => {
+  const fakeReact = { version: '19-test' }
+  ensureHappyDom({ react: fakeReact })
+  // Second registration call must be a clean no-op
+  ensureHappyDom({ react: fakeReact })
+
+  const g = globalThis as Record<string, unknown>
+  assert.ok(typeof window !== 'undefined' && typeof document !== 'undefined')
+  assert.ok(g.React === fakeReact)
+  assert.equal(g.IS_REACT_ACT_ENVIRONMENT, true)
+  assert.equal(typeof g.ResizeObserver, 'function')
+  // Deleting ResizeObserver and calling ensureHappyDom installs the NoopResizeObserver fallback
+  delete g.ResizeObserver
+  ensureHappyDom({ react: fakeReact })
+  assert.ok(g.ResizeObserver === NoopResizeObserver)
+  assert.equal(
+    g.IntersectionObserver,
+    undefined,
+    'unimplemented happy-dom IntersectionObserver stub must be removed upfront',
+  )
+
+  const baselineFetch = getBaselineFetch()
+  const baselineMatchMedia = window.matchMedia
+  const baselineBlob = globalThis.Blob
+  const baselineCreateObjectURL = URL.createObjectURL
+  const baselineRevokeObjectURL = URL.revokeObjectURL
+  const baselineLang = navigator.language
+
+  // Mutate DOM, storage, history, and baseline browser globals/descriptors
+  document.title = 'mutated-title'
+  document.body.innerHTML = '<div id="stale">stale</div>'
+  document.body.setAttribute('data-dirty', '1')
+  document.head.innerHTML = '<style>.x{}</style>'
+  document.documentElement.setAttribute('data-theme', 'dark')
+  window.localStorage.setItem('k', 'v')
+  window.sessionStorage.setItem('s', 'v')
+  window.history.replaceState(null, '', '/mutated-path#sec')
+
+  const mockFetch = (async () => new Response('mock')) as typeof globalThis.fetch
+  globalThis.fetch = mockFetch
+  assert.ok(getBaselineFetch() === baselineFetch, 'getBaselineFetch must return initial baseline even while fetch is mocked')
+
+  URL.createObjectURL = () => 'blob:mock'
+  URL.revokeObjectURL = () => {}
+  globalThis.Blob = class MockBlob {} as unknown as typeof globalThis.Blob
+  window.matchMedia = (() => ({ matches: true })) as unknown as typeof window.matchMedia
+  g.IntersectionObserver = class FakeIO {}
+  g.Notification = class FakeNotification {}
+  g.ResizeObserver = class FakeRO {}
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+  Object.defineProperty(navigator, 'language', { configurable: true, value: 'ja-JP' })
+  Object.defineProperty(navigator, 'languages', { configurable: true, value: ['ja-JP'] })
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } })
+
+  resetHappyDom({ react: fakeReact })
+
+  assert.equal(document.title, '')
+  assert.equal(document.body.innerHTML, '')
+  assert.equal(document.body.hasAttribute('data-dirty'), false)
+  assert.ok(document.head.querySelector('style') === null)
+  assert.equal(document.documentElement.hasAttribute('data-theme'), false)
+  assert.equal(window.localStorage.length, 0)
+  assert.equal(window.sessionStorage.length, 0)
+  assert.equal(window.location.pathname, '/')
+  assert.ok(globalThis.fetch === baselineFetch)
+  assert.ok(URL.createObjectURL === baselineCreateObjectURL)
+  assert.ok(URL.revokeObjectURL === baselineRevokeObjectURL)
+  assert.ok(globalThis.Blob === baselineBlob)
+  assert.ok(window.matchMedia === baselineMatchMedia)
+  assert.equal(g.IntersectionObserver, undefined)
+  assert.equal(g.Notification, undefined)
+  assert.ok(g.ResizeObserver === NoopResizeObserver)
+  assert.ok(g.React === fakeReact)
+  assert.equal(g.IS_REACT_ACT_ENVIRONMENT, true)
+  assert.equal(navigator.language, baselineLang)
+
+  // Verify AST purity classifier recognizes @helmx/test-kit/dom as dom-shared
+  const { analyzeTestSourcePurity } = await import('../../../scripts/lib/test-sharding.mjs')
+  const classified = analyzeTestSourcePurity(
+    ts,
+    'dom-via-test-kit.test.ts',
+    `import test from 'node:test'\nimport { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'\ntest('d', { timeout: 60_000 }, () => { ensureHappyDom(); resetHappyDom() })`,
+  )
+  assert.equal(classified.pool, 'dom-shared')
+  assert.equal(classified.pure, false)
 })

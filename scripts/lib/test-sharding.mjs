@@ -27,7 +27,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-export const TEST_POOL_CACHE_SCHEMA_VERSION = 4;
+export const TEST_POOL_CACHE_SCHEMA_VERSION = 5;
 export const DEFAULT_PURITY_CACHE_REL = path.join('node_modules', '.cache', 'helmx-test-purity-cache.json');
 
 const NATIVE_PROCESS_ISOLATION_REASONS = new Set([
@@ -97,6 +97,7 @@ const DOM_MODULE_PREFIXES = [
   '@happy-dom',
   'happy-dom',
   'react-dom/client',
+  '@helmx/test-kit/dom',
 ];
 
 const NODE_BACKEND_MODULE_PREFIXES = [

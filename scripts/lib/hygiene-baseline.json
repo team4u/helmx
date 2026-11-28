@@ -12,7 +12,6 @@
     "packages/plugins/test/plugin-client.test.ts": 1,
     "packages/plugins/test/plugins-rollback.test.ts": 3,
     "packages/plugins/test/port-forward.test.ts": 1,
-    "packages/plugins/test/swarm-workbench-guards.test.ts": 1,
     "packages/plugins/test/tiers-plugin.test.ts": 1,
     "packages/plugins/test/title-plugin.test.ts": 1,
     "packages/plugins/test/token-speed.test.ts": 1,
