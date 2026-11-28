@@ -8,9 +8,9 @@
 import fsp from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { renameAtomically } from '@helmx/env-io'
+import { renameAtomically, type AtomicWriteOptions } from '@helmx/env-io'
 
-export { atomicWriteFile, atomicWriteJson } from '@helmx/env-io'
+export { atomicWriteFile, atomicWriteFileSync, atomicWriteJson, type AtomicWriteOptions } from '@helmx/env-io'
 
 export class FileNotFoundError extends Error {
   constructor(path: string) {
@@ -60,12 +60,12 @@ export async function readJsonFileOptional(path: string): Promise<unknown> {
 }
 
 /** Copy file securely (enforces 0600 on destination; used when ingesting artifact source files). */
-export async function copyFilePrivate(src: string, dest: string): Promise<void> {
+export async function copyFilePrivate(src: string, dest: string, opts?: AtomicWriteOptions): Promise<void> {
   await fsp.mkdir(dirname(dest), { recursive: true })
   const tmp = join(dirname(dest), `.${randomUUID()}.tmp`)
   try {
     await fsp.copyFile(src, tmp)
-    await renameAtomically(tmp, dest)
+    await renameAtomically(tmp, dest, opts?.retry)
   } catch (err) {
     await fsp.rm(tmp, { force: true }).catch(() => {})
     throw err

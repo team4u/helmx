@@ -107,6 +107,7 @@ export class KernelRuntime {
   private needsStartupAlignment = true
   private bootAlignModelEpoch = -1
   private bootAlignProfileEpoch = -1
+  private deferPluginSkillReconcile = false
   private closed = false
   private closePromise: Promise<void> | undefined
   #fatalError: HelmxError | undefined
@@ -375,7 +376,9 @@ export class KernelRuntime {
         { pluginId, skillId: asset.id },
       )
     }
-    await this.svc.skillsSvc.ensureSkill(asset)
+    await this.svc.skillsSvc.ensureSkill(asset, {
+      deferOwnerReconcile: this.deferPluginSkillReconcile,
+    })
   }
 
   private async reconcileActivePluginManagedSkills(): Promise<void> {
@@ -573,7 +576,12 @@ export class KernelRuntime {
         this.nodeJoinGraceDone = true
       }
       if (this.pluginHost) {
-        await this.pluginHost.start()
+        this.deferPluginSkillReconcile = true
+        try {
+          await this.pluginHost.start()
+        } finally {
+          this.deferPluginSkillReconcile = false
+        }
         await this.reconcileActivePluginManagedSkills()
       }
       // Converge recovered / initial conversations once all plugins have mounted runtime providers

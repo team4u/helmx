@@ -105,6 +105,10 @@ const log = createDiagLogger('test-suites');
 const LAST_RESORT_MS = 15_000;
 const ISO_COLD_START_MS = 1_500;
 const DYNAMIC_SPAWN_MIN_WEIGHT_MS = 2_000;
+const DYNAMIC_SPAWN_MIN_PER_WORKER_MS = {
+  'dom-shared': 3_500,
+  'node-shared': 2_000,
+};
 
 const testFilesCache = new Map();
 
@@ -821,6 +825,7 @@ function runPlanPool(initialPlans, maxPermits) {
         }
         if (unbookedWeight < DYNAMIC_SPAWN_MIN_WEIGHT_MS) continue;
         const score = unbookedWeight / Math.max(1, q.activeWorkers);
+        if (q.activeWorkers > 0 && score < DYNAMIC_SPAWN_MIN_PER_WORKER_MS[poolName]) continue;
         if (score > bestScore) {
           bestScore = score;
           bestPool = poolName;

@@ -140,6 +140,21 @@ export async function installDomShardPreload() {
     globalThis[RESET_CALLBACKS_KEY] = new Set();
   }
 
+  // React 19 development builds enable User Timing marks/measures (`logComponentRender` +
+  // `addObjectDiffToProperties` + Node `structuredClone`) when both `console.timeStamp` and
+  // `performance.measure` are functions, and wrap every Fiber via V8 AsyncTask (`console.createTask`)
+  // + `Function.prototype.bind` in `runWithFiberInDEV`. Clearing both non-standard devtools methods
+  // disables that tracing while preserving `performance.measure` and full development `act()`.
+  try {
+    if (typeof console !== 'undefined') {
+      if (typeof console.timeStamp === 'function') console.timeStamp = undefined;
+      const devConsole = /** @type {Console & { createTask?: unknown }} */ (console);
+      if (typeof devConsole.createTask === 'function') devConsole.createTask = undefined;
+    }
+  } catch {
+    // Ignore read-only console property
+  }
+
   const url = resolveGlobalRegistratorUrl();
   if (!url) return;
 

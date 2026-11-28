@@ -325,14 +325,11 @@ async function openHubApp(
     port: 0,
   })
   let token = helmxApp.kernel.processToken ?? ''
+  let disposeToken: (() => void) | undefined
   if (helmxApp.kernel.started) {
-    const setup = await fetch(`${hub.url}/api/auth/setup`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password: 'node-upgrade-test-pass' }),
-    })
-    assert.equal(setup.status, 200)
-    ;({ token } = (await setup.json()) as { token: string })
+    const managed = helmxApp.kernel.auth.createProcessToken()
+    token = managed.token
+    disposeToken = () => managed.dispose()
   }
   return {
     kernel: helmxApp.kernel,
@@ -341,6 +338,7 @@ async function openHubApp(
     token,
     faux,
     close: async () => {
+      disposeToken?.()
       await hub.close()
       await helmxApp.close()
     },

@@ -255,6 +255,8 @@ export interface CrossProcessFileLockOptions {
    * re-confirmed and before the lock file is removed; lets a test interleave concurrent acquirers.
    */
   beforeStaleRemoval?: (lockPath: string, stalePid: number) => Promise<void>;
+  /** Maximum backoff window (ms) when lock/marker deletion hits transient EPERM/EACCES/EBUSY (default `500ms`). */
+  removeRetryMs?: number;
 }
 
 /** Normalized options plus the per-acquisition state shared by the lock steps below. */
@@ -265,6 +267,7 @@ interface LockAttempt {
   readonly waitMs: number;
   readonly pollMs: number;
   readonly settleGraceMs: number;
+  readonly removeRetryMs: number;
   readonly staleRecovery: boolean;
   readonly isAlive: (pid: number) => boolean;
   readonly hooks: CrossProcessFileLockOptions;
@@ -300,7 +303,7 @@ function annotateError(error: unknown, diagnostic: string): void {
  * (5 -> 50ms, ~500ms total). Returns the last error instead of throwing so each caller decides whether a
  * leftover is fatal (break marker) or best-effort (own lock after use).
  */
-async function removeFileWithRetry(file: string): Promise<Error | undefined> {
+async function removeFileWithRetry(file: string, totalMs = REMOVE_BUSY_TOTAL_MS): Promise<Error | undefined> {
   const startedAt = Date.now();
   for (let retries = 0; ; retries += 1) {
     try {
@@ -310,7 +313,7 @@ async function removeFileWithRetry(file: string): Promise<Error | undefined> {
       if (!(error instanceof Error)) return new Error(describeError(error));
       const { code } = error as NodeJS.ErrnoException;
       if (typeof code !== 'string' || !RETRYABLE_REMOVE_CODES.has(code)) return error;
-      if (Date.now() - startedAt >= REMOVE_BUSY_TOTAL_MS) {
+      if (Date.now() - startedAt >= totalMs) {
         annotateError(error, ` (transiently locked; still failed after ${retries} retries / ${Date.now() - startedAt}ms)`);
         return error;
       }
@@ -613,7 +616,7 @@ async function breakStaleLock(attempt: LockAttempt, pid: number): Promise<LockDe
   } catch (error) {
     // `wx` may have created the file before failing (ENOSPC on write, EIO on close). The marker is
     // uniquely ours; a leaked one with our live PID would make every acquirer wait for it and fail.
-    const cleanupFailure = await removeFileWithRetry(marker);
+    const cleanupFailure = await removeFileWithRetry(marker, attempt.removeRetryMs);
     if (cleanupFailure !== undefined) {
       annotateError(
         error,
@@ -653,7 +656,7 @@ async function breakStaleLock(attempt: LockAttempt, pid: number): Promise<LockDe
     bodyError = error;
   }
   // The marker must outlive the deletion above; a leftover is never silent: holders would wait for it.
-  const markerFailure = await removeFileWithRetry(marker);
+  const markerFailure = await removeFileWithRetry(marker, attempt.removeRetryMs);
   if (markerFailure !== undefined) {
     const consequence = `acquirers will keep waiting for it while pid ${process.pid} is alive; remove it manually`;
     if (bodyError !== undefined) {
@@ -688,7 +691,7 @@ async function releaseLock(attempt: LockAttempt): Promise<Error | undefined> {
     return error instanceof Error ? error : new Error(describeError(error));
   }
   if (current.trim() !== attempt.owner) return undefined;
-  return await removeFileWithRetry(attempt.lockPath);
+  return await removeFileWithRetry(attempt.lockPath, attempt.removeRetryMs);
 }
 
 /**
@@ -725,6 +728,7 @@ export async function withCrossProcessFileLock<T>(
     waitMs,
     pollMs: Math.max(5, options.pollMs ?? DEFAULT_LOCK_POLL_MS),
     settleGraceMs: Math.max(0, options.settleGraceMs ?? DEFAULT_LOCK_SETTLE_GRACE_MS),
+    removeRetryMs: Math.max(0, options.removeRetryMs ?? REMOVE_BUSY_TOTAL_MS),
     staleRecovery: options.staleRecovery !== false,
     isAlive: options.isAlive ?? isProcessAlive,
     hooks: options,

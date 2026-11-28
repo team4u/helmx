@@ -23,6 +23,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -1175,6 +1176,10 @@ export function writeEmbeddedSdkTypesSnapshot(options = {}) {
     const cached = readCache(cacheFile);
     if (cached && cached.fingerprint === fingerprint && sha256File(outFile) === cached.outputSha256) {
       rmSync(outMapFile, { force: true });
+      // Keep snapshot mtime newer than non-emitting workspace TS edits (e.g. packages/protocol/src)
+      // so runtime tryLoadFreshDistSnapshot() avoids redundant full-program tsc runs.
+      const now = new Date();
+      utimesSync(outFile, now, now);
       return {
         cached: true,
         outFile,

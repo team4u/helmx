@@ -110,13 +110,13 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
       timeoutMs: 120_000,
       signal: controller.signal,
     })
-    setTimeout(() => controller.abort(), 300)
+    setTimeout(() => controller.abort(), 120)
     const result = await p
     const elapsed = Date.now() - started
     assert.equal(result.ok, false)
     assert.ok(elapsed < 10_000, `abort should second kill while non- etc. full timeout (time cost ${elapsed}ms)`)
     // wait for enough long after confirm sentinel not by write (process group indeed already terminate).
-    await new Promise((r) => setTimeout(r, 700))
+    await new Promise((r) => setTimeout(r, 200))
     assert.ok(!existsSyncSafe(sentinel), 'abort after shell must not store write sentinel')
   })
 
@@ -128,7 +128,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     const result = await runShell(deps, `touch ${sentinel}`, { signal: controller.signal })
     assert.equal(result.ok, false)
     assert.ok(result.output.includes('aborted'))
-    await new Promise((r) => setTimeout(r, 300))
+    await new Promise((r) => setTimeout(r, 80))
     assert.ok(!existsSyncSafe(sentinel), 'pre- aborted must not spawn any command')
   })
 
@@ -146,7 +146,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
   it('timeout kill group and explicit mark note timeout', { timeout: 60_000 }, async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs5'))
     const started = Date.now()
-    const result = await runShell(deps, 'sleep 30', { timeoutMs: 500 })
+    const result = await runShell(deps, 'sleep 30', { timeoutMs: 200 })
     assert.equal(result.ok, false)
     assert.equal(result.timedOut, true)
     assert.ok(Date.now() - started < 10_000)
@@ -1110,7 +1110,7 @@ describe('SDK real link (faux model drive tool invoke)', { timeout: 60_000 }, ()
       ])
       const started = Date.now()
       void kernel.conversations.submitInput(1, 'run long command').catch(() => {})
-      await new Promise((r) => setTimeout(r, 400))
+      await new Promise((r) => setTimeout(r, 150))
       await kernel.conversations.abortConversation(1)
       await kernel.conversations.waitForIdle(1).catch(() => {})
       const elapsed = Date.now() - started

@@ -149,12 +149,23 @@ async function runSeederUntilSigkill(
       })
       child.on('error', reject)
     })
-    await Promise.race([
-      exited,
-      delay(25_000, undefined, { ref: false }).then(() => {
-        throw new Error(`seeder did not reach ready state within 25s: ${stdout}${stderr}`.slice(0, 2000))
-      }),
-    ])
+    const seedTimeout = new AbortController()
+    try {
+      await Promise.race([
+        exited,
+        delay(25_000, undefined, { ref: false, signal: seedTimeout.signal }).then(
+          () => {
+            throw new Error(`seeder did not reach ready state within 25s: ${stdout}${stderr}`.slice(0, 2000))
+          },
+          (err: unknown) => {
+            if ((err as { name?: string })?.name === 'AbortError') return new Promise<never>(() => {})
+            throw err
+          },
+        ),
+      ])
+    } finally {
+      seedTimeout.abort()
+    }
   } finally {
     if (child.pid !== undefined) {
       try {
@@ -243,14 +254,22 @@ test('runtime.close() during streaming preserves continuity: GenerationTask retu
   })
   faux1.setResponses([fauxAssistantMessage('long slow streaming output text used to ensure turn stays mid-generation on graceful shutdown')])
   void runtime1.conversations.submitInput(1, 'please generate a long reply').catch(() => {})
+  const liveTimeout = new AbortController()
   try {
     await Promise.race([
       liveTokenEmitted,
-      delay(15_000).then(() => {
-        throw new Error('timed out waiting for transient live streaming token within 15s')
-      }),
+      delay(15_000, undefined, { ref: false, signal: liveTimeout.signal }).then(
+        () => {
+          throw new Error('timed out waiting for transient live streaming token within 15s')
+        },
+        (err: unknown) => {
+          if ((err as { name?: string })?.name === 'AbortError') return new Promise<never>(() => {})
+          throw err
+        },
+      ),
     ])
   } finally {
+    liveTimeout.abort()
     unsubLive()
   }
   assert.equal(runtime1.conversations.getConversation(1).status, 'working', 'conversation must remain working while streaming')

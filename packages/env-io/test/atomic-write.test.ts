@@ -5,6 +5,9 @@ import fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  RENAME_BUSY_INITIAL_POLL_MS,
+  RENAME_BUSY_MAX_POLL_MS,
+  RENAME_BUSY_TOTAL_MS,
   atomicWriteFile,
   atomicWriteFileSync,
   atomicWriteJson,
@@ -116,6 +119,9 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
   })
 
   it('atomicWriteFile bounded exhaustion on persistent EPERM: preserves code, attaches diagnostics, cleans tmp, keeps old value intact', { timeout: 60_000 }, async (t) => {
+    assert.equal(RENAME_BUSY_TOTAL_MS, 1_500)
+    assert.equal(RENAME_BUSY_INITIAL_POLL_MS, 5)
+    assert.equal(RENAME_BUSY_MAX_POLL_MS, 50)
     const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
       void args
       throw errnoError('EPERM', 'EPERM: operation not permitted, rename')
@@ -126,7 +132,7 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       const target = join(dir, 'config.json')
       await fsp.writeFile(target, '{"stable":true}\n', 'utf8')
       await assert.rejects(
-        atomicWriteFile(target, '{"stable":false}\n'),
+        atomicWriteFile(target, '{"stable":false}\n', { retry: { totalMs: 80, initialPollMs: 2, maxPollMs: 10 } }),
         (err: unknown) =>
           err instanceof Error &&
           (err as NodeJS.ErrnoException).code === 'EPERM' &&
@@ -134,9 +140,9 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
           err.message.includes('still failed after'),
       )
       const waited = Date.now() - startedAt
-      assert.ok(waited >= 1_400, `should perform bounded backoff around 1.5s before failing, actual ${waited}ms`)
+      assert.ok(waited >= 70, `should perform bounded backoff around configured budget before failing, actual ${waited}ms`)
       assert.ok(waited < 10_000, `backoff must be bounded and converge quickly, actual ${waited}ms`)
-      assert.ok(stub.mock.callCount() >= 20, `should keep retrying until the budget is exhausted, actual ${stub.mock.callCount()} calls`)
+      assert.ok(stub.mock.callCount() >= 8, `should keep retrying until the budget is exhausted, actual ${stub.mock.callCount()} calls`)
       assert.equal(await fsp.readFile(target, 'utf8'), '{"stable":true}\n')
       await assertNoTmpLeftovers(dir)
     } finally {

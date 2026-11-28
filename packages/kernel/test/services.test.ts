@@ -1649,7 +1649,7 @@ test('cross-process lock regression: rejects corrupt locks, breaks dead holders,
 
   // 1) Corrupt lock (no PID): explicit error without guessing or breaking
   await writeFile(lockFile, 'not-a-pid garbage\n', { mode: 0o600 })
-  await expectReject(() => withProcessFileLock(target, async () => 'ok'), /corrupt/)
+  await expectReject(() => withProcessFileLock(target, async () => 'ok', { settleGraceMs: 50 }), /corrupt/)
   await rm(lockFile, { force: true })
 
   // 2) Dead holder (non-existent PID): breaks stale lock and cleans up on completion
@@ -1669,7 +1669,7 @@ test('cross-process lock regression: rejects corrupt locks, breaks dead holders,
     `const fs = require('node:fs');
      const lock = ${JSON.stringify(lockFile)};
      fs.writeFileSync(lock, process.pid + ' child-uuid\\n', { flag: 'wx', mode: 0o600 });
-     setTimeout(() => { fs.unlinkSync(lock); process.exit(0) }, 400)`,
+     setTimeout(() => { fs.unlinkSync(lock); process.exit(0) }, 100)`,
   ])
   const childExit = new Promise<number | null>((resolve) => child.on('close', (c) => resolve(c)))
   await waitFor(() => existsSync(lockFile))
@@ -1702,7 +1702,7 @@ test('cross-process lock regression: waits for real child lock holder during Cre
      const lock = ${JSON.stringify(lockFile)};
      fs.writeFileSync(lock, process.pid + ' holder\\n', { flag: 'wx', mode: 0o600 });
      const t0 = Date.now();
-     while (Date.now() - t0 < 300) {}
+     while (Date.now() - t0 < 100) {}
      fs.unlinkSync(lock);`,
   ])
   const childExit = new Promise<number | null>((resolve) => child.on('close', (c) => resolve(c)))
@@ -1748,7 +1748,7 @@ test('cross-process lock regression: concurrent CLI-protocol process and Credent
        const lock = file + '.lock';
        fs.writeFileSync(lock, process.pid + ' holder\\n', { flag: 'wx', mode: 0o600 });
        const t0 = Date.now();
-       while (Date.now() - t0 < 300) {}
+       while (Date.now() - t0 < 100) {}
        const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
        raw.cli = { hubUrl: 'http://127.0.0.1:3202', token: 'tok-child-write' };
        const tmp = file + '.tmp-child';

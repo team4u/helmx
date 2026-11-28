@@ -6,7 +6,16 @@
 // Skill id / in-bundle path / frontmatter validity rules are the cross-package contract in
 // @helmx/protocol skill-contract.ts (single source of truth, shared with @helmx/plugins node skills).
 
-import { lstat, mkdir, readdir, readFile, realpath, rmdir, rm } from 'node:fs/promises'
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+  type Stats,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import {
@@ -19,7 +28,7 @@ import {
 import {
   FileNotFoundError,
   atomicWriteFile,
-  readTextFile,
+  atomicWriteFileSync,
 } from './atomic-file.js'
 
 export type { SkillSummary }
@@ -50,16 +59,36 @@ export interface EnsureSkillOptions {
   deferOwnerReconcile?: boolean
 }
 
+interface CachedDirStamp {
+  path: string
+  mtimeNs: bigint
+  ctimeNs: bigint
+  ino: bigint
+}
+
+interface CachedSkillSummary {
+  source: 'agents' | undefined
+  dirMtimeNs: bigint
+  dirCtimeNs: bigint
+  dirIno: bigint
+  mdMtimeNs: bigint
+  mdCtimeNs: bigint
+  mdSize: bigint
+  mdIno: bigint
+  subDirs: readonly CachedDirStamp[]
+  summary: SkillSummary
+}
+
 /** Recursively collect relative paths of regular files in a skill bundle. Skips hidden files/dirs starting with `.`
  * (.git/.gitignore, etc.), dependency/build artifact dirs (node_modules/__pycache__/dist, which would bloat the catalog
  * on engineering-style skill bundles), and symlinks (closing escape vectors).
  * Only collects paths passing assertSafeSkillRelativePath—sharing the exact same validity contract with load_skill
  * so every listed reference is guaranteed readable (paths with spaces/?/# are omitted for consistency). */
-async function collectFiles(root: string, rel = ''): Promise<string[]> {
+function collectFiles(root: string, rel = '', subDirs?: CachedDirStamp[]): string[] {
   const dir = rel === '' ? root : join(root, rel)
   let entries
   try {
-    entries = await readdir(dir, { withFileTypes: true })
+    entries = readdirSync(dir, { withFileTypes: true })
   } catch (err) {
     if ((err as { code?: string }).code === 'ENOENT') return []
     throw err
@@ -70,7 +99,14 @@ async function collectFiles(root: string, rel = ''): Promise<string[]> {
     const relPath = rel === '' ? entry.name : `${rel}/${entry.name}`
     if (entry.isDirectory()) {
       if (entry.name === 'node_modules' || entry.name === '__pycache__' || entry.name === 'dist') continue
-      out.push(...(await collectFiles(root, relPath)))
+      if (subDirs !== undefined) {
+        const subDirPath = join(root, relPath)
+        const st = lstatSync(subDirPath, { bigint: true })
+        if (!st.isSymbolicLink() && st.isDirectory()) {
+          subDirs.push({ path: subDirPath, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, ino: st.ino })
+        }
+      }
+      out.push(...collectFiles(root, relPath, subDirs))
     } else if (entry.isFile() && entry.name !== 'SKILL.md') {
       try {
         out.push(assertSafeSkillRelativePath(relPath))
@@ -117,6 +153,9 @@ export class SkillService {
   /** External sources scanned and loaded read-only by SkillService and load_skill (ordered after dataDir). */
   private readonly externalRoots: readonly string[]
 
+  /** Stat-validated summary cache keyed by realpathed skill directory. */
+  private readonly summaryCache = new Map<string, CachedSkillSummary>()
+
   /** External roots are omitted by default: this service deterministically scans the given directories,
    * and production kernel assembly injects machine-level shared roots via defaultExternalSkillRoots() (tests stay isolated). */
   constructor(dataDir: string, options?: { externalRoots?: readonly string[] }) {
@@ -134,40 +173,40 @@ export class SkillService {
     const dataRoot = join(this.dataDir, 'skills')
     let dataEntries: string[]
     try {
-      dataEntries = await readdir(dataRoot)
+      dataEntries = readdirSync(dataRoot)
     } catch (err) {
       if ((err as { code?: string }).code === 'ENOENT') dataEntries = []
       else throw err
     }
     if (dataEntries.length > 0) {
       // readdir succeeded so the root exists; normalize via realpath (for macOS /var symlink prefixes) before containment checks.
-      const dataRootReal = await realpath(dataRoot)
+      const dataRootReal = realpathSync(dataRoot)
       for (const entry of dataEntries) {
         try {
           assertSkillId(entry)
         } catch {
           continue
         }
-        const summary = await this.summarizeInRoot(dataRootReal, entry)
+        const summary = this.summarizeInRoot(dataRootReal, entry)
         if (summary !== undefined) byId.set(entry, summary)
       }
     }
     for (const extRoot of this.externalRoots) {
       let extEntries: string[]
       try {
-        extEntries = await readdir(extRoot)
+        extEntries = readdirSync(extRoot)
       } catch (err) {
         // Missing shared root is treated as empty (pi skill library not installed), not an error.
         if ((err as { code?: string }).code === 'ENOENT') continue
         throw err
       }
       if (extEntries.length === 0) continue
-      const extRootReal = await realpath(extRoot)
+      const extRootReal = realpathSync(extRoot)
       for (const entry of extEntries) {
         if (byId.has(entry)) continue // dataDir (or earlier external root) entry takes precedence
         try {
           assertSkillId(entry)
-          const summary = await this.summarizeInRoot(extRootReal, entry, 'agents')
+          const summary = this.summarizeInRoot(extRootReal, entry, 'agents')
           if (summary !== undefined) byId.set(entry, summary)
         } catch (err) {
           if (isSkippableExternalEntryError(err)) continue
@@ -180,6 +219,43 @@ export class SkillService {
     return skills
   }
 
+  /** Point lookup for a single skill summary (dataDir first, then external shared roots), matching `list()` semantics. */
+  async get(skillId: string): Promise<SkillSummary | undefined> {
+    try {
+      assertSkillId(skillId)
+    } catch {
+      return undefined
+    }
+    const dataRoot = join(this.dataDir, 'skills')
+    let dataRootReal: string | undefined
+    try {
+      dataRootReal = realpathSync(dataRoot)
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ENOENT') throw err
+    }
+    if (dataRootReal !== undefined) {
+      const summary = this.summarizeInRoot(dataRootReal, skillId)
+      if (summary !== undefined) return summary
+    }
+    for (const extRoot of this.externalRoots) {
+      let extRootReal: string | undefined
+      try {
+        extRootReal = realpathSync(extRoot)
+      } catch (err) {
+        if ((err as { code?: string }).code === 'ENOENT') continue
+        throw err
+      }
+      try {
+        const summary = this.summarizeInRoot(extRootReal, skillId, 'agents')
+        if (summary !== undefined) return summary
+      } catch (err) {
+        if (isSkippableExternalEntryError(err)) continue
+        throw err
+      }
+    }
+    return undefined
+  }
+
   /** Safely read a file inside a skill bundle (defaults to SKILL.md); strictly blocks absolute paths, `..`, and symlink escapes.
    * Resolution order: dataDir -> each external shared root. If the skill dir is absent in one root, tries the next;
    * if missing across all roots, preserves FileNotFoundError (HTTP 404). Security check rejections
@@ -190,8 +266,8 @@ export class SkillService {
   async readFile(skillId: string, path = 'SKILL.md'): Promise<string> {
     assertSkillId(skillId)
     const rel = assertSafeSkillRelativePath(path)
-    for (const skillsRoot of await this.resolveReadableRoots()) {
-      const content = await this.readFileInRoot(skillsRoot, skillId, rel)
+    for (const skillsRoot of this.resolveReadableRoots()) {
+      const content = this.readFileInRoot(skillsRoot, skillId, rel)
       if (content !== undefined) return content
     }
     throw new FileNotFoundError(join(this.dataDir, 'skills', skillId))
@@ -200,58 +276,72 @@ export class SkillService {
   /** Resolve and read within a single root: returns file contents, or undefined if the skill directory does not exist in this root
    * (so lookup continues to the next root); if the skill exists here but the target file is missing, throws FileNotFoundError
    * (this root owns the skill and never falls back to another root). */
-  private async readFileInRoot(skillsRoot: string, skillId: string, rel: string): Promise<string | undefined> {
+  private readFileInRoot(skillsRoot: string, skillId: string, rel: string): string | undefined {
     const root = join(skillsRoot, skillId)
     // Reject if the skill directory itself is a symlink (even if its target resolves inside skillsRoot).
-    const rootStat = await lstat(root).catch((err: unknown) => {
-      if ((err as { code?: string }).code === 'ENOENT') return undefined
-      throw err
-    })
+    let rootStat: Stats | undefined
+    try {
+      rootStat = lstatSync(root)
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ENOENT') throw err
+    }
     if (rootStat === undefined) return undefined
     if (rootStat.isSymbolicLink()) {
       throw new Error(`skill directory is a symlink; refusing to read: ${skillId}`)
     }
     // Two-layer realpath containment check: skillDir realpath must stay within skillsRoot (prevents intermediate symlink escapes).
-    const rootReal = await realpath(root)
+    const rootReal = realpathSync(root)
     if (!isWithin(rootReal, skillsRoot)) {
       throw new Error(`skill directory out of bounds (symlink points outside skills root): ${skillId}`)
     }
     const target = join(root, rel)
     // Per-segment lstat: reject any symlink along the path (symlinks could escape the skill directory).
     let current = root
+    let finalStat: Stats | undefined
     for (const seg of rel.split('/')) {
       current = join(current, seg)
-      const s = await lstat(current).catch((err: unknown) => {
+      try {
+        finalStat = lstatSync(current)
+      } catch (err) {
         if ((err as { code?: string }).code === 'ENOENT') {
           throw new FileNotFoundError(target)
         }
         throw err
-      })
-      if (s.isSymbolicLink()) {
+      }
+      if (finalStat.isSymbolicLink()) {
         throw new Error(`refusing to read symlink (out-of-bounds protection): ${rel}`)
       }
     }
-    const finalStat = await lstat(target)
-    if (!finalStat.isFile()) throw new Error(`not a regular file: ${rel}`)
+    if (finalStat === undefined || !finalStat.isFile()) {
+      throw new Error(`not a regular file: ${rel}`)
+    }
     // Final target realpath must remain inside skillDir (protects against TOCTOU directory-to-symlink swaps mid-read).
-    const targetReal = await realpath(target)
+    const targetReal = realpathSync(target)
     if (!isWithin(targetReal, rootReal)) {
       throw new Error(`target escapes skill directory (realpath outside skillDir): ${rel}`)
     }
-    return readTextFile(target)
+    try {
+      return readFileSync(target, 'utf8')
+    } catch (err) {
+      if ((err as { code?: string }).code === 'ENOENT') {
+        throw new FileNotFoundError(target)
+      }
+      throw err
+    }
   }
 
   /** Resolve readable roots (normalized with realpath): dataDir skills root first, followed by external shared roots;
    * ENOENT is skipped (missing dataDir skills root no longer throws globally, so readFile uniformly surfaces FileNotFoundError);
    * dangling symlinks and other realpath errors are rethrown. */
-  private async resolveReadableRoots(): Promise<string[]> {
+  private resolveReadableRoots(): string[] {
     const roots: string[] = []
     for (const raw of [join(this.dataDir, 'skills'), ...this.externalRoots]) {
-      const real = await realpath(raw).catch((err: unknown) => {
-        if ((err as { code?: string }).code === 'ENOENT') return undefined
+      try {
+        roots.push(realpathSync(raw))
+      } catch (err) {
+        if ((err as { code?: string }).code === 'ENOENT') continue
         throw err
-      })
-      if (real !== undefined) roots.push(real)
+      }
     }
     return roots
   }
@@ -265,18 +355,29 @@ export class SkillService {
     assertSkillId(skillId)
     this.assertSkillMutable(skillId)
     const rel = assertSafeSkillRelativePath(path)
-    const skillsRoot = await this.requireSkillsRoot()
+    const skillsRoot = this.requireSkillsRoot()
     const root = join(skillsRoot, skillId)
-    const rootReal = await realpath(root).catch(() => undefined)
+    let rootReal: string | undefined
+    try {
+      rootReal = realpathSync(root)
+    } catch {
+      rootReal = undefined
+    }
     if (rootReal !== undefined && !isWithin(rootReal, skillsRoot)) {
       throw new Error(`skill directory out of bounds (symlink points outside skills root): ${skillId}`)
     }
     const target = join(root, rel)
-    const existing = await lstat(target).catch(() => undefined)
+    let existing: Stats | undefined
+    try {
+      existing = lstatSync(target)
+    } catch {
+      existing = undefined
+    }
     if (existing !== undefined && existing.isSymbolicLink()) {
       throw new Error(`refusing to overwrite symlink: ${rel}`)
     }
     await atomicWriteFile(target, content)
+    this.summaryCache.delete(join(skillsRoot, skillId))
   }
 
   /**
@@ -313,35 +414,38 @@ export class SkillService {
     // and mkdir fails with EEXIST, which propagates honestly without silently bypassing.
     let rootReal: string
     try {
-      rootReal = await realpath(skillsRoot)
+      rootReal = realpathSync(skillsRoot)
     } catch (err) {
       if ((err as { code?: string }).code !== 'ENOENT') throw err
-      await mkdir(skillsRoot, { recursive: true })
-      rootReal = await realpath(skillsRoot)
+      mkdirSync(skillsRoot, { recursive: true })
+      rootReal = realpathSync(skillsRoot)
     }
     const dir = join(rootReal, asset.id)
     // Verify before mkdir that skills/<id>, references, and nested subdirectories contain no symlinks (prevents writing
     // outside skills root); a missing segment implies nothing exists underneath it yet.
-    await assertRealDirs(rootReal, join(dir, 'references'))
+    assertRealDirs(rootReal, join(dir, 'references'))
     for (const { rel } of references) {
-      await assertRealDirs(rootReal, dirname(join(dir, rel)))
+      assertRealDirs(rootReal, dirname(join(dir, rel)))
     }
-    await mkdir(join(dir, 'references'), { recursive: true })
+    mkdirSync(join(dir, 'references'), { recursive: true })
     for (const { rel } of references) {
-      await mkdir(dirname(join(dir, rel)), { recursive: true })
+      mkdirSync(dirname(join(dir, rel)), { recursive: true })
     }
-    await writeManagedFile(join(dir, 'SKILL.md'), asset.skillMd)
+    writeManagedFile(join(dir, 'SKILL.md'), asset.skillMd)
     for (const { rel, content } of references) {
-      await writeManagedFile(join(dir, rel), content)
+      writeManagedFile(join(dir, rel), content)
     }
     // Reconcile to the declared asset (see method JSDoc): prune retired references, sweep retired same-owner dirs.
-    await pruneUndeclaredReferenceFiles(join(dir, 'references'), new Set(references.map((r) => r.rel)))
+    pruneUndeclaredReferenceFiles(join(dir, 'references'), new Set(references.map((r) => r.rel)))
+    this.summaryCache.delete(dir)
     if (owner !== undefined) {
       const declared = this.managedIdsByOwner.get(owner) ?? new Set<string>()
       declared.add(asset.id)
       this.managedIdsByOwner.set(owner, declared)
       if (!options?.deferOwnerReconcile) {
-        await removeRetiredManagedSkillDirsForOwners(rootReal, new Set([owner]), this.managedIdsByOwner)
+        removeRetiredManagedSkillDirsForOwners(rootReal, new Set([owner]), this.managedIdsByOwner, (removedDir) => {
+          this.summaryCache.delete(removedDir)
+        })
       }
     }
     this.managedSkillIds.add(asset.id)
@@ -364,12 +468,16 @@ export class SkillService {
     }
     if (owners.size === 0) return
     const skillsRoot = join(this.dataDir, 'skills')
-    const rootReal = await realpath(skillsRoot).catch((err: unknown) => {
-      if ((err as { code?: string }).code === 'ENOENT') return undefined
-      throw err
-    })
+    let rootReal: string | undefined
+    try {
+      rootReal = realpathSync(skillsRoot)
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ENOENT') throw err
+    }
     if (rootReal === undefined) return
-    await removeRetiredManagedSkillDirsForOwners(rootReal, owners, this.managedIdsByOwner)
+    removeRetiredManagedSkillDirsForOwners(rootReal, owners, this.managedIdsByOwner, (removedDir) => {
+      this.summaryCache.delete(removedDir)
+    })
   }
 
   /** Read-only guard for managed skills (403 managed_skill_readonly): source version at startup is the sole
@@ -387,10 +495,10 @@ export class SkillService {
   }
 
   /** Resolve the real path of the skills root (throws if missing; never lenient). */
-  private async requireSkillsRoot(): Promise<string> {
+  private requireSkillsRoot(): string {
     const skillsRoot = join(this.dataDir, 'skills')
     try {
-      return await realpath(skillsRoot)
+      return realpathSync(skillsRoot)
     } catch (err) {
       if ((err as { code?: string }).code === 'ENOENT') {
         throw new FileNotFoundError(skillsRoot)
@@ -399,19 +507,99 @@ export class SkillService {
     }
   }
 
+  private isSummaryCacheValid(dir: string, cached: CachedSkillSummary): boolean {
+    try {
+      const dirStat = lstatSync(dir, { bigint: true })
+      if (
+        dirStat.isSymbolicLink() ||
+        !dirStat.isDirectory() ||
+        dirStat.mtimeNs !== cached.dirMtimeNs ||
+        dirStat.ctimeNs !== cached.dirCtimeNs ||
+        dirStat.ino !== cached.dirIno
+      ) {
+        return false
+      }
+      const mdStat = lstatSync(join(dir, 'SKILL.md'), { bigint: true })
+      if (
+        mdStat.isSymbolicLink() ||
+        !mdStat.isFile() ||
+        mdStat.mtimeNs !== cached.mdMtimeNs ||
+        mdStat.ctimeNs !== cached.mdCtimeNs ||
+        mdStat.size !== cached.mdSize ||
+        mdStat.ino !== cached.mdIno
+      ) {
+        return false
+      }
+      for (const sd of cached.subDirs) {
+        const subStat = lstatSync(sd.path, { bigint: true })
+        if (
+          subStat.isSymbolicLink() ||
+          !subStat.isDirectory() ||
+          subStat.mtimeNs !== sd.mtimeNs ||
+          subStat.ctimeNs !== sd.ctimeNs ||
+          subStat.ino !== sd.ino
+        ) {
+          return false
+        }
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private recordSummaryCache(
+    dir: string,
+    source: 'agents' | undefined,
+    subDirs: readonly CachedDirStamp[],
+    summary: SkillSummary,
+  ): void {
+    try {
+      const dirStat = lstatSync(dir, { bigint: true })
+      const mdStat = lstatSync(join(dir, 'SKILL.md'), { bigint: true })
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return
+      if (mdStat.isSymbolicLink() || !mdStat.isFile()) return
+      this.summaryCache.set(dir, {
+        source,
+        dirMtimeNs: dirStat.mtimeNs,
+        dirCtimeNs: dirStat.ctimeNs,
+        dirIno: dirStat.ino,
+        mdMtimeNs: mdStat.mtimeNs,
+        mdCtimeNs: mdStat.ctimeNs,
+        mdSize: mdStat.size,
+        mdIno: mdStat.ino,
+        subDirs,
+        summary,
+      })
+    } catch {
+      // Best-effort cache population; leave uncached on transient stat errors.
+    }
+  }
+
   /** Summarize within a single root: returns undefined if the skill directory is missing (entry skipped in catalog)
    * or SKILL.md is missing (FileNotFoundError); malformed frontmatter is rethrown (callers decide strict throw for dataDir
    * vs skip policy for external roots). External roots forcibly strip managedByPlugin—shared roots may only host normal
    * shared skills and never let third-party files masquerade as host-managed plugin skills. */
-  private async summarizeInRoot(skillsRoot: string, id: string, source?: 'agents'): Promise<SkillSummary | undefined> {
-    const skillMd = await this.readFileInRoot(skillsRoot, id, 'SKILL.md').catch((err: unknown) => {
+  private summarizeInRoot(skillsRoot: string, id: string, source?: 'agents'): SkillSummary | undefined {
+    const dir = join(skillsRoot, id)
+    const cached = this.summaryCache.get(dir)
+    if (cached !== undefined && cached.source === source && this.isSummaryCacheValid(dir, cached)) {
+      return { ...cached.summary, references: [...cached.summary.references] }
+    }
+    this.summaryCache.delete(dir)
+
+    let skillMd: string | undefined
+    try {
+      skillMd = this.readFileInRoot(skillsRoot, id, 'SKILL.md')
+    } catch (err) {
       if (err instanceof FileNotFoundError) return undefined
       throw err
-    })
+    }
     if (skillMd === undefined) return undefined
     const { name, description, managedByPlugin } = parseSkillFrontmatter(skillMd)
-    const references = await collectFiles(join(skillsRoot, id))
-    return {
+    const subDirs: CachedDirStamp[] = []
+    const references = collectFiles(dir, '', subDirs)
+    const summary: SkillSummary = {
       id,
       name: name || id,
       ...(description !== '' ? { description } : {}),
@@ -419,6 +607,8 @@ export class SkillService {
       references,
       ...(source !== undefined ? { source } : {}),
     }
+    this.recordSummaryCache(dir, source, subDirs, summary)
+    return { ...summary, references: [...references] }
   }
 }
 
@@ -427,15 +617,17 @@ export class SkillService {
  * a missing segment means nothing can exist under it yet, so stop and treat it as pending creation.
  * Prevents bootstrapping into targets outside the skills root when skills/<id> or references (including nested subdirs) is a symlink.
  */
-async function assertRealDirs(ancestor: string, dir: string): Promise<void> {
+function assertRealDirs(ancestor: string, dir: string): void {
   let current = ancestor
   for (const seg of relative(ancestor, dir).split(sep)) {
     if (seg === '') continue
     current = join(current, seg)
-    const st = await lstat(current).catch((err: unknown) => {
-      if ((err as { code?: string }).code === 'ENOENT') return undefined
-      throw err
-    })
+    let st: Stats | undefined
+    try {
+      st = lstatSync(current)
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ENOENT') throw err
+    }
     if (st === undefined) return
     if (st.isSymbolicLink()) {
       throw new Error(`refusing to write through symlink directory: ${current}`)
@@ -449,24 +641,28 @@ async function assertRealDirs(ancestor: string, dir: string): Promise<void> {
 /** Managed overwrite write: writes atomically if missing; if present, must be a regular file (symlinks/directories
  * are rejected). Skips writing when contents match the declaration (avoids atomic rename jitter in AssetWatcher),
  * otherwise atomically overwrites with the source version; rethrows any other IO errors. */
-async function writeManagedFile(path: string, content: string): Promise<void> {
-  const existing = await lstat(path).catch((err: unknown) => {
-    if ((err as { code?: string }).code === 'ENOENT') return undefined
-    throw err
-  })
+function writeManagedFile(path: string, content: string): void {
+  let existing: Stats | undefined
+  try {
+    existing = lstatSync(path)
+  } catch (err) {
+    if ((err as { code?: string }).code !== 'ENOENT') throw err
+  }
   if (existing === undefined) {
-    await atomicWriteFile(path, content)
+    atomicWriteFileSync(path, content)
     return
   }
   if (!existing.isFile()) {
     throw new Error(`target already exists and is not a regular file; refusing write: ${path}`)
   }
-  const current = await readFile(path, 'utf8').catch((err: unknown) => {
-    if ((err as { code?: string }).code === 'ENOENT') return undefined
-    throw err
-  })
+  let current: string | undefined
+  try {
+    current = readFileSync(path, 'utf8')
+  } catch (err) {
+    if ((err as { code?: string }).code !== 'ENOENT') throw err
+  }
   if (current === content) return
-  await atomicWriteFile(path, content)
+  atomicWriteFileSync(path, content)
 }
 
 /** Prune reference files under a managed skill's (already symlink-verified) references tree that the asset no longer
@@ -474,62 +670,73 @@ async function writeManagedFile(path: string, content: string): Promise<void> {
  * Dirents carry lstat semantics, so symlinks (file or directory) are unlinked directly and never followed; nested
  * directories left empty are pruned bottom-up, while the references root itself is kept (ensureSkill owns its
  * creation). Deletion stays inside the verified tree by construction (readdir names cannot be absolute or `..`). */
-async function pruneUndeclaredReferenceFiles(referencesDir: string, declared: ReadonlySet<string>): Promise<void> {
-  const walk = async (current: string, prefix: string): Promise<void> => {
-    const entries = await readdir(current, { withFileTypes: true }).catch((err: unknown) => {
-      if ((err as { code?: string }).code === 'ENOENT') return undefined
+function pruneUndeclaredReferenceFiles(referencesDir: string, declared: ReadonlySet<string>): void {
+  const walk = (current: string, prefix: string): void => {
+    let entries
+    try {
+      entries = readdirSync(current, { withFileTypes: true })
+    } catch (err) {
+      if ((err as { code?: string }).code === 'ENOENT') return
       throw err
-    })
-    if (entries === undefined) return
+    }
     for (const entry of entries) {
       const rel = `${prefix}/${entry.name}`
       const target = join(current, entry.name)
       if (entry.isDirectory()) {
-        await walk(target, rel)
-        await rmdir(target).catch((err: unknown) => {
+        walk(target, rel)
+        try {
+          rmdirSync(target)
+        } catch (err) {
           const code = (err as { code?: string }).code
           if (code !== 'ENOTEMPTY' && code !== 'ENOENT') throw err
-        })
+        }
         continue
       }
-      if (!declared.has(rel)) await rm(target, { force: true })
+      if (!declared.has(rel)) rmSync(target, { force: true })
     }
   }
   // Paths are skill-dir-relative ('references/<name>'), matching the asset's declared reference keys.
-  await walk(referencesDir, 'references')
+  walk(referencesDir, 'references')
 }
 
 /** Remove skill dirs whose `SKILL.md` frontmatter claims `managedByPlugin` for any owner in `owners`, when the dir's
  * skill id is not in that owner's declared set for this session (rename/retire residue, including active owners that
  * now declare zero skills). Symlinked dirs, symlinked `SKILL.md` files, and dirs without attributable frontmatter
  * (missing SKILL.md, owners outside `owners`, unparseable frontmatter) are skipped—only unambiguous residue of active
- * reconciled owners is deleted. `fs.rm` with recursive+force unlinks nested symlinks without following, keeping
+ * reconciled owners is deleted. `fs.rmSync` with recursive+force unlinks nested symlinks without following, keeping
  * deletion lstat-safe. */
-async function removeRetiredManagedSkillDirsForOwners(
+function removeRetiredManagedSkillDirsForOwners(
   skillsRoot: string,
   owners: ReadonlySet<string>,
   declaredByOwner: ReadonlyMap<string, ReadonlySet<string>>,
-): Promise<void> {
+  onRemoved?: (dir: string) => void,
+): void {
   if (owners.size === 0) return
-  const entries = await readdir(skillsRoot, { withFileTypes: true }).catch((err: unknown) => {
-    if ((err as { code?: string }).code === 'ENOENT') return undefined
+  let entries
+  try {
+    entries = readdirSync(skillsRoot, { withFileTypes: true })
+  } catch (err) {
+    if ((err as { code?: string }).code === 'ENOENT') return
     throw err
-  })
-  if (entries === undefined) return
+  }
   for (const entry of entries) {
     // Dirent.isDirectory() is lstat-based: symlinked dirs (and files) fall through here and are never touched.
     if (!entry.isDirectory()) continue
     const skillMdPath = join(skillsRoot, entry.name, 'SKILL.md')
-    const skillMdStat = await lstat(skillMdPath).catch((err: unknown) => {
-      if ((err as { code?: string }).code === 'ENOENT') return undefined
-      throw err
-    })
+    let skillMdStat: Stats | undefined
+    try {
+      skillMdStat = lstatSync(skillMdPath)
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ENOENT') throw err
+    }
     // Refuse to follow symlinked SKILL.md files during retirement scanning.
     if (skillMdStat === undefined || !skillMdStat.isFile()) continue
-    const skillMd = await readFile(skillMdPath, 'utf8').catch((err: unknown) => {
-      if ((err as { code?: string }).code === 'ENOENT') return undefined
-      throw err
-    })
+    let skillMd: string | undefined
+    try {
+      skillMd = readFileSync(skillMdPath, 'utf8')
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ENOENT') throw err
+    }
     if (skillMd === undefined) continue
     let claimed: string | undefined
     try {
@@ -540,6 +747,8 @@ async function removeRetiredManagedSkillDirsForOwners(
     if (claimed === undefined || !owners.has(claimed)) continue
     const declared = declaredByOwner.get(claimed)
     if (declared !== undefined && declared.has(entry.name)) continue
-    await rm(join(skillsRoot, entry.name), { recursive: true, force: true })
+    const removedDir = join(skillsRoot, entry.name)
+    rmSync(removedDir, { recursive: true, force: true })
+    onRemoved?.(removedDir)
   }
 }

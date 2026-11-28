@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 export const TSX_CACHE_FILE_RE = /^\d+-[0-9a-f]+$/;
-export const DEFAULT_MAX_TSX_CACHE_ENTRIES = 3000;
+export const DEFAULT_MAX_TSX_CACHE_ENTRIES = 8000;
 
 export function resolveTsxCacheDir(tmpDir = os.tmpdir()) {
   const id = typeof process.geteuid === 'function' ? process.geteuid() : os.userInfo().username;

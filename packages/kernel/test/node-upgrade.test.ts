@@ -715,7 +715,7 @@ async function openHubApp(
     cwd: dir,
     model: 'faux/faux-1',
     models: models as never,
-    nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 600,
+    nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 250,
     ...(options.autoResume !== undefined ? { autoResume: options.autoResume } : {}),
   })
   const hub = await startHub({
@@ -723,14 +723,11 @@ async function openHubApp(
     port: 0,
   })
   let token = kernel.processToken ?? ''
+  let disposeToken: (() => void) | undefined
   if (kernel.started) {
-    const setup = await fetch(`${hub.url}/api/auth/setup`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password: 'node-upgrade-test-pass' }),
-    })
-    assert.equal(setup.status, 200)
-    ;({ token } = (await setup.json()) as { token: string })
+    const managed = kernel.auth.createProcessToken()
+    token = managed.token
+    disposeToken = () => managed.dispose()
   }
   return {
     kernel,
@@ -738,6 +735,7 @@ async function openHubApp(
     token,
     faux,
     close: async () => {
+      disposeToken?.()
       await hub.close()
       await kernel.close()
     },

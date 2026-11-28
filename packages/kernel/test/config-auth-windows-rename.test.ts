@@ -87,9 +87,10 @@ test('atomicWriteFile and copyFilePrivate bounded exhaustion on persistent EPERM
   try {
     await withTempDir('helmx-atomic-exhaust-', async (dir) => {
       const target = join(dir, 'config.json')
+      const fastRetry = { retry: { totalMs: 80, initialPollMs: 2, maxPollMs: 10 } }
       await fsp.writeFile(target, '{"stable":true}\n', 'utf8')
       await assert.rejects(
-        atomicWriteFile(target, '{"stable":false}\n'),
+        atomicWriteFile(target, '{"stable":false}\n', fastRetry),
         (err: unknown) =>
           err instanceof Error &&
           (err as NodeJS.ErrnoException).code === 'EPERM' &&
@@ -97,9 +98,9 @@ test('atomicWriteFile and copyFilePrivate bounded exhaustion on persistent EPERM
           err.message.includes('still failed after'),
       )
       const waited = Date.now() - startedAt
-      assert.ok(waited >= 1_400, `should perform bounded backoff around 1.5s before failing, actual ${waited}ms`)
+      assert.ok(waited >= 70, `should perform bounded backoff around configured budget before failing, actual ${waited}ms`)
       assert.ok(waited < 10_000, `backoff must be bounded and converge quickly, actual ${waited}ms`)
-      assert.ok(stub.mock.callCount() >= 20, `should continue retrying until budget exhausted, actual ${stub.mock.callCount()} calls`)
+      assert.ok(stub.mock.callCount() >= 8, `should continue retrying until budget exhausted, actual ${stub.mock.callCount()} calls`)
       assert.equal(await fsp.readFile(target, 'utf8'), '{"stable":true}\n')
       await assertNoTmpLeftovers(dir)
 
@@ -110,13 +111,13 @@ test('atomicWriteFile and copyFilePrivate bounded exhaustion on persistent EPERM
       await fsp.writeFile(src, 'new-content', 'utf8')
       await fsp.writeFile(dest, 'old-content', 'utf8')
       await assert.rejects(
-        copyFilePrivate(src, dest),
+        copyFilePrivate(src, dest, fastRetry),
         (err: unknown) =>
           err instanceof Error &&
           (err as NodeJS.ErrnoException).code === 'EPERM' &&
           err.message.includes('rename target transiently locked'),
       )
-      assert.ok(stub.mock.callCount() - callsBeforeCopy >= 20)
+      assert.ok(stub.mock.callCount() - callsBeforeCopy >= 8)
       assert.equal(await fsp.readFile(dest, 'utf8'), 'old-content')
       await assertNoTmpLeftovers(dir)
     })
@@ -135,7 +136,7 @@ test('POSIX persistent EPERM (unified all-platform retry) still fails honestly a
     await withTempDir('helmx-atomic-posix-', async (dir) => {
       const target = join(dir, 'config.json')
       await assert.rejects(
-        atomicWriteFile(target, 'abc'),
+        atomicWriteFile(target, 'abc', { retry: { totalMs: 80, initialPollMs: 2, maxPollMs: 10 } }),
         (err: unknown) =>
           err instanceof Error &&
           (err as NodeJS.ErrnoException).code === 'EPERM' &&
@@ -143,9 +144,9 @@ test('POSIX persistent EPERM (unified all-platform retry) still fails honestly a
           err.message.includes('still failed after'),
       )
       const waited = Date.now() - startedAt
-      assert.ok(waited >= 1_400, `unified semantics retry transient codes on POSIX too, bounded around 1.5s, actual ${waited}ms`)
+      assert.ok(waited >= 70, `unified semantics retry transient codes on POSIX too, actual ${waited}ms`)
       assert.ok(waited < 10_000, `backoff must be bounded and converge quickly, actual ${waited}ms`)
-      assert.ok(stub.mock.callCount() >= 20, `should keep retrying until the budget is exhausted, actual ${stub.mock.callCount()} calls`)
+      assert.ok(stub.mock.callCount() >= 8, `should keep retrying until the budget is exhausted, actual ${stub.mock.callCount()} calls`)
       assert.equal(await fsp.readFile(target, 'utf8').then(() => 'exists', () => 'missing'), 'missing', 'failed write must not fabricate a target')
       await assertNoTmpLeftovers(dir)
     })

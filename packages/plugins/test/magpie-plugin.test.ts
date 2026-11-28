@@ -1370,6 +1370,7 @@ test('magpie28: 受管技能 magpie 启动自举、停用即时消失（零幻�
     const loaded = await kernel.scopedSkills.loadSkillForConversation(1, { skillId: MAGPIE_SKILL_ID })
     assert.ok(loaded.text.includes('# Magpie Dynamic Model Gateway'))
 
+    await waitFor(() => kernel.plugins.activeTaskCount(MAGPIE) === 0)
     await kernel.plugins.disable(MAGPIE)
     assert.equal((await listAvailableIds()).includes(MAGPIE_SKILL_ID), false, '停用后不得残留 magpie 技能')
     await assert.rejects(

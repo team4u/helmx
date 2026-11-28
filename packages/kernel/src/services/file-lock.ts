@@ -53,11 +53,15 @@ const FRESH_LOCK_GRACE_MS = 1_500
  * Execute `fn` while holding a cross-process exclusive lock (`${path}.lock`).
  * Protocol-compatible with the CLI lock implementation so both sides queue and mutually exclude cleanly.
  */
-export async function withProcessFileLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+export async function withProcessFileLock<T>(
+  path: string,
+  fn: () => Promise<T>,
+  options?: { waitMs?: number; pollMs?: number; settleGraceMs?: number },
+): Promise<T> {
   return withCrossProcessFileLock(`${path}.lock`, fn, {
-    waitMs: PROCESS_LOCK_WAIT_MS,
-    pollMs: PROCESS_LOCK_POLL_MS,
-    settleGraceMs: FRESH_LOCK_GRACE_MS,
+    waitMs: options?.waitMs ?? PROCESS_LOCK_WAIT_MS,
+    pollMs: options?.pollMs ?? PROCESS_LOCK_POLL_MS,
+    settleGraceMs: options?.settleGraceMs ?? FRESH_LOCK_GRACE_MS,
     onBusy: (lockFile) => new Error(`timed out waiting for concurrent file lock (${lockFile})`),
     onCorrupt: (lockFile) => new Error(`corrupt lock file content (${lockFile})`),
     onError: (lockFile, error, phase) => {

@@ -128,7 +128,7 @@ const META = (name: string) => `export const meta = { name: "${name}", descripti
 // 确定性 API 拒绝
 // ---------------------------------------------------------------------------
 
-describe('workflow determinism', () => {
+describe('workflow determinism', { concurrency: 4, timeout: 60_000 }, () => {
   it('rejects Date.now / Math.random / new Date / new globalThis.Date / eval / Function', timeout, async () => {
     const probes = [
       'return Date.now()',
@@ -258,7 +258,7 @@ describe('workflow meta', () => {
 // pipeline / parallel / concurrency
 // ---------------------------------------------------------------------------
 
-describe('workflow orchestration', () => {
+describe('workflow orchestration', { concurrency: 4, timeout: 60_000 }, () => {
   it('pipeline has no per-stage barrier: early items reach stage 2 before slow stage-1 siblings', timeout, async () => {
     const events: string[] = []
     const host = makeFakeHost({
@@ -382,7 +382,7 @@ describe('workflow orchestration', () => {
 // agent schema 与 gate
 // ---------------------------------------------------------------------------
 
-describe('workflow agent schema and gate', () => {
+describe('workflow agent schema and gate', { concurrency: 4, timeout: 60_000 }, () => {
   it('validates structured output against the schema (failure surfaces as null)', timeout, async () => {
     const host = makeFakeHost({
       agentResult: () => 'not json at all',
@@ -481,7 +481,7 @@ describe('workflow agent schema and gate', () => {
 // journal 重放（agent）
 // ---------------------------------------------------------------------------
 
-describe('workflow journal replay (agent)', () => {
+describe('workflow journal replay (agent)', { concurrency: 4, timeout: 60_000 }, () => {
   it('replays the matching prefix and breaks the chain on mismatch', timeout, async () => {
     const entries: WorkflowJournalEntry[] = []
     const append = (e: JournalWriteInput) => {
@@ -592,7 +592,7 @@ describe('workflow journal replay (agent)', () => {
 // action 原语与账本
 // ---------------------------------------------------------------------------
 
-describe('workflow action primitive', () => {
+describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () => {
   it('action results replay from journal without re-execution (side-effect safety)', timeout, async () => {
     const { host, getCount } = makeCountingActionHost()
     const appends: JournalWriteInput[] = []
@@ -1358,7 +1358,7 @@ function makeServiceHost(options: { actionFail?: boolean } = {}): WorkflowServic
   return host
 }
 
-describe('WorkflowService', () => {
+describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-service-'))
 
   it('新 run 缺少目标会话时显式 400；resume 复用原 run 会话并拒绝改投', timeout, async () => {
@@ -1807,10 +1807,11 @@ describe('WorkflowService', () => {
   })
 
   it('saved-name symlink escaping the workflows dir is rejected', timeout, async () => {
-    const service = new WorkflowService({ dataDir, host: makeServiceHost(), kv: makeStateStore() })
-    const dir = join(dataDir, 'workflows')
+    const wfDataDir = mkdtempSync(join(tmpdir(), 'wf-symlink-'))
+    const service = new WorkflowService({ dataDir: wfDataDir, host: makeServiceHost(), kv: makeStateStore() })
+    const dir = join(wfDataDir, 'workflows')
     mkdirSync(dir, { recursive: true })
-    const outside = join(dataDir, 'outside.js')
+    const outside = join(wfDataDir, 'outside.js')
     writeFileSync(outside, META('outside') + 'return 1')
     const link = join(dir, 'escape.js')
     try {
@@ -1819,41 +1820,50 @@ describe('WorkflowService', () => {
       symlinkSync(outside, link)
       await assert.rejects(() => service.run({ conversationId: 1, name: 'escape' }), /symlink|invalid|unreadable/)
     } finally {
-      rmSync(link, { force: true })
-      rmSync(outside, { force: true })
+      await service.close()
+      rmSync(wfDataDir, { recursive: true, force: true })
     }
-    await service.close()
   })
 
   it('list() only exposes saved workflows with meta declarations', timeout, async () => {
+    const wfDataDir = mkdtempSync(join(tmpdir(), 'wf-list-'))
     const host = makeServiceHost()
-    const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
-    const dir = join(dataDir, 'workflows')
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'good.js'), META('good') + 'return 1', 'utf-8')
-    writeFileSync(join(dir, 'plain.js'), 'console.log("not a workflow")', 'utf-8')
-    writeFileSync(join(dir, 'weird name.js'), META('weird') + 'return 1', 'utf-8')
-    const items = service.list()
-    assert.equal(items.length, 1)
-    assert.equal(items[0]!.name, 'good')
-    await service.close()
+    const service = new WorkflowService({ dataDir: wfDataDir, host, kv: makeStateStore() })
+    try {
+      const dir = join(wfDataDir, 'workflows')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'good.js'), META('good') + 'return 1', 'utf-8')
+      writeFileSync(join(dir, 'plain.js'), 'console.log("not a workflow")', 'utf-8')
+      writeFileSync(join(dir, 'weird name.js'), META('weird') + 'return 1', 'utf-8')
+      const items = service.list()
+      assert.equal(items.length, 1)
+      assert.equal(items[0]!.name, 'good')
+    } finally {
+      await service.close()
+      rmSync(wfDataDir, { recursive: true, force: true })
+    }
   })
 
   it('savedName only appears in runs launched by saved name（inline script runs do not carry it）', timeout, async () => {
+    const wfDataDir = mkdtempSync(join(tmpdir(), 'wf-saved-name-'))
     const host = makeServiceHost()
-    const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
-    const dir = join(dataDir, 'workflows')
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'rerun-me.js'), META('rerun-me') + 'return 7', 'utf-8')
+    const service = new WorkflowService({ dataDir: wfDataDir, host, kv: makeStateStore() })
+    try {
+      const dir = join(wfDataDir, 'workflows')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'rerun-me.js'), META('rerun-me') + 'return 7', 'utf-8')
 
-    const byName = await service.run({ conversationId: 1, name: 'rerun-me' })
-    await service.wait(byName.id)
-    assert.equal(service.getRun(byName.id).savedName, 'rerun-me')
+      const byName = await service.run({ conversationId: 1, name: 'rerun-me' })
+      await service.wait(byName.id)
+      assert.equal(service.getRun(byName.id).savedName, 'rerun-me')
 
-    const inline = await service.run({ conversationId: 1, script: META('inline') + 'return 8' })
-    await service.wait(inline.id)
-    assert.equal(service.getRun(inline.id).savedName, undefined)
-    await service.close()
+      const inline = await service.run({ conversationId: 1, script: META('inline') + 'return 8' })
+      await service.wait(inline.id)
+      assert.equal(service.getRun(inline.id).savedName, undefined)
+    } finally {
+      await service.close()
+      rmSync(wfDataDir, { recursive: true, force: true })
+    }
   })
 
   it('progress timeline is persisted periodically, not only at terminal state', timeout, async () => {

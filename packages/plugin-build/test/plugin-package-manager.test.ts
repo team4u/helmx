@@ -1184,7 +1184,7 @@ test('createPackageRunner: routes npm through resolveNpmCommand (Windows-safe), 
           store: env.store,
           host: env.host,
           runner: timeoutRunner,
-          commandTimeoutMs: 3_000,
+          commandTimeoutMs: 800,
         })
         await assert.rejects(
           mgr.install('npm:hanging-plugin'),

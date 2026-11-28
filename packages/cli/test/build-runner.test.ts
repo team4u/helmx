@@ -12,7 +12,7 @@
  *
  * Runner: node:test; every test sets an explicit timeout: 60_000.
  */
-import test from 'node:test'
+import test, { describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -677,6 +677,7 @@ function runChildAsync(
   })
 }
 
+describe('shard-worker subprocesses', { concurrency: 2, timeout: 60_000 }, () => {
 test('shard-worker: isolates bare top-level before/after/afterEach per file and records per-file timings', { timeout: 60_000 }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'helmx-shard-worker-'))
   try {
@@ -944,6 +945,7 @@ test('observes clean Notification descriptor, console, and DOM after prior file'
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
 })
 
 test('tsx-cache-hygiene: prunes bloated hash cache entries above threshold while preserving .pipe sockets', { timeout: 60_000 }, () => {
@@ -1398,9 +1400,10 @@ test('safe-test-assert: compares raw values before sanitizing (no false passes o
   assert.ok(elapsedMs < 500, `safe-test-assert deep regression checks took ${elapsedMs.toFixed(1)}ms (>500ms)`)
 })
 
+describe('test-suites subprocesses', { concurrency: 3, timeout: 60_000 }, () => {
 test('test-suites: fails non-zero when a test calls process.exit(0) early across IPC, static shard-worker, and isolated-direct paths', { timeout: 60_000 }, async () => {
   // Lives at repo root (not node_modules/, which Node's `--test` ignores) and cleaned up in finally.
-  const fixtureDir = path.join(repoRoot, `.helmx-runner-fixtures-${process.pid}-${Date.now()}`)
+  const fixtureDir = path.join(repoRoot, `.helmx-runner-fixtures-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
   mkdirSync(fixtureDir, { recursive: true })
   const rel = (name: string) => path.relative(repoRoot, path.join(fixtureDir, name))
   try {
@@ -1511,6 +1514,93 @@ test('test-suites --package: every workspace package with test/ uses unified run
   assert.equal(traversalPkg.status, 2, `path traversal --package must exit 2: ${traversalPkg.stderr}`)
   assert.equal(protocolRes.status, 0, `--package protocol failed:\n${protocolRes.stderr}\n${protocolRes.stdout}`)
   assert.match(protocolRes.stderr, /\[test-suites\] suite package\(protocol\):/)
+})
+
+test('test-suites --force-process-isolation: runs every file as --test-isolation=process without DOM preload, isolates globals, propagates failures, and is wired in package.json + CI', { timeout: 60_000 }, async () => {
+  // Verify package.json script and scheduled/dispatch CI job wiring
+  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+    scripts?: Record<string, string>
+  }
+  assert.equal(rootPkg.scripts?.['test:isolated'], 'node scripts/test-suites.mjs all --force-process-isolation')
+
+  const ciYml = readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8')
+  assert.ok(ciYml.includes('schedule:'), 'ci.yml must include a scheduled trigger for full process isolation')
+  assert.ok(ciYml.includes('workflow_dispatch:'), 'ci.yml must allow manual workflow_dispatch runs')
+  assert.ok(ciYml.includes('pnpm build && pnpm test:isolated'), 'ci.yml must run pnpm build && pnpm test:isolated')
+  assert.ok(ciYml.includes("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"))
+
+  const testSuitesScript = path.join(repoRoot, 'scripts', 'test-suites.mjs')
+  const env2: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '2' }
+  delete env2.NODE_TEST_CONTEXT
+  const env1: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
+  delete env1.NODE_TEST_CONTEXT
+
+  // Fixture dir at repo root (not node_modules/) to verify isolation, zero DOM preload, and failure propagation
+  const fixtureDir = path.join(repoRoot, `.helmx-iso-mode-fixtures-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+  mkdirSync(fixtureDir, { recursive: true })
+  const rel = (name: string) => path.relative(repoRoot, path.join(fixtureDir, name))
+  try {
+    writeFileSync(
+      path.join(fixtureDir, 'leaker.test.ts'),
+      `import test from 'node:test'
+import assert from 'node:assert/strict'
+test('leaks global and checks no dom preload', { timeout: 60_000 }, () => {
+  assert.equal(typeof (globalThis as Record<string, unknown>).document, 'undefined')
+  ;(globalThis as Record<string, unknown>).__HELMX_FORCE_ISO_LEAK__ = 'leaked'
+})
+`,
+    )
+    writeFileSync(
+      path.join(fixtureDir, 'observer.test.ts'),
+      `import test from 'node:test'
+import assert from 'node:assert/strict'
+test('observes fresh isolated process without prior global leak or dom preload', { timeout: 60_000 }, () => {
+  assert.equal(typeof (globalThis as Record<string, unknown>).document, 'undefined')
+  assert.equal((globalThis as Record<string, unknown>).__HELMX_FORCE_ISO_LEAK__, undefined)
+})
+`,
+    )
+    writeFileSync(
+      path.join(fixtureDir, 'failing.test.ts'),
+      `import test from 'node:test'
+import assert from 'node:assert/strict'
+test('fails cleanly', { timeout: 60_000 }, () => { assert.equal(1, 2) })
+`,
+    )
+
+    const env4: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '4' }
+    delete env4.NODE_TEST_CONTEXT
+    const [pkgIsoRes, isoPairRes, failRes] = await Promise.all([
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--package', 'plugin-client', '--force-process-isolation'],
+        { cwd: repoRoot, env: env4 },
+      ),
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--files', rel('leaker.test.ts'), rel('observer.test.ts'), '--force-process-isolation'],
+        { cwd: repoRoot, env: env1 },
+      ),
+      runChildAsync(
+        process.execPath,
+        [testSuitesScript, '--files', rel('observer.test.ts'), rel('failing.test.ts'), '--force-process-isolation'],
+        { cwd: repoRoot, env: env2 },
+      ),
+    ])
+
+    assert.equal(pkgIsoRes.status, 0, `--package plugin-client --force-process-isolation failed:\n${pkgIsoRes.stderr}\n${pkgIsoRes.stdout}`)
+    assert.match(pkgIsoRes.stderr, /\[test-suites\] schedule \(force-process-isolation,/, `missing force-process-isolation schedule log:\n${pkgIsoRes.stderr}`)
+    assert.match(pkgIsoRes.stderr, /isolated=5\(--test-isolation=process\)/, `missing process-isolation shard count:\n${pkgIsoRes.stderr}`)
+    assert.doesNotMatch(pkgIsoRes.stderr, /astCache=|dom-shared=|node-shared=/, `force-process-isolation must bypass AST pooling:\n${pkgIsoRes.stderr}`)
+
+    assert.equal(isoPairRes.status, 0, `isolated pair must pass cleanly:\n${isoPairRes.stderr}\n${isoPairRes.stdout}`)
+    assert.match(isoPairRes.stderr, /isolated=2\(--test-isolation=process\)/)
+
+    assert.notEqual(failRes.status, 0, `failing test must exit non-zero under --force-process-isolation:\n${failRes.stderr}`)
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true })
+  }
+})
 })
 
 test('test-runtime: suiteTimeoutMs, pnpmFallbackNodePath, buildTestWorkerEnv, SIGNAL_EXIT_CODES, and formatDiag preserve all runner contracts', { timeout: 60_000 }, () => {
@@ -1755,88 +1845,4 @@ test('test-tiers: single tier metadata module exports frozen disjoint suites and
   assert.equal(PACKAGE_TIERS['kernel'], 'integration')
   assert.equal(PACKAGE_TIERS['cli/test/launcher'], 'integration')
   assert.equal(PACKAGE_TIERS['env-io/test/update'], 'integration')
-})
-
-test('test-suites --force-process-isolation: runs every file as --test-isolation=process without DOM preload, isolates globals, propagates failures, and is wired in package.json + CI', { timeout: 60_000 }, async () => {
-  // Verify package.json script and scheduled/dispatch CI job wiring
-  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
-    scripts?: Record<string, string>
-  }
-  assert.equal(rootPkg.scripts?.['test:isolated'], 'node scripts/test-suites.mjs all --force-process-isolation')
-
-  const ciYml = readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8')
-  assert.ok(ciYml.includes('schedule:'), 'ci.yml must include a scheduled trigger for full process isolation')
-  assert.ok(ciYml.includes('workflow_dispatch:'), 'ci.yml must allow manual workflow_dispatch runs')
-  assert.ok(ciYml.includes('pnpm build && pnpm test:isolated'), 'ci.yml must run pnpm build && pnpm test:isolated')
-  assert.ok(ciYml.includes("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"))
-
-  const testSuitesScript = path.join(repoRoot, 'scripts', 'test-suites.mjs')
-  const env2: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '2' }
-  delete env2.NODE_TEST_CONTEXT
-  const env1: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
-  delete env1.NODE_TEST_CONTEXT
-
-  // Fixture dir at repo root (not node_modules/) to verify isolation, zero DOM preload, and failure propagation
-  const fixtureDir = path.join(repoRoot, `.helmx-iso-mode-fixtures-${process.pid}-${Date.now()}`)
-  mkdirSync(fixtureDir, { recursive: true })
-  const rel = (name: string) => path.relative(repoRoot, path.join(fixtureDir, name))
-  try {
-    writeFileSync(
-      path.join(fixtureDir, 'leaker.test.ts'),
-      `import test from 'node:test'
-import assert from 'node:assert/strict'
-test('leaks global and checks no dom preload', { timeout: 60_000 }, () => {
-  assert.equal(typeof (globalThis as Record<string, unknown>).document, 'undefined')
-  ;(globalThis as Record<string, unknown>).__HELMX_FORCE_ISO_LEAK__ = 'leaked'
-})
-`,
-    )
-    writeFileSync(
-      path.join(fixtureDir, 'observer.test.ts'),
-      `import test from 'node:test'
-import assert from 'node:assert/strict'
-test('observes fresh isolated process without prior global leak or dom preload', { timeout: 60_000 }, () => {
-  assert.equal(typeof (globalThis as Record<string, unknown>).document, 'undefined')
-  assert.equal((globalThis as Record<string, unknown>).__HELMX_FORCE_ISO_LEAK__, undefined)
-})
-`,
-    )
-    writeFileSync(
-      path.join(fixtureDir, 'failing.test.ts'),
-      `import test from 'node:test'
-import assert from 'node:assert/strict'
-test('fails cleanly', { timeout: 60_000 }, () => { assert.equal(1, 2) })
-`,
-    )
-
-    const [protocolRes, isoPairRes, failRes] = await Promise.all([
-      runChildAsync(
-        process.execPath,
-        [testSuitesScript, '--package', 'protocol', '--force-process-isolation'],
-        { cwd: repoRoot, env: env2 },
-      ),
-      runChildAsync(
-        process.execPath,
-        [testSuitesScript, '--files', rel('leaker.test.ts'), rel('observer.test.ts'), '--force-process-isolation'],
-        { cwd: repoRoot, env: env1 },
-      ),
-      runChildAsync(
-        process.execPath,
-        [testSuitesScript, '--files', rel('observer.test.ts'), rel('failing.test.ts'), '--force-process-isolation'],
-        { cwd: repoRoot, env: env2 },
-      ),
-    ])
-
-    assert.equal(protocolRes.status, 0, `--package protocol --force-process-isolation failed:\n${protocolRes.stderr}\n${protocolRes.stdout}`)
-    assert.match(protocolRes.stderr, /\[test-suites\] schedule \(force-process-isolation,/, `missing force-process-isolation schedule log:\n${protocolRes.stderr}`)
-    assert.match(protocolRes.stderr, /isolated=\d+\(--test-isolation=process\)/, `missing process-isolation shard count:\n${protocolRes.stderr}`)
-    assert.doesNotMatch(protocolRes.stderr, /astCache=|dom-shared=|node-shared=/, `force-process-isolation must bypass AST pooling:\n${protocolRes.stderr}`)
-
-    assert.equal(isoPairRes.status, 0, `isolated pair must pass cleanly:\n${isoPairRes.stderr}\n${isoPairRes.stdout}`)
-    assert.match(isoPairRes.stderr, /isolated=2\(--test-isolation=process\)/)
-
-    assert.notEqual(failRes.status, 0, `failing test must exit non-zero under --force-process-isolation:\n${failRes.stderr}`)
-  } finally {
-    rmSync(fixtureDir, { recursive: true, force: true })
-  }
 })

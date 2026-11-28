@@ -33,6 +33,45 @@ const NON_NEGATIVE_KEYS = [
 const BOUND_KEYS = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum'] as const
 
 const compiledCache = new WeakMap<object, CompiledValidator>()
+const MAX_STRUCTURAL_SCHEMA_CACHE = 512
+const structuralCache = new Map<string, CompiledValidator>()
+
+/**
+ * Build a structural cache key for pure acyclic JSON schemas so inline schema literals recreated
+ * across `definePlugin(ctx)` calls share validation & TypeBox JIT compilation without skipping checks
+ * on cyclic or non-plain-JSON inputs.
+ */
+function canonicalSchemaKey(node: unknown, seen = new Set<object>()): string | undefined {
+  if (node === null || typeof node === 'boolean' || typeof node === 'string') {
+    return JSON.stringify(node)
+  }
+  if (typeof node === 'number') {
+    return Number.isFinite(node) ? String(node) : undefined
+  }
+  if (typeof node !== 'object' || seen.has(node)) return undefined
+  seen.add(node)
+  try {
+    if (Array.isArray(node)) {
+      const items: string[] = []
+      for (let i = 0; i < node.length; i += 1) {
+        const k = canonicalSchemaKey(node[i], seen)
+        if (k === undefined) return undefined
+        items.push(k)
+      }
+      return `[${items.join(',')}]`
+    }
+    if (!isPlainObject(node)) return undefined
+    const entries: string[] = []
+    for (const prop of Object.keys(node)) {
+      const k = canonicalSchemaKey(node[prop], seen)
+      if (k === undefined) return undefined
+      entries.push(`${JSON.stringify(prop)}:${k}`)
+    }
+    return `{${entries.join(',')}}`
+  } finally {
+    seen.delete(node)
+  }
+}
 
 function invalidSchemaError(schema: unknown, reason: string): HelmxError {
   return new HelmxError('invalid_plugin_schema', `JSON Schema compilation failed: ${reason}`, 500, { schema })
@@ -140,6 +179,18 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
   const cached = compiledCache.get(schema)
   if (cached) return cached
 
+  const structuralKey = canonicalSchemaKey(schema)
+  if (structuralKey !== undefined) {
+    const structuralHit = structuralCache.get(structuralKey)
+    if (structuralHit) {
+      // Refresh LRU position and bind to WeakMap so subsequent hits on this object skip stringification.
+      structuralCache.delete(structuralKey)
+      structuralCache.set(structuralKey, structuralHit)
+      compiledCache.set(schema, structuralHit)
+      return structuralHit
+    }
+  }
+
   assertValidSubschema(schema as JsonSchema, schema, '#', new Set<object>(), false)
   let validator: CompiledValidator
   try {
@@ -162,6 +213,13 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
     }
   }
   compiledCache.set(schema, validator)
+  if (structuralKey !== undefined) {
+    if (structuralCache.size >= MAX_STRUCTURAL_SCHEMA_CACHE) {
+      const oldest = structuralCache.keys().next().value
+      if (oldest !== undefined) structuralCache.delete(oldest)
+    }
+    structuralCache.set(structuralKey, validator)
+  }
   return validator
 }
 

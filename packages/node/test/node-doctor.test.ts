@@ -200,25 +200,53 @@ test('createNodeDaemon: register and heartbeat include real health snapshots', {
  * abort/timeout kill windows while the runner waits on pipe drain); parent exits after 1s
  * leaving the grandchild holding the pipe fd open to simulate a wedged descendant hang.
  */
-const ORPHAN_PROGRAM = [
-  "const cp = require('node:child_process');",
-  "const childCode = 'const t0 = Date.now(); setInterval(() => { if (Date.now() - t0 > 5000) process.exit(0); process.stdout.write(String(Date.now() % 10)); }, 20);';",
-  "cp.spawn(process.execPath, ['-e', childCode], { stdio: ['ignore', 'inherit', 'inherit'], detached: true }).unref();",
-  "setTimeout(() => {}, 1000);",
-].join(' ');
+function makeOrphanProgram(pidFile: string): string {
+  return [
+    "const fs = require('node:fs');",
+    "const cp = require('node:child_process');",
+    "const childCode = 'const t0 = Date.now(); setInterval(() => { if (Date.now() - t0 > 5000) process.exit(0); process.stdout.write(String(Date.now() % 10)); }, 20);';",
+    "const child = cp.spawn(process.execPath, ['-e', childCode], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });",
+    `if (child.pid) fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+    'child.unref();',
+    'setTimeout(() => {}, 1000);',
+  ].join(' ');
+}
+
+async function killOrphanGrandchild(pidFile: string): Promise<void> {
+  const raw = await fs.readFile(pidFile, 'utf8').catch(() => '');
+  const pid = Number(raw.trim());
+  if (Number.isInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // already exited
+    }
+  }
+}
 
 test('envAbortExec 500ms drain guard does not hang when grandchild holds stdout open', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-node-drain-abort-');
-  const server = createNodeEnvRpcServer({ defaultCwd: dir, abortDrainGraceMs: 200 });
+  const pidFile = path.join(dir, 'grandchild.pid');
+  let markFirstOutput: (() => void) | undefined;
+  const firstOutput = new Promise<void>((resolve) => {
+    markFirstOutput = resolve;
+  });
+  const server = createNodeEnvRpcServer({
+    defaultCwd: dir,
+    abortDrainGraceMs: 200,
+    onExecOutput: (ev) => {
+      if (ev.text.length > 0) markFirstOutput?.();
+    },
+  });
   try {
     const start = Date.now();
     const pending = server.envExec({
       execId: 'drain-abort',
-      command: [process.execPath, '-e', ORPHAN_PROGRAM],
+      command: [process.execPath, '-e', makeOrphanProgram(pidFile)],
       timeout: 60,
     });
-    // Wait for parent to spawn grandchild and exit while grandchild keeps writing to pipe
-    await delay(300);
+    // Wait until detached grandchild starts writing to the pipe while still holding stdout open.
+    await firstOutput;
     assert.equal(server.getActiveExecCount(), 1, 'exec should still be active while grandchild holds pipe open');
     await server.envAbortExec('drain-abort');
     const result = await pending;
@@ -229,24 +257,26 @@ test('envAbortExec 500ms drain guard does not hang when grandchild holds stdout 
       assert.match(result.error.message, /aborted|drain/i);
     }
     assert.ok(elapsed < 10_000, `abort should settle within drain grace period (actual ${elapsed}ms)`);
-    // dispose must not hang
+    // dispose must not hang while grandchild still holds pipe open
     const disposeStart = Date.now();
     await server.dispose();
     assert.ok(Date.now() - disposeStart < 10_000, 'dispose must not hang');
   } finally {
     await server.dispose();
+    await killOrphanGrandchild(pidFile);
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
 
 test('command timeout drain guard forces timeout settlement without hanging dispose', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-node-drain-timeout-');
+  const pidFile = path.join(dir, 'grandchild.pid');
   const server = createNodeEnvRpcServer({ defaultCwd: dir, abortDrainGraceMs: 200 });
   try {
     const start = Date.now();
     const result = await server.envExec({
       execId: 'drain-timeout',
-      command: [process.execPath, '-e', ORPHAN_PROGRAM],
+      command: [process.execPath, '-e', makeOrphanProgram(pidFile)],
       timeout: 1, // 1s timeout + 200ms drain grace
     });
     const elapsed = Date.now() - start;
@@ -261,6 +291,7 @@ test('command timeout drain guard forces timeout settlement without hanging disp
     assert.ok(Date.now() - disposeStart < 10_000, 'dispose must not hang');
   } finally {
     await server.dispose();
+    await killOrphanGrandchild(pidFile);
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

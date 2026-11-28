@@ -67,7 +67,7 @@ export async function listScopedSkills(
 }
 
 export interface ScopedSkillServiceDeps {
-  readonly skills: Pick<SkillService, 'list' | 'readFile'>
+  readonly skills: Pick<SkillService, 'list' | 'readFile'> & Partial<Pick<SkillService, 'get'>>
   readonly profiles: Pick<ProfileService, 'get'>
   readonly getConversation: (conversationId: number) => ConversationSummary
   readonly executionEnv: (nodeId: string, cwd: string) => ExecutionEnv
@@ -233,7 +233,10 @@ export class ScopedSkillService {
     cwd: string
     authorize?: (skill: SkillSummary) => void
   }): Promise<{ text: string }> {
-    const hubSkill = (await this.deps.skills.list()).find((skill) => skill.id === params.skillId)
+    const hubSkill =
+      this.deps.skills.get !== undefined
+        ? await this.deps.skills.get(params.skillId)
+        : (await this.deps.skills.list()).find((skill) => skill.id === params.skillId)
     if (hubSkill !== undefined) {
       params.authorize?.(hubSkill)
       return { text: await this.deps.skills.readFile(params.skillId, params.path) }

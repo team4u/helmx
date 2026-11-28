@@ -332,7 +332,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   //    (`onError` here hands the original object through unchanged, as callers reading `code` rely on.)
   const restoreRm2 = stubRmFailures(t, (file) => file.endsWith('.stale'), 'EBUSY');
   await assert.rejects(
-    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, isAlive, onError: (_file, error) => error as Error }),
+    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, removeRetryMs: 40, isAlive, onError: (_file, error) => error as Error }),
     (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.equal((error as NodeJS.ErrnoException).code, 'ENOSPC', 'annotation keeps the original errno code');
@@ -350,7 +350,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   // 3. The stale lock was removed but the marker cannot be deleted: explicit failure naming the marker.
   const restoreRm3 = stubRmFailures(t, (file) => file.endsWith('.stale'), 'EBUSY');
   await assert.rejects(
-    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, isAlive }),
+    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, removeRetryMs: 40, isAlive }),
     (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /^stale lock removed but the break marker cannot be deleted \(.*\.stale: EBUSY: stubbed unlink failure/);
@@ -364,6 +364,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   await assert.rejects(
     withCrossProcessFileLock(lockPath, async () => 'never', {
       waitMs: 0,
+      removeRetryMs: 40,
       isAlive,
       onError: (file, error, phase) => new Error(`${phase}:${(error as NodeJS.ErrnoException).code}:${path.basename(file)}`),
     }),
@@ -382,6 +383,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   await assert.rejects(
     withCrossProcessFileLock(lockPath, async () => 'never', {
       waitMs: 0,
+      removeRetryMs: 40,
       isAlive,
       beforeStaleRemoval: async () => {
         throw new Error('hook exploded');
@@ -410,7 +412,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   await fsp.writeFile(liveMarker, `${process.pid} busy\n`, 'utf8');
   const restoreRm5 = stubRmFailures(t, (file) => file === lockPath, 'EBUSY');
   await assert.rejects(
-    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, pollMs: 5, settleGraceMs: 80, isAlive }),
+    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, pollMs: 5, settleGraceMs: 80, removeRetryMs: 40, isAlive }),
     (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /^stale-lock recovery is in progress \(.*live-uuid\.stale \(pid \d+, \d+(ms|s|m|h|d) old\)\)/);

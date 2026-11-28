@@ -217,6 +217,8 @@ export function parseModelRef(ref: string): ModelRefParts {
  * `disabledModels`: `providerId ->` explicitly disabled model IDs (does not change `available`; marked `disabled` in
  * catalog and filtered during conversation model resolution).
  */
+const thinkingLevelsCache = new WeakMap<object, readonly string[]>()
+
 export async function listModelCatalog(
   models: Models,
   defaults?: {
@@ -230,8 +232,11 @@ export async function listModelCatalog(
 ): Promise<ModelCatalog> {
   const entries: ModelCatalogEntry[] = []
   const thinkingLevels: Record<string, string[]> = {}
-  for (const provider of models.getProviders()) {
-    const auth = await models.checkAuth(provider.id)
+  const providers = models.getProviders()
+  const authResults = await Promise.all(providers.map((provider) => models.checkAuth(provider.id)))
+  for (let i = 0; i < providers.length; i += 1) {
+    const provider = providers[i]!
+    const auth = authResults[i]
     const disabled = defaults?.disabledModels?.[provider.id]
     for (const model of models.getModels(provider.id)) {
       const contextWindow = knownContextWindowOf(model)
@@ -242,7 +247,12 @@ export async function listModelCatalog(
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(disabled !== undefined && disabled.includes(model.id) ? { disabled: true } : {}),
       })
-      thinkingLevels[`${provider.id}/${model.id}`] = [...getSupportedThinkingLevels(model)]
+      let levels = thinkingLevelsCache.get(model)
+      if (levels === undefined) {
+        levels = [...getSupportedThinkingLevels(model)]
+        thinkingLevelsCache.set(model, levels)
+      }
+      thinkingLevels[`${provider.id}/${model.id}`] = [...levels]
     }
   }
   return {
