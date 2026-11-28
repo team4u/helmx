@@ -8,11 +8,13 @@
  * configs intact for retry or uninstall.
  */
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { atomicWriteFile } from './atomic-write.js';
 import { killProcessTree } from './node-shell-config-io.js';
+import { getEnvEntry } from './process-env.js';
 
 /**
  * Product-specific service identity and invocation. `cliArgs` typically runs the product's CLI in
@@ -39,6 +41,8 @@ export interface ServiceSpecOptions {
   platform?: NodeJS.Platform;
   /** Node executable path (defaults to `process.execPath`). */
   nodePath?: string;
+  /** Invoking shell PATH snapshot written into macOS launchd / Linux systemd service definitions. */
+  envPath?: string;
   /** Product CLI entrypoint (compiled `cli.js` or source `cli.ts`). */
   cliEntryPath: string;
   dataDir: string;
@@ -50,6 +54,10 @@ export interface ServiceSpecOptions {
 
 export interface ServiceSpec {
   platform: NodeJS.Platform;
+  /** Node executable path written into the service definition. */
+  nodePath: string;
+  /** PATH snapshot written into the service definition (omitted on Windows or when unset). */
+  envPath?: string;
   /** Local copy stored inside `dataDir`. */
   configPath: string;
   /** OS-active service definition path (launchd plist / systemd unit / Windows task XML). */
@@ -141,6 +149,14 @@ export const defaultServiceExec: ServiceExec = {
   },
 };
 
+const XML_ENTITY_MAP: Readonly<Record<string, string>> = {
+  lt: '<',
+  gt: '>',
+  amp: '&',
+  apos: "'",
+  quot: '"',
+};
+
 function escapeXml(unsafe: string): string {
   return unsafe.replace(/[<>&'"]/g, (c) => {
     switch (c) {
@@ -160,17 +176,133 @@ function escapeXml(unsafe: string): string {
   });
 }
 
+function unescapeXml(escaped: string): string {
+  // Single-pass replacement ensures literal `&amp;lt;` decodes to `&lt;`, never `<`.
+  return escaped.replace(/&(lt|gt|amp|apos|quot);/g, (match, name: string) => XML_ENTITY_MAP[name] ?? match);
+}
+
+function assertNoControlChars(value: string, label: string): void {
+  if (/[\x00-\x1f\x7f]/.test(value)) {
+    throw new Error(`${label} must not contain control characters`);
+  }
+}
+
 /** Escape quotes, systemd `%` specifiers, and `$` env expansions for `ExecStart`. */
 function quoteSystemdArg(arg: string): string {
-  if (/[\x00-\x1f\x7f]/.test(arg)) throw new Error('service argument must not contain control characters');
+  assertNoControlChars(arg, 'service argument');
   const literal = arg.replaceAll('%', '%%').replaceAll('$', () => '$$');
   return /^[A-Za-z0-9@:,.+/_=-]+$/.test(literal) && literal !== ''
     ? literal
     : `"${literal.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
 }
 
+/** Format a systemd `Environment="KEY=VALUE"` assignment (`$` is literal in `Environment=`; `%`, `\`, `"` are escaped). */
+function formatSystemdEnvAssignment(key: string, value: string): string {
+  assertNoControlChars(value, `service ${key}`);
+  const escaped = value.replaceAll('%', '%%').replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+  return `Environment="${key}=${escaped}"`;
+}
+
+/** Extract the `PATH` snapshot configured in an installed launchd plist or systemd unit file. */
+function parseInstalledEnvPath(platform: NodeJS.Platform, content: string): string | undefined {
+  if (platform === 'darwin') {
+    const envDictMatch = content.match(/<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/);
+    if (!envDictMatch) return undefined;
+    const pathMatch = envDictMatch[1]!.match(/<key>PATH<\/key>\s*<string>([\s\S]*?)<\/string>/);
+    if (!pathMatch) return undefined;
+    const value = unescapeXml(pathMatch[1]!);
+    return value !== '' ? value : undefined;
+  }
+  if (platform === 'linux') {
+    const quotedMatches = [...content.matchAll(/^Environment="PATH=((?:\\.|[^"\\\n\r])*)"[ \t\r]*$/gm)];
+    const lastQuoted = quotedMatches[quotedMatches.length - 1];
+    if (lastQuoted !== undefined) {
+      const unquoted = lastQuoted[1]!.replace(/\\([\\"])/g, '$1').replaceAll('%%', '%');
+      return unquoted !== '' ? unquoted : undefined;
+    }
+    const unquotedMatches = [...content.matchAll(/^Environment=PATH=(\S+)[ \t\r]*$/gm)];
+    const lastUnquoted = unquotedMatches[unquotedMatches.length - 1];
+    if (lastUnquoted !== undefined) {
+      const value = lastUnquoted[1]!.replaceAll('%%', '%');
+      return value !== '' ? value : undefined;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+export interface ResolveStableNodePathOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  /** Override volatile directory roots skipped when scanning PATH (tests inject temp paths). */
+  ephemeralRoots?: readonly string[];
+}
+
+function expandEphemeralRoots(options: ResolveStableNodePathOptions): string[] {
+  const rawRoots = options.ephemeralRoots ?? [
+    os.tmpdir(),
+    options.env?.['TMPDIR'] ?? '',
+    options.env?.['XDG_RUNTIME_DIR'] ?? '',
+    '/tmp',
+  ];
+  const roots = new Set<string>();
+  for (const raw of rawRoots) {
+    if (!raw || !path.posix.isAbsolute(raw)) continue;
+    const lexical = path.posix.resolve(raw);
+    roots.add(lexical);
+    try {
+      roots.add(path.posix.resolve(fs.realpathSync.native(lexical)));
+    } catch {
+      // Root may not exist on disk; lexical prefix exclusion still applies.
+    }
+  }
+  return [...roots];
+}
+
+function isUnderAnyRoot(candidate: string, roots: readonly string[]): boolean {
+  return roots.some((root) => (root === '/' ? true : candidate === root || candidate.startsWith(`${root}/`)));
+}
+
+/**
+ * Prefer a stable `node` entrypoint on `PATH` (e.g. `/opt/homebrew/bin/node`) over a versioned
+ * `process.execPath` inside Homebrew's Cellar, only replacing when it resolves to the same binary
+ * and does not live inside a volatile session directory (such as `fnm_multishells`).
+ */
+export function resolveStableNodePath(
+  execPath: string,
+  envPath: string | undefined,
+  options: ResolveStableNodePathOptions = {},
+): string {
+  const platform = options.platform ?? process.platform;
+  if (platform === 'win32' || !envPath) return execPath;
+
+  let canonicalExec: string;
+  try {
+    canonicalExec = fs.realpathSync.native(execPath);
+  } catch {
+    return execPath;
+  }
+
+  const ephemeralRoots = expandEphemeralRoots(options);
+  for (const rawDir of envPath.split(':')) {
+    if (!rawDir || !path.posix.isAbsolute(rawDir)) continue;
+    const candidate = path.posix.resolve(rawDir, 'node');
+    if (isUnderAnyRoot(candidate, ephemeralRoots)) continue;
+    try {
+      if (!fs.statSync(candidate).isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.realpathSync.native(candidate) === canonicalExec) {
+        return candidate;
+      }
+    } catch {
+      // Missing, broken symlink, or not executable; continue scanning PATH.
+    }
+  }
+  return execPath;
+}
+
 function quoteWindowsArg(arg: string): string {
-  if (/[\x00-\x1f\x7f]/.test(arg)) throw new Error('service argument must not contain control characters');
+  assertNoControlChars(arg, 'service argument');
   return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')}"`;
 }
 
@@ -180,6 +312,10 @@ export function renderServiceSpec(options: ServiceSpecOptions): ServiceSpec {
   const nodePath = options.nodePath ?? process.execPath;
   const home = options.serviceHome ?? os.homedir();
   const { cliEntryPath, dataDir, profile } = options;
+  const envPath = options.envPath !== undefined && options.envPath !== '' ? options.envPath : undefined;
+  if (envPath !== undefined && platform !== 'win32') {
+    assertNoControlChars(envPath, 'service PATH');
+  }
   // Rendered paths go into the TARGET platform's spec (systemd unit, launchd plist, schtasks argv),
   // so separators follow the injected platform, never the host (identical on real installations).
   const join = platform === 'win32' ? path.win32.join : path.posix.join;
@@ -188,6 +324,14 @@ export function renderServiceSpec(options: ServiceSpecOptions): ServiceSpec {
     const configPath = join(dataDir, 'service', `${profile.darwinLabel}.plist`);
     const targetPath = join(home, 'Library', 'LaunchAgents', `${profile.darwinLabel}.plist`);
     const programArgs = [nodePath, cliEntryPath, ...profile.cliArgs];
+    const envBlock =
+      envPath !== undefined
+        ? `  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>${escapeXml(envPath)}</string>
+  </dict>\n`
+        : '';
     const content = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -198,7 +342,7 @@ export function renderServiceSpec(options: ServiceSpecOptions): ServiceSpec {
   <array>
     ${programArgs.map((a) => `<string>${escapeXml(a)}</string>`).join('\n    ')}
   </array>
-  <key>RunAtLoad</key>
+${envBlock}  <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
@@ -211,6 +355,8 @@ export function renderServiceSpec(options: ServiceSpecOptions): ServiceSpec {
 `;
     return {
       platform: 'darwin',
+      nodePath,
+      ...(envPath !== undefined ? { envPath } : {}),
       configPath,
       targetPath,
       content,
@@ -234,7 +380,7 @@ export function renderServiceSpec(options: ServiceSpecOptions): ServiceSpec {
 </Task>
 `;
     return {
-      platform: 'win32', configPath, targetPath, content,
+      platform: 'win32', nodePath, configPath, targetPath, content,
       installCmd: ['schtasks', '/Create', '/F', '/TN', profile.winTask, '/XML', targetPath],
       uninstallCmd: ['schtasks', '/Delete', '/F', '/TN', profile.winTask],
       statusCmd: ['schtasks', '/Query', '/TN', profile.winTask, '/FO', 'CSV', '/NH'],
@@ -245,6 +391,7 @@ export function renderServiceSpec(options: ServiceSpecOptions): ServiceSpec {
     const configPath = join(dataDir, 'service', profile.linuxUnit);
     const targetPath = join(home, '.config', 'systemd', 'user', profile.linuxUnit);
     const execStart = [nodePath, cliEntryPath, ...profile.cliArgs].map(quoteSystemdArg).join(' ');
+    const envLine = envPath !== undefined ? `${formatSystemdEnvAssignment('PATH', envPath)}\n` : '';
     const content = `[Unit]
 Description=${profile.description}
 After=network.target
@@ -252,7 +399,7 @@ After=network.target
 [Service]
 Type=simple
 ExecStart=${execStart}
-Restart=always
+${envLine}Restart=always
 RestartSec=5
 
 [Install]
@@ -260,10 +407,12 @@ WantedBy=default.target
 `;
     return {
       platform: 'linux',
+      nodePath,
+      ...(envPath !== undefined ? { envPath } : {}),
       configPath,
       targetPath,
       content,
-      installCmd: ['systemctl', '--user', 'enable', '--now', profile.linuxUnit],
+      installCmd: ['systemctl', '--user', 'enable', profile.linuxUnit],
       uninstallCmd: ['systemctl', '--user', 'disable', '--now', profile.linuxUnit],
       statusCmd: ['systemctl', '--user', 'is-active', profile.linuxUnit],
     };
@@ -275,6 +424,12 @@ WantedBy=default.target
 export interface ServiceOperationOptions {
   platform?: NodeJS.Platform;
   nodePath?: string;
+  /** Override the PATH snapshot written during `installOsService`. */
+  envPath?: string;
+  /** Invoking shell environment used by `installOsService` to snapshot `PATH` and resolve stable `node`. */
+  env?: NodeJS.ProcessEnv;
+  /** Test-only override for volatile directories excluded when resolving `node` on `PATH`. */
+  ephemeralRoots?: readonly string[];
   /** Test-only override for running OS service commands without side effects. */
   execCommand?: ServiceExec;
   /** Service target root directory (defaults to `os.homedir()`; tests must inject a temp dir). */
@@ -284,6 +439,8 @@ export interface ServiceOperationOptions {
 export interface ServiceOperationResult {
   ok: boolean;
   platform: NodeJS.Platform;
+  nodePath?: string;
+  envPath?: string;
   configPath: string;
   targetPath?: string;
   content: string;
@@ -305,10 +462,59 @@ function assertCommandOk(command: readonly string[], result: { code: number | nu
   throw new Error(`${step}failed: ${describeFailure(command, result)}`);
 }
 
-function specOptionsOf(cliEntryPath: string, dataDir: string, profile: OsServiceProfile, options: ServiceOperationOptions): ServiceSpecOptions {
+function readOnlySpecOptionsOf(
+  cliEntryPath: string,
+  dataDir: string,
+  profile: OsServiceProfile,
+  options: ServiceOperationOptions,
+): ServiceSpecOptions {
   return {
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
     ...(options.nodePath !== undefined ? { nodePath: options.nodePath } : {}),
+    ...(options.serviceHome !== undefined ? { serviceHome: options.serviceHome } : {}),
+    cliEntryPath,
+    dataDir,
+    profile,
+  };
+}
+
+function resolveInstallEnvPath(platform: NodeJS.Platform, options: ServiceOperationOptions): string | undefined {
+  if (platform === 'win32') return undefined;
+  if (options.envPath !== undefined) return options.envPath;
+  if (options.env !== undefined) return getEnvEntry(options.env, 'PATH', platform);
+  if (platform === process.platform) return getEnvEntry(process.env, 'PATH', platform);
+  return undefined;
+}
+
+function resolveInstallNodePath(
+  platform: NodeJS.Platform,
+  envPath: string | undefined,
+  options: ServiceOperationOptions,
+): string | undefined {
+  if (options.nodePath !== undefined) return options.nodePath;
+  if (platform !== 'win32' && platform === process.platform) {
+    return resolveStableNodePath(process.execPath, envPath, {
+      platform,
+      env: options.env ?? process.env,
+      ...(options.ephemeralRoots !== undefined ? { ephemeralRoots: options.ephemeralRoots } : {}),
+    });
+  }
+  return undefined;
+}
+
+function installSpecOptionsOf(
+  cliEntryPath: string,
+  dataDir: string,
+  profile: OsServiceProfile,
+  options: ServiceOperationOptions,
+): ServiceSpecOptions {
+  const platform = options.platform ?? process.platform;
+  const envPath = resolveInstallEnvPath(platform, options);
+  const nodePath = resolveInstallNodePath(platform, envPath, options);
+  return {
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    ...(nodePath !== undefined ? { nodePath } : {}),
+    ...(envPath !== undefined ? { envPath } : {}),
     ...(options.serviceHome !== undefined ? { serviceHome: options.serviceHome } : {}),
     cliEntryPath,
     dataDir,
@@ -325,12 +531,10 @@ interface ServiceOperationContext {
 }
 
 function prepareServiceOperation(
-  cliEntryPath: string,
-  dataDir: string,
-  profile: OsServiceProfile,
+  specOptions: ServiceSpecOptions,
   options: ServiceOperationOptions,
 ): ServiceOperationContext {
-  const desc = renderServiceSpec(specOptionsOf(cliEntryPath, dataDir, profile, options));
+  const desc = renderServiceSpec(specOptions);
   return {
     exec: options.execCommand ?? defaultServiceExec,
     desc,
@@ -338,14 +542,14 @@ function prepareServiceOperation(
   };
 }
 
-/** Install and enable the OS service: render -> write copy -> write active path -> daemon-reload (linux) -> register. */
+/** Install and enable the OS service: render -> write copy -> write active path -> reload/restart -> register. */
 export async function installOsService(
   cliEntryPath: string,
   dataDir: string,
   profile: OsServiceProfile,
   options: ServiceOperationOptions = {},
 ): Promise<ServiceOperationResult> {
-  const { exec, desc, base } = prepareServiceOperation(cliEntryPath, dataDir, profile, options);
+  const { exec, desc, base } = prepareServiceOperation(installSpecOptionsOf(cliEntryPath, dataDir, profile, options), options);
 
   try {
     await fsp.mkdir(path.dirname(desc.configPath), { recursive: true });
@@ -371,11 +575,34 @@ export async function installOsService(
     const reloadCmd = ['systemctl', '--user', 'daemon-reload'];
     const reload = await exec.run(reloadCmd[0]!, reloadCmd.slice(1));
     assertCommandOk(reloadCmd, reload, 'systemd daemon-reload ');
+
+    const installResult = await exec.run(desc.installCmd[0]!, desc.installCmd.slice(1));
+    assertCommandOk(desc.installCmd, installResult, 'service registration ');
+
+    const restartCmd = ['systemctl', '--user', 'restart', profile.linuxUnit];
+    const restartResult = await exec.run(restartCmd[0]!, restartCmd.slice(1));
+    assertCommandOk(restartCmd, restartResult, 'service restart ');
+  } else if (desc.platform === 'darwin') {
+    const probe = await exec.run(desc.statusCmd[0]!, desc.statusCmd.slice(1));
+    if (probe.code === 0 && probe.timedOut !== true) {
+      const unloadResult = await exec.run(desc.uninstallCmd[0]!, desc.uninstallCmd.slice(1));
+      assertCommandOk(desc.uninstallCmd, unloadResult, 'service reload (unload) ');
+    }
+    const installResult = await exec.run(desc.installCmd[0]!, desc.installCmd.slice(1));
+    assertCommandOk(desc.installCmd, installResult, 'service registration ');
+  } else {
+    const installResult = await exec.run(desc.installCmd[0]!, desc.installCmd.slice(1));
+    assertCommandOk(desc.installCmd, installResult, 'service registration ');
   }
 
-  const installResult = await exec.run(desc.installCmd[0]!, desc.installCmd.slice(1));
-  assertCommandOk(desc.installCmd, installResult, 'service registration ');
-  return { ok: true, ...base, installed: true, message: `service installed (${desc.platform})` };
+  return {
+    ok: true,
+    ...base,
+    nodePath: desc.nodePath,
+    ...(desc.envPath !== undefined ? { envPath: desc.envPath } : {}),
+    installed: true,
+    message: `service installed (${desc.platform})`,
+  };
 }
 
 /**
@@ -388,7 +615,7 @@ export async function uninstallOsService(
   profile: OsServiceProfile,
   options: ServiceOperationOptions = {},
 ): Promise<ServiceOperationResult> {
-  const { exec, desc, base } = prepareServiceOperation(cliEntryPath, dataDir, profile, options);
+  const { exec, desc, base } = prepareServiceOperation(readOnlySpecOptionsOf(cliEntryPath, dataDir, profile, options), options);
 
   const uninstallResult = await exec.run(desc.uninstallCmd[0]!, desc.uninstallCmd.slice(1));
   if (uninstallResult.code !== 0 || uninstallResult.timedOut === true) {
@@ -414,6 +641,8 @@ export interface OsServiceStatus {
   installed: boolean | null;
   running: ServiceRunningState;
   platform: NodeJS.Platform;
+  /** PATH snapshot parsed from the active service file on macOS/Linux (if present). */
+  envPath?: string;
   configPath: string;
   targetPath: string;
   /** Raw platform status output and diagnostics. */
@@ -462,7 +691,7 @@ export async function getOsServiceStatus(
   profile: OsServiceProfile,
   options: ServiceOperationOptions = {},
 ): Promise<OsServiceStatus> {
-  const { exec, desc } = prepareServiceOperation(cliEntryPath, dataDir, profile, options);
+  const { exec, desc } = prepareServiceOperation(readOnlySpecOptionsOf(cliEntryPath, dataDir, profile, options), options);
   const base = { platform: desc.platform, configPath: desc.configPath, targetPath: desc.targetPath };
 
   const targetExists = await fsp
@@ -473,6 +702,21 @@ export async function getOsServiceStatus(
       throw new Error(`failed to stat platform service file (${desc.targetPath}): ${error instanceof Error ? error.message : String(error)}`);
     });
 
+  const diagnostics: string[] = [];
+  let envPath: string | undefined;
+  if (targetExists && (desc.platform === 'darwin' || desc.platform === 'linux')) {
+    try {
+      const rawContent = await fsp.readFile(desc.targetPath, 'utf8');
+      envPath = parseInstalledEnvPath(desc.platform, rawContent);
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        diagnostics.push(
+          `failed to read active service file (${desc.targetPath}): ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+
   const result = await exec.run(desc.statusCmd[0]!, desc.statusCmd.slice(1));
   const detail = `${result.stdout}${result.stderr}`.trim();
   const running = parseRunningState(desc.platform, result, profile.darwinLabel);
@@ -480,7 +724,6 @@ export async function getOsServiceStatus(
   const installed: boolean | null = desc.platform === 'linux'
     ? targetExists
     : result.code === 0 ? true : missing ? false : null;
-  const diagnostics: string[] = [];
   if (result.code === null || result.timedOut === true || (result.code !== 0 && running === 'unknown')) {
     diagnostics.push(`status query command failed: ${describeFailure(desc.statusCmd, result)}`);
   }
@@ -491,6 +734,7 @@ export async function getOsServiceStatus(
   return {
     installed,
     running,
+    ...(envPath !== undefined ? { envPath } : {}),
     ...base,
     ...(diagnostics.length > 0 ? { detail: [detail, ...diagnostics].filter((s) => s !== '').join('\n') } : detail !== '' ? { detail } : {}),
   };

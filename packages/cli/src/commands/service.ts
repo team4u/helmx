@@ -61,14 +61,24 @@ async function runServiceAction(action: ServiceAction, ctx: Parameters<NonNullab
   const dataDir = dataDirFlag !== undefined ? path.resolve(ctx.cwd, dataDirFlag) : ctx.dataDir
   const entry = resolveCliServiceEntry()
   if (action === 'install') {
-    const result = await installOsService(entry, dataDir, hubServiceProfile(dataDir, dataDirFlag))
+    const result = await installOsService(entry, dataDir, hubServiceProfile(dataDir, dataDirFlag), {
+      env: ctx.env,
+    })
     if (!result.ok) {
       throw new CliError(result.message, 'service_error', 1, { action, ...result })
     }
     if (ctx.json) {
       ctx.io.out(`${JSON.stringify({ action, ...result }, null, 2)}\n`)
     } else {
-      ctx.io.out(`${result.message}\nconfig: ${result.configPath}\n${result.targetPath !== undefined ? `active:  ${result.targetPath}\n` : ''}the service runs "helmx start" (foreground); the OS supervisor restarts it on failure and at login\n`)
+      const lines = [
+        result.message,
+        `config:  ${result.configPath}`,
+        ...(result.targetPath !== undefined ? [`active:  ${result.targetPath}`] : []),
+        ...(result.nodePath !== undefined ? [`node:    ${result.nodePath}`] : []),
+        ...(result.platform !== 'win32' ? [`path:    ${result.envPath ?? '(not set)'}`] : []),
+        'the service runs "helmx start" (foreground); the OS supervisor restarts it on failure and at login',
+      ]
+      ctx.io.out(`${lines.join('\n')}\n`)
     }
     return 0
   }
@@ -93,6 +103,9 @@ async function runServiceAction(action: ServiceAction, ctx: Parameters<NonNullab
     `platform:  ${status.platform}`,
     `installed: ${status.installed === null ? 'unknown (query failed)' : status.installed ? 'yes' : 'no'}`,
     `running:   ${status.running}`,
+    ...(status.platform !== 'win32' && (status.envPath !== undefined || status.installed === true)
+      ? [`path:      ${status.envPath ?? '(not set)'}`]
+      : []),
     `config:    ${status.configPath}`,
   ]
   if (status.detail !== undefined && status.detail !== '') lines.push(status.detail)

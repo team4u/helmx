@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import fsp from 'node:fs/promises'
 import { test } from 'node:test'
 import { join } from 'node:path'
 import { useTempDir } from '@helmx/test-kit/node'
@@ -7,7 +8,13 @@ import {
   controlRequest,
   createControlServer,
   CONTROL_TIMEOUT_MS,
+  getOsServiceStatus,
+  installOsService,
   renderServiceSpec,
+  resolveStableNodePath,
+  uninstallOsService,
+  type OsServiceProfile,
+  type ServiceExec,
 } from '../src/index.js'
 
 test('controlEndpoint namespaces products and hashes dataDir+instanceId deterministically', { timeout: 60_000 }, () => {
@@ -221,7 +228,7 @@ test('os-service renderer is profile-driven (hub and node units differ only thro
   assert.ok(hub.content.includes('Description=Helmx Hub'))
   assert.ok(hub.content.includes('Restart=always'))
   assert.ok(hub.content.includes('/opt/cli.js start --data-dir /data'))
-  assert.deepEqual(hub.installCmd, ['systemctl', '--user', 'enable', '--now', 'helmx-hub.service'])
+  assert.deepEqual(hub.installCmd, ['systemctl', '--user', 'enable', 'helmx-hub.service'])
 
   const darwin = renderServiceSpec({
     platform: 'darwin',
@@ -241,4 +248,295 @@ test('os-service renderer is profile-driven (hub and node units differ only thro
   assert.equal(darwin.targetPath, '/tmp/home/Library/LaunchAgents/top.helmx.hub.plist')
   assert.ok(darwin.content.includes('<string>top.helmx.hub</string>'))
   assert.ok(darwin.content.includes('<string>/data/hub.log</string>'))
+  assert.equal(darwin.envPath, undefined)
+  assert.ok(!darwin.content.includes('EnvironmentVariables'))
+})
+
+const testProfile: OsServiceProfile = {
+  darwinLabel: 'ai.helmx.test',
+  linuxUnit: 'helmx-test.service',
+  winTask: 'HelmxTest',
+  description: 'Helmx Test Service',
+  cliArgs: ['start', '--data-dir', '/data'],
+  logPath: '/data/test.log',
+}
+
+test('renderServiceSpec snapshots envPath on darwin/linux and skips win32 or empty values', { timeout: 60_000 }, () => {
+  const darwinPath = '/opt/my tools/bin:/usr/local/bin:/tmp/a&b<c>d\'e"f:%h:$HOME'
+  const darwin = renderServiceSpec({
+    platform: 'darwin',
+    nodePath: '/opt/homebrew/bin/node',
+    envPath: darwinPath,
+    cliEntryPath: '/opt/cli.js',
+    dataDir: '/data',
+    profile: testProfile,
+    serviceHome: '/tmp/home',
+  })
+  assert.equal(darwin.nodePath, '/opt/homebrew/bin/node')
+  assert.equal(darwin.envPath, darwinPath)
+  assert.ok(darwin.content.includes('<key>EnvironmentVariables</key>'))
+  assert.ok(darwin.content.includes('<key>PATH</key>'))
+  assert.ok(darwin.content.includes('&amp;b&lt;c&gt;d&apos;e&quot;f:%h:$HOME'))
+
+  const linuxPath = '/opt/my tools/bin:/opt/pct %h:/opt/dollar $HOME:/opt/quote "x"\\y\\%z'
+  const linux = renderServiceSpec({
+    platform: 'linux',
+    nodePath: '/usr/bin/node',
+    envPath: linuxPath,
+    cliEntryPath: '/opt/cli.js',
+    dataDir: '/data',
+    profile: testProfile,
+    serviceHome: '/tmp/home',
+  })
+  assert.equal(linux.nodePath, '/usr/bin/node')
+  assert.equal(linux.envPath, linuxPath)
+  const envLine = linux.content.split('\n').find((l) => l.startsWith('Environment='))
+  assert.equal(
+    envLine,
+    'Environment="PATH=/opt/my tools/bin:/opt/pct %%h:/opt/dollar $HOME:/opt/quote \\"x\\"\\\\y\\\\%%z"',
+  )
+
+  const win = renderServiceSpec({
+    platform: 'win32',
+    nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    envPath: 'C:\\Windows\\System32',
+    cliEntryPath: 'C:\\helmx\\cli.js',
+    dataDir: 'C:\\data',
+    profile: testProfile,
+    serviceHome: 'C:\\Users\\test',
+  })
+  assert.equal(win.envPath, undefined)
+  assert.ok(!win.content.includes('C:\\Windows\\System32'))
+
+  const emptyEnv = renderServiceSpec({
+    platform: 'linux',
+    nodePath: '/usr/bin/node',
+    envPath: '',
+    cliEntryPath: '/opt/cli.js',
+    dataDir: '/data',
+    profile: testProfile,
+    serviceHome: '/tmp/home',
+  })
+  assert.equal(emptyEnv.envPath, undefined)
+  assert.ok(!emptyEnv.content.includes('Environment='))
+
+  assert.throws(
+    () => renderServiceSpec({ platform: 'linux', envPath: '/usr/bin\nExecStart=/evil', cliEntryPath: '/opt/cli.js', dataDir: '/data', profile: testProfile }),
+    /control character/,
+  )
+  assert.throws(
+    () => renderServiceSpec({ platform: 'darwin', envPath: '/usr/bin\x00/bad', cliEntryPath: '/opt/cli.js', dataDir: '/data', profile: testProfile }),
+    /control character/,
+  )
+})
+
+test('resolveStableNodePath prefers non-ephemeral matching symlink and skips shims/ephemeral dirs', { timeout: 60_000 }, async (t) => {
+  if (process.platform === 'win32') return
+  const dir = useTempDir(t, 'helmx-stable-node-')
+  const cellarV24 = join(dir, 'cellar', '24.0.0', 'bin')
+  const cellarV23 = join(dir, 'cellar', '23.0.0', 'bin')
+  const ephemeralBin = join(dir, 'ephemeral', 'fnm_multishells', '123_456', 'bin')
+  const shimsBin = join(dir, 'shims')
+  const otherBin = join(dir, 'other-bin')
+  const fileDirBin = join(dir, 'dir-entry')
+  const stableBin = join(dir, 'homebrew', 'bin')
+  const aliasTarget = join(dir, 'fnm', 'aliases', 'default')
+
+  await Promise.all([
+    fsp.mkdir(cellarV24, { recursive: true }),
+    fsp.mkdir(cellarV23, { recursive: true }),
+    fsp.mkdir(ephemeralBin, { recursive: true }),
+    fsp.mkdir(shimsBin, { recursive: true }),
+    fsp.mkdir(otherBin, { recursive: true }),
+    fsp.mkdir(join(fileDirBin, 'node'), { recursive: true }),
+    fsp.mkdir(stableBin, { recursive: true }),
+    fsp.mkdir(join(dir, 'fnm', 'aliases'), { recursive: true }),
+  ])
+
+  const execPath = join(cellarV24, 'node')
+  const oldExecPath = join(cellarV23, 'node')
+  await fsp.writeFile(execPath, '#!/bin/sh\nexit 0\n', 'utf8')
+  await fsp.writeFile(oldExecPath, '#!/bin/sh\nexit 0\n', 'utf8')
+  await fsp.writeFile(join(shimsBin, 'node'), '#!/bin/sh\nexit 0\n', 'utf8')
+  await Promise.all([
+    fsp.chmod(execPath, 0o755),
+    fsp.chmod(oldExecPath, 0o755),
+    fsp.chmod(join(shimsBin, 'node'), 0o755),
+  ])
+
+  await fsp.symlink(execPath, join(ephemeralBin, 'node'))
+  await fsp.symlink(oldExecPath, join(otherBin, 'node'))
+  await fsp.symlink(execPath, join(stableBin, 'node'))
+  await fsp.symlink(join(dir, 'cellar', '24.0.0'), aliasTarget)
+
+  const envPath = ['', 'relative/bin', ephemeralBin, shimsBin, otherBin, fileDirBin, stableBin].join(':')
+  const resolved = resolveStableNodePath(execPath, envPath, {
+    platform: 'linux',
+    ephemeralRoots: [join(dir, 'ephemeral')],
+  })
+  assert.equal(resolved, join(stableBin, 'node'))
+
+  // Directory-level stable alias (e.g. fnm aliases/default -> version dir) is also honored.
+  const aliasResolved = resolveStableNodePath(execPath, `${ephemeralBin}:${join(aliasTarget, 'bin')}`, {
+    platform: 'darwin',
+    ephemeralRoots: [join(dir, 'ephemeral')],
+  })
+  assert.equal(aliasResolved, join(aliasTarget, 'bin', 'node'))
+
+  // Non-matching PATH or win32 falls back cleanly to execPath.
+  assert.equal(
+    resolveStableNodePath(execPath, `${shimsBin}:${otherBin}`, {
+      platform: 'linux',
+      ephemeralRoots: [join(dir, 'ephemeral')],
+    }),
+    execPath,
+  )
+  assert.equal(resolveStableNodePath(execPath, envPath, { platform: 'win32' }), execPath)
+  assert.equal(resolveStableNodePath(execPath, undefined, { platform: 'linux' }), execPath)
+})
+
+test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PATH, reload/restart, and ignore dirty env on read/uninstall', { timeout: 60_000 }, async (t) => {
+  const root = useTempDir(t, 'helmx-os-service-rt-')
+  const dataDir = join(root, 'data')
+  const home = join(root, 'home')
+  const cliEntry = join(root, 'cli.js')
+
+  // 1. Linux: daemon-reload -> enable -> restart, plus PATH round-trip unescaping
+  const linuxCalls: string[][] = []
+  const linuxExec: ServiceExec = {
+    run: async (cmd, args) => {
+      linuxCalls.push([cmd, ...args])
+      if (args.includes('is-active')) return { code: 0, stdout: 'active\n', stderr: '' }
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  }
+  const complexLinuxPath = '/opt/my tools/bin:/usr/bin:/opt/%h/$HOME:"quoted"\\slash\\%pct'
+  const linuxInstall = await installOsService(cliEntry, dataDir, testProfile, {
+    platform: 'linux',
+    nodePath: '/usr/bin/node',
+    env: { PATH: complexLinuxPath },
+    execCommand: linuxExec,
+    serviceHome: home,
+  })
+  assert.equal(linuxInstall.ok, true)
+  assert.equal(linuxInstall.nodePath, '/usr/bin/node')
+  assert.equal(linuxInstall.envPath, complexLinuxPath)
+  assert.deepEqual(linuxCalls, [
+    ['systemctl', '--user', 'daemon-reload'],
+    ['systemctl', '--user', 'enable', 'helmx-test.service'],
+    ['systemctl', '--user', 'restart', 'helmx-test.service'],
+  ])
+
+  const linuxStatus = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
+    platform: 'linux',
+    execCommand: linuxExec,
+    serviceHome: home,
+    env: { PATH: '/dirty\nenv' },
+  })
+  assert.equal(linuxStatus.installed, true)
+  assert.equal(linuxStatus.running, 'running')
+  assert.equal(linuxStatus.envPath, complexLinuxPath)
+
+  // Dirty PATH in caller env does not break uninstall
+  const linuxUninstall = await uninstallOsService(cliEntry, dataDir, testProfile, {
+    platform: 'linux',
+    execCommand: linuxExec,
+    serviceHome: home,
+    env: { PATH: '/dirty\nenv' },
+  })
+  assert.equal(linuxUninstall.installed, false)
+
+  // Legacy unit without Environment=PATH= yields envPath: undefined
+  const legacyUnitDir = join(home, '.config', 'systemd', 'user')
+  await fsp.mkdir(legacyUnitDir, { recursive: true })
+  await fsp.writeFile(join(legacyUnitDir, testProfile.linuxUnit), '[Service]\nExecStart=/usr/bin/node /opt/cli.js\n', 'utf8')
+  const legacyStatus = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
+    platform: 'linux',
+    execCommand: linuxExec,
+    serviceHome: home,
+  })
+  assert.equal(legacyStatus.installed, true)
+  assert.equal(legacyStatus.envPath, undefined)
+
+  // 2. macOS: fresh install (list!=0 -> load only), re-install (list==0 -> unload -> load), unload error throws, single-pass XML unescape
+  const darwinFreshCalls: string[][] = []
+  const darwinFreshExec: ServiceExec = {
+    run: async (cmd, args) => {
+      darwinFreshCalls.push([cmd, ...args])
+      if (args[0] === 'list') return { code: 113, stdout: '', stderr: 'Could not find service' }
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  }
+  const complexDarwinPath = '/opt/homebrew/bin:/tmp/a&lt;b&gt;c&d\'e"f'
+  const darwinFresh = await installOsService(cliEntry, dataDir, testProfile, {
+    platform: 'darwin',
+    nodePath: '/opt/homebrew/bin/node',
+    env: { PATH: complexDarwinPath },
+    execCommand: darwinFreshExec,
+    serviceHome: home,
+  })
+  assert.equal(darwinFresh.envPath, complexDarwinPath)
+  assert.deepEqual(darwinFreshCalls, [
+    ['launchctl', 'list', 'ai.helmx.test'],
+    ['launchctl', 'load', '-w', join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
+  ])
+
+  const darwinStatus = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
+    platform: 'darwin',
+    execCommand: { run: async () => ({ code: 0, stdout: '{\n "PID" = 42;\n}', stderr: '' }) },
+    serviceHome: home,
+  })
+  assert.equal(darwinStatus.installed, true)
+  assert.equal(darwinStatus.running, 'running')
+  assert.equal(darwinStatus.envPath, complexDarwinPath)
+
+  const darwinReloadCalls: string[][] = []
+  const darwinReloadExec: ServiceExec = {
+    run: async (cmd, args) => {
+      darwinReloadCalls.push([cmd, ...args])
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  }
+  await installOsService(cliEntry, dataDir, testProfile, {
+    platform: 'darwin',
+    nodePath: '/opt/homebrew/bin/node',
+    envPath: '/opt/homebrew/bin:/usr/bin',
+    execCommand: darwinReloadExec,
+    serviceHome: home,
+  })
+  assert.deepEqual(darwinReloadCalls, [
+    ['launchctl', 'list', 'ai.helmx.test'],
+    ['launchctl', 'unload', '-w', join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
+    ['launchctl', 'load', '-w', join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
+  ])
+
+  const darwinUnloadFailExec: ServiceExec = {
+    run: async (_cmd, args) => {
+      if (args[0] === 'list') return { code: 0, stdout: '', stderr: '' }
+      if (args[0] === 'unload') return { code: 5, stdout: '', stderr: 'Unload failed: 5: Input/output error' }
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  }
+  await assert.rejects(
+    installOsService(cliEntry, dataDir, testProfile, {
+      platform: 'darwin',
+      nodePath: '/opt/homebrew/bin/node',
+      envPath: '/opt/homebrew/bin:/usr/bin',
+      execCommand: darwinUnloadFailExec,
+      serviceHome: home,
+    }),
+    /service reload \(unload\) failed/,
+  )
+
+  // Dirty caller PATH must still reject on install
+  await assert.rejects(
+    installOsService(cliEntry, dataDir, testProfile, {
+      platform: 'linux',
+      nodePath: '/usr/bin/node',
+      env: { PATH: '/bad\nExecStart=/evil' },
+      execCommand: linuxExec,
+      serviceHome: home,
+    }),
+    /control character/,
+  )
 })

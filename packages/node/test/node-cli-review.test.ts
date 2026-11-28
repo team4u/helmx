@@ -910,6 +910,38 @@ test('status distinguishes installed/running/unknown and diagnoses query failure
   assert.match(unknownStatus.detail ?? '', /status query command failed/);
 });
 
+test('installNodeService snapshots caller PATH and getNodeServiceStatus reads it back from disk', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('helmx-review-svc-path-');
+  const home = await tempDir('helmx-review-svc-path-home-');
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(home, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+  const cliEntry = path.join(dir, 'cli.js');
+  const customPath = '/opt/custom tools/bin:/usr/local/bin:/usr/bin';
+
+  const installed = await installNodeService(cliEntry, dir, {
+    execCommand: okExec,
+    platform: 'linux',
+    nodePath: '/usr/bin/node',
+    env: { PATH: customPath },
+    serviceHome: home,
+  });
+  assert.equal(installed.ok, true);
+  assert.equal(installed.nodePath, '/usr/bin/node');
+  assert.equal(installed.envPath, customPath);
+  assert.ok(installed.content.includes(`Environment="PATH=${customPath}"`));
+
+  const status = await getNodeServiceStatus(cliEntry, dir, {
+    execCommand: okExec,
+    platform: 'linux',
+    serviceHome: home,
+    env: { PATH: '/ignored\nbad' },
+  });
+  assert.equal(status.installed, true);
+  assert.equal(status.envPath, customPath);
+});
+
 test('isDirectRun resolves real path when invoked via pnpm symlink (bin smoke)', { timeout: 60_000 }, async () => {
   const selfPath = new URL(import.meta.url).pathname;
   assert.equal(isDirectRun(selfPath), false, 'test file is not the CLI entry');

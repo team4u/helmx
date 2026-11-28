@@ -17,8 +17,8 @@ import {
 } from '@helmx/env-io';
 
 export type { ServiceExec, ServiceOperationOptions, ServiceOperationResult, ServiceSpec } from '@helmx/env-io';
-export type { OsServiceStatus, ServiceRunningState } from '@helmx/env-io';
-export { defaultServiceExec, SERVICE_EXEC_TIMEOUT_MS } from '@helmx/env-io';
+export type { OsServiceStatus, ResolveStableNodePathOptions, ServiceRunningState } from '@helmx/env-io';
+export { defaultServiceExec, resolveStableNodePath, SERVICE_EXEC_TIMEOUT_MS } from '@helmx/env-io';
 
 export type NodeServiceStatus = OsServiceStatus;
 
@@ -41,8 +41,15 @@ function nodeServiceProfile(dataDir: string, hubUrl?: string): OsServiceProfile 
 
 /** Render the node daemon's service spec for any platform (pure; used by install/uninstall/status and tests). */
 export function renderServiceSpec(options: NodeServiceSpecOptions & { cliEntryPath: string; dataDir: string }): ServiceSpec {
-  const { hubUrl, ...rest } = options;
-  return renderOsServiceSpec({ ...rest, profile: nodeServiceProfile(options.dataDir, hubUrl) });
+  return renderOsServiceSpec({
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    ...(options.nodePath !== undefined ? { nodePath: options.nodePath } : {}),
+    ...(options.envPath !== undefined ? { envPath: options.envPath } : {}),
+    ...(options.serviceHome !== undefined ? { serviceHome: options.serviceHome } : {}),
+    cliEntryPath: options.cliEntryPath,
+    dataDir: options.dataDir,
+    profile: nodeServiceProfile(options.dataDir, options.hubUrl),
+  });
 }
 
 export async function installNodeService(

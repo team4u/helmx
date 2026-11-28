@@ -68,3 +68,30 @@ test('PID in launchctl single-task dictionary indicates actual running state', {
   assert.equal(status.installed, true)
   assert.equal(status.running, 'running')
 })
+
+test('systemd Environment=PATH escaping preserves literal $VAR, escapes % and quotes spaces, and rejects control chars', { timeout: 60_000 }, () => {
+  const spec = renderServiceSpec({
+    platform: 'linux',
+    nodePath: '/usr/bin/node',
+    envPath: '/opt/my tools/bin:/opt/app %h/$HOME:"q"\\s',
+    cliEntryPath: '/opt/helmx/cli.js',
+    dataDir: '/opt/data',
+    serviceHome: '/tmp/home',
+  })
+  const envLine = spec.content.split('\n').find((line) => line.startsWith('Environment='))
+  assert.equal(
+    envLine,
+    'Environment="PATH=/opt/my tools/bin:/opt/app %%h/$HOME:\\"q\\"\\\\s"',
+    'Environment= must not escape $ into $$ while escaping %, quotes, and backslashes',
+  )
+  assert.throws(
+    () =>
+      renderServiceSpec({
+        platform: 'linux',
+        cliEntryPath: '/tmp/cli.js',
+        dataDir: '/opt/data',
+        envPath: '/usr/bin\nExecStart=/evil',
+      }),
+    /control character/,
+  )
+})

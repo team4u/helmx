@@ -52,7 +52,7 @@
 | `helmx start -d` | 安装（如需）+ 后台常驻启动 |
 | `helmx stop` | 优雅停止：优先 Hub 控制通道（`~/.helmx/hub-control.json` + instanceId 校验，三平台一致），不可达时退回 pid 记录 `/proc` 身份证明；验证失败显式报错绝不盲发信号 |
 | `helmx restart` | 优雅停止后按粘性 launch 配置后台重启 |
-| `helmx service <install\|uninstall\|status>` | 注册/卸载/查询开机自启系统服务（launchd / systemd --user / schtasks），以前台 `helmx start` 运行、OS 监督器负责重启 |
+| `helmx service <install\|uninstall\|status>` | 注册/卸载/查询开机自启系统服务（launchd / systemd --user / schtasks），以前台 `helmx start` 运行、OS 监督器负责重启；macOS/Linux `install` 会快照当前 shell `PATH`（可通过 `PATH=... helmx service install` 自定义）、优先解析 `PATH` 中的稳定 `node` 符号链接，并在已安装时重载/重启服务（此前以 `-d` 启动需先 `stop`）；`status` 会展示已配置的 `PATH` |
 | `helmx status` | 登录态 + 本机 Hub 快照（`--json` 附加 `localHub`：current/running/blocked/launch/日志路径；本机无安装根时不附加） |
 
 **`helmx update [--check] [--channel <tag>] [--version <ver>] [--tarball <path> --version <ver>]`** — 主动更新（`claude update` 语义：检查 → 校验暂存 → 空闲时切换重启；未安装时先安装并启动）。`--check` 只读查询不改状态；`--tarball` 从本地 payload tgz 安装（离线/内网，`--version` 必填）；`--force` 跳过空闲门控/重装/降级守卫。忙时（在跑会话、工具、压缩、排队输入）候选版本先暂存、当前版本继续服务，下次确认空闲再切。
@@ -267,7 +267,7 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 
 **`helmx-node doctor`** — 无副作用只读自检：`node.json` 权限（0600）、运行账户权限（检测 root / 免密 sudo 风险）、Hub WebSocket 握手连通性与 RTT（不发送 `register`，不挤占在线会话）。
 
-**`helmx-node service install / uninstall / status [--hub <url>]`** — 开机自启服务管理，跨平台映射：Linux `systemd --user`、macOS `launchd` Agent、Windows `schtasks`。
+**`helmx-node service install / uninstall / status [--hub <url>]`** — 开机自启服务管理，跨平台映射：Linux `systemd --user`、macOS `launchd` Agent、Windows `schtasks`。macOS/Linux 在本机终端执行 `install` 时会快照当前 shell 的 `PATH`（可通过 `PATH=... helmx-node service install` 自定义）并优先解析稳定 `node` 符号链接，重装已运行服务会触发重载/重启（此前若以 `start -d` 启动需先 `stop`）；`status` 会显示已写入服务定义的 `PATH`。
 
 ---
 

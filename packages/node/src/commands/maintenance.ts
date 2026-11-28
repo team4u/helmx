@@ -119,6 +119,7 @@ export async function serviceCommand(ctx: CommandContext): Promise<number> {
     const hubUrl = await resolveHubUrl(io, parsed, false);
     const result = await installNodeService(cliEntryPath, dataDir, {
       ...(hubUrl !== '' ? { hubUrl } : {}),
+      env: io.env ?? process.env,
     });
     if (parsed.json) {
       emit(result);
@@ -127,6 +128,8 @@ export async function serviceCommand(ctx: CommandContext): Promise<number> {
         result.message,
         `config:   ${result.configPath}`,
         ...(result.targetPath !== undefined ? [`active:   ${result.targetPath}`] : []),
+        ...(result.nodePath !== undefined ? [`node:     ${result.nodePath}`] : []),
+        ...(result.platform !== 'win32' ? [`path:     ${result.envPath ?? '(not set)'}`] : []),
       ];
       io.out(`${lines.join('\n')}\n`);
     }
@@ -146,6 +149,9 @@ export async function serviceCommand(ctx: CommandContext): Promise<number> {
       `platform:  ${status.platform}`,
       `installed: ${status.installed === null ? 'unknown (query failed)' : status.installed ? 'yes' : 'no'}`,
       `running:   ${status.running}`,
+      ...(status.platform !== 'win32' && (status.envPath !== undefined || status.installed === true)
+        ? [`path:      ${status.envPath ?? '(not set)'}`]
+        : []),
       `config:    ${status.configPath}`,
       ...(status.detail !== undefined && status.detail !== '' ? [`detail:    ${status.detail}`] : []),
     ];
