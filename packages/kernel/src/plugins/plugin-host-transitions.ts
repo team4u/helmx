@@ -14,6 +14,10 @@ import {
   type PluginPackageManagerPort,
   type PluginSummary,
 } from '@helmx/protocol';
+import {
+  emitDiagnostic,
+  type KernelDiagnosticEmitter,
+} from '../runtime/diagnostics.js';
 import type { CapabilityRegistry } from './capability-registry.js';
 import type { CapabilityServiceRegistry } from './capability-service-registry.js';
 import type { PluginDocRegistry } from './doc-registry.js';
@@ -47,6 +51,7 @@ export interface PluginTransitionContext extends PluginHostRegistries {
   configStore?: PluginConfigStore;
   dataDir: string;
   emitPluginChanged: (state: PluginState) => void;
+  emitDiagnostic?: KernelDiagnosticEmitter;
 }
 
 export function requirePlugin(
@@ -100,18 +105,22 @@ export async function rollbackIsolatedPlugin(
   state: PluginState,
   err: unknown,
   stage: PluginDiagnosticError['stage'],
-  ctx: PluginTransitionContext & { onRollbackError?: (error: unknown) => void },
+  ctx: PluginTransitionContext,
 ): Promise<void> {
   try {
     await teardownPluginState(state, { stopServices: stage === 'enable' }, ctx);
   } catch (rollbackErr) {
     // Do not mask the original failure during cleanup, though surface rollback teardown errors to diagnostics.
-    ctx.onRollbackError?.(rollbackErr);
-    if (ctx.onRollbackError === undefined) {
-      console.error(
-        `[helmx] [plugins.rollback] isolated teardown failed for ${state.definition.id}:`,
-        rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
-      );
+    const diagnostic = {
+      level: 'error' as const,
+      source: 'plugins.rollback',
+      message: `isolated teardown failed for ${state.definition.id}`,
+      error: rollbackErr,
+    };
+    if (ctx.emitDiagnostic !== undefined) {
+      ctx.emitDiagnostic(diagnostic);
+    } else {
+      emitDiagnostic(undefined, undefined, diagnostic);
     }
   }
   state.enabled = false;

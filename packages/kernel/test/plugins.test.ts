@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SecretStash, AuthService } from '../src/services/index.js';
 import { createHubHandler, type KernelHttpTarget } from '../src/http/index.js';
+import { KernelRuntime, createDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/index.js';
 import {
   HelmxError,
   type InputHookPayload,
@@ -41,6 +42,7 @@ import {
   cleanupDir,
   deferred,
   makeConversationSummary,
+  makeFauxModels,
   makeTempDir,
 } from './helpers.js';
 
@@ -136,11 +138,11 @@ beforeEach(async () => {
   docs = new MemoryDocStore();
   events = [];
   eventPayloads = [];
-});
+}, { timeout: 60_000 });
 
 afterEach(async () => {
   await cleanupDir(dataDir);
-});
+}, { timeout: 60_000 });
 
 // ---------------------------------------------------------------------------
 // Hook pipeline: priority / transform / handled / block / illegal artifact
@@ -2980,7 +2982,7 @@ test('PluginSummary.publicConfig filters secret fields, merges defaults, redacts
 
 test('PluginHost.getManifest / listManifests: stably sorted read-only projection without provider execution or secret/private leaks', { timeout: 60_000 }, async (t) => {
   const testDataDir = await makeTempDir('helmx-manifest-host-');
-  t.after(() => cleanupDir(testDataDir));
+  t.after(() => cleanupDir(testDataDir), { timeout: 60_000 });
   const clientRoot = join(testDataDir, 'client-src');
   mkdirSync(join(clientRoot, 'panels'), { recursive: true });
   writeFileSync(join(clientRoot, 'index.tsx'), 'export function MainView() { return "ok"; }\n');
@@ -3215,7 +3217,7 @@ test('PluginHost.getManifest / listManifests: stably sorted read-only projection
 
 test('doctorPluginDir captures validated PluginManifestProjection during dry-run and rejects intra-plugin tool conflicts', { timeout: 60_000 }, async (t) => {
   const baseDir = await makeTempDir('helmx-doctor-manifest-');
-  t.after(() => cleanupDir(baseDir));
+  t.after(() => cleanupDir(baseDir), { timeout: 60_000 });
   const buildProvider = createPluginBuildProvider();
 
   // 1. Healthy plugin with capabilities -> report.manifest carries full dry-run capabilities before teardown
@@ -3491,7 +3493,7 @@ test('agent_spawn hook validates onResolved, onGateResult, attachments, meta, an
 
 test('doctorPluginDir rejects arbitrary top-level ctx.host.* and nested sub-port calls via Proxy with 501 unsupported', { timeout: 60_000 }, async (t) => {
   const baseDir = await makeTempDir('helmx-doctor-proxy-');
-  t.after(() => cleanupDir(baseDir));
+  t.after(() => cleanupDir(baseDir), { timeout: 60_000 });
   const buildProvider = createPluginBuildProvider();
 
   for (const [slug, callExpr] of [
@@ -3617,7 +3619,7 @@ test('ctx.getConfig(): merges configSchema defaults, clones non-secret values, a
 
 test('doctorPluginDir supports durable/transient ctx.sessionDoc and top-level ctx.host.onEvent while still rejecting runtime conversation reads', { timeout: 60_000 }, async (t) => {
   const baseDir = await makeTempDir('helmx-doctor-parity-');
-  t.after(() => cleanupDir(baseDir));
+  t.after(() => cleanupDir(baseDir), { timeout: 60_000 });
   const buildProvider = createPluginBuildProvider();
 
   // 1. External plugin declaring durable + transient sessionDocs and top-level host.onEvent passes doctor cleanly
@@ -4273,4 +4275,82 @@ test('PluginHost.registerCoreAction: reserves core:* namespace, stays invisible 
   }
   throwsCode(() => host.listActions(), 'plugin_host_disposed');
   await assertRejectsCode(() => host.invokeAction('core:demo', 'echo', { text: 'hi' }), 'plugin_host_disposed');
+});
+
+test('rollbackIsolatedPlugin reports isolated enable + teardown failure via redacted emitDiagnostic (standalone and KernelRuntime)', { timeout: 60_000 }, async (t) => {
+  const secret = 'sk-rollback-secret-999';
+  const makeBrokenExternal = (id: string): PluginDefinition => ({
+    id,
+    definePlugin: (ctx) => {
+      ctx.service({
+        id: `svc-${secret}`,
+        start() {},
+        reconcile() {
+          throw new Error('enable reconcile boom');
+        },
+        stop() {
+          throw new Error(`rollback teardown failed: ${secret}`);
+        },
+      });
+    },
+  });
+
+  // 1. Standalone PluginHost wired with redacted emitDiagnostic.
+  const standaloneDiagnostics: KernelDiagnosticEvent[] = [];
+  const host = new PluginHost({
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    host: {
+      ...makeHostApi(events),
+      redact: (text) => text.replaceAll(secret, '[REDACTED]'),
+    },
+    docs,
+    deferServices: true,
+    emitDiagnostic: createDiagnosticEmitter({
+      sink: (event) => standaloneDiagnostics.push(event),
+      redact: (text) => text.replaceAll(secret, '[REDACTED]'),
+    }),
+  });
+  t.after(() => host.dispose(), { timeout: 60_000 });
+
+  await host.register(makeBrokenExternal('ext-rollback-standalone'), { isolateFailure: true });
+  await host.start();
+  await host.reconcile();
+
+  const summary = host.get('ext-rollback-standalone');
+  assert.equal(summary?.enabled, false);
+  assert.equal(summary?.status, 'failed');
+  assert.equal(summary?.error?.stage, 'enable');
+
+  const standaloneDiag = standaloneDiagnostics.find((d) => d.source === 'plugins.rollback');
+  assert.ok(standaloneDiag, 'standalone PluginHost must route rollback teardown error to emitDiagnostic');
+  assert.equal(standaloneDiag.level, 'error');
+  assert.equal(standaloneDiag.message, 'isolated teardown failed for ext-rollback-standalone');
+  assert.ok(standaloneDiag.error?.includes('[REDACTED]'), 'rollback diagnostic error must redact secret');
+  assert.equal(standaloneDiag.error?.includes(secret), false, 'secret must not leak in rollback diagnostic error');
+
+  // 2. Full KernelRuntime wires emitDiagnostic into PluginHost with SecretStash redaction.
+  const runtimeDir = join(dataDir, 'rt-rollback-diag');
+  const runtimeDiagnostics: KernelDiagnosticEvent[] = [];
+  const runtime = await KernelRuntime.open({
+    dataDir: runtimeDir,
+    cwd: runtimeDir,
+    model: 'faux/faux-1',
+    models: makeFauxModels().models,
+    autoResume: false,
+    externalSkillRoots: [],
+    onDiagnostic: (event) => runtimeDiagnostics.push(event),
+  });
+  t.after(() => runtime.close(), { timeout: 60_000 });
+
+  runtime.stash.addRedaction(secret);
+  await runtime.plugins.register(makeBrokenExternal('ext-rollback-runtime'), { isolateFailure: true });
+  await runtime.start();
+
+  const runtimeDiag = runtimeDiagnostics.find((d) => d.source === 'plugins.rollback');
+  assert.ok(runtimeDiag, 'KernelRuntime must route isolated plugin rollback failure through onDiagnostic');
+  assert.equal(runtimeDiag.level, 'error');
+  assert.equal(runtimeDiag.message, 'isolated teardown failed for ext-rollback-runtime');
+  assert.ok(runtimeDiag.error?.includes('[REDACTED]'), 'KernelRuntime rollback diagnostic error must be redacted');
+  assert.equal(runtimeDiag.error?.includes(secret), false, 'secret must not leak through KernelRuntime diagnostic sink');
 });

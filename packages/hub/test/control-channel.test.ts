@@ -14,6 +14,7 @@ import { useTempDir, waitFor } from '@helmx/test-kit/node';
 /** `useTempDir` alias so the React hooks lint rule does not misread it inside a plain helper. */
 const makeTempRoot = useTempDir;
 import { controlRequest, CONTROL_TIMEOUT_MS } from '@helmx/env-io';
+import { hubVersion } from '@helmx/kernel';
 import { hubControlRecordPath, readHubControlRecord, type HubControlRecord } from '../src/control.js';
 import { createHubShutdownCoordinator, runSequentialShutdownSteps } from '../src/shutdown.js';
 
@@ -39,7 +40,10 @@ function waitExit(child: ChildProcess): Promise<number | null> {
 }
 
 /** Boot the real hub entry and wait for its `Helmx Hub:` readiness banner, then immediately assert the control record exists (zero post-banner race). */
-async function bootHub(t: import('node:test').TestContext): Promise<{ child: ChildProcess; dataDir: string; record: HubControlRecord }> {
+async function bootHub(
+  t: import('node:test').TestContext,
+  envOverrides?: Record<string, string>,
+): Promise<{ child: ChildProcess; dataDir: string; record: HubControlRecord }> {
   const root = makeTempRoot(t);
   const dataDir = path.join(root, 'data');
   const port = await freePort();
@@ -50,6 +54,7 @@ async function bootHub(t: import('node:test').TestContext): Promise<{ child: Chi
       HELMX_PORT: String(port),
       HELMX_HOST: '127.0.0.1',
       HELMX_WEB_DIST_DIR: 'false',
+      ...envOverrides,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -81,6 +86,7 @@ test('hub main writes hub-control.json and answers verified status/stop over the
 
   assert.equal(child.pid, record.pid, 'record describes the live hub process');
   assert.ok(record.version.match(/^\d+\.\d+\.\d+/), `version looks like SemVer (${record.version})`);
+  assert.equal(record.version, hubVersion(), 'hub control version matches hubVersion()');
 
   const status = await controlRequest(record.endpoint, { type: 'status', instanceId: record.instanceId }, CONTROL_TIMEOUT_MS, {
     pid: record.pid,
@@ -105,6 +111,29 @@ test('hub main writes hub-control.json and answers verified status/stop over the
   assert.equal(code, 0, `graceful control-channel stop exits 0 (stderr tail: ${stderrOf(child).slice(-400)})`);
   const leftover = await readHubControlRecord(dataDir).catch(() => null);
   assert.equal(leftover, null, 'control record is removed on shutdown');
+});
+
+test('hub main reflects HELMX_VERSION_OVERRIDE consistently across hub-control.json and control status (single hubVersion() source)', { timeout: 120_000 }, async (t) => {
+  const overrideVersion = '9.8.7-test.1';
+  const { child, dataDir, record } = await bootHub(t, { HELMX_VERSION_OVERRIDE: overrideVersion });
+
+  assert.equal(record.version, overrideVersion, 'hub-control.json must record HELMX_VERSION_OVERRIDE from hubVersion()');
+
+  const status = await controlRequest(record.endpoint, { type: 'status', instanceId: record.instanceId }, CONTROL_TIMEOUT_MS, {
+    pid: record.pid,
+    instanceId: record.instanceId,
+  });
+  assert.ok(status !== null && status.ok === true, 'verified status request succeeds');
+  assert.equal(status.state, 'serving');
+  assert.equal(status.version, overrideVersion, 'control status response must match HELMX_VERSION_OVERRIDE');
+
+  const stop = await controlRequest(record.endpoint, { type: 'stop', instanceId: record.instanceId }, 30_000, {
+    pid: record.pid,
+    instanceId: record.instanceId,
+  });
+  assert.ok(stop !== null && stop.ok === true);
+  assert.equal(await waitExit(child), 0, `graceful stop exits 0 (stderr tail: ${stderrOf(child).slice(-400)})`);
+  assert.equal(await readHubControlRecord(dataDir).catch(() => null), null);
 });
 
 test('readHubControlRecord rejects corrupt records explicitly instead of guessing', { timeout: 60_000 }, async (t) => {

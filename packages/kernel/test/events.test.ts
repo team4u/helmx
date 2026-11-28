@@ -10,6 +10,7 @@
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'node:test'
 import type { ConversationSummary, HelmxEventFrame, HelmxSnapshot } from '@helmx/protocol'
+import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/diagnostics.js'
 import { EventHub, type SseFrame, type SnapshotProvider } from '../src/runtime/events.js'
 import { makeConversationSummary, waitFor } from './helpers.js'
 
@@ -32,7 +33,12 @@ function summary(id: number, title: string, doing?: string): ConversationSummary
   })
 }
 
-function makeFixture(opts?: { maxPendingBytes?: number; initialSeq?: number; keepaliveMs?: number }): Fixture {
+function makeFixture(opts?: {
+  maxPendingBytes?: number
+  initialSeq?: number
+  keepaliveMs?: number
+  emitDiagnostic?: KernelDiagnosticEmitter
+}): Fixture {
   const persistedSeqs: number[] = []
   const initialSeq = opts?.initialSeq ?? 0
   const fixture: Fixture = {
@@ -44,6 +50,7 @@ function makeFixture(opts?: { maxPendingBytes?: number; initialSeq?: number; kee
     initialSeq,
     snapshot: () => fixture.snapshotValue,
     persistSeq: (seq) => persistedSeqs.push(seq),
+    ...(opts?.emitDiagnostic !== undefined ? { emitDiagnostic: opts.emitDiagnostic } : {}),
     ...(opts?.maxPendingBytes !== undefined ? { maxPendingBytes: opts.maxPendingBytes } : {}),
     ...(opts?.keepaliveMs !== undefined ? { keepaliveMs: opts.keepaliveMs } : {}),
   })
@@ -1332,6 +1339,119 @@ describe('EventHub internalPayload & dispatchInternalOnly', { timeout: 60_000 },
     )
     resumeController.abort()
     await readingResume
+    hub.close()
+  })
+})
+
+describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_000 }, () => {
+  it('emits diagnostics for throwing subscribers, transient streams/listeners, and sseStream consumers while preserving fault isolation', { timeout: 60_000 }, async () => {
+    const diagnostics: KernelDiagnosticEvent[] = []
+    const secret = 'sk-events-diag-secret'
+    const emitDiagnostic = createDiagnosticEmitter({
+      sink: (event) => diagnostics.push(event),
+      redact: (text) => text.replaceAll(secret, '[REDACTED]'),
+    })
+    const { hub } = makeFixture({ keepaliveMs: 0, emitDiagnostic })
+
+    // 1. publish(): throwing subscriber is isolated while healthy peer receives frame.
+    const healthySubFrames: HelmxEventFrame[] = []
+    const offBadSub = hub.subscribe(() => {
+      throw new Error(`subscriber exploded: ${secret}`)
+    })
+    const offGoodSub = hub.subscribe((frame) => healthySubFrames.push(frame))
+    assert.doesNotThrow(() => hub.publish('conversation.deleted', { conversationId: 42 }))
+    assert.equal(healthySubFrames.length, 1)
+    assert.equal(diagnostics.length, 1)
+    assert.equal(diagnostics[0]!.level, 'error')
+    assert.equal(diagnostics[0]!.source, 'events.subscriber')
+    assert.match(diagnostics[0]!.message, /conversation\.deleted/)
+    assert.equal(diagnostics[0]!.conversationId, 42)
+    assert.ok(diagnostics[0]!.error?.includes('subscriber exploded: [REDACTED]'))
+    assert.equal(diagnostics[0]!.error?.includes(secret), false)
+    offBadSub()
+
+    // 2. publishTransientLive(): throwing transient stream sender & listener both isolate and emit diagnostics.
+    const controller = new AbortController()
+    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
+    const sseFrames: Array<{ event: string; data: unknown }> = []
+    const reading = readAll(response, (text) => {
+      for (const f of parseSse(text)) sseFrames.push(f)
+    })
+    await waitFor(() => sseFrames.length >= 1)
+
+    const internals = hub as unknown as { transientStreamSenders: Set<(chunk: Uint8Array) => void> }
+    const brokenSender = (): void => {
+      throw new Error('transient sender exploded')
+    }
+    internals.transientStreamSenders.add(brokenSender)
+
+    const healthyTransient: number[] = []
+    const offBadTransient = hub.subscribeTransientLive(() => {
+      throw new Error('transient listener exploded')
+    })
+    const offGoodTransient = hub.subscribeTransientLive((f) => healthyTransient.push(f.live.conversationId))
+
+    assert.doesNotThrow(() =>
+      hub.publishTransientLive({
+        conversationId: 7,
+        text: 'streaming text',
+        tools: [],
+        updatedAt: 2_000,
+      }),
+    )
+    await waitFor(() => sseFrames.some((f) => f.event === 'conversation.live'))
+    assert.deepEqual(healthyTransient, [7], 'healthy transient listener must still receive frame')
+
+    const transientStreamDiag = diagnostics.find((d) => d.source === 'events.transient_stream')
+    assert.ok(transientStreamDiag, 'throwing transient stream sender must emit events.transient_stream')
+    assert.equal(transientStreamDiag.conversationId, 7)
+    assert.match(transientStreamDiag.error ?? '', /transient sender exploded/)
+
+    const transientListenerDiag = diagnostics.find((d) => d.source === 'events.transient_listener')
+    assert.ok(transientListenerDiag, 'throwing transient listener must emit events.transient_listener')
+    assert.equal(transientListenerDiag.conversationId, 7)
+    assert.match(transientListenerDiag.error ?? '', /transient listener exploded/)
+
+    internals.transientStreamSenders.delete(brokenSender)
+    offBadTransient()
+    offGoodTransient()
+    controller.abort()
+    await reading
+
+    // 3. sseStream(): initial snapshot consume throw unsubscribes cleanly and emits events.stream_consumer.
+    const countBeforeSnap = diagnostics.length
+    assert.doesNotThrow(() =>
+      hub.sseStream(() => {
+        throw new Error('snapshot consumer exploded')
+      }),
+    )
+    assert.equal(hub.subscriberCount, 1, 'only healthy subscriber remains after throwing snapshot consumer')
+    assert.equal(diagnostics.length, countBeforeSnap + 1)
+    assert.equal(diagnostics[countBeforeSnap]!.source, 'events.stream_consumer')
+    assert.match(diagnostics[countBeforeSnap]!.message, /snapshot/)
+    assert.match(diagnostics[countBeforeSnap]!.error ?? '', /snapshot consumer exploded/)
+
+    // 4. openStream()/sseStream(): incremental frame consume throw unsubscribes and emits events.stream_consumer (not duplicate events.subscriber).
+    let seenSnap = false
+    hub.sseStream(() => {
+      if (!seenSnap) {
+        seenSnap = true
+        return true
+      }
+      throw new Error('live consumer exploded')
+    })
+    assert.equal(hub.subscriberCount, 2)
+    const countBeforeLive = diagnostics.length
+    assert.doesNotThrow(() => hub.publish('conversation.upsert', summary(11, 'live diag')))
+    assert.equal(hub.subscriberCount, 1, 'throwing sseStream consumer must be evicted')
+    assert.equal(healthySubFrames.length, 2, 'healthy peer subscriber still receives frame')
+    assert.equal(diagnostics.length, countBeforeLive + 1, 'stream consumer failure must emit one diagnostic without duplicating events.subscriber')
+    assert.equal(diagnostics[countBeforeLive]!.source, 'events.stream_consumer')
+    assert.match(diagnostics[countBeforeLive]!.message, /conversation\.upsert/)
+    assert.equal(diagnostics[countBeforeLive]!.conversationId, 11)
+    assert.match(diagnostics[countBeforeLive]!.error ?? '', /live consumer exploded/)
+
+    offGoodSub()
     hub.close()
   })
 })

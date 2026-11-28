@@ -11,11 +11,13 @@
  */
 
 import { strict as assert } from 'node:assert'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { after, before, describe, it } from 'node:test'
 import { join } from 'node:path'
+import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createEnvFabric, type EnvFabric } from '../src/env/index.js'
-import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
+import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep } from './helpers.js'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
@@ -25,11 +27,11 @@ let root: string
 
 before(async () => {
   root = await makeTempDir('helmx-resclean-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(root)
-})
+}, { timeout: 60_000 })
 
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
@@ -208,6 +210,144 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
       assert.equal(fabric.debugBaseCount(), count, 'non-target updates do not evict cached env targets')
     } finally {
       await kernel.close()
+    }
+  })
+})
+
+describe('KernelRuntime.close single-flight semantics (B3)', { timeout: 60_000 }, () => {
+  it('concurrent close() callers all wait for teardown completion and do not double-run teardown', timeout, async () => {
+    const kernel = await openRuntime(join(root, 'close-concurrent-ok'))
+    const stopEntered = deferred<void>()
+    const releaseStop = deferred<void>()
+    let stopCalls = 0
+    await kernel.plugins.register({
+      id: 'test:slow-close',
+      definePlugin(ctx) {
+        ctx.service({
+          id: 'slow',
+          start() {},
+          async stop() {
+            stopCalls += 1
+            stopEntered.resolve()
+            await releaseStop.promise
+          },
+        })
+      },
+    })
+    await kernel.start()
+
+    const first = kernel.close()
+    const second = kernel.close()
+    assert.strictEqual(first, second, 'concurrent close() must share the single-flight closePromise')
+    assert.equal(kernel.isClosing, true)
+
+    await stopEntered.promise
+    const secondState = await Promise.race([
+      second.then(() => 'settled'),
+      sleep(30).then(() => 'pending'),
+    ])
+    assert.equal(secondState, 'pending', 'second close() caller must wait for teardown instead of returning early')
+
+    releaseStop.resolve()
+    await Promise.all([first, second])
+    await kernel.close()
+    assert.equal(stopCalls, 1, 'teardown must run exactly once across concurrent and subsequent close() calls')
+  })
+
+  it('concurrent close() callers both observe rejection when teardown fails', timeout, async () => {
+    const kernel = await openRuntime(join(root, 'close-concurrent-fail'))
+    const stopEntered = deferred<void>()
+    const releaseStop = deferred<void>()
+    let stopCalls = 0
+    await kernel.plugins.register({
+      id: 'test:fail-close',
+      definePlugin(ctx) {
+        ctx.service({
+          id: 'failing',
+          start() {},
+          async stop() {
+            stopCalls += 1
+            stopEntered.resolve()
+            await releaseStop.promise
+            throw new Error('simulated teardown stop failure')
+          },
+        })
+      },
+    })
+    await kernel.start()
+
+    const first = kernel.close()
+    const second = kernel.close()
+    assert.strictEqual(first, second)
+
+    await stopEntered.promise
+    releaseStop.resolve()
+
+    const [r1, r2] = await Promise.allSettled([first, second])
+    assert.equal(r1.status, 'rejected', 'first close() caller must observe teardown failure')
+    assert.equal(r2.status, 'rejected', 'second concurrent close() caller must also observe teardown failure')
+    assert.ok(r1.reason instanceof HelmxError && r1.reason.code === 'teardown_failed')
+    assert.strictEqual(r2.reason, r1.reason)
+    await assert.rejects(
+      () => kernel.close(),
+      (err: unknown) => err === r1.reason,
+    )
+    assert.equal(stopCalls, 1)
+  })
+})
+
+describe('KernelRuntime bootstrap & open failure cleanup (B4)', { timeout: 60_000 }, () => {
+  it('bootstrap failure after SQLite open (corrupt providers.json / credentials.json) closes SQLite cleanly without handle leaks', timeout, async () => {
+    for (const [slug, fileName] of [
+      ['boot-corrupt-providers', 'providers.json'],
+      ['boot-corrupt-credentials', 'credentials.json'],
+    ] as const) {
+      const dir = join(root, slug)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, fileName), '{corrupt json', 'utf8')
+
+      await assert.rejects(() =>
+        KernelRuntime.open({
+          dataDir: dir,
+          cwd: dir,
+          autoResume: false,
+          externalSkillRoots: [],
+        }),
+      )
+      assert.equal(existsSync(join(dir, 'state.sqlite')), true, `${slug}: SQLite should have opened prior to ${fileName} read`)
+      assert.equal(existsSync(join(dir, 'state.sqlite-wal')), false, `${slug}: SQLite WAL file must be cleaned up after clean close`)
+      assert.equal(existsSync(join(dir, 'state.sqlite-shm')), false, `${slug}: SQLite SHM file must be cleaned up after clean close`)
+
+      // After fixing the corrupt config file, opening the same dataDir succeeds cleanly.
+      writeFileSync(join(dir, fileName), '{}', 'utf8')
+      const recovered = await openRuntime(dir)
+      await recovered.close()
+    }
+  })
+
+  it('KernelRuntime.open() closes bootstrapped harness, store, and database if construction throws before runtime exists', timeout, async () => {
+    const dir = join(root, 'open-ctor-fail')
+    const prevGrace = process.env['HELMX_NODE_JOIN_GRACE_MS']
+    process.env['HELMX_NODE_JOIN_GRACE_MS'] = 'not-an-integer'
+    try {
+      await assert.rejects(
+        () =>
+          KernelRuntime.open({
+            dataDir: dir,
+            cwd: dir,
+            model: 'faux/faux-1',
+            models: makeFauxModels().models,
+            autoResume: false,
+            externalSkillRoots: [],
+          }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'config_corrupt',
+      )
+      assert.equal(existsSync(join(dir, 'state.sqlite')), true)
+      assert.equal(existsSync(join(dir, 'state.sqlite-wal')), false, 'SQLite WAL must be removed when open() cleans up boot resources')
+      assert.equal(existsSync(join(dir, 'state.sqlite-shm')), false, 'SQLite SHM must be removed when open() cleans up boot resources')
+    } finally {
+      if (prevGrace === undefined) delete process.env['HELMX_NODE_JOIN_GRACE_MS']
+      else process.env['HELMX_NODE_JOIN_GRACE_MS'] = prevGrace
     }
   })
 })

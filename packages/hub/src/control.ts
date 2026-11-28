@@ -14,9 +14,6 @@
  * `shutdown('signal')` (which includes `control.close()`) on `SIGINT`/`SIGTERM`.
  */
 import { randomBytes } from 'node:crypto';
-import { createRequire } from 'node:module';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { atomicWriteJson, controlEndpoint, createControlServer, hubControlRecordPath, HUB_CONTROL_PRODUCT, type ControlServer, type HubControlRecord } from '@helmx/env-io';
 
 export { hubControlRecordPath, readHubControlRecord, HUB_CONTROL_PRODUCT, type HubControlRecord } from '@helmx/env-io';
@@ -30,17 +27,6 @@ export interface HubControlHandle {
   server: ControlServer;
   /** Signal-path shutdown: closes the listener and removes the record. */
   close(): Promise<void>;
-}
-
-/** The Hub's own package version (payload builds keep this in lockstep with `current.json`). */
-export function hubPackageVersion(): string {
-  const require = createRequire(import.meta.url);
-  const pkgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
-  const version: unknown = require(pkgPath)?.version;
-  if (typeof version !== 'string' || version === '') {
-    throw new Error(`cannot resolve @helmx/hub package version (${pkgPath})`);
-  }
-  return version;
 }
 
 /**

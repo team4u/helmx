@@ -23,6 +23,7 @@ import {
   type HubActivityCounts,
   type ConversationSummary,
 } from '@helmx/protocol'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Harness, Registry, ToolRegistration } from '@earendil-works/pi-durable'
 import type { JsonValue } from '@earendil-works/chord/json'
 import {
@@ -107,6 +108,7 @@ export class KernelRuntime {
   private bootAlignModelEpoch = -1
   private bootAlignProfileEpoch = -1
   private closed = false
+  private closePromise: Promise<void> | undefined
   #fatalError: HelmxError | undefined
   private fatalStorageNotified = false
   private settledInflight: Promise<void> = Promise.resolve()
@@ -139,29 +141,37 @@ export class KernelRuntime {
       )
     }
     const boot = await bootstrapKernelRuntime(options)
-    const runtime = new KernelRuntime({
-      ...boot,
-      hubPlatform: options.hubPlatform,
-      defaultModel: options.model || process.env['HELMX_MODEL'] || undefined,
-      cwd: options.cwd ?? process.cwd(),
-      hubUrl: options.hubUrl,
-      seedKeyCache: boot.apiKeyCache,
-      autoResume: options.autoResume !== false,
-      nodeJoinGraceMs: options.nodeJoinGraceMs ?? resolveNodeJoinGraceMs(),
-      externalModels: options.models,
-      providers: options.providers,
-      externalSkillRoots: options.externalSkillRoots,
-      buildProvider: options.buildProvider,
-      packageManagerProvider: options.packageManagerProvider,
-      nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 120_000,
-    })
+    let runtime: KernelRuntime | undefined
     try {
+      runtime = new KernelRuntime({
+        ...boot,
+        hubPlatform: options.hubPlatform,
+        defaultModel: options.model || process.env['HELMX_MODEL'] || undefined,
+        cwd: options.cwd ?? process.cwd(),
+        hubUrl: options.hubUrl,
+        seedKeyCache: boot.apiKeyCache,
+        autoResume: options.autoResume !== false,
+        nodeJoinGraceMs: options.nodeJoinGraceMs ?? resolveNodeJoinGraceMs(),
+        externalModels: options.models,
+        providers: options.providers,
+        externalSkillRoots: options.externalSkillRoots,
+        buildProvider: options.buildProvider,
+        packageManagerProvider: options.packageManagerProvider,
+        nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 120_000,
+      })
       await runtime.initialize()
+      return runtime
     } catch (error) {
-      await runtime.close().catch(() => {})
+      if (runtime !== undefined) {
+        await runtime.close().catch(() => {})
+      } else {
+        boot.setFatalStorageHandler(() => {}, () => true)
+        await boot.harness.close(BACKGROUND_CONTEXT).catch(() => {})
+        await boot.store.close().catch(() => {})
+        await boot.database.close().catch(() => {})
+      }
       throw error
     }
-    return runtime
   }
 
   private constructor(private readonly init: RuntimeServicesInit) {
@@ -295,6 +305,7 @@ export class KernelRuntime {
       cwd: this.init.cwd,
       deferServices: true,
       redactText: (text) => this.stashService.redact(text),
+      emitDiagnostic: (input) => this.emitDiagnostic(input),
       providers: {
         register: (provider, pluginId) => this.models.registerRuntimeProvider(provider, pluginId),
         assertIdle: (pluginId) => this.models.assertRuntimeProvidersIdle(pluginId),
@@ -775,9 +786,16 @@ export class KernelRuntime {
     return this.closed
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closePromise !== undefined) return this.closePromise
     this.closed = true
+    // Assign closePromise before running listeners/teardown so concurrent and re-entrant callers
+    // share the exact same single-flight teardown promise and observe any failure.
+    this.closePromise = Promise.resolve().then(() => this.performClose())
+    return this.closePromise
+  }
+
+  private async performClose(): Promise<void> {
     for (const listener of [...this.closeListeners]) {
       try {
         listener()
@@ -797,26 +815,29 @@ export class KernelRuntime {
     // With autoResume=false, `start()` may still be in flight: wait for it to settle first (ignore failures
     // so shutdown proceeds) to avoid racing teardown against plugin service startup (e.g., disposing mid-start).
     if (this.startPromise !== undefined) await this.startPromise.catch(() => {})
-    await teardownKernelRuntime({
-      models: this.models,
-      assetReloader: this.svc.assetReloader,
-      nodes: this.nodes,
-      settledInflight: () => this.settledInflight,
-      store: this.store,
-      harness: this.harness,
-      tracker: this.svc.tracker,
-      pluginHost: this.pluginHost,
-      nodeForward: this.nodeForward,
-      envFabric: this.envFabric,
-      processTokenHandle: this.processTokenHandle,
-      database: this.database,
-      events: this.events,
-      sessionDocStreams: this.svc.sessionDocStreams,
-      sessionDocLifecycleRelease: this.svc.sessionDocLifecycleRelease,
-      stashService: this.stashService,
-      emitDiagnostic: (input) => this.emitDiagnostic(input),
-    })
-    clearRegistryToolAbortFallbacks(this.registry)
-    this.processTokenHandle = undefined
+    try {
+      await teardownKernelRuntime({
+        models: this.models,
+        assetReloader: this.svc.assetReloader,
+        nodes: this.nodes,
+        settledInflight: () => this.settledInflight,
+        store: this.store,
+        harness: this.harness,
+        tracker: this.svc.tracker,
+        pluginHost: this.pluginHost,
+        nodeForward: this.nodeForward,
+        envFabric: this.envFabric,
+        processTokenHandle: this.processTokenHandle,
+        database: this.database,
+        events: this.events,
+        sessionDocStreams: this.svc.sessionDocStreams,
+        sessionDocLifecycleRelease: this.svc.sessionDocLifecycleRelease,
+        stashService: this.stashService,
+        emitDiagnostic: (input) => this.emitDiagnostic(input),
+      })
+    } finally {
+      clearRegistryToolAbortFallbacks(this.registry)
+      this.processTokenHandle = undefined
+    }
   }
 }

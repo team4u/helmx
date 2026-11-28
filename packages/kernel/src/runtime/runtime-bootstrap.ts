@@ -137,129 +137,142 @@ export async function bootstrapKernelRuntime(
     })
   }
 
-  const store = new HelmxStore(database, {
-    onError: (error) => dispatchFatalStorage('store', error),
-    onDiagnostic: options.onDiagnostic,
-    redact: (text) => redactSlot.current(text),
-  })
-  await store.load()
-
-  const providersSvc = new ProviderService(dataDir)
-  const credentials = new CredentialService(dataDir)
-
-  const providerConfigs = await providersSvc.list()
-  const apiKeyCache: Record<string, string> = await credentials.listAll()
-
-  const modelsExternal = options.models
-  const modelsStore = createFileModelsStore(dataDir)
-  const modelsInstance =
-    modelsExternal ??
-    buildModels({
-      providers: providerConfigs,
-      apiKeys: () => apiKeyCache,
-      modelsStore,
+  let completed = false
+  let store: HelmxStore | undefined
+  let harness: Harness | undefined
+  try {
+    store = new HelmxStore(database, {
+      onError: (error) => dispatchFatalStorage('store', error),
+      onDiagnostic: options.onDiagnostic,
+      redact: (text) => redactSlot.current(text),
     })
+    await store.load()
 
-  if (!modelsExternal) {
-    await assertModelsStoreHealthyAtBoot(modelsInstance)
-  }
+    const providersSvc = new ProviderService(dataDir)
+    const credentials = new CredentialService(dataDir)
 
-  const registry = createRegistry()
-  const modelsSlot = { current: modelsInstance }
-  const compactionResolverSlot: { current: () => CompactionModelResolution } = {
-    current: () => ({ model: undefined, isDisabled: () => false }),
-  }
-  const compactionWrappedCache = new WeakMap<Models, Models>()
-  const envResolverSlot: {
-    current: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>
-  } = {
-    current: () => undefined,
-  }
+    const providerConfigs = await providersSvc.list()
+    const apiKeyCache: Record<string, string> = await credentials.listAll()
 
-  const harness = await Harness.open(
-    database.storage,
-    {
-      models: () =>
-        wrapModelsForCompaction(
-          modelsSlot.current,
-          () => compactionResolverSlot.current(),
-          compactionWrappedCache,
-        ),
-      env: (target, context) => envResolverSlot.current(target, context),
+    const modelsExternal = options.models
+    const modelsStore = createFileModelsStore(dataDir)
+    const modelsInstance =
+      modelsExternal ??
+      buildModels({
+        providers: providerConfigs,
+        apiKeys: () => apiKeyCache,
+        modelsStore,
+      })
+
+    if (!modelsExternal) {
+      await assertModelsStoreHealthyAtBoot(modelsInstance)
+    }
+
+    const registry = createRegistry()
+    const modelsSlot = { current: modelsInstance }
+    const compactionResolverSlot: { current: () => CompactionModelResolution } = {
+      current: () => ({ model: undefined, isDisabled: () => false }),
+    }
+    const compactionWrappedCache = new WeakMap<Models, Models>()
+    const envResolverSlot: {
+      current: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>
+    } = {
+      current: () => undefined,
+    }
+
+    harness = await Harness.open(
+      database.storage,
+      {
+        models: () =>
+          wrapModelsForCompaction(
+            modelsSlot.current,
+            () => compactionResolverSlot.current(),
+            compactionWrappedCache,
+          ),
+        env: (target, context) => envResolverSlot.current(target, context),
+        registry,
+        settings: {
+          followUpMode: 'all',
+          steeringMode: 'all',
+        },
+        onReport: (report) => {
+          const description =
+            report.kind === 'extension_error'
+              ? `extension_error(${report.extension ?? 'unknown'})`
+              : report.kind === 'task_faulted' || report.kind === 'task_interrupted'
+                ? `${report.kind}(${report.task.kind})`
+                : report.kind
+          const convId =
+            'conversationId' in report && typeof report.conversationId === 'number'
+              ? (report.conversationId as number)
+              : 'task' in report && report.task !== undefined && typeof report.task.conversationId === 'number'
+                ? (report.task.conversationId as number)
+                : undefined
+          emitDiagnostic({
+            level: 'error',
+            source: 'durable',
+            message: `durable report: ${description}`,
+            error: (report as { error?: unknown }).error,
+            ...(convId !== undefined ? { conversationId: convId } : {}),
+          })
+        },
+      },
+      BACKGROUND_CONTEXT,
+    )
+
+    void harness.closed.then(
+      (end: SessionEnd) => {
+        if (end.kind === 'closed' || isClosingSlot.current()) return
+        dispatchFatalStorage('harness', end.error)
+      },
+      (error: unknown) => {
+        if (isClosingSlot.current()) return
+        dispatchFatalStorage('harness', error)
+      },
+    )
+
+    completed = true
+    return {
+      dataDir,
+      database,
+      store,
+      harness,
       registry,
-      settings: {
-        followUpMode: 'all',
-        steeringMode: 'all',
+      providersSvc,
+      credentials,
+      modelsInstance,
+      modelsStore,
+      apiKeyCache,
+      onDiagnostic: options.onDiagnostic,
+      emitDiagnostic,
+      setModels: (m: Models) => {
+        modelsSlot.current = m
       },
-      onReport: (report) => {
-        const description =
-          report.kind === 'extension_error'
-            ? `extension_error(${report.extension ?? 'unknown'})`
-            : report.kind === 'task_faulted' || report.kind === 'task_interrupted'
-              ? `${report.kind}(${report.task.kind})`
-              : report.kind
-        const convId =
-          'conversationId' in report && typeof report.conversationId === 'number'
-            ? (report.conversationId as number)
-            : 'task' in report && report.task !== undefined && typeof report.task.conversationId === 'number'
-              ? (report.task.conversationId as number)
-              : undefined
-        emitDiagnostic({
-          level: 'error',
-          source: 'durable',
-          message: `durable report: ${description}`,
-          error: (report as { error?: unknown }).error,
-          ...(convId !== undefined ? { conversationId: convId } : {}),
-        })
+      setCompactionModelResolver: (fn: () => CompactionModelResolution) => {
+        compactionResolverSlot.current = fn
       },
-    },
-    BACKGROUND_CONTEXT,
-  )
-
-  void harness.closed.then(
-    (end: SessionEnd) => {
-      if (end.kind === 'closed' || isClosingSlot.current()) return
-      dispatchFatalStorage('harness', end.error)
-    },
-    (error: unknown) => {
-      if (isClosingSlot.current()) return
-      dispatchFatalStorage('harness', error)
-    },
-  )
-
-  return {
-    dataDir,
-    database,
-    store,
-    harness,
-    registry,
-    providersSvc,
-    credentials,
-    modelsInstance,
-    modelsStore,
-    apiKeyCache,
-    onDiagnostic: options.onDiagnostic,
-    emitDiagnostic,
-    setModels: (m: Models) => {
-      modelsSlot.current = m
-    },
-    setCompactionModelResolver: (fn: () => CompactionModelResolution) => {
-      compactionResolverSlot.current = fn
-    },
-    setEnvResolver: (fn) => {
-      envResolverSlot.current = fn
-    },
-    redactReport: (fn: (text: string) => string) => {
-      redactSlot.current = fn
-    },
-    setFatalStorageHandler: (fn, isClosing) => {
-      fatalHandlerSlot.current = fn
-      isClosingSlot.current = isClosing
-      while (pendingBootFailures.length > 0) {
-        const next = pendingBootFailures.shift()!
-        if (!isClosing()) fn(next.source, next.error)
-      }
-    },
+      setEnvResolver: (fn) => {
+        envResolverSlot.current = fn
+      },
+      redactReport: (fn: (text: string) => string) => {
+        redactSlot.current = fn
+      },
+      setFatalStorageHandler: (fn, isClosing) => {
+        fatalHandlerSlot.current = fn
+        isClosingSlot.current = isClosing
+        while (pendingBootFailures.length > 0) {
+          const next = pendingBootFailures.shift()!
+          if (!isClosing()) fn(next.source, next.error)
+        }
+      },
+    }
+  } finally {
+    if (!completed) {
+      isClosingSlot.current = () => true
+      await harness?.close(BACKGROUND_CONTEXT).catch(() => {})
+      await store?.close().catch(() => {})
+      await database.close().catch(() => {})
+    }
   }
 }
 

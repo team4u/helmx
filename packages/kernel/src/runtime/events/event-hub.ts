@@ -43,6 +43,7 @@ import type {
   MaybePromise,
 } from '@helmx/protocol'
 import { redactJsonValue } from '../../redact.js'
+import type { KernelDiagnosticEmitter } from '../diagnostics.js'
 import { assembleHelmxEvent, pruneUndefined, validateAndRedactConversationLive } from '../event-validation.js'
 import { encodeSseChunk, SseStreamController } from '../sse-stream.js'
 import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, MAX_PENDING_EVENTS } from './constants.js'
@@ -98,6 +99,19 @@ function isActiveLiveView(live: ConversationLive): boolean {
   )
 }
 
+function extractEventConversationId(event: HelmxEvent): number | undefined {
+  if ('conversationId' in event && typeof event.conversationId === 'number') return event.conversationId
+  if ('conversation' in event && event.conversation !== null && typeof event.conversation === 'object') {
+    const id = (event.conversation as { id?: unknown }).id
+    if (typeof id === 'number') return id
+  }
+  if ('ask' in event && event.ask !== null && typeof event.ask === 'object') {
+    const id = (event.ask as { conversationId?: unknown }).conversationId
+    if (typeof id === 'number') return id
+  }
+  return undefined
+}
+
 export class EventHub {
   private seqValue: number
   /** Event epoch identifier (generated randomly per instance): one of the two resume credentials; seq is contiguous only within the same epoch. */
@@ -122,6 +136,7 @@ export class EventHub {
   private hostDispatcher: HostEventDispatcher | undefined
   private readonly snapshot: SnapshotProvider
   private readonly persistSeq: (seq: number) => void
+  private readonly emitDiagnostic: KernelDiagnosticEmitter | undefined
   private readonly streamClosers = new Set<() => void>()
   private readonly maxPendingBytes: number
   /** SSE idle heartbeat interval (disabled if <= 0); comment lines keep proxies/intermediaries alive and let clients detect stalls. */
@@ -137,6 +152,8 @@ export class EventHub {
     initialSeq: number
     snapshot: SnapshotProvider
     persistSeq?: (seq: number) => void
+    /** Optional structured diagnostic emitter for isolated subscriber/stream callback errors. */
+    emitDiagnostic?: KernelDiagnosticEmitter
     /** Unread byte cap during streaming (slow client threshold); defaults to 1 MiB. */
     maxPendingBytes?: number
     /** SSE idle heartbeat interval (ms); defaults to 15s, <= 0 disables (use small values to speed up tests). */
@@ -152,6 +169,7 @@ export class EventHub {
     this.bootId = options.bootId ?? randomUUID()
     this.snapshot = options.snapshot
     this.persistSeq = options.persistSeq ?? (() => {})
+    this.emitDiagnostic = options.emitDiagnostic
     this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES
     this.keepaliveMs = options.keepaliveMs ?? DEFAULT_KEEPALIVE_MS
     this.ringMaxFrames = options.ringMaxFrames ?? DEFAULT_RING_MAX_FRAMES
@@ -217,11 +235,19 @@ export class EventHub {
     this.seqValue = nextSeq
     this.pushRing(nextSeq, chunk)
     this.reconcileLatestLivesOnDurableEvent(event)
+    const conversationId = extractEventConversationId(event)
     for (const deliver of [...this.subscribers]) {
       try {
         deliver(frame, chunk)
-      } catch {
+      } catch (error) {
         // Isolate errors from individual subscriber callbacks (cleanup is handled per-subscriber) without impacting others.
+        this.emitDiagnostic?.({
+          level: 'error',
+          source: 'events.subscriber',
+          message: `Event subscriber failed while handling ${event.type}`,
+          error,
+          ...(conversationId !== undefined ? { conversationId } : {}),
+        })
       }
     }
     return { frame, internal: this.hostDispatcher?.(internalEvent) }
@@ -273,8 +299,15 @@ export class EventHub {
       for (const send of [...this.transientStreamSenders]) {
         try {
           send(chunk)
-        } catch {
+        } catch (error) {
           // isolate broken stream sender (stream cleanup already ran on shutdown)
+          this.emitDiagnostic?.({
+            level: 'error',
+            source: 'events.transient_stream',
+            message: 'Transient live stream sender failed while handling conversation.live',
+            error,
+            conversationId: validated.conversationId,
+          })
         }
       }
     }
@@ -283,8 +316,15 @@ export class EventHub {
       for (const listen of [...this.transientListeners]) {
         try {
           listen(listenerFrame)
-        } catch {
+        } catch (error) {
           // isolate broken programmatic listener
+          this.emitDiagnostic?.({
+            level: 'error',
+            source: 'events.transient_listener',
+            message: 'Transient live listener failed while handling conversation.live',
+            error,
+            conversationId: validated.conversationId,
+          })
         }
       }
     }
@@ -403,7 +443,13 @@ export class EventHub {
         handle.unsubscribe()
         return { unsubscribe: handle.unsubscribe }
       }
-    } catch {
+    } catch (error) {
+      this.emitDiagnostic?.({
+        level: 'error',
+        source: 'events.stream_consumer',
+        message: 'SSE stream consumer failed while handling snapshot',
+        error,
+      })
       handle.unsubscribe()
       return { unsubscribe: handle.unsubscribe }
     }
@@ -570,7 +616,15 @@ export class EventHub {
       let ok = false
       try {
         ok = onFrame(frame, chunk)
-      } catch {
+      } catch (error) {
+        const conversationId = extractEventConversationId(frame.event)
+        this.emitDiagnostic?.({
+          level: 'error',
+          source: 'events.stream_consumer',
+          message: `SSE stream consumer failed while handling ${frame.event.type}`,
+          error,
+          ...(conversationId !== undefined ? { conversationId } : {}),
+        })
         ok = false
       }
       if (!ok) stop()

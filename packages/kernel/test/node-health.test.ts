@@ -17,11 +17,13 @@ import { mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
-import type { NodeHealthSnapshot, NodeHeartbeatInput, NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
-import { NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway, type HubConnectionLocal } from '../src/env/index.js'
+import { HelmxError, type NodeHealthSnapshot, type NodeHeartbeatInput, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
+import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway, type HubConnectionLocal } from '../src/env/index.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { NodeManager } from '../src/runtime/node-manager.js'
+import { ConfigService, SecretStash } from '../src/services/index.js'
 import { startHub } from '../src/http/index.js'
-import { cleanupDir, makeFauxModels, makeTempDir, sleep as delay } from './helpers.js'
+import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep as delay } from './helpers.js'
 
 // ---------------------------------------------------------------------------
 // Test harness
@@ -580,6 +582,141 @@ async function connectNodeWithToken(
     },
   }
 }
+
+// ---------------------------------------------------------------------------
+// 5. NodeManager token persistence atomicity & serialization (B2)
+// ---------------------------------------------------------------------------
+
+test('NodeManager: configSvc.update failure rolls back nothing because issueNodeToken/removeNode persist before mutating memory, listeners, redactions, or active connections', { timeout: 60_000 }, async () => {
+  const dir = await mkdtemp(join(rootDir, 'token-atomic-'))
+  const configSvc = new ConfigService(dir)
+  const stash = new SecretStash()
+  const published: Array<{ type: string; payload: unknown }> = []
+  let nodes!: NodeManager
+  const envFabric = createEnvFabric({
+    authenticate: () => true,
+  })
+  nodes = new NodeManager({
+    dataDir: dir,
+    envFabric,
+    configSvc,
+    stash,
+    toolDeps: {
+      dataDir: dir,
+      defaultCwd: dir,
+      hubUrl: 'http://127.0.0.1:3202',
+      redact: (t) => stash.redact(t),
+      artifacts: {} as never,
+    },
+    events: {
+      publish: (type, payload) => {
+        published.push({ type, payload })
+      },
+    },
+    nodeUpgradeTimeoutMs: 10_000,
+    convOf: () => ({ cwd: dir }),
+  })
+  nodes.bindEvents()
+
+  const removedIds: string[] = []
+  const connTransitions: Array<{ nodeId: string; online: boolean }> = []
+  nodes.onNodeRemoved((id) => removedIds.push(id))
+  nodes.onNodeConnectionChanged((nodeId, online) => connTransitions.push({ nodeId, online }))
+
+  const origUpdate = configSvc.update.bind(configSvc)
+  let failNextUpdate: Error | undefined
+  configSvc.update = async (patch) => {
+    if (failNextUpdate !== undefined) {
+      const err = failNextUpdate
+      failNextUpdate = undefined
+      throw err
+    }
+    return origUpdate(patch)
+  }
+
+  try {
+    // 1. New issueNodeToken failure leaves memory, events, and config untouched.
+    failNextUpdate = new Error('disk full on new issue')
+    await assert.rejects(() => nodes.issueNodeToken('fail-new'), /disk full on new issue/)
+    assert.equal(nodes.hasNode('fail-new'), false, 'failed new issue must not register node in memory')
+    assert.equal(nodes.nodeDigestOf('fail-new'), undefined)
+    assert.equal(published.length, 0, 'failed new issue must not publish node.changed')
+
+    // 2. Establish a registered + online node, then fail rotation.
+    const issued = await nodes.issueNodeToken('rotate-target')
+    const originalDigest = nodes.nodeDigestOf('rotate-target')
+    assert.ok(originalDigest !== undefined)
+    const reg = await registerFake(envFabric.registry, 'rotate-target', validHealth())
+    assert.equal(reg.accepted, true)
+    assert.equal(envFabric.isOnline('rotate-target'), true)
+    published.length = 0
+    connTransitions.length = 0
+
+    failNextUpdate = new Error('disk full on rotate')
+    await assert.rejects(() => nodes.issueNodeToken('rotate-target'), /disk full on rotate/)
+    assert.equal(nodes.nodeDigestOf('rotate-target'), originalDigest, 'failed rotation must keep previous token digest')
+    assert.equal(stash.redact(`leak ${issued.token}`), 'leak [REDACTED]', 'failed rotation must keep previous redaction')
+    assert.equal(envFabric.isOnline('rotate-target'), true, 'failed rotation must not disconnect active node')
+    assert.equal(published.length, 0, 'failed rotation must not publish node.changed')
+    assert.equal(connTransitions.length, 0, 'failed rotation must not fire connection listeners')
+
+    // 3. Fail removeNode: node stays registered, online, listeners silent; retry succeeds instead of 404.
+    failNextUpdate = new Error('disk full on remove')
+    await assert.rejects(() => nodes.removeNode('rotate-target'), /disk full on remove/)
+    assert.equal(nodes.hasNode('rotate-target'), true, 'failed removeNode must retain node in memory')
+    assert.equal(nodes.nodeDigestOf('rotate-target'), originalDigest)
+    assert.equal(removedIds.length, 0, 'failed removeNode must not notify nodeRemovedListeners')
+    assert.equal(envFabric.isOnline('rotate-target'), true, 'failed removeNode must not sever active connection')
+    assert.equal(published.length, 0, 'failed removeNode must not publish removal event')
+
+    // Retry removeNode after persistence recovers -> finds node (no 404) and completes cleanly.
+    await nodes.removeNode('rotate-target')
+    assert.equal(nodes.hasNode('rotate-target'), false)
+    assert.deepEqual(removedIds, ['rotate-target'])
+    assert.equal(envFabric.isOnline('rotate-target'), false)
+    assert.equal(published.length, 1)
+    assert.equal((published[0]!.payload as { removed?: boolean }).removed, true)
+    const persistedAfterRemove = (await configSvc.get())['nodes'] as Record<string, string>
+    assert.equal('rotate-target' in persistedAfterRemove, false)
+
+    // Subsequent removeNode now returns 404 not_found.
+    await assert.rejects(
+      () => nodes.removeNode('rotate-target'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+
+    // 4. Concurrent issueNodeToken calls serialize so neither clobbers the other's disk snapshot.
+    const firstWriteEntered = deferred<void>()
+    const releaseFirstWrite = deferred<void>()
+    let writeCount = 0
+    configSvc.update = async (patch) => {
+      writeCount += 1
+      if (writeCount === 1) {
+        firstWriteEntered.resolve()
+        await releaseFirstWrite.promise
+      }
+      return origUpdate(patch)
+    }
+
+    const pA = nodes.issueNodeToken('conc-a')
+    await firstWriteEntered.promise
+    const pB = nodes.issueNodeToken('conc-b')
+    assert.equal(writeCount, 1, 'second concurrent mutation must wait in queue until first completes')
+    releaseFirstWrite.resolve()
+    await Promise.all([pA, pB])
+
+    assert.equal(nodes.hasNode('conc-a'), true)
+    assert.equal(nodes.hasNode('conc-b'), true)
+    const persistedConcurrent = (await configSvc.get())['nodes'] as Record<string, string>
+    assert.equal(persistedConcurrent['conc-a'], nodes.nodeDigestOf('conc-a'))
+    assert.equal(persistedConcurrent['conc-b'], nodes.nodeDigestOf('conc-b'))
+  } finally {
+    configSvc.update = origUpdate
+    await nodes.dispose()
+    await envFabric.dispose()
+    await cleanupDir(dir).catch(() => undefined)
+  }
+})
 
 test('teardown: clean up temporary directory', { timeout: 60_000 }, async () => {
   await cleanupDir(rootDir)

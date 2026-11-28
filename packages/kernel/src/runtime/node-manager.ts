@@ -56,6 +56,8 @@ export class NodeManager {
   readonly NODE_UPGRADE_TIMEOUT_MS: number
   /** Node token index registered in config.json (nodeId -> sha256(token)). */
   private readonly nodeTokenIndex = new Map<string, string>()
+  /** Serializes token-table mutations so concurrent issue/remove calls never clobber disk snapshots. */
+  private tokenMutationQueue: Promise<void> = Promise.resolve()
   /** Disposers for plaintext token redaction entries registered per nodeId. */
   private readonly tokenRedactionDisposers = new Map<string, Array<() => void>>()
   /** helmx CLI wrapper script directory (populated after ensureCliBinDir completes). */
@@ -162,27 +164,38 @@ export class NodeManager {
   // Token registry (config.json.nodes)
   // ------------------------------------------------------------------
 
-  /** Load config.json nodes token table (nodeId -> sha256(token)); throws explicitly if corrupted. */
-  async loadNodeTokens(): Promise<void> {
-    const config = await this.configSvc.get()
-    const nodes = config['nodes']
-    this.nodeTokenIndex.clear()
-    if (nodes === undefined) return
-    if (typeof nodes !== 'object' || nodes === null || Array.isArray(nodes)) {
-      throw new HelmxError('config_corrupt', 'config.json.nodes must be an object (nodeId -> sha256(token))', 500)
-    }
-    for (const [nodeId, digest] of Object.entries(nodes as Record<string, unknown>)) {
-      if (typeof digest !== 'string' || digest === '') {
-        throw new HelmxError('config_corrupt', `config.json.nodes['${nodeId}'] must be a non-empty digest string`, 500)
-      }
-      this.nodeTokenIndex.set(nodeId, digest)
-    }
+  private runTokenMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.tokenMutationQueue.then(fn, fn)
+    this.tokenMutationQueue = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
   }
 
-  /** Persist current token table back to config.json.nodes. */
-  private async persistNodeTokens(): Promise<void> {
+  /** Load config.json nodes token table (nodeId -> sha256(token)); throws explicitly if corrupted. */
+  async loadNodeTokens(): Promise<void> {
+    return this.runTokenMutation(async () => {
+      const config = await this.configSvc.get()
+      const nodes = config['nodes']
+      this.nodeTokenIndex.clear()
+      if (nodes === undefined) return
+      if (typeof nodes !== 'object' || nodes === null || Array.isArray(nodes)) {
+        throw new HelmxError('config_corrupt', 'config.json.nodes must be an object (nodeId -> sha256(token))', 500)
+      }
+      for (const [nodeId, digest] of Object.entries(nodes as Record<string, unknown>)) {
+        if (typeof digest !== 'string' || digest === '') {
+          throw new HelmxError('config_corrupt', `config.json.nodes['${nodeId}'] must be a non-empty digest string`, 500)
+        }
+        this.nodeTokenIndex.set(nodeId, digest)
+      }
+    })
+  }
+
+  /** Persist a candidate token table snapshot to config.json.nodes. */
+  private async persistNodeTokens(table: ReadonlyMap<string, string>): Promise<void> {
     const nodes: Record<string, string> = {}
-    for (const [nodeId, digest] of this.nodeTokenIndex) nodes[nodeId] = digest
+    for (const [nodeId, digest] of table) nodes[nodeId] = digest
     await this.configSvc.update({ nodes })
   }
 
@@ -246,67 +259,78 @@ export class NodeManager {
       opts?.hubUrl !== undefined
         ? requireHttpUrl(opts.hubUrl, 'hubUrl').trim().replace(/\/+$/, '')
         : undefined
-    const secret = randomBytes(24).toString('base64url')
-    const token = `${nodeId}:${secret}`
-    this.nodeTokenIndex.set(nodeId, sha256hex(token))
-    await this.persistNodeTokens()
-    this.releaseTokenRedactions(nodeId)
-    // Outbound secret redaction for plaintext token (never written to DB, injected into model context, or logged).
-    this.tokenRedactionDisposers.set(nodeId, [
-      this.stash.addRedaction(token),
-      this.stash.addRedaction(secret),
-    ])
-    // Revoke any active connection authenticated with the previous token and bump the revocation epoch
-    // so in-flight registrations using the old token are rejected as superseded.
-    const wasOnline = this.envFabric.isOnline(nodeId)
-    this.envFabric.registry.disconnect(nodeId)
-    // When an online connection was evicted and bindEvents() is attached, onNodeChanged(nodeId, false)
-    // already published the offline node.changed event; publish explicitly otherwise so newly created
-    // or previously offline nodes emit exactly one node.changed event with complete NodeInfo.
-    if (!wasOnline || !this.eventsBound) {
-      this.events.publish('node.changed', {
-        type: 'node.changed',
-        node: this.byomNodeInfo(nodeId, undefined),
-      })
-    }
-    const hubAccess = this.hubAccessInfo()
-    const effectiveHubUrl = explicitHubUrl ?? resolveDefaultHubUrl(hubAccess, this.toolDeps.hubUrl)
-    const connectGuide = buildNodeConnectGuide(effectiveHubUrl, { nodeId, token })
-    return {
-      nodeId,
-      token,
-      createdAt: Date.now(),
-      ...(hubAccess !== undefined ? { hubAccess } : {}),
-      connectGuide,
-    }
+    return this.runTokenMutation(async () => {
+      this.assertWritable()
+      const secret = randomBytes(24).toString('base64url')
+      const token = `${nodeId}:${secret}`
+      const digest = sha256hex(token)
+      const candidate = new Map(this.nodeTokenIndex)
+      candidate.set(nodeId, digest)
+      await this.persistNodeTokens(candidate)
+      this.nodeTokenIndex.set(nodeId, digest)
+      this.releaseTokenRedactions(nodeId)
+      // Outbound secret redaction for plaintext token (never written to DB, injected into model context, or logged).
+      this.tokenRedactionDisposers.set(nodeId, [
+        this.stash.addRedaction(token),
+        this.stash.addRedaction(secret),
+      ])
+      // Revoke any active connection authenticated with the previous token and bump the revocation epoch
+      // so in-flight registrations using the old token are rejected as superseded.
+      const wasOnline = this.envFabric.isOnline(nodeId)
+      this.envFabric.registry.disconnect(nodeId)
+      // When an online connection was evicted and bindEvents() is attached, onNodeChanged(nodeId, false)
+      // already published the offline node.changed event; publish explicitly otherwise so newly created
+      // or previously offline nodes emit exactly one node.changed event with complete NodeInfo.
+      if (!wasOnline || !this.eventsBound) {
+        this.events.publish('node.changed', {
+          type: 'node.changed',
+          node: this.byomNodeInfo(nodeId, undefined),
+        })
+      }
+      const hubAccess = this.hubAccessInfo()
+      const effectiveHubUrl = explicitHubUrl ?? resolveDefaultHubUrl(hubAccess, this.toolDeps.hubUrl)
+      const connectGuide = buildNodeConnectGuide(effectiveHubUrl, { nodeId, token })
+      return {
+        nodeId,
+        token,
+        createdAt: Date.now(),
+        ...(hubAccess !== undefined ? { hubAccess } : {}),
+        connectGuide,
+      }
+    })
   }
 
-  /** Remove a node: deletes from token table and immediately severs any in-flight WS connection. */
+  /** Remove a node: persists removal before mutating memory, notifying listeners, or severing active connections. */
   async removeNode(nodeId: string): Promise<void> {
     this.assertWritable()
     if (nodeId === 'local') {
       throw new HelmxError('cannot_remove_local_node', 'local is a built-in node and cannot be removed', 400, { nodeId })
     }
-    if (!this.nodeTokenIndex.has(nodeId)) {
-      throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
-    }
-    this.nodeTokenIndex.delete(nodeId)
-    for (const listener of [...this.nodeRemovedListeners]) {
-      try {
-        listener(nodeId)
-      } catch {
-        // Listener errors must not block node removal.
+    return this.runTokenMutation(async () => {
+      this.assertWritable()
+      if (!this.nodeTokenIndex.has(nodeId)) {
+        throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
       }
-    }
-    await this.persistNodeTokens()
-    this.releaseTokenRedactions(nodeId)
-    // Sever any in-flight connection first (may fire onNodeChanged offline callback, which skips because
-    // nodeTokenIndex no longer has the entry), then emit the unified removal event with removed: true.
-    this.envFabric.registry.disconnect(nodeId)
-    this.events.publish('node.changed', {
-      type: 'node.changed',
-      node: { id: nodeId, kind: 'byom', online: false },
-      removed: true,
+      const candidate = new Map(this.nodeTokenIndex)
+      candidate.delete(nodeId)
+      await this.persistNodeTokens(candidate)
+      this.nodeTokenIndex.delete(nodeId)
+      for (const listener of [...this.nodeRemovedListeners]) {
+        try {
+          listener(nodeId)
+        } catch {
+          // Listener errors must not block node removal.
+        }
+      }
+      this.releaseTokenRedactions(nodeId)
+      // Sever any in-flight connection first (may fire onNodeChanged offline callback, which skips because
+      // nodeTokenIndex no longer has the entry), then emit the unified removal event with removed: true.
+      this.envFabric.registry.disconnect(nodeId)
+      this.events.publish('node.changed', {
+        type: 'node.changed',
+        node: { id: nodeId, kind: 'byom', online: false },
+        removed: true,
+      })
     })
   }
 
@@ -931,7 +955,7 @@ export class NodeManager {
     await Promise.all([this.ensureLocalDiskStats(), this.refreshHostFqdn()])
   }
 
-  /** Dispose: clear listeners/status provider, clear disk stats timer, release token redactions, and await any in-flight refresh. */
+  /** Dispose: clear listeners/status provider, clear disk stats timer, await in-flight mutations/refresh, and release token redactions. */
   async dispose(): Promise<void> {
     this.connectionChangedListeners.clear()
     this.nodeRemovedListeners.clear()
@@ -940,6 +964,7 @@ export class NodeManager {
       clearInterval(this.localDiskRefreshTimer)
       this.localDiskRefreshTimer = undefined
     }
+    await this.tokenMutationQueue
     for (const nodeId of [...this.tokenRedactionDisposers.keys()]) {
       this.releaseTokenRedactions(nodeId)
     }

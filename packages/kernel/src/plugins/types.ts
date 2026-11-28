@@ -19,6 +19,7 @@ import type {
   PluginSkillAsset,
 } from '@helmx/protocol';
 import type { Provider } from '@earendil-works/pi-ai';
+import type { KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
 import type { PluginDocStore, PluginSessionDocStore } from './doc-registry.js';
 import type { PluginKvStore } from './kv-registry.js';
 
@@ -167,6 +168,8 @@ export interface PluginHostOptions {
   providers?: PluginProviderPort;
   /** Host text redactor (`SecretStash`) applied to `ctx.host.invokeAction` outputs. */
   redactText?: (text: string) => string;
+  /** Structured diagnostic emitter (redacted sink; standalone hosts fall back to a redacted default emitter). */
+  emitDiagnostic?: KernelDiagnosticEmitter;
   /** Plugin build port (`client.tsx` compilation + backend TS transpilation) injected by composition root (`@helmx/plugin-build`). */
   buildProvider?: PluginBuildProvider;
   /** Working directory used as base for resolving relative local plugin package paths (defaults to `dataDir`). */

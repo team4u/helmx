@@ -159,6 +159,7 @@ export function assembleRuntimeServices(
       nodes: nodes ? nodes.listNodesSync() : [],
     }),
     persistSeq: (seq) => options.store.setEventSeq(seq),
+    emitDiagnostic: init.emitDiagnostic,
   })
   events.redactFn = (t) => options.stashService.redact(t)
 

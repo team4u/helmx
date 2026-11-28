@@ -2,9 +2,9 @@
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHelmx } from './app.js';
-import { hubActivityFilePath, startActivityHeartbeat, startHub } from '@helmx/kernel';
+import { hubActivityFilePath, hubVersion, startActivityHeartbeat, startHub } from '@helmx/kernel';
 import { resolveWebDistOption } from './web-dist.js';
-import { hubPackageVersion, startHubControlServer, type HubControlHandle } from './control.js';
+import { startHubControlServer, type HubControlHandle } from './control.js';
 import { startHubUpdater } from './updater.js';
 import { createHubUpdateRoutes } from './updater-routes.js';
 import { loadHubChangelog } from './changelog.js';
@@ -42,9 +42,9 @@ try {
   // report `active: false` and apply explains how to update them instead).
   // Installed-version changelog (shipped CHANGELOG.md, offline) + last-run version tracking:
   // the Web "what changed" notice reads `upgradedFrom` from the status route below.
-  const hubVersion = hubPackageVersion();
+  const version = hubVersion();
   const changelog = await loadHubChangelog(process.env, dirname(fileURLToPath(import.meta.url)));
-  const { upgradedFrom } = await recordRunVersion(app.kernel.dataDir, hubVersion);
+  const { upgradedFrom } = await recordRunVersion(app.kernel.dataDir, version);
   updater = startHubUpdater({
     root: process.env.HELMX_HUB_INSTALL_ROOT && process.env.HELMX_HUB_INSTALL_ROOT !== '' ? process.env.HELMX_HUB_INSTALL_ROOT : undefined,
     pkgName: process.env.HELMX_PAYLOAD_PACKAGE ?? '@helmx/hub',
@@ -58,7 +58,7 @@ try {
     ...(webDistDir !== undefined ? { webDistDir } : {}),
     productRoutes: createHubUpdateRoutes({
       updater,
-      changelog: { ...changelog, version: hubVersion },
+      changelog: { ...changelog, version },
       upgrade: { upgradedFrom },
       kernel: { activitySnapshot: () => app.kernel.activitySnapshot(), dataDir: app.kernel.dataDir },
       root: updater !== null ? process.env.HELMX_HUB_INSTALL_ROOT! : null,
@@ -108,7 +108,7 @@ try {
   // `helmx stop` cannot address this Hub, so we refuse to serve as an unstoppable process.
   control = await startHubControlServer({
     dataDir: app.kernel.dataDir,
-    version: hubVersion,
+    version,
     port: listeningHub.url !== null ? Number(new URL(listeningHub.url).port) : port,
     requestStop: () => shutdown('control'),
   });

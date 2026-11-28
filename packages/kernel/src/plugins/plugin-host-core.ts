@@ -34,6 +34,7 @@ import {
   type PublicPluginSessionDoc,
 } from '@helmx/protocol';
 import { createKeyedMutex } from '../shared/keyed-mutex.js';
+import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
 import { HOOK_ALLOWED_ACTIONS, HookPipeline } from './hooks.js';
 import { buildPluginConfigCatalogEntry, buildPluginManifestProjection } from './manifest-projection.js';
 import { PluginTaskTracker } from './tracking.js';
@@ -120,9 +121,13 @@ export class PluginHostCore {
   protected gate = new PluginHostGate();
   protected packageManager?: PluginPackageManagerPort;
   private releaseConversationDeletedListener?: () => void;
+  private readonly fallbackEmitDiagnostic: KernelDiagnosticEmitter;
 
   constructor(protected readonly options: PluginHostOptions) {
     this.configStore = options.config;
+    this.fallbackEmitDiagnostic = createDiagnosticEmitter({
+      redact: (text) => this.redactProjectionText(text),
+    });
     this.uiRegistry = new UiRegistry(options.buildProvider, (id) => this.getPluginLifecycle(id));
     this.servicesStarted = options.deferServices !== true;
     for (const name of Object.keys(HOOK_ALLOWED_ACTIONS) as HookName[]) {
@@ -645,6 +650,7 @@ export class PluginHostCore {
       servicesReconciled: this.servicesReconciled,
       redactText: (text) => this.redactProjectionText(text),
       emitPluginChanged: (state) => this.emitPluginChanged(state),
+      emitDiagnostic: this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic,
       createPluginContext: (state, epoch) => this.createContext(state, epoch),
       getPluginLifecycle: this.getPluginLifecycle,
       ensureTransientSessionDocListener: (pluginId) => this.ensureTransientSessionDocCleanupListener(pluginId),
