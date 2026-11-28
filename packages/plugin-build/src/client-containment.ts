@@ -2,7 +2,7 @@
  * Esbuild plugins and containment/resolution policy for `client.tsx` compilation:
  * - `sharedShimPlugin`: virtualizes host-shared dependencies onto `globalThis.__helmx_shared_*`;
  * - `containmentPlugin`: enforces `clientRoot` and controlled-npm realpath containment at resolve & load time;
- * - `cssPolicyPlugin` & `appendCssExport`: enforces safe CSS asset/import rules and exports merged CSS via `__helmxClientCss`.
+ * - `cssPolicyPlugin` & `appendCssExport`: enforces safe CSS asset/import rules and exports pre-scoped merged CSS via `__helmxClientCss`.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';

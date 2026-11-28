@@ -1,20 +1,23 @@
 /**
- * Layered, zero-specificity CSS scoping for Helmx plugin stylesheets.
+ * Build-time layered, zero-specificity CSS scoping for Helmx plugin stylesheets.
  *
  * Design rationale (synchronized host + plugin cascade contract):
  * - Host stylesheets (`packages/web/src/styles.css`) declare the explicit cascade
- *   order `@layer host-base, host-components, plugin-ui;`.
+ *   order `@layer ui-base, ui-primitives, host-components, plugin-ui;`.
  * - Every plugin stylesheet is wrapped in `@layer plugin-ui { ... }` (keeping any
  *   leading `@charset` / `@import` statements outside per CSS spec) so plugin
- *   overrides predictably win over `host-base` and `host-components` without
- *   `!important` wars.
+ *   overrides predictably win over `host-components` without `!important` wars.
  * - Plugin UI roots (`PluginScope`, `Screen`) and Radix portal surfaces stamp
- *   `data-plugin-id="<id>"`, and plugin selectors are scoped under
- *   `:where([data-plugin-id="<id>"])` (zero specificity overhead).
+ *   `data-plugin-id="<id>"`, and plugin selectors are scoped at compile time under
+ *   `:where([data-plugin-id="<id>"])` (zero specificity overhead, zero browser runtime
+ *   CSS parsing cost).
  * - `@keyframes` / `@-webkit-keyframes` / `@-moz-keyframes` names and matching
  *   `animation` / `animation-name` references are prefixed per plugin so
  *   identically named animations from different plugins never collide.
  */
+
+export const PLUGIN_CSS_SCOPE_ATTR = 'data-plugin-id' as const
+export const PLUGIN_LAYER_NAME = 'plugin-ui' as const
 
 const KEYFRAMES_AT_RULES = new Set([
   'keyframes',
@@ -76,8 +79,6 @@ const ANIMATION_KEYWORDS = new Set([
   'step-end',
   'auto',
 ])
-
-const PLUGIN_LAYER_NAME = 'plugin-ui'
 
 function isCssWhitespace(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f'
@@ -294,7 +295,7 @@ function scopeSingleSelector(rawSelector: string, scopeAttr: string): string {
   const trimmed = rawSelector.trim()
   if (trimmed === '') return ''
   // Idempotent: already scoped for data-plugin-id.
-  if (trimmed.includes('[data-plugin-id=')) return trimmed
+  if (trimmed.includes(`[${PLUGIN_CSS_SCOPE_ATTR}=`)) return trimmed
 
   // :root / :host / html / body map onto the plugin scope anchor itself so plugin
   // custom properties or base resets cannot leak to the host document.
@@ -621,7 +622,7 @@ function isWrappedInPluginLayer(css: string): boolean {
  */
 export function scopePluginCss(css: string, pluginId: string): string {
   if (css.trim() === '' || pluginId.trim() === '') return css
-  const scopeAttr = `:where([data-plugin-id="${escapeCssAttrValue(pluginId)}"])`
+  const scopeAttr = `:where([${PLUGIN_CSS_SCOPE_ATTR}="${escapeCssAttrValue(pluginId)}"])`
   const kfPrefix = buildKeyframePrefix(pluginId)
   const keyframeMap = new Map<string, string>()
   collectKeyframes(css, kfPrefix, keyframeMap)

@@ -75,6 +75,8 @@ test('buildPluginClientBundleDir: auto-scans non-declaration modules, writes man
   assert.match(jsText, /__helmx_shared_react/)
   assert.match(jsText, /__helmx_shared_ui/)
   assert.match(jsText, /__helmx_shared_plugin_client/)
+  assert.match(jsText, /@layer plugin-ui/)
+  assert.ok(jsText.includes('data-plugin-id=\\"test:prebuilt-scan\\"'), 'prebuilt CSS must be pre-scoped to pluginId at build time')
   assert.match(jsText, /prebuilt-card/)
   if (process.platform !== 'win32') {
     assert.equal(statSync(join(outDir, indexEntry.entryFile)).mode & 0o777, 0o644)

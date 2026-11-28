@@ -10,14 +10,13 @@
  *   不得回写 __helmx_chunk_share（显式 client_module_invalidated，绝不静默）；
  *   __helmx_chunk_share 条目按 pluginId + moduleRef + contentHash + chunk 隔离，
  *   两插件同源同 hash 时停用一个不会删掉另一个的共享表；
- * - 编译产物只携带样式文本（保留导出 __helmxClientCss，绝不写 DOM）；模块解析成功且
- *   epoch / 插件 epoch / 缓存 entry 身份仍有效后，由本加载器统一注入或回收每个入口的
- *   单个 <style data-helmx-plugin-css>，resolved 缓存发布发生在样式装载之后；
+ * - 编译产物只携带构建期已作用域化的样式文本（保留导出 __helmxClientCss，绝不写 DOM）；
+ *   模块解析成功且 epoch / 插件 epoch / 缓存 entry 身份仍有效后，由本加载器直接挂载或回收
+ *   每个入口的单个 <style data-helmx-plugin-css>，resolved 缓存发布发生在样式装载之后；
  * - 导出不存在 / HTTP 错误 / import 抛错 / 保留导出类型非法均显式报错，绝不静默空白。
  */
 import type { ComponentType } from 'react'
 import { PLUGIN_CLIENT_CSS_EXPORT, type PluginSummary } from '@helmx/protocol/browser'
-import { scopePluginCss } from '@helmx/plugin-client'
 import { getStoredToken, notifyUnauthorizedResponse } from './api.js'
 import { isPluginSummaryActive } from './live-state.js'
 
@@ -43,15 +42,8 @@ interface InflightLoad {
   promise: Promise<LoadedClientModule>
 }
 
-interface FailedModuleEntry {
-  pluginId: string
-  moduleRef: string
-  contentHash: string | undefined
-}
-
 const cache = new Map<string, CacheEntry>()
 const inflightLoads = new Map<string, InflightLoad>()
-const failedModules = new Map<string, FailedModuleEntry>()
 const pluginEpochs = new Map<string, number>()
 const moduleEpochs = new Map<string, number>()
 let cacheEpoch = 0
@@ -150,19 +142,18 @@ function applyPluginClientCss(
     existing?.remove()
     return
   }
-  const scopedCss = scopePluginCss(css, pluginId)
   if (existing === null) {
     const style = document.createElement('style')
     style.setAttribute('data-helmx-plugin-css', key)
     style.setAttribute('data-helmx-plugin-css-plugin', pluginId)
     style.setAttribute('data-helmx-plugin-css-hash', contentHash)
-    style.textContent = scopedCss
+    style.textContent = css
     document.head.appendChild(style)
     return
   }
-  if (existing.getAttribute('data-helmx-plugin-css-hash') === contentHash && existing.textContent === scopedCss) return
+  if (existing.getAttribute('data-helmx-plugin-css-hash') === contentHash && existing.textContent === css) return
   existing.setAttribute('data-helmx-plugin-css-hash', contentHash)
-  existing.textContent = scopedCss
+  existing.textContent = css
 }
 
 function deleteChunksByPrefix(prefix: string): void {
@@ -186,7 +177,6 @@ function evictModuleArtifacts(pluginId: string, moduleRef: string): void {
   if (inflightLoads.delete(key)) {
     moduleEpochs.set(key, (moduleEpochs.get(key) ?? 0) + 1)
   }
-  failedModules.delete(key)
   deleteChunksByPrefix(`${pluginId}\0${moduleRef}\0`)
   if (typeof document !== 'undefined') {
     findPluginStyleNode(pluginStyleKey(pluginId, moduleRef))?.remove()
@@ -206,11 +196,6 @@ export function evictPluginClientCache(pluginId: string): void {
     if (inflight.pluginId === pluginId) {
       inflightLoads.delete(key)
       moduleEpochs.set(key, (moduleEpochs.get(key) ?? 0) + 1)
-    }
-  }
-  for (const [key, failed] of [...failedModules.entries()]) {
-    if (failed.pluginId === pluginId) {
-      failedModules.delete(key)
     }
   }
   for (const key of [...chunkPromiseCache.keys()]) {
@@ -243,7 +228,7 @@ export function evictPluginClientCache(pluginId: string): void {
 /**
  * 增量对账插件客户端缓存（如 SSE snapshot 重建）：
  * - 保留仍在 nextPlugins 中启用且 clientHashes[moduleRef] === contentHash 的内存缓存与样式；
- * - 逐出停用、移除、缺失 moduleRef 或 hash 变更的缓存/在途/错误模块及样式；
+ * - 逐出停用、移除、缺失 moduleRef 或 hash 变更的缓存/在途模块及样式；
  * - 仅在实际逐出至少一个模块时递增对应插件 revision 并通知订阅方；返回逐出模块计数。
  */
 export function reconcilePluginClientCache(nextPlugins: readonly PluginSummary[]): number {
@@ -277,14 +262,6 @@ export function reconcilePluginClientCache(nextPlugins: readonly PluginSummary[]
       moduleEpochs.set(key, (moduleEpochs.get(key) ?? 0) + 1)
       evictedKeys.add(key)
       evictedPlugins.add(inflight.pluginId)
-    }
-  }
-
-  for (const [key, failed] of [...failedModules.entries()]) {
-    if (!isModuleValid(failed.pluginId, failed.moduleRef, failed.contentHash)) {
-      failedModules.delete(key)
-      evictedKeys.add(key)
-      evictedPlugins.add(failed.pluginId)
     }
   }
 
@@ -364,7 +341,6 @@ export function resetPluginClientCache(): void {
   moduleEpochs.clear()
   cache.clear()
   inflightLoads.clear()
-  failedModules.clear()
   chunkPromiseCache.clear()
   chunkTextFetchCache.clear()
   pluginLoadedHashes.clear()
@@ -761,7 +737,6 @@ export function loadPluginClientModule(
       if (cached && cached.contentHash === contentHash) {
         const module = cached.resolved !== undefined ? cached.resolved : await cached.namespaced
         assertCurrent()
-        failedModules.delete(key)
         return { module, contentHash }
       }
       trackPluginHash(pluginId, contentHash)
@@ -788,7 +763,6 @@ export function loadPluginClientModule(
           applyPluginClientCss(pluginId, moduleRef, contentHash, moduleNamespace)
           // 样式装载成功后才发布同步 resolved 缓存，保证 getCachedClientComponent 命中时样式已在页面上。
           entry.resolved = moduleNamespace
-          failedModules.delete(key)
           return moduleNamespace
         },
       ).catch((err: unknown) => {
@@ -803,9 +777,6 @@ export function loadPluginClientModule(
       if (isCurrent()) {
         if (err instanceof PluginClientError && (err.status === 409 || err.code === 'client_module_stale')) {
           evictModuleArtifacts(pluginId, moduleRef)
-        }
-        if (!(err instanceof PluginClientError && err.code === 'client_module_invalidated')) {
-          failedModules.set(key, { pluginId, moduleRef, contentHash: targetHash })
         }
       }
       throw err
@@ -856,7 +827,6 @@ export function seedPluginClientModule(
 ): void {
   applyPluginClientCss(pluginId, moduleRef, contentHash, moduleNamespace)
   const key = cacheKey(pluginId, moduleRef)
-  failedModules.delete(key)
   cache.set(key, {
     pluginId,
     moduleRef,

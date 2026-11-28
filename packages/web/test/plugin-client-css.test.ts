@@ -1,15 +1,18 @@
 /**
  * 插件 client 模块样式生命周期测试：
- * - 编译产物仅携带样式文本导出（__helmxClientCss），模块求值绝不写 DOM；
- *   样式注入/更新/回收全部由 loader 在有效性与 entry 身份校验后统一完成。
+ * - 编译产物携带构建期已作用域化的样式文本导出（__helmxClientCss），模块求值绝不写 DOM；
+ *   样式挂载/更新/回收全部由 loader 在有效性与 entry 身份校验后直接完成（零运行时 CSS 解析）。
  * - node 测试将 Blob URL 转为独一 data URL（模块真实求值）；确定性 gate（模块顶层
  *   await）暂停 import，验证停用/reset 后迟到完成显式失效且零残留、不碰新 epoch 样式。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, afterEach, test } from 'node:test'
 import React, { act } from 'react'
-import { scopePluginCss } from '@helmx/plugin-client'
+import { compilePluginClientModule, scopePluginCss } from '@helmx/plugin-build'
+import { useTempDir } from '@helmx/test-kit/node'
 import {
   loadPluginClientModule,
   seedPluginClientModule,
@@ -23,6 +26,7 @@ import {
 } from '../src/lib/plugin-client.js'
 import { ensureHappyDom } from './helpers/dom-harness.js'
 import { makeTestStore } from './helpers/store.js'
+import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 
 ensureHappyDom()
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -45,7 +49,7 @@ describe("plugin-client-css", () => {
     URL.createObjectURL = originalCreateObjectURL
     URL.revokeObjectURL = originalRevokeObjectURL
     resetPluginClientCache()
-  })
+  }, { timeout: 60_000 })
 
   /** node 环境无 Blob URL 模块加载：转独一 data URL，保证模块按次真实求值（含重试）。 */
   let moduleSeq = 0
@@ -108,18 +112,19 @@ describe("plugin-client-css", () => {
     )
   }
 
-  test('样式装载成功：单入口单 style 节点，属性齐全，模块命名空间原样返回', { timeout: 60_000 }, async () => {
+  test('样式装载成功：单入口单 style 节点，属性齐全，原样挂载预作用域化样式文本', { timeout: 60_000 }, async () => {
     installDataUrlModuleServing()
-    serveModule(`${cssExport('.a { color: red }')}${PANEL_EXPORT}`, 'h1')
+    const scopedCss = scopePluginCss('.a { color: red }', 'p')
+    serveModule(`${cssExport(scopedCss)}${PANEL_EXPORT}`, 'h1')
     const loaded = await loadPluginClientModule('p', 'index.tsx')
     assert.equal(loaded.contentHash, 'h1')
-    assert.equal(loaded.module.__helmxClientCss, '.a { color: red }')
+    assert.equal(loaded.module.__helmxClientCss, scopedCss)
     assert.equal(typeof loaded.module.Panel, 'function')
     const style = pluginStyle('p', 'index.tsx')
     assert.ok(style instanceof HTMLStyleElement, '模块装载成功后必须注入样式节点')
     assert.equal(style.getAttribute('data-helmx-plugin-css-plugin'), 'p')
     assert.equal(style.getAttribute('data-helmx-plugin-css-hash'), 'h1')
-    assert.equal(style.textContent, scopePluginCss('.a { color: red }', 'p'))
+    assert.equal(style.textContent, scopedCss, 'loader 必须原样挂载构建期已作用域化的 CSS 文本')
     assert.ok(style.isConnected && document.head.contains(style), '样式节点应挂载在 head')
     // resolved 缓存发布不晚于样式装载：同步命中时样式必已在页面上
     assert.equal(getCachedClientComponent('p', 'index.tsx', 'Panel'), loaded.module.Panel)
@@ -157,7 +162,7 @@ describe("plugin-client-css", () => {
     const v2 = pluginStyle('p', 'index.tsx')
     assert.ok(v2 === v1, '同入口更新复用同一节点')
     assert.ok(v2 !== null)
-    assert.equal(v2.textContent, scopePluginCss('.v2 { color: blue }', 'p'))
+    assert.equal(v2.textContent, '.v2 { color: blue }')
     assert.equal(v2.getAttribute('data-helmx-plugin-css-hash'), 'h2')
 
     serveModule(PANEL_EXPORT, 'h3')
@@ -166,7 +171,7 @@ describe("plugin-client-css", () => {
 
     serveModule(`${cssExport('.v4 { color: green }')}${PANEL_EXPORT}`, 'h4')
     await loadPluginClientModule('p', 'index.tsx')
-    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, scopePluginCss('.v4 { color: green }', 'p'))
+    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, '.v4 { color: green }')
 
     serveModule(`${cssExport('')}${PANEL_EXPORT}`, 'h5')
     await loadPluginClientModule('p', 'index.tsx')
@@ -189,7 +194,7 @@ describe("plugin-client-css", () => {
 
     serveModule(`${cssExport('.a { color: red }')}${PANEL_EXPORT}`, 'h1')
     await loadPluginClientModule('p', 'index.tsx')
-    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, scopePluginCss('.a { color: red }', 'p'), '重新启用后样式恢复')
+    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, '.a { color: red }', '重新启用后样式恢复')
 
     resetPluginClientCache()
     assert.equal(allPluginStyles().length, 0, 'reset（登出/快照重建）必须回收全部插件样式')
@@ -223,12 +228,12 @@ describe("plugin-client-css", () => {
     serveModule(`${cssExport('.new { color: blue }')}${PANEL_EXPORT}`, 'h2')
     await loadPluginClientModule('p', 'index.tsx')
     const fresh = pluginStyle('p', 'index.tsx')
-    assert.equal(fresh?.textContent, scopePluginCss('.new { color: blue }', 'p'))
+    assert.equal(fresh?.textContent, '.new { color: blue }')
 
     resumeStale()
     await assertInvalidated(stale)
     assert.ok(pluginStyle('p', 'index.tsx') === fresh, '旧 epoch 完成不得拆除新 epoch 的样式节点')
-    assert.equal(fresh?.textContent, scopePluginCss('.new { color: blue }', 'p'), '旧 epoch 完成不得改写新 epoch 的样式文本')
+    assert.equal(fresh?.textContent, '.new { color: blue }', '旧 epoch 完成不得改写新 epoch 的样式文本')
     assert.equal(fresh?.getAttribute('data-helmx-plugin-css-hash'), 'h2')
     assert.equal(allPluginStyles().length, 1)
 
@@ -256,7 +261,7 @@ describe("plugin-client-css", () => {
     serveModule(`${cssExport('.fixed { color: green }')}${PANEL_EXPORT}`, 'same')
     const retried = await loadPluginClientModule('p', 'index.tsx')
     assert.equal(retried.module.__helmxClientCss, '.fixed { color: green }')
-    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, scopePluginCss('.fixed { color: green }', 'p'), '同 hash 重试成功后正常装载')
+    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, '.fixed { color: green }', '同 hash 重试成功后正常装载')
   })
 
   test('保留导出非字符串属非法契约：显式报错、不装样式、缓存可重试', { timeout: 60_000 }, async () => {
@@ -273,7 +278,7 @@ describe("plugin-client-css", () => {
 
     serveModule(`${cssExport('.ok { color: red }')}${PANEL_EXPORT}`, 'h1')
     await loadPluginClientModule('p', 'index.tsx')
-    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, scopePluginCss('.ok { color: red }', 'p'))
+    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, '.ok { color: red }')
   })
 
   test('requireClientExport 的可用导出清单隐藏保留 CSS 字段', { timeout: 60_000 }, () => {
@@ -288,19 +293,19 @@ describe("plugin-client-css", () => {
   test('seedPluginClientModule 遵循同一样式契约：装载、按新种子更新、非法类型显式报错', { timeout: 60_000 }, () => {
     const panel = () => null
     seedPluginClientModule('p', 'index.tsx', { Panel: panel, __helmxClientCss: '.seed1 { color: red }' })
-    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, scopePluginCss('.seed1 { color: red }', 'p'))
+    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, '.seed1 { color: red }')
     assert.equal(pluginStyle('p', 'index.tsx')?.getAttribute('data-helmx-plugin-css-hash'), 'seeded')
     const node = pluginStyle('p', 'index.tsx')
     seedPluginClientModule('p', 'index.tsx', { Panel: panel, __helmxClientCss: '.reseeded { color: green }' })
     assert.ok(pluginStyle('p', 'index.tsx') === node, '默认 seeded hash 相同也应按新命名空间原位更新')
-    assert.equal(node?.textContent, scopePluginCss('.reseeded { color: green }', 'p'))
+    assert.equal(node?.textContent, '.reseeded { color: green }')
 
     // 无样式导出的新种子移除旧样式
     seedPluginClientModule('p', 'index.tsx', { Panel: panel }, 'seed2')
     assert.ok(pluginStyle('p', 'index.tsx') === null)
 
     seedPluginClientModule('p', 'index.tsx', { Panel: panel, __helmxClientCss: '.seed3 { color: blue }' }, 'seed3')
-    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, scopePluginCss('.seed3 { color: blue }', 'p'))
+    assert.equal(pluginStyle('p', 'index.tsx')?.textContent, '.seed3 { color: blue }')
 
     assert.throws(
       () => seedPluginClientModule('p', 'other.tsx', { Panel: panel, __helmxClientCss: [] }),
@@ -365,15 +370,15 @@ describe("plugin-client-css", () => {
 
     seedPluginClientModule('p:alpha', 'index.tsx', {
       AlphaPanel,
-      __helmxClientCss: '.shared-card { color: rgb(255, 0, 0); } .shared-modal { color: rgb(10, 20, 30); }',
+      __helmxClientCss: scopePluginCss('.shared-card { color: rgb(255, 0, 0); } .shared-modal { color: rgb(10, 20, 30); }', 'p:alpha'),
     }, 'h-alpha')
     seedPluginClientModule('p:beta', 'index.tsx', {
       BetaPanel,
-      __helmxClientCss: '.shared-card { color: rgb(0, 0, 255); }',
+      __helmxClientCss: scopePluginCss('.shared-card { color: rgb(0, 0, 255); }', 'p:beta'),
     }, 'h-beta')
     seedPluginClientModule('p:code', 'code.tsx', {
       CodePanel,
-      __helmxClientCss: '.shared-card { color: rgb(0, 128, 0); }',
+      __helmxClientCss: scopePluginCss('.shared-card { color: rgb(0, 128, 0); }', 'p:code'),
     }, 'h-code')
 
     const store = makeTestStore({
@@ -452,6 +457,69 @@ describe("plugin-client-css", () => {
       assert.notEqual(getComputedStyle(hostCard).color, 'rgb(255, 0, 0)')
       assert.notEqual(getComputedStyle(hostCard).color, 'rgb(0, 0, 255)')
       assert.notEqual(getComputedStyle(hostCard).color, 'rgb(0, 128, 0)')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
+  test('端到端构建期作用域化：compilePluginClientModule 产出预作用域化 __helmxClientCss，loader 直接挂载并隔离宿主与插件 DOM', { timeout: 60_000 }, async (t) => {
+    mountSharedPluginNamespaces({ realHooks: true })
+    const workDir = useTempDir(t, 'helmx-web-css-e2e-')
+    const clientRoot = join(workDir, 'client')
+    const cacheDir = join(workDir, 'cache')
+    mkdirSync(clientRoot, { recursive: true })
+    writeFileSync(join(clientRoot, 'styles.css'), '.e2e-chip { color: rgb(12, 34, 56); }\n')
+    writeFileSync(
+      join(clientRoot, 'index.tsx'),
+      [
+        "import './styles.css'",
+        'export function ChipPanel() {',
+        '  return <div className="e2e-chip" data-testid="e2e-plugin-chip">Plugin</div>',
+        '}',
+      ].join('\n'),
+    )
+
+    const compiled = await compilePluginClientModule('e2e:css', clientRoot, 'index.tsx', cacheDir)
+    installDataUrlModuleServing()
+    serveModule(compiled.code, compiled.contentHash)
+    await loadPluginClientModule('e2e:css', 'index.tsx', compiled.contentHash)
+
+    const styleEl = pluginStyle('e2e:css', 'index.tsx')
+    assert.ok(styleEl instanceof HTMLStyleElement)
+    assert.match(styleEl.textContent ?? '', /^@layer plugin-ui \{[\s\S]*\}$/)
+    assert.ok((styleEl.textContent ?? '').includes(':where([data-plugin-id="e2e:css"]) .e2e-chip'))
+    styleEl.textContent = (styleEl.textContent ?? '').replace(/^@layer plugin-ui \{\n?([\s\S]*)\n?\}$/, '$1')
+
+    const store = makeTestStore({
+      plugins: [
+        { id: 'e2e:css', name: 'E2E CSS', enabled: true, status: 'active', hooks: [], actions: [], tools: [], clientHashes: { 'index.tsx': compiled.contentHash } },
+      ],
+    })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            HostStoreProviders,
+            { value: store },
+            React.createElement('div', { className: 'e2e-chip', 'data-testid': 'e2e-host-chip' }, 'Host'),
+            React.createElement(PluginUiView, {
+              pluginId: 'e2e:css',
+              spec: { client: { module: 'index.tsx', export: 'ChipPanel' } },
+            }),
+          ),
+        )
+      })
+      const hostChip = container.querySelector('[data-testid="e2e-host-chip"]') as HTMLElement | null
+      const pluginChip = container.querySelector('[data-testid="e2e-plugin-chip"]') as HTMLElement | null
+      assert.ok(hostChip && pluginChip)
+      assert.equal(getComputedStyle(pluginChip).color, 'rgb(12, 34, 56)')
+      assert.notEqual(getComputedStyle(hostChip).color, 'rgb(12, 34, 56)')
     } finally {
       await act(async () => {
         root.unmount()

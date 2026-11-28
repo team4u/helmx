@@ -1,6 +1,6 @@
 /**
  * Public SDK entry of `@helmx/plugin-client` — pure plugin runtime, host-port
- * hooks, inter-plugin slots, CSS scoping, and host-coupled widgets.
+ * hooks, inter-plugin slots, scope anchor, and host-coupled widgets.
  *
  * Generic UI primitives, icons, layout shells, formatting, and clipboard helpers
  * live in `@helmx/ui` (ZERO re-exports here).
@@ -140,9 +140,8 @@ export { ToolCallDetails } from './tool-details.js'
 export type { ToolCallDetailsProps } from './tool-details.js'
 export { parseArtifactUrl } from './artifact-url.js'
 
-// ---- Inter-plugin sub-slots & plugin CSS scoping ----
+// ---- Inter-plugin sub-slots & plugin scope anchor ----
 export { PluginSlot } from './plugin-slot.js'
 export type { PluginSlotProps } from './plugin-slot.js'
 export { PluginScope } from './ui/PluginScope.js'
 export type { PluginScopeProps } from './ui/PluginScope.js'
-export { scopePluginCss } from './ui/plugin-css-scope.js'

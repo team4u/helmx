@@ -7,9 +7,10 @@
  *
  * Capabilities:
  * - `compileClientModule`: compiles `client.tsx` into browser ESM (shared dependency shims, CSS
- *   bundling, controlled npm dependencies, code splitting, content-hash disk/memory cache, pre-gzip);
+ *   bundling + build-time scoping, controlled npm dependencies, code splitting, content-hash disk/memory cache, pre-gzip);
  * - `buildPluginClientBundleDir`: compiles client entry modules into a static `dist-client/` directory
  *   with `manifest.json`, `.mjs`/`.js` bundles, and `.gz` artifacts;
+ * - `scopePluginCss`: scopes plugin stylesheets under `@layer plugin-ui` and `:where([data-plugin-id="..."])`;
  * - `transformBackendTs`: synchronously transpiles external plugin backend TypeScript to ESM.
  */
 import { HelmxError, type PluginBuildProvider } from '@helmx/protocol';
@@ -33,6 +34,11 @@ export {
   type ClientNpmRoot,
 } from './client-compiler.js';
 export { buildPluginClientBundleDir } from './prebuilt-client.js';
+export {
+  PLUGIN_CSS_SCOPE_ATTR,
+  PLUGIN_LAYER_NAME,
+  scopePluginCss,
+} from './plugin-css-scope.js';
 // Test-only utility: installs the Node chunk bridge on `globalThis` when executing split bundles in Node.
 export { installNodeChunkBridge } from './node-chunk-bridge.js';
 export {

@@ -26,9 +26,10 @@ import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.j
  * v8: controlled npm declaration set recorded in cache credentials;
  * v9: mtime/size stat fast-path on `npmDependencies` outside the 2s filesystem race window;
  * v10: add `@helmx/ui` shared external virtualization (`globalThis.__helmx_shared_ui`).
- * v11: add PopoverHeader, PopoverItem, useListKeyboardNav, MasterDetail, BatchBar to `UI_SHARED_EXPORTS`.
+ * v11: add PopoverHeader, PopoverItem, useListKeyboardNav, MasterDetail, BatchBar to `UI_SHARED_EXPORTS`;
+ * v12: build-time plugin CSS scoping under `@layer plugin-ui` and `:where([data-plugin-id="..."])`.
  */
-export const DEPS_LIST_VERSION = 11;
+export const DEPS_LIST_VERSION = 12;
 const MAX_MEMORY_COMPILED_CACHE = 128;
 const CONTENT_HASH_PATTERN = /^[a-f0-9]{16,64}$/i;
 
@@ -437,6 +438,7 @@ export function collectNpmDependencies(
 }
 
 export interface BuildDepsListOptions {
+  pluginId?: string;
   rootReal: string;
   moduleRef: string;
   dependencies: string[];
@@ -444,10 +446,12 @@ export interface BuildDepsListOptions {
   npmRoots?: ReadonlyArray<PluginClientNpmRoot>;
   entryExports?: string[];
   chunks?: string[];
+  hasCss?: boolean;
 }
 
 export function buildDepsList(options: BuildDepsListOptions): DepsListFile {
   const {
+    pluginId,
     rootReal,
     moduleRef,
     dependencies,
@@ -455,11 +459,15 @@ export function buildDepsList(options: BuildDepsListOptions): DepsListFile {
     npmRoots = [],
     entryExports = [],
     chunks,
+    hasCss = false,
   } = options;
   const npmSpecifiers = npmSpecifiersKey(npmRoots);
   const hash = createHash('sha256');
   hash.update(`helmx-plugin-client-v${DEPS_LIST_VERSION}\n`);
   hash.update(`module:${moduleRef}\n`);
+  if (hasCss && pluginId !== undefined) {
+    hash.update(`--css-plugin-id:${pluginId}\n`);
+  }
   for (const specifier of npmSpecifiers) {
     hash.update(`--npm-spec:${specifier}\n`);
   }

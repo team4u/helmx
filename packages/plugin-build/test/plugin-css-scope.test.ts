@@ -1,0 +1,190 @@
+/**
+ * Build-time CSS scoping unit tests (`scopePluginCss` in `@helmx/plugin-build`):
+ * - `@layer plugin-ui` wrapping, leading `@charset` / `@import` preservation, and idempotency;
+ * - Zero-specificity `:where([data-plugin-id="..."])` scoping for `:root` / `:host` / `html` / `body`,
+ *   type, universal, class/id/attribute/pseudo, compound, and complex selector lists;
+ * - Recursive at-rules (`@media`, `@supports`, `@container`, nested `@layer`, `@scope`, `@starting-style`)
+ *   and pass-through at-rules (`@font-face`, `@property`, `@page`, `@counter-style`);
+ * - Per-plugin `@keyframes` / `@-webkit-keyframes` / `@-moz-keyframes` prefixing and `animation` /
+ *   `animation-name` rewriting (including nested rules, quoted names, units, functions, keywords);
+ * - Quote-aware comment stripping, top-level comma splitting with separate paren/bracket depth,
+ *   and `pluginId` attribute/keyframe escaping.
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { PLUGIN_CSS_SCOPE_ATTR, PLUGIN_LAYER_NAME, scopePluginCss } from '../src/index.js'
+
+test('scopePluginCss: wraps in @layer plugin-ui, scopes selectors & @keyframes/animation names, and is idempotent', { timeout: 60_000 }, () => {
+  assert.equal(PLUGIN_CSS_SCOPE_ATTR, 'data-plugin-id')
+  assert.equal(PLUGIN_LAYER_NAME, 'plugin-ui')
+
+  const raw = `
+    /* header comment with { braces } and , commas */
+    :root { --my-accent: #123456; }
+    :root.dark { --my-accent: #abcdef; }
+    :host { display: block; }
+    html > body { margin: 0; }
+    * { box-sizing: border-box; }
+    * > span { display: inline; }
+    .card, .card:hover { color: red; content: "a, {b}"; animation: spin 1s linear infinite, fadeIn 200ms ease-out; }
+    button.primary { font-weight: 600; animation-name: spin; }
+    @media (max-width: 680px) {
+      .grid { display: block; }
+    }
+    @supports (display: grid) {
+      .grid { display: grid; }
+    }
+    @container panel (max-width: 500px) {
+      .row { gap: 4px; }
+    }
+    @layer inner {
+      .layered { opacity: 0.9; }
+    }
+    @font-face {
+      font-family: "PluginMono";
+      src: local("monospace");
+    }
+    @property --plugin-angle {
+      syntax: "<angle>";
+      inherits: false;
+      initial-value: 0deg;
+    }
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+  `
+  const scoped = scopePluginCss(raw, 'builtin:alpha')
+  const scopeAttr = ':where([data-plugin-id="builtin:alpha"])'
+
+  assert.match(scoped, /^@layer plugin-ui \{[\s\S]*\}$/, 'plugin CSS must be wrapped in @layer plugin-ui')
+  assert.match(scoped, /:where\(\[data-plugin-id="builtin:alpha"\]\)\s*\{\s*--my-accent: #123456;\s*\}/)
+  assert.match(scoped, /:where\(\[data-plugin-id="builtin:alpha"\]\)\.dark\s*\{\s*--my-accent: #abcdef;\s*\}/)
+  assert.match(scoped, /:where\(\[data-plugin-id="builtin:alpha"\]\)\s*\{\s*display: block;\s*\}/)
+  assert.match(scoped, /:where\(\[data-plugin-id="builtin:alpha"\]\)\s*>\s*body\s*\{\s*margin: 0;\s*\}/)
+  assert.match(scoped, /:where\(\[data-plugin-id="builtin:alpha"\]\) \*\s*\{\s*box-sizing: border-box;\s*\}/)
+  assert.match(scoped, /:where\(\[data-plugin-id="builtin:alpha"\]\) \* > span\s*\{\s*display: inline;\s*\}/)
+  assert.ok(scoped.includes(`${scopeAttr} .card, ${scopeAttr}.card, ${scopeAttr} .card:hover, ${scopeAttr}.card:hover`))
+  assert.ok(scoped.includes(`${scopeAttr} button.primary, button${scopeAttr}.primary`))
+  assert.match(scoped, /@media \(max-width: 680px\)\s*\{[\s\S]*?:where\(\[data-plugin-id="builtin:alpha"\]\) \.grid/)
+  assert.match(scoped, /@supports \(display: grid\)\s*\{[\s\S]*?:where\(\[data-plugin-id="builtin:alpha"\]\) \.grid/)
+  assert.match(scoped, /@container panel \(max-width: 500px\)\s*\{[\s\S]*?:where\(\[data-plugin-id="builtin:alpha"\]\) \.row/)
+  assert.match(scoped, /@layer inner\s*\{[\s\S]*?:where\(\[data-plugin-id="builtin:alpha"\]\) \.layered/)
+  assert.match(scoped, /@font-face\s*\{\s*font-family: "PluginMono";/, '@font-face must pass through unscoped')
+  assert.match(scoped, /@property --plugin-angle\s*\{/, '@property must pass through unscoped')
+
+  // Keyframe names are scoped per plugin and animation references are rewritten.
+  const scopedBeta = scopePluginCss('@keyframes spin { from { opacity: 0; } to { opacity: 1; } } .x { animation: spin 1s linear; }', 'builtin:beta')
+  const alphaKf = scoped.match(/@keyframes\s+([a-zA-Z0-9_-]+)/)?.[1]
+  const betaKf = scopedBeta.match(/@keyframes\s+([a-zA-Z0-9_-]+)/)?.[1]
+  assert.ok(alphaKf !== undefined && alphaKf.endsWith('-spin') && alphaKf !== 'spin')
+  assert.ok(betaKf !== undefined && betaKf.endsWith('-spin') && betaKf !== 'spin')
+  assert.notEqual(alphaKf, betaKf, 'distinct plugins must get distinct @keyframes identifiers')
+  assert.match(scoped, new RegExp(`animation:\\s*${alphaKf} 1s linear infinite, [a-zA-Z0-9_-]+-fadeIn 200ms ease-out;`))
+  assert.match(scoped, new RegExp(`animation-name:\\s*${alphaKf};`))
+
+  // Leading @charset / @import stay outside @layer plugin-ui.
+  const withCharsetAndImport = scopePluginCss('@charset "utf-8";\n@import url("./reset.css");\n.foo { color: red; }', 'ext:c')
+  assert.match(withCharsetAndImport, /^@charset "utf-8";\n@import url\("\.\/reset\.css"\);\s*@layer plugin-ui \{/)
+
+  // Idempotence: scoping a second time produces identical output.
+  const scopedTwice = scopePluginCss(scoped, 'builtin:alpha')
+  assert.equal(scopedTwice, scoped)
+})
+
+test('scopePluginCss: prefixed and quoted @keyframes rewrite animation values while preserving units, functions, custom props, and keywords', { timeout: 60_000 }, () => {
+  const raw = `
+    @-webkit-keyframes "slide-up" {
+      from { transform: translateY(8px); }
+      to { transform: translateY(0); }
+    }
+    @-moz-keyframes 'pulse' {
+      0% { opacity: 0.4; }
+      100% { opacity: 1; }
+    }
+    .panel {
+      -webkit-animation: "slide-up" 250ms cubic-bezier(0.2, 0, 0, 1) forwards;
+      -moz-animation-name: 'pulse';
+      animation: var(--custom-anim) 1.5s ease-in-out alternate infinite;
+    }
+  `
+  const scoped = scopePluginCss(raw, 'ext:anim')
+  const webkitName = scoped.match(/@-webkit-keyframes\s+"([^"]+)"/)?.[1]
+  const mozName = scoped.match(/@-moz-keyframes\s+'([^']+)'/)?.[1]
+  assert.ok(webkitName !== undefined && webkitName.endsWith('-slide-up'))
+  assert.ok(mozName !== undefined && mozName.endsWith('-pulse'))
+  assert.ok(scoped.includes(`-webkit-animation: "${webkitName}" 250ms cubic-bezier(0.2, 0, 0, 1) forwards;`))
+  assert.ok(scoped.includes(`-moz-animation-name: '${mozName}';`))
+  assert.ok(scoped.includes('animation: var(--custom-anim) 1.5s ease-in-out alternate infinite;'))
+})
+
+test('scopePluginCss: quote-aware comment stripping preserves /* */ inside strings and rewrites nested rule animations', { timeout: 60_000 }, () => {
+  const raw = `
+    @keyframes fadeSpin {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    .badge[data-glob="/*keep*/"] /* real comment */ {
+      content: "/*also-keep*/";
+      --custom-block: { animation: fadeSpin 1s; };
+      animation: fadeSpin 1s ease-in;
+      &:hover {
+        color: blue;
+        animation-name: fadeSpin;
+      }
+      @media (max-width: 640px) {
+        animation: fadeSpin 400ms linear;
+      }
+    }
+  `
+  const scoped = scopePluginCss(raw, 'ext:nested')
+  assert.match(scoped, /\[data-glob="\/\*keep\*\/"\]/, 'attribute selector string literal containing /* */ must remain intact')
+  assert.doesNotMatch(scoped, /real comment/, 'actual comment in selector prelude is stripped')
+  assert.match(scoped, /content:\s*"\/\*also-keep\*\/";/, 'declaration string literal containing /* */ must remain intact')
+
+  const kfMatch = scoped.match(/@keyframes\s+([a-zA-Z0-9_-]+)/)
+  assert.ok(kfMatch !== null && kfMatch[1] !== undefined)
+  const scopedName = kfMatch[1]
+  assert.ok(scoped.includes('--custom-block: { animation: fadeSpin 1s; };'), 'custom property block must not be rewritten')
+  assert.match(scoped, new RegExp(`animation:\\s*${scopedName} 1s ease-in;`))
+  assert.match(scoped, new RegExp(`&:hover\\s*\\{[\\s\\S]*?animation-name:\\s*${scopedName};`))
+  assert.match(scoped, new RegExp(`@media \\(max-width: 640px\\)\\s*\\{[\\s\\S]*?animation:\\s*${scopedName} 400ms linear;`))
+})
+
+test('scopePluginCss: selector lists split only on top-level commas; parens, brackets, strings, and comments stay intact', { timeout: 60_000 }, () => {
+  const scope = ':where([data-plugin-id="builtin:alpha"])'
+  const scoped = scopePluginCss(
+    ':is(.a, .b):not(.c, .d), [data-tags="x,y"], .lead /* drop, me */ .tail { color: red; }',
+    'builtin:alpha',
+  )
+  // Three top-level selectors survive; the comment (and its comma) is stripped, leaving `.lead  .tail`.
+  assert.equal(
+    scoped,
+    `@layer plugin-ui {\n${scope} :is(.a, .b):not(.c, .d), ${scope}:is(.a, .b):not(.c, .d), ` +
+      `${scope} [data-tags="x,y"], ${scope}[data-tags="x,y"], ${scope} .lead  .tail, ${scope}.lead  .tail { color: red; }\n}`,
+  )
+
+  // Parens and brackets are tracked separately: a stray `]` does not close `:not(`, so the comma stays inside it.
+  const strayCloser = scopePluginCss('a:not(b], c) { color: blue; }', 'builtin:alpha')
+  assert.equal(strayCloser, `@layer plugin-ui {\n${scope} a:not(b], c), a${scope}:not(b], c) { color: blue; }\n}`)
+})
+
+test('scopePluginCss: escapes quotes/backslashes in pluginId and returns blank CSS or blank pluginId unchanged', { timeout: 60_000 }, () => {
+  const trickyId = 'ext:a\\b"c/d'
+  const scoped = scopePluginCss('@keyframes pop { to { opacity: 1; } } .box { animation: pop 100ms; }', trickyId)
+  assert.ok(
+    scoped.includes(':where([data-plugin-id="ext:a\\\\b\\"c/d"]) .box'),
+    'backslash and double-quote characters in pluginId must be CSS-escaped',
+  )
+  const kfName = scoped.match(/@keyframes\s+([a-zA-Z0-9_-]+)/)?.[1]
+  assert.ok(kfName !== undefined && /^[a-zA-Z0-9_-]+-pop$/.test(kfName), 'keyframe identifier must only contain safe CSS ident chars')
+
+  assert.equal(scopePluginCss('', 'builtin:alpha'), '')
+  assert.equal(scopePluginCss('   \n\t  ', 'builtin:alpha'), '   \n\t  ')
+  assert.equal(scopePluginCss('.raw { color: red; }', ''), '.raw { color: red; }')
+  assert.equal(scopePluginCss('.raw { color: red; }', '   '), '.raw { color: red; }')
+})

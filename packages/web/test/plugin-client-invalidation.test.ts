@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { scopePluginCss } from '@helmx/plugin-build'
 import { evictPluginClientCache, resetPluginClientCache } from '../src/lib/plugin-client.js'
 import { PluginUiView } from '../src/ui/PluginUiView.js'
 import { makeTestStore } from './helpers/store.js'
@@ -23,8 +24,12 @@ test('已挂载插件视图在快照重建后重载模块与样式，无关插�
   const root = createRoot(host)
   try {
     const contentHash = 'snapshot-inline-h1'
+    const scopedCss = scopePluginCss(
+      '.revision-card { color: #cc0000; border: 1px solid #007700; }\n.revision-card { color: #008800; }\n',
+      'snapshot-plugin',
+    )
     const code = [
-      'export const __helmxClientCss = ".revision-card { color: #cc0000; border: 1px solid #007700; }\\n.revision-card { color: #008800; }\\n";',
+      `export const __helmxClientCss = ${JSON.stringify(scopedCss)};`,
       'export function Panel() {',
       '  const { useState, createElement } = globalThis.__helmx_shared_react;',
       '  const [generation] = useState(() => ++globalThis.__helmxCssViewGeneration);',

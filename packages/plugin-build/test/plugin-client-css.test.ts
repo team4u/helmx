@@ -74,12 +74,50 @@ test('two CSS dependencies merge in order: the first import\'s rules appear firs
   const css = mod[PLUGIN_CLIENT_CSS_EXPORT]
   assert.equal(typeof css, 'string', 'must export the merged CSS string')
   const text = css as string
+  assert.match(text, /^@layer plugin-ui \{[\s\S]*\}$/, 'bundled CSS must be pre-scoped under @layer plugin-ui at build time')
+  assert.ok(text.includes(':where([data-plugin-id="test:css-order"]) .first-rule'), 'selectors must be pre-scoped to pluginId')
   assert.match(text, /first-rule/)
   assert.match(text, /second-rule/)
   const firstIdx = text.indexOf('.first-rule')
   const secondIdx = text.indexOf('.second-rule')
   assert.ok(firstIdx >= 0 && secondIdx > firstIdx, 'dependency order must be preserved (first before second)')
   assert.equal(typeof mod.Widget, 'function', 'component exports are unaffected by CSS')
+})
+
+test('build-time CSS scoping isolates @media, @keyframes, :root, and contentHash per pluginId', { timeout: 60_000 }, async () => {
+  const root = join(dataDir, 'scope-per-plugin-src')
+  await writePluginSource(
+    root,
+    {
+      'styles.css': [
+        ':root { --accent: #09f; }',
+        '@keyframes pulse { from { opacity: 0.4; } to { opacity: 1; } }',
+        '.pill { animation: pulse 1s linear infinite; }',
+        '@media (hover: hover) { .pill:hover { opacity: 0.8; } }',
+      ].join('\n'),
+    },
+    ["'./styles.css'"],
+  )
+  const alpha = await compilePluginClientModule('ext:alpha', root, 'index.tsx', dataDir)
+  const beta = await compilePluginClientModule('ext:beta', root, 'index.tsx', dataDir)
+  assert.notEqual(alpha.contentHash, beta.contentHash, 'distinct pluginIds with CSS must produce distinct contentHashes')
+
+  const alphaCss = (await evalModule(alpha.code))[PLUGIN_CLIENT_CSS_EXPORT] as string
+  const betaCss = (await evalModule(beta.code))[PLUGIN_CLIENT_CSS_EXPORT] as string
+  assert.match(alphaCss, /^@layer plugin-ui \{[\s\S]*\}$/)
+  assert.match(betaCss, /^@layer plugin-ui \{[\s\S]*\}$/)
+  assert.ok(alphaCss.includes(':where([data-plugin-id="ext:alpha"]) {'))
+  assert.ok(alphaCss.includes(':where([data-plugin-id="ext:alpha"]) .pill'))
+  assert.ok(betaCss.includes(':where([data-plugin-id="ext:beta"]) .pill'))
+  assert.ok(!alphaCss.includes('ext:beta'))
+
+  const alphaKf = alphaCss.match(/@keyframes\s+([a-zA-Z0-9_-]+)/)?.[1]
+  const betaKf = betaCss.match(/@keyframes\s+([a-zA-Z0-9_-]+)/)?.[1]
+  assert.ok(alphaKf && alphaKf.endsWith('-pulse') && alphaKf !== 'pulse')
+  assert.ok(betaKf && betaKf.endsWith('-pulse') && betaKf !== 'pulse')
+  assert.notEqual(alphaKf, betaKf)
+  assert.ok(alphaCss.includes(`animation: ${alphaKf} 1s linear infinite`))
+  assert.match(alphaCss, /@media \(hover: hover\)\s*\{[\s\S]*?:where\(\[data-plugin-id="ext:alpha"\]\) \.pill:hover/)
 })
 
 test('local @import joins the dependency hash: the hash changes after an imported style changes (recompile)', { timeout: 60_000 }, async () => {

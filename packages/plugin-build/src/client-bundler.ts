@@ -1,7 +1,8 @@
 /**
  * Two-pass esbuild bundler for plugin `client.tsx` modules:
  * - Pass 1 runs in-memory esbuild with `splitting: true` and containment/CSS/shared-shim plugins
- *   to analyze static/dynamic import graphs and extract merged CSS;
+ *   to analyze static/dynamic import graphs and extract merged CSS, which is scoped at build time
+ *   via `scopePluginCss(rawCss, pluginId)` before emitting `__helmxClientCss`;
  * - Pass 2 either converges a single self-contained entry bundle (when no dynamic imports exist)
  *   or emits namespace-bridged async chunks (`__helmx_chunk_share` + `__helmx_import_chunk`) for
  *   Bearer-safe Blob URL lazy loading (e.g. Mermaid diagram engines).
@@ -30,6 +31,7 @@ import {
   cssPolicyPlugin,
   sharedShimPlugin,
 } from './client-containment.js';
+import { scopePluginCss } from './plugin-css-scope.js';
 
 type Pass1OutputMeta = ChunkGraphNode & {
   entryPoint?: string;
@@ -143,24 +145,28 @@ export async function compileClientBundle(params: {
     if (outPath.endsWith('.js')) metaByBase.set(basename(outPath), meta);
   }
 
-  const css = cssFiles.join('\n');
+  const rawCss = cssFiles.join('\n');
+  const css = rawCss.length > 0 ? scopePluginCss(rawCss, pluginId) : '';
+  const hasCss = css.length > 0;
   const entryBaseName = locateEntryBaseName(pluginId, moduleRef, rootReal, entryReal, metaByBase, virtualFiles);
   const dependencies = collectLocalDependencies(pass1Metafile, rootReal);
   const npmDeps = collectNpmDependencies(pass1Metafile, rootReal, npmRoots);
   const baseClosure = collectStaticImportClosure(metaByBase, entryBaseName);
   const dynamicTargets = collectDynamicImportTargets(metaByBase, baseClosure);
-  const entryExports = [...(metaByBase.get(entryBaseName)?.exports ?? []), ...(css.length > 0 ? [PLUGIN_CLIENT_CSS_EXPORT] : [])];
+  const entryExports = [...(metaByBase.get(entryBaseName)?.exports ?? []), ...(hasCss ? [PLUGIN_CLIENT_CSS_EXPORT] : [])];
 
   // Fast path: no dynamic imports -> converge into a single self-contained entry bundle.
   if (dynamicTargets.size === 0) {
     const mainJs = await convergeSingleBundle(pluginId, moduleRef, entryBaseName, virtualFiles, css);
     const list = buildDepsList({
+      pluginId,
       rootReal,
       moduleRef,
       dependencies,
       npmDeps,
       npmRoots,
       entryExports,
+      hasCss,
     });
     return { mainJs, entryExports, list, chunks: {} };
   }
@@ -169,6 +175,7 @@ export async function compileClientBundle(params: {
   const { sharedAsyncChunks, chunkDeps } = computeAsyncChunkPlan(metaByBase, baseClosure, dynamicTargets);
   const allUnits = new Set<string>([...sharedAsyncChunks, ...dynamicTargets]);
   const list = buildDepsList({
+    pluginId,
     rootReal,
     moduleRef,
     dependencies,
@@ -176,6 +183,7 @@ export async function compileClientBundle(params: {
     npmRoots,
     entryExports,
     chunks: Array.from(allUnits),
+    hasCss,
   });
 
   const { mainJs, chunks } = await convergeSplitBundles({
