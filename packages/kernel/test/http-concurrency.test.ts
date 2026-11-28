@@ -30,7 +30,7 @@ let host: PluginHost
 before(async () => {
   dataDir = await makeTempDir('helmx-http-conc-')
   host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: hostBackendStub(), docs: new MemoryDocStore() })
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await host.dispose().catch(() => undefined)

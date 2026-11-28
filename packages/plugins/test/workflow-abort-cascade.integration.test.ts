@@ -112,7 +112,7 @@ let sharedEnv!: Env
 
 before(async () => {
   sharedEnv = await makeSharedEnv()
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await sharedEnv?.close()

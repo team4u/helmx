@@ -1544,7 +1544,7 @@ test('runControlledProcess: enforces per-stream tail-retaining output cap and ki
   const dir = await tempDir('controlled-proc-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
 
   // 1. Per-stream output cap retains exact trailing diagnostic bytes without unbounded buffering.
   const noisy = await runControlledProcess(

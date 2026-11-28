@@ -72,7 +72,7 @@ pnpm build && pnpm typecheck && pnpm lint && pnpm check:hygiene && pnpm test:all
   2. `skip` 必附理由字符串；
   3. **禁设 `HELMX_TEST_SUITE_TIMEOUT_MS`**（触发 `env-registry-races` 误报）；
   4. **禁对 DOM / `Window` 调 `assert.equal`/`deepEqual`**（防 Fiber 树 `util.inspect` OOM，用 `assert.ok(a === b)` 或标量断言）；
-  5. **钩子不受测试超时覆盖**：`before/beforeEach/after/afterEach`（含 `t.after`）调 `close/dispose/stop/kill` 等 teardown 必传 `{ timeout: 60_000 }`；
+  5. **钩子不受测试超时覆盖**：`before/beforeEach/after/afterEach`（含 `t.after`）只要回调调用 `close/dispose/stop/kill` 等 teardown、声明为 `async`、内部含 `await` 或传入非内联回调（标识符/属性引用/调用表达式），均必传 `{ timeout: 60_000 }`；
   6. **CSS `:hover` 规则必须位于 `@media (hover: hover)` 内**（或显式 `@media (hover: none)` 覆盖）：触屏点按会粘滞 `:hover`；悬停才显露的控件须为 `(hover: none)` 提供常显或 `:focus-within` 替代。
 - **分档归属**（`all = unit ∪ integration`；新包同步 `scripts/test-suites.mjs` `SUITES` 与 `scripts/lib/workspace-meta.mjs` `PACKAGE_TIERS`）：
   - `unit`：`protocol + env-io + test-kit + cli + web + ui + plugin-client`；

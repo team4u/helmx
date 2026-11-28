@@ -43,11 +43,11 @@ let root: string
 
 before(async () => {
   root = mkdtempSync(join(tmpdir(), 'helmx-wf-listmeta-'))
-})
+}, timeout)
 
 after(async () => {
   rmSync(root, { recursive: true, force: true })
-})
+}, timeout)
 
 describe('WorkflowService.list() 填充 meta 摘要', { timeout: 60_000 }, () => {
   it('完整 meta：description/whenToUse/phases 全部填充', timeout, async () => {

@@ -315,7 +315,7 @@ test('prepareNodeReplacement: real IPC ready -> activate -> activated writes new
   const dir = await tempDir('helmx-handoff-ok-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'cand:s' });
   t.after(async () => {
     await hub.close();
@@ -326,7 +326,7 @@ test('prepareNodeReplacement: real IPC ready -> activate -> activated writes new
   assert.ok(replacement !== undefined, `prepare replacement failed: ${error?.message}`);
   t.after(async () => {
     if (replacement !== undefined) await replacement.abort().catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   assert.ok(replacement.pid > 0);
   assert.ok(realIsAlive(replacement.pid), 'candidate must actually be alive');
 
@@ -351,7 +351,7 @@ test('prepareNodeReplacement rejects candidate reporting starting and keeps old 
   const dir = await tempDir('helmx-handoff-starting-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   // Unreachable Hub: candidate truthfully reports starting (parent must reject unready candidate).
   const oldRecord: HandoffPidRecord = { pid: 424242, instanceId: 'b'.repeat(32), endpoint: '/tmp/old2.sock' };
   const { replacement, error } = await prepareWithFixture({ dir, hubUrl: 'http://127.0.0.1:1', mode: 'starting', oldRecord });
@@ -363,7 +363,7 @@ test('prepareNodeReplacement errors explicitly on immediate candidate exit', { t
   const dir = await tempDir('helmx-handoff-exit-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   // Unreachable Hub: candidate reports starting and exits immediately (parent errors on exit).
   const { replacement, error } = await prepareWithFixture({ dir, hubUrl: 'http://127.0.0.1:1', mode: 'exit' });
   assert.equal(replacement, undefined);
@@ -374,7 +374,7 @@ test('prepareNodeReplacement throws UpgradeCommitUnconfirmedError when activate 
   const dir = await tempDir('helmx-handoff-noack-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'cand:s' });
   t.after(async () => {
     await hub.close();
@@ -419,7 +419,7 @@ test('prepareNodeReplacement rolls back safely if candidate disconnects IPC afte
   const dir = await tempDir('helmx-handoff-vanish-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'cand:s' });
   t.after(async () => {
     await hub.close();
@@ -460,7 +460,7 @@ test('prepareNodeReplacement: abort before activate kills candidate without touc
   const dir = await tempDir('helmx-handoff-abort-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'cand:s' });
   t.after(async () => {
     await hub.close();
@@ -487,7 +487,7 @@ test('upgrade --check queries offline without starting daemon (injected fetch fi
   const dir = await tempDir('helmx-handoff-check-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   // checkNodeUpgrade uses fetchFn (default fetch): invalid registry fails explicitly
   const r = await runCli(['upgrade', '--check', '--data-dir', dir, '--registry', 'http://127.0.0.1:1', '--json']);
   assert.equal(r.code, 1);
@@ -500,7 +500,7 @@ test('upgrade without managed daemon explicitly tells user to run helmx-node sta
   const dir = await tempDir('helmx-handoff-norun-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   await bindIdentityFromJoinToken(dir, 'upg-norun:s', 'http://127.0.0.1:1');
   const r = await runCli(['upgrade', '--data-dir', dir, '--json'], { installMode: 'release' });
   assert.equal(r.code, 1);
@@ -512,7 +512,7 @@ test('source mode CLI: upgrade rejects with source_mode without creating current
   const dir = await tempDir('helmx-handoff-source-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   await bindIdentityFromJoinToken(dir, 'src-cli:s', 'http://127.0.0.1:1');
 
   // 1. Default runtime (running src/cli.ts via tsx) detects source mode and refuses upgrade immediately.
@@ -595,7 +595,7 @@ async function startManagedDaemon(t: test.TestContext, dir: string, hubUrl: stri
   assert.equal(raw.pid, payload.pid);
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   return raw;
 }
 
@@ -604,7 +604,7 @@ test('control channel upgrade request: rejects clearly when unready/invalid and 
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'upg-ctl:s' });
   t.after(async () => {
     await hub.close();
@@ -659,7 +659,7 @@ test('start -d: stop rejects with upgrade_in_progress while upgrade runs (real i
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'upg-ctl:s' });
   t.after(async () => {
     await hub.close();
@@ -760,7 +760,7 @@ test('USAGE lists upgrade command and flags; status prints actual running versio
   const dir = await tempDir('helmx-handoff-usage-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const help = await runCli(['--help']);
   assert.equal(help.code, 0);
   assert.match(help.out, /upgrade \[--check\]/);
@@ -882,7 +882,7 @@ test('launcher shutdown awaits slow stop replies (>200ms) before returning', { t
   const dir = await tempDir('helmx-handoff-slowstop-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   await bindIdentityFromJoinToken(dir, 'slow-stop:s', 'http://127.0.0.1:1');
   // Delay must exceed poll slack + old hardcoded 200ms timeout: use 700ms so fire-and-forget
   // would exit early around ~450ms while awaiting shutdown completes after >=700ms.
@@ -933,7 +933,7 @@ test('upgrade output keeps replacement pid from result and renders old pid as pr
   const dir = await tempDir('helmx-handoff-pid-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const instanceId = 'ab'.repeat(16);
   const control = await startFixtureControl({
     dataDir: dir,
@@ -947,7 +947,7 @@ test('upgrade output keeps replacement pid from result and renders old pid as pr
   await writePidRecordRaw(dir, { pid: process.pid, instanceId, endpoint: control.endpoint });
   t.after(async () => {
     await fs.rm(path.join(dir, 'node.pid'), { force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
 
   const r = await runCli(['upgrade', '--data-dir', dir, '--json'], { isAlive: () => true, installMode: 'release' });
   assert.equal(r.code, 0, r.err);
@@ -983,7 +983,7 @@ test('upgrade rejects invalid result envelopes missing ok/upgraded/pid with non-
   const dir = await tempDir('helmx-handoff-badres-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const instanceId = 'cd'.repeat(16);
   const control = await startFixtureControl({ dataDir: dir, instanceId, upgradeResult: { foo: 'bar' } });
   t.after(async () => {
@@ -992,7 +992,7 @@ test('upgrade rejects invalid result envelopes missing ok/upgraded/pid with non-
   await writePidRecordRaw(dir, { pid: process.pid, instanceId, endpoint: control.endpoint });
   t.after(async () => {
     await fs.rm(path.join(dir, 'node.pid'), { force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
 
   const r = await runCli(['upgrade', '--data-dir', dir, '--json'], { isAlive: () => true, installMode: 'release' });
   assert.equal(r.code, 1);
@@ -1006,7 +1006,7 @@ test('status prefers live control-channel version and falls back to current.json
   const dir = await tempDir('helmx-handoff-ver-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const instanceId = 'ef'.repeat(16);
   const control = await startFixtureControl({ dataDir: dir, instanceId, statusVersion: '99.9.9' });
   t.after(async () => {

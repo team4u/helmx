@@ -143,7 +143,7 @@ before(async () => {
   anthropicGateway = new FakeGateway('anthropic')
   await openaiGateway.start()
   await anthropicGateway.start()
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await openaiGateway.stop()
@@ -166,7 +166,7 @@ after(async () => {
     if (value === undefined) delete process.env[name]
     else process.env[name] = value
   }
-})
+}, { timeout: 60_000 })
 
 function openaiCompatConfig(baseUrl: string): ProviderConfig {
   return {

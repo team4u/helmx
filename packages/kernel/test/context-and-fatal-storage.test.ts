@@ -46,11 +46,11 @@ let root: string
 
 before(async () => {
   root = await makeTempDir('helmx-ctx-faults-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(root)
-})
+}, { timeout: 60_000 })
 
 async function openTestRuntime(
   dir: string,

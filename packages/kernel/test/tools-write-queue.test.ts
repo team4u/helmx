@@ -69,12 +69,12 @@ let rootDir: string
 
 before(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-write-queue-'))
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   rmSync(rootDir, { recursive: true, force: true })
   await rm(rootDir, { recursive: true, force: true }).catch(() => {})
-})
+}, { timeout: 60_000 })
 
 /**
  * Deterministic queue gate: waits until `hold` enters execution, starts `queuedTask` and waits for

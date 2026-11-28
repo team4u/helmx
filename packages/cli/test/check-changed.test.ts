@@ -35,6 +35,7 @@ import {
 } from '../../../scripts/lib/workspace-meta.mjs'
 import {
   analyzeTestSource,
+  applyCrossHelperBaseline,
   isCrossPackageTestHelperImport,
   parseTestSourceFile,
   resolveInRepoRelativePath,
@@ -403,7 +404,7 @@ test.skip('s4', { skip: 'reason' }, () => {})`), [])
 test('s5', { timeout: 60_000, skip: someFlag }, () => {})`), ['skip-without-reason'])
 })
 
-test('hygiene: todo exempts timeout; t.test counts subtests separately; suite timeout env assignment flagged', { timeout: 60_000 }, () => {
+test('hygiene: todo exempts timeout; t.test requires explicit timeout; suite timeout env assignment flagged', { timeout: 60_000 }, () => {
   const report = analyzeTestSource(
     ts,
     'sample.test.ts',
@@ -414,25 +415,124 @@ test('outer', { timeout: 60_000 }, async (t) => {
 })
 process.env.HELMX_TEST_SUITE_TIMEOUT_MS = '999'`,
   )
-  assert.deepEqual(report.violations.map((v) => v.rule), ['suite-timeout-env'])
+  assert.deepEqual(report.violations.map((v) => v.rule), ['subtest-timeout-missing', 'suite-timeout-env'])
   assert.equal(report.stats.todoCalls, 1)
   assert.equal(report.stats.subtestCalls, 1)
   assert.equal(report.stats.testCalls, 1)
 })
 
-test('hygiene: teardown hooks must declare their own timeout because test timeouts do not cover hooks', { timeout: 60_000 }, () => {
+test('hygiene: subtest-timeout-missing enforces explicit timeout on t.test without flagging RegExp.test', { timeout: 60_000 }, () => {
+  assert.deepEqual(
+    rulesOf(`import test from 'node:test'
+import { externalOpts } from './opts.js'
+const sharedOpts = { timeout: 60_000 } as const
+const timeout = 60_000
+const fn = () => {}
+const caseName = 'dynamic'
+test('outer', { timeout: 60_000 }, async (t) => {
+  const re = /ok/
+  re.test('ok')
+  await t.test('ok-inline', { timeout: 60_000 }, () => {})
+  await t.test('ok-shorthand', { timeout }, () => {})
+  await t.test('ok-const', sharedOpts, () => {})
+  await t.test('ok-external', externalOpts, fn)
+  await t.test('bad-no-opts', () => {})
+  await t.test('bad-fn-ident', fn)
+  await t.test(caseName, () => {})
+  await t.test('bad-empty-opts', {}, () => {})
+  await t.test('outer-sub', { timeout: 60_000 }, async (sub) => {
+    await sub.test('bad-nested-sub', async () => {})
+  })
+})`),
+    [
+      'subtest-timeout-missing',
+      'subtest-timeout-missing',
+      'subtest-timeout-missing',
+      'subtest-timeout-missing',
+      'subtest-timeout-missing',
+    ],
+  )
+})
+
+test('hygiene: cross-package-test-helper detects all import forms and applies per-file ratchet', { timeout: 60_000 }, () => {
+  const filePath = 'packages/plugins/test/example.test.ts'
+  const report = analyzeTestSource(
+    ts,
+    filePath,
+    `import test from 'node:test'
+import { a } from '../../kernel/test/helpers/a.js'
+export { b } from '../../kernel/test/helpers/b.js'
+import { local } from './helpers/local.js'
+import { prod } from '../../hub/src/app.js'
+type C = import('../../kernel/test/helpers/c.js').Foo
+test('imports', { timeout: 60_000 }, async () => {
+  await import('../../kernel/test/helpers/d.js')
+  const e = require('../../kernel/test/helpers/e.js')
+  void a; void local; void prod; void e;
+  let _c: C | undefined
+  void _c
+})`,
+  )
+  assert.equal(report.stats.helperImports, 5)
+  assert.deepEqual(
+    report.violations.map((v) => v.rule),
+    [
+      'cross-package-test-helper',
+      'cross-package-test-helper',
+      'cross-package-test-helper',
+      'cross-package-test-helper',
+      'cross-package-test-helper',
+    ],
+  )
+
+  // Ratchet 0 -> 1 fails
+  const oneReport = analyzeTestSource(
+    ts,
+    'packages/web/test/new.test.ts',
+    `import { f } from '../../kernel/test/helpers/f.js'
+void f`,
+  )
+  const zeroToOne = applyCrossHelperBaseline('packages/web/test/new.test.ts', oneReport.violations, {})
+  assert.equal(zeroToOne.violations.length, 1)
+  assert.equal(zeroToOne.violations[0]?.rule, 'cross-package-test-helper')
+  assert.equal(zeroToOne.tighterBy, 0)
+
+  // Baseline count matches -> passes (suppressed as grandfathered debt)
+  const exact = applyCrossHelperBaseline(filePath, report.violations, { [filePath]: 5 })
+  assert.deepEqual(exact.violations, [])
+  assert.equal(exact.tighterBy, 0)
+
+  // Count below baseline -> passes and reports tighterBy for ratchet hint
+  const shrunk = applyCrossHelperBaseline(filePath, report.violations, { [filePath]: 7 })
+  assert.deepEqual(shrunk.violations, [])
+  assert.equal(shrunk.tighterBy, 2)
+
+  // Baseline + 1 -> fails and reports violations
+  const exceeded = applyCrossHelperBaseline(filePath, report.violations, { [filePath]: 4 })
+  assert.equal(exceeded.violations.length, 5)
+  assert.ok(exceeded.violations.every((v) => v.rule === 'cross-package-test-helper' && v.message.includes('baseline allows 4, found 5')))
+})
+
+test('hygiene: teardown, async, await, and non-inline callback hooks must declare their own timeout', { timeout: 60_000 }, () => {
   // TestContext form inside a test callback: awaiting close()/dispose() without a hook timeout is flagged;
-  // the hook timeout option or a shared const options object clears it.
+  // the hook timeout option, shorthand { timeout }, or a shared const options object clears it.
   const ctxSrc = (hookCall: string) => `import test from 'node:test'
 const hookOpts = { timeout: 60_000 } as const
+const timeout = 60_000
 test('outer', { timeout: 60_000 }, async (t) => {
   ${hookCall}
 })`
   assert.deepEqual(rulesOf(ctxSrc(`await t.after(async () => { await kernel.close() })`)), ['hook-timeout-missing'])
   assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { await kernel.close() }, { timeout: 60_000 })`)), [])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { await kernel.close() }, { timeout })`)), [])
   assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { await kernel.close() }, hookOpts)`)), [])
-  // Nested arrows and non-await call positions still count as teardown; a sync no-teardown hook does not.
+  // Async hook even without teardown calls requires timeout.
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { counter += 1 })`)), ['hook-timeout-missing'])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(async function cleanup() { counter += 1 })`)), ['hook-timeout-missing'])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(async () => { counter += 1 }, { timeout: 60_000 })`)), [])
+  // Nested arrows with await or teardown calls still require timeout; a pure sync inline hook does not.
   assert.deepEqual(rulesOf(ctxSrc(`t.after(() => Promise.all(kernels.map(async (k) => { await k.dispose() })))`)), ['hook-timeout-missing'])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(() => Promise.all(items.map(async (i) => { await i.flush() })))`)), ['hook-timeout-missing'])
   assert.deepEqual(rulesOf(ctxSrc(`t.after(() => { resetHappyDom() })`)), [])
   // TestContext alias is resolved structurally from the callback parameter, not by guessing `t`.
   assert.deepEqual(
@@ -442,8 +542,15 @@ it('outer', { timeout: 60_000 }, async (ctx) => {
 })`),
     ['hook-timeout-missing'],
   )
-  // A hook callback passed by identifier is statically opaque: not flagged (no false positive).
-  assert.deepEqual(rulesOf(ctxSrc(`t.after(cleanup)`)), [])
+  // Non-inline callbacks (identifiers, property accesses, call expressions) require explicit timeout;
+  // passing empty `{}` options MUST still fail (regression against mis-treating callback identifier as options).
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount)`)), ['hook-timeout-missing'])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(mounted.unmount)`)), ['hook-timeout-missing'])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(makeCleanup())`)), ['hook-timeout-missing'])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount, {})`)), ['hook-timeout-missing'])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount, { timeout: 60_000 })`)), [])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount, { timeout })`)), [])
+  assert.deepEqual(rulesOf(ctxSrc(`t.after(unmount, hookOpts)`)), [])
   // Unrelated `.after(...)` on an arbitrary object is not a node:test hook.
   assert.deepEqual(
     rulesOf(`import test from 'node:test'
@@ -459,10 +566,24 @@ const opts = { timeout: 60_000 } as const
 after(async () => { await app.close() })
 afterEach(() => servers.map((s) => s.disconnect()))
 beforeEach('seed', opts, async () => { await seed.stop() })
-before(async () => { await pool.terminate() })`
+before(async () => { await pool.terminate() })
+after(cleanupFn)
+after(cleanupFn, {})
+after(cleanupFn, { timeout: 60_000 })
+after(env.close)`
   const namedReport = analyzeTestSource(ts, 'sample.test.ts', `import { before } from 'node:test'\n${named}`)
-  assert.deepEqual(namedReport.violations.map((v) => v.rule), ['hook-timeout-missing', 'hook-timeout-missing', 'hook-timeout-missing'])
-  assert.equal(namedReport.stats.hookCalls, 4)
+  assert.deepEqual(
+    namedReport.violations.map((v) => v.rule),
+    [
+      'hook-timeout-missing',
+      'hook-timeout-missing',
+      'hook-timeout-missing',
+      'hook-timeout-missing',
+      'hook-timeout-missing',
+      'hook-timeout-missing',
+    ],
+  )
+  assert.equal(namedReport.stats.hookCalls, 8)
   assert.deepEqual(
     rulesOf(`import * as nt from 'node:test'
 nt.after(async () => { await app.close() }, { timeout: 60_000 })
@@ -478,11 +599,15 @@ test.before(async () => { await app.close() })`),
   // Name-first signature: options sit in the second slot.
   assert.deepEqual(rulesOf(`import { after } from 'node:test'
 after('cleanup', { timeout: 60_000 }, async () => { await app.close() })
-after('cleanup', async () => { await app.close() })`), ['hook-timeout-missing'])
-  // Unresolvable options identifier is not silently accepted as a timeout.
+after('cleanup', async () => { await app.close() })
+after('cleanup', cleanupFn)
+after('cleanup', {}, cleanupFn)
+after('cleanup', { timeout: 60_000 }, cleanupFn)`), ['hook-timeout-missing', 'hook-timeout-missing', 'hook-timeout-missing'])
+  // Unresolvable options identifier is not silently accepted as a timeout (for inline or identifier callbacks).
   assert.deepEqual(rulesOf(`import { after } from 'node:test'
 import { externalOpts } from './opts.js'
-after(async () => { await app.close() }, externalOpts)`), ['hook-timeout-missing'])
+after(async () => { await app.close() }, externalOpts)
+after(cleanupFn, externalOpts)`), ['hook-timeout-missing', 'hook-timeout-missing'])
 })
 
 test('hygiene: Windows backslash paths normalize to POSIX repo-relative paths and still detect cross-package helpers', { timeout: 60_000 }, () => {
@@ -555,6 +680,15 @@ test('check-test-hygiene CLI: exits 1 on violations, 0 on clean files, and 2 on 
     const r3 = runScript('check-test-hygiene.mjs', ['--wat'])
     assert.equal(r3.status, 2)
     assert.ok(r3.stderr.includes('Unknown argument'))
+
+    // Grandfathered cross-package-test-helper baseline file passes --files mode with exit 0
+    const baseline = JSON.parse(readFileSync(path.join(scriptsDir, 'lib', 'hygiene-baseline.json'), 'utf8')) as {
+      'cross-package-test-helper': Record<string, number>
+    }
+    const baselinedEntry = Object.entries(baseline['cross-package-test-helper'])[0]
+    assert.ok(baselinedEntry, 'hygiene-baseline.json must contain cross-package-test-helper entries')
+    const r4 = runScript('check-test-hygiene.mjs', ['--files', baselinedEntry[0]])
+    assert.equal(r4.status, 0, `baselined file ${baselinedEntry[0]} must pass: ${r4.stderr}`)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

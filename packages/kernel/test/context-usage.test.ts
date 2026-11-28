@@ -477,11 +477,11 @@ let root = ''
 
 before(async () => {
   root = await makeTempDir('helmx-context-usage-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(root)
-})
+}, { timeout: 60_000 })
 
 async function openRuntime(name: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()

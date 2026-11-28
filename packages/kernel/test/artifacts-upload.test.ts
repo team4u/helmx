@@ -194,11 +194,11 @@ test.before(async () => {
   const setupRes = await handler(setupReq)
   assert.equal(setupRes.status, 200)
   token = ((await setupRes.json()) as { token: string }).token
-})
+}, { timeout: 60_000 })
 
 test.after(async () => {
   await cleanupDir(dataDir)
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // sanitizeUploadFilename unit tests

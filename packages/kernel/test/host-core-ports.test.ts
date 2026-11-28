@@ -148,7 +148,7 @@ let dataDir: string
 test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
   dataDir = useTempDir(t, 'helmx-host-core-')
 
-  await t.test('epoch guard: post-disable calls on stale host handle reject 409 plugin_context_expired', async () => {
+  await t.test('epoch guard: post-disable calls on stale host handle reject 409 plugin_context_expired', { timeout: 60_000 }, async () => {
     const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: makeBackend({}), docs: new MemoryDocStore() })
     let captured: Parameters<NonNullable<Parameters<typeof host.register>[0]['definePlugin']>>[0]['host'] | undefined
     const def: PluginDefinition = {
@@ -351,7 +351,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     }
   })
 
-  await t.test('onUpdate: forwards string partials to output and silently drops late partials after settle', async () => {
+  await t.test('onUpdate: forwards string partials to output and silently drops late partials after settle', { timeout: 60_000 }, async () => {
     // Tests tool-registry onUpdate wrapper semantics (outer path to pluginToolResult) with a minimal
     // controllable stub: forwards before settle, drops silently after settle.
     const chunks: string[] = []
@@ -377,7 +377,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     assert.deepEqual(chunks, ['part-1 ', 'part-2'])
   })
 
-  await t.test('prompt projection: only active tools populate sections without ghost residues; guidelines array expands', () => {
+  await t.test('prompt projection: only active tools populate sections without ghost residues; guidelines array expands', { timeout: 60_000 }, () => {
     const base = [
       { id: 'profile.system', text: 'SYS' },
       { id: 'prompt.tools.update_memory', text: 'stale snippet (should be overwritten)' },

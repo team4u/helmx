@@ -55,7 +55,7 @@ test('HubUpdateCard stays absent without a staged update and renders the ready l
   globalThis.fetch = env.impl as typeof fetch
   try {
     const { container, rerender, unmount } = await renderCard()
-    t.after(unmount)
+    t.after(unmount, { timeout: 60_000 })
     assert.ok(container.firstElementChild === null, 'no ready update -> nothing rendered')
 
     // A staged update appears on the next poll cycle.
@@ -83,7 +83,7 @@ test('apply posts to /api/hub-update/apply and hub_busy surfaces counts with a f
   globalThis.fetch = env.impl as typeof fetch
   try {
     const { container, rerender, unmount } = await renderCard()
-    t.after(unmount)
+    t.after(unmount, { timeout: 60_000 })
     const card = container.querySelector('.hub-update-card') as HTMLElement
     assert.ok(card !== null)
     const apply = card.querySelector('.hub-update-card-action') as HTMLButtonElement
@@ -139,7 +139,7 @@ test('HubUpgradedNotice appears once per version and opens the sliced changelog'
       React.createElement(HubUpgradedNotice, { pollMs: 20 }),
     )
   const mounted = await mountDomRoot(element())
-  t.after(mounted.unmount)
+  t.after(mounted.unmount, { timeout: 60_000 })
 
   const notice = mounted.host.querySelector('.hub-upgraded-notice') as HTMLElement | null
   assert.ok(notice !== null, 'notice renders when an upgrade is pending')
@@ -199,7 +199,7 @@ test('HubChangelogModal renders sliced sections and honest absent states', { tim
       React.createElement(HubChangelogModal, { from: '0.1.1', onClose: () => {}, inline: true }),
     ) satisfies React.ReactElement as React.ReactElement,
   )
-  t.after(mounted.unmount)
+  t.after(mounted.unmount, { timeout: 60_000 })
   assert.deepEqual(calls, ['/api/hub-update/changelog?from=0.1.1'])
   const host = mounted.host
   await waitForCondition(() => host.querySelector('.hub-changelog-version') !== null)
@@ -218,7 +218,7 @@ test('HubChangelogModal renders sliced sections and honest absent states', { tim
       React.createElement(HubChangelogModal, { onClose: () => {}, inline: true }),
     ) satisfies React.ReactElement as React.ReactElement,
   )
-  t.after(absentMounted.unmount)
+  t.after(absentMounted.unmount, { timeout: 60_000 })
   await waitForCondition(() => /未随附变更日志|did not ship a changelog/.test(absentMounted.host.textContent ?? ''))
   assert.match(absentMounted.host.textContent ?? '', /未随附变更日志|did not ship a changelog/)
 })
@@ -235,7 +235,7 @@ test('sidebar footer carries the changelog entry', { timeout: 60_000 }, async (t
       React.createElement(Sidebar),
     ) satisfies React.ReactElement as React.ReactElement,
   )
-  t.after(mounted.unmount)
+  t.after(mounted.unmount, { timeout: 60_000 })
   const railButton = mounted.host.querySelector('.sidebar-changelog-toggle') as HTMLElement | null
   assert.ok(railButton !== null, 'rail changelog entry exists below the theme toggle')
   assert.match(railButton.getAttribute('aria-label') ?? '', /版本与更新|Version & updates/)
@@ -274,7 +274,7 @@ test('HubUpdateCard keeps polling across transient network errors during switch 
   const mounted = await mountDomRoot(
     React.createElement(HubUpdateCard, { pollMs: 5_000, switchPollMs: 15, switchTimeoutMs: 5_000 }),
   )
-  t.after(mounted.unmount)
+  t.after(mounted.unmount, { timeout: 60_000 })
   await waitForCondition(() => mounted.host.querySelector('.hub-update-card-action') !== null)
 
   const applyBtn = mounted.host.querySelector('.hub-update-card-action') as HTMLButtonElement
@@ -330,7 +330,7 @@ test('HubUpgradedNotice dismiss hides immediately without waiting for parent rer
       ),
     ) satisfies React.ReactElement as React.ReactElement,
   )
-  t.after(mounted.unmount)
+  t.after(mounted.unmount, { timeout: 60_000 })
 
   await waitForCondition(() => mounted.host.querySelector('.hub-upgraded-notice') !== null)
   assert.equal(statusFetches, 1, 'initial status poll is shared across HubUpgradedNotice and HubUpdateCard')
@@ -370,7 +370,7 @@ test('HubUpdateCard times out honestly across continuous transient network failu
   const mounted = await mountDomRoot(
     React.createElement(HubUpdateCard, { pollMs: 5_000, switchPollMs: 10, switchTimeoutMs: 45 }),
   )
-  t.after(mounted.unmount)
+  t.after(mounted.unmount, { timeout: 60_000 })
   await waitForCondition(() => mounted.host.querySelector('.hub-update-card-action') !== null)
 
   const applyBtn = mounted.host.querySelector('.hub-update-card-action') as HTMLButtonElement
@@ -446,7 +446,7 @@ test('App main stage mounts HubUpgradedNotice and HubUpdateCard globally across 
   })
 
   const mounted = await mountDomRoot(React.createElement(App))
-  t.after(mounted.unmount)
+  t.after(mounted.unmount, { timeout: 60_000 })
 
   await waitForCondition(
     () =>

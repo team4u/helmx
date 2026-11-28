@@ -21,7 +21,7 @@ describe("memory-client-interactions", () => {
     const clientRoot = fileURLToPath(new URL('../../plugins/src/memory/client', import.meta.url))
     const compiled = await importCompiledPluginClient('builtin:memory', clientRoot, 'index.tsx')
     MemorySection = compiled.ProfileMemorySection as React.ComponentType<ProfileDetailSlotProps>
-  })
+  }, { timeout: 60_000 })
 
   interface MemoryResult { profileId: string; enabled: boolean; content: string; initialized: boolean }
   function memory(profileId: string, content: string, enabled = true): MemoryResult {

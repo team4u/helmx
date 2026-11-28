@@ -2,41 +2,47 @@
  * Static test-hygiene analysis (TypeScript Compiler API, no new lint dependencies).
  *
  * Covers the statically decidable rules from AGENTS §5:
- *   timeout-missing       every test()/it() call must declare options.timeout explicitly
- *                         (its own options, a shared const options object, or a timeout
- *                         inherited from an outer describe/parent test per node:test
- *                         semantics — any of the three counts as declared);
- *   skip-without-reason   skip must carry a reason string ({ skip: true }, bare test.skip,
- *                         and skip conditions whose reason cannot be statically confirmed
- *                         are all violations);
- *   suite-timeout-env     assigning to process.env.HELMX_TEST_SUITE_TIMEOUT_MS is forbidden
- *                         (kernel env-registry-races relies on host HELMX_* being stripped;
- *                         injecting it causes false positives);
- *   unsafe-dom-assert     calling assert.equal / strictEqual / deepEqual / deepStrictEqual /
- *                         notDeepEqual / notDeepStrictEqual on DOM nodes / Window is
- *                         forbidden (likewise notEqual / notStrictEqual when both sides are
- *                         DOM nodes), because on failure util.inspect walks the whole
- *                         DOM/React Fiber tree and can hang or OOM;
- *   hook-timeout-missing  a before/beforeEach/after/afterEach hook (named import, namespace
- *                         import, default-import `test.after(...)`, or the TestContext
- *                         `t.after(...)` inside a test callback) whose function body calls a
- *                         teardown method (close/dispose/stop/kill/terminate/disconnect/quit/
- *                         destroy/shutdown) must declare options.timeout (its own object or a
- *                         shared const). Hooks are NOT covered by the test timeout: a hung
- *                         cleanup awaits forever, emits no test:fail, and silently kills the
- *                         whole shard until the suite timeout.
+ *   timeout-missing            every test()/it() call must declare options.timeout explicitly
+ *                              (its own options, a shared const options object, or a timeout
+ *                              inherited from an outer describe/parent test per node:test
+ *                              semantics — any of the three counts as declared);
+ *   subtest-timeout-missing    every t.test(...) subtest on a TestContext parameter must declare
+ *                              its own explicit options.timeout (parent/default timeouts are not
+ *                              a substitute);
+ *   skip-without-reason        skip must carry a reason string ({ skip: true }, bare test.skip,
+ *                              and skip conditions whose reason cannot be statically confirmed
+ *                              are all violations);
+ *   suite-timeout-env          assigning to process.env.HELMX_TEST_SUITE_TIMEOUT_MS is forbidden
+ *                              (kernel env-registry-races relies on host HELMX_* being stripped;
+ *                              injecting it causes false positives);
+ *   unsafe-dom-assert          calling assert.equal / strictEqual / deepEqual / deepStrictEqual /
+ *                              notDeepEqual / notDeepStrictEqual on DOM nodes / Window is
+ *                              forbidden (likewise notEqual / notStrictEqual when both sides are
+ *                              DOM nodes), because on failure util.inspect walks the whole
+ *                              DOM/React Fiber tree and can hang or OOM;
+ *   hook-timeout-missing       a before/beforeEach/after/afterEach hook (named import, namespace
+ *                              import, default-import `test.after(...)`, or the TestContext
+ *                              `t.after(...)` inside a test callback) must declare options.timeout
+ *                              (inline object or file-local top-level const object) whenever its
+ *                              callback calls a teardown method, is `async`, contains `await`
+ *                              (including inside nested arrows), or is passed as a non-inline
+ *                              callback (identifier, property access, or call expression). Hooks
+ *                              are NOT covered by the test timeout: a hung hook awaits forever,
+ *                              emits no test:fail, and silently kills the whole shard until the
+ *                              suite timeout.
+ *   cross-package-test-helper  relative imports (import/export/import()/import type/require) from
+ *                              a test file must not cross package boundaries into another
+ *                              package's `test/helpers`; enforced whole-repo via the per-file
+ *                              ratchet in `scripts/lib/hygiene-baseline.json`.
  *
- * Recognition scope: named imports of node:test (test/it/describe, including as aliases),
- * default imports, and namespace imports (import * as nt then nt.test/nt.it/nt.describe,
- * including .skip/.todo variants). todo never executes → exempt from every rule; constant
- * skip (a string-literal skip value) never executes → exempt from timeout; conditional skip
- * may execute → timeout still required. The options object may be a shared object bound to a
- * top-level const in the same file (e.g. `const timeout = { timeout: 60_000 } as const`,
- * unwrapping as const). t.test() subtests are not covered by these rules for now
- * (inheritance semantics are involved and the existing corpus mostly does not declare them;
- * they are counted and reported separately — neither silently exempted nor aggressively
- * rewritten; whether to tighten is a human decision). No regex parsing: nested calls,
- * multiline options, and aliases are all decided by AST structure.
+ * Recognition scope: named imports of node:test (test/it/describe/before/beforeEach/after/afterEach,
+ * including as aliases), default imports, and namespace imports (import * as nt then
+ * nt.test/nt.it/nt.describe/nt.after, including .skip/.todo variants). todo never executes → exempt
+ * from every rule; constant skip (a string-literal skip value) never executes → exempt from timeout;
+ * conditional skip may execute → timeout still required. The options object may be a shared object
+ * bound to a top-level const in the same file (e.g. `const timeout = { timeout: 60_000 } as const`,
+ * unwrapping as const). No regex parsing: nested calls, multiline options, and aliases are all
+ * decided by AST structure.
  */
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -45,8 +51,9 @@ const ENV_VAR = 'HELMX_TEST_SUITE_TIMEOUT_MS';
 const TEST_SUFFIXES = ['.test.ts', '.test.tsx'];
 
 /**
- * @typedef {{ file: string, line: number, rule: 'timeout-missing' | 'skip-without-reason' | 'suite-timeout-env' | 'unsafe-dom-assert' | 'hook-timeout-missing', message: string }} HygieneViolation
- * @typedef {{ violations: HygieneViolation[], stats: { testCalls: number, skipCalls: number, todoCalls: number, subtestCalls: number, hookCalls: number } }} HygieneReport
+ * @typedef {'timeout-missing' | 'skip-without-reason' | 'suite-timeout-env' | 'unsafe-dom-assert' | 'hook-timeout-missing' | 'subtest-timeout-missing' | 'cross-package-test-helper'} HygieneRule
+ * @typedef {{ file: string, line: number, rule: HygieneRule, message: string }} HygieneViolation
+ * @typedef {{ violations: HygieneViolation[], stats: { testCalls: number, skipCalls: number, todoCalls: number, subtestCalls: number, hookCalls: number, helperImports: number } }} HygieneReport
  */
 
 const ASSERT_METHODS = new Set([
@@ -242,7 +249,8 @@ function collectTestBindings(ts, sourceFile) {
 /**
  * Names of the first parameters of callbacks passed to test/it/describe (and `x.test` subtest)
  * calls: those are the TestContext aliases in scope, so `t.after(...)` / `ctx.afterEach(...)`
- * are recognized structurally rather than by guessing the parameter name.
+ * are recognized structurally (including inside top-level helpers taking `t: TestContext`) rather
+ * than by guessing the parameter name.
  */
 function collectContextParamNames(ts, sourceFile, bindings) {
   /** @type {Set<string>} */ const names = new Set();
@@ -258,8 +266,9 @@ function collectContextParamNames(ts, sourceFile, bindings) {
   const visit = (node) => {
     if (ts.isCallExpression(node) && isTestCallbackCallee(node.expression)) {
       const last = node.arguments[node.arguments.length - 1];
-      if (last && ts.isFunctionLike(last) && last.parameters[0] && ts.isIdentifier(last.parameters[0].name)) {
-        names.add(last.parameters[0].name.text);
+      const unwrapped = last ? unwrapExpr(ts, last) : undefined;
+      if (unwrapped && ts.isFunctionLike(unwrapped) && unwrapped.parameters[0] && ts.isIdentifier(unwrapped.parameters[0].name)) {
+        names.add(unwrapped.parameters[0].name.text);
       }
     }
     node.forEachChild(visit);
@@ -301,17 +310,24 @@ function teardownCallsIn(ts, fnNode) {
   return found;
 }
 
-/** Unwrap as const / type assertions / satisfies to expose the real initializer. */
-function unwrapAssertion(ts, expr) {
-  const wrappers = new Set([
-    ts.SyntaxKind.AsExpression,
-    ts.SyntaxKind.TypeAssertionExpression,
-    ts.SyntaxKind.SatisfiesExpression,
-    ts.SyntaxKind.NonNullExpression,
-  ]);
-  let cur = expr;
-  while (wrappers.has(cur.kind)) cur = cur.expression;
-  return cur;
+/** Whether a function node has the `async` modifier. */
+function isAsyncFunction(ts, fnNode) {
+  return Boolean(fnNode.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword));
+}
+
+/** Whether any `await` expression appears anywhere inside the hook function (nested arrows included). */
+function hasAwaitIn(ts, fnNode) {
+  let found = false;
+  const visit = (node) => {
+    if (found) return;
+    if (ts.isAwaitExpression(node)) {
+      found = true;
+      return;
+    }
+    node.forEachChild(visit);
+  };
+  visit(fnNode);
+  return found;
 }
 
 /** Collect top-level const bindings of the file (identifier → initializer) for shared options object resolution. */
@@ -320,16 +336,21 @@ function collectTopLevelConsts(ts, sourceFile) {
   for (const st of sourceFile.statements) {
     if (!ts.isVariableStatement(st)) continue;
     for (const d of st.declarationList.declarations) {
-      if (ts.isIdentifier(d.name) && d.initializer) map.set(d.name.text, unwrapAssertion(ts, d.initializer));
+      if (ts.isIdentifier(d.name) && d.initializer) map.set(d.name.text, unwrapExpr(ts, d.initializer));
     }
   }
   return map;
 }
 
-/** The given property of an options object (PropertyAssignment form only), for timeout/skip decisions. */
+/** The given property of an options object (PropertyAssignment or ShorthandPropertyAssignment), for timeout/skip decisions. */
 function findOptionProp(ts, options, name) {
   for (const p of options?.properties ?? []) {
-    if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === name) return p;
+    if (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === name) {
+      return p;
+    }
+    if (ts.isShorthandPropertyAssignment(p) && p.name.text === name) {
+      return p;
+    }
   }
   return undefined;
 }
@@ -340,20 +361,21 @@ export function parseTestSourceFile(ts, filePath, source) {
   return ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKind);
 }
 
-/** Resolve options from the call arguments: use object literals directly; resolve identifiers against top-level consts; treat args[1] as an unresolved options identifier only when args.length >= 3 (otherwise args[1] is the test callback). */
+/** Resolve options from test/subtest call arguments: use object literals directly; resolve identifiers against top-level consts; treat args[1] as an unresolved options identifier only when args.length >= 3 (otherwise args[1] is the test callback). */
 function resolveOptionsArg(ts, args, consts) {
   const maxIndex = Math.min(args.length, 2);
   for (let index = 0; index < maxIndex; index += 1) {
     const a = args[index];
-    const unwrapped = unwrapAssertion(ts, a);
+    const unwrapped = unwrapExpr(ts, a);
+    if (!unwrapped) continue;
     if (ts.isObjectLiteralExpression(unwrapped)) {
       return { object: unwrapped, unresolvedName: null };
     }
     if (ts.isIdentifier(unwrapped)) {
       const bound = consts.get(unwrapped.text);
       if (bound && ts.isObjectLiteralExpression(bound)) return { object: bound, unresolvedName: null };
-      if (index === 1 && args.length < 3) continue;
-      if (index === 0 && args.length < 2) continue;
+      if (index === 0) continue; // dynamic test name identifier, not an options object
+      if (index === 1 && args.length < 3) continue; // 2-arg call: args[1] is the callback identifier
       if (bound && ts.isFunctionLike(bound)) continue;
       return { object: undefined, unresolvedName: unwrapped.text };
     }
@@ -362,19 +384,53 @@ function resolveOptionsArg(ts, args, consts) {
 }
 
 /**
+ * Resolve callback and options object from node:test hook call arguments.
+ * Standard signature is `(fn, options?)`; name-first signature is `(nameString, options, fn)` or `(nameString, fn)`.
+ * Only an inline object literal or file-local top-level const bound to an object literal counts as options;
+ * unresolvable identifiers are NOT accepted as declaring a timeout.
+ */
+function resolveHookOptionsArg(ts, args, consts) {
+  if (args.length === 0) return { callback: undefined, options: undefined };
+  const first = unwrapExpr(ts, args[0]);
+  const isNameFirst = Boolean(first && ts.isStringLiteralLike(first));
+  const callbackRaw = isNameFirst ? (args.length >= 2 ? args[args.length - 1] : undefined) : args[0];
+  const optionsRaw = isNameFirst ? (args.length >= 3 ? args[1] : undefined) : args[1];
+  const callback = callbackRaw ? unwrapExpr(ts, callbackRaw) : undefined;
+  let options;
+  if (optionsRaw) {
+    const unwrapped = unwrapExpr(ts, optionsRaw);
+    if (unwrapped && ts.isObjectLiteralExpression(unwrapped)) {
+      options = unwrapped;
+    } else if (unwrapped && ts.isIdentifier(unwrapped)) {
+      const bound = consts.get(unwrapped.text);
+      if (bound && ts.isObjectLiteralExpression(bound)) options = bound;
+    }
+  }
+  return { callback, options };
+}
+
+/**
  * Classify the callee of a CallExpression: the test/it or describe family.
+ * @param {typeof import('typescript')} ts
+ * @param {import('typescript').Expression} callee
+ * @param {{ testFn: Set<string>, describeFn: Set<string>, hookFn: Set<string>, namespaces: Set<string> }} bindings
  * @returns {{ family: 'test' | 'describe', mode: 'plain' | 'skip' | 'todo' } | null}
  */
 function classifyCallee(ts, callee, bindings) {
-  const check = (ident, viaNamespace) => {
+  /**
+   * @param {string} ident
+   * @returns {{ family: 'test' | 'describe', mode: 'plain' } | null}
+   */
+  const check = (ident) => {
     if (bindings.testFn.has(ident)) return { family: 'test', mode: 'plain' };
     if (bindings.describeFn.has(ident)) return { family: 'describe', mode: 'plain' };
-    if (viaNamespace) return null;
     return null;
   };
-  if (ts.isIdentifier(callee)) return check(callee.text, false);
+  if (ts.isIdentifier(callee)) return check(callee.text);
   if (ts.isPropertyAccessExpression(callee)) {
+    /** @type {'plain' | 'skip' | 'todo'} */
     let mode = 'plain';
+    /** @type {import('typescript').Expression} */
     let base = callee;
     const prop = callee.name.text;
     if (prop === 'skip' || prop === 'todo') {
@@ -382,9 +438,9 @@ function classifyCallee(ts, callee, bindings) {
       base = callee.expression;
     }
     if (ts.isIdentifier(base)) {
-      const r = check(base.text, false);
+      const r = check(base.text);
       if (r) return { family: r.family, mode };
-      return null; // t.skip(...) / t.test(...) (runtime TestContext parameters) are out of scope for these rules
+      return null; // t.skip(...) / t.test(...) are handled via lexical TestContext tracking
     }
     // namespace imports: nt.test(...) / nt.it(...) / nt.describe(...) and their .skip/.todo variants
     if (
@@ -409,7 +465,8 @@ function classifyCallee(ts, callee, bindings) {
  *   mayExecute: whether the test has any path that executes (false for constant skip).
  */
 function analyzeSkipValue(ts, expr) {
-  expr = unwrapAssertion(ts, expr);
+  expr = unwrapExpr(ts, expr);
+  if (!expr) return { hasReason: false, mayExecute: true };
   if (ts.isStringLiteralLike(expr)) return { hasReason: true, mayExecute: false };
   if (expr.kind === ts.SyntaxKind.FalseKeyword) return { hasReason: true, mayExecute: true };
   if (expr.kind === ts.SyntaxKind.TrueKeyword) return { hasReason: false, mayExecute: false };
@@ -440,7 +497,7 @@ function isAssignmentToSuiteEnv(ts, node) {
 /**
  * Analyze a single test source file.
  * @param {typeof import('typescript')} ts
- * @param {string} filePath display path
+ * @param {string} filePath display / repo-relative path
  * @param {string} source source text
  * @param {import('typescript').SourceFile} [existingSourceFile]
  * @returns {HygieneReport}
@@ -453,7 +510,7 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
   const consts = collectTopLevelConsts(ts, sourceFile);
   /** @type {HygieneViolation[]} */
   const violations = [];
-  const stats = { testCalls: 0, skipCalls: 0, todoCalls: 0, subtestCalls: 0, hookCalls: 0 };
+  const stats = { testCalls: 0, skipCalls: 0, todoCalls: 0, subtestCalls: 0, hookCalls: 0, helperImports: 0 };
 
   const scopeStack = [{ domVars: new Map(), domListVars: new Map() }];
   const lookupScope = (kind, name) => {
@@ -486,12 +543,39 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
     if (first && ts.isStringLiteralLike(first)) return first.text.slice(0, 40);
     return '<unnamed>';
   };
+  const callbackOf = (call) => {
+    for (let index = call.arguments.length - 1; index >= 0; index -= 1) {
+      const candidate = unwrapExpr(ts, call.arguments[index]);
+      if (candidate && ts.isFunctionLike(candidate)) return { raw: call.arguments[index], fn: candidate };
+    }
+    return null;
+  };
+  const inspectHelperImport = (specifierNode) => {
+    if (!specifierNode || !ts.isStringLiteralLike(specifierNode)) return;
+    if (!isCrossPackageTestHelperImport(filePath, specifierNode.text)) return;
+    stats.helperImports += 1;
+    violations.push({
+      file: filePath,
+      line: lineOf(specifierNode),
+      rule: 'cross-package-test-helper',
+      message: `relative test helper import crosses package boundary: ${specifierNode.text}; move reusable helpers to @helmx/test-kit or keep package-specific fixtures local`,
+    });
+  };
 
   /**
    * @param {import('typescript').Node} node
    * @param {boolean} inheritedTimeout whether a timeout declared by an outer describe/parent test covers this call
+   * @param {Set<string>} activeContextNames lexically scoped TestContext parameter names (from enclosing test/it/t.test callbacks)
    */
-  const visit = (node, inheritedTimeout) => {
+  const visit = (node, inheritedTimeout, activeContextNames) => {
+    if (ts.isImportDeclaration(node)) {
+      inspectHelperImport(node.moduleSpecifier);
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
+      inspectHelperImport(node.moduleSpecifier);
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      inspectHelperImport(node.argument.literal);
+    }
+
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
       const top = scopeStack[scopeStack.length - 1];
       const isDom = node.initializer
@@ -512,6 +596,14 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
     }
 
     if (ts.isCallExpression(node)) {
+      if (
+        node.arguments[0] &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
+      ) {
+        inspectHelperImport(node.arguments[0]);
+      }
+
       const assertMethod = classifyAssertCall(ts, node.expression, assertBindings);
       if (assertMethod && node.arguments.length >= 2) {
         const leftIsDom = isDomNodeExpr(ts, node.arguments[0], lookupDomVar, lookupDomListVar);
@@ -532,17 +624,24 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
       const hook = classifyHookCall(ts, node.expression, bindings, ctxNames);
       if (hook) {
         stats.hookCalls += 1;
-        const fnArg = [...node.arguments].reverse().find((a) => ts.isFunctionLike(unwrapAssertion(ts, a)));
-        const teardown = fnArg ? teardownCallsIn(ts, fnArg) : new Set();
-        if (teardown.size > 0) {
-          const { object: options, unresolvedName } = resolveOptionsArg(ts, node.arguments, consts);
-          const hasTimeout = Boolean(findOptionProp(ts, options, 'timeout')) || unresolvedName !== null;
-          if (!hasTimeout) {
+        const { callback, options } = resolveHookOptionsArg(ts, node.arguments, consts);
+        if (callback) {
+          const isInlineFn = ts.isFunctionLike(callback);
+          const teardown = isInlineFn ? teardownCallsIn(ts, callback) : new Set();
+          const isAsync = isInlineFn && isAsyncFunction(ts, callback);
+          const hasAwait = isInlineFn && hasAwaitIn(ts, callback);
+          const needsTimeout = !isInlineFn || teardown.size > 0 || isAsync || hasAwait;
+          if (needsTimeout && !findOptionProp(ts, options, 'timeout')) {
+            const message = !isInlineFn
+              ? `${hook.kind}(...) hook passes a non-inline callback without a timeout: hooks are not covered by the test timeout and external callbacks cannot be verified synchronous; pass { timeout: 60_000 }`
+              : teardown.size > 0
+                ? `${hook.kind}(...) hook awaits teardown (${[...teardown].join('/')}) but declares no timeout: hooks are not covered by the test timeout, so a hung cleanup never emits test:fail and silently kills the whole shard; pass { timeout: 60_000 }`
+                : `${hook.kind}(...) async hook declares no timeout: hooks are not covered by the test timeout, so a hung async hook never emits test:fail and silently kills the whole shard; pass { timeout: 60_000 }`;
             violations.push({
               file: filePath,
               line: lineOf(node),
               rule: 'hook-timeout-missing',
-              message: `${hook.kind}(...) hook awaits teardown (${[...teardown].join('/')}) but declares no timeout: hooks are not covered by the test timeout, so a hung cleanup never emits test:fail and silently kills the whole shard; pass { timeout: 60_000 }`,
+              message,
             });
           }
         }
@@ -554,7 +653,7 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
         ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === 'test' &&
         ts.isIdentifier(node.expression.expression) &&
-        !bindings.testFn.has(node.expression.expression.text);
+        activeContextNames.has(node.expression.expression.text);
       if (cls || isSubtestCall) {
         const { object: options, unresolvedName } = resolveOptionsArg(ts, node.arguments, consts);
         const timeoutProp = findOptionProp(ts, options, 'timeout');
@@ -562,7 +661,15 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
         const hasTimeout = Boolean(timeoutProp) || unresolvedName !== null;
 
         if (isSubtestCall) {
-          stats.subtestCalls += 1; // counted for reporting only; no rules applied
+          stats.subtestCalls += 1;
+          if (!hasTimeout) {
+            violations.push({
+              file: filePath,
+              line: lineOf(node),
+              rule: 'subtest-timeout-missing',
+              message: `t.test("${namePreview(node)}") must declare an explicit { timeout: ... } option; parent/default timeouts are not a substitute`,
+            });
+          }
         } else if (cls.family === 'describe') {
           if (cls.mode === 'skip' && !(skipProp && analyzeSkipProp(skipProp).hasReason)) {
             violations.push({
@@ -576,7 +683,7 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
           stats.todoCalls += 1; // todo never executes; exempt from every rule
         } else if (cls.mode === 'skip') {
           stats.skipCalls += 1;
-          const value = skipProp && ts.isPropertyAssignment(skipProp) ? analyzeSkipProp(skipProp) : undefined;
+          const value = skipProp ? analyzeSkipProp(skipProp) : undefined;
           if (!value?.hasReason) {
             violations.push({
               file: filePath,
@@ -587,10 +694,7 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
           }
         } else {
           stats.testCalls += 1;
-          const skipAnalysis =
-            skipProp && ts.isPropertyAssignment(skipProp)
-              ? analyzeSkipProp(skipProp)
-              : { hasReason: true, mayExecute: true };
+          const skipAnalysis = skipProp ? analyzeSkipProp(skipProp) : { hasReason: true, mayExecute: true };
           if (!skipAnalysis.hasReason) {
             violations.push({
               file: filePath,
@@ -608,8 +712,16 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
             });
           }
         }
-        // node:test semantics: subtests without a declared timeout inherit the parent timeout.
-        node.forEachChild((c) => visit(c, inheritedTimeout || Boolean(hasTimeout)));
+
+        const cbInfo = isSubtestCall || cls?.family === 'test' ? callbackOf(node) : null;
+        let nestedContextNames = activeContextNames;
+        if (cbInfo && cbInfo.fn.parameters[0] && ts.isIdentifier(cbInfo.fn.parameters[0].name)) {
+          nestedContextNames = new Set(activeContextNames);
+          nestedContextNames.add(cbInfo.fn.parameters[0].name.text);
+        }
+        // node:test semantics: nested test()/it() inherit parent timeout (while t.test() always requires its own).
+        const nextInheritedTimeout = inheritedTimeout || Boolean(hasTimeout);
+        node.forEachChild((c) => visit(c, nextInheritedTimeout, cbInfo && c === cbInfo.raw ? nestedContextNames : activeContextNames));
         return;
       }
     }
@@ -624,23 +736,66 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
     if (isScopeNode(node)) {
       scopeStack.push({ domVars: new Map(), domListVars: new Map() });
       try {
-        node.forEachChild((c) => visit(c, inheritedTimeout));
+        node.forEachChild((c) => visit(c, inheritedTimeout, activeContextNames));
       } finally {
         scopeStack.pop();
       }
       return;
     }
-    node.forEachChild((c) => visit(c, inheritedTimeout));
+    node.forEachChild((c) => visit(c, inheritedTimeout, activeContextNames));
   };
 
-  /** skip PropertyAssignment → { hasReason, mayExecute } (reuses analyzeSkipValue inside the closure). */
+  /** skip property → { hasReason, mayExecute } (reuses analyzeSkipValue inside the closure). */
   function analyzeSkipProp(prop) {
-    return analyzeSkipValue(ts, prop.initializer);
+    if (ts.isPropertyAssignment(prop)) return analyzeSkipValue(ts, prop.initializer);
+    return { hasReason: false, mayExecute: true };
   }
 
-  sourceFile.forEachChild((n) => visit(n, false));
+  sourceFile.forEachChild((n) => visit(n, false, new Set()));
   violations.sort((a, b) => a.line - b.line);
   return { violations, stats };
+}
+
+/**
+ * Apply the per-file `cross-package-test-helper` ratchet to a file's raw hygiene violations.
+ * When count <= allowed, legacy occurrences are grandfathered; when count > allowed, all
+ * occurrences in that file are reported so any newly added cross-package helper import fails.
+ *
+ * @param {string} filePath
+ * @param {HygieneViolation[]} violations
+ * @param {Record<string, number>} baselineMap
+ * @returns {{ violations: HygieneViolation[], crossHelperCount: number, allowed: number, tighterBy: number }}
+ */
+export function applyCrossHelperBaseline(filePath, violations, baselineMap) {
+  const posixRel = toPosixPath(filePath);
+  const allowed = baselineMap[posixRel] ?? 0;
+  /** @type {HygieneViolation[]} */ const crossHelper = [];
+  /** @type {HygieneViolation[]} */ const other = [];
+  for (const v of violations) {
+    if (v.rule === 'cross-package-test-helper') crossHelper.push(v);
+    else other.push(v);
+  }
+  if (crossHelper.length <= allowed) {
+    return {
+      violations: other,
+      crossHelperCount: crossHelper.length,
+      allowed,
+      tighterBy: allowed - crossHelper.length,
+    };
+  }
+  const reportedCross =
+    allowed > 0
+      ? crossHelper.map((v) => ({
+          ...v,
+          message: `${v.message} (baseline allows ${allowed}, found ${crossHelper.length})`,
+        }))
+      : crossHelper;
+  return {
+    violations: [...other, ...reportedCross].sort((a, b) => a.line - b.line),
+    crossHelperCount: crossHelper.length,
+    allowed,
+    tighterBy: 0,
+  };
 }
 
 /** Collect all test files across the repo (same enumeration scope as scripts/test-suites.mjs: *.test.ts / *.test.tsx under each package's test dir, subdirectories included). */

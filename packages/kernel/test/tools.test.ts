@@ -79,11 +79,11 @@ let rootDir: string
 
 before(async () => {
   rootDir = await makeTempDir('helmx-tools-test-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(rootDir)
-})
+}, { timeout: 60_000 })
 
 describe('runShell real process behavior', { timeout: 60_000 }, () => {
   it('succeeded and failed such as return exitCode;stdout/stderr by reach order concatenate', { timeout: 60_000 }, async () => {

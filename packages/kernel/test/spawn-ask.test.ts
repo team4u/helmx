@@ -187,11 +187,11 @@ let rootDir: string
 
 before(async () => {
   rootDir = await makeTempDir('helmx-spawn-ask-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(rootDir)
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // spawn: schema validation

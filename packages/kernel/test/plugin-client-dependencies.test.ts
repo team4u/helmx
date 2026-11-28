@@ -48,11 +48,11 @@ let workDir: string
 
 beforeEach(async () => {
   workDir = await makeTempDir('helmx-client-deps-')
-})
+}, { timeout: 60_000 })
 
 afterEach(async () => {
   await cleanupDir(workDir)
-})
+}, { timeout: 60_000 })
 
 function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8')

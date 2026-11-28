@@ -47,11 +47,11 @@ let root: string
 
 before(async () => {
   root = await makeTempDir('helmx-unread-governance-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(root)
-})
+}, { timeout: 60_000 })
 
 describe('turn settlement unread governance', { timeout: 60_000 }, () => {
   it('top-level human conversation completed: unread=true / done (existing semantics unchanged)', { timeout: 60_000 }, async () => {

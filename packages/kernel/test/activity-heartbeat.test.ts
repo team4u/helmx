@@ -26,7 +26,7 @@ describe('activity heartbeat writer', { timeout: 60_000 }, () => {
 
   before(async () => {
     root = await makeTempDir('helmx-activity-hb-');
-  });
+  }, { timeout: 60_000 });
   after(async () => {
     for (const heart of hearts) await heart.stop().catch(() => undefined);
     await cleanupDir(root);

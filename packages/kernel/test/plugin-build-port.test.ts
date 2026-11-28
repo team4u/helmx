@@ -33,11 +33,11 @@ let dataDir: string
 
 beforeEach(async () => {
   dataDir = await makeTempDir('helmx-build-port-')
-})
+}, { timeout: 60_000 })
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-})
+}, { timeout: 60_000 })
 
 function makeHost(buildProvider?: ReturnType<typeof createPluginBuildProvider>): PluginHost {
   return new PluginHost({

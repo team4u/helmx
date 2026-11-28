@@ -152,7 +152,7 @@ function reset(): void {
 describe("ask-dock", () => {
 
 
-  afterEach(reset)
+  afterEach(reset, { timeout: 60_000 })
 
   test('AskDock aggregates pending asks of the current conversation and all descendants; unrelated ones never show', { timeout: 60_000 }, async () => {
     installFetch()

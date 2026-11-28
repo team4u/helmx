@@ -79,11 +79,11 @@ let rootDir: string
 
 before(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-edit-diff-'))
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-})
+}, { timeout: 60_000 })
 
 describe('computeMultiEditDiff pure function: row number and window', { timeout: 60_000 }, () => {
   it('row inside replace: precise row number,±3 context window, row level count', { timeout: 60_000 }, () => {

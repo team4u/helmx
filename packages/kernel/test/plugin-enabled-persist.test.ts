@@ -163,11 +163,11 @@ beforeEach(async () => {
   dataDir = await makeTempDir('helmx-plugin-toggle-test-');
   docs = new MemoryDocStore();
   events = [];
-});
+}, { timeout: 60_000 });
 
 afterEach(async () => {
   await cleanupDir(dataDir);
-});
+}, { timeout: 60_000 });
 
 // ---------------------------------------------------------------------------
 // Default-disabled registration: no external connection, no UI, schema kept, ctx expires immediately

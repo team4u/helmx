@@ -67,11 +67,11 @@ describe("plugin-client-render", () => {
   export const sharedHooks = { usePluginContext, usePluginDoc }
   `,
     )
-  })
+  }, { timeout: 60_000 })
 
   after(async () => {
     await rm(dataDir, { recursive: true, force: true })
-  })
+  }, { timeout: 60_000 })
 
   async function importCompiled(): Promise<Record<string, unknown>> {
     const { code } = await compilePluginClientModule('test:web-client', clientRoot, 'client.tsx', dataDir)

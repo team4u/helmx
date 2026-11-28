@@ -266,11 +266,11 @@ function makeHost(): PluginHost {
 beforeEach(async () => {
   dataDir = await makeTempDir('helmx-plugin-stop-host-')
   backend = new StopWindowBackend()
-})
+}, { timeout: 60_000 })
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // 1+2. Disable stop window: cleanup subset passes through / new work rejected

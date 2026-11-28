@@ -414,7 +414,7 @@ describe('workflow listRuns failure visibility over HTTP (plugin actions)', () =
     )
     assert.equal(res.status, 200)
     token = ((await res.json()) as { token: string }).token
-  })
+  }, timeout)
 
   after(() => {
     rmSync(dataDir, { recursive: true, force: true })

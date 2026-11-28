@@ -168,11 +168,11 @@ beforeEach(async () => {
   dataDir = await makeTempDir('helmx-plugin-races-test-');
   docs = new MemoryDocStore();
   events = [];
-});
+}, { timeout: 60_000 });
 
 afterEach(async () => {
   await cleanupDir(dataDir);
-});
+}, { timeout: 60_000 });
 
 // ---------------------------------------------------------------------------
 // 1. enable commit point occurs after toggle persistence succeeds

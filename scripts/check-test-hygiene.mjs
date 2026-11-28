@@ -3,19 +3,19 @@
  * pnpm check:hygiene — static test hygiene checks (TypeScript Compiler API, zero new deps).
  *
  * Rules are documented in the scripts/lib/test-hygiene.mjs header comment:
- *   timeout-missing / skip-without-reason / suite-timeout-env / unsafe-dom-assert /
- *   hook-timeout-missing（AGENTS §5）。
+ *   timeout-missing / subtest-timeout-missing / skip-without-reason / suite-timeout-env /
+ *   unsafe-dom-assert / hook-timeout-missing / cross-package-test-helper（AGENTS §5）。
  *   hover-media-gate（scripts/lib/css-hygiene.mjs，AGENTS §5：:hover 规则必须门禁进 @media (hover: hover) 或显式 (hover: none)；逗号 OR 列表与 not 分支不算门禁）。
  *   no-native-select / no-search-input / no-ui-emoji / no-raw-control-class（scripts/lib/ui-hygiene.mjs，.helmx/skills/helmx-ui/SKILL.md：业务 TSX 禁原生 <select>、禁 <input type="search">、禁 UI Emoji、禁原生标签绕过 SDK 直写 .btn/.input 类名）。
- * Newly added t.test calls and cross-package test helper imports receive additional AST checks
- * in --changed/--files mode; existing code remains visible to the historical rules without
- * forcing a broad test rewrite.
- * Existing violations get no baseline exemption — every one is reported faithfully and the
- * run fails with exit code 1; each fixed is one fewer.
+ * All rules run uniformly in both whole-repo mode and --changed/--files mode.
+ * `cross-package-test-helper` uses a whole-repo per-file ratchet (`scripts/lib/hygiene-baseline.json`):
+ * any file exceeding its baseline count (default 0) fails; shrinking below baseline prints a ratchet
+ * hint in whole-repo mode. Every other rule has zero baseline exemption and fails unconditionally.
  *
  * Static per-file AST and CSS results are cached on disk (`node_modules/.cache/helmx-test-hygiene-cache.json`)
- * keyed by `(mtimeMs, size)` and invalidated automatically whenever the schema version or the
- * hygiene rule scripts change. Warm whole-repo runs avoid loading TypeScript completely.
+ * keyed by `(mtimeMs, size)` and invalidated automatically whenever the schema version, the
+ * hygiene rule scripts, or `scripts/lib/hygiene-baseline.json` change. Warm whole-repo runs avoid
+ * loading TypeScript completely.
  *
  * Usage (pnpm needs the -- separator; this script accepts and skips a leading literal --
  * that pnpm passes through verbatim):
@@ -28,17 +28,16 @@
  * injected.
  */
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectChangedFiles, GitChangeError, resolveBaseline } from './lib/git-changes.mjs';
+import { collectChangedFiles, GitChangeError } from './lib/git-changes.mjs';
 import { collectSourceCssFiles, findUngatedHoverRules } from './lib/css-hygiene.mjs';
 import { analyzeUiSource, collectSourceUiFiles } from './lib/ui-hygiene.mjs';
 import {
   analyzeTestSource,
+  applyCrossHelperBaseline,
   collectAllTestFiles,
-  isCrossPackageTestHelperImport,
   isTestFilePath,
   parseTestSourceFile,
   resolveInRepoRelativePath,
@@ -46,13 +45,16 @@ import {
 } from './lib/test-hygiene.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HYGIENE_CACHE_SCHEMA_VERSION = 2;
+const HYGIENE_CACHE_SCHEMA_VERSION = 3;
 const HYGIENE_CACHE_PATH = path.join(repoRoot, 'node_modules', '.cache', 'helmx-test-hygiene-cache.json');
+const HYGIENE_BASELINE_REL = 'scripts/lib/hygiene-baseline.json';
+const HYGIENE_BASELINE_PATH = path.join(repoRoot, HYGIENE_BASELINE_REL);
 const RULE_SOURCE_FILES = [
   'scripts/check-test-hygiene.mjs',
   'scripts/lib/test-hygiene.mjs',
   'scripts/lib/css-hygiene.mjs',
   'scripts/lib/ui-hygiene.mjs',
+  HYGIENE_BASELINE_REL,
 ];
 
 function tryRealpathNative(filePath) {
@@ -92,6 +94,33 @@ function ruleFingerprintsMatch(expected, actual) {
     if (!a || !b || a.mtimeMs !== b.mtimeMs || a.size !== b.size) return false;
   }
   return true;
+}
+
+/** @returns {Record<string, number>} */
+function loadCrossHelperBaseline() {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(HYGIENE_BASELINE_PATH, 'utf8'));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[check-hygiene] Failed to read ${HYGIENE_BASELINE_REL}: ${msg}`);
+    process.exit(2);
+  }
+  const section = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed['cross-package-test-helper'] : null;
+  if (!section || typeof section !== 'object' || Array.isArray(section)) {
+    console.error(`[check-hygiene] Invalid ${HYGIENE_BASELINE_REL}: expected top-level "cross-package-test-helper" object`);
+    process.exit(2);
+  }
+  /** @type {Record<string, number>} */
+  const map = {};
+  for (const [key, value] of Object.entries(section)) {
+    if (typeof key !== 'string' || key.length === 0 || key.includes('\\') || typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+      console.error(`[check-hygiene] Invalid baseline entry in ${HYGIENE_BASELINE_REL}: ${JSON.stringify(key)} -> ${JSON.stringify(value)}`);
+      process.exit(2);
+    }
+    map[key] = value;
+  }
+  return map;
 }
 
 function loadHygieneCache(ruleFingerprints) {
@@ -155,7 +184,8 @@ function isValidTestCacheEntry(entry, fp) {
     typeof entry.stats.skipCalls === 'number' &&
     typeof entry.stats.todoCalls === 'number' &&
     typeof entry.stats.subtestCalls === 'number' &&
-    typeof entry.stats.hookCalls === 'number'
+    typeof entry.stats.hookCalls === 'number' &&
+    typeof entry.stats.helperImports === 'number'
   );
 }
 
@@ -173,211 +203,6 @@ function isValidCssCacheEntry(entry, fp) {
 function isCacheableRepoFile(rel) {
   const posix = toPosixPath(rel);
   return !path.isAbsolute(rel) && !posix.startsWith('node_modules/');
-}
-
-/**
- * Return added source line numbers from a zero-context git diff. The hygiene gate keeps
- * existing violations visible, while the stricter subtest/helper rules apply only to newly
- * introduced code so a focused test-infrastructure change does not require rewriting history.
- */
-function collectAddedLines({ base, files }) {
-  const selected = new Set(files.map(toPosixPath));
-  const lineSets = new Map();
-  const addDiff = (args) => {
-    const result = spawnSync('git', ['-c', 'core.quotepath=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'diff.noprefix=false', 'diff', '--unified=0', ...args], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    if (result.status !== 0) return;
-    let current = null;
-    let nextLine = 0;
-    for (const line of (result.stdout ?? '').split(/\r?\n/)) {
-      if (line.startsWith('+++ b/')) {
-        current = toPosixPath(line.slice('+++ b/'.length));
-        nextLine = 0;
-        continue;
-      }
-      const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      if (hunk) {
-        nextLine = Number(hunk[1]);
-        continue;
-      }
-      if (current === null || nextLine === 0) continue;
-      if (line.startsWith('+') && !line.startsWith('+++')) {
-        if (!selected.has(current)) continue;
-        let lines = lineSets.get(current);
-        if (!lines) lineSets.set(current, (lines = new Set()));
-        lines.add(nextLine);
-        nextLine += 1;
-      } else if (!line.startsWith('-') && !line.startsWith('\\')) {
-        nextLine += 1;
-      }
-    }
-  };
-
-  if (base) {
-    addDiff([base, 'HEAD']);
-  } else {
-    try {
-      const baseline = resolveBaseline({ cwd: repoRoot });
-      if (baseline.mergeBase) addDiff([baseline.mergeBase, 'HEAD']);
-    } catch {
-      // Explicit --files is also used by check:changed. Without a usable baseline, inspect
-      // the worktree diff and untracked files rather than failing a source-only hygiene pass.
-    }
-  }
-  addDiff(['HEAD']);
-
-  const untracked = spawnSync('git', ['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard', '-z'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-  if (untracked.status === 0) {
-    for (const rawRel of (untracked.stdout ?? '').split('\0').filter(Boolean)) {
-      const rel = toPosixPath(rawRel);
-      if (!selected.has(rel)) continue;
-      const abs = path.join(repoRoot, rel);
-      try {
-        const lines = new Set(readFileSync(abs, 'utf8').split(/\r?\n/).map((_, index) => index + 1));
-        lineSets.set(rel, lines);
-      } catch {
-        // The caller reports unreadable files through the normal source-read path.
-      }
-    }
-  }
-  return lineSets;
-}
-
-function collectNodeTestBindings(ts, sourceFile) {
-  const testFunctions = new Set();
-  const namespaces = new Set();
-  for (const statement of sourceFile.statements) {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) || statement.moduleSpecifier.text !== 'node:test') continue;
-    const clause = statement.importClause;
-    if (!clause) continue;
-    if (clause.name) testFunctions.add(clause.name.text);
-    const named = clause.namedBindings;
-    if (named && ts.isNamedImports(named)) {
-      for (const element of named.elements) {
-        const imported = (element.propertyName ?? element.name).text;
-        if (imported === 'test' || imported === 'it') testFunctions.add(element.name.text);
-      }
-    } else if (named && ts.isNamespaceImport(named)) {
-      namespaces.add(named.name.text);
-    }
-  }
-  return { testFunctions, namespaces };
-}
-
-function isNodeTestCall(ts, expression, bindings) {
-  if (ts.isIdentifier(expression)) return bindings.testFunctions.has(expression.text);
-  if (!ts.isPropertyAccessExpression(expression) || !ts.isIdentifier(expression.expression)) return false;
-  return bindings.namespaces.has(expression.expression.text) && (expression.name.text === 'test' || expression.name.text === 'it');
-}
-
-function isSubtestCall(ts, expression, contextNames) {
-  return ts.isPropertyAccessExpression(expression) && expression.name.text === 'test' &&
-    ts.isIdentifier(expression.expression) && contextNames.has(expression.expression.text);
-}
-
-function hasExplicitTimeout(ts, call) {
-  const options = call.arguments[1];
-  if (!options || ts.isFunctionLike(options)) return false;
-  const unwrapped = options.kind === ts.SyntaxKind.AsExpression || options.kind === ts.SyntaxKind.SatisfiesExpression
-    ? options.expression
-    : options;
-  if (ts.isIdentifier(unwrapped)) return true;
-  if (!ts.isObjectLiteralExpression(unwrapped)) return false;
-  return unwrapped.properties.some((property) => {
-    if (ts.isPropertyAssignment(property)) {
-      const name = property.name;
-      return (ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === 'timeout';
-    }
-    return ts.isShorthandPropertyAssignment(property) && property.name.text === 'timeout';
-  });
-}
-
-/** Find newly added t.test calls without an explicit options.timeout. */
-function analyzeAddedSubtests(ts, filePath, sourceFile, addedLines) {
-  if (!addedLines || addedLines.size === 0) return [];
-  const bindings = collectNodeTestBindings(ts, sourceFile);
-  const violations = [];
-  const lineOf = (node) => sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
-  const callbackOf = (call) => {
-    for (let index = call.arguments.length - 1; index >= 0; index -= 1) {
-      const candidate = call.arguments[index];
-      if (candidate && ts.isFunctionLike(candidate)) return candidate;
-    }
-    return null;
-  };
-  const visit = (node, contextNames) => {
-    if (ts.isCallExpression(node)) {
-      if (isSubtestCall(ts, node.expression, contextNames)) {
-        const line = lineOf(node);
-        if (addedLines.has(line) && !hasExplicitTimeout(ts, node)) {
-          violations.push({
-            file: filePath,
-            line,
-            rule: 'subtest-timeout-missing',
-            message: 't.test(...) must declare an explicit { timeout: ... } option; parent/default timeouts are not a substitute',
-          });
-        }
-        const callback = callbackOf(node);
-        if (callback) {
-          const nestedNames = new Set(contextNames);
-          const contextParameter = callback.parameters[0];
-          if (contextParameter && ts.isIdentifier(contextParameter.name)) nestedNames.add(contextParameter.name.text);
-          callback.body.forEachChild((child) => visit(child, nestedNames));
-        }
-        return;
-      }
-      if (isNodeTestCall(ts, node.expression, bindings)) {
-        const callback = callbackOf(node);
-        if (callback) {
-          const nestedNames = new Set(contextNames);
-          const contextParameter = callback.parameters[0];
-          if (contextParameter && ts.isIdentifier(contextParameter.name)) nestedNames.add(contextParameter.name.text);
-          callback.body.forEachChild((child) => visit(child, nestedNames));
-        }
-        return;
-      }
-    }
-    node.forEachChild((child) => visit(child, contextNames));
-  };
-  sourceFile.forEachChild((child) => visit(child, new Set()));
-  return violations;
-}
-
-/** Find newly added relative imports that reach another package's test/helpers directory. */
-function analyzeAddedTestHelperImports(ts, filePath, sourceFile, addedLines) {
-  if (!addedLines || addedLines.size === 0) return [];
-  const violations = [];
-  const lineOf = (node) => sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
-  const inspect = (specifierNode) => {
-    if (!ts.isStringLiteral(specifierNode) || !isCrossPackageTestHelperImport(filePath, specifierNode.text)) return;
-    const line = lineOf(specifierNode);
-    if (addedLines.has(line)) {
-      violations.push({
-        file: filePath,
-        line,
-        rule: 'cross-package-test-helper',
-        message: `relative test helper import crosses package boundary: ${specifierNode.text}; move reusable helpers to @helmx/test-kit or keep package-specific fixtures local`,
-      });
-    }
-  };
-  const visit = (node) => {
-    if (ts.isImportDeclaration(node)) inspect(node.moduleSpecifier);
-    else if (ts.isExportDeclaration(node) && node.moduleSpecifier) inspect(node.moduleSpecifier);
-    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) inspect(node.argument.literal);
-    else if (ts.isCallExpression(node) && node.arguments[0] &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
-      inspect(node.arguments[0]);
-    }
-    node.forEachChild(visit);
-  };
-  sourceFile.forEachChild(visit);
-  return violations;
 }
 
 function usage() {
@@ -469,7 +294,9 @@ if (opts.files.length > 0) {
 
 console.error(`[check-hygiene] scope: ${scopeLabel}`);
 
-// Lazy-load TypeScript only on cache miss or added-line diff analysis so warm whole-repo runs skip loading tsc.
+const crossHelperBaseline = loadCrossHelperBaseline();
+
+// Lazy-load TypeScript only on cache miss so warm runs skip loading tsc completely.
 const requireFromRoot = createRequire(path.join(repoRoot, 'package.json'));
 let cachedTs = null;
 const getTs = () => {
@@ -481,65 +308,59 @@ const ruleFingerprints = computeRuleFingerprints();
 const cache = loadHygieneCache(ruleFingerprints);
 let cacheDirty = false;
 
-const shouldCheckNewRules = opts.changed || opts.files.length > 0;
-const addedLines = shouldCheckNewRules ? collectAddedLines({ base: opts.base, files }) : new Map();
+/** @type {Array<{ file: string, line: number, rule: string, message: string }>} */
 const allViolations = [];
 const totals = { testCalls: 0, skipCalls: 0, todoCalls: 0, subtestCalls: 0, hookCalls: 0, helperImports: 0 };
+/** @type {string[]} */
+const ratchetHints = [];
 
 for (const rel of files) {
   const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
   const cacheKey = toPosixPath(rel);
   const canCache = isCacheableRepoFile(rel);
   const fp = canCache ? statFingerprint(abs) : null;
-  const changedLines = addedLines.get(cacheKey);
-  const needsAddedLineAst = Boolean(changedLines && changedLines.size > 0);
   const cachedEntry = canCache ? cache.testEntries[cacheKey] : null;
   const staticHit = Boolean(canCache && isValidTestCacheEntry(cachedEntry, fp));
 
   let report;
-  let extraViolations = [];
-
-  if (staticHit && !needsAddedLineAst) {
+  if (staticHit) {
     report = { violations: cachedEntry.violations, stats: cachedEntry.stats };
   } else {
     let source;
     try {
       source = readFileSync(abs, 'utf8');
     } catch (err) {
-      console.error(`[check-hygiene] cannot read ${rel}: ${err.message}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
       process.exit(2);
     }
     const ts = getTs();
     const sourceFile = parseTestSourceFile(ts, rel, source);
-    if (staticHit) {
-      report = { violations: cachedEntry.violations, stats: cachedEntry.stats };
-    } else {
-      report = analyzeTestSource(ts, rel, source, sourceFile);
-      if (canCache && fp) {
-        cache.testEntries[cacheKey] = {
-          mtimeMs: fp.mtimeMs,
-          size: fp.size,
-          violations: report.violations,
-          stats: report.stats,
-        };
-        cacheDirty = true;
-      }
-    }
-    if (needsAddedLineAst) {
-      extraViolations = [
-        ...analyzeAddedSubtests(ts, rel, sourceFile, changedLines),
-        ...analyzeAddedTestHelperImports(ts, rel, sourceFile, changedLines),
-      ];
+    report = analyzeTestSource(ts, rel, source, sourceFile);
+    if (canCache && fp) {
+      cache.testEntries[cacheKey] = {
+        mtimeMs: fp.mtimeMs,
+        size: fp.size,
+        violations: report.violations,
+        stats: report.stats,
+      };
+      cacheDirty = true;
     }
   }
 
-  allViolations.push(...report.violations, ...extraViolations);
+  const ratcheted = applyCrossHelperBaseline(cacheKey, report.violations, crossHelperBaseline);
+  if (isWholeRepoMode && ratcheted.tighterBy > 0) {
+    ratchetHints.push(
+      `${cacheKey} has ${ratcheted.crossHelperCount} cross-package test helper import(s) (baseline allows ${ratcheted.allowed}); tighten ${HYGIENE_BASELINE_REL}`,
+    );
+  }
+  allViolations.push(...ratcheted.violations);
   totals.testCalls += report.stats.testCalls;
   totals.skipCalls += report.stats.skipCalls;
   totals.todoCalls += report.stats.todoCalls;
   totals.subtestCalls += report.stats.subtestCalls;
   totals.hookCalls += report.stats.hookCalls;
-  totals.helperImports += extraViolations.filter((v) => v.rule === 'cross-package-test-helper').length;
+  totals.helperImports += report.stats.helperImports;
 }
 
 // CSS :hover 门禁与模式无关：源码样式表体量很小，--changed/--files 模式下同样全量扫描。
@@ -558,7 +379,8 @@ for (const rel of cssFiles) {
     try {
       source = readFileSync(abs, 'utf8');
     } catch (err) {
-      console.error(`[check-hygiene] cannot read ${rel}: ${err.message}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
       process.exit(2);
     }
     cssViolations = findUngatedHoverRules(source);
@@ -598,7 +420,8 @@ for (const rel of uiFiles) {
     try {
       source = readFileSync(abs, 'utf8');
     } catch (err) {
-      console.error(`[check-hygiene] cannot read ${rel}: ${err.message}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
       process.exit(2);
     }
     const ts = getTs();
@@ -620,6 +443,11 @@ for (const rel of uiFiles) {
 
 if (isWholeRepoMode) {
   const activeTests = new Set(files.map(toPosixPath));
+  for (const [baselineRel, allowed] of Object.entries(crossHelperBaseline)) {
+    if (allowed > 0 && !activeTests.has(baselineRel)) {
+      ratchetHints.push(`${baselineRel} no longer exists (baseline allows ${allowed}); remove it from ${HYGIENE_BASELINE_REL}`);
+    }
+  }
   for (const key of Object.keys(cache.testEntries)) {
     if (!activeTests.has(key)) {
       delete cache.testEntries[key];
@@ -646,11 +474,16 @@ if (cacheDirty) {
   saveHygieneCache(cache);
 }
 
+for (const hint of ratchetHints) {
+  console.error(`[check-hygiene] ratchet: ${hint}`);
+}
+
 allViolations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 for (const v of allViolations) {
   console.error(`[check-hygiene] ${v.file}:${v.line} [${v.rule}] ${v.message}`);
 }
 
+/** @type {Record<string, number>} */
 const byRule = {};
 for (const v of allViolations) byRule[v.rule] = (byRule[v.rule] ?? 0) + 1;
 const ruleSummary = Object.entries(byRule)

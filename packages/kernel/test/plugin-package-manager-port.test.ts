@@ -32,11 +32,11 @@ let workDir: string
 
 beforeEach(async () => {
   workDir = await makeTempDir('helmx-pkg-port-')
-})
+}, { timeout: 60_000 })
 
 afterEach(async () => {
   await cleanupDir(workDir)
-})
+}, { timeout: 60_000 })
 
 function writeLocalPlugin(parent: string, id: string, version = '1.0.0'): string {
   const dir = join(parent, id)

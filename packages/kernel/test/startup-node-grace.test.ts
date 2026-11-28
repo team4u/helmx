@@ -57,11 +57,11 @@ let rootDir: string
 
 before(async () => {
   rootDir = await mkdtemp(join(tmpdir(), 'helmx-node-join-grace-'))
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(rootDir)
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // Unit: waitForNodesOnline (pure mechanism, injectable clock/events)

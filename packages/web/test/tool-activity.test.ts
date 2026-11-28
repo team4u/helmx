@@ -48,11 +48,11 @@ describe('tool-activity', () => {
     `)
     const { code } = await compilePluginClientModule('sample:background', dir, 'client.tsx', join(dir, 'cache'))
     compiled = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`) as Record<string, unknown>
-  })
+  }, { timeout: 60_000 })
 
   after(async () => {
     if (dir) await rm(dir, { recursive: true, force: true })
-  })
+  }, { timeout: 60_000 })
 
   afterEach(() => { globalThis.fetch = getBaselineFetch(); resetPluginClientCache() })
 

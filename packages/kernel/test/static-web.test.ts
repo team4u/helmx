@@ -128,11 +128,11 @@ before(async () => {
   handler = createHubHandler({ kernel: makeKernel(dataDir), webDistDir: webDist })
   // Complete setup once (AuthService state is persisted in dataDir; repeating setup returns 409)
   token = (await new AuthService(dataDir).setup('static-test-password')).token
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await rm(dataDir, { recursive: true, force: true })
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // Core static serving

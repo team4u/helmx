@@ -353,11 +353,11 @@ describe('ConversationTracker real SDK timeline and live events', { timeout: 60_
 
   before(async () => {
     root = await makeTempDir('helmx-timeline-')
-  })
+  }, { timeout: 60_000 })
 
   after(async () => {
     await cleanupDir(root)
-  })
+  }, { timeout: 60_000 })
 
   /** Real Harness + SQLite + faux provider + tracker (never mocks KernelRuntime). */
   type FauxHandle = ReturnType<typeof makeFauxModels>['faux']

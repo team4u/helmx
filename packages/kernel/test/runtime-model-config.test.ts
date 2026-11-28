@@ -73,12 +73,12 @@ before(async () => {
   // Manage all model sources explicitly in this file; isolate external env vars.
   savedHelmxModel = process.env['HELMX_MODEL']
   delete process.env['HELMX_MODEL']
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   if (savedHelmxModel !== undefined) process.env['HELMX_MODEL'] = savedHelmxModel
   await cleanupDir(root)
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // 1. config.json.model alone takes effect (real faux request)

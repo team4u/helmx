@@ -111,7 +111,7 @@ before(async () => {
       { id: 'disabled-target', contextWindow: 100_000 },
     ],
   })
-})
+}, TIMEOUT)
 
 after(async () => {
   await sharedEnv?.close()

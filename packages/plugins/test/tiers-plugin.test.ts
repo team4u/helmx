@@ -78,7 +78,7 @@ let sharedEnv!: Awaited<ReturnType<typeof openHelmxEnv>>
 
 before(async () => {
   sharedEnv = await openHelmxEnv()
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await sharedEnv?.close()

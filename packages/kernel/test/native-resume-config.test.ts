@@ -92,11 +92,11 @@ let rootDir: string
 
 before(async () => {
   rootDir = await makeTempDir('helmx-native-resume-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(rootDir)
-})
+}, { timeout: 60_000 })
 
 /** Writes a real Profile file (ProfileService reads profiles/<id>/profile.json). */
 function writeProfile(dataDir: string, id: string, fields: Record<string, unknown>): void {

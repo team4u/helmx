@@ -50,11 +50,11 @@ let rootDir: string
 
 before(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-target-platform-'))
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // Recording test doubles

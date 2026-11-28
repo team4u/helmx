@@ -90,11 +90,11 @@ let root: string
 
 before(async () => {
   root = await makeTempDir('helmx-tracker-')
-})
+}, timeout)
 
 after(async () => {
   await cleanupDir(root)
-})
+}, timeout)
 
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()

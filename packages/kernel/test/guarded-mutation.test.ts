@@ -85,11 +85,11 @@ let root: string
 
 test.before(async () => {
   root = await makeTempDir('helmx-guarded-')
-})
+}, { timeout: 60_000 })
 
 test.after(async () => {
   await cleanupDir(root)
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // 1. Core race: ownership flips inside the await window

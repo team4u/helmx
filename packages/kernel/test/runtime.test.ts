@@ -73,11 +73,11 @@ let root: string
 
 before(async () => {
   root = await makeTempDir('helmx-runtime-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(root)
-})
+}, { timeout: 60_000 })
 
 describe('KernelRuntime basic lifecycle', { timeout: 60_000 }, () => {
   it('auto-creates root #1 as a normal assistant conversation (deletable); 5-state idle; profiles ensureDefault ready', { timeout: 60_000 }, async () => {

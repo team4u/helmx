@@ -124,11 +124,11 @@ describe('ConversationTracker queuedInputs real-time events', { timeout: 60_000 
 
   before(async () => {
     root = await makeTempDir('helmx-queued-')
-  })
+  }, { timeout: 60_000 })
 
   after(async () => {
     await cleanupDir(root)
-  })
+  }, { timeout: 60_000 })
 
   type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
   async function openTracker(): Promise<{
@@ -263,11 +263,11 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
 
   before(async () => {
     root = await makeTempDir('helmx-queued-snap-')
-  })
+  }, { timeout: 60_000 })
 
   after(async () => {
     await cleanupDir(root)
-  })
+  }, { timeout: 60_000 })
 
   it('queues followUp/steer mid-run so reconnect snapshots preserve queuedInputs without waiting for tokens', { timeout: 60_000 }, async () => {
     const dir = join(root, 'snap1')

@@ -292,7 +292,7 @@ test('restart: old instance exits cleanly over control channel and new instance 
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'rev-rst:s' });
   t.after(async () => {
     await hub.close();
@@ -378,7 +378,7 @@ test('start -d reports state=starting truthfully when Hub is unreachable without
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   // Nothing listens on 127.0.0.1:1 (daemon keeps backing off and retrying)
   await bindIdentityFromJoinToken(dir, 'rev-off:s', 'http://127.0.0.1:1');
 
@@ -405,7 +405,7 @@ test('start -d passes no token in argv or env; child argv contains only start --
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'rev-nt:s3cret' });
   t.after(async () => {
     await hub.close();
@@ -437,7 +437,7 @@ test('control channel rejects unknown instance nonce without harming unrelated p
   const dir = await tempDir('helmx-review-nonce-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'rev-nonce:s' });
   t.after(async () => {
     await hub.close();
@@ -495,7 +495,7 @@ test('duplicate start is rejected after control channel verification (already_ru
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'rev-dup:s' });
   t.after(async () => {
     await hub.close();
@@ -521,7 +521,7 @@ test('unreachable control channel with live pid rejects both stop and start whil
   t.after(async () => {
     // Cleanup removes dir since pid points to this live test process
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   await bindIdentityFromJoinToken(dir, 'rev-unreach:s', 'http://127.0.0.1:1');
   // Placeholder pid targeting current live test process with nonexistent socket endpoint
   const fakeEndpoint = path.join(dir, 'no-such.sock');
@@ -550,7 +550,7 @@ test('dead pid: stop cleans up as stale and start recovers normally', { timeout:
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   // Obtain an exited pid via a short-lived child process
   const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
   const deadPid = await new Promise<number>((resolve) => {
@@ -575,7 +575,7 @@ test('corrupt pid file and leftover start lock fail explicitly without silent re
   const dir = await tempDir('helmx-review-badpid-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   // Legacy plain-numeric pid file: invalid schema errors explicitly
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, 'node.pid'), '999999998\n', 'utf8');
@@ -614,7 +614,7 @@ test('start -d fails explicitly on missing node binary without fake success', { 
   const dir = await tempDir('helmx-review-spawn-err-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   await bindIdentityFromJoinToken(dir, 'rev-spawn:s', 'http://127.0.0.1:1');
   const badSpawn: NonNullable<NodeCliIo['spawnDaemon']> = async (options) => {
     const { spawn } = await import('node:child_process');
@@ -639,7 +639,7 @@ test('start -d fails with log tail on immediate child exit without writing pid',
   const dir = await tempDir('helmx-review-exit-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   await bindIdentityFromJoinToken(dir, 'rev-exit:s', 'http://127.0.0.1:1');
   // Use real defaultSpawnDaemon pointing to missing entry: child exits immediately before ready report
   const badEntry: NonNullable<NodeCliIo['spawnDaemon']> = async (options) => {
@@ -666,7 +666,7 @@ test('start -d fails explicitly when node.log cannot be opened (blocked by direc
   const dir = await tempDir('helmx-review-logfail-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const dataDir = path.join(dir, 'data');
   await fs.mkdir(dataDir, { recursive: true });
   await fs.mkdir(path.join(dataDir, 'node.log'), { recursive: true }); // Directory named node.log blocks open
@@ -685,7 +685,7 @@ test('start -d clean start/stop leaves no orphan control socket and leaks no tok
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'rev-clean:s3cret-value' });
   t.after(async () => {
     await hub.close();
@@ -717,7 +717,7 @@ test('service install entry prefers dist and prompts pnpm build when running fro
   const dir = await tempDir('helmx-review-svc-entry-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const { resolveServiceEntry } = await import('../src/cli.js');
   // Source entry without dist artifact in isolated temp dir -> explicit pnpm build prompt
   const pkgSrc = path.join(dir, 'pkg', 'src', 'cli.ts');
@@ -740,7 +740,7 @@ test('connect --once exits after single attempt and reports auth rejection truth
   const dir = await tempDir('helmx-review-once-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'right:s', reject: true });
   t.after(async () => {
     await hub.close();
@@ -769,7 +769,7 @@ test('install places targetPath under temp serviceHome with zero host side effec
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  });
+  }, { timeout: 60_000 });
   const cliEntry = path.join(dir, 'cli.js');
   const installed = await installNodeService(cliEntry, dir, {
     execCommand: okExec,
@@ -807,7 +807,7 @@ test('install fails explicitly when daemon-reload or registration fails and pres
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  });
+  }, { timeout: 60_000 });
   const cliEntry = path.join(dir, 'cli.js');
 
   // daemon-reload failure (systemctl command fails)
@@ -840,7 +840,7 @@ test('uninstall preserves configs and throws when deregistration fails instead o
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  });
+  }, { timeout: 60_000 });
   const cliEntry = path.join(dir, 'cli.js');
   // Install cleanly first
   await installNodeService(cliEntry, dir, { execCommand: okExec, platform: 'linux', serviceHome: home });
@@ -866,7 +866,7 @@ test('status distinguishes installed/running/unknown and diagnoses query failure
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(home, { recursive: true, force: true });
-  });
+  }, { timeout: 60_000 });
   const cliEntry = path.join(dir, 'cli.js');
 
   // Not installed: installed=false even if status command says active

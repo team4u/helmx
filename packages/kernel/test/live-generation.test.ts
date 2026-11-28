@@ -240,11 +240,11 @@ describe('ConversationTracker real SDK: live frame generation facts', { timeout:
 
   before(async () => {
     root = await makeTempDir('helmx-live-generation-')
-  })
+  }, { timeout: 60_000 })
 
   after(async () => {
     await cleanupDir(root)
-  })
+  }, { timeout: 60_000 })
 
   async function openTracker(options?: { tokensPerSecond?: number }): Promise<{
     tracker: ConversationTracker

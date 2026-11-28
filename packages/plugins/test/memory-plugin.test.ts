@@ -160,7 +160,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
   scratchRoot = mkdtempSync(join(tmpdir(), 'helmx-memory-plugin-'))
   t.after(() => rmSync(scratchRoot, { recursive: true, force: true }))
 
-  await t.test('get 动作：未初始化 Profile 返回空内容与开关状态', async () => {
+  await t.test('get 动作：未初始化 Profile 返回空内容与开关状态', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't1')
     const { host } = await setup(dir)
     const result = (await host.invokeAction('builtin:memory', 'get', { profileId: 'coder' })) as {
@@ -221,7 +221,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     await host.dispose()
   })
 
-  await t.test('set 动作：写全文、惰性标记初始化、关闭后拒绝写入', async () => {
+  await t.test('set 动作：写全文、惰性标记初始化、关闭后拒绝写入', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't2')
     const { host, store } = await setup(dir)
     const r = (await host.invokeAction('builtin:memory', 'set', {
@@ -241,7 +241,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     )
   })
 
-  await t.test('configure 动作：单 Profile 开关隔离、跨 Profile 不影响', async () => {
+  await t.test('configure 动作：单 Profile 开关隔离、跨 Profile 不影响', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't3')
     const { host, store } = await setup(dir)
     await host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: '# 助理记忆' })
@@ -260,7 +260,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     void store
   })
 
-  await t.test('configure 携带 text：先写成功再提交开关（不留半配置）', async () => {
+  await t.test('configure 携带 text：先写成功再提交开关（不留半配置）', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't4')
     const { host, store } = await setup(dir)
     // 关闭状态 + 携带 text + enabled:true：写入成功后开启
@@ -275,7 +275,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal(got.enabled, true)
   })
 
-  await t.test('before_turn：单 Profile 关闭时不读文件、不注入段落并剥离工具', async () => {
+  await t.test('before_turn：单 Profile 关闭时不读文件、不注入段落并剥离工具', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't5')
     const { host, store } = await setup(dir)
     await store.updateMemory('coder', '# C', 'replace')
@@ -293,7 +293,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     }
   })
 
-  await t.test('before_turn 与 update_memory：子会话（subagent/workflow/swarm/worker）不注入记忆且禁用工具，顶层会话保留', async () => {
+  await t.test('before_turn 与 update_memory：子会话（subagent/workflow/swarm/worker）不注入记忆且禁用工具，顶层会话保留', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't-scope')
     const { host, store, backend } = await setup(dir)
     await store.updateMemory('assistant', '# 仅顶层会话可见', 'replace')
@@ -334,7 +334,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal(existsSync(join(dir, 'profiles', 'coder', 'MEMORY.md')), false, '子会话不触发 MEMORY.md 惰性创建')
   })
 
-  await t.test('update_memory 执行期守卫：关闭的 Profile 403、开启的正常写入', async () => {
+  await t.test('update_memory 执行期守卫：关闭的 Profile 403、开启的正常写入', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't6')
     const { host, store } = await setup(dir)
     await host.invokeAction('builtin:memory', 'configure', { profileId: 'coder', enabled: false })
@@ -356,7 +356,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal(isProfileMemoryEnabled(undefined, 'assistant'), true)
   })
 
-  await t.test('全局停用：update_memory 卸载、动作卸载；SYSTEM 注入不受影响', async () => {
+  await t.test('全局停用：update_memory 卸载、动作卸载；SYSTEM 注入不受影响', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't8')
     const { host, profiles } = await setup(dir, [
       {
@@ -392,12 +392,12 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     void profiles
   })
 
-  await t.test('MEMORY.md 上限常量导出为 4000 且与客户端镜像一致', () => {
+  await t.test('MEMORY.md 上限常量导出为 4000 且与客户端镜像一致', { timeout: 60_000 }, () => {
     assert.equal(MAX_MEMORY_CHARS, 4_000)
     assert.equal(CLIENT_MAX_MEMORY_CHARS, MAX_MEMORY_CHARS)
   })
 
-  await t.test('4k 上限：replace/append 超限显式拒绝且不写半截（跨实例并发）', async () => {
+  await t.test('4k 上限：replace/append 超限显式拒绝且不写半截（跨实例并发）', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't9')
     const { host, store } = await setup(dir)
     await store.updateMemory('assistant', 'x'.repeat(MAX_MEMORY_CHARS - 100), 'replace')
@@ -408,7 +408,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal((await store.getMemory('assistant')).length, MAX_MEMORY_CHARS - 100, '拒绝后文件保持旧值')
   })
 
-  await t.test('update_memory 超限显式拒绝（append 累计与 replace 直写双路径）', async () => {
+  await t.test('update_memory 超限显式拒绝（append 累计与 replace 直写双路径）', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't-limit-tool')
     const { host, store } = await setup(dir)
     const runUpdate = (input: { text: string; mode: string }) =>
@@ -441,7 +441,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal((await store.getMemory('assistant')).length, MAX_MEMORY_CHARS)
   })
 
-  await t.test('存量 MEMORY.md 超限注入时截断并附显式说明', async () => {
+  await t.test('存量 MEMORY.md 超限注入时截断并附显式说明', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't-truncation')
     const memoryDir = join(dir, 'profiles', 'assistant')
     mkdirSync(memoryDir, { recursive: true })
@@ -457,7 +457,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.ok(memory.text.length <= MAX_MEMORY_CHARS + 500, '注入内容应截断到上限附近（含说明）')
   })
 
-  await t.test('mentions 插件与 memory 插件正交：停用 memory 不影响内核与点名协作', async () => {
+  await t.test('mentions 插件与 memory 插件正交：停用 memory 不影响内核与点名协作', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't10')
     const profiles = new ProfileService(dir)
     await profiles.ensureDefault()
@@ -513,7 +513,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     await restarted.host.dispose()
   })
 
-  await t.test('空白文件注入 memory.guide（合法态无告警）；文件恢复自愈', async () => {
+  await t.test('空白文件注入 memory.guide（合法态无告警）；文件恢复自愈', { timeout: 60_000 }, async () => {
     const dir = join(scratchRoot, 't11')
     const { host, store } = await setup(dir)
     const memoryPath = join(dir, 'profiles', 'assistant', 'MEMORY.md')

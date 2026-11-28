@@ -33,11 +33,11 @@ let root: string
 
 before(async () => {
   root = mkdtempSync(join(tmpdir(), 'helmx-crosspath-'))
-})
+}, timeout)
 
 after(async () => {
   rmSync(root, { recursive: true, force: true })
-})
+}, timeout)
 
 // ---------------------------------------------------------------------------
 // 1. Conversation cwd cross-platform absolute paths (parseConversationInit / parseConversationPatch)

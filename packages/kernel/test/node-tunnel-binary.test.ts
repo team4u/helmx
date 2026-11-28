@@ -25,11 +25,11 @@ let rootDir: string
 
 before(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-tunnel-bin-'))
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-})
+}, { timeout: 60_000 })
 
 /** Minimal EnvFabric Hub (HTTP server + both gateways + real daemon). */
 async function startHub(

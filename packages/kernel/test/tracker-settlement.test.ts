@@ -34,11 +34,11 @@ let root = ''
 
 before(async () => {
   root = await makeTempDir('helmx-tracker-settlement-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(root)
-})
+}, { timeout: 60_000 })
 
 function convMeta(id: number): ConvMeta {
   return {

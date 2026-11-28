@@ -144,11 +144,11 @@ beforeEach(async () => {
   docs = new MemoryDocStore()
   sessionDocs = new MemorySessionDocStore()
   hostApi = makeHostApi()
-})
+}, { timeout: 60_000 })
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // UI extension point registration validation

@@ -28,7 +28,7 @@ let rootDir: string
 
 before(async () => {
   rootDir = await makeTempDir('helmx-edit-engine-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(rootDir)

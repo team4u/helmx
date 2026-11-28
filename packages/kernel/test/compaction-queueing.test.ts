@@ -83,11 +83,11 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
 
   before(async () => {
     root = await makeTempDir('helmx-compact-queue-')
-  })
+  }, { timeout: 60_000 })
 
   after(async () => {
     await cleanupDir(root)
-  })
+  }, { timeout: 60_000 })
 
   async function openRuntime(name: string): Promise<{
     kernel: KernelRuntime

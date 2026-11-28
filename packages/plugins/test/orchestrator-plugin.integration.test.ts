@@ -90,7 +90,7 @@ let sharedEnv!: Awaited<ReturnType<typeof openOrchestratorEnv>>
 
 before(async () => {
   sharedEnv = await openOrchestratorEnv()
-})
+}, TIMEOUT)
 
 after(async () => {
   await sharedEnv?.close()

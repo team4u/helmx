@@ -75,7 +75,7 @@ test('connect foreground prints connecting before registration, ready state afte
   const dir = await tempDir('helmx-review-connect-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  }, { timeout: 60_000 });
   const hub = await startMinimalHub('rev-conn:s');
   t.after(async () => {
     await hub.close();

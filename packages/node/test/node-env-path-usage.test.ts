@@ -33,7 +33,7 @@ let server: NodeEnvRpcServer
 before(async () => {
   rootDir = await makeTempDir('helmx-node-pathusage-')
   server = createNodeEnvRpcServer({ defaultCwd: rootDir })
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await server.dispose().catch(() => undefined)

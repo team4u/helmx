@@ -116,10 +116,10 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
   let dir: string
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), 'helmx-store-suite-'))
-  })
+  }, { timeout: 60_000 })
   after(async () => {
     await rm(dir, { recursive: true, force: true })
-  })
+  }, { timeout: 60_000 })
 
   it('flushPublic awaits real drain: writes are immediately readable in a reopened store', { timeout: 60_000 }, async () => {
     const base = await mkdtemp(join(dir, 'drain-'))

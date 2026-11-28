@@ -148,7 +148,7 @@ describe("helmx-store-rerender-isolation", () => {
       const fn = mountedCleanups.pop()
       await fn?.()
     }
-  })
+  }, { timeout: 60_000 })
 
   async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
     const deadline = Date.now() + timeoutMs

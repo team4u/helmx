@@ -454,11 +454,11 @@ before(async () => {
     ownedBy: 'helmx',
   })
   conversations.set(4, { ...summary(4, 'fork 4'), parentConversationId: 2 })
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(dataDir)
-})
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // Auth boundaries

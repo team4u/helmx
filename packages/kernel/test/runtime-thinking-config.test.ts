@@ -61,7 +61,7 @@ it('changing global thinking keeps model; model override does not block thinking
   const seq = modelOverride.stateChangeSeq
   const frames: HelmxEventFrame[] = []
   const subscription = kernel.events.subscribe((frame) => frames.push(frame))
-  t.after(subscription)
+  t.after(subscription, { timeout: 60_000 })
 
   await kernel.models.setDefaultModel(undefined, 'high')
   const config = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
@@ -337,7 +337,7 @@ it('setModelThinkingDefault persists config.json entries, clears single entries,
 
 it('startup loads config.json.modelThinkingLevels including slashed model IDs; corrupt shapes fail explicitly', { timeout: 60_000 }, async (t) => {
   const dir = await makeTempDir('helmx-thinking-permodel-')
-  t.after(async () => { await cleanupDir(dir) })
+  t.after(async () => { await cleanupDir(dir) }, { timeout: 60_000 })
   writeFileSync(join(dir, 'config.json'), JSON.stringify({
     model: 'faux/faux-1',
     modelThinkingLevels: { 'faux/faux-1': 'high', 'faux/vendored/nested': 'max' },
@@ -371,7 +371,7 @@ it('ConversationSummary.modelOverride reflects explicit override, omits inherite
 
   const frames: HelmxEventFrame[] = []
   const unsub = kernel.events.subscribe((frame) => frames.push(frame))
-  t.after(unsub)
+  t.after(unsub, { timeout: 60_000 })
 
   const inherited = await kernel.conversations.createConversation()
   const profileInherited = await kernel.conversations.createConversation({ profileId: 'expert' })

@@ -119,7 +119,7 @@ let root: string
 
 before(async () => {
   root = await makeTempDir('helmx-core-actions-')
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await cleanupDir(root)

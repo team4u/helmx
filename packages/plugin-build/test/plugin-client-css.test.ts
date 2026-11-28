@@ -30,11 +30,11 @@ let dataDir: string
 
 before(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-css-'))
-})
+}, { timeout: 60_000 })
 
 after(async () => {
   await rm(dataDir, { recursive: true, force: true })
-})
+}, { timeout: 60_000 })
 
 /** Writes a minimal plugin source: index.tsx imports the given CSS and local component dependencies in order. */
 async function writePluginSource(

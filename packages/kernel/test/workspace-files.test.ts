@@ -173,7 +173,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
 
     const conv = await kernel.conversations.createConversation({ title: 'ws-files', cwd: workspaceDir })
     convId = conv.id
-  })
+  }, { timeout: 60_000 })
 
   after(async () => {
     await kernel.close()

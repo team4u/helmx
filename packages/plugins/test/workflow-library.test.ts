@@ -59,11 +59,11 @@ let root: string
 
 before(async () => {
   root = mkdtempSync(join(tmpdir(), 'helmx-wf-library-'))
-})
+}, timeout)
 
 after(async () => {
   rmSync(root, { recursive: true, force: true })
-})
+}, timeout)
 
 /** 断言 HelmxError（code + 可选 message 正则）。 */
 function assertHelmxError(fn: () => unknown, code: string, messageRe?: RegExp): HelmxError {

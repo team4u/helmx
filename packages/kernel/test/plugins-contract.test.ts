@@ -169,11 +169,11 @@ beforeEach(async () => {
   dataDir = await makeTempDir('helmx-plugins-contract-');
   backend = new FakeBackend();
   docs = new MemoryDocStore();
-});
+}, { timeout: 60_000 });
 
 afterEach(async () => {
   await cleanupDir(dataDir);
-});
+}, { timeout: 60_000 });
 
 // ---------------------------------------------------------------------------
 // 1. ConversationScope: registration boundary validation
