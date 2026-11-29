@@ -38,6 +38,13 @@ on:
         required: false
         default: 0
         type: number
+      node_version:
+        description: >-
+          Node.js version for the `run` jobs (`plan` keeps the CI pin). Lets a single file be
+          re-run on another Node release when triaging a suspected runtime defect.
+        required: false
+        default: 24.12.0
+        type: string
 
 permissions:
   contents: read
@@ -97,7 +104,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
-          node-version: 24.12.0
+          node-version: ${{ inputs.node_version }}
           cache: pnpm
 
       - name: Install dependencies
