@@ -5,10 +5,9 @@
  * without contacting Hub and without destructively modifying existing `tsconfig.json`.
  */
 import { randomUUID } from 'node:crypto'
-import { readdirSync, statSync, type Dirent } from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 import { CliError } from '../errors.js'
 import { HELMX_SDK_TSCONFIG_PATHS } from './scaffold-templates.js'
@@ -83,12 +82,6 @@ function isNotFoundErrno(err: unknown): boolean {
   return err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT'
 }
 
-function isModuleNotFoundErrno(err: unknown): boolean {
-  if (!(err instanceof Error)) return false
-  const code = (err as NodeJS.ErrnoException).code
-  return code === 'ENOENT' || code === 'ERR_MODULE_NOT_FOUND'
-}
-
 async function removeDirIfPresent(dirPath: string): Promise<void> {
   try {
     await fsp.rm(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
@@ -98,100 +91,45 @@ async function removeDirIfPresent(dirPath: string): Promise<void> {
   }
 }
 
-/** `mtimeMs` of a TypeScript source file; a file vanishing mid-scan yields `+Infinity` so the snapshot is treated as stale. */
-function tsFileMtimeMs(filePath: string): number {
+/** Inflate and validate a base64 raw-deflate bundle payload (the only wire format snapshots ship in). */
+function decodeSdkTypesPayload(payload: string, source: 'embedded' | 'built'): SdkTypesBundle {
   try {
-    return statSync(filePath).mtimeMs
-  } catch (err) {
-    if (isNotFoundErrno(err)) return Number.POSITIVE_INFINITY
-    throw new CliError(
-      `failed to stat SDK source file (${filePath}): ${err instanceof Error ? err.message : String(err)}`,
-      'read_failed',
-    )
-  }
-}
-
-/** Newest `.ts`/`.tsx` mtime under `dirPath` (skipping `node_modules`/`dist`); `+Infinity` when the scan cannot be trusted. */
-function maxTsMtimeMs(dirPath: string): number {
-  let entries: Dirent[]
-  try {
-    entries = readdirSync(dirPath, { withFileTypes: true })
-  } catch (err) {
-    if (isNotFoundErrno(err)) return Number.POSITIVE_INFINITY
-    throw new CliError(
-      `failed to scan SDK source directory (${dirPath}): ${err instanceof Error ? err.message : String(err)}`,
-      'read_failed',
-    )
-  }
-  let max = 0
-  for (const ent of entries) {
-    if (ent.name === 'node_modules' || ent.name === 'dist') continue
-    const full = path.join(dirPath, ent.name)
-    if (ent.isDirectory()) {
-      max = Math.max(max, maxTsMtimeMs(full))
-    } else if (ent.isFile() && /\.(?:ts|tsx)$/.test(ent.name)) {
-      max = Math.max(max, tsFileMtimeMs(full))
-    }
-  }
-  return max
-}
-
-async function tryLoadFreshDistSnapshot(): Promise<SdkTypesBundle | undefined> {
-  const here = path.dirname(fileURLToPath(import.meta.url))
-  const distRel = ['..', '..', 'dist', 'sdk-types-snapshot.js'].join('/')
-  const distPath = path.resolve(here, distRel)
-  if (distPath === path.resolve(here, '../sdk-types-snapshot.js')) return undefined
-  let distMtimeMs: number
-  try {
-    distMtimeMs = statSync(distPath).mtimeMs
-  } catch (err) {
-    if (isNotFoundErrno(err)) return undefined
-    throw new CliError(
-      `failed to inspect built SDK types snapshot (${distPath}): ${err instanceof Error ? err.message : String(err)}`,
-      'sdk_types_unavailable',
-    )
-  }
-  const pkgRoot = path.resolve(here, '../..')
-  const packagesRoot = path.resolve(pkgRoot, '..')
-  const sourcesFresh =
-    maxTsMtimeMs(path.join(packagesRoot, 'protocol', 'src')) <= distMtimeMs &&
-    maxTsMtimeMs(path.join(packagesRoot, 'ui', 'src')) <= distMtimeMs &&
-    maxTsMtimeMs(path.join(packagesRoot, 'plugin-client', 'src')) <= distMtimeMs
-  if (!sourcesFresh) return undefined
-  for (const rel of [
-    'scripts/generate-sdk-types.mjs',
-    'package.json',
-    '../protocol/package.json',
-    '../ui/package.json',
-    '../plugin-client/package.json',
-  ]) {
-    const depPath = path.resolve(pkgRoot, rel)
-    try {
-      if (statSync(depPath).mtimeMs > distMtimeMs) return undefined
-    } catch (err) {
-      if (isNotFoundErrno(err)) return undefined
-      throw new CliError(
-        `failed to inspect workspace manifest (${depPath}): ${err instanceof Error ? err.message : String(err)}`,
-        'sdk_types_unavailable',
-      )
-    }
-  }
-  try {
-    const mod = (await import(pathToFileURL(distPath).href)) as { EMBEDDED_SDK_TYPES_PAYLOAD?: unknown }
-    if (typeof mod.EMBEDDED_SDK_TYPES_PAYLOAD === 'string' && mod.EMBEDDED_SDK_TYPES_PAYLOAD.length > 0) {
-      const jsonText = inflateRawSync(Buffer.from(mod.EMBEDDED_SDK_TYPES_PAYLOAD, 'base64')).toString('utf8')
-      return validateSdkTypesBundle(JSON.parse(jsonText))
-    }
+    const jsonText = inflateRawSync(Buffer.from(payload, 'base64')).toString('utf8')
+    return validateSdkTypesBundle(JSON.parse(jsonText))
   } catch (err) {
     if (err instanceof CliError) throw err
-    if (!isModuleNotFoundErrno(err)) {
-      throw new CliError(
-        `built SDK types snapshot (${distPath}) is unreadable or corrupt: ${err instanceof Error ? err.message : String(err)}`,
-        'sdk_types_corrupt',
-      )
-    }
+    throw new CliError(
+      `failed to decode ${source} SDK types snapshot: ${err instanceof Error ? err.message : String(err)}`,
+      'sdk_types_corrupt',
+    )
   }
-  return undefined
+}
+
+/** Minimal shape of the workspace generator consumed in source-execution mode. */
+interface WorkspaceSdkTypesGenerator {
+  verifyBuiltSdkTypesSnapshot?: () => { outFile: string } | null
+  buildSdkTypesBundle?: () => unknown
+}
+
+/**
+ * Import the built `dist/sdk-types-snapshot.js` the generator just verified by content and decode its payload.
+ * A verified file that still fails to load is reported as corrupt, never silently replaced.
+ */
+async function importBuiltSdkTypesBundle(distPath: string): Promise<SdkTypesBundle> {
+  try {
+    const mod = (await import(pathToFileURL(distPath).href)) as { EMBEDDED_SDK_TYPES_PAYLOAD?: unknown }
+    const payload = mod.EMBEDDED_SDK_TYPES_PAYLOAD
+    if (typeof payload !== 'string' || payload.length === 0) {
+      throw new CliError(`built SDK types snapshot (${distPath}) carries no payload`, 'sdk_types_corrupt')
+    }
+    return decodeSdkTypesPayload(payload, 'built')
+  } catch (err) {
+    if (err instanceof CliError) throw err
+    throw new CliError(
+      `built SDK types snapshot (${distPath}) is unreadable or corrupt: ${err instanceof Error ? err.message : String(err)}`,
+      'sdk_types_corrupt',
+    )
+  }
 }
 
 /**
@@ -199,43 +137,37 @@ async function tryLoadFreshDistSnapshot(): Promise<SdkTypesBundle | undefined> {
  * - Built/bundled CLI: decodes the statically inlined `EMBEDDED_SDK_TYPES_PAYLOAD` via `node:zlib`
  *   (zero filesystem or `node_modules` lookup).
  * - Source-execution mode (`tsx` during workspace dev/unit tests when `dist/` is not loaded):
- *   reuses a fresh built `packages/cli/dist/sdk-types-snapshot.js` when up-to-date, otherwise
- *   invokes the monorepo generator script through a computed dynamic URL so esbuild never pulls
- *   `typescript` into the single-file CLI artifact.
+ *   delegates to the workspace generator through a computed dynamic URL (so esbuild never pulls
+ *   `typescript` into the single-file CLI artifact). The generator decides by content, never by mtime:
+ *   a built `packages/cli/dist/sdk-types-snapshot.js` whose fingerprint cache still matches the
+ *   current inputs is reused; otherwise the bundle is rebuilt in memory from the workspace sources.
  */
 export async function loadSdkTypesBundle(): Promise<SdkTypesBundle> {
   if (cachedBundle !== undefined) return cachedBundle
 
   const { EMBEDDED_SDK_TYPES_PAYLOAD } = await import('../sdk-types-snapshot.js')
   if (typeof EMBEDDED_SDK_TYPES_PAYLOAD === 'string' && EMBEDDED_SDK_TYPES_PAYLOAD.length > 0) {
-    try {
-      const jsonText = inflateRawSync(Buffer.from(EMBEDDED_SDK_TYPES_PAYLOAD, 'base64')).toString('utf8')
-      cachedBundle = validateSdkTypesBundle(JSON.parse(jsonText))
-      return cachedBundle
-    } catch (err) {
-      if (err instanceof CliError) throw err
-      throw new CliError(
-        `failed to decode embedded SDK types snapshot: ${err instanceof Error ? err.message : String(err)}`,
-        'sdk_types_corrupt',
-      )
-    }
-  }
-
-  const freshDist = await tryLoadFreshDistSnapshot()
-  if (freshDist !== undefined) {
-    cachedBundle = freshDist
+    cachedBundle = decodeSdkTypesPayload(EMBEDDED_SDK_TYPES_PAYLOAD, 'embedded')
     return cachedBundle
   }
 
-  // Computed specifier keeps esbuild from statically bundling the build-time generator or `typescript`.
-  const generatorRel = ['..', '..', 'scripts', 'generate-sdk-types.mjs'].join('/')
-  const generatorUrl = new URL(generatorRel, import.meta.url).href
+  const generatorUrl = new URL(['..', '..', 'scripts', 'generate-sdk-types.mjs'].join('/'), import.meta.url).href
   try {
-    const mod = (await import(generatorUrl)) as { buildSdkTypesBundle?: () => unknown }
-    if (typeof mod.buildSdkTypesBundle !== 'function') {
-      throw new CliError('workspace SDK types generator does not export buildSdkTypesBundle', 'sdk_types_unavailable')
+    const generator = (await import(generatorUrl)) as WorkspaceSdkTypesGenerator
+    if (
+      typeof generator.verifyBuiltSdkTypesSnapshot !== 'function' ||
+      typeof generator.buildSdkTypesBundle !== 'function'
+    ) {
+      throw new CliError(
+        'workspace SDK types generator does not export verifyBuiltSdkTypesSnapshot/buildSdkTypesBundle',
+        'sdk_types_unavailable',
+      )
     }
-    cachedBundle = validateSdkTypesBundle(mod.buildSdkTypesBundle())
+    const verified = generator.verifyBuiltSdkTypesSnapshot()
+    cachedBundle =
+      verified === null
+        ? validateSdkTypesBundle(generator.buildSdkTypesBundle())
+        : await importBuiltSdkTypesBundle(verified.outFile)
     return cachedBundle
   } catch (err) {
     if (err instanceof CliError) throw err

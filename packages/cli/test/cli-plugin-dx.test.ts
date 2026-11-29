@@ -7,6 +7,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, realpathSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -21,6 +22,7 @@ import {
   useTempDir,
 } from './helpers/cli-harness.js'
 import { writeSdkTypesToDir } from '../src/commands/plugins-types.js'
+import { computeInputsFingerprint, verifyBuiltSdkTypesSnapshot } from '../scripts/generate-sdk-types.mjs'
 
 const DOCTOR_REPORT = {
   dir: '/abs/plugin',
@@ -1125,4 +1127,67 @@ test('writeSdkTypesToDir backs up existing .helmx/types before atomic swap and r
   assert.equal(await fsp.readFile(path.join(typesDir, 'existing.d.ts'), 'utf8'), 'export const keep = true\n')
   const leftovers = await fsp.readdir(path.join(pluginDir, '.helmx'))
   assert.deepEqual(leftovers, ['types'])
+})
+
+test('SDK types snapshot reuse is content-verified: a built dist snapshot is trusted only while its fingerprint cache and output hash still match', { timeout: 60_000 }, async (t) => {
+  const repoRoot = useTempDir(t, 'helmx-sdk-fingerprint-')
+  const cliPkgRoot = path.join(repoRoot, 'packages', 'cli')
+  const scriptPath = path.join(cliPkgRoot, 'scripts', 'generate-sdk-types.mjs')
+  const outFile = path.join(cliPkgRoot, 'dist', 'sdk-types-snapshot.js')
+  const cacheFile = path.join(repoRoot, 'node_modules', '.cache', 'helmx-build', 'cli-sdk-types-fingerprint.json')
+  const generatorSource = '// fixture generator\n'
+  const payloadModule = 'export const EMBEDDED_SDK_TYPES_PAYLOAD = "abc"\n'
+  await fsp.mkdir(path.dirname(outFile), { recursive: true })
+  await fsp.mkdir(path.dirname(scriptPath), { recursive: true })
+  await fsp.mkdir(path.join(cliPkgRoot), { recursive: true })
+  await fsp.writeFile(path.join(cliPkgRoot, 'package.json'), '{"name":"@helmx/cli","version":"0.0.0"}\n', 'utf8')
+  await fsp.writeFile(scriptPath, generatorSource, 'utf8')
+  const locations = { cliPkgRoot, repoRoot, scriptPath }
+  const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+  const writeCacheRecord = async () => {
+    await fsp.mkdir(path.dirname(cacheFile), { recursive: true })
+    await fsp.writeFile(
+      cacheFile,
+      `${JSON.stringify({
+        schemaVersion: 2,
+        fingerprint: computeInputsFingerprint(locations),
+        outputSha256: sha256(payloadModule),
+        fileCount: 1,
+        payloadBytes: 3,
+      })}\n`,
+      'utf8',
+    )
+  }
+
+  // A cache record without a built output (e.g. dist/ wiped) is nothing to reuse.
+  await writeCacheRecord()
+  assert.equal(verifyBuiltSdkTypesSnapshot(locations), null)
+
+  // A built output without its cache record is untrusted: the file may be the tsc `null` stub.
+  await fsp.writeFile(outFile, payloadModule, 'utf8')
+  await fsp.rm(cacheFile)
+  assert.equal(verifyBuiltSdkTypesSnapshot(locations), null)
+
+  // Output + matching record verifies and exposes the output path the CLI imports.
+  await writeCacheRecord()
+  const verified = verifyBuiltSdkTypesSnapshot(locations)
+  assert.ok(verified !== null)
+  assert.equal(verified.outFile, outFile)
+  assert.equal(verified.fingerprint, computeInputsFingerprint(locations))
+  assert.equal(verified.fileCount, 1)
+  assert.equal(verified.payloadBytes, 3)
+
+  // Output bytes drifting from the recorded hash (stale or tampered file) is rejected.
+  await fsp.writeFile(outFile, 'export const EMBEDDED_SDK_TYPES_PAYLOAD = null\n', 'utf8')
+  assert.equal(verifyBuiltSdkTypesSnapshot(locations), null)
+
+  // Changed inputs (here: the generator script) invalidate the recorded fingerprint regardless of mtimes.
+  await fsp.writeFile(outFile, payloadModule, 'utf8')
+  await fsp.appendFile(scriptPath, '// edited\n', 'utf8')
+  assert.equal(verifyBuiltSdkTypesSnapshot(locations), null)
+
+  // A corrupt cache record is rejected rather than guessed from.
+  await fsp.writeFile(scriptPath, generatorSource, 'utf8')
+  await fsp.writeFile(cacheFile, '{ not json', 'utf8')
+  assert.equal(verifyBuiltSdkTypesSnapshot(locations), null)
 })
