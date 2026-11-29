@@ -21,12 +21,13 @@ export interface CleanupRegistrar {
 }
 
 /**
- * Windows releases file handles lazily: a directory touched by a just-exited `git` child (or a
- * transient Defender/indexer scan) can still be "in use" for a few milliseconds, making a plain
- * `rmSync` throw EPERM/EBUSY. `maxRetries`/`retryDelay` are the Node-blessed fix for exactly this
- * class of transient failures and are no-ops on POSIX (the first attempt succeeds).
+ * Windows releases directory handles lazily: after `git` creates/pokes files, Defender or the
+ * indexer can hold the directory itself for several seconds on slow CI runners, so a plain
+ * `rmSync` throws EPERM on the final rmdir. `maxRetries`/`retryDelay` are the Node-blessed fix for
+ * exactly this class of transient failures (linear backoff: 200ms·k, ≈11s budget at 10 retries);
+ * POSIX never retries (the first attempt succeeds), so the budget costs nothing there.
  */
-const RM_RETRY = process.platform === 'win32' ? { maxRetries: 20, retryDelay: 50 } : {}
+const RM_RETRY = process.platform === 'win32' ? { maxRetries: 10, retryDelay: 200 } : {}
 
 /**
  * Create an isolated temp dir synchronously and clean it up recursively when the test context

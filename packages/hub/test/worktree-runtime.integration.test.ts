@@ -922,9 +922,18 @@ describe('createHelmx background subagent all chain (background + worktree + gat
       const parsedTool = JSON.parse(toolMsg?.content?.[0]?.text ?? '{}') as { execution?: { worktree?: { id?: string } } }
       const wtId = parsedTool.execution?.worktree?.id
       assert.ok(typeof wtId === 'string' && wtId.length > 0, `tool output should contain execution.worktree.id:${toolText.slice(0, 300)}`)
+      // The report text embeds a JSON payload where Windows backslashes are escaped; compare the parsed
+      // execution.worktree.id (and the raw runId above) instead of a raw substring of a native path.
+      const reportPayloads = reportTexts.map((text) => {
+        const start = text.indexOf('{')
+        const end = text.lastIndexOf('}')
+        return start >= 0 && end > start
+          ? (JSON.parse(text.slice(start, end + 1)) as { execution?: { worktree?: { id?: string } } })
+          : undefined
+      })
       assert.ok(
-        reportTexts.some((t) => t.includes(wtId)),
-        `gather report should contains managed worktree id ${wtId}`,
+        reportPayloads.some((report) => report?.execution?.worktree?.id === wtId),
+        `gather report should contains managed worktree id ${wtId}: ${JSON.stringify(reportPayloads)}`,
       )
     } finally {
       // guard against clean up deadlock: regardless of assertion into failed all release gate and wait for terminal state after again closure stop.
