@@ -5,7 +5,10 @@
  * - Command dispatch: core static commands match exactly with top priority; /api/actions is fetched to build
  *   dynamic commands only when no core command matches (and conflicts are validated and reported there).
  *   Core management commands (such as `plugins disable`) never break due to a bad plugin manifest — fault-isolated.
- * - --json applies globally: stdout JSON on success, stderr JSON + non-zero exit code on failure.
+ *   A single bad manifest only drops its own command (reported as a stderr warning) and never blocks the other
+ *   dynamic commands; invoking the dropped command itself re-raises its original validation error.
+ * - --json applies globally: stdout JSON on success, stderr JSON + non-zero exit code on failure. Skipped
+ *   manifests are reported as `{ warning: {...} }` stderr lines (exit code and stdout payload untouched).
  */
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
@@ -14,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { parseFlags } from './args.js'
 import type { CommandContext, CommandSpec } from './commands/index.js'
 import { coreCommands } from './commands/index.js'
-import { loadDynamicCommands } from './actions.js'
+import { describeSkippedAction, findSkippedInvocation, loadDynamicCommands, warnSkippedActions, type DynamicRegistry } from './actions.js'
 import { HubClient, resolveEndpoint } from './hub-client.js'
 import { buildIo, type Io, type RunCliOptions } from './options.js'
 import { CliError, describeError, errorEnvelope, formatHumanError } from './errors.js'
@@ -238,7 +241,10 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
       if (dynamicFetched) return dynamic
       dynamicFetched = true
       try {
-        dynamic = (await loadDynamicCommands(await hubFromEnv(env, dataDir, io), corePaths)).map((d) => d.spec)
+        const registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), corePaths)
+        dynamic = registry.commands.map((d) => d.spec)
+        // Skipped manifests never hide the valid plugin commands; each is listed as its own diagnostic line
+        for (const entry of registry.skipped) diagnostics.push(describeSkippedAction(entry))
       } catch (err) {
         // Help must never fail due to Hub/credential/manifest issues: fall back to core help + separate diagnostic line (stderr)
         diagnostics.push(`dynamic plugin commands unavailable: ${describeError(err).message}`)
@@ -285,7 +291,8 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
     }
   }
 
-  // No exact core match: resolve dynamic commands (/api/actions + conflict check; invalid cases fail explicitly).
+  // No exact core match: resolve dynamic commands (/api/actions + conflict check; conflicts fail explicitly,
+  // invalid manifests are skipped with a warning).
   // Note: if a core prefix needing more subcommands exists (e.g. `asks` from `helmx asks list`),
   // a dynamic parent-path declaration could shadow the core subcommand — reject before execution.
   const corePartial = coreMatched !== undefined && coreMatched.consumed < 0 ? coreMatched.command.path : undefined
@@ -299,9 +306,9 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
     )
   }
 
-  let dynamicSpecs: CommandSpec[]
+  let registry: DynamicRegistry
   try {
-    dynamicSpecs = (await loadDynamicCommands(await hubFromEnv(env, dataDir, io), corePaths)).map((d) => d.spec)
+    registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), corePaths)
   } catch (err) {
     // If the user invoked a known core command group without a subcommand while offline/unauthenticated,
     // surface the missing-subcommand guidance rather than an opaque Hub connection failure.
@@ -310,16 +317,23 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
     }
     return emitError(describeError(err))
   }
+  const dynamicSpecs = registry.commands.map((d) => d.spec)
   const allCommands = [...core, ...dynamicSpecs]
   const matched = matchCommand(allCommands, rest)
   if (!matched || matched.consumed < 0) {
     const groupMembers = commandsUnderPrefix(allCommands, nonOptionTokens)
+    // Invoking a skipped manifest's own path re-raises its boundary error verbatim (never degrades to unknown_command)
+    const skippedHit = groupMembers.length === 0 ? findSkippedInvocation(registry.skipped, nonOptionTokens) : undefined
+    if (skippedHit === undefined) warnSkippedActions(io, json, registry.skipped)
     if (groupMembers.length > 0) {
       return emitError(describeError(formatMissingSubcommand(nonOptionTokens, groupMembers)))
     }
+    if (skippedHit !== undefined) return emitError(describeError(skippedHit.error))
     const head = nonOptionTokens.slice(0, 2).join(' ')
     return emitError(describeError(new CliError(`unknown command: helmx ${head || '(empty)'} (run helmx --help for available commands)`, 'unknown_command')))
   }
+  // Skipped manifests never block the matched command; surface them as non-fatal warnings before running it
+  warnSkippedActions(io, json, registry.skipped)
   // Dynamic command shadowing a core command (exact or prefix): reject explicitly rather than executing under an alias
   const isDynamic = !core.some((c) => c === matched.command)
   if (isDynamic && corePartial !== undefined) {
