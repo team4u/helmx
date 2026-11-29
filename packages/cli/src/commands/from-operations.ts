@@ -4,8 +4,8 @@
  * Zero network fetch and 100% fault-isolated from dynamic plugin manifests (`actions.ts`):
  * supports `flagAliases`, `positional` (with optional custom coercion hooks), `timeoutMs`,
  * REST `:param` + query (with alias mapping) interpolation, `--json` raw passthrough,
- * optional `formatHuman` hooks, deduplicated `extraFlags` overrides, and `customHandlers`
- * for composite commands (e.g. `nodes upgrade`).
+ * optional `formatHuman` hooks, deduplicated `extraFlags` overrides, help-only `flagHelp`
+ * overrides, and `customHandlers` for composite commands (e.g. `nodes upgrade`).
  */
 import type {
   CoreOperationHttpSpec,
@@ -63,6 +63,11 @@ export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperati
   readonly validateResponse?: Partial<Record<CoreOperationKey<TOps>, CoreCliValidateResponse>>
   /** Optional extra CLI flags appended to or overriding schema-derived flags, keyed by `spec.key`. */
   readonly extraFlags?: Partial<Record<CoreOperationKey<TOps>, readonly FlagSpec[]>>
+  /**
+   * Optional help-text overrides for generated flags keyed by `spec.key` -> flag name. Unlike `extraFlags`, the
+   * flag stays schema-derived (type, auto-collection and alias mapping untouched); unknown flag names fail at build time.
+   */
+  readonly flagHelp?: Partial<Record<CoreOperationKey<TOps>, Readonly<Record<string, string>>>>
   /** Optional per-operation positional coercion overrides keyed by `spec.key` -> `pos.field`. */
   readonly coercePositionals?: Partial<
     Record<CoreOperationKey<TOps>, Readonly<Record<string, CoreCliCoercePositional>>>
@@ -138,6 +143,28 @@ function mergeFlagsWithOverrides(
   return { flags: merged, overriddenNames }
 }
 
+/** Replace help text on merged flags by name; a help override for a non-existent flag is a build-time contract error. */
+function applyFlagHelpOverrides(
+  spec: CoreOperationSpec,
+  flags: FlagSpec[],
+  helpOverrides: Readonly<Record<string, string>> | undefined,
+): FlagSpec[] {
+  if (helpOverrides === undefined) return flags
+  const byName = new Set(flags.map((flag) => flag.name))
+  for (const name of Object.keys(helpOverrides)) {
+    if (!byName.has(name)) {
+      throw new CliError(
+        `flagHelp["${spec.key}"].${name} does not match any generated flag (available: ${[...byName].join(', ') || '(none)'})`,
+        'command_table_conflict',
+      )
+    }
+  }
+  return flags.map((flag) => {
+    const help = helpOverrides[flag.name]
+    return help === undefined ? flag : { ...flag, help }
+  })
+}
+
 function resolveHttpRequestTarget(
   spec: CoreOperationSpec,
   input: Record<string, unknown>,
@@ -197,12 +224,13 @@ function buildStandardCommand(
   const properties = schemaPropertiesOf(spec.inputSchema) ?? {}
   const extraFlags = options.extraFlags?.[spec.key] ?? []
   const { flags, overriddenNames } = mergeFlagsWithOverrides(schemaFlags, extraFlags)
+  const finalFlags = applyFlagHelpOverrides(spec, flags, options.flagHelp?.[spec.key])
   const positionalSynopsis = formatPositionalSynopsis(spec.cli.positional)
 
   return {
     path: [...spec.cli.command],
     description: `${spec.cli.description ?? spec.description} (${spec.http.method} ${spec.http.path})`,
-    ...(flags.length > 0 ? { flags } : {}),
+    ...(finalFlags.length > 0 ? { flags: finalFlags } : {}),
     ...(positionalSynopsis !== undefined ? { positional: positionalSynopsis } : {}),
     async run(ctx: CommandContext) {
       const input: Record<string, unknown> = {}
