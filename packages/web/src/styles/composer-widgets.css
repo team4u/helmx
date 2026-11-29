@@ -387,7 +387,9 @@
 /* composerCompleter 补全浮层（Radix Popover 锚定在 .composer-box 上方） */
 .composer-completion-popover {
   width: min(420px, calc(100vw - 16px));
-  max-height: 300px;
+  max-width: calc(100vw - 16px); /* 不得继承基类的 calc(100% - 12px)：wrapper 内 100% 指向 0 宽的 Popper 盒 */
+  /* 手机键盘弹出等矮视口下优先收缩到 Popper 给出的可用高度，而不是翻转（flip）到输入框下方被裁掉 */
+  max-height: min(300px, var(--radix-popper-available-height, 300px));
   overflow-y: auto;
 }
 .composer-completion-list {

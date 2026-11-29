@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as React from 'react'
 import { HostStoreProviders } from './helpers/host-store.js'
+import { readHostStyles } from './helpers/host-styles.js'
 import { makeTestStore } from './helpers/store.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -588,5 +589,51 @@ test('regression: the three-source slash command & skill popover is unaffected',
     assert.ok(app.host.querySelector('.composer-popover') === null)
   } finally {
     app.unmount()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// CSS cascade regression
+// ---------------------------------------------------------------------------
+
+test('CSS 回归：Radix Popper wrapper 是 0×0 的 fixed 盒，命令/补全浮层不得沿用基类的绝对定位与百分比宽度（否则塌缩成 10px 细条）', { timeout: 60_000 }, () => {
+  // Regression background: CommandPopover / CompletionPopover render through Radix PopoverContent (non-portalled),
+  // so they live inside `[data-radix-popper-content-wrapper]` (position: fixed, 0×0). The `.composer-popover` base
+  // class is designed for the old inline-in-.composer-box layout (position: absolute + width relative to 100%);
+  // inside the wrapper the percentages resolve against 0 and only padding + border remain. Class-name assertions
+  // cannot catch it: verify the computed style from the real stylesheet cascade.
+  const style = document.createElement('style')
+  style.textContent = readHostStyles()
+  document.head.appendChild(style)
+
+  const wrapper = document.createElement('div')
+  wrapper.setAttribute('data-radix-popper-content-wrapper', '')
+  const completion = document.createElement('div')
+  completion.className = 'helmx-popover-content composer-popover composer-completion-popover'
+  const model = document.createElement('div')
+  model.className = 'helmx-popover-content composer-popover composer-model-popover'
+  const standby = document.createElement('div')
+  standby.className = 'helmx-popover-content composer-popover agent-standby-profile-popover'
+  // Same wrapper, base class only: proves the completion rule actually overrides the base percentage width
+  const baseOnly = document.createElement('div')
+  baseOnly.className = 'helmx-popover-content composer-popover'
+  wrapper.append(completion, model, standby, baseOnly)
+  document.body.appendChild(wrapper)
+  // happy-dom resolves vw against its viewport (e.g. calc(1024px - 16px)), so compare against a reference
+  // element carrying the expected declaration inline instead of a literal string
+  const expectedMaxWidth = document.createElement('div')
+  expectedMaxWidth.style.maxWidth = 'calc(100vw - 16px)'
+  document.body.appendChild(expectedMaxWidth)
+  try {
+    const completionStyle = getComputedStyle(completion)
+    assert.equal(completionStyle.position, 'static', 'the completion popover must be in-flow inside the Popper wrapper (absolute positioning does not size the 0×0 wrapper)')
+    assert.equal(completionStyle.maxWidth, getComputedStyle(expectedMaxWidth).maxWidth, 'max-width must use the viewport basis calc(100vw - 16px); the base calc(100% - 12px) resolves to 0 inside the wrapper')
+    assert.ok(completionStyle.maxWidth !== getComputedStyle(baseOnly).maxWidth, 'the completion popover must not inherit the base percentage max-width')
+    assert.equal(getComputedStyle(model).position, 'static', 'the model picker reset still holds after generalizing the rule to the .composer-popover base class')
+    assert.equal(getComputedStyle(standby).position, 'static', 'the standby profile popover reset still holds after generalizing the rule to the .composer-popover base class')
+  } finally {
+    wrapper.remove()
+    expectedMaxWidth.remove()
+    style.remove()
   }
 })
