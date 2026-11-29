@@ -712,7 +712,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     await host.dispose()
   })
 
-  it('before_turn 门控：无在途子代理时省略 steer 工具，有本树在途子代理时保留，无关会话仍省略', timeout, async () => {
+  it('before_turn 静态稳定性：顶层 human 会话始终保留 steer 工具（保前缀缓存），自动化/叶子子代理静态剥离', timeout, async () => {
     const backend = new SteerFakeBackend()
     const host = new PluginHost({
       buildProvider: createPluginBuildProvider(),
@@ -743,7 +743,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
       return tools.map((t) => t.name)
     }
 
-    assert.deepEqual(await runBeforeTurn(1), ['subagent'], '无在途子代理时省略 steer 工具')
+    assert.deepEqual(await runBeforeTurn(1), ['subagent', WORKFLOW_STEER_TOOL_NAME], '顶层 human 会话启动前静态保留 steer 工具')
 
     const started = (await host.executeTool(
       'subagent',
@@ -752,11 +752,17 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     )) as { structuredOutput?: { runId?: string } }
     const runId = started.structuredOutput!.runId!
 
-    assert.deepEqual(await runBeforeTurn(1), ['subagent', WORKFLOW_STEER_TOOL_NAME], '发起会话在途子代理期间保留 steer 工具')
-    assert.deepEqual(await runBeforeTurn(2), ['subagent'], '无关会话仍省略 steer 工具')
+    assert.deepEqual(await runBeforeTurn(1), ['subagent', WORKFLOW_STEER_TOOL_NAME], '在途子代理期间继续稳定保留 steer 工具')
+    assert.deepEqual(await runBeforeTurn(2), ['subagent', WORKFLOW_STEER_TOOL_NAME], '其他顶层 human 会话同样静态稳定保留 steer 工具')
 
     await host.invokeAction(WORKFLOW_PLUGIN_ID, 'abort', { runId })
-    assert.deepEqual(await runBeforeTurn(1), ['subagent'], '子代理终态后再次省略 steer 工具')
+    assert.deepEqual(await runBeforeTurn(1), ['subagent', WORKFLOW_STEER_TOOL_NAME], '子代理终态后不再抖动剥离 steer 工具')
+
+    // helmx 自动化会话（如子代理 / 定时触发会话）静态剥离 workflow_steer
+    const autoConv = { ...backend.getConversation(2), id: 99, ownedBy: 'helmx' as const }
+    backend.conversations.set(99, autoConv)
+    backend.ownership.set(99, 'helmx')
+    assert.deepEqual(await runBeforeTurn(99), ['subagent'], 'helmx 自动化会话应静态剥离 workflow_steer')
     await host.dispose()
   })
 })

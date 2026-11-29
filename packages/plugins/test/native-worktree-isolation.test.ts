@@ -860,9 +860,9 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
         conversation: { ...baseTurn.conversation, id: 32 },
       })
       assert.equal(ordinary.action, 'transform')
-      if (ordinary.action !== 'transform') throw new Error('无记录的 before_turn 应仅剥离无效 cleanup 工具')
+      if (ordinary.action !== 'transform') throw new Error('before_turn 应返回 transform')
       assert.ok(!ordinary.value.sections.some((section) => section.id === WORKTREE_CONTEXT_SECTION_ID), '普通会话不得收到 worktree 上下文')
-      assert.ok(!ordinary.value.tools.some((tool) => tool.name === 'cleanup_worktree'), '无受管工作树时 cleanup 工具应被剥离')
+      assert.ok(ordinary.value.tools.some((tool) => tool.name === 'cleanup_worktree'), '无受管工作树时仍静态保留 cleanup 工具（防缓存抖动）')
 
       const acquired = (await host.invokeAction(
         'builtin:worktree',
@@ -883,7 +883,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
       const context = injected.value.sections.find((section) => section.id === WORKTREE_CONTEXT_SECTION_ID)
       assert.ok(context, '真实 before_turn 应注入 worktree_context')
       assert.ok(context!.text.includes(acquired.worktreeId), '注入段落应包含真实 worktreeId')
-      assert.ok(injected.value.tools.some((tool) => tool.name === 'cleanup_worktree'), '活跃 worktree 不应剥离 cleanup 工具')
+      assert.ok(injected.value.tools.some((tool) => tool.name === 'cleanup_worktree'), '活跃 worktree 保留 cleanup 工具')
 
       // 未显式绑定 conversationId 的会话只要 (nodeId, cwd) 落在活跃 worktree 内也走同一 before_turn 路径注入
       const byLocation = await host.runHook('before_turn', {
@@ -915,8 +915,9 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
         }),
       })
       assert.equal(wrongNode.action, 'transform')
-      if (wrongNode.action !== 'transform') throw new Error('不同节点不应命中 local worktree')
+      if (wrongNode.action !== 'transform') throw new Error('before_turn 应返回 transform')
       assert.ok(!wrongNode.value.sections.some((section) => section.id === WORKTREE_CONTEXT_SECTION_ID), '跨节点同路径不得注入')
+      assert.ok(wrongNode.value.tools.some((tool) => tool.name === 'cleanup_worktree'), '跨节点同路径下工具面应保持不变')
 
       await host.invokeAction(
         'builtin:worktree',
@@ -943,12 +944,12 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
       )
       const afterCleanup = await host.runHook('before_turn', {
         ...baseTurn,
-        sections: afterRelease.value.sections,
+        sections: injected.value.sections,
       })
       assert.equal(afterCleanup.action, 'transform')
       if (afterCleanup.action !== 'transform') throw new Error('cleanup 后 before_turn 应返回 transform 以撤销旧段落')
       assert.ok(!afterCleanup.value.sections.some((section) => section.id === WORKTREE_CONTEXT_SECTION_ID), 'cleanup 后不得保留旧上下文')
-      assert.ok(!afterCleanup.value.tools.some((tool) => tool.name === 'cleanup_worktree'), 'cleanup 后应剥离 cleanup 工具')
+      assert.ok(afterCleanup.value.tools.some((tool) => tool.name === 'cleanup_worktree'), 'cleanup 后仍静态保留 cleanup 工具（防缓存击穿）')
     } finally {
       await close()
       rmSync(dir, { recursive: true, force: true })

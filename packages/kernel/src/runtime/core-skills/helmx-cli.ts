@@ -22,7 +22,7 @@ export const HELMX_CLI_SKILL_OWNER = 'core:host'
 
 const HELMX_CLI_SKILL_TEMPLATE = `---
 name: {{SKILL_ID}}
-description: "Host governance via core:* actions (core:models, core:nodes, core:plugins, core:asks), CLI-only operations (plugins install/update/remove/init/types/build, nodes issue, providers/credentials, auth, env exec, conversations watch, events watch, nodes forward, helmx api, Hub lifecycle), terminal/script CLI reference, and plugin/skill development. Inside Agent turns always prefer run_action over shell CLI when an action exists; load conversations or profiles skills for conversation recall and Profile management."
+description: "Host governance via core:* actions (models, nodes, plugins, asks), CLI-only commands (plugins install/build, nodes issue/forward, providers/auth, env exec, watch, api, Hub lifecycle), and plugin/skill dev. Prefer run_action over bash when an action exists."
 managedByPlugin: {{MANAGED_BY}}
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-description: Use when running or configuring Orchestrators (builtin:orchestrator)—covers Planner-Executor orchestrators mounted as tier/<id>, exit_plan_mode / hand_back_to_planner handoffs, step budgets, temporary conversation overrides, and subagent/Swarm inheritance.
+description: Use when running or configuring Planner-Executor Orchestrators (tier/<id>, exit_plan_mode / hand_back_to_planner, step budgets, overrides, inheritance).
 managedByPlugin: builtin:orchestrator
 ---
 

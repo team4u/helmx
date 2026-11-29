@@ -41,9 +41,9 @@ import { resolveTargetPath } from './target-path.js'
 const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g
 
 const readParameters = obj({
-  path: str({ description: 'File path (relative to conversation cwd or absolute; supports ../ traversal)' }),
-  offset: opt(num({ description: 'Optional 1-indexed line number to start reading from' })),
-  limit: opt(num({ description: 'Optional maximum number of lines to read' })),
+  path: str({ description: 'File path (relative to cwd or absolute)' }),
+  offset: opt(num({ description: '1-indexed start line' })),
+  limit: opt(num({ description: 'Maximum lines to read' })),
 })
 
 const READ_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = {
@@ -136,9 +136,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
     // Pure read-only with idempotent semantics: safe to replay after interruption.
     replay: 'safe',
     description:
-      'Read text files or images (jpg, png, gif, webp, bmp). Paths resolve relative to conversation cwd and support ' +
-      'absolute paths and ../ traversal (same as bash); reads from the bound node when running remotely. Text output is bounded ' +
-      'to 2000 lines or 50 KiB per call — use offset (1-indexed) and limit to paginate large files.',
+      'Read text files (capped at 2000 lines / 50 KiB per call; paginate via offset/limit) or images (jpg, png, gif, webp, bmp) on the bound node.',
     parameters: readParameters,
     structuredOutputSchema: READ_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, context) {

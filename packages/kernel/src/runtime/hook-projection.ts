@@ -183,14 +183,14 @@ export function withToolDeclarations(
   if (messages.length === 0 || messages[0]!['role'] !== 'system') return [...messages]
   const out: Array<Record<string, unknown>> = [...messages]
   const lead = out[0]!
-  // Full redeclaration: remove stale declarations then add new set (equivalent replay, avoids order drift).
+  // Full redeclaration on the leading system message (trailing deltas are stripped below, so toolsRemoved is redundant).
   const next: Record<string, unknown> = { ...lead }
   const sections = lead['sections']
   next['sections'] =
     sections !== null && typeof sections === 'object'
       ? { ...(sections as Record<string, unknown>) }
       : {}
-  next['toolsRemoved'] = currentToolNames(messages).filter((name) => declared.has(name) === false).map((name) => ({ name }))
+  delete next['toolsRemoved']
   next['toolsAdded'] = added
   out[0] = next
   for (let i = 1; i < out.length; i += 1) {
@@ -201,19 +201,4 @@ export function withToolDeclarations(
     out[i] = rest
   }
   return out
-}
-
-/** List current tool names from replay messages. */
-function currentToolNames(messages: ReadonlyArray<Record<string, unknown>>): string[] {
-  const names = new Set<string>()
-  for (const message of messages) {
-    if (message['role'] !== 'system') continue
-    for (const tool of message['toolsAdded'] as Array<{ name?: string }> | undefined ?? []) {
-      if (typeof tool?.name === 'string') names.add(tool.name)
-    }
-    for (const ref of message['toolsRemoved'] as Array<{ name?: string }> | undefined ?? []) {
-      if (typeof ref?.name === 'string') names.delete(ref.name)
-    }
-  }
-  return [...names]
 }

@@ -1,18 +1,16 @@
 /**
  * builtin:workflow 生命周期 Hook 与宿主事件订阅：
  * - agent_spawn 深度守卫（priority 300 = 最外层，先于 builtin:worktree 的 200）；
- * - before_turn：达到子树上限的受管子代理回合剥离派工工具，无活跃可插话子代理时剥离 steer 工具；
+ * - before_turn：达到子树上限的受管子代理回合剥离派工与 steer 工具，helmx 自动化会话静态剥离 steer 工具；
  * - turn_settled（outcome=aborted）：级联取消该会话子树内属于它的 run；
  * - 宿主事件：conversation.upsert / conversation.deleted 触发 runs 重投影与深度登记回收。
  */
 import { HelmxError, type DispatchToolsCapability, type HelmxPluginContext } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, parseWorkflowSpawnMeta } from '../contracts.js'
-import { isAncestorOrSelf } from '../lineage.js'
 import {
   asDeletedConversationId,
   buildForkedChildContextBoundary,
   errorMessageOf,
-  getConversationOrUndefined,
 } from '../shared-helpers.js'
 import { WORKFLOW_STEER_TOOL_NAME } from './actions.js'
 import { depthExceededError, type ManagedSubagentRegistry } from './depth.js'
@@ -85,27 +83,15 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
     })
   }, { priority: 300 })
 
-  // ---- before_turn：叶子子代理剥离派工工具，无活跃可插话子代理时剥离 steer 工具，分叉子代理注入上下文边界 ----
-  const hasActiveSteerableSubagent = (callerId: number): boolean => {
-    const active = workflows.listActiveRuns()
-    if (active.length === 0) return false
-    const parentOf = (id: number): number | undefined =>
-      getConversationOrUndefined(ctx.host, id)?.parentConversationId
-    for (const run of active) {
-      if (run.kind !== 'subagent' || run.status !== 'running') continue
-      if (run.conversationId === callerId || isAncestorOrSelf(run.conversationId, callerId, parentOf)) {
-        return true
-      }
-    }
-    return false
-  }
-
+  // ---- before_turn：叶子子代理剥离派工与 steer 工具，helmx 自动化会话静态剥离 steer 工具，分叉子代理注入上下文边界 ----
   ctx.hook.onBeforeTurn((turn) => {
     const drop = new Set<string>()
     const facts = registry.depthFactsOf(turn.conversation.id)
     if (facts.managed && facts.depth >= facts.maxSubagentDepth) {
       drop.add('subagent')
       drop.add('SubagentWorkflow')
+      drop.add(WORKFLOW_STEER_TOOL_NAME)
+      drop.add(`${WORKFLOW_PLUGIN_ID}.steer`)
       for (const entry of ctx.consume<DispatchToolsCapability>('helmx.dispatch-tools')) {
         const toolNames = entry.impl?.toolNames
         if (!Array.isArray(toolNames)) continue
@@ -114,7 +100,7 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
         }
       }
     }
-    if (!hasActiveSteerableSubagent(turn.conversation.id)) {
+    if (turn.conversation.ownedBy === 'helmx') {
       drop.add(WORKFLOW_STEER_TOOL_NAME)
       drop.add(`${WORKFLOW_PLUGIN_ID}.steer`)
     }

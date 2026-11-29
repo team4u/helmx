@@ -758,7 +758,7 @@ test('TurnContextAssembler + HookBridge: restrictToCwd, missing SYSTEM.md warnin
   assert.ok(sections1['profile.workspace-boundary']?.includes(workspace))
   assert.ok(sections1['profile.workspace-boundary']?.includes('path_outside_workspace'))
   assert.ok(sections1['profile.agents']?.includes('# 约定'))
-  assert.ok(sections1['profile.skills']?.includes('id="demo-skill"'))
+  assert.ok(sections1['profile.skills']?.includes('- demo-skill (Demo): Demo skill'))
   assert.equal(env.notifications.length, 1)
 
   // Round 2 (still missing): deduped human notification, model still sees assets-missing

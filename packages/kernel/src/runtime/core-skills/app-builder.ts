@@ -12,7 +12,7 @@ export const APP_BUILDER_SKILL_OWNER = 'core:plugins'
 
 const APP_BUILDER_SKILL_TEMPLATE = `---
 name: {{SKILL_ID}}
-description: Use when building reusable full-stack micro-apps (tool desks, boards, reconciliation desks, trackers with frontend, backend, and persistent state) as standard screen-bearing Helmx plugins; covers L1 ephemeral cards vs L2 full-stack apps selection, directory conventions, the doctor/install SOP, and code templates.
+description: Use when building reusable full-stack micro-apps as screen-bearing Helmx plugins; covers L1 cards vs L2 apps, directory layout, doctor/install SOP, and code templates.
 managedByPlugin: {{MANAGED_BY}}
 ---
 

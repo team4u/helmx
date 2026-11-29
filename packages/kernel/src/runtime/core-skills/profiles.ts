@@ -12,7 +12,7 @@ export const PROFILES_SKILL_OWNER = 'core:profiles'
 
 const PROFILES_SKILL_TEMPLATE = `---
 name: {{SKILL_ID}}
-description: "角色（Profile）检索、创建、配置与删除管理；优先通过结构化 core:profiles.* Action（而非 shell CLI）维护 SYSTEM.md、模型偏好、工作目录护栏（restrictToCwd）、技能白名单与开场提示词。Use when inspecting, creating, configuring, or deleting Profiles (roles)."
+description: Use when inspecting, creating, configuring, or deleting Profiles (roles), SYSTEM.md personas, restrictToCwd guardrails, or skill allowlists via core:profiles.* actions.
 managedByPlugin: {{MANAGED_BY}}
 ---
 

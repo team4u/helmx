@@ -28,11 +28,7 @@ export const ASK_USER_SCOPE: ConversationScope = {
 
 export const ASK_USER_PROMPT_SNIPPET = [
   '<ask_user>',
-  'Use `ask_user` to ask the user structured questions when you hit genuine requirement ambiguity, architectural trade-offs, missing required inputs (e.g. target host/path/policy), or high-impact irreversible decisions.',
-  '- Do NOT call `ask_user` for trivial details you can safely infer from the codebase or standard conventions.',
-  '- Pick the best-fitting question type: `single_select` (default when `options` are given), `multi_select`, `text` (open-ended or multiline input), or `confirm` (quick binary confirmation).',
-  '- Mark at most one best default option with `recommended: true` when helpful; selection questions allow an inline custom "Other" answer by default unless you set `allowCustom: false`.',
-  '- If the user sends a new chat message instead of submitting the card, the pending ask resolves as `superseded` with empty answers. Never treat `superseded` or `cancelled` as user approval or confirmation — read the new user message first, continue directly if it already answered your question, and avoid re-asking the same prompt.',
+  'Use `ask_user` only for genuine requirement ambiguity, architectural trade-offs, missing required inputs, or high-impact irreversible decisions — never for details inferable from code or conventions.',
   '</ask_user>',
 ].join('\n')
 
@@ -73,40 +69,40 @@ export interface AskUserToolDeps {
 }
 
 const askUserParameters = obj({
-  title: opt(str({ minLength: 1, maxLength: ASK_TITLE_MAX_CHARS, description: 'Optional card title (1-120 chars)' })),
+  title: opt(str({ minLength: 1, maxLength: ASK_TITLE_MAX_CHARS, description: 'Optional card title' })),
   questions: arr(
     obj({
       id: str({
         minLength: 1,
         maxLength: 40,
         pattern: QUESTION_ID_RE.source,
-        description: 'Unique identifier matching ^[A-Za-z0-9_-]{1,40}$',
+        description: 'Unique question ID',
       }),
-      question: str({ minLength: 1, maxLength: ASK_QUESTION_MAX_CHARS, description: 'Concise question prompt (1-300 chars)' }),
+      question: str({ minLength: 1, maxLength: ASK_QUESTION_MAX_CHARS, description: 'Concise question prompt' }),
       type: opt(
         oneOf(['single_select', 'multi_select', 'text', 'confirm'], {
-          description: 'Question type (defaults to single_select when options are provided, otherwise text)',
+          description: 'Defaults to single_select when options are given, else text',
         }),
       ),
       options: opt(
         arr(
           obj({
-            value: str({ minLength: 1, maxLength: ASK_OPTION_VALUE_MAX_CHARS, description: 'Option machine value' }),
-            label: str({ minLength: 1, maxLength: ASK_OPTION_LABEL_MAX_CHARS, description: 'Option display label' }),
-            description: opt(str({ maxLength: ASK_OPTION_DESC_MAX_CHARS, description: 'Optional secondary explanation' })),
-            recommended: opt(bool({ description: 'Mark this option as the recommended choice' })),
+            value: str({ minLength: 1, maxLength: ASK_OPTION_VALUE_MAX_CHARS, description: 'Option value' }),
+            label: str({ minLength: 1, maxLength: ASK_OPTION_LABEL_MAX_CHARS, description: 'Display label' }),
+            description: opt(str({ maxLength: ASK_OPTION_DESC_MAX_CHARS, description: 'Secondary explanation' })),
+            recommended: opt(bool({ description: 'Recommended choice (at most one)' })),
           }),
-          { minItems: ASK_MIN_OPTIONS, maxItems: ASK_MAX_OPTIONS, description: '2-8 options (for single_select/multi_select)' },
+          { minItems: ASK_MIN_OPTIONS, maxItems: ASK_MAX_OPTIONS, description: 'Choices for single_select/multi_select' },
         ),
       ),
-      allowCustom: opt(bool({ description: 'Allow inline custom free-text input alongside options (default true for selection questions)' })),
-      multiline: opt(bool({ description: 'Use a multiline textarea for text questions' })),
-      placeholder: opt(str({ maxLength: ASK_PLACEHOLDER_MAX_CHARS, description: 'Optional input placeholder (for text or custom choice input)' })),
-      required: opt(bool({ description: 'Whether an answer is required (default true)' })),
-      confirmLabel: opt(str({ minLength: 1, maxLength: ASK_CONFIRM_LABEL_MAX_CHARS, description: 'Custom positive button label (confirm only)' })),
-      rejectLabel: opt(str({ minLength: 1, maxLength: ASK_CONFIRM_LABEL_MAX_CHARS, description: 'Custom negative button label (confirm only)' })),
+      allowCustom: opt(bool({ description: 'Allow inline custom answer (default true)' })),
+      multiline: opt(bool({ description: 'Multiline textarea (text only)' })),
+      placeholder: opt(str({ maxLength: ASK_PLACEHOLDER_MAX_CHARS, description: 'Input placeholder' })),
+      required: opt(bool({ description: 'Whether answer is required (default true)' })),
+      confirmLabel: opt(str({ minLength: 1, maxLength: ASK_CONFIRM_LABEL_MAX_CHARS, description: 'Positive button label (confirm)' })),
+      rejectLabel: opt(str({ minLength: 1, maxLength: ASK_CONFIRM_LABEL_MAX_CHARS, description: 'Negative button label (confirm)' })),
     }),
-    { minItems: 1, maxItems: ASK_MAX_QUESTIONS, description: '1-4 concise structured questions' },
+    { minItems: 1, maxItems: ASK_MAX_QUESTIONS, description: 'Structured questions' },
   ),
 })
 
@@ -519,7 +515,12 @@ function formatAskOutcome(
   }
   if (result.status === 'cancelled') {
     return {
-      output: [{ type: 'text', text: 'Question prompt was skipped or cancelled by the user.' }],
+      output: [
+        {
+          type: 'text',
+          text: 'Question prompt was skipped or cancelled by the user. Do not treat this as approval or confirmation.',
+        },
+      ],
       details: { ...meta, outcome: 'cancelled' } as JsonValue,
     }
   }
@@ -545,7 +546,7 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeo
   return defineTool({
     name: ASK_USER_TOOL_NAME,
     description:
-      'Ask the human user 1-4 structured questions (single_select, multi_select, open text, or confirm) via the interactive AskDock card and wait for their reply. Top-level human conversations only.',
+      'Ask the human user 1-4 structured questions via the interactive AskDock card and wait for their reply (top-level human conversations only).',
     parameters: askUserParameters,
     async execute(args, api: ToolExecutionApi, context: Context) {
       if (deps.asks === undefined) {

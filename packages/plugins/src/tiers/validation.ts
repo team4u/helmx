@@ -225,11 +225,9 @@ export function renderModelTiersCatalogSection(entries: ReadonlyArray<ModelTierC
   })
   return [
     '<available_model_tiers>',
-    'Configured semantic model tiers (pass "tier/<id>" wherever a native model parameter is accepted):',
+    'Configured model tiers (pass model="tier/<id>", never agentType or profileId; omit effort to inherit preset):',
     ...rows,
-    'Guidelines:',
-    "- Pick model=\"tier/<id>\" (never agentType or profileId) according to task complexity, speed, and cost when delegating work or switching worker models; omit effort to inherit the tier's preset thinking level.",
-    '- Load the "model-tiers" skill on demand for multi-tier collaboration patterns and template management.',
+    'Load the "model-tiers" skill on demand for multi-tier escalation and routing.',
     '</available_model_tiers>',
   ].join('\n')
 }

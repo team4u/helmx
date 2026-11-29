@@ -52,24 +52,11 @@ export interface KernelToolHost {
 }
 
 const runActionParameters = obj({
-  actionId: opt(str({ description: 'Fully-qualified action ID in pluginId.actionId format (required unless list: true)' })),
-  input: opt(unsafe<Record<string, unknown>>({ type: 'object', description: "Action input matching the action's inputSchema" })),
-  describe: opt(
-    bool({
-      description: 'When true, return only the full action manifest (inputSchema/outputSchema) without executing; defaults to false (execute)',
-    }),
-  ),
-  list: opt(
-    bool({
-      description: 'When true, list reachable public plugin and core actions in this conversation (including actions omitted from <available_actions>) without executing',
-    }),
-  ),
-  pluginId: opt(
-    str({
-      description:
-        'Optional plugin ID filter used only with list: true: exact ID (e.g. "core:conversations") or namespace prefix ending with ":" (e.g. "core:", "builtin:")',
-    }),
-  ),
+  actionId: opt(str({ description: 'Action ID in pluginId.actionId format (required unless list: true)' })),
+  input: opt(unsafe<Record<string, unknown>>({ type: 'object', description: 'Action input object' })),
+  describe: opt(bool({ description: 'Return full input/outputSchema without executing' })),
+  list: opt(bool({ description: 'List reachable public actions without executing' })),
+  pluginId: opt(str({ description: 'Filter for list:true (exact ID or prefix ending with ":")' })),
 })
 
 /** `run_action` meta-tool: discover (`list`), inspect (`describe`), or invoke plugin/core actions on demand. */
@@ -77,10 +64,7 @@ export function createRunActionTool(host: KernelToolHost): ToolRegistration<type
   return defineTool({
     name: 'run_action',
     description:
-      'Inside Agent turns, always prefer run_action over shelling out to the helmx CLI via bash whenever an equivalent core:* or plugin action exists (conversations, profiles, models, nodes, plugins, triggers, workflows, tiers, memory, worktrees, etc.); reserve helmx CLI in bash strictly for CLI-only operations without an action. ' +
-      'Set list: true (with optional pluginId — exact ID like "core:conversations" or namespace prefix ending with ":" like "core:" / "builtin:") to discover reachable public actions in this conversation (including actions omitted from <available_actions>) without executing. ' +
-      'Set describe: true with actionId ("pluginId.actionId") to read the full action manifest (inputSchema/outputSchema) without executing. ' +
-      'Otherwise pass actionId ("pluginId.actionId") and optional input to invoke the action; invalid inputs fail explicitly.',
+      'Discover, inspect, or invoke core:* and plugin actions. Always prefer run_action over shelling out to helmx CLI in bash whenever an action exists. Set list: true (optionally filtered by pluginId) to discover actions, describe: true with actionId to read full schemas, or pass actionId + input to execute.',
     parameters: runActionParameters,
     async execute(args, api: ToolExecutionApi, context: Context) {
       if (args.list === true) {

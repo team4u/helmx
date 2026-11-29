@@ -426,7 +426,7 @@ test('describe 模式：真实 run_action 返回完整嵌套 Schema 且不执行
   }
 })
 
-test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 硬拦截；cleanup_worktree 按活跃 worktree 条件暴露', { timeout: 60_000 }, async (t) => {
+test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 硬拦截；cleanup_worktree 与 workflow_steer 静态稳定暴露', { timeout: 60_000 }, async (t) => {
   const conv = await env.kernel.conversations.createConversation({ title: 'worktree-actions-directory' })
   requests.length = 0
   env.faux.setResponses([capture()])
@@ -435,10 +435,9 @@ test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 �
 
   // 1) Skill-First 不变量：仅启用内置插件时，无任何动作常驻 <available_actions>（prompt.actions 缺席）。
   assert.equal(actionsSection(req), undefined, '仅启用内置插件时不应渲染 <available_actions>')
-  // 状态门控直投工具：无活跃 worktree 时省略 cleanup_worktree，无活跃子代理时省略 workflow_steer_*。
-  assert.ok(!req.toolNames.includes('cleanup_worktree'), '0 个活跃 worktree 时 before_turn 应省略 cleanup_worktree')
-  assert.ok(!req.toolNames.some((name) => name.startsWith('workflow_steer_')), '0 个活跃子代理时 before_turn 应省略 workflow_steer')
-  // cleanup_worktree 仍在 PluginHost 工具表中声明为 exposeAsTool。
+  // 会话静态稳定工具面（防前缀缓存抖动）：顶层 human 会话始终保留 cleanup_worktree 与 workflow_steer，且两者不进入 <available_actions>。
+  assert.ok(req.toolNames.includes('cleanup_worktree'), '顶层 human 会话应静态保留 cleanup_worktree（保前缀缓存）')
+  assert.ok(req.toolNames.includes('workflow_steer'), '顶层 human 会话应静态保留 workflow_steer（保前缀缓存）')
   assert.ok(env.kernel.plugins.listTools().some((tool) => tool.name === 'cleanup_worktree'))
   // 全部请求段均不得泄漏内部动作名（防跨段残留）。
   for (const [id, text] of Object.entries(req.sectionsById)) {
@@ -512,5 +511,5 @@ test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 �
   requests.length = 0
   env.faux.setResponses([capture()])
   await submitAndWait(wtParent.id, 'after cleanup turn')
-  assert.ok(!requests[0]!.toolNames.includes('cleanup_worktree'), '清理完最后一个活跃 worktree 后应再次省略 cleanup_worktree')
+  assert.ok(requests[0]!.toolNames.includes('cleanup_worktree'), '清理完最后一个活跃 worktree 后仍应静态保持 cleanup_worktree（防缓存击穿）')
 })

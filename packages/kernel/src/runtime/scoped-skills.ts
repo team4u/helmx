@@ -23,7 +23,7 @@ import { isSafeRelativePath } from '../http/validate.js'
 import {
   invalidateNodeSkillsCache,
   nodeSkillsUnavailableSection,
-  readNodeSkillFile,
+  readNodeSkillFileWithMeta,
   scanNodeSkills,
   type NodeSkillScanOptions,
   type NodeSkillsHostPort,
@@ -159,12 +159,13 @@ export class ScopedSkillService {
 
   async readScoped(input: { skillId: string; path?: string; nodeId?: string; cwd?: string }): Promise<{ text: string }> {
     const target = this.resolveTarget(input)
-    return this.readResolvedSkillFile({
+    const { text } = await this.readResolvedSkillFile({
       skillId: input.skillId,
       path: input.path ?? 'SKILL.md',
       nodeId: target.nodeId,
       cwd: target.cwd ?? '',
     })
+    return { text }
   }
 
   async listAvailableForConversation(
@@ -192,7 +193,7 @@ export class ScopedSkillService {
   async loadSkillForConversation(
     conversationId: number,
     input: { skillId: string; path?: string },
-  ): Promise<{ text: string }> {
+  ): Promise<{ text: string; references?: string[] }> {
     const conversation = this.deps.getConversation(conversationId)
     const profileId = conversation.profileId
     const profile = await this.deps.profiles.get(profileId)
@@ -210,6 +211,7 @@ export class ScopedSkillService {
       ...(input.path !== undefined ? { path: input.path } : {}),
       nodeId: conversation.nodeId,
       cwd: conversation.cwd,
+      includeReferences: input.path === undefined || input.path === 'SKILL.md',
       authorize: (skill) => {
         if (isSkillAvailable(skill, profile, activePluginIds)) return
         throw new HelmxError(
@@ -231,21 +233,33 @@ export class ScopedSkillService {
     path?: string
     nodeId: string | undefined
     cwd: string
+    includeReferences?: boolean
     authorize?: (skill: SkillSummary) => void
-  }): Promise<{ text: string }> {
+  }): Promise<{ text: string; references?: string[] }> {
+    const isSkillMd = params.path === undefined || params.path === 'SKILL.md'
     const hubSkill =
       this.deps.skills.get !== undefined
         ? await this.deps.skills.get(params.skillId)
         : (await this.deps.skills.list()).find((skill) => skill.id === params.skillId)
     if (hubSkill !== undefined) {
       params.authorize?.(hubSkill)
-      return { text: await this.deps.skills.readFile(params.skillId, params.path) }
+      const text = await this.deps.skills.readFile(params.skillId, params.path)
+      const refs =
+        isSkillMd && params.includeReferences === true && hubSkill.references.length > 0
+          ? hubSkill.references
+          : undefined
+      return { text, ...(refs !== undefined ? { references: refs } : {}) }
     }
     // Node files can never claim host plugin management; synthesize a plain summary for whitelist checks.
     params.authorize?.({ id: params.skillId, name: params.skillId, references: [], source: 'node' })
-    return {
-      text: await readNodeSkillFile(this.nodeHost, params.nodeId, params.cwd, params.skillId, params.path ?? 'SKILL.md'),
-    }
+    return readNodeSkillFileWithMeta(
+      this.nodeHost,
+      params.nodeId,
+      params.cwd,
+      params.skillId,
+      params.path ?? 'SKILL.md',
+      { includeReferences: isSkillMd && params.includeReferences === true },
+    )
   }
 }
 

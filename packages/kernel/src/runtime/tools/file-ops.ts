@@ -26,12 +26,11 @@ import {
 } from './file-env.js'
 
 const writeParameters = obj({
-  path: str({ description: 'Target file path (relative to conversation cwd or absolute; supports ../ traversal, creates missing files/directories)' }),
-  content: str({ description: 'UTF-8 text content to write (replaces entire file)' }),
+  path: str({ description: 'Target file path (relative to cwd or absolute; creates parent dirs)' }),
+  content: str({ description: 'UTF-8 text content to write' }),
   artifact: opt(
     bool({
-      description:
-        'Whether to also register as a conversation artifact (visible/previewable/downloadable in Web UI; outputs [Artifact] id=<id> so replies can link [filename](artifact:<id>) or ![caption](artifact:<id>))',
+      description: 'Also register as a Web conversation artifact (returns artifact:<id>)',
     }),
   ),
 })
@@ -45,8 +44,7 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
   return defineTool({
     name: 'write',
     description:
-      'Write a UTF-8 text file (overwriting any existing content). Paths resolve relative to conversation cwd and support absolute paths and ../ traversal (same as bash), ' +
-      'creating parent directories automatically; writes on the target node when bound remotely. Files are written to disk only by default (hidden in Web UI); pass artifact: true to also register as a conversation artifact for Web preview/download and reference via [filename](artifact:<id>) or ![title](artifact:<id>).',
+      'Write a UTF-8 text file on the bound node (overwrites existing; creates missing parent directories). Pass artifact: true to also register as a conversation artifact for Web preview/download ([name](artifact:<id>)).',
     parameters: writeParameters,
     structuredOutputSchema: {
       type: 'object',
@@ -147,27 +145,26 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
 }
 
 const singleEditItemParameters = obj({
-  oldText: str({ description: 'Exact text to replace (non-empty; include exact leading indentation/whitespace; unique unless replaceAll is true)' }),
-  newText: str({ description: 'Complete literal drop-in replacement (no placeholder comments; pass "" to delete oldText)' }),
-  replaceAll: opt(bool({ description: 'Replace every non-overlapping occurrence in the file (default false)' })),
-  allowEmbeddedMatch: opt(bool({ description: 'Allow replaceAll to match inside larger identifiers' })),
+  oldText: str({ description: 'Exact text to replace' }),
+  newText: str({ description: 'Literal replacement ("" to delete)' }),
+  replaceAll: opt(bool({ description: 'Replace all occurrences' })),
+  allowEmbeddedMatch: opt(bool({ description: 'Allow replaceAll inside identifiers' })),
 })
 
 const editParameters = obj({
-  path: str({ description: 'Target file path (relative to conversation cwd or absolute; supports ../ traversal)' }),
-  oldText: opt(str({ description: 'Exact text to replace in single-edit mode (non-empty; include exact leading indentation/whitespace; mutually exclusive with edits[])' })),
-  newText: opt(str({ description: 'Complete literal drop-in replacement in single-edit mode (no placeholder comments; pass "" to delete oldText)' })),
-  replaceAll: opt(bool({ description: 'Replace every non-overlapping occurrence in single-edit mode (default false)' })),
-  allowEmbeddedMatch: opt(bool({ description: 'Allow replaceAll to match inside larger identifiers' })),
+  path: str({ description: 'Target file path (relative to cwd or absolute)' }),
+  oldText: opt(str({ description: 'Exact text to replace (single-edit mode; mutually exclusive with edits[])' })),
+  newText: opt(str({ description: 'Literal replacement ("" to delete)' })),
+  replaceAll: opt(bool({ description: 'Replace all occurrences (default false)' })),
+  allowEmbeddedMatch: opt(bool({ description: 'Allow replaceAll inside identifiers' })),
   edits: opt(
     arr(singleEditItemParameters, {
-      description: 'Atomic multi-hunk replacements for non-adjacent regions (mutually exclusive with top-level oldText/newText; merge nearby changes into one edit)',
+      description: 'Atomic non-adjacent edits (mutually exclusive with oldText/newText)',
     }),
   ),
   artifact: opt(
     bool({
-      description:
-        'Whether to also register the updated file as a conversation artifact (visible/previewable/downloadable in Web UI; outputs [Artifact] id=<id> so replies can link [filename](artifact:<id>) or ![caption](artifact:<id>))',
+      description: 'Also register the updated file as a Web conversation artifact',
     }),
   ),
 })
@@ -183,7 +180,7 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
   return defineTool({
     name: 'edit',
     description:
-      'Replace targeted text in an existing file on the bound node (paths resolve relative to conversation cwd). Provide EITHER { path, oldText, newText } for one contiguous block OR { path, edits: [{ oldText, newText }, ...] } for multiple non-adjacent blocks in one atomic write (never both). Rules: 1) oldText must match exact file text including leading indentation/whitespace and be unique unless replaceAll is true; 2) newText must be a complete literal replacement with no ellipsis/placeholder comments (use "" to delete); 3) merge nearby edits into a single contiguous hunk to avoid overlaps. Pass artifact: true to also register the updated file as a conversation artifact for Web preview/download.',
+      'Replace text in an existing file on the bound node. Provide EITHER { path, oldText, newText } OR atomic { path, edits: [{ oldText, newText }, ...] } (never both). oldText must match exact whitespace/indentation and be unique unless replaceAll is true; newText must be complete literal text ("" to delete). Pass artifact: true to also register as a Web artifact.',
     parameters: editParameters,
     prepareArguments: (raw) => prepareEditArguments(raw) as Static<typeof editParameters>,
     structuredOutputSchema: EDIT_TOOL_RESULT_SCHEMA,

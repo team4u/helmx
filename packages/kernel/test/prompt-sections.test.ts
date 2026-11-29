@@ -61,6 +61,7 @@ test('withToolDeclarations clears trailing system tool deltas so mid-transcript 
     getCurrentTools(rewritten as never).map((t) => t.name).sort(),
     ['plan_save', 'read'],
   )
+  assert.equal(rewritten[0]!['toolsRemoved'], undefined)
   assert.equal(rewritten[1], history, 'non-system history preserves object reference')
   assert.equal(rewritten[2]!['content'], 'reorder delta')
   assert.deepEqual(rewritten[2]!['sections'], { 'plan.mode': 'keep section' }, 'trailing system sections remain preserved')

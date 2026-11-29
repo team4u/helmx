@@ -91,17 +91,17 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
     inputSchema: {
       type: 'object',
       properties: {
-        worktreeId: { type: 'string', description: 'Managed worktree registration ID (node:path; exact selector, mutually exclusive with conversationId/path/nodeId)' },
-        conversationId: { type: 'number', minimum: 1, description: 'Sub-conversation ID (mutually exclusive with path)' },
-        path: { type: 'string', description: 'Worktree absolute path (mutually exclusive with conversationId; same-name paths across nodes need nodeId)' },
-        nodeId: { type: 'string', description: 'Target node ID (only combinable with path, disambiguating same-name paths across nodes)' },
-        deleteBranch: { type: 'boolean', description: 'Also delete the helmx/spawn-* branch (kept by default)' },
-        mergedInto: { type: 'string', description: 'Target branch or commit already merged into; defaults to the recorded baseBranch, falling back to the main worktree HEAD' },
-        force: { type: 'boolean', description: 'Force cleanup (only bypasses the uncommitted-changes/unmerged-commits protection; never bypasses occupancy/ownership/locked checks)' },
+        worktreeId: { type: 'string', description: 'Worktree ID (node:path; exclusive with conversationId/path/nodeId)' },
+        conversationId: { type: 'number', minimum: 1, description: 'Sub-conversation ID (exclusive with path)' },
+        path: { type: 'string', description: 'Worktree absolute path (exclusive with conversationId)' },
+        nodeId: { type: 'string', description: 'Node ID (only with path to disambiguate across nodes)' },
+        deleteBranch: { type: 'boolean', description: 'Also delete the helmx/spawn-* branch (default false)' },
+        mergedInto: { type: 'string', description: 'Target ref already merged into (defaults to baseBranch or main HEAD)' },
+        force: { type: 'boolean', description: 'Bypass uncommitted/unmerged check (never bypasses holds/occupancy/locked)' },
         allowUnverifiedUsage: {
           type: 'boolean',
           description:
-            'Explicitly accept the risk of removing the worktree without a process-occupancy check when the target node does not support process usage scanning (e.g. win32/darwin). Only bypasses path_usage_not_supported; never skips scanning on supported nodes and never bypasses process-in-use, scan failures, holds, dirty/unmerged, or ownership checks.',
+            'Bypass missing process-occupancy scan on unsupported platforms (only after worktree_usage_unverifiable error and manual check)',
         },
       },
       additionalProperties: false,
@@ -141,7 +141,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
     exposeAsTool: {
       name: 'cleanup_worktree',
       description:
-        "Clean up one managed isolated Git worktree (the workspace of a sub-conversation spawned with isolation: 'worktree'). Locate it by worktreeId (node:path), conversationId, or worktree path (may attach nodeId to disambiguate); refused by default when the workspace has uncommitted changes or unmerged commits (inspect/merge first, or pass force: true; force cannot bypass occupancy/ownership/locked checks); optionally pass deleteBranch: true to also delete the helmx/spawn-* branch (branch deletion failures can be retried). Omit allowUnverifiedUsage by default; only pass allowUnverifiedUsage: true after receiving worktree_usage_unverifiable when you have confirmed no sub-session or background process occupies the directory (ask the user or leave it intact if external terminals/IDEs may still be using it). Only worktrees registered by helmx are cleaned; unregistered directories are never touched.",
+        'Clean up a helmx-managed Git worktree by worktreeId, conversationId, or path (defaults to current conversation). Refuses uncommitted/unmerged changes unless force: true; pass deleteBranch: true to delete its branch.',
       formatOutput: (_input, result) => formatCleanupSummary(result),
     },
     presentationMetaSchema: cleanupPresentationMetaSchema,

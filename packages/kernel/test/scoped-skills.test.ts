@@ -306,6 +306,8 @@ test('TurnContextAssembler injects node skills into <available_skills> and skips
   writeNodeSkill(workspace, 'deploy-helper', SKILL_MD('Deploy Helper', 'Node-local deploy runbook'), {
     'references/runbook.md': '# runbook\nstep 1\n',
     'references/advanced/tuning.md': '# tuning\n',
+    'LICENSE': 'MIT\n',
+    'NOTICE.md': 'Third-party notice\n',
   })
   writeNodeSkill(workspace, '.hidden-skill', SKILL_MD('hidden', 'should be skipped'))
   const nodeModulesDir = join(workspace, NODE_SKILLS_RELATIVE_DIR, 'in-node-modules', 'node_modules', 'x')
@@ -326,14 +328,23 @@ test('TurnContextAssembler injects node skills into <available_skills> and skips
   const sections = await assembleTurn(env, workspace)
   const catalog = skillSection(sections)
   assert.ok(catalog !== undefined)
-  assert.ok(catalog.includes('<skill id="deploy-helper">'))
-  assert.ok(catalog.includes('<name>Deploy Helper</name>'))
-  assert.ok(catalog.includes('<description>Node-local deploy runbook</description>'))
-  assert.ok(catalog.includes('<references>references/advanced/tuning.md, references/runbook.md</references>'))
+  assert.ok(catalog.includes('- deploy-helper (Deploy Helper): Node-local deploy runbook'))
+  assert.equal(catalog.includes('<references>'), false)
+  assert.equal(catalog.includes('references/runbook.md'), false)
   for (const missing of ['.hidden-skill', 'in-node-modules', 'bad id', 'no-skill-md', 'broken-frontmatter']) {
     assert.ok(!catalog.includes(missing), `skipped entry not in catalog: ${missing}`)
   }
   assert.ok(sections.every((s) => s.id !== 'profile.node-skills-unavailable'))
+  env.conversations.set(1, makeConversation(1, { cwd: workspace }))
+  const loadedMain = await loadSkillOk(env, 1, { skillId: 'deploy-helper' })
+  assert.ok(loadedMain.includes('<skill_files>\nreferences/advanced/tuning.md\nreferences/runbook.md\n</skill_files>'))
+  assert.equal(loadedMain.includes('LICENSE'), false)
+  assert.equal(loadedMain.includes('NOTICE.md'), false)
+  const rawLoaded = await env.scopedSkills.loadSkillForConversation(1, { skillId: 'deploy-helper' })
+  assert.equal(rawLoaded.text.includes('<skill_files>'), false)
+  assert.deepEqual(rawLoaded.references, ['references/advanced/tuning.md', 'references/runbook.md'])
+  const loadedRef = await loadSkillOk(env, 1, { skillId: 'deploy-helper', path: 'references/runbook.md' })
+  assert.equal(loadedRef.includes('<skill_files>'), false)
 })
 
 test('node SKILL.md managedByPlugin is stripped — the node cannot fake a host-managed skill', { timeout: 60_000 }, async (t) => {
@@ -364,8 +375,7 @@ test('same-name priority: Hub dataDir skill wins the catalog and load_skill; the
 
   const catalog = skillSection(await assembleTurn(env, workspace))
   assert.ok(catalog !== undefined)
-  assert.ok(catalog.includes('<skill id="shared-name">'))
-  assert.ok(catalog.includes('Hub Variant') && catalog.includes('hub description wins'))
+  assert.ok(catalog.includes('- shared-name (Hub Variant): hub description wins'))
   assert.ok(!catalog.includes('Node Variant') && !catalog.includes('node description must not surface'))
 
   const text = await loadSkillOk(env, 1, { skillId: 'shared-name' })

@@ -1,6 +1,6 @@
 ---
 name: memory
-description: Use when reading, updating, toggling, or consolidating per-Profile long-term memory (MEMORY.md) or managing daily Dream consolidation via the update_memory tool and run_action (builtin:memory actions).
+description: Use when managing per-Profile long-term memory (MEMORY.md) or daily Dream consolidation via update_memory and builtin:memory actions.
 managedByPlugin: builtin:memory
 ---
 

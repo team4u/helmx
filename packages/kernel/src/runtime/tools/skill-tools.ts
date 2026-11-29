@@ -22,7 +22,7 @@ export function createLoadSkillTool(
   return defineTool({
     name: LOAD_SKILL_TOOL_NAME,
     description:
-      "Read a skill's SKILL.md, or reference files inside the skill directory on demand. Example path: references/guide.md.",
+      "Read a skill's SKILL.md (returns available reference paths) or a specific reference file via path.",
     parameters: loadSkillParameters,
     async execute(args, api: ToolExecutionApi, context: Context) {
       if (deps.loadSkillForConversation === undefined) {
@@ -38,8 +38,15 @@ export function createLoadSkillTool(
           ...(args.path !== undefined ? { path: args.path } : {}),
         })
         throwIfToolAborted(context.abortSignal)
+        const includeSkillFiles =
+          (args.path === undefined || args.path === 'SKILL.md') &&
+          result.references !== undefined &&
+          result.references.length > 0
+        const outputText = includeSkillFiles
+          ? `${result.text}\n\n<skill_files>\n${result.references!.join('\n')}\n</skill_files>`
+          : result.text
         return {
-          output: [{ type: 'text', text: deps.redact(result.text) }],
+          output: [{ type: 'text', text: deps.redact(outputText) }],
         }
       } catch (error) {
         throwIfToolAborted(context.abortSignal)

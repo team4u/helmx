@@ -590,7 +590,7 @@ const bashParameters = obj({
     int({
       minimum: 1,
       maximum: MAX_TIMEOUT_MS,
-      description: `Optional timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS})`,
+      description: `Timeout in ms (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS})`,
     }),
   ),
 })
@@ -600,9 +600,7 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
   return defineTool({
     name: 'bash',
     description:
-      "Execute a shell command on the conversation's bound node (local runs on Hub; remote runs on the target node). " +
-      'Working directory is the conversation cwd; default timeout 120s (max 600s); streams output live and retains ' +
-      'the trailing 2000 lines / 50 KiB cleanly, automatically spilling oversized full output to a conversation artifact (use read_artifact to paginate).',
+      'Run a shell command in conversation cwd on the bound node (default 120s, max 600s). Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact).',
     parameters: bashParameters,
     structuredOutputSchema: {
       type: 'object',

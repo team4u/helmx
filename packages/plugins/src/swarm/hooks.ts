@@ -1,4 +1,8 @@
 import { escapeXml, isPluginSummaryActive, isSkillAvailable, type DispatchToolsCapability, type HelmxPluginContext } from '@helmx/protocol'
+import {
+  PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
+  type PlanningOrchestrationToolsCapability,
+} from '../contracts.js'
 import { buildForkedChildContextBoundary, isTopLevelHumanConversation } from '../shared-helpers.js'
 import {
   ACTIVE_SWARM_GROUP_SECTION_ID,
@@ -130,9 +134,10 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
     if (hideCreateGroup) {
       drop.add('swarm_create_group')
     }
-    if (activeCoordGroup !== undefined && typeof ctx.consume === 'function') {
-      for (const entry of ctx.consume<DispatchToolsCapability>('helmx.dispatch-tools')) {
-        if (entry.pluginId === SWARM_PLUGIN_ID) continue
+    const collectCapabilityTools = (capabilityId: string, skipSwarm: boolean) => {
+      if (typeof ctx.consume !== 'function') return
+      for (const entry of ctx.consume<DispatchToolsCapability | PlanningOrchestrationToolsCapability>(capabilityId)) {
+        if (skipSwarm && entry.pluginId === SWARM_PLUGIN_ID) continue
         const toolNames = entry.impl?.toolNames
         if (!Array.isArray(toolNames)) continue
         for (const name of toolNames) {
@@ -140,14 +145,13 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
         }
       }
     }
+    if (activeCoordGroup !== undefined) {
+      collectCapabilityTools('helmx.dispatch-tools', true)
+      collectCapabilityTools(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, true)
+    }
     if (participant?.role === 'worker' && participant.member.forked === true) {
-      for (const entry of ctx.consume<DispatchToolsCapability>('helmx.dispatch-tools')) {
-        const toolNames = entry.impl?.toolNames
-        if (!Array.isArray(toolNames)) continue
-        for (const name of toolNames) {
-          if (typeof name === 'string' && name.length > 0) drop.add(name)
-        }
-      }
+      collectCapabilityTools('helmx.dispatch-tools', false)
+      collectCapabilityTools(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, true)
     }
     const nextTools = drop.size > 0 ? turn.tools.filter((t) => !drop.has(t.name)) : turn.tools
     const toolsChanged = nextTools.length !== turn.tools.length

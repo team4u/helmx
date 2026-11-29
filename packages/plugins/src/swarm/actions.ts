@@ -120,13 +120,9 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     id: 'create_group', cli: ['create-group', 'Create an active swarm collaboration group'],
     description: 'Create an active swarm collaboration group on a top-level conversation.',
     toolDescription:
-      'Start an active peer swarm collaboration board on the current top-level human conversation, tagging it swarm-coordinator and unlocking squad tools next step. Use for complex tasks needing concurrent role division, live peer handoffs, or writer/verifier review loops; skip for single subtasks or fixed deterministic pipelines.',
-    promptSnippet:
-      'Start a coordinated multi-agent peer blackboard collaboration (`swarm_create_group`) when dividing non-overlapping work across multiple concurrent peer agents.',
+      'Start a peer swarm collaboration board on the current top-level human conversation (unlocks swarm_* tools). Use for concurrent role division, live peer handoffs, or writer/reviewer loops.',
     promptGuidelines: [
-      'Use swarm_create_group only in a top-level human conversation when dynamic parallel division, live peer handoffs, or writer/reviewer verification warrants a peer squad.',
-      'When a task needs multi-role peer collaboration or cross-review, create the group upfront and dispatch readonly scouts or specialists via swarm_dispatch_worker rather than scattering background subagent calls first and opening a group mid-flight.',
-      'Do not use swarm_create_group for small sequential tasks, single subtasks, or fixed deterministic pipelines (use subagent / SubagentWorkflow when available).',
+      'Use swarm_create_group upfront in top-level human conversations when dynamic multi-role division, live peer handoffs, or writer/reviewer verification warrants a peer squad (skip for single subtasks or fixed deterministic pipelines).',
       'Once active, call load_skill({ skillId: "swarm" }) when available before dispatching workers via swarm_dispatch_worker.',
     ],
     inputSchema: Schemas.createGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,

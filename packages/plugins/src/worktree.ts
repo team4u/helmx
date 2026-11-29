@@ -79,6 +79,7 @@ export function createWorktreePlugin(): PluginDefinition {
 
       ctx.hook.onBeforeTurn((turn) => {
         // 单轨注入：所有活跃工作树（agent_spawn / acquire_worktree / (nodeId, cwd)）统一在 before_turn 注入，清理后自动撤除。
+        // cleanup_worktree 保持会话工具面稳定（不随全局 worktree 活跃数动态剥离，避免触发前缀缓存重建）。
         const activeRecord =
           isolation.allocator.findActive({ conversationId: turn.conversation.id }) ??
           isolation.allocator.findActiveByLocation(turn.conversation.nodeId ?? 'local', turn.conversation.cwd)
@@ -89,14 +90,12 @@ export function createWorktreePlugin(): PluginDefinition {
           const previous = turn.sections[i]
           return previous?.id !== section.id || previous.text !== section.text
         })
-        const stripCleanupTool = !isolation.allocator.hasActiveRecords() && turn.tools.some((tool) => tool.name === 'cleanup_worktree')
-        if (!sectionsChanged && !stripCleanupTool) return
+        if (!sectionsChanged) return
         return {
           action: 'transform',
           value: {
             ...turn,
-            ...(stripCleanupTool ? { tools: turn.tools.filter((tool) => tool.name !== 'cleanup_worktree') } : {}),
-            ...(sectionsChanged ? { sections } : {}),
+            sections,
           },
         }
       })

@@ -1,6 +1,6 @@
 ---
 name: worktree
-description: Use when working inside or managing isolated Git worktrees (isolation: "worktree")—covers inspection, merging, safe cleanup via run_action and the cleanup_worktree tool, and durable lease/hold guardrails.
+description: Use when working in or managing isolated Git worktrees (isolation: "worktree")—inspection, merging, cleanup_worktree, and lease/hold guardrails.
 managedByPlugin: builtin:worktree
 ---
 

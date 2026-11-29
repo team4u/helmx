@@ -1,6 +1,6 @@
 ---
 name: helmx-ui
-description: Use when designing, implementing, or refactoring any Helmx Web UI—core @helmx/web pages (Five System Centers, Conversation Overview, workbench, modals), built-in plugins, or external micro-apps and plugin client/*.tsx views. Defines the single Helmx UI Human Interface Guidelines (Quiet Surface principles, 32/28/22px control scale, 5-variant Button, physical-location Tabs, unified overlay & DropdownMenuItem, SearchBox surfaces, ModalDialog & Kbd, SelectCard anatomy, legacy container retirement, composer toolbar pills, EmptyState/LoadingState, unified Screen toolbar shell, container density rules, Creative Zone boundaries, and pre-delivery checklist).
+description: Use when designing, implementing, or refactoring any Helmx Web UI—core @helmx/web pages, built-in plugins, or external micro-apps (client/*.tsx). Defines the single Helmx UI HIG (Quiet Surface, 32/28/22px scale, @helmx/ui Radix primitives, Screen/DetailDrawer shell, density rules, and delivery checklist).
 ---
 
 # Helmx UI Human Interface Guidelines (HIG)

@@ -202,6 +202,8 @@ async function readNodeFileBounded(
   return read
 }
 
+const IGNORED_TOP_LEVEL_NOISE_RE = /^(?:license|notice)(?:\.(?:txt|md))?$/i
+
 interface ReferenceScanState {
   count: number
 }
@@ -235,6 +237,7 @@ async function collectNodeReferences(
       const nested = await collectNodeReferences(env, redact, dir, relPath, depth + 1, state)
       for (const item of nested) out.push(item)
     } else if (entry.kind === 'file' && entry.name !== 'SKILL.md') {
+      if (rel === '' && IGNORED_TOP_LEVEL_NOISE_RE.test(entry.name)) continue
       try {
         out.push(assertSafeSkillRelativePath(relPath))
         state.count += 1
@@ -488,14 +491,18 @@ async function scanNodeSkillsInner(
   }
 }
 
-export async function readNodeSkillFile(
+export interface ReadNodeSkillOptions extends NodeSkillScanOptions {
+  includeReferences?: boolean
+}
+
+export async function readNodeSkillFileWithMeta(
   host: NodeSkillsHostPort,
   nodeIdInput: string | undefined,
   cwd: string,
   skillId: string,
   path: string,
-  options?: NodeSkillScanOptions,
-): Promise<string> {
+  options?: ReadNodeSkillOptions,
+): Promise<{ text: string; references?: string[] }> {
   try {
     return await readNodeSkillFileInner(host, nodeIdInput, cwd, skillId, path, options)
   } catch (err) {
@@ -513,7 +520,7 @@ export async function readNodeSkillFile(
   }
 }
 
-async function readNodeSkillFileInner(
+export async function readNodeSkillFile(
   host: NodeSkillsHostPort,
   nodeIdInput: string | undefined,
   cwd: string,
@@ -521,6 +528,18 @@ async function readNodeSkillFileInner(
   path: string,
   options?: NodeSkillScanOptions,
 ): Promise<string> {
+  const result = await readNodeSkillFileWithMeta(host, nodeIdInput, cwd, skillId, path, options)
+  return result.text
+}
+
+async function readNodeSkillFileInner(
+  host: NodeSkillsHostPort,
+  nodeIdInput: string | undefined,
+  cwd: string,
+  skillId: string,
+  path: string,
+  options?: ReadNodeSkillOptions,
+): Promise<{ text: string; references?: string[] }> {
   const redact = (text: string): string => host.redact(text)
   const safeSkillId = redact(skillId)
   const safePath = redact(path)
@@ -638,7 +657,22 @@ async function readNodeSkillFileInner(
     } catch {
       continue
     }
-    if (rel === 'SKILL.md') return skillMdRead.text
+    if (rel === 'SKILL.md') {
+      if (options?.includeReferences === true) {
+        let references: string[] = []
+        try {
+          references = await collectNodeReferences(env, redact, skillReal)
+        } catch {
+          references = []
+        }
+        const safeRefs = references.slice(0, MAX_NODE_SKILL_REFERENCES).map(redact)
+        return {
+          text: skillMdRead.text,
+          ...(safeRefs.length > 0 ? { references: safeRefs } : {}),
+        }
+      }
+      return { text: skillMdRead.text }
+    }
 
     const target = joinUnderCwd(skillReal, ...rel.split('/'))
     const read = await readNodeFileBounded(env, target, redact, skillReal)
@@ -652,7 +686,7 @@ async function readNodeSkillFileInner(
         path: safeRel,
       })
     }
-    return read.text
+    return { text: read.text }
   }
 
   throw new HelmxError('not_found', `skill does not exist: ${safeSkillId}`, 404, { skillId: safeSkillId, path: safeRel })

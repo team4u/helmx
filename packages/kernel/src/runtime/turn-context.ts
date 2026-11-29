@@ -185,10 +185,11 @@ export class TurnContextAssembler {
 
 function renderAvailableSkillsSection(available: ReadonlyArray<SkillSummary>): string {
   const catalog = available
-    .map(
-      (skill) =>
-        `<skill id="${escapeXml(skill.id)}"><name>${escapeXml(skill.name)}</name><description>${escapeXml(skill.description ?? '')}</description><references>${skill.references.map(escapeXml).join(', ')}</references></skill>`,
-    )
+    .map((skill) => {
+      const label = skill.name && skill.name !== skill.id ? `${skill.id} (${skill.name})` : skill.id
+      const desc = (skill.description ?? '').replaceAll(/\s+/g, ' ').trim()
+      return desc ? `- ${escapeXml(label)}: ${escapeXml(desc)}` : `- ${escapeXml(label)}`
+    })
     .join('\n')
-  return `<available_skills>\n${catalog}\n</available_skills>\nUse load_skill to read a skill before applying it. Read reference files only as needed.`
+  return `<available_skills>\n${catalog}\n</available_skills>\nUse load_skill to read a skill before applying it.`
 }

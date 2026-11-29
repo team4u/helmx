@@ -1,6 +1,6 @@
 ---
 name: workflow
-description: Use when delegating one focused subtask (subagent) or running a predefined, deterministic multi-step/parallel graph (SubagentWorkflow) with JS control flow, schemas, shell gates, worktrees, saved definitions, or checkpoint replay — including inside child or automated sessions. Not for open-ended peer back-and-forth negotiation.
+description: Use when delegating one subtask (subagent) or running a deterministic JS graph (SubagentWorkflow) with schemas, gates, worktrees, or replay. Not for open-ended peer negotiation.
 managedByPlugin: builtin:workflow
 ---
 

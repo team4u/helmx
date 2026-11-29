@@ -12,7 +12,7 @@ export const CONVERSATIONS_SKILL_OWNER = 'core:conversations'
 
 const CONVERSATIONS_SKILL_TEMPLATE = `---
 name: {{SKILL_ID}}
-description: "跨角色历史会话检索、上下文回溯与会话生命周期管理；优先通过结构化 core:conversations.* Action（而非 shell CLI）完成搜索、读取、发送、撤回、分叉、重置与压缩。Use when searching past conversations across roles, recalling cross-profile history, or managing conversation lifecycle."
+description: Use when searching past conversations across roles, recalling cross-profile history, or managing conversation lifecycle via core:conversations.* run_action calls.
 managedByPlugin: {{MANAGED_BY}}
 ---
 

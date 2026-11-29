@@ -270,9 +270,9 @@ async function readLocalArtifactSource(request: ArtifactSourceRequest): Promise<
 }
 
 const registerArtifactParameters = obj({
-  path: str({ description: 'Source file path to register as a conversation artifact (relative to conversation cwd or absolute; supports ../ traversal, same boundary as bash)' }),
-  name: opt(str({ description: 'Display name for the artifact (defaults to source filename)' })),
-  mimeType: opt(str({ description: 'MIME type (inferred from extension by default; text is redacted while binary bytes remain verbatim)' })),
+  path: str({ description: 'Source file path (relative to cwd or absolute)' }),
+  name: opt(str({ description: 'Display name (defaults to source filename)' })),
+  mimeType: opt(str({ description: 'MIME type (inferred by default)' })),
 })
 
 /**
@@ -287,9 +287,7 @@ export function createRegisterArtifactTool(
   return defineTool({
     name: 'register_artifact',
     description:
-      'Register an existing regular file on the conversation\'s target node as a conversation artifact (copied into Hub dataDir for Web preview/download). ' +
-      'Supports binary (verbatim bytes) and text (redacted) up to 15 MiB; reads from the target node when bound remotely without falling back locally. ' +
-      'Prefer write(..., artifact: true) or edit(..., artifact: true) when creating or updating text files; use this tool to hand existing files (command outputs, build artifacts, images) to the user.',
+      'Register an existing file (<= 15 MiB) on the bound node as a conversation artifact for Web preview/download. Prefer write/edit(..., artifact: true) for creating or editing text files.',
     parameters: registerArtifactParameters,
     structuredOutputSchema: {
       type: 'object',

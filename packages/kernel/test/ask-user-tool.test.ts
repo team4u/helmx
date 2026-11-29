@@ -309,8 +309,29 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
       assert.match(resumedMessages, /superseded/i)
       assert.match(resumedMessages, /do not treat this as confirmation/i)
       assert.match(resumedMessages, /Skip the options and use SQLite/)
-      assert.match(ASK_USER_PROMPT_SNIPPET, /superseded/i)
-      assert.match(ASK_USER_PROMPT_SNIPPET, /never treat `superseded` or `cancelled`/i)
+      assert.match(ASK_USER_PROMPT_SNIPPET, /requirement ambiguity|high-impact irreversible/i)
+      assert.match(ASK_USER_PROMPT_SNIPPET, /never for details inferable/i)
+
+      // Cancelled ask outcome also reminds model never to treat cancellation as approval
+      let cancelledMessages = ''
+      faux.setResponses([
+        () =>
+          fauxAssistantMessage(
+            [fauxToolCall(ASK_USER_TOOL_NAME, { questions: [{ id: 'del', question: 'Delete data?', type: 'confirm' }] })],
+            { stopReason: 'toolUse' },
+          ),
+        (context) => {
+          cancelledMessages = JSON.stringify(context.messages)
+          return fauxAssistantMessage('Cancelled, making no destructive changes.')
+        },
+      ])
+      await runtime.conversations.submitInput(1, 'Maybe delete data')
+      await waitFor(() => runtime.asks.listAsks('pending').length === 1)
+      const cancelPendingId = runtime.asks.listAsks('pending')[0]!.id
+      await runtime.asks.cancelAsk(cancelPendingId, 'cancelled')
+      await runtime.conversations.waitForIdle(1)
+      assert.match(cancelledMessages, /skipped or cancelled/i)
+      assert.match(cancelledMessages, /Do not treat this as approval or confirmation/i)
     } finally {
       await runtime.close()
     }

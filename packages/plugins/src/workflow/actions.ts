@@ -316,8 +316,8 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     inputSchema: {
       type: 'object',
       properties: {
-        runId: { type: 'string', description: 'Background subagent run ID (the runId returned by the subagent tool with background:true)' },
-        text: { type: 'string', description: 'Guidance text to inject (non-empty; delivered verbatim into the target execution with a run-source prefix)' },
+        runId: { type: 'string', description: 'Running background subagent runId' },
+        text: { type: 'string', description: 'Non-empty guidance text to inject' },
       },
       required: ['runId', 'text'],
       additionalProperties: false,
@@ -341,7 +341,11 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       description: 'Steer a running background subagent back on course',
       positional: RUN_ID_POSITIONAL,
     },
-    exposeAsTool: { name: WORKFLOW_STEER_TOOL_NAME },
+    exposeAsTool: {
+      name: WORKFLOW_STEER_TOOL_NAME,
+      description:
+        'Inject mid-run guidance into a running background subagent (kind=subagent, status=running) initiated by this conversation or a descendant.',
+    },
     async handler(input, context) {
       const { runId, text } = input as { runId: string; text: string }
       return steerBackgroundSubagent(

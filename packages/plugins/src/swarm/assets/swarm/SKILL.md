@@ -1,6 +1,6 @@
 ---
 name: swarm
-description: Use in top-level human conversations when a complex task needs dynamic multi-agent division, live peer-to-peer handoffs, multi-round writer/verifier review loops, or mid-flight squad adjustments on a shared blackboard — not for single subtasks or fixed deterministic pipelines.
+description: Use in top-level human conversations for dynamic multi-agent division, live peer handoffs, or writer/verifier loops on a shared blackboard — not single subtasks or fixed pipelines.
 managedByPlugin: builtin:swarm
 ---
 

@@ -79,9 +79,11 @@ interface CachedSkillSummary {
   summary: SkillSummary
 }
 
+const IGNORED_TOP_LEVEL_NOISE_RE = /^(?:license|notice)(?:\.(?:txt|md))?$/i
+
 /** Recursively collect relative paths of regular files in a skill bundle. Skips hidden files/dirs starting with `.`
  * (.git/.gitignore, etc.), dependency/build artifact dirs (node_modules/__pycache__/dist, which would bloat the catalog
- * on engineering-style skill bundles), and symlinks (closing escape vectors).
+ * on engineering-style skill bundles), top-level LICENSE/NOTICE boilerplate, and symlinks (closing escape vectors).
  * Only collects paths passing assertSafeSkillRelativePath—sharing the exact same validity contract with load_skill
  * so every listed reference is guaranteed readable (paths with spaces/?/# are omitted for consistency). */
 function collectFiles(root: string, rel = '', subDirs?: CachedDirStamp[]): string[] {
@@ -108,6 +110,7 @@ function collectFiles(root: string, rel = '', subDirs?: CachedDirStamp[]): strin
       }
       out.push(...collectFiles(root, relPath, subDirs))
     } else if (entry.isFile() && entry.name !== 'SKILL.md') {
+      if (rel === '' && IGNORED_TOP_LEVEL_NOISE_RE.test(entry.name)) continue
       try {
         out.push(assertSafeSkillRelativePath(relPath))
       } catch {

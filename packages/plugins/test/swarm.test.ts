@@ -3045,11 +3045,19 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
 
   const fakeCtx = {
     consume: (capId: string) => {
-      if (capId !== 'helmx.dispatch-tools') return []
-      return [
-        { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'SubagentWorkflow'] } },
-        { pluginId: SWARM_PLUGIN_ID, impl: { toolNames: ['swarm_dispatch_worker'] } },
-      ]
+      if (capId === 'helmx.dispatch-tools') {
+        return [
+          { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'SubagentWorkflow'] } },
+          { pluginId: SWARM_PLUGIN_ID, impl: { toolNames: ['swarm_dispatch_worker'] } },
+        ]
+      }
+      if (capId === 'helmx.planning-orchestration-tools') {
+        return [
+          { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'SubagentWorkflow', 'workflow_steer'] } },
+          { pluginId: SWARM_PLUGIN_ID, impl: { toolNames: ['swarm_create_group', 'swarm_dispatch_worker', 'swarm_board_post'] } },
+        ]
+      }
+      return []
     },
     hook: {
       onInput: () => {},
@@ -3083,7 +3091,7 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
   assert.ok(onBeforeTurnHandler && onAgentSpawnHandler)
   assert.equal(agentSpawnPriority, 350, 'swarm onAgentSpawn guard must run outside workflow (300) and worktree (200)')
 
-  // 1) Active coordinator strips external dispatch tools + swarm_create_group while preserving swarm_dispatch_worker & general tools
+  // 1) Active coordinator strips external dispatch tools + orchestration tools (e.g. workflow_steer) + swarm_create_group while preserving swarm_dispatch_worker & general tools
   const coordTurn = await onBeforeTurnHandler({
     conversation: { id: 1, profileId: 'assistant', tags: [COORDINATOR_TAG] },
     sections: [],
@@ -3092,6 +3100,7 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
       { name: 'bash' },
       { name: 'subagent' },
       { name: 'SubagentWorkflow' },
+      { name: 'workflow_steer' },
       { name: 'swarm_create_group' },
       { name: 'swarm_dispatch_worker' },
     ],

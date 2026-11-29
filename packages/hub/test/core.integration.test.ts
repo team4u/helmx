@@ -406,10 +406,13 @@ test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名�
   await kernel.conversations.submitInput(defaultConv.id, 'check default catalog')
   await kernel.conversations.waitForIdle(defaultConv.id)
   assert.ok(loadedViaKernelTool.includes('see references/.'), '内核 load_skill 工具应经 pi-durable 真实执行并返回技能正文')
+  assert.ok(loadedViaKernelTool.includes('<skill_files>') && loadedViaKernelTool.includes('references/db-migrate.md'), 'load_skill 读取 SKILL.md 应懒附带 references 文件清单')
   const defaultCatalog = capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))!
-  for (const item of ['deploy-playbook', 'references/db-migrate.md', 'helmx-cli', 'alpha-guide', 'beta-guide', 'generative-ui']) {
-    assert.ok(defaultCatalog.includes(item))
+  for (const item of ['deploy-playbook', 'helmx-cli', 'alpha-guide', 'beta-guide', 'generative-ui']) {
+    assert.ok(defaultCatalog.includes(`- ${item}`))
   }
+  assert.equal(defaultCatalog.includes('references/db-migrate.md'), false, '<available_skills> 不应展开 references 列表')
+  assert.equal(defaultCatalog.includes('<references>'), false)
   assert.ok(!capturedRequests[0]!.systemSections.join('\n').includes('MetricGrid'))
 
   // 白名单与空数组禁用
@@ -434,8 +437,8 @@ test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名�
   await kernel.conversations.submitInput(convWhite.id, 'white turn')
   await kernel.conversations.waitForIdle(convWhite.id)
   const catW = capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))!
-  assert.ok(catW.includes('id="alpha-guide"'))
-  for (const absent of ['beta-guide', 'helmx-cli', 'managed-guide']) assert.ok(!catW.includes(`id="${absent}"`))
+  assert.ok(catW.includes('- alpha-guide'))
+  for (const absent of ['beta-guide', 'helmx-cli', 'managed-guide']) assert.ok(!catW.includes(`- ${absent}`))
 
   await host.enable('test:managed-skill')
   try {
@@ -444,7 +447,7 @@ test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名�
     faux.setResponses([captureStep()])
     await kernel.conversations.submitInput(convWhite.id, 'white after enable')
     await kernel.conversations.waitForIdle(convWhite.id)
-    assert.ok(capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))?.includes('id="managed-guide"'))
+    assert.ok(capturedRequests[0]!.systemSections.find((s) => s.includes('<available_skills>'))?.includes('- managed-guide'))
   } finally {
     await host.disable('test:managed-skill')
   }

@@ -1,6 +1,6 @@
 ---
 name: model-tiers
-description: Use when orchestrating multi-model collaboration with configured model tiers (tier/<id>)—covers task-to-tier matching, escalation ladders, cross-model blind review, fork expert consultation, and tier template management.
+description: Use when orchestrating multi-model collaboration with configured model tiers (tier/<id>)—routing, escalation, blind review, fork consultation, and templates.
 managedByPlugin: builtin:tiers
 ---
 

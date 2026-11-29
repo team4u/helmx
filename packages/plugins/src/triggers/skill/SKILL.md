@@ -1,6 +1,6 @@
 ---
 name: triggers
-description: Use when creating, listing, updating, deleting, or manually triggering periodic cron schedules or managing inbound webhook endpoints via run_action (builtin:triggers actions).
+description: Use when managing periodic cron schedules or inbound webhook endpoints via run_action (builtin:triggers actions).
 managedByPlugin: builtin:triggers
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: magpie
-description: Use when diagnosing Magpie dynamic model gateway connectivity, checking live provider/model quotas, or forcing a Magpie model catalog refresh via run_action (builtin:magpie actions).
+description: Use when diagnosing Magpie gateway connectivity, checking model quotas, or refreshing the Magpie catalog via builtin:magpie actions.
 managedByPlugin: builtin:magpie
 ---
 

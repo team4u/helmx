@@ -1,6 +1,6 @@
 ---
 name: generative-ui
-description: Use when emitting interactive cards/forms/tables (ui code blocks) in reply bodies; covers primitive Props contracts, expression evaluation, and the three action directives.
+description: Use when emitting interactive cards/forms/tables (ui code blocks) in replies; covers primitives, expressions, and action directives.
 managedByPlugin: builtin:json-render
 ---
 

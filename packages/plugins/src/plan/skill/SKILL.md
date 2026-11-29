@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Use when working in or managing read-only Plan Mode (/plan, Ctrl+.)—covers eligibility, planning tools (read, bash, run_action, ask_user, plan_save, plan_propose), self-contained draft authoring, AskDoc approval/handoff, and builtin:plan actions.
+description: Use when working in or managing read-only Plan Mode (/plan, Ctrl+.)—covers planning tools, self-contained drafts, AskDoc approval/handoff, and builtin:plan actions.
 managedByPlugin: builtin:plan
 ---
 

@@ -195,72 +195,64 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     name: 'subagent',
     replay: 'safe',
     promptGuidelines: [
-      'Use subagent for a single self-contained delegated subtask; use SubagentWorkflow for predefined multi-step/parallel graphs or gated batches, and avoid it for open-ended multi-round peer review/handoff loops (use a peer collaboration board when available).',
-      'Pass a short descriptive label (4-40 chars); in human conversations, omit background so tasks run in background and automatically steer results back when done (never poll or sleep).',
-      'Never pass background: false for isolation: "worktree" edits, shell gates, or multi-step tasks; pass distinct label values only when intentionally running duplicate independent probes.',
-      'Load load_skill({ skillId: "workflow" }) for execution-surface selection, or load_skill({ skillId: "workflow", path: "references/subagents.md" }) for full runtime, worktree, and lifecycle options.',
+      'Use subagent for one self-contained delegated subtask (use SubagentWorkflow for fixed multi-step/parallel graphs, or a peer collaboration board when available for open-ended multi-round peer collaboration).',
+      'In human conversations omit background (runs in background and auto-steers results back; never poll/sleep); never pass background: false for isolation: "worktree", gate, or multi-step work.',
     ],
     description:
-      'Spawn a subagent for one self-contained delegated task (use SubagentWorkflow for predefined multi-step/parallel graphs; not for open-ended multi-round peer collaboration). Human conversations default to background (returns runId; completion automatically steers results back to the parent, so even tasks you will later inspect, merge, or summarize should omit background); automated conversations (bot/helmx) run synchronously (background:true rejected). Never pass background: false for isolation:"worktree", gate, or multi-step work; reserve background:false strictly for quick seconds-long read-only lookups. Concurrent identical calls in the same parent conversation are rejected (pass distinct label values only for duplicate independent attempts). Supports label, agentType (Profile ID or <namespace>:<kind> external runtime; never tier/<id>), fork, nodeId, cwd, isolation:"worktree", model (\'tier/<id>\' or \'provider/model\'), effort, gate, schema, attachments, maxSubagentDepth, and resume. See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
+      'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed multi-step/parallel graphs). Human conversations default to background and auto-steer results back; automated sessions run synchronously (background:true rejected). Concurrent identical calls are rejected (pass distinct label values for parallel probes). See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
     inputSchema: {
       type: 'object',
       properties: {
-        prompt: { type: 'string', description: 'Subagent task instructions' },
-        label: { type: 'string', description: 'Short task label (4-40 chars, optional)' },
+        prompt: { type: 'string', description: 'Task instructions' },
+        label: { type: 'string', description: 'Short descriptive label (4-40 chars)' },
         agentType: {
           type: 'string',
           description:
-            "Child runtime: a native Profile ID (lowercase a-z, 0-9, hyphen; see <available_profiles>, defaults to assistant; fork inherits parent) or an external runtime '<namespace>:<kind>' claimed by a plugin. Never pass a model tier ('tier/<id>') or 'provider/model' here — use 'model' instead.",
+            "Profile ID from <available_profiles> (default assistant; fork inherits parent) or plugin external runtime '<namespace>:<kind>'. Never pass tier/<id> or provider/model here.",
         },
         nodeId: {
           type: 'string',
           minLength: 1,
           maxLength: 128,
           pattern: NODE_ID_PATTERN,
-          description:
-            'Optional target compute node ID (overrides Profile/parent node; explicit "local" switches back to the Hub host; requires cwd or a compatible Profile cwd on remote nodes; mutually exclusive with resume)',
+          description: 'Target compute node ID ("local" for Hub; mutually exclusive with resume)',
         },
         cwd: {
           type: 'string',
-          description:
-            'Absolute source repository or working directory (optional); do not pass a manually created git worktree path here to bypass isolation:"worktree"',
+          description: 'Absolute working directory override (never pass a manual git worktree path)',
         },
         fork: {
           type: 'boolean',
-          description:
-            'Fork a native child from parent completed context (default false; mutually exclusive with resume; native only; defaults to a leaf subagent with maxSubagentDepth equal to the current child depth unless maxSubagentDepth is explicitly specified)',
+          description: 'Fork from parent context (native only; mutually exclusive with resume; defaults to leaf unless maxSubagentDepth is set)',
         },
         background: {
           type: 'boolean',
-          description:
-            'Run in background (default true for human, false for automated). In human conversations, omit this for isolation:"worktree", gate, or multi-step tasks; reserve background:false strictly for seconds-long read-only queries.',
+          description: 'Run in background (default true for human, false for automated); reserve false for seconds-long read-only queries',
         },
         isolation: {
           type: 'string',
           enum: ['worktree'],
-          description:
-            'Allocate a managed Git worktree on the target node (injects <worktree_context> and tracks durable lease/cleanup); always use this for isolated code edits instead of manually running git worktree add + cwd',
+          description: 'Allocate a managed Git worktree (always use this for isolated edits instead of manual git worktree add + cwd)',
         },
-        schema: { type: 'object', description: 'Structured-output JSON Schema (optional)' },
-        gate: { type: 'string', description: 'Acceptance shell command (optional; exit != 0 fails)' },
+        schema: { type: 'object', description: 'JSON Schema for structured output' },
+        gate: { type: 'string', description: 'Acceptance shell command (exit != 0 fails)' },
         resume: { type: 'string', description: 'Prior execution.conversationId or executionId to continue' },
         model: {
           type: 'string',
-          description:
-            "Model override: semantic tier 'tier/<id>' (see <available_model_tiers>) or concrete 'provider/model' (optional; inherits the tier's preset effort unless 'effort' is explicitly set).",
+          description: "Model override: semantic tier 'tier/<id>' (see <available_model_tiers>) or 'provider/model'; inherits tier effort unless effort is set",
         },
         effort: {
           type: 'string',
           enum: [...EFFORT_LEVELS],
-          description: "Reasoning effort override (optional; overrides the tier preset when 'model' is a 'tier/<id>').",
+          description: 'Reasoning effort override (overrides tier preset)',
         },
         maxSubagentDepth: {
           type: 'number',
           minimum: 1,
           maximum: HARD_MAX_SUBAGENT_DEPTH,
-          description: `Subtree spawn-depth ceiling (1..${HARD_MAX_SUBAGENT_DEPTH}; inherits current ceiling with default ${DEFAULT_MAX_SUBAGENT_DEPTH} for non-fork spawns; fork: true defaults to a leaf at the current child depth unless maxSubagentDepth is explicitly specified)`,
+          description: `Subtree spawn-depth ceiling (1..${HARD_MAX_SUBAGENT_DEPTH}; default ${DEFAULT_MAX_SUBAGENT_DEPTH})`,
         },
-        attachments: { type: 'array', items: { type: 'string' }, description: 'Artifact IDs passed to the subagent (optional)' },
+        attachments: { type: 'array', items: { type: 'string' }, description: 'Artifact IDs passed to the subagent' },
       },
       required: ['prompt'],
       additionalProperties: false,
@@ -573,25 +565,22 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     name: 'SubagentWorkflow',
     replay: 'safe',
     promptGuidelines: [
-      'Use SubagentWorkflow when the execution graph is known up front (deterministic parallel fan-out, staged pipelines, shell gates, schemas, or replayable scripts); not for open-ended peer back-and-forth negotiation (use a peer collaboration board when available).',
-      'Read the DSL reference before writing non-trivial scripts: load_skill({ skillId: "workflow", path: "references/dsl.md" }).',
-      'Set a concise meta.name or label; for background runs, keep working and wait for the terminal steer report instead of polling.',
+      'Use SubagentWorkflow for fixed multi-step/parallel graphs, shell gates, or replayable scripts (not open-ended peer negotiation); read load_skill({ skillId: "workflow", path: "references/dsl.md" }) before writing non-trivial scripts.',
     ],
     description:
-      'Run a deterministic SubagentWorkflow JS script in the current conversation when the execution topology is fixed up front (not for open-ended peer back-and-forth negotiation). Provide exactly one of script, scriptPath, or name (or only resumeFromRunId to replay). Human conversations default to background (returns handle; completion arrives as a steer follow-up — omit background so the parent turn stays responsive); automated conversations run synchronously. See load_skill({ skillId: "workflow", path: "references/dsl.md" }).',
+      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront. Provide exactly one of script, scriptPath, or name (or only resumeFromRunId to replay). Human conversations default to background and auto-steer results back; automated sessions run synchronously.',
     inputSchema: {
       type: 'object',
       properties: {
         script: { type: 'string', description: 'Inline DSL script source' },
         scriptPath: { type: 'string', description: 'Absolute path to DSL script file' },
         name: { type: 'string', description: 'Saved workflow name' },
-        label: { type: 'string', description: 'Display label override (optional)' },
-        args: { description: 'JSON input passed as args to the script' },
-        resumeFromRunId: { type: 'string', description: 'Existing runId to replay from checkpoint (optional)' },
+        label: { type: 'string', description: 'Display label override' },
+        args: { description: 'JSON input passed as args' },
+        resumeFromRunId: { type: 'string', description: 'Existing runId to replay from checkpoint' },
         background: {
           type: 'boolean',
-          description:
-            'Run in background (default true for human, false for automated; omit in human conversations so the parent turn stays responsive and receives the terminal steer report)',
+          description: 'Run in background (default true for human, false for automated; omit in human conversations)',
         },
       },
       additionalProperties: false,
