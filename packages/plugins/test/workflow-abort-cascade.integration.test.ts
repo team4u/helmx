@@ -200,7 +200,14 @@ test('父会话 abort 级联：子树后台 run 取消、受管子会话被中�
     '父会话回合 aborted（级联由 turn_settled 触发）',
   )
 
-  // 投影：aborted run 仍在根会话分片（结果可查）。
+  // 投影：aborted run 仍在根会话分片（结果可查）；角标聚合子树 run。分片与角标是 run 终态之后的异步投影，
+  // 并行负载下（Windows 分诊块）会落后于 `runs` 已报的 aborted，因此有界等待投影收敛，而不是固定 80ms 后
+  // 立即断言；上面的不复活窗口仍为固定 80ms，不因等待而放宽。
+  await until(
+    () => readShard(env, rootId).some((r) => r.id === runId && r.status === 'aborted'),
+    '根分片含 aborted run（供 UI 查询）',
+  )
+  await until(() => readBadges(env)[String(rootId)]?.count === 1, '角标聚合根会话子树 run')
   assert.equal(readShard(env, rootId).some((r) => r.id === runId && r.status === 'aborted'), true, '根分片含 aborted run（供 UI 查询）')
   assert.equal(readBadges(env)[String(rootId)]?.count, 1, '角标聚合根会话子树 run')
 })
