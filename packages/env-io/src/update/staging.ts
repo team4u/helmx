@@ -54,6 +54,13 @@ export interface StagedRelease {
   releaseDir: string;
   /** Consumer-defined absolute entry points, validated to stay inside `releaseDir`. */
   entries: Record<string, string>;
+  /**
+   * `true` only when this call returned an existing `.complete`-marked candidate that passed
+   * revalidation (nothing was staged); `false` when the candidate was freshly built in this call
+   * (including `force`, which bypasses the cache). Consumers decide post-staging policy on it
+   * instead of inferring reuse from the release directory name.
+   */
+  reused: boolean;
 }
 
 /**
@@ -238,7 +245,7 @@ async function revalidateCachedRelease(
   }
 
   if (marker.origin !== 'npm' || layout === undefined) {
-    return { version: targetVersion, releaseDir: candidateDir, entries };
+    return { version: targetVersion, releaseDir: candidateDir, entries, reused: true };
   }
 
   for (const spec of layout.packages) {
@@ -260,7 +267,7 @@ async function revalidateCachedRelease(
     }
   }
 
-  return { version: targetVersion, releaseDir: candidateDir, entries };
+  return { version: targetVersion, releaseDir: candidateDir, entries, reused: true };
 }
 
 async function stageViaNpm(
@@ -317,7 +324,8 @@ async function stageViaNpm(
  *
  * Uses the `.complete` cache when valid (unless `force`); otherwise builds through npm
  * staging (`layout`) or the injected `stageExtractor`, renames the staging directory to
- * its final immutable location, and writes the marker.
+ * its final immutable location, and writes the marker. The result's `reused` flag states
+ * which path produced it; a marker that fails revalidation throws (never a silent fresh stage).
  */
 export async function stageRelease(
   stateDir: string,
@@ -392,7 +400,7 @@ export async function stageRelease(
     };
     await atomicWriteJson(completePath, marker, { mode: 0o600 });
 
-    return { version: targetVersion, releaseDir: candidateDir, entries };
+    return { version: targetVersion, releaseDir: candidateDir, entries, reused: false };
   } catch (error) {
     try {
       await fs.rm(stagingDir, { recursive: true, force: true });

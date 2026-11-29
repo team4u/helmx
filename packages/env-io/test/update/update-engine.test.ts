@@ -445,12 +445,14 @@ test('stageRelease: stageExtractor builds immutable candidate dir and writes .co
   assert.ok(staged.releaseDir.startsWith(path.join(dir, 'releases', '1.2.3') + path.sep));
   assert.ok(await fs.access(staged.entries['entryPath']!).then(() => true, () => false));
   assert.ok(staged.entries['cliBinDir']!.endsWith('node_modules/.bin'));
+  assert.equal(staged.reused, false, 'a freshly built candidate is never reported as reused');
   const marker = JSON.parse(await fs.readFile(path.join(dir, 'releases', '1.2.3', '.complete'), 'utf8'));
   assert.equal(marker.entries.entryPath, staged.entries['entryPath']);
   assert.equal(marker.origin, 'extractor');
 
   const staged2 = await stageRelease(dir, '1.2.3', undefined, { stageExtractor: fakeExtractor });
   assert.equal(staged2.releaseDir, staged.releaseDir); // reuses cached candidate without creating a new one
+  assert.equal(staged2.reused, true, 'a revalidated .complete hit is reported as reused');
   await assert.rejects(() => stageRelease(dir, 'bad-version', undefined, { stageExtractor: fakeExtractor }), UpgradeRejectedError);
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -555,10 +557,12 @@ test('stageRelease: force bypasses cache and creates a new candidate while prese
   // Without force: reuses cache without reinstalling
   const cached = await stageRelease(dir, '2.0.0', undefined, { stageExtractor: countingExtractor });
   assert.equal(cached.releaseDir, first.releaseDir);
+  assert.equal(cached.reused, true);
   assert.equal(extractorRuns, 0);
   // With force: installs into a new candidate dir without deleting the old one
   const forced = await stageRelease(dir, '2.0.0', undefined, { stageExtractor: countingExtractor, force: true });
   assert.equal(extractorRuns, 1);
+  assert.equal(forced.reused, false, 'force bypasses the cache, so the result is a fresh stage');
   assert.notEqual(forced.releaseDir, first.releaseDir);
   assert.ok(forced.releaseDir.startsWith(path.join(dir, 'releases', '2.0.0') + path.sep));
   assert.ok(await fs.access(first.entries['entryPath']!).then(() => true, () => false), 'previous candidate must remain intact');
@@ -567,6 +571,36 @@ test('stageRelease: force bypasses cache and creates a new candidate while prese
   assert.equal(marker.candidateDir, forced.releaseDir);
   const again = await stageRelease(dir, '2.0.0', undefined, { stageExtractor: countingExtractor });
   assert.equal(again.releaseDir, forced.releaseDir);
+  assert.equal(again.reused, true);
+  assert.equal(extractorRuns, 1);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('stageRelease: a .complete whose version disagrees with the target is not reused — a fresh candidate is staged and reported as such', { timeout: 60_000 }, async () => {
+  const dir = await tempDir('helmx-update-');
+  const first = await stageRelease(dir, '6.0.0', undefined, { stageExtractor: fakeExtractor });
+  assert.equal(first.reused, false);
+  // Tamper the marker version: the candidate on disk still matches the target, but the marker
+  // describes another release, so the cache is skipped rather than trusted.
+  const completePath = path.join(dir, 'releases', '6.0.0', '.complete');
+  const original = JSON.parse(await fs.readFile(completePath, 'utf8'));
+  await fs.writeFile(completePath, JSON.stringify({ ...original, version: '6.0.1' }), 'utf8');
+  let extractorRuns = 0;
+  const countingExtractor: typeof fakeExtractor = async (stagingDir, version) => {
+    extractorRuns += 1;
+    return fakeExtractor(stagingDir, version);
+  };
+  const fresh = await stageRelease(dir, '6.0.0', undefined, { stageExtractor: countingExtractor });
+  assert.equal(fresh.reused, false);
+  assert.equal(extractorRuns, 1);
+  assert.notEqual(fresh.releaseDir, first.releaseDir);
+  assert.ok(await fs.access(first.entries['entryPath']!).then(() => true, () => false), 'previous candidate must remain intact');
+  const marker = JSON.parse(await fs.readFile(completePath, 'utf8'));
+  assert.equal(marker.version, '6.0.0');
+  assert.equal(marker.candidateDir, fresh.releaseDir);
+  const cached = await stageRelease(dir, '6.0.0', undefined, { stageExtractor: countingExtractor });
+  assert.equal(cached.releaseDir, fresh.releaseDir);
+  assert.equal(cached.reused, true);
   assert.equal(extractorRuns, 1);
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -602,6 +636,7 @@ test('stageRelease: npm-origin cache reuse revalidates installed packages withou
   const fixture = await makeNpmReleaseCache(dir, '4.0.0');
   const staged = await stageRelease(dir, '4.0.0', NODE_LAYOUT, { fetchFn: offlineFetch });
   assert.equal(staged.releaseDir, fixture.candidateDir);
+  assert.equal(staged.reused, true, 'an npm-origin cache hit is reported as reused');
   assert.equal(staged.entries['entryPath'], path.join(fixture.nodePkgDir, 'dist', 'cli.js'));
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -725,11 +760,13 @@ test('stageRelease (npm path): downloads verified tarballs, runs npm install, re
     const marker = JSON.parse(await fs.readFile(path.join(dir, 'releases', targetVersion, '.complete'), 'utf8'));
     assert.equal(marker.origin, 'npm');
     assert.equal(marker.entries.entryPath, expectedEntry);
+    assert.equal(staged.reused, false);
 
     // Subsequent call reuses the verified .complete cache without touching network or npm.
     const cached = await stageRelease(dir, targetVersion, NODE_LAYOUT, { fetchFn: offlineFetch });
     assert.equal(cached.releaseDir, staged.releaseDir);
     assert.deepEqual(cached.entries, staged.entries);
+    assert.equal(cached.reused, true);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(pkgSrcRoot, { recursive: true, force: true });
