@@ -167,8 +167,14 @@ export function assertSiblingWorktreeDir(parentDir: string, worktreePath: string
 export function nativePathFromShellOutput(pwd: string): string {
   const trimmed = pwd.trim()
   if (process.platform !== 'win32') return trimmed
-  const match = /^\/([A-Za-z])(\/(.*))?$/.exec(trimmed)
-  if (!match) return trimmed.replaceAll('\\', '/')
+  return msysDriveViewToNative(trimmed)
+}
+
+/** `/<drive>/<tail>` (MSYS drive view) -> `<DRIVE>:\<tail>`; any other shape is returned with separators unified. */
+export function msysDriveViewToNative(pwd: string): string {
+  const match = /^\/([A-Za-z])(?:\/(.*))?$/.exec(pwd)
+  if (!match) return pwd.replaceAll('\\', '/')
+  // Group 2 excludes the leading '/' (so `C:` + `\` + tail yields exactly one separator).
   const tail = (match[2] ?? '').replaceAll('\\', '/')
   return `${match[1]!.toUpperCase()}:\\${tail.replaceAll('/', '\\')}`
 }
@@ -190,7 +196,6 @@ function msysPath(p: string): string {
   if (!match) return p.replaceAll('\\', '/')
   return `/${match[1]!.toLowerCase()}/${match[2]!.replaceAll('\\', '/')}`
 }
-
 /**
  * Spell a native path for a git config *value* that git will execute through `sh -c`
  * (diff drivers / textconv): git passes the value verbatim to the shell, where a backslash is an

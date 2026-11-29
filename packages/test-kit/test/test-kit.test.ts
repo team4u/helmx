@@ -13,6 +13,7 @@ import process from 'node:process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import * as ts from 'typescript'
+import { normalizeTargetPath } from '@helmx/protocol/browser'
 import {
   assertRejectsCode,
   deferred,
@@ -38,6 +39,7 @@ import {
   gitCanonicalPath,
   gitConfigExecutablePath,
   makeTempDir,
+  msysDriveViewToNative,
   nativePathFromShellOutput,
   removeDirSync,
   sanitizedHostEnv,
@@ -446,6 +448,14 @@ test('cross-platform path/shell helpers: real-path directory equality, sibling w
     assert.equal(shellQuotedFilePath("/tmp/o'brien/f.txt"), "'/tmp/o'\\''brien/f.txt'")
     assert.equal(gitConfigExecutablePath('/tmp/driver.sh'), '/tmp/driver.sh')
   }
+  // The dependency-free MSYS mapping must agree with the protocol oracle on every host (so the
+  // win32-only branch above is still proven on Linux CI): drive view, trailing slash, bare drive.
+  for (const shellPath of ['/c/Users/runneradmin/Temp/x/.helmx-worktrees/repo-1', '/C/', '/d', '/c/a b/c.txt', '/e/x/']) {
+    const oracle = normalizeTargetPath(shellPath, 'win32')
+    assert.ok(oracle.ok, shellPath)
+    assert.equal(msysDriveViewToNative(shellPath), oracle.path, shellPath)
+  }
+  assert.equal(msysDriveViewToNative('/mnt/c/x'), '/mnt/c/x', 'non-drive POSIX roots are returned untouched (not guessed)')
 
   // Cleanup input only adds the documented non-Linux exit (never on Linux, where the scan is authoritative).
   const base = { worktreeId: 'local:/x', deleteBranch: true }
