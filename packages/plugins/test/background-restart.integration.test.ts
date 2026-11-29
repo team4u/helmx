@@ -27,7 +27,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } fro
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -40,6 +40,7 @@ import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { type HelmxEventFrame, type PluginDefinition } from '@helmx/protocol'
 
 import { KernelRuntime } from '@helmx/kernel'
+import { isForcedKillExit, sanitizedHostEnv } from '@helmx/test-kit/node'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
@@ -47,7 +48,9 @@ import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowServ
 import { createGitTemplate, makeFauxProvider } from './helpers/plugin-test-env.js'
 
 const require = createRequire(import.meta.url)
-const PLUGINS_PKG_DIR = new URL('../', import.meta.url).pathname
+// fileURLToPath (not URL.pathname): pathname keeps a leading '/' before the drive letter on Windows
+// ('/D:/...'), which resolves to a non-existent cwd and makes spawn fail with ENOENT.
+const PLUGINS_PKG_DIR = fileURLToPath(new URL('../', import.meta.url))
 const REPO_ROOT = resolve(PLUGINS_PKG_DIR, '../..')
 const TSX_TSCONFIG_PATH = join(REPO_ROOT, 'tsconfig.dev.json')
 const PI_AI_FAUX_URL = import.meta.resolve('@earendil-works/pi-ai/providers/faux')
@@ -99,13 +102,14 @@ function spawnSeederProcess(
   const spawnArgs = SEEDER_USE_DIST ? [scriptPath] : [...tsxDirectArgs(), scriptPath]
   return spawn(process.execPath, spawnArgs, {
     cwd: PLUGINS_PKG_DIR,
-    env: {
-      PATH: process.env.PATH ?? '',
+    // sanitizedHostEnv (not a PATH-only env): Windows children need SystemRoot/etc. from the host
+    // environment to start at all; only host-managed HELMX_* vars are stripped.
+    env: sanitizedHostEnv({
       HOME: scriptDir,
       ...(SEEDER_USE_DIST ? {} : { TSX_TSCONFIG_PATH }),
       HELMX_WATCHDOG_INTERVAL_MS: '0',
       ...env,
-    },
+    }),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
@@ -267,10 +271,12 @@ async function getSharedSigkillSeed(): Promise<{ dataDir: string; childId: numbe
             if (m) childId = Number(m[1])
           })
           child!.stderr!.on('data', (d: Buffer) => { err += d.toString() })
-          child!.on('exit', (code, signal) => {
-            // 自杀式 process.kill(SIGKILL)：Node 子进程回调里报 code=137/signal=null，内核语义等价 SIGKILL。
-            if (signal !== 'SIGKILL' && code !== 137) reject(new Error(`seeder 必须死于 SIGKILL（实际 code=${code} signal=${signal}）：${out}${err}`.slice(0, 2000)))
-            else resolve()
+          child!.on('close', (code, signal) => {
+            // 自杀式 process.kill(SIGKILL)：POSIX 报 code=137/signal=null；Windows 走 TerminateProcess（code=1），
+            // 仅当已收到 CHILD= 就绪行（其后唯一语句就是自杀）才认定为强杀。
+            if (!isForcedKillExit({ code, signal }, { readySeen: /CHILD=\d+/.test(out) })) {
+              reject(new Error(`seeder 必须死于 SIGKILL（实际 code=${code} signal=${signal}）：${out}${err}`.slice(0, 2000)))
+            } else resolve()
           })
           child!.on('error', reject)
         }),
@@ -549,8 +555,8 @@ process.kill(process.pid, 'SIGKILL')
             }
           })
           child!.stderr!.on('data', (d: Buffer) => { err += d.toString() })
-          child!.on('exit', (code, signal) => {
-            if (signal === 'SIGKILL' || code === 137) resolve()
+          child!.on('close', (code, signal) => {
+            if (isForcedKillExit({ code, signal }, { readySeen: /CHILD=\d+,RUN=\S+/.test(out) })) resolve()
             else reject(new Error(`sync seeder exit code=${code} signal=${signal}: ${out}${err}`.slice(0, 2000)))
           })
           child!.on('error', reject)
@@ -760,8 +766,8 @@ process.kill(process.pid, 'SIGKILL')
           if (m) childId = Number(m[1])
         })
         child!.stderr!.on('data', (d: Buffer) => { err += d.toString() })
-        child!.on('exit', (code, signal) => {
-          if (signal === 'SIGKILL' || code === 137) resolve()
+        child!.on('close', (code, signal) => {
+          if (isForcedKillExit({ code, signal }, { readySeen: /CHILD=\d+,RUN=\S+/.test(out) })) resolve()
           else reject(new Error(`wt seeder exit code=${code} signal=${signal}: ${out}${err}`.slice(0, 2000)))
         })
         child!.on('error', reject)

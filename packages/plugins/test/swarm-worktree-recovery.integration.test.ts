@@ -39,6 +39,9 @@ import {
   type CollabGroupRecord,
 } from '../src/swarm.js'
 
+/** Process-occupancy scanning (Linux /proc only) is the only way to prove a worktree has zero usage. */
+const supportsWorktreeProcessScan = process.platform === 'linux'
+
 describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { concurrency: 2, timeout: 60_000 }, () => {
   const gitTemplate = createGitTemplate()
   after(() => gitTemplate.cleanup(), { timeout: 60_000 })
@@ -101,7 +104,7 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       writeSync(1, 'SEED_RESULT=' + JSON.stringify({ coordId: coord.id, groupId, workerId: worker.workerConversationId }) + '\\n')
       process.kill(process.pid, 'SIGKILL')
     `
-    const { stdout } = await spawnSigkillSeeder(t, root, 'seed-worker-kill.mjs', seederScript)
+    const { stdout } = await spawnSigkillSeeder(t, root, 'seed-worker-kill.mjs', seederScript, /^SEED_RESULT=/m)
     const seedLine = stdout
       .split(/\r?\n/)
       .find((line) => line.startsWith('SEED_RESULT='))
@@ -180,11 +183,26 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       assert.equal(reports.length, 1)
       assert.match(JSON.stringify(reports[0]!.data ?? ''), /\[done\] @coder/)
 
-      await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId: seeded.groupId })
+      const closed = (await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId: seeded.groupId })) as {
+        uncleanedWorktrees?: Array<{ worktreeId: string }>
+      }
       const inspectedAfterClose = (await app.kernel.plugins.invokeAction('builtin:worktree', 'inspect_worktree', {
         worktreeId: preCoder.worktreeId,
-      })) as { exists: boolean }
-      assert.equal(inspectedAfterClose.exists, false)
+      })) as { exists: boolean; record?: { hold?: unknown } }
+      if (supportsWorktreeProcessScan) {
+        assert.equal(inspectedAfterClose.exists, false)
+        assert.equal(closed.uncleanedWorktrees, undefined)
+      } else {
+        // No process-occupancy scan (Linux /proc only): close_group fails closed. It releases the hold,
+        // reports the member in uncleanedWorktrees and keeps the directory instead of pretending zero usage.
+        assert.equal(inspectedAfterClose.exists, true, 'fail-closed close_group must keep the worktree directory')
+        assert.equal(inspectedAfterClose.record?.hold, undefined, 'close_group must still release the hold on fail-closed platforms')
+        assert.deepEqual(
+          closed.uncleanedWorktrees?.map((w) => w.worktreeId),
+          [preCoder.worktreeId],
+          'close_group must report the kept worktree in uncleanedWorktrees',
+        )
+      }
       assert.equal(app.kernel.conversations.getConversation(seeded.coordId).tags.includes(ARCHIVED_COORDINATOR_TAG), true)
       assert.equal(app.kernel.conversations.getConversation(seeded.coordId).tags.includes(COORDINATOR_TAG), false)
       assert.equal(app.kernel.conversations.getConversation(seeded.workerId).tags.includes(ARCHIVED_WORKER_TAG), true)

@@ -21,11 +21,12 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { after, describe, test } from 'node:test'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError, type AgentSpawnRequest, type HelmxEventFrame } from '@helmx/protocol'
 import { KernelRuntime, startHub } from '@helmx/kernel'
+import { isForcedKillExit, registerClosableTempDir } from '@helmx/test-kit/node'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
@@ -48,7 +49,9 @@ import {
 } from './helpers/plugin-test-env.js'
 
 const require = createRequire(import.meta.url)
-const PLUGINS_PKG_DIR = new URL('../', import.meta.url).pathname
+// fileURLToPath (not URL.pathname): pathname keeps a leading '/' before the drive letter on Windows
+// ('/D:/...'), which resolves to a non-existent cwd and makes spawn fail with ENOENT.
+const PLUGINS_PKG_DIR = fileURLToPath(new URL('../', import.meta.url))
 const REPO_ROOT = resolve(PLUGINS_PKG_DIR, '../..')
 const TSX_TSCONFIG_PATH = join(REPO_ROOT, 'tsconfig.dev.json')
 const PI_AI_FAUX_URL = import.meta.resolve('@earendil-works/pi-ai/providers/faux')
@@ -142,9 +145,16 @@ async function runCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: n
   })
 }
 
+/**
+ * Seeder child that self-kills with SIGKILL right after printing a ready marker matched by
+ * `readyPattern` (Windows: TerminateProcess reports code=1/signal=null, so the marker is the only
+ * evidence that the exit was the kill rather than an earlier crash). Waits for `close` so stdout is
+ * fully drained before the marker is checked.
+ */
 async function spawnSigkillSeeder(
   seedDir: string,
   scriptBody: string,
+  readyPattern: RegExp,
   extraEnv: Record<string, string>,
 ): Promise<string> {
   const scriptPath = join(seedDir, SEEDER_USE_DIST ? 'seeder.mjs' : 'seeder.mts')
@@ -170,8 +180,8 @@ async function spawnSigkillSeeder(
       child.stderr.on('data', (d: Buffer) => {
         err += d.toString('utf8')
       })
-      child.on('exit', (code, signal) => {
-        if (signal === 'SIGKILL' || code === 137) resolve(out)
+      child.on('close', (code, signal) => {
+        if (isForcedKillExit({ code, signal }, { readySeen: readyPattern.test(out) })) resolve(out)
         else reject(new Error(`seeder 未以 SIGKILL 结束（code=${code} signal=${signal}）:\n${out}\n${err}`))
       })
       child.on('error', reject)
@@ -427,6 +437,7 @@ await kernel.kvStore.flush()
 await new Promise((r) => process.stdout.write('RUN=' + runId + ',CHILD=' + childId + '\\n', r))
 process.kill(process.pid, 'SIGKILL')
 `,
+    /^RUN=[^\s,]+,CHILD=\d+\r?$/m,
     { HELMX_DATA_DIR: dataDir, HELMX_REPO_DIR: repoDir },
   )
 
@@ -683,6 +694,7 @@ await kernel.kvStore.flush()
 await new Promise((r) => process.stdout.write('RUN=' + run.id + '\\n', r))
 process.kill(process.pid, 'SIGKILL')
 `,
+    /^RUN=[^\s]+\r?$/m,
     { HELMX_DATA_DIR: dataDir },
   )
 
@@ -1282,9 +1294,14 @@ test('安全红线：crashRecoveries > 3 熔断、配置校验与 HELMX_AUTO_REC
     else process.env.HELMX_AUTO_RECOVER = prevEnv
   }
 
-  const cfgDir = useTempDir(t, 'helmx-cfg-invalid-')
+  // Close BEFORE removing the dir (Windows EBUSY on open SQLite handles; a failing after hook makes
+  // node:test skip the remaining hooks and leak fs.watch handles).
+  let kCfg: KernelRuntime | undefined
+  const cfgDir = await registerClosableTempDir(t, 'helmx-cfg-invalid-', async () => {
+    await kCfg?.close()
+  })
   const fauxCfg = makeFauxProvider()
-  const kCfg = await KernelRuntime.open({
+  kCfg = await KernelRuntime.open({
     buildProvider: createPluginBuildProvider(),
     dataDir: cfgDir,
     cwd: cfgDir,
@@ -1292,9 +1309,6 @@ test('安全红线：crashRecoveries > 3 熔断、配置校验与 HELMX_AUTO_REC
     providers: [fauxCfg.provider],
     autoResume: false,
   })
-  t.after(async () => {
-    await kCfg.close().catch(() => {})
-  }, { timeout: 60_000 })
   await kCfg.plugins.register(createWorkflowPlugin())
   await assert.rejects(
     () => kCfg.plugins.setConfig('builtin:workflow', { autoRecoverOnRestart: 'not-a-boolean' as unknown as boolean }),

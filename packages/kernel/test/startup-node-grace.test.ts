@@ -27,6 +27,7 @@ import {
   createNodeDaemon,
   type NodeDaemon,
 } from '@helmx/node'
+import { isForcedKillExit } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { startHub } from '../src/http/index.js'
 import { waitForNodesOnline } from '../src/runtime/node-join-grace.js'
@@ -320,7 +321,12 @@ process.kill(process.pid, 'SIGKILL')
   })
 })
 
-/** Spawn a child running `scriptBody` via built `dist/` (or tsx fallback); resolve stdout on SIGKILL, fail otherwise. */
+/**
+ * Spawn a child running `scriptBody` via built `dist/` (or tsx fallback); resolve stdout on a forced
+ * kill, fail otherwise. The seeder prints its `NODE_TOKEN=...` ready line and then self-kills with
+ * SIGKILL as its very last statement, so on Windows (TerminateProcess: code=1, signal=null) the
+ * ready line is the evidence that the exit was the kill and not an earlier crash.
+ */
 function spawnSigkillSeeder(scriptBody: string, extraEnv: Record<string, string>): Promise<string> {
   const ext = SEEDER_USE_DIST ? 'mjs' : 'mts'
   const scriptPath = join(rootDir, `seeder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`)
@@ -338,14 +344,16 @@ function spawnSigkillSeeder(scriptBody: string, extraEnv: Record<string, string>
   return new Promise<string>((resolve, reject) => {
     let out = ''
     let err = ''
+    let readySeen = false
     child.stdout?.on('data', (chunk: Buffer) => {
       out += chunk.toString('utf-8')
+      if (out.includes('NODE_TOKEN=')) readySeen = true
     })
     child.stderr?.on('data', (chunk: Buffer) => {
       err += chunk.toString('utf-8')
     })
     child.on('exit', (code, signal) => {
-      if (signal === 'SIGKILL' || code === 137) resolve(out)
+      if (isForcedKillExit({ code, signal }, { readySeen })) resolve(out)
       else reject(new Error(`seeder 未以 SIGKILL 结束（code=${code} signal=${signal}）:\n${out}\n${err}`))
     })
     child.on('error', reject)

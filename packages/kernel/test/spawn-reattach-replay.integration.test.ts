@@ -20,15 +20,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { TranscriptContext } from '@earendil-works/pi-ai'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type AgentExecutionInfo, type AgentGateResult } from '@helmx/protocol'
+import { isForcedKillExit, sanitizedHostEnv, registerClosableTempDir } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
 
 const require = createRequire(import.meta.url)
-const KERNEL_DIR = new URL('../', import.meta.url).pathname
+// fileURLToPath (not URL.pathname): pathname keeps a leading '/' before the drive letter on Windows
+// ('/D:/...'), which resolves to a non-existent cwd and makes spawn fail with ENOENT.
+const KERNEL_DIR = fileURLToPath(new URL('../', import.meta.url))
 const REPO_ROOT = join(KERNEL_DIR, '..', '..')
 const SEEDER_USE_DIST =
   existsSync(join(REPO_ROOT, 'packages/protocol/dist/index.js')) &&
@@ -92,11 +95,9 @@ async function runSeederUntilSigkill(
   const spawnArgs = SEEDER_USE_DIST ? [seederPath] : [...tsxDirectArgs(), seederPath]
   const child = spawn(process.execPath, spawnArgs, {
     cwd: KERNEL_DIR,
-    env: {
-      PATH: process.env.PATH ?? '',
-      HOME: seedDir,
-      HELMX_DATA_DIR: dataDir,
-    },
+    // sanitizedHostEnv (not a PATH-only env): Windows children need SystemRoot/etc. from the host
+    // environment to start at all; only host-managed HELMX_* vars are stripped.
+    env: sanitizedHostEnv({ HOME: seedDir, HELMX_DATA_DIR: dataDir }),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   try {
@@ -114,8 +115,9 @@ async function runSeederUntilSigkill(
       child.stderr?.on('data', (chunk: Buffer) => {
         stderr += chunk.toString()
       })
-      child.on('exit', (code, signal) => {
-        if (killedByParent && (signal === 'SIGKILL' || code === 137)) {
+      child.on('close', (code, signal) => {
+        // Parent-issued kill: POSIX reports SIGKILL, Windows TerminateProcess reports code=1.
+        if (killedByParent && isForcedKillExit({ code, signal }, { killedByParent: true })) {
           resolve()
           return
         }
@@ -147,8 +149,12 @@ async function runSeederUntilSigkill(
 }
 
 test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid ID, wrong parent, and concurrent lock', { timeout: 60_000 }, async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'helmx-reattach-boundary-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
+  // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
+  const runtimes: KernelRuntime[] = []
+  const dir = await registerClosableTempDir(t, 'helmx-reattach-boundary-', async () => {
+    for (const runtime of runtimes) await runtime.close().catch(() => {})
+  })
 
   const { models, faux } = createFaux()
   const runtime = await KernelRuntime.open({
@@ -157,7 +163,7 @@ test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid 
     model: 'faux/faux-1',
     models,
   })
-  t.after(() => runtime.close().catch(() => {}), { timeout: 60_000 })
+  runtimes.push(runtime)
 
   // First spawn a real child conversation
   faux.setResponses([fauxAssistantMessage('initial child done')])
@@ -344,8 +350,12 @@ test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid 
 
 test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; unsafe never replays', { timeout: 60_000 }, async (t) => {
   // ---- A) Replay replay: 'safe' plugin tool after graceful runtime.close() ----
-  const closeDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-replay-close-'))
-  t.after(() => rmSync(closeDir, { recursive: true, force: true }))
+  // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
+  // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
+  const runtimes: KernelRuntime[] = []
+  const closeDir = await registerClosableTempDir(t, 'helmx-plugin-replay-close-', async () => {
+    for (const runtime of runtimes) await runtime.close().catch(() => {})
+  })
 
   let firstCalls = 0
   let enteredSafe!: () => void
@@ -414,7 +424,7 @@ test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; un
     models: m2,
     autoResume: false,
   })
-  t.after(() => r2.close().catch(() => {}), { timeout: 60_000 })
+  runtimes.push(r2)
   await r2.plugins.register({
     id: 'test:replay-close',
     name: 'Replayable plugin tool',
@@ -447,7 +457,7 @@ test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; un
   t.after(() => {
     rmSync(seedDir, { recursive: true, force: true })
     rmSync(killDir, { recursive: true, force: true })
-  })
+  }, { timeout: 60_000 })
   const safeMarker = join(killDir, 'safe_runs.txt')
   const unsafeMarker = join(killDir, 'unsafe_runs.txt')
 
@@ -589,8 +599,14 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
   } as Record<string, unknown>
 
   // ---- Scenario 1: with schema + gate, close() while safe plugin tool runs, call register_structured_output and pass gate after restart ----
-  const dir1 = mkdtempSync(join(tmpdir(), 'helmx-reattach-close-schema-'))
-  t.after(() => rmSync(dir1, { recursive: true, force: true }))
+  // Runtimes are closed BEFORE their dirs are removed, in one hook per dir (Windows: EBUSY on open
+  // SQLite handles, and a failing after hook makes node:test skip the remaining hooks).
+  const runtimes: KernelRuntime[] = []
+  const closeAll = async () => {
+    for (const runtime of runtimes) await runtime.close().catch(() => {})
+  }
+
+  const dir1 = await registerClosableTempDir(t, 'helmx-reattach-close-schema-', closeAll)
   const childDir1 = join(dir1, 'work-1')
   mkdirSync(childDir1, { recursive: true })
   writeFileSync(join(childDir1, 'gate-ok.txt'), 'ok\n', 'utf8')
@@ -611,6 +627,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     models: m1a,
     autoResume: false,
   })
+  runtimes.push(r1a)
   await r1a.plugins.register({
     id: 'test:pause-helper',
     name: 'Pause tool',
@@ -670,7 +687,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     models: m1b,
     autoResume: false,
   })
-  t.after(() => r1b.close().catch(() => {}), { timeout: 60_000 })
+  runtimes.push(r1b)
   await r1b.plugins.register({
     id: 'test:pause-helper',
     name: 'Pause tool',
@@ -710,8 +727,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
   assert.equal(r1b.conversations.listConversations().length, 2, 'reattach must not create an extra child conversation')
 
   // ---- Scenario 2: register_structured_output already committed before crash; post-restart emits plain text only, accepted backfill skips follow-up prompt ----
-  const dir2 = mkdtempSync(join(tmpdir(), 'helmx-reattach-close-prefilled-'))
-  t.after(() => rmSync(dir2, { recursive: true, force: true }))
+  const dir2 = await registerClosableTempDir(t, 'helmx-reattach-close-prefilled-', closeAll)
   let enteredSecondTool!: () => void
   const waitSecondTool = new Promise<void>((resolve) => {
     enteredSecondTool = resolve
@@ -729,6 +745,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     models: m2a,
     autoResume: false,
   })
+  runtimes.push(r2a)
   await r2a.plugins.register({
     id: 'test:prefill-pause',
     name: 'Post-structured pause',
@@ -783,7 +800,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     models: m2b,
     autoResume: false,
   })
-  t.after(() => r2b.close().catch(() => {}), { timeout: 60_000 })
+  runtimes.push(r2b)
   await r2b.plugins.register({
     id: 'test:prefill-pause',
     name: 'Post-structured pause',
@@ -810,8 +827,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
   assert.equal(await countUserEntries(r2b, childId2), 1)
 
   // ---- Scenario 3: interrupted during :schema-heal follow-up turn; reattach deduplicates :schema-heal idempotently (zero duplicate prompt) ----
-  const dir3 = mkdtempSync(join(tmpdir(), 'helmx-reattach-close-heal-'))
-  t.after(() => rmSync(dir3, { recursive: true, force: true }))
+  const dir3 = await registerClosableTempDir(t, 'helmx-reattach-close-heal-', closeAll)
   let enteredHealTool!: () => void
   const waitHealTool = new Promise<void>((resolve) => {
     enteredHealTool = resolve
@@ -829,6 +845,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     models: m3a,
     autoResume: false,
   })
+  runtimes.push(r3a)
   await r3a.plugins.register({
     id: 'test:heal-pause',
     name: 'Pause during heal',
@@ -885,7 +902,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     models: m3b,
     autoResume: false,
   })
-  t.after(() => r3b.close().catch(() => {}), { timeout: 60_000 })
+  runtimes.push(r3b)
   await r3b.plugins.register({
     id: 'test:heal-pause',
     name: 'Pause during heal',
@@ -911,8 +928,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
   assert.equal(await countUserEntries(r3b, childId3), 2, 'exactly one helmx.input for initial turn and one for :schema-heal (zero duplicates)')
 
   // ---- Scenario 4: plain-text turn already persisted before close() (in-memory lastAssistant unpopulated); reattach reads text directly and runs gate ----
-  const dir4 = mkdtempSync(join(tmpdir(), 'helmx-reattach-close-plain-'))
-  t.after(() => rmSync(dir4, { recursive: true, force: true }))
+  const dir4 = await registerClosableTempDir(t, 'helmx-reattach-close-plain-', closeAll)
   writeFileSync(join(dir4, 'plain-gate.txt'), 'pass\n', 'utf8')
   const { models: m4a, faux: f4a } = createFaux()
   const r4a = await KernelRuntime.open({
@@ -922,6 +938,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     models: m4a,
     autoResume: true,
   })
+  runtimes.push(r4a)
   f4a.setResponses([fauxAssistantMessage('PRE_RESTART_PLAIN_TEXT')])
   let childId4 = 0
   const plainFirst = await r4a.agentSpawn.spawnAgent({
@@ -946,7 +963,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     models: m4b,
     autoResume: true,
   })
-  t.after(() => r4b.close().catch(() => {}), { timeout: 60_000 })
+  runtimes.push(r4b)
   let plainGate: AgentGateResult | undefined
   const reattachedPlain = await r4b.agentSpawn.spawnAgent({
     parentConversationId: 1,
@@ -972,7 +989,7 @@ test('spawnAgent(requestId + reattach.conversationId) recovers in-place across S
   t.after(() => {
     rmSync(seedDir, { recursive: true, force: true })
     rmSync(dir, { recursive: true, force: true })
-  })
+  }, { timeout: 60_000 })
   const childWorkDir = join(dir, 'child-workspace')
   const childWorkPost = join(dir, 'work-post')
   mkdirSync(childWorkDir, { recursive: true })
