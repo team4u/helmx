@@ -8,6 +8,7 @@
  */
 import {
   CONVERSATION_CORE_OPERATIONS,
+  CONVERSATION_STATUSES,
   type ConversationBulkDeleteResponse,
   type ConversationSummary,
 } from '@helmx/protocol'
@@ -27,6 +28,7 @@ import {
   printResult,
   resolveConversationTarget,
   resolveConversationTargets,
+  validateEnum,
   validateOutputPathFlag,
   writeDownloadedOutput,
 } from './shared.js'
@@ -64,7 +66,7 @@ const LIST_SPEC = CONVERSATION_CRUD_OPERATIONS.find((op) => op.key === 'conversa
 
 const LIST_FLAG_HELP: Readonly<Record<string, string>> = {
   profile: 'filter by profileId',
-  status: 'filter by status (working|blocked|done|idle|error)',
+  status: `filter by status (${CONVERSATION_STATUSES.join('|')})`,
   tag: 'filter by tag',
   'owned-by': 'filter by ownership (human|helmx; defaults to human unless --all, --parent, --tag, or --top-level=false is given)',
   'top-level': 'filter top-level conversations only (pass --top-level=false to include child conversations)',
@@ -262,12 +264,7 @@ export function conversationCrudCommands(): CommandSpec[] {
             query.set('all', '1')
           }
           if (profile !== undefined) query.set('profileId', profile)
-          if (status !== undefined) {
-            if (!['working', 'blocked', 'done', 'idle', 'error'].includes(status)) {
-              throw new CliError(`--status must be working|blocked|done|idle|error, got "${status}"`, 'invalid_flag_value')
-            }
-            query.set('status', status)
-          }
+          if (status !== undefined) query.set('status', validateEnum(status, CONVERSATION_STATUSES, 'status'))
           if (tag !== undefined) query.set('tag', tag)
           if (ownedBy !== undefined) {
             if (ownedBy !== 'human' && ownedBy !== 'helmx') {

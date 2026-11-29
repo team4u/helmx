@@ -211,6 +211,48 @@ test('conversations watch: error settle exits 1, not-found, stream_closed, --tim
   assert.match(human.out, /settled: error/)
 })
 
+test('conversations watch: a status outside the protocol enum is never accepted (upsert ignored; snapshot entry treated as absent)', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-test-')
+  const conv = makeConversationSummary({ id: 13, title: 'odd', status: 'working' })
+  const upsert = (seq: number, conversation: Record<string, unknown>) =>
+    `event: conversation.upsert\ndata: ${JSON.stringify({ seq, event: { type: 'conversation.upsert', conversation } })}\n\n`
+  const hub = await startMockHub(
+    {
+      'GET /api/events': (_body, _req, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`event: snapshot\ndata: ${JSON.stringify({ bootId: 'b1', seq: 5, conversations: [conv], pendingAsks: [], plugins: [] })}\n\n`)
+        res.write(upsert(6, { ...conv, status: 'paused' }))
+        res.write(upsert(7, { ...conv, status: 'done' }))
+        res.end()
+        return null
+      },
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  const human = await runCliCaptured(['conversations', 'watch', '13'], env)
+  assert.equal(human.code, 0, human.err)
+  assert.doesNotMatch(human.out, /paused/)
+  assert.match(human.out, /status: working -> done/)
+  assert.match(human.out, /settled: done/)
+
+  const unknownSnapshot = await startMockHub(
+    {
+      'GET /api/events': (_body, _req, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`event: snapshot\ndata: ${JSON.stringify({ bootId: 'b1', seq: 5, conversations: [{ ...conv, status: 'paused' }], pendingAsks: [], plugins: [] })}\n\n`)
+        res.end()
+        return null
+      },
+    },
+    { autoRegisterCleanup: t },
+  )
+  const rejected = await runCliCaptured(['conversations', 'watch', '13', '--json'], makeCliEnv(unknownSnapshot.url, dir))
+  assert.equal(rejected.code, 1)
+  assert.equal(parseCliError(rejected).code, 'conversation_not_found')
+})
+
 test('conversations watch: settles while the SSE connection stays open (no res.end), and the client disconnects', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 11, title: 'deploy', status: 'working' })

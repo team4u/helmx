@@ -1,7 +1,7 @@
 /**
  * SSE streaming watch commands (`events watch` and `conversations watch`).
  */
-import { isPlainObject, type ConversationStatus } from '@helmx/protocol'
+import { isConversationStatus, isPlainObject, type ConversationStatus } from '@helmx/protocol'
 import { flagValue } from '../args.js'
 import { CliError } from '../errors.js'
 import { watchJsonSse } from '../stream.js'
@@ -16,12 +16,6 @@ interface WatchedConversationSnapshot extends ConversationTimingInput {
   status: ConversationStatus
   doing?: string
   lastError?: string
-}
-
-const VALID_CONVERSATION_STATUSES = new Set<string>(['working', 'blocked', 'done', 'idle', 'error'])
-
-function isConversationStatus(value: unknown): value is ConversationStatus {
-  return typeof value === 'string' && VALID_CONVERSATION_STATUSES.has(value)
 }
 
 function asWatchedConversationSnapshot(raw: unknown): WatchedConversationSnapshot | undefined {
