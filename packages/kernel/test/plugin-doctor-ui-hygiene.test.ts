@@ -236,6 +236,22 @@ test('doctorPluginDir: each UI/CSS hygiene violation fails the client check with
       expectedRule: 'no-raw-control-class',
     },
     {
+      id: 'ext-bad-legacy-modal-shell',
+      tsx: `export function MainScreen() {
+  return (
+    <div className="modal-backdrop">
+      <div className="modal modal-confirm">
+        <h2 className="modal-title">Title</h2>
+        <div className="modal-body modal-fullscreen">Body</div>
+      </div>
+    </div>
+  )
+}
+`,
+      expectedLocation: 'client/index.tsx:3:no-raw-control-class',
+      expectedRule: 'no-raw-control-class',
+    },
+    {
       id: 'ext-bad-legacy-card-kbd',
       tsx: `export function MainScreen() {
   return (
@@ -354,6 +370,11 @@ export function EdgeCorpus({ active, variant, suffix }: { active: boolean; varia
       </div>
       <div className="modal-header custom-header" />
       <div className="modal-footer" />
+      <div className="modal-backdrop custom-backdrop" />
+      <div className="modal modal-confirm" />
+      <h2 className="modal-title">Title</h2>
+      <div className="modal-body" />
+      <div className="modal modal-fullscreen" />
       <div className="dropdown-panel" />
       <kbd className="kbd-hint">Esc</kbd>
       <div className="card" />
@@ -379,7 +400,7 @@ export function EdgeCorpus({ active, variant, suffix }: { active: boolean; varia
   const zeroDepEdge = scanPluginTsxUiHygiene('client/edge.tsx', edgeCorpus);
   const astEdge = analyzeUiSource(ts, 'client/edge.tsx', edgeCorpus).violations;
   assert.deepEqual(zeroDepEdge, astEdge, 'zero-dep scanner must match AST scanner exactly on legacy edge corpus');
-  assert.equal(zeroDepEdge.length, 12, `expected 12 intrinsic legacy violations, got ${zeroDepEdge.length}`);
+  assert.equal(zeroDepEdge.length, 17, `expected 17 intrinsic legacy violations, got ${zeroDepEdge.length}`);
 
   const repoFiles = collectSourceUiFiles(repoRoot);
   assert.ok(repoFiles.length > 0, 'expected repo UI files for cross-validation');

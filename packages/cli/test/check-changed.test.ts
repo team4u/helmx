@@ -1288,6 +1288,11 @@ export function LegacyBad({ active }: { active: boolean }) {
       </div>
       <div className="modal-header custom-header" />
       <div className="modal-footer" />
+      <div className="modal-backdrop custom-backdrop" />
+      <div className="modal modal-confirm" />
+      <h2 className="modal-title">Title</h2>
+      <div className="modal-body" />
+      <div className="modal modal-fullscreen" />
       <div className="dropdown-panel" />
       <kbd className="kbd-hint">Esc</kbd>
       <div className="card jr-accordion" />
@@ -1319,6 +1324,11 @@ export function LegacyBad({ active }: { active: boolean }) {
       { line: 14, rule: 'no-raw-control-class' },
       { line: 15, rule: 'no-raw-control-class' },
       { line: 16, rule: 'no-raw-control-class' },
+      { line: 17, rule: 'no-raw-control-class' },
+      { line: 18, rule: 'no-raw-control-class' },
+      { line: 19, rule: 'no-raw-control-class' },
+      { line: 20, rule: 'no-raw-control-class' },
+      { line: 21, rule: 'no-raw-control-class' },
     ],
   )
 
@@ -1332,6 +1342,7 @@ export function LegacyClean({ active, variant, suffix }: { active: boolean; vari
       <div className="plan-draft-card hub-update-card" />
       <div className="section-flat-title form-grid-value" />
       <div className="mermaid-modal-header custom-modal-footer" />
+      <div className="preview-modal-body mermaid-modal-actions hub-changelog-modal" />
       <div className="popover-kbd-hint my-dropdown-panel my-tabs-bar my-kv-list" />
       <button type="button" className="my-tab-btn tab-btn-active">Scoped</button>
       <div className={\`overview-\${active ? 'card' : 'row'}\`} />
@@ -1345,7 +1356,7 @@ export function LegacyClean({ active, variant, suffix }: { active: boolean; vari
           <TabsTrigger value="a" className="tab-btn">Tab</TabsTrigger>
         </TabsList>
       </Tabs>
-      <ModalDialog open={false} onClose={() => {}} title="Title" className="modal-header">
+      <ModalDialog open={false} onClose={() => {}} title="Title" className="modal-backdrop modal modal-fullscreen">
         <Kbd className="kbd-hint">Esc</Kbd>
       </ModalDialog>
     </div>

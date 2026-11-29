@@ -9,9 +9,10 @@
  *   2. `no-search-input`: `<input type="search">` forbidden;
  *   3. `no-ui-emoji`: UI Emoji in JSX text or string/template literals (excluding comments & imports) forbidden;
  *   4. `no-raw-control-class`: raw `.btn` / `.btn-*` / `.input` / `.input-sm` and retired legacy container/modal/tab/kbd
- *      class tokens (`section-flat`, `form-grid`, `kv-list`, `tabs-bar`, `tab-btn`, `modal-header`, `modal-footer`,
- *      `dropdown-panel`, `kbd-hint`, `card`) forbidden on intrinsic lowercase JSX elements (`<button>`, `<input>`, `<a>`,
- *      `<div>`, `<span>`, `<kbd>`, ...);
+ *      class tokens (`section-flat`, `form-grid`, `kv-list`, `tabs-bar`, `tab-btn`, the whole legacy `modal` / `modal-*`
+ *      vocabulary — `modal-backdrop`, `modal-confirm`, `modal-header`, `modal-title`, `modal-body`, `modal-footer`,
+ *      `modal-fullscreen` —, `dropdown-panel`, `kbd-hint`, `card`) forbidden on intrinsic lowercase JSX elements (`<button>`,
+ *      `<input>`, `<a>`, `<div>`, `<span>`, `<kbd>`, ...);
  *   5. `hover-media-gate`: `:hover` CSS rule outside `@media (hover: hover)` or `@media (hover: none)` forbidden.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -34,8 +35,10 @@ export interface PluginUiHygieneViolation {
 const UI_EMOJI_PATTERN =
   /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|[\u{1F1E6}-\u{1F1FF}]{2}|[0-9#*]\uFE0F?\u20E3|[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2764}])/u;
 
+// Bare `modal` / `modal-*` is SDK-reserved (legacy Dialog/AlertDialog vocabulary superseded by ModalDialog);
+// domain classes must carry their own prefix (e.g. `preview-modal-body`, `mermaid-modal-header`). Mirrors scripts/lib/ui-hygiene.mjs.
 const RAW_CONTROL_CLASS_TOKEN_RE =
-  /^(?:btn(?:-[a-z0-9_-]+)?|input(?:-sm)?|section-flat|form-grid|kv-list|tabs-bar|tab-btn|modal-header|modal-footer|dropdown-panel|kbd-hint|card)$/;
+  /^(?:btn(?:-[a-z0-9_-]+)?|input(?:-sm)?|section-flat|form-grid|kv-list|tabs-bar|tab-btn|modal(?:-[a-z0-9_-]+)?|dropdown-panel|kbd-hint|card)$/;
 const TEMPLATE_EXPR_PLACEHOLDER = '___expr___';
 
 // ---------------------------------------------------------------------------

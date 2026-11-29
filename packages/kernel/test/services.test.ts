@@ -563,6 +563,8 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
     '.helmx-toolbar-pill',
     '.section-flat',
     '.modal-header',
+    '.modal-backdrop',
+    '.modal-fullscreen',
     '.kbd-hint',
     '<EmptyState compact|prominent>',
     '<LoadingState>',
