@@ -23,11 +23,17 @@ const DEFAULT_LOG_READ_MAX_BYTES = 1_000_000;
 const MAX_STALE_BREAK_ATTEMPTS = 8;
 const MAX_OWNERSHIP_RETRIES = 8;
 const BREAK_MARKER_SUFFIX = '.stale';
-/** Bounded backoff for lock-file deletions hitting transient file locks (same code set as `atomic-write.ts`). */
-const REMOVE_BUSY_TOTAL_MS = 500;
-const REMOVE_BUSY_INITIAL_POLL_MS = 5;
-const REMOVE_BUSY_MAX_POLL_MS = 50;
-const RETRYABLE_REMOVE_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+/**
+ * Bounded backoff when lock-file I/O (reading/stat'ing the lock, deleting the lock or a break marker) hits
+ * transient lock codes, the same set `atomic-write.ts` retries on rename. Why: on Windows `EPERM`/`EACCES`/
+ * `EBUSY` are momentary states rather than permission faults -- a deleted file stays delete-pending (its
+ * name is still taken and it cannot be opened) while antivirus or the indexer holds a handle; on POSIX they
+ * are genuine faults that merely surface after the window.
+ */
+const IO_BUSY_TOTAL_MS = 500;
+const IO_BUSY_INITIAL_POLL_MS = 5;
+const IO_BUSY_MAX_POLL_MS = 50;
+const TRANSIENT_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -255,8 +261,12 @@ export interface CrossProcessFileLockOptions {
    * re-confirmed and before the lock file is removed; lets a test interleave concurrent acquirers.
    */
   beforeStaleRemoval?: (lockPath: string, stalePid: number) => Promise<void>;
-  /** Maximum backoff window (ms) when lock/marker deletion hits transient EPERM/EACCES/EBUSY (default `500ms`). */
-  removeRetryMs?: number;
+  /**
+   * Maximum backoff window (ms) when lock-file I/O hits transient `EPERM`/`EACCES`/`EBUSY` (reading or
+   * stat'ing the lock file, deleting the lock or a break marker); an error that outlives it surfaces with
+   * the original code plus retry diagnostics (default `500ms`).
+   */
+  ioRetryMs?: number;
 }
 
 /** Normalized options plus the per-acquisition state shared by the lock steps below. */
@@ -267,7 +277,7 @@ interface LockAttempt {
   readonly waitMs: number;
   readonly pollMs: number;
   readonly settleGraceMs: number;
-  readonly removeRetryMs: number;
+  readonly ioRetryMs: number;
   readonly staleRecovery: boolean;
   readonly isAlive: (pid: number) => boolean;
   readonly hooks: CrossProcessFileLockOptions;
@@ -298,27 +308,44 @@ function annotateError(error: unknown, diagnostic: string): void {
   }
 }
 
+function isTransientLockError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && TRANSIENT_LOCK_CODES.has((error as NodeJS.ErrnoException).code ?? '');
+}
+
 /**
- * Remove `file` (a missing file counts as removed), retrying transient lock codes with bounded backoff
- * (5 -> 50ms, ~500ms total). Returns the last error instead of throwing so each caller decides whether a
- * leftover is fatal (break marker) or best-effort (own lock after use).
+ * Run `operation`, retrying transient lock codes with bounded backoff (5 -> 50ms, at most `totalMs`). The
+ * last error is rethrown as is (errno `code` intact) with retry diagnostics appended once the window is
+ * spent: a momentary fault never fails the caller, a persistent one is reported honestly and never
+ * downgraded to a different verdict (such as "vanished" or "busy").
  */
-async function removeFileWithRetry(file: string, totalMs = REMOVE_BUSY_TOTAL_MS): Promise<Error | undefined> {
+async function retryTransientLocks<T>(totalMs: number, operation: () => Promise<T>): Promise<T> {
   const startedAt = Date.now();
   for (let retries = 0; ; retries += 1) {
     try {
-      await fsp.rm(file, { force: true });
-      return undefined;
+      return await operation();
     } catch (error) {
-      if (!(error instanceof Error)) return new Error(describeError(error));
-      const { code } = error as NodeJS.ErrnoException;
-      if (typeof code !== 'string' || !RETRYABLE_REMOVE_CODES.has(code)) return error;
-      if (Date.now() - startedAt >= totalMs) {
-        annotateError(error, ` (transiently locked; still failed after ${retries} retries / ${Date.now() - startedAt}ms)`);
-        return error;
+      if (!isTransientLockError(error) || Date.now() - startedAt >= totalMs) {
+        if (isTransientLockError(error)) {
+          annotateError(error, ` (transiently locked; still failed after ${retries} retries / ${Date.now() - startedAt}ms)`);
+        }
+        throw error;
       }
-      await sleep(Math.min(REMOVE_BUSY_MAX_POLL_MS, REMOVE_BUSY_INITIAL_POLL_MS * 2 ** retries));
+      await sleep(Math.min(IO_BUSY_MAX_POLL_MS, IO_BUSY_INITIAL_POLL_MS * 2 ** retries));
     }
+  }
+}
+
+/**
+ * Remove `file` (a missing file counts as removed), retrying transient lock codes with bounded backoff.
+ * Returns the last error instead of throwing so each caller decides whether a leftover is fatal (break
+ * marker) or best-effort (own lock after use).
+ */
+async function removeFileWithRetry(file: string, totalMs: number = IO_BUSY_TOTAL_MS): Promise<Error | undefined> {
+  try {
+    await retryTransientLocks(totalMs, () => fsp.rm(file, { force: true }));
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error : new Error(describeError(error));
   }
 }
 
@@ -554,8 +581,9 @@ async function inspectHeldLock(attempt: LockAttempt): Promise<LockDecision> {
 /** Lock file contents, or `undefined` when it vanished between our failed publish and this read. */
 async function readLockFile(attempt: LockAttempt): Promise<string | undefined> {
   try {
-    return await fsp.readFile(attempt.lockPath, 'utf8');
+    return await retryTransientLocks(attempt.ioRetryMs, () => fsp.readFile(attempt.lockPath, 'utf8'));
   } catch (error) {
+    // Only a proven `ENOENT` counts as vanished; a read that stays locked surfaces as the I/O error it is.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw lockIoError(attempt, error, 'read', `failed to read lock file (${attempt.lockPath}): ${describeError(error)}`);
   }
@@ -578,7 +606,7 @@ async function inspectUnownedLock(attempt: LockAttempt): Promise<LockDecision> {
 /** Lock file mtime, or `undefined` when it vanished; other stat failures surface through `onError`. */
 async function statLockFile(attempt: LockAttempt): Promise<number | undefined> {
   try {
-    return (await fsp.stat(attempt.lockPath)).mtimeMs;
+    return (await retryTransientLocks(attempt.ioRetryMs, () => fsp.stat(attempt.lockPath))).mtimeMs;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw lockIoError(attempt, error, 'read', `failed to stat lock file (${attempt.lockPath}): ${describeError(error)}`);
@@ -616,7 +644,7 @@ async function breakStaleLock(attempt: LockAttempt, pid: number): Promise<LockDe
   } catch (error) {
     // `wx` may have created the file before failing (ENOSPC on write, EIO on close). The marker is
     // uniquely ours; a leaked one with our live PID would make every acquirer wait for it and fail.
-    const cleanupFailure = await removeFileWithRetry(marker, attempt.removeRetryMs);
+    const cleanupFailure = await removeFileWithRetry(marker, attempt.ioRetryMs);
     if (cleanupFailure !== undefined) {
       annotateError(
         error,
@@ -644,10 +672,9 @@ async function breakStaleLock(attempt: LockAttempt, pid: number): Promise<LockDe
         decision = { kind: 'wait', delayMs: attempt.pollMs };
       } else {
         await attempt.hooks.beforeStaleRemoval?.(attempt.lockPath, currentPid);
-        try {
-          await fsp.rm(attempt.lockPath, { force: true });
-        } catch (error) {
-          throw lockIoError(attempt, error, 'create', `failed to clear stale lock (${attempt.lockPath}): ${describeError(error)}`);
+        const removalFailure = await removeFileWithRetry(attempt.lockPath, attempt.ioRetryMs);
+        if (removalFailure !== undefined) {
+          throw lockIoError(attempt, removalFailure, 'create', `failed to clear stale lock (${attempt.lockPath}): ${describeError(removalFailure)}`);
         }
         staleRemoved = true;
       }
@@ -656,7 +683,7 @@ async function breakStaleLock(attempt: LockAttempt, pid: number): Promise<LockDe
     bodyError = error;
   }
   // The marker must outlive the deletion above; a leftover is never silent: holders would wait for it.
-  const markerFailure = await removeFileWithRetry(marker, attempt.removeRetryMs);
+  const markerFailure = await removeFileWithRetry(marker, attempt.ioRetryMs);
   if (markerFailure !== undefined) {
     const consequence = `acquirers will keep waiting for it while pid ${process.pid} is alive; remove it manually`;
     if (bodyError !== undefined) {
@@ -677,13 +704,13 @@ async function breakStaleLock(attempt: LockAttempt, pid: number): Promise<LockDe
  * Owner-checked release: remove the lock file only while it still carries our owner token. After
  * ownership confirmation no other process can delete or replace it while this PID lives (see
  * `confirmLockOwnership`), so the read/compare/remove sequence has no concurrent deleter. Returns the
- * failure whenever the release could not be proven (unreadable, or undeletable after bounded retries)
- * for callers to surface; never throws.
+ * failure whenever the release could not be proven (unreadable or undeletable after bounded transient
+ * retries) for callers to surface; never throws.
  */
 async function releaseLock(attempt: LockAttempt): Promise<Error | undefined> {
   let current: string;
   try {
-    current = await fsp.readFile(attempt.lockPath, 'utf8');
+    current = await retryTransientLocks(attempt.ioRetryMs, () => fsp.readFile(attempt.lockPath, 'utf8'));
   } catch (error) {
     // Gone (deleted by a breaker inside its window): nothing of ours is left. Any other read failure is
     // returned: the file may still carry our pid, so the caller decides whether to report it.
@@ -691,7 +718,7 @@ async function releaseLock(attempt: LockAttempt): Promise<Error | undefined> {
     return error instanceof Error ? error : new Error(describeError(error));
   }
   if (current.trim() !== attempt.owner) return undefined;
-  return await removeFileWithRetry(attempt.lockPath, attempt.removeRetryMs);
+  return await removeFileWithRetry(attempt.lockPath, attempt.ioRetryMs);
 }
 
 /**
@@ -712,9 +739,10 @@ async function releaseLock(attempt: LockAttempt): Promise<Error | undefined> {
  * - Break markers carry only a PID: a breaker that crashes inside its window and whose PID is later
  *   reused keeps a "live" marker until that PID exits or the marker is removed by hand; acquirers then
  *   fail explicitly naming it (`onRecovering`). Deliberate fail-closed, never auto-deleted;
- * - Never ignores non-`ENOENT` read errors such as `EACCES` while acquiring; the release that follows
- *   the critical section is the one exception (its failures are never thrown over the section's own
- *   result, see the `finally` below);
+ * - Never ignores non-`ENOENT` read errors: transient lock codes (`EPERM`/`EACCES`/`EBUSY`, momentary on
+ *   Windows) are retried within `ioRetryMs` and then surface with their original code through `onError`,
+ *   any other code surfaces at once; the release that follows the critical section is the one exception
+ *   (its failures are never thrown over the section's own result, see the `finally` below);
  */
 export async function withCrossProcessFileLock<T>(
   lockPath: string,
@@ -728,7 +756,7 @@ export async function withCrossProcessFileLock<T>(
     waitMs,
     pollMs: Math.max(5, options.pollMs ?? DEFAULT_LOCK_POLL_MS),
     settleGraceMs: Math.max(0, options.settleGraceMs ?? DEFAULT_LOCK_SETTLE_GRACE_MS),
-    removeRetryMs: Math.max(0, options.removeRetryMs ?? REMOVE_BUSY_TOTAL_MS),
+    ioRetryMs: Math.max(0, options.ioRetryMs ?? IO_BUSY_TOTAL_MS),
     staleRecovery: options.staleRecovery !== false,
     isAlive: options.isAlive ?? isProcessAlive,
     hooks: options,

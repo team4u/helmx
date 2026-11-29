@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { test } from 'node:test'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
   checkLinuxLinger,
@@ -449,8 +449,10 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
   })
   assert.equal(linuxUninstall.installed, false)
 
-  // Legacy unit without Environment=PATH= yields envPath: undefined
-  const legacyUnitDir = join(home, '.config', 'systemd', 'user')
+  // Legacy unit without Environment=PATH= yields envPath: undefined. linux/darwin target paths are rendered
+  // with the TARGET platform's separators (`path.posix.join` in `renderServiceSpec`), so expectations and
+  // fixtures mirror that instead of the host `join` (which would mix `\` and `/` on Windows).
+  const legacyUnitDir = posix.join(home, '.config', 'systemd', 'user')
   await fsp.mkdir(legacyUnitDir, { recursive: true })
   await fsp.writeFile(join(legacyUnitDir, testProfile.linuxUnit), '[Service]\nExecStart=/usr/bin/node /opt/cli.js\n', 'utf8')
   const legacyStatus = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
@@ -481,7 +483,7 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
   assert.equal(darwinFresh.envPath, complexDarwinPath)
   assert.deepEqual(darwinFreshCalls, [
     ['launchctl', 'list', 'ai.helmx.test'],
-    ['launchctl', 'load', '-w', join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
+    ['launchctl', 'load', '-w', posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
   ])
 
   const darwinStatus = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
@@ -509,8 +511,8 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
   })
   assert.deepEqual(darwinReloadCalls, [
     ['launchctl', 'list', 'ai.helmx.test'],
-    ['launchctl', 'unload', '-w', join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
-    ['launchctl', 'load', '-w', join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
+    ['launchctl', 'unload', '-w', posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
+    ['launchctl', 'load', '-w', posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
   ])
 
   const darwinUnloadFailExec: ServiceExec = {
@@ -570,7 +572,7 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
     lingerDir,
     lingerUsername: 'alice',
     beforeStart: async () => {
-      const targetExists = await fsp.stat(join(home, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false)
+      const targetExists = await fsp.stat(posix.join(home, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false)
       assert.equal(targetExists, false, 'beforeStart must run before writing platform unit file')
       freshTrace.push('beforeStart')
     },
@@ -637,7 +639,7 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
     'beforeStart-throws',
   ])
   assert.equal(
-    await fsp.stat(join(abortHome, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false),
+    await fsp.stat(posix.join(abortHome, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false),
     false,
   )
 
@@ -660,9 +662,9 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
   })
   assert.deepEqual(darwinTrace, [
     'list ai.helmx.test',
-    `unload -w ${join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
+    `unload -w ${posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
     'beforeStart',
-    `load -w ${join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
+    `load -w ${posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
   ])
 
   // 4. Windows: RestartOnFailure XML, Query -> /End -> beforeStart -> /Create -> /Run, and non-interactive /Run warning
