@@ -517,6 +517,10 @@ export interface PluginSkillAsset {
 
 // ---------------------------------------------------------------------------
 // 宿主运行时能力
+//
+// ctx.host 按领域拆为 8 个能力切片（Core / Trigger / Conversation / Ask / Agent / Action /
+// Asset / Env），再组合回单一的 HelmxHostApi。切片只做类型分组（供窄依赖方按领域引用），
+// 运行时 ctx.host 仍是单一扁平对象；各成员的守卫、501 与生命周期语义写在成员注释里。
 // ---------------------------------------------------------------------------
 
 /** 插件可用的 Profile 数据端口（类型化只读 + 托管写入；服务机制仍在内核）。 */
@@ -592,25 +596,86 @@ export interface HelmxHostOpenTunnelPort {
   (nodeId: string, target: NodeTunnelTarget, signal?: AbortSignal): Promise<Duplex>
 }
 
-/** ctx.host：插件可调用的宿主内核能力（插件拿到的实现已绑定其 pluginId，不可伪造他人身份）。 */
-export interface HelmxHostApi {
+/**
+ * `ctx.host` 通用机制域：宿主关闭状态、全局脱敏、无工具文本补全、模型目录与事件总线。
+ * 宿主未接线 `listModels` 时显式抛 501 `not_supported`。
+ */
+export interface HelmxHostCoreApi {
   /** 宿主关闭状态（get）：true 后拒绝新回合/新后台任务，插件据此停投递。 */
   readonly isClosing: boolean
-  /** Profile 数据端口（读 + system 读取；写入仍经 HTTP/CLI 管理面）。 */
-  readonly profiles: HelmxHostProfilesPort
-  /** 技能数据端口（读 + 受管自举 ensureSkill）。 */
-  readonly skills: HelmxHostSkillsPort
-  /** 插件私有 secrets（pluginId 命名空间；不进文档/事件/模型上下文）。 */
-  readonly secrets: HelmxHostSecretsPort
-  /** 节点在线状态与元信息查询端口（EnvFabric）。 */
-  readonly nodeIpc: HelmxHostNodeIpcPort
   /**
-   * 任意 TCP 透传隧道（进程内调用获得原始 Duplex）：local 进程内直连；
-   * 远端复用既有节点隧道传输。未接线时调用显式报 501，绝不回退 local。
-   * 活动隧道纳入插件在途任务跟踪（停用预检可见；停用/dispose 不泄漏）。
+   * 全局文本脱敏（SecretStash 明文 -> marker）：诊断/日志出站前、以及插件
+   * 持久化自身元数据（如含路径/分支的工作树记录）前统一过此脱敏，防已
+   * 登记机密落库（唯一脱敏入口，无并行同名方法）。
    */
-  readonly openTunnel: HelmxHostOpenTunnelPort
+  redact(text: string): string
+  /**
+   * 通用无工具单次文本补全（机制，无业务策略）：未传 `model` 时按会话解析生效模型
+   * （会话覆盖 > profile.model > 全局），显式传入非空 `model` 时覆盖本次调用模型；
+   * 输入输出均过全局脱敏；stopReason 非成功终态显式拒绝，不返回部分文本。
+   */
+  completeText(input: {
+    conversationId: number
+    model?: string
+    systemPrompt: string
+    text: string
+    maxTokens?: number
+    signal?: AbortSignal
+  }): Promise<string>
+  /**
+   * 刷新动态模型目录（与 POST /api/models/refresh 同链路；options 现有形状）。
+   * 供 provider 插件触发自身目录刷新；错误以 result.errors 返回（不 reject）。
+   */
+  refreshModels(options?: {
+    providers?: string[]
+    allowNetwork?: boolean
+    force?: boolean
+  }): Promise<ModelProvidersRefreshResult>
+  /**
+   * 读取当前模型目录快照（可用模型、思考档位、全局默认链与已挂载档位）。
+   * 与 GET /api/models 同源；宿主未接线时显式抛 501 not_supported。
+   */
+  listModels(): Promise<ModelCatalog>
+  /**
+   * Subscribe to a built-in host event with typed payload delivery (`EventHub` broadcast
+   * events, transient `conversation.live`, and `broadcast: false` in-process events).
+   * Automatically unsubscribed on plugin disable; listeners may be async and `emitEvent`
+   * callers await their completion.
+   */
+  onEvent<K extends keyof HostEventMap>(
+    type: K,
+    listener: (payload: HostEventMap[K]) => MaybePromise<void>,
+  ): () => void
+  /**
+   * Subscribe to a custom host/plugin event (`payload` is `unknown`).
+   * Automatically unsubscribed on plugin disable; listeners may be async.
+   */
+  onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void
+  /**
+   * Publish a built-in host event and await internal listeners (accepts either a full
+   * event envelope or raw payload omitting `type`). Set `broadcast: false` for in-process
+   * dispatch only (never enters global SSE).
+   */
+  emitEvent<K extends keyof HostEventMap>(
+    type: K,
+    payload: HostEventEmitPayload<K>,
+    options?: { broadcast?: boolean },
+  ): MaybePromise<void>
+  /** Publish a custom plugin/workflow event and await internal listeners; `broadcast: false` dispatches in-process only. */
+  emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void>
+}
+
+/** `ctx.host` 外部事件域：外部触发信封的统一投递入口（无显式目标时选最新无父链 human-owned assistant 会话）。 */
+export interface HelmxHostTriggerApi {
   dispatchTrigger(event: ExternalTriggerEnvelope): Promise<void>
+}
+
+/**
+ * `ctx.host` 输入与会话域：输入提交（含 guarded）、会话查询/分叉/搜索、维护
+ * （中止/删除/重置/压缩，均含 guarded 变体）与归属权、管理权标记。
+ * 无守卫的 reset/compact 仅供人类交互通道代理，后台自动化必须走 guarded 端口。
+ */
+export interface HelmxHostConversationApi {
   submitInput(
     conversationId: number,
     text: string,
@@ -757,64 +822,6 @@ export interface HelmxHostApi {
   ): Promise<{ taskId: number; conversation: ConversationSummary }>
   /** 会话归属权现读（Watchdog 红线判定唯一可信来源；未标记一律 human）。 */
   getConversationOwnership(id: number): ConversationOwnership
-  /** 列出会话产物元数据（本会话全部；明文内容不进返回值）。 */
-  listArtifacts(conversationId: number): Promise<ArtifactMetadata[]>
-  /**
-   * 以内存字节写入会话产物（kind 'upload'）：与 HTTP 上传同一条服务链
-   * （参数与文件名边界校验、15 MiB 上限、文本 MIME 过 SecretStash 脱敏、
-   * 会话写删串行链防孤儿）；目标会话不存在抛 404。返回元数据供
-   * submitInput / submitInputGuarded 的 attachments 挂载。
-   */
-  createArtifact(
-    conversationId: number,
-    input: { name: string; bytes: Uint8Array; mimeType?: string },
-  ): Promise<ArtifactMetadata>
-  /**
-   * 授权读取单个产物元数据与原始字节（须属于目标会话或其祖先链，上限 32 跳）：
-   * 产物不存在抛 404 not_found、越权抛 403 artifact_forbidden、盘上文件缺失抛
-   * 404 artifact_file_missing；走元数据形状门禁与三层 realpath 防逃逸，返回
-   * 独立拷贝的 Uint8Array（不暴露宿主磁盘路径、不共享 Buffer 池）。
-   */
-  readArtifact(
-    conversationId: number,
-    artifactId: string,
-  ): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
-  /**
-   * 全局文本脱敏（SecretStash 明文 -> marker）：诊断/日志出站前、以及插件
-   * 持久化自身元数据（如含路径/分支的工作树记录）前统一过此脱敏，防已
-   * 登记机密落库（唯一脱敏入口，无并行同名方法）。
-   */
-  redact(text: string): string
-  /**
-   * 通用无工具单次文本补全（机制，无业务策略）：未传 `model` 时按会话解析生效模型
-   * （会话覆盖 > profile.model > 全局），显式传入非空 `model` 时覆盖本次调用模型；
-   * 输入输出均过全局脱敏；stopReason 非成功终态显式拒绝，不返回部分文本。
-   */
-  completeText(input: {
-    conversationId: number
-    model?: string
-    systemPrompt: string
-    text: string
-    maxTokens?: number
-    signal?: AbortSignal
-  }): Promise<string>
-  /**
-   * 在目标节点获取无会话作用域执行环境（短生命周期对象，用后即弃，绝不缓存）：
-   * local 进程内直建；远端经 RPC；未知节点返回 Remote env（操作时等待重连），
-   * 绝不回落 local。返回 SDK ExecutionEnv 类型（type-only 引自
-   * @earendil-works/pi-durable/env，protocol 零运行时重依赖）；宿主 wrapper
-   * 为受控代理（方法调用过 assertContextUsable + task 跟踪，停用后旧句柄失效）。
-   */
-  executionEnv(nodeId: string, cwd: string): ExecutionEnv
-  /**
-   * 按 realpath 的文件锁：同一 Hub 进程内同一路径（含不同相对写法）全局互斥，
-   * 闭包执行全窗持锁（停用预检可见在途任务；停用/重启用后旧周期闭包内续用
-   * 会被 epoch 守卫拒绝）。仅承诺本 Hub 进程内串行（不含跨进程协议）。
-   * 通用文件机制，不注入任何插件业务语义。
-   */
-  withFileLock<T>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }): Promise<T>
-  /** 原子写文件（临时文件 + rename；通用机制，失败显式拒绝）。 */
-  atomicWriteFile(path: string, content: string): Promise<void>
   /**
    * 声明插件对本会话的管理权（如 builtin:swarm 的活跃成员会话）：
    * 受管期间会话删除保护（409 conversation_managed_by_plugin），
@@ -823,6 +830,20 @@ export interface HelmxHostApi {
   manageConversation(id: number): () => void
   /** 标记会话归属权；'human' 会话严禁自动按键/中止（Watchdog 红线）。 */
   markConversationOwnership(id: number, owner: ConversationOwnership): void
+}
+
+/** `ctx.host` 人机审批域：AskDoc 的创建与取消。 */
+export interface HelmxHostAskApi {
+  /**
+   * 创建 AskDoc 并等待终态：正常三态（answered/cancelled/superseded）均 resolve，
+   * 只有验证/I/O/宿主失败才 reject。
+   */
+  createAsk(spec: AskCreateSpec): Promise<AskResult>
+  cancelAsk(askId: string, reason?: 'cancelled' | 'superseded'): Promise<void>
+}
+
+/** `ctx.host` 子代理与执行域：子代理派生/续接、门禁命令、跨节点命令执行与派生靶点解析。 */
+export interface HelmxHostAgentApi {
   /** 派生或续接子代理（经过 agent_spawn Hook 管道 + 原生子会话底座）。 */
   spawnAgent(request: AgentSpawnRequest): Promise<unknown>
   /** 在目标节点/会话工作目录执行验证门禁命令。 */
@@ -847,18 +868,6 @@ export interface HelmxHostApi {
     opts?: { signal?: AbortSignal },
   ): Promise<EnvExecResponse>
   /**
-   * 动作前置校验（与 invokeAction 同源的 prepare/preflight）：校验插件状态、
-   * 会话 scope 与 inputSchema（无 handler 副作用），并返回定义端 idempotent。
-   * 供编排引擎在落盘 action_started 前判定副作用语义；不能仅以 listActions
-   * 清单冒充。
-   */
-  prepareAction(
-    pluginId: string,
-    actionId: string,
-    input: unknown,
-    context?: PluginActionContext,
-  ): { idempotent: boolean }
-  /**
    * 通用 spawn 靶点解析（机制，零业务语义）：按与原生执行行同一权威链
    * 解析源目录与目标节点，并返回父会话 cwd 供插件层在分配资源前解析源目录。
    */
@@ -879,14 +888,22 @@ export interface HelmxHostApi {
    * 供插件层判定路径占用（如拒绝清理在途工作树）；已结束的执行不出现。
    */
   listActiveSpawnExecutions(): AgentExecutionInfo[]
+}
+
+/** `ctx.host` 动作互调与治理域：跨插件动作调用与前置校验，以及插件、动作、UI 贡献只读清单。 */
+export interface HelmxHostActionApi {
   /**
-   * 目标节点进程占用快照（删除前诊断面，通用机制、零业务语义）。
+   * 动作前置校验（与 invokeAction 同源的 prepare/preflight）：校验插件状态、
+   * 会话 scope 与 inputSchema（无 handler 副作用），并返回定义端 idempotent。
+   * 供编排引擎在落盘 action_started 前判定副作用语义；不能仅以 listActions
+   * 清单冒充。
    */
-  inspectNodePathUsage(input: {
-    nodeId: string
-    path: string
-    signal?: AbortSignal
-  }): Promise<NodePathUsage>
+  prepareAction(
+    pluginId: string,
+    actionId: string,
+    input: unknown,
+    context?: PluginActionContext,
+  ): { idempotent: boolean }
   /** 调用任意已启用插件的动作（输出已经过 JSON 校验与宿主统一脱敏）。 */
   invokeAction(
     pluginId: string,
@@ -900,54 +917,90 @@ export interface HelmxHostApi {
   listPlugins(): PluginSummary[]
   /** 当前全部 UI 贡献清单（仅已启用插件；只读快照）。 */
   listUi(): PluginUiContribution[]
-  /**
-   * 刷新动态模型目录（与 POST /api/models/refresh 同链路；options 现有形状）。
-   * 供 provider 插件触发自身目录刷新；错误以 result.errors 返回（不 reject）。
-   */
-  refreshModels(options?: {
-    providers?: string[]
-    allowNetwork?: boolean
-    force?: boolean
-  }): Promise<ModelProvidersRefreshResult>
-  /**
-   * 读取当前模型目录快照（可用模型、思考档位、全局默认链与已挂载档位）。
-   * 与 GET /api/models 同源；宿主未接线时显式抛 501 not_supported。
-   */
-  listModels(): Promise<ModelCatalog>
-  /**
-   * 创建 AskDoc 并等待终态：正常三态（answered/cancelled/superseded）均 resolve，
-   * 只有验证/I/O/宿主失败才 reject。
-   */
-  createAsk(spec: AskCreateSpec): Promise<AskResult>
-  cancelAsk(askId: string, reason?: 'cancelled' | 'superseded'): Promise<void>
-  /**
-   * Subscribe to a built-in host event with typed payload delivery (`EventHub` broadcast
-   * events, transient `conversation.live`, and `broadcast: false` in-process events).
-   * Automatically unsubscribed on plugin disable; listeners may be async and `emitEvent`
-   * callers await their completion.
-   */
-  onEvent<K extends keyof HostEventMap>(
-    type: K,
-    listener: (payload: HostEventMap[K]) => MaybePromise<void>,
-  ): () => void
-  /**
-   * Subscribe to a custom host/plugin event (`payload` is `unknown`).
-   * Automatically unsubscribed on plugin disable; listeners may be async.
-   */
-  onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void
-  /**
-   * Publish a built-in host event and await internal listeners (accepts either a full
-   * event envelope or raw payload omitting `type`). Set `broadcast: false` for in-process
-   * dispatch only (never enters global SSE).
-   */
-  emitEvent<K extends keyof HostEventMap>(
-    type: K,
-    payload: HostEventEmitPayload<K>,
-    options?: { broadcast?: boolean },
-  ): MaybePromise<void>
-  /** Publish a custom plugin/workflow event and await internal listeners; `broadcast: false` dispatches in-process only. */
-  emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void>
 }
+
+/** `ctx.host` 资产域：Profile / 技能 / 插件私有 secrets 端口与会话产物的读写。 */
+export interface HelmxHostAssetApi {
+  /** Profile 数据端口（读 + system 读取；写入仍经 HTTP/CLI 管理面）。 */
+  readonly profiles: HelmxHostProfilesPort
+  /** 技能数据端口（读 + 受管自举 ensureSkill）。 */
+  readonly skills: HelmxHostSkillsPort
+  /** 插件私有 secrets（pluginId 命名空间；不进文档/事件/模型上下文）。 */
+  readonly secrets: HelmxHostSecretsPort
+  /** 列出会话产物元数据（本会话全部；明文内容不进返回值）。 */
+  listArtifacts(conversationId: number): Promise<ArtifactMetadata[]>
+  /**
+   * 以内存字节写入会话产物（kind 'upload'）：与 HTTP 上传同一条服务链
+   * （参数与文件名边界校验、15 MiB 上限、文本 MIME 过 SecretStash 脱敏、
+   * 会话写删串行链防孤儿）；目标会话不存在抛 404。返回元数据供
+   * submitInput / submitInputGuarded 的 attachments 挂载。
+   */
+  createArtifact(
+    conversationId: number,
+    input: { name: string; bytes: Uint8Array; mimeType?: string },
+  ): Promise<ArtifactMetadata>
+  /**
+   * 授权读取单个产物元数据与原始字节（须属于目标会话或其祖先链，上限 32 跳）：
+   * 产物不存在抛 404 not_found、越权抛 403 artifact_forbidden、盘上文件缺失抛
+   * 404 artifact_file_missing；走元数据形状门禁与三层 realpath 防逃逸，返回
+   * 独立拷贝的 Uint8Array（不暴露宿主磁盘路径、不共享 Buffer 池）。
+   */
+  readArtifact(
+    conversationId: number,
+    artifactId: string,
+  ): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
+}
+
+/** `ctx.host` 节点与文件域：节点状态与透传隧道、执行环境、跨节点命令、文件锁与原子写。 */
+export interface HelmxHostEnvApi {
+  /** 节点在线状态与元信息查询端口（EnvFabric）。 */
+  readonly nodeIpc: HelmxHostNodeIpcPort
+  /**
+   * 任意 TCP 透传隧道（进程内调用获得原始 Duplex）：local 进程内直连；
+   * 远端复用既有节点隧道传输。未接线时调用显式报 501，绝不回退 local。
+   * 活动隧道纳入插件在途任务跟踪（停用预检可见；停用/dispose 不泄漏）。
+   */
+  readonly openTunnel: HelmxHostOpenTunnelPort
+  /**
+   * 在目标节点获取无会话作用域执行环境（短生命周期对象，用后即弃，绝不缓存）：
+   * local 进程内直建；远端经 RPC；未知节点返回 Remote env（操作时等待重连），
+   * 绝不回落 local。返回 SDK ExecutionEnv 类型（type-only 引自
+   * @earendil-works/pi-durable/env，protocol 零运行时重依赖）；宿主 wrapper
+   * 为受控代理（方法调用过 assertContextUsable + task 跟踪，停用后旧句柄失效）。
+   */
+  executionEnv(nodeId: string, cwd: string): ExecutionEnv
+  /**
+   * 按 realpath 的文件锁：同一 Hub 进程内同一路径（含不同相对写法）全局互斥，
+   * 闭包执行全窗持锁（停用预检可见在途任务；停用/重启用后旧周期闭包内续用
+   * 会被 epoch 守卫拒绝）。仅承诺本 Hub 进程内串行（不含跨进程协议）。
+   * 通用文件机制，不注入任何插件业务语义。
+   */
+  withFileLock<T>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }): Promise<T>
+  /** 原子写文件（临时文件 + rename；通用机制，失败显式拒绝）。 */
+  atomicWriteFile(path: string, content: string): Promise<void>
+  /**
+   * 目标节点进程占用快照（删除前诊断面，通用机制、零业务语义）。
+   */
+  inspectNodePathUsage(input: {
+    nodeId: string
+    path: string
+    signal?: AbortSignal
+  }): Promise<NodePathUsage>
+}
+
+/**
+ * ctx.host：插件可调用的宿主内核能力（插件拿到的实现已绑定其 pluginId，不可伪造他人身份）。
+ * 由上方 8 个领域能力切片组合而成；每个成员只属于一个切片，成员集合与拆分前完全一致。
+ */
+export interface HelmxHostApi
+  extends HelmxHostCoreApi,
+    HelmxHostTriggerApi,
+    HelmxHostConversationApi,
+    HelmxHostAskApi,
+    HelmxHostAgentApi,
+    HelmxHostActionApi,
+    HelmxHostAssetApi,
+    HelmxHostEnvApi {}
 
 // ---------------------------------------------------------------------------
 // 唯一插件定义入口

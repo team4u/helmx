@@ -2,6 +2,8 @@
  * Focused tests for microkernel host public mechanisms (core commit scope):
  * - epoch guard: wrapHostApi sub-ports (profiles/skills/secrets/nodeIpc/getNodeHostEnv/executionEnv proxies)
  *   invalidate stale handles (409) after disable/restart while fresh cycle handles work;
+ * - optional backend function ports: every unwired port rejects 501 not_supported with diagnostics and
+ *   never falls back to an unguarded sibling; ports resolve late-bound and are invoked bound to the backend;
  * - getNodeHostEnv + openTunnel(NodeTunnelTarget): unwired 501, tracked live tasks, epoch guard,
  *   and socketPath target forwarding;
  * - onUpdate: forwards partials via bounded output (redacted), silently drops late partials
@@ -29,6 +31,7 @@ import {
   PluginHost,
   type PluginHostBackend,
 } from '../src/plugins/index.js'
+import type { PluginHostOptionalFunctionPort } from '../src/plugins/types.js'
 import { MAX_ARTIFACT_BYTES } from '../src/services/index.js'
 import { projectToolPromptSections } from '../src/runtime/hook-projection.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -178,6 +181,12 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
       () => captured!.listArtifacts(1),
       () => captured!.createArtifact(1, { name: 'a.txt', bytes: new Uint8Array([1]) }),
       () => captured!.readArtifact(1, 'art-1'),
+      () => captured!.submitInputGuarded(1, 'late'),
+      () => captured!.abortConversationGuarded(1, {}),
+      () => captured!.deleteConversationGuarded(1),
+      () => captured!.getConversationSubmission(1, 'req-late'),
+      () => captured!.setConversationRuntimeModel(1, { model: 'faux/faux-1' }),
+      () => captured!.listModels(),
       () => captured!.refreshModels(),
       () => captured!.redact('x'),
       () => captured!.executionEnv('local', '/tmp').canonicalPath('/tmp/x', BACKGROUND_CONTEXT),
@@ -198,16 +207,29 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     await host.unregister('p:epoch').catch(() => {})
   })
 
-  await t.test('unwired optional context/artifact host ports explicitly reject 501 not_supported without fallback', { timeout: 60_000 }, async () => {
+  await t.test('every unwired optional backend port rejects 501 not_supported with diagnostics and never falls back to an unguarded sibling', { timeout: 60_000 }, async () => {
+    // The shared fixture stubs every optional port with a throwing `unsupported` function; clear them all
+    // so each call below hits the wrapper's own 501 path (guard first, then the late-bound port lookup).
+    // `submitInput` / `abortConversation` stay wired as sentinels: a guarded port falling back to its
+    // unguarded sibling would resolve instead of rejecting (the message assertion names the exact port).
+    const siblingCalls: string[] = []
     const bareBackend: PluginHostBackend = {
       ...makeBackend({}),
-      searchConversations: undefined,
+      submitInput: async () => { siblingCalls.push('submitInput') },
+      abortConversation: async () => { siblingCalls.push('abortConversation') },
+      submitInputGuarded: undefined,
+      abortConversationGuarded: undefined,
+      deleteConversationGuarded: undefined,
       resetConversation: undefined,
       resetConversationGuarded: undefined,
       compactConversation: undefined,
       compactConversationGuarded: undefined,
+      getConversationSubmission: undefined,
+      searchConversations: undefined,
+      setConversationRuntimeModel: undefined,
       createArtifact: undefined,
       readArtifact: undefined,
+      listModels: undefined,
     }
     const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: bareBackend, docs: new MemoryDocStore() })
     let api: HelmxHostApi | undefined
@@ -218,20 +240,107 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
       },
     }, { enabled: true })
     assert.ok(api)
-    const calls: Array<() => unknown> = [
-      () => api!.searchConversations('hello'),
-      () => api!.resetConversation(1),
-      () => api!.resetConversationGuarded(1),
-      () => api!.compactConversation(1),
-      () => api!.compactConversationGuarded(1),
-      () => api!.createArtifact(1, { name: 'a.txt', bytes: new Uint8Array([1]) }),
-      () => api!.readArtifact(1, 'art-1'),
+    const cases: Array<{ call: () => unknown; port: PluginHostOptionalFunctionPort; details?: Record<string, unknown> }> = [
+      { call: () => api!.submitInputGuarded(7, 'late'), port: 'submitInputGuarded', details: { conversationId: 7 } },
+      { call: () => api!.abortConversationGuarded(7, {}), port: 'abortConversationGuarded', details: { conversationId: 7 } },
+      { call: () => api!.deleteConversationGuarded(7), port: 'deleteConversationGuarded', details: { conversationId: 7 } },
+      { call: () => api!.resetConversation(7), port: 'resetConversation', details: { conversationId: 7 } },
+      { call: () => api!.resetConversationGuarded(7), port: 'resetConversationGuarded', details: { conversationId: 7 } },
+      { call: () => api!.compactConversation(7), port: 'compactConversation', details: { conversationId: 7 } },
+      { call: () => api!.compactConversationGuarded(7), port: 'compactConversationGuarded', details: { conversationId: 7 } },
+      { call: () => api!.getConversationSubmission(7, 'req-1'), port: 'getConversationSubmission', details: { conversationId: 7 } },
+      { call: () => api!.searchConversations('hello'), port: 'searchConversations' },
+      { call: () => api!.setConversationRuntimeModel(7, { model: 'faux/faux-1' }), port: 'setConversationRuntimeModel', details: { conversationId: 7 } },
+      { call: () => api!.createArtifact(7, { name: 'a.txt', bytes: new Uint8Array([1]) }), port: 'createArtifact', details: { conversationId: 7 } },
+      { call: () => api!.readArtifact(7, 'art-1'), port: 'readArtifact', details: { conversationId: 7, artifactId: 'art-1' } },
+      { call: () => api!.listModels(), port: 'listModels' },
     ]
-    for (const call of calls) {
-      await assert.rejects(async () => call(), (err: unknown) =>
-        err instanceof HelmxError && err.status === 501 && err.code === 'not_supported',
+    // The table must cover the full optional-port union derived from PluginHostBackend.
+    const covered = new Set<PluginHostOptionalFunctionPort>(cases.map((c) => c.port))
+    const expectedPorts: PluginHostOptionalFunctionPort[] = [
+      'submitInputGuarded', 'abortConversationGuarded', 'deleteConversationGuarded', 'resetConversation',
+      'resetConversationGuarded', 'compactConversation', 'compactConversationGuarded', 'getConversationSubmission',
+      'searchConversations', 'setConversationRuntimeModel', 'createArtifact', 'readArtifact', 'listModels',
+    ]
+    for (const port of expectedPorts) assert.ok(covered.has(port), `test table must cover optional port ${port}`)
+    assert.equal(cases.length, 13)
+    for (const { call, port, details } of cases) {
+      await assert.rejects(async () => call(), (err: unknown) => {
+        assert.ok(err instanceof HelmxError, `${port}: expected HelmxError, got ${String(err)}`)
+        assert.equal(err.code, 'not_supported', port)
+        assert.equal(err.status, 501, port)
+        assert.ok(err.message.includes(`(host.${port})`), `${port}: message must name the unwired port: ${err.message}`)
+        assert.deepEqual(err.details, details, port)
+        return true
+      })
+    }
+    assert.deepEqual(siblingCalls, [], 'an unwired guarded/maintenance port must never fall back to its unguarded sibling')
+    await host.dispose()
+  })
+
+  await t.test('optional backend ports resolve late-bound at call time and are invoked bound to the backend, with task tracking', { timeout: 60_000 }, async () => {
+    let releaseReset!: () => void
+    const resetGate = new Promise<void>((resolve) => { releaseReset = resolve })
+    // Class-instance backend whose optional port is a prototype method relying on `this`: an unbound
+    // `port(...)` call from the wrapper would throw TypeError instead of reaching the body.
+    class LatePortsBackend {
+      readonly log: string[] = []
+      async resetConversation(id: number): Promise<ReturnType<typeof makeConversation>> {
+        this.log.push(`reset:${id}`)
+        await resetGate
+        return makeConversation(id)
+      }
+    }
+    // Both optional ports start unwired (the own `undefined` shadows the fixture stub / prototype method).
+    const recorder = new LatePortsBackend()
+    const backend: PluginHostBackend = Object.assign(recorder, makeBackend({}), {
+      setConversationRuntimeModel: undefined,
+      resetConversation: undefined,
+    })
+    const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs: new MemoryDocStore() })
+    let api: HelmxHostApi | undefined
+    await host.register({
+      id: 'p:late-ports',
+      definePlugin(ctx) {
+        api = ctx.host
+      },
+    }, { enabled: true })
+    assert.ok(api)
+
+    // 1) Unwired after registration -> explicit 501 (no tracker entry is left behind).
+    for (const call of [
+      () => api!.setConversationRuntimeModel(1, { model: 'faux/faux-1' }),
+      () => api!.resetConversation(3),
+    ]) {
+      await assert.rejects(
+        async () => call(),
+        (err: unknown) => err instanceof HelmxError && err.code === 'not_supported' && err.status === 501,
       )
     }
+    assert.equal(host.activeTaskCount('p:late-ports'), 0)
+
+    // 2) Installed after registration: the existing ctx.host handle resolves them at call time.
+    backend.setConversationRuntimeModel = async (id, target) => ({ ...makeConversation(id), title: `model:${target?.model ?? 'default'}` })
+    delete backend.resetConversation // reveal the prototype method
+    const switched = await api!.setConversationRuntimeModel(1, { model: 'faux/faux-1' })
+    assert.equal(switched.title, 'model:faux/faux-1')
+
+    // 3) Bound `this` + task tracking: the in-flight optional-port call blocks disable, then settles cleanly.
+    const resetting = api!.resetConversation(3)
+    assert.deepEqual(recorder.log, ['reset:3'], 'backend method must receive the backend as this')
+    assert.equal(host.activeTaskCount('p:late-ports'), 1)
+    await assert.rejects(
+      () => host.disable('p:late-ports'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks' && err.status === 409,
+    )
+    releaseReset()
+    assert.equal((await resetting).id, 3)
+    await host.disable('p:late-ports')
+    // 4) Stale handle: the lifecycle guard rejects before any port lookup.
+    await assert.rejects(
+      async () => api!.setConversationRuntimeModel(1, { model: 'faux/faux-1' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_context_expired' && err.status === 409,
+    )
     await host.dispose()
   })
 
