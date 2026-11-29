@@ -127,22 +127,38 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       throw errnoError('EPERM', 'EPERM: operation not permitted, rename')
     })
     const dir = makeTempDir()
+    const retry = { totalMs: 80, initialPollMs: 2, maxPollMs: 10 }
     const startedAt = Date.now()
     try {
       const target = join(dir, 'config.json')
       await fsp.writeFile(target, '{"stable":true}\n', 'utf8')
+      let failure: NodeJS.ErrnoException | undefined
       await assert.rejects(
-        atomicWriteFile(target, '{"stable":false}\n', { retry: { totalMs: 80, initialPollMs: 2, maxPollMs: 10 } }),
-        (err: unknown) =>
-          err instanceof Error &&
-          (err as NodeJS.ErrnoException).code === 'EPERM' &&
-          err.message.includes('rename target transiently locked') &&
-          err.message.includes('still failed after'),
+        atomicWriteFile(target, '{"stable":false}\n', { retry }),
+        (err: unknown) => {
+          assert.ok(err instanceof Error)
+          failure = err as NodeJS.ErrnoException
+          return (
+            failure.code === 'EPERM' &&
+            err.message.includes('rename target transiently locked') &&
+            err.message.includes('still failed after')
+          )
+        },
       )
+      assert.ok(failure !== undefined)
       const waited = Date.now() - startedAt
-      assert.ok(waited >= 70, `should perform bounded backoff around configured budget before failing, actual ${waited}ms`)
+      assert.ok(waited >= retry.totalMs, `should perform bounded backoff over the configured budget before failing, actual ${waited}ms`)
       assert.ok(waited < 10_000, `backoff must be bounded and converge quickly, actual ${waited}ms`)
-      assert.ok(stub.mock.callCount() >= 8, `should keep retrying until the budget is exhausted, actual ${stub.mock.callCount()} calls`)
+      // The budget is wall-clock time, never an attempt count: the loop must give up only at the first
+      // attempt at/after the deadline. How many attempts fit depends on the host timer (Node on Windows fires
+      // `setTimeout` at ~15ms granularity, so ~7 attempts fit in 80ms versus ~11 on Linux) and on CI load,
+      // so the count itself is not a contract; the exhaustion time the retry loop reports is.
+      const calls = stub.mock.callCount()
+      assert.ok(calls >= 2, `must retry at least once before the budget expires, actual ${calls} calls`)
+      const exhausted = /still failed after (\d+) retries \/ (\d+)ms\)$/.exec(failure.message)
+      assert.ok(exhausted !== null, `diagnostics must report retries and elapsed time, got: ${failure.message}`)
+      assert.equal(Number(exhausted[1]), calls - 1, 'reported retry count must match the observed attempts')
+      assert.ok(Number(exhausted[2]) >= retry.totalMs, `must keep retrying until the budget is exhausted, gave up after ${exhausted[2]}ms`)
       assert.equal(await fsp.readFile(target, 'utf8'), '{"stable":true}\n')
       await assertNoTmpLeftovers(dir)
     } finally {

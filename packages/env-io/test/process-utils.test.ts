@@ -332,7 +332,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   //    (`onError` here hands the original object through unchanged, as callers reading `code` rely on.)
   const restoreRm2 = stubRmFailures(t, (file) => file.endsWith('.stale'), 'EBUSY');
   await assert.rejects(
-    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, removeRetryMs: 40, isAlive, onError: (_file, error) => error as Error }),
+    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, ioRetryMs: 40, isAlive, onError: (_file, error) => error as Error }),
     (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.equal((error as NodeJS.ErrnoException).code, 'ENOSPC', 'annotation keeps the original errno code');
@@ -350,7 +350,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   // 3. The stale lock was removed but the marker cannot be deleted: explicit failure naming the marker.
   const restoreRm3 = stubRmFailures(t, (file) => file.endsWith('.stale'), 'EBUSY');
   await assert.rejects(
-    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, removeRetryMs: 40, isAlive }),
+    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, ioRetryMs: 40, isAlive }),
     (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /^stale lock removed but the break marker cannot be deleted \(.*\.stale: EBUSY: stubbed unlink failure/);
@@ -364,7 +364,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   await assert.rejects(
     withCrossProcessFileLock(lockPath, async () => 'never', {
       waitMs: 0,
-      removeRetryMs: 40,
+      ioRetryMs: 40,
       isAlive,
       onError: (file, error, phase) => new Error(`${phase}:${(error as NodeJS.ErrnoException).code}:${path.basename(file)}`),
     }),
@@ -383,7 +383,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   await assert.rejects(
     withCrossProcessFileLock(lockPath, async () => 'never', {
       waitMs: 0,
-      removeRetryMs: 40,
+      ioRetryMs: 40,
       isAlive,
       beforeStaleRemoval: async () => {
         throw new Error('hook exploded');
@@ -412,7 +412,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   await fsp.writeFile(liveMarker, `${process.pid} busy\n`, 'utf8');
   const restoreRm5 = stubRmFailures(t, (file) => file === lockPath, 'EBUSY');
   await assert.rejects(
-    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, pollMs: 5, settleGraceMs: 80, removeRetryMs: 40, isAlive }),
+    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, pollMs: 5, settleGraceMs: 80, ioRetryMs: 40, isAlive }),
     (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /^stale-lock recovery is in progress \(.*live-uuid\.stale \(pid \d+, \d+(ms|s|m|h|d) old\)\)/);
@@ -426,7 +426,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   await fsp.rm(lockPath, { force: true });
 
   // 6. Same path when the release cannot even read the lock back: not swallowed as "nothing to release",
-  //    because the file may still carry our pid.
+  //    because the file may still carry our pid (the read is retried for the transient-lock window first).
   const realReadFile = fsp.readFile;
   fsp.readFile = (async (file: Parameters<typeof fsp.readFile>[0], options: Parameters<typeof fsp.readFile>[1]) => {
     if (String(file) === lockPath) throw Object.assign(new Error('EACCES: stubbed permission denied, open'), { code: 'EACCES' });
@@ -436,16 +436,129 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
     fsp.readFile = realReadFile;
   }, { timeout: 60_000 });
   await assert.rejects(
-    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, pollMs: 5, settleGraceMs: 80, isAlive }),
+    withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, pollMs: 5, settleGraceMs: 80, ioRetryMs: 40, isAlive }),
     (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /^stale-lock recovery is in progress \(.*live-uuid\.stale/);
-      assert.match(error.message, new RegExp(`; releasing the published lock also failed \\(${escapeRegExp(lockPath)} may still carry pid ${process.pid}: EACCES: stubbed permission denied, open\\)$`));
+      assert.match(error.message, new RegExp(`; releasing the published lock also failed \\(${escapeRegExp(lockPath)} may still carry pid ${process.pid}: EACCES: stubbed permission denied, open \\(transiently locked; still failed after \\d+ retries / \\d+ms\\)\\)$`));
       return true;
     },
   );
   fsp.readFile = realReadFile;
   await fsp.rm(liveMarker, { force: true });
+});
+
+test('withCrossProcessFileLock rides out transient EPERM/EBUSY on lock-file reads and stale-lock removal, and surfaces a persistent one unchanged', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-env-io-lock-transient-io-');
+  const lockPath = path.join(dir, 'transient.lock');
+  const deadOwner = '424242 dead-owner\n';
+  const isAlive = (): boolean => false;
+  const exists = async (file: string): Promise<boolean> => fsp.stat(file).then(() => true, () => false);
+  const leftovers = async (): Promise<string[]> => (await fsp.readdir(dir)).filter((name) => name.includes('transient.lock'));
+
+  // Reads of the lock path fail while `readFailures` is positive (Windows: a deleted file stays delete-pending
+  // and cannot be opened while antivirus holds a handle); every other read passes through.
+  const realReadFile = fsp.readFile;
+  let readFailures = 0;
+  let lockReads = 0;
+  fsp.readFile = (async (file: Parameters<typeof fsp.readFile>[0], options: Parameters<typeof fsp.readFile>[1]) => {
+    if (String(file) !== lockPath) return realReadFile(file, options);
+    lockReads += 1;
+    if (readFailures > 0) {
+      readFailures -= 1;
+      throw Object.assign(new Error('EPERM: operation not permitted, open'), { code: 'EPERM' });
+    }
+    return realReadFile(file, options);
+  }) as typeof fsp.readFile;
+  t.after(() => {
+    fsp.readFile = realReadFile;
+  }, { timeout: 60_000 });
+
+  // 1. Three transient read failures are waited out inside the window; the dead lock is then broken and
+  //    acquired exactly as on a quiet filesystem.
+  await fsp.writeFile(lockPath, deadOwner, 'utf8');
+  readFailures = 3;
+  const ran = await withCrossProcessFileLock(lockPath, async () => 'ok', { waitMs: 0, pollMs: 5, ioRetryMs: 200, isAlive });
+  assert.equal(ran, 'ok');
+  assert.equal(readFailures, 0, 'every injected transient read failure must be retried, not bypassed');
+  assert.ok(lockReads >= 4, `the contended read repeats until the file is readable, actual ${lockReads} lock reads`);
+  assert.equal(await exists(lockPath), false, 'lock removed after completion');
+  assert.deepEqual(await leftovers(), [], 'no lock, marker or temp leftovers');
+
+  // 2. A read error that outlives the window is reported as the I/O error it is (original code plus retry
+  //    diagnostics through `onError`, never "vanished" or "busy"): nothing is entered, broken or deleted.
+  await fsp.writeFile(lockPath, deadOwner, 'utf8');
+  readFailures = Number.POSITIVE_INFINITY;
+  let entered = 0;
+  const startedAt = Date.now();
+  await assert.rejects(
+    withCrossProcessFileLock(lockPath, async () => {
+      entered += 1;
+      return 'never';
+    }, {
+      waitMs: 0,
+      pollMs: 5,
+      ioRetryMs: 80,
+      isAlive,
+      onError: (file, error, phase) =>
+        new Error(`${phase}:${(error as NodeJS.ErrnoException).code}:${path.basename(file)}:${error instanceof Error ? error.message : String(error)}`),
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(
+        error.message,
+        /^read:EPERM:transient\.lock:EPERM: operation not permitted, open \(transiently locked; still failed after \d+ retries \/ \d+ms\)$/,
+      );
+      return true;
+    },
+  );
+  assert.ok(Date.now() - startedAt >= 70, 'must spend the retry window before surfacing a persistent read error');
+  assert.equal(entered, 0);
+  assert.equal(await exists(lockPath), true, 'an unreadable lock file is preserved, never deleted');
+  assert.deepEqual(await leftovers(), [path.basename(lockPath)], 'no break marker or temp leftovers');
+
+  // 3. Stale-lock removal hitting a transient EBUSY is retried under the break marker; one that persists
+  //    fails naming the lock, still removes the marker, and leaves the stale file for the next acquirer.
+  readFailures = 0;
+  const realRm = fsp.rm;
+  let rmFailures = 0;
+  fsp.rm = (async (file: Parameters<typeof fsp.rm>[0], options?: Parameters<typeof fsp.rm>[1]) => {
+    if (String(file) === lockPath && rmFailures > 0) {
+      rmFailures -= 1;
+      throw Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' });
+    }
+    await realRm(file, options);
+  }) as typeof fsp.rm;
+  t.after(() => {
+    fsp.rm = realRm;
+  }, { timeout: 60_000 });
+  await fsp.writeFile(lockPath, deadOwner, 'utf8');
+  rmFailures = 2;
+  const broke = await withCrossProcessFileLock(lockPath, async () => 'ok', { waitMs: 0, pollMs: 5, ioRetryMs: 200, isAlive });
+  assert.equal(broke, 'ok');
+  assert.equal(rmFailures, 0, 'every injected transient removal failure must be retried, not bypassed');
+  assert.equal(await exists(lockPath), false, 'lock removed after completion');
+  assert.deepEqual(await leftovers(), [], 'no lock, marker or temp leftovers');
+
+  await fsp.writeFile(lockPath, deadOwner, 'utf8');
+  rmFailures = Number.POSITIVE_INFINITY;
+  await assert.rejects(
+    withCrossProcessFileLock(lockPath, async () => {
+      entered += 1;
+      return 'never';
+    }, { waitMs: 0, pollMs: 5, ioRetryMs: 80, isAlive }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(
+        error.message,
+        /^failed to clear stale lock \(.*transient\.lock\): EBUSY: resource busy or locked, unlink \(transiently locked; still failed after \d+ retries \/ \d+ms\)$/,
+      );
+      return true;
+    },
+  );
+  assert.equal(entered, 0);
+  assert.equal(await fsp.readFile(lockPath, 'utf8'), deadOwner, 'stale lock untouched while its removal keeps failing');
+  assert.deepEqual(await leftovers(), [path.basename(lockPath)], 'the break marker is removed even when the stale lock could not be');
 });
 
 test('withCrossProcessFileLock ignores dead-PID break markers forever, bounds waiting on live ones by settleGraceMs when waitMs is 0, and reports them via onRecovering', { timeout: 60_000 }, async (t) => {
