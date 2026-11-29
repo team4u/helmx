@@ -1,6 +1,6 @@
 # @helmx/payload
 
-Hub npm payload 组装器：把 Hub 组合根、kernel、官方插件、共享运行时包、web dist、CLI 与内置插件运行时资产（client / skill / assets）组织为一个自描述、可直接 `npm pack` / `npm publish` 的目录，并提供零依赖启动入口与 manifest/version/entry 契约。同一构建还组装**稳定 CLI 制品**（`dist-cli/`：完整 `helmx` 控制端的零依赖单文件 bundle，消费者一步 `npm install -g`，bin `helmx`）与**节点守护进程制品**（`dist-node/`：`helmx-node` 守护进程 bundle，bin `helmx-node` 指向 `dist/cli.js`，外部依赖恰为 `@earendil-works/chord` / `@earendil-works/pi-durable` / `birpc` / `ws` 四个精确版本，远端节点一步 `npm install -g` 即用；CLI 与 node 包均为发布硬依赖，缺失即组装失败）。本文只覆盖本包的职责、构建、产物、测试与限制；发布流水线见[发布流程](../../docs/releasing.md)。
+Hub npm payload 组装器：把 Hub 组合根、kernel、官方插件、共享运行时包、web dist、CLI 与内置插件运行时资产（client / skill / assets）组织为一个自描述、可直接 `npm pack` / `npm publish` 的目录，并提供零依赖启动入口与 manifest/version/entry 契约。同一构建还组装**稳定 CLI 制品**（`dist-cli/`：完整 `helmx` 控制端的零依赖单文件 bundle，消费者一步 `npm install -g`，bin `helmx`）与**节点守护进程制品**（`dist-node/`：`helmx-node` 守护进程 bundle，bin `helmx-node` 指向 `dist/cli.js`，外部依赖恰为 `birpc` / `ws` 两个精确版本，远端节点一步 `npm install -g` 即用；CLI 与 node 包均为发布硬依赖，缺失即组装失败）。本文只覆盖本包的职责、构建、产物、测试与限制；发布流水线见[发布流程](../../docs/releasing.md)。
 
 ## 职责
 
@@ -9,7 +9,7 @@ Hub npm payload 组装器：把 Hub 组合根、kernel、官方插件、共享�
 - 自动扫描依赖闭包 peer 冲突生成 npm `overrides`（`.npmrc` 无法随 tarball 分发）；
 - 归档内的 hub `package.json` **不携带 bin**（payload 内 hub 是经 `start.mjs` 启动的 `file:` 依赖，`start.mjs` 拥有环境契约；安装出的 bin 链接只会落向已废弃的旧布局）：payload 的唯一进程入口是 `start.mjs`；
 - 组装 `dist-cli/` CLI 发布包（`src/assemble-cli.mjs`）：esbuild 把 `packages/cli/dist/index.js`（完整控制 CLI：核心命令表、经 HTTP 的动态插件命令、经 `packages/cli/src/launcher/` 实现的 `helmx update` 生命周期面）连同 `@helmx/env-io`（含共享更新引擎）→ `@helmx/protocol` → `typebox`、`tar` 闭包内联为单文件 ESM（保留 shebang），manifest 零 `dependencies`、bin `helmx`（单一来源 `packages/cli/package.json`）、版本与 payload 同源。组装期以 esbuild metafile 为权威硬校验 bundle 不得残留任何外部 `@helmx/*` import（本仓库不发布 `@helmx/*` 源码包，残留即全局安装必坏）；
-- 组装 `dist-node/` 节点发布包（`src/assemble-node.mjs`）：esbuild 把 `@helmx/node` 的守护进程入口连同 `@helmx/env-io`（含共享更新引擎）与 `@helmx/protocol` 内联为 bundle，入口 `dist/cli.js`、bin `helmx-node`（单一来源 `packages/node/package.json`）、版本与 payload 同源；manifest 的 `dependencies` 恒为且仅为四个外部精确版本（`@earendil-works/chord` / `@earendil-works/pi-durable` / `birpc` / `ws`，取仓库 pnpm 实际安装版本，绝不携带 `^`/`~` 浮动范围）——守护进程的自升级按精确版本绑定，组装期同样硬校验不得残留外部 `@helmx/*` import；
+- 组装 `dist-node/` 节点发布包（`src/assemble-node.mjs`）：esbuild 把 `@helmx/node` 的守护进程入口连同 `@helmx/env-io`（含共享更新引擎）与 `@helmx/protocol` 内联为 bundle，入口 `dist/cli.js`、bin `helmx-node`（单一来源 `packages/node/package.json`）、版本与 payload 同源；manifest 的 `dependencies` 恒为且仅为两个外部精确版本（`birpc` / `ws`，取仓库 pnpm 实际安装版本，绝不携带 `^`/`~` 浮动范围）——守护进程的自升级按精确版本绑定，组装期同样硬校验不得残留外部 `@helmx/*` import；
 - Hub payload 内的 `cli/dist/index.js` 与 `dist-cli/index.js` 是**同一份 bundle 字节**（一次 esbuild 输出、两个消费方）：payload 侧 `helmx` 与全局安装的 `helmx` 是同一个 CLI，且 CLI 的 workspace 闭包已内联，自包含地留在 payload 根而非随归档走；`cli/` 的 `package.json` 保留用于定位与审计；
 - `helmx plugins build` 的编译器（`@helmx/plugin-build`）**有意不内联**进 bundle（其平台原生 esbuild 二进制只在真实执行过 npm install 的位置存在，内联即伪可用）：CLI 侧为计算式动态导入，按运行位置解析——Hub payload 布局内由 `node_modules/@helmx/plugin-build`（`plugin-build.tgz` 安装产物）提供；全局 CLI 依赖本机 Helmx 管理的 payload release 提供该编译器，否则显式报 `plugin_build_unavailable`。
 
@@ -20,7 +20,7 @@ pnpm build                              # 仓库根：全仓拓扑构建，paylo
 pnpm --filter @helmx/payload run build   # 单独组装（要求 kernel/web/cli/node dist 已存在，缺失显式报错）
 ```
 
-本包永远 `private: true`（组装器不是发布物）；发布只认三个构建产物 manifest：`dist/package.json`（默认名 `@helmx/hub`，env `HELMX_PAYLOAD_PACKAGE` 可覆盖；`manifest.name` 与其同源，`manifest.version` 恒等于本包版本）、`dist-cli/package.json`（默认名 `@helmx/cli`，env `HELMX_CLI_PACKAGE` 可覆盖；版本与 payload 同源，`dependencies` 恒为空）与 `dist-node/package.json`（默认名 `@helmx/node`，env `HELMX_NODE_PACKAGE` 可覆盖；版本与 payload 同源，`dependencies` 恒为四个外部精确版本）。
+本包永远 `private: true`（组装器不是发布物）；发布只认三个构建产物 manifest：`dist/package.json`（默认名 `@helmx/hub`，env `HELMX_PAYLOAD_PACKAGE` 可覆盖；`manifest.name` 与其同源，`manifest.version` 恒等于本包版本）、`dist-cli/package.json`（默认名 `@helmx/cli`，env `HELMX_CLI_PACKAGE` 可覆盖；版本与 payload 同源，`dependencies` 恒为空）与 `dist-node/package.json`（默认名 `@helmx/node`，env `HELMX_NODE_PACKAGE` 可覆盖；版本与 payload 同源，`dependencies` 恒为 `birpc` / `ws` 两个外部精确版本）。
 
 ## 产物布局
 
@@ -44,7 +44,7 @@ dist-cli/
   index.js            # 单文件 CLI bundle（shebang ESM）
 
 dist-node/
-  package.json        # 节点发布包（bin helmx-node -> ./dist/cli.js、四个外部精确版本依赖）
+  package.json        # 节点发布包（bin helmx-node -> ./dist/cli.js、两个外部精确版本依赖：birpc、ws）
   dist/cli.js         # 守护进程 bundle（内联 @helmx/node + @helmx/env-io + @helmx/protocol）
 ```
 

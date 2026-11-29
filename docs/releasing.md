@@ -32,8 +32,8 @@
 
 - **Hub payload**：`packages/payload/dist/package.json`，默认 name `@helmx/hub`（构建期 env `HELMX_PAYLOAD_PACKAGE` 可覆盖），入口 `start.mjs`；
 - **稳定 CLI**：`packages/payload/dist-cli/package.json`，默认 name `@helmx/cli`、唯一 bin `helmx`（构建期 env `HELMX_CLI_PACKAGE` 可覆盖）。由 `@helmx/payload` 组装器把 `packages/cli` 的 dist 入口（含收编进 `packages/cli/src/launcher/` 的 Hub 生命周期面与 `@helmx/env-io` 的共享更新引擎闭包）连同 `tar` 打成零依赖单文件 bundle——完整控制 CLI，一步 `npm install -g` 即用；Hub payload 内的 `cli/dist/index.js` 是同一份 bundle 字节；
-- **节点守护进程**：`packages/payload/dist-node/package.json`，默认 name `@helmx/node`、唯一 bin `helmx-node`（指向 `dist/cli.js`，构建期 env `HELMX_NODE_PACKAGE` 可覆盖）。esbuild 把 `@helmx/node` 连同 `@helmx/env-io`（含共享更新引擎）与 `@helmx/protocol` 内联为 bundle，外部依赖**恒为且仅为**四个精确版本：`@earendil-works/chord`、`@earendil-works/pi-durable`、`birpc`、`ws`——远端节点一步 `npm install -g @helmx/node` 即用，`helmx nodes upgrade` 的自升级依赖这一锁定契约。
-- **node 制品依赖集必须恰为四个外部精确版本**：多一个少一个、出现 `@helmx/*` 或浮动 semver 范围（`^` / `~` / `workspace:` / `file:`）都在发布期显式失败——守护进程自升级按精确版本绑定，依赖漂移即升级契约破坏；
+- **节点守护进程**：`packages/payload/dist-node/package.json`，默认 name `@helmx/node`、唯一 bin `helmx-node`（指向 `dist/cli.js`，构建期 env `HELMX_NODE_PACKAGE` 可覆盖）。esbuild 把 `@helmx/node` 连同 `@helmx/env-io`（含共享更新引擎）、`@helmx/protocol` 以及所用到的纯 JS 子路径 `@earendil-works/pi-durable/env/node`、`@earendil-works/chord/context` 一并内联为 bundle，外部依赖**恒为且仅为**两个精确版本：`birpc`、`ws`——远端节点一步 `npm install -g @helmx/node` 即用，`helmx nodes upgrade` 的自升级依赖这一锁定契约。
+- **node 制品依赖集必须恰为两个外部精确版本**：多一个少一个、出现 `@helmx/*` 或浮动 semver 范围（`^` / `~` / `workspace:` / `file:`）都在发布期显式失败——守护进程自升级按精确版本绑定，依赖漂移即升级契约破坏；
 - **绝不伪称已发布**：发布记录的 npm 状态由各作业实际输出渲染，成功 / 明确跳过 / 未完成三种结论如实陈述（payload、CLI、node 三行独立记录）。
 
 发布门槛（三个制品同构，全部满足才 `npm publish`）：制品源包存在（payload → `packages/payload`，占位期可跳过；CLI → `packages/cli`、node → `packages/node`，**硬性要求**，verify 阶段缺失即失败）→ 构建后制品 manifest 存在（缺失即组装器契约破裂显式失败）→ `private !== true`（`private: true` 走占位跳过分支，绿色成功不 publish）→ `version` 与 tag 锁步 + `repository` 字段存在（provenance 必需）→ npm ≥ 11.5.0（**npm Trusted Publishing，OIDC 免令牌**：`npm-publish` 作业声明 `id-token: write`，npm 在 GitHub Actions 内自动用 OIDC 换取 registry 凭据，仓库不读取任何令牌 secret；版本不足在发布前快速失败给指引）。满足后在各自制品目录内 `npm pack` 打 tarball 再 `npm publish <tarball> --provenance --access public`（provenance 与认证同走 OIDC）。
@@ -46,7 +46,7 @@ CLI 与 node 的附加门：
 
 - **CLI 零依赖硬校验**：`dist-cli/package.json` 声明任何运行时依赖即显式失败（组装期 `build.mjs` 已以 esbuild metafile 拒绝外部 `@helmx/*` import 的 bundle，此处为发布期第二道门；bin 必须唯一为 `helmx`）；
 - **CLI 必须晚于 payload**：CLI 的默认更新路径从 npm registry 解析 Hub payload；payload 未成功发布（`published=false`）时 CLI 显式跳过，不发布一个默认流程 404 的「一次安装」入口；
-- **node 四依赖精确版本硬校验**：`dist-node/package.json` 的 `dependencies` 必须恰为 `@earendil-works/chord` / `@earendil-works/pi-durable` / `birpc` / `ws` 四项且每项为精确版本（无范围符号）；bin 必须唯一为 `helmx-node` 且指向 `dist/cli.js`；
+- **node 两依赖精确版本硬校验**：`dist-node/package.json` 的 `dependencies` 必须恰为 `birpc` / `ws` 两项且每项为精确版本（无范围符号）；bin 必须唯一为 `helmx-node` 且指向 `dist/cli.js`；
 
 ## 发布操作步骤
 
@@ -82,7 +82,7 @@ git push origin v0.1.0
 
 ## 发布后的 npm 可见性（npm 校验排队）
 
-`npm-publish` 作业成功只代表 registry **已接受**三制品（作业日志出现 `+ @helmx/<pkg>@<版本>` 与 provenance 透明日志行），不代表 registry **已可见**：npmjs.com 对新版本有发布后校验队列，`npm view` 要等校验放行才返回新版本，`dist-tags.latest` 同时翻转。v0.3.0（2026-11-25）的一次观测：`@helmx/cli` 约 2 分钟、`@helmx/hub` 约 9 分钟、`@helmx/node` 约 19 分钟——仅是一次观测，不是预期值。因此 `notes` 作业创建的 GitHub Release 可能早于 registry 可见；此时 `npm view` 仍是旧版本属正常，不是发布失败。
+`npm-publish` 作业成功只代表 registry **已接受**三制品（作业日志出现 `+ @helmx/<pkg>@<版本>` 与 provenance 透明日志行），不代表 registry **已可见**：npmjs.com 对新版本有发布后校验队列，`npm view` 要等校验放行才返回新版本，`dist-tags.latest` 同时翻转。v0.3.0（2026-11-25）的一次观测：`@helmx/cli` 约 2 分钟、`@helmx/hub` 约 9 分钟、`@helmx/node` 约 19 分钟——仅是一次观测，不是预期值。v0.6.0（2026-11-29）的一次观测（按 registry `time` 字段计）：`@helmx/node` 约 2 分钟、`@helmx/cli` 约 2.5 分钟、`@helmx/hub` 约 9 分钟。因此 `notes` 作业创建的 GitHub Release 可能早于 registry 可见；此时 `npm view` 仍是旧版本属正常，不是发布失败。
 
 npm 没有内建的 publish watch，只能轮询。精确版本查询 `npm view <pkg>@<版本>` 在版本不存在时非零退出，可直接做条件；`--prefer-online` 让本机查询每次向 registry 重新确认，避免本地 npm 缓存在排队之上再叠加几分钟延迟。下游的 `npm install -g` 与 `helmx nodes upgrade` 默认解析 `latest`，须等三制品 `latest` 翻转后再执行。
 
@@ -135,7 +135,7 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/release.yml'))"
 | `npm-publish`：dist-cli/package.json 缺失 | CLI 组装契约破裂：确认 `pnpm build` 产出 `dist-cli/` bundle |
 | `npm-publish`：dist-node/package.json 缺失 | node 组装契约破裂：确认 `pnpm build` 产出 `dist-node/` bundle |
 | `npm-publish`：CLI 声明了运行时依赖 | bundle 不完整：`build.mjs` 应把 CLI 的 workspace 闭包全部内联，检查 `dist-cli/index.js` 是否残留外部 `@helmx/*` import |
-| `npm-publish`：node 依赖集不是四个外部精确版本 | 组装漂移：`dist-node/package.json` 必须恰为 chord / pi-durable / birpc / ws 四项精确版本，检查组装器是否漏内联 `@helmx/*` 或引入了浮动范围 |
+| `npm-publish`：node 依赖集不是两个外部精确版本 | 组装漂移：`dist-node/package.json` 必须恰为 birpc / ws 两项精确版本，检查组装器是否漏内联 `@helmx/*`、`@earendil-works/*` 或引入了浮动范围 |
 | `npm-publish`：CLI 因 payload 未发布而跳过 | 如实跳过：先解决 payload 发布步骤的失败/跳过原因，CLI 与 payload 需同轮发布 |
 | `npm-publish`：node 因 CLI 未发布而跳过 | 如实跳过：先解决 CLI 发布步骤的失败/跳过原因，三制品需同轮按序发布 |
 | `npm-publish`：版本与 tag 不一致 | 版本单一来源锁步 tag 后重新打 tag |
