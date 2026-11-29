@@ -600,7 +600,7 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
   return defineTool({
     name: 'bash',
     description:
-      'Run a shell command in conversation cwd on the bound node (default 120s, max 600s). Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact).',
+      'Run a shell command in conversation cwd on the bound node (default 120s, max 600s). Run long commands in the foreground with a higher timeoutMs rather than detaching to the background and polling with sleep/tail across tool calls. Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact).',
     parameters: bashParameters,
     structuredOutputSchema: {
       type: 'object',

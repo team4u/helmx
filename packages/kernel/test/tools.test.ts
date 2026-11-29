@@ -727,6 +727,9 @@ describe('bash tool (SDK execute direct tune, real service dependency)', { timeo
     const dir = join(rootDir, 'bt1')
     const deps = await makeRealDeps(dir)
     const tool = createBashTool(deps)
+    assert.match(tool.description, /foreground/i)
+    assert.match(tool.description, /timeoutMs/)
+    assert.match(tool.description, /sleep\/tail/i)
     const result = await tool.execute(
       { command: 'echo hello-tools' },
       makeApi(dir, 1),
