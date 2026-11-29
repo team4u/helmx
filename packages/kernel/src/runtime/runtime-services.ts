@@ -5,6 +5,15 @@
  * - Centrally instantiate and wire internal kernel sub-services;
  * - Resolve mutual dependencies and closure wiring (`toolDeps`, `tracker`, `conversations`, `hookBridge`, etc.);
  * - Maintain clear unidirectional ownership and lifecycles instead of piling 300+ lines of wiring in `KernelRuntime`'s constructor.
+ *
+ * Assembly runs in explicit phases (no DI container):
+ *   1. leaf services — no dependency on the kernel's cyclic core;
+ *   2. cyclic core — every forward reference (a closure that reads a service constructed later) goes through a
+ *      named `LateBound` cell in `late` (bind-once, fail-loud); the edge table sits next to the cells;
+ *   3. consumers — constructed after the core is fully bound, so they take direct references only.
+ * No callback wired here runs before `assembleRuntimeServices` returns: constructors only store their deps, and
+ * every entry point (`initialize()`, SSE snapshots, tools, hooks, node auth) starts afterwards, so cell reads
+ * always find a binding.
  */
 
 import type { Provider } from '@earendil-works/pi-ai'
@@ -33,6 +42,7 @@ import { AskService } from './asks.js'
 import { ConversationTracker } from './conversations.js'
 import { projectDetailEntry } from './entry-projection.js'
 import { EventHub, SessionDocEventHub } from './events.js'
+import { LateBound } from './late-bound.js'
 import type { HelmxStore } from './store.js'
 import type { HelmxToolDeps } from './tool-deps.js'
 import { buildManagedEnv } from './tools.js'
@@ -115,6 +125,7 @@ export function assembleRuntimeServices(
     safeSummary(id: number): ConversationSummary | undefined
   },
 ): AssembledRuntimeServices {
+  // ---- Phase 1: leaf services (no dependency on the cyclic core) ----
   // Scan machine-level shared skill roots alongside workspace skills; pass an empty array to isolate fully in tests.
   const skillsSvc = new SkillService(init.dataDir, {
     externalRoots: init.externalSkillRoots ?? defaultExternalSkillRoots(),
@@ -140,23 +151,39 @@ export function assembleRuntimeServices(
   const sessionDocStreams = new SessionDocEventHub()
   sessionDocStreams.redact = (t) => options.stashService.redact(t)
 
-  let asks: AskService
-  let tracker: ConversationTracker
-  let nodes: NodeManager
-  let conversations: ConversationService
-  let agentSpawn: RuntimeAgentSpawn
+  // ---- Phase 2: cyclic core ----
+  // Forward-reference edges (reader -> cell). Each closure below runs only after assembly completes, so the
+  // fail-loud read never trips in practice; it exists to make an ordering mistake explicit instead of masking it.
+  //   events.snapshot                     -> conversations, asks, tracker, nodes
+  //   models.alignAllConversations        -> conversations
+  //   envFabric.authenticate / cliBinDir  -> nodes ; envFabric.envOptions -> toolDeps
+  //   toolDeps.cliBinDir                  -> nodes
+  //   ownership / scopedSkillsSvc         -> conversations
+  //   tracker (model override, upsert)    -> conversations
+  //   hookBridge (run-end model reset)    -> conversations
+  //   conversations.onConversationDeleted -> agentSpawn
+  const late = {
+    toolDeps: new LateBound<HelmxToolDeps>('toolDeps'),
+    nodes: new LateBound<NodeManager>('nodes'),
+    tracker: new LateBound<ConversationTracker>('tracker'),
+    asks: new LateBound<AskService>('asks'),
+    conversations: new LateBound<ConversationService>('conversations'),
+    agentSpawn: new LateBound<RuntimeAgentSpawn>('agentSpawn'),
+  }
 
   const events = new EventHub({
     initialSeq: options.store.eventSeqNow,
+    // SSE snapshots are served only once a client connects (after `KernelRuntime` finished assembling), so every
+    // core cell read here is bound.
     snapshot: () => ({
       seq: options.store.eventSeqNow,
-      conversations: conversations ? conversations.listConversations() : [],
-      pendingAsks: asks ? asks.listAsks('pending') : [],
+      conversations: late.conversations.get().listConversations(),
+      pendingAsks: late.asks.get().listAsks('pending'),
       plugins: runtime.plugins ? runtime.plugins.list() : [],
       ui: runtime.plugins ? runtime.plugins.listUi() : [],
       pluginDocs: runtime.plugins?.listPublicDocs() ?? [],
-      conversationLives: tracker ? tracker.listLiveViews() : [],
-      nodes: nodes ? nodes.listNodesSync() : [],
+      conversationLives: late.tracker.get().listLiveViews(),
+      nodes: late.nodes.get().listNodesSync(),
     }),
     persistSeq: (seq) => options.store.setEventSeq(seq),
     emitDiagnostic: init.emitDiagnostic,
@@ -179,10 +206,11 @@ export function assembleRuntimeServices(
       sessionDocStreams.closeForConversation(event.conversationId)
     } else if (event.type === 'models.changed' && 'payload' in event) {
       // Model windows may change after catalog refresh or rebuild (unknown -> known / value updated / provider gone):
-      // force-recompute cached context usage on already-observed conversations. Startup events emitted before
-      // tracker assembly are intentionally ignored (caches are empty at startup and compute lazily from the new catalog).
+      // force-recompute cached context usage on already-observed conversations. `models.changed` is published only
+      // after `initialize()` (tier coordinator binding, catalog reloads), never during assembly, so the tracker
+      // cell is bound here; subscribing before `ModelRegistry` exists guarantees no publisher can precede us.
       const providers = (event as ModelsChangedEvent).payload.providers
-      tracker?.onModelsChanged(Array.isArray(providers) ? providers : [])
+      late.tracker.get().onModelsChanged(Array.isArray(providers) ? providers : [])
     }
   })
 
@@ -199,7 +227,7 @@ export function assembleRuntimeServices(
       externalModels: init.externalModels !== undefined,
       events,
       pluginHost: () => runtime.plugins,
-      alignAllConversations: () => conversations.alignAllConversations(),
+      alignAllConversations: () => late.conversations.get().alignAllConversations(),
       isClosed: () => runtime.isClosing,
       assertWritable: options.assertWritable,
       emitDiagnostic: init.emitDiagnostic,
@@ -212,14 +240,24 @@ export function assembleRuntimeServices(
   // ---- Cross-platform node substrate (EnvFabric) ----
   const envFabric = createEnvFabric({
     hubPlatform: init.hubPlatform,
-    authenticate: tokenAuthenticator((nodeId) => nodes?.nodeDigestOf(nodeId)),
-    cliBinDir: () => nodes?.cliBinDir,
+    authenticate: tokenAuthenticator((nodeId) => late.nodes.get().nodeDigestOf(nodeId)),
+    cliBinDir: () => late.nodes.get().cliBinDir,
     envOptions: ({ conversationId, cwd, nodeId }) =>
-      buildManagedEnv(toolDeps, cwd, conversationId, nodeId),
+      buildManagedEnv(late.toolDeps.get(), cwd, conversationId, nodeId),
+  })
+
+  const scopedSkillsSvc = new ScopedSkillService({
+    skills: skillsSvc,
+    profiles: profilesSvc,
+    getConversation: (id) => late.conversations.get().getConversation(id),
+    executionEnv: (nodeId, cwd) => envFabric.envFor(nodeId, cwd),
+    redact: (t) => options.stashService.redact(t),
+    isNodeOnline: (nodeId) => envFabric.isOnline(nodeId),
+    listPlugins: () => runtime.listPluginsSnapshot(),
   })
 
   // ---- Tool dependency bundle ----
-  const toolDeps: HelmxToolDeps = {
+  const toolDeps = late.toolDeps.bind({
     dataDir: init.dataDir,
     defaultCwd: init.cwd,
     get hubUrl(): string { return runtime.hubUrl },
@@ -243,19 +281,9 @@ export function assembleRuntimeServices(
         )
       }
     },
-    get cliBinDir(): string | undefined { return nodes?.cliBinDir },
+    get cliBinDir(): string | undefined { return late.nodes.get().cliBinDir },
     loadSkillForConversation: (conversationId, input) =>
       scopedSkillsSvc.loadSkillForConversation(conversationId, input),
-  }
-
-  const scopedSkillsSvc = new ScopedSkillService({
-    skills: skillsSvc,
-    profiles: profilesSvc,
-    getConversation: (id) => conversations.getConversation(id),
-    executionEnv: (nodeId, cwd) => envFabric.envFor(nodeId, cwd),
-    redact: (t) => options.stashService.redact(t),
-    isNodeOnline: (nodeId) => envFabric.isOnline(nodeId),
-    listPlugins: () => runtime.listPluginsSnapshot(),
   })
 
   const turnContextAssembler = new TurnContextAssembler({
@@ -269,18 +297,20 @@ export function assembleRuntimeServices(
     },
   })
 
-  nodes = new NodeManager({
-    dataDir: init.dataDir,
-    envFabric,
-    configSvc,
-    stash: options.stashService,
-    toolDeps,
-    hubListenInfo: () => runtime.hubListenInfo,
-    events,
-    nodeUpgradeTimeoutMs: init.nodeUpgradeTimeoutMs,
-    convOf: (id) => requireConv(options.store, id),
-    assertWritable: options.assertWritable,
-  })
+  const nodes = late.nodes.bind(
+    new NodeManager({
+      dataDir: init.dataDir,
+      envFabric,
+      configSvc,
+      stash: options.stashService,
+      toolDeps,
+      hubListenInfo: () => runtime.hubListenInfo,
+      events,
+      nodeUpgradeTimeoutMs: init.nodeUpgradeTimeoutMs,
+      convOf: (id) => requireConv(options.store, id),
+      assertWritable: options.assertWritable,
+    }),
+  )
 
   // ---- Conversation ownership management ----
   const ownership = new RuntimeOwnershipManager({
@@ -288,75 +318,79 @@ export function assembleRuntimeServices(
     events,
     assertWritable: options.assertWritable,
     conversations: {
-      summaryWithOwnership: (id) => conversations.summaryWithOwnership(id),
+      summaryWithOwnership: (id) => late.conversations.get().summaryWithOwnership(id),
     },
   })
 
   // ---- Conversation tracking ----
-  tracker = new ConversationTracker({
-    harness: init.harness,
-    store: options.store,
-    redactError: (text) => options.stashService.redact(text),
-    // Turn unread-count policy: background spawned sub-conversations (helmx/bot-owned with a parent chain) are not marked unread.
-    ownershipOf: (id) => ownership.getOwnership(id),
-    // Context usage: window resolved from live `Models` registry (never fabricated when unknown).
-    models: () => models.models,
-    isClosed: () => runtime.isClosing,
-    hasRuntimeModelOverride: (id) => conversations.hasRuntimeModelOverride(id),
-    effectiveModelRefOf: (id) => conversations.effectiveModelRefOf(id),
-    events: {
-      onSummaryChanged: (summary) => {
-        if (options.store.getConv(summary.id) === undefined || options.store.isDeleted(summary.id)) return
-        events.publish('conversation.upsert', conversations.withOwnership(summary))
+  const tracker = late.tracker.bind(
+    new ConversationTracker({
+      harness: init.harness,
+      store: options.store,
+      redactError: (text) => options.stashService.redact(text),
+      // Turn unread-count policy: background spawned sub-conversations (helmx/bot-owned with a parent chain) are not marked unread.
+      ownershipOf: (id) => ownership.getOwnership(id),
+      // Context usage: window resolved from live `Models` registry (never fabricated when unknown).
+      models: () => models.models,
+      isClosed: () => runtime.isClosing,
+      hasRuntimeModelOverride: (id) => late.conversations.get().hasRuntimeModelOverride(id),
+      effectiveModelRefOf: (id) => late.conversations.get().effectiveModelRefOf(id),
+      events: {
+        onSummaryChanged: (summary) => {
+          if (options.store.getConv(summary.id) === undefined || options.store.isDeleted(summary.id)) return
+          events.publish('conversation.upsert', late.conversations.get().withOwnership(summary))
+        },
+        onInputCommitted: (conversationId, input) => {
+          options.store.indexFts(conversationId, `input:${input.id}`, options.store.getConv(conversationId)?.title ?? '', input.text)
+        },
+        onAssistantText: (conversationId, entryId, text) => {
+          tracker.recordAssistantText(conversationId, entryId, text)
+          options.store.indexFts(conversationId, `entry:${entryId}`, options.store.getConv(conversationId)?.title ?? '', text)
+        },
+        onEntryCommitted: (conversationId, entry) => {
+          const projected = projectDetailEntry(entry)
+          if (projected === undefined) {
+            events.dispatchInternalOnly('conversation.entry', { conversationId, entry })
+            return
+          }
+          if (projected === entry) {
+            events.publish('conversation.entry', { conversationId, entry })
+            return
+          }
+          events.publish(
+            'conversation.entry',
+            { conversationId, entry: projected },
+            { internalPayload: { conversationId, entry } },
+          )
+        },
+        onLiveChanged: (live) => {
+          events.publishTransientLive(live)
+        },
+        onNotification: (payload) => {
+          events.publish('notification', payload)
+        },
+        onTurnSettled: (payload, consumed) => {
+          const run = options.dispatchTurnSettled(payload, consumed)
+          options.onSettleInflight(run)
+          return run
+        },
       },
-      onInputCommitted: (conversationId, input) => {
-        options.store.indexFts(conversationId, `input:${input.id}`, options.store.getConv(conversationId)?.title ?? '', input.text)
-      },
-      onAssistantText: (conversationId, entryId, text) => {
-        tracker.recordAssistantText(conversationId, entryId, text)
-        options.store.indexFts(conversationId, `entry:${entryId}`, options.store.getConv(conversationId)?.title ?? '', text)
-      },
-      onEntryCommitted: (conversationId, entry) => {
-        const projected = projectDetailEntry(entry)
-        if (projected === undefined) {
-          events.dispatchInternalOnly('conversation.entry', { conversationId, entry })
-          return
-        }
-        if (projected === entry) {
-          events.publish('conversation.entry', { conversationId, entry })
-          return
-        }
-        events.publish(
-          'conversation.entry',
-          { conversationId, entry: projected },
-          { internalPayload: { conversationId, entry } },
-        )
-      },
-      onLiveChanged: (live) => {
-        events.publishTransientLive(live)
-      },
-      onNotification: (payload) => {
-        events.publish('notification', payload)
-      },
-      onTurnSettled: (payload, consumed) => {
-        const run = options.dispatchTurnSettled(payload, consumed)
-        options.onSettleInflight(run)
-        return run
-      },
-    },
-  })
+    }),
+  )
 
   // ---- Async approval service ----
-  asks = new AskService({
-    store: options.store,
-    validateConversation: (id) => options.store.getConv(id) !== undefined,
-    assertWritable: options.assertWritable,
-    redact: (t) => options.stashService.redact(t),
-    onEvent: (type, payload) => events.publish(type, payload),
-    onConvPendingChanged: (id) => {
-      tracker.setPendingAskCount(id, asks.pendingCount(id))
-    },
-  })
+  const asks = late.asks.bind(
+    new AskService({
+      store: options.store,
+      validateConversation: (id) => options.store.getConv(id) !== undefined,
+      assertWritable: options.assertWritable,
+      redact: (t) => options.stashService.redact(t),
+      onEvent: (type, payload) => events.publish(type, payload),
+      onConvPendingChanged: (id) => {
+        tracker.setPendingAskCount(id, asks.pendingCount(id))
+      },
+    }),
+  )
 
   // ---- hook bridge ----
   const hookBridge = new HookBridge({
@@ -368,8 +402,8 @@ export function assembleRuntimeServices(
     currentRunInputs: (id) => tracker.currentRunInputs(id),
     redact: (t) => options.stashService.redact(t),
     artifacts: artifactsSvc,
-    shouldResetRuntimeModelOnRunEnd: (id) => conversations.hasAutoResetRuntimeModel(id),
-    onAfterRunBoundary: (id) => conversations.resetRuntimeModelOnRunEnd(id),
+    shouldResetRuntimeModelOnRunEnd: (id) => late.conversations.get().hasAutoResetRuntimeModel(id),
+    onAfterRunBoundary: (id) => late.conversations.get().resetRuntimeModelOnRunEnd(id),
     turnContext: turnContextAssembler,
     onHookDiagnostic: ({ source, message, error }) => {
       init.emitDiagnostic({ level: 'warn', source, message, error })
@@ -377,76 +411,81 @@ export function assembleRuntimeServices(
   })
 
   // ---- conversation service ----
-  conversations = new ConversationService({
-    harness: init.harness,
-    storage: init.database.storage,
-    store: options.store,
-    tracker,
-    events,
-    profilesSvc,
-    artifactsSvc,
-    stash: options.stashService,
-    dataDir: init.dataDir,
-    toolDeps: { defaultCwd: init.cwd },
-    evictConversationBase: (id) => envFabric.evictConversation(id),
-    onConversationDeleted: (id) => agentSpawn?.deleteConversationSessions(id),
-    managedConversations: ownership.managedConversations,
-    cancelAsksByConversation: async (id) => {
-      await asks.cancelByConversation(id)
-    },
-    cancelPendingAsksForRewrite: async (id) => {
-      const pendingAsks = asks.listPendingByConversation(id)
-      await Promise.all(pendingAsks.map((ask) => asks.cancelAsk(ask.id, 'superseded')))
-    },
-    listPendingAskIds: (id) => asks.listPendingByConversation(id).map((ask) => ask.id),
-    supersedePendingAsks: async (id) => {
-      const pendingAsks = asks.listPendingByConversation(id)
-      for (const ask of pendingAsks) {
-        try {
-          await asks.cancelAsk(ask.id, 'superseded')
-        } catch (err) {
-          if (err instanceof HelmxError && (err.code === 'ask_already_settled' || err.code === 'not_found')) {
-            continue
+  const conversations = late.conversations.bind(
+    new ConversationService({
+      harness: init.harness,
+      storage: init.database.storage,
+      store: options.store,
+      tracker,
+      events,
+      profilesSvc,
+      artifactsSvc,
+      stash: options.stashService,
+      dataDir: init.dataDir,
+      toolDeps: { defaultCwd: init.cwd },
+      evictConversationBase: (id) => envFabric.evictConversation(id),
+      onConversationDeleted: (id) => late.agentSpawn.get().deleteConversationSessions(id),
+      managedConversations: ownership.managedConversations,
+      cancelAsksByConversation: async (id) => {
+        await asks.cancelByConversation(id)
+      },
+      cancelPendingAsksForRewrite: async (id) => {
+        const pendingAsks = asks.listPendingByConversation(id)
+        await Promise.all(pendingAsks.map((ask) => asks.cancelAsk(ask.id, 'superseded')))
+      },
+      listPendingAskIds: (id) => asks.listPendingByConversation(id).map((ask) => ask.id),
+      supersedePendingAsks: async (id) => {
+        const pendingAsks = asks.listPendingByConversation(id)
+        for (const ask of pendingAsks) {
+          try {
+            await asks.cancelAsk(ask.id, 'superseded')
+          } catch (err) {
+            if (err instanceof HelmxError && (err.code === 'ask_already_settled' || err.code === 'not_found')) {
+              continue
+            }
+            throw err
           }
-          throw err
         }
-      }
-    },
-    markOwnership: (id, owner) => ownership.markOwnership(id, owner),
-    ownershipOf: (id) => ownership.getOwnership(id),
-    runInputHook: (payload) => hookBridge.runHookChain('input', payload),
-    isClosed: () => runtime.isClosing,
-    isStarted: () => runtime.started,
-    assertWritable: options.assertWritable,
-    envFabric,
-    isModelDisabled: (provider, modelId) => models.isModelDisabled(provider, modelId),
-    defaultModel: () => models.defaultModel,
-    defaultThinkingLevel: () => models.defaultThinkingLevel,
-    modelThinkingLevelOf: (ref) => models.modelThinkingLevelOf(ref),
-    models: () => models.models,
-    parseModelRefOrThrow: (ref) => models.parseModelRefOrThrow(ref),
-    resolveModelRef: (ref) => models.resolveModelRef(ref),
-    assertModelEnabled: (provider, modelId) => models.assertModelEnabled(provider, modelId),
-    trustedPlatformOf: trustedPlatformFromEnvFabric(envFabric),
-  })
+      },
+      markOwnership: (id, owner) => ownership.markOwnership(id, owner),
+      ownershipOf: (id) => ownership.getOwnership(id),
+      runInputHook: (payload) => hookBridge.runHookChain('input', payload),
+      isClosed: () => runtime.isClosing,
+      isStarted: () => runtime.started,
+      assertWritable: options.assertWritable,
+      envFabric,
+      isModelDisabled: (provider, modelId) => models.isModelDisabled(provider, modelId),
+      defaultModel: () => models.defaultModel,
+      defaultThinkingLevel: () => models.defaultThinkingLevel,
+      modelThinkingLevelOf: (ref) => models.modelThinkingLevelOf(ref),
+      models: () => models.models,
+      parseModelRefOrThrow: (ref) => models.parseModelRefOrThrow(ref),
+      resolveModelRef: (ref) => models.resolveModelRef(ref),
+      assertModelEnabled: (provider, modelId) => models.assertModelEnabled(provider, modelId),
+      trustedPlatformOf: trustedPlatformFromEnvFabric(envFabric),
+    }),
+  )
 
-  // ---- Native subagent spawning ----
-  agentSpawn = new RuntimeAgentSpawn({
-    store: options.store,
-    toolDeps,
-    harness: init.harness,
-    registry: init.registry,
-    tracker,
-    conversations,
-    events,
-    envFabric,
-    models,
-    hookBridge,
-    stashService: options.stashService,
-    assertWritable: options.assertWritable,
-    updateConversation: (id, patch) => conversations.updateConversation(id, patch),
-  })
+  // ---- Native subagent spawning (last core node: closes the conversations -> agentSpawn cycle) ----
+  const agentSpawn = late.agentSpawn.bind(
+    new RuntimeAgentSpawn({
+      store: options.store,
+      toolDeps,
+      harness: init.harness,
+      registry: init.registry,
+      tracker,
+      conversations,
+      events,
+      envFabric,
+      models,
+      hookBridge,
+      stashService: options.stashService,
+      assertWritable: options.assertWritable,
+      updateConversation: (id, patch) => conversations.updateConversation(id, patch),
+    }),
+  )
 
+  // ---- Phase 3: consumers (core fully bound; direct references only) ----
   // ---- Trigger dispatch ----
   const triggers = new RuntimeTriggerDispatcher({
     store: options.store,
