@@ -26,8 +26,9 @@
  *
  * Implementation: Node fs enumerates *.test.ts(x) under <root>/packages/<pkg>/test/ (or the
  * entry subdirectory itself). Cached AST classification (`scripts/lib/test-sharding.mjs`)
- * partitions files into 4 logical pools (`pure`, `dom-shared`, `node-shared`, `isolated`),
- * balanced by auto-recorded millisecond timings (`scripts/lib/test-timings.mjs`):
+ * partitions files into 4 logical pools (`pure`, `dom-shared`, `node-shared`, `isolated`) from
+ * static signals plus the leading `// @test-isolation: process` / `// @test-pool: <pool>`
+ * directives, balanced by auto-recorded millisecond timings (`scripts/lib/test-timings.mjs`):
  * - `pure` and `node-shared` share one unified Node IPC worker queue (identical env, zero
  *   DOM preload) sorted heaviest-first so pure files naturally fill tails with zero idle cores;
  * - `dom-shared` runs in persistent happy-dom IPC workers (uncapped up to `sharedBudget`);
@@ -448,15 +449,22 @@ if (!shardingDisabled && forceProcessIsolation) {
   );
 } else if (!shardingDisabled) {
   const classifyStartMs = performance.now();
-  const schedule = planFourPoolSchedule({
-    getTs,
-    repoRoot,
-    files,
-    workerBudget,
-    weightFn,
-    cachePath: purityCachePath,
-    useCache: true,
-  });
+  let schedule;
+  try {
+    schedule = planFourPoolSchedule({
+      getTs,
+      repoRoot,
+      files,
+      workerBudget,
+      weightFn,
+      cachePath: purityCachePath,
+      useCache: true,
+    });
+  } catch (err) {
+    // A malformed `@test-pool:` directive is an author error: refuse to schedule rather than guess a pool.
+    log(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  }
   const classifyMs = Math.round(performance.now() - classifyStartMs);
   const timingHits = recordedCount(files);
 
@@ -532,20 +540,11 @@ if (!shardingDisabled && forceProcessIsolation) {
       plans.push(isoPlans[i]);
     }
 
-    if (unifiedNodeFiles.length > 0) {
-      ipcQueues['node-shared'] = {
-        files: unifiedNodeFiles,
-        cursor: 0,
-        activeWorkers: 0,
-        bootingWorkers: 0,
-        spawnedCount: 0,
-        dispatched: new Set(),
-        completed: new Set(),
-      };
-    }
-    if (domFiles.length > 0) {
-      ipcQueues['dom-shared'] = {
-        files: domFiles,
+    // One persistent IPC queue per active shared pool (pure folded into node-shared: identical worker env).
+    const ipcQueueFiles = { 'node-shared': unifiedNodeFiles, 'dom-shared': domFiles };
+    for (const pool of activeSharedPools) {
+      ipcQueues[pool] = {
+        files: ipcQueueFiles[pool],
         cursor: 0,
         activeWorkers: 0,
         bootingWorkers: 0,

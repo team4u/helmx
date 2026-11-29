@@ -36,6 +36,10 @@ export interface ShardPlan {
 
 export declare const TEST_POOL_CACHE_SCHEMA_VERSION: number
 export declare const DEFAULT_PURITY_CACHE_REL: string
+/** The four execution pools: ['pure', 'dom-shared', 'node-shared', 'isolated'] */
+export declare const TEST_POOLS: readonly TestPool[]
+/** Pools a leading `@test-pool:` directive may declare (every pool but `pure`). */
+export declare const TEST_POOL_ANNOTATION_POOLS: readonly TestPool[]
 
 export declare function resolveRelativeTestHelper(fromFile: string, specifier: string): string | null
 export declare function analyzeTestSourcePurity(
