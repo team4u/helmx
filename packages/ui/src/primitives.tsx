@@ -5,12 +5,13 @@
  *   .helmx-table / .table-empty / .loading-state / .kv-grid, etc.). No new CSS theme is
  *   introduced and there is no opaque columns/data table — structure and cells
  *   are still expressed as JSX;
- * - No document / window access, renderToString works directly. The single
- *   portal is `Screen actions` into the host-provided top bar slot
- *   (`ScreenHostContext.headerActionsSlot`); without a slot the actions render
- *   inline, so SSR and unhosted mounts never touch a Portal;
+ * - No document / window access, renderToString works directly. The only portals
+ *   are `Screen actions` / `Screen toolbar` into the host-provided top bar and
+ *   toolbar slots (`ScreenHostContext`); without a slot both render inline, so
+ *   SSR and unhosted mounts never touch a Portal;
  * - This file only exports components and TS types (same contract as the host
- *   Fast Refresh rule).
+ *   Fast Refresh rule). `ScreenFrame` is the pane skeleton shared with the web
+ *   `ScreenHost` (host-only, not part of plugin-facing `UI_SHARED_EXPORTS`).
  */
 import { Children, Fragment, isValidElement, useId, useState, type AriaRole, type HTMLAttributes, type ReactElement, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -26,6 +27,114 @@ import { joinClass } from './join-class.js'
 
 function hasRenderable(node: ReactNode): boolean {
   return node !== undefined && node !== null && typeof node !== 'boolean'
+}
+
+// ---------------------------------------------------------------------------
+// ScreenFrame: shared pane skeleton (46px topbar / toolbar / scroll stage)
+// ---------------------------------------------------------------------------
+
+/**
+ * Shared full-height pane skeleton behind the topbar page shell:
+ *
+ * ```text
+ * .helmx-pane.screen-pane
+ * ├── .pane-topbar        46px: [icon] title subtitle … .pane-actions (actions, topbarEnd)
+ * ├── toolbar             verbatim: fixed `.screen-toolbar-bar` or the host toolbar slot
+ * ├── .screen-host-body   single scroll stage (children verbatim)
+ * └── overlays            verbatim (DetailDrawer / Dialog), outside the scroll body
+ * ```
+ *
+ * Composed by both `<Screen topbar>` (core centers) and the host `ScreenHost`
+ * (plugin screens) so the two shells cannot drift apart. Mechanism only: no
+ * routing, store, or portal logic — the toolbar, stage content, and the host
+ * action slot are passed through verbatim by the caller.
+ */
+export interface ScreenFrameProps {
+  /** Extra class name appended to the `.helmx-pane.screen-pane` root. */
+  className?: string
+  /** Optional `data-view` attribute stamped on the root element. */
+  dataView?: string
+  /** Optional leading icon for the 46px topbar (HelmxIcon name string or custom ReactNode). */
+  icon?: string | ReactNode
+  /** Topbar title text (`.pane-title`). */
+  title?: ReactNode
+  /** Topbar subtitle text (`.screen-subtitle`), beside the title. */
+  subtitle?: ReactNode
+  /** Content inside `.pane-actions`, before `topbarEnd` (e.g. a host actions slot). */
+  actions?: ReactNode
+  /** Trailing content at the far right of `.pane-actions` (split toggle / close-split button). */
+  topbarEnd?: ReactNode
+  /** Custom node rendered in place of the standard `.pane-topbar` composition. */
+  topbar?: ReactNode
+  /** Rendered verbatim between the topbar and the scroll stage (toolbar bar or host toolbar slot). */
+  toolbar?: ReactNode
+  /** Optional `id` forwarded to the scrollable `.screen-host-body`. */
+  bodyId?: string
+  /** Optional ARIA `role` forwarded to the scrollable `.screen-host-body`. */
+  bodyRole?: AriaRole
+  /** Optional overlays (DetailDrawer, Dialog, ConfirmDialog) rendered outside the scroll body. */
+  overlays?: ReactNode
+  /** Scroll stage content, rendered verbatim inside `.screen-host-body`. */
+  children?: ReactNode
+}
+
+function renderTopbarIcon(icon: string | ReactNode): ReactNode {
+  if (typeof icon === 'string') {
+    return <HelmxIcon name={icon} size={14} />
+  }
+  return icon
+}
+
+export function ScreenFrame(props: ScreenFrameProps): ReactNode {
+  const {
+    className,
+    dataView,
+    icon,
+    title,
+    subtitle,
+    actions,
+    topbarEnd,
+    topbar,
+    toolbar,
+    bodyId,
+    bodyRole,
+    overlays,
+    children,
+  } = props
+  const pluginScopeId = useUiScopeId()
+  const hasTitle = hasRenderable(title)
+  const hasSubtitle = hasRenderable(subtitle)
+  const hasActions = hasRenderable(actions)
+  const hasTopbarEnd = hasRenderable(topbarEnd)
+
+  return (
+    <div
+      className={joinClass('helmx-pane', 'screen-pane', className)}
+      data-view={dataView}
+      data-plugin-id={pluginScopeId}
+    >
+      {hasRenderable(topbar) ? topbar : (
+        <div className="pane-topbar">
+          <div className="pane-title-group">
+            {hasRenderable(icon) && renderTopbarIcon(icon)}
+            {hasTitle && <span className="pane-title">{title}</span>}
+            {hasSubtitle && <span className="screen-subtitle">{subtitle}</span>}
+          </div>
+          {(hasActions || hasTopbarEnd) && (
+            <div className="pane-actions">
+              {actions}
+              {topbarEnd}
+            </div>
+          )}
+        </div>
+      )}
+      {hasRenderable(toolbar) ? toolbar : null}
+      <div id={bodyId} role={bodyRole} className="screen-host-body" data-screen-host="true">
+        {children}
+      </div>
+      {hasRenderable(overlays) ? overlays : null}
+    </div>
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -49,8 +158,9 @@ export interface ScreenProps {
   /**
    * Optional host-pane topbar mode for core full-screen views (System Centers, Overview)
    * that are not mounted inside `ScreenHost`:
-   * - `true`: renders `.helmx-pane.screen-pane` + 46px `.pane-topbar` (`icon`, `title`,
-   *   `subtitle`, `actions`, `topbarEnd`) + fixed `.screen-toolbar-bar` + `.screen-host-body`;
+   * - `true`: renders the shared `ScreenFrame` skeleton (`.helmx-pane.screen-pane` + 46px
+   *   `.pane-topbar` with `icon`, `title`, `subtitle`, `actions`, `topbarEnd`) + fixed
+   *   `.screen-toolbar-bar` + `.screen-host-body`;
    * - custom `ReactNode`: renders that node directly as the topbar inside `.helmx-pane.screen-pane`;
    * - omitted / `false` (default): standard `<Screen>` for `ScreenHost` and standalone/SSR views.
    */
@@ -96,13 +206,6 @@ export interface ScreenProps {
   children?: ReactNode
 }
 
-function renderTopbarIcon(icon: string | ReactNode): ReactNode {
-  if (typeof icon === 'string') {
-    return <HelmxIcon name={icon} size={14} />
-  }
-  return icon
-}
-
 /**
  * Full-screen page shell: unified vertical rhythm, layout width, topbar, sticky
  * hairline toolbar, and scroll stage shared by core centers and plugin screens.
@@ -111,9 +214,9 @@ function renderTopbarIcon(icon: string | ReactNode): ReactNode {
  * without a custom `header`, omits the duplicate `.screen-title` structurally,
  * portals `actions` into `headerActionsSlot` and `toolbar` into `toolbarSlot`
  * when provided, and collapses `.screen-header` when nothing remains.
- * When `topbar` is enabled (core centers / overview), renders the identical
- * `.helmx-pane` + `.pane-topbar` + `.screen-toolbar-bar` + `.screen-host-body`
- * skeleton without importing any web store or routing code.
+ * When `topbar` is enabled (core centers / overview), composes the shared
+ * `ScreenFrame` (identical to the host ScreenHost skeleton) around the
+ * `.screen-container` stage without importing any web store or routing code.
  */
 export function Screen(props: ScreenProps): ReactNode {
   const {
@@ -140,60 +243,45 @@ export function Screen(props: ScreenProps): ReactNode {
   const hasToolbar = hasRenderable(toolbar)
   const hasBanner = hasRenderable(banner)
   const hasOverlays = hasRenderable(overlays)
+  const topbarMode = topbar !== undefined && topbar !== false
+  // Hosted with a toolbar slot: the bar portals above the host `.screen-host-body`;
+  // without a slot (standalone / SSR) it falls back to the sticky inline bar.
+  const toolbarInHostSlot = hosted && toolbarSlot != null && hasToolbar
+  const toolbarBar = hasToolbar ? (
+    <div
+      className={joinClass('screen-toolbar-bar', !topbarMode && !toolbarInHostSlot ? 'screen-toolbar-bar-inline' : undefined)}
+      data-screen-layout={layout}
+      data-plugin-id={pluginScopeId}
+    >
+      {toolbar}
+    </div>
+  ) : null
 
-  if (topbar !== undefined && topbar !== false) {
-    const hasIcon = hasRenderable(icon)
-    const hasTitle = hasRenderable(title)
-    const hasSubtitle = hasRenderable(subtitle)
-    const hasActions = hasRenderable(actions)
-    const hasTopbarEnd = hasRenderable(topbarEnd)
-    const customTopbar = topbar !== true ? topbar : null
-
+  if (topbarMode) {
     return (
-      <div
-        className={joinClass('helmx-pane', 'screen-pane', className)}
-        data-view={dataView}
-        data-plugin-id={pluginScopeId}
+      <ScreenFrame
+        className={className}
+        dataView={dataView}
+        topbar={topbar !== true ? topbar : undefined}
+        icon={icon}
+        title={title}
+        subtitle={subtitle}
+        actions={actions}
+        topbarEnd={topbarEnd}
+        toolbar={toolbarBar}
+        bodyId={bodyId}
+        bodyRole={bodyRole}
+        overlays={overlays}
       >
-        {customTopbar !== null ? (
-          customTopbar
-        ) : (
-          <div className="pane-topbar">
-            <div className="pane-title-group">
-              {hasIcon && renderTopbarIcon(icon)}
-              {hasTitle && <span className="pane-title">{title}</span>}
-              {hasSubtitle && <span className="screen-subtitle">{subtitle}</span>}
-            </div>
-            {(hasActions || hasTopbarEnd) && (
-              <div className="pane-actions">
-                {actions}
-                {topbarEnd}
-              </div>
-            )}
-          </div>
-        )}
-        {hasToolbar && (
-          <div className="screen-toolbar-bar" data-screen-layout={layout} data-plugin-id={pluginScopeId}>
-            {toolbar}
-          </div>
-        )}
         <div
-          id={bodyId}
-          role={bodyRole}
-          className="screen-host-body"
-          data-screen-host="true"
+          className={joinClass('screen-container', contentClassName)}
+          data-screen-layout={layout}
+          data-plugin-id={pluginScopeId}
         >
-          <div
-            className={joinClass('screen-container', contentClassName)}
-            data-screen-layout={layout}
-            data-plugin-id={pluginScopeId}
-          >
-            {hasBanner && <div className="screen-banner">{banner}</div>}
-            {children}
-          </div>
+          {hasBanner && <div className="screen-banner">{banner}</div>}
+          {children}
         </div>
-        {hasOverlays ? overlays : null}
-      </div>
+      </ScreenFrame>
     )
   }
 
@@ -206,20 +294,10 @@ export function Screen(props: ScreenProps): ReactNode {
   // `data-plugin-id` scoped CSS keep working); the inline header row then only
   // remains for a subtitle.
   const actionsInHostTopbar = hosted && headerActionsSlot != null && showActions
-  const toolbarInHostSlot = hosted && toolbarSlot != null && hasToolbar
   const hasHeader = hasCustomHeader || showTitle || showSubtitle || (showActions && !actionsInHostTopbar)
   const actionsCluster = showActions ? (
     <div className="stack-row" data-plugin-id={pluginScopeId}>
       {actions}
-    </div>
-  ) : null
-  const toolbarBar = hasToolbar ? (
-    <div
-      className={joinClass('screen-toolbar-bar', !toolbarInHostSlot ? 'screen-toolbar-bar-inline' : undefined)}
-      data-screen-layout={layout}
-      data-plugin-id={pluginScopeId}
-    >
-      {toolbar}
     </div>
   ) : null
 

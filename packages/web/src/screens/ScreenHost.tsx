@@ -2,10 +2,12 @@
  * 全屏视图宿主：所有 screen 一律经 PluginUiView 渲染（json / client 双轨，零插件 ID 特判）。
  * 主屏 / 分屏分别由 App 传入对应 target；本组件把 params / isSplit / setParams
  * 组装为协议标准 ScreenProps 经 slotProps 注入插件组件。
+ * DOM 骨架复用 `@helmx/ui` 的 `ScreenFrame`（与 `<Screen topbar>` 五大中心同一外壳），
+ * 本组件只负责路由、插件匹配、slot 落点与分屏控制。
  */
 import * as React from 'react'
 import { useMemo, useState } from 'react'
-import { HelmxIcon, ScreenHostContext, type ScreenHostState } from '@helmx/ui'
+import { HelmxIcon, ScreenFrame, ScreenHostContext, type ScreenHostState } from '@helmx/ui'
 import { ScreenParamsContext } from '@helmx/plugin-client'
 import { resolveLocalizedText, type ScreenParamsScope, type ScreenSpec } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -72,36 +74,26 @@ export function ScreenHost({ pluginId, screenId, isSplit, onCloseSplit }: Screen
     }),
   })
 
+  const splitControls = isSplit ? (
+    <CloseSplitButton onCloseSplit={onCloseSplit} />
+  ) : (
+    <SplitToggleButton isSplitActive={isSplitActive} onToggleSplit={toggleSplit} />
+  )
+
   if (matched === undefined) {
     return (
-      <div className="helmx-pane screen-pane">
-        <div className="pane-topbar">
-          <div className="pane-title-group">
-            <HelmxIcon name="alert-triangle" size={14} />
-            <span className="pane-title">
-              {t('shell.screen.notFoundTitle', { pluginId, screenId })}
-            </span>
-          </div>
-          <div className="pane-actions">
-            {isSplit ? (
-              <CloseSplitButton onCloseSplit={onCloseSplit} />
-            ) : (
-              <SplitToggleButton
-                isSplitActive={isSplitActive}
-                onToggleSplit={toggleSplit}
-              />
-            )}
-          </div>
+      <ScreenFrame
+        icon="alert-triangle"
+        title={t('shell.screen.notFoundTitle', { pluginId, screenId })}
+        topbarEnd={splitControls}
+      >
+        <div className="callout callout-warn">
+          <HelmxIcon name="alert-triangle" size={13} />
+          <span>
+            {t('shell.screen.notFoundBody', { pluginId, screenId })}
+          </span>
         </div>
-        <div className="screen-host-body" data-screen-host="true">
-          <div className="callout callout-warn">
-            <HelmxIcon name="alert-triangle" size={13} />
-            <span>
-              {t('shell.screen.notFoundBody', { pluginId, screenId })}
-            </span>
-          </div>
-        </div>
-      </div>
+      </ScreenFrame>
     )
   }
 
@@ -109,37 +101,23 @@ export function ScreenHost({ pluginId, screenId, isSplit, onCloseSplit }: Screen
   const spec = matched.spec as ScreenSpec
 
   return (
-    <div className="helmx-pane screen-pane">
-      <div className="pane-topbar">
-        <div className="pane-title-group">
-          {spec.icon !== undefined && <HelmxIcon name={spec.icon} size={14} />}
-          <span className="pane-title">{resolveLocalizedText(spec.label, locale) || `${pluginId}/${screenId}`}</span>
-        </div>
-        <div className="pane-actions">
-          <div ref={setHeaderActionsSlot} className="pane-actions-slot" />
-          {isSplit ? (
-            <CloseSplitButton onCloseSplit={onCloseSplit} />
-          ) : (
-            <SplitToggleButton
-              isSplitActive={isSplitActive}
-              onToggleSplit={toggleSplit}
-            />
-          )}
-        </div>
-      </div>
-      <div ref={setToolbarSlot} className="screen-host-toolbar-slot" />
-      <div className="screen-host-body" data-screen-host="true">
-        <ScreenHostContext.Provider value={screenHostState}>
-          <ScreenParamsContext.Provider value={screenScope}>
-            <PluginUiView
-              pluginId={pluginId}
-              spec={spec}
-              slotProps={slotProps}
-              label={t('shell.screen.viewLabel', { id: screenId })}
-            />
-          </ScreenParamsContext.Provider>
-        </ScreenHostContext.Provider>
-      </div>
-    </div>
+    <ScreenFrame
+      icon={spec.icon}
+      title={resolveLocalizedText(spec.label, locale) || `${pluginId}/${screenId}`}
+      actions={<div ref={setHeaderActionsSlot} className="pane-actions-slot" />}
+      topbarEnd={splitControls}
+      toolbar={<div ref={setToolbarSlot} className="screen-host-toolbar-slot" />}
+    >
+      <ScreenHostContext.Provider value={screenHostState}>
+        <ScreenParamsContext.Provider value={screenScope}>
+          <PluginUiView
+            pluginId={pluginId}
+            spec={spec}
+            slotProps={slotProps}
+            label={t('shell.screen.viewLabel', { id: screenId })}
+          />
+        </ScreenParamsContext.Provider>
+      </ScreenHostContext.Provider>
+    </ScreenFrame>
   )
 }

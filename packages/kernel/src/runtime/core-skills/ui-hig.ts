@@ -120,6 +120,7 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE \`<Scre
 
 - **Locked single-layer toolbar**: Always **switch/filter on the left, search on the right** (\`<ScreenToolbar actions={<SearchBox ... />}>\` or flex-aligned right cluster). Never stack an underline tab row above a second toolbar, and never put Create/Primary actions inside \`ScreenToolbar\`—view-level actions belong in \`<Screen actions={...}>\`.
 - **Host bridge props**: \`<Screen>\` provides \`toolbar\`, \`topbar\`, \`icon\`, \`topbarEnd\`, \`banner\`, \`overlays\`, \`dataView\`, \`contentClassName\`, \`bodyId\`, and \`bodyRole\` so host views use the exact same shell without parallel wrappers.
+- **Single pane skeleton (\`ScreenFrame\`)**: \`.helmx-pane.screen-pane\` > 46px \`.pane-topbar\` > toolbar > \`.screen-host-body\` is one host-only \`@helmx/ui\` building block composed by both \`<Screen topbar>\` and the web \`ScreenHost\`; never re-roll that markup by hand—extend \`ScreenFrame\` props instead (it is not a plugin-facing \`UI_SHARED_EXPORTS\` symbol).
 
 ### 4 Container Density Boundaries
 
