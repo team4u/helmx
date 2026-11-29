@@ -54,10 +54,6 @@ import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { pluginToolResult } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
-  PLAN_MODE_ACTIVE_CAPABILITY_ID,
-  type PlanModeActiveCapability,
-} from '../src/contracts.js'
-import {
   PLAN_BADGES_DOC,
   PLAN_COMMAND_ID,
   PLAN_COMMAND_SLASH,
@@ -1491,7 +1487,7 @@ test('plan_propose: approve and approve_handoff with executionModel selection (s
       executionModel: 'tier/strong',
     })
 
-    // 2) approve_handoff + executionModel + executionThinkingLevel success -> setConversationRuntimeModel FIRST (with resetOnRunEnd: true), then artifact, then normal + plan.approved + flush + control.handoff
+    // 2) approve_handoff + executionModel + executionThinkingLevel success -> setConversationRuntimeModel FIRST (with resetOnRunEnd: true), then artifact, then normal + flush + control.handoff
     harness.setRuntimeModelHandler(undefined)
     const callOrder: string[] = []
     const origUpdate = harness.conversations.get(1)!
@@ -1551,14 +1547,6 @@ test('plan_propose: approve and approve_handoff with executionModel selection (s
     })
     assert.equal(harness.conversations.get(1)?.model, 'tier/strong')
     assert.equal(harness.conversations.get(1)?.thinkingLevel, 'high')
-    const approvedEvents1 = harness.emittedEvents.filter((e) => e.type === 'plan.approved')
-    assert.deepEqual(approvedEvents1.at(-1)?.payload, {
-      conversationId: 1,
-      modelSwitched: true,
-      model: 'tier/strong',
-      thinkingLevel: 'high',
-      filePath: 'plan-v1.md',
-    })
     assert.equal(harness.createdArtifacts[0]?.name, 'plan-v1.md')
     assert.equal(resModelOk.presentationMeta?.['outcome'], 'approved_handoff')
     assert.equal(resModelOk.presentationMeta?.['artifactId'], 'art-handoff-1')
@@ -1573,7 +1561,7 @@ test('plan_propose: approve and approve_handoff with executionModel selection (s
     assert.equal(harness.readSessionDoc(1).approved?.executionModel, 'tier/strong')
     assert.equal(harness.readBadgesDoc().byConversation['1']?.tone, 'neutral')
 
-    // 3) Plain `approve` (without model switch -> emits modelSwitched: false, and with model override + blank thinkingLevel omitted) + `approve_handoff` <= 128 KiB
+    // 3) Plain `approve` (without model switch, and with model override + blank thinkingLevel omitted) + `approve_handoff` <= 128 KiB
     harness.setRuntimeModelHandler(undefined)
     harness.setCreateArtifactHandler(undefined)
     await harness.host.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: 1, mode: 'planning' })
@@ -1595,11 +1583,6 @@ test('plan_propose: approve and approve_handoff with executionModel selection (s
     assert.equal(resPlain.presentationMeta?.['artifactName'], 'plan-v2.md')
     assert.equal(resPlain.presentationMeta?.['executionModel'], undefined)
     assert.equal(harness.readSessionDoc(1).approved?.handoffUsed, false)
-    assert.deepEqual(harness.emittedEvents.filter((e) => e.type === 'plan.approved').at(-1)?.payload, {
-      conversationId: 1,
-      modelSwitched: false,
-      filePath: 'plan-v2.md',
-    })
 
     // Plain `approve` WITH executionModel override and blank thinkingLevel omits thinkingLevel in setConversationRuntimeModel
     await harness.host.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: 1, mode: 'planning' })
@@ -2064,25 +2047,6 @@ test('plan_propose rolls back in-memory KV record if flushKv() throws during app
     assert.equal(rolledBack?.mode, 'planning')
     assert.equal(rolledBack?.approved, undefined)
     assert.equal(typeof rolledBack?.pendingAskId, 'string')
-  } finally {
-    await harness.close()
-  }
-})
-
-test('capability: helmx.plan-mode-active reflects live planning status across toggles and approvals', TIMEOUT, async () => {
-  const harness = await openPlanHarness({
-    seedConversations: [makeConversationSummary({ id: 1, stateChangeSeq: 1 })],
-  })
-  try {
-    const cap = harness.host.consumeCapability<PlanModeActiveCapability>(PLAN_MODE_ACTIVE_CAPABILITY_ID)[0]?.impl
-    assert.ok(cap !== undefined, 'builtin:plan must provide helmx.plan-mode-active')
-    assert.equal(cap.isPlanning(1), false)
-
-    await harness.host.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: 1, mode: 'planning' })
-    assert.equal(cap.isPlanning(1), true)
-
-    await harness.host.invokeAction(PLAN_PLUGIN_ID, 'toggle', { conversationId: 1 })
-    assert.equal(cap.isPlanning(1), false)
   } finally {
     await harness.close()
   }

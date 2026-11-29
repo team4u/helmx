@@ -437,20 +437,6 @@ export interface AcquireWorktreeResult {
   nodeId: string
 }
 
-/** 能力契约：默认子代理执行模型解析（供 workflow / swarm 在子代理/Worker 未显式指定模型时继承）。 */
-export const DEFAULT_CHILD_MODEL_CAPABILITY_ID = 'helmx.default-child-model' as const
-
-export interface DefaultChildModelCapability {
-  resolveDefaultChildModel(parentConversationId: number): { model: string; thinkingLevel?: string } | undefined
-}
-
-/** 能力契约：只读 Plan Mode 活跃探测（供 builtin:orchestrator 等多阶段插件让渡优先级）。 */
-export const PLAN_MODE_ACTIVE_CAPABILITY_ID = 'helmx.plan-mode-active' as const
-
-export interface PlanModeActiveCapability {
-  isPlanning(conversationId: number): boolean
-}
-
 // ---------------------------------------------------------------------------
 // 协作工具能力契约：派工（dispatch）/ 规划协调（planning-orchestration）工具名清单
 // ---------------------------------------------------------------------------
@@ -461,12 +447,11 @@ export interface PlanModeActiveCapability {
  * 语义：提供方暴露的派工入口工具（会派生新子代理 / 子会话）。消费方：
  * - builtin:workflow 叶子会话剥离：达到深度上限的受管子代理禁止一切派工工具（含提供方自家）；
  * - builtin:swarm 单轨守卫：主控 / 分叉 Worker 剥离外部派工工具；
- * - builtin:orchestrator 规划阶段白名单；
  * - builtin:mentions 以存活派工工具解锁 `<available_profiles>`。
  */
 export const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
 
-/** 能力契约：规划阶段允许保留的协调/编排工具白名单（如 Swarm Coordinator 工具集）。 */
+/** 能力契约：协作规划/协调工具白名单（如 Swarm Coordinator / Workflow steer 工具集，供单轨守卫剥离外部轨道）。 */
 export const PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID = 'helmx.planning-orchestration-tools' as const
 
 /** 工具名清单能力的公共形状（派工与规划协调共用；与 protocol `DispatchToolsCapability` 结构兼容）。 */
@@ -486,7 +471,7 @@ export const COLLABORATION_TOOL_CAPABILITY_IDS = [
  * 汇总协作工具能力清单的统一入口：合并 `capabilityIds` 下全部活跃提供方的非空工具名（去重，保持提供方声明顺序）。
  * - `excludePluginId`：单轨守卫"保留自家轨道工具"（如 Swarm 主控保留 swarm_* 面板工具）；
  * - 形状不合规的条目显式跳过：能力注册表只校验 ID 与非空 impl，不校验业务形状。
- * builtin:workflow 叶子剥离、builtin:swarm 单轨守卫与 builtin:orchestrator 规划放行均经此汇总；
+ * builtin:workflow 叶子剥离与 builtin:swarm 单轨守卫均经此汇总；
  * builtin:mentions 按宿主插件摘要二次过滤活跃状态，直接消费同一 ID 常量。
  */
 export function collectCapabilityToolNames(
@@ -506,15 +491,4 @@ export function collectCapabilityToolNames(
     }
   }
   return names
-}
-
-/** 宿主内部分发事件：/plan 审批通过后触发（供 builtin:orchestrator 等监听阶段切换）。 */
-export const PLAN_APPROVED_EVENT = 'plan.approved' as const
-
-export interface PlanApprovedEventPayload {
-  conversationId: number
-  modelSwitched: boolean
-  model?: string
-  thinkingLevel?: string
-  filePath?: string
 }

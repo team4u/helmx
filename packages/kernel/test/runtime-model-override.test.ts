@@ -513,72 +513,9 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
   })
 })
 
-describe('symbolic effectiveModelRef, preserveRef tiers & ModelTierSpec metadata', { timeout: 60_000 }, () => {
-  it('sanitizes and forwards displayGroup/displayLabel/displayDetail/preserveRef/singleTurnEligible into /api/models', { timeout: 60_000 }, async (t) => {
-    const dir = await makeTempDir('helmx-tier-meta-')
-    const { models } = buildFauxCatalog()
-    const kernel = await KernelRuntime.open({ dataDir: dir, cwd: dir, model: 'faux/base', models: models as never })
-    t.after(async () => {
-      await kernel.close()
-      await cleanupDir(dir)
-    }, { timeout: 60_000 })
-
-    await kernel.plugins.register({
-      id: 'test:rich-tiers',
-      definePlugin(ctx) {
-        ctx.provide<ModelTiersCapability>('helmx.model-tiers', {
-          getTiers: () => ({
-            orchestrator: {
-              model: 'faux/base',
-              thinkingLevel: 'medium',
-              description: 'Plan then verify',
-              displayGroup: '  orchestrator  ',
-              displayLabel: '  Faux Orchestrator  ',
-              displayDetail: '  base -> alt  ',
-              preserveRef: true,
-              singleTurnEligible: false,
-            },
-            oversized: {
-              model: 'faux/alt',
-              displayGroup: 'g'.repeat(33),
-              displayLabel: 'l'.repeat(81),
-              displayDetail: 'd'.repeat(121),
-              preserveRef: false,
-              singleTurnEligible: true,
-            },
-          }),
-        })
-      },
-    })
-
-    const res = await apiCall(kernel, 'GET', '/api/models')
-    assert.equal(res.status, 200)
-    const tiers = res.body.modelTiers as Array<Record<string, unknown>>
-    const orchestrator = tiers.find((entry) => entry.id === 'orchestrator')
-    assert.deepEqual(orchestrator, {
-      id: 'orchestrator',
-      model: 'faux/base',
-      thinkingLevel: 'medium',
-      description: 'Plan then verify',
-      displayGroup: 'orchestrator',
-      displayLabel: 'Faux Orchestrator',
-      displayDetail: 'base -> alt',
-      preserveRef: true,
-      singleTurnEligible: false,
-      available: true,
-      thinkingLevels: ['minimal', 'low', 'medium', 'high'],
-    })
-    const oversized = tiers.find((entry) => entry.id === 'oversized')
-    assert.deepEqual(oversized, {
-      id: 'oversized',
-      model: 'faux/alt',
-      available: true,
-      thinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    })
-  })
-
-  it('preserves symbolic ref for top-level human conversations while freezing children, helmx-owned, forks & propagating Profile effectiveModelRef', { timeout: 60_000 }, async (t) => {
-    const dir = await makeTempDir('helmx-preserve-ref-')
+describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart alignment', { timeout: 60_000 }, () => {
+  it('freezes tier/<id> on explicit conversation/child/helmx/fork writes while propagating Profile effectiveModelRef', { timeout: 60_000 }, async (t) => {
+    const dir = await makeTempDir('helmx-effective-ref-')
     const { models, core } = buildFauxCatalog()
     const kernel = await KernelRuntime.open({ dataDir: dir, cwd: dir, model: 'faux/base', models: models as never })
     t.after(async () => {
@@ -586,20 +523,11 @@ describe('symbolic effectiveModelRef, preserveRef tiers & ModelTierSpec metadata
       await cleanupDir(dir)
     }, { timeout: 60_000 })
 
-    let orchThinking = 'medium'
     await kernel.plugins.register({
-      id: 'test:orchestrator-tier',
+      id: 'test:plain-tiers',
       definePlugin(ctx) {
         ctx.provide<ModelTiersCapability>('helmx.model-tiers', {
           getTiers: () => ({
-            orch: {
-              model: 'faux/base',
-              thinkingLevel: orchThinking,
-              displayGroup: 'orchestrator',
-              displayLabel: 'Faux Orchestrator',
-              preserveRef: true,
-              singleTurnEligible: false,
-            },
             plain: {
               model: 'faux/alt',
               thinkingLevel: 'high',
@@ -609,33 +537,18 @@ describe('symbolic effectiveModelRef, preserveRef tiers & ModelTierSpec metadata
       },
     })
 
-    // 1. Top-level human create keeps symbolic ref without freezing thinkingLevelOverride
+    // 1. Direct conversation selection freezes tier/<id> -> concrete canonicalRef
     const humanTop = await kernel.conversations.createConversation({
-      title: 'human-orch',
-      model: 'tier/orch',
-    }) as ConversationSummary & { thinkingLevelOverride?: string }
-    assert.equal(humanTop.model, 'faux/base')
-    assert.equal(humanTop.modelOverride, 'tier/orch')
-    assert.equal(humanTop.effectiveModelRef, 'tier/orch')
-    assert.equal(humanTop.thinkingLevel, 'medium')
-    assert.equal(humanTop.thinkingLevelOverride, undefined)
-
-    // Tier thinking update remains live for preserveRef top-level human conversation
-    orchThinking = 'high'
-    await kernel.conversations.alignAllConversations()
-    assert.equal(kernel.conversations.getConversation(humanTop.id).thinkingLevel, 'high')
-
-    // Non-preserve tier still freezes to concrete canonicalRef
-    const nonPreserve = await kernel.conversations.createConversation({
       title: 'human-plain',
       model: 'tier/plain',
     }) as ConversationSummary & { thinkingLevelOverride?: string }
-    assert.equal(nonPreserve.model, 'faux/alt')
-    assert.equal(nonPreserve.modelOverride, 'faux/alt')
-    assert.equal(nonPreserve.effectiveModelRef, undefined)
-    assert.equal(nonPreserve.thinkingLevelOverride, 'high')
+    assert.equal(humanTop.model, 'faux/alt')
+    assert.equal(humanTop.modelOverride, 'faux/alt')
+    assert.equal(humanTop.effectiveModelRef, undefined)
+    assert.equal(humanTop.thinkingLevel, 'high')
+    assert.equal(humanTop.thinkingLevelOverride, 'high')
 
-    // 2. Switching between concrete 'faux/base' (thinking=low) and 'tier/orch' (target 'faux/base', thinking=high)
+    // Switching between concrete 'faux/base' (thinking=low) and 'tier/plain' freezes concrete 'faux/alt'
     const patchedToConcrete = await kernel.conversations.updateConversation(humanTop.id, {
       model: 'faux/base',
       thinkingLevel: 'low',
@@ -646,38 +559,38 @@ describe('symbolic effectiveModelRef, preserveRef tiers & ModelTierSpec metadata
     assert.equal(patchedToConcrete.thinkingLevel, 'low')
     assert.equal(patchedToConcrete.thinkingLevelOverride, 'low')
 
-    const patchedBackToOrch = await kernel.conversations.updateConversation(humanTop.id, {
-      model: 'tier/orch',
+    const patchedBackToTier = await kernel.conversations.updateConversation(humanTop.id, {
+      model: 'tier/plain',
     }) as ConversationSummary & { thinkingLevelOverride?: string }
-    assert.equal(patchedBackToOrch.model, 'faux/base')
-    assert.equal(patchedBackToOrch.modelOverride, 'tier/orch')
-    assert.equal(patchedBackToOrch.effectiveModelRef, 'tier/orch')
-    assert.equal(patchedBackToOrch.thinkingLevel, 'high')
-    assert.equal(patchedBackToOrch.thinkingLevelOverride, undefined)
+    assert.equal(patchedBackToTier.model, 'faux/alt')
+    assert.equal(patchedBackToTier.modelOverride, 'faux/alt')
+    assert.equal(patchedBackToTier.effectiveModelRef, undefined)
+    assert.equal(patchedBackToTier.thinkingLevel, 'high')
+    assert.equal(patchedBackToTier.thinkingLevelOverride, 'high')
 
-    // 3. Child conversation, helmx-owned conversation, and fork ALL freeze symbolic 'tier/orch' -> concrete 'faux/base'
+    // 2. Child conversation, helmx-owned conversation, and fork freeze 'tier/plain' -> concrete 'faux/alt'
     const child = await kernel.conversations.createConversation({
       title: 'child',
       parentConversationId: humanTop.id,
-      model: 'tier/orch',
+      model: 'tier/plain',
     })
-    assert.equal(child.modelOverride, 'faux/base')
+    assert.equal(child.modelOverride, 'faux/alt')
     assert.equal(child.effectiveModelRef, undefined)
 
     const helmxTop = await kernel.conversations.createConversation({
       title: 'helmx-top',
       ownedBy: 'helmx',
-      model: 'tier/orch',
+      model: 'tier/plain',
     })
-    assert.equal(helmxTop.modelOverride, 'faux/base')
+    assert.equal(helmxTop.modelOverride, 'faux/alt')
     assert.equal(helmxTop.effectiveModelRef, undefined)
 
     core.setResponses([fauxAssistantMessage('seed reply')])
     await kernel.conversations.submitInput(humanTop.id, 'seed turn')
     await kernel.conversations.waitForIdle(humanTop.id)
     const forked = await kernel.conversations.forkConversation(humanTop.id)
-    assert.equal(forked.model, 'faux/base')
-    assert.equal(forked.modelOverride, 'faux/base')
+    assert.equal(forked.model, 'faux/alt')
+    assert.equal(forked.modelOverride, 'faux/alt')
     assert.equal(forked.effectiveModelRef, undefined)
 
     core.setResponses([fauxAssistantMessage('child reply')])
@@ -690,13 +603,13 @@ describe('symbolic effectiveModelRef, preserveRef tiers & ModelTierSpec metadata
       .listConversations()
       .find((c) => c.parentConversationId === humanTop.id && c.ownedBy === 'helmx')
     assert.ok(spawnedSummary !== undefined, 'spawned forked child must exist')
-    assert.equal(spawnedSummary.model, 'faux/base')
-    assert.equal(spawnedSummary.modelOverride, 'faux/base')
+    assert.equal(spawnedSummary.model, 'faux/alt')
+    assert.equal(spawnedSummary.modelOverride, 'faux/alt')
     assert.equal(spawnedSummary.effectiveModelRef, undefined)
 
-    // 4. Profile model switches between 'faux/base' and 'tier/orch' (same target) propagate effectiveModelRef & emit upsert
-    await kernel.services.profiles.save({ id: 'orch-prof', name: 'Orchestrator Profile', model: 'faux/base' })
-    const inherited = await kernel.conversations.createConversation({ title: 'inherited', profileId: 'orch-prof' })
+    // 3. Profile model switches between 'faux/alt' and 'tier/plain' propagate effectiveModelRef & emit upsert
+    await kernel.services.profiles.save({ id: 'tier-prof', name: 'Tier Profile', model: 'faux/alt' })
+    const inherited = await kernel.conversations.createConversation({ title: 'inherited', profileId: 'tier-prof' })
     assert.equal(inherited.effectiveModelRef, undefined)
 
     const upserts: ConversationSummary[] = []
@@ -707,16 +620,16 @@ describe('symbolic effectiveModelRef, preserveRef tiers & ModelTierSpec metadata
     })
     t.after(unsub, { timeout: 60_000 })
 
-    await kernel.services.profiles.save({ id: 'orch-prof', name: 'Orchestrator Profile', model: 'tier/orch' })
-    await kernel.conversations.alignProfileConversations('orch-prof')
+    await kernel.services.profiles.save({ id: 'tier-prof', name: 'Tier Profile', model: 'tier/plain' })
+    await kernel.conversations.alignProfileConversations('tier-prof')
     const afterProfileTier = kernel.conversations.getConversation(inherited.id)
     assert.equal(afterProfileTier.modelOverride, undefined)
-    assert.equal(afterProfileTier.model, 'faux/base')
-    assert.equal(afterProfileTier.effectiveModelRef, 'tier/orch')
-    assert.equal(upserts.at(-1)?.effectiveModelRef, 'tier/orch')
+    assert.equal(afterProfileTier.model, 'faux/alt')
+    assert.equal(afterProfileTier.effectiveModelRef, 'tier/plain')
+    assert.equal(upserts.at(-1)?.effectiveModelRef, 'tier/plain')
 
-    await kernel.services.profiles.save({ id: 'orch-prof', name: 'Orchestrator Profile', model: 'faux/base' })
-    await kernel.conversations.alignProfileConversations('orch-prof')
+    await kernel.services.profiles.save({ id: 'tier-prof', name: 'Tier Profile', model: 'faux/alt' })
+    await kernel.conversations.alignProfileConversations('tier-prof')
     const afterProfileConcrete = kernel.conversations.getConversation(inherited.id)
     assert.equal(afterProfileConcrete.effectiveModelRef, undefined)
     assert.equal(upserts.at(-1)?.effectiveModelRef, undefined)
@@ -734,7 +647,7 @@ describe('symbolic effectiveModelRef, preserveRef tiers & ModelTierSpec metadata
         definePlugin(ctx) {
           ctx.provide<ModelTiersCapability>('helmx.model-tiers', {
             getTiers: () => ({
-              orch: { model: 'faux/base', preserveRef: true },
+              plain: { model: 'faux/base' },
             }),
           })
         },
@@ -744,9 +657,9 @@ describe('symbolic effectiveModelRef, preserveRef tiers & ModelTierSpec metadata
     const first = buildFauxCatalog()
     const kernel1 = await KernelRuntime.open({ dataDir: dir, cwd: dir, model: 'faux/base', models: first.models as never })
     await registerTiers(kernel1)
-    await kernel1.services.profiles.save({ id: 'boot-prof', name: 'Boot Profile', model: 'tier/orch' })
-    const direct = await kernel1.conversations.createConversation({ title: 'direct-orch', model: 'tier/orch' })
-    const fromProfile = await kernel1.conversations.createConversation({ title: 'profile-orch', profileId: 'boot-prof' })
+    await kernel1.services.profiles.save({ id: 'boot-prof', name: 'Boot Profile', model: 'tier/plain' })
+    const direct = await kernel1.conversations.createConversation({ title: 'direct-plain', model: 'tier/plain' })
+    const fromProfile = await kernel1.conversations.createConversation({ title: 'profile-plain', profileId: 'boot-prof' })
     const directSeq = direct.stateChangeSeq
     const profileSeq = fromProfile.stateChangeSeq
     await kernel1.close()
@@ -767,10 +680,10 @@ describe('symbolic effectiveModelRef, preserveRef tiers & ModelTierSpec metadata
 
     const recoveredDirect = kernel2.conversations.getConversation(direct.id)
     const recoveredProfile = kernel2.conversations.getConversation(fromProfile.id)
-    assert.equal(recoveredDirect.modelOverride, 'tier/orch')
-    assert.equal(recoveredDirect.effectiveModelRef, 'tier/orch')
+    assert.equal(recoveredDirect.modelOverride, 'faux/base')
+    assert.equal(recoveredDirect.effectiveModelRef, undefined)
     assert.equal(recoveredDirect.stateChangeSeq, directSeq)
-    assert.equal(recoveredProfile.effectiveModelRef, 'tier/orch')
+    assert.equal(recoveredProfile.effectiveModelRef, 'tier/plain')
     assert.equal(recoveredProfile.stateChangeSeq, profileSeq)
   })
 })

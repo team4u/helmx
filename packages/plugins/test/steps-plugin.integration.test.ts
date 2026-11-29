@@ -5,8 +5,6 @@
  *   `turn_settled`, human `onInput`, and `pi.reset`;
  * - Disabling `builtin:steps` removes `update_steps` from tools and manifests immediately;
  * - Cross-plugin interop:
- *   - `builtin:orchestrator` Planning Phase strips `update_steps` while keeping `exit_plan_mode`, and
- *     Execution Phase restores `update_steps` so the Executor can track live progress;
  *   - `builtin:plan` Planning Mode strips `update_steps` during read-only planning and restores it in normal mode;
  * - Real conversation rewind (`replaceFromEntryId`) accurately rolls `steps` `sessionDoc` back to prior steps
  *   or clears if rewound before any `update_steps` call.
@@ -25,10 +23,6 @@ import {
   STEPS_TOOL_UPDATE,
   type StepsSessionView,
 } from '../src/steps.js'
-import {
-  ORCHESTRATOR_EXIT_PLAN_MODE_TOOL,
-  ORCHESTRATOR_PLUGIN_ID,
-} from '../src/orchestrator.js'
 import { TITLE_PLUGIN_ID } from '../src/title/contracts.js'
 import {
   cleanupDir,
@@ -229,84 +223,10 @@ test('end-to-end update_steps persistence, disable cleanup, and rewind recovery'
   }
 })
 
-test('cross-plugin interop: orchestrator planning strips update_steps and execution restores it; /plan strips it during planning', TIMEOUT, async () => {
+test('cross-plugin interop: /plan strips update_steps during planning and restores it when exiting to normal', TIMEOUT, async () => {
   const env = await openStepsIntegrationEnv()
   try {
     const { kernel } = env.app
-    await kernel.plugins.invokeAction(ORCHESTRATOR_PLUGIN_ID, 'set', {
-      id: 'steps_pair',
-      name: 'Steps Pair',
-      plannerModel: 'faux/flagship',
-      executorModel: 'faux/workhorse',
-    })
-    const orchConv = await kernel.conversations.createConversation({
-      title: 'orchestrator-with-steps',
-      model: 'tier/steps_pair',
-    })
-
-    const captured: CapturedTurn[] = []
-    env.faux.setResponses([
-      // Planner phase hands off to Execution via exit_plan_mode (update_steps is excluded during planning)
-      captureTurn(
-        captured,
-        fauxAssistantMessage(
-          [
-            fauxToolCall(ORCHESTRATOR_EXIT_PLAN_MODE_TOOL, { plan: 'Implement fix cleanly and verify.' }),
-          ],
-          { stopReason: 'toolUse' },
-        ),
-      ),
-      // Execution phase starts live progress checklist via update_steps
-      captureTurn(
-        captured,
-        fauxAssistantMessage(
-          [
-            fauxToolCall(STEPS_TOOL_UPDATE, {
-              steps: [
-                { title: 'Explore architecture', status: 'done' },
-                { title: 'Implement fix', status: 'in_progress' },
-                { title: 'Verify tests', status: 'pending' },
-              ],
-            }),
-          ],
-          { stopReason: 'toolUse' },
-        ),
-      ),
-      // Execution phase completes checklist
-      captureTurn(
-        captured,
-        fauxAssistantMessage(
-          [
-            fauxToolCall(STEPS_TOOL_UPDATE, {
-              steps: [
-                { title: 'Explore architecture', status: 'done' },
-                { title: 'Implement fix', status: 'done' },
-                { title: 'Verify tests', status: 'done' },
-              ],
-            }),
-          ],
-          { stopReason: 'toolUse' },
-        ),
-      ),
-      captureTurn(captured, fauxAssistantMessage('Execution finished.')),
-    ])
-
-    await kernel.conversations.submitInput(orchConv.id, 'Plan and implement the fix')
-    await kernel.conversations.waitForIdle(orchConv.id)
-
-    assert.equal(captured[0]!.toolNames.includes(STEPS_TOOL_UPDATE), false, 'Orchestrator Planning Phase must strip update_steps')
-    assert.ok(captured[0]!.toolNames.includes(ORCHESTRATOR_EXIT_PLAN_MODE_TOOL), 'Orchestrator Planning Phase must keep exit_plan_mode')
-    assert.ok(captured[1]!.toolNames.includes(STEPS_TOOL_UPDATE), 'Orchestrator Execution Phase must restore update_steps')
-    await waitFor(() => readStepsDoc(kernel, orchConv.id) === null)
-    const orchDetail = await kernel.conversations.getConversationDetail(orchConv.id, { limit: 50 })
-    const orchStepResults = orchDetail.entries
-      .filter((e) => e.kind === 'pi.tool-result')
-      .flatMap((e) => (Array.isArray(e.model) ? e.model : []))
-      .filter((m) => (m as { toolName?: string }).toolName === STEPS_TOOL_UPDATE)
-    const lastStepDetails = (orchStepResults[orchStepResults.length - 1] as { details?: { allTerminal?: boolean; done?: number; total?: number } } | undefined)?.details
-    assert.equal(lastStepDetails?.allTerminal, true)
-    assert.equal(lastStepDetails?.done, 3)
-    assert.equal(lastStepDetails?.total, 3)
 
     // /plan mode strips update_steps during strict read-only planning and restores it when exiting to normal
     const planConv = await kernel.conversations.createConversation({ title: 'plan-isolation', model: 'faux/workhorse' })

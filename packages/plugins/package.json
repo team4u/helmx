@@ -78,14 +78,6 @@
       "types": "./dist/tiers/contracts.d.ts",
       "import": "./dist/tiers/contracts.js"
     },
-    "./orchestrator": {
-      "types": "./dist/orchestrator.d.ts",
-      "import": "./dist/orchestrator.js"
-    },
-    "./orchestrator/contracts": {
-      "types": "./dist/orchestrator/contracts.d.ts",
-      "import": "./dist/orchestrator/contracts.js"
-    },
     "./title": {
       "types": "./dist/title.d.ts",
       "import": "./dist/title.js"

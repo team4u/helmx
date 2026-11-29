@@ -42,21 +42,11 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
       : conversation.modelOverride !== undefined && conversation.modelOverride !== ''
         ? conversation.modelOverride
         : undefined
-  const baselineTier =
-    configuredBaseline !== undefined && configuredBaseline.startsWith('tier/')
-      ? hostModels?.modelTiers?.find((item) => `tier/${item.id}` === configuredBaseline)
-      : undefined
-  const isPreserveRefBaseline = baselineTier?.preserveRef === true
   const displayEffectiveModel =
-    conversation.runtimeModelOverride === true && !isPreserveRefBaseline
+    conversation.runtimeModelOverride === true
       ? conversation.model
       : (configuredBaseline ?? conversation.model)
-  const displayThinkingLevel =
-    isPreserveRefBaseline && conversation.runtimeModelOverride === true
-      ? (baselineTier?.thinkingLevel ?? '')
-      : conversation.thinkingLevel
-  const allowPreserveRefTiers =
-    conversation.parentConversationId === undefined && (conversation.ownedBy ?? 'human') === 'human'
+  const displayThinkingLevel = conversation.thinkingLevel
 
   const stagedNextTurnModel =
     nextTurnMode?.model !== undefined && nextTurnMode.model !== '' ? nextTurnMode.model : undefined
@@ -68,7 +58,7 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
     nextTurnMode !== undefined &&
     (stagedNextTurnModel !== undefined || stagedNextTurnThinking !== undefined)
   const isRuntimeOverride =
-    conversation.runtimeModelOverride === true && !hasStagedNextTurn && !isPreserveRefBaseline
+    conversation.runtimeModelOverride === true && !hasStagedNextTurn
 
   const apply = async (model: string, level: string | null): Promise<void> => {
     // Same model + null level only clears the thinking override (back to the
@@ -125,11 +115,7 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
     return ['off']
   }
 
-  const currentLevels = resolveLevelsFor(
-    isPreserveRefBaseline && conversation.runtimeModelOverride === true
-      ? displayEffectiveModel
-      : (conversation.model || displayEffectiveModel),
-  )
+  const currentLevels = resolveLevelsFor(conversation.model || displayEffectiveModel)
   const supportsThinking = currentLevels.some((level) => level !== 'off')
   const effectiveLevel = resolveEffectiveThinkingLevel(currentLevels, displayThinkingLevel)
   const showLevel = supportsThinking && effectiveLevel !== '' && effectiveLevel !== 'off'
@@ -207,7 +193,6 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
       effectiveModel={displayEffectiveModel}
       activeThinkingLevel={displayThinkingLevel}
       nextTurnMode={nextTurnMode}
-      allowPreserveRefTiers={allowPreserveRefTiers}
       resetLabel={t('composer.model.clearOverride')}
       resetTitle={t('composer.model.clearOverride')}
       buttonTitle={buttonTitle}

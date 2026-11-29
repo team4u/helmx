@@ -1,5 +1,5 @@
 /**
- * @helmx/plugins 聚合出口：十七个内置插件的生产者侧工厂与公开契约。
+ * @helmx/plugins 聚合出口：十六个内置插件的生产者侧工厂与公开契约。
  *
  * 消费方向（包拓扑铁律）：本包只依赖 @helmx/protocol 与外部 SDK，绝不依赖
  * @helmx/kernel 实现；产品组合（注册顺序与缺省启停）由 @helmx/hub 负责。
@@ -36,30 +36,6 @@ export {
   type TiersPluginConfig,
   type TierThinkingLevel,
 } from './tiers.js';
-export {
-  createOrchestratorPlugin,
-  ORCHESTRATOR_PLUGIN_ID,
-  ORCHESTRATOR_SKILL_ID,
-  ORCHESTRATOR_STATE_DOC,
-  ORCHESTRATOR_SESSION_DOC,
-  ORCHESTRATOR_SCREEN_ID,
-  ORCHESTRATOR_ITEMS_KV,
-  ORCHESTRATOR_CONV_OVERRIDES_KV,
-  ORCHESTRATOR_STATES_KV,
-  ORCHESTRATOR_EXIT_PLAN_MODE_TOOL,
-  ORCHESTRATOR_HAND_BACK_TOOL,
-  ORCHESTRATOR_DEFAULT_MAX_STEPS,
-  ORCHESTRATOR_MAX_STEPS_LIMIT,
-  ORCHESTRATOR_SESSION_VIEW_SCHEMA,
-  ORCHESTRATOR_TRANSITION_META_SCHEMA,
-  type OrchestratorPhase,
-  type OrchestratorItem,
-  type OrchestratorItemView,
-  type OrchestratorStateDocSnapshot,
-  type OrchestratorConversationOverrideRecord,
-  type OrchestratorSessionView,
-  type OrchestratorTransitionMeta,
-} from './orchestrator.js';
 export {
   createTitlePlugin,
   TITLE_PLUGIN_ID,

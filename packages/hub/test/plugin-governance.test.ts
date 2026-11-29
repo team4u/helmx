@@ -434,12 +434,12 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   await rejectsCode(store.set('ext:req', { token: 42 }, reqSchema), 'validation_error', 400)
 })
 
-test('createHelmx 全部 17 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
+test('createHelmx 全部 16 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
     const initial = kernel.plugins.listManifests()
-    assert.equal(initial.length, 17)
+    assert.equal(initial.length, 16)
     assert.ok(initial.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
 
     const wfManifest = kernel.plugins.getManifest('builtin:workflow')
@@ -468,28 +468,6 @@ test('createHelmx 全部 17 个内置插件的只读契约投影完整暴露 pre
     const tiersManifest = kernel.plugins.getManifest('builtin:tiers')
     assert.equal(tiersManifest.actions.find((a) => a.id === 'replace')?.visibility, 'ui')
     assert.equal(tiersManifest.tools.length, 0)
-
-    const orchestratorManifest = kernel.plugins.getManifest('builtin:orchestrator')
-    assert.ok(orchestratorManifest.tools.some((tool) => tool.name === 'exit_plan_mode' && tool.presentationMetaSchema !== undefined))
-    assert.ok(orchestratorManifest.tools.some((tool) => tool.name === 'hand_back_to_planner' && tool.presentationMetaSchema !== undefined))
-    assert.equal(orchestratorManifest.actions.find((a) => a.id === 'list')?.idempotent, true)
-    assert.equal(orchestratorManifest.actions.find((a) => a.id === 'get')?.idempotent, true)
-    assert.equal(orchestratorManifest.actions.find((a) => a.id === 'status')?.idempotent, true)
-    assert.equal(orchestratorManifest.actions.find((a) => a.id === 'set')?.exposeToPrompt, false)
-    assert.equal(orchestratorManifest.actions.find((a) => a.id === 'remove')?.exposeToPrompt, false)
-    assert.equal(orchestratorManifest.actions.find((a) => a.id === 'override_executor')?.exposeToPrompt, false)
-    assert.equal(orchestratorManifest.actions.find((a) => a.id === 'clear_override')?.exposeToPrompt, false)
-    assert.equal(orchestratorManifest.docs.find((d) => d.name === 'state')?.durable, true)
-    assert.equal(orchestratorManifest.docs.find((d) => d.name === 'orchestrator')?.durable, false)
-    assert.ok(orchestratorManifest.ui.some((u) => u.surface === 'sidebar.item' && u.spec.id === 'orchestrator-manager'))
-    assert.ok(orchestratorManifest.ui.some((u) => u.surface === 'screen' && u.spec.id === 'main'))
-    assert.ok(orchestratorManifest.ui.some((u) => u.surface === 'settings.panel' && u.spec.id === 'orchestrator-settings'))
-    assert.ok(orchestratorManifest.ui.some((u) => u.surface === 'commandPalette' && u.spec.id === 'orchestrator-create'))
-    assert.ok(orchestratorManifest.ui.some((u) => u.surface === 'plugin.slot' && u.spec.target === 'builtin:composer/status'))
-    assert.equal(orchestratorManifest.ui.some((u) => u.surface === 'plugin.slot' && u.spec.target === 'builtin:composer/toolbar'), false)
-    assert.ok(orchestratorManifest.ui.some((u) => u.surface === 'tool.view' && u.spec.id === 'orchestrator-transition-row' && u.spec.replaceRow === true))
-    assert.equal(orchestratorManifest.ui.some((u) => u.surface === 'plugin.slot' && u.spec.target === 'builtin:profile/detail-section'), false)
-    assert.equal(orchestratorManifest.ui.some((u) => u.surface === 'plugin.slot' && u.spec.target === 'builtin:composer/menu'), false)
 
     const titleManifest = kernel.plugins.getManifest('builtin:title')
     assert.equal(titleManifest.actions.find((a) => a.id === 'generate')?.exposeToPrompt, false)

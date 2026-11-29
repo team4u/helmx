@@ -106,21 +106,10 @@ export class ConversationLifecycleService {
     if (init.model !== undefined && init.model !== '') {
       const resolvedInit = this.host.profileAlignment.resolveRef(init.model)
       this.assertResolvedModelEnabled(resolvedInit)
-      if (
-        resolvedInit.preserveRef === true &&
-        init.parentConversationId === undefined &&
-        effectiveOwnedBy === 'human'
-      ) {
-        // Top-level human conversations opt-in to symbolic ref preservation keep `'tier/<id>'` live
-        // in `modelOverride` (and keep tier thinking level dynamic unless explicitly overridden).
-        frozenModelOverride =
-          resolvedInit.tierId !== undefined ? `tier/${resolvedInit.tierId}` : init.model.trim()
-      } else {
-        // Freeze concrete `'provider/modelId'` so later tier edits or plugin disables never break
-        // in-flight conversations or bust prompt caches.
-        frozenModelOverride = resolvedInit.canonicalRef
-        initTierThinking = resolvedInit.tierThinkingLevel
-      }
+      // Freeze concrete `'provider/modelId'` so later tier edits or plugin disables never break
+      // in-flight conversations or bust prompt caches.
+      frozenModelOverride = resolvedInit.canonicalRef
+      initTierThinking = resolvedInit.tierThinkingLevel
     }
     const effectiveDetails = await this.host.profileAlignment.resolveEffectiveModelDetails(
       frozenModelOverride,
@@ -242,17 +231,8 @@ export class ConversationLifecycleService {
     } else if (patch.model !== '') {
       const resolvedPatch = this.host.profileAlignment.resolveRef(patch.model)
       this.assertResolvedModelEnabled(resolvedPatch)
-      if (
-        resolvedPatch.preserveRef === true &&
-        meta.parentConversationId === undefined &&
-        this.host.ownershipOf(id) === 'human'
-      ) {
-        nextOverride =
-          resolvedPatch.tierId !== undefined ? `tier/${resolvedPatch.tierId}` : patch.model.trim()
-      } else {
-        nextOverride = resolvedPatch.canonicalRef
-        patchTierThinking = resolvedPatch.tierThinkingLevel
-      }
+      nextOverride = resolvedPatch.canonicalRef
+      patchTierThinking = resolvedPatch.tierThinkingLevel
     }
     const nextProfileId = patch.profileId ?? meta.profileId
     const effectiveDetails = await this.host.profileAlignment.resolveEffectiveModelDetails(

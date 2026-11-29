@@ -10,7 +10,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow } from '@helmx/protocol'
-import { DEFAULT_CHILD_MODEL_CAPABILITY_ID, type DefaultChildModelCapability } from '../src/contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG,
   ARCHIVED_WORKER_TAG,
@@ -2883,8 +2882,8 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
   assert.equal(parsedWakeup.posts.length, 1)
 })
 
-test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-create patch) and consumes helmx.default-child-model cleanly', { timeout: 60_000 }, async () => {
-  const buildOwnershipAndModelHarness = (resolvedDefault?: { model: string; thinkingLevel?: string }) => {
+test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-create patch) and forwards explicit model/effort cleanly', { timeout: 60_000 }, async () => {
+  const buildOwnershipAndModelHarness = () => {
     const profiles = new Map<string, Record<string, unknown>>([
       ['assistant', { id: 'assistant', name: 'Assistant' }],
     ])
@@ -2897,7 +2896,6 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
     const forkCalls: Array<{ id: number; opts?: Record<string, unknown> }> = []
     const updateCalls: Array<{ id: number; patch: Record<string, unknown> }> = []
     const markOwnershipCalls: Array<{ id: number; owner: string }> = []
-    const consumeQueries: Array<{ capabilityId: string; coordId: number }> = []
 
     const group = makeGroup({
       id: 'grp_model_1',
@@ -2908,16 +2906,7 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
     })
 
     const fakeCtx = {
-      consume: <T,>(capabilityId: string) => {
-        if (capabilityId !== DEFAULT_CHILD_MODEL_CAPABILITY_ID) return []
-        const impl: DefaultChildModelCapability = {
-          resolveDefaultChildModel(parentConversationId: number) {
-            consumeQueries.push({ capabilityId, coordId: parentConversationId })
-            return resolvedDefault
-          },
-        }
-        return [{ pluginId: 'builtin:orchestrator', impl: impl as unknown as T }]
-      },
+      consume: () => [],
       host: {
         profiles: { get: async (id: string) => profiles.get(id) },
         nodeIpc: { isOnline: () => true },
@@ -2976,43 +2965,41 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
       forkCalls,
       updateCalls,
       markOwnershipCalls,
-      consumeQueries,
     }
   }
 
-  // 1) Normal createWorker inherits default child model & effort and passes ownedBy='helmx' atomically
+  // 1) Normal createWorker passes ownedBy='helmx' atomically without post-create ownership patch
   {
-    const h = buildOwnershipAndModelHarness({ model: 'faux/coder', thinkingLevel: 'low' })
+    const h = buildOwnershipAndModelHarness()
     await h.handlers.dispatchWorker({ groupId: 'grp_model_1', name: 'w1', prompt: 'task 1' }, 1)
     assert.equal(h.markOwnershipCalls.length, 0, 'must NOT patch ownership after createConversation')
     assert.equal(h.createCalls.length, 1)
     assert.equal(h.createCalls[0]!['ownedBy'], 'helmx')
-    assert.equal(h.createCalls[0]!['model'], 'faux/coder')
-    assert.equal(h.updateCalls.length, 1)
-    assert.equal(h.updateCalls[0]!.patch['thinkingLevel'], 'low')
-    assert.deepEqual(h.consumeQueries, [{ capabilityId: DEFAULT_CHILD_MODEL_CAPABILITY_ID, coordId: 1 }])
+    assert.equal('model' in h.createCalls[0]!, false)
+    assert.equal(h.updateCalls.length, 0)
 
-    // 2) forkFrom worker also receives ownedBy='helmx' atomically at forkConversation + inherited model/thinkingLevel
-    await h.handlers.dispatchWorker({ groupId: 'grp_model_1', name: 'w2', prompt: 'task 2', forkFrom: 'alpha' }, 1)
+    // 2) forkFrom worker also receives ownedBy='helmx' atomically at forkConversation + optional explicit model/effort
+    await h.handlers.dispatchWorker(
+      { groupId: 'grp_model_1', name: 'w2', prompt: 'task 2', forkFrom: 'alpha', model: 'faux/coder', effort: 'low' },
+      1,
+    )
     assert.equal(h.markOwnershipCalls.length, 0, 'must NOT patch ownership after forkConversation')
     assert.equal(h.forkCalls.length, 1)
     assert.equal(h.forkCalls[0]!.opts?.['ownedBy'], 'helmx')
-    assert.equal(h.updateCalls.length, 2)
-    assert.equal(h.updateCalls[1]!.patch['model'], 'faux/coder')
-    assert.equal(h.updateCalls[1]!.patch['thinkingLevel'], 'low')
+    assert.equal(h.updateCalls.length, 1)
+    assert.equal(h.updateCalls[0]!.patch['model'], 'faux/coder')
+    assert.equal(h.updateCalls[0]!.patch['thinkingLevel'], 'low')
 
-    // 3) Omitting model + explicit effort honors explicit effort while inheriting model
+    // 3) Omitting model + explicit effort passes effort cleanly via updateConversation
     await h.handlers.dispatchWorker({ groupId: 'grp_model_1', name: 'w3', prompt: 'task 3', effort: 'high' }, 1)
-    assert.equal(h.createCalls[1]!['model'], 'faux/coder')
-    assert.equal(h.updateCalls[2]!.patch['thinkingLevel'], 'high')
+    assert.equal('model' in h.createCalls[1]!, false)
+    assert.equal(h.updateCalls[1]!.patch['thinkingLevel'], 'high')
 
-    // 4) Explicit caller model takes precedence and skips inheriting Orchestrator executor thinkingLevel
-    const queryCountBeforeExplicit = h.consumeQueries.length
+    // 4) Explicit caller model passes into createConversation without spurious update
     await h.handlers.dispatchWorker({ groupId: 'grp_model_1', name: 'w4', prompt: 'task 4', model: 'faux/fast' }, 1)
-    assert.equal(h.consumeQueries.length, queryCountBeforeExplicit, 'explicit model must not consult default-child-model')
     assert.equal(h.createCalls[2]!['ownedBy'], 'helmx')
     assert.equal(h.createCalls[2]!['model'], 'faux/fast')
-    assert.equal(h.updateCalls.length, 3, 'explicit model without effort must not emit spurious update')
+    assert.equal(h.updateCalls.length, 2, 'explicit model without effort must not emit spurious update')
   }
 })
 

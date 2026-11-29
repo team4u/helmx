@@ -8,7 +8,6 @@
     "packages/plugins/test/memory-dream.test.ts": 1,
     "packages/plugins/test/memory-plugin.test.ts": 2,
     "packages/plugins/test/mentions-plugin.test.ts": 2,
-    "packages/plugins/test/orchestrator-plugin.test.ts": 1,
     "packages/plugins/test/plugin-client.test.ts": 1,
     "packages/plugins/test/plugins-rollback.test.ts": 3,
     "packages/plugins/test/port-forward.test.ts": 1,

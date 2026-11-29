@@ -42,7 +42,6 @@ const PLUGIN_PRIVATE_CLASS_PREFIXES = [
   'tg-', // builtin:triggers
   'magpie-', // builtin:magpie
   'tiers-', // builtin:tiers
-  'orch-', // builtin:orchestrator
   'plan-', // builtin:plan
 ] as const
 

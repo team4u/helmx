@@ -13,9 +13,20 @@ import {
   asDeletedConversationId,
   isTopLevelHumanConversation,
 } from '../shared-helpers.js'
-import { READ_ONLY_PLANNING_BASE_TOOLS } from '../shared-planning.js'
 
 export { asConversationEntryEvent, asDeletedConversationId as asPlanDeletedConversationId }
+
+export const READ_ONLY_PLANNING_BASE_TOOLS: ReadonlySet<string> = new Set([
+  'read',
+  'read_artifact',
+  'load_skill',
+  'ask_user',
+  'bash',
+  'run_action',
+])
+
+export const READ_ONLY_PLANNING_INSPECTION_RULE =
+  '1. Research only: use `read`, `read_artifact`, and `load_skill` to inspect files and artifacts. Use `bash` strictly for read-only observation (code search, builds, typecheck, tests, `git status`/`log`/`diff`) and `run_action` strictly for read-only queries (`list`, `describe`, and read-only status/inspection actions). Never edit files, redirect output into workspace files, create commits, or mutate external/host state.'
 
 export const PLAN_PLUGIN_ID = 'builtin:plan' as const
 export const PLAN_SESSION_DOC = 'plan' as const
