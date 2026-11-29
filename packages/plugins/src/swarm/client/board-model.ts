@@ -335,6 +335,161 @@ export function resolveNonDefaultWakeBadge(post: Pick<BoardPost, 'kind' | 'wake'
   return undefined
 }
 
+export const SWARM_INDEX_CLOSED_GROUPS_CAP = 50
+
+export interface SwarmGroupOption {
+  id: string
+  title: string
+  coordinatorConversationId: number
+  status: CollabGroupStatus
+  headSeq: number
+  createdAt: number
+  updatedAt: number
+  closedAt?: number
+}
+
+function compareSwarmGroupOptions(a: SwarmGroupOption, b: SwarmGroupOption): number {
+  if (a.status !== b.status) return a.status === 'active' ? -1 : 1
+  const aTime = a.closedAt ?? (a.updatedAt > 0 ? a.updatedAt : a.createdAt)
+  const bTime = b.closedAt ?? (b.updatedAt > 0 ? b.updatedAt : b.createdAt)
+  if (bTime !== aTime) return bTime - aTime
+  if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt
+  return a.id.localeCompare(b.id)
+}
+
+function toGroupOptionFromSummary(g: CollabGroupSummary): SwarmGroupOption {
+  return {
+    id: g.id,
+    title: g.title,
+    coordinatorConversationId: g.coordinatorConversationId,
+    status: g.status,
+    headSeq: g.headSeq,
+    createdAt: g.createdAt,
+    updatedAt: g.updatedAt,
+    ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),
+  }
+}
+
+export function countClosedGroupsInIndex(index: SwarmIndexDoc | undefined): number {
+  let count = 0
+  for (const g of parseGroups(index)) {
+    if (g.status === 'closed') count += 1
+  }
+  return count
+}
+
+export function listCoordinatorGroupOptions(
+  conversationId: number | undefined,
+  index: SwarmIndexDoc | undefined,
+): SwarmGroupOption[] {
+  if (conversationId === undefined) return []
+  return parseGroups(index)
+    .filter((g) => g.coordinatorConversationId === conversationId)
+    .map(toGroupOptionFromSummary)
+    .sort(compareSwarmGroupOptions)
+}
+
+export function parseListGroupsResponse(raw: unknown): SwarmGroupOption[] | undefined {
+  if (!isPlainObject(raw) || !Array.isArray(raw.groups)) return undefined
+  const out: SwarmGroupOption[] = []
+  for (const r of raw.groups) {
+    if (!isPlainObject(r) || !isNonEmptyStr(r.groupId) || typeof r.title !== 'string' || !isPosInt(r.coordinatorConversationId)) {
+      continue
+    }
+    if (r.status !== 'active' && r.status !== 'closed') continue
+    const createdAt = optNonNegFin(r.createdAt) ?? 0
+    const closedAt = optNonNegFin(r.closedAt)
+    out.push({
+      id: r.groupId,
+      title: r.title,
+      coordinatorConversationId: r.coordinatorConversationId,
+      status: r.status,
+      headSeq: isNonNegInt(r.headSeq) ? r.headSeq : 0,
+      createdAt,
+      updatedAt: closedAt ?? createdAt,
+      ...(closedAt !== undefined ? { closedAt } : {}),
+    })
+  }
+  return out.sort(compareSwarmGroupOptions)
+}
+
+export function mergeSwarmGroupOptions(input: {
+  indexGroups: readonly SwarmGroupOption[]
+  fallbackGroups?: readonly SwarmGroupOption[]
+  activeBoardGroup?: BoardGroupView
+  placeholderGroupId?: string
+  coordinatorConversationId?: number
+}): SwarmGroupOption[] {
+  const byId = new Map<string, SwarmGroupOption>()
+  const coordId = input.coordinatorConversationId
+  const matchesCoord = (g: Pick<SwarmGroupOption, 'coordinatorConversationId'>): boolean =>
+    coordId === undefined || g.coordinatorConversationId === coordId
+
+  for (const g of input.fallbackGroups ?? []) {
+    if (matchesCoord(g)) byId.set(g.id, g)
+  }
+  for (const g of input.indexGroups) {
+    if (matchesCoord(g)) byId.set(g.id, g)
+  }
+  if (input.activeBoardGroup && matchesCoord(input.activeBoardGroup)) {
+    byId.set(input.activeBoardGroup.id, toGroupOptionFromSummary(input.activeBoardGroup))
+  }
+  const placeholderId = input.placeholderGroupId?.trim()
+  if (placeholderId && !byId.has(placeholderId)) {
+    byId.set(placeholderId, {
+      id: placeholderId,
+      title: placeholderId,
+      coordinatorConversationId: coordId ?? 0,
+      status: 'closed',
+      headSeq: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    })
+  }
+  return [...byId.values()].sort(compareSwarmGroupOptions)
+}
+
+export function formatSwarmGroupOptionLabels(
+  options: readonly SwarmGroupOption[],
+  formatTimestamp: (ms: number) => string,
+): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>()
+  const byTitle = new Map<string, SwarmGroupOption[]>()
+  for (const opt of options) {
+    const key = opt.title.trim()
+    const bucket = byTitle.get(key)
+    if (bucket) bucket.push(opt)
+    else byTitle.set(key, [opt])
+  }
+
+  for (const group of byTitle.values()) {
+    if (group.length === 1) {
+      const only = group[0]!
+      labels.set(only.id, only.title.trim() ? only.title : only.id)
+      continue
+    }
+    const byCandidate = new Map<string, SwarmGroupOption[]>()
+    for (const item of group) {
+      const baseTitle = item.title.trim() ? item.title : item.id
+      const candidate = item.createdAt > 0 ? `${baseTitle} · ${formatTimestamp(item.createdAt)}` : baseTitle
+      const bucket = byCandidate.get(candidate)
+      if (bucket) bucket.push(item)
+      else byCandidate.set(candidate, [item])
+    }
+    for (const [candidate, colliding] of byCandidate) {
+      if (colliding.length === 1) {
+        labels.set(colliding[0]!.id, candidate)
+        continue
+      }
+      const ordered = [...colliding].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+      ordered.forEach((item, idx) => {
+        labels.set(item.id, `${candidate} #${idx + 1}`)
+      })
+    }
+  }
+  return labels
+}
+
 export interface ConversationBoardLink {
   groupId: string; coordinatorConversationId: number; workerName?: string
   count: number; tone: 'accent' | 'warn' | 'neutral'; footerText?: string

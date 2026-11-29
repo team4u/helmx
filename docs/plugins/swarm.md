@@ -10,11 +10,11 @@ Swarm 在会话里提供一张共享顺序黑板。主控会话负责分工，�
 helmx swarm create-group --conversation-id 42 --title '检查导出模块' --json
 ```
 
-主控分配具体任务，协调接口和分支合入。成员在 `createConversation` / `forkConversation` 创建边界即原子写入 `ownedBy: 'helmx'`；可单独指定 Profile、目标计算节点（`nodeId`）、工作目录（`cwd`）、模型和思考档位（省略 `model` 时通过 `helmx.default-child-model` 自动消费 [`builtin:orchestrator`](orchestrator.md) 等插件提供的默认执行模型）；`nodeId` 覆盖 Profile 与主控所在节点（显式传 `local` 可切回 Hub 本机），远端节点必须提供 `cwd` 或匹配的 Profile `cwd`，且节点离线时在创建会话前即返回 `409 node_offline`。并发写代码的成员应各有独立的 Git worktree；注意主控本机的 `git merge` 仅适用于同节点上的工作树，跨节点工作树需在各自节点上处理合入。Swarm 通过 `builtin:worktree` 分配工作树，并在协作期间持有租约，避免被清理。`readonly` 是任务约定，成员仍保有原来的工具权限。 [Git Worktree 的隔离范围](../workflows/worktree-and-gate.md)
+主控分配具体任务，协调接口和分支合入。成员在 `createConversation` / `forkConversation` 创建边界即原子写入 `ownedBy: 'helmx'`；可单独指定 Profile、目标计算节点（`nodeId`）、工作目录（`cwd`）、模型和思考档位；`nodeId` 覆盖 Profile 与主控所在节点（显式传 `local` 可切回 Hub 本机），远端节点必须提供 `cwd` 或匹配的 Profile `cwd`，且节点离线时在创建会话前即返回 `409 node_offline`。并发写代码的成员应各有独立的 Git worktree；注意主控本机的 `git merge` 仅适用于同节点上的工作树，跨节点工作树需在各自节点上处理合入。Swarm 通过 `builtin:worktree` 分配工作树，并在协作期间持有租约，避免被清理。`readonly` 是任务约定，成员仍保有原来的工具权限。 [Git Worktree 的隔离范围](../workflows/worktree-and-gate.md)
 
 带 worktree 的成员每回合都会收到 `builtin:worktree` 在 `before_turn` 单轨注入的 `<worktree_context>` 系统段落（含 `branch`、`path`、`baseCommit`、源工作区是否脏，以及结束回合前 `git commit` 的提醒）；成员据此知道自己在哪条受管分支上工作，清理工作树后自动停止注入。
 
-Swarm 成员通过 `helmx.conversation-depth` 上报 `depth = 1`，统一复用 [`builtin:workflow`](workflow.md) 的 `maxSubagentDepth` 上限（默认 `1`，即成员默认不可再派子代理或工作流，在 `before_turn` 自动剥离派工工具并抑制 `<available_profiles>` 协作目录，并在派生入口拦截 `403 subagent_depth_exceeded`）。本插件同时向 `PluginHost` 提供 `helmx.dispatch-tools`（`['swarm_dispatch_worker']`）与 `helmx.planning-orchestration-tools`（`[...SWARM_TOOL_NAMES]`），供深度守卫与 [`builtin:orchestrator`](orchestrator.md) 规划阶段协同放行。使用 `forkFrom`（`'coordinator'` 或既有成员名）热分叉的成员还会持久化 `forked: true`：每回合经共享 `FORKED_CHILD_CONTEXT_GUIDANCE` 边界助手在 `<active_swarm_group>` 注入上下文边界规则（将分叉点之前的历史视作只读背景，不重复派发继承来的委托指令），且即使全局上限调高仍始终保持叶子收口；人工 `conversations fork` 会话不受影响。
+Swarm 成员通过 `helmx.conversation-depth` 上报 `depth = 1`，统一复用 [`builtin:workflow`](workflow.md) 的 `maxSubagentDepth` 上限（默认 `1`，即成员默认不可再派子代理或工作流，在 `before_turn` 自动剥离派工工具并抑制 `<available_profiles>` 协作目录，并在派生入口拦截 `403 subagent_depth_exceeded`）。本插件同时向 `PluginHost` 提供 `helmx.dispatch-tools`（`['swarm_dispatch_worker']`）与 `helmx.planning-orchestration-tools`（`[...SWARM_TOOL_NAMES]`），供深度守卫与跨轨道单轨守卫统一识别本插件全部协同工具。使用 `forkFrom`（`'coordinator'` 或既有成员名）热分叉的成员还会持久化 `forked: true`：每回合经共享 `FORKED_CHILD_CONTEXT_GUIDANCE` 边界助手在 `<active_swarm_group>` 注入上下文边界规则（将分叉点之前的历史视作只读背景，不重复派发继承来的委托指令），且即使全局上限调高仍始终保持叶子收口；人工 `conversations fork` 会话不受影响。
 
 活跃协作组的主控会话同样执行单轨隔离：在组未结单前，`before_turn` 会消费 `helmx.dispatch-tools` 自动剥离其他插件的派工工具（如 `subagent` / `SubagentWorkflow`），并通过 `helmx.conversation-spawn-guard` 在工作流入口前置拦截 `SubagentWorkflow` / `builtin:workflow.run`，同时 `agent_spawn` 钩子（`priority: 350`）对主控发起的新派生直接返回 `409 swarm_coordinator_active`，避免同一顶层会话内双轨混派；重启 `reattach`、Swarm 自身经 `swarm_dispatch_worker` 的派工，以及 `maxSubagentDepth >= 2` 时非分叉成员的内部派生均不受影响。调用 `swarm_close_group` 结单后，主控会话立即自动恢复原有派工工具。
 
@@ -34,7 +34,7 @@ Swarm 成员通过 `helmx.conversation-depth` 上报 `depth = 1`，统一复用 
 
 - 时间线显示派工、交接、审查以及看板消息/协同唤醒折叠轨迹卡（左侧 chevron 原地展开结构化消息正文与偏离默认的 `wake` 轻标签，右侧 `external-link` 跳工作台）。点成员相关的记录可打开成员会话。
 - 主控会话里还有「进行中」区域，有成员正在执行或受阻时才显示。展开后可以查看成员或中止当前回合。
-- 右侧「Swarm 协同编组」面板显示任务目标、成员状态、模型、分支和最近的看板消息（含可点击 `#seq` 正文内联与引用芯片速览浮卡——支持浮卡内连续追查与返回、按 `seqs` 精确补拉任意早期记录，以及「定位到列表」后的 `← 返回 #seq` 回跳栈，偏离默认的 `wake` 状态会在帖子头附轻量标识）。带受管工作树的活跃成员行、结单后「保留待合入分支」行与看板快照行通过 `worktree-actions` 插槽直连 [`builtin:changes`](changes.md) 的只读彩色 Diff 检视。主控视角下可直接在面板中止在途成员或发起结单（支持 `keepWorktree` / `abortRunning` 选项）。「查看完整记录」会加载最近 200 条记录，超过 200 条时可通过「加载更早记录」继续向前分页。结单后仍可在工作台回看。
+- 右侧「Swarm 协同编组」面板显示任务目标、成员状态、模型、分支和最近的看板消息（含可点击 `#seq` 正文内联与引用芯片速览浮卡——支持浮卡内连续追查与返回、按 `seqs` 精确补拉任意早期记录，以及「定位到列表」后的 `← 返回 #seq` 回跳栈，偏离默认的 `wake` 状态会在帖子头附轻量标识）。带受管工作树的活跃成员行、结单后「保留待合入分支」行与看板快照行通过 `worktree-actions` 插槽直连 [`builtin:changes`](changes.md) 的只读彩色 Diff 检视。主控视角下可直接在面板中止在途成员或发起结单（支持 `keepWorktree` / `abortRunning` 选项）。「查看完整记录」会加载最近 200 条记录，超过 200 条时可通过「加载更早记录」继续向前分页。同一主控会话先后建立过多个协作组时，面板顶部提供编组切换器在活跃组与历史已结单组之间切换回看，点击时间线回执卡或工具轨迹行也可按目标 `groupId` 直达对应编组；结单后仍可在工作台回看。
 - 输入框支持 `@成员` 补全。切换成员模型需要等它空闲。中止当前回合会保留成员会话与工作树租约。
 
 ## 结单和清理

@@ -91,11 +91,6 @@ interface MountDefaultsOptions {
       model: string
       thinkingLevel?: string
       description?: string
-      displayGroup?: string
-      displayLabel?: string
-      displayDetail?: string
-      preserveRef?: boolean
-      singleTurnEligible?: boolean
       available: boolean
       thinkingLevels?: string[]
     }>
@@ -665,60 +660,5 @@ test('GlobalDefaultsPanel: unmounting while save is in flight suppresses post-un
     assert.equal(panel.requestedPaths.length, pathsBeforeUnmount)
   } finally {
     globalThis.fetch = restoredFetch
-  }
-})
-
-test('GlobalDefaultsPanel: defaultModel includes preserveRef tiers while compactionModel excludes them', { timeout: 60_000 }, async () => {
-  const panel = await mountDefaultsPanel({}, {
-    modelDefaults: {
-      defaultModel: 'tier/claude-orch',
-      defaultThinkingLevel: 'high',
-      modelTiers: [
-        {
-          id: 'fast',
-          model: 'openai/gpt-4o-mini',
-          available: true,
-          thinkingLevels: ['off', 'low', 'medium'],
-        },
-        {
-          id: 'claude-orch',
-          model: 'anthropic/claude-3-7-sonnet',
-          displayGroup: 'orchestrator',
-          displayLabel: 'Claude Orchestrator',
-          displayDetail: 'sonnet -> mini',
-          preserveRef: true,
-          singleTurnEligible: false,
-          available: true,
-          thinkingLevels: ['off', 'low', 'high'],
-        },
-      ],
-    },
-  })
-  try {
-    const defaultTrigger = panel.container.querySelector('#model-defaults-model') as HTMLButtonElement
-    assert.ok(defaultTrigger, 'default model trigger must exist')
-    assert.equal(defaultTrigger.querySelector('.composer-model-label')?.textContent?.trim(), 'Claude Orchestrator')
-    assert.ok(defaultTrigger.querySelector('.composer-model-level') === null)
-    await click(defaultTrigger)
-    const defaultPop = document.body.querySelector<HTMLElement>('.composer-model-popover')!
-    assert.match(defaultPop.textContent ?? '', /Orchestrator/)
-    assert.match(defaultPop.textContent ?? '', /Claude Orchestrator/)
-    assert.match(defaultPop.textContent ?? '', /tier\/fast/)
-
-    // Select tier/fast row to commit & close default popover cleanly, wait for in-flight save to settle, then open compaction picker -> preserveRef tier hidden
-    const fastRow = Array.from(defaultPop.querySelectorAll<HTMLButtonElement>('.composer-model-row-main'))
-      .find((btn) => (btn.textContent ?? '').includes('tier/fast'))!
-    await click(fastRow)
-    assert.ok(document.body.querySelector('.composer-model-popover') === null)
-    const compactionTrigger = panel.container.querySelector('#model-defaults-compaction-model') as HTMLButtonElement
-    assert.ok(compactionTrigger, 'compaction model trigger must exist')
-    await waitFor(() => !compactionTrigger.disabled)
-    await click(compactionTrigger)
-    const compactionPop = document.body.querySelector<HTMLElement>('.composer-model-popover')
-    assert.ok(compactionPop !== null, 'compaction picker popover must open')
-    assert.doesNotMatch(compactionPop.textContent ?? '', /Claude Orchestrator/)
-    assert.match(compactionPop.textContent ?? '', /tier\/fast/)
-  } finally {
-    await panel.unmount()
   }
 })

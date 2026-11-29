@@ -374,75 +374,33 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('renders effectiveModelRef displayLabel, orchestrator group header, Next-turn eligibility filter & hides preserveRef tiers on child/helmx conversations', { timeout: 60_000 }, async () => {
-    const richTiers: ModelTierCatalogEntry[] = [
-      ...TEST_TIERS,
-      {
-        id: 'claude-orch',
-        model: 'anthropic/claude-opus-4-6',
-        available: true,
-        thinkingLevel: 'medium',
-        thinkingLevels: ['off', 'medium', 'max'],
-        description: 'Plan then review',
-        displayGroup: 'orchestrator',
-        displayLabel: 'Claude 精修',
-        displayDetail: 'opus → sonnet',
-        preserveRef: true,
-        singleTurnEligible: false,
-      },
-    ]
+  test('renders inherited effectiveModelRef tier label and shows Temp override badge during runtimeModelOverride', { timeout: 60_000 }, () => {
     const h = mountComposerApp(
       makeConv(1, {
-        model: 'anthropic/claude-opus-4-6',
-        effectiveModelRef: 'tier/claude-orch',
-        thinkingLevel: 'medium',
+        model: 'anthropic/claude-3-7-sonnet',
+        effectiveModelRef: 'tier/claude-auto',
+        thinkingLevel: 'high',
       }),
-      richTiers,
+      TEST_TIERS,
     )
     try {
-      assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'Claude 精修')
-      assert.ok(h.host.querySelector('.composer-model-tier-trigger-icon') !== null)
-      assert.ok(h.host.querySelector('.composer-model-level') === null)
-
-      // During Orchestrator execution (runtimeModelOverride: true), trigger stays stable on displayLabel without Temp override badge
-      h.rerender(
-        makeConv(1, {
-          model: 'anthropic/claude-3-7-sonnet',
-          effectiveModelRef: 'tier/claude-orch',
-          runtimeModelOverride: true,
-          thinkingLevel: 'high',
-        }),
-      )
-      assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'Claude 精修')
-      assert.ok(h.host.querySelector('.composer-model-level') === null)
+      assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'tier/claude-auto')
+      assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· high')
       assert.ok(h.host.querySelector('.composer-model-runtime-wrap') === null)
       assert.ok(h.host.querySelector('.composer-model-runtime-badge') === null)
 
-      const pop = openModelPopover(h.host)
-      const headers = Array.from(pop.querySelectorAll('.popover-header')).map((el) => el.textContent?.trim())
-      assert.deepEqual(headers, ['Orchestrator', 'Model tiers', 'Model list'])
-      assert.match(pop.textContent ?? '', /Claude 精修/)
-      assert.match(pop.textContent ?? '', /opus → sonnet/)
-
-      // Next turn only hides singleTurnEligible: false tiers
-      const nextTurnTab = Array.from(pop.querySelectorAll<HTMLButtonElement>('.composer-model-mode-bar [role="tab"]'))
-        .find((btn) => (btn.textContent ?? '').includes('Next turn only'))!
-      await act(async () => {
-        nextTurnTab.click()
-      })
-      assert.doesNotMatch(pop.textContent ?? '', /Claude 精修/)
-      assert.match(pop.textContent ?? '', /tier\/claude-auto/)
-
-      // Close and rerender as child conversation -> preserveRef tiers hidden
-      act(() => {
-        pop.querySelector('input[aria-label="Search models"]')?.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
-        )
-      })
-      h.rerender(makeConv(1, { parentConversationId: 99, model: 'anthropic/claude-opus-4-6' }))
-      const childPop = openModelPopover(h.host)
-      assert.doesNotMatch(childPop.textContent ?? '', /Claude 精修/)
-      assert.match(childPop.textContent ?? '', /tier\/claude-auto/)
+      h.rerender(
+        makeConv(1, {
+          model: 'anthropic/claude-opus-4-6',
+          effectiveModelRef: 'tier/claude-auto',
+          runtimeModelOverride: true,
+          thinkingLevel: 'max',
+        }),
+      )
+      assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-opus-4-6')
+      assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
+      assert.ok(h.host.querySelector('.composer-model-runtime-wrap') !== null)
+      assert.equal(h.host.querySelector('.composer-model-runtime-badge')?.textContent?.trim(), 'Temp override')
     } finally {
       h.unmount()
     }

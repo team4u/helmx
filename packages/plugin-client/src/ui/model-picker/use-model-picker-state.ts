@@ -13,7 +13,6 @@ import {
   type ModelPickerControlCopy,
 } from '../model-picker-model.js'
 import type {
-  GroupedTierSection,
   ModelPickerFilteredCatalog,
   ModelPickerInitialMode,
   ModelPickerNextTurnMode,
@@ -22,11 +21,8 @@ import type {
 export const EMPTY_TIERS: ReadonlyArray<ModelTierCatalogEntry> = []
 export const EMPTY_MODELS: ReadonlyArray<HostModelEntry> = []
 const EMPTY_NAV_ITEMS: ReadonlyArray<{ id: string }> = []
-const EMPTY_GROUPED_TIERS: ReadonlyArray<GroupedTierSection> = []
 
 const CLOSED_FILTERED_CATALOG: ModelPickerFilteredCatalog = {
-  groupedTiers: EMPTY_GROUPED_TIERS,
-  ungroupedTiers: EMPTY_TIERS,
   filteredTiers: EMPTY_TIERS,
   filteredModels: EMPTY_MODELS,
   navItems: EMPTY_NAV_ITEMS,
@@ -50,30 +46,14 @@ function filterModelPickerCatalog(
     return (
       tierRef.toLowerCase().includes(queryLower) ||
       tier.model.toLowerCase().includes(queryLower) ||
-      (tier.displayLabel?.toLowerCase().includes(queryLower) ?? false) ||
-      (tier.displayDetail?.toLowerCase().includes(queryLower) ?? false) ||
       (tier.description?.toLowerCase().includes(queryLower) ?? false)
     )
   })
-  const groupMap = new Map<string, Array<ModelTierCatalogEntry>>()
-  const nextUngrouped: Array<ModelTierCatalogEntry> = []
-  for (const tier of nextTiers) {
-    const group = tier.displayGroup?.trim()
-    if (group !== undefined && group !== '') {
-      const list = groupMap.get(group)
-      if (list !== undefined) list.push(tier)
-      else groupMap.set(group, [tier])
-    } else {
-      nextUngrouped.push(tier)
-    }
-  }
-  const nextGrouped: GroupedTierSection[] = [...groupMap.entries()].map(([group, tiers]) => ({ group, tiers }))
-  const orderedTiers = [...nextGrouped.flatMap((entry) => entry.tiers), ...nextUngrouped]
   const nextModels = models.filter(
     (model) => model.available && model.disabled !== true && model.id.toLowerCase().includes(queryLower),
   )
   const nextNavItems: Array<{ id: string }> = [
-    ...orderedTiers.map((tier) => ({ id: `${MODEL_TIER_PREFIX}/${tier.id}` })),
+    ...nextTiers.map((tier) => ({ id: `${MODEL_TIER_PREFIX}/${tier.id}` })),
     ...nextModels.map((model) => ({ id: model.id })),
   ]
   const nextUnavailable =
@@ -81,9 +61,7 @@ function filterModelPickerCatalog(
     rawTiers.every((tier) => !tier.available || tier.disabled === true)
   const filteredKeys = nextNavItems.map((item) => item.id).join('|')
   return {
-    groupedTiers: nextGrouped,
-    ungroupedTiers: nextUngrouped,
-    filteredTiers: orderedTiers,
+    filteredTiers: nextTiers,
     filteredModels: nextModels,
     navItems: nextNavItems,
     syncKey: `${query}\0${filteredKeys}`,
@@ -103,7 +81,6 @@ export interface UseModelPickerStateOptions {
   nextTurnMode?: ModelPickerNextTurnMode
   initialMode?: ModelPickerInitialMode
   allowTiers: boolean
-  allowPreserveRefTiers: boolean
   disabled: boolean
   pending: boolean
   onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
@@ -152,7 +129,6 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     nextTurnMode,
     initialMode,
     allowTiers,
-    allowPreserveRefTiers,
     disabled,
     pending,
     onNotice,
@@ -253,14 +229,10 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     }
   }, [nextTurnMode, isNextTurnDisabled, pickerScope])
 
-  const rawTiers = useMemo(() => {
-    if (!allowTiers) return EMPTY_TIERS
-    return (catalog?.modelTiers ?? EMPTY_TIERS).filter(
-      (tier) =>
-        (allowPreserveRefTiers || tier.preserveRef !== true) &&
-        (!activeNextTurnTab || tier.singleTurnEligible !== false),
-    )
-  }, [allowTiers, allowPreserveRefTiers, activeNextTurnTab, catalog?.modelTiers])
+  const rawTiers = useMemo(
+    () => (allowTiers ? (catalog?.modelTiers ?? EMPTY_TIERS) : EMPTY_TIERS),
+    [allowTiers, catalog?.modelTiers],
+  )
 
   const filtered = useMemo(
     () => filterModelPickerCatalog(open, query, rawTiers, models),

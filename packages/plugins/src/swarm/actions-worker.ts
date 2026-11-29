@@ -1,9 +1,5 @@
 import { HelmxError, assertProfileId, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
-import {
-  DEFAULT_CHILD_MODEL_CAPABILITY_ID,
-  type AcquireWorktreeResult,
-  type DefaultChildModelCapability,
-} from '../contracts.js'
+import type { AcquireWorktreeResult } from '../contracts.js'
 import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recentEntrySummaries } from '../entry-text.js'
 import {
   ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG,
@@ -229,20 +225,8 @@ export function createWorkerHandlers(
         }
 
         const workerTitle = (input.title?.trim() || `[${admission.groupTitle}] @${memberName}`).slice(0, 80)
-        let effectiveModel = model
-        let effectiveEffort = effort
-        if (effectiveModel === undefined && typeof ctx.consume === 'function') {
-          for (const entry of ctx.consume<DefaultChildModelCapability>(DEFAULT_CHILD_MODEL_CAPABILITY_ID)) {
-            const resolved = entry.impl?.resolveDefaultChildModel(admission.coordinatorConversationId)
-            if (resolved !== undefined) {
-              effectiveModel = resolved.model
-              if (effectiveEffort === undefined && resolved.thinkingLevel !== undefined && resolved.thinkingLevel.trim() !== '') {
-                effectiveEffort = resolved.thinkingLevel.trim()
-              }
-              break
-            }
-          }
-        }
+        const effectiveModel = model
+        const effectiveEffort = effort
         const created = sourceConvId !== undefined
           ? await ctx.host.forkConversation(sourceConvId, {
               ...(input.forkEntryId !== undefined ? { entryId: input.forkEntryId } : {}),

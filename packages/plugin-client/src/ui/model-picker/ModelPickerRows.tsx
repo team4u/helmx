@@ -1,8 +1,7 @@
-import { Fragment, useMemo, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { MODEL_TIER_PREFIX, type HostModelEntry, type ModelTierCatalogEntry } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, PopoverHeader } from '@helmx/ui'
 import {
-  DEFAULT_MODEL_PICKER_COPY,
   formatModelPickerCopy,
   formatModelRowDisplay,
   formatModelShortName,
@@ -54,13 +53,7 @@ export function ModelPickerTierRow({
       ? resolveEffectiveThinkingLevel(effectiveTierLevels ?? [rawTierLevel], rawTierLevel)
       : ''
   const titleModel = tier.model
-  const hasDisplayLabel = tier.displayLabel !== undefined && tier.displayLabel !== ''
-  const primaryLabel = hasDisplayLabel ? tier.displayLabel! : tierRef
-  const detailText =
-    tier.displayDetail !== undefined && tier.displayDetail !== '' ? tier.displayDetail : `· ${targetShort}`
-  const iconName = tier.displayGroup === 'orchestrator' ? 'git-pull-request' : 'layers'
-  const hasDisplayGroup = tier.displayGroup !== undefined && tier.displayGroup !== ''
-  const subtitle = tier.description || (hasDisplayGroup ? tierRef : titleModel)
+  const subtitle = tier.description || titleModel
 
   return (
     <div
@@ -78,11 +71,11 @@ export function ModelPickerTierRow({
         onClick={() => onSelect(tierRef, null)}
       >
         <span className="composer-model-row-name-line">
-          <HelmxIcon name={iconName} size={12} className="composer-model-tier-icon" />
-          <span className={hasDisplayLabel ? 'composer-model-row-name' : 'mono composer-model-row-name'}>
-            {primaryLabel}
+          <HelmxIcon name="layers" size={12} className="composer-model-tier-icon" />
+          <span className="mono composer-model-row-name">
+            {tierRef}
           </span>
-          <span className="popover-item-meta">{detailText}</span>
+          <span className="popover-item-meta">· {targetShort}</span>
           {isCurrent ? <HelmxIcon name="check" size={12} className="composer-model-row-check" /> : null}
         </span>
         <span className="popover-item-meta composer-model-row-source">{subtitle}</span>
@@ -260,67 +253,29 @@ export function ModelPickerCatalogList({
     return map
   }, [models])
 
-  let runningTierIndex = 0
   return (
     <div className="composer-model-scroll" onMouseLeave={() => onActiveIndexChange(-1)}>
-      {filtered.groupedTiers.map(({ group, tiers }) => {
-        const groupOffset = runningTierIndex
-        runningTierIndex += tiers.length
-        const groupLabel =
-          copy.tierGroupLabels?.[group] ??
-          DEFAULT_MODEL_PICKER_COPY.tierGroupLabels?.[group] ??
-          group
-        return (
-          <Fragment key={`tier-group-${group}`}>
-            <PopoverHeader>
-              <span>{groupLabel}</span>
-            </PopoverHeader>
-            {tiers.map((tier, tierIdx) => {
-              const idx = groupOffset + tierIdx
-              return (
-                <ModelPickerTierRow
-                  key={`${MODEL_TIER_PREFIX}/${tier.id}`}
-                  tier={tier}
-                  index={idx}
-                  isActive={idx === activeIndex}
-                  isCurrent={`${MODEL_TIER_PREFIX}/${tier.id}` === listEffectiveModel}
-                  disabled={disabled}
-                  perModelThinkingLevel={modelThinkingLevels?.[tier.model]}
-                  targetModelLevels={modelLevelsById.get(tier.model)}
-                  copy={copy}
-                  setItemRef={setItemRef}
-                  onHover={onActiveIndexChange}
-                  onSelect={onSelect}
-                />
-              )
-            })}
-          </Fragment>
-        )
-      })}
-      {filtered.ungroupedTiers.length > 0 ? (
+      {filtered.filteredTiers.length > 0 ? (
         <>
           <PopoverHeader>
             <span>{copy.tiersHeader}</span>
           </PopoverHeader>
-          {filtered.ungroupedTiers.map((tier, idx) => {
-            const navIndex = filtered.filteredTiers.length - filtered.ungroupedTiers.length + idx
-            return (
-              <ModelPickerTierRow
-                key={`${MODEL_TIER_PREFIX}/${tier.id}`}
-                tier={tier}
-                index={navIndex}
-                isActive={navIndex === activeIndex}
-                isCurrent={`${MODEL_TIER_PREFIX}/${tier.id}` === listEffectiveModel}
-                disabled={disabled}
-                perModelThinkingLevel={modelThinkingLevels?.[tier.model]}
-                targetModelLevels={modelLevelsById.get(tier.model)}
-                copy={copy}
-                setItemRef={setItemRef}
-                onHover={onActiveIndexChange}
-                onSelect={onSelect}
-              />
-            )
-          })}
+          {filtered.filteredTiers.map((tier, idx) => (
+            <ModelPickerTierRow
+              key={`${MODEL_TIER_PREFIX}/${tier.id}`}
+              tier={tier}
+              index={idx}
+              isActive={idx === activeIndex}
+              isCurrent={`${MODEL_TIER_PREFIX}/${tier.id}` === listEffectiveModel}
+              disabled={disabled}
+              perModelThinkingLevel={modelThinkingLevels?.[tier.model]}
+              targetModelLevels={modelLevelsById.get(tier.model)}
+              copy={copy}
+              setItemRef={setItemRef}
+              onHover={onActiveIndexChange}
+              onSelect={onSelect}
+            />
+          ))}
         </>
       ) : null}
       <PopoverHeader>

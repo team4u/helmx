@@ -24,7 +24,7 @@ pnpm verify                    # 一键全量验收（build + typecheck:only + l
 1. **单向包依赖**：`@helmx/kernel`（机制）、`@helmx/plugins`（内置插件与契约）、`@helmx/hub`（组合根）单向依赖；内核不得依赖插件或组合根。`@helmx/ui` 零插件依赖；`@helmx/plugin-client` 依赖 `@helmx/ui` 与 `@helmx/protocol`，禁反向依赖 `@helmx/web`；`@helmx/protocol` 仅放通用跨包契约且零重依赖（各块内部详见 `docs/architecture/overview.md`）。
 2. **零角色枚举与机制外置**：内核禁硬编码 `'router' | 'worker' | 'watchdog'`（身份用 `profileId`、运行态用 `tags`）；`state.sqlite` 为纯可重建派生索引，禁写 `pi_*` 表语义；编排/worktree/渲染等策略全在插件，绝不退回内核。
 3. **扩展面契约（零 `if/else` 插件 ID 特判）**：后端 4 Hook（`input`、`before_turn`、`agent_spawn`、`turn_settled`，`block` 仅 `input`）；前端 10 种 `ctx.ui` 贡献统一走 `client.tsx` React 单轨（详情见 `docs/architecture/extension-points.md`）。
-4. **插件铁律**（17 个默认启用内置插件均可停用，详见 `docs/plugins/overview.md`）：① 停用后工具、动作、CLI、受管技能与 UI 贡献**即时消失，不留幻影提示词**；② 高频会话态用 `ctx.sessionDoc`，禁塞全局 `ctx.doc`（上限 2 MiB，超限 `413`）；③ 启动先拓扑全体 `prepare()` 再 `start()`，随后依 `reconcileAfter` 软序 `reconcile()`；④ 在途 `liveTasks` 硬阻断停用/重载（`409 plugin_has_live_tasks`，不可 force），持久占用或被依赖报 `409 plugin_in_use`（可 `--force`）。
+4. **插件铁律**（16 个默认启用内置插件均可停用，详见 `docs/plugins/overview.md`）：① 停用后工具、动作、CLI、受管技能与 UI 贡献**即时消失，不留幻影提示词**；② 高频会话态用 `ctx.sessionDoc`，禁塞全局 `ctx.doc`（上限 2 MiB，超限 `413`）；③ 启动先拓扑全体 `prepare()` 再 `start()`，随后依 `reconcileAfter` 软序 `reconcile()`；④ 在途 `liveTasks` 硬阻断停用/重载（`409 plugin_has_live_tasks`，不可 force），持久占用或被依赖报 `409 plugin_in_use`（可 `--force`）。
 
 ## 3. 诚实性红线与安全不变量（禁止造假）
 
@@ -62,5 +62,5 @@ pnpm verify                    # 一键全量验收（build + typecheck:only + l
 
 - **总览 / CLI / 发布**：`docs/README.md` · `docs/getting-started/` · `docs/cli/reference.md` · `docs/releasing.md`
 - **架构与编排**：`docs/architecture/{overview,extension-points,envfabric,pi-durable}.md` · `docs/workflows/{dsl-guide,worktree-and-gate,journaling-recovery}.md`
-- **插件生态**：`docs/plugins/overview.md` · `docs/plugins/plugin-development.md` · `docs/plugins/<plugin>.md`（17 插件同名文档）
+- **插件生态**：`docs/plugins/overview.md` · `docs/plugins/plugin-development.md` · `docs/plugins/<plugin>.md`（16 插件同名文档）
 - **Web 与排障技能**：`.helmx/skills/helmx-ui/SKILL.md`（+ `docs/conventions/web-{frontend,navigation}.md`）· `.helmx/skills/helmx-troubleshooting/SKILL.md`

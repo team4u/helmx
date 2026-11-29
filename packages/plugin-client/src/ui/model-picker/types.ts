@@ -87,8 +87,6 @@ export interface ModelPickerControlProps {
   showThinkingLevels?: boolean
   /** Include mounted runtime model tiers (`tier/<id>`) at the top of the picker (default `true`; pass `false` when selecting concrete models only). */
   allowTiers?: boolean
-  /** Include symbolic `preserveRef` tiers (e.g. dual-phase orchestrators; default `true`, pass `false` for child/compaction pickers). */
-  allowPreserveRefTiers?: boolean
   disabled?: boolean
   pending?: boolean
   /**
@@ -111,14 +109,7 @@ export interface ModelPickerControlProps {
   onReturnFocus?: () => boolean | void
 }
 
-export interface GroupedTierSection {
-  group: string
-  tiers: ReadonlyArray<ModelTierCatalogEntry>
-}
-
 export interface ModelPickerFilteredCatalog {
-  groupedTiers: ReadonlyArray<GroupedTierSection>
-  ungroupedTiers: ReadonlyArray<ModelTierCatalogEntry>
   filteredTiers: ReadonlyArray<ModelTierCatalogEntry>
   filteredModels: ReadonlyArray<HostModelEntry>
   navItems: ReadonlyArray<{ id: string }>

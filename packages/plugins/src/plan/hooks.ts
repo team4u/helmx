@@ -7,12 +7,12 @@ import {
   asDeletedConversationId,
   getConversationOrUndefined,
 } from '../shared-helpers.js'
-import { READ_ONLY_PLANNING_INSPECTION_RULE } from '../shared-planning.js'
 import {
   PLAN_MODE_SECTION_ID,
   PLAN_MODE_TOOL_WHITELIST,
   PLAN_TOOL_PROPOSE,
   PLAN_TOOL_SAVE,
+  READ_ONLY_PLANNING_INSPECTION_RULE,
   hasPlanModeInputMeta,
   isPlanConversationEligible,
   parsePlanSlashInput,

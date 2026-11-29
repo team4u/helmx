@@ -570,7 +570,7 @@ import { ModelPickerControl } from '@helmx/plugin-client'
 
 interface TierDraft {
   id: string
-  mode: 'single' | 'orchestrator'
+  scope: 'global' | 'workspace'
   model: string
   thinkingLevel: string
   timeoutSec: string
@@ -659,16 +659,16 @@ export function TierFormDrawer({
             </Field>
           )}
 
-          <Field label="Routing Mode" htmlFor={false}>
+          <Field label="Scope" htmlFor={false}>
             <SegmentedControl
               size="sm"
-              aria-label="Routing mode"
-              value={draft.mode}
+              aria-label="Tier scope"
+              value={draft.scope}
               disabled={saving}
-              onValueChange={(next) => onChange({ mode: next === 'orchestrator' ? 'orchestrator' : 'single' })}
+              onValueChange={(next) => onChange({ scope: next === 'workspace' ? 'workspace' : 'global' })}
               items={[
-                { value: 'single', label: 'Single Model' },
-                { value: 'orchestrator', label: 'Orchestrator' },
+                { value: 'global', label: 'Global' },
+                { value: 'workspace', label: 'Workspace' },
               ]}
             />
           </Field>

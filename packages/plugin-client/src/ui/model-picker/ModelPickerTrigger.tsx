@@ -69,10 +69,7 @@ export function ModelPickerTrigger({
     triggerModel !== undefined && triggerModel.startsWith(`${MODEL_TIER_PREFIX}/`)
       ? tiers.find((tier) => `${MODEL_TIER_PREFIX}/${tier.id}` === triggerModel)
       : undefined
-  const rawShortName =
-    currentTier?.displayLabel !== undefined && currentTier.displayLabel !== ''
-      ? currentTier.displayLabel
-      : formatModelShortName(triggerModel)
+  const rawShortName = formatModelShortName(triggerModel)
   const shortName = rawShortName !== '' ? rawShortName : (placeholderLabel ?? copy.defaultLabel)
   const currentLevels = currentModel?.thinkingLevels ?? currentTier?.thinkingLevels ?? ['off']
   const supportsThinking = showThinkingLevels && currentLevels.some((level) => level !== 'off')
@@ -80,9 +77,7 @@ export function ModelPickerTrigger({
   // that level is empty, converged the way the kernel clamps.
   const displayLevelInput = triggerThinkingInput !== '' ? triggerThinkingInput : (currentTier?.thinkingLevel ?? '')
   const effectiveLevel = resolveEffectiveThinkingLevel(currentLevels, displayLevelInput)
-  const suppressTriggerLevel = !hasStagedNextTurn && currentTier?.preserveRef === true
-  const showLevel =
-    !suppressTriggerLevel && supportsThinking && effectiveLevel !== '' && effectiveLevel !== 'off'
+  const showLevel = supportsThinking && effectiveLevel !== '' && effectiveLevel !== 'off'
 
   const customTrigger = renderTrigger !== undefined ? renderTrigger({ open, disabled, pending }) : undefined
   const hasCustomTrigger =
@@ -118,9 +113,6 @@ export function ModelPickerTrigger({
   const triggerBody = (
     <>
       {pending ? <HelmxIcon name="loader" size={12} className="spin-slow" /> : null}
-      {!pending && currentTier?.displayGroup === 'orchestrator' ? (
-        <HelmxIcon name="git-pull-request" size={11.5} className="composer-model-tier-trigger-icon" />
-      ) : null}
       <span className={labelClassName}>{shortName}</span>
       {showLevel ? <span className="composer-model-level">· {effectiveLevel}</span> : null}
       {hasStagedNextTurn ? (

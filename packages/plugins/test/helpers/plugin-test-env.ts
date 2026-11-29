@@ -362,7 +362,7 @@ export interface OpenMinimalRuntimeOptions {
 
 /**
  * 启动仅装配指定插件子集的极简 `KernelRuntime`（跳过其余内置插件初始化与技能复制），
- * 用于无需 17 插件全量 `createHelmx()` 的集成测试。
+ * 用于无需 16 插件全量 `createHelmx()` 的集成测试。
  */
 export async function openMinimalRuntime(
   plugins: readonly PluginDefinition[],

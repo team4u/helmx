@@ -9,15 +9,19 @@ import {
   Callout,
   EmptyState,
   LoadingState,
+  Select,
   Stack,
   StatusLight,
   Tooltip,
+  formatCompactTimestamp,
   resolveLocalizedText,
   type BadgeTone,
   type LocalizedText,
+  type SelectOption,
   type StatusLightTone,
 } from '@helmx/ui'
 import * as C from './copy.ts'
+import { formatSwarmGroupOptionLabels } from './board-model.ts'
 import { useSwarmPanelController } from './useSwarmPanelController.ts'
 import {
   SwarmBoardPostsSection,
@@ -30,19 +34,62 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
   const s = useSwarmPanelController(props)
   const t = (text: LocalizedText): string => resolveLocalizedText(text, s.locale)
 
-  if (s.conversationId === undefined || (!s.link && !s.hasArchivedTag)) {
+  if (s.conversationId === undefined || (!s.targetGroupId && !s.hasArchivedTag)) {
     return (
       <div className="sw-panel">
         <EmptyState compact title={t(C.PANEL_EMPTY_TITLE)} hint={t(C.PANEL_EMPTY_HINT)} />
       </div>
     )
   }
+
+  let switcherNode: ReactNode = null
+  if (s.showGroupSwitcher) {
+    const labelById = formatSwarmGroupOptionLabels(s.groupOptions, formatCompactTimestamp)
+    const selectOptions: SelectOption<string>[] = s.groupOptions.map((g) => {
+      const timeText = g.createdAt > 0 ? formatCompactTimestamp(g.createdAt) : ''
+      return {
+        value: g.id,
+        label: labelById.get(g.id) ?? g.title,
+        meta: (
+          <span className="sw-panel-switcher-meta">
+            {timeText !== '' ? (
+              <span className="sw-panel-switcher-time mono tabular-nums">{timeText}</span>
+            ) : null}
+            <Badge tone={g.status === 'active' ? 'accent' : 'neutral'}>
+              {t(g.status === 'active' ? C.PANEL_GROUP_STATUS_ACTIVE : C.PANEL_GROUP_STATUS_CLOSED)}
+            </Badge>
+          </span>
+        ),
+      }
+    })
+    switcherNode = (
+      <div className="sw-panel-switcher">
+        <Select
+          size="sm"
+          prefixIcon="layers"
+          className="w-full"
+          popoverClassName="helmx-select-popover-wide"
+          aria-label={t(C.PANEL_GROUP_SWITCH_ARIA)}
+          value={s.resolvedGroupId ?? ''}
+          options={selectOptions}
+          onChange={(ev) => s.selectGroup(ev.target.value)}
+        />
+      </div>
+    )
+  }
+
   if (s.loading) {
-    return <div className="sw-panel"><LoadingState label={t(C.PANEL_LOADING)} /></div>
+    return (
+      <div ref={s.panelRef} className="sw-panel">
+        {switcherNode}
+        <LoadingState label={t(C.PANEL_LOADING)} />
+      </div>
+    )
   }
   if (!s.model || !s.effectiveBoard) {
     return (
-      <div className="sw-panel">
+      <div ref={s.panelRef} className="sw-panel">
+        {switcherNode}
         <Callout tone={s.loadError ? 'err' : 'warn'} title={t(C.PANEL_STATUS_LOAD_FAILED)}>
           {s.loadError ? <p className="sw-panel-error-text">{s.loadError}</p> : null}
           <Button variant="secondary" size="xs" icon="rotate-cw" onClick={s.fallback.reload}>
@@ -69,6 +116,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
 
   return (
     <div ref={s.panelRef} className="sw-panel">
+      {switcherNode}
       <div className="sw-panel-head">
         <span className="sw-panel-head-left">
           <StatusLight tone={statusLight} label={C.panelStatusLabel(model.status, s.locale)} />

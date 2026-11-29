@@ -891,39 +891,29 @@ test('runtimeModelOverride 在 applySnapshot / mergeConversationDetail / convers
   assert.equal('runtimeModelOverride' in (clearedSnap.conversationDetails[1] ?? {}), false)
 })
 
-test('effectiveModelRef 与 modelTiers 新展示元数据在快照/详情合并/upsert 与目录归一化中保真并去残留', { timeout: 60_000 }, () => {
+test('effectiveModelRef 与 modelTiers 在快照/详情合并/upsert 与目录归一化中保真并去残留', { timeout: 60_000 }, () => {
   const catalog = normalizeModelCatalogInfo({
     models: [{ provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true }],
     thinkingLevels: { 'anthropic/claude-3-7-sonnet': ['off', 'high'] },
     modelTiers: [
       {
-        id: 'claude-orch',
+        id: 'claude-tier',
         model: 'anthropic/claude-3-7-sonnet',
         available: true,
         thinkingLevel: 'high',
         thinkingLevels: ['off', 'high'],
         description: 'Plan then verify',
-        displayGroup: 'orchestrator',
-        displayLabel: 'Claude 精修',
-        displayDetail: 'opus → sonnet',
-        preserveRef: true,
-        singleTurnEligible: false,
       },
     ],
   })
   assert.deepEqual(catalog.modelTiers, [
     {
-      id: 'claude-orch',
+      id: 'claude-tier',
       model: 'anthropic/claude-3-7-sonnet',
       available: true,
       thinkingLevel: 'high',
       thinkingLevels: ['off', 'high'],
       description: 'Plan then verify',
-      displayGroup: 'orchestrator',
-      displayLabel: 'Claude 精修',
-      displayDetail: 'opus → sonnet',
-      preserveRef: true,
-      singleTurnEligible: false,
     },
   ])
 
@@ -936,15 +926,15 @@ test('effectiveModelRef 与 modelTiers 新展示元数据在快照/详情合并/
   const withSymbolic: ConversationSummary = {
     ...conv,
     model: 'faux/base',
-    effectiveModelRef: 'tier/claude-orch',
+    effectiveModelRef: 'tier/claude-tier',
   }
 
   const snapState = applySnapshot({ ...emptyLiveState(), conversationDetails: { 1: baseDetail } }, {
     ...snapshot,
     conversations: [withSymbolic],
   })
-  assert.equal(snapState.conversations[0]?.effectiveModelRef, 'tier/claude-orch')
-  assert.equal(snapState.conversationDetails[1]?.effectiveModelRef, 'tier/claude-orch')
+  assert.equal(snapState.conversations[0]?.effectiveModelRef, 'tier/claude-tier')
+  assert.equal(snapState.conversationDetails[1]?.effectiveModelRef, 'tier/claude-tier')
 
   const staleDetail: ConversationDetail = { ...withSymbolic, entries: [{ id: '1', kind: 'pi.assistant' }] }
   const clearedSummaryState = {

@@ -17,11 +17,11 @@ Leave this terminal open and visit <http://127.0.0.1:3202>. Prefer a background 
 
 ## Search everything from one box
 
-Press ⌘K (Ctrl+K on Windows) in the Web UI. One query covers conversation text, pages, commands and plugin resources such as orchestrators and port-forward rules. Pick a result to jump there directly; where the page can point at the match, it is highlighted. The same index answers `helmx omnibox search` in the terminal. [CLI reference](docs/cli/reference.md)
+Press ⌘K (Ctrl+K on Windows) in the Web UI. One query covers conversation text, pages, commands and plugin resources such as saved workflows and port-forward rules. Pick a result to jump there directly; where the page can point at the match, it is highlighted. The same index answers `helmx omnibox search` in the terminal. [CLI reference](docs/cli/reference.md)
 
 ## Plan first, then execute
 
-Type `/plan` to switch a conversation to read-only planning. The agent investigates, asks when something is unclear and drafts a plan you can edit and approve; only after approval does it get its write tools back. To make the split automatic, create an orchestrator: a planning model paired with an execution model, listed at the top of the model picker. The planning model lays out the work and hands over when it is time to change code, and the status line under the input box shows which phase you are in. [Plan mode (Chinese)](docs/plugins/plan.md) · [Orchestrator (Chinese)](docs/plugins/orchestrator.md)
+Type `/plan` to switch a conversation to read-only planning. The agent investigates, asks when something is unclear and drafts a plan you can edit and approve; only after approval does it get its write tools back (optionally handing off into a fresh context or a different execution model). [Plan mode (Chinese)](docs/plugins/plan.md)
 
 ## Try Swarm
 
@@ -47,7 +47,7 @@ While an agent works, its step checklist shows above the input box. It folds awa
 
 ## Try another model for one turn
 
-Open the model picker and pick **Next turn only** to send one message with a different model; the conversation's own model returns when the turn ends. Save a model with its thinking level as a tier, and profiles, the global default and orchestrators can refer to it by name and follow later changes. [Model tiers (Chinese)](docs/plugins/tiers.md)
+Open the model picker and pick **Next turn only** to send one message with a different model; the conversation's own model returns when the turn ends. Save a model with its thinking level as a tier, and profiles or the global default can refer to it by name and follow later changes. [Model tiers (Chinese)](docs/plugins/tiers.md)
 
 ## Documentation
 

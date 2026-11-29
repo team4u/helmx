@@ -184,7 +184,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         assertCanSpawn: (conversationId) => registry.assertCanSpawn(conversationId),
         resolveBackground: (conversationId, explicit) => backgroundPolicy.resolveBackground(conversationId, explicit),
       })
-      // 派工 / 规划协调能力清单：叶子剥离、Swarm 单轨守卫、Orchestrator 规划白名单与 mentions 目录均由此单一来源消费。
+      // 派工 / 规划协调能力清单：叶子剥离、Swarm 单轨守卫与 mentions 目录均由此单一来源消费。
       ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, {
         toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES],
       })
