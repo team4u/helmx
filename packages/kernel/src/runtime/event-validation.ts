@@ -8,11 +8,13 @@
  *   Unknown event types pass through verbatim as CustomHelmxEvent {type, payload} without masquerading as notifications.
  * - "May be omitted, must never be wrong": optional fields are validated whenever present via precompiled TypeBox
  *   schemas + explicit semantic checks and fail rather than being silently coerced.
+ * - `conversation.upsert` validates the shared `ConversationSummary` DTO schema (`CONVERSATION_DTO_SCHEMAS`,
+ *   the same base the hook payload validators use), so the two boundaries cannot drift apart again.
  */
 import { Type, type Static, type TSchema } from 'typebox'
 import { Compile, type Validator } from 'typebox/compile'
 import type { TLocalizedValidationError } from 'typebox/error'
-import { CONVERSATION_STATUSES, HelmxError, parseLocalizedText, parseNonEmptyLocalizedText } from '@helmx/protocol'
+import { CONVERSATION_DTO_SCHEMAS, HelmxError, parseLocalizedText, parseNonEmptyLocalizedText } from '@helmx/protocol'
 import type {
   AskAnswers,
   AskSpec,
@@ -70,49 +72,7 @@ function parseEventShape<T extends TSchema>(
 // Precompiled TypeBox event payload schemas
 // ---------------------------------------------------------------------------
 
-const CONTEXT_USAGE_SCHEMA = Type.Object(
-  {
-    tokens: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
-    contextWindow: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
-    compacting: Type.Optional(Type.Boolean()),
-  },
-  { additionalProperties: false },
-)
-
-const CONVERSATION_SUMMARY_SCHEMA = Type.Object({
-  id: Type.Integer(),
-  title: Type.String(),
-  profileId: Type.String(),
-  tags: Type.Array(Type.String()),
-  cwd: Type.String(),
-  model: Type.String(),
-  thinkingLevel: Type.String(),
-  status: Type.Enum(CONVERSATION_STATUSES),
-  stateChangeSeq: Type.Integer(),
-  completionSeq: Type.Integer(),
-  unread: Type.Boolean(),
-  pinned: Type.Boolean(),
-  pendingAskCount: Type.Integer(),
-  createdAt: Type.Number(),
-  updatedAt: Type.Number(),
-  parentConversationId: Type.Optional(Type.Integer()),
-  parentToolCallId: Type.Optional(Type.String()),
-  ownedBy: Type.Optional(Type.Enum(['human', 'helmx'] as const)),
-  nodeId: Type.Optional(Type.String()),
-  modelOverride: Type.Optional(Type.String()),
-  effectiveModelRef: Type.Optional(Type.String()),
-  runtimeModelOverride: Type.Optional(Type.Boolean()),
-  thinkingLevelOverride: Type.Optional(Type.String()),
-  doing: Type.Optional(Type.String()),
-  lastError: Type.Optional(Type.String()),
-  lastEntryId: Type.Optional(SafeNonNegativeInt),
-  contextUsage: Type.Optional(CONTEXT_USAGE_SCHEMA),
-  runDurationMs: Type.Optional(SafeNonNegativeInt),
-  runStartedAt: Type.Optional(SafeNonNegativeInt),
-  pendingAskSince: Type.Optional(SafeNonNegativeInt),
-})
-
-const CONVERSATION_SUMMARY_CHECKER = Compile(CONVERSATION_SUMMARY_SCHEMA)
+const CONVERSATION_SUMMARY_CHECKER = Compile(CONVERSATION_DTO_SCHEMAS.summary)
 
 const LIVE_CONTENT_BLOCK_SCHEMA = Type.Union([
   Type.Object({ type: Type.Literal('text'), text: Type.String() }, { additionalProperties: false }),

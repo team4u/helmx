@@ -67,6 +67,7 @@ export type HelmxEventType =
   | 'profile.changed'
   | 'notification'
 
+/** A summary upsert; its runtime shape is validated at the publish boundary by `CONVERSATION_DTO_SCHEMAS.summary` (shared with the hook payload validators). */
 export interface ConversationUpsertEvent {
   type: 'conversation.upsert'
   conversation: ConversationSummary
