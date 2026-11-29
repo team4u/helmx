@@ -3,7 +3,14 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
-import { parseBoardReadPosts, parseBoardView, type BoardPost, type BoardViewDoc } from './board-model.ts'
+import {
+  parseBoardReadPosts,
+  parseBoardView,
+  parseListGroupsResponse,
+  type BoardPost,
+  type BoardViewDoc,
+  type SwarmGroupOption,
+} from './board-model.ts'
 import { panelStatusInvalid } from './copy.ts'
 
 export { useSharedNowMs as useElapsedNowMs }
@@ -33,11 +40,22 @@ export function useSwarmBoardStatusFallback(
   const [error, setError] = useState<string | undefined>(undefined)
   const [nonce, setNonce] = useState(0)
   const gen = useRef(0)
+  const lastTargetRef = useRef<{ groupId?: string; conversationId?: number }>({
+    groupId,
+    conversationId: options.conversationId,
+  })
   const reload = useCallback(() => setNonce((n) => n + 1), [])
 
   useEffect(() => {
+    const targetChanged =
+      lastTargetRef.current.groupId !== groupId || lastTargetRef.current.conversationId !== options.conversationId
+    if (targetChanged) {
+      lastTargetRef.current = { groupId, conversationId: options.conversationId }
+      setView(undefined)
+    }
     const hasGroupId = Boolean(groupId)
     if (!enabled || (!hasGroupId && !(allowLookup && options.conversationId !== undefined))) {
+      gen.current += 1
       setView(undefined); setError(undefined); setLoading(false); return
     }
     const cur = ++gen.current
@@ -54,6 +72,50 @@ export function useSwarmBoardStatusFallback(
   }, [enabled, groupId, allowLookup, options.conversationId, ctx, locale, nonce])
 
   return { view, loading, error, reload }
+}
+
+export interface SwarmConversationGroupsFallbackState {
+  groups: SwarmGroupOption[]; loading: boolean; error: string | undefined
+}
+
+export function useSwarmConversationGroupsFallback(
+  coordinatorConversationId: number | undefined,
+  options: { enabled?: boolean } = {},
+): SwarmConversationGroupsFallbackState {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const enabled = options.enabled === true
+  const [groups, setGroups] = useState<SwarmGroupOption[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const gen = useRef(0)
+  const lastConvIdRef = useRef<number | undefined>(coordinatorConversationId)
+
+  useEffect(() => {
+    if (lastConvIdRef.current !== coordinatorConversationId) {
+      lastConvIdRef.current = coordinatorConversationId
+      setGroups([])
+    }
+    if (!enabled || coordinatorConversationId === undefined) {
+      gen.current += 1
+      setGroups([]); setLoading(false); setError(undefined); return
+    }
+    const cur = ++gen.current
+    setLoading(true); setError(undefined)
+    void ctx
+      .callAction('list_groups', { coordinatorConversationId }, { conversationId: coordinatorConversationId })
+      .then((raw) => {
+        if (gen.current !== cur) return
+        const parsed = parseListGroupsResponse(raw)
+        if (!parsed) { setError(panelStatusInvalid(locale)); setGroups([]) } else setGroups(parsed)
+      })
+      .catch((err: unknown) => {
+        if (gen.current === cur) { setError(errText(err)); setGroups([]) }
+      })
+      .finally(() => { if (gen.current === cur) setLoading(false) })
+  }, [enabled, coordinatorConversationId, ctx, locale])
+
+  return { groups, loading, error }
 }
 
 export interface SwarmBoardReadState {

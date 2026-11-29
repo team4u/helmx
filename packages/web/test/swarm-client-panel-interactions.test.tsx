@@ -1240,4 +1240,537 @@ describe('swarm-client-panel-interactions', () => {
     }
     h.resetDefaultStubs()
   })
+
+  test('SwarmWorkbenchPanel：主控多组切换、同名时间消歧、闭组切组清旧态与历史组 board_read/peek 不串组', { timeout: 60_000 }, async () => {
+    const T0 = 1_700_000_000_000
+    const liveBoard = boardViewFixture({
+      group: {
+        id: 'grp-live',
+        title: '重复标题任务',
+        objective: '当前活跃编组',
+        coordinatorConversationId: 50,
+        status: 'active',
+        activeWorkerCount: 2,
+        headSeq: 2,
+        createdAt: T0 + 120_000,
+        updatedAt: T0 + 125_000,
+      },
+    })
+    const oldPosts = Array.from({ length: 8 }, (_, idx) => ({
+      seq: idx + 1,
+      groupId: 'grp-old-1',
+      from: idx === 0 ? 'coordinator' : 'author',
+      to: ['coordinator'],
+      resolvedTargets: ['coordinator'],
+      wake: true,
+      kind: idx === 0 ? 'brief' : 'done',
+      refs: idx === 7 ? [1] : [],
+      body: idx === 0 ? 'Historical post #1 body' : `Historical post #${idx + 1}`,
+      createdAt: T0 + idx * 1000,
+    }))
+    const oldBoard1 = boardViewFixture({
+      group: {
+        id: 'grp-old-1',
+        title: '重复标题任务',
+        objective: '历史组一号目标',
+        coordinatorConversationId: 50,
+        status: 'closed',
+        activeWorkerCount: 0,
+        headSeq: 8,
+        createdAt: T0,
+        updatedAt: T0 + 10_000,
+        closedAt: T0 + 10_000,
+      },
+      headline: { text: 'Swarm group closed', tone: 'ok', kind: 'closed' },
+      members: [
+        {
+          name: 'author',
+          conversationId: 801,
+          profileId: 'coder',
+          access: 'readwrite',
+          isolation: 'inherit',
+          nodeId: 'local',
+          cwd: '/repo',
+          lifecycle: 'archived',
+          readCursorSeq: 8,
+          pendingWakeupSeq: 1,
+          createdAt: T0,
+          liveState: 'missing',
+        },
+      ],
+      posts: oldPosts.slice(-4),
+      activeWorkingMembers: [],
+    })
+    const oldBoard2 = boardViewFixture({
+      group: {
+        id: 'grp-old-2',
+        title: '更早历史组二号',
+        objective: '历史组二号目标',
+        coordinatorConversationId: 50,
+        status: 'closed',
+        activeWorkerCount: 0,
+        headSeq: 1,
+        createdAt: T0 - 60_000,
+        updatedAt: T0 - 50_000,
+        closedAt: T0 - 50_000,
+      },
+      headline: { text: 'Swarm group closed', tone: 'ok', kind: 'closed' },
+      members: [],
+      posts: [
+        {
+          seq: 1,
+          groupId: 'grp-old-2',
+          from: 'coordinator',
+          to: ['all'],
+          resolvedTargets: [],
+          wake: false,
+          kind: 'comment',
+          refs: [],
+          body: 'Group 2 sole record',
+          createdAt: T0 - 55_000,
+        },
+      ],
+      activeWorkingMembers: [],
+    })
+
+    const multiIndex = {
+      workers: coordinatorIndexFixture()['workers'],
+      groups: [
+        liveBoard['group'],
+        oldBoard1['group'],
+        oldBoard2['group'],
+      ],
+    }
+    h.setStubState({
+      docs: { index: multiIndex, 'board-badges': { byConversation: {} } },
+      sessionDocs: { 'builtin:swarm/board-view/50': liveBoard },
+    })
+
+    let resolveDeferredStatus2: ((value: unknown) => void) | undefined
+    const recordedCalls: Array<{ actionId: string; input: unknown }> = []
+    const spy = h.makeSpyCtx({
+      conversationId: 50,
+      locale: 'zh-CN',
+      callAction: async (actionId, input) => {
+        recordedCalls.push({ actionId, input })
+        const inp = input as { groupId?: string; seqs?: number[] }
+        if (actionId === 'board_status') {
+          if (inp.groupId === 'grp-old-1') return oldBoard1
+          if (inp.groupId === 'grp-old-2') {
+            return await new Promise((resolve) => {
+              resolveDeferredStatus2 = resolve
+            })
+          }
+        }
+        if (actionId === 'board_read' && inp.groupId === 'grp-old-1') {
+          if (Array.isArray(inp.seqs)) {
+            return { groupId: 'grp-old-1', headSeq: 8, posts: oldPosts.filter((p) => inp.seqs!.includes(p.seq)) }
+          }
+          return { groupId: 'grp-old-1', headSeq: 8, posts: oldPosts }
+        }
+        return {}
+      },
+    })
+
+    const panel = await h.mount(
+      spy,
+      e(h.components.SwarmWorkbenchPanel, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }),
+    )
+    try {
+      assert.equal(recordedCalls.length, 0, '初始渲染活跃组时零额外动作调用')
+      const trigger = panel.host.querySelector<HTMLButtonElement>('.sw-panel-switcher .helmx-select-trigger')!
+      assert.ok(trigger !== null, '多组主控会话展示编组切换器')
+
+      await act(async () => {
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      assert.equal(options.length, 3, '列出全部 3 个组')
+      const optionTexts = options.map((el) => el.textContent ?? '')
+      assert.ok(optionTexts[0]!.includes('·') && optionTexts[1]!.includes('·'), '同名组标题自动附时间戳消歧')
+      assert.ok(!optionTexts[2]!.includes('· '), '唯一标题不追加多余消歧时间后缀')
+
+      const old1Opt = options.find((el) => el.textContent?.includes('重复标题任务') && el.textContent?.includes('已结单'))!
+      await act(async () => {
+        old1Opt.click()
+      })
+      await flushMacrotask(0)
+
+      assert.match(panel.host.textContent ?? '', /历史组一号目标/, '切换后展示 grp-old-1')
+      assert.ok(panel.host.querySelector('.sw-panel-close-btn') === null, '已结单组隐藏结单按钮')
+      assert.ok(panel.host.querySelector('.sw-panel-member-abort') === null, '已结单组隐藏中止按钮')
+
+      // 点击 #1 引用芯片按 grp-old-1 精确补拉，而非 grp-live
+      const ref1Btn = panel.host.querySelector<HTMLButtonElement>('.sw-panel-post[data-post-seq="8"] .sw-panel-post-ref')!
+      await act(async () => {
+        ref1Btn.click()
+      })
+      await flushMacrotask(0)
+      assert.deepEqual(
+        recordedCalls.filter((c) => c.actionId === 'board_read').map((c) => c.input),
+        [{ groupId: 'grp-old-1', seqs: [1] }],
+        '历史组速览按当前选中的 grp-old-1 补拉',
+      )
+
+      // 展开完整记录按 grp-old-1 读取
+      const histBtn = panel.host.querySelector<HTMLButtonElement>('.sw-panel-history-toggle')!
+      await act(async () => {
+        histBtn.click()
+      })
+      await flushMacrotask(0)
+      assert.deepEqual(
+        recordedCalls.at(-1),
+        { actionId: 'board_read', input: { groupId: 'grp-old-1', limit: 200 } },
+        '历史组完整记录按 grp-old-1 调用 board_read',
+      )
+
+      // 从 grp-old-1 切往加载中的 grp-old-2 时，必须立刻清掉 grp-old-1 旧视图显示 Loading
+      await act(async () => {
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      const old2Opt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+        el.textContent?.includes('更早历史组二号'),
+      )!
+      await act(async () => {
+        old2Opt.click()
+      })
+      assert.ok(!(panel.host.textContent ?? '').includes('历史组一号目标'), '切组等待期间清空上一个闭组的旧视图')
+      assert.ok(panel.host.querySelector('.sw-panel-switcher') !== null, '加载期间切换器保持挂载')
+
+      await act(async () => {
+        resolveDeferredStatus2?.(oldBoard2)
+      })
+      await flushMacrotask(0)
+      assert.match(panel.host.textContent ?? '', /历史组二号目标/, 'grp-old-2 加载后正常展示')
+
+      // 切回活跃组恢复实时 board-view，不再发 board_status
+      const callsBeforeBack = recordedCalls.length
+      await act(async () => {
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      const activeOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+        el.textContent?.includes('进行中'),
+      )!
+      await act(async () => {
+        activeOpt.click()
+      })
+      assert.match(panel.host.textContent ?? '', /当前活跃编组/, '切回活跃组立即恢复实时 board-view')
+      assert.equal(recordedCalls.length, callsBeforeBack, '切回活跃组不发额外 board_status')
+    } finally {
+      panel.unmount()
+    }
+    h.resetDefaultStubs()
+  })
+
+  test('SwarmWorkbenchPanel：消费 params.groupId 跨组延迟聚焦 postSeq、无 postSeq 切组、手动切组取消待聚焦与 404 可切回恢复', { timeout: 60_000 }, async () => {
+    const liveBoard = boardViewFixture({
+      group: {
+        id: 'grp-live',
+        title: '活跃组',
+        objective: '活跃组目标',
+        coordinatorConversationId: 50,
+        status: 'active',
+        activeWorkerCount: 1,
+        headSeq: 2,
+        createdAt: 2000,
+        updatedAt: 2000,
+      },
+    })
+    const oldPosts = Array.from({ length: 8 }, (_, idx) => ({
+      seq: idx + 1,
+      groupId: 'grp-old',
+      from: 'author',
+      to: ['coordinator'],
+      resolvedTargets: ['coordinator'],
+      wake: true,
+      kind: 'comment',
+      refs: [],
+      body: `Old group post #${idx + 1}`,
+      createdAt: 1000 + idx * 100,
+    }))
+    const oldBoard = boardViewFixture({
+      group: {
+        id: 'grp-old',
+        title: '历史组',
+        objective: '历史组目标',
+        coordinatorConversationId: 50,
+        status: 'closed',
+        activeWorkerCount: 0,
+        headSeq: 8,
+        createdAt: 1000,
+        updatedAt: 1900,
+        closedAt: 1900,
+      },
+      headline: { text: 'Swarm group closed', tone: 'ok', kind: 'closed' },
+      members: [],
+      posts: oldPosts,
+      activeWorkingMembers: [],
+    })
+    h.setStubState({
+      docs: {
+        index: { workers: [], groups: [liveBoard['group'], oldBoard['group']] },
+        'board-badges': { byConversation: {} },
+      },
+      sessionDocs: { 'builtin:swarm/board-view/50': liveBoard },
+    })
+
+    let resolveOldStatus: ((v: unknown) => void) | undefined
+    const spy = h.makeSpyCtx({
+      conversationId: 50,
+      callAction: async (actionId, input) => {
+        const inp = input as { groupId?: string }
+        if (actionId === 'board_status') {
+          if (inp.groupId === 'grp-old') {
+            return await new Promise((resolve) => {
+              resolveOldStatus = resolve
+            })
+          }
+          if (inp.groupId === 'grp-missing') {
+            throw new Error('group grp-missing not found (404)')
+          }
+        }
+        if (actionId === 'board_read' && inp.groupId === 'grp-old') {
+          return { groupId: 'grp-old', headSeq: 8, posts: oldPosts }
+        }
+        return {}
+      },
+    })
+
+    let setPanelParams!: (next?: Record<string, unknown>) => void
+    function HarnessHost() {
+      const [params, setParams] = React.useState<Record<string, unknown> | undefined>(undefined)
+      React.useLayoutEffect(() => {
+        setPanelParams = setParams
+      }, [])
+      return e(h.components.SwarmWorkbenchPanel, {
+        conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }),
+        ...(params !== undefined ? { params } : {}),
+      })
+    }
+
+    const mounted = await h.mount(spy, e(HarnessHost))
+    try {
+      assert.match(mounted.host.textContent ?? '', /活跃组目标/)
+
+      // 1) 跨组深链 { groupId: 'grp-old', postSeq: 2 }：必须等 grp-old 加载后再消费 postSeq
+      await act(async () => {
+        setPanelParams({ groupId: 'grp-old', postSeq: 2 })
+      })
+      assert.ok(mounted.host.querySelector('.sw-panel-post[data-post-seq="2"]') === null, '加载完成前未错把活跃组当成目标组')
+      await act(async () => {
+        resolveOldStatus?.(oldBoard)
+      })
+      await flushMacrotask(0)
+      const oldPost2 = mounted.host.querySelector<HTMLElement>('.sw-panel-post[data-post-seq="2"]')
+      assert.ok(oldPost2 !== null && oldPost2.classList.contains('sw-panel-post-highlighted'), '跨组加载完成后展开并高亮 #2')
+
+      // 2) 切到仅含 { groupId: 'grp-live' }（无 postSeq）应切回活跃组并清除高亮
+      await act(async () => {
+        setPanelParams({ groupId: 'grp-live' })
+      })
+      assert.match(mounted.host.textContent ?? '', /活跃组目标/, '无 postSeq 的 params.groupId 同样触发切组')
+      assert.ok(mounted.host.querySelector('.sw-panel-post-highlighted') === null, '切组后清除旧高亮')
+
+      // 3) 深链加载中手动切组应取消待聚焦的 postSeq
+      await act(async () => {
+        setPanelParams({ groupId: 'grp-old', postSeq: 2 })
+      })
+      const trigger = mounted.host.querySelector<HTMLButtonElement>('.sw-panel-switcher .helmx-select-trigger')!
+      await act(async () => {
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      const activeOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+        el.textContent?.includes('Active'),
+      )!
+      await act(async () => {
+        activeOpt.click()
+      })
+      // 随后再次切入 grp-old（不经深链）不应触发被取消的 #2 高亮
+      await act(async () => {
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      const oldOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+        el.textContent?.includes('历史组'),
+      )!
+      await act(async () => {
+        oldOpt.click()
+      })
+      await act(async () => {
+        resolveOldStatus?.(oldBoard)
+      })
+      await flushMacrotask(0)
+      assert.ok(mounted.host.querySelector('.sw-panel-post-highlighted') === null, '手动切组已取消先前的深链待聚焦')
+
+      // 4) 损坏深链 404 时仍保留切换器供用户切回可用编组
+      await act(async () => {
+        setPanelParams({ groupId: 'grp-missing' })
+      })
+      await flushMacrotask(0)
+      assert.match(mounted.host.textContent ?? '', /404/)
+      const recoverTrigger = mounted.host.querySelector<HTMLButtonElement>('.sw-panel-switcher .helmx-select-trigger')!
+      assert.ok(recoverTrigger !== null, '错误态下仍保留组切换器')
+      await act(async () => {
+        recoverTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      const recoverActive = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+        el.textContent?.includes('Active'),
+      )!
+      await act(async () => {
+        recoverActive.click()
+      })
+      assert.match(mounted.host.textContent ?? '', /活跃组目标/, '从 404 深链成功切回活跃组')
+    } finally {
+      mounted.unmount()
+    }
+    h.resetDefaultStubs()
+  })
+
+  test('SwarmWorkbenchPanel：全局结单组达 50 上限时按需调 list_groups 补全被挤出历史组，归档 Worker 不触发 list_groups', { timeout: 60_000 }, async () => {
+    const fiftyClosed = Array.from({ length: 50 }, (_, idx) => ({
+      id: `grp-other-${idx + 1}`,
+      title: `Other ${idx + 1}`,
+      coordinatorConversationId: 1000 + idx,
+      status: 'closed' as const,
+      activeWorkerCount: 0,
+      headSeq: 1,
+      createdAt: 10_000 + idx,
+      updatedAt: 10_000 + idx,
+      closedAt: 10_000 + idx,
+    }))
+    const liveGroup = {
+      id: 'grp-live',
+      title: '当前组',
+      coordinatorConversationId: 50,
+      status: 'active' as const,
+      activeWorkerCount: 1,
+      headSeq: 1,
+      createdAt: 20_000,
+      updatedAt: 20_000,
+    }
+    const evictedBoard = boardViewFixture({
+      group: {
+        id: 'grp-evicted',
+        title: '被挤出全局索引的历史组',
+        objective: '验证 list_groups 兜底回看',
+        coordinatorConversationId: 50,
+        status: 'closed',
+        activeWorkerCount: 0,
+        headSeq: 1,
+        createdAt: 1_000,
+        updatedAt: 1_500,
+        closedAt: 1_500,
+      },
+      headline: { text: 'Swarm group closed', tone: 'ok', kind: 'closed' },
+      members: [],
+      posts: [],
+      activeWorkingMembers: [],
+    })
+
+    h.setStubState({
+      docs: {
+        index: { workers: [], groups: [liveGroup, ...fiftyClosed] },
+        'board-badges': { byConversation: {} },
+      },
+      sessionDocs: { 'builtin:swarm/board-view/50': boardViewFixture({ group: liveGroup }) },
+    })
+
+    const coordCalls: Array<{ actionId: string; input: unknown }> = []
+    const coordSpy = h.makeSpyCtx({
+      conversationId: 50,
+      callAction: async (actionId, input) => {
+        coordCalls.push({ actionId, input })
+        if (actionId === 'list_groups') {
+          return {
+            groups: [
+              {
+                groupId: 'grp-live',
+                title: '当前组',
+                status: 'active',
+                coordinatorConversationId: 50,
+                headSeq: 1,
+                memberCount: 1,
+                activeMemberCount: 1,
+                activeWorkingMembers: [],
+                retainedWorktreeCount: 0,
+                createdAt: 20_000,
+              },
+              {
+                groupId: 'grp-evicted',
+                title: '被挤出全局索引的历史组',
+                status: 'closed',
+                coordinatorConversationId: 50,
+                headSeq: 1,
+                memberCount: 0,
+                activeMemberCount: 0,
+                activeWorkingMembers: [],
+                retainedWorktreeCount: 0,
+                createdAt: 1_000,
+                closedAt: 1_500,
+              },
+            ],
+          }
+        }
+        if (actionId === 'board_status' && (input as { groupId?: string }).groupId === 'grp-evicted') {
+          return evictedBoard
+        }
+        return {}
+      },
+    })
+
+    const coordMount = await h.mount(
+      coordSpy,
+      e(h.components.SwarmWorkbenchPanel, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }),
+    )
+    try {
+      await flushMacrotask(0)
+      assert.deepEqual(
+        coordCalls,
+        [{ actionId: 'list_groups', input: { coordinatorConversationId: 50 } }],
+        '全局结单 >= 50 时主控按需拉取一次 list_groups',
+      )
+      const trigger = coordMount.host.querySelector<HTMLButtonElement>('.sw-panel-switcher .helmx-select-trigger')!
+      assert.ok(trigger !== null, '合并被挤出历史组后展示切换器')
+      await act(async () => {
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      const evictedOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+        el.textContent?.includes('被挤出全局索引的历史组'),
+      )!
+      assert.ok(evictedOpt !== undefined)
+      await act(async () => {
+        evictedOpt.click()
+      })
+      await flushMacrotask(0)
+      assert.match(coordMount.host.textContent ?? '', /验证 list_groups 兜底回看/, '成功切入被全局索引淘汰的历史组')
+    } finally {
+      coordMount.unmount()
+    }
+
+    const workerCalls: Array<{ actionId: string; input: unknown }> = []
+    const workerSpy = h.makeSpyCtx({
+      conversationId: 88,
+      callAction: async (actionId, input) => {
+        workerCalls.push({ actionId, input })
+        if (actionId === 'board_status') return evictedBoard
+        return {}
+      },
+    })
+    const workerMount = await h.mount(
+      workerSpy,
+      e(h.components.SwarmWorkbenchPanel, {
+        conversation: convSummary(88, '归档成员', { tags: ['swarm-worker-archived'] }),
+      }),
+    )
+    try {
+      await flushMacrotask(0)
+      assert.equal(
+        workerCalls.some((c) => c.actionId === 'list_groups'),
+        false,
+        '归档 Worker 绝不触发 list_groups',
+      )
+    } finally {
+      workerMount.unmount()
+    }
+    h.resetDefaultStubs()
+  })
 })

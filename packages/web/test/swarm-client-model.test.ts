@@ -10,13 +10,20 @@ import {
   type LocalizedText,
 } from '@helmx/protocol'
 import {
+  SWARM_INDEX_CLOSED_GROUPS_CAP,
   boardProgressOf,
+  countClosedGroupsInIndex,
+  formatSwarmGroupOptionLabels,
   isMemberDelivered,
+  listCoordinatorGroupOptions,
+  mergeSwarmGroupOptions,
   parseBoardPost,
   parseBoardReadPosts,
   parseBoardView,
+  parseListGroupsResponse,
   postDigestLine,
 } from '../../plugins/src/swarm/client/board-model.js'
+import { MAX_INDEX_CLOSED_GROUPS } from '../../plugins/src/swarm/contracts.js'
 import { linkifyPostRefs } from '../../plugins/src/swarm/client/model-post-nav.js'
 import { buildSwarmTraySummary } from '../../plugins/src/swarm/client/model-tray.js'
 import {
@@ -500,5 +507,140 @@ describe('swarm-client-model', () => {
       summary2.items.map((i) => i.conversationId),
       [101, 102, 103],
     )
+  })
+
+  test('多组列表模型：索引容量常量同步、严格边界解析、来源覆盖优先级与同名时间消歧', { timeout: 60_000 }, () => {
+    assert.equal(SWARM_INDEX_CLOSED_GROUPS_CAP, MAX_INDEX_CLOSED_GROUPS, '客户端上限常量与后端保持一致')
+
+    const indexDoc = {
+      workers: [],
+      groups: [
+        {
+          id: 'grp-closed-older',
+          title: '常规巡检',
+          coordinatorConversationId: 50,
+          status: 'closed' as const,
+          activeWorkerCount: 0,
+          headSeq: 4,
+          createdAt: 1_000,
+          updatedAt: 2_000,
+          closedAt: 2_000,
+        },
+        {
+          id: 'grp-other-conv',
+          title: '其他会话组',
+          coordinatorConversationId: 99,
+          status: 'closed' as const,
+          activeWorkerCount: 0,
+          headSeq: 2,
+          createdAt: 3_000,
+          updatedAt: 4_000,
+          closedAt: 4_000,
+        },
+        {
+          id: 'grp-active',
+          title: '常规巡检',
+          coordinatorConversationId: 50,
+          status: 'active' as const,
+          activeWorkerCount: 2,
+          headSeq: 5,
+          createdAt: 5_000,
+          updatedAt: 6_000,
+        },
+      ],
+    }
+
+    assert.equal(countClosedGroupsInIndex(indexDoc), 2)
+    assert.equal(countClosedGroupsInIndex(undefined), 0)
+
+    const coordIndexOptions = listCoordinatorGroupOptions(50, indexDoc)
+    assert.deepEqual(
+      coordIndexOptions.map((g) => g.id),
+      ['grp-active', 'grp-closed-older'],
+      '仅筛选当前主控会话且活跃组置顶',
+    )
+
+    assert.equal(parseListGroupsResponse(null), undefined)
+    assert.equal(parseListGroupsResponse({ groups: 'bad' }), undefined)
+    const parsedFallback = parseListGroupsResponse({
+      groups: [
+        { groupId: '', title: 'bad', coordinatorConversationId: 50, status: 'closed' },
+        {
+          groupId: 'grp-evicted',
+          title: '更早历史组',
+          coordinatorConversationId: 50,
+          status: 'closed',
+          headSeq: 12,
+          createdAt: 500,
+          closedAt: 900,
+        },
+        {
+          groupId: 'grp-closed-older',
+          title: '旧快照标题',
+          coordinatorConversationId: 50,
+          status: 'active',
+          headSeq: 1,
+          createdAt: 1_000,
+        },
+        {
+          groupId: 'grp-other',
+          title: '他会话',
+          coordinatorConversationId: 77,
+          status: 'closed',
+          headSeq: 1,
+          createdAt: 1_500,
+          closedAt: 1_600,
+        },
+      ],
+    })
+    assert.ok(parsedFallback !== undefined)
+    assert.deepEqual(
+      parsedFallback.map((g) => g.id),
+      ['grp-closed-older', 'grp-other', 'grp-evicted'],
+    )
+
+    const merged = mergeSwarmGroupOptions({
+      indexGroups: coordIndexOptions,
+      fallbackGroups: parsedFallback,
+      activeBoardGroup: {
+        id: 'grp-closed-older',
+        title: '常规巡检（最新详情）',
+        coordinatorConversationId: 50,
+        status: 'closed',
+        activeWorkerCount: 0,
+        headSeq: 4,
+        createdAt: 1_000,
+        updatedAt: 2_500,
+        closedAt: 2_500,
+      },
+      placeholderGroupId: 'grp-missing-404',
+      coordinatorConversationId: 50,
+    })
+    assert.deepEqual(
+      merged.map((g) => [g.id, g.title, g.status]),
+      [
+        ['grp-active', '常规巡检', 'active'],
+        ['grp-closed-older', '常规巡检（最新详情）', 'closed'],
+        ['grp-evicted', '更早历史组', 'closed'],
+        ['grp-missing-404', 'grp-missing-404', 'closed'],
+      ],
+      '合并优先级 activeBoardGroup > indexGroups > fallbackGroups，并保留占位项',
+    )
+
+    const labels = formatSwarmGroupOptionLabels(
+      [
+        { id: 'g1', title: '唯一标题', coordinatorConversationId: 50, status: 'active', headSeq: 1, createdAt: 1_000, updatedAt: 1_000 },
+        { id: 'g2', title: '重名任务', coordinatorConversationId: 50, status: 'closed', headSeq: 1, createdAt: 2_000, updatedAt: 2_000 },
+        { id: 'g3', title: '重名任务', coordinatorConversationId: 50, status: 'closed', headSeq: 1, createdAt: 3_000, updatedAt: 3_000 },
+        { id: 'g4', title: '同刻重名', coordinatorConversationId: 50, status: 'closed', headSeq: 1, createdAt: 4_000, updatedAt: 4_000 },
+        { id: 'g5', title: '同刻重名', coordinatorConversationId: 50, status: 'closed', headSeq: 1, createdAt: 4_000, updatedAt: 4_000 },
+      ],
+      (ms) => `T${Math.floor(ms / 1000)}`,
+    )
+    assert.equal(labels.get('g1'), '唯一标题')
+    assert.equal(labels.get('g2'), '重名任务 · T2')
+    assert.equal(labels.get('g3'), '重名任务 · T3')
+    assert.equal(labels.get('g4'), '同刻重名 · T4 #1')
+    assert.equal(labels.get('g5'), '同刻重名 · T4 #2')
   })
 })

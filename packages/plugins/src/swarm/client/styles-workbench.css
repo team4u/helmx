@@ -14,6 +14,9 @@
 }
 
 .sw-panel { gap: 10px; padding: 2px 4px; }
+.sw-panel-switcher { display: flex; align-items: center; min-width: 0; }
+.sw-panel-switcher-meta { display: inline-flex; align-items: center; gap: 6px; }
+.sw-panel-switcher-time { font-size: 10.5px; color: var(--fg-muted); }
 .sw-panel-section { gap: 6px; }
 .sw-panel-retained { gap: 4px; }
 .sw-panel-posts { gap: 6px; }
