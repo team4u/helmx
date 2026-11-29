@@ -10,6 +10,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
+import { PROCESS_SCAN_SUPPORTED, assertCleanupPlatformRejected, cleanupFailClosedThenProceed, gitCanonicalPath } from '@helmx/test-kit/node'
 import { HelmxError, type NodePathUsage } from '@helmx/protocol'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -72,17 +73,10 @@ export function fastInspectPathUsage(
   }
 }
 
-export const PROCESS_SCAN_ON = process.platform === 'linux'
+/** 平台事实与真实用户清理路径统一由 `@helmx/test-kit/node` 提供（非 Linux 辅助唯一所有者），此处仅转发。 */
+export const PROCESS_SCAN_ON = PROCESS_SCAN_SUPPORTED
 
-/** 非 Linux 平台断言 cleanup 显式拒绝（进程占用扫描不支持，不伪造 0 占用）。 */
-export async function assertCleanupPlatformRejected(fn: () => Promise<unknown>): Promise<void> {
-  await assert.rejects(fn, (err: unknown) => {
-    assert.ok(err instanceof HelmxError)
-    assert.equal(err.code, 'worktree_usage_unverifiable', '非 Linux 平台：进程占用扫描不支持，cleanup 必须显式拒绝')
-    assert.equal(err.status, 501)
-    return true
-  })
-}
+export { assertCleanupPlatformRejected, cleanupFailClosedThenProceed, gitCanonicalPath }
 
 /**
  * 本机真实执行端口适配（无 mock）：exec 走 NodeExecutionEnv 真实 argv

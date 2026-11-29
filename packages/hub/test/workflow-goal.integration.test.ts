@@ -39,6 +39,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { PROCESS_SCAN_SUPPORTED, assertSiblingWorktreeDir } from '@helmx/test-kit/node'
 import {
   createGitTemplate,
   createHubTestApp,
@@ -49,7 +50,7 @@ import {
 } from './helpers/hub-test-env.js'
 
 /** Process occupancy scan currently only supports Linux `/proc` (matching `worktree-runtime` platform behavior). */
-const PROCESS_SCAN_ON = process.platform === 'linux'
+const PROCESS_SCAN_ON = PROCESS_SCAN_SUPPORTED
 
 /** Model request router: selects response from transcript; throws on miss instead of silently falling back. */
 type ModelRoute = (context: {
@@ -256,7 +257,8 @@ describe('T2 goal gate automatic retry (real kernel / faux / WorkflowService / w
       assert.equal(run.result.execution.conversationId > env.conversationId, true, 'should spawn child conversation')
       const worktree = run.result.execution.worktree
       assert.ok(worktree, 'isolation:worktree should return worktree metadata')
-      assert.ok(worktree.path.includes(join(dir, '.helmx-worktrees')), `worktree should be under sibling .helmx-worktrees: ${worktree.path}`)
+      // git 侧长名/正斜杠 vs os.tmpdir() 8.3 短名：按真实父目录比较（不按字面 includes）。
+      assertSiblingWorktreeDir(dir, worktree.path)
       assert.ok(worktree.branch.startsWith('helmx/spawn-'), `branch should start with helmx/spawn-: ${worktree.branch}`)
       assert.ok(typeof worktree.id === 'string' && worktree.id.length > 0, 'should return managed worktreeId')
       assert.equal(run.result.gate.ok, true, '3rd-attempt gate should pass')
@@ -596,7 +598,11 @@ describe('T3 3-level nested identical plan labels and resumeFromRunId checkpoint
       const cachedAgentNodes = agentNodes.filter((n) => n['cached'] === true)
       assert.equal(cachedAgentNodes.length, 2, 'module A sub-a plan and goal nodes should both hit cache')
       const actionNodes = nodes.filter((n) => String(n['id']).startsWith('action-'))
-      assert.ok(actionNodes.length >= 3, 'action nodes should appear in node tree')
+      // 非 Linux 上脚本跳过 cleanup-a 动作（进程扫描不支持），节点树只含 merge-a / signal-b。
+      assert.ok(
+        actionNodes.length >= (PROCESS_SCAN_ON ? 3 : 2),
+        `action nodes should appear in node tree: ${JSON.stringify(actionNodes.map((n) => n['id']))}`,
+      )
       assert.ok(actionNodes.every((n) => n['cached'] === true), 'all action nodes should hit cache (zero side-effect replay)')
     } finally {
       await env.close()

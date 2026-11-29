@@ -45,6 +45,15 @@ import assert from 'node:assert/strict'
 import { createHubHandler } from '@helmx/kernel'
 import { extractWorktreeExecutionMeta } from '@helmx/plugins/contracts'
 import {
+  PROCESS_SCAN_SUPPORTED,
+  assertSameDir,
+  assertSiblingWorktreeDir,
+  cleanupAllowingUnverifiedUsage,
+  cleanupFailClosedThenProceed,
+  nativePathFromShellOutput,
+  shellQuotedFilePath,
+} from '@helmx/test-kit/node'
+import {
   createGitTemplate,
   createHubTestApp,
   type FauxProviderHandle,
@@ -57,22 +66,8 @@ function worktreeOf(info: AgentExecutionInfo | undefined) {
   return info === undefined ? undefined : extractWorktreeExecutionMeta(info).worktree
 }
 
-/**
- * platform fact: process occupy scan when before only Linux /proc. non- Linux on cleanup in process check where
- * explicit reject (501 worktree_usage_unverifiable) - - test contract by platform such as fork,
- * do not fabricate complete=true, not silently skip (across platform explicit reject is when before behavior restrict).
- */
-const PROCESS_SCAN_ON = process.platform === 'linux'
-
-/** non- Linux platform assertion cleanup explicit reject (do not fabricate 0 occupy). */
-async function assertCleanupPlatformRejected(fn: () => Promise<unknown>): Promise<void> {
-  await assert.rejects(fn, (err: unknown) => {
-    assert.ok(err instanceof HelmxError)
-    assert.equal(err.code, 'worktree_usage_unverifiable', 'non- Linux platform: process occupy scan unsupported,cleanup must explicit reject')
-    assert.equal(err.status, 501)
-    return true
-  })
-}
+/** Linux implements the process-occupancy scan (authoritative); other platforms fail closed by design. */
+const PROCESS_SCAN_ON = PROCESS_SCAN_SUPPORTED
 
 // ---------------------------------------------------------------------------
 // test base create
@@ -312,7 +307,8 @@ describe('builtin:worktree isolated derive (agent_spawn continuation)', { timeou
     assert.ok(resolved!.conversationId !== undefined && resolved!.conversationId > parentId, 'should derive true sub-conversation')
     const worktree = worktreeOf(resolved)
     assert.ok(worktree, 'isolation:worktree must back pass worktree metadata')
-    assert.ok(worktree!.path.includes(join(dir, '.helmx-worktrees')), `worktree should at same level .helmx-worktrees:${worktree!.path}`)
+    // git 侧长名/正斜杠 vs os.tmpdir() 8.3 短名：按真实父目录比较（不按字面 includes）。
+    assertSiblingWorktreeDir(dir, worktree!.path)
     assert.ok(worktree!.branch.startsWith('helmx/spawn-'), `branch should be helmx/spawn-*:${worktree!.branch}`)
     assert.ok(typeof worktree!.id === 'string' && worktree!.id.length > 0, 'must back pass managed register id(worktreeId)')
 
@@ -320,31 +316,28 @@ describe('builtin:worktree isolated derive (agent_spawn continuation)', { timeou
     assert.ok(existsSync(worktree!.path), 'worktree directory should real store in')
     assert.ok(existsSync(join(worktree!.path, 'README.md')), 'worktree should checkout initial commit content')
     assert.ok(existsSync(join(worktree!.path, '.helmx-child-pwd.txt')), 'sub-conversation bash artifact should in worktree inside')
-    assert.equal(readFileSync(join(worktree!.path, '.helmx-child-pwd.txt'), 'utf8').trim(), worktree!.path, 'sub-conversation pwd should be worktree directory')
+    // Git Bash 下 pwd 打印 /c/... 驱动器视图：映射到原生路径后按真实目录比较。
+    assertSameDir(nativePathFromShellOutput(readFileSync(join(worktree!.path, '.helmx-child-pwd.txt'), 'utf8')), worktree!.path, 'sub-conversation pwd should be worktree directory')
     assert.equal(readFileSync(join(worktree!.path, '.helmx-child-branch.txt'), 'utf8').trim(), worktree!.branch, 'sub-conversation should in helmx/spawn-* branch on')
     assert.ok(existsSync(join(worktree!.path, '.helmx-gate-pwd.txt')), 'gate artifact should in worktree inside')
-    assert.equal(readFileSync(join(worktree!.path, '.helmx-gate-pwd.txt'), 'utf8').trim(), worktree!.path, 'gate pwd should be worktree directory (gate in tree inside execute)')
+    assertSameDir(nativePathFromShellOutput(readFileSync(join(worktree!.path, '.helmx-gate-pwd.txt'), 'utf8')), worktree!.path, 'gate pwd should be worktree directory (gate in tree inside execute)')
     assert.ok(!existsSync(join(repo, '.helmx-gate-pwd.txt')), 'source repository must not by gate/sub-conversation pollute')
     const child = env.kernel.conversations.getConversation(resolved!.conversationId!)
     assert.equal(child.cwd, worktree!.path, 'sub-conversation mirror cwd should be worktree directory')
 
     // ---- clean up (builtin:worktree public action; by default keep branch).----
     // uncommitted artifact in tree inside: explicit force discard (non- force dirty reject by native-worktree dedicated items override).
-    if (PROCESS_SCAN_ON) {
-      const cleaned = await env.invoke.cleanupWorktree({
-        conversationId: resolved!.conversationId,
-        force: true,
-      })
-      assert.equal(cleaned.removed, true)
-      assert.equal(cleaned.worktreeId, worktree!.id, 'clean up result should back pass managed worktreeId')
-      assert.equal(cleaned.branchDeleted, false, 'by default clean up must keep branch')
-      assert.ok(!existsSync(worktree!.path), 'clean up after worktree directory should by remove')
-      const branchList = execFileSync('git', ['branch', '--list', worktree!.branch], { cwd: repo, encoding: 'utf8' })
-      assert.ok(branchList.includes(worktree!.branch), `branch ${worktree!.branch} should by default keep (got ${branchList.trim()})`)
-    } else {
-      await assertCleanupPlatformRejected(() => env.invoke.cleanupWorktree({ conversationId: resolved!.conversationId, force: true }))
-      assert.ok(existsSync(worktree!.path), 'non- Linux reject clean up when directory must not by remove')
-    }
+    const cleanupInput = await cleanupFailClosedThenProceed(
+      (input) => env.invoke.cleanupWorktree(input),
+      { conversationId: resolved!.conversationId, force: true },
+    )
+    const cleaned = await env.invoke.cleanupWorktree(cleanupInput)
+    assert.equal(cleaned.removed, true)
+    assert.equal(cleaned.worktreeId, worktree!.id, 'clean up result should back pass managed worktreeId')
+    assert.equal(cleaned.branchDeleted, false, 'by default clean up must keep branch')
+    assert.ok(!existsSync(worktree!.path), 'clean up after worktree directory should by remove')
+    const branchList = execFileSync('git', ['branch', '--list', worktree!.branch], { cwd: repo, encoding: 'utf8' })
+    assert.ok(branchList.includes(worktree!.branch), `branch ${worktree!.branch} should by default keep (got ${branchList.trim()})`)
   })
 
   it('original generate subagent tool chain: model invoke subagent(isolation:worktree) create real isolated tree; tool output contains cleanup hint/worktreeId', { timeout: 60_000 }, async () => {
@@ -382,7 +375,7 @@ describe('builtin:worktree isolated derive (agent_spawn continuation)', { timeou
     // real sub-conversation create in real isolated tree inside (mirror cwd i.e. isolated tree path).
     const child = env.kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)
     assert.ok(child, 'should derive true sub-conversation')
-    assert.ok(child.cwd.includes(join(dir, '.helmx-worktrees')), 'sub-conversation should in same level .helmx-worktrees under isolated tree inside execute')
+    assertSiblingWorktreeDir(dir, child.cwd)
     assert.ok(existsSync(child.cwd), 'managed worktree should real store in')
     assert.ok((await env.kernel.conversations.getLastAssistantText(parentId)).includes('main turn complete'))
   })
@@ -427,21 +420,14 @@ describe('failed path asset keep (guard against continuation converge mistakenly
     // §1.2 lease release:gate failed = original generate sub-conversation turn with failed field and host confirm already
     // stop, run lease should release (keep Worktree record and sub-conversation mapping); explicit force
     // clean up no longer by worktree_execution_unknown block, can succeeded remove directory.
-    if (PROCESS_SCAN_ON) {
-      const cleaned = await env.invoke.cleanupWorktree({
-        conversationId: resolved!.conversationId,
-        force: true,
-      })
-      assert.equal(cleaned.removed, true, 'lease release after explicit force clean up should succeeded')
-      assert.equal(cleaned.branchDeleted, false, 'by default clean up must keep branch')
-      assert.ok(!existsSync(wtPath), 'explicit clean up after worktree directory should by remove (artifact follow directory discard, this before after placement is already inspect view)')
-    } else {
-      // non- Linux: lease gate already, reject only allows from process scan platform restrict.
-      await assertCleanupPlatformRejected(() =>
-        env.invoke.cleanupWorktree({ conversationId: resolved!.conversationId, force: true }),
-      )
-      assert.ok(existsSync(wtPath), 'non- Linux reject clean up when directory must not by remove')
-    }
+    const forceInput = await cleanupFailClosedThenProceed(
+      (input) => env.invoke.cleanupWorktree(input),
+      { conversationId: resolved!.conversationId, force: true },
+    )
+    const cleaned = await env.invoke.cleanupWorktree(forceInput)
+    assert.equal(cleaned.removed, true, 'lease release after explicit force clean up should succeeded')
+    assert.equal(cleaned.branchDeleted, false, 'by default clean up must keep branch')
+    assert.ok(!existsSync(wtPath), 'explicit clean up after worktree directory should by remove (artifact follow directory discard, this before after placement is already inspect view)')
   })
 
   it('model turn failed (schema two time do not together rule):worktree and since has uncommitted artifact keep', { timeout: 60_000 }, async () => {
@@ -582,15 +568,14 @@ describe('occupy in worktree clean up protect', { timeout: 60_000 }, () => {
     // settle after (abort path: original generate sub-conversation turn with failed field and already confirm stop):
     // §1.2 run lease release, explicit force clean up no longer by worktree_execution_unknown
     // block, can succeeded remove directory (branch by default keep).
-    if (PROCESS_SCAN_ON) {
-      const cleaned = await env.invoke.cleanupWorktree({ conversationId: childId, force: true })
-      assert.equal(cleaned.removed, true, 'abort confirm stop after lease should release,force clean up can succeeded')
-      assert.equal(cleaned.branchDeleted, false, 'by default clean up must keep branch')
-      assert.ok(!existsSync(worktreeOf(resolved)!.path), 'explicit clean up after worktree directory should by remove')
-    } else {
-      await assertCleanupPlatformRejected(() => env.invoke.cleanupWorktree({ conversationId: childId, force: true }))
-      assert.ok(existsSync(worktreeOf(resolved)!.path), 'non- Linux reject clean up when directory must not by remove')
-    }
+    const forceInput = await cleanupFailClosedThenProceed(
+      (input) => env.invoke.cleanupWorktree(input),
+      { conversationId: childId, force: true },
+    )
+    const cleaned = await env.invoke.cleanupWorktree(forceInput)
+    assert.equal(cleaned.removed, true, 'abort confirm stop after lease should release,force clean up can succeeded')
+    assert.equal(cleaned.branchDeleted, false, 'by default clean up must keep branch')
+    assert.ok(!existsSync(worktreeOf(resolved)!.path), 'explicit clean up after worktree directory should by remove')
   })
 })
 
@@ -655,11 +640,21 @@ describe('cleanup_worktree action boundary (HTTP Schema/authentication/pass-thro
     const wt = worktreeOf(resolved)!
 
     // by managed id succeeded clean up (worktreeId precise choose;deleteBranch by default keep branch).
-    const ok = await postCleanup(env, { worktreeId: wt.id })
+    // Non-Linux: the product fails closed first (501 worktree_usage_unverifiable), then the documented
+    // allowUnverifiedUsage flag completes the same link exactly like the CLI's --allow-unverified-usage.
+    if (!PROCESS_SCAN_ON) {
+      const rejected = await postCleanup(env, { worktreeId: wt.id })
+      assert.equal(rejected.status, 501, JSON.stringify(rejected.json))
+      assert.equal(rejected.json.error.code, 'worktree_usage_unverifiable')
+      assert.equal(rejected.json.error.details?.platform, process.platform)
+      assert.ok(existsSync(wt.path), 'fail-closed rejection must leave the worktree in place')
+    }
+    const ok = await postCleanup(env, cleanupAllowingUnverifiedUsage({ worktreeId: wt.id }))
     assert.equal(ok.status, 200)
     assert.equal(ok.json.removed, true)
     assert.equal(ok.json.branchDeleted, false)
     assert.equal(ok.json.path, wt.path)
+    assert.equal(ok.json.processUsage, PROCESS_SCAN_ON ? 'verified' : 'unverified')
     assert.ok(!existsSync(wt.path), 'HTTP clean up should actual remove worktree directory')
 
     // not register choose:allocator  not_found(404) original pass-through (does not pretend to be 500/200).
@@ -831,6 +826,9 @@ describe('createHelmx background subagent all chain (background + worktree + gat
     const kernel = env.kernel
     // release file at isolated tree outside (parent repo inside):gate in worktree inside wait for external signal.
     const releaseFile = join(repo, '.helmx-test-release.txt')
+    // Gate runs inside Git Bash on Windows: `test -f C:\...` would be mangled (backslashes are escapes);
+    // spell the release file as an MSYS /c/... path, single-quoted, so the same gate works everywhere.
+    const gateCommand = `timeout 10 sh -c 'while ! test -f ${shellQuotedFilePath(releaseFile)}; do sleep 0.01; done'`
     rmSync(releaseFile, { force: true })
     try {
       // first response: parent conversation invoke subagent(background:true); its after to enough ordinary answer
@@ -841,7 +839,7 @@ describe('createHelmx background subagent all chain (background + worktree + gat
             prompt: 'background isolated task: wait for release file after complete task',
             background: true,
             isolation: 'worktree',
-            gate: `timeout 10 sh -c 'while ! test -f ${releaseFile}; do sleep 0.01; done'`,
+            gate: gateCommand,
           })],
           { stopReason: 'toolUse' },
         ),
@@ -1018,19 +1016,28 @@ describe('createHelmx background subagent all chain (background + worktree + gat
       const wtPath = msg?.details?.execution?.worktree?.path
       const wtBranch = msg?.details?.execution?.worktree?.branch
       assert.ok(wtId && wtPath && wtBranch, `details must retain worktree metadata: ${JSON.stringify(msg?.details)}`)
-      assert.ok(fullText.includes(wtId), `model-visible output must include worktreeId=${wtId}: ${fullText}`)
-      assert.ok(fullText.includes(wtPath), `model-visible output must include worktree.path=${wtPath}: ${fullText}`)
-      assert.ok(fullText.includes(wtBranch), `model-visible output must include worktree.branch=${wtBranch}: ${fullText}`)
+      // The model-visible text embeds the structured result as JSON, where Windows backslashes are
+      // escaped (`C:\\Users`); compare the parsed payload instead of raw substrings so the check is
+      // separator-agnostic while still proving the metadata reached the model.
+      const jsonStart = fullText.indexOf('{')
+      const jsonEnd = fullText.lastIndexOf('}')
+      assert.ok(jsonStart >= 0 && jsonEnd > jsonStart, `model-visible output must embed the JSON result: ${fullText}`)
+      const visible = JSON.parse(fullText.slice(jsonStart, jsonEnd + 1)) as {
+        execution?: { worktree?: { id?: string; path?: string; branch?: string } }
+      }
+      assert.equal(visible.execution?.worktree?.id, wtId, `model-visible worktreeId must match details: ${fullText}`)
+      assert.equal(visible.execution?.worktree?.path, wtPath, `model-visible worktree.path must match details: ${fullText}`)
+      assert.equal(visible.execution?.worktree?.branch, wtBranch, `model-visible worktree.branch must match details: ${fullText}`)
       assert.ok(existsSync(wtPath), 'aborted worktree must remain on disk without silent auto-delete')
 
-      if (PROCESS_SCAN_ON) {
-        const cleaned = await env.invoke.cleanupWorktree({ worktreeId: wtId, deleteBranch: true })
-        assert.equal(cleaned.removed, true, 'worktree recovered from aborted tool result must clean up cleanly')
-        assert.equal(cleaned.branchDeleted, true)
-        assert.ok(!existsSync(wtPath))
-      } else {
-        await assertCleanupPlatformRejected(() => env.invoke.cleanupWorktree({ worktreeId: wtId, deleteBranch: true }))
-      }
+      const cleanupInput = await cleanupFailClosedThenProceed(
+        (input) => env.invoke.cleanupWorktree(input),
+        { worktreeId: wtId, deleteBranch: true },
+      )
+      const cleaned = await env.invoke.cleanupWorktree(cleanupInput)
+      assert.equal(cleaned.removed, true, 'worktree recovered from aborted tool result must clean up cleanly')
+      assert.equal(cleaned.branchDeleted, true)
+      assert.ok(!existsSync(wtPath))
     } finally {
       releaseChildHang?.()
     }

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { access, mkdir, readFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { after, before, test } from 'node:test'
+import { PROCESS_SCAN_SUPPORTED, cleanupAllowingUnverifiedUsage } from '@helmx/test-kit/node'
 import { runCli } from '../../cli/src/index.js'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
 import {
@@ -182,10 +183,25 @@ test('跨节点后台原生 subagent：真实 WS 节点分配 worktree、执行�
   const preserved = await env.cli(['worktrees', 'cleanup', '--worktree-id', wtId, '--json'])
   assert.notEqual(preserved.code, 0)
   assert.equal(JSON.parse(preserved.err).error.code, 'worktree_dirty')
-  const cleanup = await env.cli(['worktrees', 'cleanup', '--worktree-id', wtId, '--force', '--json'])
+  // The integration-node daemon runs on this host: on non-Linux the node's process-occupancy scan is
+  // unsupported by design, so --force alone fails closed (501 worktree_usage_unverifiable) and the real
+  // user exit is the explicit --allow-unverified-usage flag, which then completes the same cleanup.
+  const forceArgs = ['worktrees', 'cleanup', '--worktree-id', wtId, '--force', '--json']
+  if (!PROCESS_SCAN_SUPPORTED) {
+    const failClosed = await env.cli(forceArgs)
+    assert.notEqual(failClosed.code, 0)
+    const error = JSON.parse(failClosed.err).error as { code: string; details?: { nodeId?: string; platform?: string } }
+    assert.equal(error.code, 'worktree_usage_unverifiable')
+    assert.equal(error.details?.nodeId, 'integration-node')
+    assert.equal(error.details?.platform, process.platform)
+  }
+  const cleanup = await env.cli(
+    PROCESS_SCAN_SUPPORTED ? forceArgs : [...forceArgs, '--allow-unverified-usage'],
+  )
   assert.equal(cleanup.code, 0, cleanup.err)
   assert.equal(JSON.parse(cleanup.out).nodeId, 'integration-node')
   assert.equal(JSON.parse(cleanup.out).removed, true)
+  assert.equal(JSON.parse(cleanup.out).processUsage, PROCESS_SCAN_SUPPORTED ? 'verified' : 'unverified')
   await assert.rejects(access(wtPath), { code: 'ENOENT' })
 })
 
@@ -449,16 +465,33 @@ test('Workflow + Worktree 动态远端 nodeId：本地父会话通过 subagent �
   assert.equal(dslChild.cwd, dslWtPath)
   assert.equal(await readFile(join(dslWtPath, 'dsl-gate.txt'), 'utf8'), 'dsl:remote-executor')
 
-  // Clean up both allocated remote worktrees via builtin:worktree
+  // Clean up both allocated remote worktrees via builtin:worktree. On non-Linux the remote node
+  // fails closed first (501 worktree_usage_unverifiable); assert it, then continue like a real user
+  // passing allowUnverifiedUsage (Linux never passes it: the scan is authoritative there).
   for (const [wtId, wtPath] of [[subWtId, subWtPath], [dslWtId, dslWtPath]] as const) {
-    const cleaned = (await kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', {
-      worktreeId: wtId,
-      force: true,
-      deleteBranch: true,
-    })) as { removed: boolean; nodeId: string; branchDeleted: boolean }
+    const input = { worktreeId: wtId, force: true, deleteBranch: true }
+    if (!PROCESS_SCAN_SUPPORTED) {
+      await assert.rejects(
+        () => kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', input),
+        (err: unknown) => {
+          const e = err as { code?: string; status?: number; details?: { nodeId?: string } }
+          assert.equal(e.code, 'worktree_usage_unverifiable')
+          assert.equal(e.status, 501)
+          assert.equal(e.details?.nodeId, 'integration-node')
+          return true
+        },
+      )
+    }
+    const cleaned = (await kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', cleanupAllowingUnverifiedUsage(input))) as {
+      removed: boolean
+      nodeId: string
+      branchDeleted: boolean
+      processUsage?: string
+    }
     assert.equal(cleaned.removed, true)
     assert.equal(cleaned.nodeId, 'integration-node')
     assert.equal(cleaned.branchDeleted, true)
+    assert.equal(cleaned.processUsage, PROCESS_SCAN_SUPPORTED ? 'verified' : 'unverified')
     await assert.rejects(access(wtPath), { code: 'ENOENT' })
   }
 })

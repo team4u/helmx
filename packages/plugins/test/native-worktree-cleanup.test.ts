@@ -9,6 +9,7 @@ import { basename, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { removeDirSync } from '@helmx/test-kit/node'
 import { type ManagedWorktreeRecord } from '../src/worktree/worktree.js'
 import {
   AGENT_BINDINGS_KV_NAMESPACE,
@@ -22,9 +23,10 @@ import {
   type GitTemplate,
 } from './helpers/plugin-test-env.js'
 import {
-  assertCleanupPlatformRejected,
+  cleanupFailClosedThenProceed,
   bareAllocator,
   executeCleanupTool,
+  gitCanonicalPath,
   leasesOf,
   openSpawnHarness,
   PROCESS_SCAN_ON,
@@ -41,7 +43,7 @@ before(() => {
 
 after(() => {
   gitTemplate.cleanup()
-  rmSync(rootDir, { recursive: true, force: true })
+  removeDirSync(rootDir)
 }, { timeout: 60_000 })
 
 function makeGitRepo(dir: string): string {
@@ -147,28 +149,30 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
       writeFileSync(join(record!.path, 'wip.txt'), 'dirty\n')
       th.markIdle(childId)
 
-      if (PROCESS_SCAN_ON) {
-        const result = await th.allocator.cleanup({ conversationId: childId, deleteBranch: true, force: true })
-        assert.equal(result.removed, true)
-        assert.equal(result.branchDeleted, true)
-        assert.equal(result.path, record!.path)
-        assert.ok(!existsSync(record!.path), 'worktree 目录应被移除')
-        // 分支已删除（git branch --list 无输出）。
-        const branchList = execFileSync('git', ['branch', '--list', record!.branch], { cwd: repo, encoding: 'utf8' })
-        assert.equal(branchList.trim(), '', `分支 ${record!.branch} 应已删除`)
-        // 记录状态置 removed。
-        const after = th.allocator.getForConversation(childId)
-        assert.ok(after)
-        assert.equal(after!.status, 'removed')
-        assert.ok(after!.removedAt !== undefined)
-        // 幂等：二次清理返回 removed: false。
-        const again = await th.allocator.cleanup({ conversationId: childId })
-        assert.equal(again.removed, false)
-      } else {
-        // 非 Linux：进程占用扫描不支持 → cleanup 显式拒绝（fail-closed，不伪造 0 占用）。
-        await assertCleanupPlatformRejected(() => th.allocator.cleanup({ conversationId: childId, deleteBranch: true, force: true }))
-        assert.ok(existsSync(record!.path), '拒绝清理时目录不得被移除')
-      }
+      // 非 Linux 先显式 fail-closed（worktree_usage_unverifiable），再像真实用户一样传
+      // allowUnverifiedUsage 走完清理；Linux 上进程扫描权威、不传覆盖。
+      const forceInput = await cleanupFailClosedThenProceed(
+        (input) => th.allocator.cleanup(input as never),
+        { conversationId: childId, deleteBranch: true, force: true },
+      )
+      const result = await th.allocator.cleanup(forceInput as never)
+      assert.equal(result.removed, true)
+      assert.equal(result.branchDeleted, true)
+      assert.equal(result.path, record!.path)
+      assert.equal(result.processUsage, PROCESS_SCAN_ON ? 'verified' : 'unverified')
+      assert.ok(!existsSync(record!.path), 'worktree 目录应被移除')
+      // 分支已删除（git branch --list 无输出）。
+      const branchList = execFileSync('git', ['branch', '--list', record!.branch], { cwd: repo, encoding: 'utf8' })
+      assert.equal(branchList.trim(), '', `分支 ${record!.branch} 应已删除`)
+      // 记录状态置 removed。
+      const after = th.allocator.getForConversation(childId)
+      assert.ok(after)
+      assert.equal(after!.status, 'removed')
+      assert.ok(after!.removedAt !== undefined)
+      assert.equal(after!.unverifiedUsage, PROCESS_SCAN_ON ? undefined : true, 'unverified 放行必须在记录上如实标记')
+      // 幂等：二次清理（记录已 removed，不触发进程扫描）返回 removed: false。
+      const again = await th.allocator.cleanup({ conversationId: childId })
+      assert.equal(again.removed, false)
     } finally {
       await th.close()
     }
@@ -202,7 +206,7 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
         },
       )
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -234,11 +238,12 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
           (err.message.includes('worktree_dirty') || err.message.includes('未提交修改')),
       )
 
-      const ok = await executeCleanupTool(th.kvStore, {
-        conversationId: childId,
-        deleteBranch: true,
-        force: true,
-      })
+      // 非 Linux 先显式 fail-closed，再按真实用户路径传 allowUnverifiedUsage 走完工具链。
+      const forceInput = await cleanupFailClosedThenProceed(
+        (input) => executeCleanupTool(th.kvStore, input),
+        { conversationId: childId, deleteBranch: true, force: true },
+      )
+      const ok = await executeCleanupTool(th.kvStore, forceInput)
       assert.equal(ok.structuredOutput?.['removed'], true)
       assert.ok(ok.output[0]!.text.includes('已移除受管 worktree'))
       validateOrThrow(cleanupPresentationMetaSchema, ok.presentationMeta, 'cleanup success presentationMeta')
@@ -249,7 +254,7 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
         branch: record!.branch,
         nodeId: record!.nodeId,
         branchDeleted: true,
-        processUsage: 'verified',
+        processUsage: PROCESS_SCAN_ON ? 'verified' : 'unverified',
       })
     } finally {
       await th.close()
@@ -274,7 +279,7 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
       const record = th.allocator.getForConversation(childId)
       assert.ok(record)
       th.markIdle(childId)
-      rmSync(record!.path, { recursive: true, force: true })
+      removeDirSync(record!.path)
 
       const res = await executeCleanupTool(th.kvStore, {
         worktreeId: record!.id,
@@ -321,12 +326,14 @@ describe('同路径跨节点歧义', { timeout: 60_000 }, () => {
     try {
       const sharedPath = join(dir, 'shared-wt')
       execFileSync('git', ['worktree', 'add', sharedPath, '-b', 'helmx/spawn-m001'], { cwd: repo })
+      // 登记路径按 git 权威登记口径（Windows 长名/正斜杠），否则 cleanup 匹配不到 worktree list 条目。
+      const registeredPath = gitCanonicalPath(sharedPath)
       const a: ManagedWorktreeRecord = {
-        id: `local:${sharedPath}`,
+        id: `local:${registeredPath}`,
         nodeId: 'local',
-        path: sharedPath,
+        path: registeredPath,
         branch: 'helmx/spawn-m001',
-        repoRoot: repo,
+        repoRoot: gitCanonicalPath(repo),
         baseCommit: '',
         parentConversationId: 1,
         createdAt: 1,
@@ -336,14 +343,14 @@ describe('同路径跨节点歧义', { timeout: 60_000 }, () => {
       }
       const b: ManagedWorktreeRecord = {
         ...a,
-        id: `node-b:${sharedPath}`,
+        id: `node-b:${registeredPath}`,
         nodeId: 'node-b',
       }
       docs.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, a.id, a)
       docs.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, b.id, b)
 
       await assert.rejects(
-        () => allocator.cleanup({ path: sharedPath }),
+        () => allocator.cleanup({ path: registeredPath }),
         (err: unknown) => {
           assert.ok(err instanceof HelmxError)
           assert.equal(err.code, 'validation_error')
@@ -352,7 +359,7 @@ describe('同路径跨节点歧义', { timeout: 60_000 }, () => {
         },
       )
       // findActive 同样拒绝歧义查询。
-      assert.throws(() => allocator.findActive({ path: sharedPath }), (err: unknown) => {
+      assert.throws(() => allocator.findActive({ path: registeredPath }), (err: unknown) => {
         assert.ok(err instanceof HelmxError)
         assert.equal((err as HelmxError).code, 'validation_error')
         return true
@@ -360,16 +367,17 @@ describe('同路径跨节点歧义', { timeout: 60_000 }, () => {
       // 指定 nodeId 精确清理 local 登记（local env 真实执行 git）。
       // 注：node-b 登记指向同一物理目录，local 清理成功后目录即消失，
       // node-b 记录保留 active（目录缺失场景另行显式报告，见 t10d）。
-      if (PROCESS_SCAN_ON) {
-        const result = await allocator.cleanup({ path: sharedPath, nodeId: 'local', deleteBranch: true })
-        assert.equal(result.removed, true)
-        assert.equal(rawRecords(docs).find((r) => r.id === a.id)!.status, 'removed')
-        assert.equal(rawRecords(docs).find((r) => r.id === b.id)!.status, 'active', '其他节点登记不受影响')
-      } else {
-        await assertCleanupPlatformRejected(() => allocator.cleanup({ path: sharedPath, nodeId: 'local', deleteBranch: true }))
-      }
+      // 非 Linux 先显式 fail-closed，再传 allowUnverifiedUsage 走完清理。
+      const preciseInput = await cleanupFailClosedThenProceed(
+        (input) => allocator.cleanup(input as never),
+        { path: registeredPath, nodeId: 'local', deleteBranch: true },
+      )
+      const result = await allocator.cleanup(preciseInput as never)
+      assert.equal(result.removed, true)
+      assert.equal(rawRecords(docs).find((r) => r.id === a.id)!.status, 'removed')
+      assert.equal(rawRecords(docs).find((r) => r.id === b.id)!.status, 'active', '其他节点登记不受影响')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -420,7 +428,7 @@ describe('状态命令失败 fail closed', { timeout: 60_000 }, () => {
       assert.ok(existsSync(record.path), 'fail closed 时目录不得被删除')
       assert.equal(rawRecords(docs).find((r) => r.id === record.id)!.status, 'active', '记录保持 active')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -450,7 +458,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
       assert.ok(existsSync(record.path), '拒绝时目录不得被移除')
       assert.equal(rawRecords(docs).find((r) => r.id === record.id)!.status, 'active')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -462,19 +470,20 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
     try {
       const record = await allocator.allocate({ nodeId: 'local', sourceCwd: repo, parentConversationId: 1 })
       // 恶意/误操作把记录的 path 改写为主工作树本身（清空后手工塞入记录，
-      // 模拟记录被外部篡改）。
+      // 模拟记录被外部篡改）。路径按 git 权威登记口径，才能命中 main 条目进入归属检查。
+      const mainPath = gitCanonicalPath(repo)
       docs.clearNamespace('builtin:worktree', WORKTREES_KV_NAMESPACE)
-      docs.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, 'local:' + repo, {
+      docs.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, 'local:' + mainPath, {
         ...record,
-        id: 'local:' + repo,
-        path: repo,
+        id: 'local:' + mainPath,
+        path: mainPath,
         branch: 'helmx/spawn-fake1',
       })
       allocator.invalidateCache()
       // 主仓手工建同名分支，使权威登记 branch 匹配后进入 main-worktree 检查。
       execFileSync('git', ['branch', 'helmx/spawn-fake1'], { cwd: repo })
       await assert.rejects(
-        () => allocator.cleanup({ worktreeId: 'local:' + repo }),
+        () => allocator.cleanup({ worktreeId: 'local:' + mainPath }),
         (err: unknown) => {
           assert.ok(err instanceof HelmxError)
           assert.equal(err.code, 'worktree_owner_mismatch')
@@ -485,7 +494,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
       )
       assert.ok(existsSync(repo), '主工作树绝不被清除')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -507,14 +516,15 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
       )
       assert.ok(existsSync(record.path))
       execFileSync('git', ['worktree', 'unlock', record.path], { cwd: repo })
-      if (PROCESS_SCAN_ON) {
-        const ok = await allocator.cleanup({ worktreeId: record.id })
-        assert.equal(ok.removed, true, '解锁后可正常清理')
-      } else {
-        await assertCleanupPlatformRejected(() => allocator.cleanup({ worktreeId: record.id }))
-      }
+      // 非 Linux 先显式 fail-closed，再传 allowUnverifiedUsage 继续清理。
+      const unlockedInput = await cleanupFailClosedThenProceed(
+        (input) => allocator.cleanup(input as never),
+        { worktreeId: record.id },
+      )
+      const ok = await allocator.cleanup(unlockedInput as never)
+      assert.equal(ok.removed, true, '解锁后可正常清理')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -526,7 +536,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
     try {
       const record = await allocator.allocate({ nodeId: 'local', sourceCwd: repo, parentConversationId: 1 })
       // 外部强删目录（模拟人类清理）。
-      rmSync(record.path, { recursive: true, force: true })
+      removeDirSync(record.path)
       await assert.rejects(
         () => allocator.cleanup({ worktreeId: record.id, deleteBranch: true }),
         (err: unknown) => {
@@ -541,7 +551,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
       const branchList = execFileSync('git', ['branch', '--list', record.branch], { cwd: repo, encoding: 'utf8' })
       assert.notEqual(branchList.trim(), '', '登记分支不得被顺手删除')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -555,7 +565,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
       // 把登记目录替换为指向主工作树的软链（同名分支已在 allocate 时创建，
       // 权威登记 branch 匹配 → canonical 校验发现跳树）。
       const realPath = record.path
-      rmSync(realPath, { recursive: true, force: true })
+      removeDirSync(realPath)
       const { symlinkSync } = await import('node:fs')
       symlinkSync(repo, realPath)
       await assert.rejects(
@@ -568,7 +578,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
       )
       assert.ok(existsSync(repo), '主工作树绝不被清除')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -587,36 +597,35 @@ describe('分支删除部分失败', { timeout: 60_000 }, () => {
       mkdirSync(refsDir, { recursive: true })
       const lockPath = join(refsDir, `spawn-${record.branch.slice('helmx/spawn-'.length)}.lock`)
       writeFileSync(lockPath, '')
-      if (PROCESS_SCAN_ON) {
-        await assert.rejects(
-          () => allocator.cleanup({ worktreeId: record.id, deleteBranch: true }),
-          (err: unknown) => {
-            assert.ok(err instanceof HelmxError)
-            assert.equal(err.code, 'branch_delete_failed')
-            return true
-          },
-        )
-        const after = rawRecords(docs).find((r) => r.id === record.id)!
-        assert.equal(after.status, 'removed', 'worktree 已 removed 的事实必须先固化（不可永远 active）')
-        assert.equal(after.branchDeleted, false)
-        assert.ok((after.branchDeleteError ?? '').length > 0, '失败诊断应保留在记录上')
-        assert.ok(!existsSync(record.path), 'worktree 目录已被移除')
+      // 非 Linux 先显式 fail-closed，再传 allowUnverifiedUsage 走到真实 remove（分支删除失败路径可达）。
+      const deleteInput = await cleanupFailClosedThenProceed(
+        (input) => allocator.cleanup(input as never),
+        { worktreeId: record.id, deleteBranch: true },
+      )
+      await assert.rejects(
+        () => allocator.cleanup(deleteInput as never),
+        (err: unknown) => {
+          assert.ok(err instanceof HelmxError)
+          assert.equal(err.code, 'branch_delete_failed')
+          return true
+        },
+      )
+      const after = rawRecords(docs).find((r) => r.id === record.id)!
+      assert.equal(after.status, 'removed', 'worktree 已 removed 的事实必须先固化（不可永远 active）')
+      assert.equal(after.branchDeleted, false)
+      assert.ok((after.branchDeleteError ?? '').length > 0, '失败诊断应保留在记录上')
+      assert.ok(!existsSync(record.path), 'worktree 目录已被移除')
 
-        // 解除 ref 锁后重试 deleteBranch（幂等路径）。
-        rmSync(lockPath, { force: true })
-        const retry = await allocator.cleanup({ worktreeId: record.id, deleteBranch: true })
-        assert.equal(retry.removed, false, '重试时 worktree 已移除（removed:false）')
-        assert.equal(retry.branchDeleted, true, '重试删除分支成功')
-        const final = rawRecords(docs).find((r) => r.id === record.id)!
-        assert.equal(final.branchDeleted, true)
-        assert.equal(final.branchDeleteError, undefined)
-      } else {
-        // 非 Linux：到不了真实 remove（进程检查先拒绝），分支删除部分失败路径不可达。
-        await assertCleanupPlatformRejected(() => allocator.cleanup({ worktreeId: record.id, deleteBranch: true }))
-        assert.ok(existsSync(record.path), '非 Linux 拒绝清理时目录不得被移除')
-      }
+      // 解除 ref 锁后重试 deleteBranch（幂等路径；已 removed 记录不再触发进程扫描）。
+      rmSync(lockPath, { force: true })
+      const retry = await allocator.cleanup({ worktreeId: record.id, deleteBranch: true })
+      assert.equal(retry.removed, false, '重试时 worktree 已移除（removed:false）')
+      assert.equal(retry.branchDeleted, true, '重试删除分支成功')
+      const final = rawRecords(docs).find((r) => r.id === record.id)!
+      assert.equal(final.branchDeleted, true)
+      assert.equal(final.branchDeleteError, undefined)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -629,16 +638,21 @@ describe('cleanup_worktree 工具 schema 扩展', { timeout: 60_000 }, () => {
     const allocator = bareAllocator(docs)
     try {
       const record = await allocator.allocate({ nodeId: 'local', sourceCwd: repo, parentConversationId: 1 })
-      const ok = await executeCleanupTool(docs, { worktreeId: record.id, deleteBranch: true })
+      // 非 Linux 先显式 fail-closed，再传 allowUnverifiedUsage 走完工具链。
+      const input = await cleanupFailClosedThenProceed(
+        (i) => executeCleanupTool(docs, i),
+        { worktreeId: record.id, deleteBranch: true },
+      )
+      const ok = await executeCleanupTool(docs, input)
       const so = ok.structuredOutput as { removed: boolean; worktreeId: string; branchDeleted: boolean }
       assert.equal(so.removed, true)
       assert.equal(so.worktreeId, record.id)
       assert.equal(so.branchDeleted, true)
-      // 幂等重放（按 id）。
+      // 幂等重放（按 id；已 removed 记录不再触发进程扫描）。
       const again = await executeCleanupTool(docs, { worktreeId: record.id })
       assert.equal((again.structuredOutput as { removed: boolean }).removed, false)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -661,23 +675,23 @@ describe('ignored 内容不阻断 cleanup（脏检查口径与 git worktree remo
       writeFileSync(join(record.path, '.env'), 'SECRET=1\n')
       // 旧口径（--ignored=matching 计入阻断）会让任何跑过构建的 worktree 永远「脏」；
       // 新口径必须放行（进程占用检查照常执行，不因放行脏检查而跳过）。
-      if (PROCESS_SCAN_ON) {
-        const result = await allocator.cleanup({ worktreeId: record.id })
-        assert.equal(result.removed, true)
-        assert.equal(result.branchDeleted, false, '未传 deleteBranch 时分支保留')
-        assert.equal(result.removedReason, undefined, '常规移除不设置 removedReason')
-        assert.ok(!existsSync(record.path), 'worktree 目录应被真实移除')
-        const persisted = rawRecords(docs).find((r) => r.id === record.id)
-        assert.equal(persisted?.status, 'removed')
-        // 分支仍在（可后续合入或手工删除）。
-        execFileSync('git', ['rev-parse', '--verify', `refs/heads/${record.branch}`], { cwd: repo })
-      } else {
-        // 非 Linux：脏检查放行后停在进程占用扫描（绝不回退 worktree_dirty）。
-        await assertCleanupPlatformRejected(() => allocator.cleanup({ worktreeId: record.id }))
-        assert.ok(existsSync(record.path), '平台拒绝清理时目录不得被移除')
-      }
+      // 非 Linux 先显式 fail-closed（绝不回退 worktree_dirty），再传 allowUnverifiedUsage 继续。
+      const ignoredInput = await cleanupFailClosedThenProceed(
+        (input) => allocator.cleanup(input as never),
+        { worktreeId: record.id },
+      )
+      const result = await allocator.cleanup(ignoredInput as never)
+      assert.equal(result.removed, true)
+      assert.equal(result.branchDeleted, false, '未传 deleteBranch 时分支保留')
+      assert.equal(result.removedReason, undefined, '常规移除不设置 removedReason')
+      assert.equal(result.processUsage, PROCESS_SCAN_ON ? 'verified' : 'unverified')
+      assert.ok(!existsSync(record.path), 'worktree 目录应被真实移除')
+      const persisted = rawRecords(docs).find((r) => r.id === record.id)
+      assert.equal(persisted?.status, 'removed')
+      // 分支仍在（可后续合入或手工删除）。
+      execFileSync('git', ['rev-parse', '--verify', `refs/heads/${record.branch}`], { cwd: repo })
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -707,7 +721,7 @@ describe('ignored 内容不阻断 cleanup（脏检查口径与 git worktree remo
       const persisted = rawRecords(docs).find((r) => r.id === record.id)
       assert.equal(persisted?.status, 'active', '拒绝时登记保持 active')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -721,7 +735,7 @@ describe('目录缺失态恢复（force 登记清除）', { timeout: 60_000 }, (
     try {
       const record = await allocator.allocate({ nodeId: 'local', sourceCwd: repo, parentConversationId: 1 })
       // 外部删除实体目录（git 侧登记残留）。
-      rmSync(record.path, { recursive: true, force: true })
+      removeDirSync(record.path)
       await assert.rejects(
         () => allocator.cleanup({ worktreeId: record.id }),
         (err: unknown) => {
@@ -751,7 +765,7 @@ describe('目录缺失态恢复（force 登记清除）', { timeout: 60_000 }, (
       const again = await allocator.cleanup({ worktreeId: record.id, force: true })
       assert.equal(again.removed, false)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -766,7 +780,7 @@ describe('目录缺失态恢复（force 登记清除）', { timeout: 60_000 }, (
       writeFileSync(join(record.path, 'feature.txt'), 'content\n')
       execFileSync('git', ['add', 'feature.txt'], { cwd: record.path })
       execFileSync('git', ['commit', '-qm', 'feat: unmerged'], { cwd: record.path })
-      rmSync(record.path, { recursive: true, force: true })
+      removeDirSync(record.path)
       const result = await allocator.cleanup({ worktreeId: record.id, force: true, deleteBranch: true })
       assert.equal(result.removed, true)
       assert.equal(result.removedReason, 'directory_missing_forced')
@@ -778,7 +792,7 @@ describe('目录缺失态恢复（force 登记清除）', { timeout: 60_000 }, (
       assert.equal(persisted?.status, 'removed')
       assert.equal(persisted?.branchDeleted, true)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -805,7 +819,7 @@ describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () 
       assert.ok(existsSync(record.path), '形状校验拒绝时目录不得被移除')
       assert.equal(rawRecords(docs).find((r) => r.id === record.id)!.status, 'active')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -827,7 +841,7 @@ describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () 
       )
       assert.ok(existsSync(record.path), '拒绝时目录不得被移除')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -861,29 +875,30 @@ describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () 
         },
       )
 
-      if (PROCESS_SCAN_ON) {
-        // 缺省 mergedInto：走 baseBranch dev 参考，已合入即允许删除；
-        // 分支删除用 -D（相对 main 未合入，git branch -d 会拒绝）。
-        const first = await allocator.cleanup({ worktreeId: child.id, deleteBranch: true })
-        assert.equal(first.removed, true, '已合入 baseBranch（dev）即允许无 force 删除')
-        assert.equal(first.branchDeleted, true, '确认合入参考后应统一用 -D 删除分支')
-        assert.ok(!existsSync(child.path), 'worktree 目录应被移除')
-        assert.equal(
-          execFileSync('git', ['branch', '--list', child.branch], { cwd: repo, encoding: 'utf8' }).trim(),
-          '',
-          '受管分支应被删除',
-        )
-        assert.notEqual(
-          execFileSync('git', ['branch', '--list', 'dev'], { cwd: repo, encoding: 'utf8' }).trim(),
-          '',
-          'dev 是人类/父模块分支，不得误删',
-        )
-        assert.equal(rawRecords(docs).find((r) => r.id === child.id)!.status, 'removed')
-      } else {
-        await assertCleanupPlatformRejected(() => allocator.cleanup({ worktreeId: child.id, deleteBranch: true }))
-      }
+      // 缺省 mergedInto：走 baseBranch dev 参考，已合入即允许删除；
+      // 分支删除用 -D（相对 main 未合入，git branch -d 会拒绝）。
+      // 非 Linux 先显式 fail-closed，再传 allowUnverifiedUsage 继续。
+      const devInput = await cleanupFailClosedThenProceed(
+        (input) => allocator.cleanup(input as never),
+        { worktreeId: child.id, deleteBranch: true },
+      )
+      const first = await allocator.cleanup(devInput as never)
+      assert.equal(first.removed, true, '已合入 baseBranch（dev）即允许无 force 删除')
+      assert.equal(first.branchDeleted, true, '确认合入参考后应统一用 -D 删除分支')
+      assert.ok(!existsSync(child.path), 'worktree 目录应被移除')
+      assert.equal(
+        execFileSync('git', ['branch', '--list', child.branch], { cwd: repo, encoding: 'utf8' }).trim(),
+        '',
+        '受管分支应被删除',
+      )
+      assert.notEqual(
+        execFileSync('git', ['branch', '--list', 'dev'], { cwd: repo, encoding: 'utf8' }).trim(),
+        '',
+        'dev 是人类/父模块分支，不得误删',
+      )
+      assert.equal(rawRecords(docs).find((r) => r.id === child.id)!.status, 'removed')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -900,12 +915,13 @@ describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () 
       execFileSync('git', ['add', '.'], { cwd: child.path })
       execFileSync('git', ['commit', '-qm', 'feature'], { cwd: child.path })
       execFileSync('git', ['merge', '-q', child.branch], { cwd: parent.path })
-      if (!PROCESS_SCAN_ON) {
-        await assertCleanupPlatformRejected(() => allocator.cleanup({ worktreeId: child.id, mergedInto: 'dev' }))
-        return
-      }
+      // 非 Linux 先显式 fail-closed，再传 allowUnverifiedUsage 继续走完两次 cleanup。
+      const keepBranchInput = await cleanupFailClosedThenProceed(
+        (input) => allocator.cleanup(input as never),
+        { worktreeId: child.id, mergedInto: 'dev' },
+      )
       // 先移除树但保留分支（deleteBranch 未传）。
-      const removedKeepBranch = await allocator.cleanup({ worktreeId: child.id, mergedInto: 'dev' })
+      const removedKeepBranch = await allocator.cleanup(keepBranchInput as never)
       assert.equal(removedKeepBranch.removed, true)
       assert.equal(removedKeepBranch.branchDeleted, false)
       assert.notEqual(
@@ -923,7 +939,7 @@ describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () 
         '受管分支应被删除',
       )
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })

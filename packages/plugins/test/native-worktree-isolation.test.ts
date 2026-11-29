@@ -42,6 +42,7 @@ import {
   type GitTemplate,
 } from './helpers/plugin-test-env.js'
 import {
+  cleanupFailClosedThenProceed,
   bareFabricOf,
   childPromptText,
   createWorktreeHostBackendFixture,
@@ -51,7 +52,6 @@ import {
   makeFakeIsolation,
   openSpawnHarness,
   openWorkflowPluginHost,
-  PROCESS_SCAN_ON,
   rawRecords,
 } from './helpers/native-worktree-harness.js'
 
@@ -594,29 +594,20 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
       )) as { released: boolean }
       assert.deepEqual(releasedAgain, { released: false })
 
-      // 释放后：非 force 仍受脏文件保护（worktree_dirty），传 force: true 可正常清理（Linux）且插件可正常停用。
-      if (PROCESS_SCAN_ON) {
-        await assert.rejects(
-          () => host.invokeAction('builtin:worktree', 'cleanup_worktree', { worktreeId: acquired.worktreeId }),
-          (err: unknown) => err instanceof HelmxError && err.code === 'worktree_dirty' && err.status === 409,
-        )
-        try {
-          const cleaned = (await host.invokeAction('builtin:worktree', 'cleanup_worktree', {
-            worktreeId: acquired.worktreeId,
-            force: true,
-            deleteBranch: true,
-          })) as { removed: boolean; branchDeleted: boolean }
-          assert.equal(cleaned.removed, true)
-          assert.equal(cleaned.branchDeleted, true)
-          assert.equal(existsSync(acquired.path), false)
-        } catch (error) {
-          assert.ok(
-            error instanceof HelmxError &&
-              (error.code === 'worktree_process_check_failed' || error.code === 'worktree_usage_unverifiable'),
-            `释放锁后只允许环境 /proc 限制，实得：${error instanceof HelmxError ? error.code : String(error)}`,
-          )
-        }
-      }
+      // 释放后：非 force 仍受脏文件保护（worktree_dirty）；force 清理在 Linux 由进程扫描放行，
+      // 非 Linux 先显式 fail-closed 再按真实用户路径传 allowUnverifiedUsage 放行。
+      await assert.rejects(
+        () => host.invokeAction('builtin:worktree', 'cleanup_worktree', { worktreeId: acquired.worktreeId }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'worktree_dirty' && err.status === 409,
+      )
+      const forceInput = await cleanupFailClosedThenProceed(
+        (input) => host.invokeAction('builtin:worktree', 'cleanup_worktree', input),
+        { worktreeId: acquired.worktreeId, force: true, deleteBranch: true },
+      )
+      const cleaned = (await host.invokeAction('builtin:worktree', 'cleanup_worktree', forceInput)) as { removed: boolean; branchDeleted: boolean }
+      assert.equal(cleaned.removed, true)
+      assert.equal(cleaned.branchDeleted, true)
+      assert.equal(existsSync(acquired.path), false)
       await host.disable('builtin:worktree')
       const summary = host.list().find((p) => p.id === 'builtin:worktree')
       assert.equal(summary?.enabled, false, '锁释放后无 force 停用 builtin:worktree 应放行')
@@ -935,13 +926,12 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
       assert.ok(afterRelease.value.sections.some((section) => section.id === WORKTREE_CONTEXT_SECTION_ID), '释放 hold 但未 cleanup 时工作树仍 active，上下文应继续保持')
       assert.ok(afterRelease.value.tools.some((tool) => tool.name === 'cleanup_worktree'), '解除 hold 不会移除仍 active 的工作树')
 
-      await host.invokeAction(
-        'builtin:worktree',
-        'cleanup_worktree',
+      // cleanup 撤销上下文：非 Linux 先显式 fail-closed，再按真实用户路径传 allowUnverifiedUsage 放行。
+      const cleanupInput = await cleanupFailClosedThenProceed(
+        (input) => host.invokeAction('builtin:worktree', 'cleanup_worktree', input, {}, caller),
         { worktreeId: acquired.worktreeId, deleteBranch: true },
-        {},
-        caller,
       )
+      await host.invokeAction('builtin:worktree', 'cleanup_worktree', cleanupInput, {}, caller)
       const afterCleanup = await host.runHook('before_turn', {
         ...baseTurn,
         sections: injected.value.sections,
