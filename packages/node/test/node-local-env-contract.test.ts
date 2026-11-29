@@ -194,11 +194,18 @@ test('shell probe: missing custom shell explicitly returns shell_unavailable; ex
     assert.equal(rejected.error.code, 'shell_unavailable');
     assert.equal(rejected.error.message, `Custom shell path not found: ${missing}`);
   }
-  const sh = await getShellConfig('/bin/sh');
-  if (existsSync('/bin/sh')) {
-    assert.deepEqual(sh, { ok: true, value: { shell: '/bin/sh', args: ['-c'], commandTransport: 'argv' } });
-  } else {
-    assert.equal(sh.ok, true);
+  // The existing path must really exist on this host (`/bin/sh` does not exist on Windows, where the
+  // same explicit path check must keep returning shell_unavailable rather than pretending success).
+  const existing = existsSync('/bin/sh') ? '/bin/sh' : process.execPath;
+  const sh = await getShellConfig(existing);
+  assert.deepEqual(sh, { ok: true, value: { shell: existing, args: ['-c'], commandTransport: 'argv' } });
+  if (process.platform === 'win32') {
+    const noPosixShell = await getShellConfig('/bin/sh');
+    assert.deepEqual(
+      { ok: noPosixShell.ok, code: noPosixShell.ok ? undefined : noPosixShell.error.code },
+      { ok: false, code: 'shell_unavailable' },
+      'Windows host without /bin/sh: explicit shell_unavailable (never a fabricated fallback)',
+    );
   }
 });
 
@@ -233,7 +240,12 @@ test('exec exit semantics: passes through exit codes and executes argv arrays wi
   }
 });
 
-test('exec exit semantics: signal-killed processes map to 128 + signal number (SIGKILL -> 137)', { timeout: 60_000 }, async () => {
+test('exec exit semantics: signal-killed processes map to 128 + signal number (SIGKILL -> 137)', {
+  timeout: 60_000,
+  // Windows has no POSIX signals: `kill -9 $$` ends the shell via TerminateProcess and Node reports the raw
+  // Windows exit code (no `signal`), so the 128 + signo mapping cannot be observed there.
+  skip: process.platform === 'win32' ? 'POSIX signal exit semantics (128 + signo); Windows terminates without a signal' : false,
+}, async () => {
   const env = new LocalExecutionEnv({ cwd: os.tmpdir() });
   const result = await env.exec('kill -9 $$', undefined);
   assert.ok(result.ok);
@@ -329,13 +341,19 @@ test('LocalExecutionEnv: simulated win32 with only System32\\bash.exe returns sh
     assert.match(blocked.error.message, /Skipped WSL launcher\(s\)/);
   }
 
-  const realShell = existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+  // The "fallback shell" is spawned for real by the second half, so it must exist on this host:
+  // `/bin/bash` (or `/bin/sh`) on POSIX, the probed Git Bash on Windows (the simulated probe only
+  // decides *which* existing shell is picked; it never fabricates one).
+  const hostShell = process.platform === 'win32' ? await getShellConfig(undefined) : undefined;
+  assert.ok(hostShell === undefined || hostShell.ok, 'Windows host needs a real bash for the fallback half');
+  const fallbackShell =
+    hostShell !== undefined && hostShell.ok ? hostShell.value.shell : existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
   const fallbackIo: ShellProbeIo = {
     ...wslOnlyIo,
-    pathExists: async (p) => p === realShell || p.toLowerCase() === 'c:\\windows\\system32\\bash.exe',
+    pathExists: async (p) => p === fallbackShell || p.toLowerCase() === 'c:\\windows\\system32\\bash.exe',
     execProbe: async (_cmd, args) =>
       args[0] === 'bash.exe'
-        ? { stdout: `C:\\Windows\\System32\\bash.exe\r\n${realShell}\r\n`, status: 0 }
+        ? { stdout: `C:\\Windows\\System32\\bash.exe\r\n${fallbackShell}\r\n`, status: 0 }
         : { stdout: '', status: 1 },
   };
   const okEnv = new LocalExecutionEnv({ cwd: os.tmpdir(), shellProbeIo: fallbackIo });

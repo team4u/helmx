@@ -7,6 +7,8 @@
  * `NodePathUsageProcess`) are sourced from `@helmx/protocol`.
  *
  * Fail-closed discipline:
+ * - Input validation runs before the platform capability check: an invalid path is `invalid` on every
+ *   platform, so callers never see a platform `not_supported` masking a malformed request;
  * - Non-Linux platforms (no `/proc`) fail explicitly with `not_supported` rather than fabricating data;
  * - Exited processes (`ENOENT`/`ESRCH`) are normal races and ignored; permission denials and other read
  *   failures are never treated as clean: persistent `EACCES`/`EPERM` (after confirming the PID still exists)
@@ -23,7 +25,7 @@
  * checked so symlink aliases are caught.
  */
 
-import type { NodePathUsage, NodePathUsageProcess } from '@helmx/protocol'
+import { targetPathShape, type NodePathUsage, type NodePathUsageProcess } from '@helmx/protocol'
 
 /** Injectable read-only filesystem interface (browser-safe; Node adapters wrap `node:fs/promises`). */
 export interface PathUsageIo {
@@ -138,6 +140,15 @@ export async function scanPathUsage(target: string, options: ScanPathUsageOption
   const maxReported = options.maxReported ?? 256
   const diagnostics = new Diagnostics(options.maxDiagnostics ?? 32)
 
+  // Boundary validation first: a malformed request (non-string, empty, NUL, relative, '.'/'..' segments)
+  // is `invalid` on every platform instead of being masked by the capability check below. The one
+  // exception is a Windows drive/UNC path on a win32 target: it is well-formed for that platform
+  // (never misreported as an invalid POSIX path, same rule as the Hub-side fabric) but unsupported.
+  const validated = validatePosixScanPath(target)
+  const windowsShaped =
+    platform === 'win32' && typeof target === 'string' && !target.includes('\u0000') && targetPathShape(target) === 'win32'
+  if (!validated.ok && !windowsShaped) return { ok: false, error: { code: 'invalid', message: validated.message } }
+
   if (platform !== 'linux') {
     return {
       ok: false,
@@ -147,9 +158,8 @@ export async function scanPathUsage(target: string, options: ScanPathUsageOption
       },
     }
   }
-  const validated = validatePosixScanPath(target)
-  if (!validated.ok) return { ok: false, error: { code: 'invalid', message: validated.message } }
-  const rawPath = validated.value
+  // Reached only with a validated POSIX path (the Windows-shape branch above returned not_supported).
+  const rawPath = validated.ok ? validated.value : target
 
   // Match against both rawPath and realpath(rawPath) so symlinked paths are not missed.
   const bases = new Set<string>([rawPath])

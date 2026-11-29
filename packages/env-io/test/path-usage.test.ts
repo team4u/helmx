@@ -263,6 +263,19 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
       assert.equal(r.error.code, 'not_supported')
       assert.ok(r.error.message.includes(platform))
     }
+    // Input validation precedes the capability check: a malformed path is `invalid` everywhere, while a
+    // Windows drive path is well-formed on win32 (reported as unsupported, never as an invalid POSIX path).
+    for (const bad of ['rel/x', '/a\0b', 'C:\\wt']) {
+      const r = await scanPathUsage(bad, { io: makeIo({ pids: {} }), platform: 'win32' })
+      assert.equal(r.ok, false)
+      if (r.ok) continue
+      assert.equal(r.error.code, bad === 'C:\\wt' ? 'not_supported' : 'invalid')
+    }
+    for (const platform of ['linux', 'darwin'] as const) {
+      const r = await scanPathUsage('relative/x', { io: makeIo({ pids: {} }), platform })
+      assert.equal(r.ok, false)
+      if (!r.ok) assert.equal(r.error.code, 'invalid')
+    }
   })
 
   it('rejects invalid target paths with invalid', { timeout: 60_000 }, async () => {

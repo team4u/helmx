@@ -197,8 +197,9 @@ test('createNodeDaemon: register and heartbeat include real health snapshots', {
 /**
  * Spawn a detached grandchild that writes to inherited stdout every 20ms and exits after 5s
  * (self-bounded so no orphan processes leak across test runs, yet long enough to outlast
- * abort/timeout kill windows while the runner waits on pipe drain); parent exits after 1s
- * leaving the grandchild holding the pipe fd open to simulate a wedged descendant hang.
+ * abort/timeout kill windows while the runner waits on pipe drain). The parent stays alive for
+ * 3s, i.e. past the kill windows, so the kill always targets a live tree root (on Windows
+ * `taskkill /T` needs the root alive to walk to descendants).
  */
 function makeOrphanProgram(pidFile: string): string {
   return [
@@ -208,7 +209,7 @@ function makeOrphanProgram(pidFile: string): string {
     "const child = cp.spawn(process.execPath, ['-e', childCode], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });",
     `if (child.pid) fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
     'child.unref();',
-    'setTimeout(() => {}, 1000);',
+    'setTimeout(() => {}, 3000);',
   ].join(' ');
 }
 
@@ -283,7 +284,12 @@ test('command timeout drain guard forces timeout settlement without hanging disp
     assert.equal(result.ok, false, 'should settle with failure');
     assert.equal(!result.ok && result.error.code, 'timeout', 'error code should be timeout');
     if (!result.ok) {
-      assert.match(result.error.message, /timed out after 1 seconds/);
+      // POSIX: the detached grandchild (own session) survives the process-group kill and keeps the inherited
+      // stdout open, so the node-side drain guard settles the call with its own message. Windows:
+      // `taskkill /T` terminates the whole tree including that grandchild, the pipes close at once, and the
+      // SDK's own timeout settles first (`timeout:1`). Both are explicit timeout failures.
+      if (process.platform === 'win32') assert.match(result.error.message, /^timeout:1$/);
+      else assert.match(result.error.message, /timed out after 1 seconds/);
     }
     assert.ok(elapsed < 10_000, `timeout should settle within drain grace period (actual ${elapsed}ms)`);
     const disposeStart = Date.now();

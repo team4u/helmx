@@ -8,8 +8,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
-import { exec as execCb } from 'node:child_process';
-import { deferred, sleep as delay, withTimeout } from '@helmx/test-kit';
+import { deferred, withTimeout } from '@helmx/test-kit';
+import { isProcessAlive } from '@helmx/env-io';
 import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
 import {
   createNodeEnvRpcServer,
@@ -102,9 +102,17 @@ test('envExec never leaks host HELMX_TOKEN into children while honoring managed 
   // genuinely when HELMX_TOKEN is present rather than passing only by deleting global env vars.
   const prevToken = process.env.HELMX_TOKEN;
   process.env.HELMX_TOKEN = 'host-secret-token-do-not-leak';
+  // Ordinary host variable standing in for the "host baseline": inherited by default, and the leak probe for
+  // `inheritEnv:false`. PATH cannot play that role on Windows, where libuv always re-adds PATH (and
+  // SYSTEMROOT/HOMEDRIVE/...) from the parent process when the env block lacks them (src/win/process.c).
+  const PROBE = 'NODE_TEST_HOST_BASELINE_PROBE';
+  const prevProbe = process.env[PROBE];
+  process.env[PROBE] = 'host-baseline-must-not-leak';
   t.after(() => {
     if (prevToken === undefined) delete process.env.HELMX_TOKEN;
     else process.env.HELMX_TOKEN = prevToken;
+    if (prevProbe === undefined) delete process.env[PROBE];
+    else process.env[PROBE] = prevProbe;
   });
 
   const dir = await tempDir('token-iso-');
@@ -121,7 +129,7 @@ test('envExec never leaks host HELMX_TOKEN into children while honoring managed 
   await server.envExec({
     execId: 't1-dump',
     command:
-      'node -e \'require("fs").writeFileSync("env-dump.json", JSON.stringify({token:process.env.HELMX_TOKEN??null,hub:process.env.HELMX_HUB_URL??null,hasPath:!!process.env.PATH,hasHome:!!process.env.HOME,data:process.env.HELMX_DATA_DIR??null}))\'',
+      'node -e \'require("fs").writeFileSync("env-dump.json", JSON.stringify({token:process.env.HELMX_TOKEN??null,hub:process.env.HELMX_HUB_URL??null,hasPath:!!process.env.PATH,hasHome:!!process.env.HOME,data:process.env.HELMX_DATA_DIR??null,probe:process.env.NODE_TEST_HOST_BASELINE_PROBE??null}))\'',
     timeout: 30,
   });
   const dump1 = JSON.parse(await fs.readFile(path.join(dir, 'env-dump.json'), 'utf8')) as {
@@ -130,12 +138,14 @@ test('envExec never leaks host HELMX_TOKEN into children while honoring managed 
     hasPath: boolean;
     hasHome: boolean;
     data: string | null;
+    probe: string | null;
   };
   assert.equal(dump1.token, null, 'host HELMX_TOKEN must not leak (SDK inheritEnv:true merges process.env by default)');
   assert.equal(dump1.hub, 'http://hub:3202');
   assert.equal(dump1.data, dir);
   assert.equal(dump1.hasPath, true, 'base PATH inherited');
   assert.equal(dump1.hasHome, true, 'base HOME inherited');
+  assert.equal(dump1.probe, 'host-baseline-must-not-leak', 'host baseline is inherited by default (control for the inheritEnv:false probe)');
 
   // 2) Explicit input.env HELMX_TOKEN (Hub-managed per-call injection): must pass through
   await server.envExec({
@@ -150,7 +160,7 @@ test('envExec never leaks host HELMX_TOKEN into children while honoring managed 
   // 3) inheritEnv:false: passes only shellEnv + input.env without host baseline
   await server.envExec({
     execId: 't3',
-    command: 'node -e \'require("fs").writeFileSync("env-dump3.json", JSON.stringify({hasPath:!!process.env.PATH,hub:process.env.HELMX_HUB_URL??null,custom:process.env.MY_VAR??null}))\'',
+    command: 'node -e \'require("fs").writeFileSync("env-dump3.json", JSON.stringify({hasPath:!!process.env.PATH,hub:process.env.HELMX_HUB_URL??null,custom:process.env.MY_VAR??null,probe:process.env.NODE_TEST_HOST_BASELINE_PROBE??null}))\'',
     env: { MY_VAR: 'yes' },
     inheritEnv: false,
     timeout: 30,
@@ -159,8 +169,14 @@ test('envExec never leaks host HELMX_TOKEN into children while honoring managed 
     hasPath: boolean;
     hub: string | null;
     custom: string | null;
+    probe: string | null;
   };
-  assert.equal(dump3.hasPath, false, 'inheritEnv:false omits host PATH');
+  // PATH is only a meaningful probe on POSIX: libuv re-inserts the mandatory system variables (PATH,
+  // SYSTEMROOT, HOMEDRIVE, ...) of the parent into any child env block lacking them on Windows, so PATH
+  // presence there is a platform fact rather than a leak. The host baseline exclusion itself is proven by
+  // the ordinary probe variable on every platform.
+  if (process.platform !== 'win32') assert.equal(dump3.hasPath, false, 'inheritEnv:false omits host PATH');
+  assert.equal(dump3.probe, null, 'inheritEnv:false must not leak the host environment baseline');
   assert.equal(dump3.hub, 'http://hub:3202', 'shellEnv still injected');
   assert.equal(dump3.custom, 'yes', 'input.env injected');
 });
@@ -237,10 +253,25 @@ test('maxOutputChunkChars=1 with emoji advances every step and finishes without 
 
 test('onExecOutput callback throwing kills process tree immediately with callback_error', { timeout: 60_000 }, async (t) => {
   const dir = await tempDir('cb-err-');
+  // Long-lived descendant below the shell (bash -> node parent -> node grandchild) holding the inherited
+  // stdout open, the former `sleep 55`. Its real OS pid is reported on stdout before the sink throws, so
+  // liveness is checked with `process.kill(pid, 0)` on every platform (`pgrep` is not available on Windows).
+  await fs.writeFile(
+    path.join(dir, 'holder.js'),
+    [
+      "const cp = require('node:child_process');",
+      "const grandchild = cp.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 55000)'], { stdio: ['ignore', 'inherit', 'inherit'] });",
+      'grandchild.once(\'error\', () => {});',
+      'process.stdout.write(`GRANDCHILD_PID=${grandchild.pid}\\n`);',
+      'setTimeout(() => {}, 55000);',
+    ].join(' '),
+  );
+  let captured = '';
   const server = createNodeEnvRpcServer({
     defaultCwd: dir,
     // Throw on the first callback because multi-line echo output often coalesces into one chunk.
-    onExecOutput: () => {
+    onExecOutput: (event) => {
+      captured += event.text;
       throw new Error('sink exploded');
     },
   });
@@ -254,7 +285,7 @@ test('onExecOutput callback throwing kills process tree immediately with callbac
   const start = Date.now();
   const r = await server.envExec({
     execId: 'c2',
-    command: 'echo line1 && echo line2 && sleep 55',
+    command: 'node holder.js',
     timeout: 60,
   });
   const elapsed = Date.now() - start;
@@ -263,16 +294,11 @@ test('onExecOutput callback throwing kills process tree immediately with callbac
   assert.match(!r.ok ? r.error.message : '', /sink exploded/);
   assert.ok(elapsed < 10_000, `callback failure should kill process tree immediately (actual ${elapsed}ms)`);
   assert.equal(server.getActiveExecCount(), 0, 'cancelled process must leave no active entry');
-  // Orphan guard: exact `^sleep 55$` match (without `-f` self-matching pgrep command lines) after kill grace.
-  await delay(50);
-  const countLeftover = (): Promise<number> =>
-    new Promise<number>((resolve) => {
-      execCb('pgrep -f "^sleep 55$" | grep -cv pgrep || true', (error, stdout) => {
-        resolve(error ? -1 : Number.parseInt((stdout || '0').trim(), 10));
-      });
-    });
-  await waitFor(async () => (await countLeftover()) === 0, 2_000, 'no orphan sleep process remains after killTree');
-  assert.equal(await countLeftover(), 0, 'no orphan sleep process should remain after killTree');
+  // Orphan guard: the grandchild (process-group member on POSIX, tree member on Windows) must be gone.
+  const grandchildPid = Number(/GRANDCHILD_PID=(\d+)/.exec(captured)?.[1]);
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0, `grandchild pid must be captured before the sink throws (got ${JSON.stringify(captured)})`);
+  await waitFor(() => !isProcessAlive(grandchildPid), 2_000, 'no orphan descendant remains after killTree');
+  assert.equal(isProcessAlive(grandchildPid), false, 'no orphan descendant should remain after killTree');
 });
 
 // ---------------------------------------------------------------------------

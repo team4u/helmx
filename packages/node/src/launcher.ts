@@ -59,6 +59,25 @@ function parseReadyMessage(
 }
 
 /**
+ * Open the daemon log for appending, refusing directories explicitly: POSIX fails at `open` (EISDIR), but
+ * Windows opens a directory handle without error and only the later reads/writes fail, which would launch
+ * the daemon with a silently broken stdout/stderr. Closing the handle before throwing keeps no fd leaking.
+ */
+async function openDaemonLog(logFile: string): Promise<fsp.FileHandle> {
+  let handle: fsp.FileHandle | undefined;
+  try {
+    handle = await fsp.open(logFile, 'a');
+    if ((await handle.stat()).isDirectory()) {
+      throw Object.assign(new Error(`EISDIR: illegal operation on a directory, open '${logFile}'`), { code: 'EISDIR' });
+    }
+    return handle;
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    throw new Error(`failed to open log file (${logFile}): ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
  * Default detached daemon spawner:
  * 1. Opens `node.log` explicitly (never launches with a broken fd);
  * 2. Spawns detached with `stdio = ['ignore', logFd, logFd, 'ipc']` (token never in argv/env);
@@ -79,13 +98,7 @@ export async function defaultSpawnDaemon(options: {
   const readyTimeoutMs = options.readyTimeoutMs ?? READY_TIMEOUT_MS;
   await fsp.mkdir(dataDir, { recursive: true });
   const logFile = logPathOf(dataDir);
-
-  let logHandle: fsp.FileHandle;
-  try {
-    logHandle = await fsp.open(logFile, 'a');
-  } catch (error) {
-    throw new Error(`failed to open log file (${logFile}): ${error instanceof Error ? error.message : String(error)}`);
-  }
+  const logHandle = await openDaemonLog(logFile);
 
   let child: ReturnType<typeof spawn>;
   try {
