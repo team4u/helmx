@@ -7,18 +7,32 @@
  *   subprocess/global mutation). Runs in persistent `--test-isolation=none` workers.
  * - `dom-shared`: happy-dom / React DOM / client-compile tests without destructive
  *   DOM global redefinitions (`document`/`window`/`navigator`), `GlobalRegistrator.unregister`,
- *   `mock.timers`, or backend subprocess/SQLite/KernelRuntime/createHelmx usage. Runs in
- *   persistent workers with `dom-shard-preload.mjs` + inter-file DOM/console/Notification/env/mock reset.
- * - `node-shared`: Node tests using isolated temp dirs, SQLite, ephemeral HTTP/net,
- *   `KernelRuntime`, `createHelmx`, `@helmx/plugin-build`, per-key `process.env` mutations,
- *   `mock.method`, `console.error/warn/log` overrides, `globalThis.fetch` overrides, or
- *   positive child-PID `process.kill(childPid, sig)` (without full `process.env = ...`,
- *   `process.chdir`, `process.argv`, `process.exit`, self/PGID `process.kill`,
- *   `process.stdin/stdout/stderr`, unpaired `process.on`, other `globalThis` writes,
- *   `mock.timers`, or `worker_threads`/`cluster`). Runs in persistent `--test-isolation=none`
- *   workers with inter-file `process.env`, `mock.restoreAll()`, `console`, and `fetch` reset.
+ *   `mock.timers`, or backend subprocess/SQLite/HTTP server usage. Runs in persistent workers
+ *   with `dom-shard-preload.mjs` + inter-file DOM/console/Notification/env/mock reset.
+ * - `node-shared`: Node tests using isolated temp dirs, SQLite, ephemeral HTTP/net, per-key
+ *   `process.env` mutations, `mock.method`, `console.error/warn/log` overrides,
+ *   `globalThis.fetch` overrides, or positive child-PID `process.kill(childPid, sig)` (without
+ *   full `process.env = ...`, `process.chdir`, `process.argv`, `process.exit`, self/PGID
+ *   `process.kill`, `process.stdin/stdout/stderr`, unpaired `process.on`, other `globalThis`
+ *   writes, `mock.timers`, or `worker_threads`/`cluster`). Runs in persistent
+ *   `--test-isolation=none` workers with inter-file `process.env`, `mock.restoreAll()`,
+ *   `console`, and `fetch` reset.
  * - `isolated`: remaining files (or files containing `// @test-isolation: process`) that
  *   genuinely require dedicated OS process isolation.
+ *
+ * Signals come from three places, most preferred first:
+ *   1. module imports — generic Node/DOM knowledge (`node:sqlite`, `node:http`, `node:fs` write
+ *      functions, `node:child_process`, `worker_threads`, happy-dom, `@helmx/plugin-build`);
+ *   2. structural patterns — global/DOM/process mutations, `process.kill` / `process.on`, the
+ *      `node:test` mock API, and the few generic Node calls imports cannot see (`createServer`,
+ *      `listen`, `createRequire`);
+ *   3. explicit leading-comment directives by the test author where static analysis cannot see
+ *      the effect: `// @test-isolation: process` (native child process) and
+ *      `// @test-pool: dom-shared | node-shared | isolated` (the file needs that pool's
+ *      environment because, e.g., a product API imported via `../src` opens SQLite or spawns
+ *      worker threads internally).
+ * Product API names (`createHelmx`, `runWorkflow`, ...) are deliberately NOT hardcoded here:
+ * the classifier never follows imports into `src/`, so the test file declares the pool itself.
  *
  * When pass-through args explicitly set semantics-sensitive switches like
  * `--test-isolation` / `--test-reporter` / `--test-name-pattern` / `--test-concurrency`,
@@ -27,12 +41,50 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-export const TEST_POOL_CACHE_SCHEMA_VERSION = 5;
+export const TEST_POOL_CACHE_SCHEMA_VERSION = 6;
 export const DEFAULT_PURITY_CACHE_REL = path.join('node_modules', '.cache', 'helmx-test-purity-cache.json');
 
+/** @typedef {'pure' | 'dom-shared' | 'node-shared' | 'isolated'} TestPool */
+
+/** The four execution pools in header order. @type {readonly TestPool[]} */
+export const TEST_POOLS = Object.freeze(['pure', 'dom-shared', 'node-shared', 'isolated']);
+
+/** `@test-pool:` accepts every pool but `pure`: an annotation adds a signal, it never relaxes one. @type {readonly TestPool[]} */
+export const TEST_POOL_ANNOTATION_POOLS = Object.freeze(TEST_POOLS.filter((pool) => pool !== 'pure'));
+
+/**
+ * Launch priority when shard weights tie, and the scan order when spare permits expand a pool:
+ * the costliest process environment (process spawn, DOM preload) starts first.
+ */
+const POOL_LAUNCH_PRIORITY = /** @type {readonly TestPool[]} */ (Object.freeze(['isolated', 'node-shared', 'dom-shared', 'pure']));
+const POOL_TIEBREAK_ORDER = Object.freeze(Object.fromEntries(POOL_LAUNCH_PRIORITY.map((pool, idx) => [pool, idx])));
+
+/**
+ * Shard sizing per pool in `planFourPoolSchedule`: a pool is cut into
+ * `ceil(weight / max(targetShardWeight, minShardWeight))` shards, at most
+ * `ceil(files / maxFilesPerShard)` and never more than the worker budget. Pure files are tiny and
+ * share one process, so they pack; every other pool keeps single-file shards so heavy files never
+ * queue behind each other inside one worker.
+ */
+const POOL_SHARD_POLICY = /** @type {Readonly<Record<TestPool, { minShardWeight: number, maxFilesPerShard: number }>>} */ (Object.freeze({
+  pure: { minShardWeight: 3_000, maxFilesPerShard: 8 },
+  'dom-shared': { minShardWeight: 2_000, maxFilesPerShard: 1 },
+  'node-shared': { minShardWeight: 2_000, maxFilesPerShard: 1 },
+  isolated: { minShardWeight: 1_500, maxFilesPerShard: 1 },
+}));
+
+const REASON_PRAGMA_ISOLATION_PROCESS = 'pragma:test-isolation:process';
+const REASON_PROCESS_KILL_SELF = 'process.kill:self';
+
+/**
+ * Isolated reasons that must keep Node's `--test-isolation=process` child process rather than
+ * running directly under `--test-isolation=none` inside a dedicated single-file OS process.
+ * Must match the reason strings `analyzeTestSourcePurity` emits for the pragma, self-signaling
+ * `process.kill(process.pid, ...)`, and `process.exit` / `process.on` / `process.once`.
+ */
 const NATIVE_PROCESS_ISOLATION_REASONS = new Set([
-  'pragma:test-isolation:process',
-  'process.kill:self',
+  REASON_PRAGMA_ISOLATION_PROCESS,
+  REASON_PROCESS_KILL_SELF,
   'process.exit',
   'process.on',
   'process.once',
@@ -50,40 +102,55 @@ export function requiresNativeProcessIsolation(reasons) {
 }
 
 const ISOLATION_PROCESS_PRAGMA_RE = /@test-isolation\s*:\s*process\b/;
+/** Matches `@test-pool:<value>` inside one comment line; an empty value is a malformed directive, not a silent no-op. */
+const TEST_POOL_ANNOTATION_RE = /@test-pool\b[ \t]*:[ \t]*([^\s]*)/g;
+
+/** Reason bucket each `@test-pool:` value feeds (same mixing rules as every other signal). */
+const TEST_POOL_ANNOTATION_SIGNAL = /** @type {const} */ ({
+  'dom-shared': 'domReasons',
+  'node-shared': 'nodeBackendReasons',
+  isolated: 'strictIsolatedReasons',
+});
 
 /**
- * Match `@test-isolation: process` only inside leading comments at the top of a test file
- * (before the first non-comment statement), so fixture strings inside tests like
- * `build-runner.test.ts` never self-classify as isolated.
+ * Read directives from the leading comments of a test file (before its first non-comment
+ * statement), so fixture strings inside tests like `build-runner.test.ts` never self-classify.
+ * @param {string} source
+ * @returns {{ isolationProcess: boolean, testPools: string[] }}
  */
-function hasLeadingIsolationProcessPragma(source) {
+function readLeadingDirectives(source) {
   let idx = source.charCodeAt(0) === 0xfeff ? 1 : 0;
   if (source.startsWith('#!', idx)) {
     const nl = source.indexOf('\n', idx);
-    if (nl === -1) return false;
+    if (nl === -1) return { isolationProcess: false, testPools: [] };
     idx = nl + 1;
   }
+  let isolationProcess = false;
+  /** @type {string[]} */
+  const testPools = [];
+  const onComment = (text) => {
+    if (ISOLATION_PROCESS_PRAGMA_RE.test(text)) isolationProcess = true;
+    for (const match of text.matchAll(TEST_POOL_ANNOTATION_RE)) testPools.push(match[1]);
+  };
   while (idx < source.length) {
     while (idx < source.length && /\s/.test(source[idx])) idx += 1;
     if (source.startsWith('//', idx)) {
       const nl = source.indexOf('\n', idx + 2);
-      const comment = nl === -1 ? source.slice(idx + 2) : source.slice(idx + 2, nl);
-      if (ISOLATION_PROCESS_PRAGMA_RE.test(comment)) return true;
-      if (nl === -1) return false;
+      onComment(nl === -1 ? source.slice(idx + 2) : source.slice(idx + 2, nl));
+      if (nl === -1) break;
       idx = nl + 1;
       continue;
     }
     if (source.startsWith('/*', idx)) {
       const end = source.indexOf('*/', idx + 2);
-      const comment = end === -1 ? source.slice(idx + 2) : source.slice(idx + 2, end);
-      if (ISOLATION_PROCESS_PRAGMA_RE.test(comment)) return true;
-      if (end === -1) return false;
+      onComment(end === -1 ? source.slice(idx + 2) : source.slice(idx + 2, end));
+      if (end === -1) break;
       idx = end + 2;
       continue;
     }
     break;
   }
-  return false;
+  return { isolationProcess, testPools };
 }
 
 const WORKER_MODULE_PREFIXES = [
@@ -121,7 +188,14 @@ const NODE_BACKEND_MODULE_PREFIXES = [
 
 const PLUGIN_BUILD_MODULE_PREFIX = '@helmx/plugin-build';
 
-const FS_WRITE_IMPORTS = new Set([
+/**
+ * `node:fs` write functions, matched by bare name (same-named import, bare call, or member call).
+ * `open`/`openSync` collide with ordinary domain APIs (`modal.open()`), so a member call counts
+ * only on an fs namespace receiver and a bare call only via its fs import.
+ */
+const FS_NAMESPACE_ONLY_WRITE_METHODS = new Set(['open', 'openSync']);
+
+const FS_WRITE_METHODS = new Set([
   'writeFile',
   'writeFileSync',
   'appendFile',
@@ -149,12 +223,8 @@ const FS_WRITE_IMPORTS = new Set([
   'truncate',
   'truncateSync',
   'createWriteStream',
-  'open',
-  'openSync',
+  ...FS_NAMESPACE_ONLY_WRITE_METHODS,
 ]);
-
-// Method names on non-fs receivers that collide with ordinary domain APIs (`modal.open()`).
-const FS_NAMESPACE_ONLY_METHODS = new Set(['open']);
 
 const SUBPROCESS_CALL_NAMES = new Set([
   'spawn',
@@ -166,16 +236,11 @@ const SUBPROCESS_CALL_NAMES = new Set([
   'fork',
 ]);
 
-const NODE_BACKEND_CALLS = new Set([
-  'createServer',
-  'listen',
-  'KernelRuntime',
-  'createHelmx',
-  'DatabaseSync',
-  'runWorkflow',
-]);
+/** Generic Node calls imports cannot see (a server factory re-exported from `../src`): any receiver counts. */
+const NODE_BACKEND_API_CALLS = new Set(['createServer', 'listen']);
 
-const NODE_BACKEND_CONSTRUCTORS = new Set(['KernelRuntime', 'DatabaseSync']);
+/** Runtime module loading reads from disk, so such files need the `node-shared` worker resets. */
+const RUNTIME_MODULE_LOAD_CALLS = new Set(['createRequire']);
 
 const PROCESS_STRICT_PROPS = new Set([
   'stdin',
@@ -185,16 +250,21 @@ const PROCESS_STRICT_PROPS = new Set([
   'stderr',
 ]);
 
-const MUTATED_GLOBAL_IDENTIFIERS = new Set([
-  'setTimeout',
-  'setInterval',
-  'clearTimeout',
-  'clearInterval',
-  'setImmediate',
-  'console',
-]);
+/** Global timer functions: an override leaks pending timers across files, so it is isolated like `process.stdin`. */
+const TIMER_GLOBALS = Object.freeze(['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'setImmediate']);
 
+/** Globals whose whole-object reassignment (`console = ...`, `setTimeout = ...`) is process-wide → isolated. */
+const MUTATED_GLOBAL_IDENTIFIERS = new Set([...TIMER_GLOBALS, 'console']);
+
+/**
+ * Globals the shared workers restore between files; a test may override them and still share a
+ * worker. Must stay a subset of what `shard-worker.mjs` / `dom-shard-preload.mjs` restore (both
+ * reset console `error`/`warn`/`log`; the DOM preload additionally restores `setInterval` /
+ * `clearInterval`, which is why only those two timer globals are tolerated on DOM files via
+ * `globalThis.<name> = ...`).
+ */
 const RESTORED_CONSOLE_METHODS = new Set(['error', 'warn', 'log']);
+const DOM_RESTORED_TIMER_GLOBALS = new Set(['setInterval', 'clearInterval']);
 
 const DESTRUCTIVE_DOM_GLOBAL_PROPS = new Set(['window', 'document', 'navigator']);
 
@@ -203,6 +273,13 @@ const DOM_SAFE_GLOBAL_PROPS = new Set([
   'IS_REACT_ACT_ENVIRONMENT',
   'ResizeObserver',
 ]);
+
+/**
+ * `node:test` mock API reached as `<ctx>.mock.<member>` or `mock.<member>` (named import).
+ * `mock.timers` swaps the global timer functions for the whole process → isolated;
+ * `mock.method` is undone by the workers' `mock.restoreAll()` → `node-shared`.
+ */
+const MOCK_MEMBER_EFFECT = /** @type {const} */ ({ timers: 'strictIsolatedReasons', method: 'nodeFsReasons' });
 
 function isDomSafeGlobalProp(name) {
   return typeof name === 'string' && (DOM_SAFE_GLOBAL_PROPS.has(name) || name.startsWith('__helmx_shared_'));
@@ -267,6 +344,25 @@ function isProcessEnvMemberExpr(ts, node) {
     return isProcessPropExpr(ts, cur.expression, 'env');
   }
   return false;
+}
+
+function isFsNamespaceReceiver(ts, host, fsNamespaces) {
+  return Boolean(host && ts.isIdentifier(host) && fsNamespaces.has(host.text));
+}
+
+/** Whether a call named `method` on `host` (`null` for a bare call) writes to disk. */
+function isFsWriteCall(ts, method, host, fsNamespaces) {
+  if (!FS_WRITE_METHODS.has(method)) return false;
+  return !FS_NAMESPACE_ONLY_WRITE_METHODS.has(method) || isFsNamespaceReceiver(ts, host, fsNamespaces);
+}
+
+/** The `node:test` mock member (`timers` / `method`) accessed on `obj`, or null when `obj` is not a mock API. */
+function mockApiMember(ts, obj, prop) {
+  if (typeof prop !== 'string' || !Object.hasOwn(MOCK_MEMBER_EFFECT, prop)) return null;
+  const isMockObject =
+    (ts.isPropertyAccessExpression(obj) && obj.name.text === 'mock') ||
+    Boolean(obj && ts.isIdentifier(obj) && obj.text === 'mock');
+  return isMockObject ? prop : null;
 }
 
 function isDomSafeGlobalObjectLiteral(ts, node) {
@@ -476,13 +572,24 @@ export function resolveRelativeTestHelper(fromFile, specifier) {
 function resolvePoolFromSignals(signals) {
   if (signals.strictIsolatedReasons.length > 0) return 'isolated';
   if (signals.domReasons.length > 0) {
-    // Files mixing DOM with backend subprocesses / SQLite / HTTP servers / KernelRuntime stay isolated.
+    // Files mixing DOM with backend subprocesses / SQLite / HTTP servers stay isolated.
     if (signals.nodeBackendReasons.length > 0) return 'isolated';
     return 'dom-shared';
   }
   if (signals.nodeGlobalReasons.length > 0) return 'isolated';
   if (signals.nodeBackendReasons.length > 0 || signals.nodeFsReasons.length > 0) return 'node-shared';
   return 'pure';
+}
+
+/** @returns {Record<'strictIsolatedReasons' | 'domReasons' | 'nodeBackendReasons' | 'nodeFsReasons' | 'nodeGlobalReasons', Set<string>>} */
+function emptySignalSets() {
+  return {
+    strictIsolatedReasons: new Set(),
+    domReasons: new Set(),
+    nodeBackendReasons: new Set(),
+    nodeFsReasons: new Set(),
+    nodeGlobalReasons: new Set(),
+  };
 }
 
 /**
@@ -503,28 +610,21 @@ export function analyzeTestSourcePurity(
   resolveHelper = undefined,
   visited = new Set(),
 ) {
-  if (visited.has(filePath)) {
-    return {
-      pure: true,
-      pool: 'pure',
-      reasons: [],
-      strictIsolatedReasons: [],
-      domReasons: [],
-      nodeBackendReasons: [],
-      nodeFsReasons: [],
-      nodeGlobalReasons: [],
-    };
-  }
+  const sets = emptySignalSets();
+  if (visited.has(filePath)) return emitAnalysis(sets);
   visited.add(filePath);
 
-  const strictIsolated = new Set();
-  const dom = new Set();
-  const nodeBackend = new Set();
-  const nodeFs = new Set();
-  const nodeGlobal = new Set();
+  const { strictIsolatedReasons: strictIsolated, domReasons: dom, nodeBackendReasons: nodeBackend, nodeFsReasons: nodeFs, nodeGlobalReasons: nodeGlobal } = sets;
 
-  if (hasLeadingIsolationProcessPragma(source)) {
-    strictIsolated.add('pragma:test-isolation:process');
+  const directives = readLeadingDirectives(source);
+  if (directives.isolationProcess) strictIsolated.add(REASON_PRAGMA_ISOLATION_PROCESS);
+  for (const pool of directives.testPools) {
+    if (!TEST_POOL_ANNOTATION_POOLS.includes(/** @type {TestPool} */ (pool))) {
+      throw new Error(
+        `[test-sharding] ${filePath}: @test-pool only adds a signal; expected ${TEST_POOL_ANNOTATION_POOLS.join(' | ')}, got "${pool}"`,
+      );
+    }
+    sets[TEST_POOL_ANNOTATION_SIGNAL[pool]].add(`annotation:test-pool:${pool}`);
   }
 
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
@@ -536,11 +636,9 @@ export function analyzeTestSourcePurity(
     const helper = resolveHelper(filePath, specifier);
     if (!helper) return;
     const sub = analyzeTestSourcePurity(ts, helper.path, helper.source, resolveHelper, visited);
-    for (const r of sub.strictIsolatedReasons) strictIsolated.add(r);
-    for (const r of sub.domReasons) dom.add(r);
-    for (const r of sub.nodeBackendReasons) nodeBackend.add(r);
-    for (const r of sub.nodeFsReasons) nodeFs.add(r);
-    for (const r of sub.nodeGlobalReasons) nodeGlobal.add(r);
+    for (const name of Object.keys(sets)) {
+      for (const reason of sub[name]) sets[name].add(reason);
+    }
   };
 
   const checkMutatedTarget = (targetExpr, contextLabel, callNode) => {
@@ -602,7 +700,7 @@ export function analyzeTestSourcePurity(
         for (const el of nb.elements) {
           if (el.isTypeOnly) continue;
           const importedName = (el.propertyName ?? el.name).text;
-          if (FS_WRITE_IMPORTS.has(importedName)) {
+          if (FS_WRITE_METHODS.has(importedName)) {
             nodeFs.add(`import-fs:${importedName}`);
           }
         }
@@ -626,25 +724,8 @@ export function analyzeTestSourcePurity(
           strictIsolated.add(`process.${prop}`);
         }
       }
-      if (
-        ts.isPropertyAccessExpression(node) &&
-        (prop === 'timers' || prop === 'method') &&
-        ts.isPropertyAccessExpression(obj) &&
-        obj.name.text === 'mock'
-      ) {
-        if (prop === 'method') nodeFs.add('mock.method');
-        else strictIsolated.add(`mock.${prop}`);
-      }
-      if (
-        ts.isPropertyAccessExpression(node) &&
-        (prop === 'timers' || prop === 'method') &&
-        obj &&
-        ts.isIdentifier(obj) &&
-        obj.text === 'mock'
-      ) {
-        if (prop === 'method') nodeFs.add('mock.method');
-        else strictIsolated.add(`mock.${prop}`);
-      }
+      const mockMember = mockApiMember(ts, obj, prop);
+      if (mockMember) sets[MOCK_MEMBER_EFFECT[mockMember]].add(`mock.${mockMember}`);
     }
 
     if (ts.isDeleteExpression(node)) {
@@ -699,7 +780,7 @@ export function analyzeTestSourcePurity(
             dom.add('global:globalThis[CLIENT_SHARED_GLOBALS]');
           } else if (prop === 'fetch') {
             nodeFs.add('assign:globalThis.fetch');
-          } else if (prop === 'setInterval' || prop === 'clearInterval') {
+          } else if (prop && DOM_RESTORED_TIMER_GLOBALS.has(prop)) {
             // Reset between `dom-shared` files by dom-shard-preload; non-DOM files still isolate via `nodeGlobal`.
             nodeGlobal.add(`assign:globalThis.${prop}`);
           } else if (prop && (DESTRUCTIVE_DOM_GLOBAL_PROPS.has(prop) || MUTATED_GLOBAL_IDENTIFIERS.has(prop))) {
@@ -750,13 +831,9 @@ export function analyzeTestSourcePurity(
         }
         if (bindings.cpExecBindings.has(callee.text) || (bindings.importsChildProcess && SUBPROCESS_CALL_NAMES.has(callee.text))) {
           nodeBackend.add(`call:${callee.text}`);
-        } else if (NODE_BACKEND_CALLS.has(callee.text)) {
+        } else if (NODE_BACKEND_API_CALLS.has(callee.text)) {
           nodeBackend.add(`call:${callee.text}`);
-        } else if (
-          FS_WRITE_IMPORTS.has(callee.text) ||
-          callee.text === 'compilePluginClientModule' ||
-          callee.text === 'createRequire'
-        ) {
+        } else if (isFsWriteCall(ts, callee.text, null, bindings.fsNamespaces) || RUNTIME_MODULE_LOAD_CALLS.has(callee.text)) {
           nodeFs.add(`call:${callee.text}`);
         }
       } else if (callee && ts.isPropertyAccessExpression(callee)) {
@@ -774,7 +851,7 @@ export function analyzeTestSourcePurity(
             if (sigArg && ts.isNumericLiteral(sigArg) && sigArg.text === '0') {
               nodeFs.add('process.kill:probe');
             } else if (isSelfPidTarget(ts, targetArg, bindings.selfPidBindings)) {
-              strictIsolated.add('process.kill:self');
+              strictIsolated.add(REASON_PROCESS_KILL_SELF);
             } else if (!isUnsafeProcessKillTarget(ts, targetArg, bindings.unsafePidBindings)) {
               nodeBackend.add('process.kill:child');
             } else {
@@ -805,13 +882,9 @@ export function analyzeTestSourcePurity(
           }
         } else if (SUBPROCESS_CALL_NAMES.has(method) && method !== 'fork') {
           nodeBackend.add(`call:${method}`);
-        } else if (NODE_BACKEND_CALLS.has(method)) {
+        } else if (NODE_BACKEND_API_CALLS.has(method)) {
           nodeBackend.add(`call:${method}`);
-        } else if (FS_WRITE_IMPORTS.has(method)) {
-          if (!FS_NAMESPACE_ONLY_METHODS.has(method) || (host && ts.isIdentifier(host) && bindings.fsNamespaces.has(host.text))) {
-            nodeFs.add(`call:${method}`);
-          }
-        } else if (method === 'compilePluginClientModule' || method === 'createRequire') {
+        } else if (isFsWriteCall(ts, method, host, bindings.fsNamespaces) || RUNTIME_MODULE_LOAD_CALLS.has(method)) {
           nodeFs.add(`call:${method}`);
         }
 
@@ -832,10 +905,7 @@ export function analyzeTestSourcePurity(
 
     if (ts.isNewExpression(node)) {
       const cls = unwrapExpr(ts, node.expression);
-      if (cls && ts.isIdentifier(cls)) {
-        if (cls.text === 'Worker') strictIsolated.add('new:Worker');
-        else if (NODE_BACKEND_CONSTRUCTORS.has(cls.text)) nodeBackend.add(`new:${cls.text}`);
-      }
+      if (cls && ts.isIdentifier(cls) && cls.text === 'Worker') strictIsolated.add('new:Worker');
     }
 
     ts.forEachChild(node, visit);
@@ -843,12 +913,18 @@ export function analyzeTestSourcePurity(
 
   visit(sourceFile);
 
+  return emitAnalysis(sets);
+}
+
+/** Freeze the signal sets into the sorted reason lists the pool resolver and the cache consume. */
+function emitAnalysis(sets) {
+  /** @type {{ strictIsolatedReasons: string[], domReasons: string[], nodeBackendReasons: string[], nodeFsReasons: string[], nodeGlobalReasons: string[] }} */
   const signals = {
-    strictIsolatedReasons: [...strictIsolated].sort(),
-    domReasons: [...dom].sort(),
-    nodeBackendReasons: [...nodeBackend].sort(),
-    nodeFsReasons: [...nodeFs].sort(),
-    nodeGlobalReasons: [...nodeGlobal].sort(),
+    strictIsolatedReasons: [...sets.strictIsolatedReasons].sort(),
+    domReasons: [...sets.domReasons].sort(),
+    nodeBackendReasons: [...sets.nodeBackendReasons].sort(),
+    nodeFsReasons: [...sets.nodeFsReasons].sort(),
+    nodeGlobalReasons: [...sets.nodeGlobalReasons].sort(),
   };
   const pool = resolvePoolFromSignals(signals);
   const reasons = [
@@ -1135,12 +1211,7 @@ export function partitionFilesForSharding({
   return { pureFiles, isolatedFiles, shards };
 }
 
-const POOL_TIEBREAK_ORDER = {
-  isolated: 0,
-  'node-shared': 1,
-  'dom-shared': 2,
-  pure: 3,
-};
+const sumWeight = (files, weightFn) => files.reduce((s, f) => s + Math.max(1, weightFn(f)), 0);
 
 /**
  * Partition test files across the 4 pools and generate concurrent `permits: 1` LPT execution
@@ -1175,13 +1246,7 @@ export function planFourPoolSchedule({
     return tsInstance;
   };
 
-  /** @type {{ pure: string[], 'dom-shared': string[], 'node-shared': string[], isolated: string[] }} */
-  const pools = {
-    pure: [],
-    'dom-shared': [],
-    'node-shared': [],
-    isolated: [],
-  };
+  const pools = /** @type {Record<TestPool, string[]>} */ (Object.fromEntries(TEST_POOLS.map((pool) => [pool, []])));
 
   /** @type {string[]} */
   const processIsolatedFiles = [];
@@ -1212,46 +1277,36 @@ export function planFourPoolSchedule({
   }
 
   const budget = Math.max(1, Math.floor(workerBudget));
-  const poolWeights = {
-    pure: pools.pure.reduce((s, f) => s + Math.max(1, weightFn(f)), 0),
-    'dom-shared': pools['dom-shared'].reduce((s, f) => s + Math.max(1, weightFn(f)), 0),
-    'node-shared': pools['node-shared'].reduce((s, f) => s + Math.max(1, weightFn(f)), 0),
-    isolated: pools.isolated.reduce((s, f) => s + Math.max(1, weightFn(f)), 0),
-  };
-  const totalWeight =
-    poolWeights.pure + poolWeights['dom-shared'] + poolWeights['node-shared'] + poolWeights.isolated;
-
+  const poolWeights = /** @type {Record<TestPool, number>} */ (
+    Object.fromEntries(TEST_POOLS.map((pool) => [pool, sumWeight(pools[pool], weightFn)]))
+  );
+  const totalWeight = Object.values(poolWeights).reduce((s, w) => s + w, 0);
   const targetShardWeight = Math.max(1_500, totalWeight / Math.max(1, budget));
 
-  const maxShardsByPool = {
-    pure: pools.pure.length === 0 ? 0 : Math.min(budget, Math.max(1, Math.ceil(pools.pure.length / 8))),
-    'dom-shared': pools['dom-shared'].length === 0 ? 0 : Math.min(pools['dom-shared'].length, budget),
-    'node-shared': pools['node-shared'].length === 0 ? 0 : Math.min(pools['node-shared'].length, budget),
-    isolated: pools.isolated.length === 0 ? 0 : Math.min(pools.isolated.length, budget),
-  };
+  const maxShardsByPool = /** @type {Record<TestPool, number>} */ (
+    Object.fromEntries(
+      TEST_POOLS.map((pool) => [
+        pool,
+        pools[pool].length === 0
+          ? 0
+          : Math.min(budget, Math.max(1, Math.ceil(pools[pool].length / POOL_SHARD_POLICY[pool].maxFilesPerShard))),
+      ]),
+    )
+  );
 
-  const minWeightByPool = {
-    pure: 3_000,
-    'dom-shared': 2_000,
-    'node-shared': 2_000,
-    isolated: 1_500,
-  };
-
-  /** @type {Record<'pure' | 'dom-shared' | 'node-shared' | 'isolated', number>} */
-  const shardCounts = { pure: 0, 'dom-shared': 0, 'node-shared': 0, isolated: 0 };
-  for (const pool of /** @type {const} */ (['pure', 'dom-shared', 'node-shared', 'isolated'])) {
+  const shardCounts = /** @type {Record<TestPool, number>} */ (Object.fromEntries(TEST_POOLS.map((pool) => [pool, 0])));
+  for (const pool of TEST_POOLS) {
     if (pools[pool].length === 0) continue;
-    const desired = Math.ceil(poolWeights[pool] / Math.max(targetShardWeight, minWeightByPool[pool]));
+    const desired = Math.ceil(poolWeights[pool] / Math.max(targetShardWeight, POOL_SHARD_POLICY[pool].minShardWeight));
     shardCounts[pool] = Math.max(1, Math.min(maxShardsByPool[pool], desired));
   }
 
   // If total shards < workerBudget, expand the heaviest expandable pool until cores are utilized.
-  let totalShards =
-    shardCounts.pure + shardCounts['dom-shared'] + shardCounts['node-shared'] + shardCounts.isolated;
+  let totalShards = Object.values(shardCounts).reduce((s, n) => s + n, 0);
   while (totalShards < budget) {
     let bestPool = null;
     let bestAvgWeight = 0;
-    for (const pool of /** @type {const} */ (['isolated', 'node-shared', 'dom-shared', 'pure'])) {
+    for (const pool of POOL_LAUNCH_PRIORITY) {
       if (shardCounts[pool] > 0 && shardCounts[pool] < maxShardsByPool[pool]) {
         const avgWeight = poolWeights[pool] / shardCounts[pool];
         if (avgWeight > bestAvgWeight && avgWeight >= 300) {
@@ -1265,10 +1320,10 @@ export function planFourPoolSchedule({
     totalShards += 1;
   }
 
-  /** @type {Array<{ label: string, pool: 'pure' | 'dom-shared' | 'node-shared' | 'isolated', mode: 'shard-worker' | 'isolated', files: string[], permits: number, estimatedWeight: number }>} */
+  /** @type {Array<{ label: string, pool: TestPool, mode: 'shard-worker' | 'isolated', files: string[], permits: number, estimatedWeight: number }>} */
   const plans = [];
 
-  for (const pool of /** @type {const} */ (['pure', 'dom-shared', 'node-shared', 'isolated'])) {
+  for (const pool of TEST_POOLS) {
     const count = shardCounts[pool];
     if (count === 0) continue;
     const buckets = balanceShardsLpt(pools[pool], count, weightFn);

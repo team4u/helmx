@@ -5,8 +5,9 @@
  * Covers incremental pruneDist (preserving valid artifacts, trimming stale files and
  * empty directories, mirroring/trimming plugin client assets), full cleanup on --force /
  * HELMX_CLEAN_DIST=1 with tsbuildinfo removal, 4-pool AST classification (pure / dom-shared /
- * node-shared / isolated, pragma opt-out, scoped unhandledRejection, process.kill(pid, 0) probe,
- * regex .exec exemption), mtime/size + helper-fingerprint AST disk cache, auto-recorded timing
+ * node-shared / isolated, pragma opt-out, `@test-pool` directive, scoped unhandledRejection,
+ * process.kill(pid, 0) probe, regex .exec exemption), mtime/size + helper-fingerprint AST disk
+ * cache, auto-recorded timing
  * EMA store and unified-ms LPT weighting, concurrent 4-pool scheduling with zero serial pure
  * barrier, and persistent shard-worker per-file hook isolation.
  *
@@ -273,7 +274,7 @@ test('ok', { timeout: 60_000 }, () => {
     ['spawn / child_process', `import { spawn } from 'node:child_process'\nspawn('echo', ['hi'])`],
     ['aliased fs write import', `import { writeFileSync as wf } from 'node:fs'\nwf('a', 'b')`],
     ['http createServer / listen', `import http from 'node:http'\nhttp.createServer().listen(0)`],
-    ['KernelRuntime / createHelmx / DatabaseSync', `import { DatabaseSync } from 'node:sqlite'\nnew DatabaseSync(':memory:')`],
+    ['node:sqlite import + DatabaseSync', `import { DatabaseSync } from 'node:sqlite'\nnew DatabaseSync(':memory:')`],
     ['timer overrides and t.mock.timers', `test('x', { timeout: 60_000 }, (t) => { t.mock.timers.enable({ apis: ['setTimeout'] }) })`],
     ['Object.assign mutating an imported object', `import { cfg } from '../src/cfg.js'\nObject.assign(cfg, { a: 1 })`],
   ]
@@ -352,19 +353,23 @@ test('test-sharding: recursive helper tracing (with cycle guard), flag fallback 
 })
 
 test('test-sharding: 4-pool classifier separates pure, dom-shared, node-shared, and isolated accurately', { timeout: 60_000 }, () => {
-  // pure: read-only fs, env reads, RegExp variable .exec(), domain .fork()/.open(), read-only globalThis.fetch
+  // pure: read-only fs, env reads, RegExp variable .exec(), domain .fork()/.open(), bare local open(), read-only globalThis.fetch
   const pureRes = analyzeTestSourcePurity(
     ts,
     'pure.test.ts',
     `import test from 'node:test'
 import { readFileSync } from 'node:fs'
+import * as fsx from 'node:fs'
 const tagRe = /foo/g
 const api = { fork: () => 1, open: () => 2 }
 const f = globalThis.fetch
+function open() {}
 test('ok', { timeout: 60_000 }, () => {
   void tagRe.exec('foo')
   void api.fork()
   void api.open()
+  open()
+  void fsx.readFileSync
   void readFileSync
   void f
 })`,
@@ -385,16 +390,20 @@ test('ok', { timeout: 60_000 }, () => {
     assert.equal(r.pure, false)
   }
 
-  // node-shared: temp dirs, SQLite, HTTP/net, subprocess, createHelmx, KernelRuntime, env.exec(),
-  // process.kill(pid, 0) / child-PID process.kill(child.pid, sig), per-key process.env, mock.method,
+  // node-shared: temp dirs, SQLite, HTTP/net (import and createServer/listen call names),
+  // fs-namespace open/openSync, subprocess, env.exec(), process.kill(pid, 0) /
+  // child-PID process.kill(child.pid, sig), per-key process.env, mock.method (t.mock / named import),
   // console.error/warn/log override, globalThis.fetch override, scoped unhandledRejection
   const nodeCases: Array<[string, string]> = [
     ['fs temp dir writes', `import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'\nconst d = mkdtempSync('x')\nwriteFileSync(d, '1')\nrmSync(d)`],
-    ['SQLite + HTTP + createHelmx', `import { DatabaseSync } from 'node:sqlite'\nimport http from 'node:http'\nnew DatabaseSync(':memory:')\nhttp.createServer().listen(0)\ncreateHelmx({})`],
+    ['SQLite + HTTP server', `import { DatabaseSync } from 'node:sqlite'\nimport http from 'node:http'\nnew DatabaseSync(':memory:')\nhttp.createServer().listen(0)`],
+    ['server API call names without backend import', `const make = () => ({ listen: () => {} })\nmake().listen(0)\ncreateServer()`],
+    ['fs namespace open/openSync only', `import * as fs from 'node:fs'\nimport * as fsp from 'node:fs/promises'\nfs.openSync('a', 'r')\nvoid fsp.open`],
     ['env.exec + read-only liveness probe', `async function run(env: { exec: (c: string) => void }, pid: number) { env.exec('echo hi'); process.kill(pid, 0) }`],
     ['scoped unhandledRejection cleanup + fs', `import { mkdirSync } from 'node:fs'\nmkdirSync('x')\nconst onU = () => {}\nprocess.on('unhandledRejection', onU)\ntry {} finally { process.off('unhandledRejection', onU) }`],
     ['per-key process.env assign and delete', `process.env.FOO = 'bar'\ndelete process.env.FOO`],
-    ['mock.method', `import { mock } from 'node:test'\nmock.method(console, 'log', () => {})`],
+    ['mock.method (named import)', `import { mock } from 'node:test'\nmock.method(console, 'log', () => {})`],
+    ['t.mock.method (TestContext)', `test('x', { timeout: 60_000 }, (t) => { t.mock.method(console, 'log', () => {}) })`],
     ['console.error override', `console.error = () => {}`],
     ['globalThis.fetch override', `globalThis.fetch = (async () => new Response('ok')) as typeof fetch`],
     ['positive child-PID process.kill', `function stop(child: { pid?: number }) { process.kill(child.pid!, 'SIGTERM') }`],
@@ -406,7 +415,8 @@ test('ok', { timeout: 60_000 }, () => {
   }
 
   // isolated: pragma override, whole process.env replacement, chdir/stdin/stderr, self/PGID process.kill,
-  // unpaired process.on, unregister, mock.timers, worker_threads, DOM+backend mix, non-DOM globalThis write
+  // unpaired process.on, unregister, mock.timers (TestContext and named import), worker_threads,
+  // DOM+backend mix, non-DOM globalThis write
   const isoCases: Array<[string, string]> = [
     ['pragma opt-out', `// @test-isolation: process\nimport test from 'node:test'\ntest('x', { timeout: 60_000 }, () => {})`],
     ['block-comment pragma opt-out', `/*\n * @test-isolation: process\n */\nimport test from 'node:test'\ntest('x', { timeout: 60_000 }, () => {})`],
@@ -418,9 +428,10 @@ test('ok', { timeout: 60_000 }, () => {
     ['unpaired process.on', `process.on('SIGTERM', () => {})`],
     ['unpaired process.on unhandledRejection', `process.on('unhandledRejection', () => {})`],
     ['GlobalRegistrator.unregister', `import { GlobalRegistrator } from '@happy-dom/global-registrator'\nGlobalRegistrator.register()\nGlobalRegistrator.unregister()`],
-    ['mock.timers', `test('x', { timeout: 60_000 }, (t) => { t.mock.timers.enable() })`],
+    ['mock.timers (TestContext)', `test('x', { timeout: 60_000 }, (t) => { t.mock.timers.enable() })`],
+    ['mock.timers (named import)', `import { mock } from 'node:test'\nmock.timers.enable()`],
     ['worker_threads', `import { Worker } from 'node:worker_threads'\nnew Worker('')`],
-    ['DOM mixed with createHelmx', `import { GlobalRegistrator } from '@happy-dom/global-registrator'\nGlobalRegistrator.register()\ncreateHelmx({})`],
+    ['DOM mixed with server API', `import { GlobalRegistrator } from '@happy-dom/global-registrator'\nGlobalRegistrator.register()\nhttp.createServer().listen(0)`],
     ['delete globalThis.window', `delete (globalThis as Record<string, unknown>).window`],
     ['non-DOM globalThis write', `(globalThis as Record<string, unknown>).myGlobal = 42`],
     ['imported binding mutation', `import { timings } from '../src/t.js'\nObject.assign(timings, { ms: 1 })`],
@@ -449,6 +460,64 @@ test('ok', { timeout: 60_000 }, () => {
     'node-shared',
     `build-runner.test.ts must classify as node-shared rather than isolated (${selfClassification.reasons.join(', ')})`,
   )
+})
+
+test('test-sharding: @test-pool directive declares a signal static analysis cannot see, never relaxes, and rejects malformed values', { timeout: 60_000 }, () => {
+  const pureBody = `import test from 'node:test'\ntest('x', { timeout: 60_000 }, () => {})`
+  const cases: Array<[string, string, string]> = [
+    ['line comment node-shared', `// @test-pool: node-shared\n${pureBody}`, 'node-shared'],
+    ['block comment node-shared', `/* @test-pool: node-shared */\n${pureBody}`, 'node-shared'],
+    ['doc block node-shared', `/**\n * @test-pool: node-shared\n */\n${pureBody}`, 'node-shared'],
+    ['node-shared never relaxes an isolated signal', `// @test-pool: node-shared\n${pureBody}\nprocess.exit(0)`, 'isolated'],
+    ['isolated', `// @test-pool: isolated\n${pureBody}`, 'isolated'],
+    ['dom-shared', `// @test-pool: dom-shared\n${pureBody}`, 'dom-shared'],
+    ['DOM plus node-shared annotation mixes to isolated', `// @test-pool: node-shared\nimport { GlobalRegistrator } from '@happy-dom/global-registrator'\nGlobalRegistrator.register()`, 'isolated'],
+    ['product API imported via ../src (not followed by the classifier)', `// @test-pool: node-shared\nimport { createHelmx } from '../../hub/src/app.js'\ncreateHelmx({})`, 'node-shared'],
+    ['only the leading header counts', `import test from 'node:test'\nconst fixture = '// @test-pool: isolated'\ntest('x', { timeout: 60_000 }, () => { void fixture })`, 'pure'],
+  ]
+  for (const [label, code, expected] of cases) {
+    const r = analyzeTestSourcePurity(ts, 'directive.test.ts', code)
+    assert.equal(r.pool, expected, `${label}: expected ${expected}, got ${r.pool} (${r.reasons.join(', ')})`)
+  }
+  const annotated = analyzeTestSourcePurity(ts, 'directive.test.ts', `// @test-pool: node-shared\n${pureBody}`)
+  assert.deepEqual(annotated.nodeBackendReasons, ['annotation:test-pool:node-shared'])
+  assert.deepEqual(annotated.reasons, ['annotation:test-pool:node-shared'])
+  assert.equal(annotated.pure, false)
+  const isolatedByDirective = analyzeTestSourcePurity(ts, 'directive.test.ts', `// @test-pool: isolated\n${pureBody}`)
+  assert.deepEqual(isolatedByDirective.strictIsolatedReasons, ['annotation:test-pool:isolated'])
+  // A directive alone still runs as a dedicated single-file process under --test-isolation=none.
+  assert.equal(requiresNativeProcessIsolation(isolatedByDirective.reasons), false)
+
+  // Malformed values fail loudly: `pure` would relax static analysis and a typo must not isolate silently.
+  for (const [label, code, got] of [
+    ['pure is not declarable', `// @test-pool: pure\n${pureBody}`, 'pure'],
+    ['typo', `// @test-pool: node-shard\n${pureBody}`, 'node-shard'],
+    ['missing value', `// @test-pool:\n${pureBody}`, ''],
+  ] as const) {
+    assert.throws(
+      () => analyzeTestSourcePurity(ts, 'bad-pool.test.ts', code),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.message === `[test-sharding] bad-pool.test.ts: @test-pool only adds a signal; expected dom-shared | node-shared | isolated, got "${got}"`,
+      `${label} must be rejected with the file path and the allowed pools`,
+    )
+  }
+
+  // A directive in a resolved relative helper propagates to every test file importing it.
+  const root = mkdtempSync(path.join(tmpdir(), 'helmx-pool-directive-'))
+  try {
+    touch(root, 'packages/a/test/helpers/backend-host.ts', `// @test-pool: node-shared\nexport const host = () => 1\n`)
+    const viaHelper = touch(
+      root,
+      'packages/a/test/via-directive.test.ts',
+      `import test from 'node:test'\nimport { host } from './helpers/backend-host.js'\ntest('x', { timeout: 60_000 }, () => { void host })`,
+    )
+    const r = analyzeTestFilePurity(ts, viaHelper)
+    assert.equal(r.pool, 'node-shared', viaHelper)
+    assert.deepEqual(r.reasons, ['annotation:test-pool:node-shared'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('test-sharding: AST cache skips TypeScript on warm hit and invalidates when test file or helper changes', { timeout: 60_000 }, () => {
@@ -1514,6 +1583,32 @@ test('test-suites --package: every workspace package with test/ uses unified run
   assert.equal(traversalPkg.status, 2, `path traversal --package must exit 2: ${traversalPkg.stderr}`)
   assert.equal(protocolRes.status, 0, `--package protocol failed:\n${protocolRes.stderr}\n${protocolRes.stdout}`)
   assert.match(protocolRes.stderr, /\[test-suites\] suite package\(protocol\):/)
+})
+
+test('test-suites: a malformed @test-pool directive refuses to schedule with exit 2 instead of guessing a pool', { timeout: 60_000 }, async () => {
+  const fixtureDir = path.join(repoRoot, `.helmx-pool-directive-fixtures-${process.pid}-${Date.now()}`)
+  mkdirSync(fixtureDir, { recursive: true })
+  const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
+  delete env.NODE_TEST_CONTEXT
+  try {
+    writeFileSync(
+      path.join(fixtureDir, 'bad.test.ts'),
+      `// @test-pool: pure\nimport test from 'node:test'\ntest('x', { timeout: 60_000 }, () => {})\n`,
+    )
+    const res = await runChildAsync(
+      process.execPath,
+      [path.join(repoRoot, 'scripts', 'test-suites.mjs'), '--files', path.relative(repoRoot, path.join(fixtureDir, 'bad.test.ts'))],
+      { cwd: repoRoot, env },
+    )
+    assert.equal(res.status, 2, `malformed @test-pool must exit 2:\n${res.stderr}\n${res.stdout}`)
+    assert.match(
+      res.stderr,
+      /\[test-suites\] \[test-sharding\] .*bad\.test\.ts: @test-pool only adds a signal; expected dom-shared \| node-shared \| isolated, got "pure"/,
+      `missing directive diagnostic:\n${res.stderr}`,
+    )
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true })
+  }
 })
 
 test('test-suites --force-process-isolation: runs every file as --test-isolation=process without DOM preload, isolates globals, propagates failures, and is wired in package.json + CI', { timeout: 60_000 }, async () => {
