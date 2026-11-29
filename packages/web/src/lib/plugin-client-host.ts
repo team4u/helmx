@@ -1,6 +1,9 @@
 /**
  * 宿主端口适配器：把真实 HelmxExternalStore 适配为 @helmx/plugin-client 的
  * 稳定句柄 PluginClientHostPort（SDK 唯一宿主注入面；SDK 不反向依赖任何 web 实现）。
+ * 该句柄是 SDK 侧窄能力端口（Auth / Prefs / Clock / Conversation / Plugins / Models /
+ * Nodes / Profiles / Docs / Action / Navigation / Render）的扁平组合：宿主仍只注入
+ * 一个对象，下列分区注释与各窄端口一一对应，新增能力必须归入对应分区。
  *
  * - 每个 store 实例构造一次稳定句柄，永不随流式帧或业务状态更新重建；
  * - 所有数据读取均以按域/按 key 的 `get* + subscribe*` 订阅对暴露给 SDK 的
@@ -38,7 +41,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
   }
 
   return {
-    // ---- Auth & UI preferences ----
+    // ---- PluginClientAuthPort / PluginClientPrefsPort ----
     getAuthenticated: store.getAuthenticated,
     subscribeAuthenticated: (listener) => store.subscribeDomain('authenticated', listener),
     getTheme: store.getTheme,
@@ -53,7 +56,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       }
     },
 
-    // ---- Conversations & keyed per-conversation slices ----
+    // ---- PluginClientConversationPort (incl. keyed load errors) ----
     getConversations: store.getConversations,
     subscribeConversations: (listener) => store.subscribeDomain('conversations', listener),
     getConversationSummary: store.getConversationSummary,
@@ -67,11 +70,11 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     getLoadError: store.getLoadError,
     subscribeLoadError: store.subscribeLoadError,
 
-    // ---- Plugin registry & Screen contributions ----
+    // ---- PluginClientPluginsPort ----
     getPluginsSnapshot: store.getPluginsSnapshot,
     subscribePlugins: (listener) => store.subscribeDomain('pluginsUi', listener),
 
-    // ---- Model catalog (three-state assetsLoaded gate) ----
+    // ---- PluginClientModelsPort (three-state assetsLoaded gate) ----
     getModels: store.getHostModelsSlice,
     subscribeModels: (listener) => store.subscribeDomain('hostModels', listener),
     refreshModels: async (): Promise<{ errors?: Record<string, string> }> => {
@@ -80,15 +83,15 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       return { errors: res.errors ?? {} }
     },
 
-    // ---- Compute nodes catalog (three-state nodesLoaded gate) ----
+    // ---- PluginClientNodesPort (three-state nodesLoaded gate) ----
     getNodes: store.getHostNodesSlice,
     subscribeNodes: (listener) => store.subscribeDomain('hostNodes', listener),
 
-    // ---- Profile catalog (three-state profilesLoaded gate) ----
+    // ---- PluginClientProfilesPort (three-state profilesLoaded gate) ----
     getProfiles: store.getHostProfilesSlice,
     subscribeProfiles: (listener) => store.subscribeDomain('hostProfiles', listener),
 
-    // ---- Plugin docs ----
+    // ---- PluginClientDocsPort ----
     getPluginDocValue: store.getPluginDoc,
     hasPluginDoc: store.hasPluginDoc,
     subscribePluginDoc: store.subscribePluginDoc,
@@ -99,7 +102,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     getSessionDocState: store.actions.getSessionDocState,
     retrySessionDoc: store.actions.retrySessionDoc,
 
-    // ---- Actions, routes & input ----
+    // ---- PluginClientActionPort ----
     invokePluginAction: store.actions.invokePluginAction,
     fetchPluginRoute: async (pluginId, path, init) => {
       assertValidPluginRoutePath(path)
@@ -129,7 +132,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         ...(input.whenBusy !== undefined ? { whenBusy: input.whenBusy } : {}),
       })
     },
-    // ---- Navigation & notifications ----
+    // ---- PluginClientNavigationPort ----
     openTarget: (target, options) => {
       const preferSplit = options?.split === true
       const narrowViewport =
@@ -158,13 +161,13 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}),
       }),
 
-    // ---- Detail loading ----
+    // ---- PluginClientConversationPort: detail loading ----
     loadConversationDetail: store.actions.loadConversationDetail,
 
-    // ---- Calibrated server clock ----
+    // ---- PluginClientClockPort: calibrated server clock ----
     getServerNow: serverNow,
 
-    // ---- Sub-slots ----
+    // ---- PluginClientRenderPort: sub-slots ----
     slots: {
       collectItems: (qualifiedName, conversationId) => {
         const conversation =
@@ -188,7 +191,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         }),
     },
 
-    // ---- Markdown rendering ----
+    // ---- PluginClientRenderPort: markdown rendering ----
     markdown: {
       view: MarkdownView,
       codeBlock: CodeBlockView,

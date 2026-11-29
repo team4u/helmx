@@ -19,7 +19,20 @@
 // ---- Host port (injection surface) ----
 export { PluginClientHostContext, usePluginClientHost } from './host-port.js'
 export type {
+  PluginClientActionPort,
+  PluginClientAuthPort,
+  PluginClientClockPort,
+  PluginClientConversationPort,
+  PluginClientDocsPort,
   PluginClientHostPort,
+  PluginClientLoadErrorPort,
+  PluginClientModelsPort,
+  PluginClientNavigationPort,
+  PluginClientNodesPort,
+  PluginClientPluginsPort,
+  PluginClientPrefsPort,
+  PluginClientProfilesPort,
+  PluginClientRenderPort,
   PluginSessionDocKey,
   PluginSessionDocState,
   PluginSlotPortItem,
