@@ -4,7 +4,8 @@
 # one 600s suite budget (scripts/test-suites.mjs), so a few hung files get the whole run killed
 # (exit 124) before most files execute, leaving no complete Windows failure list. This workflow
 # plans the integration tier into fixed-size chunks (`plan`) and runs every chunk on its own
-# windows-latest runner (`run`), each with the full suite budget, so every file gets a verdict.
+# windows-latest runner (`run`), each with the full suite budget (or the optional `suite_timeout_ms`
+# input for short-budget reproduction of single hung files), so every file gets a verdict.
 # The test step never fails the job (`continue-on-error`); the verdicts live in the step summary
 # (✖ / not ok / failing tests / suite finished / stall lines) and in the per-chunk `triage.log`
 # artifact. Version and step pins mirror ci.yml so results are comparable with the CI job.
@@ -30,6 +31,20 @@ on:
         required: false
         default: true
         type: boolean
+      suite_timeout_ms:
+        description: >-
+          Optional suite budget in ms for the test step (HELMX_TEST_SUITE_TIMEOUT_MS). Only safe with an
+          explicit `files` list: the env-registry-races test forbids this variable in the host env.
+        required: false
+        default: 0
+        type: number
+      node_version:
+        description: >-
+          Node.js version for the `run` jobs (`plan` keeps the CI pin). Lets a single file be
+          re-run on another Node release when triaging a suspected runtime defect.
+        required: false
+        default: 24.12.0
+        type: string
 
 permissions:
   contents: read
@@ -89,7 +104,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
-          node-version: 24.12.0
+          node-version: ${{ inputs.node_version }}
           cache: pnpm
 
       - name: Install dependencies
@@ -115,8 +130,12 @@ jobs:
         env:
           TEST_CONCURRENCY: '3'
           CHUNK_FILES: ${{ matrix.files }}
+          TRIAGE_SUITE_TIMEOUT_MS: ${{ inputs.suite_timeout_ms }}
         run: |
           $ErrorActionPreference = 'continue'
+          if ($env:TRIAGE_SUITE_TIMEOUT_MS -and $env:TRIAGE_SUITE_TIMEOUT_MS -ne '0') {
+            $env:HELMX_TEST_SUITE_TIMEOUT_MS = $env:TRIAGE_SUITE_TIMEOUT_MS
+          }
           if ($env:CHUNK_FILES -eq '__unit__') {
             & pnpm test:unit:run 2>&1 | Tee-Object -FilePath triage.log
           } else {

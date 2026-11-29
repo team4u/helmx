@@ -86,12 +86,12 @@ export async function unpackPayloadTarball(tarballPath: string, destDir: string)
   // Pass 1: validate every header node-tar is willing to emit, and treat parser warnings as
   // fatal (node-tar drops invalid members with a warning instead of failing the stream).
   const warnings: string[] = [];
-  const members: { name: string; type: string }[] = [];
+  const members: { name: string; rawName: string | undefined; type: string }[] = [];
   try {
     await tar.list({
       file: tarballPath,
       onentry: (entry) => {
-        members.push({ name: entry.path, type: entry.type });
+        members.push({ name: entry.path, rawName: entry.header.path, type: entry.type });
       },
       onwarn: (code, message) => {
         warnings.push(`${code}: ${message}`);
@@ -111,7 +111,12 @@ export async function unpackPayloadTarball(tarballPath: string, destDir: string)
   }
   let sawPackageJson = false;
   for (const member of members) {
-    const violation = tarEntryViolation(member.name, member.type);
+    // node-tar rewrites `\` to `/` in `entry.path` on win32, which would quietly turn a backslash
+    // member into a nested directory: the raw header name is checked first so the policy holds on
+    // every platform.
+    const violation =
+      (member.rawName !== undefined ? tarEntryViolation(member.rawName, member.type) : null) ??
+      tarEntryViolation(member.name, member.type);
     if (violation !== null) throw new Error(`payload tarball security check failed: ${violation}`);
     if (member.name === 'package/package.json') sawPackageJson = true;
   }

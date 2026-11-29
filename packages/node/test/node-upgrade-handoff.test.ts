@@ -23,6 +23,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
+import process from 'node:process';
 import { createRequire } from 'node:module';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +33,7 @@ import { createBirpc } from 'birpc';
 import type { EnvExecOutputEvent } from '@helmx/protocol';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
 import { UpgradeCommitUnconfirmedError, type StagedNodeRelease } from '../src/daemon/upgrader.js';
+import { controlEndpoint } from '../src/control.js';
 import { prepareNodeReplacement, type HandoffPidRecord } from '../src/daemon/upgrade-handoff.js';
 import { runNodeCli, type NodeCliIo } from '../src/cli.js';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
@@ -262,7 +264,14 @@ function memoryPidStore(): {
   };
 }
 
-const fixtureEndpoint = (dataDir: string, instanceId: string): string => path.join(dataDir, `ctl-${instanceId}.sock`);
+/**
+ * Fixture control endpoint: derived with the product's own per-platform naming (Unix socket file under
+ * `/tmp`, Windows named pipe `\\.\pipe\<product>-<hash>`) under a fixture-only product prefix. A
+ * filesystem path such as `<dir>/ctl-<id>.sock` is only a listenable endpoint on Unix; on Windows it
+ * becomes an invalid pipe name (`listen EACCES`).
+ */
+const fixtureEndpoint = (dataDir: string, instanceId: string): string =>
+  controlEndpoint(dataDir, instanceId, 'helmx-node-fixture');
 
 async function prepareWithFixture(options: {
   dir: string;
@@ -710,12 +719,48 @@ test('start -d: stop rejects with upgrade_in_progress while upgrade runs (real i
 // Launcher semantics (foreground start without control env)
 // ---------------------------------------------------------------------------
 
+/** Spawn the foreground launcher (tsx source entry) with fast polling and capture its stdio. */
+interface Launcher {
+  child: ChildProcess;
+  /** Resolves once the launcher process has closed (never hangs in cleanup hooks, whatever killed it). */
+  closed: Promise<void>;
+  stdout: () => string;
+  stderr: () => string;
+}
+
+function spawnLauncher(dir: string, hubUrl: string): Launcher {
+  const cliEntry = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+  const child = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), cliEntry, 'start', '--data-dir', dir], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...sanitizedHostEnv(), HELMX_HUB_URL: hubUrl, HELMX_NODE_LAUNCHER_POLL_MS: '100' },
+  });
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+  let stdout = '';
+  let stderr = '';
+  child.stdout?.on('data', (c: Buffer) => (stdout += c.toString('utf8')));
+  child.stderr?.on('data', (c: Buffer) => (stderr += c.toString('utf8')));
+  return { child, closed, stdout: () => stdout, stderr: () => stderr };
+}
+
+/** Wait for the launcher to have spawned the managed daemon and persisted its pid record. */
+async function waitForTrackedDaemon(launcher: Launcher, dir: string): Promise<HandoffPidRecord> {
+  await waitFor(async () => {
+    const raw = await fs.readFile(path.join(dir, 'node.pid'), 'utf8').then(() => true, () => false);
+    return raw && /launcher/.test(launcher.stdout());
+  }, 30_000, 'launcher spawns daemon and writes pid record');
+  const record = JSON.parse(await fs.readFile(path.join(dir, 'node.pid'), 'utf8')) as HandoffPidRecord;
+  assert.ok(record.pid > 0);
+  assert.ok(realIsAlive(record.pid), 'managed daemon should be alive');
+  assert.ok(realIsAlive(launcher.child.pid ?? 0), 'launcher itself stays alive');
+  assert.match(launcher.stdout(), /launcher/);
+  return record;
+}
+
 test('foreground start without control env acts as launcher: spawns and tracks managed daemon', { timeout: 60_000 }, async (t) => {
   const dir = await tempDir('helmx-handoff-launcher-');
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    child?.kill('SIGKILL');
   }, { timeout: 60_000 });
   const hub = await startHubFixture({ expectedToken: 'upg-launch:s' });
   t.after(async () => {
@@ -723,33 +768,53 @@ test('foreground start without control env acts as launcher: spawns and tracks m
   }, { timeout: 60_000 });
   await bindIdentityFromJoinToken(dir, 'upg-launch:s', hub.url);
 
-  // launcher child runs tsx source entry in foreground
-  const cliEntry = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
-  let child: ChildProcess | undefined;
-  child = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), cliEntry, 'start', '--data-dir', dir], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...sanitizedHostEnv(), HELMX_HUB_URL: hub.url, HELMX_NODE_LAUNCHER_POLL_MS: '100' },
-  });
-  let stdout = '';
-  let stderr = '';
-  child.stdout?.on('data', (c: Buffer) => (stdout += c.toString('utf8')));
-  child.stderr?.on('data', (c: Buffer) => (stderr += c.toString('utf8')));
+  const launcher = spawnLauncher(dir, hub.url);
+  t.after(async () => {
+    // Only the process this test spawned (handle held here); SIGKILL is abrupt on every platform.
+    launcher.child.kill('SIGKILL');
+    await launcher.closed;
+  }, { timeout: 60_000 });
+  const record = await waitForTrackedDaemon(launcher, dir);
 
-  // launcher spawns managed daemon and writes pid record
-  await waitFor(async () => {
-    const raw = await fs.readFile(path.join(dir, 'node.pid'), 'utf8').then(() => true, () => false);
-    return raw && /launcher/.test(stdout);
-  }, 30_000, 'launcher spawns daemon and writes pid record');
-  const record = JSON.parse(await fs.readFile(path.join(dir, 'node.pid'), 'utf8')) as HandoffPidRecord;
-  assert.ok(record.pid > 0);
-  assert.ok(realIsAlive(record.pid));
-  assert.ok(realIsAlive(child.pid ?? 0), 'launcher itself stays alive');
-  assert.match(stdout, /launcher/);
+  // Launcher killed abruptly (no shutdown callback): the detached daemon keeps running and stays
+  // stoppable over its control channel, which is the same recovery path as a crashed launcher.
+  launcher.child.kill('SIGKILL');
+  await waitFor(() => !realIsAlive(launcher.child.pid ?? 0), 15_000, `launcher exits (stderr=${launcher.stderr().trim()})`);
+  assert.ok(realIsAlive(record.pid), 'detached daemon must survive an abruptly killed launcher');
+  const stop = await runCli(['stop', '--data-dir', dir, '--json']);
+  assert.equal(stop.code, 0, stop.err);
+  assert.equal(JSON.parse(stop.out).outcome, 'stopped');
+  await waitFor(() => !realIsAlive(record.pid), 15_000, 'daemon stops via control channel');
+});
+
+test('launcher SIGTERM stops the tracked daemon via the control channel before exiting', {
+  timeout: 60_000,
+  // Windows has no signal delivery: `child.kill('SIGTERM')` is an immediate TerminateProcess, so the
+  // launcher never runs its SIGTERM shutdown callback (the daemon stays stoppable via `stop`, see above).
+  skip: process.platform === 'win32' ? 'POSIX SIGTERM delivery; Windows kill() terminates without a signal event' : false,
+}, async (t) => {
+  const dir = await tempDir('helmx-handoff-launcher-sigterm-');
+  t.after(async () => {
+    await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }, { timeout: 60_000 });
+  const hub = await startHubFixture({ expectedToken: 'upg-sigterm:s' });
+  t.after(async () => {
+    await hub.close();
+  }, { timeout: 60_000 });
+  await bindIdentityFromJoinToken(dir, 'upg-sigterm:s', hub.url);
+
+  const launcher = spawnLauncher(dir, hub.url);
+  t.after(async () => {
+    launcher.child.kill('SIGKILL');
+    await launcher.closed;
+  }, { timeout: 60_000 });
+  const record = await waitForTrackedDaemon(launcher, dir);
 
   // SIGTERM launcher: stops daemon via control channel before exiting
-  child.kill('SIGTERM');
-  await waitFor(() => !realIsAlive(child!.pid ?? 0), 15_000, `launcher exits (stderr=${stderr.trim()})`);
-  await waitFor(() => !realIsAlive(record.pid), 15_000, `daemon stops via control channel (stderr=${stderr.trim()})`);
+  launcher.child.kill('SIGTERM');
+  await waitFor(() => !realIsAlive(launcher.child.pid ?? 0), 15_000, `launcher exits (stderr=${launcher.stderr().trim()})`);
+  await waitFor(() => !realIsAlive(record.pid), 15_000, `daemon stops via control channel (stderr=${launcher.stderr().trim()})`);
 });
 
 // ---------------------------------------------------------------------------
@@ -878,7 +943,13 @@ async function writePidRecordRaw(dir: string, record: HandoffPidRecord): Promise
   await fs.writeFile(path.join(dir, 'node.pid'), `${JSON.stringify(record)}\n`, 'utf8');
 }
 
-test('launcher shutdown awaits slow stop replies (>200ms) before returning', { timeout: 60_000 }, async (t) => {
+test('launcher shutdown awaits slow stop replies (>200ms) before returning', {
+  timeout: 60_000,
+  // Self-signals the test process to drive the launcher's SIGTERM handler. Windows has no signal delivery:
+  // `process.kill(process.pid, 'SIGTERM')` terminates the whole test process immediately instead of
+  // emitting a `SIGTERM` event (it would also silently cancel every test after this one).
+  skip: process.platform === 'win32' ? 'POSIX self-SIGTERM delivery; Windows kill() terminates the process without a signal event' : false,
+}, async (t) => {
   const dir = await tempDir('helmx-handoff-slowstop-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);

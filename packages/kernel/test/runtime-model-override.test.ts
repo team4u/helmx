@@ -14,6 +14,7 @@ import { handleApi } from '../src/http/routes.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { getSdkConversation } from '../src/runtime/sdk-ids.js'
 import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
+import { registerClosableTempDir } from '@helmx/test-kit/node'
 
 let savedModel: string | undefined
 before(() => {
@@ -470,10 +471,12 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
   })
 
   it('cold restart re-aligns idle conversations whose transient SDK runtime override was not persisted', { timeout: 60_000 }, async (t) => {
-    const dir = await makeTempDir('helmx-runtime-restart-')
-    t.after(async () => {
-      await cleanupDir(dir)
-    }, { timeout: 60_000 })
+    // One hook: close the reopened runtime before removing its dir (Windows EBUSY on open SQLite handles;
+    // a failing after hook makes node:test skip the remaining hooks and leak fs.watch handles).
+    let reopened: KernelRuntime | undefined
+    const dir = await registerClosableTempDir(t, 'helmx-runtime-restart-', async () => {
+      await reopened?.close()
+    })
     const first = buildFauxCatalog()
     const kernel1 = await KernelRuntime.open({
       dataDir: dir,
@@ -499,9 +502,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
       model: 'faux/base',
       models: second.models as never,
     })
-    t.after(async () => {
-      await kernel2.close()
-    }, { timeout: 60_000 })
+    reopened = kernel2
 
     const recovered = kernel2.conversations.getConversation(conv.id)
     assert.equal(recovered.runtimeModelOverride, undefined)
@@ -636,10 +637,12 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
   })
 
   it('repopulates effectiveModelRef on cold restart without bumping stateChangeSeq when model matches SDK', { timeout: 60_000 }, async (t) => {
-    const dir = await makeTempDir('helmx-effective-ref-boot-')
-    t.after(async () => {
-      await cleanupDir(dir)
-    }, { timeout: 60_000 })
+    // One hook: close the reopened runtime before removing its dir (Windows EBUSY on open SQLite handles;
+    // a failing after hook makes node:test skip the remaining hooks and leak fs.watch handles).
+    let reopened: KernelRuntime | undefined
+    const dir = await registerClosableTempDir(t, 'helmx-effective-ref-boot-', async () => {
+      await reopened?.close()
+    })
 
     const registerTiers = async (kernel: KernelRuntime) => {
       await kernel.plugins.register({
@@ -672,9 +675,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
       models: second.models as never,
       autoResume: false,
     })
-    t.after(async () => {
-      await kernel2.close()
-    }, { timeout: 60_000 })
+    reopened = kernel2
     await registerTiers(kernel2)
     await kernel2.start()
 

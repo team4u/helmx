@@ -2,7 +2,8 @@
  * Activity reader validation matrix: every step of the fail-closed binding chain in
  * `readHubActivityGate` (wrapper identity, strict schema, writer belonging, writer identity,
  * freshness) plus the count formatting used in deferral messages. Real processes back the
- * pid/start-time proofs (Linux `/proc`), so the matrix exercises the production chain.
+ * pid/start-time proofs (Linux `/proc`), so the matrix exercises the production chain and is
+ * Linux-only; the two platform-independent proofs (held wrapper, control channel) run everywhere.
  */
 import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
@@ -41,7 +42,10 @@ function idleCounts(): Record<string, number> {
 
 const idleIo = () => captureIo().io;
 
-test('a fully bound idle heartbeat passes the gate', { timeout: 60_000 }, async (t) => {
+test('a fully bound idle heartbeat passes the gate', {
+  timeout: 60_000,
+  skip: process.platform !== 'linux' ? 'the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)' : false,
+}, async (t) => {
   const dir = useTempDir(t, 'helmx-activity-');
   const writer = spawnAlienProcess();
   t.after(() => cleanupPid(writer));
@@ -61,7 +65,10 @@ test('a fully bound idle heartbeat passes the gate', { timeout: 60_000 }, async 
   assert.deepEqual(gate, { kind: 'idle' });
 });
 
-test('busy counts surface verbatim in the gate verdict', { timeout: 60_000 }, async (t) => {
+test('busy counts surface verbatim in the gate verdict', {
+  timeout: 60_000,
+  skip: process.platform !== 'linux' ? 'the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)' : false,
+}, async (t) => {
   const dir = useTempDir(t, 'helmx-activity-');
   const writer = spawnAlienProcess();
   t.after(() => cleanupPid(writer));
@@ -86,7 +93,10 @@ test('busy counts surface verbatim in the gate verdict', { timeout: 60_000 }, as
   );
 });
 
-test('a two-level writer binds through ppid (payload wrapper layout)', { timeout: 60_000 }, async (t) => {
+test('a two-level writer binds through ppid (payload wrapper layout)', {
+  timeout: 60_000,
+  skip: process.platform !== 'linux' ? 'the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)' : false,
+}, async (t) => {
   const dir = useTempDir(t, 'helmx-activity-');
   const wrapper = spawnAlienProcess();
   const hub = spawnAlienProcess();
@@ -109,7 +119,10 @@ test('a two-level writer binds through ppid (payload wrapper layout)', { timeout
   assert.deepEqual(gate, { kind: 'idle' });
 });
 
-test('every broken link in the chain is unknown, never idle or busy', { timeout: 60_000 }, async (t) => {
+test('every broken link in the chain is unknown, never idle or busy', {
+  timeout: 60_000,
+  skip: process.platform !== 'linux' ? 'the pid start-time identity proof requires Linux /proc (readProcessStartTime is null elsewhere)' : false,
+}, async (t) => {
   const dir = useTempDir(t, 'helmx-activity-');
   const writer = spawnAlienProcess();
   const foreign = spawnAlienProcess();

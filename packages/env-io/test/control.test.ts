@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { test } from 'node:test'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
   checkLinuxLinger,
@@ -98,6 +98,52 @@ test('control stop runs the handler, replies, and closes the server', { timeout:
   assert.equal(stopped, 1)
   const after = await controlRequest(endpoint, { type: 'status', instanceId }, 500)
   assert.equal(after, null, 'server is closed after stop')
+})
+
+test('control stop settles even when the client vanishes before the reply is written', { timeout: 60_000 }, async (t) => {
+  // Named pipe on Windows / UDS elsewhere (controlEndpoint): the server writes its stop reply to a peer
+  // that already destroyed itself. No error may escape the server and `close()` must still settle.
+  const net = await import('node:net')
+  const dir = useTempDir(t, 'helmx-envio-control-vanish-')
+  const instanceId = 'f'.repeat(32)
+  const endpoint = controlEndpoint(join(dir, 'vanish'), instanceId, 'helmx-vanish')
+  let signalStopStarted: () => void = () => undefined
+  const stopStarted = new Promise<void>((resolve) => { signalStopStarted = resolve })
+  let releaseStop: () => void = () => undefined
+  const stopGate = new Promise<void>((resolve) => { releaseStop = resolve })
+  let stopped = 0
+  const server = createControlServer({
+    endpoint,
+    instanceId,
+    onStatus: () => ({ pid: process.pid, state: 'serving' }),
+    onStop: async () => {
+      stopped += 1
+      signalStopStarted()
+      // Hold the reply until the test has destroyed the client.
+      await stopGate
+    },
+  })
+  await server.listening
+
+  const client = net.connect(endpoint)
+  const clientClosed = new Promise<void>((resolve) => client.once('close', () => resolve()))
+  client.on('error', () => undefined)
+  await new Promise<void>((resolve, reject) => {
+    client.once('connect', resolve)
+    client.once('error', reject)
+  })
+  client.write(`${JSON.stringify({ type: 'stop', instanceId })}\n`)
+  await stopStarted
+  client.destroy()
+  await clientClosed
+  releaseStop()
+
+  const startMs = Date.now()
+  await server.close()
+  const elapsedMs = Date.now() - startMs
+  assert.equal(stopped, 1)
+  assert.ok(elapsedMs < 10_000, `stop reply to a vanished peer must settle promptly, took ${elapsedMs}ms`)
+  assert.equal(await controlRequest(endpoint, { type: 'status', instanceId }, 500), null, 'server is closed after stop')
 })
 
 test('controlRequest settles immediately on server disconnect and preserves split multi-byte UTF-8 payloads', { timeout: 60_000 }, async (t) => {
@@ -449,8 +495,10 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
   })
   assert.equal(linuxUninstall.installed, false)
 
-  // Legacy unit without Environment=PATH= yields envPath: undefined
-  const legacyUnitDir = join(home, '.config', 'systemd', 'user')
+  // Legacy unit without Environment=PATH= yields envPath: undefined. linux/darwin target paths are rendered
+  // with the TARGET platform's separators (`path.posix.join` in `renderServiceSpec`), so expectations and
+  // fixtures mirror that instead of the host `join` (which would mix `\` and `/` on Windows).
+  const legacyUnitDir = posix.join(home, '.config', 'systemd', 'user')
   await fsp.mkdir(legacyUnitDir, { recursive: true })
   await fsp.writeFile(join(legacyUnitDir, testProfile.linuxUnit), '[Service]\nExecStart=/usr/bin/node /opt/cli.js\n', 'utf8')
   const legacyStatus = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
@@ -481,7 +529,7 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
   assert.equal(darwinFresh.envPath, complexDarwinPath)
   assert.deepEqual(darwinFreshCalls, [
     ['launchctl', 'list', 'ai.helmx.test'],
-    ['launchctl', 'load', '-w', join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
+    ['launchctl', 'load', '-w', posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
   ])
 
   const darwinStatus = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
@@ -509,8 +557,8 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
   })
   assert.deepEqual(darwinReloadCalls, [
     ['launchctl', 'list', 'ai.helmx.test'],
-    ['launchctl', 'unload', '-w', join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
-    ['launchctl', 'load', '-w', join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
+    ['launchctl', 'unload', '-w', posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
+    ['launchctl', 'load', '-w', posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')],
   ])
 
   const darwinUnloadFailExec: ServiceExec = {
@@ -570,7 +618,7 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
     lingerDir,
     lingerUsername: 'alice',
     beforeStart: async () => {
-      const targetExists = await fsp.stat(join(home, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false)
+      const targetExists = await fsp.stat(posix.join(home, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false)
       assert.equal(targetExists, false, 'beforeStart must run before writing platform unit file')
       freshTrace.push('beforeStart')
     },
@@ -637,7 +685,7 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
     'beforeStart-throws',
   ])
   assert.equal(
-    await fsp.stat(join(abortHome, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false),
+    await fsp.stat(posix.join(abortHome, '.config', 'systemd', 'user', testProfile.linuxUnit)).then(() => true, () => false),
     false,
   )
 
@@ -660,9 +708,9 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
   })
   assert.deepEqual(darwinTrace, [
     'list ai.helmx.test',
-    `unload -w ${join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
+    `unload -w ${posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
     'beforeStart',
-    `load -w ${join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
+    `load -w ${posix.join(home, 'Library', 'LaunchAgents', 'ai.helmx.test.plist')}`,
   ])
 
   // 4. Windows: RestartOnFailure XML, Query -> /End -> beforeStart -> /Create -> /Run, and non-interactive /Run warning

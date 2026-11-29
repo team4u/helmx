@@ -7,13 +7,16 @@
  */
 
 import assert from 'node:assert/strict'
+import { realpathSync } from 'node:fs'
 import { createModels } from '@earendil-works/pi-ai/models'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
   fauxProvider,
   type FauxProviderHandle,
   type RegisterFauxProviderOptions,
 } from '@earendil-works/pi-ai/providers/faux'
 import type { PluginDefinition, PluginKvHandle, PluginKvListOptions, PluginKvListResult } from '@helmx/protocol'
+import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime, type KernelRuntimeOptions, type PluginConfigStore, type PluginDocStore, type PluginKvRawEntry, type PluginKvStore } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -25,6 +28,7 @@ import {
   type WorktreeKvHandles,
   type WorktreeLeaseRecord,
 } from '../../src/worktree/worktree-store.js'
+import type { CleanupResult } from '../../src/worktree/worktree-types.js'
 
 export {
   deferred,
@@ -418,4 +422,74 @@ export async function assertNoUnhandledRejection(body: () => Promise<void>): Pro
   } finally {
     process.off('unhandledRejection', onUnhandled)
   }
+}
+
+// ---------------------------------------------------------------------------
+// 跨平台路径事实辅助（Windows CI：8.3 短名、MSYS shell 视图、进程占用扫描仅 Linux）
+// ---------------------------------------------------------------------------
+
+/**
+ * 两个路径是否指向同一目录：两侧先取 OS 真实路径（Windows 上把 `%TEMP%` 的 8.3 短名如
+ * `RUNNER~1` 解析成长名；产品经 git/realpath 回显的是长名），再统一分隔符；win32 大小写不敏感。
+ * 不存在的路径按词法值比较（不猜测）。
+ */
+export function sameRealPath(a: string, b: string): boolean {
+  const canonical = (p: string): string => {
+    let resolved = p
+    try {
+      resolved = realpathSync.native(p)
+    } catch {
+      // 路径不存在：保留词法值（断言由调用方的存在性检查负责）
+    }
+    const unified = resolved.replace(/\\/g, '/')
+    return process.platform === 'win32' ? unified.toLowerCase() : unified
+  }
+  return canonical(a) === canonical(b)
+}
+
+/** 本机 shell 对 cwd 的 `pwd` 输出（与产品 bash 工具同一 shell 选路：POSIX 即原生路径；Windows Git Bash/MSYS 按挂载表输出 `/tmp/...`、`/c/...`）。 */
+export async function localShellPwd(kernel: Pick<KernelRuntime, 'envFabric'>, cwd: string): Promise<string> {
+  let stdout = ''
+  const result = await kernel.envFabric.envFor('local', cwd).exec(
+    'pwd',
+    {
+      cwd,
+      onOutput: (chunk, _context, info) => {
+        if (info.stream === 'stdout') stdout += chunk
+      },
+    },
+    BACKGROUND_CONTEXT,
+  )
+  assert.ok(result.ok, `本机 shell 应可用以取得 cwd 的 pwd 视图：${result.ok ? '' : result.error.message}`)
+  assert.equal(result.value.exitCode, 0, `pwd 应以 0 退出（cwd=${cwd}）`)
+  assert.notEqual(stdout.trim(), '', `pwd 应输出非空路径（cwd=${cwd}）`)
+  return stdout.trim()
+}
+
+/** Hub 进程所在节点是否支持进程占用扫描（产品事实：仅 Linux /proc；测试注入 hubPlatform 时以其为准）。 */
+export function hubProcessScanSupported(kernel: Pick<KernelRuntime, 'envFabric'>): boolean {
+  return (kernel.envFabric.hubPlatform?.() ?? process.platform) === 'linux'
+}
+
+/**
+ * 像真实用户一样清理受管 worktree：支持进程占用扫描的节点直接清理；不支持的节点先断言产品的显式
+ * fail-closed 结果（501 `worktree_usage_unverifiable`），再显式传 `allowUnverifiedUsage: true` 承担风险
+ * 走完流程并核对留痕（不伪造扫描结果、不静默跳过）。
+ */
+export async function cleanupWorktreeLikeUser(
+  kernel: Pick<KernelRuntime, 'plugins' | 'envFabric'>,
+  input: { worktreeId: string; force?: boolean; deleteBranch?: boolean },
+): Promise<CleanupResult> {
+  const invoke = (extra: { allowUnverifiedUsage?: boolean } = {}) =>
+    kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', { ...input, ...extra }) as Promise<CleanupResult>
+  if (hubProcessScanSupported(kernel)) return await invoke()
+  await assert.rejects(
+    () => invoke(),
+    (err: unknown) =>
+      err instanceof HelmxError && err.code === 'worktree_usage_unverifiable' && err.status === 501,
+    '不支持进程占用扫描的节点：默认清理必须显式 fail-closed（501 worktree_usage_unverifiable）',
+  )
+  const cleaned = await invoke({ allowUnverifiedUsage: true })
+  assert.equal(cleaned.processUsage, 'unverified', '显式承担风险放行必须回写 processUsage: unverified')
+  return cleaned
 }

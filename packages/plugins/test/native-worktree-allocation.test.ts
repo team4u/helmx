@@ -2,8 +2,9 @@
  * 原生 spawn isolation: worktree 分配、并发互斥、resume、嵌套派生、元信息安全与 inspect 只读检视测试。
  */
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { assertSiblingWorktreeDir, assertSameDir, gitConfigExecutablePath, nativePathFromShellOutput, removeDirSync } from '@helmx/test-kit/node'
 import { HelmxError, type AgentExecutionInfo } from '@helmx/protocol'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -42,7 +43,7 @@ before(() => {
 
 after(() => {
   gitTemplate.cleanup()
-  rmSync(rootDir, { recursive: true, force: true })
+  removeDirSync(rootDir)
 }, { timeout: 60_000 })
 
 function makeGitRepo(dir: string): string {
@@ -77,7 +78,8 @@ describe('原生 isolation: worktree 基础链路', { timeout: 60_000 }, () => {
       const wtPath = resolvedWt!.path
       const wtBranch = resolvedWt!.branch
       assert.ok(wtBranch.startsWith('helmx/spawn-'), `分支名应为 helmx/spawn-*：${wtBranch}`)
-      assert.ok(wtPath.includes(join(dir, '.helmx-worktrees')), `worktree 应位于同级 .helmx-worktrees 下：${wtPath}`)
+      // git 侧长名/正斜杠 vs os.tmpdir() 8.3 短名：按真实父目录比较，不按字面 includes。
+      assertSiblingWorktreeDir(dir, wtPath)
       assert.ok(existsSync(wtPath), 'worktree 目录应真实存在')
       assert.ok(existsSync(join(wtPath, 'README.md')), 'worktree 应检出初始提交内容')
       assert.equal(resolved!.effectiveCwd, wtPath, 'effectiveCwd 应为 worktree 目录')
@@ -128,7 +130,8 @@ describe('原生 isolation: worktree 基础链路', { timeout: 60_000 }, () => {
       assert.ok(existsSync(join(wtPath, '.helmx-gate-pwd.txt')), 'gate 产物应落在 worktree 目录内（gate cwd = worktree）')
       const { readFileSync } = await import('node:fs')
       gateOutput = readFileSync(join(wtPath, '.helmx-gate-pwd.txt'), 'utf8').trim()
-      assert.equal(gateOutput, wtPath, `gate pwd 应为 worktree 目录：${gateOutput}`)
+      // Git Bash 下 pwd 打印 /c/... 驱动器视图，映射到原生路径后比较。
+      assertSameDir(nativePathFromShellOutput(gateOutput), wtPath, `gate pwd 应为 worktree 目录：${gateOutput}`)
       assert.ok(!existsSync(join(repo, '.helmx-gate-pwd.txt')), '源仓库不得被 gate 污染')
     } finally {
       await th.close()
@@ -353,7 +356,7 @@ describe('resume 续接绑定 worktree 的子会话', { timeout: 60_000 }, () =>
       const record = th.allocator.getForConversation(childId)
       assert.ok(record)
       // 外部强制删除 worktree 目录（模拟人类清理）。
-      rmSync(record!.path, { recursive: true, force: true })
+      removeDirSync(record!.path)
       await assert.rejects(
         () =>
           th.spawnIsolated({
@@ -388,7 +391,8 @@ describe('从已有 worktree 再派生（嵌套隔离）', { timeout: 60_000 }, 
       const parentHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: parent.path, encoding: 'utf8' }).trim()
 
       const child = await allocator.allocate({ nodeId: 'local', sourceCwd: parent.path, parentConversationId: 1 })
-      assert.equal(child.repoRoot, repo, 'repoRoot 应为真正主工作树（不把隔离树当主仓）')
+      // repoRoot 取自 git 权威登记（Windows 为长名/正斜杠），按真实目录比较。
+      assertSameDir(child.repoRoot, repo, 'repoRoot 应为真正主工作树（不把隔离树当主仓）')
       assert.equal(child.baseCommit, parentHead, 'baseCommit 取实际源 HEAD（含父隔离树已提交改动）')
       // 多级派生父子字段：顶级记录源分支 main；子级记录父模块分支与父登记 ID。
       assert.equal(parent.baseBranch, 'main', '顶级派生应记录源目录检出的 main 分支')
@@ -403,7 +407,7 @@ describe('从已有 worktree 再派生（嵌套隔离）', { timeout: 60_000 }, 
       )
       assert.ok(existsSync(join(child.path, 'parent-work.txt')), '子树应包含父隔离树已提交内容')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -430,7 +434,7 @@ describe('持久化元数据机密检查', { timeout: 60_000 }, () => {
       )
       assert.equal(rawRecords(docs).length, 0, '拒绝后不得有任何记录落库')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -471,7 +475,7 @@ describe('inspect 只读检视：成功输出脱敏与 diff 驱动隔离（真�
       }
       release()
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -493,8 +497,9 @@ describe('inspect 只读检视：成功输出脱敏与 diff 驱动隔离（真�
     const gitRepo = (args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
     gitRepo(['add', '.'])
     gitRepo(['commit', '-qm', 'add bin + attributes'])
-    gitRepo(['config', 'diff.helmxtest.command', join(dir, 'fake-driver.sh')])
-    gitRepo(['config', 'diff.helmxtext.textconv', join(dir, 'fake-textconv.sh')])
+    // git 经 `sh -c` 执行 diff 驱动/textconv：配置值里的反斜杠会被 shell 吃掉，Windows 用正斜杠。
+    gitRepo(['config', 'diff.helmxtest.command', gitConfigExecutablePath(join(dir, 'fake-driver.sh'))])
+    gitRepo(['config', 'diff.helmxtext.textconv', gitConfigExecutablePath(join(dir, 'fake-textconv.sh'))])
     const docs = new MemoryKvStore()
     const allocator = bareAllocator(docs)
     try {
@@ -519,7 +524,7 @@ describe('inspect 只读检视：成功输出脱敏与 diff 驱动隔离（真�
       assert.ok(existsSync(driverMarker), '对照组：裸 git diff 应触发外部驱动')
       assert.ok(existsSync(textconvMarker), '对照组：裸 git diff 应触发 textconv')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -549,7 +554,7 @@ describe('inspect 只读检视：成功输出脱敏与 diff 驱动隔离（真�
         },
       )
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -746,7 +751,7 @@ describe('多级派生 baseBranch 字段', { timeout: 60_000 }, () => {
       assert.equal(record.baseBranch, undefined, 'detached HEAD 不得记录 baseBranch')
       assert.ok(existsSync(record.path), 'detached HEAD 仍可正常派生 worktree')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -769,7 +774,7 @@ describe('多级派生 baseBranch 字段', { timeout: 60_000 }, () => {
       )
       assert.equal(rawRecords(docs).length, 0, '拒绝后不得有任何记录落库')
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })
@@ -796,7 +801,8 @@ describe('allocate 批量 Git 预检与非常规布局诚实拒绝', { timeout: 
     })
     try {
       const record = await allocator.allocate({ nodeId: 'local', sourceCwd: subDir, parentConversationId: 1 })
-      assert.equal(record.repoRoot, repo, '子目录 sourceCwd 应精确定位仓库主工作树')
+      // repoRoot 取自 git 权威登记（Windows 为长名/正斜杠），按真实目录比较。
+      assertSameDir(record.repoRoot, repo, '子目录 sourceCwd 应精确定位仓库主工作树')
       assert.equal(record.baseBranch, 'main')
       assert.equal(record.dirtySource, false)
       assert.equal(
@@ -805,7 +811,7 @@ describe('allocate 批量 Git 预检与非常规布局诚实拒绝', { timeout: 
         `allocate 应合并预检为 3 条 git 命令 + 1 条 worktree add（实得 ${gitCalls.length}: ${JSON.stringify(gitCalls)}）`,
       )
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 
@@ -842,7 +848,7 @@ describe('allocate 批量 Git 预检与非常规布局诚实拒绝', { timeout: 
         (err: unknown) => err instanceof HelmxError && err.code === 'worktree_failed',
       )
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeDirSync(dir)
     }
   })
 })

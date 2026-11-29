@@ -45,6 +45,7 @@ import {
 import {
   assertRejectsCode,
   cleanupDir,
+  localShellPwd,
   makeFauxProvider,
   makeTempDir,
   openMinimalRuntime,
@@ -1022,7 +1023,9 @@ test('T9: native bash & read-only run_action work in plan mode, ask_user clarifi
     await kernel.conversations.submitInput(cid, 'run read-only bash and run_action queries')
     await kernel.conversations.waitForIdle(cid)
 
-    assert.equal(sawReadOnlyResults.includes(env.dataDir), true)
+    // bash pwd 取证按本机 shell 的 pwd 视图比较（Windows Git Bash/MSYS 按挂载表输出 POSIX 视图，与原生 dataDir 指向同一目录）。
+    const dataDirPwdView = await localShellPwd(env.app.kernel, env.dataDir)
+    assert.equal(sawReadOnlyResults.includes(dataDirPwdView), true)
     assert.equal(sawReadOnlyResults.includes('builtin:plan.get'), true)
     assert.equal(sawReadOnlyResults.includes('"mode": "planning"') || sawReadOnlyResults.includes('\\"mode\\":\\"planning\\"'), true)
     const detailReadOnly = await kernel.conversations.getConversationDetail(cid, { limit: 30 })

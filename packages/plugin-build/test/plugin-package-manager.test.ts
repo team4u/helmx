@@ -15,7 +15,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
@@ -210,23 +210,24 @@ test('parsePluginSource: strict git repo validation (rejects path traversal and 
 })
 
 test('parsePluginSource: resolves absolute and relative local paths', { timeout: 60_000 }, () => {
-  const abs = parsePluginSource('/abs/plugins/foo', '/wd')
+  // Local paths resolve with the host's native semantics (drive roots and separators on Windows).
+  const abs = parsePluginSource(resolve('/abs/plugins/foo'), resolve('/wd'))
   assert.ok(abs.kind === 'local')
   if (abs.kind !== 'local') return
-  assert.equal(abs.path, '/abs/plugins/foo')
+  assert.equal(abs.path, resolve('/abs/plugins/foo'))
 
-  const rel = parsePluginSource('./packages/foo', '/wd')
+  const rel = parsePluginSource('./packages/foo', resolve('/wd'))
   assert.ok(rel.kind === 'local')
   if (rel.kind !== 'local') return
-  assert.equal(rel.path, '/wd/packages/foo')
+  assert.equal(rel.path, resolve('/wd/packages/foo'))
 
-  const up = parsePluginSource('../foo', '/wd/sub')
+  const up = parsePluginSource('../foo', resolve('/wd/sub'))
   assert.ok(up.kind === 'local')
   if (up.kind !== 'local') return
-  assert.equal(up.path, '/wd/foo')
+  assert.equal(up.path, resolve('/wd/foo'))
 
   for (const win of ['C:\\Users\\me\\my-plugin', 'C:/Users/me/my-plugin', '\\\\server\\share\\my-plugin']) {
-    const parsed = parsePluginSource(win, '/wd')
+    const parsed = parsePluginSource(win, resolve('/wd'))
     assert.ok(parsed.kind === 'local', `Windows-style path must parse as local: ${win}`)
     if (parsed.kind !== 'local') return
     assert.equal(parsed.raw, win)
@@ -235,7 +236,7 @@ test('parsePluginSource: resolves absolute and relative local paths', { timeout:
 
   for (const bad of ['C:', 'unknownproto:x']) {
     assert.throws(
-      () => parsePluginSource(bad, '/wd'),
+      () => parsePluginSource(bad, resolve('/wd')),
       (err: unknown) => err instanceof HelmxError && err.status === 400,
       `should reject: ${bad}`,
     )

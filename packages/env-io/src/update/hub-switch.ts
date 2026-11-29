@@ -39,6 +39,13 @@ import {
 
 const LOG_TAIL_LINES = 40;
 
+/**
+ * Bound on waiting for a dead Hub's `exit` detail after its pid was observed gone. Death is polled from a
+ * timer while libuv delivers child exits in the poll phase, so on Windows `isAlive` often turns false one tick
+ * before the `exit` event sets the detail; a short bounded wait keeps the real exit code in the diagnostics.
+ */
+const EXIT_DETAIL_WAIT_MS = 1_000;
+
 /** `@helmx/hub` prints `Helmx Hub: <url>` right after the HTTP server is listening. */
 export const HUB_LISTEN_LINE_PATTERN = /^Helmx Hub: (\S+)\s*$/gm;
 
@@ -269,8 +276,10 @@ export async function waitForHubListenLine(
   let scanned = '';
   for (;;) {
     if (!isAlive(pid)) {
+      // The pid is gone but the `exit` code may still be in flight: settle it (bounded) so the error names the
+      // real exit code; a detail that never arrives stays absent rather than being invented.
+      const detail = await settleExitDetail(options);
       const tail = await readLogTailBounded(logFile, LOG_TAIL_LINES);
-      const detail = options.exitDetail?.() ?? null;
       throw new Error(
         `hub process exited before reporting readiness${detail !== null ? ` ${detail}` : ''} (no "Helmx Hub: " listen line)${tail !== '' ? `\n--- ${logFile} last ${LOG_TAIL_LINES} lines ---\n${tail}` : ''}`,
       );
@@ -294,6 +303,23 @@ export async function waitForHubListenLine(
     }
     await new Promise((resolve) => setTimeout(resolve, options.pollMs));
   }
+}
+
+/**
+ * Return the child's exit detail once known, waiting at most `EXIT_DETAIL_WAIT_MS` for an in-flight `exit`
+ * event after the pid was observed dead (see `waitForHubListenLine`). Returns `null` when no detail provider
+ * was given or none arrived in time; never blocks when the detail is already available.
+ */
+async function settleExitDetail(options: { pollMs: number; exitDetail?: () => string | null }): Promise<string | null> {
+  const exitDetail = options.exitDetail;
+  if (exitDetail === undefined) return null;
+  let detail = exitDetail();
+  const deadline = Date.now() + EXIT_DETAIL_WAIT_MS;
+  while (detail === null && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, options.pollMs));
+    detail = exitDetail();
+  }
+  return detail;
 }
 
 export interface SpawnDetachedHubOptions {

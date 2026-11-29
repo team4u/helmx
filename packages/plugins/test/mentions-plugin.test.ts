@@ -17,7 +17,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -501,18 +501,18 @@ test('before_turn：候选 SYSTEM 缺失不告警不伪造；IO 错误显式上�
     assert.ok(/<profile id="coder" name="编码" mention="@coder"( at="[^"]*")?><\/profile>/.test(catalog.text), 'summary 空元素（不伪造）')
     assert.equal(env.backend.notifications.length, 0, '候选缺失不告警（告警纪律只针对当前会话资产）')
 
-    // 候选 SYSTEM 变为不可读（EACCES）：钩子链显式失败（hook_execution_failed），不静默降级
+    // 候选 SYSTEM 变为不可读（EISDIR）：以目录冒充 SYSTEM.md 注入 IO 错误——全平台有效（chmod 000 在
+    // Windows 无效、在 root 下也不生效），读取目录在 Linux/Windows 均显式报 EISDIR；
+    // 钩子链必须显式失败（hook_execution_failed），不静默降级为空 summary。
     const denied = join(env.dataDir, 'profiles', 'coder', 'SYSTEM.md')
     writeFileSync(denied, '# x\n正文')
-    chmodSync(denied, 0o000)
-    const isRoot = typeof process.getuid === 'function' ? process.getuid() === 0 : false
-    if (!isRoot) {
-      await assert.rejects(
-        () => env.host.runHook('before_turn', { ...turn, sections: [] } as never),
-        (err: unknown) => err instanceof HelmxError && err.code === 'hook_execution_failed',
-        'IO 错误必须显式失败',
-      )
-    }
+    unlinkSync(denied)
+    mkdirSync(denied)
+    await assert.rejects(
+      () => env.host.runHook('before_turn', { ...turn, sections: [] } as never),
+      (err: unknown) => err instanceof HelmxError && err.code === 'hook_execution_failed',
+      'IO 错误必须显式失败',
+    )
   } finally {
     await env.close()
   }

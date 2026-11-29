@@ -194,7 +194,9 @@ async function startFakeNode(
     deserialize: (d) => d as never,
     timeout: 10_000,
   })
-  const platform = options !== undefined && 'platform' in options ? options.platform : process.platform
+  // The fake daemon models a Linux node with /proc (it echoes POSIX snapshots); tests opt into other
+  // platform facts explicitly instead of inheriting the Hub host platform.
+  const platform = options !== undefined && 'platform' in options ? options.platform : 'linux'
   return {
     rpc,
     register: () =>
@@ -294,20 +296,60 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
   })
 
   it('invalid remote path throws validation_error pre-RPC (same rules for local and remote)', { timeout: 60_000 }, async () => {
-    const hub = await startHubWithFakeNode(undefined)
+    for (const platform of ['linux', 'win32', undefined]) {
+      let rpcCalls = 0
+      const hub = await startHubWithFakeNode(
+        async () => {
+          rpcCalls += 1
+          return { ok: true, value: { path: '/wt', processes: [], matchedTotal: 0, processesTruncated: false, complete: true, diagnostics: [] } }
+        },
+        { platform },
+      )
+      try {
+        for (const bad of ['relative/x', '/a\u0000b', '/a/../b']) {
+          await assert.rejects(
+            () => hub.fabric.inspectPathUsage('node-old', bad),
+            (err: unknown) => {
+              assert.ok(err instanceof HelmxError)
+              // Input validation precedes the capability check on every platform (no 501 masking of malformed input).
+              assert.equal(err.code, 'validation_error', `invalid path must reject pre-RPC (${bad}, platform=${String(platform)})`)
+              assert.equal(err.status, 400)
+              return true
+            },
+          )
+        }
+        assert.equal(rpcCalls, 0, 'validation must reject before any RPC call')
+      } finally {
+        await hub.close()
+      }
+    }
+  })
+
+  it('local Hub on a non-Linux platform still validates input first, then rejects not_supported', { timeout: 60_000 }, async () => {
+    const fabric = createEnvFabric({ hubPlatform: () => 'win32' })
     try {
-      for (const bad of ['relative/x', '/a\u0000b', '/a/../b']) {
+      await assert.rejects(
+        () => fabric.inspectPathUsage('local', 'relative/x'),
+        (err: unknown) => {
+          assert.ok(err instanceof HelmxError)
+          assert.equal(err.code, 'validation_error')
+          assert.equal(err.status, 400)
+          return true
+        },
+      )
+      for (const supported of ['/wt', 'C:\\workspace\\wt']) {
         await assert.rejects(
-          () => hub.fabric.inspectPathUsage('node-old', bad),
+          () => fabric.inspectPathUsage('local', supported),
           (err: unknown) => {
             assert.ok(err instanceof HelmxError)
-            assert.equal(err.code, 'validation_error', `invalid path must reject pre-RPC (${bad})`)
+            assert.equal(err.code, 'path_usage_not_supported', `${supported} on a win32 Hub must be explicitly unsupported`)
+            assert.equal(err.status, 501)
             return true
           },
         )
       }
     } finally {
-      await hub.close()
+      await fabric.dispose()
     }
   })
 })

@@ -11,7 +11,7 @@
  */
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
   HELMX_SEARCH_CAPABILITY_ID,
@@ -22,13 +22,24 @@ import {
 import { errorToResponse } from '../src/http/http-utils.js'
 import { handleApi } from '../src/http/routes.js'
 import { KernelRuntime, runOmniboxSearch } from '../src/runtime/index.js'
-import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
+import { makeFauxModels, waitFor } from './helpers.js'
+import { registerClosableTempDir } from '@helmx/test-kit/node'
 
-async function openRuntime(dir: string) {
+/**
+ * Open a runtime under a temp dir whose single after hook closes the runtime BEFORE removing the dir:
+ * Windows refuses to unlink files an open SQLite handle still holds (EBUSY), and a failing after hook
+ * makes node:test skip the remaining hooks (leaking fs.watch handles and hanging the process).
+ */
+async function openRuntime(t: TestContext, prefix: string) {
   const { models, faux } = makeFauxModels()
-  const runtime = await KernelRuntime.open({
-    dataDir: dir,
-    cwd: dir,
+  let runtime: KernelRuntime | undefined
+  const dir = await registerClosableTempDir(t, prefix, async () => {
+    await runtime?.close()
+  })
+  const dataDir = join(dir, 'data')
+  runtime = await KernelRuntime.open({
+    dataDir,
+    cwd: dataDir,
     model: 'faux/faux-1',
     models,
   })
@@ -60,11 +71,7 @@ async function apiJson<T = unknown>(
 }
 
 test('GET /api/plugins/config-catalog: projects secret-stripped schemas across enabled & disabled plugins without bloating PluginSummary', { timeout: 60_000 }, async (t) => {
-  const dir = await makeTempDir('helmx-config-catalog-')
-  t.after(() => cleanupDir(dir), { timeout: 60_000 })
-
-  const kernel = await openRuntime(join(dir, 'data'))
-  t.after(() => kernel.close(), { timeout: 60_000 })
+  const kernel = await openRuntime(t, 'helmx-config-catalog-')
 
   kernel.stash.addRedaction('SUPER_SECRET_STASH_VALUE')
 
@@ -190,11 +197,7 @@ test('GET /api/plugins/config-catalog: projects secret-stripped schemas across e
 })
 
 test('GET /api/omnibox/search: aggregates FTS5 + multiple helmx.search providers, respects disable lifecycle, keeps /api/search pure', { timeout: 60_000 }, async (t) => {
-  const dir = await makeTempDir('helmx-omnibox-e2e-')
-  t.after(() => cleanupDir(dir), { timeout: 60_000 })
-
-  const kernel = await openRuntime(join(dir, 'data'))
-  t.after(() => kernel.close(), { timeout: 60_000 })
+  const kernel = await openRuntime(t, 'helmx-omnibox-e2e-')
 
   // Seed a real conversation with searchable FTS content
   kernel.__faux.setResponses([fauxAssistantMessage('Deploy nebula pipeline completed cleanly.')])
@@ -452,11 +455,7 @@ test('runOmniboxSearch: timeout/error isolation, shape validation, per-plugin 8-
 })
 
 test('GET /api/omnibox/search: validates query params strictly and rejects unsupported methods/routes', { timeout: 60_000 }, async (t) => {
-  const dir = await makeTempDir('helmx-omnibox-http-val-')
-  t.after(() => cleanupDir(dir), { timeout: 60_000 })
-
-  const kernel = await openRuntime(join(dir, 'data'))
-  t.after(() => kernel.close(), { timeout: 60_000 })
+  const kernel = await openRuntime(t, 'helmx-omnibox-http-val-')
 
   const badUrls = [
     '/api/omnibox/search',

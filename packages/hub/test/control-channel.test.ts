@@ -9,6 +9,7 @@ import { rm } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { useTempDir, waitFor } from '@helmx/test-kit/node';
 
 /** `useTempDir` alias so the React hooks lint rule does not misread it inside a plain helper. */
@@ -18,7 +19,9 @@ import { hubVersion } from '@helmx/kernel';
 import { hubControlRecordPath, readHubControlRecord, type HubControlRecord } from '../src/control.js';
 import { createHubShutdownCoordinator, runSequentialShutdownSteps } from '../src/shutdown.js';
 
-const repoFile = (rel: string): string => path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..', rel);
+// `fileURLToPath` (not `new URL(...).pathname`): on Windows the URL pathname is `/D:/...`, which
+// win32 path joining turns into the non-existent `\D:\...` and the hub child would never boot.
+const repoFile = (rel: string): string => path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', rel);
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {

@@ -34,7 +34,7 @@ import type { AgentSpawnRequest } from '@helmx/protocol'
 import { parseWorkflowSpawnMeta } from '../src/contracts.js'
 import { KernelRuntime } from '@helmx/kernel'
 import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-import { makeFauxProvider, type FauxProviderHandle } from './helpers/plugin-test-env.js'
+import { makeFauxProvider, localShellPwd, type FauxProviderHandle } from './helpers/plugin-test-env.js'
 
 const timeout = { timeout: 60_000 } as const
 
@@ -317,7 +317,8 @@ describe('真 KernelRuntime：cwd 继承与 resume 目录保真', () => {
       assert.equal(node!.effectiveCwd, parentDir, `onResolved effectiveCwd 应继承父会话：${node!.effectiveCwd}`)
       assert.ok(node!.conversationId !== undefined, '原生路径回传 conversationId')
 
-      // SDK 实际 cwd 取证：子会话内 bash pwd 输出 parentDir。
+      // SDK 实际 cwd 取证：子会话内 bash pwd 输出 parentDir（按本机 shell 的 pwd 视图比较：
+      // Windows Git Bash/MSYS 按挂载表输出 /tmp/... 或 /c/...，与原生 cwd 指向同一目录）。
       const childId = node!.conversationId!
       const detail = await env.kernel.conversations.getConversationDetail(childId, { limit: 50 })
       const bashEntry = [...detail.entries]
@@ -325,7 +326,8 @@ describe('真 KernelRuntime：cwd 继承与 resume 目录保真', () => {
         .find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes('bash'))
       assert.ok(bashEntry, '子会话应有 bash 工具结果（pwd 取证）')
       const bashText = JSON.stringify(bashEntry.model ?? '')
-      assert.ok(bashText.includes(parentDir), `bash pwd 应输出父会话 cwd：${bashText.slice(0, 300)}`)
+      const parentPwdView = await localShellPwd(env.kernel, parentDir)
+      assert.ok(bashText.includes(parentPwdView), `bash pwd 应输出父会话 cwd（shell 视图 ${parentPwdView}）：${bashText.slice(0, 300)}`)
       await service.close()
     } finally {
       await env.close()
@@ -396,10 +398,12 @@ describe('真 KernelRuntime：cwd 继承与 resume 目录保真', () => {
       })
       await service.init()
 
-      // gate sentinel：子 cwd 内真实执行恰好一次（追加计数文件）。
+      // gate sentinel：在子 cwd 真实 shell 恰好执行一次（追加计数文件 + 相对路径标记文件证明 cwd=childDir；
+      // 不把原生绝对路径写进 shell 命令：Git Bash/MSYS 的 pwd/路径视图与 Windows 原生路径不同）。
       const gateCountFile = join(childDir, 'gate-runs')
       writeFileSync(gateCountFile, '', { flag: 'w' })
-      const gateCmd = `printf x >> "${gateCountFile}" && [ "$(pwd)" = "${childDir}" ]`
+      writeFileSync(join(childDir, '.gate-cwd-marker'), 'child', { flag: 'w' })
+      const gateCmd = `printf x >> gate-runs && [ "$(cat .gate-cwd-marker)" = "child" ]`
 
       const schema = {
         type: 'object',
@@ -435,13 +439,14 @@ describe('真 KernelRuntime：cwd 继承与 resume 目录保真', () => {
       assert.ok(capturedChildId > 0, '应捕获子会话 id')
       assert.equal(env.kernel.conversations.getConversation(capturedChildId).cwd, childDir, '子会话镜像 cwd 保持 childDir')
 
-      // SDK 实际 cwd 取证：resume 回合 bash pwd 输出 childDir。
+      // SDK 实际 cwd 取证：resume 回合 bash pwd 输出 childDir（本机 shell 的 pwd 视图）。
       const detail = await env.kernel.conversations.getConversationDetail(capturedChildId, { limit: 80 })
       const bashEntries = [...detail.entries]
         .filter((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes('bash'))
       assert.ok(bashEntries.length >= 1, '子会话应有 bash 工具结果（pwd 取证）')
       const lastBash = JSON.stringify(bashEntries[bashEntries.length - 1]!.model ?? '')
-      assert.ok(lastBash.includes(childDir), `resume 后 bash pwd 应输出子会话 cwd：${lastBash.slice(0, 300)}`)
+      const childPwdView = await localShellPwd(env.kernel, childDir)
+      assert.ok(lastBash.includes(childPwdView), `resume 后 bash pwd 应输出子会话 cwd（shell 视图 ${childPwdView}）：${lastBash.slice(0, 300)}`)
 
       // Gate 在子 cwd 真实 shell 恰好执行一次；本机 fallback 零调用。
       assert.equal(readFileSync(gateCountFile, 'utf8'), 'x', 'gate 恰好执行一次且在子 cwd（pwd 校验含在内）')

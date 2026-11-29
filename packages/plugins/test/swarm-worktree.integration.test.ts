@@ -17,7 +17,9 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 
 import { HelmxError } from '@helmx/protocol'
 import {
+  cleanupWorktreeLikeUser,
   createGitTemplate,
+  hubProcessScanSupported,
   useTempDir,
   waitFor,
 } from './helpers/plugin-test-env.js'
@@ -255,22 +257,52 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       )
 
       // Coordinator #C now has bash restored and merges the retained branch, then cleans up worktree cleanly!
+      // Model-driven cleanup is routed by tool results (not fixed step counts): on nodes without process-usage
+      // scanning the first cleanup_worktree call fails closed (worktree_usage_unverifiable) and the coordinator,
+      // like a real user, retries with allowUnverifiedUsage: true; on Linux the first call succeeds.
       let postCloseToolNames: string[] = []
-      env.faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('bash', { command: `git merge --no-edit ${retained.branch}` })],
-          { stopReason: 'toolUse' },
-        ),
-        fauxAssistantMessage(
-          [fauxToolCall('cleanup_worktree', { worktreeId: retained.worktreeId, deleteBranch: true })],
-          { stopReason: 'toolUse' },
-        ),
-        fauxAssistantMessage('Merged and cleaned up worktree.'),
-        (ctx) => {
-          postCloseToolNames = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]).toolNames
+      let cleanupAttempts = 0
+      let sawUsageUnverifiable = false
+      const routePostClose = (ctx: { messages: unknown[] }) => {
+        const messages = ctx.messages as Array<{ role?: string; toolName?: string; content?: unknown; isError?: boolean }>
+        const lastUserIndex = messages.reduce((acc, m, i) => (m.role === 'user' ? i : acc), -1)
+        const lastUser = messages[lastUserIndex]
+        if (typeof lastUser?.content === 'string' && lastUser.content.includes('Post-close tool probe')) {
+          postCloseToolNames = captureRequestMeta(messages as never).toolNames
           return fauxAssistantMessage('Post-close probe done.')
-        },
-      ])
+        }
+        // Only the current turn's tool results route the next step (earlier turns never influence it).
+        const toolResults = messages.slice(lastUserIndex + 1).filter((m) => m.role === 'toolResult')
+        const cleanupResults = toolResults.filter((m) => m.toolName === 'cleanup_worktree')
+        const cleanupArgs = (extra: Record<string, unknown> = {}) =>
+          fauxAssistantMessage(
+            [fauxToolCall('cleanup_worktree', { worktreeId: retained.worktreeId, deleteBranch: true, ...extra })],
+            { stopReason: 'toolUse' },
+          )
+        if (toolResults.length === 0) {
+          return fauxAssistantMessage(
+            [fauxToolCall('bash', { command: `git merge --no-edit ${retained.branch}` })],
+            { stopReason: 'toolUse' },
+          )
+        }
+        if (cleanupResults.length === 0) {
+          cleanupAttempts += 1
+          return cleanupArgs()
+        }
+        const lastCleanup = cleanupResults.at(-1)
+        if (
+          lastCleanup?.isError === true &&
+          JSON.stringify(lastCleanup.content ?? '').includes('allowUnverifiedUsage')
+        ) {
+          // 显式 fail-closed（worktree_usage_unverifiable）且指引 allowUnverifiedUsage：像真实用户一样承担风险重试。
+          sawUsageUnverifiable = true
+          cleanupAttempts += 1
+          return cleanupArgs({ allowUnverifiedUsage: true })
+        }
+        assert.equal(lastCleanup?.isError, false, `cleanup_worktree 不应出现其他失败：${JSON.stringify(lastCleanup?.content)}`)
+        return fauxAssistantMessage('Merged and cleaned up worktree.')
+      }
+      env.faux.setResponses(Array.from({ length: 8 }, () => routePostClose))
       await kernel.conversations.submitInput(coord.id, 'Merge retained branch and clean up')
       await kernel.conversations.waitForIdle(coord.id)
 
@@ -280,6 +312,15 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
 
       assert.equal(readFileSync(join(repoDir, 'feature.txt'), 'utf8').trim(), 'verified-payload')
       assert.equal(existsSync(retained.path), false, 'worktree directory must be removed after merge + cleanup_worktree')
+      const scanSupported = hubProcessScanSupported(kernel)
+      assert.equal(
+        sawUsageUnverifiable,
+        !scanSupported,
+        scanSupported
+          ? 'Linux 节点首次 cleanup_worktree 即通过进程占用检查（不得出现 fail-closed 重试）'
+          : '不支持进程占用扫描的节点：首次 cleanup_worktree 必须显式 fail-closed 并指引 allowUnverifiedUsage',
+      )
+      assert.equal(cleanupAttempts, scanSupported ? 1 : 2, 'cleanup_worktree 调用次数应与平台事实一致')
 
       // History-tag tool semantics: after close the archived tag unlocks swarm_create_group again
       // while granting zero participant/coordinator tools (no active group, tag is UI-history only).
@@ -354,7 +395,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.equal(secondClose.retainedWorktrees.length, 1, 'close_group must preserve retainedWorktrees recorded by archive_worker({ keepWorktree: true })')
       assert.equal(secondClose.retainedWorktrees[0]?.worktreeId, keptWorker.worktreeId)
       assert.equal(secondClose.retainedWorktrees[0]?.nodeId, 'local')
-      await kernel.plugins.invokeAction(WORKTREE_ID, 'cleanup_worktree', { worktreeId: keptWorker.worktreeId, force: true })
+      await cleanupWorktreeLikeUser(kernel, { worktreeId: keptWorker.worktreeId, force: true })
       assert.equal(kernel.conversations.getConversation(coord.id).tags.includes(ARCHIVED_COORDINATOR_TAG), true, 'closing again re-swaps to the history tag')
 
       // Closed group and coordinatorDetached fallback: delete coordinator #C, board_status & board_read still work!
@@ -443,11 +484,9 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       )) as { closed: boolean; retainedWorktrees: Array<{ worktreeId: string }> }
       assert.equal(closed.closed, true)
       assert.equal(closed.retainedWorktrees.length, 1)
-      const cleaned = (await kernel.plugins.invokeAction(WORKTREE_ID, 'cleanup_worktree', {
-        worktreeId: coder.worktreeId,
-        force: true,
-        deleteBranch: true,
-      })) as { removed: boolean; branchDeleted: boolean }
+      // 锁释放后显式清理（force 覆盖未合入保护）；进程占用扫描不支持的节点先断言 fail-closed 再按
+      // allowUnverifiedUsage 放行（Linux 直接清理）。
+      const cleaned = await cleanupWorktreeLikeUser(kernel, { worktreeId: coder.worktreeId, force: true, deleteBranch: true })
       assert.equal(cleaned.removed, true, '锁释放后 cleanup_worktree 必须可清理')
       assert.equal(cleaned.branchDeleted, true)
       const afterInspect = (await kernel.plugins.invokeAction(WORKTREE_ID, 'inspect_worktree', {
@@ -487,6 +526,40 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
           worktrees: Array<{ id: string; path: string; status: string; hold?: unknown }>
         }>
 
+      interface CloseGroupSettle {
+        closed: boolean
+        retainedWorktrees: unknown[]
+        uncleanedWorktrees?: Array<{ worktreeId: string; reason: string; path: string }>
+      }
+
+      /**
+       * 结单后的平台分叉收敛：支持进程占用扫描的节点（Linux）已随结单直接清理；不支持的节点结单显式
+       * 报告 uncleanedWorktrees（reason=usage_unverifiable）且目录保留（fail-closed），像真实用户一样显式
+       * cleanup_worktree（断言 501 后按 allowUnverifiedUsage 放行）后目录才消失、登记才 removed。
+       */
+      const assertSettledLikeUser = async (
+        closed: CloseGroupSettle,
+        worktreeId: string,
+        recordPath: string,
+        cleanup: { force?: boolean },
+      ): Promise<void> => {
+        if (hubProcessScanSupported(kernel)) {
+          assert.equal(closed.uncleanedWorktrees, undefined, 'Linux：结单应直接清理成员 worktree，不得报告 uncleanedWorktrees')
+          assert.equal(existsSync(recordPath), false, 'Linux：结单后 worktree 目录应已移除')
+        } else {
+          assert.equal(closed.uncleanedWorktrees?.length, 1, '不支持进程占用扫描：结单应如实报告 1 个未清理 worktree')
+          assert.equal(closed.uncleanedWorktrees?.[0]?.worktreeId, worktreeId)
+          assert.equal(closed.uncleanedWorktrees?.[0]?.reason, 'usage_unverifiable')
+          assert.equal(existsSync(recordPath), true, 'fail-closed：未显式承担风险前 worktree 目录保留')
+          await cleanupWorktreeLikeUser(kernel, { worktreeId, deleteBranch: true, ...cleanup })
+        }
+        assert.equal(existsSync(recordPath), false, '收敛后 worktree 目录必须移除')
+        assert.equal(
+          (await listWorktrees()).worktrees.find((w) => w.id === worktreeId)?.status,
+          'removed',
+        )
+      }
+
       // ---- 场景 1：成员 worktree 只有 ignored 构建产物（模拟 pnpm build 的 dist/）----
       const groupA = (await kernel.plugins.invokeAction(
         SWARM_PLUGIN_ID,
@@ -512,20 +585,17 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       mkdirSync(join(builderRecord.path, 'dist'), { recursive: true })
       writeFileSync(join(builderRecord.path, 'dist', 'bundle.js'), 'console.log(1)\n')
 
-      // 修复后口径：ignored 产物不再阻断——close_group 默认（无 force）即可收尾。
+      // 修复后口径：ignored 产物不再阻断——close_group 默认（无 force）即可收尾（不报 swarm_worktree_unmerged、
+      // retainedWorktrees 为空）。
       const closedA = (await kernel.plugins.invokeAction(
         SWARM_PLUGIN_ID,
         'close_group',
         { groupId: groupA.groupId },
         { conversationId: coord.id },
-      )) as { closed: boolean; retainedWorktrees: unknown[] }
+      )) as CloseGroupSettle
       assert.equal(closedA.closed, true)
-      assert.equal(closedA.retainedWorktrees.length, 0)
-      assert.equal(existsSync(builderRecord.path), false, 'ignored-only worktree 应随默认结单被清理')
-      assert.equal(
-        (await listWorktrees()).worktrees.find((w) => w.id === builder.worktreeId)?.status,
-        'removed',
-      )
+      assert.equal(closedA.retainedWorktrees.length, 0, 'ignored 产物不得进入 retainedWorktrees')
+      await assertSettledLikeUser(closedA, builder.worktreeId, builderRecord.path, {})
 
       // ---- 场景 2：成员 worktree 含未跟踪非 ignored 文件（真实脏）----
       const groupB = (await kernel.plugins.invokeAction(
@@ -562,20 +632,16 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         '默认拒绝后 hold 必须保持（force 不可绕过占用）',
       )
 
-      // force: true：只放开脏/未合入守卫，直接收尾并清理成员 worktree。
+      // force: true：只放开脏/未合入守卫，直接收尾并清理成员 worktree（git worktree remove --force）。
       const closedB = (await kernel.plugins.invokeAction(
         SWARM_PLUGIN_ID,
         'close_group',
         { groupId: groupB.groupId, force: true },
         { conversationId: coord.id },
-      )) as { closed: boolean; retainedWorktrees: unknown[] }
+      )) as CloseGroupSettle
       assert.equal(closedB.closed, true)
       assert.equal(closedB.retainedWorktrees.length, 0)
-      assert.equal(existsSync(authorRecord.path), false, 'force 结单应清理脏 worktree（git worktree remove --force）')
-      assert.equal(
-        (await listWorktrees()).worktrees.find((w) => w.id === author.worktreeId)?.status,
-        'removed',
-      )
+      await assertSettledLikeUser(closedB, author.worktreeId, authorRecord.path, { force: true })
     } finally {
       env.faux.setResponses([])
     }

@@ -272,7 +272,12 @@ test('collectFiles: skips hidden entries and dependency/build dirs, collecting o
   await mkdir(join(dir, 'dist'), { recursive: true })
   await writeFile(join(dir, 'dist', 'bundle.js'), 'build artifact')
   await writeFile(join(dir, 'references', 'bad name.md'), 'path with space')
-  await writeFile(join(dir, 'references', 'que?ry.md'), 'path with question mark')
+  // `?` is not a legal Windows file name (create fails with ENOENT), so the special-character noise case is
+  // seeded only where the file system allows it; the product contract (invalid relative paths never enter the
+  // catalog) is exercised by the space case on every platform.
+  if (process.platform !== 'win32') {
+    await writeFile(join(dir, 'references', 'que?ry.md'), 'path with question mark')
+  }
 
   const skills = new SkillService(dataDir, { externalRoots: [ext] })
   const summary = (await skills.list()).find((s) => s.id === 'project-skill')!

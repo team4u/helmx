@@ -16,8 +16,12 @@
  * - every fixture payload carries one inner `file:./fixture-inner-dep.tgz` dependency (the real
  *   payload ships `@helmx/*` exactly this way): `start.mjs check` imports it, so every staging
  *   path — fake or golden — proves the unpack-then-install ordering actually completed the
- *   dependency closure (a direct `npm install <outer.tgz>` fails with ENOENT on real artifacts).
+ *   dependency closure (a direct `npm install <outer.tgz>` fails with ENOENT on real artifacts);
+ * - the fixture payload exposes no control channel, so stopping it is only provable through the
+ *   Linux `/proc` start-time identity (`stopStartedFixtureHub` asserts both the Linux stop and the
+ *   fail-closed refusal elsewhere).
  */
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
@@ -25,10 +29,13 @@ import fsp from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { killProcessTree } from '@helmx/env-io';
+import process from 'node:process';
+import { killProcessTree, resolveNpmCommand } from '@helmx/env-io';
 import { defaultHubUpdateCore, type HubUpdateCore } from '@helmx/env-io/hub-payload';
 import * as tar from 'tar';
-import type { LauncherIo } from '../../src/launcher/io.js';
+import { UsageError, type LauncherIo } from '../../src/launcher/io.js';
+import { readPidRecord, removePidFileIfMatch } from '../../src/launcher/records.js';
+import { stopHub } from '../../src/launcher/process.js';
 
 export type FakePayloadMode =
   | 'ok' // normal startup: log lines, listen, banner
@@ -248,12 +255,15 @@ export async function writeFakePayload(options: FakePayloadOptions): Promise<str
 
 /** Pack a fixture payload directory into a real npm tarball (`npm pack`); returns its path. */
 export async function packPayloadTarball(payloadDir: string): Promise<string> {
+  // Shell-free npm invocation through the engine's resolution: on Windows `npm` is a `.cmd` shim
+  // that `spawn` refuses without a shell (`spawn npm ENOENT`), so `node npm-cli.js` is used there.
+  const npm = resolveNpmCommand();
   const result = await new Promise<{ code: number | null; error?: Error; stdout: string; stderr: string }>(
     (resolve) => {
       let stdout = '';
       let stderr = '';
       let settled = false;
-      const child = spawn('npm', ['pack', '--json', '--silent'], { cwd: payloadDir, shell: false });
+      const child = spawn(npm.command, [...npm.args, 'pack', '--json', '--silent'], { cwd: payloadDir, shell: false });
       child.stdout?.on('data', (chunk: Buffer) => {
         stdout += chunk.toString('utf8');
       });
@@ -543,4 +553,37 @@ export function cleanupPid(pid: number | undefined): void {
   } catch {
     // already gone
   }
+}
+
+/**
+ * Stop a fixture hub the launcher started and assert the platform's stop contract.
+ *
+ * `stopHub` only signals a pid whose Linux `/proc` start time still matches its record. Elsewhere
+ * (macOS/Windows) the record carries no proof and the fixture payload exposes no control channel,
+ * so the launcher must refuse (`hub_identity_unverifiable`) and leave the process untouched; the
+ * helper then does what the refusal advises (stop it directly, drop the record) so later starts
+ * are not blocked. Both paths end with the process dead and no pid record left behind.
+ */
+export async function stopStartedFixtureHub(root: string, io: LauncherIo, pid: number): Promise<void> {
+  if (process.platform === 'linux') {
+    const stopped = await stopHub(root, io);
+    assert.equal(stopped.wasRunning, true);
+    assert.equal(stopped.escalated, false);
+    assert.equal(stopped.pid, pid);
+    await waitUntilDead(pid);
+    assert.equal(await readPidRecord(root), null);
+    return;
+  }
+  await assert.rejects(stopHub(root, io), (error: unknown) => {
+    assert.ok(error instanceof UsageError);
+    assert.equal(error.code, 'hub_identity_unverifiable');
+    return true;
+  });
+  process.kill(pid, 0); // untouched by the refusal
+  const record = await readPidRecord(root);
+  assert.ok(record !== null && record.pid === pid, 'the refusal keeps the pid record for manual verification');
+  cleanupPid(pid);
+  await waitUntilDead(pid);
+  await removePidFileIfMatch(root, record);
+  assert.equal(await readPidRecord(root), null);
 }

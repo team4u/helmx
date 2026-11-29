@@ -11,6 +11,8 @@ import { join } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 
 import { startHub } from '@helmx/kernel'
+import { HelmxError } from '@helmx/protocol'
+import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
 import {
   createGitTemplate,
@@ -101,7 +103,7 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       writeSync(1, 'SEED_RESULT=' + JSON.stringify({ coordId: coord.id, groupId, workerId: worker.workerConversationId }) + '\\n')
       process.kill(process.pid, 'SIGKILL')
     `
-    const { stdout } = await spawnSigkillSeeder(t, root, 'seed-worker-kill.mjs', seederScript)
+    const { stdout } = await spawnSigkillSeeder(t, root, 'seed-worker-kill.mjs', seederScript, /^SEED_RESULT=/m)
     const seedLine = stdout
       .split(/\r?\n/)
       .find((line) => line.startsWith('SEED_RESULT='))
@@ -180,11 +182,26 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       assert.equal(reports.length, 1)
       assert.match(JSON.stringify(reports[0]!.data ?? ''), /\[done\] @coder/)
 
-      await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId: seeded.groupId })
+      const closed = (await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId: seeded.groupId })) as {
+        uncleanedWorktrees?: Array<{ worktreeId: string }>
+      }
       const inspectedAfterClose = (await app.kernel.plugins.invokeAction('builtin:worktree', 'inspect_worktree', {
         worktreeId: preCoder.worktreeId,
-      })) as { exists: boolean }
-      assert.equal(inspectedAfterClose.exists, false)
+      })) as { exists: boolean; record?: { hold?: unknown } }
+      if (PROCESS_SCAN_SUPPORTED) {
+        assert.equal(inspectedAfterClose.exists, false)
+        assert.equal(closed.uncleanedWorktrees, undefined)
+      } else {
+        // No process-occupancy scan (Linux /proc only): close_group fails closed. It releases the hold,
+        // reports the member in uncleanedWorktrees and keeps the directory instead of pretending zero usage.
+        assert.equal(inspectedAfterClose.exists, true, 'fail-closed close_group must keep the worktree directory')
+        assert.equal(inspectedAfterClose.record?.hold, undefined, 'close_group must still release the hold on fail-closed platforms')
+        assert.deepEqual(
+          closed.uncleanedWorktrees?.map((w) => w.worktreeId),
+          [preCoder.worktreeId],
+          'close_group must report the kept worktree in uncleanedWorktrees',
+        )
+      }
       assert.equal(app.kernel.conversations.getConversation(seeded.coordId).tags.includes(ARCHIVED_COORDINATOR_TAG), true)
       assert.equal(app.kernel.conversations.getConversation(seeded.coordId).tags.includes(COORDINATOR_TAG), false)
       assert.equal(app.kernel.conversations.getConversation(seeded.workerId).tags.includes(ARCHIVED_WORKER_TAG), true)
@@ -382,19 +399,42 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       assert.equal(byMember.get('remote_b')?.worktreeId, workerB.worktreeId)
       assert.equal(byMember.get('remote_b')?.commitsAhead, 1)
 
-      // Clean up both retained remote worktrees cleanly via builtin:worktree
-      for (const wtId of [workerA.worktreeId, workerB.worktreeId]) {
+      // Clean up both retained remote worktrees cleanly via builtin:worktree. The remote daemon runs on this
+      // very host (it reports process.platform), so where process-occupancy scanning is unsupported the cleanup
+      // must first fail closed (501 worktree_usage_unverifiable naming the node and its platform, directory
+      // retained; force never bypasses the check) and only the documented user exit allowUnverifiedUsage: true
+      // performs the real removal and records processUsage: 'unverified'.
+      for (const [wtId, wtPath] of [
+        [workerA.worktreeId, wtPathA],
+        [workerB.worktreeId, wtPathB],
+      ] as const) {
+        const cleanupInput = { worktreeId: wtId, force: true, deleteBranch: true }
+        if (!PROCESS_SCAN_SUPPORTED) {
+          await assert.rejects(
+            () => kernel.plugins.invokeAction(WORKTREE_ID, 'cleanup_worktree', cleanupInput),
+            (err: unknown) => {
+              assert.ok(err instanceof HelmxError, 'fail-closed 清理必须抛 HelmxError')
+              assert.equal(err.code, 'worktree_usage_unverifiable', '不支持进程占用扫描的节点：force 也不绕过占用检查')
+              assert.equal(err.status, 501)
+              const details = err.details as { nodeId?: unknown; platform?: unknown; cause?: unknown }
+              assert.equal(details.nodeId, 'remote-wt-node')
+              assert.equal(details.platform, process.platform, '501 必须如实标注目标节点的平台')
+              assert.match(String(details.cause), /path_usage_not_supported/)
+              return true
+            },
+          )
+          assert.equal(existsSync(wtPath), true, 'fail-closed 拒绝时 worktree 目录不得被移除')
+        }
         const cleaned = (await kernel.plugins.invokeAction(WORKTREE_ID, 'cleanup_worktree', {
-          worktreeId: wtId,
-          force: true,
-          deleteBranch: true,
-        })) as { removed: boolean; nodeId: string; branchDeleted: boolean }
+          ...cleanupInput,
+          ...(PROCESS_SCAN_SUPPORTED ? {} : { allowUnverifiedUsage: true }),
+        })) as { removed: boolean; nodeId: string; branchDeleted: boolean; processUsage?: 'verified' | 'unverified' }
         assert.equal(cleaned.removed, true)
         assert.equal(cleaned.nodeId, 'remote-wt-node')
         assert.equal(cleaned.branchDeleted, true)
+        assert.equal(cleaned.processUsage, PROCESS_SCAN_SUPPORTED ? 'verified' : 'unverified')
+        assert.equal(existsSync(wtPath), false)
       }
-      assert.equal(existsSync(wtPathA), false)
-      assert.equal(existsSync(wtPathB), false)
     } finally {
       await daemon?.close()
       await hub?.close()

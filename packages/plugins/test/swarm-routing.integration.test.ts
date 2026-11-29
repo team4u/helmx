@@ -26,6 +26,7 @@ import {
   type PlanningOrchestrationToolsCapability,
 } from '../src/contracts.js'
 import {
+  cleanupWorktreeLikeUser,
   createGitTemplate,
   deferred,
   makeFauxProvider,
@@ -35,7 +36,6 @@ import {
 } from './helpers/plugin-test-env.js'
 import {
   WORKFLOW_ID,
-  WORKTREE_ID,
   captureRequestMeta,
   openSwarmEnv,
   openSwarmRuntime,
@@ -1170,8 +1170,10 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
         statusAfterReconcile.posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@delta')),
         'must emit system [blocker] when worker conversation was deleted while plugin disabled',
       )
-      // Released hold means worktree cleanup succeeds without hold lock error!
-      await kernel.plugins.invokeAction(WORKTREE_ID, 'cleanup_worktree', { worktreeId: wtWorker.worktreeId, force: true })
+      // Released hold means worktree cleanup proceeds without hold lock error; on nodes without process-usage
+      // scanning the first call fails closed (worktree_usage_unverifiable) and the explicit allowUnverifiedUsage
+      // retry completes it (Linux cleans directly).
+      await cleanupWorktreeLikeUser(kernel, { worktreeId: wtWorker.worktreeId, force: true })
     } finally {
       await env.close()
     }

@@ -123,6 +123,21 @@ describe('envPathUsage: real /proc', { timeout: 60_000 }, () => {
 
 describe('envPathUsage: fixture procRoot and boundaries', { timeout: 60_000 }, () => {
   it('synthetic /proc tree (symlink cwd/fd): hits target and enforces path segment boundaries (/a != /ab)', { timeout: 60_000 }, async () => {
+    // The fixture models Linux `/proc` (absolute POSIX symlink targets); on other platforms the scanner
+    // is gated by the real platform and must reject explicitly instead of scanning the fixture.
+    if (process.platform !== 'linux') {
+      const gated = createNodeEnvRpcServer({ defaultCwd: rootDir })
+      try {
+        const unsupported = await gated.envPathUsage!({ path: join(rootDir, 'real-wt') })
+        assert.equal(unsupported.ok, false)
+        if (unsupported.ok) return
+        assert.equal(unsupported.error.code, 'not_supported')
+        assert.ok(unsupported.error.message.includes(process.platform))
+      } finally {
+        await gated.dispose().catch(() => undefined)
+      }
+      return
+    }
     const target = join(rootDir, 'real-wt')
     mkdirSync(target, { recursive: true })
     const fakeProc = join(rootDir, 'fake-proc')

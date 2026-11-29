@@ -1,7 +1,8 @@
 /**
  * Foreground attach tests (`helmx start`, no -d): bootstrap-install on first use, attach with
- * log streaming, signal-driven shutdown through the held child handle (platform-independent
- * ownership proof), refusal to adopt foreign hubs, and honest exit-1 on unexpected hub death.
+ * log streaming, signal-driven shutdown (held child handle for a committed release; the verified
+ * control channel or Linux pid proof for the bootstrap path, refused elsewhere), refusal to adopt
+ * foreign hubs, and honest exit-1 on unexpected hub death.
  * The update loop no longer exists here — proactive updates are covered by update-flow tests.
  */
 import assert from 'node:assert/strict';
@@ -113,7 +114,7 @@ async function commitFixtureRelease(root: string, version: string, mode?: FakePa
   await writeCurrentRelease(root, { version, updatedAt: new Date().toISOString(), entries: { entryPath } });
 }
 
-test('attach installs on first use, streams the banner, and stops cleanly on shutdown signal', { timeout: 60_000 }, async (t) => {
+test('attach installs on first use, streams the banner, and the shutdown signal stops only a verified hub', { timeout: 60_000 }, async (t) => {
   const h = await setupAttach(t, useTempDir(t, 'helmx-attach-install-'));
   await h.addPayload('1.0.0');
   const shutdown = newShutdown();
@@ -126,10 +127,25 @@ test('attach installs on first use, streams the banner, and stops cleanly on shu
   await waitForText(h.outText, `hub 1.0.0 running: pid ${record.pid}`);
 
   shutdown.request();
-  assert.equal(await done, 0);
-  assert.match(h.errText(), /launcher stopping.*: hub pid \d+ stopped/);
+  if (process.platform === 'linux') {
+    assert.equal(await done, 0);
+    assert.match(h.errText(), /launcher stopping.*: hub pid \d+ stopped/);
+    await waitUntilDead(record.pid);
+    assert.equal(await readPidRecord(h.root), null, 'pid record is cleaned after the stop');
+    return;
+  }
+  // The bootstrap path holds no child handle, the pid record carries no /proc start time and the
+  // fixture payload has no control channel: the launcher refuses to signal an unverified pid,
+  // surfaces the refusal, and keeps the record for the operator instead of stopping blindly.
+  await assert.rejects(done, (error: unknown) => {
+    assert.ok(error instanceof UsageError);
+    assert.equal(error.code, 'hub_identity_unverifiable');
+    return true;
+  });
+  process.kill(record.pid, 0); // untouched by the refusal
+  assert.ok((await readPidRecord(h.root)) !== null, 'the refusal keeps the pid record for manual verification');
+  cleanupPid(record.pid);
   await waitUntilDead(record.pid);
-  assert.equal(await readPidRecord(h.root), null, 'pid record is cleaned after the held-handle stop');
 });
 
 test('attach streams log lines appended after readiness', { timeout: 60_000 }, async (t) => {

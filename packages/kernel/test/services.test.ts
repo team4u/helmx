@@ -1960,9 +1960,13 @@ test('watcher ignores .tmp-<pid> atomic tempfiles and non-recursive mode; Secret
 })
 
 test('cleanup temp directory', { timeout: 60_000 }, async () => {
-  await rm(scratchRoot, { recursive: true, force: true })
-  const res = spawnSync('tsx', ['--version'], { encoding: 'utf8' })
-  assert.equal(res.status, 0)
+  // Windows releases just-closed handles (watchers, SQLite) asynchronously, so a transient EBUSY/EPERM here is
+  // retried with Node's bounded linear backoff; a genuinely leaked handle still exhausts the retries and fails.
+  await rm(scratchRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  // Run the repo's tsx CLI through the current node binary: on Windows `tsx` is a `tsx.cmd` shim that
+  // `spawnSync` refuses to launch without a shell (EINVAL), so PATH spawning is not portable.
+  const res = spawnSync(process.execPath, [createRequire(import.meta.url).resolve('tsx/cli'), '--version'], { encoding: 'utf8' })
+  assert.equal(res.status, 0, `tsx --version must exit 0: ${res.stderr || String(res.error)}`)
 })
 
 test('profiles: restrictToCwd persists and reloads; non-boolean rejects at the boundary', { timeout: 60_000 }, async () => {

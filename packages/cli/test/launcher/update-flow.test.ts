@@ -17,7 +17,7 @@ import { readBlockedRelease, readCurrentRelease, writeBlockedRelease, writeCurre
 import { stageHubRelease } from '@helmx/env-io/hub-payload';
 import { readPidRecord, readLaunchConfig, writePidRecord } from '../../src/launcher/records.js';
 import { performHubUpdate, checkHubUpgrade, type PerformUpdateOptions } from '../../src/launcher/update.js';
-import { startHub, stopHub } from '../../src/launcher/process.js';
+import { startHub } from '../../src/launcher/process.js';
 import { UsageError } from '../../src/launcher/io.js';
 import {
   captureIo,
@@ -30,6 +30,7 @@ import {
   packPayloadTarball,
   prepareNestedDepPayload,
   spawnAlienProcess,
+  stopStartedFixtureHub,
   waitUntilDead,
   writeFakePayload,
   type FakePayloadMode,
@@ -221,7 +222,7 @@ test('tarball installs require an explicit version and stage from the local file
   assert.match(path.relative(h.root, current.entries['entryPath']!), /^releases[/\\]2\.0\.0[/\\][^/]+[/\\]start\.mjs$/);
 });
 
-test('running update: old hub stops, new hub serves, pid/launch records follow', { timeout: 60_000 }, async (t) => {
+test('running update: old hub stops, new hub serves, pid/launch records follow', { timeout: 60_000, skip: process.platform !== 'linux' ? 'stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)' : false }, async (t) => {
   const h = await setupFlow(t, useTempDir(t, 'helmx-launcher-flow-'), '1.1.0');
   await h.addPayload('1.0.0');
   await h.addPayload('1.1.0');
@@ -243,11 +244,10 @@ test('running update: old hub stops, new hub serves, pid/launch records follow',
   const pidRecord = await readPidRecord(h.root);
   assert.equal(pidRecord?.version, '1.1.0');
   assert.deepEqual(await readLaunchConfig(h.root), { port, host: '127.0.0.1', dataDir });
-  await stopHub(h.root, h.io);
-  await waitUntilDead(outcome.pid!);
+  await stopStartedFixtureHub(h.root, h.io, outcome.pid!);
 });
 
-test('failed candidate readiness rolls the pointer back, restarts the old hub, and blocks the version', { timeout: 60_000 }, async (t) => {
+test('failed candidate readiness rolls the pointer back, restarts the old hub, and blocks the version', { timeout: 60_000, skip: process.platform !== 'linux' ? 'stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)' : false }, async (t) => {
   const h = await setupFlow(t, useTempDir(t, 'helmx-launcher-flow-'), '1.1.0');
   await h.addPayload('1.0.0');
   await h.addPayload('1.1.0', 'never-ready');
@@ -257,8 +257,11 @@ test('failed candidate readiness rolls the pointer back, restarts the old hub, a
   const old = await startHub(h.root, h.io, { flags: { port, dataDir }, pollMs: 20 });
   t.after(() => cleanupPid(old.pid));
 
+  // One readiness budget for both the never-ready candidate (must time out) and the rollback restart of the
+  // old hub (must become ready): a few hundred ms is not enough for a fresh fixture hub under CI load, which
+  // turned a successful rollback into "ROLLBACK INCOMPLETE" (observed at load ~60).
   await assert.rejects(
-    performHubUpdate({ ...baseOptions(h), healthTimeoutMs: 300 }),
+    performHubUpdate({ ...baseOptions(h), healthTimeoutMs: 3_000 }),
     /rolled back to 1\.0\.0/,
   );
   // Pointer restored, old hub restarted on the same port and serving again.
@@ -281,8 +284,7 @@ test('failed candidate readiness rolls the pointer back, restarts the old hub, a
       return true;
     },
   );
-  await stopHub(h.root, h.io);
-  await waitUntilDead(restarted.pid);
+  await stopStartedFixtureHub(h.root, h.io, restarted.pid);
 });
 
 test('an unverifiable activity signal leaves the active release and process alone', { timeout: 60_000 }, async (t) => {
@@ -522,8 +524,7 @@ test('golden path: local --tarball of a real npm pack artifact installs and self
   const started = await startHub(root, io, { flags: { port }, pollMs: 20 });
   t.after(() => cleanupPid(started.pid));
   assert.deepEqual(await getJson(port, '/__version'), { version: '3.0.0' });
-  await stopHub(root, io);
-  await waitUntilDead(started.pid);
+  await stopStartedFixtureHub(root, io, started.pid);
 });
 
 // ---------------------------------------------------------------------------
@@ -624,7 +625,7 @@ async function forceActivityCounts(dataDir: string, counts: Record<string, numbe
   await writeFilePromise(file, `${JSON.stringify(record)}\n`);
 }
 
-test('a busy Hub stages a candidate without stopping or committing', { timeout: 60_000 }, async (t) => {
+test('a busy Hub stages a candidate without stopping or committing', { timeout: 60_000, skip: process.platform !== 'linux' ? 'stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)' : false }, async (t) => {
   const h = await setupGate(t, useTempDir(t, 'helmx-launcher-gate-'));
   await h.addPayload('1.0.0');
   await h.addPayload('1.1.0');
@@ -677,11 +678,10 @@ test('a busy Hub stages a candidate without stopping or committing', { timeout: 
   t.after(() => cleanupPid(forced.pid!));
   await waitUntilDead(ok.pid!);
   assert.deepEqual(await getJson(port, '/__version'), { version: '1.2.0' });
-  await stopHub(h.root, h.io);
-  await waitUntilDead(forced.pid!);
+  await stopStartedFixtureHub(h.root, h.io, forced.pid!);
 });
 
-test('a Hub that becomes busy during staging defers the switch and reuses the candidate', { timeout: 60_000 }, async (t) => {
+test('a Hub that becomes busy during staging defers the switch and reuses the candidate', { timeout: 60_000, skip: process.platform !== 'linux' ? 'stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)' : false }, async (t) => {
   const h = await setupGate(t, useTempDir(t, 'helmx-launcher-gate2-'));
   await h.addPayload('1.0.0');
   await h.addPayload('1.1.0');
@@ -725,12 +725,10 @@ test('a Hub that becomes busy during staging defers the switch and reuses the ca
   const ok = await performHubUpdate({ ...h.options(), healthTimeoutMs: 10_000, launchFlags: { port, dataDir: h.dataDir } });
   assert.equal(ok.changed, true);
   assert.equal(h.core.npmCalls.length, npmCallsAfterStage); // cache hit, not a restage
-  t.after(() => cleanupPid(ok.pid!));
-  await stopHub(h.root, h.io);
-  await waitUntilDead(ok.pid!);
+  await stopStartedFixtureHub(h.root, h.io, ok.pid!);
 });
 
-test('a stale or missing heartbeat fails closed (unknown) and keeps the hub serving', { timeout: 60_000 }, async (t) => {
+test('a stale or missing heartbeat fails closed (unknown) and keeps the hub serving', { timeout: 60_000, skip: process.platform !== 'linux' ? 'stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)' : false }, async (t) => {
   const h = await setupGate(t, useTempDir(t, 'helmx-launcher-gate3-'));
   await h.addPayload('1.0.0');
   await h.addPayload('1.1.0');
@@ -776,8 +774,6 @@ test('a stale or missing heartbeat fails closed (unknown) and keeps the hub serv
   });
   assert.equal(forced.changed, true);
   assert.equal(forced.restarted, true);
-  t.after(() => cleanupPid(forced.pid!));
-  await stopHub(h.root, h.io);
-  await waitUntilDead(forced.pid!);
+  await stopStartedFixtureHub(h.root, h.io, forced.pid!);
 });
 });

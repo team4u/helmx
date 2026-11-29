@@ -312,7 +312,8 @@ test('TurnContextAssembler: AGENTS.md -> profile.agents between profile.system a
     `profile.agents must sit between profile.system and profile.skills: ${ids.join(', ')}`,
   )
   const agents = sections.find((s) => s.id === 'profile.agents')!
-  assert.ok(agents.text.startsWith(`<project_instructions path="${workspace}/AGENTS.md">\n`))
+  // The product joins with the target path shape's rules (win32 separators on a Windows temp cwd).
+  assert.ok(agents.text.startsWith(`<project_instructions path="${join(workspace, AGENTS_MD_FILENAME)}">\n`))
   assert.ok(agents.text.endsWith('</project_instructions>'))
   assert.ok(agents.text.includes('所有提交使用中文 Conventional Commits。'))
   assert.ok(!sections.some((s) => s.id === 'profile.agents-unavailable'))
@@ -372,7 +373,7 @@ test(`TurnContextAssembler: AGENTS.md over ${MAX_AGENTS_MD_CHARS} chars is trunc
   const note = `[ helmx 提示：AGENTS.md 超过 ${MAX_AGENTS_MD_CHARS} 字符上限，以上为前 ${MAX_AGENTS_MD_CHARS} 字符 ]`
   assert.ok(agents.text.includes(note))
   const body = agents.text.slice(
-    `<project_instructions path="${workspace}/AGENTS.md">\n`.length,
+    `<project_instructions path="${join(workspace, AGENTS_MD_FILENAME)}">\n`.length,
     agents.text.length - `\n${note}\n</project_instructions>`.length,
   )
   assert.equal(body.length, MAX_AGENTS_MD_CHARS)
