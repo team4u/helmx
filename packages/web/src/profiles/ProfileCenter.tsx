@@ -13,14 +13,9 @@ import {
   TabsTrigger,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import {
-  useLocationTargets,
-  useModelDefaults,
-  useProfilesSlice,
-  useStoreActions,
-} from '../lib/store-context.js'
+import { useModelDefaults, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
-import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
+import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { ProfileCard } from './ProfileCard.js'
 import { ProfileDetailDrawer } from './ProfileDetailDrawer.js'
 import type { Profile } from './profile-center-model.js'
@@ -51,8 +46,16 @@ export function ProfileCenter({
 }: ProfileCenterProps): React.JSX.Element {
   const { profiles } = useProfilesSlice()
   const modelDefaults = useModelDefaults()
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const { openTarget, refreshAssets, pushNotice } = useStoreActions()
+  const { refreshAssets, pushNotice } = useStoreActions()
+  const nav = useCenterDrawerNavigation({
+    kind: 'profiles',
+    isSplit,
+    onCloseSplit,
+    items: profiles,
+    createId: 'new',
+    readSelectedId: (target) => target.profileId,
+    buildTarget: (profileId) => (profileId !== undefined ? { kind: 'profiles', profileId } : { kind: 'profiles' }),
+  })
   const { t } = useWebLocale()
   const [query, setQuery] = useState('')
   const [activeTab, setActiveTab] = useState<ProfileCategoryTab>('all')
@@ -84,32 +87,6 @@ export function ProfileCenter({
     [profiles, query, effectiveTab],
   )
 
-  const activeTarget = isSplit ? splitTarget : primaryTarget
-  const selectedProfileId = activeTarget?.kind === 'profiles' ? activeTarget.profileId : undefined
-  const selectedProfile = useMemo(
-    () => profiles.find((p) => p.id === selectedProfileId) ?? null,
-    [profiles, selectedProfileId],
-  )
-  const isCreatingNew = selectedProfileId === 'new' && selectedProfile === null
-  const isDrawerOpen = isCreatingNew || Boolean(selectedProfileId && selectedProfile)
-
-  const openCenterTarget = (profileId?: string) => {
-    const target = profileId !== undefined ? { kind: 'profiles' as const, profileId } : { kind: 'profiles' as const }
-    openTarget(target, isSplit ? { split: true } : undefined)
-  }
-
-  const handleSelectProfile = (profileId: string) => {
-    openCenterTarget(profileId)
-  }
-
-  const handleCreateNew = () => {
-    openCenterTarget('new')
-  }
-
-  const handleCloseDrawer = () => {
-    openCenterTarget(undefined)
-  }
-
   const handleProfileSaved = (saved: Profile) => {
     void refreshAssets()
     pushNotice({
@@ -118,7 +95,7 @@ export function ProfileCenter({
       title: t('profiles.notice.savedTitle'),
       body: t('profiles.notice.savedBody', { name: saved.name || saved.id }),
     })
-    openCenterTarget(saved.id)
+    nav.select(saved.id)
   }
 
   const handleProfileDeleted = (deletedId: string) => {
@@ -129,14 +106,8 @@ export function ProfileCenter({
       title: t('profiles.notice.deletedTitle'),
       body: t('profiles.notice.deletedBody', { id: deletedId }),
     })
-    openCenterTarget(undefined)
+    nav.close()
   }
-
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () => ({ kind: 'profiles', profileId: selectedProfileId }),
-  })
 
   return (
     <Screen
@@ -148,7 +119,7 @@ export function ProfileCenter({
       bodyId={panelId}
       bodyRole="tabpanel"
       actions={
-        <Button variant="primary" size="sm" icon="plus" onClick={handleCreateNew}>
+        <Button variant="primary" size="sm" icon="plus" onClick={nav.openCreate}>
           <span className="pane-action-label">{t('profiles.center.newProfile')}</span>
         </Button>
       }
@@ -156,7 +127,7 @@ export function ProfileCenter({
         isSplit ? (
           <CloseSplitButton onCloseSplit={onCloseSplit} />
         ) : (
-          <SplitToggleButton isSplitActive={isSplitActive} onToggleSplit={toggleSplit} />
+          <SplitToggleButton isSplitActive={nav.isSplitActive} onToggleSplit={nav.toggleSplit} />
         )
       }
       toolbar={
@@ -193,10 +164,10 @@ export function ProfileCenter({
       }
       overlays={
         <ProfileDetailDrawer
-          profile={selectedProfile}
-          isNew={isCreatingNew}
-          open={isDrawerOpen}
-          onClose={handleCloseDrawer}
+          profile={nav.selectedItem}
+          isNew={nav.isCreating}
+          open={nav.isDrawerOpen}
+          onClose={nav.close}
           inline={inlineDrawer}
           onSaved={handleProfileSaved}
           onDeleted={handleProfileDeleted}
@@ -209,9 +180,9 @@ export function ProfileCenter({
             <ProfileCard
               key={p.id}
               profile={p}
-              selected={selectedProfileId === p.id}
+              selected={nav.selectedId === p.id}
               defaultModelInfo={effectiveDefaultModelInfo}
-              onSelect={() => handleSelectProfile(p.id)}
+              onSelect={() => nav.select(p.id)}
             />
           ))}
         </CardGrid>

@@ -14,9 +14,9 @@ import {
 } from '@helmx/ui'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useLocationTargets, useNodes, useStoreActions } from '../lib/store-context.js'
+import { useNodes, useStoreActions } from '../lib/store-context.js'
 import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
-import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
+import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { NodeCard } from './NodeCard.js'
 import { NodeDetailDrawer } from './NodeDetailDrawer.js'
 import {
@@ -50,8 +50,16 @@ export function NodeCenter({
   inlineDrawer = false,
 }: NodeCenterProps): React.JSX.Element {
   const nodes = (useNodes() as NodeInfo[]) ?? []
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const { openTarget, refreshNodes } = useStoreActions()
+  const { refreshNodes } = useStoreActions()
+  const nav = useCenterDrawerNavigation({
+    kind: 'nodes',
+    isSplit,
+    onCloseSplit,
+    items: nodes,
+    createId: 'new',
+    readSelectedId: (target) => target.nodeId,
+    buildTarget: (nodeId) => (nodeId !== undefined ? { kind: 'nodes', nodeId } : { kind: 'nodes' }),
+  })
   const { t } = useWebLocale()
   const [query, setQuery] = useState('')
   const [activeTab, setActiveTab] = useState<NodeCategoryTab>('all')
@@ -73,33 +81,6 @@ export function NodeCenter({
     [nodes, query, activeTab],
   )
 
-  const currentTarget = isSplit ? splitTarget : primaryTarget
-  const selectedNodeId = currentTarget?.kind === 'nodes' ? currentTarget.nodeId : undefined
-  const selectedNode = useMemo(
-    () => nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [nodes, selectedNodeId],
-  )
-  const isAddingNew = selectedNodeId === 'new' && selectedNode === null
-  const isDrawerOpen = isAddingNew || Boolean(selectedNodeId && selectedNode)
-
-  const handleSelectNode = (nodeId: string) => {
-    openTarget({ kind: 'nodes', nodeId }, isSplit ? { split: true } : undefined)
-  }
-
-  const handleConnectNew = () => {
-    openTarget({ kind: 'nodes', nodeId: 'new' }, isSplit ? { split: true } : undefined)
-  }
-
-  const handleCloseDrawer = () => {
-    openTarget({ kind: 'nodes' }, isSplit ? { split: true } : undefined)
-  }
-
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () => ({ kind: 'nodes', nodeId: selectedNodeId }),
-  })
-
   return (
     <Screen
       topbar
@@ -114,7 +95,7 @@ export function NodeCenter({
           variant="primary"
           size="sm"
           icon="plus"
-          onClick={handleConnectNew}
+          onClick={nav.openCreate}
           title={t('nodes.connectTitle')}
         >
           <span className="pane-action-label">{t('nodes.connect')}</span>
@@ -124,7 +105,7 @@ export function NodeCenter({
         isSplit ? (
           <CloseSplitButton onCloseSplit={onCloseSplit} />
         ) : (
-          <SplitToggleButton isSplitActive={isSplitActive} onToggleSplit={toggleSplit} />
+          <SplitToggleButton isSplitActive={nav.isSplitActive} onToggleSplit={nav.toggleSplit} />
         )
       }
       toolbar={
@@ -161,10 +142,10 @@ export function NodeCenter({
       }
       overlays={
         <NodeDetailDrawer
-          node={isAddingNew ? null : selectedNode}
-          open={isDrawerOpen}
-          isNew={isAddingNew}
-          onClose={handleCloseDrawer}
+          node={nav.isCreating ? null : nav.selectedItem}
+          open={nav.isDrawerOpen}
+          isNew={nav.isCreating}
+          onClose={nav.close}
           onRefresh={refreshNodes}
           inline={inlineDrawer}
         />
@@ -176,8 +157,8 @@ export function NodeCenter({
             <NodeCard
               key={node.id}
               node={node}
-              selected={selectedNodeId === node.id}
-              onSelect={() => handleSelectNode(node.id)}
+              selected={nav.selectedId === node.id}
+              onSelect={() => nav.select(node.id)}
             />
           ))}
         </CardGrid>

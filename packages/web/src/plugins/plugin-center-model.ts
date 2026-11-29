@@ -8,10 +8,15 @@ import type { HelmxLocale, PluginSummary } from '@helmx/protocol/browser'
 import { resolveLocalizedText } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
-import type { GroupedUiSpecs } from '../lib/types.js'
+import type { GroupedUiSpecs, PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
 import { pluginHasOpenableScreen } from './plugin-card-model.js'
 
 export type PluginStatusFilter = 'all' | 'views' | 'enabled' | 'disabled'
+
+/** Which plugins-center tab a target expresses: the reserved `core` segment or a core owner means the Core tab, anything else the plugin list. */
+export function pluginsCenterTab(target: Extract<ResolvedTarget, { kind: 'plugins' }>): PluginsCenterTab {
+  return target.tab === 'core' || target.coreOwner !== undefined ? 'core' : 'plugins'
+}
 
 /** Localized status filter tab label (reuses common.all / plugins.center.tabViews / common.enabled / common.disabled). */
 export function pluginStatusTabLabel(

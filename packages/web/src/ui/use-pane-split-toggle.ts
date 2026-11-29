@@ -1,6 +1,7 @@
 /**
  * Shared split-pane open/close toggle hook for main-stage views
- * (System Centers, ScreenHost, AgentStandbyPane, ConversationOverview).
+ * (System Centers via use-center-drawer-navigation, ScreenHost,
+ * AgentStandbyPane, ConversationOverview).
  */
 import { useCallback } from 'react'
 import { useSplitTarget, useStoreActions } from '../lib/store-context.js'
