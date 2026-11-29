@@ -21,6 +21,7 @@ import {
   freePort,
   getJson,
   spawnAlienProcess,
+  stopStartedFixtureHub,
   waitUntilDead,
   writeFakePayload,
   type FakePayloadMode,
@@ -67,8 +68,9 @@ test('start refuses when no release is installed', { timeout: 60_000 }, async (t
 
 test('start becomes ready via the listen banner, persists pid + launch config, and refuses double starts', { timeout: 60_000 }, async (t) => {
   const h = await setupInstalledRelease(t, useTempDir(t, 'helmx-launcher-life-'));
+  const dataDir = useTempDir(t, 'helmx-launcher-data-');
   const { io } = captureIo(sanitizedHostEnv());
-  const started = await startHub(h.root, io, { flags: { port: h.port, dataDir: '/tmp/helmx-launcher-data' }, pollMs: 25 });
+  const started = await startHub(h.root, io, { flags: { port: h.port, dataDir }, pollMs: 25 });
   t.after(() => cleanupPid(started.pid));
   assert.equal(started.version, '1.0.0');
   assert.equal(started.url, `http://127.0.0.1:${h.port}`);
@@ -83,10 +85,10 @@ test('start becomes ready via the listen banner, persists pid + launch config, a
   assert.ok(pidRecord !== null);
   assert.equal(pidRecord.pid, started.pid);
   assert.equal(pidRecord.port, h.port);
-  assert.equal(pidRecord.dataDir, '/tmp/helmx-launcher-data');
+  assert.equal(pidRecord.dataDir, dataDir);
 
   const launch = await readLaunchConfig(h.root);
-  assert.deepEqual(launch, { port: h.port, host: '127.0.0.1', dataDir: '/tmp/helmx-launcher-data' });
+  assert.deepEqual(launch, { port: h.port, host: '127.0.0.1', dataDir });
 
   await assert.rejects(startHub(h.root, io, { flags: { port: h.port } }), (error: unknown) => {
     assert.ok(error instanceof UsageError);
@@ -94,11 +96,8 @@ test('start becomes ready via the listen banner, persists pid + launch config, a
     return true;
   });
 
-  const stopped = await stopHub(h.root, io, { stopTimeoutMs: 5_000 });
-  assert.equal(stopped.wasRunning, true);
-  assert.equal(stopped.escalated, false);
-  await waitUntilDead(started.pid);
-  assert.equal(await readPidRecord(h.root), null);
+  // Linux stops through the /proc start-time proof; without it the stop refuses and leaves the hub alone.
+  await stopStartedFixtureHub(h.root, io, started.pid);
 });
 
 test('a stale banner from a previous run in hub.log never satisfies readiness', { timeout: 60_000 }, async (t) => {
@@ -113,8 +112,7 @@ test('a stale banner from a previous run in hub.log never satisfies readiness', 
   t.after(() => cleanupPid(started.pid));
   // The server is genuinely up (a false-ready off the stale line would leave this unanswered).
   assert.deepEqual(await getJson(h.port, '/__version'), { version: '1.0.0' });
-  await stopHub(h.root, io);
-  await waitUntilDead(started.pid);
+  await stopStartedFixtureHub(h.root, io, started.pid);
 });
 
 test('a banner naming a different port is not this candidate readiness', { timeout: 60_000 }, async (t) => {
@@ -224,7 +222,12 @@ test('stop refuses a live pid whose recorded start time no longer matches (pid r
   await waitUntilDead(started.pid);
 });
 
-test('stop escalates to process-tree termination when SIGTERM is ignored', { timeout: 60_000 }, async (t) => {
+test('stop escalates to process-tree termination when SIGTERM is ignored', {
+  timeout: 60_000,
+  // Ignoring SIGTERM and the escalation both need POSIX signals plus the /proc start-time proof
+  // that `stopHub` requires before signalling; other platforms refuse unverifiable pids instead.
+  skip: process.platform !== 'linux' ? 'SIGTERM escalation requires POSIX signals and Linux /proc pid proof' : false,
+}, async (t) => {
   const h = await setupInstalledRelease(t, useTempDir(t, 'helmx-launcher-life-'), { mode: 'ignore-signal' });
   const { io } = captureIo(sanitizedHostEnv());
   const started = await startHub(h.root, io, { flags: { port: h.port }, pollMs: 25 });
@@ -261,15 +264,13 @@ test('restart cycle: stop then start reports the new pid and version', { timeout
   const { io } = captureIo(sanitizedHostEnv());
   const first = await startHub(h.root, io, { flags: { port: h.port }, pollMs: 100 });
   t.after(() => cleanupPid(first.pid));
-  const stopped = await stopHub(h.root, io);
-  assert.equal(stopped.wasRunning, true);
+  await stopStartedFixtureHub(h.root, io, first.pid);
   const second = await startHub(h.root, io, { flags: { port: h.port }, pollMs: 100 });
   t.after(() => cleanupPid(second.pid));
   assert.notEqual(second.pid, first.pid);
   assert.equal(second.version, '1.0.0');
   assert.deepEqual(await getJson(h.port, '/__version'), { version: '1.0.0' });
-  await stopHub(h.root, io);
-  await waitUntilDead(second.pid);
+  await stopStartedFixtureHub(h.root, io, second.pid);
 });
 
 test('status snapshot distinguishes healthy, dead, and absent states', { timeout: 60_000 }, async (t) => {
@@ -310,7 +311,6 @@ test('lifecycle lock excludes concurrent lifecycle operations', { timeout: 60_00
   // Lock released afterwards: start works again.
   const started = await startHub(h.root, io, { flags: { port: h.port }, pollMs: 25 });
   t.after(() => cleanupPid(started.pid));
-  await stopHub(h.root, io);
-  await waitUntilDead(started.pid);
+  await stopStartedFixtureHub(h.root, io, started.pid);
 });
 });

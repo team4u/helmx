@@ -7,6 +7,7 @@ import { readCurrentRelease } from '@helmx/env-io';
 import { defaultHubUpdateCore } from '@helmx/env-io/hub-payload';
 import { cmdCheck, cmdStart, cmdStop, cmdRestart, cmdUpdate, readLocalHubSnapshot } from '../../src/launcher/commands.js';
 import { readPidRecord } from '../../src/launcher/records.js';
+import { UsageError } from '../../src/launcher/io.js';
 import {
   captureIo,
   cleanupPid,
@@ -62,16 +63,14 @@ test('check with a fake core reports current/latest as JSON and text', { timeout
   assert.match(text.outText(), /update:\s+available/);
 });
 
-test('local control: install and start, report status, upgrade, and stop', { timeout: 60_000 }, async (t) => {
+test('local control: install and start, report status, and stop under the platform identity contract', { timeout: 60_000 }, async (t) => {
   const root = useTempDir(t, 'helmx-launcher-clie2e-');
   const payloads = new Map<string, string>();
-  const core = createFakeCore({ pkgName: PKG, latest: '1.1.0', payloads });
+  const core = createFakeCore({ pkgName: PKG, latest: '1.0.0', payloads });
   const port = await freePort();
 
   await writeFakePayload({ dir: path.join(root, 'payload-1.0.0'), pkgName: PKG, version: '1.0.0' });
   const tarballPath = await fixtureTarballPacker()(path.join(root, 'payload-1.0.0'));
-  await writeFakePayload({ dir: path.join(root, 'payload-1.1.0'), pkgName: PKG, version: '1.1.0' });
-  payloads.set('1.1.0', path.join(root, 'payload-1.1.0'));
 
   const dataDir = useTempDir(t, 'helmx-launcher-local-data-');
   const install = ioWith(root);
@@ -92,17 +91,21 @@ test('local control: install and start, report status, upgrade, and stop', { tim
   assert.ok(statusPayload.running !== null && statusPayload.running.healthy === true);
   assert.equal(statusPayload.launch.port, port);
 
-  const update = ioWith(root);
-  assert.equal(await cmdUpdate({ root, io: update.io, core }, { dataDir }), 0);
-  assert.match(update.outText(), /1\.0\.0 -> 1\.1\.0/);
-  assert.match(update.outText(), /hub restarted/);
-  const updatedPid = await readPidRecord(root);
-  assert.ok(updatedPid !== null);
-  t.after(() => cleanupPid(updatedPid.pid));
-  await waitUntilDead(pidRecord.pid);
-  assert.deepEqual(await getJson(port, '/__version'), { version: '1.1.0' });
-
   const stop = ioWith(root);
+  if (process.platform !== 'linux') {
+    // No /proc start-time proof in the pid record and no control channel on the fixture payload:
+    // `helmx stop` must refuse explicitly and leave the running hub untouched.
+    await assert.rejects(cmdStop({ root, io: stop.io, core }, { json: true }), (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.equal(error.code, 'hub_identity_unverifiable');
+      return true;
+    });
+    process.kill(pidRecord.pid, 0); // untouched
+    assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
+    cleanupPid(pidRecord.pid);
+    await waitUntilDead(pidRecord.pid);
+    return;
+  }
   assert.equal(await cmdStop({ root, io: stop.io, core }, { json: true }), 0);
   const stopPayload = JSON.parse(stop.outText()) as {
     ok: boolean;
@@ -116,6 +119,48 @@ test('local control: install and start, report status, upgrade, and stop', { tim
   assert.equal(stopPayload.escalated, false);
   assert.equal(stopPayload.cleanedStalePid, false);
   assert.equal(typeof stopPayload.pid, 'number');
+  await waitUntilDead(pidRecord.pid);
+  assert.equal(await readPidRecord(root), null);
+});
+
+test('local control: upgrade of a running hub restarts it and stop reports the pid', {
+  timeout: 60_000,
+  skip: process.platform !== 'linux' ? 'stopping or activity-gating a running fixture hub requires the Linux /proc start-time proof (the fixture has no control channel)' : false,
+}, async (t) => {
+  const root = useTempDir(t, 'helmx-launcher-clie2e-');
+  const payloads = new Map<string, string>();
+  const core = createFakeCore({ pkgName: PKG, latest: '1.1.0', payloads });
+  const port = await freePort();
+
+  await writeFakePayload({ dir: path.join(root, 'payload-1.0.0'), pkgName: PKG, version: '1.0.0' });
+  const tarballPath = await fixtureTarballPacker()(path.join(root, 'payload-1.0.0'));
+  await writeFakePayload({ dir: path.join(root, 'payload-1.1.0'), pkgName: PKG, version: '1.1.0' });
+  payloads.set('1.1.0', path.join(root, 'payload-1.1.0'));
+
+  const dataDir = useTempDir(t, 'helmx-launcher-local-data-');
+  const install = ioWith(root);
+  assert.equal(await cmdUpdate({ root, io: install.io, core }, { tarball: tarballPath, version: '1.0.0', port, dataDir }), 0);
+  const pidRecord = await readPidRecord(root);
+  assert.ok(pidRecord !== null);
+  t.after(() => cleanupPid(pidRecord.pid));
+  assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
+
+  const update = ioWith(root);
+  assert.equal(await cmdUpdate({ root, io: update.io, core }, { dataDir }), 0);
+  assert.match(update.outText(), /1\.0\.0 -> 1\.1\.0/);
+  assert.match(update.outText(), /hub restarted/);
+  const updatedPid = await readPidRecord(root);
+  assert.ok(updatedPid !== null);
+  t.after(() => cleanupPid(updatedPid.pid));
+  await waitUntilDead(pidRecord.pid);
+  assert.deepEqual(await getJson(port, '/__version'), { version: '1.1.0' });
+
+  const stop = ioWith(root);
+  assert.equal(await cmdStop({ root, io: stop.io, core }, { json: true }), 0);
+  const stopPayload = JSON.parse(stop.outText()) as { wasRunning: boolean; pid?: number; escalated: boolean };
+  assert.equal(stopPayload.wasRunning, true);
+  assert.equal(stopPayload.escalated, false);
+  assert.equal(stopPayload.pid, updatedPid.pid);
   await waitUntilDead(updatedPid.pid);
   assert.equal(await readPidRecord(root), null);
 });
@@ -190,6 +235,20 @@ test('start -d starts detached and restart stops then starts with a fresh pid', 
   // restart: stops the running hub (pid-proof fallback — the fake payload has no channel) and
   // starts detached again with the sticky launch configuration.
   const restart = ioWith(root);
+  if (process.platform !== 'linux') {
+    // Without the /proc start-time proof (and no control channel on the fixture payload) restart
+    // refuses to stop a hub it cannot verify: explicit refusal, the hub keeps serving.
+    await assert.rejects(cmdRestart({ root, io: restart.io, core }, {}), (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.equal(error.code, 'hub_identity_unverifiable');
+      return true;
+    });
+    assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
+    assert.equal((await readPidRecord(root))?.pid, firstPid);
+    cleanupPid(firstPid);
+    await waitUntilDead(firstPid);
+    return;
+  }
   assert.equal(await cmdRestart({ root, io: restart.io, core }, {}), 0);
   assert.match(restart.outText(), /hub pid \d+ stopped/);
   assert.match(restart.outText(), /hub started \(pid \d+/);
