@@ -123,6 +123,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'UI_SPEC_SCHEMAS',
     'REQUEST_SCHEMA_PATTERNS',
     'REQUEST_SCHEMAS',
+    'CONVERSATION_DTO_SCHEMAS',
     'assertBoundedPresentationMeta',
     'assertSchemaCompilable',
     'validateOrThrow',

@@ -24,6 +24,7 @@ import type {
 import { HelmxError, isPlainObject } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 import { redactJsonValue } from '../redact.js'
+import { conversationInputViolation } from '../shared/conversation-shape.js'
 import type { SecretStash } from '../services/index.js'
 import { deriveTitle, type ConversationTracker } from './conversations.js'
 import { asConversationId, getSdkSubmission } from './sdk-ids.js'
@@ -312,22 +313,18 @@ export class ConversationInputPipeline {
         )
       }
       finalInput = value.input as ConversationInput
-      if (finalInput.attachments !== undefined) {
-        assertValidInputAttachments(finalInput.attachments)
-      }
-      finalWhenBusy = finalInput.whenBusy ?? finalWhenBusy
-      finalWhenPendingAsk = finalInput.whenPendingAsk ?? finalWhenPendingAsk
-      if (
-        finalWhenPendingAsk !== undefined &&
-        finalWhenPendingAsk !== 'supersede' &&
-        finalWhenPendingAsk !== 'reject'
-      ) {
+      // Defense-in-depth: HookPipeline validates transform values, but a runInputHook that bypasses the
+      // pipeline must never smuggle a malformed ConversationInput (attachments, policies) onward.
+      const violation = conversationInputViolation(finalInput)
+      if (violation !== null) {
         throw new HelmxError(
           'invalid_hook_result',
-          'input hook transform field whenPendingAsk must be supersede|reject',
+          `input hook transform input failed ConversationInput validation: ${violation}`,
           500,
         )
       }
+      finalWhenBusy = finalInput.whenBusy ?? finalWhenBusy
+      finalWhenPendingAsk = finalInput.whenPendingAsk ?? finalWhenPendingAsk
     }
     finalWhenBusy = finalWhenBusy ?? 'steer'
     const cleanInput = { ...finalInput }
@@ -427,37 +424,6 @@ export class ConversationInputPipeline {
       assertMutationGuard: assertGuard,
     })
     return { submissionId }
-  }
-}
-
-/** Defense-in-depth boundary check for hook-transformed `input.attachments` before mapping/re-authorizing IDs. */
-function assertValidInputAttachments(attachments: unknown): asserts attachments is ConversationAttachmentRef[] {
-  if (!Array.isArray(attachments)) {
-    throw new HelmxError(
-      'invalid_hook_result',
-      'input hook transform field attachments must be an array of ConversationAttachmentRef objects',
-      500,
-    )
-  }
-  for (const item of attachments) {
-    if (
-      !isPlainObject(item) ||
-      typeof item.id !== 'string' ||
-      item.id.trim().length === 0 ||
-      typeof item.name !== 'string' ||
-      item.name.length === 0 ||
-      typeof item.mimeType !== 'string' ||
-      item.mimeType.length === 0 ||
-      typeof item.size !== 'number' ||
-      !Number.isSafeInteger(item.size) ||
-      item.size < 0
-    ) {
-      throw new HelmxError(
-        'invalid_hook_result',
-        'input hook transform field attachments contains an invalid ConversationAttachmentRef entry',
-        500,
-      )
-    }
   }
 }
 

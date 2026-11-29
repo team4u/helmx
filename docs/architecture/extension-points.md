@@ -44,6 +44,8 @@ export type HookName =
 
 四种控制流的语义：`continue` 放行；`transform` 原地改写载荷交由后续处理器与内核消费；`handled` 短路接管并终止默认行为；`block` 门控拦截并附带显式 reason（仅 `input` 允许）。非法产物——缺 action、未知 action、该钩子不允许的组合、`transform` 缺 value、`block` 缺 reason——在宿主处显式抛 `invalid_hook_result`，绝不静默当 continue。
 
+载荷形状校验只有一份基线：`input`/`before_turn`/`turn_settled` 入口与 `transform` 产物中的 `ConversationSummary`/`ConversationInput`/`ConversationAttachmentRef` 均按 `@helmx/protocol` 的 `CONVERSATION_DTO_SCHEMAS`（与 DTO 接口双向编译期锁定）校验，并与 `conversation.upsert` 事件边界共用同一 schema，两侧不会再各自漂移。可选字段遵循"可缺省、不可错"，额外字段放行（仅 `contextUsage` 内禁止）；hook 侧唯一叠加的更严约束是 `conversation.title` 非空（新建会话在首次输入自动命名前合法为 `''`，事件侧放行）。违规显式抛 `invalid_hook_result`，`details.violation` 携带首个违规路径。
+
 内核不内置巡检定时器，也不存在 `watchdog_tick` Hook：周期性任务一律由插件自管服务调度。
 
 ### agent_spawn 的 around 包装器

@@ -165,6 +165,126 @@ describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
   })
 })
 
+describe('shared ConversationSummary base (conversation.upsert + hook payloads)', { timeout: 60_000 }, () => {
+  const base = {
+    id: 1,
+    title: 't',
+    profileId: 'assistant',
+    tags: [],
+    cwd: '/tmp',
+    model: 'm',
+    thinkingLevel: '',
+    status: 'working' as const,
+    stateChangeSeq: 1,
+    completionSeq: 0,
+    unread: false,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+  }
+  const upsert = (conversation: unknown) => assembleHelmxEvent('conversation.upsert', { conversation }, identity)
+  const beforeTurn = (conversation: unknown) =>
+    assertHookPayload('before_turn', { conversation, inputs: [], tools: [], sections: [], messages: [] })
+  const turnSettled = (conversation: unknown) =>
+    assertHookPayload('turn_settled', { conversation, inputs: [], outcome: 'completed', settledAt: 1 })
+  const rejectsBoth = (conversation: unknown, what: string) => {
+    assert.throws(() => upsert(conversation), (err: unknown) => err instanceof HelmxError && err.code === 'invalid_event', `conversation.upsert must reject ${what}`)
+    for (const hook of [beforeTurn, turnSettled]) {
+      assert.throws(
+        () => hook(conversation),
+        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_hook_result' && (err.details as { violation: string }).violation.length > 0,
+        `hook payload must reject ${what}`,
+      )
+    }
+  }
+
+  it('the same drift matrix is rejected on both boundaries, each with its own error code and diagnostics', { timeout: 60_000 }, () => {
+    // Formerly lax only on the event side (hand-written hook predicates were already strict).
+    for (const over of [
+      { id: 0 },
+      { id: 1.5 },
+      { stateChangeSeq: -1 },
+      { completionSeq: 1.5 },
+      { pendingAskCount: -1 },
+      { createdAt: 1.5 },
+      { updatedAt: -1 },
+      { profileId: '' },
+      { cwd: '' },
+    ]) {
+      rejectsBoth({ ...base, ...over }, JSON.stringify(over))
+    }
+    // Formerly lax only on the hook side (optional fields were not checked at all).
+    for (const over of [
+      { tags: 'x' },
+      { tags: [1] },
+      { ownedBy: 'robot' },
+      { parentConversationId: 0 },
+      { nodeId: 1 },
+      { thinkingLevel: 5 },
+      { thinkingLevelOverride: false },
+      { lastEntryId: -1 },
+      { contextUsage: { tokens: -1 } },
+      { contextUsage: { tokens: 1, stray: true } },
+      { effectiveModelRef: 1 },
+      { runtimeModelOverride: 'yes' },
+    ]) {
+      rejectsBoth({ ...base, ...over }, JSON.stringify(over))
+    }
+    const { thinkingLevel: _dropped, ...withoutThinking } = base
+    rejectsBoth(withoutThinking, 'missing thinkingLevel')
+    rejectsBoth('not-an-object', 'non-object conversation')
+
+    // Shared acceptance: unconfigured model/thinking default to '' and extra fields pass through.
+    assert.doesNotThrow(() => upsert({ ...base, model: '', extra: 1 }))
+    assert.doesNotThrow(() => beforeTurn({ ...base, model: '', extra: 1 }))
+  })
+
+  it('blank title is hook-only: conversation.upsert accepts a fresh `title: ""` while before_turn/turn_settled reject it', { timeout: 60_000 }, () => {
+    const fresh = assembleHelmxEvent('conversation.upsert', { ...base, title: '' }, identity)
+    assert.equal((fresh as { conversation: { title: string } }).conversation.title, '')
+    for (const hook of [beforeTurn, turnSettled]) {
+      assert.throws(
+        () => hook({ ...base, title: '' }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_hook_result' && /title/.test(err.message),
+      )
+    }
+  })
+
+  it('input/before_turn/turn_settled hook payloads share one ConversationInput base (policies, meta, attachment refs)', { timeout: 60_000 }, () => {
+    const input = { id: 'in-1', text: '', origin: 'human', createdAt: 0 }
+    assert.doesNotThrow(() => assertHookPayload('input', { conversationId: 1, input }))
+    assert.doesNotThrow(() =>
+      assertHookPayload('turn_settled', {
+        conversation: base,
+        inputs: [{ ...input, whenBusy: 'followUp', whenPendingAsk: 'reject', meta: { a: 1 }, attachments: [{ id: 'a', name: 'n', mimeType: 'text/plain', size: 0 }] }],
+        outcome: 'completed',
+        settledAt: 1,
+      }),
+    )
+    for (const over of [
+      { origin: 'system' },
+      { whenBusy: 'queue' },
+      { whenPendingAsk: 'steer' },
+      { createdAt: -1 },
+      { meta: [] },
+      { attachments: ['a'] },
+      { attachments: [{ id: ' ', name: 'n', mimeType: 'text/plain', size: 1 }] },
+    ]) {
+      assert.throws(
+        () => assertHookPayload('input', { conversationId: 1, input: { ...input, ...over } }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_hook_result',
+        `input hook must reject ${JSON.stringify(over)}`,
+      )
+      assert.throws(
+        () => assertHookPayload('before_turn', { conversation: base, inputs: [{ ...input, ...over }], tools: [], sections: [], messages: [] }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_hook_result',
+        `before_turn hook must reject ${JSON.stringify(over)}`,
+      )
+    }
+  })
+})
+
 describe('validateAndRedactConversationLive', { timeout: 60_000 }, () => {
   it('validates ConversationLive shape, prunes undefined, and redacts secrets', { timeout: 60_000 }, () => {
     const redact = (t: string) => t.replaceAll('sk-secret', '[REDACTED]')
