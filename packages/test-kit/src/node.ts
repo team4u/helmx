@@ -4,7 +4,6 @@
  * assertions, polling utilities, and cross-platform (Windows Git Bash) path/shell portability helpers.
  */
 
-import { normalizeTargetPath } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -160,17 +159,18 @@ export function assertSiblingWorktreeDir(parentDir: string, worktreePath: string
 
 /**
  * Normalize a shell `pwd` output for comparison with a native path: on Windows Git Bash `pwd`
- * prints `/c/Users/...` (MSYS drive view) which `normalizeTargetPath(.., 'win32')` maps to
- * `C:\Users\...`; elsewhere the raw value is returned unchanged. Expects an absolute path.
+ * prints `/c/Users/...` (MSYS drive view), mapped here to `C:\Users\...`; elsewhere the raw value is
+ * returned unchanged. Expects an absolute path. (Pure lexical mapping; mirrors
+ * `normalizeTargetPath(.., 'win32')` from `@helmx/protocol` but stays dependency-free because
+ * `@helmx/test-kit` only allows type-only cross-package imports.)
  */
 export function nativePathFromShellOutput(pwd: string): string {
   const trimmed = pwd.trim()
   if (process.platform !== 'win32') return trimmed
-  const normalized = normalizeTargetPath(trimmed, 'win32')
-  if (!normalized.ok) {
-    throw new Error(`cannot map shell pwd ${trimmed} to a Windows path: ${normalized.reason}`)
-  }
-  return normalized.path
+  const match = /^\/([A-Za-z])(\/(.*))?$/.exec(trimmed)
+  if (!match) return trimmed.replaceAll('\\', '/')
+  const tail = (match[2] ?? '').replaceAll('\\', '/')
+  return `${match[1]!.toUpperCase()}:\\${tail.replaceAll('/', '\\')}`
 }
 
 /**
@@ -186,10 +186,8 @@ export function shellQuotedFilePath(p: string): string {
 
 /** MSYS drive view (`C:\x` -> `/c/x`); only meaningful on Windows. */
 function msysPath(p: string): string {
-  const normalized = normalizeTargetPath(p, 'win32')
-  const win = normalized.ok ? normalized.path : p
-  const match = /^([A-Za-z]):[\\/](.*)$/.exec(win)
-  if (!match) return win.replaceAll('\\', '/')
+  const match = /^([A-Za-z]):[\\/](.*)$/.exec(p)
+  if (!match) return p.replaceAll('\\', '/')
   return `/${match[1]!.toLowerCase()}/${match[2]!.replaceAll('\\', '/')}`
 }
 
