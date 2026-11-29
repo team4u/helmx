@@ -9,7 +9,7 @@
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { EDIT_TOOL_RESULT_SCHEMA, validateOrThrow, type EditToolResult } from '@helmx/protocol'
@@ -27,7 +27,9 @@ import { cleanupDir, makeTempDir } from './helpers.js'
 let rootDir: string
 
 before(async () => {
-  rootDir = await makeTempDir('helmx-edit-engine-')
+  // Realpath the temp root: on Windows `os.tmpdir()` may carry an 8.3 short name (RUNNER~1) while the product
+  // resolves existing files through `realpath` (long name); expectations must compare canonical paths.
+  rootDir = realpathSync.native(await makeTempDir('helmx-edit-engine-'))
 }, { timeout: 60_000 })
 
 after(async () => {

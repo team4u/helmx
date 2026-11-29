@@ -1805,10 +1805,26 @@ test('artifacts permission error is not disguised as missing file (non-ENOENT st
   await writeFile(source, 'perm')
   const meta = await artifactsNoPerm.register(ROOT_CONVERSATION_ID, source, { name: 'perm.md' })
   const target = join(dataDir, 'artifacts', String(ROOT_CONVERSATION_ID), meta.path.split('/')[2]!)
-  await chmod(target, 0o000)
   const kernel = makeKernel()
   ;(kernel as unknown as { artifacts: ArtifactService }).artifacts = artifactsNoPerm
   const handler = createHubHandler(kernel)
+  if (process.platform === 'win32') {
+    // `chmod` is a no-op for Node reads on Windows (mode 0o000 only toggles the read-only attribute), so inject a
+    // real non-ENOENT OS read failure instead: the stored file is replaced by a directory (`readFile` -> EISDIR).
+    // The contract under test is unchanged: only ENOENT maps to 404; any other read error stays a 500.
+    await rm(target)
+    await mkdir(target)
+    try {
+      const res = await call(handler, 'GET', `/api/artifacts/${meta.id}/content`)
+      assert.equal(res.status, 500)
+      assert.equal(res.body.error.code, 'internal_error')
+      assert.ok(!res.text.includes('artifact_file_missing'))
+    } finally {
+      await rm(target, { recursive: true, force: true })
+    }
+    return
+  }
+  await chmod(target, 0o000)
   const res = await call(handler, 'GET', `/api/artifacts/${meta.id}/content`)
   // When running as root, chmod 000 files remain readable: succeed and reflect actual readability
   if (process.getuid?.() === 0) {

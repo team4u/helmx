@@ -83,9 +83,32 @@ function record(env: TestEnv, message: AssistantMessage) {
   }
 }
 
-/** Triggers a real bash pwd tool call inside the sub-conversation (source of truth for SDK cwd, not mirror). */
+/**
+ * Bash command reporting the shell's real cwd in Node-native form. `pwd` itself is not comparable on Windows:
+ * Git Bash (MSYS) prints mount-view paths such as `/tmp/<dir>/moved` for `%TEMP%`-backed directories, while
+ * `process.cwd()` inside the same shell resolves to the native `C:\\...` string the product set.
+ */
+const PWD_VIA_NODE = `${shSingleQuote(process.execPath)} -p "process.cwd()"`
+
+/** POSIX single-quoting (literal for every character incl. backslashes and `$`), so Windows paths survive `bash -c`. */
+function shSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`
+}
+
+/** Triggers a real bash cwd tool call inside the sub-conversation (source of truth for SDK cwd, not mirror). */
 function pwdToolCall() {
-  return fauxAssistantMessage([fauxToolCall('bash', { command: 'pwd' })], { stopReason: 'toolUse' })
+  return fauxAssistantMessage([fauxToolCall('bash', { command: PWD_VIA_NODE })], { stopReason: 'toolUse' })
+}
+
+/** Latest `pi.tool-result` entry produced by the bash tool (cwd report) in a conversation detail. */
+function findBashToolResult(entries: ReadonlyArray<{ kind: string; model?: unknown }>): { model?: unknown } | undefined {
+  return [...entries].reverse().find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes('"toolName":"bash"'))
+}
+
+/** Concatenated text content of a `pi.tool-result` entry model (avoid JSON.stringify, which escapes backslashes). */
+function toolResultText(entry: { model?: unknown }): string {
+  const items = Array.isArray(entry.model) ? (entry.model as Array<{ content?: Array<{ text?: string }> }>) : []
+  return items.flatMap((item) => item.content ?? []).map((c) => c.text ?? '').join('\n')
 }
 
 let rootDir: string
@@ -138,7 +161,9 @@ describe('resume config baseline: original conversation cwd', { timeout: 60_000 
         parentConversationId: 1,
         prompt: 'resume (verify via bash pwd)',
         resume: String(childId),
-        gate: `[ "$(pwd)" = "${childDir}" ]`,
+        // Gate runs inside the original conversation cwd; the expected path is reported by node itself (platform-native
+        // form) because MSYS `pwd` on Windows prints a `/tmp/...` mount view that never equals a `C:\\...` string.
+        gate: `[ "$(${PWD_VIA_NODE})" = ${shSingleQuote(childDir)} ]`,
         onResolved: (info) => {
           resolved.push(info.effectiveCwd ?? '')
         },
@@ -149,14 +174,12 @@ describe('resume config baseline: original conversation cwd', { timeout: 60_000 
       // Gate executes inside the original conversation cwd (buggy pwd != childDir would throw gate_failed).
       // Actual SDK cwd: inspect bash pwd output inside sub-conversation (bash tool uses agent.cwd).
       const detail = await env.kernel.conversations.getConversationDetail(childId, { limit: 50 })
-      const bashEntry = [...detail.entries]
-        .reverse()
-        .find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes('bash'))
-      assert.ok(bashEntry, 'sub-conversation should have a bash tool result (pwd check)')
-      const bashText = JSON.stringify(bashEntry.model ?? '')
+      const bashEntry = findBashToolResult(detail.entries)
+      assert.ok(bashEntry, 'sub-conversation should have a bash tool result (cwd check)')
+      const bashText = toolResultText(bashEntry)
       assert.ok(
         bashText.includes(childDir.replace(/\/$/, '')),
-        `bash pwd must output original conversation cwd: ${bashText.slice(0, 300)}`,
+        `bash cwd must output original conversation cwd: ${bashText.slice(0, 300)}`,
       )
       // Mirror cwd remains unchanged.
       assert.equal(env.kernel.conversations.getConversation(childId).cwd, childDir)
@@ -263,13 +286,11 @@ describe('resume explicit configuration changes', { timeout: 60_000 }, () => {
       assert.equal(env.requests[2]!.modelId, 'faux-2')
       // Real SDK cwd switched to movedDir (verified via bash pwd).
       const detail = await env.kernel.conversations.getConversationDetail(childId, { limit: 50 })
-      const bashEntry = [...detail.entries]
-        .reverse()
-        .find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes('bash'))
-      assert.ok(bashEntry, 'should have bash pwd tool check')
+      const bashEntry = findBashToolResult(detail.entries)
+      assert.ok(bashEntry, 'should have bash cwd tool check')
       assert.ok(
-        JSON.stringify(bashEntry.model ?? '').includes(movedDir),
-        `bash pwd must output new cwd: ${JSON.stringify(bashEntry.model ?? '').slice(0, 300)}`,
+        toolResultText(bashEntry).includes(movedDir),
+        `bash cwd must output new cwd: ${toolResultText(bashEntry).slice(0, 300)}`,
       )
       // Mirror: cwd/model updated while identity fields preserved.
       const after = env.kernel.conversations.getConversation(childId)
@@ -298,12 +319,10 @@ describe('resume explicit configuration changes', { timeout: 60_000 }, () => {
         resume: String(childId),
       })
       const detail = await env2.kernel.conversations.getConversationDetail(childId, { limit: 50 })
-      const bashEntry = [...detail.entries]
-        .reverse()
-        .find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes('bash'))
-      assert.ok(bashEntry, 'post-restart bash pwd check should exist')
+      const bashEntry = findBashToolResult(detail.entries)
+      assert.ok(bashEntry, 'post-restart bash cwd check should exist')
       assert.ok(
-        JSON.stringify(bashEntry.model ?? '').includes(movedDir),
+        toolResultText(bashEntry).includes(movedDir),
         'SDK cwd persists across restart',
       )
     } finally {
