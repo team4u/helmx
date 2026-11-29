@@ -8,6 +8,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import type { ConversationEntry, PluginDefinition } from '@helmx/protocol'
+import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { initGitRepo } from '@helmx/test-kit/git'
 import { useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
@@ -501,11 +502,21 @@ test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 �
       {},
       pluginCaller,
     )
-    await env.kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', {
-      worktreeId: acquired.worktreeId,
-      deleteBranch: true,
-      force: true,
-    })
+    // On non-Linux the cleanup fails closed first (501 worktree_usage_unverifiable; process scan is
+    // Linux /proc only by design): assert that explicit verdict, then continue like a real user passing
+    // allowUnverifiedUsage so the worktree is really removed before the shared env closes.
+    const cleanupInput = { worktreeId: acquired.worktreeId, deleteBranch: true, force: true }
+    if (!PROCESS_SCAN_SUPPORTED) {
+      await assert.rejects(
+        () => env.kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', cleanupInput),
+        (err: unknown) => (err as { code?: string }).code === 'worktree_usage_unverifiable',
+      )
+    }
+    await env.kernel.plugins.invokeAction(
+      'builtin:worktree',
+      'cleanup_worktree',
+      PROCESS_SCAN_SUPPORTED ? cleanupInput : { ...cleanupInput, allowUnverifiedUsage: true },
+    )
   }
 
   requests.length = 0

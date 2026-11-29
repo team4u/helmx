@@ -304,11 +304,17 @@ test('TS 语法错误定位与 4 类越界/逃逸契约：全部降级为 failed
 
   const brokenTs = byId.get('broken-ts')!
   assert.equal(brokenTs.error?.code, 'plugin_load_failed')
-  assert.ok(brokenTs.error!.message.includes('broken-ts/index.ts') && /:\d+:\d+/.test(brokenTs.error!.message))
+  // The message carries `fileURLToPath(file)` (backslashes on Windows): compare the relative
+  // suffix separator-agnostically, plus the line:column position.
+  const brokenTsMessage = brokenTs.error!.message
+  assert.ok(
+    /broken-ts[\\/]index\.ts:\d+:\d+/.test(brokenTsMessage),
+    `message should locate broken-ts/index.ts with line:column: ${brokenTsMessage}`,
+  )
 
   const brokenDep = byId.get('broken-dep')!
   assert.equal(brokenDep.error?.code, 'plugin_load_failed')
-  assert.ok(brokenDep.error!.message.includes('lib/bad.ts'))
+  assert.ok(/lib[\\/]bad\.ts/.test(brokenDep.error!.message), `message should locate lib/bad.ts: ${brokenDep.error!.message}`)
 
   assert.equal(byId.get('traversal')?.error?.code, 'plugin_manifest_invalid')
   assert.equal(globalFlag('__escMainSentinel'), undefined)

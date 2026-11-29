@@ -13,6 +13,7 @@ import process from 'node:process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import * as ts from 'typescript'
+import { normalizeTargetPath } from '@helmx/protocol/browser'
 import {
   assertRejectsCode,
   deferred,
@@ -27,10 +28,23 @@ import {
 } from '../src/index.js'
 import {
   HOST_MANAGED_HELMX_ENV_NAMES,
+  PROCESS_SCAN_SUPPORTED,
+  assertCleanupPlatformRejected,
   assertRejectsCode as assertRejectsCodeNode,
+  assertSameDir,
+  assertSiblingWorktreeDir,
+  cleanupAllowingUnverifiedUsage,
   cleanupDir,
+  cleanupFailClosedThenProceed,
+  gitCanonicalPath,
+  gitConfigExecutablePath,
   makeTempDir,
+  msysDriveViewToNative,
+  nativePathFromShellOutput,
+  removeDirSync,
   sanitizedHostEnv,
+  sameFileSystemPath,
+  shellQuotedFilePath,
   useTempDir,
   waitForCondition,
 } from '../src/node.js'
@@ -388,6 +402,116 @@ test('sanitizedHostEnv strips host-managed vars case-insensitively and supports 
     for (const [key, value] of savedEntries) {
       if (value !== undefined) process.env[key] = value
     }
+  }
+})
+
+test('cross-platform path/shell helpers: real-path directory equality, sibling worktree placement, pwd mapping, shell quoting, git config paths, platform cleanup input', { timeout: 60_000 }, (t) => {
+  const root = useTempDir(t, 'helmx-test-kit-pathcmp-')
+  const parent = join(root, 'shared')
+  const wtDir = join(parent, '.helmx-worktrees')
+  const wt = join(wtDir, 'repo-abc12345')
+  mkdirSync(wt, { recursive: true })
+
+  // Directory equality ignores separator spelling and trailing separators (identical real path).
+  assert.equal(sameFileSystemPath(wt, wt), true)
+  assert.equal(sameFileSystemPath(wt, `${wt}/`), true)
+  assert.equal(sameFileSystemPath(wt, parent), false)
+  // A missing path is never "same" (no ENOENT leak), so callers get a plain assertion failure.
+  assert.equal(sameFileSystemPath(join(root, 'missing-dir'), join(root, 'missing-dir')), false)
+  // On Windows the 8.3 short-name spelling of the temp root resolves to the same real directory.
+  if (process.platform === 'win32' && /[~]\d/.test(root)) {
+    assert.equal(sameFileSystemPath(wt, wt.replaceAll('\\', '/')), true)
+  }
+  assertSameDir(wt, wt, 'same dir must pass')
+  assert.throws(() => assertSameDir(wt, parent, 'mismatch:'), /mismatch:/)
+  assertSiblingWorktreeDir(parent, wt)
+
+  // Sibling placement: direct parent must be exactly <parent>/.helmx-worktrees (no nesting).
+  const nested = join(wtDir, '.helmx-worktrees', 'repo-nested')
+  mkdirSync(nested, { recursive: true })
+  assert.throws(() => assertSiblingWorktreeDir(parent, nested), /worktree should live directly under/)
+  assert.throws(() => assertSiblingWorktreeDir(root, wt), /worktree should live directly under/)
+
+  // Shell pwd -> native path: identity on POSIX; MSYS drive view maps to C:\ on Windows.
+  const native = join(root, 'x', 'y')
+  assert.equal(nativePathFromShellOutput(`  ${native}  `) === nativePathFromShellOutput(native), true)
+  if (process.platform === 'win32') {
+    const drive = /^([A-Za-z]):/.exec(root)![1]!
+    const tail = root.slice(2).replaceAll('\\', '/')
+    assert.equal(nativePathFromShellOutput(`/${drive.toLowerCase()}${tail}`), `${drive.toUpperCase()}:${tail.replaceAll('/', '\\')}`)
+    assert.equal(shellQuotedFilePath('C:\\Users\\x y\\f.txt'), `'/c/Users/x y/f.txt'`)
+    assert.equal(gitConfigExecutablePath('C:\\Users\\x\\driver.sh'), 'C:/Users/x/driver.sh')
+  } else {
+    assert.equal(nativePathFromShellOutput('/tmp/a b'), '/tmp/a b')
+    assert.equal(shellQuotedFilePath('/tmp/a b/f.txt'), `'/tmp/a b/f.txt'`)
+    // Single quotes inside the path are closed, escaped and reopened (POSIX sh quoting).
+    assert.equal(shellQuotedFilePath("/tmp/o'brien/f.txt"), "'/tmp/o'\\''brien/f.txt'")
+    assert.equal(gitConfigExecutablePath('/tmp/driver.sh'), '/tmp/driver.sh')
+  }
+  // The dependency-free MSYS mapping must agree with the protocol oracle on every host (so the
+  // win32-only branch above is still proven on Linux CI): drive view, trailing slash, bare drive.
+  for (const shellPath of ['/c/Users/runneradmin/Temp/x/.helmx-worktrees/repo-1', '/C/', '/d', '/c/a b/c.txt', '/e/x/']) {
+    const oracle = normalizeTargetPath(shellPath, 'win32')
+    assert.ok(oracle.ok, shellPath)
+    assert.equal(msysDriveViewToNative(shellPath), oracle.path, shellPath)
+  }
+  assert.equal(msysDriveViewToNative('/mnt/c/x'), '/mnt/c/x', 'non-drive POSIX roots are returned untouched (not guessed)')
+
+  // Cleanup input only adds the documented non-Linux exit (never on Linux, where the scan is authoritative).
+  const base = { worktreeId: 'local:/x', deleteBranch: true }
+  const typed = cleanupAllowingUnverifiedUsage(base)
+  assert.equal('allowUnverifiedUsage' in typed, !PROCESS_SCAN_SUPPORTED)
+  if (!PROCESS_SCAN_SUPPORTED) assert.equal(typed['allowUnverifiedUsage'], true)
+  assert.deepEqual({ ...typed, allowUnverifiedUsage: undefined }, { ...base, allowUnverifiedUsage: undefined })
+  assert.equal('allowUnverifiedUsage' in base, false, 'must not mutate the caller input')
+  assert.equal(PROCESS_SCAN_SUPPORTED, process.platform === 'linux')
+
+  // Hand-written records use git's spelling (forward slashes); an existing dir resolves identically.
+  assert.equal(gitCanonicalPath(wt).includes('\\'), false)
+  assert.equal(sameFileSystemPath(gitCanonicalPath(wt), wt), true)
+})
+
+test('cleanup platform helpers: fail-closed assertion shape and the real-user continue path', { timeout: 60_000 }, async () => {
+  const failClosed = async (): Promise<never> => {
+    throw Object.assign(new Error('节点 local（平台 win32）不支持进程占用扫描'), {
+      code: 'worktree_usage_unverifiable',
+      status: 501,
+      details: { platform: 'win32', cause: 'path_usage_not_supported: no /proc' },
+    })
+  }
+  // The assertion demands exactly the product's verdict: code + 501 + path_usage_not_supported cause.
+  await assertCleanupPlatformRejected(failClosed)
+  await assert.rejects(
+    () => assertCleanupPlatformRejected(async () => { throw Object.assign(new Error('other'), { code: 'worktree_in_use', status: 409 }) }),
+    /worktree_usage_unverifiable/,
+  )
+  await assert.rejects(
+    () => assertCleanupPlatformRejected(async () => { throw Object.assign(new Error('no cause'), { code: 'worktree_usage_unverifiable', status: 501, details: {} }) }),
+    /path_usage_not_supported/,
+  )
+
+  // Continue path: Linux returns the input untouched; elsewhere the fail-closed call is asserted and
+  // the returned input carries the explicit override for the second (real) call.
+  const calls: Array<Record<string, unknown>> = []
+  const cleanup = async (input: Record<string, unknown>): Promise<{ ok: true; input: Record<string, unknown> }> => {
+    calls.push(input)
+    return { ok: true, input }
+  }
+  if (PROCESS_SCAN_SUPPORTED) {
+    const input = await cleanupFailClosedThenProceed(cleanup, { worktreeId: 'x' })
+    assert.deepEqual(input, { worktreeId: 'x' })
+    assert.equal(calls.length, 0, 'Linux: helper never invokes cleanup itself')
+  } else {
+    // First call must fail closed for the helper to proceed.
+    let attempt = 0
+    const gated = async (input: Record<string, unknown>): Promise<{ ok: true; input: Record<string, unknown> }> => {
+      attempt += 1
+      if (attempt === 1) return failClosed()
+      return cleanup(input)
+    }
+    const input = await cleanupFailClosedThenProceed(gated, { worktreeId: 'x' })
+    assert.deepEqual(input, { worktreeId: 'x', allowUnverifiedUsage: true })
+    assert.equal(attempt, 1, 'non-Linux: helper stops after the asserted rejection')
   }
 })
 
