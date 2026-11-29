@@ -6,7 +6,7 @@
 
 import { normalizeTargetPath } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -23,11 +23,18 @@ export interface CleanupRegistrar {
 /**
  * Windows releases directory handles lazily: after `git` creates/pokes files, Defender or the
  * indexer can hold the directory itself for several seconds on slow CI runners, so a plain
- * `rmSync` throws EPERM on the final rmdir. `maxRetries`/`retryDelay` are the Node-blessed fix for
- * exactly this class of transient failures (linear backoff: 200ms·k, ≈11s budget at 10 retries);
- * POSIX never retries (the first attempt succeeds), so the budget costs nothing there.
+ * `rmSync` throws EPERM on the final rmdir (and Node's own `maxRetries` is not honoured on that
+ * final rmdir in practice). A retry loop with linear backoff (200ms·k, ≈11s budget at 10 retries)
+ * rides that out; POSIX deletes succeed on the first attempt, so the loop costs nothing there.
  */
-const RM_RETRY = process.platform === 'win32' ? { maxRetries: 10, retryDelay: 200 } : {}
+const RM_RETRY_ATTEMPTS = process.platform === 'win32' ? 10 : 0
+const RM_RETRY_BASE_DELAY_MS = 200
+const RM_RETRYABLE = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY', 'EMFILE', 'ENFILE'])
+
+/** Blocking sleep for sync contexts (`Atomics.wait` on a shared buffer; never keeps the loop alive). */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
 
 /**
  * Create an isolated temp dir synchronously and clean it up recursively when the test context
@@ -46,14 +53,50 @@ export async function makeTempDir(prefix = 'helmx-test-'): Promise<string> {
   return mkdtemp(join(tmpdir(), prefix))
 }
 
-/** Remove a directory recursively (ignores missing paths; Windows transient-EPERM retry). */
+/** Remove a directory recursively (ignores missing paths; Windows transient EPERM/EBUSY retry). */
 export async function cleanupDir(dir: string): Promise<void> {
-  await rm(dir, { recursive: true, force: true, ...RM_RETRY })
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rm(dir, { recursive: true, force: true })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (attempt >= RM_RETRY_ATTEMPTS || code === undefined || !RM_RETRYABLE.has(code)) throw error
+      await new Promise((resolve) => setTimeout(resolve, RM_RETRY_BASE_DELAY_MS * (attempt + 1)))
+    }
+  }
 }
 
-/** Remove a directory recursively (synchronous; ignores missing paths; Windows transient-EPERM retry). */
+/** Remove a directory recursively (synchronous; ignores missing paths; Windows transient EPERM/EBUSY retry). */
 export function removeDirSync(dir: string): void {
-  rmSync(dir, { recursive: true, force: true, ...RM_RETRY })
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (attempt >= RM_RETRY_ATTEMPTS || code === undefined || !RM_RETRYABLE.has(code)) {
+        if (RM_RETRY_ATTEMPTS === 0) throw error
+        // Diagnose persistent Windows locks honestly instead of a bare EPERM: what is still on disk?
+        const wrapped = new Error(
+          `removeDirSync(${dir}) failed after ${attempt + 1} attempt(s) with ${code}; leftover entries: ${JSON.stringify(readdirSafe(dir).slice(0, 20))}`,
+          { cause: error },
+        )
+        ;(wrapped as NodeJS.ErrnoException).code = code
+        throw wrapped
+      }
+      sleepSync(RM_RETRY_BASE_DELAY_MS * (attempt + 1))
+    }
+  }
+}
+
+/** Best-effort listing for diagnostics only (missing dir -> []). */
+function readdirSafe(dir: string): string[] {
+  try {
+    return readdirSync(dir)
+  } catch {
+    return []
+  }
 }
 
 // ---------------------------------------------------------------------------
