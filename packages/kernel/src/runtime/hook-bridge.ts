@@ -30,7 +30,7 @@ import {
 } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import type { DerivedToolSpec, PluginHost } from '../plugins/index.js'
+import { descriptorSchemas, type CapabilityDescriptor, type CapabilitySchemas, type PluginHost } from '../plugins/index.js'
 import {
   actionCliCommand,
   projectActionPromptSection,
@@ -56,7 +56,6 @@ import type { PreparedTurnContext, TurnContextAssembler } from './turn-context.j
 import {
   consumeRegistryToolAbortFallback,
   lookupRegistryToolSchemas,
-  type ToolSchemaEntry,
 } from './tool-registry.js'
 
 const REGISTER_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = {
@@ -81,8 +80,6 @@ interface HookBridgeOptions {
     result: ToolExecutionResult,
     options?: GuardToolResultOptions,
   ) => Promise<ToolExecutionResult>
-  /** Optional explicit schema resolver (defaults to live pluginHost + registered kernel tools). */
-  readonly getToolSchemas?: (toolName: string) => ToolSchemaEntry | undefined
   /** Safe conversation summary lookup (returns `undefined` if missing/corrupted -> skips `before_turn`). */
   readonly safeSummary: (conversationId: number) => ConversationSummary | undefined
   /** Current turn's input metadata (`before_turn` payload). */
@@ -223,7 +220,7 @@ export class HookBridge {
     const host = this.options.pluginHost()
     const runtimeTools = getCurrentTools(request.messages)
     const unscopedPluginTools = host !== undefined ? host.listTools() : []
-    const unscopedByName = new Map<string, DerivedToolSpec>()
+    const unscopedByName = new Map<string, CapabilityDescriptor>()
     for (const spec of unscopedPluginTools) unscopedByName.set(spec.name, spec)
     const scopedPluginTools =
       host !== undefined && unscopedByName.size > 0 ? host.listTools(summary) : []
@@ -339,11 +336,11 @@ export class HookBridge {
    */
   private scopeLocalTools<T extends { name: string }>(
     requestTools: T[],
-    globalByName: ReadonlyMap<string, DerivedToolSpec>,
-    scopedSpecs: ReadonlyArray<DerivedToolSpec>,
+    globalByName: ReadonlyMap<string, CapabilityDescriptor>,
+    scopedDescriptors: ReadonlyArray<CapabilityDescriptor>,
   ): T[] {
     if (globalByName.size === 0) return requestTools
-    const localNames = new Set(scopedSpecs.map((tool) => tool.name))
+    const localNames = new Set(scopedDescriptors.map((tool) => tool.name))
     return requestTools.filter((tool) => !globalByName.has(tool.name) || localNames.has(tool.name))
   }
 
@@ -387,7 +384,7 @@ export class HookBridge {
    * When hooks do not transform, all SDK-resolved request tools are permitted.
    */
   private activeToolPrompts(
-    declared: ReadonlyArray<DerivedToolSpec>,
+    declared: ReadonlyArray<CapabilityDescriptor>,
     requestTools: Array<{ name: string }>,
     outcome: { action: string; value?: unknown } | undefined,
   ): Array<{ name: string; promptSnippet?: string; promptGuidelines?: string[] }> {
@@ -437,30 +434,18 @@ export class HookBridge {
     return result
   }
 
-  /** Resolve declared schemas for a tool from explicit resolver, live plugin tools, or registered kernel tools. */
+  /** Resolve declared schemas for a tool from live plugin descriptors or registered kernel tools. */
   private resolveToolSchemas(
     toolName: string,
-    preloadedPluginTools?: ReadonlyMap<string, DerivedToolSpec>,
-  ): ToolSchemaEntry {
-    if (this.options.getToolSchemas !== undefined) {
-      return this.options.getToolSchemas(toolName) ?? {}
-    }
+    preloadedPluginTools?: ReadonlyMap<string, CapabilityDescriptor>,
+  ): CapabilitySchemas {
     const host = this.options.pluginHost()
     if (host !== undefined) {
-      const pluginSpec =
+      const descriptor =
         preloadedPluginTools !== undefined
           ? preloadedPluginTools.get(toolName)
-          : host.listTools().find((t) => t.name === toolName)
-      if (pluginSpec !== undefined) {
-        return {
-          ...(pluginSpec.structuredOutputSchema !== undefined
-            ? { structuredOutputSchema: pluginSpec.structuredOutputSchema }
-            : {}),
-          ...(pluginSpec.presentationMetaSchema !== undefined
-            ? { presentationMetaSchema: pluginSpec.presentationMetaSchema }
-            : {}),
-        }
-      }
+          : host.listTools().find((candidate) => candidate.name === toolName)
+      if (descriptor !== undefined) return descriptorSchemas(descriptor)
     }
     const fromRegistry = lookupRegistryToolSchemas(this.options.registry, toolName)
     if (fromRegistry !== undefined) return fromRegistry

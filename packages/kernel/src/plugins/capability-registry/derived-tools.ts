@@ -1,6 +1,10 @@
 /**
- * Unified tool namespace projection: the `ctx.tool` registrations and `exposeAsTool` actions of the
- * active plugins become one `DerivedToolSpec[]` (direct tools first, then action aliases, per plugin).
+ * Unified capability descriptor: every model-facing capability of the active plugins — a `ctx.tool`
+ * registration or an `exposeAsTool` action — has exactly one projection into a `CapabilityDescriptor`
+ * (`toolDescriptor` / `actionDescriptor`). That descriptor is the only internal contract downstream
+ * consumers see: listing (`CapabilityRegistry.listTools`), execution (`executeTool` validates against the
+ * very descriptor it advertised), SDK installation (`RuntimeToolRegistry.installPluginTools`), and outbound
+ * schema resolution (`HookBridge`) all read it instead of re-copying registry entry fields.
  * Pure functions over both sub-registries; caching of the unscoped list stays with the facade.
  */
 import {
@@ -15,7 +19,7 @@ import { cloneScope } from '../action-validation.js';
 import type { ActionEntry, ActionRegistry } from './action-registry.js';
 import type { ToolEntry, ToolRegistry } from './tool-registry.js';
 
-export interface DerivedToolSpec {
+export interface CapabilityDescriptor {
   name: string;
   description: string;
   inputSchema: JsonSchema;
@@ -37,11 +41,18 @@ export interface DerivedToolSpec {
   promptGuidelines?: string[];
   sourcePluginId: string;
   sourceKind: 'action' | 'tool';
-  /** Fully-qualified `pluginId.actionId` when `sourceKind === 'action'`. */
+  /** Fully-qualified `pluginId.actionId` when `sourceKind === 'action'` (execution re-enters `invokeAction`). */
   qualifiedId?: string;
 }
 
-function fromToolEntry(pluginId: string, { spec }: ToolEntry): DerivedToolSpec {
+/** Declared outbound result schemas of a descriptor; the SDK install and the `afterTool` guard read the same pair. */
+export interface CapabilitySchemas {
+  readonly structuredOutputSchema?: JsonSchema;
+  readonly presentationMetaSchema?: JsonSchema;
+}
+
+/** The single `ctx.tool` -> descriptor projection shared by listing, execution, and SDK installation. */
+export function toolDescriptor(pluginId: string, { spec }: ToolEntry): CapabilityDescriptor {
   return {
     name: spec.name,
     description: spec.description,
@@ -63,7 +74,8 @@ function fromToolEntry(pluginId: string, { spec }: ToolEntry): DerivedToolSpec {
   };
 }
 
-function fromActionEntry(pluginId: string, action: ActionEntry): DerivedToolSpec {
+/** The single `exposeAsTool` action -> descriptor projection shared by listing, execution, and SDK installation. */
+export function actionDescriptor(pluginId: string, action: ActionEntry): CapabilityDescriptor {
   return {
     name: action.toolAlias,
     description: action.toolDescription ?? action.description,
@@ -100,35 +112,49 @@ function fromActionEntry(pluginId: string, action: ActionEntry): DerivedToolSpec
   };
 }
 
+/** Outbound schemas a descriptor declares, with undeclared ones omitted (never `undefined`-valued keys). */
+export function descriptorSchemas(
+  descriptor: Pick<CapabilityDescriptor, 'structuredOutputSchema' | 'presentationMetaSchema'>,
+): CapabilitySchemas {
+  return {
+    ...(descriptor.structuredOutputSchema !== undefined
+      ? { structuredOutputSchema: descriptor.structuredOutputSchema }
+      : {}),
+    ...(descriptor.presentationMetaSchema !== undefined
+      ? { presentationMetaSchema: descriptor.presentationMetaSchema }
+      : {}),
+  };
+}
+
 /** Scope-filtered unified tool list for `activePluginIds`; pass `conversation` to apply `ConversationScope`. */
-export function deriveToolSpecs(
+export function deriveCapabilityDescriptors(
   tools: ToolRegistry,
   actions: ActionRegistry,
   activePluginIds: readonly string[],
   conversation: ConversationSummary | undefined,
-): DerivedToolSpec[] {
-  const out: DerivedToolSpec[] = [];
+): CapabilityDescriptor[] {
+  const out: CapabilityDescriptor[] = [];
   for (const pluginId of activePluginIds) {
     for (const tool of tools.entriesOf(pluginId).values()) {
       if (conversation !== undefined && !matchesConversationScope(tool.spec.scope, conversation)) continue;
-      out.push(fromToolEntry(pluginId, tool));
+      out.push(toolDescriptor(pluginId, tool));
     }
     for (const action of actions.entriesOf(pluginId).values()) {
       if (!action.exposeAsTool) continue;
       if (conversation !== undefined && !matchesConversationScope(action.scope, conversation)) continue;
-      out.push(fromActionEntry(pluginId, action));
+      out.push(actionDescriptor(pluginId, action));
     }
   }
   return out;
 }
 
 /** Provider-safe names must be globally unique; a duplicate here is a host defect (uniqueness is enforced at enable time). */
-export function assertDerivedToolNamesUnique(tools: ReadonlyArray<DerivedToolSpec>): void {
+export function assertDescriptorNamesUnique(descriptors: ReadonlyArray<CapabilityDescriptor>): void {
   const seenNames = new Set<string>();
   const duplicateNames = new Set<string>();
-  for (const tool of tools) {
-    if (seenNames.has(tool.name)) duplicateNames.add(tool.name);
-    else seenNames.add(tool.name);
+  for (const descriptor of descriptors) {
+    if (seenNames.has(descriptor.name)) duplicateNames.add(descriptor.name);
+    else seenNames.add(descriptor.name);
   }
   if (duplicateNames.size > 0) {
     const duplicates = [...duplicateNames];
@@ -142,10 +168,12 @@ export function assertDerivedToolNamesUnique(tools: ReadonlyArray<DerivedToolSpe
 }
 
 /** Defensive copy so callers cannot mutate the cached unscoped list through shared `scope` / `promptGuidelines` references. */
-export function cloneDerivedToolList(list: ReadonlyArray<DerivedToolSpec>): DerivedToolSpec[] {
-  return list.map((spec) => ({
-    ...spec,
-    ...(spec.scope !== undefined ? { scope: cloneScope(spec.scope) } : {}),
-    ...(spec.promptGuidelines !== undefined ? { promptGuidelines: [...spec.promptGuidelines] } : {}),
+export function cloneDescriptorList(list: ReadonlyArray<CapabilityDescriptor>): CapabilityDescriptor[] {
+  return list.map((descriptor) => ({
+    ...descriptor,
+    ...(descriptor.scope !== undefined ? { scope: cloneScope(descriptor.scope) } : {}),
+    ...(descriptor.promptGuidelines !== undefined
+      ? { promptGuidelines: [...descriptor.promptGuidelines] }
+      : {}),
   }));
 }

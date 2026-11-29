@@ -34,7 +34,9 @@ export { CAPABILITY_ID_PATTERN } from './capability-service-registry.js';
 export {
   type ActionCallerIdentity,
   type ActionInvocationSurface,
-  type DerivedToolSpec,
+  type CapabilityDescriptor,
+  type CapabilitySchemas,
+  descriptorSchemas,
   type PluginRouteEntry,
   PROVIDER_SAFE_TOOL_NAME,
   actionToolAlias,
