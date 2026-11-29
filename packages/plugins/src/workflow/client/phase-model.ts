@@ -2,6 +2,7 @@
  * Phase sections, timeline logs, node stat chips, and resumability helpers.
  */
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY } from './copy.js'
 import { formatShortModelName } from './parsers.js'
@@ -113,10 +114,44 @@ export function extractWorkflowLogs(run: WorkflowRunSummary): WorkflowLogLine[] 
     .map((p, i) => ({ key: `log:${i}:${p.at}`, at: p.at, message: p.message }))
 }
 
+export function resolveNodeModel(
+  node: Pick<WorkflowNodeState, 'kind' | 'model'>,
+  summary?: Pick<ConversationSummary, 'model'>,
+): string | undefined {
+  if (node.kind === 'action') return undefined
+  const live = summary?.model?.trim()
+  if (live) return live
+  const persisted = node.model?.trim()
+  return persisted || undefined
+}
+
+export function resolveRunModels(
+  run: Pick<WorkflowRunSummary, 'nodes' | 'phases'>,
+  conversationsById?: ReadonlyMap<number, Pick<ConversationSummary, 'model'>>,
+): string[] {
+  const seen = new Set<string>()
+  const models: string[] = []
+  const push = (raw: string | undefined): void => {
+    const trimmed = raw?.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    if (formatShortModelName(trimmed) === undefined) return
+    seen.add(trimmed)
+    models.push(trimmed)
+  }
+  for (const node of run.nodes ?? []) {
+    const summary = node.conversationId !== undefined ? conversationsById?.get(node.conversationId) : undefined
+    push(resolveNodeModel(node, summary))
+  }
+  if (models.length === 0) {
+    for (const phase of run.phases ?? []) {
+      push(phase.model)
+    }
+  }
+  return models
+}
+
 export function formatNodeStats(node: WorkflowNodeState): string[] {
   const parts: string[] = []
-  const model = formatShortModelName(node.model)
-  if (model) parts.push(model)
   if (node.tokens !== undefined && node.tokens > 0) {
     parts.push(`${node.tokens >= 1000 ? `${(node.tokens / 1000).toFixed(1)}k` : String(node.tokens)} tok`)
   }

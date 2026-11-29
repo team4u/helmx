@@ -80,6 +80,7 @@ export async function replayFailedAttempts(
     const failed = replayedEntry
     const redactedError = ctx.redactText(failed.error ?? 'Agent failed.')
     if (failed.execution !== undefined) applyExecutionToNode(node, failed.execution)
+    if (failed.model !== undefined && failed.model.trim() !== '') node.model = failed.model.trim()
     if (failed.gate !== undefined) node.gate = failed.gate
     node.attempt = attempt
     node.status = 'failed'
@@ -210,6 +211,7 @@ export async function replayCachedSuccess(
 
   const { node, compiledSchema } = cfg
   if (replayedEntry.execution !== undefined) applyExecutionToNode(node, replayedEntry.execution)
+  if (replayedEntry.model !== undefined && replayedEntry.model.trim() !== '') node.model = replayedEntry.model.trim()
   if (replayedEntry.gate !== undefined) node.gate = replayedEntry.gate
   node.prompt = replayedEntry.prompt ?? replayState.attemptPrompt
   node.attempt = replayedEntry.attempt ?? replayState.attempt
@@ -240,6 +242,7 @@ export async function replayCachedSuccess(
       ok: true,
       text: replayedText,
       ...(replayedEntry.resumed === true ? { resumed: true } : {}),
+      ...(replayedEntry.model !== undefined ? { model: replayedEntry.model } : {}),
       ...(replayedEntry.execution !== undefined ? { execution: replayedEntry.execution } : {}),
       ...(replayedEntry.gate !== undefined ? { gate: replayedEntry.gate } : {}),
       ...(replayedEntry.attempt !== undefined ? { attempt: replayedEntry.attempt } : {}),

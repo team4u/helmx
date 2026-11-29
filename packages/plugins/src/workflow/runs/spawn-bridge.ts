@@ -59,6 +59,20 @@ export function deriveSubagentNameFromPrompt(prompt: string, redact: (text: stri
   return undefined
 }
 
+/** Read the effective model snapshot of a conversation when available (best-effort, never throws). */
+export function readConversationModel(
+  host: Pick<WorkflowServiceHost, 'getConversation'>,
+  conversationId: number,
+): string | undefined {
+  try {
+    const conv = host.getConversation(conversationId)
+    const model = typeof conv?.model === 'string' ? conv.model.trim() : ''
+    return model !== '' ? model : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Adapt `ctx.host` into `WorkflowServiceHost`, with single `state_conflict` retry on guarded aborts. */
 export function createWorkflowEngineHost(deps: {
   host: EngineHostPorts
@@ -206,7 +220,13 @@ export function buildEngineHost(
         : undefined
 
     let executionInfo: AgentExecutionInfo | undefined
+    let resolvedModel: string | undefined
     let gateResult: AgentGateResult | undefined
+    const refreshResolvedModel = (): void => {
+      if (executionInfo?.conversationId === undefined) return
+      const latest = readConversationModel(deps.host, executionInfo.conversationId)
+      if (latest !== undefined) resolvedModel = deps.redact(latest)
+    }
 
     const timeoutMs = request.timeoutMs
     let timeoutController: AbortController | undefined
@@ -272,6 +292,8 @@ export function buildEngineHost(
         if (info.conversationId !== undefined) {
           conversationByAgent.set(request.agentId, info.conversationId)
           run.childConversations.add(info.conversationId)
+          const model = readConversationModel(deps.host, info.conversationId)
+          if (model !== undefined) resolvedModel = deps.redact(model)
           if (run.abort.signal.aborted && !deps.isSuspending(run)) {
             abortChildConversation(deps.host, run, info.conversationId)
           } else if (timedOut) {
@@ -279,7 +301,7 @@ export function buildEngineHost(
           }
           deps.persistChildConversationFact(run, info.conversationId)
         }
-        request.onResolved?.(info)
+        request.onResolved?.(info, resolvedModel)
       },
       ...(request.gate !== undefined
         ? {
@@ -297,6 +319,7 @@ export function buildEngineHost(
 
     try {
       const raw = await deps.host.spawnAgent(proto)
+      refreshResolvedModel()
       if (timedOut) {
         if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
         return {
@@ -304,6 +327,7 @@ export function buildEngineHost(
           error: timeoutMessage(),
           timedOut: true,
           ...(executionInfo !== undefined ? { executionInfo } : {}),
+          ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
           ...(gateResult !== undefined ? { gate: gateResult } : {}),
         }
       }
@@ -319,11 +343,14 @@ export function buildEngineHost(
         ok: true,
         text,
         ...(executionInfo !== undefined ? { executionInfo } : {}),
+        ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
         ...(gateResult !== undefined ? { gate: gateResult } : {}),
       }
     } catch (error) {
-      const retained: Pick<WorkflowSpawnResult, 'executionInfo' | 'gate'> = {
+      refreshResolvedModel()
+      const retained: Pick<WorkflowSpawnResult, 'executionInfo' | 'gate' | 'model'> = {
         ...(executionInfo !== undefined ? { executionInfo } : {}),
+        ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
         ...(gateResult !== undefined ? { gate: gateResult } : {}),
       }
       if (deps.host.isHostClosing?.() === true) run.abort.abort()

@@ -1123,4 +1123,48 @@ describe('startBackgroundAgent', () => {
     assert.equal(configReads, 0, '宿主未关停时 isRunSuspending 不得读取配置（仅关停场景由配置裁决）')
     await service.close()
   })
+
+  it('model 持久化：启动保留显式请求模型，onResolved 落盘子会话解析后的具体模型，结算后不丢失', timeout, async () => {
+    const modelsByConv = new Map<number, string>([[42, 'openai/gpt-5-resolved']])
+    const host = makeHost()
+    const baseGetConversation = host.getConversation.bind(host)
+    host.getConversation = (id: number) => ({
+      ...baseGetConversation(id),
+      model: modelsByConv.get(id) ?? 'openai/default-model',
+    })
+    host.behavior = { kind: 'hanging', execution: { conversationId: 42 }, result: 'done-model' }
+
+    const state = makeStateStore()
+    const service = new WorkflowService({ dataDir, host, kv: state })
+
+    // 1) 未显式传 model 时：onResolved 后从子会话解析具体模型并持久保留
+    const implicit = await service.startBackgroundAgent({
+      parentConversationId: 1,
+      prompt: '未指定模型',
+    })
+    assert.equal(implicit.run.nodes?.[0]?.model, 'openai/gpt-5-resolved')
+    modelsByConv.set(42, 'openai/gpt-5-final')
+    host.release()
+    await service.wait(implicit.run.id)
+    const implicitFinal = service.getRun(implicit.run.id)
+    assert.equal(implicitFinal.nodes?.[0]?.model, 'openai/gpt-5-final')
+    assert.equal(readHeader(state, implicit.run.id).nodes?.[0]?.model, 'openai/gpt-5-final')
+    assert.equal(readDetail(dataDir, implicit.run.id).nodes?.[0]?.model, 'openai/gpt-5-final')
+
+    // 2) 显式传 tier/<id> 且在 preResolveFail 阶段失败：启动态与终态均保留请求模型，不丢失
+    host.behavior = { kind: 'preResolveFail', error: new HelmxError('spawn_err', 'pre-resolve fail', 400) }
+    await assert.rejects(
+      () =>
+        service.startBackgroundAgent({
+          parentConversationId: 1,
+          prompt: '显式模型前置失败',
+          model: 'tier/fast',
+        }),
+      /pre-resolve fail/,
+    )
+    const failedRun = service.listRuns().find((r) => r.id !== implicit.run.id)
+    assert.ok(failedRun !== undefined)
+    assert.equal(failedRun.nodes?.[0]?.model, 'tier/fast')
+    await service.close()
+  })
 })

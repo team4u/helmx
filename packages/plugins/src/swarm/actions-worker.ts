@@ -284,11 +284,12 @@ export function createWorkerHandlers(
           await ctx.host.updateConversation(created.id, { cwd: wt.path, nodeId: wt.nodeId })
         }
 
+        const initialModel = readConversationOrUndefined(created.id)?.model?.trim() || created.model?.trim() || undefined
         const { post } = await groups.addMemberWithBrief(
           admission.groupId,
           {
             name: memberName, conversationId: created.id, profileId: targetProfile, access, isolation,
-            nodeId: finalNodeId, cwd: finalCwd, ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
+            nodeId: finalNodeId, cwd: finalCwd, ...(initialModel ? { model: initialModel } : {}), ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
             ...(sourceConvId !== undefined ? { forked: true } : {}),
             lifecycle: 'active', ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}), createdAt: now,
           },
@@ -366,6 +367,14 @@ export function createWorkerHandlers(
     assertNotBusy(group.id, member, summary, `成员 @${member.name} (#${workerConversationId}) 当前仍在运行中（${summary.status}）；请先等待完成或调用 abort_worker 刹停后再切换模型`)
 
     const updated = await ctx.host.updateConversation(workerConversationId, { model: input.model.trim(), ...(effort ? { thinkingLevel: effort } : {}) })
+    const nextModel = updated.model?.trim()
+    if (nextModel) {
+      await groups.mutateGroup(group.id, (draft) => {
+        const target = draft.members.find((m) => m.name === member.name)
+        if (target) target.model = nextModel
+        return { group: draft, result: undefined }
+      })
+    }
     if (prompt) {
       const post = await groups.appendPost(group.id, {
         from: 'coordinator', to: [member.name], resolvedTargets: [member.name], wake: true, kind: 'brief', refs: [], body: prompt,
@@ -459,9 +468,12 @@ export function createWorkerHandlers(
         const target = draft.members.find((m) => m.name === freshMember.name)
         const now = Date.now()
         if (target) {
-          const timing = snapshotMemberTiming(readConversationOrUndefined(workerConversationId), now)
+          const archivedSummary = readConversationOrUndefined(workerConversationId)
+          const timing = snapshotMemberTiming(archivedSummary, now)
+          const archivedModel = archivedSummary?.model?.trim()
           target.lifecycle = 'archived'
           target.archivedAt = now
+          if (archivedModel) target.model = archivedModel
           if (timing.runDurationMs !== undefined) target.runDurationMs = timing.runDurationMs
           if (timing.turnCount !== undefined) target.turnCount = timing.turnCount
           target.readCursorSeq = Math.max(target.readCursorSeq, target.pendingWakeupSeq)

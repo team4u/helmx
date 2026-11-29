@@ -126,6 +126,7 @@ function isValidJournalEntry(value: unknown): value is WorkflowJournalEntry {
         typeof e['ok'] === 'boolean' &&
         (e['text'] === undefined || typeof e['text'] === 'string') &&
         (e['resumed'] === undefined || e['resumed'] === true) &&
+        (e['model'] === undefined || typeof e['model'] === 'string') &&
         (e['attempt'] === undefined || (Number.isInteger(e['attempt']) && (e['attempt'] as number) >= 1)) &&
         (e['prompt'] === undefined || typeof e['prompt'] === 'string') &&
         (e['error'] === undefined || typeof e['error'] === 'string') &&
@@ -277,6 +278,7 @@ export function redactJournalEntry(
     ...entry,
     ...(entry.text !== undefined ? { text: redact(entry.text) } : {}),
     ...(entry.prompt !== undefined ? { prompt: redact(entry.prompt) } : {}),
+    ...(entry.model !== undefined ? { model: redact(entry.model) } : {}),
     ...(entry.execution !== undefined ? { execution: redactPlainValue(entry.execution, redact) as JournalAgentExecution } : {}),
     ...(entry.error !== undefined ? { error: redact(entry.error) } : {}),
     ...(entry.gate !== undefined ? { gate: { ...entry.gate, output: redact(entry.gate.output) } } : {}),

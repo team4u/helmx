@@ -19,6 +19,7 @@ import {
 import {
   MarkdownView,
   PluginSlot,
+  formatModelShortName,
   useConversation,
   usePluginAction,
   usePluginContext,
@@ -42,6 +43,7 @@ import {
   isManagedWorktree,
   resolveLiveSnippet,
   resolveNodeElapsedMs,
+  resolveNodeModel,
   resolveNodeTitle,
   statusFromConversation,
   statusFromRunNode,
@@ -164,6 +166,8 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   )
 
   const stats = useMemo(() => formatNodeStats(node), [node])
+  const resolvedModel = useMemo(() => resolveNodeModel(node, summary), [node, summary])
+  const resolvedModelShort = useMemo(() => formatModelShortName(resolvedModel), [resolvedModel])
   const outputPretty = useMemo(() => stringifyPretty(node.output), [node.output])
   const hasDetailContent =
     node.agentType !== undefined ||
@@ -197,13 +201,13 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     if (node.worktree) {
       items.push({ key: t(COPY.nodeKvWorktree), value: <span className="mono">{`${node.worktree.branch} @ ${node.worktree.path}`}</span> })
     }
-    if (node.model) items.push({ key: t(COPY.nodeKvModel), value: <span className="mono">{node.model}</span> })
+    if (resolvedModel !== undefined) items.push({ key: t(COPY.nodeKvModel), value: <span className="mono">{resolvedModel}</span> })
     if (settledMs !== undefined) items.push({ key: t(COPY.nodeKvDuration), value: <span className="tabular-nums">{formatDurationMs(settledMs)}</span> })
     if (node.tokens !== undefined && node.tokens > 0) {
       items.push({ key: t(COPY.nodeKvTokens), value: <span className="tabular-nums">{node.tokens.toLocaleString()}</span> })
     }
     return items
-  }, [node, inspectNodeId, settledMs, locale])
+  }, [node, inspectNodeId, resolvedModel, settledMs, locale])
 
   const rowClass = [
     'wf-node-card',
@@ -218,6 +222,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   const worktreeTooltip =
     node.worktree !== undefined ? worktreeBadgeTitle(node.worktree.branch, node.worktree.path, locale) : undefined
   const hasMetaRow =
+    resolvedModelShort !== '' ||
     Boolean(node.cached) ||
     (node.attempt !== undefined && node.attempt > 1) ||
     node.gate !== undefined ||
@@ -338,6 +343,11 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
 
       {hasMetaRow ? (
         <div className="wf-node-meta">
+          {resolvedModelShort !== '' ? (
+            <Badge tone="neutral" mono className="wf-model-badge" title={resolvedModel}>
+              {resolvedModelShort}
+            </Badge>
+          ) : null}
           {node.cached ? <Badge tone="warn">{t(COPY.runCachedBadge)}</Badge> : null}
           {node.attempt !== undefined && node.attempt > 1 ? (
             <Badge tone="neutral">{attemptBadge(node.attempt, locale)}</Badge>

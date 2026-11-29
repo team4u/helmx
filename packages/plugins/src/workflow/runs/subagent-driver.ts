@@ -28,7 +28,7 @@ import {
 } from './active-runs.js'
 import { classifyRunFailureCode, inspectRunResumability } from './resumability.js'
 import { childIdsOfHeader, errorMessage, formatResultPreview, newRunId } from './run-repository.js'
-import { abortChildConversation, deriveSubagentNameFromPrompt } from './spawn-bridge.js'
+import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModel } from './spawn-bridge.js'
 import type { ActiveRun, PersistedSubagentSpec, RunDetail, SubagentRunHeader } from './types.js'
 
 const SUBAGENT_RESUME_PROMPT = '前次执行中断或未通过验收，请检查当前工作区状态并继续完成原任务。'
@@ -102,6 +102,7 @@ export class SubagentRunDriver {
       ...(request.resume !== undefined ? { resume: request.resume } : {}),
     }
 
+    const requestedModel = request.model?.trim()
     const node: WorkflowNodeState = {
       id: 'subagent-0',
       kind: 'agent',
@@ -109,6 +110,7 @@ export class SubagentRunDriver {
       status: 'running',
       startedAt: createdAt,
       ...(request.agentType ? { agentType: request.agentType } : {}),
+      ...(requestedModel ? { model: redact(requestedModel) } : {}),
       ...(request.gate !== undefined ? { gateCommand: redact(request.gate) } : {}),
     }
 
@@ -232,8 +234,13 @@ export class SubagentRunDriver {
       throw new HelmxError('missing_subagent_spec', `后台子代理 ${header.id} 缺少 subagentSpec，无法恢复`, 500)
     }
     const existingNode = detail.nodes?.[0] ?? header.nodes?.[0]
+    const specModel = spec.model?.trim()
     const node: WorkflowNodeState = existingNode
-      ? { ...existingNode, status: 'running' }
+      ? {
+          ...existingNode,
+          status: 'running',
+          ...(existingNode.model === undefined && specModel ? { model: specModel } : {}),
+        }
       : {
           id: 'subagent-0',
           kind: 'agent',
@@ -241,6 +248,7 @@ export class SubagentRunDriver {
           status: 'running',
           startedAt: header.createdAt,
           ...(spec.agentType !== undefined ? { agentType: spec.agentType } : {}),
+          ...(specModel ? { model: specModel } : {}),
           ...(spec.gate !== undefined ? { gateCommand: spec.gate } : {}),
         }
     const run = this.core.createActiveRun(header, detail)
@@ -324,6 +332,8 @@ export class SubagentRunDriver {
       if (info.nodeId !== undefined) node.nodeId = info.nodeId
       if (info.conversationId !== undefined) {
         node.conversationId = info.conversationId
+        const resolvedModel = readConversationModel(host, info.conversationId)
+        if (resolvedModel !== undefined) node.model = redact(resolvedModel)
         run.childConversations.add(info.conversationId)
         if (run.abort.signal.aborted && !this.core.isRunSuspending(run)) {
           abortChildConversation(host, run, info.conversationId)
@@ -517,6 +527,10 @@ export class SubagentRunDriver {
             delete header.errorCode
             delete header.resumable
           }
+        }
+        if (node.conversationId !== undefined) {
+          const settledModel = readConversationModel(this.core.deps.host, node.conversationId)
+          if (settledModel !== undefined) node.model = redact(settledModel)
         }
         header.nodes = [node]
         run.detail.nodes = [node]

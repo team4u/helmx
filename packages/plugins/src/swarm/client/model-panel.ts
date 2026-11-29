@@ -71,6 +71,7 @@ export function buildSwarmPanelModel(
   const rows: SwarmPanelMemberRow[] = sortBoardMembersForDisplay(view.members).map((member) => {
     const summary = summaryById.get(member.conversationId)
     const doing = summary?.doing?.trim() || undefined
+    const model = member.model?.trim() || summary?.model?.trim() || undefined
     return {
       name: member.name,
       conversationId: member.conversationId,
@@ -79,7 +80,7 @@ export function buildSwarmPanelModel(
       access: member.access,
       liveState: member.liveState,
       lifecycle: member.lifecycle,
-      ...(member.model !== undefined ? { model: member.model } : {}),
+      ...(model !== undefined ? { model } : {}),
       ...(member.worktreeId !== undefined ? { worktreeId: member.worktreeId } : {}),
       latestActivity: resolveMemberActivity(view.posts, member.name),
       worktree: member.worktreeId !== undefined ? resolveMemberWorktree(view.posts, member) : undefined,
