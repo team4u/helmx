@@ -364,8 +364,13 @@ describe('read tool real file behavior', { timeout: 60_000 }, () => {
     mkdirSync(join(dir, 'inner'), { recursive: true })
     const deps = await makeRealDeps(join(dir, 'inner'))
     writeFileSync(join(dir, 'secret.txt'), 'outside')
+    // A file entirely outside the conversation tree (not under `dir`): same role as the POSIX-only `/etc/hostname`
+    // fixture, but created inside the temp root so the scenario is identical on every platform.
+    const far = join(rootDir, 'rd2-far')
+    mkdirSync(far, { recursive: true })
+    writeFileSync(join(far, 'hostname'), 'far-outside')
     const tool = createReadTool(deps)
-    for (const p of ['../secret.txt', join(dir, 'secret.txt'), '/etc/hostname']) {
+    for (const p of ['../secret.txt', join(dir, 'secret.txt'), join(far, 'hostname')]) {
       const result = await tool.execute({ path: p }, makeApi(join(dir, 'inner')), BACKGROUND_CONTEXT)
       assert.equal(!!result.isError, false, `path ${p} should allows read`)
     }
@@ -1251,7 +1256,13 @@ describe('Profile.restrictToCwd guardrail: file tools confined to the conversati
     writeFileSync(join(dir, 'inner', 'note.md'), 'inside')
     const deps = await makeRestrictedDeps(join(dir, 'inner'))
     const tool = createReadTool(deps)
-    for (const p of ['../secret.txt', '@../secret.txt', join(outer, 'secret.txt'), '/etc/hostname']) {
+    // A file entirely outside the conversation tree (not under `dir`): same role as the POSIX-only `/etc/hostname`
+    // fixture (a drive-relative path on Windows), but created inside the temp root so the scenario is identical on
+    // every platform. Guardrail contract unchanged: anything outside cwd is `path_outside_workspace`.
+    const far = join(rootDir, 'rc1-far')
+    mkdirSync(far, { recursive: true })
+    writeFileSync(join(far, 'hostname'), 'far-outside')
+    for (const p of ['../secret.txt', '@../secret.txt', join(outer, 'secret.txt'), join(far, 'hostname')]) {
       const result = await tool.execute({ path: p }, makeApi(join(dir, 'inner')), BACKGROUND_CONTEXT)
       assert.equal(result.isError, true, `path ${p} should be rejected under restrictToCwd`)
       const text = (result.output as Array<{ type: string; text: string }>)[0]!.text

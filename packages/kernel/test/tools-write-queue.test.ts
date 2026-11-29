@@ -68,13 +68,35 @@ async function makeRealDeps(dir: string): Promise<HelmxToolDeps> {
 let rootDir: string
 
 before(async () => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-write-queue-'))
+  // Canonical (native realpath) temp root: the product canonicalizes through `fs/promises.realpath` (native
+  // implementation, long names on Windows) while `fs.realpathSync` is the JS implementation (keeps 8.3 short names
+  // such as RUNNER~1); expectations must be built from the native form so lock keys compare equal.
+  rootDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'helmx-write-queue-')))
 }, { timeout: 60_000 })
 
 after(async () => {
   rmSync(rootDir, { recursive: true, force: true })
   await rm(rootDir, { recursive: true, force: true }).catch(() => {})
 }, { timeout: 60_000 })
+
+/**
+ * Platform-aware symlink creation. Windows requires the `SeCreateSymbolicLinkPrivilege` privilege (or Developer
+ * Mode) to create symlinks; when the runner lacks it the call fails with EPERM/EACCES/ENOENT and the test skips
+ * with that explicit reason instead of failing or silently passing. Never emulates symlink semantics.
+ */
+function createSymlinkOrSkip(target: string, path: string, t: { skip: (reason: string) => void }): boolean {
+  try {
+    symlinkSync(target, path)
+    return true
+  } catch (error) {
+    const code = (error as { code?: string }).code
+    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'ENOENT')) {
+      t.skip(`Windows runner cannot create symlinks (${code}: SeCreateSymbolicLinkPrivilege / Developer Mode not granted); symlink semantics cannot be verified here`)
+      return false
+    }
+    throw error
+  }
+}
 
 /**
  * Deterministic queue gate: waits until `hold` enters execution, starts `queuedTask` and waits for
@@ -96,7 +118,7 @@ async function runQueuedBehindHold<T>(
   })
   await holdEntered
 
-  const expectedKey = `node:local\u0000${realpathSync(victimPath)}`
+  const expectedKey = `node:local\u0000${realpathSync.native(victimPath)}`
   let off: (() => void) | undefined
   const queued = new Promise<void>((resolve) => {
     off = onFileMutationEnqueue((event) => {
@@ -141,7 +163,7 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     assert.equal(readFileSync(victim, 'utf8'), 'QUEUED')
   })
 
-  it('target replaced with external symlink during wait window: write follows symlink to real target (matching bash privileges)', { timeout: 60_000 }, async () => {
+  it('target replaced with external symlink during wait window: write follows symlink to real target (matching bash privileges)', { timeout: 60_000 }, async (t) => {
     const dir = join(rootDir, 'w1')
     mkdirSync(dir, { recursive: true })
     const outer = join(rootDir, 'w1-outer')
@@ -150,6 +172,10 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     writeFileSync(victim, 'orig')
     const deps = await makeRealDeps(dir)
     const tool = createWriteTool(deps)
+    // Probe symlink privilege up front so the queue is never left holding a lock when skipping mid-test.
+    const probe = join(dir, 'symlink-probe')
+    if (!createSymlinkOrSkip(join(outer, 'probe-target'), probe, t)) return
+    rmSync(probe)
 
     const result = await runQueuedBehindHold(
       victim,
@@ -166,7 +192,7 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     assert.equal(readFileSync(join(outer, 'stolen.txt'), 'utf8'), 'ESCAPED')
   })
 
-  it('same setup for edit: replaced with symlink during wait window reads/modifies/writes real target via symlink', { timeout: 60_000 }, async () => {
+  it('same setup for edit: replaced with symlink during wait window reads/modifies/writes real target via symlink', { timeout: 60_000 }, async (t) => {
     const dir = join(rootDir, 'e1')
     mkdirSync(dir, { recursive: true })
     const outer = join(rootDir, 'e1-outer')
@@ -176,6 +202,10 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     writeFileSync(victim, 'hello old world')
     const deps = await makeRealDeps(dir)
     const tool = createEditTool(deps)
+    // Probe symlink privilege up front so the queue is never left holding a lock when skipping mid-test.
+    const probe = join(dir, 'symlink-probe')
+    if (!createSymlinkOrSkip(join(outer, 'stolen-edit.txt'), probe, t)) return
+    rmSync(probe)
 
     const result = await runQueuedBehindHold(
       victim,
@@ -193,12 +223,12 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     assert.equal(readFileSync(join(outer, 'stolen-edit.txt'), 'utf8'), 'hello ESCAPED world')
   })
 
-  it('dangling symlink: write follows symlink to create file at target (matching bash redirection semantics)', { timeout: 60_000 }, async () => {
+  it('dangling symlink: write follows symlink to create file at target (matching bash redirection semantics)', { timeout: 60_000 }, async (t) => {
     const dir = join(rootDir, 'w2')
     mkdirSync(dir, { recursive: true })
     const outer = join(rootDir, 'w2-outer')
     mkdirSync(outer, { recursive: true })
-    symlinkSync(join(outer, 'not-yet-created.txt'), join(dir, 'dangling.txt'))
+    if (!createSymlinkOrSkip(join(outer, 'not-yet-created.txt'), join(dir, 'dangling.txt'), t)) return
     const deps = await makeRealDeps(dir)
     const result = await createWriteTool(deps).execute(
       { path: 'dangling.txt', content: 'CREATED' },
@@ -209,10 +239,11 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     assert.equal(readFileSync(join(outer, 'not-yet-created.txt'), 'utf8'), 'CREATED')
   })
 
-  it('writing new file under an in-cwd symlink directory traverses normally', { timeout: 60_000 }, async () => {
+  it('writing new file under an in-cwd symlink directory traverses normally', { timeout: 60_000 }, async (t) => {
     const dir = join(rootDir, 'w3')
     mkdirSync(join(dir, 'real-sub'), { recursive: true })
-    symlinkSync(join(dir, 'real-sub'), join(dir, 'link-sub'))
+    // Directory symlink: explicit 'dir' type on Windows (target exists, so auto-detection would also succeed).
+    if (!createSymlinkOrSkip(join(dir, 'real-sub'), join(dir, 'link-sub'), t)) return
     const deps = await makeRealDeps(dir)
     const tool = createWriteTool(deps)
     const result = await tool.execute(

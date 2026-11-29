@@ -14,7 +14,7 @@
  */
 
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -78,7 +78,9 @@ function assertRows(actual: ToolDiffRow[], expected: ToolDiffRow[]): void {
 let rootDir: string
 
 before(async () => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-edit-diff-'))
+  // Realpath the temp root: on Windows `os.tmpdir()` may carry an 8.3 short name (RUNNER~1) while the product
+  // resolves existing files through `realpath` (long name); expectations must compare canonical paths.
+  rootDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'helmx-edit-diff-')))
 }, { timeout: 60_000 })
 
 after(async () => {

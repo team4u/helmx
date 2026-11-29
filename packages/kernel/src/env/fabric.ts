@@ -415,8 +415,19 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
 
     async inspectPathUsage(nodeId: string, targetPath: string, signal?: AbortSignal): Promise<NodePathUsage> {
       if (signal?.aborted) throw new HelmxError('aborted', 'path usage scan cancelled', 499, { nodeId })
-      // Check actual node platform first so valid Windows drive paths are not misreported as invalid POSIX paths;
-      // unsupported platforms reject explicitly, while offline remote nodes still report unreachable first.
+      // Input validation comes before any capability decision (boundary discipline): a lexically invalid scan
+      // argument (relative, NUL, '.'/'..' segments) is a 400 regardless of node platform or reachability, so a
+      // Windows Hub can never mask a malformed path as 501 and a remote snapshot is never short-circuited by the
+      // Hub's own platform. Windows-shaped (drive/UNC) paths are lexically valid but can never be /proc scan
+      // targets, so they are classified as not-supported (501) rather than validation errors.
+      const shape = typeof targetPath === 'string' && !targetPath.includes('\u0000') ? targetPathShape(targetPath) : undefined
+      const win32Shaped = shape === 'win32'
+      const normalized = win32Shaped ? { ok: true as const, value: targetPath } : validatePosixScanPath(targetPath)
+      if (!normalized.ok) {
+        throw new HelmxError('validation_error', `invalid path usage scan argument: ${normalized.message}`, 400, { nodeId })
+      }
+      const expectedPath = normalized.value
+      // Reachability before capability: offline remote nodes still report unreachable first.
       const rpc = nodeId === 'local' ? undefined : await requireRpc(nodeId, signal)
       const rawPlatform = nodeId === 'local' ? hubPlatform() : registry.get(nodeId)?.platform
       const platform = rawPlatform === undefined || rawPlatform === '' ? undefined : rawPlatform
@@ -428,12 +439,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
           { nodeId, platform },
         )
       }
-      if (
-        typeof targetPath === 'string' &&
-        targetPath.length > 0 &&
-        !targetPath.includes('\u0000') &&
-        targetPathShape(targetPath) === 'win32'
-      ) {
+      if (win32Shaped) {
         throw new HelmxError(
           'path_usage_not_supported',
           `node ${nodeId} target path uses Windows shape ('win32'), which does not support process usage scanning (currently Linux /proc only); cannot verify zero usage for target path`,
@@ -441,12 +447,6 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
           { nodeId, platform: platform ?? 'win32' },
         )
       }
-      // Normalize target path uniformly across supported platforms for matching against the RPC response.
-      const normalized = validatePosixScanPath(targetPath)
-      if (!normalized.ok) {
-        throw new HelmxError('validation_error', `invalid path usage scan argument: ${normalized.message}`, 400, { nodeId })
-      }
-      const expectedPath = normalized.value
       if (nodeId === 'local') {
         // Real in-process scan on Hub (platform via `hubPlatform` port so tests can override while production
         // uses `process.platform` without fabrication). Shares `@helmx/env-io` implementation with remote daemons

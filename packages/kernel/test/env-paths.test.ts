@@ -11,9 +11,10 @@
 
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
 import { LineScanner, type BinaryReader, type LineScan } from '@earendil-works/pi-durable/env'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -467,9 +468,13 @@ describe('POSIX target real file behavior (root dir and regular dirs)', { timeou
     const denied = await read.execute({ path: 'C:relative.txt' }, makeApi(inner), BACKGROUND_CONTEXT)
     assert.equal(denied.isError, true)
     assert.ok(((denied.output as Array<{ text: string }>)[0]!.text).includes('invalid_path'))
-    // Root directory base: /etc/hostname reads normally.
-    const rootRead = await read.execute({ path: '/etc/hostname' }, makeApi('/'), BACKGROUND_CONTEXT)
+    // Root directory base: an absolute path reads normally when cwd is the filesystem root (`/` or `C:\`).
+    // The target lives inside the temp root (not a POSIX-only fixture such as `/etc/hostname`, which on Windows
+    // degrades to a non-existent drive-relative path).
+    const rootBase = parse(rootDir).root
+    const rootRead = await read.execute({ path: join(outer, 'secret.txt') }, makeApi(rootBase), BACKGROUND_CONTEXT)
     assert.equal(!!rootRead.isError, false, 'absolute path under root base should read normally')
+    assert.ok(((rootRead.structuredOutput as { content: string }).content).includes('outside'))
   })
 
   it('root directory write: relative path under / succeeds (cwd serves only as relative base)', { timeout: 60_000 }, async () => {
@@ -530,6 +535,26 @@ describe('buildToolEnv / buildManagedEnv remote semantics', { timeout: 60_000 },
 // ---------------------------------------------------------------------------
 // 5. Windows host Path case preservation + LocalHostExecutionEnv rejecting WSL wrappers
 // ---------------------------------------------------------------------------
+/**
+ * Real host shell that `spawn` can actually execute on this platform (used by the live-execution probe test):
+ * POSIX `/bin/bash` or `/bin/sh`; Windows Git Bash discovered through `where.exe bash.exe` with WSL launchers
+ * (System32 / WindowsApps) excluded, because they would execute inside WSL instead of the Windows host.
+ * Returns undefined when the host has no real bash (test skips with that reason instead of fabricating one).
+ */
+function findRealHostShell(): string | undefined {
+  if (process.platform !== 'win32') return existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'
+  try {
+    const out = execFileSync('where.exe', ['bash.exe'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    for (const line of out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '')) {
+      if (/\\(?:system32|sysnative)\\bash\.exe$/i.test(line) || /\\microsoft\\windowsapps\\bash\.exe$/i.test(line)) continue
+      if (existsSync(line)) return line
+    }
+  } catch {
+    // where.exe unavailable or no bash.exe on PATH: no real shell to execute.
+  }
+  return undefined
+}
+
 describe('Windows host env case preservation and Shell probe anti-WSL-hijack', { timeout: 60_000 }, () => {
   it('composeExecutionEnv(win32): strips helmx_token, preserves host Path casing and prepends cliBinDir under original key', { timeout: 60_000 }, () => {
     const env = composeExecutionEnv(
@@ -557,7 +582,7 @@ describe('Windows host env case preservation and Shell probe anti-WSL-hijack', {
     assert.equal('HELMX_HUB_URL' in env, false, 'host-managed variables must be stripped')
   })
 
-  it('createLocalExecutionEnv: yields shell_unavailable when only System32\\bash.exe exists; executes real bash after skipping WSL', { timeout: 60_000 }, async () => {
+  it('createLocalExecutionEnv: yields shell_unavailable when only System32\\bash.exe exists; executes real bash after skipping WSL', { timeout: 60_000 }, async (t) => {
     const wslOnlyIo: ShellProbeIo = {
       platform: 'win32',
       env: {
@@ -584,7 +609,13 @@ describe('Windows host env case preservation and Shell probe anti-WSL-hijack', {
       assert.match(blocked.error.message, /Skipped WSL launcher\(s\): C:\\Windows\\System32\\bash\.exe/)
     }
 
-    const realShell = existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'
+    // The second probe must hand the product a shell that really exists on this host (not a POSIX-only literal like
+    // `/bin/sh`, which on Windows is a drive-relative path that `spawn` cannot find).
+    const realShell = findRealHostShell()
+    if (realShell === undefined) {
+      t.skip('no real bash on this host (POSIX /bin/sh missing or Windows PATH has no non-WSL bash.exe); live execution cannot be verified')
+      return
+    }
     const skippedWslIo: ShellProbeIo = {
       ...wslOnlyIo,
       pathExists: async (p) => p === realShell || p.toLowerCase() === 'c:\\windows\\system32\\bash.exe',
