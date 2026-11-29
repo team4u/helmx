@@ -41,6 +41,9 @@ import {
   type CollabGroupRecord,
 } from '../src/swarm.js'
 
+/** Process-occupancy scanning (Linux /proc only) is the only way to prove a worktree has zero usage. */
+const supportsWorktreeProcessScan = process.platform === 'linux'
+
 describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, timeout: 60_000 }, () => {
   const gitTemplate = createGitTemplate()
   after(() => gitTemplate.cleanup(), { timeout: 60_000 })
@@ -169,7 +172,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
       await new Promise(() => {})
     `
 
-    const res = await spawnSigkillSeeder(t, root, 'seed-replay-both-kill.mjs', seedBothScript)
+    const res = await spawnSigkillSeeder(t, root, 'seed-replay-both-kill.mjs', seedBothScript, /^TRAPPED_POST=1\r?$/m)
     const groupLineA = res.stdout.split(/\r?\n/).find((l) => l.startsWith('GROUP_INFO='))
     const postLineB = res.stdout.split(/\r?\n/).find((l) => l.startsWith('POST_INFO='))
     assert.ok(
@@ -636,8 +639,15 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
 
       const swarmWtInspect = (await app2.kernel.plugins.invokeAction('builtin:worktree', 'inspect_worktree', {
         worktreeId: swarmOrphanWtId,
-      })) as { exists: boolean }
-      assert.equal(swarmWtInspect.exists, false)
+      })) as { exists: boolean; record?: { hold?: unknown } }
+      if (supportsWorktreeProcessScan) {
+        assert.equal(swarmWtInspect.exists, false, 'orphan swarm hold must be reclaimed (worktree removed)')
+      } else {
+        // No process-occupancy scan (Linux /proc only): cleanup fails closed, so reconcile releases
+        // the orphan hold but keeps the directory instead of pretending zero usage.
+        assert.equal(swarmWtInspect.exists, true, 'fail-closed reconcile must keep the worktree directory')
+        assert.equal(swarmWtInspect.record?.hold, undefined, 'orphan hold must still be released on fail-closed platforms')
+      }
       const workflowWtInspect = (await app2.kernel.plugins.invokeAction('builtin:worktree', 'inspect_worktree', {
         worktreeId: workflowWtId,
       })) as { exists: boolean }
@@ -1137,8 +1147,14 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
 
       const inspect = (await kernel.plugins.invokeAction('builtin:worktree', 'inspect_worktree', {
         worktreeId: orphanWtId,
-      })) as { exists: boolean }
-      assert.equal(inspect.exists, false, 'orphan swarm worktree hold must be reclaimed during swarm.reconcile() after worktree.reconcile()')
+      })) as { exists: boolean; record?: { hold?: unknown } }
+      if (supportsWorktreeProcessScan) {
+        assert.equal(inspect.exists, false, 'orphan swarm worktree hold must be reclaimed during swarm.reconcile() after worktree.reconcile()')
+      } else {
+        // Without a process-occupancy scan cleanup fails closed: the hold is released but the directory stays.
+        assert.equal(inspect.exists, true, 'fail-closed reconcile must keep the worktree directory')
+        assert.equal(inspect.record?.hold, undefined, 'orphan hold must still be released during swarm.reconcile() on fail-closed platforms')
+      }
     } finally {
       await kernel.close()
     }

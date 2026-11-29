@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 import { createModels } from '@earendil-works/pi-ai/models'
@@ -33,11 +33,14 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-work
 import type { TranscriptContext } from '@earendil-works/pi-ai'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import type { HelmxEventFrame } from '@helmx/protocol'
+import { isForcedKillExit, sanitizedHostEnv, registerClosableTempDir } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 
 const require = createRequire(import.meta.url)
-const KERNEL_DIR = new URL('../', import.meta.url).pathname
+// fileURLToPath (not URL.pathname): pathname keeps a leading '/' before the drive letter on Windows
+// ('/D:/...'), which resolves to a non-existent cwd and makes spawn fail with ENOENT.
+const KERNEL_DIR = fileURLToPath(new URL('../', import.meta.url))
 const REPO_ROOT = join(KERNEL_DIR, '..', '..')
 const SEEDER_USE_DIST =
   existsSync(join(REPO_ROOT, 'packages/protocol/dist/index.js')) &&
@@ -118,11 +121,9 @@ async function runSeederUntilSigkill(
   const spawnArgs = SEEDER_USE_DIST ? [seederPath] : [...tsxDirectArgs(), seederPath]
   const child = spawn(process.execPath, spawnArgs, {
     cwd: KERNEL_DIR,
-    env: {
-      PATH: process.env.PATH ?? '',
-      HOME: seedDir,
-      HELMX_DATA_DIR: dataDir,
-    },
+    // sanitizedHostEnv (not a PATH-only env): Windows children need SystemRoot/etc. from the host
+    // environment to start at all; only host-managed HELMX_* vars are stripped.
+    env: sanitizedHostEnv({ HOME: seedDir, HELMX_DATA_DIR: dataDir }),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   try {
@@ -140,8 +141,9 @@ async function runSeederUntilSigkill(
       child.stderr?.on('data', (chunk: Buffer) => {
         stderr += chunk.toString()
       })
-      child.on('exit', (code, signal) => {
-        if (killedByParent && (signal === 'SIGKILL' || code === 137)) {
+      child.on('close', (code, signal) => {
+        // Parent-issued kill: POSIX reports SIGKILL, Windows TerminateProcess reports code=1.
+        if (killedByParent && isForcedKillExit({ code, signal }, { killedByParent: true })) {
           resolve()
           return
         }
@@ -205,8 +207,12 @@ test('openHelmxDatabase: storage.close() preserves shared db; init failure close
 })
 
 test('runtime.close() during streaming preserves continuity: GenerationTask returns to pending without restarts, resumes automatically, and runs prepare/start/reconcile in order', { timeout: 60_000 }, async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-graceful-gen-'))
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
+  // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
+  const runtimes: KernelRuntime[] = []
+  const dataDir = await registerClosableTempDir(t, 'helmx-graceful-gen-', async () => {
+    for (const runtime of runtimes) await runtime.close().catch(() => {})
+  })
 
   const { models: models1, faux: faux1 } = createFaux({ tokensPerSecond: 20, tokenSize: { min: 1, max: 1 } })
   const runtime1 = await KernelRuntime.open({
@@ -216,7 +222,7 @@ test('runtime.close() during streaming preserves continuity: GenerationTask retu
     models: models1,
     autoResume: false,
   })
-  t.after(() => runtime1.close().catch(() => {}), { timeout: 60_000 })
+  runtimes.push(runtime1)
 
   const lifecycleOrder: string[] = []
   await runtime1.plugins.register({
@@ -293,7 +299,7 @@ test('runtime.close() during streaming preserves continuity: GenerationTask retu
     models: models2,
     autoResume: false,
   })
-  t.after(() => runtime2.close().catch(() => {}), { timeout: 60_000 })
+  runtimes.push(runtime2)
   await runtime2.start()
   await runtime2.conversations.waitForIdle(1)
 
@@ -303,8 +309,12 @@ test('runtime.close() during streaming preserves continuity: GenerationTask retu
 })
 
 test('replay: safe read-only tools read and read_artifact automatically replay to finish turn after runtime.close()', { timeout: 60_000 }, async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-safe-replay-close-'))
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
+  // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
+  const runtimes: KernelRuntime[] = []
+  const dataDir = await registerClosableTempDir(t, 'helmx-safe-replay-close-', async () => {
+    for (const runtime of runtimes) await runtime.close().catch(() => {})
+  })
   writeFileSync(join(dataDir, 'note.txt'), 'READ_REPLAY_OK_CONTENT\n', 'utf8')
 
   // ---- 1) read hits runtime.close() during phase: 'execute' ----
@@ -316,6 +326,7 @@ test('replay: safe read-only tools read and read_artifact automatically replay t
     models: m1,
     autoResume: true,
   })
+  runtimes.push(r1)
   const art = await r1.artifacts.writeUploaded(1, {
     name: 'report.txt',
     bytes: Buffer.from('ARTIFACT_REPLAY_OK_CONTENT\n', 'utf8'),
@@ -372,6 +383,7 @@ test('replay: safe read-only tools read and read_artifact automatically replay t
     models: m2,
     autoResume: false,
   })
+  runtimes.push(r2)
   await r2.start()
   await r2.conversations.waitForIdle(1)
   assert.equal(await r2.conversations.getLastAssistantText(1), 'read replay succeeded')
@@ -420,7 +432,7 @@ test('replay: safe read-only tools read and read_artifact automatically replay t
     models: m3,
     autoResume: false,
   })
-  t.after(() => r3.close().catch(() => {}), { timeout: 60_000 })
+  runtimes.push(r3)
   await r3.start()
   await r3.conversations.waitForIdle(1)
   assert.equal(await r3.conversations.getLastAssistantText(1), 'read_artifact replay succeeded')
@@ -433,12 +445,13 @@ test('replay: safe read-only tools read and read_artifact automatically replay t
 
 test('real SIGKILL crash: read replays automatically and succeeds; bash never replays and settles as interrupted for model recovery', { timeout: 60_000 }, async (t) => {
   // ---- A) read replays automatically after SIGKILL crash in child process ----
+  // SIGKILL seeders leave no live handle in this process; dirs are removed in one hook.
   const readDir = mkdtempSync(join(tmpdir(), 'helmx-sigkill-read-'))
   const readSeedDir = mkdtempSync(join(tmpdir(), 'helmx-sigkill-read-seed-'))
   t.after(() => {
     rmSync(readSeedDir, { recursive: true, force: true })
     rmSync(readDir, { recursive: true, force: true })
-  })
+  }, { timeout: 60_000 })
   writeFileSync(join(readDir, 'note.txt'), 'SIGKILL_READ_REPLAY_OK\n', 'utf8')
   await runSeederUntilSigkill(
     readSeedDir,
@@ -505,7 +518,7 @@ await new Promise(() => {})
   t.after(() => {
     rmSync(bashSeedDir, { recursive: true, force: true })
     rmSync(bashDir, { recursive: true, force: true })
-  })
+  }, { timeout: 60_000 })
   const markerPath = join(bashDir, 'run_count.txt')
   await runSeederUntilSigkill(
     bashSeedDir,

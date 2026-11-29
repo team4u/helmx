@@ -18,6 +18,7 @@ import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '@helmx/kernel'
+import { isForcedKillExit } from '@helmx/test-kit/node'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../../hub/src/app.js'
 import { createMentionsPlugin } from '../../src/mentions.js'
@@ -123,11 +124,18 @@ async function openSwarmApp({ dataDir, cwd, model, providers }) {
 `
 }
 
+/**
+ * Spawn a seeder child that self-kills with SIGKILL as its final statement after printing a
+ * ready marker matched by `readyPattern`. On Windows the kill is a TerminateProcess (code=1,
+ * signal=null) indistinguishable from a crash, so the marker is the required evidence that the
+ * exit was the kill; the seeder must print it immediately before `process.kill`.
+ */
 export async function spawnSigkillSeeder(
   t: TestContext,
   root: string,
   scriptName: string,
   scriptBody: string,
+  readyPattern: RegExp,
   extraEnv: Record<string, string> = {},
 ): Promise<{ stdout: string; stderr: string }> {
   const effectiveName = SEEDER_USE_DIST
@@ -172,7 +180,7 @@ export async function spawnSigkillSeeder(
     })
     child.once('close', (code, signal) => {
       clearTimeout(timer)
-      if (signal === 'SIGKILL' || code === 137) {
+      if (isForcedKillExit({ code, signal }, { readySeen: readyPattern.test(stdout) })) {
         resolve({ stdout, stderr })
       } else {
         reject(new Error(`Seeder ${effectiveName} did not exit via SIGKILL (code=${code}, signal=${signal}):\n${stdout}\n${stderr}`))
