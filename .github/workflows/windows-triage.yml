@@ -1,0 +1,170 @@
+# Windows test triage (workflow_dispatch only).
+#
+# Why it exists: the CI matrix job `windows-latest (integration)` runs every integration file under
+# one 600s suite budget (scripts/test-suites.mjs), so a few hung files get the whole run killed
+# (exit 124) before most files execute, leaving no complete Windows failure list. This workflow
+# plans the integration tier into fixed-size chunks (`plan`) and runs every chunk on its own
+# windows-latest runner (`run`), each with the full suite budget, so every file gets a verdict.
+# The test step never fails the job (`continue-on-error`); the verdicts live in the step summary
+# (✖ / not ok / failing tests / suite finished / stall lines) and in the per-chunk `triage.log`
+# artifact. Version and step pins mirror ci.yml so results are comparable with the CI job.
+name: Windows triage
+
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: >-
+          Optional repo-relative test files (comma or whitespace separated). Empty = the whole
+          integration tier (scripts/lib/test-tiers.mjs SUITES.integration).
+        required: false
+        default: ''
+        type: string
+      chunk_size:
+        description: Files per matrix job.
+        required: false
+        default: 15
+        type: number
+      include_unit:
+        description: Also run the whole unit tier as an additional matrix job.
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan chunks
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.plan.outputs.chunks }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # The planner needs only Node built-ins plus scripts/lib/test-tiers.mjs: no pnpm install.
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24.12.0
+
+      # Emits `chunks={"include":[{"name":"unit","files":"__unit__"},{"name":"int-01","files":"a b c"},...]}`
+      # for the `run` matrix. Inputs travel via env (never interpolated into the script) so a file
+      # list can never be parsed as shell.
+      - name: Plan chunks
+        id: plan
+        shell: bash
+        env:
+          TRIAGE_FILES: ${{ inputs.files }}
+          TRIAGE_CHUNK_SIZE: ${{ inputs.chunk_size }}
+          TRIAGE_INCLUDE_UNIT: ${{ inputs.include_unit }}
+        run: |
+          args=(--suite integration --chunk-size "$TRIAGE_CHUNK_SIZE" --files "$TRIAGE_FILES")
+          if [ "$TRIAGE_INCLUDE_UNIT" = "true" ]; then args+=(--include-unit); fi
+          node scripts/triage-plan.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
+
+  run:
+    name: ${{ matrix.name }}
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.chunks) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 12.16.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24.12.0
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Tests import workspace dist artifacts; build once first (same as ci.yml).
+      - name: Build packages
+        run: pnpm build
+
+      # `continue-on-error` keeps the job green on red tests: the verdicts are collected from the
+      # log, not from the job conclusion. TEST_CONCURRENCY=3 mirrors ci.yml (4 vCPU runners with
+      # heavy child-process fan-out). The `__unit__` chunk runs the whole unit tier; every other
+      # chunk runs its explicit file list through the same 4-pool scheduler and 600s suite budget.
+      #
+      # PowerShell notes: the runner prepends `$ErrorActionPreference = 'stop'`, under which a
+      # native stderr line merged with `2>&1` can terminate the pipeline — reset it to 'continue'.
+      # `$LASTEXITCODE` survives the `| Tee-Object` pipeline (cmdlets do not touch it; it holds the
+      # exit code of the last native command), so the suite's own exit code (e.g. 124 on suite
+      # timeout) is re-raised explicitly after the log has been fully flushed to triage.log.
+      - name: Run tests (${{ matrix.name }})
+        continue-on-error: true
+        shell: pwsh
+        env:
+          TEST_CONCURRENCY: '3'
+          CHUNK_FILES: ${{ matrix.files }}
+        run: |
+          $ErrorActionPreference = 'continue'
+          if ($env:CHUNK_FILES -eq '__unit__') {
+            & pnpm test:unit:run 2>&1 | Tee-Object -FilePath triage.log
+          } else {
+            $files = $env:CHUNK_FILES -split ' '
+            & node scripts/test-suites.mjs --files @files 2>&1 | Tee-Object -FilePath triage.log
+          }
+          $code = $LASTEXITCODE
+          Write-Host "::notice title=triage ${{ matrix.name }}::test command exit code $code"
+          exit $code
+
+      - name: Summarize failures
+        if: always()
+        shell: pwsh
+        env:
+          CHUNK_NAME: ${{ matrix.name }}
+          CHUNK_FILES: ${{ matrix.files }}
+        run: |
+          $lines = @("### triage $env:CHUNK_NAME", "")
+          if ($env:CHUNK_FILES -eq '__unit__') {
+            $lines += 'Files: whole unit tier (`pnpm test:unit:run`)'
+          } else {
+            $count = @($env:CHUNK_FILES -split ' ' | Where-Object { $_ }).Count
+            $lines += "<details><summary>Files ($count)</summary>"
+            $lines += ''
+            $lines += '```'
+            $lines += ($env:CHUNK_FILES -split ' ' | Where-Object { $_ })
+            $lines += '```'
+            $lines += '</details>'
+          }
+          $lines += ''
+          if (Test-Path -LiteralPath triage.log) {
+            # \u2716 = ✖ (kept as an escape so the pattern is ASCII-only)
+            $hits = @(Select-String -LiteralPath triage.log -Pattern '\u2716|not ok|failing tests|suite .* finished|stall:' | ForEach-Object { $_.Line.TrimEnd() })
+            $lines += "$($hits.Count) matched line(s) (fail / not ok / failing tests / suite finished / stall):"
+            $lines += ''
+            $lines += '<details><summary>Matched lines</summary>'
+            $lines += ''
+            $lines += '```'
+            $lines += $hits
+            $lines += '```'
+            $lines += '</details>'
+          } else {
+            $lines += 'triage.log not found: the test step produced no output (infrastructure failure before tests).'
+          }
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload triage log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: triage-${{ matrix.name }}
+          path: triage.log
+          if-no-files-found: warn
+          retention-days: 14
