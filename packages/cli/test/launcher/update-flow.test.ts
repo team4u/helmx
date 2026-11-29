@@ -257,8 +257,11 @@ test('failed candidate readiness rolls the pointer back, restarts the old hub, a
   const old = await startHub(h.root, h.io, { flags: { port, dataDir }, pollMs: 20 });
   t.after(() => cleanupPid(old.pid));
 
+  // One readiness budget for both the never-ready candidate (must time out) and the rollback restart of the
+  // old hub (must become ready): a few hundred ms is not enough for a fresh fixture hub under CI load, which
+  // turned a successful rollback into "ROLLBACK INCOMPLETE" (observed at load ~60).
   await assert.rejects(
-    performHubUpdate({ ...baseOptions(h), healthTimeoutMs: 300 }),
+    performHubUpdate({ ...baseOptions(h), healthTimeoutMs: 3_000 }),
     /rolled back to 1\.0\.0/,
   );
   // Pointer restored, old hub restarted on the same port and serving again.
