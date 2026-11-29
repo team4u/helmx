@@ -7,11 +7,13 @@
  *   no-search-input        `<input type="search">` is forbidden (use `<SearchBox>` or `<Input type="text">`);
  *   no-ui-emoji            UI Emoji in JSX text or string/template literals (excluding comments & imports) is forbidden;
  *   no-raw-control-class   raw `.btn` / `.btn-*` / `.input` / `.input-sm` and retired legacy container/modal/tab/kbd
- *                          class tokens (`section-flat`, `form-grid`, `kv-list`, `tabs-bar`, `tab-btn`, `modal-header`,
- *                          `modal-footer`, `dropdown-panel`, `kbd-hint`, `card`) bypassing SDK are forbidden strictly on
- *                          intrinsic lowercase JSX elements (`<button>`, `<input>`, `<a>`, `<div>`, `<span>`, `<kbd>`, ...),
- *                          avoiding false positives on SDK/component wrappers (`<CopyButton>`, `<Card>`, `<TabsList>`)
- *                          and hyphenated domain classes (e.g. `chg-compact-slot-btn`, `sidebar-search-input`, `overview-card`).
+ *                          class tokens (`section-flat`, `form-grid`, `kv-list`, `tabs-bar`, `tab-btn`, the whole legacy
+ *                          `modal` / `modal-*` vocabulary — `modal-backdrop`, `modal-confirm`, `modal-header`, `modal-title`,
+ *                          `modal-body`, `modal-footer`, `modal-fullscreen` —, `dropdown-panel`, `kbd-hint`, `card`)
+ *                          bypassing SDK are forbidden strictly on intrinsic lowercase JSX elements (`<button>`, `<input>`,
+ *                          `<a>`, `<div>`, `<span>`, `<kbd>`, ...), avoiding false positives on SDK/component wrappers
+ *                          (`<CopyButton>`, `<Card>`, `<TabsList>`) and hyphenated domain classes (e.g. `chg-compact-slot-btn`,
+ *                          `sidebar-search-input`, `overview-card`, `preview-modal-body`).
  *
  * @typedef {'no-native-select' | 'no-search-input' | 'no-ui-emoji' | 'no-raw-control-class'} UiHygieneRule
  * @typedef {{ file: string, line: number, rule: UiHygieneRule, message: string }} UiHygieneViolation
@@ -29,10 +31,12 @@ export const UI_EMOJI_PATTERN =
 
 /**
  * Standalone host control and retired legacy container/modal/tab/kbd class tokens that must
- * come from `@helmx/ui` primitives rather than raw HTML tags.
+ * come from `@helmx/ui` primitives rather than raw HTML tags. The bare `modal` / `modal-*`
+ * family is SDK-reserved (legacy `Dialog` / `AlertDialog` vocabulary superseded by `ModalDialog`);
+ * domain classes must carry their own prefix (e.g. `preview-modal-body`, `mermaid-modal-header`).
  */
 const RAW_CONTROL_CLASS_TOKEN_RE =
-  /^(?:btn(?:-[a-z0-9_-]+)?|input(?:-sm)?|section-flat|form-grid|kv-list|tabs-bar|tab-btn|modal-header|modal-footer|dropdown-panel|kbd-hint|card)$/;
+  /^(?:btn(?:-[a-z0-9_-]+)?|input(?:-sm)?|section-flat|form-grid|kv-list|tabs-bar|tab-btn|modal(?:-[a-z0-9_-]+)?|dropdown-panel|kbd-hint|card)$/;
 
 const CLASS_HELPER_NAMES = new Set(['clsx', 'cx', 'cn', 'joinClass', 'joinClasses', 'classNames']);
 

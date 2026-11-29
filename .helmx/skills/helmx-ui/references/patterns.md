@@ -665,7 +665,7 @@ export function NodeTunnelsSlot({
 
 ## 5. Centered `ModalDialog`, Structured `DropdownMenuItem`, Subtle `SearchBox`, and `Kbd`
 
-Use `<ModalDialog size="sm|md|lg|fullscreen">` for short forms and dialogs (never raw `.modal-backdrop`/`.modal-header`/`.modal-footer`), `<DropdownMenuItem>` structured slots for action menus, `<SearchBox surface="subtle">` inside narrow pickers/popovers, `<Tabs variant="underline"><TabsList scrollable>` for divider tab bars, and `<Kbd>` for keyboard shortcut hints.
+Use `<ModalDialog size="sm|md|lg|fullscreen">` for short forms and dialogs (never the retired raw `modal` / `modal-*` vocabulary such as `.modal-backdrop`/`.modal-confirm`/`.modal-header`/`.modal-body`/`.modal-footer`/`.modal-fullscreen`), `<DropdownMenuItem>` structured slots for action menus, `<SearchBox surface="subtle">` inside narrow pickers/popovers, `<Tabs variant="underline"><TabsList scrollable>` for divider tab bars, and `<Kbd>` for keyboard shortcut hints.
 
 ```tsx
 import { useState, type ReactNode } from 'react'
