@@ -32,6 +32,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createBirpc } from 'birpc';
 import type { EnvExecOutputEvent } from '@helmx/protocol';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
+import { controlRequest } from '../src/control.js';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
 import { defaultSpawnDaemon, isDirectRun, runNodeCli, type NodeCliIo } from '../src/cli.js';
 import {
@@ -196,7 +197,15 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
 // ---------------------------------------------------------------------------
 
 describe('node-cli-review', { concurrency: 2, timeout: 60_000 }, () => {
-test('three independent CLI child processes start -d / status / stop: registered comes from genuine ACK, 0600 pid & socket created, stop cleans up cleanly', { timeout: 60_000 }, async (t) => {
+/** Control endpoint shape per platform: Unix domain socket file under `/tmp` (POSIX `0600`), Windows named pipe (no filesystem entry, no POSIX mode). */
+const CONTROL_ENDPOINT_PATTERN =
+  process.platform === 'win32' ? /^\\\\\.\\pipe\\helmx-node-[0-9a-f]{16}$/ : /^\/tmp\/helmx-node-[0-9a-f]{16}\.sock$/;
+
+/** The control endpoint must refuse connections once its daemon is gone (socket removed on Unix, pipe closed on Windows). */
+const controlEndpointClosed = (record: { endpoint: string; instanceId: string }): (() => Promise<boolean>) =>
+  async () => (await controlRequest(record.endpoint, { type: 'status', instanceId: record.instanceId })) === null;
+
+test('three independent CLI child processes start -d / status / stop: registered comes from genuine ACK, 0600 pid & socket created (named pipe on Windows), stop cleans up cleanly', { timeout: 60_000 }, async (t) => {
   const dir = await tempDir('helmx-review-lifecycle-');
   const hub = await startHubFixture({ expectedToken: 'rev-lc:s3cret' });
   t.after(async () => {
@@ -251,14 +260,17 @@ test('three independent CLI child processes start -d / status / stop: registered
   };
   assert.equal(record.pid, payload.pid);
   assert.match(record.instanceId, /^[0-9a-f]{32}$/);
-  assert.match(record.endpoint, /^\/tmp\/helmx-node-[0-9a-f]{16}\.sock$/);
+  assert.match(record.endpoint, CONTROL_ENDPOINT_PATTERN);
   const pidStat = await fs.stat(path.join(dir, 'node.pid'));
   // Skip 0600 mode check on Windows (NTFS uses ACLs instead of POSIX modes).
   if (process.platform !== 'win32') assert.equal(pidStat.mode & 0o777, 0o600);
   assert.ok(realIsAlive(record.pid), 'daemon should genuinely be alive');
 
-  // Control endpoint socket file exists on disk
-  await waitFor(() => fs.stat(record.endpoint).then(() => true, () => false), 5_000, 'control socket created');
+  // Control endpoint exists: a socket file on Unix (Windows named pipes have no filesystem entry; the
+  // `status` round trip below proves the pipe is serving instead).
+  if (process.platform !== 'win32') {
+    await waitFor(() => fs.stat(record.endpoint).then(() => true, () => false), 5_000, 'control socket created');
+  }
 
   // CLI process 2: status reports actual live running state
   const status = await childCli(['status']);
@@ -274,11 +286,11 @@ test('three independent CLI child processes start -d / status / stop: registered
   assert.equal(JSON.parse(stop.out).outcome, 'stopped');
   assert.equal(realIsAlive(record.pid), false, 'process should actually exit via control-channel stop');
   await assert.rejects(fs.stat(path.join(dir, 'node.pid')), { code: 'ENOENT' });
-  await waitFor(
-    () => fs.stat(record.endpoint).then(() => false, () => true),
-    5_000,
-    'control socket should be removed',
-  );
+  // Socket file removed on Unix; on every platform the endpoint itself must stop answering.
+  if (process.platform !== 'win32') {
+    await waitFor(() => fs.stat(record.endpoint).then(() => false, () => true), 5_000, 'control socket should be removed');
+  }
+  await waitFor(controlEndpointClosed(record), 5_000, 'control endpoint should be closed after stop');
 
   // status after stop shows no running background daemon
   const after = await runCli(['status', '--data-dir', dir, '--json']);
@@ -618,7 +630,8 @@ test('start -d fails explicitly on missing node binary without fake success', { 
   await bindIdentityFromJoinToken(dir, 'rev-spawn:s', 'http://127.0.0.1:1');
   const badSpawn: NonNullable<NodeCliIo['spawnDaemon']> = async (options) => {
     const { spawn } = await import('node:child_process');
-    const child = spawn(options.nodePath.replace(/node$/, 'node-no-such-bin'), options.args, {
+    // Replace the real binary name (`node` or `node.exe`) with a missing sibling so spawn fails with ENOENT.
+    const child = spawn(options.nodePath.replace(/node(\.exe)?$/, 'node-no-such-bin$1'), options.args, {
       detached: true,
       stdio: 'ignore',
     });
@@ -669,7 +682,9 @@ test('start -d fails explicitly when node.log cannot be opened (blocked by direc
   }, { timeout: 60_000 });
   const dataDir = path.join(dir, 'data');
   await fs.mkdir(dataDir, { recursive: true });
-  await fs.mkdir(path.join(dataDir, 'node.log'), { recursive: true }); // Directory named node.log blocks open
+  // A directory named node.log blocks the log: POSIX fails at `open` (EISDIR) while Windows would open the
+  // directory handle successfully, so the spawner must reject it explicitly before launching the daemon.
+  await fs.mkdir(path.join(dataDir, 'node.log'), { recursive: true });
   await bindIdentityFromJoinToken(dataDir, 'rev-log:s', 'http://127.0.0.1:1');
   const r = await runCli(['start', '-d', '--data-dir', dataDir, '--json']);
   assert.equal(r.code, 1);
@@ -694,16 +709,15 @@ test('start -d clean start/stop leaves no orphan control socket and leaks no tok
 
   const start = await runCli(['start', '-d', '--data-dir', dir, '--json']);
   assert.equal(start.code, 0, start.err);
-  const record = JSON.parse(await fs.readFile(path.join(dir, 'node.pid'), 'utf8')) as { endpoint: string };
+  const record = JSON.parse(await fs.readFile(path.join(dir, 'node.pid'), 'utf8')) as { endpoint: string; instanceId: string };
   const stop = await runCli(['stop', '--data-dir', dir, '--json']);
   assert.equal(stop.code, 0, stop.err);
-  // Control socket for this instance is cleaned up (scoped so parallel tests do not interfere)
-  await waitFor(
-    () => fs.stat(record.endpoint).then(() => false, () => true),
-    5_000,
-    'control socket should be removed',
-  );
-  assert.notEqual(record.endpoint, undefined);
+  // Control socket for this instance is cleaned up (scoped so parallel tests do not interfere): the
+  // socket file disappears on Unix and the endpoint refuses connections on every platform.
+  if (process.platform !== 'win32') {
+    await waitFor(() => fs.stat(record.endpoint).then(() => false, () => true), 5_000, 'control socket should be removed');
+  }
+  await waitFor(controlEndpointClosed(record), 5_000, 'control endpoint should be closed after stop');
   // Log must not leak token
   const log = await fs.readFile(path.join(dir, 'node.log'), 'utf8').catch(() => '');
   assert.ok(!log.includes('s3cret-value'), 'node.log must not contain token secret');

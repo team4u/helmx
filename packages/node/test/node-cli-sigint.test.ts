@@ -2,6 +2,9 @@
 /**
  * Isolated SIGINT self-signal test for `helmx-node connect` foreground Ctrl+C shutdown.
  * Kept in its own process-isolated file because it fires `process.kill(process.pid, 'SIGINT')`.
+ * POSIX only: Windows has no self-signalling, `process.kill(process.pid, 'SIGINT')` terminates the
+ * process immediately (TerminateProcess) instead of emitting a `SIGINT` event, so the Ctrl+C handler
+ * path cannot be exercised there (a real console Ctrl+C would be required, which CI cannot deliver).
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -71,7 +74,10 @@ async function startMinimalHub(expectedToken: string): Promise<{ url: string; cl
   };
 }
 
-test('connect foreground prints connecting before registration, ready state after, and exits cleanly on Ctrl+C', { timeout: 60_000 }, async (t) => {
+test('connect foreground prints connecting before registration, ready state after, and exits cleanly on Ctrl+C', {
+  timeout: 60_000,
+  skip: process.platform === 'win32' ? 'Windows self-SIGINT terminates the process (no SIGINT event); Ctrl+C handler needs a real console signal' : false,
+}, async (t) => {
   const dir = await tempDir('helmx-review-connect-');
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
