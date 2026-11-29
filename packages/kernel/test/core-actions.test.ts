@@ -438,6 +438,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(includeChildrenList.status, 200)
       assert.ok((includeChildrenList.body as ConversationSummary[]).some((c) => c.id === childHelmx.id))
 
+      // The status filter is the protocol conversation-status enum for the action input too
+      const byStatus = await postCoreAction(kernel, 'conversations', 'list', { all: true, status: 'idle' })
+      assert.equal(byStatus.status, 200)
+      const badStatus = await postCoreAction(kernel, 'conversations', 'list', { all: true, status: 'paused' })
+      assert.equal(badStatus.status, 400)
+      assert.equal(badStatus.code, 'validation_error')
+
       // core:conversations.fork
       const forkRes = await postCoreAction(kernel, 'conversations', 'fork', {
         conversationId: convA.id,
