@@ -6,7 +6,10 @@
  *   and atomically persists `hub.pid` + sticky `launch.json`;
  * - `stopHubGraceful` prefers the verified control channel (`stopHubViaControlChannel` in
  *   `@helmx/env-io`), falling back to fail-closed Linux `/proc` start-time identity proof
- *   (`stopHubLocked`);
+ *   (`stopHubLocked`); every SIGTERM path (including the foreground runner's held-handle stop)
+ *   terminates through the one `terminateHubPid` budget;
+ * - `hub.pid` liveness is judged in one place (`settleRecordedHub` / `refuseIfHubRunning`), so the
+ *   "already running" verdict and stale-record cleanup cannot drift between entry points;
  * - `lifecycle.lock` serializes every process-state mutation (start/stop and the update
  *   stop→commit→start window via `*Locked` primitives).
  */
@@ -76,6 +79,81 @@ export interface StopHubResult {
   cleanedStalePid: boolean;
 }
 
+/** The "nothing to stop" outcome shared by every stop path (`cleanedStalePid`: a dead record was removed). */
+function notRunning(cleanedStalePid: boolean): StopHubResult {
+  return { wasRunning: false, escalated: false, cleanedStalePid };
+}
+
+/**
+ * Read `hub.pid` and settle it by process liveness: a dead record is removed (CAS) on the way, so
+ * `record` is `null` whenever nothing live remains. The single place the start/stop gates learn
+ * whether a recorded hub is live.
+ */
+async function settleRecordedHub(
+  root: string,
+  isAlive: (pid: number) => boolean,
+): Promise<{ record: HubPidRecord | null; cleanedStalePid: boolean }> {
+  const record = await readPidRecord(root);
+  if (record === null) return { record: null, cleanedStalePid: false };
+  if (isAlive(record.pid)) return { record, cleanedStalePid: false };
+  await removePidFileIfMatch(root, record);
+  return { record: null, cleanedStalePid: true };
+}
+
+/**
+ * Refuse to adopt a hub this launcher did not start: the shared gate of `helmx start` (foreground
+ * and `-d`, both before any install or spawn). Read-only on purpose — a dead record is left for
+ * the start gate to settle — and `code` names the entry point raising the refusal.
+ */
+export async function refuseIfHubRunning(
+  root: string,
+  isAlive: (pid: number) => boolean,
+  code: 'start_refuses_existing_hub' | 'run_refuses_existing_hub',
+): Promise<void> {
+  const record = await readPidRecord(root);
+  if (record !== null && isAlive(record.pid)) {
+    throw new UsageError(
+      `a hub is already running (pid ${record.pid}, version ${record.version}); use helmx restart to take it over, helmx stop to stop it, or keep managing it manually`,
+      code,
+    );
+  }
+}
+
+export interface TerminateHubOptions {
+  /** Grace period between SIGTERM and process-tree escalation. */
+  stopTimeoutMs: number;
+  /** Wait after escalation before declaring the process unstoppable. */
+  escalationWaitMs: number;
+}
+
+/**
+ * Graceful-then-forced termination of a hub pid whose ownership was already proven (held child
+ * handle or `/proc` start-time match): SIGTERM, wait the graceful budget, then `killProcessTree`
+ * (POSIX process group / Windows `taskkill /T`) and wait once more. Returns whether escalation was
+ * needed. A hub surviving both budgets throws and nothing is cleaned up, so `hub.pid` stays for
+ * diagnostics. Every launcher SIGTERM path goes through here.
+ */
+export async function terminateHubPid(
+  root: string,
+  pid: number,
+  isAlive: (pid: number) => boolean,
+  options: TerminateHubOptions,
+): Promise<boolean> {
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch {
+    // Already gone — the exit wait below decides.
+  }
+  if (await waitForPidExit(pid, options.stopTimeoutMs, isAlive)) return false;
+  killProcessTree(pid);
+  if (!(await waitForPidExit(pid, options.escalationWaitMs, isAlive))) {
+    throw new Error(
+      `hub pid ${pid} did not exit within ${options.stopTimeoutMs}ms graceful budget plus ${options.escalationWaitMs}ms after escalation; pid file retained for diagnostics (${pathsOf(root).pidPath})`,
+    );
+  }
+  return true;
+}
+
 /**
  * Held across every process-state mutation (start/stop and the update commit window) so they
  * never interleave on one machine. Uses shared cross-process lock with dead-PID stale recovery.
@@ -111,13 +189,8 @@ async function assertNoLiveHub(
   io: LauncherIo,
   fetchFn: typeof fetch | undefined,
 ): Promise<void> {
-  const existing = await readPidRecord(root);
+  const { record: existing } = await settleRecordedHub(root, isAliveOf(io));
   if (existing === null) return;
-  const isAlive = isAliveOf(io);
-  if (!isAlive(existing.pid)) {
-    await removePidFileIfMatch(root, existing);
-    return;
-  }
   const health = await probeHubHealth(existing.port, existing.host, {
     fetchFn,
     timeoutMs: DEFAULTS.identityProbeTimeoutMs,
@@ -206,18 +279,12 @@ export function startHub(root: string, io: LauncherIo, options: StartHubOptions)
 }
 
 /**
- * Stop the recorded Hub gracefully; identity is proven before any signal is sent. Unlocked body
- * of `stopHub`.
+ * Stop a live recorded Hub: identity is proven before any signal is sent, termination goes through
+ * the shared SIGTERM→escalation budget, and the pid record is cleared by CAS once the exit is proven.
  */
-export async function stopHubLocked(root: string, io: LauncherIo, options?: StopHubOptions): Promise<StopHubResult> {
+async function stopVerifiedHub(root: string, record: HubPidRecord, io: LauncherIo, options?: StopHubOptions): Promise<StopHubResult> {
   const paths = pathsOf(root);
   const isAlive = isAliveOf(io);
-  const record = await readPidRecord(root);
-  if (record === null) return { wasRunning: false, escalated: false, cleanedStalePid: false };
-  if (!isAlive(record.pid)) {
-    await removePidFileIfMatch(root, record);
-    return { wasRunning: false, escalated: false, cleanedStalePid: true };
-  }
   if (record.startTime === undefined) {
     throw new UsageError(
       `pid ${record.pid} cannot be verified as this launcher's hub: the pid record carries no process start-time proof (no /proc start time on this platform or at spawn time), and a health endpoint alone cannot prove the pid was not reused; refusing to signal it — stop the hub from the foreground 'helmx start' session that owns it (Ctrl+C), or verify the process manually, stop it directly, and remove ${paths.pidPath}`,
@@ -231,21 +298,21 @@ export async function stopHubLocked(root: string, io: LauncherIo, options?: Stop
       'hub_identity_unverifiable',
     );
   }
-  process.kill(record.pid, 'SIGTERM');
-  const stopTimeoutMs = options?.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs;
-  if (await waitForPidExit(record.pid, stopTimeoutMs, isAlive)) {
-    await removePidFileIfMatch(root, record);
-    return { wasRunning: true, pid: record.pid, escalated: false, cleanedStalePid: false };
-  }
-  killProcessTree(record.pid);
-  const escalationWaitMs = options?.escalationWaitMs ?? DEFAULTS.stopEscalationWaitMs;
-  if (!(await waitForPidExit(record.pid, escalationWaitMs, isAlive))) {
-    throw new Error(
-      `hub pid ${record.pid} did not exit within ${stopTimeoutMs}ms graceful budget plus ${escalationWaitMs}ms after escalation; pid file retained for diagnostics (${paths.pidPath})`,
-    );
-  }
+  const escalated = await terminateHubPid(root, record.pid, isAlive, {
+    stopTimeoutMs: options?.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
+    escalationWaitMs: options?.escalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
+  });
   await removePidFileIfMatch(root, record);
-  return { wasRunning: true, pid: record.pid, escalated: true, cleanedStalePid: false };
+  return { wasRunning: true, pid: record.pid, escalated, cleanedStalePid: false };
+}
+
+/**
+ * Stop the recorded Hub by pid-record identity proof. Unlocked body of `stopHub`; nothing recorded
+ * or a dead record means nothing was running (the dead record is removed).
+ */
+export async function stopHubLocked(root: string, io: LauncherIo, options?: StopHubOptions): Promise<StopHubResult> {
+  const { record, cleanedStalePid } = await settleRecordedHub(root, isAliveOf(io));
+  return record === null ? notRunning(cleanedStalePid) : stopVerifiedHub(root, record, io, options);
 }
 
 /** Public stop: one atomic lifecycle-lock section. */
@@ -264,12 +331,8 @@ export interface GracefulStopResult extends StopHubResult {
  */
 export async function stopHubGracefulLocked(root: string, io: LauncherIo, options?: StopHubOptions): Promise<GracefulStopResult> {
   const isAlive = isAliveOf(io);
-  const record = await readPidRecord(root);
-  if (record === null) return { wasRunning: false, escalated: false, cleanedStalePid: false, via: 'pid-proof' };
-  if (!isAlive(record.pid)) {
-    await removePidFileIfMatch(root, record);
-    return { wasRunning: false, escalated: false, cleanedStalePid: true, via: 'pid-proof' };
-  }
+  const { record, cleanedStalePid } = await settleRecordedHub(root, isAlive);
+  if (record === null) return { ...notRunning(cleanedStalePid), via: 'pid-proof' };
 
   const dataDir =
     record.dataDir ??
@@ -288,7 +351,9 @@ export async function stopHubGracefulLocked(root: string, io: LauncherIo, option
     return { wasRunning: true, pid: record.pid, escalated: controlOutcome.escalated, cleanedStalePid: false, via: 'control-channel' };
   }
 
-  // Channel unavailable or rejected: proof-based stop (keeps its explicit platform refusal).
+  // Channel unavailable or rejected: proof-based stop (keeps its explicit platform refusal). It
+  // re-settles the record on purpose: the channel attempt may have taken a while, and a hub that
+  // died meanwhile is reported as not running instead of being signalled.
   const result = await stopHubLocked(root, io, options);
   return { ...result, via: 'pid-proof' };
 }

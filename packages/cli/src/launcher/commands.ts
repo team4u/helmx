@@ -11,8 +11,8 @@
 import { readCurrentRelease, readBlockedRelease } from '@helmx/env-io';
 import type { HubUpdateCore } from '@helmx/env-io/hub-payload';
 import { assertDistTag, pathsOf, resolvePayloadPackageName, resolveRegistryUrl } from './layout.js';
-import { readLaunchConfig, readPidRecord, resolveEffectiveLaunchConfig } from './records.js';
-import { readRunningHub, startHub, stopHubGraceful } from './process.js';
+import { readLaunchConfig, resolveEffectiveLaunchConfig } from './records.js';
+import { readRunningHub, refuseIfHubRunning, startHub, stopHubGraceful } from './process.js';
 import { checkHubUpgrade, performHubUpdate } from './update.js';
 import { runHubForeground } from './run.js';
 import { describeActivityCounts } from './activity.js';
@@ -158,20 +158,12 @@ interface StartedInfo {
   logPath: string;
 }
 
-/** Refuse when a hub this command did not start is already running (never adopt foreign processes). */
-async function assertNoExistingHub(ctx: CommandContext): Promise<void> {
-  const record = await readPidRecord(ctx.root);
-  if (record !== null && isAliveOf(ctx.io)(record.pid)) {
-    throw new UsageError(
-      `a hub is already running (pid ${record.pid}, version ${record.version}); use helmx restart to take it over, helmx stop to stop it, or keep managing it manually`,
-      'start_refuses_existing_hub',
-    );
-  }
-}
-
-/** Install-if-needed then start detached; shared by `start -d` and `restart`. */
+/**
+ * Install-if-needed then start detached; shared by `start -d` and `restart`. Refuses when a hub
+ * this command did not start is already running (never adopts foreign processes).
+ */
 async function ensureHubStartedDetached(ctx: CommandContext, flags: CommandFlags): Promise<StartedInfo> {
-  await assertNoExistingHub(ctx);
+  await refuseIfHubRunning(ctx.root, isAliveOf(ctx.io), 'start_refuses_existing_hub');
   const current = await readCurrentRelease(ctx.root);
   if (current === null) {
     const outcome = await performHubUpdate({
