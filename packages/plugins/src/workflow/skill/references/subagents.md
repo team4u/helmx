@@ -15,7 +15,7 @@ Use the `subagent` tool for **one** self-contained delegated task (use `Subagent
 - `maxSubagentDepth`: subtree spawn-depth ceiling (`1..5`, defaults to `1` so level-1 subagents are leaves by default and cannot spawn further subagents or workflows unless plugin config or explicit `maxSubagentDepth` `2..5` grants deeper nesting; subagents cannot raise their inherited ceiling).
 - `nodeId` targets a specific compute node (overrides Profile/parent node; explicit `"local"` switches back to the Hub host; remote nodes require `cwd` or a compatible Profile `cwd`; mutually exclusive with `resume`).
 - `isolation: "worktree"` allocates a managed Git worktree, injects `<worktree_context>`, and keeps the child branch and worktree after the run for inspection and merge before cleanup. Always use this for isolated code edits instead of manually running `git worktree add` and passing `cwd`.
-- `resume` continues an existing execution context. It is not the same as workflow ledger replay.
+- `resume` continues a finished subagent execution context using its `runId` (`wf_*`), `execution.conversationId`, or `executionId` (it is not the same as DSL workflow ledger replay). Never call `resume` on a still-running subagent — wait for its automatic steer report, or use `workflow_steer` on native subagents when mid-run guidance is needed.
 
 The business result and execution metadata are separate. Preserve `conversationId`, `effectiveCwd`, and `worktree` when later inspection or cleanup needs them.
 

@@ -1479,3 +1479,453 @@ describe('subagent 并发重复派工护栏', { timeout: 60_000 }, () => {
     }
   })
 })
+
+describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', { timeout: 60_000 }, () => {
+  function setupResumeTools(opts: {
+    ownership?: 'human' | 'helmx'
+    headers?: Record<string, Record<string, unknown>>
+    activeRuns?: Array<{
+      runId: string
+      parentToolCallId?: string
+      spec: Record<string, unknown>
+      execution?: Record<string, unknown>
+      childConversationIds?: number[]
+    }>
+    byParentCall?: Record<string, Record<string, unknown>>
+    onStartBg?: (req: AgentSpawnRequest, bgOpts?: unknown) => Promise<unknown>
+    onSpawnSync?: (req: AgentSpawnRequest) => Promise<unknown>
+  }) {
+    const tools = new Map<
+      string,
+      {
+        name: string
+        inputSchema: Record<string, unknown>
+        execute(args: unknown, context: { conversationId: number; callId?: string; signal?: AbortSignal }): Promise<unknown>
+      }
+    >()
+    const bgCalls: AgentSpawnRequest[] = []
+    const syncCalls: AgentSpawnRequest[] = []
+    const ctx = {
+      host: {
+        listConversations: () => [],
+        redact: (text: string) => text,
+        getConversationOwnership: () => opts.ownership ?? 'human',
+        spawnAgent: async (req: AgentSpawnRequest) => {
+          syncCalls.push(req)
+          if (opts.onSpawnSync !== undefined) return opts.onSpawnSync(req)
+          return 'sync-resumed'
+        },
+      },
+      tool(spec: {
+        name: string
+        inputSchema: Record<string, unknown>
+        execute(args: unknown, context: { conversationId: number; callId?: string }): Promise<unknown>
+      }) {
+        tools.set(spec.name, spec)
+      },
+    } as unknown as HelmxPluginContext
+
+    registerWorkflowTools(ctx, {
+      workflows: {
+        findRunByParentToolCall: (convId: number, callId: string) => opts.byParentCall?.[`${convId}:${callId}`],
+        findRunHeader: (runId: string) => opts.headers?.[runId],
+        listActiveSubagentRuns: () => opts.activeRuns ?? [],
+        getRun: (runId: string) => opts.headers?.[runId] ?? { id: runId, status: 'running' },
+        loadRunHeaderAndDetail: (runId: string) => ({
+          header: opts.headers?.[runId] ?? { id: runId, kind: 'subagent' },
+          detail: { id: runId },
+        }),
+        startBackgroundAgent: async (req: AgentSpawnRequest, bgOpts?: unknown) => {
+          bgCalls.push(req)
+          if (opts.onStartBg !== undefined) return opts.onStartBg(req, bgOpts)
+          return {
+            run: { id: 'wf_new_resume', status: 'running' },
+            execution: { nodeId: 'local', conversationId: 505 },
+          }
+        },
+        isHostClosing: () => false,
+        isAutoRecoverOnRestart: () => false,
+      } as never,
+      assertCanSpawn: () => {},
+      resolveBackground: (_convId, explicit) => {
+        const owner = opts.ownership ?? 'human'
+        if (explicit === true && owner !== 'human') {
+          return { ok: false, reason: 'background_not_allowed', message: 'not allowed' }
+        }
+        return { ok: true, background: explicit ?? owner === 'human' }
+      },
+      syncRunsDoc: () => {},
+    })
+
+    return { subagent: tools.get('subagent')!, bgCalls, syncCalls }
+  }
+
+  it('端到端：运行中用 runId 或 conversationId resume 均零派生拦截；结束后用 runId 直接续接原会话', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'sa-runid-e2e')
+    const faux = makeFauxProvider()
+    const kernel = await KernelRuntime.open({
+      buildProvider: createPluginBuildProvider(),
+      dataDir: dir,
+      cwd: dir,
+      model: 'faux/faux-1',
+      providers: [faux.provider],
+    })
+    try {
+      await kernel.plugins.register(createWorkflowPlugin())
+      const spawns: AgentSpawnRequest[] = []
+      await kernel.plugins.register(spawnObserver(spawns))
+
+      let childRelease: (() => void) | undefined
+      let childPromptGateResolve: (() => void) | undefined
+      const childEntered = new Promise<void>((resolve) => {
+        childPromptGateResolve = resolve
+      })
+      const childHold = new Promise<void>((resolve) => {
+        childRelease = resolve
+      })
+
+      let firstRunId = ''
+      let childConvId = 0
+      const routeFaux = async (context: { messages: Array<{ role: string; content: unknown }> }) => {
+        const lastUser = [...context.messages].reverse().find((m) => m.role === 'user')
+        const userText =
+          typeof lastUser?.content === 'string'
+            ? lastUser.content
+            : Array.isArray(lastUser?.content)
+              ? (lastUser.content as Array<{ text?: string }>).map((b) => b.text ?? '').join('\n')
+              : ''
+        const hasToolResult = context.messages.at(-1)?.role === 'toolResult'
+
+        if (!hasToolResult && userText.includes('先派发后台子代理')) {
+          return fauxAssistantMessage(
+            [fauxToolCall('subagent', { prompt: '后台长任务', label: 'long-bg' }, { id: 'bg-launch-1' })],
+            { stopReason: 'toolUse' },
+          )
+        }
+        if (userText.includes('后台长任务')) {
+          childPromptGateResolve?.()
+          await childHold
+          return fauxAssistantMessage('第一阶段完成')
+        }
+        if (!hasToolResult && userText.includes('尝试在运行中 resume')) {
+          return fauxAssistantMessage(
+            [
+              fauxToolCall('subagent', { prompt: '催一下', resume: firstRunId }, { id: 'poll-by-run' }),
+              fauxToolCall('subagent', { prompt: '再催一下', resume: String(childConvId) }, { id: 'poll-by-conv' }),
+            ],
+            { stopReason: 'toolUse' },
+          )
+        }
+        if (!hasToolResult && userText.includes('用 runId 续接已完成的子代理')) {
+          return fauxAssistantMessage(
+            [fauxToolCall('subagent', { prompt: '顺便再查一下权限', resume: firstRunId, background: false }, { id: 'resume-by-runid' })],
+            { stopReason: 'toolUse' },
+          )
+        }
+        if (userText.includes('顺便再查一下权限')) {
+          return fauxAssistantMessage('第二阶段续接完成')
+        }
+        return fauxAssistantMessage('主回合响应')
+      }
+
+      faux.setResponses(Array.from({ length: 12 }, () => routeFaux))
+
+      await kernel.conversations.submitInput(1, '先派发后台子代理')
+      await kernel.conversations.waitForIdle(1)
+      await childEntered
+
+      const detail1 = await kernel.conversations.getConversationDetail(1, { limit: 50 })
+      const launchEnvelope = JSON.parse(toolResultText(detail1, 'subagent')) as {
+        runId: string
+        execution: { conversationId: number }
+      }
+      firstRunId = launchEnvelope.runId
+      childConvId = launchEnvelope.execution.conversationId
+      assert.ok(firstRunId.startsWith('wf_'))
+      assert.equal(spawns.length, 1)
+
+      // 仍在运行时，分别用 runId 与 conversationId 调 subagent.resume -> 均前置拦截、零派生、零失败卡片
+      await kernel.conversations.submitInput(1, '尝试在运行中 resume')
+      await kernel.conversations.waitForIdle(1)
+
+      assert.equal(spawns.length, 1, '运行中 resume 绝不能触发 spawnAgent')
+      const runsWhileRunning = (await kernel.plugins.invokeAction('builtin:workflow', 'runs', {
+        conversationId: 1,
+      })) as { runs: Array<{ id: string; status: string }> }
+      assert.equal(runsWhileRunning.runs.length, 1, '运行中 resume 绝不能创建失败 run')
+
+      const detail2 = await kernel.conversations.getConversationDetail(1, { limit: 50 })
+      const pollResults = detail2.entries
+        .filter((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === 'subagent')
+        .slice(-2)
+      for (const entry of pollResults) {
+        const msg = entry.model?.[0] as { isError?: boolean; content?: Array<{ text?: string }> }
+        assert.equal(msg.isError, true)
+        const text = (msg.content ?? []).map((b) => b.text ?? '').join('\n')
+        assert.match(text, /steered back.*automatically|automatically upon settlement/i)
+        assert.match(text, /workflow_steer/)
+      }
+
+      // 放行子会话完成并等待后台结算与汇报投递
+      childRelease?.()
+      const deadline = Date.now() + 10_000
+      while (Date.now() < deadline) {
+        const snap = (await kernel.plugins.invokeAction('builtin:workflow', 'inspect', {
+          runId: firstRunId,
+        })) as { run: { status: string } }
+        if (snap.run.status === 'completed') break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      await kernel.conversations.waitForIdle(1)
+      const detailAfterReport = await kernel.conversations.getConversationDetail(1, { limit: 100 })
+      const failedCards = detailAfterReport.entries.filter(
+        (e) =>
+          e.kind === 'helmx.input' &&
+          (e.data as { meta?: { report?: { status?: string } } })?.meta?.report?.status === 'failed',
+      )
+      assert.equal(failedCards.length, 0, '运行中拦截绝不能向父会话投递 failed 报告卡')
+
+      // 终态完成后，直接用 firstRunId 续接原会话（不新建子会话）
+      await kernel.conversations.submitInput(1, '用 runId 续接已完成的子代理')
+      await kernel.conversations.waitForIdle(1)
+
+      assert.equal(spawns.length, 2)
+      assert.equal(spawns[1]!.resume, String(childConvId), 'runId 应映射为该 run 的 conversationId')
+      const children = kernel.conversations.listConversations().filter((c) => c.parentConversationId === 1)
+      assert.equal(children.length, 1, '用 runId 续接必须复用原唯一的子会话')
+      const detailFinal = await kernel.conversations.getConversationDetail(1, { limit: 100 })
+      const resumeEnvelope = JSON.parse(toolResultText(detailFinal, 'subagent')) as {
+        ok: boolean
+        result: unknown
+        execution: { conversationId: number }
+      }
+      assert.equal(resumeEnvelope.ok, true)
+      assert.equal(resumeEnvelope.result, '第二阶段续接完成')
+      assert.equal(resumeEnvelope.execution.conversationId, childConvId)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  it('外部运行时 runId 映射为 executionId 并继承 agentType（同步进入去重键）；运行中外部运行与自动化会话不提示 workflow_steer', { timeout: 60_000 }, async () => {
+    const extHeaders = {
+      wf_ext_done: {
+        id: 'wf_ext_done',
+        kind: 'subagent',
+        name: 'ext-task',
+        conversationId: 1,
+        status: 'completed',
+        phase: 'settled',
+        agentType: 'herdr:agy',
+        execution: { nodeId: 'local', executionId: 'herdr:pane-9' },
+      },
+      wf_ext_running: {
+        id: 'wf_ext_running',
+        kind: 'subagent',
+        name: 'ext-running',
+        conversationId: 1,
+        status: 'running',
+        phase: 'running',
+        agentType: 'herdr:agy',
+        execution: { nodeId: 'local', executionId: 'herdr:pane-10' },
+      },
+      wf_native_running: {
+        id: 'wf_native_running',
+        kind: 'subagent',
+        name: 'native-running',
+        conversationId: 1,
+        status: 'running',
+        phase: 'running',
+        execution: { nodeId: 'local', conversationId: 42 },
+      },
+    }
+
+    // 1) 已完成外部运行时：省略 agentType 时自动继承 herdr:agy，且与显式传递产生相同的并发去重键
+    let holdSpawn: (() => void) | undefined
+    const first = setupResumeTools({
+      headers: extHeaders,
+      onStartBg: async () => {
+        await new Promise<void>((r) => {
+          holdSpawn = r
+        })
+        return { run: { id: 'wf_bg_ext', status: 'running' }, execution: { executionId: 'herdr:pane-9' } }
+      },
+    })
+    const p1 = first.subagent.execute(
+      { prompt: '继续分析', resume: 'wf_ext_done' },
+      { conversationId: 1, callId: 'c-ext-1' },
+    )
+    const dupErr = (await first.subagent.execute(
+      { prompt: '继续分析', resume: 'herdr:pane-9', agentType: 'herdr:agy' },
+      { conversationId: 1, callId: 'c-ext-2' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(dupErr.isError, true)
+    assert.match(String(dupErr.structuredOutput?.['result']), /duplicate_subagent_call/)
+    holdSpawn?.()
+    await p1
+    assert.equal(first.bgCalls.length, 1)
+    assert.equal(first.bgCalls[0]!.resume, 'herdr:pane-9')
+    assert.equal(first.bgCalls[0]!.agentType, 'herdr:agy')
+
+    // 2) 运行中外部运行时：不提示 workflow_steer
+    const extRunErr = (await first.subagent.execute(
+      { prompt: '催促', resume: 'wf_ext_running' },
+      { conversationId: 1, callId: 'c-ext-3' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(extRunErr.isError, true)
+    const extMsg = String(extRunErr.structuredOutput?.['result'])
+    assert.match(extMsg, /still running/)
+    assert.equal(extMsg.includes('workflow_steer'), false, '外部运行时不得误推 workflow_steer')
+
+    // 3) ownedBy='helmx' 的自动化会话（哪怕目标是原生子会话）同样不得提示已被剥离的 workflow_steer
+    const auto = setupResumeTools({ ownership: 'helmx', headers: extHeaders })
+    const autoErr = (await auto.subagent.execute(
+      { prompt: '催促', resume: 'wf_native_running', background: false },
+      { conversationId: 1, callId: 'c-auto-1' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(autoErr.isError, true)
+    const autoMsg = String(autoErr.structuredOutput?.['result'])
+    assert.match(autoMsg, /still running/)
+    assert.equal(autoMsg.includes('workflow_steer'), false, 'helmx 自动化会话不得推荐 workflow_steer')
+  })
+
+  it('跨会话、DSL workflow、无句柄终态、未命中透传及 replay:safe 幂等分支', { timeout: 60_000 }, async () => {
+    const headers: Record<string, Record<string, unknown>> = {
+      wf_other_conv: {
+        id: 'wf_other_conv',
+        kind: 'subagent',
+        name: 'other',
+        conversationId: 99,
+        status: 'completed',
+        phase: 'settled',
+        execution: { conversationId: 123 },
+      },
+      wf_dsl_running: {
+        id: 'wf_dsl_running',
+        kind: 'workflow',
+        name: 'dsl-run',
+        conversationId: 1,
+        status: 'running',
+        phase: 'running',
+      },
+      wf_dsl_done: {
+        id: 'wf_dsl_done',
+        kind: 'workflow',
+        name: 'dsl-done',
+        conversationId: 1,
+        status: 'completed',
+        phase: 'settled',
+      },
+      wf_no_handle: {
+        id: 'wf_no_handle',
+        kind: 'subagent',
+        name: 'early-fail',
+        conversationId: 1,
+        status: 'failed',
+        phase: 'settled',
+      },
+      wf_active_child: {
+        id: 'wf_active_child',
+        kind: 'subagent',
+        name: 'active-child',
+        conversationId: 1,
+        status: 'running',
+        phase: 'running',
+        parentToolCallId: 'c-active-owner',
+        execution: { conversationId: 808 },
+      },
+      wf_pre_fail_replay: {
+        id: 'wf_pre_fail_replay',
+        kind: 'subagent',
+        name: 'pre-fail',
+        conversationId: 1,
+        status: 'failed',
+        phase: 'settled',
+        notifyParentOnSettle: false,
+        error: '[not_a_git_repo] 目标目录不是 Git 仓库',
+      },
+    }
+
+    const setup = setupResumeTools({
+      headers,
+      activeRuns: [
+        {
+          runId: 'wf_active_child',
+          parentToolCallId: 'c-active-owner',
+          spec: { agentId: 'wf_active_child:subagent-0', requestId: 'r1', prompt: 'active' },
+          execution: { conversationId: 808 },
+          childConversationIds: [808],
+        },
+      ],
+      byParentCall: {
+        '1:c-pre-fail': headers['wf_pre_fail_replay']!,
+        '1:c-active-owner': headers['wf_active_child']!,
+      },
+    })
+
+    // 1) 跨会话 runId 明确拒绝且不得误指向 SubagentWorkflow
+    const crossErr = (await setup.subagent.execute(
+      { prompt: 'x', resume: 'wf_other_conv' },
+      { conversationId: 1, callId: 'c-cross' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(crossErr.isError, true)
+    assert.match(String(crossErr.structuredOutput?.['result']), /belongs to conversation 99/)
+    assert.equal(String(crossErr.structuredOutput?.['result']).includes('SubagentWorkflow'), false)
+
+    // 2) 同会话 DSL workflow：运行中提示等待；已终态提示 SubagentWorkflow({ resumeFromRunId })
+    const dslRunErr = (await setup.subagent.execute(
+      { prompt: 'x', resume: 'wf_dsl_running' },
+      { conversationId: 1, callId: 'c-dsl-run' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(dslRunErr.isError, true)
+    assert.match(String(dslRunErr.structuredOutput?.['result']), /Workflow run 'wf_dsl_running' is still running/)
+
+    const dslDoneErr = (await setup.subagent.execute(
+      { prompt: 'x', resume: 'wf_dsl_done' },
+      { conversationId: 1, callId: 'c-dsl-done' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(dslDoneErr.isError, true)
+    assert.match(String(dslDoneErr.structuredOutput?.['result']), /SubagentWorkflow\(\{ resumeFromRunId: "wf_dsl_done" \}\)/)
+
+    // 3) 无句柄终态 run：明确拒绝而非透传给内核报 not_found
+    const noHandleErr = (await setup.subagent.execute(
+      { prompt: 'x', resume: 'wf_no_handle' },
+      { conversationId: 1, callId: 'c-no-handle' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(noHandleErr.isError, true)
+    assert.match(String(noHandleErr.structuredOutput?.['result']), /no resumable execution handle/)
+
+    // 4) 空字符串 resume 校验拒绝
+    const emptyResumeErr = (await setup.subagent.execute(
+      { prompt: 'x', resume: '   ' },
+      { conversationId: 1, callId: 'c-empty-resume' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(emptyResumeErr.isError, true)
+    assert.match(String(emptyResumeErr.structuredOutput?.['result']), /invalid resume: 必须为非空字符串/)
+
+    // 5) 未命中任何 run：原样透传给内核（如 agentId / 外部 executionId / 数字 ID）
+    await setup.subagent.execute(
+      { prompt: 'x', resume: 'wf_unknown:subagent-0' },
+      { conversationId: 1, callId: 'c-passthrough' },
+    )
+    assert.equal(setup.bgCalls.at(-1)!.resume, 'wf_unknown:subagent-0')
+
+    // 6) replay: 'safe' 命中 notifyParentOnSettle === false 的预解析失败记录：返回 isError 而非 ok:true
+    const replayFail = (await setup.subagent.execute(
+      { prompt: 'retry', resume: '808' },
+      { conversationId: 1, callId: 'c-pre-fail' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(replayFail.isError, true)
+    assert.equal(replayFail.structuredOutput?.['ok'], false)
+    assert.match(String(replayFail.structuredOutput?.['result']), /not_a_git_repo/)
+
+    // 7) replay: 'safe' 命中仍在运行的自身 callId：放行返回原句柄，不被自身活跃运行拦截
+    const replayRunning = (await setup.subagent.execute(
+      { prompt: 'active', resume: '808' },
+      { conversationId: 1, callId: 'c-active-owner' },
+    )) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    assert.equal(replayRunning.isError, undefined)
+    assert.equal(replayRunning.structuredOutput?.['ok'], true)
+    assert.equal(replayRunning.structuredOutput?.['runId'], 'wf_active_child')
+  })
+})

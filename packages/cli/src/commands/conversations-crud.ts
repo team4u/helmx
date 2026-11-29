@@ -27,6 +27,7 @@ import {
   printResult,
   resolveConversationTarget,
   resolveConversationTargets,
+  validateOutputPathFlag,
   writeDownloadedOutput,
 } from './shared.js'
 
@@ -115,7 +116,7 @@ const CONVERSATIONS_FILE_COMMAND: CommandSpec = {
     if (filePath.trim() === '') {
       throw new CliError('workspace file path cannot be empty', 'invalid_path')
     }
-    const output = flagValue<string>(ctx.flags, 'output')
+    const output = validateOutputPathFlag(flagValue<string>(ctx.flags, 'output'))
     const hub = await ctx.hub()
     const response = await hub.raw(`/api/conversations/${id}/files/content?path=${encodeURIComponent(filePath)}`)
     if (output !== undefined) {

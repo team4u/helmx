@@ -342,6 +342,7 @@ const RUNTIME_CSS_VAR_ALLOWLIST: Readonly<Record<string, string>> = {
   '--dialog-layer-z': '@helmx/ui Dialog/AlertDialog sets --dialog-layer-z inline for nested overlays',
   '--helmx-split-ratio': 'App.tsx sets --helmx-split-ratio inline for desktop resizable split panes',
   '--radix-popper-transform-origin': 'Radix Popper runtime CSS custom property for popover/dropdown/tooltip/select enter origin',
+  '--radix-popper-available-height': 'Radix Popper size middleware sets it inline on the content wrapper (the height available on the chosen side)',
   '--radix-select-trigger-width': 'Radix Select runtime CSS custom property',
   '--radix-select-content-available-width': 'Radix Select runtime CSS custom property',
   '--radix-select-content-available-height': 'Radix Select runtime CSS custom property',

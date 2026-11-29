@@ -453,7 +453,7 @@ test('附件授权：本会话与父会话允许挂载、跨会话越权 403、�
   assert.equal(own.length, 1)
   assert.equal(own[0]!.ref.name, 'own.txt')
   assert.equal(own[0]!.ref.size, 3)
-  assert.ok(own[0]!.absPath.startsWith(env.dataDir))
+  assert.equal('absPath' in own[0]!, false, 'resolveAuthorizedAttachments 不得暴露 Hub 本地 absPath')
 
   const viaParent = await env.kernel.conversations.resolveAuthorizedAttachments(child.id, [parentId])
   assert.equal(viaParent[0]!.metadata.conversationId, parent.id)
@@ -494,6 +494,8 @@ test('submitInput 附件：纯文本清单与 SQLite 零 base64 膨胀；图片�
   assert.equal(typeof txtContent, 'string')
   assert.ok((txtContent as string).includes('[Attached Files]'))
   assert.ok((txtContent as string).includes(`helmx artifacts get ${txtArtId} --output ./notes.md`))
+  assert.equal((txtContent as string).includes('path='), false, '文本附件清单不得暴露 Hub 绝对路径 path=')
+  assert.equal((txtContent as string).includes('inlined=true'), false, '文本附件不得误标 inlined=true')
 
   const inputEntry = (await env.kernel.conversations.getConversationDetail(txtConv.id)).entries.find((e) => e.kind === 'helmx.input')!
   const attData = (inputEntry.data as { attachments?: Array<Record<string, unknown>> }).attachments!
@@ -501,17 +503,25 @@ test('submitInput 附件：纯文本清单与 SQLite 零 base64 膨胀；图片�
   const rawEntry = JSON.stringify(inputEntry)
   assert.ok(!rawEntry.includes('base64') && !rawEntry.includes('# content'))
 
-  // 2. 图片附件：构造多模态 ImageContent
+  // 2. 图片附件：构造多模态 ImageContent，仅内联图片标 inlined=true，非内联 image/*（如 svg）不误标，带空格文件名正确转义
   env.faux.setResponses([captureStep])
   const imgConv = await env.kernel.conversations.createConversation({ title: 'image attachment' })
-  const pngId = await uploadArtifact(imgConv.id, 'shot.png', PNG_BYTES, 'image/png')
+  const pngId = await uploadArtifact(imgConv.id, 'Screen Shot (1).png', PNG_BYTES, 'image/png')
+  const svgId = await uploadArtifact(imgConv.id, 'diagram.svg', new TextEncoder().encode('<svg/>'), 'image/svg+xml')
   const sideId = await uploadArtifact(imgConv.id, 'side.txt', new TextEncoder().encode('side'))
-  await env.kernel.conversations.submitInput(imgConv.id, 'see diagram', { attachments: [pngId, sideId] })
+  await env.kernel.conversations.submitInput(imgConv.id, 'see diagram', { attachments: [pngId, svgId, sideId] })
   await env.kernel.conversations.waitForIdle(imgConv.id)
 
   const blocks = captured.at(-1) as Array<{ type: string; text?: string; data?: string; mimeType?: string }>
   assert.ok(Array.isArray(blocks))
-  assert.ok(blocks.find((b) => b.type === 'text')!.text!.includes('side.txt'))
+  const manifestText = blocks.find((b) => b.type === 'text')!.text!
+  assert.ok(manifestText.includes('side.txt'))
+  assert.equal(manifestText.includes('path='), false, '图片附件清单同样不得暴露 Hub 绝对路径 path=')
+  assert.ok(manifestText.includes(`helmx artifacts get ${pngId} --output './Screen Shot (1).png'`))
+  const pngLine = manifestText.split('\n').find((line) => line.includes(pngId))!
+  const svgLine = manifestText.split('\n').find((line) => line.includes(svgId))!
+  assert.ok(pngLine.includes('inlined=true'), '已内联图片应标注 inlined=true')
+  assert.equal(svgLine.includes('inlined=true'), false, '未内联的 image/svg+xml 不得误标 inlined=true')
   const images = blocks.filter((b) => b.type === 'image')
   assert.equal(images.length, 1)
   assert.equal(images[0]!.mimeType, 'image/png')

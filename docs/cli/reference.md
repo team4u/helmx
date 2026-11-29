@@ -214,7 +214,7 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 
 **`helmx artifacts put <filePath> [id] [--current] [--name <str>] [--mime-type <str>]`** — 上传本地文件为产物。相对路径一律按**调用方 cwd** 解析（绝不按 `HELMX_CWD` 静默切换）；失败给出 `read_failed` 附 `requestedPath` / `resolvedPath` / `cliCwd` 诊断。
 
-**`helmx artifacts get <id> [--output <path>]`** — 读取产物内容；文本直出，二进制必须 `--output` 落盘；实际写入后回显绝对路径与实际字节数；传输中断返回 `download_failed`，已有目标文件保持原样。
+**`helmx artifacts get <id> [--output <path>]`** — 读取产物内容；文本直出，二进制必须 `--output` 落盘（自动创建缺失的父目录）；实际写入后回显绝对路径与实际字节数；传输中断返回 `download_failed`，已有目标文件保持原样。
 
 **`helmx skills list` / `helmx skills read <id> [--path <rel>]`** — 技能目录浏览；`--path` 读子文件，缺省 SKILL.md。缺省展示 Hub 全局目录（`GET /api/skills`）；`--current` 作用域到当前会话工作区（读 `HELMX_CONVERSATION_ID` 并先经 Hub 解析该会话真实 `nodeId`/`cwd`）；`--node <id>` 单独使用可浏览该节点的 Hub + 机器级根目录（`~/.helmx/skills`、`~/.agents/skills`），可选配合 `--cwd <dir>` 额外叠加工作区 `.helmx/skills`（`--cwd` 必须搭配 `--node`，且均与 `--current` 互斥）。作用域查询与读取走内核端点 `GET /api/skills/scoped/catalog`（`core:skills.catalog`）与 `GET /api/skills/:id[?path=&nodeId=&cwd=]`（`core:skills.read`）。同名按 Hub > 节点机器级 > 工作区优先级保留生效版本；未注册/离线节点与非法坐标显式报错，被遮蔽 id 与扫描期不可用诊断显式报告。
 

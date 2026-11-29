@@ -407,6 +407,39 @@ async function streamBodyToFile(body: NonNullable<Response['body']>, handle: Fil
   }
 }
 
+/** Validate `--output` before contacting Hub so empty or trailing-slash directory targets fail fast with zero requests. */
+export function validateOutputPathFlag(output: string | undefined): string | undefined {
+  if (output === undefined) return undefined
+  if (output.trim() === '') {
+    throw new CliError('--output path cannot be empty', 'invalid_flag_value')
+  }
+  if (output.endsWith('/') || output.endsWith('\\')) {
+    throw new CliError(`--output must be a file path, not a directory: "${output}"`, 'invalid_flag_value')
+  }
+  return output
+}
+
+function writeErrnoHint(err: unknown): string {
+  const code = err !== null && typeof err === 'object' ? (err as NodeJS.ErrnoException).code : undefined
+  switch (code) {
+    case 'EEXIST':
+      return ' (parent path exists and is not a directory)'
+    case 'ENOTDIR':
+      return ' (parent path contains a non-directory component)'
+    case 'EISDIR':
+      return ' (target path is an existing directory; pass a file path instead)'
+    case 'EACCES':
+    case 'EPERM':
+      return ' (permission denied creating directory or writing target file)'
+    case 'EROFS':
+      return ' (target filesystem is read-only)'
+    case 'ENOENT':
+      return ' (target parent directory does not exist)'
+    default:
+      return ''
+  }
+}
+
 /** Stream a binary Response into a sibling temp file and atomically rename to caller's resolved output path. */
 export async function writeDownloadedOutput(
   ctx: CommandContext,
@@ -421,7 +454,7 @@ export async function writeDownloadedOutput(
   const details = pathDetails(output, resolvedPath, ctx, sessionCwd)
   const writeFailure = (err: unknown): CliError =>
     new CliError(
-      `failed to write ${what} file (${err instanceof Error ? err.message : String(err)})${diagnostics}`,
+      `failed to write ${what} file (${err instanceof Error ? err.message : String(err)})${writeErrnoHint(err)}${diagnostics}`,
       'write_failed',
       1,
       details,
@@ -437,6 +470,16 @@ export async function writeDownloadedOutput(
 
   let handle: FileHandle | undefined
   try {
+    await fsp.mkdir(path.dirname(resolvedPath), { recursive: true })
+    const existingStat = await fsp.stat(resolvedPath).catch((statErr: unknown) => {
+      if ((statErr as NodeJS.ErrnoException)?.code === 'ENOENT') return undefined
+      throw statErr
+    })
+    if (existingStat?.isDirectory()) {
+      const dirErr = new Error(`EISDIR: illegal operation on a directory, open '${resolvedPath}'`) as NodeJS.ErrnoException
+      dirErr.code = 'EISDIR'
+      throw dirErr
+    }
     handle = await fsp.open(tmpPath, 'w')
   } catch (err) {
     await response.body?.cancel().catch(() => {})

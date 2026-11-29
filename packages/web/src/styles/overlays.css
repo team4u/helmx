@@ -202,16 +202,10 @@
   z-index: var(--z-popover);
 }
 
-[data-radix-popper-content-wrapper] .composer-model-popover {
+/* Radix Popper wrapper 是 0×0 的 fixed 盒：.composer-popover 基类为内联回退布局设计的
+   position: absolute 与百分比宽度在其中会塌缩成细条，wrapper 内一律 in-flow 交由 Popper 定位。 */
+[data-radix-popper-content-wrapper] .composer-popover {
   position: static;
   bottom: auto;
   left: auto;
-  border-radius: var(--radius-md);
-}
-
-[data-radix-popper-content-wrapper] .agent-standby-profile-popover {
-  position: static;
-  bottom: auto;
-  left: auto;
-  border-radius: var(--radius-md);
 }

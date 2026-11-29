@@ -21,6 +21,7 @@ import {
   requirePositional,
   resolveCallerPath,
   resolveConversationTarget,
+  validateOutputPathFlag,
   writeDownloadedOutput,
 } from './shared.js'
 
@@ -93,7 +94,7 @@ const ARTIFACTS_GET_COMMAND: CommandSpec = {
   async run(ctx: CommandContext) {
     const id = requirePositional(ctx.positionals, 0, 'id')
     assertNoExtraPositionals(ctx.positionals, 1)
-    const output = flagValue<string>(ctx.flags, 'output')
+    const output = validateOutputPathFlag(flagValue<string>(ctx.flags, 'output'))
     const hub = await ctx.hub()
     const response = await hub.raw(`/api/artifacts/${encodeURIComponent(id)}/content`)
     const contentType = response.headers.get('content-type') ?? ''

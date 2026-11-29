@@ -70,7 +70,6 @@ interface ConversationServiceOptions {
   readonly profilesSvc: ProfileService
   readonly artifactsSvc: SvcArtifactService
   readonly stash: SecretStash
-  readonly dataDir: string
   readonly toolDeps: { defaultCwd: string }
   /** Release stale backend cache when conversation target changes (host injects envFabric.evictConversation). */
   readonly evictConversationBase: (conversationId: number) => void
@@ -169,7 +168,6 @@ export class ConversationService {
     this.attachments = new ConversationAttachments({
       store,
       artifactsSvc,
-      dataDir: options.dataDir,
     })
 
     this.rewind = new ConversationRewind({
@@ -615,7 +613,7 @@ export class ConversationService {
   async resolveAuthorizedAttachments(
     conversationId: number,
     attachmentIds: readonly string[],
-  ): Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata; absPath: string }>> {
+  ): Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }>> {
     return this.attachments.resolveAuthorizedAttachments(conversationId, attachmentIds)
   }
 
