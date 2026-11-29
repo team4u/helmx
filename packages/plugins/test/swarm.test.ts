@@ -61,7 +61,6 @@ import {
 import { snapshotMemberTiming } from '../src/swarm/contracts.js'
 import { createBoardProjections } from '../src/swarm/projections.js'
 import {
-  formatReceiptSeqRange,
   isReceiptDefaultOpen,
   parseBoardReceiptPost,
   parseBoardReportMeta,
@@ -2822,7 +2821,7 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
     2,
   )
 
-  // 3) isReceiptDefaultOpen & resolveNonDefaultWakeBadge & formatReceiptSeqRange
+  // 3) isReceiptDefaultOpen & resolveNonDefaultWakeBadge
   assert.equal(isReceiptDefaultOpen([rp(1, { kind: 'done', wake: true })]), false)
   assert.equal(isReceiptDefaultOpen([rp(1, { kind: 'blocker', wake: true })]), true)
   assert.equal(isReceiptDefaultOpen([rp(1, { kind: 'stall', wake: true })]), true)
@@ -2834,11 +2833,6 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
   assert.equal(resolveNonDefaultWakeBadge({ kind: 'stall', wake: false }), undefined)
   assert.equal(resolveNonDefaultWakeBadge({ kind: 'done', wake: true }), undefined)
 
-  assert.equal(formatReceiptSeqRange(4, 6), '#4..#6')
-  assert.equal(formatReceiptSeqRange(5, 5), '#5')
-  assert.equal(formatReceiptSeqRange(undefined, 7), '#7')
-  assert.equal(formatReceiptSeqRange(undefined, undefined), undefined)
-
   // 4) Strict boundary parsing of receipt posts & meta
   assert.equal(parseBoardReceiptPost({ ...rp(1), kind: 'invalid' }), undefined)
   assert.equal(parseBoardReceiptPost({ ...rp(1), wake: 'yes' }), undefined)
@@ -2849,7 +2843,6 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
       id: 'e-1',
       kind: 'helmx.input',
       data: {
-        createdAt: 1_700_000_000_000,
         meta: {
           renderer: 'swarm:board-report',
           groupId: 'grp_1',
@@ -2864,7 +2857,6 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
       },
     },
   })
-  assert.equal(parsedReport.createdAt, 1_700_000_000_000)
   assert.deepEqual(parsedReport.activeWorkingMembers, ['slow'])
   assert.equal(parsedReport.idleCatchup, true)
   assert.equal(parsedReport.posts.length, 1)
@@ -2876,7 +2868,6 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
       id: 'e-2',
       kind: 'helmx.input',
       data: {
-        createdAt: -5,
         meta: {
           renderer: 'swarm:board-wakeup',
           workerName: 'verifier',
@@ -2888,7 +2879,6 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
       },
     },
   })
-  assert.equal(parsedWakeup.createdAt, undefined)
   assert.equal(parsedWakeup.workerName, 'verifier')
   assert.equal(parsedWakeup.posts.length, 1)
 })
