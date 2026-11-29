@@ -35,6 +35,14 @@
  *   capabilities (`source_mode`, `unknown_mode`, `not_supported`) are skipped terminally for the
  *   `(nodeId, targetVersion)` pair (a `source_skipped` or `unknown_mode` node that later reconnects
  *   as `release` clears the skip). Concurrent triggers while `upgrading` are strictly deduplicated.
+ *   Upgrade rejections are classified by the explicit `HelmxError.code` that `kernel.nodes.upgradeNode`
+ *   emits (`node_upgrade_source_mode` / `node_upgrade_not_supported` are terminal skips,
+ *   `node_upgrade_busy` re-parks without consuming an attempt, everything else is recoverable);
+ *   `details` payloads are diagnostics only and never drive state.
+ *   Every phase change goes through `#transition` / `#drop`: the armed timer, backoff window and
+ *   exhaustion flag belong to the previous phase and are reset, so `NodeInfo.autoUpgrade` never
+ *   shows a stale `nextRetryAt` for the new phase. Within one entry at most one terminal notice is
+ *   emitted (`notifiedTerminal`), always after the new state has been logged and published.
  * - **D. Observability**:
  *   Every state transition (`pending` / `upgrading` / `failed` / `source_skipped` / `unknown_mode`
  *   / `not_supported` / cleared on convergence) updates `statusOf(nodeId)` (projected onto
@@ -51,7 +59,6 @@ import {
   type NodeInstallMode,
   type NodeUpgradeResult,
 } from '@helmx/protocol'
-import { HelmxUpgradeBusyError } from '@helmx/kernel'
 
 export const DEFAULT_AUTO_UPGRADE_BUSY_POLL_MS = 5_000
 export const DEFAULT_AUTO_UPGRADE_RETRY_BASE_MS = 30_000
@@ -59,6 +66,7 @@ export const DEFAULT_AUTO_UPGRADE_RETRY_MAX_MS = 15 * 60_000
 export const DEFAULT_AUTO_UPGRADE_MAX_ATTEMPTS = 3
 
 const FALSY_ENV_VALUES = new Set(['0', 'false', 'off', 'no'])
+const UPGRADE_IN_FLIGHT_REASON = 'another upgrade is already in progress for this node'
 
 /** Resolve `HELMX_AUTO_UPGRADE_NODES` env flag (enabled by default; `0`/`false`/`off`/`no` disables). */
 export function resolveAutoUpgradeNodesEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -91,6 +99,10 @@ export interface NodeAutoUpgradeDeps {
   hasNode(nodeId: string): boolean
   hasUpgradeInFlight(nodeId: string): boolean
   describeNodeBusy(nodeId: string): string | undefined
+  /**
+   * Rejects with the `HelmxError` codes emitted by `kernel.nodes.upgradeNode`; the coordinator
+   * classifies the outcome by `code` only (see policy C above).
+   */
   runUpgrade(nodeId: string, targetVersion: string): Promise<NodeUpgradeResult>
   publishNodeChanged(nodeId: string): void
   publishNotification(payload: { level: 'info' | 'warning' | 'error'; title: string; body?: string; view?: string }): void
@@ -114,19 +126,26 @@ interface InternalEntry {
 
 type EvalTrigger = 'connect' | 'hub_ready' | 'timer'
 
-function isSourceModeUpgradeError(error: unknown): boolean {
-  if (!(error instanceof HelmxError)) return false
-  if (error.code === 'node_upgrade_source_mode') return true
-  const details = error.details as { reason?: unknown; nodeError?: { code?: unknown } } | undefined
-  return details?.reason === 'source_mode' || details?.nodeError?.code === 'source_mode'
+/** Terminal capability skip derived from an upgrade rejection (keyed on the explicit `HelmxError.code`). */
+interface TerminalSkip {
+  status: 'source_skipped' | 'not_supported'
+  level: 'info' | 'warning'
+  title: string
 }
 
-function isNotSupportedUpgradeError(error: unknown): boolean {
-  return error instanceof HelmxError && error.code === 'node_upgrade_not_supported'
+/** `undefined` means the rejection is not a terminal skip (busy or recoverable failure). */
+function classifyTerminalSkip(error: unknown, nodeId: string): TerminalSkip | undefined {
+  if (!(error instanceof HelmxError)) return undefined
+  if (error.code === 'node_upgrade_source_mode') {
+    return { status: 'source_skipped', level: 'info', title: `Auto-upgrade skipped for source node ${nodeId}` }
+  }
+  if (error.code === 'node_upgrade_not_supported') {
+    return { status: 'not_supported', level: 'warning', title: `Auto-upgrade not supported on node ${nodeId}` }
+  }
+  return undefined
 }
 
 function isBusyUpgradeError(error: unknown): boolean {
-  if (error instanceof HelmxUpgradeBusyError) return true
   return error instanceof HelmxError && error.code === 'node_upgrade_busy'
 }
 
@@ -201,10 +220,7 @@ export class NodeAutoUpgradeCoordinator {
 
   /** Called when a node is removed from the Hub token registry. */
   onNodeRemoved(nodeId: string): void {
-    const entry = this.#entries.get(nodeId)
-    if (entry === undefined) return
-    this.#clearTimer(entry)
-    this.#entries.delete(nodeId)
+    this.#drop(nodeId)
   }
 
   /** Called once `KernelRuntime.start()` completes startup recovery, scheduler resume, and plugin reconcile. */
@@ -245,52 +261,101 @@ export class NodeAutoUpgradeCoordinator {
     entry.timer = timer
   }
 
-  #recordModeSkip(
-    nodeId: string,
-    targetVersion: string,
-    version: string,
-    current: InternalEntry | undefined,
-    spec: {
-      status: 'source_skipped' | 'unknown_mode'
-      reason: string
-      notificationTitle: string
-    },
-  ): void {
-    const alreadySkipped = current?.status === spec.status && current.targetVersion === targetVersion
-    if (current !== undefined) this.#clearTimer(current)
-    const prevReason = alreadySkipped ? current.reason : undefined
-    const entry: InternalEntry = alreadySkipped
-      ? current
-      : {
-          nodeId,
-          targetVersion,
-          status: spec.status,
-          attempts: 0,
-          updatedAt: this.#now(),
-          exhausted: false,
-          notifiedTerminal: false,
-        }
-    entry.status = spec.status
-    entry.targetVersion = targetVersion
+  /**
+   * Live per-`(nodeId, targetVersion)` state, created on first contact. Callers have already discarded
+   * stale-target state, so every surviving entry shares `targetVersion`. A fresh entry is born `pending`
+   * (lagging node observed, gate decision pending) and the caller immediately applies its transition.
+   */
+  #entryOf(nodeId: string, targetVersion: string): InternalEntry {
+    let entry = this.#entries.get(nodeId)
+    if (entry === undefined) {
+      entry = {
+        nodeId,
+        targetVersion,
+        status: 'pending',
+        attempts: 0,
+        updatedAt: this.#now(),
+        exhausted: false,
+        notifiedTerminal: false,
+      }
+      this.#entries.set(nodeId, entry)
+    }
+    return entry
+  }
+
+  /** Discard the node's state (converged, invalid version, offline while pending, removed). Returns whether an entry was dropped. */
+  #drop(nodeId: string): boolean {
+    const entry = this.#entries.get(nodeId)
+    if (entry === undefined) return false
+    this.#clearTimer(entry)
+    this.#entries.delete(nodeId)
+    return true
+  }
+
+  /**
+   * Move an entry to `phase` in place, stamping `reason` and `updatedAt`. The armed timer, backoff window
+   * and exhaustion flag belong to the previous phase and are reset here; callers set what the new phase
+   * needs (re-armed timer, `backoffUntil`, `exhausted`) before logging and publishing so the projected
+   * `NodeInfo.autoUpgrade` is never stale.
+   */
+  #transition(entry: InternalEntry, phase: NodeAutoUpgradePhase, reason: string): void {
+    this.#clearTimer(entry)
+    entry.status = phase
+    entry.reason = reason
     entry.updatedAt = this.#now()
     entry.nextRetryAt = undefined
     entry.backoffUntil = undefined
     entry.exhausted = false
-    entry.reason = spec.reason
-    this.#entries.set(nodeId, entry)
-    if (!alreadySkipped || prevReason !== spec.reason) {
-      this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=${spec.status} version=${version} target=${targetVersion}`)
+  }
+
+  /** Emit the terminal notice for this entry at most once; must be called after the state is logged and published. */
+  #notifyTerminal(entry: InternalEntry, level: 'info' | 'warning', title: string, body: string): void {
+    if (entry.notifiedTerminal) return
+    entry.notifiedTerminal = true
+    this.#deps.publishNotification({ level, title, body, view: `nodes:${entry.nodeId}` })
+  }
+
+  /**
+   * Hold the node in `pending` behind a gate (Hub startup or busy work), re-checking on a bounded timer
+   * when `pollMs` is given. Only a real change of gate outcome is logged and published: re-evaluations
+   * landing on the same pending reason must not spam `node.changed`.
+   */
+  #park(nodeId: string, targetVersion: string, reason: string, pollMs?: number): void {
+    const current = this.#entries.get(nodeId)
+    const changed = current === undefined || current.status !== 'pending' || current.reason !== reason
+    const entry = this.#entryOf(nodeId, targetVersion)
+    this.#transition(entry, 'pending', reason)
+    if (pollMs !== undefined) this.#scheduleTimer(entry, pollMs)
+    if (changed) {
+      this.#deps.log(
+        `[node-auto-upgrade] node=${nodeId} status=pending target=${targetVersion}${pollMs !== undefined ? ` retryMs=${pollMs}` : ''} reason="${reason}"`,
+      )
       this.#deps.publishNodeChanged(nodeId)
     }
-    if (!entry.notifiedTerminal) {
-      entry.notifiedTerminal = true
-      this.#deps.publishNotification({
-        level: 'info',
-        title: spec.notificationTitle,
-        body: spec.reason,
-        view: `nodes:${nodeId}`,
-      })
+  }
+
+  /**
+   * Record a terminal mode skip for the current connection (`source_skipped` / `unknown_mode`): an entry
+   * already in the same skip is refreshed in place (so its one-time info notice is not repeated), while
+   * any other phase is replaced by a fresh entry so attempts and the terminal notice restart.
+   */
+  #recordModeSkip(
+    nodeId: string,
+    targetVersion: string,
+    version: string,
+    skip: { status: 'source_skipped' | 'unknown_mode'; reason: string; notificationTitle: string },
+  ): void {
+    const current = this.#entries.get(nodeId)
+    const sameSkip = current?.status === skip.status
+    if (current !== undefined && !sameSkip) this.#drop(nodeId)
+    const entry = this.#entryOf(nodeId, targetVersion)
+    const changed = !sameSkip || entry.reason !== skip.reason
+    this.#transition(entry, skip.status, skip.reason)
+    if (changed) {
+      this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=${skip.status} version=${version} target=${targetVersion}`)
+      this.#deps.publishNodeChanged(nodeId)
     }
+    this.#notifyTerminal(entry, 'info', skip.notificationTitle, skip.reason)
   }
 
   #evaluate(nodeId: string, trigger: EvalTrigger): void {
@@ -323,25 +388,16 @@ export class NodeAutoUpgradeCoordinator {
 
     // Target version changed (e.g. different Hub release): discard stale per-(nodeId, targetVersion) state.
     if (existing !== undefined && existing.targetVersion !== targetVersion) {
-      this.#clearTimer(existing)
-      this.#entries.delete(nodeId)
+      this.#drop(nodeId)
     }
-
-    const current = this.#entries.get(nodeId)
 
     // Strict SemVer version gate: only upgrade when node version < Hub version (never downgrade, never guess).
     if (conn.version === undefined || !isStrictSemver(conn.version)) {
-      if (current !== undefined) {
-        this.#clearTimer(current)
-        this.#entries.delete(nodeId)
-        this.#deps.publishNodeChanged(nodeId)
-      }
+      if (this.#drop(nodeId)) this.#deps.publishNodeChanged(nodeId)
       return
     }
     if (compareStrictSemver(conn.version, targetVersion) >= 0) {
-      if (current !== undefined) {
-        this.#clearTimer(current)
-        this.#entries.delete(nodeId)
+      if (this.#drop(nodeId)) {
         this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=converged version=${conn.version} target=${targetVersion}`)
         this.#deps.publishNodeChanged(nodeId)
       }
@@ -350,10 +406,9 @@ export class NodeAutoUpgradeCoordinator {
 
     // Source/link mode exemption: always skip npm self-upgrade regardless of version lag.
     if (conn.installMode === 'source') {
-      const reason = `source_mode: node ${nodeId} (${conn.version}) runs in source/link mode (Hub ${targetVersion}); update source checkout and restart helmx-node manually`
-      this.#recordModeSkip(nodeId, targetVersion, conn.version, current, {
+      this.#recordModeSkip(nodeId, targetVersion, conn.version, {
         status: 'source_skipped',
-        reason,
+        reason: `source_mode: node ${nodeId} (${conn.version}) runs in source/link mode (Hub ${targetVersion}); update source checkout and restart helmx-node manually`,
         notificationTitle: `Auto-upgrade skipped for source node ${nodeId}`,
       })
       return
@@ -368,21 +423,19 @@ export class NodeAutoUpgradeCoordinator {
         reportedMode === undefined
           ? 'did not report installMode'
           : `reported unknown installMode (${String(reportedMode)})`
-      const reason = `unknown_mode: legacy node ${nodeId} (${conn.version}) ${modeDetail} (Hub ${targetVersion}); auto-upgrade skipped — restart or upgrade helmx-node manually once`
-      this.#recordModeSkip(nodeId, targetVersion, conn.version, current, {
+      this.#recordModeSkip(nodeId, targetVersion, conn.version, {
         status: 'unknown_mode',
-        reason,
+        reason: `unknown_mode: legacy node ${nodeId} (${conn.version}) ${modeDetail} (Hub ${targetVersion}); auto-upgrade skipped — restart or upgrade helmx-node manually once`,
         notificationTitle: `Auto-upgrade skipped for legacy node ${nodeId}`,
       })
       return
     }
 
     // If a node previously skipped as `source_skipped` or `unknown_mode` reconnects as `release`, clear the old skip.
-    if (current !== undefined && (current.status === 'source_skipped' || current.status === 'unknown_mode')) {
-      this.#clearTimer(current)
-      this.#entries.delete(nodeId)
+    const skipped = this.#entries.get(nodeId)
+    if (skipped !== undefined && (skipped.status === 'source_skipped' || skipped.status === 'unknown_mode')) {
+      this.#drop(nodeId)
     }
-
     const activeEntry = this.#entries.get(nodeId)
 
     // Terminal capability skip (`not_supported`) for this (nodeId, targetVersion).
@@ -412,84 +465,23 @@ export class NodeAutoUpgradeCoordinator {
 
     // Hub startup/recovery completion gate: hold off until KernelRuntime.start() converges.
     if (!this.#deps.isHubReady()) {
-      const reason = 'waiting for Hub startup and recovery to complete'
-      const changed =
-        activeEntry === undefined || activeEntry.status !== 'pending' || activeEntry.reason !== reason
-      const entry: InternalEntry = activeEntry ?? {
-        nodeId,
-        targetVersion,
-        status: 'pending',
-        attempts: 0,
-        updatedAt: this.#now(),
-        exhausted: false,
-        notifiedTerminal: false,
-      }
-      this.#clearTimer(entry)
-      entry.status = 'pending'
-      entry.exhausted = false
-      entry.backoffUntil = undefined
-      entry.updatedAt = this.#now()
-      entry.nextRetryAt = undefined
-      entry.reason = reason
-      this.#entries.set(nodeId, entry)
-      if (changed) {
-        this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=pending target=${targetVersion} reason="${reason}"`)
-        this.#deps.publishNodeChanged(nodeId)
-      }
+      this.#park(nodeId, targetVersion, 'waiting for Hub startup and recovery to complete')
       return
     }
 
     // Busy gate: never interrupt an in-flight manual upgrade or Hub-visible active work bound to this node.
     const busyReason = this.#deps.hasUpgradeInFlight(nodeId)
-      ? 'another upgrade is already in progress for this node'
+      ? UPGRADE_IN_FLIGHT_REASON
       : this.#deps.describeNodeBusy(nodeId)
     if (busyReason !== undefined) {
-      const changed =
-        activeEntry === undefined || activeEntry.status !== 'pending' || activeEntry.reason !== busyReason
-      const entry: InternalEntry = activeEntry ?? {
-        nodeId,
-        targetVersion,
-        status: 'pending',
-        attempts: 0,
-        updatedAt: this.#now(),
-        exhausted: false,
-        notifiedTerminal: false,
-      }
-      entry.status = 'pending'
-      entry.exhausted = false
-      entry.backoffUntil = undefined
-      entry.updatedAt = this.#now()
-      entry.reason = busyReason
-      this.#entries.set(nodeId, entry)
-      this.#scheduleTimer(entry, this.#busyPollMs)
-      if (changed) {
-        this.#deps.log(
-          `[node-auto-upgrade] node=${nodeId} status=pending target=${targetVersion} retryMs=${this.#busyPollMs} reason="${busyReason}"`,
-        )
-        this.#deps.publishNodeChanged(nodeId)
-      }
+      this.#park(nodeId, targetVersion, busyReason, this.#busyPollMs)
       return
     }
 
     // All gates passed: transition synchronously to `upgrading` before awaiting so concurrent triggers deduplicate.
-    const entry: InternalEntry = activeEntry ?? {
-      nodeId,
-      targetVersion,
-      status: 'upgrading',
-      attempts: 0,
-      updatedAt: this.#now(),
-      exhausted: false,
-      notifiedTerminal: false,
-    }
-    this.#clearTimer(entry)
-    entry.status = 'upgrading'
-    entry.exhausted = false
-    entry.backoffUntil = undefined
+    const entry = this.#entryOf(nodeId, targetVersion)
+    this.#transition(entry, 'upgrading', `upgrading from ${conn.version} to ${targetVersion}`)
     entry.attempts += 1
-    entry.updatedAt = this.#now()
-    entry.nextRetryAt = undefined
-    entry.reason = `upgrading from ${conn.version} to ${targetVersion}`
-    this.#entries.set(nodeId, entry)
     this.#deps.log(
       `[node-auto-upgrade] node=${nodeId} status=upgrading version=${conn.version} target=${targetVersion} attempt=${entry.attempts}`,
     )
@@ -506,8 +498,7 @@ export class NodeAutoUpgradeCoordinator {
     try {
       await this.#deps.runUpgrade(nodeId, targetVersion)
       if (this.#disposed || this.#entries.get(nodeId) !== entry) return
-      this.#clearTimer(entry)
-      this.#entries.delete(nodeId)
+      this.#drop(nodeId)
       this.#deps.log(
         `[node-auto-upgrade] node=${nodeId} status=succeeded target=${targetVersion} attempts=${entry.attempts}`,
       )
@@ -515,75 +506,30 @@ export class NodeAutoUpgradeCoordinator {
     } catch (error) {
       if (this.#disposed || this.#entries.get(nodeId) !== entry) return
       if (!this.#deps.hasNode(nodeId)) {
-        this.#clearTimer(entry)
-        this.#entries.delete(nodeId)
+        this.#drop(nodeId)
         return
       }
       const message = error instanceof Error ? error.message : String(error)
 
-      if (isSourceModeUpgradeError(error)) {
-        this.#clearTimer(entry)
-        entry.status = 'source_skipped'
-        entry.exhausted = false
-        entry.backoffUntil = undefined
-        entry.updatedAt = this.#now()
-        entry.nextRetryAt = undefined
-        entry.reason = message
-        this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=source_skipped target=${targetVersion} reason="${message}"`)
+      // Terminal capability rejection: no retry timer, no further attempts for this (nodeId, targetVersion).
+      const terminal = classifyTerminalSkip(error, nodeId)
+      if (terminal !== undefined) {
+        this.#transition(entry, terminal.status, message)
+        this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=${terminal.status} target=${targetVersion} reason="${message}"`)
         this.#deps.publishNodeChanged(nodeId)
-        if (!entry.notifiedTerminal) {
-          entry.notifiedTerminal = true
-          this.#deps.publishNotification({
-            level: 'info',
-            title: `Auto-upgrade skipped for source node ${nodeId}`,
-            body: message,
-            view: `nodes:${nodeId}`,
-          })
-        }
+        this.#notifyTerminal(entry, terminal.level, terminal.title, message)
         return
       }
 
-      if (isNotSupportedUpgradeError(error)) {
-        this.#clearTimer(entry)
-        entry.status = 'not_supported'
-        entry.exhausted = false
-        entry.backoffUntil = undefined
-        entry.updatedAt = this.#now()
-        entry.nextRetryAt = undefined
-        entry.reason = message
-        this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=not_supported target=${targetVersion} reason="${message}"`)
-        this.#deps.publishNodeChanged(nodeId)
-        if (!entry.notifiedTerminal) {
-          entry.notifiedTerminal = true
-          this.#deps.publishNotification({
-            level: 'warning',
-            title: `Auto-upgrade not supported on node ${nodeId}`,
-            body: message,
-            view: `nodes:${nodeId}`,
-          })
-        }
-        return
-      }
-
+      // Busy (manual upgrade in flight): does not consume an attempt; re-park on the busy poll while online.
       if (isBusyUpgradeError(error)) {
         entry.attempts = Math.max(0, entry.attempts - 1)
-        const latestConn = this.#deps.getOnlineNode(nodeId)
-        if (latestConn === undefined) {
-          this.#clearTimer(entry)
-          this.#entries.delete(nodeId)
+        if (this.#deps.getOnlineNode(nodeId) === undefined) {
+          this.#drop(nodeId)
           this.#deps.publishNodeChanged(nodeId)
           return
         }
-        entry.status = 'pending'
-        entry.exhausted = false
-        entry.backoffUntil = undefined
-        entry.updatedAt = this.#now()
-        entry.reason = 'another upgrade is already in progress for this node'
-        this.#scheduleTimer(entry, this.#busyPollMs)
-        this.#deps.log(
-          `[node-auto-upgrade] node=${nodeId} status=pending target=${targetVersion} retryMs=${this.#busyPollMs} reason="${entry.reason}"`,
-        )
-        this.#deps.publishNodeChanged(nodeId)
+        this.#park(nodeId, targetVersion, UPGRADE_IN_FLIGHT_REASON, this.#busyPollMs)
         return
       }
 
@@ -594,8 +540,7 @@ export class NodeAutoUpgradeCoordinator {
         isStrictSemver(latestConn.version) &&
         compareStrictSemver(latestConn.version, targetVersion) >= 0
       ) {
-        this.#clearTimer(entry)
-        this.#entries.delete(nodeId)
+        this.#drop(nodeId)
         this.#deps.log(
           `[node-auto-upgrade] node=${nodeId} status=converged version=${latestConn.version} target=${targetVersion}`,
         )
@@ -605,39 +550,25 @@ export class NodeAutoUpgradeCoordinator {
 
       // Recoverable failure: bounded exponential backoff while online (preserved across disconnects);
       // notify once only when all automatic retries are exhausted.
-      const exhausted = entry.attempts >= this.#maxAttempts
-      entry.status = 'failed'
-      entry.exhausted = exhausted
-      entry.updatedAt = this.#now()
-      entry.reason = message
-      if (exhausted) {
-        this.#clearTimer(entry)
-        entry.nextRetryAt = undefined
-        entry.backoffUntil = undefined
+      this.#transition(entry, 'failed', message)
+      if (entry.attempts >= this.#maxAttempts) {
+        entry.exhausted = true
         this.#deps.log(
           `[node-auto-upgrade] node=${nodeId} status=failed exhausted=true target=${targetVersion} attempt=${entry.attempts}/${this.#maxAttempts} reason="${message}"`,
         )
         this.#deps.publishNodeChanged(nodeId)
-        if (!entry.notifiedTerminal) {
-          entry.notifiedTerminal = true
-          this.#deps.publishNotification({
-            level: 'warning',
-            title: `Auto-upgrade failed for node ${nodeId}`,
-            body: `${message} (stopped after ${entry.attempts} attempts; check the node environment or run a manual upgrade)`,
-            view: `nodes:${nodeId}`,
-          })
-        }
+        this.#notifyTerminal(
+          entry,
+          'warning',
+          `Auto-upgrade failed for node ${nodeId}`,
+          `${message} (stopped after ${entry.attempts} attempts; check the node environment or run a manual upgrade)`,
+        )
         return
       }
 
       const backoffMs = Math.min(this.#retryMaxMs, this.#retryBaseMs * Math.pow(2, Math.min(entry.attempts - 1, 10)))
       entry.backoffUntil = this.#now() + backoffMs
-      if (latestConn !== undefined) {
-        this.#scheduleTimer(entry, backoffMs)
-      } else {
-        this.#clearTimer(entry)
-        entry.nextRetryAt = undefined
-      }
+      if (latestConn !== undefined) this.#scheduleTimer(entry, backoffMs)
       this.#deps.log(
         `[node-auto-upgrade] node=${nodeId} status=failed target=${targetVersion} attempt=${entry.attempts}/${this.#maxAttempts} retryMs=${latestConn !== undefined ? backoffMs : 'after-backoff-on-reconnect'} reason="${message}"`,
       )
