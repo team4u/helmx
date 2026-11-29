@@ -119,6 +119,9 @@ export const PANEL_EMPTY_HINT = L(
   'Send /skill:swarm <task> in a top-level conversation to start one.',
   '在顶层对话发送 /skill:swarm <任务> 即可发起协同。',
 )
+export const PANEL_GROUP_SWITCH_ARIA = L('Switch swarm group', '切换协同编组')
+export const PANEL_GROUP_STATUS_ACTIVE = L('Active', '进行中')
+export const PANEL_GROUP_STATUS_CLOSED = L('Closed', '已结单')
 export const PANEL_OBJECTIVE = L('Objective', '协同目标')
 export const PANEL_MEMBERS_TITLE = L('Members', '成员')
 export const PANEL_ACTIVITY_TITLE = L('Recent activity', '最近动态')
