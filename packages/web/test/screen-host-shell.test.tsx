@@ -99,6 +99,18 @@ describe("screen-host-shell", () => {
     const warnBox = host?.querySelector('.callout.callout-warn')
     assert.ok(warnBox, '缺失插件视图时应渲染 .callout.callout-warn')
     assert.ok(host?.querySelector('.screen-host-body[data-screen-host="true"]'), '缺失插件视图也位于单一 .screen-host-body 舞台容器内')
+    // 缺失视图与已注册视图复用同一共享 ScreenFrame 外壳（与 <Screen topbar> 五大中心同骨架）
+    const missingPane = host?.querySelector<HTMLElement>('.helmx-pane.screen-pane')
+    assert.ok(missingPane, '缺失视图也挂 .helmx-pane.screen-pane')
+    assert.deepEqual(
+      [...missingPane.children].map((el) => el.className),
+      ['pane-topbar', 'screen-host-body'],
+      '缺失视图外壳骨架：顶栏 → 滚动舞台（无工具栏槽）',
+    )
+    assert.ok(missingPane.querySelector('.pane-topbar .pane-title-group svg') !== null, '缺失视图顶栏带告警图标')
+    assert.ok(missingPane.querySelector('.pane-topbar .pane-actions .split-toggle-btn') !== null, '分屏按钮仍位于顶栏动作区')
+    assert.ok(missingPane.querySelector('.pane-actions-slot') === null, '缺失视图不渲染动作槽')
+    assert.ok(warnBox.parentElement === missingPane.querySelector('.screen-host-body'), 'warn 原语直接位于滚动舞台内')
     assert.ok(host?.querySelector('.timeline-scroll') === null, 'ScreenHost 不再借穿会话专用 .timeline-scroll')
     assert.ok(host?.querySelector('.timeline-inner') === null, 'ScreenHost 不再借穿会话专用 .timeline-inner')
 
@@ -166,6 +178,11 @@ describe("screen-host-shell", () => {
     const stage = host?.querySelector<HTMLElement>('.screen-host-body[data-screen-host="true"]')
     assert.ok(topbar, 'ScreenHost 应保留唯一宿主顶栏 .pane-topbar')
     assert.ok(stage, 'ScreenHost 应渲染单一滚动舞台 .screen-host-body[data-screen-host="true"]')
+    assert.deepEqual(
+      [...host!.querySelector<HTMLElement>('.helmx-pane.screen-pane')!.children].map((el) => el.className),
+      ['pane-topbar', 'screen-host-toolbar-slot', 'screen-host-body'],
+      '已注册视图外壳骨架：顶栏 → 工具栏槽 → 滚动舞台（与 <Screen topbar> 五大中心同骨架）',
+    )
     assert.ok(host?.querySelector('.timeline-scroll') === null, 'ScreenHost 不再嵌套 .timeline-scroll')
     assert.ok(host?.querySelector('.timeline-inner') === null, 'ScreenHost 不再嵌套 .timeline-inner')
     assert.ok(stage.querySelector('.screen-header') !== null, '存在 subtitle 时保留 .screen-header')
@@ -368,6 +385,15 @@ describe("screen-host-shell", () => {
       assert.ok(paneWrap !== null && paneWrap !== undefined)
       const screenPane: HTMLElement | null = paneWrap.querySelector<HTMLElement>('.helmx-pane.screen-pane')
       assert.ok(screenPane !== null, `${side} ScreenHost 应挂 .helmx-pane.screen-pane`)
+      assert.deepEqual(
+        [...screenPane.children].map((el) => el.className),
+        ['pane-topbar', 'screen-host-toolbar-slot', 'screen-host-body'],
+        `${side} 外壳骨架：顶栏 → 工具栏槽 → 滚动舞台`,
+      )
+      assert.ok(
+        screenPane.querySelector(`.pane-topbar .pane-actions > ${side === 'split' ? '.split-close-btn' : '.split-toggle-btn'}`) !== null,
+        `${side} 分屏控制位于动作槽之后的顶栏右侧`,
+      )
       const slot: HTMLElement | null = screenPane.querySelector<HTMLElement>('.screen-host-toolbar-slot')
       const body: HTMLElement | null = screenPane.querySelector<HTMLElement>('.screen-host-body[data-screen-host="true"]')
       assert.ok(slot !== null && body !== null)

@@ -224,8 +224,11 @@ export { EmptyState } from './primitives/EmptyState.js'
 export type { EmptyStateProps } from './primitives/EmptyState.js'
 export { LoadingState } from './primitives/LoadingState.js'
 export type { LoadingStateProps } from './primitives/LoadingState.js'
-export { Screen, ScreenSection, ScreenToolbar, DataTable, KvGrid } from './primitives.js'
+// ScreenFrame: host-only pane skeleton shared by <Screen topbar> and the web ScreenHost
+// (never part of plugin-facing UI_SHARED_EXPORTS, same as ScreenHostContext).
+export { Screen, ScreenFrame, ScreenSection, ScreenToolbar, DataTable, KvGrid } from './primitives.js'
 export type {
+  ScreenFrameProps,
   ScreenLayout,
   ScreenProps,
   ScreenSectionProps,

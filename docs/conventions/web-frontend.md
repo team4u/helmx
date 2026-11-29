@@ -23,6 +23,7 @@ Web 主控台基于 React 19 + Vite 6（`packages/web`），`src/styles.css` 显
 
 - **Portal 自动降级**：`Dialog` / `DetailDrawer` / `Select` / `MultiSelect` / `Popover` / `AlertDialog` / `ConfirmDialog` 在 `typeof window === 'undefined'` 或显式传入 `inline` 时跳过 DOM Portal 直出内联树；
 - **`Screen` 顶栏与工具栏槽位回落**：挂载于宿主 `ScreenHost` 时，`Screen` 经 `ScreenHostContext` 结构化省略重复标题，并将 `actions` 与 `toolbar` portal 到宿主顶栏/工具栏槽位（React 树仍留在插件内，上下文与 `data-plugin-id` 作用域保持完整）；在 SSR 或独立单测无槽位时自动退回内联渲染；
+- **单一外壳骨架（`ScreenFrame`）**：`.helmx-pane.screen-pane` > `.pane-topbar` > 工具栏 > `.screen-host-body` 这套 DOM 骨架只由 `@helmx/ui` 的宿主专用 `ScreenFrame` 渲染，`<Screen topbar>`（五大中心）与 Web `ScreenHost`（插件屏）共同组合它；禁止再手写该骨架，需要新能力时扩展 `ScreenFrame` props（不进入插件可见的 `UI_SHARED_EXPORTS`）；
 - **禁止手写定位浮层**：所有浮层与选择器必须经 Radix 封装承载 WAI-ARIA、Focus Trap、Escape 退出与遮罩隔离，禁止 `div` + `position: absolute` 拼装假弹层。
 
 ## 阅读字体阶梯与移动端视口规范
