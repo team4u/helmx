@@ -3,23 +3,16 @@
  */
 import {
   HelmxError,
+  KNOWN_PLUGIN_UI_SURFACES,
+  UI_SURFACES,
   validatePluginConfigFieldSchema,
-  type CommandSpec,
-  type ComposerCompleterSpec,
   type HelmxPluginContext,
   type HookHandler,
   type HookName,
   type HookOptions,
-  type MarkdownCodeBlockSpec,
   type PluginConfigFieldSchema,
   type PluginServiceSpec,
-  type PluginSlotContributionSpec,
-  type ScreenSpec,
-  type SettingsPanelSpec,
-  type SidebarItemSpec,
-  type TimelineRendererSpec,
-  type ToolViewSpec,
-  type WorkbenchPanelSpec,
+  type UiSurfaceMethodName,
 } from '@helmx/protocol';
 import type { Provider } from '@earendil-works/pi-ai';
 import type { HookPipeline } from './hooks.js';
@@ -208,6 +201,18 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
 
   const host = wrapHostApi(state, epoch, hostDeps);
 
+  // ctx.ui: one registration method per protocol UI_SURFACES entry. PluginUiRegistry itself is
+  // derived from that descriptor, so the loop assigns every method; the empty seed cast is the
+  // only one (each registrar accepts unknown and is structurally assignable to PluginUiRegistry).
+  const ui = {} as Record<UiSurfaceMethodName, (spec: unknown) => void>;
+  for (const surface of KNOWN_PLUGIN_UI_SURFACES) {
+    const method = UI_SURFACES[surface].method;
+    ui[method] = (spec: unknown) => {
+      assertOpen(`declare ui.${method}`);
+      uiRegistry.registerUi(pluginId, surface, spec, state.definition.clientRoot);
+    };
+  }
+
   const ctx: HelmxPluginContext = {
     pluginId,
     dataDir: state.dataDir,
@@ -347,48 +352,7 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       state.providers.push({ provider, unregister: null });
     },
 
-    ui: {
-      sidebarItem: (spec: SidebarItemSpec) => {
-        assertOpen('declare ui.sidebarItem');
-        uiRegistry.registerUi(pluginId, 'sidebar.item', spec, 'sidebarItem', state.definition.clientRoot);
-      },
-      screen: (spec: ScreenSpec) => {
-        assertOpen('declare ui.screen');
-        uiRegistry.registerUi(pluginId, 'screen', spec, 'screen', state.definition.clientRoot);
-      },
-      timelineRenderer: (spec: TimelineRendererSpec) => {
-        assertOpen('declare ui.timelineRenderer');
-        uiRegistry.registerUi(pluginId, 'timeline.renderer', spec, 'timelineRenderer', state.definition.clientRoot);
-      },
-      markdownCodeBlock: (spec: MarkdownCodeBlockSpec) => {
-        assertOpen('declare ui.markdownCodeBlock');
-        uiRegistry.registerUi(pluginId, 'markdown.codeBlock', spec, 'markdownCodeBlock', state.definition.clientRoot);
-      },
-      toolView: (spec: ToolViewSpec) => {
-        assertOpen('declare ui.toolView');
-        uiRegistry.registerUi(pluginId, 'tool.view', spec, 'toolView', state.definition.clientRoot);
-      },
-      composerCompleter: (spec: ComposerCompleterSpec) => {
-        assertOpen('declare ui.composerCompleter');
-        uiRegistry.registerUi(pluginId, 'composer.completer', spec, 'composerCompleter', state.definition.clientRoot);
-      },
-      workbenchPanel: (spec: WorkbenchPanelSpec) => {
-        assertOpen('declare ui.workbenchPanel');
-        uiRegistry.registerUi(pluginId, 'workbench.panel', spec, 'workbenchPanel', state.definition.clientRoot);
-      },
-      command: (spec: CommandSpec) => {
-        assertOpen('declare ui.command');
-        uiRegistry.registerUi(pluginId, 'commandPalette', spec, 'command', state.definition.clientRoot);
-      },
-      settingsPanel: (spec: SettingsPanelSpec) => {
-        assertOpen('declare ui.settingsPanel');
-        uiRegistry.registerUi(pluginId, 'settings.panel', spec, 'settingsPanel', state.definition.clientRoot);
-      },
-      slot: (spec: PluginSlotContributionSpec) => {
-        assertOpen('declare ui.slot');
-        uiRegistry.registerUi(pluginId, 'plugin.slot', spec, 'slot', state.definition.clientRoot);
-      },
-    },
+    ui,
 
     host,
   };

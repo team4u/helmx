@@ -2,18 +2,19 @@
  * ui-spec-validators: minimal unit tests per UI surface extracted from registerUi.
  * Each surface covers one valid declaration (does not throw) + one representative set of invalid declarations (error code assertions);
  * error codes and messages stay character-for-character consistent with pre-extraction inline rules in registerUi (equivalence refactor regression anchor).
+ * The early/late split is read from the protocol UI_SURFACES descriptor (no second phase table).
  *
  * runner: tsx --test; explicit timeout: 60_000 per test.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HelmxError, type PluginUiContribution } from '@helmx/protocol';
+import { HelmxError, UI_SURFACES, type PluginUiContribution, type UiSurfaceName } from '@helmx/protocol';
 import { validateUiSpecEarly, validateUiSpecLate, type UiSpecContext } from '../src/plugins/ui-spec-validators.js';
 
-function makeCtx(surface: string, siblings: PluginUiContribution[] = []): UiSpecContext {
+function makeCtx(surface: UiSurfaceName, siblings: PluginUiContribution[] = []): UiSpecContext {
   return {
     pluginId: 'p1',
-    fnName: 'fn',
+    fnName: UI_SURFACES[surface].method,
     surface,
     clientRoot: undefined,
     hasBuildProvider: true,
@@ -311,3 +312,4 @@ test('workbench.panel: valid badge shape passes; unknown badge keys reject', { t
     'badge only allows',
   );
 });
+

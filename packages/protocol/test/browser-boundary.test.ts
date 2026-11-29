@@ -33,6 +33,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'PLUGIN_CONFIG_FIELD_FORMATS',
     'UI_SHARED_EXPORTS',
     'PLUGIN_CLIENT_SHARED_EXPORTS',
+    'UI_SURFACES',
     'PLUGIN_UI_METHOD_NAMES',
     'KNOWN_PLUGIN_UI_SURFACES',
     'SIDEBAR_BADGE_TONES',

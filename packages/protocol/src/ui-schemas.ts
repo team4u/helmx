@@ -2,13 +2,14 @@
  * Single source of truth for server-side plugin UI spec TypeBox schemas and validation patterns.
  *
  * Every schema here is bi-directionally compile-time locked against the TypeScript interfaces in
- * `./ui.ts` (`Static<typeof Schema>` === contract slice) and consumed directly by kernel's
- * `ui-spec-validators.ts` — eliminating dual definitions between protocol and kernel.
+ * `./ui.ts` (`Static<typeof Schema>` === contract slice) and keyed by the `UI_SURFACES` surface
+ * name so kernel's `ui-spec-validators.ts` dispatch and schema lookup share one identity —
+ * eliminating dual definitions between protocol and kernel.
  *
  * Exported ONLY from `@helmx/protocol` (never from `@helmx/protocol/browser`) so browser bundles
  * do not pull in server-side TypeBox schema builders or registration validators.
  */
-import { Type, type Static } from 'typebox'
+import { Type, type Static, type TObject } from 'typebox'
 import {
   COMPOSER_COMPLETER_DOC_KINDS,
   COMPOSER_COMPLETER_TRIGGERS,
@@ -23,6 +24,7 @@ import {
   type SidebarItemSpec,
   type TimelineRendererSpec,
   type ToolViewSpec,
+  type UiSurfaceName,
   type WorkbenchPanelBadgeSpec,
   type WorkbenchPanelSpec,
 } from './ui.js'
@@ -159,21 +161,23 @@ const SidebarItemSpecSchema = Type.Object({
 })
 
 /**
- * Single source of truth of TypeBox schemas for all validated plugin UI extension surfaces.
+ * Single source of truth of TypeBox schemas for all validated plugin UI extension surfaces,
+ * keyed by the wire surface name of `UI_SURFACES` (the `satisfies` lock makes the table
+ * exhaustive: a new surface cannot ship without a schema here).
  * Kernel compiles these directly via `typebox/compile` instead of re-declaring schemas by hand.
  */
 export const UI_SPEC_SCHEMAS = Object.freeze({
-  commandPalette: CommandPaletteSpecSchema,
+  'sidebar.item': SidebarItemSpecSchema,
   screen: ScreenSpecSchema,
-  settingsPanel: SettingsPanelSpecSchema,
-  pluginSlot: PluginSlotTargetSchema,
-  timelineRenderer: TimelineRendererSpecSchema,
-  markdownCodeBlock: MarkdownCodeBlockSpecSchema,
-  toolView: ToolViewSpecSchema,
-  composerCompleter: ComposerCompleterSpecSchema,
-  workbenchPanel: WorkbenchPanelSpecSchema,
-  sidebarItem: SidebarItemSpecSchema,
-})
+  'timeline.renderer': TimelineRendererSpecSchema,
+  'markdown.codeBlock': MarkdownCodeBlockSpecSchema,
+  'tool.view': ToolViewSpecSchema,
+  'composer.completer': ComposerCompleterSpecSchema,
+  'workbench.panel': WorkbenchPanelSpecSchema,
+  commandPalette: CommandPaletteSpecSchema,
+  'settings.panel': SettingsPanelSpecSchema,
+  'plugin.slot': PluginSlotTargetSchema,
+} as const satisfies { readonly [S in UiSurfaceName]: TObject })
 
 // ---------------------------------------------------------------------------
 // Bi-directional compile-time locks against `./ui.ts` interfaces

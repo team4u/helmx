@@ -1,12 +1,14 @@
 /**
- * ui-spec-validators.ts: per-surface `registerUi` validation and two-phase dispatch table.
+ * ui-spec-validators.ts: per-surface `registerUi` validation behind one descriptor-driven dispatch.
  *
  * Mechanical shape/type/pattern/unknown-key rules compile directly from `@helmx/protocol`'s
- * single-source `UI_SPEC_SCHEMAS` and `UI_SPEC_PATTERNS` (zero schema duplication with
- * `protocol/src/ui.ts`); cross-field semantics (commandPalette slash reservations/duplicates,
- * slot two-segment split, completer exclusion, and unsafe prototype keys) remain explicit.
- * Two-phase dispatch (`validateUiSpecEarly` before scope/client checks, `validateUiSpecLate`
- * after) preserves original error precedence.
+ * single-source `UI_SPEC_SCHEMAS` (keyed by surface) and `UI_SPEC_PATTERNS` (zero schema
+ * duplication with `protocol/src/ui.ts`); cross-field semantics (commandPalette slash
+ * reservations/duplicates, slot two-segment split, completer exclusion, and unsafe prototype
+ * keys) remain explicit. `SURFACE_VALIDATORS` is exhaustive over the protocol's `UI_SURFACES`
+ * surface set and the early/late phase of each entry comes from the same descriptor — there is
+ * no second hand-maintained phase table. Two-phase dispatch (`validateUiSpecEarly` before the
+ * shared scope/client checks, `validateUiSpecLate` after) preserves original error precedence.
  */
 import type { TObject, TProperties } from 'typebox';
 import { Compile, type Validator } from 'typebox/compile';
@@ -17,10 +19,14 @@ import {
   SIDEBAR_ITEM_BADGE_FIELDS,
   UI_SPEC_PATTERNS,
   UI_SPEC_SCHEMAS,
+  UI_SURFACES,
   WORKBENCH_PANEL_BADGE_FIELDS,
   isPlainObject,
   parseNonEmptyLocalizedText,
   type PluginUiContribution,
+  type UiSurfaceMethodName,
+  type UiSurfaceName,
+  type UiSurfacePhase,
 } from '@helmx/protocol';
 
 /** Host-reserved command slash triggers (`skill:` prefix is also reserved). */
@@ -30,8 +36,10 @@ const UNSAFE_TOP_LEVEL_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 export interface UiSpecContext {
   pluginId: string;
-  fnName: string;
-  surface: string;
+  /** Wire surface name (key of protocol `UI_SURFACES`). */
+  surface: UiSurfaceName;
+  /** `ctx.ui` method bound to `surface` by `UI_SURFACES` (diagnostic label only). */
+  fnName: UiSurfaceMethodName;
   clientRoot?: string;
   hasBuildProvider: boolean;
   siblings: readonly PluginUiContribution[];
@@ -107,7 +115,7 @@ function validateOptionalDescription(
 }
 
 // ---------------------------------------------------------------------------
-// Early phase validators
+// Early-phase surfaces (commandPalette / plugin.slot)
 // ---------------------------------------------------------------------------
 
 const COMMAND_PALETTE_CHECKER = Compile(UI_SPEC_SCHEMAS.commandPalette);
@@ -186,7 +194,7 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
   }
 }
 
-const PLUGIN_SLOT_CHECKER = Compile(UI_SPEC_SCHEMAS.pluginSlot);
+const PLUGIN_SLOT_CHECKER = Compile(UI_SPEC_SCHEMAS['plugin.slot']);
 
 function validateSlotSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -225,10 +233,10 @@ function validateSlotSpec(spec: Record<string, unknown>, id: string, ctx: UiSpec
 }
 
 // ---------------------------------------------------------------------------
-// Late phase validators
+// Late-phase surfaces
 // ---------------------------------------------------------------------------
 
-const TIMELINE_RENDERER_CHECKER = Compile(UI_SPEC_SCHEMAS.timelineRenderer);
+const TIMELINE_RENDERER_CHECKER = Compile(UI_SPEC_SCHEMAS['timeline.renderer']);
 
 function validateTimelineRendererSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -240,7 +248,7 @@ function validateTimelineRendererSpec(spec: Record<string, unknown>, id: string,
   }));
 }
 
-const MARKDOWN_CODE_BLOCK_CHECKER = Compile(UI_SPEC_SCHEMAS.markdownCodeBlock);
+const MARKDOWN_CODE_BLOCK_CHECKER = Compile(UI_SPEC_SCHEMAS['markdown.codeBlock']);
 
 function validateMarkdownCodeBlockSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -262,7 +270,7 @@ function validateMarkdownCodeBlockSpec(spec: Record<string, unknown>, id: string
   }
 }
 
-const TOOL_VIEW_CHECKER = Compile(UI_SPEC_SCHEMAS.toolView);
+const TOOL_VIEW_CHECKER = Compile(UI_SPEC_SCHEMAS['tool.view']);
 
 function validateToolViewSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -284,7 +292,7 @@ function validateToolViewSpec(spec: Record<string, unknown>, id: string, ctx: Ui
   });
 }
 
-const COMPLETER_TRIGGER_AND_SOURCE_CHECKER = Compile(UI_SPEC_SCHEMAS.composerCompleter);
+const COMPLETER_TRIGGER_AND_SOURCE_CHECKER = Compile(UI_SPEC_SCHEMAS['composer.completer']);
 
 function validateComposerCompleterSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -382,7 +390,7 @@ function validateComposerCompleterSpec(spec: Record<string, unknown>, id: string
   }
 }
 
-const WORKBENCH_PANEL_CHECKER = Compile(UI_SPEC_SCHEMAS.workbenchPanel);
+const WORKBENCH_PANEL_CHECKER = Compile(UI_SPEC_SCHEMAS['workbench.panel']);
 
 function validateWorkbenchPanelSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -419,7 +427,7 @@ function validateWorkbenchPanelSpec(spec: Record<string, unknown>, id: string, c
   });
 }
 
-const SIDEBAR_ITEM_CHECKER = Compile(UI_SPEC_SCHEMAS.sidebarItem);
+const SIDEBAR_ITEM_CHECKER = Compile(UI_SPEC_SCHEMAS['sidebar.item']);
 
 function validateSidebarItemSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -478,7 +486,7 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
   }));
 }
 
-const SETTINGS_PANEL_CHECKER = Compile(UI_SPEC_SCHEMAS.settingsPanel);
+const SETTINGS_PANEL_CHECKER = Compile(UI_SPEC_SCHEMAS['settings.panel']);
 
 function validateSettingsPanelSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -490,39 +498,47 @@ function validateSettingsPanelSpec(spec: Record<string, unknown>, id: string, ct
 }
 
 // ---------------------------------------------------------------------------
-// Two-phase dispatch tables
+// Descriptor-driven dispatch: one exhaustive validator table, phase from UI_SURFACES
 // ---------------------------------------------------------------------------
 
-const EARLY_VALIDATORS: Readonly<Record<string, UiSpecValidator>> = {
-  commandPalette: validateCommandPaletteSpec,
-  'plugin.slot': validateSlotSpec,
-};
-
-const LATE_VALIDATORS: Readonly<Record<string, UiSpecValidator>> = {
+/** Dedicated per-surface checks keyed by wire surface; exhaustive over `UiSurfaceName`, so a new surface cannot ship without its validator. */
+const SURFACE_VALIDATORS: { readonly [S in UiSurfaceName]: UiSpecValidator } = {
   'sidebar.item': validateSidebarItemSpec,
   screen: validateScreenSpec,
-  'settings.panel': validateSettingsPanelSpec,
   'timeline.renderer': validateTimelineRendererSpec,
   'markdown.codeBlock': validateMarkdownCodeBlockSpec,
   'tool.view': validateToolViewSpec,
   'composer.completer': validateComposerCompleterSpec,
   'workbench.panel': validateWorkbenchPanelSpec,
+  commandPalette: validateCommandPaletteSpec,
+  'settings.panel': validateSettingsPanelSpec,
+  'plugin.slot': validateSlotSpec,
 };
 
-export function validateUiSpecEarly(
-  surface: string,
+function runSurfaceValidator(
+  phase: UiSurfacePhase,
+  surface: UiSurfaceName,
   spec: Record<string, unknown>,
   id: string,
   ctx: UiSpecContext,
 ): void {
-  EARLY_VALIDATORS[surface]?.(spec, id, ctx);
+  if (UI_SURFACES[surface].phase === phase) SURFACE_VALIDATORS[surface](spec, id, ctx);
+}
+
+export function validateUiSpecEarly(
+  surface: UiSurfaceName,
+  spec: Record<string, unknown>,
+  id: string,
+  ctx: UiSpecContext,
+): void {
+  runSurfaceValidator('early', surface, spec, id, ctx);
 }
 
 export function validateUiSpecLate(
-  surface: string,
+  surface: UiSurfaceName,
   spec: Record<string, unknown>,
   id: string,
   ctx: UiSpecContext,
 ): void {
-  LATE_VALIDATORS[surface]?.(spec, id, ctx);
+  runSurfaceValidator('late', surface, spec, id, ctx);
 }
