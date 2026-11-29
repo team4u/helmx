@@ -383,7 +383,8 @@ describe('swarm-client-interactions', () => {
       })
       const row = coordMount.host.querySelector<HTMLButtonElement>('.sw-tray-row-main')!
       assert.match(coordMount.host.textContent ?? '', /@verifier/, '展开显示在途成员')
-      assert.match(coordMount.host.textContent ?? '', /#52/, '会话编号辅助信息')
+      assert.ok(coordMount.host.querySelector('.dock-tray-row-id') === null, '不渲染无意义的 #ID 编号')
+      assert.doesNotMatch(row.textContent ?? '', /#52/, '展开行内不得展示 #conversationId')
       await act(async () => {
         row.click()
       })
@@ -482,12 +483,12 @@ describe('swarm-client-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmActiveTray：12 名并发成员展开后全量渲染、耗时右置且第 12 名成员可跳转与中止', { timeout: 60_000 }, async () => {
+  test('SwarmActiveTray：12 名并发成员展开后按 ID 固定顺序全量渲染（不置顶 blocked）、去 #ID、耗时常显且第 12 名成员可跳转与中止', { timeout: 60_000 }, async () => {
     const T0 = 1_700_000_000_000
     const NOW = T0 + 95_000
     const members = Array.from({ length: 12 }, (_, idx) => {
       const n = String(idx + 1).padStart(2, '0')
-      const isBlocked = idx === 0
+      const isBlocked = idx === 4
       return {
         name: `worker-${n}`,
         conversationId: 101 + idx,
@@ -512,10 +513,10 @@ describe('swarm-client-interactions', () => {
       ...members.map((m, idx) =>
         convSummary(m.conversationId, m.name, {
           tags: ['swarm-worker'],
-          status: idx === 0 ? 'blocked' : 'working',
+          status: idx === 4 ? 'blocked' : 'working',
           doing: `handling slice ${idx + 1}`,
           runStartedAt: m.runStartedAt,
-          ...(idx === 0 ? { pendingAskCount: 1, pendingAskSince: NOW - 15_000 } : {}),
+          ...(idx === 4 ? { pendingAskCount: 1, pendingAskSince: NOW - 15_000 } : {}),
         }),
       ),
     ]
@@ -530,7 +531,7 @@ describe('swarm-client-interactions', () => {
         createdAt: T0,
         updatedAt: NOW,
       },
-      members,
+      members: [...members].reverse(),
       posts: [],
       activeWorkingMembers: members.map((m) => m.name),
     })
@@ -548,6 +549,11 @@ describe('swarm-client-interactions', () => {
       { serverNowMs: NOW },
     )
     try {
+      assert.match(
+        trayMount.host.querySelector('.sw-tray-frontline')?.textContent ?? '',
+        /Awaiting approval: handling slice 5/,
+        '折叠态顶栏优先提示受阻成员 worker-05',
+      )
       const toggle = trayMount.host.querySelector<HTMLButtonElement>('.sw-tray-bar-toggle')!
       await act(async () => {
         toggle.click()
@@ -555,8 +561,11 @@ describe('swarm-client-interactions', () => {
 
       const rows = [...trayMount.host.querySelectorAll<HTMLElement>('.sw-tray-row')]
       assert.equal(rows.length, 12, '展开后应渲染全部 12 名并发成员')
+      assert.equal(trayMount.host.querySelectorAll('.dock-tray-row-id').length, 0, '展开行不得渲染 .dock-tray-row-id')
 
-      for (const row of rows) {
+      for (const [idx, row] of rows.entries()) {
+        const expectedName = `@worker-${String(idx + 1).padStart(2, '0')}`
+        assert.match(row.textContent ?? '', new RegExp(expectedName), `第 ${idx + 1} 行应固定为 ${expectedName}`)
         const main = row.querySelector<HTMLElement>('.sw-tray-row-main')
         const liveEl = main?.querySelector<HTMLElement>('.sw-tray-row-live') ?? null
         const elapsedEl = main?.querySelector<HTMLElement>('.sw-tray-row-elapsed') ?? null
@@ -570,6 +579,8 @@ describe('swarm-client-interactions', () => {
         const elapsedIdx = children.findIndex((el) => el.classList.contains('sw-tray-row-elapsed'))
         assert.ok(liveIdx >= 0 && elapsedIdx > liveIdx, '耗时元素必须位于实时动态之后')
       }
+      assert.equal(rows[4]!.querySelector('.sw-tray-row-elapsed-warn') !== null, true, '第 5 行的 blocked 成员留在第 5 位且耗时带 warn 色')
+      assert.ok(rows[0]!.querySelector('.sw-tray-row-elapsed-warn') === null)
 
       const twelfthRow = rows[11]!
       assert.match(twelfthRow.textContent ?? '', /@worker-12/, '第 12 行为 worker-12')

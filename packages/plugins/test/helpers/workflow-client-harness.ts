@@ -284,6 +284,7 @@ export function createWorkflowHostHarness(init: {
   pluginDocs?: Record<string, unknown>
   timelineToolCalls?: SDKTypes.TimelineToolCallsInput
   locale?: HelmxLocale
+  serverNowMs?: number
   worktreeSlots?: WorktreeSlotComponents
   onAction?: (pluginId: string, actionId: string, input: unknown) => Promise<unknown> | unknown
 }) {
@@ -355,6 +356,7 @@ export function createWorkflowHostHarness(init: {
     subscribeAuthenticated: () => noopUnsub,
     getTheme: () => 'dark',
     ...(init.locale !== undefined ? { getLocale: () => init.locale! } : {}),
+    ...(init.serverNowMs !== undefined ? { getServerNow: () => init.serverNowMs! } : {}),
     subscribePrefs: () => noopUnsub,
     getConversations: () => currentConversations,
     subscribeConversations: subscribeHost,

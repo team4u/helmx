@@ -212,6 +212,98 @@ test('WorkflowActiveTray：子树 live bash 命令透传、审批优先于 worki
   }
 })
 
+test('WorkflowActiveTray：无 #ID 噪音、常显耗时与 warn 提示、并发顺序按 ID 固定不跳动', { timeout: 60_000 }, () => {
+  const T0 = 1_700_000_000_000
+  const NOW = T0 + 45_000
+  const rootConv = makeConvSummary(1, { ownedBy: 'human' })
+  const child11 = makeConvSummary(11, { parentConversationId: 1, status: 'working', title: '子会话 11', updatedAt: T0 + 1_000 })
+  const child12 = makeConvSummary(12, { parentConversationId: 1, status: 'working', title: '核查日志', updatedAt: T0 + 30_000 })
+  const child13 = makeConvSummary(13, {
+    parentConversationId: 1,
+    status: 'blocked',
+    title: '部署确认',
+    pendingAskCount: 1,
+    pendingAskSince: NOW - 15_000,
+    updatedAt: T0 + 10_000,
+  })
+  const r11: WorkflowRunSummary = {
+    id: 'wf_11',
+    name: 'subagent',
+    conversationId: 1,
+    status: 'running',
+    kind: 'subagent',
+    createdAt: T0 + 5_000,
+    updatedAt: T0 + 5_000,
+    nodes: [{ id: 's11', kind: 'agent', status: 'running', conversationId: 11 }],
+  }
+  const r12: WorkflowRunSummary = {
+    id: 'wf_12',
+    name: '核查日志',
+    conversationId: 1,
+    status: 'running',
+    kind: 'subagent',
+    createdAt: T0 + 15_000,
+    updatedAt: T0 + 30_000,
+    nodes: [{ id: 's12', kind: 'agent', status: 'running', conversationId: 12 }],
+  }
+  const r13: WorkflowRunSummary = {
+    id: 'wf_13',
+    name: '部署确认',
+    conversationId: 1,
+    status: 'running',
+    kind: 'subagent',
+    createdAt: T0 + 25_000,
+    updatedAt: T0 + 25_000,
+    nodes: [{ id: 's13', kind: 'agent', status: 'running', conversationId: 13 }],
+  }
+
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [rootConv, child13, child12, child11],
+    runsByConversation: { 1: [r13, r12, r11] },
+    pendingAsks: [{ id: 'ask-13', conversationId: 13, title: '确认发布生产环境', fields: [], status: 'pending', createdAt: NOW - 15_000 }],
+    locale: 'zh-CN',
+    serverNowMs: NOW,
+  })
+
+  const ui = h.mountNode(e(WorkflowActiveTray, { conversation: rootConv }))
+  try {
+    // 折叠态顶栏优先提示 blocked 项审批标题，且渲染顶栏耗时
+    assert.ok(ui.container.textContent?.includes('确认发布生产环境'), '折叠态顶栏优先提示 blocked 审批')
+    const barElapsed = ui.container.querySelector('.dock-tray-bar-toggle .dock-tray-elapsed')
+    assert.ok(barElapsed !== null && (barElapsed.textContent ?? '').includes('15s'), '顶栏应渲染耗时')
+
+    const toggle = ui.container.querySelector('button[aria-expanded]') as HTMLButtonElement
+    act(() => toggle.click())
+
+    const rows = [...ui.container.querySelectorAll('.dock-tray-row')]
+    assert.equal(rows.length, 3)
+    assert.equal(ui.container.querySelectorAll('.dock-tray-row-id').length, 0, '托盘行不得渲染 .dock-tray-row-id')
+
+    const titles = rows.map((row) => row.querySelector('.dock-tray-row-title')?.textContent ?? '')
+    assert.deepEqual(titles, ['子代理', '核查日志', '部署确认'], '展开行严格按 ID 升序固定，且兜底标题不含 #11')
+
+    const elapseds = rows.map((row) => row.querySelector('.dock-tray-elapsed'))
+    assert.ok(elapseds.every((el) => el !== null && (el.textContent ?? '').trim() !== ''), '每行都必须显示耗时')
+    assert.equal(elapseds[0]!.textContent, '40s')
+    assert.equal(elapseds[1]!.textContent, '30s')
+    assert.equal(elapseds[2]!.textContent, '等待 15s')
+    assert.equal(elapseds[2]!.classList.contains('dock-tray-elapsed-warn'), true, 'blocked 行耗时应用 warn 样式')
+
+    // 推进 #12 updatedAt 并切换状态，顺序仍保持 [子代理, 核查日志, 部署确认] 不跳动
+    h.setConversations([
+      rootConv,
+      { ...child11, updatedAt: NOW + 10_000 },
+      { ...child12, status: 'blocked', pendingAskCount: 1, pendingAskSince: NOW - 5_000, updatedAt: NOW + 20_000 },
+      { ...child13, status: 'working', pendingAskCount: 0, pendingAskSince: undefined, updatedAt: NOW + 5_000 },
+    ])
+    const titlesAfter = [...ui.container.querySelectorAll('.dock-tray-row-title')].map((el) => el.textContent ?? '')
+    assert.deepEqual(titlesAfter, ['子代理', '核查日志', '部署确认'])
+  } finally {
+    ui.unmount()
+  }
+})
+
 test('SubagentToolView 后台句柄禁暴露 ~34ms、无导航目标行不可点；WorkflowWorkbenchPanel 聚焦 runId 高亮', { timeout: 60_000 }, () => {
   const rootConv = makeConvSummary(1, { ownedBy: 'human' })
   const h = createWorkflowHostHarness({

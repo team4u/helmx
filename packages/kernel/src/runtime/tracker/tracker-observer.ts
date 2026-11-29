@@ -222,6 +222,25 @@ export class TrackerObserver {
     // Queued (not yet admitted) inputs: read directly from inbox entries (mirror registered above; just backfill input metadata).
     this.inputs.adoptFromInbox(id, inboxItems)
     for (const submissionId of live.run.inputs) this.inputs.markConsumed(id, submissionId)
+    const currentMeta = this.core.store.getConv(id)
+    if (currentMeta !== undefined && currentMeta.runStartedAt === undefined) {
+      let earliestInputCreatedAt: number | undefined
+      for (const entry of loaded.entries) {
+        const data = entry.data
+        if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
+          const ts = (data as { createdAt?: unknown }).createdAt
+          if (
+            typeof ts === 'number' &&
+            Number.isFinite(ts) &&
+            ts > 0 &&
+            (earliestInputCreatedAt === undefined || ts < earliestInputCreatedAt)
+          ) {
+            earliestInputCreatedAt = ts
+          }
+        }
+      }
+      this.core.store.upsertConv({ ...currentMeta, runStartedAt: earliestInputCreatedAt ?? Date.now() })
+    }
     // Active recovered runs already appear in snapshot summaries (listConversations): seed the semantic dedupe key
     // so subsequent adopts only emit on actual status/doing transitions instead of pushing redundant working frames.
     this.summary.primeRunSummaryKey(id)
