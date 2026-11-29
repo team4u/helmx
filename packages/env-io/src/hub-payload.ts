@@ -34,6 +34,7 @@ import {
   runNpm,
   stageRelease as engineStageRelease,
   type StageExtractor,
+  type StagedRelease,
 } from './update/index.js';
 
 /** Entry types allowed on disk: npm-pack archives contain nothing else. */
@@ -207,6 +208,7 @@ export interface StagedHubRelease {
   version: string;
   releaseDir: string;
   entryPath: string;
+  /** Projected from the engine's `StagedRelease.reused`: a cached candidate was re-verified instead of freshly staged. */
   reusedCached: boolean;
 }
 
@@ -388,12 +390,6 @@ export async function stageHubRelease(options: StageHubOptions): Promise<StagedH
     return { entryPath: entryRelative };
   };
 
-  // Cache-reuse detection: the engine's StagedRelease carries no reuse flag, so snapshot the
-  // immutable candidate names under `releases/<version>/` before staging; an engine cache hit
-  // returns a pre-existing `<uuid>` candidate, a fresh stage mints a new one.
-  const versionRoot = path.join(options.root, 'releases', version);
-  const candidatesBefore = await fsp.readdir(versionRoot).catch(() => [] as string[]);
-
   const staged = await core.stageRelease(options.root, version, extractor, {
     ...(options.force ? { force: true } : {}),
   });
@@ -401,7 +397,9 @@ export async function stageHubRelease(options: StageHubOptions): Promise<StagedH
   if (entryPath === undefined) {
     throw new Error(`staged release has no "entryPath" entry (got: ${Object.keys(staged.entries).join(', ') || 'none'})`);
   }
-  const reusedCached = candidatesBefore.includes(path.basename(staged.releaseDir));
+  // The engine states cache reuse explicitly; a cached candidate gets the offline re-verification
+  // below, a freshly staged one already passed it inside the extractor.
+  const reusedCached = staged.reused;
   if (reusedCached) {
     // Cache revalidation (#92/#131): the engine's marker contract proves the candidate was
     // produced by a successful stage, but its reuse check only verifies entry existence — the
@@ -431,13 +429,16 @@ export interface HubUpdateCore {
   /** Download `<registry>/<pkg>/<version>`'s tarball after verifying its `dist.integrity` sha512 SRI. */
   downloadVerifiedTarball(registryUrl: string, pkgName: string, version: string, destPath: string, fetchImpl?: typeof fetch): Promise<void>;
   runNpm(args: readonly string[], cwd: string, timeoutMs: number): Promise<void>;
-  /** Immutable staging under `<root>/releases/<version>/` with `.complete` cache semantics. */
+  /**
+   * Immutable staging under `<root>/releases/<version>/` with `.complete` cache semantics;
+   * `reused` reports whether a cached candidate (rather than a fresh stage) was returned.
+   */
   stageRelease(
     root: string,
     version: string,
     extractor: (stagingDir: string) => Promise<Record<string, string>>,
     options?: { force?: boolean },
-  ): Promise<{ version: string; releaseDir: string; entries: Record<string, string> }>;
+  ): Promise<StagedRelease>;
 }
 
 /** Default port binding to the shared update engine in this package. */

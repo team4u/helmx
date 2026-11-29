@@ -26,7 +26,7 @@ function fakeCore(spec: { latest: string; fail?: Error }): HubUpdateCore {
     async runNpm() {},
     async stageRelease(_root: string, version: string, extractor: (dir: string) => Promise<Record<string, string>>) {
       const entries = await extractor('/fake/staging');
-      return { version, releaseDir: `/fake/releases/${version}/uuid`, entries };
+      return { version, releaseDir: `/fake/releases/${version}/uuid`, entries, reused: false };
     },
   };
 }
