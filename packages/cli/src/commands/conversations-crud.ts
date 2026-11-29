@@ -11,12 +11,12 @@ import {
   type ConversationBulkDeleteResponse,
   type ConversationSummary,
 } from '@helmx/protocol'
-import { flagValue, type FlagSpec } from '../args.js'
+import { flagValue } from '../args.js'
 import { CliError } from '../errors.js'
 import { printTableColumns } from '../output.js'
 import { formatConversationTiming } from '../timing.js'
 import { convFlags, printConversationRecord } from './conversations-shared.js'
-import { commandsFromOperations, schemaFlagsForOperation } from './from-operations.js'
+import { commandsFromOperations } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
@@ -27,6 +27,7 @@ import {
   printResult,
   resolveConversationTarget,
   resolveConversationTargets,
+  validateEnum,
   validateOutputPathFlag,
   writeDownloadedOutput,
 } from './shared.js'
@@ -60,8 +61,10 @@ const CONVERSATION_CRUD_OPERATIONS: readonly ConversationCrudOperation[] =
     CRUD_KEYS.has(op.key as ConversationCrudKey),
   )
 
-const LIST_SPEC = CONVERSATION_CRUD_OPERATIONS.find((op) => op.key === 'conversations.list')!
+const CONVERSATION_STATUSES = ['working', 'blocked', 'done', 'idle', 'error'] as const
+const CONVERSATION_OWNERSHIPS = ['human', 'helmx'] as const
 
+/** CLI-only help for the schema-derived `conversations list` flags (flag names/types stay protocol-driven). */
 const LIST_FLAG_HELP: Readonly<Record<string, string>> = {
   profile: 'filter by profileId',
   status: 'filter by status (working|blocked|done|idle|error)',
@@ -72,10 +75,56 @@ const LIST_FLAG_HELP: Readonly<Record<string, string>> = {
   parent: 'list only direct child conversations of this conversation',
 }
 
-const LIST_FLAGS: readonly FlagSpec[] = schemaFlagsForOperation(LIST_SPEC).map((flag) => ({
-  ...flag,
-  help: LIST_FLAG_HELP[flag.name] ?? flag.help,
-}))
+/**
+ * Client-side mirror of the server list-filter guards so bad flag combinations fail before any request.
+ * `--all=false` carries no meaning of its own (unlike `--top-level=false`), so it is dropped to keep the query noise-free.
+ */
+function validateConversationListInput(input: Record<string, unknown>): Record<string, unknown> {
+  const all = input.all === true
+  const topLevelOnly = input.topLevelOnly
+  const parent = input.parentConversationId as number | undefined
+  if (all && parent !== undefined) {
+    throw new CliError(
+      '--all and --parent are mutually exclusive: cannot list all conversations and filter direct children at the same time',
+      'invalid_flag_value',
+    )
+  }
+  if (topLevelOnly === true && parent !== undefined) {
+    throw new CliError(
+      '--top-level and --parent are mutually exclusive: cannot filter top-level conversations and direct children at the same time',
+      'invalid_flag_value',
+    )
+  }
+  if (topLevelOnly === true && all) {
+    throw new CliError('--top-level and --all are mutually exclusive', 'invalid_flag_value')
+  }
+  if (parent !== undefined && (!Number.isSafeInteger(parent) || parent < 1)) {
+    throw new CliError(`--parent must be a positive integer conversation ID, got "${parent}"`, 'invalid_flag_value')
+  }
+  const next: Record<string, unknown> = { ...input }
+  if (next.status !== undefined) next.status = validateEnum(next.status, CONVERSATION_STATUSES, 'status')
+  if (next.ownedBy !== undefined) next.ownedBy = validateEnum(next.ownedBy, CONVERSATION_OWNERSHIPS, 'owned-by')
+  if (input.all === false) delete next.all
+  return next
+}
+
+/** Human-mode table for `conversations list`; `--json` keeps the raw array (handled by the generic runner). */
+function printConversationListTable(ctx: CommandContext, result: unknown): void {
+  if (!Array.isArray(result)) {
+    printResult(ctx, result)
+    return
+  }
+  const list = result as ConversationSummary[]
+  const nowMs = Date.now()
+  printTableColumns(ctx.io, list, [
+    { label: 'id', value: (c) => String(c.id) },
+    { label: 'status', value: (c) => c.status ?? '' },
+    { label: 'timing', value: (c) => formatConversationTiming(c, nowMs) },
+    { label: 'profile', value: (c) => c.profileId ?? '' },
+    { label: 'node', value: (c) => c.nodeId ?? 'local' },
+    { label: 'title', value: (c) => c.title ?? '' },
+  ])
+}
 
 export function coerceOptionalConversationId(raw: string, _pos: unknown, ctx: CommandContext): number {
   if (ctx.flags.get('current') === true) {
@@ -162,11 +211,15 @@ export function conversationCrudCommands(): CommandSpec[] {
         },
       ],
     },
+    flagHelp: {
+      'conversations.list': LIST_FLAG_HELP,
+    },
     coercePositionals: {
       'conversations.get': { conversationId: coerceOptionalConversationId },
       'conversations.update': { conversationId: coerceOptionalConversationId },
     },
     validateInput: {
+      'conversations.list': validateConversationListInput,
       'conversations.get': (input, ctx) => {
         const conversationId = resolveOptionalConversationId(input, ctx)
         const limit = input.limit as number | undefined
@@ -213,6 +266,7 @@ export function conversationCrudCommands(): CommandSpec[] {
       },
     },
     formatHuman: {
+      'conversations.list': printConversationListTable,
       'conversations.get': (ctx, result) => {
         printConversationRecord(ctx, result)
       },
@@ -224,79 +278,6 @@ export function conversationCrudCommands(): CommandSpec[] {
       },
     },
     customHandlers: {
-      'conversations list': {
-        description:
-          'List conversations (GET /api/conversations; top-level human conversations by default, --owned-by helmx lists automated sessions, --all includes everything, --parent filters direct children)',
-        flags: LIST_FLAGS,
-        async run(ctx: CommandContext) {
-          assertNoExtraPositionals(ctx.positionals, 0)
-          const query = new URLSearchParams()
-          const profile = flagValue<string>(ctx.flags, 'profile')
-          const status = flagValue<string>(ctx.flags, 'status')
-          const tag = flagValue<string>(ctx.flags, 'tag')
-          const ownedBy = flagValue<string>(ctx.flags, 'owned-by')
-          const all = ctx.flags.get('all') === true
-          const topLevel = flagValue<boolean>(ctx.flags, 'top-level')
-          const parent = flagValue<number>(ctx.flags, 'parent')
-          if (all && ctx.flags.has('parent')) {
-            throw new CliError(
-              '--all and --parent are mutually exclusive: cannot list all conversations and filter direct children at the same time',
-              'invalid_flag_value',
-            )
-          }
-          if (topLevel === true && ctx.flags.has('parent')) {
-            throw new CliError(
-              '--top-level and --parent are mutually exclusive: cannot filter top-level conversations and direct children at the same time',
-              'invalid_flag_value',
-            )
-          }
-          if (topLevel === true && all) {
-            throw new CliError('--top-level and --all are mutually exclusive', 'invalid_flag_value')
-          }
-          if (parent !== undefined) {
-            if (!Number.isSafeInteger(parent) || parent < 1) {
-              throw new CliError(`--parent must be a positive integer conversation ID, got "${parent}"`, 'invalid_flag_value')
-            }
-            query.set('parent', String(parent))
-          } else if (all) {
-            query.set('all', '1')
-          }
-          if (profile !== undefined) query.set('profileId', profile)
-          if (status !== undefined) {
-            if (!['working', 'blocked', 'done', 'idle', 'error'].includes(status)) {
-              throw new CliError(`--status must be working|blocked|done|idle|error, got "${status}"`, 'invalid_flag_value')
-            }
-            query.set('status', status)
-          }
-          if (tag !== undefined) query.set('tag', tag)
-          if (ownedBy !== undefined) {
-            if (ownedBy !== 'human' && ownedBy !== 'helmx') {
-              throw new CliError(`--owned-by must be human|helmx, got "${ownedBy}"`, 'invalid_flag_value')
-            }
-            query.set('ownedBy', ownedBy)
-          }
-          if (topLevel !== undefined) {
-            query.set('topLevelOnly', topLevel ? '1' : '0')
-          }
-          const qs = query.size > 0 ? `?${query.toString()}` : ''
-          const hub = await ctx.hub()
-          const list = await hub.get<ConversationSummary[]>(`/api/conversations${qs}`)
-          if (ctx.json || !Array.isArray(list)) {
-            printResult(ctx, list)
-            return
-          }
-          const nowMs = Date.now()
-          printTableColumns(ctx.io, list, [
-            { label: 'id', value: (c) => String(c.id) },
-            { label: 'status', value: (c) => c.status ?? '' },
-            { label: 'timing', value: (c) => formatConversationTiming(c, nowMs) },
-            { label: 'profile', value: (c) => c.profileId ?? '' },
-            { label: 'node', value: (c) => c.nodeId ?? 'local' },
-            { label: 'title', value: (c) => c.title ?? '' },
-          ])
-        },
-      },
-
       'conversations entry': {
         description:
           'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',

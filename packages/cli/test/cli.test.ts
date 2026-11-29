@@ -15,19 +15,21 @@ import {
   useTempDir,
 } from './helpers/cli-harness.js'
 
-test('conversations list noise-free query contract: omits default params, --all sets all=1, --parent sets parent=<id>, rejects invalid combinations', { timeout: 60_000 }, async (t) => {
+test('conversations list (protocol-driven): omits default params, --all/--parent/--top-level map to queryParams, rejects invalid combinations client-side', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const listBody: unknown[] = []
+  // Query keys and their order come from the protocol `queryParams` declaration; booleans serialize as true/false.
   const hub = await startMockHub(
     {
       'GET /api/conversations': () => ({ body: listBody }),
-      'GET /api/conversations?all=1': () => ({ body: listBody }),
+      'GET /api/conversations?all=true': () => ({ body: listBody }),
       'GET /api/conversations?parent=3': () => ({ body: listBody }),
-      'GET /api/conversations?parent=3&profileId=worker': () => ({ body: listBody }),
+      'GET /api/conversations?profileId=worker&parent=3': () => ({ body: listBody }),
       'GET /api/conversations?ownedBy=helmx': () => ({ body: listBody }),
-      'GET /api/conversations?all=1&ownedBy=human': () => ({ body: listBody }),
-      'GET /api/conversations?topLevelOnly=1': () => ({ body: listBody }),
-      'GET /api/conversations?topLevelOnly=0': () => ({ body: listBody }),
+      'GET /api/conversations?ownedBy=human&all=true': () => ({ body: listBody }),
+      'GET /api/conversations?topLevelOnly=true': () => ({ body: listBody }),
+      'GET /api/conversations?topLevelOnly=false': () => ({ body: listBody }),
+      'GET /api/conversations?parent=3&topLevelOnly=false': () => ({ body: listBody }),
     },
     { autoRegisterCleanup: t },
   )
@@ -36,18 +38,22 @@ test('conversations list noise-free query contract: omits default params, --all 
   const top = await runCliCaptured(['conversations', 'list', '--json'], env)
   assert.equal(top.code, 0, top.err)
   assert.equal(hub.hits.at(-1)?.path, '/api/conversations')
+  // `--all=false` is the server default and is omitted rather than sent as noise
+  const allFalse = await runCliCaptured(['conversations', 'list', '--all=false', '--json'], env)
+  assert.equal(allFalse.code, 0, allFalse.err)
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations')
   // --all: requests all conversations
   const all = await runCliCaptured(['conversations', 'list', '--all', '--json'], env)
   assert.equal(all.code, 0, all.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?all=1')
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?all=true')
   // --parent: requests direct child conversations
   const parent = await runCliCaptured(['conversations', 'list', '--parent', '3', '--json'], env)
   assert.equal(parent.code, 0, parent.err)
   assert.equal(hub.hits.at(-1)?.path, '/api/conversations?parent=3')
-  // Composes with existing filters (query key order: parent before profileId, matching command implementation)
+  // Composes with existing filters (query key order follows protocol queryParams: profileId before parent)
   const combo = await runCliCaptured(['conversations', 'list', '--parent', '3', '--profile', 'worker', '--json'], env)
   assert.equal(combo.code, 0, combo.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?parent=3&profileId=worker')
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?profileId=worker&parent=3')
   // Invalid --parent: rejected client-side without sending requests
   for (const bad of ['abc', '0', '-1', '2.5']) {
     const res = await runCliCaptured(['conversations', 'list', '--parent', bad, '--json'], env)
@@ -65,23 +71,32 @@ test('conversations list noise-free query contract: omits default params, --all 
   assert.equal(hub.hits.at(-1)?.path, '/api/conversations?ownedBy=helmx')
   const allHuman = await runCliCaptured(['conversations', 'list', '--all', '--owned-by', 'human', '--json'], env)
   assert.equal(allHuman.code, 0, allHuman.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?all=1&ownedBy=human')
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?ownedBy=human&all=true')
   const badOwner = await runCliCaptured(['conversations', 'list', '--owned-by', 'bot', '--json'], env)
   assert.equal(badOwner.code, 1)
+  assert.equal(parseCliError(badOwner).code, 'invalid_flag_value')
   assert.ok(badOwner.err.includes('owned-by'), `error should mention owned-by: ${badOwner.err}`)
-  // --top-level passes topLevelOnly=1/0 and rejects mutual exclusion with --all / --parent
+  // --top-level passes topLevelOnly=true/false and rejects mutual exclusion with --all / --parent
   const topTrue = await runCliCaptured(['conversations', 'list', '--top-level', '--json'], env)
   assert.equal(topTrue.code, 0, topTrue.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?topLevelOnly=1')
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?topLevelOnly=true')
   const topFalse = await runCliCaptured(['conversations', 'list', '--top-level=false', '--json'], env)
   assert.equal(topFalse.code, 0, topFalse.err)
-  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?topLevelOnly=0')
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?topLevelOnly=false')
   const topAllConflict = await runCliCaptured(['conversations', 'list', '--top-level', '--all', '--json'], env)
   assert.equal(topAllConflict.code, 1)
   assert.ok(topAllConflict.err.includes('mutually exclusive'))
   const topParentConflict = await runCliCaptured(['conversations', 'list', '--top-level', '--parent', '3', '--json'], env)
   assert.equal(topParentConflict.code, 1)
   assert.ok(topParentConflict.err.includes('mutually exclusive'))
+  // Only an explicit `--top-level` (=true) conflicts with --parent; `--top-level=false` composes with it
+  const topFalseParent = await runCliCaptured(['conversations', 'list', '--top-level=false', '--parent', '3', '--json'], env)
+  assert.equal(topFalseParent.code, 0, topFalseParent.err)
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations?parent=3&topLevelOnly=false')
+  // The generated command accepts no positionals
+  const stray = await runCliCaptured(['conversations', 'list', 'extra', '--json'], env)
+  assert.equal(stray.code, 1)
+  assert.equal(parseCliError(stray).code, 'unexpected_positional')
 })
 
 test('thinkingLevel CLI passthrough: global default, current conversation override, and Profile merge', { timeout: 60_000 }, async (t) => {

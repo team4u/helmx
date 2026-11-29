@@ -85,6 +85,8 @@ export const CONVERSATION_CORE_OPERATIONS = [
     },
     cli: {
       command: ['conversations', 'list'],
+      description:
+        'List conversations (top-level human conversations by default; --owned-by helmx lists automated sessions, --all includes everything, --parent filters direct children)',
       flagAliases: { profileId: 'profile', parentConversationId: 'parent', topLevelOnly: 'top-level' },
     },
     action: {
