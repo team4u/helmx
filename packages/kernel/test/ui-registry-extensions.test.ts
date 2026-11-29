@@ -25,7 +25,7 @@ const CLIENT_ROOT = '/tmp/helmx-test-client-root';
 function registerCommand(ui: UiRegistry, pluginId: string, id: string, slash?: string): void {
   const spec: Record<string, unknown> = { id, title: id, actionId: 'noop' };
   if (slash !== undefined) spec.slash = slash;
-  ui.registerUi(pluginId, 'commandPalette', spec, 'command');
+  ui.registerUi(pluginId, 'commandPalette', spec);
 }
 
 test('markdown.codeBlock: validates languages shape, rejects duplicates, requires client', { timeout: 60_000 }, () => {
@@ -37,43 +37,42 @@ test('markdown.codeBlock: validates languages shape, rejects duplicates, require
     'p1',
     'markdown.codeBlock',
     { id: 'cb1', languages: ['ui', 'json-render'], priority: 5, client },
-    'markdownCodeBlock',
     CLIENT_ROOT,
   );
 
   // Empty array / non-string / invalid uppercase / duplicates all reject
   assert.throws(
-    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad1', languages: [], client }, 'markdownCodeBlock'),
+    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad1', languages: [], client }),
     isHelmxError('invalid_ui_spec'),
   );
   assert.throws(
-    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad2', languages: ['a', 1], client }, 'markdownCodeBlock'),
+    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad2', languages: ['a', 1], client }),
     isHelmxError('invalid_ui_spec'),
   );
   assert.throws(
-    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad3', languages: ['UI'], client }, 'markdownCodeBlock'),
+    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad3', languages: ['UI'], client }),
     isHelmxError('invalid_ui_spec'),
   );
   assert.throws(
-    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad4', languages: ['a', 'a'], client }, 'markdownCodeBlock'),
+    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad4', languages: ['a', 'a'], client }),
     isHelmxError('invalid_ui_spec'),
   );
   // Missing client: rejects (no declarative fallback path)
   assert.throws(
-    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad5', languages: ['a'] }, 'markdownCodeBlock'),
+    () => ui.registerUi('p1', 'markdown.codeBlock', { id: 'bad5', languages: ['a'] }),
     isHelmxError('invalid_ui_spec'),
   );
 });
 
 test('priority/order must be finite safe integers', { timeout: 60_000 }, () => {
   const ui = new UiRegistry(createPluginBuildProvider());
-  ui.registerUi('p1', 'sidebar.item', { id: 'ok1', label: 'A', priority: 10, order: -3 }, 'sidebarItem');
-  ui.registerUi('p1', 'sidebar.item', { id: 'ok2', label: 'B', priority: 0 }, 'sidebarItem');
+  ui.registerUi('p1', 'sidebar.item', { id: 'ok1', label: 'A', priority: 10, order: -3 });
+  ui.registerUi('p1', 'sidebar.item', { id: 'ok2', label: 'B', priority: 0 });
 
   for (const field of ['priority', 'order']) {
     for (const bad of [1.5, NaN, Infinity, -Infinity, '3', null]) {
       assert.throws(
-        () => ui.registerUi('p1', 'sidebar.item', { id: `bad-${field}`, label: 'B', [field]: bad }, 'sidebarItem'),
+        () => ui.registerUi('p1', 'sidebar.item', { id: `bad-${field}`, label: 'B', [field]: bad }),
         isHelmxError('invalid_ui_spec'),
         `field=${field} value=${String(bad)}`,
       );
@@ -115,22 +114,22 @@ test('commandPalette: slash format, reserved words, and intra-plugin duplicates'
   );
   // Commands must be triggerable: omitting slash and all execution tracks rejects
   assert.throws(
-    () => ui.registerUi('p1', 'commandPalette', { id: 'cmd-empty', title: 'E' }, 'command'),
+    () => ui.registerUi('p1', 'commandPalette', { id: 'cmd-empty', title: 'E' }),
     isHelmxError('invalid_ui_spec'),
   );
   // client-track command is valid; slash commands must supply an executable action (never an unexecutable suggestion)
-  ui.registerUi('p1', 'commandPalette', { id: 'cmd-client', title: 'C', client: { module: 'index.tsx', export: 'X' } }, 'command', CLIENT_ROOT);
+  ui.registerUi('p1', 'commandPalette', { id: 'cmd-client', title: 'C', client: { module: 'index.tsx', export: 'X' } }, CLIENT_ROOT);
   assert.throws(
-    () => ui.registerUi('p1', 'commandPalette', { id: 'slash-client-only', title: 'C', slash: 'client-only' }, 'command'),
+    () => ui.registerUi('p1', 'commandPalette', { id: 'slash-client-only', title: 'C', slash: 'client-only' }),
     isHelmxError('invalid_ui_spec'),
   );
   for (const actionId of ['', 5, 'bad.id']) {
     assert.throws(
-      () => ui.registerUi('p1', 'commandPalette', { id: 'bad-action', title: 'A', actionId }, 'command'),
+      () => ui.registerUi('p1', 'commandPalette', { id: 'bad-action', title: 'A', actionId }),
       isHelmxError('invalid_ui_spec'),
     );
   }
-  assert.throws(() => ui.registerUi('p1', 'screen', null, 'screen'), isHelmxError('invalid_ui_spec'));
+  assert.throws(() => ui.registerUi('p1', 'screen', null), isHelmxError('invalid_ui_spec'));
 });
 
 test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key fields', { timeout: 60_000 }, () => {
@@ -144,14 +143,14 @@ test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key field
   };
 
   // Valid: full declaration and minimal { doc, countField } both pass; other spec fields untouched.
-  ui.registerUi('p1', 'sidebar.item', { id: 'ok-full', label: 'A', badge: validBadge }, 'sidebarItem');
-  ui.registerUi('p1', 'sidebar.item', { id: 'ok-min', label: 'B', badge: { doc: 'd', countField: 'c' } }, 'sidebarItem');
-  ui.registerUi('p1', 'sidebar.item', { id: 'ok-none', label: 'C', docs: ['d1'] }, 'sidebarItem');
+  ui.registerUi('p1', 'sidebar.item', { id: 'ok-full', label: 'A', badge: validBadge });
+  ui.registerUi('p1', 'sidebar.item', { id: 'ok-min', label: 'B', badge: { doc: 'd', countField: 'c' } });
+  ui.registerUi('p1', 'sidebar.item', { id: 'ok-none', label: 'C', docs: ['d1'] });
 
   // Non-plain-object badge rejects
   for (const bad of [null, 'x', 5, [], () => {}]) {
     assert.throws(
-      () => ui.registerUi('p1', 'sidebar.item', { id: 'bad-not-obj', label: 'B', badge: bad }, 'sidebarItem'),
+      () => ui.registerUi('p1', 'sidebar.item', { id: 'bad-not-obj', label: 'B', badge: bad }),
       isHelmxError('invalid_ui_spec'),
       `badge=${JSON.stringify(bad) ?? String(bad)}`,
     );
@@ -159,13 +158,13 @@ test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key field
   // Unknown keys inside badge reject (additionalProperties: false)
   assert.throws(
     () =>
-      ui.registerUi('p1', 'sidebar.item', { id: 'bad-extra', label: 'B', badge: { doc: 'd', countField: 'c', extra: 1 } }, 'sidebarItem'),
+      ui.registerUi('p1', 'sidebar.item', { id: 'bad-extra', label: 'B', badge: { doc: 'd', countField: 'c', extra: 1 } }),
     isHelmxError('invalid_ui_spec'),
   );
   // Required fields missing / empty / non-string reject
   for (const bad of [{ countField: 'c' }, { doc: 'd' }, { doc: '', countField: 'c' }, { doc: 'd', countField: '' }, { doc: 'd', countField: 5 }]) {
     assert.throws(
-      () => ui.registerUi('p1', 'sidebar.item', { id: 'bad-fields', label: 'B', badge: bad }, 'sidebarItem'),
+      () => ui.registerUi('p1', 'sidebar.item', { id: 'bad-fields', label: 'B', badge: bad }),
       isHelmxError('invalid_ui_spec'),
       `badge=${JSON.stringify(bad)}`,
     );
@@ -174,7 +173,7 @@ test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key field
   for (const field of ['toneField', 'dotField', 'summaryField']) {
     for (const bad of ['', null, 7]) {
       assert.throws(
-        () => ui.registerUi('p1', 'sidebar.item', { id: 'bad-opt', label: 'B', badge: { doc: 'd', countField: 'c', [field]: bad } }, 'sidebarItem'),
+        () => ui.registerUi('p1', 'sidebar.item', { id: 'bad-opt', label: 'B', badge: { doc: 'd', countField: 'c', [field]: bad } }),
         isHelmxError('invalid_ui_spec'),
         `field=${field} value=${String(bad)}`,
       );
@@ -184,7 +183,7 @@ test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key field
   for (const field of ['doc', 'countField', 'toneField', 'dotField', 'summaryField']) {
     for (const unsafe of ['__proto__', 'constructor', 'prototype']) {
       assert.throws(
-        () => ui.registerUi('p1', 'sidebar.item', { id: 'bad-unsafe', label: 'B', badge: { doc: 'd', countField: 'c', [field]: unsafe } }, 'sidebarItem'),
+        () => ui.registerUi('p1', 'sidebar.item', { id: 'bad-unsafe', label: 'B', badge: { doc: 'd', countField: 'c', [field]: unsafe } }),
         isHelmxError('invalid_ui_spec'),
         `field=${field} value=${unsafe}`,
       );
@@ -197,7 +196,6 @@ test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key field
         'p1',
         'sidebar.item',
         { id: 'bad-own-key', label: 'B', badge: JSON.parse('{"doc":"d","countField":"c","__proto__":"x"}') },
-        'sidebarItem',
       ),
     isHelmxError('invalid_ui_spec'),
   );
@@ -243,7 +241,7 @@ test('inactive probe reserves no global names: disabled-by-default registrations
 
   // Intra-plugin duplicate slash is still rejected immediately at registerUi before the final check
   assert.throws(
-    () => ui.registerUi('b', 'commandPalette', { id: 'cmd2', title: 'C', slash: 'wf', actionId: 'x' }, 'command'),
+    () => ui.registerUi('b', 'commandPalette', { id: 'cmd2', title: 'C', slash: 'wf', actionId: 'x' }),
     isHelmxError('duplicate_command_slash'),
   );
 });
@@ -251,7 +249,7 @@ test('inactive probe reserves no global names: disabled-by-default registrations
 test('clear/remove releases registered names and UI declarations', { timeout: 60_000 }, () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   registerCommand(ui, 'a', 'cmd', 'wf');
-  ui.registerUi('a', 'sidebar.item', { id: 's1', label: 'S', docs: ['d1'] }, 'sidebarItem');
+  ui.registerUi('a', 'sidebar.item', { id: 's1', label: 'S', docs: ['d1'] });
 
   // clear drops all specs: other plugins may claim those names
   ui.clear('a');

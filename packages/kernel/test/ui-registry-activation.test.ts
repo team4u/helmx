@@ -85,8 +85,8 @@ test('UiRegistry: precompileClientModules caches hashes, updates on tracked reco
   writeFileSync(join(clientRoot, 'adhoc.tsx'), 'export function Adhoc() { return "adhoc" }\n')
 
   const ui = new UiRegistry(createPluginBuildProvider())
-  ui.registerUi('p1', 'screen', { id: 's1', label: 'S1', client: { module: 'index.tsx', export: 'Main' } }, 'screen', clientRoot)
-  ui.registerUi('p1', 'workbench.panel', { id: 'p1', label: 'P1', client: { module: 'index.tsx', export: 'Main' } }, 'workbenchPanel', clientRoot)
+  ui.registerUi('p1', 'screen', { id: 's1', label: 'S1', client: { module: 'index.tsx', export: 'Main' } }, clientRoot)
+  ui.registerUi('p1', 'workbench.panel', { id: 'p1', label: 'P1', client: { module: 'index.tsx', export: 'Main' } }, clientRoot)
   assert.deepEqual(ui.getDeclaredClientModules('p1'), ['index.tsx'])
 
   const lifecycle = {
@@ -125,7 +125,7 @@ test('UiRegistry: precompileClientModules caches hashes, updates on tracked reco
   // clear() and removePlugin() both discard cached hashes.
   ui.clear('p1')
   assert.equal(ui.getClientHashes('p1'), undefined)
-  ui.registerUi('p1', 'screen', { id: 's1', label: 'S1', client: { module: 'index.tsx', export: 'Main' } }, 'screen', clientRoot)
+  ui.registerUi('p1', 'screen', { id: 's1', label: 'S1', client: { module: 'index.tsx', export: 'Main' } }, clientRoot)
   await ui.precompileClientModules('p1', opts)
   assert.ok(ui.getClientHashes('p1')?.['index.tsx'])
   ui.removePlugin('p1')

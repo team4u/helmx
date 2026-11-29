@@ -3,12 +3,11 @@
  * across plugins, integrating build-port (PluginBuildProvider) module validation and artifact resolution.
  *
  * Responsibilities:
- * - Collect UI declarations for the 10 frontend extension points (`sidebar.item`, `screen`,
- *   `timeline.renderer`, `markdown.codeBlock`, `tool.view`, `composer.completer`,
- *   `workbench.panel`, `commandPalette`, `settings.panel`, and `plugin.slot`) on the unified `client.tsx` track;
+ * - Collect UI declarations for the frontend extension points of protocol `UI_SURFACES` (the
+ *   single surface descriptor: wire name, ctx.ui method and validation phase) on the unified `client.tsx` track;
  * - Run static declaration-boundary checks (id uniqueness, finite safe integer priority/order,
- *   command slash prefix & reserved names, markdown.codeBlock language table, slot target shape
- *   & required client, composer.completer exclusion, ConversationScope plain-object validation, JSON-safe fidelity);
+ *   display copy, then the per-surface validators of `ui-spec-validators.ts` dispatched by that
+ *   descriptor around the shared ConversationScope / client-reference checks, JSON-safe fidelity);
  * - Validate client.tsx dynamic component module references (assertModuleRefShape) and clientRoot containment;
  * - Resolve compiled client module artifacts with strict lifecycle & epoch verification (preventing stale artifacts
  *   from deactivated or cycled plugins);
@@ -20,6 +19,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   HelmxError,
   PREBUILT_CLIENT_MANIFEST_FILE,
+  UI_SURFACES,
   assertModuleRefShape,
   assertPrebuiltChunkName,
   assertPrebuiltClientManifest,
@@ -32,6 +32,8 @@ import {
   type PluginUiContribution,
   type PrebuiltClientManifest,
   type PrebuiltClientModuleEntry,
+  type UiSurfaceMethodName,
+  type UiSurfaceName,
 } from '@helmx/protocol';
 import { isPlainObject } from '@helmx/protocol'
 import { assertConversationScope, jsonClone } from './shared.js'
@@ -356,13 +358,17 @@ export class UiRegistry {
     private readonly getPluginAssets?: (pluginId: string) => PluginClientAssetsLookup | undefined,
   ) {}
 
+  /**
+   * `surface` is a key of protocol `UI_SURFACES`; the `ctx.ui` method name used in diagnostics
+   * is derived from that descriptor instead of being passed again by the caller.
+   */
   registerUi(
     pluginId: string,
-    surface: string,
+    surface: UiSurfaceName,
     spec: unknown,
-    fnName: string,
     clientAssets?: string | PluginClientAssetsLookup,
   ): void {
+    const fnName: UiSurfaceMethodName = UI_SURFACES[surface].method;
     if (!isPlainObject(spec)) {
       throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.${fnName} spec must be a plain object`, 400);
     }
@@ -419,9 +425,9 @@ export class UiRegistry {
         ? (clientAssets.prebuiltClientDir ?? lifecycleAssets?.prebuiltClientDir)
         : lifecycleAssets?.prebuiltClientDir;
 
-    // Two-phase surface validation (see ui-spec-validators.ts): early checks
-    // (`commandPalette` / `plugin.slot`) run before scope and client-ref validation,
-    // while late checks run right after in exact original order.
+    // Two-phase surface validation (see ui-spec-validators.ts): the descriptor phase of
+    // the surface decides whether its dedicated checks run before (early) or right after
+    // (late) the shared scope and client-ref validation.
     const ctx: UiSpecContext = {
       pluginId,
       fnName,

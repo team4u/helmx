@@ -13,7 +13,7 @@
  *   blank copy / unsupported locale keys / non-string values rejected;
  * - `assertUiDocsRegistered`: no longer enforces define-time doc lookups for completer doc/sessionDoc sources;
  * - `PluginHost` end-to-end: adding/removing contributions across register/enable/disable/snapshot,
- *   method count consistency (`PLUGIN_UI_METHOD_NAMES` 16 methods matching `ctx.ui`),
+ *   ctx.ui method set derived from the protocol `UI_SURFACES` descriptor (one unique method per surface),
  *   same-plugin action binding checks (`idempotent` / missing action / async later registration),
  *   and cross-plugin action references (validated on target enable without blocking valid registration order).
  */
@@ -21,9 +21,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   HelmxError,
+  KNOWN_PLUGIN_UI_SURFACES,
   PLUGIN_UI_METHOD_NAMES,
+  UI_SURFACES,
   type PluginDefinition,
   type PluginActionSpec,
+  type UiSurfaceName,
 } from '@helmx/protocol';
 import { UiRegistry } from '../src/plugins/ui-registry.js';
 import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js';
@@ -39,7 +42,7 @@ const isHelmxError = (code: string) => (err: unknown): boolean => err instanceof
 
 /** Helper to register a minimal valid completer declaration. */
 function registerCompleter(ui: UiRegistry, pluginId: string, id: string, source: Record<string, unknown>): void {
-  ui.registerUi(pluginId, 'composer.completer', { id, label: id, trigger: '@', source }, 'composerCompleter');
+  ui.registerUi(pluginId, 'composer.completer', { id, label: id, trigger: '@', source });
 }
 
 test('composerCompleter: disallowed client track, trigger allowlist, and source shape validation', { timeout: 60_000 }, () => {
@@ -55,7 +58,7 @@ test('composerCompleter: disallowed client track, trigger allowlist, and source 
 
   // label required and non-empty
   assert.throws(
-    () => ui.registerUi('p1', 'composer.completer', { id: 'bad-label', trigger: '@', source: { kind: 'action', actionId: 'x' } }, 'composerCompleter'),
+    () => ui.registerUi('p1', 'composer.completer', { id: 'bad-label', trigger: '@', source: { kind: 'action', actionId: 'x' } }),
     isHelmxError('invalid_ui_spec'),
   );
 
@@ -68,7 +71,7 @@ test('composerCompleter: disallowed client track, trigger allowlist, and source 
         trigger: '@',
         source: { kind: 'action', actionId: 'x' },
         client: { module: 'x.tsx', export: 'X' },
-      }, 'composerCompleter'),
+      }),
     isHelmxError('invalid_ui_spec'),
     'client track should be rejected',
   );
@@ -86,7 +89,7 @@ test('composerCompleter: doc/sessionDoc sources still enforce safe source shape 
         label: 'x',
         trigger: '@',
         source: { kind: 'doc', name: 'items', itemsField: '__proto__' },
-      }, 'composerCompleter'),
+      }),
     isHelmxError('invalid_ui_spec'),
   );
 });
@@ -102,13 +105,12 @@ test('plugin.slot: requires client reference, clientRoot, valid relative module 
     'p1',
     'plugin.slot',
     { id: 'slot-ok', target: 'owner/panel', client: { module: 'slot.tsx', export: 'SlotPanel' } },
-    'slot',
     '/tmp/client-root',
   );
   assert.equal(ui.listUi().length, 1);
 
   assert.throws(
-    () => ui.registerUi('p1', 'plugin.slot', { id: 'no-client', target: 'owner/panel' }, 'slot', '/tmp/client-root'),
+    () => ui.registerUi('p1', 'plugin.slot', { id: 'no-client', target: 'owner/panel' }, '/tmp/client-root'),
     isHelmxError('invalid_ui_spec'),
   );
   assert.throws(
@@ -117,7 +119,6 @@ test('plugin.slot: requires client reference, clientRoot, valid relative module 
         'p1',
         'plugin.slot',
         { id: 'no-root', target: 'owner/panel', client: { module: 'slot.tsx', export: 'SlotPanel' } },
-        'slot',
       ),
     isHelmxError('invalid_ui_spec'),
   );
@@ -127,7 +128,6 @@ test('plugin.slot: requires client reference, clientRoot, valid relative module 
         'p1',
         'plugin.slot',
         { id: 'escape', target: 'owner/panel', client: { module: '../escape.tsx', export: 'SlotPanel' } },
-        'slot',
         '/tmp/client-root',
       ),
     isHelmxError('invalid_client_module'),
@@ -140,7 +140,6 @@ test('plugin.slot: requires client reference, clientRoot, valid relative module 
         'p1',
         'plugin.slot',
         { id: 'no-builder', target: 'owner/panel', client: { module: 'slot.tsx', export: 'SlotPanel' } },
-        'slot',
         '/tmp/client-root',
       ),
     isHelmxError('unsupported_client_build'),
@@ -156,13 +155,15 @@ test('display copy fields: one registerUi guard covers label/title/description o
   const badCopy: unknown[] = [
     '', '   ', 42, true, null, [], { fr: 'x' }, { 'zh-cn': 'x' }, { en: 1 }, { en: '' }, { en: 'Hi', 'zh-CN': ' ' },
   ];
-  const expectDisplayCopyThrow = (run: () => void, field: string): void => {
+  // Diagnostics name the ctx.ui method derived from the UI_SURFACES descriptor of the surface.
+  const expectDisplayCopyThrow = (run: () => void, surface: UiSurfaceName, field: string): void => {
+    const fnName = UI_SURFACES[surface].method;
     assert.throws(run, (err: unknown) => {
       if (!(err instanceof HelmxError)) return false;
       assert.equal(err.code, 'invalid_ui_spec');
       assert.ok(
-        err.message.includes(`${field} must be display copy`),
-        `message should locate display field ${field}: ${err.message}`,
+        err.message.includes(`ui.${fnName}  ${field} must be display copy`),
+        `message should locate ui.${fnName} display field ${field}: ${err.message}`,
       );
       return true;
     });
@@ -175,23 +176,20 @@ test('display copy fields: one registerUi guard covers label/title/description o
     'p1',
     'sidebar.item',
     { id: 'nav', label: { en: 'Work', 'zh-CN': '工作' }, title: { en: 'Workbench', 'zh-CN': '工作台' } },
-    'sidebarItem',
   );
   ui.registerUi(
     'p1',
     'commandPalette',
     { id: 'cmd', title: { en: 'New', 'zh-CN': '新建' }, description: { en: 'Create', 'zh-CN': '创建' }, actionId: 'new' },
-    'command',
   );
-  ui.registerUi('p1', 'workbench.panel', { id: 'panel', label: { en: 'Stats', 'zh-CN': '统计' } }, 'workbenchPanel');
-  ui.registerUi('p1', 'settings.panel', { id: 'settings', label: { en: 'Settings', 'zh-CN': '设置' } }, 'settingsPanel');
+  ui.registerUi('p1', 'workbench.panel', { id: 'panel', label: { en: 'Stats', 'zh-CN': '统计' } });
+  ui.registerUi('p1', 'settings.panel', { id: 'settings', label: { en: 'Settings', 'zh-CN': '设置' } });
   ui.registerUi(
     'p1',
     'composer.completer',
     { id: 'at', label: { en: 'Mention', 'zh-CN': '提及' }, trigger: '@', source: { kind: 'action', actionId: 'complete' } },
-    'composerCompleter',
   );
-  ui.registerUi('p1', 'timeline.renderer', { id: 'render', title: { en: 'Custom', 'zh-CN': '自定义' } }, 'timelineRenderer');
+  ui.registerUi('p1', 'timeline.renderer', { id: 'render', title: { en: 'Custom', 'zh-CN': '自定义' } });
   ui.registerUi(
     'p1',
     'plugin.slot',
@@ -201,7 +199,6 @@ test('display copy fields: one registerUi guard covers label/title/description o
       title: { en: 'Extra', 'zh-CN': '扩展' },
       client: { module: 'slot.tsx', export: 'SlotView' },
     },
-    'slot',
     '/tmp/client-root',
   );
   assert.equal(ui.listUi().length, 7);
@@ -214,25 +211,16 @@ test('display copy fields: one registerUi guard covers label/title/description o
 
   // rejected: label — on label-bearing surfaces and on a surface without any dedicated
   // label validator (timeline.renderer), proving the guard is one place for all surfaces.
-  for (const [surface, fnName] of [
-    ['sidebar.item', 'sidebarItem'],
-    ['screen', 'screen'],
-    ['settings.panel', 'settingsPanel'],
-    ['workbench.panel', 'workbenchPanel'],
-    ['timeline.renderer', 'timelineRenderer'],
-  ] as const) {
+  for (const surface of ['sidebar.item', 'screen', 'settings.panel', 'workbench.panel', 'timeline.renderer'] as const) {
     for (const value of badCopy) {
-      expectDisplayCopyThrow(() => ui.registerUi('p1', surface, { id: 'bad', label: value }, fnName), 'label');
+      expectDisplayCopyThrow(() => ui.registerUi('p1', surface, { id: 'bad', label: value }), surface, 'label');
     }
   }
 
   // rejected: title — base UiSpecBase field covered by the same guard
-  for (const [surface, fnName] of [
-    ['timeline.renderer', 'timelineRenderer'],
-    ['sidebar.item', 'sidebarItem'],
-  ] as const) {
+  for (const surface of ['timeline.renderer', 'sidebar.item'] as const) {
     for (const value of badCopy) {
-      expectDisplayCopyThrow(() => ui.registerUi('p1', surface, { id: 'bad', title: value }, fnName), 'title');
+      expectDisplayCopyThrow(() => ui.registerUi('p1', surface, { id: 'bad', title: value }), surface, 'title');
     }
   }
 
@@ -240,11 +228,13 @@ test('display copy fields: one registerUi guard covers label/title/description o
   // whose type does not declare it (runtime boundary cannot trust static optionality).
   for (const value of badCopy) {
     expectDisplayCopyThrow(
-      () => ui.registerUi('p1', 'commandPalette', { id: 'bad', actionId: 'new', description: value }, 'command'),
+      () => ui.registerUi('p1', 'commandPalette', { id: 'bad', actionId: 'new', description: value }),
+      'commandPalette',
       'description',
     );
     expectDisplayCopyThrow(
-      () => ui.registerUi('p1', 'workbench.panel', { id: 'bad', label: 'ok', description: value }, 'workbenchPanel'),
+      () => ui.registerUi('p1', 'workbench.panel', { id: 'bad', label: 'ok', description: value }),
+      'workbench.panel',
       'description',
     );
   }
@@ -331,11 +321,14 @@ const noopAction = (id: string, extra: Partial<PluginActionSpec<unknown, unknown
   ...extra,
 });
 
-test('host: new contracts preserve contributions across register/disable/enable and method count matches protocol', { timeout: 60_000 }, async () => {
+test('host: new contracts preserve contributions across register/disable/enable and ctx.ui methods derive from UI_SURFACES', { timeout: 60_000 }, async () => {
   const { host, dataDir } = await createHost();
+  // definePlugin runs on register and again on enable: both must expose the same method set.
+  const ctxUiMethods = new Set<string>();
   const plugin: PluginDefinition = {
     id: 'test:contracts',
     definePlugin(ctx) {
+      for (const method of Object.keys(ctx.ui)) ctxUiMethods.add(method);
       ctx.doc('items', { entries: [] }, { public: true });
       ctx.sessionDoc('ctx-items', { list: [] }, { public: true });
       ctx.action(noopAction('complete', { idempotent: true }));
@@ -376,11 +369,16 @@ test('host: new contracts preserve contributions across register/disable/enable 
     await host.enable('test:contracts');
     assert.equal(host.listUi().length, 3);
 
-    // Method count parity: single source of truth in protocol has 10 methods matching ctx.ui
+    // ctx.ui is generated from the UI_SURFACES descriptor: exactly one method per surface,
+    // method names unique, and every method bound to its own wire surface.
+    assert.deepEqual([...ctxUiMethods].sort(), [...PLUGIN_UI_METHOD_NAMES].sort());
+    assert.equal(new Set(PLUGIN_UI_METHOD_NAMES).size, KNOWN_PLUGIN_UI_SURFACES.length);
     assert.equal(PLUGIN_UI_METHOD_NAMES.length, 10);
     assert.ok(PLUGIN_UI_METHOD_NAMES.includes('markdownCodeBlock' as const));
     assert.ok(PLUGIN_UI_METHOD_NAMES.includes('composerCompleter' as const));
     assert.ok(PLUGIN_UI_METHOD_NAMES.includes('slot' as const));
+    assert.equal(UI_SURFACES['commandPalette'].method, 'command');
+    assert.equal(UI_SURFACES['plugin.slot'].phase, 'early');
   } finally {
     await host.dispose();
     await cleanupDir(dataDir);
