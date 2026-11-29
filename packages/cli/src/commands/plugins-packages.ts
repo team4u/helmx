@@ -10,19 +10,13 @@ import {
   type PluginUpdateResult,
 } from '@helmx/protocol'
 import { CliError } from '../errors.js'
-import { schemaFlagsForOperation, type CoreCliCustomCommandHandler } from './from-operations.js'
+import type { CoreCliCustomCommandHandler } from './from-operations.js'
+import { schemaFlag } from './schema-flag-overrides.js'
 import type { CommandContext } from './shared.js'
 import { assertNoExtraPositionals, printResult, requirePositional } from './shared.js'
 
 const PLUGIN_INSTALL_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.install')!
-const INSTALL_SCHEMA_FLAGS = new Map(
-  schemaFlagsForOperation(PLUGIN_INSTALL_SPEC).map((flag) => [flag.name, flag] as const),
-)
-
 const PLUGIN_UPDATE_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.update')!
-const UPDATE_SCHEMA_FLAGS = new Map(
-  schemaFlagsForOperation(PLUGIN_UPDATE_SPEC).map((flag) => [flag.name, flag] as const),
-)
 
 /**
  * Destructive removal confirmation (routes exclusively through `ctx.io`):
@@ -57,10 +51,9 @@ export function pluginPackageCustomHandlers(): Record<string, CoreCliCustomComma
       description:
         'Install and register an external plugin package from npm/git/local path (POST /api/plugins/install; disabled by default unless --enable; reinstalling the same canonical local directory performs an idempotent hot update preserving ctx.doc data). source is resolved on the Hub host; enabled plugins run trusted code in-process with no sandbox',
       flags: [
-        {
-          ...(INSTALL_SCHEMA_FLAGS.get('enable') ?? { name: 'enable', type: 'boolean' as const }),
+        schemaFlag(PLUGIN_INSTALL_SPEC, 'enable', {
           help: 'enable immediately after install (registered as disabled by default)',
-        },
+        }),
       ],
       positional: '<source>',
       async run(ctx: CommandContext) {
@@ -119,10 +112,9 @@ export function pluginPackageCustomHandlers(): Record<string, CoreCliCustomComma
           type: 'boolean',
           help: 'update all managed external plugins sequentially (mutually exclusive with <id> and --source)',
         },
-        {
-          ...(UPDATE_SCHEMA_FLAGS.get('source') ?? { name: 'source', type: 'string' as const }),
+        schemaFlag(PLUGIN_UPDATE_SPEC, 'source', {
           help: 'optional new package source to switch/upgrade to while preserving plugin data (single plugin only)',
-        },
+        }),
       ],
       positional: '[<id>]',
       async run(ctx: CommandContext) {

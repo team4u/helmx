@@ -14,7 +14,8 @@ import {
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { resolveDisplayString } from '../output.js'
-import { commandsFromOperations, schemaFlagsForOperation } from './from-operations.js'
+import { commandsFromOperations } from './from-operations.js'
+import { schemaFlag } from './schema-flag-overrides.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { printResult, resolveConversationTarget } from './shared.js'
 
@@ -40,35 +41,21 @@ const SEARCH_FLAG_HELP: Readonly<Record<string, string>> = {
   'max-per-conversation': 'maximum number of hits per conversation (1-20)',
 }
 
-const SEARCH_FLAG_BY_NAME = new Map(
-  schemaFlagsForOperation(SEARCH_SPEC).map((flag) => [flag.name, flag] as const),
-)
-
-const SEARCH_FLAGS: readonly FlagSpec[] = [
-  'profile',
-  'owned-by',
-  'top-level',
-  'limit',
-  'max-per-conversation',
-].map((name) => {
-  const base = SEARCH_FLAG_BY_NAME.get(name)!
-  return { ...base, help: SEARCH_FLAG_HELP[name] ?? base.help }
-})
+/** Protocol-derived search flags in help-table order; only the help text is CLI-local. */
+const SEARCH_FLAGS: readonly FlagSpec[] = (
+  ['profile', 'owned-by', 'top-level', 'limit', 'max-per-conversation'] as const
+).map((name) => schemaFlag(SEARCH_SPEC, name, { help: SEARCH_FLAG_HELP[name] }))
 
 const OMNIBOX_SPEC = OMNIBOX_CORE_OPERATIONS[0]!
-const OMNIBOX_FLAG_BY_NAME = new Map(
-  schemaFlagsForOperation(OMNIBOX_SPEC).map((flag) => [flag.name, flag] as const),
-)
 const OMNIBOX_FLAG_HELP: Readonly<Record<string, string>> = {
   limit: 'maximum number of hits per source (1-100; plugin hits capped at 8 per plugin)',
   locale: `preferred UI locale (${HELMX_LOCALES.join('|')})`,
   conversation: 'optional current conversation ID context (mutually exclusive with --current)',
 }
 const OMNIBOX_FLAGS: readonly FlagSpec[] = [
-  ...['limit', 'locale', 'conversation'].map((name) => {
-    const base = OMNIBOX_FLAG_BY_NAME.get(name)!
-    return { ...base, help: OMNIBOX_FLAG_HELP[name] ?? base.help }
-  }),
+  ...(['limit', 'locale', 'conversation'] as const).map((name) =>
+    schemaFlag(OMNIBOX_SPEC, name, { help: OMNIBOX_FLAG_HELP[name] }),
+  ),
   {
     name: 'current',
     type: 'boolean',

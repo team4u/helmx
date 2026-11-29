@@ -20,7 +20,8 @@ import { CliError } from '../errors.js'
 import type { Io } from '../options.js'
 import { printTableColumns, printText } from '../output.js'
 import { runWithSignalAbort, type StreamRunResult } from '../stream.js'
-import { commandsFromOperations, schemaFlagsForOperation } from './from-operations.js'
+import { commandsFromOperations } from './from-operations.js'
+import { schemaFlag } from './schema-flag-overrides.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { assertNoExtraPositionals, printResult, requirePositional } from './shared.js'
 
@@ -220,25 +221,12 @@ function requireValidForwardId(forwardId: unknown): void {
 
 const NODE_UPGRADE_SPEC = NODE_CORE_OPERATIONS.find((op) => op.key === 'nodes.upgrade')!
 
-const UPGRADE_SCHEMA_FLAGS = new Map(
-  schemaFlagsForOperation(NODE_UPGRADE_SPEC).map((flag) => [flag.name, flag] as const),
-)
-
 /** Flag specs for composite `nodes upgrade` command (schema-derived upgrade flags + `--check` / `--current`). */
 const UPGRADE_FLAGS: readonly FlagSpec[] = [
   { name: 'check', type: 'boolean', help: 'check for available updates only (mutually exclusive with --version/--force)' },
-  {
-    ...(UPGRADE_SCHEMA_FLAGS.get('version') ?? { name: 'version', type: 'string' as const }),
-    help: 'target version (strict SemVer, optional v prefix; defaults to latest)',
-  },
-  {
-    ...(UPGRADE_SCHEMA_FLAGS.get('registry') ?? { name: 'registry', type: 'string' as const }),
-    help: 'npm registry URL (http/https)',
-  },
-  {
-    ...(UPGRADE_SCHEMA_FLAGS.get('force') ?? { name: 'force', type: 'boolean' as const }),
-    help: 'force upgrade (ignore canary quarantine; mutually exclusive with --check)',
-  },
+  schemaFlag(NODE_UPGRADE_SPEC, 'version', { help: 'target version (strict SemVer, optional v prefix; defaults to latest)' }),
+  schemaFlag(NODE_UPGRADE_SPEC, 'registry', { help: 'npm registry URL (http/https)' }),
+  schemaFlag(NODE_UPGRADE_SPEC, 'force', { help: 'force upgrade (ignore canary quarantine; mutually exclusive with --check)' }),
   { name: 'current', type: 'boolean', help: 'read HELMX_NODE_ID as the target node' },
 ]
 
