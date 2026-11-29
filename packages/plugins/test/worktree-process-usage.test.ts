@@ -33,6 +33,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { createEnvFabric } from '@helmx/kernel'
 import { WorktreeAllocator } from '../src/worktree/worktree.js'
 import { createGitTemplate, type GitTemplate } from '@helmx/test-kit/git'
+import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createMemoryWorktreeKv, MemoryKvStore } from './helpers/plugin-test-env.js'
 
 let rootDir: string
@@ -105,11 +106,8 @@ function holdProcess(target: string): { pid: number; stop: () => Promise<void> }
   }
 }
 
-/**
- * 平台事实：进程占用扫描仅 Linux /proc。真实 /proc 用例按平台如实分叉：
- * 非 Linux 断言显式拒绝（不伪造 complete=true、不静默 skip）。
- */
-const PROCESS_SCAN_ON = process.platform === 'linux'
+// 平台事实（`PROCESS_SCAN_SUPPORTED`，唯一所有者 `@helmx/test-kit/node`）：进程占用扫描仅 Linux /proc。
+// 真实 /proc 用例按平台如实分叉：非 Linux 断言显式拒绝（不伪造 complete=true、不静默 skip）。
 
 /**
  * 断言真实探测的 cleanup 结算：Linux + 全可见（root）→ 正常移除；
@@ -143,7 +141,7 @@ async function allocateCleanWorktree(_name: string): Promise<{ repo: string; rec
 describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { timeout: 60_000 }, () => {
   it('子进程 cwd 占用：cleanup 显式 worktree_process_in_use（details 含 pid/进程名/引用路径；force 不可绕过）', { timeout: 60_000 }, async () => {
     const { record, allocator } = await allocateCleanWorktree('t1')
-    if (!PROCESS_SCAN_ON) {
+    if (!PROCESS_SCAN_SUPPORTED) {
       // 非 Linux：扫描显式不支持 → cleanup 拒绝（501 worktree_usage_unverifiable）。
       await assert.rejects(
         () => allocator.cleanup({ worktreeId: record.id, force: true }),
@@ -188,7 +186,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
 
   it('本进程打开 worktree 内文件的 fd：fd 占用命中；关闭 fd 后可清理', { timeout: 60_000 }, async () => {
     const { record, allocator } = await allocateCleanWorktree('t2')
-    if (!PROCESS_SCAN_ON) {
+    if (!PROCESS_SCAN_SUPPORTED) {
       await assert.rejects(
         () => allocator.cleanup({ worktreeId: record.id, force: true }),
         (err: unknown) => {
@@ -241,7 +239,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
       },
     )
     assert.ok(existsSync(join(record.path, 'draft.txt')), '拒绝时未跟踪文件不得被删')
-    if (PROCESS_SCAN_ON) {
+    if (PROCESS_SCAN_SUPPORTED) {
       // 无进程占用时 force 越过脏保护、通过进程检查 → 全可见环境正常移除；
       // 可见性不完整环境 fail-closed（expectCleanupOkOrFailClosed）。
       await expectCleanupOkOrFailClosed(() => allocator.cleanup({ worktreeId: record.id, force: true }))
@@ -579,7 +577,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
 
     // 释放持久锁后，进程 cwd 占用检查继续阻断 force 清理；进程退出后可正常移除。
     assert.equal(allocator.releaseHold(record.id, 'builtin:swarm', 'grp-proc:verifier'), true)
-    if (!PROCESS_SCAN_ON) {
+    if (!PROCESS_SCAN_SUPPORTED) {
       await assert.rejects(
         () => allocator.cleanup({ worktreeId: record.id, force: true }),
         (err: unknown) => err instanceof HelmxError && err.code === 'worktree_usage_unverifiable',

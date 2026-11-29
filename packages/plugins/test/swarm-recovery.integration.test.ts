@@ -13,6 +13,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { KernelRuntime } from '@helmx/kernel'
+import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createSwarmPlugin } from '../src/swarm.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
@@ -40,9 +41,6 @@ import {
   type BoardPost,
   type CollabGroupRecord,
 } from '../src/swarm.js'
-
-/** Process-occupancy scanning (Linux /proc only) is the only way to prove a worktree has zero usage. */
-const supportsWorktreeProcessScan = process.platform === 'linux'
 
 describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, timeout: 60_000 }, () => {
   const gitTemplate = createGitTemplate()
@@ -640,7 +638,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
       const swarmWtInspect = (await app2.kernel.plugins.invokeAction('builtin:worktree', 'inspect_worktree', {
         worktreeId: swarmOrphanWtId,
       })) as { exists: boolean; record?: { hold?: unknown } }
-      if (supportsWorktreeProcessScan) {
+      if (PROCESS_SCAN_SUPPORTED) {
         assert.equal(swarmWtInspect.exists, false, 'orphan swarm hold must be reclaimed (worktree removed)')
       } else {
         // No process-occupancy scan (Linux /proc only): cleanup fails closed, so reconcile releases
@@ -1148,7 +1146,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
       const inspect = (await kernel.plugins.invokeAction('builtin:worktree', 'inspect_worktree', {
         worktreeId: orphanWtId,
       })) as { exists: boolean; record?: { hold?: unknown } }
-      if (supportsWorktreeProcessScan) {
+      if (PROCESS_SCAN_SUPPORTED) {
         assert.equal(inspect.exists, false, 'orphan swarm worktree hold must be reclaimed during swarm.reconcile() after worktree.reconcile()')
       } else {
         // Without a process-occupancy scan cleanup fails closed: the hold is released but the directory stays.

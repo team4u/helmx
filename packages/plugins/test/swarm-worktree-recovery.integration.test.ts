@@ -11,6 +11,8 @@ import { join } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 
 import { startHub } from '@helmx/kernel'
+import { HelmxError } from '@helmx/protocol'
+import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
 import {
   createGitTemplate,
@@ -38,9 +40,6 @@ import {
   type BoardViewDoc,
   type CollabGroupRecord,
 } from '../src/swarm.js'
-
-/** Process-occupancy scanning (Linux /proc only) is the only way to prove a worktree has zero usage. */
-const supportsWorktreeProcessScan = process.platform === 'linux'
 
 describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { concurrency: 2, timeout: 60_000 }, () => {
   const gitTemplate = createGitTemplate()
@@ -189,7 +188,7 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       const inspectedAfterClose = (await app.kernel.plugins.invokeAction('builtin:worktree', 'inspect_worktree', {
         worktreeId: preCoder.worktreeId,
       })) as { exists: boolean; record?: { hold?: unknown } }
-      if (supportsWorktreeProcessScan) {
+      if (PROCESS_SCAN_SUPPORTED) {
         assert.equal(inspectedAfterClose.exists, false)
         assert.equal(closed.uncleanedWorktrees, undefined)
       } else {
@@ -400,19 +399,42 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       assert.equal(byMember.get('remote_b')?.worktreeId, workerB.worktreeId)
       assert.equal(byMember.get('remote_b')?.commitsAhead, 1)
 
-      // Clean up both retained remote worktrees cleanly via builtin:worktree
-      for (const wtId of [workerA.worktreeId, workerB.worktreeId]) {
+      // Clean up both retained remote worktrees cleanly via builtin:worktree. The remote daemon runs on this
+      // very host (it reports process.platform), so where process-occupancy scanning is unsupported the cleanup
+      // must first fail closed (501 worktree_usage_unverifiable naming the node and its platform, directory
+      // retained; force never bypasses the check) and only the documented user exit allowUnverifiedUsage: true
+      // performs the real removal and records processUsage: 'unverified'.
+      for (const [wtId, wtPath] of [
+        [workerA.worktreeId, wtPathA],
+        [workerB.worktreeId, wtPathB],
+      ] as const) {
+        const cleanupInput = { worktreeId: wtId, force: true, deleteBranch: true }
+        if (!PROCESS_SCAN_SUPPORTED) {
+          await assert.rejects(
+            () => kernel.plugins.invokeAction(WORKTREE_ID, 'cleanup_worktree', cleanupInput),
+            (err: unknown) => {
+              assert.ok(err instanceof HelmxError, 'fail-closed 清理必须抛 HelmxError')
+              assert.equal(err.code, 'worktree_usage_unverifiable', '不支持进程占用扫描的节点：force 也不绕过占用检查')
+              assert.equal(err.status, 501)
+              const details = err.details as { nodeId?: unknown; platform?: unknown; cause?: unknown }
+              assert.equal(details.nodeId, 'remote-wt-node')
+              assert.equal(details.platform, process.platform, '501 必须如实标注目标节点的平台')
+              assert.match(String(details.cause), /path_usage_not_supported/)
+              return true
+            },
+          )
+          assert.equal(existsSync(wtPath), true, 'fail-closed 拒绝时 worktree 目录不得被移除')
+        }
         const cleaned = (await kernel.plugins.invokeAction(WORKTREE_ID, 'cleanup_worktree', {
-          worktreeId: wtId,
-          force: true,
-          deleteBranch: true,
-        })) as { removed: boolean; nodeId: string; branchDeleted: boolean }
+          ...cleanupInput,
+          ...(PROCESS_SCAN_SUPPORTED ? {} : { allowUnverifiedUsage: true }),
+        })) as { removed: boolean; nodeId: string; branchDeleted: boolean; processUsage?: 'verified' | 'unverified' }
         assert.equal(cleaned.removed, true)
         assert.equal(cleaned.nodeId, 'remote-wt-node')
         assert.equal(cleaned.branchDeleted, true)
+        assert.equal(cleaned.processUsage, PROCESS_SCAN_SUPPORTED ? 'verified' : 'unverified')
+        assert.equal(existsSync(wtPath), false)
       }
-      assert.equal(existsSync(wtPathA), false)
-      assert.equal(existsSync(wtPathB), false)
     } finally {
       await daemon?.close()
       await hub?.close()
