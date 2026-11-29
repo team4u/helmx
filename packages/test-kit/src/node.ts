@@ -20,13 +20,20 @@ export interface CleanupRegistrar {
 }
 
 /**
+ * Bounded patience for Windows cleanup: handles of just-closed SQLite connections / fs watchers are released
+ * asynchronously there, so an immediate recursive delete can hit a transient EBUSY/EPERM (POSIX unlinks open files).
+ * Node retries such errors with a linear backoff; a genuinely leaked handle still exhausts the retries and fails.
+ */
+const CLEANUP_RETRIES = { maxRetries: 10, retryDelay: 100 } as const
+
+/**
  * Create an isolated temp dir synchronously and clean it up recursively when the test context
  * finishes. Compared to manual try/finally, this avoids leaking temp dirs on error paths.
  */
 export function useTempDir(t: CleanupRegistrar, prefix = 'helmx-test-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   t.after(() => {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, ...CLEANUP_RETRIES })
   })
   return dir
 }
@@ -36,9 +43,9 @@ export async function makeTempDir(prefix = 'helmx-test-'): Promise<string> {
   return mkdtemp(join(tmpdir(), prefix))
 }
 
-/** Remove a directory recursively (ignores missing paths). */
+/** Remove a directory recursively (ignores missing paths; retries transient Windows handle-release races). */
 export async function cleanupDir(dir: string): Promise<void> {
-  await rm(dir, { recursive: true, force: true })
+  await rm(dir, { recursive: true, force: true, ...CLEANUP_RETRIES })
 }
 
 const HOST_MANAGED_HELMX_ENV_UPPER: ReadonlySet<string> = new Set(

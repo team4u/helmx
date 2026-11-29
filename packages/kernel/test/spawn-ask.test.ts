@@ -18,7 +18,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { HelmxError } from '@helmx/protocol'
-import { after, before, describe, it } from 'node:test'
+import { after, afterEach, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { AskService } from '../src/runtime/asks.js'
@@ -26,7 +26,7 @@ import { assistantTextOfEntry, assistantTextOfModel } from '../src/runtime/entri
 import { runNativeSpawn, type NativeSpawnDeps } from '../src/runtime/spawn.js'
 import { readSubmissionAssistantText } from '../src/runtime/spawn-reattach.js'
 import { HelmxStore } from '../src/runtime/store.js'
-import { openHelmxDatabase } from '../src/runtime/sqlite.js'
+import { openHelmxDatabase, type HelmxDatabase } from '../src/runtime/sqlite.js'
 import { ArtifactService, SecretStash } from '../src/services/index.js'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
@@ -738,18 +738,20 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([fauxAssistantMessage('answer 1'), fauxAssistantMessage('answer 2')])
-      const marker = join(rootDir, 'gate-marker.txt')
-      // Gate runs pwd in child cwd and writes marker file to confirm cwd took effect.
+      const marker = join(rootDir, 'gate-cwd.txt')
+      // Gate reports its cwd from a real child process (host path spelling on every platform: Git Bash's `pwd` would
+      // print an MSYS path such as /tmp/..., not the Windows directory) and writes the marker relative to that cwd.
+      const gate = `'${process.execPath}' -e 'process.stdout.write(process.cwd())' > gate-cwd.txt`
       const result = await runNativeSpawn(th.deps, {
         parentConversationId: 1,
         prompt: 'x',
         cwd: rootDir,
-        gate: `pwd > "${marker}"`,
+        gate,
       } as never)
       assert.equal(result, 'answer 1')
       const { readFileSync } = await import('node:fs')
-      const pwd = readFileSync(marker, 'utf8').trim()
-      assert.equal(pwd, rootDir)
+      const gateCwd = readFileSync(marker, 'utf8')
+      assert.equal(gateCwd, rootDir, 'gate must run in request.cwd (marker written relative to that cwd)')
       // Gate failure: explicit gate_failed preserving diagnostic output.
       const err = await runNativeSpawn(th.deps, {
         parentConversationId: 1,
@@ -775,12 +777,28 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
 describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
   let service: AskService
   let store: HelmxStore
+  let database: HelmxDatabase | undefined
   let stash: SecretStash
   let events: Array<{ type: string; payload: unknown }>
   let pendingChanged: number[]
 
+  // `store.close()` only drains the write queue; the SQLite connection itself is closed by `database.close()`.
+  // Windows refuses to unlink a data directory whose state.sqlite(-wal) handles are still open (EBUSY; POSIX silently
+  // unlinks open files), so the suite-level cleanup in `after` must find every connection closed, whatever the test outcome.
+  afterEach(async () => {
+    if (database === undefined) return
+    const db = database
+    database = undefined
+    try {
+      await store.close()
+    } finally {
+      await db.close()
+    }
+  }, { timeout: 60_000 })
+
   async function openAskService(options: { validateConversation?: (id: number) => boolean } = {}): Promise<void> {
     const db = await openHelmxDatabase(join(rootDir, `ask-${Math.random().toString(36).slice(2)}`))
+    database = db
     store = new HelmxStore(db)
     await store.load()
     stash = new SecretStash()
@@ -810,7 +828,6 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     )
     const ok = await service.answerAsk(ask.id, { confirm: 'true' }, 10)
     assert.equal(ok.status, 'answered')
-    await store.close()
   })
 
   it('cancel/superseded: createAsk resolves cleanly (status distinguished, empty answers never backfill false approvals)', { timeout: 60_000 }, async () => {
@@ -838,7 +855,6 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     const superseded = await ask2Promise
     assert.equal(superseded.status, 'superseded')
     assert.deepEqual(superseded.answers, {})
-    await store.close()
   })
 
   it('answer validation: unknown field / non-string / out-of-bounds select / invalid confirm / missing required', { timeout: 60_000 }, async () => {
@@ -864,7 +880,6 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     // Valid submission passes.
     const ok = await service.answerAsk(ask.id, { agree: 'true', color: 'red', note: '' })
     assert.equal(ok.status, 'answered')
-    await store.close()
   })
 
   it('createAsk boundaries: duplicate name / invalid type / missing conversation / missing title', { timeout: 60_000 }, async () => {
@@ -919,7 +934,6 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
         }),
       (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
     )
-    await store.close()
   })
 
   it('pending asks remaining across restart: emits diagnostic notice', { timeout: 60_000 }, async () => {
@@ -941,7 +955,6 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
       'must note that ask remains pending after restart',
     )
     await service.cancelAsk(service.listAsks('pending')[0]!.id)
-    await store.close()
   })
 
   it('LocalizedText fields: bilingual title/description/labels/options persist cleanly through store', { timeout: 60_000 }, async () => {
@@ -980,7 +993,6 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     const settled = await service.answerAsk('ask-i18n-1', { decision: 'approve', feedback: 'ok' })
     assert.equal(settled.status, 'answered')
     assert.deepEqual(settled.title, { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' })
-    await store.close()
   })
 })
 
