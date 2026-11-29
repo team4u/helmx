@@ -20,7 +20,12 @@
  */
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { PluginDocLoadStatus, PluginDocState } from '@helmx/protocol/browser'
-import type { PluginSessionDocKey, PluginSessionDocState } from './host-port.js'
+import type {
+  PluginClientAuthPort,
+  PluginClientDocsPort,
+  PluginSessionDocKey,
+  PluginSessionDocState,
+} from './host-port.js'
 import { usePluginClientHost } from './host-port.js'
 import { useRequiredPluginContextBase } from './plugin-context.js'
 
@@ -35,7 +40,7 @@ export type PluginSessionDocOptions = number | { conversationId?: number; plugin
 
 /** Subscribe to a plugin public doc with honest loading / ready / error state and manual retry (explicit addressing). */
 export function usePluginDocValueState<T = unknown>(pluginId: string, docName: string): PluginDocState<T> {
-  const port = usePluginClientHost()
+  const port: PluginClientDocsPort & PluginClientAuthPort = usePluginClientHost()
   const docKey = `${pluginId}/${docName}`
   const errorKey = `doc:${docKey}`
 
@@ -132,7 +137,7 @@ export function usePluginSessionDocDiagnostics(
   docName: string,
   options?: { conversationId?: number; pluginId?: string },
 ): PluginSessionDocState {
-  const port = usePluginClientHost()
+  const port: PluginClientDocsPort = usePluginClientHost()
   const { subscribeSessionDoc, getSessionDocState } = port
   const pluginId = options?.pluginId
   const conversationId = options?.conversationId
@@ -175,7 +180,7 @@ export function usePluginSessionDocState<T = unknown>(
   conversationIdOrOptions?: PluginSessionDocOptions,
 ): PluginDocState<T> {
   const ctx = useRequiredPluginContextBase()
-  const port = usePluginClientHost()
+  const port: PluginClientDocsPort = usePluginClientHost()
   const pluginId =
     typeof conversationIdOrOptions === 'object' && conversationIdOrOptions !== null
       ? (conversationIdOrOptions.pluginId ?? ctx.pluginId)

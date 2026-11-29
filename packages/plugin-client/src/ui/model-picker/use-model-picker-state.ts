@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { MODEL_TIER_PREFIX, type HostModelEntry, type HostModelsSlice, type ModelTierCatalogEntry } from '@helmx/protocol/browser'
-import type { PluginClientHostPort } from '../../host-port.js'
+import type { PluginClientModelsPort } from '../../host-port.js'
 import {
   initialModelActiveIndex,
   stepActiveIndex,
@@ -94,7 +94,7 @@ function filterModelPickerCatalog(
 
 export interface UseModelPickerStateOptions {
   catalog: HostModelsSlice | undefined
-  host: PluginClientHostPort
+  host: PluginClientModelsPort
   copy: ModelPickerControlCopy
   fallbackPanel: HelmxPanel
   openProp: boolean | undefined

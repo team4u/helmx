@@ -19,15 +19,20 @@ import {
   type HelmxLocale,
   type PluginClientContext as PluginClientContextType,
 } from '@helmx/protocol/browser'
-import type { PluginClientHostPort } from './host-port.js'
+import type {
+  PluginClientActionPort,
+  PluginClientDocsPort,
+  PluginClientNavigationPort,
+  PluginClientPrefsPort,
+} from './host-port.js'
 
 export const PluginClientContext = createContext<PluginClientContextType | null>(null)
 
 const NOOP_UNSUBSCRIBE = (): void => {}
-const contextHostPorts = new WeakMap<PluginClientContextType, PluginClientHostPort>()
+const contextHostPorts = new WeakMap<PluginClientContextType, PluginClientPrefsPort>()
 
-/** Internal SDK helper: returns the stable host port when `ctx` was built via `createPluginClientContext`. */
-export function getContextBoundHostPort(ctx: PluginClientContextType | null): PluginClientHostPort | undefined {
+/** Internal SDK helper: returns the bound host prefs port when `ctx` was built via `createPluginClientContext`. */
+export function getContextBoundHostPort(ctx: PluginClientContextType | null): PluginClientPrefsPort | undefined {
   return ctx !== null ? contextHostPorts.get(ctx) : undefined
 }
 
@@ -170,7 +175,8 @@ export function resolveWorkbenchPanelTabId(pluginId: string, panelId?: string): 
 
 /**
  * Build the plugin-ID-bound context implementation from the host port (used
- * internally by the host PluginUiView).
+ * internally by the host PluginUiView); declares only the capability slices it
+ * reads (Prefs / Action / Navigation / Docs), never the full host port.
  * - callAction's third argument supports cross-plugin addressing (pluginId)
  *   and conversation association (conversationId);
  * - submitInput submits input to the real conversation through the host port
@@ -182,7 +188,7 @@ export function resolveWorkbenchPanelTabId(pluginId: string, panelId?: string): 
  * - composer is passed through only when the host provides it (composer slots).
  */
 export function createPluginClientContext(
-  port: PluginClientHostPort,
+  port: PluginClientPrefsPort & PluginClientActionPort & PluginClientNavigationPort & PluginClientDocsPort,
   pluginId: string,
   conversationId: number | undefined,
   composer?: ComposerController,

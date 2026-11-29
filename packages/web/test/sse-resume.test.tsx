@@ -40,6 +40,7 @@ import {
   subscribeSessionDoc,
 } from '../src/lib/session-docs.js'
 import { artifactsApi, setStoredToken } from '../src/lib/api.js'
+import { hangingEventStream } from './helpers/sse-stream.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -1735,7 +1736,15 @@ describe("sse-resume", () => {
         ownerPluginId: 'builtin:composer',
         name: 'status',
       }),
-      onFetch: (path) => {
+      onFetch: (path, init) => {
+        // sessionDoc 多路复用流与真实内核一样长期挂起（兜底 '[]' JSON 响应会立即关流，使 keep:p 的
+        // 连接态随重连退避振荡，断言只能靠时序运气命中 error===undefined 窗口）。
+        if (path.startsWith('/api/session-docs/events')) {
+          return new Response(hangingEventStream(() => {}, { signal: init?.signal ?? null }), {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        }
         if (path === '/api/plugins/hash%3Ap/client.mjs?module=index.tsx&hash=h-new') {
           return new Response(hashV2Code, { status: 200, headers: { 'x-helmx-client-hash': 'h-new' } })
         }

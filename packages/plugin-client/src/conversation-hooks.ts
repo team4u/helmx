@@ -15,7 +15,7 @@ import type {
   HostProfilesSlice,
   UsePluginsResult,
 } from '@helmx/protocol/browser'
-import { PluginClientHostContext, usePluginClientHost, type PluginClientHostPort } from './host-port.js'
+import { PluginClientHostContext, usePluginClientHost, type PluginClientClockPort } from './host-port.js'
 import { useRequiredPluginContextBase } from './plugin-context.js'
 
 const EMPTY_PLUGIN_CONFIG: Readonly<Record<string, unknown>> = Object.freeze({})
@@ -245,7 +245,7 @@ export function useConversation(
 // ---------------------------------------------------------------------------
 
 interface SharedTickerEntry {
-  source: PluginClientHostPort | null
+  source: PluginClientClockPort | null
   getServerNow: (() => number) | undefined
   notify: (now: number) => void
 }
@@ -263,7 +263,7 @@ function normalizeIntervalMs(intervalMs: number): number {
 }
 
 function sampleSharedNow(
-  source: PluginClientHostPort | null,
+  source: PluginClientClockPort | null,
   getServerNow: (() => number) | undefined,
 ): number {
   if (getServerNow === undefined) return Date.now()
@@ -277,7 +277,7 @@ function sampleSharedNow(
 
 function subscribeSharedNow(
   intervalMs: number,
-  source: PluginClientHostPort | null,
+  source: PluginClientClockPort | null,
   getServerNow: (() => number) | undefined,
   notify: (now: number) => void,
 ): () => void {
@@ -285,7 +285,7 @@ function subscribeSharedNow(
   if (!bucket) {
     const entries = new Set<SharedTickerEntry>()
     const timer = globalThis.setInterval?.(() => {
-      const samples = new Map<PluginClientHostPort | null, number>()
+      const samples = new Map<PluginClientClockPort | null, number>()
       for (const entry of [...entries]) {
         const key = entry.getServerNow !== undefined ? entry.source : null
         let now = samples.get(key)

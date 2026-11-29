@@ -10,6 +10,15 @@
  * high-frequency streaming frames (`conversationLives` token deltas) never
  * cascade context re-renders into unrelated plugins or SDK UI controls.
  *
+ * The handle is a flat composition of narrow capability ports (Auth / Prefs /
+ * Clock / Conversation / Plugins / Models / Nodes / Profiles / Docs / Action /
+ * Navigation / Render): hosts keep injecting one object, while SDK consumers
+ * (hooks, the plugin context factory) depend only on the slice they use.
+ *
+ * Every member is a stable function or static capability descriptor (never raw
+ * per-frame state fields), keeping three-state `loaded / auth / error` honesty
+ * across all slices.
+ *
  * Types and context only in this file (no component exports, Fast Refresh friendly).
  */
 import { createContext, useContext } from 'react'
@@ -75,22 +84,20 @@ export interface CodeBlockViewProps {
   language: string
 }
 
-/**
- * Reference-stable capability handle injected by the host.
- *
- * Every member is a stable function or static capability descriptor (never raw
- * per-frame state fields): SDK hooks subscribe to domain or keyed slices via
- * `useSyncExternalStore` so `conversationLives` token frames only notify
- * subscribers of that exact conversation's live stream, while keeping three-state
- * `loaded / auth / error` honesty across all slices.
- */
-export interface PluginClientHostPort {
-  // ---- Auth & UI preferences (low-frequency domains) ----
-  /** One-shot read of authentication readiness (decides whether public docs may issue the first GET). */
+// ---------------------------------------------------------------------------
+// Narrow capability ports (composed into PluginClientHostPort below)
+// ---------------------------------------------------------------------------
+
+/** Authentication readiness (decides whether public docs may issue the first GET). */
+export interface PluginClientAuthPort {
+  /** One-shot read of authentication readiness. */
   getAuthenticated(): boolean
   /** Subscribe to authentication state transitions. */
   subscribeAuthenticated(listener: () => void): () => void
+}
 
+/** Host UI preferences: theme, locale and the derived translator share one revision stream. */
+export interface PluginClientPrefsPort {
   /** One-shot read of the active host UI theme. */
   getTheme(): 'light' | 'dark'
   /**
@@ -106,16 +113,28 @@ export interface PluginClientHostPort {
   getTranslate?(): LocaleTranslator
   /** Subscribe to theme or locale revisions. */
   subscribePrefs(listener: () => void): () => void
+}
 
-  // ---- Server-aligned wall clock (optional capability) ----
-  /**
-   * One-shot read of the Hub-calibrated wall clock (`Date.now()` adjusted by the clock skew
-   * observed from SSE `snapshot` / `resumed` `serverTime`). Optional so isolated hosts and
-   * standalone tests can omit it; `useSharedNowMs` silently falls back to `Date.now()`.
-   */
+/**
+ * Server-aligned wall clock (optional capability).
+ * One-shot read of the Hub-calibrated wall clock (`Date.now()` adjusted by the clock skew
+ * observed from SSE `snapshot` / `resumed` `serverTime`). Optional so isolated hosts and
+ * standalone tests can omit it; `useSharedNowMs` silently falls back to `Date.now()`.
+ */
+export interface PluginClientClockPort {
   getServerNow?(): number
+}
 
-  // ---- Conversations & keyed per-conversation slices (SSE driven) ----
+/** Keyed host load errors (e.g. `conversation:<id>`, `doc:<pluginId>/<docName>`). */
+export interface PluginClientLoadErrorPort {
+  /** Keyed read of a host load error (undefined when none). */
+  getLoadError(key: string): string | undefined
+  /** Subscribe to revisions of a single load-error key. */
+  subscribeLoadError(key: string, listener: () => void): () => void
+}
+
+/** Conversation list, keyed per-conversation slices (SSE driven) and detail loading. */
+export interface PluginClientConversationPort extends PluginClientLoadErrorPort {
   /** One-shot read of all conversation summaries (referentially stable when unchanged). */
   getConversations(): ConversationSummary[]
   /** Subscribe to conversation summary list revisions (never fired on conversationLives token frames). */
@@ -141,12 +160,12 @@ export interface PluginClientHostPort {
   /** Subscribe to pending-approval revisions of a single conversation. */
   subscribeConversationPendingAsks(conversationId: number, listener: () => void): () => void
 
-  /** Keyed read of a host load error (e.g. `conversation:<id>`; undefined when none). */
-  getLoadError(key: string): string | undefined
-  /** Subscribe to revisions of a single load-error key. */
-  subscribeLoadError(key: string, listener: () => void): () => void
+  /** Load (or force-refetch) one conversation's detail. */
+  loadConversationDetail(conversationId: number, force?: boolean): Promise<ConversationDetail | undefined> | void
+}
 
-  // ---- Plugin registry & Screen contributions ----
+/** Plugin registry and enabled Screen contributions. */
+export interface PluginClientPluginsPort {
   /**
    * One-shot read of the host plugin summaries and enabled Screen contributions
    * (returns the same UsePluginsResult reference while neither changes; disabled
@@ -155,8 +174,10 @@ export interface PluginClientHostPort {
   getPluginsSnapshot(): UsePluginsResult
   /** Subscribe to plugin registry / UI contribution revisions. */
   subscribePlugins(listener: () => void): () => void
+}
 
-  // ---- Model catalog (optional capability; all members reference-stable across renders) ----
+/** Model catalog (optional capability; all members reference-stable across renders). */
+export interface PluginClientModelsPort {
   /**
    * One-shot read of the host model catalog slice (normalized entries plus
    * the global default chain). `undefined` = the capability is not injected
@@ -173,8 +194,10 @@ export interface PluginClientHostPort {
    * refresh; per-provider refresh errors surface verbatim in `errors`.
    */
   refreshModels?(): Promise<{ errors?: Record<string, string> }>
+}
 
-  // ---- Compute nodes catalog (optional capability; all members reference-stable across renders) ----
+/** Compute nodes catalog (optional capability; all members reference-stable across renders). */
+export interface PluginClientNodesPort {
   /**
    * One-shot read of the host compute node list slice (`GET /api/nodes` /
    * SSE `snapshot.nodes` + `node.changed`; never exposes node access tokens).
@@ -185,8 +208,10 @@ export interface PluginClientHostPort {
   getNodes?(): HostNodesSlice | undefined
   /** Subscribe to node list revisions (listener fired after getNodes() would return a new reference). */
   subscribeNodes?(listener: () => void): () => void
+}
 
-  // ---- Profile catalog (optional capability; all members reference-stable across renders) ----
+/** Profile catalog (optional capability; all members reference-stable across renders). */
+export interface PluginClientProfilesPort {
   /**
    * One-shot read of the host Profile catalog slice (`GET /api/profiles` /
    * SSE `profile.changed`; excludes `SYSTEM.md` bodies).
@@ -197,8 +222,10 @@ export interface PluginClientHostPort {
   getProfiles?(): HostProfilesSlice | undefined
   /** Subscribe to profile catalog revisions (listener fired after getProfiles() would return a new reference). */
   subscribeProfiles?(listener: () => void): () => void
+}
 
-  // ---- Plugin docs ----
+/** Plugin public docs (`${pluginId}/${docName}`) and conversation-scoped session docs. */
+export interface PluginClientDocsPort extends PluginClientLoadErrorPort {
   /** Keyed read of a plugin public doc (`${pluginId}/${docName}`; undefined when absent). */
   getPluginDocValue(docKey: string): unknown
   /** Optional existence check for a cached public doc (distinguishes unloaded from loaded). */
@@ -213,8 +240,10 @@ export interface PluginClientHostPort {
   getSessionDocState(key: PluginSessionDocKey): PluginSessionDocState
   /** Explicit manual reconnect for a conversation-scoped session doc subscription. */
   retrySessionDoc?(key: PluginSessionDocKey): void
+}
 
-  // ---- Actions, routes & input ----
+/** Plugin actions, scoped authenticated route fetch and conversation input submission. */
+export interface PluginClientActionPort {
   invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number): Promise<unknown>
   /**
    * Authenticated HTTP fetch scoped to `/api/plugins/<encodeURIComponent(pluginId)>/routes<path>`.
@@ -227,8 +256,10 @@ export interface PluginClientHostPort {
     conversationId: number,
     input: { text: string; origin: 'human' | 'agent' | 'trigger'; whenBusy?: WhenBusy },
   ): Promise<void>
+}
 
-  // ---- Navigation & notifications ----
+/** Navigation targets, drawer / artifact / workbench opening and notifications. */
+export interface PluginClientNavigationPort {
   openTarget(target: string, options?: { split?: boolean }): void
   openConversationDrawer(conversationId: number): void
   openArtifactPreview(artifactId: string, conversationId?: number): void
@@ -237,11 +268,11 @@ export interface PluginClientHostPort {
   setWorkbenchOpen(open: boolean): void
   setWorkbenchTab(tab: string): void
   notify(message: string, tone: 'info' | 'warning' | 'error', conversationId?: number): void
+}
 
-  // ---- Detail loading ----
-  loadConversationDetail(conversationId: number, force?: boolean): Promise<ConversationDetail | undefined> | void
-
-  // ---- Sub-slots (matching/ordering done by the host; cycle guard and depth limit by the SDK component) ----
+/** Host rendering capabilities: sub-slot matching/rendering and the standard Markdown / code block views. */
+export interface PluginClientRenderPort {
+  /** Sub-slots (matching/ordering done by the host; cycle guard and depth limit by the SDK component). */
   slots: {
     /** Contribution items matching the current conversation scope (priority descending, order ascending, stable sort). */
     collectItems(qualifiedName: string, conversationId: number | undefined): ReadonlyArray<PluginSlotPortItem>
@@ -257,12 +288,31 @@ export interface PluginClientHostPort {
     ): ReactNode
   }
 
-  // ---- Markdown rendering (host standard implementation: artifact links, code block extensions, streaming chunks) ----
+  /** Markdown rendering (host standard implementation: artifact links, code block extensions, streaming chunks). */
   markdown: {
     view: ComponentType<MarkdownViewProps>
     codeBlock: ComponentType<CodeBlockViewProps>
   }
 }
+
+/**
+ * Reference-stable capability handle injected by the host: the flat composition of every
+ * narrow port above, so the host injects a single object and existing host adapters keep
+ * their shape while SDK consumers narrow their declared dependencies.
+ */
+export interface PluginClientHostPort extends
+  PluginClientAuthPort,
+  PluginClientPrefsPort,
+  PluginClientClockPort,
+  PluginClientConversationPort,
+  PluginClientPluginsPort,
+  PluginClientModelsPort,
+  PluginClientNodesPort,
+  PluginClientProfilesPort,
+  PluginClientDocsPort,
+  PluginClientActionPort,
+  PluginClientNavigationPort,
+  PluginClientRenderPort {}
 
 export const PluginClientHostContext = createContext<PluginClientHostPort | null>(null)
 
