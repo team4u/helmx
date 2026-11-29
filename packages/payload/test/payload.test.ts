@@ -104,9 +104,9 @@ function runCommand(command: string, args: string[], cwd: string, timeoutMs: num
 const sha256Of = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const sha256OfBuffer = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-/** Member list of a tar archive (POSIX paths, directories included). */
+/** Member list of a tar archive (POSIX paths, directories included; the host tar may end lines with CRLF). */
 function tgzMembers(tgz: string): string[] {
-  return runCommand('tar', ['-tzf', tgz], path.dirname(tgz), 30_000).stdout.split('\n').filter(Boolean);
+  return runCommand('tar', ['-tzf', tgz], path.dirname(tgz), 30_000).stdout.split(/\r?\n/).filter(Boolean);
 }
 
 /** Raw bytes of a single archive member (checksum-grade: never text-decoded). */
@@ -350,7 +350,7 @@ test('payload layout: six tgz-only archives mirror the repo dist trees, assets p
   for (const dir of ARCHIVED_PKGS) {
     const memberList = tgzMembers(path.join(stagingDir, `${dir}.tgz`));
     const members = new Set(memberList);
-    assert.ok(members.has('package/package.json'), `${dir}.tgz must carry package/package.json`);
+    assert.ok(members.has('package/package.json'), `${dir}.tgz must carry package/package.json (first members: ${memberList.slice(0, 4).join(' | ')})`);
     for (const member of memberList) {
       assert.ok(!isExcludedRuntimeDistFile(member), `${dir}.tgz must not pack excluded artifact: ${member}`);
     }

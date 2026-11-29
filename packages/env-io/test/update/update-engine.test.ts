@@ -444,7 +444,7 @@ test('stageRelease: stageExtractor builds immutable candidate dir and writes .co
   assert.equal(staged.version, '1.2.3');
   assert.ok(staged.releaseDir.startsWith(path.join(dir, 'releases', '1.2.3') + path.sep));
   assert.ok(await fs.access(staged.entries['entryPath']!).then(() => true, () => false));
-  assert.ok(staged.entries['cliBinDir']!.endsWith('node_modules/.bin'));
+  assert.ok(staged.entries['cliBinDir']!.endsWith(path.join('node_modules', '.bin')));
   const marker = JSON.parse(await fs.readFile(path.join(dir, 'releases', '1.2.3', '.complete'), 'utf8'));
   assert.equal(marker.entries.entryPath, staged.entries['entryPath']);
   assert.equal(marker.origin, 'extractor');

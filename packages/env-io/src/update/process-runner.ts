@@ -6,9 +6,10 @@
  * - Strict per-stream tail-retaining output cap (`stdout` / `stderr`) so noisy tools cannot OOM the host
  *   while preserving trailing diagnostic lines;
  * - Hard timeout terminating the entire process tree via `killProcessTree` (POSIX process group `SIGKILL`
- *   with `detached: true`; Windows `taskkill /F /T`) and settling immediately without waiting on orphans.
+ *   with `detached: true`; Windows `taskkill /F /T`) and settling once the killed child has exited
+ *   (bounded wait, so the caller may clean up its working directory right away).
  */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import rawFs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -17,6 +18,14 @@ import { findEnvKey, getEnvEntry, setEnvEntry } from '../process-env.js';
 
 /** Default per-stream output retention cap in UTF-16 code units (400k chars each for stdout & stderr). */
 export const DEFAULT_CONTROLLED_OUTPUT_CAP = 400_000;
+
+/**
+ * Bound on waiting for a killed process tree to exit before a timeout result is settled. On
+ * Windows `taskkill /T /F` terminates asynchronously and a live child keeps its working directory
+ * locked, so settling before the exit would make the caller's cleanup of that directory fail
+ * with EPERM/EBUSY.
+ */
+const KILL_EXIT_WAIT_MS = 10_000;
 
 export interface ControlledProcessOptions {
   cwd: string;
@@ -262,24 +271,32 @@ export function runControlledProcess(
       else resolve(result);
     };
 
+    let killing = false;
+
     const timer = setTimeout(() => {
       if (settled) return;
+      killing = true;
       if (child.pid !== undefined) killProcessTree(child.pid);
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-      child.unref();
-      settle({
-        code: -1,
-        stdout,
-        stderr,
-        timedOut: true,
-        stdoutTruncated,
-        stderrTruncated,
+      // Settle once the killed process is really gone (bounded): callers clean up its cwd right
+      // after a timeout, which Windows refuses while the process still holds the directory.
+      void waitForChildExit(child).then(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.unref();
+        settle({
+          code: -1,
+          stdout,
+          stderr,
+          timedOut: true,
+          stdoutTruncated,
+          stderrTruncated,
+        });
       });
     }, options.timeoutMs);
 
     child.on('error', (error) => settle(error));
     child.on('close', (code) => {
+      if (killing) return; // the timeout path settles once the killed process has exited
       settle({
         code: code ?? -1,
         stdout,
@@ -288,6 +305,22 @@ export function runControlledProcess(
         stdoutTruncated,
         stderrTruncated,
       });
+    });
+  });
+}
+
+/** Resolve once `child` has exited (immediately when it already has), bounded by `KILL_EXIT_WAIT_MS`. */
+function waitForChildExit(child: ChildProcess): Promise<void> {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve();
+      return;
+    }
+    const deadline = setTimeout(resolve, KILL_EXIT_WAIT_MS);
+    deadline.unref?.();
+    child.once('exit', () => {
+      clearTimeout(deadline);
+      resolve();
     });
   });
 }

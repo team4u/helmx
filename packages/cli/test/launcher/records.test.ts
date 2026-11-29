@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { useTempDir } from '@helmx/test-kit/node';
@@ -177,9 +178,10 @@ test('layout helpers: dist-tag validation rejects version-like and invalid chann
 });
 
 test('layout helpers: install root, registry, package name, cooldown env', { timeout: 60_000 }, () => {
-  assert.equal(resolveInstallRoot({ HELMX_HUB_INSTALL_ROOT: '/opt/hub' }), '/opt/hub');
-  assert.equal(resolveInstallRoot({ HELMX_HUB_INSTALL_ROOT: '/opt/hub/' }), '/opt/hub');
-  assert.match(resolveInstallRoot({}), /\/\.helmx-hub$/);
+  // Paths resolve with the host's native semantics (drive roots and separators on Windows).
+  assert.equal(resolveInstallRoot({ HELMX_HUB_INSTALL_ROOT: '/opt/hub' }), path.resolve('/opt/hub'));
+  assert.equal(resolveInstallRoot({ HELMX_HUB_INSTALL_ROOT: '/opt/hub/' }), path.resolve('/opt/hub'));
+  assert.equal(resolveInstallRoot({}), path.join(os.homedir(), '.helmx-hub'));
   assert.equal(resolveRegistryUrl({}, 'https://registry.example.com/'), 'https://registry.example.com');
   assert.equal(resolveRegistryUrl({ HELMX_NPM_REGISTRY: 'https://mirror.example.com' }), 'https://mirror.example.com');
   assert.throws(() => resolveRegistryUrl({}, 'ftp://bad'), /invalid npm registry URL/);
@@ -189,8 +191,8 @@ test('layout helpers: install root, registry, package name, cooldown env', { tim
   assert.equal(resolveBlockedCooldownMs({}), 30 * 60_000);
   assert.equal(resolveBlockedCooldownMs({ HELMX_UPGRADE_BLOCK_COOLDOWN_MS: '5000' }), 5000);
   assert.throws(() => resolveBlockedCooldownMs({ HELMX_UPGRADE_BLOCK_COOLDOWN_MS: '-1' }), /invalid HELMX_UPGRADE_BLOCK_COOLDOWN_MS/);
-  assert.match(defaultHubDataDir({}), /\/\.helmx$/);
-  assert.equal(defaultHubDataDir({ HELMX_DATA_DIR: '/data/helmx' }), '/data/helmx');
+  assert.equal(defaultHubDataDir({}), path.join(os.homedir(), '.helmx'));
+  assert.equal(defaultHubDataDir({ HELMX_DATA_DIR: '/data/helmx' }), path.resolve('/data/helmx'));
 });
 
 test('install/data isolation guard rejects nesting in both directions', { timeout: 60_000 }, (t) => {
