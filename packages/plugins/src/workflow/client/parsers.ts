@@ -53,13 +53,39 @@ export function cleanInlineMarkdown(text: string): string {
 }
 
 export function extractCleanPreviewLine(text: string, maxChars = 100): string {
-  const lines = stripStructuredOutputContract(text).split(/\r?\n/)
-  for (const raw of lines) {
+  const stripped = stripStructuredOutputContract(text)
+  if (stripped === '') return ''
+  let inFence = false
+  let firstHeadingLine: string | undefined
+  let firstCodeLine: string | undefined
+  for (const raw of stripped.split(/\r?\n/)) {
+    const trimmed = raw.trim()
+    if (/^(?:```|~~~)/.test(trimmed)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) {
+      if (trimmed !== '' && firstCodeLine === undefined) {
+        firstCodeLine = trimmed.replace(/\s+/g, ' ')
+      }
+      continue
+    }
+    if (trimmed === '' || /^[-=_*#]{2,}$/.test(trimmed)) continue
+    const headingMatch = /^\s*#{1,6}(?:\s+(.*))?$/.exec(trimmed)
+    if (headingMatch !== null) {
+      const headingClean = cleanInlineMarkdown(headingMatch[1] ?? '')
+      if (headingClean !== '' && !/^[-=_*#]{2,}$/.test(headingClean) && firstHeadingLine === undefined) {
+        firstHeadingLine = headingClean
+      }
+      continue
+    }
     const cleaned = cleanInlineMarkdown(raw)
     if (cleaned === '' || /^[-=_*#]{2,}$/.test(cleaned)) continue
     return cleaned.length <= maxChars ? cleaned : `${cleaned.slice(0, Math.max(1, maxChars - 1))}…`
   }
-  return ''
+  const fallback = firstHeadingLine ?? firstCodeLine ?? ''
+  if (fallback === '') return ''
+  return fallback.length <= maxChars ? fallback : `${fallback.slice(0, Math.max(1, maxChars - 1))}…`
 }
 
 export function stringifyPretty(value: unknown): string | undefined {

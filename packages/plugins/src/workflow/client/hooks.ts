@@ -12,7 +12,7 @@ import {
   usePluginSessionDocState,
   type PluginDocLoadStatus,
 } from '@helmx/plugin-client'
-import type { WorkflowRunSummary } from '../../contracts-types.js'
+import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { libListInvalid } from './copy.js'
 import { asPlainRecord, parseSavedWorkflowList, type SavedWorkflowView } from './parsers.js'
 
@@ -43,65 +43,102 @@ export interface InspectedRunState {
   hasResult: boolean
   hasResolvedResult: boolean
   result: unknown
+  nodes: ReadonlyArray<WorkflowNodeState> | undefined
   retry: () => void
 }
 
-export function useInspectedRun(run: WorkflowRunSummary, enabled: boolean): InspectedRunState {
+export interface UseInspectedRunOptions {
+  requireResult?: boolean
+}
+
+export function useInspectedRun(
+  run: WorkflowRunSummary | undefined,
+  enabled: boolean,
+  options?: UseInspectedRunOptions,
+): InspectedRunState {
   const ctx = usePluginContext()
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
 
-  const [fetched, setFetched] = useState<{ key: string; result: unknown } | undefined>(undefined)
+  const [fetched, setFetched] = useState<
+    { key: string; hasResult: boolean; result: unknown; nodes: ReadonlyArray<WorkflowNodeState> | undefined } | undefined
+  >(undefined)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
+  const [errorState, setErrorState] = useState<{ key: string; message: string } | undefined>(undefined)
   const [nonce, setNonce] = useState(0)
   const generation = useRef(0)
 
-  const hasInlineResult = run.result !== undefined
-  const needsInspect = enabled && !hasInlineResult && run.hasResult === true
-  const fetchKey = `${run.id}:${run.status}:${run.updatedAt}`
+  const runId = run?.id
+  const requireResult = options?.requireResult ?? false
+  const requireResultRef = useRef(requireResult)
+  requireResultRef.current = requireResult
+
+  const hasInlineResult = run?.result !== undefined
+  const fetchKey = run !== undefined ? `${run.id}:${run.status}:${run.updatedAt}` : ''
   const cached = fetched !== undefined && fetched.key === fetchKey ? fetched : undefined
+  const cacheSatisfied = cached !== undefined && (!requireResult || cached.hasResult)
+  const needsInspect = runId !== undefined && enabled && !cacheSatisfied
 
   const retry = useCallback(() => {
-    setError(undefined)
+    setErrorState(undefined)
     setNonce((n) => n + 1)
   }, [])
 
   useEffect(() => {
-    if (!needsInspect) return
-    if (cached !== undefined) return
+    if (!needsInspect || runId === undefined) {
+      setLoading(false)
+      return
+    }
     const current = ++generation.current
     setLoading(true)
-    setError(undefined)
+    setErrorState(undefined)
     void ctxRef.current
-      .callAction('inspect', { runId: run.id })
+      .callAction('inspect', { runId })
       .then((raw) => {
         if (generation.current !== current) return
         const rec = asPlainRecord(raw)
         const inspected = asPlainRecord(rec?.['run'])
-        if (inspected === undefined || inspected['id'] !== run.id || !Object.hasOwn(inspected, 'result')) {
-          throw new Error(`Invalid inspect payload for ${run.id}`)
+        if (inspected === undefined || inspected['id'] !== runId) {
+          throw new Error(`Invalid inspect payload for ${runId}`)
         }
-        setFetched({ key: fetchKey, result: inspected['result'] })
+        const hasPayloadResult = Object.hasOwn(inspected, 'result')
+        const nodes = Array.isArray(inspected['nodes']) ? (inspected['nodes'] as WorkflowNodeState[]) : undefined
+        if (
+          (requireResultRef.current && !hasPayloadResult) ||
+          (!requireResultRef.current && !hasPayloadResult && nodes === undefined)
+        ) {
+          throw new Error(`Invalid inspect payload for ${runId}`)
+        }
+        setFetched({
+          key: fetchKey,
+          hasResult: hasPayloadResult,
+          result: hasPayloadResult ? inspected['result'] : undefined,
+          nodes,
+        })
       })
       .catch((err: unknown) => {
         if (generation.current !== current) return
-        setError(err instanceof Error ? err.message : String(err))
+        setErrorState({ key: fetchKey, message: err instanceof Error ? err.message : String(err) })
       })
       .finally(() => {
         if (generation.current === current) setLoading(false)
       })
-  }, [needsInspect, run.id, fetchKey, cached, nonce])
+    return () => {
+      generation.current += 1
+    }
+  }, [needsInspect, runId, fetchKey, nonce])
 
-  const hasResult = hasInlineResult || run.hasResult === true
-  const hasResolvedResult = hasInlineResult || cached !== undefined
-  const result = hasInlineResult ? run.result : cached?.result
+  const hasResult = hasInlineResult || run?.hasResult === true
+  const hasResolvedResult = hasInlineResult || (cached?.hasResult === true)
+  const result = hasInlineResult ? run?.result : cached?.result
+  const error = errorState?.key === fetchKey ? errorState.message : undefined
   return {
     loading,
     error,
     hasResult,
     hasResolvedResult,
     result,
+    nodes: cached?.nodes,
     retry,
   }
 }

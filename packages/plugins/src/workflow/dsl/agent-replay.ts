@@ -223,7 +223,11 @@ export async function replayCachedSuccess(
   node.durationMs = 0
   const replayedText = replayedEntry.text ?? ''
   const parsedOutput = parseStructuredOutput(replayedText, compiledSchema)
-  if (compiledSchema !== undefined && parsedOutput !== null) node.output = parsedOutput
+  if (compiledSchema !== undefined) {
+    if (parsedOutput !== null) node.output = parsedOutput
+  } else if (replayedText.trim() !== '') {
+    node.output = replayedText
+  }
   ctx.incrementReplayedCount()
 
   const nativeResumeRef =

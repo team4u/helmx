@@ -38,6 +38,7 @@ export const MAX_HEADER_NODES = 128
 export const MAX_HEADER_PROGRESS = 64
 const MAX_HEADER_PROMPT_CHARS = 256
 const MAX_HEADER_TEXT_CHARS = 512
+const MAX_HEADER_OUTPUT_PREVIEW_CHARS = 160
 const MAX_DETAIL_TEXT_CHARS = 1024
 const RESULT_PREVIEW_MAX_CHARS = 200
 const DETAIL_LRU_CAP = 128
@@ -55,21 +56,61 @@ function truncateText(text: string, maxChars: number): string {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
 }
 
-export function formatResultPreview(result: unknown): string {
-  if (typeof result === 'string') {
-    const firstLine = result.trim().split(/\r?\n/, 1)[0]!.trim()
-    return truncateText(firstLine, RESULT_PREVIEW_MAX_CHARS)
-  }
-  const serialized = JSON.stringify(result) ?? String(result)
-  return truncateText(serialized, RESULT_PREVIEW_MAX_CHARS)
+function cleanInlinePreviewText(text: string): string {
+  return text
+    .replace(/^\s*(?:[-*+>]|\d+\.)\s+/g, '')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
-/** Slim node for compact RunHeader / sessionDoc storage (strips schema/output; bounds prompt/error/gate.output). */
+export function formatResultPreview(result: unknown, maxChars = RESULT_PREVIEW_MAX_CHARS): string {
+  if (typeof result === 'string') {
+    const stripped = result.replace(/<structured_output_contract>[\s\S]*?<\/structured_output_contract>/gi, '').trim()
+    if (stripped === '') return ''
+    let inFence = false
+    let firstHeadingLine: string | undefined
+    let firstCodeLine: string | undefined
+    for (const raw of stripped.split(/\r?\n/)) {
+      const trimmed = raw.trim()
+      if (/^(?:```|~~~)/.test(trimmed)) {
+        inFence = !inFence
+        continue
+      }
+      if (inFence) {
+        if (trimmed !== '' && firstCodeLine === undefined) {
+          firstCodeLine = trimmed.replace(/\s+/g, ' ')
+        }
+        continue
+      }
+      if (trimmed === '' || /^[-=_*#]{2,}$/.test(trimmed)) continue
+      const headingMatch = /^\s*#{1,6}(?:\s+(.*))?$/.exec(trimmed)
+      if (headingMatch !== null) {
+        const headingClean = cleanInlinePreviewText(headingMatch[1] ?? '')
+        if (headingClean !== '' && !/^[-=_*#]{2,}$/.test(headingClean) && firstHeadingLine === undefined) {
+          firstHeadingLine = headingClean
+        }
+        continue
+      }
+      const cleaned = cleanInlinePreviewText(raw)
+      if (cleaned === '' || /^[-=_*#]{2,}$/.test(cleaned)) continue
+      return truncateText(cleaned, maxChars)
+    }
+    const fallback = firstHeadingLine ?? firstCodeLine ?? ''
+    return fallback === '' ? '' : truncateText(fallback, maxChars)
+  }
+  const serialized = JSON.stringify(result) ?? String(result)
+  return truncateText(serialized, maxChars)
+}
+
+/** Slim node for compact RunHeader / sessionDoc storage (strips schema/output; keeps redacted single-line outputPreview & bounded prompt/error/gate.output). */
 export function slimNodeForHeader(
   node: WorkflowNodeState,
   redact?: (text: string) => string,
 ): WorkflowNodeState {
-  const { schema: _s, output: _o, ...rest } = node
+  const { schema: _s, output, ...rest } = node
   const clean: WorkflowNodeState = redact
     ? (redactJsonValue(rest, redact) as WorkflowNodeState)
     : {
@@ -77,6 +118,19 @@ export function slimNodeForHeader(
         ...(rest.gate !== undefined ? { gate: { ...rest.gate } } : {}),
         ...(rest.worktree !== undefined ? { worktree: { ...rest.worktree } } : {}),
       }
+  if (output !== undefined) {
+    // Redact BEFORE truncating so secrets spanning the preview cap are never sliced in half.
+    const safeOutput = redact
+      ? (typeof output === 'string' ? redact(output) : redactJsonValue(output, redact))
+      : output
+    const preview = formatResultPreview(safeOutput, MAX_HEADER_OUTPUT_PREVIEW_CHARS)
+    if (preview !== '') clean.outputPreview = preview
+    else delete clean.outputPreview
+  } else if (clean.outputPreview !== undefined) {
+    const bounded = truncateText(clean.outputPreview.trim(), MAX_HEADER_OUTPUT_PREVIEW_CHARS)
+    if (bounded !== '') clean.outputPreview = bounded
+    else delete clean.outputPreview
+  }
   if (clean.prompt !== undefined) clean.prompt = truncateText(clean.prompt, MAX_HEADER_PROMPT_CHARS)
   if (clean.error !== undefined) clean.error = truncateText(clean.error, MAX_HEADER_TEXT_CHARS)
   if (clean.gate !== undefined) {

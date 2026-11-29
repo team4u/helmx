@@ -527,7 +527,9 @@ export class SubagentRunDriver {
           header.status = 'completed'
           header.phase = 'settled'
           header.hasResult = true
-          header.resultPreview = formatResultPreview(redactedVal)
+          const preview = formatResultPreview(redactedVal)
+          if (preview !== '') header.resultPreview = preview
+          else delete header.resultPreview
           run.detail.result = redactedVal
           delete header.error
           delete header.errorCode

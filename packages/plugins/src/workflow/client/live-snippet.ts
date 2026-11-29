@@ -94,7 +94,7 @@ export function resolveLiveSnippet(
     }
   }
   if (input.status === 'done') {
-    const out = input.runNode?.output ?? input.run?.resultPreview ?? input.run?.result
+    const out = input.runNode?.output ?? input.runNode?.outputPreview ?? input.run?.resultPreview ?? input.run?.result
     const preview = summarizeJsonPreview(out, 100)
     if (preview) return { tag: resolveLocalizedText(COPY.tagOutput, locale), text: preview }
   }

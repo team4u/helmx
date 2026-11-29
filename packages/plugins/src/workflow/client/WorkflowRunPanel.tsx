@@ -146,8 +146,21 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
   const { run, childNodes, conversationsById, open, onToggle, resultOpen, onToggleResult } = props
   const bodyId = useId()
 
-  // Lazy full `inspect` only when the user expands a slimmed result (zero unnecessary requests on mount).
-  const inspected = useInspectedRun(run, resultOpen)
+  // Lazy full `inspect` only when the user expands a slimmed result or slimmed step details (zero unnecessary requests on mount).
+  const [nodeInspectRequested, setNodeInspectRequested] = useState(false)
+  useEffect(() => {
+    setNodeInspectRequested(false)
+  }, [run.id])
+
+  const needsResultInspect = resultOpen && run.result === undefined && run.hasResult === true
+  const inspected = useInspectedRun(run, needsResultInspect || nodeInspectRequested, {
+    requireResult: needsResultInspect,
+  })
+  const inspectedNodeById = useMemo(() => {
+    const map = new Map<string, WorkflowNodeState>()
+    for (const n of inspected.nodes ?? []) map.set(n.id, n)
+    return map
+  }, [inspected.nodes])
   const displayRun = run
 
   const [replayOpen, setReplayOpen] = useState(false)
@@ -404,6 +417,11 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
                           run={displayRun}
                           parentConversationId={displayRun.conversationId}
                           childrenNodes={childrenByNodeId.get(node.id)}
+                          inspectedNode={inspectedNodeById.get(node.id)}
+                          inspectLoading={inspected.loading}
+                          inspectError={inspected.error}
+                          onRequestInspect={() => setNodeInspectRequested(true)}
+                          onRetryInspect={inspected.retry}
                         />
                       ))}
                     </div>

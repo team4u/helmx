@@ -377,7 +377,11 @@ async function settleAgentSuccess(
   const text = result.text ?? ''
   const parsedOutput = parseStructuredOutput(text, compiledSchema)
   node.status = 'done'
-  if (compiledSchema !== undefined && parsedOutput !== null) node.output = parsedOutput
+  if (compiledSchema !== undefined) {
+    if (parsedOutput !== null) node.output = parsedOutput
+  } else if (text.trim() !== '') {
+    node.output = text
+  }
   ctx.emitNode(index, node)
 
   const execution = executionSnapshotOf(node)

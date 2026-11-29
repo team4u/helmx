@@ -7,10 +7,12 @@ import { useId, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Badge,
+  Button,
   Callout,
   HelmxIcon,
   IconButton,
   KvGrid,
+  LoadingState,
   StatusLight,
   formatCompactTimestamp,
   formatDurationMs,
@@ -36,6 +38,7 @@ import {
   worktreeBadgeTitle,
 } from './copy.js'
 import { ElapsedClock } from './ElapsedClock.js'
+import { useInspectedRun } from './hooks.js'
 import {
   canResumeSubagentRun,
   executionLightStatus,
@@ -93,13 +96,35 @@ export interface ExecutionNodeRowProps {
   standalone?: boolean
   /** Indentation depth for nested rows. */
   depth?: number
+  /** Parent-hydrated node snapshot from lazy `inspect` (within WorkflowRunCard). */
+  inspectedNode?: WorkflowNodeState
+  /** Parent `WorkflowRunCard` lazy inspect loading flag. */
+  inspectLoading?: boolean
+  /** Parent `WorkflowRunCard` lazy inspect error message. */
+  inspectError?: string
+  /** Requests parent `WorkflowRunCard` to trigger lazy `inspect` on detail expansion. */
+  onRequestInspect?: () => void
+  /** Retries failed parent `WorkflowRunCard` lazy `inspect`. */
+  onRetryInspect?: () => void
 }
 
 export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const { node, run, parentConversationId, childrenNodes = [], standalone = false, depth = 0 } = props
+  const {
+    node,
+    run,
+    parentConversationId,
+    childrenNodes = [],
+    standalone = false,
+    depth = 0,
+    inspectedNode,
+    inspectLoading,
+    inspectError,
+    onRequestInspect,
+    onRetryInspect,
+  } = props
 
   const convId = node.conversationId
   const isAction = node.kind === 'action'
@@ -109,6 +134,37 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
 
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsId = useId()
+
+  const standaloneNeedsInspect =
+    standalone &&
+    run !== undefined &&
+    node.output === undefined &&
+    run.result === undefined &&
+    (node.outputPreview !== undefined || run.hasResult === true)
+  const standaloneInspected = useInspectedRun(
+    standalone ? run : undefined,
+    detailsOpen && standaloneNeedsInspect,
+    { requireResult: run?.hasResult === true && node.outputPreview === undefined },
+  )
+  const hydratedNode = standalone
+    ? (standaloneInspected.nodes?.find((n) => n.id === node.id) ?? standaloneInspected.nodes?.[0])
+    : inspectedNode
+  const effectiveNode = hydratedNode !== undefined ? { ...node, ...hydratedNode } : node
+  const resolvedOutput = effectiveNode.output ?? (standalone ? (run?.result ?? standaloneInspected.result) : undefined)
+  const outputPretty = useMemo(() => stringifyPretty(resolvedOutput), [resolvedOutput])
+  const hasSlimmedOutput =
+    resolvedOutput === undefined && (node.outputPreview !== undefined || (standalone && run?.hasResult === true))
+  const effectiveInspectLoading = standalone ? standaloneInspected.loading : (inspectLoading ?? false)
+  const effectiveInspectError = standalone ? standaloneInspected.error : inspectError
+  const effectiveInspectRetry = standalone ? standaloneInspected.retry : onRetryInspect
+
+  const toggleDetails = (): void => {
+    const next = !detailsOpen
+    setDetailsOpen(next)
+    if (next && !standalone && hasSlimmedOutput) {
+      onRequestInspect?.()
+    }
+  }
 
   const actionCtl = usePluginAction({
     notifyError: true,
@@ -165,49 +221,49 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     [status, summary, conv.live, conv.loadError, pendingAsk, standalone, run, node, locale],
   )
 
-  const stats = useMemo(() => formatNodeStats(node), [node])
-  const resolvedModel = useMemo(() => resolveNodeModel(node, summary), [node, summary])
+  const stats = useMemo(() => formatNodeStats(effectiveNode), [effectiveNode])
+  const resolvedModel = useMemo(() => resolveNodeModel(effectiveNode, summary), [effectiveNode, summary])
   const resolvedModelShort = useMemo(() => formatModelShortName(resolvedModel), [resolvedModel])
-  const outputPretty = useMemo(() => stringifyPretty(node.output), [node.output])
   const hasDetailContent =
-    node.agentType !== undefined ||
-    node.executionId !== undefined ||
-    node.nodeId !== undefined ||
-    node.effectiveCwd !== undefined ||
-    node.worktree !== undefined ||
-    node.gateCommand !== undefined ||
-    node.gate !== undefined ||
-    node.prompt !== undefined ||
+    hasSlimmedOutput ||
+    effectiveNode.agentType !== undefined ||
+    effectiveNode.executionId !== undefined ||
+    effectiveNode.nodeId !== undefined ||
+    effectiveNode.effectiveCwd !== undefined ||
+    effectiveNode.worktree !== undefined ||
+    effectiveNode.gateCommand !== undefined ||
+    effectiveNode.gate !== undefined ||
+    effectiveNode.prompt !== undefined ||
     outputPretty !== undefined ||
-    node.error !== undefined
+    effectiveNode.error !== undefined
 
   const isRunning = status === 'working' || status === 'blocked'
-  const startedAt = node.startedAt ?? (standalone ? run?.createdAt : undefined)
-  const settledMs = resolveNodeElapsedMs(node)
+  const startedAt = effectiveNode.startedAt ?? (standalone ? run?.createdAt : undefined)
+  const settledMs = resolveNodeElapsedMs(effectiveNode)
 
   const showAbort = standalone && run !== undefined && run.status === 'running'
   const showResume = standalone && canResumeSubagentRun(run)
-  const inspectNodeId = node.nodeId ?? (summary?.nodeId && summary.nodeId !== '' ? summary.nodeId : undefined)
+  const inspectNodeId = effectiveNode.nodeId ?? (summary?.nodeId && summary.nodeId !== '' ? summary.nodeId : undefined)
 
   const kvItems = useMemo(() => {
     const items: Array<{ key: ReactNode; value: ReactNode }> = []
-    if (node.startedAt !== undefined) {
-      items.push({ key: t(COPY.runKvCreatedAt), value: <span className="tabular-nums">{formatCompactTimestamp(node.startedAt)}</span> })
+    if (effectiveNode.startedAt !== undefined) {
+      items.push({ key: t(COPY.runKvCreatedAt), value: <span className="tabular-nums">{formatCompactTimestamp(effectiveNode.startedAt)}</span> })
     }
-    if (node.agentType) items.push({ key: t(COPY.nodeKvBackend), value: <span className="mono">{node.agentType}</span> })
-    if (node.executionId) items.push({ key: t(COPY.nodeKvExecution), value: <span className="mono">{node.executionId}</span> })
+    if (effectiveNode.agentType) items.push({ key: t(COPY.nodeKvBackend), value: <span className="mono">{effectiveNode.agentType}</span> })
+    if (effectiveNode.executionId) items.push({ key: t(COPY.nodeKvExecution), value: <span className="mono">{effectiveNode.executionId}</span> })
     if (inspectNodeId) items.push({ key: t(COPY.nodeKvNode), value: <span className="mono">{inspectNodeId}</span> })
-    if (node.effectiveCwd) items.push({ key: t(COPY.nodeKvCwd), value: <span className="mono">{node.effectiveCwd}</span> })
-    if (node.worktree) {
-      items.push({ key: t(COPY.nodeKvWorktree), value: <span className="mono">{`${node.worktree.branch} @ ${node.worktree.path}`}</span> })
+    if (effectiveNode.effectiveCwd) items.push({ key: t(COPY.nodeKvCwd), value: <span className="mono">{effectiveNode.effectiveCwd}</span> })
+    if (effectiveNode.worktree) {
+      items.push({ key: t(COPY.nodeKvWorktree), value: <span className="mono">{`${effectiveNode.worktree.branch} @ ${effectiveNode.worktree.path}`}</span> })
     }
     if (resolvedModel !== undefined) items.push({ key: t(COPY.nodeKvModel), value: <span className="mono">{resolvedModel}</span> })
     if (settledMs !== undefined) items.push({ key: t(COPY.nodeKvDuration), value: <span className="tabular-nums">{formatDurationMs(settledMs)}</span> })
-    if (node.tokens !== undefined && node.tokens > 0) {
-      items.push({ key: t(COPY.nodeKvTokens), value: <span className="tabular-nums">{node.tokens.toLocaleString()}</span> })
+    if (effectiveNode.tokens !== undefined && effectiveNode.tokens > 0) {
+      items.push({ key: t(COPY.nodeKvTokens), value: <span className="tabular-nums">{effectiveNode.tokens.toLocaleString()}</span> })
     }
     return items
-  }, [node, inspectNodeId, resolvedModel, settledMs, locale])
+  }, [effectiveNode, inspectNodeId, resolvedModel, settledMs, locale])
 
   const rowClass = [
     'wf-node-card',
@@ -284,7 +340,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
             className="wf-node-main wf-node-clickable"
             aria-expanded={detailsOpen}
             aria-controls={detailsId}
-            onClick={() => setDetailsOpen((v) => !v)}
+            onClick={toggleDetails}
           >
             <HelmxIcon name={detailsOpen ? 'chevron-down' : 'chevron-right'} size={11} />
             {headerCore}
@@ -302,7 +358,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
               aria-expanded={detailsOpen}
               aria-controls={detailsId}
               label={t(detailsOpen ? COPY.collapseDetails : COPY.expandDetails)}
-              onClick={() => setDetailsOpen((v) => !v)}
+              onClick={toggleDetails}
             />
           ) : null}
           {showAbort && run !== undefined ? (
@@ -362,12 +418,12 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
       ) : null}
 
       {snippet !== undefined ? (
-        <div className={`wf-node-subline${snippet.isError ? ' wf-node-subline-error' : ''}`}>
-          <HelmxIcon name="corner-down-right" size={11} />
-          {snippet.tag ? <span className="wf-node-subline-tag">{snippet.tag}</span> : null}
-          <span className="wf-node-subline-text" title={snippet.text}>
-            {snippet.text}
-          </span>
+        <div
+          className={`wf-node-subline${snippet.isError ? ' wf-node-subline-error' : ''}`}
+          title={snippet.tag ? `${snippet.tag}: ${snippet.text}` : snippet.text}
+        >
+          {snippet.tag ? <span className="wf-node-subline-tag">{`${snippet.tag}:`}</span> : null}
+          <span className="wf-node-subline-text">{snippet.text}</span>
         </div>
       ) : null}
 
@@ -375,50 +431,63 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
         {detailsOpen && hasDetailContent ? (
           <div className="wf-node-details selectable">
             {kvItems.length > 0 ? <KvGrid items={kvItems} /> : null}
-            {node.gateCommand !== undefined || node.gate !== undefined ? (
+            {effectiveNode.gateCommand !== undefined || effectiveNode.gate !== undefined ? (
               <div className="wf-detail-block">
                 <div className="trace-section-label">{t(COPY.nodeSectionGate)}</div>
-                {node.gateCommand ? (
+                {effectiveNode.gateCommand ? (
                   <pre className="code-block-pre wf-pre">
-                    <code>{node.gateCommand}</code>
+                    <code>{effectiveNode.gateCommand}</code>
                   </pre>
                 ) : null}
-                {node.gate !== undefined && node.gate.output !== '' ? (
-                  <pre className={`code-block-pre wf-pre${node.gate.ok ? '' : ' wf-pre-err'}`}>
-                    <code>{node.gate.output}</code>
+                {effectiveNode.gate !== undefined && effectiveNode.gate.output !== '' ? (
+                  <pre className={`code-block-pre wf-pre${effectiveNode.gate.ok ? '' : ' wf-pre-err'}`}>
+                    <code>{effectiveNode.gate.output}</code>
                   </pre>
                 ) : null}
               </div>
             ) : null}
-            {node.prompt ? (
+            {effectiveNode.prompt ? (
               <div className="wf-detail-block">
                 <div className="trace-section-label">{t(COPY.nodeSectionPrompt)}</div>
                 <MarkdownView
-                  text={node.prompt}
+                  text={effectiveNode.prompt}
                   conversationId={convId ?? parentConversationId}
                   className="wf-result-markdown wf-node-md-box"
                   breaks
                 />
               </div>
             ) : null}
-            {outputPretty !== undefined ? (
+            {outputPretty !== undefined || (hasSlimmedOutput && (effectiveInspectLoading || effectiveInspectError !== undefined)) ? (
               <div className="wf-detail-block">
                 <div className="trace-section-label">{t(COPY.nodeSectionOutput)}</div>
-                {typeof node.output === 'string' ? (
-                  <MarkdownView
-                    text={node.output}
-                    conversationId={convId ?? parentConversationId}
-                    className="wf-result-markdown wf-node-md-box"
-                  />
+                {outputPretty !== undefined ? (
+                  typeof resolvedOutput === 'string' ? (
+                    <MarkdownView
+                      text={resolvedOutput}
+                      conversationId={convId ?? parentConversationId}
+                      className="wf-result-markdown wf-node-md-box"
+                    />
+                  ) : (
+                    <pre className="code-block-pre wf-pre">
+                      <code>{outputPretty}</code>
+                    </pre>
+                  )
+                ) : effectiveInspectError !== undefined ? (
+                  <Callout tone="err">
+                    <div>{effectiveInspectError}</div>
+                    {effectiveInspectRetry !== undefined ? (
+                      <Button size="xs" onClick={effectiveInspectRetry}>
+                        {t(COPY.retry)}
+                      </Button>
+                    ) : null}
+                  </Callout>
                 ) : (
-                  <pre className="code-block-pre wf-pre">
-                    <code>{outputPretty}</code>
-                  </pre>
+                  <LoadingState label={t(COPY.loading)} />
                 )}
               </div>
             ) : null}
-            {node.error ? (
-              <Callout tone="err">{node.error}</Callout>
+            {effectiveNode.error ? (
+              <Callout tone="err">{effectiveNode.error}</Callout>
             ) : null}
           </div>
         ) : null}

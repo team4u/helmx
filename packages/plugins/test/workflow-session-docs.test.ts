@@ -494,6 +494,39 @@ test('分片瘦身：runs 会话分片剥离大体积 result 并保留 hasResult
   await host.dispose()
 })
 
+test('预览提取与节点瘦身脱敏：跳过 Markdown 标题/代码围栏提取正文摘要，且先脱敏后截断（含跨边界 secret 与纯标题/代码块兜底）', { timeout: 60_000 }, async () => {
+  const { formatResultPreview, slimNodeForHeader } = await import('../src/workflow/runs/index.js')
+  assert.equal(
+    formatResultPreview('## 验收摘要\n\n- **通过**：核心接口已对齐'),
+    '通过：核心接口已对齐',
+  )
+  assert.equal(
+    formatResultPreview('```json\n{"ok":true}\n```\n\n实质结论行'),
+    '实质结论行',
+  )
+  assert.equal(formatResultPreview('### 仅标题结果'), '仅标题结果')
+  assert.equal(formatResultPreview('```ts\nconst a = 1\n```'), 'const a = 1')
+
+  // 跨 160 字符截断边界的 secret：必须先 redact 再截断，绝不能将未脱敏 token 切半残留
+  const longWithTailSecret = `${'a'.repeat(145)} SECRET_TAIL_TOKEN_12345_END`
+  const slimmed = slimNodeForHeader(
+    {
+      id: 'n-secret',
+      kind: 'agent',
+      status: 'done',
+      schema: { type: 'object' },
+      output: longWithTailSecret,
+    },
+    (text) => text.replaceAll('SECRET_TAIL_TOKEN_12345_END', '***'),
+  )
+  assert.equal('output' in slimmed, false, 'slimNodeForHeader 必须剥离原始 output')
+  assert.equal('schema' in slimmed, false, 'slimNodeForHeader 必须剥离 schema')
+  assert.ok(slimmed.outputPreview !== undefined)
+  assert.ok(slimmed.outputPreview.length <= 160, 'outputPreview 不得超过 160 字符')
+  assert.equal(slimmed.outputPreview.includes('SECRET_TAIL'), false, '跨边界 secret 必须在截断前被脱敏')
+  assert.ok(slimmed.outputPreview.includes('***'))
+})
+
 test('增量投影与 100 条滑窗：upsertRun 零 listRuns 磁盘读，超出 100 条时保留全部 running + 最新终态且角标计数精确', { timeout: 60_000 }, () => {
   let listRunsCalls = 0
   const initialRuns: WorkflowRunSummary[] = [

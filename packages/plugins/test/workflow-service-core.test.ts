@@ -276,6 +276,11 @@ test('run 完成后：KV 仅存轻量 RunHeader（无 script/args/result），�
   )
   assert.equal(detail.result, '结果')
   assert.ok(Array.isArray(detail.nodes))
+  assert.equal(detail.nodes[0]?.output, '结果', '纯文本 DSL agent() 完整输出应持久入 RunDetail.nodes 供按需 inspect')
+  const headerNodes = header['nodes'] as Array<Record<string, unknown>> | undefined
+  assert.ok(Array.isArray(headerNodes) && headerNodes.length === 1)
+  assert.equal(headerNodes[0]?.['output'], undefined, 'KV RunHeader.nodes 不得携带原始 output')
+  assert.equal(headerNodes[0]?.['outputPreview'], '结果', 'KV RunHeader.nodes 仅保留单行 outputPreview')
 })
 
 test('run 完成后跨重启可从 KV + Detail 读回摘要', timeout, async (t) => {

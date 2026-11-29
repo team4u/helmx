@@ -15,6 +15,7 @@ import {
   type WorkflowRunSummary,
 } from '../contracts.js'
 import {
+  formatResultPreview,
   MAX_HEADER_NODES,
   slimNodeForHeader,
   slimProgressForHeader,
@@ -27,7 +28,6 @@ export const MAX_RUNS_SHARD_BYTES = 1_536 * 1024
 /** 全局 run-badges 条目上限：优先保留 running/failed 活跃会话，超限按时间淘汰最早已完成会话条目。 */
 export const MAX_RUN_BADGE_ENTRIES = 200
 
-const RESULT_PREVIEW_MAX_CHARS = 200
 const ERROR_PREVIEW_MAX_CHARS = 1024
 const DESCRIPTION_PREVIEW_MAX_CHARS = 512
 
@@ -54,15 +54,6 @@ function truncateSingleLine(text: string, maxChars: number): string {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
 }
 
-function formatResultPreview(result: unknown): string {
-  if (typeof result === 'string') {
-    const firstLine = (result.trim().split(/\r?\n/, 1)[0] ?? '').trim()
-    return truncateSingleLine(firstLine, RESULT_PREVIEW_MAX_CHARS)
-  }
-  const serialized = JSON.stringify(result) ?? String(result)
-  return truncateSingleLine(serialized, RESULT_PREVIEW_MAX_CHARS)
-}
-
 export function slimProjectedRun(run: WorkflowRunSummary): WorkflowRunSummary {
   const { result, nodes, progress, ...rest } = run
   const hasResult = result !== undefined || run.hasResult === true
@@ -78,7 +69,7 @@ export function slimProjectedRun(run: WorkflowRunSummary): WorkflowRunSummary {
       : {}),
     ...(rest.error !== undefined ? { error: truncateSingleLine(rest.error, ERROR_PREVIEW_MAX_CHARS) } : {}),
     hasResult,
-    ...(hasResult && preview !== undefined ? { resultPreview: preview } : {}),
+    ...(hasResult && preview !== undefined && preview !== '' ? { resultPreview: preview } : {}),
     ...(slimNodes !== undefined ? { nodes: slimNodes } : {}),
     ...(slimProgress !== undefined && slimProgress.length > 0 ? { progress: slimProgress } : {}),
   }

@@ -72,6 +72,8 @@ export interface WorkflowNodeState {
   settledAt?: number
   /** 结构化输出（Schema 校验通过后）。 */
   output?: unknown
+  /** 投影/头信息瘦身时保留的单行脱敏输出摘要（≤160 字符）。 */
+  outputPreview?: string
   error?: string
 }
 

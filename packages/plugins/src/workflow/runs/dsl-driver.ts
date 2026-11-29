@@ -241,7 +241,9 @@ export class DslRunDriver {
             const redactedVal = redactJsonValue(result.value, redact)
             run.detail.result = redactedVal
             header.hasResult = true
-            header.resultPreview = formatResultPreview(redactedVal)
+            const preview = formatResultPreview(redactedVal)
+            if (preview !== '') header.resultPreview = preview
+            else delete header.resultPreview
           }
         } else {
           header.status = hostClosing ? 'aborted' : 'failed'

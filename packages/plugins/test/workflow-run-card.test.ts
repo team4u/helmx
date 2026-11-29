@@ -281,6 +281,43 @@ test('resolveLiveSnippet：优先级 loadError > pendingAsk > live.tools > live.
     m.resolveLiveSnippet({ status: 'aborted', runNode: node({ id: 'x', status: 'aborted' }) }, 'en'),
     { text: 'Aborted', isError: false },
   )
+  assert.deepEqual(
+    m.resolveLiveSnippet(
+      {
+        status: 'done',
+        runNode: node({ id: 'slim-step', status: 'done', outputPreview: '## 结论\n\n步骤一已完成' }),
+      },
+      'en',
+    ),
+    { tag: 'Output', text: '步骤一已完成' },
+  )
+  assert.deepEqual(
+    m.resolveLiveSnippet(
+      {
+        status: 'done',
+        runNode: node({ id: 'slim-preview', status: 'done', outputPreview: '步骤二实质结果' }),
+      },
+      'zh-CN',
+    ),
+    { tag: '输出', text: '步骤二实质结果' },
+  )
+})
+
+test('extractCleanPreviewLine：跳过前置标题与代码块围栏提取首条实质正文，纯标题/纯代码块回退可读文本', { timeout: 60_000 }, () => {
+  assert.equal(
+    m.extractCleanPreviewLine('## 总结报告\n\n- **通过**：核心逻辑已对齐 `outputPreview`'),
+    '通过：核心逻辑已对齐 outputPreview',
+  )
+  assert.equal(
+    m.extractCleanPreviewLine('```json\n{"ok":true}\n```\n\n最终验收通过'),
+    '最终验收通过',
+  )
+  assert.equal(m.extractCleanPreviewLine('### 仅标题输出'), '仅标题输出')
+  assert.equal(m.extractCleanPreviewLine('```ts\nconst ok = true\n```'), 'const ok = true')
+  assert.equal(
+    m.extractCleanPreviewLine('<structured_output_contract>schema</structured_output_contract>\n\n实质输出'),
+    '实质输出',
+  )
 })
 
 // ---------------------------------------------------------------------------
@@ -719,6 +756,208 @@ test('DOM：WorkflowWorkbenchPanel 统一模型徽章展示（独立子代理、
     const actionCard = ui.container.querySelector('[data-run-id="wf_action_only"]')
     assert.ok(actionCard !== null)
     assert.ok(actionCard.querySelector('.wf-run-meta') === null, '纯 action 工作流不渲染模型元数据行')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号分隔、消费 outputPreview）且瘦身步骤/独立子代理详情按需懒 inspect 回填', { timeout: 60_000 }, async () => {
+  const rootConv = summary(1, 'idle')
+  const conv11 = makeConvSummary(11, { parentConversationId: 1, status: 'done', title: '子代理节点' })
+  const conv12 = makeConvSummary(12, { parentConversationId: 1, parentToolCallId: 'call-live', status: 'working', title: '运行中子代理' })
+
+  const slimWfRun = run({
+    id: 'wf_slim_steps',
+    kind: 'workflow',
+    name: '瘦身步骤工作流',
+    conversationId: 1,
+    status: 'completed',
+    createdAt: 100,
+    updatedAt: 200,
+    hasResult: true,
+    resultPreview: '总结论完成',
+    nodes: [
+      node({
+        id: 'step-1',
+        kind: 'agent',
+        status: 'done',
+        label: '分析节点',
+        outputPreview: '步骤一完成摘要',
+        prompt: '简短提示词',
+      }),
+      node({
+        id: 'act-1',
+        kind: 'action',
+        status: 'done',
+        label: '写报告',
+        outputPreview: 'action done',
+      }),
+    ],
+  })
+
+  const slimSubRun = run({
+    id: 'wf_slim_sub',
+    kind: 'subagent',
+    name: '瘦身独立子代理',
+    conversationId: 1,
+    status: 'completed',
+    createdAt: 90,
+    updatedAt: 180,
+    hasResult: true,
+    resultPreview: '独立子代理结论',
+    nodes: [
+      node({
+        id: 'sub-1',
+        kind: 'agent',
+        status: 'done',
+        conversationId: 11,
+        outputPreview: '子代理输出摘要',
+      }),
+    ],
+  })
+
+  const liveSubRun = run({
+    id: 'wf_live_sub',
+    kind: 'subagent',
+    name: '实时工具子代理',
+    conversationId: 1,
+    status: 'running',
+    createdAt: 110,
+    updatedAt: 210,
+    parentToolCallId: 'call-live',
+    nodes: [node({ id: 'live-1', kind: 'agent', status: 'running', conversationId: 12 })],
+  })
+
+  let failSubOnce = true
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [rootConv, conv11, conv12],
+    conversationLives: {
+      12: {
+        conversationId: 12,
+        text: '',
+        tools: [{ callId: 't1', toolName: 'read', input: { path: '/tmp/foo.ts' }, status: 'running' }],
+        updatedAt: 210,
+      },
+    },
+    runsByConversation: { 1: [slimWfRun, slimSubRun, liveSubRun] },
+    locale: 'en',
+    onAction: (_plugin, actionId, input) => {
+      if (actionId !== 'inspect') return undefined
+      const runId = (input as { runId?: string } | undefined)?.runId
+      if (runId === 'wf_slim_steps') {
+        return {
+          run: {
+            ...slimWfRun,
+            result: '## 总结\n\n工作流最终结论',
+            nodes: [
+              node({
+                id: 'step-1',
+                kind: 'agent',
+                status: 'done',
+                label: '分析节点',
+                prompt: '完整提示词正文',
+                output: '### 节点结论\n\n- **通过** `step-1`',
+              }),
+              node({ id: 'act-1', kind: 'action', status: 'done', label: '写报告', output: 'action done' }),
+            ],
+          },
+        }
+      }
+      if (runId === 'wf_slim_sub') {
+        if (failSubOnce) {
+          failSubOnce = false
+          throw new Error('子代理 inspect 暂时失败')
+        }
+        return {
+          run: {
+            ...slimSubRun,
+            result: '## 独立输出\n\n子代理完整正文',
+            nodes: [
+              node({
+                id: 'sub-1',
+                kind: 'agent',
+                status: 'done',
+                conversationId: 11,
+                output: '## 独立输出\n\n子代理完整正文',
+              }),
+            ],
+          },
+        }
+      }
+      return undefined
+    },
+  })
+
+  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
+  try {
+    // 1. 挂载阶段零 inspect 请求；展开工作流主卡片仍保持零 inspect 请求；所有副行无 corner-down-right SVG 图标且标签带冒号
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0)
+    const wfCard = ui.container.querySelector('[data-run-id="wf_slim_steps"]')!
+    const wfRunToggle = wfCard.querySelector<HTMLButtonElement>('.wf-run-toggle')!
+    await act(async () => {
+      wfRunToggle.click()
+    })
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0, '仅展开工作流主卡片不得提前发起 inspect')
+
+    const sublines = [...ui.container.querySelectorAll('.wf-node-subline')]
+    assert.equal(sublines.length, 4, '应渲染工作流步骤(2)、独立子代理(1)与实时子代理(1)副行')
+    for (const subline of sublines) {
+      assert.equal(subline.querySelectorAll('svg').length, 0, '副行不得再渲染回车/拐角 SVG 图标')
+    }
+
+    const wfStepCards = [...wfCard.querySelectorAll('.wf-phase-nodes .wf-node-card')]
+    assert.equal(wfStepCards[0]!.querySelector('.wf-node-subline-tag')?.textContent, 'Output:')
+    assert.equal(wfStepCards[0]!.querySelector('.wf-node-subline-text')?.textContent, '步骤一完成摘要')
+
+    const subCard = ui.container.querySelector('[data-run-id="wf_slim_sub"]')!
+    assert.equal(subCard.querySelector('.wf-node-subline-tag')?.textContent, 'Output:')
+    assert.equal(subCard.querySelector('.wf-node-subline-text')?.textContent, '子代理输出摘要')
+
+    const liveCard = ui.container.querySelector('[data-run-id="wf_live_sub"]')!
+    assert.equal(liveCard.querySelector('.wf-node-subline-tag')?.textContent, 'Tool:')
+    assert.match(liveCard.querySelector('.wf-node-subline-text')?.textContent ?? '', /read:/)
+
+    // 2. 展开工作流瘦身步骤详情 -> 按需触发 1 次 inspect 并回填 MarkdownView；再展开总结果复用缓存不重发
+    const stepToggle = wfStepCards[0]!.querySelector<HTMLButtonElement>('button.wf-node-clickable')!
+    await act(async () => {
+      stepToggle.click()
+    })
+    await waitFor(() => wfStepCards[0]!.querySelector('.wf-node-md-box strong')?.textContent === '通过')
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 1)
+    assert.match(wfStepCards[0]!.textContent ?? '', /完整提示词正文/)
+
+    const expandResultBtn = [...wfCard.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Expand'))!
+    await act(async () => {
+      expandResultBtn.click()
+    })
+    await waitFor(() => wfCard.querySelector('.wf-result-box [data-testid="markdown-view"]') !== null)
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 1, '已命中同一 run inspect 缓存不重复请求')
+
+    // 3. 展开独立瘦身子代理详情 -> 按需触发 inspect，失败显式可重试，重试成功后折叠/再展开命中缓存
+    const subDetailBtn = subCard.querySelector<HTMLButtonElement>('.wf-node-actions button[aria-expanded]')!
+    await act(async () => {
+      subDetailBtn.click()
+    })
+    await waitFor(() => (subCard.textContent ?? '').includes('子代理 inspect 暂时失败'))
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 2)
+
+    const retrySubBtn = [...subCard.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Retry')!
+    await act(async () => {
+      retrySubBtn.click()
+    })
+    await waitFor(() => (subCard.querySelector('.wf-node-md-box')?.textContent ?? '').includes('子代理完整正文'))
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 3)
+
+    // 折叠再展开命中缓存
+    await act(async () => {
+      subDetailBtn.click()
+    })
+    await act(async () => {
+      subDetailBtn.click()
+    })
+    assert.ok((subCard.querySelector('.wf-node-md-box')?.textContent ?? '').includes('子代理完整正文'))
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 3, '独立子代理命中缓存不重发 inspect')
   } finally {
     ui.unmount()
   }
