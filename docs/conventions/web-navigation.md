@@ -91,6 +91,7 @@
 | Hash 编解码纯函数 | `packages/web/src/lib/url-hash-model.ts` |
 | 位置类型与空间推导 | `packages/web/src/lib/types.ts` |
 | 浏览器同步与历史策略 | `packages/web/src/lib/HelmxStoreProvider.tsx` |
+| 五大中心「列表目标 → 选中项 → 详情抽屉 / 分屏」共享 hook | `packages/web/src/ui/use-center-drawer-navigation.ts`（各中心只提供 `buildTarget` / `readSelectedId` 与自己的 tab、scope，测试 `packages/web/test/center-drawer-navigation.test.tsx`） |
 | 弹窗选中项决策 | `packages/web/src/modals/list-modal-selection.ts` |
 | 测试 | `packages/web/test/url-hash*.test.ts` |
 

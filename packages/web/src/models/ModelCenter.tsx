@@ -22,7 +22,6 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi } from '../lib/api.js'
 import {
   useCredentials,
-  useLocationTargets,
   useModelDefaults,
   useModels,
   useProviders,
@@ -31,7 +30,7 @@ import {
 import type { ModelsCenterTab } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
 import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
-import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
+import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { GlobalDefaultsPanel, type DefaultModelInfo } from './GlobalDefaultsPanel.js'
 import { ModelCard } from './ModelCard.js'
 import { ModelDetailDrawer, type CustomGatewayCreateInput, type ProviderSavePayload } from './ModelDetailDrawer.js'
@@ -80,8 +79,7 @@ export function ModelCenter({
   const modelDefaults = useModelDefaults()
   const storeProviders = useProviders()
   const credentials = useCredentials()
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const { openTarget, refreshAssets, pushNotice } = useStoreActions()
+  const { refreshAssets, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   useSearchFocusAnchor()
   const [query, setQuery] = useState('')
@@ -179,36 +177,21 @@ export function ModelCenter({
     [providers, query, statusTab],
   )
 
-  const currentTarget = isSplit && splitTarget?.kind === 'models' ? splitTarget : primaryTarget
-  const selectedProviderId = currentTarget.kind === 'models' ? currentTarget.providerId : undefined
-  const centerTab: ModelsCenterTab = currentTarget.kind === 'models' ? currentTarget.tab ?? 'providers' : 'providers'
-
-  const selectedProvider = useMemo(() => {
-    if (!selectedProviderId) return null
-    return providers.find((p) => p.id === selectedProviderId) ?? null
-  }, [providers, selectedProviderId])
-
-  const creatingCustom = selectedProviderId === 'new' && selectedProvider === null
-  const isDrawerOpen = creatingCustom || Boolean(selectedProviderId && selectedProvider)
-
-  const handleSelectProvider = (providerId: string) => {
-    openTarget({ kind: 'models', providerId }, isSplit ? { split: true } : undefined)
-  }
-
-  const handleOpenCreateCustom = () => {
-    openTarget({ kind: 'models', providerId: 'new' }, isSplit ? { split: true } : undefined)
-  }
-
-  const handleCloseDrawer = () => {
-    openTarget({ kind: 'models' }, isSplit ? { split: true } : undefined)
-  }
+  const nav = useCenterDrawerNavigation({
+    kind: 'models',
+    isSplit,
+    onCloseSplit,
+    items: providers,
+    createId: 'new',
+    readSelectedId: (target) => target.providerId,
+    buildTarget: (providerId) => (providerId !== undefined ? { kind: 'models', providerId } : { kind: 'models' }),
+  })
+  const selectedProviderId = nav.selectedId
+  const centerTab: ModelsCenterTab = nav.target?.tab ?? 'providers'
 
   const handleTabChange = (tab: string) => {
     if (tab === centerTab) return
-    openTarget(
-      tab === 'defaults' ? { kind: 'models', tab: 'defaults' } : { kind: 'models' },
-      isSplit ? { split: true } : undefined,
-    )
+    nav.navigate(tab === 'defaults' ? { kind: 'models', tab: 'defaults' } : { kind: 'models' })
   }
 
   const handleRefreshAll = async () => {
@@ -305,7 +288,7 @@ export function ModelCenter({
         title: t('models.notice.customCreated'),
         body: t('models.notice.customCreatedBody', { name: input.label || input.id, id: input.id }),
       })
-      openTarget({ kind: 'models', providerId: input.id }, isSplit ? { split: true } : undefined)
+      nav.select(input.id)
     } catch (err) {
       pushNotice?.({
         type: 'notification',
@@ -329,7 +312,7 @@ export function ModelCenter({
         title: t('models.notice.customDeleted'),
         body: t('models.notice.customDeletedBody', { name: target?.name || providerId }),
       })
-      handleCloseDrawer()
+      nav.close()
     } catch (err) {
       pushNotice?.({
         type: 'notification',
@@ -340,12 +323,6 @@ export function ModelCenter({
       throw err
     }
   }
-
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () => ({ kind: 'models', providerId: selectedProviderId, tab: centerTab }),
-  })
 
   return (
     <Screen
@@ -372,7 +349,7 @@ export function ModelCenter({
             variant="primary"
             size="sm"
             icon="plus"
-            onClick={handleOpenCreateCustom}
+            onClick={nav.openCreate}
             title={t('models.addCustomGatewayTitle')}
           >
             <span className="pane-action-label">{t('models.addCustomGateway')}</span>
@@ -383,7 +360,7 @@ export function ModelCenter({
         isSplit ? (
           <CloseSplitButton onCloseSplit={onCloseSplit} />
         ) : (
-          <SplitToggleButton isSplitActive={isSplitActive} onToggleSplit={toggleSplit} />
+          <SplitToggleButton isSplitActive={nav.isSplitActive} onToggleSplit={nav.toggleSplit} />
         )
       }
       toolbar={
@@ -467,11 +444,11 @@ export function ModelCenter({
       }
       overlays={
         <ModelDetailDrawer
-          provider={creatingCustom ? null : selectedProvider}
-          isNewCustom={creatingCustom}
+          provider={nav.isCreating ? null : nav.selectedItem}
+          isNewCustom={nav.isCreating}
           existingProviderIds={providers.map((p) => p.id)}
-          open={isDrawerOpen}
-          onClose={handleCloseDrawer}
+          open={nav.isDrawerOpen}
+          onClose={nav.close}
           inline={inlineDrawer}
           onSave={handleSave}
           onCreateCustomGateway={handleCreateCustomGateway}
@@ -510,7 +487,7 @@ export function ModelCenter({
                 key={provider.id}
                 provider={provider}
                 selected={selectedProviderId === provider.id}
-                onSelect={() => handleSelectProvider(provider.id)}
+                onSelect={() => nav.select(provider.id)}
               />
             ))}
           </CardGrid>
