@@ -67,8 +67,8 @@ Cron 与 Webhook 共享同一套互斥投递契约（`delivery.ts`）：
 | :--- | :--- |
 | 插件入口 | `packages/plugins/src/triggers.ts` |
 | Cron 调度 / Webhook / 投递与清理 | `packages/plugins/src/triggers/cron.ts`（门面再导出；实现按职责位于 `triggers/cron/`：解析 `parse.ts`、输入契约 `inputs.ts`、存储 `store.ts`、动作 `actions.ts`、调度 `scheduler.ts` 与 `tick.ts`）、`webhook.ts`、`delivery.ts` |
-| 前端管理界面 | `packages/plugins/src/triggers/client/` |
-| 测试 | `packages/plugins/test/triggers.test.ts`、`triggers-cron.test.ts`、`triggers-webhook.test.ts` |
+| 前端管理界面 | `packages/plugins/src/triggers/client/`（`manager.tsx` 页面壳、`useTriggersManagerModel.ts` 数据/动作/路由状态、`list.tsx` Cron / Webhook 名册、`drawer.tsx` 详情抽屉、`settings.tsx`、`models.ts`、`copy.ts`） |
+| 测试 | `packages/plugins/test/triggers.test.ts`、`triggers-cron.test.ts`、`triggers-webhook.test.ts`、`packages/web/test/triggers-client-interactions.test.tsx`、`packages/web/test/triggers-manager-model.test.tsx` |
 
 ## 相关文档
 
