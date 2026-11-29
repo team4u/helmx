@@ -15,14 +15,16 @@
  *   - 侧栏搜索突破近期上限检索全量未归档人类根树，命中或存在已归档会话时底部提供带 ?sp.q 透传的「在会话总览中查看匹配」；
  * - 职责边界：侧栏专注快速切换、新开话题与当前工作集的批量选择/全选/归档/删除
  *   （已归档治理归一到 #/overview）；
+ * - 与总览卡片共享会话树条目的语义：身份 / 灯位 / 时间锚 / 勾选口径经
+ *   overview/conversation-item-model 派生一次，行尾动作簇 / 勾选框 / 灯位 /
+ *   批量操作栏复用 ui/ConversationItemPrimitives 与 shell/ConversationBatchBar，
+ *   树项只保留侧栏布局；
  * - 移动端防误关契约：工具栏按钮、批量操作栏与空态引导按钮不挂 .nav-item，批量模式下的行点击、
- *   勾选框、子会话行以及展开子会话和行尾动作菜单均显式 stopPropagation，
- *   避免冒泡触发 App 外层 .nav-item 关闭移动端抽屉。
+ *   勾选框、子会话行以及展开子会话和行尾动作菜单均显式 stopPropagation（勾选框与动作
+ *   包裹层由共享零件统一拦截），避免冒泡触发 App 外层 .nav-item 关闭移动端抽屉。
  */
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import {
-  Button,
-  Checkbox,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -38,16 +40,21 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useAuthConnection, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
-import { BatchActionBar } from '../ui/BatchActionBar.js'
-import { ConversationRowActionsMenu } from '../ui/ConversationRowActionsMenu.js'
 import {
+  ConversationBatchCheckbox,
+  ConversationItemHeadMeta,
+  ConversationStatusLight,
+  ConversationViewActionsMenu,
+} from '../ui/ConversationItemPrimitives.js'
+import {
+  batchModeToggleLabel,
+  batchToggleLabel,
   buildArchivedOverviewCards,
   buildOverviewCards,
+  buildConversationDescendantModel,
+  buildConversationTreeItemModel,
   buildSidebarGroupedWorkingSet,
   loadSidebarGroupBy,
-  resolveOverviewCardRunStartedAt,
-  resolveOverviewCardWaitingSince,
-  resolveOverviewDescendantChipAnchor,
   resolveSidebarOverviewDescendants,
   resolveSidebarOverviewPrimaryTarget,
   saveSidebarGroupBy,
@@ -56,8 +63,8 @@ import {
   type OverviewGroupBy,
   type SidebarOverviewDescendantsSlice,
 } from '../overview/overview-model.js'
-import { hasConversationStatusLight } from './background-activity-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
+import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { NewTopicButton } from './NewTopicButton.js'
 import { useBulkArchive } from './use-bulk-archive.js'
@@ -67,14 +74,13 @@ import {
   buildAgentStandings,
   buildNewTopicCandidates,
   getConversationPresence,
-  isConversationBulkSelectable,
   openAgentStandby,
   presenceNavClassSuffix,
   resolveSidebarTargetPresence,
   shouldSkipNavRowClick,
   type SidebarStoreView,
 } from './sidebar-model.js'
-import { ConversationStatusDot, SidebarPaneTag } from './SidebarPrimitives.js'
+import { SidebarPaneTag } from './SidebarPrimitives.js'
 
 export interface SidebarConversationListProps {
   store: SidebarStoreView
@@ -100,7 +106,6 @@ interface SidebarWorkingSetTreeItemProps {
   hideProfileMeta?: boolean
   hideNodeMeta?: boolean
   batchMode: boolean
-  selectable: boolean
   selected: boolean
   onOpenConversation: (conversationId: number) => void
   onDrawerPeek: (conversationId: number) => void
@@ -117,7 +122,8 @@ function sameSidebarPresence(a: SidebarStoreView, b: SidebarStoreView): boolean 
   )
 }
 
-/** 侧栏工作集单棵树：紧凑双行主项 + 按需展开的缩进子会话行。 */
+/** 侧栏工作集单棵树：紧凑双行主项 + 按需展开的缩进子会话行。
+ * 身份 / 灯位 / 勾选口径 / 行尾动作与总览卡片共用同一展示模型与交互零件，仅布局不同。 */
 const SidebarWorkingSetTreeItem = memo(
   function SidebarWorkingSetTreeItem({
     card,
@@ -128,7 +134,6 @@ const SidebarWorkingSetTreeItem = memo(
     hideProfileMeta = false,
     hideNodeMeta = false,
     batchMode,
-    selectable,
     selected,
     onOpenConversation,
     onDrawerPeek,
@@ -143,11 +148,8 @@ const SidebarWorkingSetTreeItem = memo(
       return p.inPrimary || p.inSplit
     })
     const isBranchActive = !rootPresence.active && !rootPresence.splitSecondary && hasActiveDescendant
-    const waitingSince = resolveOverviewCardWaitingSince(card)
-    const runningSince = resolveOverviewCardRunStartedAt(card)
-    const remoteNodeId = card.root.nodeId !== undefined && card.root.nodeId !== 'local' ? card.root.nodeId : null
-    const titleText = card.root.title || t('shell.conversationFallback', { id: card.root.id })
-    const errorText = card.representative.status === 'error' ? card.representative.lastError?.trim() : undefined
+    const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } =
+      buildConversationTreeItemModel(card, viewedConversationIds, t)
     const primaryTargetId = resolveSidebarOverviewPrimaryTarget(card, descendantSlice.visible)
 
     // 第二行元信息（严格按状态与 199px 可用宽度裁剪，不渲染静态累计耗时）：
@@ -230,13 +232,6 @@ const SidebarWorkingSetTreeItem = memo(
       card.hasError ? t('shell.overview.hasError') : '',
       card.hasWaiting ? t('shell.overview.waitingForYou') : '',
     ].filter(Boolean)
-    const showDone = card.root.unread && !viewedConversationIds.has(card.root.id)
-    const backgroundActivity = { active: card.backgroundActive, summary: card.backgroundSummary }
-    const hasStatusLight = hasConversationStatusLight({
-      conv: card.root,
-      background: backgroundActivity,
-      showDone,
-    })
 
     return (
       <div className="sidebar-overview-tree">
@@ -256,18 +251,15 @@ const SidebarWorkingSetTreeItem = memo(
         >
           <div className="sidebar-overview-head">
             {batchMode && (
-              <span className="sidebar-batch-check" onClick={(e) => e.stopPropagation()}>
-                <Checkbox
-                  className="sidebar-batch-checkbox"
-                  checked={selected}
-                  aria-label={titleText}
-                  disabled={!selectable}
-                  title={selectable ? undefined : t('shell.overview.batchProtected')}
-                  onChange={() => {
-                    if (selectable) onToggleSelect(card.root.id)
-                  }}
-                />
-              </span>
+              <ConversationBatchCheckbox
+                className="sidebar-batch-check"
+                checkboxClassName="sidebar-batch-checkbox"
+                conversationId={card.root.id}
+                titleText={titleText}
+                selectable={selectable}
+                selected={selected}
+                onToggleSelect={onToggleSelect}
+              />
             )}
             <button
               type="button"
@@ -282,50 +274,30 @@ const SidebarWorkingSetTreeItem = memo(
               }}
               aria-current={!batchMode && rootPresence.active ? 'page' : undefined}
               aria-pressed={batchMode ? selected : undefined}
-              aria-label={batchMode ? `${titleText} · ${t('shell.overview.batchToggleCard')}` : undefined}
+              aria-label={batchMode ? batchToggleLabel(titleText, t) : undefined}
               disabled={batchMode && !selectable}
               title={titleText}
             >
               <span className="nav-item-label">{titleText}</span>
             </button>
-            {(rootPresence.paneTag !== null || hasStatusLight || !batchMode) && (
-              <span
-                className={`nav-item-meta sidebar-overview-head-meta${rootPresence.paneTag === null && !hasStatusLight ? ' sidebar-overview-head-meta-actions-only' : ''}`}
-              >
-                <SidebarPaneTag paneTag={rootPresence.paneTag} />
-                {hasStatusLight && (
-                  <span className="sidebar-status-slot">
-                    <ConversationStatusDot
-                      conv={card.root}
-                      background={backgroundActivity}
-                      showDone={showDone}
-                    />
-                  </span>
-                )}
-                {!batchMode && (
-                  <span className="nav-item-row-actions" onClick={(e) => e.stopPropagation()}>
-                    <ConversationRowActionsMenu
-                      conversation={card.root}
-                      enableDelete
-                      prependItems={[
-                        {
-                          key: 'drawer-peek',
-                          icon: 'panel-right',
-                          label: t('shell.overview.drawerPeek'),
-                          onSelect: () => onDrawerPeek(card.targetConversationId),
-                        },
-                        {
-                          key: 'open-split',
-                          icon: 'columns',
-                          label: t('shell.sidebar.openInRightSplit'),
-                          onSelect: () => onOpenSplit(card.targetConversationId),
-                        },
-                      ]}
-                    />
-                  </span>
-                )}
-              </span>
-            )}
+            <ConversationItemHeadMeta
+              className="nav-item-meta sidebar-overview-head-meta"
+              actionsOnlyClassName="sidebar-overview-head-meta-actions-only"
+              statusSlotClassName="sidebar-status-slot"
+              actionsClassName="nav-item-row-actions"
+              leading={rootPresence.paneTag !== null ? <SidebarPaneTag paneTag={rootPresence.paneTag} /> : undefined}
+              status={status}
+              actions={
+                batchMode ? null : (
+                  <ConversationViewActionsMenu
+                    conversation={card.root}
+                    targetConversationId={card.targetConversationId}
+                    onDrawerPeek={onDrawerPeek}
+                    onOpenSplit={onOpenSplit}
+                  />
+                )
+              }
+            />
           </div>
 
           {(hasMetaContent || showDescendantToggle) && (
@@ -408,7 +380,6 @@ const SidebarWorkingSetTreeItem = memo(
     prev.hideProfileMeta === next.hideProfileMeta &&
     prev.hideNodeMeta === next.hideNodeMeta &&
     prev.batchMode === next.batchMode &&
-    prev.selectable === next.selectable &&
     prev.selected === next.selected &&
     prev.onOpenConversation === next.onOpenConversation &&
     prev.onDrawerPeek === next.onDrawerPeek &&
@@ -442,8 +413,11 @@ const SidebarWorkingSetDescendantRow = memo(
   }: SidebarWorkingSetDescendantRowProps): ReactNode {
     const { t } = useWebLocale()
     const presence = getConversationPresence(store, descendant.conv.id)
-    const chipAnchor = resolveOverviewDescendantChipAnchor(descendant)
-    const titleText = descendant.conv.title || t('shell.conversationFallback', { id: descendant.conv.id })
+    const { titleText, anchor: chipAnchor, status } = buildConversationDescendantModel(
+      descendant,
+      viewedConversationIds,
+      t,
+    )
     const descendantBranchLabel = t('shell.sidebar.overviewDirectSubBadge', { count: descendant.subtreeDescendantCount ?? 0 })
     const descendantSignals = [
       (descendant.subtreeErrorCount ?? 0) > 0
@@ -466,24 +440,11 @@ const SidebarWorkingSetDescendantRow = memo(
       onOpenConversation(descendant.conv.id)
     }
 
-    const descShowDone = descendant.conv.unread && !viewedConversationIds.has(descendant.conv.id)
-    const descBackground = descendant.backgroundActive ? { active: true, summary: '' } : undefined
-    const descAggregate = {
-      activeCount: descendant.subtreeActiveCount,
-      errorCount: descendant.subtreeErrorCount,
-      waitingCount: descendant.subtreeWaitingCount,
-    }
-    const descHasStatusLight = hasConversationStatusLight({
-      conv: descendant.conv,
-      background: descBackground,
-      showDone: descShowDone,
-      aggregate: descAggregate,
-    })
     const hasDescMeta =
       (descendant.subtreeDescendantCount ?? 0) > 0 ||
       chipAnchor !== undefined ||
       presence.paneTag !== null ||
-      descHasStatusLight
+      status.hasLight
 
     return (
       <div
@@ -527,16 +488,7 @@ const SidebarWorkingSetDescendantRow = memo(
               />
             )}
             <SidebarPaneTag paneTag={presence.paneTag} />
-            {descHasStatusLight && (
-              <span className="sidebar-status-slot">
-                <ConversationStatusDot
-                  conv={descendant.conv}
-                  background={descBackground}
-                  aggregate={descAggregate}
-                  showDone={descShowDone}
-                />
-              </span>
-            )}
+            <ConversationStatusLight indication={status} className="sidebar-status-slot" />
           </span>
         )}
       </div>
@@ -663,7 +615,6 @@ export function SidebarConversationList({
     pushNotice: store.pushNotice,
     t,
   })
-  const { selectableIds: selectableCardIds, archiving, effectiveArchivableSelectedIds, executeBatchArchive } = batch
 
   const descendantSlicesByRoot = useMemo(() => {
     const map = new Map<number, SidebarOverviewDescendantsSlice>()
@@ -807,7 +758,7 @@ export function SidebarConversationList({
             />
           </Tooltip>
           <Tooltip
-            content={batch.batchMode ? t('shell.agents.exitBulk') : t('shell.agents.manageBulk')}
+            content={batchModeToggleLabel(batch.batchMode, t)}
             side="top"
           >
             <IconButton
@@ -815,9 +766,9 @@ export function SidebarConversationList({
               size="xs"
               className="sidebar-header-icon-btn sidebar-batch-toggle"
               icon={<HelmxIcon name="check-square" size={13} />}
-              aria-label={batch.batchMode ? t('shell.agents.exitBulk') : t('shell.agents.manageBulk')}
+              aria-label={batchModeToggleLabel(batch.batchMode, t)}
               active={batch.batchMode}
-              disabled={batch.deleting || archiving}
+              disabled={batch.deleting || batch.archiving}
               onClick={batch.toggleBatchMode}
             />
           </Tooltip>
@@ -857,32 +808,10 @@ export function SidebarConversationList({
       )}
 
       {batch.batchMode && (
-        <BatchActionBar
+        <ConversationBatchBar
           className="sidebar-batch-bar"
-          selectedCount={batch.selectedIds.size}
-          selectableCount={selectableCardIds.length}
-          isAllSelected={batch.isAllSelected}
-          deleting={batch.deleting}
-          busy={archiving}
+          batch={batch}
           exitTitle={t('shell.agents.exitBulk')}
-          onExit={batch.exitBatchMode}
-          onToggleSelectAll={batch.toggleSelectAll}
-          extraActions={
-            <Button
-              size="sm"
-              pending={archiving}
-              disabled={effectiveArchivableSelectedIds.length === 0 || batch.deleting}
-              onClick={() => void executeBatchArchive()}
-            >
-              {archiving
-                ? t('shell.agents.archiving')
-                : t('shell.agents.archiveCount', { count: effectiveArchivableSelectedIds.length })}
-            </Button>
-          }
-          confirmOpen={batch.confirmOpen}
-          onConfirmOpenChange={batch.setConfirmOpen}
-          onRequestDelete={batch.requestDeleteConfirm}
-          onConfirmDelete={() => void batch.executeBatchDelete()}
         />
       )}
 
@@ -999,7 +928,6 @@ export function SidebarConversationList({
                           hideProfileMeta={groupBy === 'profile'}
                           hideNodeMeta={groupBy === 'node'}
                           batchMode={batch.batchMode}
-                          selectable={isConversationBulkSelectable(card.root)}
                           selected={batch.selectedIds.has(card.root.id)}
                           onOpenConversation={openConversation}
                           onDrawerPeek={openConversationDrawer}

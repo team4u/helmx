@@ -27,6 +27,7 @@ import {
 export * from './overview-types.js'
 export * from './overview-filters.js'
 export * from './overview-timing.js'
+export * from './conversation-item-model.js'
 export * from './sidebar-working-set.js'
 
 const CARD_BUCKET_ORDER: Record<OverviewCardBucket, number> = {
