@@ -1,6 +1,6 @@
 /**
- * Shared batch management toolbar and destructive-delete confirmation dialog
- * used by ConversationOverview and SidebarConversationList.
+ * Shared batch management toolbar and destructive-delete confirmation dialog;
+ * conversation surfaces bind it to useBulkArchive through shell/ConversationBatchBar.
  */
 import type { ReactNode } from 'react'
 import { BatchBar, Button, ConfirmDialog } from '@helmx/ui'

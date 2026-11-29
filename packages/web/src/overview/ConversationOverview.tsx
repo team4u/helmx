@@ -33,13 +33,16 @@
  *   插槽内可点元素自行拦截冒泡；无贡献零占位）；
  * - 审批仍走 AskDoc、后台通知仍走浏览器通知旧链路——本视图是态势的分发
  *   大堂，不是新的通知收件箱；
+ * - 与侧栏工作集共享会话树条目的语义：身份 / 灯位 / 时间锚 / 勾选口径经
+ *   overview/conversation-item-model 派生一次，行尾动作簇 / 勾选框 / 灯位 /
+ *   批量操作栏复用 ui/ConversationItemPrimitives 与 shell/ConversationBatchBar，
+ *   卡片与侧栏树项只保留各自布局；
  * - 移动端主舞台自适应：筛选折行、卡片网格单列化（responsive 断点）。
  */
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Button,
-  Checkbox,
   HelmxIcon,
   IconButton,
   LoadingState,
@@ -65,16 +68,16 @@ import {
 } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
-import { BatchActionBar } from '../ui/BatchActionBar.js'
+import {
+  ConversationBatchCheckbox,
+  ConversationItemHeadMeta,
+  ConversationStatusLight,
+  ConversationViewActionsMenu,
+} from '../ui/ConversationItemPrimitives.js'
 import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
 import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
-import { ConversationRowActionsMenu } from '../ui/ConversationRowActionsMenu.js'
-import { ConversationStatusDot } from '../shell/SidebarPrimitives.js'
-import { hasConversationStatusLight } from '../shell/background-activity-model.js'
-import {
-  buildNewTopicCandidates,
-  isConversationBulkSelectable,
-} from '../shell/sidebar-model.js'
+import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
+import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { NewTopicButton } from '../shell/NewTopicButton.js'
 import { useBulkArchive } from '../shell/use-bulk-archive.js'
@@ -82,7 +85,11 @@ import { useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { useGlobalAttention } from '../shell/use-attention-indicator.js'
 import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
 import {
+  batchModeToggleLabel,
+  batchToggleLabel,
   buildArchivedOverviewCards,
+  buildConversationDescendantModel,
+  buildConversationTreeItemModel,
   buildOverviewCards,
   filterOverviewCards,
   getOverviewSearchDebounceMs,
@@ -93,10 +100,7 @@ import {
   overviewProfileOptions,
   overviewShouldShowSectionHeaders,
   parseOverviewFilterParams,
-  resolveOverviewCardRunStartedAt,
   resolveOverviewCardTiming,
-  resolveOverviewCardWaitingSince,
-  resolveOverviewDescendantChipAnchor,
   OVERVIEW_DESCENDANT_LIMIT,
   type OverviewBucketFilter,
   type OverviewCard,
@@ -126,8 +130,8 @@ const OverviewCardView = memo(function OverviewCardView({
   onOpenSplit,
   viewedConversationIds,
   batchMode = false,
-  selectable = false,
   selected = false,
+  /** 卡内后代芯片是否展开全量（确定性排序不变，仅补齐剩余）。 */
   expanded = false,
   onToggleSelect,
   onToggleExpanded,
@@ -138,20 +142,16 @@ const OverviewCardView = memo(function OverviewCardView({
   onOpenSplit: (conversationId: number) => void
   viewedConversationIds: ReadonlySet<number>
   batchMode?: boolean
-  selectable?: boolean
   selected?: boolean
-  /** 卡内后代芯片是否展开全量（确定性排序不变，仅补齐剩余）。 */
   expanded?: boolean
-  onToggleSelect?: (conversationId: number) => void
+  onToggleSelect: (conversationId: number) => void
   onToggleExpanded?: (rootConversationId: number) => void
 }): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
   const needsAttention = card.bucket === 'needs_attention'
-  const errorText = card.representative.status === 'error' ? card.representative.lastError?.trim() : undefined
-  const remoteNodeId = card.root.nodeId !== undefined && card.root.nodeId !== 'local' ? card.root.nodeId : null
-  const waitingSince = resolveOverviewCardWaitingSince(card)
-  const runningSince = resolveOverviewCardRunStartedAt(card)
+  const { titleText: cardTitleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } =
+    buildConversationTreeItemModel(card, viewedConversationIds, t)
   const staticTiming =
     waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
 
@@ -214,7 +214,7 @@ const OverviewCardView = memo(function OverviewCardView({
     ) : null
   const hasMetaSub = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
   const toggleCardSelect = (): void => {
-    if (selectable) onToggleSelect?.(card.root.id)
+    if (selectable) onToggleSelect(card.root.id)
   }
   const activateCard = (): void => {
     if (batchMode) {
@@ -223,19 +223,12 @@ const OverviewCardView = memo(function OverviewCardView({
     }
     onOpenConversation(card.targetConversationId)
   }
-  const openLabel = t('shell.attention.openConversation', { id: card.targetConversationId })
-  const cardTitleText = card.root.title || t('shell.conversationFallback', { id: card.root.id })
   // 批量模式按钮语义切换为勾选（aria-pressed 表态，名称如实描述切换动作）；
   // 普通模式不覆写 aria-label——可访问名称直接由内容组成（#id + 标题），
   // 异常/等待人类事实经 aria-describedby 关联读屏。
-  const buttonLabel = batchMode ? `${cardTitleText} · ${t('shell.overview.batchToggleCard')}` : openLabel
-  const showDone = card.root.unread && !viewedConversationIds.has(card.root.id)
-  const backgroundActivity = { active: card.backgroundActive, summary: card.backgroundSummary }
-  const hasStatusLight = hasConversationStatusLight({
-    conv: card.root,
-    background: backgroundActivity,
-    showDone,
-  })
+  const buttonLabel = batchMode
+    ? batchToggleLabel(cardTitleText, t)
+    : t('shell.attention.openConversation', { id: card.targetConversationId })
   const descendantItems = card.directDescendants
   const collapseDescendantsByDefault = card.bucket === 'quiet' || card.bucket === 'archived'
   const shownDescendants = expanded
@@ -261,15 +254,14 @@ const OverviewCardView = memo(function OverviewCardView({
     >
       <div className="overview-card-head">
         {batchMode && (
-          <span className="overview-card-batch-check" onClick={(e) => e.stopPropagation()}>
-            <Checkbox
-              checked={selected}
-              aria-label={cardTitleText}
-              disabled={!selectable}
-              title={selectable ? undefined : t('shell.overview.batchProtected')}
-              onChange={toggleCardSelect}
-            />
-          </span>
+          <ConversationBatchCheckbox
+            className="overview-card-batch-check"
+            conversationId={card.root.id}
+            titleText={cardTitleText}
+            selectable={selectable}
+            selected={selected}
+            onToggleSelect={onToggleSelect}
+          />
         )}
         {/* 语义主入口：真按钮包住 #id + 标题；右侧状态灯与行尾菜单与侧栏工作集完全同构。 */}
         <button
@@ -290,47 +282,23 @@ const OverviewCardView = memo(function OverviewCardView({
             {cardTitleText}
           </span>
         </button>
-        {(hasStatusLight || !batchMode) && (
-          <span
-            className={`overview-card-head-meta${!hasStatusLight ? ' overview-card-head-meta-actions-only' : ''}`}
-          >
-            {hasStatusLight && (
-              <span className="overview-card-status-slot">
-                {/* 灯位与侧栏会话行完全同构（通用统一口径）：根会话自身状态 +
-                    树级后台在途聚合，经同一 resolveStatusLight 单灯裁决——根 idle
-                    且树内有后台在途时同样渲染空心蓝环；子代理等后代状态由后代
-                    芯片各自的灯与诚实摘要承载，不在卡面灯位混入代表位语义。 */}
-                <ConversationStatusDot
-                  conv={card.root}
-                  background={backgroundActivity}
-                  showDone={showDone}
-                />
-              </span>
-            )}
-            {!batchMode && (
-              <span className="overview-card-actions" onClick={(e) => e.stopPropagation()}>
-                <ConversationRowActionsMenu
-                  conversation={card.root}
-                  enableDelete
-                  prependItems={[
-                    {
-                      key: 'drawer-peek',
-                      icon: 'panel-right',
-                      label: t('shell.overview.drawerPeek'),
-                      onSelect: () => onDrawerPeek(card.targetConversationId),
-                    },
-                    {
-                      key: 'open-split',
-                      icon: 'columns',
-                      label: t('shell.sidebar.openInRightSplit'),
-                      onSelect: () => onOpenSplit(card.targetConversationId),
-                    },
-                  ]}
-                />
-              </span>
-            )}
-          </span>
-        )}
+        <ConversationItemHeadMeta
+          className="overview-card-head-meta"
+          actionsOnlyClassName="overview-card-head-meta-actions-only"
+          statusSlotClassName="overview-card-status-slot"
+          actionsClassName="overview-card-actions"
+          status={status}
+          actions={
+            batchMode ? null : (
+              <ConversationViewActionsMenu
+                conversation={card.root}
+                targetConversationId={card.targetConversationId}
+                onDrawerPeek={onDrawerPeek}
+                onOpenSplit={onOpenSplit}
+              />
+            )
+          }
+        />
       </div>
       {needsAttention && (
         <p id={attentionId} className="overview-card-attention" title={errorText}>
@@ -372,7 +340,7 @@ const OverviewCardView = memo(function OverviewCardView({
       {descendantItems.length > 0 && (
         <div className="overview-chips">
           {shownDescendants.map((descendant) => {
-            const chipAnchor = resolveOverviewDescendantChipAnchor(descendant)
+            const descendantModel = buildConversationDescendantModel(descendant, viewedConversationIds, t)
             return (
               <button
                 key={descendant.conv.id}
@@ -388,28 +356,17 @@ const OverviewCardView = memo(function OverviewCardView({
                   onOpenConversation(descendant.conv.id)
                 }}
               >
-                <ConversationStatusDot
-                  conv={descendant.conv}
-                  background={descendant.backgroundActive ? { active: true, summary: '' } : undefined}
-                  aggregate={{
-                    activeCount: descendant.subtreeActiveCount,
-                    errorCount: descendant.subtreeErrorCount,
-                    waitingCount: descendant.subtreeWaitingCount,
-                  }}
-                  showDone={descendant.conv.unread && !viewedConversationIds.has(descendant.conv.id)}
-                />
-                <span className="overview-chip-label">
-                  {descendant.conv.title || t('shell.conversationFallback', { id: descendant.conv.id })}
-                </span>
+                <ConversationStatusLight indication={descendantModel.status} />
+                <span className="overview-chip-label">{descendantModel.titleText}</span>
                 {(descendant.subtreeDescendantCount ?? 0) > 0 ? (
                   <span className="overview-chip-elapsed tabular-nums" title={t('shell.sidebar.overviewDirectSubBadge', { count: descendant.subtreeDescendantCount ?? 0 })}>
                     {descendant.subtreeDescendantCount}
                   </span>
                 ) : null}
-                {chipAnchor !== undefined ? (
+                {descendantModel.anchor !== undefined ? (
                   <ElapsedTimer
-                    since={chipAnchor.since}
-                    className={`overview-chip-elapsed mono tabular-nums${chipAnchor.kind === 'waiting' ? ' overview-chip-elapsed-warn' : ''}`}
+                    since={descendantModel.anchor.since}
+                    className={`overview-chip-elapsed mono tabular-nums${descendantModel.anchor.kind === 'waiting' ? ' overview-chip-elapsed-warn' : ''}`}
                   />
                 ) : null}
               </button>
@@ -635,7 +592,6 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
     pushNotice,
     t,
   })
-  const { selectableIds: selectableCardIds, archiving, effectiveArchivableSelectedIds, executeBatchArchive } = batch
 
   const toggleCardExpanded = useCallback((rootConversationId: number): void => {
     setExpandedCardIds((prev) => {
@@ -749,14 +705,14 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
                 ariaLabel={t('shell.overview.searchLabel')}
                 clearLabel={t('shell.overview.clearSearch')}
               />
-              <Tooltip content={batch.batchMode ? t('shell.agents.exitBulk') : t('shell.agents.manageBulk')} side="top">
+              <Tooltip content={batchModeToggleLabel(batch.batchMode, t)} side="top">
                 <IconButton
                   variant="ghost"
                   size="sm"
                   active={batch.batchMode}
                   className="overview-batch-toggle"
                   icon="check-square"
-                  aria-label={batch.batchMode ? t('shell.agents.exitBulk') : t('shell.agents.manageBulk')}
+                  aria-label={batchModeToggleLabel(batch.batchMode, t)}
                   aria-pressed={batch.batchMode}
                   onClick={batch.toggleBatchMode}
                 />
@@ -863,36 +819,7 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
     >
       {batch.batchMode && (
         <div className="overview-batch-bar-wrap">
-          <BatchActionBar
-            className="overview-batch-bar"
-            selectedCount={batch.selectedIds.size}
-            selectableCount={selectableCardIds.length}
-            isAllSelected={batch.isAllSelected}
-            deleting={batch.deleting}
-            busy={archiving}
-            onExit={batch.exitBatchMode}
-            onToggleSelectAll={batch.toggleSelectAll}
-            extraActions={
-              <Button
-                size="sm"
-                pending={archiving}
-                disabled={effectiveArchivableSelectedIds.length === 0 || batch.deleting}
-                onClick={() => void executeBatchArchive()}
-              >
-                {isArchivedView
-                  ? archiving
-                    ? t('shell.archived.restoring')
-                    : t('shell.archived.restoreCount', { count: effectiveArchivableSelectedIds.length })
-                  : archiving
-                    ? t('shell.agents.archiving')
-                    : t('shell.agents.archiveCount', { count: effectiveArchivableSelectedIds.length })}
-              </Button>
-            }
-            confirmOpen={batch.confirmOpen}
-            onConfirmOpenChange={batch.setConfirmOpen}
-            onRequestDelete={batch.requestDeleteConfirm}
-            onConfirmDelete={() => void batch.executeBatchDelete()}
-          />
+          <ConversationBatchBar className="overview-batch-bar" batch={batch} restore={isArchivedView} />
         </div>
       )}
 
@@ -979,7 +906,6 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
                       onOpenSplit={openSplit}
                       viewedConversationIds={viewedConversationIds}
                       batchMode={batch.batchMode}
-                      selectable={isConversationBulkSelectable(card.root)}
                       selected={batch.selectedIds.has(card.root.id)}
                       expanded={expandedCardIds.has(card.root.id)}
                       onToggleSelect={batch.toggleSelect}
@@ -1002,7 +928,6 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
               onOpenSplit={openSplit}
               viewedConversationIds={viewedConversationIds}
               batchMode={batch.batchMode}
-              selectable={isConversationBulkSelectable(card.root)}
               selected={batch.selectedIds.has(card.root.id)}
               expanded={expandedCardIds.has(card.root.id)}
               onToggleSelect={batch.toggleSelect}
