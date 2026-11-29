@@ -16,7 +16,7 @@ export type { WaitForOptions } from './index.js'
 
 /** Test context that supports registering `after` cleanup callbacks (compatible with node:test `TestContext`). */
 export interface CleanupRegistrar {
-  after: (fn: () => void | Promise<void>) => void
+  after: (fn: () => void | Promise<void>, options?: { timeout?: number }) => void
 }
 
 /**
@@ -39,6 +39,53 @@ export async function makeTempDir(prefix = 'helmx-test-'): Promise<string> {
 /** Remove a directory recursively (ignores missing paths). */
 export async function cleanupDir(dir: string): Promise<void> {
   await rm(dir, { recursive: true, force: true })
+}
+
+/**
+ * Create an isolated temp dir and register ONE after hook that awaits `close()` before removing it.
+ *
+ * Why one hook and why close first: Windows refuses to unlink files an open SQLite/fs.watch handle
+ * still holds (EBUSY / EPERM), and node:test runs `after` hooks in registration order but skips the
+ * remaining hooks as soon as one fails. Registering `rm` before `close` therefore leaks every handle
+ * the closable owns on Windows and keeps the test process alive forever (silent suite hang).
+ */
+export async function registerClosableTempDir(
+  t: CleanupRegistrar,
+  prefix: string,
+  close: () => Promise<void>,
+): Promise<string> {
+  const dir = await makeTempDir(prefix)
+  t.after(
+    async () => {
+      try {
+        await close()
+      } finally {
+        await cleanupDir(dir)
+      }
+    },
+    { timeout: 60_000 },
+  )
+  return dir
+}
+
+/**
+ * Decide whether a child process exit was a forced kill (`SIGKILL`).
+ *
+ * POSIX reports the signal (`signal === 'SIGKILL'`, or `code === 137` for self-kill). Windows has no
+ * POSIX signals: `child.kill('SIGKILL')` / `process.kill(pid, 'SIGKILL')` map to `TerminateProcess`
+ * and the `exit` event reports `code === 1, signal === null`, which is indistinguishable from a
+ * genuine crash. On Windows the caller must therefore pass the evidence it holds:
+ * `killedByParent` (the parent issued the kill) or `readySeen` (the child printed its pre-kill ready
+ * marker and had no code left to run but the kill). Without evidence a `code === 1` exit is NOT
+ * accepted as a forced kill.
+ */
+export function isForcedKillExit(
+  exit: { code: number | null; signal: NodeJS.Signals | null },
+  evidence: { killedByParent?: boolean; readySeen?: boolean } = {},
+): boolean {
+  if (exit.signal === 'SIGKILL' || exit.code === 137) return true
+  if (process.platform !== 'win32') return false
+  return exit.code === 1 && (evidence.killedByParent === true || evidence.readySeen === true)
 }
 
 const HOST_MANAGED_HELMX_ENV_UPPER: ReadonlySet<string> = new Set(

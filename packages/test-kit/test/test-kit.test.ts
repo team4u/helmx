@@ -29,10 +29,13 @@ import {
   HOST_MANAGED_HELMX_ENV_NAMES,
   assertRejectsCode as assertRejectsCodeNode,
   cleanupDir,
+  isForcedKillExit,
   makeTempDir,
   sanitizedHostEnv,
+  registerClosableTempDir,
   useTempDir,
   waitForCondition,
+  type CleanupRegistrar,
 } from '../src/node.js'
 import { startMockHub } from '../src/http.js'
 import { createGitTemplate, initGitRepo } from '../src/git.js'
@@ -339,6 +342,55 @@ test('useTempDir / makeTempDir / cleanupDir lifecycle auto-cleanup and explicit 
   assert.equal(existsSync(manualDir), false)
   // Cleaning up an already-removed dir again should stay idempotent
   await cleanupDir(manualDir)
+})
+
+test('registerClosableTempDir closes before removing, in one hook, even when close fails', { timeout: 60_000 }, async () => {
+  const callbacks: Array<() => Promise<void>> = []
+  const fakeContext: CleanupRegistrar = {
+    after(fn, options) {
+      assert.equal(options?.timeout, 60_000, 'after hook must carry the 60s hygiene timeout')
+      callbacks.push(fn as () => Promise<void>)
+    },
+  }
+  const order: string[] = []
+  const dir = await registerClosableTempDir(fakeContext, 'helmx-test-kit-closable-', async () => {
+    order.push('close')
+  })
+  assert.ok(existsSync(dir))
+  assert.equal(callbacks.length, 1, 'exactly one after hook must be registered so close and rm cannot be split')
+  writeFileSync(join(dir, 'state.sqlite'), 'x', 'utf8')
+  await callbacks[0]!()
+  assert.deepEqual(order, ['close'])
+  assert.equal(existsSync(dir), false, 'dir removed after close')
+
+  // A failing close must still remove the dir (try/finally), and the failure must propagate.
+  const failingCallbacks: Array<() => Promise<void>> = []
+  const failingContext: CleanupRegistrar = {
+    after(fn) {
+      failingCallbacks.push(fn as () => Promise<void>)
+    },
+  }
+  const failingDir = await registerClosableTempDir(
+    failingContext,
+    'helmx-test-kit-closable-fail-',
+    async () => {
+      throw new Error('close boom')
+    },
+  )
+  await assert.rejects(() => failingCallbacks[0]!(), /close boom/)
+  assert.equal(existsSync(failingDir), false, 'dir removed even when close fails')
+})
+
+test('isForcedKillExit: POSIX signal/137 always, Windows code=1 only with parent-kill or ready evidence', { timeout: 60_000 }, () => {
+  assert.equal(isForcedKillExit({ code: null, signal: 'SIGKILL' }), true)
+  assert.equal(isForcedKillExit({ code: 137, signal: null }), true)
+  assert.equal(isForcedKillExit({ code: 0, signal: null }), false)
+  assert.equal(isForcedKillExit({ code: 1, signal: null }, { killedByParent: true }), process.platform === 'win32')
+  assert.equal(isForcedKillExit({ code: 1, signal: null }, { readySeen: true }), process.platform === 'win32')
+  // Without evidence a code=1 exit is never accepted as a forced kill (could be a genuine crash).
+  assert.equal(isForcedKillExit({ code: 1, signal: null }), false)
+  assert.equal(isForcedKillExit({ code: 1, signal: null }, { killedByParent: false, readySeen: false }), false)
+  assert.equal(isForcedKillExit({ code: 2, signal: null }, { killedByParent: true }), false)
 })
 
 test('sanitizedHostEnv strips host-managed vars case-insensitively and supports safe overrides', { timeout: 60_000 }, () => {
