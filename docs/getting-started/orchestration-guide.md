@@ -32,6 +32,8 @@
 
 | 手头的任务 | 用法 |
 | --- | --- |
+| 想固定「规划模型 + 执行模型」的搭配，方案定了自动落地 | 在模型选择器顶部选一个[编排器](../plugins/orchestrator.md)：规划模型只读出方案，需要改代码时自动切到执行模型。 |
+| 想先看计划、亲手改完再批准执行 | 用 [/plan](../plugins/plan.md) 切到只读规划，审批后再恢复写工具。 |
 | 需求已经聊清楚，想交给独立会话执行并等它回报 | 用 [`subagent`](../plugins/workflow.md) 派一个子代理。 |
 | 分工会变，成员需要来回审查和修改 | 用 [Swarm](../plugins/swarm.md) 在看板上交接。 |
 | 流程已经稳定，需要反复运行或从失败处续跑 | 写一个 [JavaScript 工作流](first-workflow.md)，把检查、测试和汇总的顺序写进脚本。 |
@@ -39,4 +41,4 @@
 
 工作流可以从现有示例开始。多视角审查见 [cross-review.js](../workflows/examples/cross-review.js)，单模块的拆分和验收见 [module-dev.js](../workflows/examples/module-dev.js)，多个模块并行开发见 [arch-master.js](../workflows/examples/arch-master.js)。后两个示例包含写入和合入步骤，运行前先读脚本并确认目标会话的节点、仓库和分支。
 
-跨机器工作时，先给会话或 Profile 选好节点和目录。 [节点接入](installation.md#接入远端节点)
+跨机器工作时，先给会话或 Profile 选好节点和目录。 [节点接入](installation.md#接入远端节点) 要直接访问节点里启动的网页或数据库，用[端口映射](../plugins/port-forward.md)把 Hub 端口转过去。

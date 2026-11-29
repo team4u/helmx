@@ -10,6 +10,8 @@
 | 让几个助手一起改代码、互相审查 | [Swarm 实战与编排选型](getting-started/orchestration-guide.md) |
 | 用 JavaScript 跑一次并行任务 | [第一个工作流](getting-started/first-workflow.md) |
 | 查命令和参数 | [CLI 命令参考](cli/reference.md) |
+| 用一个搜索框找会话、页面、命令和插件资源（⌘K / Ctrl+K） | [导航与深链约定](conventions/web-navigation.md) · [`helmx omnibox search`](cli/reference.md) |
+| 让助手先只读调研、出计划，批准后再动手 | [计划模式](plugins/plan.md) · [编排器](plugins/orchestrator.md) |
 
 ## 工作流参考
 
@@ -24,6 +26,7 @@
 | [Swarm](plugins/swarm.md) | 派工、交接、审查和结单 |
 | [Workflow](plugins/workflow.md) | 子代理和脚本运行 |
 | [受管工作树](plugins/worktree.md) | 分配隔离工作树、登记租约和安全清理 |
+| [改动检视](plugins/changes.md) | 在工作台原地查看工作区或工作树的 Git 差异，全程只读 |
 | [角色点名](plugins/mentions.md) | 跨角色 `@` 点名补全与 `<available_profiles>` 协作目录 |
 | [长期记忆](plugins/memory.md) | 按 Profile 保存偏好和约定 |
 | [Cron 与 Webhook](plugins/triggers.md) | 定时投递与接收外部事件 |
@@ -35,6 +38,8 @@
 | [编排器](plugins/orchestrator.md) | 顶层会话 Planner 只读规划与 Executor 落地执行自动切换 |
 | [会话标题](plugins/title.md) | 首轮静默自动命名与 `/title` 按需整理 |
 | [计划模式](plugins/plan.md) | 只读调研、澄清问答、计划草拟、`AskDoc` 审批归档与交接执行 |
+| [步骤清单](plugins/steps.md) | 输入框上方的实时步骤清单，做完自动收起 |
+| [端口映射](plugins/port-forward.md) | 把 Hub 端口持久转发到计算节点上的服务 |
 
 ## 开发 Helmx 和插件
 
