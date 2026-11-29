@@ -45,6 +45,8 @@ export interface NodeAutoUpgradeStatus {
   updatedAt: number
   /** Next scheduled retry timestamp (ms since epoch) while pending/failed backoff is armed. */
   nextRetryAt?: number
+  /** True when automatic retries are exhausted for this target version and Hub stopped automatic retries. */
+  exhausted?: boolean
   /** Diagnostic summary (busy workload reason, source_mode/unknown_mode notice, or last failure message). */
   reason?: string
 }

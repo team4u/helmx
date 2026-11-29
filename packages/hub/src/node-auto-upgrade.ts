@@ -26,19 +26,21 @@
  *      Hub check is guarded by the node daemon's own `setDraining(true)` + exec/tunnel drain loop.
  *      Busy nodes stay in `pending` and re-check via a bounded unref'd timer (`busyPollMs`) rather
  *      than wiring a cross-subsystem idle event bus across every workload primitive.
- * - **C. State per `(nodeId, targetVersion)` + backoff retry + dedupe**:
+ * - **C. State per `(nodeId, targetVersion)` + bounded backoff retry + dedupe**:
  *   Replaces the old permanent `#autoUpgradeAttempted` blacklist. Recoverable failures (network,
  *   npm publish propagation lag, transient offline, unconfirmed restart) record `failed` and retry
- *   with capped exponential backoff while online, or immediately on next reconnect after going
- *   offline. Terminal capabilities (`source_mode`, `unknown_mode`, `not_supported`) are skipped
- *   terminally for the `(nodeId, targetVersion)` pair (a `source_skipped` or `unknown_mode` node
- *   that later reconnects as `release` clears the skip). Concurrent triggers while `upgrading` are
- *   strictly deduplicated.
+ *   with capped exponential backoff up to `maxAttempts` (default 3) for each `(nodeId, targetVersion)`
+ *   pair. Backoff (`backoffUntil`) is preserved across offline/reconnect cycles (offline clears the
+ *   timer; reconnect resumes any remaining backoff or retries immediately once expired). Terminal
+ *   capabilities (`source_mode`, `unknown_mode`, `not_supported`) are skipped terminally for the
+ *   `(nodeId, targetVersion)` pair (a `source_skipped` or `unknown_mode` node that later reconnects
+ *   as `release` clears the skip). Concurrent triggers while `upgrading` are strictly deduplicated.
  * - **D. Observability**:
  *   Every state transition (`pending` / `upgrading` / `failed` / `source_skipped` / `unknown_mode`
  *   / `not_supported` / cleared on convergence) updates `statusOf(nodeId)` (projected onto
- *   `NodeInfo.autoUpgrade`), publishes `node.changed`, logs a diagnostic line, and emits
- *   notifications for terminal skips (`info`) and failures (`warning`).
+ *   `NodeInfo.autoUpgrade`), publishes `node.changed`, and logs a diagnostic line. Terminal skips
+ *   emit one `info` notification; recoverable failures stay silent during retries and emit a single
+ *   `warning` notification (deep-linking to `nodes:<nodeId>`) only once retries are exhausted.
  */
 import {
   compareStrictSemver,
@@ -54,6 +56,7 @@ import { HelmxUpgradeBusyError } from '@helmx/kernel'
 export const DEFAULT_AUTO_UPGRADE_BUSY_POLL_MS = 5_000
 export const DEFAULT_AUTO_UPGRADE_RETRY_BASE_MS = 30_000
 export const DEFAULT_AUTO_UPGRADE_RETRY_MAX_MS = 15 * 60_000
+export const DEFAULT_AUTO_UPGRADE_MAX_ATTEMPTS = 3
 
 const FALSY_ENV_VALUES = new Set(['0', 'false', 'off', 'no'])
 
@@ -73,6 +76,8 @@ export interface NodeAutoUpgradeRetryPolicy {
   retryBaseMs?: number
   /** Maximum exponential backoff cap (default 15 minutes). */
   retryMaxMs?: number
+  /** Maximum automatic upgrade attempts per `(nodeId, targetVersion)` before stopping automatic retries (default 3). */
+  maxAttempts?: number
   /** Clock override for deterministic tests (default `Date.now`). */
   now?: () => number
 }
@@ -88,7 +93,7 @@ export interface NodeAutoUpgradeDeps {
   describeNodeBusy(nodeId: string): string | undefined
   runUpgrade(nodeId: string, targetVersion: string): Promise<NodeUpgradeResult>
   publishNodeChanged(nodeId: string): void
-  publishNotification(payload: { level: 'info' | 'warning' | 'error'; title: string; body?: string }): void
+  publishNotification(payload: { level: 'info' | 'warning' | 'error'; title: string; body?: string; view?: string }): void
   log(message: string): void
   policy?: NodeAutoUpgradeRetryPolicy
 }
@@ -100,8 +105,9 @@ interface InternalEntry {
   attempts: number
   updatedAt: number
   nextRetryAt?: number
+  backoffUntil?: number
+  exhausted: boolean
   reason?: string
-  disconnectedSinceFailure: boolean
   notifiedTerminal: boolean
   timer?: NodeJS.Timeout
 }
@@ -129,6 +135,7 @@ export class NodeAutoUpgradeCoordinator {
   readonly #busyPollMs: number
   readonly #retryBaseMs: number
   readonly #retryMaxMs: number
+  readonly #maxAttempts: number
   readonly #now: () => number
   readonly #entries = new Map<string, InternalEntry>()
   readonly #inflight = new Set<Promise<void>>()
@@ -149,6 +156,10 @@ export class NodeAutoUpgradeCoordinator {
       policy.retryMaxMs !== undefined && Number.isFinite(policy.retryMaxMs) && policy.retryMaxMs > 0
         ? Math.max(this.#retryBaseMs, policy.retryMaxMs)
         : Math.max(this.#retryBaseMs, DEFAULT_AUTO_UPGRADE_RETRY_MAX_MS)
+    this.#maxAttempts =
+      policy.maxAttempts !== undefined && Number.isInteger(policy.maxAttempts) && policy.maxAttempts > 0
+        ? policy.maxAttempts
+        : DEFAULT_AUTO_UPGRADE_MAX_ATTEMPTS
     this.#now = policy.now ?? Date.now
   }
 
@@ -162,6 +173,7 @@ export class NodeAutoUpgradeCoordinator {
       attempts: entry.attempts,
       updatedAt: entry.updatedAt,
       ...(entry.nextRetryAt !== undefined ? { nextRetryAt: entry.nextRetryAt } : {}),
+      ...(entry.exhausted ? { exhausted: true } : {}),
       ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
     }
   }
@@ -180,13 +192,10 @@ export class NodeAutoUpgradeCoordinator {
     // Active upgrade expects the old socket to drop as the replacement candidate takes over.
     if (entry.status === 'upgrading') return
     this.#clearTimer(entry)
+    entry.nextRetryAt = undefined
     if (entry.status === 'pending') {
       this.#entries.delete(nodeId)
       return
-    }
-    if (entry.status === 'failed') {
-      entry.disconnectedSinceFailure = true
-      entry.nextRetryAt = undefined
     }
   }
 
@@ -258,14 +267,15 @@ export class NodeAutoUpgradeCoordinator {
           status: spec.status,
           attempts: 0,
           updatedAt: this.#now(),
-          disconnectedSinceFailure: false,
+          exhausted: false,
           notifiedTerminal: false,
         }
     entry.status = spec.status
     entry.targetVersion = targetVersion
     entry.updatedAt = this.#now()
     entry.nextRetryAt = undefined
-    entry.disconnectedSinceFailure = false
+    entry.backoffUntil = undefined
+    entry.exhausted = false
     entry.reason = spec.reason
     this.#entries.set(nodeId, entry)
     if (!alreadySkipped || prevReason !== spec.reason) {
@@ -278,6 +288,7 @@ export class NodeAutoUpgradeCoordinator {
         level: 'info',
         title: spec.notificationTitle,
         body: spec.reason,
+        view: `nodes:${nodeId}`,
       })
     }
   }
@@ -379,15 +390,23 @@ export class NodeAutoUpgradeCoordinator {
       return
     }
 
-    // Respect active backoff window for recoverable failures unless the node went offline and reconnected,
-    // or the backoff timer itself fired.
+    // Respect bounded retries and backoff window for recoverable failures across offline/reconnect cycles.
     if (activeEntry !== undefined && activeEntry.status === 'failed') {
-      if (trigger === 'connect' && activeEntry.disconnectedSinceFailure) {
-        activeEntry.disconnectedSinceFailure = false
-        this.#clearTimer(activeEntry)
-        activeEntry.nextRetryAt = undefined
-      } else if (trigger !== 'timer' && activeEntry.nextRetryAt !== undefined && this.#now() < activeEntry.nextRetryAt) {
+      if (activeEntry.exhausted) {
         return
+      }
+      if (trigger !== 'timer' && activeEntry.backoffUntil !== undefined) {
+        const remainingMs = activeEntry.backoffUntil - this.#now()
+        if (remainingMs > 0) {
+          if (activeEntry.timer === undefined) {
+            this.#scheduleTimer(activeEntry, remainingMs)
+            this.#deps.publishNodeChanged(nodeId)
+          }
+          return
+        }
+        activeEntry.backoffUntil = undefined
+      } else if (trigger === 'timer') {
+        activeEntry.backoffUntil = undefined
       }
     }
 
@@ -402,11 +421,13 @@ export class NodeAutoUpgradeCoordinator {
         status: 'pending',
         attempts: 0,
         updatedAt: this.#now(),
-        disconnectedSinceFailure: false,
+        exhausted: false,
         notifiedTerminal: false,
       }
       this.#clearTimer(entry)
       entry.status = 'pending'
+      entry.exhausted = false
+      entry.backoffUntil = undefined
       entry.updatedAt = this.#now()
       entry.nextRetryAt = undefined
       entry.reason = reason
@@ -431,10 +452,12 @@ export class NodeAutoUpgradeCoordinator {
         status: 'pending',
         attempts: 0,
         updatedAt: this.#now(),
-        disconnectedSinceFailure: false,
+        exhausted: false,
         notifiedTerminal: false,
       }
       entry.status = 'pending'
+      entry.exhausted = false
+      entry.backoffUntil = undefined
       entry.updatedAt = this.#now()
       entry.reason = busyReason
       this.#entries.set(nodeId, entry)
@@ -455,15 +478,16 @@ export class NodeAutoUpgradeCoordinator {
       status: 'upgrading',
       attempts: 0,
       updatedAt: this.#now(),
-      disconnectedSinceFailure: false,
+      exhausted: false,
       notifiedTerminal: false,
     }
     this.#clearTimer(entry)
     entry.status = 'upgrading'
+    entry.exhausted = false
+    entry.backoffUntil = undefined
     entry.attempts += 1
     entry.updatedAt = this.#now()
     entry.nextRetryAt = undefined
-    entry.disconnectedSinceFailure = false
     entry.reason = `upgrading from ${conn.version} to ${targetVersion}`
     this.#entries.set(nodeId, entry)
     this.#deps.log(
@@ -500,6 +524,8 @@ export class NodeAutoUpgradeCoordinator {
       if (isSourceModeUpgradeError(error)) {
         this.#clearTimer(entry)
         entry.status = 'source_skipped'
+        entry.exhausted = false
+        entry.backoffUntil = undefined
         entry.updatedAt = this.#now()
         entry.nextRetryAt = undefined
         entry.reason = message
@@ -511,6 +537,7 @@ export class NodeAutoUpgradeCoordinator {
             level: 'info',
             title: `Auto-upgrade skipped for source node ${nodeId}`,
             body: message,
+            view: `nodes:${nodeId}`,
           })
         }
         return
@@ -519,6 +546,8 @@ export class NodeAutoUpgradeCoordinator {
       if (isNotSupportedUpgradeError(error)) {
         this.#clearTimer(entry)
         entry.status = 'not_supported'
+        entry.exhausted = false
+        entry.backoffUntil = undefined
         entry.updatedAt = this.#now()
         entry.nextRetryAt = undefined
         entry.reason = message
@@ -530,13 +559,24 @@ export class NodeAutoUpgradeCoordinator {
             level: 'warning',
             title: `Auto-upgrade not supported on node ${nodeId}`,
             body: message,
+            view: `nodes:${nodeId}`,
           })
         }
         return
       }
 
       if (isBusyUpgradeError(error)) {
+        entry.attempts = Math.max(0, entry.attempts - 1)
+        const latestConn = this.#deps.getOnlineNode(nodeId)
+        if (latestConn === undefined) {
+          this.#clearTimer(entry)
+          this.#entries.delete(nodeId)
+          this.#deps.publishNodeChanged(nodeId)
+          return
+        }
         entry.status = 'pending'
+        entry.exhausted = false
+        entry.backoffUntil = undefined
         entry.updatedAt = this.#now()
         entry.reason = 'another upgrade is already in progress for this node'
         this.#scheduleTimer(entry, this.#busyPollMs)
@@ -563,28 +603,45 @@ export class NodeAutoUpgradeCoordinator {
         return
       }
 
-      // Recoverable failure: exponential backoff while online, or immediate retry on next reconnect if offline.
-      const backoffMs = Math.min(this.#retryMaxMs, this.#retryBaseMs * Math.pow(2, Math.min(entry.attempts - 1, 10)))
+      // Recoverable failure: bounded exponential backoff while online (preserved across disconnects);
+      // notify once only when all automatic retries are exhausted.
+      const exhausted = entry.attempts >= this.#maxAttempts
       entry.status = 'failed'
+      entry.exhausted = exhausted
       entry.updatedAt = this.#now()
       entry.reason = message
+      if (exhausted) {
+        this.#clearTimer(entry)
+        entry.nextRetryAt = undefined
+        entry.backoffUntil = undefined
+        this.#deps.log(
+          `[node-auto-upgrade] node=${nodeId} status=failed exhausted=true target=${targetVersion} attempt=${entry.attempts}/${this.#maxAttempts} reason="${message}"`,
+        )
+        this.#deps.publishNodeChanged(nodeId)
+        if (!entry.notifiedTerminal) {
+          entry.notifiedTerminal = true
+          this.#deps.publishNotification({
+            level: 'warning',
+            title: `Auto-upgrade failed for node ${nodeId}`,
+            body: `${message} (stopped after ${entry.attempts} attempts; check the node environment or run a manual upgrade)`,
+            view: `nodes:${nodeId}`,
+          })
+        }
+        return
+      }
+
+      const backoffMs = Math.min(this.#retryMaxMs, this.#retryBaseMs * Math.pow(2, Math.min(entry.attempts - 1, 10)))
+      entry.backoffUntil = this.#now() + backoffMs
       if (latestConn !== undefined) {
-        entry.disconnectedSinceFailure = false
         this.#scheduleTimer(entry, backoffMs)
       } else {
         this.#clearTimer(entry)
-        entry.disconnectedSinceFailure = true
         entry.nextRetryAt = undefined
       }
       this.#deps.log(
-        `[node-auto-upgrade] node=${nodeId} status=failed target=${targetVersion} attempt=${entry.attempts} retryMs=${latestConn !== undefined ? backoffMs : 'on-reconnect'} reason="${message}"`,
+        `[node-auto-upgrade] node=${nodeId} status=failed target=${targetVersion} attempt=${entry.attempts}/${this.#maxAttempts} retryMs=${latestConn !== undefined ? backoffMs : 'after-backoff-on-reconnect'} reason="${message}"`,
       )
       this.#deps.publishNodeChanged(nodeId)
-      this.#deps.publishNotification({
-        level: 'warning',
-        title: `Auto-upgrade failed for node ${nodeId}`,
-        body: `${message} (attempt ${entry.attempts}; will retry automatically)`,
-      })
     }
   }
 }

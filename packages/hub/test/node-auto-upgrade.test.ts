@@ -654,13 +654,14 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
     mkdtemp(join(rootDir, 'auto-retry-')),
     mkdtemp(join(rootDir, 'auto-reconn-')),
   ])
+  let reconnNow = 1_700_000_000_000
   const [app, appReconn] = await Promise.all([
     openHubApp(dir, {
       nodeUpgradeTimeoutMs: 1_500,
       nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 140, retryMaxMs: 300 },
     }),
     openHubApp(dirReconn, {
-      nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 60_000, retryMaxMs: 120_000 },
+      nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 500, retryMaxMs: 1_000, now: () => reconnNow },
     }),
   ])
   try {
@@ -727,7 +728,8 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
         }
       })(),
 
-      // 2. Recoverable failure followed by disconnect + reconnect recovers immediately on reconnect (even with long timer backoff).
+      // 2. Recoverable failure preserves backoff across disconnect/reconnect; reconnecting before
+      //    backoffUntil expires re-arms remaining backoff, while reconnecting after expiry retries immediately.
       (async () => {
         const firstConn = await provisionNode(appReconn.hub.url, appReconn.token, 'reconn-node', '0.0.1', {
           installMode: 'release',
@@ -744,6 +746,37 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
           10_000,
           'reconn-node goes offline',
         )
+        assert.equal(
+          appReconn.autoUpgrade.statusOf('reconn-node')?.nextRetryAt,
+          undefined,
+          'offline node must clear armed timer nextRetryAt while preserving backoffUntil',
+        )
+
+        // Reconnect BEFORE backoffUntil (500ms) expires -> must NOT hammer immediately; re-arms timer.
+        reconnNow += 100
+        const earlyConn = await connectFixtureNode(reconnWs, 'reconn-node', firstConn.nodeToken, '0.0.1', {
+          installMode: 'release',
+          initialPlan: { rpcResult: { ok: false, error: { code: 'unknown', message: 'should not be called early' } } },
+        })
+        try {
+          await waitFor(
+            () => typeof appReconn.autoUpgrade.statusOf('reconn-node')?.nextRetryAt === 'number',
+            5_000,
+            'reconnecting before backoff expiry re-arms remaining backoff timer',
+          )
+          await delay(40)
+          assert.equal(earlyConn.upgradeCalls.length, 0, 'reconnect before backoffUntil must not bypass backoff')
+        } finally {
+          earlyConn.close()
+        }
+        await waitFor(
+          () => appReconn.kernel.nodes.listNodesSync().find((n) => n.id === 'reconn-node')?.online === false,
+          10_000,
+          'reconn-node goes offline after early reconnect',
+        )
+
+        // Reconnect AFTER backoffUntil expires -> retries immediately and converges.
+        reconnNow += 500
         const secondConn = await connectFixtureNode(reconnWs, 'reconn-node', firstConn.nodeToken, '0.0.1', {
           installMode: 'release',
           initialPlan: {
@@ -752,7 +785,7 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
           },
         })
         try {
-          await waitFor(() => secondConn.upgradeCalls.length === 1, 10_000, 'reconnect triggers recovery retry')
+          await waitFor(() => secondConn.upgradeCalls.length === 1, 10_000, 'reconnect after backoff expiry triggers recovery retry')
           await waitFor(
             () => {
               const info = appReconn.kernel.nodes.listNodesSync().find((n) => n.id === 'reconn-node')
@@ -1087,4 +1120,164 @@ test('createHelmx app.close() disposes coordinator and clears kernel autoUpgrade
   node.close()
   await app.close()
   assert.equal(app.autoUpgrade.statusOf('dispose-node'), undefined, 'close() must dispose coordinator entries and timers')
+})
+
+test('auto-upgrade bounded retries: stays silent on intermediate failures, notifies once on exhaustion with nodes:<id> view, stops across reconnects, and recovers on manual upgrade', { timeout: 60_000 }, async () => {
+  const dir = await mkdtemp(join(rootDir, 'auto-max-attempts-'))
+  const app = await openHubApp(dir, {
+    nodeUpgradeTimeoutMs: 1_500,
+    nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 30, retryMaxMs: 60, maxAttempts: 3 },
+  })
+  try {
+    const wsUrl = app.hub.url.replace(/^http/, 'ws')
+    const events: HelmxEvent[] = []
+    const off = app.kernel.events.subscribe((frame) => events.push(frame.event))
+    try {
+      const node1 = await provisionNode(app.hub.url, app.token, 'exhaust-node', '0.0.1', {
+        installMode: 'release',
+        initialPlan: {
+          rpcResult: { ok: false, error: { code: 'unknown', message: 'npm install failed to start: spawn npm ENOENT' } },
+        },
+      })
+      try {
+        await waitFor(
+          () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')?.autoUpgrade?.exhausted === true,
+          10_000,
+          'exhaust-node stops automatic retries after maxAttempts',
+        )
+      } finally {
+        node1.close()
+      }
+
+      const exhaustedInfo = app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')
+      assert.equal(node1.upgradeCalls.length, 3, 'must execute exactly maxAttempts (3) auto-upgrade attempts')
+      assert.equal(exhaustedInfo?.autoUpgrade?.status, 'failed')
+      assert.equal(exhaustedInfo?.autoUpgrade?.attempts, 3)
+      assert.equal(exhaustedInfo?.autoUpgrade?.exhausted, true)
+      assert.equal(exhaustedInfo?.autoUpgrade?.nextRetryAt, undefined, 'exhausted entry must not arm retry timer')
+
+      // Intermediate failures (attempts 1 and 2) emitted zero warning notifications; exhaustion emits exactly one with view.
+      const exhaustWarnings = events.filter(
+        (e): e is Extract<HelmxEvent, { type: 'notification'; title: string }> =>
+          e.type === 'notification' && 'level' in e && 'title' in e && e.level === 'warning' && /exhaust-node/.test(e.title),
+      )
+      assert.equal(exhaustWarnings.length, 1, 'must emit exactly one warning notification upon exhaustion')
+      assert.equal(exhaustWarnings[0]?.view, 'nodes:exhaust-node')
+      assert.match(exhaustWarnings[0]?.body ?? '', /stopped after 3 attempts/i)
+      assert.doesNotMatch(exhaustWarnings[0]?.body ?? '', /will retry automatically/i)
+
+      // Waiting past retryMaxMs and reconnecting still must NOT trigger another automatic upgrade attempt.
+      await waitFor(
+        () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')?.online === false,
+        10_000,
+        'exhaust-node offline before reconnect check',
+      )
+      const node2 = await connectFixtureNode(wsUrl, 'exhaust-node', node1.nodeToken, '0.0.1', {
+        installMode: 'release',
+        initialPlan: {
+          rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+          reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
+        },
+      })
+      try {
+        await delay(100)
+        assert.equal(node2.upgradeCalls.length, 0, 'exhausted node must not auto-retry on reconnect or timer')
+        assert.equal(app.autoUpgrade.statusOf('exhaust-node')?.exhausted, true)
+
+        // Manual upgrade after exhaustion remains allowed and clears exhausted autoUpgrade state upon convergence.
+        const manualRes = await fetch(`${app.hub.url}/api/nodes/exhaust-node/upgrade`, {
+          method: 'POST',
+          headers: authHeaders(app.token),
+          body: JSON.stringify({ targetVersion: hubVersion() }),
+        })
+        assert.equal(manualRes.status, 200)
+        await waitFor(
+          () => {
+            const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')
+            return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
+          },
+          10_000,
+          'manual upgrade after exhaustion clears autoUpgrade status on convergence',
+        )
+      } finally {
+        node2.close()
+      }
+    } finally {
+      off()
+    }
+  } finally {
+    await app.close().catch(() => undefined)
+  }
+})
+
+test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and busy-error offline cleanup cleanly', { timeout: 60_000 }, async () => {
+  const { HelmxError } = await import('@helmx/protocol')
+  let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = {
+    version: '0.1.0',
+    installMode: 'release',
+  }
+  let targetVersion = '0.2.0'
+  let busyPollShouldFailBusy = true
+  let offlineOnBusy = false
+  let upgradeCalls = 0
+  const notifications: Array<{ level: 'info' | 'warning' | 'error'; title: string; body?: string; view?: string }> = []
+
+  const coord = new NodeAutoUpgradeCoordinator({
+    isEnabled: () => true,
+    isHubReady: () => true,
+    getTargetVersion: () => targetVersion,
+    getOnlineNode: (id) => (id === 'n1' ? onlineNode : undefined),
+    listOnlineNodeIds: () => (onlineNode !== undefined ? ['n1'] : []),
+    hasNode: (id) => id === 'n1',
+    hasUpgradeInFlight: () => false,
+    describeNodeBusy: () => undefined,
+    runUpgrade: async () => {
+      upgradeCalls += 1
+      if (busyPollShouldFailBusy) {
+        if (offlineOnBusy) onlineNode = undefined
+        throw new HelmxError('node_upgrade_busy', 'upgrade already running', 409)
+      }
+      throw new HelmxError('node_upgrade_failed', 'boom', 502)
+    },
+    publishNodeChanged: () => {},
+    publishNotification: (payload) => {
+      notifications.push(payload)
+    },
+    log: () => {},
+    policy: { busyPollMs: 15, retryBaseMs: 15, retryMaxMs: 30, maxAttempts: 2 },
+  })
+  try {
+    // 1. Busy error while node goes offline mid-RPC clears entry without leaving an armed pending timer.
+    offlineOnBusy = true
+    coord.onNodeOnline('n1')
+    await waitFor(() => upgradeCalls === 1, 5_000, 'first busy upgrade attempt ran')
+    await delay(40)
+    assert.equal(coord.statusOf('n1'), undefined, 'busy error after node went offline must clear entry and timer')
+    assert.equal(upgradeCalls, 1, 'must not poll busy timer after node went offline')
+
+    // 2. Busy error while online does NOT consume failure attempts, then exhausting maxAttempts=2 for 0.2.0 stops.
+    offlineOnBusy = false
+    onlineNode = { version: '0.1.0', installMode: 'release' }
+    coord.onNodeOnline('n1')
+    await waitFor(() => {
+      if (upgradeCalls >= 2 && busyPollShouldFailBusy) busyPollShouldFailBusy = false
+      return coord.statusOf('n1')?.exhausted === true
+    }, 5_000, 'busy retry recovers without consuming attempts, then exhausts at maxAttempts=2')
+    assert.equal(coord.statusOf('n1')?.attempts, 2, 'busy race must not inflate failure attempt count')
+    assert.equal(notifications.length, 1)
+    assert.equal(notifications[0]?.view, 'nodes:n1')
+
+    // 3. New Hub targetVersion resets exhaustion and allows retrying against 0.3.0.
+    targetVersion = '0.3.0'
+    const callsBeforeBump = upgradeCalls
+    coord.onHubReady()
+    await waitFor(
+      () => upgradeCalls >= callsBeforeBump + 2 && coord.statusOf('n1')?.targetVersion === '0.3.0' && coord.statusOf('n1')?.exhausted === true,
+      5_000,
+      'new targetVersion clears previous exhaustion and retries up to maxAttempts',
+    )
+    assert.equal(notifications.length, 2)
+  } finally {
+    coord.dispose()
+  }
 })

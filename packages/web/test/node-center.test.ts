@@ -14,6 +14,7 @@ const e = React.createElement
 // Import the components and models under test
 import {
   buildNodeCategoryCounts,
+  describeNodeAutoUpgrade,
   filterNodes,
   formatNodePlatformArch,
   getNodeDisplayName,
@@ -1232,4 +1233,149 @@ test('validateNodeIdInput: rejects reserved "new" and "local" route segments', {
   assert.equal(validateNodeIdInput('worker-1', enT).ok, true)
   assert.equal(validateNodeIdInput('new', enT).ok, false)
   assert.equal(validateNodeIdInput('local', enT).ok, false)
+})
+
+test('describeNodeAutoUpgrade: projects all autoUpgrade states into localized tone/role/title/detail without Emoji', { timeout: 60_000 }, () => {
+  const zhT = createWebTranslator('zh-CN')
+  const upgrading = describeNodeAutoUpgrade(
+    { status: 'upgrading', targetVersion: '0.6.0', attempts: 1, updatedAt: 1, reason: 'upgrading from 0.5.0 to 0.6.0' },
+    enT,
+  )
+  assert.equal(upgrading.tone, 'info')
+  assert.equal(upgrading.role, 'status')
+  assert.equal(upgrading.title, 'Auto-upgrading to v0.6.0')
+  assert.equal(upgrading.detail, 'upgrading from 0.5.0 to 0.6.0')
+
+  const pending = describeNodeAutoUpgrade(
+    { status: 'pending', targetVersion: 'v0.6.0', attempts: 0, updatedAt: 1 },
+    zhT,
+  )
+  assert.equal(pending.tone, 'info')
+  assert.equal(pending.role, 'status')
+  assert.equal(pending.title, '已排期自动升级至 v0.6.0')
+  assert.equal(pending.detail, undefined)
+
+  const retrying = describeNodeAutoUpgrade(
+    { status: 'failed', targetVersion: '0.6.0', attempts: 2, updatedAt: 1, reason: 'transient network error' },
+    enT,
+  )
+  assert.equal(retrying.tone, 'warn')
+  assert.equal(retrying.role, 'status')
+  assert.match(retrying.title, /attempt 2/)
+
+  const exhausted = describeNodeAutoUpgrade(
+    {
+      status: 'failed',
+      targetVersion: '0.6.0',
+      attempts: 3,
+      updatedAt: 1,
+      exhausted: true,
+      reason: 'spawn npm ENOENT',
+    },
+    zhT,
+  )
+  assert.equal(exhausted.tone, 'err')
+  assert.equal(exhausted.role, 'alert')
+  assert.match(exhausted.title, /连续失败 3 次/)
+  assert.equal(exhausted.detail, 'spawn npm ENOENT')
+
+  const skipped = [
+    describeNodeAutoUpgrade({ status: 'not_supported', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 }, enT),
+    describeNodeAutoUpgrade({ status: 'source_skipped', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 }, enT),
+    describeNodeAutoUpgrade({ status: 'unknown_mode', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 }, zhT),
+  ]
+  assert.equal(skipped[0]!.tone, 'warn')
+  assert.equal(skipped[1]!.tone, 'info')
+  assert.equal(skipped[2]!.tone, 'info')
+  for (const item of [upgrading, pending, retrying, exhausted, ...skipped]) {
+    assert.equal(EMOJI_REGEX.test(`${item.title} ${item.detail ?? ''}`), false)
+  }
+})
+
+test('NodeDetailDrawer SSR: renders autoUpgrade Callout for existing nodes and omits it when absent or isNew', { timeout: 60_000 }, () => {
+  const store = makeTestStore()
+  const baseNode = mockNodes()[2]!
+  const exhaustedNode: NodeInfo = {
+    ...baseNode,
+    autoUpgrade: {
+      status: 'failed',
+      targetVersion: '0.6.0',
+      attempts: 3,
+      updatedAt: 1,
+      exhausted: true,
+      reason: 'Node mac upgrade failed (unknown): spawn npm ENOENT',
+    },
+  }
+  const exhaustedHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: store },
+      e(NodeDetailDrawer, {
+        node: exhaustedNode,
+        open: true,
+        inline: true,
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.ok(exhaustedHtml.includes('callout-error'), 'exhausted failure must render error Callout')
+  assert.ok(exhaustedHtml.includes('role="alert"'), 'exhausted failure must use alert role')
+  assert.ok(exhaustedHtml.includes('Auto-upgrade to v0.6.0 stopped after 3 failed attempts'))
+  assert.ok(exhaustedHtml.includes('spawn npm ENOENT'))
+  assert.equal(EMOJI_REGEX.test(exhaustedHtml), false)
+
+  const retryingNode: NodeInfo = {
+    ...baseNode,
+    autoUpgrade: {
+      status: 'failed',
+      targetVersion: '0.6.0',
+      attempts: 1,
+      updatedAt: 1,
+      reason: 'transient network lag',
+    },
+  }
+  const retryingHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: store },
+      e(NodeDetailDrawer, {
+        node: retryingNode,
+        open: true,
+        inline: true,
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.ok(retryingHtml.includes('callout-warn'), 'retryable failure must render warn Callout')
+  assert.ok(retryingHtml.includes('role="status"'), 'retryable failure must use status role')
+  assert.ok(retryingHtml.includes('transient network lag'))
+
+  const cleanHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: store },
+      e(NodeDetailDrawer, {
+        node: baseNode,
+        open: true,
+        inline: true,
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.equal(cleanHtml.includes('Auto-upgrade'), false, 'node without autoUpgrade must not render Callout')
+
+  const newHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: store },
+      e(NodeDetailDrawer, {
+        node: exhaustedNode,
+        open: true,
+        isNew: true,
+        inline: true,
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.equal(newHtml.includes('Auto-upgrade'), false, 'isNew enrollment drawer must not render autoUpgrade Callout')
 })

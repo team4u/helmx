@@ -794,6 +794,18 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
         }),
       /node\.changed/,
     )
+    assert.throws(
+      () =>
+        hub.publish('node.changed', {
+          node: {
+            id: 'x',
+            kind: 'byom',
+            online: true,
+            autoUpgrade: { status: 'failed', targetVersion: '0.2.0', attempts: 3, updatedAt: 1, exhausted: 'yes' as never },
+          },
+        }),
+      /node\.changed/,
+    )
     assert.throws(() => hub.publish('node.changed', 'gpu-box'), /node\.changed/)
     assert.equal(hub.seq, 1, 'invalid input must not advance seq')
     assert.deepEqual(persistedSeqs, [1], 'invalid input must not persist seq')
@@ -804,6 +816,22 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
         online: true,
         installMode: 'source',
         autoUpgrade: { status: 'source_skipped', targetVersion: '0.2.0', attempts: 0, updatedAt: 100, reason: 'source_mode' },
+      },
+    })
+    hub.publish('node.changed', {
+      node: {
+        id: 'exhausted-node',
+        kind: 'byom',
+        online: true,
+        installMode: 'release',
+        autoUpgrade: {
+          status: 'failed',
+          targetVersion: '0.2.0',
+          attempts: 3,
+          updatedAt: 100,
+          exhausted: true,
+          reason: 'spawn npm ENOENT',
+        },
       },
     })
     // Legacy node omitting installMode with unknown_mode autoUpgrade (and legacy NodeInfo omitting both fields) remain valid.
@@ -824,7 +852,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     hub.publish('node.changed', {
       node: { id: 'legacy-minimal', kind: 'byom', online: true },
     })
-    assert.equal(hub.seq, 4)
+    assert.equal(hub.seq, 5)
   })
 
   it('profile.changed accepts enveloped and unwrapped shapes, preserving the full Profile payload and removed flag', { timeout: 60_000 }, () => {

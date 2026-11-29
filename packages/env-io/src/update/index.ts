@@ -63,6 +63,7 @@ export {
 export { runNpm } from './npm-runner.js';
 export {
   DEFAULT_CONTROLLED_OUTPUT_CAP,
+  ensureNodeExecDirInPath,
   resolveNpmCommand,
   runControlledProcess,
   type ControlledProcessOptions,

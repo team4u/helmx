@@ -88,6 +88,34 @@ export const nodesMessages = {
     en: 'Node kernel healthy and up to date',
     'zh-CN': '节点内核运行正常，版本已处于最新状态',
   },
+  'nodes.drawer.autoUpgrade.upgradingTitle': {
+    en: 'Auto-upgrading to v{version}',
+    'zh-CN': '正在自动升级至 v{version}',
+  },
+  'nodes.drawer.autoUpgrade.pendingTitle': {
+    en: 'Auto-upgrade queued for v{version}',
+    'zh-CN': '已排期自动升级至 v{version}',
+  },
+  'nodes.drawer.autoUpgrade.retryingTitle': {
+    en: 'Auto-upgrade to v{version} failed (attempt {attempts}); will retry automatically when online',
+    'zh-CN': '自动升级至 v{version} 失败（第 {attempts} 次），节点在线后将自动重试',
+  },
+  'nodes.drawer.autoUpgrade.exhaustedTitle': {
+    en: 'Auto-upgrade to v{version} stopped after {attempts} failed attempts',
+    'zh-CN': '自动升级至 v{version} 连续失败 {attempts} 次，已停止自动重试',
+  },
+  'nodes.drawer.autoUpgrade.notSupportedTitle': {
+    en: 'Auto-upgrade to v{version} not supported',
+    'zh-CN': '节点不支持自动升级至 v{version}',
+  },
+  'nodes.drawer.autoUpgrade.sourceSkippedTitle': {
+    en: 'Auto-upgrade skipped (source mode)',
+    'zh-CN': '已跳过自动升级（源码模式）',
+  },
+  'nodes.drawer.autoUpgrade.unknownModeTitle': {
+    en: 'Auto-upgrade skipped (legacy node)',
+    'zh-CN': '已跳过自动升级（旧版节点）',
+  },
 
   // Remote enrollment section
   'nodes.drawer.enrollSection': {

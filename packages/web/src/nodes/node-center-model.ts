@@ -11,6 +11,7 @@
  */
 
 import type {
+  NodeAutoUpgradeStatus,
   NodeHealthSnapshot as ProtocolNodeHealthSnapshot,
   NodeInfo as ProtocolNodeInfo,
 } from '@helmx/protocol/browser'
@@ -202,4 +203,79 @@ export function filterNodes(
 
     return true
   })
+}
+
+export interface NodeAutoUpgradePresentation {
+  tone: 'info' | 'warn' | 'err'
+  role: 'status' | 'alert'
+  title: string
+  detail?: string
+}
+
+/**
+ * Project Hub-side `NodeAutoUpgradeStatus` into localized Callout tone, ARIA role, title, and optional diagnostic detail.
+ */
+export function describeNodeAutoUpgrade(
+  autoUpgrade: NodeAutoUpgradeStatus,
+  t: WebMessageTranslator,
+): NodeAutoUpgradePresentation {
+  const version = autoUpgrade.targetVersion.replace(/^v/i, '')
+  const rawDetail = typeof autoUpgrade.reason === 'string' ? autoUpgrade.reason.trim() : ''
+  const detail = rawDetail !== '' ? rawDetail : undefined
+
+  let tone: NodeAutoUpgradePresentation['tone']
+  let role: NodeAutoUpgradePresentation['role']
+  let title: string
+
+  switch (autoUpgrade.status) {
+    case 'upgrading':
+      tone = 'info'
+      role = 'status'
+      title = t('nodes.drawer.autoUpgrade.upgradingTitle', { version })
+      break
+    case 'pending':
+      tone = 'info'
+      role = 'status'
+      title = t('nodes.drawer.autoUpgrade.pendingTitle', { version })
+      break
+    case 'failed':
+      if (autoUpgrade.exhausted === true) {
+        tone = 'err'
+        role = 'alert'
+        title = t('nodes.drawer.autoUpgrade.exhaustedTitle', {
+          version,
+          attempts: autoUpgrade.attempts,
+        })
+      } else {
+        tone = 'warn'
+        role = 'status'
+        title = t('nodes.drawer.autoUpgrade.retryingTitle', {
+          version,
+          attempts: autoUpgrade.attempts,
+        })
+      }
+      break
+    case 'not_supported':
+      tone = 'warn'
+      role = 'status'
+      title = t('nodes.drawer.autoUpgrade.notSupportedTitle', { version })
+      break
+    case 'source_skipped':
+      tone = 'info'
+      role = 'status'
+      title = t('nodes.drawer.autoUpgrade.sourceSkippedTitle')
+      break
+    case 'unknown_mode':
+      tone = 'info'
+      role = 'status'
+      title = t('nodes.drawer.autoUpgrade.unknownModeTitle')
+      break
+  }
+
+  return {
+    tone,
+    role,
+    title,
+    ...(detail !== undefined ? { detail } : {}),
+  }
 }

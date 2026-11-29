@@ -373,6 +373,7 @@ const NODE_AUTO_UPGRADE_SCHEMA = Type.Object({
   attempts: SafeNonNegativeInt,
   updatedAt: Type.Number(),
   nextRetryAt: Type.Optional(Type.Number()),
+  exhausted: Type.Optional(Type.Boolean()),
   reason: Type.Optional(Type.String()),
 })
 

@@ -2,7 +2,12 @@
  * Controlled npm process runner: delegates to `resolveNpmCommand` + `runControlledProcess`
  * (shell-free spawn, tail-capped captured output, and full process-tree kill on timeout).
  */
-import { DEFAULT_CONTROLLED_OUTPUT_CAP, resolveNpmCommand, runControlledProcess } from './process-runner.js';
+import {
+  DEFAULT_CONTROLLED_OUTPUT_CAP,
+  ensureNodeExecDirInPath,
+  resolveNpmCommand,
+  runControlledProcess,
+} from './process-runner.js';
 
 const NPM_OUTPUT_DIAG_LINES = 40;
 
@@ -13,7 +18,7 @@ function lastLines(text: string, count: number): string {
 
 /** Run npm with a hard timeout, killing the entire process group via `killProcessTree` on expiry. */
 export async function runNpm(args: string[], cwd: string, timeoutMs: number): Promise<void> {
-  const npm = resolveNpmCommand();
+  const npm = resolveNpmCommand({ env: process.env });
   const fullArgs = [...npm.args, ...args];
   const displayCmd = `npm ${args[0]}`;
   let result;
@@ -21,6 +26,7 @@ export async function runNpm(args: string[], cwd: string, timeoutMs: number): Pr
     result = await runControlledProcess(npm.command, fullArgs, {
       cwd,
       timeoutMs,
+      env: ensureNodeExecDirInPath(process.env),
       maxOutputChars: DEFAULT_CONTROLLED_OUTPUT_CAP,
     });
   } catch (error) {

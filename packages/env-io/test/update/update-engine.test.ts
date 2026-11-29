@@ -30,6 +30,7 @@ import {
   performUpdate,
   stageRelease,
   runNpm,
+  ensureNodeExecDirInPath,
   resolveNpmCommand,
   runControlledProcess,
   fetchLatestVersion,
@@ -1505,9 +1506,76 @@ test('runNpm timeout kills entire process group so descendant processes cannot k
   assert.equal(alive, false, 'descendant process must be killed with its process group on timeout without leaving orphans');
 });
 
-test('resolveNpmCommand: POSIX uses npm directly; win32 locates npm-cli.js beside execPath without shell fallback', { timeout: 60_000 }, () => {
-  assert.deepEqual(resolveNpmCommand({ platform: 'linux' }), { command: 'npm', args: [] });
-  assert.deepEqual(resolveNpmCommand({ platform: 'darwin' }), { command: 'npm', args: [] });
+test('resolveNpmCommand: POSIX honors PATH first and falls back beside execPath/realpath; win32 locates npm-cli.js beside execPath without shell fallback', { timeout: 60_000 }, () => {
+  // 1. POSIX with npm present on PATH -> honors PATH precedence.
+  assert.deepEqual(
+    resolveNpmCommand({
+      platform: 'linux',
+      env: { PATH: '/custom/bin:/usr/bin:/bin' },
+      existsSync: (p) => p === '/custom/bin/npm',
+    }),
+    { command: 'npm', args: [] },
+  );
+  assert.deepEqual(
+    resolveNpmCommand({
+      platform: 'darwin',
+      env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin' },
+      existsSync: (p) => p === '/opt/homebrew/bin/npm',
+    }),
+    { command: 'npm', args: [] },
+  );
+
+  // 2. POSIX minimal PATH (e.g. launchd): sibling npm symlink resolving to npm-cli.js executes via execPath.
+  const darwinSymlinkTarget = '/opt/homebrew/Cellar/node/24.12.0/libexec/lib/node_modules/npm/bin/npm-cli.js';
+  assert.deepEqual(
+    resolveNpmCommand({
+      platform: 'darwin',
+      execPath: '/opt/homebrew/bin/node',
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+      existsSync: (p) => p === '/opt/homebrew/bin/npm' || p === darwinSymlinkTarget,
+      realpathSync: (p) => (p === '/opt/homebrew/bin/npm' ? darwinSymlinkTarget : p),
+    }),
+    { command: '/opt/homebrew/bin/node', args: [darwinSymlinkTarget] },
+  );
+
+  // 3. POSIX minimal PATH: falls back to ../lib/node_modules/npm/bin/npm-cli.js beside execPath.
+  const stdCliJs = '/usr/local/lib/node_modules/npm/bin/npm-cli.js';
+  assert.deepEqual(
+    resolveNpmCommand({
+      platform: 'linux',
+      execPath: '/usr/local/bin/node',
+      env: { PATH: '/usr/bin:/bin' },
+      existsSync: (p) => p === stdCliJs,
+      realpathSync: (p) => p,
+    }),
+    { command: '/usr/local/bin/node', args: [stdCliJs] },
+  );
+
+  // 4. POSIX minimal PATH: non-JS sibling wrapper script is skipped and realpath(execPath) Homebrew libexec npm-cli.js wins.
+  const cellarRealNode = '/opt/homebrew/Cellar/node/24.12.0/bin/node';
+  const cellarLibexecCliJs = '/opt/homebrew/Cellar/node/24.12.0/libexec/lib/node_modules/npm/bin/npm-cli.js';
+  assert.deepEqual(
+    resolveNpmCommand({
+      platform: 'darwin',
+      execPath: '/opt/homebrew/bin/node',
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+      existsSync: (p) => p === '/opt/homebrew/bin/npm' || p === cellarLibexecCliJs,
+      realpathSync: (p) => (p === '/opt/homebrew/bin/node' ? cellarRealNode : p),
+    }),
+    { command: '/opt/homebrew/bin/node', args: [cellarLibexecCliJs] },
+  );
+
+  // 5. POSIX when neither PATH nor execPath siblings match -> falls back to bare npm (surfaces honest ENOENT on spawn).
+  assert.deepEqual(
+    resolveNpmCommand({
+      platform: 'linux',
+      execPath: '/missing/bin/node',
+      env: { PATH: '/usr/bin:/bin' },
+      existsSync: () => false,
+      realpathSync: (p) => p,
+    }),
+    { command: 'npm', args: [] },
+  );
 
   const siblingHit = 'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js';
   assert.deepEqual(
@@ -1538,6 +1606,42 @@ test('resolveNpmCommand: POSIX uses npm directly; win32 locates npm-cli.js besid
       }),
     /npm-cli\.js/,
   );
+});
+
+test('ensureNodeExecDirInPath: appends dirname(execPath) when missing, avoids duplicates, and preserves Windows Path casing', { timeout: 60_000 }, () => {
+  // POSIX: appends missing execDir preserving existing PATH prefix order.
+  const posixAdded = ensureNodeExecDirInPath(
+    { PATH: '/usr/bin:/bin', FOO: 'bar' },
+    { platform: 'darwin', execPath: '/opt/homebrew/bin/node' },
+  );
+  assert.equal(posixAdded['PATH'], '/usr/bin:/bin:/opt/homebrew/bin');
+  assert.equal(posixAdded['FOO'], 'bar');
+
+  // POSIX: avoids duplicate when already present (even with trailing slash).
+  const posixDeduped = ensureNodeExecDirInPath(
+    { PATH: '/usr/bin:/opt/homebrew/bin/:/bin' },
+    { platform: 'darwin', execPath: '/opt/homebrew/bin/node' },
+  );
+  assert.equal(posixDeduped['PATH'], '/usr/bin:/opt/homebrew/bin/:/bin');
+
+  // POSIX: empty PATH -> sets PATH to execDir alone.
+  const posixEmpty = ensureNodeExecDirInPath({}, { platform: 'linux', execPath: '/usr/local/bin/node' });
+  assert.equal(posixEmpty['PATH'], '/usr/local/bin');
+
+  // Windows: preserves existing Path casing without creating a duplicate PATH key.
+  const winAdded = ensureNodeExecDirInPath(
+    { Path: 'C:\\Windows\\System32' },
+    { platform: 'win32', execPath: 'C:\\Program Files\\nodejs\\node.exe' },
+  );
+  assert.equal(winAdded['Path'], 'C:\\Windows\\System32;C:\\Program Files\\nodejs');
+  assert.equal(Object.hasOwn(winAdded, 'PATH'), false);
+
+  // Windows: case-insensitive deduplication with trailing backslash.
+  const winDeduped = ensureNodeExecDirInPath(
+    { Path: 'C:\\Program Files\\nodejs\\;C:\\Windows\\System32' },
+    { platform: 'win32', execPath: 'c:\\program files\\nodejs\\node.exe' },
+  );
+  assert.equal(winDeduped['Path'], 'C:\\Program Files\\nodejs\\;C:\\Windows\\System32');
 });
 
 test('runControlledProcess: enforces per-stream tail-retaining output cap and kills full process tree on timeout', { timeout: 60_000 }, async (t) => {

@@ -13,6 +13,7 @@ import rawFs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { killProcessTree } from '../node-shell-config-io.js';
+import { findEnvKey, getEnvEntry, setEnvEntry } from '../process-env.js';
 
 /** Default per-stream output retention cap in UTF-16 code units (400k chars each for stdout & stderr). */
 export const DEFAULT_CONTROLLED_OUTPUT_CAP = 400_000;
@@ -37,18 +38,133 @@ export interface ControlledProcessResult {
 export interface ResolveNpmCommandIo {
   platform?: NodeJS.Platform;
   execPath?: string;
+  env?: NodeJS.ProcessEnv;
   existsSync?: (candidatePath: string) => boolean;
+  isExecutableFileSync?: (candidatePath: string) => boolean;
+  realpathSync?: (candidatePath: string) => string;
+}
+
+const JS_ENTRYPOINT_RE = /\.(?:[cm]?js)$/;
+
+function defaultIsExecutableFileSync(candidatePath: string): boolean {
+  try {
+    if (!rawFs.statSync(candidatePath).isFile()) return false;
+    rawFs.accessSync(candidatePath, rawFs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizePathEntry(entry: string, platform: NodeJS.Platform): string {
+  if (entry === '') return '';
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const normalized = pathMod.normalize(entry);
+  const root = pathMod.parse(normalized).root;
+  const stripped = normalized.length > root.length ? normalized.replace(/[\\/]+$/, '') : normalized;
+  return platform === 'win32' ? stripped.toLowerCase() : stripped;
 }
 
 /**
- * Resolve `npm` invocation without shell interpolation: on Windows, Node prohibits direct `spawn`
- * of `.cmd` with `shell: false`, so locate `node_modules/npm/bin/npm-cli.js` beside `process.execPath`.
+ * Append `dirname(execPath)` to `PATH` when missing so subprocesses (`#!/usr/bin/env node`
+ * or lifecycle scripts) can locate `node` even inside minimal service environments like `launchd`.
+ * Appending preserves explicit user `PATH` precedence, and Windows updates keep existing `Path` casing.
+ */
+export function ensureNodeExecDirInPath(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { platform?: NodeJS.Platform; execPath?: string } = {},
+): NodeJS.ProcessEnv {
+  const nextEnv: NodeJS.ProcessEnv = { ...env };
+  const platform = options.platform ?? process.platform;
+  const execPath = options.execPath ?? process.execPath;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const sep = platform === 'win32' ? ';' : ':';
+  const execDir = pathMod.dirname(execPath);
+  if (execDir === '' || execDir === '.') return nextEnv;
+
+  const targetEntry = normalizePathEntry(execDir, platform);
+  const current = getEnvEntry(nextEnv, 'PATH', platform) ?? '';
+  const alreadyPresent = current
+    .split(sep)
+    .some((segment) => segment !== '' && normalizePathEntry(segment, platform) === targetEntry);
+  if (alreadyPresent) return nextEnv;
+
+  const updated = current !== '' ? `${current}${sep}${execDir}` : execDir;
+  if (platform === 'win32') {
+    const targetKey = findEnvKey(nextEnv, 'PATH', 'win32') ?? 'PATH';
+    setEnvEntry(nextEnv, targetKey, updated, 'win32');
+  } else {
+    nextEnv['PATH'] = updated;
+  }
+  return nextEnv;
+}
+
+/**
+ * Resolve `npm` invocation without shell interpolation:
+ * - On Windows, Node prohibits direct `spawn` of `.cmd` with `shell: false`, so locate `node_modules/npm/bin/npm-cli.js` beside `process.execPath`.
+ * - On POSIX, honor `PATH` first; if `npm` is absent from `PATH` (e.g. macOS `launchd` minimal PATH),
+ *   locate `npm-cli.js` beside `execPath` (and its `realpath`, covering Homebrew `libexec`) and execute it via `execPath`
+ *   to avoid `#!/usr/bin/env node` failing with ENOENT.
  */
 export function resolveNpmCommand(io: ResolveNpmCommandIo = {}): { command: string; args: string[] } {
   const platform = io.platform ?? process.platform;
-  if (platform !== 'win32') return { command: 'npm', args: [] };
   const execPath = io.execPath ?? process.execPath;
   const existsSync = io.existsSync ?? rawFs.existsSync;
+
+  if (platform !== 'win32') {
+    const envPath = getEnvEntry(io.env ?? process.env, 'PATH', platform);
+    const isExecutable =
+      io.isExecutableFileSync ??
+      (io.existsSync !== undefined ? io.existsSync : defaultIsExecutableFileSync);
+
+    if (envPath !== undefined && envPath !== '') {
+      for (const rawDir of envPath.split(':')) {
+        if (rawDir === '') continue;
+        if (isExecutable(path.posix.join(rawDir, 'npm'))) {
+          return { command: 'npm', args: [] };
+        }
+      }
+    }
+
+    const resolveRealpath = (candidatePath: string): string => {
+      if (io.realpathSync !== undefined) {
+        try {
+          return io.realpathSync(candidatePath);
+        } catch {
+          return candidatePath;
+        }
+      }
+      if (io.existsSync !== undefined) return candidatePath;
+      try {
+        return rawFs.realpathSync.native(candidatePath);
+      } catch {
+        return candidatePath;
+      }
+    };
+
+    const realExecPath = resolveRealpath(execPath);
+    const nodeBins = realExecPath !== execPath ? [execPath, realExecPath] : [execPath];
+    for (const nodeBin of nodeBins) {
+      const execDir = path.posix.dirname(nodeBin);
+      const siblingNpm = path.posix.join(execDir, 'npm');
+      if (existsSync(siblingNpm)) {
+        const target = resolveRealpath(siblingNpm);
+        if (existsSync(target) && JS_ENTRYPOINT_RE.test(target)) {
+          return { command: execPath, args: [target] };
+        }
+      }
+      const cliCandidates = [
+        path.posix.join(execDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+        path.posix.join(execDir, '..', 'libexec', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+        path.posix.join(execDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      ];
+      for (const cliJs of cliCandidates) {
+        if (existsSync(cliJs)) return { command: execPath, args: [cliJs] };
+      }
+    }
+    return { command: 'npm', args: [] };
+  }
+
   const pathMod = path.win32;
   const execDir = pathMod.dirname(execPath);
   const candidates = [

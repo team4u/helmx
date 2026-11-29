@@ -160,7 +160,7 @@ export class NodeManager {
   }
 
   /** Publish a global notification event via EventHub. */
-  publishNotification(payload: { level: 'info' | 'warning' | 'error'; title: string; body?: string }): void {
+  publishNotification(payload: { level: 'info' | 'warning' | 'error'; title: string; body?: string; view?: string }): void {
     this.events.publish('notification', payload)
   }
 

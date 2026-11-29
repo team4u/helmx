@@ -2,7 +2,12 @@
  * Controlled subprocess execution wrapper for plugin package install/update (`npm`, `git`, `tar`).
  */
 
-import { resolveNpmCommand, runControlledProcess, type ResolveNpmCommandIo } from '@helmx/env-io';
+import {
+  ensureNodeExecDirInPath,
+  resolveNpmCommand,
+  runControlledProcess,
+  type ResolveNpmCommandIo,
+} from '@helmx/env-io';
 import { HelmxError } from '@helmx/protocol';
 
 export interface RunResult {
@@ -38,7 +43,7 @@ export function createPackageRunner(
       timeoutMs: opts.timeoutMs,
       ...(opts.maxOutputChars !== undefined ? { maxOutputChars: opts.maxOutputChars } : {}),
       env: {
-        ...process.env,
+        ...ensureNodeExecDirInPath(process.env),
         GIT_TERMINAL_PROMPT: '0',
         GIT_ASKPASS: 'echo',
         GIT_CONFIG_NOSYSTEM: '1',

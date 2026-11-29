@@ -15,7 +15,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
@@ -1131,7 +1131,7 @@ test('createPackageRunner: routes npm through resolveNpmCommand (Windows-safe), 
     const fakeNpmCli = join(workDir, 'fake-npm-cli.cjs')
     writeFileSync(
       fakeNpmCli,
-      "process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), ignoreScripts: process.env.npm_config_ignore_scripts }));\n",
+      "process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), ignoreScripts: process.env.npm_config_ignore_scripts, pathEnv: process.env.PATH ?? process.env.Path ?? '' }));\n",
       'utf8',
     )
     let resolveCalls = 0
@@ -1144,7 +1144,16 @@ test('createPackageRunner: routes npm through resolveNpmCommand (Windows-safe), 
     assert.equal(resolveCalls, 1, 'npm invocation must delegate to resolveNpmCommand')
     assert.equal(npmRes.code, 0)
     assert.equal(npmRes.timedOut, false)
-    assert.deepEqual(JSON.parse(npmRes.stdout), { argv: ['pack', 'demo@1.0.0'], ignoreScripts: 'true' })
+    const parsedOut = JSON.parse(npmRes.stdout) as { argv: string[]; ignoreScripts: string; pathEnv: string }
+    assert.deepEqual(parsedOut.argv, ['pack', 'demo@1.0.0'])
+    assert.equal(parsedOut.ignoreScripts, 'true')
+    const sep = process.platform === 'win32' ? ';' : ':'
+    const expectedExecDir = dirname(process.execPath)
+    const normalizedExecDir = process.platform === 'win32' ? expectedExecDir.toLowerCase() : expectedExecDir
+    const pathEntries = parsedOut.pathEnv
+      .split(sep)
+      .map((p) => (process.platform === 'win32' ? p.replace(/[\\/]+$/, '').toLowerCase() : p.replace(/\/+$/, '')))
+    assert.ok(pathEntries.includes(normalizedExecDir), `child PATH must include dirname(process.execPath) (${expectedExecDir})`)
 
     const noisyRes = await runner(
       process.execPath,

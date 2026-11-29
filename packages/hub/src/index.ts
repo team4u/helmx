@@ -13,6 +13,7 @@ export {
   DEFAULT_AUTO_UPGRADE_BUSY_POLL_MS,
   DEFAULT_AUTO_UPGRADE_RETRY_BASE_MS,
   DEFAULT_AUTO_UPGRADE_RETRY_MAX_MS,
+  DEFAULT_AUTO_UPGRADE_MAX_ATTEMPTS,
   type NodeAutoUpgradeDeps,
   type NodeAutoUpgradeRetryPolicy,
 } from './node-auto-upgrade.js';

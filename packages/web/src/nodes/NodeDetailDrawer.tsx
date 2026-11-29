@@ -29,6 +29,7 @@ import {
   validateNodeIdInput,
 } from '../modals/nodes-modal-model.js'
 import {
+  describeNodeAutoUpgrade,
   getNodeDisplayName,
   isNodeLocal,
   isNodeOnline,
@@ -342,6 +343,8 @@ export function NodeDetailDrawer({
   }
 
   const health = node?.health
+  const autoUpgradeView =
+    !isNew && node?.autoUpgrade !== undefined ? describeNodeAutoUpgrade(node.autoUpgrade, t) : null
   const memUsage = health ? formatUsage(health.memFreeBytes, health.memTotalBytes, t) : null
   const diskUsage = health ? formatUsage(health.diskFreeBytes, health.diskTotalBytes, t) : null
   const uptime = formatUptime(health?.uptimeSec ?? node?.uptimeSec)
@@ -435,6 +438,17 @@ export function NodeDetailDrawer({
           {deleteError && (
             <Callout tone="err">
               <span className="callout-text" role="alert">{deleteError}</span>
+            </Callout>
+          )}
+
+          {autoUpgradeView && (
+            <Callout
+              tone={autoUpgradeView.tone}
+              title={autoUpgradeView.detail !== undefined ? autoUpgradeView.title : undefined}
+            >
+              <div className="callout-text break-word" role={autoUpgradeView.role}>
+                {autoUpgradeView.detail ?? autoUpgradeView.title}
+              </div>
             </Callout>
           )}
 
