@@ -833,7 +833,8 @@ test('ScreenFrame: shared pane skeleton — topbar composition, optional .pane-a
     'ScreenFrame is a host-only shell building block (same as ScreenHostContext), never a plugin-facing manifest symbol',
   )
 
-  const childClasses = (root: Element): string[] => [...root.children].map((el) => el.className)
+  // happy-dom elements are structurally consumed only (its `Element` class is not lib.dom's `Element`).
+  const childClasses = (root: { readonly children: Iterable<{ className: string }> }): string[] => [...root.children].map((el) => el.className)
 
   // 1) Full composition: root > .pane-topbar (icon / title / subtitle / actions + topbarEnd) > toolbar > .screen-host-body > overlays
   const win = new Window()
@@ -856,12 +857,12 @@ test('ScreenFrame: shared pane skeleton — topbar composition, optional .pane-a
       e('div', { className: 'stage' }, 'Stage'),
     ),
   )
-  const pane = win.document.querySelector<HTMLElement>('.helmx-pane.screen-pane.demo-frame')
+  const pane = win.document.querySelector('.helmx-pane.screen-pane.demo-frame')
   assert.ok(pane !== null)
   assert.equal(pane.getAttribute('data-view'), 'demo')
   assert.equal(pane.getAttribute('data-plugin-id'), null, 'outside UiScope the frame omits data-plugin-id')
   assert.deepEqual(childClasses(pane), ['pane-topbar', 'screen-toolbar-bar', 'screen-host-body', 'drawer-overlay'])
-  const topbar = pane.querySelector<HTMLElement>(':scope > .pane-topbar')
+  const topbar = pane.querySelector(':scope > .pane-topbar')
   assert.ok(topbar?.querySelector('.pane-title-group svg') !== null, 'string icon resolves to HelmxIcon')
   assert.equal(topbar?.querySelector('.pane-title')?.textContent, 'Demo')
   assert.equal(topbar?.querySelector('.pane-title-group .screen-subtitle')?.textContent, '3 items')
@@ -871,14 +872,14 @@ test('ScreenFrame: shared pane skeleton — topbar composition, optional .pane-a
     [],
     'toolbar is laid out verbatim (no extra wrapper)',
   )
-  const body = pane.querySelector<HTMLElement>(':scope > .screen-host-body#demo-body[role="tabpanel"][data-screen-host="true"]')
+  const body = pane.querySelector(':scope > .screen-host-body#demo-body[role="tabpanel"][data-screen-host="true"]')
   assert.ok(body !== null, 'scroll stage carries the host body markers')
   assert.equal(body.firstElementChild?.className, 'stage', 'stage content is laid out verbatim (no .screen-container wrapper)')
   assert.equal(pane.querySelector(':scope > .drawer-overlay')?.textContent, 'Drawer')
 
   // 2) Bare frame: icon / subtitle / actions omitted → no .pane-actions row, no toolbar, no overlays; the scroll stage always exists
   win.document.body.innerHTML = renderToString(e(ScreenFrame, { title: 'Bare' }))
-  const bare = win.document.querySelector<HTMLElement>('.helmx-pane.screen-pane')
+  const bare = win.document.querySelector('.helmx-pane.screen-pane')
   assert.ok(bare !== null)
   assert.deepEqual(childClasses(bare), ['pane-topbar', 'screen-host-body'])
   assert.ok(bare.querySelector('.pane-actions') === null, '.pane-actions is structural, never an empty placeholder')
@@ -899,7 +900,7 @@ test('ScreenFrame: shared pane skeleton — topbar composition, optional .pane-a
       e('div', null, 'Stage'),
     ),
   )
-  const custom = win.document.querySelector<HTMLElement>('.helmx-pane.screen-pane')
+  const custom = win.document.querySelector('.helmx-pane.screen-pane')
   assert.ok(custom !== null)
   assert.deepEqual(childClasses(custom), ['custom-topbar', 'slot', 'screen-host-body'])
   assert.ok(custom.querySelector('.pane-topbar') === null)
@@ -917,7 +918,7 @@ test('ScreenFrame: shared pane skeleton — topbar composition, optional .pane-a
   const probe = new Window()
   probe.document.body.innerHTML = `<div data-probe="screen">${viaScreen}</div><div data-probe="frame">${viaFrame}</div>`
   const skeletonOf = (selector: string): string[] =>
-    childClasses(probe.document.querySelector<HTMLElement>(`${selector} > .helmx-pane.screen-pane`)!)
+    childClasses(probe.document.querySelector(`${selector} > .helmx-pane.screen-pane`)!)
   assert.deepEqual(skeletonOf('[data-probe="screen"]'), ['pane-topbar', 'screen-toolbar-bar', 'screen-host-body'])
   assert.deepEqual(skeletonOf('[data-probe="frame"]'), ['pane-topbar', 'screen-toolbar-bar', 'screen-host-body'])
   void probe.close()
