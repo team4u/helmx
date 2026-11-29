@@ -100,6 +100,52 @@ test('control stop runs the handler, replies, and closes the server', { timeout:
   assert.equal(after, null, 'server is closed after stop')
 })
 
+test('control stop settles even when the client vanishes before the reply is written', { timeout: 60_000 }, async (t) => {
+  // Named pipe on Windows / UDS elsewhere (controlEndpoint): the server writes its stop reply to a peer
+  // that already destroyed itself. No error may escape the server and `close()` must still settle.
+  const net = await import('node:net')
+  const dir = useTempDir(t, 'helmx-envio-control-vanish-')
+  const instanceId = 'f'.repeat(32)
+  const endpoint = controlEndpoint(join(dir, 'vanish'), instanceId, 'helmx-vanish')
+  let signalStopStarted: () => void = () => undefined
+  const stopStarted = new Promise<void>((resolve) => { signalStopStarted = resolve })
+  let releaseStop: () => void = () => undefined
+  const stopGate = new Promise<void>((resolve) => { releaseStop = resolve })
+  let stopped = 0
+  const server = createControlServer({
+    endpoint,
+    instanceId,
+    onStatus: () => ({ pid: process.pid, state: 'serving' }),
+    onStop: async () => {
+      stopped += 1
+      signalStopStarted()
+      // Hold the reply until the test has destroyed the client.
+      await stopGate
+    },
+  })
+  await server.listening
+
+  const client = net.connect(endpoint)
+  const clientClosed = new Promise<void>((resolve) => client.once('close', () => resolve()))
+  client.on('error', () => undefined)
+  await new Promise<void>((resolve, reject) => {
+    client.once('connect', resolve)
+    client.once('error', reject)
+  })
+  client.write(`${JSON.stringify({ type: 'stop', instanceId })}\n`)
+  await stopStarted
+  client.destroy()
+  await clientClosed
+  releaseStop()
+
+  const startMs = Date.now()
+  await server.close()
+  const elapsedMs = Date.now() - startMs
+  assert.equal(stopped, 1)
+  assert.ok(elapsedMs < 10_000, `stop reply to a vanished peer must settle promptly, took ${elapsedMs}ms`)
+  assert.equal(await controlRequest(endpoint, { type: 'status', instanceId }, 500), null, 'server is closed after stop')
+})
+
 test('controlRequest settles immediately on server disconnect and preserves split multi-byte UTF-8 payloads', { timeout: 60_000 }, async (t) => {
   const net = await import('node:net')
   const dir = useTempDir(t, 'helmx-envio-control-utf8-')

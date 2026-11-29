@@ -1,9 +1,9 @@
 /**
  * End-to-end integration tests for `@helmx/node` without mocking the modules under test:
- * - `NodeEnvRpcServer`: real files, directories, readers, command execution, and Unix Socket IPC bridge;
+ * - `NodeEnvRpcServer`: real files, directories, readers, command execution;
  * - Identity persistence: real temp directories, `0600` permissions, token rotation, and cross-nodeId conflict rejection;
  * - `createNodeDaemon`: real local `http.Server` + `WebSocketServer` + `birpc` Hub stub testing
- *   `envExec` / `envReadTextFile` / `ipcCall`, reconnects, and auth rejection (`4003`);
+ *   `envExec` / `envReadTextFile`, reconnects, and auth rejection (`4003`);
  * - `runNodeCli`: `status` / service templates (3 platforms) / `--help` / `--json`.
  */
 import test from 'node:test';
@@ -11,9 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
-import net from 'node:net';
 import process from 'node:process';
-import { sleep as delay } from '@helmx/test-kit';
 import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createBirpc, type BirpcReturn } from 'birpc';
@@ -216,121 +214,7 @@ test('envExec streams output and envAbortExec terminates child process tree imme
 });
 
 // ---------------------------------------------------------------------------
-// 2. NodeEnvRpcServer IPC bridge (real Unix Socket)
-// ---------------------------------------------------------------------------
-
-interface IpcTestServer {
-  path: string;
-  close(): Promise<void>;
-}
-
-/**
- * connect level error: client actively disconnect (ipcUnsubscribe / ipcAbortCall / timeout clean up) is IPC bridge happy path.
- * for end close after fixture may also has once in-flight write, kernel back RST when i.e. EPIPE.
- */
-const IPC_DISCONNECT_ERROR_CODES = new Set([
-  'EPIPE',
-  'ECONNRESET',
-  'ERR_STREAM_DESTROYED',
-  'ERR_STREAM_WRITE_AFTER_END',
-]);
-
-function isIpcDisconnectError(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  return typeof code === 'string' && IPC_DISCONNECT_ERROR_CODES.has(code);
-}
-
-/** real Unix Socket simulated Herdr: each connect one row request one row response. */
-async function startHerdrLikeServer(
-  handler: (line: string, socket: net.Socket) => void,
-): Promise<IpcTestServer> {
-  const dir = await tempDir('helmx-node-ipc-');
-  const sockPath = path.join(dir, 'herdr.sock');
-  const sockets = new Set<net.Socket>();
-  /** non- connect level error:fixture itself fault must in close() expose, cannot by for end disconnect mask. */
-  const faults: Error[] = [];
-  const record = (error: unknown): void => {
-    if (isIpcDisconnectError(error)) return;
-    faults.push(error instanceof Error ? error : new Error(String(error)));
-  };
-  const server = net.createServer((socket) => {
-    sockets.add(socket);
-    // Without an error listener, server writes to a reset socket would emit unhandled EPIPE and
-    // break unrelated tests (outside the fixture).
-    socket.on('error', record);
-    socket.once('close', () => sockets.delete(socket));
-    let buffer = '';
-    socket.on('data', (chunk: Buffer) => {
-      buffer += chunk.toString('utf8');
-      const nl = buffer.indexOf('\n');
-      if (nl === -1) return;
-      const line = buffer.slice(0, nl);
-      buffer = '';
-      try {
-        handler(line, socket);
-      } catch (error) {
-        record(error);
-      }
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
-  return {
-    path: sockPath,
-    close: async () => {
-      for (const s of sockets) s.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      await fs.rm(dir, { recursive: true, force: true });
-      if (faults.length > 0) throw faults[0];
-    },
-  };
-}
-
-test(
-  'ipc fixture isolates in-flight write errors after peer disconnect',
-  {
-    timeout: 60_000,
-    // Windows named pipes: destroying the client while the server keeps writing makes Node 24.12.0 abort the
-    // whole test process (CHECK `InternalCallbackScope::Close: env_->execution_async_id() == 0`), taking the
-    // shared shard worker down with it. The Herdr-like fixture self-test targets Unix sockets; until the Node
-    // crash is resolved it must not run on Windows (reproduced on main and on every Windows run since).
-    skip:
-      process.platform === 'win32'
-        ? 'Node 24.12.0 on Windows aborts the process (InternalCallbackScope::Close CHECK) on named-pipe writes after peer destroy'
-        : false,
-  },
-  async () => {
-    let writes = 0;
-    const srv = await startHerdrLikeServer((line, socket) => {
-      const req = JSON.parse(line) as { id: string };
-      socket.write(`${JSON.stringify({ id: req.id, result: { type: 'subscription_started' } })}\n`);
-      const timer = setInterval(() => {
-        writes += 1;
-        socket.write(`${JSON.stringify({ event: 'tick' })}\n`);
-      }, 5);
-      socket.once('close', () => clearInterval(timer));
-    });
-    const client = net.connect(srv.path);
-    try {
-      await new Promise<void>((resolve) => client.once('connect', resolve));
-      client.write(`${JSON.stringify({ id: 'sub', method: 'events.subscribe' })}\n`);
-      await new Promise<void>((resolve) => client.once('data', () => resolve()));
-
-      // Pause reading so subsequent ticks stay buffered, then destroy client so server writes hit closed socket;
-      // without an error handler EPIPE becomes uncaught and crashes the whole suite.
-      client.pause();
-      await waitFor(() => writes >= 2, 5_000, 'fixture writes ticks while paused');
-      client.destroy();
-      await delay(30);
-      assert.ok(writes > 0, 'fixture should indeed attempt writes after disconnect');
-    } finally {
-      client.destroy();
-      await srv.close();
-    }
-  },
-);
-
-// ---------------------------------------------------------------------------
-// 3. identity persist
+// 2. identity persist
 // ---------------------------------------------------------------------------
 
 test('parseJoinToken valid and invalid tokens', { timeout: 60_000 }, () => {
@@ -383,7 +267,7 @@ test('bindIdentityFromJoinToken: initial write 0600, same nodeId rotation, cross
 });
 
 // ---------------------------------------------------------------------------
-// 4. createNodeDaemon: real WS Hub simulation
+// 3. createNodeDaemon: real WS Hub simulation
 // ---------------------------------------------------------------------------
 
 interface HubFixture {
@@ -504,7 +388,7 @@ async function startHubFixture(options: {
   };
 }
 
-test('createNodeDaemon: register + heartbeat + reverse envExec/envReadTextFile/nodeHostEnv', { timeout: 60_000 }, async () => {
+test('createNodeDaemon: register + heartbeat + reverse envExec/envReadTextFile', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-node-daemon-');
   const execOutputs: EnvExecOutputEvent[] = [];
   const token = 'work-a:secret-a';
@@ -631,7 +515,7 @@ test('createNodeDaemon: auth rejection (4003) does not report connected', { time
 });
 
 // ---------------------------------------------------------------------------
-// 5. runNodeCli
+// 4. runNodeCli
 // ---------------------------------------------------------------------------
 
 interface Captured {
