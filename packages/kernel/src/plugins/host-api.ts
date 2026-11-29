@@ -1,6 +1,7 @@
 /**
- * host-api: constructs the plugin-facing `ctx.host` facade forwarding explicitly to backend ports:
- * profiles / skills / nodeIpc / secrets / plugins / env / conversations / agents / asks / events / triggers / actions / artifacts / models.
+ * host-api: constructs the plugin-facing `ctx.host` facade, forwarding explicitly to backend ports
+ * and grouped by the protocol capability domains (`HelmxHostApi` slices): Core / Trigger /
+ * Conversation / Ask / Agent / Action / Asset / Env.
  */
 import {
   HelmxError,
@@ -20,6 +21,8 @@ import type { PluginTaskTracker } from './tracking.js';
 import {
   STOP_WINDOW_HOST_CALLS,
   type PluginHostBackend,
+  type PluginHostOptionalFunctionPort,
+  type PluginHostOptionalFunctionPortCall,
   type PluginHostOptions,
   type PluginState,
 } from './types.js';
@@ -27,7 +30,8 @@ import {
 export interface HostApiDependencies {
   backend: PluginHostBackend;
   tracker: PluginTaskTracker;
-  options: PluginHostOptions;
+  /** Only `redactText` is consumed here (applied to `ctx.host.invokeAction` outputs). */
+  options: Pick<PluginHostOptions, 'redactText'>;
   plugins: Map<string, PluginState>;
   list(): PluginSummary[];
   listUi(): PluginUiContribution[];
@@ -81,7 +85,8 @@ function createControlledExecutionEnv(
 /**
  * Constructs `ctx.host`: forwards every method to backend ports, wraps lifecycle resources
  * (`manageConversation` / `onEvent` / `secrets.addRedaction`) with epoch guards and idempotent release,
- * and tracks in-flight event callbacks in `PluginTaskTracker`.
+ * and tracks in-flight calls in `PluginTaskTracker`. Optional backend function ports are produced by
+ * `optionalPort` (late-bound, explicit 501); `nodeIpc` / `openTunnel` keep their bespoke 501 codes.
  */
 export function wrapHostApi(
   state: PluginState,
@@ -126,12 +131,160 @@ export function wrapHostApi(
       };
     };
 
+  /** 501 diagnostics for conversation-scoped optional ports: report the target conversation. */
+  const conversationScope = (id: number): Record<string, unknown> => ({ conversationId: id });
+
+  /**
+   * Optional backend function port (`PluginHostOptionalFunctionPort`): resolved from the backend at
+   * call time (never captured at wrap time, so a backend may install the port after registration) and
+   * invoked bound to it. An unwired port rejects with explicit 501 `not_supported` — never a silent
+   * fallback to a sibling port. Every call passes the lifecycle guard and task tracking.
+   */
+  const optionalPort = <K extends PluginHostOptionalFunctionPort>(
+    name: K,
+    label: string,
+    details?: (...args: Parameters<PluginHostOptionalFunctionPortCall<K>>) => Record<string, unknown>,
+  ): HelmxHostApi[K] => {
+    const what = `host.${name}`;
+    return ((...args: Parameters<PluginHostOptionalFunctionPortCall<K>>) => {
+      guard(what);
+      const port = backend[name];
+      if (port === undefined) {
+        throw new HelmxError('not_supported', `Current host has not wired ${label} (${what})`, 501, details?.(...args));
+      }
+      return deps.tracker.withTask(pluginId, what, () => Promise.resolve(Reflect.apply(port, backend, args)));
+    }) as HelmxHostApi[K];
+  };
+
+  // Members are grouped by the protocol capability domains (`HelmxHostApi` slices); the flat shape of
+  // `ctx.host` is unchanged. Required ports forward inline; optional ports go through `optionalPort`.
   return {
+    // Core
     get isClosing() {
       return backend.isClosing();
     },
+    redact: (text) => {
+      guard('host.redact');
+      return backend.redact(text);
+    },
+    completeText: (input) => tracked('host.completeText', () => backend.completeText(input)),
+    refreshModels: (options) => tracked('host.refreshModels', () => backend.refreshModels(options)),
+    listModels: optionalPort('listModels', 'model catalog reading'),
+    onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void {
+      return acquire(`host.onEvent:${type}`)(() =>
+        backend.onEvent(type, (payload: unknown) =>
+          deps.tracker.withTask(pluginId, `event:${type}`, async () => {
+            await listener(payload);
+          }),
+        ),
+      );
+    },
+    emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void> {
+      guard('host.emitEvent');
+      return backend.emitEvent(type, payload, options);
+    },
 
-    // 1. profiles
+    // Trigger
+    dispatchTrigger: (event) => {
+      guard('host.dispatchTrigger');
+      return deps.tracker.withTask(pluginId, 'host.dispatchTrigger', () =>
+        Promise.resolve(backend.dispatchTrigger(event)),
+      );
+    },
+
+    // Conversation (guarded mutation ports stay kernel-enforced: unwired -> explicit 501, never a fallback)
+    submitInput: (id, text, opts) => {
+      guard('host.submitInput');
+      return deps.tracker.withTask(pluginId, 'host.submitInput', () =>
+        Promise.resolve(backend.submitInput(id, text, opts)),
+      );
+    },
+    submitInputGuarded: optionalPort('submitInputGuarded', 'guarded input submission', conversationScope),
+    createConversation: (init) => tracked('host.createConversation', () => backend.createConversation(init)),
+    forkConversation: (id, opts) => tracked('host.forkConversation', () => backend.forkConversation(id, opts)),
+    listConversations: (filter) => {
+      guard('host.listConversations');
+      return backend.listConversations(filter);
+    },
+    searchConversations: optionalPort('searchConversations', 'conversation search'),
+    getConversation: (id) => {
+      guard('host.getConversation');
+      return backend.getConversation(id);
+    },
+    getConversationDetail: (id, options) =>
+      tracked('host.getConversationDetail', () => backend.getConversationDetail(id, options)),
+    getConversationSubmission: optionalPort('getConversationSubmission', 'durable submission lookup', conversationScope),
+    updateConversation: (id, patch) => tracked('host.updateConversation', () => backend.updateConversation(id, patch)),
+    setConversationRuntimeModel: optionalPort('setConversationRuntimeModel', 'runtime model switching', conversationScope),
+    abortConversation: (id) => tracked('host.abortConversation', () => backend.abortConversation(id)),
+    abortConversationGuarded: optionalPort('abortConversationGuarded', 'guarded abort', conversationScope),
+    deleteConversationGuarded: optionalPort('deleteConversationGuarded', 'guarded conversation deletion', conversationScope),
+    resetConversation: optionalPort('resetConversation', 'context reset', conversationScope),
+    resetConversationGuarded: optionalPort('resetConversationGuarded', 'guarded context reset', conversationScope),
+    compactConversation: optionalPort('compactConversation', 'manual compaction', conversationScope),
+    compactConversationGuarded: optionalPort('compactConversationGuarded', 'guarded manual compaction', conversationScope),
+    getConversationOwnership: (id) => {
+      guard('host.getConversationOwnership');
+      return backend.getConversationOwnership(id);
+    },
+    manageConversation: (id) =>
+      acquire('host.manageConversation')(() => backend.manageConversation(id, pluginId)),
+    markConversationOwnership: (id, owner) => {
+      guard('host.markConversationOwnership');
+      backend.markConversationOwnership(id, owner);
+    },
+
+    // Ask
+    createAsk: (spec) => tracked('host.createAsk', () => backend.createAsk(spec)),
+    cancelAsk: (askId, reason) => tracked('host.cancelAsk', () => backend.cancelAsk(askId, reason)),
+
+    // Agent
+    spawnAgent: (request) => {
+      guard('host.spawnAgent');
+      return deps.tracker.withTask(pluginId, 'host.spawnAgent', () =>
+        Promise.resolve(backend.spawnAgent(request)),
+      );
+    },
+    runGate: (command, options) => tracked('host.runGate', () => backend.runGate(command, options)),
+    execEnv: async (req, opts) => {
+      guard('host.execEnv');
+      return deps.tracker.withTask(pluginId, 'host.execEnv', () =>
+        Promise.resolve(backend.execEnv(req, opts)),
+      );
+    },
+    resolveSpawnTarget: (input) => tracked('host.resolveSpawnTarget', () => backend.resolveSpawnTarget(input)),
+    listActiveSpawnExecutions: () => {
+      guard('host.listActiveSpawnExecutions');
+      return backend.listActiveSpawnExecutions();
+    },
+
+    // Action (served by PluginHost itself; never forwarded to the backend)
+    prepareAction: (targetPluginId, actionId, input, context) => {
+      guard('host.prepareAction');
+      return deps.prepareAction(targetPluginId, actionId, input, context);
+    },
+    invokeAction: async (targetPluginId, actionId, input, context) => {
+      guard('host.invokeAction');
+      const raw = await deps.tracker.withTask(pluginId, `host.invokeAction:${targetPluginId}.${actionId}`, () =>
+        Promise.resolve(deps.invokeAction(targetPluginId, actionId, input, context)),
+      );
+      const redactText = deps.options.redactText;
+      return redactText ? redactJsonValue(raw, redactText) : raw;
+    },
+    listActions: () => {
+      guard('host.listActions');
+      return deps.listActions();
+    },
+    listPlugins: () => {
+      guard('host.listPlugins');
+      return deps.list();
+    },
+    listUi: () => {
+      guard('host.listUi');
+      return deps.listUi();
+    },
+
+    // Asset
     profiles: {
       list: () => tracked('host.profiles.list', () => backend.profiles.list()),
       get: (id) => tracked('host.profiles.get', () => backend.profiles.get(id)),
@@ -139,15 +292,27 @@ export function wrapHostApi(
       save: (profile) => tracked('host.profiles.save', () => backend.profiles.save(profile)),
       directory: (id) => tracked('host.profiles.directory', () => backend.profiles.directory(id)),
     },
-
-    // 2. skills
     skills: {
       list: () => tracked('host.skills.list', () => backend.skills.list()),
       readFile: (skillId, path) => tracked('host.skills.readFile', () => backend.skills.readFile(skillId, path)),
       ensureSkill: (asset) => tracked('host.skills.ensureSkill', () => backend.skills.ensureSkill(asset, pluginId)),
     },
+    secrets: {
+      get: (key) => tracked('host.secrets.get', () => backend.secrets.get(pluginId, key)),
+      set: (key, value) => tracked('host.secrets.set', () => backend.secrets.set(pluginId, key, value)),
+      delete: (key) => tracked('host.secrets.delete', () => backend.secrets.delete(pluginId, key)),
+      addRedaction: (value) =>
+        acquire('host.secrets.addRedaction')(() => backend.secrets.addRedaction(value)),
+    },
+    listArtifacts: (conversationId) => tracked('host.listArtifacts', () => backend.listArtifacts(conversationId)),
+    createArtifact: optionalPort('createArtifact', 'artifact creation', conversationScope),
+    readArtifact: optionalPort('readArtifact', 'artifact reading', (conversationId, artifactId) => ({
+      conversationId,
+      artifactId,
+    })),
 
-    // 3. nodeIpc (read-only node reachability/metadata; `nodePlatform` is reported by NodeRegistry or undefined when offline/unreported).
+    // Env: nodeIpc (read-only node reachability/metadata; `nodePlatform` is reported by NodeRegistry or undefined when offline/unreported).
+    // An unwired port keeps only `isOnline`, which rejects with its own 501 code.
     nodeIpc: backend.nodeIpc === undefined
       ? {
           isOnline: () => {
@@ -186,7 +351,8 @@ export function wrapHostApi(
             : {}),
         },
 
-    // 3.5 openTunnel: tracks active TCP Duplex tunnels until close/error/destroy (`disable` rejects with 409).
+    // Env: openTunnel tracks active TCP Duplex tunnels until close/error/destroy (`disable` rejects with 409);
+    // unwired -> its own 501 code, so it is not routed through `optionalPort`.
     openTunnel: backend.openTunnel === undefined
       ? ((nodeId: string): Promise<never> => {
           guard('host.openTunnel');
@@ -234,39 +400,10 @@ export function wrapHostApi(
           }
         }) as HelmxHostOpenTunnelPort,
 
-    // 4. secrets
-    secrets: {
-      get: (key) => tracked('host.secrets.get', () => backend.secrets.get(pluginId, key)),
-      set: (key, value) => tracked('host.secrets.set', () => backend.secrets.set(pluginId, key, value)),
-      delete: (key) => tracked('host.secrets.delete', () => backend.secrets.delete(pluginId, key)),
-      addRedaction: (value) =>
-        acquire('host.secrets.addRedaction')(() => backend.secrets.addRedaction(value)),
+    executionEnv: (nodeId, cwd) => {
+      guard('host.executionEnv');
+      return createControlledExecutionEnv(state, epoch, backend.executionEnv(nodeId, cwd), deps);
     },
-
-    // 5. plugins & models
-    listPlugins: () => {
-      guard('host.listPlugins');
-      return deps.list();
-    },
-    listUi: () => {
-      guard('host.listUi');
-      return deps.listUi();
-    },
-    refreshModels: (options) => tracked('host.refreshModels', () => backend.refreshModels(options)),
-    listModels: () => {
-      guard('host.listModels');
-      const port = backend.listModels;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired model catalog reading (host.listModels)',
-          501,
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.listModels', () => Promise.resolve(port()));
-    },
-
-    // 6. environment & file mutations
     withFileLock: <T,>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) => {
       guard('host.withFileLock');
       return deps.tracker.withTask(pluginId, 'host.withFileLock', () =>
@@ -277,295 +414,6 @@ export function wrapHostApi(
       );
     },
     atomicWriteFile: (path, content) => tracked('host.atomicWriteFile', () => backend.atomicWriteFile(path, content)),
-    redact: (text) => {
-      guard('host.redact');
-      return backend.redact(text);
-    },
-    executionEnv: (nodeId, cwd) => {
-      guard('host.executionEnv');
-      return createControlledExecutionEnv(state, epoch, backend.executionEnv(nodeId, cwd), deps);
-    },
-    execEnv: async (req, opts) => {
-      guard('host.execEnv');
-      return deps.tracker.withTask(pluginId, 'host.execEnv', () =>
-        Promise.resolve(backend.execEnv(req, opts)),
-      );
-    },
     inspectNodePathUsage: (input) => tracked('host.inspectNodePathUsage', () => backend.inspectNodePathUsage(input)),
-
-    // 7. triggers & inputs
-    dispatchTrigger: (event) => {
-      guard('host.dispatchTrigger');
-      return deps.tracker.withTask(pluginId, 'host.dispatchTrigger', () =>
-        Promise.resolve(backend.dispatchTrigger(event)),
-      );
-    },
-    submitInput: (id, text, opts) => {
-      guard('host.submitInput');
-      return deps.tracker.withTask(pluginId, 'host.submitInput', () =>
-        Promise.resolve(backend.submitInput(id, text, opts)),
-      );
-    },
-    // 7.5 Guarded mutation ports (enforced by kernel): return explicit 501 when unwired; never fall back to unguarded variants.
-    submitInputGuarded: (id, text, opts, mutationGuard) => {
-      guard('host.submitInputGuarded');
-      const port = backend.submitInputGuarded;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired guarded input submission (host.submitInputGuarded)',
-          501,
-          { conversationId: id },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.submitInputGuarded', () =>
-        Promise.resolve(port(id, text, opts, mutationGuard)),
-      );
-    },
-
-    // 8. conversations
-    createConversation: (init) => tracked('host.createConversation', () => backend.createConversation(init)),
-    forkConversation: (id, opts) => tracked('host.forkConversation', () => backend.forkConversation(id, opts)),
-    listConversations: (filter) => {
-      guard('host.listConversations');
-      return backend.listConversations(filter);
-    },
-    searchConversations: (query, options) => {
-      guard('host.searchConversations');
-      const port = backend.searchConversations;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired conversation search (host.searchConversations)',
-          501,
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.searchConversations', () =>
-        Promise.resolve(port.call(backend, query, options)),
-      );
-    },
-    getConversation: (id) => {
-      guard('host.getConversation');
-      return backend.getConversation(id);
-    },
-    getConversationDetail: (id, options) =>
-      tracked('host.getConversationDetail', () => backend.getConversationDetail(id, options)),
-    getConversationSubmission: (id, requestId) => {
-      guard('host.getConversationSubmission');
-      const port = backend.getConversationSubmission;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired durable submission lookup (host.getConversationSubmission)',
-          501,
-          { conversationId: id },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.getConversationSubmission', () =>
-        Promise.resolve(port(id, requestId)),
-      );
-    },
-    updateConversation: (id, patch) => tracked('host.updateConversation', () => backend.updateConversation(id, patch)),
-    setConversationRuntimeModel: (id, target) => {
-      guard('host.setConversationRuntimeModel');
-      const port = backend.setConversationRuntimeModel;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired runtime model switching (host.setConversationRuntimeModel)',
-          501,
-          { conversationId: id },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.setConversationRuntimeModel', () =>
-        Promise.resolve(port(id, target)),
-      );
-    },
-    abortConversation: (id) => tracked('host.abortConversation', () => backend.abortConversation(id)),
-    abortConversationGuarded: (id, mutationGuard) => {
-      guard('host.abortConversationGuarded');
-      const port = backend.abortConversationGuarded;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired guarded abort (host.abortConversationGuarded)',
-          501,
-          { conversationId: id },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.abortConversationGuarded', () =>
-        Promise.resolve(port(id, mutationGuard)),
-      );
-    },
-    deleteConversationGuarded: (id, mutationGuard, opts) => {
-      guard('host.deleteConversationGuarded');
-      const port = backend.deleteConversationGuarded;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired guarded conversation deletion (host.deleteConversationGuarded)',
-          501,
-          { conversationId: id },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.deleteConversationGuarded', () =>
-        Promise.resolve(port.call(backend, id, mutationGuard, opts)),
-      );
-    },
-    resetConversation: (id, opts) => {
-      guard('host.resetConversation');
-      const port = backend.resetConversation;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired context reset (host.resetConversation)',
-          501,
-          { conversationId: id },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.resetConversation', () =>
-        Promise.resolve(port(id, opts)),
-      );
-    },
-    resetConversationGuarded: (id, opts, mutationGuard) => {
-      guard('host.resetConversationGuarded');
-      const port = backend.resetConversationGuarded;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired guarded context reset (host.resetConversationGuarded)',
-          501,
-          { conversationId: id },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.resetConversationGuarded', () =>
-        Promise.resolve(port(id, opts, mutationGuard)),
-      );
-    },
-    compactConversation: (id, opts) => {
-      guard('host.compactConversation');
-      const port = backend.compactConversation;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired manual compaction (host.compactConversation)',
-          501,
-          { conversationId: id },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.compactConversation', () =>
-        Promise.resolve(port(id, opts)),
-      );
-    },
-    compactConversationGuarded: (id, opts, mutationGuard) => {
-      guard('host.compactConversationGuarded');
-      const port = backend.compactConversationGuarded;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired guarded manual compaction (host.compactConversationGuarded)',
-          501,
-          { conversationId: id },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.compactConversationGuarded', () =>
-        Promise.resolve(port(id, opts, mutationGuard)),
-      );
-    },
-    getConversationOwnership: (id) => {
-      guard('host.getConversationOwnership');
-      return backend.getConversationOwnership(id);
-    },
-    manageConversation: (id) =>
-      acquire('host.manageConversation')(() => backend.manageConversation(id, pluginId)),
-    markConversationOwnership: (id, owner) => {
-      guard('host.markConversationOwnership');
-      backend.markConversationOwnership(id, owner);
-    },
-
-    // 9. agents & spawn
-    spawnAgent: (request) => {
-      guard('host.spawnAgent');
-      return deps.tracker.withTask(pluginId, 'host.spawnAgent', () =>
-        Promise.resolve(backend.spawnAgent(request)),
-      );
-    },
-    runGate: (command, options) => tracked('host.runGate', () => backend.runGate(command, options)),
-    resolveSpawnTarget: (input) => tracked('host.resolveSpawnTarget', () => backend.resolveSpawnTarget(input)),
-    listActiveSpawnExecutions: () => {
-      guard('host.listActiveSpawnExecutions');
-      return backend.listActiveSpawnExecutions();
-    },
-
-    // 10. artifacts & text completion
-    listArtifacts: (conversationId) => tracked('host.listArtifacts', () => backend.listArtifacts(conversationId)),
-    createArtifact: (conversationId, input) => {
-      guard('host.createArtifact');
-      const port = backend.createArtifact;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired artifact creation (host.createArtifact)',
-          501,
-          { conversationId },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.createArtifact', () =>
-        Promise.resolve(port(conversationId, input)),
-      );
-    },
-    readArtifact: (conversationId, artifactId) => {
-      guard('host.readArtifact');
-      const port = backend.readArtifact;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired artifact reading (host.readArtifact)',
-          501,
-          { conversationId, artifactId },
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.readArtifact', () =>
-        Promise.resolve(port(conversationId, artifactId)),
-      );
-    },
-    completeText: (input) => tracked('host.completeText', () => backend.completeText(input)),
-
-    // 11. actions
-    invokeAction: async (targetPluginId, actionId, input, context) => {
-      guard('host.invokeAction');
-      const raw = await deps.tracker.withTask(pluginId, `host.invokeAction:${targetPluginId}.${actionId}`, () =>
-        Promise.resolve(deps.invokeAction(targetPluginId, actionId, input, context)),
-      );
-      const redactText = deps.options.redactText;
-      return redactText ? redactJsonValue(raw, redactText) : raw;
-    },
-    listActions: () => {
-      guard('host.listActions');
-      return deps.listActions();
-    },
-    prepareAction: (targetPluginId, actionId, input, context) => {
-      guard('host.prepareAction');
-      return deps.prepareAction(targetPluginId, actionId, input, context);
-    },
-
-    // 12. asks
-    createAsk: (spec) => tracked('host.createAsk', () => backend.createAsk(spec)),
-    cancelAsk: (askId, reason) => tracked('host.cancelAsk', () => backend.cancelAsk(askId, reason)),
-
-    // 13. events
-    onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void {
-      return acquire(`host.onEvent:${type}`)(() =>
-        backend.onEvent(type, (payload: unknown) =>
-          deps.tracker.withTask(pluginId, `event:${type}`, async () => {
-            await listener(payload);
-          }),
-        ),
-      );
-    },
-    emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void> {
-      guard('host.emitEvent');
-      return backend.emitEvent(type, payload, options);
-    },
   };
 }
