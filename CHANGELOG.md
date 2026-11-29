@@ -1,5 +1,59 @@
 # Changelog
 
+## v0.7.0 (2026-11-30)
+
+### 破坏性变更
+
+- **移除内置编排器插件 `builtin:orchestrator`**（默认启用插件 17 → 16）：模型选择器顶部的「编排器」分组与状态胶囊、侧栏的编排器管理页与设置页、会话状态行中的编排器状态全部消失；`/plan` 审批后不再向编排器交接，归档计划并切回普通模式后直接恢复全量工具；`tiers` 不再有 `orchestrator` 角色档位。「先规划再执行」的协同由 `builtin:swarm` 承接。
+
+### Swarm
+
+- **协同面板支持 `groupId` 深链与历史编组切换**：面板接受 `groupId`（可与 `postSeq` 定位叠加）自动切到目标编组并定位帖子；头部新增编组切换器，把当前活跃组与最近 50 个已结单组合并展示（标题、状态、时间）。
+
+### 工作台
+
+- **子代理、工作流与 Swarm 列表统一展示模型**：优先显示会话当前生效的模型，其次取节点/阶段持久化的模型；运行卡片汇总去重后的模型集合。
+- **活动托盘排序稳定**：按 `conversationId` 升序固定排序，未认领会话的 run 与 DSL 工作流按不可变创建时间排序，子代理被 resume 或 run 被认领后不再跳位；无标题的子代理显示本地化「子代理」而非原始 ID；耗时从最早的开始时间（含子节点）计算。
+- **工作台子代理与工作流卡片输出样式对齐**，卡片所需详情按需回填。
+- 后台子代理 `resume` 识别 `runId`；预解析失败去重上报；附件清单不再暴露路径。
+
+### 节点自动升级
+
+- 自动升级改为有界重试：每个「节点 + 目标版本」最多自动尝试 3 次（`maxAttempts`，默认 3），退避窗口跨离线/重连保留；重试期间不再逐次告警，仅在耗尽后发一次 `warning`，通知携带 `view: nodes:<nodeId>`。`NodeAutoUpgradeStatus` 新增 `exhausted`。
+- 节点详情抽屉新增自动升级状态提示，按状态映射色调与 ARIA 角色，显示目标版本与诊断原因。
+
+### 修复
+
+- **macOS `launchd` 等精简 `PATH` 下找不到 npm**：`resolveNpmCommand` 在 POSIX 上先按 `PATH` 查找可执行的 `npm`，缺失时回退到 `process.execPath` 旁的 `npm-cli.js`（含 Homebrew `libexec` 布局），并为子进程补入 node 所在目录。
+- **路径占用扫描的校验顺序**：`inspectPathUsage` / `scanPathUsage` 先做入参词法校验，再判节点可达性与平台能力，非法路径不再被 `not_supported` 掩盖。
+- **payload 解包按原始 tar 头名校验**：拒绝含反斜杠的条目名（node-tar 在 win32 会把 `\` 改写为 `/`，此前会被当作嵌套目录静默解包）。
+- **`runControlledProcess` 超时结算**：杀掉进程树后有界等待子进程真正退出再结算，避免 Windows 上异步 `taskkill` 后清理工作目录报 EPERM/EBUSY。
+- **`helmx-node` 日志路径为目录时显式拒绝**：Windows 上 `fs.open(dir, 'a')` 会成功，此前守护进程会带着失效的 stdio 静默启动。
+- **跨进程文件锁对瞬时 `EPERM`/`EACCES`/`EBUSY` 有界重试**（`ioRetryMs`，默认 500ms），窗口耗尽后按原始 errno 上抛，仅 `ENOENT` 视为文件消失。
+- 命令与补全浮层在 Radix Popper 内塌缩成细条，已修复；看板消息与工作流回报卡片头部去掉冗余时间与序号。
+
+### 提示词
+
+- 系统提示词、工具 Schema 与技能目录精简；技能目录改为单行列表，参考文件改由 `load_skill` 返回 `<skill_files>`。
+- `cleanup_worktree` 与 `steer` 不再随会话状态动态剥离，消除工具列表变化导致的模型前缀缓存失效。
+- `bash` 工具描述补充前台超时指引，长任务优先前台设高 `timeoutMs` 执行。
+
+### 扩展契约收敛
+
+- **protocol**：`ctx.host` 能力契约按领域拆分并收敛可选端口包装；Hook 载荷与事件载荷共用会话 DTO 基础 schema；`UI_SURFACES` 成为 UI surface 的单一描述符；`CONVERSATION_STATUSES` / `isConversationStatus` 成为会话状态的单一来源。
+- **kernel**：统一 `CapabilityDescriptor` 收敛 Action/Tool 描述符投影链；`LateBound` 显式化运行时装配中的前向引用。
+- **cli**：`conversations list` 改为 Core Operation 声明式生成；launcher「已在运行」判定与停止路径归一为单一来源；SDK 类型快照改用内容指纹校验；单个坏插件 manifest 不再阻断其他动态命令，并给出 `skipped` 诊断。
+- **web / ui / plugin-client**：提取 `useCenterDrawerNavigation` 与共享 `ScreenFrame`；Modal 词汇统一为 `helmx-modal-*`；五大中心抽屉、会话总览卡片与侧栏树项的交互语义收敛；宿主端口拆为窄能力并统一插件 client 组件加载生命周期。
+- **plugins**：内置插件间硬编码的派工/规划工具名与插件 ID 收敛到能力契约；port-forward / triggers / tiers 管理页拆分为 model + list + form/drawer。
+- **env-io / hub**：staging 显式携带缓存复用状态；节点自动升级状态转换收敛，升级拒绝按显式错误码分类。
+
+### 工程
+
+- Windows CI 两条通道首次全绿（283 个集成文件约 5 分钟跑完）。修复了一批跨平台问题：`new URL(import.meta.url).pathname`、SQLite 未关闭即删除临时目录、`t.after` 注册顺序导致后续 hook 被跳过、8.3 短名与长名路径不一致、MSYS 路径视图、`SIGKILL` 退出语义等；删除了触发 Node 24 已知缺陷（nodejs/node#65667）的墓碑夹具。
+- 新增 Windows 分诊工作流 `windows-triage.yml`（仅 `workflow_dispatch`）：按文件分块并行复现测试，支持显式文件清单、套件预算与 Node 版本输入。
+- 测试四池分类移除硬编码产品 API 名，改由文件头 `// @test-pool` 显式注解决定；`ui-hygiene` 新增旧 modal 类族门禁。
+- `@helmx/test-kit/node` 新增跨平台测试辅助（路径归一、进程占用扫描能力判定与 cleanup fail-closed 分叉、`registerClosableTempDir`、`isForcedKillExit`）；临时目录清理改为显式退避重试。
+
 ## v0.6.0 (2026-11-29)
 
 这一版新增编排器、步骤清单、端口映射、改动检视 4 个内置插件，另外的重点是全局搜索、全站界面统一和智能体工具升级。
