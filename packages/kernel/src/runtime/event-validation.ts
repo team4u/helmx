@@ -12,7 +12,7 @@
 import { Type, type Static, type TSchema } from 'typebox'
 import { Compile, type Validator } from 'typebox/compile'
 import type { TLocalizedValidationError } from 'typebox/error'
-import { HelmxError, parseLocalizedText, parseNonEmptyLocalizedText } from '@helmx/protocol'
+import { CONVERSATION_STATUSES, HelmxError, parseLocalizedText, parseNonEmptyLocalizedText } from '@helmx/protocol'
 import type {
   AskAnswers,
   AskSpec,
@@ -87,7 +87,7 @@ const CONVERSATION_SUMMARY_SCHEMA = Type.Object({
   cwd: Type.String(),
   model: Type.String(),
   thinkingLevel: Type.String(),
-  status: Type.Enum(['working', 'blocked', 'done', 'idle', 'error'] as const),
+  status: Type.Enum(CONVERSATION_STATUSES),
   stateChangeSeq: Type.Integer(),
   completionSeq: Type.Integer(),
   unread: Type.Boolean(),

@@ -7,13 +7,28 @@ import type { ConversationAttachmentRef } from './artifact.js'
 
 export type { ConversationAttachmentRef }
 
-/** Five-state machine; any state change advances stateChangeSeq. */
-export type ConversationStatus =
-  | 'working' // executing reasoning, tool calls, or waiting on subagents
-  | 'blocked' // waiting for human approval (pending AskDoc) or subagent terminal confirmation
-  | 'done' // the current task round is complete, pending human review (unread = true)
-  | 'idle' // idle and read
-  | 'error' // the latest round terminated on an uncaught exception
+/**
+ * Five-state machine values in canonical order; the single source for the {@link ConversationStatus}
+ * union, the TypeBox enum at HTTP/event boundaries and every membership check (kernel guards, hook
+ * payload validation, CLI). Any state change advances stateChangeSeq.
+ */
+export const CONVERSATION_STATUSES = [
+  'working', // executing reasoning, tool calls, or waiting on subagents
+  'blocked', // waiting for human approval (pending AskDoc) or subagent terminal confirmation
+  'done', // the current task round is complete, pending human review (unread = true)
+  'idle', // idle and read
+  'error', // the latest round terminated on an uncaught exception
+] as const
+
+/** Conversation status union derived from {@link CONVERSATION_STATUSES}. */
+export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number]
+
+const CONVERSATION_STATUS_SET: ReadonlySet<string> = new Set(CONVERSATION_STATUSES)
+
+/** Exact membership check for an untrusted status value (strings only; never coerced). */
+export function isConversationStatus(value: unknown): value is ConversationStatus {
+  return typeof value === 'string' && CONVERSATION_STATUS_SET.has(value)
+}
 
 /** Input origin, attached to every submitted `helmx.input` entry. */
 export type InputOrigin = 'human' | 'agent' | 'trigger'

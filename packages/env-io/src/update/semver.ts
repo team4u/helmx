@@ -2,8 +2,11 @@
  * Strict SemVer and npm dist-tag entry points for the update engine.
  *
  * SemVer parsing and precedence comparison live only in `@helmx/protocol` (the repo's single
- * implementation); this module keeps the update-specific rejection envelope (`UpgradeRejectedError`)
- * and single-source dist-tag validation shared by Node, CLI launcher, Hub updater, and payload handoff.
+ * implementation); this module is the one strict-SemVer gate inside `@helmx/env-io` — staging
+ * inputs, Hub payload staging and the persisted state records (`hub.pid`, `update-ready.json`)
+ * all reject through `assertStrictSemver` — and keeps the update-specific rejection envelope
+ * (`UpgradeRejectedError`) plus the dist-tag validation shared by Node, CLI launcher, Hub updater,
+ * and payload handoff.
  */
 import { compareStrictSemver, isStrictSemver, stripSemverVPrefix } from '@helmx/protocol';
 import { UpgradeRejectedError } from './errors.js';
@@ -13,7 +16,10 @@ export { compareStrictSemver, isStrictSemver };
 /** Legal npm dist-tag segment: one path-safe segment (version-shaped tags are rejected). */
 const DIST_TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-/** Validate strict SemVer (`x.y.z[-pre][+build]`, no leading `v`); throws `UpgradeRejectedError`. */
+/**
+ * Validate strict SemVer (`x.y.z[-pre][+build]`, no leading `v`); throws `UpgradeRejectedError`.
+ * `label` names the field in the diagnostic (e.g. `'targetVersion'`).
+ */
 export function assertStrictSemver(input: string, label = 'version'): string {
   if (!isStrictSemver(input)) {
     throw new UpgradeRejectedError(

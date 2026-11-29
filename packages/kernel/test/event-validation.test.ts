@@ -6,7 +6,7 @@
 
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'node:test'
-import { HelmxError } from '@helmx/protocol'
+import { CONVERSATION_STATUSES, HelmxError } from '@helmx/protocol'
 import {
   assembleHelmxEvent,
   assertSessionDocUpdateShape,
@@ -136,6 +136,44 @@ describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
           `assertHookPayload must reject invalid ${field}=${String(bad)}`,
         )
       }
+    }
+  })
+
+  it('conversation status is the protocol enum: unknown or non-string statuses are rejected by both validators', { timeout: 60_000 }, () => {
+    const summary = {
+      id: 1,
+      title: 't',
+      profileId: 'assistant',
+      tags: [],
+      cwd: '/tmp',
+      model: 'm',
+      thinkingLevel: '',
+      stateChangeSeq: 1,
+      completionSeq: 0,
+      unread: false,
+      pinned: false,
+      pendingAskCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    for (const status of CONVERSATION_STATUSES) {
+      assert.doesNotThrow(() => assembleHelmxEvent('conversation.upsert', { ...summary, status }, identity))
+      assert.doesNotThrow(() => assertHookPayload('turn_settled', { conversation: { ...summary, status }, inputs: [], outcome: 'completed', settledAt: 2 }))
+    }
+    for (const bad of ['paused', 'Working', 'idle ', '']) {
+      assert.throws(() => assembleHelmxEvent('conversation.upsert', { ...summary, status: bad }, identity), HelmxError)
+      assert.throws(
+        () => assertHookPayload('turn_settled', { conversation: { ...summary, status: bad }, inputs: [], outcome: 'completed', settledAt: 2 }),
+        /field status must be one of working\|blocked\|done\|idle\|error/,
+      )
+    }
+    // Non-string values are never stringified into a valid status (the hook validator used to coerce `['working']`).
+    for (const bad of [['working'], { status: 'idle' }, null, 1]) {
+      assert.throws(() => assembleHelmxEvent('conversation.upsert', { ...summary, status: bad }, identity), HelmxError)
+      assert.throws(
+        () => assertHookPayload('turn_settled', { conversation: { ...summary, status: bad }, inputs: [], outcome: 'completed', settledAt: 2 }),
+        /field status must be one of/,
+      )
     }
   })
 

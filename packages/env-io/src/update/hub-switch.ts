@@ -16,7 +16,6 @@ import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { isStrictSemver } from '@helmx/protocol';
 import { atomicWriteJson } from '../atomic-write.js';
 import { controlRequest, CONTROL_STOP_TIMEOUT_MS, readHubControlRecord } from '../control.js';
 import { killProcessTree } from '../node-shell-config-io.js';
@@ -27,6 +26,7 @@ import {
   readProcessStartTime,
   waitForPidExit,
 } from '../process-utils.js';
+import { assertStrictSemver } from './semver.js';
 import {
   clearBlockedRelease,
   deleteCurrentRelease,
@@ -97,7 +97,7 @@ function validateHubPidRecord(raw: unknown): HubPidRecord {
     port: requirePort(rec, 'port'),
     startedAt: requireString(rec, 'startedAt'),
   };
-  if (!isStrictSemver(record.version)) throw new Error(`invalid SemVer version: "${record.version}"`);
+  assertStrictSemver(record.version);
   if (rec['launchId'] !== undefined) record.launchId = requireString(rec, 'launchId');
   if (rec['host'] !== undefined) record.host = requireString(rec, 'host');
   if (rec['dataDir'] !== undefined) record.dataDir = requireString(rec, 'dataDir');

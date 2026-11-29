@@ -6,9 +6,10 @@
  * Contents:
  * - `unpackPayloadTarball`: safe npm-pack archive unpacking (single `package/` prefix, regular
  *   files/dirs only, parser warnings fatal, post-extract re-walk proof);
- * - `resolveRegistryUrlForEnv` / `assertInstallIsolation`: registry resolution and the program/data
- *   separation guard shared by every consumer;
- * - `stageHubPayloadRelease`: the staging transaction — registry or local tarball copy inside the
+ * - `resolveRegistryUrlForEnv` / `assertInstallIsolation` / `resolveInsideRelease` (re-exported from
+ *   `path-containment.ts`): registry resolution plus the program/data separation guard and the
+ *   release-entry containment policy shared by every consumer;
+ * - `stageHubRelease`: the staging transaction — registry or local tarball copy inside the
  *   candidate, unpack, `npm install --omit=dev --ignore-scripts`, payload identity + manifest +
  *   `nodeEngines` verification, `node start.mjs check` self-test, and cache-reuse revalidation —
  *   behind the `HubUpdateCore` port so tests can fake the registry/npm seams.
@@ -23,7 +24,9 @@ import path from 'node:path';
 import process from 'node:process';
 import * as tar from 'tar';
 import { atomicWriteJson } from './atomic-write.js';
+import { isPathInside, resolveInsideRelease } from './path-containment.js';
 import {
+  assertStrictSemver,
   downloadVerifiedTarball,
   fetchLatestVersion,
   readStateJson,
@@ -32,8 +35,6 @@ import {
   stageRelease as engineStageRelease,
   type StageExtractor,
 } from './update/index.js';
-import { isStrictSemver } from '@helmx/protocol';
-
 
 /** Entry types allowed on disk: npm-pack archives contain nothing else. */
 const ALLOWED_ENTRY_TYPES = new Set(['File', 'Directory']);
@@ -168,25 +169,15 @@ export function assertInstallIsolation(installRoot: string, dataDir: string | un
   const explicit = dataDir ?? (env.HELMX_DATA_DIR !== undefined && env.HELMX_DATA_DIR !== '' ? env.HELMX_DATA_DIR : undefined);
   const data = path.resolve(explicit ?? path.join(os.homedir(), '.helmx'));
   const program = path.resolve(installRoot);
-  const nested = (a: string, b: string): boolean => a === b || a.startsWith(b + path.sep);
-  if (nested(program, data) || nested(data, program)) {
+  if (isPathInside(data, program) || isPathInside(program, data)) {
     throw new Error(
       `install root (${program}) and Hub data directory (${data}) must not overlap: program releases/state and user data are strictly separate trees (check HELMX_HUB_INSTALL_ROOT vs HELMX_DATA_DIR/--data-dir)`,
     );
   }
 }
 
-/** Resolve an entry path inside its release root; absolute inputs must still resolve into the release (containment enforced). */
-export function resolveInsideRelease(releaseRoot: string, relative: string, label: string): string {
-  if (typeof relative !== 'string' || relative === '') {
-    throw new Error(`${label} must be a non-empty path`);
-  }
-  const resolved = path.resolve(releaseRoot, relative);
-  if (resolved !== releaseRoot && !resolved.startsWith(releaseRoot + path.sep)) {
-    throw new Error(`${label} escapes the release directory: ${relative} (resolved to ${resolved})`);
-  }
-  return resolved;
-}
+/** Resolve an entry path inside its release root (relative or absolute inside it); shared containment policy, kept on this subpath for the CLI launcher and payload handoff. */
+export { resolveInsideRelease };
 
 export interface StageHubOptions {
   /** Environment used for registry/isolation resolution (defaults to `process.env`). */
@@ -372,9 +363,7 @@ async function prepareTarballCopy(
 export async function stageHubRelease(options: StageHubOptions): Promise<StagedHubRelease> {
   const { version, pkgName } = options;
   const core = options.core ?? defaultHubUpdateCore();
-  if (!isStrictSemver(version)) {
-    throw new Error(`invalid target version: "${version}" (expected strict x.y.z[-pre][+build] without v prefix)`);
-  }
+  assertStrictSemver(version);
   assertInstallIsolation(options.root, options.dataDir, options.env ?? process.env);
   const registryUrl = resolveRegistryUrlForEnv(options.env ?? process.env, options.registryUrl);
   const npmInstallTimeoutMs = options.npmInstallTimeoutMs ?? NPM_INSTALL_TIMEOUT_MS;
@@ -503,8 +492,9 @@ function validateUpdateReady(raw: unknown): UpdateReadyRecord {
     return value;
   };
   const version = str('version');
-  if (!isStrictSemver(version)) throw new Error(`invalid SemVer version: "${version}"`);
-  return { version, entryPath: str('entryPath'), releaseDir: str('releaseDir'), tag: str('tag'), stagedAt: str('stagedAt') };
+  const record: UpdateReadyRecord = { version, entryPath: str('entryPath'), releaseDir: str('releaseDir'), tag: str('tag'), stagedAt: str('stagedAt') };
+  assertStrictSemver(record.version);
+  return record;
 }
 
 export function updateReadyPath(root: string): string {
