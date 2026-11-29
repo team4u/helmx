@@ -15,10 +15,10 @@ import {
   type Profile,
 } from '@helmx/protocol'
 import {
+  COLLABORATION_TOOL_CAPABILITY_IDS,
   PLAN_MODE_ACTIVE_CAPABILITY_ID,
-  PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
+  collectCapabilityToolNames,
   type PlanModeActiveCapability,
-  type PlanningOrchestrationToolsCapability,
 } from '../contracts.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import {
@@ -50,8 +50,6 @@ import {
 } from './prompts.js'
 import type { OrchestratorStore } from './state-store.js'
 import type { OrchestratorTierProjection } from './tier-projection.js'
-
-const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
 
 export interface ExitPlanModeToolInput {
   plan?: string
@@ -93,17 +91,9 @@ export function createOrchestratorPhaseTransitions(
     return false
   }
 
-  const collectExtraPlanningTools = (): Set<string> => {
-    const names = new Set<string>()
-    for (const capId of [PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID] as const) {
-      for (const cap of ctx.consume<PlanningOrchestrationToolsCapability>(capId)) {
-        for (const name of cap.impl.toolNames) {
-          names.add(name)
-        }
-      }
-    }
-    return names
-  }
+  // 规划阶段额外放行的委派工具 = 全部活跃协作轨道（派工 + 规划协调）的能力清单，不硬编码工具名。
+  const collectExtraPlanningTools = (): Set<string> =>
+    collectCapabilityToolNames(ctx, COLLABORATION_TOOL_CAPABILITY_IDS)
 
   const restoreToPlanning = (conversationId: number, syncDoc = true): Promise<ConversationSummary | undefined> =>
     store.restoreToPlanning(conversationId, syncDoc, (conv) => projection.syncSessionDocForConversation(conv))

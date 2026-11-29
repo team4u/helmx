@@ -1,7 +1,9 @@
-import { escapeXml, isPluginSummaryActive, isSkillAvailable, type DispatchToolsCapability, type HelmxPluginContext } from '@helmx/protocol'
+import { escapeXml, isPluginSummaryActive, isSkillAvailable, type HelmxPluginContext } from '@helmx/protocol'
 import {
+  COLLABORATION_TOOL_CAPABILITY_IDS,
+  DISPATCH_TOOLS_CAPABILITY_ID,
   PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
-  type PlanningOrchestrationToolsCapability,
+  collectCapabilityToolNames,
 } from '../contracts.js'
 import { buildForkedChildContextBoundary, isTopLevelHumanConversation } from '../shared-helpers.js'
 import {
@@ -134,24 +136,25 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
     if (hideCreateGroup) {
       drop.add('swarm_create_group')
     }
-    const collectCapabilityTools = (capabilityId: string, skipSwarm: boolean) => {
-      if (typeof ctx.consume !== 'function') return
-      for (const entry of ctx.consume<DispatchToolsCapability | PlanningOrchestrationToolsCapability>(capabilityId)) {
-        if (skipSwarm && entry.pluginId === SWARM_PLUGIN_ID) continue
-        const toolNames = entry.impl?.toolNames
-        if (!Array.isArray(toolNames)) continue
-        for (const name of toolNames) {
-          if (typeof name === 'string' && name.length > 0) drop.add(name)
-        }
+    // 单轨守卫：待剥离的协作工具只取派工 / 规划协调能力清单，不在此硬编码工具名；
+    // excludePluginId = 自家 → 主控与分叉 Worker 保留自家 swarm_* 面板工具。
+    const dropCollaborationTools = (capabilityIds: readonly string[], keepOwn: boolean) => {
+      for (const name of collectCapabilityToolNames(
+        ctx,
+        capabilityIds,
+        keepOwn ? { excludePluginId: SWARM_PLUGIN_ID } : undefined,
+      )) {
+        drop.add(name)
       }
     }
     if (activeCoordGroup !== undefined) {
-      collectCapabilityTools('helmx.dispatch-tools', true)
-      collectCapabilityTools(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, true)
+      // 主控是唯一轨道：剥离全部外部派工与规划协调工具，仅保留自家 swarm_* 工具。
+      dropCollaborationTools(COLLABORATION_TOOL_CAPABILITY_IDS, true)
     }
     if (participant?.role === 'worker' && participant.member.forked === true) {
-      collectCapabilityTools('helmx.dispatch-tools', false)
-      collectCapabilityTools(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, true)
+      // 分叉 Worker 不得再派工（含自家 swarm_dispatch_worker），但保留自家面板工具；其余轨道全部剥离。
+      dropCollaborationTools([DISPATCH_TOOLS_CAPABILITY_ID], false)
+      dropCollaborationTools([PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID], true)
     }
     const nextTools = drop.size > 0 ? turn.tools.filter((t) => !drop.has(t.name)) : turn.tools
     const toolsChanged = nextTools.length !== turn.tools.length
