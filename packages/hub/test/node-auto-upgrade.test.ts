@@ -1281,3 +1281,90 @@ test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and
     coord.dispose()
   }
 })
+
+test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.code alone — terminal skips never retry, busy re-parks without consuming an attempt', { timeout: 60_000 }, async () => {
+  const { HelmxError } = await import('@helmx/protocol')
+  const onlineNode: { version?: string; installMode?: NodeInstallMode } = { version: '0.1.0', installMode: 'release' }
+  let upgradeCalls = 0
+  // Deterministic script per runUpgrade call: 1) kernel preflight source rejection shape WITHOUT any `details`
+  // payload (the code alone must classify); 2) busy; 3) not_supported, held until the busy re-park was observed.
+  let releaseThirdAttempt!: () => void
+  const thirdAttemptGate = new Promise<void>((resolve) => {
+    releaseThirdAttempt = resolve
+  })
+  const notifications: Array<{ level: string; title: string; body?: string; view?: string }> = []
+  const logs: string[] = []
+  const coord = new NodeAutoUpgradeCoordinator({
+    isEnabled: () => true,
+    isHubReady: () => true,
+    getTargetVersion: () => '0.2.0',
+    getOnlineNode: () => onlineNode,
+    listOnlineNodeIds: () => ['n1'],
+    hasNode: () => true,
+    hasUpgradeInFlight: () => false,
+    describeNodeBusy: () => undefined,
+    runUpgrade: async () => {
+      upgradeCalls += 1
+      if (upgradeCalls === 1) throw new HelmxError('node_upgrade_source_mode', 'node n1 is running in source/link mode', 501)
+      if (upgradeCalls === 2) throw new HelmxError('node_upgrade_busy', 'node n1 already has an in-flight upgrade waiter', 409)
+      await thirdAttemptGate
+      throw new HelmxError('node_upgrade_not_supported', 'node n1 does not support upgrades (outdated @helmx/node)', 501, { nodeId: 'n1' })
+    },
+    publishNodeChanged: () => {},
+    publishNotification: (payload) => {
+      notifications.push(payload)
+    },
+    log: (message) => {
+      logs.push(message)
+    },
+    // busyPollMs is wide enough for `waitFor` (10ms sampling) to observe the busy re-park before the poll fires.
+    policy: { busyPollMs: 60, retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
+  })
+  try {
+    // 1. source_mode code (no details) -> terminal source_skipped with exactly one info notice and no retry timer.
+    coord.onNodeOnline('n1')
+    await waitFor(() => coord.statusOf('n1')?.status === 'source_skipped', 5_000, 'source_mode rejection settles terminally')
+    assert.equal(coord.statusOf('n1')?.attempts, 1)
+    assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
+    assert.deepEqual(notifications, [
+      {
+        level: 'info',
+        title: 'Auto-upgrade skipped for source node n1',
+        body: 'node n1 is running in source/link mode',
+        view: 'nodes:n1',
+      },
+    ])
+    await delay(30)
+    assert.equal(upgradeCalls, 1, 'terminal source_skipped arms no timer, so it never retries on its own')
+
+    // 2. Re-evaluation as release drops the skip; a busy code re-parks on the poll timer without consuming the attempt.
+    coord.onNodeOnline('n1')
+    await waitFor(() => coord.statusOf('n1')?.status === 'pending', 5_000, 'busy rejection re-parks as pending')
+    assert.equal(upgradeCalls, 2)
+    assert.equal(coord.statusOf('n1')?.attempts, 0, 'busy rejection must not consume an attempt')
+    assert.equal(typeof coord.statusOf('n1')?.nextRetryAt, 'number', 'busy re-park arms the bounded poll timer')
+    assert.equal(coord.statusOf('n1')?.reason, 'another upgrade is already in progress for this node')
+
+    // 3. The polled retry rejects with not_supported -> terminal not_supported with exactly one warning; no timer.
+    await waitFor(() => upgradeCalls === 3, 5_000, 'busy poll timer triggers the next attempt')
+    releaseThirdAttempt()
+    await waitFor(() => coord.statusOf('n1')?.status === 'not_supported', 5_000, 'not_supported rejection settles terminally')
+    assert.equal(coord.statusOf('n1')?.attempts, 1)
+    assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
+    coord.onNodeOnline('n1')
+    await delay(30)
+    assert.equal(upgradeCalls, 3, 'terminal not_supported must not re-attempt on re-evaluation')
+    assert.equal(notifications.length, 2)
+    assert.equal(notifications[1]?.level, 'warning')
+    assert.equal(notifications[1]?.view, 'nodes:n1')
+    assert.ok(
+      logs.some((line) => line.includes('node=n1 status=source_skipped target=0.2.0')) &&
+        logs.some((line) => line.includes('node=n1 status=pending target=0.2.0 retryMs=60')) &&
+        logs.some((line) => line.includes('node=n1 status=not_supported target=0.2.0')),
+      'each phase change is logged with its transition',
+    )
+  } finally {
+    releaseThirdAttempt()
+    coord.dispose()
+  }
+})
