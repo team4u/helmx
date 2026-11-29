@@ -775,7 +775,7 @@ test('plugin.changed carry ui contribution: enable contains all declaration, dea
   assert.ok(other.ui.every((u) => String(u.spec.id) === 'other-screen'));
 });
 
-test('rollbackIsolatedPlugin reports isolated enable + teardown failure via redacted emitDiagnostic (standalone and KernelRuntime)', { timeout: 60_000 }, async (t) => {
+test('rollbackIsolatedPlugin reports isolated enable + teardown failure via redacted emitDiagnostic (standalone and KernelRuntime)', { timeout: 60_000 }, async () => {
   const secret = 'sk-rollback-secret-999';
   const makeBrokenExternal = (id: string): PluginDefinition => ({
     id,
@@ -809,23 +809,6 @@ test('rollbackIsolatedPlugin reports isolated enable + teardown failure via reda
       redact: (text) => text.replaceAll(secret, '[REDACTED]'),
     }),
   });
-  t.after(() => host.dispose(), { timeout: 60_000 });
-
-  await host.register(makeBrokenExternal('ext-rollback-standalone'), { isolateFailure: true });
-  await host.start();
-  await host.reconcile();
-
-  const summary = host.get('ext-rollback-standalone');
-  assert.equal(summary?.enabled, false);
-  assert.equal(summary?.status, 'failed');
-  assert.equal(summary?.error?.stage, 'enable');
-
-  const standaloneDiag = standaloneDiagnostics.find((d) => d.source === 'plugins.rollback');
-  assert.ok(standaloneDiag, 'standalone PluginHost must route rollback teardown error to emitDiagnostic');
-  assert.equal(standaloneDiag.level, 'error');
-  assert.equal(standaloneDiag.message, 'isolated teardown failed for ext-rollback-standalone');
-  assert.ok(standaloneDiag.error?.includes('[REDACTED]'), 'rollback diagnostic error must redact secret');
-  assert.equal(standaloneDiag.error?.includes(secret), false, 'secret must not leak in rollback diagnostic error');
 
   // 2. Full KernelRuntime wires emitDiagnostic into PluginHost with SecretStash redaction.
   const runtimeDir = join(dataDir, 'rt-rollback-diag');
@@ -839,16 +822,42 @@ test('rollbackIsolatedPlugin reports isolated enable + teardown failure via reda
     externalSkillRoots: [],
     onDiagnostic: (event) => runtimeDiagnostics.push(event),
   });
-  t.after(() => runtime.close(), { timeout: 60_000 });
 
-  runtime.stash.addRedaction(secret);
-  await runtime.plugins.register(makeBrokenExternal('ext-rollback-runtime'), { isolateFailure: true });
-  await runtime.start();
+  // Both hosts are closed in `finally`, not via `t.after`: node:test runs the suite's `afterEach` (dataDir cleanup)
+  // BEFORE a test's `t.after` hooks, and Windows refuses to unlink state.sqlite while KernelRuntime still holds it
+  // open (EBUSY) -- POSIX merely unlinks the open file and hides the leak.
+  try {
+    await host.register(makeBrokenExternal('ext-rollback-standalone'), { isolateFailure: true });
+    await host.start();
+    await host.reconcile();
 
-  const runtimeDiag = runtimeDiagnostics.find((d) => d.source === 'plugins.rollback');
-  assert.ok(runtimeDiag, 'KernelRuntime must route isolated plugin rollback failure through onDiagnostic');
-  assert.equal(runtimeDiag.level, 'error');
-  assert.equal(runtimeDiag.message, 'isolated teardown failed for ext-rollback-runtime');
-  assert.ok(runtimeDiag.error?.includes('[REDACTED]'), 'KernelRuntime rollback diagnostic error must be redacted');
-  assert.equal(runtimeDiag.error?.includes(secret), false, 'secret must not leak through KernelRuntime diagnostic sink');
+    const summary = host.get('ext-rollback-standalone');
+    assert.equal(summary?.enabled, false);
+    assert.equal(summary?.status, 'failed');
+    assert.equal(summary?.error?.stage, 'enable');
+
+    const standaloneDiag = standaloneDiagnostics.find((d) => d.source === 'plugins.rollback');
+    assert.ok(standaloneDiag, 'standalone PluginHost must route rollback teardown error to emitDiagnostic');
+    assert.equal(standaloneDiag.level, 'error');
+    assert.equal(standaloneDiag.message, 'isolated teardown failed for ext-rollback-standalone');
+    assert.ok(standaloneDiag.error?.includes('[REDACTED]'), 'rollback diagnostic error must redact secret');
+    assert.equal(standaloneDiag.error?.includes(secret), false, 'secret must not leak in rollback diagnostic error');
+
+    runtime.stash.addRedaction(secret);
+    await runtime.plugins.register(makeBrokenExternal('ext-rollback-runtime'), { isolateFailure: true });
+    await runtime.start();
+
+    const runtimeDiag = runtimeDiagnostics.find((d) => d.source === 'plugins.rollback');
+    assert.ok(runtimeDiag, 'KernelRuntime must route isolated plugin rollback failure through onDiagnostic');
+    assert.equal(runtimeDiag.level, 'error');
+    assert.equal(runtimeDiag.message, 'isolated teardown failed for ext-rollback-runtime');
+    assert.ok(runtimeDiag.error?.includes('[REDACTED]'), 'KernelRuntime rollback diagnostic error must be redacted');
+    assert.equal(runtimeDiag.error?.includes(secret), false, 'secret must not leak through KernelRuntime diagnostic sink');
+  } finally {
+    try {
+      await runtime.close();
+    } finally {
+      await host.dispose();
+    }
+  }
 });

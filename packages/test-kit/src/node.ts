@@ -21,10 +21,13 @@ export interface CleanupRegistrar {
 
 /**
  * Windows releases directory handles lazily: after `git` creates/pokes files, Defender or the
- * indexer can hold the directory itself for several seconds on slow CI runners, so a plain
- * `rmSync` throws EPERM on the final rmdir (and Node's own `maxRetries` is not honoured on that
- * final rmdir in practice). A retry loop with linear backoff (200ms·k, ≈11s budget at 10 retries)
- * rides that out; POSIX deletes succeed on the first attempt, so the loop costs nothing there.
+ * indexer can hold the directory itself for several seconds on slow CI runners, and handles of
+ * just-closed SQLite connections / fs watchers are released asynchronously there as well, so a
+ * plain `rmSync` / `rm` hits a transient EPERM/EBUSY (POSIX unlinks open files instead). Node's
+ * own `maxRetries` is not honoured on that final rmdir in practice, so `removeDirSync` and
+ * `cleanupDir` share one retry loop with linear backoff (200ms·k, ≈11s budget at 10 retries) that
+ * rides it out; a genuinely leaked handle still exhausts the retries and fails. POSIX deletes
+ * succeed on the first attempt, so the loop is disabled there.
  */
 const RM_RETRY_ATTEMPTS = process.platform === 'win32' ? 10 : 0
 const RM_RETRY_BASE_DELAY_MS = 200
