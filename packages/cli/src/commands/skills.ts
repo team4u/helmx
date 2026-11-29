@@ -17,15 +17,13 @@ import { SKILL_CORE_OPERATIONS, type SkillSummary } from '@helmx/protocol'
 import { CliError } from '../errors.js'
 import { flagValue } from '../args.js'
 import type { HubClient } from '../hub-client.js'
-import { commandsFromOperations, schemaFlagsForOperation } from './from-operations.js'
+import { commandsFromOperations } from './from-operations.js'
+import { schemaFlag } from './schema-flag-overrides.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { assertNoExtraPositionals, printPlainText, printResult, requirePositional, resolveConversationTarget } from './shared.js'
 import { printText } from '../output.js'
 
 const SKILL_READ_SPEC = SKILL_CORE_OPERATIONS.find((op) => op.key === 'skills.read')!
-const SKILL_READ_SCHEMA_FLAGS = new Map(
-  schemaFlagsForOperation(SKILL_READ_SPEC).map((flag) => [flag.name, flag] as const),
-)
 
 /** Skill scope flags shared by `skills list` and `skills read`. */
 const SKILL_SCOPE_FLAGS = [
@@ -173,10 +171,9 @@ export function skillsCommands(): CommandSpec[] {
         description:
           'Read a skill document (GET /api/skills/:id[?path=&nodeId=&cwd=]; defaults to SKILL.md); --current or --node [--cwd] read from a node and optional workspace',
         flags: [
-          {
-            ...(SKILL_READ_SCHEMA_FLAGS.get('path') ?? { name: 'path', type: 'string' as const }),
+          schemaFlag(SKILL_READ_SPEC, 'path', {
             help: "relative path to a file within the skill directory, e.g. 'references/xxx.md'",
-          },
+          }),
           ...SKILL_SCOPE_FLAGS,
         ],
         positional: '<id>',

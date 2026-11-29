@@ -17,11 +17,12 @@ import {
 } from '@helmx/protocol'
 import { CliError } from '../errors.js'
 import { printTableColumns, resolveDisplayString } from '../output.js'
-import { commandsFromOperations, schemaFlagsForOperation } from './from-operations.js'
+import { commandsFromOperations } from './from-operations.js'
 import { pluginsBuildCommand } from './plugins-build.js'
 import { pluginsClientCommand, pluginsDocCommand } from './plugins-doc.js'
 import { pluginsInitCommand } from './plugins-init.js'
 import { pluginPackageCustomHandlers } from './plugins-packages.js'
+import { schemaFlag } from './schema-flag-overrides.js'
 import { pluginsTypesCommand } from './plugins-types.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
@@ -34,19 +35,7 @@ import {
 } from './shared.js'
 
 const PLUGIN_DISABLE_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.disable')!
-const DISABLE_SCHEMA_FLAGS = new Map(
-  schemaFlagsForOperation(PLUGIN_DISABLE_SPEC).map((flag) => [flag.name, flag] as const),
-)
-
-const PLUGIN_CONFIG_SET_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.config_set')!
-const CONFIG_SCHEMA_FLAGS = new Map(
-  schemaFlagsForOperation(PLUGIN_CONFIG_SET_SPEC).map((flag) => [flag.name, flag] as const),
-)
-
 const PLUGIN_DOCTOR_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.doctor')!
-const DOCTOR_SCHEMA_FLAGS = new Map(
-  schemaFlagsForOperation(PLUGIN_DOCTOR_SPEC).map((flag) => [flag.name, flag] as const),
-)
 
 const ACTIONS_LIST_COMMAND: CommandSpec = {
   path: ['actions', 'list'],
@@ -134,10 +123,9 @@ export function pluginsCommands(): CommandSpec[] {
         description:
           'Disable a plugin (POST /api/plugins/:id/disable; --force ignores persistent resource-in-use warnings)',
         flags: [
-          {
-            ...(DISABLE_SCHEMA_FLAGS.get('force') ?? { name: 'force', type: 'boolean' as const }),
+          schemaFlag(PLUGIN_DISABLE_SPEC, 'force', {
             help: 'force disable (ignore persistent config/resource warnings; live in-flight tasks still cannot be bypassed)',
-          },
+          }),
         ],
         positional: '<id>',
         async run(ctx: CommandContext) {
@@ -166,9 +154,12 @@ export function pluginsCommands(): CommandSpec[] {
         description:
           'View or update plugin config (GET returns {values,schema}; PUT sends {values}; --set key=value and --unset key are repeatable)',
         flags: [
+          // CLI-local by design, not schema-derived: the protocol's `values -> input` alias collides with the
+          // reserved `--input` name, so `flagsFromSchema` never exposes it. Shared read/write command: optional
+          // because `plugins config <id>` with no write flags reads config.
           {
-            ...(CONFIG_SCHEMA_FLAGS.get('input') ?? { name: 'input', type: 'json' as const }),
-            // Shared read/write command: --input is optional because `plugins config <id>` with no write flags reads config.
+            name: 'input',
+            type: 'json',
             required: false,
             help: 'full values JSON object (can be combined with --set; --set overrides matching keys)',
           },
@@ -212,14 +203,12 @@ export function pluginsCommands(): CommandSpec[] {
         description:
           'Run static self-check on external plugin source (POST /api/plugins/doctor; loads, registers, and compiles client)',
         flags: [
-          {
-            ...(DOCTOR_SCHEMA_FLAGS.get('path') ?? { name: 'path', type: 'string' as const }),
+          schemaFlag(PLUGIN_DOCTOR_SPEC, 'path', {
             help: 'absolute path to external plugin source directory (mutually exclusive with --id/<id>)',
-          },
-          {
-            ...(DOCTOR_SCHEMA_FLAGS.get('id') ?? { name: 'id', type: 'string' as const }),
+          }),
+          schemaFlag(PLUGIN_DOCTOR_SPEC, 'id', {
             help: 'registered external plugin ID (server resolves its source directory; mutually exclusive with path)',
-          },
+          }),
         ],
         positional: '[<id> | <dir>]',
         async run(ctx: CommandContext) {
