@@ -493,9 +493,10 @@ test('ConfirmDialog SSR: alertdialog semantics, locale-default buttons and the d
     }),
   )
   assert.ok(html.includes('role="alertdialog"'))
-  assert.ok(html.includes('modal-backdrop') && html.includes('modal-header') && html.includes('modal-footer'))
+  assert.ok(html.includes('helmx-modal-backdrop') && html.includes('helmx-modal-header') && html.includes('helmx-modal-footer'))
+  assert.ok(!/class="modal/.test(html), 'ConfirmDialog must not emit the retired .modal-* vocabulary')
   assert.ok(html.includes('Delete workflow?'))
-  assert.ok(html.includes('btn-danger'))
+  assert.ok(html.includes('btn btn-danger btn-sm'))
   assert.ok(html.includes('btn-primary') === false)
   assert.ok(html.includes('>Delete<'))
   assert.ok(html.includes('>Cancel<'))
@@ -511,8 +512,8 @@ test('ConfirmDialog SSR: non-danger primary confirm and closed state renders not
       onConfirm: () => {},
     }),
   )
-  assert.ok(html.includes('btn-primary'))
-  assert.ok(!html.includes('modal-body') || html.includes('Archive profile?'))
+  assert.ok(html.includes('btn btn-primary btn-sm'))
+  assert.ok(!html.includes('helmx-modal-body') || html.includes('Archive profile?'), 'description-less ConfirmDialog renders no empty body region')
 
   const closed = renderToString(
     e(ConfirmDialog, { open: false, onOpenChange: () => {}, title: 'Hidden', onConfirm: () => {} }),
@@ -545,7 +546,7 @@ test('ConfirmDialog DOM: cancel and confirm buttons invoke their handlers and cl
     root.render(e(TestApp))
   })
 
-  const buttons = [...container.querySelectorAll<HTMLButtonElement>('.modal-footer button')]
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>('.helmx-modal-footer button')]
   assert.ok(buttons.length === 2)
   await act(async () => {
     buttons[0]!.click()

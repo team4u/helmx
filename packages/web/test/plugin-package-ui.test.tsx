@@ -452,8 +452,8 @@ test('PluginDetailDrawer：卸载需 AlertDialog 确认，成功后关闭抽屉�
 
     const confirmBox = host.querySelector('[role="alertdialog"]')
     assert.ok(confirmBox, '必须弹出卸载确认 AlertDialog')
-    const confirmModal = host.querySelector('.modal-backdrop .plugin-remove-confirm')
-    assert.ok(confirmModal, '卸载确认框必须置于 .modal-backdrop 内部以支持居中对齐与全屏遮罩')
+    const confirmModal = host.querySelector('.helmx-modal-backdrop .plugin-remove-confirm')
+    assert.ok(confirmModal, '卸载确认框必须置于 .helmx-modal-backdrop 内部以支持居中对齐与全屏遮罩')
     assert.match(confirmBox.textContent ?? '', /cannot be undone/)
     assert.equal(removedId, '', '未确认前不得发起移除请求')
 

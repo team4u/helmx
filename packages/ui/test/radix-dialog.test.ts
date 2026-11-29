@@ -27,14 +27,14 @@ test('Dialog inline parameter: explicit forced inline rendering and custom class
         null,
         e(
           DialogOverlay,
-          { className: 'modal-backdrop modal-fullscreen-backdrop' },
+          { className: 'helmx-modal-backdrop helmx-modal-backdrop-fullscreen' },
           e(
             DialogContent,
-            { className: 'modal modal-fullscreen' },
+            { className: 'helmx-modal helmx-modal-fullscreen' },
             e(
               DialogTitle,
               { asChild: true },
-              e('h1', { className: 'modal-title custom-title' }, 'Fullscreen title'),
+              e('h1', { className: 'helmx-modal-title custom-title' }, 'Fullscreen title'),
             ),
           ),
         ),
@@ -42,9 +42,10 @@ test('Dialog inline parameter: explicit forced inline rendering and custom class
     ),
   )
 
-  assert.ok(html.includes('class="modal-backdrop modal-fullscreen-backdrop"'))
-  assert.ok(html.includes('class="modal modal-fullscreen"'))
+  assert.ok(html.includes('class="helmx-modal-backdrop helmx-modal-backdrop-fullscreen"'))
+  assert.ok(html.includes('class="helmx-modal helmx-modal-fullscreen"'))
   assert.ok(html.includes('Fullscreen title'))
+  assert.ok(!/class="modal/.test(html), 'must not emit the retired .modal-* vocabulary')
 })
 
 test('Dialog DOM interaction contract: role="dialog", accessibility associations and the onOpenChange full chain', { timeout: 60_000 }, async () => {
@@ -71,13 +72,13 @@ test('Dialog DOM interaction contract: role="dialog", accessibility associations
         null,
         e(
           DialogOverlay,
-          { className: 'modal-backdrop', id: 'test-overlay' },
+          { className: 'helmx-modal-backdrop', id: 'test-overlay' },
           e(
             DialogContent,
-            { className: 'modal', id: 'test-content' },
+            { className: 'helmx-modal helmx-modal-md', id: 'test-content' },
             e(
               'div',
-              { className: 'modal-header' },
+              { className: 'helmx-modal-header' },
               e(DialogTitle, { id: 'test-title' }, 'Compute node management'),
               e(
                 DialogClose,
@@ -88,7 +89,7 @@ test('Dialog DOM interaction contract: role="dialog", accessibility associations
             e(DialogDescription, { id: 'test-description' }, 'Manage connected compute nodes and their configuration'),
             e(
               'div',
-              { className: 'modal-body' },
+              { className: 'helmx-modal-body' },
               e('button', { type: 'button', id: 'test-inner-btn' }, 'Inner action button'),
             ),
           ),
@@ -180,7 +181,7 @@ test('Dialog maintains unbounded nesting levels automatically: a newly opened ov
     return e(React.Fragment, null,
       e(Dialog, { open: true },
         e(DialogPortal, { inline: true },
-          e(DialogOverlay, { id: 'stack-parent-overlay', className: 'modal-backdrop' },
+          e(DialogOverlay, { id: 'stack-parent-overlay', className: 'helmx-modal-backdrop' },
             e(DialogContent, { id: 'stack-parent-content', className: 'conversation-drawer' },
               e(DialogTitle, null, 'Parent drawer'),
             ),
@@ -189,7 +190,7 @@ test('Dialog maintains unbounded nesting levels automatically: a newly opened ov
       ),
       e(Dialog, { open: true, onOpenChange: () => {} },
         e(DialogPortal, { inline: true },
-          e(DialogOverlay, { id: 'stack-child-overlay', className: 'modal-backdrop' },
+          e(DialogOverlay, { id: 'stack-child-overlay', className: 'helmx-modal-backdrop' },
             e(DialogContent, { id: 'stack-child-content', className: 'conversation-drawer' },
               e(DialogTitle, null, 'Child drawer'),
             ),

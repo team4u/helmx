@@ -32,13 +32,17 @@ test('ConfirmDialog SSR (renderToString)：inline={true} 或纯 Node 环境自�
 
   assert.ok(html.length > 0, 'SSR 渲染结果不得为空串')
   assert.ok(html.includes('role="alertdialog"'), '必须具备 role="alertdialog" 无障碍语义')
-  assert.ok(html.includes('class="modal-backdrop"'), '必须包含 .modal-backdrop 遮罩')
-  assert.ok(html.includes('class="modal modal-confirm"'), '必须包含 .modal.modal-confirm 弹窗容器')
-  assert.ok(html.includes('modal-confirm-body'), '描述主体应使用 .modal-confirm-body 样式类而非内联样式')
+  assert.ok(html.includes('class="helmx-modal-backdrop"'), '必须绑定 canonical .helmx-modal-backdrop 遮罩')
+  assert.ok(html.includes('class="helmx-modal helmx-modal-sm"'), '弹窗容器必须复用 canonical .helmx-modal + sm 档位（与 ModalDialog 同词汇）')
+  assert.ok(!html.includes('class="modal'), '不得再输出任何旧 .modal-* 词汇')
+  assert.ok(html.includes('helmx-modal-header') && html.includes('helmx-modal-footer'), '必须复用 ModalShell 的头/底栏骨架')
+  assert.ok(html.includes('class="helmx-modal-body helmx-modal-body-confirm"'), '描述主体应使用 .helmx-modal-body-confirm 样式类而非内联样式')
+  assert.ok(!html.includes('helmx-modal-header-actions'), '双确认框不渲染头部关闭按钮区，关闭只由取消/确认承担')
   assert.ok(html.includes('删除已存密钥？'), '必须直出标题文案')
   assert.ok(html.includes('环境变量中的Credentials不会被删除。'), '必须直出描述文案')
-  assert.ok(html.includes('btn-danger'), 'danger=true 时确认按钮具备 .btn-danger 样式')
-  assert.ok(html.includes('btn-ghost'), '取消按钮具备 .btn-ghost 样式')
+  assert.ok(html.includes('btn btn-danger btn-sm'), 'danger=true 时确认按钮为 Button danger/sm 变体')
+  assert.ok(html.includes('btn btn-ghost btn-sm'), '取消按钮为 Button ghost/sm 变体')
+  assert.ok(!html.includes('btn-primary'), 'danger=true 时不得出现 primary 确认按钮')
   assert.ok(html.includes('删除密钥'), '确认按钮文案正确')
   assert.ok(html.includes('取消'), '取消按钮文案正确')
 })
@@ -68,24 +72,33 @@ test('ConfirmDialog DOM 结构与无障碍契约：role="alertdialog"、标题�
   assert.ok(alertContent, '必须挂载 role="alertdialog" 容器')
   assert.equal(alertContent.getAttribute('data-state'), 'open')
 
-  const titleEl = alertContent.querySelector('.modal-title')
-  assert.ok(titleEl, '必须包含 .modal-title')
-  assert.equal(titleEl.textContent, '重置会话上下文？')
+  assert.ok(alertContent.classList.contains('helmx-modal') && alertContent.classList.contains('helmx-modal-sm'), '容器为 canonical .helmx-modal.helmx-modal-sm')
+  assert.ok(alertContent.classList.contains('modal') === false && alertContent.classList.contains('modal-confirm') === false, '容器不再携带旧 .modal / .modal-confirm')
 
-  const descEl = alertContent.querySelector('.modal-body')
+  const titleEl = alertContent.querySelector('.helmx-modal-title')
+  assert.ok(titleEl, '必须包含 .helmx-modal-title')
+  assert.equal(titleEl.textContent, '重置会话上下文？')
+  assert.equal(alertContent.getAttribute('aria-labelledby'), titleEl.id, '标题经 Radix AlertDialogTitle 关联到 alertdialog')
+
+  const descEl = alertContent.querySelector('.helmx-modal-body.helmx-modal-body-confirm')
   assert.ok(descEl, '必须包含描述容器')
   assert.equal(descEl.textContent, 'History is preserved; the model starts from a fresh context.')
+  assert.equal(alertContent.getAttribute('aria-describedby'), descEl.querySelector('p')?.id, '描述经 Radix AlertDialogDescription 关联到 alertdialog')
 
+  const footerButtons = Array.from(alertContent.querySelectorAll('.helmx-modal-footer button'))
   const buttons = Array.from(alertContent.querySelectorAll('button'))
+  assert.ok(buttons.length === footerButtons.length && buttons.every((b, i) => b === footerButtons[i]), '仅底栏包含确认与取消两个按钮，头部无关闭按钮')
   assert.equal(buttons.length, 2, '包含确认与取消两个按钮')
+  assert.ok(alertContent.querySelector('.helmx-modal-header-actions') === null, '无头部关闭按钮区')
 
   const cancelBtn = buttons.find((b) => b.textContent === '放弃操作')
   assert.ok(cancelBtn, '取消按钮文案为放弃操作')
-  assert.ok(cancelBtn.classList.contains('btn-ghost'), '取消按钮具备 btn-ghost')
+  assert.ok(cancelBtn.classList.contains('btn-ghost') && cancelBtn.classList.contains('btn-sm'), '取消按钮为 Button ghost/sm')
 
   const confirmBtn = buttons.find((b) => b.textContent === 'Reset context')
   assert.ok(confirmBtn, '确认按钮文案为重置上下文')
-  assert.ok(confirmBtn.classList.contains('btn-primary'), 'danger=false 时确认按钮具备 btn-primary')
+  assert.ok(confirmBtn.classList.contains('btn-primary') && confirmBtn.classList.contains('btn-sm'), 'danger=false 时确认按钮为 Button primary/sm')
+  assert.equal(confirmBtn.hasAttribute('aria-busy'), false, '非 pending 时确认按钮不带 aria-busy')
 
   await act(async () => {
     root.unmount()
@@ -249,11 +262,11 @@ test('AlertDialog 原语与复合属性在 SSR 下行为一致', { timeout: 60_0
         null,
         e(
           AlertDialog.Overlay,
-          { className: 'modal-backdrop' },
+          { className: 'helmx-modal-backdrop custom-alert-backdrop' },
           e(
             AlertDialog.Content,
-            { className: 'modal' },
-            e(AlertDialog.Title, { className: 'modal-title' }, '底层原语标题'),
+            { className: 'helmx-modal helmx-modal-sm' },
+            e(AlertDialog.Title, { className: 'helmx-modal-title' }, '底层原语标题'),
             e(AlertDialog.Description, null, '底层原语描述'),
             e(AlertDialog.Cancel, { asChild: true }, e('button', null, '取消')),
             e(AlertDialog.Action, { asChild: true }, e('button', null, '确认')),
@@ -264,10 +277,59 @@ test('AlertDialog 原语与复合属性在 SSR 下行为一致', { timeout: 60_0
   )
 
   assert.ok(html.includes('role="alertdialog"'))
-  assert.ok(html.includes('modal-backdrop'))
-  assert.ok(html.includes('modal'))
+  assert.ok(html.includes('class="helmx-modal-backdrop custom-alert-backdrop"'))
+  assert.ok(html.includes('class="helmx-modal helmx-modal-sm"'))
   assert.ok(html.includes('底层原语标题'))
   assert.ok(html.includes('底层原语描述'))
   assert.ok(html.includes('取消'))
   assert.ok(html.includes('确认'))
+})
+
+test('AlertDialog 底层原语默认绑定 canonical helmx-modal-* 词汇（无需显式 className）', { timeout: 60_000 }, () => {
+  const html = renderToString(
+    e(
+      AlertDialog,
+      { open: true, inline: true },
+      e(
+        AlertDialog.Portal,
+        null,
+        e(
+          AlertDialog.Overlay,
+          null,
+          e(
+            AlertDialog.Content,
+            null,
+            e(AlertDialog.Title, null, '默认词汇标题'),
+            e(AlertDialog.Description, null, '默认词汇描述'),
+          ),
+        ),
+      ),
+    ),
+  )
+  assert.ok(html.includes('class="helmx-modal-backdrop"'), 'Overlay 默认 .helmx-modal-backdrop')
+  assert.ok(html.includes('class="helmx-modal"'), 'Content 默认 .helmx-modal')
+  assert.ok(html.includes('class="helmx-modal-title"'), 'Title 默认 .helmx-modal-title')
+  assert.ok(!/class="modal/.test(html), '不得回退到旧 .modal-* 词汇')
+})
+
+test('ConfirmDialog pending：确认按钮经 Button pending 进入 busy 态（禁用 + aria-busy + 加载图标）', { timeout: 60_000 }, () => {
+  const html = renderToString(
+    e(ConfirmDialog, {
+      open: true,
+      inline: true,
+      pending: true,
+      danger: true,
+      onOpenChange: () => {},
+      title: '删除中？',
+      onConfirm: () => {},
+    }),
+  )
+  const confirmBtn = html.match(/<button[^>]*class="btn btn-danger btn-sm"[^>]*>/)?.[0]
+  assert.ok(confirmBtn, '找到 danger 确认按钮')
+  assert.ok(confirmBtn.includes('disabled=""'), 'pending 时确认按钮禁用')
+  assert.ok(confirmBtn.includes('aria-busy="true"'), 'pending 时确认按钮标记 aria-busy')
+  assert.ok(html.includes('spin-slow'), 'pending 时确认按钮渲染加载图标')
+  const cancelBtn = html.match(/<button[^>]*class="btn btn-ghost btn-sm"[^>]*>/)?.[0]
+  assert.ok(cancelBtn?.includes('disabled=""'), 'pending 时取消按钮禁用')
+  assert.ok(!cancelBtn?.includes('aria-busy'), '取消按钮不进入 busy 态')
 })

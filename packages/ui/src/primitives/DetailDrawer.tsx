@@ -1,10 +1,9 @@
 /**
  * Right-side detail drawer shell shared by host centers and plugin screens.
  *
- * Reuses only the host common CSS vocabulary (.primary-drawer-* family +
- * .modal-backdrop, defined in the host styles.css cascade and already consumed
- * by both host pages and builtin plugin clients such as the workflow library
- * drawer): no new CSS theme is introduced and no portal-free layout is
+ * Reuses only this package's common CSS vocabulary (.primary-drawer-* family
+ * + the canonical .helmx-modal-backdrop, both defined in the package's own
+ * primitives CSS): no new CSS theme is introduced and no portal-free layout is
  * invented. The frame is a Radix Dialog (WAI-ARIA semantics, Escape / outside
  * click, focus trap via the Dialog wrapper in this package); the header, meta
  * line, body and footer are composable slots — business content stays in the
@@ -54,7 +53,7 @@ export interface DetailDrawerProps {
   footer?: ReactNode
   /** Extra classes appended to .primary-drawer-content (screen-specific layout tweaks). */
   className?: string
-  /** Extra classes appended to the backdrop overlay (.modal-backdrop .primary-drawer-backdrop). */
+  /** Extra classes appended to the backdrop overlay (.helmx-modal-backdrop .primary-drawer-backdrop). */
   overlayClassName?: string
   /** Extra classes appended to .primary-drawer-body. */
   bodyClassName?: string
@@ -121,7 +120,7 @@ export function DetailDrawer(props: DetailDrawerProps): ReactNode {
       }}
     >
       <DialogPortal inline={inline}>
-        <DialogOverlay className={joinClass('modal-backdrop', 'primary-drawer-backdrop', overlayClassName)} />
+        <DialogOverlay className={joinClass('helmx-modal-backdrop', 'primary-drawer-backdrop', overlayClassName)} />
         <DialogContent
           ref={contentRef}
           tabIndex={-1}
