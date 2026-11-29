@@ -29,6 +29,7 @@ import {
   assertRejectsCode,
   createGitTemplate,
   openMinimalRuntime,
+  sameRealPath,
   waitFor,
   type GitTemplate,
 } from './helpers/plugin-test-env.js'
@@ -243,8 +244,16 @@ describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到�
     assert.equal(child.thinkingLevel, 'low')
     assert.notEqual(child.cwd, repo, 'isolation: worktree 应分配独立工作树目录')
     assert.notEqual(child.cwd, coderStaticCwd, '同角色 fork 不得误用 Profile.cwd 替代 parent.cwd')
+    // git 回显真实路径（Windows 上展开 %TEMP% 的 8.3 短名且用 / 分隔），与登记 cwd 按真实路径比较。
     const repoWorktrees = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8' })
-    assert.ok(repoWorktrees.includes(child.cwd), `worktree 必须从 parent.cwd(${repo}) 派生：\n${repoWorktrees}`)
+    const listedWorktreePaths = repoWorktrees
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('worktree '))
+      .map((line) => line.slice('worktree '.length))
+    assert.ok(
+      listedWorktreePaths.some((listed) => sameRealPath(listed, child.cwd)),
+      `worktree 必须从 parent.cwd(${repo}) 派生：\n${repoWorktrees}`,
+    )
     const staticRepoWorktrees = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: coderStaticCwd, encoding: 'utf8' })
     assert.equal(
       staticRepoWorktrees.split('\n').filter((line) => line.startsWith('worktree ')).length,

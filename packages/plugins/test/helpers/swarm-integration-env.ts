@@ -7,6 +7,7 @@
  * `createGitTemplate` 由每个测试文件在各自的 `describe` 作用域内创建并清理，避免跨文件共享状态。
  */
 import type { TestContext } from 'node:test'
+import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -20,10 +21,11 @@ import { KernelRuntime } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../../hub/src/app.js'
 import { createMentionsPlugin } from '../../src/mentions.js'
-import { createSwarmPlugin } from '../../src/swarm.js'
+import { createSwarmPlugin, SWARM_PLUGIN_ID } from '../../src/swarm.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
 import {
+  cleanupWorktreeLikeUser,
   makeFauxProvider,
   sanitizedHostEnv,
   type FauxProviderHandle,
@@ -349,4 +351,33 @@ export function setSwarmRoleResponses(
 
 export function isSettledStatus(status: string): boolean {
   return status === 'idle' || status === 'done'
+}
+
+export interface CloseGroupSettle {
+  closed: boolean
+  retainedWorktrees: unknown[]
+  uncleanedWorktrees?: Array<{ worktreeId: string; reason: string; path: string }>
+}
+
+/**
+ * 测试收尾专用：关组并收敛成员 worktree。不支持进程占用扫描的节点上，close_group 把干净成员列入
+ * uncleanedWorktrees（reason=usage_unverifiable）并保留目录（fail-closed，hold 已释放）；此处像真实用户
+ * 一样逐个显式清理（断言 501 后按 allowUnverifiedUsage 放行），保证共享运行时不残留 active worktree。
+ * Linux 上 close_group 已直接清理，循环为空。
+ */
+export async function closeGroupSettlingWorktrees(
+  kernel: Parameters<typeof cleanupWorktreeLikeUser>[0],
+  input: { groupId: string; conversationId: number; force?: boolean; abortRunning?: boolean },
+): Promise<CloseGroupSettle> {
+  const closed = (await kernel.plugins.invokeAction(
+    SWARM_PLUGIN_ID,
+    'close_group',
+    { groupId: input.groupId, ...(input.force === true ? { force: true } : {}), ...(input.abortRunning === true ? { abortRunning: true } : {}) },
+    { conversationId: input.conversationId },
+  )) as CloseGroupSettle
+  for (const uncleaned of closed.uncleanedWorktrees ?? []) {
+    assert.equal(uncleaned.reason, 'usage_unverifiable', '结单未清理的 worktree 必须如实标注 usage_unverifiable')
+    await cleanupWorktreeLikeUser(kernel, { worktreeId: uncleaned.worktreeId, force: true, deleteBranch: true })
+  }
+  return closed
 }

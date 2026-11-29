@@ -18,7 +18,7 @@
 
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { execSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -682,9 +682,11 @@ describe('read/write/edit/bash：真实 target 路径与 nodeId 回显', { timeo
     )
     assert.equal(!!editResult.isError, false)
     const editStructured = editResult.structuredOutput as { path: string; nodeId: string; replaced: boolean }
-    assert.equal(editStructured.path, expected)
+    // 已存在文件回显 OS 真实路径（Windows 上展开 %TEMP% 的 8.3 短名如 RUNNER~1），以 realpath 为期望值。
+    const canonicalExpected = realpathSync.native(expected)
+    assert.equal(editStructured.path, canonicalExpected)
     assert.equal(editStructured.nodeId, 'local')
-    assert.ok((editResult.output as Array<{ text: string }>)[0]!.text.includes(expected))
+    assert.ok((editResult.output as Array<{ text: string }>)[0]!.text.includes(canonicalExpected))
   })
 
   it('read 结构化输出回显词法绝对路径 + nodeId（远端为 canonical 路径）', { timeout: 60_000 }, async () => {

@@ -31,6 +31,7 @@ import {
   WORKFLOW_ID,
   WORKTREE_ID,
   captureRequestMeta,
+  closeGroupSettlingWorktrees,
   openSwarmEnv,
   setSwarmRoleResponses,
   type SwarmTestEnv,
@@ -408,8 +409,10 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
       createdGroups.push({ groupId: emptyArgGroup.id, coordId: emptyArgCoord.id })
       assert.equal(emptyArgGroup.title, 'Standby Swarm Topic')
     } finally {
+      // 收尾收敛成员 worktree：非 Linux 节点 close_group 只释放 hold 并报告 uncleanedWorktrees，
+      // 需像真实用户一样显式清理，否则共享运行时残留 active worktree 污染后续断言。
       for (const { groupId, coordId } of createdGroups) {
-        await env.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId, force: true }, { conversationId: coordId }).catch(() => {})
+        await closeGroupSettlingWorktrees(env.app.kernel, { groupId, conversationId: coordId, force: true }).catch(() => {})
       }
       env.faux.setResponses([])
     }
@@ -513,9 +516,10 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
       const listedWorktrees = (await kernel.plugins.invokeAction(WORKTREE_ID, 'list_worktrees', {})) as {
         worktrees: Array<{ status: string; branch: string; conversationId?: number }>
       }
-      assert.equal(
-        listedWorktrees.worktrees.filter((w) => w.status === 'active').length,
-        0,
+      // 共享运行时全局零 active worktree：既证明守卫在本协调者派工前拒绝，也证明前序用例已收敛自己的 worktree。
+      assert.deepEqual(
+        listedWorktrees.worktrees.filter((w) => w.status === 'active').map((w) => ({ branch: w.branch, conversationId: w.conversationId })),
+        [],
         'priority 350 guard must reject before worktree allocation (zero orphan worktrees)',
       )
 
@@ -566,9 +570,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
       assert.ok(JSON.stringify(afterCloseDetail.entries).includes('Post-close subagent check completed.'))
     } finally {
       if (groupId !== undefined && coordId !== undefined) {
-        await env.app.kernel.plugins
-          .invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId, abortRunning: true, force: true }, { conversationId: coordId })
-          .catch(() => {})
+        await closeGroupSettlingWorktrees(env.app.kernel, { groupId, conversationId: coordId, abortRunning: true, force: true }).catch(() => {})
       }
       env.faux.setResponses([])
     }

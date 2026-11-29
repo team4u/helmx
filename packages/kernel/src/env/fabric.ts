@@ -148,7 +148,9 @@ export interface EnvFabric {
    *   errors or cap hits during observability return `complete=false` (callers must fail-closed rather than treating
    *   as zero usage); permission-blocked processes (cross-uid or non-dumpable like `systemd --user`) increment
    *   `unobservable` and appear in `diagnostics` without clearing `complete` (same-uid Hub-managed processes stay observable);
-   * - non-Linux platforms fail explicitly with `not_supported` (`HelmxError('path_usage_not_supported')`).
+   * - non-Linux platforms fail explicitly with `not_supported` (`HelmxError('path_usage_not_supported')`);
+   * - argument validation precedes capability and reachability checks: relative / NUL / oversized paths are
+   *   always `validation_error`, while syntactically valid Windows-shaped absolute paths are `not_supported`.
    */
   inspectPathUsage(nodeId: string, path: string, signal?: AbortSignal): Promise<NodePathUsage>
   /**
@@ -235,6 +237,26 @@ function validatePathUsageSnapshot(nodeId: string, expectedPath: string, value: 
     unobservable,
     diagnostics: v['diagnostics'] as string[],
   }
+}
+
+/** Validated `inspectPathUsage` argument: platform-independent input facts only (capability is decided later). */
+type PathUsageArgument =
+  | { ok: true; shape: 'posix' | 'win32'; value: string }
+  | { ok: false; message: string }
+
+/**
+ * Argument validation for `inspectPathUsage` (boundary discipline: runs before any capability or reachability
+ * check so malformed input is always `validation_error`, never masked by platform facts). POSIX absolute paths are
+ * normalized here; Windows-shaped absolute paths pass as syntactically valid and are rejected downstream as
+ * unsupported (never misreported as invalid POSIX paths).
+ */
+function validatePathUsageArgument(path: string): PathUsageArgument {
+  if (typeof path !== 'string' || path.length === 0) return { ok: false, message: 'path must be a non-empty string' }
+  if (path.includes('\u0000')) return { ok: false, message: 'path contains a NUL byte' }
+  if (path.length > 4096) return { ok: false, message: `path exceeds 4096 characters (got ${path.length})` }
+  if (targetPathShape(path) === 'win32') return { ok: true, shape: 'win32', value: path }
+  const normalized = validatePosixScanPath(path)
+  return normalized.ok ? { ok: true, shape: 'posix', value: normalized.value } : normalized
 }
 
 /** Direct in-process TCP dialer for `local` node passthrough tunnels (`helmx nodes forward`). */
@@ -415,9 +437,16 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
 
     async inspectPathUsage(nodeId: string, targetPath: string, signal?: AbortSignal): Promise<NodePathUsage> {
       if (signal?.aborted) throw new HelmxError('aborted', 'path usage scan cancelled', 499, { nodeId })
-      // Check actual node platform first so valid Windows drive paths are not misreported as invalid POSIX paths;
-      // unsupported platforms reject explicitly, while offline remote nodes still report unreachable first.
+      // Argument validation first: malformed input (relative / NUL / too long) is rejected on every platform
+      // and node state, so a non-Linux Hub or an offline node never masks an invalid argument.
+      const argument = validatePathUsageArgument(targetPath)
+      if (!argument.ok) {
+        throw new HelmxError('validation_error', `invalid path usage scan argument: ${argument.message}`, 400, { nodeId })
+      }
+      // Offline remote nodes report unreachable before any capability decision (never falling back to local).
       const rpc = nodeId === 'local' ? undefined : await requireRpc(nodeId, signal)
+      // Capability check on the actual node platform: unsupported platforms reject explicitly; Windows-shaped
+      // absolute paths are likewise unsupported (never misreported as invalid POSIX paths).
       const rawPlatform = nodeId === 'local' ? hubPlatform() : registry.get(nodeId)?.platform
       const platform = rawPlatform === undefined || rawPlatform === '' ? undefined : rawPlatform
       if (platform && platform !== 'linux') {
@@ -428,12 +457,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
           { nodeId, platform },
         )
       }
-      if (
-        typeof targetPath === 'string' &&
-        targetPath.length > 0 &&
-        !targetPath.includes('\u0000') &&
-        targetPathShape(targetPath) === 'win32'
-      ) {
+      if (argument.shape === 'win32') {
         throw new HelmxError(
           'path_usage_not_supported',
           `node ${nodeId} target path uses Windows shape ('win32'), which does not support process usage scanning (currently Linux /proc only); cannot verify zero usage for target path`,
@@ -441,12 +465,8 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
           { nodeId, platform: platform ?? 'win32' },
         )
       }
-      // Normalize target path uniformly across supported platforms for matching against the RPC response.
-      const normalized = validatePosixScanPath(targetPath)
-      if (!normalized.ok) {
-        throw new HelmxError('validation_error', `invalid path usage scan argument: ${normalized.message}`, 400, { nodeId })
-      }
-      const expectedPath = normalized.value
+      // Normalized target path for matching against the scan / RPC response.
+      const expectedPath = argument.value
       if (nodeId === 'local') {
         // Real in-process scan on Hub (platform via `hubPlatform` port so tests can override while production
         // uses `process.platform` without fabrication). Shares `@helmx/env-io` implementation with remote daemons
