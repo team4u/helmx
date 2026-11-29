@@ -67,6 +67,7 @@ export type JournalWriteInput = JournalScope & (
       ok: boolean
       text?: string
       resumed?: true
+      model?: string
       execution?: JournalAgentExecution
       gate?: WorkflowGateResult
       attempt?: number
@@ -113,6 +114,7 @@ export type WorkflowJournalEntry = JournalScope & (
       ok: boolean
       text?: string
       resumed?: true
+      model?: string
       execution?: JournalAgentExecution
       gate?: WorkflowGateResult
       attempt?: number
@@ -181,7 +183,7 @@ export interface WorkflowSpawnRequest {
     effectiveCwd?: string
   }
   resumeRef?: string
-  onResolved?: (info: AgentExecutionInfo) => void
+  onResolved?: (info: AgentExecutionInfo, resolvedModel?: string) => void
   onGateResult?: (gate: WorkflowGateResult) => void
 }
 
@@ -190,6 +192,7 @@ export interface WorkflowSpawnResult {
   text?: string
   error?: string
   timedOut?: boolean
+  model?: string
   executionInfo?: AgentExecutionInfo
   gate?: WorkflowGateResult
 }
@@ -203,7 +206,7 @@ export interface ResumeAgentOptions {
   timeoutMs?: number
   attachments?: string[]
   maxSubagentDepth?: number
-  onResolved?: (info: AgentExecutionInfo) => void
+  onResolved?: (info: AgentExecutionInfo, resolvedModel?: string) => void
   onGateResult?: (gate: WorkflowGateResult) => void
 }
 

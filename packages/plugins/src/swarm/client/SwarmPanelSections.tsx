@@ -74,6 +74,7 @@ export function SwarmMembersSection(props: SwarmMembersSectionProps): ReactNode 
             const timing = resolvePanelMemberTimingView(row, effectiveBoard.group.status, nowMs, locale)
             const rowTone = row.liveState === 'error' ? 'danger' : row.liveState === 'blocked' ? 'warn' : 'default'
             const hasTrailing = row.worktreeId !== undefined || canAbort
+            const shortModel = formatModelShortName(row.model)
             return (
               <ListRow
                 key={row.name}
@@ -92,9 +93,9 @@ export function SwarmMembersSection(props: SwarmMembersSectionProps): ReactNode 
                   <>
                     {row.lifecycle === 'archived' ? <Badge tone="neutral">{t(C.PANEL_MEMBER_ARCHIVED)}</Badge> : null}
                     <Badge tone="neutral">{C.memberAccessLabel(row.access, locale)}</Badge>
-                    {row.model ? (
+                    {shortModel !== '' ? (
                       <Badge tone="neutral" mono className="sw-panel-member-model" title={row.model}>
-                        {formatModelShortName(row.model)}
+                        {shortModel}
                       </Badge>
                     ) : null}
                     {row.doing ? <span className="sw-panel-member-doing" title={row.doing}>{row.doing}</span> : null}

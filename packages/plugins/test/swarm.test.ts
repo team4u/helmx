@@ -3145,3 +3145,96 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
   active = false
   assert.deepEqual(onAgentSpawnHandler!({ parentConversationId: 1, prompt: 'inactive plugin' }), { action: 'continue' })
 })
+
+test('swarm-unit22: member.model persists across dispatch, switch_worker_model, archive_worker, and survives missing conversation in synthesizeBoardView', { timeout: 60_000 }, async () => {
+  // 1) assertCollabGroupRecord allows member.model and synthesizeBoardView falls back to member.model when live conversation is missing
+  const parsedGroup = assertCollabGroupRecord(
+    makeGroup({
+      headSeq: 1,
+      members: [
+        makeMember({ name: 'author', conversationId: 11, model: 'openai/gpt-5' }),
+        makeMember({ name: 'verifier', conversationId: 12, model: 'anthropic/claude-sonnet-4-5', lifecycle: 'archived', archivedAt: 2_000 }),
+      ],
+    }),
+  )
+  assert.equal(parsedGroup.members[0]!.model, 'openai/gpt-5')
+
+  const board = synthesizeBoardView({
+    group: parsedGroup,
+    posts: [makePost(1)],
+    previewLimit: 80,
+    resolveMemberLive: (id) =>
+      id === 11
+        ? { liveState: 'working', model: 'openai/gpt-5.1' }
+        : { liveState: 'missing' },
+  })
+  assert.equal(board.view.members.find((m) => m.name === 'author')?.model, 'openai/gpt-5.1', 'live model overrides persisted snapshot')
+  assert.equal(board.view.members.find((m) => m.name === 'verifier')?.model, 'anthropic/claude-sonnet-4-5', 'missing conversation preserves persisted member.model')
+
+  // 2) dispatchWorker -> switchWorkerModel -> archiveWorker persist member.model on GroupMemberState
+  const conversations = new Map<number, Record<string, unknown>>([
+    [1, { id: 1, title: 'Coord', profileId: 'assistant', tags: [COORDINATOR_TAG], nodeId: 'local', cwd: '/repo', status: 'idle' }],
+  ])
+  let nextConvId = 300
+  const group = makeGroup({ id: 'grp_m_persist', coordinatorConversationId: 1, members: [] })
+  const fakeCtx = {
+    consume: () => [],
+    host: {
+      profiles: { get: async () => ({ id: 'assistant', name: 'Assistant' }) },
+      nodeIpc: { isOnline: () => true },
+      resolveSpawnTarget: async () => ({ nodeId: 'local', sourceCwd: '/repo', parentCwd: '/repo' }),
+      createConversation: async (init: Record<string, unknown>) => {
+        const id = nextConvId++
+        const created = { id, ...init, model: init['model'] ?? 'openai/gpt-5', status: 'idle', tags: (init['tags'] as string[] | undefined) ?? [] }
+        conversations.set(id, created)
+        return created
+      },
+      updateConversation: async (id: number, patch: Record<string, unknown>) => {
+        const next = { ...(conversations.get(id) ?? { id }), ...patch }
+        conversations.set(id, next)
+        return next
+      },
+      invokeAction: async () => ({}),
+    },
+  } as never
+  const fakeCoordinator = {
+    getConfig: () => resolveSwarmConfig({}),
+    readConversationOrUndefined: (id: number) => conversations.get(id),
+    settlingWorkers: new Set<number>(),
+    reportError: () => {},
+    enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
+    track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
+    groups: {
+      getGroup: (id: string) => (id === group.id ? group : undefined),
+      listGroups: () => [group],
+      findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? group : undefined),
+      findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
+      getPosts: () => [],
+      hasInflightWakeup: () => false,
+      addMemberWithBrief: async (_groupId: string, member: GroupMemberState) => {
+        group.members.push(member)
+        return { post: { seq: 1 } }
+      },
+      mutateGroup: async <T>(_groupId: string, fn: (draft: CollabGroupRecord, posts: never[]) => { group: CollabGroupRecord; result: T }) =>
+        fn(group, []).result,
+      afterMemberArchived: async () => {},
+      syncCoordinatorProjection: () => {},
+    },
+  } as never
+
+  const handlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
+  await handlers.dispatchWorker({ groupId: 'grp_m_persist', name: 'worker1', prompt: 'build', isolation: 'inherit' }, 1)
+  assert.equal(group.members[0]!.model, 'openai/gpt-5')
+
+  await handlers.switchWorkerModel({ groupId: 'grp_m_persist', name: 'worker1', model: 'anthropic/claude-sonnet-4-5' }, 1)
+  assert.equal(group.members[0]!.model, 'anthropic/claude-sonnet-4-5')
+
+  // Simulate out-of-band model change on worker conversation before archiving
+  conversations.set(group.members[0]!.conversationId, {
+    ...conversations.get(group.members[0]!.conversationId),
+    model: 'google/gemini-2.5-pro',
+  })
+  await handlers.archiveWorker({ groupId: 'grp_m_persist', name: 'worker1' }, 1)
+  assert.equal(group.members[0]!.lifecycle, 'archived')
+  assert.equal(group.members[0]!.model, 'google/gemini-2.5-pro')
+})

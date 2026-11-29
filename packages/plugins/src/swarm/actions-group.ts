@@ -384,9 +384,12 @@ function archiveMemberDraft(
   readConversation: (conversationId: number) => ConversationSummary | undefined,
 ): void {
   if (m.lifecycle !== 'active') return
-  const timing = snapshotMemberTiming(readConversation(m.conversationId), now)
+  const summary = readConversation(m.conversationId)
+  const timing = snapshotMemberTiming(summary, now)
+  const archivedModel = summary?.model?.trim()
   m.lifecycle = 'archived'
   m.archivedAt = now
+  if (archivedModel) m.model = archivedModel
   if (timing.runDurationMs !== undefined) m.runDurationMs = timing.runDurationMs
   if (timing.turnCount !== undefined) m.turnCount = timing.turnCount
   delete m.wakeupRecovery

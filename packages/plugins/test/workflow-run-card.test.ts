@@ -90,7 +90,7 @@ test('buildWorkflowPhaseSections：保留全部节点、合并声明阶段、未
   assert.equal(pendingCheck[0]!.status, 'pending')
 })
 
-test('extractWorkflowLogs / formatNodeStats', { timeout: 60_000 }, () => {
+test('extractWorkflowLogs / formatNodeStats / resolveNodeModel / resolveRunModels', { timeout: 60_000 }, () => {
   const logs = m.extractWorkflowLogs(
     run({
       progress: [
@@ -101,9 +101,50 @@ test('extractWorkflowLogs / formatNodeStats', { timeout: 60_000 }, () => {
     }),
   )
   assert.deepEqual(logs.map((l) => [l.at, l.message]), [[2, '开始扫描'], [3, '发现 3 个文件']])
-  assert.deepEqual(m.formatNodeStats(node({ id: 'a', model: 'openai/glm-5', tokens: 1500 })), ['glm-5', '1.5k tok'])
-  assert.deepEqual(m.formatNodeStats(node({ id: 'b', model: 'glm-5', tokens: 500 })), ['glm-5', '500 tok'])
+  assert.deepEqual(m.formatNodeStats(node({ id: 'a', model: 'openai/glm-5', tokens: 1500 })), ['1.5k tok'])
+  assert.deepEqual(m.formatNodeStats(node({ id: 'b', model: 'glm-5', tokens: 500 })), ['500 tok'])
   assert.deepEqual(m.formatNodeStats(node({ id: 'c', tokens: 0 })), [])
+
+  // resolveNodeModel: action 忽略模型；live summary 覆盖持久化与缺失；无 summary 时回退持久化 node.model
+  assert.equal(m.resolveNodeModel(node({ id: 'act', kind: 'action', model: 'openai/gpt-5' }), makeConvSummary(1, { model: 'openai/gpt-5' })), undefined)
+  assert.equal(m.resolveNodeModel(node({ id: 'ag1', kind: 'agent', model: 'tier/fast' }), makeConvSummary(11, { model: 'openai/gpt-5' })), 'openai/gpt-5')
+  assert.equal(m.resolveNodeModel(node({ id: 'ag2', kind: 'agent' }), makeConvSummary(12, { model: 'anthropic/claude-sonnet-4-5' })), 'anthropic/claude-sonnet-4-5')
+  assert.equal(m.resolveNodeModel(node({ id: 'ag3', kind: 'agent', model: 'openai/o3' }), undefined), 'openai/o3')
+  assert.equal(m.resolveNodeModel(node({ id: 'ag4', kind: 'agent', model: '   ' }), makeConvSummary(13, { model: ' ' })), undefined)
+
+  // resolveRunModels: 去重保序、空节点回退 phases.model、纯 action 返回空数组
+  const convMap = new Map<number, ConversationSummary>([
+    [11, makeConvSummary(11, { model: 'openai/gpt-5' })],
+    [12, makeConvSummary(12, { model: 'anthropic/claude-sonnet-4-5' })],
+  ])
+  assert.deepEqual(
+    m.resolveRunModels(
+      run({
+        nodes: [
+          node({ id: 'act', kind: 'action', model: 'ignored/model' }),
+          node({ id: 'a', kind: 'agent', conversationId: 11, model: 'tier/fast' }),
+          node({ id: 'b', kind: 'agent', conversationId: 11, model: 'openai/gpt-5' }),
+          node({ id: 'c', kind: 'agent', conversationId: 12 }),
+          node({ id: 'd', kind: 'agent', model: 'google/gemini-2.5-pro' }),
+        ],
+      }),
+      convMap,
+    ),
+    ['openai/gpt-5', 'anthropic/claude-sonnet-4-5', 'google/gemini-2.5-pro'],
+  )
+  assert.deepEqual(
+    m.resolveRunModels(
+      run({
+        phases: [{ title: 'Plan', model: 'anthropic/claude-opus-4-5' }, { title: 'Exec', model: 'anthropic/claude-opus-4-5' }],
+        nodes: [],
+      }),
+    ),
+    ['anthropic/claude-opus-4-5'],
+  )
+  assert.deepEqual(
+    m.resolveRunModels(run({ nodes: [node({ id: 'act', kind: 'action' })] })),
+    [],
+  )
 })
 
 test('canResumeWorkflowRun / canResumeSubagentRun / canReplayWorkflowRun / listResumableFailedRuns：权威消费 run.resumable', { timeout: 60_000 }, () => {
@@ -537,6 +578,147 @@ test('WorkflowWorkbenchPanel：切换 conversationId 时重置 openRunIds 与 re
       ui.container.querySelector('[data-run-id="wf_conv1_a"] .wf-result-markdown') === null,
       'resultOpenIds must reset on conv switch (back to collapsed preview)',
     )
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('DOM：WorkflowWorkbenchPanel 统一模型徽章展示（独立子代理、折叠/展开工作流卡、多模型去重溢出与纯 action 隐藏）', { timeout: 60_000 }, async () => {
+  const rootConv = summary(1, 'idle')
+  const convLiveSub = makeConvSummary(11, {
+    parentConversationId: 1,
+    parentToolCallId: 'call-sub-live',
+    status: 'working',
+    model: 'openai/gpt-5',
+    title: '在线子代理',
+  })
+  const convWfAgent1 = makeConvSummary(21, {
+    parentConversationId: 1,
+    status: 'idle',
+    model: 'openai/gpt-5',
+    title: '步骤一',
+  })
+
+  const subLiveRun = run({
+    id: 'wf_sub_live',
+    kind: 'subagent',
+    name: '在线子代理',
+    status: 'running',
+    createdAt: 100,
+    updatedAt: 200,
+    parentToolCallId: 'call-sub-live',
+    nodes: [node({ id: 's1', kind: 'agent', status: 'running', conversationId: 11 })],
+  })
+  const subHistRun = run({
+    id: 'wf_sub_hist',
+    kind: 'subagent',
+    name: '历史子代理',
+    status: 'completed',
+    createdAt: 90,
+    updatedAt: 95,
+    nodes: [node({ id: 's2', kind: 'agent', status: 'done', model: 'anthropic/claude-sonnet-4-5' })],
+  })
+  const singleModelWf = run({
+    id: 'wf_single_model',
+    kind: 'workflow',
+    name: '单模型工作流',
+    status: 'completed',
+    createdAt: 80,
+    updatedAt: 85,
+    nodes: [
+      node({ id: 'a1', kind: 'agent', status: 'done', label: '检索', conversationId: 21 }),
+      node({ id: 'a2', kind: 'agent', status: 'done', label: '总结', model: 'openai/gpt-5' }),
+      node({ id: 'act1', kind: 'action', status: 'done', label: '写文件', model: 'should-not-show/action' }),
+    ],
+  })
+  const multiModelWf = run({
+    id: 'wf_multi_model',
+    kind: 'workflow',
+    name: '多模型工作流',
+    status: 'completed',
+    createdAt: 70,
+    updatedAt: 75,
+    nodes: [
+      node({ id: 'm1', kind: 'agent', status: 'done', label: 'S1', model: 'openai/gpt-5' }),
+      node({ id: 'm2', kind: 'agent', status: 'done', label: 'S2', model: 'anthropic/claude-sonnet-4-5' }),
+      node({ id: 'm3', kind: 'agent', status: 'done', label: 'S3', model: 'google/gemini-2.5-pro' }),
+      node({ id: 'm4', kind: 'agent', status: 'done', label: 'S4', model: 'deepseek/deepseek-r1' }),
+    ],
+  })
+  const actionOnlyWf = run({
+    id: 'wf_action_only',
+    kind: 'workflow',
+    name: '纯动作工作流',
+    status: 'completed',
+    createdAt: 60,
+    updatedAt: 65,
+    nodes: [node({ id: 'act', kind: 'action', status: 'done', label: '只跑动作' })],
+  })
+
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [rootConv, convLiveSub, convWfAgent1],
+    runsByConversation: { 1: [subLiveRun, subHistRun, singleModelWf, multiModelWf, actionOnlyWf] },
+    locale: 'en',
+  })
+
+  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
+  try {
+    // 1. 独立子代理（有实时 conversation summary 但缺省 node.model）
+    const subLiveEl = ui.container.querySelector('[data-run-id="wf_sub_live"]')
+    assert.ok(subLiveEl !== null)
+    const subLiveBadge = subLiveEl.querySelector('.wf-node-meta .wf-model-badge.badge.badge-neutral.mono')
+    assert.ok(subLiveBadge !== null, '实时子代理即使 node.model 缺失也必须从 summary.model 渲染统一徽章')
+    assert.equal(subLiveBadge.textContent, 'gpt-5')
+    assert.equal(subLiveBadge.getAttribute('title'), 'openai/gpt-5')
+
+    // 2. 历史子代理（无 conversation summary，回退持久化 node.model）
+    const subHistEl = ui.container.querySelector('[data-run-id="wf_sub_hist"]')
+    assert.ok(subHistEl !== null)
+    const subHistBadge = subHistEl.querySelector('.wf-node-meta .wf-model-badge.badge.badge-neutral.mono')
+    assert.ok(subHistBadge !== null, '无 summary 的历史子代理应回退渲染 node.model 徽章')
+    assert.equal(subHistBadge.textContent, 'claude-sonnet-4-5')
+    assert.equal(subHistBadge.getAttribute('title'), 'anthropic/claude-sonnet-4-5')
+
+    // 3. 单模型工作流（折叠态与展开态均在 .wf-run-meta 展示去重后的 1 个模型徽章，KvGrid 展示完整模型，action 步骤不显示模型徽章）
+    const singleCard = ui.container.querySelector('[data-run-id="wf_single_model"]')
+    assert.ok(singleCard !== null)
+    const singleToggle = singleCard.querySelector<HTMLButtonElement>('.wf-run-toggle')!
+    assert.equal(singleToggle.getAttribute('aria-expanded'), 'false', '单模型工作流默认折叠')
+    const singleMetaBadges = [...singleCard.querySelectorAll('.wf-run-meta .wf-model-badge.badge.badge-neutral.mono')]
+    assert.equal(singleMetaBadges.length, 1, '折叠态去重后展示 1 个模型徽章')
+    assert.equal(singleMetaBadges[0]!.textContent, 'gpt-5')
+    assert.equal(singleMetaBadges[0]!.getAttribute('title'), 'openai/gpt-5')
+
+    await act(async () => { singleToggle.click() })
+    assert.equal(singleToggle.getAttribute('aria-expanded'), 'true')
+    assert.equal(singleCard.querySelectorAll('.wf-run-meta .wf-model-badge').length, 1, '展开后头部徽章仍在')
+    assert.ok((singleCard.querySelector('.kv-grid')?.textContent ?? '').includes('openai/gpt-5'), 'KvGrid 展示完整模型名')
+
+    const stepCards = [...singleCard.querySelectorAll('.wf-phase-nodes .wf-node-card')]
+    assert.equal(stepCards.length, 3)
+    assert.equal(stepCards[0]!.querySelector('.wf-node-meta .wf-model-badge')?.textContent, 'gpt-5')
+    assert.equal(stepCards[1]!.querySelector('.wf-node-meta .wf-model-badge')?.textContent, 'gpt-5')
+    assert.ok(stepCards[2]!.querySelector('.wf-model-badge') === null, 'action 节点绝不渲染模型徽章')
+
+    // 4. 多模型工作流（>3 个不同模型显示前 3 个 + +1 溢出徽章）
+    const multiCard = ui.container.querySelector('[data-run-id="wf_multi_model"]')
+    assert.ok(multiCard !== null)
+    const multiRunMeta = multiCard.querySelector('.wf-run-meta')
+    assert.ok(multiRunMeta !== null)
+    const multiBadges = [...multiRunMeta.querySelectorAll('.badge')]
+    assert.equal(multiBadges.length, 4)
+    assert.deepEqual(
+      multiBadges.slice(0, 3).map((el) => el.textContent),
+      ['gpt-5', 'claude-sonnet-4-5', 'gemini-2.5-pro'],
+    )
+    assert.equal(multiBadges[3]!.textContent, '+1')
+    assert.equal(multiBadges[3]!.getAttribute('title'), 'deepseek/deepseek-r1')
+
+    // 5. 纯 action 工作流不渲染 .wf-run-meta
+    const actionCard = ui.container.querySelector('[data-run-id="wf_action_only"]')
+    assert.ok(actionCard !== null)
+    assert.ok(actionCard.querySelector('.wf-run-meta') === null, '纯 action 工作流不渲染模型元数据行')
   } finally {
     ui.unmount()
   }

@@ -65,7 +65,7 @@ interface AgentLaunch {
 }
 
 interface AgentCallbacks {
-  onResolved: (info: AgentExecutionInfo) => void
+  onResolved: (info: AgentExecutionInfo, resolvedModel?: string) => void
   onGateResult: (gateResult: WorkflowGateResult) => void
 }
 
@@ -212,8 +212,8 @@ async function launchAgentAttempt(
     if (ctx.pendingNativeReattaches.size === 0) ctx.fireReattachHorizon()
   }
 
-  const onResolved = (info: AgentExecutionInfo): void => {
-    applyExecutionToNode(node, info)
+  const onResolved = (info: AgentExecutionInfo, resolvedModel?: string): void => {
+    applyExecutionToNode(node, info, resolvedModel)
     markNativeReattachResolved()
     if (!ctx.inflightAgents.has(agentId)) return
     if (currentReattach === undefined && pendingStartedWrite === undefined && launch.spawnRequestId !== undefined) {
@@ -242,7 +242,8 @@ async function launchAgentAttempt(
   ctx.inflightAgents.add(agentId)
   try {
     let result = await spawnOrResumeAgent(ctx, cfg, state, launch, { onResolved, onGateResult })
-    if (result.executionInfo !== undefined) applyExecutionToNode(node, result.executionInfo)
+    if (result.executionInfo !== undefined) applyExecutionToNode(node, result.executionInfo, result.model)
+    else if (result.model !== undefined && result.model.trim() !== '') node.model = result.model.trim()
     if (result.gate !== undefined && node.gate === undefined) node.gate = result.gate
     result = await enforceSchemaAndGate(ctx, cfg, result, launch.runGate)
     if (node.gate?.timedOut === true) result = { ...result, timedOut: true }
@@ -388,6 +389,7 @@ async function settleAgentSuccess(
     ...(state.resumeTarget !== undefined ? { resumed: true } : {}),
     attempt: state.attempt,
     prompt: state.prompt,
+    ...(node.model !== undefined ? { model: node.model } : {}),
     ...(execution !== undefined ? { execution } : {}),
     ...(node.gate !== undefined ? { gate: node.gate } : {}),
   })
@@ -422,6 +424,7 @@ async function settleAgentFailure(
     attempt: state.attempt,
     prompt: state.prompt,
     error: redactedErr,
+    ...(node.model !== undefined ? { model: node.model } : {}),
     ...(result.timedOut === true ? { timedOut: true } : {}),
     ...(execution !== undefined ? { execution } : {}),
     ...(node.gate !== undefined ? { gate: node.gate } : {}),

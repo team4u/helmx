@@ -62,7 +62,6 @@ function SwarmTrayRow(props: { item: SwarmTrayItem; nowMs: number | undefined; b
       status={item.isBlocked ? 'blocked' : 'running'}
       statusLabel={C.memberLiveStateLabel(item.isBlocked ? 'blocked' : 'working', locale)}
       title={`@${item.name}`}
-      idText={`#${item.conversationId}`}
       elapsed={
         rowTiming ? (
           <Tooltip content={rowTiming.tooltip} className="sw-timing-tooltip">
@@ -120,7 +119,7 @@ function SwarmCoordinatorTray(props: { conversationId: number; groupId: string }
   }
 
   const frontlineText = summary.frontline ? C.trayFrontline(summary.frontline, locale) : undefined
-  const headlineItem = summary.items[0]
+  const headlineItem = summary.items.find((i) => i.isBlocked) ?? summary.items[0]
   const groupTiming = resolveGroupTimingView(board, conversations, nowMs, locale)
   const baseTitle = resolveLocalizedText(expanded ? C.TRAY_COLLAPSE : C.TRAY_EXPAND, locale)
 

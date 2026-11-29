@@ -71,7 +71,14 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const convs = new Map<number, Record<string, unknown>>([[1, { id: 1, tags: [COORDINATOR_TAG], status: 'idle' }]])
   for (const id of [11, 12, 13]) {
     const status = options.statusById?.[id]
-    if (status !== undefined) convs.set(id, { id, tags: [WORKER_TAG], status })
+    if (status !== undefined) {
+      convs.set(id, {
+        id,
+        tags: [WORKER_TAG],
+        status,
+        ...(id === 11 ? { model: 'openai/gpt-5' } : id === 12 ? { model: 'anthropic/claude-sonnet-4-5' } : {}),
+      })
+    }
   }
   const calls: string[] = []
   let getGroupCalls = 0
@@ -161,6 +168,9 @@ test('closeGroup：abortRunning 只中止 working / blocked 成员（expectedOwn
     h.group.members.map((m) => m.lifecycle),
     ['archived', 'archived', 'archived'],
   )
+  assert.equal(h.group.members[0]!.model, 'openai/gpt-5')
+  assert.equal(h.group.members[1]!.model, 'anthropic/claude-sonnet-4-5')
+  assert.equal(h.group.members[2]!.model, undefined)
   assert.equal(h.dispatchGuard.isClosing(GROUP_ID), false)
 
   const mutateAt = h.calls.indexOf('mutate')

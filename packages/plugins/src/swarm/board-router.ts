@@ -295,11 +295,12 @@ export function synthesizeBoardView(input: {
     const runDurationMs = archived ? (m.runDurationMs ?? live.runDurationMs) : (live.runDurationMs ?? m.runDurationMs)
     const turnCount = archived ? (m.turnCount ?? live.turnCount) : (live.turnCount ?? m.turnCount)
     const liveActive = !archived && live.liveState !== 'missing'
+    const model = live.model?.trim() || m.model?.trim() || undefined
     return {
       ...m,
       ...(m.lastOutboundEdge ? { lastOutboundEdge: { ...m.lastOutboundEdge, to: [...m.lastOutboundEdge.to] } } : {}),
       liveState: live.liveState,
-      ...(live.model !== undefined ? { model: live.model } : {}),
+      ...(model !== undefined ? { model } : {}),
       ...(runDurationMs !== undefined ? { runDurationMs } : {}),
       ...(liveActive && live.runStartedAt !== undefined ? { runStartedAt: live.runStartedAt } : {}),
       ...(liveActive && live.pendingAskSince !== undefined ? { pendingAskSince: live.pendingAskSince } : {}),

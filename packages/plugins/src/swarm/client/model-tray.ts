@@ -8,7 +8,6 @@ import {
   isMemberInFlight,
   isPlainObject,
   postDigestLine,
-  sortBoardMembersForDisplay,
   type BoardMemberView,
   type BoardViewDoc,
 } from './board-model.ts'
@@ -55,12 +54,18 @@ export interface SwarmTraySummary {
   activeCount: number
 }
 
+function sortInFlightMembersById<T extends BoardMemberView>(members: readonly T[]): T[] {
+  return [...members].sort(
+    (a, b) => a.conversationId - b.conversationId || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+  )
+}
+
 export function buildSwarmTraySummary(
   view: BoardViewDoc,
   conversations: ReadonlyArray<ConversationSummary>,
 ): SwarmTraySummary {
   const summaryById = new Map(conversations.map((c) => [c.id, c]))
-  const items: SwarmTrayItem[] = sortBoardMembersForDisplay(view.members.filter(isMemberInFlight)).map((member) => {
+  const items: SwarmTrayItem[] = sortInFlightMembersById(view.members.filter(isMemberInFlight)).map((member) => {
     const summary = summaryById.get(member.conversationId)
     const doing = summary?.doing?.trim() || undefined
     return {

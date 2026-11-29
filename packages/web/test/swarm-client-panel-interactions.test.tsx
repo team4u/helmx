@@ -1201,4 +1201,43 @@ describe('swarm-client-panel-interactions', () => {
     }
     h.resetDefaultStubs()
   })
+
+  test('SwarmWorkbenchPanel：成员缺省 board.model 时回退 conversation.model，空白模型不渲染空徽章', { timeout: 60_000 }, async () => {
+    const base = boardViewFixture()
+    const members = (base.members as Array<Record<string, unknown>>).map((m) => {
+      const next = { ...m }
+      delete next['model']
+      return next
+    })
+    const fallbackBoard = boardViewFixture({ members })
+    h.setStubState({
+      docs: { index: coordinatorIndexFixture(), 'board-badges': { byConversation: {} } },
+      sessionDocs: { 'builtin:swarm/board-view/50': fallbackBoard },
+    })
+
+    const spy = h.makeSpyCtx({ conversationId: 50, locale: 'zh-CN' })
+    const panel = await h.mount(
+      spy,
+      e(h.components.SwarmWorkbenchPanel, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }),
+      [
+        convSummary(50, '主控协同任务', { tags: ['swarm-coordinator'] }),
+        convSummary(51, 'author 工作区', { tags: ['swarm-worker'], status: 'working', model: 'google/gemini-2.5-pro' }),
+        convSummary(52, 'verifier 审阅', { tags: ['swarm-worker'], model: '   ' }),
+      ],
+    )
+    try {
+      const rows = [...panel.host.querySelectorAll('.sw-panel-member-item')]
+      assert.equal(rows.length, 2)
+      // verifier 排前且 conversation.model 为空白 -> 不渲染空模型徽章
+      assert.ok(rows[0]!.querySelector('.sw-panel-member-model') === null, '空白模型绝不渲染空徽章')
+      // author 缺省 member.model 时回退 summary.model
+      const authorBadge = rows[1]!.querySelector('.sw-panel-member-model')
+      assert.ok(authorBadge !== null, '缺失 member.model 时回退 conversation.model')
+      assert.equal(authorBadge.textContent, 'gemini-2.5-pro')
+      assert.equal(authorBadge.getAttribute('title'), 'google/gemini-2.5-pro')
+    } finally {
+      panel.unmount()
+    }
+    h.resetDefaultStubs()
+  })
 })

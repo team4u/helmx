@@ -501,4 +501,112 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
       await close()
     }
   })
+
+  it('adoptInitial with pre-existing live.run and missing runStartedAt restores runStartedAt from helmx.input createdAt and accumulates runDurationMs on settle', { timeout: 60_000 }, async () => {
+    const dir = join(root, `recover-start-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+    const inputCreatedAt = Date.now() - 5_000
+    let convId = 0
+
+    // Phase 1: create an in-flight run persisted in SQLite while store meta has runStartedAt === undefined.
+    {
+      const database = await openHelmxDatabase(dir)
+      const store = new HelmxStore(database)
+      await store.load()
+      const { models, faux } = makeFauxModels()
+      const harness = await Harness.open(
+        database.storage,
+        { models: () => models, registry: createRegistry() },
+        BACKGROUND_CONTEXT,
+      )
+      harness.resume()
+      const conv = await harness.createConversation(
+        { ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } },
+        BACKGROUND_CONTEXT,
+      )
+      convId = conv.id as number
+      store.upsertConv(convMeta(convId))
+      await store.flushPublic()
+
+      let resolveEntered = () => {}
+      const entered = new Promise<void>((resolve) => {
+        resolveEntered = resolve
+      })
+      const neverSettles = new Promise<ReturnType<typeof fauxAssistantMessage>>(() => {})
+      faux.setResponses([
+        async () => {
+          resolveEntered()
+          return await neverSettles
+        },
+      ])
+      await conv.submit(
+        {
+          type: 'input',
+          content: 'recover active run timing',
+          entry: {
+            kind: 'helmx.input',
+            data: { id: 'recover-timing-1', text: 'recover active run timing', origin: 'human', createdAt: inputCreatedAt },
+          },
+          requestId: 'recover-timing-1',
+        },
+        BACKGROUND_CONTEXT,
+      )
+      await entered
+      await store.close()
+      await database.close()
+    }
+
+    // Phase 2: reopen without runStartedAt in SQLite; adoptInitial must backfill runStartedAt from helmx.input.createdAt.
+    {
+      const database = await openHelmxDatabase(dir)
+      const store = new HelmxStore(database)
+      await store.load()
+      assert.equal(store.getConv(convId)?.runStartedAt, undefined, 'precondition: SQLite meta lacks runStartedAt')
+      const { models, faux } = makeFauxModels()
+      const harness = await Harness.open(
+        database.storage,
+        { models: () => models, registry: createRegistry() },
+        BACKGROUND_CONTEXT,
+      )
+      const settled: SettlementRecord[] = []
+      const tracker = new ConversationTracker({
+        harness,
+        store,
+        events: {
+          onSummaryChanged: () => {},
+          onInputCommitted: () => {},
+          onAssistantText: () => {},
+          onTurnSettled: (payload, inputs) => {
+            settled.push({
+              outcome: payload.outcome,
+              error: payload.error,
+              inputIds: inputs.map((i) => i.id),
+              settledAt: payload.settledAt,
+              conversation: payload.conversation,
+            })
+          },
+        },
+      })
+      try {
+        await tracker.observe(convId)
+        assert.equal(store.getConv(convId)?.runStartedAt, inputCreatedAt, 'adoptInitial must backfill runStartedAt from helmx.input.createdAt')
+        assert.equal(tracker.summaryOf(convId).runStartedAt, inputCreatedAt)
+
+        faux.setResponses([fauxAssistantMessage('recovered answer')])
+        harness.resume()
+        await harness.waitForIdle(BACKGROUND_CONTEXT)
+        await waitFor(() => settled.length >= 1)
+
+        const rec = settled[0]!
+        assert.equal(rec.conversation.runStartedAt, undefined)
+        assert.equal(rec.conversation.runDurationMs, rec.settledAt - inputCreatedAt)
+        assert.ok((rec.conversation.runDurationMs ?? 0) >= 4_500, `expected recovered elapsed >= 4500ms, got ${rec.conversation.runDurationMs}`)
+        assert.equal(store.getConv(convId)?.runStartedAt, undefined)
+      } finally {
+        tracker.stopObserving(convId)
+        await harness.close(BACKGROUND_CONTEXT)
+        await store.close()
+        await database.close()
+      }
+    }
+  })
 })

@@ -22,11 +22,15 @@ export function parseStructuredOutput(text: string, compiled: CompiledSchema | u
 export function applyExecutionToNode(
   node: WorkflowNodeState,
   info: AgentExecutionInfo | JournalAgentExecution,
+  resolvedModel?: string,
 ): void {
   if (info.nodeId !== undefined) node.nodeId = info.nodeId
   if (info.conversationId !== undefined) node.conversationId = info.conversationId
   if (info.executionId !== undefined) node.executionId = info.executionId
   if (info.effectiveCwd !== undefined) node.effectiveCwd = info.effectiveCwd
+  if (resolvedModel !== undefined && resolvedModel.trim() !== '') {
+    node.model = resolvedModel.trim()
+  }
   if ('meta' in info && info.meta !== undefined) {
     const wt = extractWorktreeExecutionMeta(info)
     if (wt.worktree !== undefined) node.worktree = wt.worktree
@@ -47,10 +51,11 @@ export function recordCompletedLabel(
  * live conversation handle, the `resumeRef` to continue it (a replayed-only child carries `replayed` instead).
  */
 export function completedChildOf(
-  cfg: Pick<ResolvedAgentCallConfig, 'agentId' | 'label' | 'agentType' | 'workflowRootPath' | 'model' | 'isolation'>,
+  cfg: Pick<ResolvedAgentCallConfig, 'agentId' | 'label' | 'agentType' | 'workflowRootPath' | 'model' | 'isolation' | 'node'>,
   handle: { resumeRef?: string; replayed?: true } = {},
 ): CompletedChild {
-  const { agentId, label, agentType, workflowRootPath, model, isolation } = cfg
+  const { agentId, label, agentType, workflowRootPath, isolation, node } = cfg
+  const model = node.model ?? cfg.model
   return {
     agentId,
     label,

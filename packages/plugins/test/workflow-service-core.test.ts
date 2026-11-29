@@ -1230,3 +1230,69 @@ test('onRunSettled 失败先脱敏再写入 stderr sink，绝不向 stderr 泄�
   assert.equal(finalSummary.error?.includes('SUPER_SECRET_TOKEN'), false)
   assert.match(finalSummary.error ?? '', /\[REDACTED\]/)
 })
+
+test('DSL agent() 未显式指定 opts.model 时由 onResolved 回填子会话真实模型，并在结算与 checkpoint 重放中持久保留', timeout, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-node-model-'))
+  const kv = createMemoryKvStore<RunHeader>()
+  const convModels = new Map<number, string>([
+    [5, 'openai/parent-default'],
+    [101, 'anthropic/claude-sonnet-4-5'],
+  ])
+  let shouldFailStep2 = true
+  let spawnCalls = 0
+  const host: WorkflowServiceHost = {
+    spawnAgent: async (req) => {
+      spawnCalls += 1
+      if (req.prompt === 'step1') {
+        req.onResolved?.({ conversationId: 101 })
+        return 'ok-step1'
+      }
+      if (shouldFailStep2) {
+        shouldFailStep2 = false
+        throw new Error('step2 transient failure')
+      }
+      req.onResolved?.({ conversationId: 102 })
+      return 'ok-step2'
+    },
+    invokeAction: async () => ({}),
+    listActions: () => [],
+    getConversation: (id) => ({
+      ...makeParentSummary(id, dir),
+      model: convModels.get(id) ?? 'google/gemini-2.5-pro',
+    }),
+    abortConversationGuarded: async () => {},
+    emitEvent: () => {},
+  }
+  const svc = new WorkflowService({ dataDir: dir, kv, host })
+  t.after(async () => {
+    await svc.close()
+    rmSync(dir, { recursive: true, force: true })
+  }, { timeout: 60_000 })
+
+  const script =
+    'export const meta = { name: "persist-node-model", description: "d" }\n' +
+    'const a = await agent("step1", { label: "s1" })\n' +
+    'const b = await agent("step2", { label: "s2", model: "tier/pro" })\n' +
+    'if (b === null) throw new Error("step2 failed")\n' +
+    'return [a, b]'
+
+  const first = await svc.run({ conversationId: 5, script })
+  await svc.wait(first.id)
+  const firstSummary = svc.getRun(first.id)
+  assert.equal(firstSummary.status, 'failed')
+  assert.match(firstSummary.error ?? '', /step2 failed/)
+  assert.equal(firstSummary.nodes?.[0]?.model, 'anthropic/claude-sonnet-4-5', '无 opts.model 的节点必须写入子会话解析模型')
+  assert.equal(firstSummary.nodes?.[1]?.model, 'tier/pro', 'spawn 失败保留请求的 tier/pro 模型')
+  assert.equal(spawnCalls, 2)
+
+  // 从断点重放：step1 命中缓存且保留 anthropic/claude-sonnet-4-5（不重新 spawn）；step2 实时解析为 google/gemini-2.5-pro
+  const replayed = await svc.run({ resumeFromRunId: first.id })
+  const finalVal = await svc.wait(replayed.id)
+  assert.deepEqual(finalVal, ['ok-step1', 'ok-step2'])
+  assert.equal(spawnCalls, 3, 'step1 命中缓存不得重复 spawn')
+  const replayedSummary = svc.getRun(replayed.id)
+  assert.equal(replayedSummary.nodes?.[0]?.cached, true)
+  assert.equal(replayedSummary.nodes?.[0]?.model, 'anthropic/claude-sonnet-4-5', '重放缓存节点必须保留解析后的真实模型')
+  assert.equal(replayedSummary.nodes?.[1]?.model, 'google/gemini-2.5-pro', '恢复节点落盘解析后的具体模型')
+  assert.equal(kv.get(replayed.id)?.nodes?.[0]?.model, 'anthropic/claude-sonnet-4-5')
+})

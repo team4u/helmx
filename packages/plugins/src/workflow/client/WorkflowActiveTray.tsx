@@ -106,7 +106,10 @@ function ActiveTrayInner(props: {
 
   const hasBlocked = summary.blockedCount > 0
   const singleItem = summary.items.length === 1 ? summary.items[0] : undefined
-  const headlineItem = singleItem ?? summary.items.find((i) => i.activityConversationId !== undefined)
+  const headlineItem =
+    singleItem ??
+    summary.items.find((i) => i.isBlocked && i.activityConversationId !== undefined) ??
+    summary.items.find((i) => i.activityConversationId !== undefined)
 
   const trayElapsed =
     hasBlocked && nowMs !== undefined && summary.earliestPendingAskSince !== undefined
@@ -159,7 +162,6 @@ function ActiveTrayInner(props: {
         status={executionLightStatus(item.isBlocked ? 'blocked' : 'working')}
         statusLabel={statusLabel(item.isBlocked ? 'blocked' : 'working', locale)}
         title={item.title}
-        idText={item.conversationId !== undefined && !item.isFallbackTitle ? `#${item.conversationId}` : undefined}
         badge={
           item.progress !== undefined ? (
             <Badge tone="neutral" className="dock-tray-badge tabular-nums">
@@ -167,7 +169,13 @@ function ActiveTrayInner(props: {
             </Badge>
           ) : undefined
         }
-        elapsed={itemElapsed}
+        elapsed={
+          waitingMs !== undefined && itemElapsed !== undefined ? (
+            <span className="dock-tray-elapsed dock-tray-elapsed-warn tabular-nums">{itemElapsed}</span>
+          ) : (
+            itemElapsed
+          )
+        }
         live={
           <ActiveTrayLiveLine
             conversationId={item.activityConversationId ?? item.conversationId}

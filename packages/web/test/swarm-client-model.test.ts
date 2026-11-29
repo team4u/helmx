@@ -18,6 +18,7 @@ import {
   postDigestLine,
 } from '../../plugins/src/swarm/client/board-model.js'
 import { linkifyPostRefs } from '../../plugins/src/swarm/client/model-post-nav.js'
+import { buildSwarmTraySummary } from '../../plugins/src/swarm/client/model-tray.js'
 import {
   resolveGroupTimingView,
   resolvePanelMemberTimingView,
@@ -446,5 +447,58 @@ describe('swarm-client-model', () => {
 
     const postNegativeFallback = resolvePostTimeDisplay(T0 - 5_000, T0)
     assert.equal(postNegativeFallback?.label, postNegativeFallback?.fullTimestamp, '负偏移回退紧凑时刻')
+  })
+
+  test('buildSwarmTraySummary：在途成员严格按 conversationId 升序固定，不因 blocked/working 或名字字典序跳动', { timeout: 60_000 }, () => {
+    const view = parseBoardView(
+      boardViewFixture({
+        members: [
+          {
+            ...(boardViewFixture().members as Array<Record<string, unknown>>)[0]!,
+            name: 'worker-10',
+            conversationId: 102,
+            liveState: 'blocked',
+          },
+          {
+            ...(boardViewFixture().members as Array<Record<string, unknown>>)[1]!,
+            name: 'worker-2',
+            conversationId: 101,
+            liveState: 'working',
+          },
+          {
+            ...(boardViewFixture().members as Array<Record<string, unknown>>)[0]!,
+            name: 'worker-3',
+            conversationId: 103,
+            liveState: 'working',
+          },
+        ],
+        activeWorkingMembers: ['worker-10', 'worker-2', 'worker-3'],
+      }),
+    )!
+
+    const summary1 = buildSwarmTraySummary(view, [])
+    assert.deepEqual(
+      summary1.items.map((i) => [i.name, i.conversationId]),
+      [
+        ['worker-2', 101],
+        ['worker-10', 102],
+        ['worker-3', 103],
+      ],
+      '托盘应按 conversationId 数字升序固定，不因 blocked 置顶或 worker-10 字典序前移',
+    )
+
+    // 翻转状态后顺序仍保持一致
+    const flipped = {
+      ...view,
+      members: view.members.map((m) => ({
+        ...m,
+        liveState: m.conversationId === 103 ? ('blocked' as const) : ('working' as const),
+      })),
+    }
+    const summary2 = buildSwarmTraySummary(flipped, [])
+    assert.deepEqual(
+      summary2.items.map((i) => i.conversationId),
+      [101, 102, 103],
+    )
   })
 })

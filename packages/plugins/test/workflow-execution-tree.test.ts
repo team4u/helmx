@@ -359,3 +359,98 @@ test('buildActiveTraySummary：一级进度口径、blocked 优先定位审批�
   assert.equal(settledParent.items[0]!.doing, undefined, '自身 settled 时不得泄漏旧 doing')
   assert.equal(settledParent.items[0]!.activityConversationId, 21)
 })
+
+test('buildActiveTraySummary：按固定 ID 升序排列不随状态/updatedAt 跳动、兜底标题去 #ID 与 startedAt 跳过 0 回退', { timeout: 60_000 }, () => {
+  const rootConv = summary(1, 'working')
+  const conv11 = summary(11, 'working', 1, { title: '子任务 A', updatedAt: 1_000, createdAt: 100 })
+  const conv12 = summary(12, 'working', 1, { title: '子任务 B', updatedAt: 9_000, createdAt: 200 })
+  const conv13 = summary(13, 'blocked', 1, { title: '子任务 C', updatedAt: 5_000, createdAt: 300, pendingAskCount: 1, pendingAskSince: 4_000 })
+
+  const r11 = subagentRun('wf_zz11', 1, 11, 'running', { createdAt: 1_000, updatedAt: 1_000 })
+  const r12 = subagentRun('wf_aa12', 1, 12, 'running', { createdAt: 2_000, updatedAt: 9_000 })
+  const r13 = subagentRun('wf_mm13', 1, 13, 'running', { createdAt: 3_000, updatedAt: 5_000 })
+
+  const ordered = m.buildActiveTraySummary({
+    rootConversationId: 1,
+    conversations: [rootConv, conv13, conv11, conv12],
+    runs: [r13, r12, r11],
+  })
+  assert.deepEqual(ordered.items.map((i) => i.conversationId), [11, 12, 13], '应纯按 conversationId 升序，不因 blocked 或 updatedAt 跳动')
+
+  // 后续 conv11 更新时间戳、conv12 转为 blocked，顺序依然固定为 [11, 12, 13]
+  const afterFlip = m.buildActiveTraySummary({
+    rootConversationId: 1,
+    conversations: [
+      rootConv,
+      { ...conv11, updatedAt: 99_000 },
+      { ...conv12, status: 'blocked', pendingAskCount: 1, pendingAskSince: 6_000, updatedAt: 10_000 },
+      { ...conv13, status: 'working', pendingAskCount: 0, pendingAskSince: undefined, updatedAt: 12_000 },
+    ],
+    runs: [
+      { ...r13, updatedAt: 12_000 },
+      { ...r12, updatedAt: 10_000 },
+      { ...r11, updatedAt: 99_000 },
+    ],
+  })
+  assert.deepEqual(afterFlip.items.map((i) => i.conversationId), [11, 12, 13])
+
+  // 混合工作流（createdAt: 1000）与较晚子代理（createdAt: 5000）：未认领会话前和认领 #15 后顺序不变
+  const wfOlder = run({ id: 'wf_dsl_1', kind: 'workflow', name: '早启动工作流', conversationId: 1, status: 'running', createdAt: 1_000, updatedAt: 1_000, nodes: [] })
+  const subUnclaimed = run({ id: 'wf_sub_15', kind: 'subagent', name: '晚启动子代理', conversationId: 1, status: 'running', createdAt: 5_000, updatedAt: 5_000, nodes: [{ id: 's0', kind: 'agent', status: 'running', startedAt: 5_000 }] })
+  const beforeClaim = m.buildActiveTraySummary({
+    rootConversationId: 1,
+    conversations: [rootConv],
+    runs: [subUnclaimed, wfOlder],
+  })
+  assert.deepEqual(beforeClaim.items.map((i) => i.runId), ['wf_dsl_1', 'wf_sub_15'])
+
+  const conv15 = summary(15, 'working', 1, { title: '晚启动子代理', createdAt: 5_000 })
+  const subClaimed = subagentRun('wf_sub_15', 1, 15, 'running', { createdAt: 5_000, updatedAt: 8_000 })
+  const afterClaim = m.buildActiveTraySummary({
+    rootConversationId: 1,
+    conversations: [rootConv, conv15],
+    runs: [subClaimed, wfOlder],
+  })
+  assert.deepEqual(afterClaim.items.map((i) => i.runId), ['wf_dsl_1', 'wf_sub_15'], '拿到 conversationId 后相对工作流不跳位')
+
+  // 兜底标题不暴露 #ID，且 run.createdAt=0 跳过 0 正确回退到 node.startedAt / summary.runStartedAt / summary.createdAt
+  const convNoTitle = summary(21, 'working', 1, { title: '子会话 21', createdAt: 12_000 })
+  const zeroCreatedRun = run({
+    id: 'wf_zero_21',
+    kind: 'subagent',
+    name: 'subagent',
+    conversationId: 1,
+    status: 'running',
+    createdAt: 0,
+    updatedAt: 12_500,
+    nodes: [node({ id: 's0', kind: 'agent', status: 'running', conversationId: 21, startedAt: 11_500 })],
+  })
+  const fallbackZh = m.buildActiveTraySummary(
+    { rootConversationId: 1, conversations: [rootConv, convNoTitle], runs: [zeroCreatedRun] },
+    'zh-CN',
+  )
+  assert.equal(fallbackZh.items[0]!.title, '子代理', '兜底标题不得暴露 #21')
+  assert.equal(fallbackZh.items[0]!.startedAt, 11_500, 'createdAt=0 时应跳过 0 并回退到 node.startedAt')
+
+  const fallbackEn = m.buildActiveTraySummary(
+    {
+      rootConversationId: 1,
+      conversations: [rootConv, summary(22, 'working', 1, { title: 'subagent #22', runStartedAt: 13_000, createdAt: 12_800 })],
+      runs: [
+        run({
+          id: 'wf_zero_22',
+          kind: 'subagent',
+          name: 'subagent',
+          conversationId: 1,
+          status: 'running',
+          createdAt: 0,
+          updatedAt: 13_500,
+          nodes: [node({ id: 's0', kind: 'agent', status: 'running', conversationId: 22 })],
+        }),
+      ],
+    },
+    'en',
+  )
+  assert.equal(fallbackEn.items[0]!.title, 'Subagent')
+  assert.equal(fallbackEn.items[0]!.startedAt, 13_000, 'node.startedAt 缺失时应回退到 summary.runStartedAt')
+})

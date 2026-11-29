@@ -1,7 +1,8 @@
 /**
  * Active tray projection & worktree badge display helpers.
  */
-import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
+import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
+import { COPY } from './copy.js'
 import { buildExecutionTree, type BuildExecutionTreeInput } from './execution-tree.js'
 import {
   resolveNodeTitle,
@@ -94,12 +95,65 @@ export function isManagedWorktree(worktree: {
   return isManagedSpawnBranch(worktree.branch)
 }
 
+function firstPositiveTimestamp(...values: Array<number | undefined>): number | undefined {
+  for (const v of values) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
+  }
+  return undefined
+}
+
+function earliestStartedAtOf(node: ExecutionNode): number | undefined {
+  const direct = firstPositiveTimestamp(
+    node.run?.createdAt,
+    node.runNode?.startedAt,
+    node.summary?.runStartedAt,
+    node.summary?.createdAt,
+  )
+  if (direct !== undefined) return direct
+  let min: number | undefined
+  for (const child of node.children) {
+    const ts = earliestStartedAtOf(child)
+    if (ts !== undefined && (min === undefined || ts < min)) min = ts
+  }
+  return min
+}
+
+function creationAnchorOf(node: ExecutionNode): number {
+  return (
+    firstPositiveTimestamp(
+      node.summary?.createdAt,
+      node.run?.createdAt,
+      node.runNode?.startedAt,
+    ) ?? 0
+  )
+}
+
+/**
+ * 托盘固定排序：
+ * - 双方均绑定 conversationId 时纯按 conversationId 升序（旧子代理被 resume 也不挪位）；
+ * - 任一方无 conversationId（如 DSL 工作流或尚未认领会话的在途 run）时按不可变创建时间升序，
+ *   同毫秒按 runId / key 兜底，避免未认领 run 拿到 conversationId 后相对工作流跳位。
+ */
+function compareTrayNodes(a: ExecutionNode, b: ExecutionNode): number {
+  if (a.conversationId !== undefined && b.conversationId !== undefined) {
+    if (a.conversationId !== b.conversationId) return a.conversationId - b.conversationId
+  } else {
+    const aCreated = creationAnchorOf(a)
+    const bCreated = creationAnchorOf(b)
+    if (aCreated !== bCreated) return aCreated - bCreated
+  }
+  const aId = a.run?.id ?? a.key
+  const bId = b.run?.id ?? b.key
+  if (aId !== bId) return aId < bId ? -1 : 1
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+}
+
 export function buildActiveTraySummary(
   input: BuildExecutionTreeInput,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): ActiveTraySummary {
   const tree = buildExecutionTree(input)
-  const activeNodes = tree.filter(isActiveNode)
+  const activeNodes = tree.filter(isActiveNode).sort(compareTrayNodes)
   if (activeNodes.length === 0) {
     return { items: [], activeCount: 0, runningCount: 0, blockedCount: 0 }
   }
@@ -115,8 +169,8 @@ export function buildActiveTraySummary(
     if (isBlocked) blockedCount++
     if (isWorking) runningCount++
 
-    const startedAt = node.run?.createdAt ?? node.runNode?.startedAt ?? node.summary?.runStartedAt
-    if (startedAt !== undefined && startedAt > 0 && (earliestStartedAt === undefined || startedAt < earliestStartedAt)) {
+    const startedAt = earliestStartedAtOf(node)
+    if (startedAt !== undefined && (earliestStartedAt === undefined || startedAt < earliestStartedAt)) {
       earliestStartedAt = startedAt
     }
     const pendingAskSince = isBlocked ? earliestPendingAskOf(node) : undefined
@@ -134,6 +188,10 @@ export function buildActiveTraySummary(
       },
       locale,
     )
+    const title =
+      resolvedTitle.isFallback && node.kind === 'agent'
+        ? resolveLocalizedText(COPY.subagentLabel, locale)
+        : resolvedTitle.text
 
     const runNodes = node.kind === 'workflow' ? node.run?.nodes : undefined
     const progress =
@@ -161,7 +219,7 @@ export function buildActiveTraySummary(
     return {
       key: node.key,
       kind: node.kind,
-      title: resolvedTitle.text,
+      title,
       isFallbackTitle: resolvedTitle.isFallback,
       status: isBlocked ? 'blocked' : isWorking ? 'working' : node.aggregated.status,
       isWorking,
@@ -171,7 +229,7 @@ export function buildActiveTraySummary(
       ...(node.run !== undefined ? { runId: node.run.id } : {}),
       ...(progress !== undefined ? { progress } : {}),
       ...(doing !== undefined ? { doing } : {}),
-      ...(startedAt !== undefined && startedAt > 0 ? { startedAt } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
       ...(pendingAskSince !== undefined ? { pendingAskSince } : {}),
       canAbort: node.run?.status === 'running',
     }

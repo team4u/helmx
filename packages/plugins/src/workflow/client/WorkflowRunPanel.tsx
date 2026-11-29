@@ -5,7 +5,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { ConversationSummary, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
@@ -27,6 +27,7 @@ import {
 } from '@helmx/ui'
 import {
   MarkdownView,
+  formatModelShortName,
   useConversations,
   usePluginAction,
   usePluginContext,
@@ -60,11 +61,14 @@ import {
   extractWorkflowLogs,
   listResumableFailedRuns,
   resolveRunDisplayName,
+  resolveRunModels,
   statusFromRun,
   type ExecutionNode,
 } from './execution-model.js'
 import { useInspectedRun, useWorkflowRunsDoc } from './hooks.js'
 import { asPlainRecord, parseResumeFailedResult, parseWorkflowArgsInput, stringifyPretty, summarizeJsonPreview } from './parsers.js'
+
+const MAX_RUN_MODEL_BADGES = 3
 
 function nodeMatchesRunId(node: ExecutionNode, targetRunId: string): boolean {
   if (node.run?.id === targetRunId) return true
@@ -128,6 +132,7 @@ function RunResultBody(props: {
 interface WorkflowRunCardProps {
   run: WorkflowRunSummary
   childNodes: ReadonlyArray<ExecutionNode>
+  conversationsById: ReadonlyMap<number, ConversationSummary>
   open: boolean
   onToggle: () => void
   resultOpen: boolean
@@ -138,7 +143,7 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const { run, childNodes, open, onToggle, resultOpen, onToggleResult } = props
+  const { run, childNodes, conversationsById, open, onToggle, resultOpen, onToggleResult } = props
   const bodyId = useId()
 
   // Lazy full `inspect` only when the user expands a slimmed result (zero unnecessary requests on mount).
@@ -176,6 +181,9 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
   const sections = useMemo(() => buildWorkflowPhaseSections(displayRun, locale), [displayRun, locale])
   const logs = useMemo(() => extractWorkflowLogs(displayRun), [displayRun])
   const displayName = resolveRunDisplayName(displayRun)
+  const runModels = useMemo(() => resolveRunModels(displayRun, conversationsById), [displayRun, conversationsById])
+  const visibleRunModels = runModels.slice(0, MAX_RUN_MODEL_BADGES)
+  const hiddenRunModels = runModels.slice(MAX_RUN_MODEL_BADGES)
   const totalNodes = displayRun.nodes?.length ?? 0
   const doneNodes = displayRun.nodes?.filter((n) => n.status === 'done').length ?? 0
   const canResume = canResumeWorkflowRun(displayRun)
@@ -231,6 +239,9 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
     if (displayRun.savedName) {
       items.push({ key: t(COPY.runKvSavedDef), value: <span className="mono">{displayRun.savedName}</span> })
     }
+    if (runModels.length > 0) {
+      items.push({ key: t(COPY.nodeKvModel), value: <span className="mono">{runModels.join(', ')}</span> })
+    }
     if (displayRun.replayedFrom) {
       items.push({ key: t(COPY.runKvSourceRun), value: <span className="mono">{displayRun.replayedFrom}</span> })
     }
@@ -238,11 +249,12 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
       items.push({ key: t(COPY.runKvResumedBy), value: <span className="mono">{displayRun.resumedByRunId}</span> })
     }
     return items
-  }, [displayRun, locale])
+  }, [displayRun, runModels, locale])
 
   return (
     <div className={`wf-run-card${effectiveStatus === 'error' ? ' wf-run-card-error' : ''}`}>
-      <div className="wf-run-head">
+      <div className="wf-run-header">
+        <div className="wf-run-head">
         <button
           type="button"
           className="wf-run-toggle"
@@ -343,6 +355,21 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
             </PopoverRoot>
           ) : null}
         </div>
+        </div>
+        {runModels.length > 0 ? (
+          <div className="wf-run-meta">
+            {visibleRunModels.map((model) => (
+              <Badge key={model} tone="neutral" mono className="wf-model-badge" title={model}>
+                {formatModelShortName(model)}
+              </Badge>
+            ))}
+            {hiddenRunModels.length > 0 ? (
+              <Badge tone="neutral" className="tabular-nums" title={hiddenRunModels.join('\n')}>
+                {`+${hiddenRunModels.length}`}
+              </Badge>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div id={bodyId} hidden={!open}>
@@ -464,6 +491,7 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
         : [],
     [conversationId, conversations, runs],
   )
+  const conversationsById = useMemo(() => new Map(conversations.map((c) => [c.id, c])), [conversations])
 
   useEffect(() => {
     if (conversationId === undefined || focusedRunId === undefined) return
@@ -572,6 +600,7 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
                   <WorkflowRunCard
                     run={run}
                     childNodes={node.children}
+                    conversationsById={conversationsById}
                     open={openRunIds[run.id] ?? (focusedRunId !== undefined ? isFocused : idx === 0 || run.status === 'running')}
                     onToggle={() => {
                       const def = focusedRunId !== undefined ? isFocused : idx === 0 || run.status === 'running'

@@ -151,14 +151,32 @@
   border-color: color-mix(in srgb, var(--err) 45%, var(--border));
 }
 
+.wf-run-header {
+  background: var(--bg-subtle);
+  min-width: 0;
+}
+
 .wf-run-head {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 8px 10px;
-  background: var(--bg-subtle);
   min-width: 0;
   overflow: hidden;
+}
+
+.wf-run-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: -2px;
+  padding: 0 10px 8px 28px;
+  min-width: 0;
+}
+
+.wf-model-badge {
+  max-width: 140px;
 }
 
 .wf-run-toggle {
