@@ -131,7 +131,6 @@ Hub 运行文件默认放在 `~/.helmx-hub`，会话、凭据和插件数据默�
 | `HELMX_HUB_UPDATE_INTERVAL_MS` | Hub 进程内更新检查器的检查间隔毫秒数，默认 900000（15 分钟）；`0` 关闭后台静默备包。 |
 | `HELMX_HUB_UPDATE_TAG` | Hub 进程内更新检查器跟随的 npm dist-tag，默认 `latest`，预发布通道 `beta`。 |
 | `VITE_HOST` | Web 开发服务器的监听地址，默认 `0.0.0.0`。 |
-| `HERDR_SOCKET_PATH` | 覆盖 Herdr 的本机 socket 或命名管道路径。 |
 
 ## 凭据存放在哪里
 

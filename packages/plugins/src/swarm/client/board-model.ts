@@ -26,7 +26,6 @@ export interface BoardReportReceiptMeta {
   truncatedPostsCount?: number
   activeWorkingMembers: string[]
   idleCatchup?: boolean
-  createdAt?: number
 }
 export interface BoardWakeupReceiptMeta {
   renderer?: string
@@ -37,7 +36,6 @@ export interface BoardWakeupReceiptMeta {
   postCount?: number
   posts: BoardReceiptPost[]
   truncatedPostsCount?: number
-  createdAt?: number
 }
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -255,17 +253,9 @@ function parseReceiptBaseMeta(props: TimelineRendererProps): {
   postCount?: number
   posts: BoardReceiptPost[]
   truncatedPostsCount?: number
-  createdAt?: number
 } {
   const data = isPlainObject(props.entry.data) ? props.entry.data : undefined
   const meta = data && isPlainObject(data['meta']) ? data['meta'] : undefined
-  const rawCreatedAt = data?.['createdAt']
-  const createdAt =
-    isFinNum(rawCreatedAt) && rawCreatedAt > 0
-      ? rawCreatedAt
-      : isFinNum(props.entry.createdAt) && props.entry.createdAt > 0
-        ? props.entry.createdAt
-        : undefined
   const posts: BoardReceiptPost[] = []
   if (Array.isArray(meta?.['posts'])) {
     for (const item of meta['posts']) {
@@ -288,7 +278,6 @@ function parseReceiptBaseMeta(props: TimelineRendererProps): {
     ...(postCount !== undefined ? { postCount } : {}),
     posts,
     ...(truncatedPostsCount !== undefined ? { truncatedPostsCount } : {}),
-    ...(createdAt !== undefined ? { createdAt } : {}),
   }
 }
 
@@ -344,14 +333,6 @@ export function resolveNonDefaultWakeBadge(post: Pick<BoardPost, 'kind' | 'wake'
   if (post.kind === 'comment' && post.wake === true) return 'woke'
   if (post.kind !== 'comment' && post.kind !== 'stall' && post.wake === false) return 'silent'
   return undefined
-}
-
-export function formatReceiptSeqRange(fromSeq?: number, toSeq?: number): string | undefined {
-  const from = isPosInt(fromSeq) ? fromSeq : undefined
-  const to = isPosInt(toSeq) ? toSeq : undefined
-  if (from !== undefined && to !== undefined && from !== to) return `#${from}..#${to}`
-  const focus = to ?? from
-  return focus !== undefined ? `#${focus}` : undefined
 }
 
 export interface ConversationBoardLink {
