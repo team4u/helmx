@@ -9,7 +9,9 @@
  * - Invalid return shapes throw `invalid_hook_result`; exceptions wrap as `hook_execution_failed`.
  */
 import {
+  CONVERSATION_STATUSES,
   HelmxError,
+  isConversationStatus,
   type AgentSpawnRequest,
   type BeforeTurnHookPayload,
   type HookHandler,
@@ -104,9 +106,7 @@ function checkConversationSummary(v: unknown): string | null {
     (v.runtimeModelOverride === undefined || typeof v.runtimeModelOverride === 'boolean'
       ? null
       : 'field runtimeModelOverride must be a boolean if present') ??
-    (['working', 'blocked', 'done', 'idle', 'error'].includes(String(v.status))
-      ? null
-      : 'field status must be one of working|blocked|done|idle|error') ??
+    (isConversationStatus(v.status) ? null : `field status must be one of ${CONVERSATION_STATUSES.join('|')}`) ??
     reqNonNegativeInt(v, 'stateChangeSeq') ??
     reqNonNegativeInt(v, 'completionSeq') ??
     (typeof v.unread === 'boolean' ? null : 'field unread must be a boolean') ??

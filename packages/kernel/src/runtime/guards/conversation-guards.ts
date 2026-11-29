@@ -14,18 +14,17 @@
  * - Search query/option validation and list filter normalization shared across HTTP and core actions.
  */
 import {
+  CONVERSATION_STATUSES,
   HelmxError,
+  isConversationStatus,
   type ConversationListFilter,
   type ConversationOwnership,
   type ConversationSearchOptions,
-  type ConversationStatus,
   type ConversationSummary,
   type GuardedMutationExpectation,
   type PluginActionContext,
 } from '@helmx/protocol'
 import { parseSearchTerms, validateSearchOptions } from '../fts-search.js'
-
-const VALID_CONVERSATION_STATUSES = new Set<string>(['working', 'blocked', 'done', 'idle', 'error'])
 
 export interface ConversationGuardDeps {
   readonly ownership: { getOwnership(conversationId: number): ConversationOwnership }
@@ -297,8 +296,9 @@ export function normalizeConversationSearchInput(
 export function normalizeConversationListFilter(
   input: ConversationListQueryInput,
 ): ConversationListFilter {
-  if (input.status !== undefined && !VALID_CONVERSATION_STATUSES.has(input.status)) {
-    throw new HelmxError('validation_error', 'status must be working|blocked|done|idle|error', 400)
+  const status = input.status
+  if (status !== undefined && !isConversationStatus(status)) {
+    throw new HelmxError('validation_error', `status must be ${CONVERSATION_STATUSES.join('|')}`, 400)
   }
   if (input.ownedBy !== undefined && input.ownedBy !== 'human' && input.ownedBy !== 'helmx') {
     throw new HelmxError('validation_error', 'ownedBy must be human|helmx', 400)
@@ -342,7 +342,7 @@ export function normalizeConversationListFilter(
   return {
     ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
     ...(input.tag !== undefined ? { tag: input.tag } : {}),
-    ...(input.status !== undefined ? { status: input.status as ConversationStatus } : {}),
+    ...(status !== undefined ? { status } : {}),
     ...(effectiveOwnedBy !== undefined ? { ownedBy: effectiveOwnedBy } : {}),
     ...(input.parentConversationId !== undefined
       ? { parentConversationId: input.parentConversationId }

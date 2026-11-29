@@ -48,13 +48,18 @@ import {
   assertListenUrlMatches,
   commitAndSwitchHubRelease,
   hubControlRecordPath,
+  hubPidPath,
+  readHubPidRecord,
   stopHubViaControlChannel,
+  writeHubPidRecord,
   type CurrentReleaseRecord,
   type ReleaseLayout,
   type StagedRelease,
   type PreparedReplacement,
   type UpdateSpec,
 } from '../../src/index.js';
+import { assertInstallIsolation, readUpdateReady, resolveInsideRelease, stageHubRelease, updateReadyPath, writeUpdateReady } from '../../src/hub-payload.js';
+import { isPathInside, resolveRelativeInside } from '../../src/path-containment.js';
 
 // ---------------------------------------------------------------------------
 // Fixtures: a Node-shaped dual-package layout (demonstrates the generic descriptor)
@@ -1417,6 +1422,74 @@ test('assertListenUrlMatches and commitAndSwitchHubRelease enforce URL parity an
     assert.deepEqual(seenVersionsAtStart, ['1.1.0@disk:1.1.0', '1.0.0@disk:1.0.0']);
     assert.deepEqual(await readCurrentRelease(dir), previous);
     assert.equal((await readBlockedRelease(dir))?.version, '1.1.0');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6c. Shared invariants: one strict-SemVer gate and one lexical path-containment rule
+// ---------------------------------------------------------------------------
+
+test('isPathInside / resolveRelativeInside / resolveInsideRelease: component-boundary containment with explicit rejections', { timeout: 60_000 }, () => {
+  const root = path.resolve('/releases/1.0.0/uuid');
+  assert.equal(isPathInside(root, root), true);
+  assert.equal(isPathInside(root, path.join(root, 'start.mjs')), true);
+  assert.equal(isPathInside(root, path.join(root, 'node_modules', 'dep', 'index.js')), true);
+  assert.equal(isPathInside(root, `${root}-other/start.mjs`), false, 'a string-prefix sibling is not inside');
+  assert.equal(isPathInside(root, path.resolve('/releases/1.0.0')), false, 'a parent is not inside');
+
+  // Consumer-declared entries: relative only, absolute is a contract violation even when it points inside.
+  assert.equal(resolveRelativeInside(root, 'start.mjs', 'entry'), path.join(root, 'start.mjs'));
+  assert.equal(resolveRelativeInside(root, path.join('node_modules', '.bin', 'helmx'), 'bin'), path.join(root, 'node_modules', '.bin', 'helmx'));
+  assert.throws(() => resolveRelativeInside(root, '', 'entry'), /entry is not a non-empty string/);
+  assert.throws(() => resolveRelativeInside(root, path.join('..', 'outside.js'), 'entry'), /entry escapes staging directory/);
+  assert.throws(() => resolveRelativeInside(root, path.join(root, 'start.mjs'), 'entry'), /entry is absolute, expected relative/);
+
+  // Recorded entries (update-ready.json / .complete markers): relative or absolute, but never outside the release.
+  assert.equal(resolveInsideRelease(root, 'start.mjs', 'payload entry path'), path.join(root, 'start.mjs'));
+  assert.equal(resolveInsideRelease(root, path.join(root, 'start.mjs'), 'payload entry path'), path.join(root, 'start.mjs'));
+  assert.throws(() => resolveInsideRelease(root, '', 'payload entry path'), /payload entry path must be a non-empty path/);
+  assert.throws(() => resolveInsideRelease(root, path.join('..', 'other', 'start.mjs'), 'payload entry path'), /payload entry path escapes the release directory/);
+  assert.throws(() => resolveInsideRelease(root, '/etc/passwd', 'payload entry path'), /payload entry path escapes the release directory/);
+});
+
+test('assertInstallIsolation: nesting in either direction is rejected while prefix siblings are separate trees', { timeout: 60_000 }, async () => {
+  const base = await tempDir('helmx-isolation-');
+  try {
+    const root = path.join(base, 'helmx-root');
+    assert.doesNotThrow(() => assertInstallIsolation(root, path.join(base, 'helmx-root-data'), {}), 'a string-prefix sibling is not nested');
+    assert.doesNotThrow(() => assertInstallIsolation(root, undefined, {}), 'a default data dir outside the root is fine');
+    assert.throws(() => assertInstallIsolation(root, path.join(root, 'data'), {}), /must not overlap/);
+    assert.throws(() => assertInstallIsolation(path.join(base, 'helmx-root-data', 'releases'), base, {}), /must not overlap/);
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('every env-io version boundary rejects through assertStrictSemver (staging input, Hub payload, hub.pid, update-ready.json)', { timeout: 60_000 }, async () => {
+  const invalid = (error: unknown): boolean => error instanceof UpgradeRejectedError && /invalid SemVer version \(version\): "1\.0"/.test(error.message);
+  await assert.rejects(
+    () => stageHubRelease({ root: '/nonexistent-root', pkgName: '@fake/hub-payload', version: '1.0', dataDir: '/nonexistent-data' }),
+    invalid,
+    'stageHubRelease validates its target version before touching the filesystem',
+  );
+
+  const dir = await tempDir('helmx-semver-gate-');
+  try {
+    const pidRecord = { pid: 4242, version: '1.0.0', entryPath: '/releases/1.0.0/start.mjs', port: 3202, startedAt: '2026-01-01T00:00:00.000Z' };
+    await assert.rejects(() => writeHubPidRecord(dir, { ...pidRecord, version: '1.0' }), invalid);
+    await assert.rejects(
+      () => writeUpdateReady(dir, { version: '1.0', entryPath: 'start.mjs', releaseDir: '/releases/1.0/uuid', tag: 'latest', stagedAt: '2026-01-01T00:00:00.000Z' }),
+      invalid,
+    );
+    // On disk, the same rejection surfaces as record corruption (never as "absent").
+    await fs.writeFile(hubPidPath(dir), JSON.stringify({ ...pidRecord, version: 'v1.0.0' }), 'utf8');
+    await assert.rejects(() => readHubPidRecord(dir), (error: Error) => /hub\.pid is corrupt/.test(error.message) && /invalid SemVer version/.test(error.message));
+    await fs.writeFile(updateReadyPath(dir), JSON.stringify({ version: 'latest', entryPath: 'start.mjs', releaseDir: '/r', tag: 'latest', stagedAt: 'x' }), 'utf8');
+    await assert.rejects(() => readUpdateReady(dir), /update-ready\.json is corrupt/);
+    await writeHubPidRecord(dir, pidRecord);
+    assert.deepEqual(await readHubPidRecord(dir), pidRecord);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
