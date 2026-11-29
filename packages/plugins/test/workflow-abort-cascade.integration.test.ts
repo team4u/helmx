@@ -364,7 +364,13 @@ test('多级后台：中段会话 abort 级联取消其子树 run，深层 runs/
   const inputsDAfter = (await inputEntries(env, childD!)).filter((e) => e.kind === 'helmx.input').length
   assert.equal(inputsDAfter, inputsDBefore, '取消边界内的下级父会话无新汇报输入（防复活）')
 
-  // 投影（取消后）：两级 run 终态仍在根分片；D 分片含自己的 run。
+  // 投影（取消后）：两级 run 终态仍在根分片；D 分片含自己的 run。与第一条用例同理，分片投影是 run 终态之后的
+  // 异步写入，负载下会晚于 `runs` 的 aborted，这里有界等待收敛而非固定 80ms 后立即断言。
+  await until(
+    () => readShard(env, rootId).find((r) => r.id === level2.run.id)?.status === 'aborted',
+    '根分片仍聚合二级 run 终态',
+  )
+  await until(() => readShard(env, childD!).some((r) => r.id === level2.run.id), 'D 分片含自己发起的 run')
   assert.equal(readShard(env, rootId).find((r) => r.id === level2.run.id)?.status, 'aborted', '根分片仍聚合二级 run 终态')
   assert.equal(readShard(env, childD!).some((r) => r.id === level2.run.id), true, 'D 分片含自己发起的 run')
 })

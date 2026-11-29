@@ -18,6 +18,7 @@ import {
   freePort,
   getJson,
   spawnAlienProcess,
+  stopStartedFixtureHub,
   waitUntilDead,
   writeFakePayload,
 } from './fixtures.js';
@@ -315,8 +316,9 @@ test('start -d refuses to adopt a live recorded hub, but settles a dead record a
   assert.notEqual(record.pid, alienPid);
   t.after(() => cleanupPid(record.pid));
   assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
-  await cmdStop({ root, io: ioWith(root).io }, {});
-  await waitUntilDead(record.pid);
+  // The fixture payload has no control channel: Linux stops through the /proc start-time proof, other
+  // platforms refuse explicitly (hub_identity_unverifiable) and the helper cleans up like an operator would.
+  await stopStartedFixtureHub(root, ioWith(root).io, record.pid);
 });
 
 test('CLI check routes the registry through the fetchFn seam against the real engine core', { timeout: 60_000 }, async (t) => {
