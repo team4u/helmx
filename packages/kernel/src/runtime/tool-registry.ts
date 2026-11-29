@@ -5,9 +5,10 @@
  * Responsibilities:
  * 1. `installKernelTools`: constructs `bash`/`read`/`write`/`edit`/`read_artifact`/`register_artifact` and the
  *    `run_action` meta-tool, wrapped uniformly via `wrapToolExecute` to enforce abort propagation;
- * 2. `installPluginTools`: converts `DerivedToolSpec` entries from `PluginHost.listTools()` into SDK tool
- *    extensions and installs them into the registry (replacing stale `helmx-plugins` tools in place), with
- *    outbound results redacted and formatted via `pluginToolResult`.
+ * 2. `installPluginTools`: installs the plugin `CapabilityDescriptor`s from `PluginHost.listTools()` as SDK tool
+ *    extensions (replacing stale `helmx-plugins` tools in place), with outbound results redacted and formatted
+ *    via `pluginToolResult`; the descriptors' declared schemas are registered once via `descriptorSchemas` so
+ *    `HookBridge.afterTool` enforces exactly what the SDK tools were installed with.
  */
 
 import type { Context } from '@earendil-works/chord/context'
@@ -30,7 +31,7 @@ import type {
   JsonSchema,
   PluginToolAbortFallback,
 } from '@helmx/protocol'
-import type { DerivedToolSpec, PluginHost } from '../plugins/index.js'
+import { descriptorSchemas, type CapabilityDescriptor, type CapabilitySchemas, type PluginHost } from '../plugins/index.js'
 import type { AskService } from './asks.js'
 import { actionCliCommand, compactActionSignature } from './action-prompts.js'
 import { createRunActionTool, type KernelToolHost } from './kernel-tools.js'
@@ -98,14 +99,9 @@ function wrapToolRegistration<TParameters extends object, TDetails extends JsonV
   } as unknown as ToolRegistration
 }
 
-export interface ToolSchemaEntry {
-  readonly structuredOutputSchema?: JsonSchema
-  readonly presentationMetaSchema?: JsonSchema
-}
-
 interface RegistryToolSchemaMaps {
-  readonly kernel: Map<string, ToolSchemaEntry>
-  readonly plugin: Map<string, ToolSchemaEntry>
+  readonly kernel: Map<string, CapabilitySchemas>
+  readonly plugin: Map<string, CapabilitySchemas>
 }
 
 const registryToolSchemas = new WeakMap<object, RegistryToolSchemaMaps>()
@@ -145,16 +141,16 @@ export function clearRegistryToolAbortFallbacks(registry: object): void {
   registryAbortFallbacks.get(registry)?.clear()
 }
 
-/** Lookup registered kernel/plugin tool schemas attached to a shared SDK registry instance. */
-export function lookupRegistryToolSchemas(registry: object, toolName: string): ToolSchemaEntry | undefined {
+/** Lookup declared schemas for an installed kernel or plugin tool attached to a shared SDK registry instance. */
+export function lookupRegistryToolSchemas(registry: object, toolName: string): CapabilitySchemas | undefined {
   const maps = registryToolSchemas.get(registry)
   if (!maps) return undefined
   return maps.plugin.get(toolName) ?? maps.kernel.get(toolName)
 }
 
 export class RuntimeToolRegistry {
-  private readonly kernelToolSchemas = new Map<string, ToolSchemaEntry>()
-  private readonly pluginToolSchemas = new Map<string, ToolSchemaEntry>()
+  private readonly kernelToolSchemas = new Map<string, CapabilitySchemas>()
+  private readonly pluginToolSchemas = new Map<string, CapabilitySchemas>()
 
   constructor(private readonly options: RuntimeToolRegistryOptions) {
     registryToolSchemas.set(options.registry, {
@@ -167,7 +163,7 @@ export class RuntimeToolRegistry {
   }
 
   /** Lookup declared schemas for an installed kernel or plugin tool by name. */
-  getToolSchemas(toolName: string): ToolSchemaEntry | undefined {
+  getToolSchemas(toolName: string): CapabilitySchemas | undefined {
     return this.pluginToolSchemas.get(toolName) ?? this.kernelToolSchemas.get(toolName)
   }
 
@@ -301,22 +297,17 @@ export class RuntimeToolRegistry {
   }
 
   /**
-   * Build and install the `helmx-plugins` extension from plugin `DerivedToolSpec` declarations.
-   * Re-installing under the same extension name replaces tools in place; an empty array clears stale tools.
-   * Partial `onUpdate` payloads stream to live tool cards via native `api.output`; text is redacted uniformly,
-   * and post-settlement calls are silently ignored per SDK contract.
+   * Build and install the `helmx-plugins` extension from plugin `CapabilityDescriptor`s (the same projection
+   * `executeTool` enforces). Re-installing under the same extension name replaces tools in place; an empty array
+   * clears stale tools. Partial `onUpdate` payloads stream to live tool cards via native `api.output`; text is
+   * redacted uniformly, and post-settlement calls are silently ignored per SDK contract.
    */
-  installPluginTools(specs: DerivedToolSpec[]): void {
+  installPluginTools(specs: CapabilityDescriptor[]): void {
     const { registry, getPluginHost, redact } = this.options
     const host = getPluginHost()
     if (!host) return
     this.pluginToolSchemas.clear()
-    for (const spec of specs) {
-      this.pluginToolSchemas.set(spec.name, {
-        ...(spec.structuredOutputSchema !== undefined ? { structuredOutputSchema: spec.structuredOutputSchema } : {}),
-        ...(spec.presentationMetaSchema !== undefined ? { presentationMetaSchema: spec.presentationMetaSchema } : {}),
-      })
-    }
+    for (const spec of specs) this.pluginToolSchemas.set(spec.name, descriptorSchemas(spec))
     const tools: ToolRegistration[] = specs.map((spec) => {
       const parameters = (spec.inputSchema ?? { type: 'object', properties: {} }) as Record<string, unknown>
       const raw = defineTool({
@@ -371,23 +362,16 @@ export class RuntimeToolRegistry {
                   }
                 : {}),
             })
+            const schemaOptions = { ...descriptorSchemas(spec), toolName: spec.name, ...(callId !== undefined ? { callId } : {}) }
             if (spec.sourceKind === 'action') {
               return actionToolResult(result, args, (text) => redact(text), {
-                structuredOutputSchema: spec.structuredOutputSchema,
-                presentationMetaSchema: spec.presentationMetaSchema,
+                ...schemaOptions,
                 projectPresentationMeta: spec.projectPresentationMeta,
                 formatOutput: spec.formatOutput,
-                toolName: spec.name,
-                ...(callId !== undefined ? { callId } : {}),
               }) as ToolExecutionResult
             }
             // Wrap plugin `ctx.tool` return value into the SDK `ToolExecutionResult` contract.
-            return pluginToolResult(result, (text) => redact(text), {
-              structuredOutputSchema: spec.structuredOutputSchema,
-              presentationMetaSchema: spec.presentationMetaSchema,
-              toolName: spec.name,
-              ...(callId !== undefined ? { callId } : {}),
-            }) as ToolExecutionResult
+            return pluginToolResult(result, (text) => redact(text), schemaOptions) as ToolExecutionResult
           } finally {
             // Retain staged abort fallback only when the call actually aborted so ToolTask.abort -> afterTool
             // can merge it atomically; normal completion and non-abort failures clear immediately.

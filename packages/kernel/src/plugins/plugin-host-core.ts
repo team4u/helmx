@@ -44,7 +44,7 @@ import { CapabilityServiceRegistry } from './capability-service-registry.js';
 import {
   CapabilityRegistry,
   type ActionCallerIdentity,
-  type DerivedToolSpec,
+  type CapabilityDescriptor,
   type PluginRouteEntry,
   parseQualifiedActionId,
 } from './capability-registry.js';
@@ -340,7 +340,7 @@ export class PluginHostCore {
     assertProviderAvailable(this.plugins.get(pluginId), pluginId);
   }
 
-  listTools(conversation?: ConversationSummary): DerivedToolSpec[] {
+  listTools(conversation?: ConversationSummary): CapabilityDescriptor[] {
     this.assertNotDisposed();
     return this.capabilityRegistry.listTools(getActiveEnabledPluginIds(this.plugins), conversation);
   }

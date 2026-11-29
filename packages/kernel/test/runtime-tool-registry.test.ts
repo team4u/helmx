@@ -28,7 +28,7 @@ import {
   pluginToolResult,
 } from '../src/runtime/tools/tool-result-contract.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import type { DerivedToolSpec, PluginHost } from '../src/plugins/index.js'
+import type { CapabilityDescriptor, PluginHost } from '../src/plugins/index.js'
 import { CapabilityRegistry } from '../src/plugins/capability-registry.js'
 import { PluginTaskTracker } from '../src/plugins/tracking.js'
 
@@ -519,7 +519,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.equal(invokeCount, 0)
   })
 
-  it('installPluginTools and refreshPluginTools: hot-install and refresh plugin DerivedToolSpec definitions', { timeout: 60_000 }, async () => {
+  it('installPluginTools and refreshPluginTools: hot-install and refresh plugin CapabilityDescriptor definitions', { timeout: 60_000 }, async () => {
     const installed: Extension[] = []
     const fakeRegistry = {
       install(ext: Extension) {
@@ -541,7 +541,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     }
 
     let executedToolCall: { name: string; args: unknown; context: unknown } | undefined
-    let currentTools: DerivedToolSpec[] = [
+    let currentTools: CapabilityDescriptor[] = [
       {
         name: 'custom_search',
         description: 'search tool',
