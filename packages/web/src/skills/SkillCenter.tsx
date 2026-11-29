@@ -18,10 +18,10 @@ import {
   type SelectOption,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useLocationTargets, useNodes, useSkills, useStoreActions } from '../lib/store-context.js'
+import { useNodes, useSkills, useStoreActions } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
-import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
+import { useCenterDrawerNavigation, useCenterTarget } from '../ui/use-center-drawer-navigation.js'
 import { SkillCard } from './SkillCard.js'
 import { SkillDetailDrawer } from './SkillDetailDrawer.js'
 import {
@@ -60,17 +60,17 @@ export function SkillCenter({
 }: SkillCenterProps): React.JSX.Element {
   const hubSkills = useSkills() ?? []
   const nodes = useNodes()
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const { openTarget, refreshAssets } = useStoreActions()
+  const { refreshAssets } = useStoreActions()
   const { t } = useWebLocale()
   const [query, setQuery] = useState('')
   const [activeTab, setActiveTab] = useState<SkillCategoryTab>('all')
   const [reloadSeq, setReloadSeq] = useState(0)
   const panelId = useId()
 
-  const currentTarget = isSplit ? splitTarget : primaryTarget
-  const rawNodeId = currentTarget !== null && currentTarget.kind === 'skills' ? currentTarget.nodeId : undefined
-  const { nodeId, shouldNormalize } = useMemo(() => parseSkillCenterNodeId(rawNodeId), [rawNodeId])
+  // The node scope is part of the location and decides which catalog loads,
+  // so the center target is read before the list-backed drawer navigation.
+  const scopeTarget = useCenterTarget('skills', isSplit)
+  const { nodeId, shouldNormalize } = useMemo(() => parseSkillCenterNodeId(scopeTarget?.nodeId), [scopeTarget])
   const scope = useMemo(() => (nodeId === undefined ? undefined : { nodeId }), [nodeId])
 
   const scopedCatalog = useScopedSkillCatalog(scope, t, reloadSeq)
@@ -96,38 +96,24 @@ export function SkillCenter({
     [skills, query, activeTab],
   )
 
-  const selectedSkillId = currentTarget && currentTarget.kind === 'skills' ? currentTarget.skillId : undefined
-  const selectedSkill = useMemo(
-    () => skills.find((s) => s.id === selectedSkillId) ?? null,
-    [skills, selectedSkillId],
-  )
-  const isDrawerOpen = Boolean(selectedSkillId && selectedSkill)
+  const nav = useCenterDrawerNavigation({
+    kind: 'skills',
+    isSplit,
+    onCloseSplit,
+    items: skills,
+    readSelectedId: (target) => target.skillId,
+    buildTarget: (skillId) => skillCenterTarget(nodeId, { skillId }),
+  })
+  const { selectedId: selectedSkillId, navigate } = nav
 
   useEffect(() => {
     if (!shouldNormalize) return
-    openTarget(skillCenterTarget(nodeId, { skillId: selectedSkillId }), {
-      ...(isSplit ? { split: true } : {}),
-      history: 'replace',
-    })
-  }, [shouldNormalize, nodeId, isSplit, openTarget, selectedSkillId])
-
-  const handleSelectSkill = (skillId: string) => {
-    openTarget(skillCenterTarget(nodeId, { skillId }), isSplit ? { split: true } : undefined)
-  }
-
-  const handleCloseDrawer = () => {
-    openTarget(skillCenterTarget(nodeId), isSplit ? { split: true } : undefined)
-  }
+    navigate(skillCenterTarget(nodeId, { skillId: selectedSkillId }), { history: 'replace' })
+  }, [shouldNormalize, nodeId, navigate, selectedSkillId])
 
   const handleOpenOwner = (target: Extract<ResolvedTarget, { kind: 'plugins' }>) => {
-    openTarget(target, isSplit ? { split: true } : undefined)
+    navigate(target)
   }
-
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () => skillCenterTarget(nodeId, { skillId: selectedSkillId }),
-  })
 
   const scopeOptions: Array<SelectOption<string>> = useMemo(
     () => buildSkillNodeOptions(nodes, nodeId, t),
@@ -136,7 +122,7 @@ export function SkillCenter({
 
   const handleScopeChange = (nextValue: string) => {
     const nextNodeId = nextValue === HUB_SKILL_NODE_ID ? undefined : nextValue
-    openTarget(skillCenterTarget(nextNodeId), isSplit ? { split: true } : undefined)
+    navigate(skillCenterTarget(nextNodeId))
   }
 
   const handleRefresh = () => {
@@ -205,7 +191,7 @@ export function SkillCenter({
         isSplit ? (
           <CloseSplitButton onCloseSplit={onCloseSplit} />
         ) : (
-          <SplitToggleButton isSplitActive={isSplitActive} onToggleSplit={toggleSplit} />
+          <SplitToggleButton isSplitActive={nav.isSplitActive} onToggleSplit={nav.toggleSplit} />
         )
       }
       toolbar={
@@ -296,9 +282,9 @@ export function SkillCenter({
       }
       overlays={
         <SkillDetailDrawer
-          skill={selectedSkill}
-          open={isDrawerOpen}
-          onClose={handleCloseDrawer}
+          skill={nav.selectedItem}
+          open={nav.isDrawerOpen}
+          onClose={nav.close}
           isSplit={isSplit}
           onOpenOwner={handleOpenOwner}
           inline={inlineDrawer}
@@ -314,7 +300,7 @@ export function SkillCenter({
               key={skill.id}
               skill={skill}
               selected={selectedSkillId === skill.id}
-              onSelect={() => handleSelectSkill(skill.id)}
+              onSelect={() => nav.select(skill.id)}
             />
           ))}
         </CardGrid>

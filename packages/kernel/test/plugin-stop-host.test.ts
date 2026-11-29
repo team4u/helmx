@@ -424,7 +424,7 @@ test('dispose stop window permits cleanup subset (including final doc writes and
   assert.equal(backend.openedTunnels[0]?.destroyed, true, 'teardown must destroy any stop-window tunnel left open')
 })
 
-test('stop window blocks new work (spawn/submitInput/createConversation/dispatchTrigger/createAsk/execEnv/reset+compact/artifacts/completeText/withFileLock) with zero backend calls', { timeout: 60_000 }, async () => {
+test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dispatchTrigger/createAsk/execEnv/reset+compact/artifacts/search/models/completeText/withFileLock) with zero backend calls', { timeout: 60_000 }, async () => {
   const expected: string[] = []
   const def: PluginDefinition = {
     id: 'test:stop-reject',
@@ -438,6 +438,12 @@ test('stop window blocks new work (spawn/submitInput/createConversation/dispatch
           const attempts: Array<{ label: string; run: () => unknown }> = [
             { label: 'spawnAgent', run: () => ctx.host.spawnAgent({ prompt: 'x' } as never) },
             { label: 'submitInput', run: () => ctx.host.submitInput(1, 'late') },
+            // New-work optional ports: the lifecycle guard rejects before the port lookup (never a 501 masking the window).
+            // (`abortConversationGuarded` is a cancellation and belongs to the allowed cleanup subset, like `abortConversation`.)
+            { label: 'submitInputGuarded', run: () => ctx.host.submitInputGuarded(1, 'late') },
+            { label: 'deleteConversationGuarded', run: () => ctx.host.deleteConversationGuarded(1) },
+            { label: 'setConversationRuntimeModel', run: () => ctx.host.setConversationRuntimeModel(1, { model: 'faux/faux-1' }) },
+            { label: 'listModels', run: () => ctx.host.listModels() },
             { label: 'createConversation', run: () => ctx.host.createConversation({ title: 'late' } as never) },
             { label: 'dispatchTrigger', run: () => ctx.host.dispatchTrigger({ kind: 'webhook' } as never) },
             { label: 'createAsk', run: () => ctx.host.createAsk({ conversationId: 1, ownerPluginId: 'x', title: 't' } as never) },
@@ -475,6 +481,10 @@ test('stop window blocks new work (spawn/submitInput/createConversation/dispatch
   assert.deepEqual(expected, [
     'spawnAgent',
     'submitInput',
+    'submitInputGuarded',
+    'deleteConversationGuarded',
+    'setConversationRuntimeModel',
+    'listModels',
     'createConversation',
     'dispatchTrigger',
     'createAsk',

@@ -44,6 +44,8 @@ export type HookName =
 
 四种控制流的语义：`continue` 放行；`transform` 原地改写载荷交由后续处理器与内核消费；`handled` 短路接管并终止默认行为；`block` 门控拦截并附带显式 reason（仅 `input` 允许）。非法产物——缺 action、未知 action、该钩子不允许的组合、`transform` 缺 value、`block` 缺 reason——在宿主处显式抛 `invalid_hook_result`，绝不静默当 continue。
 
+载荷形状校验只有一份基线：`input`/`before_turn`/`turn_settled` 入口与 `transform` 产物中的 `ConversationSummary`/`ConversationInput`/`ConversationAttachmentRef` 均按 `@helmx/protocol` 的 `CONVERSATION_DTO_SCHEMAS`（与 DTO 接口双向编译期锁定）校验，并与 `conversation.upsert` 事件边界共用同一 schema，两侧不会再各自漂移。可选字段遵循"可缺省、不可错"，额外字段放行（仅 `contextUsage` 内禁止）；hook 侧唯一叠加的更严约束是 `conversation.title` 非空（新建会话在首次输入自动命名前合法为 `''`，事件侧放行）。违规显式抛 `invalid_hook_result`，`details.violation` 携带首个违规路径。
+
 内核不内置巡检定时器，也不存在 `watchdog_tick` Hook：周期性任务一律由插件自管服务调度。
 
 ### agent_spawn 的 around 包装器
@@ -177,6 +179,7 @@ pnpm helmx plugins doc builtin:workflow runs --current --watch --json
 - **典型内置契约**：
   - `helmx.dispatch-tools`：`DispatchToolsCapability`（`{ toolNames }`），`builtin:workflow`（`['subagent', 'SubagentWorkflow']`）与 `builtin:swarm`（`['swarm_dispatch_worker']`）声明派工入口工具：`builtin:mentions` 消费 `toolNames` 决定 `<available_profiles>` 协作目录（`mentions.catalog`）注入与 `@` 补全（停用后即时消失），`builtin:workflow` / `builtin:swarm` 的深度守卫按 `toolNames` 剥离派工入口（确保第 1 层 Swarm 成员保留看板通信工具）；
   - `helmx.planning-orchestration-tools`：`PlanningOrchestrationToolsCapability`（`{ toolNames }`），`builtin:workflow`（`['subagent', 'SubagentWorkflow', 'workflow_steer']`）与 `builtin:swarm`（`[...SWARM_TOOL_NAMES]`）声明规划阶段仍允许放行的编排工具，`builtin:orchestrator` 在规划阶段（Planning Phase）动态消费并叠加到只读工具白名单（零硬编码工具名，任意第三方编排插件自动生效）；
+  - 上述两项协作工具契约的 ID 常量（`DISPATCH_TOOLS_CAPABILITY_ID` / `PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID`）、汇总清单 `COLLABORATION_TOOL_CAPABILITY_IDS` 与统一汇总入口 `collectCapabilityToolNames(ctx, capabilityIds, { excludePluginId? })` 集中在 `@helmx/plugins` 的 `contracts.ts`：叶子剥离（`builtin:workflow`，含自家派工工具）、Swarm 单轨守卫（`excludePluginId` 保留自家 `swarm_*` 面板工具）与 Orchestrator 规划放行均经此汇总，mentions 消费同一 ID 常量；内置插件不得散落硬编码工具名或能力 ID 字符串；
   - `helmx.default-child-model`：`DefaultChildModelCapability`（`resolveDefaultChildModel(parentConversationId)`），`builtin:orchestrator` 提供默认子代理/成员模型解析（映射至活跃编排器会话的 `executorModel` 与 `executorThinkingLevel`），由 `builtin:workflow` 与 `builtin:swarm` 在省略显式 `model` 时消费；
   - `helmx.plan-mode-active`：`PlanModeActiveCapability`（`isPlanning(conversationId)`），`builtin:plan` 提供只读计划模式探测，供 `builtin:orchestrator` 等插件避让 `/plan` 规划回合；
   - `helmx.conversation-depth`：`builtin:swarm` 等派工插件提供 `depthOf(conversationId)` 上报 `{ depth, leaf? }`，由 `builtin:workflow` 在单一 `maxSubagentDepth` 策略（默认 `1`）下统一消费，执行 `before_turn` 剥离与 `subagent_depth_exceeded` 守卫；

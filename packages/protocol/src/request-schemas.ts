@@ -8,7 +8,7 @@
 import { Type, type Static } from 'typebox'
 import { NODE_ID_PATTERN, NODE_ID_REGEX } from './agent-exec.js'
 import type { ProfileStarterPrompt, ProviderConfig } from './assets.js'
-import { MODEL_THINKING_LEVELS, type ConversationListFilter } from './conversation.js'
+import { CONVERSATION_STATUSES, MODEL_THINKING_LEVELS, type ConversationListFilter } from './conversation.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
 import type { ConversationSearchOptions } from './http.js'
 import { HELMX_LOCALES } from './locale.js'
@@ -153,7 +153,7 @@ const OmniboxSearchQuerySchema = Type.Object(
 const ConversationListQuerySchema = Type.Object(
   {
     profileId: Type.Optional(NonWhitespaceString),
-    status: Type.Optional(Type.Enum(['working', 'blocked', 'done', 'idle', 'error'] as const)),
+    status: Type.Optional(Type.Enum(CONVERSATION_STATUSES)),
     tag: Type.Optional(NonEmptyString),
     ownedBy: Type.Optional(Type.Enum(['human', 'helmx'] as const)),
     parentConversationId: Type.Optional(SafePositiveInt),

@@ -8,6 +8,7 @@
 import { COMPOSER_DOCK_SLOT, type HelmxPluginContext } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, WORKFLOW_RUN_BADGES_DOC } from '../contracts.js'
 import { BACKGROUND_REPORT_RENDERER } from './background.js'
+import { SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME } from './tools.js'
 
 export function registerWorkflowUi(ctx: HelmxPluginContext): void {
   ctx.ui.timelineRenderer({
@@ -18,13 +19,13 @@ export function registerWorkflowUi(ctx: HelmxPluginContext): void {
   })
   ctx.ui.toolView({
     id: 'subagent-card',
-    toolNames: ['subagent'],
+    toolNames: [SUBAGENT_TOOL_NAME],
     replaceRow: true,
     client: { module: 'index.tsx', export: 'SubagentToolView' },
   })
   ctx.ui.toolView({
     id: 'workflow-card',
-    toolNames: ['SubagentWorkflow'],
+    toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME],
     replaceRow: true,
     client: { module: 'index.tsx', export: 'WorkflowToolView' },
   })

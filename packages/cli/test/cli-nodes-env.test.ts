@@ -276,7 +276,7 @@ test('nodes endpoints: GET /api/nodes/endpoints outputs listen summary and endpo
   assert.equal(parseCliError(badExtra).code, 'unexpected_positional')
 })
 
-test('commandsFromOperations: deduplicates extraFlags overrides, interpolates queryAliases, and supports coercePositionals', { timeout: 60_000 }, async (t) => {
+test('commandsFromOperations: deduplicates extraFlags overrides, applies help-only flagHelp, interpolates queryAliases, and supports coercePositionals', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-from-ops-')
   const ops = [
     {
@@ -314,6 +314,9 @@ test('commandsFromOperations: deduplicates extraFlags overrides, interpolates qu
     extraFlags: {
       'items.create': [{ name: 'tags', type: 'string', help: 'comma-separated tags' }],
     },
+    flagHelp: {
+      'items.create': { parent: 'parent item ID' },
+    },
     coercePositionals: {
       'items.create': {
         itemId: (raw) => parsePositiveInt(raw, 'itemId'),
@@ -332,10 +335,18 @@ test('commandsFromOperations: deduplicates extraFlags overrides, interpolates qu
 
   assert.equal(cmds.length, 1)
   const cmd = cmds[0]!
-  // `--tags` appears exactly once (overridden from json -> string), not duplicated.
+  // `--tags` appears exactly once (overridden from json -> string), not duplicated; `--parent` keeps its schema type and gains help only.
   assert.deepEqual(
-    cmd.flags!.map((f) => [f.name, f.type]),
-    [['parent', 'number'], ['tags', 'string']],
+    cmd.flags!.map((f) => [f.name, f.type, f.help]),
+    [
+      ['parent', 'number', 'parent item ID'],
+      ['tags', 'string', 'comma-separated tags'],
+    ],
+  )
+  // A help override that names no generated flag is a build-time contract error, never silently ignored.
+  assert.throws(
+    () => commandsFromOperations(ops, { flagHelp: { 'items.create': { nope: 'stale' } } }),
+    (err: unknown) => err instanceof CliError && err.code === 'command_table_conflict' && /flagHelp/.test(err.message),
   )
 
   const hub = await startMockHub({ 'POST /api/items/42?parent=7': () => ({ body: { ok: true } }) }, { autoRegisterCleanup: t })
@@ -360,6 +371,7 @@ test('commandsFromOperations: deduplicates extraFlags overrides, interpolates qu
     cwd: dir,
     hub: async () => new HubClient({ baseUrl: hub.url, token: 'test-token' }, io),
   })
+  // Help-only overrides never mark a flag as overridden: --parent is still auto-collected into the query string.
   assert.equal(hub.hits[0]?.path, '/api/items/42?parent=7')
   assert.deepEqual(hub.hits[0]?.body, { tags: ['alpha', 'beta'] })
 

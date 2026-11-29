@@ -10,8 +10,8 @@
  * - Registration feeds each registry the sibling registry's read-only entries for intra-plugin
  *   conflicts (action alias vs. tool name), and advances `mutationEpoch` on every action / tool mutation
  *   so the unscoped `listTools` cache never serves stale lists;
- * - `listTools` projects the unified tool namespace (`ctx.tool` + `exposeAsTool` actions) with caching;
- * - `executeTool` resolves a name to a direct tool or an `exposeAsTool` action (re-entering `invokeAction`);
+ * - `listTools` projects the unified tool namespace (`ctx.tool` + `exposeAsTool` actions) into `CapabilityDescriptor`s with caching;
+ * - `executeTool` resolves a name to a direct tool or an `exposeAsTool` action through the same descriptors (re-entering `invokeAction`);
  * - `assertCrossPluginUnique` sweeps all active plugins at enable time.
  */
 import {
@@ -34,10 +34,12 @@ import { ActionRegistry, type ActionCallerIdentity } from './capability-registry
 import { ToolRegistry } from './capability-registry/tool-registry.js';
 import { RouteRegistry, type PluginRouteEntry } from './capability-registry/route-registry.js';
 import {
-  assertDerivedToolNamesUnique,
-  cloneDerivedToolList,
-  deriveToolSpecs,
-  type DerivedToolSpec,
+  actionDescriptor,
+  assertDescriptorNamesUnique,
+  cloneDescriptorList,
+  deriveCapabilityDescriptors,
+  toolDescriptor,
+  type CapabilityDescriptor,
 } from './capability-registry/derived-tools.js';
 import { assertCrossPluginUnique as assertUniqueAcrossPlugins } from './capability-registry/cross-plugin-uniqueness.js';
 
@@ -48,8 +50,21 @@ export {
   type ActionCallerIdentity,
   type ActionInvocationSurface,
 } from './capability-registry/action-registry.js';
-export type { DerivedToolSpec } from './capability-registry/derived-tools.js';
+export {
+  descriptorSchemas,
+  type CapabilityDescriptor,
+  type CapabilitySchemas,
+} from './capability-registry/derived-tools.js';
 export type { PluginRouteEntry } from './capability-registry/route-registry.js';
+
+/**
+ * Name-resolved capability: the unified `CapabilityDescriptor` (the exact projection `listTools` advertised,
+ * so execution enforces what the model was shown) plus the binding needed to run it — the stored `ctx.tool`
+ * spec, or the action id whose `invokeAction` is re-entered with `surface: 'tool'`.
+ */
+type ResolvedCapability =
+  | { readonly pluginId: string; readonly descriptor: CapabilityDescriptor; readonly toolSpec: PluginToolSpec }
+  | { readonly pluginId: string; readonly descriptor: CapabilityDescriptor; readonly actionId: string };
 
 /**
  * Runtime scope enforcement: bypassed when no scope or no conversation context (human call);
@@ -89,7 +104,7 @@ export class CapabilityRegistry {
   private cachedUnscopedTools?: {
     epoch: number;
     activeKey: string;
-    list: DerivedToolSpec[];
+    list: CapabilityDescriptor[];
   };
 
   registerAction<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
@@ -134,7 +149,7 @@ export class CapabilityRegistry {
    * Unified tool namespace for the active plugins. The conversation-independent list is cached per
    * active-plugin set until the next action / tool mutation; conversation-scoped lists are always derived fresh.
    */
-  listTools(activePluginIds: Iterable<string>, conversation?: ConversationSummary): DerivedToolSpec[] {
+  listTools(activePluginIds: Iterable<string>, conversation?: ConversationSummary): CapabilityDescriptor[] {
     const activeList = Array.isArray(activePluginIds) ? activePluginIds : [...activePluginIds];
     const activeKey = activeList.join('\0');
     if (
@@ -143,15 +158,15 @@ export class CapabilityRegistry {
       this.cachedUnscopedTools.epoch === this.mutationEpoch &&
       this.cachedUnscopedTools.activeKey === activeKey
     ) {
-      return cloneDerivedToolList(this.cachedUnscopedTools.list);
+      return cloneDescriptorList(this.cachedUnscopedTools.list);
     }
-    const out = deriveToolSpecs(this.tools, this.actions, activeList, conversation);
-    assertDerivedToolNamesUnique(out);
+    const out = deriveCapabilityDescriptors(this.tools, this.actions, activeList, conversation);
+    assertDescriptorNamesUnique(out);
     if (conversation === undefined) {
       this.cachedUnscopedTools = {
         epoch: this.mutationEpoch,
         activeKey,
-        list: cloneDerivedToolList(out),
+        list: cloneDescriptorList(out),
       };
     }
     return out;
@@ -219,85 +234,60 @@ export class CapabilityRegistry {
     context: PluginToolContext,
     options: CapabilityExecutionOptions,
   ): Promise<unknown> {
-    const found = this.findToolByName(name, options);
+    const found = this.resolveTool(name, options);
     if (!found) throw new HelmxError('unknown_tool', `Tool is not registered: ${name}`, 404, { name });
 
-    const { pluginId, spec } = found;
+    const { pluginId, descriptor } = found;
     options.assertActive(pluginId);
-    assertScopeAllows(pluginId, `Tool ${name}`, spec.scope, context.conversationId, options.getConversation);
-    validatePluginInput(pluginId, spec.name, spec.inputSchema, input);
+    assertScopeAllows(pluginId, `Tool ${name}`, descriptor.scope, context.conversationId, options.getConversation);
+    validatePluginInput(pluginId, name, descriptor.inputSchema, input);
     return options.tracker.withTask(pluginId, `tool:${name}`, () =>
-      Promise.resolve(spec.execute(input as never, context)),
+      'toolSpec' in found
+        ? Promise.resolve(found.toolSpec.execute(input as never, context))
+        : this.invokeAction(
+            pluginId,
+            found.actionId,
+            input,
+            {
+              conversationId: context.conversationId,
+              ...(context.callId !== undefined ? { callId: context.callId } : {}),
+              signal: context.signal,
+            },
+            { ...options, caller: { surface: 'tool' } },
+          ),
     );
   }
 
-  /** Resolution order: direct tool name, then `pluginId.actionId`, then provider-safe alias across plugins. */
-  private findToolByName(
-    name: string,
-    options: CapabilityExecutionOptions,
-  ): { pluginId: string; spec: PluginToolSpec } | undefined {
+  /**
+   * Resolution order: direct tool name, then `pluginId.actionId`, then provider-safe alias across plugins.
+   * Every branch yields the shared `CapabilityDescriptor` projection; nothing here re-copies entry fields.
+   */
+  private resolveTool(name: string, options: CapabilityExecutionOptions): ResolvedCapability | undefined {
     // 1. ctx.tool direct name (provider-safe, without '.')
     for (const pluginId of this.tools.pluginIds()) {
       if (!options.isPluginRegistered(pluginId)) continue;
       const direct = this.tools.entry(pluginId, name);
-      if (direct) return { pluginId, spec: direct.spec };
+      if (direct) return { pluginId, descriptor: toolDescriptor(pluginId, direct), toolSpec: direct.spec };
     }
     // 2. fully-qualified action name pluginId.actionId (pluginId may contain ':', split on first '.')
     const dot = name.indexOf('.');
     if (dot > 0) {
       const pluginId = name.slice(0, dot);
-      const actionId = name.slice(dot + 1);
       if (options.isPluginRegistered(pluginId)) {
-        const spec = this.derivedToolSpec(pluginId, actionId, name, 'id', options);
-        if (spec) return spec;
+        const action = this.actions.get(pluginId, name.slice(dot + 1));
+        if (action?.exposeAsTool) {
+          return { pluginId, descriptor: actionDescriptor(pluginId, action), actionId: action.id };
+        }
       }
     }
     // 3. provider-safe tool name / alias (excludes '.', scans exposeAsTool actions by resolved toolAlias)
     for (const pluginId of this.actions.pluginIds()) {
       if (!options.isPluginRegistered(pluginId)) continue;
-      const spec = this.derivedToolSpec(pluginId, name, name, 'alias', options);
-      if (spec) return spec;
-    }
-    return undefined;
-  }
-
-  private derivedToolSpec(
-    pluginId: string,
-    key: string,
-    displayName: string,
-    matchBy: 'id' | 'alias',
-    options: CapabilityExecutionOptions,
-  ): { pluginId: string; spec: PluginToolSpec } | undefined {
-    for (const action of this.actions.entriesOf(pluginId).values()) {
-      const match = action.exposeAsTool && (matchBy === 'id' ? action.id === key : action.toolAlias === key);
-      if (!match) continue;
-      const actionId = action.id;
-      return {
-        pluginId,
-        spec: {
-          name: displayName,
-          description: action.toolDescription ?? action.description,
-          inputSchema: action.inputSchema,
-          structuredOutputSchema: action.outputSchema,
-          ...(action.presentationMetaSchema !== undefined
-            ? { presentationMetaSchema: action.presentationMetaSchema }
-            : {}),
-          ...(action.toolReplay !== undefined ? { replay: action.toolReplay } : {}),
-          ...(action.scope !== undefined ? { scope: action.scope } : {}),
-          execute: (input: unknown, ctx: PluginToolContext) =>
-            this.invokeAction(
-              pluginId,
-              actionId,
-              input,
-              {
-                conversationId: ctx.conversationId,
-                ...(ctx.callId !== undefined ? { callId: ctx.callId } : {}),
-                signal: ctx.signal,
-              },
-              { ...options, caller: { surface: 'tool' } },
-            ),
-        },
-      };
+      for (const action of this.actions.entriesOf(pluginId).values()) {
+        if (action.exposeAsTool && action.toolAlias === name) {
+          return { pluginId, descriptor: actionDescriptor(pluginId, action), actionId: action.id };
+        }
+      }
     }
     return undefined;
   }

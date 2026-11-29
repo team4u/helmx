@@ -24,6 +24,7 @@ import {
   spawnAlienProcess,
   waitUntilDead,
   writeFakePayload,
+  type FakePayloadMode,
 } from './fixtures.js';
 
 const PKG = '@fake/hub-payload';
@@ -105,6 +106,14 @@ async function waitForPidRecord(root: string, timeoutMs = 10_000): Promise<NonNu
   }
 }
 
+/** Commit a fixture payload as the current release without staging (the staging path is covered elsewhere). */
+async function commitFixtureRelease(root: string, version: string, mode?: FakePayloadMode): Promise<void> {
+  const payloadDir = await writeFakePayload({ dir: path.join(root, 'fixture-payload'), pkgName: PKG, version, ...(mode !== undefined ? { mode } : {}) });
+  const entryPath = path.join(root, 'releases', version, 'fixture', 'node_modules', ...PKG.split('/'), 'start.mjs');
+  await cp(payloadDir, path.dirname(entryPath), { recursive: true });
+  await writeCurrentRelease(root, { version, updatedAt: new Date().toISOString(), entries: { entryPath } });
+}
+
 test('attach installs on first use, streams the banner, and the shutdown signal stops only a verified hub', { timeout: 60_000 }, async (t) => {
   const h = await setupAttach(t, useTempDir(t, 'helmx-attach-install-'));
   await h.addPayload('1.0.0');
@@ -141,11 +150,7 @@ test('attach installs on first use, streams the banner, and the shutdown signal 
 
 test('attach streams log lines appended after readiness', { timeout: 60_000 }, async (t) => {
   const root = useTempDir(t, 'helmx-attach-stream-');
-  const payloadDir = await writeFakePayload({ dir: path.join(root, 'fixture-payload'), pkgName: PKG, version: '2.0.0' });
-  const releaseDir = path.join(root, 'releases', '2.0.0', 'fixture');
-  const entryPath = path.join(releaseDir, 'node_modules', ...PKG.split('/'), 'start.mjs');
-  await cp(payloadDir, path.dirname(entryPath), { recursive: true });
-  await writeCurrentRelease(root, { version: '2.0.0', updatedAt: new Date().toISOString(), entries: { entryPath } });
+  await commitFixtureRelease(root, '2.0.0');
 
   // Pre-seed historical hub.log lines from an earlier run; foreground attach must start at
   // started.logStartOffset and never replay historical pre-spawn log lines.
@@ -215,11 +220,7 @@ test('attach refuses to adopt a hub it did not start', { timeout: 60_000 }, asyn
 
 test('an unexpected hub death ends the attach with exit 1 and the log pointer', { timeout: 60_000 }, async (t) => {
   const root = useTempDir(t, 'helmx-attach-death-');
-  const payloadDir = await writeFakePayload({ dir: path.join(root, 'fixture-payload'), pkgName: PKG, version: '1.0.0' });
-  const releaseDir = path.join(root, 'releases', '1.0.0', 'fixture');
-  const entryPath = path.join(releaseDir, 'node_modules', ...PKG.split('/'), 'start.mjs');
-  await cp(payloadDir, path.dirname(entryPath), { recursive: true });
-  await writeCurrentRelease(root, { version: '1.0.0', updatedAt: new Date().toISOString(), entries: { entryPath } });
+  await commitFixtureRelease(root, '1.0.0');
 
   const captured = captureIo(sanitizedHostEnv({ HELMX_PAYLOAD_PACKAGE: PKG }));
   const port = await freePort();
@@ -239,4 +240,33 @@ test('an unexpected hub death ends the attach with exit 1 and the log pointer', 
   assert.equal(await done, 1);
   assert.match(captured.errText(), /the hub process exited \(pid \d+\)/);
   assert.match(captured.errText(), /hub\.log/);
+});
+
+test('attach escalates to a process-tree kill when the hub ignores SIGTERM', { timeout: 60_000 }, async (t) => {
+  const root = useTempDir(t, 'helmx-attach-escalate-');
+  await commitFixtureRelease(root, '1.0.0', 'ignore-signal');
+  const captured = captureIo(sanitizedHostEnv({ HELMX_PAYLOAD_PACKAGE: PKG }));
+  const port = await freePort();
+  const shutdown = newShutdown();
+  const done = runHubForeground({
+    io: captured.io,
+    root,
+    pkgName: PKG,
+    launchFlags: { port, dataDir: path.join(path.dirname(root), `${path.basename(root)}-user-data`) },
+    core: createFakeCore({ pkgName: PKG, latest: '1.0.0', payloads: new Map() }),
+    shutdownSignal: shutdown.promise,
+    // Short graceful budget: the held-handle stop shares the launcher's SIGTERM→escalation path.
+    stopTimeoutMs: 250,
+    stopEscalationWaitMs: 5_000,
+  });
+
+  const record = await waitForPidRecord(root);
+  t.after(() => cleanupPid(record.pid));
+  assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
+
+  shutdown.request();
+  assert.equal(await done, 0);
+  assert.match(captured.errText(), /launcher stopping.*: hub pid \d+ stopped/);
+  await waitUntilDead(record.pid);
+  assert.equal(await readPidRecord(root), null, 'pid record is cleaned after the escalated stop');
 });

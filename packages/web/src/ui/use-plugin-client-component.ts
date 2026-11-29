@@ -1,8 +1,22 @@
 /**
- * Shared dynamic plugin client component loader & cache-invalidation subscription
- * hook used by PluginUiView and CodeBlockRenderer.
+ * Shared dynamic plugin client component loader (host mechanism): the single
+ * owner of the loading lifecycle for PluginUiView and the markdown code block
+ * dispatcher (both render through `PluginClientLoader`).
+ *
+ * - One load identity = (pluginId, module, export, expectedHash, cache revision,
+ *   retry attempt). The phase is derived during render: the settled outcome of the
+ *   current identity wins, else a resolved cache hit renders synchronously, else
+ *   `loading`. A cache invalidation or a manual retry therefore flips to `loading` in
+ *   the same render and the effect starts exactly one new load — callers must not add
+ *   an outer `key` remount on top of it;
+ * - A resolved cache hit avoids the loading flash when a view remounts, on timeline
+ *   re-renders or under SSR with seeded modules; once the load for the current identity
+ *   settles it takes over (a failed revalidation fetch is still surfaced explicitly);
+ * - Fetch / import / export-validation failures settle as explicit `error` state
+ *   carrying the loader message (never a silent blank); `retryModule` starts a new
+ *   attempt.
  */
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType } from 'react'
+import { useEffect, useMemo, useReducer, useState, useSyncExternalStore, type ComponentType } from 'react'
 import type { ClientComponentRef, ComposerController, PluginClientContext } from '@helmx/protocol/browser'
 import { createPluginClientContext, usePluginClientHost } from '@helmx/plugin-client'
 import {
@@ -21,9 +35,16 @@ export type PluginClientLoadState<P extends object> =
 
 export interface UsePluginClientComponentResult<P extends object> {
   ctx: PluginClientContext
-  revision: string
   client: PluginClientLoadState<P>
+  /** Identity of the current load lifecycle (changes exactly when a new load starts); keys per-lifecycle shell state. */
+  loadKey: string
   retryModule: () => void
+}
+
+/** Outcome of a finished load attempt, tagged with the identity it belongs to (stale outcomes are ignored). */
+interface SettledLoad<P extends object> {
+  id: string
+  state: Exclude<PluginClientLoadState<P>, { phase: 'loading' }>
 }
 
 export function usePluginClientComponent<P extends object>({
@@ -44,24 +65,21 @@ export function usePluginClientComponent<P extends object>({
     () => createPluginClientContext(port, pluginId, conversationId, composer),
     [port, pluginId, conversationId, composer],
   )
+  // The only cache-invalidation subscription: evict / reset bumps this revision, which changes the
+  // load identity below and starts a fresh load in place.
   const revision = useSyncExternalStore(
     subscribePluginClientCacheInvalidation,
     () => getPluginClientCacheRevision(pluginId),
     () => getPluginClientCacheRevision(pluginId),
   )
-  const [retryCount, setRetryCount] = useState(0)
-  const [client, setClient] = useState<PluginClientLoadState<P>>(() => {
-    const cached = getCachedClientComponent(pluginId, clientRef.module, clientRef.export, expectedHash)
-    return cached !== undefined
-      ? { phase: 'ready', Component: cached as unknown as ComponentType<P> }
-      : { phase: 'loading' }
-  })
+  const [attempt, retryModule] = useReducer((value: number) => value + 1, 0)
+  const loadKey = JSON.stringify([pluginId, clientRef.module, clientRef.export, expectedHash ?? null, revision, attempt])
+  const [settled, setSettled] = useState<SettledLoad<P> | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    if (getCachedClientComponent(pluginId, clientRef.module, clientRef.export, expectedHash) === undefined) {
-      setClient((prev) => (prev.phase === 'loading' ? prev : { phase: 'loading' }))
-    }
+    // What the render that started this load already showed (a resolved cache hit for this identity).
+    const shownAtStart = getCachedClientComponent(pluginId, clientRef.module, clientRef.export, expectedHash)
     void (async () => {
       try {
         const loaded = await loadPluginClientModule(pluginId, clientRef.module, expectedHash)
@@ -73,28 +91,32 @@ export function usePluginClientComponent<P extends object>({
             0,
           )
         }
-        if (!cancelled) {
-          const Component = exported as unknown as ComponentType<P>
-          setClient((prev) => (prev.phase === 'ready' && prev.Component === Component ? prev : { phase: 'ready', Component }))
+        const Component = exported as unknown as ComponentType<P>
+        // Unchanged from what is already on screen (seeded / hash-verified cache hit): settling
+        // would only trigger a redundant render of a mounted plugin view.
+        if (!cancelled && shownAtStart !== Component) {
+          setSettled({ id: loadKey, state: { phase: 'ready', Component } })
         }
       } catch (err) {
         if (!cancelled) {
-          setClient({
-            phase: 'error',
-            message: err instanceof Error ? err.message : String(err),
-          })
+          setSettled({ id: loadKey, state: { phase: 'error', message: err instanceof Error ? err.message : String(err) } })
         }
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [pluginId, clientRef.module, clientRef.export, expectedHash, retryCount, revision])
+  }, [loadKey, pluginId, clientRef.module, clientRef.export, expectedHash])
 
-  const retryModule = useCallback(() => {
-    setClient({ phase: 'loading' })
-    setRetryCount((value) => value + 1)
-  }, [])
-
-  return { ctx, revision, client, retryModule }
+  // Phase derivation: a settled outcome of the current identity wins (a failed revalidation
+  // fetch must still surface explicitly, even over an unverified cached module); otherwise a
+  // resolved cache hit renders synchronously; anything else is `loading` until the effect settles.
+  const cached = getCachedClientComponent(pluginId, clientRef.module, clientRef.export, expectedHash)
+  const client: PluginClientLoadState<P> =
+    settled !== null && settled.id === loadKey
+      ? settled.state
+      : cached !== undefined
+        ? { phase: 'ready', Component: cached as ComponentType<P> }
+        : { phase: 'loading' }
+  return { ctx, client, loadKey, retryModule }
 }

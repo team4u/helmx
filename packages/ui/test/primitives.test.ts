@@ -15,7 +15,7 @@ import { Fragment } from 'react'
 import { renderToString } from 'react-dom/server'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 import * as HelmxUi from '../src/index.js'
-import { Screen, ScreenSection, ScreenToolbar, DataTable, KvGrid } from '../src/primitives.js'
+import { Screen, ScreenFrame, ScreenSection, ScreenToolbar, DataTable, KvGrid } from '../src/primitives.js'
 import { ScreenHostContext } from '../src/screen-host.js'
 import { UiScope } from '../src/UiScope.js'
 import { StatusLight } from '../src/primitives/StatusLight.js'
@@ -823,4 +823,113 @@ test('Screen: unified topbar + sticky hairline toolbar + banner + overlays shell
   assert.equal(hostBody.querySelector('.screen-container > .stage-body')?.textContent, 'Cards')
   assert.ok(pane.querySelector(':scope > .drawer-overlay') !== null)
   void win.close()
+})
+
+test('ScreenFrame: shared pane skeleton — topbar composition, optional .pane-actions, verbatim toolbar / stage / overlays, custom topbar, UiScope stamping (SSR)', { timeout: 60_000 }, () => {
+  assert.equal(typeof HelmxUi.ScreenFrame, 'function', '@helmx/ui must really export ScreenFrame')
+  assert.equal(
+    (UI_SHARED_EXPORTS as readonly string[]).includes('ScreenFrame'),
+    false,
+    'ScreenFrame is a host-only shell building block (same as ScreenHostContext), never a plugin-facing manifest symbol',
+  )
+
+  // happy-dom elements are structurally consumed only (its `Element` class is not lib.dom's `Element`).
+  const childClasses = (root: { readonly children: Iterable<{ className: string }> }): string[] => [...root.children].map((el) => el.className)
+
+  // 1) Full composition: root > .pane-topbar (icon / title / subtitle / actions + topbarEnd) > toolbar > .screen-host-body > overlays
+  const win = new Window()
+  win.document.body.innerHTML = renderToString(
+    e(
+      ScreenFrame,
+      {
+        className: 'demo-frame',
+        dataView: 'demo',
+        icon: 'layers',
+        title: 'Demo',
+        subtitle: '3 items',
+        actions: e('div', { className: 'host-actions-slot' }),
+        topbarEnd: e(Button, { size: 'sm' }, 'Split'),
+        toolbar: e('div', { className: 'screen-toolbar-bar', 'data-screen-layout': 'contained' }),
+        bodyId: 'demo-body',
+        bodyRole: 'tabpanel',
+        overlays: e('div', { className: 'drawer-overlay' }, 'Drawer'),
+      },
+      e('div', { className: 'stage' }, 'Stage'),
+    ),
+  )
+  const pane = win.document.querySelector('.helmx-pane.screen-pane.demo-frame')
+  assert.ok(pane !== null)
+  assert.equal(pane.getAttribute('data-view'), 'demo')
+  assert.equal(pane.getAttribute('data-plugin-id'), null, 'outside UiScope the frame omits data-plugin-id')
+  assert.deepEqual(childClasses(pane), ['pane-topbar', 'screen-toolbar-bar', 'screen-host-body', 'drawer-overlay'])
+  const topbar = pane.querySelector(':scope > .pane-topbar')
+  assert.ok(topbar?.querySelector('.pane-title-group svg') !== null, 'string icon resolves to HelmxIcon')
+  assert.equal(topbar?.querySelector('.pane-title')?.textContent, 'Demo')
+  assert.equal(topbar?.querySelector('.pane-title-group .screen-subtitle')?.textContent, '3 items')
+  assert.ok(topbar?.querySelector('.pane-actions > .host-actions-slot + button') !== null, 'actions precede topbarEnd inside .pane-actions')
+  assert.deepEqual(
+    [...(pane.querySelector(':scope > .screen-toolbar-bar')?.children ?? [])].map((el) => el.className),
+    [],
+    'toolbar is laid out verbatim (no extra wrapper)',
+  )
+  const body = pane.querySelector(':scope > .screen-host-body#demo-body[role="tabpanel"][data-screen-host="true"]')
+  assert.ok(body !== null, 'scroll stage carries the host body markers')
+  assert.equal(body.firstElementChild?.className, 'stage', 'stage content is laid out verbatim (no .screen-container wrapper)')
+  assert.equal(pane.querySelector(':scope > .drawer-overlay')?.textContent, 'Drawer')
+
+  // 2) Bare frame: icon / subtitle / actions omitted → no .pane-actions row, no toolbar, no overlays; the scroll stage always exists
+  win.document.body.innerHTML = renderToString(e(ScreenFrame, { title: 'Bare' }))
+  const bare = win.document.querySelector('.helmx-pane.screen-pane')
+  assert.ok(bare !== null)
+  assert.deepEqual(childClasses(bare), ['pane-topbar', 'screen-host-body'])
+  assert.ok(bare.querySelector('.pane-actions') === null, '.pane-actions is structural, never an empty placeholder')
+  assert.ok(bare.querySelector('.pane-title-group svg') === null)
+  assert.equal(bare.querySelector('.pane-title')?.textContent, 'Bare')
+  assert.equal(bare.querySelector('.screen-host-body')?.childElementCount, 0)
+  win.document.body.innerHTML = renderToString(e(ScreenFrame, { title: 'Trailing', topbarEnd: e(Button, { size: 'sm' }, 'Split') }))
+  assert.ok(
+    win.document.querySelector('.pane-topbar > .pane-actions > button') !== null,
+    'topbarEnd alone still mounts .pane-actions',
+  )
+
+  // 3) Custom topbar node replaces the standard composition; the toolbar slot / stage / overlays skeleton is unchanged
+  win.document.body.innerHTML = renderToString(
+    e(
+      ScreenFrame,
+      { topbar: e('header', { className: 'custom-topbar' }), title: 'ignored', toolbar: e('div', { className: 'slot' }) },
+      e('div', null, 'Stage'),
+    ),
+  )
+  const custom = win.document.querySelector('.helmx-pane.screen-pane')
+  assert.ok(custom !== null)
+  assert.deepEqual(childClasses(custom), ['custom-topbar', 'slot', 'screen-host-body'])
+  assert.ok(custom.querySelector('.pane-topbar') === null)
+  assert.ok(custom.querySelector('.pane-title') === null)
+  void win.close()
+
+  // 4) Parity lock: <Screen topbar> and a bare ScreenFrame expose the identical child skeleton
+  const splitButton = e(Button, { size: 'sm' }, 'Split')
+  const viaScreen = renderToString(
+    e(Screen, { topbar: true, title: 'Parity', topbarEnd: splitButton, toolbar: e(ScreenToolbar, { label: 'Filters' }) }, e('div', null, 'Body')),
+  )
+  const viaFrame = renderToString(
+    e(ScreenFrame, { title: 'Parity', topbarEnd: splitButton, toolbar: e('div', { className: 'screen-toolbar-bar' }) }, e('div', { className: 'screen-container' }, 'Body')),
+  )
+  const probe = new Window()
+  probe.document.body.innerHTML = `<div data-probe="screen">${viaScreen}</div><div data-probe="frame">${viaFrame}</div>`
+  const skeletonOf = (selector: string): string[] =>
+    childClasses(probe.document.querySelector(`${selector} > .helmx-pane.screen-pane`)!)
+  assert.deepEqual(skeletonOf('[data-probe="screen"]'), ['pane-topbar', 'screen-toolbar-bar', 'screen-host-body'])
+  assert.deepEqual(skeletonOf('[data-probe="frame"]'), ['pane-topbar', 'screen-toolbar-bar', 'screen-host-body'])
+  void probe.close()
+
+  // 5) UiScope stamping: the frame root carries data-plugin-id only inside a scope (hosted plugin CSS stays scoped)
+  const scopedFrame = renderToString(
+    e(UiScope, { scopeId: 'builtin:herdr' }, e(ScreenFrame, { title: 'Scoped' }, e('div', null, 'Body'))),
+  )
+  assert.match(scopedFrame, /<div class="helmx-pane screen-pane" data-plugin-id="builtin:herdr">/)
+  const scopedTopbarScreen = renderToString(
+    e(UiScope, { scopeId: 'builtin:herdr' }, e(Screen, { topbar: true, title: 'Scoped' }, e('div', null, 'Body'))),
+  )
+  assert.match(scopedTopbarScreen, /<div class="helmx-pane screen-pane" data-plugin-id="builtin:herdr">/)
 })

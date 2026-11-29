@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cp } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { useTempDir, sanitizedHostEnv } from '@helmx/test-kit/node';
-import { readCurrentRelease } from '@helmx/env-io';
+import { readCurrentRelease, writeCurrentRelease } from '@helmx/env-io';
 import { defaultHubUpdateCore } from '@helmx/env-io/hub-payload';
 import { cmdCheck, cmdStart, cmdStop, cmdRestart, cmdUpdate, readLocalHubSnapshot } from '../../src/launcher/commands.js';
-import { readPidRecord } from '../../src/launcher/records.js';
+import { readPidRecord, writePidRecord } from '../../src/launcher/records.js';
 import { UsageError } from '../../src/launcher/io.js';
 import {
   captureIo,
@@ -262,6 +263,60 @@ test('start -d starts detached and restart stops then starts with a fresh pid', 
   assert.equal(await cmdStop({ root, io: stop.io, core }, {}), 0);
   assert.match(stop.outText(), /hub pid \d+ stopped/);
   await waitUntilDead(secondPid);
+});
+
+/** Commit a fixture payload as the current release without staging (the staging path is covered elsewhere). */
+async function commitFixtureRelease(root: string, version: string, pkgName: string): Promise<string> {
+  const payloadDir = await writeFakePayload({ dir: path.join(root, `payload-${version}`), pkgName, version });
+  const entryPath = path.join(root, 'releases', version, 'fixture', 'node_modules', ...pkgName.split('/'), 'start.mjs');
+  await cp(payloadDir, path.dirname(entryPath), { recursive: true });
+  await writeCurrentRelease(root, { version, updatedAt: new Date().toISOString(), entries: { entryPath } });
+  return payloadDir;
+}
+
+test('start -d refuses to adopt a live recorded hub, but settles a dead record and starts', { timeout: 60_000 }, async (t) => {
+  const root = useTempDir(t, 'helmx-launcher-adopt-');
+  const core = createFakeCore({ pkgName: PKG, latest: '1.0.0', payloads: new Map() });
+  const port = await freePort();
+  await commitFixtureRelease(root, '1.0.0', PKG);
+
+  // A live pid record naming a process this launcher did not start: refused before any install or
+  // spawn, with the record and the process left exactly as they were.
+  const alienPid = spawnAlienProcess();
+  t.after(() => cleanupPid(alienPid));
+  const alienRecord = {
+    pid: alienPid,
+    version: '0.9.0',
+    entryPath: '/nowhere/start.mjs',
+    port,
+    startedAt: new Date().toISOString(),
+  };
+  await writePidRecord(root, alienRecord);
+  const refused = ioWith(root);
+  await assert.rejects(cmdStart({ root, io: refused.io, core }, { detached: true, json: true, port }), (error: unknown) => {
+    assert.ok(error instanceof UsageError);
+    assert.equal(error.code, 'start_refuses_existing_hub');
+    assert.ok(error.message.includes(`a hub is already running (pid ${alienPid}, version 0.9.0)`));
+    return true;
+  });
+  assert.equal(refused.outText(), '');
+  process.kill(alienPid, 0);
+  assert.deepEqual(await readPidRecord(root), alienRecord);
+
+  // The same record once its process is dead is not a running hub: start proceeds and the stale
+  // record is replaced by the new hub's own.
+  cleanupPid(alienPid);
+  await waitUntilDead(alienPid);
+  const started = ioWith(root);
+  assert.equal(await cmdStart({ root, io: started.io, core }, { detached: true, port }), 0);
+  assert.match(started.outText(), /hub started \(pid \d+/);
+  const record = await readPidRecord(root);
+  assert.ok(record !== null);
+  assert.notEqual(record.pid, alienPid);
+  t.after(() => cleanupPid(record.pid));
+  assert.deepEqual(await getJson(port, '/__version'), { version: '1.0.0' });
+  await cmdStop({ root, io: ioWith(root).io }, {});
+  await waitUntilDead(record.pid);
 });
 
 test('CLI check routes the registry through the fetchFn seam against the real engine core', { timeout: 60_000 }, async (t) => {

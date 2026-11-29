@@ -3,16 +3,9 @@
  */
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
-import {
-  Badge,
-  HelmxIcon,
-  IconButton,
-  formatCompactTimestamp,
-  resolveLocalizedText,
-} from '@helmx/ui'
+import { Badge, HelmxIcon, IconButton, resolveLocalizedText } from '@helmx/ui'
 import { MarkdownView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import {
-  formatReceiptSeqRange,
   isReceiptDefaultOpen,
   parseBoardReportMeta,
   parseBoardWakeupMeta,
@@ -37,7 +30,6 @@ interface BoardReceiptCardProps {
   groupId?: string
   workerName?: string
   activeWorkingMembers?: readonly string[]
-  createdAt?: number
 }
 
 function formatReceiptActor(
@@ -59,7 +51,7 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
   const locale = usePluginLocale()
   const {
     audience, conversationId, title, posts, fromSeq, toSeq, postCount,
-    truncatedPostsCount, groupId, workerName, activeWorkingMembers, createdAt,
+    truncatedPostsCount, groupId, workerName, activeWorkingMembers,
   } = props
   const [open, setOpen] = useState(() => isReceiptDefaultOpen(posts))
   const bodyId = useId()
@@ -68,7 +60,6 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
   const hasError = posts.some((p) => p.kind === 'blocker')
   const actorText = formatReceiptActor(audience, leadPost, workerName)
   const digest = leadPost ? postDigestLine(leadPost.body, 120) : ''
-  const seqRange = formatReceiptSeqRange(fromSeq, toSeq)
   const displayPostCount = postCount ?? (posts.length > 0 ? posts.length : undefined)
   const focusSeq = leadPost?.seq ?? toSeq ?? fromSeq
   const openParams: Record<string, unknown> | undefined =
@@ -104,14 +95,8 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
         </button>
 
         <span className="trace-row-right sw-receipt-right">
-          {seqRange !== undefined ? (
-            <Badge tone="neutral" className="sw-trace-badge tabular-nums">{seqRange}</Badge>
-          ) : null}
           {displayPostCount !== undefined && displayPostCount > 1 ? (
             <span className="tabular-nums">{C.swReceiptCountCompact(displayPostCount, locale)}</span>
-          ) : null}
-          {createdAt !== undefined ? (
-            <span className="trace-duration tabular-nums">{formatCompactTimestamp(createdAt)}</span>
           ) : null}
           <IconButton
             variant="ghost"
@@ -195,7 +180,6 @@ export function SwarmBoardReportCard(props: TimelineRendererProps): ReactNode {
       truncatedPostsCount={meta.truncatedPostsCount}
       groupId={meta.groupId}
       activeWorkingMembers={meta.activeWorkingMembers}
-      createdAt={meta.createdAt}
     />
   )
 }
@@ -217,7 +201,6 @@ export function SwarmBoardWakeupCard(props: TimelineRendererProps): ReactNode {
       truncatedPostsCount={meta.truncatedPostsCount}
       groupId={meta.groupId}
       workerName={meta.workerName}
-      createdAt={meta.createdAt}
     />
   )
 }

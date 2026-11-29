@@ -55,9 +55,9 @@
 | :--- | :--- |
 | 内核档位解析与引用投影 | `packages/kernel/src/runtime/model-registry.ts`、`conversation-profile.ts` |
 | 插件后端与校验 | `packages/plugins/src/tiers.ts`、`packages/plugins/src/tiers/contracts.ts`、`packages/plugins/src/tiers/validation.ts`、`packages/plugins/src/tiers/assets.ts` |
-| 插件前端 UI | `packages/plugins/src/tiers/client/`（`manager.tsx`、`TierDetailDrawer.tsx`、`SaveTemplateDialog.tsx`、`settings.tsx`、`models.ts`、`copy.ts`、`styles.css`） |
+| 插件前端 UI | `packages/plugins/src/tiers/client/`（`manager.tsx` 页面壳、`useTiersManagerModel.ts` 数据/动作/路由状态、`list.tsx` 档位与模板名册、`TierDetailDrawer.tsx`、`SaveTemplateDialog.tsx`、`settings.tsx`、`models.ts`、`copy.ts`、`styles.css`） |
 | 共享选择器扩展 | `packages/plugin-client/src/ui/ModelPicker.tsx`、`model-picker-model.ts` |
-| 测试 | `packages/plugins/test/tiers-plugin.test.ts`、`packages/plugins/test/omnibox-search.test.ts`、`packages/web/test/tiers-client-interactions.test.tsx`、`packages/plugin-client/test/model-picker.test.ts` |
+| 测试 | `packages/plugins/test/tiers-plugin.test.ts`、`packages/plugins/test/omnibox-search.test.ts`、`packages/web/test/tiers-client-interactions.test.tsx`、`packages/web/test/tiers-manager-model.test.tsx`、`packages/plugin-client/test/model-picker.test.ts` |
 
 ## 相关文档
 

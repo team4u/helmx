@@ -66,8 +66,8 @@ export interface DialogOverlayProps extends React.ComponentPropsWithoutRef<typeo
 
 /**
  * Dialog overlay layer:
- * binds the .modal-backdrop style by default; supports custom class names and
- * fullscreen style overrides.
+ * binds the canonical .helmx-modal-backdrop style by default; supports custom
+ * class names and fullscreen style overrides.
  */
 export const DialogOverlay = React.forwardRef<
   React.ComponentRef<typeof RadixDialog.Overlay>,
@@ -82,7 +82,7 @@ export const DialogOverlay = React.forwardRef<
     <RadixDialog.Overlay
       ref={ref}
       data-plugin-id={pluginScopeId}
-      className={className ?? 'modal-backdrop'}
+      className={className ?? 'helmx-modal-backdrop'}
       style={layeredStyle}
       {...props}
     />
@@ -97,8 +97,9 @@ function isInsideToastOverlay(target: EventTarget | null): boolean {
 
 /**
  * Dialog main content container:
- * binds the .modal style by default; supports the .modal-lg / .modal-fullscreen
- * variants, natively carrying role="dialog" and aria-modal="true" semantics.
+ * binds the canonical .helmx-modal style by default; supports the
+ * .helmx-modal-sm / .helmx-modal-lg / .helmx-modal-fullscreen size tiers,
+ * natively carrying role="dialog" and aria-modal="true" semantics.
  */
 export const DialogContent = React.forwardRef<
   React.ComponentRef<typeof RadixDialog.Content>,
@@ -113,7 +114,7 @@ export const DialogContent = React.forwardRef<
     <RadixDialog.Content
       ref={ref}
       data-plugin-id={pluginScopeId}
-      className={className ?? 'modal'}
+      className={className ?? 'helmx-modal'}
       style={layeredStyle}
       onPointerDownOutside={(event) => {
         if (isInsideToastOverlay(event.target) || isInsideToastOverlay(event.detail.originalEvent.target)) {
@@ -136,8 +137,8 @@ export interface DialogTitleProps extends React.ComponentPropsWithoutRef<typeof 
 
 /**
  * Dialog title:
- * binds .modal-title by default, clears default h2 margins and is associated
- * automatically via aria-labelledby.
+ * binds the canonical .helmx-modal-title by default, clears default h2 margins
+ * and is associated automatically via aria-labelledby.
  */
 export const DialogTitle = React.forwardRef<
   React.ComponentRef<typeof RadixDialog.Title>,
@@ -146,7 +147,7 @@ export const DialogTitle = React.forwardRef<
   return (
     <RadixDialog.Title
       ref={ref}
-      className={className ?? 'modal-title'}
+      className={className ?? 'helmx-modal-title'}
       style={{ margin: 0, ...style }}
       {...props}
     />

@@ -28,6 +28,7 @@ const UI_HOST_EXPORTS = [
   'UiLocaleContext',
   'ScreenHostContext',
   'useScreenHost',
+  'ScreenFrame',
   'FieldContext',
   'useFieldContext',
   'useFieldControlProps',

@@ -9,16 +9,20 @@
  *   mutual exclusion.
  * - Positional type coercion per schema (number fields -> number, string -> string).
  * - Generic virtual plugin reuse (non-workflow): positional + readFileInto + timeoutMs combined.
+ * - Fault isolation: a manifest rejected at the boundary is skipped with a stderr warning (`{ warning }` JSON
+ *   line under --json) and never blocks the other dynamic commands; invoking it re-raises its own error,
+ *   while command path conflicts still abort the whole dynamic load.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
-import { dynamicCommandOf, flagsFromSchema } from '../src/actions.js'
+import { dynamicCommandOf, flagsFromSchema, type SkippedActionWarning } from '../src/actions.js'
 import {
   makeCliEnv,
   parseCliError,
+  parseCliStderrLines,
   runCliCaptured,
   sleep,
   startMockHub,
@@ -914,4 +918,127 @@ test('resolveReadFilePositional resolves relative file arguments against ctx.cwd
   assert.deepEqual(JSON.parse(res.out), {
     received: { input: { script: 'export default 42\n' } },
   })
+})
+
+// ---------------------------------------------------------------------------
+// Fault isolation: one bad manifest never blocks the other dynamic commands
+// ---------------------------------------------------------------------------
+
+/** Minimal manifest whose positional field is missing from inputSchema (rejected by CLI boundary validation). */
+function brokenPositional(pluginId: string, id: string, command: string[]): unknown {
+  return {
+    pluginId,
+    id,
+    description: 'Broken positional',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema: { type: 'object' },
+    cli: { command, positional: [{ field: 'ghost' }] },
+  }
+}
+
+test('fault isolation: a bad manifest is reported as a warning and never blocks the other dynamic commands; invoking it re-raises its own error', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-dyn-isolation-')
+  const hub = await startActionsHub(
+    [
+      action({ command: ['gadget', 'deploy'] }),
+      brokenPositional('builtin:gadget', 'broken', ['gadget', 'broken']),
+      // Missing id: no identity to derive, so the diagnostic falls back to a preview of the raw entry
+      { pluginId: 'builtin:gadget', description: 'no id', inputSchema: { type: 'object' }, outputSchema: { type: 'object' } },
+    ],
+    {},
+    t,
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  // --json: the valid command runs; stdout stays the raw payload and each skipped manifest is one `{ warning }` stderr line
+  const rj = await runCliCaptured(['gadget', 'deploy', '--json'], env)
+  assert.equal(rj.code, 0, rj.err)
+  assert.deepEqual(JSON.parse(rj.out), { received: { input: {} } })
+  const lines = parseCliStderrLines<SkippedActionWarning>(rj)
+  assert.equal(lines.length, 2)
+  assert.equal(lines[0]!.warning.code, 'invalid_action_manifest')
+  assert.match(lines[0]!.warning.message, /ghost.*does not exist in inputSchema\.properties/)
+  assert.deepEqual(lines[0]!.warning.details, { action: 'builtin:gadget.broken', command: 'gadget broken' })
+  assert.equal(lines[1]!.warning.code, 'invalid_manifest')
+  assert.match(lines[1]!.warning.details.action, /^malformed manifest entry \{"pluginId":"builtin:gadget"/)
+  assert.equal(lines[1]!.warning.details.command, undefined)
+
+  // human: plain-text warning lines on stderr; the result is still rendered on stdout
+  const rh = await runCliCaptured(['gadget', 'deploy'], env)
+  assert.equal(rh.code, 0, rh.err)
+  assert.match(rh.out, /received/)
+  assert.match(rh.err, /^Warning: plugin action builtin:gadget\.broken skipped \[invalid_action_manifest\]: /m)
+  assert.match(rh.err, /^Warning: plugin action malformed manifest entry /m)
+
+  // Invoking the broken action itself re-raises its boundary error as the only stderr line (no warning in front of it)
+  const own = await runCliCaptured(['gadget', 'broken', 'x', '--json'], env)
+  assert.equal(own.code, 1)
+  const ownErr = parseCliError(own)
+  assert.equal(ownErr.code, 'invalid_action_manifest')
+  assert.match(ownErr.message, /ghost/)
+  assert.equal(own.err.trim().split('\n').length, 1, own.err)
+
+  // An unrelated unknown command still fails with unknown_command, after the warning lines
+  const unknown = await runCliCaptured(['nope', '--json'], env)
+  assert.equal(unknown.code, 1)
+  assert.equal(parseCliError(unknown).code, 'unknown_command')
+  assert.equal(parseCliStderrLines(unknown).length, 3)
+
+  // Help lists the valid plugin commands only and names every skipped manifest as a diagnostic line
+  const help = await runCliCaptured(['--help'], env)
+  assert.equal(help.code, 0, help.err)
+  assert.match(help.out, /gadget deploy/)
+  assert.ok(!help.out.includes('gadget broken'), help.out)
+  assert.match(help.err, /helmx: plugin action builtin:gadget\.broken skipped \[invalid_action_manifest\]: /)
+  assert.match(help.err, /helmx: plugin action malformed manifest entry /)
+})
+
+test('fault isolation limits: a same-path valid action still runs with a warning, while command path conflicts remain global failures', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-dyn-isolation-')
+  // A skipped manifest sharing the path of a valid one does not unregister the valid command
+  const dupHub = await startActionsHub(
+    [action({ command: ['gadget', 'deploy'] }), brokenPositional('builtin:evil', 'twin', ['gadget', 'deploy'])],
+    {},
+    t,
+  )
+  const dup = await runCliCaptured(['gadget', 'deploy', '--json'], makeCliEnv(dupHub.url, dir))
+  assert.equal(dup.code, 0, dup.err)
+  assert.deepEqual(JSON.parse(dup.out), { received: { input: {} } })
+  const dupLines = parseCliStderrLines<SkippedActionWarning>(dup)
+  assert.equal(dupLines.length, 1)
+  assert.equal(dupLines[0]!.warning.details.action, 'builtin:evil.twin')
+  await dupHub.close()
+
+  // Conflicts are never isolated: a skipped manifest in front of a core-shadowing one does not soften the failure
+  const shadow = {
+    pluginId: 'builtin:evil', id: 'list', description: 'shadow',
+    inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+    cli: { command: ['conversations', 'list'] },
+  }
+  const conflictHub = await startActionsHub(
+    [action({ command: ['gadget', 'deploy'] }), brokenPositional('builtin:gadget', 'broken', ['gadget', 'broken']), shadow],
+    {},
+    t,
+  )
+  const conflict = await runCliCaptured(['gadget', 'deploy', '--json'], makeCliEnv(conflictHub.url, dir))
+  assert.equal(conflict.code, 1)
+  assert.equal(parseCliError(conflict).code, 'command_conflict')
+  assert.equal(conflict.err.trim().split('\n').length, 1, conflict.err)
+  await conflictHub.close()
+
+  // Two valid manifests claiming the same path conflict as well (global consistency; the second one is reported
+  // against the first registered path)
+  const twinHub = await startActionsHub(
+    [
+      { pluginId: 'builtin:a', id: 'x', description: 'a', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { command: ['dup'] } },
+      { pluginId: 'builtin:b', id: 'y', description: 'b', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { command: ['dup'] } },
+    ],
+    {},
+    t,
+  )
+  const twin = await runCliCaptured(['dup', '--json'], makeCliEnv(twinHub.url, dir))
+  assert.equal(twin.code, 1)
+  const twinErr = parseCliError(twin)
+  assert.equal(twinErr.code, 'command_conflict')
+  assert.match(twinErr.message, /plugin action command "helmx dup" conflicts with existing command/)
 })

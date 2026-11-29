@@ -8,6 +8,7 @@ import path from 'node:path'
 import {
   makeCliEnv,
   parseCliError,
+  parseCliStderrLines,
   runCliCaptured,
   startMockHub,
   useTempDir,
@@ -180,13 +181,37 @@ test('dynamic actions with empty command path or invalid segments fail explicitl
   const hub = await startMockHub(
     {},
     {
-      defaultActions: [{ pluginId: 'builtin:test', id: 'bad', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { command: [] } }],
+      defaultActions: [
+        { pluginId: 'builtin:test', id: 'bad', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { command: [] } },
+        { pluginId: 'builtin:test', id: 'bad2', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, cli: { command: ['bad path'] } },
+      ],
       autoRegisterCleanup: t,
     },
   )
-  const r = await runCliCaptured(['anything', '--json'], makeCliEnv(hub.url, dir))
-  assert.equal(r.code, 1)
-  assert.equal(parseCliError(r).code, 'invalid_command_path')
+  const env = makeCliEnv(hub.url, dir)
+  // The rejected actions are not mounted; invoking their (default) path re-raises the boundary error
+  // instead of degrading to unknown_command
+  for (const [id, match] of [
+    ['bad', /empty cli\.command path/],
+    ['bad2', /invalid cli\.command segment "bad path"/],
+  ] as const) {
+    const r = await runCliCaptured(['test', id, '--json'], env)
+    assert.equal(r.code, 1)
+    const err = parseCliError(r)
+    assert.equal(err.code, 'invalid_command_path')
+    assert.match(err.message, match)
+    // The re-raised boundary error is the only stderr line (no warning noise in front of it)
+    assert.equal(r.err.trim().split('\n').length, 1, r.err)
+  }
+
+  // An unrelated command still reports unknown_command, with the skipped manifests as preceding warnings
+  const unrelated = await runCliCaptured(['anything', '--json'], env)
+  assert.equal(unrelated.code, 1)
+  assert.equal(parseCliError(unrelated).code, 'unknown_command')
+  const lines = parseCliStderrLines(unrelated)
+  assert.equal(lines.length, 3)
+  assert.ok(lines.slice(0, 2).every((line) => 'warning' in line && (line.warning as { code: string }).code === 'invalid_command_path'))
+  assert.ok('error' in lines[2]!)
 })
 
 test('dynamic actions whose properties collide with reserved flag names remain invokable via --input', { timeout: 60_000 }, async (t) => {
@@ -446,6 +471,8 @@ test('conversations list: --profile maps to profileId and --status validates aga
   const bad = await runCliCaptured(['conversations', 'list', '--status', 'bogus', '--json'], env)
   assert.equal(bad.code, 1)
   assert.equal(parseCliError(bad).code, 'invalid_flag_value')
+  // The enum comes from protocol CONVERSATION_STATUSES; the user-facing wording stays locked.
+  assert.equal(parseCliError(bad).message, '--status must be working|blocked|done|idle|error, got "bogus"')
 })
 
 test('send --meta: passes JSON object as body.meta; rejects non-object JSON at CLI boundary', { timeout: 60_000 }, async (t) => {

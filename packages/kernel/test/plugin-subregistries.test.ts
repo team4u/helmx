@@ -667,12 +667,12 @@ test('UiRegistry: extension collection, parameter validation, and dependency che
     id: 'p1Sidebar',
     label: 'Test Tab',
     icon: 'Terminal',
-  }, 'sidebarItem');
+  });
 
   // Duplicate ID throws 409
   assert.throws(
     () => {
-      ui.registerUi('p1', 'sidebar.item', { id: 'p1Sidebar', label: 'Dup' }, 'sidebarItem');
+      ui.registerUi('p1', 'sidebar.item', { id: 'p1Sidebar', label: 'Dup' });
     },
     (err: unknown) => err instanceof HelmxError && err.code === 'duplicate_ui',
   );
@@ -687,9 +687,9 @@ test('UiRegistry: listUi preserves activePluginIds iteration order or internal m
   const ui = new UiRegistry();
 
   // B declares UI first
-  ui.registerUi('B', 'sidebar.item', { id: 'bItem', label: 'B Tab' }, 'sidebarItem');
+  ui.registerUi('B', 'sidebar.item', { id: 'bItem', label: 'B Tab' });
   // A declares UI second
-  ui.registerUi('A', 'sidebar.item', { id: 'aItem', label: 'A Tab' }, 'sidebarItem');
+  ui.registerUi('A', 'sidebar.item', { id: 'aItem', label: 'A Tab' });
 
   // Passing activePluginIds = ['A', 'B'] must preserve ['A', 'B'] order instead of internal map insertion order
   const orderedList = ui.listUi(['A', 'B']);
@@ -993,7 +993,6 @@ test('assertUiCompleterActionBindings rejects internal actions while allowing ui
     'p1',
     'composer.completer',
     { id: 'c_ui', trigger: '@', label: 'UI completer', source: { kind: 'action', actionId: 'ui_comp' } },
-    'composerCompleter',
   );
   assert.doesNotThrow(() => assertUiCompleterActionBindings('p1', ui, cap, new Map(), false));
 
@@ -1001,7 +1000,6 @@ test('assertUiCompleterActionBindings rejects internal actions while allowing ui
     'p1',
     'composer.completer',
     { id: 'c_internal', trigger: '#', label: 'Internal completer', source: { kind: 'action', actionId: 'internal_op' } },
-    'composerCompleter',
   );
   assert.throws(
     () => assertUiCompleterActionBindings('p1', ui, cap, new Map(), false),

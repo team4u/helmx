@@ -13,7 +13,11 @@
  *   explicitly without relying on server-side fallbacks.
  * - Properties colliding with reserved names or duplicate kebab-case flags skip dedicated flags (still
  *   passable via whole --input) without disabling the action.
- * - Command path conflicts, empty paths, and core command shadowing all fail explicitly — never silently dropped.
+ * - Command path conflicts and core command shadowing fail explicitly — never silently dropped.
+ * - Fault isolation: a manifest rejected by the boundary checks above (including empty/invalid command paths) is
+ *   skipped (reported as a SkippedAction diagnostic) and never blocks the other dynamic commands; invoking that
+ *   action re-raises its original error instead of degrading to unknown_command. Path conflicts remain global
+ *   failures (an ambiguous command tree cannot be resolved locally), so they still abort the whole dynamic load.
  * - Output is rendered via printValue with zero business-field hardcoding; --json preserves raw output.
  */
 import {
@@ -26,6 +30,7 @@ import {
 import path from 'node:path'
 import { CliError } from './errors.js'
 import type { HubClient } from './hub-client.js'
+import type { Io } from './options.js'
 import type { CommandSpec } from './commands/index.js'
 import { resolveConversationTarget } from './commands/index.js'
 import { printValue } from './output.js'
@@ -314,6 +319,11 @@ interface DynamicCommand {
   manifest: ActionManifest
 }
 
+/** Command path segment rule shared by validation and the best-effort path of a rejected manifest. */
+function isValidCommandSegment(seg: unknown): seg is string {
+  return typeof seg === 'string' && seg.length > 0 && !seg.startsWith('-') && !seg.includes(' ') && !seg.includes('/') && !seg.includes(':')
+}
+
 /** Convert an ActionManifest into a dynamic CLI CommandSpec (validating path and cli extensions). */
 export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
   if (
@@ -349,7 +359,7 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
   const segments = manifest.cli?.command ?? [stripBuiltinNamespace(manifest.pluginId), manifest.id]
   if (segments.length === 0) throw new CliError(`action ${manifest.pluginId}.${manifest.id} has an empty cli.command path`, 'invalid_command_path')
   for (const seg of segments) {
-    if (typeof seg !== 'string' || seg.length === 0 || seg.startsWith('-') || seg.includes(' ') || seg.includes('/') || seg.includes(':')) {
+    if (!isValidCommandSegment(seg)) {
       throw new CliError(
         `action ${manifest.pluginId}.${manifest.id} has invalid cli.command segment "${String(seg)}" (must be non-empty, without spaces/slashes/colons, and not start with '-')`,
         'invalid_command_path',
@@ -463,6 +473,78 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
   return { spec, manifest }
 }
 
+/** A manifest rejected by CLI boundary validation; kept so callers can report it instead of silently dropping it. */
+export interface SkippedAction {
+  /** `pluginId.id` when both are non-empty strings, otherwise a short JSON preview of the malformed entry. */
+  action: string
+  /** Best-effort intended command path (well-formed cli.command, else the default path); undefined when neither derives. */
+  path: readonly string[] | undefined
+  /** The boundary error, preserved verbatim so invoking this action reproduces the original code and message. */
+  error: CliError
+}
+
+/** Manifest boundary codes that are isolated per entry; any other failure (unexpected CliError, internal error) still aborts the load. */
+const SKIPPABLE_MANIFEST_CODES: ReadonlySet<string> = new Set(['invalid_manifest', 'invalid_action_manifest', 'invalid_command_path'])
+
+function intendedPathOf(manifest: Partial<ActionManifest>): readonly string[] | undefined {
+  const command = manifest.cli?.command
+  if (Array.isArray(command) && command.length > 0 && command.every(isValidCommandSegment)) return command
+  if (typeof manifest.pluginId === 'string' && manifest.pluginId.length > 0 && typeof manifest.id === 'string' && manifest.id.length > 0) {
+    return [stripBuiltinNamespace(manifest.pluginId), manifest.id]
+  }
+  return undefined
+}
+
+/** Identity + intended path of a rejected manifest (never trusts its shape: used for diagnostics only). */
+function skippedActionOf(manifest: unknown, error: CliError): SkippedAction {
+  const partial = manifest !== null && typeof manifest === 'object' && !Array.isArray(manifest) ? (manifest as Partial<ActionManifest>) : {}
+  let action: string
+  if (
+    typeof partial.pluginId === 'string' && partial.pluginId.length > 0 &&
+    typeof partial.id === 'string' && partial.id.length > 0
+  ) {
+    action = `${partial.pluginId}.${partial.id}`
+  } else {
+    // No identity to report: fall back to a bounded preview of the raw entry so the offending payload is still findable
+    const preview = JSON.stringify(manifest) ?? String(manifest)
+    action = `malformed manifest entry ${preview.length > 120 ? `${preview.slice(0, 117)}...` : preview}`
+  }
+  return { action, path: intendedPathOf(partial), error }
+}
+
+/** Human-readable one-liner for a skipped manifest (help diagnostics and stderr warnings share this text). */
+export function describeSkippedAction(skipped: SkippedAction): string {
+  return `plugin action ${skipped.action} skipped [${skipped.error.code}]: ${skipped.error.message}`
+}
+
+/** `--json` warning envelope, shaped like the error envelope so stderr stays machine-readable line by line. */
+export interface SkippedActionWarning {
+  warning: { code: string; message: string; details: { action: string; command?: string } }
+}
+
+export function warningEnvelope(skipped: SkippedAction): SkippedActionWarning {
+  const details: { action: string; command?: string } = { action: skipped.action }
+  if (skipped.path !== undefined) details.command = skipped.path.join(' ')
+  return { warning: { code: skipped.error.code, message: skipped.error.message, details } }
+}
+
+/**
+ * Report skipped manifests as non-fatal warnings on stderr (exit code and stdout payload untouched):
+ * `Warning: ...` lines for humans, one `{ warning: {...} }` JSON line each under --json.
+ */
+export function warnSkippedActions(io: Pick<Io, 'err'>, json: boolean, skipped: readonly SkippedAction[]): void {
+  for (const entry of skipped) {
+    io.err(json ? `${JSON.stringify(warningEnvelope(entry))}\n` : `Warning: ${describeSkippedAction(entry)}\n`)
+  }
+}
+
+/** The skipped manifest whose intended path is a prefix of the invoked non-option tokens, if any. */
+export function findSkippedInvocation(skipped: readonly SkippedAction[], tokens: readonly string[]): SkippedAction | undefined {
+  return skipped.find(
+    (entry) => entry.path !== undefined && entry.path.length > 0 && entry.path.length <= tokens.length && entry.path.every((seg, i) => tokens[i] === seg),
+  )
+}
+
 /** Verify a dynamic command does not collide with or shadow an existing command path prefix. */
 export function assertNoConflict(existingPaths: readonly (readonly string[])[], candidate: readonly string[]): void {
   const joined = candidate.join(' ')
@@ -485,16 +567,24 @@ export function assertNoConflict(existingPaths: readonly (readonly string[])[], 
 export interface DynamicRegistry {
   /** All non-hidden dynamic commands (with their manifest references). */
   commands: DynamicCommand[]
+  /** Manifests rejected by boundary validation (fault-isolated: never block `commands`). */
+  skipped: SkippedAction[]
 }
 
-/** Fetch /api/actions and build dynamic commands; invalid manifests fail explicitly. */
-export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (readonly string[])[]): Promise<DynamicCommand[]> {
+/**
+ * Fetch /api/actions and build dynamic commands. Invalid manifests are skipped and reported in
+ * `skipped` (hidden / core:* entries are legitimately not CLI commands and are dropped silently),
+ * while command path conflicts still fail explicitly: an ambiguous command tree is a global
+ * consistency failure that cannot be isolated to one entry.
+ */
+export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (readonly string[])[]): Promise<DynamicRegistry> {
   const manifests = await hub.get<ActionManifest[]>('/api/actions')
   if (!Array.isArray(manifests)) {
     throw new CliError('GET /api/actions response must be an array', 'invalid_response')
   }
   const taken: (readonly string[])[] = [...corePaths]
   const commands: DynamicCommand[] = []
+  const skipped: SkippedAction[] = []
   const seen = new Map<string, string>() // path -> pluginId.actionId
   for (const manifest of manifests) {
     let dyn: DynamicCommand
@@ -502,6 +592,10 @@ export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (r
       dyn = dynamicCommandOf(manifest)
     } catch (err) {
       if (err instanceof CliError && (err.code === 'hidden_action' || err.code === 'core_action')) continue
+      if (err instanceof CliError && SKIPPABLE_MANIFEST_CODES.has(err.code)) {
+        skipped.push(skippedActionOf(manifest, err))
+        continue
+      }
       throw err
     }
     assertNoConflict(taken, dyn.spec.path)
@@ -517,5 +611,5 @@ export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (r
     taken.push(dyn.spec.path)
     commands.push(dyn)
   }
-  return commands
+  return { commands, skipped }
 }

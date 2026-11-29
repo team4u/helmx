@@ -586,9 +586,6 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
           ) : (
             <StatusLight status={view.status} label={runStatusLabel(view.status, locale)} />
           )}
-          {view.createdAt !== undefined ? (
-            <span className="trace-duration tabular-nums">{formatCompactTimestamp(view.createdAt)}</span>
-          ) : null}
           <CopyButton text={view.rawText} className="btn btn-ghost btn-xs" />
           {convId !== undefined ? (
             <IconButton

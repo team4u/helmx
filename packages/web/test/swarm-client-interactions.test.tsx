@@ -615,7 +615,6 @@ describe('swarm-client-interactions', () => {
           id: 'e-10',
           kind: 'helmx.input',
           data: {
-            createdAt: 1_700_000_010_000,
             meta: {
               renderer: 'swarm:board-report',
               groupId: 'grp-live',
@@ -654,7 +653,6 @@ describe('swarm-client-interactions', () => {
       assert.match(headerText, /Delivered/, '展示触发帖 kind 徽章')
       assert.match(headerText, /@fast/, '展示发帖人')
       assert.match(headerText, /Fast slice/, '展示首行摘要')
-      assert.match(headerText, /#5/, '展示序号徽章')
       assert.doesNotMatch(headerText, /Still working/, '折叠态不展示活跃成员页脚')
       assert.ok(reportMount.host.querySelector('.sw-receipt-pill') === null, '已淘汰旧 .sw-receipt-pill')
       assert.ok(reportMount.host.querySelector('.trace-entry-error') === null, 'done 卡片不挂错误态')
@@ -709,7 +707,6 @@ describe('swarm-client-interactions', () => {
           id: 'e-10-zh',
           kind: 'helmx.input',
           data: {
-            createdAt: 1_700_000_010_000,
             meta: {
               renderer: 'swarm:board-report',
               groupId: 'grp-live',
@@ -851,7 +848,6 @@ describe('swarm-client-interactions', () => {
           id: 'e-trunc',
           kind: 'helmx.input',
           data: {
-            createdAt: 1_700_000_020_000,
             meta: {
               renderer: 'swarm:board-report',
               groupId: 'grp-live',
@@ -881,7 +877,6 @@ describe('swarm-client-interactions', () => {
     try {
       const headerText = truncMount.host.textContent ?? ''
       assert.match(headerText, /全员空闲/, 'idleCatchup 使用全员空闲标题')
-      assert.match(headerText, /#1\.\.#22/, '区间范围展示')
       assert.match(headerText, /22 条/, '展示总条数')
       await act(async () => {
         truncMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!.click()
@@ -925,7 +920,6 @@ describe('swarm-client-interactions', () => {
           id: 'e-w1',
           kind: 'helmx.input',
           data: {
-            createdAt: 1_700_000_030_000,
             meta: {
               renderer: 'swarm:board-wakeup',
               groupId: 'grp-live',
@@ -971,7 +965,6 @@ describe('swarm-client-interactions', () => {
       const headerText = wakeupMount.host.textContent ?? ''
       assert.match(headerText, /Swarm wakeup/)
       assert.match(headerText, /@author -> @verifier/, '头部展示路由方向')
-      assert.match(headerText, /#2\.\.#3/)
       assert.match(headerText, /2 posts/)
       assert.ok(wakeupMount.host.querySelector('.sw-receipt-pill') === null)
       const toggle = wakeupMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!

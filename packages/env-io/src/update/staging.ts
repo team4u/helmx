@@ -21,7 +21,8 @@ import process from 'node:process';
 import { randomUUID } from 'node:crypto';
 import { atomicWriteJson } from '../atomic-write.js';
 import { UpgradeRejectedError } from './errors.js';
-import { isStrictSemver } from '@helmx/protocol';
+import { isPathInside, resolveRelativeInside } from '../path-containment.js';
+import { assertStrictSemver } from './semver.js';
 import { downloadVerifiedTarball, resolveRegistryUrl } from './registry.js';
 import { runNpm } from './npm-runner.js';
 
@@ -54,6 +55,13 @@ export interface StagedRelease {
   releaseDir: string;
   /** Consumer-defined absolute entry points, validated to stay inside `releaseDir`. */
   entries: Record<string, string>;
+  /**
+   * `true` only when this call returned an existing `.complete`-marked candidate that passed
+   * revalidation (nothing was staged); `false` when the candidate was freshly built in this call
+   * (including `force`, which bypasses the cache). Consumers decide post-staging policy on it
+   * instead of inferring reuse from the release directory name.
+   */
+  reused: boolean;
 }
 
 /**
@@ -90,14 +98,6 @@ async function fileExists(p: string): Promise<boolean> {
   }
 }
 
-function requireStrictVersion(input: string): void {
-  if (!isStrictSemver(input)) {
-    throw new UpgradeRejectedError(
-      `invalid SemVer version (targetVersion): "${input}" (expected strict x.y.z[-pre][+build] without v prefix)`,
-    );
-  }
-}
-
 function validateCompleteMarker(raw: unknown): CompleteMarker {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('expected JSON object');
   const rec = raw as Record<string, unknown>;
@@ -129,21 +129,6 @@ function validateCompleteMarker(raw: unknown): CompleteMarker {
     completedAt: requireString('completedAt'),
     origin: rec['origin'],
   };
-}
-
-/** Validate that a consumer/injector-returned relative path stays inside `root` (no absolute, no traversal). */
-function resolveInside(root: string, relative: string, label: string): string {
-  if (typeof relative !== 'string' || relative === '') {
-    throw new Error(`${label} is not a non-empty string`);
-  }
-  if (path.isAbsolute(relative)) {
-    throw new Error(`${label} is absolute, expected relative: ${relative}`);
-  }
-  const resolved = path.resolve(root, relative);
-  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
-    throw new Error(`${label} escapes staging directory: ${relative} (resolved to ${resolved})`);
-  }
-  return resolved;
 }
 
 async function readInstalledPackageJson(
@@ -202,7 +187,7 @@ async function resolveLayoutEntries(root: string, layout: ReleaseLayout): Promis
   }
   const entries: Record<string, string> = {};
   for (const [key, relative] of Object.entries(relativeEntries)) {
-    entries[key] = resolveInside(root, relative, `resolveEntries entries.${key}`);
+    entries[key] = resolveRelativeInside(root, relative, `resolveEntries entries.${key}`);
   }
   if (Object.keys(entries).length === 0) {
     throw new Error('release layout resolveEntries must return at least one entry path');
@@ -218,18 +203,19 @@ async function revalidateCachedRelease(
   layout: ReleaseLayout | undefined,
 ): Promise<StagedRelease> {
   const versionRoot = path.resolve(stateDir, 'releases', targetVersion);
-  const inside = (candidate: string, base: string, label: string): string => {
+  // Recorded marker paths may be absolute; whatever their spelling they must stay inside the base.
+  const recordedInside = (base: string, candidate: string, label: string): string => {
     const resolved = path.resolve(candidate);
-    if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+    if (!isPathInside(base, resolved)) {
       throw new Error(`.complete cache ${label} lies outside immutable release dir: ${candidate} (expected under ${base})`);
     }
     return resolved;
   };
 
-  const candidateDir = inside(marker.candidateDir, versionRoot, 'candidateDir');
+  const candidateDir = recordedInside(versionRoot, marker.candidateDir, 'candidateDir');
   const entries: Record<string, string> = {};
   for (const [key, value] of Object.entries(marker.entries)) {
-    entries[key] = inside(value, candidateDir, `entry ${key}`);
+    entries[key] = recordedInside(candidateDir, value, `entry ${key}`);
   }
   for (const [key, entryPath] of Object.entries(entries)) {
     if (!(await fileExists(entryPath))) {
@@ -238,7 +224,7 @@ async function revalidateCachedRelease(
   }
 
   if (marker.origin !== 'npm' || layout === undefined) {
-    return { version: targetVersion, releaseDir: candidateDir, entries };
+    return { version: targetVersion, releaseDir: candidateDir, entries, reused: true };
   }
 
   for (const spec of layout.packages) {
@@ -260,7 +246,7 @@ async function revalidateCachedRelease(
     }
   }
 
-  return { version: targetVersion, releaseDir: candidateDir, entries };
+  return { version: targetVersion, releaseDir: candidateDir, entries, reused: true };
 }
 
 async function stageViaNpm(
@@ -317,7 +303,8 @@ async function stageViaNpm(
  *
  * Uses the `.complete` cache when valid (unless `force`); otherwise builds through npm
  * staging (`layout`) or the injected `stageExtractor`, renames the staging directory to
- * its final immutable location, and writes the marker.
+ * its final immutable location, and writes the marker. The result's `reused` flag states
+ * which path produced it; a marker that fails revalidation throws (never a silent fresh stage).
  */
 export async function stageRelease(
   stateDir: string,
@@ -325,7 +312,7 @@ export async function stageRelease(
   layout?: ReleaseLayout,
   options?: StageReleaseOptions,
 ): Promise<StagedRelease> {
-  requireStrictVersion(targetVersion);
+  assertStrictSemver(targetVersion, 'targetVersion');
 
   if (options?.stageExtractor === undefined && layout === undefined) {
     throw new UpgradeRejectedError(
@@ -357,7 +344,7 @@ export async function stageRelease(
       }
       relativeEntries = {};
       for (const [key, relative] of Object.entries(extracted)) {
-        const absolute = resolveInside(stagingDir, relative, `stageExtractor entries.${key}`);
+        const absolute = resolveRelativeInside(stagingDir, relative, `stageExtractor entries.${key}`);
         if (!(await fileExists(absolute))) {
           throw new Error(`stageExtractor entries.${key} target missing: ${absolute}`);
         }
@@ -369,7 +356,7 @@ export async function stageRelease(
     } else {
       relativeEntries = await stageViaNpm(stagingDir, targetVersion, layout!, options ?? {});
       for (const [key, relative] of Object.entries(relativeEntries)) {
-        const absolute = resolveInside(stagingDir, relative, `stageViaNpm entries.${key}`);
+        const absolute = resolveRelativeInside(stagingDir, relative, `stageViaNpm entries.${key}`);
         if (!(await fileExists(absolute))) {
           throw new Error(`staged entries.${key} target missing after npm staging: ${absolute}`);
         }
@@ -392,7 +379,7 @@ export async function stageRelease(
     };
     await atomicWriteJson(completePath, marker, { mode: 0o600 });
 
-    return { version: targetVersion, releaseDir: candidateDir, entries };
+    return { version: targetVersion, releaseDir: candidateDir, entries, reused: false };
   } catch (error) {
     try {
       await fs.rm(stagingDir, { recursive: true, force: true });

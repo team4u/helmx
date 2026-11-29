@@ -1,6 +1,10 @@
-# 通用改动检视插件（builtin:changes）
+# 通用改动检视插件（`builtin:changes`）
 
 `builtin:changes` 默认启用，提供**跨普通会话工作区与受管工作树**的统一只读 Git 差异检视体验，与 `builtin:worktree`、`builtin:workflow`、`builtin:swarm` 保持零静态依赖。
+
+## 当前状态
+
+默认启用、可按需停用。停用后工作台「改动」面板、分屏检视台、向 `builtin:workflow` / `builtin:swarm` 贡献的工作树入口、`helmx changes` 命令与 Omnibox 深链即时消失；面板全部只读，不承担合入、审阅或工作树清理等写操作。
 
 ## 核心能力与视图形态
 
@@ -31,3 +35,10 @@
 | 共享只读 Git 探测引擎 | `packages/plugins/src/git-diff/` |
 | 客户端视图、面板与插槽 | `packages/plugins/src/changes/client/` |
 | 集成与交互测试 | `packages/hub/test/changes-inspect.integration.test.ts`、`packages/plugins/test/git-diff.test.ts`、`packages/web/test/changes-client-interactions.test.tsx` |
+
+## 相关文档
+
+- [插件系统设计与契约](overview.md)
+- [受管工作树插件（`builtin:worktree`）](worktree.md)
+- [工作流插件（`builtin:workflow`）](workflow.md)
+- [导航、分屏与深链约定](../conventions/web-navigation.md)

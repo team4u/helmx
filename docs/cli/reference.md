@@ -2,13 +2,13 @@
 
 `helmx` 用来管理 Hub、会话和插件。`helmx-node` 运行在参与执行的机器上。首次安装或连接远端 Hub 时，先配置地址和登录凭据。 [安装与配置](../getting-started/installation.md)
 
-`helmx` 先匹配内置命令，再从 Hub 的 `GET /api/actions` 查询插件命令。`workflows`、`worktrees`、`swarm` 等命令需要对应插件启用。内置命令以 `packages/cli/src/commands/` 和 `CORE_CLI_COMMAND_PATHS` 为准。
+`helmx` 先匹配内置命令，再从 Hub 的 `GET /api/actions` 查询插件命令。`workflows`、`worktrees`、`swarm` 等命令需要对应插件启用。内置命令以 `packages/cli/src/commands/` 和 `CORE_CLI_COMMAND_PATHS` 为准。单个插件的 manifest 在 CLI 边界校验失败（非法 `cli.command`/`cli.positional`/`cli.timeoutMs`、非法 `visibility` 等）只跳过该命令并在 stderr 给出 `warning` 诊断，其他插件命令照常可用；直接调用被跳过的命令会原样返回其校验错误（如 `invalid_action_manifest`），而不是降级为 `unknown_command`。命令路径与内置命令冲突、或两个插件命令路径重复，仍整体显式报 `command_conflict`。
 
 ## 全局选项与环境变量
 
 | 标志 / 变量 | 说明 |
 | :--- | :--- |
-| `--json` | 全局生效：成功 stdout 输出 JSON；失败 stderr 输出错误信封并返回非零退出码。`helmx --json` 单独使用属非法组合（帮助是纯文本） |
+| `--json` | 全局生效：成功 stdout 输出 JSON；失败 stderr 输出错误信封并返回非零退出码。非致命告警（如被跳过的坏插件 manifest）以 `{ warning: { code, message, details } }` 行写入 stderr，可能位于错误信封之前，不影响退出码。`helmx --json` 单独使用属非法组合（帮助是纯文本） |
 | `--help`, `-h` | 打印帮助。内置命令的帮助可离线查看，插件命令的帮助需要连接 Hub。 |
 | `HELMX_HUB_URL` | Hub 基地址，默认 `http://127.0.0.1:3202` |
 | `HELMX_TOKEN` | 显式 Bearer 令牌，优先于凭据文件（用户自己保证其属于目标 Hub；指向另一 Hub 时不携带旧 token） |
@@ -246,6 +246,11 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 | `helmx magpie status / refresh / quota` | builtin:magpie | 网关状态、目录刷新与配额查询 |
 | `helmx tiers list / set / remove / save-template / apply-template / delete-template` | builtin:tiers | 语义模型档位（`tier/<id>`）映射与多套预设模板管理 |
 | `helmx orchestrator list / get / set / remove / status / override-executor / clear-override` | builtin:orchestrator | 编排器（`tier/<id>`）管理、状态查询与单会话临时 Executor 覆盖 |
+| `helmx plan toggle / get / set_mode / update_draft` | builtin:plan | 计划模式切换、草稿读取与人工编辑；动作 ID 原样作子命令，用 `--current` 或 `--conversation-id` 选会话 |
+| `helmx steps get / clear` | builtin:steps | 读取或清空当前会话的实时步骤清单（`--current`） |
+| `helmx title generate` | builtin:title | 按当前会话内容重新整理标题（`--current`） |
+| `helmx port-forward list / create / update / delete / start / stop` | builtin:port-forward | 持久化 Hub 到计算节点的 TCP 端口映射规则管理；`create` 必填 `--node-id --listen-port --target-port`，监听端口不得撞保留端口（`400 validation_error`）或既有规则（`409 port_forward_conflict`） |
+| `helmx port-forward stop-all / pause-runtime` | builtin:port-forward | 前者持久化停用全部规则；后者只关内存中的监听与隧道，不改 `enabled` |
 
 ---
 

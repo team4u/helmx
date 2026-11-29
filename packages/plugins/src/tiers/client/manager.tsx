@@ -1,304 +1,44 @@
-/** Dedicated full-screen management entrypoint for builtin:tiers (`TiersManagerScreen`). */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ScreenProps } from '@helmx/protocol/browser'
+/**
+ * Dedicated full-screen management entrypoint for builtin:tiers (`TiersManagerScreen`): screen shell
+ * (header actions + tab/search toolbar + confirm dialogs) composed from `useTiersManagerModel`, with
+ * roster rendering in `list.tsx` and the create / edit drawer in `TierDetailDrawer.tsx`.
+ * Fast Refresh compliant: exports only React components and TypeScript types.
+ */
+import type { ReactNode } from 'react'
 import {
-  Badge,
   Button,
   Callout,
   ConfirmDialog,
-  EmptyState,
-  HelmxIcon,
-  IconButton,
-  List,
-  ListRow,
   LoadingState,
   Screen,
-  ScreenSection,
   ScreenToolbar,
   SearchBox,
-  Stack,
-  StatusLight,
   TabCount,
   Tabs,
   TabsList,
   TabsTrigger,
-  formatTime,
-  type LocalizedText,
-  type StatusLightTone,
 } from '@helmx/ui'
-import {
-  formatModelShortName,
-  resolveDefaultChainThinkingLevel,
-  useHostModels,
-  usePluginAction,
-  usePluginContext,
-  usePluginDoc,
-  usePluginLocale,
-  usePluginTranslator,
-  useScreenDrawer,
-} from '@helmx/plugin-client'
-import {
-  TIERS_STATE_DOC,
-  createEmptyTierDraft,
-  filterTierItems,
-  getStarterTierPresets,
-  isTierDraftDirty,
-  parseTiersStateDoc,
-  synthesizeTierItems,
-  tierSpecToDraft,
-  validateTierDraft,
-  type StarterTierPreset,
-  type TierAvailabilityStatus,
-  type TierFormDraft,
-  type TierItemView,
-  type TierTemplateView,
-  type TiersManagerTab,
-} from './models.ts'
-import {
-  TIERS_COPY as C,
-  buildTiersPickerCopy,
-  tiersActionFailed,
-  tiersSuggestedLevelBadge,
-  tiersTemplateAppliedNotice,
-  tiersTemplateDeleteConfirmBody,
-  tiersTemplateDeletedNotice,
-  tiersTemplateSavedNotice,
-  tiersTierDeleteConfirmBody,
-  tiersTierDeletedNotice,
-  tiersTierSavedNotice,
-} from './copy.ts'
+import { usePluginTranslator } from '@helmx/plugin-client'
 import { TierDetailDrawer } from './TierDetailDrawer.tsx'
 import { SaveTemplateDialog } from './SaveTemplateDialog.tsx'
+import { TierTemplatesRoster, TiersRoster } from './list.tsx'
+import {
+  useTiersManagerModel,
+  type TiersManagerScreenProps,
+} from './useTiersManagerModel.ts'
+import {
+  TIERS_COPY as C,
+  tiersTemplateDeleteConfirmBody,
+  tiersTierDeleteConfirmBody,
+} from './copy.ts'
 import './styles.css'
 
-const STATUS_META: Readonly<Record<TierAvailabilityStatus, { tone: StatusLightTone; copy: LocalizedText }>> = {
-  available: { tone: 'done', copy: C.statusAvailable },
-  disabled: { tone: 'blocked', copy: C.statusDisabled },
-  unavailable: { tone: 'aborted', copy: C.statusUnavailable },
-}
-
-const VALIDATION_ERROR_COPY = {
-  id_required: C.errIdRequired,
-  duplicate_id: C.errDuplicateId,
-  model_required: C.errModelRequired,
-} as const
-
-export function TiersManagerScreen(
-  props: Partial<ScreenProps> & { inlineDrawer?: boolean },
-): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
+export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
+  const model = useTiersManagerModel(props)
   const t = usePluginTranslator()
-  const rawDoc = usePluginDoc(TIERS_STATE_DOC)
-  const hostModels = useHostModels()
-  const parsed = useMemo(() => parseTiersStateDoc(rawDoc), [rawDoc])
-  const pickerCopy = useMemo(() => buildTiersPickerCopy(locale), [locale])
-  const starterPresets = useMemo(() => getStarterTierPresets(locale), [locale])
-  const models = hostModels?.models ?? []
+  const { actions, locale } = model
 
-  const actions = usePluginAction({
-    formatError: (err) => tiersActionFailed(err, locale),
-  })
-
-  const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
-  const hasHostParams = typeof props.setParams === 'function'
-  const [localTab, setLocalTab] = useState<TiersManagerTab>('tiers')
-
-  const activeTab: TiersManagerTab = hasHostParams
-    ? (props.params?.['tab'] === 'templates' ? 'templates' : 'tiers')
-    : localTab
-  const editingId = drawer.itemId
-  const creating = drawer.creating
-  const drawerOpen = drawer.open
-
-  const [query, setQuery] = useState('')
-  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false)
-  const [templateSaveError, setTemplateSaveError] = useState<string | null>(null)
-  const [pendingDeleteTier, setPendingDeleteTier] = useState<TierItemView | null>(null)
-  const [pendingDeleteTemplate, setPendingDeleteTemplate] = useState<TierTemplateView | null>(null)
-
-  const [pendingPreset, setPendingPreset] = useState<StarterTierPreset | undefined>(undefined)
-  const [draft, setDraft] = useState<TierFormDraft>(() => createEmptyTierDraft())
-  const [formError, setFormError] = useState<string | null>(null)
-  const hydratedKeyRef = useRef<string | null>(null)
-
-  const setActiveTab = (tab: TiersManagerTab): void => {
-    if (hasHostParams) {
-      props.setParams?.({ tab: tab === 'tiers' ? undefined : tab })
-      return
-    }
-    setLocalTab(tab)
-  }
-
-  const tierItems = useMemo(() => synthesizeTierItems(parsed.tiers, models), [parsed.tiers, models])
-  const filteredItems = useMemo(
-    () => filterTierItems(tierItems, { query }),
-    [tierItems, query],
-  )
-  const existingIds = useMemo(() => new Set(Object.keys(parsed.tiers)), [parsed.tiers])
-  const editingItem = useMemo(
-    () => (editingId !== undefined ? tierItems.find((item) => item.id === editingId) : undefined),
-    [tierItems, editingId],
-  )
-
-  const hasEditingItem = editingItem !== undefined
-  const drawerTargetKey = creating
-    ? `create:${pendingPreset?.id ?? ''}`
-    : editingId !== undefined
-      ? `edit:${editingId}:${hasEditingItem ? 'ready' : 'missing'}`
-      : 'closed'
-
-  useEffect(() => {
-    if (!drawerOpen) {
-      if (hydratedKeyRef.current !== null) {
-        hydratedKeyRef.current = null
-        setPendingPreset(undefined)
-        setFormError(null)
-        setPendingDeleteTier(null)
-      }
-      return
-    }
-    if (hydratedKeyRef.current === drawerTargetKey) return
-    hydratedKeyRef.current = drawerTargetKey
-    setFormError(null)
-    if (creating) {
-      setDraft(createEmptyTierDraft(pendingPreset))
-    } else if (editingItem !== undefined) {
-      setDraft(tierSpecToDraft(editingItem.id, editingItem.spec))
-    }
-  }, [drawerOpen, drawerTargetKey, creating, pendingPreset, editingItem])
-
-  const openCreateDrawer = (preset?: StarterTierPreset): void => {
-    actions.clearError()
-    setFormError(null)
-    setPendingPreset(preset)
-    setDraft(createEmptyTierDraft(preset))
-    drawer.openCreate()
-  }
-
-  const openEditDrawer = (tierId: string): void => {
-    actions.clearError()
-    setFormError(null)
-    setPendingPreset(undefined)
-    drawer.openItem(tierId)
-  }
-
-  const closeDrawer = (): void => {
-    setFormError(null)
-    setPendingPreset(undefined)
-    drawer.close()
-  }
-
-  const mutateDraft = (patch: Partial<TierFormDraft>): void => {
-    setFormError(null)
-    setDraft((prev) => ({ ...prev, ...patch }))
-  }
-
-  const applyPresetInDrawer = (preset: StarterTierPreset): void => {
-    setFormError(null)
-    setDraft((prev) => ({
-      ...prev,
-      id: preset.id,
-      suggestedThinkingLevel: preset.suggestedThinkingLevel,
-      description: preset.description,
-    }))
-  }
-
-  const dirty = creating
-    ? true
-    : editingItem !== undefined && isTierDraftDirty(draft, editingItem.id, editingItem.spec)
-
-  const handleSaveTier = async (): Promise<void> => {
-    setFormError(null)
-    actions.clearError()
-    const mode: 'create' | 'edit' = creating ? 'create' : 'edit'
-    const checked = validateTierDraft(draft, { mode, existingIds })
-    if (!checked.ok) {
-      setFormError(t(VALIDATION_ERROR_COPY[checked.code]))
-      return
-    }
-    await actions.run('set', checked.payload, {
-      key: 'save-tier',
-      onSuccess: () => {
-        ctx.notify(tiersTierSavedNotice(checked.payload.id, locale))
-        setPendingPreset(undefined)
-        if (creating && !hasHostParams) setLocalTab('tiers')
-        drawer.close(creating ? { tab: undefined } : undefined)
-      },
-      onError: (msg) => {
-        setFormError(msg)
-      },
-    })
-  }
-
-  const confirmDeleteTier = (): void => {
-    const target = pendingDeleteTier
-    if (target === null) return
-    setPendingDeleteTier(null)
-    actions.clearError()
-    void actions.run(
-      'remove',
-      { id: target.id },
-      {
-        key: `remove:${target.id}`,
-        onSuccess: () => {
-          ctx.notify(tiersTierDeletedNotice(target.id, locale))
-          if (editingId === target.id) closeDrawer()
-        },
-        onError: (msg) => {
-          if (drawerOpen) setFormError(msg)
-        },
-      },
-    )
-  }
-
-  const handleSaveTemplate = (payload: { id: string; name: string; description?: string }): void => {
-    setTemplateSaveError(null)
-    actions.clearError()
-    void actions.run('save_template', payload, {
-      key: 'save-template',
-      onSuccess: () => {
-        setSaveTemplateOpen(false)
-        ctx.notify(tiersTemplateSavedNotice(payload.name, locale))
-      },
-      onError: (msg) => {
-        setTemplateSaveError(msg)
-      },
-    })
-  }
-
-  const handleApplyTemplate = (tpl: TierTemplateView): void => {
-    actions.clearError()
-    void actions.run(
-      'apply_template',
-      { id: tpl.id },
-      {
-        key: `apply-tpl:${tpl.id}`,
-        onSuccess: () => {
-          ctx.notify(tiersTemplateAppliedNotice(tpl.name, locale))
-        },
-      },
-    )
-  }
-
-  const confirmDeleteTemplate = (): void => {
-    const target = pendingDeleteTemplate
-    if (target === null) return
-    setPendingDeleteTemplate(null)
-    actions.clearError()
-    void actions.run(
-      'delete_template',
-      { id: target.id },
-      {
-        key: `delete-tpl:${target.id}`,
-        onSuccess: () => {
-          ctx.notify(tiersTemplateDeletedNotice(target.name, locale))
-        },
-      },
-    )
-  }
-
-  if (rawDoc === undefined) {
+  if (model.loading) {
     return (
       <Screen layout="contained" title={t(C.screenTitle)}>
         <LoadingState label={t(C.loading)} />
@@ -306,7 +46,8 @@ export function TiersManagerScreen(
     )
   }
 
-  const savedCount = tierItems.length
+  const savedCount = model.tierItems.length
+  const { pendingDeleteTier, pendingDeleteTemplate } = model
 
   return (
     <Screen
@@ -322,10 +63,7 @@ export function TiersManagerScreen(
               aria-label={t(C.saveAsTemplate)}
               title={t(C.saveAsTemplate)}
               disabled={actions.pending}
-              onClick={() => {
-                setTemplateSaveError(null)
-                setSaveTemplateOpen(true)
-              }}
+              onClick={model.openSaveTemplate}
             >
               <span className="pane-action-label">{t(C.saveAsTemplate)}</span>
             </Button>
@@ -337,7 +75,7 @@ export function TiersManagerScreen(
             aria-label={t(C.addRow)}
             title={t(C.addRow)}
             disabled={actions.pending}
-            onClick={() => openCreateDrawer()}
+            onClick={() => model.openCreateDrawer()}
           >
             <span className="pane-action-label">{t(C.addRow)}</span>
           </Button>
@@ -347,12 +85,12 @@ export function TiersManagerScreen(
         <ScreenToolbar
           label={t(C.screenTitle)}
           actions={
-            activeTab === 'tiers' && savedCount > 0 ? (
+            model.activeTab === 'tiers' && savedCount > 0 ? (
               <SearchBox
                 variant="toolbar"
                 size="sm"
-                value={query}
-                onChange={setQuery}
+                value={model.query}
+                onChange={model.setQuery}
                 placeholder={t(C.searchPlaceholder)}
                 ariaLabel={t(C.searchPlaceholder)}
               />
@@ -360,9 +98,9 @@ export function TiersManagerScreen(
           }
         >
           <Tabs
-            value={activeTab}
+            value={model.activeTab}
             onValueChange={(nextValue) =>
-              setActiveTab(nextValue === 'templates' ? 'templates' : 'tiers')
+              model.setActiveTab(nextValue === 'templates' ? 'templates' : 'tiers')
             }
             variant="segmented"
             size="sm"
@@ -374,277 +112,87 @@ export function TiersManagerScreen(
               </TabsTrigger>
               <TabsTrigger value="templates">
                 <span>{t(C.tabTemplates)}</span>
-                <TabCount>{parsed.templates.length}</TabCount>
+                <TabCount>{model.parsed.templates.length}</TabCount>
               </TabsTrigger>
             </TabsList>
           </Tabs>
         </ScreenToolbar>
       }
     >
-      {actions.error !== undefined && !drawerOpen && !saveTemplateOpen && (
+      {actions.error !== undefined && !model.drawerOpen && !model.saveTemplateOpen && (
         <Callout tone="err">
           <span>{actions.error}</span>
         </Callout>
       )}
 
-      {activeTab === 'tiers' ? (
-        savedCount === 0 ? (
-          <>
-            <EmptyState
-              className="tiers-empty"
-              icon="layers"
-              title={t(C.emptyTitle)}
-              hint={t(C.emptyHint)}
-              hintSubtle
-              action={
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon="plus"
-                  disabled={actions.pending}
-                  onClick={() => openCreateDrawer()}
-                >
-                  {t(C.addRow)}
-                </Button>
-              }
-            />
-            <ScreenSection title={t(C.starterSectionTitle)}>
-              <List label={t(C.starterSectionTitle)}>
-                {starterPresets.map((preset) => (
-                  <ListRow
-                    key={preset.id}
-                    data-starter-tier={preset.id}
-                    selected={creating && pendingPreset?.id === preset.id}
-                    leading={<HelmxIcon name="sparkles" size={12} className="tiers-starter-icon" />}
-                    title={
-                      <span className="mono">
-                        <span className="tiers-prefix">tier/</span>
-                        {preset.id}
-                      </span>
-                    }
-                    meta={
-                      preset.suggestedThinkingLevel !== '' ? (
-                        <Badge tone="neutral">
-                          {tiersSuggestedLevelBadge(preset.suggestedThinkingLevel, locale)}
-                        </Badge>
-                      ) : undefined
-                    }
-                    description={preset.description}
-                    trailing={
-                      <Button
-                        variant="inline"
-                        size="xs"
-                        className="tiers-starter-cta"
-                        onClick={() => openCreateDrawer(preset)}
-                      >
-                        <span>{t(C.starterCardCta)}</span>
-                        <HelmxIcon name="arrow-right" size={12} />
-                      </Button>
-                    }
-                    onSelect={() => openCreateDrawer(preset)}
-                  />
-                ))}
-              </List>
-            </ScreenSection>
-          </>
-        ) : filteredItems.length === 0 ? (
-          <EmptyState
-            className="tiers-empty"
-            icon="search"
-            title={t(C.filterEmptyTitle)}
-            action={
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="rotate-ccw"
-                onClick={() => {
-                  setQuery('')
-                }}
-              >
-                {t(C.resetFilters)}
-              </Button>
-            }
-          />
-        ) : (
-          <List label={t(C.tabTiers)}>
-            {filteredItems.map((item) => {
-              const statusMeta = STATUS_META[item.status]
-              const statusLabel = t(statusMeta.copy)
-              const primaryDisplayLevel = resolveDefaultChainThinkingLevel(
-                hostModels,
-                item.spec.model,
-                item.spec.thinkingLevel,
-                'tier',
-              )
-              const showPrimaryLevel = primaryDisplayLevel !== '' && primaryDisplayLevel !== 'off'
-
-              return (
-                <ListRow
-                  key={item.id}
-                  data-tier-id={item.id}
-                  selected={editingId === item.id}
-                  tone={item.status !== 'available' ? 'warn' : 'default'}
-                  leading={<StatusLight tone={statusMeta.tone} label={statusLabel} />}
-                  title={
-                    <span className="mono">
-                      <span className="tiers-prefix">tier/</span>
-                      {item.id}
-                    </span>
-                  }
-                  meta={
-                    <>
-                      <span className="tiers-model-endpoint" title={item.spec.model}>
-                        <code className="tiers-model-name">{formatModelShortName(item.spec.model)}</code>
-                        {showPrimaryLevel && <span className="tiers-model-level">· {primaryDisplayLevel}</span>}
-                      </span>
-                      {item.status !== 'available' && (
-                        <Badge tone="warn">{statusLabel}</Badge>
-                      )}
-                    </>
-                  }
-                  description={item.spec.description || undefined}
-                  actions={
-                    <IconButton
-                      icon="trash-2"
-                      size="xs"
-                      variant="ghost"
-                      className="tiers-row-delete-btn"
-                      label={t(C.deleteTier)}
-                      disabled={actions.pending}
-                      pending={actions.pendingKey === `remove:${item.id}`}
-                      onClick={() => setPendingDeleteTier(item)}
-                    />
-                  }
-                  onSelect={() => openEditDrawer(item.id)}
-                />
-              )
-            })}
-          </List>
-        )
-      ) : parsed.templates.length === 0 ? (
-        <EmptyState
-          className="tiers-empty"
-          icon="layers"
-          title={t(C.templateEmptyTitle)}
-          hint={t(C.templateEmpty)}
-          hintSubtle
-          action={
-            savedCount > 0 ? (
-              <Button
-                variant="primary"
-                size="sm"
-                icon="layers"
-                disabled={actions.pending}
-                onClick={() => {
-                  setTemplateSaveError(null)
-                  setSaveTemplateOpen(true)
-                }}
-              >
-                {t(C.saveAsTemplate)}
-              </Button>
-            ) : undefined
-          }
+      {model.activeTab === 'tiers' ? (
+        <TiersRoster
+          items={model.filteredItems}
+          hasItems={savedCount > 0}
+          hostModels={model.hostModels}
+          starterPresets={model.starterPresets}
+          selectedStarterId={model.selectedStarterId}
+          editingId={model.editingId}
+          busy={actions.pending}
+          pendingKey={actions.pendingKey}
+          onCreate={model.openCreateDrawer}
+          onEdit={model.openEditDrawer}
+          onRequestDelete={model.requestDeleteTier}
+          onResetQuery={() => model.setQuery('')}
         />
       ) : (
-        <List label={t(C.tabTemplates)}>
-          {parsed.templates.map((tpl) => (
-            <ListRow
-              key={tpl.id}
-              interactive={false}
-              data-template-id={tpl.id}
-              title={tpl.name}
-              meta={
-                <>
-                  <span className="mono tiers-template-id">{tpl.id}</span>
-                  {parsed.activeTemplate === tpl.id && (
-                    <Badge tone="ok">{t(C.templateActiveBadge)}</Badge>
-                  )}
-                </>
-              }
-              description={tpl.description || undefined}
-              trailing={
-                <Stack direction="horizontal" align="center" gap="xs">
-                  <span className="mono text-muted tiers-template-updated">
-                    {tpl.updatedAt > 0 ? formatTime(tpl.updatedAt) : '—'}
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={actions.pending}
-                    pending={actions.pendingKey === `apply-tpl:${tpl.id}`}
-                    onClick={() => handleApplyTemplate(tpl)}
-                  >
-                    {t(C.templateApply)}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    disabled={actions.pending}
-                    pending={actions.pendingKey === `delete-tpl:${tpl.id}`}
-                    onClick={() => setPendingDeleteTemplate(tpl)}
-                  >
-                    {t(C.templateDelete)}
-                  </Button>
-                </Stack>
-              }
-            >
-              <div className="tiers-template-tiers">
-                {Object.entries(tpl.tiers).map(([tid, spec]) => (
-                  <span
-                    key={tid}
-                    className="tiers-template-chip mono"
-                    title={spec.model}
-                  >
-                    tier/{tid} → {formatModelShortName(spec.model)}
-                    {spec.thinkingLevel ? ` · ${spec.thinkingLevel}` : ''}
-                  </span>
-                ))}
-              </div>
-            </ListRow>
-          ))}
-        </List>
+        <TierTemplatesRoster
+          templates={model.parsed.templates}
+          activeTemplate={model.parsed.activeTemplate}
+          hasItems={savedCount > 0}
+          busy={actions.pending}
+          pendingKey={actions.pendingKey}
+          onApply={model.applyTemplate}
+          onRequestDelete={model.requestDeleteTemplate}
+          onSaveTemplate={model.openSaveTemplate}
+        />
       )}
 
       <TierDetailDrawer
-        open={drawerOpen}
-        mode={creating ? 'create' : 'edit'}
+        open={model.drawerOpen}
+        mode={model.creating ? 'create' : 'edit'}
         inline={props.inlineDrawer}
-        draft={draft}
-        editingItem={editingItem}
-        existingIds={existingIds}
-        starterPresets={starterPresets}
-        hostModels={hostModels}
-        pickerCopy={pickerCopy}
-        dirty={dirty}
+        draft={model.draft}
+        editingItem={model.editingItem}
+        existingIds={model.existingIds}
+        starterPresets={model.starterPresets}
+        hostModels={model.hostModels}
+        pickerCopy={model.pickerCopy}
+        dirty={model.dirty}
         saving={actions.pendingKey === 'save-tier'}
         busy={actions.pending}
-        error={formError}
+        error={model.formError}
         locale={locale}
         translate={t}
-        onNotice={(msg, tone) => ctx.notify(msg, tone)}
-        onChange={mutateDraft}
-        onApplyPreset={applyPresetInDrawer}
-        onSave={() => void handleSaveTier()}
-        onRequestDelete={(item) => setPendingDeleteTier(item)}
-        onClose={closeDrawer}
+        onNotice={(msg, tone) => model.notify(msg, tone)}
+        onChange={model.patchDraft}
+        onApplyPreset={model.applyPreset}
+        onSave={() => void model.saveTier()}
+        onRequestDelete={model.requestDeleteTier}
+        onClose={model.closeDrawer}
       />
 
       <SaveTemplateDialog
-        open={saveTemplateOpen}
+        open={model.saveTemplateOpen}
         inline={props.inlineDrawer}
         activeTierCount={savedCount}
         pending={actions.pendingKey === 'save-template'}
-        error={templateSaveError}
+        error={model.templateSaveError}
         locale={locale}
         translate={t}
-        onSubmit={handleSaveTemplate}
-        onClose={() => setSaveTemplateOpen(false)}
+        onSubmit={model.saveTemplate}
+        onClose={model.closeSaveTemplate}
       />
 
       <ConfirmDialog
         open={pendingDeleteTier !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingDeleteTier(null)
+          if (!open) model.requestDeleteTier(null)
         }}
         title={t(C.tierDeleteConfirmTitle)}
         description={
@@ -656,14 +204,14 @@ export function TiersManagerScreen(
         cancelText={t(C.cancel)}
         danger
         inline={props.inlineDrawer}
-        onConfirm={confirmDeleteTier}
-        onCancel={() => setPendingDeleteTier(null)}
+        onConfirm={model.confirmDeleteTier}
+        onCancel={() => model.requestDeleteTier(null)}
       />
 
       <ConfirmDialog
         open={pendingDeleteTemplate !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingDeleteTemplate(null)
+          if (!open) model.requestDeleteTemplate(null)
         }}
         title={t(C.templateDeleteConfirmTitle)}
         description={
@@ -675,8 +223,8 @@ export function TiersManagerScreen(
         cancelText={t(C.cancel)}
         danger
         inline={props.inlineDrawer}
-        onConfirm={confirmDeleteTemplate}
-        onCancel={() => setPendingDeleteTemplate(null)}
+        onConfirm={model.confirmDeleteTemplate}
+        onCancel={() => model.requestDeleteTemplate(null)}
       />
     </Screen>
   )

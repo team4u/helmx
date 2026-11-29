@@ -5,9 +5,11 @@
  *
  * There is no update mediation here: updates are explicit (`helmx update`), so this runner holds
  * no lifecycle driver and never swaps the running process underneath the operator. Process
- * ownership for shutdown goes through the hub's own control channel (`hub-control.json` +
- * verified `instanceId`), with the pid-record identity proof as the fallback — the same stops
- * `helmx stop` performs.
+ * ownership for shutdown is the held `ChildProcess` handle of the hub this runner spawned (the
+ * strongest proof, platform-independent); the bootstrap-install path (no handle) falls back to the
+ * stops `helmx stop` performs — the hub control channel (`hub-control.json` + verified
+ * `instanceId`), then the pid-record identity proof. Signalling itself shares the launcher's one
+ * SIGTERM→escalation budget (`terminateHubPid`), so Ctrl+C and `helmx stop` cannot drift.
  *
  * Honesty boundaries: a hub already running under another owner is an explicit refusal (this
  * command never adopts foreign processes); an unexpected hub death ends the run with exit code 1
@@ -17,12 +19,12 @@
 import type { ChildProcess } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import process from 'node:process';
-import { killProcessTree, readCurrentRelease, readLogFrom, readLogTailBounded, waitForPidExit } from '@helmx/env-io';
+import { readCurrentRelease, readLogFrom, readLogTailBounded } from '@helmx/env-io';
 import type { HubUpdateCore } from '@helmx/env-io/hub-payload';
 import { DEFAULTS, pathsOf } from './layout.js';
 import { readPidRecord, removePidFileIfMatch, type LaunchConfig } from './records.js';
 import { isAliveOf, UsageError, type LauncherIo } from './io.js';
-import { startHub, stopHubGraceful } from './process.js';
+import { refuseIfHubRunning, startHub, stopHubGraceful, terminateHubPid } from './process.js';
 import { performHubUpdate } from './update.js';
 
 export interface RunHubOptions {
@@ -80,33 +82,19 @@ async function followLog(
   }
 }
 
-/** Stop a hub this process spawned and still holds: SIGTERM the wrapper (it forwards signals), escalate, clean the pid record. */
-async function stopHeldChild(child: ChildProcess, pid: number, root: string, isAlive: (pid: number) => boolean, stopTimeoutMs: number): Promise<void> {
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    // already dead — the exit wait below decides
-  }
-  if (!(await waitForPidExit(pid, stopTimeoutMs, isAlive))) {
-    killProcessTree(pid);
-    if (!(await waitForPidExit(pid, DEFAULTS.stopEscalationWaitMs, isAlive))) {
-      throw new Error(`hub pid ${pid} did not exit within ${stopTimeoutMs}ms graceful budget plus escalation`);
-    }
-  }
+/**
+ * Stop the hub this runner spawned and still holds. The record is read before signalling so the
+ * CAS removal can never delete a successor's record, and it is cleared only once the exit is proven
+ * (a failed stop throws and leaves it for diagnostics).
+ */
+async function stopHeldChild(state: FollowState, root: string, isAlive: (pid: number) => boolean, options: RunHubOptions): Promise<void> {
   const record = await readPidRecord(root);
-  if (record !== null && record.pid === pid) {
+  await terminateHubPid(root, state.pid, isAlive, {
+    stopTimeoutMs: options.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
+    escalationWaitMs: options.stopEscalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
+  });
+  if (record !== null && record.pid === state.pid) {
     await removePidFileIfMatch(root, record);
-  }
-}
-
-/** Startup: never adopt a hub started elsewhere — stopping and restarting stay explicit. */
-async function refuseIfHubRunning(root: string, isAlive: (pid: number) => boolean): Promise<void> {
-  const record = await readPidRecord(root);
-  if (record !== null && isAlive(record.pid)) {
-    throw new UsageError(
-      `a hub is already running (pid ${record.pid}, version ${record.version}); use helmx restart to take it over, helmx stop to stop it, or keep managing it manually`,
-      'run_refuses_existing_hub',
-    );
   }
 }
 
@@ -185,14 +173,9 @@ interface StopOutcome {
 }
 
 /** Stop a hub this process spawned and still holds a handle for; a failed stop is reported, not hidden. */
-async function stopHeldHub(
-  child: ChildProcess,
-  state: FollowState,
-  options: RunHubOptions,
-  isAlive: (pid: number) => boolean,
-): Promise<StopOutcome> {
+async function stopHeldHub(state: FollowState, options: RunHubOptions, isAlive: (pid: number) => boolean): Promise<StopOutcome> {
   try {
-    await stopHeldChild(child, state.pid, options.root, isAlive, options.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs);
+    await stopHeldChild(state, options.root, isAlive, options);
     return { exitCode: 0, exitMessage: `hub pid ${state.pid} stopped` };
   } catch (error) {
     return {
@@ -203,9 +186,10 @@ async function stopHeldHub(
 }
 
 /**
- * Stop order: a hub this process spawned is stopped through the held handle (the strongest ownership
- * proof, platform-independent); the bootstrap-install path (no handle) falls back to the verified
- * control channel and then the pid-record identity proof.
+ * Stop order: the held `ChildProcess` handle is the ownership proof (a hub this runner spawned is
+ * signalled directly, platform-independent, without the lifecycle lock); the bootstrap-install path
+ * (no handle) falls back to the verified control channel and then the pid-record identity proof —
+ * the sequence `helmx stop` performs.
  */
 async function stopHubOnShutdown(
   state: FollowState,
@@ -213,7 +197,7 @@ async function stopHubOnShutdown(
   isAlive: (pid: number) => boolean,
 ): Promise<StopOutcome> {
   const child = state.child;
-  if (child !== undefined && child.pid === state.pid) return stopHeldHub(child, state, options, isAlive);
+  if (child !== undefined && child.pid === state.pid) return stopHeldHub(state, options, isAlive);
 
   const stop = await stopHubGraceful(options.root, options.io, {
     ...(options.stopTimeoutMs !== undefined ? { stopTimeoutMs: options.stopTimeoutMs } : {}),
@@ -238,7 +222,8 @@ export async function runHubForeground(options: RunHubOptions): Promise<number> 
   const tag = options.tag ?? 'latest';
   const isAlive = isAliveOf(io);
 
-  await refuseIfHubRunning(root, isAlive);
+  // Startup: never adopt a hub started elsewhere — stopping and restarting stay explicit.
+  await refuseIfHubRunning(root, isAlive, 'run_refuses_existing_hub');
   const state = await launchHubToAttach(options, tag);
 
   io.out(`hub ${state.version} running: pid ${state.pid} at ${state.url}\n`);

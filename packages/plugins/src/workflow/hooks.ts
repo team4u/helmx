@@ -1,12 +1,17 @@
 /**
  * builtin:workflow 生命周期 Hook 与宿主事件订阅：
  * - agent_spawn 深度守卫（priority 300 = 最外层，先于 builtin:worktree 的 200）；
- * - before_turn：达到子树上限的受管子代理回合剥离派工与 steer 工具，helmx 自动化会话静态剥离 steer 工具；
+ * - before_turn：达到子树上限的受管子代理回合剥离派工能力清单内的全部派工工具（含自家）与 steer 工具，
+ *   helmx 自动化会话静态剥离 steer 工具；
  * - turn_settled（outcome=aborted）：级联取消该会话子树内属于它的 run；
  * - 宿主事件：conversation.upsert / conversation.deleted 触发 runs 重投影与深度登记回收。
  */
-import { HelmxError, type DispatchToolsCapability, type HelmxPluginContext } from '@helmx/protocol'
-import { WORKFLOW_PLUGIN_ID, parseWorkflowSpawnMeta } from '../contracts.js'
+import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
+import {
+  DISPATCH_TOOLS_CAPABILITY_ID,
+  collectCapabilityToolNames,
+  parseWorkflowSpawnMeta,
+} from '../contracts.js'
 import {
   asDeletedConversationId,
   buildForkedChildContextBoundary,
@@ -87,22 +92,14 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
   ctx.hook.onBeforeTurn((turn) => {
     const drop = new Set<string>()
     const facts = registry.depthFactsOf(turn.conversation.id)
-    if (facts.managed && facts.depth >= facts.maxSubagentDepth) {
-      drop.add('subagent')
-      drop.add('SubagentWorkflow')
-      drop.add(WORKFLOW_STEER_TOOL_NAME)
-      drop.add(`${WORKFLOW_PLUGIN_ID}.steer`)
-      for (const entry of ctx.consume<DispatchToolsCapability>('helmx.dispatch-tools')) {
-        const toolNames = entry.impl?.toolNames
-        if (!Array.isArray(toolNames)) continue
-        for (const name of toolNames) {
-          if (typeof name === 'string' && name.length > 0) drop.add(name)
-        }
-      }
+    // 叶子会话禁止一切派工：派工工具名只取 `helmx.dispatch-tools` 能力清单（含自家 subagent /
+    // SubagentWorkflow，单一来源），不在此硬编码工具名；叶子没有可插话的后代，steer 同步剥离。
+    const isLeaf = facts.managed && facts.depth >= facts.maxSubagentDepth
+    if (isLeaf) {
+      for (const name of collectCapabilityToolNames(ctx, [DISPATCH_TOOLS_CAPABILITY_ID])) drop.add(name)
     }
-    if (turn.conversation.ownedBy === 'helmx') {
+    if (isLeaf || turn.conversation.ownedBy === 'helmx') {
       drop.add(WORKFLOW_STEER_TOOL_NAME)
-      drop.add(`${WORKFLOW_PLUGIN_ID}.steer`)
     }
     const tools = drop.size > 0 ? turn.tools.filter((t) => !drop.has(t.name)) : turn.tools
     const toolsChanged = tools.length !== turn.tools.length

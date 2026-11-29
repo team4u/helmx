@@ -5,10 +5,11 @@ description: Use when running long test suites, merging worktrees, debugging UI/
 
 # Helmx Engineering & Troubleshooting Playbook
 
-## 1. Long Verification Gates & Worktrees
+## 1. Verification Gates & Worktrees
 
-- `pnpm test:all` takes ~9–10 min and exceeds the 600s bash cap: run via `setsid nohup env TEST_CONCURRENCY=8 pnpm test:integration >"<log>" 2>&1 </dev/null &` with a single-call bounded poll (`kill -0 $PID` + deadline) instead of `sleep N; tail` or bare `&` (which dies on disconnect).
-- Fast day-to-day feedback: `pnpm test:unit` (~40–60s) and `pnpm check:changed`.
+- `pnpm test:all` fits the 600s bash cap (unit ~25–30s + integration ~40–45s on this machine, measured 2026-11-29): run it in the foreground and read the exit code; do not background it and poll.
+- Only if a run ever exceeds the cap again: `setsid nohup env TEST_CONCURRENCY=8 pnpm test:integration >"<log>" 2>&1 </dev/null &` with a single-call bounded poll (`kill -0 $PID` + deadline) — never `sleep N; tail` or bare `&` (which dies on disconnect).
+- Fast day-to-day feedback: `pnpm test:unit` (~25–30s) and `pnpm check:changed`.
 - First run in a fresh worktree: `pnpm install --prefer-offline && pnpm build`.
 - Before killing any `test-suites` / `node` process found by inspection, check full `ps` argv for the worktree path — another agent's worktree may be running its own gate.
 

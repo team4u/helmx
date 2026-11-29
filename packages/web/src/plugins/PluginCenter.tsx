@@ -20,15 +20,14 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ApiClientError, pluginsApi } from '../lib/api.js'
 import {
   useCatalogActions,
-  useLocationTargets,
   useOptionalGroupedUi,
   usePlugins,
   useSkills,
   useStoreActions,
 } from '../lib/store-context.js'
-import type { PluginsCenterTab } from '../lib/types.js'
+import type { PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
 import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
-import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
+import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { CoreCapabilityCard } from './CoreCapabilityCard.js'
 import { CoreCapabilityDetailDrawer } from './CoreCapabilityDetailDrawer.js'
 import {
@@ -44,6 +43,7 @@ import { PluginInstallModal } from './PluginInstallModal.js'
 import {
   filterPlugins,
   pluginStatusTabLabel,
+  pluginsCenterTab,
   summarizePlugins,
   type PluginStatusFilter,
 } from './plugin-center-model.js'
@@ -56,6 +56,18 @@ import {
 
 const PLUGIN_STATUS_TABS: PluginStatusFilter[] = ['all', 'views', 'enabled', 'disabled']
 const CORE_FILTER_TABS: CoreCapabilityFilter[] = ['all', 'actions', 'skills']
+
+type PluginsTarget = Extract<ResolvedTarget, { kind: 'plugins' }>
+
+/** Core-tab target: optional owner drawer plus optional action sub-detail. */
+function coreTarget(coreOwner?: string, coreAction?: string): PluginsTarget {
+  return {
+    kind: 'plugins',
+    tab: 'core',
+    ...(coreOwner !== undefined ? { coreOwner } : {}),
+    ...(coreAction !== undefined ? { coreAction } : {}),
+  }
+}
 
 export interface PluginCenterProps {
   isSplit?: boolean
@@ -76,8 +88,7 @@ export function PluginCenter({
   const catalogActions = useCatalogActions()
   const skills = useSkills()
   const groupedUi = useOptionalGroupedUi()
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const { syncPlugins, openTarget, pushNotice, refreshAssets } = useStoreActions()
+  const { syncPlugins, pushNotice, refreshAssets } = useStoreActions()
   const { locale, t } = useWebLocale()
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<PluginStatusFilter>('all')
@@ -128,24 +139,28 @@ export function PluginCenter({
     [plugins, query, statusFilter, locale, groupedUi],
   )
 
-  const currentTarget = isSplit ? splitTarget : primaryTarget
-  const centerTab: PluginsCenterTab =
-    currentTarget?.kind === 'plugins' &&
-    (currentTarget.tab === 'core' || currentTarget.coreOwner !== undefined)
-      ? 'core'
-      : 'plugins'
-  const selectedPluginId =
-    currentTarget?.kind === 'plugins' && centerTab === 'plugins' ? currentTarget.pluginId : undefined
-  const selectedPlugin = useMemo(
-    () => plugins.find((p) => p.id === selectedPluginId) ?? null,
-    [plugins, selectedPluginId],
-  )
-  const isDrawerOpen = centerTab === 'plugins' && Boolean(selectedPluginId && selectedPlugin)
+  // One drawer selection per tab; both address the same pane, so the pane split toggle is shared.
+  const pluginNav = useCenterDrawerNavigation({
+    kind: 'plugins',
+    isSplit,
+    onCloseSplit,
+    items: plugins,
+    readSelectedId: (target) => (pluginsCenterTab(target) === 'plugins' ? target.pluginId : undefined),
+    buildTarget: (pluginId) => (pluginId !== undefined ? { kind: 'plugins', pluginId } : { kind: 'plugins' }),
+  })
+  const centerTab: PluginsCenterTab = pluginNav.target !== null ? pluginsCenterTab(pluginNav.target) : 'plugins'
 
   const coreOwners = useMemo(
     () => buildCoreCapabilityOwners(catalogActions, skills, t),
     [catalogActions, skills, t],
   )
+  const coreNav = useCenterDrawerNavigation({
+    kind: 'plugins',
+    isSplit,
+    items: coreOwners,
+    readSelectedId: (target) => (pluginsCenterTab(target) === 'core' ? target.coreOwner : undefined),
+    buildTarget: coreTarget,
+  })
   const coreSummary = useMemo(() => summarizeCoreCapabilities(coreOwners), [coreOwners])
   const corePills = useMemo(
     () =>
@@ -165,15 +180,8 @@ export function PluginCenter({
     () => filterCoreCapabilities(coreOwners, { query: coreQuery, filter: coreFilter }),
     [coreOwners, coreQuery, coreFilter],
   )
-  const selectedCoreOwnerId =
-    currentTarget?.kind === 'plugins' && centerTab === 'core' ? currentTarget.coreOwner : undefined
   const selectedCoreActionId =
-    currentTarget?.kind === 'plugins' && centerTab === 'core' ? currentTarget.coreAction : undefined
-  const selectedCoreOwner = useMemo(
-    () => coreOwners.find((o) => o.id === selectedCoreOwnerId) ?? null,
-    [coreOwners, selectedCoreOwnerId],
-  )
-  const isCoreDrawerOpen = centerTab === 'core' && Boolean(selectedCoreOwnerId && selectedCoreOwner)
+    coreNav.target !== null && pluginsCenterTab(coreNav.target) === 'core' ? coreNav.target.coreAction : undefined
 
   useEffect(() => {
     if (refreshTick === 0) return
@@ -191,37 +199,18 @@ export function PluginCenter({
 
   const handlePackageChanged = () => setRefreshTick((tick) => tick + 1)
 
-  const openPluginTarget = (pluginId?: string) => {
-    openTarget(
-      pluginId !== undefined ? { kind: 'plugins', pluginId } : { kind: 'plugins' },
-      isSplit ? { split: true } : undefined,
-    )
-  }
-
-  const openCoreTarget = (coreOwner?: string, coreAction?: string) => {
-    openTarget(
-      coreOwner !== undefined
-        ? {
-            kind: 'plugins',
-            tab: 'core',
-            coreOwner,
-            ...(coreAction !== undefined ? { coreAction } : {}),
-          }
-        : { kind: 'plugins', tab: 'core' },
-      isSplit ? { split: true } : undefined,
-    )
-  }
-
   const handleTabChange = (nextTab: string) => {
     if (nextTab === centerTab) return
-    openTarget(
-      nextTab === 'core' ? { kind: 'plugins', tab: 'core' } : { kind: 'plugins' },
-      isSplit ? { split: true } : undefined,
-    )
+    pluginNav.navigate(nextTab === 'core' ? coreTarget() : { kind: 'plugins' })
   }
 
   const handleOpenSkill = (skillId: string) => {
-    openTarget({ kind: 'skills', skillId }, isSplit ? { split: true } : undefined)
+    pluginNav.navigate({ kind: 'skills', skillId })
+  }
+
+  const handleSelectCoreAction = (actionId: string | undefined) => {
+    const owner = coreNav.selectedItem
+    if (owner !== null) coreNav.navigate(coreTarget(owner.id, actionId))
   }
 
   const handleRefreshCore = async () => {
@@ -235,7 +224,7 @@ export function PluginCenter({
   }
 
   const handleInstalled = (pluginId: string, enableError?: { code: string; message: string }) => {
-    openPluginTarget(pluginId)
+    pluginNav.select(pluginId)
     handlePackageChanged()
     if (enableError !== undefined) {
       pushNotice({
@@ -380,20 +369,6 @@ export function PluginCenter({
     }
   }
 
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () =>
-      centerTab === 'core'
-        ? {
-            kind: 'plugins',
-            tab: 'core',
-            ...(selectedCoreOwnerId !== undefined ? { coreOwner: selectedCoreOwnerId } : {}),
-            ...(selectedCoreActionId !== undefined ? { coreAction: selectedCoreActionId } : {}),
-          }
-        : { kind: 'plugins', ...(selectedPluginId !== undefined ? { pluginId: selectedPluginId } : {}) },
-  })
-
   return (
     <Screen
       topbar
@@ -451,7 +426,7 @@ export function PluginCenter({
         isSplit ? (
           <CloseSplitButton onCloseSplit={onCloseSplit} />
         ) : (
-          <SplitToggleButton isSplitActive={isSplitActive} onToggleSplit={toggleSplit} />
+          <SplitToggleButton isSplitActive={pluginNav.isSplitActive} onToggleSplit={pluginNav.toggleSplit} />
         )
       }
       toolbar={
@@ -537,28 +512,26 @@ export function PluginCenter({
       overlays={
         <>
           <PluginDetailDrawer
-            plugin={selectedPlugin}
-            open={isDrawerOpen}
-            onClose={() => openPluginTarget(undefined)}
+            plugin={pluginNav.selectedItem}
+            open={pluginNav.isDrawerOpen}
+            onClose={pluginNav.close}
             onToggleEnabled={(plugin: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) =>
               handleTogglePlugin(plugin, targetEnabled, options)
             }
-            toggling={togglingId === selectedPlugin?.id}
-            externalUpdating={batchUpdate !== null || (selectedPlugin ? updatingIds.has(selectedPlugin.id) : false)}
+            toggling={togglingId === pluginNav.selectedItem?.id}
+            externalUpdating={batchUpdate !== null || (pluginNav.selectedItem ? updatingIds.has(pluginNav.selectedItem.id) : false)}
             onPackageChanged={handlePackageChanged}
-            onRemoved={() => openPluginTarget(undefined)}
+            onRemoved={pluginNav.close}
             inline={inlineDrawer}
             skills={skills}
             onOpenSkill={handleOpenSkill}
           />
           <CoreCapabilityDetailDrawer
-            owner={selectedCoreOwner}
-            open={isCoreDrawerOpen}
+            owner={coreNav.selectedItem}
+            open={coreNav.isDrawerOpen}
             selectedActionId={selectedCoreActionId}
-            onClose={() => openCoreTarget(undefined)}
-            onSelectAction={(actionId) => {
-              if (selectedCoreOwner) openCoreTarget(selectedCoreOwner.id, actionId)
-            }}
+            onClose={coreNav.close}
+            onSelectAction={handleSelectCoreAction}
             onOpenSkill={handleOpenSkill}
             inline={inlineDrawer}
           />
@@ -578,8 +551,8 @@ export function PluginCenter({
               <PluginCard
                 key={plugin.id}
                 plugin={plugin}
-                selected={selectedPluginId === plugin.id}
-                onSelect={() => openPluginTarget(plugin.id)}
+                selected={pluginNav.selectedId === plugin.id}
+                onSelect={() => pluginNav.select(plugin.id)}
                 onToggle={(enabled) => handleTogglePlugin(plugin, enabled)}
                 toggling={togglingId === plugin.id}
                 onUpdate={plugin.managed !== undefined ? () => handleUpdateSingle(plugin) : undefined}
@@ -617,8 +590,8 @@ export function PluginCenter({
             <CoreCapabilityCard
               key={owner.id}
               owner={owner}
-              selected={selectedCoreOwnerId === owner.id}
-              onSelect={() => openCoreTarget(owner.id)}
+              selected={coreNav.selectedId === owner.id}
+              onSelect={() => coreNav.select(owner.id)}
             />
           ))}
         </CardGrid>

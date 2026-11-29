@@ -3,7 +3,7 @@
  *
  * Responsibilities:
  * - Low-priority `before_turn` (priority -100, running after default tool-stripping hooks) injects
- *   `mentions.catalog` (`<available_profiles>`) when active dispatch tools (`helmx.dispatch-tools`) survive;
+ *   `mentions.catalog` (`<available_profiles>`) when active dispatch tools (`DISPATCH_TOOLS_CAPABILITY_ID`) survive;
  * - Exposes the idempotent `list_mentionable` action (the `@` completion source, CLI `helmx mentions list_mentionable`);
  * - Registers the composer `@` completion source `role-mentions`.
  */
@@ -14,6 +14,7 @@ import {
   type HelmxPluginContext,
   type PluginDefinition,
 } from '@helmx/protocol'
+import { DISPATCH_TOOLS_CAPABILITY_ID } from './contracts.js'
 import {
   describeHint,
   extractSystemSummary,
@@ -62,7 +63,7 @@ function createMentionsRuntimeHelpers(ctx: HelmxPluginContext): MentionsRuntimeH
   const collectProvidedDispatchTools = (activePluginIds?: ReadonlySet<string>): string[] => {
     const seen = new Set<string>()
     const names: string[] = []
-    for (const entry of ctx.consume<DispatchToolsCapability>('helmx.dispatch-tools')) {
+    for (const entry of ctx.consume<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID)) {
       if (activePluginIds !== undefined && !activePluginIds.has(entry.pluginId)) continue
       const toolNames = entry.impl?.toolNames
       if (!Array.isArray(toolNames)) continue

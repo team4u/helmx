@@ -1,3 +1,5 @@
+// @test-pool: node-shared
+// runWorkflow 在内部启动真实 worker_threads / vm realm，分类器不跟随 ../src 导入，故由本文件显式声明后端信号。
 /**
  * workflow-examples.test.ts — docs/workflows/examples 三个示例脚本（cross-review /
  * module-dev / arch-master）的策略分支回归，覆盖《20261115-多级工作流与失败

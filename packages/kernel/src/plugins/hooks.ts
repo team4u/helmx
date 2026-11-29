@@ -19,6 +19,7 @@ import {
   type InputHookPayload,
   type TurnSettledPayload,
 } from '@helmx/protocol';
+import { conversationInputViolation, conversationSummaryViolation } from '../shared/conversation-shape.js';
 
 /**
  * Allowed return actions per hook point:
@@ -54,11 +55,6 @@ function reqString(o: Record<string, unknown>, k: string): string | null {
   return typeof o[k] === 'string' && (o[k] as string).length > 0 ? null : `field ${k} must be a non-empty string`;
 }
 
-/** String type check permitting empty string (unconfigured models default to `''` before `submitInput`). */
-function strAllowEmpty(o: Record<string, unknown>, k: string): string | null {
-  return typeof o[k] === 'string' ? null : `field ${k} must be a string (empty string allowed)`;
-}
-
 function reqPositiveInt(o: Record<string, unknown>, k: string): string | null {
   const v = o[k];
   return typeof v === 'number' && Number.isInteger(v) && (v as number) > 0
@@ -81,100 +77,23 @@ function optString(o: Record<string, unknown>, k: string): string | null {
   return o[k] === undefined || typeof o[k] === 'string' ? null : `field ${k} must be a string if present`;
 }
 
-function optNonNegativeInt(o: Record<string, unknown>, k: string): string | null {
-  const v = o[k];
-  if (v === undefined) return null;
-  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
-    ? null
-    : `field ${k} must be a non-negative integer if present`;
-}
-
 type PayloadCheck = (v: unknown) => string | null;
-
-function checkConversationSummary(v: unknown): string | null {
-  if (!isObj(v)) return 'conversation must be an object';
-  return (
-    reqPositiveInt(v, 'id') ??
-    reqString(v, 'title') ??
-    reqString(v, 'profileId') ??
-    reqArray(v, 'tags') ??
-    reqString(v, 'cwd') ??
-    strAllowEmpty(v, 'model') ??
-    optString(v, 'effectiveModelRef') ??
-    (v.runtimeModelOverride === undefined || typeof v.runtimeModelOverride === 'boolean'
-      ? null
-      : 'field runtimeModelOverride must be a boolean if present') ??
-    (['working', 'blocked', 'done', 'idle', 'error'].includes(String(v.status))
-      ? null
-      : 'field status must be one of working|blocked|done|idle|error') ??
-    reqNonNegativeInt(v, 'stateChangeSeq') ??
-    reqNonNegativeInt(v, 'completionSeq') ??
-    (typeof v.unread === 'boolean' ? null : 'field unread must be a boolean') ??
-    (typeof v.pinned === 'boolean' ? null : 'field pinned must be a boolean') ??
-    reqNonNegativeInt(v, 'pendingAskCount') ??
-    optNonNegativeInt(v, 'runDurationMs') ??
-    optNonNegativeInt(v, 'runStartedAt') ??
-    optNonNegativeInt(v, 'pendingAskSince') ??
-    reqNonNegativeInt(v, 'createdAt') ??
-    reqNonNegativeInt(v, 'updatedAt')
-  );
-}
-
-function checkConversationAttachmentRef(v: unknown): string | null {
-  if (!isObj(v)) return 'each item in field attachments must be a ConversationAttachmentRef object';
-  return (
-    (typeof v.id === 'string' && v.id.trim().length > 0 ? null : 'field attachment.id must be a non-empty string') ??
-    reqString(v, 'name') ??
-    reqString(v, 'mimeType') ??
-    (typeof v.size === 'number' && Number.isSafeInteger(v.size) && v.size >= 0
-      ? null
-      : 'field attachment.size must be a non-negative safe integer')
-  );
-}
-
-function checkConversationInput(v: unknown): string | null {
-  if (!isObj(v)) return 'each input item must be ConversationInput';
-  let err =
-    reqString(v, 'id') ??
-    strAllowEmpty(v, 'text') ??
-    (typeof v.origin === 'string' && ['human', 'agent', 'trigger'].includes(v.origin)
-      ? null
-      : 'field origin must be human|agent|trigger') ??
-    (v.whenBusy === undefined ||
-    (typeof v.whenBusy === 'string' && ['steer', 'followUp', 'reject'].includes(v.whenBusy))
-      ? null
-      : 'field whenBusy must be steer|followUp|reject if present') ??
-    (v.whenPendingAsk === undefined ||
-    (typeof v.whenPendingAsk === 'string' && ['supersede', 'reject'].includes(v.whenPendingAsk))
-      ? null
-      : 'field whenPendingAsk must be supersede|reject if present') ??
-    reqNonNegativeInt(v, 'createdAt') ??
-    (v.meta === undefined || isObj(v.meta) ? null : 'field meta must be a plain object if present');
-  if (err) return err;
-  if (v.attachments !== undefined) {
-    if (!Array.isArray(v.attachments)) return 'field attachments must be an array if present';
-    for (const item of v.attachments as unknown[]) {
-      if ((err = checkConversationAttachmentRef(item))) return err;
-    }
-  }
-  return null;
-}
 
 const PAYLOAD_CHECKS: Record<HookName, PayloadCheck> = {
   input: (v) => {
     if (!isObj(v)) return 'must be an object';
-    return reqPositiveInt(v, 'conversationId') ?? checkConversationInput(v.input);
+    return reqPositiveInt(v, 'conversationId') ?? conversationInputViolation(v.input);
   },
   before_turn: (v) => {
     if (!isObj(v)) return 'must be an object';
     let err =
-      checkConversationSummary(v.conversation) ??
+      conversationSummaryViolation(v.conversation) ??
       reqArray(v, 'inputs') ??
       reqArray(v, 'tools') ??
       reqArray(v, 'sections') ??
       reqArray(v, 'messages');
     if (err) return err;
-    for (const i of v.inputs as unknown[]) if ((err = checkConversationInput(i))) return err;
+    for (const i of v.inputs as unknown[]) if ((err = conversationInputViolation(i))) return err;
     for (const t of v.tools as unknown[]) {
       if (!isObj(t) || typeof t.name !== 'string' || typeof t.description !== 'string' || !isObj(t.inputSchema)) {
         return 'each item in field tools must be PluginToolSpec';
@@ -226,12 +145,12 @@ const PAYLOAD_CHECKS: Record<HookName, PayloadCheck> = {
   turn_settled: (v) => {
     if (!isObj(v)) return 'must be a TurnSettledPayload object';
     let err =
-      checkConversationSummary(v.conversation) ?? reqArray(v, 'inputs') ?? optString(v, 'error') ?? reqNonNegativeInt(v, 'settledAt');
+      conversationSummaryViolation(v.conversation) ?? reqArray(v, 'inputs') ?? optString(v, 'error') ?? reqNonNegativeInt(v, 'settledAt');
     if (err) return err;
     if (!['completed', 'failed', 'aborted'].includes(String(v.outcome))) {
       return 'field outcome must be completed|failed|aborted';
     }
-    for (const i of v.inputs as unknown[]) if ((err = checkConversationInput(i))) return err;
+    for (const i of v.inputs as unknown[]) if ((err = conversationInputViolation(i))) return err;
     return null;
   },
 };

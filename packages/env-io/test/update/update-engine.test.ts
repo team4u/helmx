@@ -48,15 +48,20 @@ import {
   assertListenUrlMatches,
   commitAndSwitchHubRelease,
   hubControlRecordPath,
+  hubPidPath,
+  readHubPidRecord,
   stopHubViaControlChannel,
   waitForHubListenLine,
   hubLogPath,
+  writeHubPidRecord,
   type CurrentReleaseRecord,
   type ReleaseLayout,
   type StagedRelease,
   type PreparedReplacement,
   type UpdateSpec,
 } from '../../src/index.js';
+import { assertInstallIsolation, readUpdateReady, resolveInsideRelease, stageHubRelease, updateReadyPath, writeUpdateReady } from '../../src/hub-payload.js';
+import { isPathInside, resolveRelativeInside } from '../../src/path-containment.js';
 
 // ---------------------------------------------------------------------------
 // Fixtures: a Node-shaped dual-package layout (demonstrates the generic descriptor)
@@ -447,12 +452,14 @@ test('stageRelease: stageExtractor builds immutable candidate dir and writes .co
   assert.ok(staged.releaseDir.startsWith(path.join(dir, 'releases', '1.2.3') + path.sep));
   assert.ok(await fs.access(staged.entries['entryPath']!).then(() => true, () => false));
   assert.ok(staged.entries['cliBinDir']!.endsWith(path.join('node_modules', '.bin')));
+  assert.equal(staged.reused, false, 'a freshly built candidate is never reported as reused');
   const marker = JSON.parse(await fs.readFile(path.join(dir, 'releases', '1.2.3', '.complete'), 'utf8'));
   assert.equal(marker.entries.entryPath, staged.entries['entryPath']);
   assert.equal(marker.origin, 'extractor');
 
   const staged2 = await stageRelease(dir, '1.2.3', undefined, { stageExtractor: fakeExtractor });
   assert.equal(staged2.releaseDir, staged.releaseDir); // reuses cached candidate without creating a new one
+  assert.equal(staged2.reused, true, 'a revalidated .complete hit is reported as reused');
   await assert.rejects(() => stageRelease(dir, 'bad-version', undefined, { stageExtractor: fakeExtractor }), UpgradeRejectedError);
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -557,10 +564,12 @@ test('stageRelease: force bypasses cache and creates a new candidate while prese
   // Without force: reuses cache without reinstalling
   const cached = await stageRelease(dir, '2.0.0', undefined, { stageExtractor: countingExtractor });
   assert.equal(cached.releaseDir, first.releaseDir);
+  assert.equal(cached.reused, true);
   assert.equal(extractorRuns, 0);
   // With force: installs into a new candidate dir without deleting the old one
   const forced = await stageRelease(dir, '2.0.0', undefined, { stageExtractor: countingExtractor, force: true });
   assert.equal(extractorRuns, 1);
+  assert.equal(forced.reused, false, 'force bypasses the cache, so the result is a fresh stage');
   assert.notEqual(forced.releaseDir, first.releaseDir);
   assert.ok(forced.releaseDir.startsWith(path.join(dir, 'releases', '2.0.0') + path.sep));
   assert.ok(await fs.access(first.entries['entryPath']!).then(() => true, () => false), 'previous candidate must remain intact');
@@ -569,6 +578,36 @@ test('stageRelease: force bypasses cache and creates a new candidate while prese
   assert.equal(marker.candidateDir, forced.releaseDir);
   const again = await stageRelease(dir, '2.0.0', undefined, { stageExtractor: countingExtractor });
   assert.equal(again.releaseDir, forced.releaseDir);
+  assert.equal(again.reused, true);
+  assert.equal(extractorRuns, 1);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('stageRelease: a .complete whose version disagrees with the target is not reused — a fresh candidate is staged and reported as such', { timeout: 60_000 }, async () => {
+  const dir = await tempDir('helmx-update-');
+  const first = await stageRelease(dir, '6.0.0', undefined, { stageExtractor: fakeExtractor });
+  assert.equal(first.reused, false);
+  // Tamper the marker version: the candidate on disk still matches the target, but the marker
+  // describes another release, so the cache is skipped rather than trusted.
+  const completePath = path.join(dir, 'releases', '6.0.0', '.complete');
+  const original = JSON.parse(await fs.readFile(completePath, 'utf8'));
+  await fs.writeFile(completePath, JSON.stringify({ ...original, version: '6.0.1' }), 'utf8');
+  let extractorRuns = 0;
+  const countingExtractor: typeof fakeExtractor = async (stagingDir, version) => {
+    extractorRuns += 1;
+    return fakeExtractor(stagingDir, version);
+  };
+  const fresh = await stageRelease(dir, '6.0.0', undefined, { stageExtractor: countingExtractor });
+  assert.equal(fresh.reused, false);
+  assert.equal(extractorRuns, 1);
+  assert.notEqual(fresh.releaseDir, first.releaseDir);
+  assert.ok(await fs.access(first.entries['entryPath']!).then(() => true, () => false), 'previous candidate must remain intact');
+  const marker = JSON.parse(await fs.readFile(completePath, 'utf8'));
+  assert.equal(marker.version, '6.0.0');
+  assert.equal(marker.candidateDir, fresh.releaseDir);
+  const cached = await stageRelease(dir, '6.0.0', undefined, { stageExtractor: countingExtractor });
+  assert.equal(cached.releaseDir, fresh.releaseDir);
+  assert.equal(cached.reused, true);
   assert.equal(extractorRuns, 1);
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -604,6 +643,7 @@ test('stageRelease: npm-origin cache reuse revalidates installed packages withou
   const fixture = await makeNpmReleaseCache(dir, '4.0.0');
   const staged = await stageRelease(dir, '4.0.0', NODE_LAYOUT, { fetchFn: offlineFetch });
   assert.equal(staged.releaseDir, fixture.candidateDir);
+  assert.equal(staged.reused, true, 'an npm-origin cache hit is reported as reused');
   assert.equal(staged.entries['entryPath'], path.join(fixture.nodePkgDir, 'dist', 'cli.js'));
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -727,11 +767,13 @@ test('stageRelease (npm path): downloads verified tarballs, runs npm install, re
     const marker = JSON.parse(await fs.readFile(path.join(dir, 'releases', targetVersion, '.complete'), 'utf8'));
     assert.equal(marker.origin, 'npm');
     assert.equal(marker.entries.entryPath, expectedEntry);
+    assert.equal(staged.reused, false);
 
     // Subsequent call reuses the verified .complete cache without touching network or npm.
     const cached = await stageRelease(dir, targetVersion, NODE_LAYOUT, { fetchFn: offlineFetch });
     assert.equal(cached.releaseDir, staged.releaseDir);
     assert.deepEqual(cached.entries, staged.entries);
+    assert.equal(cached.reused, true);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(pkgSrcRoot, { recursive: true, force: true });
@@ -1419,6 +1461,74 @@ test('assertListenUrlMatches and commitAndSwitchHubRelease enforce URL parity an
     assert.deepEqual(seenVersionsAtStart, ['1.1.0@disk:1.1.0', '1.0.0@disk:1.0.0']);
     assert.deepEqual(await readCurrentRelease(dir), previous);
     assert.equal((await readBlockedRelease(dir))?.version, '1.1.0');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6c. Shared invariants: one strict-SemVer gate and one lexical path-containment rule
+// ---------------------------------------------------------------------------
+
+test('isPathInside / resolveRelativeInside / resolveInsideRelease: component-boundary containment with explicit rejections', { timeout: 60_000 }, () => {
+  const root = path.resolve('/releases/1.0.0/uuid');
+  assert.equal(isPathInside(root, root), true);
+  assert.equal(isPathInside(root, path.join(root, 'start.mjs')), true);
+  assert.equal(isPathInside(root, path.join(root, 'node_modules', 'dep', 'index.js')), true);
+  assert.equal(isPathInside(root, `${root}-other/start.mjs`), false, 'a string-prefix sibling is not inside');
+  assert.equal(isPathInside(root, path.resolve('/releases/1.0.0')), false, 'a parent is not inside');
+
+  // Consumer-declared entries: relative only, absolute is a contract violation even when it points inside.
+  assert.equal(resolveRelativeInside(root, 'start.mjs', 'entry'), path.join(root, 'start.mjs'));
+  assert.equal(resolveRelativeInside(root, path.join('node_modules', '.bin', 'helmx'), 'bin'), path.join(root, 'node_modules', '.bin', 'helmx'));
+  assert.throws(() => resolveRelativeInside(root, '', 'entry'), /entry is not a non-empty string/);
+  assert.throws(() => resolveRelativeInside(root, path.join('..', 'outside.js'), 'entry'), /entry escapes staging directory/);
+  assert.throws(() => resolveRelativeInside(root, path.join(root, 'start.mjs'), 'entry'), /entry is absolute, expected relative/);
+
+  // Recorded entries (update-ready.json / .complete markers): relative or absolute, but never outside the release.
+  assert.equal(resolveInsideRelease(root, 'start.mjs', 'payload entry path'), path.join(root, 'start.mjs'));
+  assert.equal(resolveInsideRelease(root, path.join(root, 'start.mjs'), 'payload entry path'), path.join(root, 'start.mjs'));
+  assert.throws(() => resolveInsideRelease(root, '', 'payload entry path'), /payload entry path must be a non-empty path/);
+  assert.throws(() => resolveInsideRelease(root, path.join('..', 'other', 'start.mjs'), 'payload entry path'), /payload entry path escapes the release directory/);
+  assert.throws(() => resolveInsideRelease(root, '/etc/passwd', 'payload entry path'), /payload entry path escapes the release directory/);
+});
+
+test('assertInstallIsolation: nesting in either direction is rejected while prefix siblings are separate trees', { timeout: 60_000 }, async () => {
+  const base = await tempDir('helmx-isolation-');
+  try {
+    const root = path.join(base, 'helmx-root');
+    assert.doesNotThrow(() => assertInstallIsolation(root, path.join(base, 'helmx-root-data'), {}), 'a string-prefix sibling is not nested');
+    assert.doesNotThrow(() => assertInstallIsolation(root, undefined, {}), 'a default data dir outside the root is fine');
+    assert.throws(() => assertInstallIsolation(root, path.join(root, 'data'), {}), /must not overlap/);
+    assert.throws(() => assertInstallIsolation(path.join(base, 'helmx-root-data', 'releases'), base, {}), /must not overlap/);
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('every env-io version boundary rejects through assertStrictSemver (staging input, Hub payload, hub.pid, update-ready.json)', { timeout: 60_000 }, async () => {
+  const invalid = (error: unknown): boolean => error instanceof UpgradeRejectedError && /invalid SemVer version \(version\): "1\.0"/.test(error.message);
+  await assert.rejects(
+    () => stageHubRelease({ root: '/nonexistent-root', pkgName: '@fake/hub-payload', version: '1.0', dataDir: '/nonexistent-data' }),
+    invalid,
+    'stageHubRelease validates its target version before touching the filesystem',
+  );
+
+  const dir = await tempDir('helmx-semver-gate-');
+  try {
+    const pidRecord = { pid: 4242, version: '1.0.0', entryPath: '/releases/1.0.0/start.mjs', port: 3202, startedAt: '2026-01-01T00:00:00.000Z' };
+    await assert.rejects(() => writeHubPidRecord(dir, { ...pidRecord, version: '1.0' }), invalid);
+    await assert.rejects(
+      () => writeUpdateReady(dir, { version: '1.0', entryPath: 'start.mjs', releaseDir: '/releases/1.0/uuid', tag: 'latest', stagedAt: '2026-01-01T00:00:00.000Z' }),
+      invalid,
+    );
+    // On disk, the same rejection surfaces as record corruption (never as "absent").
+    await fs.writeFile(hubPidPath(dir), JSON.stringify({ ...pidRecord, version: 'v1.0.0' }), 'utf8');
+    await assert.rejects(() => readHubPidRecord(dir), (error: Error) => /hub\.pid is corrupt/.test(error.message) && /invalid SemVer version/.test(error.message));
+    await fs.writeFile(updateReadyPath(dir), JSON.stringify({ version: 'latest', entryPath: 'start.mjs', releaseDir: '/r', tag: 'latest', stagedAt: 'x' }), 'utf8');
+    await assert.rejects(() => readUpdateReady(dir), /update-ready\.json is corrupt/);
+    await writeHubPidRecord(dir, pidRecord);
+    assert.deepEqual(await readHubPidRecord(dir), pidRecord);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

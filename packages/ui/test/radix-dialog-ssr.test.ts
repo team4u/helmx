@@ -31,22 +31,22 @@ test('Dialog SSR (renderToString): in a pure Node environment DialogPortal degra
         null,
         e(
           DialogOverlay,
-          { className: 'modal-backdrop' },
+          null,
           e(
             DialogContent,
-            { className: 'modal', 'aria-label': 'SSR dialog' },
+            { className: 'helmx-modal helmx-modal-sm', 'aria-label': 'SSR dialog' },
             e(
               'div',
-              { className: 'modal-header' },
-              e(DialogTitle, { className: 'modal-title' }, 'Title text'),
+              { className: 'helmx-modal-header' },
+              e(DialogTitle, null, 'Title text'),
               e(
                 DialogClose,
                 { asChild: true },
                 e('button', { type: 'button', className: 'btn btn-ghost btn-sm', 'aria-label': 'Close' }, 'Close'),
               ),
             ),
-            e(DialogDescription, { className: 'modal-desc' }, 'This is a detailed dialog description text'),
-            e('div', { className: 'modal-body' }, e('p', null, 'Body content')),
+            e(DialogDescription, { className: 'helmx-modal-desc' }, 'This is a detailed dialog description text'),
+            e('div', { className: 'helmx-modal-body' }, e('p', null, 'Body content')),
           ),
         ),
       ),
@@ -54,8 +54,10 @@ test('Dialog SSR (renderToString): in a pure Node environment DialogPortal degra
   )
 
   assert.ok(html.length > 0, 'the SSR rendering result must not be an empty string')
-  assert.ok(html.includes('class="modal-backdrop"'), 'must include the .modal-backdrop overlay class')
-  assert.ok(html.includes('class="modal"'), 'must include the .modal dialog class')
+  assert.ok(html.includes('class="helmx-modal-backdrop"'), 'must bind the canonical .helmx-modal-backdrop overlay class by default')
+  assert.ok(html.includes('class="helmx-modal helmx-modal-sm"'), 'must include the canonical .helmx-modal dialog class')
+  assert.ok(html.includes('class="helmx-modal-title"'), 'DialogTitle must bind the canonical .helmx-modal-title class by default')
+  assert.ok(!/class="modal/.test(html), 'must not emit the retired .modal-* vocabulary')
   assert.ok(html.includes('role="dialog"'), 'must include the role="dialog" accessibility semantic')
   assert.ok(html.includes('data-state="open"'), 'must include the data-state="open" state marker')
   assert.ok(html.includes('Title text'), 'must emit the title text verbatim')
@@ -73,11 +75,11 @@ test('Dialog compound properties (Dialog.Portal, Dialog.Content, etc.) behave id
         null,
         e(
           Dialog.Overlay,
-          { className: 'modal-backdrop' },
+          { className: 'helmx-modal-backdrop helmx-modal-backdrop-fullscreen' },
           e(
             Dialog.Content,
-            { className: 'modal modal-lg' },
-            e(Dialog.Title, { className: 'modal-title' }, 'Compound title'),
+            { className: 'helmx-modal helmx-modal-lg' },
+            e(Dialog.Title, { className: 'helmx-modal-title' }, 'Compound title'),
             e(Dialog.Description, null, 'Compound description'),
           ),
         ),
@@ -85,7 +87,8 @@ test('Dialog compound properties (Dialog.Portal, Dialog.Content, etc.) behave id
     ),
   )
 
-  assert.ok(html.includes('class="modal modal-lg"'), 'compound class names must be supported')
+  assert.ok(html.includes('class="helmx-modal helmx-modal-lg"'), 'compound class names must be supported')
+  assert.ok(html.includes('class="helmx-modal-backdrop helmx-modal-backdrop-fullscreen"'), 'compound overlay class names must be supported')
   assert.ok(html.includes('role="dialog"'))
   assert.ok(html.includes('Compound title'))
   assert.ok(html.includes('Compound description'))

@@ -71,18 +71,18 @@
 
 ### `ctx.host` 能力面
 
-`ctx.host`（`HelmxHostApi`）是插件调用内核机制的唯一受信通道，实现已绑定插件自身 ID。按职责分组：
+`ctx.host`（`HelmxHostApi`）是插件调用内核机制的唯一受信通道，实现已绑定插件自身 ID。契约类型按职责拆为 8 个能力切片，再组合回单一的扁平 `HelmxHostApi`（运行时 `ctx.host` 形状不变；窄依赖方可用 `Pick<HelmxHostApi, ...>` 或直接引用切片）。按职责分组，一行对应一个切片：
 
 | 分组 | 端口 |
 | :--- | :--- |
-| 外部事件 | `dispatchTrigger(envelope)`（统一 defang 防逃逸投递） |
-| 输入与会话 | `submitInput` / `submitInputGuarded`（均支持 `attachments` 产物 ID 列表，按会话或祖先链授权挂载）、`createConversation / forkConversation / listConversations / getConversation / getConversationDetail / getConversationSubmission / updateConversation / abortConversation / abortConversationGuarded`、`resetConversation / resetConversationGuarded / compactConversation / compactConversationGuarded`（原地重置与手动压缩：无守卫版供人类交互通道代理保持 `ownedBy: 'human'`，Guarded 版供后台自动化在串行域内强制归属红线与可选 CAS 水位；`handoff`/`instructions` 经统一脱敏）、`manageConversation`（删除保护）、`markConversationOwnership`（仅允许 `'human' \| 'helmx'`，非法值显式 400） |
-| 人机审批 | `createAsk / cancelAsk` |
-| 子代理与执行 | `spawnAgent / runGate / execEnv / resolveSpawnTarget / listActiveSpawnExecutions` |
-| 动作互调与治理 | `prepareAction / invokeAction / listActions / listPlugins` |
-| 资产端口 | `profiles / skills / secrets`（Profile 与 SYSTEM.md、技能受管自举、插件私有机密）、`listArtifacts / createArtifact / readArtifact`（内存字节写入与授权元数据+隔离字节读取，不暴露宿主磁盘路径） |
-| 节点与文件 | `nodeIpc`（含 `listNodes()` 无凭据只读计算节点快照，支持 `stopWindow`） / `openTunnel / executionEnv / withFileLock / atomicWriteFile / inspectNodePathUsage` |
-| 通用机制 | `redact / completeText / refreshModels / listModels / listUi / isClosing / onEvent / emitEvent`（内建事件经 `HostEventMap` 提供强类型重载，自定义事件保持通用 `string` 回退） |
+| 外部事件（`HelmxHostTriggerApi`） | `dispatchTrigger(envelope)`（统一 defang 防逃逸投递） |
+| 输入与会话（`HelmxHostConversationApi`） | `submitInput` / `submitInputGuarded`（均支持 `attachments` 产物 ID 列表，按会话或祖先链授权挂载）、`createConversation / forkConversation / listConversations / getConversation / getConversationDetail / getConversationSubmission / updateConversation / abortConversation / abortConversationGuarded`、`resetConversation / resetConversationGuarded / compactConversation / compactConversationGuarded`（原地重置与手动压缩：无守卫版供人类交互通道代理保持 `ownedBy: 'human'`，Guarded 版供后台自动化在串行域内强制归属红线与可选 CAS 水位；`handoff`/`instructions` 经统一脱敏）、`manageConversation`（删除保护）、`markConversationOwnership`（仅允许 `'human' \| 'helmx'`，非法值显式 400） |
+| 人机审批（`HelmxHostAskApi`） | `createAsk / cancelAsk` |
+| 子代理与执行（`HelmxHostAgentApi`） | `spawnAgent / runGate / execEnv / resolveSpawnTarget / listActiveSpawnExecutions` |
+| 动作互调与治理（`HelmxHostActionApi`） | `prepareAction / invokeAction / listActions / listPlugins / listUi`（由 `PluginHost` 直接提供，不转发后端） |
+| 资产端口（`HelmxHostAssetApi`） | `profiles / skills / secrets`（Profile 与 SYSTEM.md、技能受管自举、插件私有机密）、`listArtifacts / createArtifact / readArtifact`（内存字节写入与授权元数据+隔离字节读取，不暴露宿主磁盘路径） |
+| 节点与文件（`HelmxHostEnvApi`） | `nodeIpc`（含 `listNodes()` 无凭据只读计算节点快照，支持 `stopWindow`） / `openTunnel / executionEnv / withFileLock / atomicWriteFile / inspectNodePathUsage` |
+| 通用机制（`HelmxHostCoreApi`） | `redact / completeText / refreshModels / listModels / isClosing / onEvent / emitEvent`（内建事件经 `HostEventMap` 提供强类型重载，自定义事件保持通用 `string` 回退） |
 
 使用纪律：
 - 受管 Git Worktree 清理不在 `ctx.host`——需要清理时调用 `builtin:worktree` 的 `cleanup_worktree` 动作；

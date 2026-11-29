@@ -515,31 +515,11 @@ pre {
   font-weight: 600;
 }
 
-/* 文件/产物预览弹窗共用布局类 */
-.preview-modal-title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
+/* 文件/产物预览内容类（弹窗壳与 .preview-modal-body 留白在 conversation.css，由 ModalDialog 承载） */
 .preview-modal-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.preview-modal-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-@media (min-width: 681px) {
-  .modal-body.preview-modal-body {
-    padding: 28px 40px;
-    min-height: min(320px, 50vh);
-  }
 }
 
 .preview-modal-loading {

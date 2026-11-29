@@ -6,9 +6,10 @@
  * Contents:
  * - `unpackPayloadTarball`: safe npm-pack archive unpacking (single `package/` prefix, regular
  *   files/dirs only, parser warnings fatal, post-extract re-walk proof);
- * - `resolveRegistryUrlForEnv` / `assertInstallIsolation`: registry resolution and the program/data
- *   separation guard shared by every consumer;
- * - `stageHubPayloadRelease`: the staging transaction — registry or local tarball copy inside the
+ * - `resolveRegistryUrlForEnv` / `assertInstallIsolation` / `resolveInsideRelease` (re-exported from
+ *   `path-containment.ts`): registry resolution plus the program/data separation guard and the
+ *   release-entry containment policy shared by every consumer;
+ * - `stageHubRelease`: the staging transaction — registry or local tarball copy inside the
  *   candidate, unpack, `npm install --omit=dev --ignore-scripts`, payload identity + manifest +
  *   `nodeEngines` verification, `node start.mjs check` self-test, and cache-reuse revalidation —
  *   behind the `HubUpdateCore` port so tests can fake the registry/npm seams.
@@ -23,7 +24,9 @@ import path from 'node:path';
 import process from 'node:process';
 import * as tar from 'tar';
 import { atomicWriteJson } from './atomic-write.js';
+import { isPathInside, resolveInsideRelease } from './path-containment.js';
 import {
+  assertStrictSemver,
   downloadVerifiedTarball,
   fetchLatestVersion,
   readStateJson,
@@ -31,9 +34,8 @@ import {
   runNpm,
   stageRelease as engineStageRelease,
   type StageExtractor,
+  type StagedRelease,
 } from './update/index.js';
-import { isStrictSemver } from '@helmx/protocol';
-
 
 /** Entry types allowed on disk: npm-pack archives contain nothing else. */
 const ALLOWED_ENTRY_TYPES = new Set(['File', 'Directory']);
@@ -173,25 +175,15 @@ export function assertInstallIsolation(installRoot: string, dataDir: string | un
   const explicit = dataDir ?? (env.HELMX_DATA_DIR !== undefined && env.HELMX_DATA_DIR !== '' ? env.HELMX_DATA_DIR : undefined);
   const data = path.resolve(explicit ?? path.join(os.homedir(), '.helmx'));
   const program = path.resolve(installRoot);
-  const nested = (a: string, b: string): boolean => a === b || a.startsWith(b + path.sep);
-  if (nested(program, data) || nested(data, program)) {
+  if (isPathInside(data, program) || isPathInside(program, data)) {
     throw new Error(
       `install root (${program}) and Hub data directory (${data}) must not overlap: program releases/state and user data are strictly separate trees (check HELMX_HUB_INSTALL_ROOT vs HELMX_DATA_DIR/--data-dir)`,
     );
   }
 }
 
-/** Resolve an entry path inside its release root; absolute inputs must still resolve into the release (containment enforced). */
-export function resolveInsideRelease(releaseRoot: string, relative: string, label: string): string {
-  if (typeof relative !== 'string' || relative === '') {
-    throw new Error(`${label} must be a non-empty path`);
-  }
-  const resolved = path.resolve(releaseRoot, relative);
-  if (resolved !== releaseRoot && !resolved.startsWith(releaseRoot + path.sep)) {
-    throw new Error(`${label} escapes the release directory: ${relative} (resolved to ${resolved})`);
-  }
-  return resolved;
-}
+/** Resolve an entry path inside its release root (relative or absolute inside it); shared containment policy, kept on this subpath for the CLI launcher and payload handoff. */
+export { resolveInsideRelease };
 
 export interface StageHubOptions {
   /** Environment used for registry/isolation resolution (defaults to `process.env`). */
@@ -221,6 +213,7 @@ export interface StagedHubRelease {
   version: string;
   releaseDir: string;
   entryPath: string;
+  /** Projected from the engine's `StagedRelease.reused`: a cached candidate was re-verified instead of freshly staged. */
   reusedCached: boolean;
 }
 
@@ -377,9 +370,7 @@ async function prepareTarballCopy(
 export async function stageHubRelease(options: StageHubOptions): Promise<StagedHubRelease> {
   const { version, pkgName } = options;
   const core = options.core ?? defaultHubUpdateCore();
-  if (!isStrictSemver(version)) {
-    throw new Error(`invalid target version: "${version}" (expected strict x.y.z[-pre][+build] without v prefix)`);
-  }
+  assertStrictSemver(version);
   assertInstallIsolation(options.root, options.dataDir, options.env ?? process.env);
   const registryUrl = resolveRegistryUrlForEnv(options.env ?? process.env, options.registryUrl);
   const npmInstallTimeoutMs = options.npmInstallTimeoutMs ?? NPM_INSTALL_TIMEOUT_MS;
@@ -404,12 +395,6 @@ export async function stageHubRelease(options: StageHubOptions): Promise<StagedH
     return { entryPath: entryRelative };
   };
 
-  // Cache-reuse detection: the engine's StagedRelease carries no reuse flag, so snapshot the
-  // immutable candidate names under `releases/<version>/` before staging; an engine cache hit
-  // returns a pre-existing `<uuid>` candidate, a fresh stage mints a new one.
-  const versionRoot = path.join(options.root, 'releases', version);
-  const candidatesBefore = await fsp.readdir(versionRoot).catch(() => [] as string[]);
-
   const staged = await core.stageRelease(options.root, version, extractor, {
     ...(options.force ? { force: true } : {}),
   });
@@ -417,7 +402,9 @@ export async function stageHubRelease(options: StageHubOptions): Promise<StagedH
   if (entryPath === undefined) {
     throw new Error(`staged release has no "entryPath" entry (got: ${Object.keys(staged.entries).join(', ') || 'none'})`);
   }
-  const reusedCached = candidatesBefore.includes(path.basename(staged.releaseDir));
+  // The engine states cache reuse explicitly; a cached candidate gets the offline re-verification
+  // below, a freshly staged one already passed it inside the extractor.
+  const reusedCached = staged.reused;
   if (reusedCached) {
     // Cache revalidation (#92/#131): the engine's marker contract proves the candidate was
     // produced by a successful stage, but its reuse check only verifies entry existence — the
@@ -447,13 +434,16 @@ export interface HubUpdateCore {
   /** Download `<registry>/<pkg>/<version>`'s tarball after verifying its `dist.integrity` sha512 SRI. */
   downloadVerifiedTarball(registryUrl: string, pkgName: string, version: string, destPath: string, fetchImpl?: typeof fetch): Promise<void>;
   runNpm(args: readonly string[], cwd: string, timeoutMs: number): Promise<void>;
-  /** Immutable staging under `<root>/releases/<version>/` with `.complete` cache semantics. */
+  /**
+   * Immutable staging under `<root>/releases/<version>/` with `.complete` cache semantics;
+   * `reused` reports whether a cached candidate (rather than a fresh stage) was returned.
+   */
   stageRelease(
     root: string,
     version: string,
     extractor: (stagingDir: string) => Promise<Record<string, string>>,
     options?: { force?: boolean },
-  ): Promise<{ version: string; releaseDir: string; entries: Record<string, string> }>;
+  ): Promise<StagedRelease>;
 }
 
 /** Default port binding to the shared update engine in this package. */
@@ -508,8 +498,9 @@ function validateUpdateReady(raw: unknown): UpdateReadyRecord {
     return value;
   };
   const version = str('version');
-  if (!isStrictSemver(version)) throw new Error(`invalid SemVer version: "${version}"`);
-  return { version, entryPath: str('entryPath'), releaseDir: str('releaseDir'), tag: str('tag'), stagedAt: str('stagedAt') };
+  const record: UpdateReadyRecord = { version, entryPath: str('entryPath'), releaseDir: str('releaseDir'), tag: str('tag'), stagedAt: str('stagedAt') };
+  assertStrictSemver(record.version);
+  return record;
 }
 
 export function updateReadyPath(root: string): string {

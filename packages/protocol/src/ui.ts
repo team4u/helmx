@@ -2,6 +2,7 @@
  * Frontend extension surface: base UI, micro interactions, runtime metadata and plugin sub-slots.
  * Each extension point is referenced and rendered via named exports from client.tsx
  * (the host shares the React runtime; this package does not import React types).
+ * `UI_SURFACES` is the single descriptor of every `ctx.ui` surface (see the registry section).
  */
 
 import type { ModelCatalog, Profile } from './assets.js'
@@ -456,18 +457,156 @@ export interface OverviewCardMetaSlotProps {
   memberIds: ReadonlyArray<number>
 }
 
-/** ctx.ui: base extension surface plus fine-grained composition extension surfaces. */
-export interface PluginUiRegistry {
-  sidebarItem(spec: SidebarItemSpec): void
-  screen(spec: ScreenSpec): void
-  timelineRenderer(spec: TimelineRendererSpec): void
-  markdownCodeBlock(spec: MarkdownCodeBlockSpec): void
-  toolView(spec: ToolViewSpec): void
-  composerCompleter(spec: ComposerCompleterSpec): void
-  workbenchPanel(spec: WorkbenchPanelSpec): void
-  command(spec: CommandSpec): void
-  settingsPanel(spec: SettingsPanelSpec): void
-  slot(spec: PluginSlotContributionSpec): void
+/** commandPalette `shortcut` / `target` wire limits; the registration boundary already rejects violations, this is the read-side guard. */
+const COMMAND_SHORTCUT_MAX_LENGTH = 32
+const COMMAND_TARGET_MAX_LENGTH = 512
+const COMMAND_SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
+
+/** `UI_SURFACES.commandPalette.normalize`: trims valid single-line `shortcut` / `target`, drops invalid values instead of trusting them. */
+function normalizeCommandSpec(baseUnknown: unknown, rawSpec: Record<string, unknown>): CommandSpec {
+  let spec = baseUnknown as CommandSpec
+  if (Object.hasOwn(rawSpec, 'shortcut')) {
+    const rawShortcut = rawSpec['shortcut']
+    const trimmed = typeof rawShortcut === 'string' ? rawShortcut.trim() : ''
+    if (trimmed.length >= 1 && trimmed.length <= COMMAND_SHORTCUT_MAX_LENGTH && !COMMAND_SINGLE_LINE_CONTROL_RE.test(trimmed)) {
+      if (trimmed !== rawShortcut) spec = { ...spec, shortcut: trimmed }
+    } else {
+      const { shortcut: _ignored, ...rest } = spec
+      spec = rest
+    }
+  }
+  if (Object.hasOwn(rawSpec, 'target')) {
+    const rawTarget = rawSpec['target']
+    const trimmed = typeof rawTarget === 'string' ? rawTarget.trim() : ''
+    if (trimmed.length >= 1 && trimmed.length <= COMMAND_TARGET_MAX_LENGTH && !COMMAND_SINGLE_LINE_CONTROL_RE.test(trimmed)) {
+      if (trimmed !== rawTarget) spec = { ...spec, target: trimmed }
+    } else {
+      const { target: _ignored, ...rest } = spec
+      spec = rest
+    }
+  }
+  return spec
+}
+
+// ---------------------------------------------------------------------------
+// UI surface registry: the single descriptor every ctx.ui contract derives from
+// ---------------------------------------------------------------------------
+
+/**
+ * Serialized UI contribution (element of the ui array in event snapshots):
+ * surface is the extension point name (e.g. 'sidebar.item', 'screen', 'timeline.renderer').
+ */
+export interface PluginUiContribution {
+  pluginId: string
+  surface: string
+  spec: unknown
+}
+
+/**
+ * Single source of truth of every `ctx.ui` extension surface, keyed by the wire
+ * `surface` name (the identity carried by `PluginUiContribution` on HTTP/SSE).
+ * Each descriptor binds the `ctx.ui.<method>` registration method and the phase
+ * of the surface's dedicated `registerUi` checks relative to the shared scope /
+ * client-reference checks (`early` runs before them, `late` right after; see
+ * kernel `ui-spec-validators.ts`). An optional `normalize` hook is applied to
+ * the spec when narrowing wire contributions.
+ *
+ * `UiSurfaceSpecs` below is the type-level half (spec type per surface); both are
+ * locked bi-directionally at compile time, and the ctx.ui method set
+ * (`PluginUiRegistry`), the known contribution union, the surface / method name
+ * lists, the kernel's TypeBox schema table (`UI_SPEC_SCHEMAS`) and its validator
+ * dispatch are all derived from this table — adding a surface means one entry
+ * here plus one line in `UiSurfaceSpecs`, with no other hand-synced lists.
+ */
+export const UI_SURFACES = Object.freeze({
+  'sidebar.item': Object.freeze({ method: 'sidebarItem', phase: 'late' }),
+  screen: Object.freeze({ method: 'screen', phase: 'late' }),
+  'timeline.renderer': Object.freeze({ method: 'timelineRenderer', phase: 'late' }),
+  'markdown.codeBlock': Object.freeze({ method: 'markdownCodeBlock', phase: 'late' }),
+  'tool.view': Object.freeze({ method: 'toolView', phase: 'late' }),
+  'composer.completer': Object.freeze({ method: 'composerCompleter', phase: 'late' }),
+  'workbench.panel': Object.freeze({ method: 'workbenchPanel', phase: 'late' }),
+  commandPalette: Object.freeze({ method: 'command', phase: 'early', normalize: normalizeCommandSpec }),
+  'settings.panel': Object.freeze({ method: 'settingsPanel', phase: 'late' }),
+  'plugin.slot': Object.freeze({ method: 'slot', phase: 'early' }),
+} as const)
+
+export type UiSurfaceName = keyof typeof UI_SURFACES
+export type UiSurfaceDescriptor = (typeof UI_SURFACES)[UiSurfaceName]
+export type UiSurfaceMethodName = UiSurfaceDescriptor['method']
+/** When the surface's dedicated checks run inside `registerUi`: before (`early`) or after (`late`) the shared scope / client-reference checks. */
+export type UiSurfacePhase = UiSurfaceDescriptor['phase']
+
+/** Spec type per surface (type-level half of `UI_SURFACES`; keys are locked bi-directionally with `UiSurfaceName`). */
+export interface UiSurfaceSpecs {
+  'sidebar.item': SidebarItemSpec
+  'screen': ScreenSpec
+  'timeline.renderer': TimelineRendererSpec
+  'markdown.codeBlock': MarkdownCodeBlockSpec
+  'tool.view': ToolViewSpec
+  'composer.completer': ComposerCompleterSpec
+  'workbench.panel': WorkbenchPanelSpec
+  'commandPalette': CommandSpec
+  'settings.panel': SettingsPanelSpec
+  'plugin.slot': PluginSlotContributionSpec
+}
+
+type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
+
+type _AssertSurfacesMatchSpecs = AssertExact<UiSurfaceName, keyof UiSurfaceSpecs>
+const _assertSurfacesMatchSpecs: _AssertSurfacesMatchSpecs = true
+void _assertSurfacesMatchSpecs
+
+/** Known wire surface names in declaration order (derived from `UI_SURFACES`; keys of a frozen object). */
+export const KNOWN_PLUGIN_UI_SURFACES: readonly UiSurfaceName[] = Object.keys(UI_SURFACES) as UiSurfaceName[]
+
+/** ctx.ui registration method names in declaration order (derived from `UI_SURFACES`). */
+export const PLUGIN_UI_METHOD_NAMES: readonly UiSurfaceMethodName[] = KNOWN_PLUGIN_UI_SURFACES.map(
+  (surface) => UI_SURFACES[surface].method,
+)
+
+/**
+ * Known UI contributions of the discriminated union (derived from `UI_SURFACES`
+ * and `UiSurfaceSpecs`): covers every registered surface so consumers (e.g.
+ * groupUiContributions) can skip `as unknown as` casts after the guard.
+ */
+export type KnownPluginUiContribution = {
+  [S in UiSurfaceName]: { pluginId: string; surface: S; spec: UiSurfaceSpecs[S] }
+}[UiSurfaceName]
+
+/** ctx.ui: one registration method per `UI_SURFACES` entry, keyed by the descriptor's method name with the spec type resolved through `UiSurfaceSpecs`. */
+export type PluginUiRegistry = {
+  [S in UiSurfaceName as (typeof UI_SURFACES)[S]['method']]: (spec: UiSurfaceSpecs[S]) => void
+}
+
+const UI_SURFACE_INDEX: ReadonlyMap<string, UiSurfaceDescriptor> = new Map(
+  KNOWN_PLUGIN_UI_SURFACES.map((surface) => [surface, UI_SURFACES[surface]]),
+)
+
+/** Descriptor of a known wire surface; unknown names (including prototype keys such as `__proto__`) return undefined. */
+function findUiSurface(surface: string): UiSurfaceDescriptor | undefined {
+  return UI_SURFACE_INDEX.get(surface)
+}
+
+/**
+ * Validate and narrow a PluginUiContribution: checks the surface against
+ * `UI_SURFACES` and a non-null plain-object spec, then returns the
+ * discriminated-union member (applying the surface's `normalize` hook);
+ * unknown surfaces or non-plain-object specs return undefined.
+ */
+export function parsePluginUiContribution(
+  item: PluginUiContribution,
+): KnownPluginUiContribution | undefined {
+  if (item === null || typeof item !== 'object') return undefined
+  const { pluginId, surface } = item
+  if (typeof pluginId !== 'string' || typeof surface !== 'string') return undefined
+  const rawSpec = item.spec
+  if (!isPlainObject(rawSpec)) return undefined
+  const descriptor = findUiSurface(surface)
+  if (descriptor === undefined) return undefined
+  const spec = 'normalize' in descriptor ? descriptor.normalize(item.spec, rawSpec) : item.spec
+  // The descriptor lookup above is the runtime guard the cast rests on: spec is UiSurfaceSpecs[surface].
+  return { pluginId, surface, spec } as KnownPluginUiContribution
 }
 
 // ---------------------------------------------------------------------------
@@ -581,127 +720,6 @@ export interface WorkbenchPanelProps {
   conversation: ConversationSummary
   /** Optional transient focus/deep-link parameters passed via `ctx.openWorkbench(panelId, params)`. */
   params?: Readonly<Record<string, unknown>>
-}
-
-/**
- * Serialized UI contribution (element of the ui array in event snapshots):
- * surface is the extension point name (e.g. 'sidebar.item', 'screen', 'timeline.renderer').
- */
-export interface PluginUiContribution {
-  pluginId: string
-  surface: string
-  spec: unknown
-}
-
-/**
- * Known UI contributions of the discriminated union: covers all registered
- * surfaces so consumers (e.g. groupUiContributions) can skip `as unknown as`
- * casts after the guard.
- */
-export type KnownPluginUiContribution =
-  | { pluginId: string; surface: 'sidebar.item'; spec: SidebarItemSpec }
-  | { pluginId: string; surface: 'screen'; spec: ScreenSpec }
-  | { pluginId: string; surface: 'timeline.renderer'; spec: TimelineRendererSpec }
-  | { pluginId: string; surface: 'markdown.codeBlock'; spec: MarkdownCodeBlockSpec }
-  | { pluginId: string; surface: 'tool.view'; spec: ToolViewSpec }
-  | { pluginId: string; surface: 'composer.completer'; spec: ComposerCompleterSpec }
-  | { pluginId: string; surface: 'workbench.panel'; spec: WorkbenchPanelSpec }
-  | { pluginId: string; surface: 'commandPalette'; spec: CommandSpec }
-  | { pluginId: string; surface: 'settings.panel'; spec: SettingsPanelSpec }
-  | { pluginId: string; surface: 'plugin.slot'; spec: PluginSlotContributionSpec }
-
-/** Single source of truth of known UI contribution surfaces (bi-directionally locked with KnownPluginUiContribution). */
-export const KNOWN_PLUGIN_UI_SURFACES = [
-  'sidebar.item',
-  'screen',
-  'timeline.renderer',
-  'markdown.codeBlock',
-  'tool.view',
-  'composer.completer',
-  'workbench.panel',
-  'commandPalette',
-  'settings.panel',
-  'plugin.slot',
-] as const satisfies readonly KnownPluginUiContribution['surface'][]
-
-type _AssertAllKnownUiSurfacesListed =
-  Exclude<KnownPluginUiContribution['surface'], (typeof KNOWN_PLUGIN_UI_SURFACES)[number]> extends never
-    ? true
-    : never
-const _assertAllKnownUiSurfacesListed: _AssertAllKnownUiSurfacesListed = true
-void _assertAllKnownUiSurfacesListed
-
-const COMMAND_SHORTCUT_MAX_LENGTH = 32
-const COMMAND_TARGET_MAX_LENGTH = 512
-const COMMAND_SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
-
-function normalizeCommandSpec(baseUnknown: unknown, rawSpec: Record<string, unknown>): CommandSpec {
-  let spec = baseUnknown as CommandSpec
-  if (Object.hasOwn(rawSpec, 'shortcut')) {
-    const rawShortcut = rawSpec['shortcut']
-    const trimmed = typeof rawShortcut === 'string' ? rawShortcut.trim() : ''
-    if (trimmed.length >= 1 && trimmed.length <= COMMAND_SHORTCUT_MAX_LENGTH && !COMMAND_SINGLE_LINE_CONTROL_RE.test(trimmed)) {
-      if (trimmed !== rawShortcut) spec = { ...spec, shortcut: trimmed }
-    } else {
-      const { shortcut: _ignored, ...rest } = spec
-      spec = rest
-    }
-  }
-  if (Object.hasOwn(rawSpec, 'target')) {
-    const rawTarget = rawSpec['target']
-    const trimmed = typeof rawTarget === 'string' ? rawTarget.trim() : ''
-    if (trimmed.length >= 1 && trimmed.length <= COMMAND_TARGET_MAX_LENGTH && !COMMAND_SINGLE_LINE_CONTROL_RE.test(trimmed)) {
-      if (trimmed !== rawTarget) spec = { ...spec, target: trimmed }
-    } else {
-      const { target: _ignored, ...rest } = spec
-      spec = rest
-    }
-  }
-  return spec
-}
-
-function asSurfaceSpec<T>(spec: unknown): T {
-  return spec as T
-}
-
-/**
- * Validate and narrow a PluginUiContribution: checks the known surface and a
- * non-null plain-object spec, then returns the discriminated-union member;
- * unknown surfaces or non-plain-object specs return undefined.
- */
-export function parsePluginUiContribution(
-  item: PluginUiContribution,
-): KnownPluginUiContribution | undefined {
-  if (item === null || typeof item !== 'object') return undefined
-  const { pluginId, surface } = item
-  if (typeof pluginId !== 'string' || typeof surface !== 'string') return undefined
-  const validatedSpec = item.spec
-  if (!isPlainObject(validatedSpec)) return undefined
-
-  switch (surface) {
-    case 'sidebar.item':
-      return { pluginId, surface, spec: asSurfaceSpec<SidebarItemSpec>(item.spec) }
-    case 'screen':
-      return { pluginId, surface, spec: asSurfaceSpec<ScreenSpec>(item.spec) }
-    case 'timeline.renderer':
-      return { pluginId, surface, spec: asSurfaceSpec<TimelineRendererSpec>(item.spec) }
-    case 'markdown.codeBlock':
-      return { pluginId, surface, spec: asSurfaceSpec<MarkdownCodeBlockSpec>(item.spec) }
-    case 'tool.view':
-      return { pluginId, surface, spec: asSurfaceSpec<ToolViewSpec>(item.spec) }
-    case 'composer.completer':
-      return { pluginId, surface, spec: asSurfaceSpec<ComposerCompleterSpec>(item.spec) }
-    case 'workbench.panel':
-      return { pluginId, surface, spec: asSurfaceSpec<WorkbenchPanelSpec>(item.spec) }
-    case 'commandPalette':
-      return { pluginId, surface, spec: normalizeCommandSpec(item.spec, validatedSpec) }
-    case 'settings.panel':
-      return { pluginId, surface, spec: asSurfaceSpec<SettingsPanelSpec>(item.spec) }
-    case 'plugin.slot':
-      return { pluginId, surface, spec: asSurfaceSpec<PluginSlotContributionSpec>(item.spec) }
-    default:
-      return undefined
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -926,27 +944,6 @@ export interface PluginClientModuleInfo {
   /** Build artifact content hash (including all local dependencies; recompiled when sources change). */
   contentHash: string
 }
-
-/** Single source of truth of all ctx.ui registration method names (bi-directionally locked with the PluginUiRegistry interface). */
-export const PLUGIN_UI_METHOD_NAMES = [
-  'sidebarItem',
-  'screen',
-  'timelineRenderer',
-  'markdownCodeBlock',
-  'toolView',
-  'composerCompleter',
-  'workbenchPanel',
-  'command',
-  'settingsPanel',
-  'slot',
-] as const satisfies readonly (keyof PluginUiRegistry)[]
-
-type _AssertAllPluginUiMethodsListed =
-  Exclude<keyof PluginUiRegistry, (typeof PLUGIN_UI_METHOD_NAMES)[number]> extends never
-    ? true
-    : never
-const _assertAllPluginUiMethodsListed: _AssertAllPluginUiMethodsListed = true
-void _assertAllPluginUiMethodsListed
 
 /** Host reserved in-conversation slash command triggers (plugin command.slash must not occupy them). */
 export const RESERVED_SLASH_COMMANDS = ['new', 'clear', 'compact'] as const

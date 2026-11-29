@@ -58,7 +58,6 @@ test('UiRegistry: client-referenced declaration without provider rejects with un
         'p:no-provider',
         'markdown.codeBlock',
         { id: 'cb', languages: ['x'], client: { module: 'index.tsx', export: 'X' } },
-        'markdownCodeBlock',
         clientRoot,
       ),
     (err: unknown) => err instanceof HelmxError && err.code === 'unsupported_client_build' && err.status === 501,
@@ -69,7 +68,6 @@ test('UiRegistry: client-referenced declaration without provider rejects with un
     'p:with-provider',
     'markdown.codeBlock',
     { id: 'cb', languages: ['x'], client: { module: 'index.tsx', export: 'X' } },
-    'markdownCodeBlock',
     clientRoot,
   )
 })

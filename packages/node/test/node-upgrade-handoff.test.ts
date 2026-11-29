@@ -236,9 +236,9 @@ async function writeCandidateScript(dir: string): Promise<string> {
   return scriptPath;
 }
 
-/** Build a StagedNodeRelease pointing at the candidate fixture script. */
+/** Build a freshly staged StagedNodeRelease pointing at the candidate fixture script. */
 function fixtureRelease(scriptPath: string): StagedNodeRelease {
-  return { version: '9.9.9', releaseDir: path.dirname(scriptPath), entries: { entryPath: scriptPath } };
+  return { version: '9.9.9', releaseDir: path.dirname(scriptPath), entries: { entryPath: scriptPath }, reused: false };
 }
 
 // ---------------------------------------------------------------------------

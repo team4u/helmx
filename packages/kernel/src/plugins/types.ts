@@ -2,14 +2,17 @@
  * PluginHost type and interface definitions.
  */
 import type {
-  ConversationSubmissionInfo,
-  GuardedMutationExpectation,
-  HelmxHostApi,
+  HelmxHostAgentApi,
+  HelmxHostAskApi,
+  HelmxHostAssetApi,
+  HelmxHostConversationApi,
+  HelmxHostCoreApi,
+  HelmxHostEnvApi,
   HelmxHostNodeIpcPort,
   HelmxHostOpenTunnelPort,
+  HelmxHostTriggerApi,
   HookName,
   PluginBuildProvider,
-  ModelCatalog,
   PluginConfigFieldSchema,
   PluginDefinition,
   PluginDiagnosticError,
@@ -52,56 +55,73 @@ export interface PluginProviderPort {
 /**
  * Host backend port backing `ctx.host` (provided by Runtime; see `runtime-host-backend.ts`).
  *
- * Shape policy: members identical to `HelmxHostApi` are reused via `Pick` (preserving `MaybePromise<void>`
- * awaitable contracts on `onEvent`/`emitEvent` without manual signature drift or `Omit`/Proxy indirection).
- * Divergent members are declared explicitly:
- * 1. Scoped by `pluginId`: `secrets` / `skills.ensureSkill` / `manageConversation`
+ * Organized by the same capability domains as the protocol `HelmxHostApi` (Core / Trigger /
+ * Conversation / Ask / Agent / Asset / Env): each backend domain derives from its protocol slice,
+ * and `PluginHostBackend` is their composition, so the flat member shape is unchanged for every
+ * backend implementer. Adding a member to a protocol slice makes it required on the backend until
+ * it is wired (or explicitly classified below).
+ *
+ * Shape policy:
+ * 1. Reused verbatim from the protocol slice: every member not named below (preserving the
+ *    `MaybePromise<void>` awaitable contracts on `onEvent`/`emitEvent` without signature drift);
+ * 2. Scoped by `pluginId`: `secrets` / `skills.ensureSkill` / `manageConversation`
  *    (returned release callback is wrapped by `PluginHost` for idempotency);
- * 2. Normalized shape: `isClosing` is a zero-arg function (exposed as a getter on `ctx.host`);
- * 3. Optional connections (when unwired, `ctx.host` rejects explicitly with 501, never silently falling back):
- *    `nodeIpc` / `openTunnel` / `getConversationSubmission` / `abortConversationGuarded` / `submitInputGuarded` /
- *    `resetConversation` / `resetConversationGuarded` / `compactConversation` / `compactConversationGuarded` /
- *    `createArtifact` / `readArtifact` / `listModels` / `searchConversations`;
- * 4. Served directly by `PluginHost` (not forwarded to backend): `listPlugins` / `listUi` /
- *    `listActions` / `invokeAction` / `prepareAction`.
+ * 3. Normalized shape: `isClosing` is a zero-arg function (exposed as a getter on `ctx.host`);
+ * 4. Optional ports (`Partial`): when a composition root leaves them unwired, `ctx.host` rejects
+ *    explicitly with 501 `not_supported`, never silently falling back (see
+ *    `PluginHostOptionalFunctionPort`);
+ * 5. Served directly by `PluginHost` (not part of the backend): the Action domain
+ *    (`listPlugins` / `listUi` / `listActions` / `invokeAction` / `prepareAction`).
  */
-export interface PluginHostBackend
-  extends Pick<
-    HelmxHostApi,
-    | 'profiles'
-    | 'dispatchTrigger'
-    | 'submitInput'
-    | 'createConversation'
-    | 'forkConversation'
-    | 'listConversations'
-    | 'getConversation'
-    | 'getConversationDetail'
-    | 'updateConversation'
-    | 'abortConversation'
-    | 'getConversationOwnership'
-    | 'markConversationOwnership'
-    | 'spawnAgent'
-    | 'runGate'
-    | 'resolveSpawnTarget'
-    | 'listActiveSpawnExecutions'
-    | 'inspectNodePathUsage'
-    | 'withFileLock'
-    | 'atomicWriteFile'
-    | 'redact'
-    | 'refreshModels'
-    | 'completeText'
-    | 'executionEnv'
-    | 'execEnv'
-    | 'listArtifacts'
-    | 'createAsk'
-    | 'cancelAsk'
-    | 'onEvent'
-    | 'emitEvent'
-  > {
+
+/** Core domain: the public slice, with `isClosing` normalized to a function and the model catalog read optional. */
+export interface PluginHostCoreBackend
+  extends Omit<HelmxHostCoreApi, 'isClosing' | 'listModels'>,
+    Partial<Pick<HelmxHostCoreApi, 'listModels'>> {
   /** Host closing status (backing `ctx.host.isClosing` getter). */
   isClosing(): boolean
+}
+
+/** Trigger domain: identical to the public slice. */
+export type PluginHostTriggerBackend = HelmxHostTriggerApi
+
+/** Conversation ports a composition root may leave unwired (`ctx.host` rejects with 501 `not_supported`). */
+type PluginHostOptionalConversationPort =
+  | 'submitInputGuarded'
+  | 'getConversationSubmission'
+  | 'searchConversations'
+  | 'setConversationRuntimeModel'
+  | 'abortConversationGuarded'
+  | 'deleteConversationGuarded'
+  | 'resetConversation'
+  | 'resetConversationGuarded'
+  | 'compactConversation'
+  | 'compactConversationGuarded'
+
+/**
+ * Conversation domain: the public slice, except `manageConversation` (tagged with the owning
+ * `pluginId`) and the ports a host may leave unwired — guarded mutations, human-channel
+ * maintenance and conversation reads/search.
+ */
+export interface PluginHostConversationBackend
+  extends Omit<HelmxHostConversationApi, 'manageConversation' | PluginHostOptionalConversationPort>,
+    Partial<Pick<HelmxHostConversationApi, PluginHostOptionalConversationPort>> {
+  /** Claims exclusive management over conversation `id` for `pluginId`; returns release function. */
+  manageConversation(id: number, pluginId: string): () => void
+}
+
+/** Ask domain: identical to the public slice. */
+export type PluginHostAskBackend = HelmxHostAskApi
+
+/** Agent domain: identical to the public slice. */
+export type PluginHostAgentBackend = HelmxHostAgentApi
+
+/** Asset domain: profile/artifact ports from the public slice; skills and secrets are scoped by `pluginId`. */
+export interface PluginHostAssetBackend
+  extends Omit<HelmxHostAssetApi, 'skills' | 'secrets' | 'createArtifact' | 'readArtifact'>,
+    Partial<Pick<HelmxHostAssetApi, 'createArtifact' | 'readArtifact'>> {
   /** Skill catalog port; `ensureSkill` tags the owning `pluginId`. */
-  skills: Pick<HelmxHostApi['skills'], 'list' | 'readFile'> & {
+  skills: Pick<HelmxHostAssetApi['skills'], 'list' | 'readFile'> & {
     ensureSkill(asset: PluginSkillAsset, pluginId: string): Promise<void>
   }
   /** Plugin-private secrets backend (`PluginHost` scopes keys by `pluginId`). */
@@ -111,47 +131,48 @@ export interface PluginHostBackend
     delete(pluginId: string, key: string): Promise<void>
     addRedaction(value: string): () => void
   }
-  /** Node status/metadata port (EnvFabric channel; 501 when unwired). `nodePlatform` is reported by `NodeRegistry` or `undefined` if unknown. */
-  nodeIpc?: HelmxHostNodeIpcPort
-  /** TCP passthrough tunnel port (`EnvFabric.openTunnel`; 501 when unwired). */
-  openTunnel?: HelmxHostOpenTunnelPort
-  /** Read-only durable submission lookup by `(conversationId, requestId)` (501 when unwired). */
-  getConversationSubmission?(
-    id: number,
-    requestId: string,
-  ): Promise<ConversationSubmissionInfo | undefined>
-  /** Guarded input submission port (kernel atomic ownership/seq check; 501 when unwired). */
-  submitInputGuarded?(
-    conversationId: number,
-    text: string,
-    opts?: Parameters<HelmxHostApi['submitInputGuarded']>[2],
-    guard?: GuardedMutationExpectation,
-  ): Promise<void>
-  /** Guarded abort port (includes scheduler-paused durability path; 501 when unwired). */
-  abortConversationGuarded?(id: number, guard: GuardedMutationExpectation): Promise<void>
-  /** Guarded automated deletion port (atomic ownership/active/managed checks; 501 when unwired). */
-  deleteConversationGuarded?: HelmxHostApi['deleteConversationGuarded']
-  /** Human-channel context reset port (501 when unwired). */
-  resetConversation?: HelmxHostApi['resetConversation']
-  /** Automated guarded context reset port (atomic ownership/seq check; 501 when unwired). */
-  resetConversationGuarded?: HelmxHostApi['resetConversationGuarded']
-  /** Human-channel manual compaction port (501 when unwired). */
-  compactConversation?: HelmxHostApi['compactConversation']
-  /** Automated guarded manual compaction port (atomic ownership/seq check; 501 when unwired). */
-  compactConversationGuarded?: HelmxHostApi['compactConversationGuarded']
-  /** In-memory artifact upload write port (same validation chain as HTTP upload; 501 when unwired). */
-  createArtifact?: HelmxHostApi['createArtifact']
-  /** Authorized artifact metadata + raw bytes read port (501 when unwired). */
-  readArtifact?: HelmxHostApi['readArtifact']
-  /** Claims exclusive management over conversation `id` for `pluginId`; returns release function. */
-  manageConversation(id: number, pluginId: string): () => void
-  /** Optional: read current model catalog snapshot (501 when unwired). */
-  listModels?(): Promise<ModelCatalog>
-  /** Optional: full-text search across conversations (501 when unwired). */
-  searchConversations?: HelmxHostApi['searchConversations']
-  /** Optional: switch runtime SDK model/thinkingLevel without altering override/tier/stateChangeSeq (501 when unwired). */
-  setConversationRuntimeModel?: HelmxHostApi['setConversationRuntimeModel']
 }
+
+/**
+ * Env domain: the public slice except the two node ports a host may leave unwired (they carry
+ * their own 501 codes: `node_ipc_unavailable` / `node_tunnel_not_supported`).
+ */
+export interface PluginHostEnvBackend extends Omit<HelmxHostEnvApi, 'nodeIpc' | 'openTunnel'> {
+  /** Node status/metadata port (EnvFabric channel). `nodePlatform` is reported by `NodeRegistry` or `undefined` if unknown. */
+  nodeIpc?: HelmxHostNodeIpcPort
+  /** TCP passthrough tunnel port (`EnvFabric.openTunnel`). */
+  openTunnel?: HelmxHostOpenTunnelPort
+}
+
+export interface PluginHostBackend
+  extends PluginHostCoreBackend,
+    PluginHostTriggerBackend,
+    PluginHostConversationBackend,
+    PluginHostAskBackend,
+    PluginHostAgentBackend,
+    PluginHostAssetBackend,
+    PluginHostEnvBackend {}
+
+/** Optional backend function ports mapped to their (non-undefined) call signatures. */
+type PluginHostOptionalFunctionPorts = {
+  [K in keyof PluginHostBackend as undefined extends PluginHostBackend[K]
+    ? NonNullable<PluginHostBackend[K]> extends (...args: never[]) => unknown
+      ? Exclude<K, 'openTunnel'>
+      : never
+    : never]: NonNullable<PluginHostBackend[K]>
+}
+
+/**
+ * Backend function ports a composition root may leave unwired (derived from the optional members
+ * of `PluginHostBackend`; `openTunnel` is excluded for its bespoke Duplex lifetime tracking).
+ * `wrapHostApi` resolves them late-bound at call time and rejects with explicit 501 `not_supported`
+ * when absent — never a silent fallback to a sibling port.
+ */
+export type PluginHostOptionalFunctionPort = keyof PluginHostOptionalFunctionPorts
+
+/** Call signature of one optional backend function port (never `undefined`). */
+export type PluginHostOptionalFunctionPortCall<K extends PluginHostOptionalFunctionPort> =
+  NonNullable<PluginHostOptionalFunctionPorts[K]>
 
 export interface PluginHostOptions {
   dataDir: string;

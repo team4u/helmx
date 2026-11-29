@@ -14,6 +14,7 @@ import {
   filterPlugins,
   isPluginFailed,
   pluginStatusTabLabel,
+  pluginsCenterTab,
   summarizePlugins,
   type PluginFilterState,
   type PluginStatusFilter,
@@ -311,4 +312,12 @@ test('pluginStatusTabLabel: en 与 zh-CN 状态筛选标签映射', { timeout: 6
   assert.equal(pluginStatusTabLabel('views', zh), '应用视图')
   assert.equal(pluginStatusTabLabel('enabled', zh), '已启用')
   assert.equal(pluginStatusTabLabel('disabled', zh), '已停用')
+})
+
+test('pluginsCenterTab: core 保留段或 coreOwner 即 Core 页签，其余（含 pluginId 选中）为插件列表', { timeout: 60_000 }, () => {
+  assert.equal(pluginsCenterTab({ kind: 'plugins' }), 'plugins')
+  assert.equal(pluginsCenterTab({ kind: 'plugins', pluginId: 'builtin:workflow' }), 'plugins')
+  assert.equal(pluginsCenterTab({ kind: 'plugins', tab: 'core' }), 'core')
+  assert.equal(pluginsCenterTab({ kind: 'plugins', tab: 'core', coreOwner: 'core:host', coreAction: 'list' }), 'core')
+  assert.equal(pluginsCenterTab({ kind: 'plugins', coreOwner: 'core:host' }), 'core', 'coreOwner 存在时即便缺 tab 也归 Core 页签')
 })

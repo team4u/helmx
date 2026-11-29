@@ -1,3 +1,5 @@
+// @test-pool: node-shared
+// runWorkflow 在内部启动真实 worker_threads / vm realm，分类器不跟随 ../src 导入，故由本文件显式声明后端信号。
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runWorkflow, type JournalWriteInput, type WorkflowHost, type WorkflowJournalEntry } from '../src/workflow/dsl/index.js'

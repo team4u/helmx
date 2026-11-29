@@ -19,7 +19,8 @@ import {
 } from './conversations-crud.js'
 import { convFlags, printConversationRecord } from './conversations-shared.js'
 import { conversationsWatchCommand, eventsWatchCommand } from './conversations-watch.js'
-import { commandsFromOperations, schemaFlagsForOperation } from './from-operations.js'
+import { commandsFromOperations } from './from-operations.js'
+import { schemaFlag, schemaFlagsWithHelp } from './schema-flag-overrides.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
@@ -69,36 +70,23 @@ const COMPACT_SPEC = CONVERSATION_TURN_OPERATIONS.find((op) => op.key === 'conve
 const FORK_SPEC = CONVERSATION_TURN_OPERATIONS.find((op) => op.key === 'conversations.fork')!
 const SEND_SPEC = CONVERSATION_TURN_OPERATIONS.find((op) => op.key === 'conversations.send')!
 
-const SEND_SCHEMA_FLAGS = new Map(
-  schemaFlagsForOperation(SEND_SPEC).map((flag) => [flag.name, flag] as const),
-)
-
 const SEND_FLAGS: readonly FlagSpec[] = [
   ...convFlags,
-  {
-    ...(SEND_SCHEMA_FLAGS.get('model') ?? { name: 'model', type: 'string' as const }),
-    help: 'one-turn runtime model override (provider/model or tier/<id>; requires idle conversation)',
-  },
-  {
-    ...(SEND_SCHEMA_FLAGS.get('thinking') ?? { name: 'thinking', type: 'string' as const }),
+  schemaFlag(SEND_SPEC, 'model', { help: 'one-turn runtime model override (provider/model or tier/<id>; requires idle conversation)' }),
+  schemaFlag(SEND_SPEC, 'thinking', {
     help: `one-turn runtime thinking level override (${MODEL_THINKING_LEVELS.join('|')}; requires idle conversation)`,
-  },
+  }),
   enumFlag('when-busy', WHEN_BUSY, 'policy when conversation is busy, defaults to steer'),
   enumFlag('when-pending-ask', WHEN_PENDING_ASK, 'policy when conversation has a pending AskDoc, defaults to supersede'),
   enumFlag('origin', ORIGINS, 'input origin, defaults to human'),
-  {
-    ...(SEND_SCHEMA_FLAGS.get('meta') ?? { name: 'meta', type: 'json' as const }),
-    help: 'free-form metadata JSON object (forwarded to turn_settled)',
-  },
+  schemaFlag(SEND_SPEC, 'meta', { help: 'free-form metadata JSON object (forwarded to turn_settled)' }),
   { name: 'attach', type: 'string', help: 'artifact ID(s) to attach (comma-separated)' },
-  {
-    ...(SEND_SCHEMA_FLAGS.get('replace-from') ?? { name: 'replace-from', type: 'number' as const }),
+  schemaFlag(SEND_SPEC, 'replace-from', {
     help: 'rewrite and resend starting from this history entry ID (truncates it and subsequent context)',
-  },
-  {
-    ...(SEND_SCHEMA_FLAGS.get('wait') ?? { name: 'wait', type: 'boolean' as const }),
+  }),
+  schemaFlag(SEND_SPEC, 'wait', {
     help: 'wait for the answer to this input (?wait=1; returns ConversationInputResult on success)',
-  },
+  }),
 ]
 
 export function conversationsCommands(): CommandSpec[] {
@@ -130,11 +118,7 @@ export function conversationsCommands(): CommandSpec[] {
         description: 'Reset conversation context (POST /api/conversations/:id/reset; starts fresh context with handoff)',
         flags: [
           ...convFlags,
-          ...schemaFlagsForOperation(RESET_SPEC).map((f) =>
-            f.name === 'handoff'
-              ? { ...f, help: 'handoff text used as the first user message after reset' }
-              : f,
-          ),
+          ...schemaFlagsWithHelp(RESET_SPEC, { handoff: 'handoff text used as the first user message after reset' }),
         ],
         positional: '[id]',
         async run(ctx: CommandContext) {
@@ -152,11 +136,7 @@ export function conversationsCommands(): CommandSpec[] {
         description: 'Manually compact conversation context (POST /api/conversations/:id/compact; background summarization task)',
         flags: [
           ...convFlags,
-          ...schemaFlagsForOperation(COMPACT_SPEC).map((f) =>
-            f.name === 'instructions'
-              ? { ...f, help: 'custom instructions for compaction summary' }
-              : f,
-          ),
+          ...schemaFlagsWithHelp(COMPACT_SPEC, { instructions: 'custom instructions for compaction summary' }),
         ],
         positional: '[id]',
         async run(ctx: CommandContext) {
@@ -174,10 +154,9 @@ export function conversationsCommands(): CommandSpec[] {
         description: 'Fork a conversation from a specified entry or latest clean anchor (POST /api/conversations/:id/fork)',
         flags: [
           ...convFlags,
-          ...schemaFlagsForOperation(FORK_SPEC).map((f) => {
-            if (f.name === 'entry-id') return { ...f, help: 'entry ID to fork from (defaults to latest clean anchor)' }
-            if (f.name === 'title') return { ...f, help: 'title for the new conversation (defaults to "<source title> (fork)")' }
-            return f
+          ...schemaFlagsWithHelp(FORK_SPEC, {
+            'entry-id': 'entry ID to fork from (defaults to latest clean anchor)',
+            title: 'title for the new conversation (defaults to "<source title> (fork)")',
           }),
         ],
         positional: '[id]',
