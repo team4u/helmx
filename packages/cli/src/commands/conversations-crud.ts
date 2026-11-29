@@ -8,6 +8,7 @@
  */
 import {
   CONVERSATION_CORE_OPERATIONS,
+  CONVERSATION_STATUSES,
   type ConversationBulkDeleteResponse,
   type ConversationSummary,
 } from '@helmx/protocol'
@@ -61,13 +62,12 @@ const CONVERSATION_CRUD_OPERATIONS: readonly ConversationCrudOperation[] =
     CRUD_KEYS.has(op.key as ConversationCrudKey),
   )
 
-const CONVERSATION_STATUSES = ['working', 'blocked', 'done', 'idle', 'error'] as const
 const CONVERSATION_OWNERSHIPS = ['human', 'helmx'] as const
 
 /** CLI-only help for the schema-derived `conversations list` flags (flag names/types stay protocol-driven). */
 const LIST_FLAG_HELP: Readonly<Record<string, string>> = {
   profile: 'filter by profileId',
-  status: 'filter by status (working|blocked|done|idle|error)',
+  status: `filter by status (${CONVERSATION_STATUSES.join('|')})`,
   tag: 'filter by tag',
   'owned-by': 'filter by ownership (human|helmx; defaults to human unless --all, --parent, --tag, or --top-level=false is given)',
   'top-level': 'filter top-level conversations only (pass --top-level=false to include child conversations)',
