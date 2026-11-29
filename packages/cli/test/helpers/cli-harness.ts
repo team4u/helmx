@@ -101,13 +101,23 @@ export async function runCliCaptured(
 }
 
 /**
- * Parse the `error` object emitted on stderr by CLI `--json` mode.
+ * Parse the `error` object emitted on stderr by CLI `--json` mode. Non-fatal `{ warning }` lines may
+ * precede the error (e.g. skipped plugin action manifests), so the last non-empty stderr line is the error envelope.
  */
 export function parseCliError<TDetails = Record<string, unknown>>(result: {
   err: string
 }): { code: string; message: string; details?: TDetails } {
-  const parsed = JSON.parse(result.err) as {
+  const lines = result.err.split('\n').filter((line) => line.trim() !== '')
+  const parsed = JSON.parse(lines.at(-1) ?? '') as {
     error: { code: string; message: string; details?: TDetails }
   }
   return parsed.error
+}
+
+/** Parse every stderr line as JSON (warnings and the error envelope); fails if any line is not a JSON object. */
+export function parseCliStderrLines<T = Record<string, unknown>>(result: { err: string }): T[] {
+  return result.err
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line) as T)
 }
