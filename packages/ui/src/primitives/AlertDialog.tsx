@@ -7,9 +7,11 @@
  *   never z-fight);
  * - SSR / renderToString compatibility via the inline flag (and the automatic
  *   Node-environment inline default of AlertDialogPortal);
+ * - the single canonical `.helmx-modal*` vocabulary (backdrop / surface /
+ *   title) shared with `ModalDialog`;
  * - ConfirmDialog: the minimal high-level double-confirm composition over the
- *   host .modal / .modal-header / .modal-body / .modal-footer vocabulary,
- *   default confirm / cancel copy resolving from the shared UI locale.
+ *   shared `ModalShell` skeleton and the `Button` primitive, with default
+ *   confirm / cancel copy resolving from the shared UI locale.
  *
  * This file only exports components and TS types (Fast Refresh friendly).
  */
@@ -19,6 +21,9 @@ import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
 import { OverlayLayerContext, useOverlayLayer } from './overlay-stack.js'
 import { useUiScopeId } from '../ui-scope-context.js'
+import { joinClass } from '../join-class.js'
+import { Button } from './Button.js'
+import { ModalShell } from './ModalShell.js'
 
 const AlertDialogInlineContext = React.createContext<boolean>(false)
 
@@ -82,8 +87,8 @@ export interface AlertDialogOverlayProps extends React.ComponentPropsWithoutRef<
 
 /**
  * Confirm dialog overlay:
- * binds the .modal-backdrop style by default; custom class names and
- * full-screen overrides are supported.
+ * binds the canonical .helmx-modal-backdrop style by default; custom class
+ * names and full-screen overrides are supported.
  */
 export const AlertDialogOverlay = React.forwardRef<
   React.ComponentRef<typeof RadixAlertDialog.Overlay>,
@@ -98,7 +103,7 @@ export const AlertDialogOverlay = React.forwardRef<
     <RadixAlertDialog.Overlay
       ref={ref}
       data-plugin-id={pluginScopeId}
-      className={className ?? 'modal-backdrop'}
+      className={className ?? 'helmx-modal-backdrop'}
       style={layeredStyle}
       {...props}
     />
@@ -109,8 +114,8 @@ export interface AlertDialogContentProps extends React.ComponentPropsWithoutRef<
 
 /**
  * Confirm dialog content container:
- * binds the .modal style by default and carries role="alertdialog" plus
- * aria-modal="true" semantics natively.
+ * binds the canonical .helmx-modal style by default and carries
+ * role="alertdialog" plus aria-modal="true" semantics natively.
  */
 export const AlertDialogContent = React.forwardRef<
   React.ComponentRef<typeof RadixAlertDialog.Content>,
@@ -125,7 +130,7 @@ export const AlertDialogContent = React.forwardRef<
     <RadixAlertDialog.Content
       ref={ref}
       data-plugin-id={pluginScopeId}
-      className={className ?? 'modal'}
+      className={className ?? 'helmx-modal'}
       style={layeredStyle}
       {...props}
     />
@@ -136,8 +141,8 @@ export interface AlertDialogTitleProps extends React.ComponentPropsWithoutRef<ty
 
 /**
  * Confirm dialog title:
- * binds .modal-title by default, clears the default margin and is associated
- * automatically via aria-labelledby.
+ * binds the canonical .helmx-modal-title by default, clears the default margin
+ * and is associated automatically via aria-labelledby.
  */
 export const AlertDialogTitle = React.forwardRef<
   React.ComponentRef<typeof RadixAlertDialog.Title>,
@@ -146,7 +151,7 @@ export const AlertDialogTitle = React.forwardRef<
   return (
     <RadixAlertDialog.Title
       ref={ref}
-      className={className ?? 'modal-title'}
+      className={className ?? 'helmx-modal-title'}
       style={{ margin: 0, ...style }}
       {...props}
     />
@@ -237,16 +242,19 @@ export interface ConfirmDialogProps {
   onConfirm: () => void
   onCancel?: () => void
   inline?: boolean
-  /** Optional extra class name merged onto the `.modal` AlertDialogContent container. */
+  /** Optional extra class name merged onto the `.helmx-modal` AlertDialogContent container. */
   contentClassName?: string
 }
 
 /**
- * Minimal high-level double-confirm component over the host modal vocabulary:
- * .modal-backdrop, .modal (max-width: 440px), hairline border, elevated
- * background; danger confirms use .btn.btn-danger, cancel uses .btn.btn-ghost.
- * Default confirm/cancel copy resolves from the shared UI locale (explicit
- * confirmText/cancelText props win).
+ * Minimal high-level double-confirm composition: the shared `ModalShell`
+ * skeleton over the canonical helmx-modal-* vocabulary (`size`-equivalent
+ * `helmx-modal-sm`, 440px) on a Radix `AlertDialogContent` (role="alertdialog"),
+ * no header close button — dismissal is owned by the footer cancel / confirm
+ * `Button`s (danger confirms use `variant="danger"`, cancel uses `ghost`).
+ * `pending` disables both buttons, blocks Escape / outside dismissal and shows
+ * the confirm button's busy spinner. Default confirm/cancel copy resolves from
+ * the shared UI locale (explicit confirmText/cancelText props win).
  */
 export function ConfirmDialog({
   open,
@@ -272,9 +280,9 @@ export function ConfirmDialog({
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange} inline={inline}>
       <AlertDialogPortal inline={inline}>
-        <AlertDialogOverlay className="modal-backdrop">
+        <AlertDialogOverlay>
           <AlertDialogContent
-            className={contentClassName ? `modal modal-confirm ${contentClassName}` : 'modal modal-confirm'}
+            className={joinClass('helmx-modal', 'helmx-modal-sm', contentClassName)}
             onEscapeKeyDown={(event) => {
               if (pending) {
                 event.preventDefault()
@@ -283,40 +291,40 @@ export function ConfirmDialog({
               onCancel?.()
             }}
           >
-            <div className="modal-header">
-              <AlertDialogTitle className="modal-title">{title}</AlertDialogTitle>
-            </div>
-            {description ? (
-              <div className="modal-body modal-confirm-body">
-                <AlertDialogDescription>{description}</AlertDialogDescription>
-              </div>
-            ) : null}
-            <div className="modal-footer">
-              <AlertDialogCancel asChild>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  disabled={pending}
-                  onClick={() => {
-                    if (!pending) onCancel?.()
-                  }}
-                >
-                  {resolvedCancelText}
-                </button>
-              </AlertDialogCancel>
-              <AlertDialogAction asChild>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}`}
-                  disabled={pending}
-                  onClick={() => {
-                    if (!pending) onConfirm()
-                  }}
-                >
-                  {resolvedConfirmText}
-                </button>
-              </AlertDialogAction>
-            </div>
+            <ModalShell
+              title={<AlertDialogTitle>{title}</AlertDialogTitle>}
+              bodyClassName="helmx-modal-body-confirm"
+              footer={
+                <>
+                  <AlertDialogCancel asChild>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={pending}
+                      onClick={() => {
+                        if (!pending) onCancel?.()
+                      }}
+                    >
+                      {resolvedCancelText}
+                    </Button>
+                  </AlertDialogCancel>
+                  <AlertDialogAction asChild>
+                    <Button
+                      variant={danger ? 'danger' : 'primary'}
+                      size="sm"
+                      pending={pending}
+                      onClick={() => {
+                        if (!pending) onConfirm()
+                      }}
+                    >
+                      {resolvedConfirmText}
+                    </Button>
+                  </AlertDialogAction>
+                </>
+              }
+            >
+              {description ? <AlertDialogDescription>{description}</AlertDialogDescription> : null}
+            </ModalShell>
           </AlertDialogContent>
         </AlertDialogOverlay>
       </AlertDialogPortal>

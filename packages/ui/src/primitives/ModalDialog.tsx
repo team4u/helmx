@@ -2,10 +2,11 @@
  * Unified centered modal dialog shell shared by host views and plugins.
  *
  * Symmetric to `DetailDrawer`: wraps the SSR-safe Radix `Dialog` primitives
- * from this package over the canonical `.helmx-modal*` CSS vocabulary
- * (backdrop blur, 14px surface radius, 1px hairline dividers, composable
- * icon/title/titleExtra/description/headerActions/body/footer slots, and
- * `sm | md | lg | fullscreen` width tiers).
+ * from this package around the shared `ModalShell` skeleton over the canonical
+ * `.helmx-modal*` CSS vocabulary (the single modal vocabulary of this package;
+ * `ConfirmDialog` renders the same shell) — backdrop blur, 14px surface
+ * radius, 1px hairline dividers, composable icon/title/titleExtra/description/
+ * headerActions/body/footer slots, and `sm | md | lg | fullscreen` width tiers.
  *
  * State and domain content stay with the caller; `closeDisabled` atomically
  * gates the close button, Escape dismissal, and outside-click dismissal during
@@ -14,10 +15,11 @@
  * This file only exports components and TS types (Fast Refresh friendly).
  */
 import { useRef, type ReactNode } from 'react'
-import { HelmxIcon } from '../icons.js'
+import { IconButton } from './Button.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
+import { ModalShell } from './ModalShell.js'
 import {
   Dialog,
   DialogClose,
@@ -117,14 +119,6 @@ export function ModalDialog(props: ModalDialogProps): ReactNode {
   } = props
 
   const hasDescription = hasRenderable(description)
-  const renderedIcon =
-    typeof icon === 'string'
-      ? icon !== ''
-        ? <HelmxIcon name={icon} size={15} />
-        : null
-      : hasRenderable(icon)
-        ? icon
-        : null
 
   return (
     <Dialog
@@ -170,42 +164,27 @@ export function ModalDialog(props: ModalDialogProps): ReactNode {
               if (closeDisabled) event.preventDefault()
             }}
           >
-            <div className="helmx-modal-header">
-              <div className="helmx-modal-header-main">
-                {renderedIcon !== null && (
-                  <span className="helmx-modal-icon" aria-hidden="true">
-                    {renderedIcon}
-                  </span>
-                )}
-                <div className="helmx-modal-title-col">
-                  <div className="helmx-modal-title-row">
-                    <DialogTitle className="helmx-modal-title">{title}</DialogTitle>
-                    {titleExtra}
-                  </div>
-                  {hasDescription && (
-                    <DialogDescription className="helmx-modal-desc">{description}</DialogDescription>
-                  )}
-                </div>
-              </div>
-              <div className="helmx-modal-header-actions">
-                {headerActions}
+            <ModalShell
+              title={<DialogTitle className="helmx-modal-title">{title}</DialogTitle>}
+              icon={icon}
+              titleExtra={titleExtra}
+              description={
+                hasDescription ? (
+                  <DialogDescription className="helmx-modal-desc">{description}</DialogDescription>
+                ) : undefined
+              }
+              headerActions={headerActions}
+              close={
                 <DialogClose asChild>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon-sm"
-                    aria-label={closeLabel}
-                    title={closeLabel}
-                    disabled={closeDisabled}
-                  >
-                    <HelmxIcon name="x" size={14} />
-                  </button>
+                  <IconButton icon="x" size="sm" label={closeLabel} disabled={closeDisabled} />
                 </DialogClose>
-              </div>
-            </div>
-            <div className={joinClass('helmx-modal-body', flushBody ? 'helmx-modal-body-flush' : undefined, bodyClassName)}>
+              }
+              flushBody={flushBody}
+              bodyClassName={bodyClassName}
+              footer={footer}
+            >
               {children}
-            </div>
-            {hasRenderable(footer) && <div className="helmx-modal-footer">{footer}</div>}
+            </ModalShell>
           </DialogContent>
         </DialogOverlay>
       </DialogPortal>
