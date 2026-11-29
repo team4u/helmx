@@ -49,6 +49,8 @@ import {
   commitAndSwitchHubRelease,
   hubControlRecordPath,
   stopHubViaControlChannel,
+  waitForHubListenLine,
+  hubLogPath,
   type CurrentReleaseRecord,
   type ReleaseLayout,
   type StagedRelease,
@@ -1741,4 +1743,47 @@ test('stopHubViaControlChannel returns no_control_record on ENOENT and throws on
 
   await fs.writeFile(hubControlRecordPath(dir), '{not-valid-json', 'utf8');
   await assert.rejects(() => stopHubViaControlChannel({ dataDir: dir }), /corrupt/);
+});
+
+test('waitForHubListenLine: a dead Hub exit detail that lands after the death observation is reported, an absent one stays absent within the bound', { timeout: 60_000 }, async (t) => {
+  const root = await tempDir('hub-listen-exit-detail-');
+  t.after(async () => {
+    await fs.rm(root, { recursive: true, force: true }).catch(() => undefined);
+  }, { timeout: 60_000 });
+  const logFile = hubLogPath(root);
+  await fs.mkdir(path.dirname(logFile), { recursive: true });
+  await fs.writeFile(logFile, '[fake-payload] crashing on start\n', 'utf8');
+  const base = { timeoutMs: 10_000, pollMs: 20, expectedPort: 3999 };
+
+  // Detail already known when the pid is observed dead: reported immediately, together with the bounded tail.
+  let knownStart = Date.now();
+  await assert.rejects(
+    () => waitForHubListenLine(logFile, 0, 424242, () => false, { ...base, exitDetail: () => '(code=3 signal=null)' }),
+    (error: unknown) => {
+      assert.match(String((error as Error).message), /exited before reporting readiness \(code=3 signal=null\) \(no "Helmx Hub: " listen line\)/);
+      assert.match(String((error as Error).message), /--- .*hub\.log last 40 lines ---\n\[fake-payload\] crashing on start/);
+      return true;
+    },
+  );
+  assert.ok(Date.now() - knownStart < 500, 'a known exit detail must not be waited for');
+
+  // Detail in flight (Windows: `isAlive` flips one tick before the `exit` event): picked up once it lands.
+  let probes = 0;
+  await assert.rejects(
+    () =>
+      waitForHubListenLine(logFile, 0, 424242, () => false, {
+        ...base,
+        exitDetail: () => (++probes <= 3 ? null : '(code=3 signal=null)'),
+      }),
+    /exited before reporting readiness \(code=3 signal=null\)/,
+  );
+
+  // Detail never arrives: the error stays honest (no invented code) and the wait is bounded.
+  const absentStart = Date.now();
+  await assert.rejects(
+    () => waitForHubListenLine(logFile, 0, 424242, () => false, { ...base, exitDetail: () => null }),
+    /exited before reporting readiness \(no "Helmx Hub: " listen line\)/,
+  );
+  const absentElapsed = Date.now() - absentStart;
+  assert.ok(absentElapsed >= 900 && absentElapsed < 4_000, `absent detail must be waited for about the bound only (actual ${absentElapsed}ms)`);
 });
