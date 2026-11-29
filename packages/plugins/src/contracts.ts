@@ -9,9 +9,9 @@
  * - AgentSpawnRequest.meta / AgentExecutionInfo.meta 的 'builtin:workflow' 与
  *   'builtin:worktree' 命名空间业务形状（runId / 派生深度上限 / worktree 描述）及其边界校验。
  *
- * 纪律：本模块只做形状定义与边界校验（复用 @helmx/protocol 的 AJV 基础设施），
- * 不携带运行时服务；业务值在消费方边界用这里的 schema 显式验证，非法输入
- * 显式拒绝、诊断不退化。protocol 不再出口这些类型。
+ * 纪律：本模块只做形状定义、边界校验（复用 @helmx/protocol 的 AJV 基础设施）与
+ * 跨插件能力契约的纯投影 helper，不携带运行时服务；业务值在消费方边界用这里的
+ * schema 显式验证，非法输入显式拒绝、诊断不退化。protocol 不再出口这些类型。
  */
 import {
   HelmxError,
@@ -19,6 +19,7 @@ import {
   validateOrThrow,
   type AgentExecutionInfo,
   type AgentNamespacedMeta,
+  type HelmxPluginContext,
   type JsonSafeObject,
   type JsonSafeValue,
   type JsonSchema,
@@ -450,11 +451,61 @@ export interface PlanModeActiveCapability {
   isPlanning(conversationId: number): boolean
 }
 
+// ---------------------------------------------------------------------------
+// 协作工具能力契约：派工（dispatch）/ 规划协调（planning-orchestration）工具名清单
+// ---------------------------------------------------------------------------
+
+/**
+ * 派工工具能力契约 ID。契约类型 `DispatchToolsCapability` 由 protocol 导出（mentions 等协作插件
+ * 亦消费），ID 只在此集中声明，内置插件不得散落硬编码字符串。
+ * 语义：提供方暴露的派工入口工具（会派生新子代理 / 子会话）。消费方：
+ * - builtin:workflow 叶子会话剥离：达到深度上限的受管子代理禁止一切派工工具（含提供方自家）；
+ * - builtin:swarm 单轨守卫：主控 / 分叉 Worker 剥离外部派工工具；
+ * - builtin:orchestrator 规划阶段白名单；
+ * - builtin:mentions 以存活派工工具解锁 `<available_profiles>`。
+ */
+export const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
+
 /** 能力契约：规划阶段允许保留的协调/编排工具白名单（如 Swarm Coordinator 工具集）。 */
 export const PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID = 'helmx.planning-orchestration-tools' as const
 
-export interface PlanningOrchestrationToolsCapability {
+/** 工具名清单能力的公共形状（派工与规划协调共用；与 protocol `DispatchToolsCapability` 结构兼容）。 */
+export interface ToolNamesCapability {
   readonly toolNames: readonly string[]
+}
+
+export type PlanningOrchestrationToolsCapability = ToolNamesCapability
+
+/** 全部协作轨道的工具能力（派工 + 规划协调）：供"剥离所有外部协作轨道"类消费者一次汇总。 */
+export const COLLABORATION_TOOL_CAPABILITY_IDS = [
+  DISPATCH_TOOLS_CAPABILITY_ID,
+  PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
+] as const
+
+/**
+ * 汇总协作工具能力清单的统一入口：合并 `capabilityIds` 下全部活跃提供方的非空工具名（去重，保持提供方声明顺序）。
+ * - `excludePluginId`：单轨守卫"保留自家轨道工具"（如 Swarm 主控保留 swarm_* 面板工具）；
+ * - 形状不合规的条目显式跳过：能力注册表只校验 ID 与非空 impl，不校验业务形状。
+ * builtin:workflow 叶子剥离、builtin:swarm 单轨守卫与 builtin:orchestrator 规划放行均经此汇总；
+ * builtin:mentions 按宿主插件摘要二次过滤活跃状态，直接消费同一 ID 常量。
+ */
+export function collectCapabilityToolNames(
+  ctx: Pick<HelmxPluginContext, 'consume'>,
+  capabilityIds: readonly string[],
+  options?: { excludePluginId?: string },
+): Set<string> {
+  const names = new Set<string>()
+  for (const capabilityId of capabilityIds) {
+    for (const entry of ctx.consume<ToolNamesCapability>(capabilityId)) {
+      if (options?.excludePluginId !== undefined && entry.pluginId === options.excludePluginId) continue
+      const toolNames = entry.impl?.toolNames
+      if (!Array.isArray(toolNames)) continue
+      for (const name of toolNames) {
+        if (typeof name === 'string' && name.length > 0) names.add(name)
+      }
+    }
+  }
+  return names
 }
 
 /** 宿主内部分发事件：/plan 审批通过后触发（供 builtin:orchestrator 等监听阶段切换）。 */

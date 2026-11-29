@@ -47,6 +47,7 @@ import {
   type SetOrchestratorItemInput,
 } from './orchestrator/runtime.js'
 import { errorMessageOf, resolveTargetConversationId } from './shared-helpers.js'
+import { TIERS_PLUGIN_ID } from './tiers/contracts.js'
 
 export {
   ORCHESTRATOR_PLUGIN_ID,
@@ -121,7 +122,7 @@ export function createOrchestratorPlugin(): PluginDefinition {
 
       ctx.service({
         id: 'orchestrator-runtime',
-        reconcileAfter: ['builtin:tiers'],
+        reconcileAfter: [TIERS_PLUGIN_ID],
         async start() {
           await ctx.host.skills.ensureSkill(readOrchestratorSkillAsset())
           await manager.start()

@@ -12,6 +12,7 @@ import {
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
+  DISPATCH_TOOLS_CAPABILITY_ID,
   PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID,
   WORKTREE_PLUGIN_ID,
@@ -115,7 +116,7 @@ export function createSwarmPlugin(): PluginDefinition {
       coordinatorRef = coordinator
 
       registerSwarmActions(ctx, coordinator)
-      ctx.provide<DispatchToolsCapability>('helmx.dispatch-tools', {
+      ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, {
         toolNames: ['swarm_dispatch_worker'],
       })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {

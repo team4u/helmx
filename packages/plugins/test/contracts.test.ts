@@ -4,12 +4,18 @@
  *   可选登记字段、未知键拒绝、克隆）与 envelope 复验；
  * - worktreeExecutionMeta：合并语义（保留其他命名空间与防御性克隆/校验）；
  * - parseWorkflowSpawnMeta / withWorkflowSpawnMeta：spawn meta 业务值
- *   schema 校验与合并写入。
+ *   schema 校验与合并写入；
+ * - collectCapabilityToolNames：派工 / 规划协调能力清单的唯一消费入口（多能力汇总、去重、
+ *   保留自家轨道、形状不合规条目显式跳过）。
  */
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'node:test'
-import { HelmxError, type AgentExecutionInfo } from '@helmx/protocol'
+import { HelmxError, type AgentExecutionInfo, type HelmxPluginContext } from '@helmx/protocol'
 import {
+  COLLABORATION_TOOL_CAPABILITY_IDS,
+  DISPATCH_TOOLS_CAPABILITY_ID,
+  PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
+  collectCapabilityToolNames,
   extractWorktreeExecutionMeta,
   parseWorkflowSpawnMeta,
   worktreeExecutionMeta,
@@ -153,5 +159,83 @@ describe('parseWorkflowSpawnMeta / withWorkflowSpawnMeta（spawn meta 业务值�
     // undefined 值不写入（不改写既有 runId）。
     const untouched = withWorkflowSpawnMeta(base, { runId: undefined })
     assert.deepEqual(untouched[WORKFLOW_META_NAMESPACE], { runId: 'r1' })
+  })
+})
+
+describe('collectCapabilityToolNames（协作工具能力清单投影）', () => {
+  const makeCtx = (providers: Record<string, Array<{ pluginId: string; impl: unknown }>>): Pick<HelmxPluginContext, 'consume'> =>
+    ({
+      consume: <T,>(capabilityId: string) =>
+        Object.freeze((providers[capabilityId] ?? []).map((entry) => Object.freeze({ ...entry, impl: entry.impl as T }))),
+    }) as Pick<HelmxPluginContext, 'consume'>
+
+  it('派工与规划协调能力均为协议常量；协作轨道汇总 = 两者之和', timeout, () => {
+    assert.equal(DISPATCH_TOOLS_CAPABILITY_ID, 'helmx.dispatch-tools')
+    assert.equal(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, 'helmx.planning-orchestration-tools')
+    assert.deepEqual([...COLLABORATION_TOOL_CAPABILITY_IDS], [
+      DISPATCH_TOOLS_CAPABILITY_ID,
+      PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
+    ])
+  })
+
+  it('多能力汇总并去重，保持提供方声明顺序；无提供方返回空集', timeout, () => {
+    const ctx = makeCtx({
+      [DISPATCH_TOOLS_CAPABILITY_ID]: [
+        { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'SubagentWorkflow'] } },
+        { pluginId: 'builtin:swarm', impl: { toolNames: ['swarm_dispatch_worker'] } },
+      ],
+      [PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID]: [
+        { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'workflow_steer'] } },
+        { pluginId: 'builtin:swarm', impl: { toolNames: ['swarm_create_group', 'swarm_dispatch_worker'] } },
+      ],
+    })
+    assert.deepEqual([...collectCapabilityToolNames(ctx, COLLABORATION_TOOL_CAPABILITY_IDS)], [
+      'subagent',
+      'SubagentWorkflow',
+      'swarm_dispatch_worker',
+      'workflow_steer',
+      'swarm_create_group',
+    ])
+    assert.deepEqual([...collectCapabilityToolNames(ctx, [DISPATCH_TOOLS_CAPABILITY_ID])], [
+      'subagent',
+      'SubagentWorkflow',
+      'swarm_dispatch_worker',
+    ])
+    assert.equal(collectCapabilityToolNames(ctx, ['helmx.unknown-capability']).size, 0)
+  })
+
+  it('excludePluginId 仅保留该提供方的自家轨道工具（单轨守卫语义）', timeout, () => {
+    const ctx = makeCtx({
+      [DISPATCH_TOOLS_CAPABILITY_ID]: [
+        { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent'] } },
+        { pluginId: 'builtin:swarm', impl: { toolNames: ['swarm_dispatch_worker'] } },
+      ],
+      [PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID]: [
+        { pluginId: 'builtin:workflow', impl: { toolNames: ['workflow_steer'] } },
+        { pluginId: 'builtin:swarm', impl: { toolNames: ['swarm_board_post'] } },
+      ],
+    })
+    const keptOwn = collectCapabilityToolNames(ctx, COLLABORATION_TOOL_CAPABILITY_IDS, { excludePluginId: 'builtin:swarm' })
+    assert.deepEqual([...keptOwn], ['subagent', 'workflow_steer'])
+    assert.deepEqual([...collectCapabilityToolNames(ctx, COLLABORATION_TOOL_CAPABILITY_IDS, { excludePluginId: 'test:none' })], [
+      'subagent',
+      'swarm_dispatch_worker',
+      'workflow_steer',
+      'swarm_board_post',
+    ])
+  })
+
+  it('形状不合规的提供方条目显式跳过（非数组 / 非字符串 / 空名），不影响其他提供方', timeout, () => {
+    const ctx = makeCtx({
+      [DISPATCH_TOOLS_CAPABILITY_ID]: [
+        { pluginId: 'test:string', impl: { toolNames: 'custom_delegate' } },
+        { pluginId: 'test:missing', impl: {} },
+        { pluginId: 'test:null', impl: { toolNames: null } },
+        { pluginId: 'test:no-impl', impl: undefined },
+        { pluginId: 'test:dirty', impl: { toolNames: ['ok_tool', '', 42, null, 'ok_tool'] } },
+        { pluginId: 'test:readonly', impl: { toolNames: Object.freeze(['frozen_tool']) } },
+      ],
+    })
+    assert.deepEqual([...collectCapabilityToolNames(ctx, [DISPATCH_TOOLS_CAPABILITY_ID])], ['ok_tool', 'frozen_tool'])
   })
 })

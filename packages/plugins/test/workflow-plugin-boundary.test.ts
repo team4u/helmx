@@ -8,8 +8,15 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HelmxError, type ConversationSummary, type MaybePromise, type PluginDefinition, type PluginToolContext } from '@helmx/protocol'
-import { PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, type PlanningOrchestrationToolsCapability } from '../src/contracts.js'
+import { HelmxError, type ConversationSummary, type DispatchToolsCapability, type MaybePromise, type PluginDefinition, type PluginToolContext } from '@helmx/protocol'
+import {
+  CONVERSATION_DEPTH_CAPABILITY_ID,
+  DISPATCH_TOOLS_CAPABILITY_ID,
+  PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
+  WORKFLOW_PLUGIN_ID,
+  type ConversationDepthCapability,
+  type PlanningOrchestrationToolsCapability,
+} from '../src/contracts.js'
 import { FORKED_CHILD_CONTEXT_GUIDANCE } from '../src/shared-helpers.js'
 import { WORKFLOW_STEER_TOOL_NAME } from '../src/workflow/actions.js'
 import { WORKFLOW_FORKED_CONTEXT_SECTION } from '../src/workflow/hooks.js'
@@ -1025,15 +1032,22 @@ test('Workflow DSL resolveActionId excludes core:* from short-name resolution wh
   )
 })
 
-test('builtin:workflow 提供规划阶段编排工具白名单，且分叉上下文边界复用 FORKED_CHILD_CONTEXT_GUIDANCE', { timeout: 60_000 }, async () => {
+test('builtin:workflow 提供派工与规划阶段编排工具能力清单（与注册工具同源），且分叉上下文边界复用 FORKED_CHILD_CONTEXT_GUIDANCE', { timeout: 60_000 }, async () => {
   const host = makeHost()
   const { createWorkflowPlugin } = await import('../src/workflow.js')
   await host.register(createWorkflowPlugin())
   try {
+    const dispatch = host.consumeCapability<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID)
+    assert.equal(dispatch.length, 1)
+    assert.equal(dispatch[0]!.pluginId, WORKFLOW_PLUGIN_ID)
+    assert.deepEqual([...dispatch[0]!.impl.toolNames], ['subagent', 'SubagentWorkflow'])
     const caps = host.consumeCapability<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID)
     assert.equal(caps.length, 1)
     assert.equal(caps[0]!.pluginId, WORKFLOW_PLUGIN_ID)
     assert.deepEqual([...caps[0]!.impl.toolNames], ['subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME])
+    // 能力清单里的每个名字都必须是真实注册的工具（清单不得声明幻影工具）。
+    const registered = new Set(host.listTools().map((t) => t.name))
+    for (const name of caps[0]!.impl.toolNames) assert.ok(registered.has(name), `capability tool ${name} must be registered`)
     assert.ok(WORKFLOW_FORKED_CONTEXT_SECTION.includes(FORKED_CHILD_CONTEXT_GUIDANCE))
 
     for (const toolName of ['subagent', 'SubagentWorkflow'] as const) {
@@ -1046,6 +1060,73 @@ test('builtin:workflow 提供规划阶段编排工具白名单，且分叉上下
         `${toolName}.promptGuidelines must not mention swarm (zero phantom prompts when swarm is disabled)`,
       )
     }
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('before_turn 叶子会话剥离集合只取 helmx.dispatch-tools 能力清单 ∪ steer（含第三方派工工具，零硬编码；非叶子不动）', { timeout: 60_000 }, async () => {
+  const host = makeHost()
+  await host.register({
+    id: 'test:leaf-depth',
+    name: 'leaf depth',
+    definePlugin(ctx) {
+      ctx.provide<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID, {
+        depthOf: (id) => (id === 2 ? { depth: 1, leaf: true } : undefined),
+      })
+    },
+  })
+  await host.register({
+    id: 'test:custom-dispatch',
+    name: 'custom dispatch',
+    definePlugin(ctx) {
+      ctx.provide(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['custom_delegate'] })
+    },
+  })
+  const { createWorkflowPlugin } = await import('../src/workflow.js')
+  await host.register(createWorkflowPlugin())
+  try {
+    // 自家 subagent / SubagentWorkflow 与第三方 custom_delegate 同在派工能力清单内（单一来源）。
+    const dispatch = host.consumeCapability<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID)
+    assert.deepEqual(
+      dispatch.map((entry) => [entry.pluginId, [...entry.impl.toolNames]]),
+      [
+        ['test:custom-dispatch', ['custom_delegate']],
+        [WORKFLOW_PLUGIN_ID, ['subagent', 'SubagentWorkflow']],
+      ],
+    )
+
+    const tools = ['read', 'subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME, 'custom_delegate', 'swarm_board_post'].map(
+      (name) => ({ name, description: name, inputSchema: { type: 'object' }, execute: () => ({}) }),
+    )
+    const leaf = await host.runHook('before_turn', {
+      conversation: backend.getConversation(2),
+      inputs: [],
+      tools,
+      sections: [],
+      messages: [],
+    })
+    assert.equal(leaf?.action, 'transform', '叶子会话必须剥离派工与 steer 工具')
+    assert.deepEqual(
+      (leaf?.action === 'transform' ? leaf.value.tools : []).map((t) => t.name),
+      ['read', 'swarm_board_post'],
+      '叶子剥离的恰是派工能力清单 ∪ steer；非派工的面板工具保留',
+    )
+
+    // dispatchPluginHook 只要有参与者就恒返回 transform（value 为最终 payload）：以工具名清单不变为准。
+    const topLevel = await host.runHook('before_turn', {
+      conversation: backend.getConversation(1),
+      inputs: [],
+      tools,
+      sections: [],
+      messages: [],
+    })
+    assert.equal(topLevel?.action, 'transform')
+    assert.deepEqual(
+      (topLevel?.action === 'transform' ? topLevel.value.tools : []).map((t) => t.name),
+      tools.map((t) => t.name),
+      '非叶子顶层会话不剥离任何工具',
+    )
   } finally {
     await host.dispose()
   }

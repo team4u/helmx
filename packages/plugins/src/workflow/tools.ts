@@ -26,6 +26,11 @@ import { deriveSubagentNameFromPrompt, type RunHeader, type WorkflowService } fr
 import { InflightSubagentRegistry, subagentCallSignature } from './subagent-dedup.js'
 import { executionOf } from './tool-result.js'
 
+/** 派工模型工具名：注册、派工能力声明与 UI 投影的唯一来源（消费者不得散落硬编码）。 */
+export const SUBAGENT_TOOL_NAME = 'subagent' as const
+export const SUBAGENT_WORKFLOW_TOOL_NAME = 'SubagentWorkflow' as const
+export const WORKFLOW_DISPATCH_TOOL_NAMES: readonly string[] = [SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME]
+
 type SubagentResumeResolution =
   | { ok: true; resume: string; inheritedAgentType?: string }
   | { ok: false; reason: string }
@@ -307,7 +312,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
 
   // ---- 模型工具：subagent ----
   ctx.tool({
-    name: 'subagent',
+    name: SUBAGENT_TOOL_NAME,
     replay: 'safe',
     promptGuidelines: [
       'Use subagent for one self-contained delegated subtask (use SubagentWorkflow for fixed multi-step/parallel graphs, or a peer collaboration board when available for open-ended multi-round peer collaboration).',
@@ -723,7 +728,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
 
   // ---- 模型工具：SubagentWorkflow ----
   ctx.tool({
-    name: 'SubagentWorkflow',
+    name: SUBAGENT_WORKFLOW_TOOL_NAME,
     replay: 'safe',
     promptGuidelines: [
       'Use SubagentWorkflow for fixed multi-step/parallel graphs, shell gates, or replayable scripts (not open-ended peer negotiation); read load_skill({ skillId: "workflow", path: "references/dsl.md" }) before writing non-trivial scripts.',

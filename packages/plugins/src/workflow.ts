@@ -19,6 +19,7 @@ import { compactOneLine, rankSearchCandidates } from './search-utils.js'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
+  DISPATCH_TOOLS_CAPABILITY_ID,
   PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID,
   WORKFLOW_RUNS_DOC,
@@ -48,7 +49,7 @@ import {
   WorkflowService,
   type RunHeader,
 } from './workflow/runs/index.js'
-import { registerWorkflowTools } from './workflow/tools.js'
+import { registerWorkflowTools, WORKFLOW_DISPATCH_TOOL_NAMES } from './workflow/tools.js'
 import { registerWorkflowUi } from './workflow/ui.js'
 
 export { WORKFLOW_PLUGIN_ID, WORKFLOW_SKILL_ID }
@@ -183,11 +184,12 @@ export function createWorkflowPlugin(): PluginDefinition {
         assertCanSpawn: (conversationId) => registry.assertCanSpawn(conversationId),
         resolveBackground: (conversationId, explicit) => backgroundPolicy.resolveBackground(conversationId, explicit),
       })
-      ctx.provide<DispatchToolsCapability>('helmx.dispatch-tools', {
-        toolNames: ['subagent', 'SubagentWorkflow'],
+      // 派工 / 规划协调能力清单：叶子剥离、Swarm 单轨守卫、Orchestrator 规划白名单与 mentions 目录均由此单一来源消费。
+      ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, {
+        toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES],
       })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {
-        toolNames: ['subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME],
+        toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME],
       })
 
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
