@@ -285,35 +285,49 @@ async function startHerdrLikeServer(
   };
 }
 
-test('ipc fixture isolates in-flight write errors after peer disconnect', { timeout: 60_000 }, async () => {
-  let writes = 0;
-  const srv = await startHerdrLikeServer((line, socket) => {
-    const req = JSON.parse(line) as { id: string };
-    socket.write(`${JSON.stringify({ id: req.id, result: { type: 'subscription_started' } })}\n`);
-    const timer = setInterval(() => {
-      writes += 1;
-      socket.write(`${JSON.stringify({ event: 'tick' })}\n`);
-    }, 5);
-    socket.once('close', () => clearInterval(timer));
-  });
-  const client = net.connect(srv.path);
-  try {
-    await new Promise<void>((resolve) => client.once('connect', resolve));
-    client.write(`${JSON.stringify({ id: 'sub', method: 'events.subscribe' })}\n`);
-    await new Promise<void>((resolve) => client.once('data', () => resolve()));
+test(
+  'ipc fixture isolates in-flight write errors after peer disconnect',
+  {
+    timeout: 60_000,
+    // Windows named pipes: destroying the client while the server keeps writing makes Node 24.12.0 abort the
+    // whole test process (CHECK `InternalCallbackScope::Close: env_->execution_async_id() == 0`), taking the
+    // shared shard worker down with it. The Herdr-like fixture self-test targets Unix sockets; until the Node
+    // crash is resolved it must not run on Windows (reproduced on main and on every Windows run since).
+    skip:
+      process.platform === 'win32'
+        ? 'Node 24.12.0 on Windows aborts the process (InternalCallbackScope::Close CHECK) on named-pipe writes after peer destroy'
+        : false,
+  },
+  async () => {
+    let writes = 0;
+    const srv = await startHerdrLikeServer((line, socket) => {
+      const req = JSON.parse(line) as { id: string };
+      socket.write(`${JSON.stringify({ id: req.id, result: { type: 'subscription_started' } })}\n`);
+      const timer = setInterval(() => {
+        writes += 1;
+        socket.write(`${JSON.stringify({ event: 'tick' })}\n`);
+      }, 5);
+      socket.once('close', () => clearInterval(timer));
+    });
+    const client = net.connect(srv.path);
+    try {
+      await new Promise<void>((resolve) => client.once('connect', resolve));
+      client.write(`${JSON.stringify({ id: 'sub', method: 'events.subscribe' })}\n`);
+      await new Promise<void>((resolve) => client.once('data', () => resolve()));
 
-    // Pause reading so subsequent ticks stay buffered, then destroy client so server writes hit closed socket;
-    // without an error handler EPIPE becomes uncaught and crashes the whole suite.
-    client.pause();
-    await waitFor(() => writes >= 2, 5_000, 'fixture writes ticks while paused');
-    client.destroy();
-    await delay(30);
-    assert.ok(writes > 0, 'fixture should indeed attempt writes after disconnect');
-  } finally {
-    client.destroy();
-    await srv.close();
-  }
-});
+      // Pause reading so subsequent ticks stay buffered, then destroy client so server writes hit closed socket;
+      // without an error handler EPIPE becomes uncaught and crashes the whole suite.
+      client.pause();
+      await waitFor(() => writes >= 2, 5_000, 'fixture writes ticks while paused');
+      client.destroy();
+      await delay(30);
+      assert.ok(writes > 0, 'fixture should indeed attempt writes after disconnect');
+    } finally {
+      client.destroy();
+      await srv.close();
+    }
+  },
+);
 
 // ---------------------------------------------------------------------------
 // 3. identity persist
