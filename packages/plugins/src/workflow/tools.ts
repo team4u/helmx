@@ -22,9 +22,124 @@ import {
 } from '../contracts.js'
 import type { BackgroundPolicy } from './background.js'
 import { EFFORT_LEVELS, normalizeWorkflowArgs } from './dsl/index.js'
-import { deriveSubagentNameFromPrompt, type WorkflowService } from './runs/index.js'
+import { deriveSubagentNameFromPrompt, type RunHeader, type WorkflowService } from './runs/index.js'
 import { InflightSubagentRegistry, subagentCallSignature } from './subagent-dedup.js'
 import { executionOf } from './tool-result.js'
+
+type SubagentResumeResolution =
+  | { ok: true; resume: string; inheritedAgentType?: string }
+  | { ok: false; reason: string }
+
+function activeRunMatchesTarget(
+  run: ReturnType<WorkflowService['listActiveSubagentRuns']>[number],
+  target: string,
+): boolean {
+  if (run.execution?.conversationId !== undefined && String(run.execution.conversationId) === target) return true
+  if (run.childConversationIds?.some((id) => String(id) === target) === true) return true
+  if (run.execution?.executionId === target) return true
+  return run.spec.resume === target
+}
+
+/**
+ * Resolve `subagent.resume` in `builtin:workflow` without leaking `wf_*` runIds into kernel:
+ * - maps settled same-conversation subagent `runId`s to `executionId` / `conversationId` (and inherits
+ *   external `agentType` when omitted);
+ * - explicitly rejects running runs, active target collisions, cross-conversation runs, DSL workflows,
+ *   and settled runs that never established an execution handle;
+ * - passes unrecognized refs (`conversationId`, `agentId`, external `executionId`) through to kernel.
+ */
+function resolveSubagentResume(input: {
+  rawResume: string
+  conversationId: number
+  callId: string | undefined
+  explicitAgentType: string | undefined
+  isHumanOwner: boolean
+  findRunHeader?: (runId: string) => RunHeader | undefined
+  listActiveSubagentRuns?: WorkflowService['listActiveSubagentRuns']
+}): SubagentResumeResolution {
+  const {
+    rawResume,
+    conversationId,
+    callId,
+    explicitAgentType,
+    isHumanOwner,
+    findRunHeader,
+    listActiveSubagentRuns,
+  } = input
+
+  let normalizedResume = rawResume
+  let inheritedAgentType: string | undefined
+
+  const header = findRunHeader?.(rawResume)
+  if (header !== undefined) {
+    if (header.conversationId !== conversationId) {
+      return {
+        ok: false,
+        reason: `Run '${rawResume}' belongs to conversation ${header.conversationId}, not current conversation ${conversationId}; refusing cross-conversation resume`,
+      }
+    }
+    if (header.kind !== 'subagent') {
+      if (header.status === 'running' || header.phase !== 'settled') {
+        return {
+          ok: false,
+          reason: `Workflow run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement`,
+        }
+      }
+      return {
+        ok: false,
+        reason: `Run '${header.id}' is a DSL workflow run, not a single subagent; use SubagentWorkflow({ resumeFromRunId: "${header.id}" }) to replay from checkpoint`,
+      }
+    }
+    if (header.status === 'running' || header.phase !== 'settled') {
+      const steerHint =
+        isHumanOwner && header.execution?.conversationId !== undefined
+          ? '; to send mid-run guidance, use workflow_steer'
+          : ''
+      return {
+        ok: false,
+        reason: `Subagent run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement${steerHint}`,
+      }
+    }
+
+    const exec = header.execution
+    const targetRef = exec?.executionId ?? (exec?.conversationId !== undefined ? String(exec.conversationId) : undefined)
+    if (targetRef === undefined) {
+      return {
+        ok: false,
+        reason: `Subagent run '${header.id}' (${header.status}) has no resumable execution handle (child execution was never established); start a fresh subagent call instead`,
+      }
+    }
+    normalizedResume = targetRef
+    if (
+      exec?.conversationId === undefined &&
+      exec?.executionId !== undefined &&
+      explicitAgentType === undefined &&
+      header.agentType !== undefined
+    ) {
+      inheritedAgentType = header.agentType
+    }
+  }
+
+  const activeMatch = (listActiveSubagentRuns?.(conversationId) ?? []).find(
+    (run) => (callId === undefined || run.parentToolCallId !== callId) && activeRunMatchesTarget(run, normalizedResume),
+  )
+  if (activeMatch !== undefined) {
+    const isNativeActive =
+      activeMatch.execution?.conversationId !== undefined ||
+      (activeMatch.execution?.executionId === undefined && /^\d+$/.test(normalizedResume))
+    const steerHint = isHumanOwner && isNativeActive ? '; to send mid-run guidance, use workflow_steer' : ''
+    return {
+      ok: false,
+      reason: `Subagent target '${normalizedResume}' is currently executing in active run '${activeMatch.runId}'; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement${steerHint}`,
+    }
+  }
+
+  return {
+    ok: true,
+    resume: normalizedResume,
+    ...(inheritedAgentType !== undefined ? { inheritedAgentType } : {}),
+  }
+}
 
 export interface WorkflowToolDeps {
   workflows: WorkflowService
@@ -236,7 +351,11 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
         },
         schema: { type: 'object', description: 'JSON Schema for structured output' },
         gate: { type: 'string', description: 'Acceptance shell command (exit != 0 fails)' },
-        resume: { type: 'string', description: 'Prior execution.conversationId or executionId to continue' },
+        resume: {
+          type: 'string',
+          description:
+            'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (do not resume a running subagent; wait for automatic steer report or use workflow_steer)',
+        },
         model: {
           type: 'string',
           description: "Model override: semantic tier 'tier/<id>' (see <available_model_tiers>) or 'provider/model'; inherits tier effort unless effort is set",
@@ -296,7 +415,14 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
       if (a['fork'] !== undefined && typeof a['fork'] !== 'boolean') {
         return subagentError('subagent_failed: fork 必须为 boolean', 'invalid fork: 必须为 boolean')
       }
-      if (a['fork'] === true && a['resume'] !== undefined) {
+      let rawResume: string | undefined
+      if (a['resume'] !== undefined) {
+        if (typeof a['resume'] !== 'string' || a['resume'].trim() === '') {
+          return subagentError('subagent_failed: resume 必须为非空字符串', 'invalid resume: 必须为非空字符串')
+        }
+        rawResume = a['resume'].trim()
+      }
+      if (a['fork'] === true && rawResume !== undefined) {
         return subagentError('subagent_failed: fork 与 resume 互斥，不能同时从父会话分叉并续接既有子会话', 'fork 与 resume 互斥')
       }
       let nodeId: string | undefined
@@ -307,11 +433,12 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
             `invalid nodeId: ${JSON.stringify(a['nodeId'])}`,
           )
         }
-        if (a['resume'] !== undefined) {
+        if (rawResume !== undefined) {
           return subagentError('subagent_failed: nodeId 与 resume 互斥，不能在续接既有子会话时切换计算节点', 'nodeId 与 resume 互斥')
         }
         nodeId = a['nodeId']
       }
+      let explicitAgentType: string | undefined
       if (a['agentType'] !== undefined) {
         if (typeof a['agentType'] !== 'string') {
           const err = `agentType must be a string (received ${a['agentType'] === null ? 'null' : typeof a['agentType']})`
@@ -321,6 +448,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
         if (err !== undefined) {
           return subagentError(`subagent_failed: ${err}`, err)
         }
+        explicitAgentType = a['agentType']
       }
       const backgroundChoice = resolveBackground(
         context.conversationId,
@@ -379,15 +507,48 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
           ? workflows.findRunByParentToolCall(context.conversationId, context.callId!)
           : undefined
       if (existingBgRun !== undefined) {
+        if (
+          existingBgRun.notifyParentOnSettle === false &&
+          (existingBgRun.status === 'failed' || existingBgRun.status === 'aborted')
+        ) {
+          const message = existingBgRun.error ?? '后台子代理启动前失败'
+          return subagentError(`subagent_failed: ${message}`, message)
+        }
         syncRunsDoc?.()
         return formatBackgroundHandle(existingBgRun.id, existingBgRun.kind === 'subagent' ? existingBgRun.execution : undefined)
       }
       const existingSyncChild =
-        !backgroundChoice.background && hasCallId && a['resume'] === undefined
+        !backgroundChoice.background && hasCallId && rawResume === undefined
           ? ctx.host
               .listConversations()
               .find((c) => c.parentConversationId === context.conversationId && c.parentToolCallId === context.callId)
           : undefined
+
+      let resolvedResume: string | undefined
+      let effectiveAgentType = explicitAgentType
+      if (rawResume !== undefined && existingSyncChild === undefined) {
+        const hostWithOwnership = ctx.host as HelmxPluginContext['host'] & {
+          getConversationOwnership?: (id: number) => 'helmx' | 'human'
+        }
+        const isHumanOwner =
+          typeof hostWithOwnership.getConversationOwnership === 'function'
+            ? hostWithOwnership.getConversationOwnership(context.conversationId) === 'human'
+            : backgroundChoice.background
+        const resumeResolution = resolveSubagentResume({
+          rawResume,
+          conversationId: context.conversationId,
+          callId: context.callId,
+          explicitAgentType,
+          isHumanOwner,
+          findRunHeader: (runId) => workflows.findRunHeader?.(runId),
+          listActiveSubagentRuns: (convId) => workflows.listActiveSubagentRuns?.(convId) ?? [],
+        })
+        if (!resumeResolution.ok) {
+          return subagentError(`subagent_failed: ${resumeResolution.reason}`, resumeResolution.reason)
+        }
+        resolvedResume = resumeResolution.resume
+        effectiveAgentType = explicitAgentType ?? resumeResolution.inheritedAgentType
+      }
 
       let releaseClaim: (() => void) | undefined
       if (existingSyncChild === undefined) {
@@ -395,12 +556,12 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
           {
             prompt: String(a['prompt']),
             ...(label !== undefined ? { label } : {}),
-            ...(a['agentType'] !== undefined ? { agentType: String(a['agentType']) } : {}),
+            ...(effectiveAgentType !== undefined ? { agentType: effectiveAgentType } : {}),
             ...(nodeId !== undefined ? { nodeId } : {}),
             ...(a['cwd'] !== undefined ? { cwd: String(a['cwd']) } : {}),
             ...(a['isolation'] !== undefined ? { isolation: 'worktree' } : {}),
             ...(a['fork'] === true ? { fork: true } : {}),
-            ...(a['resume'] !== undefined ? { resume: String(a['resume']) } : {}),
+            ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
             ...(a['model'] !== undefined ? { model: String(a['model']) } : {}),
             ...(a['effort'] !== undefined ? { effort: String(a['effort']) } : {}),
             ...(a['gate'] !== undefined ? { gate: String(a['gate']) } : {}),
@@ -438,15 +599,15 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
             parentConversationId: context.conversationId,
             ...(context.callId !== undefined ? { parentToolCallId: context.callId } : {}),
             prompt: String(a['prompt']),
-            ...(label !== undefined && a['resume'] === undefined ? { title: label } : {}),
-            ...(a['agentType'] !== undefined ? { agentType: String(a['agentType']) } : {}),
+            ...(label !== undefined && resolvedResume === undefined ? { title: label } : {}),
+            ...(effectiveAgentType !== undefined ? { agentType: effectiveAgentType } : {}),
             ...(nodeId !== undefined ? { nodeId } : {}),
             ...(a['cwd'] !== undefined ? { cwd: String(a['cwd']) } : {}),
             ...(a['fork'] === true ? { fork: true } : {}),
             ...(a['isolation'] !== undefined ? { isolation: 'worktree' } : {}),
             ...(a['schema'] !== undefined ? { schema: a['schema'] as Record<string, unknown> } : {}),
             ...(a['gate'] !== undefined ? { gate: String(a['gate']) } : {}),
-            ...(a['resume'] !== undefined ? { resume: String(a['resume']) } : {}),
+            ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
             ...(a['model'] !== undefined ? { model: String(a['model']) } : {}),
             ...(a['effort'] !== undefined ? { effort: String(a['effort']) } : {}),
             ...(a['maxSubagentDepth'] !== undefined
@@ -474,7 +635,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
 
         const requestId = hasCallId ? `helmx:spawn:${context.conversationId}:${context.callId}` : undefined
         const syncTitle =
-          existingChild === undefined && a['resume'] === undefined
+          existingChild === undefined && resolvedResume === undefined
             ? label !== undefined
               ? redact(label)
               : deriveSubagentNameFromPrompt(String(a['prompt']), redact)
@@ -484,7 +645,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
           ...(context.callId !== undefined ? { parentToolCallId: context.callId } : {}),
           ...(requestId !== undefined ? { requestId } : {}),
           prompt: String(a['prompt']),
-          ...(a['agentType'] !== undefined ? { agentType: String(a['agentType']) } : {}),
+          ...(effectiveAgentType !== undefined ? { agentType: effectiveAgentType } : {}),
           ...(a['isolation'] !== undefined ? { isolation: 'worktree' } : {}),
           ...(a['schema'] !== undefined ? { schema: a['schema'] as Record<string, unknown> } : {}),
           ...(a['gate'] !== undefined ? { gate: String(a['gate']) } : {}),
@@ -503,7 +664,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
                 ...(nodeId !== undefined ? { nodeId } : {}),
                 ...(a['cwd'] !== undefined ? { cwd: String(a['cwd']) } : {}),
                 ...(a['fork'] === true ? { fork: true } : {}),
-                ...(a['resume'] !== undefined ? { resume: String(a['resume']) } : {}),
+                ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
                 ...(a['model'] !== undefined ? { model: String(a['model']) } : {}),
                 ...(a['effort'] !== undefined ? { effort: String(a['effort']) } : {}),
                 ...(Array.isArray(a['attachments']) ? { attachments: a['attachments'] as string[] } : {}),

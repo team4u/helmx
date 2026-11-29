@@ -231,7 +231,7 @@ interface ConversationInputPipelineHost {
   readonly resolveAuthorizedAttachments: (
     conversationId: number,
     attachmentIds: readonly string[],
-  ) => Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata; absPath: string }>>
+  ) => Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }>>
   /** Commit-point re-check for guarded mutations (synchronous, zero awaits; ConversationService.assertMutationGuard). */
   readonly assertMutationGuard: (id: number, guard: GuardedMutationExpectation) => void
 }
@@ -244,7 +244,7 @@ type PreparedInputResult =
       finalWhenBusy: WhenBusy
       finalWhenPendingAsk?: WhenPendingAsk
       effectiveText: string
-      resolvedAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata; absPath: string }> | undefined
+      resolvedAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }> | undefined
     }
 
 export class ConversationInputPipeline {
@@ -258,7 +258,7 @@ export class ConversationInputPipeline {
     id: number,
     text: string,
     opts: SubmitInputOptions | undefined,
-    initialAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata; absPath: string }> | undefined,
+    initialAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }> | undefined,
   ): Promise<PreparedInputResult> {
     const origin = opts?.origin ?? 'human'
     if (opts?.requestId !== undefined && (typeof opts.requestId !== 'string' || opts.requestId.trim() === '')) {
@@ -386,7 +386,7 @@ export class ConversationInputPipeline {
       finalInput: ConversationInput
       finalWhenBusy: WhenBusy
       effectiveText: string
-      resolvedAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata; absPath: string }> | undefined
+      resolvedAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }> | undefined
       content: PromptContent
       requestId: string | undefined
       whenIdle?: 'reject'

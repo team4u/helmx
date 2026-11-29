@@ -249,26 +249,113 @@ test('get --output: download failure prints diagnostic and keeps existing file i
   assert.equal(await fsp.readFile(output, 'utf8'), 'existing-deliverable')
 })
 
-test('get --output: write failure diagnostic includes resolved path and structured details', { timeout: 60_000 }, async (t) => {
+test('get --output & conversations file --output: auto-creates nested parent directories before writing', { timeout: 60_000 }, async (t) => {
+  const callerDir = useTempDir(t, 'helmx-cli-art-get-')
+  const payload = Buffer.from('nested-artifact-bytes')
+  const hub = makeHubStub({
+    'GET /api/artifacts/art-9/content': () =>
+      new Response(payload, { headers: { 'content-type': 'application/octet-stream' } }),
+    'GET /api/conversations/7/files/content': () =>
+      new Response(payload, { headers: { 'content-type': 'application/octet-stream' } }),
+  })
+  const r = await runCliCaptured(
+    ['artifacts', 'get', 'art-9', '--output', 'nested/sub/bin.dat', '--json'],
+    makeStubEnv(callerDir),
+    { cwd: callerDir, fetch: hub.fetchImpl },
+  )
+  assert.equal(r.code, 0, r.err)
+  const expectedArt = path.join(callerDir, 'nested', 'sub', 'bin.dat')
+  assert.deepEqual(JSON.parse(r.out), { written: expectedArt, bytes: payload.length })
+  assert.deepEqual([...(await fsp.readFile(expectedArt))], [...payload])
+
+  const rFile = await runCliCaptured(
+    ['conversations', 'file', '7', 'img/logo.png', '--output', 'ws-nested/deep/logo.png', '--json'],
+    makeStubEnv(callerDir),
+    { cwd: callerDir, fetch: hub.fetchImpl },
+  )
+  assert.equal(rFile.code, 0, rFile.err)
+  const expectedFile = path.join(callerDir, 'ws-nested', 'deep', 'logo.png')
+  assert.deepEqual(JSON.parse(rFile.out), { written: expectedFile, bytes: payload.length })
+  assert.deepEqual([...(await fsp.readFile(expectedFile))], [...payload])
+})
+
+test('get --output & conversations file --output: rejects empty or trailing-slash --output before contacting Hub (zero fetch)', { timeout: 60_000 }, async (t) => {
   const callerDir = useTempDir(t, 'helmx-cli-art-get-')
   const hub = makeHubStub({
     'GET /api/artifacts/art-9/content': () =>
       new Response(Buffer.from('data'), { headers: { 'content-type': 'application/octet-stream' } }),
+    'GET /api/conversations/7/files/content': () =>
+      new Response(Buffer.from('data'), { headers: { 'content-type': 'application/octet-stream' } }),
   })
-  const r = await runCliCaptured(
-    ['artifacts', 'get', 'art-9', '--output', 'no-such-dir/bin.dat', '--json'],
+  for (const args of [
+    ['artifacts', 'get', 'art-9', '--output', '', '--json'],
+    ['artifacts', 'get', 'art-9', '--output', '   ', '--json'],
+    ['artifacts', 'get', 'art-9', '--output', 'out-dir/', '--json'],
+    ['conversations', 'file', '7', 'a.bin', '--output', 'out-dir\\', '--json'],
+  ]) {
+    const r = await runCliCaptured(args, makeStubEnv(callerDir), { cwd: callerDir, fetch: hub.fetchImpl })
+    assert.equal(r.code, 1)
+    assert.equal(parseCliError(r).code, 'invalid_flag_value')
+  }
+  assert.equal(hub.calls.length, 0, 'invalid --output flag must fail before any Hub HTTP call')
+})
+
+test('get --output: write failure (ENOTDIR parent file & EISDIR existing dir) reports structured details, reason hint, and cancels stream', { timeout: 60_000 }, async (t) => {
+  const callerDir = useTempDir(t, 'helmx-cli-art-get-')
+  await fsp.writeFile(path.join(callerDir, 'blocker'), 'not-a-dir')
+  await fsp.mkdir(path.join(callerDir, 'existing-dir'))
+  let cancelledCount = 0
+  const fetchImpl = (async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelledCount += 1
+        },
+      }),
+      { headers: { 'content-type': 'application/octet-stream' } },
+    )) as unknown as typeof fetch
+
+  const rFileParent = await runCliCaptured(
+    ['artifacts', 'get', 'art-9', '--output', 'blocker/bin.dat', '--json'],
     makeStubEnv(callerDir),
-    { cwd: callerDir, fetch: hub.fetchImpl },
+    { cwd: callerDir, fetch: fetchImpl },
   )
-  assert.equal(r.code, 1)
-  const err = parseCliError<Record<string, string>>(r)
-  assert.equal(err.code, 'write_failed')
-  const abs = path.join(callerDir, 'no-such-dir', 'bin.dat')
-  assert.ok(err.message.includes(abs), `error message should include absolute path: ${err.message}`)
-  assert.equal(err.details?.resolvedPath, abs)
-  assert.equal(err.details?.cliCwd, callerDir)
-  // Download completed (one GET), write failed locally — contrasts with zero-fetch read failures.
-  assert.equal(hub.calls.length, 1)
+  assert.equal(rFileParent.code, 1)
+  const errParent = parseCliError<Record<string, string>>(rFileParent)
+  assert.equal(errParent.code, 'write_failed')
+  const absParent = path.join(callerDir, 'blocker', 'bin.dat')
+  assert.ok(errParent.message.includes(absParent), `error message should include absolute path: ${errParent.message}`)
+  assert.ok(
+    errParent.message.includes('not a directory') || errParent.message.includes('non-directory'),
+    `error message should include parent non-dir hint: ${errParent.message}`,
+  )
+  assert.equal(errParent.details?.resolvedPath, absParent)
+  assert.equal(errParent.details?.cliCwd, callerDir)
+
+  const rNestedUnderFile = await runCliCaptured(
+    ['artifacts', 'get', 'art-9', '--output', 'blocker/sub/bin.dat', '--json'],
+    makeStubEnv(callerDir),
+    { cwd: callerDir, fetch: fetchImpl },
+  )
+  assert.equal(rNestedUnderFile.code, 1)
+  const errNested = parseCliError<Record<string, string>>(rNestedUnderFile)
+  assert.equal(errNested.code, 'write_failed')
+  assert.ok(errNested.message.includes('non-directory'), `nested under regular file should hit ENOTDIR hint: ${errNested.message}`)
+
+  const rExistingDir = await runCliCaptured(
+    ['artifacts', 'get', 'art-9', '--output', 'existing-dir', '--json'],
+    makeStubEnv(callerDir),
+    { cwd: callerDir, fetch: fetchImpl },
+  )
+  assert.equal(rExistingDir.code, 1)
+  const errDir = parseCliError<Record<string, string>>(rExistingDir)
+  assert.equal(errDir.code, 'write_failed')
+  const absDir = path.join(callerDir, 'existing-dir')
+  assert.ok(errDir.message.includes(absDir), `error message should include absolute path: ${errDir.message}`)
+  assert.ok(errDir.message.includes('existing directory'), `error message should include EISDIR hint: ${errDir.message}`)
+  assert.equal(errDir.details?.resolvedPath, absDir)
+  assert.equal(errDir.details?.cliCwd, callerDir)
+  assert.equal(cancelledCount, 3, 'all pre-write failures must cancel the response stream')
 })
 
 // ---------------------------------------------------------------------------

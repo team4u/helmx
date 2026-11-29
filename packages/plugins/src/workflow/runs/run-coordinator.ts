@@ -189,22 +189,47 @@ export class WorkflowService {
       .sort((a, b) => b.createdAt - a.createdAt)
   }
 
-  /** Zero-IO lookup of running background subagent specs for a parent conversation (used for concurrent duplicate checks). */
+  /** Zero-IO lookup of running background subagent specs & execution targets for a parent conversation. */
   listActiveSubagentRuns(
     parentConversationId: number,
-  ): Array<{ runId: string; parentToolCallId?: string; spec: PersistedSubagentSpec }> {
-    const out: Array<{ runId: string; parentToolCallId?: string; spec: PersistedSubagentSpec }> = []
+  ): Array<{
+    runId: string
+    parentToolCallId?: string
+    spec: PersistedSubagentSpec
+    execution?: AgentExecutionInfo
+    childConversationIds?: number[]
+  }> {
+    const out: Array<{
+      runId: string
+      parentToolCallId?: string
+      spec: PersistedSubagentSpec
+      execution?: AgentExecutionInfo
+      childConversationIds?: number[]
+    }> = []
     for (const active of this.core.active.values()) {
       if (active.conversationId !== parentConversationId) continue
       if (active.header.kind !== 'subagent' || active.header.status !== 'running') continue
       if (active.detail.subagentSpec === undefined) continue
+      const exec = active.header.execution
+      const childIds = active.childConversations.size > 0 ? [...active.childConversations] : undefined
       out.push({
         runId: active.runId,
         ...(active.header.parentToolCallId !== undefined ? { parentToolCallId: active.header.parentToolCallId } : {}),
         spec: active.detail.subagentSpec,
+        ...(exec !== undefined ? { execution: exec } : {}),
+        ...(childIds !== undefined ? { childConversationIds: childIds } : {}),
       })
     }
     return out
+  }
+
+  /** Zero-IO lookup of a single RunHeader (active -> settling -> KV repository). */
+  findRunHeader(runId: string): RunHeader | undefined {
+    const active = this.core.active.get(runId)
+    if (active !== undefined) return active.header
+    const settling = this.core.settling.get(runId)
+    if (settling !== undefined) return settling.header
+    return this.repo.tryGetHeader(runId)
   }
 
   /** Zero-IO memory scan of all run headers (active runs overlaid with live node state). */

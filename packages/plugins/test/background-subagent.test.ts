@@ -286,17 +286,22 @@ describe('startBackgroundAgent', () => {
       },
     )
 
-    // 前置失败同步等待后台结算完成：记录已达 failed 终态，不留僵尸 running。
+    // 前置失败同步等待后台结算完成：记录已达 failed 终态，不留僵尸 running，且不再向父会话重复投递报告卡。
     const items = state.list().items
     assert.equal(items.length, 1)
     const runId = items[0]!.key
     const final = service.getRun(runId)
     assert.equal(final.status, 'failed')
     assert.ok(final.error?.includes('not_a_git_repo'), final.error)
-    // 失败同样通知父会话（恰一次）。
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.status, 'failed')
+    assert.equal(readHeader(state, runId).notifyParentOnSettle, false)
+    assert.equal(host.settledCalls.length, 0)
     await service.close()
+
+    // 重启后 outbox 同样不得补发预解析失败的报告卡。
+    const reopened = new WorkflowService({ dataDir, host, kv: state })
+    await reopened.init()
+    assert.equal(host.settledCalls.length, 0)
+    await reopened.close()
   })
 
   it('父信号隔离与显式 abort：父 signal abort 不误杀；abort(runId) 触发 abortConversation(42) 并结算 aborted', timeout, async () => {
@@ -386,13 +391,13 @@ describe('startBackgroundAgent', () => {
         return true
       },
     )
-    // 后台兜底链把 durable 记录结算为 aborted 终态（不悬挂、不留僵尸 running）。
+    // 后台兜底链把 durable 记录结算为 aborted 终态（不悬挂、不留僵尸 running），且同步抛错不重复投递报告卡。
     const items = state.list().items
     assert.equal(items.length, 1)
     const final = service.getRun(items[0]!.key)
     assert.equal(final.status, 'aborted')
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.status, 'aborted')
+    assert.equal(readHeader(state, items[0]!.key).notifyParentOnSettle, false)
+    assert.equal(host.settledCalls.length, 0)
     await service.close()
   })
 
@@ -1165,6 +1170,142 @@ describe('startBackgroundAgent', () => {
     const failedRun = service.listRuns().find((r) => r.id !== implicit.run.id)
     assert.ok(failedRun !== undefined)
     assert.equal(failedRun.nodes?.[0]?.model, 'tier/fast')
+    await service.close()
+  })
+
+  it('reattach 路径在 onResolved 前失败仍向父会话上报 failed 报告卡（无同步调用方）', timeout, async () => {
+    const host = makeHost()
+    host.behavior = { kind: 'preResolveFail', error: new HelmxError('node_offline', '节点离线', 409) }
+    const state = makeStateStore()
+    const runId = 'wf_reattach_fail_1'
+    state.set(runId, {
+      id: runId,
+      kind: 'subagent',
+      name: 'reattach-task',
+      conversationId: 1,
+      status: 'running',
+      phase: 'running',
+      createdAt: 1,
+      updatedAt: 1,
+      notifyParentOnSettle: true,
+    })
+    writeDetail(dataDir, {
+      id: runId,
+      subagentSpec: {
+        agentId: `${runId}:subagent-0`,
+        requestId: `helmx:spawn:${runId}`,
+        prompt: '重连任务',
+      },
+    })
+    const service = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: true })
+    await service.init()
+    await service.wait(runId)
+
+    const final = service.getRun(runId)
+    assert.equal(final.status, 'failed')
+    assert.equal(readHeader(state, runId).notifyParentOnSettle, true)
+    assert.equal(host.settledCalls.length, 1)
+    assert.equal(host.settledCalls[0]!.summary.id, runId)
+    assert.equal(host.settledCalls[0]!.summary.status, 'failed')
+    await service.close()
+  })
+
+  it('优雅关停 suspend() 发生在 onResolved 之前时保留 notifyParentOnSettle=true，重启恢复完成后正常上报', timeout, async () => {
+    const host = makeHost()
+    host.isHostClosing = () => false
+    let releaseSpawnGate: (() => void) | undefined
+    let enteredResolve: (() => void) | undefined
+    const entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve
+    })
+    ;(host as unknown as { spawnAgent: unknown }).spawnAgent = async (request: {
+      onResolved?: (info: AgentExecutionInfo) => void
+      signal?: AbortSignal
+    }) => {
+      enteredResolve?.()
+      if (request.onResolved === undefined || request.signal?.aborted) {
+        throw new HelmxError('aborted', 'aborted', 409)
+      }
+      await new Promise<void>((resolve, reject) => {
+        releaseSpawnGate = resolve
+        request.signal?.addEventListener('abort', () => reject(new HelmxError('aborted', 'suspended', 409)), { once: true })
+      })
+      return 'never'
+    }
+    const state = makeStateStore()
+    const service = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: true })
+    const startPromise = service.startBackgroundAgent({ parentConversationId: 1, prompt: '挂起前任务' })
+    await entered
+
+    host.isHostClosing = () => true
+    await service.suspend()
+    await assert.rejects(() => startPromise, (err: unknown) => err instanceof HelmxError && err.code === 'aborted')
+
+    const items = state.list().items
+    assert.equal(items.length, 1)
+    const runId = items[0]!.key
+    const suspendedHeader = readHeader(state, runId)
+    assert.equal(suspendedHeader.phase, 'suspended')
+    assert.equal(suspendedHeader.status, 'running')
+    assert.equal(suspendedHeader.notifyParentOnSettle, true)
+    assert.equal(host.settledCalls.length, 0)
+    void releaseSpawnGate
+
+    // 重启恢复完成后正常通知父会话。
+    host.isHostClosing = () => false
+    ;(host as unknown as { spawnAgent: unknown }).spawnAgent = async (request: {
+      onResolved?: (info: AgentExecutionInfo) => void
+    }) => {
+      request.onResolved?.({ conversationId: 42 })
+      return 'resumed-after-suspend'
+    }
+    const reopened = new WorkflowService({ dataDir, host, kv: state, autoRecoverOnRestart: true })
+    await reopened.init()
+    const result = await reopened.wait(runId)
+    assert.equal(result, 'resumed-after-suspend')
+    assert.equal(host.settledCalls.length, 1)
+    assert.equal(host.settledCalls[0]!.summary.status, 'completed')
+    await reopened.close()
+  })
+
+  it('onResolved 前触发 abort 且插件同步 resolve（noOnResolved 竞态）：调用方必收到 aborted 拒绝且无双端静默', timeout, async () => {
+    const host = makeHost()
+    let releaseSpawn: (() => void) | undefined
+    let enteredResolve: (() => void) | undefined
+    const entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve
+    })
+    ;(host as unknown as { spawnAgent: unknown }).spawnAgent = async () => {
+      enteredResolve?.()
+      await new Promise<void>((resolve) => {
+        releaseSpawn = resolve
+      })
+      // 模拟忽略 signal 的外部插件在 abort 后正常 resolve（且从未调 onResolved）。
+      return 'late-external-result'
+    }
+    const state = makeStateStore()
+    const service = new WorkflowService({ dataDir, host, kv: state })
+    const parentSignal = new AbortController()
+    const promise = service.startBackgroundAgent({
+      parentConversationId: 1,
+      prompt: '竞态取消',
+      signal: parentSignal.signal,
+    })
+    await entered
+    parentSignal.abort()
+    // 放行外部 spawn，验证不会触发双端静默黑洞。
+    releaseSpawn?.()
+
+    await assert.rejects(
+      () => promise,
+      (error: unknown) => error instanceof HelmxError && error.code === 'aborted',
+    )
+    const items = state.list().items
+    assert.equal(items.length, 1)
+    const header = readHeader(state, items[0]!.key)
+    assert.equal(header.status, 'aborted')
+    assert.equal(header.notifyParentOnSettle, false)
+    assert.equal(host.settledCalls.length, 0)
     await service.close()
   })
 })

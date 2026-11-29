@@ -3,11 +3,10 @@
  *
  * Responsibilities:
  * - Check conversation access authorization for artifacts (self or ancestor conversation chain, max depth 32 to prevent cycles);
- * - Resolve and validate attachment artifact IDs (existence, authorization, lightweight ref, metadata, absolute path on disk);
- * - Assemble model-visible attachment prompt block `[Attached Files]` (with pull instructions);
+ * - Resolve and validate attachment artifact IDs (existence, authorization, lightweight ref, metadata);
+ * - Assemble model-visible attachment prompt block `[Attached Files]` (with node-independent CLI pull instructions);
  * - Assemble model-visible multimodal content when image attachments are present (plain text / text block + ImageContent base64).
  */
-import { join } from 'node:path'
 import type { ArtifactMetadata, ConversationAttachmentRef } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { FileNotFoundError, type ArtifactService } from '../services/index.js'
@@ -16,21 +15,30 @@ import type { HelmxStore } from './store.js'
 /** Image MIME types: predicate set for assembling multimodal ImageContent blocks from attachments. */
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
+const SAFE_PLAIN_FILENAME_RE = /^[A-Za-z0-9._-]+$/
+
+/** Format a shell-safe & Markdown-safe `helmx artifacts get` pull command for `[Attached Files]`. */
+function formatPullCommand(artifactId: string, fileName: string): string {
+  const outputArg = SAFE_PLAIN_FILENAME_RE.test(fileName)
+    ? `./${fileName}`
+    : `'./${fileName.replaceAll("'", "'\\''")}'`
+  const cmd = `helmx artifacts get ${artifactId} --output ${outputArg}`
+  return cmd.includes('`') ? `\`\` ${cmd} \`\`` : `\`${cmd}\``
+}
+
 /** Model-visible user prompt content (plain string or multimodal text + image content blocks). */
 export type PromptContent =
   | string
   | Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>
 
-/** Authorized attachment reference paired with its absolute file path on Hub storage. */
+/** Authorized attachment reference passed into prompt and multimodal assembly. */
 export interface ResolvedAttachmentItem {
   ref: ConversationAttachmentRef
-  absPath: string
 }
 
 interface ConversationAttachmentsHost {
   readonly store: HelmxStore
   readonly artifactsSvc: ArtifactService
-  readonly dataDir: string
 }
 
 export class ConversationAttachments {
@@ -53,16 +61,16 @@ export class ConversationAttachments {
    * Resolve and authorize a list of attachment artifact IDs:
    * - artifact must exist (FileNotFoundError -> 404 not_found with artifactId);
    * - artifact's conversation must be this conversation or an ancestor (unauthorized mount -> 403 artifact_forbidden);
-   * - returns lightweight pointer (ref), full metadata, and absolute disk path (for prompt and multimodal assembly).
+   * - returns lightweight pointer (ref) and full metadata (for prompt and multimodal assembly).
    */
   async resolveAuthorizedAttachments(
     conversationId: number,
     attachmentIds: readonly string[],
   ): Promise<
-    Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata; absPath: string }>
+    Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }>
   > {
     const unique = [...new Set(attachmentIds)]
-    const out: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata; absPath: string }> = []
+    const out: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }> = []
     for (const artifactId of unique) {
       const metadata = await this.host.artifactsSvc.get(artifactId).catch((error: unknown) => {
         if (error instanceof FileNotFoundError) {
@@ -81,7 +89,6 @@ export class ConversationAttachments {
       out.push({
         ref: { id: metadata.id, name: metadata.name, mimeType: metadata.mimeType, size: metadata.size },
         metadata,
-        absPath: join(this.host.dataDir, metadata.path),
       })
     }
     return out
@@ -134,10 +141,13 @@ export class ConversationAttachments {
   buildAttachmentBlock(
     resolved: ReadonlyArray<ResolvedAttachmentItem>,
   ): string {
-    const lines = resolved.map(
-      ({ ref, absPath }) =>
-        `- ${ref.name} (id=${ref.id}, mime=${ref.mimeType}, size=${ref.size} bytes, path=${absPath}, pull=\`helmx artifacts get ${ref.id} --output ./${ref.name}\`)`,
-    )
+    const lines = resolved.map(({ ref }) => {
+      const pull = formatPullCommand(ref.id, ref.name)
+      const inlinedNote = IMAGE_MIMES.has(ref.mimeType)
+        ? ', inlined=true (already attached as image in this message; no need to read or pull unless a tool/script needs a local file)'
+        : ''
+      return `- ${ref.name} (id=${ref.id}, mime=${ref.mimeType}, size=${ref.size} bytes${inlinedNote}, pull=${pull})`
+    })
     return `[Attached Files]\n${lines.join('\n')}`
   }
 

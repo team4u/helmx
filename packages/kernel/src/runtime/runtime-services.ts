@@ -386,7 +386,6 @@ export function assembleRuntimeServices(
     profilesSvc,
     artifactsSvc,
     stash: options.stashService,
-    dataDir: init.dataDir,
     toolDeps: { defaultCwd: init.cwd },
     evictConversationBase: (id) => envFabric.evictConversation(id),
     onConversationDeleted: (id) => agentSpawn?.deleteConversationSessions(id),

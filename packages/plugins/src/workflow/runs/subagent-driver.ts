@@ -45,6 +45,9 @@ export interface SettleSubagentOptions {
   gateResult: AgentGateResult | undefined
   agentId: string
   gateCommand: string | undefined
+  isReattach: boolean
+  onResolvedFiredAtSettle: boolean
+  onPreResolveCallerRejection?: (error: unknown) => void
 }
 
 export class SubagentRunDriver {
@@ -295,6 +298,12 @@ export class SubagentRunDriver {
         gateResult,
         agentId: spec.agentId,
         gateCommand: spec.gate,
+        isReattach: mode.isReattach,
+        onResolvedFiredAtSettle: onResolvedFired,
+        onPreResolveCallerRejection: (err) => {
+          earlyFailure ??= err
+          resolveHorizon()
+        },
       })
     }
 
@@ -327,6 +336,7 @@ export class SubagentRunDriver {
     )
 
     const onResolved = (raw: unknown): void => {
+      if (settledOnce) return
       const info = sanitizeAgentExecutionInfo(raw, { agentId: spec.agentId })
       executionInfo = info
       if (info.nodeId !== undefined) node.nodeId = info.nodeId
@@ -442,7 +452,7 @@ export class SubagentRunDriver {
         await settleOnce({ ok: true, raw })
       } catch (error) {
         detachParentSignal()
-        if (!onResolvedFired) earlyFailure = error
+        if (!onResolvedFired) earlyFailure ??= error
         resolveHorizon()
         await settleOnce({ ok: false, error })
       }
@@ -456,7 +466,18 @@ export class SubagentRunDriver {
   }
 
   private async settleSubagent(options: SettleSubagentOptions): Promise<void> {
-    const { run, node, outcome, executionInfo, gateResult, agentId, gateCommand } = options
+    const {
+      run,
+      node,
+      outcome,
+      executionInfo,
+      gateResult,
+      agentId,
+      gateCommand,
+      isReattach,
+      onResolvedFiredAtSettle,
+      onPreResolveCallerRejection,
+    } = options
     const { redact } = this.core.deps
     let effective = outcome
     if (effective.ok && run.abort.signal.aborted) {
@@ -484,6 +505,14 @@ export class SubagentRunDriver {
           (hostClosing ||
             run.abort.signal.aborted ||
             (effective.error instanceof HelmxError && effective.error.code === 'aborted'))
+
+        // Pre-resolve failure/abort is thrown synchronously back to startBackgroundAgent's caller;
+        // suppress parent report card delivery so the same failure is never reported twice.
+        // Reattach has no synchronous caller, and suspending runs keep notification obligations across restart.
+        if (!suspending && !isReattach && !onResolvedFiredAtSettle && !outcome.ok) {
+          header.notifyParentOnSettle = false
+          onPreResolveCallerRejection?.(outcome.error)
+        }
 
         if (suspending) {
           header.status = 'running'

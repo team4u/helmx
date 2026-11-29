@@ -46,7 +46,7 @@ interface ConversationRewindHost {
 interface RewindNewInput {
   finalInput: ConversationInput
   effectiveText: string
-  resolvedAttachments?: Array<{ ref: ConversationAttachmentRef; absPath: string }>
+  resolvedAttachments?: Array<{ ref: ConversationAttachmentRef }>
   content: string | Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>
 }
 
