@@ -18,7 +18,7 @@
  * runner: tsx --test；每项显式 timeout: 60_000。
  */
 import { test } from 'node:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -120,9 +120,9 @@ async function makeWfEnv(): Promise<WfEnv> {
 test('工作流1: agent schema/gate 真链路——原生 spawn + StructuredOutput 自愈 + gate shell 只跑一次 + resume 前缀命中不重跑', { timeout: 60_000 }, async () => {
   const env = await makeWfEnv()
   try {
-    const gateSentinel = join(env.dataDir, 'gate-count')
-    writeFileSync(gateSentinel, '0', { flag: 'w' })
-    const gateCmd = `printf x >> "${join(env.dataDir, 'gate-runs')}" && [ "$(cat ${join(env.dataDir, 'gate-runs')} | wc -c)" -ge 1 ]`
+    // gate 在子代理 cwd（= 会话 cwd = dataDir）真实执行：用相对路径写计数哨兵，既证明执行目录又避免把
+    // 原生绝对路径写进 shell 命令（Windows 下未引用的反斜杠会被 shell 吞掉，MSYS 路径视图亦与原生路径不同）。
+    const gateCmd = `printf x >> gate-runs && [ "$(cat gate-runs | wc -c)" -ge 1 ]`
 
     const script =
       'export const meta = { name: "e2e-agent", description: "schema+gate" }\n' +
@@ -148,7 +148,7 @@ test('工作流1: agent schema/gate 真链路——原生 spawn + StructuredOutp
     assert.deepEqual(result, STRUCTURED, `wait 应返回 Schema 校验通过的结构化对象，节点诊断：${JSON.stringify(summary.nodes)}`)
     assert.equal(summary.status, 'completed', `run 应完成：${summary.error ?? ''}`)
 
-    // gate 真实 shell 只执行一次（sentinel 文件追加计数）
+    // gate 真实 shell 只执行一次（相对 dataDir 的 sentinel 文件追加计数，同时证明 gate 在子代理 cwd 执行）
     assert.equal(readFileSync(join(env.dataDir, 'gate-runs'), 'utf8'), 'x', 'gate 恰好执行一次')
 
     // 子会话按派生关系识别；业务 Worker 标签由插件决定。

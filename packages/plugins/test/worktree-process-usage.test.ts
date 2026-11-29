@@ -6,11 +6,13 @@
  *   （details 含 nodeId/path/PIDs/进程名/引用路径；不记录 cmdline/environ）；
  * - force: true 不可绕过进程占用检查（force 只授权丢弃文件）；
  * - 进程退出后 → cleanup 正常移除（保护不永久阻塞）；
- * - 脏保护先于进程检查：未跟踪文件使非 force 清理仍 worktree_dirty；
+ * - 脏保护先于进程检查：未跟踪文件使非 force 清理仍 worktree_dirty（非 Linux 平台同样先于
+ *   平台能力判定，随后 force 清理显式 fail-closed，再按 allowUnverifiedUsage 放行）；
  * - 探测失败（节点离线）→ worktree_process_check_failed（fail-closed，绝不
  *   假称 0 占用）；
  * - 快照不完整（complete=false）→ worktree_process_check_failed；
  * - 非 Linux Hub 平台（注入 hubPlatform）→ 显式拒绝（不伪造跨平台结果）；
+ * - fabric 入参校验（相对路径 / NUL）先于平台能力判定与节点可达性（validation_error）；
  * - 本进程打开 worktree 内文件的 fd → fd 占用命中。
  *
  * 平台契约：本文件进程占用链路仅 Linux 实现；非 Linux 平台的既有 cleanup
@@ -229,6 +231,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     const allocator = makeAllocator(fabric, kvStore)
     const record = await allocator.allocate({ nodeId: 'local', sourceCwd: repo, parentConversationId: 1 })
     writeFileSync(join(record.path, 'draft.txt'), 'uncommitted draft\n')
+    // 全平台一致：脏保护先于进程占用检查与平台能力判定（非 Linux 不得先报 worktree_usage_unverifiable）。
     await assert.rejects(
       () => allocator.cleanup({ worktreeId: record.id }),
       (err: unknown) => {
@@ -238,9 +241,29 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
       },
     )
     assert.ok(existsSync(join(record.path, 'draft.txt')), '拒绝时未跟踪文件不得被删')
-    // 无进程占用时 force 越过脏保护、通过进程检查 → 全可见环境正常移除；
-    // 可见性不完整环境 fail-closed（expectCleanupOkOrFailClosed）。
-    await expectCleanupOkOrFailClosed(() => allocator.cleanup({ worktreeId: record.id, force: true }))
+    if (PROCESS_SCAN_ON) {
+      // 无进程占用时 force 越过脏保护、通过进程检查 → 全可见环境正常移除；
+      // 可见性不完整环境 fail-closed（expectCleanupOkOrFailClosed）。
+      await expectCleanupOkOrFailClosed(() => allocator.cleanup({ worktreeId: record.id, force: true }))
+      return
+    }
+    // 非 Linux：脏保护已先行拒绝；force 清理随后在进程占用检查处显式 fail-closed（501，目录保留），
+    // 像真实用户一样显式传 allowUnverifiedUsage: true 承担风险完成流程并核对留痕。
+    assert.ok(existsSync(record.path), '进入进程检查前目录不得被移除')
+    await assert.rejects(
+      () => allocator.cleanup({ worktreeId: record.id, force: true }),
+      (err: unknown) => {
+        assert.ok(err instanceof HelmxError)
+        assert.equal(err.code, 'worktree_usage_unverifiable', '不支持进程占用扫描的节点：force 也不绕过占用检查')
+        assert.equal(err.status, 501)
+        return true
+      },
+    )
+    assert.ok(existsSync(join(record.path, 'draft.txt')), 'fail-closed 拒绝时目录与文件不得被移除')
+    const cleaned = await allocator.cleanup({ worktreeId: record.id, force: true, allowUnverifiedUsage: true })
+    assert.equal(cleaned.removed, true)
+    assert.equal(cleaned.processUsage, 'unverified')
+    assert.equal(existsSync(record.path), false)
   })
 
   it('探测端口失败（节点离线）：worktree_process_check_failed（fail-closed，force 也不绕过）', { timeout: 60_000 }, async () => {
@@ -475,7 +498,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     assert.equal(existsSync(record.path), true)
   })
 
-  it('fabric 入参校验：相对路径 / NUL 拒绝（validation_error）；远程未知节点离线显式 node_offline', { timeout: 60_000 }, async () => {
+  it('fabric 入参校验：相对路径 / NUL 拒绝（validation_error）先于平台能力判定；远程未知节点离线显式 node_offline', { timeout: 60_000 }, async () => {
     const fabric = createEnvFabric({})
     await assert.rejects(
       () => fabric.inspectPathUsage('local', 'relative/x'),
@@ -501,6 +524,27 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
         return true
       },
     )
+    // 边界强校验：非法入参在入口即拒，不被平台能力（path_usage_not_supported）或节点离线（node_offline）掩盖；
+    // 注入 win32 Hub 平台在全平台复现「非 Linux 节点 + 相对路径」的事实组合。
+    const win32Fabric = createEnvFabric({ hubPlatform: () => 'win32' })
+    try {
+      for (const bad of ['relative/x', '/a\u0000b', 'C:relative\\x']) {
+        await assert.rejects(
+          () => win32Fabric.inspectPathUsage('local', bad),
+          (err: unknown) => {
+            assert.ok(err instanceof HelmxError, `${JSON.stringify(bad)} 应抛 HelmxError`)
+            assert.equal(err.code, 'validation_error', `${JSON.stringify(bad)} 在非 Linux 平台仍必须是 validation_error（实得 ${err.code}）`)
+            return true
+          },
+        )
+      }
+      await assert.rejects(
+        () => win32Fabric.inspectPathUsage('node-nope', 'relative/x'),
+        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
+      )
+    } finally {
+      await win32Fabric.dispose()
+    }
   })
 
   it('ManagedWorktreeHold 优先拦截：持锁活跃工作树即使传 force:true 也先返 409 worktree_in_use（含 hold.label）；释放锁后进程占用保护继续生效', {
