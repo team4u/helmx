@@ -386,3 +386,52 @@ test('Select multiple: 点击复选框仅触发一次 onChange，支持键盘导
     container.remove()
   }
 })
+
+// ---------------------------------------------------------------------------
+// 3. 单选触发器值包裹层的 DOM 结构契约
+//    Radix Select.Value 丢弃传入的 className，Select.css 只能靠 `.helmx-select-trigger > span`
+//    选中该包裹层并允许其收缩，标签才有机会省略；这里锁定该选择子所依赖的结构。
+// ---------------------------------------------------------------------------
+
+test('Select：单选触发器的值包裹层是唯一直接 span 子元素且触发器 title 为选中标签', { timeout: 60_000 }, () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+
+  const options: SelectOption<string>[] = [
+    { value: 'node-local', label: '本机环境' },
+    { value: 'node-gpu', label: 'GPU 计算节点' },
+  ]
+
+  act(() => {
+    root.render(
+      e(Select, {
+        value: 'node-gpu',
+        options,
+        onChange: () => {},
+        prefixIcon: 'network',
+        'aria-label': '目标执行节点',
+      }),
+    )
+  })
+
+  const trigger = container.querySelector<HTMLButtonElement>('.helmx-select-trigger')
+  assert.ok(trigger !== null, '必须渲染单选触发器')
+
+  const childTags = Array.from(trigger.children, (el) => el.tagName.toLowerCase())
+  assert.ok(childTags.join(',') === 'svg,span,svg', `触发器直接子元素应依次为 svg、span、svg，实际为 ${childTags.join(',')}`)
+
+  const directSpans = Array.from(trigger.children).filter((el) => el.tagName === 'SPAN')
+  assert.ok(directSpans.length === 1, `触发器直接 span 子元素应恰好 1 个，实际为 ${directSpans.length}`)
+
+  const valueWrapper = directSpans[0]!
+  const label = valueWrapper.querySelector('.helmx-select-label')
+  assert.ok(label !== null, '值包裹层内必须包含 .helmx-select-label')
+  assert.ok(label.textContent === 'GPU 计算节点', '包裹层内的标签文本应为选中项 label')
+  assert.ok(trigger.title === 'GPU 计算节点', '触发器 title 应为选中项 label，截断后悬停可见全名')
+
+  act(() => {
+    root.unmount()
+  })
+  container.remove()
+})

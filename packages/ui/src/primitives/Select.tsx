@@ -171,6 +171,7 @@ function SingleSelectInner<T extends string = string>({
           aria-required={resolvedRequired}
           aria-describedby={resolvedDescribedBy}
           aria-haspopup="listbox"
+          title={selectedOption && typeof selectedOption.label === 'string' ? selectedOption.label : undefined}
         >
           {prefixIcon ? <HelmxIcon name={prefixIcon} size={12} className="helmx-select-prefix" /> : null}
           <RadixSelect.Value placeholder={displayedLabel}>
