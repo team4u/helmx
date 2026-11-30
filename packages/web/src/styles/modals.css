@@ -522,6 +522,7 @@
   padding: 10px 14px;
   border-bottom: 1px solid var(--line-2);
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .dir-picker-path-form {
@@ -545,8 +546,11 @@
   border-bottom: 1px solid var(--line-2);
   background: var(--bg-subtle);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
   white-space: nowrap;
   scrollbar-width: thin;
+  flex-shrink: 0;
 }
 
 .dir-picker-crumb-item {
@@ -579,6 +583,7 @@
   padding: 8px 14px;
   border-bottom: 1px solid var(--line-2);
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .dir-picker-search {
@@ -597,15 +602,23 @@
 }
 
 .dir-picker-body {
+  flex: 1 1 auto;
   height: 300px;
   max-height: 46dvh;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   padding: 10px 14px;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  min-width: 0;
   overscroll-behavior: contain;
+}
+
+.dir-picker-body > :not(.dir-picker-loading) {
+  flex-shrink: 0;
 }
 
 .dir-picker-loading {
@@ -667,9 +680,15 @@
 
 @media (max-width: 680px) {
   .helmx-modal.dir-picker-modal {
-    width: 100vw;
-    max-width: 100vw;
+    width: 100%;
+    max-width: 100%;
+    height: min(620px, 86dvh);
     max-height: 90dvh;
+  }
+
+  .dir-picker-body {
+    height: auto;
+    max-height: none;
   }
 
   .dir-picker-footer {
