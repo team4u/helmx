@@ -156,9 +156,26 @@ const ConversationListQuerySchema = Type.Object(
     status: Type.Optional(Type.Enum(CONVERSATION_STATUSES)),
     tag: Type.Optional(NonEmptyString),
     ownedBy: Type.Optional(Type.Enum(['human', 'helmx'] as const)),
-    parentConversationId: Type.Optional(SafePositiveInt),
-    topLevelOnly: Type.Optional(Type.Boolean()),
-    all: Type.Optional(Type.Boolean()),
+    parentConversationId: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: MAX_SAFE_INTEGER,
+        description:
+          'Filter direct child conversations of this parent conversation ID (mutually exclusive with topLevelOnly: true and all: true)',
+      }),
+    ),
+    topLevelOnly: Type.Optional(
+      Type.Boolean({
+        description:
+          'Filter top-level conversations only (defaults to true unless parentConversationId or all: true is set; pass false to include child conversations; true is mutually exclusive with parentConversationId and all: true)',
+      }),
+    ),
+    all: Type.Optional(
+      Type.Boolean({
+        description:
+          'List all conversations including child and helmx-owned sessions (mutually exclusive with parentConversationId and topLevelOnly: true)',
+      }),
+    ),
   },
   { additionalProperties: false },
 )

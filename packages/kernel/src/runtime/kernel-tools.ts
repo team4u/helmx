@@ -9,7 +9,7 @@ import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earen
 import { bool, obj, opt, str, unsafe } from '@earendil-works/pi-schema'
 import { safeResultText, type ActionManifest } from '@helmx/protocol'
 
-/** Compact public action summary returned by `run_action({ list: true })`. */
+/** Compact public action summary returned by `run_action({ discover: true })`. */
 export interface ListedPluginAction {
   actionId: string
   description: string
@@ -39,7 +39,7 @@ export interface KernelToolHost {
     context: { conversationId: number },
   ): Promise<ActionManifest>
   /**
-   * Read-only discovery of reachable public plugin and core actions (`run_action` `list: true` mode):
+   * Read-only discovery of reachable public plugin and core actions (`run_action` `discover: true` mode):
    * filters active plugins and `core:*` owners by `public` visibility, conversation scope, optional
    * `pluginId` (exact match, or namespace prefix when ending with `:`, e.g. `"core:"` / `"builtin:"`),
    * and optional case-insensitive `query` substring, including actions with `exposeToPrompt: false`.
@@ -50,38 +50,38 @@ export interface KernelToolHost {
 }
 
 const runActionParameters = obj({
-  actionId: opt(str({ description: 'Action ID in pluginId.actionId format (required unless list: true)' })),
+  actionId: opt(str({ description: 'Action ID in pluginId.actionId format (required unless discover: true)' })),
   input: opt(unsafe<Record<string, unknown>>({ type: 'object', description: 'Action input object' })),
   describe: opt(bool({ description: 'Return full input/outputSchema without executing' })),
-  list: opt(bool({ description: 'List reachable public actions without executing' })),
-  pluginId: opt(str({ description: 'Filter for list:true (exact ID or prefix ending with ":")' })),
-  query: opt(str({ description: 'Optional case-insensitive substring filter for list:true (matches actionId, toolName, or description)' })),
+  discover: opt(bool({ description: 'Discover reachable public actions without executing' })),
+  pluginId: opt(str({ description: 'Filter for discover: true (exact ID or prefix ending with ":")' })),
+  query: opt(str({ description: 'Optional case-insensitive substring filter for discover: true (matches actionId, toolName, or description)' })),
 })
 
-/** `run_action` meta-tool: discover (`list`), inspect (`describe`), or invoke plugin/core actions on demand. */
+/** `run_action` meta-tool: discover (`discover`), inspect (`describe`), or invoke plugin/core actions on demand. */
 export function createRunActionTool(host: KernelToolHost): ToolRegistration<typeof runActionParameters> {
   return defineTool({
     name: 'run_action',
     description:
-      'Discover, inspect, or invoke core:* and plugin actions. Always prefer run_action over shelling out to helmx CLI in bash whenever an action exists. When no skill in <available_skills> covers a Helmx host or plugin capability, call run_action({ list: true, query? }) or run_action({ list: true, pluginId? }) to discover available actions before falling back to bash; use describe: true with actionId to read full schemas, or pass actionId + input to execute.',
+      'Discover, inspect, or invoke core:* and plugin actions. Always prefer run_action over shelling out to helmx CLI in bash whenever an action exists. When no skill in <available_skills> covers a Helmx host or plugin capability, call run_action({ discover: true, query? }) or run_action({ discover: true, pluginId? }) to discover available actions before falling back to bash; use describe: true with actionId to read full schemas, or pass actionId + input to execute.',
     parameters: runActionParameters,
     async execute(args, api: ToolExecutionApi, context: Context) {
-      if (args.list === true) {
+      if (args.discover === true) {
         if (args.describe === true) {
           return {
-            output: [{ type: 'text', text: 'run_action_failed: list: true cannot be combined with describe: true' }],
+            output: [{ type: 'text', text: 'run_action_failed: discover: true cannot be combined with describe: true' }],
             isError: true,
           }
         }
         if (args.actionId !== undefined) {
           return {
-            output: [{ type: 'text', text: 'run_action_failed: list: true cannot be combined with actionId' }],
+            output: [{ type: 'text', text: 'run_action_failed: discover: true cannot be combined with actionId' }],
             isError: true,
           }
         }
         if (args.input !== undefined) {
           return {
-            output: [{ type: 'text', text: 'run_action_failed: list: true cannot be combined with input' }],
+            output: [{ type: 'text', text: 'run_action_failed: discover: true cannot be combined with input' }],
             isError: true,
           }
         }
@@ -120,20 +120,20 @@ export function createRunActionTool(host: KernelToolHost): ToolRegistration<type
 
       if (args.pluginId !== undefined) {
         return {
-          output: [{ type: 'text', text: 'run_action_failed: pluginId is only valid when list: true' }],
+          output: [{ type: 'text', text: 'run_action_failed: pluginId is only valid when discover: true' }],
           isError: true,
         }
       }
       if (args.query !== undefined) {
         return {
-          output: [{ type: 'text', text: 'run_action_failed: query is only valid when list: true' }],
+          output: [{ type: 'text', text: 'run_action_failed: query is only valid when discover: true' }],
           isError: true,
         }
       }
       const qualified = args.actionId
       if (typeof qualified !== 'string' || qualified.trim().length === 0) {
         return {
-          output: [{ type: 'text', text: 'run_action_failed: missing actionId (expected pluginId.actionId, or pass list: true to discover actions)' }],
+          output: [{ type: 'text', text: 'run_action_failed: missing actionId (expected pluginId.actionId, or pass discover: true to discover actions)' }],
           isError: true,
         }
       }

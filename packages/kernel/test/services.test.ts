@@ -452,10 +452,10 @@ test('helmx-cli skill assets stay synchronized with UI extensions and runtime ca
     'SKILL.md should document conversations create/compact and profiles flags',
   )
   assert.ok(
-    HELMX_CLI_SKILL_MD.includes('run_action({ list: true, pluginId?: "<pluginId>", query?: "<keyword>" })') &&
+    HELMX_CLI_SKILL_MD.includes('run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })') &&
       HELMX_CLI_SKILL_MD.includes('pluginId: "core:"') &&
       HELMX_CLI_SKILL_MD.includes('pluginId: "builtin:"'),
-    'SKILL.md should document run_action list discovery with core:/builtin: prefix and query filters',
+    'SKILL.md should document run_action discover discovery with core:/builtin: prefix and query filters',
   )
   assert.ok(
     HELMX_CLI_SKILL_MD.includes('helmx actions list --json') &&
@@ -720,12 +720,16 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split conv
   assert.ok(CONVERSATIONS_SKILL_MD.includes('core:conversations.artifacts_list'))
   assert.ok(CONVERSATIONS_SKILL_MD.includes('compact'))
   assert.ok(CONVERSATIONS_SKILL_MD.includes('403 ownership_violation'))
+  assert.ok(CONVERSATIONS_SKILL_MD.includes('run_action({ discover: true, pluginId: "core:conversations" })'))
+  assert.ok(!CONVERSATIONS_SKILL_MD.includes('list: true'))
   assert.ok(CONVERSATIONS_SKILL_MD.includes('409 self_mutation_forbidden'))
   assert.ok(!CONVERSATIONS_SKILL_MD.includes('## Profile Management Actions'))
 
   // profiles split out under core:profiles
   assert.equal(PROFILES_SKILL_ASSET.skillMd, PROFILES_SKILL_MD)
   assert.ok(PROFILES_SKILL_MD.includes('core:profiles.list'))
+  assert.ok(PROFILES_SKILL_MD.includes('run_action({ discover: true, pluginId: "core:profiles" })'))
+  assert.ok(!PROFILES_SKILL_MD.includes('list: true'))
   assert.ok(PROFILES_SKILL_MD.includes('core:profiles.get'))
   assert.ok(PROFILES_SKILL_MD.includes('core:profiles.create'))
   assert.ok(PROFILES_SKILL_MD.includes('core:profiles.update'))

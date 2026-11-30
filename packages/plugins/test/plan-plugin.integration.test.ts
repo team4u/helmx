@@ -1003,14 +1003,14 @@ test('T9: native bash & read-only run_action work in plan mode, ask_user clarifi
     const cid = conv.id
     await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: cid, mode: 'planning' })
 
-    // 1) Native bash (`pwd`) and read-only `run_action` (`list` & `builtin:plan.get`) execute cleanly during planning mode
+    // 1) Native bash (`pwd`) and read-only `run_action` (`discover` & `builtin:plan.get`) execute cleanly during planning mode
     let sawReadOnlyResults = ''
     env.faux.setResponses([
       () =>
         fauxAssistantMessage(
           [
             fauxToolCall('bash', { command: 'pwd' }),
-            fauxToolCall('run_action', { list: true, pluginId: PLAN_PLUGIN_ID }),
+            fauxToolCall('run_action', { discover: true, pluginId: PLAN_PLUGIN_ID }),
             fauxToolCall('run_action', { actionId: 'builtin:plan.get', input: {} }),
           ],
           { stopReason: 'toolUse' },

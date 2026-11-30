@@ -110,6 +110,8 @@ test('catalog rendering: escaping, single-line normalization, no truncation, qua
   assert.ok(text.startsWith('<available_actions>'))
   assert.ok(text.endsWith('</available_actions>'))
   assert.ok(text.includes('run_action'), 'header should guide direct run_action invocation')
+  assert.ok(text.includes('discover: true'), 'header should guide discover: true action discovery')
+  assert.equal(text.includes('list: true'), false, 'header must not reference removed list: true flag')
   assert.ok(text.includes('describe: true'), 'header should guide read-only describe introspection')
   assert.ok(text.includes('not via bash'), 'header should steer in-session turns away from bash CLI')
   assert.ok(

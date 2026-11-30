@@ -200,7 +200,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.ok(disabledRes.output[0]!.text.includes('does not declare action'))
   })
 
-  it('run_action list: true discovers public in-scope actions (including exposeToPrompt: false) and validates mutually exclusive flags', { timeout: 60_000 }, async () => {
+  it('run_action discover: true discovers public in-scope actions (including exposeToPrompt: false) and validates mutually exclusive flags', { timeout: 60_000 }, async () => {
     const installed: Extension[] = []
     const fakeToolDeps: HelmxToolDeps = {
       dataDir: '/tmp/test',
@@ -362,16 +362,20 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     registryModule.installKernelTools()
 
     const runActionTool = installed[0]!.tools!.find((t) => t.name === 'run_action') as unknown as {
+      parameters: { properties: Record<string, unknown> }
       execute: (args: Record<string, unknown>, api: { conversationId: number }, ctx: { abortSignal?: AbortSignal }) => Promise<{
         output: Array<{ type: 'text'; text: string }>
         isError?: boolean
       }>
     }
 
-    // 1. list: true returns deterministically sorted compact public in-scope actions (including exposeToPrompt: false) and redacts text.
-    const listedRes = await runActionTool.execute({ list: true }, { conversationId: 1 }, {})
+    assert.equal(Object.hasOwn(runActionTool.parameters.properties, 'discover'), true)
+    assert.equal(Object.hasOwn(runActionTool.parameters.properties, 'list'), false, 'legacy list parameter must be removed')
+
+    // 1. discover: true returns deterministically sorted compact public in-scope actions (including exposeToPrompt: false) and redacts text.
+    const listedRes = await runActionTool.execute({ discover: true }, { conversationId: 1 }, {})
     assert.equal(listedRes.isError, undefined)
-    assert.equal(invokeCount, 0, 'list mode must never invoke action handlers')
+    assert.equal(invokeCount, 0, 'discover mode must never invoke action handlers')
     const items = JSON.parse(listedRes.output[0]!.text) as Array<Record<string, unknown>>
     assert.deepEqual(
       items.map((item) => item['actionId']),
@@ -433,24 +437,24 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
 
     // 2. Scope updates are respected (alpha tag unlocks builtin:scoped.alpha_only; conversationIds: [] stays blocked).
     convTags = ['alpha']
-    const withAlpha = JSON.parse((await runActionTool.execute({ list: true }, { conversationId: 1 }, {})).output[0]!.text) as Array<Record<string, unknown>>
+    const withAlpha = JSON.parse((await runActionTool.execute({ discover: true }, { conversationId: 1 }, {})).output[0]!.text) as Array<Record<string, unknown>>
     assert.ok(withAlpha.some((item) => item['actionId'] === 'builtin:scoped.alpha_only'))
     assert.ok(!withAlpha.some((item) => item['actionId'] === 'builtin:triggers.webhook_create'))
 
     // 3. Exact pluginId filter, namespace prefix filter (`core:` / `builtin:`), and case-insensitive `query` filter.
-    const triggersOnly = await runActionTool.execute({ list: true, pluginId: 'builtin:triggers' }, { conversationId: 1 }, {})
+    const triggersOnly = await runActionTool.execute({ discover: true, pluginId: 'builtin:triggers' }, { conversationId: 1 }, {})
     assert.equal(triggersOnly.isError, undefined)
     assert.deepEqual(
       (JSON.parse(triggersOnly.output[0]!.text) as Array<Record<string, unknown>>).map((i) => i['actionId']),
       ['builtin:triggers.webhook_update'],
     )
-    const corePrefix = await runActionTool.execute({ list: true, pluginId: 'core:' }, { conversationId: 1 }, {})
+    const corePrefix = await runActionTool.execute({ discover: true, pluginId: 'core:' }, { conversationId: 1 }, {})
     assert.equal(corePrefix.isError, undefined)
     assert.deepEqual(
       (JSON.parse(corePrefix.output[0]!.text) as Array<Record<string, unknown>>).map((i) => i['actionId']),
       ['core:conversations.search', 'core:profiles.list', 'core:profiles.no_cli_hidden'],
     )
-    const builtinPrefix = await runActionTool.execute({ list: true, pluginId: 'builtin:' }, { conversationId: 1 }, {})
+    const builtinPrefix = await runActionTool.execute({ discover: true, pluginId: 'builtin:' }, { conversationId: 1 }, {})
     assert.equal(builtinPrefix.isError, undefined)
     assert.deepEqual(
       (JSON.parse(builtinPrefix.output[0]!.text) as Array<Record<string, unknown>>).map((i) => i['actionId']),
@@ -462,18 +466,18 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
         'builtin:zeta.inspect',
       ],
     )
-    const missingPlugin = await runActionTool.execute({ list: true, pluginId: 'builtin:disabled' }, { conversationId: 1 }, {})
+    const missingPlugin = await runActionTool.execute({ discover: true, pluginId: 'builtin:disabled' }, { conversationId: 1 }, {})
     assert.equal(missingPlugin.isError, undefined)
     assert.deepEqual(JSON.parse(missingPlugin.output[0]!.text), [])
 
-    const queryByActionOrDesc = await runActionTool.execute({ list: true, query: 'WEBHOOK' }, { conversationId: 1 }, {})
+    const queryByActionOrDesc = await runActionTool.execute({ discover: true, query: 'WEBHOOK' }, { conversationId: 1 }, {})
     assert.equal(queryByActionOrDesc.isError, undefined)
     assert.deepEqual(
       (JSON.parse(queryByActionOrDesc.output[0]!.text) as Array<Record<string, unknown>>).map((i) => i['actionId']),
       ['builtin:triggers.webhook_update'],
     )
     const queryWithPrefix = await runActionTool.execute(
-      { list: true, pluginId: 'core:', query: 'profile' },
+      { discover: true, pluginId: 'core:', query: 'profile' },
       { conversationId: 1 },
       {},
     )
@@ -482,7 +486,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
       (JSON.parse(queryWithPrefix.output[0]!.text) as Array<Record<string, unknown>>).map((i) => i['actionId']),
       ['core:profiles.list', 'core:profiles.no_cli_hidden'],
     )
-    const queryByToolName = await runActionTool.execute({ list: true, query: 'alpha_tool' }, { conversationId: 1 }, {})
+    const queryByToolName = await runActionTool.execute({ discover: true, query: 'alpha_tool' }, { conversationId: 1 }, {})
     assert.equal(queryByToolName.isError, undefined)
     assert.deepEqual(
       (JSON.parse(queryByToolName.output[0]!.text) as Array<Record<string, unknown>>).map((i) => i['actionId']),
@@ -491,24 +495,25 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
 
     // 4. Disabled plugin (absent from listActions) disappears immediately.
     activeActions = activeActions.filter((m) => m.pluginId !== 'builtin:zeta')
-    const afterDisable = JSON.parse((await runActionTool.execute({ list: true }, { conversationId: 1 }, {})).output[0]!.text) as Array<Record<string, unknown>>
+    const afterDisable = JSON.parse((await runActionTool.execute({ discover: true }, { conversationId: 1 }, {})).output[0]!.text) as Array<Record<string, unknown>>
     assert.ok(!afterDisable.some((item) => String(item['actionId']).startsWith('builtin:zeta.')))
 
     // 5. Mutual exclusion and malformed argument rejections (all isError: true).
     const invalidCalls: Array<{ args: Record<string, unknown>; expectSubstr: string }> = [
-      { args: { list: true, describe: true }, expectSubstr: 'describe' },
-      { args: { list: true, actionId: 'builtin:alpha.normal' }, expectSubstr: 'actionId' },
-      { args: { list: true, input: {} }, expectSubstr: 'input' },
-      { args: { list: true, pluginId: '' }, expectSubstr: 'pluginId' },
-      { args: { list: true, pluginId: '   ' }, expectSubstr: 'pluginId' },
-      { args: { list: true, query: '' }, expectSubstr: 'query' },
-      { args: { list: true, query: '   ' }, expectSubstr: 'query' },
-      { args: { pluginId: 'builtin:alpha' }, expectSubstr: 'pluginId' },
-      { args: { query: 'foo' }, expectSubstr: 'query' },
-      { args: { actionId: 'builtin:alpha.normal', pluginId: 'builtin:alpha' }, expectSubstr: 'pluginId' },
-      { args: { actionId: 'builtin:alpha.normal', query: 'foo' }, expectSubstr: 'query' },
-      { args: {}, expectSubstr: 'missing actionId' },
-      { args: { list: false }, expectSubstr: 'missing actionId' },
+      { args: { discover: true, describe: true }, expectSubstr: 'discover: true cannot be combined with describe: true' },
+      { args: { discover: true, actionId: 'builtin:alpha.normal' }, expectSubstr: 'discover: true cannot be combined with actionId' },
+      { args: { discover: true, input: {} }, expectSubstr: 'discover: true cannot be combined with input' },
+      { args: { discover: true, pluginId: '' }, expectSubstr: 'pluginId' },
+      { args: { discover: true, pluginId: '   ' }, expectSubstr: 'pluginId' },
+      { args: { discover: true, query: '' }, expectSubstr: 'query' },
+      { args: { discover: true, query: '   ' }, expectSubstr: 'query' },
+      { args: { pluginId: 'builtin:alpha' }, expectSubstr: 'pluginId is only valid when discover: true' },
+      { args: { query: 'foo' }, expectSubstr: 'query is only valid when discover: true' },
+      { args: { actionId: 'builtin:alpha.normal', pluginId: 'builtin:alpha' }, expectSubstr: 'pluginId is only valid when discover: true' },
+      { args: { actionId: 'builtin:alpha.normal', query: 'foo' }, expectSubstr: 'query is only valid when discover: true' },
+      { args: {}, expectSubstr: 'pass discover: true to discover actions' },
+      { args: { discover: false }, expectSubstr: 'missing actionId' },
+      { args: { list: true }, expectSubstr: 'missing actionId' },
       { args: { actionId: '' }, expectSubstr: 'missing actionId' },
       { args: { actionId: 'no-dot' }, expectSubstr: 'invalid action ID' },
       { args: { actionId: '.trailing' }, expectSubstr: 'invalid action ID' },

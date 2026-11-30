@@ -27,4 +27,4 @@ Inside Agent turns, always use the dynamic `workflow_steer` model tool (exposed 
 
 When `isolation: "worktree"` is used and the `worktree` skill is available in `<available_skills>`, load `worktree` via `load_skill({ skillId: "worktree" })` before inspecting, merging, or cleaning up managed worktrees — never delete a managed worktree with `rm -rf` or raw `git worktree remove`, and never shell out to `helmx` via `bash` inside Agent turns. Preserve `execution.worktree.id` from subagent execution metadata so you pass the authoritative `worktreeId` to the worktree inspection/cleanup actions or `cleanup_worktree` tool.
 
-For ordinary conversation workspaces, use `git status`/`git diff` in `bash`, or discover read-only workspace inspection actions via `run_action({ list: true, query: "workspace" })` when enabled.
+For ordinary conversation workspaces, use `git status`/`git diff` in `bash`, or discover read-only workspace inspection actions via `run_action({ discover: true, query: "workspace" })` when enabled.

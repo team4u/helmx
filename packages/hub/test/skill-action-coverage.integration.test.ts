@@ -19,9 +19,9 @@ const TIMEOUT = { timeout: 60_000 } as const
  */
 const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:changes.inspect_workspace':
-    'Web Changes panel / CLI primary consumer; agents inspect local git via bash or discover via run_action({ list: true, query: "workspace" })',
+    'Web Changes panel / CLI primary consumer; agents inspect local git via bash or discover via run_action({ discover: true, query: "workspace" })',
   'builtin:changes.inspect_workspace_file':
-    'Web Changes panel / CLI primary consumer; agents inspect local git via bash or discover via run_action({ list: true, query: "workspace" })',
+    'Web Changes panel / CLI primary consumer; agents inspect local git via bash or discover via run_action({ discover: true, query: "workspace" })',
   'builtin:steps.get':
     'CLI/UI checklist query; agents drive the live checklist via the update_steps tool',
   'builtin:steps.clear':
@@ -237,7 +237,7 @@ test('contract gate: every reachable hidden action is documented in same-owner S
   }
 })
 
-test('byte budgets & zero-spill runtime: managed skills stay bounded; unfiltered run_action list & oversized references never spill', TIMEOUT, async () => {
+test('byte budgets & zero-spill runtime: managed skills stay bounded; unfiltered run_action discover & oversized references never spill', TIMEOUT, async () => {
   const managedDocs = await loadManagedSkillDocs()
   for (const skill of managedDocs) {
     if (!skill.owner.startsWith('core:') && !skill.owner.startsWith('builtin:')) continue
@@ -255,15 +255,15 @@ test('byte budgets & zero-spill runtime: managed skills stay bounded; unfiltered
   const conv = await env.kernel.conversations.createConversation({ title: 'zero-spill-discovery' })
   captured.length = 0
   env.faux.setResponses([
-    toolCallStep('run_action', { list: true }),
-    toolCallStep('run_action', { list: true, query: 'port-forward' }),
+    toolCallStep('run_action', { discover: true }),
+    toolCallStep('run_action', { discover: true, query: 'port-forward' }),
     toolCallStep('load_skill', { skillId: 'helmx-cli', path: 'references/ui-hig.md' }),
     capture(),
   ])
   await submitAndWait(conv.id, 'discover actions and load ui-hig reference')
 
   const results = captured[0]!.toolResults
-  assert.equal(results.length, 3, 'expected 3 tool results in model context (list all, list query, load_skill)')
+  assert.equal(results.length, 3, 'expected 3 tool results in model context (discover all, discover query, load_skill)')
 
   const [listAllRes, listFilteredRes, loadSkillRes] = results as [
     ExtractedToolResult,
@@ -271,18 +271,18 @@ test('byte budgets & zero-spill runtime: managed skills stay bounded; unfiltered
     ExtractedToolResult,
   ]
 
-  // 1) Unfiltered run_action({ list: true }) stays well under 32 KiB spill threshold with compact single-shape items
+  // 1) Unfiltered run_action({ discover: true }) stays well under 32 KiB spill threshold with compact single-shape items
   assert.equal(listAllRes.toolName, 'run_action')
   assert.equal(listAllRes.isError, false)
-  assert.equal(listAllRes.text.includes('[Artifact]'), false, 'unfiltered run_action list must not spill to artifact')
+  assert.equal(listAllRes.text.includes('[Artifact]'), false, 'unfiltered run_action discover must not spill to artifact')
   const listAllBytes = Buffer.byteLength(listAllRes.text, 'utf8')
-  assert.ok(listAllBytes < 28 * 1024, `unfiltered run_action list is ${listAllBytes} bytes, expected < 28 KiB`)
+  assert.ok(listAllBytes < 28 * 1024, `unfiltered run_action discover is ${listAllBytes} bytes, expected < 28 KiB`)
   const listAllItems = JSON.parse(listAllRes.text) as Array<Record<string, unknown>>
   assert.ok(Array.isArray(listAllItems))
   assert.ok(listAllItems.some((item) => item['actionId'] === 'builtin:port-forward.create'))
   assert.ok(listAllItems.some((item) => item['actionId'] === 'core:nodes.list'))
   const cleanupEntry = listAllItems.find((item) => item['actionId'] === 'builtin:worktree.cleanup_worktree')
-  assert.ok(cleanupEntry !== undefined, 'cleanup_worktree must appear in list: true')
+  assert.ok(cleanupEntry !== undefined, 'cleanup_worktree must appear in discover: true')
   assert.equal(cleanupEntry['toolName'], 'cleanup_worktree')
   for (const item of listAllItems) {
     assert.equal(Object.hasOwn(item, 'pluginId'), false, 'compact list item must omit redundant pluginId')

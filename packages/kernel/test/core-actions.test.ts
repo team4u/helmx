@@ -7,7 +7,7 @@
  *   honest `origin: 'agent'` forcing on `core:conversations.send`, `scope: { conversationIds: [] }` blocking `core:asks.answer` and
  *   `core:skills.{list,read}`, `scope: { topLevelOnly: true, ownedBy: 'human' }` guarding host-governance mutations, secret masking
  *   on `core:plugins.config_get`, sanitized `core:models.providers`, and non-exposure of credentials/providers.set/nodes.issue/env.exec;
- * - Discovery: `run_action({ list: true, pluginId: 'core:' })` & `describe: true`;
+ * - Discovery: `run_action({ discover: true, pluginId: 'core:' })` & `describe: true`;
  * - `GET /api/search?maxPerConversation=...` validation (`1..20`) and real FTS per-conversation hit bounding.
  */
 import assert from 'node:assert/strict'
@@ -192,9 +192,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         false,
       )
 
-      // run_action({ list: true, pluginId: 'core:' }) discovers reachable actions in top-level human session #1,
+      // run_action({ discover: true, pluginId: 'core:' }) discovers reachable actions in top-level human session #1,
       // returns compact summaries without redundant cli/pluginId fields, and omits `core:asks.answer` and `core:skills.{list,catalog,read}`.
-      const listed = await invokeRunActionTool(kernel, { list: true, pluginId: 'core:' }, 1)
+      const listed = await invokeRunActionTool(kernel, { discover: true, pluginId: 'core:' }, 1)
       assert.equal(listed.isError, undefined)
       const items = JSON.parse(listed.text) as Array<{ actionId: string; idempotent?: boolean; parameterSummary: string }>
       const listedIds = new Set(items.map((i) => i.actionId))
@@ -217,7 +217,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       const searchMeta = items.find((i) => i.actionId === 'core:conversations.search')!
       assert.equal(searchMeta.idempotent, true)
 
-      const queried = await invokeRunActionTool(kernel, { list: true, pluginId: 'core:', query: 'endpoints' }, 1)
+      const queried = await invokeRunActionTool(kernel, { discover: true, pluginId: 'core:', query: 'endpoints' }, 1)
       assert.equal(queried.isError, undefined)
       const queriedItems = JSON.parse(queried.text) as Array<{ actionId: string }>
       assert.deepEqual(queriedItems.map((i) => i.actionId), ['core:nodes.endpoints'])
@@ -243,13 +243,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(descBlocked.isError, true)
       assert.match(descBlocked.text, /outside allowed scope/i)
 
-      // Subagent (child) and helmx-owned sessions must NOT see host-governance mutations in list: true.
+      // Subagent (child) and helmx-owned sessions must NOT see host-governance mutations in discover: true.
       const child = await kernel.conversations.createConversation({
         title: 'child-subagent',
         parentConversationId: 1,
         ownedBy: 'helmx',
       })
-      const childListed = await invokeRunActionTool(kernel, { list: true, pluginId: 'core:' }, child.id)
+      const childListed = await invokeRunActionTool(kernel, { discover: true, pluginId: 'core:' }, child.id)
       assert.equal(childListed.isError, undefined)
       const childIds = new Set(
         (JSON.parse(childListed.text) as Array<{ actionId: string }>).map((i) => i.actionId),

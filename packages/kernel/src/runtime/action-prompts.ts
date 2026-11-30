@@ -114,7 +114,7 @@ export function renderAvailableActionsSection(entries: readonly ActionDirectoryE
   if (entries.length === 0) return undefined
   const header = [
     '<available_actions>',
-    'Inside this turn, invoke and inspect actions below directly via run_action (not via bash): call run_action({ actionId: "pluginId.actionId", input }) to execute, or run_action({ list: true, pluginId?, query? }) to discover additional reachable actions; directly exposed actions are already listed in the model tools.',
+    'Inside this turn, invoke and inspect actions below directly via run_action (not via bash): call run_action({ actionId: "pluginId.actionId", input }) to execute, or run_action({ discover: true, pluginId?, query? }) to discover additional reachable actions; directly exposed actions are already listed in the model tools.',
     'Parameters show a compact signature (required/optional and top-level types), leaving nested and complex structures collapsed: call run_action({ actionId, describe: true }) first to retrieve full input/outputSchema (read-only; does not execute). CLI lists the equivalent terminal command for humans or external scripts only (do not shell out to it inside this turn; run_action remains available even without bash).',
   ]
   const groups = new Map<string, ActionDirectoryEntry[]>()

@@ -8,8 +8,8 @@
  * Security & visibility invariants:
  * - Every `core:*` action sets `exposeToPrompt: false` and declares `cli: { command: [...] }` pointing to
  *   its real static `CORE_CLI_COMMAND_PATHS` command (validated at registration; rendered truthfully in
- *   `run_action({ list: true })` and `helmx actions list`, while never dynamically mounted by `@helmx/cli`),
- *   discoverable on demand via `run_action({ list: true, pluginId: "core:" })`;
+ *   `run_action({ discover: true })` and `helmx actions list`, while never dynamically mounted by `@helmx/cli`),
+ *   discoverable on demand via `run_action({ discover: true, pluginId: "core:" })`;
  * - `core:*` never appears in `PluginHost.list()` / `GET /api/plugins` / Plugin Center;
  * - Watchdog Ownership Red Line (`AGENTS.md` §3): a `helmx`-owned session cannot mutate a `human`-owned
  *   conversation via `core:conversations.{update,send,withdraw,abort,reset,compact,delete}` (`403 ownership_violation`),

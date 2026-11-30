@@ -45,6 +45,16 @@ describe('conversationListQuery status enum', () => {
       )
     }
   })
+
+  it('documents mutual exclusivity on parentConversationId, topLevelOnly, and all without JSON Schema not/allOf', { timeout: 60_000 }, () => {
+    const schema = REQUEST_SCHEMAS.conversationListQuery
+    assert.equal('not' in schema, false)
+    assert.equal('allOf' in schema, false)
+    const props = schema.properties as Record<string, { description?: string }>
+    assert.match(props.parentConversationId?.description ?? '', /mutually exclusive.*topLevelOnly.*all/i)
+    assert.match(props.topLevelOnly?.description ?? '', /mutually exclusive.*parentConversationId.*all/i)
+    assert.match(props.all?.description ?? '', /mutually exclusive.*parentConversationId.*topLevelOnly/i)
+  })
 })
 
 describe('CONVERSATION_DTO_SCHEMAS.summary status enum', () => {

@@ -34,7 +34,7 @@
 以一次顶层人类直连会话为例，计划模式按以下顺序闭环（各步的入口、工具边界与状态字段见上下两节）：
 
 1. **进入计划模式**：点击输入框左下角 `+` 菜单内「计划模式」、按 `Ctrl+.`、在输入框选或发 `/plan` / `/plan <任务>`，或在 CLI 执行 `helmx plan toggle --current`；待命页（`#/a/<profileId>`）只在本地写入预武装态并显示紧凑胶囊，首条消息发出时才真正进入计划模式。
-2. **只读调研**：`before_turn`（`priority: -50`）将本回合工具收紧为 `PLAN_MODE_TOOL_WHITELIST` 中的八个工具（不含 `update_steps`）；文件编辑与派工工具全部剥离，模型使用 `read` / `read_artifact` / `load_skill` 审阅内容，并在模型级只读提示词约束下使用原生 `bash`（代码检索、构建、类型检查、测试、`git status/log/diff`）与 `run_action`（`list` / `describe` 及只读状态/检查动作）收集事实（不设静态 Shell 校验器）。
+2. **只读调研**：`before_turn`（`priority: -50`）将本回合工具收紧为 `PLAN_MODE_TOOL_WHITELIST` 中的八个工具（不含 `update_steps`）；文件编辑与派工工具全部剥离，模型使用 `read` / `read_artifact` / `load_skill` 审阅内容，并在模型级只读提示词约束下使用原生 `bash`（代码检索、构建、类型检查、测试、`git status/log/diff`）与 `run_action`（`discover` / `describe` 及只读状态/检查动作）收集事实（不设静态 Shell 校验器）。
 3. **澄清需求**：存在真实歧义时，在发起提案前优先调用内核内建工具 `ask_user` 发起 1..4 题结构化提问（不触发 `awaitingApproval`，不把未决问题留进计划正文；次要默认假设写入 `User Review Required`）；等待期间人类直接在 Composer 发送消息会以 `'superseded'` 结算该 AskDoc，并保持在 `planning` 模式。
 4. **起草计划**：调用 `plan_save` 写入自包含、易审阅的结构化实施计划（按需包含 `Goal`、`User Review Required` 配合 GitHub Alerts、`Proposed Changes` 配合 `[MODIFY]`/`[NEW]`/`[DELETE]` 标记与工作区文件链接/`[NEW]` 行内代码路径、`Verification Plan` 等分节，并附完整文件路径、关键符号、分步改动、约束与验收命令），不在聊天正文重复粘贴计划全文；重复提交完全相同的标题与正文幂等跳过版本递增，改动则递增 `version` 并维护差异基准 `previousDraft`（`plan_propose` 之后通过 `lastProposedVersion` 将多轮修改统一锚定到最近一次提审版本，直到下次提审），经 `ctx.kv('plans')` 持久化后投影到 `plan` sessionDoc；人类亦可在右侧「执行计划」面板切换版本对比视图或直接编辑（`update_draft` 携带 `expectedVersion` 做 CAS 校验，冲突报 `409 plan_draft_conflict`）。
 5. **提交审批**：调用 `plan_propose` 生成 AskDoc 审批卡，单选 `approve_handoff`「批准并在新上下文执行」/ `approve`「批准并在当前上下文继续」/ `revise`「退回修改」，可选 `executionModel` 模型与思考等级选择器（`thinkingLevelField: 'executionThinkingLevel'`）；`revise`、取消或超时销单都会清除 `pendingAskId` 并停留在 `planning` 模式，不生成 Artifact。
@@ -49,7 +49,7 @@
 - **普通模式（`mode === 'normal'`）**：仅剔除 `plan_save` 与 `plan_propose`（保留内核 `ask_user`），不注入任何提示词段落；
 - **计划模式（`mode === 'planning'`）**：仅保留 `PLAN_MODE_TOOL_WHITELIST` 中的八个工具：
   `read`、`read_artifact`、`load_skill`、`ask_user`、`bash`、`run_action`、`plan_save`、`plan_propose`（明确不含 `update_steps`，实时步骤清单面向执行阶段）。
-  `write`、`edit`、`register_artifact`、`subagent`、`SubagentWorkflow`、`cleanup_worktree`、`update_memory`、`swarm_*` 等文件修改与派工工具全部被剔除；原生 `bash` 与 `run_action` 经 `plan.mode` 段落施加模型级只读规划约束（仅用于代码检索、构建、类型检查、测试、`git` 只读命令以及 `list` / `describe` / 只读查询动作，禁止修改文件、重定向写入、提交或变更宿主机状态；无静态 Shell 校验器）。由于钩子在 `builtin:mentions`（`-100`）之前执行且剔除了派工工具，系统提示词中的 `<available_profiles>` 同步自然省略；同时注入 `plan.mode` 段落明确只读约束、提案前用 `ask_user` 澄清阻塞歧义、自包含且易审阅的 Markdown 章节契约（`Goal`、`User Review Required` GitHub Alerts、`Proposed Changes` `[MODIFY]`/`[NEW]`/`[DELETE]` 标记与既有文件链接/新建文件行内代码路径规范、`Verification Plan`），以及「在 `plan_save` 与 `plan_propose` 之后不在聊天正文重复粘贴或复述计划全文」的防冗余提示（确保 `handoff` 后零上下文执行者无需二次盲搜）。
+  `write`、`edit`、`register_artifact`、`subagent`、`SubagentWorkflow`、`cleanup_worktree`、`update_memory`、`swarm_*` 等文件修改与派工工具全部被剔除；原生 `bash` 与 `run_action` 经 `plan.mode` 段落施加模型级只读规划约束（仅用于代码检索、构建、类型检查、测试、`git` 只读命令以及 `discover` / `describe` / 只读查询动作，禁止修改文件、重定向写入、提交或变更宿主机状态；无静态 Shell 校验器）。由于钩子在 `builtin:mentions`（`-100`）之前执行且剔除了派工工具，系统提示词中的 `<available_profiles>` 同步自然省略；同时注入 `plan.mode` 段落明确只读约束、提案前用 `ask_user` 澄清阻塞歧义、自包含且易审阅的 Markdown 章节契约（`Goal`、`User Review Required` GitHub Alerts、`Proposed Changes` `[MODIFY]`/`[NEW]`/`[DELETE]` 标记与既有文件链接/新建文件行内代码路径规范、`Verification Plan`），以及「在 `plan_save` 与 `plan_propose` 之后不在聊天正文重复粘贴或复述计划全文」的防冗余提示（确保 `handoff` 后零上下文执行者无需二次盲搜）。
 
 ### 2. 工具清单与边界
 

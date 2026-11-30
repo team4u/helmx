@@ -30,4 +30,32 @@ describe('normalizeConversationListFilter', () => {
       )
     }
   })
+
+  it('preserves clear runtime validation errors for mutually exclusive filter combinations', { timeout: 60_000 }, () => {
+    assert.throws(
+      () => normalizeConversationListFilter({ all: true, parentConversationId: 1 }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'validation_error' &&
+        err.status === 400 &&
+        err.message ===
+          'all and parentConversationId are mutually exclusive: cannot specify both full listing and parent conversation filter',
+    )
+    assert.throws(
+      () => normalizeConversationListFilter({ topLevelOnly: true, parentConversationId: 1 }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'validation_error' &&
+        err.status === 400 &&
+        err.message === 'topLevelOnly and parentConversationId are mutually exclusive',
+    )
+    assert.throws(
+      () => normalizeConversationListFilter({ topLevelOnly: true, all: true }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'validation_error' &&
+        err.status === 400 &&
+        err.message === 'topLevelOnly and all are mutually exclusive',
+    )
+  })
 })

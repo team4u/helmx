@@ -24,7 +24,7 @@ Use this skill whenever the user asks to search past conversations, recall prior
 
 Inside Agent turns, call structured internal actions via \`run_action\` instead of shelling out to \`helmx\` in \`bash\`:
 - \`run_action\` enforces strict JSON Schema validation, returns structured JSON directly, and applies built-in ownership and self-mutation safety guards.
-- Discover all reachable core actions live: \`run_action({ list: true, pluginId: "core:conversations" })\` (or \`pluginId: "core:"\` / \`pluginId: "builtin:"\`, optionally narrowed with \`query\`).
+- Discover all reachable core actions live: \`run_action({ discover: true, pluginId: "core:conversations" })\` (or \`pluginId: "core:"\` / \`pluginId: "builtin:"\`, optionally narrowed with \`query\`).
 - Inspect the exact \`inputSchema\` / \`outputSchema\` of any action without side effects: \`run_action({ actionId: "core:conversations.<id>", describe: true })\`.
 
 ## Recommended Conversation Recall Workflow (\`search -> get -> entry\`)
