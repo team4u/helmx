@@ -6,6 +6,7 @@
  */
 
 export const PORT_FORWARD_PLUGIN_ID = 'builtin:port-forward' as const
+export const PORT_FORWARD_SKILL_ID = 'port-forward' as const
 export const PORT_FORWARD_SCREEN_ID = 'main' as const
 export const PORT_FORWARD_RULES_DOC = 'rules' as const
 export const PORT_FORWARD_RUNTIME_DOC = 'runtime' as const

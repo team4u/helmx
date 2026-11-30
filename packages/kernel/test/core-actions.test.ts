@@ -193,10 +193,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       )
 
       // run_action({ list: true, pluginId: 'core:' }) discovers reachable actions in top-level human session #1,
-      // surfaces `cli: 'helmx ...'`, and omits `core:asks.answer` and `core:skills.{list,catalog,read}`.
+      // returns compact summaries without redundant cli/pluginId fields, and omits `core:asks.answer` and `core:skills.{list,catalog,read}`.
       const listed = await invokeRunActionTool(kernel, { list: true, pluginId: 'core:' }, 1)
       assert.equal(listed.isError, undefined)
-      const items = JSON.parse(listed.text) as Array<{ actionId: string; cli?: string; idempotent?: boolean }>
+      const items = JSON.parse(listed.text) as Array<{ actionId: string; idempotent?: boolean; parameterSummary: string }>
       const listedIds = new Set(items.map((i) => i.actionId))
       assert.ok(listedIds.has('core:conversations.search'))
       assert.ok(listedIds.has('core:profiles.list'))
@@ -205,10 +205,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.ok(listedIds.has('core:nodes.endpoints'), 'core:nodes.endpoints should be discoverable and idempotent')
       assert.ok(listedIds.has('core:nodes.remove'), 'top-level human session should see host-governance mutations')
       const defaultGetMeta = items.find((i) => i.actionId === 'core:models.default_get')!
-      assert.equal(defaultGetMeta.cli, 'helmx models default')
       assert.equal(defaultGetMeta.idempotent, true)
+      assert.equal(Object.hasOwn(defaultGetMeta, 'cli'), false)
       const endpointsMeta = items.find((i) => i.actionId === 'core:nodes.endpoints')!
-      assert.equal(endpointsMeta.cli, 'helmx nodes endpoints')
       assert.equal(endpointsMeta.idempotent, true)
       assert.equal(listedIds.has('core:asks.answer'), false, 'core:asks.answer must be hidden in any session')
       assert.equal(listedIds.has('core:skills.list'), false, 'core:skills.list must be hidden in any session')
@@ -216,10 +215,14 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(listedIds.has('core:skills.read'), false, 'core:skills.read must be hidden in any session')
 
       const searchMeta = items.find((i) => i.actionId === 'core:conversations.search')!
-      assert.equal(searchMeta.cli, 'helmx search')
       assert.equal(searchMeta.idempotent, true)
 
-      // run_action describe returns full schema for in-scope core action, and rejects out-of-scope core:skills.read.
+      const queried = await invokeRunActionTool(kernel, { list: true, pluginId: 'core:', query: 'endpoints' }, 1)
+      assert.equal(queried.isError, undefined)
+      const queriedItems = JSON.parse(queried.text) as Array<{ actionId: string }>
+      assert.deepEqual(queriedItems.map((i) => i.actionId), ['core:nodes.endpoints'])
+
+      // run_action describe returns full schema + cli metadata for in-scope core action, and rejects out-of-scope core:skills.read.
       const descOk = await invokeRunActionTool(
         kernel,
         { describe: true, actionId: 'core:conversations.search' },
@@ -229,6 +232,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       const manifest = JSON.parse(descOk.text) as ActionManifest
       assert.equal(manifest.pluginId, 'core:conversations')
       assert.equal(manifest.id, 'search')
+      assert.deepEqual(manifest.cli?.command, ['search'])
       assert.ok((manifest.inputSchema.properties as Record<string, unknown>)['maxPerConversation'])
 
       const descBlocked = await invokeRunActionTool(

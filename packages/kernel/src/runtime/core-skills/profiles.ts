@@ -24,7 +24,7 @@ Use this skill whenever the user asks to inspect, create, update, or delete role
 
 Inside Agent turns, call structured internal actions via \`run_action\` instead of shelling out to \`helmx\` in \`bash\`:
 - \`run_action\` enforces strict JSON Schema validation and returns structured JSON directly.
-- Discover all reachable Profile actions live: \`run_action({ list: true, pluginId: "core:profiles" })\` (or \`pluginId: "core:"\` for all core domains).
+- Discover all reachable Profile actions live: \`run_action({ list: true, pluginId: "core:profiles" })\` (or \`pluginId: "core:"\` / \`query\` keyword filtering).
 - Inspect the exact \`inputSchema\` / \`outputSchema\` of any action without side effects: \`run_action({ actionId: "core:profiles.<id>", describe: true })\`.
 
 ## Profile Management Actions (\`core:profiles.*\`)

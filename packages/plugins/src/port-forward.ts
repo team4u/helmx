@@ -12,7 +12,7 @@ import {
   type PluginSearchItem,
   type PluginSearchProvider,
 } from '@helmx/protocol'
-import { resolvePluginClientAssets } from './asset-paths.js'
+import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { compactOneLine, rankSearchCandidates } from './search-utils.js'
 import {
   DELETE_OUTPUT_SCHEMA,
@@ -24,6 +24,7 @@ import {
   PORT_FORWARD_RULES_DOC,
   PORT_FORWARD_RUNTIME_DOC,
   PORT_FORWARD_SCREEN_ID,
+  PORT_FORWARD_SKILL_ID,
   RESERVED_HUB_PORTS,
   STOP_ALL_OUTPUT_SCHEMA,
   type PortForwardListenerState,
@@ -52,6 +53,7 @@ export {
   PORT_FORWARD_RULES_DOC,
   PORT_FORWARD_RUNTIME_DOC,
   PORT_FORWARD_SCREEN_ID,
+  PORT_FORWARD_SKILL_ID,
   RESERVED_HUB_PORTS,
   type PortForwardListenerState,
   type PortForwardPluginConfig,
@@ -60,6 +62,15 @@ export {
   type PortForwardRuntimeDoc,
   type PortForwardRuntimeEntry,
   type PortForwardViewItem,
+}
+
+function readPortForwardSkillAsset() {
+  return loadManagedSkillAsset({
+    pluginId: PORT_FORWARD_PLUGIN_ID,
+    skillId: PORT_FORWARD_SKILL_ID,
+    relativeDir: 'port-forward/skill',
+    missingErrorCode: 'port_forward_skill_missing',
+  })
 }
 
 export function createPortForwardPlugin(): PluginDefinition {
@@ -172,7 +183,9 @@ export function createPortForwardPlugin(): PluginDefinition {
           manager.resetForStart()
           cachedRules = sanitizeRulesDoc(rulesDoc.get()).items
         },
-        start() {},
+        async start() {
+          await ctx.host.skills.ensureSkill(readPortForwardSkillAsset())
+        },
         async reconcile() {
           await manager.reconcile()
         },

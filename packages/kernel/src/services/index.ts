@@ -40,6 +40,7 @@ export {
 
 export {
   SkillService,
+  MAX_SKILL_FILE_BYTES,
   parseSkillFrontmatter,
   assertSkillId,
   defaultExternalSkillRoots,

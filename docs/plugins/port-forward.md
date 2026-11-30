@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-默认启用、可按需停用。停用后管理页、设置面板、节点详情插槽、`helmx port-forward` 命令与 Omnibox 检索即时消失；存在运行中的监听时停用返回 `409 plugin_in_use`（占用项列出每条活跃规则），`--force` 停用会在停止窗口内关闭全部监听与隧道。重新启用后按持久化的 `enabled` 标志自动恢复监听。
+默认启用、可按需停用。停用后管理页、设置面板、节点详情插槽、`helmx port-forward` 命令、Omnibox 检索与受管技能 `port-forward` 即时消失；存在运行中的监听时停用返回 `409 plugin_in_use`（占用项列出每条活跃规则），`--force` 停用会在停止窗口内关闭全部监听与隧道。重新启用后按持久化的 `enabled` 标志自动恢复监听。
 
 ## 与 `helmx nodes forward` 的分工
 

@@ -1,11 +1,12 @@
 /**
  * Kernel-owned core managed skills (`managedByPlugin: core:*`) and startup bootstrapper.
  *
- * All four host/domain manuals live directly in `@helmx/kernel`:
+ * All five host/domain manuals live directly in `@helmx/kernel`:
  * - `helmx-cli` -> `core:host`
  * - `app-builder` -> `core:plugins`
  * - `conversations` -> `core:conversations`
  * - `profiles` -> `core:profiles`
+ * - `nodes` -> `core:nodes`
  *
  * Bootstrapped during `KernelRuntime.initialize()` before plugin activation so kernel-owned skill
  * directories already carry `core:*` ownership on disk before active plugin owner reconciliation runs.
@@ -38,6 +39,12 @@ import {
   HELMX_UI_HIG_PATTERNS_MD,
 } from './ui-hig.js'
 import {
+  NODES_SKILL_ASSET,
+  NODES_SKILL_ID,
+  NODES_SKILL_MD,
+  NODES_SKILL_OWNER,
+} from './nodes.js'
+import {
   PROFILES_SKILL_ASSET,
   PROFILES_SKILL_ID,
   PROFILES_SKILL_MD,
@@ -63,6 +70,10 @@ export {
   CONVERSATIONS_SKILL_OWNER,
   CONVERSATIONS_SKILL_ASSET,
   CONVERSATIONS_SKILL_MD,
+  NODES_SKILL_ID,
+  NODES_SKILL_OWNER,
+  NODES_SKILL_ASSET,
+  NODES_SKILL_MD,
   PROFILES_SKILL_ID,
   PROFILES_SKILL_OWNER,
   PROFILES_SKILL_ASSET,
@@ -79,6 +90,7 @@ export const CORE_MANAGED_SKILLS: readonly CoreManagedSkillEntry[] = [
   { owner: APP_BUILDER_SKILL_OWNER, asset: APP_BUILDER_SKILL_ASSET },
   { owner: CONVERSATIONS_SKILL_OWNER, asset: CONVERSATIONS_SKILL_ASSET },
   { owner: PROFILES_SKILL_OWNER, asset: PROFILES_SKILL_ASSET },
+  { owner: NODES_SKILL_OWNER, asset: NODES_SKILL_ASSET },
 ]
 
 /**

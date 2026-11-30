@@ -238,6 +238,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         outputSchema: { type: 'object' },
         exposeAsTool: true,
+        toolName: 'alpha_tool',
         exposeToPrompt: false,
         cli: { hidden: true },
       },
@@ -367,7 +368,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
       }>
     }
 
-    // 1. list: true returns deterministically sorted public in-scope actions (including exposeToPrompt: false) and redacts text.
+    // 1. list: true returns deterministically sorted compact public in-scope actions (including exposeToPrompt: false) and redacts text.
     const listedRes = await runActionTool.execute({ list: true }, { conversationId: 1 }, {})
     assert.equal(listedRes.isError, undefined)
     assert.equal(invokeCount, 0, 'list mode must never invoke action handlers')
@@ -386,70 +387,48 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     )
     assert.deepEqual(items[4], {
       actionId: 'core:conversations.search',
-      pluginId: 'core:conversations',
-      id: 'search',
       description: 'Search conversations',
       parameterSummary: 'q: string(required)',
-      cli: 'helmx search',
       idempotent: true,
-      exposeAsTool: false,
     })
     assert.deepEqual(items[5], {
       actionId: 'core:profiles.list',
-      pluginId: 'core:profiles',
-      id: 'list',
       description: 'List profiles',
       parameterSummary: '(no parameters)',
-      cli: 'helmx profiles list',
       idempotent: true,
-      exposeAsTool: false,
     })
     assert.deepEqual(items[6], {
       actionId: 'core:profiles.no_cli_hidden',
-      pluginId: 'core:profiles',
-      id: 'no_cli_hidden',
       description: 'Hidden CLI core action',
       parameterSummary: '(no parameters)',
-      exposeAsTool: false,
     })
-    assert.equal(Object.hasOwn(items[6]!, 'cli'), false, 'hidden core:* action must omit cli field')
+    assert.equal(Object.hasOwn(items[6]!, 'cli'), false, 'compact list items must omit cli field')
     assert.deepEqual(items[0], {
       actionId: 'builtin:alpha.normal',
-      pluginId: 'builtin:alpha',
-      id: 'normal',
       description: 'Normal public action',
       parameterSummary: 'q: string(optional)',
-      cli: 'helmx alpha normal',
-      exposeAsTool: false,
     })
+    assert.equal(Object.hasOwn(items[0]!, 'pluginId'), false)
+    assert.equal(Object.hasOwn(items[0]!, 'id'), false)
+    assert.equal(Object.hasOwn(items[0]!, 'exposeAsTool'), false)
+    assert.equal(Object.hasOwn(items[0]!, 'toolName'), false)
     assert.deepEqual(items[1], {
       actionId: 'builtin:alpha.tool_action',
-      pluginId: 'builtin:alpha',
-      id: 'tool_action',
       description: 'Direct tool action',
       parameterSummary: '(no parameters)',
-      exposeAsTool: true,
+      toolName: 'alpha_tool',
     })
-    assert.equal(Object.hasOwn(items[1]!, 'cli'), false, 'cli.hidden actions must omit cli field')
     assert.equal(Object.hasOwn(items[1]!, 'idempotent'), false, 'non-idempotent actions must omit idempotent field')
     assert.deepEqual(items[2], {
       actionId: 'builtin:triggers.webhook_update',
-      pluginId: 'builtin:triggers',
-      id: 'webhook_update',
       description: 'Update webhook metadata',
       parameterSummary: 'id: string(required)',
-      cli: 'helmx webhook update',
-      exposeAsTool: false,
     })
     assert.deepEqual(items[3], {
       actionId: 'builtin:zeta.inspect',
-      pluginId: 'builtin:zeta',
-      id: 'inspect',
       description: 'Inspect zeta with [REDACTED]',
       parameterSummary: 'id: string(required), verbose: boolean(optional)',
-      cli: 'helmx zeta inspect-item',
       idempotent: true,
-      exposeAsTool: false,
     })
 
     // 2. Scope updates are respected (alpha tag unlocks builtin:scoped.alpha_only; conversationIds: [] stays blocked).
@@ -458,7 +437,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.ok(withAlpha.some((item) => item['actionId'] === 'builtin:scoped.alpha_only'))
     assert.ok(!withAlpha.some((item) => item['actionId'] === 'builtin:triggers.webhook_create'))
 
-    // 3. Exact pluginId filter & namespace prefix filter (`core:` / `builtin:`).
+    // 3. Exact pluginId filter, namespace prefix filter (`core:` / `builtin:`), and case-insensitive `query` filter.
     const triggersOnly = await runActionTool.execute({ list: true, pluginId: 'builtin:triggers' }, { conversationId: 1 }, {})
     assert.equal(triggersOnly.isError, undefined)
     assert.deepEqual(
@@ -487,10 +466,33 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.equal(missingPlugin.isError, undefined)
     assert.deepEqual(JSON.parse(missingPlugin.output[0]!.text), [])
 
+    const queryByActionOrDesc = await runActionTool.execute({ list: true, query: 'WEBHOOK' }, { conversationId: 1 }, {})
+    assert.equal(queryByActionOrDesc.isError, undefined)
+    assert.deepEqual(
+      (JSON.parse(queryByActionOrDesc.output[0]!.text) as Array<Record<string, unknown>>).map((i) => i['actionId']),
+      ['builtin:triggers.webhook_update'],
+    )
+    const queryWithPrefix = await runActionTool.execute(
+      { list: true, pluginId: 'core:', query: 'profile' },
+      { conversationId: 1 },
+      {},
+    )
+    assert.equal(queryWithPrefix.isError, undefined)
+    assert.deepEqual(
+      (JSON.parse(queryWithPrefix.output[0]!.text) as Array<Record<string, unknown>>).map((i) => i['actionId']),
+      ['core:profiles.list', 'core:profiles.no_cli_hidden'],
+    )
+    const queryByToolName = await runActionTool.execute({ list: true, query: 'alpha_tool' }, { conversationId: 1 }, {})
+    assert.equal(queryByToolName.isError, undefined)
+    assert.deepEqual(
+      (JSON.parse(queryByToolName.output[0]!.text) as Array<Record<string, unknown>>).map((i) => i['actionId']),
+      ['builtin:alpha.tool_action'],
+    )
+
     // 4. Disabled plugin (absent from listActions) disappears immediately.
     activeActions = activeActions.filter((m) => m.pluginId !== 'builtin:zeta')
     const afterDisable = JSON.parse((await runActionTool.execute({ list: true }, { conversationId: 1 }, {})).output[0]!.text) as Array<Record<string, unknown>>
-    assert.ok(!afterDisable.some((item) => item['pluginId'] === 'builtin:zeta'))
+    assert.ok(!afterDisable.some((item) => String(item['actionId']).startsWith('builtin:zeta.')))
 
     // 5. Mutual exclusion and malformed argument rejections (all isError: true).
     const invalidCalls: Array<{ args: Record<string, unknown>; expectSubstr: string }> = [
@@ -499,8 +501,12 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
       { args: { list: true, input: {} }, expectSubstr: 'input' },
       { args: { list: true, pluginId: '' }, expectSubstr: 'pluginId' },
       { args: { list: true, pluginId: '   ' }, expectSubstr: 'pluginId' },
+      { args: { list: true, query: '' }, expectSubstr: 'query' },
+      { args: { list: true, query: '   ' }, expectSubstr: 'query' },
       { args: { pluginId: 'builtin:alpha' }, expectSubstr: 'pluginId' },
+      { args: { query: 'foo' }, expectSubstr: 'query' },
       { args: { actionId: 'builtin:alpha.normal', pluginId: 'builtin:alpha' }, expectSubstr: 'pluginId' },
+      { args: { actionId: 'builtin:alpha.normal', query: 'foo' }, expectSubstr: 'query' },
       { args: {}, expectSubstr: 'missing actionId' },
       { args: { list: false }, expectSubstr: 'missing actionId' },
       { args: { actionId: '' }, expectSubstr: 'missing actionId' },

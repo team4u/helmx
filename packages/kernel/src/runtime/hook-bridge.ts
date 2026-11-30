@@ -473,8 +473,8 @@ export class HookBridge {
   }
 }
 
-/** Tools whose own execution enforces bounded pagination/tail output and artifact spill directly. */
-const SELF_BOUNDED_OUTPUT_TOOLS: ReadonlySet<string> = new Set(['read', 'read_artifact', 'bash'])
+/** Tools whose own execution enforces bounded pagination/tail output or bounded asset size directly. */
+const SELF_BOUNDED_OUTPUT_TOOLS: ReadonlySet<string> = new Set(['read', 'read_artifact', 'bash', 'load_skill'])
 
 /** Unified outbound tool-result handling: bounded presentationMeta/structuredOutput guard + redaction + spill boundary. */
 export async function prepareToolResultWith(

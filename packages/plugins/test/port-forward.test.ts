@@ -17,7 +17,7 @@ import assert from 'node:assert/strict'
 import net from 'node:net'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, parseSkillFrontmatter, type PluginSkillAsset } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
@@ -25,6 +25,7 @@ import {
   PORT_FORWARD_PLUGIN_ID,
   PORT_FORWARD_RULES_DOC,
   PORT_FORWARD_RUNTIME_DOC,
+  PORT_FORWARD_SKILL_ID,
   createPortForwardPlugin,
 } from '../src/port-forward.js'
 import {
@@ -138,6 +139,7 @@ async function openPortForwardHost(opts: {
   const config = new MemoryConfigStore(opts.initialConfig)
   const onlineNodes = opts.onlineNodes ?? new Set(['local'])
   const baseFixture = createPluginHostBackendFixture()
+  const ensuredSkills: PluginSkillAsset[] = []
 
   const host = new PluginHost({
     buildProvider: createPluginBuildProvider(),
@@ -146,6 +148,12 @@ async function openPortForwardHost(opts: {
     config,
     host: {
       ...baseFixture,
+      skills: {
+        ...baseFixture.skills,
+        ensureSkill: async (asset) => {
+          ensuredSkills.push(structuredClone(asset))
+        },
+      },
       emitEvent: () => {},
       onEvent: () => () => {},
       redact: (text: string) => text.replace(/secret_token_123/g, '[REDACTED]'),
@@ -187,6 +195,7 @@ async function openPortForwardHost(opts: {
     docs,
     config,
     onlineNodes,
+    ensuredSkills,
     async start() {
       await host.register(createPortForwardPlugin(), { enabled: true })
       await host.start()
@@ -497,5 +506,28 @@ test('config policy: allowPublicBind enforces 403 default deny and permits non-l
   } finally {
     await env.close()
     await echo.close()
+  }
+})
+
+test('managed skill: builtin:port-forward bootstraps port-forward SKILL.md covering all public actions', TIMEOUT, async () => {
+  const env = await openPortForwardHost()
+  try {
+    await env.start()
+
+    const skill = env.ensuredSkills.find((s) => s.id === PORT_FORWARD_SKILL_ID)
+    assert.ok(skill !== undefined, 'builtin:port-forward must bootstrap port-forward skill on start()')
+    const fm = parseSkillFrontmatter(skill.skillMd)
+    assert.equal(fm.name, PORT_FORWARD_SKILL_ID)
+    assert.equal(fm.managedByPlugin, PORT_FORWARD_PLUGIN_ID)
+    assert.ok(fm.description.length > 0)
+
+    for (const actionId of ['list', 'create', 'update', 'delete', 'start', 'stop', 'stop_all', 'pause_runtime']) {
+      assert.ok(
+        skill.skillMd.includes(`${PORT_FORWARD_PLUGIN_ID}.${actionId}`),
+        `port-forward SKILL.md must document ${PORT_FORWARD_PLUGIN_ID}.${actionId}`,
+      )
+    }
+  } finally {
+    await env.close()
   }
 })

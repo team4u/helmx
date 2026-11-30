@@ -33,6 +33,9 @@ import {
 
 export type { SkillSummary }
 
+/** Hard upper bound (256 KiB) for reading a single skill file, matching `MAX_NODE_SKILL_FILE_BYTES`. */
+export const MAX_SKILL_FILE_BYTES = 256 * 1024
+
 // Re-export the shared skill contract so the kernel services entry keeps exposing it
 // (existing in-repo consumers import from '../services/index.js').
 export { assertSkillId, assertSafeSkillRelativePath, parseSkillFrontmatter } from '@helmx/protocol'
@@ -323,8 +326,25 @@ export class SkillService {
     if (!isWithin(targetReal, rootReal)) {
       throw new Error(`target escapes skill directory (realpath outside skillDir): ${rel}`)
     }
+    if (finalStat.size > MAX_SKILL_FILE_BYTES) {
+      throw new HelmxError(
+        'skill_file_too_large',
+        `skill file '${skillId}/${rel}' is ${finalStat.size} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`,
+        413,
+        { skillId, path: rel, size: finalStat.size, maxBytes: MAX_SKILL_FILE_BYTES },
+      )
+    }
     try {
-      return readFileSync(target, 'utf8')
+      const buf = readFileSync(target)
+      if (buf.byteLength > MAX_SKILL_FILE_BYTES) {
+        throw new HelmxError(
+          'skill_file_too_large',
+          `skill file '${skillId}/${rel}' is ${buf.byteLength} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`,
+          413,
+          { skillId, path: rel, size: buf.byteLength, maxBytes: MAX_SKILL_FILE_BYTES },
+        )
+      }
+      return buf.toString('utf8')
     } catch (err) {
       if ((err as { code?: string }).code === 'ENOENT') {
         throw new FileNotFoundError(target)

@@ -33,7 +33,7 @@ import type {
 } from '@helmx/protocol'
 import { descriptorSchemas, type CapabilityDescriptor, type CapabilitySchemas, type PluginHost } from '../plugins/index.js'
 import type { AskService } from './asks.js'
-import { actionCliCommand, compactActionSignature } from './action-prompts.js'
+import { compactActionSignature } from './action-prompts.js'
 import { createRunActionTool, type KernelToolHost } from './kernel-tools.js'
 import { actionToolResult, pluginToolResult } from './tools/tool-result-contract.js'
 import { throwIfToolAborted, type HelmxToolDeps } from './tool-deps.js'
@@ -224,12 +224,13 @@ export class RuntimeToolRegistry {
         }
         return manifest
       },
-      listPluginActions: async (context: { conversationId: number; pluginId?: string }) => {
+      listPluginActions: async (context: { conversationId: number; pluginId?: string; query?: string }) => {
         const host = getPluginHost()
         if (!host) throw new HelmxError('runtime_not_initialized', 'plugin host not initialized', 503)
         const conversation = getConversation(context.conversationId)
         const filterPluginId = context.pluginId
         const isPrefixFilter = filterPluginId !== undefined && filterPluginId.endsWith(':')
+        const normalizedQuery = context.query?.trim().toLowerCase()
         return host
           .listActions()
           .filter((manifest) => {
@@ -240,24 +241,23 @@ export class RuntimeToolRegistry {
                 : manifest.pluginId === filterPluginId
               if (!matched) return false
             }
-            return matchesConversationScope(manifest.scope, conversation)
+            if (!matchesConversationScope(manifest.scope, conversation)) return false
+            if (normalizedQuery !== undefined && normalizedQuery.length > 0) {
+              const haystack = `${manifest.pluginId}.${manifest.id}\n${manifest.toolName ?? ''}\n${manifest.description}`.toLowerCase()
+              if (!haystack.includes(normalizedQuery)) return false
+            }
+            return true
           })
           .sort((a, b) =>
             a.pluginId < b.pluginId ? -1 : a.pluginId > b.pluginId ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
           )
-          .map((m) => {
-            const cli = actionCliCommand(m)
-            return {
-              actionId: `${m.pluginId}.${m.id}`,
-              pluginId: m.pluginId,
-              id: m.id,
-              description: m.description,
-              parameterSummary: compactActionSignature(m.inputSchema),
-              ...(cli !== undefined ? { cli } : {}),
-              ...(m.idempotent ? { idempotent: true as const } : {}),
-              exposeAsTool: m.exposeAsTool === true,
-            }
-          })
+          .map((m) => ({
+            actionId: `${m.pluginId}.${m.id}`,
+            description: m.description.replaceAll(/\s+/g, ' ').trim(),
+            parameterSummary: compactActionSignature(m.inputSchema),
+            ...(m.idempotent ? { idempotent: true as const } : {}),
+            ...(m.exposeAsTool === true && m.toolName !== undefined ? { toolName: m.toolName } : {}),
+          }))
       },
       redact: (text: string) => redact(text),
     }

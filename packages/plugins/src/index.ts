@@ -94,6 +94,7 @@ export {
   PORT_FORWARD_RULES_DOC,
   PORT_FORWARD_RUNTIME_DOC,
   PORT_FORWARD_SCREEN_ID,
+  PORT_FORWARD_SKILL_ID,
   RESERVED_HUB_PORTS,
   type PortForwardListenerState,
   type PortForwardPluginConfig,

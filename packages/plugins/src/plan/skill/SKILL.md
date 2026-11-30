@@ -20,7 +20,7 @@ While `mode === "planning"`, `before_turn` enforces a strict tool whitelist of *
 1. **`bash` & `run_action` (model-level read-only planning constraints)**:
    - Native `bash` and `run_action` remain available during planning under model-level read-only constraints (no static shell validator).
    - Use `bash` strictly for read-only inspection, builds, typechecks, and tests (e.g. `rg`, `git status`/`log`/`diff`, test/build checks) — never modify workspace files, redirect output into files, create commits, or mutate external/host state.
-   - Use `run_action` strictly for read-only queries (`describe: true`, `list`, `get`, and read-only status/inspection actions such as `builtin:plan.get`, `core:models.list`, `builtin:tiers.list`) — never invoke state-mutating actions during planning, and never shell out to `helmx` via `bash`.
+   - Use `run_action` strictly for read-only queries (`describe: true`, `list`, `get`, and read-only status/inspection actions such as `builtin:plan.get`, `core:models.list`, `core:conversations.list`) — never invoke state-mutating actions during planning, and never shell out to `helmx` via `bash`.
 2. **`ask_user({ title?, questions })`**:
    - Kernel built-in structured prompt tool (available in both normal and planning modes for top-level human conversations) to ask `1–4` clarifying questions (`single_select`, `multi_select`, `text`, or `confirm`).
    - Resolve blocking ambiguity in requirements, scope, or architecture tradeoffs via `ask_user` before calling `plan_propose` rather than leaving open questions inside the plan; for minor details, state your recommended default clearly under `User Review Required`.

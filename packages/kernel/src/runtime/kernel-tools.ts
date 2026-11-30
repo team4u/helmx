@@ -12,13 +12,11 @@ import { safeResultText, type ActionManifest } from '@helmx/protocol'
 /** Compact public action summary returned by `run_action({ list: true })`. */
 export interface ListedPluginAction {
   actionId: string
-  pluginId: string
-  id: string
   description: string
   parameterSummary: string
-  cli?: string
   idempotent?: true
-  exposeAsTool: boolean
+  /** Present only when the action is also exposed directly as a standalone model tool (`exposeAsTool`). */
+  toolName?: string
 }
 
 /** Host capability port for kernel tools. */
@@ -42,11 +40,11 @@ export interface KernelToolHost {
   ): Promise<ActionManifest>
   /**
    * Read-only discovery of reachable public plugin and core actions (`run_action` `list: true` mode):
-   * filters active plugins and `core:*` owners by `public` visibility, conversation scope, and optional
+   * filters active plugins and `core:*` owners by `public` visibility, conversation scope, optional
    * `pluginId` (exact match, or namespace prefix when ending with `:`, e.g. `"core:"` / `"builtin:"`),
-   * including actions with `exposeToPrompt: false`.
+   * and optional case-insensitive `query` substring, including actions with `exposeToPrompt: false`.
    */
-  listPluginActions(context: { conversationId: number; pluginId?: string }): Promise<ListedPluginAction[]>
+  listPluginActions(context: { conversationId: number; pluginId?: string; query?: string }): Promise<ListedPluginAction[]>
   /** Outbound text redaction (managed tokens / stash plaintexts). */
   redact(text: string): string
 }
@@ -57,6 +55,7 @@ const runActionParameters = obj({
   describe: opt(bool({ description: 'Return full input/outputSchema without executing' })),
   list: opt(bool({ description: 'List reachable public actions without executing' })),
   pluginId: opt(str({ description: 'Filter for list:true (exact ID or prefix ending with ":")' })),
+  query: opt(str({ description: 'Optional case-insensitive substring filter for list:true (matches actionId, toolName, or description)' })),
 })
 
 /** `run_action` meta-tool: discover (`list`), inspect (`describe`), or invoke plugin/core actions on demand. */
@@ -64,7 +63,7 @@ export function createRunActionTool(host: KernelToolHost): ToolRegistration<type
   return defineTool({
     name: 'run_action',
     description:
-      'Discover, inspect, or invoke core:* and plugin actions. Always prefer run_action over shelling out to helmx CLI in bash whenever an action exists. Set list: true (optionally filtered by pluginId) to discover actions, describe: true with actionId to read full schemas, or pass actionId + input to execute.',
+      'Discover, inspect, or invoke core:* and plugin actions. Always prefer run_action over shelling out to helmx CLI in bash whenever an action exists. When no skill in <available_skills> covers a Helmx host or plugin capability, call run_action({ list: true, query? }) or run_action({ list: true, pluginId? }) to discover available actions before falling back to bash; use describe: true with actionId to read full schemas, or pass actionId + input to execute.',
     parameters: runActionParameters,
     async execute(args, api: ToolExecutionApi, context: Context) {
       if (args.list === true) {
@@ -92,13 +91,23 @@ export function createRunActionTool(host: KernelToolHost): ToolRegistration<type
             isError: true,
           }
         }
+        if (args.query !== undefined && args.query.trim() === '') {
+          return {
+            output: [{ type: 'text', text: 'run_action_failed: query must be a non-empty string when provided' }],
+            isError: true,
+          }
+        }
         try {
+          const trimmedQuery = args.query !== undefined ? args.query.trim() : undefined
           const actions = await host.listPluginActions({
             conversationId: api.conversationId,
             ...(args.pluginId !== undefined ? { pluginId: args.pluginId } : {}),
+            ...(trimmedQuery !== undefined ? { query: trimmedQuery } : {}),
           })
+          const serialized =
+            actions.length === 0 ? '[]' : `[\n${actions.map((item) => JSON.stringify(item)).join(',\n')}\n]`
           return {
-            output: [{ type: 'text', text: host.redact(JSON.stringify(actions, null, 2)) }],
+            output: [{ type: 'text', text: host.redact(serialized) }],
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
@@ -112,6 +121,12 @@ export function createRunActionTool(host: KernelToolHost): ToolRegistration<type
       if (args.pluginId !== undefined) {
         return {
           output: [{ type: 'text', text: 'run_action_failed: pluginId is only valid when list: true' }],
+          isError: true,
+        }
+      }
+      if (args.query !== undefined) {
+        return {
+          output: [{ type: 'text', text: 'run_action_failed: query is only valid when list: true' }],
           isError: true,
         }
       }

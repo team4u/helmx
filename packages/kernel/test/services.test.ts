@@ -41,6 +41,10 @@ import {
   HELMX_CLI_UI_HIG_MD,
   HELMX_UI_HIG_BODY_MD,
   HELMX_UI_HIG_PATTERNS_MD,
+  NODES_SKILL_ASSET,
+  NODES_SKILL_ID,
+  NODES_SKILL_MD,
+  NODES_SKILL_OWNER,
   PROFILES_SKILL_ASSET,
   PROFILES_SKILL_ID,
   PROFILES_SKILL_MD,
@@ -67,6 +71,7 @@ import {
   type ProviderConfig,
   SecretStash,
   SkillService,
+  MAX_SKILL_FILE_BYTES,
   atomicWriteFile,
   atomicWriteJson,
   ensureDataDir,
@@ -447,10 +452,10 @@ test('helmx-cli skill assets stay synchronized with UI extensions and runtime ca
     'SKILL.md should document conversations create/compact and profiles flags',
   )
   assert.ok(
-    HELMX_CLI_SKILL_MD.includes('run_action({ list: true, pluginId?: "<pluginId>" })') &&
+    HELMX_CLI_SKILL_MD.includes('run_action({ list: true, pluginId?: "<pluginId>", query?: "<keyword>" })') &&
       HELMX_CLI_SKILL_MD.includes('pluginId: "core:"') &&
       HELMX_CLI_SKILL_MD.includes('pluginId: "builtin:"'),
-    'SKILL.md should document run_action list discovery with core:/builtin: prefix filters',
+    'SKILL.md should document run_action list discovery with core:/builtin: prefix and query filters',
   )
   assert.ok(
     HELMX_CLI_SKILL_MD.includes('helmx actions list --json') &&
@@ -465,15 +470,6 @@ test('helmx-cli skill assets stay synchronized with UI extensions and runtime ca
     'core:models.default_get',
     'core:models.default',
     'core:models.filter',
-    'core:nodes.list',
-    'core:nodes.endpoints',
-    'core:nodes.upgrade_check',
-    'core:nodes.upgrade',
-    'core:nodes.auto_upgrade_retry',
-    'core:nodes.remove',
-    'core:nodes.forwards',
-    'core:nodes.forward_inspect',
-    'core:nodes.forward_stop',
     'core:plugins.list',
     'core:plugins.config_catalog',
     'core:plugins.manifest',
@@ -672,7 +668,7 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
   }
 })
 
-test('core-skills: kernel-owned core skills declare core:* ownership, split conversations/profiles, and leave zero placeholders', { timeout: 60_000 }, () => {
+test('core-skills: kernel-owned core skills declare core:* ownership, split conversations/profiles/nodes, and leave zero placeholders', { timeout: 60_000 }, () => {
   assert.deepEqual(
     CORE_MANAGED_SKILLS.map((entry) => [entry.asset.id, entry.owner]),
     [
@@ -680,12 +676,14 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split conv
       [APP_BUILDER_SKILL_ID, APP_BUILDER_SKILL_OWNER],
       [CONVERSATIONS_SKILL_ID, CONVERSATIONS_SKILL_OWNER],
       [PROFILES_SKILL_ID, PROFILES_SKILL_OWNER],
+      [NODES_SKILL_ID, NODES_SKILL_OWNER],
     ],
   )
   assert.equal(HELMX_CLI_SKILL_OWNER, 'core:host')
   assert.equal(APP_BUILDER_SKILL_OWNER, 'core:plugins')
   assert.equal(CONVERSATIONS_SKILL_OWNER, 'core:conversations')
   assert.equal(PROFILES_SKILL_OWNER, 'core:profiles')
+  assert.equal(NODES_SKILL_OWNER, 'core:nodes')
   assert.ok(
     !CORE_MANAGED_SKILLS.some((entry) => entry.asset.id === 'profile'),
     'legacy combined profile skill id must be retired in favor of conversations + profiles',
@@ -732,6 +730,26 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split conv
   assert.ok(PROFILES_SKILL_MD.includes('core:profiles.delete'))
   assert.ok(PROFILES_SKILL_MD.includes('restrictToCwd'))
   assert.ok(!PROFILES_SKILL_MD.includes('## Conversation Lifecycle Actions'))
+
+  // nodes split out under core:nodes
+  assert.equal(NODES_SKILL_ASSET.skillMd, NODES_SKILL_MD)
+  for (const nodeActionId of [
+    'core:nodes.list',
+    'core:nodes.endpoints',
+    'core:nodes.upgrade_check',
+    'core:nodes.upgrade',
+    'core:nodes.auto_upgrade_retry',
+    'core:nodes.remove',
+    'core:nodes.forwards',
+    'core:nodes.forward_inspect',
+    'core:nodes.forward_stop',
+  ]) {
+    assert.ok(NODES_SKILL_MD.includes(nodeActionId), `nodes SKILL.md must document ${nodeActionId}`)
+  }
+  assert.ok(NODES_SKILL_MD.includes('helmx nodes issue'))
+  assert.ok(NODES_SKILL_MD.includes('helmx nodes forward'))
+  assert.ok(NODES_SKILL_MD.includes('helmx env exec'))
+  assert.ok(NODES_SKILL_MD.includes('409 node_offline'))
 })
 
 test('skills: ensureSkill managed overrides — bootstrap, restore source on restart, fill missing files, reject symlink targets, enforce read-only', { timeout: 60_000 }, async () => {
@@ -824,6 +842,21 @@ test('skills: ensureSkill managed overrides — bootstrap, restore source on res
     /path traversal|illegal/,
   )
   assert.ok(!existsSync(join(dataDir, 'skills', 'ok-id')), 'invalid reference must not leave partial asset')
+})
+
+test('skills: readFile rejects skill files exceeding MAX_SKILL_FILE_BYTES with 413 skill_file_too_large', { timeout: 60_000 }, async () => {
+  const dataDir = await freshDataDir()
+  await ensureDataDir(dataDir)
+  const skills = new SkillService(dataDir)
+  const bigDir = join(dataDir, 'skills', 'too-big')
+  await mkdir(join(bigDir, 'references'), { recursive: true })
+  await writeFile(join(bigDir, 'SKILL.md'), '---\nname: too-big\ndescription: too big\n---\nbody\n')
+  await writeFile(join(bigDir, 'references', 'huge.md'), 'x'.repeat(MAX_SKILL_FILE_BYTES + 1))
+
+  await assert.rejects(
+    () => skills.readFile('too-big', 'references/huge.md'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_file_too_large' && err.status === 413,
+  )
 })
 
 test('skills: user-authored skills are unaffected by managed overrides (ensureSkill untouched, writeFile permitted)', { timeout: 60_000 }, async () => {
@@ -1023,6 +1056,7 @@ test('skills: bootstrapCoreSkills and reconcileManagedOwners retire zero-skill a
   assert.equal(parseSkillFrontmatter(await skills.readFile('app-builder')).managedByPlugin, 'core:plugins')
   assert.equal(parseSkillFrontmatter(await skills.readFile('conversations')).managedByPlugin, 'core:conversations')
   assert.equal(parseSkillFrontmatter(await skills.readFile('profiles')).managedByPlugin, 'core:profiles')
+  assert.equal(parseSkillFrontmatter(await skills.readFile('nodes')).managedByPlugin, 'core:nodes')
   assert.ok(existsSync(join(dataDir, 'skills', 'triggers', 'SKILL.md')), 'disabled plugin skill dir must be preserved')
   assert.ok(existsSync(join(dataDir, 'skills', 'user-custom', 'SKILL.md')), 'user-authored skill must be preserved')
   assert.ok(existsSync(join(dataDir, 'skills', 'broken-fm', 'SKILL.md')), 'unparseable frontmatter dir must not be deleted')
@@ -1063,6 +1097,7 @@ test('runtime: startup bootstraps core:* skills, retires active zero-skill built
     assert.equal(afterOpen.find((s) => s.id === 'app-builder')?.managedByPlugin, 'core:plugins')
     assert.equal(afterOpen.find((s) => s.id === 'conversations')?.managedByPlugin, 'core:conversations')
     assert.equal(afterOpen.find((s) => s.id === 'profiles')?.managedByPlugin, 'core:profiles')
+    assert.equal(afterOpen.find((s) => s.id === 'nodes')?.managedByPlugin, 'core:nodes')
     await assert.rejects(
       () => kernel.skills.writeFile('conversations', 'SKILL.md', 'tamper'),
       (err: unknown) => err instanceof HelmxError && err.code === 'managed_skill_readonly' && err.status === 403,

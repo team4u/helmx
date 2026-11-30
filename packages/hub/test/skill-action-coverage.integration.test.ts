@@ -1,0 +1,368 @@
+/**
+ * Contract-driven gate for Skill-First action coverage, anti-phantom boundaries,
+ * byte-size budgets, and zero-spill live discovery/skill loading (`run_action` / `load_skill`).
+ */
+import {
+  fauxAssistantMessage,
+  fauxToolCall,
+  type FauxResponseStep,
+} from '@earendil-works/pi-ai/providers/faux'
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
+
+const TIMEOUT = { timeout: 60_000 } as const
+
+/**
+ * Public conversation-reachable actions intentionally driven by UI/CLI or dedicated tools
+ * rather than advertised in a managed skill's Level-1 `SKILL.md` (every entry requires a concrete rationale).
+ */
+const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
+  'builtin:changes.inspect_workspace':
+    'Web Changes panel / CLI primary consumer; agents inspect local git via bash or discover via run_action({ list: true, query: "workspace" })',
+  'builtin:changes.inspect_workspace_file':
+    'Web Changes panel / CLI primary consumer; agents inspect local git via bash or discover via run_action({ list: true, query: "workspace" })',
+  'builtin:steps.get':
+    'CLI/UI checklist query; agents drive the live checklist via the update_steps tool',
+  'builtin:steps.clear':
+    'CLI/UI checklist clear; agents clear the live checklist via update_steps({ steps: [] })',
+  'builtin:mentions.list_mentionable':
+    'Web @ composer completer / CLI query; agents receive <available_profiles> via before_turn',
+  'builtin:title.generate':
+    '/title slash command and auto-title hook; agents update titles directly via core:conversations.update',
+}
+
+/** Core domains intentionally covered by `core:host` (`helmx-cli`) rather than separate domain skills. */
+const CORE_HOST_DELEGATED_DOMAINS = new Set<string>([
+  'core:models',
+  'core:plugins',
+  'core:asks',
+])
+
+interface ExtractedToolResult {
+  toolName: string
+  isError: boolean
+  text: string
+}
+
+interface CapturedRequest {
+  sectionsById: Record<string, string | null>
+  toolResults: ExtractedToolResult[]
+}
+
+let env: HubTestEnv
+const captured: CapturedRequest[] = []
+
+before(async () => {
+  env = await openHubTestEnv({ prefix: 'helmx-skill-action-coverage-' })
+}, TIMEOUT)
+
+after(async () => {
+  await env?.close()
+}, TIMEOUT)
+
+function extractToolResultsFromMessages(messages: ReadonlyArray<unknown>): ExtractedToolResult[] {
+  const out: ExtractedToolResult[] = []
+  for (const raw of messages) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const msg = raw as {
+      role?: unknown
+      toolName?: unknown
+      isError?: unknown
+      content?: Array<{ type?: string; text?: string }>
+    }
+    if (msg.role !== 'toolResult' && msg.role !== 'tool') continue
+    const text = Array.isArray(msg.content)
+      ? msg.content
+          .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+          .map((b) => b.text as string)
+          .join('\n')
+      : typeof msg.content === 'string'
+        ? msg.content
+        : ''
+    out.push({
+      toolName: typeof msg.toolName === 'string' ? msg.toolName : '',
+      isError: msg.isError === true,
+      text,
+    })
+  }
+  return out
+}
+
+function capture(): FauxResponseStep {
+  return (context) => {
+    const sectionsById: Record<string, string | null> = {}
+    for (const message of context.messages as unknown as Array<Record<string, unknown>>) {
+      if (message['role'] !== 'system') continue
+      const sections = message['sections'] as Record<string, string | null> | undefined
+      if (sections === undefined) continue
+      for (const [key, value] of Object.entries(sections)) sectionsById[key] = value
+    }
+    captured.push({
+      sectionsById,
+      toolResults: extractToolResultsFromMessages(context.messages as unknown as ReadonlyArray<unknown>),
+    })
+    return fauxAssistantMessage('captured turn')
+  }
+}
+
+function toolCallStep(name: string, input: Record<string, unknown>): FauxResponseStep {
+  return () => fauxAssistantMessage([fauxToolCall(name, input as Record<string, never>)], { stopReason: 'toolUse' })
+}
+
+async function submitAndWait(convId: number, text: string): Promise<void> {
+  await env.kernel.conversations.submitInput(convId, text)
+  await env.kernel.conversations.waitForIdle(convId)
+}
+
+interface ManagedSkillDocs {
+  id: string
+  owner: string
+  skillMd: string
+  refTexts: string[]
+}
+
+async function loadManagedSkillDocs(): Promise<ManagedSkillDocs[]> {
+  const skills = await env.kernel.skills.list()
+  const managed: ManagedSkillDocs[] = []
+  for (const skill of skills) {
+    if (skill.managedByPlugin === undefined) continue
+    const skillMd = await env.kernel.skills.readFile(skill.id, 'SKILL.md')
+    const refTexts = await Promise.all(
+      skill.references.map((refPath) => env.kernel.skills.readFile(skill.id, refPath)),
+    )
+    managed.push({
+      id: skill.id,
+      owner: skill.managedByPlugin,
+      skillMd,
+      refTexts,
+    })
+  }
+  return managed
+}
+
+test('contract gate: every reachable hidden action is documented in same-owner SKILL.md (or allowlist) without 403/cross-plugin phantoms', TIMEOUT, async () => {
+  const allActions = env.kernel.plugins.listActions()
+  const managedDocs = await loadManagedSkillDocs()
+  const pluginDependencies = new Map<string, ReadonlySet<string>>(
+    env.kernel.plugins.list().map((plugin) => [plugin.id, new Set(plugin.dependencies ?? [])]),
+  )
+
+  const skillsByOwner = new Map<string, ManagedSkillDocs[]>()
+  for (const doc of managedDocs) {
+    const list = skillsByOwner.get(doc.owner)
+    if (list !== undefined) list.push(doc)
+    else skillsByOwner.set(doc.owner, [doc])
+  }
+
+  const seenPublicReachable = new Set<string>()
+  const forbiddenQualifiedIds: string[] = []
+
+  for (const manifest of allActions) {
+    const qualified = `${manifest.pluginId}.${manifest.id}`
+    if (manifest.visibility === 'ui' || manifest.visibility === 'internal') {
+      forbiddenQualifiedIds.push(qualified)
+      continue
+    }
+    if (Array.isArray(manifest.scope?.conversationIds) && manifest.scope.conversationIds.length === 0) {
+      continue
+    }
+    if (manifest.exposeToPrompt !== false) {
+      continue
+    }
+
+    seenPublicReachable.add(qualified)
+
+    if (Object.hasOwn(NON_AGENT_PUBLIC_ACTIONS, qualified)) {
+      assert.ok(
+        NON_AGENT_PUBLIC_ACTIONS[qualified]!.trim().length > 0,
+        `NON_AGENT_PUBLIC_ACTIONS["${qualified}"] must include a non-empty rationale`,
+      )
+      continue
+    }
+
+    const expectedOwner = CORE_HOST_DELEGATED_DOMAINS.has(manifest.pluginId)
+      ? 'core:host'
+      : manifest.pluginId
+    const ownerSkills = skillsByOwner.get(expectedOwner) ?? []
+    assert.ok(
+      ownerSkills.length > 0,
+      `Action "${qualified}" has no managed skill registered for owner "${expectedOwner}"`,
+    )
+
+    const tokenToMatch = manifest.exposeAsTool === true ? manifest.toolName : qualified
+    assert.ok(
+      typeof tokenToMatch === 'string' && tokenToMatch.length > 0,
+      `Action "${qualified}" missing resolvable token/toolName`,
+    )
+    assert.ok(
+      ownerSkills.some((skill) => skill.skillMd.includes(tokenToMatch)),
+      `Action "${qualified}" must be documented as "${tokenToMatch}" in Level-1 SKILL.md owned by "${expectedOwner}" (found skills: ${ownerSkills.map((s) => s.id).join(', ')})`,
+    )
+  }
+
+  // No stale allowlist entries
+  for (const allowlisted of Object.keys(NON_AGENT_PUBLIC_ACTIONS)) {
+    assert.ok(
+      seenPublicReachable.has(allowlisted),
+      `Stale NON_AGENT_PUBLIC_ACTIONS entry: "${allowlisted}" is no longer a reachable exposeToPrompt:false public action`,
+    )
+  }
+
+  // Reverse anti-403 lock: ui/internal qualified IDs must never appear in any managed SKILL.md
+  for (const forbidden of forbiddenQualifiedIds) {
+    for (const skill of managedDocs) {
+      assert.equal(
+        skill.skillMd.includes(forbidden),
+        false,
+        `Managed skill "${skill.id}" (${skill.owner}) must not reference non-callable action "${forbidden}"`,
+      )
+    }
+  }
+
+  // Reverse cross-plugin coupling lock: builtin:<owner> skills & references must not hardcode builtin:<other>.<action>
+  const builtinActionPrefixRe = /\b(builtin:[a-z0-9-]+)\./g
+  for (const skill of managedDocs) {
+    if (!skill.owner.startsWith('builtin:')) continue
+    const allowedDeps = pluginDependencies.get(skill.owner) ?? new Set<string>()
+    for (const text of [skill.skillMd, ...skill.refTexts]) {
+      for (const match of text.matchAll(builtinActionPrefixRe)) {
+        const targetPlugin = match[1]!
+        assert.ok(
+          targetPlugin === skill.owner || allowedDeps.has(targetPlugin),
+          `Plugin skill "${skill.id}" (${skill.owner}) hardcodes undeclared cross-plugin action prefix "${targetPlugin}."`,
+        )
+      }
+    }
+  }
+})
+
+test('byte budgets & zero-spill runtime: managed skills stay bounded; unfiltered run_action list & oversized references never spill', TIMEOUT, async () => {
+  const managedDocs = await loadManagedSkillDocs()
+  for (const skill of managedDocs) {
+    if (!skill.owner.startsWith('core:') && !skill.owner.startsWith('builtin:')) continue
+    const budget = skill.id === 'helmx-cli' ? 24 * 1024 : 16 * 1024
+    const bytes = Buffer.byteLength(skill.skillMd, 'utf8')
+    assert.ok(
+      bytes < budget,
+      `Managed skill "${skill.id}" (${skill.owner}) SKILL.md is ${bytes} bytes, exceeding < ${budget} byte budget`,
+    )
+  }
+
+  const expectedUiHig = await env.kernel.skills.readFile('helmx-cli', 'references/ui-hig.md')
+  assert.ok(Buffer.byteLength(expectedUiHig, 'utf8') > 32 * 1024, 'precondition: ui-hig.md exceeds 32 KiB spill threshold')
+
+  const conv = await env.kernel.conversations.createConversation({ title: 'zero-spill-discovery' })
+  captured.length = 0
+  env.faux.setResponses([
+    toolCallStep('run_action', { list: true }),
+    toolCallStep('run_action', { list: true, query: 'port-forward' }),
+    toolCallStep('load_skill', { skillId: 'helmx-cli', path: 'references/ui-hig.md' }),
+    capture(),
+  ])
+  await submitAndWait(conv.id, 'discover actions and load ui-hig reference')
+
+  const results = captured[0]!.toolResults
+  assert.equal(results.length, 3, 'expected 3 tool results in model context (list all, list query, load_skill)')
+
+  const [listAllRes, listFilteredRes, loadSkillRes] = results as [
+    ExtractedToolResult,
+    ExtractedToolResult,
+    ExtractedToolResult,
+  ]
+
+  // 1) Unfiltered run_action({ list: true }) stays well under 32 KiB spill threshold with compact single-shape items
+  assert.equal(listAllRes.toolName, 'run_action')
+  assert.equal(listAllRes.isError, false)
+  assert.equal(listAllRes.text.includes('[Artifact]'), false, 'unfiltered run_action list must not spill to artifact')
+  const listAllBytes = Buffer.byteLength(listAllRes.text, 'utf8')
+  assert.ok(listAllBytes < 28 * 1024, `unfiltered run_action list is ${listAllBytes} bytes, expected < 28 KiB`)
+  const listAllItems = JSON.parse(listAllRes.text) as Array<Record<string, unknown>>
+  assert.ok(Array.isArray(listAllItems))
+  assert.ok(listAllItems.some((item) => item['actionId'] === 'builtin:port-forward.create'))
+  assert.ok(listAllItems.some((item) => item['actionId'] === 'core:nodes.list'))
+  const cleanupEntry = listAllItems.find((item) => item['actionId'] === 'builtin:worktree.cleanup_worktree')
+  assert.ok(cleanupEntry !== undefined, 'cleanup_worktree must appear in list: true')
+  assert.equal(cleanupEntry['toolName'], 'cleanup_worktree')
+  for (const item of listAllItems) {
+    assert.equal(Object.hasOwn(item, 'pluginId'), false, 'compact list item must omit redundant pluginId')
+    assert.equal(Object.hasOwn(item, 'id'), false, 'compact list item must omit redundant id')
+    assert.equal(Object.hasOwn(item, 'cli'), false, 'compact list item must omit cli')
+    assert.equal(Object.hasOwn(item, 'exposeAsTool'), false, 'compact list item must omit boolean exposeAsTool')
+  }
+
+  // 2) Filtered query: 'port-forward' matches all 8 builtin:port-forward.* actions plus core:nodes.forward* sessions
+  assert.equal(listFilteredRes.toolName, 'run_action')
+  assert.equal(listFilteredRes.isError, false)
+  const filteredItems = JSON.parse(listFilteredRes.text) as Array<{ actionId: string }>
+  assert.deepEqual(
+    filteredItems.map((i) => i.actionId),
+    [
+      'builtin:port-forward.create',
+      'builtin:port-forward.delete',
+      'builtin:port-forward.list',
+      'builtin:port-forward.pause_runtime',
+      'builtin:port-forward.start',
+      'builtin:port-forward.stop',
+      'builtin:port-forward.stop_all',
+      'builtin:port-forward.update',
+      'core:nodes.forward_inspect',
+      'core:nodes.forward_stop',
+      'core:nodes.forwards',
+    ],
+  )
+
+  // 3) Oversized reference via load_skill (> 32 KiB) returns verbatim to model context without spill truncation
+  assert.equal(loadSkillRes.toolName, 'load_skill')
+  assert.equal(loadSkillRes.isError, false)
+  assert.ok(Buffer.byteLength(loadSkillRes.text, 'utf8') > 32 * 1024)
+  assert.equal(loadSkillRes.text.includes('[Artifact]'), false, 'load_skill must not spill ui-hig.md')
+  assert.equal(loadSkillRes.text.includes('output too long, truncated'), false)
+  assert.equal(loadSkillRes.text, expectedUiHig)
+})
+
+test('lifecycle: builtin:port-forward skill appears in <available_skills> and disappears cleanly on disable', TIMEOUT, async () => {
+  const conv = await env.kernel.conversations.createConversation({ title: 'port-forward-skill-lifecycle' })
+  try {
+    captured.length = 0
+    env.faux.setResponses([
+      toolCallStep('load_skill', { skillId: 'port-forward' }),
+      capture(),
+    ])
+    await submitAndWait(conv.id, 'load port-forward skill')
+
+    const enabledCatalog = captured[0]!.sectionsById['profile.skills'] ?? ''
+    assert.ok(enabledCatalog.includes('- port-forward:'), '<available_skills> must list port-forward when enabled')
+    assert.ok(enabledCatalog.includes('- nodes:'), '<available_skills> must list core nodes skill')
+
+    const [loadedRes] = captured[0]!.toolResults
+    assert.ok(loadedRes !== undefined && loadedRes.isError === false)
+    for (const actionId of ['list', 'create', 'update', 'delete', 'start', 'stop', 'stop_all', 'pause_runtime']) {
+      assert.ok(
+        loadedRes.text.includes(`builtin:port-forward.${actionId}`),
+        `loaded port-forward skill must include builtin:port-forward.${actionId}`,
+      )
+    }
+
+    await env.kernel.plugins.disable('builtin:port-forward')
+    captured.length = 0
+    env.faux.setResponses([
+      toolCallStep('load_skill', { skillId: 'port-forward' }),
+      capture(),
+    ])
+    await submitAndWait(conv.id, 'try loading disabled port-forward skill')
+
+    const disabledCatalog = captured[0]!.sectionsById['profile.skills'] ?? ''
+    assert.equal(
+      disabledCatalog.includes('- port-forward'),
+      false,
+      '<available_skills> must remove port-forward immediately on disable',
+    )
+
+    const lastLoad = captured[0]!.toolResults.at(-1)!
+    assert.equal(lastLoad.isError, true)
+    assert.ok(lastLoad.text.includes('skill_not_available'))
+  } finally {
+    await env.kernel.plugins.enable('builtin:port-forward').catch(() => {})
+  }
+})
