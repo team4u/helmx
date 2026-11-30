@@ -70,8 +70,8 @@ class StopWindowBackend implements PluginHostBackend {
     this.record('dispatchTrigger')
     return Promise.resolve()
   }
-  submitInput(): Promise<void> {
-    this.record('submitInput')
+  deliverAgentReport(): Promise<void> {
+    this.record('deliverAgentReport')
     return Promise.resolve()
   }
   async createConversation(): Promise<ConversationSummary> {
@@ -437,7 +437,14 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
           await new Promise((resolve) => setTimeout(resolve, 10))
           const attempts: Array<{ label: string; run: () => unknown }> = [
             { label: 'spawnAgent', run: () => ctx.host.spawnAgent({ prompt: 'x' } as never) },
-            { label: 'submitInput', run: () => ctx.host.submitInput(1, 'late') },
+            {
+              label: 'deliverAgentReport',
+              run: () =>
+                ctx.host.deliverAgentReport(1, 'late', {
+                  requestId: 'stop-window-probe',
+                  meta: { renderer: 'test:stop' },
+                }),
+            },
             // New-work optional ports: the lifecycle guard rejects before the port lookup (never a 501 masking the window).
             // (`abortConversationGuarded` is a cancellation and belongs to the allowed cleanup subset, like `abortConversation`.)
             { label: 'submitInputGuarded', run: () => ctx.host.submitInputGuarded(1, 'late') },
@@ -480,7 +487,7 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
   await host.disable('test:stop-reject')
   assert.deepEqual(expected, [
     'spawnAgent',
-    'submitInput',
+    'deliverAgentReport',
     'submitInputGuarded',
     'deleteConversationGuarded',
     'setConversationRuntimeModel',

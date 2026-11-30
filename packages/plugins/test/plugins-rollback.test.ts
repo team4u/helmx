@@ -75,8 +75,8 @@ function makeControlledBackend(dataDir: string): ControlledBackend & PluginHostB
     failMarkOwnershipFor: new Set(),
     submitRejector: undefined,
     async dispatchTrigger() {},
-    async submitInput(conversationId, _text, opts) {
-      submits.push({ conversationId, origin: opts?.origin })
+    async deliverAgentReport(conversationId) {
+      submits.push({ conversationId, origin: 'agent' })
       const rejection = this.submitRejector?.(conversationId)
       if (rejection !== undefined) throw rejection
     },

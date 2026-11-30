@@ -87,7 +87,7 @@ function makeBackend(over: {
       getNodeHubUrl: () => undefined,
     },
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async (init) => ({ ...makeConversation(42), title: init.title ?? 'new' }),
     forkConversation: async (id, opts) => ({
       ...makeConversation(id + 100),
@@ -215,7 +215,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     const siblingCalls: string[] = []
     const bareBackend: PluginHostBackend = {
       ...makeBackend({}),
-      submitInput: async () => { siblingCalls.push('submitInput') },
+      deliverAgentReport: async () => { siblingCalls.push('deliverAgentReport') },
       abortConversation: async () => { siblingCalls.push('abortConversation') },
       submitInputGuarded: undefined,
       abortConversationGuarded: undefined,
@@ -761,21 +761,21 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
         (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
       )
       await assert.rejects(
-        () => realHost!.submitInput(conv.id, 'x', { attachments: [siblingMeta.id] }),
+        () => runtime.conversations.submitInput(conv.id, 'x', { attachments: [siblingMeta.id] }),
         (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'artifact_forbidden',
       )
       await assert.rejects(
-        () => realHost!.submitInput(conv.id, 'x', { attachments: ['no-such-artifact'] }),
+        () => runtime.conversations.submitInput(conv.id, 'x', { attachments: ['no-such-artifact'] }),
         (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'not_found',
       )
       await assert.rejects(
         // Shape gate at the shared submission entry: non-string elements never reach resolution.
-        () => realHost!.submitInput(conv.id, 'x', { attachments: [42] as unknown as string[] }),
+        () => runtime.conversations.submitInput(conv.id, 'x', { attachments: [42] as unknown as string[] }),
         (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
       )
 
       // Full relay: submitInput with attachments reaches the model with the [Attached Files] manifest.
-      await realHost!.submitInput(conv.id, 'please review the attached files', {
+      await runtime.conversations.submitInput(conv.id, 'please review the attached files', {
         origin: 'trigger',
         attachments: [textMeta.id, imageMeta.id],
       })
@@ -867,15 +867,67 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
         (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'not_found',
       )
 
-      // Durable submission lookup by requestId: uncommitted -> undefined, committed -> done, bad requestId -> 400, missing conv -> 404.
+      // Durable submission lookup & builtin-only deliverAgentReport boundary enforcement.
+      let builtinHost: HelmxHostApi | undefined
+      await runtime.plugins.register({
+        id: 'builtin:attach-report',
+        definePlugin(ctx) {
+          builtinHost = ctx.host
+        },
+      }, { enabled: true })
+      assert.ok(builtinHost)
+
+      await assert.rejects(
+        () =>
+          realHost!.deliverAgentReport(conv.id, 'non-builtin blocked', {
+            requestId: 'host-core-ports:non-builtin',
+            meta: { renderer: 'test:probe' },
+          }),
+        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'forbidden',
+      )
+
+      for (const badCall of [
+        () => builtinHost!.deliverAgentReport(conv.id, 'x', { requestId: '   ', meta: { renderer: 'test:probe' } }),
+        () => builtinHost!.deliverAgentReport(conv.id, 'x', { requestId: 'r-bad-busy', whenBusy: 'reject' as never, meta: { renderer: 'test:probe' } }),
+        () => builtinHost!.deliverAgentReport(conv.id, 'x', { requestId: 'r-bad-meta', meta: {} as never }),
+        () => builtinHost!.deliverAgentReport(conv.id, 'x', { requestId: 'r-bad-rend', meta: { renderer: '   ' } }),
+        () => builtinHost!.deliverAgentReport(conv.id, 'x', { requestId: 'r-att', meta: { renderer: 'test:probe' }, attachments: [textMeta.id] } as never),
+        () => builtinHost!.deliverAgentReport(conv.id, 'x', { requestId: 'r-rpl', meta: { renderer: 'test:probe' }, replaceFromEntryId: 1 } as never),
+        () => builtinHost!.deliverAgentReport(conv.id, 'x', { requestId: 'r-org', meta: { renderer: 'test:probe' }, origin: 'human' } as never),
+      ]) {
+        await assert.rejects(
+          badCall,
+          (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
+        )
+      }
+      for (const missingConvId of [other.id, 999_999]) {
+        await assert.rejects(
+          () =>
+            builtinHost!.deliverAgentReport(missingConvId, 'missing', {
+              requestId: `r-missing-${missingConvId}`,
+              meta: { renderer: 'test:probe' },
+            }),
+          (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'not_found',
+        )
+      }
+
       const reqId = 'host-core-ports:req-1'
       assert.equal(await realHost!.getConversationSubmission(conv.id, reqId), undefined)
-      await realHost!.submitInput(conv.id, 'submission probe', { origin: 'agent', requestId: reqId })
+      await builtinHost!.deliverAgentReport(conv.id, 'submission probe', {
+        requestId: reqId,
+        meta: { renderer: 'test:probe', tag: 'report' },
+      })
       await runtime.conversations.waitForIdle(conv.id)
       const subInfo = await realHost!.getConversationSubmission(conv.id, reqId)
       assert.ok(subInfo !== undefined, 'committed requestId must be found in pi_submissions')
       assert.equal(subInfo.requestId, reqId)
       assert.equal(subInfo.status, 'done')
+      const convDetailAfterReport = await runtime.conversations.getConversationDetail(conv.id)
+      assert.ok(
+        JSON.stringify(convDetailAfterReport.entries).includes('"origin":"agent"') &&
+          JSON.stringify(convDetailAfterReport.entries).includes('"renderer":"test:probe"'),
+        'deliverAgentReport must lock origin=agent and preserve meta.renderer',
+      )
       await assert.rejects(
         () => realHost!.getConversationSubmission(conv.id, '   '),
         (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',

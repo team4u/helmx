@@ -58,7 +58,7 @@ type SliceOwnership = [
   Equal<keyof HelmxHostTriggerApi, 'dispatchTrigger'>,
   Equal<
     keyof HelmxHostConversationApi,
-    | 'submitInput'
+    | 'deliverAgentReport'
       | 'submitInputGuarded'
       | 'createConversation'
       | 'forkConversation'
