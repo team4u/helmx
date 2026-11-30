@@ -1,8 +1,15 @@
 /**
  * Maintenance commands: `upgrade` (self-upgrade), `doctor` (read-only diagnostics), `service` (OS service management).
  */
-import { UsageError, readPidRecord, type NodeCliIo } from '../cli-context.js';
-import { controlRequest, CONTROL_UPGRADE_TIMEOUT_MS, validateUpgradeResult } from '../control.js';
+import { UsageError, logPathOf, readPidRecord, type NodeCliIo } from '../cli-context.js';
+import {
+  controlRequest,
+  CONTROL_TIMEOUT_MS,
+  CONTROL_UPGRADE_TIMEOUT_MS,
+  READY_TIMEOUT_MS,
+  validateUpgradeResult,
+  type DaemonReadyState,
+} from '../control.js';
 import { flagString, readNodeIdentityStrict, stopDaemon, type CommandContext } from './shared.js';
 import { detectNodeInstallMode, resolveServiceEntry, SOURCE_MODE_UPGRADE_MESSAGE } from '../service-entry.js';
 
@@ -96,6 +103,8 @@ export async function doctorCommand(ctx: CommandContext): Promise<number> {
     dataDir,
     ...(flagString(parsed, 'hub') !== undefined ? { hubUrl: flagString(parsed, 'hub') } : {}),
     env: io.env,
+    installMode: io.installMode ?? detectNodeInstallMode(),
+    ...(io.launcherVersion !== undefined ? { launcherVersion: io.launcherVersion } : {}),
   });
   if (parsed.json) {
     emit(report);
@@ -138,11 +147,112 @@ async function defaultProbeRegistration(
   }
 }
 
+const VERIFY_POLL_INTERVAL_MS = 200;
+
+function formatUnitStateSummary(state: import('../daemon/service.js').LinuxUnitState | null): string {
+  if (state === null) return 'unavailable';
+  const base = `${state.activeState} (${state.subState || 'unknown'})`;
+  const extras = [
+    ...(state.result !== '' && state.result !== 'success' ? [`result=${state.result}`] : []),
+    ...(state.execMainStatus !== undefined ? [`status=${state.execMainStatus}`] : []),
+  ];
+  return extras.length > 0 ? `${base}, ${extras.join(', ')}` : base;
+}
+
+async function collectServiceFailureTail(
+  exec: import('../daemon/service.js').ServiceExec,
+  desc: import('../daemon/service.js').ServiceSpec,
+  profile: import('../daemon/service.js').OsServiceProfile,
+  dataDir: string,
+  readLinuxServiceLogs: typeof import('../daemon/service.js').readLinuxServiceLogs,
+  readLogTailBounded: typeof import('@helmx/env-io').readLogTailBounded,
+): Promise<string> {
+  const sections: string[] = [];
+  if (desc.platform === 'linux') {
+    const unitLogs = await readLinuxServiceLogs(exec, profile.linuxUnit, 30).catch(() => '');
+    if (unitLogs !== '') {
+      sections.push(`--- ${profile.linuxUnit} logs (last 30 lines) ---\n${unitLogs}`);
+    }
+  }
+  const nodeLogFile = logPathOf(dataDir);
+  const nodeTail = await readLogTailBounded(nodeLogFile, 30).catch(() => '');
+  if (nodeTail !== '') {
+    sections.push(`--- ${nodeLogFile} last 30 lines ---\n${nodeTail}`);
+  }
+  return sections.length > 0 ? `\n${sections.join('\n')}` : '';
+}
+
+async function verifyNodeServiceStarted(params: {
+  io: NodeCliIo;
+  dataDir: string;
+  exec: import('../daemon/service.js').ServiceExec;
+  desc: import('../daemon/service.js').ServiceSpec;
+  profile: import('../daemon/service.js').OsServiceProfile;
+  previousInstanceId?: string;
+}): Promise<{ pid: number; state: DaemonReadyState }> {
+  const { io, dataDir, exec, desc, profile, previousInstanceId } = params;
+  const { readLinuxUnitState, isLinuxUnitCrashed, readLinuxServiceLogs } = await import('../daemon/service.js');
+  const { readLogTailBounded } = await import('@helmx/env-io');
+  const timeoutMs = io.readyTimeoutMs ?? READY_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+
+  for (;;) {
+    if (desc.platform === 'linux') {
+      const unitState = await readLinuxUnitState(exec, profile.linuxUnit);
+      if (unitState !== null && isLinuxUnitCrashed(unitState)) {
+        // Capture journal/unit logs before stopping the crash-looping unit so diagnostics stay intact.
+        const logs = await collectServiceFailureTail(exec, desc, profile, dataDir, readLinuxServiceLogs, readLogTailBounded);
+        await exec.run('systemctl', ['--user', 'stop', profile.linuxUnit]).catch(() => undefined);
+        throw new Error(
+          `service ${profile.linuxUnit} failed immediately after startup (${formatUnitStateSummary(unitState)}); stopped crash-looping unit (service files preserved for inspection/retry)${logs}`,
+        );
+      }
+    }
+
+    const record = await readPidRecord(dataDir).catch(() => null);
+    if (record !== null && record.instanceId !== previousInstanceId) {
+      const status = await controlRequest(
+        record.endpoint,
+        { type: 'status', instanceId: record.instanceId },
+        CONTROL_TIMEOUT_MS,
+        { pid: record.pid, instanceId: record.instanceId },
+      ).catch(() => null);
+      if (status !== null && status.ok === true) {
+        if (desc.platform === 'linux') {
+          const finalState = await readLinuxUnitState(exec, profile.linuxUnit);
+          if (finalState !== null && isLinuxUnitCrashed(finalState)) {
+            const logs = await collectServiceFailureTail(exec, desc, profile, dataDir, readLinuxServiceLogs, readLogTailBounded);
+            await exec.run('systemctl', ['--user', 'stop', profile.linuxUnit]).catch(() => undefined);
+            throw new Error(
+              `service ${profile.linuxUnit} crashed right after reporting ready (${formatUnitStateSummary(finalState)}); stopped crash-looping unit (service files preserved for inspection/retry)${logs}`,
+            );
+          }
+        }
+        return {
+          pid: record.pid,
+          state: status.state === 'registered' ? 'registered' : 'starting',
+        };
+      }
+    }
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      const unitState = desc.platform === 'linux' ? await readLinuxUnitState(exec, profile.linuxUnit) : null;
+      const logs = await collectServiceFailureTail(exec, desc, profile, dataDir, readLinuxServiceLogs, readLogTailBounded);
+      // Do not stop on timeout when systemd still shows active/running so slow startups are not killed mid-boot.
+      const stateText = unitState !== null ? ` (systemd state: ${formatUnitStateSummary(unitState)})` : '';
+      throw new Error(`service did not become ready within ${timeoutMs}ms${stateText}; check service status and logs${logs}`);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, Math.min(VERIFY_POLL_INTERVAL_MS, remaining)));
+  }
+}
+
 export async function serviceCommand(ctx: CommandContext): Promise<number> {
   const { io, parsed, dataDir, emit } = ctx;
   const action = parsed.positional[0];
   const { installNodeService, uninstallNodeService, getNodeServiceStatus } = await import('../daemon/service.js');
-  const cliEntryPath = io.serviceEntry ?? resolveServiceEntry();
+  const cliEntryPath = io.serviceEntry ?? resolveServiceEntry(io.launcherEntry);
   const { hubUrl: _ignoredHub, ...serviceOpts } = io.serviceOptions ?? {};
   void _ignoredHub;
 
@@ -216,7 +326,13 @@ export async function serviceCommand(ctx: CommandContext): Promise<number> {
       }
     }
 
+    const preInstallPid = await readPidRecord(dataDir);
+    const previousInstanceId = preInstallPid?.instanceId;
     let stoppedPreviousPid: number | undefined;
+    let cleanedStalePid: number | undefined;
+    let startedPid: number | undefined;
+    let startedState: DaemonReadyState | undefined;
+
     const result = await installNodeService(cliEntryPath, dataDir, {
       ...serviceOpts,
       env: serviceOpts.env ?? io.env ?? process.env,
@@ -226,6 +342,7 @@ export async function serviceCommand(ctx: CommandContext): Promise<number> {
         if (existingPid !== null) {
           const stopped = await stopDaemon(io, dataDir);
           if (stopped.outcome === 'stopped') stoppedPreviousPid = stopped.pid;
+          else if (stopped.outcome === 'stale') cleanedStalePid = stopped.pid;
         }
         try {
           if (token !== undefined) {
@@ -237,6 +354,30 @@ export async function serviceCommand(ctx: CommandContext): Promise<number> {
           throw toIdentityUsageError(error);
         }
       },
+      afterStart: async (afterCtx) => {
+        if (serviceOpts.afterStart !== undefined) {
+          await serviceOpts.afterStart(afterCtx);
+        }
+        if (io.verifyServiceStarted !== undefined) {
+          const verified = await io.verifyServiceStarted({
+            ...afterCtx,
+            ...(previousInstanceId !== undefined ? { previousInstanceId } : {}),
+          });
+          if (verified?.pid !== undefined) startedPid = verified.pid;
+          if (verified?.state !== undefined) startedState = verified.state;
+          return;
+        }
+        const verified = await verifyNodeServiceStarted({
+          io,
+          dataDir,
+          exec: afterCtx.exec,
+          desc: afterCtx.desc,
+          profile: afterCtx.profile,
+          ...(previousInstanceId !== undefined ? { previousInstanceId } : {}),
+        });
+        startedPid = verified.pid;
+        startedState = verified.state;
+      },
     });
 
     if (parsed.json) {
@@ -246,13 +387,30 @@ export async function serviceCommand(ctx: CommandContext): Promise<number> {
         hubUrl: finalHubUrl,
         ...(registrationState !== undefined ? { registration: registrationState } : {}),
         ...(stoppedPreviousPid !== undefined ? { stoppedPreviousPid } : {}),
+        ...(cleanedStalePid !== undefined ? { cleanedStalePid } : {}),
+        ...(startedPid !== undefined ? { pid: startedPid } : {}),
+        ...(startedState !== undefined ? { state: startedState } : {}),
       });
     } else {
+      const lingerLine =
+        result.lingerEnabled !== undefined
+          ? [
+              `linger:   ${
+                result.lingerEnabled
+                  ? result.lingerAutoEnabled
+                    ? 'enabled (auto-enabled)'
+                    : 'enabled'
+                  : 'disabled (service will stop on SSH logout)'
+              }`,
+            ]
+          : [];
       const lines = [
         ...(stoppedPreviousPid !== undefined ? [`stopped previous daemon (pid ${stoppedPreviousPid})`] : []),
+        ...(cleanedStalePid !== undefined ? [`removed stale pid file (pid ${cleanedStalePid})`] : []),
         result.message,
         `nodeId:   ${nodeId}`,
         `hub:      ${finalHubUrl}`,
+        ...(startedPid !== undefined ? [`pid:      ${startedPid}${startedState !== undefined ? ` (${startedState})` : ''}`] : []),
         ...(registrationState === 'registered'
           ? ['register: registered']
           : registrationState === 'pending'
@@ -262,8 +420,9 @@ export async function serviceCommand(ctx: CommandContext): Promise<number> {
         ...(result.targetPath !== undefined ? [`active:   ${result.targetPath}`] : []),
         ...(result.nodePath !== undefined ? [`node:     ${result.nodePath}`] : []),
         ...(result.platform !== 'win32' ? [`path:     ${result.envPath ?? '(not set)'}`] : []),
+        ...lingerLine,
         ...(result.startWarning !== undefined ? [`warn:     ${result.startWarning}`] : []),
-        ...(result.lingerWarning !== undefined ? [`warn:     ${result.lingerWarning}`] : []),
+        ...(result.lingerWarning !== undefined ? ['', `WARNING: ${result.lingerWarning}`] : []),
       ];
       io.out(`${lines.join('\n')}\n`);
     }
@@ -273,18 +432,25 @@ export async function serviceCommand(ctx: CommandContext): Promise<number> {
   if (action === 'uninstall') {
     const result = await uninstallNodeService(cliEntryPath, dataDir, serviceOpts);
     let stoppedPreviousPid: number | undefined;
+    let cleanedStalePid: number | undefined;
     if (result.ok) {
       const leftover = await readPidRecord(dataDir);
       if (leftover !== null) {
         const stopped = await stopDaemon(io, dataDir);
         if (stopped.outcome === 'stopped') stoppedPreviousPid = stopped.pid;
+        else if (stopped.outcome === 'stale') cleanedStalePid = stopped.pid;
       }
     }
     if (parsed.json) {
-      emit({ ...result, ...(stoppedPreviousPid !== undefined ? { stoppedPreviousPid } : {}) });
+      emit({
+        ...result,
+        ...(stoppedPreviousPid !== undefined ? { stoppedPreviousPid } : {}),
+        ...(cleanedStalePid !== undefined ? { cleanedStalePid } : {}),
+      });
     } else {
       const lines = [
         ...(stoppedPreviousPid !== undefined ? [`stopped daemon (pid ${stoppedPreviousPid})`] : []),
+        ...(cleanedStalePid !== undefined ? [`removed stale pid file (pid ${cleanedStalePid})`] : []),
         result.message,
       ];
       io.out(`${lines.join('\n')}\n`);

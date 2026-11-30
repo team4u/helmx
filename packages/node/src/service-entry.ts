@@ -76,10 +76,16 @@ export function cliSelfEntry(): string {
  */
 export function resolveServiceEntry(selfPath: string = fileURLToPath(import.meta.url)): string {
   const self = path.resolve(selfPath);
-  if (self.endsWith(path.join('dist', 'cli.js'))) return self;
+  if (self.endsWith(path.join('dist', 'cli.js'))) {
+    try {
+      return realpathSync.native(self);
+    } catch {
+      return self;
+    }
+  }
   const distEntry = path.resolve(path.dirname(self), '..', 'dist', 'cli.js');
   try {
-    return realpathSync(distEntry);
+    return realpathSync.native(distEntry);
   } catch {
     throw new UsageError(
       `service entrypoint must be the compiled artifact (${distEntry}), which was not found while running from source; run pnpm build in the repository first`,

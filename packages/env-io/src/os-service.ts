@@ -430,6 +430,13 @@ export interface ServiceOperationOptions {
   env?: NodeJS.ProcessEnv;
   /** Hook invoked by `installOsService` after stopping any active OS service and before writing/starting the new service. */
   beforeStart?: () => Promise<void>;
+  /** Hook invoked by `installOsService` after the platform start command succeeds (`started === true`). */
+  afterStart?: (context: {
+    exec: ServiceExec;
+    desc: ServiceSpec;
+    profile: OsServiceProfile;
+    started: boolean;
+  }) => Promise<void>;
   /** Test-only override for volatile directories excluded when resolving `node` on `PATH`. */
   ephemeralRoots?: readonly string[];
   /** Test-only override for running OS service commands without side effects. */
@@ -446,6 +453,17 @@ export interface LinuxLingerCheck {
   enabled: boolean;
   username: string;
   warning?: string;
+}
+
+const LINUX_TRANSITIONAL_STATES = new Set(['activating', 'reloading', 'deactivating']);
+const LINUX_ACTIVE_OR_TRANSITIONAL_STATES = new Set(['active', ...LINUX_TRANSITIONAL_STATES]);
+
+function isSafeLingerUsername(username: string): boolean {
+  return username !== '' && !username.startsWith('-') && !/[\s\x00-\x1f\x7f]/.test(username);
+}
+
+function lingerManualCommand(username: string): string {
+  return username === 'root' ? 'loginctl enable-linger root' : `sudo loginctl enable-linger ${username}`;
 }
 
 /**
@@ -476,11 +494,79 @@ export async function checkLinuxLinger(options?: {
       return {
         enabled: false,
         username,
-        warning: `systemd user lingering is disabled for ${username}; service will stop on SSH logout and will not start at boot before login — run: sudo loginctl enable-linger ${username}`,
+        warning: `systemd user lingering is disabled for ${username}; service will stop on SSH logout and will not start at boot before login — run: ${lingerManualCommand(username)}`,
       };
     }
     return undefined;
   }
+}
+
+export interface LinuxUnitState {
+  activeState: string;
+  subState: string;
+  result: string;
+  execMainStatus?: number;
+}
+
+/** Query systemd user unit state fields via `systemctl --user show`; returns `null` when unavailable. */
+export async function readLinuxUnitState(exec: ServiceExec, linuxUnit: string): Promise<LinuxUnitState | null> {
+  const res = await exec.run('systemctl', [
+    '--user',
+    'show',
+    linuxUnit,
+    '--no-pager',
+    '-p',
+    'ActiveState',
+    '-p',
+    'SubState',
+    '-p',
+    'Result',
+    '-p',
+    'ExecMainStatus',
+  ]);
+  if (res.code !== 0 || res.timedOut === true) return null;
+  const fields = new Map<string, string>();
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    fields.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+  }
+  const activeState = fields.get('ActiveState');
+  if (activeState === undefined || activeState === '') return null;
+  const rawExecStatus = fields.get('ExecMainStatus');
+  const parsedExecStatus = rawExecStatus !== undefined && /^\d+$/.test(rawExecStatus) ? Number(rawExecStatus) : undefined;
+  return {
+    activeState,
+    subState: fields.get('SubState') ?? '',
+    result: fields.get('Result') ?? '',
+    ...(parsedExecStatus !== undefined && Number.isSafeInteger(parsedExecStatus) ? { execMainStatus: parsedExecStatus } : {}),
+  };
+}
+
+/** Returns true when a systemd unit has exited/failed or entered `activating (auto-restart)` crash-looping. */
+export function isLinuxUnitCrashed(state: LinuxUnitState): boolean {
+  return (
+    state.activeState === 'failed' ||
+    state.activeState === 'inactive' ||
+    (state.activeState === 'activating' && state.subState === 'auto-restart')
+  );
+}
+
+/** Collect recent Linux user-unit logs from `journalctl`, falling back to `systemctl status` when journal is empty/unavailable. */
+export async function readLinuxServiceLogs(exec: ServiceExec, linuxUnit: string, lines = 30): Promise<string> {
+  const journal = await exec.run('journalctl', ['--user', '-u', linuxUnit, '-n', String(lines), '--no-pager']);
+  if (journal.code === 0 && journal.timedOut !== true) {
+    const trimmed = journal.stdout.trim();
+    if (trimmed !== '' && !/^--\s*No entries\s*--$/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  const status = await exec.run('systemctl', ['--user', 'status', linuxUnit, '--no-pager', '-l']);
+  if (status.timedOut === true) return '';
+  const combined = `${status.stdout}${status.stderr !== '' ? `\n${status.stderr}` : ''}`.trim();
+  if (combined === '') return '';
+  const allLines = combined.split(/\r?\n/);
+  return allLines.slice(Math.max(0, allLines.length - lines)).join('\n');
 }
 
 export interface ServiceOperationResult {
@@ -495,6 +581,7 @@ export interface ServiceOperationResult {
   started?: boolean;
   startWarning?: string;
   lingerEnabled?: boolean;
+  lingerAutoEnabled?: boolean;
   lingerWarning?: string;
   message: string;
 }
@@ -615,7 +702,7 @@ export async function installOsService(
   // (`KeepAlive` / `Restart=always`) do not race to relaunch while `beforeStart` stops standalone processes.
   if (desc.platform === 'linux') {
     const probe = await exec.run('systemctl', ['--user', 'is-active', profile.linuxUnit]);
-    if (probe.code === 0 && probe.timedOut !== true && probe.stdout.trim() === 'active') {
+    if (probe.timedOut !== true && LINUX_ACTIVE_OR_TRANSITIONAL_STATES.has(probe.stdout.trim())) {
       const stopCmd = ['systemctl', '--user', 'stop', profile.linuxUnit];
       const stopResult = await exec.run(stopCmd[0]!, stopCmd.slice(1));
       assertCommandOk(stopCmd, stopResult, 'service stop ');
@@ -662,6 +749,32 @@ export async function installOsService(
     );
   }
 
+  let linger =
+    desc.platform === 'linux'
+      ? await checkLinuxLinger({
+          platform: desc.platform,
+          ...(options.lingerDir !== undefined ? { lingerDir: options.lingerDir } : {}),
+          ...(options.lingerUsername !== undefined ? { username: options.lingerUsername } : {}),
+        })
+      : undefined;
+  let lingerAutoEnabled = false;
+  if (linger !== undefined && !linger.enabled && isSafeLingerUsername(linger.username)) {
+    // Enable lingering before `systemctl --user` so systemd-logind keeps `user@<uid>.service`
+    // and its user D-Bus session alive across SSH disconnects and reboots.
+    const enableCmd = ['loginctl', '--no-ask-password', 'enable-linger', linger.username];
+    const enableResult = await exec.run(enableCmd[0]!, enableCmd.slice(1));
+    if (enableResult.code === 0 && enableResult.timedOut !== true) {
+      linger = { enabled: true, username: linger.username };
+      lingerAutoEnabled = true;
+    } else {
+      linger = {
+        enabled: false,
+        username: linger.username,
+        warning: `systemd user lingering is disabled for ${linger.username} (auto-enable failed: ${describeFailure(enableCmd, enableResult)}); service will stop on SSH logout and will not start at boot before login — run: ${lingerManualCommand(linger.username)}`,
+      };
+    }
+  }
+
   let started = false;
   let startWarning: string | undefined;
   if (desc.platform === 'linux') {
@@ -693,14 +806,9 @@ export async function installOsService(
     }
   }
 
-  const linger =
-    desc.platform === 'linux'
-      ? await checkLinuxLinger({
-          platform: desc.platform,
-          ...(options.lingerDir !== undefined ? { lingerDir: options.lingerDir } : {}),
-          ...(options.lingerUsername !== undefined ? { username: options.lingerUsername } : {}),
-        })
-      : undefined;
+  if (started && options.afterStart !== undefined) {
+    await options.afterStart({ exec, desc, profile, started });
+  }
 
   return {
     ok: true,
@@ -713,6 +821,7 @@ export async function installOsService(
     ...(linger !== undefined
       ? {
           lingerEnabled: linger.enabled,
+          ...(lingerAutoEnabled ? { lingerAutoEnabled: true } : {}),
           ...(linger.warning !== undefined ? { lingerWarning: linger.warning } : {}),
         }
       : {}),
@@ -838,11 +947,14 @@ export async function getOsServiceStatus(
   const result = await exec.run(desc.statusCmd[0]!, desc.statusCmd.slice(1));
   const detail = `${result.stdout}${result.stderr}`.trim();
   const running = parseRunningState(desc.platform, result, profile.darwinLabel);
+  const linuxState = desc.platform === 'linux' ? result.stdout.trim() : '';
   const missing = /could not find|not found|no such process|cannot find|找不到|不存在/i.test(detail);
   const installed: boolean | null = desc.platform === 'linux'
     ? targetExists
     : result.code === 0 ? true : missing ? false : null;
-  if (result.code === null || result.timedOut === true || (result.code !== 0 && running === 'unknown')) {
+  if (desc.platform === 'linux' && result.timedOut !== true && result.code !== null && LINUX_TRANSITIONAL_STATES.has(linuxState)) {
+    diagnostics.push(`service is in transitional state "${linuxState}" (check "journalctl --user -u ${profile.linuxUnit}" for restart loops)`);
+  } else if (result.code === null || result.timedOut === true || (result.code !== 0 && running === 'unknown')) {
     diagnostics.push(`status query command failed: ${describeFailure(desc.statusCmd, result)}`);
   }
   if (!targetExists && result.code === 0) {

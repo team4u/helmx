@@ -34,7 +34,16 @@ import type { EnvExecOutputEvent } from '@helmx/protocol';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 import { controlRequest } from '../src/control.js';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
-import { defaultSpawnDaemon, isDirectRun, runNodeCli, type NodeCliIo } from '../src/cli.js';
+import { getNodeVersion, writeCurrentRelease } from '../src/daemon/upgrader.js';
+import {
+  classifyFaultIsolation,
+  defaultSpawnDaemon,
+  extractDataDirArg,
+  isDirectRun,
+  runNodeCli,
+  runNodeCliEntry,
+  type NodeCliIo,
+} from '../src/cli.js';
 import {
   getNodeServiceStatus,
   installNodeService,
@@ -1003,9 +1012,10 @@ test('service install --hub --token performs one-step preflight registration, om
   await fs.writeFile(cliEntry, '', 'utf8');
   const execTrace: string[] = [];
   const execCommand: ServiceExec = {
-    run: async (_cmd, args) => {
-      execTrace.push(args.join(' '));
+    run: async (cmd, args) => {
+      execTrace.push(`${cmd} ${args.join(' ')}`);
       if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' };
+      if (cmd === 'loginctl') return { code: 1, stdout: '', stderr: 'not allowed' };
       return { code: 0, stdout: '', stderr: '' };
     },
   };
@@ -1031,6 +1041,7 @@ test('service install --hub --token performs one-step preflight registration, om
       serviceEntry: cliEntry,
       serviceOptions: { platform: 'linux', nodePath: '/usr/bin/node', serviceHome: home, execCommand, lingerDir, lingerUsername: 'alice' },
       probeRegistration: async () => ({ registered: true }),
+      verifyServiceStarted: async () => undefined,
     },
   );
   assert.equal(okRes.code, 0, okRes.err);
@@ -1086,6 +1097,7 @@ test('service install --hub --token performs one-step preflight registration, om
       serviceEntry: cliEntry,
       serviceOptions: { platform: 'linux', nodePath: '/usr/bin/node', serviceHome: home, execCommand, lingerDir, lingerUsername: 'alice' },
       probeRegistration: async () => ({ registered: false }),
+      verifyServiceStarted: async () => undefined,
     },
   );
   assert.equal(pendingRes.code, 0, pendingRes.err);
@@ -1124,8 +1136,9 @@ test('service install/uninstall seamlessly stops standalone daemon, refuses unre
   await fs.writeFile(path.join(dir, 'node.pid'), JSON.stringify({ pid: process.pid, instanceId, endpoint }), 'utf8');
 
   const execCommand: ServiceExec = {
-    run: async (_cmd, args) => {
+    run: async (cmd, args) => {
       if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' };
+      if (cmd === 'loginctl') return { code: 1, stdout: '', stderr: 'not allowed' };
       return { code: 0, stdout: '', stderr: '' };
     },
   };
@@ -1137,6 +1150,7 @@ test('service install/uninstall seamlessly stops standalone daemon, refuses unre
       env: { ...sanitizedHostEnv(), HELMX_HUB_URL: 'https://ambient-ignored.example.com' },
       isAlive: () => mockAlive,
       serviceEntry: cliEntry,
+      verifyServiceStarted: async () => undefined,
       serviceOptions: {
         platform: 'linux',
         nodePath: '/usr/bin/node',
@@ -1168,6 +1182,7 @@ test('service install/uninstall seamlessly stops standalone daemon, refuses unre
     ['service', 'install', '--hub', 'https://rebound.example.com', '--data-dir', dir, '--json'],
     {
       serviceEntry: cliEntry,
+      verifyServiceStarted: async () => undefined,
       serviceOptions: {
         platform: 'linux',
         nodePath: '/usr/bin/node',
@@ -1256,5 +1271,424 @@ test('isDirectRun resolves real path when invoked via pnpm symlink (bin smoke)',
   assert.equal(isDirectRun(selfPath), false, 'test file is not the CLI entry');
   assert.equal(isDirectRun('/definitely/not/this/file.js'), false);
   assert.equal(isDirectRun(undefined), false);
+});
+
+test('service install post-start verification validates new instanceId, catches Linux crash loops, avoids false positives and slow-boot kills, and surfaces stale/linger', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('helmx-review-svc-verify-');
+  const home = await tempDir('helmx-review-svc-verify-home-');
+  const lingerDir = path.join(dir, 'linger');
+  await fs.mkdir(lingerDir, { recursive: true });
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(home, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+  const cliEntry = path.join(dir, 'cli.js');
+  await fs.writeFile(cliEntry, '', 'utf8');
+  await bindIdentityFromJoinToken(dir, 'verify-1:sec', 'https://bound.example.com');
+
+  const { controlEndpoint, createControlServer } = await import('../src/control.js');
+
+  // 1. False-positive protection: lingering previousInstanceId answering status must NOT pass as new service readiness
+  const oldId = '11111111'.repeat(4);
+  const oldEndpoint = controlEndpoint(dir, oldId, 'helmx-node');
+  const oldServer = createControlServer({
+    endpoint: oldEndpoint,
+    instanceId: oldId,
+    onStatus: () => ({ pid: process.pid, state: 'registered', installMode: 'release' }),
+    onStop: async () => undefined,
+  });
+  await oldServer.listening;
+  t.after(() => oldServer.close(), { timeout: 60_000 });
+  await fs.writeFile(path.join(dir, 'node.pid'), JSON.stringify({ pid: process.pid, instanceId: oldId, endpoint: oldEndpoint }), 'utf8');
+
+  const slowTimeoutCalls: string[] = [];
+
+  // Test false-positive guard directly: active unit stays active(running) while old node.pid keeps answering
+  const fpExec: ServiceExec = {
+    run: async (cmd, args) => {
+      slowTimeoutCalls.push(`${cmd} ${args.join(' ')}`);
+      if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' };
+      if (cmd === 'systemctl' && args.includes('show')) {
+        return { code: 0, stdout: 'ActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\n', stderr: '' };
+      }
+      if (cmd === 'journalctl') return { code: 0, stdout: 'booting slowly...', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  };
+  const fpInstall = await runCli(['service', 'install', '--data-dir', dir, '--json'], {
+    readyTimeoutMs: 350,
+    isAlive: () => false, // causes stopDaemon to classify oldId as stale and remove node.pid, then we re-seed oldId inside afterStart
+    serviceEntry: cliEntry,
+    serviceOptions: {
+      platform: 'linux',
+      nodePath: '/usr/bin/node',
+      serviceHome: home,
+      lingerDir,
+      lingerUsername: 'root',
+      execCommand: fpExec,
+      afterStart: async () => {
+        await fs.writeFile(path.join(dir, 'node.pid'), JSON.stringify({ pid: process.pid, instanceId: oldId, endpoint: oldEndpoint }), 'utf8');
+      },
+    },
+  });
+  assert.equal(fpInstall.code, 1);
+  assert.match(JSON.parse(fpInstall.err).error.message, /did not become ready within 350ms/);
+  assert.match(JSON.parse(fpInstall.err).error.message, /booting slowly/);
+  assert.equal(
+    slowTimeoutCalls.some((c) => c === 'systemctl --user stop helmx-node.service'),
+    false,
+    'slow active(running) timeout must NOT kill the service with systemctl stop',
+  );
+
+  // 2. Crash-loop fast failure: Linux activating(auto-restart) captures journal BEFORE stopping unit, then stops it
+  await fs.rm(path.join(dir, 'node.pid'), { force: true });
+  await fs.writeFile(path.join(dir, 'node.log'), 'fatal boot line\n', 'utf8');
+  const crashTrace: string[] = [];
+  const crashRes = await runCli(['service', 'install', '--data-dir', dir, '--json'], {
+    readyTimeoutMs: 10_000,
+    serviceEntry: cliEntry,
+    serviceOptions: {
+      platform: 'linux',
+      nodePath: '/usr/bin/node',
+      serviceHome: home,
+      lingerDir,
+      lingerUsername: 'root',
+      execCommand: {
+        run: async (cmd, args) => {
+          crashTrace.push(`${cmd} ${args.join(' ')}`);
+          if (args.includes('is-active')) return { code: 3, stdout: 'activating', stderr: '' };
+          if (cmd === 'systemctl' && args.includes('show')) {
+            return { code: 0, stdout: 'ActiveState=activating\nSubState=auto-restart\nResult=exit-code\nExecMainStatus=1\n', stderr: '' };
+          }
+          if (cmd === 'journalctl') {
+            return { code: 0, stdout: 'error [already_running]: daemon is already running', stderr: '' };
+          }
+          return { code: 0, stdout: '', stderr: '' };
+        },
+      },
+    },
+  });
+  assert.equal(crashRes.code, 1);
+  const crashErr = JSON.parse(crashRes.err).error.message as string;
+  assert.match(crashErr, /failed immediately after startup.*activating \(auto-restart\).*status=1/);
+  assert.match(crashErr, /stopped crash-looping unit/);
+  assert.match(crashErr, /already_running/);
+  assert.match(crashErr, /fatal boot line/);
+  const journalIdx = crashTrace.findIndex((c) => c.startsWith('journalctl '));
+  const stopAfterRestartIdx = crashTrace.lastIndexOf('systemctl --user stop helmx-node.service');
+  assert.ok(journalIdx !== -1 && stopAfterRestartIdx > journalIdx, 'logs must be collected BEFORE stopping crash-looping unit');
+
+  // 3. Real readiness verification succeeds when new instanceId answers status (accepts starting + registered) and reports linger auto-enable + stale cleanup
+  await fs.writeFile(
+    path.join(dir, 'node.pid'),
+    JSON.stringify({ pid: 999_999_991, instanceId: '99999999'.repeat(4), endpoint: path.join(dir, 'dead.sock') }),
+    'utf8',
+  );
+  const newId = '22222222'.repeat(4);
+  const newEndpoint = controlEndpoint(dir, newId, 'helmx-node');
+  const newServer = createControlServer({
+    endpoint: newEndpoint,
+    instanceId: newId,
+    onStatus: () => ({ pid: process.pid, state: 'starting', installMode: 'release' }),
+    onStop: async () => undefined,
+  });
+  await newServer.listening;
+  t.after(() => newServer.close(), { timeout: 60_000 });
+
+  const readyHuman = await runCli(['service', 'install', '--data-dir', dir], {
+    readyTimeoutMs: 5_000,
+    isAlive: () => false,
+    serviceEntry: cliEntry,
+    serviceOptions: {
+      platform: 'linux',
+      nodePath: '/usr/bin/node',
+      serviceHome: home,
+      lingerDir,
+      lingerUsername: 'root',
+      execCommand: {
+        run: async (cmd, args) => {
+          if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' };
+          if (cmd === 'loginctl') return { code: 0, stdout: '', stderr: '' };
+          if (cmd === 'systemctl' && args.includes('show')) {
+            return { code: 0, stdout: 'ActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\n', stderr: '' };
+          }
+          return { code: 0, stdout: '', stderr: '' };
+        },
+      },
+      afterStart: async () => {
+        setTimeout(() => {
+          void fs.writeFile(path.join(dir, 'node.pid'), JSON.stringify({ pid: process.pid, instanceId: newId, endpoint: newEndpoint }), 'utf8');
+        }, 30);
+      },
+    },
+  });
+  assert.equal(readyHuman.code, 0, readyHuman.err);
+  assert.match(readyHuman.out, /removed stale pid file \(pid 999999991\)/);
+  assert.match(readyHuman.out, new RegExp(`pid:\\s+${process.pid} \\(starting\\)`));
+  assert.match(readyHuman.out, /linger:\s+enabled \(auto-enabled\)/);
+
+  // 4. Non-auto-enabled linger failure renders prominent standalone WARNING at bottom; uninstall reports cleanedStalePid
+  await fs.writeFile(
+    path.join(dir, 'node.pid'),
+    JSON.stringify({ pid: 999_999_992, instanceId: '88888888'.repeat(4), endpoint: path.join(dir, 'dead2.sock') }),
+    'utf8',
+  );
+  const warnHuman = await runCli(['service', 'install', '--data-dir', dir], {
+    readyTimeoutMs: 5_000,
+    isAlive: () => false,
+    serviceEntry: cliEntry,
+    verifyServiceStarted: async () => ({ pid: process.pid, state: 'registered' }),
+    serviceOptions: {
+      platform: 'linux',
+      nodePath: '/usr/bin/node',
+      serviceHome: home,
+      lingerDir,
+      lingerUsername: 'root',
+      execCommand: {
+        run: async (cmd, args) => {
+          if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' };
+          if (cmd === 'loginctl') return { code: 1, stdout: '', stderr: 'Access denied' };
+          return { code: 0, stdout: '', stderr: '' };
+        },
+      },
+    },
+  });
+  assert.equal(warnHuman.code, 0, warnHuman.err);
+  assert.match(warnHuman.out, /linger:\s+disabled \(service will stop on SSH logout\)/);
+  assert.match(warnHuman.out, /\n\nWARNING: systemd user lingering is disabled for root/);
+  assert.equal(warnHuman.out.includes('sudo loginctl enable-linger root'), false);
+
+  await fs.writeFile(
+    path.join(dir, 'node.pid'),
+    JSON.stringify({ pid: 999_999_993, instanceId: '77777777'.repeat(4), endpoint: path.join(dir, 'dead3.sock') }),
+    'utf8',
+  );
+  const uninst = await runCli(['service', 'uninstall', '--data-dir', dir, '--json'], {
+    isAlive: () => false,
+    serviceEntry: cliEntry,
+    serviceOptions: {
+      platform: 'linux',
+      serviceHome: home,
+      execCommand: { run: async () => ({ code: 0, stdout: '', stderr: '' }) },
+    },
+  });
+  assert.equal(uninst.code, 0, uninst.err);
+  assert.equal((JSON.parse(uninst.out) as { cleanedStalePid?: number }).cleanedStalePid, 999_999_993);
+});
+
+test('launcher entrypoint delegates release commands, guards upgrade candidates, fault-isolates recovery commands, and reports version skew', { timeout: 60_000 }, async (t) => {
+  // 1. extractDataDirArg & classifyFaultIsolation edge cases
+  assert.equal(extractDataDirArg(['status']), undefined);
+  assert.equal(extractDataDirArg(['status', '--data-dir=/first', '--data-dir', '/second']), '/second');
+  assert.equal(extractDataDirArg(['future-cmd', '--future-flag', '--data-dir', '/d', '--', '--data-dir', '/ignored']), '/d');
+  assert.throws(() => extractDataDirArg(['status', '--data-dir']), /--data-dir requires a value/);
+  assert.throws(() => extractDataDirArg(['status', '--data-dir=', '--json']), /--data-dir requires a value/);
+  assert.equal(classifyFaultIsolation(['--data-dir', '/tmp/d', 'doctor']), 'doctor');
+  assert.equal(classifyFaultIsolation(['--json', 'service', 'status', '--data-dir', '/tmp/d']), 'recovery');
+  assert.equal(classifyFaultIsolation(['service', 'uninstall', '--data-dir', '/tmp/d']), 'recovery');
+  assert.equal(classifyFaultIsolation(['service', 'install', '--data-dir', '/tmp/d']), null);
+  assert.equal(classifyFaultIsolation(['--data-dir', '/tmp/d', 'status']), null);
+  assert.equal(classifyFaultIsolation(['status', '--help']), 'help');
+
+  const dir = await tempDir('helmx-review-delegate-');
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+  const launcherEntry = path.join(dir, 'launcher', 'dist', 'cli.js');
+  const releaseEntry = path.join(dir, 'releases', '0.8.0', 'dist', 'cli.js');
+  await fs.mkdir(path.dirname(launcherEntry), { recursive: true });
+  await fs.mkdir(path.dirname(releaseEntry), { recursive: true });
+  await fs.writeFile(launcherEntry, '#!/usr/bin/env node\n', 'utf8');
+  await fs.writeFile(releaseEntry, '#!/usr/bin/env node\n', 'utf8');
+  await writeCurrentRelease(dir, {
+    version: '0.8.0',
+    updatedAt: new Date().toISOString(),
+    entries: { entryPath: releaseEntry },
+  });
+
+  // 2. Release mode delegates to current.json, keeping launcherEntry/launcherVersion purely in memory (zero env leak)
+  let seenIo: Partial<NodeCliIo> | undefined;
+  let seenArgs: readonly string[] = [];
+  const delegatedCode = await runNodeCliEntry(['service', 'install', '--data-dir', dir, '--future-flag'], {
+    env: { HELMX_DATA_DIR: dir },
+    installMode: 'release',
+    selfEntry: launcherEntry,
+    selfVersion: '0.7.2',
+    out: () => undefined,
+    err: () => undefined,
+    importRelease: async (target) => {
+      assert.equal(target, releaseEntry);
+      return {
+        runNodeCli: async (argv: readonly string[], io: Partial<NodeCliIo>) => {
+          seenArgs = argv;
+          seenIo = io;
+          return 0;
+        },
+      };
+    },
+  });
+  assert.equal(delegatedCode, 0);
+  assert.deepEqual(seenArgs, ['service', 'install', '--data-dir', dir, '--future-flag']);
+  assert.equal(seenIo?.launcherEntry, launcherEntry);
+  assert.equal(seenIo?.launcherVersion, '0.7.2');
+  assert.equal(seenIo?.serviceEntry, undefined, 'must NOT hijack serviceEntry test override');
+  assert.equal(seenIo?.env?.['HELMX_NODE_LAUNCHER_ENTRY'], undefined, 'must NOT leak launcher path into env');
+  assert.equal(seenIo?.env?.['HELMX_NODE_LAUNCHER_VERSION'], undefined, 'must NOT leak launcher version into env');
+
+  // Delegated service install uses launcherEntry (not releaseEntry) in rendered unit ExecStart
+  await bindIdentityFromJoinToken(dir, 'delegated-svc:sec', 'https://bound.example.com');
+  const svcHome = path.join(dir, 'svc-home');
+  const svcInstall = await runCli(['service', 'install', '--data-dir', dir, '--json'], {
+    launcherEntry,
+    launcherVersion: '0.7.2',
+    verifyServiceStarted: async () => undefined,
+    serviceOptions: {
+      platform: 'linux',
+      nodePath: '/usr/bin/node',
+      serviceHome: svcHome,
+      lingerDir: path.join(dir, 'svc-linger'),
+      lingerUsername: 'root',
+      execCommand: {
+        run: async (_cmd, args) => {
+          if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' };
+          return { code: 0, stdout: '', stderr: '' };
+        },
+      },
+    },
+  });
+  assert.equal(svcInstall.code, 0, svcInstall.err);
+  const svcPayload = JSON.parse(svcInstall.out) as { content: string };
+  assert.ok(svcPayload.content.includes(launcherEntry), 'ExecStart must reference stable launcherEntry');
+  assert.equal(svcPayload.content.includes(releaseEntry), false, 'ExecStart must NOT pin staged release path');
+
+  // 3. Controlled child / upgrade candidate MUST NOT delegate back to old current.json
+  let importedInCandidate = false;
+  const candidateOut = { out: '', err: '' };
+  const candidateCode = await runNodeCliEntry(['--help'], {
+    env: {
+      HELMX_DATA_DIR: dir,
+      HELMX_NODE_INSTANCE_ID: 'cand-1',
+      HELMX_NODE_CONTROL_ENDPOINT: path.join(dir, 'cand.sock'),
+    },
+    installMode: 'release',
+    selfEntry: launcherEntry,
+    out: (s) => (candidateOut.out += s),
+    err: (s) => (candidateOut.err += s),
+    importRelease: async () => {
+      importedInCandidate = true;
+      return {};
+    },
+  });
+  assert.equal(candidateCode, 0);
+  assert.equal(importedInCandidate, false, 'controlled candidate must never delegate');
+
+  // 4. Source mode skips delegation
+  let importedInSource = false;
+  let srcOut = '';
+  const srcCode = await runNodeCliEntry(['--help'], {
+    env: { HELMX_DATA_DIR: dir },
+    installMode: 'source',
+    selfEntry: launcherEntry,
+    out: (s) => (srcOut += s),
+    err: () => undefined,
+    importRelease: async () => {
+      importedInSource = true;
+      return {};
+    },
+  });
+  assert.equal(srcCode, 0);
+  assert.equal(importedInSource, false);
+  assert.match(srcOut, /Usage: helmx-node/);
+
+  // 5. status reports launcherVersion cleanly: quiet when launcher < release, warns when launcher > release or un-delegated
+  const upgradedStatus = await runCli(['status', '--data-dir', dir, '--json'], {
+    installMode: 'release',
+    launcherVersion: '0.5.0',
+  });
+  assert.equal(upgradedStatus.code, 0, upgradedStatus.err);
+  const upgradedPayload = JSON.parse(upgradedStatus.out) as { version: string; launcherVersion: string; launcherWarning?: string };
+  assert.equal(upgradedPayload.version, '0.8.0');
+  assert.equal(upgradedPayload.launcherVersion, '0.5.0');
+  assert.equal(upgradedPayload.launcherWarning, undefined, 'normal older launcher after delegation must not warn');
+
+  const newerLauncherStatus = await runCli(['status', '--data-dir', dir, '--json'], {
+    installMode: 'release',
+    launcherVersion: '9.9.9',
+  });
+  assert.equal(newerLauncherStatus.code, 0, newerLauncherStatus.err);
+  const newerPayload = JSON.parse(newerLauncherStatus.out) as { launcherWarning?: string };
+  assert.match(newerPayload.launcherWarning ?? '', /global launcher \(9\.9\.9\) is newer than active release/);
+
+  // 6. Corrupt/missing staged release fault isolation
+  await fs.rm(releaseEntry);
+  const blockedStatus = { out: '', err: '' };
+  const blockedCode = await runNodeCliEntry(['status', '--data-dir', dir, '--json'], {
+    env: sanitizedHostEnv(),
+    installMode: 'release',
+    selfEntry: launcherEntry,
+    out: (s) => (blockedStatus.out += s),
+    err: (s) => (blockedStatus.err += s),
+  });
+  assert.equal(blockedCode, 1);
+  assert.equal(blockedStatus.out, '');
+  assert.equal(JSON.parse(blockedStatus.err).error.code, 'corrupt_release');
+
+  const helpOut = { out: '', err: '' };
+  const helpCode = await runNodeCliEntry(['--help'], {
+    env: { HELMX_DATA_DIR: dir },
+    installMode: 'release',
+    selfEntry: launcherEntry,
+    out: (s) => (helpOut.out += s),
+    err: (s) => (helpOut.err += s),
+  });
+  assert.equal(helpCode, 0);
+  assert.match(helpOut.err, /active release unavailable/);
+  assert.match(helpOut.out, /Usage: helmx-node/);
+
+  await bindIdentityFromJoinToken(dir, 'delegated-svc:sec-fault', 'http://127.0.0.1:1');
+  const doctorOut = { out: '', err: '' };
+  const doctorCode = await runNodeCliEntry(['doctor', '--data-dir', dir, '--json'], {
+    env: sanitizedHostEnv(),
+    installMode: 'release',
+    selfEntry: launcherEntry,
+    out: (s) => (doctorOut.out += s),
+    err: (s) => (doctorOut.err += s),
+  });
+  assert.equal(doctorCode, 1);
+  const docReport = JSON.parse(doctorOut.out) as { checks: Array<{ id: string; status: string }> };
+  assert.equal(docReport.checks.find((c) => c.id === 'release')?.status, 'error');
+
+  // stop under corrupt current.json runs locally and emits JSON warning on stderr without polluting stdout
+  await fs.writeFile(
+    path.join(dir, 'node.pid'),
+    JSON.stringify({ pid: 999_999_994, instanceId: '66666666'.repeat(4), endpoint: path.join(dir, 'dead4.sock') }),
+    'utf8',
+  );
+  const stopOut = { out: '', err: '' };
+  const stopCode = await runNodeCliEntry(['stop', '--data-dir', dir, '--json'], {
+    env: sanitizedHostEnv(),
+    installMode: 'release',
+    selfEntry: launcherEntry,
+    out: (s) => (stopOut.out += s),
+    err: (s) => (stopOut.err += s),
+  });
+  assert.equal(stopCode, 0, stopOut.err);
+  assert.equal(JSON.parse(stopOut.err.trim()).warning.code, 'corrupt_release');
+  assert.equal(JSON.parse(stopOut.out).outcome, 'stale');
+
+  // service status also fault-isolates cleanly
+  const svcOut = { out: '', err: '' };
+  const svcCode = await runNodeCliEntry(['service', 'status', '--data-dir', dir, '--json'], {
+    env: sanitizedHostEnv(),
+    installMode: 'release',
+    selfEntry: launcherEntry,
+    out: (s) => (svcOut.out += s),
+    err: (s) => (svcOut.err += s),
+  });
+  // `service status` may return 0 regardless of platform; verify warning on stderr and valid JSON on stdout
+  assert.equal(svcCode, 0, svcOut.err);
+  assert.equal(JSON.parse(svcOut.err.trim()).warning.code, 'corrupt_release');
+  assert.ok('installed' in JSON.parse(svcOut.out));
+  void getNodeVersion;
 });
 });

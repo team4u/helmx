@@ -1428,6 +1428,11 @@ test('NodeDetailDrawer SSR: renders autoUpgrade Callout for existing nodes and o
     ),
   )
   assert.equal(cleanHtml.includes('Auto-upgrade'), false, 'node without autoUpgrade must not render Callout')
+  assert.ok(
+    cleanHtml.includes('loginctl enable-linger'),
+    'enrollment drawer must surface Linux lingering guidance in English',
+  )
+  assert.equal(EMOJI_REGEX.test(cleanHtml), false)
 
   const newHtml = renderToStaticMarkup(
     e(
@@ -1443,6 +1448,25 @@ test('NodeDetailDrawer SSR: renders autoUpgrade Callout for existing nodes and o
     ),
   )
   assert.equal(newHtml.includes('Auto-upgrade'), false, 'isNew enrollment drawer must not render autoUpgrade Callout')
+
+  const zhStore = makeTestStore({ locale: 'zh-CN' })
+  const zhCleanHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: zhStore },
+      e(NodeDetailDrawer, {
+        node: baseNode,
+        open: true,
+        inline: true,
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.ok(
+    zhCleanHtml.includes('loginctl enable-linger'),
+    'enrollment drawer must surface Linux lingering guidance in zh-CN',
+  )
+  assert.equal(EMOJI_REGEX.test(zhCleanHtml), false)
 })
 
 test('NodeDetailDrawer: retries failed auto-upgrade via nodesApi.retryAutoUpgrade, refreshes on success, surfaces errors, and discards stale responses on node switch', { timeout: 60_000 }, async () => {

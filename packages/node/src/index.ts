@@ -72,13 +72,17 @@ export {
   type NodeServiceStatus,
 } from './daemon/service.js';
 export {
+  classifyFaultIsolation,
+  extractDataDirArg,
   runNodeCli,
+  runNodeCliEntry,
   isDirectRun,
   detectNodeInstallMode,
   resolveDaemonLaunchTarget,
   resolveServiceEntry,
   defaultSpawnDaemon,
   controlEndpoint,
+  type NodeCliEntryOptions,
   type NodeCliIo,
   type DaemonReadyState,
   type PidRecord,

@@ -134,6 +134,7 @@ function printIssuedToken(io: Io, issued: NodeIssuedToken): void {
     '',
     'Enroll and install as a boot-start OS service (recommended):',
     `  ${guide.serviceInstallCommand}`,
+    '  (Linux headless servers: service install attempts to enable lingering automatically; if warned, run "sudo loginctl enable-linger <user>")',
     '',
     'Or start as a background daemon only (no OS service):',
     `  ${guide.oneLineCommand}`,

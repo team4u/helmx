@@ -385,13 +385,14 @@ test('helmx service install/uninstall seamlessly takes over detached Hub, skips 
   }
 
   const execCommand: ServiceExec = {
-    run: async (_cmd, args) => {
+    run: async (cmd, args) => {
       if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' }
+      if (cmd === 'loginctl') return { code: 1, stdout: '', stderr: 'Access denied' }
       return { code: 0, stdout: '', stderr: '' }
     },
   }
 
-  // 1. Fresh install when Hub root does not exist: does NOT create absentRoot and surfaces Linux linger warning
+  // 1. Fresh install when Hub root does not exist: does NOT create absentRoot and surfaces prominent Linux linger WARNING
   const fresh = makeCtx(false)
   const freshCode = await runHubServiceAction('install', fresh.ctx, undefined, {
     serviceEntry: fakeEntry,
@@ -407,7 +408,31 @@ test('helmx service install/uninstall seamlessly takes over detached Hub, skips 
   })
   assert.equal(freshCode, 0)
   assert.equal(await fsp.stat(absentRoot).then(() => true, () => false), false)
-  assert.match(fresh.out, /warn:\s+systemd user lingering is disabled for alice/)
+  assert.match(fresh.out, /linger:\s+disabled \(service will stop on SSH logout\)/)
+  assert.match(fresh.out, /\n\nWARNING: systemd user lingering is disabled for alice/)
+
+  // 1b. Fresh install succeeds with auto-enabled linger when loginctl exits 0
+  const autoLinger = makeCtx(false)
+  const autoCode = await runHubServiceAction('install', autoLinger.ctx, undefined, {
+    serviceEntry: fakeEntry,
+    launcherRoot: absentRoot,
+    serviceOptions: {
+      platform: 'linux',
+      nodePath: '/usr/bin/node',
+      serviceHome: home,
+      lingerDir,
+      lingerUsername: 'root',
+      execCommand: {
+        run: async (_cmd, args) => {
+          if (args.includes('is-active')) return { code: 3, stdout: 'inactive', stderr: '' }
+          return { code: 0, stdout: '', stderr: '' }
+        },
+      },
+    },
+  })
+  assert.equal(autoCode, 0)
+  assert.match(autoLinger.out, /linger:\s+enabled \(auto-enabled\)/)
+  assert.equal(autoLinger.out.includes('WARNING:'), false)
 
   // 2. Status also prints linger warning when unit is installed
   const st = makeCtx(false)

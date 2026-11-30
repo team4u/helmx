@@ -2,8 +2,8 @@
  * Lifecycle commands: `connect` (bind + foreground), `start` (detached or controlled/launcher),
  * `stop`, `restart`, and `status`.
  */
-import { UsageError } from '../cli-context.js';
-import { readPidRecord } from '../cli-context.js';
+import { compareStrictSemver, isStrictSemver } from '@helmx/protocol';
+import { UsageError, readPidRecord } from '../cli-context.js';
 import { controlRequest } from '../control.js';
 import { startDaemon } from '../launcher.js';
 import { runDaemonProcess } from '../daemon-process.js';
@@ -221,14 +221,35 @@ export async function statusCommand(ctx: CommandContext): Promise<number> {
   const installMode = daemon.installMode ?? io.installMode ?? detectNodeInstallMode();
   // Version priority: live daemon control-channel report -> mode-aware offline version
   // (source mode always reads own package.json and ignores stale current.json; release prefers current.json).
-  const { resolveEffectiveNodeVersion } = await import('../daemon/upgrader.js');
-  const version = daemon.version ?? (await resolveEffectiveNodeVersion(dataDir, installMode));
+  const { getNodeVersion, readCurrentRelease, resolveEffectiveNodeVersion } = await import('../daemon/upgrader.js');
+  const currentRelease = installMode === 'release' ? await readCurrentRelease(dataDir) : null;
+  const selfVersion = getNodeVersion();
+  const launcherVersion = io.launcherVersion ?? selfVersion;
+  const version =
+    daemon.version ??
+    (installMode === 'release' ? (currentRelease?.version ?? selfVersion) : await resolveEffectiveNodeVersion(dataDir, installMode));
+
+  let launcherWarning: string | undefined;
+  if (installMode === 'release' && currentRelease !== null) {
+    if (
+      isStrictSemver(launcherVersion) &&
+      isStrictSemver(currentRelease.version) &&
+      compareStrictSemver(launcherVersion, currentRelease.version) > 0
+    ) {
+      launcherWarning = `global launcher (${launcherVersion}) is newer than active release in current.json (${currentRelease.version}); run "helmx-node upgrade" or remove stale current.json to use ${launcherVersion}`;
+    } else if (io.launcherVersion === undefined && selfVersion !== currentRelease.version) {
+      launcherWarning = `running old launcher (${selfVersion}) directly without delegating to active release (${currentRelease.version}); reinstall @helmx/node globally to upgrade the launcher`;
+    }
+  }
+
   const payload = {
     bound: identity !== null,
     ...(identity !== null ? { nodeId: identity.nodeId, hubUrl: identity.hubUrl ?? null } : {}),
     dataDir,
     version,
     installMode,
+    launcherVersion,
+    ...(launcherWarning !== undefined ? { launcherWarning } : {}),
     pid: daemon.pid,
     pidAlive: daemon.pidAlive,
     ...(daemon.state !== undefined ? { state: daemon.state } : {}),
@@ -250,9 +271,11 @@ export async function statusCommand(ctx: CommandContext): Promise<number> {
     ...(identity?.hubUrl ? [`hub:      ${identity.hubUrl}`] : []),
     `daemon:   ${processLine}`,
     `version:  ${version}`,
+    ...(launcherVersion !== version ? [`launcher: ${launcherVersion}`] : []),
     `mode:     ${installMode}`,
     `dataDir:  ${dataDir}`,
     ...(daemon.detail !== undefined ? [`detail:   ${daemon.detail}`] : []),
+    ...(launcherWarning !== undefined ? [`warn:     ${launcherWarning}`] : []),
   ];
   io.out(`${lines.join('\n')}\n`);
   return 0;

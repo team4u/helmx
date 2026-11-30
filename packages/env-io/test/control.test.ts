@@ -11,6 +11,9 @@ import {
   CONTROL_TIMEOUT_MS,
   getOsServiceStatus,
   installOsService,
+  isLinuxUnitCrashed,
+  readLinuxServiceLogs,
+  readLinuxUnitState,
   renderServiceSpec,
   resolveStableNodePath,
   uninstallOsService,
@@ -458,12 +461,17 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
     },
   }
   const complexLinuxPath = '/opt/my tools/bin:/usr/bin:/opt/%h/$HOME:"quoted"\\slash\\%pct'
+  const enabledLingerDir = join(root, 'linger-enabled')
+  await fsp.mkdir(enabledLingerDir, { recursive: true })
+  await fsp.writeFile(join(enabledLingerDir, 'alice'), '', 'utf8')
   const linuxInstall = await installOsService(cliEntry, dataDir, testProfile, {
     platform: 'linux',
     nodePath: '/usr/bin/node',
     env: { PATH: complexLinuxPath },
     execCommand: linuxExec,
     serviceHome: home,
+    lingerDir: enabledLingerDir,
+    lingerUsername: 'alice',
   })
   assert.equal(linuxInstall.ok, true)
   assert.equal(linuxInstall.nodePath, '/usr/bin/node')
@@ -600,12 +608,13 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
   const lingerDir = join(root, 'linger')
   await fsp.mkdir(lingerDir, { recursive: true })
 
-  // 1. Linux fresh inactive install skips `stop`, runs `beforeStart` before unit writes, and reports linger warning when missing
+  // 1. Linux fresh inactive install skips `stop`, runs `beforeStart` before unit writes, attempts auto-linger, and preserves warning on failure
   const freshTrace: string[] = []
   const freshExec: ServiceExec = {
-    run: async (_cmd, args) => {
-      freshTrace.push(`exec:${args.join(' ')}`)
+    run: async (cmd, args) => {
+      freshTrace.push(`exec:${cmd} ${args.join(' ')}`)
       if (args.includes('is-active')) return { code: 3, stdout: 'inactive\n', stderr: '' }
+      if (cmd === 'loginctl') return { code: 1, stdout: '', stderr: 'Interactive authentication required.' }
       return { code: 0, stdout: '', stderr: '' }
     },
   }
@@ -625,13 +634,16 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
   })
   assert.equal(freshInstall.started, true)
   assert.equal(freshInstall.lingerEnabled, false)
+  assert.equal(freshInstall.lingerAutoEnabled, undefined)
+  assert.match(freshInstall.lingerWarning ?? '', /auto-enable failed:.*Interactive authentication required/)
   assert.match(freshInstall.lingerWarning ?? '', /sudo loginctl enable-linger alice/)
   assert.deepEqual(freshTrace, [
-    'exec:--user is-active helmx-test.service',
+    'exec:systemctl --user is-active helmx-test.service',
     'beforeStart',
-    'exec:--user daemon-reload',
-    'exec:--user enable helmx-test.service',
-    'exec:--user restart helmx-test.service',
+    'exec:loginctl --no-ask-password enable-linger alice',
+    'exec:systemctl --user daemon-reload',
+    'exec:systemctl --user enable helmx-test.service',
+    'exec:systemctl --user restart helmx-test.service',
   ])
 
   const statusDisabled = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
@@ -783,4 +795,131 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
 
   // 5. checkLinuxLinger returns undefined off Linux
   assert.equal(await checkLinuxLinger({ platform: 'darwin', lingerDir, username: 'alice' }), undefined)
+
+  // 6. root linger warning omits redundant sudo prefix
+  const rootCheck = await checkLinuxLinger({ platform: 'linux', lingerDir, username: 'root' })
+  assert.equal(rootCheck?.enabled, false)
+  assert.match(rootCheck?.warning ?? '', /run: loginctl enable-linger root$/)
+  assert.equal((rootCheck?.warning ?? '').includes('sudo loginctl'), false)
+})
+
+test('installOsService stops transitional Linux units, auto-enables linger, invokes afterStart only when started, and reads Linux diagnostics', { timeout: 60_000 }, async (t) => {
+  const root = useTempDir(t, 'helmx-os-service-hardening-')
+  const dataDir = join(root, 'data')
+  const home = join(root, 'home')
+  const cliEntry = join(root, 'cli.js')
+  const lingerDir = join(root, 'linger')
+  await fsp.mkdir(lingerDir, { recursive: true })
+
+  // 1. Linux `activating` (exit code 3) and `reloading` both trigger pre-stop; `loginctl` exit 0 marks lingerAutoEnabled=true; `afterStart` runs after restart
+  for (const preState of ['activating', 'reloading']) {
+    const trace: string[] = []
+    const res = await installOsService(cliEntry, dataDir, testProfile, {
+      platform: 'linux',
+      nodePath: '/usr/bin/node',
+      env: { PATH: '/usr/bin' },
+      serviceHome: home,
+      lingerDir,
+      lingerUsername: 'root',
+      execCommand: {
+        run: async (cmd, args) => {
+          trace.push(`${cmd} ${args.join(' ')}`)
+          if (args.includes('is-active')) return { code: 3, stdout: `${preState}\n`, stderr: '' }
+          return { code: 0, stdout: '', stderr: '' }
+        },
+      },
+      afterStart: async ({ started }) => {
+        trace.push(`afterStart:${started}`)
+      },
+    })
+    assert.equal(res.lingerEnabled, true)
+    assert.equal(res.lingerAutoEnabled, true)
+    assert.equal(res.lingerWarning, undefined)
+    assert.deepEqual(trace, [
+      'systemctl --user is-active helmx-test.service',
+      'systemctl --user stop helmx-test.service',
+      'loginctl --no-ask-password enable-linger root',
+      'systemctl --user daemon-reload',
+      'systemctl --user enable helmx-test.service',
+      'systemctl --user restart helmx-test.service',
+      'afterStart:true',
+    ])
+  }
+
+  // 2. Windows immediate /Run failure sets started=false and skips afterStart
+  let winAfterStartCalls = 0
+  const winSkipped = await installOsService(cliEntry, join(root, 'win-data'), testProfile, {
+    platform: 'win32',
+    nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    serviceHome: join(root, 'win-home'),
+    execCommand: {
+      run: async (_cmd, args) => {
+        if (args.includes('/Query')) return { code: 1, stdout: '', stderr: 'ERROR: The system cannot find the file specified.' }
+        if (args.includes('/Run')) return { code: 1, stdout: '', stderr: 'No interactive logon session.' }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+    },
+    afterStart: async () => {
+      winAfterStartCalls += 1
+    },
+  })
+  assert.equal(winSkipped.started, false)
+  assert.equal(winAfterStartCalls, 0)
+
+  // 3. getOsServiceStatus reports transitional Linux states cleanly without `status query command failed`
+  const transitionalStatus = await getOsServiceStatus(cliEntry, dataDir, testProfile, {
+    platform: 'linux',
+    serviceHome: home,
+    lingerDir,
+    lingerUsername: 'root',
+    execCommand: {
+      run: async () => ({ code: 3, stdout: 'activating\n', stderr: '' }),
+    },
+  })
+  assert.equal(transitionalStatus.running, 'unknown')
+  assert.match(transitionalStatus.detail ?? '', /transitional state "activating"/)
+  assert.equal((transitionalStatus.detail ?? '').includes('status query command failed'), false)
+
+  // 4. readLinuxUnitState, isLinuxUnitCrashed, and readLinuxServiceLogs (journalctl + systemctl status fallback)
+  const unitState = await readLinuxUnitState(
+    {
+      run: async () => ({
+        code: 0,
+        stdout: 'ActiveState=activating\nSubState=auto-restart\nResult=exit-code\nExecMainStatus=1\n',
+        stderr: '',
+      }),
+    },
+    testProfile.linuxUnit,
+  )
+  assert.deepEqual(unitState, {
+    activeState: 'activating',
+    subState: 'auto-restart',
+    result: 'exit-code',
+    execMainStatus: 1,
+  })
+  assert.equal(isLinuxUnitCrashed(unitState!), true)
+  assert.equal(isLinuxUnitCrashed({ activeState: 'active', subState: 'running', result: 'success', execMainStatus: 0 }), false)
+  assert.equal(isLinuxUnitCrashed({ activeState: 'failed', subState: 'failed', result: 'exit-code', execMainStatus: 1 }), true)
+
+  const journalLogs = await readLinuxServiceLogs(
+    {
+      run: async (cmd) => {
+        if (cmd === 'journalctl') return { code: 0, stdout: 'line1\nerror [already_running]\n', stderr: '' }
+        throw new Error('systemctl status fallback should not run when journalctl has entries')
+      },
+    },
+    testProfile.linuxUnit,
+  )
+  assert.equal(journalLogs, 'line1\nerror [already_running]')
+
+  const fallbackLogs = await readLinuxServiceLogs(
+    {
+      run: async (cmd) => {
+        if (cmd === 'journalctl') return { code: 0, stdout: '-- No entries --\n', stderr: '' }
+        return { code: 3, stdout: '● helmx-test.service\n  Active: activating (auto-restart)\n', stderr: '' }
+      },
+    },
+    testProfile.linuxUnit,
+  )
+  assert.match(fallbackLogs, /Active: activating \(auto-restart\)/)
 })

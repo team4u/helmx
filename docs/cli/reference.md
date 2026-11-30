@@ -52,7 +52,7 @@
 | `helmx start -d` | 安装（如需）+ 后台常驻启动 |
 | `helmx stop` | 优雅停止：优先 Hub 控制通道（`~/.helmx/hub-control.json` + instanceId 校验，三平台一致），不可达时退回 pid 记录 `/proc` 身份证明；验证失败显式报错绝不盲发信号 |
 | `helmx restart` | 优雅停止后按粘性 launch 配置后台重启 |
-| `helmx service <install\|uninstall\|status>` | 注册/卸载/查询开机自启系统服务（launchd / systemd --user / schtasks），以前台 `helmx start` 运行、OS 监督器负责重启；macOS/Linux `install` 会快照当前 shell `PATH`（可通过 `PATH=... helmx service install` 自定义）、优先解析 `PATH` 中的稳定 `node` 符号链接；若此前已以 `-d` 运行或已安装服务，会自动先停止旧实例再由系统服务接管启动（`uninstall` 亦会收尾清理残留进程）；Windows 会在注册后尝试立即启动；Linux 会检查并在 `install`/`status` 如实提示 `systemd` 用户 `linger` 状态；`status` 会展示已配置的 `PATH` |
+| `helmx service <install\|uninstall\|status>` | 注册/卸载/查询开机自启系统服务（launchd / systemd --user / schtasks），以前台 `helmx start` 运行、OS 监督器负责重启；macOS/Linux `install` 会快照当前 shell `PATH`（可通过 `PATH=... helmx service install` 自定义）、优先解析 `PATH` 中的稳定 `node` 符号链接；若此前已以 `-d` 运行或已安装服务（含崩溃重拉中的 `activating` 单元），会自动先停止旧实例再由系统服务接管启动（`uninstall` 亦会收尾清理残留进程）；Windows 会在注册后尝试立即启动；Linux 安装时若 `linger` 未开启会自动尝试 `loginctl --no-ask-password enable-linger` 并在失败时在末尾打印醒目 `WARNING`，`status` 也会展示 `PATH` 与 `linger` 状态 |
 | `helmx status` | 登录态 + 本机 Hub 快照（`--json` 附加 `localHub`：current/running/blocked/launch/日志路径；本机无安装根时不附加） |
 
 **`helmx update [--check] [--channel <tag>] [--version <ver>] [--tarball <path> --version <ver>]`** — 主动更新（`claude update` 语义：检查 → 校验暂存 → 空闲时切换重启；未安装时先安装并启动）。`--check` 只读查询不改状态；`--tarball` 从本地 payload tgz 安装（离线/内网，`--version` 必填）；`--force` 跳过空闲门控/重装/降级守卫。忙时（在跑会话、工具、压缩、排队输入）候选版本先暂存、当前版本继续服务，下次确认空闲再切。
@@ -259,7 +259,7 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 
 ## helmx-node 守护进程命令
 
-`helmx-node` 部署于受控机器，经出站 WebSocket 反向连接 Hub。后台控制不依赖 `/proc`、不向任意 PID 发信号：每次后台启动生成随机 `instanceId`，控制指令仅发往经 instanceId 验证的本机控制端点（Unix Socket 或 Named Pipe，单行 JSON，带空闲超时）。
+`helmx-node` 部署于受控机器，经出站 WebSocket 反向连接 Hub。在 release 安装模式下，全局 `helmx-node` 启动器会在入口把全部命令（除受控子进程与故障隔离的 `--help` / `doctor` / `stop` / `service status` / `service uninstall` 外）动态委托给 `current.json` 指向的活动 release 执行，同时保留稳定的启动器路径写入 OS 服务定义。后台控制不依赖 `/proc`、不向任意 PID 发信号：每次后台启动生成随机 `instanceId`，控制指令仅发往经 instanceId 验证的本机控制端点（Unix Socket 或 Named Pipe，单行 JSON，带空闲超时）。
 
 **`helmx-node connect <hubUrl> --token <token> [--once]`** — 前台运行并绑定接入令牌；`--once` 注册单次尝试后退出（开发调试与容器部署）。
 
@@ -269,13 +269,13 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 
 **`helmx-node restart`** — 先确认旧实例安全终止再拉新进程。
 
-**`helmx-node status`** — 节点绑定信息、后台进程 PID、`instanceId` 与运行态摘要。
+**`helmx-node status`** — 节点绑定信息、后台进程 PID、`instanceId`、启动器版本（`launcherVersion`，存在异常版本偏斜时附告警）与运行态摘要。
 
 **`helmx-node upgrade [--check] [--version <v>] [--registry <url>] [--force]`** — 自升级：`@helmx/node` 自升级 → 双阶段 SHA-512 校验 → 离线安装至不可变候选目录 → 金丝雀握手 → `upgradeCommit` 唯一提交点 → 失败自动回滚并写 `update-blocked.json` 隔离。
 
-**`helmx-node doctor`** — 无副作用只读自检：`node.json` 权限（0600）、运行账户权限（检测 root / 免密 sudo 风险）、Hub WebSocket 握手连通性与 RTT（不发送 `register`，不挤占在线会话），以及 Linux 已装 `helmx-node.service` 时的 `systemd` 用户 `linger` 状态。
+**`helmx-node doctor`** — 无副作用只读自检：`node.json` 权限（0600）、运行账户权限（检测 root / 免密 sudo 风险）、Hub WebSocket 握手连通性与 RTT（不发送 `register`，不挤占在线会话）、release 模式下的 `current.json` 与启动器版本完整性，以及 Linux 已装 `helmx-node.service` 时的 `systemd` 用户 `linger` 状态。
 
-**`helmx-node service install [--hub <url>] [--token <token>] | uninstall | status`** — 开机自启服务管理，跨平台映射：Linux `systemd --user`、macOS `launchd` Agent、Windows `schtasks`。`install` 支持传入 `--hub` 与 `--token` 一步完成接入：先零落盘预检握手（被 Hub 明确拒绝即报错中止，网络暂不可达时继续安装并如实标注 `pending`），再安全接管此前运行的旧服务或 `-d` 守护进程，写入 `0600` 的 `node.json`（作为 `hubUrl` 唯一真源，明文密钥与 `--hub` 均不写入服务定义文件），最后注册并立即启动服务；未传 `--token` 时要求已绑定 `node.json`（显式 `--hub` 同步更新至 `node.json`）。macOS/Linux `install` 会快照当前终端 `PATH` 并优先解析稳定 `node` 符号链接；Windows 注册失败自动重启并在无交互会话时降级提示手动 `/Run`；Linux `install`/`status` 会检查并提示 `linger` 状态；`uninstall` 在注销服务后一并优雅停止残留守护进程；`status` 显示已写入服务定义的 `PATH`。
+**`helmx-node service install [--hub <url>] [--token <token>] | uninstall | status`** — 开机自启服务管理，跨平台映射：Linux `systemd --user`、macOS `launchd` Agent、Windows `schtasks`。`install` 支持传入 `--hub` 与 `--token` 一步完成接入：先零落盘预检握手（被 Hub 明确拒绝即报错中止，网络暂不可达时继续安装并如实标注 `pending`），再安全接管此前运行的旧服务（含处于 `activating` 重拉循环的单元）或 `-d` 守护进程，写入 `0600` 的 `node.json`（作为 `hubUrl` 唯一真源，明文密钥与 `--hub` 均不写入服务定义文件）；Linux 下未启用 `linger` 时会在加载服务前自动尝试 `loginctl --no-ask-password enable-linger <user>`，权限不足时在输出末尾打印醒目 `WARNING`；最后注册、启动并通过新 `instanceId` 的控制通道验证服务真正就绪（Linux 检测到崩溃重拉时立即抓取 `journalctl` / `node.log` 日志、停止崩溃单元并报错；Windows 无交互会话启动失败时保留开机触发并提示手动 `/Run`）。未传 `--token` 时要求已绑定 `node.json`（显式 `--hub` 同步更新至 `node.json`）。`uninstall` 在注销服务后一并优雅停止残留守护进程或清理过期 pid；`status` 显示已写入服务定义的 `PATH`、Linux 过渡态诊断与 `linger` 状态。
 
 ---
 

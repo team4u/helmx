@@ -15,13 +15,16 @@ import process from 'node:process';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { WebSocket } from 'ws';
-import { checkLinuxLinger } from '@helmx/env-io';
+import { compareStrictSemver, isStrictSemver, type NodeInstallMode } from '@helmx/protocol';
+import { checkLinuxLinger, readCurrentRelease, requireReleaseEntry } from '@helmx/env-io';
+import { detectNodeInstallMode } from '../service-entry.js';
 import { readNodeIdentity, resolveNodeDataDir } from './index.js';
+import { getNodeVersion } from './upgrader.js';
 
 export type NodeDoctorCheckStatus = 'ok' | 'warn' | 'error' | 'info';
 
 export interface NodeDoctorCheck {
-  id: 'identity' | 'privilege' | 'hub' | 'service';
+  id: 'identity' | 'privilege' | 'hub' | 'service' | 'release';
   status: NodeDoctorCheckStatus;
   message: string;
   details?: Record<string, unknown>;
@@ -39,6 +42,10 @@ export interface NodeDoctorOptions {
   dataDir?: string;
   hubUrl?: string;
   env?: NodeJS.ProcessEnv;
+  /** Runtime install mode (defaults to `detectNodeInstallMode()`). */
+  installMode?: NodeInstallMode;
+  /** Launcher version passed during delegation for skew checks. */
+  launcherVersion?: string;
   /** Test-only override for privilege checks (defaults to `process.getuid?.() === 0` / `sudo -n true`). */
   checkPrivilege?: () => Promise<{ isRoot: boolean; passwordlessSudo: boolean }>;
   /** Hub WebSocket probe timeout in ms (defaults to 5000). */
@@ -239,6 +246,59 @@ async function checkHub(hubUrl: string, nodeId: string, connectTimeoutMs: number
   });
 }
 
+/** Check `<dataDir>/current.json` integrity, staged entry existence, and launcher/release version skew in release mode. */
+async function checkRelease(dataDir: string, launcherVersion: string): Promise<NodeDoctorCheck> {
+  const currentFile = path.join(dataDir, 'current.json');
+  let current: Awaited<ReturnType<typeof readCurrentRelease>>;
+  try {
+    current = await readCurrentRelease(dataDir);
+  } catch (error) {
+    return {
+      id: 'release',
+      status: 'error',
+      message: `active release pointer is unreadable (${error instanceof Error ? error.message : String(error)}); inspect or remove ${currentFile} to restore the bundled release`,
+    };
+  }
+  if (current === null) {
+    return {
+      id: 'release',
+      status: 'ok',
+      message: `no staged release in current.json (running bundled version ${launcherVersion})`,
+      details: { launcherVersion },
+    };
+  }
+  let entryPath: string;
+  try {
+    entryPath = requireReleaseEntry(current, 'entryPath');
+    await fs.access(entryPath);
+  } catch (error) {
+    return {
+      id: 'release',
+      status: 'error',
+      message: `staged release ${current.version} is broken (${error instanceof Error ? error.message : String(error)}); re-upgrade or remove ${currentFile}`,
+      details: { version: current.version },
+    };
+  }
+  if (
+    isStrictSemver(launcherVersion) &&
+    isStrictSemver(current.version) &&
+    compareStrictSemver(launcherVersion, current.version) > 0
+  ) {
+    return {
+      id: 'release',
+      status: 'warn',
+      message: `global launcher (${launcherVersion}) is newer than active release in current.json (${current.version}); run "helmx-node upgrade" or remove stale ${currentFile} to use ${launcherVersion}`,
+      details: { version: current.version, launcherVersion, entryPath },
+    };
+  }
+  return {
+    id: 'release',
+    status: 'ok',
+    message: `active release valid (version=${current.version}, entry=${entryPath})`,
+    details: { version: current.version, launcherVersion, entryPath },
+  };
+}
+
 /**
  * Run read-only diagnostics and return a report (`ok` is true iff no check has status `'error'`).
  * `hubUrl` precedence: explicit option -> `env.HELMX_HUB_URL` -> `identity.hubUrl`.
@@ -272,6 +332,11 @@ export async function runNodeDoctor(options: NodeDoctorOptions = {}): Promise<No
     });
   } else {
     checks.push(await checkHub(hubUrl, identity.nodeId, connectTimeoutMs));
+  }
+
+  const installMode = options.installMode ?? detectNodeInstallMode();
+  if (installMode === 'release') {
+    checks.push(await checkRelease(dataDir, options.launcherVersion ?? getNodeVersion()));
   }
 
   const platform = options.platform ?? process.platform;

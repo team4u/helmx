@@ -151,6 +151,10 @@ export const nodesMessages = {
     en: '2. Enroll and install as an auto-start service (recommended):',
     'zh-CN': '2. 一步接入并安装为开机自启服务（推荐）：',
   },
+  'nodes.drawer.serviceInstallLingerHint': {
+    en: 'Linux headless servers: service install attempts to enable lingering automatically; if warned, run "sudo loginctl enable-linger <user>" so it survives SSH logout and reboots.',
+    'zh-CN': 'Linux 无头服务器：安装时会尝试自动开启 linger；若权限不足出现提示，请按输出执行 sudo loginctl enable-linger <user>，确保断开 SSH 不掉线且重启自启。',
+  },
   'nodes.drawer.oneLineLabel': {
     en: 'Or connect as a background daemon only (no OS service):',
     'zh-CN': '或仅后台守护进程运行（不注册系统服务）：',

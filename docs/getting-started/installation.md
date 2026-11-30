@@ -74,7 +74,7 @@ npm install -g @helmx/node
 helmx-node service install --hub 'https://hub.example.com' --token 'dev-win:<secret>'
 ```
 
-如果只是容器或临时调试（不注册系统服务），也可用 `helmx-node start -d --hub 'https://hub.example.com' --token 'dev-win:<secret>'` 后台运行；后续随时可执行 `helmx-node service install` 无缝切由系统服务接管。Linux 服务器若需在 SSH 退出后继续保持常驻，按 `install`/`doctor` 提示启用 `sudo loginctl enable-linger <user>` 即可。
+如果只是容器或临时调试（不注册系统服务），也可用 `helmx-node start -d --hub 'https://hub.example.com' --token 'dev-win:<secret>'` 后台运行；后续随时可执行 `helmx-node service install` 无缝切由系统服务接管。Linux 无头服务器上执行 `service install` 时会尝试自动开启 `systemd` 用户 `linger`（root 无需额外授权；若非 root 权限受限，按输出末尾的 `WARNING` 提示执行 `sudo loginctl enable-linger <user>` 即可），确保离开 SSH 会话不掉线且重启自启。
 
 在「计算节点」页面或用 `helmx nodes list` 确认节点在线。创建会话时选 `dev-win`，工作目录填那台机器上的绝对路径。也可以先用 CLI 确认目标仓库，以下是从控制端检查 Windows 节点的例子。
 

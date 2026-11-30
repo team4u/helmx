@@ -123,6 +123,7 @@ test('nodes issue: POST /api/nodes/issue {nodeId}; --json prints full object, hu
   assert.match(human.out, /dev-1:sec-abc/)
   assert.match(human.out, /npm install -g @helmx\/node/)
   assert.match(human.out, /helmx-node service install --hub http:\/\/127\.0\.0\.1:3202 --token dev-1:sec-abc/)
+  assert.match(human.out, /loginctl enable-linger/)
   assert.match(human.out, /helmx-node start -d --hub http:\/\/127\.0\.0\.1:3202 --token dev-1:sec-abc/)
   assert.match(human.out, /loopback address/i)
 

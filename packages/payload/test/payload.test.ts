@@ -690,9 +690,13 @@ test('node artifact assembly contract: dist-node is a two-external-dependency pu
   }
 });
 
-test('node bundle: help and honest error paths run for real from the single file', { timeout: 60_000 }, () => {
+test('node bundle: help, honest error paths, and release delegation run for real from the single file', { timeout: 60_000 }, async () => {
   const dataDir = mkdtempSync(path.join(path.dirname(repoRoot), 'helmx-node-bundle-'));
   try {
+    // 1. Export contract required by cross-release launcher delegation.
+    const mod = await import(pathToFileURL(path.join(nodeStagingDir, 'dist/cli.js')).href) as { runNodeCli?: unknown };
+    assert.equal(typeof mod.runNodeCli, 'function', 'dist-node/dist/cli.js must export runNodeCli for launcher delegation');
+
     // isolated data dir: help must never touch the network or the Hub and exit 0.
     const help = spawnSync(process.execPath, [path.join(nodeStagingDir, 'dist/cli.js'), '--help'], {
       cwd: dataDir,
@@ -726,6 +730,42 @@ test('node bundle: help and honest error paths run for real from the single file
     const statusJson = JSON.parse(status.stdout) as { installMode?: string; version?: string };
     assert.equal(statusJson.installMode, 'release', 'assembled npm release bundle must detect installMode=release');
     assert.match(statusJson.version ?? '', /^\d+\.\d+\.\d+/);
+
+    // 2. Real offline subprocess delegation: global bundle delegates CLI commands to staged release in current.json.
+    const launcherPkg = JSON.parse(readFileSync(path.join(nodeStagingDir, 'package.json'), 'utf8')) as { version: string };
+    const stagedRoot = path.join(dataDir, 'releases', '0.99.0', 'cand-1');
+    const stagedPkgDir = path.join(stagedRoot, 'node_modules', '@helmx', 'node');
+    mkdirSync(path.join(stagedPkgDir, 'dist'), { recursive: true });
+    for (const dep of ['birpc', 'ws']) {
+      cpSync(
+        realpathSync(path.join(repoRoot, 'packages/node/node_modules', dep)),
+        path.join(stagedRoot, 'node_modules', dep),
+        { recursive: true },
+      );
+    }
+    cpSync(path.join(nodeStagingDir, 'dist/cli.js'), path.join(stagedPkgDir, 'dist/cli.js'));
+    writeFileSync(
+      path.join(stagedPkgDir, 'package.json'),
+      JSON.stringify({ name: '@helmx/node', version: '0.99.0', type: 'module', bin: { 'helmx-node': './dist/cli.js' } }),
+      'utf8',
+    );
+    const stagedEntry = path.join(stagedPkgDir, 'dist/cli.js');
+    writeFileSync(
+      path.join(dataDir, 'current.json'),
+      JSON.stringify({ version: '0.99.0', updatedAt: new Date().toISOString(), entries: { entryPath: stagedEntry } }),
+      'utf8',
+    );
+    const delegated = spawnSync(process.execPath, [path.join(nodeStagingDir, 'dist/cli.js'), 'status', '--json'], {
+      cwd: dataDir,
+      encoding: 'utf8',
+      timeout: 50_000,
+      env: { ...process.env, HELMX_DATA_DIR: dataDir },
+    });
+    assert.equal(delegated.status, 0, `delegated status failed: ${delegated.stderr}`);
+    const delegatedJson = JSON.parse(delegated.stdout) as { version?: string; launcherVersion?: string; launcherWarning?: string };
+    assert.equal(delegatedJson.version, '0.99.0', 'delegated status must report staged release package version');
+    assert.equal(delegatedJson.launcherVersion, launcherPkg.version, 'delegated status must preserve launcherVersion in memory');
+    assert.equal(delegatedJson.launcherWarning, undefined, 'delegated status with older launcher must not warn');
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }

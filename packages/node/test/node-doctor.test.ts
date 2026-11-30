@@ -27,6 +27,7 @@ import type {
 import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 import { collectNodeHealth, createNodeDaemon, writeNodeIdentity } from '../src/daemon/index.js';
 import { runNodeDoctor } from '../src/daemon/doctor.js';
+import { writeCurrentRelease } from '../src/daemon/upgrader.js';
 import { runNodeCli } from '../src/cli.js';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 
@@ -542,4 +543,84 @@ test('doctor reports Linux systemd user linger status only when helmx-node.servi
   });
   assert.equal(enabled.ok, true);
   assert.equal(enabled.checks.find((c) => c.id === 'service')?.status, 'ok');
+
+  // Root user linger disabled warning omits sudo prefix
+  const rootWarn = await runNodeDoctor({
+    dataDir: dir,
+    platform: 'linux',
+    serviceHome: home,
+    lingerDir,
+    lingerUsername: 'root',
+    checkPrivilege: async () => ({ isRoot: true, passwordlessSudo: false }),
+  });
+  const rootSvc = rootWarn.checks.find((c) => c.id === 'service');
+  assert.equal(rootSvc?.status, 'warn');
+  assert.match(rootSvc?.message ?? '', /run: loginctl enable-linger root$/);
+  assert.equal((rootSvc?.message ?? '').includes('sudo loginctl enable-linger root'), false);
+});
+
+test('doctor release check validates current.json integrity and skew in release mode only', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('helmx-node-doctor-release-');
+  const token = 'doctor-rel:secret-1';
+  const hub = await startDoctorHub(token);
+  t.after(async () => {
+    await hub.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }, { timeout: 60_000 });
+  await writeNodeIdentity(dir, { nodeId: 'doctor-rel', token, hubUrl: hub.url });
+
+  // Source mode omits release check even if current.json is corrupt
+  await fs.writeFile(path.join(dir, 'current.json'), '{bad', 'utf8');
+  const sourceReport = await runNodeDoctor({
+    dataDir: dir,
+    installMode: 'source',
+    checkPrivilege: async () => ({ isRoot: false, passwordlessSudo: false }),
+  });
+  assert.equal(sourceReport.ok, true);
+  assert.equal(sourceReport.checks.some((c) => c.id === 'release'), false);
+
+  // Release mode with corrupt current.json -> error
+  const corruptReport = await runNodeDoctor({
+    dataDir: dir,
+    installMode: 'release',
+    checkPrivilege: async () => ({ isRoot: false, passwordlessSudo: false }),
+  });
+  assert.equal(corruptReport.ok, false);
+  assert.equal(corruptReport.checks.find((c) => c.id === 'release')?.status, 'error');
+
+  // Missing staged entryPath -> error
+  const missingEntry = path.join(dir, 'releases', '0.8.0', 'dist', 'cli.js');
+  await writeCurrentRelease(dir, {
+    version: '0.8.0',
+    updatedAt: new Date().toISOString(),
+    entries: { entryPath: missingEntry },
+  });
+  const missingReport = await runNodeDoctor({
+    dataDir: dir,
+    installMode: 'release',
+    checkPrivilege: async () => ({ isRoot: false, passwordlessSudo: false }),
+  });
+  assert.equal(missingReport.ok, false);
+  assert.equal(missingReport.checks.find((c) => c.id === 'release')?.status, 'error');
+
+  // Valid staged entry with older launcher -> ok; newer launcher -> warn
+  await fs.mkdir(path.dirname(missingEntry), { recursive: true });
+  await fs.writeFile(missingEntry, '#!/usr/bin/env node\n', 'utf8');
+  const okReport = await runNodeDoctor({
+    dataDir: dir,
+    installMode: 'release',
+    launcherVersion: '0.7.2',
+    checkPrivilege: async () => ({ isRoot: false, passwordlessSudo: false }),
+  });
+  assert.equal(okReport.ok, true);
+  assert.equal(okReport.checks.find((c) => c.id === 'release')?.status, 'ok');
+
+  const skewReport = await runNodeDoctor({
+    dataDir: dir,
+    installMode: 'release',
+    launcherVersion: '9.0.0',
+    checkPrivilege: async () => ({ isRoot: false, passwordlessSudo: false }),
+  });
+  assert.equal(skewReport.ok, true);
+  assert.equal(skewReport.checks.find((c) => c.id === 'release')?.status, 'warn');
 });

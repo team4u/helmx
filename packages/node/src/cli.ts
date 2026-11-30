@@ -14,13 +14,17 @@
  *   tracking `node.pid` across upgrade handoffs and stopping the active instance cleanly on SIGTERM/SIGINT.
  */
 
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
+import type { NodeInstallMode } from '@helmx/protocol';
+import { readCurrentRelease, requireReleaseEntry } from '@helmx/env-io';
 import { UsageError, type NodeCliIo } from './cli-context.js';
 import { COMMANDS } from './commands/index.js';
 import type { ParsedCli } from './commands/shared.js';
+import { cliSelfEntry, detectNodeInstallMode } from './service-entry.js';
 
 // Re-exported for tests and `@helmx/node` consumers after modularization.
 export { defaultSpawnDaemon, resolveDaemonLaunchTarget } from './launcher.js';
@@ -176,17 +180,10 @@ function validateCli(parsed: ParsedCli): void {
 
 export async function runNodeCli(argv: readonly string[] = [], ioInput: Partial<NodeCliIo> = {}): Promise<number> {
   const io: NodeCliIo = {
+    ...ioInput,
     env: ioInput.env ?? process.env,
     out: ioInput.out ?? ((text) => process.stdout.write(text)),
     err: ioInput.err ?? ((text) => process.stderr.write(text)),
-    spawnDaemon: ioInput.spawnDaemon,
-    isAlive: ioInput.isAlive,
-    ...(ioInput.readyTimeoutMs !== undefined ? { readyTimeoutMs: ioInput.readyTimeoutMs } : {}),
-    ...(ioInput.serviceEntry !== undefined ? { serviceEntry: ioInput.serviceEntry } : {}),
-    ...(ioInput.serviceOptions !== undefined ? { serviceOptions: ioInput.serviceOptions } : {}),
-    ...(ioInput.probeRegistration !== undefined ? { probeRegistration: ioInput.probeRegistration } : {}),
-    ...(ioInput.probeTimeoutMs !== undefined ? { probeTimeoutMs: ioInput.probeTimeoutMs } : {}),
-    ...(ioInput.installMode !== undefined ? { installMode: ioInput.installMode } : {}),
   };
   const emit = (value: unknown): void => {
     io.out(`${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}\n`);
@@ -199,7 +196,7 @@ export async function runNodeCli(argv: readonly string[] = [], ioInput: Partial<
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const code = error instanceof UsageError ? error.code : 'usage_error';
-    if (argv.includes('--json')) io.err(`${JSON.stringify({ error: { code, message } })}\n`);
+    if (hasJsonFlag(argv)) io.err(`${JSON.stringify({ error: { code, message } })}\n`);
     else io.err(`error [${code}]: ${message}\n`);
     return 1;
   }
@@ -231,20 +228,213 @@ export async function runNodeCli(argv: readonly string[] = [], ioInput: Partial<
   }
 }
 
+function hasJsonFlag(argv: readonly string[]): boolean {
+  for (const token of argv) {
+    if (token === '--') break;
+    if (token === '--json') return true;
+  }
+  return false;
+}
+
+/**
+ * Lightweight pre-scan for `--data-dir` before command validation or release delegation.
+ * Ignores unknown commands/flags so older launchers do not reject options added in newer releases,
+ * while matching `parseCli` semantics: last `--data-dir` wins and missing values throw `UsageError`.
+ */
+export function extractDataDirArg(argv: readonly string[]): string | undefined {
+  let dataDir: string | undefined;
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]!;
+    if (token === '--') break;
+    if (token === '--data-dir' || token.startsWith('--data-dir=')) {
+      const eq = token.indexOf('=');
+      let raw = eq === -1 ? undefined : token.slice(eq + 1);
+      if (raw === undefined || raw === '') {
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith('-')) {
+          throw new UsageError('--data-dir requires a value');
+        }
+        raw = next;
+        i += 1;
+      }
+      dataDir = raw;
+    }
+  }
+  return dataDir;
+}
+
+/**
+ * Classify commands that must still run from the launcher for diagnosis or recovery when
+ * `current.json` is corrupt or its staged release entry is missing on disk.
+ */
+export function classifyFaultIsolation(argv: readonly string[]): 'help' | 'doctor' | 'recovery' | null {
+  const positionals: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]!;
+    if (token === '--') break;
+    if (token === '--help' || token === '-h') return 'help';
+    if (token.startsWith('--')) {
+      const eq = token.indexOf('=');
+      const name = eq === -1 ? token.slice(2) : token.slice(2, eq);
+      if ((VALUE_FLAGS as readonly string[]).includes(name)) {
+        const raw = eq === -1 ? undefined : token.slice(eq + 1);
+        if ((raw === undefined || raw === '') && argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('-')) {
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (token.startsWith('-') && token !== '-') continue;
+    positionals.push(token);
+  }
+  if (positionals[0] === 'doctor') return 'doctor';
+  if (positionals[0] === 'stop') return 'recovery';
+  if (positionals[0] === 'service' && (positionals[1] === 'status' || positionals[1] === 'uninstall')) {
+    return 'recovery';
+  }
+  return null;
+}
+
+function sameExecutablePath(a: string, b: string): boolean {
+  const normalize = (target: string): string => {
+    const resolved = path.resolve(target);
+    let canonical = resolved;
+    try {
+      canonical = realpathSync.native(resolved);
+    } catch {
+      // Fall back to lexical resolution if path does not exist yet.
+    }
+    return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+  };
+  return normalize(a) === normalize(b);
+}
+
+export interface NodeCliEntryOptions {
+  env?: NodeJS.ProcessEnv;
+  out?: (text: string) => void;
+  err?: (text: string) => void;
+  installMode?: NodeInstallMode;
+  selfEntry?: string;
+  selfVersion?: string;
+  importRelease?: (entryPath: string) => Promise<unknown>;
+}
+
+/**
+ * Direct binary entrypoint: in `release` mode (outside controlled daemon/candidate children),
+ * delegates all CLI commands to the active release in `current.json` via in-process dynamic `import()`,
+ * keeping `launcherEntry`/`launcherVersion` strictly in memory and fault-isolating diagnosis/stop/uninstall.
+ */
+export async function runNodeCliEntry(
+  argv: readonly string[] = [],
+  options: NodeCliEntryOptions = {},
+): Promise<number> {
+  const env = options.env ?? process.env;
+  const out = options.out ?? ((text: string) => process.stdout.write(text));
+  const err = options.err ?? ((text: string) => process.stderr.write(text));
+  const installMode = options.installMode ?? detectNodeInstallMode();
+  const localIo: Partial<NodeCliIo> = {
+    env,
+    out,
+    err,
+    ...(options.installMode !== undefined ? { installMode: options.installMode } : {}),
+  };
+
+  // Never delegate in source checkouts or controlled daemon / upgrade-candidate subprocesses
+  // (candidates launch before `current.json` flips and must run their own staged code).
+  const instanceId = env['HELMX_NODE_INSTANCE_ID'];
+  const controlEndpointEnv = env['HELMX_NODE_CONTROL_ENDPOINT'];
+  const isControlledChild =
+    instanceId !== undefined && instanceId !== '' && controlEndpointEnv !== undefined && controlEndpointEnv !== '';
+  if (installMode === 'source' || isControlledChild) {
+    return await runNodeCli(argv, localIo);
+  }
+
+  let explicitDataDir: string | undefined;
+  try {
+    explicitDataDir = extractDataDirArg(argv);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const code = error instanceof UsageError ? error.code : 'usage_error';
+    if (hasJsonFlag(argv)) err(`${JSON.stringify({ error: { code, message } })}\n`);
+    else err(`error [${code}]: ${message}\n`);
+    return 1;
+  }
+
+  const { resolveNodeDataDir } = await import('./daemon/identity.js');
+  const dataDir = resolveNodeDataDir(explicitDataDir ?? env['HELMX_DATA_DIR']);
+  const selfEntry = options.selfEntry ?? cliSelfEntry();
+
+  let delegatedRunner: ((args: readonly string[], io: Partial<NodeCliIo>) => Promise<number>) | undefined;
+  let selfVersion: string | undefined;
+
+  try {
+    const current = await readCurrentRelease(dataDir);
+    if (current !== null) {
+      const entryPath = requireReleaseEntry(current, 'entryPath');
+      await fsp.access(entryPath);
+      if (!sameExecutablePath(entryPath, selfEntry)) {
+        const loader = options.importRelease ?? ((target: string) => import(pathToFileURL(target).href));
+        const mod = (await loader(entryPath)) as { runNodeCli?: unknown };
+        if (typeof mod?.runNodeCli !== 'function') {
+          throw new Error(`release entrypoint (${entryPath}) does not export runNodeCli`);
+        }
+        delegatedRunner = mod.runNodeCli as (args: readonly string[], io: Partial<NodeCliIo>) => Promise<number>;
+        const { getNodeVersion } = await import('./daemon/upgrader.js');
+        selfVersion = options.selfVersion ?? getNodeVersion();
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const mode = classifyFaultIsolation(argv);
+    if (mode === 'help') {
+      err(`helmx-node: active release unavailable (${message}); showing launcher help\n`);
+      return await runNodeCli(argv, localIo);
+    }
+    if (mode === 'doctor') {
+      return await runNodeCli(argv, localIo);
+    }
+    if (mode === 'recovery') {
+      if (hasJsonFlag(argv)) {
+        err(`${JSON.stringify({ warning: { code: 'corrupt_release', message } })}\n`);
+      } else {
+        err(`warn [corrupt_release]: ${message}\n`);
+      }
+      return await runNodeCli(argv, localIo);
+    }
+    if (hasJsonFlag(argv)) {
+      err(`${JSON.stringify({ error: { code: 'corrupt_release', message } })}\n`);
+    } else {
+      err(`error [corrupt_release]: ${message}\n`);
+    }
+    return 1;
+  }
+
+  if (delegatedRunner !== undefined) {
+    return await delegatedRunner(argv, {
+      env,
+      out,
+      err,
+      launcherEntry: selfEntry,
+      ...(selfVersion !== undefined ? { launcherVersion: selfVersion } : {}),
+    });
+  }
+  return await runNodeCli(argv, localIo);
+}
+
 /** Returns true when `entryArgv` resolves to this module (supporting pnpm `.bin` symlinks). */
 export function isDirectRun(entryArgv = process.argv[1]): boolean {
   if (entryArgv === undefined) return false;
   try {
-    const self = realpathSync(fileURLToPath(import.meta.url));
-    const entry = realpathSync(path.resolve(entryArgv));
-    return self === entry;
+    const self = realpathSync.native(fileURLToPath(import.meta.url));
+    const entry = realpathSync.native(path.resolve(entryArgv));
+    return process.platform === 'win32' ? self.toLowerCase() === entry.toLowerCase() : self === entry;
   } catch {
     return false;
   }
 }
 
 if (isDirectRun()) {
-  runNodeCli(process.argv.slice(2)).then(
+  runNodeCliEntry(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;
     },

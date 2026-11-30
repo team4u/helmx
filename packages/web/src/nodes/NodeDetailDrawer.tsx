@@ -797,6 +797,7 @@ export function NodeDetailDrawer({
 
                   <div className="text-subtle">{t('nodes.drawer.serviceInstallLabel')}</div>
                   <CopyableCommandRow text={guide.serviceInstallCommand} label={t('nodes.drawer.copyCommand')} />
+                  <div className="text-subtle">{t('nodes.drawer.serviceInstallLingerHint')}</div>
 
                   <div className="text-subtle">{t('nodes.drawer.oneLineLabel')}</div>
                   <CopyableCommandRow text={guide.oneLineCommand} label={t('nodes.drawer.copyCommand')} />

@@ -6,7 +6,14 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { NodeInstallMode } from '@helmx/protocol';
-import { atomicWriteJson, isProcessAlive, waitForPidExit } from '@helmx/env-io';
+import {
+  atomicWriteJson,
+  isProcessAlive,
+  waitForPidExit,
+  type OsServiceProfile,
+  type ServiceExec,
+  type ServiceSpec,
+} from '@helmx/env-io';
 
 /** Injectable I/O hooks allowing tests to swap real process spawning and stdio. */
 export interface NodeCliIo {
@@ -48,6 +55,18 @@ export interface NodeCliIo {
   probeTimeoutMs?: number;
   /** Runtime install mode override for testing (defaults to `detectNodeInstallMode()`). */
   installMode?: NodeInstallMode;
+  /** Original launcher CLI entrypoint passed during release delegation (never placed in daemon env). */
+  launcherEntry?: string;
+  /** Original launcher package version passed during release delegation (never placed in daemon env). */
+  launcherVersion?: string;
+  /** Post-start service verification override for testing `service install`. */
+  verifyServiceStarted?: (context: {
+    exec: ServiceExec;
+    desc: ServiceSpec;
+    profile: OsServiceProfile;
+    started: boolean;
+    previousInstanceId?: string;
+  }) => Promise<{ pid?: number; state?: import('./control.js').DaemonReadyState } | void>;
 }
 
 /** Usage or input validation error; its `code` is emitted in `--json` error envelopes. */

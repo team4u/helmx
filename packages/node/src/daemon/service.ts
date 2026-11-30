@@ -16,9 +16,16 @@ import {
   type ServiceSpec,
 } from '@helmx/env-io';
 
-export type { ServiceExec, ServiceOperationOptions, ServiceOperationResult, ServiceSpec } from '@helmx/env-io';
+export type { LinuxUnitState, OsServiceProfile, ServiceExec, ServiceOperationOptions, ServiceOperationResult, ServiceSpec } from '@helmx/env-io';
 export type { OsServiceStatus, ResolveStableNodePathOptions, ServiceRunningState } from '@helmx/env-io';
-export { defaultServiceExec, resolveStableNodePath, SERVICE_EXEC_TIMEOUT_MS } from '@helmx/env-io';
+export {
+  defaultServiceExec,
+  isLinuxUnitCrashed,
+  readLinuxServiceLogs,
+  readLinuxUnitState,
+  resolveStableNodePath,
+  SERVICE_EXEC_TIMEOUT_MS,
+} from '@helmx/env-io';
 
 export type NodeServiceStatus = OsServiceStatus;
 

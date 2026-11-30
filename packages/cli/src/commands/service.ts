@@ -117,6 +117,18 @@ export async function runHubServiceAction(
         `${JSON.stringify({ action, ...result, ...(stoppedPreviousPid !== undefined ? { stoppedPreviousPid } : {}) }, null, 2)}\n`,
       )
     } else {
+      const lingerLine =
+        result.lingerEnabled !== undefined
+          ? [
+              `linger:  ${
+                result.lingerEnabled
+                  ? result.lingerAutoEnabled
+                    ? 'enabled (auto-enabled)'
+                    : 'enabled'
+                  : 'disabled (service will stop on SSH logout)'
+              }`,
+            ]
+          : []
       const lines = [
         ...(stoppedPreviousPid !== undefined ? [`stopped previous hub (pid ${stoppedPreviousPid})`] : []),
         result.message,
@@ -124,9 +136,10 @@ export async function runHubServiceAction(
         ...(result.targetPath !== undefined ? [`active:  ${result.targetPath}`] : []),
         ...(result.nodePath !== undefined ? [`node:    ${result.nodePath}`] : []),
         ...(result.platform !== 'win32' ? [`path:    ${result.envPath ?? '(not set)'}`] : []),
+        ...lingerLine,
         ...(result.startWarning !== undefined ? [`warn:    ${result.startWarning}`] : []),
-        ...(result.lingerWarning !== undefined ? [`warn:    ${result.lingerWarning}`] : []),
         'the service runs "helmx start" (foreground); the OS supervisor restarts it on failure and at login',
+        ...(result.lingerWarning !== undefined ? ['', `WARNING: ${result.lingerWarning}`] : []),
       ]
       ctx.io.out(`${lines.join('\n')}\n`)
     }
