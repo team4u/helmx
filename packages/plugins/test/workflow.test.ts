@@ -30,6 +30,7 @@ import type { EnvExecResponse } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import {
+  JournalReplay,
   JournalWriter,
   actionJournalKey,
   agentJournalKey,
@@ -1208,6 +1209,7 @@ describe('journal writer and reader', () => {
     assert.equal(read.readFailed!.code, 'EISDIR')
     const missing = readJournal(join(tmpJournalPath('missing-dir'), 'nope.jsonl'))
     assert.equal(missing.actionUncertain, false)
+    assert.equal(missing.missing, true)
     assert.equal(missing.entries.length, 0)
     assert.equal(missing.readFailed, undefined)
   })
@@ -1248,6 +1250,71 @@ describe('journal writer and reader', () => {
     writeFileSync(path, '{"v":1,"seq":0,"type":"action_started","index":0,"key":"k0","scopePath":"root","scopeCallIndex":0,"idempotent":false}\n')
     const read = readJournal(path)
     assert.equal(read.actionUncertain, true, 'idempotent:false or invalid must be treated as corrupt/uncertain')
+  })
+
+  it('JournalReplay allows overwriting prior idempotent action at same coordinate and rejects non-idempotent duplicates', timeout, async () => {
+    const path = tmpJournalPath('idem-replay-overwrite.jsonl')
+    const writer = new JournalWriter(path)
+    await writer.append({
+      type: 'action',
+      index: 0,
+      key: 'k-preflight',
+      scopePath: 'root',
+      scopeCallIndex: 0,
+      ok: false,
+      error: 'preflight',
+      idempotent: true,
+    })
+    await writer.append({
+      type: 'action',
+      index: 0,
+      key: 'k-param-v1',
+      scopePath: 'root',
+      scopeCallIndex: 0,
+      ok: true,
+      result: 'v1',
+      idempotent: true,
+    })
+    await writer.append({
+      type: 'action',
+      index: 0,
+      key: 'k-param-v2',
+      scopePath: 'root',
+      scopeCallIndex: 0,
+      ok: true,
+      result: 'v2',
+      idempotent: true,
+    })
+    await writer.close()
+
+    const read = readJournal(path)
+    assert.equal(read.actionUncertain, false)
+    const replayLatest = new JournalReplay(read.entries)
+    const hitLatest = replayLatest.match({ scopePath: 'root', scopeCallIndex: 0 }, 'k-param-v2', 'action')
+    assert.equal(hitLatest.hit, true)
+    assert.equal(hitLatest.entry.result, 'v2')
+
+    const replayMissOld = new JournalReplay(read.entries)
+    const missOld = replayMissOld.match({ scopePath: 'root', scopeCallIndex: 0 }, 'k-param-v1', 'action')
+    assert.equal(missOld.hit, false)
+
+    const dupNonIdempotent: WorkflowJournalEntry[] = [
+      { v: 1, seq: 0, type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'a' },
+      { v: 1, seq: 1, type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'b' },
+    ]
+    assert.throws(
+      () => new JournalReplay(dupNonIdempotent),
+      /workflow_action_uncertain: duplicate journal coordinate/,
+    )
+
+    const dupAgent: WorkflowJournalEntry[] = [
+      { v: 1, seq: 0, type: 'agent', index: 0, key: 'ak0', scopePath: 'root', scopeCallIndex: 0, attempt: 1, ok: true, text: 'a' },
+      { v: 1, seq: 1, type: 'agent', index: 0, key: 'ak0', scopePath: 'root', scopeCallIndex: 0, attempt: 1, ok: true, text: 'b' },
+    ]
+    assert.throws(
+      () => new JournalReplay(dupAgent),
+      /workflow_action_uncertain: duplicate journal coordinate/,
+    )
   })
 })
 

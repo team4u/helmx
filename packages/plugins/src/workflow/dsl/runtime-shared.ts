@@ -7,7 +7,7 @@ import { errorMessageOf } from '@helmx/protocol'
 import type { WorkflowNodeState } from '../../contracts.js'
 import type { JournalReplay } from './journal.js'
 import type { Semaphore } from './semaphore.js'
-import type { JournalWriteInput, RunWorkflowOptions } from './types.js'
+import type { JournalWriteInput, RunWorkflowOptions, WorkflowJournalEntry } from './types.js'
 
 export { errorMessageOf }
 
@@ -56,6 +56,7 @@ export interface RuntimeSharedContext {
   redactText: (text: string) => string
   semaphore: Semaphore
   replay: JournalReplay
+  inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
   inPlaceResume: boolean
   retryFailedCalls: boolean
   appendJournal: NonNullable<RunWorkflowOptions['journal']>['append']

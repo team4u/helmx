@@ -437,7 +437,7 @@ export async function executeCleanupTool(
   const backend: PluginHostBackend = {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async () => ({}) as never,
     listConversations: () => [],
     getConversation: (id: number) =>
@@ -549,7 +549,7 @@ export async function openWorkflowPluginHost(options: {
   const backend: PluginHostBackend = {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async () => ({}) as never,
     listConversations: () => [],
     getConversation: (id: number) =>

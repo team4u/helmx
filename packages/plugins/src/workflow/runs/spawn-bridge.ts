@@ -1,7 +1,7 @@
 /**
  * runs/spawn-bridge.ts — Unified bridge between HelmxHostApi, WorkflowServiceHost,
  * and DSL WorkflowHost (single spawn assembly, timeoutMs control, guarded abort with
- * state_conflict retry, and shared subagent title derivation).
+ * state_seq_conflict retry, and shared subagent title derivation).
  */
 import {
   HelmxError,
@@ -73,7 +73,7 @@ export function readConversationModel(
   }
 }
 
-/** Adapt `ctx.host` into `WorkflowServiceHost`, with single `state_conflict` retry on guarded aborts. */
+/** Adapt `ctx.host` into `WorkflowServiceHost`, with single `state_seq_conflict` retry on guarded aborts. */
 export function createWorkflowEngineHost(deps: {
   host: EngineHostPorts
   projection: RunsProjection
@@ -112,7 +112,7 @@ export function createWorkflowEngineHost(deps: {
         await attemptGuardedAbort(id)
       } catch (error) {
         // Re-read fresh stateChangeSeq once on CAS conflict so concurrent status ticks never crash recovery.
-        if (error instanceof HelmxError && error.code === 'state_conflict') {
+        if (error instanceof HelmxError && error.code === 'state_seq_conflict') {
           await attemptGuardedAbort(id)
           return
         }

@@ -2,7 +2,14 @@
  * runs/resumability.ts — Structured failure classification and single authoritative resumability evaluator.
  */
 import { HelmxError } from '@helmx/protocol'
-import { readJournal, WorkflowMetaError, WorkflowRuntimeError, type JournalReadResult } from '../dsl/index.js'
+import {
+  journalCoordKey,
+  readJournal,
+  WorkflowMetaError,
+  WorkflowRuntimeError,
+  type JournalReadResult,
+  type WorkflowJournalEntry,
+} from '../dsl/index.js'
 import type { PersistedSubagentSpec, RunDetail, RunHeader } from './types.js'
 
 export const MAX_CRASH_RECOVERIES = 3
@@ -44,6 +51,7 @@ export function classifyRunFailureCode(
 export interface ResumabilityContext {
   getTakenOverBy?(runId: string): string | undefined
   readScriptFile?(scriptPath: string): string
+  getHeader?(runId: string): RunHeader | undefined
 }
 
 export interface InspectResumabilityOptions {
@@ -59,6 +67,7 @@ export type RunResumabilityVerdict =
       scriptPath?: string
       savedName?: string
       journal: JournalReadResult
+      inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
     }
   | {
       resumable: true
@@ -108,6 +117,14 @@ function inspectJournalHealth(
   journalPath: string,
 ): { ok: true; journal: JournalReadResult } | { ok: false; code: string; reason: string; journal: JournalReadResult } {
   const journal = readJournal(journalPath)
+  if (journal.missing === true) {
+    return {
+      ok: false,
+      code: 'journal_read_failed',
+      reason: `[journal_read_failed] 工作流 ${runId} 账本文件缺失（ENOENT）：${journalPath}，拒绝空账本盲重跑`,
+      journal,
+    }
+  }
   if (journal.readFailed !== undefined) {
     return {
       ok: false,
@@ -133,12 +150,127 @@ function inspectJournalHealth(
   return { ok: true, journal }
 }
 
+type TerminalJournalEntry = Extract<WorkflowJournalEntry, { type: 'agent' | 'action' }>
+
+function entryCoordKey(entry: WorkflowJournalEntry): string {
+  const attempt = entry.type === 'agent' || entry.type === 'agent_started' ? (entry.attempt ?? 1) : 1
+  return journalCoordKey(entry, attempt)
+}
+
+function isAncestorDiverged(scopePath: string, divergedAtByScope: ReadonlyMap<string, number>): boolean {
+  let slash = scopePath.lastIndexOf('/')
+  while (slash > 0) {
+    const parent = scopePath.slice(0, slash)
+    if (divergedAtByScope.has(parent)) return true
+    slash = parent.lastIndexOf('/')
+  }
+  return false
+}
+
+/**
+ * Read-only merge of un-caught-up deterministic prefix from `replayedFrom` onto `currentEntries`.
+ * Current entries take precedence at every coordinate; once a scope diverges (override or live retry),
+ * trailing inherited entries for that scope (and its unvisited descendant scopes) are excluded.
+ */
+function mergeInheritedJournalEntries(
+  currentEntries: readonly WorkflowJournalEntry[],
+  priorEntries: readonly WorkflowJournalEntry[],
+): { entries: WorkflowJournalEntry[]; inheritedEntries: ReadonlySet<WorkflowJournalEntry> } {
+  const priorByCoord = new Map<string, TerminalJournalEntry>()
+  for (const entry of priorEntries) {
+    if (entry.type !== 'agent' && entry.type !== 'action') continue
+    priorByCoord.set(entryCoordKey(entry), entry)
+  }
+
+  const currentCoords = new Set<string>()
+  const divergedAtByScope = new Map<string, number>()
+  for (const ce of currentEntries) {
+    const coord = entryCoordKey(ce)
+    currentCoords.add(coord)
+    const pe = priorByCoord.get(coord)
+    let diverges = false
+    if (pe === undefined) {
+      diverges = true
+    } else if (ce.type === 'action' || ce.type === 'action_started') {
+      diverges = pe.type !== 'action' || ce.key !== pe.key || !pe.ok
+    } else {
+      diverges =
+        pe.type !== 'agent' ||
+        ce.key !== pe.key ||
+        (ce.type === 'agent_started' && !pe.ok) ||
+        (ce.type === 'agent' && ce.ok !== pe.ok)
+    }
+    if (diverges) {
+      const prevMin = divergedAtByScope.get(ce.scopePath) ?? Infinity
+      if (ce.scopeCallIndex < prevMin) divergedAtByScope.set(ce.scopePath, ce.scopeCallIndex)
+    }
+  }
+
+  const inheritedEntries = new Set<WorkflowJournalEntry>()
+  const merged: WorkflowJournalEntry[] = [...currentEntries]
+  for (const [coord, pe] of priorByCoord) {
+    if (currentCoords.has(coord)) continue
+    const scopeDivergedAt = divergedAtByScope.get(pe.scopePath) ?? Infinity
+    if (pe.scopeCallIndex >= scopeDivergedAt) continue
+    if (isAncestorDiverged(pe.scopePath, divergedAtByScope)) continue
+    inheritedEntries.add(pe)
+    merged.push(pe)
+  }
+  return { entries: merged, inheritedEntries }
+}
+
+function resolveMergedWorkflowJournal(
+  header: Extract<RunHeader, { kind: 'workflow' }>,
+  ctx: ResumabilityContext,
+  visited = new Set<string>([header.id]),
+):
+  | { ok: true; journal: JournalReadResult; inheritedEntries: ReadonlySet<WorkflowJournalEntry> }
+  | { ok: false; code: string; reason: string; journal: JournalReadResult } {
+  const health = inspectJournalHealth(header.id, header.journalPath)
+  if (!health.ok) return health
+  if (header.replayedFrom === undefined || header.status === 'completed' || ctx.getHeader === undefined) {
+    return { ok: true, journal: health.journal, inheritedEntries: new Set() }
+  }
+  if (visited.has(header.replayedFrom)) {
+    return {
+      ok: false,
+      code: 'journal_read_failed',
+      reason: `[journal_read_failed] 工作流 ${header.id} 的 replayedFrom 链存在循环（${header.replayedFrom}）`,
+      journal: health.journal,
+    }
+  }
+  const prior = ctx.getHeader(header.replayedFrom)
+  if (prior === undefined || prior.kind !== 'workflow') {
+    return {
+      ok: false,
+      code: 'journal_read_failed',
+      reason: `[journal_read_failed] 工作流 ${header.id} 的前驱运行 ${header.replayedFrom} 不存在或类型不匹配，无法安全合成前序账本`,
+      journal: health.journal,
+    }
+  }
+  const nextVisited = new Set(visited)
+  nextVisited.add(prior.id)
+  const priorResolved = resolveMergedWorkflowJournal(prior, ctx, nextVisited)
+  if (!priorResolved.ok) return priorResolved
+  const merged = mergeInheritedJournalEntries(health.journal.entries, priorResolved.journal.entries)
+  return {
+    ok: true,
+    journal: {
+      ...health.journal,
+      entries: merged.entries,
+      ioErrors: health.journal.ioErrors + priorResolved.journal.ioErrors,
+    },
+    inheritedEntries: merged.inheritedEntries,
+  }
+}
+
 /** Positive verdict for a workflow run whose script source resolved: gated on its journal being healthy. */
 function workflowResumableVerdict(
   header: Extract<RunHeader, { kind: 'workflow' }>,
   scriptRes: { ok: true; script: string; scriptPath?: string; savedName?: string },
+  ctx: ResumabilityContext,
 ): RunResumabilityVerdict {
-  const j = inspectJournalHealth(header.id, header.journalPath)
+  const j = resolveMergedWorkflowJournal(header, ctx)
   if (!j.ok) return { resumable: false, code: j.code, reason: j.reason, journal: j.journal }
   return {
     resumable: true,
@@ -147,6 +279,7 @@ function workflowResumableVerdict(
     ...(scriptRes.scriptPath !== undefined ? { scriptPath: scriptRes.scriptPath } : {}),
     ...(scriptRes.savedName !== undefined ? { savedName: scriptRes.savedName } : {}),
     journal: j.journal,
+    ...(j.inheritedEntries.size > 0 ? { inheritedEntries: j.inheritedEntries } : {}),
   }
 }
 
@@ -186,7 +319,7 @@ export function inspectRunResumability(
         reason: 'run interrupted by process restart（未持久化脚本源，无法原位续跑）',
       }
     }
-    return workflowResumableVerdict(header, scriptRes)
+    return workflowResumableVerdict(header, scriptRes, ctx)
   }
 
   if (mode === 'explicit_resume') {
@@ -226,7 +359,7 @@ export function inspectRunResumability(
       scriptPath = scriptRes.scriptPath
       savedName = scriptRes.savedName
     }
-    const j = inspectJournalHealth(header.id, header.journalPath)
+    const j = resolveMergedWorkflowJournal(header, ctx)
     if (!j.ok) return { resumable: false, code: j.code, reason: j.reason, journal: j.journal }
     return {
       resumable: true,
@@ -235,6 +368,7 @@ export function inspectRunResumability(
       ...(scriptPath !== undefined ? { scriptPath } : {}),
       ...(savedName !== undefined ? { savedName } : {}),
       journal: j.journal,
+      ...(j.inheritedEntries.size > 0 ? { inheritedEntries: j.inheritedEntries } : {}),
     }
   }
 
@@ -271,5 +405,5 @@ export function inspectRunResumability(
   if (!scriptRes.ok) {
     return { resumable: false, code: 'missing_script_source', reason: '未持久化脚本源' }
   }
-  return workflowResumableVerdict(header, scriptRes)
+  return workflowResumableVerdict(header, scriptRes, ctx)
 }

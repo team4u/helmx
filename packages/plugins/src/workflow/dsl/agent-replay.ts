@@ -87,7 +87,7 @@ export async function replayFailedAttempts(
     node.cached = true
     node.error = redactedError
     ctx.incrementReplayedCount()
-    if (!ctx.inPlaceResume) {
+    if (!ctx.inPlaceResume || ctx.inheritedEntries?.has(failed) === true) {
       const { type: _t, v: _v, seq: _s, scopePath: _sp, scopeCallIndex: _sc, ...rest } = failed
       await recordAttempt({ ...rest, error: redactedError, index: attemptIndex })
     }
@@ -239,7 +239,7 @@ export async function replayCachedSuccess(
     completedChildOf(cfg, nativeResumeRef !== undefined ? { resumeRef: nativeResumeRef } : { replayed: true }),
   )
   ctx.emitNode(cfg.index, node)
-  if (!ctx.inPlaceResume) {
+  if (!ctx.inPlaceResume || ctx.inheritedEntries?.has(replayedEntry) === true) {
     await recordAttempt({
       index: replayState.attemptIndex,
       key: replayedEntry.key,

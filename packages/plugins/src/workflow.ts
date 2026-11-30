@@ -101,7 +101,8 @@ export function createWorkflowPlugin(): PluginDefinition {
       const backgroundReporter = createBackgroundReporter({
         getConversation: (id) => ctx.host.getConversation(id),
         emitEvent: (type, payload) => ctx.host.emitEvent(type, payload),
-        submitInput: (conversationId, text, opts) => ctx.host.submitInput(conversationId, text, opts),
+        deliverAgentReport: (conversationId, text, opts) =>
+          ctx.host.deliverAgentReport(conversationId, text, opts),
         isConversationCancelling: (id) => workflows.isConversationCancelling(id),
         listActiveRuns: () => workflows.listActiveRuns(),
       })

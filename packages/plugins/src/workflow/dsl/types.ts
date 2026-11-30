@@ -266,6 +266,8 @@ export interface RunWorkflowOptions {
   onEvent?: (event: WorkflowRuntimeEvent) => void
   journal?: {
     entries?: readonly WorkflowJournalEntry[]
+    /** Read-only inherited entries from `replayedFrom` not yet persisted in this run's journal (must still be written on match). */
+    inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
     inPlaceResume?: boolean
     retryFailedCalls?: boolean
     append?: (entry: JournalWriteInput) => Promise<void> | void

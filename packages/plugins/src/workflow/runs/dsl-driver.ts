@@ -36,9 +36,14 @@ export class DslRunDriver {
     detail: RunDetail,
     script: string,
     journal: JournalReadResult,
+    inheritedEntries?: ReadonlySet<WorkflowJournalEntry>,
   ): Promise<void> {
     const parent = this.core.deps.host.getConversation(header.conversationId)
-    const initialSeq = journal.entries.reduce((max, item) => Math.max(max, item.seq + 1), 0)
+    const ownEntries =
+      inheritedEntries === undefined
+        ? journal.entries
+        : journal.entries.filter((item) => !inheritedEntries.has(item))
+    const initialSeq = ownEntries.reduce((max, item) => Math.max(max, item.seq + 1), 0)
     const writer = new JournalWriter(header.journalPath, true, initialSeq)
     const run = this.core.createActiveRun(header, detail, writer)
     if (detail.progress) run.timeline = [...detail.progress]
@@ -56,6 +61,7 @@ export class DslRunDriver {
       script,
       args: detail.args,
       replayEntries: journal.entries,
+      ...(inheritedEntries !== undefined && inheritedEntries.size > 0 ? { inheritedEntries } : {}),
       inPlaceResume: true,
       retryFailedCalls: false,
       resumeJournalIoErrors,
@@ -74,6 +80,7 @@ export class DslRunDriver {
       script: string
       args?: unknown
       replayEntries: readonly WorkflowJournalEntry[]
+      inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
       inPlaceResume: boolean
       retryFailedCalls: boolean
       resumeJournalIoErrors?: string[]
@@ -194,6 +201,9 @@ export class DslRunDriver {
           onEvent,
           journal: {
             ...(opts.replayEntries.length > 0 ? { entries: opts.replayEntries } : {}),
+            ...(opts.inheritedEntries !== undefined && opts.inheritedEntries.size > 0
+              ? { inheritedEntries: opts.inheritedEntries }
+              : {}),
             inPlaceResume: opts.inPlaceResume,
             retryFailedCalls: opts.retryFailedCalls,
             append: async (entry) => {

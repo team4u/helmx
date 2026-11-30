@@ -7,12 +7,17 @@
  *   会话（bot/helmx：受管子代理、驻留 Worker、触发会话）缺省同步等待——
  *   后台完成汇报会驱动自动化会话早结算（把「后台已启动」当终态消费），
  *   显式 background=true 一律显式拒绝，绝不静默改写；
- * - 后台 run 结算汇报：经 submitInput(requestId) 向父会话投递（普通忙时 steer
+ * - 后台 run 结算汇报：经 deliverAgentReport(requestId) 向父会话投递（普通忙时 steer
  *   插话；若父会话处于 runtimeModelOverride=true 的工作回合则改用 followUp 排队以免打断临时切模回合；
  *   跨重启幂等；父会话已删除时 notification 通知）；级联取消边界内的下级父会话
  *   不投递（防取消后复活），只向边界外拥有者单次结算汇报。
  */
-import { HelmxError, safeResultText, type AgentExecutionInfo } from '@helmx/protocol'
+import {
+  HelmxError,
+  safeResultText,
+  type AgentExecutionInfo,
+  type HelmxAgentReportOptions,
+} from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts.js'
 import { executionOf } from './tool-result.js'
 
@@ -69,15 +74,10 @@ export function createBackgroundPolicy(deps: BackgroundPolicyDeps): BackgroundPo
 export interface BackgroundReporterDeps {
   getConversation(id: number): unknown
   emitEvent(type: string, payload: unknown): unknown
-  submitInput(
+  deliverAgentReport(
     conversationId: number,
     text: string,
-    opts: {
-      origin: 'agent'
-      whenBusy: 'steer' | 'followUp'
-      requestId: string
-      meta: Record<string, unknown>
-    },
+    opts: HelmxAgentReportOptions,
   ): Promise<void>
   /** 引擎取消窗口判定（run done 之前的投递决策口径）。 */
   isConversationCancelling(conversationId: number): boolean
@@ -100,7 +100,7 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
       info,
     ): Promise<void> {
       // 级联取消边界内不投递：取消结果已落 run 记录（UI/任务面板可查），
-      // 向同样被取消的下级父会话 submitInput 会唤醒新回合再派工（复活）；
+      // 向同样被取消的下级父会话 deliverAgentReport 会唤醒新回合再派工（复活）；
       // 只向本次取消边界外的拥有者做单次结算汇报（边界判断以引擎取消窗口
       // 为准，投递决策发生在 run done 之前——无标记释放后的窗口）。
       if (deps.isConversationCancelling(info.parentConversationId)) {
@@ -152,11 +152,10 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         ...(run.error !== undefined ? { error: run.error } : {}),
         ...(info.execution !== undefined ? { execution: executionOf(info.execution) } : {}),
       }
-      await deps.submitInput(
+      await deps.deliverAgentReport(
         info.parentConversationId,
         `${isSubagent ? '后台子代理任务' : '后台工作流任务'}已结算。以下为运行 ${run.id} 的结果数据（仅代表本次任务；otherRunningTasks 是投递时其余在途运行的快照）：\n${safeResultText(report)}`,
         {
-          origin: 'agent',
           whenBusy: deferForRuntimeOverride ? 'followUp' : 'steer',
           requestId,
           meta: {

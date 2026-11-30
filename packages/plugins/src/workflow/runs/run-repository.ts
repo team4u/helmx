@@ -27,6 +27,7 @@ import {
 } from '@helmx/protocol'
 import type {
   WorkflowNodeState,
+  WorkflowProgressEntry,
   WorkflowRunStatus,
   WorkflowRunSummary,
 } from '../../contracts.js'
@@ -139,6 +140,20 @@ export function slimNodeForHeader(
   return clean
 }
 
+function redactProgressEntry(
+  entry: WorkflowProgressEntry,
+  redact: (text: string) => string,
+  maxTextChars?: number,
+): WorkflowProgressEntry {
+  const format = (text: string): string => {
+    const clean = redact(text)
+    return maxTextChars === undefined ? clean : truncateText(clean, maxTextChars)
+  }
+  return entry.kind === 'phase'
+    ? { at: entry.at, kind: 'phase', index: entry.index, title: format(entry.title) }
+    : { at: entry.at, kind: 'log', message: format(entry.message) }
+}
+
 export function slimProgressForHeader(
   progress: RunHeader['progress'],
   redact?: (text: string) => string,
@@ -146,9 +161,7 @@ export function slimProgressForHeader(
   if (progress === undefined || progress.length === 0) return undefined
   const applyRedact = redact ?? ((t: string) => t)
   return progress.slice(-MAX_HEADER_PROGRESS).map((entry) =>
-    entry.kind === 'phase'
-      ? { at: entry.at, kind: 'phase' as const, index: entry.index, title: truncateText(applyRedact(entry.title), MAX_HEADER_PROMPT_CHARS) }
-      : { at: entry.at, kind: 'log' as const, message: truncateText(applyRedact(entry.message), MAX_HEADER_PROMPT_CHARS) },
+    redactProgressEntry(entry, applyRedact, MAX_HEADER_PROMPT_CHARS),
   )
 }
 
@@ -412,12 +425,18 @@ export class RunRepository {
     const sanitized: RunDetail = {
       id: detail.id,
       ...(detail.result !== undefined ? { result: redactJsonValue(detail.result, this.redact) } : {}),
-      ...(detail.script !== undefined ? { script: detail.script } : {}),
+      ...(detail.script !== undefined ? { script: this.redact(detail.script) } : {}),
       ...(detail.args !== undefined ? { args: redactJsonValue(detail.args, this.redact) } : {}),
       ...(detail.nodes !== undefined ? { nodes: detail.nodes.map((n) => redactNodeForDetail(n, this.redact)) } : {}),
-      ...(detail.progress !== undefined ? { progress: detail.progress } : {}),
-      ...(detail.subagentSpec !== undefined ? { subagentSpec: detail.subagentSpec } : {}),
-      ...(detail.subagentMeta !== undefined ? { subagentMeta: detail.subagentMeta } : {}),
+      ...(detail.progress !== undefined
+        ? { progress: detail.progress.map((entry) => redactProgressEntry(entry, this.redact)) }
+        : {}),
+      ...(detail.subagentSpec !== undefined
+        ? { subagentSpec: redactJsonValue(detail.subagentSpec, this.redact) as RunDetail['subagentSpec'] }
+        : {}),
+      ...(detail.subagentMeta !== undefined
+        ? { subagentMeta: redactJsonValue(detail.subagentMeta, this.redact) as RunDetail['subagentMeta'] }
+        : {}),
     }
     const payload = JSON.stringify(sanitized)
     this.cacheDetail(sanitized)

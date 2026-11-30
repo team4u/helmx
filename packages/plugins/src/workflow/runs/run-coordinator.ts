@@ -2,7 +2,7 @@
  * runs/run-coordinator.ts — Unified WorkflowService facade delegating to cohesive collaborators:
  * `RunCoordinatorCore`, `StartupRecoveryCoordinator`, `DslRunDriver`, and `SubagentRunDriver`.
  */
-import { mkdirSync } from 'node:fs'
+import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync } from 'node:fs'
 import { basename } from 'node:path'
 import {
   HelmxError,
@@ -499,7 +499,6 @@ export class WorkflowService {
 
     const runId = newRunId()
     const createdAt = Date.now()
-    mkdirSync(this.repo.artifactsDir(conversationId), { recursive: true })
     const journalPath = this.repo.journalPathFor(conversationId, runId)
     const meta = this.library.peekMeta(script)
     const scriptBase = scriptPath !== undefined ? basename(scriptPath, '.js') : undefined
@@ -537,15 +536,31 @@ export class WorkflowService {
     try {
       this.core.assertNotClosed()
       this.cancellation.assertNotCancelling(conversationId)
+      mkdirSync(this.repo.artifactsDir(conversationId), { recursive: true })
+      const journalFd = openSync(journalPath, 'wx')
+      try {
+        fsyncSync(journalFd)
+      } finally {
+        closeSync(journalFd)
+      }
       const writer = new JournalWriter(journalPath)
       const run = this.core.createActiveRun(header, detail, writer)
       this.core.active.set(runId, run)
+      let headerSaved = false
       try {
         await this.repo.saveDetail(conversationId, detail)
+        headerSaved = true
         this.repo.saveHeader(header)
         await this.repo.flush()
       } catch (error) {
         await writer.close().catch(() => {})
+        if (!headerSaved) {
+          try {
+            unlinkSync(journalPath)
+          } catch {
+            // Best-effort cleanup of unreferenced empty journal when detail write fails before header save.
+          }
+        }
         this.core.active.delete(runId)
         this.core.resolveActiveDone(run)
         throw error

@@ -365,7 +365,7 @@ function makeBackend(): PluginHostBackend {
   return {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async () => ({}) as never,
     listConversations: () => [],
     getConversation: () => ({}) as never,

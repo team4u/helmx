@@ -506,7 +506,7 @@ class SteerFakeBackend extends PluginHostBackendFixtureBase {
     return Promise.resolve()
   }
 
-  submitInput(): Promise<void> {
+  deliverAgentReport(): Promise<void> {
     return Promise.resolve()
   }
 
