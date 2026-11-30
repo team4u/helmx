@@ -12,6 +12,7 @@ import {
   assertSessionDocUpdateShape,
   pruneUndefined,
   validateAndRedactConversationLive,
+  validateConversationStreamEvent,
 } from '../src/runtime/event-validation.js'
 import { assertHookPayload } from '../src/plugins/hooks.js'
 
@@ -40,6 +41,15 @@ describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
         assembleHelmxEvent(
           'conversation.live',
           { live: { conversationId: 1, text: 'hi', tools: [], updatedAt: 1 } },
+          identity,
+        ),
+      /transient/,
+    )
+    assert.throws(
+      () =>
+        assembleHelmxEvent(
+          'conversation.stream',
+          { type: 'conversation.stream', kind: 'request_start', conversationId: 1, taskId: 1, attempt: 1, at: 1 },
           identity,
         ),
       /transient/,
@@ -385,5 +395,79 @@ describe('pruneUndefined', { timeout: 60_000 }, () => {
     assert.deepEqual(Object.keys(out).sort(), ['a', 'c', 'f', 'g'])
     assert.equal(out['f'], date)
     assert.deepEqual(out['c'], [{ e: 2 }])
+  })
+})
+
+describe('validateConversationStreamEvent', { timeout: 60_000 }, () => {
+  it('accepts valid content-free ConversationStreamEvent payloads and prunes undefined optional fields', { timeout: 60_000 }, () => {
+    const req = validateConversationStreamEvent({
+      type: 'conversation.stream',
+      kind: 'request_start',
+      conversationId: 1,
+      taskId: 2,
+      attempt: 1,
+      at: 0,
+    })
+    assert.equal(req.kind, 'request_start')
+
+    const toolStart = validateConversationStreamEvent({
+      type: 'conversation.stream',
+      kind: 'block_start',
+      conversationId: 1,
+      taskId: 2,
+      attempt: 1,
+      blockType: 'toolCall',
+      chars: 4,
+      cjkChars: 0,
+      usageOutput: undefined,
+      at: 50,
+    })
+    assert.equal(toolStart.kind, 'block_start')
+    assert.equal('usageOutput' in toolStart, false)
+
+    const delta = validateConversationStreamEvent({
+      type: 'conversation.stream',
+      kind: 'delta',
+      conversationId: 1,
+      taskId: 2,
+      attempt: 1,
+      blockType: 'text',
+      chars: 6,
+      cjkChars: 4,
+      usageOutput: 12,
+      at: 80,
+    })
+    assert.equal(delta.kind, 'delta')
+
+    const end = validateConversationStreamEvent({
+      type: 'conversation.stream',
+      kind: 'response_end',
+      conversationId: 1,
+      taskId: 2,
+      attempt: 1,
+      stopReason: 'stop',
+      usageOutput: 42,
+      at: 120,
+    })
+    assert.equal(end.kind, 'response_end')
+  })
+
+  it('explicitly rejects malformed or inconsistent stream facts', { timeout: 60_000 }, () => {
+    for (const bad of [
+      null,
+      {},
+      { type: 'conversation.stream', kind: 'request_start', conversationId: 0, taskId: 1, attempt: 1, at: 1 },
+      { type: 'conversation.stream', kind: 'request_start', conversationId: 1, taskId: 1, attempt: 1, at: Number.NaN },
+      { type: 'conversation.stream', kind: 'request_start', conversationId: 1, taskId: 1, attempt: 1, at: -1 },
+      { type: 'conversation.stream', kind: 'request_start', conversationId: 1, taskId: 1, attempt: 1, at: 1, extra: 'leak' },
+      { type: 'conversation.stream', kind: 'block_start', conversationId: 1, taskId: 1, attempt: 1, blockType: 'text', cjkChars: 1, at: 1 },
+      { type: 'conversation.stream', kind: 'block_start', conversationId: 1, taskId: 1, attempt: 1, blockType: 'toolCall', chars: 2, cjkChars: 3, at: 1 },
+      { type: 'conversation.stream', kind: 'delta', conversationId: 1, taskId: 1, attempt: 1, blockType: 'text', chars: 2, cjkChars: 3, at: 1 },
+      { type: 'conversation.stream', kind: 'delta', conversationId: 1, taskId: 1, attempt: 1, blockType: 'image', chars: 2, cjkChars: 0, at: 1 },
+      { type: 'conversation.stream', kind: 'block_end', conversationId: 1, taskId: 1, attempt: 1, blockType: 'thinking', usageOutput: 0, at: 1 },
+      { type: 'conversation.stream', kind: 'response_end', conversationId: 1, taskId: 1, attempt: 1, stopReason: '', at: 1 },
+    ]) {
+      assert.throws(() => validateConversationStreamEvent(bad), HelmxError)
+    }
   })
 })

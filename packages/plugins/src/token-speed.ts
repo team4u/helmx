@@ -7,9 +7,15 @@ import {
   ignoreConversationNotFound,
 } from './shared-helpers.js'
 import {
-  CONTEXT_INVALIDATION_ENTRY_KINDS, DEFAULT_SLIDING_WINDOW_MS, DOC_WRITE_INTERVAL_MS, MAX_SLIDING_WINDOW_MS,
-  MIN_SLIDING_WINDOW_MS, TOKEN_SPEED_DOC, TOKEN_SPEED_PLUGIN_ID, asAssistantCompletion,
-  asConversationLiveFrame, type TokenSpeedStatus,
+  CONTEXT_INVALIDATION_ENTRY_KINDS,
+  DEFAULT_SLIDING_WINDOW_MS,
+  DOC_WRITE_INTERVAL_MS,
+  MAX_SLIDING_WINDOW_MS,
+  MIN_SLIDING_WINDOW_MS,
+  TOKEN_SPEED_DOC,
+  TOKEN_SPEED_PLUGIN_ID,
+  asConversationStreamEvent,
+  type TokenSpeedStatus,
 } from './token-speed/contracts.js'
 import { ConversationTokenSpeedTracker } from './token-speed/tracker.js'
 
@@ -29,8 +35,8 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
     id: TOKEN_SPEED_PLUGIN_ID,
     name: { en: 'Token Speed', 'zh-CN': '解码速率' },
     description: {
-      en: 'Real-time decoding speed (tok/s) in the composer status line: streaming-observed speed, first-token latency, and terminal reconciliation.',
-      'zh-CN': '输入区状态栏实时解码速率（tok/s）：流式观测速率、首 token 延迟与终态对账。',
+      en: 'Real-time decoding speed (tok/s) in the composer status line: raw stream speed, exact TTFT, and terminal reconciliation.',
+      'zh-CN': '输入区状态栏实时解码速率（tok/s）：原始流式观测速率、精确首字延迟与终态对账。',
     },
     icon: 'gauge',
     version: '0.1.0',
@@ -50,7 +56,7 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
       const states = new Map<number, ConvState>()
       let active = true
 
-      const nowOf = (v: number): number => (Number.isFinite(v) && v > 0 ? v : clock())
+      const nowOf = (v: number): number => (Number.isFinite(v) && v >= 0 ? v : clock())
       const windowMsOf = (): number => {
         const raw = (ctx.getConfig() as { slidingWindowMs?: unknown }).slidingWindowMs
         return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(MAX_SLIDING_WINDOW_MS, Math.max(MIN_SLIDING_WINDOW_MS, Math.round(raw))) : DEFAULT_SLIDING_WINDOW_MS
@@ -133,34 +139,32 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
         ignoreConversationNotFound(() => { speedDoc.delete(id) })
       }
 
-      ctx.host.onEvent('conversation.live', (raw) => {
+      ctx.host.onEvent('conversation.stream', (raw) => {
         if (!active) return
-        const frame = asConversationLiveFrame(raw)
-        if (!frame) return
-        const existing = states.get(frame.conversationId)
-        if (!existing && !frame.generation) return
-        const now = nowOf(frame.updatedAt)
-        const s = stateOf(frame.conversationId)
-        s.tracker.observeFrame(now, frame)
+        const ev = asConversationStreamEvent(raw)
+        if (!ev) return
+        const now = nowOf(ev.at)
+        const s = stateOf(ev.conversationId)
+        s.tracker.observeStream(ev)
         const status = s.tracker.liveStatus(now)
-        if (status) publish(frame.conversationId, status, false, now)
+        if (status) {
+          publish(ev.conversationId, status, false, now)
+        } else if (
+          ev.kind === 'response_end' &&
+          (ev.stopReason === 'error' || ev.stopReason === 'aborted' || ev.stopReason === 'deferred') &&
+          s.lastPublished != null
+        ) {
+          publish(ev.conversationId, null, true, now)
+        }
       })
 
       ctx.host.onEvent('conversation.entry', (raw) => {
         if (!active) return
         const env = asConversationEntryEvent(raw)
         if (!env) return
-        if (CONTEXT_INVALIDATION_ENTRY_KINDS.has(env.kind)) { clearConversation(env.conversationId); return }
-        if (env.kind !== 'pi.assistant') return
-        const completion = asAssistantCompletion(raw)
-        const s = completion ? states.get(env.conversationId) : undefined
-        if (!completion || !s) return
-        const w = windowMsOf()
-        if (s.windowMs !== w) { s.windowMs = w; s.tracker.setWindowMs(w) }
-        const now = nowOf(clock())
-        s.tracker.noteCompletion(completion, now)
-        const status = s.tracker.liveStatus(now)
-        if (status) publish(env.conversationId, status, false, now)
+        if (CONTEXT_INVALIDATION_ENTRY_KINDS.has(env.kind)) {
+          clearConversation(env.conversationId)
+        }
       })
 
       ctx.hook.onTurnSettled((payload) => {

@@ -396,3 +396,77 @@ test('token-speed 集成：默认启用 UI 就绪 → 全链路流式测量与�
     await db.close()
   }
 })
+
+test('token-speed 集成：极快非思考短回复与短工具调用（< 100ms 解码，跨过原节流盲区）仍精确产出终态 TPS', { timeout: 60_000 }, async () => {
+  const dataDir = await makeTempDir('helmx-token-speed-fast-')
+  // tokensPerSecond=1000：180~240 chars 约 50~60ms 流完（远小于原 100ms+75ms 双重节流窗口）
+  const faux = makeFauxProvider({ tokensPerSecond: 1000 })
+  const app = await createHelmx({
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    cwd: dataDir,
+    model: 'faux/faux-1',
+    providers: [faux.provider],
+  })
+  try {
+    await app.kernel.plugins.register({
+      id: 'test:fast-tool',
+      name: 'fast tool',
+      definePlugin(ctx) {
+        ctx.tool({
+          name: 'fast_ping',
+          description: '极快测试工具',
+          inputSchema: {
+            type: 'object',
+            properties: { note: { type: 'string' } },
+            additionalProperties: false,
+          },
+          execute: async () => ({ output: [{ type: 'text', text: 'pong' }] }),
+        })
+      },
+    })
+
+    // 1. 纯非思考短回复（~60ms 解码）
+    faux.setResponses([fauxAssistantMessage('f'.repeat(240))])
+    const convShort = await app.kernel.conversations.createConversation({ title: '非思考短回复测速' })
+    await app.kernel.conversations.submitInput(convShort.id, '短回复')
+    await app.kernel.conversations.waitForIdle(convShort.id)
+    const shortSettled = await pollSpeedDoc(
+      { dataDir, faux, app, close: async () => {} },
+      convShort.id,
+      (status) => status !== null && status.phase === 'settled',
+      '非思考短回复 settled',
+      5_000,
+    )
+    assert.equal(shortSettled!.outputTokens, 60)
+    assert.equal(shortSettled!.source, 'provider')
+    assert.equal(shortSettled!.basis, 'decode')
+    assert.ok(shortSettled!.decodeMs >= 20, `预期捕获真实净解码时长 >= 20ms，实际 ${shortSettled!.decodeMs}`)
+    assert.ok((shortSettled!.tps ?? 0) > 0, '极快非思考短回复绝不能因节流变成空白')
+    assert.ok(shortSettled!.ttftMs !== undefined && shortSettled!.ttftMs >= 0)
+
+    // 2. 非思考短工具调用（~50ms）+ 非思考收尾（~60ms）
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall('fast_ping', { note: 'n'.repeat(180) })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('r'.repeat(240)),
+    ])
+    const convTool = await app.kernel.conversations.createConversation({ title: '非思考短工具测速' })
+    await app.kernel.conversations.submitInput(convTool.id, '快速调用工具')
+    await app.kernel.conversations.waitForIdle(convTool.id)
+    const toolSettled = await pollSpeedDoc(
+      { dataDir, faux, app, close: async () => {} },
+      convTool.id,
+      (status) => status !== null && status.phase === 'settled',
+      '非思考短工具 settled',
+      5_000,
+    )
+    assert.ok(toolSettled!.outputTokens >= 100, '汇总短工具调用参数与收尾文本 tokens')
+    assert.equal(toolSettled!.basis, 'decode')
+    assert.ok(toolSettled!.decodeMs >= 40)
+    assert.ok((toolSettled!.tps ?? 0) > 0)
+  } finally {
+    await app.kernel.plugins.disable('test:fast-tool').catch(() => {})
+    await app.close().catch(() => {})
+    await cleanupDir(dataDir)
+  }
+})

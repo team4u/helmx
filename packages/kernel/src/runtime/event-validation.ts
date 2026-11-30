@@ -20,6 +20,7 @@ import type {
   AskSpec,
   ConversationEntry,
   ConversationLive,
+  ConversationStreamEvent,
   ConversationSummary,
   CustomHelmxEvent,
   HelmxEvent,
@@ -113,6 +114,82 @@ const CONVERSATION_LIVE_CHECKER = Compile(
     generation: Type.Optional(LIVE_GENERATION_SCHEMA),
     rev: Type.Optional(SafePositiveInt),
   }),
+)
+
+const STREAM_BLOCK_TYPE_SCHEMA = Type.Enum(['text', 'thinking', 'toolCall'] as const)
+const STREAM_POSITIVE_OUTPUT_SCHEMA = Type.Number({ exclusiveMinimum: 0 })
+const STREAM_NON_NEGATIVE_TIME_SCHEMA = Type.Number({ minimum: 0 })
+
+const CONVERSATION_STREAM_CHECKER = Compile(
+  Type.Union([
+    Type.Object(
+      {
+        type: Type.Literal('conversation.stream'),
+        kind: Type.Literal('request_start'),
+        conversationId: SafePositiveInt,
+        taskId: SafePositiveInt,
+        attempt: SafePositiveInt,
+        at: STREAM_NON_NEGATIVE_TIME_SCHEMA,
+      },
+      { additionalProperties: false },
+    ),
+    Type.Object(
+      {
+        type: Type.Literal('conversation.stream'),
+        kind: Type.Literal('block_start'),
+        conversationId: SafePositiveInt,
+        taskId: SafePositiveInt,
+        attempt: SafePositiveInt,
+        blockType: STREAM_BLOCK_TYPE_SCHEMA,
+        chars: Type.Optional(SafeNonNegativeInt),
+        cjkChars: Type.Optional(SafeNonNegativeInt),
+        usageOutput: Type.Optional(STREAM_POSITIVE_OUTPUT_SCHEMA),
+        at: STREAM_NON_NEGATIVE_TIME_SCHEMA,
+      },
+      { additionalProperties: false },
+    ),
+    Type.Object(
+      {
+        type: Type.Literal('conversation.stream'),
+        kind: Type.Literal('delta'),
+        conversationId: SafePositiveInt,
+        taskId: SafePositiveInt,
+        attempt: SafePositiveInt,
+        blockType: STREAM_BLOCK_TYPE_SCHEMA,
+        chars: SafeNonNegativeInt,
+        cjkChars: SafeNonNegativeInt,
+        usageOutput: Type.Optional(STREAM_POSITIVE_OUTPUT_SCHEMA),
+        at: STREAM_NON_NEGATIVE_TIME_SCHEMA,
+      },
+      { additionalProperties: false },
+    ),
+    Type.Object(
+      {
+        type: Type.Literal('conversation.stream'),
+        kind: Type.Literal('block_end'),
+        conversationId: SafePositiveInt,
+        taskId: SafePositiveInt,
+        attempt: SafePositiveInt,
+        blockType: STREAM_BLOCK_TYPE_SCHEMA,
+        usageOutput: Type.Optional(STREAM_POSITIVE_OUTPUT_SCHEMA),
+        at: STREAM_NON_NEGATIVE_TIME_SCHEMA,
+      },
+      { additionalProperties: false },
+    ),
+    Type.Object(
+      {
+        type: Type.Literal('conversation.stream'),
+        kind: Type.Literal('response_end'),
+        conversationId: SafePositiveInt,
+        taskId: SafePositiveInt,
+        attempt: SafePositiveInt,
+        stopReason: NonEmptyString,
+        usageOutput: Type.Optional(STREAM_POSITIVE_OUTPUT_SCHEMA),
+        at: STREAM_NON_NEGATIVE_TIME_SCHEMA,
+      },
+      { additionalProperties: false },
+    ),
+  ]),
 )
 
 const LOCALIZED_TEXT_SCHEMA = Type.Union([
@@ -429,6 +506,14 @@ const CORE_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
       500,
     )
   },
+  'conversation.stream': () => {
+    // In-process stream facts bypass EventHub.publish / seq / replay ring / SSE; callers must use dispatchTransientStream().
+    throw new HelmxError(
+      'invalid_event',
+      'conversation.stream is transient and cannot enter the durable EventHub.publish stream (use dispatchTransientStream)',
+      500,
+    )
+  },
   'ask.upsert': (source) => ({
     type: 'ask.upsert',
     ask: assertAskSpecShape(source?.['ask'] ?? source),
@@ -582,4 +667,33 @@ export function validateAndRedactConversationLive(
     'conversation.live requires a { conversationId, text, tools, updatedAt, generation? }-shaped live payload',
   )
   return live as unknown as ConversationLive
+}
+
+/**
+ * In-process `conversation.stream` boundary validation (used by `EventHub.dispatchTransientStream`).
+ * Carries zero free-form content strings, so no regex redaction is needed; validates finite bounds
+ * and `0 <= cjkChars <= chars`.
+ */
+export function validateConversationStreamEvent(payload: unknown): ConversationStreamEvent {
+  const clean = pruneUndefined(payload, new WeakSet())
+  const parsed = parseEventShape(
+    CONVERSATION_STREAM_CHECKER,
+    clean,
+    'conversation.stream requires a valid content-free ConversationStreamEvent payload',
+  ) as ConversationStreamEvent
+  if (!Number.isFinite(parsed.at)) {
+    throw new HelmxError('invalid_event', 'conversation.stream requires finite non-negative at', 500)
+  }
+  if ('usageOutput' in parsed && parsed.usageOutput !== undefined && !Number.isFinite(parsed.usageOutput)) {
+    throw new HelmxError('invalid_event', 'conversation.stream usageOutput must be a finite positive number', 500)
+  }
+  if (parsed.kind === 'block_start' && parsed.cjkChars !== undefined) {
+    if (parsed.chars === undefined || parsed.cjkChars > parsed.chars) {
+      throw new HelmxError('invalid_event', 'conversation.stream block_start requires chars >= cjkChars >= 0', 500)
+    }
+  }
+  if (parsed.kind === 'delta' && parsed.cjkChars > parsed.chars) {
+    throw new HelmxError('invalid_event', 'conversation.stream delta requires chars >= cjkChars >= 0', 500)
+  }
+  return parsed
 }

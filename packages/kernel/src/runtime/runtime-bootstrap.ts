@@ -21,6 +21,7 @@ import {
   type KernelDiagnosticSink,
 } from './diagnostics.js'
 import { buildModels, wrapModelsForCompaction, type CompactionModelResolution } from './models.js'
+import { wrapModelsForStreamObservation, type ModelStreamObserver } from './stream-observer.js'
 import { assertModelsStoreHealthyAtBoot, createFileModelsStore } from './models-store.js'
 import { openHelmxDatabase, type HelmxDatabase } from './sqlite.js'
 import type { ResolvedModelRef } from './model-registry.js'
@@ -84,6 +85,7 @@ export interface BootstrappedKernelContext {
   emitDiagnostic: KernelDiagnosticEmitter
   setModels(m: Models): void
   setCompactionModelResolver(fn: () => CompactionModelResolution): void
+  setStreamObserver(observer: ModelStreamObserver): void
   setEnvResolver(
     fn: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>,
   ): void
@@ -174,6 +176,8 @@ export async function bootstrapKernelRuntime(
       current: () => ({ model: undefined, isDisabled: () => false }),
     }
     const compactionWrappedCache = new WeakMap<Models, Models>()
+    const streamObserverSlot: { current: ModelStreamObserver | undefined } = { current: undefined }
+    const streamWrappedCache = new WeakMap<Models, Models>()
     const envResolverSlot: {
       current: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>
     } = {
@@ -184,10 +188,14 @@ export async function bootstrapKernelRuntime(
       database.storage,
       {
         models: () =>
-          wrapModelsForCompaction(
-            modelsSlot.current,
-            () => compactionResolverSlot.current(),
-            compactionWrappedCache,
+          wrapModelsForStreamObservation(
+            wrapModelsForCompaction(
+              modelsSlot.current,
+              () => compactionResolverSlot.current(),
+              compactionWrappedCache,
+            ),
+            () => streamObserverSlot.current,
+            streamWrappedCache,
           ),
         env: (target, context) => envResolverSlot.current(target, context),
         registry,
@@ -250,6 +258,9 @@ export async function bootstrapKernelRuntime(
       },
       setCompactionModelResolver: (fn: () => CompactionModelResolution) => {
         compactionResolverSlot.current = fn
+      },
+      setStreamObserver: (observer: ModelStreamObserver) => {
+        streamObserverSlot.current = observer
       },
       setEnvResolver: (fn) => {
         envResolverSlot.current = fn

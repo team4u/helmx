@@ -93,6 +93,12 @@ interface HookBridgeOptions {
   readonly shouldResetRuntimeModelOnRunEnd?: (conversationId: number) => boolean
   /** Optional run-end boundary callback to restore baseline runtime model before queued `followUp` turns start. */
   readonly onAfterRunBoundary?: (conversationId: number) => Promise<void>
+  /** Optional raw-stream registration callback invoked in `GenerationTask.beforeRequest`. */
+  readonly onBeforeModelRequest?: (info: {
+    readonly signal: AbortSignal | undefined
+    readonly conversationId: number
+    readonly taskId: number
+  }) => void
   /** Optional kernel turn context assembler (injects profile.system / profile.agents / profile.workspace-boundary / profile.skills). */
   readonly turnContext?: Pick<TurnContextAssembler, 'prepare' | 'applyPreSections' | 'applyPostSections'>
   /** Optional diagnostic sink for non-fatal hook bridge boundary errors. */
@@ -183,8 +189,13 @@ export class HookBridge {
              * plugins, and rewrites the model request via leading system `sections` / `toolsAdded`.
              * After hooks converge, host projects `prompt.tools.*` sections (see `transformBeforeTurn`).
              */
-            beforeRequest: async (request, api) => {
+            beforeRequest: async (request, api, context) => {
               const conversationId = api.conversationId
+              this.options.onBeforeModelRequest?.({
+                signal: context.abortSignal,
+                conversationId,
+                taskId: api.taskId,
+              })
               const summary = this.options.safeSummary(conversationId)
               if (!summary) return undefined
               return this.transformBeforeTurn(request, summary, conversationId)
