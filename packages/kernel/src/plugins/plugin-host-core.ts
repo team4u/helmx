@@ -145,6 +145,7 @@ export class PluginHostCore {
             doc,
           });
         },
+        redactText: (text) => this.redactProjectionText(text),
       },
     );
     this.kvRegistry = new PluginKvRegistry(
@@ -214,11 +215,14 @@ export class PluginHostCore {
     registerFailedPlaceholder(spec, this.lifecycleContext());
   }
 
-  async unregister(pluginId: string): Promise<void> {
+  async unregister(
+    pluginId: string,
+    options: { force?: boolean; skipInUse?: boolean } = {},
+  ): Promise<void> {
     this.assertNotDisposed();
     await this.gate.enqueue(pluginId, async () => {
       this.assertNotDisposed();
-      await runUnregisterTransaction(pluginId, this.lifecycleContext());
+      await runUnregisterTransaction(pluginId, options, this.lifecycleContext());
     });
   }
 
@@ -244,7 +248,11 @@ export class PluginHostCore {
     if (this.startPromise) return this.startPromise;
     const run = this.gate.withWriteLock(async () => {
       if (this.servicesStarted) return;
+      for (const state of this.plugins.values()) {
+        state.servicesStopped = false;
+      }
       await runServiceStartBarrier(
+        this.plugins,
         enabledStatesInDependencyOrder(this.plugins),
         (state, err) => rollbackIsolatedPlugin(state, err, 'enable', this.lifecycleContext()),
       );
@@ -272,6 +280,7 @@ export class PluginHostCore {
         );
       }
       await runServiceReconcileBarrier(
+        this.plugins,
         enabledStatesInReconcileOrder(this.plugins),
         (state, err) => rollbackIsolatedPlugin(state, err, 'enable', this.lifecycleContext()),
       );
@@ -289,9 +298,17 @@ export class PluginHostCore {
     this.assertNotDisposed();
     await this.gate.withWriteLock(async () => {
       if (!this.servicesStarted) return;
+      const stopping = enabledStatesInDependencyOrder(this.plugins);
+      for (const state of stopping) {
+        if (state.enabled) state.phase = 'deactivating';
+      }
       try {
-        await stopEnabledPluginServices(enabledStatesInDependencyOrder(this.plugins));
+        await stopEnabledPluginServices(stopping);
       } finally {
+        for (const state of stopping) {
+          if (state.phase === 'deactivating') state.phase = 'idle';
+          state.servicesStopped = true;
+        }
         this.servicesStarted = false;
         this.servicesReconciled = false;
       }

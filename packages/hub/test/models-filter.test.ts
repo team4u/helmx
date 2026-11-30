@@ -47,23 +47,27 @@ test('PUT /api/models/filter 设置与清空、GET /api/models 标注、config.j
   })
 
   try {
-    const beforeCatalog = await env.call('GET', '/api/models')
+    type ModelsCatalogBody = {
+      models: Array<{ provider: string; modelId: string; disabled?: boolean; available?: boolean }>
+    }
+    type FilterPutBody = { catalog: ModelsCatalogBody }
+    const beforeCatalog = await env.call<ModelsCatalogBody>('GET', '/api/models')
     assert.equal(beforeCatalog.status, 200)
-    const fauxEntries = beforeCatalog.body.models.filter((m: { provider: string }) => m.provider === 'faux')
+    const fauxEntries = beforeCatalog.body.models.filter((m) => m.provider === 'faux')
     assert.equal(fauxEntries.length, 3)
-    assert.ok(fauxEntries.every((m: { disabled?: boolean }) => m.disabled === undefined))
+    assert.ok(fauxEntries.every((m) => m.disabled === undefined))
 
-    const put = await env.call('PUT', '/api/models/filter', { provider: 'faux', disabledModels: ['faux-2'] })
+    const put = await env.call<FilterPutBody>('PUT', '/api/models/filter', { provider: 'faux', disabledModels: ['faux-2'] })
     assert.equal(put.status, 200)
-    const disabledEntry = put.body.catalog.models.find((m: { provider: string; modelId: string }) => m.provider === 'faux' && m.modelId === 'faux-2')
-    assert.equal(disabledEntry.disabled, true)
-    assert.equal(disabledEntry.available, true)
+    const disabledEntry = put.body.catalog.models.find((m) => m.provider === 'faux' && m.modelId === 'faux-2')
+    assert.equal(disabledEntry?.disabled, true)
+    assert.equal(disabledEntry?.available, true)
     assert.equal(
-      put.body.catalog.models.find((m: { provider: string; modelId: string }) => m.provider === 'faux' && m.modelId === 'faux-1').disabled,
+      put.body.catalog.models.find((m) => m.provider === 'faux' && m.modelId === 'faux-1')?.disabled,
       undefined,
     )
     assert.equal(
-      (await env.call('GET', '/api/models')).body.models.find((m: { provider: string; modelId: string }) => m.provider === 'faux' && m.modelId === 'faux-2').disabled,
+      (await env.call<ModelsCatalogBody>('GET', '/api/models')).body.models.find((m) => m.provider === 'faux' && m.modelId === 'faux-2')?.disabled,
       true,
     )
     assert.deepEqual(
@@ -89,7 +93,7 @@ test('PUT /api/models/filter 设置与清空、GET /api/models 标注、config.j
     ]) {
       assert.equal((await env.call('PUT', '/api/models/filter', bad)).status, 400)
     }
-    const slashed = await env.call('PUT', '/api/models/filter', { provider: 'faux', disabledModels: ['nested/model'] })
+    const slashed = await env.call<{ catalog: { models: Array<{ modelId: string; disabled?: boolean }> } }>('PUT', '/api/models/filter', { provider: 'faux', disabledModels: ['nested/model'] })
     assert.equal(slashed.status, 200)
     assert.equal(slashed.body.catalog.models.find((m: { modelId: string }) => m.modelId === 'nested/model')?.disabled, true)
 
@@ -108,7 +112,7 @@ test('禁用模型执行门禁：会话创建/更新/提交、默认模型、Pro
   await env.call('PUT', '/api/models/filter', { provider: 'faux', disabledModels: ['faux-2'] })
 
   // 1. 会话与默认模型 HTTP 门禁
-  const created = await env.call('POST', '/api/conversations', { model: 'faux/faux-2' })
+  const created = await env.call<{ error: { code: string } }>('POST', '/api/conversations', { model: 'faux/faux-2' })
   assert.equal(created.status, 409)
   assert.equal(created.body.error.code, 'model_disabled')
 
@@ -189,14 +193,15 @@ test('多 provider 隔离与清空全部、重启恢复生效及 config.json 坏
   try {
     await multiEnv.call('PUT', '/api/models/filter', { provider: 'faux', disabledModels: ['faux-2'] })
     await multiEnv.call('PUT', '/api/models/filter', { provider: 'faux-b', disabledModels: ['other-1'] })
-    const cat = (await multiEnv.call('GET', '/api/models')).body
-    assert.equal(cat.models.find((m: { provider: string; modelId: string }) => m.provider === 'faux' && m.modelId === 'faux-2')?.disabled, true)
-    assert.equal(cat.models.find((m: { provider: string; modelId: string }) => m.provider === 'faux-b' && m.modelId === 'other-1')?.disabled, true)
-    assert.equal(cat.models.find((m: { provider: string; modelId: string }) => m.provider === 'faux' && m.modelId === 'faux-1')?.disabled, undefined)
+    type MultiCatalog = { models: Array<{ provider: string; modelId: string; disabled?: boolean }> }
+    const cat = (await multiEnv.call<MultiCatalog>('GET', '/api/models')).body
+    assert.equal(cat.models.find((m) => m.provider === 'faux' && m.modelId === 'faux-2')?.disabled, true)
+    assert.equal(cat.models.find((m) => m.provider === 'faux-b' && m.modelId === 'other-1')?.disabled, true)
+    assert.equal(cat.models.find((m) => m.provider === 'faux' && m.modelId === 'faux-1')?.disabled, undefined)
 
     // 保留 faux 禁用集供重启验证前，先验证清空全部再重设
-    const clearAll = await multiEnv.call('PUT', '/api/models/filter', { disabledModels: [] })
-    assert.ok(clearAll.body.catalog.models.every((m: { disabled?: boolean }) => m.disabled !== true))
+    const clearAll = await multiEnv.call<{ catalog: MultiCatalog }>('PUT', '/api/models/filter', { disabledModels: [] })
+    assert.ok(clearAll.body.catalog.models.every((m) => m.disabled !== true))
     await multiEnv.call('PUT', '/api/models/filter', { provider: 'faux', disabledModels: ['faux-2'] })
   } finally {
     await multiEnv.close()

@@ -88,7 +88,9 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
           let data: unknown
           try { data = JSON.parse(raw.toString()) } catch { ws.close(1007, 'invalid JSON'); return }
           if (!data || typeof data !== 'object' || Array.isArray(data)) { ws.close(1007, 'invalid RPC frame'); return }
-          void dispatch(data)
+          Promise.resolve(dispatch(data)).catch((err: unknown) => {
+            log(`node RPC dispatch failed: ${err instanceof Error ? err.message : String(err)}`)
+          })
         })
       },
       // Only terminate when socket is already non-OPEN (send failure from disconnect): do not kill a healthy

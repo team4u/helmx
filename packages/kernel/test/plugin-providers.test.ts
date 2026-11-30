@@ -28,7 +28,7 @@ function makeHostApi(): PluginHostBackend {
   return {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async (init) => makeConversationSummary({ id: 1, title: init.title ?? 'new', profileId: 'default' }),
     listConversations: () => [],
     getConversation: (id) => makeConversationSummary({ id, profileId: 'default' }),

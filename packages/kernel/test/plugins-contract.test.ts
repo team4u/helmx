@@ -43,7 +43,7 @@ class FakeBackend extends PluginHostBackendFixtureBase {
   dispatchTrigger(): Promise<void> {
     return Promise.resolve();
   }
-  submitInput(): Promise<void> {
+  deliverAgentReport(): Promise<void> {
     return Promise.resolve();
   }
   createConversation(): Promise<ConversationSummary> {

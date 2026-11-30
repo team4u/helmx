@@ -303,7 +303,13 @@ export class NodeManager {
   }
 
   byomNodeInfo(nodeId: string, conn: ByomConnectionSnapshot | undefined): NodeInfo {
-    return projectByomNodeInfo(nodeId, conn, this.autoUpgradeStatusProvider?.(nodeId))
+    const ttlMs = (this.envFabric.registry as { heartbeatTimeoutMs?: number }).heartbeatTimeoutMs
+    return projectByomNodeInfo(
+      nodeId,
+      conn,
+      this.autoUpgradeStatusProvider?.(nodeId),
+      ttlMs !== undefined ? { healthTtlMs: ttlMs } : undefined,
+    )
   }
 
   localNodeInfo(): NodeInfo {
@@ -416,6 +422,11 @@ export class NodeManager {
         }
       }
     })
+    ;(this.envFabric.registry as { onNodeHealthUpdated?: (listener: (nodeId: string) => void) => () => void }).onNodeHealthUpdated?.(
+      (nodeId) => {
+        this.publishNodeChanged(nodeId)
+      },
+    )
   }
 
   /**

@@ -30,8 +30,10 @@ import type {
   GuardedMutationExpectation,
   HubActivityCounts,
   SearchHit,
+  HelmxAgentReportOptions,
 } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
+import { normalizeAgentReportOptions } from '../plugins/host-api.js'
 import type { EnvFabric } from '../env/index.js'
 import type { ArtifactService as SvcArtifactService, Profile, ProfileService, SecretStash } from '../services/index.js'
 import { createKeyedMutex } from '../shared/keyed-mutex.js'
@@ -608,6 +610,16 @@ export class ConversationService {
     return this.lifecycle.deleteConversations(ids)
   }
 
+  async deleteConversationsGuarded(
+    ids: readonly number[],
+    guard: GuardedMutationExpectation = {},
+    opts: { allowActive?: boolean } = {},
+  ): Promise<ConversationBulkDeleteResponse> {
+    this.assertWritable()
+    this.assertGuardShape(guard)
+    return this.lifecycle.deleteConversationsGuarded(ids, guard, opts)
+  }
+
   // ------------------------------------------------------------------
   // Artifact authorization and attachments (delegated to attachments)
   // ------------------------------------------------------------------
@@ -680,6 +692,23 @@ export class ConversationService {
     opts?: SubmitInputOptions,
   ): Promise<{ submissionId: string }> {
     return this.submit.submitInput(id, text, opts)
+  }
+
+  async deliverAgentReport(
+    id: number,
+    text: string,
+    opts: HelmxAgentReportOptions,
+  ): Promise<{ submissionId: string }> {
+    this.assertWritable()
+    this.contextOps.assertOpen()
+    const normalized = normalizeAgentReportOptions(id, text, opts)
+    requireConv(this.o.store, id)
+    return this.submitInput(id, text, {
+      origin: 'agent',
+      whenBusy: normalized.whenBusy,
+      requestId: normalized.requestId,
+      meta: normalized.meta,
+    })
   }
 
   async continueConversation(id: number): Promise<{ submissionId: string }> {

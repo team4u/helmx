@@ -718,6 +718,74 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
   }
 })
 
+test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed without connectionChangedListeners, and stale health expires past heartbeatTimeoutMs', { timeout: 60_000 }, async () => {
+  const dir = await mkdtemp(join(rootDir, 'health-events-ttl-'))
+  const configSvc = new ConfigService(dir)
+  const stash = new SecretStash()
+  const published: Array<{ type: string; payload: unknown }> = []
+  const envFabric = createEnvFabric({
+    authenticate: () => true,
+    heartbeatTimeoutMs: 120,
+  })
+  const nodes = new NodeManager({
+    dataDir: dir,
+    envFabric,
+    configSvc,
+    stash,
+    toolDeps: {
+      dataDir: dir,
+      defaultCwd: dir,
+      hubUrl: 'http://127.0.0.1:3202',
+      redact: (t) => stash.redact(t),
+      artifacts: {} as never,
+    },
+    events: {
+      publish: (type, payload) => {
+        published.push({ type, payload })
+      },
+    },
+    nodeUpgradeTimeoutMs: 10_000,
+    convOf: () => ({ cwd: dir }),
+  })
+  nodes.bindEvents()
+  const connTransitions: Array<{ nodeId: string; online: boolean }> = []
+  nodes.onNodeConnectionChanged((nodeId, online) => connTransitions.push({ nodeId, online }))
+
+  try {
+    await nodes.issueNodeToken('health-ev')
+    const reg = await registerFake(envFabric.registry, 'health-ev', { ...validHealth(), uptimeSec: 100 })
+    assert.equal(reg.accepted, true)
+    assert.equal(connTransitions.length, 1)
+    published.length = 0
+    connTransitions.length = 0
+
+    // Same health -> silent, no extra events.
+    envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket, {
+      health: { ...validHealth(), uptimeSec: 100 },
+    })
+    assert.equal(published.length, 0)
+    assert.equal(connTransitions.length, 0)
+
+    // Updated health -> emits node.changed with new snapshot, zero connection transitions.
+    envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket, {
+      health: { ...validHealth(), uptimeSec: 250 },
+    })
+    assert.equal(connTransitions.length, 0)
+    assert.equal(published.length, 1)
+    const evNode = (published[0]!.payload as { node?: { health?: { uptimeSec?: number } } }).node
+    assert.equal(evNode?.health?.uptimeSec, 250)
+
+    // Wait past heartbeatTimeoutMs: payloadless heartbeat keeps connection alive, yet stale health expires to undefined.
+    await delay(160)
+    envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket)
+    assert.equal(envFabric.registry.get('health-ev')?.health, undefined, 'expired health snapshot must be omitted even on payloadless heartbeat')
+  } finally {
+    await nodes.dispose()
+    await envFabric.dispose()
+    await cleanupDir(dir).catch(() => undefined)
+  }
+})
+
 test('teardown: clean up temporary directory', { timeout: 60_000 }, async () => {
   await cleanupDir(rootDir)
 })

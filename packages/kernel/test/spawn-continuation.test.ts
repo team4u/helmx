@@ -224,6 +224,21 @@ test('runAround mixed transform and continuation: transform rewrite applies befo
   assert.equal(defaultRuns, 1)
 })
 
+test('runAround rejects late next() called after handler settles with invalid_hook_result', { timeout: 60_000 }, async () => {
+  const pipeline = new HookPipeline<'agent_spawn'>('agent_spawn')
+  let capturedNext!: (req: AgentSpawnRequest) => Promise<unknown>
+  pipeline.add('test:late-next', async (_request, next) => {
+    capturedNext = next
+    return { action: 'handled' as const, result: 'short-circuited' }
+  })
+  const outcome = await pipeline.runAround(spawnRequest(), async () => 'native-unreachable')
+  assert.equal(outcome, 'short-circuited')
+  await assert.rejects(
+    () => capturedNext(spawnRequest()),
+    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_hook_result',
+  )
+})
+
 test('runAround only supports agent_spawn: other hooks explicitly reject', { timeout: 60_000 }, async () => {
   const pipeline = new HookPipeline<'input'>('input')
   await assert.rejects(

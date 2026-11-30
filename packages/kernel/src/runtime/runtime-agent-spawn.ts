@@ -123,6 +123,7 @@ export class RuntimeAgentSpawn {
         const resumeId = /^\d+$/.test(request.resume) ? Number(request.resume) : this.agentSessions.get(request.resume)
         const child = resumeId !== undefined ? this.deps.store.getConv(resumeId) : undefined
         if (resumeId !== undefined && child !== undefined && child.parentConversationId === request.parentConversationId) {
+          this.deps.conversations.assertMutationGuard(resumeId, { expectedOwnership: 'helmx' })
           // Early mutual-exclusion guard before the hook chain.
           if (
             isSpawnConversationInTurn(this.deps.harness, resumeId) ||
@@ -143,6 +144,7 @@ export class RuntimeAgentSpawn {
             { conversationId: reattachConvId, parentConversationId: request.parentConversationId },
           )
         }
+        this.deps.conversations.assertMutationGuard(reattachConvId, { expectedOwnership: 'helmx' })
         if (
           isSpawnConversationInTurn(this.deps.harness, reattachConvId) ||
           [...this.activeSpawnExecutions.values()].some((info) => info.conversationId === reattachConvId)
@@ -422,8 +424,13 @@ export class RuntimeAgentSpawn {
       getParentOfConversation: (childId) => this.deps.store.getConv(childId)?.parentConversationId,
       getConversation: (childId) => {
         const meta = this.deps.store.getConv(childId)
-        return meta ? this.deps.tracker.summaryOf(childId) : undefined
+        return meta ? this.deps.conversations.withOwnership(this.deps.tracker.summaryOf(childId)) : undefined
       },
+      assertChildMutationGuard: (childId) => {
+        this.deps.conversations.assertMutationGuard(childId, { expectedOwnership: 'helmx' })
+      },
+      updateChildConversationGuarded: (childId, patch) =>
+        this.deps.conversations.updateConversationGuarded(childId, patch, { expectedOwnership: 'helmx' }),
       updateConversation: (childId, patch) => this.deps.updateConversation(childId, patch),
       installChildExtension: (extension) => {
         this.deps.registry.install(extension as never)

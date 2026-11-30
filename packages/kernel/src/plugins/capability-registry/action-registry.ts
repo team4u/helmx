@@ -41,6 +41,8 @@ export interface ActionCallerIdentity {
   readonly surface: ActionInvocationSurface;
   /** Host-stamped calling plugin ID; ONLY honored when `surface === 'plugin'`. */
   readonly callerPluginId?: string;
+  /** Host-stamped HTTP credential kind; ONLY honored when forwarded by HTTP router. */
+  readonly authKind?: 'user' | 'process';
 }
 
 export interface ActionEntry {

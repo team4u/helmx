@@ -92,13 +92,31 @@ export class ConversationLifecycleService {
         400,
       )
     }
+    let parentMeta: ConvMeta | undefined
+    if (init.parentConversationId !== undefined) {
+      if (!Number.isSafeInteger(init.parentConversationId) || init.parentConversationId <= 0) {
+        throw new HelmxError(
+          'validation_error',
+          `invalid parentConversationId: ${String(init.parentConversationId)}`,
+          400,
+          { parentConversationId: init.parentConversationId },
+        )
+      }
+      parentMeta = this.host.store.getConv(init.parentConversationId)
+      if (parentMeta === undefined || this.host.store.isDeleted(parentMeta.id)) {
+        throw new HelmxError(
+          'not_found',
+          `Parent conversation ${init.parentConversationId} not found`,
+          404,
+          { parentConversationId: init.parentConversationId },
+        )
+      }
+    }
     const profileId = await this.resolveProfileForCreate(init)
     const profile = await this.host.profileAlignment.readProfile(profileId)
-    const parentMeta =
-      init.parentConversationId !== undefined ? this.host.store.getConv(init.parentConversationId) : undefined
     const effectiveOwnedBy: ConversationOwnership =
       init.ownedBy ??
-      (parentMeta !== undefined && !this.host.store.isDeleted(parentMeta.id) && parentMeta.ownedBy === 'helmx'
+      (parentMeta !== undefined && parentMeta.ownedBy === 'helmx'
         ? 'helmx'
         : 'human')
     let frozenModelOverride: string | undefined
@@ -489,6 +507,16 @@ export class ConversationLifecycleService {
     guard: GuardedMutationExpectation,
     opts: { allowActive?: boolean },
   ): Promise<void> {
+    return this.deleteConversationGuardedInternal(id, guard, opts)
+  }
+
+  private async deleteConversationGuardedInternal(
+    id: number,
+    guard: GuardedMutationExpectation,
+    opts: { allowActive?: boolean },
+    requestedSet?: ReadonlySet<number>,
+    settled?: Set<number>,
+  ): Promise<void> {
     return this.host.withMutationGate(id, async () => {
       this.host.assertMutationGuard(id, guard)
       const subtree = this.collectDeletionSubtree(id)
@@ -541,8 +569,38 @@ export class ConversationLifecycleService {
           })
         assertTargetOwned()
         await this.deleteOneConversation(target, assertTargetOwned)
+        if (requestedSet?.has(target)) settled?.add(target)
       }
     })
+  }
+
+  async deleteConversationsGuarded(
+    ids: readonly number[],
+    guard: GuardedMutationExpectation,
+    opts: { allowActive?: boolean } = {},
+  ): Promise<ConversationBulkDeleteResponse> {
+    const requested = [...new Set(ids)]
+    const requestedSet = new Set(requested)
+    const settled = new Set<number>()
+    const deleted: number[] = []
+    const failures: ConversationBulkDeleteFailure[] = []
+    for (const id of requested) {
+      if (settled.has(id)) {
+        deleted.push(id)
+        continue
+      }
+      try {
+        await this.deleteConversationGuardedInternal(id, guard, opts, requestedSet, settled)
+        deleted.push(id)
+      } catch (err) {
+        failures.push({
+          id,
+          code: err instanceof HelmxError ? err.code : 'internal_error',
+          message: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+    return { deleted, failures }
   }
 
   async deleteConversations(ids: readonly number[]): Promise<ConversationBulkDeleteResponse> {

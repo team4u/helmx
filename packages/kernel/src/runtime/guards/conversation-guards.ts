@@ -136,12 +136,14 @@ export function resolveConversationMutationAccess(
   options?: { checkSubtree?: boolean; expectedStateSeq?: number },
 ): ConversationMutationAccess {
   assertOptionalExpectedStateSeq(options?.expectedStateSeq)
-  if (context.conversationId === undefined) {
+  const isProcessCaller = context.authKind === 'process'
+  if (context.conversationId === undefined && !isProcessCaller) {
     assertDirectExpectedStateSeq(deps, targetConversationId, options?.expectedStateSeq)
     return { guarded: false }
   }
-  const callerOwnedBy = deps.ownership.getOwnership(context.conversationId)
-  if (callerOwnedBy !== 'helmx') {
+  const callerOwnedBy =
+    context.conversationId !== undefined ? deps.ownership.getOwnership(context.conversationId) : undefined
+  if (!isProcessCaller && callerOwnedBy !== 'helmx') {
     assertDirectExpectedStateSeq(deps, targetConversationId, options?.expectedStateSeq)
     return { guarded: false }
   }
@@ -150,12 +152,15 @@ export function resolveConversationMutationAccess(
   if (targetOwnedBy === 'human') {
     throw new HelmxError(
       'ownership_violation',
-      `helmx-owned conversation ${context.conversationId} cannot mutate human-owned conversation ${targetConversationId}`,
+      isProcessCaller && callerOwnedBy !== 'helmx'
+        ? `process credential cannot mutate human-owned conversation ${targetConversationId}`
+        : `helmx-owned conversation ${context.conversationId} cannot mutate human-owned conversation ${targetConversationId}`,
       403,
       {
-        callerConversationId: context.conversationId,
+        ...(context.conversationId !== undefined ? { callerConversationId: context.conversationId } : {}),
         targetConversationId,
-        callerOwnedBy,
+        ...(callerOwnedBy !== undefined ? { callerOwnedBy } : {}),
+        ...(isProcessCaller ? { authKind: 'process' } : {}),
         targetOwnedBy,
       },
     )
@@ -179,13 +184,16 @@ export function resolveConversationMutationAccess(
       if (childOwnedBy === 'human') {
         throw new HelmxError(
           'ownership_violation',
-          `helmx-owned conversation ${context.conversationId} cannot delete conversation ${targetConversationId}: derived conversation ${childId} is owned by human`,
+          isProcessCaller && callerOwnedBy !== 'helmx'
+            ? `process credential cannot delete conversation ${targetConversationId}: derived conversation ${childId} is owned by human`
+            : `helmx-owned conversation ${context.conversationId} cannot delete conversation ${targetConversationId}: derived conversation ${childId} is owned by human`,
           403,
           {
-            callerConversationId: context.conversationId,
+            ...(context.conversationId !== undefined ? { callerConversationId: context.conversationId } : {}),
             targetConversationId,
             blockedDescendantId: childId,
-            callerOwnedBy,
+            ...(callerOwnedBy !== undefined ? { callerOwnedBy } : {}),
+            ...(isProcessCaller ? { authKind: 'process' } : {}),
             targetOwnedBy: childOwnedBy,
           },
         )
@@ -205,10 +213,10 @@ export function resolveConversationMutationAccess(
 
 /**
  * Resolve ownership for conversation creation/forking invoked from an action context:
- * - Automated (`helmx`-owned) callers cannot create or fork `human`-owned conversations
- *   (`403 ownership_violation` on explicit `'human'`), and default to `'helmx'` when omitted
+ * - Automated (`helmx`-owned or `process` credential) callers cannot create or fork `human`-owned
+ *   conversations (`403 ownership_violation` on explicit `'human'`), and default to `'helmx'` when omitted
  *   (never silently defaulting to `'human'`);
- * - Direct HTTP/CLI and `human`-owned session callers honor explicit `ownedBy`, or return
+ * - Direct HTTP/CLI user callers and `human`-owned session callers honor explicit `ownedBy`, or return
  *   `undefined` so `createConversation`/`forkConversation` inherit parent/source ownership.
  */
 function resolveDerivedConversationOwnership(
@@ -219,17 +227,21 @@ function resolveDerivedConversationOwnership(
 ): ConversationOwnership | undefined {
   const validated =
     explicitOwnedBy !== undefined ? assertValidConversationOwnership(explicitOwnedBy) : undefined
-  if (context.conversationId === undefined) return validated
-  const callerOwnedBy = deps.ownership.getOwnership(context.conversationId)
-  if (callerOwnedBy !== 'helmx') return validated
+  const isProcessCaller = context.authKind === 'process'
+  const callerOwnedBy =
+    context.conversationId !== undefined ? deps.ownership.getOwnership(context.conversationId) : undefined
+  if (!isProcessCaller && callerOwnedBy !== 'helmx') return validated
   if (validated === 'human') {
     throw new HelmxError(
       'ownership_violation',
-      `helmx-owned conversation ${context.conversationId} cannot ${operation} a human-owned conversation`,
+      isProcessCaller && callerOwnedBy !== 'helmx'
+        ? `process credential cannot ${operation} a human-owned conversation`
+        : `helmx-owned conversation ${context.conversationId} cannot ${operation} a human-owned conversation`,
       403,
       {
-        callerConversationId: context.conversationId,
-        callerOwnedBy,
+        ...(context.conversationId !== undefined ? { callerConversationId: context.conversationId } : {}),
+        ...(callerOwnedBy !== undefined ? { callerOwnedBy } : {}),
+        ...(isProcessCaller ? { authKind: 'process' } : {}),
         requestedOwnedBy: 'human',
         operation,
       },

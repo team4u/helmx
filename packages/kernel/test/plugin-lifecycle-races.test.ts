@@ -53,7 +53,7 @@ function makeHostApi(events: string[]): PluginHostBackend {
   return {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async (init) => ({ ...makeConversation(42), title: init.title ?? 'new' }),
     listConversations: () => [makeConversation(1)],
     getConversation: (id) => makeConversation(id),
@@ -966,6 +966,140 @@ test('hook gate: in-flight hooks keep owned live-task protection when dependent 
       await disabling;
     }
   } finally {
+    await host.dispose();
+  }
+});
+
+test('A5-1: unregister rejects plugin_in_use by default, supports force on active resource usages, and never forces liveTasks', { timeout: 60_000 }, async () => {
+  const host = makeHost();
+  try {
+    const hookEntered = deferred<void>();
+    const hookRelease = deferred<void>();
+
+    await host.register({
+      id: 'p:managed',
+      definePlugin: (ctx) => {
+        ctx.service({
+          id: 'res',
+          inUse: () => [{ kind: 'lease', id: 'l-1', label: 'active resource lease' }],
+          start: () => {},
+          stop: () => {},
+        });
+      },
+    }, { enabled: true });
+
+    await host.register({
+      id: 'p:busy',
+      definePlugin: (ctx) => {
+        ctx.hook.onInput(async () => {
+          hookEntered.resolve();
+          await hookRelease.promise;
+          return { action: 'continue' as const };
+        });
+      },
+    }, { enabled: true });
+
+    await assertRejectsCode(() => host.unregister('p:managed'), 'plugin_in_use', 409);
+    assert.ok(host.get('p:managed'), 'plugin must stay registered after plugin_in_use rejection');
+
+    // Synchronous re-check after async collectPluginInUse rejects if a live task begins during the probe.
+    const probeEntered = deferred<void>();
+    const probeRelease = deferred<void>();
+    const actionGate = deferred<void>();
+    await host.register({
+      id: 'p:race-unreg',
+      definePlugin: (ctx) => {
+        ctx.action({
+          id: 'hold',
+          description: 'hold live task',
+          inputSchema: { type: 'object', additionalProperties: false },
+          outputSchema: { type: 'object', additionalProperties: false },
+          handler: async () => {
+            await actionGate.promise;
+            return {};
+          },
+        });
+        ctx.service({
+          id: 'async-in-use',
+          inUse: async () => {
+            probeEntered.resolve();
+            await probeRelease.promise;
+            return [];
+          },
+          start: () => {},
+          stop: () => {},
+        });
+      },
+    }, { enabled: true });
+    const unregPromise = host.unregister('p:race-unreg');
+    await probeEntered.promise;
+    const midAction = host.invokeAction('p:race-unreg', 'hold', {});
+    probeRelease.resolve();
+    await assertRejectsCode(() => unregPromise, 'plugin_has_live_tasks', 409);
+    assert.ok(host.get('p:race-unreg'), 'plugin must stay registered when live task appears during inUse probe');
+    actionGate.resolve();
+    await midAction;
+
+    // In-flight live task on p:busy cannot be bypassed even with { force: true }.
+    const inflightHook = host.runHook('input', inputPayload('unreg-live'));
+    await hookEntered.promise;
+    await assertRejectsCode(() => host.unregister('p:busy', { force: true }), 'plugin_has_live_tasks', 409);
+
+    hookRelease.resolve();
+    await inflightHook;
+
+    // Force-unregistering overrides active resource usages once liveTasks drain.
+    await host.unregister('p:managed', { force: true });
+    assert.equal(host.get('p:managed'), undefined);
+  } finally {
+    await host.dispose();
+  }
+});
+
+test('rollbackIsolatedPlugin flips phase to deactivating synchronously before awaiting teardown stop', { timeout: 60_000 }, async () => {
+  const host = makeHost();
+  const stopEntered = deferred<void>();
+  const stopRelease = deferred<void>();
+  const hookCalls: string[] = [];
+  let runHookDuringStop: Promise<unknown> | undefined;
+  try {
+    const registerPromise = host.register(
+      {
+        id: 'ext:iso-rb',
+        definePlugin: (ctx) => {
+          ctx.hook.onInput((payload) => {
+            hookCalls.push(payload.input.id);
+            return { action: 'continue' as const };
+          });
+          ctx.service({
+            id: 'svc-1',
+            start: () => {},
+            stop: async () => {
+              stopEntered.resolve();
+              runHookDuringStop = host.runHook('input', inputPayload('during-rollback'));
+              await stopRelease.promise;
+            },
+          });
+          ctx.service({
+            id: 'svc-2',
+            start: () => {
+              throw new Error('svc-2 start failure triggers rollback');
+            },
+            stop: () => {},
+          });
+        },
+      },
+      { enabled: true, isolateFailure: true },
+    );
+    await stopEntered.promise;
+    assert.ok(runHookDuringStop, 'stop should have triggered hook dispatch check');
+    await runHookDuringStop;
+    assert.deepEqual(hookCalls, [], 'rolling-back isolated plugin must never run hooks while awaiting teardown');
+    stopRelease.resolve();
+    await registerPromise;
+    assert.equal(host.get('ext:iso-rb')?.status, 'failed');
+  } finally {
+    stopRelease.resolve();
     await host.dispose();
   }
 });

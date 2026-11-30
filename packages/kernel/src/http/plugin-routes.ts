@@ -6,6 +6,7 @@
  * Disable double-gate: re-checks plugin enabled status via summary before dispatch (409 if disabled)
  * and tracks handler execution in `liveTasks` (shared with actions/tools for disable blocking).
  */
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import { HelmxError, isPluginSummaryActive, PLUGIN_CORE_OPERATIONS } from '@helmx/protocol'
 import { redactJsonValue } from '../redact.js'
 import type { PluginHost } from '../plugins/index.js'
@@ -244,7 +245,13 @@ export async function handleActionsDomain(
   if (method === 'POST' && fourth === undefined) {
     const body = await readJsonBody(ctx.request)
     const { input, conversationId } = parseActionInvokeBody(body)
-    const result = await kernel.plugins.invokeAction(pluginId, actionId, input, conversationId !== undefined ? { conversationId } : undefined)
+    const result = await kernel.plugins.invokeAction(
+      pluginId,
+      actionId,
+      input,
+      conversationId !== undefined ? { conversationId } : undefined,
+      { surface: 'http', ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}) },
+    )
     // Null is a valid action output; undefined violates the output contract so reject it explicitly.
     return jsonOk(redactor, result)
   }
@@ -681,20 +688,168 @@ function createRedactingTextStream(
  *   for oversized payloads without unbounded memory growth or truncation;
  * - Binary/non-text and encoded responses pass through untouched without buffering.
  */
+const PLUGIN_ROUTE_MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
+
+type KnownCompressedEncoding = 'gzip' | 'x-gzip' | 'deflate' | 'br'
+
+function isKnownCompressedEncoding(encoding: string): encoding is KnownCompressedEncoding {
+  return encoding === 'gzip' || encoding === 'x-gzip' || encoding === 'deflate' || encoding === 'br'
+}
+
+async function decompressPluginRouteBody(
+  body: ReadableStream<Uint8Array>,
+  encoding: KnownCompressedEncoding,
+  maxBytes = PLUGIN_ROUTE_MAX_DECOMPRESSED_BYTES,
+): Promise<Uint8Array> {
+  const decompressor =
+    encoding === 'br'
+      ? createBrotliDecompress({ maxOutputLength: maxBytes })
+      : encoding === 'deflate'
+        ? createInflate({ maxOutputLength: maxBytes })
+        : createGunzip({ maxOutputLength: maxBytes })
+  const outChunks: Uint8Array[] = []
+  let totalOut = 0
+  const reader = body.getReader()
+  let settled = false
+
+  const outputDone = new Promise<Uint8Array>((resolve, reject) => {
+    const fail = (err: HelmxError) => {
+      if (settled) return
+      settled = true
+      decompressor.destroy()
+      void reader.cancel().catch(() => undefined)
+      reject(err)
+    }
+    decompressor.on('data', (chunk: Buffer) => {
+      totalOut += chunk.byteLength
+      if (totalOut > maxBytes) {
+        fail(
+          new HelmxError(
+            'plugin_response_too_large',
+            `Decompressed plugin response exceeds ${maxBytes} bytes limit`,
+            502,
+            { maxBytes, contentEncoding: encoding },
+          ),
+        )
+        return
+      }
+      outChunks.push(chunk)
+    })
+    decompressor.once('end', () => {
+      if (settled) return
+      settled = true
+      resolve(concatUint8Arrays(outChunks, totalOut))
+    })
+    decompressor.once('error', (err: NodeJS.ErrnoException) => {
+      if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
+        fail(
+          new HelmxError(
+            'plugin_response_too_large',
+            `Decompressed plugin response exceeds ${maxBytes} bytes limit`,
+            502,
+            { maxBytes, contentEncoding: encoding },
+          ),
+        )
+        return
+      }
+      fail(
+        new HelmxError(
+          'invalid_plugin_response_encoding',
+          `Failed to decode ${encoding} plugin response: ${err instanceof Error ? err.message : String(err)}`,
+          502,
+          { contentEncoding: encoding },
+        ),
+      )
+    })
+  })
+
+  try {
+    let totalIn = 0
+    while (!settled) {
+      const { done, value } = await reader.read()
+      if (done) {
+        reader.releaseLock()
+        decompressor.end()
+        break
+      }
+      if (value === undefined || value.byteLength === 0) continue
+      totalIn += value.byteLength
+      if (totalIn > maxBytes) {
+        throw new HelmxError(
+          'plugin_response_too_large',
+          `Compressed plugin response exceeds ${maxBytes} bytes limit`,
+          502,
+          { maxBytes, contentEncoding: encoding },
+        )
+      }
+      if (!decompressor.write(value) && !settled) {
+        await new Promise<void>((resolve) => {
+          decompressor.once('drain', resolve)
+          decompressor.once('close', resolve)
+        })
+      }
+    }
+    return await outputDone
+  } catch (err) {
+    if (!settled) {
+      settled = true
+      decompressor.destroy()
+      await reader.cancel().catch(() => undefined)
+      void outputDone.catch(() => undefined)
+    }
+    throw err
+  }
+}
+
+function redactJsonOrText(rawText: string, stash: PluginRoutesStash): string {
+  try {
+    const parsed: unknown = JSON.parse(rawText)
+    return JSON.stringify(redactJsonValue(parsed, (text) => stash.redact(text)))
+  } catch {
+    return stash.redact(rawText)
+  }
+}
+
+/**
+ * Secrets defense-in-depth on dynamic plugin HTTP responses: redacts `text/*`, `application/json`, `*+json`, and
+ * NDJSON responses through `SecretStash` before returning them to HTTP callers. Decompresses known pre-compressed
+ * encodings (`gzip`, `deflate`, `br`) within 16 MiB and rejects unknown encodings when redaction is active.
+ */
 async function redactPluginRouteResponse(
   response: Response,
   stash: PluginRoutesStash | undefined,
   maxJsonBytes = PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES,
 ): Promise<Response> {
   if (stash === undefined || response.body === null) return response
-  const encoding = response.headers.get('content-encoding')?.trim().toLowerCase()
-  if (encoding !== undefined && encoding !== '' && encoding !== 'identity') return response
 
   const kind = classifyPluginRouteMediaType(response.headers.get('content-type'))
   if (kind === 'other') return response
 
+  const encoding = response.headers.get('content-encoding')?.trim().toLowerCase()
   const headers = new Headers(response.headers)
   headers.delete('content-length')
+
+  if (encoding !== undefined && encoding !== '' && encoding !== 'identity') {
+    if (!isKnownCompressedEncoding(encoding)) {
+      await response.body.cancel().catch(() => undefined)
+      throw new HelmxError(
+        'unsupported_plugin_response_encoding',
+        `Plugin response uses unsupported content-encoding "${encoding}" while SecretStash redaction is active`,
+        502,
+        { contentEncoding: encoding },
+      )
+    }
+    const decompressed = await decompressPluginRouteBody(response.body, encoding)
+    headers.delete('content-encoding')
+    const rawText = new TextDecoder().decode(decompressed)
+    const redactedText =
+      kind === 'json' ? redactJsonOrText(rawText, stash) : stash.redact(rawText)
+    return new Response(redactedText, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
+  }
 
   if (kind === 'stream-text') {
     return new Response(createRedactingTextStream(response.body, stash), {
@@ -710,14 +865,7 @@ async function redactPluginRouteResponse(
   if (!exceeded) {
     reader.releaseLock()
     const rawText = new TextDecoder().decode(concatUint8Arrays(chunks, totalBytes))
-    let redactedText: string
-    try {
-      const parsed: unknown = JSON.parse(rawText)
-      redactedText = JSON.stringify(redactJsonValue(parsed, (text) => stash.redact(text)))
-    } catch {
-      redactedText = stash.redact(rawText)
-    }
-    return new Response(redactedText, {
+    return new Response(redactJsonOrText(rawText, stash), {
       status: response.status,
       statusText: response.statusText,
       headers,

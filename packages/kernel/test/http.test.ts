@@ -313,11 +313,12 @@ function makeHandlers(kernel = makeKernel()) {
   return { kernel, handler: createHubHandler(kernel) }
 }
 
-async function call(handler: (req: Request) => Promise<Response>, method: string, path: string, opts?: { body?: unknown; auth?: boolean; raw?: string; contentType?: string; origin?: string }): Promise<{ status: number; body: any; headers: Headers; text: string }> {
+async function call(handler: (req: Request) => Promise<Response>, method: string, path: string, opts?: { body?: unknown; auth?: boolean; raw?: string; contentType?: string; origin?: string; host?: string }): Promise<{ status: number; body: any; headers: Headers; text: string }> {
   const headers: Record<string, string> = {}
   if (opts?.body !== undefined || opts?.raw !== undefined) headers['content-type'] = opts?.contentType ?? 'application/json'
   else if (opts?.contentType !== undefined) headers['content-type'] = opts.contentType
   if (opts?.origin !== undefined) headers.origin = opts.origin
+  if (opts?.host !== undefined) headers.host = opts.host
   if (opts?.auth !== false && token !== undefined) headers.authorization = `Bearer ${token}`
   const body = opts?.raw !== undefined ? opts.raw : opts?.body !== undefined ? JSON.stringify(opts.body) : undefined
   const request = new Request(`http://127.0.0.1:3202${path}`, {
@@ -347,7 +348,7 @@ function hostApiForPluginHost(): PluginHostBackend {
   return {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async () => summary(99, 'x'),
     listConversations: () => [...conversations.values()],
     getConversation: (id: number) => {
@@ -502,41 +503,53 @@ test('status after setup: no token false; wrong token false; valid token true', 
   assert.deepEqual(ok.body, { configured: true, authenticated: true })
 })
 
-test('prevents cross-site pre-setup hijack: non-JSON text/plain gets 415 without writing config; valid JSON succeeds', { timeout: 60_000 }, async () => {
-  // Isolated dataDir: verify malicious cross-origin form POST cannot hijack initial password setup
+test('prevents cross-site pre-setup hijack: third-party Origin gets 403, non-JSON text/plain gets 415 without writing config; same-host JSON succeeds', { timeout: 60_000 }, async () => {
+  // Isolated dataDir: verify malicious cross-origin POST cannot hijack initial password setup
   const evilDir = await makeTempDir('helmx-http-evil-')
   try {
     const evilAuth = new AuthService(evilDir)
     const evilKernel = makeKernel()
     ;(evilKernel as unknown as { auth: AuthService }).auth = evilAuth
     const handler = createHubHandler(evilKernel)
-    // Non-JSON simple POST (allowed by cross-site form) -> 415, never reaches setup
+    // Third-party cross-site POST -> 403 origin_not_allowed (without Allow-Origin), never reaches setup
     const malicious = await call(handler, 'POST', '/api/auth/setup', {
       auth: false,
       origin: 'https://evil.example',
       contentType: 'text/plain',
       raw: JSON.stringify({ password: 'evil-password-123' }),
     })
-    assert.equal(malicious.status, 415)
-    assert.equal(malicious.body.error.code, 'unsupported_media_type')
+    assert.equal(malicious.status, 403)
+    assert.equal(malicious.body.error.code, 'origin_not_allowed')
+    assert.equal(malicious.headers.get('access-control-allow-origin'), null)
+    // Same-host non-JSON simple POST -> 415 unsupported_media_type, never reaches setup
+    const nonJsonSameHost = await call(handler, 'POST', '/api/auth/setup', {
+      auth: false,
+      origin: 'http://192.168.31.26:3201',
+      host: '192.168.31.26:3202',
+      contentType: 'text/plain',
+      raw: JSON.stringify({ password: 'evil-password-123' }),
+    })
+    assert.equal(nonJsonSameHost.status, 415)
+    assert.equal(nonJsonSameHost.body.error.code, 'unsupported_media_type')
     // Config untouched: remains unconfigured
     assert.deepEqual(await evilAuth.status(), { configured: false })
-    // Legitimate origin + JSON sets up normally
+    // Legitimate same-host origin + JSON sets up normally
     const ok = await call(handler, 'POST', '/api/auth/setup', {
       auth: false,
       origin: 'http://192.168.31.26:3201',
+      host: '192.168.31.26:3202',
       body: { password: 'legit-password-123' },
     })
     assert.equal(ok.status, 200)
     assert.equal(typeof ok.body.token, 'string')
-    // Already configured: subsequent non-JSON still rejected
+    // Already configured: third-party origin still 403
     const again = await call(handler, 'POST', '/api/auth/setup', {
       auth: false,
       origin: 'https://evil.example',
       contentType: 'text/plain',
       raw: JSON.stringify({ password: 'evil-password-456' }),
     })
-    assert.equal(again.status, 415)
+    assert.equal(again.status, 403)
     // CLI call without Origin: text/plain still rejected (JSON endpoint), JSON passes
     const cliBad = await call(handler, 'POST', '/api/auth/setup', {
       auth: false,
@@ -2289,7 +2302,7 @@ test('startHub(port:0) passes concrete URL to kernel.setHubUrl after listening',
   await handle2.close()
 })
 
-test('CORS: reflects any Origin and carries credentials header', { timeout: 60_000 }, async () => {
+test('CORS: reflects allowed origins on Bearer APIs without Access-Control-Allow-Credentials and fences /api/auth/setup cross-site Origins', { timeout: 60_000 }, async () => {
   const { handler } = makeHandlers()
   const allowed = await handler(
     new Request('http://127.0.0.1:3202/api/conversations', {
@@ -2297,14 +2310,14 @@ test('CORS: reflects any Origin and carries credentials header', { timeout: 60_0
     }),
   )
   assert.equal(allowed.headers.get('access-control-allow-origin'), 'http://localhost:3201')
-  assert.equal(allowed.headers.get('access-control-allow-credentials'), 'true')
+  assert.equal(allowed.headers.get('access-control-allow-credentials'), null)
   const foreign = await handler(
     new Request('http://127.0.0.1:3202/api/conversations', {
       headers: { authorization: `Bearer ${token}`, origin: 'http://192.168.31.26:3201' },
     }),
   )
   assert.equal(foreign.headers.get('access-control-allow-origin'), 'http://192.168.31.26:3201')
-  assert.equal(foreign.headers.get('access-control-allow-credentials'), 'true')
+  assert.equal(foreign.headers.get('access-control-allow-credentials'), null)
   const preflight = await handler(
     new Request('http://127.0.0.1:3202/api/conversations', {
       method: 'OPTIONS',
@@ -2313,6 +2326,65 @@ test('CORS: reflects any Origin and carries credentials header', { timeout: 60_0
   )
   assert.equal(preflight.status, 204)
   assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://localhost:3201')
+  assert.equal(preflight.headers.get('access-control-allow-credentials'), null)
+
+  // /api/auth/setup rejects cross-site & 'null' Origin on both OPTIONS preflight and POST, while allowing loopback and same-host Origins.
+  const freshDir = await makeTempDir('helmx-setup-cors-')
+  try {
+    const freshAuth = new AuthService(freshDir)
+    const { handler: setupHandler } = makeHandlers({ ...makeKernel(), auth: freshAuth })
+
+    const evilPreflight = await setupHandler(
+      new Request('http://127.0.0.1:3202/api/auth/setup', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://evil.example', host: '127.0.0.1:3202' },
+      }),
+    )
+    assert.equal(evilPreflight.status, 403)
+    assert.equal(evilPreflight.headers.get('access-control-allow-origin'), null)
+
+    const evilPost = await setupHandler(
+      new Request('http://127.0.0.1:3202/api/auth/setup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://evil.example', host: '127.0.0.1:3202' },
+        body: JSON.stringify({ password: 'hijack-password-123' }),
+      }),
+    )
+    assert.equal(evilPost.status, 403)
+    assert.equal(evilPost.headers.get('access-control-allow-origin'), null)
+    assert.equal(((await evilPost.json()) as { error: { code: string } }).error.code, 'origin_not_allowed')
+
+    const nullOriginPost = await setupHandler(
+      new Request('http://127.0.0.1:3202/api/auth/setup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'null', host: '127.0.0.1:3202' },
+        body: JSON.stringify({ password: 'hijack-password-123' }),
+      }),
+    )
+    assert.equal(nullOriginPost.status, 403)
+
+    const sameHostPreflight = await setupHandler(
+      new Request('http://192.168.31.26:3202/api/auth/setup', {
+        method: 'OPTIONS',
+        headers: { origin: 'http://192.168.31.26:3201', host: '192.168.31.26:3202' },
+      }),
+    )
+    assert.equal(sameHostPreflight.status, 204)
+    assert.equal(sameHostPreflight.headers.get('access-control-allow-origin'), 'http://192.168.31.26:3201')
+
+    const okSetup = await setupHandler(
+      new Request('http://127.0.0.1:3202/api/auth/setup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:3201', host: '127.0.0.1:3202' },
+        body: JSON.stringify({ password: 'local-owner-password-123' }),
+      }),
+    )
+    assert.equal(okSetup.status, 200)
+    assert.equal(okSetup.headers.get('access-control-allow-origin'), 'http://localhost:3201')
+    assert.equal((await freshAuth.status()).configured, true)
+  } finally {
+    await cleanupDir(freshDir)
+  }
 })
 
 test('productRoutes run authenticated ahead of core dispatch and fall through on undefined', { timeout: 60_000 }, async () => {

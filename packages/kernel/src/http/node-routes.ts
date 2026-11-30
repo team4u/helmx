@@ -388,9 +388,7 @@ async function getNodeForwardEvents(
   if (nodeForward?.get === undefined || nodeForward.onEvent === undefined) {
     throw new HelmxError('not_implemented', 'current runtime does not support node port forwarding', 501)
   }
-  const getForward = nodeForward.get
-  const onEvent = nodeForward.onEvent
-  const session = getForward(forwardId)
+  const session = nodeForward.get(forwardId)
   if (session === undefined) {
     return errorResponse(undefined, 404, 'not_found', 'forwarding session not found or already stopped')
   }
@@ -436,7 +434,9 @@ async function getNodeForwardEvents(
       if (nodeForward.acquireLease !== undefined) {
         releaseLease = nodeForward.acquireLease(forwardId)
       }
-      offEvents = onEvent(forwardId, send)
+      if (nodeForward.onEvent !== undefined) {
+        offEvents = nodeForward.onEvent(forwardId, send)
+      }
       send({ type: 'started', listenHost: session.listenHost, listenPort: session.listenPort })
       ctx.request.signal.addEventListener('abort', finish, { once: true })
     },

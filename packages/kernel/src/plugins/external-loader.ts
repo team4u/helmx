@@ -83,7 +83,7 @@ export function tsTransformOf(
 
 /** Full host surface required for reload/rescan (adds unregister; structurally compatible with PluginHost). */
 export interface ReloadablePluginHost extends ExternalPluginHost {
-  unregister(pluginId: string): Promise<void>;
+  unregister(pluginId: string, options?: { force?: boolean; skipInUse?: boolean }): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -659,7 +659,22 @@ export async function reloadExternalPlugin(
   try {
     const generation = nextPluginGeneration(sourceDir);
     const definition = await importReloadedDefinition(sourceDir, entryPath, pluginId, generation);
-    await plugins.unregister(pluginId);
+    try {
+      await plugins.unregister(pluginId, { skipInUse: true });
+    } catch (err) {
+      const stillPresent = (await plugins.list()).some((s) => s.id === pluginId);
+      if (!stillPresent) {
+        await rollbackReload(plugins, {
+          pluginId,
+          sourceDir,
+          wasEnabled,
+          generation,
+          definition,
+          rollbackDefinition,
+        });
+      }
+      throw err;
+    }
     await registerReloadedDefinition(plugins, {
       pluginId,
       sourceDir,

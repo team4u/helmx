@@ -150,8 +150,63 @@ export function parseConversationInit(body: Record<string, unknown>): Conversati
   return init
 }
 
-export function parseConversationPatch(body: Record<string, unknown>): ConversationPatch {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationPatch, body, 'conversation patch body')
+export function extractOptionalExpectedStateSeq(body: Record<string, unknown>): {
+  rest: Record<string, unknown>
+  expectedStateSeq?: number
+} {
+  if (!Object.hasOwn(body, 'expectedStateSeq')) {
+    return { rest: body }
+  }
+  const raw = body.expectedStateSeq
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
+    throw new ValidationError('expectedStateSeq must be a non-negative safe integer')
+  }
+  const rest = { ...body }
+  delete rest.expectedStateSeq
+  return { rest, expectedStateSeq: raw }
+}
+
+export function parseGuardedStateSeqBody(body: Record<string, unknown>): { expectedStateSeq?: number } {
+  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
+  if (Object.keys(rest).length > 0) {
+    throw new ValidationError('request body only allows optional expectedStateSeq')
+  }
+  return expectedStateSeq !== undefined ? { expectedStateSeq } : {}
+}
+
+export function resolveHttpCreateForkOwnership(
+  body: Record<string, unknown>,
+  authKind: 'user' | 'process',
+): { rest: Record<string, unknown>; ownedBy?: 'helmx' } {
+  if (authKind !== 'process') {
+    return { rest: body }
+  }
+  if (Object.hasOwn(body, 'ownedBy')) {
+    const raw = body.ownedBy
+    if (raw === 'human') {
+      throw new HelmxError(
+        'ownership_violation',
+        'process token cannot create or fork human-owned conversations',
+        403,
+        { ownedBy: raw },
+      )
+    }
+    if (raw !== 'helmx') {
+      throw new ValidationError("ownedBy must be 'helmx' when invoked with a process token")
+    }
+    const rest = { ...body }
+    delete rest.ownedBy
+    return { rest, ownedBy: 'helmx' }
+  }
+  return { rest: body, ownedBy: 'helmx' }
+}
+
+export function parseConversationPatchWithGuard(body: Record<string, unknown>): {
+  patch: ConversationPatch
+  expectedStateSeq?: number
+} {
+  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
+  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationPatch, rest, 'conversation patch body')
   const patch: ConversationPatch = extractConversationCommon(parsed)
   if (parsed.model !== undefined) {
     // PATCH-only semantics: '' = clear explicit override (recompute Profile/global inheritance chain);
@@ -167,7 +222,14 @@ export function parseConversationPatch(body: Record<string, unknown>): Conversat
   if (Object.keys(patch).length === 0) {
     throw new ValidationError('PATCH body must contain at least one updatable field')
   }
-  return patch
+  return {
+    patch,
+    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
+  }
+}
+
+export function parseConversationPatch(body: Record<string, unknown>): ConversationPatch {
+  return parseConversationPatchWithGuard(body).patch
 }
 
 export function parseInputBody(body: Record<string, unknown>): {
@@ -180,11 +242,13 @@ export function parseInputBody(body: Record<string, unknown>): {
   replaceFromEntryId?: number
   model?: string
   thinkingLevel?: string
+  expectedStateSeq?: number
 } {
   // Mechanical shape (text type, enums, attachment ID pattern, unknown fields) uses schema;
   // UTF-16 length cap on text, recursive strict plain-JSON check on meta, and attachment dedupe/empty-array
   // semantics are original business rules kept hand-written.
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationInput, body, 'input body')
+  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
+  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationInput, rest, 'input body')
   requireUtf16LengthAtMost('text', parsed.text, 512 * 1024)
   const meta = parseMetaObject(parsed.meta)
   const attachments = parseAttachmentIds(parsed.attachments)
@@ -198,6 +262,7 @@ export function parseInputBody(body: Record<string, unknown>): {
     ...(parsed.replaceFromEntryId !== undefined ? { replaceFromEntryId: parsed.replaceFromEntryId } : {}),
     ...(parsed.model !== undefined ? { model: parsed.model } : {}),
     ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
+    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
   }
 }
 
@@ -242,17 +307,31 @@ export function parseAskAnswerBody(body: Record<string, unknown>): {
 }
 
 /** POST /api/conversations/:id/reset: optional handoff text. */
-export function parseConversationResetBody(body: Record<string, unknown>): { handoff?: string } {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationReset, body, 'reset body')
+export function parseConversationResetBody(body: Record<string, unknown>): {
+  handoff?: string
+  expectedStateSeq?: number
+} {
+  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
+  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationReset, rest, 'reset body')
   if (parsed.handoff !== undefined) requireUtf16LengthAtMost('handoff', parsed.handoff, 512 * 1024)
-  return parsed.handoff !== undefined ? { handoff: parsed.handoff } : {}
+  return {
+    ...(parsed.handoff !== undefined ? { handoff: parsed.handoff } : {}),
+    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
+  }
 }
 
 /** POST /api/conversations/:id/compact: optional instructions text. */
-export function parseConversationCompactBody(body: Record<string, unknown>): { instructions?: string } {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationCompact, body, 'compact body')
+export function parseConversationCompactBody(body: Record<string, unknown>): {
+  instructions?: string
+  expectedStateSeq?: number
+} {
+  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
+  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationCompact, rest, 'compact body')
   if (parsed.instructions !== undefined) requireUtf16LengthAtMost('instructions', parsed.instructions, 512 * 1024)
-  return parsed.instructions !== undefined ? { instructions: parsed.instructions } : {}
+  return {
+    ...(parsed.instructions !== undefined ? { instructions: parsed.instructions } : {}),
+    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
+  }
 }
 
 /** POST /api/conversations/:id/fork: entryId is an optional safe positive integer; title is optional 1..200 UTF-16 code units. */
@@ -266,9 +345,16 @@ export function parseConversationForkBody(body: Record<string, unknown>): { entr
 }
 
 /** POST /api/conversations/:id/withdraw: submissionId is a required safe positive integer. */
-export function parseConversationWithdrawBody(body: Record<string, unknown>): { submissionId: number } {
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationWithdraw, body, 'withdraw body')
-  return { submissionId: parsed.submissionId }
+export function parseConversationWithdrawBody(body: Record<string, unknown>): {
+  submissionId: number
+  expectedStateSeq?: number
+} {
+  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
+  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationWithdraw, rest, 'withdraw body')
+  return {
+    submissionId: parsed.submissionId,
+    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -440,6 +440,31 @@ test('helmx-cli and plugin-dev skill assets stay synchronized with CLI, UI exten
     }
   }
 
+  // Reverse drift guard: every `helmx ...` command in HELMX_CLI_SKILL_MD must exist in CORE_CLI_COMMAND_PATHS.
+  const coreCliSet = new Set<string>(CORE_CLI_COMMAND_PATHS)
+  const coreTopLevelCommands = new Set<string>(CORE_CLI_COMMAND_PATHS.map((p) => p.split(' ')[0]!))
+  const singleWordCoreCommands = new Set<string>(
+    CORE_CLI_COMMAND_PATHS.filter((p) => !p.includes(' ')),
+  )
+  for (const match of HELMX_CLI_SKILL_MD.matchAll(/`helmx\s+([^`]+)`/g)) {
+    const tokens = match[1]!.trim().split(/\s+/)
+    const root = tokens[0]
+    if (!root || root.startsWith('-') || root.startsWith('<')) continue
+    assert.ok(
+      coreTopLevelCommands.has(root),
+      `SKILL.md documents unknown top-level command "helmx ${root}" not in CORE_CLI_COMMAND_PATHS`,
+    )
+    if (singleWordCoreCommands.has(root)) continue
+    const subToken = tokens[1]
+    if (!subToken || subToken.startsWith('-') || subToken.startsWith('<')) continue
+    for (const sub of subToken.split('/')) {
+      assert.ok(
+        coreCliSet.has(`${root} ${sub}`),
+        `SKILL.md documents unknown command "helmx ${root} ${sub}" not in CORE_CLI_COMMAND_PATHS`,
+      )
+    }
+  }
+
   for (const envVar of MANAGED_EXEC_ENV_VARS) {
     assert.ok(
       HELMX_CLI_SKILL_MD.includes(envVar),
@@ -1400,14 +1425,23 @@ test('auth: createProcessToken is in-memory only — works unconfigured, invalid
 
   const { token: persisted } = await auth.setup('process token pw 12345678')
   assert.equal(await auth.verifyToken(persisted), true)
+  assert.equal(await auth.verifyTokenKind(managed.token), 'process')
+  assert.equal(await new AuthService(dataDir).verifyTokenKind(managed.token), 'process')
+  assert.equal(await auth.verifyTokenKind(persisted), 'user')
+  assert.equal(await new AuthService(dataDir).verifyTokenKind(persisted), 'user')
   managed.dispose()
   managed.dispose()
   assert.equal(await auth.verifyToken(managed.token), false)
+  assert.equal(await auth.verifyTokenKind(managed.token), null)
   assert.equal(await auth.verifyToken(persisted), true)
+  assert.equal(await auth.verifyTokenKind(persisted), 'user')
 
   assert.equal(await auth.verifyToken(''), false)
   assert.equal(await auth.verifyToken('anonymous'), false)
   assert.equal(await auth.verifyToken('0'.repeat(64)), false)
+  assert.equal(await auth.verifyTokenKind(''), null)
+  assert.equal(await auth.verifyTokenKind('anonymous'), null)
+  assert.equal(await auth.verifyTokenKind('0'.repeat(64)), null)
 })
 
 test('auth: concurrent setups allow only one success; concurrent updates preserve unrelated config keys', { timeout: 60_000 }, async () => {

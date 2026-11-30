@@ -183,6 +183,7 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       !isRegisteredState(state) ||
       epoch !== state.epoch ||
       state.phase === 'deactivating' ||
+      state.servicesStopped === true ||
       !(state.phase === 'defining' || state.enabled)
     ) {
       throw new HelmxError(

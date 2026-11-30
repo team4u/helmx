@@ -129,8 +129,8 @@ export function registerConversationCoreActions(
         async ({ conversationId, rest, context: ctx }, access) => {
           const { wait, ...body } = rest
           const parsed = parseInputBody(body)
-          // Honest origin invariant: any session-scoped send is agent-originated and cannot spoof human/trigger.
-          const effectiveOrigin = ctx.conversationId !== undefined ? 'agent' : parsed.origin
+          // Honest origin invariant: any session-scoped or process-token send is agent-originated and cannot spoof human/trigger.
+          const effectiveOrigin = ctx.conversationId !== undefined || ctx.authKind === 'process' ? 'agent' : parsed.origin
           const submitOpts = {
             ...(effectiveOrigin !== undefined ? { origin: effectiveOrigin } : {}),
             ...(parsed.whenBusy !== undefined ? { whenBusy: parsed.whenBusy } : {}),

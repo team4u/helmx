@@ -22,11 +22,13 @@ import {
   type ToolRegistration,
 } from '@earendil-works/pi-durable'
 import {
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
   KERNEL_TOOL_PRESENTATION_META_SCHEMAS,
   matchesConversationScope,
 } from '@helmx/protocol'
 import type {
+  ConversationActionGuardCapability,
   ConversationSummary,
   JsonSchema,
   PluginToolAbortFallback,
@@ -48,7 +50,8 @@ import {
   createWriteTool,
 } from './tools.js'
 
-export type PluginHostToolTarget = Pick<PluginHost, 'invokeAction' | 'executeTool' | 'listTools' | 'listActions'>
+export type PluginHostToolTarget = Pick<PluginHost, 'invokeAction' | 'executeTool' | 'listTools' | 'listActions'> &
+  Partial<Pick<PluginHost, 'prepareAction' | 'consumeCapability'>>
 
 interface RuntimeToolRegistryOptions {
   readonly registry: { install(extension: Extension): void }
@@ -183,6 +186,34 @@ export class RuntimeToolRegistry {
       ) => {
         const host = getPluginHost()
         if (!host) throw new HelmxError('runtime_not_initialized', 'plugin host not initialized', 503)
+        const guards =
+          host.consumeCapability?.<ConversationActionGuardCapability>(
+            CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+          ) ?? []
+        if (guards.length > 0) {
+          let idempotent = false
+          if (typeof host.prepareAction === 'function') {
+            idempotent =
+              host.prepareAction(pluginId, actionId, input, context, { surface: 'run_action' })
+                .idempotent === true
+          } else {
+            const manifest = host
+              .listActions()
+              .find((a) => a.pluginId === pluginId && a.id === actionId)
+            idempotent = manifest?.idempotent === true
+          }
+          for (const provider of guards) {
+            if (provider.impl && typeof provider.impl.assertActionAllowed === 'function') {
+              provider.impl.assertActionAllowed({
+                conversationId: context.conversationId,
+                pluginId,
+                actionId,
+                idempotent,
+                surface: 'run_action',
+              })
+            }
+          }
+        }
         return host.invokeAction(pluginId, actionId, input, context, { surface: 'run_action' })
       },
       describePluginAction: async (

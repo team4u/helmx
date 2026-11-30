@@ -1294,4 +1294,63 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
       await kernel.close()
     }
   })
+
+  it('A1-Path 3: native spawn preflight/resume/reattach/submitChildInput refuse human-owned child (409 ownership_conflict)', { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpRoot, 'child-ownership-'))
+    const { models, faux } = makeFauxModels()
+    const kernel = await KernelRuntime.open({
+      dataDir: dir,
+      cwd: dir,
+      model: 'faux/faux-1',
+      models,
+    })
+    try {
+      await kernel.start()
+      faux.setResponses([
+        fauxAssistantMessage('initial child turn'),
+        fauxAssistantMessage('resumed helmx child turn'),
+      ])
+      const firstResult = await kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1,
+        prompt: 'start child work',
+      })
+      assert.equal(firstResult, 'initial child turn')
+
+      const child = kernel.conversations.listConversations().find((c) => c.parentConversationId === 1)
+      assert.ok(child !== undefined, 'spawned child conversation must exist')
+      assert.equal(child.ownedBy, 'helmx')
+
+      const resumedOk = await kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1,
+        resume: String(child.id),
+        prompt: 'resume while helmx',
+      })
+      assert.equal(resumedOk, 'resumed helmx child turn')
+
+      kernel.ownership.markOwnership(child.id, 'human')
+      await assertRejectsCode(
+        () =>
+          kernel.agentSpawn.spawnAgent({
+            parentConversationId: 1,
+            resume: String(child.id),
+            prompt: 'resume after takeover',
+          }),
+        'ownership_conflict',
+        409,
+      )
+      await assertRejectsCode(
+        () =>
+          kernel.agentSpawn.spawnAgent({
+            parentConversationId: 1,
+            requestId: 'reattach-blocked-human',
+            reattach: { conversationId: child.id },
+            prompt: 'reattach after takeover',
+          }),
+        'ownership_conflict',
+        409,
+      )
+    } finally {
+      await kernel.close()
+    }
+  })
 })

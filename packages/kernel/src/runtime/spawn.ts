@@ -215,6 +215,16 @@ export interface NativeSpawnDeps extends HelmxToolDeps {
    */
   getConversation(childId: number): ConversationSummary | undefined
   /**
+   * Assert that `childId` is still `helmx`-owned before resuming, reattaching, reconfiguring,
+   * or submitting input (`409 ownership_conflict` if taken over by a human).
+   */
+  assertChildMutationGuard?(childId: number): void
+  /**
+   * Guarded child configuration update (`expectedOwnership: 'helmx'`). Wired by `RuntimeAgentSpawn`;
+   * optional in minimal unit-test fixtures.
+   */
+  updateChildConversationGuarded?(childId: number, patch: ConversationPatch): Promise<ConversationSummary>
+  /**
    * Update child configuration (real SDK configure + snapshot persistence + model inheritance recomputation,
    * reusing host `updateConversation` without rebuilding snapshots or overwriting `createdAt`/`title`/`tags`).
    * Explicit `agentType`/`cwd`/`model`/`effort` overrides on resume route through here.
@@ -446,6 +456,23 @@ async function runNativeSpawnTurn(
   return await runChildTurn({ deps, request, conversation, childId, structured, gateCwd })
 }
 
+/** Assert that an existing child conversation has not been adopted by a human (`409 ownership_conflict`). */
+function assertChildOwnedByHelmx(deps: NativeSpawnDeps, childId: number): void {
+  if (deps.assertChildMutationGuard !== undefined) {
+    deps.assertChildMutationGuard(childId)
+    return
+  }
+  const existing = deps.getConversation(childId)
+  if (existing !== undefined && existing.ownedBy === 'human') {
+    throw new HelmxError(
+      'ownership_conflict',
+      `Child conversation ${childId} is currently human-owned; refusing automated subagent mutation`,
+      409,
+      { conversationId: childId, currentOwnership: 'human' },
+    )
+  }
+}
+
 /**
  * Reattach in-place to an existing child conversation: never creates or reconfigures,
  * registers `structuredOutputSessions` before harness resume, and awaits the durable `SubmissionHandle`.
@@ -465,6 +492,7 @@ async function runNativeReattachTurn(
       { conversationId: childId, parentConversationId: request.parentConversationId },
     )
   }
+  assertChildOwnedByHelmx(deps, childId)
   const target: SpawnTarget = {
     nodeId: existing.nodeId ?? 'local',
     childCwd: existing.cwd !== '' ? existing.cwd : (request.reattach?.effectiveCwd ?? deps.defaultCwd),
@@ -580,6 +608,7 @@ async function applyResumeConfiguration(options: {
   profileId: string
 }): Promise<ConversationSummary> {
   const { deps, request, childId, existing, profileId } = options
+  assertChildOwnedByHelmx(deps, childId)
   let summary: ConversationSummary = existing
   const patch: ConversationPatch = {}
   if (request.agentType !== undefined && request.agentType !== existing.profileId) {
@@ -594,7 +623,10 @@ async function applyResumeConfiguration(options: {
   }
   if (request.effort !== undefined) patch.thinkingLevel = request.effort
   if (Object.keys(patch).length > 0) {
-    summary = await deps.updateConversation(childId, patch)
+    summary =
+      deps.updateChildConversationGuarded !== undefined
+        ? await deps.updateChildConversationGuarded(childId, patch)
+        : await deps.updateConversation(childId, patch)
   }
   if (summary.model !== '') {
     const modelRef = parseModelRef(summary.model)
@@ -934,6 +966,7 @@ async function submitChildInput(
     content: options.content,
     requestId: inputId,
     tracker: deps.tracker,
+    assertMutationGuard: () => assertChildOwnedByHelmx(deps, childId),
   })
   return submission
 }
@@ -1159,6 +1192,7 @@ function resolveResumeRef(deps: NativeSpawnDeps, ref: string, parentId: number):
   if (candidate === undefined || !Number.isSafeInteger(candidate) || candidate <= 0) return undefined
   const parent = deps.getParentOfConversation(candidate)
   if (parent === undefined || parent !== parentId) return undefined
+  assertChildOwnedByHelmx(deps, candidate)
   return candidate
 }
 
@@ -1185,5 +1219,6 @@ function resolveReattachRef(deps: NativeSpawnDeps, convId: number, parentId: num
       { conversationId: convId, parentConversationId: parentId },
     )
   }
+  assertChildOwnedByHelmx(deps, convId)
   return convId
 }

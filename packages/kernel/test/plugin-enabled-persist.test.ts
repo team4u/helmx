@@ -52,7 +52,7 @@ function makeHostApi(events: string[]): PluginHostBackend & { __payload: Array<{
     ...createPluginHostBackendFixture(),
     __payload: payload,
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async (init: { title?: string }) => ({ ...makeConversation(42), title: init.title ?? 'new' }),
     listConversations: () => [makeConversation(1)],
     getConversation: (id: number) => makeConversation(id),

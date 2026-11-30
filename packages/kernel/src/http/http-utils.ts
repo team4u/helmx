@@ -95,11 +95,43 @@ export function bearerToken(request: Request): string | undefined {
 // CORS: unrestricted origin—reflect Origin and allow credentials on requests carrying Origin
 // ---------------------------------------------------------------------------
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+
+function extractHostHostname(request: Request): string {
+  const hostHeader = request.headers.get('host')?.trim()
+  if (hostHeader !== undefined && hostHeader !== '') {
+    try {
+      return new URL(`http://${hostHeader}`).hostname.toLowerCase()
+    } catch {
+      // Fall back to request.url hostname if Host header is malformed.
+    }
+  }
+  return new URL(request.url).hostname.toLowerCase()
+}
+
+/**
+ * Unauthenticated `/api/auth/setup` origin gate: permits absent `Origin` (CLI/non-browser),
+ * loopback development origins, or an HTTP(S) `Origin` sharing the exact hostname of `Host`.
+ * Rejects arbitrary third-party cross-site origins and `'null'` origins.
+ */
+export function isSetupOriginAllowed(request: Request, origin: string | null): boolean {
+  if (origin === null) return true
+  let parsed: URL
+  try {
+    parsed = new URL(origin)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  const originHost = parsed.hostname.toLowerCase()
+  if (LOOPBACK_HOSTS.has(originHost)) return true
+  return originHost === extractHostHostname(request)
+}
+
 function corsHeaders(origin: string | null): Record<string, string> {
   if (origin === null) return {}
   return {
     'access-control-allow-origin': origin,
-    'access-control-allow-credentials': 'true',
     'access-control-allow-methods': 'GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS',
     'access-control-allow-headers': 'authorization,content-type,x-artifact-filename,x-artifact-mime-type',
     'access-control-max-age': '600',

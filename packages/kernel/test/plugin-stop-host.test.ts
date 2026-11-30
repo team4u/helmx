@@ -70,8 +70,8 @@ class StopWindowBackend implements PluginHostBackend {
     this.record('dispatchTrigger')
     return Promise.resolve()
   }
-  submitInput(): Promise<void> {
-    this.record('submitInput')
+  deliverAgentReport(): Promise<void> {
+    this.record('deliverAgentReport')
     return Promise.resolve()
   }
   async createConversation(): Promise<ConversationSummary> {
@@ -437,7 +437,14 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
           await new Promise((resolve) => setTimeout(resolve, 10))
           const attempts: Array<{ label: string; run: () => unknown }> = [
             { label: 'spawnAgent', run: () => ctx.host.spawnAgent({ prompt: 'x' } as never) },
-            { label: 'submitInput', run: () => ctx.host.submitInput(1, 'late') },
+            {
+              label: 'deliverAgentReport',
+              run: () =>
+                ctx.host.deliverAgentReport(1, 'late', {
+                  requestId: 'stop-window-probe',
+                  meta: { renderer: 'test:stop' },
+                }),
+            },
             // New-work optional ports: the lifecycle guard rejects before the port lookup (never a 501 masking the window).
             // (`abortConversationGuarded` is a cancellation and belongs to the allowed cleanup subset, like `abortConversation`.)
             { label: 'submitInputGuarded', run: () => ctx.host.submitInputGuarded(1, 'late') },
@@ -480,7 +487,7 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
   await host.disable('test:stop-reject')
   assert.deepEqual(expected, [
     'spawnAgent',
-    'submitInput',
+    'deliverAgentReport',
     'submitInputGuarded',
     'deleteConversationGuarded',
     'setConversationRuntimeModel',
@@ -584,5 +591,62 @@ test('cleanup I/O failures thrown inside stop preserve original error in stop di
   // State is disabled even after stop failure (does not stay enabled because stop threw).
   const summary = host.list().find((p) => p.id === 'test:stop-io')
   assert.equal(summary?.enabled, false)
+  await host.dispose()
+})
+
+test('PluginHost.stop() closes business host context after stopWindow and supports start()->stop()->start() & stop()->dispose()', { timeout: 60_000 }, async () => {
+  let lifecycleCount = 0
+  let stopWindowAllowed = false
+  let stopWindowBlocked = false
+  let runtimeHost!: Parameters<PluginDefinition['definePlugin']>[0]['host']
+  let runtimeGetConfig!: () => Record<string, unknown>
+  let runtimeDoc!: { set(value: { step: number }): void }
+
+  const host = makeHost()
+  await host.register({
+    id: 'test:host-stop-window',
+    name: 'host-stop-window',
+    definePlugin(ctx) {
+      ctx.configSchema({ mode: { type: 'string', default: 'normal' } })
+      const doc = ctx.doc('progress', { step: 0 }, { public: true })
+      runtimeHost = ctx.host
+      runtimeGetConfig = () => ctx.getConfig()
+      runtimeDoc = doc
+      ctx.service({
+        id: 'svc',
+        start() {
+          lifecycleCount += 1
+        },
+        async stop() {
+          stopWindowAllowed = runtimeHost.listConversations().length >= 1
+          try {
+            await runtimeHost.createConversation({ title: 'disallowed-in-stop' })
+          } catch (err) {
+            stopWindowBlocked = isContextExpired(err)
+          }
+        },
+      })
+    },
+  })
+  assert.equal(lifecycleCount, 1)
+
+  await host.stop()
+  assert.equal(stopWindowAllowed, true, 'STOP_WINDOW_HOST_CALLS must work during PluginHost.stop()')
+  assert.equal(stopWindowBlocked, true, 'non-stop-window calls must reject during PluginHost.stop()')
+  assert.throws(
+    () => runtimeGetConfig(),
+    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_context_closed' && err.status === 409,
+  )
+  assert.throws(() => runtimeDoc.set({ step: 2 }), isContextExpired)
+  assert.throws(() => runtimeHost.listConversations(), isContextExpired)
+
+  // Calling stop() again is idempotent; start() cleanly restarts services and opens a fresh active window.
+  await host.stop()
+  await host.start()
+  assert.equal(lifecycleCount, 2)
+  assert.equal(runtimeHost.listConversations().length >= 1, true)
+  assert.equal(runtimeGetConfig()['mode'], 'normal')
+
+  await host.stop()
   await host.dispose()
 })

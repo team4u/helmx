@@ -99,6 +99,21 @@ export function sanitizeNodeHealth(raw: unknown): NodeHealthSnapshot | undefined
   return health
 }
 
+function nodeHealthEquals(a: NodeHealthSnapshot | undefined, b: NodeHealthSnapshot): boolean {
+  if (a === undefined) return false
+  return (
+    a.collectedAt === b.collectedAt &&
+    a.uptimeSec === b.uptimeSec &&
+    a.loadAvg[0] === b.loadAvg[0] &&
+    a.loadAvg[1] === b.loadAvg[1] &&
+    a.loadAvg[2] === b.loadAvg[2] &&
+    a.memFreeBytes === b.memFreeBytes &&
+    a.memTotalBytes === b.memTotalBytes &&
+    a.diskFreeBytes === b.diskFreeBytes &&
+    a.diskTotalBytes === b.diskTotalBytes
+  )
+}
+
 export interface NodeConnection {
   nodeId: string
   /** Proxy for invoking node-side functions (env RPC + register/heartbeat). */
@@ -118,6 +133,8 @@ export interface NodeConnection {
   hubUrl?: string
   /** Most recent health snapshot from registration or heartbeat (trusted after boundary validation). */
   health?: NodeHealthSnapshot
+  /** Hub wall-clock timestamp when `health` was last received (used to expire stale samples). */
+  healthReceivedAt?: number
 }
 
 /** Hub-side local functions (one instance per connection, bound to that connection's registered identity). */
@@ -229,6 +246,7 @@ export class NodeRegistry {
   readonly #heartbeatTimeoutMs: number
   readonly #authenticate: (nodeId: string, token: string) => boolean | Promise<boolean>
   readonly #nodeChangedListeners = new Set<(nodeId: string, online: boolean) => void>()
+  readonly #nodeHealthListeners = new Set<(nodeId: string) => void>()
   /** Output sink list per node (multiple env instances on the same node). */
   readonly #outputSinks = new Map<string, Set<(event: EnvExecOutputEvent) => void>>()
   /** Node revocation epoch: incremented on every evict/disconnect/replace; checked after async auth wakes up. */
@@ -255,13 +273,32 @@ export class NodeRegistry {
     return this.#heartbeatIntervalMs
   }
 
+  get heartbeatTimeoutMs(): number {
+    return this.#heartbeatTimeoutMs
+  }
+
+  #projectConnection(conn: NodeConnection, now = Date.now()): NodeConnection {
+    if (
+      conn.health !== undefined &&
+      conn.healthReceivedAt !== undefined &&
+      now - conn.healthReceivedAt > this.#heartbeatTimeoutMs
+    ) {
+      const copy = { ...conn }
+      delete copy.health
+      delete copy.healthReceivedAt
+      return copy
+    }
+    return { ...conn }
+  }
+
   list(): NodeConnection[] {
-    return [...this.#connections.values()].map((c) => ({ ...c }))
+    const now = Date.now()
+    return [...this.#connections.values()].map((c) => this.#projectConnection(c, now))
   }
 
   get(nodeId: string): NodeConnection | undefined {
     const conn = this.#connections.get(nodeId)
-    return conn === undefined ? undefined : { ...conn }
+    return conn === undefined ? undefined : this.#projectConnection(conn)
   }
 
   /** Node online/offline change callback (used by `KernelRuntime` to publish `node.changed` SSE events). */
@@ -269,6 +306,14 @@ export class NodeRegistry {
     this.#nodeChangedListeners.add(listener)
     return () => {
       this.#nodeChangedListeners.delete(listener)
+    }
+  }
+
+  /** Node health snapshot update callback (publishes `node.changed` without firing connection-changed listeners). */
+  onNodeHealthUpdated(listener: (nodeId: string) => void): () => void {
+    this.#nodeHealthListeners.add(listener)
+    return () => {
+      this.#nodeHealthListeners.delete(listener)
     }
   }
 
@@ -357,19 +402,20 @@ export class NodeRegistry {
     publishEpoch = this.#epochOf(nodeId)
 
     const health = sanitizeNodeHealth(input?.health)
+    const now = Date.now()
     const conn: NodeConnection = {
       nodeId,
       rpc,
       socket,
-      connectedAt: Date.now(),
-      lastSeenAt: Date.now(),
+      connectedAt: now,
+      lastSeenAt: now,
       hostname: typeof hostname === 'string' ? hostname : '',
       platform: typeof platform === 'string' ? platform : '',
       ...(version !== undefined ? { version } : {}),
       ...(installMode !== undefined ? { installMode } : {}),
       ...(upgradeAttemptId !== undefined ? { upgradeAttemptId } : {}),
       ...(typeof hubUrl === 'string' && hubUrl !== '' ? { hubUrl } : {}),
-      ...(health !== undefined ? { health } : {}),
+      ...(health !== undefined ? { health, healthReceivedAt: now } : {}),
     }
     this.#connections.set(nodeId, conn)
     published = true
@@ -530,17 +576,48 @@ export class NodeRegistry {
     // Reconcile RPC result in the background without blocking (`slow`/`closed` RPCs won't stall timeout/abort);
     // only failures prior to settlement reject early, with rejections observed to prevent unhandled errors.
     void open(openInput).then(
-      (result) => {
-        if (pending.settled) return
-        if (result.ok) return
-        const { code, status } = tunnelRpcFailureOf(result.error.code)
-        abortNode()
-        pending.reject(new HelmxError(
-          code,
-          `node ${nodeId} failed to establish tunnel: ${result.error.message}`,
-          status,
-          targetDetails,
-        ))
+      (result: unknown) => {
+        try {
+          if (pending.settled) return
+          if (
+            typeof result !== 'object' ||
+            result === null ||
+            typeof (result as { ok?: unknown }).ok !== 'boolean'
+          ) {
+            abortNode()
+            pending.reject(new HelmxError(
+              'node_tunnel_connect_failed',
+              `node ${nodeId} returned malformed tunnel RPC response`,
+              502,
+              targetDetails,
+            ))
+            return
+          }
+          const typed = result as { ok: boolean; error?: { code?: unknown; message?: unknown } }
+          if (typed.ok) return
+          const rawCode = typeof typed.error?.code === 'string' ? typed.error.code : ''
+          const rawMsg =
+            typeof typed.error?.message === 'string' && typed.error.message !== ''
+              ? typed.error.message
+              : 'unknown tunnel error'
+          const { code, status } = tunnelRpcFailureOf(rawCode)
+          abortNode()
+          pending.reject(new HelmxError(
+            code,
+            `node ${nodeId} failed to establish tunnel: ${rawMsg}`,
+            status,
+            targetDetails,
+          ))
+        } catch (err) {
+          if (pending.settled) return
+          abortNode()
+          pending.reject(new HelmxError(
+            'node_tunnel_connect_failed',
+            `node ${nodeId} returned invalid tunnel RPC response: ${err instanceof Error ? err.message : String(err)}`,
+            502,
+            targetDetails,
+          ))
+        }
       },
       (error: unknown) => {
         if (pending.settled) return
@@ -552,7 +629,16 @@ export class NodeRegistry {
           targetDetails,
         ))
       },
-    )
+    ).catch((error: unknown) => {
+      if (pending.settled) return
+      abortNode()
+      pending.reject(new HelmxError(
+        'node_tunnel_connect_failed',
+        `node ${nodeId} tunnel RPC handler failed: ${error instanceof Error ? error.message : String(error)}`,
+        502,
+        targetDetails,
+      ))
+    })
 
     try {
       return await pendingPromise
@@ -596,10 +682,16 @@ export class NodeRegistry {
   noteHeartbeat(nodeId: string, fromSocket: WsSocket, input?: NodeHeartbeatInput): boolean {
     const conn = this.#connections.get(nodeId)
     if (conn === undefined || conn.socket !== fromSocket) return false
-    conn.lastSeenAt = Date.now()
+    const now = Date.now()
+    conn.lastSeenAt = now
     if (input !== undefined && input !== null) {
       const health = sanitizeNodeHealth(input.health)
-      if (health !== undefined) conn.health = health
+      if (health !== undefined) {
+        const changed = !nodeHealthEquals(conn.health, health)
+        conn.health = health
+        conn.healthReceivedAt = now
+        if (changed) this.#notifyNodeHealthUpdated(nodeId)
+      }
       if (input.upgradeCommit !== undefined && input.upgradeCommit !== null) {
         return this.#upgrades.applyCommit(nodeId, conn, input.upgradeCommit)
       }
@@ -648,6 +740,17 @@ export class NodeRegistry {
       } catch (error) {
         // Listener errors must not break the registry.
         this.#onError(`nodeChanged listener(${nodeId}) threw`, error)
+      }
+    }
+  }
+
+  #notifyNodeHealthUpdated(nodeId: string): void {
+    for (const listener of [...this.#nodeHealthListeners]) {
+      try {
+        listener(nodeId)
+      } catch (error) {
+        // Listener errors must not break the registry.
+        this.#onError(`nodeHealthUpdated listener(${nodeId}) threw`, error)
       }
     }
   }
@@ -741,6 +844,14 @@ export class NodeRegistry {
       for (const [nodeId, conn] of [...this.#connections]) {
         if (now - conn.lastSeenAt > this.#heartbeatTimeoutMs) {
           this.#evict(nodeId, conn, 'heartbeat timeout')
+        } else if (
+          conn.health !== undefined &&
+          conn.healthReceivedAt !== undefined &&
+          now - conn.healthReceivedAt > this.#heartbeatTimeoutMs
+        ) {
+          conn.health = undefined
+          conn.healthReceivedAt = undefined
+          this.#notifyNodeHealthUpdated(nodeId)
         }
       }
     }, Math.min(10_000, this.#heartbeatTimeoutMs))
@@ -781,6 +892,7 @@ export class NodeRegistry {
     this.#outputSinks.clear()
     this.#nodeEpoch.clear()
     this.#nodeChangedListeners.clear()
+    this.#nodeHealthListeners.clear()
   }
 }
 

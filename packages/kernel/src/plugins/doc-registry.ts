@@ -21,6 +21,7 @@ import {
   type PublicPluginSessionDoc,
 } from '@helmx/protocol';
 import { isPlainObject } from '@helmx/protocol'
+import { redactJsonValue } from '../redact.js'
 import { assertValidId, jsonClone } from './shared.js'
 
 export interface PluginDocStore {
@@ -82,6 +83,8 @@ export interface PluginDocRegistryOptions {
    * Defaults to `PLUGIN_DOC_MAX_JSON_BYTES` (2 MiB); smaller values may be injected in tests.
    */
   maxDocJsonBytes?: number;
+  /** Optional text redactor (SecretStash) applied to `initial` and every `set`/`update` write before storage. */
+  redactText?: (text: string) => string;
 }
 
 /**
@@ -102,6 +105,12 @@ export class PluginDocRegistry {
     private readonly emitDocUpdated: (pluginId: string, name: string, value: unknown) => void,
     private readonly options: PluginDocRegistryOptions = {},
   ) {}
+
+  private redactValue<T>(value: T): T {
+    const redactText = this.options.redactText;
+    if (redactText === undefined) return value;
+    return redactJsonValue(value, redactText) as T;
+  }
 
   /**
    * Validates JSON serializability and enforces the byte limit in a single `JSON.stringify` pass,
@@ -262,14 +271,14 @@ export class PluginDocRegistry {
     const durable = opts?.durable !== false;
     const key = `${pluginId}:${name}`;
     const store = this.store;
-    const normalizedInitial = jsonClone(initial);
+    const normalizedInitial = this.redactValue(jsonClone(initial));
     this.serializeBoundedJson(pluginId, 'doc', name, normalizedInitial);
 
     const readCurrent = (): TState =>
       this.readDocValue(pluginId, name, durable, normalizedInitial) as TState;
 
     const writeNext = (next: TState): void => {
-      const safe = jsonClone(next);
+      const safe = this.redactValue(jsonClone(next));
       // Enforce payload limit in a single serialization pass and forward the serialized JSON straight to durable storage.
       const json = this.serializeBoundedJson(pluginId, 'doc', name, safe);
       if (durable) {
@@ -361,7 +370,7 @@ export class PluginDocRegistry {
     }
 
     const isPublic = opts?.public === true;
-    const normalizedInitial = jsonClone(initial);
+    const normalizedInitial = this.redactValue(jsonClone(initial));
     this.serializeBoundedJson(pluginId, 'sessionDoc', name, normalizedInitial);
     const handle = this.createSessionDocHandle(
       pluginId,
@@ -431,7 +440,8 @@ export class PluginDocRegistry {
       const raw = store!.get(pluginId, name, conversationId);
       return raw === undefined ? structuredClone(initial) : (JSON.parse(raw) as TState);
     };
-    const writeNext = (conversationId: number, safe: TState): void => {
+    const writeNext = (conversationId: number, rawSafe: TState): void => {
+      const safe = this.redactValue(rawSafe);
       // Enforce payload limit before touching storage/memory or emitting public events.
       const maxBytes = this.options.maxDocJsonBytes ?? PLUGIN_DOC_MAX_JSON_BYTES;
       const json = this.serializeBoundedJson(pluginId, 'sessionDoc', name, safe, maxBytes, {

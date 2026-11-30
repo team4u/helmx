@@ -382,7 +382,7 @@ test('DX HTTP 路由契约：POST /api/plugins/doctor | rescan | :id/reload 鉴�
   )
 
   // POST /api/plugins/doctor
-  const okDoc = await env.call('POST', '/api/plugins/doctor', { path: dirPath })
+  const okDoc = await env.call<{ ok: boolean; pluginId: string }>('POST', '/api/plugins/doctor', { path: dirPath })
   assert.equal(okDoc.status, 200)
   assert.equal(okDoc.body.ok, true)
   assert.equal(okDoc.body.pluginId, 'dx-http-pl')
@@ -405,12 +405,12 @@ test('DX HTTP 路由契约：POST /api/plugins/doctor | rescan | :id/reload 鉴�
   assert.equal(reloadOk.body.pluginId, 'dx-http-pl')
   assert.equal(reloadOk.body.wasEnabled, true)
 
-  const reloadMissing = await env.call('POST', '/api/plugins/missing-plugin/reload', {})
+  const reloadMissing = await env.call<{ error: { code: string } }>('POST', '/api/plugins/missing-plugin/reload', {})
   assert.equal(reloadMissing.status, 404)
   assert.equal(reloadMissing.body.error.code, 'unknown_plugin')
 
   writeFileSync(join(dirPath, 'index.ts'), 'export default { id: "dx-http-pl", definePlugin(( {}\n')
-  const reloadPreflight = await env.call('POST', '/api/plugins/dx-http-pl/reload', {})
+  const reloadPreflight = await env.call<{ error: { code: string; details: { report: unknown } } }>('POST', '/api/plugins/dx-http-pl/reload', {})
   assert.equal(reloadPreflight.status, 422)
   assert.equal(reloadPreflight.body.error.code, 'plugin_reload_preflight_failed')
   assert.ok(reloadPreflight.body.error.details.report)
@@ -425,18 +425,18 @@ test('受管包 HTTP 路由：install（默认停用与 enable:true / body 边�
 
   // install 默认停用 + GET /api/plugins managed 映射 + enable: true
   const src1 = writeLocalPackage(srcParent, 'http-demo')
-  const installed = await env.call('POST', '/api/plugins/install', { source: src1 })
+  const installed = await env.call<{ record: { pluginId: string }; summary: { enabled: boolean; managed: { source: { path: string } } } }>('POST', '/api/plugins/install', { source: src1 })
   assert.equal(installed.status, 200)
   assert.equal(installed.body.record.pluginId, 'http-demo')
   assert.equal(installed.body.summary.enabled, false)
   assert.equal(installed.body.summary.managed.source.path, src1)
   assert.ok(existsSync(join(env.dataDir, 'installed-plugins', 'http-demo', 'index.mjs')))
 
-  const list = await env.call('GET', '/api/plugins')
-  assert.ok(list.body.find((p: { id: string; managed?: unknown }) => p.id === 'http-demo')?.managed)
+  const list = await env.call<Array<{ id: string; managed?: unknown }>>('GET', '/api/plugins')
+  assert.ok(list.body.find((p) => p.id === 'http-demo')?.managed)
 
   const src2 = writeLocalPackage(srcParent, 'http-demo-2')
-  const enabledInstall = await env.call('POST', '/api/plugins/install', { source: src2, enable: true })
+  const enabledInstall = await env.call<{ summary: { enabled: boolean } }>('POST', '/api/plugins/install', { source: src2, enable: true })
   assert.equal(enabledInstall.status, 200)
   assert.equal(enabledInstall.body.summary.enabled, true)
 
@@ -454,7 +454,7 @@ test('受管包 HTTP 路由：install（默认停用与 enable:true / body 边�
   const srcUp = writeLocalPackage(srcParent, 'http-up', '1.0.0')
   assert.equal((await env.call('POST', '/api/plugins/install', { source: srcUp, enable: true })).status, 200)
   writeLocalPackage(srcParent, 'http-up', '2.0.0')
-  const updated = await env.call('POST', '/api/plugins/http-up/update')
+  const updated = await env.call<{ record: { version: string }; summary: { version: string; enabled: boolean } }>('POST', '/api/plugins/http-up/update')
   assert.equal(updated.status, 200)
   assert.equal(updated.body.record.version, '2.0.0')
   assert.equal(updated.body.summary.version, '2.0.0')
@@ -465,7 +465,7 @@ test('受管包 HTTP 路由：install（默认停用与 enable:true / body 边�
   // remove：删除受管目录与 config 记录，保留用户源目录，重复删除 404
   const srcRm = writeLocalPackage(srcParent, 'http-rm')
   await env.call('POST', '/api/plugins/install', { source: srcRm, enable: true })
-  const removed = await env.call('POST', '/api/plugins/http-rm/remove')
+  const removed = await env.call<{ pluginId: string; wasEnabled: boolean }>('POST', '/api/plugins/http-rm/remove')
   assert.equal(removed.status, 200)
   assert.equal(removed.body.pluginId, 'http-rm')
   assert.equal(removed.body.wasEnabled, true)
@@ -508,7 +508,7 @@ test('受管包同源本地目录幂等重装：热更新代码、保留既有 c
   }
 
   const srcA = writeStatefulPkg(join(srcParent, 'dir-a'), '1.0.0', 'v1')
-  const first = await env.call('POST', '/api/plugins/install', { source: srcA, enable: true })
+  const first = await env.call<{ record: { id: string; version: string }; summary: { enabled: boolean } }>('POST', '/api/plugins/install', { source: srcA, enable: true })
   assert.equal(first.status, 200)
   assert.equal(first.body.summary.enabled, true)
 
@@ -519,14 +519,14 @@ test('受管包同源本地目录幂等重装：热更新代码、保留既有 c
   // 先停用再修改同源目录到 v2，随后以不带 enable 的 POST /api/plugins/install 重装：热更新、确保启用且保留既有 ctx.doc
   await env.call('POST', '/api/plugins/stateful-app/disable')
   writeStatefulPkg(join(srcParent, 'dir-a'), '2.0.0', 'v2')
-  const second = await env.call('POST', '/api/plugins/install', { source: srcA })
+  const second = await env.call<{ record: { id: string; version: string }; summary: { version: string; enabled: boolean } }>('POST', '/api/plugins/install', { source: srcA })
   assert.equal(second.status, 200)
   assert.equal(second.body.record.id, first.body.record.id)
   assert.equal(second.body.record.version, '2.0.0')
   assert.equal(second.body.summary.version, '2.0.0')
   assert.equal(second.body.summary.enabled, true)
 
-  const docAfter = await env.call('GET', '/api/plugins/stateful-app/docs/notes')
+  const docAfter = await env.call<{ value: unknown }>('GET', '/api/plugins/stateful-app/docs/notes')
   assert.equal(docAfter.status, 200)
   assert.deepEqual(docAfter.body.value, { items: ['keep-me'] }, '同源重装必须保留既有 ctx.doc 数据')
 
@@ -536,7 +536,7 @@ test('受管包同源本地目录幂等重装：热更新代码、保留既有 c
 
   // 异源同 ID 本地目录：诚实拒绝 409 plugin_package_already_installed，不覆盖既有实例
   const srcB = writeStatefulPkg(join(srcParent, 'dir-b'), '3.0.0', 'v3')
-  const conflict = await env.call('POST', '/api/plugins/install', { source: srcB, enable: true })
+  const conflict = await env.call<{ error: { code: string } }>('POST', '/api/plugins/install', { source: srcB, enable: true })
   assert.equal(conflict.status, 409)
   assert.equal(conflict.body.error.code, 'plugin_package_already_installed')
 
@@ -616,14 +616,14 @@ test('受管包 SSE 事件与换源升版：install/update 最终 plugin.changed
     assert.deepEqual(added.body, { count: 1, tag: 'v1' })
 
     // No-op update -> changed: false
-    const noop = await env.call('POST', '/api/plugins/sse-up-app/update')
+    const noop = await env.call<{ changed: boolean }>('POST', '/api/plugins/sse-up-app/update')
     assert.equal(noop.status, 200)
     assert.equal(noop.body.changed, false)
 
     // Same-source bump -> changed: true + final plugin.changed carries updated managed.installedVersion
     writeStatefulPkg(join(srcParent, 'v1'), '1.1.0', 'v1.1')
     const eventsBeforeV11 = events.length
-    const updated11 = await env.call('POST', '/api/plugins/sse-up-app/update')
+    const updated11 = await env.call<{ changed: boolean }>('POST', '/api/plugins/sse-up-app/update')
     assert.equal(updated11.status, 200)
     assert.equal(updated11.body.changed, true)
     assert.equal(events.slice(eventsBeforeV11).at(-1)?.managed?.installedVersion, '1.1.0')
@@ -635,7 +635,7 @@ test('受管包 SSE 事件与换源升版：install/update 最终 plugin.changed
     // Cross-source upgrade via { source: srcV2 } -> preserves ctx.doc data and updates managed.source
     const srcV2 = writeStatefulPkg(join(srcParent, 'v2'), '2.0.0', 'v2')
     const eventsBeforeV2 = events.length
-    const switched = await env.call('POST', '/api/plugins/sse-up-app/update', { source: srcV2 })
+    const switched = await env.call<{ changed: boolean; record: { version: string; source: { raw: string } } }>('POST', '/api/plugins/sse-up-app/update', { source: srcV2 })
     assert.equal(switched.status, 200)
     assert.equal(switched.body.changed, true)
     assert.equal(switched.body.record.version, '2.0.0')
@@ -643,7 +643,7 @@ test('受管包 SSE 事件与换源升版：install/update 最终 plugin.changed
     assert.equal(events.slice(eventsBeforeV2).at(-1)?.managed?.installedVersion, '2.0.0')
     assert.equal(events.slice(eventsBeforeV2).at(-1)?.managed?.source?.raw, srcV2)
 
-    const docAfter = await env.call('GET', '/api/plugins/sse-up-app/docs/notes')
+    const docAfter = await env.call<{ value: unknown }>('GET', '/api/plugins/sse-up-app/docs/notes')
     assert.equal(docAfter.status, 200)
     assert.deepEqual(docAfter.body.value, { items: ['keep-me'] })
 
