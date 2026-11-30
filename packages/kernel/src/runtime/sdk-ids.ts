@@ -140,6 +140,21 @@ export function scanSdkEntries(
   return conversation.entries({ order }, limit, asSdkCursor(cursor), context)
 }
 
+export function scanSdkEntriesSince(
+  conversation: Pick<Conversation, 'entries'>,
+  minEntryId: number,
+  limit: number,
+  cursor: unknown,
+  context: Context = BACKGROUND_CONTEXT,
+): Promise<Page<EntryRecord, Cursor>> {
+  return conversation.entries(
+    { minEntryId: asEntryId(minEntryId), order: 'ascending' },
+    limit,
+    asSdkCursor(cursor),
+    context,
+  )
+}
+
 export function scanSdkConversations(
   storage: Pick<Storage, 'scanConversations'>,
   limit: number,
@@ -156,6 +171,18 @@ export function isSdkInputSubmissionFor(
 ): record is Extract<SubmissionRecord, { type: 'input' }> {
   return (
     record.type === 'input' &&
+    String(record.conversationId) === String(conversationId) &&
+    String(record.id) === String(submissionId)
+  )
+}
+
+export function isSdkTurnSubmissionFor(
+  record: SubmissionRecord,
+  conversationId: number,
+  submissionId: number,
+): record is Extract<SubmissionRecord, { type: 'input' | 'continue' }> {
+  return (
+    (record.type === 'input' || record.type === 'continue') &&
     String(record.conversationId) === String(conversationId) &&
     String(record.id) === String(submissionId)
   )

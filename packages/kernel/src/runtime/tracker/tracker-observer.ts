@@ -29,6 +29,7 @@ import {
   findLatestAssistantEntry,
   latestVisibleEntryIdOf,
   loadRunInputEntriesFromSdk,
+  loadTurnInputsSince,
 } from '../conversation-tracker-helpers.js'
 import { getSdkConversation, observeSdkConversation, scanSdkEntries } from '../sdk-ids.js'
 import type { ConversationMirror, InboxItemShape, LiveStateShape } from '../conversation-mirror.js'
@@ -217,6 +218,15 @@ export class TrackerObserver {
     const loaded = await loadRunInputEntriesFromSdk(this.core.harness, id, live.run.inputs)
     // If stopObserving swapped generation, discard async read results rather than re-populating a cleaned mirror.
     if (this.core.mirrors.get(id)?.observeGeneration !== generation) return
+    if (loaded.hasContinueSubmission && first !== undefined) {
+      const conversation = await getSdkConversation(this.core.harness, id, BACKGROUND_CONTEXT)
+      if (this.core.mirrors.get(id)?.observeGeneration !== generation) return
+      if (conversation) {
+        const continued = await loadTurnInputsSince(conversation, first)
+        if (this.core.mirrors.get(id)?.observeGeneration !== generation) return
+        this.inputs.adoptContinuedInputs(id, continued)
+      }
+    }
     this.inputs.adoptFromEntries(id, loaded.entries)
     this.inputs.indexRestoredSubmissions(id, loaded.pairs)
     // Queued (not yet admitted) inputs: read directly from inbox entries (mirror registered above; just backfill input metadata).

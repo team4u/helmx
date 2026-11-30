@@ -68,7 +68,7 @@ export const conversationMessages = {
   },
   'conv.turnFailed.editLatest': { en: 'Edit and resend the latest message', 'zh-CN': '编辑并重发最近一条消息' },
   'conv.turnFailed.retryNow': { en: 'Retry', 'zh-CN': '立即重试' },
-  'conv.turnFailed.retryTitle': { en: 'Retry the latest message immediately', 'zh-CN': '立即重发最近一条消息' },
+  'conv.turnFailed.retryTitle': { en: 'Continue retrying from the current progress', 'zh-CN': '基于当前进度继续重试' },
   'conv.turnFailed.retryFailedTitle': { en: 'Retry failed', 'zh-CN': '重试失败' },
 
   // --- Timeline leading states -------------------------------------------------

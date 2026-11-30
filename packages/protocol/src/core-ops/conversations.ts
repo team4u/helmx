@@ -36,7 +36,7 @@ function conversationMutationActionInputSchema(
 }
 
 export const CONVERSATION_CORE_OPERATIONS = [
-  // Note: the first 13 actionable entries preserve the exact `core:conversations` manifest registration order.
+  // Note: the first 14 actionable entries preserve the exact `core:conversations` manifest registration order.
   {
     key: 'conversations.search',
     domain: 'conversations',
@@ -258,6 +258,42 @@ export const CONVERSATION_CORE_OPERATIONS = [
     action: {
       exposeToPrompt: false,
       inputSchema: conversationMutationActionInputSchema(REQUEST_SCHEMAS.conversationInput, {
+        wait: { type: 'boolean' },
+      }),
+    },
+  },
+  {
+    key: 'conversations.continue',
+    domain: 'conversations',
+    id: 'continue',
+    description:
+      'Continue an idle conversation from its current context without rewinding or adding a new user message (optionally waiting for the reply); self-continue forbidden and uses guarded CAS for automated callers',
+    inputSchema: extendCoreObjectSchema(
+      CORE_EMPTY_INPUT_SCHEMA,
+      { conversationId: SAFE_POSITIVE_INT, wait: { type: 'boolean' } },
+      ['conversationId'],
+    ),
+    outputSchema: {
+      type: 'object',
+      properties: { submissionId: { type: 'string' } },
+      required: ['submissionId'],
+    },
+    http: {
+      method: 'POST',
+      path: '/api/conversations/:id/continue',
+      status: 202,
+      pathParams: { id: 'conversationId' },
+      pathValidators: { id: 'positiveInt' },
+      queryParams: ['wait'],
+      bodyMode: 'none',
+    },
+    cli: {
+      command: ['conversations', 'continue'],
+      positional: [{ field: 'conversationId', required: false, label: 'id' }],
+    },
+    action: {
+      exposeToPrompt: false,
+      inputSchema: conversationMutationActionInputSchema(CORE_EMPTY_INPUT_SCHEMA, {
         wait: { type: 'boolean' },
       }),
     },

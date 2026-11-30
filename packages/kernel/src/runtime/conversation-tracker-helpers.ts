@@ -5,14 +5,15 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { EntryRecord, Harness } from '@earendil-works/pi-durable'
 import {
   deriveConversationTitle,
+  type ConversationInput,
   type ConversationStatus,
   type ConversationSummary,
   type TurnOutcome,
 } from '@helmx/protocol'
 import { assistantTextOfEntry, type EntryRecordLike } from './entries.js'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-rewind.js'
-import type { HelmxInputMeta, LiveStateShape } from './conversation-mirror.js'
-import { asConversationId, getSdkConversation, getSdkSubmission, readSdkEntryPage } from './sdk-ids.js'
+import { inputFromMeta, type HelmxInputMeta, type LiveStateShape } from './conversation-mirror.js'
+import { asConversationId, getSdkConversation, getSdkSubmission, readSdkEntryPage, scanSdkEntriesSince } from './sdk-ids.js'
 import type { ConvMeta } from './store.js'
 
 export { deriveConversationTitle as deriveTitle }
@@ -152,22 +153,68 @@ export function detectCompactionTransitions(
   }
 }
 
+/** Load all active `helmx.input` records from `firstEntryId` forward (excluding rewound/pre-reset entries). */
+export async function loadTurnInputsSince(
+  conversation: NonNullable<Awaited<ReturnType<Harness['conversation']>>>,
+  firstEntryId: number,
+): Promise<ConversationInput[]> {
+  if (!Number.isSafeInteger(firstEntryId) || firstEntryId <= 0) return []
+  const rawEntries: EntryRecord[] = []
+  const rewindCuts: RewindInterval[] = []
+  let cursor: unknown = undefined
+  for (;;) {
+    const page = await scanSdkEntriesSince(conversation, firstEntryId, 100, cursor, BACKGROUND_CONTEXT)
+    for (const raw of page.items) {
+      if (raw.kind === 'pi.reset') {
+        rawEntries.length = 0
+        continue
+      }
+      if (raw.kind === 'helmx.rewind') {
+        const cut = rewindIntervalOf(raw)
+        if (cut !== undefined) rewindCuts.push(cut)
+        continue
+      }
+      rawEntries.push(raw)
+    }
+    if (page.next === undefined) break
+    cursor = page.next
+  }
+  const active =
+    rewindCuts.length === 0
+      ? rawEntries
+      : rawEntries.filter((e) => !coveredByRewind(Number(e.id), rewindCuts))
+  const out: ConversationInput[] = []
+  const seen = new Set<string>()
+  for (const meta of extractHelmxInputMetas(active)) {
+    if (meta.id === '' || seen.has(meta.id)) continue
+    seen.add(meta.id)
+    out.push(inputFromMeta(meta))
+  }
+  return out
+}
+
 /** Back-read `helmx.input` entries and `(submissionId, requestId)` bindings for a recovered active run. */
 export async function loadRunInputEntriesFromSdk(
   harness: Harness,
   id: number,
   submissionIds: readonly number[],
-): Promise<{ entries: EntryRecord[]; pairs: Array<{ submissionId: number; requestId: string }> }> {
-  if (submissionIds.length === 0) return { entries: [], pairs: [] }
+): Promise<{
+  entries: EntryRecord[]
+  pairs: Array<{ submissionId: number; requestId: string }>
+  hasContinueSubmission: boolean
+}> {
+  if (submissionIds.length === 0) return { entries: [], pairs: [], hasContinueSubmission: false }
   const conversation = await getSdkConversation(harness, id, BACKGROUND_CONTEXT)
-  if (!conversation) return { entries: [], pairs: [] }
+  if (!conversation) return { entries: [], pairs: [], hasContinueSubmission: false }
   const out: EntryRecord[] = []
   const pairs: Array<{ submissionId: number; requestId: string }> = []
+  let hasContinueSubmission = false
   for (const submissionId of submissionIds) {
     const submission = await getSdkSubmission(harness, submissionId, BACKGROUND_CONTEXT)
     if (!submission) continue
     const record = await submission.status(BACKGROUND_CONTEXT)
     if (record.conversationId !== asConversationId(id)) continue
+    if (record.type === 'continue') hasContinueSubmission = true
     const entryId = 'entry' in record ? record.entry : undefined
     if (entryId !== undefined) {
       const page = await readSdkEntryPage(conversation, entryId, BACKGROUND_CONTEXT)
@@ -176,5 +223,5 @@ export async function loadRunInputEntriesFromSdk(
     }
     if (record.requestId !== undefined) pairs.push({ submissionId, requestId: record.requestId })
   }
-  return { entries: out, pairs }
+  return { entries: out, pairs, hasContinueSubmission }
 }

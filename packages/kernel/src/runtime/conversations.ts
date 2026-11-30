@@ -151,6 +151,22 @@ export class ConversationTracker {
     return this.inputs.currentRunInputs(conversationId)
   }
 
+  /** Stage original logical-turn inputs immediately before `continue` admission. */
+  stageContinueInputs(conversationId: number, inputs: ReadonlyArray<ConversationInput>): void {
+    this.inputs.stageContinueInputs(conversationId, inputs)
+  }
+
+  /** Clear any staged `continue` inputs after a failed/aborted commit attempt. */
+  clearStagedContinueInputs(conversationId: number): void {
+    this.inputs.clearStagedContinueInputs(conversationId)
+  }
+
+  /** First entry ID of the most recent failed run (`pi.live.runFailure.first`), if present. */
+  lastRunFailureFirst(conversationId: number): number | undefined {
+    const first = this.core.mirrors.get(conversationId)?.live?.runFailure?.first
+    return typeof first === 'number' && Number.isSafeInteger(first) && first > 0 ? first : undefined
+  }
+
   /** Wait for all in-flight turn_settled callbacks for this conversation to finish (used by waitForIdle; scoped per conversation). */
   waitTurnSettled(conversationId: number): Promise<void> {
     return this.settlement.waitTurnSettled(conversationId)

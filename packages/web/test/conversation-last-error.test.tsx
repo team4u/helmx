@@ -88,20 +88,22 @@ test('timeline SSR：非 error 状态不渲染失败诊断块', { timeout: 60_00
   assert.doesNotMatch(html, /role="alert"/)
 })
 
-test('timeline SSR：失败卡为最近可编辑 human 输入提供一键重试与编辑重发；无可靠锚点时不提供', { timeout: 60_000 }, () => {
-  // 有可靠 human 输入锚点：提供一键重试与编辑并重发快捷操作。
+test('timeline SSR：失败卡始终提供基于当前进度续跑的重试操作；仅存在可编辑 human 输入时展示编辑并重发', { timeout: 60_000 }, () => {
+  // 有可靠 human 输入锚点：同时提供一键继续重试与编辑并重发快捷操作。
   const withHuman = renderTimelineHtml(
     baseConversation({ status: 'error', lastError: 'model_error: boom' }),
     [{ id: '5', kind: 'helmx.input', data: { text: '想重发的问题', origin: 'human' } }],
   )
   assert.match(withHuman, /Retry/)
+  assert.match(withHuman, /Continue retrying from the current progress/)
   assert.match(withHuman, /Edit and resend the latest message/)
 
-  // 无任何可编辑 human 输入（仅 agent 汇报）：不提供快捷操作，不误编辑旧消息。
+  // 无任何可编辑 human 输入（仅 agent 汇报或精简后场景）：仍提供继续重试，不提供误编辑旧消息的编辑重发。
   const withoutHuman = renderTimelineHtml(
     baseConversation({ status: 'error', lastError: 'model_error: boom' }),
     [{ id: '5', kind: 'helmx.input', data: { text: 'Worker 已完成', origin: 'agent' } }],
   )
+  assert.match(withoutHuman, /Retry/)
   assert.doesNotMatch(withoutHuman, /Edit and resend the latest message/)
   assert.match(withoutHuman, /role="alert"/)
 })

@@ -308,3 +308,45 @@ test('conversations fork: --entry-id and --title optional; omits entryId when un
     assert.ok(badRes.err.includes('--entry-id must be a positive integer'), badRes.err)
   }
 })
+
+test('conversations continue: posts to /continue with no body; supports --current, --wait and --json', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-attach-')
+  const hub = await startMockHub(
+    {
+      'POST /api/conversations/3/continue': () => ({
+        status: 202,
+        body: { submissionId: '55' },
+      }),
+      'POST /api/conversations/7/continue?wait=1': () => ({
+        status: 200,
+        body: {
+          conversationId: 7,
+          submissionId: '56',
+          text: 'continued reply text',
+          entry: { id: '99', kind: 'pi.assistant' },
+        },
+      }),
+    },
+    { autoRegisterCleanup: t },
+  )
+
+  const env = makeCliEnv(hub.url, dir)
+  const r = await runCliCaptured(['conversations', 'continue', '3', '--json'], env)
+  assert.equal(r.code, 0, r.err)
+  assert.deepEqual(JSON.parse(r.out), { submissionId: '55' })
+  const hit1 = hub.recorded.hits.at(-1)!
+  assert.equal(hit1.method, 'POST')
+  assert.equal(hit1.path, '/api/conversations/3/continue')
+  assert.equal(hit1.rawBody, undefined)
+
+  const r2 = await runCliCaptured(
+    ['conversations', 'continue', '--current', '--wait'],
+    makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' }),
+  )
+  assert.equal(r2.code, 0, r2.err)
+  assert.equal(r2.out.trim(), 'continued reply text')
+  const hit2 = hub.recorded.hits.at(-1)!
+  assert.equal(hit2.method, 'POST')
+  assert.equal(hit2.path, '/api/conversations/7/continue?wait=1')
+  assert.equal(hit2.rawBody, undefined)
+})

@@ -157,6 +157,24 @@ export function registerConversationCoreActions(
         },
       ),
 
+    'conversations.continue': (input, context) =>
+      runConversationMutation(
+        runtime,
+        context,
+        input as { conversationId: number; expectedStateSeq?: number; wait?: boolean },
+        'continue',
+        { forbidSelfMutation: true },
+        async ({ conversationId, rest, context: ctx }, access) => {
+          const { submissionId } = access.guarded
+            ? await runtime.conversations.continueConversationGuarded(conversationId, access.guard)
+            : await runtime.conversations.continueConversation(conversationId)
+          if (rest.wait === true) {
+            return runtime.conversations.waitForInput(conversationId, submissionId, ctx.signal)
+          }
+          return { submissionId }
+        },
+      ),
+
     'conversations.withdraw': (input, context) =>
       runConversationMutation(
         runtime,

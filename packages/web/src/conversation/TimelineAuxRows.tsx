@@ -74,12 +74,12 @@ export function TurnErrorNotice({
   conversation,
   editTarget,
   onRequestEdit,
-  onRetryTurn,
+  onContinueTurn,
 }: {
   conversation: ConversationSummary
   editTarget: EditRequestTarget | undefined
   onRequestEdit: (target: EditRequestTarget) => void
-  onRetryTurn: (target: EditRequestTarget) => Promise<void>
+  onContinueTurn: () => Promise<void>
 }) {
   const { t } = useWebLocale()
   const [retrying, setRetrying] = useState(false)
@@ -88,23 +88,23 @@ export function TurnErrorNotice({
       <HelmxIcon name="alert-triangle" size={12} />
       <span className="callout-text">
         {t('conv.turnFailed.prefix')}{conversation.lastError?.trim() || t('conv.turnFailed.fallback')}
+        {' '}
+        <Button
+          variant="primary"
+          size="xs"
+          icon="rotate-cw"
+          pending={retrying}
+          title={t('conv.turnFailed.retryTitle')}
+          aria-label={t('conv.turnFailed.retryTitle')}
+          onClick={() => {
+            setRetrying(true)
+            void onContinueTurn().finally(() => setRetrying(false))
+          }}
+        >
+          {t('conv.turnFailed.retryNow')}
+        </Button>
         {editTarget !== undefined ? (
           <>
-            {' '}
-            <Button
-              variant="primary"
-              size="xs"
-              icon="rotate-cw"
-              pending={retrying}
-              title={t('conv.turnFailed.retryTitle')}
-              aria-label={t('conv.turnFailed.retryTitle')}
-              onClick={() => {
-                setRetrying(true)
-                void onRetryTurn(editTarget).finally(() => setRetrying(false))
-              }}
-            >
-              {t('conv.turnFailed.retryNow')}
-            </Button>
             {' '}
             <Button
               variant="ghost"

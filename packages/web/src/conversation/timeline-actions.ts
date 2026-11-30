@@ -19,8 +19,10 @@ export interface TimelineEntryActions {
   forkFromHere: (entryId: string) => Promise<void>
   /** 撤回排队输入并转入编辑：按撤回结果选择原地编辑锚点或警告提示（不抛出）。 */
   withdrawQueuedForEdit: (subId: string, target: EditRequestTarget) => Promise<void>
+  /** 基于当前进度原地续跑（调用 /continue，不回滚历史、不新增用户消息；失败显式通知）。 */
+  continueTurn: () => Promise<void>
   /** 一键原地重发最近一条可编辑人类消息（覆盖该条及后续回复，复用附件；失败显式通知）。 */
-  retryTurn: (target: EditRequestTarget) => Promise<void>
+  regenerateTurn: (target: EditRequestTarget) => Promise<void>
 }
 
 export function useTimelineEntryActions(
@@ -80,7 +82,21 @@ export function useTimelineEntryActions(
     }
   })
 
-  const retryTurn = useStableCallback(async (target: EditRequestTarget): Promise<void> => {
+  const continueTurn = useStableCallback(async (): Promise<void> => {
+    try {
+      await conversationsApi.continue(conversation.id)
+    } catch (err) {
+      pushNotice({
+        type: 'notification',
+        level: 'error',
+        title: t('conv.turnFailed.retryFailedTitle'),
+        body: err instanceof Error ? err.message : String(err),
+        target: { kind: 'conversation', conversationId: conversation.id },
+      })
+    }
+  })
+
+  const regenerateTurn = useStableCallback(async (target: EditRequestTarget): Promise<void> => {
     try {
       const attachmentIds = target.attachments?.map((a) => a.id).filter(Boolean)
       await conversationsApi.submitInput(conversation.id, {
@@ -100,5 +116,5 @@ export function useTimelineEntryActions(
     }
   })
 
-  return { forkFromHere, withdrawQueuedForEdit, retryTurn }
+  return { forkFromHere, withdrawQueuedForEdit, continueTurn, regenerateTurn }
 }

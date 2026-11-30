@@ -305,6 +305,9 @@ export class ConversationService {
       assertOpen: () => this.contextOps.assertOpen(),
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
       withMutationGate: (id, op) => this.withMutationGate(id, op),
+      stageContinueInputs: (id, inputs) => this.tracker.stageContinueInputs(id, inputs),
+      clearStagedContinueInputs: (id) => this.tracker.clearStagedContinueInputs(id),
+      lastRunFailureFirst: (id) => this.tracker.lastRunFailureFirst(id),
     })
   }
 
@@ -670,6 +673,21 @@ export class ConversationService {
     opts?: SubmitInputOptions,
   ): Promise<{ submissionId: string }> {
     return this.submit.submitInput(id, text, opts)
+  }
+
+  async continueConversation(id: number): Promise<{ submissionId: string }> {
+    return this.submit.continueConversation(id)
+  }
+
+  async continueConversationGuarded(
+    id: number,
+    guard: GuardedMutationExpectation = {},
+  ): Promise<{ submissionId: string }> {
+    this.assertWritable()
+    this.assertGuardShape(guard)
+    this.contextOps.assertOpen()
+    this.assertMutationGuard(id, guard)
+    return this.submit.continueConversation(id, { mutationGuard: guard })
   }
 
   async waitForInput(

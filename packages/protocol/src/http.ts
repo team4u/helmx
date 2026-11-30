@@ -147,6 +147,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'conversations watch',
   'ask',
   'send',
+  'conversations continue',
   'conversations withdraw',
   'abort',
   'asks list',

@@ -256,6 +256,16 @@ export const conversationsApi = {
       input,
     )
   },
+  continue(
+    id: number,
+    opts?: { wait?: boolean },
+  ): Promise<{ submissionId: string } | ConversationInputResult> {
+    const qs = opts?.wait ? '?wait=1' : ''
+    return apiRequest<{ submissionId: string } | ConversationInputResult>(
+      'POST',
+      `/api/conversations/${id}/continue${qs}`,
+    )
+  },
   abort(id: number): Promise<{ ok: boolean }> {
     return apiRequest<{ ok: boolean }>('POST', `/api/conversations/${id}/abort`)
   },

@@ -72,6 +72,10 @@ export class TrackerInputs {
       seen.add(input.id)
       out.push(input)
     }
+    // Carried/already-consumed inputs appear first in chronological insertion order.
+    for (const requestId of mirror.consumedInputs ?? []) {
+      collect(map.get(requestId))
+    }
     // run.inputs gives the exact sequence of submissionIds admitted to this run (including already-consumed ones),
     // mapped back to tracking identity via submissionIndex.
     for (const submissionId of run.inputs) {
@@ -84,6 +88,40 @@ export class TrackerInputs {
       if (!bound.has(requestId)) collect(input)
     }
     return out
+  }
+
+  /** Stage original logical-turn inputs immediately before `continue` admission (consumed atomically by `advanceLiveRun`). */
+  stageContinueInputs(conversationId: number, inputs: ReadonlyArray<ConversationInput>): void {
+    const mirror = this.core.mirrorOf(conversationId)
+    mirror.stagedContinueInputs = inputs.length > 0 ? [...inputs] : undefined
+  }
+
+  /** Clear any staged `continue` inputs after a failed/aborted commit attempt. */
+  clearStagedContinueInputs(conversationId: number): void {
+    const mirror = this.core.mirrors.get(conversationId)
+    if (mirror !== undefined) mirror.stagedContinueInputs = undefined
+  }
+
+  /** Restore continued inputs into trackedInputs + consumedInputs without re-emitting `onInputCommitted`. */
+  adoptContinuedInputs(conversationId: number, inputs: ReadonlyArray<ConversationInput>): void {
+    if (inputs.length === 0) return
+    const mirror = this.core.mirrorOf(conversationId)
+    const consumedSet = mirror.consumedInputs ?? new Set<string>()
+    mirror.consumedInputs = consumedSet
+    for (const input of inputs) {
+      const existing = mirror.trackedInputs.get(input.id)
+      mirror.trackedInputs.set(input.id, existing === undefined ? input : mergeInputMeta(existing, input))
+      consumedSet.add(input.id)
+    }
+  }
+
+  /** Consume staged `continue` inputs at the start of the continued live run (same synchronous commit tick). */
+  consumeStagedContinueInputs(conversationId: number): void {
+    const mirror = this.core.mirrors.get(conversationId)
+    const staged = mirror?.stagedContinueInputs
+    if (mirror === undefined || staged === undefined) return
+    mirror.stagedContinueInputs = undefined
+    this.adoptContinuedInputs(conversationId, staged)
   }
 
   /** Clear leftover queued tracking records after an explicit abort while idle (conversation.abort() already withdrew

@@ -181,6 +181,7 @@ export class TrackerSettlement {
       mirror.runTaskId = run.taskId
       if (!runContinued) {
         this.inputs.beginRunConsumption(id)
+        this.inputs.consumeStagedContinueInputs(id)
       }
       this.settledRuns.delete(runKey)
       this.dropSettledRunFromOrder(id, runKey)

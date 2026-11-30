@@ -20,6 +20,7 @@ import {
   getSdkConversation,
   getSdkSubmission,
   isSdkInputSubmissionFor,
+  isSdkTurnSubmissionFor,
 } from './sdk-ids.js'
 import type { HelmxStore } from './store.js'
 
@@ -102,7 +103,7 @@ export class ConversationSubmissionService {
       })
     }
     const status = await runWaitOp(() => submission.status(waitContext))
-    if (!isSdkInputSubmissionFor(status, id, numericId)) {
+    if (!isSdkTurnSubmissionFor(status, id, numericId)) {
       throw new HelmxError('not_found', `submission ${submissionId} does not belong to conversation ${id}`, 404, {
         conversationId: id,
         submissionId,
@@ -124,7 +125,7 @@ export class ConversationSubmissionService {
         },
       )
     }
-    if (settled.type !== 'input' || settled.status !== 'done' || settled.answer === undefined) {
+    if ((settled.type !== 'input' && settled.type !== 'continue') || settled.status !== 'done' || settled.answer === undefined) {
       throw new HelmxError('turn_failed', `submission ${submissionId} settled in non-terminal state ${settled.status}`, 502, {
         conversationId: id,
         submissionId,

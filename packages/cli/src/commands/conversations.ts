@@ -43,6 +43,7 @@ type ConversationTurnKey =
   | 'conversations.compact'
   | 'conversations.fork'
   | 'conversations.send'
+  | 'conversations.continue'
   | 'conversations.withdraw'
   | 'conversations.abort'
 
@@ -56,6 +57,7 @@ const TURN_KEYS = new Set<ConversationTurnKey>([
   'conversations.compact',
   'conversations.fork',
   'conversations.send',
+  'conversations.continue',
   'conversations.withdraw',
   'conversations.abort',
 ])
@@ -69,6 +71,7 @@ const RESET_SPEC = CONVERSATION_TURN_OPERATIONS.find((op) => op.key === 'convers
 const COMPACT_SPEC = CONVERSATION_TURN_OPERATIONS.find((op) => op.key === 'conversations.compact')!
 const FORK_SPEC = CONVERSATION_TURN_OPERATIONS.find((op) => op.key === 'conversations.fork')!
 const SEND_SPEC = CONVERSATION_TURN_OPERATIONS.find((op) => op.key === 'conversations.send')!
+const CONTINUE_SPEC = CONVERSATION_TURN_OPERATIONS.find((op) => op.key === 'conversations.continue')!
 
 const SEND_FLAGS: readonly FlagSpec[] = [
   ...convFlags,
@@ -237,17 +240,31 @@ export function conversationsCommands(): CommandSpec[] {
             `/api/conversations/${id}/input${wait ? '?wait=1' : ''}`,
             { body, ...(wait ? { timeoutMs: 0 } : {}) },
           )
-          if (wait && !ctx.json) {
-            // Human mode: read authoritative redacted `result.text` directly (never reconstruct from entry.model).
-            if (result !== null && typeof result === 'object' && typeof (result as { text?: unknown }).text === 'string') {
-              const answer = (result as { text: string }).text
-              if (answer !== '') printPlainText(ctx, answer)
-              return
-            }
-            printPlainText(ctx, JSON.stringify(result))
-            return
-          }
-          printResult(ctx, result)
+          printTurnWaitOrSubmissionResult(ctx, result, wait)
+        },
+      },
+
+      'conversations continue': {
+        description:
+          'Continue an idle conversation from its current context without rewinding or adding a user message (POST /api/conversations/:id/continue; --wait waits for the reply)',
+        flags: [
+          ...convFlags,
+          schemaFlag(CONTINUE_SPEC, 'wait', {
+            help: 'wait for the continued reply (?wait=1; returns ConversationInputResult on success)',
+          }),
+        ],
+        positional: '[id]',
+        async run(ctx: CommandContext) {
+          const id = resolveConversationTarget(ctx.flags, ctx.positionals[0], ctx.env)
+          assertNoExtraPositionals(ctx.positionals, 1)
+          const hub = await ctx.hub()
+          const wait = ctx.flags.get('wait') === true
+          const result = await hub.request<unknown>(
+            'POST',
+            `/api/conversations/${id}/continue${wait ? '?wait=1' : ''}`,
+            wait ? { timeoutMs: 0 } : {},
+          )
+          printTurnWaitOrSubmissionResult(ctx, result, wait)
         },
       },
     },
@@ -257,4 +274,18 @@ export function conversationsCommands(): CommandSpec[] {
       conversationsWatchCommand(),
     ],
   })
+}
+
+function printTurnWaitOrSubmissionResult(ctx: CommandContext, result: unknown, wait: boolean): void {
+  if (wait && !ctx.json) {
+    // Human mode: read authoritative redacted `result.text` directly (never reconstruct from entry.model).
+    if (result !== null && typeof result === 'object' && typeof (result as { text?: unknown }).text === 'string') {
+      const answer = (result as { text: string }).text
+      if (answer !== '') printPlainText(ctx, answer)
+      return
+    }
+    printPlainText(ctx, JSON.stringify(result))
+    return
+  }
+  printResult(ctx, result)
 }

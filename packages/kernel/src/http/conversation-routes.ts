@@ -23,7 +23,7 @@ import {
   normalizeConversationListFilter,
   normalizeConversationSearchInput,
 } from '../runtime/guards/conversation-guards.js'
-import { coreOperationResponse, createCoreOperationRouter } from './core-operation-router.js'
+import { coreOperationResponse, createCoreOperationRouter, type CoreOperationHttpHandlerContext } from './core-operation-router.js'
 import { buildContentDisposition, errorResponse, type JsonRedactor } from './http-utils.js'
 import {
   parseAskAnswerBody,
@@ -50,6 +50,7 @@ export interface ConversationRoutesTarget {
     | 'updateConversation'
     | 'deleteConversation'
     | 'submitInput'
+    | 'continueConversation'
     | 'waitForInput'
     | 'abortConversation'
     | 'resetConversation'
@@ -70,6 +71,31 @@ const CONVERSATION_PATH_OPERATIONS: readonly ConversationPathOperation[] =
 
 const SEARCH_OPERATIONS: readonly SearchOperation[] =
   CONVERSATION_CORE_OPERATIONS.filter((op): op is SearchOperation => op.key === 'conversations.search')
+
+function validateStrictWaitQuery(
+  _input: Record<string, unknown>,
+  ctx: CoreOperationHttpHandlerContext,
+): void {
+  // Strict ?wait=1|true policy: reject '0'/'false'/any other value with 400 (unlike general boolean flags).
+  const rawWait = ctx.route.url.searchParams.get('wait')
+  if (rawWait !== null && rawWait !== '1' && rawWait !== 'true') {
+    throw new ValidationError('wait must be 1 (e.g. ?wait=1)')
+  }
+}
+
+async function respondSubmissionOrWait(
+  kernel: Pick<ConversationRoutesTarget, 'conversations'>,
+  conversationId: number,
+  submissionId: string,
+  wait: boolean,
+  signal: AbortSignal,
+) {
+  if (!wait) return coreOperationResponse({ status: 202, body: { submissionId } })
+  return coreOperationResponse({
+    status: 200,
+    body: await kernel.conversations.waitForInput(conversationId, submissionId, signal),
+  })
+}
 
 function dispatchConversationJsonRoutes(
   kernel: Pick<ConversationRoutesTarget, 'conversations' | 'artifacts'>,
@@ -114,13 +140,7 @@ function dispatchConversationJsonRoutes(
     },
 
     'conversations.send': {
-      validate: (_input, ctx) => {
-        // Strict ?wait=1|true policy: reject '0'/'false'/any other value with 400 (unlike general boolean flags).
-        const rawWait = ctx.route.url.searchParams.get('wait')
-        if (rawWait !== null && rawWait !== '1' && rawWait !== 'true') {
-          throw new ValidationError('wait must be 1 (e.g. ?wait=1)')
-        }
-      },
+      validate: validateStrictWaitQuery,
       handle: async (input, ctx) => {
         const id = input.conversationId as number
         const wait = input.wait === true
@@ -136,11 +156,17 @@ function dispatchConversationJsonRoutes(
           ...(model !== undefined ? { model } : {}),
           ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
         })
-        if (!wait) return coreOperationResponse({ status: 202, body: { submissionId } })
-        return coreOperationResponse({
-          status: 200,
-          body: await kernel.conversations.waitForInput(id, submissionId, ctx.route.request.signal),
-        })
+        return respondSubmissionOrWait(kernel, id, submissionId, wait, ctx.route.request.signal)
+      },
+    },
+
+    'conversations.continue': {
+      validate: validateStrictWaitQuery,
+      handle: async (input, ctx) => {
+        const id = input.conversationId as number
+        const wait = input.wait === true
+        const { submissionId } = await kernel.conversations.continueConversation(id)
+        return respondSubmissionOrWait(kernel, id, submissionId, wait, ctx.route.request.signal)
       },
     },
 

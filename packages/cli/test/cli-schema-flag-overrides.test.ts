@@ -137,6 +137,7 @@ test('schemaFlagsWithHelp replaces help for named flags in schema order, keeps u
 const COMPOSITE_FLAG_TYPES: Readonly<Record<string, Readonly<Record<string, FlagType>>>> = {
   'nodes upgrade': { version: 'string', registry: 'string', force: 'boolean' },
   send: { model: 'string', thinking: 'string', meta: 'json', 'replace-from': 'number', wait: 'boolean' },
+  'conversations continue': { wait: 'boolean' },
   'conversations reset': { handoff: 'string' },
   'conversations compact': { instructions: 'string' },
   'conversations fork': { 'entry-id': 'number', title: 'string' },
@@ -182,6 +183,10 @@ test('composite command --help renders protocol-typed flags with CLI-local help 
   assert.equal(fork.code, 0, fork.err)
   assert.match(fork.out, /--entry-id <number>\s+entry ID to fork from \(defaults to latest clean anchor\)/)
   assert.match(fork.out, /--title <string>\s+title for the new conversation/)
+
+  const cont = await runCliCaptured(['conversations', 'continue', '--help'], env)
+  assert.equal(cont.code, 0, cont.err)
+  assert.match(cont.out, /--wait <boolean>\s+wait for the continued reply/)
 
   // `plugins config --input` is CLI-local (reserved alias) and optional: read mode works without it.
   const config = await runCliCaptured(['plugins', 'config', '--help'], env)

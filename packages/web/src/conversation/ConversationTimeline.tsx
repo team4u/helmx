@@ -274,8 +274,8 @@ export function ConversationTimeline({
 
   const latestRetryTarget = useMemo(() => lastEditableHumanInput(detailEntries), [detailEntries])
   const regenerateLatestTurn = useCallback(
-    () => (latestRetryTarget !== undefined ? entryActions.retryTurn(latestRetryTarget) : Promise.resolve()),
-    [entryActions.retryTurn, latestRetryTarget],
+    () => (latestRetryTarget !== undefined ? entryActions.regenerateTurn(latestRetryTarget) : Promise.resolve()),
+    [entryActions.regenerateTurn, latestRetryTarget],
   )
   const loading = !detailsReady
   const hasOlderCursor = Boolean(conversationDetail?.nextCursor)
@@ -421,7 +421,7 @@ export function ConversationTimeline({
                 conversation={conversation}
                 editTarget={latestRetryTarget}
                 onRequestEdit={onRequestEdit}
-                onRetryTurn={entryActions.retryTurn}
+                onContinueTurn={entryActions.continueTurn}
               />
             ) : null}
           </div>

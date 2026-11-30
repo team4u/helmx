@@ -13,6 +13,8 @@ export interface RawSegment {
   responseDurationMs?: number
   /** Streaming provenance of a live thinking block (see ThinkingTrace.live). */
   live?: 'generation' | 'flat'
+  /** Marks segments emitted by a persisted `error | aborted | deferred` attempt (pruned once superseded/retried). */
+  failedAttempt?: true
 }
 
 /** Fold exemption: thinking, ordinary tool rows, and `foldable: true` tool.views fold inside `<StepGroup>`; standalone tool.view cards and built-in `ask_user` prompts stay standalone in chronological order. */

@@ -518,10 +518,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         ownedBy: 'human',
       })
 
-      // 1. Watchdog Ownership Red Line: helmx-owned caller MUST get 403 ownership_violation for all 7 mutations on human target.
+      // 1. Watchdog Ownership Red Line: helmx-owned caller MUST get 403 ownership_violation for all guarded mutations on human target.
       const mutationPayloads: Array<[string, Record<string, unknown>]> = [
         ['update', { conversationId: humanTarget.id, title: 'hijack' }],
         ['send', { conversationId: humanTarget.id, text: 'inject' }],
+        ['continue', { conversationId: humanTarget.id }],
         ['withdraw', { conversationId: humanTarget.id, submissionId: 1 }],
         ['abort', { conversationId: humanTarget.id }],
         ['reset', { conversationId: humanTarget.id }],
@@ -566,9 +567,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(mutateHelmx.status, 200)
       assert.equal(mutateHelmx.body.title, 'Helmx Updated')
 
-      // 2. Self-Mutation Guard: abort/reset/delete targeting caller's own conversationId MUST return 409 self_mutation_forbidden.
+      // 2. Self-Mutation Guard: continue/abort/reset/delete targeting caller's own conversationId MUST return 409 self_mutation_forbidden.
       for (const callerId of [1, helmxCaller.id]) {
-        for (const actionId of ['abort', 'reset', 'delete'] as const) {
+        for (const actionId of ['continue', 'abort', 'reset', 'delete'] as const) {
           const selfRes = await postCoreAction(
             kernel,
             'conversations',
@@ -1462,6 +1463,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       for (const [actionId, payload] of [
         ['update', { conversationId: autoCreated.body.id, title: 'stale', expectedStateSeq: seqNow + 50 }],
         ['send', { conversationId: autoCreated.body.id, text: 'stale', expectedStateSeq: seqNow + 50 }],
+        ['continue', { conversationId: autoCreated.body.id, expectedStateSeq: seqNow + 50 }],
         ['abort', { conversationId: autoCreated.body.id, expectedStateSeq: seqNow + 50 }],
         ['reset', { conversationId: autoCreated.body.id, expectedStateSeq: seqNow + 50 }],
         ['compact', { conversationId: autoCreated.body.id, expectedStateSeq: seqNow + 50 }],
@@ -1472,7 +1474,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         assert.equal(staleRes.code, 'state_seq_conflict')
       }
 
-      // 4. Deterministic mid-await human-ownership takeover race tests across send/abort/update/reset/compact/delete/withdraw.
+      // 4. Deterministic mid-await human-ownership takeover race tests across send/continue/abort/update/reset/compact/delete/withdraw.
       const raceOps: Array<{
         name: string
         actionId: string
@@ -1487,6 +1489,14 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
             const detail = await kernel.conversations.getConversationDetail(convId, { limit: 20 })
             assert.equal(detail.entries.filter((e) => e.kind === 'helmx.input').length, 0)
             assert.equal(kernel.conversations.getConversation(convId).title, '')
+          },
+        },
+        {
+          name: 'continue',
+          actionId: 'continue',
+          buildPayload: (convId) => ({ conversationId: convId }),
+          verifyUntouched: (convId, seqBefore) => {
+            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqBefore)
           },
         },
         {
@@ -1805,7 +1815,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       const manifests = kernel.plugins.listActions().filter((m) => m.pluginId === 'core:conversations')
       assert.deepEqual(
         manifests.map((m) => m.id),
-        ['search', 'list', 'get', 'entry', 'create', 'update', 'send', 'withdraw', 'abort', 'reset', 'compact', 'fork', 'delete'],
+        ['search', 'list', 'get', 'entry', 'create', 'update', 'send', 'continue', 'withdraw', 'abort', 'reset', 'compact', 'fork', 'delete'],
       )
 
       const safePositiveInt: JsonSchema = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
@@ -1832,6 +1842,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
           required: ['conversationId', 'text'],
           controls: { wait: { type: 'boolean' } },
           body: { text: 'hello' },
+        },
+        continue: {
+          cli: ['conversations', 'continue'],
+          outputSchema: { type: 'object', properties: { submissionId: { type: 'string' } }, required: ['submissionId'] },
+          required: ['conversationId'],
+          controls: { wait: { type: 'boolean' } },
         },
         withdraw: {
           cli: ['conversations', 'withdraw'],

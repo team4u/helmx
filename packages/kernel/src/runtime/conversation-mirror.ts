@@ -25,7 +25,7 @@ export interface LiveStateShape {
   generation?: { attempt?: unknown; message?: unknown; retry?: unknown; deferred?: unknown }
   tools?: Array<{ callId: string; name: string; status: string; arguments?: unknown; output?: string }>
   nestedTools?: Array<{ callId: string; name: string; status: string; arguments?: unknown; output?: string }>
-  runFailure?: { taskId: number; inputs: number[]; reason: string; detail?: string }
+  runFailure?: { taskId: number; inputs: number[]; reason: string; detail?: string; first?: number }
   /** Active compaction tasks (ordered by taskId; subset of SDK CompactionStatus). */
   compactions?: LiveCompactionShape[]
   /** Most recent compaction failure (subset of SDK CompactionFailure). */
@@ -73,6 +73,8 @@ export interface ConversationMirror {
   /** Set of requestIds consumed during this turn (accumulated across the active run, including generation
    * handOver rounds; reset only when a new logical run starts). */
   consumedInputs: Set<string> | undefined
+  /** Original logical-turn inputs staged right before `continue` admission and consumed atomically by `advanceLiveRun`. */
+  stagedContinueInputs: ConversationInput[] | undefined
   /** taskId of the generation currently owning the active run (changes on same-run handOver after each tool
    * round; logical run identity is compared via run first/inputs, see isContinuedRun in tracker/tracker-observer.ts). */
   runTaskId: number | undefined
@@ -127,6 +129,7 @@ export function createConversationMirror(): ConversationMirror {
     submissionIndex: new Map(),
     runFirstEntry: undefined,
     consumedInputs: undefined,
+    stagedContinueInputs: undefined,
     runTaskId: undefined,
     settledRunOrder: [],
     lastSettledRun: undefined,

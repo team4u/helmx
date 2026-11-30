@@ -132,6 +132,7 @@ interface TurnAcc {
   modelThinkingLevel?: string
   modelThinkingMixed?: boolean
   modelLocked?: boolean
+  hasNonFailedAssistant?: boolean
   startedAt?: number
   settledAt?: number
   modelDurationMs?: number
@@ -299,10 +300,43 @@ interface AssistantBlockTiming {
   responseMs: number | undefined
 }
 
+const FAILED_ASSISTANT_STOP_REASONS: ReadonlySet<string> = new Set(['error', 'aborted', 'deferred'])
+
 interface AssistantMessageShape {
+  stopReason?: unknown
   timestamp?: unknown
   durationMs?: unknown
   content?: unknown
+}
+
+function isFailedAssistantMessage(m: AssistantMessageShape): boolean {
+  return typeof m.stopReason === 'string' && FAILED_ASSISTANT_STOP_REASONS.has(m.stopReason)
+}
+
+function hasNonFailedAssistantMessage(entry: ConversationEntry): boolean {
+  const model = entry.model
+  if (!Array.isArray(model)) return true
+  let sawObject = false
+  for (const msg of model) {
+    if (msg === null || typeof msg !== 'object') continue
+    sawObject = true
+    if (!isFailedAssistantMessage(msg as AssistantMessageShape)) return true
+  }
+  return !sawObject
+}
+
+function pruneFailedAttemptSegments(acc: TurnAcc): void {
+  const next = acc.segments.filter((seg) => seg.failedAttempt !== true)
+  if (next.length !== acc.segments.length) {
+    acc.segments = next
+  }
+  if (acc.hasNonFailedAssistant !== true) {
+    acc.model = undefined
+    acc.modelReference = undefined
+    acc.modelThinkingLevel = undefined
+    acc.modelThinkingMixed = undefined
+    acc.modelLocked = false
+  }
 }
 
 /** Folds one assistant message's timing into the turn span: its timestamp opens or extends
@@ -376,6 +410,7 @@ function appendContentBlocks(
   content: ReadonlyArray<unknown>,
   timing: AssistantBlockTiming,
   toolViewByName: ReadonlyMap<string, QualifiedToolView> | undefined,
+  failedAttempt = false,
 ): void {
   let responseAttached = timing.responseMs === undefined
   for (let bi = 0; bi < content.length; bi++) {
@@ -393,17 +428,26 @@ function appendContentBlocks(
         ...(responseAttached === false && timing.responseMs !== undefined
           ? { responseDurationMs: timing.responseMs }
           : {}),
+        ...(failedAttempt ? { failedAttempt: true } : {}),
       })
       responseAttached = true
       continue
     }
     if (b.type === 'text') {
       const text = typeof b.text === 'string' ? b.text : ''
-      if (text !== '') acc.segments.push({ kind: 'text', key: `text:${key}`, text })
+      if (text !== '') {
+        acc.segments.push({
+          kind: 'text',
+          key: `text:${key}`,
+          text,
+          ...(failedAttempt ? { failedAttempt: true } : {}),
+        })
+      }
       continue
     }
     if (b.type === 'toolCall' || b.type === 'tool_use') {
-      appendToolCallBlock(acc, entry, key, b, timing, toolViewByName)
+      // Failed/aborted/deferred assistant entries never dispatched tool calls; never emit un-executed tool traces.
+      if (!failedAttempt) appendToolCallBlock(acc, entry, key, b, timing, toolViewByName)
     }
   }
 }
@@ -415,9 +459,11 @@ function appendAssistantEntry(
   modelIdentity: AssistantModelIdentity | undefined,
 ): void {
   acc.entryIds.push(entry.id)
-  lockTurnModel(acc, modelIdentity)
+  pruneFailedAttemptSegments(acc)
   const model = entry.model
   if (!Array.isArray(model)) {
+    acc.hasNonFailedAssistant = true
+    lockTurnModel(acc, modelIdentity)
     // Without a message array the entry's own creation time is the whole turn span.
     const createdAt = readPositiveTimestamp(entry.createdAt)
     if (createdAt !== undefined) {
@@ -426,13 +472,22 @@ function appendAssistantEntry(
     }
     return
   }
+  if (hasNonFailedAssistantMessage(entry)) {
+    acc.hasNonFailedAssistant = true
+  }
+  lockTurnModel(acc, modelIdentity)
   for (let mi = 0; mi < model.length; mi++) {
     const msg = model[mi]
     if (msg === null || typeof msg !== 'object') continue
     const m = msg as AssistantMessageShape
+    const failedAttempt = isFailedAssistantMessage(m)
+    if (!failedAttempt) {
+      pruneFailedAttemptSegments(acc)
+      acc.hasNonFailedAssistant = true
+    }
     const timing = applyAssistantMessageTiming(acc, m, entry)
     if (!Array.isArray(m.content)) continue
-    appendContentBlocks(acc, entry, mi, m.content, timing, toolViewByName)
+    appendContentBlocks(acc, entry, mi, m.content, timing, toolViewByName, failedAttempt)
   }
 }
 
@@ -722,6 +777,9 @@ function appendAssistantTurnEntry(
   toolViewByName: ReadonlyMap<string, QualifiedToolView> | undefined,
 ): void {
   const modelIdentity = parseAssistantModelIdentity(entry)
+  if (state.turn !== null) {
+    pruneFailedAttemptSegments(state.turn)
+  }
   if (turnModelSwitched(state.turn, modelIdentity)) closeSettledTurn(state, items)
   if (state.turn === null) state.turn = newTurn()
   appendAssistantEntry(state.turn, entry, toolViewByName, modelIdentity)
@@ -850,6 +908,9 @@ export function buildLiveTimelineTail(
   }
 
   const isLive = options.working ?? (options.live !== undefined)
+  if (isLive && turn !== null) {
+    pruneFailedAttemptSegments(turn)
+  }
   if (options.live !== undefined) {
     if (turn === null) turn = newTurn()
     mergeLiveIntoTurn(turn, options.live, toolViewByName)

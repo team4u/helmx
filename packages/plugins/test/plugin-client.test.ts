@@ -115,6 +115,7 @@ function makeKernel(auth: AuthService): KernelHttpTarget {
       deleteConversation: async () => {},
       deleteConversations: async (ids: readonly number[]) => ({ deleted: [...ids], failures: [] }),
       submitInput: async () => ({ submissionId: 'sub' }),
+      continueConversation: async () => ({ submissionId: 'sub' }),
       waitForInput: async (id: number) => ({ conversationId: id, submissionId: 'sub', text: '', entry: { id: 'e', kind: 'pi.assistant' } }),
       abortConversation: async () => {},
       resetConversation: async (id: number) => makeConversation(id),

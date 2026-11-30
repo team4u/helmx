@@ -16,8 +16,8 @@
 
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Models } from '@earendil-works/pi-ai'
-import type { Harness } from '@earendil-works/pi-durable'
-import type { ConversationSummary, GuardedMutationExpectation } from '@helmx/protocol'
+import { InboxDoc, LiveDoc, type EntryId, type Harness } from '@earendil-works/pi-durable'
+import type { ConversationInput, ConversationSummary, GuardedMutationExpectation } from '@helmx/protocol'
 import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
 import { THINKING_LEVELS, type ResolvedModelRef } from '../models.js'
 import type { ConversationAttachments } from '../conversation-attachments.js'
@@ -25,6 +25,7 @@ import type { ConversationInputPipeline } from '../conversation-input.js'
 import type { SubmitInputOptions } from '../conversation-input.js'
 import { requireConv } from '../conversation-require.js'
 import type { ConversationRewind } from '../conversation-rewind.js'
+import { loadTurnInputsSince } from '../conversation-tracker-helpers.js'
 import type { HelmxStore } from '../store.js'
 import { asConversationId, getSdkConversation } from '../sdk-ids.js'
 
@@ -66,6 +67,12 @@ export interface ConversationSubmitHost {
   readonly assertMutationGuard: (id: number, guard: GuardedMutationExpectation) => void
   /** Per-conversation mutation gate shared with guarded abort / reset / compact / delete. */
   readonly withMutationGate: <T>(id: number, op: () => Promise<T>) => Promise<T>
+  /** Stage original logical-turn inputs immediately before `continue` admission. */
+  readonly stageContinueInputs: (id: number, inputs: ReadonlyArray<ConversationInput>) => void
+  /** Clear staged `continue` inputs on failed/aborted commit attempt. */
+  readonly clearStagedContinueInputs: (id: number) => void
+  /** First entry ID of the latest failed run (`pi.live.runFailure.first`), if recorded. */
+  readonly lastRunFailureFirst: (id: number) => number | undefined
 }
 
 export class ConversationSubmit {
@@ -148,25 +155,11 @@ export class ConversationSubmit {
       this.assertIdleForOneTurnOverride(id)
     }
 
-    const effectiveDetails = await host.resolveEffectiveModelDetails(
-      convMeta.modelOverride,
-      convMeta.profileId,
+    const effectiveDetails = await this.resolveConfiguredModelForTurn(
+      id,
+      convMeta,
+      trimmedOneTurnModel === undefined,
     )
-    if (!effectiveDetails && trimmedOneTurnModel === undefined) {
-      throw new HelmxError(
-        'model_not_configured',
-        `no model configured for conversation ${id} (profile ${convMeta.profileId}) or globally: configure a model on the Profile, HELMX_MODEL, config.json.model, or conversation`,
-        503,
-        { conversationId: id, profileId: convMeta.profileId },
-      )
-    }
-    if (effectiveDetails && trimmedOneTurnModel === undefined) {
-      if (effectiveDetails.tierId !== undefined) {
-        host.assertModelEnabled(MODEL_TIER_PREFIX, effectiveDetails.tierId)
-      } else {
-        host.assertModelEnabled(effectiveDetails.provider, effectiveDetails.modelId)
-      }
-    }
 
     let oneTurnTarget: { model: string; thinkingLevel?: string; resetOnRunEnd: true } | undefined
     if (hasOneTurnOverride) {
@@ -339,6 +332,179 @@ export class ConversationSubmit {
     })
   }
 
+  /**
+   * Continue an idle conversation from its current context tail without rewinding history or appending
+   * a synthetic user message (re-runs generation on the pending user/toolResult tail and carries prior
+   * logical-turn inputs for `before_turn` / `turn_settled`).
+   */
+  async continueConversation(
+    id: number,
+    opts?: { mutationGuard?: GuardedMutationExpectation },
+  ): Promise<{ submissionId: string }> {
+    const { host } = this
+    host.assertWritable()
+    host.assertOpen()
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new HelmxError(
+        'validation_error',
+        `conversationId must be a positive safe integer (received ${String(id)})`,
+        400,
+        { conversationId: id },
+      )
+    }
+    const convMeta = requireConv(host.store, id)
+    const conversation = await getSdkConversation(host.harness, id, BACKGROUND_CONTEXT)
+    if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+
+    await this.resolveConfiguredModelForTurn(id, convMeta, true)
+    if (opts?.mutationGuard !== undefined) {
+      host.assertMutationGuard(id, opts.mutationGuard)
+    }
+    this.assertNoPendingAsks(id, 'continue')
+
+    return host.withMutationGate(id, async () => {
+      const convId = asConversationId(id)
+      let overrideFailureFirst: number | undefined
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        host.assertWritable()
+        host.assertOpen()
+        const preContext = await conversation.context(BACKGROUND_CONTEXT)
+        const preLastNonSystem = preContext.messages.findLast((m) => m.role !== 'system')
+        const preContinuable =
+          preLastNonSystem?.role === 'user' || preLastNonSystem?.role === 'toolResult'
+        const preLatestEntryId = latestContextEntryId(preContext)
+        const preFailureFirst = overrideFailureFirst ?? host.lastRunFailureFirst(id)
+        const carriedInputs =
+          preFailureFirst !== undefined
+            ? await loadTurnInputsSince(conversation, preFailureFirst)
+            : undefined
+
+        type CommitOutcome =
+          | { readonly retry: true; readonly failureFirst?: number }
+          | { readonly retry: false; readonly submissionId: string }
+
+        let outcome: CommitOutcome
+        try {
+          outcome = await conversation.commit(async (tx) => {
+            const live = await tx.doc(LiveDoc, convId)
+            const inbox = await tx.doc(InboxDoc, convId)
+            if (live.run !== undefined) {
+              throw new HelmxError(
+                'conversation_busy',
+                `Conversation ${id} is currently running; cannot continue while busy`,
+                409,
+                { conversationId: id },
+              )
+            }
+            if ((live.compactions?.length ?? 0) > 0) {
+              throw new HelmxError(
+                'conversation_busy',
+                `Conversation ${id} is currently compacting context; cannot continue until compaction finishes`,
+                409,
+                { conversationId: id },
+              )
+            }
+            if (opts?.mutationGuard !== undefined) {
+              host.assertMutationGuard(id, opts.mutationGuard)
+            }
+            this.assertNoPendingAsks(id, 'continue')
+
+            const hasQueuedUserInputs = inbox.items.some(
+              (item) => item.mode === 'steer' || item.mode === 'followUp',
+            )
+            const latestEntryId = await tx.latestEntryId(convId)
+            const actualFailureFirst =
+              live.runFailure?.first !== undefined ? Number(live.runFailure.first) : undefined
+
+            if (!hasQueuedUserInputs) {
+              if (latestEntryId !== preLatestEntryId) {
+                return {
+                  retry: true as const,
+                  ...(actualFailureFirst !== undefined ? { failureFirst: actualFailureFirst } : {}),
+                }
+              }
+              if (!preContinuable) {
+                throw new HelmxError(
+                  'nothing_to_continue',
+                  `Conversation ${id} has no pending user message or tool result to continue`,
+                  409,
+                  { conversationId: id },
+                )
+              }
+            }
+            if (actualFailureFirst !== undefined && actualFailureFirst !== preFailureFirst) {
+              return { retry: true as const, failureFirst: actualFailureFirst }
+            }
+            if (
+              carriedInputs !== undefined &&
+              carriedInputs.length > 0 &&
+              actualFailureFirst !== undefined
+            ) {
+              host.stageContinueInputs(id, carriedInputs)
+            }
+            if (opts?.mutationGuard !== undefined) {
+              host.assertMutationGuard(id, opts.mutationGuard)
+            }
+            this.assertNoPendingAsks(id, 'continue')
+            const submissionId = await conversation.admit(tx, { type: 'continue' })
+            return { retry: false as const, submissionId: String(submissionId) }
+          }, BACKGROUND_CONTEXT)
+        } catch (error) {
+          host.clearStagedContinueInputs(id)
+          if (error instanceof HelmxError) throw error
+          const name = (error as { name?: string })?.name
+          if (name === 'ConversationBusy') {
+            throw new HelmxError(
+              'conversation_busy',
+              `Conversation ${id} is currently busy; cannot continue`,
+              409,
+              { conversationId: id },
+            )
+          }
+          throw error
+        }
+
+        if (!outcome.retry) {
+          return { submissionId: outcome.submissionId }
+        }
+        overrideFailureFirst = outcome.failureFirst
+      }
+      throw new HelmxError(
+        'conversation_busy',
+        `Conversation ${id} history changed concurrently while preparing continue`,
+        409,
+        { conversationId: id },
+      )
+    })
+  }
+
+  /** Resolve and preflight-check the conversation's configured baseline model (shared by submitInput and continueConversation). */
+  private async resolveConfiguredModelForTurn(
+    id: number,
+    convMeta: { modelOverride?: string; profileId: string },
+    enforce: boolean,
+  ): Promise<ResolvedModelRef | undefined> {
+    const effectiveDetails = await this.host.resolveEffectiveModelDetails(
+      convMeta.modelOverride,
+      convMeta.profileId,
+    )
+    if (!enforce) return effectiveDetails
+    if (!effectiveDetails) {
+      throw new HelmxError(
+        'model_not_configured',
+        `no model configured for conversation ${id} (profile ${convMeta.profileId}) or globally: configure a model on the Profile, HELMX_MODEL, config.json.model, or conversation`,
+        503,
+        { conversationId: id, profileId: convMeta.profileId },
+      )
+    }
+    if (effectiveDetails.tierId !== undefined) {
+      this.host.assertModelEnabled(MODEL_TIER_PREFIX, effectiveDetails.tierId)
+    } else {
+      this.host.assertModelEnabled(effectiveDetails.provider, effectiveDetails.modelId)
+    }
+    return effectiveDetails
+  }
+
   /** Reject atomically (409 conversation_busy) when a one-turn model/thinking override targets a busy/blocked conversation. */
   private assertIdleForOneTurnOverride(id: number): void {
     const pendingAskCount =
@@ -359,8 +525,8 @@ export class ConversationSubmit {
     }
   }
 
-  /** Reject atomically (409 ask_pending) while AskDocs are pending (whenPendingAsk=reject). */
-  private assertNoPendingAsks(id: number): void {
+  /** Reject atomically (409 ask_pending) while AskDocs are pending (whenPendingAsk=reject / continue). */
+  private assertNoPendingAsks(id: number, reasonLabel = 'whenPendingAsk=reject'): void {
     const pendingAskIds =
       this.host.listPendingAskIds !== undefined
         ? this.host.listPendingAskIds(id)
@@ -368,10 +534,23 @@ export class ConversationSubmit {
     if (pendingAskIds.length > 0) {
       throw new HelmxError(
         'ask_pending',
-        `conversation ${id} has ${pendingAskIds.length} pending AskDoc(s); rejecting submission (whenPendingAsk=reject)`,
+        `conversation ${id} has ${pendingAskIds.length} pending AskDoc(s); rejecting submission (${reasonLabel})`,
         409,
         { conversationId: id, pendingAskIds },
       )
     }
   }
+}
+
+function latestContextEntryId(context: {
+  head?: { id: EntryId }
+  entries: ReadonlyArray<{ id: EntryId }>
+}): EntryId | undefined {
+  let latest: EntryId | undefined = context.head?.id
+  for (const entry of context.entries) {
+    if (latest === undefined || entry.id > latest) {
+      latest = entry.id
+    }
+  }
+  return latest
 }
