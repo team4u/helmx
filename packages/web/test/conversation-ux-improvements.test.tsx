@@ -19,6 +19,7 @@ import { act } from 'react'
 import type { ConversationEntry, ConversationSummary, Profile, ToolEditDiff } from '@helmx/protocol/browser'
 import {
   ensureHappyDom,
+  flushMacrotask,
   flushMicrotasks,
   mountDomRoot,
   resetHappyDom,
@@ -773,6 +774,9 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
         await flushMicrotasks()
       })
       assert.equal(copied[1], 'First step intro\n\nFinal answer')
+      // Radix FocusScope returns focus to the closed menu's trigger from a deferred `setTimeout(0)`; flush that
+      // macrotask now so the late `focusin` cannot land after the Popover opens and dismiss it as "focus outside".
+      await flushMacrotask()
 
       const metaTrigger = host.querySelector('button.msg-meta-trigger') as HTMLButtonElement | null
       assert.ok(metaTrigger !== null)
