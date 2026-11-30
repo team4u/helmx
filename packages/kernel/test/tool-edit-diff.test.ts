@@ -774,8 +774,7 @@ describe('edit tool: remote sharing the same pure function', { timeout: 60_000 }
       BACKGROUND_CONTEXT,
     )
     assert.equal(!!okRes.isError, false)
-    const okDetails = okRes.details as EditToolResult
-    assertSchemaValid(okDetails)
+    const okDetails = assertSchemaValid(okRes.details)
     assert.ok(Buffer.byteLength(JSON.stringify(okDetails), 'utf8') <= 64 * 1024)
 
     // 3. Extreme path (> 64 KiB details budget) over remote env fails preflight BEFORE touching writeFile.

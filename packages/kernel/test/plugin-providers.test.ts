@@ -500,9 +500,11 @@ test('unregister also preflights idle state before unmounting providers in rever
     );
     await host.unregister('test:unreg');
     const ops = registry.calls.map((c) => `${c.op}:${c.providerId ?? ''}`);
+    // unregister gate double-check: once before and once after collectPluginInUse (TOCTOU guard)
     assert.deepEqual(ops, [
       'register:u1',
       'register:u2',
+      'assertIdle:',
       'assertIdle:',
       'unregister:u2',
       'unregister:u1',

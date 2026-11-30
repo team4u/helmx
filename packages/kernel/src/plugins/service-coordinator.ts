@@ -167,6 +167,51 @@ export async function stopPluginServices(
 }
 
 /**
+ * Rolls back already-started plugins in reverse dependency order, attaching any rollback stop
+ * diagnostics (`rollbackStopErrors`) without masking the original startup/prepare error.
+ */
+export async function rollbackStartedPluginServices(
+  started: PluginState[],
+  err: unknown,
+): Promise<never> {
+  const rollbackStopErrors: Array<{
+    pluginId: string;
+    stopErrors: Array<{ serviceId: string; error: JsonSafeErrorInfo }>;
+  }> = [];
+  for (const prev of [...started].reverse()) {
+    try {
+      await stopServicesQuietly(prev);
+    } catch (rollbackErr) {
+      rollbackStopErrors.push({
+        pluginId: prev.definition.id,
+        stopErrors:
+          rollbackErr instanceof HelmxError &&
+          Array.isArray((rollbackErr.details as { stopErrors?: unknown })?.stopErrors)
+            ? (rollbackErr.details as {
+                stopErrors: Array<{ serviceId: string; error: JsonSafeErrorInfo }>;
+              }).stopErrors
+            : [{ serviceId: '<unknown>', error: toJsonSafeError(rollbackErr) }],
+      });
+    }
+  }
+  if (rollbackStopErrors.length > 0) {
+    if (err instanceof HelmxError) {
+      throw new HelmxError(err.code, err.message, err.status, {
+        ...((err.details as object) ?? {}),
+        rollbackStopErrors,
+      });
+    }
+    throw new HelmxError(
+      'plugin_service_start_failed',
+      `Plugin service failed to start: ${err instanceof Error ? err.message : String(err)}`,
+      500,
+      { rollbackStopErrors },
+    );
+  }
+  throw err;
+}
+
+/**
  * Global startup barrier: prepares all enabled plugins first, then starts each plugin in order;
  * rolls back started services atomically on any failure.
  */
@@ -186,41 +231,7 @@ export async function startServiceBarrier(
       started.push(state);
     }
   } catch (err) {
-    const rollbackStopErrors: Array<{
-      pluginId: string;
-      stopErrors: Array<{ serviceId: string; error: JsonSafeErrorInfo }>;
-    }> = [];
-    for (const state of started.reverse()) {
-      try {
-        await stopServicesQuietly(state);
-      } catch (rollbackErr) {
-        rollbackStopErrors.push({
-          pluginId: state.definition.id,
-          stopErrors:
-            rollbackErr instanceof HelmxError &&
-            Array.isArray((rollbackErr.details as { stopErrors?: unknown })?.stopErrors)
-              ? (rollbackErr.details as {
-                  stopErrors: Array<{ serviceId: string; error: JsonSafeErrorInfo }>;
-                }).stopErrors
-              : [{ serviceId: '<unknown>', error: toJsonSafeError(rollbackErr) }],
-        });
-      }
-    }
-    if (rollbackStopErrors.length > 0) {
-      if (err instanceof HelmxError) {
-        throw new HelmxError(err.code, err.message, err.status, {
-          ...((err.details as object) ?? {}),
-          rollbackStopErrors,
-        });
-      }
-      throw new HelmxError(
-        'plugin_service_start_failed',
-        `Plugin service failed to start: ${err instanceof Error ? err.message : String(err)}`,
-        500,
-        { rollbackStopErrors },
-      );
-    }
-    throw err;
+    await rollbackStartedPluginServices(started, err);
   }
 }
 

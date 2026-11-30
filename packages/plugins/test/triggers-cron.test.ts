@@ -1551,7 +1551,7 @@ test('A6 脱敏：cron_create 与 cron_update 写前用 ctx.host.redact 脱敏 t
   const redact = (text: string): string =>
     text
       .replace(/sk-secret-value/g, '[REDACTED]')
-      .replace(/x/g, 'x'.repeat(20))
+      .replace(/expand-token/g, 'E'.repeat(200))
       .replace(/only-wipe/g, '')
   const h = track(makeHarness(T0, undefined, { redact }))
   await ready(h)
@@ -1591,7 +1591,7 @@ test('A6 脱敏：cron_create 与 cron_update 写前用 ctx.host.redact 脱敏 t
         id: 'overflow-desc',
         schedule: '*/5 * * * *',
         text: 'ok',
-        description: 'x'.repeat(30),
+        description: 'expand-token expand-token expand-token',
       }),
     (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
   )
@@ -1607,7 +1607,7 @@ test('A6 脱敏：cron_create 与 cron_update 写前用 ctx.host.redact 脱敏 t
     () =>
       h.host.invokeAction('builtin:triggers', 'cron_update', {
         id: 'redact-job',
-        description: 'x'.repeat(30),
+        description: 'expand-token expand-token expand-token',
       }),
     (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
   )

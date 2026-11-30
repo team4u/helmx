@@ -2120,11 +2120,11 @@ test('CONVERSATION_ACTION_GUARD_CAPABILITY_ID blocks non-idempotent run_action i
       }),
     )
 
-    const toggled = await harness.host.invokeAction<{ conversationId: number }, PlanSessionView>(
+    const toggled = (await harness.host.invokeAction(
       PLAN_PLUGIN_ID,
       'toggle',
       { conversationId: 1 },
-    )
+    )) as PlanSessionView
     assert.equal(toggled.mode, 'normal')
     assert.doesNotThrow(() =>
       guard.assertActionAllowed({

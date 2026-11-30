@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import {
   ArtifactService,
@@ -797,7 +798,7 @@ describe('error semantics and reentrant nesting', { timeout: 60_000 }, () => {
       id: 'remote:spin-node',
       absolutePath: async (p: string) => ({ ok: true as const, value: p }),
       canonicalPath: async (p: string) => ({ ok: true as const, value: `${p}#${++counter}` }),
-    }
+    } as unknown as ExecutionEnv
     await assert.rejects(
       () => envWithFileMutationQueue(spinningEnv, '/ws/spin.txt', async () => 'unreachable', BACKGROUND_CONTEXT),
       /file_mutation_queue_redirect_limit/,

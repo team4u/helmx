@@ -6,6 +6,7 @@ import { assertDependenciesSatisfied } from './plugin-host-deps.js';
 import {
   prepareServices,
   reconcileServices,
+  rollbackStartedPluginServices,
   startServices,
   stopServicesQuietly,
 } from './service-coordinator.js';
@@ -22,17 +23,6 @@ export async function activatePluginServices(
   await startServices(state);
   if (servicesReconciled) {
     await reconcileServices(state);
-  }
-}
-
-/** Atomic rollback when a non-isolated barrier step fails; ignores stop errors to preserve original diagnostics. */
-async function rollbackStartBarrier(started: PluginState[]): Promise<void> {
-  for (const prev of [...started].reverse()) {
-    try {
-      await stopServicesQuietly(prev);
-    } catch {
-      // Do not mask the original startup failure during rollback.
-    }
   }
 }
 
@@ -55,8 +45,7 @@ export async function runServiceStartBarrier(
       prepared.push(state);
     } catch (err) {
       if (state.isolateFailure !== true) {
-        await rollbackStartBarrier(prepared);
-        throw err;
+        await rollbackStartedPluginServices(prepared, err);
       }
       await onIsolatedFailure(state, err);
     }
@@ -70,8 +59,7 @@ export async function runServiceStartBarrier(
       started.push(state);
     } catch (err) {
       if (state.isolateFailure !== true) {
-        await rollbackStartBarrier(started);
-        throw err;
+        await rollbackStartedPluginServices(started, err);
       }
       await onIsolatedFailure(state, err);
     }

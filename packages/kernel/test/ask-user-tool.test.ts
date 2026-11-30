@@ -16,7 +16,7 @@ import {
 import { KernelRuntime } from '../src/runtime/index.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { ASK_USER_OWNER_ID, ASK_USER_PROMPT_SNIPPET, ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
-import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
+import { cleanupDir, makeConversationSummary, makeFauxModels, makeTempDir } from './helpers.js'
 
 async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -644,19 +644,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     let createdSpecs = 0
     const tool = createAskUserTool({
       redact: (t) => stash.redact(t),
-      getConversation: (id) => ({
-        id,
-        ownedBy: 'human',
-        title: 't',
-        status: 'idle',
-        createdAt: 1,
-        updatedAt: 1,
-        unread: false,
-        pinned: false,
-        stateChangeSeq: 0,
-        pendingAskCount: 0,
-        cwd: rootDir,
-      }),
+      getConversation: (id) => makeConversationSummary({ id, cwd: rootDir }),
       asks: {
         createAsk: async () => {
           createdSpecs += 1

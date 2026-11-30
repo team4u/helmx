@@ -1066,18 +1066,20 @@ test('readFileBounded canonicalizes uncanonical withinDir and blocks post-open i
   assert.deepEqual(uncanonicalOk, { kind: 'content', text: 'SAFE_INSIDE' })
 
   // 2. Intermediate directory symlink swap occurring between canonicalPath and openBinaryReader is caught post-open
-  const swapEnv: ExecutionEnv = {
-    ...localEnv,
-    id: localEnv.id,
-    canonicalPath: (p, ctx) => localEnv.canonicalPath(p, ctx),
-    openBinaryReader: async (p, opts, ctx) => {
-      // Simulate external attacker replacing `sub` with a symlink to `outsideDir` right before open(2)
-      const parked = join(base, 'parked-sub')
-      renameSync(subDir, parked)
-      symlinkSync(outsideDir, subDir)
-      return localEnv.openBinaryReader(p, opts, ctx)
-    },
+  const openBinaryReaderOverride: ExecutionEnv['openBinaryReader'] = async (p, opts, ctx) => {
+    // Simulate external attacker replacing `sub` with a symlink to `outsideDir` right before open(2)
+    const parked = join(base, 'parked-sub')
+    renameSync(subDir, parked)
+    symlinkSync(outsideDir, subDir)
+    return localEnv.openBinaryReader(p, opts, ctx)
   }
+  const swapEnv: ExecutionEnv = new Proxy(localEnv, {
+    get(target, prop, receiver) {
+      if (prop === 'openBinaryReader') return openBinaryReaderOverride
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
   const trapped = await readFileBounded(swapEnv, join(realRoot, 'sub', 'note.txt'), {
     maxBytes: 1024,
     withinDir: realRoot,

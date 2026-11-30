@@ -1291,7 +1291,7 @@ describe('journal writer and reader', () => {
     assert.equal(read.actionUncertain, false)
     const replayLatest = new JournalReplay(read.entries)
     const hitLatest = replayLatest.match({ scopePath: 'root', scopeCallIndex: 0 }, 'k-param-v2', 'action')
-    assert.equal(hitLatest.hit, true)
+    assert.ok(hitLatest.hit && hitLatest.entry?.type === 'action')
     assert.equal(hitLatest.entry.result, 'v2')
 
     const replayMissOld = new JournalReplay(read.entries)

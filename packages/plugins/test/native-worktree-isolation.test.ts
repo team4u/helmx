@@ -1228,6 +1228,7 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 2, ti
           processesTruncated: false,
           complete: true,
           unobservable: 0,
+          diagnostics: [],
         }),
         listActiveSpawnExecutions: () => [],
         redact: (t) => t,

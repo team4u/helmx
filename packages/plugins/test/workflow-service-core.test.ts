@@ -1366,6 +1366,7 @@ test('A4-1：resumeFromRunId 同步创建空 journal 再落 running header；零
     },
     delete: (k) => kv.delete(k),
     list: (opts) => kv.list(opts),
+    clear: () => kv.clear(),
     flush: async () => {
       await kv.flush()
       if (run2JournalPath !== '' && !zeroByteJournalSnapshotChecked) {
@@ -1767,7 +1768,7 @@ test('Plugins P1：createWorkflowEngineHost abortConversationGuarded 在 state_s
     host: {
       spawnAgent: async () => ({}),
       invokeAction: async () => ({}),
-      prepareAction: () => ({}),
+      prepareAction: () => ({ idempotent: false }),
       execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
       listActions: () => [],
       getConversation: (id) => ({ ...makeParentSummary(id, '/tmp'), stateChangeSeq: seq }),
@@ -1782,7 +1783,7 @@ test('Plugins P1：createWorkflowEngineHost abortConversationGuarded 在 state_s
       },
       emitEvent: () => {},
       runGate: async () => ({ ok: true, output: '' }),
-      isClosing: () => false,
+      isClosing: false,
     },
     projection: {
       sync: () => {},
@@ -1807,7 +1808,7 @@ test('Plugins P1：createWorkflowEngineHost abortConversationGuarded 在 state_s
     host: {
       spawnAgent: async () => ({}),
       invokeAction: async () => ({}),
-      prepareAction: () => ({}),
+      prepareAction: () => ({ idempotent: false }),
       execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
       listActions: () => [],
       getConversation: (id) => ({ ...makeParentSummary(id, '/tmp'), stateChangeSeq: alwaysConflictCalls + 1 }),
@@ -1818,7 +1819,7 @@ test('Plugins P1：createWorkflowEngineHost abortConversationGuarded 在 state_s
       },
       emitEvent: () => {},
       runGate: async () => ({ ok: true, output: '' }),
-      isClosing: () => false,
+      isClosing: false,
     },
     projection: {
       sync: () => {},

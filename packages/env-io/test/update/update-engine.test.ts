@@ -2051,7 +2051,7 @@ test('stopHubViaControlChannel validates wrapper/control PID relationship and re
       }),
     /no \/proc start-time proof/,
   );
-  assert.deepEqual(killedPids, [], 'must not call killProcessTree without expectedStartTime proof');
+  assert.deepEqual(killedPids, [] as number[], 'must not call killProcessTree without expectedStartTime proof');
   assert.equal(stopInvoked, 1);
 
   // Re-open server for startTime mismatch (PID reuse) and valid match checks.
@@ -2094,7 +2094,7 @@ test('stopHubViaControlChannel validates wrapper/control PID relationship and re
       }),
     /pid was likely reused/,
   );
-  assert.deepEqual(killedPids, [], 'must not call killProcessTree when startTime changes before escalation');
+  assert.deepEqual(killedPids, [] as number[], 'must not call killProcessTree when startTime changes before escalation');
 
   // Matching startTime on escalation calls killTree(wrapperPid) and settles.
   const endpoint3 = controlEndpoint(dir2, '8'.repeat(32), HUB_CONTROL_PRODUCT);
