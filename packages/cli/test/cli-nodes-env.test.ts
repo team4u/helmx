@@ -277,6 +277,40 @@ test('nodes endpoints: GET /api/nodes/endpoints outputs listen summary and endpo
   assert.equal(parseCliError(badExtra).code, 'unexpected_positional')
 })
 
+test('nodes dirs: GET /api/nodes/:id/dirs lists subdirectories in JSON and human formats', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-nodes-dirs-')
+  const listing = {
+    nodeId: 'local',
+    platform: 'posix',
+    path: '/work',
+    parent: '/',
+    home: '/home/u',
+    entries: [
+      { name: 'repo', path: '/work/repo' },
+      { name: 'link-dir', path: '/work/link-dir', isSymlink: true },
+    ],
+    truncated: false,
+  }
+  const hub = await startMockHub(
+    {
+      'GET /api/nodes/local/dirs?path=%2Fwork': () => ({ body: listing }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  const json = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/work', '--json'], env)
+  assert.equal(json.code, 0, json.err)
+  assert.deepEqual(JSON.parse(json.out), listing)
+  assert.equal(hub.hits.at(-1)?.path, '/api/nodes/local/dirs?path=%2Fwork')
+
+  const human = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/work'], env)
+  assert.equal(human.code, 0, human.err)
+  assert.match(human.out, /local:\/work/)
+  assert.match(human.out, /repo\//)
+  assert.match(human.out, /link-dir\/ @/)
+})
+
 test('commandsFromOperations: deduplicates extraFlags overrides, applies help-only flagHelp, interpolates queryAliases, and supports coercePositionals', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-from-ops-')
   const ops = [

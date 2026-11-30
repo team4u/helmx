@@ -234,6 +234,7 @@ export const composerMessages = {
   'composer.env.saveFailed': { en: 'Failed to save conversation environment', 'zh-CN': '保存会话环境失败' },
   'composer.env.nodeAria': { en: 'Conversation execution node', 'zh-CN': '会话执行节点' },
   'composer.env.cwdAria': { en: 'Conversation working directory', 'zh-CN': '会话工作目录' },
+  'composer.env.browseCwdAria': { en: 'Browse working directory', 'zh-CN': '浏览工作目录' },
   'composer.env.cwdPlaceholderSameNode': { en: '/absolute/path', 'zh-CN': '/绝对路径' },
   'composer.env.cwdPlaceholder': { en: 'Absolute path on the target node, e.g. /home/user/work', 'zh-CN': '目标节点上的绝对路径，例如 /home/user/work' },
   'composer.env.nodeOfflineAfterSave': {

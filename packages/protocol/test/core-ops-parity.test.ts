@@ -215,6 +215,7 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
 test('CORE_OPERATIONS enforces exact action exclusion and governance scope security invariants across all domains', { timeout: 60_000 }, () => {
   const expectedNonActionKeys = new Set([
     'nodes.issue',
+    'nodes.dirs',
     'conversations.bulk_delete',
     'providers.list',
     'providers.set',

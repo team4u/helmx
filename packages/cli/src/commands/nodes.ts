@@ -10,6 +10,7 @@ import {
   type HubAccessInfo,
   type NodeAutoUpgradeStatus,
   type NodeConnectGuide,
+  type NodeDirectoryListing,
   type NodeForwardSession,
   type NodeInfo,
   type NodeIssuedToken,
@@ -79,6 +80,18 @@ function printEndpointsOutput(io: Io, info: HubAccessInfo): void {
     { label: 'interface', value: (ep) => ep.interface ?? '' },
     { label: 'host', value: (ep) => ep.host },
   ])
+}
+
+function printNodeDirsOutput(io: Io, listing: NodeDirectoryListing): void {
+  const header = `${listing.nodeId}:${listing.path}${listing.truncated ? ' (truncated)' : ''}`
+  printText(io, header)
+  if (listing.entries.length === 0) {
+    printText(io, '  (no subdirectories)')
+    return
+  }
+  for (const entry of listing.entries) {
+    printText(io, `  ${entry.name}/${entry.isSymlink ? ' @' : ''}`)
+  }
 }
 
 function printForwardsTable(io: Io, forwards: NodeForwardSession[]): void {
@@ -472,6 +485,21 @@ export function nodesCommands(): CommandSpec[] {
           throw new CliError('Hub endpoints response is invalid', 'invalid_response')
         }
       },
+      'nodes.dirs': (value) => {
+        const listing = value as Partial<NodeDirectoryListing> | null | undefined
+        if (
+          !listing ||
+          typeof listing !== 'object' ||
+          Array.isArray(listing) ||
+          typeof listing.nodeId !== 'string' ||
+          typeof listing.path !== 'string' ||
+          (listing.parent !== null && typeof listing.parent !== 'string') ||
+          !Array.isArray(listing.entries) ||
+          typeof listing.truncated !== 'boolean'
+        ) {
+          throw new CliError('Hub directory listing response is invalid', 'invalid_response')
+        }
+      },
       'nodes.issue': (value, input) => {
         const issued = value as Partial<NodeIssuedToken> | null | undefined
         const nodeId = input.nodeId
@@ -512,6 +540,9 @@ export function nodesCommands(): CommandSpec[] {
       },
       'nodes.endpoints': (ctx, result) => {
         printEndpointsOutput(ctx.io, result as HubAccessInfo)
+      },
+      'nodes.dirs': (ctx, result) => {
+        printNodeDirsOutput(ctx.io, result as NodeDirectoryListing)
       },
       'nodes.issue': (ctx, result) => {
         printIssuedToken(ctx.io, result as NodeIssuedToken)

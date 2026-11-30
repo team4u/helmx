@@ -14,6 +14,7 @@ import {
   type HubAccessInfo,
   type NodeAutoUpgradeStatus,
   type NodeConnectGuide,
+  type NodeDirectoryListing,
   type NodeInfo,
   type NodeIssuedToken,
   type NodeUpgradeCheckInput,
@@ -33,6 +34,7 @@ import {
   type ByomConnectionSnapshot,
 } from './node-manager/health-projection.js'
 import { NodeRemoteExec } from './node-manager/remote-exec.js'
+import { listNodeDirectories as runListNodeDirectories } from './node-manager/dir-browser.js'
 import { NodeTokenRegistry } from './node-manager/token-registry.js'
 import {
   checkNodeUpgrade as runCheckNodeUpgrade,
@@ -362,6 +364,22 @@ export class NodeManager {
 
   resolveExecTarget(req: { nodeId?: string; cwd?: string; conversationId?: number }): { nodeId: string; cwd: string | undefined } {
     return this.remoteExec.resolveExecTarget(req)
+  }
+
+  /** List immediate subdirectories on `nodeId` (read-only human HTTP/CLI directory picker support). */
+  listNodeDirectories(
+    nodeId: string,
+    opts: { path?: string; signal?: AbortSignal } = {},
+  ): Promise<NodeDirectoryListing> {
+    return runListNodeDirectories(
+      {
+        envFabric: this.envFabric,
+        defaultCwd: this.toolDeps.defaultCwd,
+        hasNode: (id) => this.hasNode(id),
+      },
+      nodeId,
+      opts,
+    )
   }
 
   /**

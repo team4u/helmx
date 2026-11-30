@@ -54,8 +54,9 @@ Require a **top-level \`ownedBy: "human"\` conversation** (automatically rejecte
 2. **One-shot foreground TCP forward vs persistent rules**:
    - Ephemeral terminal forward (closes on Ctrl-C): \`helmx nodes forward [<nodeId> | --current] <[listenHost:]listenPort> <[targetHost:]targetPort>\` (bare \`listenPort\` binds \`127.0.0.1\` on the Hub host).
    - For **durable** Hub-managed port-forward rules that survive Hub restarts, check \`<available_skills>\` and load the \`port-forward\` skill when available (\`builtin:port-forward.*\`) instead of leaving foreground processes running. Both share the Hub host's listen ports and must not collide.
-3. **Direct cross-node command execution**:
+3. **Direct cross-node command execution & directory browsing**:
    - \`helmx env exec [--node <id>] [--cwd <dir>] [--timeout <ms>] [--stream] [--current] -- <command...>\` executes directly on the target node (timeout is in milliseconds).
+   - \`helmx nodes dirs <nodeId> [--path <dir>]\` lists immediate subdirectories on the target node (CLI-only).
 `
 
 const nodesSkillVars: Record<string, string> = {

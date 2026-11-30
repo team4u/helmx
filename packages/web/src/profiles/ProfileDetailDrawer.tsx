@@ -3,6 +3,7 @@ import { PROFILE_DETAIL_SECTION_SLOT } from '@helmx/protocol/browser'
 import { Badge, Callout, DetailDrawer, MonoId } from '@helmx/ui'
 import { PluginSlot } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { DirectoryPickerModal } from '../modals/DirectoryPickerModal.js'
 import { isSystemProfile, profileIdValid, type Profile } from './profile-center-model.js'
 import { ProfileBasicFieldsCard } from './profile-detail/ProfileBasicFieldsCard.js'
 import { ProfileConfirmDialogs } from './profile-detail/ProfileConfirmDialogs.js'
@@ -44,16 +45,19 @@ export function ProfileDetailDrawer({
   const profileForm = useProfileForm({ profile, isNew, open, onSaved, onDeleted })
   const { form, setForm, isDirty, isSaving, isDeleting, error } = profileForm
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false)
+  const [showDirPicker, setShowDirPicker] = useState(false)
   const [skillQuery, setSkillQuery] = useState('')
   const skillSearchInputRef = useRef<HTMLInputElement | null>(null)
   const profileId = profile?.id
 
-  // 与表单作用域同步的交互态：关闭时收起丢弃确认，打开 / 切角色时清空技能搜索词。
+  // 与表单作用域同步的交互态：关闭时收起丢弃确认与目录选择器，打开 / 切角色时清空技能搜索词。
   useEffect(() => {
     if (!open) {
       setShowDiscardConfirm(false)
+      setShowDirPicker(false)
       return
     }
+    setShowDirPicker(false)
     setSkillQuery('')
   }, [open, profileId, isNew])
 
@@ -135,20 +139,33 @@ export function ProfileDetailDrawer({
         />
       }
       aux={
-        <ProfileConfirmDialogs
-          inline={inline}
-          deleteTargetName={form.name || form.id}
-          showDeleteConfirm={profileForm.showDeleteConfirm}
-          onShowDeleteChange={profileForm.setShowDeleteConfirm}
-          isDeleting={isDeleting}
-          onConfirmDelete={() => void profileForm.handleConfirmDelete()}
-          showDiscardConfirm={showDiscardConfirm}
-          onShowDiscardChange={setShowDiscardConfirm}
-          onDiscard={() => {
-            setShowDiscardConfirm(false)
-            onClose()
-          }}
-        />
+        <>
+          <ProfileConfirmDialogs
+            inline={inline}
+            deleteTargetName={form.name || form.id}
+            showDeleteConfirm={profileForm.showDeleteConfirm}
+            onShowDeleteChange={profileForm.setShowDeleteConfirm}
+            isDeleting={isDeleting}
+            onConfirmDelete={() => void profileForm.handleConfirmDelete()}
+            showDiscardConfirm={showDiscardConfirm}
+            onShowDiscardChange={setShowDiscardConfirm}
+            onDiscard={() => {
+              setShowDiscardConfirm(false)
+              onClose()
+            }}
+          />
+          <DirectoryPickerModal
+            open={showDirPicker}
+            inline={inline}
+            nodeId={form.nodeId || 'local'}
+            initialPath={form.cwd}
+            onClose={() => setShowDirPicker(false)}
+            onSelect={(dir) => {
+              setForm((prev) => ({ ...prev, cwd: dir }))
+              setShowDirPicker(false)
+            }}
+          />
+        </>
       }
     >
       {error && (
@@ -163,6 +180,7 @@ export function ProfileDetailDrawer({
         inline={inline}
         disabled={isSaving || isDeleting}
         onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+        onOpenDirPicker={() => setShowDirPicker(true)}
       />
 
       <ProfileSystemPromptCard

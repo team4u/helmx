@@ -183,6 +183,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         'core:credentials.delete',
         'core:providers.set',
         'core:nodes.issue',
+        'core:nodes.dirs',
         'core:env.exec',
       ]) {
         assert.equal(qualifiedIds.has(forbidden), false, `forbidden action ${forbidden} must not be registered`)

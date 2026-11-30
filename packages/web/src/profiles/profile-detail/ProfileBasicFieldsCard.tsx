@@ -1,9 +1,10 @@
 import React, { useMemo } from 'react'
-import { Card, Field, Input, Select, Stack, Switch } from '@helmx/ui'
+import { Button, Card, Field, Input, Select, Stack, Switch } from '@helmx/ui'
 import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useNodes } from '../../lib/store-context.js'
+import { resolveBrowseNodeTarget } from '../../modals/directory-picker-model.js'
 import { buildNodeSelectOptions } from '../../modals/nodes-modal-model.js'
 import { useModelPickerControlAdapter } from '../../conversation/model-picker-adapter.js'
 import type { ProfileFormState } from './profile-form-model.js'
@@ -15,6 +16,8 @@ export interface ProfileBasicFieldsCardProps {
   disabled: boolean
   /** 合并式更新：仅覆写给定字段。 */
   onChange: (patch: Partial<ProfileFormState>) => void
+  /** 打开目标节点目录选择器弹窗。 */
+  onOpenDirPicker: () => void
 }
 
 /** 基础字段：ID（新建可编辑）、名称、默认模型（共享模型选择器）、默认节点、工作目录与 cwd 护栏。 */
@@ -24,11 +27,18 @@ export function ProfileBasicFieldsCard({
   inline,
   disabled,
   onChange,
+  onOpenDirPicker,
 }: ProfileBasicFieldsCardProps): React.JSX.Element {
   const nodes = useNodes()
   const hostModels = useHostModels()
   const pickerAdapter = useModelPickerControlAdapter()
   const { t } = useWebLocale()
+  const browseTarget = useMemo(() => resolveBrowseNodeTarget(form.nodeId, nodes), [form.nodeId, nodes])
+  const browseTitle = browseTarget.isOffline
+    ? t('modals.dirPicker.nodeOfflineTooltip', { nodeId: browseTarget.nodeId })
+    : browseTarget.isUnknown
+      ? t('modals.dirPicker.nodeUnknownTooltip', { nodeId: browseTarget.nodeId })
+      : t('profiles.drawer.field.browseCwdAria')
 
   // 默认节点下拉选项：未绑定项 + nodes 去重列表；既有值不在节点列表时补「未知节点」回退项
   const nodeOptions = useMemo(
@@ -133,12 +143,27 @@ export function ProfileBasicFieldsCard({
           htmlFor="profile-form-cwd"
           layout="horizontal"
         >
-          <Input
-            mono
-            placeholder={t('profiles.drawer.field.cwdPlaceholder')}
-            value={form.cwd}
-            onChange={(e) => onChange({ cwd: e.target.value })}
-          />
+          <div className="cwd-picker-row">
+            <Input
+              mono
+              className="cwd-picker-input"
+              placeholder={t('profiles.drawer.field.cwdPlaceholder')}
+              value={form.cwd}
+              disabled={disabled}
+              onChange={(e) => onChange({ cwd: e.target.value })}
+            />
+            <Button
+              size="md"
+              icon="folder-open"
+              className="cwd-picker-trigger"
+              disabled={disabled || !browseTarget.canBrowse}
+              title={browseTitle}
+              aria-label={t('profiles.drawer.field.browseCwdAria')}
+              onClick={onOpenDirPicker}
+            >
+              {t('profiles.drawer.field.browseCwd')}
+            </Button>
+          </div>
         </Field>
 
         <Field

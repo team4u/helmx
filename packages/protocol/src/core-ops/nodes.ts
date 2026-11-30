@@ -58,6 +58,38 @@ export const NODE_CORE_OPERATIONS = [
     },
   },
   {
+    key: 'nodes.dirs',
+    domain: 'nodes',
+    id: 'dirs',
+    description:
+      'List immediate subdirectories of a directory on a compute node (defaults to node home directory when path is omitted)',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: CORE_NODE_ID_SCHEMA,
+        path: { type: 'string', minLength: 1, maxLength: 4096 },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
+    http: {
+      method: 'GET',
+      path: '/api/nodes/:id/dirs',
+      pathParams: { id: 'id' },
+      pathValidators: { id: 'nodeId' },
+      queryParams: ['path'],
+      bodyMode: 'none',
+    },
+    cli: {
+      command: ['nodes', 'dirs'],
+      positional: [{ field: 'id', required: true, label: 'nodeId' }],
+    },
+    // SECURITY: directory browsing spans the whole node filesystem; keep it human HTTP/CLI only
+    // so conversations with Profile.restrictToCwd cannot bypass their cwd guardrail via run_action.
+    action: false,
+  },
+  {
     key: 'nodes.issue',
     domain: 'nodes',
     id: 'issue',

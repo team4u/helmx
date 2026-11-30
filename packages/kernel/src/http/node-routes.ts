@@ -18,7 +18,7 @@ import { parseOptionalJsonObjectBody } from './route-context.js'
 export interface NodeRoutesTarget {
   readonly nodes: Pick<NodeManager, 'listNodes' | 'removeNode' | 'execEnv'> & {
     issueNodeToken(nodeId: string, opts?: { hubUrl?: string }): Promise<NodeIssuedToken>
-  } & Partial<Pick<NodeManager, 'getHubAccess' | 'checkNodeUpgrade' | 'upgradeNode' | 'retryNodeAutoUpgrade'>>
+  } & Partial<Pick<NodeManager, 'getHubAccess' | 'checkNodeUpgrade' | 'upgradeNode' | 'retryNodeAutoUpgrade' | 'listNodeDirectories'>>
   readonly nodeForward?: Partial<
     Pick<NodeForwardService, 'start' | 'stop' | 'get' | 'list' | 'onEvent' | 'onStopped' | 'acquireLease'>
   >
@@ -36,6 +36,16 @@ function dispatchNodeJsonRoutes(
         throw new HelmxError('not_implemented', 'current runtime does not support hub access endpoint listing', 501)
       }
       return kernel.nodes.getHubAccess()
+    },
+
+    'nodes.dirs': (input, { route }) => {
+      if (kernel.nodes.listNodeDirectories === undefined) {
+        throw new HelmxError('not_implemented', 'current runtime does not support node directory listing', 501)
+      }
+      return kernel.nodes.listNodeDirectories(input.id as string, {
+        ...(typeof input.path === 'string' ? { path: input.path } : {}),
+        signal: route.request.signal,
+      })
     },
 
     'nodes.issue': {

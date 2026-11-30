@@ -26,6 +26,7 @@ import type {
   ModelProvidersRefreshResult,
   ModelTierCatalogEntry,
   NodeAutoUpgradeStatus,
+  NodeDirectoryListing,
   NodeInfo,
   NodeIssuedToken,
   NodeUpgradeCheckResult,
@@ -426,6 +427,19 @@ export const nodesApi = {
       'POST',
       `/api/nodes/${encodeURIComponent(nodeId)}/auto-upgrade/retry`,
     ),
+  listDirs: (nodeId: string, opts?: { path?: string; signal?: AbortSignal }) => {
+    const params = new URLSearchParams()
+    if (opts?.path !== undefined && opts.path.trim() !== '') {
+      params.set('path', opts.path.trim())
+    }
+    const qs = params.toString()
+    return apiRequest<NodeDirectoryListing>(
+      'GET',
+      `/api/nodes/${encodeURIComponent(nodeId)}/dirs${qs ? `?${qs}` : ''}`,
+      undefined,
+      opts?.signal,
+    )
+  },
 }
 
 // ---------------------------------------------------------------------------

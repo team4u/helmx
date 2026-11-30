@@ -165,6 +165,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'credentials delete',
   'nodes list',
   'nodes endpoints',
+  'nodes dirs',
   'nodes issue',
   'nodes remove',
   'nodes upgrade',

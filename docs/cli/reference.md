@@ -154,6 +154,8 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 
 **`helmx nodes endpoints`** — 查看 Hub 监听摘要及全部可达接入地址（url/kind/interface/host 表格，`--json` 返回 `HubAccessInfo`）。
 
+**`helmx nodes dirs <nodeId> [--path <dir>]`** — 列出目标节点某目录的直接子目录（省略 `--path` 时默认节点主目录，供目录选择器等只读浏览使用）。
+
 **`helmx nodes issue <nodeId> [--hub <url>]`** — 签发接入令牌，明文 `<nodeId>:<secret>` 仅返回一次，并由服务端生成可直接复制的一步接入系统服务命令 `helmx-node service install --hub ... --token ...`（推荐）及后台守护命令 `helmx-node start -d --hub ... --token ...`（省略 `--hub` 时按非回环地址优先自动选取；若最终 Hub 地址为回环地址则显式警告）。
 
 **`helmx nodes remove <nodeId>`** — 注销节点并断开连接。

@@ -96,3 +96,21 @@
 .helmx-model-picker-trigger[aria-expanded='true'] .helmx-model-picker-chevron {
   transform: rotate(180deg);
 }
+
+/* 工作目录输入框 + 浏览按钮组合行（与 md 32px Input/Button 严格等高） */
+.cwd-picker-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.cwd-picker-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cwd-picker-trigger {
+  flex-shrink: 0;
+}

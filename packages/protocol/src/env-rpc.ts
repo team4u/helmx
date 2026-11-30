@@ -5,6 +5,8 @@
  * binary content is always base64; errors are returned as the `RpcEnvError` structure
  * instead of being thrown.
  */
+import type { NodeConnectGuide } from './node-connect.js'
+import type { TargetPlatform } from './target-path.js'
 
 /** Default local compute node ID (in-process with the Hub, zero network overhead). */
 export const DEFAULT_NODE_ID = 'local'
@@ -151,8 +153,6 @@ export interface NodeUpgradeResult {
   upgraded: boolean
   pid?: number
 }
-
-import type { NodeConnectGuide } from './node-connect.js'
 
 /** `POST /api/nodes/issue` issuance response (the plaintext token is returned exactly once; the server stores only its sha256). */
 export interface NodeIssuedToken {
@@ -536,4 +536,32 @@ export interface NodeEnvRpcFunctions {
 /** Streaming event function set implemented by the Hub side and called back by the node. */
 export interface HubEnvStreamFunctions {
   onEnvExecOutput(event: EnvExecOutputEvent): void
+}
+
+/** Single subdirectory entry returned by `GET /api/nodes/:id/dirs`. */
+export interface NodeDirectoryEntry {
+  /** Directory entry name (basename). */
+  name: string
+  /** Normalized absolute path on the target node. */
+  path: string
+  /** True when the entry is a symbolic link resolving to a directory. */
+  isSymlink?: boolean
+}
+
+/** Response body of `GET /api/nodes/:id/dirs`. */
+export interface NodeDirectoryListing {
+  /** Target compute node ID (`local` or registered BYOM node ID). */
+  nodeId: string
+  /** Target node platform when known (`posix` or `win32`). */
+  platform?: TargetPlatform
+  /** Normalized absolute path of the listed directory. */
+  path: string
+  /** Parent directory absolute path, or `null` when already at filesystem root (`/` or `C:\` / `\\server\share\`). */
+  parent: string | null
+  /** Resolved home directory (`~`) on this node, when available. */
+  home?: string
+  /** Immediate subdirectories (sorted naturally, non-hidden first). */
+  entries: NodeDirectoryEntry[]
+  /** True when the scan hit the server-side safety cap and remaining entries were omitted. */
+  truncated: boolean
 }

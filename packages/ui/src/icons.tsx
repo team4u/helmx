@@ -33,11 +33,13 @@ import Download from 'lucide-react/icons/download'
 import Edit3 from 'lucide-react/icons/edit-3'
 import ExternalLink from 'lucide-react/icons/external-link'
 import Eye from 'lucide-react/icons/eye'
+import EyeOff from 'lucide-react/icons/eye-off'
 import File from 'lucide-react/icons/file'
 import FileCode from 'lucide-react/icons/file-code'
 import FileDiff from 'lucide-react/icons/file-diff'
 import FileText from 'lucide-react/icons/file-text'
 import Folder from 'lucide-react/icons/folder'
+import FolderOpen from 'lucide-react/icons/folder-open'
 import Gauge from 'lucide-react/icons/gauge'
 import GitBranch from 'lucide-react/icons/git-branch'
 import GitCommitHorizontal from 'lucide-react/icons/git-commit-horizontal'
@@ -45,6 +47,7 @@ import GitFork from 'lucide-react/icons/git-fork'
 import GitPullRequest from 'lucide-react/icons/git-pull-request'
 import Globe from 'lucide-react/icons/globe'
 import HardDrive from 'lucide-react/icons/hard-drive'
+import Home from 'lucide-react/icons/home'
 import Info from 'lucide-react/icons/info'
 import Key from 'lucide-react/icons/key'
 import Laptop from 'lucide-react/icons/laptop'
@@ -139,10 +142,13 @@ export type HelmxIconName =
   | 'trash'
   | 'archive'
   | 'eye'
+  | 'eye-off'
   | 'refresh-cw'
   | 'rotate-ccw'
   | 'rotate-cw'
   | 'folder'
+  | 'folder-open'
+  | 'home'
   | 'paperclip'
   | 'send'
   | 'sliders'
@@ -246,10 +252,13 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   trash: Trash2,
   archive: Archive,
   eye: Eye,
+  'eye-off': EyeOff,
   'refresh-cw': RefreshCw,
   'rotate-ccw': RotateCcw,
   'rotate-cw': RotateCw,
   folder: Folder,
+  'folder-open': FolderOpen,
+  home: Home,
   paperclip: Paperclip,
   send: Send,
   sliders: Sliders,

@@ -2,11 +2,13 @@
  * Shared execution-node Select + working-directory input fields used by both
  * SessionEnvBar (empty conversation) and StandbyEnvBar (standby draft).
  */
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
-import { HelmxIcon, Input, Select } from '@helmx/ui'
+import { HelmxIcon, IconButton, Input, Select } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes } from '../lib/store-context.js'
+import { DirectoryPickerModal } from '../modals/DirectoryPickerModal.js'
+import { resolveBrowseNodeTarget } from '../modals/directory-picker-model.js'
 import { buildNodeSelectOptions } from '../modals/nodes-modal-model.js'
 
 export interface ComposerEnvFieldsProps {
@@ -36,6 +38,18 @@ export function ComposerEnvFields({
 }: ComposerEnvFieldsProps): React.JSX.Element {
   const nodes = useNodes()
   const { t } = useWebLocale()
+  const [pickerOpen, setPickerOpen] = useState(false)
+
+  useEffect(() => {
+    if (disabled) setPickerOpen(false)
+  }, [disabled])
+
+  const browseTarget = useMemo(() => resolveBrowseNodeTarget(nodeId, nodes), [nodeId, nodes])
+  const browseTitle = browseTarget.isOffline
+    ? t('modals.dirPicker.nodeOfflineTooltip', { nodeId: browseTarget.nodeId })
+    : browseTarget.isUnknown
+      ? t('modals.dirPicker.nodeUnknownTooltip', { nodeId: browseTarget.nodeId })
+      : t('composer.env.browseCwdAria')
 
   const nodeOptions = useMemo(
     () =>
@@ -73,7 +87,27 @@ export function ComposerEnvFields({
           onChange={(e) => onCwdChange(e.target.value)}
           onKeyDown={onCwdKeyDown}
         />
+        <IconButton
+          size="sm"
+          variant="secondary"
+          icon="folder-open"
+          className="composer-env-cwd-browse"
+          label={t('composer.env.browseCwdAria')}
+          title={browseTitle}
+          disabled={disabled || !browseTarget.canBrowse}
+          onClick={() => setPickerOpen(true)}
+        />
       </span>
+      <DirectoryPickerModal
+        open={pickerOpen}
+        nodeId={nodeId}
+        initialPath={cwd}
+        onClose={() => setPickerOpen(false)}
+        onSelect={(dir) => {
+          setPickerOpen(false)
+          onCwdChange(dir)
+        }}
+      />
     </>
   )
 }

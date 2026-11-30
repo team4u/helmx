@@ -92,7 +92,7 @@ test('node-connect: loopback detection, listen summary formatting, and default U
 })
 
 test('core-ops/nodes: declarative NODE_CORE_OPERATIONS specs stay structurally valid and security-compliant', { timeout: 60_000 }, () => {
-  assert.equal(NODE_CORE_OPERATIONS.length, 10)
+  assert.equal(NODE_CORE_OPERATIONS.length, 11)
 
   const seenKeys = new Set<string>()
   const seenHttpRoutes = new Set<string>()
@@ -117,4 +117,10 @@ test('core-ops/nodes: declarative NODE_CORE_OPERATIONS specs stay structurally v
   assert.equal(issue.http.status, 201)
   assert.equal(issue.http.redactResponse, false)
   assert.deepEqual(issue.http.responseHeaders, { 'cache-control': 'no-store' })
+
+  const dirs = NODE_CORE_OPERATIONS.find((op) => op.key === 'nodes.dirs')
+  assert.ok(dirs)
+  assert.equal(dirs.action, false)
+  assert.equal(dirs.http.method, 'GET')
+  assert.equal(dirs.http.path, '/api/nodes/:id/dirs')
 })

@@ -480,6 +480,11 @@
   position: relative;
   display: inline-flex;
   align-items: center;
+  gap: 4px;
+}
+
+.composer-env-cwd-browse {
+  flex-shrink: 0;
 }
 
 .composer-env-cwd-icon {
