@@ -687,4 +687,236 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     assert.equal(recoveredProfile.effectiveModelRef, 'tier/plain')
     assert.equal(recoveredProfile.stateChangeSeq, profileSeq)
   })
+
+  it('tier/model alignment, runtime model switches, and metadata PATCH preserve updatedAt without polluting trigger routing', { timeout: 60_000 }, async (t) => {
+    const { kernel, core } = await openFixture(t)
+    const store = (kernel as unknown as {
+      store: { getConv(id: number): Record<string, unknown> | undefined; upsertConv(meta: Record<string, unknown>): void }
+    }).store
+
+    let tierListeners: Array<() => void> = []
+    let mediumSupported = true
+    const buildDynamicProvider = () => {
+      const dynCore = createFauxCore({
+        provider: 'dyn-cap',
+        models: [{ id: 'glm-like', name: 'GLM Like' }],
+      })
+      const dynProvider = createProvider({
+        id: dynCore.provider,
+        auth: { apiKey: { name: 'Dyn', resolve: async () => ({ auth: {} }) } },
+        models: dynCore.models.map((m) => ({
+          ...m,
+          reasoning: true,
+          thinkingLevelMap: {
+            off: null,
+            minimal: 'minimal',
+            low: 'low',
+            medium: mediumSupported ? 'medium' : null,
+            high: 'high',
+            xhigh: null,
+            max: null,
+          },
+        })),
+        api: {
+          stream: dynCore.stream as never,
+          streamSimple: dynCore.streamSimple as never,
+          fetchDeferred: dynCore.fetchDeferred as never,
+          cancelDeferred: dynCore.cancelDeferred as never,
+        },
+      })
+      return { dynProvider }
+    }
+
+    const models = (kernel.models as unknown as { models: ReturnType<typeof createModels> }).models
+    models.setProvider(buildDynamicProvider().dynProvider)
+
+    await kernel.plugins.register({
+      id: 'test:mutable-tiers',
+      definePlugin(ctx) {
+        ctx.provide<ModelTiersCapability>('helmx.model-tiers', {
+          getTiers: () => ({
+            fast: { model: 'faux/base', thinkingLevel: 'low' },
+          }),
+          onChanged: (listener) => {
+            tierListeners.push(listener)
+            return () => {
+              tierListeners = tierListeners.filter((fn) => fn !== listener)
+            }
+          },
+        })
+      },
+    })
+
+    await kernel.models.setDefaultModel('dyn-cap/glm-like', 'medium')
+    const oldConv = await kernel.conversations.createConversation({
+      title: 'old-glm-thread',
+      profileId: 'assistant',
+    })
+    assert.equal(oldConv.thinkingLevel, 'medium')
+
+    const recentConv = await kernel.conversations.createConversation({
+      title: 'recent-assistant-thread',
+      profileId: 'assistant',
+      model: 'faux/base',
+    })
+
+    // Stamp deterministic historical updatedAt timestamps (oldConv=1_000, recentConv=5_000, #1=500).
+    store.upsertConv({ ...store.getConv(1)!, updatedAt: 500 })
+    store.upsertConv({ ...store.getConv(oldConv.id)!, updatedAt: 1_000 })
+    store.upsertConv({ ...store.getConv(recentConv.id)!, updatedAt: 5_000 })
+
+    // Simulate upstream catalog updating thinkingLevelMap (`medium: null` -> clamps to `high`), followed by a tier edit.
+    mediumSupported = false
+    models.setProvider(buildDynamicProvider().dynProvider)
+    const seqBeforeAlign = kernel.conversations.getConversation(oldConv.id).stateChangeSeq
+    for (const notify of tierListeners) notify()
+    await waitFor(() => kernel.conversations.getConversation(oldConv.id).thinkingLevel === 'high')
+
+    const afterTierAlign = kernel.conversations.getConversation(oldConv.id)
+    assert.equal(afterTierAlign.thinkingLevel, 'high')
+    assert.ok(afterTierAlign.stateChangeSeq > seqBeforeAlign, 'alignment must still advance stateChangeSeq')
+    assert.equal(afterTierAlign.updatedAt, 1_000, 'background/tier alignment must not overwrite historical updatedAt')
+    assert.equal(
+      await kernel.triggers.resolveDefaultTriggerTarget(),
+      recentConv.id,
+      'default trigger target must remain the genuinely most recent assistant conversation',
+    )
+
+    // Profile cascade alignment, runtime model override/restore, and metadata/config PATCHes also preserve updatedAt.
+    await kernel.services.profiles.save({ id: 'assistant', name: 'Assistant', thinkingLevel: 'low' })
+    await kernel.conversations.alignProfileConversations('assistant')
+    assert.equal(kernel.conversations.getConversation(oldConv.id).thinkingLevel, 'low')
+    assert.equal(kernel.conversations.getConversation(oldConv.id).updatedAt, 1_000)
+
+    await kernel.conversations.setConversationRuntimeModel(oldConv.id, { model: 'faux/alt', thinkingLevel: 'high' })
+    assert.equal(kernel.conversations.getConversation(oldConv.id).updatedAt, 1_000)
+    await kernel.conversations.setConversationRuntimeModel(oldConv.id, null)
+    assert.equal(kernel.conversations.getConversation(oldConv.id).updatedAt, 1_000)
+
+    await kernel.conversations.updateConversation(oldConv.id, { unread: false, pinned: true })
+    await kernel.conversations.updateConversation(oldConv.id, { tags: ['helmx:archived'] })
+    await kernel.conversations.updateConversation(oldConv.id, { tags: [], title: 'tidied-old-thread' })
+    await kernel.conversations.updateConversation(oldConv.id, { model: 'faux/base', thinkingLevel: 'low' })
+    assert.equal(kernel.conversations.getConversation(oldConv.id).updatedAt, 1_000)
+
+    // Genuine turn execution advances updatedAt.
+    core.setResponses([fauxAssistantMessage('real turn reply')])
+    await kernel.conversations.submitInput(oldConv.id, 'hello again')
+    await kernel.conversations.waitForIdle(oldConv.id)
+    assert.ok(kernel.conversations.getConversation(oldConv.id).updatedAt > 5_000)
+  })
+
+  it('cold restart defers alignment for unmounted plugin providers without ping-ponging stateChangeSeq or superseding pending AskDoc', { timeout: 60_000 }, async (t) => {
+    let activeKernel: KernelRuntime | undefined
+    const dir = await registerClosableTempDir(t, 'helmx-cold-provider-align-', async () => {
+      await activeKernel?.close()
+    })
+
+    const registerClampingGatewayPlugin = async (kernel: KernelRuntime) => {
+      const core = createFauxCore({
+        provider: 'dyn-magpie',
+        models: [{ id: 'glm-5.4', name: 'GLM 5.4' }],
+      })
+      const provider = createProvider({
+        id: core.provider,
+        auth: { apiKey: { name: 'Magpie', resolve: async () => ({ auth: {} }) } },
+        models: core.models.map((m) => ({
+          ...m,
+          reasoning: true,
+          thinkingLevelMap: {
+            off: null,
+            minimal: 'minimal',
+            low: 'low',
+            medium: null,
+            high: 'high',
+            xhigh: null,
+            max: null,
+          },
+        })),
+        api: {
+          stream: core.stream as never,
+          streamSimple: core.streamSimple as never,
+          fetchDeferred: core.fetchDeferred as never,
+          cancelDeferred: core.cancelDeferred as never,
+        },
+      })
+      await kernel.plugins.register({
+        id: 'test:dyn-magpie',
+        definePlugin(ctx) {
+          ctx.provider(provider)
+        },
+      })
+    }
+
+    const kernel1 = await KernelRuntime.open({
+      dataDir: dir,
+      cwd: dir,
+      autoResume: false,
+      nodeJoinGraceMs: 0,
+      externalSkillRoots: [],
+    })
+    activeKernel = kernel1
+    await registerClampingGatewayPlugin(kernel1)
+    await kernel1.start()
+    await kernel1.models.setDefaultModel('dyn-magpie/glm-5.4', 'medium')
+
+    const conv = await kernel1.conversations.createConversation({ title: 'clamped-conv' })
+    assert.equal(conv.model, 'dyn-magpie/glm-5.4')
+    assert.equal(conv.thinkingLevel, 'high', 'medium clamps upward to high on dyn-magpie/glm-5.4')
+
+    const store1 = (kernel1 as unknown as {
+      store: { getConv(id: number): Record<string, unknown> | undefined; upsertConv(meta: Record<string, unknown>): void }
+    }).store
+    store1.upsertConv({ ...store1.getConv(conv.id)!, updatedAt: 2_000 })
+
+    // Open a watermarked pending AskDoc before restart (must survive two-phase cold restart without false supersede).
+    const declaredSeq = kernel1.conversations.getConversation(conv.id).stateChangeSeq
+    let askUpserted = false
+    const unsub1 = kernel1.events.subscribe((frame) => {
+      if (frame.event.type === 'ask.upsert' && 'ask' in frame.event && frame.event.ask.conversationId === conv.id) {
+        askUpserted = true
+      }
+    })
+    const pendingAskPromise = kernel1.asks.createAsk({
+      id: 'ask-across-provider-boot',
+      conversationId: conv.id,
+      ownerPluginId: 'test:dyn-magpie',
+      title: 'Approve deployment?',
+      expectedStateSeq: declaredSeq,
+      fields: [{ name: 'confirm', label: 'Confirm', type: 'confirm' }],
+    })
+    void pendingAskPromise.catch(() => {})
+    await waitFor(() => askUpserted)
+    unsub1()
+
+    // Re-stamp updatedAt after AskDoc creation bump so we also verify cold restart leaves updatedAt untouched.
+    store1.upsertConv({ ...store1.getConv(conv.id)!, updatedAt: 2_000 })
+    const seqBeforeRestart = kernel1.conversations.getConversation(conv.id).stateChangeSeq
+    await kernel1.close()
+    activeKernel = undefined
+
+    // Two-phase Hub boot: open(autoResume: false) runs recovery BEFORE plugins register, then plugins mount in start().
+    const kernel2 = await KernelRuntime.open({
+      dataDir: dir,
+      cwd: dir,
+      autoResume: false,
+      nodeJoinGraceMs: 0,
+      externalSkillRoots: [],
+    })
+    activeKernel = kernel2
+    await registerClampingGatewayPlugin(kernel2)
+    await kernel2.start()
+
+    const recovered = kernel2.conversations.getConversation(conv.id)
+    assert.equal(recovered.thinkingLevel, 'high')
+    assert.equal(recovered.updatedAt, 2_000, 'cold restart must not overwrite historical updatedAt')
+    assert.equal(
+      recovered.stateChangeSeq,
+      seqBeforeRestart,
+      'cold restart must not ping-pong high -> medium -> high or bump stateChangeSeq',
+    )
+
+    const settledAsk = await kernel2.asks.answerAsk('ask-across-provider-boot', { confirm: 'true' }, declaredSeq)
+    assert.equal(settledAsk.status, 'answered', 'pending AskDoc must remain answerable instead of falsely superseded')
+  })
 })

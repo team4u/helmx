@@ -508,7 +508,7 @@ export class RuntimeAgentSpawn {
       bindChildToolCall: (childId, parentToolCallId) => {
         const meta = this.deps.store.getConv(childId)
         if (meta === undefined || meta.parentToolCallId === parentToolCallId) return
-        this.deps.store.upsertConv({ ...meta, parentToolCallId, updatedAt: Date.now() })
+        this.deps.store.upsertConv({ ...meta, parentToolCallId })
         if (!this.deps.store.isDeleted(childId)) {
           this.deps.events.publish('conversation.upsert', this.deps.conversations.withOwnership(this.deps.tracker.summaryOf(childId)))
         }

@@ -310,6 +310,8 @@ export class ConversationLifecycleService {
       guard === undefined && hasPendingAsks && isReadPinOnlyPatch
         ? latest.stateChangeSeq
         : latest.stateChangeSeq + 1
+    // Preserve `latest.updatedAt`: configuration/metadata PATCHes (`unread`, `pinned`, `tags`, `title`, model/cwd
+    // pre-selection) advance `stateChangeSeq` per CAS rules, while `updatedAt` tracks genuine conversation/turn activity.
     const updated: ConvMeta = {
       ...latest,
       ...(patch.title !== undefined ? { title: patch.title } : {}),
@@ -324,7 +326,6 @@ export class ConversationLifecycleService {
       ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
       ...(patch.unread !== undefined ? { unread: patch.unread } : {}),
       stateChangeSeq: nextStateChangeSeq,
-      updatedAt: Date.now(),
     }
     this.host.store.upsertConv(updated)
     if (patch.nodeId !== undefined || patch.cwd !== undefined) {
@@ -383,7 +384,6 @@ export class ConversationLifecycleService {
         ...latest,
         model: effectiveDetails?.canonicalRef ?? '',
         thinkingLevel: nextThinking ?? '',
-        updatedAt: Date.now(),
       })
       this.host.tracker.scheduleContextUsageRefresh(id)
       const summary = this.host.withOwnership(this.host.tracker.summaryOf(id))
@@ -471,7 +471,6 @@ export class ConversationLifecycleService {
       ...latest,
       model: resolved.canonicalRef,
       thinkingLevel: nextThinking ?? '',
-      updatedAt: Date.now(),
     })
     this.host.tracker.scheduleContextUsageRefresh(id)
     const summary = this.host.withOwnership(this.host.tracker.summaryOf(id))

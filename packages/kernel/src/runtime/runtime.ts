@@ -332,6 +332,9 @@ export class KernelRuntime {
       store: this.store,
       tracker: this.svc.tracker,
       conversations: this.conversations,
+      hasProvider: (provider) =>
+        typeof this.models.models.getProvider !== 'function' ||
+        this.models.models.getProvider(provider) !== undefined,
       cwd: this.init.cwd,
     })
     await this.svc.asks.supersedeOrphanedByOwner(ASK_USER_OWNER_ID)

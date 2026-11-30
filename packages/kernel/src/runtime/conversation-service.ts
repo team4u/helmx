@@ -207,7 +207,9 @@ export class ConversationService {
       models: this.o.models,
       assertModelEnabled: this.o.assertModelEnabled,
       isClosed: this.o.isClosed,
-      alignConversationModel: (id) => this.alignConversationModel(id),
+      alignConversationModel: async (id) => {
+        await this.alignConversationModel(id)
+      },
       hasRuntimeModelOverride: (id) => this.runtimeModelOverrides.has(id),
       clearRuntimeModelOverride: (id) => {
         this.runtimeModelOverrides.delete(id)
@@ -542,8 +544,9 @@ export class ConversationService {
     id: number,
     emitEvent = false,
     profileCache?: Map<string, Promise<Profile | undefined>>,
-  ): Promise<void> {
-    return this.profileAlignment.alignConversationModel(id, emitEvent, profileCache)
+    options?: { deferUnregisteredProvider?: boolean },
+  ): Promise<{ deferredProvider?: boolean }> {
+    return this.profileAlignment.alignConversationModel(id, emitEvent, profileCache, options)
   }
 
   async alignAllConversations(): Promise<void> {
@@ -841,7 +844,8 @@ export class ConversationService {
       {
         storage: this.o.storage,
         store: this.store,
-        alignConversationModel: (id, emitEvent, profileCache) => this.alignConversationModel(id, emitEvent, profileCache),
+        alignConversationModel: (id, emitEvent, profileCache, options) =>
+          this.alignConversationModel(id, emitEvent, profileCache, options),
         tracker: this.tracker,
       },
       onMissingMirror,

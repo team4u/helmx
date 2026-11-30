@@ -22,7 +22,8 @@ export interface ConversationRecoveryHost {
     id: number,
     emitEvent: boolean,
     profileCache?: Map<string, Promise<Profile | undefined>>,
-  ) => Promise<void>
+    options?: { deferUnregisteredProvider?: boolean },
+  ) => Promise<{ deferredProvider?: boolean } | void>
   readonly tracker: Pick<ConversationTracker, 'observe'>
 }
 
@@ -42,7 +43,12 @@ export async function recoverConversations(
         await onMissingMirror(id, record.parent?.conversationId)
       }
       try {
-        await host.alignConversationModel(id, false, batchProfiles)
+        const aligned = await host.alignConversationModel(id, false, batchProfiles, {
+          deferUnregisteredProvider: true,
+        })
+        if (aligned?.deferredProvider === true) {
+          deferredTierAlignment = true
+        }
       } catch (err) {
         if (!(err instanceof HelmxError && err.code === 'model_tier_not_found')) throw err
         deferredTierAlignment = true

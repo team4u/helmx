@@ -160,21 +160,37 @@ export class ConversationProfileService {
     id: number,
     emitEvent = false,
     profileCache?: Map<string, Promise<Profile | undefined>>,
-  ): Promise<void> {
+    options?: { deferUnregisteredProvider?: boolean },
+  ): Promise<{ deferredProvider?: boolean }> {
     const batchProfiles = profileCache ?? new Map<string, Promise<Profile | undefined>>()
-    await this.withConversationChange(id, async () => {
-      if (this.host.hasRuntimeModelOverride?.(id) === true) return
+    return this.withConversationChange(id, async () => {
+      if (this.host.hasRuntimeModelOverride?.(id) === true) return {}
       const meta = this.host.store.getConv(id)
-      if (!meta) return
+      if (!meta) return {}
       const resolved = await this.resolveEffectiveModelDetails(meta.modelOverride, meta.profileId, batchProfiles)
       const nextEffectiveModelRef = resolved?.rawRef?.startsWith('tier/') ? resolved.rawRef : undefined
       const prevEffectiveModelRef = this.host.getEffectiveModelRef?.(id)
       const effectiveRefChanged = prevEffectiveModelRef !== nextEffectiveModelRef
       const effective = resolved?.canonicalRef
       const ref = resolved ? { provider: resolved.provider, modelId: resolved.modelId } : undefined
+      // Cold-boot recovery runs before plugin runtime providers mount: defer aligning conversations whose target
+      // provider is not registered yet so capability clamps (`thinkingLevelMap`) do not ping-pong un-clamped -> re-clamped
+      // across startup or falsely advance `stateChangeSeq` past pending AskDoc CAS watermarks.
+      const currentModels = this.host.models()
+      if (
+        options?.deferUnregisteredProvider === true &&
+        ref !== undefined &&
+        typeof currentModels.getProvider === 'function' &&
+        currentModels.getProvider(ref.provider) === undefined
+      ) {
+        if (effectiveRefChanged) {
+          this.host.setEffectiveModelRef?.(id, nextEffectiveModelRef)
+        }
+        return { deferredProvider: true }
+      }
       // Also persist the clamped result of an explicit override; otherwise SDK/summary converge while the mirror keeps
       // the raw override, causing the next alignment pass to still see "effective != override".
-      const clampedOverride = clampThinkingLevelForModel(this.host.models(), ref, meta.thinkingLevelOverride)
+      const clampedOverride = clampThinkingLevelForModel(currentModels, ref, meta.thinkingLevelOverride)
       const thinking = await this.resolveEffectiveThinkingLevel(
         clampedOverride,
         meta.profileId,
@@ -198,26 +214,28 @@ export class ConversationProfileService {
         meta.model !== (effective ?? '') ||
         meta.thinkingLevel !== (thinking ?? '') ||
         meta.thinkingLevelOverride !== clampedOverride
-      if (!metaChanged && !effectiveRefChanged) return
+      if (!metaChanged && !effectiveRefChanged) return {}
       if (effectiveRefChanged) {
         this.host.setEffectiveModelRef?.(id, nextEffectiveModelRef)
       }
       if (metaChanged) {
         const latest = this.host.store.getConv(id)
-        if (!latest) return
+        if (!latest) return {}
+        // Preserve `latest.updatedAt`: model/thinking inheritance alignment is non-activity maintenance and must not
+        // pollute conversation recency ordering or hijack default trigger routing.
         this.host.store.upsertConv({
           ...latest,
           model: effective ?? '',
           thinkingLevel: thinking ?? '',
           thinkingLevelOverride: clampedOverride,
           stateChangeSeq: latest.stateChangeSeq + 1,
-          updatedAt: Date.now(),
         })
         // Effective model changes also change context window/thresholds: trigger usage recalculation (deduplicated;
         // covers forks and profile cascade refreshes, while initial observe uses adoptInitial as backstop).
         this.host.scheduleContextUsageRefresh?.(id)
       }
       if (emitEvent) this.host.events.publish('conversation.upsert', this.host.summaryWithOwnership(id))
+      return {}
     })
   }
 

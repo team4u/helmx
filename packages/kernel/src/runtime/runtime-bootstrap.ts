@@ -293,6 +293,7 @@ export async function ensureInitialConversation(deps: {
     ): Promise<string | undefined>
     resolveEffectiveModelDetails(modelOverride?: string, profileId?: string): Promise<ResolvedModelRef | undefined>
   }
+  hasProvider?: (provider: string) => boolean
   cwd: string
 }): Promise<boolean> {
   let deferredTierAlignment = false
@@ -308,6 +309,9 @@ export async function ensureInitialConversation(deps: {
   }
   const effective = resolved?.canonicalRef
   const modelRef = resolved ? { provider: resolved.provider, modelId: resolved.modelId } : undefined
+  if (modelRef !== undefined && deps.hasProvider?.(modelRef.provider) === false) {
+    deferredTierAlignment = true
+  }
   const thinking = await deps.conversations.resolveEffectiveThinkingLevel(
     undefined,
     'assistant',
