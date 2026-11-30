@@ -1823,14 +1823,16 @@ test('artifacts permission error is not disguised as missing file (non-ENOENT st
   const handler = createHubHandler(kernel)
   if (process.platform === 'win32') {
     // `chmod` is a no-op for Node reads on Windows (mode 0o000 only toggles the read-only attribute), so inject a
-    // real non-ENOENT OS read failure instead: the stored file is replaced by a directory (`readFile` -> EISDIR).
-    // The contract under test is unchanged: only ENOENT maps to 404; any other read error stays a 500.
+    // real non-ENOENT read failure instead: the stored file is replaced by a directory. Opening a directory with
+    // O_RDONLY succeeds on Windows, so the read is stopped by the regular-file safety gate (`fstat` -> 500
+    // artifact_path_illegal) rather than by an OS error. The contract under test is unchanged: only ENOENT maps
+    // to 404; any other read failure stays a 500 and is never disguised as a missing file.
     await rm(target)
     await mkdir(target)
     try {
       const res = await call(handler, 'GET', `/api/artifacts/${meta.id}/content`)
       assert.equal(res.status, 500)
-      assert.equal(res.body.error.code, 'internal_error')
+      assert.equal(res.body.error.code, 'artifact_path_illegal')
       assert.ok(!res.text.includes('artifact_file_missing'))
     } finally {
       await rm(target, { recursive: true, force: true })
