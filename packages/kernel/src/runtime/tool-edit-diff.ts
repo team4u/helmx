@@ -29,9 +29,25 @@ import {
   TOOL_DIFF_MAX_ROW_CHARS,
   TOOL_DIFF_MAX_ROWS,
   TOOL_DIFF_MAX_TEXT_CHARS,
+  TOOL_PRESENTATION_META_MAX_BYTES,
   type ToolDiffRow,
   type ToolEditDiff,
 } from '@helmx/protocol'
+
+export interface EditDiffDetailsEnvelope {
+  path: string
+  nodeId: string
+  artifactId?: string
+  /** Reserve worst-case UTF-8 JSON byte budget for an `artifactId` generated after diffing. */
+  reserveArtifactIdBytes?: number
+}
+
+export interface ComputeEditDiffOptions {
+  /** Maximum UTF-8 JSON byte size for the serialized `EditToolResult` `details` object (defaults to `TOOL_PRESENTATION_META_MAX_BYTES`). */
+  maxDetailsBytes?: number
+  /** Enclosing `EditToolResult` envelope fields counted toward `maxDetailsBytes`. */
+  detailsEnvelope?: EditDiffDetailsEnvelope
+}
 
 /** Context lines retained before and after edited spans. */
 const EDIT_CONTEXT_LINES = 3
@@ -348,13 +364,57 @@ function toToolDiffRow(entry: SkeletonRow, text: string): ToolDiffRow {
   }
 }
 
-/** Enforce the display budgets across merged diff windows: rows, per-row chars, cumulative chars; any cut sets `truncated`. */
+function utf8JsonBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8')
+}
+
+/** Surrogate-safe binary search for the longest prefix whose serialized row fits within `maxRowBytes`. */
+function truncateRowToJsonBytes(
+  entry: SkeletonRow,
+  text: string,
+  maxRowBytes: number,
+): { text: string; truncated: boolean } | undefined {
+  if (utf8JsonBytes(toToolDiffRow(entry, '')) > maxRowBytes) return undefined
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    let cut = mid
+    if (cut > lo && cut < text.length) {
+      const code = text.charCodeAt(cut - 1)
+      if (code >= 0xd800 && code <= 0xdbff) cut -= 1
+    }
+    if (cut <= lo) {
+      if (lo + 2 <= hi) cut = lo + 2
+      else break
+    }
+    if (utf8JsonBytes(toToolDiffRow(entry, text.slice(0, cut))) <= maxRowBytes) {
+      lo = cut
+    } else {
+      hi = cut - 1
+    }
+  }
+  let finalCut = lo
+  if (finalCut > 0 && finalCut < text.length) {
+    const prev = text.charCodeAt(finalCut - 1)
+    if (prev >= 0xd800 && prev <= 0xdbff) finalCut -= 1
+  }
+  return { text: text.slice(0, finalCut), truncated: finalCut < text.length }
+}
+
+/** Enforce the display budgets across merged diff windows: rows, per-row chars, cumulative chars, and full JSON UTF-8 bytes; any cut sets `truncated`. */
 function renderMultiWindowRows(
   windows: ReadonlyArray<{ window: MergedDiffWindow; slice: RedactedWindowSlice }>,
+  maxRowsContentBytes: number,
 ): { rows: ToolDiffRow[]; truncated: boolean } {
   const rows: ToolDiffRow[] = []
   let usedChars = 0
+  let usedRowJsonBytes = 0
   let truncated = false
+  if (maxRowsContentBytes < 0) {
+    const hasRows = windows.some(({ window }) => trimUnchangedContext(window.skeleton.rows).length > 0)
+    return { rows, truncated: hasRows || windows.some(({ window }) => window.skeleton.budgetExceeded) }
+  }
   for (const { window, slice } of windows) {
     if (window.skeleton.budgetExceeded) truncated = true
     for (const entry of trimUnchangedContext(window.skeleton.rows)) {
@@ -367,9 +427,23 @@ function renderMultiWindowRows(
         truncated = true
         return { rows, truncated }
       }
+      const toolRow = toToolDiffRow(entry, row.text)
+      const separatorBytes = rows.length === 0 ? 0 : 1
+      const rowBytes = utf8JsonBytes(toolRow)
+      if (usedRowJsonBytes + separatorBytes + rowBytes > maxRowsContentBytes) {
+        if (rows.length === 0) {
+          const fitted = truncateRowToJsonBytes(entry, row.text, maxRowsContentBytes)
+          if (fitted !== undefined && fitted.text.length > 0) {
+            rows.push(toToolDiffRow(entry, fitted.text))
+          }
+        }
+        truncated = true
+        return { rows, truncated }
+      }
+      usedRowJsonBytes += separatorBytes + rowBytes
       usedChars += row.text.length
       truncated = truncated || row.truncated
-      rows.push(toToolDiffRow(entry, row.text))
+      rows.push(toolRow)
     }
   }
   return { rows, truncated }
@@ -441,6 +515,7 @@ export function computeMultiEditDiff(
   updated: string,
   spans: ReadonlyArray<EditReplacedSpan>,
   redact: (text: string) => string,
+  options?: ComputeEditDiffOptions,
 ): ToolEditDiff {
   if (spans.length === 0) {
     throw new Error('Edit diff precondition failed: spans must not be empty')
@@ -494,6 +569,23 @@ export function computeMultiEditDiff(
   if (countLines(redOriginal) !== totalLines || countLines(redUpdated) !== countLines(updated)) {
     return { rows: [], ...counts, truncated: true }
   }
+  const maxDetailsBytes = options?.maxDetailsBytes ?? TOOL_PRESENTATION_META_MAX_BYTES
+  const envelope = options?.detailsEnvelope
+  // Compute worst-case serialized envelope overhead (`truncated: false` is 1 byte larger than `true`)
+  // so remaining budget tracks real UTF-8 JSON bytes including escapes and multi-byte chars.
+  const baseDetails = {
+    path: envelope ? redact(envelope.path) : '',
+    nodeId: envelope ? redact(envelope.nodeId) : '',
+    replaced: true as const,
+    diff: {
+      rows: [] as ToolDiffRow[],
+      ...counts,
+      truncated: false,
+    },
+    ...(envelope?.artifactId !== undefined ? { artifactId: redact(envelope.artifactId) } : {}),
+  }
+  const reservedArtifactBytes = envelope?.reserveArtifactIdBytes ?? 0
+  const maxRowsContentBytes = maxDetailsBytes - (utf8JsonBytes(baseDetails) + reservedArtifactBytes)
   const redOldLines = splitLineTexts(redOriginal)
   const redNewLines = splitLineTexts(redUpdated)
   const rendered = renderMultiWindowRows(
@@ -501,6 +593,7 @@ export function computeMultiEditDiff(
       window: w,
       slice: sliceRedactedWindow(redOldLines, redNewLines, w),
     })),
+    maxRowsContentBytes,
   )
   return { rows: rendered.rows, ...counts, truncated: rendered.truncated }
 }

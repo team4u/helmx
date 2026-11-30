@@ -54,10 +54,19 @@ export interface ShellRunResult {
   output: string
   timedOut: boolean
   signal: string | null
+  /** Underlying execution error code when `shell.exec` returned an error (`'timeout' | 'aborted' | 'unknown' | 'node_draining' | ...`). */
+  errorCode?: string
   /** Actual execution node (resolved from explicit arg/conversation binding; echoed in bash structured output, outside protocol response). */
   nodeId?: string
   /** Actual starting working directory (post-`normalizePathForTarget`, with win32 paths converted). */
   cwd?: string
+}
+
+/** Bound inline diagnostic notes appended after 50 KiB / 2000-line tails so `pi-durable` outputLimits never slice off footers. */
+function boundInlineNoteText(text: string, maxChars = 512): string {
+  const singleLine = text.replace(/[\r\n]+/g, ' ').trim()
+  if (singleLine.length <= maxChars) return singleLine
+  return `${singleLine.slice(0, Math.max(0, maxChars - 3))}...`
 }
 
 /** Validate `timeoutMs`: positive finite integer <= cap; fails loudly without silent coercion. */
@@ -390,7 +399,7 @@ async function persistShellSpillToArtifact(
 ): Promise<string> {
   const readR = await readSpillFileBounded(shell, spillPath)
   if (!readR.ok) {
-    return `\n[Note: failed to collect spilled command output (${redactAll(readR.error)})]`
+    return `\n[Note: failed to collect spilled command output (${boundInlineNoteText(redactAll(readR.error))})]`
   }
   const redactedFull = redactAll(readR.text)
   const capNote = readR.capped
@@ -501,46 +510,53 @@ export async function runShell(
       },
       contextWithSignal(options.signal),
     )
-    if (!result.ok && result.error.code === 'unknown') {
-      // Remote disconnect: command already started and outcome is unknown (`error.code === 'unknown'`); never retry.
-      return withTarget({
-        ok: false,
-        exitCode: null,
-        output: redactAll(combined + (combined === '' ? '' : '\n') + `[shell unknown: ${result.error.message}]`),
-        timedOut: false,
-        signal: null,
-      })
-    }
+    const errorCode: string | undefined = !result.ok ? (result.error.code as string) : undefined
+    const timedOut = !result.ok && errorCode === 'timeout'
+    const aborted = !result.ok && errorCode === 'aborted'
+    const exitCode = result.ok ? result.value.exitCode : null
+    const rawSignal = result.ok
+      ? (result.value as { signal?: string | null }).signal
+      : (result.error as { signal?: string | null }).signal
+    const signal = typeof rawSignal === 'string' && rawSignal !== '' ? rawSignal : null
+    const statusTag = !result.ok
+      ? aborted
+        ? 'aborted'
+        : timedOut
+          ? `timeout after ${timeoutMs}ms`
+          : errorCode!
+      : undefined
+
     if (exceeded) {
       const limit = options.onOutputChunk !== undefined ? aggregateLimit : maxOutputBytes
       const streamNote =
         options.onOutputChunk !== undefined
           ? ' (streaming mode: all chunks were already pushed; only terminal diagnostic aggregation exceeded the cap)'
           : ''
+      const overflowMsg =
+        `output_limit_exceeded: output exceeded ${limit}-byte aggregation cap and aggregation was aborted.${streamNote} ` +
+        'Redirect output to a file and read it paginated with read_artifact/read, or narrow the command output.'
+      const statusSuffix =
+        !result.ok && statusTag !== undefined ? `\n[shell ${statusTag}: ${result.error.message}]` : ''
       return withTarget({
         ok: false,
-        exitCode: null,
-        output: redactAll(
-          `output_limit_exceeded: output exceeded ${limit}-byte aggregation cap and aggregation was aborted.${streamNote} ` +
-            'Redirect output to a file and read it paginated with read_artifact/read, or narrow the command output.',
-        ),
-        timedOut: false,
-        signal: null,
+        exitCode,
+        output: redactAll(`${overflowMsg}${statusSuffix}`),
+        timedOut,
+        signal,
+        ...(errorCode !== undefined ? { errorCode } : {}),
       })
     }
     if (!result.ok) {
-      const error = result.error
-      const timedOut = error.code === 'timeout'
-      const aborted = error.code === 'aborted'
-      const label = aborted ? 'aborted' : timedOut ? `timeout after ${timeoutMs}ms` : error.code
+      // Preserve explicit errorCode & unknown disconnect semantics without discarding aggregated partial output.
       return withTarget({
         ok: false,
         exitCode: null,
         output: redactAll(
-          combined + (combined === '' ? '' : '\n') + `[shell ${label}: ${error.message}]`,
+          combined + (combined === '' ? '' : '\n') + `[shell ${statusTag}: ${result.error.message}]`,
         ),
         timedOut,
-        signal: null,
+        signal,
+        ...(errorCode !== undefined ? { errorCode } : {}),
       })
     }
     return withTarget({
@@ -548,7 +564,7 @@ export async function runShell(
       exitCode: result.value.exitCode,
       output: redactAll(combined),
       timedOut: false,
-      signal: null,
+      signal,
     })
   } finally {
     if (ephemeralEnv !== undefined) {
@@ -611,6 +627,13 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
     description:
       'Run a shell command in conversation cwd on the bound node (default 120s, max 1800s). Run long commands in the foreground with a higher timeoutMs rather than detaching to the background and polling with sleep/tail across tool calls. Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact).',
     parameters: bashParameters,
+    // Reserve footer headroom above bash's 50 KiB / 2000-line rolling tail so pi-durable retains
+    // `[Output truncated ...]`, `[Artifact] id=...`, and bounded `[shell ...]` status lines intact.
+    outputLimits: {
+      maxBytes: BASH_TAIL_MAX_BYTES + 8192,
+      maxLines: BASH_TAIL_MAX_LINES + 64,
+      retain: 'tail',
+    },
     structuredOutputSchema: {
       type: 'object',
       properties: {
@@ -722,7 +745,8 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
               : error.code === 'timeout'
                 ? `[shell timeout after ${timeoutMs}ms: ${error.message}]`
                 : `[shell ${error.code}: ${error.message}]`
-          bodyText = bodyText === '' ? redactAll(statusLine) : `${bodyText}\n${redactAll(statusLine)}`
+          const boundedStatus = boundInlineNoteText(redactAll(statusLine))
+          bodyText = bodyText === '' ? boundedStatus : `${bodyText}\n${boundedStatus}`
         }
 
         let artifactNote = ''

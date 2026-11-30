@@ -229,4 +229,69 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }
   })
+
+  it('mode preserve keeps existing file permissions and uses OS umask for new files, while default stays 0600', { timeout: 60_000 }, async () => {
+    const dir = makeTempDir()
+    try {
+      const existing = join(dir, 'script.sh')
+      await fsp.writeFile(existing, '#!/bin/sh\necho old\n', { mode: 0o755 })
+      if (isPosix) {
+        await fsp.chmod(existing, 0o755)
+      }
+      await atomicWriteFile(existing, '#!/bin/sh\necho new\n', { mode: 'preserve' })
+      assert.equal(await fsp.readFile(existing, 'utf8'), '#!/bin/sh\necho new\n')
+      if (isPosix) {
+        const mode = (await fsp.stat(existing)).mode & 0o777
+        assert.equal(mode, 0o755, `preserve mode must retain 0755, got ${mode.toString(8)}`)
+      }
+
+      const freshDefault = join(dir, 'secret.json')
+      await atomicWriteFile(freshDefault, '{"k":"v"}')
+      if (isPosix) {
+        const mode = (await fsp.stat(freshDefault)).mode & 0o777
+        assert.equal(mode, 0o600, `default mode must remain 0600, got ${mode.toString(8)}`)
+      }
+
+      const freshWorkspace = join(dir, 'workspace-new.txt')
+      const probe = join(dir, 'umask-probe.txt')
+      await fsp.writeFile(probe, 'x', { mode: 0o666 })
+      await atomicWriteFile(freshWorkspace, 'hello', { mode: 'preserve' })
+      if (isPosix) {
+        const expectedMode = (await fsp.stat(probe)).mode & 0o777
+        const actualMode = (await fsp.stat(freshWorkspace)).mode & 0o777
+        assert.equal(actualMode, expectedMode, `preserve on new file should follow OS umask (${expectedMode.toString(8)}), got ${actualMode.toString(8)}`)
+      }
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('followSymlinks writes through existing and dangling symlinks without replacing the symlink entry', { timeout: 60_000 }, async () => {
+    const dir = makeTempDir()
+    try {
+      const realTarget = join(dir, 'real-target.txt')
+      await fsp.writeFile(realTarget, 'before')
+      const existingLink = join(dir, 'link-existing.txt')
+      await fsp.symlink(realTarget, existingLink)
+      await atomicWriteFile(existingLink, 'after-async', { mode: 'preserve', followSymlinks: true })
+      assert.equal((await fsp.lstat(existingLink)).isSymbolicLink(), true, 'existing symlink itself must remain a symlink')
+      assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-async')
+
+      const danglingDest = join(dir, 'nested', 'created-via-dangling.txt')
+      const danglingLink = join(dir, 'link-dangling.txt')
+      await fsp.symlink(danglingDest, danglingLink)
+      await atomicWriteFile(danglingLink, 'dangling-content', { mode: 'preserve', followSymlinks: true })
+      assert.equal((await fsp.lstat(danglingLink)).isSymbolicLink(), true, 'dangling symlink itself must remain a symlink')
+      assert.equal(await fsp.readFile(danglingDest, 'utf8'), 'dangling-content')
+
+      // Sync variant with followSymlinks + preserve
+      atomicWriteFileSync(existingLink, 'after-sync', { preserveMode: true, followSymlinks: true })
+      assert.equal((await fsp.lstat(existingLink)).isSymbolicLink(), true)
+      assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-sync')
+
+      await assertNoTmpLeftovers(dir)
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
 })

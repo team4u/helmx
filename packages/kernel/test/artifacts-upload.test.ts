@@ -509,3 +509,99 @@ test('HTTP GET /api/artifacts/:id/content: returns private immutable cache heade
   assert.equal(missing.status, 404)
   assert.notEqual(missing.headers.get('cache-control'), 'private, max-age=31536000, immutable')
 })
+
+test('artifact write/delete enforce 3-layer symlink isolation, read enforces O_NOFOLLOW, copyFilePrivate sets 0600 before rename, and MIME/UTF-8 redaction guards binary vs text', { timeout: 60_000 }, async () => {
+  const { copyFilePrivate } = await import('../src/services/atomic-file.js')
+  const { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync, chmodSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+
+  const testRoot = mkdtempSync(join(tmpdir(), 'helmx-art-sec-'))
+  try {
+    const localStash = new SecretStash()
+    localStash.addRedaction('sk-art-secret-999')
+    const isolatedDir = join(testRoot, 'data')
+    mkdirSync(isolatedDir, { recursive: true })
+    const svc = new ArtifactService(isolatedDir, new InMemoryArtifactRepository(), localStash)
+
+    // 1. Display name redaction preserves MIME detected from raw name BEFORE redaction
+    const yamlMeta = await svc.writeUploaded(1, {
+      name: 'sk-art-secret-999.yaml',
+      bytes: new TextEncoder().encode('token: sk-art-secret-999\n'),
+    })
+    assert.equal(yamlMeta.name, '[REDACTED].yaml')
+    assert.equal(yamlMeta.mimeType, 'text/yaml')
+    assert.equal(await svc.readContent(yamlMeta.id), 'token: [REDACTED]\n')
+
+    const yamlSpoofedMeta = await svc.writeUploaded(1, {
+      name: 'sk-art-secret-999.yaml',
+      bytes: new TextEncoder().encode('token: sk-art-secret-999\n'),
+      mimeType: 'application/octet-stream',
+    })
+    assert.equal(yamlSpoofedMeta.name, '[REDACTED].yaml')
+    assert.equal(await svc.readContent(yamlSpoofedMeta.id), 'token: [REDACTED]\n')
+
+    // 2. +json / +xml / js / toml and spoofed application/octet-stream pure UTF-8 text all redact
+    const probMeta = await svc.writeUploaded(1, {
+      name: 'err.custom',
+      bytes: new TextEncoder().encode('{"detail":"sk-art-secret-999"}'),
+      mimeType: 'application/problem+json; charset=utf-8',
+    })
+    assert.equal(await svc.readContent(probMeta.id), '{"detail":"[REDACTED]"}')
+
+    const spoofBinMeta = await svc.writeUploaded(1, {
+      name: 'blob.bin',
+      bytes: new TextEncoder().encode('Authorization: Bearer sk-art-secret-999\n'),
+      mimeType: 'application/octet-stream',
+    })
+    assert.equal(await svc.readContent(spoofBinMeta.id), 'Authorization: Bearer [REDACTED]\n')
+
+    // Genuine binary containing NUL/invalid UTF-8 stays byte-for-byte identical even when stash is active
+    const realBin = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe])
+    const binMeta = await svc.writeUploaded(1, {
+      name: 'img.bin',
+      bytes: realBin,
+      mimeType: 'application/octet-stream',
+    })
+    assert.deepEqual([...(await svc.readBuffer(binMeta.id))], [...realBin])
+
+    // 3. copyFilePrivate enforces 0600 on destination (pre-rename)
+    const srcCopy = join(testRoot, 'loose-src.bin')
+    const destCopy = join(testRoot, 'private-dest.bin')
+    writeFileSync(srcCopy, Buffer.from([1, 2, 3]))
+    if (process.platform !== 'win32') chmodSync(srcCopy, 0o644)
+    await copyFilePrivate(srcCopy, destCopy)
+    if (process.platform !== 'win32') {
+      assert.equal((await stat(destCopy)).mode & 0o777, 0o600)
+    }
+
+    // 4. Three-layer symlink isolation on write AND deleteConversation
+    const outsideTarget = join(testRoot, 'outside-victim')
+    mkdirSync(outsideTarget, { recursive: true })
+    writeFileSync(join(outsideTarget, 'keep.txt'), 'must-stay-intact')
+    const evilConvDataDir = join(testRoot, 'evil-data')
+    mkdirSync(join(evilConvDataDir, 'artifacts'), { recursive: true })
+    symlinkSync(outsideTarget, join(evilConvDataDir, 'artifacts', '7'))
+    const evilSvc = new ArtifactService(evilConvDataDir, new InMemoryArtifactRepository(), localStash)
+
+    await assert.rejects(
+      () => evilSvc.writeUploaded(7, { name: 'a.txt', bytes: new TextEncoder().encode('hi') }),
+      (e: unknown) => e instanceof HelmxError && e.code === 'artifact_path_illegal',
+    )
+    await assert.rejects(
+      () => evilSvc.ensureConversationDir(7),
+      (e: unknown) => e instanceof HelmxError && e.code === 'artifact_path_illegal',
+    )
+    await assert.rejects(
+      () => evilSvc.register(7, srcCopy, { name: 'src.bin' }),
+      (e: unknown) => e instanceof HelmxError && e.code === 'artifact_path_illegal',
+    )
+    await assert.rejects(
+      () => evilSvc.deleteConversation(7),
+      (e: unknown) => e instanceof HelmxError && e.code === 'artifact_path_illegal',
+    )
+    assert.equal(existsSync(join(outsideTarget, 'keep.txt')), true, 'deleteConversation must never unlink symlinked outside target')
+    assert.equal(readFileSync(join(outsideTarget, 'keep.txt'), 'utf8'), 'must-stay-intact')
+  } finally {
+    await fsp.rm(testRoot, { recursive: true, force: true }).catch(() => {})
+  }
+})

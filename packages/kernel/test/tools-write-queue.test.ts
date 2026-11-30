@@ -10,7 +10,7 @@
  */
 
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
@@ -307,5 +307,116 @@ describe('read tool fd read path', { timeout: 60_000 }, () => {
     assert.equal(!!page2.isError, false)
     const s2 = page2.structuredOutput as { content: string }
     assert.ok(s2.content.includes('line-2200-'))
+  })
+})
+
+describe('atomic write permissions, dangling symlinks, wait-window retarget, and edit snapshot guards', { timeout: 60_000 }, () => {
+  it('write preserves existing POSIX permissions (e.g. 0755) and writes through dangling symlinks without replacing symlink', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'perms-dangling')
+    mkdirSync(dir, { recursive: true })
+    const deps = await makeRealDeps(dir)
+    const writeTool = createWriteTool(deps)
+
+    const exe = join(dir, 'run.sh')
+    writeFileSync(exe, '#!/bin/sh\necho 1\n')
+    if (process.platform !== 'win32') {
+      chmodSync(exe, 0o755)
+    }
+    const wExe = await writeTool.execute({ path: 'run.sh', content: '#!/bin/sh\necho 2\n' }, makeApi(dir), BACKGROUND_CONTEXT)
+    assert.equal(!!wExe.isError, false)
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(exe).mode & 0o777, 0o755, 'write must preserve existing executable permissions')
+    }
+
+    const realTarget = join(dir, 'created-target.txt')
+    const dangling = join(dir, 'dangling-link.txt')
+    symlinkSync(realTarget, dangling)
+    const wDangling = await writeTool.execute(
+      { path: 'dangling-link.txt', content: 'via-dangling' },
+      makeApi(dir),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(!!wDangling.isError, false)
+    assert.equal(lstatSync(dangling).isSymbolicLink(), true, 'dangling symlink must stay a symlink')
+    assert.equal(readFileSync(realTarget, 'utf8'), 'via-dangling')
+  })
+
+  it('edit re-resolves symlink target after queue wait and updates structuredOutput.path cleanly', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'queue-retarget-path')
+    mkdirSync(dir, { recursive: true })
+    const deps = await makeRealDeps(dir)
+    const fileA = join(dir, 'alias.txt')
+    const fileB = join(dir, 'final-target.txt')
+    writeFileSync(fileA, 'value=1\n')
+    writeFileSync(fileB, 'value=1\n')
+
+    let releaseFirst!: () => void
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const first = localWithFileMutationQueue(fileA, async () => {
+      await gate
+      rmSync(fileA)
+      symlinkSync(fileB, fileA)
+    })
+    await new Promise((r) => setTimeout(r, 20))
+
+    const editPromise = createEditTool(deps).execute(
+      { path: 'alias.txt', oldText: 'value=1', newText: 'value=2' },
+      makeApi(dir),
+      BACKGROUND_CONTEXT,
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    releaseFirst()
+    await first
+
+    const editRes = await editPromise
+    assert.equal(!!editRes.isError, false)
+    assert.equal((editRes.structuredOutput as { path: string }).path, realpathSync.native(fileB))
+    assert.equal(readFileSync(fileB, 'utf8'), 'value=2\n')
+  })
+
+  it('edit aborts before write when file bytes change between snapshot read and pre-write verification', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'edit-snapshot-race')
+    mkdirSync(dir, { recursive: true })
+    const baseDeps = await makeRealDeps(dir)
+    let readCount = 0
+    let currentBytes = Buffer.from('alpha=1\n', 'utf8')
+    let writeCalled = false
+    const fakeEnv = {
+      id: 'remote:race-node',
+      absolutePath: async (p: string) => ({ ok: true as const, value: p }),
+      canonicalPath: async (p: string) => ({ ok: true as const, value: p }),
+      readBinaryFile: async () => {
+        readCount += 1
+        if (readCount === 2) {
+          // External write occurred between snapshot read (1) and pre-write re-check (2)
+          currentBytes = Buffer.from('alpha=external\n', 'utf8')
+        }
+        return { ok: true as const, value: new Uint8Array(currentBytes) }
+      },
+      writeFile: async (_p: string, content: string) => {
+        writeCalled = true
+        currentBytes = Buffer.from(content, 'utf8')
+        return { ok: true as const, value: undefined }
+      },
+      createDir: async () => ({ ok: true as const, value: undefined }),
+    }
+    const deps: HelmxToolDeps = {
+      ...baseDeps,
+      nodeIdOf: () => 'race-node',
+      envFabric: {
+        isOnline: () => true,
+        envFor: () => fakeEnv,
+        envForTarget: () => fakeEnv,
+      } as never,
+    }
+    const res = await createEditTool(deps).execute(
+      { path: 'race.txt', oldText: 'alpha=1', newText: 'alpha=2' },
+      makeApi('/remote'),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(res.isError, true)
+    assert.equal(writeCalled, false, 'pre-write verification must abort before calling writeFile')
+    assert.ok((res.output as Array<{ text: string }>)[0]!.text.includes('changed concurrently'))
+    assert.equal(currentBytes.toString('utf8'), 'alpha=external\n')
   })
 })

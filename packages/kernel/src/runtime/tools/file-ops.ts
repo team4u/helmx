@@ -12,11 +12,17 @@
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import { arr, bool, obj, opt, str, type Static } from '@earendil-works/pi-schema'
-import { EDIT_TOOL_RESULT_SCHEMA, type EditToolResult } from '@helmx/protocol'
+import {
+  assertBoundedPresentationMeta,
+  EDIT_TOOL_RESULT_SCHEMA,
+  WRITE_TOOL_META_SCHEMA,
+  type EditToolResult,
+} from '@helmx/protocol'
 import { computeMultiEditDiff } from '../tool-edit-diff.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
 import { applyEditOperations, extractEditOperations, prepareEditArguments } from './edit-engine.js'
+import { resolveTargetPath } from './target-path.js'
 import { resolveToolTarget } from './tool-target.js'
 import {
   basenameForShape,
@@ -122,18 +128,36 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
         if ('error' in envR) {
           return { output: [{ type: 'text', text: envR.error }], isError: true }
         }
-        const target = await resolveWritableTarget(envR.env.canonicalProbe, args.path, base, platform, context)
-        if (!target.ok) {
-          return { output: [{ type: 'text', text: target.message }], isError: true }
+        const initialResolved = resolveTargetPath(args.path, base, platform)
+        if (!initialResolved.ok) {
+          return { output: [{ type: 'text', text: `invalid_path: ${initialResolved.reason}` }], isError: true }
         }
         const bytes = Buffer.byteLength(args.content, 'utf8')
         // Mutex queue serializes read-modify-write windows across tools and plugins (see `env/file-mutation-queue.ts`);
         // creates missing parent directories recursively using target path shape rules (`win32` backslash separators).
-        return await envR.env.withMutationQueue(target.abs, async () => {
-          await envR.env.ensureDir(dirnameForShape(target.abs), context)
-          await envR.env.writeFile(target.abs, args.content, context)
-          return await onWriteSuccess(target.abs, bytes)
-        }, context)
+        return await envR.env.withMutationQueue(
+          initialResolved.abs,
+          async () => {
+            // Re-resolve inside the mutex so symlink creations/retargets during queue wait update `target.abs` & `structured.path`.
+            const target = await resolveWritableTarget(envR.env.canonicalProbe, args.path, base, platform, context)
+            if (!target.ok) {
+              return { output: [{ type: 'text', text: target.message }], isError: true }
+            }
+            assertBoundedPresentationMeta(
+              {
+                path: target.abs,
+                nodeId,
+                bytesWritten: bytes,
+                ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}),
+              },
+              { label: 'write', redact: deps.redact, schema: WRITE_TOOL_META_SCHEMA },
+            )
+            await envR.env.ensureDir(dirnameForShape(target.abs), context)
+            await envR.env.writeFile(target.abs, args.content, context)
+            return await onWriteSuccess(target.abs, bytes)
+          },
+          context,
+        )
       } catch (error) {
         return {
           output: [{ type: 'text', text: `write_failed: ${deps.redact(String(error))}` }],
@@ -222,28 +246,54 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
         if ('error' in envR) {
           return { output: [{ type: 'text', text: envR.error }], isError: true }
         }
-        const target = await resolveWritableTarget(envR.env.canonicalProbe, args.path, base, platform, context)
-        if (!target.ok) {
-          return { output: [{ type: 'text', text: target.message }], isError: true }
+        const initialResolved = resolveTargetPath(args.path, base, platform)
+        if (!initialResolved.ok) {
+          return { output: [{ type: 'text', text: `invalid_path: ${initialResolved.reason}` }], isError: true }
         }
         // Mutex queue covers the entire read-modify-write window so concurrent mutations cannot interleave.
-        return await envR.env.withMutationQueue(target.abs, async () => {
-          const rawContent = await envR.env.readTextFile(target.abs, context)
-          const applied = applyEditOperations(rawContent, opsR.operations, target.abs, deps.redact)
-          if (!applied.ok) {
-            return {
-              output: [{ type: 'text', text: applied.error }],
-              isError: true,
+        return await envR.env.withMutationQueue(
+          initialResolved.abs,
+          async () => {
+            // Re-resolve inside the mutex so symlink retargets during queue wait update `target.abs` & `structured.path`.
+            const target = await resolveWritableTarget(envR.env.canonicalProbe, args.path, base, platform, context)
+            if (!target.ok) {
+              return { output: [{ type: 'text', text: target.message }], isError: true }
             }
-          }
-          // Compute multi-hunk diff under lock before writing (pure function; throws cleanly without touching disk).
-          const diff = computeMultiEditDiff(
-            applied.lfOriginal,
-            applied.lfUpdated,
-            applied.appliedSpans,
-            deps.redact,
-          )
-          await envR.env.writeFile(target.abs, applied.updatedFileContent, context)
+            const snapshot = await envR.env.readFileSnapshot(target.abs, context)
+            const applied = applyEditOperations(snapshot.text, opsR.operations, target.abs, deps.redact)
+            if (!applied.ok) {
+              return {
+                output: [{ type: 'text', text: applied.error }],
+                isError: true,
+              }
+            }
+            // Compute multi-hunk diff under lock before writing (pure function; throws cleanly without touching disk).
+            const diff = computeMultiEditDiff(
+              applied.lfOriginal,
+              applied.lfUpdated,
+              applied.appliedSpans,
+              deps.redact,
+              {
+                detailsEnvelope: {
+                  path: target.abs,
+                  nodeId,
+                  reserveArtifactIdBytes: args.artifact === true ? 256 : 0,
+                },
+              },
+            )
+            // Preflight full serialized `details` before mutating disk so extreme paths fail before writeFile.
+            assertBoundedPresentationMeta(
+              {
+                path: target.abs,
+                nodeId,
+                replaced: true,
+                diff,
+                ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}),
+              },
+              { label: 'edit', redact: deps.redact, schema: EDIT_TOOL_RESULT_SCHEMA },
+            )
+            await envR.env.verifySnapshotUnchanged(target.abs, snapshot, context)
+            await envR.env.writeFile(target.abs, applied.updatedFileContent, context)
           let artifactMeta: { id: string; name: string } | undefined
           if (args.artifact === true) {
             const fileName = basenameForShape(target.abs)

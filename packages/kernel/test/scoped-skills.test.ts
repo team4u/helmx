@@ -1040,3 +1040,47 @@ test('node skill ID / fallback name / references / shadowedSkillIds / diagnostic
   const offlineHost = { ...host, nodeIpc: { isOnline: () => false } }
   await assertErrRedacted(() => readNodeSkillFile(offlineHost as never, 'remote-1', ws, `remote-${secretA}`, 'SKILL.md'), 'node_offline')
 })
+
+test('readFileBounded canonicalizes uncanonical withinDir and blocks post-open intermediate symlink swaps on node:local', { timeout: 60_000 }, async (t) => {
+  const { readFileBounded } = await import('../src/runtime/bounded-file-reader.js')
+  const { renameSync } = await import('node:fs')
+  const base = mkdtempSync(join(tmpdir(), 'helmx-bounded-toctou-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }), { timeout: 60_000 })
+
+  const realRoot = join(base, 'real-root')
+  const subDir = join(realRoot, 'sub')
+  const outsideDir = join(base, 'outside-secret')
+  mkdirSync(subDir, { recursive: true })
+  mkdirSync(outsideDir, { recursive: true })
+  writeFileSync(join(subDir, 'note.txt'), 'SAFE_INSIDE')
+  writeFileSync(join(outsideDir, 'note.txt'), 'LEAKED_OUTSIDE')
+
+  // 1. Uncanonical `withinDir` symlink resolves cleanly via canonicalPath
+  const linkRoot = join(base, 'link-root')
+  symlinkSync(realRoot, linkRoot)
+  const localEnv = new NodeExecutionEnv({ cwd: base })
+  const uncanonicalOk = await readFileBounded(localEnv, join(realRoot, 'sub', 'note.txt'), {
+    maxBytes: 1024,
+    withinDir: linkRoot,
+  })
+  assert.deepEqual(uncanonicalOk, { kind: 'content', text: 'SAFE_INSIDE' })
+
+  // 2. Intermediate directory symlink swap occurring between canonicalPath and openBinaryReader is caught post-open
+  const swapEnv: ExecutionEnv = {
+    ...localEnv,
+    id: localEnv.id,
+    canonicalPath: (p, ctx) => localEnv.canonicalPath(p, ctx),
+    openBinaryReader: async (p, opts, ctx) => {
+      // Simulate external attacker replacing `sub` with a symlink to `outsideDir` right before open(2)
+      const parked = join(base, 'parked-sub')
+      renameSync(subDir, parked)
+      symlinkSync(outsideDir, subDir)
+      return localEnv.openBinaryReader(p, opts, ctx)
+    },
+  }
+  const trapped = await readFileBounded(swapEnv, join(realRoot, 'sub', 'note.txt'), {
+    maxBytes: 1024,
+    withinDir: realRoot,
+  })
+  assert.deepEqual(trapped, { kind: 'refused', failure: { stage: 'outside_dir' } })
+})

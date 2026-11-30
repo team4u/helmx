@@ -166,8 +166,8 @@ describe('edit-engine: BOM, CRLF/mixed line endings, fuzzy fallback, and diagnos
     )
     assert.equal(res.ok, true)
     if (res.ok) {
-      // Untouched line 3 keeps its original trailing spaces `  `!
-      assert.equal(res.updatedFileContent, 'const a = "bye"\nconst b = 10\nconst c = 2  \n')
+      // Untouched same-line trailing spaces (`  `) and line 3 trailing spaces are both preserved!
+      assert.equal(res.updatedFileContent, 'const a = "bye"  \nconst b = 10\nconst c = 2  \n')
     }
   })
 
@@ -551,5 +551,186 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     assert.equal(structured.diff.removedLines, 1)
     assert.equal(structured.diff.addedLines, 0)
     assert.ok(structured.diff.rows.some((r) => r.kind === 'remove' && r.text === 'remove-this'))
+  })
+
+  it('fuzzy matching preserves inline suffix/trailing spaces on single line and handles cross-newline & trailing blank line', { timeout: 60_000 }, () => {
+    // 1. Same-line trailing suffix/whitespace must NOT be overwritten when matching trimmed prefix.
+    const sameLine = 'const greeting = “hi”  \t\nkeep();\n'
+    const r1 = applyEditOperations(
+      sameLine,
+      [{ oldText: 'const greeting = "hi"', newText: 'const greeting = "yo"', replaceAll: false, allowEmbeddedMatch: false }],
+      '/repo/same.ts',
+      (t) => t,
+    )
+    assert.equal(r1.ok, true)
+    if (r1.ok) {
+      assert.equal(r1.updatedFileContent, 'const greeting = "yo"  \t\nkeep();\n')
+    }
+
+    // 2. Cross-newline match only absorbs trailing spaces on lines strictly inside the match, preserving final line trailing spaces.
+    const multi = 'line1  \nline2   \nline3\n'
+    const r2 = applyEditOperations(
+      multi,
+      [{ oldText: 'line1\nline2', newText: 'L1\nL2', replaceAll: false, allowEmbeddedMatch: false }],
+      '/repo/multi.ts',
+      (t) => t,
+    )
+    assert.equal(r2.ok, true)
+    if (r2.ok) {
+      assert.equal(r2.updatedFileContent, 'L1\nL2   \nline3\n')
+    }
+
+    // 3. Trailing whitespace-only line (`\n   `) must not break computeLineSpans fuzzy alignment.
+    const trailingBlank = 'alpha  \n“target”\n   '
+    const r3 = applyEditOperations(
+      trailingBlank,
+      [{ oldText: '"target"', newText: '"ok"', replaceAll: false, allowEmbeddedMatch: false }],
+      '/repo/blank-tail.ts',
+      (t) => t,
+    )
+    assert.equal(r3.ok, true)
+    if (r3.ok) {
+      assert.equal(r3.updatedFileContent, 'alpha  \n"ok"\n   ')
+    }
+  })
+
+  it('fuzzy replaceAll counts each same-line hit accurately and protects multi-char NFKC expansion boundaries', { timeout: 60_000 }, () => {
+    // 1. Multiple fuzzy hits on one line must all be replaced and counted accurately.
+    const multiSameLine = 'let s = “a” + “a”\n'
+    const r1 = applyEditOperations(
+      multiSameLine,
+      [{ oldText: '"a"', newText: '"b"', replaceAll: true, allowEmbeddedMatch: false }],
+      '/repo/same-line-all.ts',
+      (t) => t,
+    )
+    assert.equal(r1.ok, true)
+    if (r1.ok) {
+      assert.equal(r1.totalReplacements, 2)
+      assert.equal(r1.updatedFileContent, 'let s = "b" + "b"\n')
+    }
+
+    // 2. NFKC boundary protection: 'ﬁ' (U+FB01 -> 'fi') and '㎡' (U+33A1 -> 'm2') must NOT allow partial sub-character matches,
+    //    while matching the full ligature/character works cleanly.
+    const ligature = 'ﬁle ㎡\n'
+    const badPrefix = applyEditOperations(
+      ligature,
+      [{ oldText: 'f', newText: 'F', replaceAll: false, allowEmbeddedMatch: false }],
+      '/repo/nfkc.ts',
+      (t) => t,
+    )
+    assert.equal(badPrefix.ok, false)
+
+    const badSuffix = applyEditOperations(
+      ligature,
+      [{ oldText: 'i', newText: 'I', replaceAll: false, allowEmbeddedMatch: false }],
+      '/repo/nfkc.ts',
+      (t) => t,
+    )
+    assert.equal(badSuffix.ok, false)
+
+    const badUnitHalf = applyEditOperations(
+      ligature,
+      [{ oldText: '2', newText: '3', replaceAll: false, allowEmbeddedMatch: false }],
+      '/repo/nfkc.ts',
+      (t) => t,
+    )
+    assert.equal(badUnitHalf.ok, false)
+
+    const fullUnit = applyEditOperations(
+      ligature,
+      [{ oldText: 'm2', newText: 'sqm', replaceAll: false, allowEmbeddedMatch: false }],
+      '/repo/nfkc.ts',
+      (t) => t,
+    )
+    assert.equal(fullUnit.ok, true)
+    if (fullUnit.ok) {
+      assert.equal(fullUnit.updatedFileContent, 'ﬁle sqm\n')
+    }
+  })
+
+  it('non-replaceAll rejects overlapping ambiguity by stepping scan index by 1 (both exact and fuzzy)', { timeout: 60_000 }, () => {
+    const exactOverlap = applyEditOperations(
+      'aaa\n',
+      [{ oldText: 'aa', newText: 'bb', replaceAll: false, allowEmbeddedMatch: false }],
+      '/repo/overlap.txt',
+      (t) => t,
+    )
+    assert.equal(exactOverlap.ok, false)
+    if (!exactOverlap.ok) {
+      assert.ok(exactOverlap.error.includes('appeared 2 times'), exactOverlap.error)
+    }
+
+    const fuzzyOverlap = applyEditOperations(
+      '“aa” -> aaa\n',
+      [{ oldText: 'aa', newText: 'bb', replaceAll: false, allowEmbeddedMatch: false }],
+      '/repo/overlap-fuzzy.txt',
+      (t) => t,
+    )
+    assert.equal(fuzzyOverlap.ok, false)
+    if (!fuzzyOverlap.ok) {
+      assert.ok(fuzzyOverlap.error.includes('appeared 3 times'), fuzzyOverlap.error)
+    }
+
+    const replaceAllNonOverlap = applyEditOperations(
+      'aaa\n',
+      [{ oldText: 'aa', newText: 'bb', replaceAll: true, allowEmbeddedMatch: true }],
+      '/repo/overlap-all.txt',
+      (t) => t,
+    )
+    assert.equal(replaceAllNonOverlap.ok, true)
+    if (replaceAllNonOverlap.ok) {
+      assert.equal(replaceAllNonOverlap.totalReplacements, 1)
+      assert.equal(replaceAllNonOverlap.updatedFileContent, 'bba\n')
+    }
+  })
+
+  it('edit rejects invalid UTF-8 bytes strictly on both local and remote nodes without corrupting files', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'strict-utf8')
+    const deps = await makeDeps(dir)
+    const badPath = join(dir, 'corrupt.bin')
+    const badBytes = Buffer.from([0x68, 0x69, 0x20, 0xff, 0xfe, 0x0a])
+    writeFileSync(badPath, badBytes)
+
+    const localRes = await createEditTool(deps).execute(
+      { path: 'corrupt.bin', oldText: 'hi', newText: 'bye' },
+      makeApi(dir, 17),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(localRes.isError, true)
+    assert.ok((localRes.output as Array<{ text: string }>)[0]!.text.includes('invalid UTF-8'))
+    assert.deepEqual(readFileSync(badPath), badBytes)
+
+    // Remote path with readBinaryFile rejects invalid UTF-8 without calling writeFile
+    let writeCalled = false
+    const remoteEnv = {
+      id: 'remote:strict-node',
+      cwd: '/remote',
+      absolutePath: async (p: string) => ({ ok: true as const, value: p }),
+      canonicalPath: async (p: string) => ({ ok: true as const, value: p }),
+      readBinaryFile: async () => ({ ok: true as const, value: new Uint8Array(badBytes) }),
+      writeFile: async () => {
+        writeCalled = true
+        return { ok: true as const, value: undefined }
+      },
+      createDir: async () => ({ ok: true as const, value: undefined }),
+    }
+    const remoteDeps: HelmxToolDeps = {
+      ...deps,
+      nodeIdOf: () => 'strict-node',
+      envFabric: {
+        registry: { get: () => ({ id: 'strict-node', platform: 'linux', status: 'online' }) },
+        isOnline: () => true,
+        envFor: () => remoteEnv,
+        envForTarget: () => remoteEnv,
+      } as unknown as EnvFabric,
+    }
+    const remoteRes = await createEditTool(remoteDeps).execute(
+      { path: 'corrupt.bin', oldText: 'hi', newText: 'bye' },
+      makeApi('/remote', 18),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(remoteRes.isError, true)
+    assert.equal(writeCalled, false)
+    assert.ok((remoteRes.output as Array<{ text: string }>)[0]!.text.includes('invalid UTF-8'))
   })
 })

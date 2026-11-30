@@ -365,7 +365,15 @@ function envelopeProblem(raw: Record<string, unknown>): { isEnvelope: boolean; p
     controlDesc !== undefined &&
     (!controlDesc.enumerable || controlDesc.get !== undefined || controlDesc.set !== undefined)
   const hasControl = controlAccessorOrHidden || (controlDesc !== undefined && controlDesc.value !== undefined)
-  if (!hasOutput && !hasStructured && !hasPresentationMeta && !hasError && !hasControl) return { isEnvelope: false }
+  const detailsDesc = Object.getOwnPropertyDescriptor(raw, 'details')
+  const detailsAccessorOrHidden =
+    detailsDesc !== undefined &&
+    (!detailsDesc.enumerable || detailsDesc.get !== undefined || detailsDesc.set !== undefined)
+  const hasDetails =
+    detailsAccessorOrHidden || (detailsDesc !== undefined && detailsDesc.value !== undefined)
+  if (!hasOutput && !hasStructured && !hasPresentationMeta && !hasError && !hasControl && !hasDetails) {
+    return { isEnvelope: false }
+  }
   if (hasOutput && typeof raw['output'] !== 'string' && !Array.isArray(raw['output'])) {
     return { isEnvelope: true, problem: "output must be a string or an array of { type: 'text', text }" }
   }
@@ -381,7 +389,7 @@ function envelopeProblem(raw: Record<string, unknown>): { isEnvelope: boolean; p
   if (hasControl && !isPlainObject(controlDesc?.value)) {
     return { isEnvelope: true, problem: 'control must be a plain JSON object' }
   }
-  if (raw['details'] !== undefined) {
+  if (hasDetails) {
     return {
       isEnvelope: true,
       problem: 'details is not supported in plugin tool result envelopes; use presentationMeta with presentationMetaSchema',

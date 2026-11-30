@@ -740,4 +740,70 @@ describe('edit tool: remote sharing the same pure function', { timeout: 60_000 }
     const secondAdd = diff.rows.find((r) => r.kind === 'add' && r.text === secondNew)
     assert.ok(secondAdd && secondAdd.kind === 'add' && secondAdd.newLine === 9_996)
   })
+
+  it('A2-P1-2: multi-byte CJK & JSON-escaped diffs respect TOOL_PRESENTATION_META_MAX_BYTES and preflight aborts extreme paths before disk write', { timeout: 60_000 }, async () => {
+    // 1. Multi-byte CJK + JSON-escaped control chars (< 32,768 chars, > 64 KiB serialized JSON) trim to stay within budget.
+    const escapedLine = '\u0001"\\中'.repeat(900) // ~3600 chars, serializes to ~10+ KiB per row
+    const original = `${escapedLine}\n`.repeat(12)
+    const updated = `${'替换行\u0002'.repeat(900)}\n`.repeat(12)
+    const diff = computeMultiEditDiff(
+      original,
+      updated,
+      [{ matchOffset: 0, replacedLength: original.length, insertedLength: updated.length }],
+      identityRedact,
+      { detailsEnvelope: { path: '/ws/escaped.txt', nodeId: 'local' } },
+    )
+    assert.equal(diff.truncated, true)
+    const serializedBytes = Buffer.byteLength(
+      JSON.stringify({ path: '/ws/escaped.txt', nodeId: 'local', replaced: true, diff }),
+      'utf8',
+    )
+    assert.ok(serializedBytes <= 64 * 1024, `serialized details (${serializedBytes}) must stay <= 64 KiB`)
+    assertSchemaValid({ path: '/ws/escaped.txt', nodeId: 'local', replaced: true, diff })
+
+    // 2. End-to-end edit on a multi-byte diff under budget succeeds without throwing invalid_tool_result.
+    const dir = join(rootDir, 'cjk-budget')
+    const deps = await makeRealDeps(dir)
+    const targetFile = join(dir, 'cjk.txt')
+    const origLine = '旧'.repeat(3_500)
+    const newLine = '新'.repeat(3_500)
+    writeFileSync(targetFile, `${origLine}\n${origLine}\n${origLine}\n${origLine}\n`, 'utf8')
+    const okRes = await createEditTool(deps).execute(
+      { path: 'cjk.txt', oldText: origLine, newText: newLine, replaceAll: true },
+      makeApi(dir),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(!!okRes.isError, false)
+    const okDetails = okRes.details as EditToolResult
+    assertSchemaValid(okDetails)
+    assert.ok(Buffer.byteLength(JSON.stringify(okDetails), 'utf8') <= 64 * 1024)
+
+    // 3. Extreme path (> 64 KiB details budget) over remote env fails preflight BEFORE touching writeFile.
+    const remoteDir = join(rootDir, 'extreme-path-preflight')
+    const remoteDeps = await makeRealDeps(remoteDir)
+    const extremePath = `/workspace/${'p'.repeat(65_600)}.txt`
+    const files = new Map<string, string>([[extremePath, 'before\n']])
+    let remoteWrites = 0
+    const innerEnv = makeRemoteEnv(files)
+    const trackedEnv = {
+      ...innerEnv,
+      writeFile: async (path: string, content: string) => {
+        remoteWrites += 1
+        return innerEnv.writeFile(path, content)
+      },
+    }
+    const depsExtreme: HelmxToolDeps = {
+      ...remoteDeps,
+      envFabric: makeStubFabric(trackedEnv),
+      nodeIdOf: () => 'test-node',
+    }
+    const failRes = await createEditTool(depsExtreme).execute(
+      { path: extremePath, oldText: 'before', newText: 'after' },
+      makeApi('/workspace'),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(failRes.isError, true)
+    assert.equal(remoteWrites, 0, 'extreme path must abort preflight without calling writeFile')
+    assert.equal(files.get(extremePath), 'before\n', 'original content must remain untouched on disk')
+  })
 })

@@ -113,17 +113,21 @@ export async function readArtifactBytesFromHandle(handle: ArtifactReadHandle): P
   return { ok: true, bytes: Buffer.concat(chunks, total), size: after.size }
 }
 
-/** Machine-readable `register_artifact` failure (no structured output; text is the diagnostic). */
-const registerFailure = (text: string): ToolExecutionResult => ({
-  output: [{ type: 'text', text }],
+/** Machine-readable `register_artifact` failure (redacted; no structured output). */
+const registerFailure = (
+  text: string,
+  redact: (value: string) => string = (value) => value,
+): ToolExecutionResult => ({
+  output: [{ type: 'text', text: redact(text) }],
   isError: true,
 })
 
 /** Lexically resolved source file request shared by the local and remote readers. */
 interface ArtifactSourceRequest {
-  /** Path exactly as the model gave it (used verbatim in diagnostics). */
+  /** Path exactly as the model gave it (used verbatim in diagnostics before redaction). */
   readonly displayPath: string
   readonly lexicalAbs: string
+  readonly redact: (value: string) => string
 }
 
 /** Bytes read from the source on the target node plus the path they were read from (canonical remotely). */
@@ -136,10 +140,11 @@ function localStatRejection(
   displayPath: string,
   info: { isDirectory(): boolean; isFile(): boolean; size: number },
   notOrdinaryFileText: string,
+  redact: (value: string) => string,
 ): ToolExecutionResult | undefined {
-  if (info.isDirectory()) return registerFailure(registerIsDirectoryText(displayPath))
-  if (!info.isFile()) return registerFailure(`register_failed: ${notOrdinaryFileText}`)
-  if (info.size > MAX_ARTIFACT_BYTES) return registerFailure(artifactTooLargeText(displayPath, info.size))
+  if (info.isDirectory()) return registerFailure(registerIsDirectoryText(displayPath), redact)
+  if (!info.isFile()) return registerFailure(`register_failed: ${notOrdinaryFileText}`, redact)
+  if (info.size > MAX_ARTIFACT_BYTES) return registerFailure(artifactTooLargeText(displayPath, info.size), redact)
   return undefined
 }
 
@@ -154,7 +159,7 @@ async function readRemoteArtifactSource(
   request: ArtifactSourceRequest,
 ): Promise<ArtifactSourceRead> {
   const remote = requireRemoteEnv(deps.envFabric, target.nodeId, target.base, 'read')
-  if ('error' in remote) return { ok: false, error: registerFailure(remote.error) }
+  if ('error' in remote) return { ok: false, error: registerFailure(remote.error, request.redact) }
   const env = remote.env
   // Resolve symlinks via `canonicalPath` first (consistent with `read`): `fileInfo` uses `lstat` semantics.
   const targetRealR = await env.canonicalPath(request.lexicalAbs, context)
@@ -163,12 +168,20 @@ async function readRemoteArtifactSource(
   const infoR = await env.fileInfo(sourcePath, context)
   if (!infoR.ok) throw new Error(infoR.error.message)
   const info = infoR.value
-  if (info.kind === 'directory') return { ok: false, error: registerFailure(registerIsDirectoryText(request.displayPath)) }
+  if (info.kind === 'directory') {
+    return { ok: false, error: registerFailure(registerIsDirectoryText(request.displayPath), request.redact) }
+  }
   if (info.kind !== 'file') {
-    return { ok: false, error: registerFailure(`register_failed: ${request.displayPath} is not ordinary file (kind=${info.kind})`) }
+    return {
+      ok: false,
+      error: registerFailure(
+        `register_failed: ${request.displayPath} is not ordinary file (kind=${info.kind})`,
+        request.redact,
+      ),
+    }
   }
   if (info.size > MAX_ARTIFACT_BYTES) {
-    return { ok: false, error: registerFailure(artifactTooLargeText(request.displayPath, info.size)) }
+    return { ok: false, error: registerFailure(artifactTooLargeText(request.displayPath, info.size), request.redact) }
   }
   // Bounded binary read: `openBinaryReader` performs positional reads on one fd (daemon uses
   // `O_NONBLOCK` + `fstat` to reject special files), avoiding unbounded `readBinaryFile` full-file buffering
@@ -199,18 +212,22 @@ async function readThroughRemoteReader(
       ok: false,
       error: registerFailure(
         `register_failed: ${request.displayPath} is not ordinary file after open (kind=${opened.kind}); read rejected`,
+        request.redact,
       ),
     }
   }
   if (opened.size > MAX_ARTIFACT_BYTES) {
-    return { ok: false, error: registerFailure(artifactTooLargeText(request.displayPath, opened.size)) }
+    return { ok: false, error: registerFailure(artifactTooLargeText(request.displayPath, opened.size), request.redact) }
   }
   // Request cap+1: SDK reads up to `length` bytes (stopping only on EOF) — enforces cap cleanly without reading entire multi-GB files.
   const readR = await reader.read(0, MAX_ARTIFACT_BYTES + 1, context)
   if (!readR.ok) throw new Error(readR.error.message)
   const readBytes = readR.value
   if (readBytes.byteLength > MAX_ARTIFACT_BYTES) {
-    return { ok: false, error: registerFailure(artifactTooLargeReadText(request.displayPath, readBytes.byteLength)) }
+    return {
+      ok: false,
+      error: registerFailure(artifactTooLargeReadText(request.displayPath, readBytes.byteLength), request.redact),
+    }
   }
   // Post-read check on same fd: reject if size/mtime shifted or byte count differs from opened size (never register truncated files as complete).
   const afterR = await reader.info(context)
@@ -222,6 +239,7 @@ async function readThroughRemoteReader(
       error: registerFailure(
         `file_changed: ${request.displayPath} changed during read ` +
           `(size ${opened.size} -> ${after.size}, mtime ${opened.mtimeMs} -> ${after.mtimeMs}); refusing incomplete snapshot`,
+        request.redact,
       ),
     }
   }
@@ -230,6 +248,7 @@ async function readThroughRemoteReader(
       ok: false,
       error: registerFailure(
         `file_changed: ${request.displayPath} read ${readBytes.byteLength} bytes, mismatching stable size ${opened.size}; refusing truncated snapshot`,
+        request.redact,
       ),
     }
   }
@@ -248,6 +267,7 @@ async function readLocalArtifactSource(request: ArtifactSourceRequest): Promise<
     request.displayPath,
     preInfo,
     `${request.displayPath} is not ordinary file (special file)`,
+    request.redact,
   )
   if (preflight !== undefined) return { ok: false, error: preflight }
   const handle = await open(request.lexicalAbs, artifactOpenFlags())
@@ -257,14 +277,18 @@ async function readLocalArtifactSource(request: ArtifactSourceRequest): Promise<
       request.displayPath,
       statInfo,
       `${request.displayPath} is not ordinary file after open (special file); read rejected`,
+      request.redact,
     )
     if (opened !== undefined) return { ok: false, error: opened }
     const read = await readArtifactBytesFromHandle(handle)
     if (!read.ok) {
       if (read.code === 'artifact_too_large') {
-        return { ok: false, error: registerFailure(artifactTooLargeReadText(request.displayPath, read.read)) }
+        return {
+          ok: false,
+          error: registerFailure(artifactTooLargeReadText(request.displayPath, read.read), request.redact),
+        }
       }
-      return { ok: false, error: registerFailure(`file_changed: ${request.displayPath} ${read.detail}`) }
+      return { ok: false, error: registerFailure(`file_changed: ${request.displayPath} ${read.detail}`, request.redact) }
     }
     return { ok: true, bytes: read.bytes, sourcePath: request.lexicalAbs }
   } finally {
@@ -312,13 +336,13 @@ export function createRegisterArtifactTool(
       }
       const target0 = await resolveToolTarget(deps, api, context)
       if ('error' in target0) {
-        return registerFailure(`register_failed: ${target0.error}`)
+        return registerFailure(`register_failed: ${target0.error}`, deps.redact)
       }
       const { nodeId, base, platform } = target0
       try {
         const resolvedR = resolveTargetPath(args.path, base, platform)
         if (!resolvedR.ok) {
-          return registerFailure(`invalid_path: ${resolvedR.reason}`)
+          return registerFailure(`invalid_path: ${resolvedR.reason}`, deps.redact)
         }
         const lexicalAbs = resolvedR.abs
         // Profile.restrictToCwd guardrail: lexical escapes (absolute paths / ../) reject before any IO.
@@ -327,9 +351,9 @@ export function createRegisterArtifactTool(
           (await deps.restrictToCwdOf(api.conversationId as number)) === true
         ) {
           const violation = cwdScopeViolationText(args.path, base, platform)
-          if (violation !== undefined) return registerFailure(violation)
+          if (violation !== undefined) return registerFailure(violation, deps.redact)
         }
-        const source = { displayPath: args.path, lexicalAbs }
+        const source: ArtifactSourceRequest = { displayPath: args.path, lexicalAbs, redact: deps.redact }
         const read =
           nodeId !== 'local'
             ? await readRemoteArtifactSource(deps, context, { nodeId, base }, source)
@@ -341,21 +365,26 @@ export function createRegisterArtifactTool(
           bytes: read.bytes,
           ...(args.mimeType !== undefined ? { mimeType: args.mimeType } : {}),
         })
+        const safeId = deps.redact(meta.id)
+        const safeSourcePath = deps.redact(read.sourcePath)
+        const safeNodeId = deps.redact(nodeId)
+        const safeName = deps.redact(meta.name)
+        const safeMimeType = deps.redact(meta.mimeType)
         const registered = {
-          artifactId: meta.id,
-          path: read.sourcePath,
-          nodeId,
-          name: meta.name,
+          artifactId: safeId,
+          path: safeSourcePath,
+          nodeId: safeNodeId,
+          name: safeName,
           size: meta.size,
-          mimeType: meta.mimeType,
+          mimeType: safeMimeType,
         }
         return {
           output: [
             {
               type: 'text',
               text:
-                `[Artifact] id=${meta.id} name=${meta.name}\n` +
-                `register_artifact_ok: source ${read.sourcePath} (node ${nodeId}, ${meta.size} bytes, ${meta.mimeType})`,
+                `[Artifact] id=${safeId} name=${safeName}\n` +
+                `register_artifact_ok: source ${safeSourcePath} (node ${safeNodeId}, ${meta.size} bytes, ${safeMimeType})`,
             },
           ],
           structuredOutput: registered as JsonValue,
@@ -363,7 +392,7 @@ export function createRegisterArtifactTool(
           details: { ...registered } as JsonValue,
         }
       } catch (error) {
-        return registerFailure(`register_failed: ${deps.redact(String(error))}`)
+        return registerFailure(`register_failed: ${String(error)}`, deps.redact)
       }
     },
   })
@@ -581,9 +610,10 @@ async function checkTextArtifact(
       output: [
         {
           type: 'text',
-          text:
+          text: deps.redact(
             `artifact_not_text: artifact ${id} (${meta.name}, ${meta.mimeType}, ${meta.size} bytes) is binary; ` +
-            `use \`helmx artifacts get ${id} --output <path>\` in bash to save it`,
+              `use \`helmx artifacts get ${id} --output <path>\` in bash to save it`,
+          ),
         },
       ],
       isError: true,
@@ -635,7 +665,7 @@ export function createReadArtifactTool(
       } catch (error) {
         if (error instanceof FileNotFoundError) {
           return {
-            output: [{ type: 'text', text: `artifact_not_found: ${id}` }],
+            output: [{ type: 'text', text: deps.redact(`artifact_not_found: ${id}`) }],
             isError: true,
           }
         }
@@ -644,12 +674,15 @@ export function createReadArtifactTool(
           isError: true,
         }
       }
+      const safeId = deps.redact(id)
+      const safeName = deps.redact(meta.name)
+      const safeMime = deps.redact(meta.mimeType)
       if (!isAuthorized(conversationId, meta.conversationId)) {
         return {
           output: [
             {
               type: 'text',
-              text: `artifact_forbidden: artifact ${id} belongs to conversation ${meta.conversationId}; conversation ${conversationId} is not authorized to read it`,
+              text: `artifact_forbidden: artifact ${safeId} belongs to conversation ${meta.conversationId}; conversation ${conversationId} is not authorized to read it`,
             },
           ],
           isError: true,
@@ -686,7 +719,7 @@ export function createReadArtifactTool(
         const flushCompleted = (): boolean => {
           while (inFlight.length > 0 && inFlight[0]!.remainingAfter === 0) {
             const done = inFlight.shift()!
-            const excerpt = done.excerptLines.join('\n')
+            const excerpt = deps.redact(done.excerptLines.join('\n'))
             const entryCost = Buffer.byteLength(`[line ${done.line} byteOffset=${done.byteOffset}]\n${excerpt}\n\n`, 'utf8')
             if (matches.length > 0 && usedBytes + entryCost > maxSearchTextBytes) {
               truncatedMatches = true
@@ -760,33 +793,34 @@ export function createReadArtifactTool(
         for (const active of inFlight) active.remainingAfter = 0
         flushCompleted()
 
+        const safeQuery = deps.redact(query)
         const header =
-          `[artifact ${id} name=${meta.name} mime=${meta.mimeType} size=${totalSize} ` +
-          `query=${JSON.stringify(query)} matches=${matches.length}${truncatedMatches ? ' (truncated)' : ''}]`
+          `[artifact ${safeId} name=${safeName} mime=${safeMime} size=${totalSize} ` +
+          `query=${JSON.stringify(safeQuery)} matches=${matches.length}${truncatedMatches ? ' (truncated)' : ''}]`
         const body =
           matches.length === 0
             ? '(no matches)'
             : matches.map((m) => `[line ${m.line} byteOffset=${m.byteOffset}]\n${m.excerpt}`).join('\n\n')
         const footer =
           matches.length > 0
-            ? `\n\n[hint: call read_artifact({ id: "${id}", offset: <byteOffset> }) to inspect around any match]`
+            ? `\n\n[hint: call read_artifact({ id: "${safeId}", offset: <byteOffset> }) to inspect around any match]`
             : ''
         const text = `${header}\n${body}${footer}`
 
         const structured = {
-          id,
+          id: safeId,
           conversationId: meta.conversationId,
-          name: meta.name,
-          mimeType: meta.mimeType,
+          name: safeName,
+          mimeType: safeMime,
           size: totalSize,
-          query,
+          query: safeQuery,
           matchCount: matches.length,
           truncatedMatches,
           matches,
         }
         const details: Record<string, unknown> = {
-          id,
-          query: query.slice(0, 200),
+          id: safeId,
+          query: safeQuery.slice(0, 200),
           matchCount: matches.length,
           ...(truncatedMatches ? { truncatedMatches: true } : {}),
         }
@@ -839,20 +873,20 @@ export function createReadArtifactTool(
           output: [
             {
               type: 'text',
-              text: `[artifact ${id} name=${meta.name} mime=${meta.mimeType} bytes ${offset}-${offset}/${totalSize}]\n(EOF reached)`,
+              text: `[artifact ${safeId} name=${safeName} mime=${safeMime} bytes ${offset}-${offset}/${totalSize}]\n(EOF reached)`,
             },
           ],
           structuredOutput: {
-            id,
+            id: safeId,
             conversationId: meta.conversationId,
-            name: meta.name,
-            mimeType: meta.mimeType,
+            name: safeName,
+            mimeType: safeMime,
             size: totalSize,
             offset,
             chunk: '',
           } as JsonValue,
           // Persist lightweight pagination metadata only (`ARTIFACT_READ_META_SCHEMA`); never duplicate chunk text.
-          details: { id, offset, bytes: 0 } as JsonValue,
+          details: { id: safeId, offset, bytes: 0 } as JsonValue,
         }
       }
       // UTF-8 boundary alignment within the positioned slice (`windowBuf` starts at `offset` with up to 8 lookahead bytes):
@@ -886,22 +920,22 @@ export function createReadArtifactTool(
       const start = offset + relStart
       const safeEnd = offset + relSafeEnd
       const slice = windowBuf.subarray(relStart, relSafeEnd)
-      const chunk = slice.toString('utf8')
+      const chunk = deps.redact(slice.toString('utf8'))
       const hasMore = safeEnd < totalSize
-      const header = `[artifact ${id} name=${meta.name} mime=${meta.mimeType} bytes ${offset}-${safeEnd}/${totalSize}${start > offset ? ` (offset ${offset} landed mid-character; started at ${start})` : ''}]`
+      const header = `[artifact ${safeId} name=${safeName} mime=${safeMime} bytes ${offset}-${safeEnd}/${totalSize}${start > offset ? ` (offset ${offset} landed mid-character; started at ${start})` : ''}]`
       const text = hasMore ? `${header}\n${chunk}\n[nextOffset=${safeEnd}]` : `${header}\n${chunk}`
       // Emit `nextOffset` only when more bytes remain so no undefined fields leak (JSON-safe).
       const structured: Record<string, unknown> = {
-        id,
+        id: safeId,
         conversationId: meta.conversationId,
-        name: meta.name,
-        mimeType: meta.mimeType,
+        name: safeName,
+        mimeType: safeMime,
         size: totalSize,
         offset,
         chunk,
       }
       // Persist lightweight pagination metadata only (`ARTIFACT_READ_META_SCHEMA`); omit `chunk` already in model output.
-      const details: Record<string, unknown> = { id, offset, bytes: slice.byteLength }
+      const details: Record<string, unknown> = { id: safeId, offset, bytes: slice.byteLength }
       if (hasMore) {
         structured['nextOffset'] = safeEnd
         details['nextOffset'] = safeEnd

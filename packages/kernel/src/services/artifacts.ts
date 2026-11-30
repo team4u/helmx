@@ -7,7 +7,7 @@
  * - All written text and model previews pass through SecretStash redaction while keeping existing placeholders intact.
  */
 import { constants as fsConstants } from 'node:fs'
-import { mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, isArtifactKind, type ArtifactKind, type ArtifactMetadata } from '@helmx/protocol'
@@ -17,7 +17,7 @@ import {
   copyFilePrivate,
   readTextFile,
 } from './atomic-file.js'
-import { BINARY_MIME, detectMimeByExtension, isTextMime } from './file-mime.js'
+import { BINARY_MIME, detectMimeByExtension, detectWorkspaceFileMime, isTextMime } from './file-mime.js'
 
 /** Metadata repository contract: implemented by the durable layer (`state.sqlite` artifacts table). */
 interface ArtifactRepository {
@@ -78,9 +78,13 @@ function toSpillFileName(callId: string): string {
 /** Maximum length for uploaded filenames. */
 const MAX_UPLOAD_NAME_LENGTH = 200
 
-/** Sanitize uploaded filename: reject traversal, control characters, and oversized names (400 at boundary, never silently renamed). */
-export function sanitizeUploadFilename(raw: string): string {
-  const name = raw.trim()
+/** Sanitize uploaded filename: redact secrets first (caller computes MIME on raw name beforehand), then reject traversal/controls/oversized names. */
+export function sanitizeUploadFilename(
+  raw: string,
+  redact: (text: string) => string = (text) => text,
+): string {
+  const safeRaw = redact(raw)
+  const name = safeRaw.trim()
   if (
     name === '' ||
     name.length > MAX_UPLOAD_NAME_LENGTH ||
@@ -91,9 +95,18 @@ export function sanitizeUploadFilename(raw: string): string {
     name.includes('\0') ||
     /[\x00-\x1f\x7f]/.test(name)
   ) {
-    throw new HelmxError('validation_error', `invalid artifact filename: ${raw}`, 400)
+    throw new HelmxError('validation_error', `invalid artifact filename: ${safeRaw}`, 400)
   }
   return name
+}
+
+function tryDecodeUtf8WithoutNul(bytes: Uint8Array): string | undefined {
+  if (bytes.includes(0)) return undefined
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    return undefined
+  }
 }
 
 interface RegisterOptions {
@@ -199,10 +212,6 @@ export class ArtifactService {
     return run
   }
 
-  private convDir(conversationId: number): string {
-    return join(this.dataDir, 'artifacts', String(conversationId))
-  }
-
   /** Boundary check on `conversationId`: positive safe integer only (prevents `-1` or floats from escaping dirs). */
   private assertConversationId(conversationId: number): void {
     if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
@@ -213,6 +222,101 @@ export class ArtifactService {
         { conversationId },
       )
     }
+  }
+
+  private redactText(text: string): string {
+    return this.stash !== undefined ? this.stash.redact(text) : text
+  }
+
+  private isDeclaredText(rawMimeType: string, mimeType: string, detectedNameMime: string): boolean {
+    return isTextMime(rawMimeType) || isTextMime(mimeType) || isTextMime(detectedNameMime)
+  }
+
+  private async ensureContainedSubdir(
+    parentReal: string,
+    segment: string,
+    roleLabel: string,
+  ): Promise<string> {
+    const candidate = join(parentReal, segment)
+    let missing = false
+    try {
+      const lst = await lstat(candidate)
+      if (lst.isSymbolicLink() || !lst.isDirectory()) {
+        throw new HelmxError(
+          'artifact_path_illegal',
+          `${roleLabel} escapes allowed root or is not a directory`,
+          500,
+        )
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        missing = true
+      } else {
+        throw error
+      }
+    }
+    if (missing) {
+      await mkdir(candidate, { recursive: true })
+    }
+    const lst = await lstat(candidate)
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      throw new HelmxError(
+        'artifact_path_illegal',
+        `${roleLabel} escapes allowed root or is not a directory`,
+        500,
+      )
+    }
+    const real = await realpath(candidate)
+    if (!real.startsWith(parentReal + sep)) {
+      throw new HelmxError('artifact_path_illegal', `${roleLabel} escapes allowed root`, 500)
+    }
+    return real
+  }
+
+  /**
+   * Resolve (and create if absent) `dataDir/artifacts/<convId>` with 3-layer realpath + non-symlink
+   * containment so writes never follow symlinked `artifacts/` or `<convId>` dirs outside `dataDir`.
+   */
+  private async resolveContainedWriteDir(conversationId: number): Promise<string> {
+    await mkdir(this.dataDir, { recursive: true })
+    const dataRoot = await realpath(this.dataDir)
+    const artifactsRoot = await this.ensureContainedSubdir(dataRoot, 'artifacts', 'artifacts root')
+    return this.ensureContainedSubdir(artifactsRoot, String(conversationId), 'artifact conversation directory')
+  }
+
+  /**
+   * Resolve an existing `dataDir/artifacts/<convId>` for deletion/listing without creating missing dirs;
+   * rejects any symlink escape at the `artifacts` or `<convId>` layers before `rm` runs.
+   */
+  private async resolveContainedExistingDir(conversationId: number, actionLabel: string): Promise<string | undefined> {
+    let dataRoot: string
+    try {
+      dataRoot = await realpath(this.dataDir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+    const checkLayer = async (parentReal: string, segment: string, roleLabel: string): Promise<string | undefined> => {
+      const candidate = join(parentReal, segment)
+      let lst: Awaited<ReturnType<typeof lstat>>
+      try {
+        lst = await lstat(candidate)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+        throw error
+      }
+      if (lst.isSymbolicLink() || !lst.isDirectory()) {
+        throw new HelmxError('artifact_path_illegal', `${roleLabel} escapes allowed root; ${actionLabel} rejected`, 500)
+      }
+      const real = await realpath(candidate)
+      if (!real.startsWith(parentReal + sep)) {
+        throw new HelmxError('artifact_path_illegal', `${roleLabel} escapes allowed root; ${actionLabel} rejected`, 500)
+      }
+      return real
+    }
+    const artifactsRoot = await checkLayer(dataRoot, 'artifacts', 'artifacts root')
+    if (artifactsRoot === undefined) return undefined
+    return checkLayer(artifactsRoot, String(conversationId), 'artifact conversation directory')
   }
 
   /**
@@ -231,22 +335,47 @@ export class ArtifactService {
     if (typeof sourcePath !== 'string' || sourcePath === '') {
       throw new Error('sourcePath cannot be empty')
     }
-    const name = opts.name ?? sourcePath.split(/[\\/]/).pop() ?? 'artifact'
-    if (/[\\/\0]/.test(name)) throw new Error(`invalid artifact name: ${name}`)
-    const mimeType = opts.mimeType ?? detectMime(name)
+    const rawName = opts.name ?? sourcePath.split(/[\\/]/).pop() ?? 'artifact'
+    const detectedNameMime = detectMime(rawName.trim())
+    const name = this.redactText(rawName)
+    if (name === '' || name === '.' || name === '..' || /[\\/\0]/.test(name)) {
+      throw new Error(`invalid artifact name: ${name}`)
+    }
+    const rawMimeType =
+      opts.mimeType !== undefined && opts.mimeType.trim() !== '' ? opts.mimeType.trim().toLowerCase() : detectedNameMime
+    const mimeType = this.redactText(rawMimeType)
+    const declaredText = this.isDeclaredText(rawMimeType, mimeType, detectedNameMime)
     // Chained like uploads (ordering vs deleteConversation); no existence check by design —
     // the tool-spill path runs inside a live turn with a trusted conversation ID.
     return this.runOnConversationChain(conversationId, async () => {
+      const convDir = await this.resolveContainedWriteDir(conversationId)
       const id = randomUUID()
       const storedName = `${id}-${name}`
-      const dest = join(this.convDir(conversationId), storedName)
+      const dest = join(convDir, storedName)
       let size: number
-      if (isTextMime(mimeType)) {
+      if (declaredText) {
         // Read source text and redact first: registration copies must honor stash non-leakage guarantees.
         const raw = await readTextFile(sourcePath)
-        const safe = this.stash !== undefined ? this.stash.redact(raw) : raw
+        const safe = this.redactText(raw)
         await atomicWriteFile(dest, safe)
         size = Buffer.byteLength(safe, 'utf8')
+      } else if (this.stash !== undefined) {
+        const srcBuf = await readFile(sourcePath)
+        const srcBytes = new Uint8Array(srcBuf.buffer, srcBuf.byteOffset, srcBuf.byteLength)
+        const strictUtf8 = tryDecodeUtf8WithoutNul(srcBytes)
+        if (strictUtf8 !== undefined) {
+          const safe = this.stash.redact(strictUtf8)
+          if (safe !== strictUtf8 || detectWorkspaceFileMime(rawName, srcBytes).isText) {
+            await atomicWriteFile(dest, safe)
+            size = Buffer.byteLength(safe, 'utf8')
+          } else {
+            await copyFilePrivate(sourcePath, dest)
+            size = (await stat(dest)).size
+          }
+        } else {
+          await copyFilePrivate(sourcePath, dest)
+          size = (await stat(dest)).size
+        }
       } else {
         await copyFilePrivate(sourcePath, dest)
         size = (await stat(dest)).size
@@ -269,8 +398,8 @@ export class ArtifactService {
   /**
    * Upload write: cross-platform HTTP artifact upload entrypoint (handles both binary streams and JSON base64).
    * - Capped at 15 MiB (`413 artifact_too_large` on overflow);
-   * - Text MIME types pass through `stash.redact` before atomic write;
-   * - Binary files are written atomically byte-for-byte (no UTF-8 re-encoding);
+   * - Text MIME types (and NUL-free valid UTF-8 text payloads) pass through `stash.redact` before atomic write;
+   * - Genuine binary files are written atomically byte-for-byte (no UTF-8 re-encoding);
    * - Written verbatim when no stash is configured (never fakes security silently).
    */
   async writeUploaded(
@@ -292,7 +421,10 @@ export class ArtifactService {
     if (input.mimeType !== undefined && typeof input.mimeType !== 'string') {
       throw new HelmxError('validation_error', 'artifact mimeType must be a string', 400)
     }
-    const safeName = sanitizeUploadFilename(input.name)
+    // Detect MIME from raw name BEFORE redacting display name so redaction does not mask extension classification.
+    const detectedNameMime = detectMime(input.name.trim())
+    const redactFn = this.stash !== undefined ? (text: string) => this.stash!.redact(text) : undefined
+    const safeName = sanitizeUploadFilename(input.name, redactFn)
     if (input.bytes.byteLength > MAX_ARTIFACT_BYTES) {
       throw new HelmxError(
         'artifact_too_large',
@@ -301,10 +433,12 @@ export class ArtifactService {
         { maxBytes: MAX_ARTIFACT_BYTES, actualBytes: input.bytes.byteLength },
       )
     }
-    const mimeType =
+    const rawMimeType =
       input.mimeType !== undefined && input.mimeType.trim() !== ''
         ? input.mimeType.trim().toLowerCase()
-        : detectMime(safeName)
+        : detectedNameMime
+    const mimeType = this.redactText(rawMimeType)
+    const declaredText = this.isDeclaredText(rawMimeType, mimeType, detectedNameMime)
     // Existence check, write, and metadata put run inside the per-conversation chain: relative to a
     // concurrently running deleteConversation (rm + metadata purge) the upload either completes
     // wholly before the purge (final state clean) or observes the deletion and rejects 404 — it can
@@ -313,15 +447,31 @@ export class ArtifactService {
       if (deps !== undefined && !(await deps.conversationExists(conversationId))) {
         throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404, { conversationId })
       }
+      const convDir = await this.resolveContainedWriteDir(conversationId)
       const id = randomUUID()
       const storedName = `${id}-${safeName}`
-      const dest = join(this.convDir(conversationId), storedName)
+      const dest = join(convDir, storedName)
       let size: number
-      if (isTextMime(mimeType)) {
-        const raw = Buffer.from(input.bytes).toString('utf8')
-        const safeText = this.stash !== undefined ? this.stash.redact(raw) : raw
+      if (declaredText) {
+        const raw = Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength).toString('utf8')
+        const safeText = this.redactText(raw)
         await atomicWriteFile(dest, safeText)
         size = Buffer.byteLength(safeText, 'utf8')
+      } else if (this.stash !== undefined) {
+        const strictUtf8 = tryDecodeUtf8WithoutNul(input.bytes)
+        if (strictUtf8 !== undefined) {
+          const safeText = this.stash.redact(strictUtf8)
+          if (safeText !== strictUtf8) {
+            await atomicWriteFile(dest, safeText)
+            size = Buffer.byteLength(safeText, 'utf8')
+          } else {
+            await atomicWriteFile(dest, input.bytes)
+            size = input.bytes.byteLength
+          }
+        } else {
+          await atomicWriteFile(dest, input.bytes)
+          size = input.bytes.byteLength
+        }
       } else {
         await atomicWriteFile(dest, input.bytes)
         size = input.bytes.byteLength
@@ -420,22 +570,11 @@ export class ArtifactService {
     return filePath
   }
 
-  /** Read artifact contents as UTF-8 text. */
-  async readContent(id: string): Promise<string> {
-    const metadata = await this.get(id)
-    return readTextFile(await this.resolveStoredPath(metadata))
-  }
-
-  /**
-   * Read raw artifact bytes from pre-fetched metadata (metadata shape gate + 3-layer realpath
-   * symlink-escape guard + ENOENT -> 404 artifact_file_missing + isolated Uint8Array copy so
-   * callers never share Node's pooled Buffer slab).
-   */
-  async readBufferForMetadata(metadata: ArtifactMetadata): Promise<Uint8Array> {
+  private async readOpenedBytesForMetadata(metadata: ArtifactMetadata): Promise<Uint8Array> {
     const targetReal = await this.resolveStoredPath(metadata)
+    let fh: Awaited<ReturnType<typeof open>>
     try {
-      const buffer = await readFile(targetReal)
-      return new Uint8Array(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength))
+      fh = await open(targetReal, artifactReadOpenFlags())
     } catch (error) {
       if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new HelmxError('artifact_file_missing', `artifact file missing: ${metadata.id}`, 404, {
@@ -444,6 +583,31 @@ export class ArtifactService {
       }
       throw error
     }
+    try {
+      const info = await fh.stat()
+      if (!info.isFile()) {
+        throw new HelmxError('artifact_path_illegal', `artifact path is not a regular file: ${metadata.id}`, 500)
+      }
+      const buffer = await fh.readFile()
+      return new Uint8Array(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength))
+    } finally {
+      await fh.close()
+    }
+  }
+
+  /** Read artifact contents as UTF-8 text (using O_NOFOLLOW + fstat containment). */
+  async readContent(id: string): Promise<string> {
+    const metadata = await this.get(id)
+    const bytes = await this.readOpenedBytesForMetadata(metadata)
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
+  }
+
+  /**
+   * Read raw artifact bytes from pre-fetched metadata (metadata shape gate + 3-layer realpath
+   * symlink-escape guard + O_NOFOLLOW + fstat + ENOENT -> 404 artifact_file_missing + isolated Uint8Array copy).
+   */
+  async readBufferForMetadata(metadata: ArtifactMetadata): Promise<Uint8Array> {
+    return this.readOpenedBytesForMetadata(metadata)
   }
 
   /** Read raw artifact bytes (used by HTTP downloads, plugin readArtifact, and multimodal attachments). */
@@ -472,6 +636,9 @@ export class ArtifactService {
     }
     try {
       const info = await fh.stat()
+      if (!info.isFile()) {
+        throw new HelmxError('artifact_path_illegal', `artifact path is not a regular file: ${metadata.id}`, 500)
+      }
       const totalSize = info.size
       if (offset >= totalSize || maxBytes <= 0) {
         return { slice: Buffer.alloc(0), totalSize }
@@ -504,8 +671,9 @@ export class ArtifactService {
     totalBytes: number,
   ): Promise<ArtifactMetadata> {
     return this.runOnConversationChain(conversationId, async () => {
+      const convDir = await this.resolveContainedWriteDir(conversationId)
       const fileName = toSpillFileName(callId)
-      const absPath = join(this.convDir(conversationId), fileName)
+      const absPath = join(convDir, fileName)
       await atomicWriteFile(absPath, safeText)
       const metadata: ArtifactMetadata = {
         id: randomUUID(),
@@ -579,15 +747,21 @@ export class ArtifactService {
     // queued earlier finishes first and is then purged wholesale; anything queued after observes
     // its own existence re-check (upload path) or lands before the purge completes.
     await this.runOnConversationChain(conversationId, async () => {
-      await rm(this.convDir(conversationId), { recursive: true, force: true })
+      const containedDir = await this.resolveContainedExistingDir(conversationId, 'delete')
+      if (containedDir !== undefined) {
+        await rm(containedDir, { recursive: true, force: true })
+      }
       this.repository.deleteByConversation(conversationId)
     })
   }
 
   /** Actual filenames in the conversation artifact directory (used by test assertions). */
   async listFiles(conversationId: number): Promise<string[]> {
+    this.assertConversationId(conversationId)
+    const containedDir = await this.resolveContainedExistingDir(conversationId, 'list')
+    if (containedDir === undefined) return []
     try {
-      return (await readdir(this.convDir(conversationId))).sort()
+      return (await readdir(containedDir)).sort()
     } catch (err) {
       if ((err as { code?: string }).code === 'ENOENT') return []
       throw err
@@ -598,8 +772,6 @@ export class ArtifactService {
   async ensureConversationDir(conversationId: number): Promise<string> {
     this.options?.assertWritable?.()
     this.assertConversationId(conversationId)
-    const dir = this.convDir(conversationId)
-    await mkdir(dir, { recursive: true })
-    return dir
+    return this.resolveContainedWriteDir(conversationId)
   }
 }

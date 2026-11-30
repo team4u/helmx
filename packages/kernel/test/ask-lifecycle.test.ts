@@ -983,4 +983,153 @@ describe('Ask CAS semantics preservation', { timeout: 60_000 }, () => {
       await ctx.close()
     }
   })
+
+  it('A6: createAsk redacts all spec fields before spec_json/ask.upsert, rejects secret spec.id, and redacts validation errors', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'spec-redact')
+    const { SecretStash } = await import('../src/services/index.js')
+    const stash = new SecretStash()
+    stash.addRedaction('SEC_TITLE')
+    stash.addRedaction('SEC_DESC')
+    stash.addRedaction('SEC_HINT')
+    stash.addRedaction('SEC_OWNER')
+    stash.addRedaction('SEC_FIELD_1')
+    stash.addRedaction('SEC_FIELD_2')
+    stash.addRedaction('SEC_LABEL')
+    stash.addRedaction('SEC_OPT_A')
+    stash.addRedaction('SEC_OPT_B')
+    stash.addRedaction('SEC_PH')
+    stash.addRedaction('SEC_CONFIRM')
+    stash.addRedaction('SEC_REJECT')
+    stash.addRedaction('SEC_THINK')
+    stash.addRedaction('SEC_BAD_ID')
+    const db = await openHelmxDatabase(dir)
+    const store = new HelmxStore(db, {})
+    await store.load()
+    const events: Array<{ type: string; payload: unknown }> = []
+    const svc = new AskService({
+      store,
+      onEvent: (type, payload) => events.push({ type, payload }),
+      onConvPendingChanged: () => {},
+      redact: (t) => stash.redact(t),
+    })
+
+    try {
+      // 1. Secret spec.id rejected explicitly without echoing raw value
+      await assert.rejects(
+        () =>
+          svc.createAsk({
+            id: 'ask-SEC_BAD_ID',
+            conversationId: 1,
+            title: 'Bad ID',
+            fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+          }),
+        (e: unknown) =>
+          e instanceof HelmxError &&
+          e.code === 'validation_error' &&
+          !e.message.includes('SEC_BAD_ID'),
+      )
+
+      // 2. Colliding field names after redaction fail validation without echoing raw names
+      await assert.rejects(
+        () =>
+          svc.createAsk({
+            conversationId: 1,
+            title: 'Collide',
+            fields: [
+              { name: 'f-SEC_FIELD_1', label: 'F1', type: 'text' },
+              { name: 'f-SEC_FIELD_2', label: 'F2', type: 'text' },
+            ],
+          }),
+        (e: unknown) =>
+          e instanceof HelmxError &&
+          e.code === 'validation_error' &&
+          !e.message.includes('SEC_FIELD_1') &&
+          !e.message.includes('SEC_FIELD_2'),
+      )
+
+      // 3. Full spec redaction across title, description, hint, ownerPluginId, fields[], options[], defaultValue, localized maps
+      const askPromise = svc.createAsk({
+        id: 'ask-redacted-full-1',
+        conversationId: 1,
+        ownerPluginId: 'plugin:SEC_OWNER',
+        title: { en: 'Title SEC_TITLE', 'zh-CN': '标题 SEC_TITLE' },
+        description: { en: 'Desc SEC_DESC' },
+        hint: 'Hint SEC_HINT',
+        fields: [
+          {
+            name: 'field_SEC_FIELD_1',
+            label: { en: 'Pick SEC_LABEL' },
+            type: 'choice',
+            multiple: true,
+            allowCustom: true,
+            placeholder: 'Type SEC_PH',
+            options: [
+              { value: 'opt_SEC_OPT_A', label: { en: 'Opt SEC_LABEL' }, description: 'Opt desc SEC_DESC' },
+              { value: 'opt_SEC_OPT_B', label: 'Other' },
+            ],
+            defaultValue: ['opt_SEC_OPT_A'],
+          },
+          {
+            name: 'confirm_k',
+            label: 'Proceed?',
+            type: 'confirm',
+            confirmLabel: 'Yes SEC_CONFIRM',
+            rejectLabel: 'No SEC_REJECT',
+          },
+          {
+            name: 'model_k',
+            label: 'Model',
+            type: 'model',
+            thinkingLevelField: 'think_SEC_THINK',
+          },
+        ],
+      })
+      await new Promise((r) => setTimeout(r, 25))
+
+      const persisted = svc.getAsk('ask-redacted-full-1')
+      assert.ok(persisted)
+      const persistedJson = JSON.stringify(persisted)
+      for (const secret of [
+        'SEC_TITLE',
+        'SEC_DESC',
+        'SEC_HINT',
+        'SEC_OWNER',
+        'SEC_FIELD_1',
+        'SEC_LABEL',
+        'SEC_OPT_A',
+        'SEC_OPT_B',
+        'SEC_PH',
+        'SEC_CONFIRM',
+        'SEC_REJECT',
+        'SEC_THINK',
+      ]) {
+        assert.equal(persistedJson.includes(secret), false, `persisted AskSpec must not leak ${secret}`)
+      }
+      const upsert = events.find((e) => e.type === 'ask.upsert')
+      assert.ok(upsert)
+      const upsertJson = JSON.stringify(upsert!.payload)
+      assert.equal(upsertJson.includes('SEC_TITLE'), false)
+      assert.equal(upsertJson.includes('SEC_OPT_A'), false)
+      assert.equal(upsertJson.includes('SEC_THINK'), false)
+      assert.equal(persisted!.fields[0]!.name, 'field_[REDACTED]')
+      assert.deepEqual(persisted!.fields[0]!.defaultValue, ['opt_[REDACTED]'])
+
+      // Also verify raw DB row spec_json has zero unredacted secrets
+      const row = store.getAsk('ask-redacted-full-1')
+      assert.ok(row && !row.specJson.includes('SEC_OPT_A') && !row.specJson.includes('SEC_TITLE'))
+
+      // Error message on answer validation mismatch also redacts unknown/invalid keys
+      await assert.rejects(
+        () => svc.answerAsk('ask-redacted-full-1', { 'bad-SEC_TITLE': 'x' }),
+        (e: unknown) => e instanceof HelmxError && !e.message.includes('SEC_TITLE'),
+      )
+
+      await svc.cancelAsk('ask-redacted-full-1')
+      await askPromise
+    } finally {
+      await store.close()
+      await db.close()
+      void dir
+    }
+  })
 })

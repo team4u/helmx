@@ -16,6 +16,9 @@ import type { WebSocket as WsSocket } from 'ws'
 import { createEnvFabric } from '../src/env/fabric.js'
 import { NodeRegistry } from '../src/env/registry.js'
 import { RemoteExecutionEnv, type NodeRpcResolver } from '../src/env/remote-env.js'
+import { NodeRemoteExec } from '../src/runtime/node-manager/remote-exec.js'
+import type { EnvFabric } from '../src/env/index.js'
+import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 
 class FakeSocket extends EventEmitter {
   OPEN = 1
@@ -103,4 +106,39 @@ test('remote-env exec: genuine cancellation still reports aborted (no regression
   const result = await env.exec('sleep 5', undefined, context)
   assert.equal(result.ok, false)
   assert.equal(!result.ok && result.error.code, 'aborted', 'genuine cancellation must remain aborted')
+})
+
+test('NodeRemoteExec.execEnv throws 503 HelmxError node_draining when remote node rejects exec while draining', { timeout: 60_000 }, async () => {
+  const drainingRpc = {
+    envExec: async () => ({
+      ok: false,
+      error: { code: 'node_draining', message: 'daemon is draining (upgrade in progress), rejecting new commands' },
+    }),
+    envAbortExec: async () => undefined,
+  } as unknown as NodeEnvRpcFunctions
+  const remoteEnv = new RemoteExecutionEnv({ getNodeEnvRpc: () => drainingRpc }, { nodeId: 'drain-exec-node', cwd: '/w' })
+  const envFabric = {
+    registry: { get: () => ({ id: 'drain-exec-node', platform: 'linux', status: 'online' }) },
+    isOnline: () => true,
+    envForTarget: () => remoteEnv,
+  } as unknown as EnvFabric
+  const toolDeps = {
+    dataDir: '/tmp/unused',
+    defaultCwd: '/w',
+    hubUrl: 'http://127.0.0.1:3202',
+    redact: (t: string) => t,
+    artifacts: {} as never,
+    envFabric,
+    nodeIdOf: () => 'drain-exec-node',
+  } as HelmxToolDeps
+
+  const remoteExec = new NodeRemoteExec({
+    envFabric,
+    toolDeps,
+    convOf: () => ({ nodeId: 'drain-exec-node', cwd: '/w' }),
+  })
+  await assert.rejects(
+    () => remoteExec.execEnv({ command: 'echo hello', conversationId: 1 }),
+    (error: unknown) => error instanceof HelmxError && error.code === 'node_draining' && error.status === 503,
+  )
 })

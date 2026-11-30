@@ -13,7 +13,7 @@
  */
 
 import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { access, lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
 import {
@@ -42,6 +42,7 @@ import {
 } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import {
+  atomicWriteFile,
   killProcessTree,
   resolveHostShellConfig,
   setEnvEntry,
@@ -92,6 +93,34 @@ export type ShellExecOptions = Omit<SdkShellExecOptions, 'onOutput'> & {
 
 const toContext = (signal?: AbortSignal): Context =>
   signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT);
+
+function toNodeFileError(error: unknown, fallbackPath: string): FileError {
+  if (error instanceof FileError) return error;
+  const cause = toError(error);
+  const nodeError = error instanceof Error && 'code' in error
+    ? (error as NodeJS.ErrnoException)
+    : undefined;
+  const path = typeof nodeError?.path === 'string' ? nodeError.path : fallbackPath;
+  if (nodeError !== undefined) {
+    switch (nodeError.code) {
+      case 'ABORT_ERR':
+        return new FileError('aborted', nodeError.message, path, cause);
+      case 'ENOENT':
+        return new FileError('not_found', nodeError.message, path, cause);
+      case 'EACCES':
+      case 'EPERM':
+        return new FileError('permission_denied', nodeError.message, path, cause);
+      case 'ENOTDIR':
+        return new FileError('not_directory', nodeError.message, path, cause);
+      case 'EISDIR':
+        return new FileError('is_directory', nodeError.message, path, cause);
+      case 'EINVAL':
+      case 'ELOOP':
+        return new FileError('invalid', nodeError.message, path, cause);
+    }
+  }
+  return new FileError('unknown', cause.message, path, cause);
+}
 
 const wrapTextLineReader = (reader: SdkTextLineReader): TextLineReader => ({
   readLine: (signal) => reader.readLine(toContext(signal)),
@@ -337,15 +366,63 @@ export class LocalExecutionEnv {
     signal?: AbortSignal,
   ): Promise<Result<BinaryReader>> {
     return this.#withResolvedPath(path, async (resolved) => {
+      if (options?.noFollow === true) {
+        let preLst: Awaited<ReturnType<typeof lstat>> | undefined;
+        let preReal: string | undefined;
+        try {
+          preLst = await lstat(resolved);
+          if (preLst.isSymbolicLink()) {
+            return err(new FileError('invalid', `Refusing symbolic link under noFollow: ${resolved}`, resolved));
+          }
+          preReal = await realpath(resolved);
+        } catch {
+          // Missing/inaccessible paths surface through inner openBinaryReader with canonical FileError codes.
+        }
+        const result = await this.#inner.openBinaryReader(resolved, options, toContext(signal));
+        if (!result.ok) return result;
+        try {
+          const postLst = await lstat(resolved);
+          const postReal = await realpath(resolved);
+          const infoR = await result.value.info(toContext(signal));
+          if (
+            postLst.isSymbolicLink() ||
+            (preLst !== undefined && (postLst.dev !== preLst.dev || postLst.ino !== preLst.ino)) ||
+            (preReal !== undefined && postReal !== preReal) ||
+            !infoR.ok ||
+            infoR.value.kind !== 'file' ||
+            postLst.size !== infoR.value.size ||
+            postLst.mtimeMs !== infoR.value.mtimeMs
+          ) {
+            await result.value.close(BACKGROUND_CONTEXT).catch(() => undefined);
+            return err(
+              new FileError('invalid', `Target changed or became symbolic link during noFollow open: ${resolved}`, resolved),
+            );
+          }
+        } catch (verifyError) {
+          await result.value.close(BACKGROUND_CONTEXT).catch(() => undefined);
+          return err(toNodeFileError(verifyError, resolved));
+        }
+        return ok(wrapBinaryReader(result.value));
+      }
       const result = await this.#inner.openBinaryReader(resolved, options, toContext(signal));
       return result.ok ? ok(wrapBinaryReader(result.value)) : result;
     });
   }
 
   async writeFile(path: string, content: string | Uint8Array, signal?: AbortSignal): Promise<Result<void>> {
-    return this.#withResolvedPath(path, (resolved) =>
-      this.#inner.writeFile(resolved, content, toContext(signal)),
-    );
+    return this.#withResolvedPath(path, async (resolved) => {
+      if (signal?.aborted) return err(new FileError('aborted', 'aborted', resolved));
+      try {
+        await atomicWriteFile(resolved, content, {
+          mode: 'preserve',
+          followSymlinks: true,
+          ...(signal === undefined ? {} : { signal }),
+        });
+        return ok(undefined);
+      } catch (error) {
+        return err(toNodeFileError(error, resolved));
+      }
+    });
   }
 
   async appendFile(path: string, content: string | Uint8Array, signal?: AbortSignal): Promise<Result<void>> {
