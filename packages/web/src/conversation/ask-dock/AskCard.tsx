@@ -84,7 +84,7 @@ export function AskCard({
     shortcutActive,
     hostConversationId,
   })
-  const { submitting, submittingRef, error, submitAnswers, cancel } = useAskCardSubmission({
+  const { submitting, submittingRef, submitLocked, submitLockedRef, error, submitAnswers, cancel } = useAskCardSubmission({
     ask,
     formRef,
     hasNextPendingAsk,
@@ -98,6 +98,7 @@ export function AskCard({
       isSingleQuickChoice,
       lastStepIndex,
       submittingRef,
+      submitLockedRef,
       submitAnswers,
       focusStepPrimaryControl,
       setActiveStep,
@@ -182,6 +183,7 @@ export function AskCard({
         promoteLabelToHeader={promoteLabelToHeader}
         safeActiveStep={safeActiveStep}
         submitting={submitting}
+        submitLocked={submitLocked}
         answers={answers}
         optionFocusReqs={optionFocusReqs}
         customFocusSignals={customFocusSignals}
@@ -206,6 +208,7 @@ export function AskCard({
         lastStepIndex={lastStepIndex}
         missingRequiredCount={missingRequired.length}
         submitting={submitting}
+        submitLocked={submitLocked}
         shortcutHint={showShortcutHint ? t(shortcutHintKey) : null}
         cancelBtnRef={cancelBtnRef}
         onCancel={() => void cancel()}

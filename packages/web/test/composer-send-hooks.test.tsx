@@ -30,6 +30,12 @@ import {
   type ComposerPrefill,
   type ComposerSendApi,
 } from '../src/conversation/composer-send.js'
+import {
+  getRecoverableDraft,
+  resetRecoverableDrafts,
+} from '../src/conversation/composer-send/recoverable-draft.js'
+import { useTimelineEntryActions } from '../src/conversation/timeline-actions.js'
+import type { EditRequestTarget } from '../src/conversation/timeline-model.js'
 
 const conv = (id: number): ConversationSummary => ({
   id, title: `会话 ${id}`, profileId: 'coder', tags: [], cwd: '/w', model: 'p/m',
@@ -173,8 +179,9 @@ const flush = async (): Promise<void> => {
 }
 
 afterEach(() => {
+  resetRecoverableDrafts()
   resetHappyDom()
-})
+}, { timeout: 60_000 })
 
 test('prefill 整体替换文本 / 锚点 / 附件且同 tick 只消费一次；cancelEdit 清空并同步活草稿', { timeout: 60_000 }, async () => {
   const api = stubApi()
@@ -410,6 +417,258 @@ test('nextTurnOverride：idle 发送透传 model/thinkingLevel 且仅在成功�
     assert.equal(api.submits[5]!.payload.model, undefined)
     assert.equal(consumed.length, 1)
   } finally {
+    api.restore()
+    h.unmount()
+  }
+})
+
+test('P0-2：send 失败且新草稿已修改、卸载或切换会话时绝不覆盖新草稿，始终发带内容提示的错误通知并支持恢复', { timeout: 60_000 }, async () => {
+  let rejectGate!: (err: Error) => void
+  const createGate = (): Promise<void> =>
+    new Promise<void>((_resolve, reject) => {
+      rejectGate = reject
+    })
+  const opts: { submitGate?: Promise<void> } = { submitGate: createGate() }
+  const api = stubApi(opts)
+  const attachments = [{ id: 'art-fail', name: 'report.pdf', mimeType: 'application/pdf', size: 128 }]
+  const h = mount({
+    conversation: conv(1),
+    prefill: { text: '未发送正文', entryId: 15, attachments, tick: 1 },
+  })
+  try {
+    // 1. 用户正在编辑新草稿时旧提交失败：绝不覆盖新草稿，错误通知含内容与附件，支持一键恢复
+    let pendingSend!: Promise<void>
+    act(() => {
+      pendingSend = h.api().send()
+    })
+    await flush()
+    act(() => h.api().setDraftState('新输入内容'))
+    await act(async () => {
+      rejectGate(new Error('network timeout'))
+      await pendingSend
+    })
+    assert.equal(h.api().text, '新输入内容', '不得覆盖用户正在输入的新草稿')
+    assert.equal(h.api().editingEntryId, null, '旧编辑锚点不得错绑到新草稿')
+    const n1 = h.notices().at(-1)!
+    assert.equal(n1.level, 'error')
+    assert.deepEqual(n1.target, { kind: 'conversation', conversationId: 1 })
+    assert.match(n1.body ?? '', /network timeout/)
+    assert.match(n1.body ?? '', /未发送正文/)
+    assert.match(n1.body ?? '', /report\.pdf/)
+    assert.equal(h.api().recoverableDraft?.text, '未发送正文')
+    assert.equal(h.api().recoverableDraft?.entryId, 15)
+    assert.equal(h.api().recoverableDraft?.attachments.length, 1)
+
+    act(() => h.api().restoreRecoverableDraft())
+    assert.equal(h.api().text, '未发送正文')
+    assert.equal(h.api().editingEntryId, 15)
+    assert.equal(h.api().attachments[0]!.name, 'report.pdf')
+    assert.equal(h.api().recoverableDraft, null)
+
+    // 2. 提交在途时切换到会话 2 后失败：通知仍送达会话 1，切回会话 1 自动回填
+    opts.submitGate = createGate()
+    let switchSend!: Promise<void>
+    act(() => {
+      switchSend = h.api().send()
+    })
+    await flush()
+    h.rerender({ conversation: conv(2), prefill: null })
+    await act(async () => {
+      rejectGate(new Error('switched fail'))
+      await switchSend
+    })
+    const n2 = h.notices().at(-1)!
+    assert.equal(n2.level, 'error')
+    assert.deepEqual(n2.target, { kind: 'conversation', conversationId: 1 })
+    assert.match(n2.body ?? '', /未发送正文/)
+    assert.equal(h.api().text, '', '会话 2 草稿保持干净')
+    assert.equal(getRecoverableDraft(1)?.text, '未发送正文')
+
+    h.rerender({ conversation: conv(1), prefill: null })
+    assert.equal(h.api().text, '未发送正文')
+    assert.equal(h.api().editingEntryId, 15)
+    assert.equal(h.api().attachments[0]!.name, 'report.pdf')
+    assert.equal(getRecoverableDraft(1), null)
+
+    // 3. 提交在途时卸载原 Composer 后失败：不静默吞错且持久保存，下次挂载自动恢复
+    opts.submitGate = createGate()
+    let unmountSend!: Promise<void>
+    act(() => {
+      unmountSend = h.api().send()
+    })
+    await flush()
+    h.unmount()
+    await act(async () => {
+      rejectGate(new Error('unmounted fail'))
+      await unmountSend
+    })
+    const n3 = h.notices().at(-1)!
+    assert.equal(n3.level, 'error')
+    assert.deepEqual(n3.target, { kind: 'conversation', conversationId: 1 })
+    assert.match(n3.body ?? '', /unmounted fail/)
+    assert.match(n3.body ?? '', /未发送正文/)
+    assert.equal(getRecoverableDraft(1)?.text, '未发送正文')
+
+    const remounted = mount({ conversation: conv(1), prefill: null })
+    try {
+      assert.equal(remounted.api().text, '未发送正文')
+      assert.equal(remounted.api().editingEntryId, 15)
+      assert.equal(remounted.api().attachments[0]!.name, 'report.pdf')
+      assert.equal(getRecoverableDraft(1), null)
+    } finally {
+      remounted.unmount()
+    }
+  } finally {
+    api.restore()
+  }
+})
+
+test('P0-3：withdrawQueuedInput 仅附件非空也视为 draftModified；卸载/切换后持久化恢复槽位并通知（含 timeline withdrawQueuedForEdit）', { timeout: 60_000 }, async () => {
+  const originalWithdraw = conversationsApi.withdraw
+  const queued = {
+    id: 'q1',
+    submissionId: 'sub-att',
+    text: '撤回排队输入',
+    mode: 'steer' as const,
+    origin: 'human' as const,
+    createdAt: 1,
+    attachments: [{ id: 'q-art-1', name: 'spec.md', mimeType: 'text/markdown', size: 64 }],
+  }
+  try {
+    // 1. 草稿正文为空但已有附件时，draftModified 为 true，不覆盖当前附件并推送含正文和附件信息的通知
+    conversationsApi.withdraw = (async () => ({ status: 'withdrawn' })) as typeof conversationsApi.withdraw
+    const h = mount({
+      conversation: conv(1),
+      prefill: { text: '', attachments: [{ id: 'cur-1', name: 'existing.png', mimeType: 'image/png', size: 10 }], tick: 1 },
+    })
+    await act(async () => {
+      await h.api().withdrawQueuedInput(queued)
+    })
+    assert.equal(h.api().text, '', '已有附件时不被撤回文本覆盖')
+    assert.equal(h.api().attachments.length, 1)
+    assert.equal(h.api().attachments[0]!.artifactId, 'cur-1')
+    assert.match(h.notices().at(-1)!.body ?? '', /撤回排队输入/)
+    assert.match(h.notices().at(-1)!.body ?? '', /spec\.md/)
+    assert.equal(h.api().recoverableDraft?.attachments[0]!.artifactId, 'q-art-1')
+    h.unmount()
+    resetRecoverableDrafts()
+
+    // 2. withdrawQueuedInput 撤回在途时卸载，结束后持久化到槽位并通知；下次挂载自动回填
+    let resolveWithdraw!: (val: Awaited<ReturnType<typeof conversationsApi.withdraw>>) => void
+    conversationsApi.withdraw = (() => new Promise<Awaited<ReturnType<typeof conversationsApi.withdraw>>>((resolve) => {
+      resolveWithdraw = resolve
+    })) as typeof conversationsApi.withdraw
+    const h2 = mount({ conversation: conv(1), prefill: null })
+    const p2 = h2.api().withdrawQueuedInput(queued)
+    await flush()
+    h2.unmount()
+    resolveWithdraw({ status: 'already_placed', entryId: 88 })
+    await act(async () => {
+      await p2
+    })
+    assert.equal(getRecoverableDraft(1)?.text, '撤回排队输入')
+    assert.equal(getRecoverableDraft(1)?.entryId, 88)
+    assert.equal(getRecoverableDraft(1)?.attachments[0]!.name, 'spec.md')
+    assert.match(h2.notices().at(-1)!.body ?? '', /撤回排队输入/)
+    assert.match(h2.notices().at(-1)!.body ?? '', /spec\.md/)
+
+    const h2Remount = mount({ conversation: conv(1), prefill: null })
+    assert.equal(h2Remount.api().text, '撤回排队输入')
+    assert.equal(h2Remount.api().editingEntryId, 88)
+    assert.equal(h2Remount.api().attachments[0]!.name, 'spec.md')
+    assert.equal(getRecoverableDraft(1), null)
+    h2Remount.unmount()
+
+    // 3. timeline-actions withdrawQueuedForEdit：卸载后完成撤回时改走恢复槽位与通知，不调用过时回调
+    const store = makeTestStore({ conversations: [conv(3)] })
+    const editCalls: EditRequestTarget[] = []
+    let latestWithdraw!: (subId: string, target: EditRequestTarget) => Promise<void>
+    const TimelineProbe = () => {
+      const actions = useTimelineEntryActions(conv(3), (target) => editCalls.push(target))
+      latestWithdraw = actions.withdrawQueuedForEdit
+      return null
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    act(() => {
+      root.render(React.createElement(HelmxExternalStoreContext.Provider, { value: store }, React.createElement(TimelineProbe)))
+    })
+    let resolveTimelineWithdraw!: (val: Awaited<ReturnType<typeof conversationsApi.withdraw>>) => void
+    conversationsApi.withdraw = (() => new Promise<Awaited<ReturnType<typeof conversationsApi.withdraw>>>((resolve) => {
+      resolveTimelineWithdraw = resolve
+    })) as typeof conversationsApi.withdraw
+    const p3 = latestWithdraw('sub-t', {
+      text: '时间线撤回',
+      attachments: [{ id: 'tl-1', name: 'notes.txt', mimeType: 'text/plain', size: 22 }],
+    })
+    await flush()
+    act(() => root.unmount())
+    host.remove()
+    resolveTimelineWithdraw({ status: 'withdrawn' })
+    await act(async () => {
+      await p3
+    })
+    assert.equal(editCalls.length, 0, '已卸载时不调用过时 onRequestEdit')
+    assert.equal(getRecoverableDraft(3)?.text, '时间线撤回')
+    assert.equal(getRecoverableDraft(3)?.attachments[0]!.name, 'notes.txt')
+    assert.match(store.getNotices().at(-1)!.body ?? '', /时间线撤回/)
+    assert.match(store.getNotices().at(-1)!.body ?? '', /notes\.txt/)
+  } finally {
+    conversationsApi.withdraw = originalWithdraw
+  }
+})
+
+test('P1-4：/clear 与 /compact await 执行、受 commandPendingRef 并发保护、失败回滚未改草稿并支持 strict 抛错', { timeout: 60_000 }, async () => {
+  const api = stubApi()
+  const originalReset = conversationsApi.reset
+  const originalCompact = conversationsApi.compact
+  const h = mount({ conversation: conv(1), prefill: null })
+  try {
+    let rejectReset!: (err: Error) => void
+    conversationsApi.reset = (() => new Promise((_resolve, reject) => {
+      rejectReset = reject
+    })) as typeof conversationsApi.reset
+
+    act(() => h.api().setDraftState('/clear'))
+    let clearPromise!: Promise<void>
+    act(() => {
+      clearPromise = h.api().send('steer', false)
+    })
+    await flush()
+    assert.equal(h.api().text, '', '执行中乐观清空 /clear')
+    // 并发保护：commandPendingRef 生效期间 send 拒绝且 strict 抛错
+    act(() => h.api().setDraftState('并发发送'))
+    await assert.rejects(() => h.api().send('steer', true), /composer operation is already in flight|正在进行中/)
+    assert.equal(api.submits.length, 0)
+
+    // 用户已改写为新草稿，/clear 失败时不覆盖用户的 '并发发送'
+    await act(async () => {
+      rejectReset(new Error('reset refused'))
+      await clearPromise
+    })
+    assert.equal(h.api().text, '并发发送', '已修改草稿不得被失败回滚覆盖')
+    assert.equal(h.notices().at(-1)!.level, 'error')
+
+    // 未改写草稿时，/compact strict=true 失败回滚原命令文本并向上抛错
+    conversationsApi.compact = (async () => {
+      throw new Error('compact unavailable')
+    }) as typeof conversationsApi.compact
+    act(() => h.api().setDraftState('/compact 保留结论'))
+    await assert.rejects(() => h.api().send('steer', true), /compact unavailable/)
+    assert.equal(h.api().text, '/compact 保留结论', '未改动草稿在失败后按 shouldRestoreEditOnFailure 回滚')
+    assert.equal(h.notices().at(-1)!.level, 'error')
+
+    // commandPendingRef 在 finally 释放后可继续正常发送
+    act(() => h.api().setDraftState('后续消息'))
+    await act(async () => {
+      await h.api().send()
+    })
+    assert.equal(api.submits.length, 1)
+    assert.equal(api.submits[0]!.payload.text, '后续消息')
+  } finally {
+    conversationsApi.reset = originalReset
+    conversationsApi.compact = originalCompact
     api.restore()
     h.unmount()
   }

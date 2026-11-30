@@ -27,6 +27,7 @@ import type {
 import { resolveLocalizedText } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { resetStandbyDrafts } from '../conversation/standby-model.js'
+import { resetRecoverableDrafts } from '../conversation/composer-send/recoverable-draft.js'
 import type { WorkspaceConversationNode } from '../conversation/workspace-file-url.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import { setStoredToken, type ModelCatalogDefaults, type ModelDescriptor } from './api.js'
@@ -608,6 +609,7 @@ export class HelmxExternalStore {
     this.cache.clearWindowTracking()
     this.sseCursor = null
     resetStandbyDrafts()
+    resetRecoverableDrafts()
     resetPluginClientCache()
     resetSessionDocSubscriptions()
     setStoredToken(null)

@@ -31,6 +31,7 @@ import {
   subscribeSessionDoc,
   type SessionDocKey,
 } from '../src/lib/session-docs.js'
+import { getAuthTokenEpoch, setStoredToken } from '../src/lib/api.js'
 
 const defaultSessionDocTimings = { ...sessionDocTimings }
 describe("session-docs", () => {
@@ -795,6 +796,88 @@ describe("session-docs", () => {
       offBad()
       offRuns()
     } finally {
+      restore()
+      resetSessionDocSubscriptions()
+    }
+  })
+
+  test('P1-3：session-docs 旧纪元/旧 token 401 不触发 unauthorizedHandler，随后以新 token 重连', { timeout: 60_000 }, async () => {
+    resetSessionDocSubscriptions()
+    setStoredToken('sd-old')
+    let activeToken = 'sd-old'
+    let unauthorizedCount = 0
+    let releaseFirst: ((res: Response) => void) | undefined
+    let attempts = 0
+    const restore = bindSessionDocRuntime(
+      async () => {
+        attempts += 1
+        if (attempts === 1) {
+          return new Promise<Response>((resolve) => {
+            releaseFirst = resolve
+          })
+        }
+        return openStream(
+          snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'fresh-ok' }),
+        ).response
+      },
+      () => activeToken,
+      {
+        onUnauthorized: () => {
+          unauthorizedCount += 1
+        },
+      },
+    )
+    try {
+      const off = subscribeSessionDoc(key, () => {})
+      await until(() => releaseFirst !== undefined, 200)
+      activeToken = 'sd-new'
+      setStoredToken('sd-new')
+      assert.ok(getAuthTokenEpoch() > 0)
+      releaseFirst!(new Response('unauthorized', { status: 401 }))
+
+      await until(() => getSessionDocState(key).value === 'fresh-ok', 200)
+      assert.equal(unauthorizedCount, 0, '旧 token/纪元 401 不得误触发登出')
+      assert.equal(getSessionDocState(key).connected, true)
+      off()
+    } finally {
+      setStoredToken(null)
+      restore()
+      resetSessionDocSubscriptions()
+    }
+  })
+
+  test('P2-4：仅返回 HTTP 200 但未下发有效 snapshot 帧即断流时不得将重连退避计数清零', { timeout: 60_000 }, async () => {
+    resetSessionDocSubscriptions()
+    patchSessionDocTimings({ reconnectBaseMs: 35, reconnectCapMs: 140 })
+    const timestamps: number[] = []
+    let attempt = 0
+    const restore = bindSessionDocRuntime(async () => {
+      attempt += 1
+      timestamps.push(Date.now())
+      if (attempt <= 3) {
+        // HTTP 200 但立即 EOF，未发 snapshot 帧
+        return new Response(new ReadableStream({ start(c) { c.close() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      }
+      return openStream(
+        snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'recovered' }),
+      ).response
+    })
+    try {
+      const off = subscribeSessionDoc(key, () => {})
+      await until(() => getSessionDocState(key).value === 'recovered', 500)
+      assert.equal(timestamps.length, 4)
+      const firstGap = timestamps[1]! - timestamps[0]!
+      const secondGap = timestamps[2]! - timestamps[1]!
+      const thirdGap = timestamps[3]! - timestamps[2]!
+      // 若 retry 被 HTTP 200 清零，每次退避都只会停在 35ms；保留退避则第 2/3 次分别 >= ~70ms 和 ~140ms
+      assert.ok(secondGap > firstGap + 15, `expected exponential backoff between attempt 2 (${secondGap}ms) and 1 (${firstGap}ms)`)
+      assert.ok(thirdGap >= 110, `expected escalated backoff (~140ms) on attempt 3, got ${thirdGap}ms`)
+      off()
+    } finally {
+      patchSessionDocTimings({ reconnectBaseMs: 10, reconnectCapMs: 40 })
       restore()
       resetSessionDocSubscriptions()
     }

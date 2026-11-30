@@ -17,7 +17,7 @@
  */
 import type { ComponentType } from 'react'
 import { PLUGIN_CLIENT_CSS_EXPORT, type PluginSummary } from '@helmx/protocol/browser'
-import { getStoredToken, notifyUnauthorizedResponse } from './api.js'
+import { captureAuthTokenSnapshot, notifyUnauthorizedResponse } from './api.js'
 import { isPluginSummaryActive } from './live-state.js'
 
 export interface LoadedClientModule {
@@ -482,8 +482,8 @@ async function fetchChunkText(
   }
 
   const headers: Record<string, string> = {}
-  const token = getStoredToken()
-  if (token) headers['Authorization'] = `Bearer ${token}`
+  const auth = captureAuthTokenSnapshot()
+  if (auth.token) headers['Authorization'] = `Bearer ${auth.token}`
   const url = `/api/plugins/${encodeURIComponent(pluginId)}/client.mjs?module=${encodeURIComponent(moduleRef)}&chunk=${encodeURIComponent(chunkName)}&hash=${encodeURIComponent(contentHash)}`
   let res: Response
   try {
@@ -500,7 +500,7 @@ async function fetchChunkText(
     )
   }
   if (!res.ok) {
-    notifyUnauthorizedResponse(res)
+    notifyUnauthorizedResponse(res, undefined, auth)
     let message = `HTTP ${res.status}`
     try {
       const body = (await res.json()) as { error?: { code?: string; message?: string } }
@@ -611,8 +611,8 @@ async function fetchModuleText(
   expectedHash?: string,
 ): Promise<{ code: string; contentHash: string }> {
   const headers: Record<string, string> = {}
-  const token = getStoredToken()
-  if (token) headers['Authorization'] = `Bearer ${token}`
+  const auth = captureAuthTokenSnapshot()
+  if (auth.token) headers['Authorization'] = `Bearer ${auth.token}`
   let url = `/api/plugins/${encodeURIComponent(pluginId)}/client.mjs?module=${encodeURIComponent(moduleRef)}`
   if (expectedHash !== undefined) {
     url += `&hash=${encodeURIComponent(expectedHash)}`
@@ -628,7 +628,7 @@ async function fetchModuleText(
     )
   }
   if (!res.ok) {
-    notifyUnauthorizedResponse(res)
+    notifyUnauthorizedResponse(res, undefined, auth)
     let errorCode: string | undefined
     let message = `HTTP ${res.status}`
     try {

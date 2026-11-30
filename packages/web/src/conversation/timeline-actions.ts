@@ -7,12 +7,18 @@
  *   already_placed / settled 以落库 entryId 原地编辑，其余状态警告提示。
  * 本模块只导出 hook 与纯类型（无组件），保持 .ts Fast Refresh 约定。
  */
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useSplitTarget, useStoreActions } from '../lib/store-context.js'
 import { isNarrowViewportForSplit } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import type { ConversationSummary } from '@helmx/protocol/browser'
+import { attachmentsOfEditTarget } from './composer-model.js'
+import {
+  formatRecoverableDraftSummary,
+  setRecoverableDraft,
+} from './composer-send/recoverable-draft.js'
 import type { EditRequestTarget } from './timeline-model.js'
 
 export interface TimelineEntryActions {
@@ -33,6 +39,17 @@ export function useTimelineEntryActions(
   const splitTarget = useSplitTarget()
   const { openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const activeConversationIdRef = useRef(conversation.id)
+  useLayoutEffect(() => {
+    activeConversationIdRef.current = conversation.id
+  }, [conversation.id])
 
   const forkFromHere = useStableCallback(async (entryId: string): Promise<void> => {
     try {
@@ -60,19 +77,61 @@ export function useTimelineEntryActions(
   })
 
   const withdrawQueuedForEdit = useStableCallback(async (subId: string, target: EditRequestTarget): Promise<void> => {
+    const targetConversationId = conversation.id
     try {
-      const res = await conversationsApi.withdraw(conversation.id, subId)
+      const res = await conversationsApi.withdraw(targetConversationId, subId)
+      const isActive = mountedRef.current && activeConversationIdRef.current === targetConversationId
+      const withdrawnAttachments = attachmentsOfEditTarget(target)
+      const summary = formatRecoverableDraftSummary(target.text, withdrawnAttachments, 'withdrawn', t)
       if (res.status === 'withdrawn') {
-        onRequestEdit(target)
+        if (isActive) {
+          onRequestEdit(target)
+        } else {
+          setRecoverableDraft({
+            conversationId: targetConversationId,
+            text: target.text,
+            attachments: withdrawnAttachments,
+            kind: 'withdrawn',
+          })
+          pushNotice({
+            type: 'notification',
+            level: 'info',
+            title: t('composer.send.withdrawnTitle'),
+            body: summary || target.text,
+            target: { kind: 'conversation', conversationId: targetConversationId },
+          })
+        }
       } else if ((res.status === 'already_placed' || res.status === 'settled') && res.entryId !== undefined) {
-        onRequestEdit({ text: target.text, entryId: res.entryId, ...(target.attachments !== undefined ? { attachments: target.attachments } : {}) })
+        const nextTarget: EditRequestTarget = {
+          text: target.text,
+          entryId: res.entryId,
+          ...(target.attachments !== undefined ? { attachments: target.attachments } : {}),
+        }
+        if (isActive) {
+          onRequestEdit(nextTarget)
+        } else {
+          setRecoverableDraft({
+            conversationId: targetConversationId,
+            text: target.text,
+            entryId: res.entryId,
+            attachments: withdrawnAttachments,
+            kind: 'withdrawn',
+          })
+          pushNotice({
+            type: 'notification',
+            level: 'warning',
+            title: t('composer.send.enteredExecutionTitle'),
+            body: summary || target.text,
+            target: { kind: 'conversation', conversationId: targetConversationId },
+          })
+        }
       } else {
         pushNotice({
           type: 'notification',
           level: 'warning',
           title: t('conv.withdraw.cannotTitle'),
           body: t('conv.withdraw.enteredExecutionBody', { status: res.status }),
-          target: { kind: 'conversation', conversationId: conversation.id },
+          target: { kind: 'conversation', conversationId: targetConversationId },
         })
       }
     } catch (err) {
@@ -81,7 +140,7 @@ export function useTimelineEntryActions(
         level: 'error',
         title: t('conv.withdraw.failedTitle'),
         body: err instanceof Error ? err.message : String(err),
-        target: { kind: 'conversation', conversationId: conversation.id },
+        target: { kind: 'conversation', conversationId: targetConversationId },
       })
     }
   })

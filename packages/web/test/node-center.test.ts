@@ -1615,3 +1615,45 @@ test('NodeDetailDrawer: retries failed auto-upgrade via nodesApi.retryAutoUpgrad
     container.remove()
   }
 })
+
+test('P2-1：NodeCard 与 NodeDetailDrawer 在 node.tools 缺失或为空时如实呈现未上报空态，绝不虚构 bash/read/write/edit', { timeout: 60_000 }, () => {
+  const baseNode = mockNodes()[1]!
+  const nodeWithoutTools: NodeInfo = {
+    ...baseNode,
+    id: 'worker-no-tools',
+    label: 'Unreported Tools Node',
+    tools: [],
+  }
+  const nodeUndefinedTools: NodeInfo = {
+    ...baseNode,
+    id: 'worker-undef-tools',
+    label: 'Undefined Tools Node',
+  }
+  delete (nodeUndefinedTools as { tools?: string[] }).tools
+
+  for (const candidate of [nodeWithoutTools, nodeUndefinedTools]) {
+    const cardEn = renderToStaticMarkup(
+      e(
+        HostStoreProviders,
+        { value: makeTestStore({ locale: 'en' }) },
+        e(NodeCard, { node: candidate, selected: false, onSelect: () => {} }),
+      ),
+    )
+    assert.match(cardEn, /No tools reported/)
+    for (const fakeTool of ['bash', 'read', 'write', 'edit']) {
+      assert.doesNotMatch(cardEn, new RegExp(`Tool:\\s*${fakeTool}`))
+    }
+
+    const drawerZh = renderToStaticMarkup(
+      e(
+        HostStoreProviders,
+        { value: makeTestStore({ locale: 'zh-CN' }) },
+        e(NodeDetailDrawer, { node: candidate, open: true, inline: true, onClose: () => {} }),
+      ),
+    )
+    assert.match(drawerZh, /未上报工具能力/)
+    for (const fakeTool of ['bash', 'read', 'write', 'edit']) {
+      assert.doesNotMatch(drawerZh, new RegExp(`工具:\\s*${fakeTool}`))
+    }
+  }
+})

@@ -22,9 +22,20 @@ interface AskCardSubmissionOptions {
 export interface AskCardSubmission {
   submitting: AskSubmitting
   submittingRef: React.RefObject<AskSubmitting>
+  submitLocked: boolean
+  submitLockedRef: React.RefObject<boolean>
   error: string | null
   submitAnswers: (payload: AskAnswers) => Promise<void>
   cancel: () => Promise<void>
+}
+
+function isAskConflictError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') return false
+  const candidate = err as { status?: unknown; code?: unknown }
+  return (
+    candidate.status === 409 &&
+    (candidate.code === 'ask_state_conflict' || candidate.code === 'ask_already_settled')
+  )
 }
 
 export function useAskCardSubmission({
@@ -45,15 +56,34 @@ export function useAskCardSubmission({
   const submittingRef = useRef<AskSubmitting>(submitting)
   submittingRef.current = submitting
   const [error, setError] = useState<string | null>(null)
+  const [conflictLock, setConflictLock] = useState<{
+    askId: string
+    expectedStateSeq: number | undefined
+  } | null>(null)
+  const askSnapshotRef = useRef({ askId: ask.id, expectedStateSeq: ask.expectedStateSeq })
+  askSnapshotRef.current = { askId: ask.id, expectedStateSeq: ask.expectedStateSeq }
+  const submitLocked =
+    conflictLock !== null &&
+    conflictLock.askId === ask.id &&
+    conflictLock.expectedStateSeq === ask.expectedStateSeq
+  const submitLockedRef = useRef(submitLocked)
+  submitLockedRef.current = submitLocked
 
   const runRequest = useCallback(
-    async (kind: Exclude<AskSubmitting, null>, request: () => Promise<unknown>): Promise<void> => {
+    async (
+      kind: Exclude<AskSubmitting, null>,
+      request: () => Promise<unknown>,
+      meta?: { askId: string; expectedStateSeq: number | undefined },
+    ): Promise<void> => {
       const hadFocus = formRef.current?.contains(document.activeElement) ?? false
       setSubmitting(kind)
       submittingRef.current = kind
       setError(null)
       try {
         await request()
+        if (mountedRef.current && kind === 'answer') {
+          setConflictLock(null)
+        }
         if (
           !hasNextPendingAsk &&
           (hadFocus || document.activeElement === document.body || document.activeElement === null)
@@ -61,6 +91,17 @@ export function useAskCardSubmission({
           onFocusReturn?.()
         }
       } catch (err) {
+        if (kind === 'answer' && meta !== undefined && isAskConflictError(err)) {
+          if (
+            askSnapshotRef.current.askId === meta.askId &&
+            askSnapshotRef.current.expectedStateSeq === meta.expectedStateSeq
+          ) {
+            submitLockedRef.current = true
+          }
+          if (mountedRef.current) {
+            setConflictLock({ askId: meta.askId, expectedStateSeq: meta.expectedStateSeq })
+          }
+        }
         if (mountedRef.current) {
           setError(err instanceof Error ? err.message : String(err))
         }
@@ -75,8 +116,14 @@ export function useAskCardSubmission({
   )
 
   const submitAnswers = useCallback(
-    (payload: AskAnswers): Promise<void> =>
-      runRequest('answer', () => asksApi.answer(ask.id, payload, ask.expectedStateSeq)),
+    (payload: AskAnswers): Promise<void> => {
+      if (submitLockedRef.current) return Promise.resolve()
+      return runRequest(
+        'answer',
+        () => asksApi.answer(ask.id, payload, ask.expectedStateSeq),
+        { askId: ask.id, expectedStateSeq: ask.expectedStateSeq },
+      )
+    },
     [ask.id, ask.expectedStateSeq, runRequest],
   )
 
@@ -85,5 +132,5 @@ export function useAskCardSubmission({
     [ask.id, runRequest],
   )
 
-  return { submitting, submittingRef, error, submitAnswers, cancel }
+  return { submitting, submittingRef, submitLocked, submitLockedRef, error, submitAnswers, cancel }
 }

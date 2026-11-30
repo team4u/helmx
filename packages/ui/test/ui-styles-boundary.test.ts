@@ -33,6 +33,9 @@ const UI_HOST_EXPORTS = [
   'useFieldContext',
   'useFieldControlProps',
   'mergeAriaDescribedBy',
+  'subscribeOverlayStack',
+  'getOpenOverlayCount',
+  'useHasOpenOverlay',
 ] as const
 
 /** Semantic DOM marker classes intentionally unstyled in `@helmx/ui` CSS (visuals carried by sibling classes). */

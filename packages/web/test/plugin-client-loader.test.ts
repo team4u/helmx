@@ -13,7 +13,13 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { PluginSummary, PluginUiContribution } from '@helmx/protocol'
-import { evictPluginClientCache, resetPluginClientCache } from '../src/lib/plugin-client.js'
+import {
+  evictPluginClientCache,
+  loadPluginClientModule,
+  PluginClientError,
+  resetPluginClientCache,
+} from '../src/lib/plugin-client.js'
+import { setStoredToken } from '../src/lib/api.js'
 import { PluginUiView } from '../src/ui/PluginUiView.js'
 import { CodeBlockRenderer } from '../src/conversation/CodeBlockRenderer.js'
 import { makeTestStore } from './helpers/store.js'
@@ -271,5 +277,31 @@ test('ViewBoundary 按加载生命周期重置：崩溃后经缓存失效重载�
     assert.ok(findButton(h.host, 'Render again') === undefined, '新边界不残留手动重新渲染入口')
   } finally {
     await h.close()
+  }
+})
+
+test('P1-3：插件模块拉取期间 token 刷新后旧纪元 401 响应不派发 helmx:unauthorized', { timeout: 60_000 }, async () => {
+  const originalFetch = globalThis.fetch
+  const unauthorizedEvents: string[] = []
+  const onUnauthorized = () => unauthorizedEvents.push('helmx:unauthorized')
+  window.addEventListener('helmx:unauthorized', onUnauthorized)
+  resetPluginClientCache()
+  setStoredToken('mod-old')
+  let releaseOld!: (res: Response) => void
+  globalThis.fetch = (() =>
+    new Promise<Response>((resolve) => {
+      releaseOld = resolve
+    })) as typeof fetch
+  try {
+    const req = loadPluginClientModule('p:stale', 'index.tsx', 'hash-stale')
+    setStoredToken('mod-new')
+    releaseOld(new Response('{}', { status: 401 }))
+    await assert.rejects(() => req, (err: unknown) => err instanceof PluginClientError && err.status === 401)
+    assert.equal(unauthorizedEvents.length, 0)
+  } finally {
+    setStoredToken(null)
+    window.removeEventListener('helmx:unauthorized', onUnauthorized)
+    globalThis.fetch = originalFetch
+    resetPluginClientCache()
   }
 })

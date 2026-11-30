@@ -26,6 +26,7 @@ import { makeTestStore } from './helpers/store.js'
 ensureHappyDom()
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { readHostStyles } = await import('./helpers/host-styles.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 const { useSearchFocusAnchor, SEARCH_FOCUS_HIGHLIGHT_CLASS } = await import('../src/lib/use-search-focus-anchor.js')
 const { formatLocationHash } = await import('../src/lib/url-hash-model.js')
@@ -615,5 +616,65 @@ describe('omnibox-modal', () => {
     assert.ok(anchorEl !== null)
     assert.equal(scrolled, true)
     assert.equal(anchorEl.classList.contains(SEARCH_FOCUS_HIGHLIGHT_CLASS), true)
+  })
+
+  test('P2-2：OmniboxRow 标题行附加 title 提示并优先收缩次级面包屑而非核心标题', { timeout: 60_000 }, async () => {
+    const style = document.createElement('style')
+    style.textContent = readHostStyles()
+    document.head.appendChild(style)
+    try {
+      const store = makeTestStore({
+        conversations: [makeConversation(1, { title: 'Core Action Title' })],
+      })
+      const longActionTitle = 'Enable Advanced Telemetry Diagnostics Mode'
+      const longBreadcrumb = ['Settings', 'Plugins', 'Built-in Telemetry Extension Group', 'Nested Path']
+      const { OmniboxRow } = await import('../src/omnibox/OmniboxRow.js')
+      const { createWebTranslator } = await import('../src/i18n/catalog.js')
+      await act(async () => {
+        root.render(
+          <HostStoreProviders value={store}>
+            <div style={{ width: '280px' }}>
+              <OmniboxRow
+                item={{
+                  id: 'plugin-config:demo/telemetry',
+                  kind: 'setting',
+                  scope: 'pages',
+                  group: 'pages',
+                  title: longActionTitle,
+                  breadcrumb: longBreadcrumb,
+                  icon: 'sliders',
+                  searchTerms: { primary: [longActionTitle] },
+                  intent: { type: 'navigate', target: { kind: 'plugins', pluginId: 'demo' } },
+                }}
+                idx={0}
+                isSelected={false}
+                optionId="opt-0"
+                searchText=""
+                navRowTitle="Open"
+                background={new Map()}
+                t={createWebTranslator('en')}
+                onExecute={() => {}}
+                onHover={() => {}}
+              />
+            </div>
+          </HostStoreProviders>,
+        )
+      })
+      const label = document.querySelector<HTMLElement>('.omnibox-row-title-line .nav-item-label')
+      const breadcrumb = document.querySelector<HTMLElement>('.omnibox-row-title-line .omnibox-breadcrumb')
+      assert.ok(label !== null && breadcrumb !== null)
+      assert.equal(label.getAttribute('title'), longActionTitle)
+      assert.equal(breadcrumb.textContent, longBreadcrumb.join(' / '))
+      const labelStyle = getComputedStyle(label)
+      const breadcrumbStyle = getComputedStyle(breadcrumb)
+      assert.equal(labelStyle.flexGrow, '0')
+      assert.equal(labelStyle.flexShrink, '1')
+      assert.equal(breadcrumbStyle.flexGrow, '1')
+      assert.ok(breadcrumbStyle.flexBasis === '0%' || breadcrumbStyle.flexBasis === '0')
+      assert.ok(breadcrumbStyle.minWidth === '0px' || breadcrumbStyle.minWidth === '0')
+      assert.equal(breadcrumbStyle.textOverflow, 'ellipsis')
+    } finally {
+      style.remove()
+    }
   })
 })

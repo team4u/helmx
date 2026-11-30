@@ -25,7 +25,7 @@ import {
   type PublicPluginSessionDoc,
   type SessionDocMultiplexFrame,
 } from '@helmx/protocol/browser'
-import { getStoredToken, notifyUnauthorizedResponse } from './api.js'
+import { getAuthTokenEpoch, getStoredToken, notifyUnauthorizedResponse } from './api.js'
 import { readSseChunkWithDeadline, SseParser } from './live-state.js'
 
 export interface SessionDocKey {
@@ -314,6 +314,7 @@ async function probeMultiplexSubset(
 ): Promise<ProbeSubsetResult> {
   if (!isStreamActive()) return { kind: 'aborted' }
   const token = tokenProvider()
+  const authEpoch = getAuthTokenEpoch()
   let res: Response
   try {
     res = await resolvedFetch(buildMultiplexUrl(subset), {
@@ -330,6 +331,9 @@ async function probeMultiplexSubset(
   }
   if (res.status === 401) {
     void res.body?.cancel().catch(() => {})
+    if (tokenProvider() !== token || getAuthTokenEpoch() !== authEpoch) {
+      return { kind: 'transient', message: 'Auth token changed; reconnecting' }
+    }
     return { kind: 'unauthorized' }
   }
   if (res.status >= 400 && res.status < 500 && res.status !== 429) {
@@ -423,6 +427,7 @@ function connectMultiplexStream(
 
     try {
       const token = tokenProvider()
+      const authEpoch = getAuthTokenEpoch()
       const res = await resolvedFetch(url, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         signal: controller.signal,
@@ -433,8 +438,11 @@ function connectMultiplexStream(
       }
       if (res.status === 401) {
         void res.body?.cancel().catch(() => {})
-        handleUnauthorizedStream(items, signature)
-        return
+        if (tokenProvider() === token && getAuthTokenEpoch() === authEpoch) {
+          handleUnauthorizedStream(items, signature)
+          return
+        }
+        throw new Error('Auth token changed; reconnecting')
       }
       if (res.status >= 400 && res.status < 500 && res.status !== 429) {
         const msg = await responseErrorMessage(res)
@@ -471,7 +479,6 @@ function connectMultiplexStream(
       }
       if (!res.ok || !res.body) throw new Error(await responseErrorMessage(res))
 
-      stream.retry = 0
       for (const item of items) {
         if (!item.entry.alive || item.entry.refs <= 0 || item.entry.terminated !== undefined) continue
         const changed = item.entry.error !== undefined || !item.entry.connected
@@ -529,7 +536,8 @@ function connectMultiplexStream(
           return
         }
         if (frame.action === 'snapshot') {
-          // 重连/建流对齐：按 tuple 重置 seq 基线并无条件应用快照。
+          // 重连/建流对齐：收到有效 snapshot 帧后再清零退避计数，并按 tuple 重置 seq 基线与快照。
+          stream.retry = 0
           entry.lastSeq = frame.seq as number
           applyDoc(entry, doc)
           notify(entry)

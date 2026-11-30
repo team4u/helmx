@@ -14,6 +14,7 @@ import type { QualifiedCommand } from '../../lib/commands-model.js'
 import type { NextTurnModelOverride, PendingAttachment, SessionEnvBlocker } from '../composer-model.js'
 import type { ConversationDirtySink } from '../conversation-window-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
+import type { RecoverableComposerDraft } from './recoverable-draft.js'
 
 /** Prefill request (timeline "edit and resend"); the incrementing tick makes
  * the same text trigger again. */
@@ -73,6 +74,12 @@ export interface ComposerSendApi {
   runningCommand: QualifiedCommand | null
   /** Environment block state (send button disable + hint). */
   envBlocker: SessionEnvBlocker
+  /** Recoverable draft saved after a failed send or out-of-band queued withdrawal for this conversation. */
+  recoverableDraft: RecoverableComposerDraft | null
+  /** Restore the saved recoverable draft back into the composer (consumes the slot). */
+  restoreRecoverableDraft: () => void
+  /** Dismiss the saved recoverable draft for this conversation without applying it. */
+  dismissRecoverableDraft: () => void
   /** Send, upload, or plugin command in flight (shared by the env bar's sendBlocked and button disable). */
   sendInFlight: boolean
   /** Replace the whole draft text (advances the live draft version like user

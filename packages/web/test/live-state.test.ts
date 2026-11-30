@@ -3,7 +3,14 @@ import { test } from 'node:test'
 import { isPluginSummaryActive as protocolIsPluginSummaryActive } from '@helmx/protocol/browser'
 import type { ConversationDetail, ConversationLive, ConversationSummary, HelmxSnapshot } from '@helmx/protocol'
 import { applyConversationEntry, applyEventFrame, applyResumedFrame, applySnapshot, applyTransientLiveDeltaFrame, applyTransientLiveFrame, clearPendingEntries, emptyLiveState, entryMatchesReference, evictConversationDetails, isPluginSummaryActive, mergeConversationDetail, omitPluginDocLoadErrors, reconcilePluginsState, sortNodes, sseClientTimings, SseParser } from '../src/lib/live-state.js'
-import { assetsApi, conversationsApi, normalizeModelCatalogInfo } from '../src/lib/api.js'
+import {
+  apiRequest,
+  assetsApi,
+  conversationsApi,
+  getAuthTokenEpoch,
+  normalizeModelCatalogInfo,
+  setStoredToken,
+} from '../src/lib/api.js'
 import type { NodeInfo } from '@helmx/protocol'
 
 const conv: ConversationSummary = { id: 1, title: '助理', profileId: 'assistant', cwd: '/tmp', model: '', thinkingLevel: '', status: 'idle', tags: [], stateChangeSeq: 1, completionSeq: 0, unread: false, pinned: true, pendingAskCount: 0, createdAt: 0, updatedAt: 0 }
@@ -955,4 +962,88 @@ test('effectiveModelRef 与 modelTiers 在快照/详情合并/upsert 与目录�
   })
   assert.equal('effectiveModelRef' in (upsertedCleared.conversations[0] ?? {}), false)
   assert.equal('effectiveModelRef' in (upsertedCleared.conversationDetails[1] ?? {}), false)
+})
+
+test('P1-2：mergeConversationDetail 在新页断层/不交叠或 nextCursor 为 undefined 时替换旧条目并采纳新游标', { timeout: 60_000 }, () => {
+  let state = applySnapshot(emptyLiveState(), snapshot)
+  state = mergeConversationDetail(state, {
+    ...conv,
+    entries: [
+      { id: '1', kind: 'helmx.input' },
+      { id: '2', kind: 'pi.assistant' },
+    ],
+    nextCursor: 'old-cursor',
+  })
+
+  // 1. 不交叠/断层（且有在途 pendingEntries）：必须丢弃旧断层 [1, 2]，以新页 [50, 51] + pending [52] 替换并采纳新游标 '49'
+  state = { ...state, pendingEntries: { 1: [{ id: '52', kind: 'pi.assistant' }] } }
+  state = mergeConversationDetail(state, {
+    ...conv,
+    entries: [
+      { id: '50', kind: 'helmx.input' },
+      { id: '51', kind: 'pi.assistant' },
+    ],
+    nextCursor: '49',
+  })
+  assert.deepEqual(
+    state.conversationDetails[1]?.entries.map((entry) => entry.id),
+    ['50', '51', '52'],
+  )
+  assert.equal(state.conversationDetails[1]?.nextCursor, '49')
+
+  // 2. 与当前页交叠但 detail.nextCursor === undefined（历史已全量落在该页）：替换并清空游标
+  state = mergeConversationDetail(state, {
+    ...conv,
+    entries: [{ id: '51', kind: 'pi.assistant' }],
+    nextCursor: undefined,
+  })
+  assert.deepEqual(
+    state.conversationDetails[1]?.entries.map((entry) => entry.id),
+    ['51'],
+  )
+  assert.equal(state.conversationDetails[1]?.nextCursor, undefined)
+})
+
+test('P1-3：setStoredToken 单调递增 authTokenEpoch，使迟到旧纪元 401 不会误踢当前登录态', { timeout: 60_000 }, async () => {
+  const e0 = getAuthTokenEpoch()
+  setStoredToken('tok-a')
+  const e1 = getAuthTokenEpoch()
+  assert.ok(e1 > e0)
+
+  const g = globalThis as { window?: unknown; fetch: typeof fetch }
+  const origWindow = g.window
+  const origFetch = g.fetch
+  const unauthorizedEvents: string[] = []
+  g.window = {
+    dispatchEvent: (ev: Event) => {
+      unauthorizedEvents.push(ev.type)
+      return true
+    },
+  }
+  let releaseOldReq!: (res: Response) => void
+  g.fetch = ((_url: RequestInfo | URL, init?: RequestInit) => {
+    const auth = (init?.headers as Record<string, string> | undefined)?.['Authorization']
+    if (auth === 'Bearer tok-a') {
+      return new Promise<Response>((resolve) => {
+        releaseOldReq = resolve
+      })
+    }
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 401 }))
+  }) as typeof fetch
+
+  try {
+    const oldReq = apiRequest('GET', '/api/profiles')
+    setStoredToken('tok-b')
+    assert.ok(getAuthTokenEpoch() > e1)
+    releaseOldReq(new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'stale' } }), { status: 401 }))
+    await assert.rejects(() => oldReq)
+    assert.equal(unauthorizedEvents.length, 0, '旧 token 纪元的 401 不得派发 helmx:unauthorized')
+
+    await assert.rejects(() => apiRequest('GET', '/api/profiles'))
+    assert.deepEqual(unauthorizedEvents, ['helmx:unauthorized'], '当前 token 纪元的 401 正常派发 helmx:unauthorized')
+  } finally {
+    setStoredToken(null)
+    g.window = origWindow
+    g.fetch = origFetch
+  }
 })

@@ -1357,3 +1357,152 @@ test('ListRow DOM: surface and trigger clicks invoke onSelect once; sibling trai
     container.remove()
   }
 })
+
+test('MultiSelect DOM: keyboard navigation scrolls highlighted option into view while mouse hover does not', { timeout: 60_000 }, async () => {
+  const { MultiSelect } = await import('../src/primitives/Select.js')
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView
+  const calls: Array<{ id: string; arg: unknown }> = []
+  window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, arg?: unknown) {
+    calls.push({ id: this.id, arg })
+  }
+
+  const options = [
+    { value: 'a', label: 'Alpha' },
+    { value: 'b', label: 'Beta' },
+    { value: 'c', label: 'Charlie' },
+    { value: 'd', label: 'Delta' },
+  ]
+
+  try {
+    await act(async () => {
+      root.render(
+        e(MultiSelect, { open: true, inline: true, value: [], options, 'aria-label': 'Pick scroll item' }),
+      )
+    })
+
+    const viewport = container.querySelector<HTMLElement>('.helmx-select-viewport')
+    const optionEls = [...container.querySelectorAll<HTMLElement>('[role="option"]')]
+    assert.ok(viewport !== null && optionEls.length === 4)
+    assert.equal(calls.length, 0)
+
+    await act(async () => {
+      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0]!.id, optionEls[0]!.id)
+    assert.deepEqual(calls[0]!.arg, { block: 'nearest' })
+
+    await act(async () => {
+      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    })
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1]!.id, optionEls[3]!.id)
+    assert.deepEqual(calls[1]!.arg, { block: 'nearest' })
+
+    // Mouse hover updates active highlight but must never trigger scrollIntoView
+    await act(async () => {
+      optionEls[1]!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    assert.equal(optionEls[1]!.getAttribute('data-highlighted'), '')
+    assert.equal(calls.length, 2)
+  } finally {
+    window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})
+
+test('overlay-stack: getOpenOverlayCount, subscribeOverlayStack, and useHasOpenOverlay track Dialog, DetailDrawer, and AlertDialog cleanly through unmount', { timeout: 60_000 }, async () => {
+  const {
+    DetailDrawer,
+    subscribeOverlayStack,
+    getOpenOverlayCount,
+    useHasOpenOverlay,
+  } = await import('../src/index.js')
+  assert.equal(getOpenOverlayCount(), 0)
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const notifications: number[] = []
+  const unsubscribe = subscribeOverlayStack(() => {
+    notifications.push(getOpenOverlayCount())
+  })
+
+  function Harness({
+    dialogOpen,
+    drawerOpen,
+    confirmOpen,
+  }: {
+    dialogOpen: boolean
+    drawerOpen: boolean
+    confirmOpen: boolean
+  }) {
+    const hasOpenOverlay = useHasOpenOverlay()
+    return e(
+      'div',
+      null,
+      e('span', { 'data-has-overlay': String(hasOpenOverlay) }),
+      e(
+        Dialog,
+        { open: dialogOpen, onOpenChange: () => {} },
+        e(DialogContent, null, e(DialogTitle, null, 'Dialog Title'), 'Dialog body'),
+      ),
+      e(DetailDrawer, {
+        open: drawerOpen,
+        onClose: () => {},
+        title: 'Drawer Title',
+        children: 'Drawer body',
+      }),
+      e(ConfirmDialog, {
+        open: confirmOpen,
+        onOpenChange: () => {},
+        title: 'Confirm Title',
+        description: 'Confirm desc',
+        onConfirm: () => {},
+      }),
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(e(Harness, { dialogOpen: false, drawerOpen: false, confirmOpen: false }))
+    })
+    assert.equal(getOpenOverlayCount(), 0)
+    assert.equal(container.querySelector('span')?.getAttribute('data-has-overlay'), 'false')
+
+    await act(async () => {
+      root.render(e(Harness, { dialogOpen: true, drawerOpen: false, confirmOpen: false }))
+    })
+    assert.equal(getOpenOverlayCount(), 1)
+    assert.equal(container.querySelector('span')?.getAttribute('data-has-overlay'), 'true')
+
+    await act(async () => {
+      root.render(e(Harness, { dialogOpen: true, drawerOpen: true, confirmOpen: true }))
+    })
+    assert.equal(getOpenOverlayCount(), 3)
+    assert.equal(container.querySelector('span')?.getAttribute('data-has-overlay'), 'true')
+
+    await act(async () => {
+      root.render(e(Harness, { dialogOpen: false, drawerOpen: true, confirmOpen: false }))
+    })
+    assert.equal(getOpenOverlayCount(), 1)
+    assert.equal(container.querySelector('span')?.getAttribute('data-has-overlay'), 'true')
+
+    // Unmounting while overlays are still open must clean up overlayStack cleanly
+    await act(async () => {
+      root.unmount()
+    })
+    assert.equal(getOpenOverlayCount(), 0)
+    assert.ok(notifications.includes(1) && notifications.includes(3) && notifications.at(-1) === 0)
+  } finally {
+    unsubscribe()
+    assert.equal(getOpenOverlayCount(), 0)
+    container.remove()
+  }
+})

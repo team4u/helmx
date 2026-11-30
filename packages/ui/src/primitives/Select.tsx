@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import * as RadixSelect from '@radix-ui/react-select'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
@@ -272,16 +272,26 @@ function MultiSelectInner<T extends string = string>({
   const [internalOpen, setInternalOpen] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [activeIndex, setActiveIndex] = useState(-1)
+  const optionRefs = useRef<Map<number, HTMLDivElement>>(new Map())
+  const keyboardNavScrollRef = useRef(false)
 
   const isControlled = openProp !== undefined
   const isOpen = isControlled ? openProp : internalOpen
 
   useEffect(() => {
     if (!isOpen) {
+      keyboardNavScrollRef.current = false
       setSearchTerm('')
       setActiveIndex(-1)
     }
   }, [isOpen])
+
+  useEffect(() => {
+    if (!isOpen || !keyboardNavScrollRef.current) return
+    keyboardNavScrollRef.current = false
+    if (activeIndex < 0) return
+    optionRefs.current.get(activeIndex)?.scrollIntoView?.({ block: 'nearest' })
+  }, [isOpen, activeIndex])
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!isControlled) {
@@ -393,6 +403,7 @@ function MultiSelectInner<T extends string = string>({
     const inButton = target?.tagName === 'BUTTON'
     if (e.key === 'ArrowDown') {
       e.preventDefault()
+      keyboardNavScrollRef.current = true
       setActiveIndex((prev) =>
         prev < 0 || prev >= filteredOptions.length
           ? findEdgeEnabledIndex(false)
@@ -402,6 +413,7 @@ function MultiSelectInner<T extends string = string>({
     }
     if (e.key === 'ArrowUp') {
       e.preventDefault()
+      keyboardNavScrollRef.current = true
       setActiveIndex((prev) =>
         prev < 0 || prev >= filteredOptions.length
           ? findEdgeEnabledIndex(true)
@@ -411,11 +423,13 @@ function MultiSelectInner<T extends string = string>({
     }
     if (!inInput && e.key === 'Home') {
       e.preventDefault()
+      keyboardNavScrollRef.current = true
       setActiveIndex(findEdgeEnabledIndex(false))
       return
     }
     if (!inInput && e.key === 'End') {
       e.preventDefault()
+      keyboardNavScrollRef.current = true
       setActiveIndex(findEdgeEnabledIndex(true))
       return
     }
@@ -507,6 +521,10 @@ function MultiSelectInner<T extends string = string>({
             return (
               <div
                 key={opt.value}
+                ref={(node) => {
+                  if (node) optionRefs.current.set(idx, node)
+                  else optionRefs.current.delete(idx)
+                }}
                 id={optionId}
                 role="option"
                 tabIndex={-1}
@@ -515,11 +533,15 @@ function MultiSelectInner<T extends string = string>({
                 data-highlighted={isHighlighted ? '' : undefined}
                 className={`helmx-select-option helmx-select-multi-option${isSelected ? ' selected' : ''}${opt.disabled ? ' is-disabled' : ''}`}
                 onMouseEnter={() => {
-                  if (!opt.disabled) setActiveIndex(idx)
+                  if (!opt.disabled) {
+                    keyboardNavScrollRef.current = false
+                    setActiveIndex(idx)
+                  }
                 }}
                 onClick={(e) => {
                   e.preventDefault()
                   if (!opt.disabled) {
+                    keyboardNavScrollRef.current = false
                     setActiveIndex(idx)
                     toggleValue(opt.value)
                   }

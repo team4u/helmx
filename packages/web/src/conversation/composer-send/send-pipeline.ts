@@ -10,6 +10,7 @@ import { conversationsApi } from '../../lib/api.js'
 import { matchExactPluginSlash } from '../../lib/commands-model.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import {
+  attachmentsOfEditTarget,
   draftVersionOf,
   normalizeNextTurnOverride,
   shouldRestoreEditOnFailure,
@@ -20,6 +21,10 @@ import type { ComposerSendCore } from './core.js'
 import type { ComposerDraft } from './draft.js'
 import type { ComposerEnvBlocker } from './env-blocker.js'
 import type { ComposerNotices } from './notices.js'
+import {
+  formatRecoverableDraftSummary,
+  setRecoverableDraft,
+} from './recoverable-draft.js'
 import type { ComposerSlashCommands } from './slash-commands.js'
 import type { ComposerSendInput } from './types.js'
 
@@ -78,7 +83,6 @@ export function useComposerSendPipeline(
     setAttachments,
     setEditingEntryId,
     envBlockedRef,
-    mountedRef,
     isActiveConversation,
     isActiveMountedConversation,
     publishHiddenDirty,
@@ -92,39 +96,67 @@ export function useComposerSendPipeline(
     withdrawingRef.current = true
     try {
       const res = await conversationsApi.withdraw(targetConversationId, queued.submissionId)
-      if (!isActiveMountedConversation(targetConversationId)) return
       const baseTarget: EditRequestTarget = {
         text: queued.text,
         ...(queued.attachments !== undefined && queued.attachments.length > 0
           ? { attachments: queued.attachments }
           : {}),
       }
+      const withdrawnAttachments = attachmentsOfEditTarget(baseTarget)
+      const summary = formatRecoverableDraftSummary(queued.text, withdrawnAttachments, 'withdrawn', t)
+      const activeAndMounted = isActiveMountedConversation(targetConversationId)
+      const sameConversation = isActiveConversation(targetConversationId)
       const live = liveDraftRef.current
-      const draftModified = live.text !== '' || live.targetEntryId !== null
+      const draftModified = live.text !== '' || live.targetEntryId !== null || live.attachments.length > 0
       if (res.status === 'withdrawn') {
-        if (draftModified) {
+        if (sameConversation && !draftModified) {
+          applyHistoryEdit(baseTarget)
+          publishHiddenDirty()
+        }
+        if (!activeAndMounted || draftModified) {
+          setRecoverableDraft({
+            conversationId: targetConversationId,
+            text: queued.text,
+            attachments: withdrawnAttachments,
+            kind: 'withdrawn',
+          })
           pushNotice({
             type: 'notification',
             level: 'info',
             title: t('composer.send.withdrawnTitle'),
-            body: t('composer.send.withdrawnBody', { text: queued.text }),
+            body:
+              withdrawnAttachments.length > 0 || !activeAndMounted
+                ? activeAndMounted
+                  ? t('composer.send.withdrawnBodyWithSummary', { summary: summary || queued.text })
+                  : summary || queued.text
+                : t('composer.send.withdrawnBody', { text: queued.text }),
             target: { kind: 'conversation', conversationId: targetConversationId },
           })
           return
         }
-        applyHistoryEdit(baseTarget)
       } else if ((res.status === 'already_placed' || res.status === 'settled') && res.entryId !== undefined) {
-        if (draftModified) {
+        if (sameConversation && !draftModified) {
+          applyHistoryEdit({ ...baseTarget, entryId: res.entryId })
+          publishHiddenDirty()
+        }
+        if (!activeAndMounted || draftModified) {
+          setRecoverableDraft({
+            conversationId: targetConversationId,
+            text: queued.text,
+            entryId: res.entryId,
+            attachments: withdrawnAttachments,
+            kind: 'withdrawn',
+          })
+          const baseBody = t('composer.send.enteredExecutionBody')
           pushNotice({
             type: 'notification',
             level: 'warning',
             title: t('composer.send.enteredExecutionTitle'),
-            body: t('composer.send.enteredExecutionBody'),
+            body: summary ? (activeAndMounted ? `${baseBody}\n${summary}` : summary) : baseBody,
             target: { kind: 'conversation', conversationId: targetConversationId },
           })
           return
         }
-        applyHistoryEdit({ ...baseTarget, entryId: res.entryId })
       } else {
         pushNotice({
           type: 'notification',
@@ -135,13 +167,20 @@ export function useComposerSendPipeline(
         })
       }
     } catch (err) {
-      if (isActiveMountedConversation(targetConversationId)) {
-        notifyErrorFor(targetConversationId, t('composer.send.withdrawFailed'), err)
-      }
+      notifyErrorFor(targetConversationId, t('composer.send.withdrawFailed'), err)
     } finally {
       withdrawingRef.current = false
     }
-  }, [conversation.id, applyHistoryEdit, isActiveMountedConversation, notifyErrorFor, pushNotice, t])
+  }, [
+    conversation.id,
+    applyHistoryEdit,
+    isActiveConversation,
+    isActiveMountedConversation,
+    notifyErrorFor,
+    publishHiddenDirty,
+    pushNotice,
+    t,
+  ])
 
   const send = useCallback(async (busyMode: WhenBusy = 'steer', strict = false): Promise<void> => {
     const draft = liveDraftRef.current.text
@@ -176,14 +215,13 @@ export function useComposerSendPipeline(
     // Management commands like /new appearing inside edited text are just the
     // edited message's text, never executed immediately; only non-editing
     // input executes them as session management commands.
-    const slash = !editing && payload !== '' ? runSlashCommand(payload) : false
-    if (slash) {
-      setText('')
-      syncLiveDraft('', editingEntryId, attachments)
-      return
+    if (!editing && payload !== '') {
+      const slash = await runSlashCommand(payload, strict)
+      if (slash) return
     }
     const targetEntryId = editingEntryId
-    const sentAttachments = new Set(attachments.map((attachment) => attachment.artifactId))
+    const frozenAttachments = [...attachments]
+    const sentAttachments = new Set(frozenAttachments.map((attachment) => attachment.artifactId))
     const canApplyOneTurn =
       !working &&
       pendingAskCountRef.current === 0 &&
@@ -194,15 +232,15 @@ export function useComposerSendPipeline(
     // applies while the Composer is still in the expected post-optimistic-clear
     // state (no new input, no other target, no attachment change) — an old
     // target must never bind to new input.
-    const frozenDraft = draftVersionOf(draft, targetEntryId, attachments)
-    const expectedAfterClear = draftVersionOf('', null, attachments)
+    const frozenDraft = draftVersionOf(draft, targetEntryId, frozenAttachments)
+    const expectedAfterClear = draftVersionOf('', null, frozenAttachments)
     sendingRef.current = true
     setSending(true)
     onSendingChange?.(true)
     setText('')
     // Optimistically exit edit mode; on failure roll back per the frozen version.
     setEditingEntryId(null)
-    syncLiveDraft('', null, attachments)
+    syncLiveDraft('', null, frozenAttachments)
     // Restore text and edit target only while the Composer is still in the
     // expected post-clear state; if the user already started new input or
     // picked another edit target, keep the present state — the old target
@@ -211,15 +249,19 @@ export function useComposerSendPipeline(
       if (!shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)) return
       setText(draft)
       if (frozenDraft.targetEntryId !== null) setEditingEntryId(frozenDraft.targetEntryId)
-      syncLiveDraft(draft, frozenDraft.targetEntryId, attachments)
+      syncLiveDraft(draft, frozenDraft.targetEntryId, frozenAttachments)
     }
     const notifyFailure = (err: unknown): void => {
-      if (!mountedRef.current) return
-      notifyErrorFor(
-        targetConversationId,
-        targetEntryId !== null ? t('composer.send.updateFailed') : t('composer.send.sendFailed'),
-        err,
-      )
+      const detail = err instanceof Error ? err.message : String(err)
+      const summary = formatRecoverableDraftSummary(draft, frozenAttachments, 'failed', t)
+      const body = summary === '' ? detail : detail !== '' ? `${detail}\n${summary}` : summary
+      pushNotice({
+        type: 'notification',
+        level: 'error',
+        title: targetEntryId !== null ? t('composer.send.updateFailed') : t('composer.send.sendFailed'),
+        body,
+        target: { kind: 'conversation', conversationId: targetConversationId },
+      })
     }
     try {
       await conversationsApi.submitInput(targetConversationId, {
@@ -228,7 +270,7 @@ export function useComposerSendPipeline(
         ...(targetEntryId !== null ? { replaceFromEntryId: targetEntryId } : working ? { whenBusy: busyMode } : {}),
         ...(stagedOneTurn?.model !== undefined ? { model: stagedOneTurn.model } : {}),
         ...(stagedOneTurn?.thinkingLevel !== undefined ? { thinkingLevel: stagedOneTurn.thinkingLevel } : {}),
-        ...(attachments.length > 0 ? { attachments: attachments.map((a) => a.artifactId) } : {}),
+        ...(frozenAttachments.length > 0 ? { attachments: frozenAttachments.map((a) => a.artifactId) } : {}),
       })
       if (isActiveConversation(targetConversationId)) {
         if (stagedOneTurn !== undefined) {
@@ -241,10 +283,23 @@ export function useComposerSendPipeline(
         setAttachments((current) => current.filter((attachment) => !sentAttachments.has(attachment.artifactId)))
       }
     } catch (err) {
-      if (isActiveConversation(targetConversationId)) {
+      const sameConversation = isActiveConversation(targetConversationId)
+      const activeAndMounted = isActiveMountedConversation(targetConversationId)
+      const canRestoreInline =
+        sameConversation && shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)
+      if (canRestoreInline) {
         restoreDraftIfUntouched()
-        notifyFailure(err)
       }
+      if (!canRestoreInline || !activeAndMounted) {
+        setRecoverableDraft({
+          conversationId: targetConversationId,
+          text: draft,
+          ...(frozenDraft.targetEntryId !== null ? { entryId: frozenDraft.targetEntryId } : {}),
+          attachments: frozenAttachments,
+          kind: 'failed',
+        })
+      }
+      notifyFailure(err)
       if (strict) throw err
     } finally {
       sendingRef.current = false
@@ -261,12 +316,12 @@ export function useComposerSendPipeline(
     runSlashCommand,
     syncLiveDraft,
     onSendingChange,
-    notifyErrorFor,
     pushNotice,
     conversation.id,
     envBlocker,
     executePluginCommand,
     isActiveConversation,
+    isActiveMountedConversation,
     slashPluginCommands,
     publishHiddenDirty,
     t,

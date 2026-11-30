@@ -354,7 +354,7 @@ interface SubmissionProbe {
   focusReturns: number[]
 }
 
-async function mountSubmission(options: { hasNextPendingAsk?: boolean } = {}): Promise<SubmissionProbe> {
+async function mountSubmission(options: { hasNextPendingAsk?: boolean; ask?: AskSpec } = {}): Promise<SubmissionProbe> {
   const probe: SubmissionProbe = {
     api: undefined as unknown as AskCardSubmission,
     formRef: { current: null },
@@ -362,7 +362,7 @@ async function mountSubmission(options: { hasNextPendingAsk?: boolean } = {}): P
   }
   await mount(
     e(SubmissionHarness, {
-      ask: askOf('ask-1', [textField('t')], 7),
+      ask: options.ask ?? askOf('ask-1', [textField('t')], 7),
       hasNextPendingAsk: options.hasNextPendingAsk ?? false,
       onFocusReturn: () => {
         probe.focusReturns.push(1)
@@ -406,21 +406,76 @@ describe('useAskCardSubmission', () => {
     assert.deepEqual(probe.focusReturns, [1], 'last card hands focus back to the composer')
   })
 
-  test('a rejected request surfaces its message in place, releases the lock, and keeps focus', { timeout: 60_000 }, async () => {
-    installFetch(() => Promise.resolve(jsonResponse(409, { error: { code: 'ask_state_conflict', message: 'state moved on' } })))
+  test('a rejected retryable 500 request surfaces its message in place, releases the lock, and allows retry', { timeout: 60_000 }, async () => {
+    installFetch(() => Promise.resolve(jsonResponse(500, { error: { code: 'internal_error', message: 'temporary outage' } })))
     const probe = await mountSubmission()
     probe.formRef.current?.focus()
     await act(async () => {
       await probe.api.submitAnswers({ t: 'x' })
     })
-    assert.equal(probe.api.error, 'state moved on', 'error message is rendered from the API error')
+    assert.equal(probe.api.error, 'temporary outage', 'error message is rendered from the API error')
     assert.equal(probe.api.submitting, null, 'lock is released after failure')
+    assert.equal(probe.api.submitLocked, false, 'generic 500 keeps submit unlocked for retry')
     assert.deepEqual(probe.focusReturns, [], 'a failed answer never returns focus')
     await act(async () => {
       await probe.api.submitAnswers({ t: 'x' })
     })
-    assert.equal(probe.api.error, 'state moved on', 'error persists until the next attempt clears it')
+    assert.equal(probe.api.error, 'temporary outage', 'error persists until the next attempt clears it')
     assert.equal(posts.length, 2, 'the user can retry')
+  })
+
+  test('P1-5：409 ask_state_conflict / ask_already_settled locks submission for that (ask.id, expectedStateSeq), unlocks on seq update, and keeps cancel enabled', { timeout: 60_000 }, async () => {
+    installFetch(() => Promise.resolve(jsonResponse(409, { error: { code: 'ask_state_conflict', message: 'state moved on' } })))
+    const probe: SubmissionProbe = {
+      api: undefined as unknown as AskCardSubmission,
+      formRef: { current: null },
+      focusReturns: [],
+    }
+    const renderAsk = async (ask: AskSpec): Promise<void> => {
+      await mount(
+        e(SubmissionHarness, {
+          ask,
+          hasNextPendingAsk: false,
+          onFocusReturn: () => {
+            probe.focusReturns.push(1)
+          },
+          onApi: (api, formRef) => {
+            probe.api = api
+            probe.formRef = formRef
+          },
+        }),
+      )
+    }
+    await renderAsk(askOf('ask-lock', [textField('t')], 7))
+    await act(async () => {
+      await probe.api.submitAnswers({ t: 'x' })
+    })
+    assert.equal(probe.api.error, 'state moved on')
+    assert.equal(probe.api.submitLocked, true, '409 ask_state_conflict must lock repeat submissions')
+    assert.equal(posts.length, 1)
+
+    // Repeat submission on same (ask.id, expectedStateSeq) is blocked without sending another POST
+    await act(async () => {
+      await probe.api.submitAnswers({ t: 'x' })
+    })
+    assert.equal(posts.length, 1, 'repeat submit must not issue duplicate POST while locked')
+
+    // Updating expectedStateSeq unlocks submission for the fresh CAS watermark
+    installFetch(() => Promise.resolve(jsonResponse(409, { error: { code: 'ask_already_settled', message: 'already settled' } })))
+    await renderAsk(askOf('ask-lock', [textField('t')], 8))
+    assert.equal(probe.api.submitLocked, false)
+    await act(async () => {
+      await probe.api.submitAnswers({ t: 'y' })
+    })
+    assert.equal(probe.api.submitLocked, true, '409 ask_already_settled also locks duplicate submit')
+    assert.equal(posts.length, 1)
+
+    // Cancel must remain usable even when submitLocked === true
+    installFetch()
+    await act(async () => {
+      await probe.api.cancel()
+    })
+    assert.deepEqual(posts, [{ url: '/api/asks/ask-lock/cancel', body: {} }])
   })
 
   test('cancel goes through the cancel endpoint, tracks its own in-flight kind, and clears a previous error', { timeout: 60_000 }, async () => {

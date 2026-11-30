@@ -408,10 +408,16 @@ function HelmxShellInner({
   const [mobileQuickEntryVisible, setMobileQuickEntryVisible] = useState(false)
   const [showConnectionBanner, setShowConnectionBanner] = useState(false)
   const shellRef = useRef<HTMLDivElement | null>(null)
+  const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null)
+  const assignShellRef = useCallback((node: HTMLDivElement | null) => {
+    shellRef.current = node
+    setShellEl(node)
+  }, [])
   const panesRef = useRef<HTMLDivElement | null>(null)
   const mobileNavToggleRef = useRef<HTMLButtonElement | null>(null)
   const sidebarRef = useRef<HTMLElement | null>(null)
   const wasMobileDrawerOpenRef = useRef(false)
+  const skipNextDrawerFocusRestoreRef = useRef(false)
   const isDrawerViewport = useMaxWidthMediaQuery(MOBILE_DRAWER_MAX_WIDTH)
   const isWideDesktop = useMinWidthMediaQuery(WORKBENCH_DOCK_MIN_WIDTH)
   const isDockablePrimaryTarget =
@@ -421,9 +427,21 @@ function HelmxShellInner({
   const isDrawerDocked =
     drawerStack.length > 0 && isWideDesktop && splitTarget === null && isDockablePrimaryTarget
   const isMobileDrawerOpen = isDrawerViewport && sidebarOpen
-  const openMobileSidebar = useCallback(() => setSidebarOpen(true), [])
+  const openMobileSidebar = useCallback(() => {
+    skipNextDrawerFocusRestoreRef.current = false
+    setSidebarOpen(true)
+  }, [])
   const closeMobileSidebar = useCallback(() => setSidebarOpen(false), [])
-  const toggleMobileSidebar = useCallback(() => setSidebarOpen((open) => !open), [])
+  const closeMobileSidebarFromNavigation = useCallback(() => {
+    skipNextDrawerFocusRestoreRef.current = true
+    setSidebarOpen(false)
+  }, [])
+  const toggleMobileSidebar = useCallback(() => {
+    setSidebarOpen((open) => {
+      if (!open) skipNextDrawerFocusRestoreRef.current = false
+      return !open
+    })
+  }, [])
   useMobileDrawerSwipe({
     containerRef: shellRef,
     enabled: authReady && !authError && authenticated && isDrawerViewport && activeModal === null && drawerStack.length === 0,
@@ -464,45 +482,77 @@ function HelmxShellInner({
     }
   }, [isDrawerViewport, sidebarOpen])
 
-  // Mobile modal sidebar focus entry on open and restoration on close.
+  const restoreMobileToggleFocusIfEligible = useCallback(() => {
+    if (skipNextDrawerFocusRestoreRef.current) {
+      skipNextDrawerFocusRestoreRef.current = false
+      return
+    }
+    if (!isDrawerViewport || activeModal !== null || drawerStack.length > 0) return
+    const active = document.activeElement
+    const sidebar = sidebarRef.current
+    const focusLostOrInsideSidebar =
+      active === null ||
+      active === document.body ||
+      (sidebar !== null && active instanceof Node && sidebar.contains(active))
+    if (focusLostOrInsideSidebar) {
+      mobileNavToggleRef.current?.focus({ preventScroll: true })
+    }
+  }, [isDrawerViewport, activeModal, drawerStack.length])
+
+  const handleMobileDrawerCloseAutoFocus = useCallback((event: Event) => {
+    event.preventDefault()
+    restoreMobileToggleFocusIfEligible()
+  }, [restoreMobileToggleFocusIfEligible])
+
+  const handleMobileDrawerContainerTab = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Tab') return
+    const sidebar = sidebarRef.current
+    if (!sidebar || document.activeElement !== sidebar) return
+    const focusables = listFocusableElements(sidebar)
+    event.preventDefault()
+    if (focusables.length === 0) {
+      sidebar.focus()
+      return
+    }
+    const target = event.shiftKey ? focusables[focusables.length - 1]! : focusables[0]!
+    target.focus()
+  }, [])
+
+  // Synchronous close-time focus restoration (Radix FocusScope schedules onUnmountAutoFocus
+  // via setTimeout(0); this guarantees synchronous restoration when closing via Escape/close
+  // without stealing focus after navigation to a new input).
   useEffect(() => {
     const wasOpen = wasMobileDrawerOpenRef.current
     wasMobileDrawerOpenRef.current = isMobileDrawerOpen
 
     if (isMobileDrawerOpen && !wasOpen) {
-      const sidebar = sidebarRef.current
-      if (!sidebar) return
-      const active = document.activeElement
-      if (active instanceof HTMLElement && sidebar.contains(active)) return
-      sidebar.focus({ preventScroll: true })
+      skipNextDrawerFocusRestoreRef.current = false
       return
     }
-
-    if (!isMobileDrawerOpen && wasOpen && isDrawerViewport && activeModal === null && drawerStack.length === 0) {
-      const active = document.activeElement
-      const sidebar = sidebarRef.current
-      const focusLostOrInsideSidebar =
-        active === null ||
-        active === document.body ||
-        (sidebar !== null && active instanceof Node && sidebar.contains(active))
-      if (focusLostOrInsideSidebar) {
-        mobileNavToggleRef.current?.focus({ preventScroll: true })
-      }
+    if (!isMobileDrawerOpen && wasOpen) {
+      restoreMobileToggleFocusIfEligible()
     }
-  }, [isMobileDrawerOpen, isDrawerViewport, activeModal, drawerStack.length])
+  }, [isMobileDrawerOpen, restoreMobileToggleFocusIfEligible])
 
-  // Escape dismissal and modal Tab focus trap while mobile sidebar drawer is open.
+  // Compatibility bridge for synthetic window-targeted Escape/Tab events (real DOM events
+  // inside the portal bubble through Radix DialogContent FocusScope / DismissableLayer).
   useEffect(() => {
     if (!isMobileDrawerOpen) return
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return
+      // Real DOM events inside the document bubble through Radix FocusScope / DismissableLayer;
+      // only bridge synthetic non-element-targeted events (e.g. window.dispatchEvent).
+      if (typeof Element !== 'undefined' && event.target instanceof Element) return
+      const sidebar = sidebarRef.current
+      if (Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]')).some((el) => el !== sidebar)) {
+        return
+      }
       if (event.key === 'Escape') {
-        if (event.defaultPrevented) return
         event.preventDefault()
         setSidebarOpen(false)
         return
       }
       if (event.key !== 'Tab') return
-      const sidebar = sidebarRef.current
       if (!sidebar) return
       const active = document.activeElement
       if (
@@ -570,12 +620,12 @@ function HelmxShellInner({
 
   return (
       <div
-        ref={shellRef}
+        ref={assignShellRef}
         className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${mobileQuickEntryVisible ? ' mq-quick-on' : ''}${isDrawerDocked ? ' drawer-docked' : ''}`}
         onClick={(event) => {
           const target = event.target as HTMLElement
           if (target.closest('.nav-item')) {
-            setSidebarOpen(false)
+            closeMobileSidebarFromNavigation()
           }
         }}
       >
@@ -587,19 +637,16 @@ function HelmxShellInner({
           onToggle={toggleMobileSidebar}
         />
         <MobileQuickNavSlot onVisibilityChange={setMobileQuickEntryVisible} />
-        {sidebarOpen && (
-          <div
-            className="sidebar-backdrop"
-            aria-hidden="true"
-            onClick={() => setSidebarOpen(false)}
-          />
-        )}
         <Sidebar
           id={MOBILE_SIDEBAR_ID}
           drawerMode={isDrawerViewport}
           drawerOpen={sidebarOpen}
           sidebarRef={sidebarRef}
+          portalContainer={shellEl}
           onClose={closeMobileSidebar}
+          onNavigateClose={closeMobileSidebarFromNavigation}
+          onCloseAutoFocus={handleMobileDrawerCloseAutoFocus}
+          onContainerTabKeyDown={handleMobileDrawerContainerTab}
         />
 
         <main

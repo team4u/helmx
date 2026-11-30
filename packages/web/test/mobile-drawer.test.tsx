@@ -470,7 +470,8 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
 
     const shell = container.querySelector<HTMLElement>('.helmx-shell')!
     const toggleBtn = container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!
-    const sidebar = container.querySelector<HTMLElement>('.helmx-sidebar')!
+    const getSidebar = (): HTMLElement => container.querySelector<HTMLElement>('.helmx-sidebar')!
+    let sidebar = getSidebar()
     const main = container.querySelector<HTMLElement>('main.helmx-main-stage')!
 
     // 1. Closed mobile drawer: inert + aria-hidden + CSS visibility:hidden & pointer-events:none
@@ -488,6 +489,8 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     await act(async () => {
       toggleBtn.click()
     })
+    sidebar = getSidebar()
+    assert.ok(shell.contains(sidebar), 'DialogPortal mounts open mobile drawer inside shellRef so swipe handlers receive touch events')
     assert.ok(shell.classList.contains('sidebar-open'))
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
     assert.equal(sidebar.getAttribute('role'), 'dialog')
@@ -559,11 +562,12 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     assert.equal(tabBackward.defaultPrevented, true, 'Shift+Tab at first drawer control wraps to last')
     assert.ok(document.activeElement === lastFocusable)
 
-    // 4. Escape closes the drawer, restores main interactivity, and returns focus to toggleBtn
+    // 4. Escape closes the drawer via Radix DismissableLayer (and restores focus to toggleBtn)
     const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
     await act(async () => {
-      window.dispatchEvent(esc)
+      lastFocusable.dispatchEvent(esc)
     })
+    sidebar = getSidebar()
     assert.equal(esc.defaultPrevented, true)
     assert.ok(!shell.classList.contains('sidebar-open'))
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
@@ -577,13 +581,37 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     await act(async () => {
       toggleBtn.click()
     })
+    sidebar = getSidebar()
+    const reopenCloseBtn = sidebar.querySelector<HTMLButtonElement>('.mobile-sidebar-close')!
     assert.ok(document.activeElement === sidebar)
     assert.ok(document.body.querySelector('.helmx-tooltip-content') === null)
     await act(async () => {
-      closeBtn.click()
+      reopenCloseBtn.click()
     })
     assert.ok(!shell.classList.contains('sidebar-open'))
     assert.ok(document.activeElement === toggleBtn, 'close button dismissal restores focus to mobile nav toggle button')
+
+    // 6. Real Radix FocusScope Tab cycling inside sidebar + backdrop click dismisses via Radix DialogOverlay
+    await act(async () => {
+      toggleBtn.click()
+    })
+    sidebar = getSidebar()
+    const backdrop = container.querySelector<HTMLElement>('.sidebar-backdrop')
+    assert.ok(backdrop !== null, 'DialogOverlay renders .sidebar-backdrop inside shellRef')
+    await act(async () => {
+      sidebar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    const openFocusables = Array.from(sidebar.querySelectorAll<HTMLElement>('button:not([disabled])')).filter((el) => {
+      const s = getComputedStyle(el)
+      return s.display !== 'none' && s.visibility !== 'hidden'
+    })
+    assert.ok(document.activeElement === openFocusables[0], 'Tab inside DialogContent moves focus into first control')
+    const escFromWindow = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => {
+      window.dispatchEvent(escFromWindow)
+    })
+    assert.ok(!shell.classList.contains('sidebar-open'))
+    assert.ok(document.activeElement === toggleBtn)
   } finally {
     await act(async () => {
       root?.unmount()

@@ -185,6 +185,9 @@ export const Composer = memo(function Composer({
     uploading,
     runningCommand,
     envBlocker,
+    recoverableDraft,
+    restoreRecoverableDraft,
+    dismissRecoverableDraft,
     sendInFlight,
     setDraftState,
     insertTextState,
@@ -462,9 +465,40 @@ export const Composer = memo(function Composer({
               </>
             ),
             boxBanner:
-              editingEntryId !== null || runningCommand !== null ? (
+              editingEntryId !== null || runningCommand !== null || recoverableDraft !== null ? (
                 <>
                   {runningCommand !== null ? <ComposerCommandBanner command={runningCommand} /> : null}
+                  {recoverableDraft !== null ? (
+                    <div className="composer-recovery-banner" role="status">
+                      <span className="composer-edit-banner-text">
+                        <HelmxIcon name="rotate-ccw" size={12} />
+                        <span>
+                          {t(
+                            recoverableDraft.kind === 'failed'
+                              ? 'composer.send.recoverableBannerFailed'
+                              : 'composer.send.recoverableBannerWithdrawn',
+                          )}
+                        </span>
+                      </span>
+                      <span className="composer-recovery-actions">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={restoreRecoverableDraft}
+                        >
+                          {t('composer.send.restoreDraft')}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          icon="x"
+                          onClick={dismissRecoverableDraft}
+                        >
+                          {t('composer.send.dismissDraft')}
+                        </Button>
+                      </span>
+                    </div>
+                  ) : null}
                   {editingEntryId !== null ? (
                     <div className="composer-edit-banner" role="status">
                       <span className="composer-edit-banner-text">

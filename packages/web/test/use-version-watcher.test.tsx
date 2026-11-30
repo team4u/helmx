@@ -1400,4 +1400,100 @@ describe("use-version-watcher", () => {
       appHost.remove()
     }
   })
+
+  test('P0-4 & P3-3：@helmx/ui DetailDrawer 打开期间挂起版本自动刷新，关闭后自动补刷；preloadError 通知按 en/zh-CN 本地化且不因语言切换重复注册监听', { timeout: 60_000 }, async () => {
+    const { DetailDrawer } = await import('@helmx/ui')
+    entryCleanup = installProductionEntry(CURRENT_ENTRY)
+    let html = builtIndexHtml(CURRENT_ENTRY)
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async () =>
+      new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })) as typeof fetch
+
+    let reloadCount = 0
+    const latestViewRef: { current: VersionWatcherView | null } = { current: null }
+    const store = makeTestStore({ kernelBootId: 'boot-1', locale: 'en' })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    let addPreloadListeners = 0
+    const origAddEventListener = window.addEventListener.bind(window)
+    window.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+      if (type === 'vite:preloadError') addPreloadListeners += 1
+      return origAddEventListener(type, listener, options)
+    }) as typeof window.addEventListener
+
+    function DrawerProbe({ drawerOpen }: { drawerOpen: boolean }) {
+      latestViewRef.current = useVersionWatcher({
+        reload: () => {
+          reloadCount += 1
+        },
+      })
+      return (
+        <DetailDrawer open={drawerOpen} onClose={() => {}} title="Settings Drawer">
+          <span>Drawer form</span>
+        </DetailDrawer>
+      )
+    }
+
+    const renderWithDrawer = async (drawerOpen: boolean) => {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            HelmxExternalStoreContext.Provider,
+            { value: store },
+            React.createElement(DrawerProbe, { drawerOpen }),
+          ),
+        )
+      })
+    }
+
+    try {
+      await renderWithDrawer(false)
+      assert.equal(addPreloadListeners, 1)
+
+      // 1. P3-3: 英文弱网 preloadError 通知 + 切换 zh-CN 不重新注册监听且发中文通知
+      act(() => {
+        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
+      })
+      await waitForCondition(() => store.getNotices().length === 1)
+      assert.equal(store.getNotices()[0]!.title, 'Failed to load view module')
+      assert.ok(store.getNotices()[0]!.body?.includes('Network connection interrupted'))
+
+      act(() => {
+        store.setLocale('zh-CN')
+      })
+      await flushMacrotask()
+      assert.equal(addPreloadListeners, 1, '切换语言不得重新注册 vite:preloadError 监听')
+
+      act(() => {
+        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
+      })
+      await waitForCondition(() => store.getNotices().length === 2)
+      assert.equal(store.getNotices()[1]!.title, '视图模块加载失败')
+      assert.ok(store.getNotices()[1]!.body?.includes('当前会话已保留'))
+
+      // 2. P0-4: 打开 DetailDrawer 时检测到新版本必须挂起自动刷新（deferReason === 'modal'）
+      await renderWithDrawer(true)
+      html = builtIndexHtml(NEW_ENTRY)
+      act(() => {
+        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
+      })
+      await waitForCondition(() => latestViewRef.current?.updateAvailable === true)
+      assert.equal(latestViewRef.current?.deferReason, 'modal', 'DetailDrawer 打开期间应按 modal 挂起自动刷新')
+      assert.equal(reloadCount, 0)
+
+      // 3. 关闭 DetailDrawer 后阻塞解除，自动补刷立即触发
+      await renderWithDrawer(false)
+      await waitForCondition(() => reloadCount === 1)
+      assert.equal(latestViewRef.current?.deferReason, null)
+    } finally {
+      window.addEventListener = origAddEventListener
+      await act(async () => {
+        root.unmount()
+      })
+      globalThis.fetch = originalFetch
+      host.remove()
+    }
+  })
 })

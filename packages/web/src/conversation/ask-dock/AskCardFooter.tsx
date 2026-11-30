@@ -12,6 +12,7 @@ export function AskCardFooter({
   lastStepIndex,
   missingRequiredCount,
   submitting,
+  submitLocked = false,
   shortcutHint,
   cancelBtnRef,
   onCancel,
@@ -24,6 +25,7 @@ export function AskCardFooter({
   lastStepIndex: number
   missingRequiredCount: number
   submitting: AskSubmitting
+  submitLocked?: boolean
   shortcutHint: string | null
   cancelBtnRef: React.RefObject<HTMLButtonElement | null>
   onCancel: () => void
@@ -63,7 +65,7 @@ export function AskCardFooter({
           size="sm"
           icon={<HelmxIcon name="check" size={12} />}
           pending={submitting === 'answer'}
-          disabled={(submitting !== null && submitting !== 'answer') || missingRequiredCount > 0}
+          disabled={submitLocked || (submitting !== null && submitting !== 'answer') || missingRequiredCount > 0}
         >
           {t(isQuestion ? 'composer.ask.confirm' : 'composer.ask.submit')}
         </Button>

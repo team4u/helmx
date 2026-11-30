@@ -25,6 +25,7 @@ interface AskCardAnswersOptions {
   isSingleQuickChoice: boolean
   lastStepIndex: number
   submittingRef: React.RefObject<AskSubmitting>
+  submitLockedRef?: React.RefObject<boolean>
   submitAnswers: (payload: AskAnswers) => Promise<void>
   focusStepPrimaryControl: (stepIndex: number) => boolean
   setActiveStep: React.Dispatch<React.SetStateAction<number>>
@@ -52,6 +53,7 @@ export function useAskCardAnswers({
   isSingleQuickChoice,
   lastStepIndex,
   submittingRef,
+  submitLockedRef,
   submitAnswers,
   focusStepPrimaryControl,
   setActiveStep,
@@ -66,7 +68,9 @@ export function useAskCardAnswers({
       answersRef.current = nextAnswers
       setAnswers((prev) => ({ ...prev, ...patch }))
       if (isSingleConfirm || (isSingleQuickChoice && meta?.fromPresetClick === true)) {
-        void submitAnswers(isSingleConfirm ? patch : nextAnswers)
+        if (submitLockedRef?.current !== true) {
+          void submitAnswers(isSingleConfirm ? patch : nextAnswers)
+        }
         return nextAnswers
       }
       const field = ask.fields[fieldIndex]
@@ -84,7 +88,7 @@ export function useAskCardAnswers({
       }
       return nextAnswers
     },
-    [ask, isSingleConfirm, isSingleQuickChoice, isStepper, submitAnswers, setActiveStep],
+    [ask, isSingleConfirm, isSingleQuickChoice, isStepper, submitAnswers, submitLockedRef, setActiveStep],
   )
 
   const advanceOrSubmitFromStep = useCallback(
@@ -97,7 +101,9 @@ export function useAskCardAnswers({
           return
         }
         if (missingRequiredFields(ask, candidateAnswers).length === 0) {
-          void submitAnswers(candidateAnswers)
+          if (submitLockedRef?.current !== true) {
+            void submitAnswers(candidateAnswers)
+          }
           return
         }
         if (nextUnanswered !== -1) {
@@ -107,7 +113,9 @@ export function useAskCardAnswers({
       }
       const missing = missingRequiredFields(ask, candidateAnswers)
       if (missing.length === 0) {
-        void submitAnswers(candidateAnswers)
+        if (submitLockedRef?.current !== true) {
+          void submitAnswers(candidateAnswers)
+        }
         return
       }
       const firstMissingIdx = ask.fields.findIndex((f) => f.name === missing[0]?.name)
@@ -116,7 +124,7 @@ export function useAskCardAnswers({
         else focusStepPrimaryControl(firstMissingIdx)
       }
     },
-    [ask, focusStepPrimaryControl, isSingleConfirm, isStepper, lastStepIndex, setActiveStep, submitAnswers, submittingRef],
+    [ask, focusStepPrimaryControl, isSingleConfirm, isStepper, lastStepIndex, setActiveStep, submitAnswers, submitLockedRef, submittingRef],
   )
 
   const submitSingleOption = useCallback(
@@ -136,7 +144,12 @@ export function useAskCardAnswers({
 
   const submitForm = async (): Promise<void> => {
     const curAnswers = answersRef.current
-    if (isSingleConfirm || submittingRef.current !== null || missingRequiredFields(ask, curAnswers).length > 0) {
+    if (
+      isSingleConfirm ||
+      submittingRef.current !== null ||
+      submitLockedRef?.current === true ||
+      missingRequiredFields(ask, curAnswers).length > 0
+    ) {
       return
     }
     await submitAnswers(curAnswers)

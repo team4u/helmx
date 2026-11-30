@@ -6,7 +6,7 @@ import { ComposerPopoverShell } from './ComposerPopoverShell.js'
 
 // ---------------------------------------------------------------------------
 // Slash command popover (Radix Popover over .composer-box anchor with WAI-ARIA
-// listbox semantics; falls back inline when rendered standalone without anchorRef)
+// listbox semantics; renders null and installs no key listener without an anchor)
 // ---------------------------------------------------------------------------
 
 export interface PopoverItem {
@@ -27,8 +27,8 @@ export interface CommandPopoverProps {
   slashItems?: ReadonlyArray<PopoverItem>
   onPick: (apply: string, caretSuffix?: string) => void
   onClose: () => void
-  /** Host anchor (.composer-box); when supplied renders through Radix Popover. */
-  anchorRef?: { current: HTMLElement | null }
+  /** Host anchor (.composer-box); required for Radix Popover anchoring. */
+  anchorRef: { current: HTMLElement | null }
   /** Owner composer input (<textarea>): interactions/focus returning to it never dismiss the popover. */
   inputRef?: { current: HTMLElement | null }
 }
@@ -78,8 +78,12 @@ export function CommandPopover({
     }
   }
 
+  const anchor = anchorRef.current
+
   useEffect(() => {
+    if (anchor === null) return
     const onKey = (e: KeyboardEvent): void => {
+      if (anchorRef.current === null) return
       // Never intercept while IME is composing (syllables may contain triggers;
       // Enter belongs to candidate confirmation).
       if (isImeComposing(e)) return
@@ -116,7 +120,7 @@ export function CommandPopover({
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [visible, active, onPick, onClose])
+  }, [anchor, anchorRef, visible, active, onPick, onClose])
 
   const body =
     visible.length === 0 ? (
@@ -154,24 +158,17 @@ export function CommandPopover({
       </>
     )
 
-  const anchor = anchorRef?.current ?? null
-  if (anchor !== null) {
-    return (
-      <ComposerPopoverShell
-        open
-        anchor={anchor}
-        inputRef={inputRef}
-        ariaLabel={t('composer.command.header')}
-        onClose={onClose}
-      >
-        {body}
-      </ComposerPopoverShell>
-    )
-  }
+  if (anchor === null) return null
 
   return (
-    <div className="composer-popover" aria-label={t('composer.command.header')}>
+    <ComposerPopoverShell
+      open
+      anchor={anchor}
+      inputRef={inputRef}
+      ariaLabel={t('composer.command.header')}
+      onClose={onClose}
+    >
       {body}
-    </div>
+    </ComposerPopoverShell>
   )
 }

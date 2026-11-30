@@ -110,7 +110,7 @@ export function OmniboxRow({
         )}
         <span className="palette-hit-content">
           <span className="omnibox-row-title-line">
-            <span className="nav-item-label">
+            <span className="nav-item-label" title={item.title}>
               <HighlightedText segments={titleSegments} />
             </span>
             {hasBreadcrumb && (

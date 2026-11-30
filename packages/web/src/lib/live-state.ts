@@ -343,8 +343,19 @@ export function entryMatchesReference(entry: ConversationEntry, reference: strin
 /** SSE 已先订阅，HTTP 详情返回时保留其间收到的 entry 与更新过的摘要。 */
 export function mergeConversationDetail(state: LiveState, detail: ConversationDetail, olderPage = false): LiveState {
   const current = state.conversationDetails[detail.id]
+  const pending = state.pendingEntries[detail.id] ?? []
+  const detailIds = new Set(detail.entries.map((entry) => entry.id))
+  const hasContinuityOverlap =
+    current !== undefined &&
+    current.entries.some((entry) => detailIds.has(entry.id))
+  const preserveCurrentWindow =
+    olderPage ||
+    (current !== undefined && hasContinuityOverlap && detail.nextCursor !== undefined)
   const entries = new Map<string, ConversationEntry>()
-  for (const entry of [...detail.entries, ...(current?.entries ?? []), ...(state.pendingEntries[detail.id] ?? [])]) entries.set(entry.id, entry)
+  const sourceEntries = preserveCurrentWindow
+    ? [...detail.entries, ...(current?.entries ?? []), ...pending]
+    : [...detail.entries, ...pending]
+  for (const entry of sourceEntries) entries.set(entry.id, entry)
   const sorted = [...entries.values()].sort((a, b) => {
     const left = Number(a.id), right = Number(b.id)
     return Number.isSafeInteger(left) && Number.isSafeInteger(right) ? left - right : (a.createdAt ?? 0) - (b.createdAt ?? 0)
@@ -371,7 +382,7 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
         lastEntryId: olderPage && current ? current.lastEntryId : detail.lastEntryId,
         ...(usage !== undefined ? { contextUsage: usage } : {}),
         entries: sorted,
-        nextCursor: olderPage || !current ? detail.nextCursor : current.nextCursor,
+        nextCursor: olderPage || !preserveCurrentWindow ? detail.nextCursor : current!.nextCursor,
       }, summary ?? detail),
     },
   }
@@ -496,15 +507,13 @@ export function applyTransientLiveDeltaFrame(state: LiveState, frame: HelmxTrans
   }
 }
 
-/**
- * 应用 `resumed` 控制帧携带的活跃会话实时视图集合，对账断线期间未进入
- * 持久回放环形缓冲区的瞬态 `conversation.live` 状态。
- */
-export function applyResumedFrame(state: LiveState, frame: HelmxResumedFrame): LiveState {
+export function parseResumedConversationLives(
+  frame: HelmxResumedFrame,
+): Record<number, ConversationLive> | null {
   if (frame === null || typeof frame !== 'object') {
     throw new Error('Invalid kernel live resumed format')
   }
-  if (frame.conversationLives === undefined) return state
+  if (frame.conversationLives === undefined) return null
   if (!Array.isArray(frame.conversationLives)) {
     throw new Error('Invalid kernel live resumed format')
   }
@@ -513,10 +522,27 @@ export function applyResumedFrame(state: LiveState, frame: HelmxResumedFrame): L
     if (!isLiveShape(live)) throw new Error('Invalid kernel live resumed format')
     conversationLives[live.conversationId] = live
   }
-  if (frame.conversationLives.length === 0 && Object.keys(state.conversationLives).length === 0) {
+  return conversationLives
+}
+
+export function applyResumedConversationLives(
+  state: LiveState,
+  conversationLives: Record<number, ConversationLive>,
+): LiveState {
+  if (Object.keys(conversationLives).length === 0 && Object.keys(state.conversationLives).length === 0) {
     return state
   }
   return { ...state, conversationLives }
+}
+
+/**
+ * 应用 `resumed` 控制帧携带的活跃会话实时视图集合，对账断线期间未进入
+ * 持久回放环形缓冲区的瞬态 `conversation.live` 状态。
+ */
+export function applyResumedFrame(state: LiveState, frame: HelmxResumedFrame): LiveState {
+  const conversationLives = parseResumedConversationLives(frame)
+  if (conversationLives === null) return state
+  return applyResumedConversationLives(state, conversationLives)
 }
 
 export interface ApplyEventOptions {
