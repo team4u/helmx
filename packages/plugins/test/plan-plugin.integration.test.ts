@@ -1302,3 +1302,110 @@ test('T10: idempotent plan_save and anchored previousDraft baseline persist clea
     assert.equal(afterApprove.previousDraft?.version, 2)
     assert.equal(afterApprove.approved?.version, 4)
 })
+
+test('T11: planning mode rejects non-idempotent run_action calls while preserving discover/describe, builtin:plan.get, 8-tool whitelist, and HTTP/CLI mode switches', TIMEOUT, async () => {
+  const { kernel } = sharedEnv.app
+  assert.equal(PLAN_MODE_TOOL_WHITELIST.size, 8)
+  assert.equal(PLAN_MODE_TOOL_WHITELIST.has('run_action'), true)
+
+  const conv = await kernel.conversations.createConversation({ title: 'T11 Action Guard' })
+  const cid = conv.id
+  await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: cid, mode: 'planning' })
+
+  const jobsBefore = (await kernel.plugins.invokeAction('builtin:triggers', 'cron_list', {})) as { jobs: unknown[] }
+  const seenToolResults: Array<{ isError?: boolean; text: string }> = []
+
+  sharedEnv.faux.setResponses([
+    () =>
+      fauxAssistantMessage(
+        [
+          fauxToolCall('run_action', { discover: true, pluginId: PLAN_PLUGIN_ID }),
+          fauxToolCall('run_action', { actionId: 'builtin:plan.set_mode', describe: true }),
+          fauxToolCall('run_action', { actionId: 'builtin:plan.get', input: {} }),
+          fauxToolCall('run_action', { actionId: 'builtin:plan.set_mode', input: { mode: 'normal' } }),
+          fauxToolCall('run_action', {
+            actionId: 'builtin:triggers.cron_create',
+            input: { id: 'probe-cron-job', schedule: '0 * * * *', text: 'probe-write-in-plan' },
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
+    (context) => {
+      for (const msg of context.messages) {
+        if (msg.role === 'toolResult' && msg.toolName === 'run_action') {
+          seenToolResults.push({
+            isError: msg.isError,
+            text: JSON.stringify(msg.content),
+          })
+        }
+      }
+      return fauxAssistantMessage('Verified read-only run_action guard.')
+    },
+  ])
+
+  await kernel.conversations.submitInput(cid, 'exercise run_action guard in planning mode')
+  await kernel.conversations.waitForIdle(cid)
+
+  assert.equal(seenToolResults.length, 5)
+  assert.equal(seenToolResults[0]?.isError, false)
+  assert.ok(seenToolResults[0]!.text.includes('builtin:plan.get'))
+  assert.equal(seenToolResults[1]?.isError, false)
+  assert.ok(seenToolResults[1]!.text.includes('set_mode'))
+  assert.equal(seenToolResults[2]?.isError, false)
+  assert.ok(seenToolResults[2]!.text.includes('planning'))
+
+  assert.equal(seenToolResults[3]?.isError, true)
+  assert.ok(seenToolResults[3]!.text.includes("Cannot execute non-idempotent action 'builtin:plan.set_mode' via run_action"))
+  assert.equal(seenToolResults[4]?.isError, true)
+  assert.ok(
+    seenToolResults[4]!.text.includes("Cannot execute non-idempotent action 'builtin:triggers.cron_create' via run_action"),
+  )
+
+  assert.equal(readPlanSession(kernel, cid).mode, 'planning')
+  const jobsAfter = (await kernel.plugins.invokeAction('builtin:triggers', 'cron_list', {})) as { jobs: unknown[] }
+  assert.equal(jobsAfter.jobs.length, jobsBefore.jobs.length)
+
+  // HTTP/CLI invokeAction path remains unblocked in planning mode.
+  const toggledToNormal = (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'toggle', {
+    conversationId: cid,
+  })) as PlanSessionView
+  assert.equal(toggledToNormal.mode, 'normal')
+  const setToPlan = (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', {
+    conversationId: cid,
+    mode: 'planning',
+  })) as PlanSessionView
+  assert.equal(setToPlan.mode, 'planning')
+  const toggledBackNormal = (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'toggle', {
+    conversationId: cid,
+  })) as PlanSessionView
+  assert.equal(toggledBackNormal.mode, 'normal')
+
+  // Outside planning mode, non-idempotent run_action executes normally.
+  const normalActionResults: Array<{ isError?: boolean; text: string }> = []
+  sharedEnv.faux.setResponses([
+    () =>
+      fauxAssistantMessage(
+        [fauxToolCall('run_action', { actionId: 'builtin:plan.set_mode', input: { mode: 'planning' } })],
+        { stopReason: 'toolUse' },
+      ),
+    (context) => {
+      const lastUserIdx = context.messages.findLastIndex((m) => m.role === 'user')
+      for (const msg of context.messages.slice(lastUserIdx + 1)) {
+        if (msg.role === 'toolResult' && msg.toolName === 'run_action') {
+          normalActionResults.push({
+            isError: msg.isError,
+            text: JSON.stringify(msg.content),
+          })
+        }
+      }
+      return fauxAssistantMessage('Entered planning mode via run_action.')
+    },
+  ])
+
+  await kernel.conversations.submitInput(cid, 'switch to planning via run_action from normal mode')
+  await kernel.conversations.waitForIdle(cid)
+
+  assert.equal(normalActionResults.length, 1)
+  assert.equal(normalActionResults[0]?.isError, false)
+  assert.equal(readPlanSession(kernel, cid).mode, 'planning')
+})

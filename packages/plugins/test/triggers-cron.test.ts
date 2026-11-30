@@ -148,7 +148,7 @@ function makeHarness(
     host: {
       ...hostBackendStub(),
       dispatchTrigger: async () => {},
-      submitInput: async () => {},
+      deliverAgentReport: async () => {},
       createConversation: async (init) => ({ id: 42, title: init.title ?? 'x' }) as never,
       listConversations: () => [],
       getConversation: () => ({ id: 1 }) as never,

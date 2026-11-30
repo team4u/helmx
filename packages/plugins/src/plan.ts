@@ -6,6 +6,9 @@ import {
   COMPOSER_DOCK_SLOT,
   COMPOSER_MENU_SLOT,
   COMPOSER_TOOLBAR_SLOT,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  HelmxError,
+  type ConversationActionGuardCapability,
   type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
@@ -155,6 +158,21 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
 
       registerPlanHooks(ctx, state)
       registerPlanTools(ctx, state, getExecutionModel)
+      ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
+        assertActionAllowed({ conversationId, pluginId, actionId, idempotent, surface }) {
+          if (surface !== 'run_action' || idempotent === true) {
+            return
+          }
+          if (state.getRecord(conversationId)?.mode === 'planning') {
+            throw new HelmxError(
+              'action_read_only_violation',
+              `Cannot execute non-idempotent action '${pluginId}.${actionId}' via run_action while conversation #${conversationId} is in planning mode`,
+              403,
+              { conversationId, pluginId, actionId, idempotent, surface },
+            )
+          }
+        },
+      })
 
       const conversationIdProp = {
         type: 'integer',

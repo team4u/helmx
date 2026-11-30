@@ -2027,9 +2027,8 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
             mkdirSync(dirname(filePath), { recursive: true })
             writeFileSync(filePath, content, 'utf8')
           },
-          submitInput: async (id: number, text: string) => {
+          deliverAgentReport: async (id: number, text: string) => {
             submittedInputs.push({ id, text })
-            return { submissionId: `sub-${submittedInputs.length}` }
           },
           submitInputGuarded: async (req: { conversationId: number; text: string }) => {
             submittedInputs.push({ id: req.conversationId, text: req.text })
@@ -2244,8 +2243,11 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
           mkdirSync(dirname(filePath), { recursive: true })
           writeFileSync(filePath, content, 'utf8')
         },
-        submitInput: async (id: number, text: string, opts?: { requestId?: string }) => {
-          events.push(`submitInput:${id}:${opts?.requestId ?? ''}`)
+        deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string; whenBusy?: string; origin?: unknown; meta?: { renderer?: string } }) => {
+          events.push(`deliverAgentReport:${id}:${opts?.requestId ?? ''}`)
+          assert.equal(opts?.origin, undefined)
+          assert.equal(opts?.whenBusy, 'followUp')
+          assert.equal(opts?.meta?.renderer, 'swarm:board-report')
           if (opts?.requestId !== undefined && submissions.has(subKey(id, opts.requestId))) {
             // Simulate kernel pi_submissions requestId dedup (returns without starting new turn!)
             return
@@ -2546,23 +2548,23 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
   const rtD = makeHarness()
   await rtD.loadAllFromDisk()
   await rtD.reconcileOrphansOnBoot()
-  assert.equal(events.length, 0, `start phase (loadAllFromDisk + reconcileOrphansOnBoot) must not call worktree actions or submitInput, got ${JSON.stringify(events)}`)
+  assert.equal(events.length, 0, `start phase (loadAllFromDisk + reconcileOrphansOnBoot) must not call worktree actions or deliverAgentReport, got ${JSON.stringify(events)}`)
 
   await rtD.reconcileRecoveredGroups()
-  await waitFor(() => events.some((e) => e.startsWith('submitInput:40:')) && rtD.liveTaskLabels().length === 0)
+  await waitFor(() => events.some((e) => e.startsWith('deliverAgentReport:40:')) && rtD.liveTaskLabels().length === 0)
 
   const idxGetSub = events.indexOf('getSub:40:swarm-report:grp_order:1-1')
   const idxReleaseDeleted = events.indexOf('action:release_worktree_hold:local:/wt/deleted-active')
   const idxListOrphans = events.indexOf('action:list_worktrees:')
   const idxCleanupOrphan = events.indexOf('action:cleanup_worktree:local:/wt/orphan')
-  const idxSubmitCoord = events.findIndex((e) => e.startsWith('submitInput:40:'))
+  const idxSubmitCoord = events.findIndex((e) => e.startsWith('deliverAgentReport:40:'))
   assert.ok(idxGetSub >= 0, 'pre-crash inflightReport must be checked')
   assert.ok(idxReleaseDeleted > idxGetSub, `inflightReport check (${idxGetSub}) must precede reconcileDeletedWorker hold release (${idxReleaseDeleted})`)
   assert.ok(idxListOrphans > idxReleaseDeleted, `deleted-worker hold release (${idxReleaseDeleted}) must precede orphan worktree scan (${idxListOrphans})`)
   assert.ok(idxCleanupOrphan > idxListOrphans, 'orphan worktree cleanup must run in Phase 2')
   assert.ok(idxSubmitCoord > idxCleanupOrphan, `orphan cleanup (${idxCleanupOrphan}) must finish before live coordinator report dispatch (${idxSubmitCoord})`)
   // Because pre-crash inflightReport 1-1 was already 'done', the new coordinator report must only cover seq 2-2 (the deleted-worker blocker), NOT re-send 1-2!
-  assert.equal(events[idxSubmitCoord], 'submitInput:40:swarm-report:grp_order:2-2')
+  assert.equal(events[idxSubmitCoord], 'deliverAgentReport:40:swarm-report:grp_order:2-2')
   await rtD.stopAndClear()
 })
 

@@ -895,7 +895,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
           mkdirSync(dirname(filePath), { recursive: true })
           writeFileSync(filePath, content, 'utf8')
         },
-        submitInput: async (id: number, text: string, opts?: { requestId?: string }) => {
+        deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string }) => {
           submitted.push({ conversationId: id, requestId: opts?.requestId ?? '', text })
         },
         submitInputGuarded: async (id: number, text: string, opts?: { requestId?: string }) => {

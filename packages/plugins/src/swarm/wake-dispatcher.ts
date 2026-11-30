@@ -301,8 +301,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     lastCoordReportCompletionSeq.set(groupId, baseCompletionSeq)
 
     try {
-      await ports.ctx.host.submitInput(group.coordinatorConversationId, envelope, {
-        origin: 'agent',
+      await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
         whenBusy: 'followUp',
         requestId,
         meta: {

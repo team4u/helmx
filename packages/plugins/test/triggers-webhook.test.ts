@@ -78,7 +78,7 @@ class FakeBackend implements PluginHostBackend {
     }
     return Promise.resolve()
   }
-  submitInput(): Promise<void> {
+  deliverAgentReport(): Promise<void> {
     return Promise.resolve()
   }
   createConversation(init: { title?: string; profileId?: string; tags?: string[]; ownedBy?: 'human' | 'helmx' }): Promise<ConversationSummary> {

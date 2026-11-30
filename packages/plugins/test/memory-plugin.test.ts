@@ -52,7 +52,7 @@ function makeBackend(): PluginHostBackend & {
       }
     },
     async dispatchTrigger() {},
-    async submitInput() {},
+    async deliverAgentReport() {},
     async createConversation(init: { profileId?: string }) {
       const id = Math.max(...conversations.keys()) + 1
       const summary = makeConversation(id, init.profileId ?? 'assistant')

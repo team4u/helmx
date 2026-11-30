@@ -37,6 +37,7 @@ import {
   COMPOSER_DOCK_SLOT,
   COMPOSER_MENU_SLOT,
   COMPOSER_TOOLBAR_SLOT,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
   assertBoundedPresentationMeta,
   parseNonEmptyLocalizedText,
@@ -44,6 +45,7 @@ import {
   type AskCreateSpec,
   type AskResult,
   type BeforeTurnHookPayload,
+  type ConversationActionGuardCapability,
   type ConversationPatch,
   type ConversationSummary,
   type LocalizedText,
@@ -130,7 +132,7 @@ function makeUnsupportedBackendBase(): PluginHostBackend {
       addRedaction: () => () => {},
     },
     dispatchTrigger: () => unsupportedHostCapability('host.dispatchTrigger'),
-    submitInput: () => unsupportedHostCapability('host.submitInput'),
+    deliverAgentReport: () => unsupportedHostCapability('host.deliverAgentReport'),
     createConversation: () => unsupportedHostCapability('host.createConversation'),
     forkConversation: () => unsupportedHostCapability('host.forkConversation'),
     listConversations: () => unsupportedHostCapability('host.listConversations'),
@@ -2047,6 +2049,92 @@ test('plan_propose rolls back in-memory KV record if flushKv() throws during app
     assert.equal(rolledBack?.mode, 'planning')
     assert.equal(rolledBack?.approved, undefined)
     assert.equal(typeof rolledBack?.pendingAskId, 'string')
+  } finally {
+    await harness.close()
+  }
+})
+
+test('CONVERSATION_ACTION_GUARD_CAPABILITY_ID blocks non-idempotent run_action in planning mode while preserving idempotent actions and non-run_action toggling', TIMEOUT, async () => {
+  const harness = await openPlanHarness({
+    seedConversations: [makeConversationSummary({ id: 1 }), makeConversationSummary({ id: 2 })],
+  })
+  try {
+    const providers = harness.host.consumeCapability<ConversationActionGuardCapability>(
+      CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+    )
+    assert.equal(providers.length, 1)
+    assert.equal(providers[0]?.pluginId, PLAN_PLUGIN_ID)
+    const guard = providers[0]!.impl
+
+    assert.doesNotThrow(() =>
+      guard.assertActionAllowed({
+        conversationId: 1,
+        pluginId: 'builtin:triggers',
+        actionId: 'cron_create',
+        idempotent: false,
+        surface: 'run_action',
+      }),
+    )
+
+    await harness.host.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: 1, mode: 'planning' })
+
+    assert.throws(
+      () =>
+        guard.assertActionAllowed({
+          conversationId: 1,
+          pluginId: 'builtin:triggers',
+          actionId: 'cron_create',
+          idempotent: false,
+          surface: 'run_action',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'action_read_only_violation' && err.status === 403,
+    )
+    assert.throws(
+      () =>
+        guard.assertActionAllowed({
+          conversationId: 1,
+          pluginId: PLAN_PLUGIN_ID,
+          actionId: 'set_mode',
+          idempotent: false,
+          surface: 'run_action',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'action_read_only_violation' && err.status === 403,
+    )
+
+    assert.doesNotThrow(() =>
+      guard.assertActionAllowed({
+        conversationId: 1,
+        pluginId: PLAN_PLUGIN_ID,
+        actionId: 'get',
+        idempotent: true,
+        surface: 'run_action',
+      }),
+    )
+    assert.doesNotThrow(() =>
+      guard.assertActionAllowed({
+        conversationId: 2,
+        pluginId: 'builtin:triggers',
+        actionId: 'cron_create',
+        idempotent: false,
+        surface: 'run_action',
+      }),
+    )
+
+    const toggled = await harness.host.invokeAction<{ conversationId: number }, PlanSessionView>(
+      PLAN_PLUGIN_ID,
+      'toggle',
+      { conversationId: 1 },
+    )
+    assert.equal(toggled.mode, 'normal')
+    assert.doesNotThrow(() =>
+      guard.assertActionAllowed({
+        conversationId: 1,
+        pluginId: 'builtin:triggers',
+        actionId: 'cron_create',
+        idempotent: false,
+        surface: 'run_action',
+      }),
+    )
   } finally {
     await harness.close()
   }
