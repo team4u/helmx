@@ -100,7 +100,8 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
       },
       serialize: (data) => data,
       deserialize: (data) => data as never,
-      timeout: 30 * 60 * 1000,
+      // 35 min (> 30 min ENV_EXEC_MAX_TIMEOUT_MS) so max-timeout envExec + drain/spill never race birpc RPC timeout.
+      timeout: 35 * 60 * 1000,
     })
     const cleanup = (): void => { clearTimeout(registerTimer); rpc.$close() }
     ws.once('close', cleanup)

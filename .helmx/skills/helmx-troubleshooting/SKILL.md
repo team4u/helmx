@@ -7,8 +7,8 @@ description: Use when running long test suites, merging worktrees, debugging UI/
 
 ## 1. Verification Gates & Worktrees
 
-- `pnpm test:all` fits the 600s bash cap (unit ~25–30s + integration ~40–45s on this machine, measured 2026-11-29): run it in the foreground with an explicit `timeoutMs` and read the exit code; never detach with `nohup`/`setsid`/`&` and poll with `sleep`/`tail` across tool calls, and never split suites into parallel background batches.
-- Parallel branches / subagents should run `pnpm check:changed` (~10–25s) or package-scoped tests during iteration and reserve full `pnpm verify` for the single integration merge worktree so concurrent worktrees do not thrash host CPU past the 600s cap.
+- `pnpm test:all` fits the 1800s bash cap (unit ~25–30s + integration ~40–45s on this machine, measured 2026-11-29): run it in the foreground with an explicit `timeoutMs` and read the exit code; never detach with `nohup`/`setsid`/`&` and poll with `sleep`/`tail` across tool calls, and never split suites into parallel background batches.
+- Parallel branches / subagents should run `pnpm check:changed` (~10–25s) or package-scoped tests during iteration and reserve full `pnpm verify` for the single integration merge worktree so concurrent worktrees do not thrash host CPU past the 1800s cap.
 - Waiting on GitHub Actions CI: first confirm the new `runId` matching the pushed `headSha` (avoid grabbing the previous run right after `git push`), then run a single foreground `gh run watch <id> --exit-status` with `timeoutMs: 600000` (if still `in_progress` at 600s, re-run `gh run watch <id> --exit-status` on the same ID; if the top-level conversation has parallel work, delegate the watch to a background `subagent`). Never poll `gh run view`/`list` in `sleep` loops.
 - Fast day-to-day feedback: `pnpm test:unit` (~25–30s) and `pnpm check:changed`.
 - First run in a fresh worktree: `pnpm install --prefer-offline && pnpm build`.

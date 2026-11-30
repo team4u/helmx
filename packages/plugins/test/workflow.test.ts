@@ -2128,14 +2128,14 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
 
     const sumTimeout = await service.run({
       conversationId: 1,
-      script: META('preflight-bad-timeout') + 'const res = await action("env.exec", { command: "ls", timeoutMs: 999_999_999 })\nreturn res',
+      script: META('preflight-bad-timeout') + 'const res = await action("env.exec", { command: "ls", timeoutMs: 1_800_001 })\nreturn res',
     })
     const resTimeout = await service.wait(sumTimeout.id)
     assert.equal(resTimeout, null)
     const runTimeout = service.getRun(sumTimeout.id)
     const nodeTimeout = runTimeout.nodes?.find((n) => n.id === 'action-0')
     assert.equal(nodeTimeout?.status, 'failed')
-    assert.match(nodeTimeout?.error ?? '', /timeoutMs 必须是 1 到 600000 之间的整数/)
+    assert.match(nodeTimeout?.error ?? '', /timeoutMs 必须是 1 到 1800000 之间的整数/)
     const hTimeout = state.get(sumTimeout.id)!
     assert.equal(hTimeout.kind, 'workflow')
     const jTimeout = readJournal(hTimeout.journalPath)

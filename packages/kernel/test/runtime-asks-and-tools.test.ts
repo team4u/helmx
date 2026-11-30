@@ -342,7 +342,7 @@ describe('real tool execution', { timeout: 60_000 }, () => {
   it('invalid gateTimeoutMs rejected explicitly at execution boundary', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 't21'))
     try {
-      for (const bad of [0, -5, 1.5, Number.NaN, 600_001]) {
+      for (const bad of [0, -5, 1.5, Number.NaN, 1_800_001]) {
         await assert.rejects(
           () =>
             kernel.agentSpawn.spawnAgent({

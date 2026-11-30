@@ -15,6 +15,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Conversation, EntryId, EntryRecord, SettledSubmissionRecord } from '@earendil-works/pi-durable'
 import {
   assertAgentTypeSyntax,
+  ENV_EXEC_MAX_TIMEOUT_MS,
   HelmxError,
   isAbsoluteAgentPath,
   isValidNodeId,
@@ -48,11 +49,11 @@ export function assertSpawnRequestModes(
       typeof request.gateTimeoutMs !== 'number' ||
       !Number.isSafeInteger(request.gateTimeoutMs) ||
       request.gateTimeoutMs <= 0 ||
-      request.gateTimeoutMs > 600_000
+      request.gateTimeoutMs > ENV_EXEC_MAX_TIMEOUT_MS
     ) {
       throw new HelmxError(
         'validation_error',
-        `gateTimeoutMs must be a positive safe integer <= 600000 (received ${String(request.gateTimeoutMs)})`,
+        `gateTimeoutMs must be a positive safe integer <= ${ENV_EXEC_MAX_TIMEOUT_MS} (received ${String(request.gateTimeoutMs)})`,
         400,
         { gateTimeoutMs: request.gateTimeoutMs },
       )

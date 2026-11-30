@@ -134,13 +134,15 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
 
   it('timeoutMs validate: non- correct count / non- integer / Infinity / over cap all explicit reject', { timeout: 60_000 }, async () => {
     const deps = await makeRealDeps(join(rootDir, 'rs4'))
-    for (const bad of [0, -5, 1.5, Number.POSITIVE_INFINITY, Number.NaN, 601_000]) {
+    for (const bad of [0, -5, 1.5, Number.POSITIVE_INFINITY, Number.NaN, 1_800_001]) {
       await assert.rejects(
         () => runShell(deps, 'true', { timeoutMs: bad }),
         /invalid_timeout/,
         `timeoutMs=${bad} should explicit reject`,
       )
     }
+    const maxCap = await runShell(deps, 'true', { timeoutMs: 1_800_000 })
+    assert.equal(maxCap.ok, true)
   })
 
   it('timeout kill group and explicit mark note timeout', { timeout: 60_000 }, async () => {
@@ -328,13 +330,15 @@ describe('runGate gate real execute', { timeout: 60_000 }, () => {
 
   it('timeoutMs illegal value via runShell explicit reject (not silently change by default)', { timeout: 60_000 }, async () => {
     const deps = await makeRealDeps(join(rootDir, 'rg3'))
-    for (const bad of [0, -5, 1.5, Number.NaN, 601_000]) {
+    for (const bad of [0, -5, 1.5, Number.NaN, 1_800_001]) {
       await assert.rejects(
         () => runGate(deps, 'true', { timeoutMs: bad }),
         /invalid_timeout/,
         `timeoutMs=${bad} should explicit reject`,
       )
     }
+    const maxCap = await runGate(deps, 'true', { timeoutMs: 1_800_000 })
+    assert.equal(maxCap.ok, true)
   })
 })
 
@@ -857,6 +861,7 @@ describe('bash tool (SDK execute direct tune, real service dependency)', { timeo
     const dir = join(rootDir, 'bt1')
     const deps = await makeRealDeps(dir)
     const tool = createBashTool(deps)
+    assert.match(tool.description, /default 120s, max 1800s/)
     assert.match(tool.description, /foreground/i)
     assert.match(tool.description, /timeoutMs/)
     assert.match(tool.description, /sleep\/tail/i)
@@ -875,6 +880,16 @@ describe('bash tool (SDK execute direct tune, real service dependency)', { timeo
     assert.equal(details['exitCode'], 0)
     assert.equal(details['timedOut'], false)
     assert.equal('output' in details, false)
+
+    // 1800s (1_800_000 ms) upper bound is accepted without invalid_timeout.
+    const maxCap = await tool.execute(
+      { command: 'true', timeoutMs: 1_800_000 },
+      makeApi(dir, 1),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(!!maxCap.isError, false)
+    assert.equal((maxCap.output as Array<{ text: string }>)[0]!.text, '')
+    assert.equal((maxCap.structuredOutput as { output: string }).output, '')
   })
 
   it('failed command isError such as;timeoutMs illegal value explicit reject', { timeout: 60_000 }, async () => {
@@ -887,16 +902,42 @@ describe('bash tool (SDK execute direct tune, real service dependency)', { timeo
       BACKGROUND_CONTEXT,
     )
     assert.equal(fail.isError, true)
-    const bad = await tool.execute(
-      { command: 'true', timeoutMs: -1 },
+    assert.equal(
+      (fail.output as Array<{ text: string }>)[0]!.text,
+      '[exit code 7 (no output)]',
+      'non-zero empty exit must emit explicit model text hint',
+    )
+    const failStructured = fail.structuredOutput as { ok: boolean; exitCode: number | null; output: string }
+    assert.equal(failStructured.ok, false)
+    assert.equal(failStructured.exitCode, 7)
+    assert.equal(failStructured.output, '', 'structuredOutput.output must stay real empty string')
+    const failDetails = assertBoundedPresentationMeta(fail.details, { schema: BASH_TOOL_META_SCHEMA })
+    assert.deepEqual(failDetails, { ok: false, exitCode: 7, timedOut: false, nodeId: 'local', cwd: dir })
+
+    // Non-empty output on non-zero exit keeps real output without synthetic marker.
+    const failWithOut = await tool.execute(
+      { command: 'echo oops >&2; exit 7' },
       makeApi(dir, 1),
       BACKGROUND_CONTEXT,
     )
-    assert.equal(bad.isError, true)
-    assert.ok(
-      ((bad.output as Array<{ text: string }>)[0]!.text).includes('invalid_timeout'),
-      'illegal timeout must not by static default change by default',
-    )
+    assert.equal(failWithOut.isError, true)
+    const withOutText = (failWithOut.output as Array<{ text: string }>)[0]!.text
+    assert.ok(withOutText.includes('oops'))
+    assert.ok(!withOutText.includes('(no output)'))
+    assert.equal((failWithOut.structuredOutput as { output: string }).output, withOutText)
+
+    for (const badTimeout of [-1, 1_800_001]) {
+      const bad = await tool.execute(
+        { command: 'true', timeoutMs: badTimeout },
+        makeApi(dir, 1),
+        BACKGROUND_CONTEXT,
+      )
+      assert.equal(bad.isError, true)
+      assert.ok(
+        ((bad.output as Array<{ text: string }>)[0]!.text).includes('invalid_timeout'),
+        `illegal timeout=${badTimeout} must reject explicitly`,
+      )
+    }
   })
 
   it('>1.2 MiB output retains bounded tail without output_limit_exceeded, spills readable artifact, and cleans temp spillPath', { timeout: 60_000 }, async () => {

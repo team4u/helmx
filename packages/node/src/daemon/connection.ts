@@ -356,7 +356,8 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
         }),
         serialize: (data: unknown) => data,
         deserialize: (data: unknown) => data,
-        timeout: 30 * 60 * 1000,
+        // 35 min (> 30 min ENV_EXEC_MAX_TIMEOUT_MS) so max-timeout envExec + drain/spill never race birpc RPC timeout.
+        timeout: 35 * 60 * 1000,
       },
     );
 

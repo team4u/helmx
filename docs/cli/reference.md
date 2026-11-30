@@ -172,7 +172,7 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 | :--- | :--- |
 | `--node <id>` | 目标节点（缺省继承当前会话或 `local`） |
 | `--cwd <path>` | 目标节点工作目录（绝对路径） |
-| `--timeout <ms>` | 超时上限 600000 |
+| `--timeout <ms>` | 超时上限 1800000 |
 | `--stream` | NDJSON 逐帧回传 stdout/stderr 与终态 |
 | `--current` | 读 `HELMX_CONVERSATION_ID` 解析节点 |
 

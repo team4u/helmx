@@ -2,6 +2,7 @@
  * runs/action-bridge.ts — Action ID resolution, visibility enforcement, and built-in `env.exec` adapter.
  */
 import {
+  ENV_EXEC_MAX_TIMEOUT_MS,
   HelmxError,
   isAbsoluteTargetPath,
   isCoreNamespace,
@@ -143,9 +144,16 @@ export function validateEnvExecInput(host: WorkflowServiceHost, input: unknown):
   }
   if (
     raw['timeoutMs'] !== undefined &&
-    (typeof raw['timeoutMs'] !== 'number' || !Number.isInteger(raw['timeoutMs']) || raw['timeoutMs'] < 1 || raw['timeoutMs'] > 600_000)
+    (typeof raw['timeoutMs'] !== 'number' ||
+      !Number.isInteger(raw['timeoutMs']) ||
+      raw['timeoutMs'] < 1 ||
+      raw['timeoutMs'] > ENV_EXEC_MAX_TIMEOUT_MS)
   ) {
-    throw new HelmxError('validation_error', 'env.exec timeoutMs 必须是 1 到 600000 之间的整数', 400)
+    throw new HelmxError(
+      'validation_error',
+      `env.exec timeoutMs 必须是 1 到 ${ENV_EXEC_MAX_TIMEOUT_MS} 之间的整数`,
+      400,
+    )
   }
   if (raw['allowFailure'] !== undefined && typeof raw['allowFailure'] !== 'boolean') {
     throw new HelmxError('validation_error', 'env.exec allowFailure 必须为 boolean', 400)

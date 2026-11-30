@@ -58,7 +58,7 @@ pnpm helmx workflows run ./review.js --args '{"pr": 1024, "strict": true}' --con
 | `nodeId` | `string` | 目标计算节点 ID（匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`；覆写 Profile/父会话默认节点；显式 `'local'` 可切回 Hub 本机；指向远端节点时需提供 `cwd` 或使用同节点兼容的 Profile `cwd`）。字段参与恢复缓存指纹 |
 | `cwd` | `string` | 子代理工作目录（跨平台绝对路径）。不带 `isolation` 时直接在该目录运行；带 `isolation: 'worktree'` 时从该目录切出子级 Worktree。字段参与恢复缓存指纹 |
 | `timeoutMs` | `number` | 单回合超时毫秒数（1_000 .. 3_600_000 整数）。超时中止子会话并按失败返回；只限制执行时限，不改变调用身份，不记入恢复缓存 Key |
-| `gateTimeoutMs` | `number` | 单次门禁命令超时毫秒数（1_000 .. 600_000 整数，默认 120_000）。仅在设置 `gate` 时有效 |
+| `gateTimeoutMs` | `number` | 单次门禁命令超时毫秒数（1_000 .. 1_800_000 整数，默认 120_000）。仅在设置 `gate` 时有效 |
 | `maxAttempts` | `number` | 失败自动重试次数上限（1 .. 10 整数，默认 1）。配合 `gate` 或 `timeoutMs` 使用；需要 `label`，未传时自动生成 |
 
 选项互斥规则：`resume` 与 `agentType`、`model`、`isolation`、`effort`、`nodeId`、`cwd` 互斥（续接会话保持它启动时的类型、模型、计算节点、工作目录与思考配置；需要换节点或换目录就新建调用），但允许与 `schema`、`gate`、`attachments`、`maxSubagentDepth` 组合（续接回合可携带新的输出契约、门禁与本轮附件；附件只属于本轮提交，不自动沿用原任务的附件列表）。传未知选项名会直接报错，可用键固定为 `label, phase, model, agentType, isolation, gate, resume, effort, schema, attachments, maxSubagentDepth, nodeId, cwd, timeoutMs, gateTimeoutMs, maxAttempts`。
@@ -174,7 +174,7 @@ const reports = await pipeline(
 | `nodeId` | `string` | 可选。目标节点，缺省当前会话所在节点 |
 | `cwd` | `string` | 可选。跨平台绝对路径工作目录 |
 | `env` | `Record<string, string>` | 可选。注入的环境变量字典（普通参数，机密传递应走 SecretStash） |
-| `timeoutMs` | `number` | 可选。1 ~ 600000 毫秒 |
+| `timeoutMs` | `number` | 可选。1 ~ 1800000 毫秒 |
 | `allowFailure` | `boolean` | 可选。`true` 时非零退出码不抛异常，返回带退出码的结果对象 |
 
 返回 `{ ok: boolean, exitCode: number | null, output: string, timedOut: boolean }`（`output` 为聚合的 stdout+stderr 且已经宿主脱敏）：

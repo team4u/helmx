@@ -386,8 +386,8 @@ export interface EnvExecWindowOptions {
   bytesPerSecond: number
 }
 
-/** Authoritative maximum per-command timeout in milliseconds shared across HTTP schemas, CLI validation, and node execution. */
-export const ENV_EXEC_MAX_TIMEOUT_MS = 600_000
+/** Authoritative maximum per-command timeout in milliseconds (30 minutes), shared across HTTP schemas, CLI validation, and node execution. */
+export const ENV_EXEC_MAX_TIMEOUT_MS = 1_800_000
 
 export interface EnvExecInput {
   execId: string

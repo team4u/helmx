@@ -15,6 +15,7 @@ import {
   bashBodyData,
   headLines,
   inputKvEntries,
+  isSyntheticBashEmptyExitText,
   prettyJson,
   readBodyData,
   summarizeStepGroup,
@@ -189,6 +190,47 @@ test('bashBodyData：命令来自入参；exitCode/timedOut 仅类型收窄', { 
   const none = bashBodyData(trace({}))
   assert.equal(none.command, undefined)
   assert.equal(none.exitCode, undefined)
+})
+
+test('bashBodyData：非零退出且 resultText 为合成空输出标记时过滤为 undefined，真实输出与其它退出码保留', { timeout: 60_000 }, () => {
+  assert.equal(isSyntheticBashEmptyExitText('[exit code 7 (no output)]', 7), true)
+  assert.equal(isSyntheticBashEmptyExitText('[exit code 0 (no output)]', 0), false)
+  assert.equal(isSyntheticBashEmptyExitText('[exit code 7 (no output)]', null), false)
+  assert.equal(isSyntheticBashEmptyExitText('[exit code 7 (no output)]\n', 7), false)
+
+  const filtered = bashBodyData(
+    trace({
+      status: 'error',
+      isError: true,
+      input: { command: 'exit 7' },
+      resultText: '[exit code 7 (no output)]',
+      presentationMeta: { ok: false, exitCode: 7, timedOut: false },
+    }),
+  )
+  assert.equal(filtered.exitCode, 7)
+  assert.equal(filtered.output, undefined)
+
+  const mismatch = bashBodyData(
+    trace({
+      status: 'error',
+      isError: true,
+      input: { command: 'echo "[exit code 2 (no output)]"; exit 7' },
+      resultText: '[exit code 2 (no output)]',
+      presentationMeta: { ok: false, exitCode: 7, timedOut: false },
+    }),
+  )
+  assert.equal(mismatch.output, '[exit code 2 (no output)]')
+
+  const realOutput = bashBodyData(
+    trace({
+      status: 'error',
+      isError: true,
+      input: { command: 'echo err >&2; exit 7' },
+      resultText: 'err\n',
+      presentationMeta: { ok: false, exitCode: 7, timedOut: false },
+    }),
+  )
+  assert.equal(realOutput.output, 'err\n')
 })
 
 // ---------------------------------------------------------------------------

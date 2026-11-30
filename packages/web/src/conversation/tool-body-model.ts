@@ -220,14 +220,31 @@ export interface BashBodyData {
   timedOut: boolean
 }
 
+/**
+ * Matches the synthetic model-channel marker emitted by kernel `createBashTool` when a command
+ * exits non-zero with empty output; the UI already surfaces `exitCode` in the header.
+ */
+export function isSyntheticBashEmptyExitText(
+  resultText: string | undefined,
+  exitCode: number | null | undefined,
+): boolean {
+  return (
+    exitCode !== undefined &&
+    exitCode !== null &&
+    exitCode !== 0 &&
+    resultText === `[exit code ${exitCode} (no output)]`
+  )
+}
+
 export function bashBodyData(tool: ToolTrace): BashBodyData {
   const input = asRecord(tool.input)
   const meta = asRecord(tool.presentationMeta)
   const exit = meta?.exitCode
+  const exitCode = typeof exit === 'number' && Number.isSafeInteger(exit) ? exit : exit === null ? null : undefined
   return {
     command: stringField(input, 'command'),
-    output: tool.resultText,
-    exitCode: typeof exit === 'number' && Number.isSafeInteger(exit) ? exit : exit === null ? null : undefined,
+    output: isSyntheticBashEmptyExitText(tool.resultText, exitCode) ? undefined : tool.resultText,
+    exitCode,
     timedOut: meta?.timedOut === true,
   }
 }

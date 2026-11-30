@@ -141,7 +141,7 @@ export interface AgentSpawnRequest {
   /** Shell 验收门禁命令；唯一命令来源，宿主不得另行叠加。 */
   gate?: string
   /**
-   * 单次门禁命令超时毫秒数（可选，缺省由执行方默认 120_000，上限 600_000）。
+   * 单次门禁命令超时毫秒数（可选，缺省由执行方默认 120_000，上限 1_800_000）。
    * 原生执行行的 runGate 消费：超时终止整个进程组并按门禁失败如实回传
    * （AgentGateResult.exitCode=null、timedOut=true）。
    */

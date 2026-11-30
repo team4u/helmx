@@ -854,6 +854,8 @@ test('env exec: command shape, env key/value, absolute cwd, numeric bounds, and 
   })
   const unc = await call(kernel, 'POST', '/api/env/exec', { command: 'x', cwd: '\\\\srv\\share\\dir' })
   assert.equal(unc.status, 200)
+  const maxTimeout = await call(kernel, 'POST', '/api/env/exec', { command: 'x', timeoutMs: 1800000 })
+  assert.equal(maxTimeout.status, 200)
   for (const bad of [
     {},
     { command: '' },
@@ -871,7 +873,7 @@ test('env exec: command shape, env key/value, absolute cwd, numeric bounds, and 
     { command: 'x', env: { A: 1 } },
     { command: 'x', env: { A: 'v\u0000w' } },
     { command: 'x', timeoutMs: 0 },
-    { command: 'x', timeoutMs: 600001 },
+    { command: 'x', timeoutMs: 1800001 },
     { command: 'x', stream: 'yes' },
     { command: 'x', unknown: 1 },
   ]) {

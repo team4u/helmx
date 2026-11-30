@@ -38,6 +38,7 @@ const { useTimelineToolCalls } = await import('@helmx/plugin-client')
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
 const { TraceRow, StepGroup } = await import('../src/conversation/TimelineRows.js')
+const { bashBodyData } = await import('../src/conversation/tool-body-model.js')
 
 // ---------------------------------------------------------------------------
 // 挂载工具
@@ -610,6 +611,56 @@ test('bash：运行中无输出如实提示，不伪造输出', { timeout: 60_00
   try {
     await m.render(bodyUi(trace({ toolName: 'bash', status: 'running', input: { command: 'sleep 1' } })))
     assert.match(m.host.textContent ?? '', /Executing; no output yet/)
+  } finally {
+    m.unmount()
+  }
+})
+
+test('bash：非零退出且仅含合成空输出标记时，去重不渲染多余 pre 代码块；真实输出或不同文本仍保留', { timeout: 60_000 }, async () => {
+  const syntheticTrace = trace({
+    toolName: 'bash',
+    status: 'error',
+    isError: true,
+    input: { command: 'exit 7' },
+    resultText: '[exit code 7 (no output)]',
+    presentationMeta: { ok: false, exitCode: 7, timedOut: false, nodeId: 'local', cwd: '/repo' },
+  })
+  const parsed = bashBodyData(syntheticTrace)
+  assert.equal(parsed.output, undefined, '合成空输出标记应在 bashBodyData 中视为无真实输出')
+  assert.equal(parsed.exitCode, 7)
+
+  const m = createMount()
+  try {
+    await m.render(bodyUi(syntheticTrace))
+    assert.match(m.host.textContent ?? '', /Exit code 7\(non-zero\)/)
+    assert.match(m.host.textContent ?? '', /\(no output\)/)
+    assert.equal(m.host.querySelectorAll('pre').length, 0, '未展开 Raw data 时不得渲染多余 <pre> 代码块')
+    assert.equal(
+      [...m.host.querySelectorAll('button')].some((b) => b.textContent?.includes('Copy output')),
+      false,
+      '无真实输出时不渲染 Copy output 按钮',
+    )
+
+    // 展开 Raw data 仍诚实保留模型通道原始 resultText
+    const rawBtn = m.host.querySelector('.trace-raw .btn-inline') as HTMLButtonElement
+    assert.ok(rawBtn)
+    await act(async () => {
+      rawBtn.click()
+    })
+    assert.match(m.host.textContent ?? '', /\[exit code 7 \(no output\)\]/)
+
+    // 真实输出（或退出码不匹配 / 含换行）仍正常渲染 <pre>
+    const realWithNewline = trace({
+      toolName: 'bash',
+      status: 'error',
+      isError: true,
+      input: { command: 'echo "[exit code 7 (no output)]"; exit 7' },
+      resultText: '[exit code 7 (no output)]\n',
+      presentationMeta: { ok: false, exitCode: 7, timedOut: false },
+    })
+    assert.equal(bashBodyData(realWithNewline).output, '[exit code 7 (no output)]\n')
+    await m.render(bodyUi(realWithNewline))
+    assert.equal(m.host.querySelectorAll('.code-block-pre').length > 0, true, '含真实换行输出仍应渲染 <pre>')
   } finally {
     m.unmount()
   }

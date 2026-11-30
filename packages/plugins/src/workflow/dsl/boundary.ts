@@ -7,6 +7,7 @@ import { Script } from 'node:vm'
 import {
   agentTypeSyntaxError,
   assertSchemaCompilable,
+  ENV_EXEC_MAX_TIMEOUT_MS,
   isValidNodeId,
   NODE_ID_PATTERN,
   validateOrThrow,
@@ -421,9 +422,14 @@ export function validateAgentCallOptions(
   const gateTimeoutMs = optsObj['gateTimeoutMs']
   if (
     gateTimeoutMs !== undefined &&
-    (typeof gateTimeoutMs !== 'number' || !Number.isInteger(gateTimeoutMs) || gateTimeoutMs < 1_000 || gateTimeoutMs > 600_000)
+    (typeof gateTimeoutMs !== 'number' ||
+      !Number.isInteger(gateTimeoutMs) ||
+      gateTimeoutMs < 1_000 ||
+      gateTimeoutMs > ENV_EXEC_MAX_TIMEOUT_MS)
   ) {
-    throw new ScriptCallOptionError('agent() opts.gateTimeoutMs must be an integer between 1000 and 600000 (milliseconds).')
+    throw new ScriptCallOptionError(
+      `agent() opts.gateTimeoutMs must be an integer between 1000 and ${ENV_EXEC_MAX_TIMEOUT_MS} (milliseconds).`,
+    )
   }
   if (gateTimeoutMs !== undefined && gate === undefined) {
     throw new ScriptCallOptionError('agent() opts.gateTimeoutMs requires opts.gate: it bounds how long the gate command may run.')

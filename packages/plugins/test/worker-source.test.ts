@@ -186,7 +186,7 @@ describe('single-source host option validation & withMeta/goal schema parsing', 
     const res = await runWorkflow({
       script:
         META +
-        'await agent("work", { cwd: "/repo/a", nodeId: "gpu-1.us_west", effort: "off", isolation: "worktree", timeoutMs: 300000, gate: "pnpm test", gateTimeoutMs: 60000, maxAttempts: 3 })',
+        'await agent("work", { cwd: "/repo/a", nodeId: "gpu-1.us_west", effort: "off", isolation: "worktree", timeoutMs: 300000, gate: "pnpm test", gateTimeoutMs: 1800000, maxAttempts: 3 })',
       host,
     })
     assert.equal(res.status, 'completed', res.error)
@@ -195,7 +195,7 @@ describe('single-source host option validation & withMeta/goal schema parsing', 
     assert.equal(spawns[0]?.effort, 'off')
     assert.equal(spawns[0]?.isolation, 'worktree')
     assert.equal(spawns[0]?.timeoutMs, 300000)
-    assert.equal(spawns[0]?.gateTimeoutMs, 60000)
+    assert.equal(spawns[0]?.gateTimeoutMs, 1800000)
   })
 
   it('rejects unknown keys, blank cwd, bad nodeId, bad ranges, and resume mutual exclusions', timeout, async () => {
@@ -208,7 +208,8 @@ describe('single-source host option validation & withMeta/goal schema parsing', 
       ['await agent("x", { nodeId: "_bad" })', /opts\.nodeId/],
       ['await agent("x", { timeoutMs: 999 })', /opts\.timeoutMs must be an integer between 1000 and 3600000/],
       ['await agent("x", { gateTimeoutMs: 60000 })', /opts\.gateTimeoutMs requires opts\.gate/],
-      ['await agent("x", { gate: "true", gateTimeoutMs: 999 })', /opts\.gateTimeoutMs must be an integer between 1000 and 600000/],
+      ['await agent("x", { gate: "true", gateTimeoutMs: 999 })', /opts\.gateTimeoutMs must be an integer between 1000 and 1800000/],
+      ['await agent("x", { gate: "true", gateTimeoutMs: 1800001 })', /opts\.gateTimeoutMs must be an integer between 1000 and 1800000/],
       ['await agent("x", { maxAttempts: 11 })', /opts\.maxAttempts must be an integer between 1 and 10/],
       ['await goal("ship it")', /goal\(spec\) expects an options object/],
       ['await goal({ label: "x" })', /goal\(\) spec\.objective requires a non-empty string/],

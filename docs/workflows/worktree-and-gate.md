@@ -78,7 +78,7 @@ sequenceDiagram
 | `exitCode` | `number \| null` | 进程退出码；超时被杀时为 `null` |
 | `timedOut` | `boolean` | 是否超时 |
 
-宿主执行的门禁有独立超时：`agent()` 的 `gateTimeoutMs` 选项（`1_000 .. 600_000` 整数，默认 `120_000` 毫秒）传给宿主 `runGate`。超时由宿主终止整个进程组，返回 `timedOut: true` 与 `exitCode: null`。门禁未过时的失败在 `details` 中附带 `exitCode`、`timedOut` 与输出尾部，供失败重试时定位缺陷。
+宿主执行的门禁有独立超时：`agent()` 的 `gateTimeoutMs` 选项（`1_000 .. 1_800_000` 整数，默认 `120_000` 毫秒）传给宿主 `runGate`。超时由宿主终止整个进程组，返回 `timedOut: true` 与 `exitCode: null`。门禁未过时的失败在 `details` 中附带 `exitCode`、`timedOut` 与输出尾部，供失败重试时定位缺陷。
 
 宿主自跑 fallback 的工作目录只使用引擎确认过的值（执行环境回传的 `cwd` 或父会话 `cwd`），绝不猜测远端目录；宿主缺 `runGate` 能力则显式失败该调用。
 

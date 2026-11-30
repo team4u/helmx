@@ -506,18 +506,18 @@ test('env exec: passes through single command string (with spaces); rejects miss
   assert.equal(badTimeout.code, 1)
   assert.equal(parseCliError(badTimeout).code, 'invalid_flag_value')
 
-  // Values above the 600000 ms cap (aligned with POST /api/env/exec) are rejected client-side with validation_error (exit code 2)
-  const overTimeout = await runCliCaptured(['env', 'exec', '--json', '--timeout', '600001', '--', 'true'], env)
+  // Values above the 1800000 ms cap (aligned with POST /api/env/exec) are rejected client-side with validation_error (exit code 2)
+  const overTimeout = await runCliCaptured(['env', 'exec', '--json', '--timeout', '1800001', '--', 'true'], env)
   assert.equal(overTimeout.code, 2)
   assert.equal(parseCliError(overTimeout).code, 'validation_error')
-  assert.match(overTimeout.err, /600000/)
+  assert.match(overTimeout.err, /1800000/)
   // Request never reaches Hub (caught at the CLI boundary)
-  assert.ok(!hub.hits.some((h) => h.path === '/api/env/exec' && (h.body as { timeoutMs?: number } | undefined)?.timeoutMs === 600001))
+  assert.ok(!hub.hits.some((h) => h.path === '/api/env/exec' && (h.body as { timeoutMs?: number } | undefined)?.timeoutMs === 1800001))
 
-  // Exactly 600000 is allowed (inclusive upper bound)
-  const boundary = await runCliCaptured(['env', 'exec', '--json', '--timeout', '600000', '--', 'true'], env)
+  // Exactly 1800000 is allowed (inclusive upper bound)
+  const boundary = await runCliCaptured(['env', 'exec', '--json', '--timeout', '1800000', '--', 'true'], env)
   assert.equal(boundary.code, 0, boundary.err)
-  assert.equal((hub.hits.filter((h) => h.path === '/api/env/exec').at(-1)?.body as { timeoutMs?: number }).timeoutMs, 600000)
+  assert.equal((hub.hits.filter((h) => h.path === '/api/env/exec').at(-1)?.body as { timeoutMs?: number }).timeoutMs, 1800000)
 })
 
 test('env exec --current: omits nodeId when --node is unset so Hub resolves the conversation binding', { timeout: 60_000 }, async (t) => {

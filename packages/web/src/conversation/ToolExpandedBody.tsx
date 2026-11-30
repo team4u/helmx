@@ -674,7 +674,7 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
       {slice === undefined ? (
         tool.status === 'running' ? (
           <span className="trace-tool-note">{t('conv.bash.executing')}</span>
-        ) : tool.status === 'done' && !tool.isError ? (
+        ) : (tool.status === 'done' && !tool.isError) || (data.exitCode !== undefined && data.exitCode !== null) ? (
           <span className="trace-tool-note">{t('conv.bash.noOutput')}</span>
         ) : null
       ) : (

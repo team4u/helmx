@@ -210,7 +210,7 @@ test('HTTP /api/env/exec 参数边界校验与本机受管 Shell helmx 包装器
     { command: [] },
     { command: '   ' },
     { command: 'true', nodeId: '--bad' },
-    { command: 'true', timeoutMs: 600_001 },
+    { command: 'true', timeoutMs: 1_800_001 },
     { command: 'true', env: { 'BAD-NAME': 'value' } },
   ]) {
     const response = await env.request('/api/env/exec', body)

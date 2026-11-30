@@ -24,6 +24,7 @@ import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { int, obj, opt, str } from '@earendil-works/pi-schema'
+import { ENV_EXEC_MAX_TIMEOUT_MS } from '@helmx/protocol'
 import { createLocalExecutionEnv } from '../../env/local-host-env.js'
 import { redactJsonValue } from '../../redact.js'
 import { MAX_ARTIFACT_BYTES, formatArtifactSpillMarker } from '../../services/artifacts.js'
@@ -34,8 +35,8 @@ import { remoteShellGuardText, shellEnvFabricMissingText } from './guards.js'
 import { buildToolEnv } from './managed-env.js'
 
 const DEFAULT_TIMEOUT_MS = 120_000
-/** Maximum `timeoutMs`: bounded proportionally to default to prevent unbounded waits. */
-export const MAX_TIMEOUT_MS = 600_000
+/** Maximum `timeoutMs` (30 minutes, single-sourced from `ENV_EXEC_MAX_TIMEOUT_MS`). */
+export const MAX_TIMEOUT_MS = ENV_EXEC_MAX_TIMEOUT_MS
 /** `runShell` output aggregation cap (UTF-8 bytes): exceeding fails explicitly rather than truncating silently. */
 export const MAX_OUTPUT_BYTES = 1024 * 1024
 /** Streaming mode (`onOutputChunk`) aggregation budget: per-chunk streaming reaches the client directly, while Hub
@@ -571,7 +572,7 @@ export async function runGate(
     cwd?: string
     conversationId?: number
     nodeId?: string
-    /** Per-run gate timeout in ms (default `120_000`; integer in `(0, 600_000]` validated by `runShell`). */
+    /** Per-run gate timeout in ms (default `120_000`; integer in `(0, 1_800_000]` validated by `runShell`). */
     timeoutMs?: number
     signal?: AbortSignal
     env?: Record<string, string>
@@ -582,6 +583,14 @@ export async function runGate(
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
   })
   return { ok: result.ok, output: result.output, exitCode: result.exitCode, timedOut: result.timedOut }
+}
+
+/**
+ * Synthetic model-channel hint when `bash` exits non-zero with empty output (`structuredOutput.output` stays `""`).
+ * Must stay aligned with `isSyntheticBashEmptyExitText` in `@helmx/web` so the UI suppresses duplicate `<pre>` blocks.
+ */
+export function formatBashEmptyNonZeroOutput(exitCode: number): string {
+  return `[exit code ${exitCode} (no output)]`
 }
 
 const bashParameters = obj({
@@ -600,7 +609,7 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
   return defineTool({
     name: 'bash',
     description:
-      'Run a shell command in conversation cwd on the bound node (default 120s, max 600s). Run long commands in the foreground with a higher timeoutMs rather than detaching to the background and polling with sleep/tail across tool calls. Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact).',
+      'Run a shell command in conversation cwd on the bound node (default 120s, max 1800s). Run long commands in the foreground with a higher timeoutMs rather than detaching to the background and polling with sleep/tail across tool calls. Retains trailing 2000 lines / 50 KiB and spills excess output to an artifact (paginate with read_artifact).',
     parameters: bashParameters,
     structuredOutputSchema: {
       type: 'object',
@@ -739,6 +748,10 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
         const ok = execResult.ok && execResult.value.exitCode === 0
         const exitCode = execResult.ok ? execResult.value.exitCode : null
         const timedOut = !execResult.ok && execResult.error.code === 'timeout'
+        const modelText =
+          execResult.ok && exitCode !== null && exitCode !== 0 && finalText === ''
+            ? formatBashEmptyNonZeroOutput(exitCode)
+            : finalText
 
         // Structured echo of real execution facts (`nodeId` + normalized starting `cwd`); details are persisted
         // to the UI channel without duplicating `output`.
@@ -755,7 +768,7 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
         )
         const { output: _uiDropped, ...uiFacts } = structured as Record<string, JsonValue>
         return {
-          output: [{ type: 'text', text: finalText }],
+          output: [{ type: 'text', text: modelText }],
           isError: !ok,
           structuredOutput: structured as JsonValue,
           details: uiFacts as JsonValue,
