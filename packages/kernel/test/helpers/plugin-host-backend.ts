@@ -64,9 +64,11 @@ export class PluginHostBackendFixtureBase implements PluginHostBackend {
     unsupported('host.dispatchTrigger')
   }
 
-  submitInput(...args: Parameters<Port<'submitInput'>>): ReturnType<Port<'submitInput'>> {
+  deliverAgentReport(
+    ...args: Parameters<Port<'deliverAgentReport'>>
+  ): ReturnType<Port<'deliverAgentReport'>> {
     void args
-    unsupported('host.submitInput')
+    unsupported('host.deliverAgentReport')
   }
 
   createConversation(
@@ -347,7 +349,7 @@ export function createPluginHostBackendFixture(): PluginHostBackend {
       addRedaction: d.secrets.addRedaction,
     },
     dispatchTrigger: f(d.dispatchTrigger),
-    submitInput: f(d.submitInput),
+    deliverAgentReport: f(d.deliverAgentReport),
     submitInputGuarded: f(d.submitInputGuarded),
     createConversation: f(d.createConversation),
     forkConversation: f(d.forkConversation),

@@ -251,6 +251,8 @@ export interface PluginActionContext {
    * HTTP / CLI / `run_action` / `ctx.host.invokeAction` 路径上恒为 `undefined`。
    */
   readonly callId?: string
+  /** Trusted HTTP caller credential kind stamped by host (`'user' | 'process'`), if invoked over HTTP. */
+  readonly authKind?: 'user' | 'process'
 }
 
 /**
@@ -454,6 +456,19 @@ export interface ModelTiersCapability {
    * Returning an unsubscribe callback allows kernel consumers to clean up on disable/dispose.
    */
   onChanged?(listener: () => MaybePromise<void>): (() => void) | void
+}
+
+/** Well-known `'helmx.conversation-action-guard'` capability contract: guards plugin action invocations via `run_action`. */
+export const CONVERSATION_ACTION_GUARD_CAPABILITY_ID = 'helmx.conversation-action-guard' as const
+
+export interface ConversationActionGuardCapability {
+  assertActionAllowed(input: {
+    conversationId: number
+    pluginId: string
+    actionId: string
+    idempotent: boolean
+    surface: 'run_action'
+  }): void
 }
 
 /** Options for `ctx.kv(namespace).list(...)`. */
@@ -675,22 +690,27 @@ export interface HelmxHostTriggerApi {
  * （中止/删除/重置/压缩，均含 guarded 变体）与归属权、管理权标记。
  * 无守卫的 reset/compact 仅供人类交互通道代理，后台自动化必须走 guarded 端口。
  */
+export interface HelmxAgentReportOptions {
+  /** 跨重启幂等提交标识（必填，非空字符串；重复提交同一 requestId 自动跳过）。 */
+  requestId: string
+  /** 忙时排队策略（仅支持 `'followUp' | 'steer'`，缺省 `'followUp'`）。 */
+  whenBusy?: 'followUp' | 'steer'
+  /** 渲染元信息（必填，必须包含非空 `renderer` 标识）。 */
+  meta: {
+    renderer: string
+    [key: string]: unknown
+  }
+}
+
 export interface HelmxHostConversationApi {
-  submitInput(
+  /**
+   * 仅限内置插件（`builtin:*`）向既有会话投递结构化自动化汇报。
+   * 强制锁定 `origin: 'agent'`、缺省 `whenBusy: 'followUp'`，不支持附件挂载或原地截断重发。
+   */
+  deliverAgentReport(
     conversationId: number,
     text: string,
-    /** Defaults to steer when omitted; followUp is reserved for explicitly requested queueing. */
-    opts?: {
-      origin?: InputOrigin
-      whenBusy?: WhenBusy
-      meta?: Record<string, unknown>
-      /** 要挂载的产物 ID 列表（去重后按会话或祖先链授权；404 not_found / 403 artifact_forbidden）。 */
-      attachments?: string[]
-      /** 跨重启幂等提交标识（重复提交同一 requestId 自动跳过）。 */
-      requestId?: string
-      /** 从指定历史条目起原地覆盖重发（截断该条及后续上下文后写入新输入）。 */
-      replaceFromEntryId?: number
-    },
+    opts: HelmxAgentReportOptions,
   ): Promise<void>
   /**
    * 自动化 guarded 提交（Watchdog 红线内核执行层）：全部准备工作（input 钩子、

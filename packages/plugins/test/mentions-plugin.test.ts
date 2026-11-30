@@ -88,7 +88,7 @@ function makeControlledBackend(): ControlledBackend {
     conversations,
     notifications,
     async dispatchTrigger() {},
-    async submitInput() {},
+    async deliverAgentReport() {},
     async createConversation(init) {
       const id = Math.max(0, ...conversations.keys()) + 1
       const summary = makeConversation(id, {

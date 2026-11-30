@@ -197,7 +197,7 @@ function doctorBackend(): PluginHostBackend {
       addRedaction: () => unavailable('host.secrets.addRedaction'),
     },
     dispatchTrigger: () => unavailable('host.dispatchTrigger'),
-    submitInput: () => unavailable('host.submitInput'),
+    deliverAgentReport: () => unavailable('host.deliverAgentReport'),
     submitInputGuarded: () => unavailable('host.submitInputGuarded'),
     createConversation: () => unavailable('host.createConversation'),
     forkConversation: () => unavailable('host.forkConversation'),

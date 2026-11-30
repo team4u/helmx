@@ -39,7 +39,7 @@ let globalFrames: HelmxEventFrame[] = []
 const backend: PluginHostBackend = {
   ...createPluginHostBackendFixture(),
   dispatchTrigger: async () => {},
-  submitInput: async () => {},
+  deliverAgentReport: async () => {},
   createConversation: async () => makeConversation(42),
   listConversations: () => [...existing].map(makeConversation),
   getConversation: (id) => {

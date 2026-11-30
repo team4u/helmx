@@ -13,7 +13,7 @@ function createHostBackend(): PluginHostBackend {
   const unused = (): never => { throw new Error('this test only verifies UI activation and must not execute host business operations') }
   return {
     ...createPluginHostBackendFixture(),
-    dispatchTrigger: unused, submitInput: unused, createConversation: unused,
+    dispatchTrigger: unused, deliverAgentReport: unused, createConversation: unused,
     listConversations: () => [], getConversation: unused, updateConversation: unused,
     abortConversation: unused, manageConversation: () => () => {},
     getConversationOwnership: () => 'human' as const,

@@ -95,7 +95,7 @@ function makeBaseBackend(): PluginHostBackend {
       addRedaction: () => () => {},
     },
     dispatchTrigger: () => unsupported('host.dispatchTrigger'),
-    submitInput: () => unsupported('host.submitInput'),
+    deliverAgentReport: () => unsupported('host.deliverAgentReport'),
     createConversation: () => unsupported('host.createConversation'),
     forkConversation: () => unsupported('host.forkConversation'),
     listConversations: () => unsupported('host.listConversations'),

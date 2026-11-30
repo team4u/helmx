@@ -34,8 +34,8 @@ export function makeHostApi(
     dispatchTrigger: async () => {
       events.push('dispatchTrigger')
     },
-    submitInput: async () => {
-      events.push('submitInput')
+    deliverAgentReport: async () => {
+      events.push('deliverAgentReport')
     },
     createConversation: async (init) => ({
       ...makeConversation(42),
