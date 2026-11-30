@@ -222,3 +222,36 @@
     color: var(--accent);
   }
 }
+
+/* CopyButton multi-option trigger ([copy ▾]): expands horizontally to fit chevron while locking tier height */
+.helmx-copy-menu-trigger {
+  gap: 2px;
+}
+.btn-icon.helmx-copy-menu-trigger {
+  width: auto;
+  min-width: var(--control-h-md);
+  padding: 0 6px !important;
+}
+.btn-icon-sm.helmx-copy-menu-trigger {
+  width: auto;
+  min-width: var(--control-h-sm);
+  padding: 0 5px !important;
+}
+.btn-icon-xs.helmx-copy-menu-trigger {
+  width: auto;
+  min-width: var(--control-h-xs);
+  padding: 0 4px !important;
+}
+.helmx-copy-menu-chevron {
+  opacity: 0.72;
+  flex-shrink: 0;
+  transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+.helmx-copy-menu-trigger[data-state='open'] {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.helmx-copy-menu-trigger[data-state='open'] .helmx-copy-menu-chevron {
+  opacity: 1;
+  transform: rotate(180deg);
+}

@@ -256,6 +256,7 @@ export type {
 
 // ---- Clipboard, icons & pure formatting ----
 export { CopyButton } from './copy-button.js'
+export type { CopyButtonProps, CopyOption } from './copy-button.js'
 export { copyToClipboard } from './clipboard.js'
 export { HelmxIcon } from './icons.js'
 export type { HelmxIconName, HelmxIconProps } from './icons.js'

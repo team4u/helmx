@@ -57,6 +57,10 @@
   animation: helmxPopoverEnter var(--dur-fast) var(--ease-out);
 }
 
+.helmx-copy-menu-content {
+  min-width: 196px;
+}
+
 .helmx-dropdown-arrow {
   fill: var(--pop-bg);
   stroke: var(--border);

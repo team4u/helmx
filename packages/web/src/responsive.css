@@ -82,6 +82,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .msg-hover-bar:active,
   .msg-hover-bar:focus-within { opacity: 1; }
   .msg-hover-bar .btn { min-height: 32px; min-width: 32px; padding: 0 6px; }
+  .msg-hover-bar .btn.helmx-copy-menu-trigger { min-width: 38px; padding: 0 7px !important; }
 }
 @media (max-height: 450px) {
   .ask-dock {

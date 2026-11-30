@@ -704,7 +704,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.ok(rows[1].querySelector('.msg-human-clamp-btn') === null)
   })
 
-  it('renders AssistantTurnView Copy all button on multi-segment turns and metadata Popover', { timeout: 60_000 }, async () => {
+  it('renders integrated CopyButton dropdown on multi-segment AssistantTurnView and metadata Popover', { timeout: 60_000 }, async () => {
     const origClipboard = navigator.clipboard
     const copied: string[] = []
     Object.defineProperty(navigator, 'clipboard', {
@@ -718,7 +718,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
 
     try {
       const conv = makeConversation()
-      const turn: AssistantTurn = {
+      const multiTurn: AssistantTurn = {
         kind: 'assistant',
         key: 't1',
         entryIds: ['a1'],
@@ -733,26 +733,43 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
         ],
       }
 
-      const { host } = await mountWithStore(
+      const { store, host, rerender } = await mountWithStore(
         e(AssistantTurnView, {
-          turn,
+          turn: multiTurn,
           conversation: conv,
           onForkFromHere: async () => {},
         }),
       )
 
-      const defaultCopyBtn = host.querySelector('.msg-ai-footer .msg-hover-bar button[aria-label="Copy"]') as HTMLButtonElement | null
-      const copyAllBtn = host.querySelector('.msg-ai-footer .msg-hover-bar button.msg-copy-all-btn') as HTMLButtonElement | null
-      assert.ok(defaultCopyBtn !== null && copyAllBtn !== null)
+      // Single copy button (merged menu trigger), zero separate .msg-copy-all-btn
+      assert.ok(host.querySelector('button.msg-copy-all-btn') === null)
+      const menuTrigger = host.querySelector('.msg-ai-footer .msg-hover-bar button.helmx-copy-menu-trigger') as HTMLButtonElement | null
+      assert.ok(menuTrigger !== null)
+      assert.equal(menuTrigger.getAttribute('aria-haspopup'), 'menu')
 
       await act(async () => {
-        defaultCopyBtn.click()
+        menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+        await flushMicrotasks()
+      })
+      await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2, 1500)
+      const firstMenuItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      assert.ok(firstMenuItems[0]?.textContent?.includes('Copy final reply'))
+      assert.ok(firstMenuItems[1]?.textContent?.includes('Copy full response'))
+
+      await act(async () => {
+        firstMenuItems[0]!.click()
         await flushMicrotasks()
       })
       assert.equal(copied[0], 'Final answer')
 
       await act(async () => {
-        copyAllBtn.click()
+        menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+        await flushMicrotasks()
+      })
+      await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2, 1500)
+      const secondMenuItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      await act(async () => {
+        secondMenuItems[1]!.click()
         await flushMicrotasks()
       })
       assert.equal(copied[1], 'First step intro\n\nFinal answer')
@@ -768,6 +785,31 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
       const pop = document.body.querySelector('.msg-meta-popover')
       assert.ok(pop?.textContent?.includes('openai/gpt-5'))
       assert.ok(pop?.textContent?.includes('high'))
+
+      // Single-segment AssistantTurnView collapses back to direct one-click copy
+      const singleTurn: AssistantTurn = {
+        ...multiTurn,
+        key: 't2',
+        segments: [{ kind: 'text', key: 's1', text: 'Only reply' }],
+      }
+      await rerender(
+        e(HostStoreProviders, { value: store },
+          e(AssistantTurnView, {
+            turn: singleTurn,
+            conversation: conv,
+            onForkFromHere: async () => {},
+          }),
+        ),
+      )
+      await flushMicrotasks()
+      const directCopyBtn = host.querySelector('.msg-ai-footer .msg-hover-bar button[aria-label="Copy"]') as HTMLButtonElement | null
+      assert.ok(directCopyBtn !== null)
+      assert.equal(directCopyBtn.getAttribute('aria-haspopup'), null)
+      await act(async () => {
+        directCopyBtn.click()
+        await flushMicrotasks()
+      })
+      assert.equal(copied[2], 'Only reply')
     } finally {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
     }

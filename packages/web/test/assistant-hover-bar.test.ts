@@ -322,12 +322,63 @@ test('ConversationTimeline：含工具调用的多段回合，复制按钮只复
     const copyBtn = host.querySelector<HTMLButtonElement>('.msg-ai-block .msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')
     assert.ok(copyBtn !== null, '助手回合底部存在复制按钮')
     assert.equal(copyBtn.classList.contains('btn-icon-xs'), true, '助手回合复制按钮使用 btn-icon-xs 对齐同行 IconButton')
+    assert.equal(copyBtn.classList.contains('helmx-copy-menu-trigger'), true, '多段文本启用合并下拉触发器')
+    assert.equal(copyBtn.getAttribute('aria-haspopup'), 'menu')
     await act(async () => {
-      copyBtn.click()
+      copyBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const finalItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((el) => el.textContent?.includes('Copy final reply'))
+    assert.ok(finalItem !== undefined, '下拉菜单展示“Copy final reply”选项')
+    await act(async () => {
+      finalItem.click()
       await Promise.resolve()
     })
     assert.equal(copiedText, '端口配置为 3202，运行正常。')
+
+    await act(async () => {
+      copyBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const fullItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((el) => el.textContent?.includes('Copy full response'))
+    assert.ok(fullItem !== undefined, '下拉菜单展示“Copy full response”选项')
+    await act(async () => {
+      fullItem.click()
+      await Promise.resolve()
+    })
+    assert.equal(copiedText, '我先读取配置文件看一下。\n\n端口配置为 3202，运行正常。')
     assert.equal(navWithClipboard !== undefined, true)
+
+    // 单文本段回合保持直接一键复制，不弹出菜单
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: makeMockStore({ conversations: [convIdle] }) },
+          e(ConversationTimeline, {
+            conversation: convIdle,
+            detailEntries: [entries[0]!, entries[3]!],
+            onRequestEdit: () => {},
+          }),
+        ),
+      )
+    })
+    const directBtn = host.querySelector<HTMLButtonElement>('.msg-ai-block .msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')
+    assert.ok(directBtn !== null)
+    assert.equal(directBtn.getAttribute('aria-haspopup'), null)
+    await act(async () => {
+      directBtn.click()
+      await Promise.resolve()
+    })
+    assert.equal(copiedText, '端口配置为 3202，运行正常。')
   } finally {
     act(() => root.unmount())
     host.remove()

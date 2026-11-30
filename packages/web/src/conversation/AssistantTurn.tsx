@@ -1,6 +1,6 @@
 import { memo, useContext, useMemo, useState } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
-import { CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger } from '@helmx/ui'
+import { CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger, type CopyOption } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { MarkdownView } from './MarkdownView.js'
 import { StepGroup, TraceRow } from './TimelineRows.js'
@@ -100,6 +100,28 @@ function AssistantTurnContent({
   const fullTurnText = useMemo(
     () => (textSegments.length >= 2 ? textSegments.map((seg) => seg.text).join('\n\n') : ''),
     [textSegments],
+  )
+  const copyOptions = useMemo<ReadonlyArray<CopyOption> | undefined>(
+    () =>
+      lastText !== '' && fullTurnText !== ''
+        ? [
+            {
+              id: 'last',
+              icon: 'message-square',
+              label: t('conv.turn.copyFinalReply'),
+              description: t('conv.turn.copyFinalReplyDesc'),
+              text: lastText,
+            },
+            {
+              id: 'all',
+              icon: 'file-text',
+              label: t('conv.turn.copyFullResponse'),
+              description: t('conv.turn.copyFullResponseDesc', { count: textSegments.length }),
+              text: fullTurnText,
+            },
+          ]
+        : undefined,
+    [lastText, fullTurnText, textSegments.length, t],
   )
 
   const forkFromHere = async (): Promise<void> => {
@@ -303,13 +325,13 @@ function AssistantTurnContent({
           ) : null}
           {showHoverBar ? (
             <span className="msg-hover-bar">
-              {lastText !== '' ? <CopyButton text={lastText} className="btn btn-ghost btn-icon-xs" /> : null}
-              {fullTurnText !== '' ? (
+              {lastText !== '' ? (
                 <CopyButton
-                  text={fullTurnText}
-                  label={t('conv.turn.copyAll')}
-                  title={t('conv.turn.copyAllTitle', { count: textSegments.length })}
-                  className="btn btn-ghost btn-xs msg-copy-all-btn"
+                  text={lastText}
+                  options={copyOptions}
+                  menuSide="top"
+                  menuAlign="start"
+                  className="btn btn-ghost btn-icon-xs"
                 />
               ) : null}
               {isLatestTurn && onRegenerate !== undefined && !hasBackgroundActivity ? (

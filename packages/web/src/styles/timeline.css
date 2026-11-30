@@ -547,6 +547,12 @@
   }
 }
 
+.msg-hover-bar:focus-within,
+.msg-hover-bar:has([data-state='open']),
+.msg-hover-bar:has([data-copied='true']) {
+  opacity: 1;
+}
+
 /* 消息底部栏（时间元数据 + 悬停操作条） */
 .msg-ai-footer {
   display: flex;
@@ -638,12 +644,6 @@
 .msg-meta-kv .kv-val {
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-}
-
-.msg-hover-bar .btn.msg-copy-all-btn {
-  padding: 0 6px;
-  font-size: 11px;
-  gap: 4px;
 }
 
 /* 搜索/大纲定位闪烁高亮 */

@@ -3,6 +3,7 @@ import type { LocalizedText } from '@helmx/protocol/browser'
 /** Minimal default copy shared by standalone `@helmx/ui` primitives. */
 export const uiCopy = {
   copy: { en: 'Copy', 'zh-CN': '复制' },
+  copyOptions: { en: 'Copy options', 'zh-CN': '复制选项' },
   copied: { en: 'Copied', 'zh-CN': '已复制' },
   copyFailed: { en: 'Copy failed', 'zh-CN': '复制失败' },
   copyFailureHint: {
