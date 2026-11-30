@@ -434,7 +434,7 @@ export class ConversationService {
 
   async getConversationDetail(
     id: number,
-    options?: { limit?: number; turns?: number; cursor?: string },
+    options?: { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' },
   ): Promise<ConversationDetail> {
     return this.detailOps.getConversationDetail(id, options)
   }
@@ -611,6 +611,10 @@ export class ConversationService {
 
   isArtifactAuthorized(conversationId: number, artifactConversationId: number): boolean {
     return this.attachments.isArtifactAuthorized(conversationId, artifactConversationId)
+  }
+
+  isArtifactReadable(conversationId: number, artifactConversationId: number): boolean {
+    return this.attachments.isArtifactReadable(conversationId, artifactConversationId)
   }
 
   async resolveAuthorizedAttachments(

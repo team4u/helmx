@@ -47,7 +47,12 @@ import {
   parseTestSourceFile,
   resolveInRepoRelativePath,
 } from '../../../scripts/lib/test-hygiene.mjs'
-import { resolvePackageManagerInvoke, runManagedCommand } from '../../../scripts/lib/spawn-checked.mjs'
+import {
+  formatDurationMs,
+  resolvePackageManagerInvoke,
+  runManagedCommand,
+  runSequentiallyDetailed,
+} from '../../../scripts/lib/spawn-checked.mjs'
 import { collectSourceCssFiles, findUngatedHoverRules } from '../../../scripts/lib/css-hygiene.mjs'
 import { analyzeUiSource, collectSourceUiFiles } from '../../../scripts/lib/ui-hygiene.mjs'
 
@@ -169,6 +174,67 @@ test('baseline resolution: upstream takes precedence over origin/HEAD; errors ex
   }
 })
 
+test('baseline resolution: worktree branch without upstream prefers closer local default branch over stale origin/HEAD and advances after merging main', { timeout: 60_000 }, () => {
+  const dir = makeFixtureRepo()
+  try {
+    // origin/main points to c1; local main advances to c2 (unpushed commit on local main).
+    const c1 = spawnSync('git', ['rev-parse', 'HEAD~1'], { cwd: dir, encoding: 'utf8' }).stdout.trim()
+    const c2 = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout.trim()
+    git(dir, 'update-ref', 'refs/remotes/origin/main', c1)
+    git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+    git(dir, 'config', 'remote.origin.url', 'https://example.com/probe.git')
+    git(dir, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+    git(dir, 'config', 'branch.main.remote', 'origin')
+    git(dir, 'config', 'branch.main.merge', 'refs/heads/main')
+
+    // On `main` itself: upstream still takes precedence so unpushed local commits on main are checked.
+    assert.deepEqual(resolveBaseline({ cwd: dir }), {
+      kind: 'upstream',
+      ref: 'refs/remotes/origin/main',
+      mergeBase: c1,
+    })
+
+    // Topic branch created from local main (c2), no upstream: picks local `main` (merge-base c2), excluding c2 files.
+    git(dir, 'checkout', '-q', '-b', 'helmx/spawn-test', c2)
+    write(dir, 'topic-only.ts', 'export const t = 1\n')
+    git(dir, 'add', 'topic-only.ts')
+    git(dir, 'commit', '-q', '-m', 'topic change')
+
+    const b1 = resolveBaseline({ cwd: dir })
+    assert.equal(b1.kind, 'local-default')
+    assert.equal(b1.ref, 'main')
+    assert.equal(b1.mergeBase, c2)
+    const changed1 = collectChangedFiles({ cwd: dir }).files.map((f) => f.path)
+    assert.ok(changed1.includes('topic-only.ts'))
+    assert.ok(!changed1.includes('old.txt'), 'unpushed main commit c2 must not pollute spawn branch changes')
+
+    // Advance local `main` further (c3), merge `main` into topic branch: baseline advances to c3.
+    git(dir, 'checkout', '-q', 'main')
+    write(dir, 'other-on-main.ts', 'export const m = 1\n')
+    git(dir, 'add', 'other-on-main.ts')
+    git(dir, 'commit', '-q', '-m', 'c3 on main')
+    const c3 = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout.trim()
+    git(dir, 'checkout', '-q', 'helmx/spawn-test')
+    git(dir, 'merge', '-q', '--no-edit', 'main')
+
+    const b2 = resolveBaseline({ cwd: dir })
+    assert.equal(b2.kind, 'local-default')
+    assert.equal(b2.mergeBase, c3)
+    const changed2 = collectChangedFiles({ cwd: dir }).files.map((f) => f.path)
+    assert.ok(changed2.includes('topic-only.ts'))
+    assert.ok(!changed2.includes('other-on-main.ts'), 'files merged from main must not trigger extra packages')
+
+    // When origin/main is equal to or ahead of local main, origin/HEAD wins.
+    git(dir, 'update-ref', 'refs/remotes/origin/main', c3)
+    const b3 = resolveBaseline({ cwd: dir })
+    assert.equal(b3.kind, 'origin-head')
+    assert.equal(b3.ref, 'origin/main')
+    assert.equal(b3.mergeBase, c3)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('parseNameStatusZ: splits -z stream by NUL and expands both sides of renames/copies', { timeout: 60_000 }, () => {
   const raw = ['M\0a.txt\0', 'R100\0new dir/two.ts\0old dir/one.ts\0', 'D\0gone.ts\0'].join('')
   assert.deepEqual(parseNameStatusZ(raw), [
@@ -181,24 +247,85 @@ test('parseNameStatusZ: splits -z stream by NUL and expands both sides of rename
 
 // ---------------------------------------------------------------- affected package selection
 
-/** Synthetic workspace graph mirroring the real repo topology (including transitive chains). */
+/** Synthetic workspace graph mirroring the real repo topology (including prodDeps vs devDeps). */
 const SYNTH_PKGS = [
-  { name: '@helmx/protocol', dir: 'protocol', workspaceDeps: [] },
-  { name: '@helmx/kernel', dir: 'kernel', workspaceDeps: ['@helmx/protocol', '@helmx/node'] },
-  { name: '@helmx/plugins', dir: 'plugins', workspaceDeps: ['@helmx/protocol', '@helmx/kernel'] },
-  { name: '@helmx/hub', dir: 'hub', workspaceDeps: ['@helmx/protocol', '@helmx/kernel', '@helmx/plugins'] },
-  { name: '@helmx/node', dir: 'node', workspaceDeps: ['@helmx/protocol'] },
-  { name: '@helmx/cli', dir: 'cli', workspaceDeps: ['@helmx/protocol'] },
-  { name: '@helmx/web', dir: 'web', workspaceDeps: ['@helmx/protocol'] },
-  { name: '@helmx/payload', dir: 'payload', workspaceDeps: ['@helmx/cli', '@helmx/kernel', '@helmx/plugins', '@helmx/hub', '@helmx/web'] },
+  { name: '@helmx/protocol', dir: 'protocol', workspaceDeps: [], prodDeps: [], devDeps: [] },
+  { name: '@helmx/ui', dir: 'ui', workspaceDeps: ['@helmx/protocol'], prodDeps: ['@helmx/protocol'], devDeps: [] },
+  {
+    name: '@helmx/plugin-client',
+    dir: 'plugin-client',
+    workspaceDeps: ['@helmx/protocol', '@helmx/ui'],
+    prodDeps: ['@helmx/protocol', '@helmx/ui'],
+    devDeps: [],
+  },
+  {
+    name: '@helmx/kernel',
+    dir: 'kernel',
+    workspaceDeps: ['@helmx/protocol', '@helmx/node'],
+    prodDeps: ['@helmx/protocol'],
+    devDeps: ['@helmx/node'],
+  },
+  {
+    name: '@helmx/plugins',
+    dir: 'plugins',
+    workspaceDeps: ['@helmx/protocol', '@helmx/kernel', '@helmx/ui', '@helmx/plugin-client'],
+    prodDeps: ['@helmx/protocol'],
+    devDeps: ['@helmx/kernel', '@helmx/ui', '@helmx/plugin-client'],
+  },
+  {
+    name: '@helmx/hub',
+    dir: 'hub',
+    workspaceDeps: ['@helmx/protocol', '@helmx/kernel', '@helmx/plugins', '@helmx/node'],
+    prodDeps: ['@helmx/protocol', '@helmx/kernel', '@helmx/plugins'],
+    devDeps: ['@helmx/node'],
+  },
+  { name: '@helmx/node', dir: 'node', workspaceDeps: ['@helmx/protocol'], prodDeps: ['@helmx/protocol'], devDeps: [] },
+  {
+    name: '@helmx/cli',
+    dir: 'cli',
+    workspaceDeps: ['@helmx/protocol', '@helmx/kernel'],
+    prodDeps: ['@helmx/protocol'],
+    devDeps: ['@helmx/kernel'],
+  },
+  {
+    name: '@helmx/web',
+    dir: 'web',
+    workspaceDeps: ['@helmx/protocol', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugins'],
+    prodDeps: ['@helmx/protocol', '@helmx/ui', '@helmx/plugin-client'],
+    devDeps: ['@helmx/plugins'],
+  },
+  {
+    name: '@helmx/payload',
+    dir: 'payload',
+    workspaceDeps: ['@helmx/cli', '@helmx/kernel', '@helmx/plugins', '@helmx/hub', '@helmx/web'],
+    prodDeps: [],
+    devDeps: ['@helmx/cli', '@helmx/kernel', '@helmx/plugins', '@helmx/hub', '@helmx/web'],
+  },
 ]
 
-test('dependency closure: protocol changes fan out to all consumers; node changes propagate through kernel to hub/payload', { timeout: 60_000 }, () => {
+test('dependency closure: prod dependencies propagate transitively while devDependencies propagate 1 hop only', { timeout: 60_000 }, () => {
   const r1 = computeAffectedPackages(['packages/protocol/src/index.ts'], SYNTH_PKGS)
-  assert.deepEqual([...r1.affected].sort(), ['cli', 'hub', 'kernel', 'node', 'payload', 'plugins', 'protocol', 'web'])
+  assert.deepEqual([...r1.affected].sort(), ['cli', 'hub', 'kernel', 'node', 'payload', 'plugins', 'protocol', 'plugin-client', 'ui', 'web'].sort())
 
+  // node -> kernel (1-hop devDep) + hub (1-hop devDep); devDependencies do not fan out transitively to cli/plugins/payload.
   const r2 = computeAffectedPackages(['packages/node/src/cli.ts'], SYNTH_PKGS)
-  assert.deepEqual([...r2.affected].sort(), ['hub', 'kernel', 'node', 'payload', 'plugins'])
+  assert.deepEqual([...r2.affected].sort(), ['hub', 'kernel', 'node'])
+
+  // ui -> plugin-client (prod), web (prod), plugins (1-hop devDep), payload (1-hop dev of web/plugins); hub must NOT be pulled in through plugins devDep.
+  const rUi = computeAffectedPackages(['packages/ui/src/primitives/Select.tsx'], SYNTH_PKGS)
+  assert.deepEqual([...rUi.affected].sort(), ['payload', 'plugin-client', 'plugins', 'ui', 'web'])
+  assert.equal(rUi.cssOnly, false)
+
+  // Pure CSS edits mark cssOnly=true so typecheck can be skipped safely while hygiene/build-web/tests still run.
+  const rCss = computeAffectedPackages(['packages/ui/src/primitives/Select.css'], SYNTH_PKGS)
+  assert.deepEqual([...rCss.affected].sort(), ['payload', 'plugin-client', 'plugins', 'ui', 'web'])
+  assert.equal(rCss.cssOnly, true)
+
+  const rCssWithTest = computeAffectedPackages(
+    ['packages/ui/src/primitives/Select.css', 'packages/ui/test/select.test.ts'],
+    SYNTH_PKGS,
+  )
+  assert.equal(rCssWithTest.cssOnly, false)
 })
 
 test('test-only changes select only that package; non-test package files (including test helpers) trigger closure; root configs trigger full tier', { timeout: 60_000 }, () => {
@@ -206,18 +333,18 @@ test('test-only changes select only that package; non-test package files (includ
   assert.deepEqual([...t1.affected], ['kernel'])
   assert.equal(t1.fullTier, false)
 
-  // Non-*.test.ts helper files under test/ are treated as source changes (preserving closure: kernel -> plugins/hub -> payload).
+  // Non-*.test.ts helper files under test/ are treated as source changes (preserving prod closure: kernel -> hub -> payload, plus 1-hop devDeps plugins/cli).
   const t2 = computeAffectedPackages(['packages/kernel/test/helpers.ts'], SYNTH_PKGS)
-  assert.deepEqual([...t2.affected].sort(), ['hub', 'kernel', 'payload', 'plugins'])
+  assert.deepEqual([...t2.affected].sort(), ['cli', 'hub', 'kernel', 'payload', 'plugins'])
 
   const t3 = computeAffectedPackages(['pnpm-lock.yaml'], SYNTH_PKGS)
   assert.equal(t3.fullTier, true)
-  assert.equal(t3.affected.size, 8)
+  assert.equal(t3.affected.size, SYNTH_PKGS.length)
 
   // Modifying the gate implementation itself (scripts source) also triggers full tier instead of skipping checks.
   const t5 = computeAffectedPackages(['scripts/lib/spawn-checked.mjs'], SYNTH_PKGS)
   assert.equal(t5.fullTier, true)
-  assert.equal(t5.affected.size, 8)
+  assert.equal(t5.affected.size, SYNTH_PKGS.length)
 
   const t4 = computeAffectedPackages(['docs/foo.md', 'AGENTS.md'], SYNTH_PKGS)
   assert.equal(t4.affected.size, 0)
@@ -327,22 +454,28 @@ test('planCheckCommands: pre-runs check-hygiene, routes tests through test-suite
     execPath: '/node',
     repoRoot: '/repo',
   })
-  assert.equal(withCliAndWeb.length, 4)
-  assert.deepEqual(withCliAndWeb[2]?.args, [
-    '/pnpm/bin/pnpm.cjs',
-    '--filter',
-    '@helmx/cli',
-    '--filter',
-    '@helmx/web',
-    'run',
-    'build',
-  ])
-  assert.deepEqual(withCliAndWeb[3]?.args, [
+  assert.equal(withCliAndWeb.length, 5)
+  assert.deepEqual(withCliAndWeb[2]?.args, ['/pnpm/bin/pnpm.cjs', '--filter', '@helmx/cli', 'run', 'build'])
+  assert.equal(withCliAndWeb[3]?.cmd, '/node')
+  assert.deepEqual(withCliAndWeb[3]?.args, [path.join('/repo', 'packages', 'web', 'scripts', 'build-web.mjs')])
+  assert.deepEqual(withCliAndWeb[4]?.args, [
     path.join('/repo', 'scripts', 'test-suites.mjs'),
     '--files',
     'packages/cli/test/cli.test.ts',
     'packages/payload/test/payload.test.ts',
   ])
+
+  const cssOnlyWeb = planCheckCommands({
+    affectedDirs: ['ui', 'web'],
+    testFiles: ['packages/ui/test/select.test.ts'],
+    pm,
+    execPath: '/node',
+    repoRoot: '/repo',
+    cssOnly: true,
+  })
+  assert.equal(cssOnlyWeb.length, 3)
+  assert.ok(cssOnlyWeb.every((c) => !c.args.includes('typecheck')), 'cssOnly must skip pnpm typecheck')
+  assert.deepEqual(cssOnlyWeb[1]?.args, [path.join('/repo', 'packages', 'web', 'scripts', 'build-web.mjs')])
 
   const none = planCheckCommands({ affectedDirs: [], testFiles: [], pm, execPath: '/node', repoRoot: '/repo' })
   assert.equal(none.length, 0)
@@ -734,6 +867,39 @@ test('check-changed CLI: exits 2 on missing --base ref; --list prints selection 
 
   const r3 = runScript('check-changed.mjs', ['--bogus'])
   assert.equal(r3.status, 2)
+
+  // When a package with >6 tests is affected (e.g. commit 7f64078df or --base 4d7afc427), command preview folds long --files list.
+  const r4 = runScript('check-changed.mjs', ['--list', '--base', '4d7afc427'])
+  if (r4.status === 0) {
+    assert.ok(r4.stderr.includes('<') && r4.stderr.includes(' files: '), 'long --files list should be folded in command preview')
+  }
+})
+
+test('runSequentiallyDetailed: records per-stage durationMs and short-circuits on first failure', { timeout: 60_000 }, async () => {
+  assert.equal(formatDurationMs(250), '250ms')
+  assert.equal(formatDurationMs(1540), '1.5s')
+  const resOk = await runSequentiallyDetailed(
+    [
+      { cmd: process.execPath, args: ['-e', 'process.exit(0)'], label: 'stage-a' },
+      { cmd: process.execPath, args: ['-e', 'process.exit(0)'], label: 'stage-b' },
+    ],
+    { cwd: repoRoot },
+  )
+  assert.equal(resOk.code, 0)
+  assert.equal(resOk.stages.length, 2)
+  assert.ok(resOk.totalMs >= 0)
+  assert.ok(resOk.stages.every((s) => s.code === 0 && s.durationMs >= 0))
+
+  const resFail = await runSequentiallyDetailed(
+    [
+      { cmd: process.execPath, args: ['-e', 'process.exit(4)'], label: 'stage-fail' },
+      { cmd: process.execPath, args: ['-e', 'process.exit(0)'], label: 'stage-skipped' },
+    ],
+    { cwd: repoRoot },
+  )
+  assert.equal(resFail.code, 4)
+  assert.equal(resFail.stages.length, 1)
+  assert.equal(resFail.stages[0]?.label, 'stage-fail')
 })
 
 test('check-test-hygiene CLI: exits 2 for out-of-repo paths and empty --files rather than falling back silently', { timeout: 60_000 }, () => {

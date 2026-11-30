@@ -575,8 +575,13 @@ test('kernel builtin tool presentationMeta schemas compile and enforce strict sh
   )
   assertBoundedPresentationMeta({ id: 'a1', offset: 0, nextOffset: 4096, bytes: 4096 }, { schema: ARTIFACT_READ_META_SCHEMA })
   assertBoundedPresentationMeta({ id: 'a1', offset: 4096, bytes: 0 }, { schema: ARTIFACT_READ_META_SCHEMA })
+  assertBoundedPresentationMeta({ id: 'a1', query: 'needle', matchCount: 3, truncatedMatches: true }, { schema: ARTIFACT_READ_META_SCHEMA })
+  assertBoundedPresentationMeta({ id: 'a1', query: 'needle', matchCount: 0 }, { schema: ARTIFACT_READ_META_SCHEMA })
   assert.throws(() =>
     assertBoundedPresentationMeta({ id: 'a1', offset: 0, nextOffset: 4096, bytes: 4096, chunk: 'duplicated-body' }, { schema: ARTIFACT_READ_META_SCHEMA }),
+  )
+  assert.throws(() =>
+    assertBoundedPresentationMeta({ id: 'a1', offset: 0, query: 'needle', matchCount: 1, bytes: 0 }, { schema: ARTIFACT_READ_META_SCHEMA }),
   )
 
   assertBoundedPresentationMeta(

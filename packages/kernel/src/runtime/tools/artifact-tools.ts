@@ -10,19 +10,22 @@
  * authoritative `fstat` on the same fd); local uses bounded loops to EOF (`readArtifactBytesFromHandle`).
  * Size/mutation messages are defined once and shared across preflight, post-open, and post-read without drift.
  *
- * `read_artifact`: paginated reads of spilled artifacts (`<= 4 KiB`, guaranteed forward progress on UTF-8 boundaries);
- * restricted to artifacts authorized for the current conversation (including parent authorization chains) — never
- * accepts arbitrary file paths. Honesty: only missing artifacts (`FileNotFoundError`) map to `artifact_not_found`;
- * storage failures surface the redacted underlying error (`artifact_read_failed`) rather than masquerading as missing.
+ * `read_artifact`: paginated reads (`<= 32 KiB`, default 16 KiB, guaranteed forward progress on UTF-8 boundaries)
+ * and bounded literal substring search (`query`) of text artifacts; restricted to artifacts readable by the
+ * current conversation (self, ancestor chain, or derived descendant chain) — never accepts arbitrary file paths;
+ * explicitly rejects binary artifacts with `artifact_not_text`. Honesty: only missing artifacts (`FileNotFoundError`)
+ * map to `artifact_not_found`; storage failures surface the redacted underlying error (`artifact_read_failed`) rather
+ * than masquerading as missing.
  */
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable'
 import type { BinaryReader } from '@earendil-works/pi-durable/env'
-import { int, obj, opt, str } from '@earendil-works/pi-schema'
+import { bool, int, obj, opt, str } from '@earendil-works/pi-schema'
+import type { JsonSchema } from '@helmx/protocol'
 import { constants as fsConstants } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
-import { MAX_ARTIFACT_BYTES } from '../../services/artifacts.js'
+import { BINARY_MIME, MAX_ARTIFACT_BYTES, detectWorkspaceFileMime, isTextMime } from '../../services/index.js'
 import { FileNotFoundError } from '../../services/index.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
 import { resolveTargetPath } from './target-path.js'
@@ -366,24 +369,231 @@ export function createRegisterArtifactTool(
   })
 }
 
-const ARTIFACT_PAGE_BYTES = 4 * 1024
+const DEFAULT_ARTIFACT_PAGE_BYTES = 16 * 1024
+const MAX_ARTIFACT_PAGE_BYTES = 32 * 1024
+const ARTIFACT_READ_OUTPUT_MAX_BYTES = 40 * 1024
+const ARTIFACT_READ_OUTPUT_MAX_LINES = 10_000
+const MAX_ARTIFACT_SEARCH_OUTPUT_BYTES = 32 * 1024
+const ARTIFACT_SEARCH_SCAN_CHUNK_BYTES = 256 * 1024
+const MAX_SEARCH_EXCERPT_LINE_CHARS = 800
+const DEFAULT_SEARCH_CONTEXT_LINES = 2
+const MAX_SEARCH_CONTEXT_LINES = 10
+const DEFAULT_SEARCH_MAX_MATCHES = 50
+const MAX_SEARCH_MATCHES = 200
 
 const readArtifactParameters = obj({
   id: str({ description: 'Artifact ID (id from artifact metadata)' }),
-  offset: opt(int({ minimum: 0, description: 'Starting byte offset (default 0)' })),
+  offset: opt(int({ minimum: 0, description: 'Starting byte offset (default 0; mutually exclusive with query)' })),
   limit: opt(
     int({
       minimum: 1,
-      maximum: ARTIFACT_PAGE_BYTES,
-      description: `Maximum bytes to read this page (default ${ARTIFACT_PAGE_BYTES}, max ${ARTIFACT_PAGE_BYTES})`,
+      maximum: MAX_ARTIFACT_PAGE_BYTES,
+      description: `Maximum bytes to read this page (default ${DEFAULT_ARTIFACT_PAGE_BYTES}, max ${MAX_ARTIFACT_PAGE_BYTES})`,
+    }),
+  ),
+  query: opt(
+    str({
+      minLength: 1,
+      description: 'Literal substring to search inside text artifact (mutually exclusive with offset; returns line + byteOffset matches)',
+    }),
+  ),
+  ignoreCase: opt(bool({ description: 'Case-insensitive literal search when query is set (default false)' })),
+  contextLines: opt(
+    int({
+      minimum: 0,
+      maximum: MAX_SEARCH_CONTEXT_LINES,
+      description: `Context lines before/after each search match (default ${DEFAULT_SEARCH_CONTEXT_LINES}, max ${MAX_SEARCH_CONTEXT_LINES})`,
+    }),
+  ),
+  maxMatches: opt(
+    int({
+      minimum: 1,
+      maximum: MAX_SEARCH_MATCHES,
+      description: `Maximum matches to return in search mode (default ${DEFAULT_SEARCH_MAX_MATCHES}, max ${MAX_SEARCH_MATCHES})`,
     }),
   ),
 })
 
+const READ_ARTIFACT_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = {
+  oneOf: [
+    {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        conversationId: { type: 'integer' },
+        name: { type: 'string' },
+        mimeType: { type: 'string' },
+        size: { type: 'integer' },
+        offset: { type: 'number' },
+        nextOffset: { type: 'number' },
+        chunk: { type: 'string' },
+      },
+      required: ['id', 'conversationId', 'name', 'mimeType', 'size', 'offset', 'chunk'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        conversationId: { type: 'integer' },
+        name: { type: 'string' },
+        mimeType: { type: 'string' },
+        size: { type: 'integer' },
+        query: { type: 'string' },
+        matchCount: { type: 'integer' },
+        truncatedMatches: { type: 'boolean' },
+        matches: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              line: { type: 'integer' },
+              byteOffset: { type: 'integer' },
+              excerpt: { type: 'string' },
+            },
+            required: ['line', 'byteOffset', 'excerpt'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: [
+        'id',
+        'conversationId',
+        'name',
+        'mimeType',
+        'size',
+        'query',
+        'matchCount',
+        'truncatedMatches',
+        'matches',
+      ],
+      additionalProperties: false,
+    },
+  ],
+}
+
+/** Format a single line for search excerpt, trimming very long lines around the match window. */
+function formatSearchExcerptLine(lineNumber: number, text: string, matchIdx: number): string {
+  let body = text
+  if (text.length > MAX_SEARCH_EXCERPT_LINE_CHARS) {
+    if (matchIdx >= 0) {
+      const start = Math.max(0, matchIdx - 160)
+      const end = Math.min(text.length, start + MAX_SEARCH_EXCERPT_LINE_CHARS)
+      body = `${start > 0 ? '...' : ''}${text.slice(start, end)}${end < text.length ? '...' : ''}`
+    } else {
+      body = `${text.slice(0, MAX_SEARCH_EXCERPT_LINE_CHARS)}...`
+    }
+  }
+  return `${lineNumber}: ${body}`
+}
+
+function decodeLineBuffer(parts: Buffer[]): string {
+  const raw = parts.length === 1 ? parts[0]! : Buffer.concat(parts)
+  const trimmed = raw.length > 0 && raw[raw.length - 1] === 0x0d ? raw.subarray(0, raw.length - 1) : raw
+  return trimmed.toString('utf8')
+}
+
+/** Stream lines with exact 1-based line numbers and UTF-8 start byte offsets (no ReDoS, bounded chunk memory). */
+async function scanArtifactLines(
+  deps: HelmxToolDeps,
+  id: string,
+  onLine: (line: number, byteOffset: number, text: string) => boolean,
+): Promise<{ totalSize: number }> {
+  let lineNum = 1
+  let lineStartByteOffset = 0
+  let pending: Buffer[] = []
+  let stopped = false
+
+  const consumeChunk = (chunk: Buffer, chunkFileOffset: number): void => {
+    let pos = 0
+    while (pos < chunk.length && !stopped) {
+      const nl = chunk.indexOf(0x0a, pos)
+      if (nl === -1) {
+        pending.push(chunk.subarray(pos))
+        break
+      }
+      pending.push(chunk.subarray(pos, nl))
+      const text = decodeLineBuffer(pending)
+      pending = []
+      const keepGoing = onLine(lineNum, lineStartByteOffset, text)
+      lineNum += 1
+      lineStartByteOffset = chunkFileOffset + nl + 1
+      pos = nl + 1
+      if (!keepGoing) {
+        stopped = true
+        break
+      }
+    }
+  }
+
+  let totalSize = 0
+  if (typeof deps.artifacts.readSlice === 'function') {
+    let fileOffset = 0
+    for (;;) {
+      const res = await deps.artifacts.readSlice(id, fileOffset, ARTIFACT_SEARCH_SCAN_CHUNK_BYTES)
+      totalSize = res.totalSize
+      if (res.slice.length === 0) break
+      consumeChunk(res.slice, fileOffset)
+      fileOffset += res.slice.length
+      if (stopped || fileOffset >= totalSize) break
+    }
+  } else {
+    const full = Buffer.from(await deps.artifacts.readBuffer(id))
+    totalSize = full.length
+    if (full.length > 0) consumeChunk(full, 0)
+  }
+
+  if (!stopped && pending.length > 0) {
+    onLine(lineNum, lineStartByteOffset, decodeLineBuffer(pending))
+  }
+  return { totalSize }
+}
+
+/** Verify artifact has text MIME (or passes UTF-8/NUL sniff for `application/octet-stream`); returns error result if binary. */
+async function checkTextArtifact(
+  deps: HelmxToolDeps,
+  id: string,
+  meta: { name: string; mimeType: string; size: number },
+): Promise<{ ok: true } | { ok: false; result: ToolExecutionResult }> {
+  if (isTextMime(meta.mimeType)) return { ok: true }
+  if (meta.mimeType === BINARY_MIME) {
+    let sample: Buffer
+    try {
+      if (typeof deps.artifacts.readSlice === 'function') {
+        sample = (await deps.artifacts.readSlice(id, 0, 8192)).slice
+      } else {
+        sample = Buffer.from(await deps.artifacts.readBuffer(id)).subarray(0, 8192)
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        result: {
+          output: [{ type: 'text', text: `artifact_read_failed: ${deps.redact(String(error))}` }],
+          isError: true,
+        },
+      }
+    }
+    if (detectWorkspaceFileMime(meta.name, sample).isText) return { ok: true }
+  }
+  return {
+    ok: false,
+    result: {
+      output: [
+        {
+          type: 'text',
+          text:
+            `artifact_not_text: artifact ${id} (${meta.name}, ${meta.mimeType}, ${meta.size} bytes) is binary; ` +
+            `use \`helmx artifacts get ${id} --output <path>\` in bash to save it`,
+        },
+      ],
+      isError: true,
+    },
+  }
+}
+
 /**
- * `read_artifact` tool: paginated reads of spilled artifacts. Restricts access to artifacts owned by the
- * current conversation or its parent chain (never accepts arbitrary paths); <= 4 KiB per page, aligned on
- * UTF-8 boundaries with guaranteed forward progress on `nextOffset`.
+ * `read_artifact` tool: paginated reads (`<= 32 KiB`, default 16 KiB, UTF-8 safe) and literal substring search (`query`)
+ * of readable text artifacts (self, ancestor chain, or derived descendant chain).
  */
 export function createReadArtifactTool(
   deps: HelmxToolDeps,
@@ -391,25 +601,31 @@ export function createReadArtifactTool(
 ): ToolRegistration<typeof readArtifactParameters> {
   return defineTool({
     name: 'read_artifact',
-    // Pure read-only pagination: safe to replay after interruption.
+    // Pure read-only pagination/search: safe to replay after interruption.
     replay: 'safe',
     description:
-      'Read an artifact (such as spilled long text) page by page. Returns up to 4 KiB per page aligned on UTF-8 boundaries with nextOffset; empty output indicates EOF.',
+      'Read or search a text artifact. Paginates by byte offset/limit (default 16 KiB, max 32 KiB, UTF-8 safe with nextOffset) or searches literal substring query (returning line + byteOffset for jumping with offset).',
     parameters: readArtifactParameters,
-    structuredOutputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string' },
-        offset: { type: 'number' },
-        nextOffset: { type: 'number' },
-        chunk: { type: 'string' },
-      },
-      required: ['id', 'offset', 'chunk'],
+    // Declare explicit outputLimits above max page/search response so pi-durable never slices off [nextOffset=...].
+    outputLimits: {
+      maxBytes: ARTIFACT_READ_OUTPUT_MAX_BYTES,
+      maxLines: ARTIFACT_READ_OUTPUT_MAX_LINES,
     },
+    structuredOutputSchema: READ_ARTIFACT_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, _context) {
       const id = args.id
-      const offset = args.offset ?? 0
-      const limit = args.limit ?? ARTIFACT_PAGE_BYTES
+      if (args.query !== undefined && args.offset !== undefined) {
+        return {
+          output: [{ type: 'text', text: 'invalid_arguments: offset and query are mutually exclusive' }],
+          isError: true,
+        }
+      }
+      if (args.query !== undefined && args.query.length === 0) {
+        return {
+          output: [{ type: 'text', text: 'invalid_arguments: query must be a non-empty string' }],
+          isError: true,
+        }
+      }
       const conversationId = api.conversationId as number
       // Honesty: only missing artifacts (`FileNotFoundError`) map to `artifact_not_found`;
       // genuine storage/DB read failures surface the redacted underlying error (`artifact_read_failed`, matching `readBuffer` below).
@@ -434,6 +650,161 @@ export function createReadArtifactTool(
             {
               type: 'text',
               text: `artifact_forbidden: artifact ${id} belongs to conversation ${meta.conversationId}; conversation ${conversationId} is not authorized to read it`,
+            },
+          ],
+          isError: true,
+        }
+      }
+
+      const textCheck = await checkTextArtifact(deps, id, meta)
+      if (!textCheck.ok) return textCheck.result
+
+      if (args.query !== undefined) {
+        const query = args.query
+        const ignoreCase = args.ignoreCase === true
+        const contextLines = Math.max(
+          0,
+          Math.min(MAX_SEARCH_CONTEXT_LINES, args.contextLines ?? DEFAULT_SEARCH_CONTEXT_LINES),
+        )
+        const maxMatches = Math.max(1, Math.min(MAX_SEARCH_MATCHES, args.maxMatches ?? DEFAULT_SEARCH_MAX_MATCHES))
+        const needle = ignoreCase ? query.toLowerCase() : query
+
+        const history: Array<{ line: number; text: string }> = []
+        const inFlight: Array<{
+          line: number
+          byteOffset: number
+          excerptLines: string[]
+          remainingAfter: number
+        }> = []
+        const matches: Array<{ line: number; byteOffset: number; excerpt: string }> = []
+        let usedBytes = 0
+        let seenMatches = 0
+        let truncatedMatches = false
+        let stopNewMatches = false
+        const maxSearchTextBytes = MAX_ARTIFACT_SEARCH_OUTPUT_BYTES - 1024
+
+        const flushCompleted = (): boolean => {
+          while (inFlight.length > 0 && inFlight[0]!.remainingAfter === 0) {
+            const done = inFlight.shift()!
+            const excerpt = done.excerptLines.join('\n')
+            const entryCost = Buffer.byteLength(`[line ${done.line} byteOffset=${done.byteOffset}]\n${excerpt}\n\n`, 'utf8')
+            if (matches.length > 0 && usedBytes + entryCost > maxSearchTextBytes) {
+              truncatedMatches = true
+              stopNewMatches = true
+              inFlight.length = 0
+              return false
+            }
+            usedBytes += entryCost
+            matches.push({ line: done.line, byteOffset: done.byteOffset, excerpt })
+            if (usedBytes >= maxSearchTextBytes) {
+              truncatedMatches = true
+              stopNewMatches = true
+            }
+          }
+          return true
+        }
+
+        let totalSize = 0
+        try {
+          const scanned = await scanArtifactLines(deps, id, (line, byteOffset, lineText) => {
+            for (const active of inFlight) {
+              if (active.remainingAfter > 0) {
+                active.excerptLines.push(formatSearchExcerptLine(line, lineText, -1))
+                active.remainingAfter -= 1
+              }
+            }
+            if (!flushCompleted()) return false
+
+            if (!stopNewMatches) {
+              const haystack = ignoreCase ? lineText.toLowerCase() : lineText
+              const matchIdx = haystack.indexOf(needle)
+              if (matchIdx !== -1) {
+                if (seenMatches >= maxMatches) {
+                  truncatedMatches = true
+                  stopNewMatches = true
+                  if (inFlight.length === 0) return false
+                } else {
+                  seenMatches += 1
+                  const excerptLines = [
+                    ...history.map((h) => formatSearchExcerptLine(h.line, h.text, -1)),
+                    formatSearchExcerptLine(line, lineText, matchIdx),
+                  ]
+                  inFlight.push({
+                    line,
+                    byteOffset,
+                    excerptLines,
+                    remainingAfter: contextLines,
+                  })
+                  if (!flushCompleted()) return false
+                }
+              }
+            } else if (inFlight.length === 0) {
+              return false
+            }
+
+            if (contextLines > 0) {
+              history.push({ line, text: lineText })
+              if (history.length > contextLines) history.shift()
+            }
+            return true
+          })
+          totalSize = scanned.totalSize
+        } catch (error) {
+          return {
+            output: [{ type: 'text', text: `artifact_read_failed: ${deps.redact(String(error))}` }],
+            isError: true,
+          }
+        }
+
+        // Flush any remaining in-flight matches whose trailing context reached EOF.
+        for (const active of inFlight) active.remainingAfter = 0
+        flushCompleted()
+
+        const header =
+          `[artifact ${id} name=${meta.name} mime=${meta.mimeType} size=${totalSize} ` +
+          `query=${JSON.stringify(query)} matches=${matches.length}${truncatedMatches ? ' (truncated)' : ''}]`
+        const body =
+          matches.length === 0
+            ? '(no matches)'
+            : matches.map((m) => `[line ${m.line} byteOffset=${m.byteOffset}]\n${m.excerpt}`).join('\n\n')
+        const footer =
+          matches.length > 0
+            ? `\n\n[hint: call read_artifact({ id: "${id}", offset: <byteOffset> }) to inspect around any match]`
+            : ''
+        const text = `${header}\n${body}${footer}`
+
+        const structured = {
+          id,
+          conversationId: meta.conversationId,
+          name: meta.name,
+          mimeType: meta.mimeType,
+          size: totalSize,
+          query,
+          matchCount: matches.length,
+          truncatedMatches,
+          matches,
+        }
+        const details: Record<string, unknown> = {
+          id,
+          query: query.slice(0, 200),
+          matchCount: matches.length,
+          ...(truncatedMatches ? { truncatedMatches: true } : {}),
+        }
+        return {
+          output: [{ type: 'text', text }],
+          structuredOutput: structured as JsonValue,
+          details: details as JsonValue,
+        }
+      }
+
+      const offset = args.offset ?? 0
+      const limit = args.limit ?? DEFAULT_ARTIFACT_PAGE_BYTES
+      if (offset < 0 || limit < 1 || limit > MAX_ARTIFACT_PAGE_BYTES) {
+        return {
+          output: [
+            {
+              type: 'text',
+              text: `invalid_arguments: offset must be >= 0 and limit must be in 1..${MAX_ARTIFACT_PAGE_BYTES}`,
             },
           ],
           isError: true,
@@ -466,9 +837,20 @@ export function createReadArtifactTool(
       if (offset === totalSize) {
         return {
           output: [
-            { type: 'text', text: `[artifact ${id} bytes ${offset}-${offset}/${totalSize}]\n(EOF reached)` },
+            {
+              type: 'text',
+              text: `[artifact ${id} name=${meta.name} mime=${meta.mimeType} bytes ${offset}-${offset}/${totalSize}]\n(EOF reached)`,
+            },
           ],
-          structuredOutput: { id, offset, chunk: '' } as JsonValue,
+          structuredOutput: {
+            id,
+            conversationId: meta.conversationId,
+            name: meta.name,
+            mimeType: meta.mimeType,
+            size: totalSize,
+            offset,
+            chunk: '',
+          } as JsonValue,
           // Persist lightweight pagination metadata only (`ARTIFACT_READ_META_SCHEMA`); never duplicate chunk text.
           details: { id, offset, bytes: 0 } as JsonValue,
         }
@@ -506,10 +888,18 @@ export function createReadArtifactTool(
       const slice = windowBuf.subarray(relStart, relSafeEnd)
       const chunk = slice.toString('utf8')
       const hasMore = safeEnd < totalSize
-      const header = `[artifact ${id} bytes ${offset}-${safeEnd}/${totalSize}${start > offset ? ` (offset ${offset} landed mid-character; started at ${start})` : ''}]`
+      const header = `[artifact ${id} name=${meta.name} mime=${meta.mimeType} bytes ${offset}-${safeEnd}/${totalSize}${start > offset ? ` (offset ${offset} landed mid-character; started at ${start})` : ''}]`
       const text = hasMore ? `${header}\n${chunk}\n[nextOffset=${safeEnd}]` : `${header}\n${chunk}`
       // Emit `nextOffset` only when more bytes remain so no undefined fields leak (JSON-safe).
-      const structured: Record<string, unknown> = { id, offset, chunk }
+      const structured: Record<string, unknown> = {
+        id,
+        conversationId: meta.conversationId,
+        name: meta.name,
+        mimeType: meta.mimeType,
+        size: totalSize,
+        offset,
+        chunk,
+      }
       // Persist lightweight pagination metadata only (`ARTIFACT_READ_META_SCHEMA`); omit `chunk` already in model output.
       const details: Record<string, unknown> = { id, offset, bytes: slice.byteLength }
       if (hasMore) {

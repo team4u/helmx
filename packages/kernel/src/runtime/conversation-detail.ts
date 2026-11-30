@@ -12,7 +12,7 @@ import type { ConversationDetail, ConversationEntry, ConversationSummary } from 
 import { HelmxError } from '@helmx/protocol'
 import type { SecretStash } from '../services/index.js'
 import { assistantTextOfModel, entryModelText, toConversationEntry } from './entries.js'
-import { projectDetailEntry, stripEntrySignatures } from './entry-projection.js'
+import { projectCompactDetailEntry, projectDetailEntry, stripEntrySignatures } from './entry-projection.js'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-rewind.js'
 import { pageVisibleEntries, pageVisibleTurns } from './conversation-pagination.js'
 import { getSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
@@ -92,7 +92,7 @@ export class ConversationDetailService {
    */
   async getConversationDetail(
     id: number,
-    options?: { limit?: number; turns?: number; cursor?: string },
+    options?: { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' },
   ): Promise<ConversationDetail> {
     const detail = await this.assembleDetail(id, options)
     if (this.host.scheduleContextUsage !== undefined) {
@@ -110,8 +110,17 @@ export class ConversationDetailService {
   /** Assemble detail body (paginated+projected entries + initial summary; updated summary overrides afterwards). */
   private async assembleDetail(
     id: number,
-    options?: { limit?: number; turns?: number; cursor?: string },
+    options?: { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' },
   ): Promise<ConversationDetail> {
+    if (options?.view !== undefined && options.view !== 'full' && options.view !== 'compact') {
+      throw new HelmxError(
+        'validation_error',
+        `view must be 'full' or 'compact' (received ${String(options.view)})`,
+        400,
+        { view: options.view },
+      )
+    }
+    const view = options?.view ?? 'full'
     if (options?.limit !== undefined && options?.turns !== undefined) {
       throw new HelmxError('validation_error', 'limit and turns are mutually exclusive', 400)
     }
@@ -154,10 +163,11 @@ export class ConversationDetailService {
     }
 
     // HTTP detail boundary projection: filter pi.system + strip signatures + truncate safe plain-text tool results
-    // (see entry-projection.ts). SSE / waitForInput never go through this projection.
+    // (or compact summary projection when `view === 'compact'`). SSE / waitForInput never go through this projection.
+    const project = view === 'compact' ? projectCompactDetailEntry : projectDetailEntry
     const entries: ConversationEntry[] = []
     for (const raw of collected.reverse()) {
-      const projected = projectDetailEntry(toConversationEntry(raw as { id: number; kind: string }))
+      const projected = project(toConversationEntry(raw as { id: number; kind: string }))
       if (projected !== undefined) entries.push(projected)
     }
     return {

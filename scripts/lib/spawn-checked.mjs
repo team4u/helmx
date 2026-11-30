@@ -263,6 +263,40 @@ export async function runManagedCommand(command, opts = {}) {
   return res.code;
 }
 
+/** Format a millisecond duration compactly for gate stage diagnostics. */
+export function formatDurationMs(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '0ms';
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+/**
+ * Run the command list sequentially with per-stage timing: stop at the first failure and return
+ * its exit code verbatim along with every executed stage's result; return code 0 when all pass.
+ * @param {ManagedCommand[]} commands
+ * @param {{ cwd: string, env?: NodeJS.ProcessEnv, timings?: KillTimings }} opts
+ * @returns {Promise<{ code: number, totalMs: number, stages: Array<{ label: string, code: number, durationMs: number }> }>}
+ */
+export async function runSequentiallyDetailed(commands, opts) {
+  const startAll = performance.now();
+  /** @type {Array<{ label: string, code: number, durationMs: number }>} */
+  const stages = [];
+  for (const cmd of commands) {
+    console.error(`\n[check-changed] ▶ ${cmd.label}`);
+    const t0 = performance.now();
+    const code = await runManagedCommand(cmd, opts);
+    const durationMs = performance.now() - t0;
+    stages.push({ label: cmd.label, code, durationMs });
+    if (code !== 0) {
+      console.error(
+        `[check-changed] ✗ ${cmd.label} failed with exit code ${code} (${formatDurationMs(durationMs)}; remaining commands skipped)`,
+      );
+      return { code, totalMs: performance.now() - startAll, stages };
+    }
+    console.error(`[check-changed] ✓ ${cmd.label} passed (${formatDurationMs(durationMs)})`);
+  }
+  return { code: 0, totalMs: performance.now() - startAll, stages };
+}
+
 /**
  * Run the command list sequentially: stop at the first failure and return its exit code verbatim; return 0 when all pass.
  * @param {ManagedCommand[]} commands
@@ -270,14 +304,6 @@ export async function runManagedCommand(command, opts = {}) {
  * @returns {Promise<number>}
  */
 export async function runSequentially(commands, opts) {
-  for (const cmd of commands) {
-    console.error(`\n[check-changed] ▶ ${cmd.label}`);
-    const code = await runManagedCommand(cmd, opts);
-    if (code !== 0) {
-      console.error(`[check-changed] ✗ ${cmd.label} failed with exit code ${code} (remaining commands skipped)`);
-      return code;
-    }
-    console.error(`[check-changed] ✓ ${cmd.label} passed`);
-  }
-  return 0;
+  const res = await runSequentiallyDetailed(commands, opts);
+  return res.code;
 }

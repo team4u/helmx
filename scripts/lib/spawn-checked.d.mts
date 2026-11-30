@@ -36,6 +36,23 @@ export declare function runManagedCommand(
   command: ManagedCommand,
   opts?: RunManagedCommandOptions,
 ): Promise<number>
+export interface SequentialStageResult {
+  label: string
+  code: number
+  durationMs: number
+}
+
+export interface SequentialRunResult {
+  code: number
+  totalMs: number
+  stages: SequentialStageResult[]
+}
+
+export declare function formatDurationMs(ms: number): string
+export declare function runSequentiallyDetailed(
+  commands: ManagedCommand[],
+  opts: { cwd: string; env?: NodeJS.ProcessEnv; timings?: KillTimings },
+): Promise<SequentialRunResult>
 export declare function runSequentially(
   commands: ManagedCommand[],
   opts: { cwd: string; env?: NodeJS.ProcessEnv; timings?: KillTimings },

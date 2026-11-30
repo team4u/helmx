@@ -6,7 +6,7 @@
  * - 多模态附件：本会话/父会话授权、跨会话 403、缺失 404、SQLite 零 base64 膨胀、图片多模态块、input hook 改写复核与 spawnAgent 附件注入。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import type { Harness } from '@earendil-works/pi-durable'
 import {
   HelmxError,
@@ -457,6 +457,56 @@ test('附件授权：本会话与父会话允许挂载、跨会话越权 403、�
 
   const viaParent = await env.kernel.conversations.resolveAuthorizedAttachments(child.id, [parentId])
   assert.equal(viaParent[0]!.metadata.conversationId, parent.id)
+
+  // Parent cannot mount child's artifact as attachment (attachments stay self + ancestor only),
+  // whereas read_artifact / isArtifactReadable allows parent to inspect derived child/descendant artifacts.
+  await assert.rejects(
+    env.kernel.conversations.resolveAuthorizedAttachments(parent.id, [ownId]),
+    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
+  )
+  assert.equal(env.kernel.conversations.isArtifactReadable(parent.id, ownId ? child.id : 0), true)
+  assert.equal(env.kernel.conversations.isArtifactReadable(child.id, parent.id), true)
+  assert.equal(env.kernel.conversations.isArtifactReadable(other.id, child.id), false)
+
+  let parentReadChildResult = ''
+  env.faux.setResponses([
+    () => fauxAssistantMessage([fauxToolCall('read_artifact', { id: ownId })], { stopReason: 'toolUse' }),
+    (context) => {
+      const toolMsg = context.messages.find((m) => m.role === 'toolResult') as
+        | { content?: string | Array<{ type?: string; text?: string }> }
+        | undefined
+      parentReadChildResult =
+        typeof toolMsg?.content === 'string'
+          ? toolMsg.content
+          : Array.isArray(toolMsg?.content)
+            ? toolMsg.content.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n')
+            : ''
+      return fauxAssistantMessage('read child artifact ok')
+    },
+  ])
+  await env.kernel.conversations.submitInput(parent.id, 'inspect child artifact')
+  await env.kernel.conversations.waitForIdle(parent.id)
+  assert.ok(parentReadChildResult.includes('own'), `parent must read child artifact via read_artifact: ${parentReadChildResult}`)
+
+  let siblingDeniedResult = ''
+  env.faux.setResponses([
+    () => fauxAssistantMessage([fauxToolCall('read_artifact', { id: ownId })], { stopReason: 'toolUse' }),
+    (context) => {
+      const toolMsg = context.messages.find((m) => m.role === 'toolResult') as
+        | { content?: string | Array<{ type?: string; text?: string }> }
+        | undefined
+      siblingDeniedResult =
+        typeof toolMsg?.content === 'string'
+          ? toolMsg.content
+          : Array.isArray(toolMsg?.content)
+            ? toolMsg.content.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n')
+            : ''
+      return fauxAssistantMessage('denied sibling')
+    },
+  ])
+  await env.kernel.conversations.submitInput(other.id, 'try reading unrelated artifact')
+  await env.kernel.conversations.waitForIdle(other.id)
+  assert.ok(siblingDeniedResult.includes('artifact_forbidden'), `unrelated conversation must still get artifact_forbidden: ${siblingDeniedResult}`)
 
   await assert.rejects(
     env.kernel.conversations.resolveAuthorizedAttachments(child.id, [otherId]),

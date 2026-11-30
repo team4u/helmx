@@ -11,7 +11,8 @@
  *   untracked  = git ls-files --others --exclude-standard
  *
  * Baseline (base) resolution priority: explicit --base <ref> > branch upstream >
- * origin/HEAD (symbolic-ref).
+ * closer merge-base between local default branch (derived from origin/HEAD when on a
+ * different branch) and origin/HEAD (symbolic-ref).
  * When none exists, kind:'none' is returned and the caller must error out demanding --base
  * — never silently degrade to HEAD~1.
  *
@@ -21,35 +22,73 @@
  */
 import { spawnSync } from 'node:child_process';
 
-/** @typedef {{ kind: 'explicit' | 'upstream' | 'origin-head' | 'none', ref: string | null, mergeBase: string | null }} BaselineInfo */
+/** @typedef {{ kind: 'explicit' | 'upstream' | 'local-default' | 'origin-head' | 'none', ref: string | null, mergeBase: string | null }} BaselineInfo */
 /** @typedef {{ path: string, status: string, origin: string }} ChangedFile */
 
 export class GitChangeError extends Error {}
 
 /**
+ * Current checked-out local branch name (short), or null on detached HEAD.
  * @param {string} cwd
- * @returns {{ kind: 'upstream' | 'origin-head', ref: string } | { kind: 'none' }}
+ * @returns {string | null}
  */
-function detectDefaultRef(cwd) {
-  // Branch upstream: git rev-parse --symbolic-full-name @{upstream}; non-zero exit when absent.
-  const up = spawnSync('git', ['rev-parse', '--verify', '--symbolic-full-name', '@{upstream}'], {
+function currentBranchName(cwd) {
+  const res = spawnSync('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], {
     cwd,
     encoding: 'utf8',
   });
-  if (up.status === 0) {
-    const ref = (up.stdout ?? '').trim();
-    if (ref) return { kind: 'upstream', ref };
-  }
-  // origin/HEAD (symbolic-ref pointing at the default branch, e.g. origin/main).
-  const head = spawnSync('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
+  if (res.status !== 0) return null;
+  const name = (res.stdout ?? '').trim();
+  return name || null;
+}
+
+/**
+ * Compute merge-base commit hash between `ref` and `HEAD`, or null on failure.
+ * @param {string} cwd
+ * @param {string} ref
+ * @returns {string | null}
+ */
+function mergeBaseWithHead(cwd, ref) {
+  const mb = spawnSync('git', ['merge-base', ref, 'HEAD'], { cwd, encoding: 'utf8' });
+  if (mb.status !== 0) return null;
+  const hash = (mb.stdout ?? '').trim();
+  return hash || null;
+}
+
+/**
+ * True when commit `ancestor` is an ancestor of `descendant`.
+ * @param {string} cwd
+ * @param {string} ancestor
+ * @param {string} descendant
+ * @returns {boolean}
+ */
+function isAncestor(cwd, ancestor, descendant) {
+  const res = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], {
     cwd,
     encoding: 'utf8',
   });
-  if (head.status === 0) {
-    const ref = (head.stdout ?? '').trim();
-    if (ref) return { kind: 'origin-head', ref };
-  }
-  return { kind: 'none' };
+  return res.status === 0;
+}
+
+/**
+ * Resolve the local default branch corresponding to `origin/HEAD` (e.g. `origin/main` -> `main`)
+ * when checked out on a different branch (such as a worktree topic branch without upstream).
+ * Returns null if on the default branch itself, on detached HEAD, or if the local branch does not exist.
+ * @param {string} cwd
+ * @param {string} originRef
+ * @returns {string | null}
+ */
+function resolveLocalDefaultBranch(cwd, originRef) {
+  const slashIdx = originRef.indexOf('/');
+  if (slashIdx <= 0 || slashIdx === originRef.length - 1) return null;
+  const localName = originRef.slice(slashIdx + 1);
+  const current = currentBranchName(cwd);
+  if (!current || current === localName) return null;
+  const verify = spawnSync('git', ['rev-parse', '--verify', `refs/heads/${localName}^{commit}`], {
+    cwd,
+    encoding: 'utf8',
+  });
+  return verify.status === 0 ? localName : null;
 }
 
 /**
@@ -66,23 +105,66 @@ export function resolveBaseline({ base, cwd }) {
     if (verify.status !== 0) {
       throw new GitChangeError(`--base ref does not exist or is not a commit: ${base}`);
     }
-    const mb = spawnSync('git', ['merge-base', base, 'HEAD'], { cwd, encoding: 'utf8' });
-    if (mb.status !== 0 || !(mb.stdout ?? '').trim()) {
+    const mb = mergeBaseWithHead(cwd, base);
+    if (!mb) {
       throw new GitChangeError(`--base ${base} and HEAD share no common ancestor; cannot compute merge-base`);
     }
-    return { kind: 'explicit', ref: base, mergeBase: mb.stdout.trim() };
+    return { kind: 'explicit', ref: base, mergeBase: mb };
   }
-  const detected = detectDefaultRef(cwd);
-  if (detected.kind === 'none') return { kind: 'none', ref: null, mergeBase: null };
-  const mb = spawnSync('git', ['merge-base', detected.ref, 'HEAD'], { cwd, encoding: 'utf8' });
-  if (mb.status !== 0 || !(mb.stdout ?? '').trim()) {
-    throw new GitChangeError(`baseline ${detected.ref} and HEAD share no common ancestor; cannot compute merge-base`);
+
+  // 1. Branch upstream (`@{upstream}`): explicit tracking target (keeps unpushed commits on `main` checked).
+  const up = spawnSync('git', ['rev-parse', '--verify', '--symbolic-full-name', '@{upstream}'], {
+    cwd,
+    encoding: 'utf8',
+  });
+  if (up.status === 0) {
+    const ref = (up.stdout ?? '').trim();
+    if (ref) {
+      const mb = mergeBaseWithHead(cwd, ref);
+      if (!mb) {
+        throw new GitChangeError(`baseline ${ref} and HEAD share no common ancestor; cannot compute merge-base`);
+      }
+      return { kind: 'upstream', ref, mergeBase: mb };
+    }
   }
-  return {
-    kind: detected.kind,
-    ref: detected.ref,
-    mergeBase: mb.stdout.trim(),
-  };
+
+  // 2. No upstream (e.g. worktree topic branch): inspect origin/HEAD and the corresponding local default branch.
+  const head = spawnSync('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
+    cwd,
+    encoding: 'utf8',
+  });
+  if (head.status !== 0) return { kind: 'none', ref: null, mergeBase: null };
+  const originRef = (head.stdout ?? '').trim();
+  if (!originRef) return { kind: 'none', ref: null, mergeBase: null };
+
+  const originMb = mergeBaseWithHead(cwd, originRef);
+  const localDefault = resolveLocalDefaultBranch(cwd, originRef);
+  const localMb = localDefault ? mergeBaseWithHead(cwd, localDefault) : null;
+
+  // Prefer local default branch only when its merge-base with HEAD is strictly closer than origin/HEAD
+  // (e.g. local `main` has unpushed commits that this worktree branched from or merged in).
+  if (localDefault && localMb) {
+    if (!originMb) {
+      return { kind: 'local-default', ref: localDefault, mergeBase: localMb };
+    }
+    if (localMb !== originMb) {
+      if (isAncestor(cwd, originMb, localMb)) {
+        return { kind: 'local-default', ref: localDefault, mergeBase: localMb };
+      }
+      if (!isAncestor(cwd, localMb, originMb)) {
+        const localAhead = commitsAhead(cwd, localMb);
+        const originAhead = commitsAhead(cwd, originMb);
+        if (localAhead >= 0 && originAhead >= 0 && localAhead < originAhead) {
+          return { kind: 'local-default', ref: localDefault, mergeBase: localMb };
+        }
+      }
+    }
+  }
+
+  if (!originMb) {
+    throw new GitChangeError(`baseline ${originRef} and HEAD share no common ancestor; cannot compute merge-base`);
+  }
+  return { kind: 'origin-head', ref: originRef, mergeBase: originMb };
 }
 
 /**

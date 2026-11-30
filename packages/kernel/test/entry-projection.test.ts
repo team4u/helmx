@@ -12,6 +12,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ConversationEntry } from '@helmx/protocol'
 import {
+  ARTIFACT_SPILL_PREVIEW_EXEMPT_MAX_CHARS,
+  projectCompactDetailEntry,
   projectDetailEntry,
   stripEntrySignatures,
   TOOL_RESULT_HEAD_CHARS,
@@ -100,15 +102,99 @@ test('truncates oversized plaintext: keeps head/tail, adds message-level markers
   assert.equal((small!.model![0] as Record<string, unknown>)['truncated'], undefined)
 })
 
-test('exempts spill preview text (containing [Artifact] id=): never applies double truncation', { timeout: 60_000 }, () => {
+test('exempts short spill preview (<= 6 KiB) while truncating oversized bash 50 KiB spill tails and preserving [Artifact] marker', { timeout: 60_000 }, () => {
   const spillText =
     `${'S'.repeat(4200)}\n\n...[output truncated; full result of 50000 bytes written to artifact]...\n\n` +
     `--- trailing summary ---\n${'E'.repeat(200)}\n\n` +
-    `[Artifact] id=0e4f0c8a-1111 name=tool-spill-x.txt path=a/b (call read_artifact to inspect full text)`
+    `[Artifact] id=0e4f0c8a-1111 name=tool-spill-x.txt size=50000 (read_artifact to inspect/search)`
+  assert.ok(spillText.length <= ARTIFACT_SPILL_PREVIEW_EXEMPT_MAX_CHARS)
   const projected = projectDetailEntry(toolResultEntry(spillText))!
   const msg = projected.model![0] as Record<string, unknown>
-  assert.equal(msg['truncated'], undefined, 'spill semantics belong to artifacts layer; projection adds no duplicate marker')
+  assert.equal(msg['truncated'], undefined, 'short spill preview stays exempt from double truncation')
   assert.equal(((msg['content'] as Array<{ text: string }>)[0]!.text), spillText, 'passes raw spill preview through untouched')
+
+  const bashTail = 'B'.repeat(45 * 1024)
+  const bashMarker = '[Artifact] id=99887766-abcd name=tool-spill-bash.txt size=90000 (read_artifact to inspect/search; bash: helmx artifacts get 99887766-abcd --output <path>)'
+  const bashSpillText = `${bashTail}\n[Output truncated]\n${bashMarker}`
+  const bashProjected = projectDetailEntry(toolResultEntry(bashSpillText))!
+  const bashMsg = bashProjected.model![0] as Record<string, unknown>
+  assert.equal(bashMsg['truncated'], true, 'oversized bash spill tail must be truncated at detail projection boundary')
+  const bashOut = (bashMsg['content'] as Array<{ text: string }>)[0]!.text
+  assert.ok(bashOut.length < 3_000, `truncated bash entry must stay compact (got ${bashOut.length})`)
+  assert.ok(bashOut.includes(bashMarker), 'tail window must preserve trailing [Artifact] marker verbatim')
+})
+
+test('projectCompactDetailEntry: keeps timing/usage/tool names/[Artifact] markers while stripping thinking, details, and long bodies without mutating input', { timeout: 60_000 }, () => {
+  assert.equal(projectCompactDetailEntry({ id: '1', kind: 'pi.system', data: {} }), undefined)
+
+  const longInput: ConversationEntry = {
+    id: '2',
+    kind: 'helmx.input',
+    data: { id: 'in-1', text: 'U'.repeat(900), origin: 'human' },
+  }
+  const inputSnap = JSON.parse(JSON.stringify(longInput))
+  const compactInput = projectCompactDetailEntry(longInput)!
+  assert.deepEqual(longInput, inputSnap)
+  const inputData = compactInput.data as Record<string, unknown>
+  assert.equal(inputData['truncated'], true)
+  assert.equal(inputData['totalChars'], 900)
+  assert.ok((inputData['text'] as string).length < 420)
+
+  const assistant: ConversationEntry = {
+    id: '3',
+    kind: 'pi.assistant',
+    model: [
+      {
+        role: 'assistant',
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+        timestamp: 1700000001000,
+        durationMs: 2450,
+        usage: { input: 100, output: 50, totalTokens: 150 },
+        content: [
+          { type: 'thinking', thinking: 'T'.repeat(5000), thinkingSignature: 'sig-t' },
+          { type: 'text', text: 'A'.repeat(1000), textSignature: 'sig-a' },
+          { type: 'toolCall', id: 'call-small', name: 'read', arguments: { path: 'a.ts' }, thoughtSignature: 'sig-c1' },
+          { type: 'toolCall', id: 'call-big', name: 'write', arguments: { path: 'big.ts', content: 'C'.repeat(4000) } },
+        ],
+      },
+    ],
+  }
+  const assistantSnap = JSON.parse(JSON.stringify(assistant))
+  const compactAssistant = projectCompactDetailEntry(assistant)!
+  assert.deepEqual(assistant, assistantSnap)
+  const aMsg = compactAssistant.model![0] as Record<string, unknown>
+  assert.equal(aMsg['durationMs'], 2450)
+  assert.equal(aMsg['timestamp'], 1700000001000)
+  assert.deepEqual(aMsg['usage'], { input: 100, output: 50, totalTokens: 150 })
+  const blocks = aMsg['content'] as Array<Record<string, unknown>>
+  assert.equal(blocks.some((b) => b['type'] === 'thinking'), false)
+  assert.equal(blocks[0]!['type'], 'text')
+  assert.equal(blocks[0]!['truncated'], true)
+  assert.equal(blocks[0]!['totalChars'], 1000)
+  assert.deepEqual(blocks[1]!['arguments'], { path: 'a.ts' })
+  assert.equal((blocks[2]!['arguments'] as Record<string, unknown>)['_truncated'], true)
+  assert.ok(((blocks[2]!['arguments'] as Record<string, unknown>)['_totalChars'] as number) > 4000)
+
+  const toolArtMarker = '[Artifact] id=art-99 name=tool-spill.txt size=55000 (read_artifact to inspect/search)'
+  const toolRes = toolResultEntry(`${'R'.repeat(3000)}\n${toolArtMarker}`, {
+    timestamp: 1700000002000,
+    durationMs: 812,
+    isError: false,
+    details: { huge: 'D'.repeat(20000) },
+  })
+  const toolSnap = JSON.parse(JSON.stringify(toolRes))
+  const compactTool = projectCompactDetailEntry(toolRes)!
+  assert.deepEqual(toolRes, toolSnap)
+  const tMsg = compactTool.model![0] as Record<string, unknown>
+  assert.equal('details' in tMsg, false)
+  assert.equal(tMsg['durationMs'], 812)
+  assert.equal(tMsg['timestamp'], 1700000002000)
+  assert.equal(tMsg['toolName'], 'bash')
+  assert.equal(tMsg['truncated'], true)
+  const tOut = (tMsg['content'] as Array<{ text: string }>)[0]!.text
+  assert.ok(tOut.includes(toolArtMarker))
+  assert.ok(tOut.length < 500)
 })
 
 test('still truncates plaintext content even when details exist (passes details through intact)', { timeout: 60_000 }, () => {

@@ -99,7 +99,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'get',
     description:
-      'Get conversation summary and paginated timeline entries (limit 1..500 or turn-aligned turns 1..50, mutually exclusive; use nextCursor for older pages)',
+      'Get conversation summary and paginated timeline entries (limit 1..500 or turn-aligned turns 1..50, mutually exclusive; view "full" [default] or "compact" for timing/tool metadata; use nextCursor for older pages)',
     inputSchema: {
       type: 'object',
       properties: {
@@ -107,6 +107,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
         limit: { type: 'integer', minimum: 1, maximum: 500 },
         turns: { type: 'integer', minimum: 1, maximum: 50 },
         cursor: NON_EMPTY_STRING,
+        view: { type: 'string', enum: ['full', 'compact'] },
       },
       required: ['conversationId'],
       additionalProperties: false,
@@ -118,7 +119,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       path: '/api/conversations/:id',
       pathParams: { id: 'conversationId' },
       pathValidators: { id: 'positiveInt' },
-      queryParams: ['limit', 'turns', 'cursor'],
+      queryParams: ['limit', 'turns', 'cursor', 'view'],
       bodyMode: 'none',
       methodNotAllowed: true,
     },
@@ -500,7 +501,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     key: 'conversations.artifacts_list',
     domain: 'conversations',
     id: 'artifacts_list',
-    description: 'List conversation artifacts (GET /api/conversations/:id/artifacts)',
+    description: 'List conversation artifacts metadata (GET /api/conversations/:id/artifacts)',
     inputSchema: {
       type: 'object',
       properties: { conversationId: SAFE_POSITIVE_INT },
@@ -519,7 +520,10 @@ export const CONVERSATION_CORE_OPERATIONS = [
       command: ['artifacts', 'list'],
       positional: [{ field: 'conversationId', required: false, label: 'id' }],
     },
-    action: false,
+    action: {
+      idempotent: true,
+      exposeToPrompt: false,
+    },
   },
 ] as const satisfies readonly CoreOperationSpec[]
 

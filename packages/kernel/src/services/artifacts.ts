@@ -141,6 +141,16 @@ function truncateUtf8Tail(text: string, maxBytes: number): string {
 
 export type { ArtifactKind, ArtifactMetadata }
 
+/** Format `[Artifact]` marker for oversized tool-output spills (never exposes Hub-relative disk `path=`). */
+export function formatArtifactSpillMarker(
+  metadata: Pick<ArtifactMetadata, 'id' | 'name' | 'size'>,
+): string {
+  return (
+    `[Artifact] id=${metadata.id} name=${metadata.name} size=${metadata.size} ` +
+    `(read_artifact to inspect/search; bash: helmx artifacts get ${metadata.id} --output <path>)`
+  )
+}
+
 /**
  * Artifact relative path (POSIX separator, the canonical form stored in DB and read cross-platform).
  *
@@ -553,7 +563,7 @@ export class ArtifactService {
     const text2 =
       `${head}\n\n...[output too long, truncated. Full result (${totalBytes} bytes) written to artifact]...\n\n` +
       `--- tail summary ---\n${tail}\n\n` +
-      `[Artifact] id=${metadata.id} path=${metadata.path} (call tool read_artifact to get full text)`
+      formatArtifactSpillMarker(metadata)
     return { text: text2, artifact: metadata }
   }
 

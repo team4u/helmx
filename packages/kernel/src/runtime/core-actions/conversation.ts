@@ -85,6 +85,7 @@ export function registerConversationCoreActions(
         ...(input.limit !== undefined ? { limit: input.limit as number } : {}),
         ...(input.turns !== undefined ? { turns: input.turns as number } : {}),
         ...(input.cursor !== undefined ? { cursor: input.cursor as string } : {}),
+        ...(input.view !== undefined ? { view: input.view as 'full' | 'compact' } : {}),
       }),
 
     'conversations.entry': (input) =>
@@ -270,5 +271,8 @@ export function registerConversationCoreActions(
           return { ok: true }
         },
       ),
+
+    'conversations.artifacts_list': (input) =>
+      runtime.artifacts.list(input.conversationId as number),
   })
 }

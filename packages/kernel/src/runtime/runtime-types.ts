@@ -37,6 +37,7 @@ export interface RuntimeServicesHost {
 
 /** Structural runtime surface required by `registerCoreActions` (`core-actions.ts`). */
 export interface CoreActionsRuntimeHost {
+  readonly artifacts: Pick<SvcArtifactService, 'list'>
   readonly asks: AskService
   readonly conversations: ConversationService
   readonly models: ModelRegistry
