@@ -366,7 +366,8 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
     a.click()
     document.body.removeChild(a)
   } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 5_000)
+    const timer = setTimeout(() => URL.revokeObjectURL(url), 5_000)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
   }
 }
 

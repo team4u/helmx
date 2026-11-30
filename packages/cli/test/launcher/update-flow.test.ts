@@ -90,7 +90,7 @@ function baseOptions(h: FlowHarness) {
   };
 }
 
-describe('update-flow', { concurrency: 3, timeout: 60_000 }, () => {
+describe('update-flow', { concurrency: 4, timeout: 60_000 }, () => {
 test('update installs a release even when nothing is running and clears blocked state', { timeout: 60_000 }, async (t) => {
   const h = await setupFlow(t, useTempDir(t, 'helmx-launcher-flow-'));
   await h.addPayload('1.1.0');
@@ -257,11 +257,10 @@ test('failed candidate readiness rolls the pointer back, restarts the old hub, a
   const old = await startHub(h.root, h.io, { flags: { port, dataDir }, pollMs: 20 });
   t.after(() => cleanupPid(old.pid));
 
-  // One readiness budget for both the never-ready candidate (must time out) and the rollback restart of the
-  // old hub (must become ready): a few hundred ms is not enough for a fresh fixture hub under CI load, which
-  // turned a successful rollback into "ROLLBACK INCOMPLETE" (observed at load ~60).
+  // Keep candidate readiness timeout tight (400ms) while giving the rollback restart of the old hub
+  // the full 10_000ms budget so load spikes never turn a successful rollback into "ROLLBACK INCOMPLETE".
   await assert.rejects(
-    performHubUpdate({ ...baseOptions(h), healthTimeoutMs: 3_000 }),
+    performHubUpdate({ ...baseOptions(h), healthTimeoutMs: 400, rollbackHealthTimeoutMs: 10_000, pollMs: 20 }),
     /rolled back to 1\.0\.0/,
   );
   // Pointer restored, old hub restarted on the same port and serving again.

@@ -218,6 +218,7 @@ export async function runVerify(options = {}) {
           execPath,
           tscBin,
           env,
+          force: buildPlan.force,
           signal: controller.signal,
           handleSignals: false,
         });

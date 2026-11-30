@@ -676,7 +676,7 @@ describe('swarm-client-panel-interactions', () => {
       resolvedTargets: ['verifier'],
       wake: true,
       kind: 'handoff',
-      refs: seq === 250 ? [12] : [],
+      refs: seq === 30 ? [12] : [],
       body,
       createdAt: 1_700_000_000_000 + seq * 1000,
     })
@@ -687,11 +687,11 @@ describe('swarm-client-panel-interactions', () => {
         coordinatorConversationId: 50,
         status: 'active',
         activeWorkerCount: 2,
-        headSeq: 250,
+        headSeq: 30,
         createdAt: 1_700_000_000_000,
-        updatedAt: 1_700_000_250_000,
+        updatedAt: 1_700_000_030_000,
       },
-      posts: Array.from({ length: 10 }, (_, i) => makeStubPost(241 + i, i === 9 ? 'Final check citing #12.' : `Recent #${241 + i}`)),
+      posts: Array.from({ length: 10 }, (_, i) => makeStubPost(21 + i, i === 9 ? 'Final check citing #12.' : `Recent #${21 + i}`)),
     })
     h.setStubState({
       docs: { index: { workers: [], groups: [longBoard.group] }, 'board-badges': { byConversation: {} } },
@@ -709,10 +709,10 @@ describe('swarm-client-panel-interactions', () => {
           return { posts: inp.seqs.map((s) => makeStubPost(s, `Early exact post #${s}`)) }
         }
         if (typeof inp.sinceSeq === 'number') {
-          const count = inp.limit ?? 50
+          const count = inp.limit ?? 15
           return { posts: Array.from({ length: count }, (_, i) => makeStubPost(inp.sinceSeq! + 1 + i)) }
         }
-        return { posts: Array.from({ length: 200 }, (_, i) => makeStubPost(51 + i)) }
+        return { posts: Array.from({ length: 15 }, (_, i) => makeStubPost(16 + i)) }
       },
     })
     const longPanel = await h.mount(
@@ -720,10 +720,10 @@ describe('swarm-client-panel-interactions', () => {
       e(h.components.SwarmWorkbenchPanel, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }),
     )
     try {
-      const seqEl = longPanel.host.querySelector<HTMLElement>('.sw-panel-post[data-post-seq="250"] .sw-panel-post-seq')
+      const seqEl = longPanel.host.querySelector<HTMLElement>('.sw-panel-post[data-post-seq="30"] .sw-panel-post-seq')
       assert.equal(seqEl?.getAttribute('title'), null, '#seq 徽章不得把整段正文塞入原生 title')
 
-      const ref12 = longPanel.host.querySelector<HTMLAnchorElement>('.sw-panel-post[data-post-seq="250"] a[href="#swarm-post-12"]')!
+      const ref12 = longPanel.host.querySelector<HTMLAnchorElement>('.sw-panel-post[data-post-seq="30"] a[href="#swarm-post-12"]')!
       await act(async () => { ref12.click() })
       await flushMacrotask(0)
       assert.deepEqual(longReadCalls[0], { groupId: 'grp-long', seqs: [12] })
@@ -733,14 +733,14 @@ describe('swarm-client-panel-interactions', () => {
       await flushMacrotask(0)
       assert.ok(
         longPanel.host.querySelector('.sw-panel-post-highlighted[data-post-seq="12"]') !== null,
-        '定位早期帖 #12 时即使已加载最新 200 条也不得被 slice(0, 200) 截掉',
+        '定位早期帖 #12 时即使已加载最新分页也不得截掉目标贴',
       )
 
       const loadEarlierBtn = longPanel.host.querySelector<HTMLButtonElement>('.sw-panel-load-earlier')
-      assert.ok(loadEarlierBtn !== null, '超过 200 条记录时展示加载更早记录按钮')
+      assert.ok(loadEarlierBtn !== null, '仍有更早记录时展示加载更早记录按钮')
       await act(async () => { loadEarlierBtn.click() })
       await flushMacrotask(0)
-      assert.deepEqual(longReadCalls.at(-1), { groupId: 'grp-long', sinceSeq: 0, limit: 50 })
+      assert.deepEqual(longReadCalls.at(-1), { groupId: 'grp-long', sinceSeq: 0, limit: 15 })
       assert.ok(longPanel.host.querySelector('.sw-panel-load-earlier') === null, '加载至 #1 后隐藏更早记录按钮')
       assert.ok(longPanel.host.querySelector('.sw-panel-post[data-post-seq="1"]') !== null, '早期 #1 成功合入列表')
     } finally {

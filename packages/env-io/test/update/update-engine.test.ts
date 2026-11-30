@@ -10,7 +10,7 @@
  * Uses injected stageExtractor / layout fixtures and mocked fetch; the only real
  * subprocess is the runNpm group-kill regression (POSIX only).
  */
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import rawFs from 'node:fs';
@@ -289,9 +289,10 @@ test('filterRpcRegistryUrl: allows only official npm and HELMX_NPM_REGISTRY, rej
 });
 
 // ---------------------------------------------------------------------------
-// 4. checkForUpdate
+// 4. checkForUpdate + concurrent update-engine suites
 // ---------------------------------------------------------------------------
 
+describe('update-engine', { concurrency: 4, timeout: 60_000 }, () => {
 test('checkForUpdate: queries the spec package latest, compares semver, and passes through blocked record', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-update-');
   await writeBlockedRelease(dir, { version: '1.5.0', reason: 'boom', at: new Date().toISOString() });
@@ -1922,9 +1923,10 @@ test('waitForHubListenLine: a dead Hub exit detail that lands after the death ob
   // Detail never arrives: the error stays honest (no invented code) and the wait is bounded.
   const absentStart = Date.now();
   await assert.rejects(
-    () => waitForHubListenLine(logFile, 0, 424242, () => false, { ...base, exitDetail: () => null }),
+    () => waitForHubListenLine(logFile, 0, 424242, () => false, { ...base, exitDetailWaitMs: 150, exitDetail: () => null }),
     /exited before reporting readiness \(no "Helmx Hub: " listen line\)/,
   );
   const absentElapsed = Date.now() - absentStart;
-  assert.ok(absentElapsed >= 900 && absentElapsed < 4_000, `absent detail must be waited for about the bound only (actual ${absentElapsed}ms)`);
+  assert.ok(absentElapsed >= 120 && absentElapsed < 2_000, `absent detail must be waited for about the bound only (actual ${absentElapsed}ms)`);
+});
 });

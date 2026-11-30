@@ -96,7 +96,10 @@ import {
   resolveTestConcurrency,
   withDefaultTestConcurrency,
 } from './lib/test-concurrency.mjs';
-import { pruneTsxCacheIfBloated } from './lib/tsx-cache-hygiene.mjs';
+import {
+  pruneTsxCacheIfBloated,
+  pruneV8CompileCacheIfBloated,
+} from './lib/tsx-cache-hygiene.mjs';
 import { testFilesOfPackage } from './lib/workspace-meta.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -105,10 +108,10 @@ const log = createDiagLogger('test-suites');
 
 const LAST_RESORT_MS = 15_000;
 const ISO_COLD_START_MS = 1_500;
-const DYNAMIC_SPAWN_MIN_WEIGHT_MS = 2_000;
+const DYNAMIC_SPAWN_MIN_WEIGHT_MS = 6_000;
 const DYNAMIC_SPAWN_MIN_PER_WORKER_MS = {
   'dom-shared': 3_500,
-  'node-shared': 2_000,
+  'node-shared': 6_000,
 };
 
 const testFilesCache = new Map();
@@ -345,8 +348,15 @@ const runTempDir = path.join(
 );
 
 const tsxPrune = pruneTsxCacheIfBloated();
-if (tsxPrune.pruned > 0) {
-  log(`pruned ${tsxPrune.pruned} stale tsx cache entries (${tsxPrune.cacheDir})`);
+if (tsxPrune.pruned > 0 || tsxPrune.pipesPruned > 0) {
+  log(`pruned ${tsxPrune.pruned} stale tsx cache entries and ${tsxPrune.pipesPruned} stale pipe sockets (${tsxPrune.cacheDir})`);
+}
+const compileCacheDir = nodeWorkerEnv.NODE_COMPILE_CACHE ?? domWorkerEnv.NODE_COMPILE_CACHE;
+if (compileCacheDir) {
+  const compilePrune = pruneV8CompileCacheIfBloated({ cacheDir: compileCacheDir });
+  if (compilePrune.pruned > 0) {
+    log(`pruned ${compilePrune.pruned} stale v8 compile cache entries (${compilePrune.cacheDir})`);
+  }
 }
 
 /**

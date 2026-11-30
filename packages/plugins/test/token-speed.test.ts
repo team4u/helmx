@@ -71,27 +71,27 @@ function failure(taskId: number, stopReason: 'aborted' | 'error'): CompletionFac
 }
 
 test('SlidingWindow：spread 事件按实际跨度；最小跨度 100ms 防单点尖峰', { timeout: 60_000 }, () => {
-  const window = new SlidingWindow(WINDOW, MIN_SPAN)
+  const win = new SlidingWindow(WINDOW, MIN_SPAN)
   // 500 tokens 均匀 spread 在 500ms：tps = 500 / 0.5s = 1000。
-  for (let i = 0; i < 5; i += 1) window.record(i * 100, 100, 1)
-  assert.ok(Math.abs(window.getTps(500) - 1000) < 1e-6)
+  for (let i = 0; i < 5; i += 1) win.record(i * 100, 100, 1)
+  assert.ok(Math.abs(win.getTps(500) - 1000) < 1e-6)
   // 单点事件（now 与事件同刻）：跨度钳到 100ms → tps = 100 tokens / 0.1s = 1000。
   const single = new SlidingWindow(WINDOW, MIN_SPAN)
   single.record(1000, 100, 1)
   assert.ok(Math.abs(single.getTps(1000) - 1000) < 1e-6, '单点不产生 tokens/0ms 极端速率')
   // 窗口滑空：事件全部老于窗口 → 0。
-  assert.equal(window.getTps(2000), 0)
+  assert.equal(win.getTps(2000), 0)
 })
 
 test('SlidingWindow：burst/stall——同段同刻冲刷向前延伸跨度；跨段绝不延伸', { timeout: 60_000 }, () => {
   // 窗口 1000ms：20 tokens @0ms → 4s 停滞 → 500 tokens 同刻冲刷。冲刷时窗口内
   // 只剩冲刷簇（同段同刻），跨度延伸到前驱事件：520 tok / 4s = 130 tok/s
   // （不延伸则 500/0.1s = 5000 tok/s 尖峰；停滞期计入有效吞吐，README 语义）。
-  const window = new SlidingWindow(WINDOW, MIN_SPAN)
-  window.record(0, 20, 1)
-  window.record(4_000, 500, 1)
+  const win = new SlidingWindow(WINDOW, MIN_SPAN)
+  win.record(0, 20, 1)
+  win.record(4_000, 500, 1)
   // 跨出窗口的 20 tokens 不计入分子（窗口内 tokens 只计窗口内事件）。
-  assert.ok(Math.abs(window.getTps(4_000) - 125) < 1e-6, '停滞期计入有效吞吐（README 语义）')
+  assert.ok(Math.abs(win.getTps(4_000) - 125) < 1e-6, '停滞期计入有效吞吐（README 语义）')
   // 跨段（工具轮间隙后新段冲刷）：不延伸到前段（间隙不含工具时间）。
   const cross = new SlidingWindow(WINDOW, MIN_SPAN)
   cross.record(0, 20, 1)
@@ -100,11 +100,11 @@ test('SlidingWindow：burst/stall——同段同刻冲刷向前延伸跨度；�
 })
 
 test('SlidingWindow：压缩不改变结果；reset 清空', { timeout: 60_000 }, () => {
-  const window = new SlidingWindow(WINDOW, MIN_SPAN)
-  for (let i = 0; i < 6000; i += 1) window.record(i, 1, 1)
-  assert.ok(window.getTps(6000) > 0)
-  window.reset()
-  assert.equal(window.getTps(6000), 0)
+  const win = new SlidingWindow(WINDOW, MIN_SPAN)
+  for (let i = 0; i < 6000; i += 1) win.record(i, 1, 1)
+  assert.ok(win.getTps(6000) > 0)
+  win.reset()
+  assert.equal(win.getTps(6000), 0)
 })
 
 test('generatedCharsOf / estimateTokensOf：text+thinking+toolCall 全计；chars/4 向上取整', { timeout: 60_000 }, () => {

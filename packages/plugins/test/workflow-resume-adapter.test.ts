@@ -34,7 +34,8 @@ import type { AgentSpawnRequest } from '@helmx/protocol'
 import { parseWorkflowSpawnMeta } from '../src/contracts.js'
 import { KernelRuntime } from '@helmx/kernel'
 import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-import { makeFauxProvider, localShellPwd, type FauxProviderHandle } from './helpers/plugin-test-env.js'
+import { makeFauxProvider, type FauxProviderHandle } from './helpers/plugin-test-env.js'
+import { localShellPwd } from './helpers/local-shell-pwd.js'
 
 const timeout = { timeout: 60_000 } as const
 

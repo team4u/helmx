@@ -17,6 +17,7 @@ import test, { describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -53,14 +54,24 @@ import {
   parseBuildArgs,
   planBuildStages,
 } from '../../../scripts/build.mjs'
-import { TYPECHECK_TARGETS } from '../../../scripts/typecheck.mjs'
+import {
+  parseTypecheckArgs,
+  runParallelTypecheck,
+  TYPECHECK_TARGETS,
+  TypecheckArgError,
+  type TypecheckTargetResult,
+} from '../../../scripts/typecheck.mjs'
 import {
   VerifyArgError,
   parseVerifyArgs,
   planVerifyStages,
   verifyUsageText,
 } from '../../../scripts/verify.mjs'
-import { pruneTsxCacheIfBloated } from '../../../scripts/lib/tsx-cache-hygiene.mjs'
+import {
+  DEFAULT_MAX_TSX_PIPE_AGE_MS,
+  pruneTsxCacheIfBloated,
+  pruneV8CompileCacheIfBloated,
+} from '../../../scripts/lib/tsx-cache-hygiene.mjs'
 import { FULL_TIER_TRIGGERS } from '../../../scripts/lib/workspace-meta.mjs'
 import {
   buildTestWorkerEnv,
@@ -286,8 +297,8 @@ test('ok', { timeout: 60_000 }, () => {
   }
 })
 
-test('test concurrency: defaults to fourteen workers, honors explicit overrides, and rejects invalid values', { timeout: 60_000 }, () => {
-  assert.equal(resolveTestConcurrency(undefined, 16), 14)
+test('test concurrency: defaults to twelve workers, honors explicit overrides, and rejects invalid values', { timeout: 60_000 }, () => {
+  assert.equal(resolveTestConcurrency(undefined, 16), 12)
   assert.equal(resolveTestConcurrency(undefined, 2), 2)
   assert.equal(resolveTestConcurrency('7', 16), 7)
   assert.equal(explicitTestConcurrency([]), undefined)
@@ -1017,40 +1028,98 @@ test('observes clean Notification descriptor, console, and DOM after prior file'
 })
 })
 
-test('tsx-cache-hygiene: prunes bloated hash cache entries above threshold while preserving .pipe sockets', { timeout: 60_000 }, () => {
+test('tsx-cache-hygiene: prunes bloated hash cache entries and stale dead .pipe sockets while preserving live sockets', { timeout: 60_000 }, () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'helmx-tsx-hygiene-'))
+  const v8Dir = mkdtempSync(path.join(tmpdir(), 'helmx-v8-hygiene-'))
   try {
+    const nowMs = Date.now()
     const hashNames = ['100-aaaa1111', '200-bbbb2222', '300-cccc3333', '400-dddd4444', '500-eeee5555']
     for (const name of hashNames) {
       writeFileSync(path.join(dir, name), name)
     }
-    writeFileSync(path.join(dir, '99999.pipe'), 'sock')
+    const freshPipe = path.join(dir, '99999.pipe')
+    const staleDeadPipe = path.join(dir, '88888.pipe')
+    const staleAlivePipe = path.join(dir, '77777.pipe')
+    writeFileSync(freshPipe, 'sock-fresh')
+    writeFileSync(staleDeadPipe, 'sock-dead')
+    writeFileSync(staleAlivePipe, 'sock-alive')
+    const staleDate = new Date(nowMs - DEFAULT_MAX_TSX_PIPE_AGE_MS - 60_000)
+    utimesSync(staleDeadPipe, staleDate, staleDate)
+    utimesSync(staleAlivePipe, staleDate, staleDate)
     writeFileSync(path.join(dir, 'keep-note.txt'), 'keep')
 
     // Missing directory: returns zeroes without throwing
     const missing = pruneTsxCacheIfBloated({ cacheDir: path.join(dir, 'nonexistent'), maxEntries: 5 })
     assert.equal(missing.total, 0)
     assert.equal(missing.pruned, 0)
+    assert.equal(missing.pipesPruned, 0)
 
-    // At or below threshold: no-op
-    const noop = pruneTsxCacheIfBloated({ cacheDir: dir, maxEntries: 5 })
-    assert.equal(noop.total, 5)
-    assert.equal(noop.pruned, 0)
+    // Windows skips .pipe pruning; below maxEntries preserves hash entries
+    const winNoop = pruneTsxCacheIfBloated({
+      cacheDir: dir,
+      maxEntries: 5,
+      nowMs,
+      platform: 'win32',
+      isPidAlive: (pid) => pid === 77777,
+    })
+    assert.equal(winNoop.pipesPruned, 0)
+    assert.equal(existsSync(staleDeadPipe), true)
+
+    // POSIX at or below hash threshold: prunes stale dead pipe only, preserves fresh & live pipes and hash entries
+    const pipePruned = pruneTsxCacheIfBloated({
+      cacheDir: dir,
+      maxEntries: 5,
+      nowMs,
+      platform: 'linux',
+      isPidAlive: (pid) => pid === 77777,
+    })
+    assert.equal(pipePruned.total, 5)
+    assert.equal(pipePruned.pruned, 0)
+    assert.equal(pipePruned.pipesPruned, 1)
+    assert.equal(existsSync(staleDeadPipe), false)
+    assert.equal(existsSync(staleAlivePipe), true)
+    assert.equal(existsSync(freshPipe), true)
     for (const name of hashNames) {
       assert.equal(existsSync(path.join(dir, name)), true)
     }
 
-    // Above threshold: unlinks matching hash entries, preserves .pipe sockets and non-hash files
-    const pruned = pruneTsxCacheIfBloated({ cacheDir: dir, maxEntries: 3 })
+    // Above hash threshold: unlinks matching hash entries, preserves live/fresh .pipe sockets and non-hash files
+    const pruned = pruneTsxCacheIfBloated({
+      cacheDir: dir,
+      maxEntries: 3,
+      nowMs,
+      platform: 'linux',
+      isPidAlive: (pid) => pid === 77777,
+    })
     assert.equal(pruned.total, 5)
     assert.equal(pruned.pruned, 5)
+    assert.equal(pruned.pipesPruned, 0)
     for (const name of hashNames) {
       assert.equal(existsSync(path.join(dir, name)), false)
     }
-    assert.equal(existsSync(path.join(dir, '99999.pipe')), true)
+    assert.equal(existsSync(freshPipe), true)
+    assert.equal(existsSync(staleAlivePipe), true)
     assert.equal(existsSync(path.join(dir, 'keep-note.txt')), true)
+
+    // v8-compile-cache pruning: cleans hex files across arch subdirs when above maxEntries, keeps staged temp files
+    const archDir = path.join(v8Dir, 'v24.12.0-x64-abcd')
+    mkdirSync(archDir, { recursive: true })
+    for (const hex of ['a1b2c3d4', 'e5f60718', '11223344', '55667788']) {
+      writeFileSync(path.join(archDir, hex), hex)
+    }
+    writeFileSync(path.join(archDir, 'a1b2c3d4.sLR7am'), 'staging')
+
+    const v8Noop = pruneV8CompileCacheIfBloated({ cacheDir: v8Dir, maxEntries: 4 })
+    assert.equal(v8Noop.total, 4)
+    assert.equal(v8Noop.pruned, 0)
+
+    const v8Pruned = pruneV8CompileCacheIfBloated({ cacheDir: v8Dir, maxEntries: 2 })
+    assert.equal(v8Pruned.total, 4)
+    assert.equal(v8Pruned.pruned, 4)
+    assert.equal(existsSync(path.join(archDir, 'a1b2c3d4.sLR7am')), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+    rmSync(v8Dir, { recursive: true, force: true })
   }
 })
 
@@ -1259,6 +1328,153 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
   assert.equal(cliErr.status, 2)
   assert.ok(cliErr.stderr.includes('Unknown argument'))
   assert.ok(verifyUsageText().includes('--skip-tests'))
+})
+
+test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean reruns, invalidates on edits/adds/errors, and honors force', { timeout: 60_000 }, async () => {
+  assert.deepEqual(parseTypecheckArgs([]), { force: false })
+  assert.deepEqual(parseTypecheckArgs(['--', '--force']), { force: true })
+  assert.deepEqual(parseTypecheckArgs(['-f']), { force: true })
+  assert.throws(() => parseTypecheckArgs(['--bogus']), TypecheckArgError)
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'helmx-tc-fp-'))
+  const tscBin = createRequire(import.meta.url).resolve('typescript/bin/tsc')
+  const cacheRel = path.join('.cache', 'typecheck-fingerprints.json')
+  const target = { label: 'fixture', project: 'tsconfig.json' }
+  try {
+    mkdirSync(path.join(dir, 'src'), { recursive: true })
+    writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n')
+    writeFileSync(
+      path.join(dir, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+          incremental: true,
+          tsBuildInfoFile: '.cache/test.tsbuildinfo',
+        },
+        include: ['src/**/*.ts'],
+      }),
+    )
+    writeFileSync(path.join(dir, 'src', 'helper.ts'), 'export const answer: number = 42;\n')
+    writeFileSync(path.join(dir, 'src', 'index.ts'), "import { answer } from './helper.js';\nexport const total: number = answer + 1;\n")
+
+    const events1: TypecheckTargetResult[] = []
+    const code1 = await runParallelTypecheck({
+      repoRoot: dir,
+      execPath: process.execPath,
+      tscBin,
+      targets: [target],
+      cachePath: cacheRel,
+      handleSignals: false,
+      onTargetResult: (r) => events1.push(r),
+    })
+    assert.equal(code1, 0)
+    assert.equal(events1.length, 1)
+    assert.equal(events1[0]?.skipped, false)
+
+    const cacheJson1 = JSON.parse(readFileSync(path.join(dir, cacheRel), 'utf8')) as {
+      targets: Record<string, { fingerprint: string; files: string[] }>
+    }
+    const fp1 = cacheJson1.targets.fixture?.fingerprint
+    assert.ok(typeof fp1 === 'string' && fp1.length === 64)
+    assert.ok(cacheJson1.targets.fixture?.files.includes('src/helper.ts'))
+
+    // Warm hit: intentionally point execPath to a nonexistent binary to prove tsc is never spawned
+    const events2: TypecheckTargetResult[] = []
+    const code2 = await runParallelTypecheck({
+      repoRoot: dir,
+      execPath: path.join(dir, 'never-spawned-node'),
+      tscBin,
+      targets: [target],
+      cachePath: cacheRel,
+      handleSignals: false,
+      onTargetResult: (r) => events2.push(r),
+    })
+    assert.equal(code2, 0)
+    assert.equal(events2[0]?.skipped, true)
+
+    // Modify imported helper file -> fingerprint misses and reruns tsc cleanly
+    writeFileSync(path.join(dir, 'src', 'helper.ts'), 'export const answer: number = 43;\n')
+    const events3: TypecheckTargetResult[] = []
+    const code3 = await runParallelTypecheck({
+      repoRoot: dir,
+      execPath: process.execPath,
+      tscBin,
+      targets: [target],
+      cachePath: cacheRel,
+      handleSignals: false,
+      onTargetResult: (r) => events3.push(r),
+    })
+    assert.equal(code3, 0)
+    assert.equal(events3[0]?.skipped, false)
+    const cacheJson3 = JSON.parse(readFileSync(path.join(dir, cacheRel), 'utf8')) as {
+      targets: Record<string, { fingerprint: string; files: string[] }>
+    }
+    assert.notEqual(cacheJson3.targets.fixture?.fingerprint, fp1)
+
+    // Add a new matched file -> parsed.fileNames changes -> misses and reruns
+    writeFileSync(path.join(dir, 'src', 'extra.ts'), 'export const extra: number = 7;\n')
+    const events4: TypecheckTargetResult[] = []
+    const code4 = await runParallelTypecheck({
+      repoRoot: dir,
+      execPath: process.execPath,
+      tscBin,
+      targets: [target],
+      cachePath: cacheRel,
+      handleSignals: false,
+      onTargetResult: (r) => events4.push(r),
+    })
+    assert.equal(code4, 0)
+    assert.equal(events4[0]?.skipped, false)
+
+    // Type error -> fails non-zero and clears cached fingerprint for that target
+    writeFileSync(path.join(dir, 'src', 'extra.ts'), "export const extra: number = 'oops';\n")
+    const code5 = await runParallelTypecheck({
+      repoRoot: dir,
+      execPath: process.execPath,
+      tscBin,
+      targets: [target],
+      cachePath: cacheRel,
+      handleSignals: false,
+    })
+    assert.notEqual(code5, 0)
+    const cacheJson5 = JSON.parse(readFileSync(path.join(dir, cacheRel), 'utf8')) as {
+      targets: Record<string, unknown>
+    }
+    assert.equal(cacheJson5.targets.fixture, undefined, 'failed typecheck must purge stale fingerprint')
+
+    // Fix error + repopulate cache, then force: true bypasses warm cache
+    writeFileSync(path.join(dir, 'src', 'extra.ts'), 'export const extra: number = 9;\n')
+    assert.equal(
+      await runParallelTypecheck({
+        repoRoot: dir,
+        execPath: process.execPath,
+        tscBin,
+        targets: [target],
+        cachePath: cacheRel,
+        handleSignals: false,
+      }),
+      0,
+    )
+    const eventsForce: TypecheckTargetResult[] = []
+    const codeForce = await runParallelTypecheck({
+      repoRoot: dir,
+      execPath: process.execPath,
+      tscBin,
+      targets: [target],
+      cachePath: cacheRel,
+      force: true,
+      handleSignals: false,
+      onTargetResult: (r) => eventsForce.push(r),
+    })
+    assert.equal(codeForce, 0)
+    assert.equal(eventsForce[0]?.skipped, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('safe-test-assert: compares raw values before sanitizing (no false passes on deep/Date/Map/Set/long-array diffs) and wraps notDeepEqual/notDeepStrictEqual', { timeout: 60_000 }, async () => {
@@ -1663,13 +1879,11 @@ test('fails cleanly', { timeout: 60_000 }, () => { assert.equal(1, 2) })
 `,
     )
 
-    const env4: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '4' }
-    delete env4.NODE_TEST_CONTEXT
     const [pkgIsoRes, isoPairRes, failRes] = await Promise.all([
       runChildAsync(
         process.execPath,
-        [testSuitesScript, '--package', 'plugin-client', '--force-process-isolation'],
-        { cwd: repoRoot, env: env4 },
+        [testSuitesScript, '--package', 'test-kit', '--force-process-isolation'],
+        { cwd: repoRoot, env: env1 },
       ),
       runChildAsync(
         process.execPath,
@@ -1683,9 +1897,9 @@ test('fails cleanly', { timeout: 60_000 }, () => { assert.equal(1, 2) })
       ),
     ])
 
-    assert.equal(pkgIsoRes.status, 0, `--package plugin-client --force-process-isolation failed:\n${pkgIsoRes.stderr}\n${pkgIsoRes.stdout}`)
+    assert.equal(pkgIsoRes.status, 0, `--package test-kit --force-process-isolation failed:\n${pkgIsoRes.stderr}\n${pkgIsoRes.stdout}`)
     assert.match(pkgIsoRes.stderr, /\[test-suites\] schedule \(force-process-isolation,/, `missing force-process-isolation schedule log:\n${pkgIsoRes.stderr}`)
-    assert.match(pkgIsoRes.stderr, /isolated=5\(--test-isolation=process\)/, `missing process-isolation shard count:\n${pkgIsoRes.stderr}`)
+    assert.match(pkgIsoRes.stderr, /isolated=1\(--test-isolation=process\)/, `missing process-isolation shard count:\n${pkgIsoRes.stderr}`)
     assert.doesNotMatch(pkgIsoRes.stderr, /astCache=|dom-shared=|node-shared=/, `force-process-isolation must bypass AST pooling:\n${pkgIsoRes.stderr}`)
 
     assert.equal(isoPairRes.status, 0, `isolated pair must pass cleanly:\n${isoPairRes.stderr}\n${isoPairRes.stdout}`)

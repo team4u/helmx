@@ -6,9 +6,23 @@
  * `tsconfig.scripts.json`, `packages/ui/tsconfig.json`, `packages/ui/tsconfig.test.json`,
  * `packages/plugin-client/tsconfig.json`, `packages/plugins/tsconfig.client.json`,
  * `packages/web/tsconfig.json`, `packages/web/tsconfig.test.json`) with per-target
- * buffered output so diagnostics never interleave, and terminates all owned child process trees
- * cleanly on SIGINT/SIGTERM or external AbortSignal.
+ * buffered output so diagnostics never interleave, skips targets whose exact content
+ * SHA-256 fingerprint (across root files, tsconfig extends chain, `.tsbuildinfo` dependency
+ * graph, and workspace package manifests / lockfile) is unchanged, and terminates all
+ * owned child process trees cleanly on SIGINT/SIGTERM or external AbortSignal.
  */
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +31,9 @@ import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 const defaultTscBin = require.resolve('typescript/bin/tsc');
+
+const CACHE_VERSION = 1;
+const DEFAULT_CACHE_REL = path.join('node_modules', '.cache', 'tsc', 'typecheck-fingerprints.json');
 
 export const TYPECHECK_TARGETS = [
   { label: 'tsconfig.check.json', project: 'tsconfig.check.json' },
@@ -29,9 +46,255 @@ export const TYPECHECK_TARGETS = [
   { label: 'packages/web/tsconfig.test.json', project: 'packages/web/tsconfig.test.json' },
 ];
 
+export class TypecheckArgError extends Error {}
+
 /**
- * Run all workspace typecheck targets concurrently.
- * @param {{ repoRoot?: string, execPath?: string, tscBin?: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal, handleSignals?: boolean }} [options]
+ * Parse CLI flags for `scripts/typecheck.mjs`.
+ * @param {string[]} [argv]
+ * @returns {{ force: boolean }}
+ */
+export function parseTypecheckArgs(argv = process.argv.slice(2)) {
+  let force = false;
+  for (const arg of argv) {
+    if (arg === '--') continue;
+    if (arg === '--force' || arg === '-f') {
+      force = true;
+    } else {
+      throw new TypecheckArgError(`Unknown argument: ${arg}`);
+    }
+  }
+  return { force };
+}
+
+function normalizePathKey(repoRoot, filePath) {
+  const rel = path.relative(repoRoot, filePath);
+  const raw = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : path.resolve(filePath);
+  return raw.split(path.sep).join('/');
+}
+
+function isExistingFile(filePath) {
+  try {
+    return lstatSync(filePath).isFile() || realpathSync(filePath).length > 0 && lstatSync(realpathSync(filePath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function collectTsconfigExtendsChain(entryPath, ts) {
+  const chain = [];
+  const seen = new Set();
+  const visit = (cfgPath) => {
+    const abs = path.resolve(cfgPath);
+    if (seen.has(abs)) return;
+    seen.add(abs);
+    if (!isExistingFile(abs)) return;
+    chain.push(abs);
+    const res = ts.readConfigFile(abs, ts.sys.readFile);
+    if (res.error || !res.config || typeof res.config !== 'object') return;
+    const ext = /** @type {{ extends?: unknown }} */ (res.config).extends;
+    const extList = typeof ext === 'string' ? [ext] : Array.isArray(ext) ? ext : [];
+    const baseDir = path.dirname(abs);
+    for (const item of extList) {
+      if (typeof item !== 'string' || !item.trim()) continue;
+      if (item.startsWith('.') || path.isAbsolute(item)) {
+        const candidate = path.resolve(baseDir, item);
+        if (isExistingFile(candidate)) visit(candidate);
+        else if (isExistingFile(`${candidate}.json`)) visit(`${candidate}.json`);
+      }
+    }
+  };
+  visit(entryPath);
+  return chain;
+}
+
+function collectGlobalManifests(repoRoot) {
+  const files = [];
+  for (const rel of ['pnpm-lock.yaml', path.join('node_modules', '.modules.yaml'), 'package.json']) {
+    const abs = path.join(repoRoot, rel);
+    if (isExistingFile(abs)) files.push(abs);
+  }
+  const packagesDir = path.join(repoRoot, 'packages');
+  try {
+    for (const ent of readdirSync(packagesDir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const pkgJson = path.join(packagesDir, ent.name, 'package.json');
+      if (isExistingFile(pkgJson)) files.push(pkgJson);
+    }
+  } catch {
+    // Directories without packages/ (e.g. minimal test fixtures) simply contribute no workspace manifests.
+  }
+  return files;
+}
+
+function readTsBuildInfoFiles(tsBuildInfoPath) {
+  if (!tsBuildInfoPath || !isExistingFile(tsBuildInfoPath)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(tsBuildInfoPath, 'utf8'));
+    const rawNames = Array.isArray(parsed?.fileNames)
+      ? parsed.fileNames
+      : Array.isArray(parsed?.program?.fileNames)
+        ? parsed.program.fileNames
+        : [];
+    const baseDir = path.dirname(tsBuildInfoPath);
+    const resolved = [];
+    for (const name of rawNames) {
+      if (typeof name !== 'string' || name.length === 0) continue;
+      const abs = path.resolve(baseDir, name);
+      if (isExistingFile(abs)) resolved.push(abs);
+    }
+    return resolved;
+  } catch {
+    return [];
+  }
+}
+
+function createFingerprintHasher(repoRoot) {
+  /** @type {Map<string, string | null>} */
+  const digestMemo = new Map();
+  const modulesYamlPath = path.join(repoRoot, 'node_modules', '.modules.yaml');
+  const modulesYamlExists = isExistingFile(modulesYamlPath);
+  let realNodeModulesPrefix = null;
+  try {
+    realNodeModulesPrefix = realpathSync(path.join(repoRoot, 'node_modules')) + path.sep;
+  } catch {
+    realNodeModulesPrefix = null;
+  }
+
+  const digestFile = (absPath) => {
+    const resolved = path.resolve(absPath);
+    if (digestMemo.has(resolved)) return digestMemo.get(resolved) ?? null;
+
+    let real;
+    let st;
+    try {
+      real = realpathSync(resolved);
+      st = lstatSync(real);
+    } catch {
+      digestMemo.set(resolved, null);
+      return null;
+    }
+    if (!st.isFile()) {
+      digestMemo.set(resolved, null);
+      return null;
+    }
+
+    const isThirdPartyDts =
+      modulesYamlExists &&
+      realNodeModulesPrefix !== null &&
+      real.startsWith(realNodeModulesPrefix) &&
+      (resolved.endsWith('.d.ts') || resolved.endsWith('.d.mts') || resolved.endsWith('.d.cts'));
+
+    if (isThirdPartyDts) {
+      digestMemo.set(resolved, 'present:nm-dts');
+      return 'present:nm-dts';
+    }
+
+    try {
+      const hex = createHash('sha256').update(readFileSync(real)).digest('hex');
+      digestMemo.set(resolved, hex);
+      return hex;
+    } catch {
+      digestMemo.set(resolved, null);
+      return null;
+    }
+  };
+
+  /**
+   * Compute a content SHA-256 fingerprint across `tsVersion`, `rootFiles`, and every tracked path.
+   * Returns `null` if any referenced file is missing on disk.
+   * @param {{ tsVersion: string, rootFiles: string[], trackedFiles: Iterable<string> }} input
+   * @returns {{ fingerprint: string, files: string[] } | null}
+   */
+  const computeFingerprint = ({ tsVersion, rootFiles, trackedFiles }) => {
+    /** @type {Map<string, string>} */
+    const uniqueByKey = new Map();
+    for (const filePath of trackedFiles) {
+      const abs = path.resolve(filePath);
+      const key = normalizePathKey(repoRoot, abs);
+      if (!uniqueByKey.has(key)) uniqueByKey.set(key, abs);
+    }
+    const sortedKeys = Array.from(uniqueByKey.keys()).sort();
+    const sortedRoots = Array.from(new Set(rootFiles.map((f) => normalizePathKey(repoRoot, f)))).sort();
+
+    const hash = createHash('sha256');
+    hash.update(`ts:${tsVersion}\0`);
+    hash.update(`roots:${sortedRoots.length}\0`);
+    for (const rootKey of sortedRoots) {
+      hash.update(`${rootKey}\0`);
+    }
+    for (const key of sortedKeys) {
+      const abs = uniqueByKey.get(key);
+      if (!abs) return null;
+      const digest = digestFile(abs);
+      if (digest === null) return null;
+      hash.update(`${key}=${digest}\0`);
+    }
+    return { fingerprint: hash.digest('hex'), files: sortedKeys };
+  };
+
+  return { computeFingerprint };
+}
+
+function loadFingerprintCache(cachePath) {
+  if (!existsSync(cachePath)) return { version: CACHE_VERSION, targets: {} };
+  try {
+    const parsed = JSON.parse(readFileSync(cachePath, 'utf8'));
+    if (
+      parsed &&
+      parsed.version === CACHE_VERSION &&
+      parsed.targets &&
+      typeof parsed.targets === 'object' &&
+      !Array.isArray(parsed.targets)
+    ) {
+      return { version: CACHE_VERSION, targets: { ...parsed.targets } };
+    }
+  } catch {
+    // Treat corrupt cache file as empty; next clean run repairs it atomically.
+  }
+  return { version: CACHE_VERSION, targets: {} };
+}
+
+function saveFingerprintCache(cachePath, cache) {
+  mkdirSync(path.dirname(cachePath), { recursive: true });
+  const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpPath, `${JSON.stringify(cache, null, 2)}\n`, 'utf8');
+  try {
+    renameSync(tmpPath, cachePath);
+  } catch (err) {
+    rmSync(tmpPath, { force: true });
+    throw err;
+  }
+}
+
+function resolveTargetMetadata(repoRoot, target, ts) {
+  const tsconfigPath = path.resolve(repoRoot, target.project);
+  if (!isExistingFile(tsconfigPath)) return null;
+  const configRes = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+  if (configRes.error || !configRes.config || typeof configRes.config !== 'object') return null;
+  const parsed = ts.parseJsonConfigFileContent(
+    configRes.config,
+    ts.sys,
+    path.dirname(tsconfigPath),
+    undefined,
+    tsconfigPath,
+  );
+  if (parsed.errors.length > 0) return null;
+  const tsBuildInfoFile =
+    typeof parsed.options.tsBuildInfoFile === 'string' && parsed.options.tsBuildInfoFile.length > 0
+      ? path.resolve(parsed.options.tsBuildInfoFile)
+      : null;
+  return {
+    tsconfigPath,
+    extendsChain: collectTsconfigExtendsChain(tsconfigPath, ts),
+    rootFiles: parsed.fileNames.map((f) => path.resolve(f)),
+    tsBuildInfoFile,
+  };
+}
+
+/**
+ * Run all workspace typecheck targets concurrently, skipping targets whose exact content
+ * fingerprint matches the previous passing run.
+ * @param {import('./typecheck.d.mts').RunParallelTypecheckOptions} [options]
  * @returns {Promise<number>}
  */
 export async function runParallelTypecheck(options = {}) {
@@ -41,6 +304,16 @@ export async function runParallelTypecheck(options = {}) {
   const env = options.env ?? process.env;
   const externalSignal = options.signal;
   const handleSignals = options.handleSignals ?? true;
+  const force = Boolean(options.force || env.HELMX_CLEAN_DIST === '1');
+  const targets = options.targets ?? TYPECHECK_TARGETS;
+  const cachePath = path.resolve(repoRoot, options.cachePath ?? DEFAULT_CACHE_REL);
+  const onTargetResult = options.onTargetResult;
+
+  const ts = require('typescript');
+  const globalManifests = collectGlobalManifests(repoRoot);
+  const hasher = createFingerprintHasher(repoRoot);
+  const cache = loadFingerprintCache(cachePath);
+  let cacheDirty = false;
 
   const controller = new AbortController();
   let interruptedCode = null;
@@ -69,7 +342,38 @@ export async function runParallelTypecheck(options = {}) {
 
   try {
     const results = await Promise.all(
-      TYPECHECK_TARGETS.map(async (target) => {
+      targets.map(async (target) => {
+        const meta = resolveTargetMetadata(repoRoot, target, ts);
+        const cachedEntry = cache.targets[target.label];
+
+        if (
+          !force &&
+          meta !== null &&
+          cachedEntry &&
+          typeof cachedEntry.fingerprint === 'string' &&
+          Array.isArray(cachedEntry.files) &&
+          (!meta.tsBuildInfoFile || isExistingFile(meta.tsBuildInfoFile))
+        ) {
+          const cachedAbsFiles = cachedEntry.files.map((rel) =>
+            path.isAbsolute(rel) ? rel : path.resolve(repoRoot, rel),
+          );
+          const candidateFiles = new Set([
+            ...cachedAbsFiles,
+            ...meta.rootFiles,
+            ...meta.extendsChain,
+            ...globalManifests,
+          ]);
+          const check = hasher.computeFingerprint({
+            tsVersion: ts.version,
+            rootFiles: meta.rootFiles,
+            trackedFiles: candidateFiles,
+          });
+          if (check !== null && check.fingerprint === cachedEntry.fingerprint) {
+            onTargetResult?.({ target, skipped: true, code: 0 });
+            return { target, skipped: true, code: 0, output: '' };
+          }
+        }
+
         const res = await runManagedCommandDetailed(
           {
             cmd: execPath,
@@ -90,9 +394,44 @@ export async function runParallelTypecheck(options = {}) {
         } else if (trimmed.length > 0 && interruptedCode === null && !externalAborted) {
           process.stdout.write(res.output.endsWith('\n') ? res.output : `${res.output}\n`);
         }
-        return { target, ...res };
+
+        if (interruptedCode === null && !externalAborted) {
+          if (res.code === 0) {
+            const postMeta = meta ?? resolveTargetMetadata(repoRoot, target, ts);
+            if (postMeta !== null) {
+              const buildInfoFiles = postMeta.tsBuildInfoFile
+                ? readTsBuildInfoFiles(postMeta.tsBuildInfoFile)
+                : [];
+              const nextTracked = new Set([
+                ...buildInfoFiles,
+                ...postMeta.rootFiles,
+                ...postMeta.extendsChain,
+                ...globalManifests,
+              ]);
+              const nextComputed = hasher.computeFingerprint({
+                tsVersion: ts.version,
+                rootFiles: postMeta.rootFiles,
+                trackedFiles: nextTracked,
+              });
+              if (nextComputed !== null) {
+                cache.targets[target.label] = nextComputed;
+                cacheDirty = true;
+              }
+            }
+          } else if (target.label in cache.targets) {
+            delete cache.targets[target.label];
+            cacheDirty = true;
+          }
+        }
+
+        onTargetResult?.({ target, skipped: false, code: res.code });
+        return { target, skipped: false, ...res };
       }),
     );
+
+    if (cacheDirty && interruptedCode === null && !externalAborted) {
+      saveFingerprintCache(cachePath, cache);
+    }
 
     if (interruptedCode !== null) return interruptedCode;
     if (externalAborted) return 143;
@@ -116,6 +455,13 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  const exitCode = await runParallelTypecheck();
+  let parsed;
+  try {
+    parsed = parseTypecheckArgs();
+  } catch (err) {
+    console.error(`[typecheck] ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(2);
+  }
+  const exitCode = await runParallelTypecheck({ force: parsed.force });
   if (exitCode !== 0) process.exit(exitCode);
 }

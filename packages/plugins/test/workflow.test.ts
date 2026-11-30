@@ -53,6 +53,19 @@ import {
 
 const timeout = { timeout: 60_000 } as const
 
+const trackedTempDirs: string[] = []
+function trackedTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  trackedTempDirs.push(dir)
+  return dir
+}
+
+after(() => {
+  for (const dir of trackedTempDirs) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, timeout)
+
 // ---------------------------------------------------------------------------
 // 确定性 host fake
 // ---------------------------------------------------------------------------
@@ -365,7 +378,7 @@ describe('workflow orchestration', { concurrency: 4, timeout: 60_000 }, () => {
     const make = (opts: { concurrency?: number; agentCap?: number }) =>
       () =>
         new WorkflowService({
-          dataDir: mkdtempSync(join(tmpdir(), 'wf-caps-')),
+          dataDir: trackedTempDir('wf-caps-'),
           host: makeServiceHost(),
           kv: makeStateStore(),
           ...opts,
@@ -1096,7 +1109,7 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
 // ---------------------------------------------------------------------------
 
 function tmpJournalPath(name: string): string {
-  const dir = mkdtempSync(join(tmpdir(), 'wf-journal-'))
+  const dir = trackedTempDir('wf-journal-')
   return join(dir, name)
 }
 
@@ -1359,7 +1372,7 @@ function makeServiceHost(options: { actionFail?: boolean } = {}): WorkflowServic
 }
 
 describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'wf-service-'))
+  const dataDir = trackedTempDir('wf-service-')
 
   it('新 run 缺少目标会话时显式 400；resume 复用原 run 会话并拒绝改投', timeout, async () => {
     const host = makeServiceHost()

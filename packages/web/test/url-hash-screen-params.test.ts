@@ -35,6 +35,22 @@ const e = React.createElement
 // ---------------------------------------------------------------------------
 
 let snapshotDelayMs = 0
+let resolveSnapshotSent: (() => void) | undefined
+let snapshotSentPromise = Promise.resolve()
+
+function armSnapshotSent(): void {
+  snapshotSentPromise = new Promise<void>((resolve) => {
+    resolveSnapshotSent = resolve
+  })
+}
+
+async function flushSettle(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  })
+}
 
 const snapshotPayload = {
   bootId: 'test-boot',
@@ -57,6 +73,8 @@ function makeEventStream(signal?: AbortSignal | null): ReadableStream<Uint8Array
   return hangingEventStream(async (send) => {
     if (snapshotDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, snapshotDelayMs))
     send(encoder.encode(`event: snapshot\ndata: ${JSON.stringify(snapshotPayload)}\n\n`))
+    resolveSnapshotSent?.()
+    resolveSnapshotSent = undefined
   }, { signal })
 }
 
@@ -68,8 +86,8 @@ function stubFetch(): void {
       return new Response(JSON.stringify({ configured: true, authenticated: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     if (path === '/api/events') return new Response(makeEventStream(init?.signal), { status: 200 })
-    // 资产接口：慢返回空列表（模拟异步初始数据）
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    // 资产接口：异步返回空列表（无需固定 sleep 阻塞全局 test runner）
+    await Promise.resolve()
     return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }) as typeof fetch
   ;(globalThis.fetch as unknown as { restore: () => void }).restore = () => {
@@ -161,11 +179,7 @@ function mountApp(): Mount {
     primaryScreen: () => primaryProps,
     splitScreen: () => splitProps,
     openTarget: (target, opts) => openTargetFn!(target, opts),
-    settle: async () => {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 25))
-      })
-    },
+    settle: flushSettle,
     unmount: () => {
       act(() => root?.unmount())
       host.remove()
@@ -184,10 +198,12 @@ function resetLocation(hash: string): void {
 test('刷新深链恢复：sp.*/ssp.* 参数从地址栏还原，异步初始数据不抹深链', { timeout: 60_000 }, async (t) => {
   stubFetch()
   t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
-  snapshotDelayMs = 30 // SSE snapshot 延迟到达（异步初始数据）
+  snapshotDelayMs = 12 // SSE snapshot 延迟到达（异步初始数据）
+  armSnapshotSent()
   resetLocation('#/views/test:nav/board?sp.tab=runs&sp.q=%E4%B8%AD%E6%96%87&split=views/test:nav/board&ssp.tab=logs')
   const app = mountApp()
   try {
+    await snapshotSentPromise
     await app.settle()
     const snapshot = app.probe()
     assert.deepEqual(snapshot.primaryTarget, {
@@ -396,11 +412,7 @@ test('overview 筛选参数：sp.* 写入默认 replace 不入栈，跨坐标 pu
     root = createRoot(host)
     root.render(e(HelmxStoreProvider, null, e(OverviewProbe)))
   })
-  const settle = async (): Promise<void> => {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25))
-    })
-  }
+  const settle = flushSettle
   const probe = (): ProbeSnapshot => ({ ...captured!, hash: window.location.hash, historyLength: window.history.length })
   try {
     await settle()
@@ -500,11 +512,7 @@ test('skills 节点选择：深链还原、节点切换 push、详情开合保�
     root = createRoot(host)
     root.render(e(HelmxStoreProvider, null, e(SkillsProbe)))
   })
-  const settle = async (): Promise<void> => {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25))
-    })
-  }
+  const settle = flushSettle
   const probe = (): ProbeSnapshot => ({ ...captured!, hash: window.location.hash, historyLength: window.history.length })
   try {
     await settle()
@@ -623,11 +631,7 @@ test('useScreenDrawer 端到端真实 history：后退关抽屉留在列表、�
     )
   }
 
-  const settle = async (): Promise<void> => {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40))
-    })
-  }
+  const settle = flushSettle
 
   // Scenario 1: #/c/1 -> #/views/test:nav/board -> open A (push) -> switch B (replace) -> back closes drawer -> back returns #/c/1
   resetLocation('#/c/1')
@@ -755,11 +759,7 @@ test('三大中心新建模式抽屉：打开 push、后退关抽屉不卡死、
     return e('div', null, 'other')
   }
 
-  const settle = async (): Promise<void> => {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40))
-    })
-  }
+  const settle = flushSettle
 
   resetLocation('#/c/1')
   const host = document.createElement('div')

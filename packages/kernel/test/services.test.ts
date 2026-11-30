@@ -4,7 +4,7 @@
  * SecretStash isolation, AuthService scrypt/tokens, credentials 0600 without leaks,
  * and ArtifactService spill thresholds & UTF-8 safety.
  */
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
@@ -81,6 +81,12 @@ const testDir = dirname(fileURLToPath(import.meta.url))
 const scratchRoot = await mkdtemp(join(tmpdir(), 'helmx-svc-e2e-'))
 let scratchSeq = 0
 
+after(async () => {
+  // Windows releases just-closed handles (watchers, SQLite) asynchronously, so a transient EBUSY/EPERM here is
+  // retried with Node's bounded linear backoff; a genuinely leaked handle still exhausts the retries and fails.
+  await rm(scratchRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+}, { timeout: 60_000 })
+
 /** Isolated temporary dataDir per test (real file semantics). */
 async function freshDataDir(): Promise<string> {
   scratchSeq += 1
@@ -91,7 +97,9 @@ async function freshDataDir(): Promise<string> {
 
 /** Temporary source file for register/spill tests. */
 async function tempSourceFile(content: string | Uint8Array): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'helmx-src-'))
+  scratchSeq += 1
+  const dir = join(scratchRoot, `src-${scratchSeq}`)
+  await mkdir(dir, { recursive: true })
   const path = join(dir, `src-${Date.now()}-${Math.random().toString(36).slice(2)}`)
   await writeFile(path, content)
   return path
@@ -1960,10 +1968,7 @@ test('watcher ignores .tmp-<pid> atomic tempfiles and non-recursive mode; Secret
   assert.equal(Buffer.from(res.slice).toString('utf8'), '456789')
 })
 
-test('cleanup temp directory', { timeout: 60_000 }, async () => {
-  // Windows releases just-closed handles (watchers, SQLite) asynchronously, so a transient EBUSY/EPERM here is
-  // retried with Node's bounded linear backoff; a genuinely leaked handle still exhausts the retries and fails.
-  await rm(scratchRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+test('tsx cli is resolvable and runnable', { timeout: 60_000 }, () => {
   // Run the repo's tsx CLI through the current node binary: on Windows `tsx` is a `tsx.cmd` shim that
   // `spawnSync` refuses to launch without a shell (EINVAL), so PATH spawning is not portable.
   const res = spawnSync(process.execPath, [createRequire(import.meta.url).resolve('tsx/cli'), '--version'], { encoding: 'utf8' })

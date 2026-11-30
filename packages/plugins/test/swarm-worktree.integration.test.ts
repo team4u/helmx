@@ -714,13 +714,13 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
   })
   })
 
-  test('swarm-int19: simulated non-Linux hubPlatform=darwin close_group & archive_worker settle holds and report uncleanedWorktrees without false unmerged entries, while allowUnverifiedUsage cleans immediately', { timeout: 60_000 }, async (t) => {
-    const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-nonlinux-'), gitTemplate, {
+  test('swarm-int19a: simulated non-Linux hubPlatform=darwin close_group settles holds and reports uncleanedWorktrees without false unmerged entries, while allowUnverifiedUsage cleans immediately', { timeout: 60_000 }, async (t) => {
+    const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-nonlinux-a-'), gitTemplate, {
       hubPlatform: () => 'darwin',
     })
     try {
       const { kernel } = env.app
-      const coord = await kernel.conversations.createConversation({ title: 'Win32 Close Coord', profileId: 'assistant', cwd: env.repoDir })
+      const coord = await kernel.conversations.createConversation({ title: 'Win32 Close Coord A', profileId: 'assistant', cwd: env.repoDir })
 
       // 1) Clean member + default close_group(): closes cleanly, releases hold, leaves retainedWorktrees empty, populates uncleanedWorktrees
       const g1 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
@@ -776,54 +776,6 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.equal(manualCleaned.branchDeleted, true)
       assert.equal(manualCleaned.processUsage, 'unverified')
 
-      // 2) Mixed group (1 unmerged + 1 clean) + close_group({ keepWorktree: true })
-      const g2 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Win32 Mixed Keep',
-        conversationId: coord.id,
-      })) as { groupId: string }
-      setSwarmRoleResponses(env.faux, {
-        dirty_w: [fauxAssistantMessage('Made unmerged commit.')],
-        clean_w: [fauxAssistantMessage('Read-only check.')],
-        coordinator: [fauxAssistantMessage('Noted.')],
-      })
-      const dirtyW = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: g2.groupId, name: 'dirty_w', prompt: 'Commit work.', access: 'readwrite', isolation: 'worktree' },
-        { conversationId: coord.id },
-      )) as { workerConversationId: number; worktreeId: string }
-      const cleanW = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: g2.groupId, name: 'clean_w', prompt: 'Check only.', access: 'readwrite', isolation: 'worktree' },
-        { conversationId: coord.id },
-      )) as { workerConversationId: number; worktreeId: string }
-      await kernel.conversations.waitForIdle(dirtyW.workerConversationId)
-      await kernel.conversations.waitForIdle(cleanW.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
-
-      const dirtyPath = dirtyW.worktreeId.slice('local:'.length)
-      writeFileSync(join(dirtyPath, 'feature-win32.txt'), 'change\n')
-      execFileSync('git', ['add', 'feature-win32.txt'], { cwd: dirtyPath })
-      execFileSync('git', ['commit', '-qm', 'feat: win32 unmerged'], { cwd: dirtyPath })
-
-      const closed2 = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId: g2.groupId, keepWorktree: true },
-        { conversationId: coord.id },
-      )) as {
-        closed: boolean
-        retainedWorktrees: Array<{ memberName: string; worktreeId: string; commitsAhead: number }>
-        uncleanedWorktrees?: Array<{ memberName: string; worktreeId: string; reason: string }>
-      }
-      assert.equal(closed2.closed, true)
-      assert.equal(closed2.retainedWorktrees.length, 1)
-      assert.equal(closed2.retainedWorktrees[0]?.memberName, 'dirty_w')
-      assert.equal(closed2.uncleanedWorktrees?.length, 1)
-      assert.equal(closed2.uncleanedWorktrees?.[0]?.memberName, 'clean_w')
-
       // 3) close_group({ allowUnverifiedUsage: true }) cleans immediately
       const g3 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
         title: 'Win32 Explicit Clean Close',
@@ -853,6 +805,69 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.deepEqual(closed3.retainedWorktrees, [])
       assert.equal(closed3.uncleanedWorktrees, undefined)
       assert.equal(existsSync(explicitW.worktreeId.slice('local:'.length)), false)
+    } finally {
+      await env.close()
+    }
+  })
+
+  test('swarm-int19b: simulated non-Linux hubPlatform=darwin mixed close_group & archive_worker retain unmerged and report uncleanedWorktrees cleanly', { timeout: 60_000 }, async (t) => {
+    const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-nonlinux-b-'), gitTemplate, {
+      hubPlatform: () => 'darwin',
+    })
+    const cleanupIds: string[] = []
+    try {
+      const { kernel } = env.app
+      const coord = await kernel.conversations.createConversation({ title: 'Win32 Close Coord B', profileId: 'assistant', cwd: env.repoDir })
+
+      // 2) Mixed group (1 unmerged + 1 clean) + close_group({ keepWorktree: true })
+      const g2 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
+        title: 'Win32 Mixed Keep',
+        conversationId: coord.id,
+      })) as { groupId: string }
+      setSwarmRoleResponses(env.faux, {
+        dirty_w: [fauxAssistantMessage('Made unmerged commit.')],
+        clean_w: [fauxAssistantMessage('Read-only check.')],
+        coordinator: [fauxAssistantMessage('Noted.')],
+      })
+      const dirtyW = (await kernel.plugins.invokeAction(
+        SWARM_PLUGIN_ID,
+        'dispatch_worker',
+        { groupId: g2.groupId, name: 'dirty_w', prompt: 'Commit work.', access: 'readwrite', isolation: 'worktree' },
+        { conversationId: coord.id },
+      )) as { workerConversationId: number; worktreeId: string }
+      cleanupIds.push(dirtyW.worktreeId)
+      const cleanW = (await kernel.plugins.invokeAction(
+        SWARM_PLUGIN_ID,
+        'dispatch_worker',
+        { groupId: g2.groupId, name: 'clean_w', prompt: 'Check only.', access: 'readwrite', isolation: 'worktree' },
+        { conversationId: coord.id },
+      )) as { workerConversationId: number; worktreeId: string }
+      cleanupIds.push(cleanW.worktreeId)
+      await kernel.conversations.waitForIdle(dirtyW.workerConversationId)
+      await kernel.conversations.waitForIdle(cleanW.workerConversationId)
+      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
+      await kernel.conversations.waitForIdle(coord.id)
+
+      const dirtyPath = dirtyW.worktreeId.slice('local:'.length)
+      writeFileSync(join(dirtyPath, 'feature-win32.txt'), 'change\n')
+      execFileSync('git', ['add', 'feature-win32.txt'], { cwd: dirtyPath })
+      execFileSync('git', ['commit', '-qm', 'feat: win32 unmerged'], { cwd: dirtyPath })
+
+      const closed2 = (await kernel.plugins.invokeAction(
+        SWARM_PLUGIN_ID,
+        'close_group',
+        { groupId: g2.groupId, keepWorktree: true },
+        { conversationId: coord.id },
+      )) as {
+        closed: boolean
+        retainedWorktrees: Array<{ memberName: string; worktreeId: string; commitsAhead: number }>
+        uncleanedWorktrees?: Array<{ memberName: string; worktreeId: string; reason: string }>
+      }
+      assert.equal(closed2.closed, true)
+      assert.equal(closed2.retainedWorktrees.length, 1)
+      assert.equal(closed2.retainedWorktrees[0]?.memberName, 'dirty_w')
+      assert.equal(closed2.uncleanedWorktrees?.length, 1)
+      assert.equal(closed2.uncleanedWorktrees?.[0]?.memberName, 'clean_w')
 
       // 4) archive_worker without keepWorktree returns uncleanedWorktree & releases hold; allowUnverifiedUsage cleans immediately
       const g4 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
@@ -870,6 +885,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         { groupId: g4.groupId, name: 'arch_a', prompt: 'Check A.', access: 'readwrite', isolation: 'worktree' },
         { conversationId: coord.id },
       )) as { workerConversationId: number; worktreeId: string }
+      cleanupIds.push(archA.worktreeId)
       const archB = (await kernel.plugins.invokeAction(
         SWARM_PLUGIN_ID,
         'dispatch_worker',
@@ -901,17 +917,18 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.equal(resArchB.archived, true)
       assert.equal(resArchB.uncleanedWorktree, undefined)
       assert.equal(existsSync(archB.worktreeId.slice('local:'.length)), false)
-
-      // Clean up leftover win32 test worktrees
-      for (const wtId of [dirtyW.worktreeId, cleanW.worktreeId, archA.worktreeId]) {
-        await kernel.plugins.invokeAction(WORKTREE_ID, 'cleanup_worktree', {
-          worktreeId: wtId,
-          force: true,
-          deleteBranch: true,
-          allowUnverifiedUsage: true,
-        })
-      }
     } finally {
+      // Clean up leftover win32 test worktrees before closing env
+      for (const wtId of cleanupIds) {
+        await env.app.kernel.plugins
+          .invokeAction(WORKTREE_ID, 'cleanup_worktree', {
+            worktreeId: wtId,
+            force: true,
+            deleteBranch: true,
+            allowUnverifiedUsage: true,
+          })
+          .catch(() => undefined)
+      }
       await env.close()
     }
   })

@@ -663,7 +663,8 @@ interface TsLike {
   createCompilerHost: (options: Record<string, unknown>) => {
     getSourceFile: (fileName: string, languageVersionOrOptions: unknown, ...rest: unknown[]) => unknown
   }
-  createProgram: (rootNames: string[], options: Record<string, unknown>, host: unknown) => unknown
+  createSourceFile: (fileName: string, sourceText: string, languageVersionOrOptions: unknown) => unknown
+  createProgram: (rootNames: string[], options: Record<string, unknown>, host: unknown, oldProgram?: unknown) => unknown
   getPreEmitDiagnostics: (program: unknown) => TsDiagnosticLike[]
   flattenDiagnosticMessageText: (msg: unknown, newLine: string) => string
 }
@@ -673,7 +674,12 @@ const sharedLibSourceFiles = new Map<string, unknown>()
 
 function runTscNoEmitInProcess(
   tsconfigPath: string,
-): { status: number; stdout: string; stderr: string } {
+  opts?: {
+    oldProgram?: unknown
+    fileOverrides?: ReadonlyMap<string, string>
+    skipDiagnostics?: boolean
+  },
+): { status: number; stdout: string; stderr: string; program?: unknown } {
   cachedTs ??= cliRequire('typescript') as TsLike
   const ts = cachedTs
   const configRes = ts.readConfigFile(tsconfigPath, ts.sys.readFile)
@@ -684,7 +690,17 @@ function runTscNoEmitInProcess(
   const options = { ...parsed.options, noEmit: true }
   const host = ts.createCompilerHost(options)
   const origGetSourceFile = host.getSourceFile.bind(host)
+  const overrides = opts?.fileOverrides
+  const normalizedOverrides = overrides
+    ? new Map(Array.from(overrides.entries(), ([k, v]) => [path.resolve(k), v]))
+    : undefined
   host.getSourceFile = (fileName, languageVersionOrOptions, ...rest) => {
+    if (normalizedOverrides) {
+      const overrideText = normalizedOverrides.get(path.resolve(fileName))
+      if (overrideText !== undefined) {
+        return ts.createSourceFile(fileName, overrideText, languageVersionOrOptions)
+      }
+    }
     const isLib = fileName.includes('/typescript/lib/lib.') || fileName.includes('\\typescript\\lib\\lib.')
     if (isLib) {
       const langKey =
@@ -700,10 +716,13 @@ function runTscNoEmitInProcess(
     }
     return origGetSourceFile(fileName, languageVersionOrOptions, ...rest)
   }
-  const program = ts.createProgram(parsed.fileNames, options, host)
+  const program = ts.createProgram(parsed.fileNames, options, host, opts?.oldProgram)
+  if (opts?.skipDiagnostics) {
+    return { status: 0, stdout: '', stderr: '', program }
+  }
   const diagnostics = [...parsed.errors, ...ts.getPreEmitDiagnostics(program)]
   if (diagnostics.length === 0) {
-    return { status: 0, stdout: '', stderr: '' }
+    return { status: 0, stdout: '', stderr: '', program }
   }
   const formatted = diagnostics
     .map((d) => {
@@ -715,7 +734,7 @@ function runTscNoEmitInProcess(
       return `error TS${d.code}: ${msg}`
     })
     .join('\n')
-  return { status: 1, stdout: formatted, stderr: '' }
+  return { status: 1, stdout: formatted, stderr: '', program }
 }
 
 function runTscNoEmitAsync(
@@ -899,14 +918,10 @@ test('plugins init: all three templates pass real standalone tsc --noEmit outsid
     return dir
   }
 
-  // Clone clean app template before adding extra ARIA/SDK pure-shim probe into appDir,
-  // then run all positive + negative + coexistence tsc --noEmit checks in a single parallel wave.
-  const badBackendDir = cloneAppVariant('bad-backend')
-  await fsp.writeFile(path.join(badBackendDir, 'index.ts'), origIndex.replace("id: 'add_item',", 'id: 42,'), 'utf8')
-
-  const badFrontendDir = cloneAppVariant('bad-frontend')
+  // Clone clean app template once before adding extra ARIA/SDK pure-shim probe into appDir,
+  // then run positive + incremental negative + coexistence tsc --noEmit checks in a single wave.
   assert.ok(origClient.includes('layout="contained"'), 'app template should declare layout="contained" on Screen')
-  await fsp.writeFile(path.join(badFrontendDir, 'client', 'index.tsx'), origClient.replace('layout="contained"', 'layout="invalid-layout"'), 'utf8')
+  const negBaseDir = cloneAppVariant('neg-base')
 
   await fsp.writeFile(
     path.join(appDir, 'client', 'shim-aria-probe.tsx'),
@@ -971,11 +986,18 @@ test('plugins init: all three templates pass real standalone tsc --noEmit outsid
   )
 
   const appTscPromise = runTscNoEmitAsync(path.join(appDir, 'tsconfig.json'), appDir)
+  const negBase = runTscNoEmitInProcess(path.join(negBaseDir, 'tsconfig.json'), { skipDiagnostics: true })
   const [minimalRes, fullRes, badBackend, badFrontend, withRealTypes] = [
     runTscNoEmitInProcess(path.join(minimalDir, 'tsconfig.json')),
     runTscNoEmitInProcess(path.join(fullDir, 'tsconfig.json')),
-    runTscNoEmitInProcess(path.join(badBackendDir, 'tsconfig.json')),
-    runTscNoEmitInProcess(path.join(badFrontendDir, 'tsconfig.json')),
+    runTscNoEmitInProcess(path.join(negBaseDir, 'tsconfig.json'), {
+      oldProgram: negBase.program,
+      fileOverrides: new Map([[path.join(negBaseDir, 'index.ts'), origIndex.replace("id: 'add_item',", 'id: 42,')]]),
+    }),
+    runTscNoEmitInProcess(path.join(negBaseDir, 'tsconfig.json'), {
+      oldProgram: negBase.program,
+      fileOverrides: new Map([[path.join(negBaseDir, 'client', 'index.tsx'), origClient.replace('layout="contained"', 'layout="invalid-layout"')]]),
+    }),
     runTscNoEmitInProcess(path.join(coexistDir, 'tsconfig.json')),
   ]
   const appAndShimRes = await appTscPromise

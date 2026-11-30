@@ -52,6 +52,7 @@ export interface PerformUpdateOptions {
   /** Test seam: port-shaped fake standing in for the real adapter (registry/npm seams). */
   core?: HubUpdateCore;
   healthTimeoutMs?: number;
+  rollbackHealthTimeoutMs?: number;
   pollMs?: number;
   stopTimeoutMs?: number;
   payloadCheckTimeoutMs?: number;
@@ -202,6 +203,10 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
         ...(options.pollMs !== undefined ? { pollMs: options.pollMs } : {}),
         ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
       };
+      const rollbackStartOpts =
+        options.rollbackHealthTimeoutMs !== undefined
+          ? { ...startOpts, healthTimeoutMs: options.rollbackHealthTimeoutMs }
+          : startOpts;
       const { started } = await commitAndSwitchHubRelease({
         root,
         targetVersion,
@@ -210,7 +215,7 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
         shouldStart: wasRunning || options.startIfNotRunning === true,
         restartPreviousOnRollback: wasRunning,
         logPathHint: paths.hubLogPath,
-        startRelease: () => startHubLocked(root, io, startOpts),
+        startRelease: ({ phase }) => startHubLocked(root, io, phase === 'rollback' ? rollbackStartOpts : startOpts),
         formatRestored: (oldStart, prev) => `rolled back to ${prev.version} (pid ${oldStart.pid}, ${oldStart.url})`,
         onStartError: (healthError) => {
           // A concurrently started hub is not a candidate failure: keep the committed pointer.

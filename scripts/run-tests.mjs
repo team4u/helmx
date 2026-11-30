@@ -50,7 +50,10 @@ import {
   resolveTsxDirectRunnerArgs,
   suiteTimeoutMs,
 } from './lib/test-runtime.mjs';
-import { pruneTsxCacheIfBloated } from './lib/tsx-cache-hygiene.mjs';
+import {
+  pruneTsxCacheIfBloated,
+  pruneV8CompileCacheIfBloated,
+} from './lib/tsx-cache-hygiene.mjs';
 
 // The last-resort backstop when no exit event arrives even after the kill: this wrapper
 // always exits non-zero instead of hanging or exiting 0.
@@ -117,11 +120,14 @@ while (argIdx < rawArgs.length) {
 }
 const forwardArgs = rawArgs.slice(argIdx);
 
+const childEnv = buildTestWorkerEnv({ repoRoot, enableDomPreload });
+
 if (!skipCacheHygiene) {
   pruneTsxCacheIfBloated();
+  if (childEnv.NODE_COMPILE_CACHE) {
+    pruneV8CompileCacheIfBloated({ cacheDir: childEnv.NODE_COMPILE_CACHE });
+  }
 }
-
-const childEnv = buildTestWorkerEnv({ repoRoot, enableDomPreload });
 
 const runnerArgs = shardWorkerMode
   ? [...resolveTsxDirectRunnerArgs(repoRoot), path.join(repoRoot, 'scripts', 'lib', 'shard-worker.mjs'), ...forwardArgs]

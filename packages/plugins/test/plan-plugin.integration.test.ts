@@ -45,13 +45,13 @@ import {
 import {
   assertRejectsCode,
   cleanupDir,
-  localShellPwd,
   makeFauxProvider,
   makeTempDir,
   openMinimalRuntime,
   waitFor,
   type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
+import { localShellPwd } from './helpers/local-shell-pwd.js'
 
 const TIMEOUT = { timeout: 60_000 } as const
 

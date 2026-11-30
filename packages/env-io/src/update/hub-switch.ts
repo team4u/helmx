@@ -269,7 +269,7 @@ export async function waitForHubListenLine(
   startOffset: number,
   pid: number,
   isAlive: (pid: number) => boolean,
-  options: { timeoutMs: number; pollMs: number; expectedPort: number; exitDetail?: () => string | null },
+  options: { timeoutMs: number; pollMs: number; expectedPort: number; exitDetail?: () => string | null; exitDetailWaitMs?: number },
 ): Promise<string> {
   const deadline = Date.now() + options.timeoutMs;
   let offset = startOffset;
@@ -310,11 +310,12 @@ export async function waitForHubListenLine(
  * event after the pid was observed dead (see `waitForHubListenLine`). Returns `null` when no detail provider
  * was given or none arrived in time; never blocks when the detail is already available.
  */
-async function settleExitDetail(options: { pollMs: number; exitDetail?: () => string | null }): Promise<string | null> {
+async function settleExitDetail(options: { pollMs: number; exitDetail?: () => string | null; exitDetailWaitMs?: number }): Promise<string | null> {
   const exitDetail = options.exitDetail;
   if (exitDetail === undefined) return null;
   let detail = exitDetail();
-  const deadline = Date.now() + EXIT_DETAIL_WAIT_MS;
+  const waitMs = options.exitDetailWaitMs ?? EXIT_DETAIL_WAIT_MS;
+  const deadline = Date.now() + waitMs;
   while (detail === null && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, options.pollMs));
     detail = exitDetail();
@@ -511,7 +512,7 @@ export interface CommitHubSwitchOptions<TStarted> {
   previousRecord: CurrentReleaseRecord | null;
   shouldStart: boolean;
   restartPreviousOnRollback: boolean;
-  startRelease: (release: { version: string; entryPath: string; record: CurrentReleaseRecord }) => Promise<TStarted>;
+  startRelease: (release: { version: string; entryPath: string; record: CurrentReleaseRecord; phase: 'target' | 'rollback' }) => Promise<TStarted>;
   /**
    * Optional classification hook invoked when starting the target fails. Returning `'keep_committed'`
    * or a replacement `Error` clears blocked state and propagates without rolling back `current.json`
@@ -554,6 +555,7 @@ export async function commitAndSwitchHubRelease<TStarted>(
       version: targetVersion,
       entryPath: targetEntryPath,
       record: nextRecord,
+      phase: 'target',
     });
     await clearBlockedRelease(root);
     return { started };
@@ -581,6 +583,7 @@ export async function commitAndSwitchHubRelease<TStarted>(
           version: previousRecord.version,
           entryPath: previousEntry,
           record: previousRecord,
+          phase: 'rollback',
         });
         const note = options.formatRestored
           ? options.formatRestored(restored, previousRecord)

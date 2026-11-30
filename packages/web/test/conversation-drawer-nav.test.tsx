@@ -116,7 +116,7 @@ function installFetch(fixture: FetchFixture = {}): void {
   }) as typeof fetch
 }
 
-function App(): React.ReactNode {
+function NavigationShell({ stubPanes }: { stubPanes: boolean }): React.ReactNode {
   const store = useHelmxStore()
   observed = {
     primary: store.primaryTarget,
@@ -138,16 +138,20 @@ function App(): React.ReactNode {
   return e(React.Fragment, null,
     e('div', { className: 'helmx-panes' },
       primary !== null
-        ? e(ConversationPane, { key: `primary:${primary.conversationId}`, conversationId: primary.conversationId })
+        ? (stubPanes
+          ? e('div', { className: 'helmx-pane-stub', 'data-conv-id': String(primary.conversationId) })
+          : e(ConversationPane, { key: `primary:${primary.conversationId}`, conversationId: primary.conversationId }))
         : null,
       split !== null
         ? e('div', { className: 'helmx-split-pane' },
-            e(ConversationPane, {
-              key: `split:${split.conversationId}`,
-              conversationId: split.conversationId,
-              isSplit: true,
-              onCloseSplit: () => store.closeSplit(),
-            }))
+            stubPanes
+              ? e('div', { className: 'helmx-pane-stub', 'data-conv-id': String(split.conversationId) })
+              : e(ConversationPane, {
+                  key: `split:${split.conversationId}`,
+                  conversationId: split.conversationId,
+                  isSplit: true,
+                  onCloseSplit: () => store.closeSplit(),
+                }))
         : null,
     ),
     store.drawerStack.length > 0
@@ -156,11 +160,23 @@ function App(): React.ReactNode {
   )
 }
 
+function App(): React.ReactNode {
+  return e(NavigationShell, { stubPanes: false })
+}
+
+function DrawerMemoryApp(): React.ReactNode {
+  return e(NavigationShell, { stubPanes: true })
+}
+
 async function settle(): Promise<void> {
   await flushMicrotasks()
 }
 
-async function mount(hash: string, fixture?: FetchFixture): Promise<void> {
+async function mountWithRootComponent(
+  Component: () => React.ReactNode,
+  hash: string,
+  fixture?: FetchFixture,
+): Promise<void> {
   if (root !== undefined) reset()
   window.history.replaceState(null, '', hash)
   host = document.createElement('div')
@@ -168,7 +184,7 @@ async function mount(hash: string, fixture?: FetchFixture): Promise<void> {
   installFetch(fixture)
   await act(async () => {
     root = createRoot(host!)
-    root.render(e(HelmxStoreProvider, null, e(App)))
+    root.render(e(HelmxStoreProvider, null, e(Component)))
   })
   await waitForCondition(() => {
     if (storeHandle === undefined || !storeHandle.authReady || !storeHandle.sseConnected) return false
@@ -180,6 +196,14 @@ async function mount(hash: string, fixture?: FetchFixture): Promise<void> {
     }
     return document.querySelector('.conversation-drawer[data-drawer-frame-visible="true"]') !== null
   })
+}
+
+async function mount(hash: string, fixture?: FetchFixture): Promise<void> {
+  return mountWithRootComponent(App, hash, fixture)
+}
+
+async function mountDrawerMemory(hash: string, fixture?: FetchFixture): Promise<void> {
+  return mountWithRootComponent(DrawerMemoryApp, hash, fixture)
 }
 
 async function mountReal(hash: string, fixture?: FetchFixture): Promise<void> {
@@ -615,7 +639,7 @@ describe('conversation-drawer-nav', () => {
 
     try {
       mockMatchMedia(true)
-      await mount('#/c/1?drawer=wb/artifacts&drawer=c/11')
+      await mountDrawerMemory('#/c/1?drawer=wb/artifacts&drawer=c/11')
       assert.deepEqual(observed?.drawerStack, [
         { kind: 'workbench', tab: 'artifacts' },
         { kind: 'conversation', conversationId: 11 },
@@ -756,7 +780,7 @@ describe('conversation-drawer-nav', () => {
 
       // 8. 窄屏守卫（< 1280px）：模态抽屉下切走再切回保持收起，不自动弹出
       mockMatchMedia(false)
-      await mount('#/c/1?drawer=wb/artifacts')
+      await mountDrawerMemory('#/c/1?drawer=wb/artifacts')
       assert.ok(document.querySelector('[data-drawer-docked="true"]') === null, '窄屏应为模态抽屉而非停靠')
       assert.deepEqual(observed?.drawerStack, [{ kind: 'workbench', tab: 'artifacts' }])
       await act(async () => { storeHandle!.openTarget({ kind: 'conversation', conversationId: 999 }) })

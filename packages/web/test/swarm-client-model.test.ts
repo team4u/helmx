@@ -33,6 +33,7 @@ import {
   resolveTrayMemberTimingView,
 } from '../../plugins/src/swarm/client/model-timing.js'
 import { SWARM_WORKBENCH_PANEL_ID } from '../../plugins/src/swarm/client/models.js'
+import { buildSwarmPanelModel } from '../../plugins/src/swarm/client/model-panel.js'
 import { registerSwarmUi } from '../../plugins/src/swarm/ui.js'
 
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
@@ -642,5 +643,31 @@ describe('swarm-client-model', () => {
     assert.equal(labels.get('g3'), '重名任务 · T3')
     assert.equal(labels.get('g4'), '同刻重名 · T4 #1')
     assert.equal(labels.get('g5'), '同刻重名 · T4 #2')
+  })
+
+  test('buildSwarmPanelModel(recentLimit: null) 完整保留 250 条帖子与 #12（不发生 slice(0, 200) 截断）', { timeout: 60_000 }, () => {
+    const base = parseBoardView(boardViewFixture())!
+    const posts250 = Array.from({ length: 250 }, (_, i) => ({
+      seq: i + 1,
+      groupId: base.group.id,
+      from: 'author',
+      to: ['verifier'],
+      resolvedTargets: ['verifier'],
+      wake: true,
+      kind: 'handoff' as const,
+      refs: i + 1 === 250 ? [12] : [],
+      body: `Post #${i + 1}`,
+      createdAt: 1_700_000_000_000 + (i + 1) * 1000,
+    }))
+    const view250 = {
+      ...base,
+      group: { ...base.group, headSeq: 250 },
+      posts: posts250,
+    }
+    const full = buildSwarmPanelModel(view250, [], { recentLimit: null })
+    assert.equal(full.recentPosts.length, 250, 'recentLimit=null 不得截断 250 条记录')
+    assert.equal(full.recentPosts[0]?.seq, 1)
+    assert.equal(full.recentPosts.at(-1)?.seq, 250)
+    assert.ok(full.recentPosts.some((p) => p.seq === 12), '早期帖 #12 必须完整保留')
   })
 })

@@ -10,7 +10,7 @@ import { CLIENT_SHARED_GLOBALS, compilePluginClientModule } from '@helmx/plugin-
 import type { ConversationSummary, PluginClientContext as PluginClientContextType } from '@helmx/protocol'
 import type { PluginClientHostPort, PluginSessionDocKey } from '@helmx/plugin-client'
 import { SWARM_PLUGIN_ID } from '../src/swarm/contracts.js'
-import { makeConversationSummary } from './helpers/plugin-test-env.js'
+import { makeConversationSummary } from '@helmx/test-kit'
 
 ensureHappyDom()
 

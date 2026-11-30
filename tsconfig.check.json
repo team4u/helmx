@@ -8,6 +8,27 @@
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
+      "@helmx/protocol": [
+        "packages/protocol/src/index.ts"
+      ],
+      "@helmx/protocol/browser": [
+        "packages/protocol/src/browser.ts"
+      ],
+      "@helmx/env-io": [
+        "packages/env-io/src/index.ts"
+      ],
+      "@helmx/env-io/hub-payload": [
+        "packages/env-io/src/hub-payload.ts"
+      ],
+      "@helmx/node": [
+        "packages/node/src/index.ts"
+      ],
+      "@helmx/test-kit": [
+        "packages/test-kit/src/index.ts"
+      ],
+      "@helmx/test-kit/*": [
+        "packages/test-kit/src/*.ts"
+      ],
       "@helmx/kernel": [
         "packages/kernel/src/index.ts"
       ],
@@ -44,7 +65,8 @@
     "packages/node/test/**/*.ts",
     "packages/cli/src/**/*.ts",
     "packages/cli/test/**/*.ts",
-    "packages/payload/test/**/*.ts"
+    "packages/payload/test/**/*.ts",
+    "packages/web/test/profile-binding.test.ts"
   ],
   "exclude": [
     "packages/plugins/src/*/client"
