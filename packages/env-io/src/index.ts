@@ -6,8 +6,9 @@
  * (`os-service.ts`) — all re-exported from this root.
  *
  * `@helmx/protocol` keeps only serializable RPC shapes (`NodePathUsage`, etc.); actual filesystem
- * and procfs access, case-aware environment variable primitives, host shell probing, and atomic
- * file writes live here so the Hub host, the remote node daemon, and the plugin compiler share a
+ * and procfs access, case-aware environment variable primitives, host shell probing, atomic
+ * file writes, and the tolerant directory scanner (entries whose metadata cannot be read are
+ * skipped) live here so the Hub host, the remote node daemon, and the plugin compiler share a
  * single implementation.
  */
 export * from './atomic-write.js'
@@ -19,6 +20,7 @@ export * from './node-shell-config-io.js'
 export * from './control.js'
 export * from './os-service.js'
 export * from './process-utils.js'
+export * from './dir-scan.js'
 export * from './update/index.js'
 // NOTE: `hub-payload.ts` (tarball unpacking + payload staging + update-ready state, tar-dependent)
 // is exported ONLY via the './hub-payload' subpath so the node daemon bundle keeps its

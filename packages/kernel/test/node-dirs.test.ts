@@ -1,19 +1,23 @@
 /**
  * Tests for node directory browsing (`listNodeDirectories` & `GET /api/nodes/:id/dirs`):
  * - `local` node listing (default home, subdirs, hidden dirs, directory symlinks, file/broken symlink filtering, sorting, root `parent: null`);
+ * - entries whose metadata cannot be read (Windows keeps `C:\DumpStack.log.tmp`, whose `lstat` fails with `EINVAL`;
+ *   permission-denied children) are skipped by the Hub local env's tolerant reader instead of failing the listing,
+ *   while reader-level failures (missing directory) still surface honestly;
  * - Unknown / offline remote nodes fail fast (`404 not_found` / `409 node_offline`) without waiting or falling back to `local`;
  * - Remote POSIX & Windows (`C:\`, UNC `\\srv\share\`) path normalization, parent calculation, and bounded truncation;
  * - HTTP route dispatch & boundary validation (`GET /api/nodes/:id/dirs`).
  */
 import assert from 'node:assert/strict'
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, opendir, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, parse } from 'node:path'
+import { basename, isAbsolute, join, parse } from 'node:path'
 import { test } from 'node:test'
 import type { DirReader, ExecutionEnv, FileInfo, Result } from '@earendil-works/pi-durable/env'
 import { FileError, err, ok } from '@earendil-works/pi-durable/env'
 import { HelmxError } from '@helmx/protocol'
 import { createEnvFabric, type EnvFabric } from '../src/env/index.js'
+import { createLocalExecutionEnv } from '../src/env/local-host-env.js'
 import { handleApi, type CoreRoutesTarget } from '../src/http/routes.js'
 import { listNodeDirectories } from '../src/runtime/node-manager/dir-browser.js'
 
@@ -88,7 +92,9 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
   )
   assert.equal(defaultListing.path, defaultListing.home)
 
-  // Root path (platform root: '/' on POSIX, 'C:\' on Windows) returns parent: null
+  // Root path (platform root: '/' on POSIX, 'C:\' on Windows) returns parent: null. On Windows the root holds the
+  // system file `DumpStack.log.tmp`, whose lstat fails with EINVAL: the tolerant local reader skips it instead of
+  // failing the whole listing (the regression test below pins that contract on every platform).
   const rootPath = parse(root).root
   const rootListing = await listNodeDirectories(
     { envFabric: fabric, defaultCwd: root, hasNode: () => false },
@@ -132,6 +138,67 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
       (errVal: unknown) => errVal instanceof HelmxError && errVal.code === 'validation_error' && errVal.status === 400,
     )
   }
+})
+
+test('listNodeDirectories (local): entries whose lstat fails (Windows C:\\DumpStack.log.tmp EINVAL, permission denied) are skipped instead of failing the listing', { timeout: 60_000 }, async (t) => {
+  const root = await makeTempDir('helmx-node-dirs-')
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true })
+  }, { timeout: 60_000 })
+
+  const work = join(root, 'work')
+  for (const name of ['dir-a', 'dir-b', 'locked-dir']) {
+    await mkdir(join(work, name), { recursive: true })
+  }
+  await writeFile(join(work, 'DumpStack.log.tmp'), '', 'utf8')
+  await writeFile(join(work, 'notes.txt'), 'hello', 'utf8')
+
+  // The real Hub local env, with directory-scanning I/O failing exactly like the Windows integration host does for
+  // `C:\DumpStack.log.tmp` (EINVAL) and like a restrictive ACL does for a child directory (EACCES). pi-durable's
+  // own reader fails the whole page on the first of these entries, which used to fail browsing `C:\` outright.
+  const errno = (code: string, target: string): NodeJS.ErrnoException =>
+    Object.assign(new Error(`${code}: lstat '${target}'`), { code, path: target })
+  const localEnv = createLocalExecutionEnv({
+    cwd: root,
+    dirScanIo: {
+      opendir,
+      readdir: (target) => readdir(target, { withFileTypes: true }),
+      lstat: async (target) => {
+        if (basename(target) === 'DumpStack.log.tmp') throw errno('EINVAL', target)
+        if (basename(target) === 'locked-dir') throw errno('EACCES', target)
+        return lstat(target)
+      },
+    },
+  })
+  const fabric = makeStubEnvFabric({ env: localEnv })
+
+  const listing = await listNodeDirectories(
+    { envFabric: fabric, defaultCwd: root, hasNode: () => false },
+    'local',
+    { path: work },
+  )
+  assert.equal(listing.path, work)
+  assert.equal(listing.parent, root)
+  assert.equal(listing.truncated, false)
+  assert.deepEqual(
+    listing.entries.map((e) => ({ name: e.name, path: e.path })),
+    [
+      { name: 'dir-a', path: join(work, 'dir-a') },
+      { name: 'dir-b', path: join(work, 'dir-b') },
+    ],
+    'readable directories are all listed (none dropped with the failed page) and unreadable entries are skipped',
+  )
+
+  // Reader-level failures stay honest: a directory that cannot be opened is still `404 not_found`.
+  await assert.rejects(
+    () =>
+      listNodeDirectories(
+        { envFabric: fabric, defaultCwd: root, hasNode: () => false },
+        'local',
+        { path: join(root, 'missing-dir') },
+      ),
+    (errVal: unknown) => errVal instanceof HelmxError && errVal.code === 'not_found' && errVal.status === 404,
+  )
 })
 
 test('listNodeDirectories (remote): unknown 404, offline 409 without local fallback, win32 roots, and truncation', { timeout: 60_000 }, async () => {

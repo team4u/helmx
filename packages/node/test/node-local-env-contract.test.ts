@@ -13,7 +13,10 @@
  * - `exec` exit semantics: normal exit codes pass through, signal kills map to `128 + signo`,
  *   timeout errors follow `timeout:<seconds>`, and pre-aborted signals yield `aborted`;
  * - Spill backpressure: oversized output is preserved in full via `spillPath` (including on
- *   timeout), whereas within-threshold output creates no spill file.
+ *   timeout), whereas within-threshold output creates no spill file;
+ * - Directory enumeration: `listDir` / `openDirReader` skip entries whose metadata cannot be read
+ *   (`EINVAL` on Windows `C:\DumpStack.log.tmp`, `EACCES`) instead of failing the whole listing as the
+ *   SDK reader does, while open failures keep their `FileError` codes and aborts stay `aborted`.
  */
 
 import { test } from 'node:test';
@@ -24,7 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { useTempDir } from '@helmx/test-kit/node';
 
-import { getBashShellConfig, isLegacyWslBashPath, type ShellProbeIo } from '@helmx/env-io';
+import { type DirScanIo, getBashShellConfig, isLegacyWslBashPath, type ShellProbeIo } from '@helmx/env-io';
 import { LineScanner, LocalExecutionEnv, StreamDecoder, getShellConfig, getShellEnv } from '../src/daemon/local-env.js';
 
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -361,6 +364,68 @@ test('LocalExecutionEnv: simulated win32 with only System32\\bash.exe returns sh
   const res = await okEnv.exec('printf ok', { onOutput: (t) => { output += t; } });
   assert.deepEqual(res, { ok: true, value: { exitCode: 0 } });
   assert.equal(output, 'ok');
+});
+
+test('LocalExecutionEnv: listDir/openDirReader skip entries whose lstat fails (EINVAL / EACCES) and still list the rest; open failures and aborts stay mapped', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-local-env-dirs-');
+  await fs.mkdir(path.join(dir, 'alpha'));
+  await fs.mkdir(path.join(dir, 'locked'));
+  await fs.writeFile(path.join(dir, 'DumpStack.log.tmp'), '', 'utf8');
+  const errno = (code: string, target: string): NodeJS.ErrnoException =>
+    Object.assign(new Error(`${code}: lstat '${target}'`), { code, path: target });
+  const dirScanIo: DirScanIo = {
+    opendir: (target) => fs.opendir(target),
+    readdir: (target) => fs.readdir(target, { withFileTypes: true }),
+    lstat: async (target) => {
+      const name = path.basename(target);
+      if (name === 'DumpStack.log.tmp') throw errno('EINVAL', target);
+      if (name === 'locked') throw errno('EACCES', target);
+      return fs.lstat(target);
+    },
+  };
+  const env = new LocalExecutionEnv({ cwd: dir, dirScanIo });
+
+  const listed = await env.listDir(dir);
+  assert.ok(listed.ok);
+  assert.deepEqual(
+    listed.value.map((e) => [e.name, e.kind, e.path]),
+    [['alpha', 'directory', path.join(dir, 'alpha')]],
+    'unreadable entries are skipped and readable ones are listed',
+  );
+
+  const opened = await env.openDirReader(dir);
+  assert.ok(opened.ok);
+  const names: string[] = [];
+  let done = false;
+  while (!done) {
+    const page = await opened.value.next(1);
+    assert.ok(page.ok);
+    names.push(...page.value.entries.map((e) => e.name));
+    done = page.value.done;
+  }
+  await opened.value.close();
+  assert.deepEqual(names, ['alpha']);
+
+  // Only the directory itself can fail the listing, with the SDK error codes preserved.
+  const missing = await env.openDirReader(path.join(dir, 'missing'));
+  assert.ok(!missing.ok);
+  assert.equal(missing.error.code, 'not_found');
+  assert.equal(missing.error.path, path.join(dir, 'missing'));
+  const notDir = await env.listDir(path.join(dir, 'DumpStack.log.tmp'));
+  assert.ok(!notDir.ok);
+  assert.equal(notDir.error.code, 'not_directory');
+
+  const aborted = new AbortController();
+  aborted.abort();
+  const abortedOpen = await env.openDirReader(dir, aborted.signal);
+  assert.ok(!abortedOpen.ok);
+  assert.equal(abortedOpen.error.code, 'aborted');
+  const reopened = await env.openDirReader(dir);
+  assert.ok(reopened.ok);
+  const abortedPage = await reopened.value.next(1, aborted.signal);
+  assert.ok(!abortedPage.ok);
+  assert.equal(abortedPage.error.code, 'aborted');
+  await reopened.value.close();
 });
 
 test('getShellEnv(win32): overriding baseEnv/extraEnv never creates duplicate Path and PATH keys', { timeout: 60_000 }, () => {

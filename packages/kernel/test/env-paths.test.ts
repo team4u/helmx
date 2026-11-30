@@ -10,11 +10,14 @@
  */
 
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
-import { LineScanner, type BinaryReader, type LineScan } from '@earendil-works/pi-durable/env'
+import { LineScanner, type BinaryReader, type DirReader, type FileError, type LineScan, type Result } from '@earendil-works/pi-durable/env'
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { lstat as fsLstat, opendir as fsOpendir, readdir as fsReaddir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, parse } from 'node:path'
+import { basename, join, parse } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -37,7 +40,7 @@ import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import type { EnvFabric } from '../src/env/index.js'
 import { composeExecutionEnv } from '../src/env/scoped-env.js'
 import { createLocalExecutionEnv } from '../src/env/local-host-env.js'
-import type { ShellProbeIo } from '@helmx/env-io'
+import type { DirScanIo, ShellProbeIo } from '@helmx/env-io'
 
 /** Recording ExecutionEnv: captures exact paths and Context passed in, never faking results. */
 interface RecordedCall {
@@ -634,5 +637,105 @@ describe('Windows host env case preservation and Shell probe anti-WSL-hijack', {
     assert.equal(ran.ok, true)
     if (ran.ok) assert.equal(ran.value.exitCode, 0)
     assert.equal(output, 'ok')
+  })
+})
+
+describe('createLocalExecutionEnv directory readers: tolerant scanner, SDK-identical path resolution and errors', { timeout: 60_000 }, () => {
+  /** Drain a reader into sorted `name|path|kind` rows (or the first failure), always closing it. */
+  async function drain(result: Result<DirReader, FileError>): Promise<{ ok: true; value: string[] } | { ok: false; code: string; message: string; path: string | undefined }> {
+    if (!result.ok) return { ok: false, code: result.error.code, message: result.error.message, path: result.error.path }
+    const rows: string[] = []
+    let done = false
+    while (!done) {
+      const page = await result.value.next(256, BACKGROUND_CONTEXT)
+      if (!page.ok) {
+        await result.value.close(BACKGROUND_CONTEXT)
+        return { ok: false, code: page.error.code, message: page.error.message, path: page.error.path }
+      }
+      rows.push(...page.value.entries.map((e) => `${e.name}|${e.path}|${e.kind}`))
+      done = page.value.done
+    }
+    await result.value.close(BACKGROUND_CONTEXT)
+    return { ok: true, value: rows.sort() }
+  }
+
+  it('absolute, relative, ~, ~/ and file:// targets resolve identically to NodeExecutionEnv and failures carry the same FileError', { timeout: 60_000 }, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'helmx-env-paths-dirs-'))
+    t.after(() => {
+      rmSync(root, { recursive: true, force: true })
+    }, { timeout: 60_000 })
+    mkdirSync(join(root, 'child'))
+    mkdirSync(join(root, 'child', 'grandchild'))
+    writeFileSync(join(root, 'file.txt'), 'x')
+
+    const sdk = new NodeExecutionEnv({ cwd: root })
+    const local = createLocalExecutionEnv({ cwd: root })
+    const targets = [
+      root,
+      'child',
+      join('child', 'grandchild'),
+      '~',
+      pathToFileURL(join(root, 'child')).href,
+      'file.txt',
+      join(root, 'missing'),
+      '~/.helmx-env-paths-missing-' + process.pid,
+      'file:///' + 'helmx-env-paths-malformed %',
+    ]
+    for (const target of targets) {
+      const expected = await sdk.listDir(target, BACKGROUND_CONTEXT)
+      const actual = await local.listDir(target, BACKGROUND_CONTEXT)
+      assert.deepEqual(
+        actual,
+        expected,
+        `listDir(${JSON.stringify(target)}) must match the SDK reader (same target path, entries and error code)`,
+      )
+      assert.deepEqual(
+        await drain(await local.openDirReader(target, BACKGROUND_CONTEXT)),
+        await drain(await sdk.openDirReader(target, BACKGROUND_CONTEXT)),
+        `openDirReader(${JSON.stringify(target)}) must match the SDK reader`,
+      )
+    }
+  })
+
+  it('skips entries whose lstat fails (Windows C:\\DumpStack.log.tmp EINVAL, EACCES) while the SDK reader fails the whole listing', { timeout: 60_000 }, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'helmx-env-paths-dirs-'))
+    t.after(() => {
+      rmSync(root, { recursive: true, force: true })
+    }, { timeout: 60_000 })
+    mkdirSync(join(root, 'child'))
+    mkdirSync(join(root, 'locked'))
+    writeFileSync(join(root, 'DumpStack.log.tmp'), '')
+
+    const errno = (code: string, target: string): NodeJS.ErrnoException =>
+      Object.assign(new Error(`${code}: invalid argument, lstat '${target}'`), { code, path: target })
+    const dirScanIo: DirScanIo = {
+      opendir: (target) => fsOpendir(target),
+      readdir: (target) => fsReaddir(target, { withFileTypes: true }),
+      lstat: async (target) => {
+        if (basename(target) === 'DumpStack.log.tmp') throw errno('EINVAL', target)
+        if (basename(target) === 'locked') throw errno('EACCES', target)
+        return fsLstat(target)
+      },
+    }
+    const local = createLocalExecutionEnv({ cwd: root, dirScanIo })
+
+    const listed = await local.listDir(root, BACKGROUND_CONTEXT)
+    assert.ok(listed.ok)
+    assert.deepEqual(listed.value.map((e) => [e.name, e.kind, e.path]), [['child', 'directory', join(root, 'child')]])
+    const rows = await drain(await local.openDirReader(root, BACKGROUND_CONTEXT))
+    assert.ok(rows.ok)
+    assert.deepEqual(rows.value, [`child|${join(root, 'child')}|directory`])
+
+    // Failure codes of the directory itself are still the SDK's.
+    const missing = await local.openDirReader(join(root, 'missing'), BACKGROUND_CONTEXT)
+    assert.ok(!missing.ok)
+    assert.equal(missing.error.code, 'not_found')
+    assert.equal(missing.error.path, join(root, 'missing'))
+    const sdkMissing = await new NodeExecutionEnv({ cwd: root }).openDirReader(join(root, 'missing'), BACKGROUND_CONTEXT)
+    assert.ok(!sdkMissing.ok)
+    assert.deepEqual(
+      { code: missing.error.code, message: missing.error.message, path: missing.error.path },
+      { code: sdkMissing.error.code, message: sdkMissing.error.message, path: sdkMissing.error.path },
+    )
   })
 })

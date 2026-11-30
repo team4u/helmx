@@ -8,6 +8,9 @@
  * - deterministic target-platform path resolution via `resolveTargetPath`;
  * - host shell probing via `@helmx/env-io` (`resolveHostShellConfig`), preventing Windows hosts
  *   from implicitly falling back into WSL;
+ * - tolerant directory enumeration via `@helmx/env-io` (`openDirScanner` / `scanDirectory`): entries whose
+ *   metadata cannot be read (e.g. `EINVAL` on Windows `C:\DumpStack.log.tmp`) are skipped instead of
+ *   failing the whole listing as the SDK reader does;
  * - stripping managed identity/scope variables (`HELMX_TOKEN`, `HELMX_EXECUTION_SCOPE`) and
  *   case-safe Windows env-key normalization (`getShellEnv`).
  */
@@ -25,7 +28,6 @@ import {
   ok as sdkOk,
   toError,
   type BinaryReader as SdkBinaryReader,
-  type DirReader as SdkDirReader,
   type ExecutionErrorCode,
   type FileErrorCode,
   type FileInfo,
@@ -44,8 +46,13 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import {
   atomicWriteFile,
   killProcessTree,
+  openDirScanner,
   resolveHostShellConfig,
+  scanDirectory,
   setEnvEntry,
+  type DirScanFailure,
+  type DirScanIo,
+  type DirScanner,
   type ResolvedShellConfig,
   type ShellProbeIo,
 } from '@helmx/env-io';
@@ -134,9 +141,15 @@ const wrapBinaryReader = (reader: SdkBinaryReader): BinaryReader => ({
   close: () => reader.close(BACKGROUND_CONTEXT),
 });
 
-const wrapDirReader = (reader: SdkDirReader): DirReader => ({
-  next: (maxEntries, signal) => reader.next(maxEntries, toContext(signal)),
-  close: () => reader.close(BACKGROUND_CONTEXT),
+const toFileError = (failure: DirScanFailure): FileError =>
+  new FileError(failure.code, failure.message, failure.path, failure.cause);
+
+const wrapDirScanner = (scanner: DirScanner): DirReader => ({
+  next: async (maxEntries, signal) => {
+    const page = await scanner.next(maxEntries, signal);
+    return page.ok ? ok(page.value) : err(toFileError(page.error));
+  },
+  close: () => scanner.close(),
 });
 
 /** Resolve host shell configuration wrapped as an `ExecutionError` Result. */
@@ -196,6 +209,8 @@ export interface LocalExecutionEnvOptions {
   platform?: string;
   /** Test-only override for host shell probing I/O. */
   shellProbeIo?: ShellProbeIo;
+  /** Test injection hook: override directory scanning I/O (never passed in production). */
+  dirScanIo?: DirScanIo;
 }
 
 export class LocalExecutionEnv {
@@ -206,6 +221,7 @@ export class LocalExecutionEnv {
   readonly #shellEnv?: NodeJS.ProcessEnv;
   readonly #platform: TargetPlatform;
   readonly #shellProbeIo?: ShellProbeIo;
+  readonly #dirScanIo?: DirScanIo;
   readonly #inner: NodeExecutionEnv;
   readonly #activeRunners = new Set<NodeExecutionEnv>();
 
@@ -215,6 +231,7 @@ export class LocalExecutionEnv {
     this.#shellEnv = options.shellEnv;
     this.#platform = targetPlatformOf(options.platform ?? process.platform);
     this.#shellProbeIo = options.shellProbeIo;
+    this.#dirScanIo = options.dirScanIo;
     this.#inner = new NodeExecutionEnv({
       cwd: options.cwd,
       ...(options.shellPath === undefined ? {} : { shellPath: options.shellPath }),
@@ -454,13 +471,16 @@ export class LocalExecutionEnv {
   }
 
   async listDir(path: string, signal?: AbortSignal): Promise<Result<FileInfo[]>> {
-    return this.#withResolvedPath(path, (resolved) => this.#inner.listDir(resolved, toContext(signal)));
+    return this.#withResolvedPath(path, async (resolved) => {
+      const scanned = await scanDirectory(resolved, signal, this.#dirScanIo);
+      return scanned.ok ? ok(scanned.value) : err(toFileError(scanned.error));
+    });
   }
 
   async openDirReader(path: string, signal?: AbortSignal): Promise<Result<DirReader>> {
     return this.#withResolvedPath(path, async (resolved) => {
-      const result = await this.#inner.openDirReader(resolved, toContext(signal));
-      return result.ok ? ok(wrapDirReader(result.value)) : result;
+      const opened = await openDirScanner(resolved, signal, this.#dirScanIo);
+      return opened.ok ? ok(wrapDirScanner(opened.value)) : err(toFileError(opened.error));
     });
   }
 
