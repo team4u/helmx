@@ -394,10 +394,7 @@ export function NodeDetailDrawer({
   const memUsage = health ? formatUsage(health.memFreeBytes, health.memTotalBytes, t) : null
   const diskUsage = health ? formatUsage(health.diskFreeBytes, health.diskTotalBytes, t) : null
   const uptime = formatUptime(health?.uptimeSec ?? node?.uptimeSec)
-  const tools =
-    Array.isArray(node?.tools) && node.tools.length > 0
-      ? node.tools
-      : ['bash', 'read', 'write', 'edit']
+  const tools = Array.isArray(node?.tools) ? node.tools : []
 
   return (
     <DetailDrawer
@@ -819,17 +816,21 @@ export function NodeDetailDrawer({
               title={<NodeSectionTitle icon="wrench" label={t('nodes.drawer.toolsSection')} />}
             >
               <Stack direction="horizontal" gap="xs" align="center" wrap>
-                {tools.map((tool) => (
-                  <Badge
-                    key={tool}
-                    tone="neutral"
-                    mono
-                    icon="terminal"
-                    title={t('nodes.drawer.toolTitle', { tool })}
-                  >
-                    {tool}
-                  </Badge>
-                ))}
+                {tools.length > 0 ? (
+                  tools.map((tool) => (
+                    <Badge
+                      key={tool}
+                      tone="neutral"
+                      mono
+                      icon="terminal"
+                      title={t('nodes.drawer.toolTitle', { tool })}
+                    >
+                      {tool}
+                    </Badge>
+                  ))
+                ) : (
+                  <span className="text-subtle">{t('nodes.toolsUnreported')}</span>
+                )}
               </Stack>
             </Card>
           )}

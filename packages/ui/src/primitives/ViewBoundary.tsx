@@ -10,21 +10,25 @@ export interface ViewBoundaryProps {
 }
 
 /** A render failure stays inside its extension view and can be retried. */
-class RenderBoundary extends Component<ViewBoundaryProps & { translate: LocaleTranslator }, { message: string | null }> {
-  state: { message: string | null } = { message: null }
+class RenderBoundary extends Component<ViewBoundaryProps & { translate: LocaleTranslator }, { hasError: boolean; message: string }> {
+  state: { hasError: boolean; message: string } = { hasError: false, message: '' }
   static getDerivedStateFromError(error: unknown) {
-    return { message: error instanceof Error ? error.message : String(error) }
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : String(error),
+    }
   }
   render() {
-    if (!this.state.message) return this.props.children
+    if (!this.state.hasError) return this.props.children
     const t = this.props.translate
     const label = this.props.label ?? t(uiCopy.view)
+    const detail = this.state.message.trim() === '' ? t(uiCopy.unknownRenderError) : this.state.message
     return <div className="callout callout-error" role="alert">
       <HelmxIcon name="alert-triangle" />
       <div>
         <strong>{t({ en: `${label} failed to render`, 'zh-CN': `${label}渲染失败` })}</strong>
-        <p className="selectable">{this.state.message}</p>
-        <button className="btn btn-sm" onClick={() => this.setState({ message: null })}>{t(uiCopy.renderAgain)}</button>
+        <p className="selectable">{detail}</p>
+        <button className="btn btn-sm" onClick={() => this.setState({ hasError: false, message: '' })}>{t(uiCopy.renderAgain)}</button>
       </div>
     </div>
   }

@@ -44,6 +44,8 @@
  * 本模块只导出 hook 与纯类型（无组件），保持 .ts Fast Refresh 约定。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useHasOpenOverlay } from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import { collectDrawerConversationIds } from '../lib/drawer-stack-model.js'
 import { useActiveModal, useAuthConnection, useDrawerStack, useLocationTargets, useStoreActions } from '../lib/store-context.js'
 import {
@@ -147,9 +149,13 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
     composerSummary.hasUnscopedDirty ||
     composerSummary.conversationIds.some((id) => visibleConversationIds.has(id))
   const hasForegroundStandbyDirty = standbyDirtyKeys.some((key) => visibleStandbyKeys.has(key))
+  const hasOpenOverlay = useHasOpenOverlay()
+  const { t } = useWebLocale()
+  const tRef = useRef(t)
+  tRef.current = t
   const draftDirty = composerSummary.anyDirty || standbyDirtyKeys.length > 0
-  // 弹窗/抽屉现场：任意 activeModal 或打开中的抽屉栈都挂起自动刷新，理由见文件头。
-  const modalOpen = activeModal !== null || drawerStack.length > 0
+  // 弹窗/抽屉现场：任意 activeModal、抽屉栈或 @helmx/ui 浮层（DetailDrawer/Dialog/AlertDialog）都挂起自动刷新。
+  const modalOpen = activeModal !== null || drawerStack.length > 0 || hasOpenOverlay
   // 焦点输入保护：仅当聚焦在可见、非托管的可编辑文本框内且相对聚焦初值确实发生了修改
   // （或正处于 IME 组合输入态）时才置脏；卸载/隐藏时自动自愈，空框聚焦不误拦。
   const focusBaselineRef = useRef<WeakMap<Element, string>>(new WeakMap())
@@ -333,8 +339,8 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
           pushNoticeRef.current({
             type: 'notification',
             level: 'warning',
-            title: 'Failed to load view module',
-            body: 'Network connection interrupted while loading a view. Retry when ready; your current session was preserved.',
+            title: tRef.current('shell.version.preloadErrorTitle'),
+            body: tRef.current('shell.version.preloadErrorBody'),
           })
         }
         settle()

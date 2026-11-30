@@ -428,7 +428,7 @@ export function ComposerInputShell({
                     icon={<HelmxIcon name="plus" size={18} />}
                     variant="ghost"
                     size="sm"
-                    className="composer-icon-button composer-plus-trigger"
+                    className="composer-plus-trigger"
                     aria-label={t('composer.plusMenu.aria')}
                     title={t('composer.plusMenu.title', { shortcut: COMPOSER_SHORTCUTS.togglePlusMenu })}
                     disabled={plusMenuDisabled}

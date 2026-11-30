@@ -129,7 +129,13 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
     ) : queuedCollapse !== undefined ? (
       <div id={collapseBodyId}>{markdownBody}</div>
     ) : canClampSettled ? (
-      <div id={clampBodyId} className={`msg-human-body-wrap${isClamped ? ' msg-human-body-clamped' : ''}`}>
+      <div
+        id={clampBodyId}
+        className={`msg-human-body-wrap${isClamped ? ' msg-human-body-clamped' : ''}`}
+        onFocusCapture={() => {
+          if (isClamped) setClampExpanded(true)
+        }}
+      >
         {markdownBody}
       </div>
     ) : (

@@ -100,6 +100,11 @@ export type {
   DialogCloseProps,
   DialogTriggerProps,
 } from './primitives/Dialog.js'
+export {
+  subscribeOverlayStack,
+  getOpenOverlayCount,
+  useHasOpenOverlay,
+} from './primitives/overlay-stack.js'
 export { ModalDialog } from './primitives/ModalDialog.js'
 export type { ModalDialogProps, ModalDialogSize } from './primitives/ModalDialog.js'
 export {

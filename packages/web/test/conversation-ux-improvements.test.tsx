@@ -936,4 +936,110 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.equal((sendBtns[0] as HTMLButtonElement).disabled, false)
     assert.equal((sendBtns[1] as HTMLButtonElement).disabled, false)
   })
+
+  it('P2-3：折叠长人类消息保留可见预览区非 inert，并在内部可聚焦控件聚焦时自动展开', { timeout: 60_000 }, async () => {
+    const conv = makeConversation()
+    const clampedWithLink: HumanInputItem = {
+      kind: 'human',
+      key: 'h-focus',
+      entryId: '30',
+      text: `${'a'.repeat(920)}\n\n[Open Link](https://example.com/docs)`,
+      origin: 'human',
+      fallback: false,
+    }
+    const { host } = await mountWithStore(
+      e(TimelineHumanMessage, {
+        item: clampedWithLink,
+        conversation: conv,
+        onRequestEdit: () => {},
+        onForkFromHere: async () => {},
+        onWithdrawQueuedEdit: async () => {},
+      }),
+    )
+    const bodyWrap = host.querySelector<HTMLElement>('.msg-human-body-wrap')
+    const clampBtn = host.querySelector<HTMLButtonElement>('.msg-human-clamp-btn')
+    const link = host.querySelector<HTMLAnchorElement>('.msg-human-body-wrap a')
+    assert.ok(bodyWrap !== null && clampBtn !== null && link !== null)
+    assert.ok(bodyWrap.classList.contains('msg-human-body-clamped'))
+    assert.equal(bodyWrap.hasAttribute('inert'), false, '可见预览区不得加 inert')
+    assert.equal(clampBtn.getAttribute('aria-expanded'), 'false')
+
+    await act(async () => {
+      link.focus()
+      await flushMicrotasks()
+    })
+    assert.equal(clampBtn.getAttribute('aria-expanded'), 'true', '内部链接获得焦点时应自动展开')
+    assert.equal(bodyWrap.classList.contains('msg-human-body-clamped'), false)
+  })
+
+  it('P3-1：Composer + 触发器回归 IconButton size="sm" 共享 28px 档位且保留 .composer-plus-trigger', { timeout: 60_000 }, async () => {
+    const { host } = await mountWithStore(
+      e(ComposerInputShell, {
+        attachments: [],
+        shortcuts: { panel: 'primary', active: true },
+        draft: {
+          textareaRef: React.createRef<HTMLTextAreaElement | null>(),
+          ariaLabel: 'Draft',
+          value: '',
+          placeholder: 'Type…',
+          onTextChange: () => {},
+          onKeyUp: () => {},
+          onClick: () => {},
+          onKeyDown: () => {},
+          onPaste: () => {},
+        },
+        dnd: {
+          dragging: false,
+          onDragEnter: () => {},
+          onDragOver: () => {},
+          onDragLeave: () => {},
+          onDrop: () => {},
+        },
+        plusMenu: {
+          fileInputRef: React.createRef<HTMLInputElement | null>(),
+          uploadButtonLabel: 'Upload',
+          onOpenFilePicker: () => {},
+          onFileInputChange: () => {},
+          renderSlot: () => null,
+        },
+        completions: {
+          slashOpen: false,
+          popoverQuery: '',
+          slashMenuItems: [],
+          onPickSlash: () => {},
+          onCloseSlash: () => {},
+          completionOpen: false,
+          completionTrigger: '@',
+          completionSnapshot: {
+            hasSources: false,
+            items: [],
+            total: 0,
+            truncated: false,
+            loading: false,
+            errors: [],
+          },
+          onPickCompletion: () => {},
+          onCloseCompletion: () => {},
+        },
+        slots: {
+          modelPicker: e('span', null, 'model'),
+          sendControls: e(ComposerSendControls, {
+            working: false,
+            editingEntryId: null,
+            sending: false,
+            uploading: 0,
+            envBlocker: { blocked: false, reason: null },
+            text: '',
+            hasAttachments: false,
+            send: async () => {},
+            abortTurn: async () => {},
+          }),
+        },
+      }),
+    )
+    const plusBtn = host.querySelector<HTMLButtonElement>('button.composer-plus-trigger')
+    assert.ok(plusBtn !== null)
+    assert.equal(plusBtn.classList.contains('composer-icon-button'), false, '不再携带旧 26px 覆写类')
+    assert.equal(plusBtn.classList.contains('btn-icon-sm'), true, '使用共享 IconButton size="sm" 28px 档位')
+  })
 })

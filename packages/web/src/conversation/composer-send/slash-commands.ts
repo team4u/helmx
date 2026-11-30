@@ -43,8 +43,9 @@ export interface ComposerSlashCommands {
    * without stripping any draft token; stable identity. */
   readonly runPluginCommandDirect: (cmd: QualifiedCommand) => void
   /** Session management command (/new, /clear, /compact). Returns true when the payload was
-   * consumed as a command. Plain function on purpose: `send` lists it as a dependency. */
-  readonly runSlashCommand: (raw: string) => boolean
+   * consumed as a command. Async for /clear and /compact; protected by commandPendingRef and
+   * rolls back untouched draft on failure (rethrows when strict === true). */
+  readonly runSlashCommand: (raw: string, strict?: boolean) => Promise<boolean>
 }
 
 export function useComposerSlashCommands(
@@ -166,14 +167,74 @@ export function useComposerSlashCommands(
   const runPluginCommand = useStableCallback(runPluginCommandImpl)
   const runPluginCommandDirect = useStableCallback(runPluginCommandDirectImpl)
 
-  const runSlashCommand = (raw: string): boolean => {
+  const runSessionCommand = async (
+    strict: boolean,
+    operation: () => Promise<unknown>,
+    successTitleKey: 'composer.compaction.resetDone' | 'composer.compaction.submitted',
+    failureTitleKey: 'composer.compaction.resetFailed' | 'composer.compaction.failed',
+  ): Promise<boolean> => {
+    if (commandPendingRef.current) {
+      if (strict) throw new Error(t('composer.send.busyOrEmpty'))
+      return true
+    }
+    const targetConversationId = conversation.id
+    const gen = ++commandGenRef.current
+    const before = liveDraftRef.current
+    const currentTarget = before.targetEntryId
+    const expectedAfterClear = draftVersionOf('', currentTarget, attachments)
+    commandPendingRef.current = true
+    if (isActiveMountedConversation(targetConversationId)) {
+      setText('')
+      syncLiveDraft('', currentTarget, attachments)
+      publishHiddenDirty()
+    }
+    try {
+      await operation()
+      if (isActiveMountedConversation(targetConversationId)) {
+        pushNotice({
+          type: 'notification',
+          level: 'info',
+          title: t(successTitleKey),
+          target: { kind: 'conversation', conversationId: targetConversationId },
+        })
+      }
+      return true
+    } catch (err) {
+      if (
+        isActiveMountedConversation(targetConversationId) &&
+        gen === commandGenRef.current &&
+        shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)
+      ) {
+        setText(before.text)
+        syncLiveDraft(before.text, currentTarget, attachments)
+      }
+      notifyErrorFor(targetConversationId, t(failureTitleKey), err)
+      if (strict) throw err
+      return true
+    } finally {
+      if (gen === commandGenRef.current) {
+        commandPendingRef.current = false
+      }
+      if (isActiveConversation(targetConversationId)) {
+        publishHiddenDirty()
+      }
+    }
+  }
+
+  const runSlashCommand = async (raw: string, strict = false): Promise<boolean> => {
     const cmd = raw.trim()
     if (cmd === '/new') {
+      if (commandPendingRef.current) {
+        if (strict) throw new Error(t('composer.send.busyOrEmpty'))
+        return true
+      }
       // /new is the new-topic entry: navigate to this agent's standby pane
       // (the conversation is only created on first send) without resetting the
       // original one; when no callback is provided (a non-conversation host),
       // notify explicitly — never guess a target or harm the original
       // conversation.
+      setText('')
+      syncLiveDraft('', liveDraftRef.current.targetEntryId, attachments)
       if (onNewThread !== undefined) {
         onNewThread()
       } else {
@@ -188,27 +249,18 @@ export function useComposerSlashCommands(
     }
     if (cmd === '/clear') {
       const targetConversationId = conversation.id
-      void conversationsApi
-        .reset(targetConversationId)
-        .then(() => {
-          if (!isActiveMountedConversation(targetConversationId)) return
-          pushNotice({
-            type: 'notification',
-            level: 'info',
-            title: t('composer.compaction.resetDone'),
-            target: { kind: 'conversation', conversationId: targetConversationId },
-          })
-        })
-        .catch((err: unknown) => {
-          if (isActiveMountedConversation(targetConversationId)) {
-            notifyErrorFor(targetConversationId, t('composer.compaction.resetFailed'), err)
-          }
-        })
-      return true
+      return runSessionCommand(
+        strict,
+        () => conversationsApi.reset(targetConversationId),
+        'composer.compaction.resetDone',
+        'composer.compaction.resetFailed',
+      )
     }
     const compactCmd = parseCompactSlashCommand(cmd)
     if (compactCmd !== null) {
       if (conversation.contextUsage?.compacting === true) {
+        setText('')
+        syncLiveDraft('', liveDraftRef.current.targetEntryId, attachments)
         pushNotice({
           type: 'notification',
           level: 'info',
@@ -218,23 +270,12 @@ export function useComposerSlashCommands(
         return true
       }
       const targetConversationId = conversation.id
-      void conversationsApi
-        .compact(targetConversationId, compactCmd.instructions)
-        .then(() => {
-          if (!isActiveMountedConversation(targetConversationId)) return
-          pushNotice({
-            type: 'notification',
-            level: 'info',
-            title: t('composer.compaction.submitted'),
-            target: { kind: 'conversation', conversationId: targetConversationId },
-          })
-        })
-        .catch((err: unknown) => {
-          if (isActiveMountedConversation(targetConversationId)) {
-            notifyErrorFor(targetConversationId, t('composer.compaction.failed'), err)
-          }
-        })
-      return true
+      return runSessionCommand(
+        strict,
+        () => conversationsApi.compact(targetConversationId, compactCmd.instructions),
+        'composer.compaction.submitted',
+        'composer.compaction.failed',
+      )
     }
     return false
   }

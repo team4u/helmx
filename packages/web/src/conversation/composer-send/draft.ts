@@ -11,17 +11,29 @@ import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { focusWithCaret } from '../composer-controller.js'
 import {
   attachmentsOfEditTarget,
+  draftVersionOf,
   isHistoricalEdit,
+  sameDraftVersion,
   type PendingAttachment,
 } from '../composer-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
 import type { ComposerSendCore } from './core.js'
+import {
+  clearRecoverableDraft,
+  consumeRecoverableDraft,
+  getRecoverableDraft,
+  useRecoverableDraft,
+  type RecoverableComposerDraft,
+} from './recoverable-draft.js'
 import type { ComposerPrefill, ComposerSendInput } from './types.js'
 
 export interface ComposerDraft {
   readonly text: string
   readonly attachments: PendingAttachment[]
   readonly editingEntryId: number | null
+  readonly recoverableDraft: RecoverableComposerDraft | null
+  readonly restoreRecoverableDraft: () => void
+  readonly dismissRecoverableDraft: () => void
   /** Replace the whole draft text (advances the live draft version like user
    * typing; anchor/attachments untouched). */
   readonly setDraftState: (next: string) => void
@@ -69,20 +81,57 @@ export function useComposerDraft(
   const lastPrefillRef = useRef<ComposerPrefill | null>(null)
   const lastPrefillTickRef = useRef<number | null>(null)
   const prevConversationIdRef = useRef(conversation.id)
+  const recoverableDraft = useRecoverableDraft(conversation.id)
 
   // Leaving history-edit mode only when the conversation actually switches
   // (<Activity> wake re-runs effects for the same conversation.id and must
   // preserve any in-progress history edit). In-flight command bookkeeping of
   // the previous conversation is retired with it.
+  // Also auto-restores any recoverable draft saved while this Composer was
+  // unmounted or pointed elsewhere when the current draft is clean.
   useEffect(() => {
-    if (prevConversationIdRef.current === conversation.id) return
-    prevConversationIdRef.current = conversation.id
-    lastPrefillRef.current = null
-    lastPrefillTickRef.current = null
-    commandGenRef.current += 1
-    commandPendingRef.current = false
-    setEditingEntryId(null)
-    setRunningCommand(null)
+    const switched = prevConversationIdRef.current !== conversation.id
+    if (switched) {
+      prevConversationIdRef.current = conversation.id
+      lastPrefillRef.current = null
+      lastPrefillTickRef.current = null
+      commandGenRef.current += 1
+      commandPendingRef.current = false
+      setText('')
+      setAttachments([])
+      setEditingEntryId(null)
+      setRunningCommand(null)
+      syncLiveDraft('', null, [])
+    }
+    const pending = getRecoverableDraft(conversation.id)
+    if (pending === null) return
+    const live = liveDraftRef.current
+    if (
+      !switched &&
+      sameDraftVersion(
+        live,
+        draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments),
+      )
+    ) {
+      clearRecoverableDraft(conversation.id)
+      return
+    }
+    const effectiveTarget = switched ? null : live.targetEntryId
+    const isClean =
+      (switched ||
+        (live.text === '' && effectiveTarget === null && live.attachments.length === 0)) &&
+      !sendingRef.current &&
+      uploadingRef.current === 0 &&
+      !commandPendingRef.current
+    if (!isClean) return
+    const consumed = consumeRecoverableDraft(conversation.id)
+    if (consumed === null) return
+    const nextEditing = consumed.entryId ?? null
+    const nextAttachments = [...consumed.attachments]
+    setText(consumed.text)
+    setEditingEntryId(nextEditing)
+    setAttachments(nextAttachments)
+    syncLiveDraft(consumed.text, nextEditing, nextAttachments)
   }, [conversation.id])
 
   // Prefill (edit and resend): any prefill reference change triggers it, and
@@ -175,10 +224,31 @@ export function useComposerDraft(
 
   const readLiveDraft = useCallback((): string => liveDraftRef.current.text, [])
 
+  const restoreRecoverableDraft = useCallback((): void => {
+    const consumed = consumeRecoverableDraft(conversation.id)
+    if (consumed === null) return
+    const nextEditing = consumed.entryId ?? null
+    const nextAttachments = [...consumed.attachments]
+    setText(consumed.text)
+    setEditingEntryId(nextEditing)
+    setAttachments(nextAttachments)
+    syncLiveDraft(consumed.text, nextEditing, nextAttachments)
+    requestAnimationFrame(() => {
+      if (mountedRef.current) textareaRef.current?.focus()
+    })
+  }, [conversation.id, syncLiveDraft, textareaRef])
+
+  const dismissRecoverableDraft = useCallback((): void => {
+    clearRecoverableDraft(conversation.id)
+  }, [conversation.id])
+
   return {
     text,
     attachments,
     editingEntryId,
+    recoverableDraft,
+    restoreRecoverableDraft,
+    dismissRecoverableDraft,
     setDraftState,
     insertTextState,
     removeAttachment,

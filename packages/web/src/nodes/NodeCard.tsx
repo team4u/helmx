@@ -40,10 +40,7 @@ export function NodeCard({
     ? (node.version.startsWith('v') ? node.version : `v${node.version}`)
     : null
   const uptime = formatUptime(node.health?.uptimeSec ?? node.uptimeSec)
-  const tools =
-    Array.isArray(node.tools) && node.tools.length > 0
-      ? node.tools
-      : ['bash', 'read', 'write', 'edit']
+  const tools = Array.isArray(node.tools) ? node.tools : []
 
   const hasRuntimeMeta = platformArch !== '--' || Boolean(node.hostname) || uptime !== '--'
 
@@ -104,19 +101,25 @@ export function NodeCard({
     >
       {/* Body: registered tool capability badges */}
       <Stack direction="horizontal" gap="xs" align="center" wrap>
-        {tools.slice(0, 4).map((tool) => (
-          <Badge key={tool} tone="neutral" mono icon="terminal" title={t('nodes.cardToolTitle', { tool })}>
-            {tool}
-          </Badge>
-        ))}
-        {tools.length > 4 && (
-          <Badge
-            tone="neutral"
-            className="tabular-nums"
-            title={t('nodes.moreTools', { count: tools.length - 4 })}
-          >
-            +{tools.length - 4}
-          </Badge>
+        {tools.length > 0 ? (
+          <>
+            {tools.slice(0, 4).map((tool) => (
+              <Badge key={tool} tone="neutral" mono icon="terminal" title={t('nodes.cardToolTitle', { tool })}>
+                {tool}
+              </Badge>
+            ))}
+            {tools.length > 4 && (
+              <Badge
+                tone="neutral"
+                className="tabular-nums"
+                title={t('nodes.moreTools', { count: tools.length - 4 })}
+              >
+                +{tools.length - 4}
+              </Badge>
+            )}
+          </>
+        ) : (
+          <span className="text-subtle">{t('nodes.toolsUnreported')}</span>
         )}
       </Stack>
     </SelectCard>

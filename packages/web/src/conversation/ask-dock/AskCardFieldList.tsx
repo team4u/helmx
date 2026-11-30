@@ -1,6 +1,7 @@
 import { Field, Stack } from '@helmx/ui'
 import { resolveLocalizedText, type AskAnswers, type AskKind, type AskSpec } from '@helmx/protocol/browser'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
+import { isSingleRequiredConfirm } from '../ask-dock-model.js'
 import { AskFieldInput, type FocusChoiceOptionRequest } from '../AskDockFields.js'
 import type { AskSubmitting } from './use-ask-card-submission.js'
 
@@ -15,6 +16,7 @@ export function AskCardFieldList({
   promoteLabelToHeader,
   safeActiveStep,
   submitting,
+  submitLocked = false,
   answers,
   optionFocusReqs,
   customFocusSignals,
@@ -31,6 +33,7 @@ export function AskCardFieldList({
   promoteLabelToHeader: boolean
   safeActiveStep: number
   submitting: AskSubmitting
+  submitLocked?: boolean
   answers: AskAnswers
   optionFocusReqs: Readonly<Record<string, FocusChoiceOptionRequest>>
   customFocusSignals: Readonly<Record<string, number>>
@@ -64,7 +67,7 @@ export function AskCardFieldList({
             thinkingLevelValue={typeof rawThinking === 'string' ? rawThinking : undefined}
             focusCustomSignal={customFocusSignals[field.name] ?? 0}
             focusOptionReq={optionFocusReqs[field.name]}
-            disabled={submitting !== null}
+            disabled={submitting !== null || (submitLocked && isSingleRequiredConfirm(ask))}
             onPatchAnswers={(patch, meta) => applyFieldPatch(index, patch, meta)}
             onSingleOptionEnter={(optValue) => submitSingleOption(index, field.name, optValue)}
             onEnterNextOrSubmit={() => enterNextOrSubmit(index)}

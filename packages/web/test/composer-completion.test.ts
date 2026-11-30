@@ -30,6 +30,7 @@ import { conversationsApi } from '../src/lib/api.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import type { ArtifactMetadata } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
+import { CommandPopover } from '../src/conversation/CommandPopover.js'
 import {
   COMPLETION_VISIBLE_LIMIT,
   buildCompletionActionCall,
@@ -635,5 +636,58 @@ test('CSS 回归：Radix Popper wrapper 是 0×0 的 fixed 盒，命令/补全�
     wrapper.remove()
     expectedMaxWidth.remove()
     style.remove()
+  }
+})
+
+test('P3-2：CommandPopover 在 anchorRef.current 为空时不渲染内容且不拦截捕获阶段键盘事件', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const picked: string[] = []
+  let closed = 0
+  const emptyAnchorRef = { current: null as HTMLElement | null }
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          HostStoreProviders,
+          { value: makeTestStore() },
+          React.createElement(CommandPopover, {
+            query: '',
+            onPick: (apply) => picked.push(apply),
+            onClose: () => {
+              closed += 1
+            },
+            anchorRef: emptyAnchorRef,
+          }),
+        ),
+      )
+    })
+    assert.equal(host.innerHTML, '', '无锚点时不渲染内联回退浮层')
+    assert.ok(document.body.querySelector('.composer-popover') === null)
+
+    let windowArrowReached = false
+    const observer = (ev: KeyboardEvent) => {
+      if (ev.key === 'ArrowDown') windowArrowReached = true
+    }
+    window.addEventListener('keydown', observer)
+    try {
+      const ev = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+      window.dispatchEvent(ev)
+      assert.equal(ev.defaultPrevented, false, '无锚点时不阻止键盘事件默认行为')
+      assert.equal(windowArrowReached, true, '无锚点时不阻断键盘事件继续传递')
+      const enterEv = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      window.dispatchEvent(enterEv)
+      assert.equal(enterEv.defaultPrevented, false)
+    } finally {
+      window.removeEventListener('keydown', observer)
+    }
+    assert.deepEqual(picked, [])
+    assert.equal(closed, 0)
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
   }
 })

@@ -407,7 +407,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
 }
 
 @media (pointer: coarse) {
-  .composer-icon-button { min-width: 34px; min-height: 34px; }
+  .composer-plus-trigger { min-width: 34px; min-height: 34px; }
   .trace-io-toggle { min-width: 32px; min-height: 32px; width: 32px; padding-left: 8px; opacity: 0.65; }
   .conversation-outline-item { min-height: 38px; padding: 6px 10px; }
   .conversation-outline-heading,

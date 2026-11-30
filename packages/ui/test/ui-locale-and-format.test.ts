@@ -234,6 +234,58 @@ test('ViewBoundary translates its retry UI while preserving the original diagnos
   }
 })
 
+test('ViewBoundary renders localized fallback instead of leaking broken subtree on empty error message', { timeout: 60_000 }, () => {
+  let currentLocale: HelmxLocale = 'en'
+  const listeners = new Set<() => void>()
+  const setLocale = (next: HelmxLocale) => {
+    currentLocale = next
+    for (const l of listeners) l()
+  }
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }
+
+  let failing = true
+  function EmptyErrorContent(): React.ReactNode {
+    if (failing) throw new Error()
+    return e('span', null, 'recovered content')
+  }
+  const previousConsoleError = console.error
+  let mounted: ReturnType<typeof mount> | undefined
+  try {
+    console.error = () => {}
+    mounted = mount(
+      e(
+        HelmxUi.UiLocaleProvider,
+        { subscribe, getLocale: () => currentLocale },
+        e(HelmxUi.ViewBoundary, { label: 'Plugin', children: e(EmptyErrorContent) }),
+      ),
+    )
+    const { host } = mounted
+    assert.ok(host.querySelector('[role="alert"]') !== null)
+    assert.equal(host.querySelector('strong')?.textContent, 'Plugin failed to render')
+    assert.equal(host.querySelector('p')?.textContent, 'Unexpected render error')
+    act(() => setLocale('zh-CN'))
+    assert.equal(host.querySelector('strong')?.textContent, 'Plugin渲染失败')
+    assert.equal(host.querySelector('p')?.textContent, '发生未知渲染错误')
+    const retry = host.querySelector<HTMLButtonElement>('button')
+    assert.ok(retry !== null)
+    failing = false
+    act(() => retry.click())
+    assert.ok(host.querySelector('[role="alert"]') === null)
+    assert.equal(host.textContent, 'recovered content')
+  } finally {
+    if (mounted) {
+      act(() => mounted!.root.unmount())
+      mounted.host.remove()
+    }
+    console.error = previousConsoleError
+  }
+})
+
 test('timing & byte formatters and resolveConversationTiming contract', { timeout: 60_000 }, () => {
   for (const name of ['formatTime', 'formatCompactTimestamp', 'formatDurationMs', 'formatStopwatchMs', 'formatOffsetMs', 'resolveConversationTiming', 'formatBytes'] as const) {
     assert.ok(

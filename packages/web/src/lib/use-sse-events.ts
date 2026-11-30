@@ -5,6 +5,7 @@
 import { useEffect } from 'react'
 import type {
   ArtifactMetadata,
+  ConversationLive,
   ConversationSummary,
   HelmxEvent,
   HelmxEventFrame,
@@ -14,12 +15,12 @@ import type {
   HelmxTransientLiveFrame,
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
-import { getStoredToken } from './api.js'
+import { captureAuthTokenSnapshot, isCurrentAuthSnapshot } from './api.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import {
   applyEventFrame,
-  applyResumedFrame,
+  applyResumedConversationLives,
   applySnapshot,
   applyTransientLiveDeltaFrame,
   applyTransientLiveFrame,
@@ -27,6 +28,7 @@ import {
   isConfigOnlyPluginChange,
   isPluginSummaryActive,
   omitPluginDocLoadErrors,
+  parseResumedConversationLives,
   readSseChunkWithDeadline,
   sameClientHashes,
   SseParser,
@@ -58,6 +60,7 @@ interface StreamSessionState {
   mode: 'fresh' | 'resumed' | null
   resumedHeadSeq: number
   liveAnnounced: boolean
+  pendingResumedLives: Record<number, ConversationLive> | null
 }
 
 interface FrameHandlerContext {
@@ -272,7 +275,17 @@ function handleResumedFrame(payload: unknown, ctx: FrameHandlerContext): void {
   }
   ctx.streamState.mode = 'resumed'
   ctx.streamState.resumedHeadSeq = resumed.headSeq
-  store.updateLive((state) => applyResumedFrame(state, resumed))
+  const parsedLives = parseResumedConversationLives(resumed)
+  if (parsedLives !== null) {
+    if (store.getLiveState().seq >= resumed.headSeq) {
+      ctx.streamState.pendingResumedLives = null
+      store.updateLive((state) => applyResumedConversationLives(state, parsedLives))
+    } else {
+      ctx.streamState.pendingResumedLives = parsedLives
+    }
+  } else {
+    ctx.streamState.pendingResumedLives = null
+  }
   if (typeof resumed.serverTime === 'number' && Number.isFinite(resumed.serverTime) && resumed.serverTime > 0) {
     observeServerEpoch(resumed.serverTime)
   }
@@ -447,6 +460,11 @@ function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
     store.sseCursor = { bootId: applied.bootId, seq: nextSeq }
   }
   if (ctx.streamState.mode === 'resumed' && nextSeq >= ctx.streamState.resumedHeadSeq) {
+    const pendingLives = ctx.streamState.pendingResumedLives
+    if (pendingLives !== null) {
+      ctx.streamState.pendingResumedLives = null
+      store.updateLive((state) => applyResumedConversationLives(state, pendingLives))
+    }
     ctx.announceLive()
   }
   if (frame.seq <= oldSeq) return
@@ -491,16 +509,22 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
       controller = new AbortController()
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
       try {
-        const token = getStoredToken()
+        const auth = captureAuthTokenSnapshot()
         const cursor = store.sseCursor
         const eventsUrl = buildSseEventsUrl(cursor)
         const response = await fetch(eventsUrl, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          headers: auth.token ? { Authorization: `Bearer ${auth.token}` } : {},
           signal: controller.signal,
         })
         if (response.status === 401) {
-          logout()
-          return
+          void response.body?.cancel().catch(() => {})
+          if (!active) return
+          if (isCurrentAuthSnapshot(auth)) {
+            logout()
+            return
+          }
+          immediateReconnect = true
+          throw new Error('Auth token changed; reconnecting live stream')
         }
         if (cursor !== null && response.status === 400) {
           store.sseCursor = null
@@ -508,7 +532,12 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
         }
         if (!response.ok || !response.body) throw new Error(`Live connection failed (HTTP ${response.status})`)
 
-        const streamState: StreamSessionState = { mode: null, resumedHeadSeq: 0, liveAnnounced: false }
+        const streamState: StreamSessionState = {
+          mode: null,
+          resumedHeadSeq: 0,
+          liveAnnounced: false,
+          pendingResumedLives: null,
+        }
         const announceLive = (): void => {
           if (streamState.liveAnnounced) return
           streamState.liveAnnounced = true

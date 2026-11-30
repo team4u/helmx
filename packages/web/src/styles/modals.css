@@ -128,6 +128,13 @@
   align-items: baseline;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+}
+
+.omnibox-row-title-line .nav-item-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .omnibox-breadcrumb {
@@ -136,7 +143,8 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 1;
+  flex: 1 999 0%;
+  min-width: 0;
 }
 
 .omnibox-subtitle {

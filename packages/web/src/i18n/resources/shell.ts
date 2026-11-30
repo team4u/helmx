@@ -510,4 +510,12 @@ export const shellMessages = {
     en: 'Cannot connect to the Helmx kernel: {error}',
     'zh-CN': '无法连接 Helmx 内核：{error}',
   },
+  'shell.version.preloadErrorTitle': {
+    en: 'Failed to load view module',
+    'zh-CN': '视图模块加载失败',
+  },
+  'shell.version.preloadErrorBody': {
+    en: 'Network connection interrupted while loading a view. Retry when ready; your current session was preserved.',
+    'zh-CN': '加载视图时网络连接中断，就绪后可重试；当前会话已保留。',
+  },
 } satisfies MessageTable

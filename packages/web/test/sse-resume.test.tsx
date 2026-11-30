@@ -39,7 +39,7 @@ import {
   sessionDocTimings,
   subscribeSessionDoc,
 } from '../src/lib/session-docs.js'
-import { artifactsApi, setStoredToken } from '../src/lib/api.js'
+import { apiRequest, artifactsApi, conversationsApi, setStoredToken } from '../src/lib/api.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 
@@ -2378,6 +2378,155 @@ describe("sse-resume", () => {
       assert.equal(localStorage.getItem('helmx:token'), null)
       second!.end()
     } finally {
+      setStoredToken(null)
+      await h.close()
+    }
+  })
+
+  test('P1-1：resumed 在 seq < headSeq 时延后到追平重放后才应用 conversationLives，防止旧终态 upsert 误删新一轮 live', { timeout: 60_000 }, async () => {
+    setStoredToken('t-p1-1')
+    const h = await mountProvider()
+    try {
+      let first: ControlledStream | undefined
+      h.nextEvents((_u, sig) => { first = controlledStream(sig); return first })
+      first!.send(snapshotFrame({
+        bootId: 'boot-live',
+        seq: 1,
+        conversations: [conv(1, 'Round 1')],
+        pendingAsks: [],
+        plugins: [],
+        ui: [],
+      }))
+      await h.waitFor((o) => o.sseConnected === true)
+
+      let second: ControlledStream | undefined
+      h.nextEvents((_u, sig) => { second = controlledStream(sig); return second })
+      first!.end()
+      await h.waitFor(() => h.eventsUrls.length >= 2 && second !== undefined)
+
+      const newRunLive = {
+        conversationId: 1,
+        status: 'working' as const,
+        updatedAt: Date.now(),
+        text: 'round 2 streaming',
+        thinking: '',
+        tools: [],
+      }
+      second!.send(resumedFrame({
+        bootId: 'boot-live',
+        seq: 1,
+        headSeq: 3,
+        conversationLives: [newRunLive],
+      }))
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+      assert.equal(h.store().conversationLives[1], undefined, '重放未追平前不得提前写入 resumed.conversationLives')
+      assert.equal(h.store().sseConnected, false)
+
+      // seq=2 重放上一轮终态 upsert（done），按旧实现会删除提前写入的 live[1]
+      second!.send(eventFrame(2, {
+        type: 'conversation.upsert',
+        conversation: { ...conv(1, 'Round 1'), status: 'done', stateChangeSeq: 2 },
+      }))
+      await h.waitFor(() => h.store().conversations[0]?.status === 'done')
+      assert.equal(h.store().conversationLives[1], undefined)
+
+      // seq=3 追平 headSeq=3（任意重放收尾事件）：announceLive 前应用缓存的 conversationLives，
+      // 确保 seq=2 的旧终态 upsert 没有删掉新一轮 live[1]
+      second!.send(eventFrame(3, {
+        type: 'notification',
+        level: 'info',
+        title: 'catchup',
+      }))
+      await h.waitFor((o) => o.sseConnected === true)
+      assert.equal(h.store().conversationLives[1]?.text, 'round 2 streaming')
+      second!.end()
+    } finally {
+      setStoredToken(null)
+      await h.close()
+    }
+  })
+
+  test('P1-3：在途 SSE/文件/上传/API 请求于 token 刷新后收到旧纪元 401，不误触发登出', { timeout: 60_000 }, async () => {
+    setStoredToken('tok-old')
+    let releaseStaleBlob: ((res: Response) => void) | undefined
+    let releaseStaleWs: ((res: Response) => void) | undefined
+    const h = await mountProvider({
+      onFetch: (path, init) => {
+        const auth = (init?.headers as Record<string, string> | undefined)?.['Authorization']
+        if (path.startsWith('/api/artifacts/') && auth === 'Bearer tok-old') {
+          return new Promise<Response>((resolve) => {
+            releaseStaleBlob = resolve
+          }) as unknown as Response
+        }
+        if (path.includes('/files/content') && auth === 'Bearer tok-old') {
+          return new Promise<Response>((resolve) => {
+            releaseStaleWs = resolve
+          }) as unknown as Response
+        }
+        if (path.endsWith('/api/ping')) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        return undefined
+      },
+    })
+    const providerFetch = globalThis.fetch
+    try {
+      let first: ControlledStream | undefined
+      h.nextEvents((_u, sig) => { first = controlledStream(sig); return first })
+      first!.send(snapshotFrame({
+        bootId: 'boot-auth-refresh',
+        seq: 1,
+        conversations: [conv(1, 'Initial')],
+        pendingAsks: [],
+        plugins: [],
+        ui: [],
+      }))
+      await h.waitFor((o) => o.sseConnected === true)
+
+      let releaseStaleSse: (() => void) | undefined
+      let interceptedEvents = false
+      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input)
+        if (!interceptedEvents && path.startsWith('/api/events')) {
+          interceptedEvents = true
+          return new Promise<Response>((resolve) => {
+            releaseStaleSse = () => resolve(new Response('unauthorized', { status: 401 }))
+          })
+        }
+        return providerFetch(input, init)
+      }) as typeof fetch
+
+      const staleBlobPromise = artifactsApi.fetchBlob('a1')
+      const staleWsPromise = conversationsApi.fetchWorkspaceFileBlob(1, 'README.md')
+      first!.end()
+      await h.waitFor(() => releaseStaleSse !== undefined && releaseStaleBlob !== undefined && releaseStaleWs !== undefined)
+
+      setStoredToken('tok-fresh')
+      releaseStaleBlob!(new Response('{}', { status: 401 }))
+      releaseStaleWs!(new Response('{}', { status: 401 }))
+      await assert.rejects(() => staleBlobPromise)
+      await assert.rejects(() => staleWsPromise)
+      assert.equal(h.store().authenticated, true, '旧纪元二进制请求 401 不得退出登录')
+
+      let second: ControlledStream | undefined
+      h.nextEvents((_u, sig) => { second = controlledStream(sig); return second })
+      releaseStaleSse!()
+      await h.waitFor(() => second !== undefined)
+      second!.send(snapshotFrame({
+        bootId: 'boot-auth-refresh',
+        seq: 2,
+        conversations: [conv(1, 'StillLoggedIn')],
+        pendingAsks: [],
+        plugins: [],
+        ui: [],
+      }))
+      await h.waitFor((o) => o.sseConnected === true)
+      assert.equal(h.store().authenticated, true, '旧纪元 SSE 401 不得退出登录且重连成功')
+      const ping = await apiRequest<{ ok: boolean }>('GET', '/api/ping')
+      assert.equal(ping.ok, true)
+      second!.end()
+    } finally {
+      globalThis.fetch = providerFetch
       setStoredToken(null)
       await h.close()
     }

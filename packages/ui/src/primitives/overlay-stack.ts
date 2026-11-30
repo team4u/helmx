@@ -11,9 +11,28 @@ const overlayStack = new Set<symbol>()
 const overlayStackListeners = new Set<() => void>()
 const useOverlayStackEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect
 
-function subscribeOverlayStack(listener: () => void): () => void {
+export function subscribeOverlayStack(listener: () => void): () => void {
   overlayStackListeners.add(listener)
-  return () => overlayStackListeners.delete(listener)
+  return () => {
+    overlayStackListeners.delete(listener)
+  }
+}
+
+/** Returns the number of currently open Dialog / AlertDialog / DetailDrawer overlays. */
+export function getOpenOverlayCount(): number {
+  return overlayStack.size
+}
+
+const getHasOpenOverlaySnapshot = (): boolean => overlayStack.size > 0
+const getHasOpenOverlayServerSnapshot = (): boolean => false
+
+/** React hook returning true whenever at least one Dialog / AlertDialog / DetailDrawer overlay is open. */
+export function useHasOpenOverlay(): boolean {
+  return React.useSyncExternalStore(
+    subscribeOverlayStack,
+    getHasOpenOverlaySnapshot,
+    getHasOpenOverlayServerSnapshot,
+  )
 }
 
 function notifyOverlayStack(): void {

@@ -6,8 +6,18 @@
  * - Context Sidebar：顶栏仅保留后台通知开关、全局命令面板与侧栏收起/关闭按钮（不设顶栏会话总览按钮）；
  *   对话空间主体承载活跃+近期工作集及底部「查看全部 / 已归档会话 / 搜索查看匹配」总览按需下钻入口。
  */
-import { useMemo, type ReactNode, type RefObject } from 'react'
-import { Badge, HelmxIcon, IconButton, Tooltip } from '@helmx/ui'
+import { useCallback, useMemo, useRef, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import {
+  Badge,
+  Dialog,
+  DialogContent,
+  DialogOverlay,
+  DialogPortal,
+  DialogTitle,
+  HelmxIcon,
+  IconButton,
+  Tooltip,
+} from '@helmx/ui'
 import {
   useAuthConnection,
   useConversations,
@@ -386,18 +396,26 @@ function SettingsNavGroup({ store, onNavigate }: { store: SidebarStoreView; onNa
 
 export interface SidebarProps {
   onClose?: () => void
+  onNavigateClose?: () => void
   id?: string
   drawerMode?: boolean
   drawerOpen?: boolean
   sidebarRef?: RefObject<HTMLElement | null>
+  portalContainer?: HTMLElement | null
+  onCloseAutoFocus?: (event: Event) => void
+  onContainerTabKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void
 }
 
 export function Sidebar({
   onClose,
+  onNavigateClose,
   id,
   drawerMode = false,
   drawerOpen = false,
   sidebarRef,
+  portalContainer,
+  onCloseAutoFocus,
+  onContainerTabKeyDown,
 }: SidebarProps = {}) {
   const { sseConnected } = useAuthConnection()
   const { theme, themePreference, locale, quietNotifyEnabled } = useThemePreferencesState()
@@ -473,21 +491,21 @@ export function Sidebar({
         ? t('shell.sidebar.viewsHeader')
         : t('shell.sidebar.spaceHeaderSettings')
 
+  const internalSidebarRef = useRef<HTMLElement | null>(null)
+  const assignSidebarRef = useCallback(
+    (node: HTMLElement | null) => {
+      internalSidebarRef.current = node
+      if (sidebarRef !== undefined) {
+        ;(sidebarRef as MutableRefObject<HTMLElement | null>).current = node
+      }
+    },
+    [sidebarRef],
+  )
+  const handleNavigate = onNavigateClose ?? onClose
   const isModalDrawerOpen = drawerMode && drawerOpen
-  const isDrawerHidden = drawerMode && !drawerOpen
 
-  return (
-    <aside
-      id={id}
-      ref={sidebarRef}
-      className="helmx-sidebar"
-      role={isModalDrawerOpen ? 'dialog' : undefined}
-      aria-modal={isModalDrawerOpen ? true : undefined}
-      aria-label={isModalDrawerOpen ? t('shell.sidebar.mainNavigation') : undefined}
-      aria-hidden={isDrawerHidden ? true : undefined}
-      inert={isDrawerHidden || undefined}
-      tabIndex={isModalDrawerOpen ? -1 : undefined}
-    >
+  const sidebarContent = (
+    <>
       <ActivityRail
         sseConnected={sseConnected}
         theme={theme}
@@ -502,7 +520,7 @@ export function Sidebar({
         }}
         quickEntries={railQuickEntries}
         store={sidebarStore}
-        onNavigate={onClose}
+        onNavigate={handleNavigate}
       />
       <div className="sidebar-context">
         <div className="sidebar-header">
@@ -564,15 +582,70 @@ export function Sidebar({
               store={sidebarStore}
               background={background}
               viewedConversationIds={viewedConversationIds}
-              onNavigate={onClose}
+              onNavigate={handleNavigate}
             />
           ) : space === 'views' ? (
             <ViewNavGroup store={sidebarStore} />
           ) : (
-            <SettingsNavGroup store={sidebarStore} onNavigate={onClose} />
+            <SettingsNavGroup store={sidebarStore} onNavigate={handleNavigate} />
           )}
         </div>
       </div>
-    </aside>
+    </>
+  )
+
+  if (!drawerMode) {
+    return (
+      <aside id={id} ref={assignSidebarRef} className="helmx-sidebar">
+        {sidebarContent}
+      </aside>
+    )
+  }
+
+  return (
+    <>
+      <Dialog
+        open={isModalDrawerOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) onClose?.()
+        }}
+      >
+        <DialogPortal container={portalContainer ?? undefined}>
+          <DialogOverlay className="sidebar-backdrop" />
+          <DialogContent
+            asChild
+            className="helmx-sidebar"
+            aria-modal={true}
+            aria-label={t('shell.sidebar.mainNavigation')}
+            aria-describedby={undefined}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              internalSidebarRef.current?.focus({ preventScroll: true })
+            }}
+            onCloseAutoFocus={(event) => {
+              onCloseAutoFocus?.(event)
+            }}
+            onEscapeKeyDown={(event) => {
+              if (event.defaultPrevented) return
+              event.preventDefault()
+              onClose?.()
+            }}
+            onKeyDown={(event) => {
+              onContainerTabKeyDown?.(event)
+            }}
+          >
+            <aside id={id} ref={assignSidebarRef} className="helmx-sidebar">
+              <DialogTitle className="helmx-sr-only">{t('shell.sidebar.mainNavigation')}</DialogTitle>
+              {sidebarContent}
+            </aside>
+          </DialogContent>
+        </DialogPortal>
+      </Dialog>
+      {!isModalDrawerOpen ? (
+        <aside id={id} ref={assignSidebarRef} className="helmx-sidebar" aria-hidden="true" inert>
+          {sidebarContent}
+        </aside>
+      ) : null}
+    </>
   )
 }

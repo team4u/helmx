@@ -67,6 +67,24 @@ export interface SubmitInputPayload {
 
 const TOKEN_STORAGE_KEY = 'helmx:token'
 let memoryToken: string | null | undefined
+let authTokenEpoch = 0
+
+export interface AuthTokenSnapshot {
+  token: string | null
+  epoch: number
+}
+
+export function getAuthTokenEpoch(): number {
+  return authTokenEpoch
+}
+
+export function captureAuthTokenSnapshot(): AuthTokenSnapshot {
+  return { token: getStoredToken(), epoch: authTokenEpoch }
+}
+
+export function isCurrentAuthSnapshot(snapshot: AuthTokenSnapshot): boolean {
+  return getStoredToken() === snapshot.token && authTokenEpoch === snapshot.epoch
+}
 
 export function getStoredToken(): string | null {
   if (memoryToken !== undefined) return memoryToken
@@ -75,6 +93,7 @@ export function getStoredToken(): string | null {
 
 export function setStoredToken(token: string | null): void {
   memoryToken = token || null
+  authTokenEpoch += 1
   setOrRemoveStorageItem(TOKEN_STORAGE_KEY, memoryToken)
 }
 
@@ -92,9 +111,9 @@ export class ApiClientError extends Error {
   }
 }
 
-function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+function buildAuthHeaders(extra?: Record<string, string>, tokenOverride?: string | null): Record<string, string> {
   const headers: Record<string, string> = { ...(extra ?? {}) }
-  const token = getStoredToken()
+  const token = tokenOverride !== undefined ? tokenOverride : getStoredToken()
   if (token) {
     headers['Authorization'] = `Bearer ${token}`
   }
@@ -121,9 +140,14 @@ async function parseErrorResponse(res: Response): Promise<ApiClientError> {
 }
 
 /** Notify the host auth listener on 401 responses from non-auth endpoints so logout/cleanup runs uniformly. */
-export function notifyUnauthorizedResponse(res: Pick<Response, 'status'>, path?: string): void {
+export function notifyUnauthorizedResponse(
+  res: Pick<Response, 'status'>,
+  path?: string,
+  expectedAuth?: AuthTokenSnapshot,
+): void {
+  if (res.status !== 401) return
+  if (expectedAuth !== undefined && !isCurrentAuthSnapshot(expectedAuth)) return
   if (
-    res.status === 401 &&
     typeof window !== 'undefined' &&
     typeof window.dispatchEvent === 'function' &&
     (path === undefined || !path.startsWith('/api/auth/'))
@@ -138,15 +162,16 @@ export async function apiRequest<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
+  const auth = captureAuthTokenSnapshot()
   const hasBody = method !== 'GET' && body !== undefined
-  const headers = buildAuthHeaders(hasBody ? { 'Content-Type': 'application/json' } : undefined)
+  const headers = buildAuthHeaders(hasBody ? { 'Content-Type': 'application/json' } : undefined, auth.token)
   const res = await fetch(path, {
     method,
     headers,
     ...(hasBody ? { body: JSON.stringify(body) } : {}),
     signal,
   })
-  notifyUnauthorizedResponse(res, path)
+  notifyUnauthorizedResponse(res, path, auth)
   if (!res.ok) throw await parseErrorResponse(res)
   return (await res.json()) as T
 }
@@ -324,17 +349,18 @@ export const conversationsApi = {
   },
   async uploadArtifact(id: number, file: File): Promise<ArtifactMetadata> {
     const bytes = await file.arrayBuffer()
+    const auth = captureAuthTokenSnapshot()
     const headers = buildAuthHeaders({
       'Content-Type': 'application/octet-stream',
       'X-Artifact-Filename': encodeURIComponent(file.name || 'attachment.bin'),
       ...(file.type ? { 'X-Artifact-Mime-Type': file.type } : {}),
-    })
+    }, auth.token)
     const res = await fetch(`/api/conversations/${id}/artifacts`, {
       method: 'POST',
       headers,
       body: bytes,
     })
-    notifyUnauthorizedResponse(res)
+    notifyUnauthorizedResponse(res, undefined, auth)
     if (!res.ok) {
       throw await parseErrorResponse(res)
     }
@@ -346,11 +372,12 @@ export const conversationsApi = {
     inline = true,
     signal?: AbortSignal,
   ): Promise<Blob> {
+    const auth = captureAuthTokenSnapshot()
     const res = await fetch(
       `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
-      { headers: buildAuthHeaders(), signal },
+      { headers: buildAuthHeaders(undefined, auth.token), signal },
     )
-    notifyUnauthorizedResponse(res)
+    notifyUnauthorizedResponse(res, undefined, auth)
     if (!res.ok) {
       throw await parseErrorResponse(res)
     }
@@ -387,11 +414,12 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 
 export const artifactsApi = {
   async fetchBlob(artifactId: string, inline = true, signal?: AbortSignal): Promise<Blob> {
+    const auth = captureAuthTokenSnapshot()
     const res = await fetch(
       `/api/artifacts/${encodeURIComponent(artifactId)}/content${inline ? '?inline=1' : ''}`,
-      { headers: buildAuthHeaders(), signal },
+      { headers: buildAuthHeaders(undefined, auth.token), signal },
     )
-    notifyUnauthorizedResponse(res)
+    notifyUnauthorizedResponse(res, undefined, auth)
     if (!res.ok) {
       throw await parseErrorResponse(res)
     }

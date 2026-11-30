@@ -23,6 +23,7 @@ export const uiCopy = {
   clear: { en: 'Clear', 'zh-CN': '清空' },
   view: { en: 'View', 'zh-CN': '视图' },
   renderAgain: { en: 'Render again', 'zh-CN': '重新渲染' },
+  unknownRenderError: { en: 'Unexpected render error', 'zh-CN': '发生未知渲染错误' },
   zoomIn: { en: 'Zoom in', 'zh-CN': '放大' },
   zoomOut: { en: 'Zoom out', 'zh-CN': '缩小' },
   resetZoom: { en: 'Reset zoom', 'zh-CN': '重置缩放' },

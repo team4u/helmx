@@ -203,4 +203,5 @@ export const nodesMessages = {
   // Registered tools section
   'nodes.drawer.toolsSection': { en: 'Registered tools', 'zh-CN': '注册工具能力' },
   'nodes.drawer.toolTitle': { en: 'Tool: {tool}', 'zh-CN': '工具: {tool}' },
+  'nodes.toolsUnreported': { en: 'No tools reported', 'zh-CN': '未上报工具能力' },
 } satisfies MessageTable
