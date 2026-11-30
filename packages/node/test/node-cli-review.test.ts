@@ -20,7 +20,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
@@ -753,7 +753,8 @@ test('service install entry prefers dist and prompts pnpm build when running fro
   const fakeDist = path.join(distDir, 'cli.js');
   await fs.writeFile(fakeDist, '', 'utf8');
   const resolved = resolveServiceEntry(pkgSrc);
-  assert.equal(resolved, fakeDist);
+  // resolveServiceEntry returns the native realpath, which expands 8.3 short names on Windows (CI TEMP is short-form).
+  assert.equal(resolved, realpathSync.native(fakeDist));
   // serviceEntry override (CLI trusts injected path without existence probe)
   const r = await runCli(['service', 'status', '--data-dir', dir, '--json'], { serviceEntry: fakeDist });
   assert.equal(r.code, 0, r.err);
@@ -1558,8 +1559,14 @@ test('launcher entrypoint delegates release commands, guards upgrade candidates,
   });
   assert.equal(svcInstall.code, 0, svcInstall.err);
   const svcPayload = JSON.parse(svcInstall.out) as { content: string };
-  assert.ok(svcPayload.content.includes(launcherEntry), 'ExecStart must reference stable launcherEntry');
-  assert.equal(svcPayload.content.includes(releaseEntry), false, 'ExecStart must NOT pin staged release path');
+  // ExecStart renders resolveServiceEntry(launcherEntry) through quoteSystemdArg: native realpath (expands 8.3 short
+  // names on Windows) with backslashes doubled inside quotes. Compare the unescaped line against canonical paths.
+  const canonicalLauncher = realpathSync.native(launcherEntry);
+  const canonicalRelease = realpathSync.native(releaseEntry);
+  const unescapeSystemd = (line: string): string => line.replaceAll('\\\\', '\\');
+  const execStartLine = svcPayload.content.split('\n').find((line) => line.startsWith('ExecStart=')) ?? '';
+  assert.ok(unescapeSystemd(execStartLine).includes(canonicalLauncher), `ExecStart must reference stable launcherEntry: ${execStartLine}`);
+  assert.equal(unescapeSystemd(execStartLine).includes(canonicalRelease), false, 'ExecStart must NOT pin staged release path');
 
   // 3. Controlled child / upgrade candidate MUST NOT delegate back to old current.json
   let importedInCandidate = false;
