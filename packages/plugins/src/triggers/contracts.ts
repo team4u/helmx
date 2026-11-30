@@ -3,7 +3,7 @@
  *
  * Design:
  * - cron and webhook share one delivery helper (`delivery.ts`): automated runs (`mode: 'isolated' | 'dedicated'`)
- *   create `ownedBy: 'helmx'` conversations tagged `[TRIGGER_TAG, triggerSourceTag(kind, id)]` so they stay
+ *   create `ownedBy: 'helmx'` conversations tagged `[TRIGGER_TAG, triggerSourceTag(kind, id), TRIGGER_ISOLATED_TAG | TRIGGER_DEDICATED_TAG]` so they stay
  *   completely separated from human conversations while retaining full Conversation timeline/AskDoc/artifact power;
  * - explicit `targetConversationId` delivers with `whenBusy: 'followUp'` to an existing conversation (mutually
  *   exclusive with automated mode fields `mode`/`profileId`/`keepLast`/`dedicatedConversationId`);
@@ -24,6 +24,10 @@ export const TRIGGERS_SKILL_ID = 'triggers'
 
 /** Umbrella tag placed on every automated conversation created by builtin:triggers. */
 export const TRIGGER_TAG = 'trigger'
+
+/** Mode-distinguishing tags separating isolated runs from persistent dedicated sessions. */
+export const TRIGGER_ISOLATED_TAG = 'trigger:isolated'
+export const TRIGGER_DEDICATED_TAG = 'trigger:dedicated'
 
 /** Default target Profile when automated triggers omit `profileId`. */
 export const DEFAULT_TRIGGER_PROFILE_ID = 'assistant'

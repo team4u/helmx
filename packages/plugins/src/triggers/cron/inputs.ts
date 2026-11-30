@@ -174,7 +174,28 @@ export function parseCronUpdateInput(rawInput: Record<string, unknown>): CronUpd
   return input
 }
 
-export function buildUpdatedCronJob(prevJob: CronJob, input: CronUpdateInput, now: number): CronJob {
+export function sanitizeCronText(raw: string, redact: (text: string) => string): string {
+  const redacted = redact(raw)
+  if (redacted.trim().length === 0) {
+    failValidation('cron text must not be empty (the payload text delivered at trigger time)', 'text')
+  }
+  return redacted
+}
+
+export function sanitizeCronDescription(raw: string, redact: (text: string) => string): string {
+  const redacted = redact(raw)
+  if (redacted.length > MAX_DESCRIPTION) {
+    failValidation(`cron description must be a string of at most ${MAX_DESCRIPTION} chars`, 'description')
+  }
+  return redacted
+}
+
+export function buildUpdatedCronJob(
+  prevJob: CronJob,
+  input: CronUpdateInput,
+  now: number,
+  redact: (text: string) => string = (t) => t,
+): CronJob {
   const nextScheduleRaw = input.schedule ?? prevJob.schedule
   const nextTimezone = input.timezone ?? prevJob.timezone
   assertValidSchedule(nextScheduleRaw, nextTimezone)
@@ -186,10 +207,19 @@ export function buildUpdatedCronJob(prevJob: CronJob, input: CronUpdateInput, no
     keepLast: input.keepLast,
   })
   const nextDescription =
-    input.description === undefined ? prevJob.description : input.description === '' ? undefined : input.description
+    input.description === undefined
+      ? prevJob.description === undefined
+        ? undefined
+        : sanitizeCronDescription(prevJob.description, redact)
+      : input.description === ''
+        ? undefined
+        : (() => {
+            const redacted = sanitizeCronDescription(input.description, redact)
+            return redacted === '' ? undefined : redacted
+          })()
   const nextEnabled = input.enabled ?? prevJob.enabled
   const nextCatchUp = input.catchUp ?? prevJob.catchUp
-  const nextText = input.text ?? prevJob.text
+  const nextText = sanitizeCronText(input.text ?? prevJob.text, redact)
   const nextRunAt = nextFireTime(nextSchedule, nextTimezone, now)
   if (nextRunAt === undefined && nextEnabled) {
     throw new HelmxError(

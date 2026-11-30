@@ -24,10 +24,14 @@ const GROUP_ID = 'grp_close_1'
 interface HarnessOptions {
   /** conversationId → status；未列出的工作成员会话视为不存在。 */
   statusById?: Record<number, string>
+  /** conversationId → stateChangeSeq；缺省 100 + id。 */
+  stateSeqById?: Record<number, number>
   inflightWakeupMembers?: string[]
   settlingWorkers?: number[]
   /** 按 getGroup 调用序号（从 1 起）覆盖返回值，默认始终返回 active 协作组。 */
   getGroup?: (active: CollabGroupRecord, call: number) => CollabGroupRecord | undefined
+  /** 可选覆盖 abortConversationGuarded，用于模拟 CAS 冲突等故障。 */
+  onAbortGuarded?: (id: number, opts: { expectedOwnership: string; expectedStateSeq?: number }) => Promise<void>
 }
 
 interface Harness {
@@ -36,6 +40,8 @@ interface Harness {
   handlers: ReturnType<typeof createGroupHandlers>
   /** 宿主 / 协调者副作用轨迹：`abort:<id>:<ownership>`、`tag:<id>:<tags>`、`mutate`、`sync:<id>`。 */
   calls: string[]
+  /** abortConversationGuarded 透传的完整守卫参数记录。 */
+  abortGuards: Array<{ id: number; expectedOwnership: string; expectedStateSeq?: number }>
 }
 
 function makeMember(over: Partial<GroupMemberState>): GroupMemberState {
@@ -68,7 +74,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     createdAt: 1_000,
     updatedAt: 1_000,
   }
-  const convs = new Map<number, Record<string, unknown>>([[1, { id: 1, tags: [COORDINATOR_TAG], status: 'idle' }]])
+  const convs = new Map<number, Record<string, unknown>>([[1, { id: 1, tags: [COORDINATOR_TAG], status: 'idle', stateChangeSeq: 1 }]])
   for (const id of [11, 12, 13]) {
     const status = options.statusById?.[id]
     if (status !== undefined) {
@@ -76,11 +82,13 @@ function makeHarness(options: HarnessOptions = {}): Harness {
         id,
         tags: [WORKER_TAG],
         status,
+        stateChangeSeq: options.stateSeqById?.[id] ?? 100 + id,
         ...(id === 11 ? { model: 'openai/gpt-5' } : id === 12 ? { model: 'anthropic/claude-sonnet-4-5' } : {}),
       })
     }
   }
   const calls: string[] = []
+  const abortGuards: Array<{ id: number; expectedOwnership: string; expectedStateSeq?: number }> = []
   let getGroupCalls = 0
   const inflight = new Set(options.inflightWakeupMembers ?? [])
   const fakeCtx = {
@@ -91,7 +99,11 @@ function makeHarness(options: HarnessOptions = {}): Harness {
         calls.push(`tag:${id}:${JSON.stringify(patch['tags'])}`)
         return next
       },
-      abortConversationGuarded: async (id: number, opts: { expectedOwnership: string }) => {
+      abortConversationGuarded: async (id: number, opts: { expectedOwnership: string; expectedStateSeq?: number }) => {
+        abortGuards.push({ id, ...opts })
+        if (options.onAbortGuarded) {
+          await options.onAbortGuarded(id, opts)
+        }
         calls.push(`abort:${id}:${opts.expectedOwnership}`)
       },
       invokeAction: async (_pluginId: string, actionId: string) => {
@@ -129,7 +141,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     },
   } as never
   const dispatchGuard = createSwarmDispatchGuard()
-  return { group, dispatchGuard, handlers: createGroupHandlers(fakeCtx, fakeCoordinator, dispatchGuard), calls }
+  return { group, dispatchGuard, handlers: createGroupHandlers(fakeCtx, fakeCoordinator, dispatchGuard), calls, abortGuards }
 }
 
 function isBusyError(err: unknown, memberName: string): boolean {
@@ -162,6 +174,10 @@ test('closeGroup：abortRunning 只中止 working / blocked 成员（expectedOwn
     h.calls.filter((c) => c.startsWith('abort:')),
     ['abort:11:helmx', 'abort:12:helmx'],
   )
+  assert.deepEqual(h.abortGuards, [
+    { id: 11, expectedOwnership: 'helmx', expectedStateSeq: 111 },
+    { id: 12, expectedOwnership: 'helmx', expectedStateSeq: 112 },
+  ])
   assert.equal(h.group.status, 'closed')
   assert.equal(h.group.closeSummary, '收尾说明')
   assert.deepEqual(
@@ -192,5 +208,22 @@ test('closeGroup：入队后复核到协作组已结单时直接返回已结单�
   const closed = await h.handlers.closeGroup({ groupId: GROUP_ID }, 1)
   assert.deepEqual(closed, { closed: true, groupId: GROUP_ID, retainedWorktrees: [retained] })
   assert.deepEqual(h.calls, [])
+  assert.equal(h.dispatchGuard.isClosing(GROUP_ID), false)
+})
+
+test('closeGroup：abortConversationGuarded 遇 409 state_seq_conflict 时透传 CAS 冲突、不落 closed 且释放 closing 标记', { timeout: 60_000 }, async () => {
+  const h = makeHarness({
+    statusById: { 11: 'working' },
+    stateSeqById: { 11: 42 },
+    onAbortGuarded: async () => {
+      throw new HelmxError('state_seq_conflict', 'stale stateChangeSeq', 409, { currentSeq: 43, expectedSeq: 42 })
+    },
+  })
+  await assert.rejects(
+    () => h.handlers.closeGroup({ groupId: GROUP_ID, abortRunning: true }, 1),
+    (err: unknown) => err instanceof HelmxError && err.code === 'state_seq_conflict' && err.status === 409,
+  )
+  assert.deepEqual(h.abortGuards, [{ id: 11, expectedOwnership: 'helmx', expectedStateSeq: 42 }])
+  assert.equal(h.group.status, 'active')
   assert.equal(h.dispatchGuard.isClosing(GROUP_ID), false)
 })

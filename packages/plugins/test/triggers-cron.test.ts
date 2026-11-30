@@ -148,7 +148,7 @@ function makeHarness(
     host: {
       ...hostBackendStub(),
       dispatchTrigger: async () => {},
-      submitInput: async () => {},
+      deliverAgentReport: async () => {},
       createConversation: async (init) => ({ id: 42, title: init.title ?? 'x' }) as never,
       listConversations: () => [],
       getConversation: () => ({ id: 1 }) as never,
@@ -369,7 +369,16 @@ test('decideTick：未启用/未来 noop；准点与单时段错过均 fire；�
   })
   assert.deepEqual(decideTick(seedJob({ catchUp: true, nextRunAt: T0_5 }), T0 + 12 * MIN), {
     action: 'fire',
-    at: T0_5,
+    at: T10,
+  })
+  // 准点落到第二个错过点（T10）：同样命中 T10；更久宕机跨越多个周期仍补跑最近一次 <= now 的时点
+  assert.deepEqual(decideTick(seedJob({ catchUp: true, nextRunAt: T0_5 }), T10), {
+    action: 'fire',
+    at: T10,
+  })
+  assert.deepEqual(decideTick(seedJob({ catchUp: true, nextRunAt: T0_5 }), T0 + 23 * MIN), {
+    action: 'fire',
+    at: T0 + 20 * MIN,
   })
 })
 
@@ -537,10 +546,10 @@ test('catchUp=true：重启（service start）后对错过时段补跑一次，�
   await h.clock.advance(0) // 触发立即到期的 timer（真实环境由事件循环自动触发）
   await h.runtime.settle()
   assert.equal(h.dispatched.length, 1)
-  assert.equal(h.dispatched[0]!.envelope.id, `cron:c1:${T0_5}`)
+  assert.equal(h.dispatched[0]!.envelope.id, `cron:c1:${T10}`)
   const job = await soleJob(h)
-  assert.equal(job.lastRunAt, T0_5)
-  assert.equal(job.nextRunAt, T15, '补跑一次后跳到 now 之后首个时点（不逐段重放 T10）')
+  assert.equal(job.lastRunAt, T10)
+  assert.equal(job.nextRunAt, T15, '补跑最近一次欠跑点后跳到 now 之后首个时点（不逐段重放历史）')
 
   await h.clock.advance(3 * MIN) // 到 T15
   await h.runtime.settle()
@@ -1536,4 +1545,70 @@ test('error redaction：lastError 落盘与 SSE notification 均经过 ctx.host.
   assert.ok(notif !== undefined, '失败必须发 notification 事件')
   assert.equal(notif.body?.includes('sk-cron-secret'), false, 'notification body 不得包含明文秘钥')
   assert.equal(notif.body?.includes('[REDACTED]'), true, 'notification body 必须保留脱敏占位符')
+})
+
+test('A6 脱敏：cron_create 与 cron_update 写前用 ctx.host.redact 脱敏 text/description 并复核长度与非空', { timeout: 60_000 }, async () => {
+  const redact = (text: string): string =>
+    text
+      .replace(/sk-secret-value/g, '[REDACTED]')
+      .replace(/x/g, 'x'.repeat(20))
+      .replace(/only-wipe/g, '')
+  const h = track(makeHarness(T0, undefined, { redact }))
+  await ready(h)
+
+  // 1. cron_create 落盘前脱敏 text 与 description
+  const created = (await h.host.invokeAction('builtin:triggers', 'cron_create', {
+    id: 'redact-job',
+    schedule: '*/5 * * * *',
+    text: 'run with sk-secret-value now',
+    description: 'desc sk-secret-value',
+  })) as { job: { text: string; description?: string } }
+  assert.equal(created.job.text, 'run with [REDACTED] now')
+  assert.equal(created.job.description, 'desc [REDACTED]')
+
+  // 2. cron_update 落盘前脱敏 text 与 description
+  const updated = (await h.host.invokeAction('builtin:triggers', 'cron_update', {
+    id: 'redact-job',
+    text: 'updated sk-secret-value payload',
+    description: 'updated desc sk-secret-value',
+  })) as { job: { text: string; description?: string } }
+  assert.equal(updated.job.text, 'updated [REDACTED] payload')
+  assert.equal(updated.job.description, 'updated desc [REDACTED]')
+
+  // 3. 脱敏后 text 变空或 description 超出 500 字符上限显式拒绝 400
+  await assert.rejects(
+    () =>
+      h.host.invokeAction('builtin:triggers', 'cron_create', {
+        id: 'wipe-text',
+        schedule: '*/5 * * * *',
+        text: 'only-wipe',
+      }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+  await assert.rejects(
+    () =>
+      h.host.invokeAction('builtin:triggers', 'cron_create', {
+        id: 'overflow-desc',
+        schedule: '*/5 * * * *',
+        text: 'ok',
+        description: 'x'.repeat(30),
+      }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+  await assert.rejects(
+    () =>
+      h.host.invokeAction('builtin:triggers', 'cron_update', {
+        id: 'redact-job',
+        text: 'only-wipe',
+      }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+  await assert.rejects(
+    () =>
+      h.host.invokeAction('builtin:triggers', 'cron_update', {
+        id: 'redact-job',
+        description: 'x'.repeat(30),
+      }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
 })

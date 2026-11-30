@@ -12,8 +12,8 @@
 
 Cron 与 Webhook 共享同一套互斥投递契约（`delivery.ts`）：
 
-1. **`mode: 'isolated'`（默认）**：每次触发在指定 `profileId`（缺省 `assistant`）下创建全新的 `ownedBy: 'helmx'` 自动化会话（携带 `tags: ['trigger', 'cron:<id>' | 'webhook:<id>']`），与人类会话列表彻底隔离；完成后通过 `turn_settled` 钩子与内核 `deleteConversationGuarded` 自动按 `keepLast`（默认 `10`，范围 `1..100`）清理超限的旧已结算会话（在途 `working`、待审批 `blocked` 与失败 `error` 会话永不自动删除）。
-2. **`mode: 'dedicated'`**：每个触发器固定绑定并复用它专属的 1 个 `ownedBy: 'helmx'` 自动化会话（并发入站单飞去重，原会话被删除时下次自动重建），以 `whenBusy: 'followUp'` 排队投递，适合需要跨次记住上下文的有状态巡检。
+1. **`mode: 'isolated'`（默认）**：每次触发在指定 `profileId`（缺省 `assistant`）下创建全新的 `ownedBy: 'helmx'` 自动化会话（携带 `tags: ['trigger', 'cron:<id>' | 'webhook:<id>', 'trigger:isolated']`），与人类会话列表彻底隔离；完成后通过 `turn_settled` 钩子与内核 `deleteConversationGuarded` 自动按 `keepLast`（默认 `10`，范围 `1..100`）清理超限的旧已结算会话（在途 `working`、待审批 `blocked` 与失败 `error` 会话永不自动删除，且绝不触碰 `trigger:dedicated` 会话）。
+2. **`mode: 'dedicated'`**：每个触发器固定绑定并复用它专属的 1 个 `ownedBy: 'helmx'` 自动化会话（携带 `tags: ['trigger', 'cron:<id>' | 'webhook:<id>', 'trigger:dedicated']`，并发入站单飞去重，原会话被删除时下次自动重建，绝不复用 `trigger:isolated` 会话），以 `whenBusy: 'followUp'` 排队投递，适合需要跨次记住上下文的有状态巡检。
 3. **`targetConversationId: <id>`（显式注入已有会话）**：与 `mode` / `profileId` / `keepLast` 互斥；直接向指定会话以 `whenBusy: 'followUp'` 投递（不打断人类当前回合），目标不存在显式报 `404 not_found`，绝不静默漂移。
 
 事件文本经内核 `dispatchTrigger` 统一 `defang` 防逃逸包裹，连接器绝不双层包裹。宿主关闭中（`isClosing`）拒绝投递。
@@ -40,7 +40,7 @@ Cron 与 Webhook 共享同一套互斥投递契约（`delivery.ts`）：
 
 ### Webhook 签名入站
 
-宿主挂载公开路由 `POST /api/plugins/builtin:triggers/routes/webhook/:id`（`public: true` 跳过 Token 鉴权，插件自行验签）。握手链：先校验 `x-helmx-signature: sha256=<64-hex>` 格式头（缺失或格式非法立即 `401 unauthorized`，不查元数据也不读密钥）→ 校验端点 ID 与存在性（ID 非法或端点不存在返回完全一致的 `401 unauthorized`，防端点枚举且不触发密钥读取）→ 读取密钥并流式读取请求体（上限 256 KiB，超限 `413 payload_too_large`）执行 HMAC-SHA256 验签（覆盖原始 body 字节，`timingSafeEqual` 常时比较；验签失败返回同一 `401 unauthorized`，验签通过后坏 UTF-8 显式 `400 invalid_body`）→ 配置一致性复核（读 body 期间端点被删返回 `404 not_found`，重建或经 `webhook_update` 换代 `rev` 返回 `409 webhook_changed`）→ 投递（`202 {accepted: true}`；失败显式 `500 webhook_dispatch_failed`）。
+宿主挂载公开路由 `POST /api/plugins/builtin:triggers/routes/webhook/:id`（`public: true` 跳过 Token 鉴权，插件自行验签）。握手链：先校验全部必选签名头格式与重放窗口——`x-helmx-signature: sha256=<64-hex>`、`x-helmx-timestamp`（Unix 秒整数，允许 `±300s` 防重放窗口）与 `x-helmx-delivery-id`（`^[A-Za-z0-9._:-]{1,128}$`）（任一缺失、格式非法或超出窗口立即 `401 unauthorized`，不查元数据也不读密钥）→ 校验端点 ID 与存在性（ID 非法或端点不存在返回完全一致的 `401 unauthorized`，防端点枚举且不触发密钥读取）→ 读取密钥并流式读取请求体（上限 256 KiB，超限 `413 payload_too_large`）执行 HMAC-SHA256 验签（以 Buffer 拼接前像 `${timestamp}.${deliveryId}.${rawBody}` 保真原始 body 字节，`timingSafeEqual` 常时比较；验签失败返回同一 `401 unauthorized`，验签通过后坏 UTF-8 显式 `400 invalid_body`）→ 配置一致性复核（读 body 期间端点被删返回 `404 not_found`，重建或经 `webhook_update` 换代 `rev` 返回 `409 webhook_changed`）→ 进程内有界 TTL 幂等去重（按 `${webhookId}:${deliveryId}` 判重，已成功投递命中直接返回 `202 {accepted: true}` 不重复投递；事件 ID 确定性设为 `webhook:${webhookId}:${deliveryId}`，投递文本先经 `host.redact` 脱敏再交内核 `defang`）→ 投递（`202 {accepted: true}`；失败显式 `500 webhook_dispatch_failed` 且不污染去重缓存）。
 
 | 动作 | CLI | 说明 |
 | :--- | :--- | :--- |

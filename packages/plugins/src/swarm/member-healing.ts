@@ -1,7 +1,7 @@
 /**
  * builtin:swarm member self-healing, turn settlement nudging, and startup recovery reconciliation.
  */
-import type { HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   MAX_UNANSWERED_RECOVERY_RETRIES,
@@ -160,6 +160,12 @@ function applyRecoveredNudge(
   }
   delete target.inflightNudge
   return exhausted
+}
+
+const MAX_STATE_SEQ_CONFLICT_RETRIES = 2
+
+function isStateSeqConflictError(err: unknown): boolean {
+  return err instanceof HelmxError && err.code === 'state_seq_conflict'
 }
 
 export function createMemberHealing(ports: MemberHealingPorts) {
@@ -352,7 +358,6 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     prompt: string,
   ): Promise<void> => {
     const coord = ports.getCoordinator()
-    const baseCompletionSeq = coord.readConversationOrUndefined(input.conversationId)?.completionSeq ?? input.completionSeq
     const attempt =
       member.nudgeRecovery !== undefined &&
       !member.nudgeRecovery.exhausted &&
@@ -360,34 +365,63 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         ? member.nudgeRecovery.nextAttempt
         : 0
     const requestId = withRetryAttemptSuffix(`swarm-nudge:${input.groupId}:${input.memberName}:${taskSeq}`, attempt)
-    await store.updateMember(input.groupId, input.memberName, (t) => {
-      t.silentExitNudgeSeq = taskSeq
-      t.inflightNudge = { requestId, taskSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
-    })
-    try {
-      await ports.ctx.host.submitInputGuarded(
-        input.conversationId,
-        prompt,
-        { origin: 'agent', whenBusy: 'followUp', requestId },
-        { expectedOwnership: 'helmx' },
-      )
+    for (let casAttempt = 0; casAttempt <= MAX_STATE_SEQ_CONFLICT_RETRIES; casAttempt += 1) {
+      if (!ports.isAlive()) return
+      const currentGroup = store.getGroup(input.groupId)
+      const currentMember =
+        currentGroup?.status === 'active'
+          ? currentGroup.members.find((m) => m.name === input.memberName && m.lifecycle === 'active')
+          : undefined
+      if (!currentGroup || !currentMember || hasPendingDeliverableWakeup(currentMember)) return
+      if (currentMember.lastWakeTaskSeq === undefined || (currentMember.lastPostSeq ?? 0) >= taskSeq) return
+      const summary = coord.readConversationOrUndefined(input.conversationId)
+      if (casAttempt > 0 && (summary === undefined || summary.status === 'working' || summary.status === 'blocked')) {
+        return
+      }
+      const baseCompletionSeq = summary?.completionSeq ?? input.completionSeq
+      const expectedStateSeq = summary?.stateChangeSeq
+
       await store.updateMember(input.groupId, input.memberName, (t) => {
-        if (t.inflightNudge?.requestId === requestId) delete t.inflightNudge
-        delete t.nudgeRecovery
-        t.lastWakeCompletionSeq = baseCompletionSeq
+        t.silentExitNudgeSeq = taskSeq
+        t.inflightNudge = { requestId, taskSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
       })
-    } catch (err) {
-      const teardown = isLifecycleTeardownError(err)
-      await store.updateMember(input.groupId, input.memberName, (t) => {
-        if (!teardown && attempt > 0) {
-          clearMemberTaskFields(t)
-        } else {
+      try {
+        await ports.ctx.host.submitInputGuarded(
+          input.conversationId,
+          prompt,
+          { origin: 'agent', whenBusy: 'followUp', requestId },
+          {
+            expectedOwnership: 'helmx',
+            ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
+          },
+        )
+        await store.updateMember(input.groupId, input.memberName, (t) => {
           if (t.inflightNudge?.requestId === requestId) delete t.inflightNudge
-          if (t.silentExitNudgeSeq === taskSeq) delete t.silentExitNudgeSeq
-          if (t.lastWakeCompletionSeq === baseCompletionSeq) delete t.lastWakeCompletionSeq
+          delete t.nudgeRecovery
+          t.lastWakeCompletionSeq = baseCompletionSeq
+        })
+        return
+      } catch (err) {
+        const teardown = isLifecycleTeardownError(err)
+        const casConflict = isStateSeqConflictError(err)
+        await store.updateMember(input.groupId, input.memberName, (t) => {
+          if (!teardown && !casConflict && attempt > 0) {
+            clearMemberTaskFields(t)
+          } else {
+            if (t.inflightNudge?.requestId === requestId) delete t.inflightNudge
+            if (t.silentExitNudgeSeq === taskSeq) delete t.silentExitNudgeSeq
+            if (t.lastWakeCompletionSeq === baseCompletionSeq) delete t.lastWakeCompletionSeq
+          }
+        }).catch(() => {})
+        if (teardown) return
+        if (casConflict) {
+          if (ports.isAlive() && casAttempt < MAX_STATE_SEQ_CONFLICT_RETRIES) {
+            await new Promise<void>((resolve) => setImmediate(resolve))
+            continue
+          }
+          coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催状态水位冲突`, err)
+          return
         }
-      }).catch(() => {})
-      if (!teardown) {
         coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催失败`, err)
         if (attempt > 0) {
           const safeErr = ports.ctx.host.redact(errorMessageOf(err))
@@ -398,6 +432,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
           )
           await flushCoordinatorIfReady(input.groupId, input.conversationId)
         }
+        return
       }
     }
   }

@@ -2027,9 +2027,8 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
             mkdirSync(dirname(filePath), { recursive: true })
             writeFileSync(filePath, content, 'utf8')
           },
-          submitInput: async (id: number, text: string) => {
+          deliverAgentReport: async (id: number, text: string) => {
             submittedInputs.push({ id, text })
-            return { submissionId: `sub-${submittedInputs.length}` }
           },
           submitInputGuarded: async (req: { conversationId: number; text: string }) => {
             submittedInputs.push({ id: req.conversationId, text: req.text })
@@ -2244,8 +2243,11 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
           mkdirSync(dirname(filePath), { recursive: true })
           writeFileSync(filePath, content, 'utf8')
         },
-        submitInput: async (id: number, text: string, opts?: { requestId?: string }) => {
-          events.push(`submitInput:${id}:${opts?.requestId ?? ''}`)
+        deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string; whenBusy?: string; origin?: unknown; meta?: { renderer?: string } }) => {
+          events.push(`deliverAgentReport:${id}:${opts?.requestId ?? ''}`)
+          assert.equal(opts?.origin, undefined)
+          assert.equal(opts?.whenBusy, 'followUp')
+          assert.equal(opts?.meta?.renderer, 'swarm:board-report')
           if (opts?.requestId !== undefined && submissions.has(subKey(id, opts.requestId))) {
             // Simulate kernel pi_submissions requestId dedup (returns without starting new turn!)
             return
@@ -2546,23 +2548,23 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
   const rtD = makeHarness()
   await rtD.loadAllFromDisk()
   await rtD.reconcileOrphansOnBoot()
-  assert.equal(events.length, 0, `start phase (loadAllFromDisk + reconcileOrphansOnBoot) must not call worktree actions or submitInput, got ${JSON.stringify(events)}`)
+  assert.equal(events.length, 0, `start phase (loadAllFromDisk + reconcileOrphansOnBoot) must not call worktree actions or deliverAgentReport, got ${JSON.stringify(events)}`)
 
   await rtD.reconcileRecoveredGroups()
-  await waitFor(() => events.some((e) => e.startsWith('submitInput:40:')) && rtD.liveTaskLabels().length === 0)
+  await waitFor(() => events.some((e) => e.startsWith('deliverAgentReport:40:')) && rtD.liveTaskLabels().length === 0)
 
   const idxGetSub = events.indexOf('getSub:40:swarm-report:grp_order:1-1')
   const idxReleaseDeleted = events.indexOf('action:release_worktree_hold:local:/wt/deleted-active')
   const idxListOrphans = events.indexOf('action:list_worktrees:')
   const idxCleanupOrphan = events.indexOf('action:cleanup_worktree:local:/wt/orphan')
-  const idxSubmitCoord = events.findIndex((e) => e.startsWith('submitInput:40:'))
+  const idxSubmitCoord = events.findIndex((e) => e.startsWith('deliverAgentReport:40:'))
   assert.ok(idxGetSub >= 0, 'pre-crash inflightReport must be checked')
   assert.ok(idxReleaseDeleted > idxGetSub, `inflightReport check (${idxGetSub}) must precede reconcileDeletedWorker hold release (${idxReleaseDeleted})`)
   assert.ok(idxListOrphans > idxReleaseDeleted, `deleted-worker hold release (${idxReleaseDeleted}) must precede orphan worktree scan (${idxListOrphans})`)
   assert.ok(idxCleanupOrphan > idxListOrphans, 'orphan worktree cleanup must run in Phase 2')
   assert.ok(idxSubmitCoord > idxCleanupOrphan, `orphan cleanup (${idxCleanupOrphan}) must finish before live coordinator report dispatch (${idxSubmitCoord})`)
   // Because pre-crash inflightReport 1-1 was already 'done', the new coordinator report must only cover seq 2-2 (the deleted-worker blocker), NOT re-send 1-2!
-  assert.equal(events[idxSubmitCoord], 'submitInput:40:swarm-report:grp_order:2-2')
+  assert.equal(events[idxSubmitCoord], 'deliverAgentReport:40:swarm-report:grp_order:2-2')
   await rtD.stopAndClear()
 })
 
@@ -3297,4 +3299,232 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
   await handlers.archiveWorker({ groupId: 'grp_m_persist', name: 'worker1' }, 1)
   assert.equal(group.members[0]!.lifecycle, 'archived')
   assert.equal(group.members[0]!.model, 'google/gemini-2.5-pro')
+})
+
+test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_conflict 时重调度且不误标恢复耗尽', { timeout: 60_000 }, async () => {
+  const { createWakeDispatcher } = await import('../src/swarm/wake-dispatcher.js')
+  const { createMemberHealing } = await import('../src/swarm/member-healing.js')
+
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { id: 1, title: 'Coord', profileId: 'assistant', status: 'idle', tags: [COORDINATOR_TAG], completionSeq: 1, stateChangeSeq: 10 }],
+    [11, { id: 11, title: 'Worker 1', profileId: 'assistant', status: 'idle', tags: [WORKER_TAG], completionSeq: 0, stateChangeSeq: 7 }],
+    [12, { id: 12, title: 'Worker 2', profileId: 'assistant', status: 'idle', tags: [WORKER_TAG], completionSeq: 1, stateChangeSeq: 15 }],
+    [13, { id: 13, title: 'Worker 3', profileId: 'assistant', status: 'working', tags: [WORKER_TAG], completionSeq: 0, stateChangeSeq: 33 }],
+  ])
+
+  const group = makeGroup({
+    id: 'grp_cas_23',
+    coordinatorConversationId: 1,
+    headSeq: 2,
+    members: [
+      makeMember({
+        name: 'w1',
+        conversationId: 11,
+        readCursorSeq: 0,
+        pendingWakeupSeq: 1,
+        lastWakeTaskSeq: 1,
+        wakeupRecovery: { toSeq: 1, nextAttempt: 1 },
+      }),
+      makeMember({
+        name: 'w2',
+        conversationId: 12,
+        readCursorSeq: 2,
+        pendingWakeupSeq: 2,
+        lastWakeTaskSeq: 2,
+        nudgeRecovery: { toSeq: 2, nextAttempt: 1 },
+      }),
+      makeMember({
+        name: 'w3',
+        conversationId: 13,
+        readCursorSeq: 0,
+        pendingWakeupSeq: 0,
+      }),
+    ],
+  })
+  const posts: BoardPost[] = [
+    makePost(1, { groupId: 'grp_cas_23', from: 'coordinator', to: ['w1'], resolvedTargets: ['w1'], kind: 'brief', wake: true, body: 'wake w1' }),
+    makePost(2, { groupId: 'grp_cas_23', from: 'coordinator', to: ['w2'], resolvedTargets: ['w2'], kind: 'brief', wake: true, body: 'wake w2' }),
+  ]
+
+  const guardedInputs: Array<{ id: number; guard?: { expectedOwnership?: string; expectedStateSeq?: number }; requestId?: string }> = []
+  const abortCalls: Array<{ id: number; guard: { expectedOwnership?: string; expectedStateSeq?: number } }> = []
+  const reportedErrors: string[] = []
+  const recoveryFailedCalls: string[] = []
+  let submitImpl!: (
+    id: number,
+    text: string,
+    opts?: { requestId?: string },
+    guard?: { expectedOwnership?: string; expectedStateSeq?: number },
+  ) => Promise<void>
+
+  const fakeCtx = {
+    host: {
+      redact: (t: string) => t,
+      withFileLock: async <T>(_path: string, fn: () => Promise<T>) => fn(),
+      submitInputGuarded: async (
+        id: number,
+        text: string,
+        opts?: { requestId?: string },
+        guard?: { expectedOwnership?: string; expectedStateSeq?: number },
+      ) => {
+        guardedInputs.push({ id, guard, requestId: opts?.requestId })
+        await submitImpl(id, text, opts, guard)
+      },
+      abortConversationGuarded: async (id: number, guard: { expectedOwnership?: string; expectedStateSeq?: number }) => {
+        abortCalls.push({ id, guard })
+      },
+      getConversationDetail: async () => ({ entries: [] }),
+    },
+  } as never
+
+  const fakeCoordinator = {
+    getConfig: () => resolveSwarmConfig({}),
+    readConversationOrUndefined: (id: number) => convs.get(id),
+    settlingWorkers: new Set<number>(),
+    reportError: (title: string) => { reportedErrors.push(title) },
+    enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
+    track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
+    groups: {
+      getGroup: (id: string) => (id === group.id ? group : undefined),
+      listGroups: () => [group],
+      findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? group : undefined),
+      findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
+      getPosts: () => posts,
+      hasInflightWakeup: () => false,
+      mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) =>
+        fn(group, posts).result,
+      afterMemberArchived: async () => {},
+      syncCoordinatorProjection: () => {},
+    },
+  } as never
+
+  const dispatcher = createWakeDispatcher({
+    ctx: fakeCtx,
+    getCoordinator: () => fakeCoordinator,
+    isAlive: () => true,
+    getGroup: (id) => (id === group.id ? group : undefined),
+    getPosts: () => posts,
+    updateGroupMeta: async (_id, fn) => { fn(group) },
+    updateMember: async (_id, memberName, fn) => {
+      const target = group.members.find((m) => m.name === memberName)
+      if (target) fn(target)
+    },
+    reportLockPath: (id) => `lock-report-${id}`,
+    wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
+    resolveMemberLive: () => ({ liveState: 'idle' }),
+    getBusyActiveMemberNames: () => new Set<string>(),
+    onWakeupRecoveryFailed: async (_gid, name) => { recoveryFailedCalls.push(name) },
+  })
+
+  // 1) Wakeup transient CAS conflict (seq 7 -> 8): retries and succeeds without exhausting recovery
+  let w1Attempt = 0
+  submitImpl = async () => {
+    w1Attempt += 1
+    if (w1Attempt === 1) {
+      convs.set(11, { ...convs.get(11)!, stateChangeSeq: 8 })
+      throw new HelmxError('state_seq_conflict', 'stale seq', 409)
+    }
+  }
+  await dispatcher.deliverWorkerWakeup('grp_cas_23', 'w1')
+  assert.deepEqual(
+    guardedInputs.map((i) => i.guard),
+    [
+      { expectedOwnership: 'helmx', expectedStateSeq: 7 },
+      { expectedOwnership: 'helmx', expectedStateSeq: 8 },
+    ],
+  )
+  assert.equal(group.members[0]!.readCursorSeq, 1)
+  assert.equal(group.members[0]!.wakeupRecovery, undefined)
+  assert.equal(recoveryFailedCalls.length, 0)
+  assert.equal(reportedErrors.length, 0)
+
+  // 2) Persistent CAS conflict on wakeup with attempt > 0: must NOT mark wakeupRecovery.exhausted or call onWakeupRecoveryFailed
+  group.members[0]!.readCursorSeq = 0
+  delete group.members[0]!.lastWakeCompletionSeq
+  group.members[0]!.wakeupRecovery = { toSeq: 1, nextAttempt: 1 }
+  guardedInputs.length = 0
+  submitImpl = async () => {
+    throw new HelmxError('state_seq_conflict', 'persistent stale seq', 409)
+  }
+  await dispatcher.deliverWorkerWakeup('grp_cas_23', 'w1')
+  assert.equal(guardedInputs.length, 3, 'bounded CAS retries run up to MAX_STATE_SEQ_CONFLICT_RETRIES')
+  assert.equal(group.members[0]!.readCursorSeq, 0)
+  assert.equal(group.members[0]!.wakeupRecovery?.exhausted, undefined, 'CAS 冲突绝不误标 wakeupRecovery.exhausted')
+  assert.equal(recoveryFailedCalls.length, 0, 'CAS 冲突绝不误触发 onWakeupRecoveryFailed')
+
+  // 3) member-healing silent-exit nudge: transient CAS conflict retries with fresh seq; persistent CAS preserves lastWakeTaskSeq & nudgeRecovery
+  const healing = createMemberHealing({
+    ctx: fakeCtx,
+    getCoordinator: () => fakeCoordinator,
+    isAlive: () => true,
+    store: {
+      getGroup: (id) => (id === group.id ? group : undefined),
+      getPosts: () => posts,
+      updateGroupMeta: async (_id, fn) => { fn(group) },
+      updateMember: async (_id, memberName, fn) => {
+        const target = group.members.find((m) => m.name === memberName)
+        if (target) fn(target)
+      },
+      appendPost: async (_id, draft) => {
+        const p = makePost(posts.length + 1, { ...draft, groupId: 'grp_cas_23' })
+        posts.push(p)
+        return p
+      },
+      releaseManagedWorker: () => {},
+    },
+    logDiagnostic: () => {},
+    dispatcher,
+  })
+
+  guardedInputs.length = 0
+  let w2Attempt = 0
+  submitImpl = async () => {
+    w2Attempt += 1
+    if (w2Attempt === 1) {
+      convs.set(12, { ...convs.get(12)!, stateChangeSeq: 16 })
+      throw new HelmxError('state_seq_conflict', 'stale seq', 409)
+    }
+  }
+  await healing.onMemberTurnSettled({
+    groupId: 'grp_cas_23',
+    memberName: 'w2',
+    conversationId: 12,
+    completionSeq: 1,
+    outcome: 'completed',
+    lastReplySummary: 'no board post',
+  })
+  assert.deepEqual(
+    guardedInputs.map((i) => i.guard),
+    [
+      { expectedOwnership: 'helmx', expectedStateSeq: 15 },
+      { expectedOwnership: 'helmx', expectedStateSeq: 16 },
+    ],
+  )
+  assert.equal(group.members[1]!.nudgeRecovery, undefined)
+
+  // Persistent CAS conflict during nudge recovery retry (attempt > 0) must not clear lastWakeTaskSeq/nudgeRecovery or post failure blocker
+  const postsBefore = posts.length
+  group.members[1]!.lastWakeTaskSeq = 2
+  group.members[1]!.nudgeRecovery = { toSeq: 2, nextAttempt: 1 }
+  delete group.members[1]!.silentExitNudgeSeq
+  delete group.members[1]!.lastWakeCompletionSeq
+  submitImpl = async () => {
+    throw new HelmxError('state_seq_conflict', 'persistent nudge conflict', 409)
+  }
+  await healing.onMemberTurnSettled({
+    groupId: 'grp_cas_23',
+    memberName: 'w2',
+    conversationId: 12,
+    completionSeq: 1,
+    outcome: 'completed',
+    lastReplySummary: 'no board post',
+  })
+  assert.equal(group.members[1]!.lastWakeTaskSeq, 2, 'CAS 冲突不得清除 lastWakeTaskSeq')
+  assert.equal(group.members[1]!.nudgeRecovery?.exhausted, undefined, 'CAS 冲突不得误标 nudgeRecovery 耗尽')
+  assert.equal(posts.length, postsBefore, 'CAS 冲突不得误发恢复失败 blocker')
+
+  // 4) abortWorker forwards expectedStateSeq from worker summary
+  const workerHandlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
+  await workerHandlers.abortWorker({ groupId: 'grp_cas_23', name: 'w3' }, 1)
+  assert.deepEqual(abortCalls, [{ id: 13, guard: { expectedOwnership: 'helmx', expectedStateSeq: 33 } }])
 })

@@ -321,7 +321,10 @@ export function createWorkerHandlers(
     const summary = readConversationOrUndefined(workerConversationId)
     if (!summary) throw new HelmxError('not_found', `会话 #${workerConversationId} 不存在`, 404, { workerConversationId })
     if (summary.status !== 'working' && summary.status !== 'blocked') return { aborted: false, workerConversationId, name: member.name }
-    await ctx.host.abortConversationGuarded(workerConversationId, { expectedOwnership: 'helmx' })
+    await ctx.host.abortConversationGuarded(workerConversationId, {
+      expectedOwnership: 'helmx',
+      ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),
+    })
     groups.syncCoordinatorProjection(group.coordinatorConversationId)
     return { aborted: true, workerConversationId, name: member.name }
   }

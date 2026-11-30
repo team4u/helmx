@@ -12,7 +12,7 @@ import {
 import { errorMessageOf } from '../../shared-helpers.js'
 import type { TriggerDeliveryTarget } from '../delivery.js'
 import { DECISION_RETRY_FLOOR_MS, type CronClock, type CronDeps, type CronJob } from './contracts.js'
-import { advanceAfterFire, nextFireTime } from './parse.js'
+import { advanceAfterFire, nextFireTime, prevFireTime } from './parse.js'
 import type { CronStore } from './store.js'
 
 export type TickDecision =
@@ -24,7 +24,12 @@ export function decideTick(job: CronJob, now: number): TickDecision {
   if (!job.enabled || job.nextRunAt === undefined || job.nextRunAt > now) return { action: 'noop' }
   const next = job.nextRunAt
   const subsequent = nextFireTime(job.schedule, job.timezone, next)
-  if (subsequent === undefined || subsequent > now || job.catchUp) return { action: 'fire', at: next }
+  if (subsequent === undefined || subsequent > now) return { action: 'fire', at: next }
+  if (job.catchUp) {
+    const latest = prevFireTime(job.schedule, job.timezone, now)
+    const at = latest !== undefined && latest <= now ? Math.max(next, latest) : next
+    return { action: 'fire', at }
+  }
   const future = nextFireTime(job.schedule, job.timezone, now)
   if (future === undefined || future <= now) {
     throw new HelmxError(

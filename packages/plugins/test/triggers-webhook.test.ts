@@ -20,8 +20,19 @@ import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { CredentialService, credentialsPath, PluginHost, SecretStash, type PluginHostBackend } from '@helmx/kernel'
 import { createTriggersPlugin } from '../src/triggers.js'
-import { TRIGGERS_PLUGIN_ID, webhookSecretKey } from '../src/triggers/contracts.js'
-import { STOP_REQUEST_WAIT_MS, createWebhookRequestTracker } from '../src/triggers/webhook.js'
+import {
+  TRIGGERS_PLUGIN_ID,
+  TRIGGER_DEDICATED_TAG,
+  TRIGGER_ISOLATED_TAG,
+  TRIGGER_TAG,
+  webhookSecretKey,
+} from '../src/triggers/contracts.js'
+import {
+  STOP_REQUEST_WAIT_MS,
+  WEBHOOK_DEDUP_TTL_MS,
+  WEBHOOK_REPLAY_WINDOW_SECONDS,
+  createWebhookRequestTracker,
+} from '../src/triggers/webhook.js'
 import { MemoryDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
 
 /** POSIX 0600 断言：Windows 无 POSIX mode（NTFS 走 ACL），跳过模式位校验。 */
@@ -67,7 +78,7 @@ class FakeBackend implements PluginHostBackend {
     }
     return Promise.resolve()
   }
-  submitInput(): Promise<void> {
+  deliverAgentReport(): Promise<void> {
     return Promise.resolve()
   }
   createConversation(init: { title?: string; profileId?: string; tags?: string[]; ownedBy?: 'human' | 'helmx' }): Promise<ConversationSummary> {
@@ -247,6 +258,8 @@ async function makeHarness(over: Partial<{ closing: boolean }> = {}): Promise<Ha
   // 跨重启）——生产链路由 runtime 后端直连 credentialsSvc（见 kernel-host）。
   const innerSecrets = backend.secrets
   const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs })
+  backend.redact = (text) => stash.redact(text)
+  backend.redactText = (text) => stash.redact(text)
   backend.secrets = {
     get: (pluginId, key) => {
       void innerSecrets
@@ -281,28 +294,56 @@ async function rejectsCode(promise: Promise<unknown>, code: string, status?: num
 const WEBHOOK_URL = (id: string): string =>
   `/api/plugins/${encodeURIComponent(TRIGGERS_PLUGIN_ID)}/routes/webhook/${encodeURIComponent(id)}`
 
+let webhookDeliverySeq = 0
+
+function nextDeliveryId(): string {
+  webhookDeliverySeq += 1
+  return `deliv-${webhookDeliverySeq}`
+}
+
+function buildWebhookAuthHeaders(
+  secret: string | null,
+  rawBytes: Uint8Array,
+  over: { timestamp?: string | null; deliveryId?: string | null; signature?: string | null } = {},
+): Record<string, string> {
+  const headers: Record<string, string> = {}
+  const timestamp = over.timestamp === undefined ? String(Math.floor(Date.now() / 1000)) : over.timestamp
+  const deliveryId = over.deliveryId === undefined ? nextDeliveryId() : over.deliveryId
+  if (timestamp !== null) headers['x-helmx-timestamp'] = timestamp
+  if (deliveryId !== null) headers['x-helmx-delivery-id'] = deliveryId
+  if (over.signature !== undefined) {
+    if (over.signature !== null) headers['x-helmx-signature'] = over.signature
+  } else if (secret !== null && timestamp !== null && deliveryId !== null) {
+    const preimage = Buffer.concat([Buffer.from(`${timestamp}.${deliveryId}.`, 'utf8'), rawBytes])
+    headers['x-helmx-signature'] = `sha256=${createHmac('sha256', secret).update(preimage).digest('hex')}`
+  }
+  return headers
+}
+
 /** 从路由清单直接调用 webhook handler（测试/集成用）。 */
 async function callWebhookRoute(
   host: PluginHost,
   id: string,
   body: string,
   secret: string | null,
-  over: { method?: string; rawBytes?: Uint8Array } = {},
+  over: {
+    method?: string
+    rawBytes?: Uint8Array
+    timestamp?: string | null
+    deliveryId?: string | null
+    signature?: string | null
+  } = {},
 ): Promise<Response> {
   const routes = host.listRoutes().filter((r) => r.path.endsWith(`/webhook/${id}`) || r.path.endsWith('/webhook/:id'))
   const route = routes[0]
   if (route === undefined) throw new Error('webhook 路由未注册')
-  const headers: Record<string, string> = {}
-  const rawBytes = over.rawBytes
-  if (secret !== null) {
-    const signed = rawBytes ?? new TextEncoder().encode(body)
-    headers['x-helmx-signature'] = `sha256=${createHmac('sha256', secret).update(signed).digest('hex')}`
-  }
+  const rawBytes = over.rawBytes ?? new TextEncoder().encode(body)
+  const headers = buildWebhookAuthHeaders(secret, rawBytes, over)
   const method = over.method ?? 'POST'
   const request = new Request(`http://hub${WEBHOOK_URL(id)}`, {
     method,
     headers,
-    ...(method === 'GET' || method === 'HEAD' ? {} : { body: rawBytes !== undefined ? new Blob([rawBytes as BlobPart]) : body }),
+    ...(method === 'GET' || method === 'HEAD' ? {} : { body: over.rawBytes !== undefined ? new Blob([over.rawBytes as BlobPart]) : body }),
     duplex: 'half',
   } as RequestInit)
   return route.handler(request) as Promise<Response>
@@ -488,7 +529,9 @@ test('公开路由：无签名/错签名/不存在端点均统一 401 unauthoriz
   const route = routes.find((r) => r.path.endsWith('/webhook/:id'))!
   const bad = new Request(`http://hub${WEBHOOK_URL('hook')}`, {
     method: 'POST',
-    headers: { 'x-helmx-signature': 'sha256=' + '0'.repeat(64) },
+    headers: buildWebhookAuthHeaders(null, new TextEncoder().encode('hello'), {
+      signature: 'sha256=' + '0'.repeat(64),
+    }),
     body: 'hello',
   })
   const badRes = await (route.handler(bad) as Promise<Response>)
@@ -499,11 +542,13 @@ test('公开路由：无签名/错签名/不存在端点均统一 401 unauthoriz
   assert.equal(missing.status, 401)
   assert.deepEqual(await missing.json(), badBody, '未知端点与已知端点错签应返回完全一致的 401 响应')
 
-  const ok = await callWebhookRoute(h.host, 'hook', 'hello raw body', 'topsecret')
+  const okDeliveryId = nextDeliveryId()
+  const ok = await callWebhookRoute(h.host, 'hook', 'hello raw body', 'topsecret', { deliveryId: okDeliveryId })
   assert.equal(ok.status, 202)
   assert.deepEqual(await ok.json(), { accepted: true })
   assert.equal(h.backend.dispatched.length, 1)
   const envelope = h.backend.dispatched[0]!
+  assert.equal(envelope.id, `webhook:hook:${okDeliveryId}`)
   assert.equal(envelope.source, 'webhook:hook')
   // 原始 utf8 body 直投（runtime defang 在 dispatchTrigger 内统一包裹），默认走独立 isolated 自动化会话
   assert.equal(envelope.text, 'hello raw body')
@@ -511,7 +556,7 @@ test('公开路由：无签名/错签名/不存在端点均统一 401 unauthoriz
   assert.ok(envelope.targetConversationId !== undefined && envelope.targetConversationId >= 100)
   const createdConv = h.backend.conversations.get(envelope.targetConversationId!)
   assert.equal(createdConv?.ownedBy, 'helmx')
-  assert.deepEqual(createdConv?.tags, ['trigger', 'webhook:hook'])
+  assert.deepEqual(createdConv?.tags, [TRIGGER_TAG, 'webhook:hook', TRIGGER_ISOLATED_TAG])
   await h.host.dispose()
   rmSync(h.dataDir, { recursive: true, force: true })
 })
@@ -532,7 +577,7 @@ test('公开路由：签名覆盖原始字节（utf8 多字节）+ body 超限 4
   const overflowGate = new Promise<void>(() => {}) // 永不 resolve：验证 cancel 语义
   const streamed = new Request(`http://hub${WEBHOOK_URL('hook')}`, {
     method: 'POST',
-    headers: { 'x-helmx-signature': 'sha256=' + '0'.repeat(64) },
+    headers: buildWebhookAuthHeaders(null, firstChunk, { signature: 'sha256=' + '0'.repeat(64) }),
     body: new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(firstChunk)
@@ -548,7 +593,10 @@ test('公开路由：签名覆盖原始字节（utf8 多字节）+ body 超限 4
   // 声明超长 content-length 的请求：头部预检直接 413
   const huge = new Request(`http://hub${WEBHOOK_URL('hook')}`, {
     method: 'POST',
-    headers: { 'x-helmx-signature': 'sha256=' + '0'.repeat(64), 'content-length': String(300 * 1024) },
+    headers: {
+      ...buildWebhookAuthHeaders(null, new TextEncoder().encode('x'), { signature: 'sha256=' + '0'.repeat(64) }),
+      'content-length': String(300 * 1024),
+    },
     body: 'x',
   })
   assert.equal((await (route.handler(huge) as Promise<Response>)).status, 413)
@@ -854,7 +902,7 @@ test('读取请求体期间删除或重建端点，旧请求不再投递', { tim
     const handler = h.host.listRoutes().find((route) => route.path.endsWith('/webhook/:id'))!.handler
     const pending = Promise.resolve(handler(new Request(`http://hub${WEBHOOK_URL('hook')}`, {
       method: 'POST',
-      headers: { 'x-helmx-signature': `sha256=${createHmac('sha256', 'old-secret').update(bytes).digest('hex')}` },
+      headers: buildWebhookAuthHeaders('old-secret', bytes),
       body,
       duplex: 'half',
     } as RequestInit)))
@@ -900,10 +948,9 @@ test('停用门禁：dispatch 挂起时 disable 得 409 plugin_has_live_tasks；
   await h.host.disable(TRIGGERS_PLUGIN_ID, { force: true })
   assert.equal(h.stash.redact('x topsecret y'), 'x topsecret y', '停用后脱敏登记解除')
   // 停用后旧 handler 残留调用：显式拒绝（409），不再投递
-  const staleSig = `sha256=${createHmac('sha256', 'topsecret').update('after-disable').digest('hex')}`
   const stale = (await staleHandler(new Request(`http://hub${WEBHOOK_URL('hook')}`, {
     method: 'POST',
-    headers: { 'x-helmx-signature': staleSig },
+    headers: buildWebhookAuthHeaders('topsecret', new TextEncoder().encode('after-disable')),
     body: 'after-disable',
     duplex: 'half',
   } as RequestInit))) as Response
@@ -927,7 +974,9 @@ test('stop 有界等待：在途请求永不收敛时超时放行并如实记录
   void (handler(
     new Request(`http://hub${WEBHOOK_URL('hook')}`, {
       method: 'POST',
-      headers: { 'x-helmx-signature': 'sha256=' + '0'.repeat(64) },
+      headers: buildWebhookAuthHeaders(null, new TextEncoder().encode('partial'), {
+        signature: 'sha256=' + '0'.repeat(64),
+      }),
       body: new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(new TextEncoder().encode('partial'))
@@ -983,7 +1032,9 @@ test('停用门禁：body 读取阶段（凭据已查、body 未读完）disable
   })
   const pending = new Request(`http://hub${WEBHOOK_URL('hook')}`, {
     method: 'POST',
-    headers: { 'x-helmx-signature': 'sha256=' + '0'.repeat(64) },
+    headers: buildWebhookAuthHeaders(null, new TextEncoder().encode('partial-tail'), {
+      signature: 'sha256=' + '0'.repeat(64),
+    }),
     body: new ReadableStream<Uint8Array>({
       async start(controller) {
         controller.enqueue(new TextEncoder().encode('partial'))
@@ -1015,10 +1066,9 @@ test('停用门禁：body 读取阶段（凭据已查、body 未读完）disable
   // 收敛后 disable 成功（webhook 端点持久占用 → force）
   await h.host.disable(TRIGGERS_PLUGIN_ID, { force: true })
   // 停用后旧 handler 残留调用：拒绝
-  const staleSig = `sha256=${createHmac('sha256', 'topsecret').update('after').digest('hex')}`
   const stale = (await staleHandler(new Request(`http://hub${WEBHOOK_URL('hook')}`, {
     method: 'POST',
-    headers: { 'x-helmx-signature': staleSig },
+    headers: buildWebhookAuthHeaders('topsecret', new TextEncoder().encode('after')),
     body: 'after',
     duplex: 'half',
   } as RequestInit))) as Response
@@ -1281,7 +1331,7 @@ test('webhook_update：读取请求体期间更新端点换代 rev → 在途旧
     handler(
       new Request(`http://hub${WEBHOOK_URL('hook')}`, {
         method: 'POST',
-        headers: { 'x-helmx-signature': `sha256=${createHmac('sha256', secret).update(bytes).digest('hex')}` },
+        headers: buildWebhookAuthHeaders(secret, bytes),
         body,
         duplex: 'half',
       } as RequestInit),
@@ -1363,9 +1413,14 @@ test('公开路由安全边界：缺失或格式非法签名绝不触发 secrets
       return origGet(pluginId, key)
     }
 
-    const sendRaw = async (pathSuffix: string, sigHeader?: string) => {
+    const sendRaw = async (
+      pathSuffix: string,
+      opts: { sigHeader?: string; timestampHeader?: string; deliveryIdHeader?: string } = {},
+    ) => {
       const headers: Record<string, string> = {}
-      if (sigHeader !== undefined) headers['x-helmx-signature'] = sigHeader
+      if (opts.sigHeader !== undefined) headers['x-helmx-signature'] = opts.sigHeader
+      if (opts.timestampHeader !== undefined) headers['x-helmx-timestamp'] = opts.timestampHeader
+      if (opts.deliveryIdHeader !== undefined) headers['x-helmx-delivery-id'] = opts.deliveryIdHeader
       const res = await (route.handler(
         new Request(`http://hub/api/plugins/${encodeURIComponent(TRIGGERS_PLUGIN_ID)}/routes/webhook/${pathSuffix}`, {
           method: 'POST',
@@ -1376,37 +1431,73 @@ test('公开路由安全边界：缺失或格式非法签名绝不触发 secrets
       return { status: res.status, body: await res.json() }
     }
 
-    // 1. 缺失签名与多种格式非法签名均不读取 secret
+    const nowTs = String(Math.floor(Date.now() / 1000))
+    const validFormatWrongSig = `sha256=${'0'.repeat(64)}`
+
+    // 1. 缺失或格式非法签名/时间戳/交付ID均不读取 secret
     const missingSig = await sendRaw('known')
     assert.equal(missingSig.status, 401)
     assert.equal(missingSig.body.error.code, 'unauthorized')
 
     for (const malformed of ['', 'sha256=deadbeef', `md5=${'a'.repeat(64)}`, `sha256=${'g'.repeat(64)}`]) {
-      const badFmt = await sendRaw('known', malformed)
+      const badFmt = await sendRaw('known', { sigHeader: malformed, timestampHeader: nowTs, deliveryIdHeader: 'd1' })
       assert.equal(badFmt.status, 401)
       assert.deepEqual(badFmt.body, missingSig.body)
     }
-    assert.equal(secretGetCalls, 0, '缺失或格式非法签名绝不能触发 host.secrets.get')
+    for (const badTs of [undefined, '', 'not-a-num', '-1', '01234', String(Number(nowTs) - 301), String(Number(nowTs) + 301)]) {
+      const badTsRes = await sendRaw('known', {
+        sigHeader: validFormatWrongSig,
+        timestampHeader: badTs,
+        deliveryIdHeader: 'd1',
+      })
+      assert.equal(badTsRes.status, 401)
+      assert.deepEqual(badTsRes.body, missingSig.body)
+    }
+    for (const badDeliv of [undefined, '', 'has space', 'bad/slash', 'x'.repeat(129)]) {
+      const badDelivRes = await sendRaw('known', {
+        sigHeader: validFormatWrongSig,
+        timestampHeader: nowTs,
+        deliveryIdHeader: badDeliv,
+      })
+      assert.equal(badDelivRes.status, 401)
+      assert.deepEqual(badDelivRes.body, missingSig.body)
+    }
+    assert.equal(secretGetCalls, 0, '缺失或格式非法/过期的签名头绝不能触发 host.secrets.get')
 
-    // 2. 合法签名格式但端点不存在或 ID 格式非法：同样不读 secret，且 401 响应体不可区分
-    const validFormatWrongSig = `sha256=${'0'.repeat(64)}`
-    const unknownId = await sendRaw('ghost-endpoint', validFormatWrongSig)
+    // 2. 合法签名头格式但端点不存在或 ID 格式非法：同样不读 secret，且 401 响应体不可区分
+    const unknownId = await sendRaw('ghost-endpoint', {
+      sigHeader: validFormatWrongSig,
+      timestampHeader: nowTs,
+      deliveryIdHeader: 'd-ghost',
+    })
     assert.equal(unknownId.status, 401)
     assert.deepEqual(unknownId.body, missingSig.body)
 
-    const invalidId = await sendRaw('bad.id!', validFormatWrongSig)
+    const invalidId = await sendRaw('bad.id!', {
+      sigHeader: validFormatWrongSig,
+      timestampHeader: nowTs,
+      deliveryIdHeader: 'd-invalid-id',
+    })
     assert.equal(invalidId.status, 401)
     assert.deepEqual(invalidId.body, missingSig.body)
     assert.equal(secretGetCalls, 0, '未知或非法 webhook ID 绝不能触发 host.secrets.get')
 
     // 3. 路径编码损坏仍显式返回 400 invalid_path_encoding，不读 secret
-    const badEncoding = await sendRaw('%E0%A4%A', validFormatWrongSig)
+    const badEncoding = await sendRaw('%E0%A4%A', {
+      sigHeader: validFormatWrongSig,
+      timestampHeader: nowTs,
+      deliveryIdHeader: 'd-bad-enc',
+    })
     assert.equal(badEncoding.status, 400)
     assert.equal(badEncoding.body.error.code, 'invalid_path_encoding')
     assert.equal(secretGetCalls, 0)
 
     // 4. 已知端点 + 合法格式错误签名：只读一次 secret，返回与未知端点完全一致的 401 响应体
-    const knownWrongSig = await sendRaw('known', validFormatWrongSig)
+    const knownWrongSig = await sendRaw('known', {
+      sigHeader: validFormatWrongSig,
+      timestampHeader: nowTs,
+      deliveryIdHeader: 'd-wrong-sig',
+    })
     assert.equal(knownWrongSig.status, 401)
     assert.equal(secretGetCalls, 1)
     assert.deepEqual(knownWrongSig.body, unknownId.body, '未知端点与已知端点错签的 401 响应体必须完全不可区分')
@@ -1473,4 +1564,206 @@ test('createWebhookRequestTracker：run() 同步抛错返回 rejected Promise �
   assert.equal(await inflight, 'ok')
   assert.deepEqual(await waiting, { drained: true, remaining: 0 })
   assert.equal(tracker.activeCount(), 0)
+})
+
+// ---------------------------------------------------------------------------
+// 回归测试：Task 1 (isolated/dedicated tag 隔离) / Task 2 (防重放+幂等) / Task 3 (A6 脱敏)
+// ---------------------------------------------------------------------------
+
+test('mode 双向切换回归：isolated 与 dedicated 携带独立模式标签，绝不互相误删或误复用', { timeout: 60_000 }, async () => {
+  const h = await makeHarness()
+  const secret = 'whsec-mode-isolation-tags'
+  try {
+    await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
+      id: 'switch-hook',
+      secret,
+      mode: 'isolated',
+      profileId: 'worker',
+      keepLast: 1,
+    })
+
+    // 1. isolated 阶段生成 2 个会话（keepLast=1 -> 第 1 个被清理，保留第 2 个）
+    assert.equal((await callWebhookRoute(h.host, 'switch-hook', 'iso-1', secret)).status, 202)
+    const iso1Id = h.backend.dispatched.at(-1)!.targetConversationId!
+    const iso1Conv = h.backend.conversations.get(iso1Id)!
+    assert.deepEqual(iso1Conv.tags, [TRIGGER_TAG, 'webhook:switch-hook', TRIGGER_ISOLATED_TAG])
+    iso1Conv.status = 'done'
+
+    assert.equal((await callWebhookRoute(h.host, 'switch-hook', 'iso-2', secret)).status, 202)
+    const iso2Id = h.backend.dispatched.at(-1)!.targetConversationId!
+    const iso2Conv = h.backend.conversations.get(iso2Id)!
+    assert.deepEqual(iso2Conv.tags, [TRIGGER_TAG, 'webhook:switch-hook', TRIGGER_ISOLATED_TAG])
+    iso2Conv.status = 'done'
+    assert.equal(h.backend.conversations.has(iso1Id), false, 'keepLast=1 应淘汰旧 isolated 会话')
+
+    // 2. isolated -> dedicated：不得复用旧 isolated 会话，必须新建带 trigger:dedicated 的会话
+    await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_update', {
+      id: 'switch-hook',
+      mode: 'dedicated',
+    })
+    assert.equal((await callWebhookRoute(h.host, 'switch-hook', 'ded-1', secret)).status, 202)
+    const dedId = h.backend.dispatched.at(-1)!.targetConversationId!
+    assert.notEqual(dedId, iso2Id, '切换为 dedicated 后绝不复用旧 isolated 会话')
+    const dedConv = h.backend.conversations.get(dedId)!
+    assert.deepEqual(dedConv.tags, [TRIGGER_TAG, 'webhook:switch-hook', TRIGGER_DEDICATED_TAG])
+    dedConv.status = 'done'
+
+    // 即使 doc 中缓存了错误的 dedicatedConversationId（指向 isolated 会话或缺少 dedicated 标签），也绝不复用
+    const rawDoc = h.docs.store.get('builtin:triggers:webhooks') as { webhooks: Array<Record<string, unknown>> }
+    rawDoc.webhooks[0] = { ...rawDoc.webhooks[0]!, dedicatedConversationId: iso2Id }
+    h.docs.store.set('builtin:triggers:webhooks', rawDoc)
+    assert.equal((await callWebhookRoute(h.host, 'switch-hook', 'ded-2', secret)).status, 202)
+    assert.equal(h.backend.dispatched.at(-1)!.targetConversationId, dedId, '应拒绝错绑的 isolated 会话并复用真 dedicated 会话')
+
+    // 3. dedicated -> isolated (keepLast=1)：多次 isolated 清理绝不能删除之前的 dedicated 会话
+    await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_update', {
+      id: 'switch-hook',
+      mode: 'isolated',
+      keepLast: 1,
+    })
+    assert.equal((await callWebhookRoute(h.host, 'switch-hook', 'iso-3', secret)).status, 202)
+    const iso3Id = h.backend.dispatched.at(-1)!.targetConversationId!
+    h.backend.conversations.get(iso3Id)!.status = 'done'
+    assert.equal((await callWebhookRoute(h.host, 'switch-hook', 'iso-4', secret)).status, 202)
+    assert.equal(h.backend.conversations.has(iso2Id), false, '旧 isolated 运行可按 keepLast 正常清理')
+    assert.equal(h.backend.conversations.has(dedId), true, 'dedicated 会话绝不能被 isolated 淘汰误删')
+  } finally {
+    await h.host.dispose()
+    rmSync(h.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('公开路由防重放与幂等：±300s 窗口校验、拒绝旧签名、TTL 幂等去重与失败不污染缓存', { timeout: 60_000 }, async (t) => {
+  const h = await makeHarness()
+  const secret = 'whsec-replay-idempotency'
+  try {
+    await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook-a', secret })
+    await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook-b', secret })
+    const route = h.host.listRoutes().find((r) => r.path.endsWith('/webhook/:id'))!
+
+    const fixedNowMs = Date.parse('2026-06-01T12:00:00.000Z')
+    t.mock.timers.enable({ apis: ['Date'], now: fixedNowMs })
+    const nowSec = Math.floor(fixedNowMs / 1000)
+
+    // 1. 旧格式签名（仅对 body 计算 HMAC、无 timestamp/deliveryId 或用 rawBody 签）必须 401
+    const rawBytes = new TextEncoder().encode('hello')
+    const legacySig = `sha256=${createHmac('sha256', secret).update(rawBytes).digest('hex')}`
+    const legacyNoHeaders = await (route.handler(
+      new Request(`http://hub${WEBHOOK_URL('hook-a')}`, {
+        method: 'POST',
+        headers: { 'x-helmx-signature': legacySig },
+        body: 'hello',
+      }),
+    ) as Promise<Response>)
+    assert.equal(legacyNoHeaders.status, 401)
+    const legacyWithHeaders = await callWebhookRoute(h.host, 'hook-a', 'hello', null, {
+      timestamp: String(nowSec),
+      deliveryId: 'legacy-1',
+      signature: legacySig,
+    })
+    assert.equal(legacyWithHeaders.status, 401)
+
+    // 2. 时间戳边界：-300s / +300s 放行；-301s / +301s 拒绝 401
+    assert.equal(
+      (await callWebhookRoute(h.host, 'hook-a', 'edge-low', secret, { timestamp: String(nowSec - WEBHOOK_REPLAY_WINDOW_SECONDS) })).status,
+      202,
+    )
+    assert.equal(
+      (await callWebhookRoute(h.host, 'hook-a', 'edge-high', secret, { timestamp: String(nowSec + WEBHOOK_REPLAY_WINDOW_SECONDS) })).status,
+      202,
+    )
+    assert.equal(
+      (await callWebhookRoute(h.host, 'hook-a', 'too-old', secret, { timestamp: String(nowSec - WEBHOOK_REPLAY_WINDOW_SECONDS - 1) })).status,
+      401,
+    )
+    assert.equal(
+      (await callWebhookRoute(h.host, 'hook-a', 'too-new', secret, { timestamp: String(nowSec + WEBHOOK_REPLAY_WINDOW_SECONDS + 1) })).status,
+      401,
+    )
+    assert.equal(h.backend.dispatched.length, 2)
+
+    // 3. 交付 ID 幂等去重（${webhookId}:${deliveryId}）：同端点重复投递返回 202 不重复 dispatch；不同端点同 deliveryId 独立投递
+    const dupRes1 = await callWebhookRoute(h.host, 'hook-a', 'first-try', secret, {
+      timestamp: String(nowSec),
+      deliveryId: 'evt_123:abc',
+    })
+    assert.equal(dupRes1.status, 202)
+    assert.equal(h.backend.dispatched.length, 3)
+    assert.equal(h.backend.dispatched.at(-1)!.id, 'webhook:hook-a:evt_123:abc')
+
+    const dupRes2 = await callWebhookRoute(h.host, 'hook-a', 'retry-payload', secret, {
+      timestamp: String(nowSec + 10),
+      deliveryId: 'evt_123:abc',
+    })
+    assert.equal(dupRes2.status, 202)
+    assert.deepEqual(await dupRes2.json(), { accepted: true })
+    assert.equal(h.backend.dispatched.length, 3, 'TTL 窗口内相同 (webhookId, deliveryId) 不得重复投递')
+
+    const otherEndpoint = await callWebhookRoute(h.host, 'hook-b', 'other-hook', secret, {
+      timestamp: String(nowSec),
+      deliveryId: 'evt_123:abc',
+    })
+    assert.equal(otherEndpoint.status, 202)
+    assert.equal(h.backend.dispatched.length, 4, '不同 webhookId 隔离去重命名空间')
+    assert.equal(h.backend.dispatched.at(-1)!.id, 'webhook:hook-b:evt_123:abc')
+
+    // 4. TTL 过期后允许再次投递
+    t.mock.timers.tick(WEBHOOK_DEDUP_TTL_MS + 1)
+    const afterTtlSec = Math.floor(Date.now() / 1000)
+    const afterTtlRes = await callWebhookRoute(h.host, 'hook-a', 'after-ttl', secret, {
+      timestamp: String(afterTtlSec),
+      deliveryId: 'evt_123:abc',
+    })
+    assert.equal(afterTtlRes.status, 202)
+    assert.equal(h.backend.dispatched.length, 5)
+
+    // 5. 投递失败（如 runtime_closing 409）不得污染去重缓存，恢复后同 deliveryId 可成功重试
+    h.backend.closing = true
+    const failedTry = await callWebhookRoute(h.host, 'hook-a', 'retry-after-err', secret, {
+      timestamp: String(afterTtlSec),
+      deliveryId: 'evt_err_retry',
+    })
+    assert.equal(failedTry.status, 409)
+    h.backend.closing = false
+    const recoveredTry = await callWebhookRoute(h.host, 'hook-a', 'retry-after-err', secret, {
+      timestamp: String(afterTtlSec),
+      deliveryId: 'evt_err_retry',
+    })
+    assert.equal(recoveredTry.status, 202)
+    assert.equal(h.backend.dispatched.length, 6)
+  } finally {
+    t.mock.timers.reset()
+    await h.host.dispose()
+    rmSync(h.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('A6 脱敏：webhook_create/update 写前脱敏 description；入站文本在 escapeXml 之前经 host.redact 脱敏', { timeout: 60_000 }, async () => {
+  const h = await makeHarness()
+  const leaked = 'sk-<secret>&token'
+  const release = h.stash.addRedaction(leaked)
+  try {
+    const created = (await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
+      id: 'redact-hook',
+      secret: 'whsec-redact',
+      description: `desc ${leaked} ok`,
+    })) as { webhook: { description?: string } }
+    assert.equal(created.webhook.description, 'desc [REDACTED] ok')
+    assert.equal(JSON.stringify(h.host.getPublicDoc(TRIGGERS_PLUGIN_ID, 'webhooks').value).includes(leaked), false)
+
+    const updated = (await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_update', {
+      id: 'redact-hook',
+      description: `upd ${leaked} ok`,
+    })) as { webhook: { description?: string } }
+    assert.equal(updated.webhook.description, 'upd [REDACTED] ok')
+
+    // 入站载荷中的含 XML 特殊字符秘钥在进入 dispatch（即 escapeXml 前）已脱敏为 [REDACTED]
+    const res = await callWebhookRoute(h.host, 'redact-hook', `payload ${leaked} end`, 'whsec-redact')
+    assert.equal(res.status, 202)
+    assert.equal(h.backend.dispatched.at(-1)!.text, 'payload [REDACTED] end')
+  } finally {
+    release()
+    await h.host.dispose()
+    rmSync(h.dataDir, { recursive: true, force: true })
+  }
 })

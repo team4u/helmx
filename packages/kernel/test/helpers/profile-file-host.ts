@@ -17,9 +17,10 @@ function validateId(id: string): void {
 export function createProfileFileHost(
   dataDir: string,
   profiles = new ProfileService(dataDir),
-): Pick<HelmxHostApi, 'profiles' | 'skills' | 'atomicWriteFile' | 'withFileLock'> {
+): Pick<HelmxHostApi, 'profiles' | 'skills' | 'atomicWriteFile' | 'withFileLock' | 'redact'> {
   const skills = new SkillService(dataDir)
   return {
+    redact: (t: string) => t,
     profiles: {
       list: () => profiles.list(),
       async get(id) {

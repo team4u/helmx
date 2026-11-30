@@ -21,6 +21,7 @@ import {
   DEFAULT_TRIGGER_KEEP_LAST,
   TRIGGERS_PLUGIN_ID,
   TRIGGERS_SKILL_ID,
+  TRIGGER_ISOLATED_TAG,
   TRIGGER_TAG,
   parseTriggerSourceTag,
   type WebhookMeta,
@@ -79,7 +80,8 @@ export function createTriggersPlugin(): PluginDefinition {
         if (
           conv.parentConversationId !== undefined ||
           (conv.ownedBy ?? 'human') !== 'helmx' ||
-          !conv.tags.includes(TRIGGER_TAG)
+          !conv.tags.includes(TRIGGER_TAG) ||
+          !conv.tags.includes(TRIGGER_ISOLATED_TAG)
         ) {
           return
         }
