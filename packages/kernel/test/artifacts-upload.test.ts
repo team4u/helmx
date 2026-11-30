@@ -11,8 +11,8 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { join } from 'node:path'
-import fsp, { stat, symlink, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import fsp, { realpath, stat, symlink, writeFile } from 'node:fs/promises'
 import {
   ArtifactService,
   CredentialService,
@@ -302,7 +302,13 @@ test('writeUploaded vs deleteConversation serialization: upload passing its exis
   const dir = await makeTempDir('helmx-artifact-chain-')
   const service = new ArtifactService(dir, new InMemoryArtifactRepository())
   const conversationId = 42
-  const conversationDir = join(dir, 'artifacts', String(conversationId))
+  // The service derives every write path from realpath(dataDir) (3-layer containment), which is not
+  // the raw temp-dir string on every platform: Windows runners expose %TEMP% as an 8.3 short name
+  // (`C:\Users\RUNNER~1\...`) that realpath expands to the long user name, macOS `/var` resolves to
+  // `/private/var`. Deriving the barrier target the same way is what makes the mkdir barrier engage.
+  const conversationDir = join(await realpath(dir), 'artifacts', String(conversationId))
+  const isConversationDirMkdir = (target: unknown): boolean =>
+    typeof target === 'string' && resolve(target) === conversationDir
   const originalMkdir = fsp.mkdir.bind(fsp) as (...args: unknown[]) => Promise<unknown>
   const enteredMkdir = deferred<void>()
   const resumeMkdir = deferred<void>()
@@ -311,7 +317,7 @@ test('writeUploaded vs deleteConversation serialization: upload passing its exis
     // the conversation gets deleted underneath — the exact interleaving an existence check alone
     // cannot close (previously recreated artifacts/42/ as an orphan with live metadata).
     fsp.mkdir = (async (...args: unknown[]) => {
-      if (args[0] === conversationDir) {
+      if (isConversationDirMkdir(args[0])) {
         enteredMkdir.resolve()
         await resumeMkdir.promise
       }
