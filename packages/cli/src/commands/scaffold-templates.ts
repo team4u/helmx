@@ -198,7 +198,7 @@ export function SamplePanel(): ReactNode {
 
 /**
  * Backend for the app template: persistent public doc items + two dual-schema actions + main screen + sidebar shortcut.
- * Keeps parity with the app-builder skill fullstack-template.md:
+ * Canonical full-stack micro-app scaffold (used by the plugin-dev skill via helmx plugins init --template app):
  * flushes after write (honesty rule: never misreport persistence); zero Emoji; both input and output schemas declared
  * (single-source Schema contract; omissions fail at doctor register).
  */

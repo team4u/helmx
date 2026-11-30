@@ -23,28 +23,29 @@ import {
   parseSkillFrontmatter,
 } from '@helmx/protocol'
 import {
-  APP_BUILDER_FULLSTACK_TEMPLATE_MD,
-  APP_BUILDER_SKILL_ASSET,
-  APP_BUILDER_SKILL_ID,
-  APP_BUILDER_SKILL_MD,
-  APP_BUILDER_SKILL_OWNER,
   CONVERSATIONS_SKILL_ASSET,
   CONVERSATIONS_SKILL_ID,
   CONVERSATIONS_SKILL_MD,
   CONVERSATIONS_SKILL_OWNER,
   CORE_MANAGED_SKILLS,
-  HELMX_CLI_SKILL_MD,
-  HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD,
+  HELMX_CLI_SKILL_AUTHORING_MD,
   HELMX_CLI_SKILL_ASSET,
   HELMX_CLI_SKILL_ID,
+  HELMX_CLI_SKILL_MD,
   HELMX_CLI_SKILL_OWNER,
-  HELMX_CLI_UI_HIG_MD,
   HELMX_UI_HIG_BODY_MD,
   HELMX_UI_HIG_PATTERNS_MD,
   NODES_SKILL_ASSET,
   NODES_SKILL_ID,
   NODES_SKILL_MD,
   NODES_SKILL_OWNER,
+  PLUGIN_DEV_BACKEND_API_MD,
+  PLUGIN_DEV_CODE_SPLITTING_MD,
+  PLUGIN_DEV_FRONTEND_SDK_MD,
+  PLUGIN_DEV_SKILL_ASSET,
+  PLUGIN_DEV_SKILL_ID,
+  PLUGIN_DEV_SKILL_MD,
+  PLUGIN_DEV_SKILL_OWNER,
   PROFILES_SKILL_ASSET,
   PROFILES_SKILL_ID,
   PROFILES_SKILL_MD,
@@ -313,70 +314,79 @@ test('profiles: SYSTEM_DEFAULT Layer 0 retains artifact rule without hardcoded p
   for (const component of ['MetricGrid', 'CheckboxGroup', 'ActionBar', 'BarList', 'KeyValueList', 'Accordion', 'helmx:action', 'helmx:open', 'helmx:send']) {
     assert.ok(!system.includes(component), `SYSTEM_DEFAULT must not contain Layer 2 details: ${component}`)
   }
-  for (const name of ['helmx-cli', 'load_skill', 'generative-ui', 'app-builder']) {
+  for (const name of ['helmx-cli', 'load_skill', 'generative-ui', 'app-builder', 'plugin-dev']) {
     assert.ok(!system.includes(name), `SYSTEM_DEFAULT must not hardcode plugin skills or tools: ${name}`)
   }
   assert.ok(system.includes('artifact:<id>'), 'must retain artifact registration and inline render rule')
 })
 
-test('helmx-cli skill assets stay synchronized with UI extensions and runtime capabilities (drift guard)', { timeout: 60_000 }, () => {
+test('helmx-cli and plugin-dev skill assets stay synchronized with CLI, UI extensions, and runtime capabilities (drift guard)', { timeout: 60_000 }, () => {
   assert.ok(!HELMX_CLI_SKILL_MD.includes('references/generative-ui.md'), 'must not reference migrated generative-ui.md')
+  assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'skill-and-plugin-dev.md'), 'plugin dev manual belongs to plugin-dev, not helmx-cli')
+  assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'ui-hig.md'), 'ui-hig reference belongs to plugin-dev, not helmx-cli')
+  assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'plugin-client-code-splitting.md'), 'code-splitting reference belongs to plugin-dev, not helmx-cli')
   assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'workflows-and-agents.md'), 'workflow reference belongs to builtin:workflow, not helmx-cli')
+  assert.ok(Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'skill-authoring.md'), 'helmx-cli must keep references/skill-authoring.md')
+  assert.ok(
+    HELMX_CLI_SKILL_MD.includes('load_skill({ skillId: "helmx-cli", path: "references/skill-authoring.md" })'),
+    'helmx-cli SKILL.md Topic manuals must point to references/skill-authoring.md',
+  )
+  assert.ok(
+    HELMX_CLI_SKILL_AUTHORING_MD.includes('helmx skills list') && HELMX_CLI_SKILL_AUTHORING_MD.includes('helmx skills read'),
+    'helmx-cli skill-authoring.md must document skill verification commands',
+  )
   assert.ok(!HELMX_CLI_SKILL_MD.includes('helmx workflows'), 'workflow CLI guidance belongs to builtin:workflow, not helmx-cli')
   assert.ok(HELMX_CLI_SKILL_MD.includes("the current turn's available skill descriptions"), 'available skill catalog must drive extension docs')
-  for (const optionalSkill of ['generative-ui', 'app-builder']) {
-    assert.ok(!HELMX_CLI_SKILL_MD.includes(optionalSkill), `core CLI skill must not name optional skill ${optionalSkill}`)
+  for (const otherSkill of ['generative-ui', 'app-builder', 'plugin-dev']) {
+    assert.ok(!HELMX_CLI_SKILL_MD.includes(otherSkill), `core CLI skill must not name sibling/optional skill ${otherSkill}`)
   }
 
   assert.ok(HELMX_CLI_SKILL_MD.includes('--conversation'), 'SKILL.md should document --conversation for session doc reads')
   assert.ok(HELMX_CLI_SKILL_MD.includes('--watch'), 'SKILL.md should document --watch subscriptions')
 
   assert.ok(
-    HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes(`Frontend ${PLUGIN_UI_METHOD_NAMES.length} ctx.ui registration methods`),
+    PLUGIN_DEV_FRONTEND_SDK_MD.includes(`Frontend ${PLUGIN_UI_METHOD_NAMES.length} ctx.ui registration methods`),
     `should document ${PLUGIN_UI_METHOD_NAMES.length} ctx.ui registration methods`,
   )
   for (const method of PLUGIN_UI_METHOD_NAMES) {
     assert.ok(
-      HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes(method),
-      `plugin-dev reference must include ctx.ui registration method ${method}`,
+      PLUGIN_DEV_FRONTEND_SDK_MD.includes(method),
+      `plugin-dev frontend-sdk.md must include ctx.ui registration method ${method}`,
     )
   }
 
   for (const hook of PLUGIN_HOOK_NAMES) {
     assert.ok(
-      HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes(hook),
-      `plugin-dev reference must include backend hook ${hook}`,
+      PLUGIN_DEV_BACKEND_API_MD.includes(hook),
+      `plugin-dev backend-api.md must include backend hook ${hook}`,
     )
   }
 
   for (const slash of RESERVED_SLASH_COMMANDS) {
     assert.ok(
-      HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes(slash),
-      `plugin-dev reference must include reserved slash command ${slash}`,
+      PLUGIN_DEV_FRONTEND_SDK_MD.includes(slash),
+      `plugin-dev frontend-sdk.md must include reserved slash command ${slash}`,
     )
   }
 
   for (const exportName of UI_SHARED_EXPORTS) {
     assert.ok(
-      HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes(exportName),
-      `plugin-dev reference must include @helmx/ui export ${exportName}`,
+      PLUGIN_DEV_FRONTEND_SDK_MD.includes(exportName),
+      `plugin-dev frontend-sdk.md must include @helmx/ui export ${exportName}`,
     )
   }
 
   for (const exportName of PLUGIN_CLIENT_SHARED_EXPORTS) {
     assert.ok(
-      HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes(exportName),
-      `plugin-dev reference must include @helmx/plugin-client export ${exportName}`,
+      PLUGIN_DEV_FRONTEND_SDK_MD.includes(exportName),
+      `plugin-dev frontend-sdk.md must include @helmx/plugin-client export ${exportName}`,
     )
   }
 
   for (const api of [
     'ctx.sessionDoc',
-    'composer',
     'ctx.host.forkConversation(id, { entryId?, title? })',
     'fork_empty_history',
-    'useTimelineToolCalls',
-    'TimelineToolCallSummary',
     'PluginToolResultEnvelope',
     'structuredOutputSchema',
     'presentationMeta',
@@ -388,8 +398,20 @@ test('helmx-cli skill assets stay synchronized with UI extensions and runtime ca
     '64 KiB UTF-8',
     'depth 12',
     '2000 nodes',
+    'ctx.host.skills.ensureSkill',
+    'helmx plugins build',
   ]) {
-    assert.ok(HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes(api), `plugin-dev reference must include ${api}`)
+    assert.ok(PLUGIN_DEV_BACKEND_API_MD.includes(api), `plugin-dev backend-api.md must include ${api}`)
+  }
+
+  for (const api of [
+    'composer',
+    'useTimelineToolCalls',
+    'TimelineToolCallSummary',
+    'sp.<key>',
+    'ssp.<key>',
+  ]) {
+    assert.ok(PLUGIN_DEV_FRONTEND_SDK_MD.includes(api), `plugin-dev frontend-sdk.md must include ${api}`)
   }
   assert.ok(
     HELMX_CLI_SKILL_MD.includes('helmx conversations fork [id] [--current] [--entry-id <n>] [--title <t>]'),
@@ -399,7 +421,6 @@ test('helmx-cli skill assets stay synchronized with UI extensions and runtime ca
     HELMX_CLI_SKILL_MD.includes('--node <id> [--cwd <dir>]') && HELMX_CLI_SKILL_MD.includes('same-name priority Hub'),
     'SKILL.md should document skills node/workspace scoping (--current / --node [--cwd] with the same-name Hub-wins priority)',
   )
-  assert.ok(HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes('sp.<key>'), 'should document sp./ssp. deep-link namespaces')
 
   for (const cmdPath of CORE_CLI_COMMAND_PATHS) {
     const parts = cmdPath.split(' ')
@@ -426,15 +447,17 @@ test('helmx-cli skill assets stay synchronized with UI extensions and runtime ca
     )
   }
 
-  assert.ok(
-    !HELMX_CLI_SKILL_ASSET.skillMd.includes('{{') && !HELMX_CLI_SKILL_ASSET.skillMd.includes('}}'),
-    'HELMX_CLI_SKILL_ASSET.skillMd must leave zero template placeholders',
-  )
-  for (const [refName, refContent] of Object.entries(HELMX_CLI_SKILL_ASSET.references)) {
+  for (const asset of [HELMX_CLI_SKILL_ASSET, PLUGIN_DEV_SKILL_ASSET]) {
     assert.ok(
-      !refContent.includes('{{') && !refContent.includes('}}'),
-      `HELMX_CLI_SKILL_ASSET reference "${refName}" must leave zero template placeholders`,
+      !asset.skillMd.includes('{{') && !asset.skillMd.includes('}}'),
+      `${asset.id} skillMd must leave zero template placeholders`,
     )
+    for (const [refName, refContent] of Object.entries(asset.references)) {
+      assert.ok(
+        !refContent.includes('{{') && !refContent.includes('}}'),
+        `${asset.id} reference "${refName}" must leave zero template placeholders`,
+      )
+    }
   }
 
   assert.ok(
@@ -496,7 +519,7 @@ test('helmx-cli skill assets stay synchronized with UI extensions and runtime ca
   )
 })
 
-test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) matches helmx-cli references/ui-hig.md byte-for-byte and wires mandatory gates', { timeout: 60_000 }, async () => {
+test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) matches plugin-dev references/ui-hig.md and references/ui-patterns.md byte-for-byte and wires mandatory gates', { timeout: 60_000 }, async () => {
   const repoRoot = resolve(testDir, '..', '..', '..')
   const skillRaw = (await readFile(join(repoRoot, '.helmx', 'skills', 'helmx-ui', 'SKILL.md'), 'utf8')).replace(/\r\n/g, '\n')
   const patternsRaw = (await readFile(join(repoRoot, '.helmx', 'skills', 'helmx-ui', 'references', 'patterns.md'), 'utf8')).replace(/\r\n/g, '\n')
@@ -521,39 +544,48 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
     'HELMX_UI_HIG_PATTERNS_MD must stay byte-for-byte identical to .helmx/skills/helmx-ui/references/patterns.md',
   )
   assert.equal(
-    HELMX_CLI_SKILL_ASSET.references['ui-hig.md'],
-    HELMX_CLI_UI_HIG_MD,
-    'helmx-cli references/ui-hig.md must wire HELMX_CLI_UI_HIG_MD directly',
+    PLUGIN_DEV_SKILL_ASSET.references['ui-hig.md'],
+    HELMX_UI_HIG_BODY_MD,
+    'plugin-dev references/ui-hig.md must wire HELMX_UI_HIG_BODY_MD directly',
   )
   assert.equal(
-    HELMX_CLI_UI_HIG_MD,
-    `${repoSkillBody}\n\n---\n\n${patternsRaw}`,
-    'helmx-cli references/ui-hig.md must combine SKILL.md body and references/patterns.md byte-for-byte',
+    PLUGIN_DEV_SKILL_ASSET.references['ui-patterns.md'],
+    HELMX_UI_HIG_PATTERNS_MD,
+    'plugin-dev references/ui-patterns.md must wire HELMX_UI_HIG_PATTERNS_MD directly',
   )
 
-  // Hard-gate routing pointers across helmx-cli and app-builder
+  // Self-contained hard-gate routing inside plugin-dev (zero cross-skill references)
   assert.ok(
-    HELMX_CLI_SKILL_MD.includes('load_skill({ skillId: "helmx-cli", path: "references/ui-hig.md" })'),
-    'helmx-cli SKILL.md Topic manuals must point to references/ui-hig.md',
+    PLUGIN_DEV_SKILL_MD.includes('load_skill({ skillId: "plugin-dev", path: "references/ui-hig.md" })'),
+    'plugin-dev Step 2 must require loading plugin-dev references/ui-hig.md before writing client/*.tsx',
+  )
+  for (const refPath of [
+    'references/backend-api.md',
+    'references/frontend-sdk.md',
+    'references/ui-hig.md',
+    'references/ui-patterns.md',
+    'references/code-splitting.md',
+  ]) {
+    assert.ok(
+      PLUGIN_DEV_SKILL_MD.includes(refPath),
+      `plugin-dev SKILL.md must index ${refPath}`,
+    )
+  }
+  assert.ok(
+    !PLUGIN_DEV_SKILL_MD.includes('skillId: "helmx-cli"'),
+    'plugin-dev SKILL.md must be self-contained with zero cross-skill references to helmx-cli',
   )
   assert.ok(
-    HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes('references/ui-hig.md'),
-    'helmx-cli skill-and-plugin-dev.md must point to references/ui-hig.md',
-  )
-  assert.ok(
-    APP_BUILDER_SKILL_MD.includes('load_skill({ skillId: "helmx-cli", path: "references/ui-hig.md" })'),
-    'app-builder Step 2 must require loading helmx-cli references/ui-hig.md before writing client/*.tsx',
+    PLUGIN_DEV_FRONTEND_SDK_MD.includes('references/ui-hig.md') &&
+      PLUGIN_DEV_FRONTEND_SDK_MD.includes('references/ui-patterns.md'),
+    'plugin-dev frontend-sdk.md must point to references/ui-hig.md and references/ui-patterns.md',
   )
 
-  // Phase 1 & Round 2 shared SDK exports documented across plugin-dev and app-builder manuals
+  // Phase 1 & Round 2 shared SDK exports documented in plugin-dev frontend-sdk.md
   for (const symbol of ['List', 'ListRow', 'TabCount', 'ModalDialog', 'Kbd']) {
     assert.ok(
-      HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD.includes(symbol),
-      `helmx-cli skill-and-plugin-dev.md must document shared SDK export ${symbol}`,
-    )
-    assert.ok(
-      APP_BUILDER_SKILL_MD.includes(symbol),
-      `app-builder SKILL.md must document shared SDK export ${symbol}`,
+      PLUGIN_DEV_FRONTEND_SDK_MD.includes(symbol),
+      `plugin-dev frontend-sdk.md must document shared SDK export ${symbol}`,
     )
   }
 
@@ -604,9 +636,9 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
     }
   }
 
-  const devTsxBlocks = extractTsxBlocks(HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD)
+  const devTsxBlocks = extractTsxBlocks(PLUGIN_DEV_FRONTEND_SDK_MD)
   const counterBlock = devTsxBlocks.find((block) => block.includes('export function CounterScreen'))
-  assert.ok(counterBlock !== undefined, 'skill-and-plugin-dev.md must contain a CounterScreen tsx example')
+  assert.ok(counterBlock !== undefined, 'frontend-sdk.md must contain a CounterScreen tsx example')
   assert.ok(
     counterBlock.includes('<Screen') &&
       counterBlock.includes('<Card') &&
@@ -615,37 +647,13 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
       !counterBlock.includes('<button type="button" className="btn') &&
       !counterBlock.includes('variant="default"') &&
       !counterBlock.includes('direction="row"'),
-    'CounterScreen example in skill-and-plugin-dev.md must use valid SDK primitives (<Screen>/<Card>/<Stack direction="horizontal">/<Button variant="primary">)',
+    'CounterScreen example in frontend-sdk.md must use valid SDK primitives (<Screen>/<Card>/<Stack direction="horizontal">/<Button variant="primary">)',
   )
-  assertSharedImportSplit('skill-and-plugin-dev.tsx', counterBlock)
+  assertSharedImportSplit('frontend-sdk.tsx', counterBlock)
   assert.deepEqual(
-    scanPluginTsxUiHygiene('skill-and-plugin-dev.tsx', counterBlock),
+    scanPluginTsxUiHygiene('frontend-sdk.tsx', counterBlock),
     [],
     'CounterScreen example must pass static UI hygiene scanner',
-  )
-
-  const appTsxBlocks = extractTsxBlocks(APP_BUILDER_FULLSTACK_TEMPLATE_MD)
-  assert.ok(appTsxBlocks.length >= 1, 'app-builder fullstack template must include a tsx client example')
-  const appClientTsx = appTsxBlocks.join('\n')
-  assert.ok(
-    !appClientTsx.includes('variant="default"') &&
-      !appClientTsx.includes('<select') &&
-      !appClientTsx.includes('type="search"'),
-    'app-builder fullstack template tsx must never use removed Button variant="default", native <select>, or type="search"',
-  )
-  assert.ok(
-    appClientTsx.includes('<Screen') &&
-      appClientTsx.includes('toolbar={') &&
-      appClientTsx.includes('<List') &&
-      appClientTsx.includes('<ListRow') &&
-      appClientTsx.includes('<DetailDrawer'),
-    'app-builder fullstack template tsx must follow the unified Screen toolbar + List + DetailDrawer HIG',
-  )
-  assertSharedImportSplit('app-builder-template.tsx', appClientTsx)
-  assert.deepEqual(
-    scanPluginTsxUiHygiene('app-builder-template.tsx', appClientTsx),
-    [],
-    'app-builder fullstack template tsx must pass static UI hygiene scanner',
   )
 
   const patternTsxBlocks = extractTsxBlocks(patternsRaw)
@@ -668,25 +676,25 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
   }
 })
 
-test('core-skills: kernel-owned core skills declare core:* ownership, split conversations/profiles/nodes, and leave zero placeholders', { timeout: 60_000 }, () => {
+test('core-skills: kernel-owned core skills declare core:* ownership, split plugin-dev/conversations/profiles/nodes, and leave zero placeholders', { timeout: 60_000 }, () => {
   assert.deepEqual(
     CORE_MANAGED_SKILLS.map((entry) => [entry.asset.id, entry.owner]),
     [
       [HELMX_CLI_SKILL_ID, HELMX_CLI_SKILL_OWNER],
-      [APP_BUILDER_SKILL_ID, APP_BUILDER_SKILL_OWNER],
+      [PLUGIN_DEV_SKILL_ID, PLUGIN_DEV_SKILL_OWNER],
       [CONVERSATIONS_SKILL_ID, CONVERSATIONS_SKILL_OWNER],
       [PROFILES_SKILL_ID, PROFILES_SKILL_OWNER],
       [NODES_SKILL_ID, NODES_SKILL_OWNER],
     ],
   )
   assert.equal(HELMX_CLI_SKILL_OWNER, 'core:host')
-  assert.equal(APP_BUILDER_SKILL_OWNER, 'core:plugins')
+  assert.equal(PLUGIN_DEV_SKILL_OWNER, 'core:plugins')
   assert.equal(CONVERSATIONS_SKILL_OWNER, 'core:conversations')
   assert.equal(PROFILES_SKILL_OWNER, 'core:profiles')
   assert.equal(NODES_SKILL_OWNER, 'core:nodes')
   assert.ok(
-    !CORE_MANAGED_SKILLS.some((entry) => entry.asset.id === 'profile'),
-    'legacy combined profile skill id must be retired in favor of conversations + profiles',
+    !CORE_MANAGED_SKILLS.some((entry) => entry.asset.id === 'profile' || entry.asset.id === 'app-builder'),
+    'legacy profile and app-builder skill ids must be retired in favor of plugin-dev and conversations + profiles',
   )
 
   for (const entry of CORE_MANAGED_SKILLS) {
@@ -706,10 +714,23 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split conv
     }
   }
 
-  // app-builder migrated to core:plugins with fullstack-template reference
-  assert.equal(APP_BUILDER_SKILL_ASSET.skillMd, APP_BUILDER_SKILL_MD)
-  assert.ok(Object.hasOwn(APP_BUILDER_SKILL_ASSET.references, 'fullstack-template.md'))
-  assert.ok(APP_BUILDER_SKILL_MD.includes('helmx plugins doctor') && APP_BUILDER_SKILL_MD.includes('helmx plugins install'))
+  // plugin-dev owns core:plugins with 5 focused references
+  assert.equal(PLUGIN_DEV_SKILL_ASSET.skillMd, PLUGIN_DEV_SKILL_MD)
+  assert.deepEqual(Object.keys(PLUGIN_DEV_SKILL_ASSET.references).sort(), [
+    'backend-api.md',
+    'code-splitting.md',
+    'frontend-sdk.md',
+    'ui-hig.md',
+    'ui-patterns.md',
+  ])
+  assert.equal(PLUGIN_DEV_SKILL_ASSET.references['backend-api.md'], PLUGIN_DEV_BACKEND_API_MD)
+  assert.equal(PLUGIN_DEV_SKILL_ASSET.references['frontend-sdk.md'], PLUGIN_DEV_FRONTEND_SDK_MD)
+  assert.equal(PLUGIN_DEV_SKILL_ASSET.references['code-splitting.md'], PLUGIN_DEV_CODE_SPLITTING_MD)
+  assert.ok(
+    PLUGIN_DEV_SKILL_MD.includes('helmx plugins init') &&
+      PLUGIN_DEV_SKILL_MD.includes('helmx plugins doctor') &&
+      PLUGIN_DEV_SKILL_MD.includes('helmx plugins install'),
+  )
 
   // conversations split out under core:conversations
   assert.equal(CONVERSATIONS_SKILL_ASSET.skillMd, CONVERSATIONS_SKILL_MD)
@@ -1032,7 +1053,9 @@ test('skills: bootstrapCoreSkills and reconcileManagedOwners retire zero-skill a
     await writeFile(join(dataDir, 'skills', id, 'SKILL.md'), skillMd)
   }
   await writeRawSkill('helmx-cli', '---\nname: helmx-cli\ndescription: old\nmanagedByPlugin: builtin:mentions\n---\nold\n')
-  await writeRawSkill('app-builder', '---\nname: app-builder\ndescription: old\nmanagedByPlugin: builtin:mentions\n---\nold\n')
+  await mkdir(join(dataDir, 'skills', 'helmx-cli', 'references'), { recursive: true })
+  await writeFile(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-and-plugin-dev.md'), 'legacy ref\n')
+  await writeRawSkill('app-builder', '---\nname: app-builder\ndescription: retired\nmanagedByPlugin: core:plugins\n---\nretired\n')
   await writeRawSkill('mentions-legacy', '---\nname: mentions-legacy\ndescription: legacy\nmanagedByPlugin: builtin:mentions\n---\nlegacy\n')
   await writeRawSkill('legacy-core-host', '---\nname: legacy-core-host\ndescription: stale\nmanagedByPlugin: core:host\n---\nstale\n')
   await writeRawSkill('triggers', '---\nname: triggers\ndescription: disabled plugin\nmanagedByPlugin: builtin:triggers\n---\nkeep\n')
@@ -1047,10 +1070,13 @@ test('skills: bootstrapCoreSkills and reconcileManagedOwners retire zero-skill a
   await mkdir(join(dataDir, 'skills', 'linked-skill-md-dir'), { recursive: true })
   await symlink(join(outsideDir, 'SKILL.md'), join(dataDir, 'skills', 'linked-skill-md-dir', 'SKILL.md'))
 
-  // Step 1: Kernel core skills bootstrap overwrites helmx-cli/app-builder to core:*, writes conversations/profiles,
-  // and sweeps stale core:host residue while leaving builtin:mentions/disabled plugin dirs untouched.
+  // Step 1: Kernel core skills bootstrap overwrites helmx-cli to core:host, writes plugin-dev/conversations/profiles/nodes,
+  // sweeps retired core:* dirs (legacy-core-host, app-builder) and stale helmx-cli references, while leaving plugin/disabled dirs untouched.
   await bootstrapCoreSkills(skills)
   assert.ok(!existsSync(join(dataDir, 'skills', 'legacy-core-host')), 'retired core:host dir must be swept')
+  assert.ok(!existsSync(join(dataDir, 'skills', 'app-builder')), 'retired core:plugins app-builder dir must be swept')
+  assert.ok(!existsSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-and-plugin-dev.md')), 'retired helmx-cli reference must be pruned')
+  assert.ok(existsSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md')), 'helmx-cli skill-authoring.md must be present')
   assert.ok(existsSync(join(dataDir, 'skills', 'mentions-legacy', 'SKILL.md')), 'plugin-owned dir waits for active plugin reconciliation')
 
   // Step 2: Reconcile active plugin owners (builtin:mentions is active with zero declared skills; builtin:triggers is disabled and omitted).
@@ -1059,7 +1085,7 @@ test('skills: bootstrapCoreSkills and reconcileManagedOwners retire zero-skill a
   // Legacy builtin:mentions dir is retired; migrated core:* skills survive; disabled plugin & user & symlinked entries survive.
   assert.ok(!existsSync(join(dataDir, 'skills', 'mentions-legacy')), 'retired builtin:mentions skill dir must be removed')
   assert.equal(parseSkillFrontmatter(await skills.readFile('helmx-cli')).managedByPlugin, 'core:host')
-  assert.equal(parseSkillFrontmatter(await skills.readFile('app-builder')).managedByPlugin, 'core:plugins')
+  assert.equal(parseSkillFrontmatter(await skills.readFile('plugin-dev')).managedByPlugin, 'core:plugins')
   assert.equal(parseSkillFrontmatter(await skills.readFile('conversations')).managedByPlugin, 'core:conversations')
   assert.equal(parseSkillFrontmatter(await skills.readFile('profiles')).managedByPlugin, 'core:profiles')
   assert.equal(parseSkillFrontmatter(await skills.readFile('nodes')).managedByPlugin, 'core:nodes')
@@ -1100,7 +1126,8 @@ test('runtime: startup bootstraps core:* skills, retires active zero-skill built
     // Core skills are bootstrapped & read-only immediately after open().
     const afterOpen = await kernel.skills.list()
     assert.equal(afterOpen.find((s) => s.id === 'helmx-cli')?.managedByPlugin, 'core:host')
-    assert.equal(afterOpen.find((s) => s.id === 'app-builder')?.managedByPlugin, 'core:plugins')
+    assert.equal(afterOpen.find((s) => s.id === 'plugin-dev')?.managedByPlugin, 'core:plugins')
+    assert.equal(afterOpen.find((s) => s.id === 'app-builder'), undefined)
     assert.equal(afterOpen.find((s) => s.id === 'conversations')?.managedByPlugin, 'core:conversations')
     assert.equal(afterOpen.find((s) => s.id === 'profiles')?.managedByPlugin, 'core:profiles')
     assert.equal(afterOpen.find((s) => s.id === 'nodes')?.managedByPlugin, 'core:nodes')

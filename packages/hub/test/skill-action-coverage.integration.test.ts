@@ -8,6 +8,8 @@ import {
   type FauxResponseStep,
 } from '@earendil-works/pi-ai/providers/faux'
 import assert from 'node:assert/strict'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
 
@@ -120,6 +122,7 @@ interface ManagedSkillDocs {
   owner: string
   skillMd: string
   refTexts: string[]
+  refEntries: Array<{ path: string; text: string }>
 }
 
 async function loadManagedSkillDocs(): Promise<ManagedSkillDocs[]> {
@@ -128,14 +131,18 @@ async function loadManagedSkillDocs(): Promise<ManagedSkillDocs[]> {
   for (const skill of skills) {
     if (skill.managedByPlugin === undefined) continue
     const skillMd = await env.kernel.skills.readFile(skill.id, 'SKILL.md')
-    const refTexts = await Promise.all(
-      skill.references.map((refPath) => env.kernel.skills.readFile(skill.id, refPath)),
+    const refEntries = await Promise.all(
+      skill.references.map(async (refPath) => ({
+        path: refPath,
+        text: await env.kernel.skills.readFile(skill.id, refPath),
+      })),
     )
     managed.push({
       id: skill.id,
       owner: skill.managedByPlugin,
       skillMd,
-      refTexts,
+      refTexts: refEntries.map((entry) => entry.text),
+      refEntries,
     })
   }
   return managed
@@ -237,8 +244,9 @@ test('contract gate: every reachable hidden action is documented in same-owner S
   }
 })
 
-test('byte budgets & zero-spill runtime: managed skills stay bounded; unfiltered run_action discover & oversized references never spill', TIMEOUT, async () => {
+test('byte budgets & zero-spill runtime: managed skills and individual references stay bounded; unfiltered run_action discover & oversized references never spill', TIMEOUT, async () => {
   const managedDocs = await loadManagedSkillDocs()
+  const maxRefBytes = 32 * 1024
   for (const skill of managedDocs) {
     if (!skill.owner.startsWith('core:') && !skill.owner.startsWith('builtin:')) continue
     const budget = skill.id === 'helmx-cli' ? 24 * 1024 : 16 * 1024
@@ -247,78 +255,97 @@ test('byte budgets & zero-spill runtime: managed skills stay bounded; unfiltered
       bytes < budget,
       `Managed skill "${skill.id}" (${skill.owner}) SKILL.md is ${bytes} bytes, exceeding < ${budget} byte budget`,
     )
+    for (const ref of skill.refEntries) {
+      const refBytes = Buffer.byteLength(ref.text, 'utf8')
+      assert.ok(
+        refBytes < maxRefBytes,
+        `Managed skill "${skill.id}" (${skill.owner}) reference "${ref.path}" is ${refBytes} bytes, exceeding < ${maxRefBytes} byte budget`,
+      )
+    }
   }
 
-  const expectedUiHig = await env.kernel.skills.readFile('helmx-cli', 'references/ui-hig.md')
-  assert.ok(Buffer.byteLength(expectedUiHig, 'utf8') > 32 * 1024, 'precondition: ui-hig.md exceeds 32 KiB spill threshold')
+  const fixtureSkillId = 'oversized-zero-spill-fixture'
+  const expectedLargeRef = `# Oversized Zero-Spill Reference Fixture\n\n${'Line of detailed documentation exceeding 32 KiB threshold.\n'.repeat(700)}`
+  assert.ok(Buffer.byteLength(expectedLargeRef, 'utf8') > 32 * 1024, 'precondition: fixture large.md exceeds 32 KiB spill threshold')
 
-  const conv = await env.kernel.conversations.createConversation({ title: 'zero-spill-discovery' })
-  captured.length = 0
-  env.faux.setResponses([
-    toolCallStep('run_action', { discover: true }),
-    toolCallStep('run_action', { discover: true, query: 'port-forward' }),
-    toolCallStep('load_skill', { skillId: 'helmx-cli', path: 'references/ui-hig.md' }),
-    capture(),
-  ])
-  await submitAndWait(conv.id, 'discover actions and load ui-hig reference')
-
-  const results = captured[0]!.toolResults
-  assert.equal(results.length, 3, 'expected 3 tool results in model context (discover all, discover query, load_skill)')
-
-  const [listAllRes, listFilteredRes, loadSkillRes] = results as [
-    ExtractedToolResult,
-    ExtractedToolResult,
-    ExtractedToolResult,
-  ]
-
-  // 1) Unfiltered run_action({ discover: true }) stays well under 32 KiB spill threshold with compact single-shape items
-  assert.equal(listAllRes.toolName, 'run_action')
-  assert.equal(listAllRes.isError, false)
-  assert.equal(listAllRes.text.includes('[Artifact]'), false, 'unfiltered run_action discover must not spill to artifact')
-  const listAllBytes = Buffer.byteLength(listAllRes.text, 'utf8')
-  assert.ok(listAllBytes < 28 * 1024, `unfiltered run_action discover is ${listAllBytes} bytes, expected < 28 KiB`)
-  const listAllItems = JSON.parse(listAllRes.text) as Array<Record<string, unknown>>
-  assert.ok(Array.isArray(listAllItems))
-  assert.ok(listAllItems.some((item) => item['actionId'] === 'builtin:port-forward.create'))
-  assert.ok(listAllItems.some((item) => item['actionId'] === 'core:nodes.list'))
-  const cleanupEntry = listAllItems.find((item) => item['actionId'] === 'builtin:worktree.cleanup_worktree')
-  assert.ok(cleanupEntry !== undefined, 'cleanup_worktree must appear in discover: true')
-  assert.equal(cleanupEntry['toolName'], 'cleanup_worktree')
-  for (const item of listAllItems) {
-    assert.equal(Object.hasOwn(item, 'pluginId'), false, 'compact list item must omit redundant pluginId')
-    assert.equal(Object.hasOwn(item, 'id'), false, 'compact list item must omit redundant id')
-    assert.equal(Object.hasOwn(item, 'cli'), false, 'compact list item must omit cli')
-    assert.equal(Object.hasOwn(item, 'exposeAsTool'), false, 'compact list item must omit boolean exposeAsTool')
-  }
-
-  // 2) Filtered query: 'port-forward' matches all 8 builtin:port-forward.* actions plus core:nodes.forward* sessions
-  assert.equal(listFilteredRes.toolName, 'run_action')
-  assert.equal(listFilteredRes.isError, false)
-  const filteredItems = JSON.parse(listFilteredRes.text) as Array<{ actionId: string }>
-  assert.deepEqual(
-    filteredItems.map((i) => i.actionId),
-    [
-      'builtin:port-forward.create',
-      'builtin:port-forward.delete',
-      'builtin:port-forward.list',
-      'builtin:port-forward.pause_runtime',
-      'builtin:port-forward.start',
-      'builtin:port-forward.stop',
-      'builtin:port-forward.stop_all',
-      'builtin:port-forward.update',
-      'core:nodes.forward_inspect',
-      'core:nodes.forward_stop',
-      'core:nodes.forwards',
-    ],
+  await env.kernel.skills.writeFile(
+    fixtureSkillId,
+    'SKILL.md',
+    '---\nname: oversized-zero-spill-fixture\ndescription: Temporary oversized reference fixture for zero-spill load_skill verification.\n---\n\nSee references/large.md.\n',
   )
+  await env.kernel.skills.writeFile(fixtureSkillId, 'references/large.md', expectedLargeRef)
 
-  // 3) Oversized reference via load_skill (> 32 KiB) returns verbatim to model context without spill truncation
-  assert.equal(loadSkillRes.toolName, 'load_skill')
-  assert.equal(loadSkillRes.isError, false)
-  assert.ok(Buffer.byteLength(loadSkillRes.text, 'utf8') > 32 * 1024)
-  assert.equal(loadSkillRes.text.includes('[Artifact]'), false, 'load_skill must not spill ui-hig.md')
-  assert.equal(loadSkillRes.text.includes('output too long, truncated'), false)
-  assert.equal(loadSkillRes.text, expectedUiHig)
+  try {
+    const conv = await env.kernel.conversations.createConversation({ title: 'zero-spill-discovery' })
+    captured.length = 0
+    env.faux.setResponses([
+      toolCallStep('run_action', { discover: true }),
+      toolCallStep('run_action', { discover: true, query: 'port-forward' }),
+      toolCallStep('load_skill', { skillId: fixtureSkillId, path: 'references/large.md' }),
+      capture(),
+    ])
+    await submitAndWait(conv.id, 'discover actions and load oversized fixture reference')
+
+    const results = captured[0]!.toolResults
+    assert.equal(results.length, 3, 'expected 3 tool results in model context (discover all, discover query, load_skill)')
+
+    const [listAllRes, listFilteredRes, loadSkillRes] = results as [
+      ExtractedToolResult,
+      ExtractedToolResult,
+      ExtractedToolResult,
+    ]
+
+    // 1) Unfiltered run_action({ discover: true }) stays well under 32 KiB spill threshold with compact single-shape items
+    assert.equal(listAllRes.toolName, 'run_action')
+    assert.equal(listAllRes.isError, false)
+    assert.equal(listAllRes.text.includes('[Artifact]'), false, 'unfiltered run_action discover must not spill to artifact')
+    const listAllBytes = Buffer.byteLength(listAllRes.text, 'utf8')
+    assert.ok(listAllBytes < 28 * 1024, `unfiltered run_action discover is ${listAllBytes} bytes, expected < 28 KiB`)
+    const listAllItems = JSON.parse(listAllRes.text) as Array<Record<string, unknown>>
+    assert.ok(Array.isArray(listAllItems))
+    assert.ok(listAllItems.some((item) => item['actionId'] === 'builtin:port-forward.create'))
+    assert.ok(listAllItems.some((item) => item['actionId'] === 'core:nodes.list'))
+    const cleanupEntry = listAllItems.find((item) => item['actionId'] === 'builtin:worktree.cleanup_worktree')
+    assert.ok(cleanupEntry !== undefined, 'cleanup_worktree must appear in discover: true')
+    assert.equal(cleanupEntry['toolName'], 'cleanup_worktree')
+    for (const item of listAllItems) {
+      assert.equal(Object.hasOwn(item, 'pluginId'), false, 'compact list item must omit redundant pluginId')
+      assert.equal(Object.hasOwn(item, 'id'), false, 'compact list item must omit redundant id')
+      assert.equal(Object.hasOwn(item, 'cli'), false, 'compact list item must omit cli')
+      assert.equal(Object.hasOwn(item, 'exposeAsTool'), false, 'compact list item must omit boolean exposeAsTool')
+    }
+
+    // 2) Filtered query: 'port-forward' matches all 8 builtin:port-forward.* actions plus core:nodes.forward* sessions
+    assert.equal(listFilteredRes.toolName, 'run_action')
+    assert.equal(listFilteredRes.isError, false)
+    const filteredItems = JSON.parse(listFilteredRes.text) as Array<{ actionId: string }>
+    assert.deepEqual(
+      filteredItems.map((i) => i.actionId),
+      [
+        'builtin:port-forward.create',
+        'builtin:port-forward.delete',
+        'builtin:port-forward.list',
+        'builtin:port-forward.pause_runtime',
+        'builtin:port-forward.start',
+        'builtin:port-forward.stop',
+        'builtin:port-forward.stop_all',
+        'builtin:port-forward.update',
+        'core:nodes.forward_inspect',
+        'core:nodes.forward_stop',
+        'core:nodes.forwards',
+      ],
+    )
+
+    // 3) Oversized reference via load_skill (> 32 KiB) returns verbatim to model context without spill truncation
+    assert.equal(loadSkillRes.toolName, 'load_skill')
+    assert.equal(loadSkillRes.isError, false)
+    assert.ok(Buffer.byteLength(loadSkillRes.text, 'utf8') > 32 * 1024)
+    assert.equal(loadSkillRes.text.includes('[Artifact]'), false, 'load_skill must not spill oversized references')
+    assert.equal(loadSkillRes.text.includes('output too long, truncated'), false)
+    assert.equal(loadSkillRes.text, expectedLargeRef)
+  } finally {
+    rmSync(join(env.dataDir, 'skills', fixtureSkillId), { recursive: true, force: true })
+  }
 })
 
 test('lifecycle: builtin:port-forward skill appears in <available_skills> and disappears cleanly on disable', TIMEOUT, async () => {

@@ -146,4 +146,4 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE `<Scree
 - [ ] **CSS & runtime hygiene**: all `:hover` inside `@media (hover: hover)`, light + dark semantic tokens only, Fast Refresh compliant (`.tsx` exports components and types only), SSR `renderToString` safe.
 - [ ] **Verification**: run `helmx plugins doctor <dir> --json` (external plugins) or `pnpm verify` / relevant unit & browser checks (in-repo).
 
-> Canonical copy-pasteable JSX recipes: see `references/patterns.md` (when reading `.helmx/skills/helmx-ui`) or the **Canonical JSX Patterns** section below (when reading `helmx-cli` `references/ui-hig.md`).
+> Canonical copy-pasteable JSX recipes: see `references/patterns.md` (when reading `.helmx/skills/helmx-ui`) or `load_skill({ skillId: "plugin-dev", path: "references/ui-patterns.md" })` (when reading `plugin-dev` `references/ui-hig.md`).

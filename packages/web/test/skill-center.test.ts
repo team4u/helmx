@@ -2041,8 +2041,8 @@ test('skill-center-model & sidebar-model: core:* 技能归属 Core 分类（绝�
     managedByPlugin: 'core:host',
   })
   const corePluginsSkill = makeSkill({
-    id: 'app-builder',
-    name: 'App Builder',
+    id: 'plugin-dev',
+    name: 'Plugin Dev',
     managedByPlugin: 'core:plugins',
   })
   const thirdPartySkill = makeSkill({
@@ -2065,7 +2065,7 @@ test('skill-center-model & sidebar-model: core:* 技能归属 Core 分类（绝�
   assert.deepEqual(counts, { all: 3, core: 2, builtin: 0, workspace: 0, plugins: 1, agents: 0, node: 0 })
   assert.deepEqual(
     filterSkills(list, { query: '', categoryTab: 'core' }).map((s) => s.id),
-    ['helmx-cli', 'app-builder'],
+    ['helmx-cli', 'plugin-dev'],
   )
   assert.deepEqual(
     filterSkills(list, { query: '', categoryTab: 'plugins' }).map((s) => s.id),

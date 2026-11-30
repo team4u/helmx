@@ -422,10 +422,16 @@ const mockCoreSkills: import('@helmx/protocol').SkillSummary[] = [
     managedByPlugin: 'core:host',
   },
   {
-    id: 'app-builder',
-    name: 'App Builder',
-    description: 'Build full-stack Helmx micro-app plugins',
-    references: ['references/fullstack-template.md'],
+    id: 'plugin-dev',
+    name: 'Plugin Dev',
+    description: 'Build reusable full-stack micro-apps and external Helmx plugins',
+    references: [
+      'references/backend-api.md',
+      'references/code-splitting.md',
+      'references/frontend-sdk.md',
+      'references/ui-hig.md',
+      'references/ui-patterns.md',
+    ],
     managedByPlugin: 'core:plugins',
   },
   {
@@ -541,16 +547,16 @@ test('PluginCenter Core 只读抽屉：Action 详情双向选中、受管技能�
     assert.match(drawer.textContent ?? '', /core:plugins\.list/)
     assert.match(drawer.textContent ?? '', /helmx plugins list/)
     assert.ok(drawer.querySelector('[data-core-action-detail="list"]'), '应高亮并展开指定的 action 契约详情')
-    assert.ok(drawer.querySelector('[data-core-managed-skill="app-builder"]'), '应展示受管技能 app-builder')
+    assert.ok(drawer.querySelector('[data-core-managed-skill="plugin-dev"]'), '应展示受管技能 plugin-dev')
     assert.doesNotMatch(drawer.innerHTML, emojiRegex)
 
-    // 点击受管技能「在技能中心查看」-> openTarget({ kind: 'skills', skillId: 'app-builder' })
-    const openSkillBtn = drawer.querySelector<HTMLButtonElement>('[data-core-open-skill="app-builder"]')
+    // 点击受管技能「在技能中心查看」-> openTarget({ kind: 'skills', skillId: 'plugin-dev' })
+    const openSkillBtn = drawer.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')
     assert.ok(openSkillBtn)
     await act(async () => {
       openSkillBtn.click()
     })
-    assert.deepEqual(opened.at(-1), { kind: 'skills', skillId: 'app-builder' })
+    assert.deepEqual(opened.at(-1), { kind: 'skills', skillId: 'plugin-dev' })
   } finally {
     await act(async () => {
       root.unmount()
@@ -695,19 +701,19 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向分屏导航：Core 与普
     })
 
     // 1. 分屏 CoreCapabilityDetailDrawer -> 点击受管技能「在技能中心查看」仅替换 splitTarget，主屏保持不变
-    const coreSkillBtn = host.querySelector<HTMLButtonElement>('[data-core-open-skill="app-builder"]')
+    const coreSkillBtn = host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')
     assert.ok(coreSkillBtn, '分屏 CoreCapabilityDetailDrawer 应渲染受管技能跳转按钮')
     await act(async () => {
       coreSkillBtn.click()
     })
 
     assert.deepEqual(calls.at(-1), {
-      target: { kind: 'skills', skillId: 'app-builder' },
+      target: { kind: 'skills', skillId: 'plugin-dev' },
       opts: { split: true },
     })
     const afterCoreJump = store.getLocationTargetsSlice()
     assert.deepEqual(afterCoreJump.primaryTarget, primary, '分屏从 Core 抽屉跳转技能不得覆盖主屏')
-    assert.deepEqual(afterCoreJump.splitTarget, { kind: 'skills', skillId: 'app-builder' })
+    assert.deepEqual(afterCoreJump.splitTarget, { kind: 'skills', skillId: 'plugin-dev' })
 
     const coreJumpHash = formatLocationHash({
       primaryTarget: afterCoreJump.primaryTarget,
@@ -717,7 +723,7 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向分屏导航：Core 与普
     })
     const parsedCoreJump = parseLocationHash(coreJumpHash)
     assert.deepEqual(parsedCoreJump.primaryTarget, primary)
-    assert.deepEqual(parsedCoreJump.splitTarget, { kind: 'skills', skillId: 'app-builder' })
+    assert.deepEqual(parsedCoreJump.splitTarget, { kind: 'skills', skillId: 'plugin-dev' })
 
     // 2. 分屏切换到普通插件抽屉 PluginDetailDrawer -> 点击受管技能同样仅替换 splitTarget
     await act(async () => {
@@ -768,18 +774,18 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向分屏导航：Core 与普
         e(HostStoreProviders, { value: primaryStore }, e(PluginCenter, { inlineDrawer: true })),
       )
     })
-    const primarySkillBtn = host.querySelector<HTMLButtonElement>('[data-core-open-skill="app-builder"]')
+    const primarySkillBtn = host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')
     assert.ok(primarySkillBtn)
     await act(async () => {
       primarySkillBtn.click()
     })
     assert.deepEqual(primaryCalls.at(-1), {
-      target: { kind: 'skills', skillId: 'app-builder' },
+      target: { kind: 'skills', skillId: 'plugin-dev' },
       opts: undefined,
     })
     assert.deepEqual(primaryStore.getLocationTargetsSlice().primaryTarget, {
       kind: 'skills',
-      skillId: 'app-builder',
+      skillId: 'plugin-dev',
     })
     assert.equal(primaryStore.getLocationTargetsSlice().splitTarget, null)
   } finally {

@@ -1,6 +1,6 @@
 /**
  * Single-source Helmx UI Human Interface Guidelines (HIG) embedded into the
- * kernel-owned `helmx-cli` managed skill (`references/ui-hig.md`).
+ * kernel-owned `plugin-dev` managed skill (`references/ui-hig.md` and `references/ui-patterns.md`).
  *
  * Canonical source of truth lives in `.helmx/skills/helmx-ui/SKILL.md` (body)
  * and `.helmx/skills/helmx-ui/references/patterns.md`. Byte-for-byte parity
@@ -154,7 +154,7 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE \`<Scre
 - [ ] **CSS & runtime hygiene**: all \`:hover\` inside \`@media (hover: hover)\`, light + dark semantic tokens only, Fast Refresh compliant (\`.tsx\` exports components and types only), SSR \`renderToString\` safe.
 - [ ] **Verification**: run \`helmx plugins doctor <dir> --json\` (external plugins) or \`pnpm verify\` / relevant unit & browser checks (in-repo).
 
-> Canonical copy-pasteable JSX recipes: see \`references/patterns.md\` (when reading \`.helmx/skills/helmx-ui\`) or the **Canonical JSX Patterns** section below (when reading \`helmx-cli\` \`references/ui-hig.md\`).
+> Canonical copy-pasteable JSX recipes: see \`references/patterns.md\` (when reading \`.helmx/skills/helmx-ui\`) or \`load_skill({ skillId: "plugin-dev", path: "references/ui-patterns.md" })\` (when reading \`plugin-dev\` \`references/ui-hig.md\`).
 `
 
 export const HELMX_UI_HIG_PATTERNS_MD = `# Canonical JSX Patterns (Helmx UI HIG)
@@ -1111,5 +1111,3 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
 }
 \`\`\`
 `
-
-export const HELMX_CLI_UI_HIG_MD = `${HELMX_UI_HIG_BODY_MD}\n\n---\n\n${HELMX_UI_HIG_PATTERNS_MD}`

@@ -434,8 +434,8 @@ export const pluginsMessages = {
   },
   'plugins.core.owner.plugins.name': { en: 'Plugins & Apps', 'zh-CN': '插件与微应用' },
   'plugins.core.owner.plugins.desc': {
-    en: 'Plugin lifecycle inspection, sanitized config access, doctor checks and app-builder guidance.',
-    'zh-CN': '插件生命周期查询、脱敏配置读取、体检与微应用开发指引。',
+    en: 'Plugin lifecycle inspection, sanitized config access, doctor checks and plugin/micro-app development guidance.',
+    'zh-CN': '插件生命周期查询、脱敏配置读取、体检与插件/微应用开发指引。',
   },
   'plugins.core.owner.asks.name': { en: 'AskDock', 'zh-CN': '交互审批' },
   'plugins.core.owner.asks.desc': {

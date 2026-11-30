@@ -1,7 +1,7 @@
 # `@helmx/web` 宿主前端工程约定
 
 > [!IMPORTANT]
-> **UI 设计标准与组件选型单一真源**：Quiet Surface 视觉原则、「模式随业务多元，外壳与原子零件全站唯一」总纲、`32 / 28 / 22px` 控件尺码、5 变体 `Button`、选择器与 5 类舞台/列表范式、统一 `<Screen toolbar>` 外壳及标准 JSX 范例，统一由 **[`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skills/helmx-ui/SKILL.md)** 与 **[`references/patterns.md`](../../.helmx/skills/helmx-ui/references/patterns.md)** 维护（运行期插件通过 `helmx-cli` 的 `references/ui-hig.md` 读取同一真源）。本文不再重复组件清单，仅承载 `@helmx/web` 宿主内部工程边界与运行时契约；导航与深链见[Web 导航与 URL Hash 约定](web-navigation.md)。
+> **UI 设计标准与组件选型单一真源**：Quiet Surface 视觉原则、「模式随业务多元，外壳与原子零件全站唯一」总纲、`32 / 28 / 22px` 控件尺码、5 变体 `Button`、选择器与 5 类舞台/列表范式、统一 `<Screen toolbar>` 外壳及标准 JSX 范例，统一由 **[`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skills/helmx-ui/SKILL.md)** 与 **[`references/patterns.md`](../../.helmx/skills/helmx-ui/references/patterns.md)** 维护（运行期插件通过 `plugin-dev` 的 `references/ui-hig.md` 与 `references/ui-patterns.md` 读取同一真源）。本文不再重复组件清单，仅承载 `@helmx/web` 宿主内部工程边界与运行时契约；导航与深链见[Web 导航与 URL Hash 约定](web-navigation.md)。
 
 ## CSS 级联层与宿主/SDK 边界
 

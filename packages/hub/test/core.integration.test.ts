@@ -1049,28 +1049,34 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
   let seqAfterFirst = 0
   let initialId = 0
   let expectedHelmxCliMd = ''
-  let expectedSkillAndPluginDevMd = ''
+  let expectedSkillAuthoringMd = ''
   let expectedCodeSplittingMd = ''
 
   const first = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
-    // 校验内核受管技能（helmx-cli / app-builder / conversations / profiles）与 generative-ui 归属，随后模拟磁盘篡改/误删 + 遗留 builtin:mentions 零技能旧目录 + 用户自建技能
+    // 校验内核受管技能（helmx-cli / plugin-dev / conversations / profiles / nodes）与 generative-ui 归属，随后模拟磁盘篡改/误删 + 遗留 builtin:mentions 零技能旧目录 + 用户自建技能
     const skills = await first.kernel.skills.list()
     const helmxCli = skills.find((s) => s.id === 'helmx-cli')!
     assert.equal(helmxCli.managedByPlugin, 'core:host')
-    assert.ok(helmxCli.references.includes('references/plugin-client-code-splitting.md'))
-    assert.ok(helmxCli.references.includes('references/skill-and-plugin-dev.md'))
+    assert.deepEqual(helmxCli.references, ['references/skill-authoring.md'])
     expectedHelmxCliMd = await first.kernel.skills.readFile('helmx-cli')
-    expectedSkillAndPluginDevMd = await first.kernel.skills.readFile('helmx-cli', 'references/skill-and-plugin-dev.md')
-    expectedCodeSplittingMd = await first.kernel.skills.readFile('helmx-cli', 'references/plugin-client-code-splitting.md')
+    expectedSkillAuthoringMd = await first.kernel.skills.readFile('helmx-cli', 'references/skill-authoring.md')
 
-    const appBuilder = skills.find((s) => s.id === 'app-builder')
-    assert.ok(appBuilder !== undefined, '内核应自举受管 app-builder 技能')
-    assert.equal(appBuilder.managedByPlugin, 'core:plugins')
-    assert.ok(appBuilder.references.includes('references/fullstack-template.md'))
-    const appBuilderMd = await first.kernel.skills.readFile('app-builder')
-    assert.ok(appBuilderMd.includes('helmx plugins doctor') && appBuilderMd.includes('helmx plugins install'))
-    assert.ok(!appBuilderMd.includes('builtin:apps') && !appBuilderMd.includes('helmx apps'))
+    const pluginDev = skills.find((s) => s.id === 'plugin-dev')
+    assert.ok(pluginDev !== undefined, '内核应自举受管 plugin-dev 技能')
+    assert.equal(pluginDev.managedByPlugin, 'core:plugins')
+    assert.deepEqual([...pluginDev.references].sort(), [
+      'references/backend-api.md',
+      'references/code-splitting.md',
+      'references/frontend-sdk.md',
+      'references/ui-hig.md',
+      'references/ui-patterns.md',
+    ])
+    expectedCodeSplittingMd = await first.kernel.skills.readFile('plugin-dev', 'references/code-splitting.md')
+    const pluginDevMd = await first.kernel.skills.readFile('plugin-dev')
+    assert.ok(pluginDevMd.includes('helmx plugins doctor') && pluginDevMd.includes('helmx plugins install'))
+    assert.ok(!pluginDevMd.includes('builtin:apps') && !pluginDevMd.includes('helmx apps'))
+    assert.equal(skills.find((s) => s.id === 'app-builder'), undefined, '旧 app-builder 技能应已收敛至 plugin-dev')
 
     const conversationsSkill = skills.find((s) => s.id === 'conversations')
     assert.ok(conversationsSkill !== undefined, '内核应自举受管 conversations 技能')
@@ -1082,8 +1088,8 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
     assert.equal(skills.find((s) => s.id === 'generative-ui')?.managedByPlugin, 'builtin:json-render')
 
     writeFileSync(join(dataDir, 'skills', 'helmx-cli', 'SKILL.md'), '---\nname: helmx-cli\ndescription: tampered\n---\ntampered\n')
-    rmSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-and-plugin-dev.md'))
-    rmSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'plugin-client-code-splitting.md'))
+    rmSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md'))
+    rmSync(join(dataDir, 'skills', 'plugin-dev', 'references', 'code-splitting.md'))
     writeSkill(dataDir, 'mentions-legacy', '---\nname: mentions-legacy\ndescription: legacy\nmanagedByPlugin: builtin:mentions\n---\nlegacy\n', {})
     writeSkill(dataDir, 'user-skill', '---\nname: user-skill\ndescription: user self create\n---\nbody\n', { 'notes.md': '# user\n' })
 
@@ -1116,11 +1122,11 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
     // 1. 受管技能覆盖回源码且写接口 403，旧 builtin:mentions 零技能目录退役，用户自建技能完好可写
     assert.equal(readFileSync(join(dataDir, 'skills', 'helmx-cli', 'SKILL.md'), 'utf8'), expectedHelmxCliMd)
     assert.equal(
-      readFileSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-and-plugin-dev.md'), 'utf8'),
-      expectedSkillAndPluginDevMd,
+      readFileSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'skill-authoring.md'), 'utf8'),
+      expectedSkillAuthoringMd,
     )
     assert.equal(
-      readFileSync(join(dataDir, 'skills', 'helmx-cli', 'references', 'plugin-client-code-splitting.md'), 'utf8'),
+      readFileSync(join(dataDir, 'skills', 'plugin-dev', 'references', 'code-splitting.md'), 'utf8'),
       expectedCodeSplittingMd,
     )
     assert.ok(!existsSync(join(dataDir, 'skills', 'mentions-legacy')), '重启后 builtin:mentions 遗留的零技能旧目录应退役清除')

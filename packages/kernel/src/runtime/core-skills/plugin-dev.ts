@@ -1,0 +1,624 @@
+/**
+ * Kernel-owned `plugin-dev` managed skill (`managedByPlugin: core:plugins`).
+ *
+ * Self-contained manual for both reusable full-stack micro-apps (L2 screen-bearing plugins)
+ * and general external Helmx plugins:
+ * - Layer 1 (`SKILL.md`): L1 vs L2 choice, `init`/`types`/`doctor`/`install` SOP, boundaries, and reference index.
+ * - Layer 2 (`references/*.md`): backend APIs, frontend SDK exports, UI HIG (synced with `.helmx/skills/helmx-ui`),
+ *   canonical JSX patterns, and `client.tsx` code splitting — all strictly `< 32 KiB` per file.
+ *
+ * Stored as compiled TypeScript modules inside `@helmx/kernel` so `tsc -b`, incremental
+ * `pruneDist`, and `@helmx/payload` (`kernel.tgz`) ship the assets uniformly across dev and dist.
+ */
+import {
+  PLUGIN_HOOK_NAMES,
+  PLUGIN_UI_METHOD_NAMES,
+  RESERVED_SLASH_COMMANDS,
+} from '@helmx/protocol'
+import type { BuiltinSkillAsset } from '../../services/skill-service.js'
+import { renderSkillTemplate } from './template.js'
+import { HELMX_UI_HIG_BODY_MD, HELMX_UI_HIG_PATTERNS_MD } from './ui-hig.js'
+
+export const PLUGIN_DEV_SKILL_ID = 'plugin-dev'
+export const PLUGIN_DEV_SKILL_OWNER = 'core:plugins'
+
+const PLUGIN_DEV_SKILL_TEMPLATE = `---
+name: {{SKILL_ID}}
+description: "Use when building reusable full-stack micro-apps (screen-bearing plugins) or developing external Helmx plugins (actions, tools, hooks, UI panels/slots, client.tsx); covers L1 cards vs L2 apps, init/types/doctor/install SOP, SDK references, and UI HIG."
+managedByPlugin: {{MANAGED_BY}}
+---
+
+# Helmx Plugin & Micro-App Development
+
+Use this skill when developing external Helmx plugins or building reusable full-stack micro-apps (standard external plugins declaring at least one \`ctx.ui.screen\`). Installed screen-bearing micro-apps are launched directly from **Plugin Center** (under **With views** / **应用视图**, with one-click **Open view** and **Open in split**).
+
+## 1. Choose the delivery form first
+
+- **L1 ephemeral card (\`\`\`ui code block)**: one-off tables, metrics, or confirmation forms inside the current conversation; no persistent state or backend logic. Check \`<available_skills>\` for \`generative-ui\` when available.
+- **L2 full-stack micro-app**: tool desks the user wants to "save/install/open again later", or needing cross-conversation persistent state, custom backend actions, or a standalone view. Built as a standard external plugin with at least one \`ctx.ui.screen\` (omit \`ctx.ui.sidebarItem\` by default unless the user asks for a permanent sidebar entry, preventing sidebar bloat).
+- **General external plugin**: backend-only (\`minimal\`) or panel/hook/tool/slot extension (\`full\`).
+
+When unsure between L1 and L2, ask the user one question; do not guess for them.
+
+## 2. Four-step delivery SOP (no skipping)
+
+### Step 1 — Scaffold first (do not hand-copy boilerplate)
+
+\`\`\`bash
+helmx plugins init <plugin-id> --dir <parentDir> --template app|full|minimal --json
+\`\`\`
+
+- \`--template app\` scaffolds a full-stack micro-app (\`plugin.json\`, \`index.ts\`, \`client/index.tsx\`, \`tsconfig.json\`, and offline \`.helmx/types/\`). Use \`full\` for workbench-panel plugins or \`minimal\` for backend-only plugins.
+- Run \`helmx plugins types [dir]\` anytime to write or refresh \`.helmx/types/\` for offline \`tsc --noEmit\` without overwriting an existing \`tsconfig.json\`.
+- \`<plugin-id>\` must use kebab-case (e.g. \`bill-desk\`); \`builtin:\` prefix, colons (\`:\`), and collisions with registered plugins are forbidden.
+- **\`clientRoot\` is required**: whenever frontend files live under \`client/\`, declare \`clientRoot: './client'\` in both \`plugin.json\` and \`index.ts\` (otherwise the default root is the plugin root itself and \`doctor\` fails missing \`index.tsx\`).
+- **Zero Emoji iron rule**: never put Emoji in UI copy, titles, or icons; use lucide icon names (e.g. \`layout-grid\`, \`list-checks\`, \`wallet\`).
+
+### Step 2 — Code within host boundaries & UI HIG gate
+
+- **Mandatory UI HIG gate (read BEFORE writing any \`client/*.tsx\`)**:
+  \`\`\`
+  load_skill({ skillId: "plugin-dev", path: "references/ui-hig.md" })
+  \`\`\`
+  Follow the single Helmx UI HIG (Quiet Surface principles, \`32 / 28 / 22px\` control scale, 5-variant \`Button\` with \`secondary\` default and **zero \`variant="default"\`**, selector rules, 5 stage/list archetypes, unified \`<Screen toolbar>\` shell, density limits, and CSS hygiene).
+- **Backend (\`index.ts\`)**: export default \`PluginDefinition\`; persist global state via \`ctx.doc\` or per-conversation state via \`ctx.sessionDoc\` (**\`await doc.flush()\` after writes**); declare both \`inputSchema\` and \`outputSchema\` on \`ctx.action\` (\`idempotent: true\` for read-only actions; maps uniformly to HTTP / CLI / Tool / Workflow / Web); never import another plugin's code directly (use \`dependencies\` + \`ctx.host.invokeAction\` / \`ctx.provide\` / \`emitEvent\` / \`ctx.ui.slot\`).
+- **Frontend (\`client/*.tsx\`)**: import only host-shared modules (\`react\`, \`react-dom\`, \`lucide-react\`, \`@helmx/ui\`, \`@helmx/plugin-client\`; type-only \`@helmx/protocol\` / \`@helmx/protocol/browser\`; never import \`/pure\`). Read \`<pluginDir>/.helmx/types/{ui,plugin-client,protocol}/index.d.ts\` directly for exact Props and hook signatures. Declare third-party bare packages in \`plugin.json.clientDependencies\` (or \`package.json.helmx.clientDependencies\`) + \`package.json.dependencies\`. Default to zero private CSS; if a scoped \`client/styles.css\` is needed, gate every \`:hover\` inside \`@media (hover: hover)\` and never edit host \`styles.css\`. Export only components and types in \`.tsx\` (Fast Refresh).
+
+### Step 3 — Mandatory static self-check (Zero-Broken-App)
+
+\`\`\`bash
+helmx plugins doctor <absDir> --json
+\`\`\`
+
+- Verify \`ok === true\` across all stages (\`manifest\` -> \`backend\` -> \`register\` -> \`client\`).
+- For L2 micro-apps, also verify \`screens\` is non-empty (e.g. \`["main"]\`).
+- Fix every error on the spot and re-run \`doctor\` until passing. Never skip \`doctor\` or fabricate check output.
+
+### Step 4 — Install, hot-update, or deliver as draft
+
+- **Install or idempotent local hot-update** (recommended):
+  \`\`\`bash
+  helmx plugins install <absDir> --enable --json
+  \`\`\`
+  First install copies into \`<dataDir>/installed-plugins/<id>\`, registers, and enables. Re-running from the **same canonical local source directory** atomically hot-updates in place, **preserves \`ctx.doc\` data**, and ensures \`enabled: true\` with no \`enableError\` (a different local directory reusing the same ID rejects honestly with \`409 plugin_package_already_installed\`).
+- **Hand-managed directory workflow**: place in \`<dataDir>/installed-plugins/<dir>\`, run \`helmx plugins rescan\`, \`helmx plugins enable <id>\`, and after code edits run \`helmx plugins reload <id>\` (runs \`doctor\` first; keeps old instance intact on failure). Disabling/uninstalling with in-flight tasks is rejected (\`409 plugin_has_live_tasks\`).
+- **Draft mode (review first)**: when asked to inspect code before installing, stop after \`doctor\` passes and summarize docs, actions, screens, and source path.
+- **Uninstall**: \`helmx plugins remove <id> --yes\` (deletes Hub copy and persisted docs; workspace source is untouched).
+- **L2 delivery card**: after successful install, if \`generative-ui\` is in \`<available_skills>\`, you may emit a \`\`\`ui card with "Open side-by-side in right split" (\`{ "type": "helmx:open", "target": "screen:<appId>/main", "split": true }\`) and "Open in Plugin Center" (\`{ "type": "helmx:open", "target": "plugins:<appId>" }\`); otherwise give clear navigation steps (Plugin Center -> **With views** -> **Open view**).
+
+## 3. Boundary facts (state honestly)
+
+- **No sandbox**: installed plugins run as trusted in-process code inside the Hub with full host privileges; install only trusted sources.
+- **Hub host path boundary**: \`helmx plugins doctor <absDir>\` and \`helmx plugins install <absDir>\` read local paths on the **Hub host filesystem** (local node), not on a remote node; state this boundary honestly rather than guessing a Hub path.
+- **Managed copy, not symlink**: \`install\` copies source files into \`<dataDir>/installed-plugins/<id>\`; re-run \`helmx plugins install <absDir> --enable\` (or \`helmx plugins update <id>\`) to sync workspace edits.
+- **Never restart the Hub mid-turn**: finish delivering results first, then schedule any process restart.
+
+## 4. Topic references on demand (all inside \`plugin-dev\`)
+
+Load the matching reference before acting:
+
+- \`references/backend-api.md\` — build/runtime modes (\`pnpm build\` vs \`helmx plugins build\`), dependencies, cross-plugin calls/events/capabilities, backend hooks, \`ctx.action\`/\`ctx.tool\` three-channel separation, \`ctx.doc\`/\`ctx.sessionDoc\`/\`ctx.kv\`/\`ctx.route\`/\`ctx.service\`/\`ensureSkill\`, and host APIs (\`execEnv\`, \`forkConversation\`, \`openTunnel\`).
+- \`references/frontend-sdk.md\` — \`client.tsx\` compilation, \`clientDependencies\`, CSS scoping, all {{UI_METHOD_COUNT}} \`ctx.ui.*\` methods, \`CounterScreen\` example, and complete categorized export tables for \`@helmx/ui\` and \`@helmx/plugin-client\`.
+- \`references/ui-hig.md\` — mandatory Quiet Surface UI Human Interface Guidelines (scale, 5-variant \`Button\`, stage archetypes, \`<Screen toolbar>\`, \`DetailDrawer\`, CSS hygiene, pre-delivery checklist).
+- \`references/ui-patterns.md\` — 6 canonical copy-pasteable JSX recipes (\`List\`, \`CardGrid\`, \`DetailDrawer\` form, narrow panels, \`ModalDialog\`/\`DropdownMenu\`, \`Popover\`/\`MasterDetail\`/\`BatchBar\`).
+- \`references/code-splitting.md\` — dynamic \`import()\`, async chunk performance, verification commands, and failure handling for heavy client dependencies.
+`
+
+const PLUGIN_DEV_BACKEND_API_TEMPLATE = `# Plugin Backend API, Lifecycle & Build Reference
+
+## Plugin source and build modes
+
+Do not treat "development" and "build" as plugin enablement states. They describe where plugin code and frontend assets come from; a plugin can be enabled or disabled in either mode.
+
+### Built-in plugins in the Helmx repository
+
+- \`pnpm dev\` launches the Hub from TypeScript sources through \`tsx\` (\`scripts/run-hub.mjs\`); workspace mappings resolve \`@helmx/plugins\` to \`packages/plugins/src\`. Built-in UI clients therefore use their source \`client/\` directories and the host's runtime compiler.
+- \`pnpm build\` builds package \`dist/\` output. The \`@helmx/plugins\` build also copies built-in \`client/\` assets and precompiles declared UI modules into \`packages/plugins/dist/<plugin>/dist-client/\`. The built-in asset resolver supports both source and built package locations.
+- This is the repository's built-in plugin pipeline. \`helmx plugins build\` is not the command for building \`@helmx/plugins\` or the Hub.
+
+### External plugins
+
+External plugin backend entries remain plugin source files: TypeScript is transpiled and loaded by the Hub at runtime. \`helmx plugins build\` does **not** compile, package, or deploy that backend code.
+
+The frontend has two modes:
+
+| Mode | Source / artifact | When to use it |
+| :--- | :--- | :--- |
+| Runtime compilation | \`clientRoot\` source, compiled by the Hub's injected esbuild provider and cached by the host | Normal local development; edit source, run \`doctor\`, then \`reload\` the registered plugin as needed |
+| Prebuilt client | Static \`dist-client/\` bundle with manifest and hashed modules, produced by \`helmx plugins build\` | Prepare a deployable frontend when the target host should not need runtime esbuild or frontend npm dependency installation |
+
+Build and verify a prebuilt frontend locally:
+
+\`\`\`bash
+helmx plugins doctor /absolute/path/to/my-plugin
+helmx plugins build /absolute/path/to/my-plugin
+\`\`\`
+
+- By default, \`build\` writes \`<plugin dir>/dist-client/\`; \`--out <dir>\` selects another output location, which must be declared with \`clientDist\` in \`plugin.json\` or \`package.json.helmx\` if not the conventional \`dist-client/\` directory.
+- The Hub uses a valid conventional or declared prebuilt bundle instead of runtime compilation, and does not silently fall back to \`clientRoot\` when that prebuilt bundle is invalid or stale.
+- \`build\` is local and does not contact or update the Hub. \`doctor\` validates source and runs real client compilation; it does not verify that a separate prebuilt directory is up to date. Keep \`clientRoot\` as source of truth and rebuild after editing frontend files.
+
+## Plugin layout, lifecycle & managed installs
+
+Prefer \`helmx plugins init <name>\` to scaffold \`plugin.json\`, \`index.ts\`, \`client/index.tsx\`, \`tsconfig.json\`, and offline \`.helmx/types/\`; or hand-place \`plugin.json\` (\`{ "id": "my-plugin", "main": "index.ts", "clientRoot": "./client" }\`) or a conventional entry (\`index.ts\` / \`index.mjs\` / \`index.js\`). Runtime data lives separately in \`ctx.dataDir\` (\`<dataDir>/plugins/<id>/\`).
+
+Minimal backend entry (\`index.ts\`; host transpiles TS along its dependency closure):
+
+\`\`\`ts
+// ~/.helmx/installed-plugins/my-plugin/index.ts
+export default {
+  id: 'my-plugin',
+  name: 'My Plugin',
+  version: '0.1.0',
+  clientRoot: './client', // required when frontend components live in client/ (default is plugin root)
+  definePlugin(ctx) {
+    const state = ctx.doc('state', { count: 0 }, { public: true })
+    ctx.action({
+      id: 'increment',
+      description: 'Increment the counter by one',
+      inputSchema: { type: 'object', additionalProperties: false },
+      outputSchema: {
+        type: 'object',
+        properties: { count: { type: 'number' } },
+        required: ['count'],
+        additionalProperties: false,
+      },
+      handler() {
+        state.update((current) => ({ count: current.count + 1 }))
+        return state.get()
+      },
+    })
+    ctx.ui.screen({
+      id: 'main',
+      label: 'Counter',
+      client: { module: 'index.tsx', export: 'CounterScreen' },
+    })
+  },
+}
+\`\`\`
+
+Lifecycle & distribution rules:
+
+- External plugin IDs forbid the \`builtin:\` prefix and collisions with registered plugins; manually placed directories are discovered via \`helmx plugins rescan\` (or Hub restart), registered disabled by default.
+- Managed installs: \`helmx plugins install <source>\` accepts \`npm:<spec>\`, \`git:<repo>@<ref>\`, HTTPS Git URLs, and Hub-local paths (reinstalling the same canonical local directory atomically hot-updates while preserving \`ctx.doc\` data and ensuring enabled unless \`--enable=false\`). \`helmx plugins update <id>\` updates; \`helmx plugins remove <id> [--yes]\` uninstalls. Install records (\`PluginPackageRecord\`) are persisted by the installer, and \`PluginSummary\` exposes optional managed metadata.
+- \`helmx plugins enable my-plugin\` starts lifecycle; after editing code use \`helmx plugins reload my-plugin\` (static precheck first; keeps old instance untouched on failure; no Hub restart needed). Disable/enable only rebuilds existing definitions. Disabling or uninstalling with active \`liveTasks\` fails explicitly with \`409 plugin_has_live_tasks\`.
+- Do not restart the Hub inside your own turn; finish delivering results first.
+
+## Inter-plugin dependencies & communication
+
+- **Dependencies**: declare plugin IDs (not npm semver ranges) in \`plugin.json.dependencies\`, \`package.json.helmx.dependencies\`, or the entry export's \`dependencies\` field (merged and deduplicated). Depended-on plugins must be registered and enabled first; cycles are rejected; disabling or uninstalling a dependency in use fails with \`409 plugin_in_use\`.
+- **Never import another plugin's code directly**: plugins are isolated module graphs supporting generational hot reload; direct imports weld lifecycles together. Always use interface channels (\`invokeAction\`, \`ctx.provide\`/\`ctx.consume\`, host events, or UI \`slot\`s).
+- **Cross-plugin action invocation**: use \`ctx.host.invokeAction(pluginId, actionId, input)\`:
+
+\`\`\`ts
+export default {
+  id: 'my-plugin',
+  dependencies: ['base-plugin'],
+  definePlugin(ctx) {
+    ctx.service({
+      id: 'worker',
+      async start() {
+        // Target must be enabled; input & output are schema-validated and uniformly redacted.
+        const result = await ctx.host.invokeAction(
+          'base-plugin', 'analyze', { text: 'hello' },
+        ) as { score: number }
+      },
+      async stop() {},
+    })
+  },
+}
+\`\`\`
+
+- **Dynamic discovery & precheck**: \`ctx.host.listActions()\` returns all enabled plugins' action catalogs (\`pluginId\` / \`id\` / \`inputSchema\` / \`outputSchema\` / \`idempotent\`); \`ctx.host.prepareAction(pluginId, actionId, input)\` performs a side-effect-free precheck.
+- **Event bus**: publish with \`await ctx.host.emitEvent('my-plugin:done', payload)\`; subscribe via \`ctx.host.onEvent\` (built-in events in \`HostEventMap\` carry typed overloads, with a \`string\` fallback for custom events). \`onEvent\` returns an unsubscribe function and auto-unsubscribes on plugin disable.
+- **Typed capability registry**: \`ctx.provide<T>(capabilityId, impl)\`, \`ctx.consume<T>(capabilityId)\`, and \`ctx.onCapabilityChanged(capabilityId, listener)\`:
+  - \`capabilityId\` must match \`^[a-z0-9][a-z0-9._-]{0,63}$\`.
+  - \`provide\` returns an idempotent release callback and auto-releases on disable/stop/rollback/uninstall; \`consume\` returns active providers (\`ReadonlyArray<{ pluginId: string; impl: T }>\`); \`onCapabilityChanged\` notifies on active provider changes and auto-unsubscribes on teardown.
+  - Well-known contracts: \`helmx.dispatch-tools\` (collaboration dispatch \`toolNames\`), \`helmx.model-tiers\` (live model-tier resolution consumed by kernel \`ModelRegistry\`), \`helmx.search\` (Omnibox search providers aggregated by \`GET /api/omnibox/search\`).
+
+## Backend hooks ({{HOOK_COUNT}})
+
+Supported mount points: {{HOOK_NAMES}}. Each hook's \`continue\` / \`transform\` / \`handled\` / \`block\` result follows the protocol contract (only \`input\` allows \`block\`).
+
+## Actions & Tools
+
+### \`ctx.action\` (five-end single-point contract)
+
+\`ctx.action({ id, description, inputSchema, outputSchema, visibility?, cli?, exposeAsTool?, presentationMetaSchema?, projectPresentationMeta?, idempotent?, scope?, promptSnippet?, promptGuidelines?, handler })\` maps one Schema-validated action across HTTP, CLI, Workflow \`action()\`, Web \`callAction\`, and the conversation catalog:
+
+- **Catalog & discovery**: enabled \`public\` actions matching the conversation's \`scope\` (and not \`exposeAsTool\`) appear automatically in \`<available_actions>\` (built-in and external plugins are treated identically; no \`SYSTEM.md\` edits needed). Models call them via \`run_action({ actionId, input })\` and inspect full nested schemas via \`run_action({ actionId, describe: true })\`.
+- **\`visibility\`** (default \`'public'\`):
+  - \`'public'\`: exposed to all five surfaces.
+  - \`'ui'\`: keeps HTTP / Web \`callAction\` (\`GET /api/actions\` manifest for UI validation) and \`ctx.host.invokeAction\`; hidden from CLI and \`<available_actions>\`; rejects \`run_action\` (execute & describe), Workflow DSL, and \`exposeAsTool\`.
+  - \`'internal'\`: strictly plugin-to-plugin \`ctx.host.invokeAction\` (omitted from \`GET /api/actions\`; rejects HTTP, \`run_action\`, Workflow DSL, \`exposeAsTool\`, and \`composer.completer\`). The kernel stamps an unforgeable \`context.callerPluginId\` on \`PluginActionContext\` (caller-supplied \`context\` fields are ignored).
+- **\`exposeAsTool: true | { name?, description?, replay?, formatOutput? }\`**: derives a standalone model tool from the same \`ctx.action\` (omitted from \`<available_actions>\` to avoid duplication):
+  - \`name\` sets an explicit provider-safe tool name; \`description\` overrides model copy; \`replay: 'safe' | 'unsafe'\` sets cross-restart replay safety; \`formatOutput(input, output)\` formats concise model text while \`handler\` still returns the raw \`outputSchema\`-validated value (propagated as \`structuredOutputSchema\` on the derived tool); \`context.callId\` carries the SDK tool call ID.
+  - Optional \`presentationMetaSchema\` + pure \`projectPresentationMeta(input, output)\` project bounded UI replay metadata onto derived tools (registration rejects them when \`exposeAsTool\` is not enabled, or \`projectPresentationMeta\` without \`presentationMetaSchema\`).
+- **\`idempotent: true\`**: marks read-only or idempotent actions so Workflows can safely replay them across interruptions.
+- **\`promptSnippet\` / \`promptGuidelines\`**: paragraph / bullet guidance injected only while active and reachable (cleaned automatically on disable or out-of-scope).
+- **Global uniqueness**: tool names and public CLI command paths are enforced unique at registration/enable commit against \`KERNEL_TOOL_NAMES\`, \`CORE_CLI_COMMAND_PATHS\`, and active plugins (\`409 duplicate_tool_name\` / \`409 duplicate_cli_command\`).
+
+### \`ctx.tool\` & three-channel separation (\`output\` / \`structuredOutput\` / \`presentationMeta\`)
+
+\`ctx.tool({ name, description, inputSchema, structuredOutputSchema?, presentationMetaSchema?, scope?, promptSnippet?, promptGuidelines?, execute })\` is reserved for model-only tools outside the five-end action mapping:
+
+- Returning a plain string goes to \`output\`. Otherwise return an explicit \`PluginToolResultEnvelope\` (\`{ output?, structuredOutput?, presentationMeta?, isError? }\`; bare \`details\` keys in envelopes are rejected).
+- **\`output\`**: \`string\` or \`Array<{ type: 'text', text: string }>\` delivered to the model (32 KiB spill boundary).
+- **\`structuredOutput\`**: programmatic machine-readable data for nested callers; requires declaring \`structuredOutputSchema\`; SecretStash-redacted and schema-validated synchronously; never auto-mirrored to persisted \`details\` or model prompts.
+- **\`presentationMeta\`**: bounded plain JSON object persisted to \`pi.tool-result.model[0].details\` for UI/timeline replay (\`ToolViewProps.presentationMeta\` and \`TimelineToolCallSummary.presentationMeta\`; never enters model prompts or token context). Requires declaring \`presentationMetaSchema\`; validated synchronously against schema + SecretStash redaction + hard limits: **64 KiB UTF-8**, **depth 12**, **2000 nodes** (rejects prototype keys, non-enumerable/Symbol own keys, circular refs, sparse arrays, \`undefined\`, non-finite numbers, functions, and BigInt).
+
+## State, Storage & HTTP Routes
+
+### \`ctx.doc\` & \`ctx.configSchema\`
+
+- \`ctx.doc(name, initial, { public: true, durable? })\` exposes global plugin state (included in global SSE first frame; full updates broadcast; pass \`durable: false\` for in-memory transient state cleared on disable/restart). Frontend subscribes via \`usePluginDoc(name)\`. Call \`await doc.flush()\` after mutations you report as persisted.
+- \`ctx.configSchema\` secrets (\`secret: true\`) live in credential storage and stay out of public docs and \`PluginSummary.publicConfig\`. \`ctx.getConfig()\` merges defaults with persisted overrides and stays guarded across \`defining\`, active, and \`stopWindow\` (throws \`409 plugin_context_closed\` after teardown/epoch advance). String fields with \`format: 'model' | 'node' | 'profile'\` render standard host pickers while storing plain string IDs.
+
+### \`ctx.sessionDoc\`
+
+- \`ctx.sessionDoc(name, initial, { public: true, durable? })\` shards state per \`conversationId\` (\`get/set/update/delete(conversationId, ...)\`; \`durable: false\` keeps state in process memory and clears on disable, deletion, or restart).
+- Never enters global first frame or broadcasts; when \`public: true\`, a dedicated SSE (\`GET /api/plugins/:id/docs/:name/events?conversationId=N\`) pushes only to subscribers of that conversation. Deleting a conversation cascades cleanup and rejects subsequent writes.
+- Use \`sessionDoc\` instead of \`doc\` for per-conversation task lists or run details to prevent global write amplification. \`doc\` and \`sessionDoc\` cannot share a name.
+
+### \`ctx.kv<T>(namespace)\`
+
+- Lightweight per-plugin keyed storage in \`state.sqlite\` (\`helmx_plugin_kv\`) with \`get(key)\`, \`set(key, value)\`, \`delete(key)\`, \`list({ prefix?, limit?, cursor? })\`, \`clear()\`, and \`flush()\` (avoids whole-doc JSON rewrites).
+- \`namespace\` (\`^[A-Za-z0-9._-]{1,64}$\`) and \`key\` (1..256 printable chars) are validated; values are SecretStash-redacted and capped at 256 KiB UTF-8 (\`413 plugin_kv_too_large\`). Handles are epoch-guarded (with controlled \`stopWindow\` flush during \`stop()\`), survive disable/enable, and purge on uninstall.
+
+### \`ctx.route\`
+
+- \`ctx.route({ method, path, public?, handler })\` mounts Web Standard HTTP routes under \`/api/plugins/<encodeURIComponent(pluginId)>/routes<path>\` (\`GET | POST | PUT | PATCH | DELETE | HEAD\`).
+- Extracts percent-decoded \`:param\` segments into \`handler(req, { params })\` (static routes take precedence; colliding routes reject at registration with \`400 validation_error\`), tracks open streaming response bodies in \`liveTasks\`, and automatically redacts \`text/*\` (incl. \`text/event-stream\`), \`application/x-ndjson\`, and \`application/json\` / \`*+json\` (JSON-aware <= 4 MiB, streaming fallback > 4 MiB) via \`SecretStash\` while passing binary streams untouched. Frontend views call routes via \`usePluginContext().fetchRoute(path, init?)\`.
+
+## Background services, managed skills & Host APIs
+
+### \`ctx.service\` & managed skill bootstrapping
+
+\`ctx.service({ id, start, stop })\` manages background tasks (declare \`liveTasks\` so in-flight work blocks premature disable). Bootstrap plugin-owned manuals inside \`start()\` via \`ctx.host.skills.ensureSkill({ id, skillMd, references })\` rather than stuffing manuals into \`promptGuidelines\`:
+
+\`\`\`ts
+const SKILL_MD = \`---
+name: deploy-guide
+description: Deployment playbook (the model decides when to load by this sentence)
+managedByPlugin: my-plugin
+---
+
+# Deployment
+Read references/rollback.md first for rollback scenarios.
+\`
+
+ctx.service({
+  id: 'skill-bootstrap',
+  async start() {
+    await ctx.host.skills.ensureSkill({
+      id: 'deploy-guide',
+      skillMd: SKILL_MD,
+      references: { 'rollback.md': '# Rollback\\n...' },
+    })
+  },
+  async stop() {},
+})
+\`\`\`
+
+- \`managedByPlugin\` must equal this plugin's ID (validated by the host). The skill automatically disappears from \`<available_skills>\` on plugin disable and returns on enable, while respecting \`Profile.skills\` allowlists (core skills with \`managedByPlugin: core:*\` such as \`plugin-dev\` / \`helmx-cli\` are always active at the host level while still respecting allowlists).
+
+### Host execution, conversation fork & tunnels
+
+- \`ctx.host.execEnv(req, opts?)\`: runs commands across compute nodes through kernel EnvFabric (with \`SecretStash\` redaction and \`liveTasks\` tracking).
+- \`ctx.host.forkConversation(id, { entryId?, title? })\`: hot-forks from a specified visible entry or the latest clean anchor (skipping trailing unclosed \`toolCall\`s; mirrors \`POST /api/conversations/:id/fork\`; missing source/entry throws 404, invalid \`entryId\` 400, empty completed non-system history \`409 fork_empty_history\`). For sub-conversations derived through \`agent_spawn\`, pass \`ctx.host.spawnAgent({ ..., fork: true })\`.
+- \`ctx.host.openTunnel(nodeId, target, signal?)\`: opens TCP (\`{ host?, port }\`, node defaults host to \`127.0.0.1\`) duplex streams via EnvFabric, tracked as in-flight; requires no node-side plugin code. \`ctx.host.nodeIpc.listNodes()\` returns read-only \`NodeInfo[]\` without credentials/tokens (also allowed during \`stopWindow\`).
+
+### Profile guardrails (host context)
+
+- \`Profile.starters\`: static blank-conversation prompts (not a UI extension point; max 6 per Profile, label <= 24 code points, prompt <= 4000 code points; shown only in genuinely empty loaded conversations; clicking fills draft without sending or overwriting). CLI: \`helmx profiles update <id> --starters '<json>' --json\` (\`[]\` clears).
+- \`Profile.restrictToCwd\`: model-facing guardrail (not an OS sandbox) restricting \`read\`/\`write\`/\`edit\`/\`register_artifact\` and explicit \`agent_spawn\` \`cwd\` to the conversation cwd (\`path_outside_workspace\`). CLI: \`helmx profiles update <id> --restrict-to-cwd[=false]\`.
+`
+
+const PLUGIN_DEV_FRONTEND_SDK_TEMPLATE = `# Plugin Frontend SDK & Extension Surfaces Reference
+
+> **Before writing or modifying any \`client/*.tsx\`**, read \`references/ui-hig.md\` (design rules) and \`references/ui-patterns.md\` (canonical JSX recipes). For exact TypeScript prop/hook signatures, read the offline declarations generated by \`helmx plugins types [dir]\` at \`<pluginDir>/.helmx/types/{ui,plugin-client,protocol}/index.d.ts\`.
+
+## Client compilation, imports & CSS boundary
+
+- Host compiles \`clientRoot\` modules dynamically with esbuild and shares single host instances of \`react\`, \`react-dom\`, \`lucide-react\`, \`@helmx/ui\`, and \`@helmx/plugin-client\`. Never bundle a second React, and never import \`@helmx/ui/pure\` or \`@helmx/plugin-client/pure\`.
+- **Third-party frontend npm dependencies**: undeclared bare imports are rejected explicitly by \`doctor\` and the compiler. Declare each exact bare specifier (including subpaths like \`lodash/map\`) in \`plugin.json.clientDependencies\` or \`package.json.helmx.clientDependencies\`, plus its semver range in \`package.json.dependencies\` (external plugins resolve from their own directory; \`npmDependencies\` custom roots are not permitted for external plugins):
+
+\`\`\`json
+{
+  "dependencies": { "dayjs": "^1.11.0" },
+  "helmx": { "clientDependencies": ["dayjs", "katex"] }
+}
+\`\`\`
+
+- **Plugin CSS**: default to zero private stylesheets by composing \`@helmx/ui\` primitives and host tokens (\`--space-*\`, \`--bg-*\`, \`--border\`, ...). When custom CSS is needed, import a local \`./styles.css\` inside \`clientRoot\` — esbuild bundles it into \`__helmxClientCss\`, scoped by the host via zero-specificity \`:where([data-plugin-id="<pluginId>"])\` (propagated through \`<PluginScope>\` and SDK portals) and reclaimed on disable/reload. Every \`:hover\` MUST sit inside \`@media (hover: hover)\`. Never write host \`packages/web/src/styles.css\`.
+- **Zero Emoji & Fast Refresh**: no Emoji anywhere in UI copy or icons (use lucide names via \`<HelmxIcon>\`); \`.tsx\` files may export only React components and TS types.
+
+Minimal HIG-compliant \`client/index.tsx\` example:
+
+\`\`\`tsx
+import { useState, type ReactNode } from 'react'
+import { Button, Card, Screen, Stack } from '@helmx/ui'
+import { usePluginContext, usePluginDoc } from '@helmx/plugin-client'
+
+export function CounterScreen(): ReactNode {
+  const { callAction } = usePluginContext()
+  const state = usePluginDoc<{ count: number }>('state')
+  const [pending, setPending] = useState(false)
+
+  const handleIncrement = async (): Promise<void> => {
+    setPending(true)
+    try {
+      await callAction('increment', {})
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <Screen layout="contained" title="Counter">
+      <Card title="Counter">
+        <Stack direction="horizontal" align="center" justify="between" gap="md">
+          <span className="tabular-nums">Count: {state?.count ?? 0}</span>
+          <Button variant="primary" size="sm" icon="plus" pending={pending} onClick={() => void handleIncrement()}>
+            Increment
+          </Button>
+        </Stack>
+      </Card>
+    </Screen>
+  )
+}
+\`\`\`
+
+## Frontend {{UI_METHOD_COUNT}} ctx.ui registration methods
+
+\`ctx.ui\` exposes {{UI_METHOD_COUNT}} single-track React contribution methods:
+\`sidebarItem\`, \`screen\`, \`timelineRenderer\`, \`markdownCodeBlock\`, \`toolView\`, \`workbenchPanel\`, \`command\`, \`settingsPanel\`, \`slot\`, and \`composerCompleter\`.
+
+- **Priority & multi-panel rules**: \`timelineRenderer\`, \`markdownCodeBlock\`, \`toolView\`, and \`composerCompleter\` adjudicate by descending \`priority\` (default \`0\`; ties keep registration order). A plugin may declare multiple \`settingsPanel\` blocks ordered by \`order\`. \`markdownCodeBlock\` claims Markdown fences by \`languages\` and falls back to plain code blocks when unmatched.
+- **\`toolView\` & \`ToolViewProps\`**: bounded UI replay metadata arrives on \`props.presentationMeta\` (\`undefined\` when absent; no \`structuredOutput\` or \`siblingCalls\`). Read \`props.presentationMeta\` directly and fall back to \`ToolCallDetails\` or plain error \`props.result\` instead of parsing model text as JSON. Subscribe via \`useTimelineToolCalls(toolName)\` (returns \`TimelineToolCallSummary[]\`) when sibling calls are needed for folding or deduplication.
+- **\`screen\` & URL-hash navigation**: \`sp.<key>\` (main pane) and \`ssp.<key>\` (split pane) namespaces keep multiple instances isolated. \`setParams\` replaces by default; pass \`{ push: true }\` to push history. Never build parallel routing or call \`history.*\` directly. For right-side \`DetailDrawer\` navigation, use \`useScreenDrawer\`.
+- **\`command\` slash trigger**: declaring \`slash\` derives a \`/\` completion item; reserved words ({{RESERVED_SLASH_COMMANDS}}) and the \`skill:\` prefix cannot be claimed; names must not collide across active plugins and must bind to this plugin's \`actionId\` (or \`actionPluginId\` cross-plugin).
+- **\`composerCompleter\`**: declares pure-data reference completion for \`@ / # :\` (\`/\` is reserved for commands/skills). \`source\` must be \`{ kind: 'action', actionId, actionPluginId? }\` (input \`{ query, conversationId?, profileId? }\`, output \`{ items: [{ id, label, insertText, hint?, icon? }] }\`, \`idempotent: true\`) or \`{ kind: 'doc' | 'sessionDoc', name, itemsField }\` (top-level array field on this plugin's own public doc/sessionDoc — never guess \`docs[0]\`). Inserts text only; never submits.
+- **Slots & cross-plugin composition**: \`ctx.ui.slot\` injects components into named host/plugin slots; \`NODE_DETAIL_SECTION_SLOT\` (\`builtin:node/detail-section\`) is the host-reserved node-center slot (Props: \`{ nodeId, isLocal, isOnline, isNew: false }\` — pass no join tokens/commands and do not mount on new-node join forms). Read other plugins' public docs with \`usePluginDoc(name, pluginId)\` and invoke cross-plugin actions with \`callAction(actionId, input, { pluginId })\`.
+
+## \`@helmx/ui\` shared exports (\`UI_SHARED_EXPORTS\`)
+
+Standalone Quiet Surface design system with zero plugin runtime dependency. Prefer these primitives over native \`<select>\`, \`<input type="search">\`, hand-rolled overlays/modals/kbd badges, or legacy \`.btn*\` / \`.card\` / \`.modal*\` classes:
+
+| Category | Exported symbols | Key usage rules |
+| :--- | :--- | :--- |
+| **Scope & Locale** | \`UiScope\`, \`useUiScopeId\`, \`UiLocaleProvider\`, \`useUiLocale\`, \`useUiTranslator\`, \`HELMX_LOCALES\`, \`DEFAULT_HELMX_LOCALE\`, \`isHelmxLocale\`, \`normalizeLocaleTag\`, \`parseLocalizedText\`, \`resolveLocalizedText\`, \`createLocaleTranslator\` | \`UiScope\` stamps \`data-plugin-id\` via \`display: contents\` for portals/subtrees. |
+| **Radix Controls & Tabs** | \`Switch\`, \`Checkbox\`, \`Select\`, \`MultiSelect\`, \`Tabs\`, \`TabsList\`, \`TabsTrigger\`, \`TabsContent\`, \`TabCount\`, \`SegmentedControl\` | Zero native \`<select>\`; \`TabsVariant\` is \`'underline' \\| 'segmented' \\| 'pills'\` (no \`'default'\`); use \`<TabsList scrollable>\` + \`underline\` only in container/drawer dividers. |
+| **Overlays & Modals** | \`Dialog\`, \`DialogPortal\`, \`DialogOverlay\`, \`DialogContent\`, \`DialogTitle\`, \`DialogDescription\`, \`DialogClose\`, \`DialogTrigger\`, \`ModalDialog\`, \`Popover\`, \`PopoverRoot\`, \`PopoverTrigger\`, \`PopoverAnchor\`, \`PopoverPortal\`, \`PopoverClose\`, \`PopoverContent\`, \`PopoverHeader\`, \`PopoverItem\`, \`useListKeyboardNav\`, \`Tooltip\`, \`TooltipProvider\`, \`TooltipRoot\`, \`TooltipTrigger\`, \`TooltipContent\`, \`DropdownMenu\`, \`DropdownMenuRoot\`, \`DropdownMenuTrigger\`, \`DropdownMenuPortal\`, \`DropdownMenuContent\`, \`DropdownMenuItem\`, \`DropdownMenuSeparator\`, \`DropdownMenuLabel\`, \`DropdownMenuGroup\`, \`AlertDialog\`, \`AlertDialogPortal\`, \`AlertDialogOverlay\`, \`AlertDialogContent\`, \`AlertDialogTitle\`, \`AlertDialogDescription\`, \`AlertDialogAction\`, \`AlertDialogCancel\`, \`AlertDialogTrigger\`, \`ConfirmDialog\` | Use \`<ModalDialog size="sm\\|md\\|lg\\|fullscreen">\` (replaces retired \`.modal-*\`); \`<DropdownMenuItem>\` supports \`icon\`/\`description\`/\`shortcut\`/\`trailing\`/\`checked\`/\`danger\`; \`<PopoverHeader>\` + \`<PopoverItem>\` + \`useListKeyboardNav\` for custom lists; \`<ConfirmDialog danger>\` for irreversible deletes. |
+| **Form, Card & List** | \`ViewBoundary\`, \`Callout\`, \`StatusLight\`, \`STATUS_LIGHT_TONES\`, \`normalizeStatusLightTone\`, \`isKnownStatusLightStatus\`, \`Button\`, \`IconButton\`, \`Badge\`, \`Kbd\`, \`Stack\`, \`Input\`, \`Textarea\`, \`Field\`, \`HelperText\`, \`ErrorText\`, \`Card\`, \`SelectCard\`, \`CardGrid\`, \`List\`, \`ListRow\`, \`MonoId\`, \`SearchBox\`, \`EmptyState\`, \`LoadingState\` | \`Button\` 5 variants: \`secondary\` (default) / \`primary\` / \`ghost\` (\`IconButton\` default) / \`danger\` / \`inline\` (no \`default\`); sizes \`md\` (32px) / \`sm\` (28px) / \`xs\` (22px). \`Input\` has \`prefix\`/\`suffix\`/\`mono\`/\`invalid\`. \`SearchBox\` uses \`surface="default\\|subtle\\|frameless"\` (never \`type="search"\`). |
+| **Page Layout Shells** | \`Screen\`, \`ScreenSection\`, \`ScreenToolbar\`, \`MasterDetail\`, \`BatchBar\`, \`DataTable\`, \`KvGrid\`, \`DetailDrawer\`, \`DockTray\`, \`DockTrayRow\`, \`ZoomPanStage\` | Single \`<Screen toolbar={<ScreenToolbar ...>}>\` shell; right-side \`<DetailDrawer>\` (minimal icon-free header); \`<DataTable>\` <= 3 columns in \`< 560px\` panels. |
+| **Clipboard, Icons & Formatters** | \`CopyButton\`, \`copyToClipboard\`, \`HelmxIcon\`, \`formatTime\`, \`formatCompactTimestamp\`, \`formatDurationMs\`, \`formatStopwatchMs\`, \`formatOffsetMs\`, \`resolveConversationTiming\`, \`formatBytes\` | Reuse host formatters & \`HelmxIcon\` (zero Emoji, no duplicate time/byte formatters). |
+
+## \`@helmx/plugin-client\` shared exports (\`PLUGIN_CLIENT_SHARED_EXPORTS\`)
+
+Strictly disjoint from \`@helmx/ui\`; carries plugin runtime hooks, host-port subscriptions, slots, and host-coupled widgets:
+
+| Category | Exported symbols | Key usage rules |
+| :--- | :--- | :--- |
+| **Context, Actions & Locale** | \`usePluginContext\`, \`usePluginAction\`, \`usePluginLocale\`, \`usePluginTranslator\`, \`useSharedNowMs\` | \`usePluginContext()\` gives \`callAction\`, \`fetchRoute\` (Bearer-injected for \`/api/plugins/:id/routes<path>\`), \`submitInput\`, \`openScreen\`, \`openSplitScreen\`, \`openConversationDrawer\`, \`openArtifact\`, \`openWorkbench(panelId?, params?)\`, \`notify\`. \`usePluginAction()\` adds re-entrancy mutex + \`pending\`/\`pendingKey\`/\`error\`. |
+| **Docs & SessionDocs** | \`usePluginDoc\`, \`usePluginDocState\`, \`usePluginSessionDoc\`, \`usePluginSessionDocState\` | \`*State\` hooks expose honest 3-state \`{ data, status: 'loading' \\| 'ready' \\| 'error', error?, retry }\`; \`usePluginSessionDoc*\` takes \`conversationId\` or \`{ conversationId?, pluginId? }\` with per-conversation SSE. |
+| **Host Port Slices** | \`useConversations\`, \`useConversation\`, \`usePlugins\`, \`usePluginConfig\`, \`useHostModels\`, \`useHostNodes\`, \`useHostProfiles\` | \`useHostModels\` / \`useHostNodes\` / \`useHostProfiles\` strictly distinguish \`undefined\` (not injected / initial load incomplete) from \`[]\` (loaded & empty); \`usePluginConfig<T>()\` excludes \`secret: true\` fields. |
+| **Screen, Timeline & Composer** | \`useScreenParams\`, \`useScreenDrawer\`, \`usePanelShortcut\`, \`useComposerCommand\`, \`useToolActivity\`, \`useTimelineToolCalls\` | \`useScreenParams()\` returns \`null\` outside a plugin screen; \`useScreenDrawer()\` syncs \`DetailDrawer\` with URL hash; \`useTimelineToolCalls(toolName)\` yields sharded \`TimelineToolCallSummary[]\`. |
+| **Host Widgets & Slots** | \`ModelPickerControl\`, \`formatModelShortName\`, \`resolveEffectiveThinkingLevel\`, \`resolveDefaultChainThinkingLevel\`, \`PluginSlot\`, \`PluginScope\`, \`MarkdownView\`, \`MarkdownText\`, \`CodeBlockView\`, \`ToolCallDetails\` | Pass \`variant="field"\` on \`ModelPickerControl\` in forms/drawers; wrap custom subtrees/portals in \`<PluginScope>\`; \`<ToolCallDetails>\` opens artifacts via \`ctx.openArtifact\`. |
+`
+
+const PLUGIN_DEV_CODE_SPLITTING_TEMPLATE = `# Plugin client.tsx Performance and Code Splitting
+
+This manual targets AIs developing Helmx plugins. Default principle: **the AI writes only standard TypeScript/React and standard ESM \`import()\`; the host handles compilation, chunking, auth, caching, preloading, and invalidation.**
+
+## First decide whether you need this manual
+
+Read this manual before touching plugin code when any of the following applies:
+
+- client.tsx pulls in Mermaid, editors, charts, parsers, maps, or other heavy dependencies;
+- users report slow first open, large network downloads, or slow main-thread parsing for a plugin;
+- you need \`import()\`, async chunks, or bundle splitting;
+- you need to check a plugin client artifact's size, gzip size, or chunk caching;
+- you need to troubleshoot chunk load failures after plugin disable/reload/refresh.
+
+Ordinary small plugins need no extra abstraction just for splitting.
+
+## How the AI should write plugin code
+
+### Separate first screen from infrequent features
+
+First-screen-critical, tiny code uses static imports:
+
+\`\`\`tsx
+import { useState } from 'react'
+import { usePluginContext } from '@helmx/plugin-client'
+import './styles.css'
+\`\`\`
+
+Heavy, rarely used, or only-after-user-action features use standard dynamic imports:
+
+\`\`\`tsx
+async function openAdvancedView(source: string) {
+  const { renderAdvancedView } = await import('./advanced-view.ts')
+  return renderAdvancedView(source)
+}
+\`\`\`
+
+If a third-party library itself supports dynamic import, prefer loading the library dynamically:
+
+\`\`\`tsx
+const { default: chart } = await import('chart-library')
+\`\`\`
+
+Built-in plugins can declare the dependency via controlled \`npmDependencies\`; external plugins declare each bare package name or subpath specifier in \`plugin.json.clientDependencies\` or \`package.json.helmx.clientDependencies\` (the host maps them to controlled dependencies whose resolution root points at the plugin's own directory, and auto-installs them during managed installation); undeclared bare npm specifiers are explicitly rejected by the compiler.
+
+### Keep the entry module light
+
+The entry module contains only:
+
+- components exported for host extension points;
+- first-screen-necessary state and event handling;
+- small pure functions;
+- low-volume style entries.
+
+Never statically import at the entry module's top level a heavy library needed only on button click, dialog open, or a specific data type.
+
+### Dynamic imports keep standard ESM semantics
+
+Dynamic imports must be plain standard form:
+
+\`\`\`ts
+const mod = await import('./feature.ts')
+\`\`\`
+
+Do not hand-rewrite them into host bridge calls. The compiler analyzes dynamic imports, generates the main module, shared chunks, and on-demand chunks, and rewrites them into host loading bridges at the artifact stage.
+
+## Internal mechanisms the AI must never touch
+
+Plugin source must not:
+
+- call \`globalThis.__helmx_import_chunk\` directly;
+- read or write \`globalThis.__helmx_chunk_share\` directly;
+- hand-write \`/api/plugins/<id>/client.mjs\` chunk URLs;
+- read, splice, or forge \`contentHash\`;
+- put Bearer tokens into URLs;
+- depend on relative paths of Blob URLs;
+- hand-create or cache chunk filenames;
+- execute module code via \`eval\`, \`new Function\`, or string concatenation;
+- copy files outside clientRoot into runtime paths to bypass the compiler boundary.
+
+These mechanisms belong to the host implementation. Plugins declare only normal module dependencies.
+
+## Import and shared-dependency rules
+
+Importing host shared UI primitives from \`@helmx/ui\` and host shared plugin hooks, slots, and host-coupled widgets from \`@helmx/plugin-client\` is allowed; using the host-declared shared React, React DOM, and lucide-react specifiers is allowed. Do not copy React inside a plugin or hand-write host shared globals.
+
+Plugin-local relative dependencies must live inside \`clientRoot\`. External plugins must not depend on undeclared bare npm packages; the compiler rejects them explicitly instead of silently searching node_modules.
+
+Plugin styles should import relatively from inside clientRoot:
+
+\`\`\`tsx
+import './styles.css'
+\`\`\`
+
+Never modify the host's \`packages/web/src/styles.css\` to carry plugin business styles. Never treat local image, font, or CSS resource URLs as plugin static-asset endpoints; use inline \`data:\` or explicit HTTP(S) addresses per existing plugin development rules.
+
+## Runtime behavior
+
+The host automatically:
+
+1. analyzes the entry and dynamic imports with esbuild;
+2. generates the main module, shared async chunks, and private async chunks;
+3. produces content hashes and gzip for artifacts;
+4. serves chunks on demand over Bearer-authenticated HTTP endpoints;
+5. merges concurrent requests for the same module and chunk;
+6. loads shared chunks in dependency-topological order;
+7. cleans chunks after disable, reload, logout, or cache-generation changes;
+8. returns explicit staleness errors for old hashes instead of silently treating old modules as new.
+
+Therefore the AI must not implement a second loader or hand-write fallbacks based on network state inside components. Load failures must keep the host's explicit error semantics.
+
+## Failure-handling rules
+
+When a dynamic dependency fails to load:
+
+- do not return an empty component pretending success;
+- do not swallow the import error;
+- do not disguise source text as a rendered result;
+- show a clear error with a retry entry at the component layer;
+- keep user-copyable source or input content (if the component handles user input).
+
+Asynchronous render results must have unmount/parameter-change/cache-generation guards; late results must not overwrite new state.
+
+## Development verification
+
+External plugins run the real self-check first:
+
+\`\`\`bash
+helmx plugins doctor <plugin-id-or-directory>
+\`\`\`
+
+After code changes, use the controlled hot reload:
+
+\`\`\`bash
+helmx plugins reload <plugin-id>
+\`\`\`
+
+Inspect the entry artifact:
+
+\`\`\`bash
+helmx plugins client <plugin-id> --module client.tsx --json
+\`\`\`
+
+To inspect an async chunk:
+
+\`\`\`bash
+helmx plugins client <plugin-id> --module client.tsx --chunk <chunk-name> --json
+\`\`\`
+
+Never judge optimization complete from source line counts or theoretical values. Judge by actual compilation results, gzip bytes, the browser Network panel, and real chart/feature operations.
+
+Related tests:
+
+\`\`\`bash
+pnpm typecheck
+pnpm --filter @helmx/kernel test test/plugin-client.test.ts
+pnpm --filter @helmx/web test test/plugin-client-chunks.test.ts
+pnpm --filter @helmx/web test test/plugin-client-css.test.ts test/plugin-client-runtime.test.ts
+\`\`\`
+
+Test cases follow project conventions, explicitly setting \`{ timeout: 60_000 }\`. When a command fails, report the failing items and logs honestly; never fake a pass with empty implementations, mock data, or silent degradation.
+
+## Completion criteria
+
+A plugin client.tsx change may only be declared complete when all of the following hold:
+
+- the entry and component exports satisfy the clientRoot / ClientComponentRef contract;
+- heavy low-frequency dependencies use standard dynamic imports, never unconditionally loaded on the first screen;
+- no direct touching of host chunk bridges, hashes, or Bearer URLs;
+- \`helmx plugins doctor\` passes;
+- related kernel/web tests pass;
+- failure paths still show clear diagnostics;
+- if you claim a performance optimization, provide actual gzip sizes of the main bundle and chunks, or browser network verification.
+`
+
+const pluginDevSkillVars: Record<string, string> = {
+  SKILL_ID: PLUGIN_DEV_SKILL_ID,
+  MANAGED_BY: PLUGIN_DEV_SKILL_OWNER,
+  HOOK_COUNT: String(PLUGIN_HOOK_NAMES.length),
+  HOOK_NAMES: PLUGIN_HOOK_NAMES.join('、'),
+  UI_METHOD_COUNT: String(PLUGIN_UI_METHOD_NAMES.length),
+  RESERVED_SLASH_COMMANDS: RESERVED_SLASH_COMMANDS.join('/'),
+}
+
+export const PLUGIN_DEV_SKILL_MD: string = renderSkillTemplate(
+  PLUGIN_DEV_SKILL_TEMPLATE,
+  pluginDevSkillVars,
+)
+
+export const PLUGIN_DEV_BACKEND_API_MD: string = renderSkillTemplate(
+  PLUGIN_DEV_BACKEND_API_TEMPLATE,
+  pluginDevSkillVars,
+)
+
+export const PLUGIN_DEV_FRONTEND_SDK_MD: string = renderSkillTemplate(
+  PLUGIN_DEV_FRONTEND_SDK_TEMPLATE,
+  pluginDevSkillVars,
+)
+
+export const PLUGIN_DEV_CODE_SPLITTING_MD: string = renderSkillTemplate(
+  PLUGIN_DEV_CODE_SPLITTING_TEMPLATE,
+  pluginDevSkillVars,
+)
+
+export const PLUGIN_DEV_SKILL_ASSET: BuiltinSkillAsset = {
+  id: PLUGIN_DEV_SKILL_ID,
+  skillMd: PLUGIN_DEV_SKILL_MD,
+  references: {
+    'backend-api.md': PLUGIN_DEV_BACKEND_API_MD,
+    'frontend-sdk.md': PLUGIN_DEV_FRONTEND_SDK_MD,
+    'ui-hig.md': HELMX_UI_HIG_BODY_MD,
+    'ui-patterns.md': HELMX_UI_HIG_PATTERNS_MD,
+    'code-splitting.md': PLUGIN_DEV_CODE_SPLITTING_MD,
+  },
+}

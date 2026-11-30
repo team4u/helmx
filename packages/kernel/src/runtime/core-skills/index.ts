@@ -3,7 +3,7 @@
  *
  * All five host/domain manuals live directly in `@helmx/kernel`:
  * - `helmx-cli` -> `core:host`
- * - `app-builder` -> `core:plugins`
+ * - `plugin-dev` -> `core:plugins`
  * - `conversations` -> `core:conversations`
  * - `profiles` -> `core:profiles`
  * - `nodes` -> `core:nodes`
@@ -14,30 +14,18 @@
 import { HelmxError, isValidCoreOwnerId, parseSkillFrontmatter } from '@helmx/protocol'
 import type { BuiltinSkillAsset, SkillService } from '../../services/skill-service.js'
 import {
-  APP_BUILDER_FULLSTACK_TEMPLATE_MD,
-  APP_BUILDER_SKILL_ASSET,
-  APP_BUILDER_SKILL_ID,
-  APP_BUILDER_SKILL_MD,
-  APP_BUILDER_SKILL_OWNER,
-} from './app-builder.js'
-import {
   CONVERSATIONS_SKILL_ASSET,
   CONVERSATIONS_SKILL_ID,
   CONVERSATIONS_SKILL_MD,
   CONVERSATIONS_SKILL_OWNER,
 } from './conversations.js'
 import {
-  HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD,
   HELMX_CLI_SKILL_ASSET,
+  HELMX_CLI_SKILL_AUTHORING_MD,
   HELMX_CLI_SKILL_ID,
   HELMX_CLI_SKILL_MD,
   HELMX_CLI_SKILL_OWNER,
 } from './helmx-cli.js'
-import {
-  HELMX_CLI_UI_HIG_MD,
-  HELMX_UI_HIG_BODY_MD,
-  HELMX_UI_HIG_PATTERNS_MD,
-} from './ui-hig.js'
 import {
   NODES_SKILL_ASSET,
   NODES_SKILL_ID,
@@ -45,11 +33,24 @@ import {
   NODES_SKILL_OWNER,
 } from './nodes.js'
 import {
+  PLUGIN_DEV_BACKEND_API_MD,
+  PLUGIN_DEV_CODE_SPLITTING_MD,
+  PLUGIN_DEV_FRONTEND_SDK_MD,
+  PLUGIN_DEV_SKILL_ASSET,
+  PLUGIN_DEV_SKILL_ID,
+  PLUGIN_DEV_SKILL_MD,
+  PLUGIN_DEV_SKILL_OWNER,
+} from './plugin-dev.js'
+import {
   PROFILES_SKILL_ASSET,
   PROFILES_SKILL_ID,
   PROFILES_SKILL_MD,
   PROFILES_SKILL_OWNER,
 } from './profiles.js'
+import {
+  HELMX_UI_HIG_BODY_MD,
+  HELMX_UI_HIG_PATTERNS_MD,
+} from './ui-hig.js'
 
 export { renderSkillTemplate } from './template.js'
 export {
@@ -57,15 +58,16 @@ export {
   HELMX_CLI_SKILL_OWNER,
   HELMX_CLI_SKILL_ASSET,
   HELMX_CLI_SKILL_MD,
-  HELMX_CLI_SKILL_AND_PLUGIN_DEV_MD,
-  HELMX_CLI_UI_HIG_MD,
+  HELMX_CLI_SKILL_AUTHORING_MD,
   HELMX_UI_HIG_BODY_MD,
   HELMX_UI_HIG_PATTERNS_MD,
-  APP_BUILDER_SKILL_ID,
-  APP_BUILDER_SKILL_OWNER,
-  APP_BUILDER_SKILL_ASSET,
-  APP_BUILDER_SKILL_MD,
-  APP_BUILDER_FULLSTACK_TEMPLATE_MD,
+  PLUGIN_DEV_SKILL_ID,
+  PLUGIN_DEV_SKILL_OWNER,
+  PLUGIN_DEV_SKILL_ASSET,
+  PLUGIN_DEV_SKILL_MD,
+  PLUGIN_DEV_BACKEND_API_MD,
+  PLUGIN_DEV_FRONTEND_SDK_MD,
+  PLUGIN_DEV_CODE_SPLITTING_MD,
   CONVERSATIONS_SKILL_ID,
   CONVERSATIONS_SKILL_OWNER,
   CONVERSATIONS_SKILL_ASSET,
@@ -87,7 +89,7 @@ export interface CoreManagedSkillEntry {
 
 export const CORE_MANAGED_SKILLS: readonly CoreManagedSkillEntry[] = [
   { owner: HELMX_CLI_SKILL_OWNER, asset: HELMX_CLI_SKILL_ASSET },
-  { owner: APP_BUILDER_SKILL_OWNER, asset: APP_BUILDER_SKILL_ASSET },
+  { owner: PLUGIN_DEV_SKILL_OWNER, asset: PLUGIN_DEV_SKILL_ASSET },
   { owner: CONVERSATIONS_SKILL_OWNER, asset: CONVERSATIONS_SKILL_ASSET },
   { owner: PROFILES_SKILL_OWNER, asset: PROFILES_SKILL_ASSET },
   { owner: NODES_SKILL_OWNER, asset: NODES_SKILL_ASSET },
