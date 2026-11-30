@@ -290,26 +290,119 @@ function splitSelectorList(selectorText: string): string[] {
   return parts
 }
 
+type TopLevelCombinator = ' ' | '>' | '+' | '~' | null
+
+function advancePastEscape(text: string, slashIndex: number): number {
+  const len = text.length
+  if (slashIndex + 1 >= len) return len
+  const hexMatch = text.slice(slashIndex + 1).match(/^[0-9a-fA-F]{1,6}[ \t\r\n\f]?/)
+  if (hexMatch !== null) {
+    return slashIndex + 1 + hexMatch[0].length
+  }
+  return slashIndex + 2
+}
+
+/**
+ * Finds the first top-level CSS combinator (`' '`, `'>'`, `'+'`, or `'~'`) outside quoted strings,
+ * parentheses `(...)`, square brackets `[...]`, CSS escapes, and comments.
+ */
+function findFirstTopLevelCombinator(selector: string): TopLevelCombinator {
+  const len = selector.length
+  const depth: Record<SelectorBracketKind, number> = { paren: 0, bracket: 0 }
+  let i = skipWhitespaceAndComments(selector, 0)
+  let sawCompound = false
+
+  while (i < len) {
+    const ch = selector.charAt(i)
+    if (ch === '\\') {
+      sawCompound = true
+      i = advancePastEscape(selector, i)
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      sawCompound = true
+      i = advancePastQuotedString(selector, i)
+      continue
+    }
+    const afterComment = advancePastComment(selector, i)
+    if (afterComment !== i) {
+      i = afterComment
+      continue
+    }
+    const opener = SELECTOR_OPENERS[ch]
+    if (opener !== undefined) {
+      sawCompound = true
+      depth[opener]++
+      i++
+      continue
+    }
+    const closer = SELECTOR_CLOSERS[ch]
+    if (closer !== undefined) {
+      sawCompound = true
+      if (depth[closer] > 0) depth[closer]--
+      i++
+      continue
+    }
+    if (depth.paren === 0 && depth.bracket === 0) {
+      if (ch === '>' || ch === '+' || ch === '~') {
+        return ch
+      }
+      if (isCssWhitespace(ch)) {
+        const next = skipWhitespaceAndComments(selector, i)
+        if (next >= len) return null
+        const nextCh = selector.charAt(next)
+        if (nextCh === '>' || nextCh === '+' || nextCh === '~') {
+          return nextCh
+        }
+        if (sawCompound) {
+          return ' '
+        }
+        i = next
+        continue
+      }
+    }
+    sawCompound = true
+    i++
+  }
+
+  return null
+}
+
+const ROOT_SCOPE_SELECTOR_PATTERN = /^(:root|:host|html|body)(?=[\s>+~.:[#]|$)(.*)$/i
+
 /** Rewrites one single selector so it matches both inline descendants and self-stamped portal roots. */
 function scopeSingleSelector(rawSelector: string, scopeAttr: string): string {
   const trimmed = rawSelector.trim()
   if (trimmed === '') return ''
   // Idempotent: already scoped for data-plugin-id.
   if (trimmed.includes(`[${PLUGIN_CSS_SCOPE_ATTR}=`)) return trimmed
+  // Bare leading sibling combinators (`+ .x`, `~ .x`) would match outside the plugin root if prefixed.
+  if (trimmed.startsWith('+') || trimmed.startsWith('~')) return ''
+
+  const firstCombinator = findFirstTopLevelCombinator(trimmed)
+  const isSiblingCombinator = firstCombinator === '+' || firstCombinator === '~'
 
   // :root / :host / html / body map onto the plugin scope anchor itself so plugin
   // custom properties or base resets cannot leak to the host document.
   if (/^(:root|:host|html|body)$/i.test(trimmed)) {
     return scopeAttr
   }
-  const rootPrefix = trimmed.match(/^(:root|:host|html|body)(?=[\s>+~.:[#]|$)(.*)$/i)
+  const rootPrefix = trimmed.match(ROOT_SCOPE_SELECTOR_PATTERN)
   if (rootPrefix !== null) {
+    // `:root + .x` / `html ~ .x` / `body + .x` would target siblings outside the plugin root.
+    if (isSiblingCombinator) return ''
     const rest = rootPrefix[2] ?? ''
     return `${scopeAttr}${rest}`
   }
 
   // Universal selector only matches descendants inside the plugin subtree.
   if (trimmed === '*' || /^\*(?=[\s>+~])/.test(trimmed)) {
+    return `${scopeAttr} ${trimmed}`
+  }
+
+  // When the first top-level combinator is `+` or `~`, emitting a self-match variant on the
+  // plugin root would match host-DOM siblings outside the plugin subtree; emit descendant-only.
+  if (isSiblingCombinator) {
     return `${scopeAttr} ${trimmed}`
   }
 
@@ -325,6 +418,52 @@ function scopeSingleSelector(rawSelector: string, scopeAttr: string): string {
   // Class / id / attribute / pseudo selector (e.g. `.drawer`, `.card:hover`, `[data-x]`):
   // match both descendants inside PluginScope and self-stamped portal roots (DialogContent / Screen).
   return `${scopeAttr} ${trimmed}, ${scopeAttr}${trimmed}`
+}
+
+/** Scopes nested style-rule selectors that introduce sibling combinators (`& + .b`, `+ .b`, `:root + .b`). */
+function scopeNestedSelectorList(
+  prelude: string,
+  scopeAttr: string,
+): { changed: boolean; droppedAll: boolean; text: string } {
+  const withoutComments = stripCssComments(prelude).trim()
+  if (withoutComments === '') return { changed: false, droppedAll: false, text: prelude }
+
+  const parts = splitSelectorList(withoutComments)
+  const outParts: string[] = []
+  let changed = false
+
+  for (const part of parts) {
+    const trimmed = part.trim()
+    if (trimmed === '') continue
+    if (trimmed.includes(`[${PLUGIN_CSS_SCOPE_ATTR}=`)) {
+      outParts.push(trimmed)
+      continue
+    }
+    const firstCombinator = findFirstTopLevelCombinator(trimmed)
+    if (trimmed.startsWith('+') || trimmed.startsWith('~')) {
+      outParts.push(`${scopeAttr} & ${trimmed}`)
+      changed = true
+      continue
+    }
+    if (firstCombinator === '+' || firstCombinator === '~') {
+      if (ROOT_SCOPE_SELECTOR_PATTERN.test(trimmed)) {
+        changed = true
+        continue
+      }
+      outParts.push(`${scopeAttr} ${trimmed}`)
+      changed = true
+      continue
+    }
+    outParts.push(trimmed)
+  }
+
+  if (outParts.length === 0 && changed) {
+    return { changed: true, droppedAll: true, text: '' }
+  }
+  if (!changed) {
+    return { changed: false, droppedAll: false, text: prelude }
+  }
+  return { changed: true, droppedAll: false, text: outParts.join(', ') }
 }
 
 function scopeSelectorList(selectorText: string, scopeAttr: string): string {
@@ -460,9 +599,13 @@ function rewriteAnimationValue(value: string, keyframeMap: ReadonlyMap<string, s
   return out
 }
 
-/** Rewrites `animation` / `animation-name` declarations inside a style rule body, including nested rules. */
-function rewriteStyleRuleBody(body: string, keyframeMap: ReadonlyMap<string, string>): string {
-  if (keyframeMap.size === 0 || !/animation/i.test(body)) return body
+/** Rewrites `animation` / `animation-name` declarations and sibling-scoped nested rules inside a style rule body. */
+function rewriteStyleRuleBody(
+  body: string,
+  keyframeMap: ReadonlyMap<string, string>,
+  scopeAttr: string,
+): string {
+  if (!body.includes('{') && (keyframeMap.size === 0 || !/animation/i.test(body))) return body
   let out = ''
   let i = 0
   const len = body.length
@@ -482,8 +625,16 @@ function rewriteStyleRuleBody(body: string, keyframeMap: ReadonlyMap<string, str
       const nestedBody = body.slice(delimIdx + 1, closeIndex)
       if (prelude.trimStart().startsWith('--')) {
         out += body.slice(stmtStart, closeIndex + 1)
+      } else if (stripCssComments(prelude).trimStart().startsWith('@')) {
+        out += `${prelude}{${rewriteStyleRuleBody(nestedBody, keyframeMap, scopeAttr)}}`
       } else {
-        out += `${prelude}{${rewriteStyleRuleBody(nestedBody, keyframeMap)}}`
+        const scopedNested = scopeNestedSelectorList(prelude, scopeAttr)
+        if (!scopedNested.droppedAll) {
+          const rewrittenNestedBody = rewriteStyleRuleBody(nestedBody, keyframeMap, scopeAttr)
+          out += scopedNested.changed
+            ? `${scopedNested.text} {${rewrittenNestedBody}}`
+            : `${prelude}{${rewrittenNestedBody}}`
+        }
       }
       i = closeIndex + 1
       continue
@@ -565,8 +716,10 @@ function scopeBlock(
       }
     } else {
       const scopedPrelude = scopeSelectorList(prelude, scopeAttr)
-      const rewrittenBody = rewriteStyleRuleBody(body, keyframeMap)
-      out += `${scopedPrelude} {${rewrittenBody}}`
+      if (scopedPrelude !== '') {
+        const rewrittenBody = rewriteStyleRuleBody(body, keyframeMap, scopeAttr)
+        out += `${scopedPrelude} {${rewrittenBody}}`
+      }
     }
 
     i = closeIndex + 1
@@ -630,7 +783,7 @@ export function scopePluginCss(css: string, pluginId: string): string {
   const { leading, rest } = splitLeadingPreludeStatements(css)
   const scopedRest = scopeBlock(rest, scopeAttr, keyframeMap)
   if (scopedRest.trim() === '') {
-    return `${leading}${scopedRest}`
+    return leading
   }
   if (isWrappedInPluginLayer(scopedRest)) {
     return `${leading}${scopedRest}`

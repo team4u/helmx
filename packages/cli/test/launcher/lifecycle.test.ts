@@ -11,9 +11,16 @@ import { cp } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { useTempDir, sanitizedHostEnv } from '@helmx/test-kit/node';
-import { writeCurrentRelease } from '@helmx/env-io';
-import { readLaunchConfig, readPidRecord, writePidRecord } from '../../src/launcher/records.js';
-import { readRunningHub, startHub, stopHub, withLifecycleLock } from '../../src/launcher/process.js';
+import {
+  atomicWriteJson,
+  controlEndpoint,
+  createControlServer,
+  HUB_CONTROL_PRODUCT,
+  hubControlRecordPath,
+  writeCurrentRelease,
+} from '@helmx/env-io';
+import { readLaunchConfig, readPidRecord, readProcessStartTime, writePidRecord } from '../../src/launcher/records.js';
+import { readRunningHub, startHub, stopHub, stopHubGraceful, withLifecycleLock } from '../../src/launcher/process.js';
 import { UsageError } from '../../src/launcher/io.js';
 import {
   captureIo,
@@ -312,5 +319,119 @@ test('lifecycle lock excludes concurrent lifecycle operations', { timeout: 60_00
   const started = await startHub(h.root, io, { flags: { port: h.port }, pollMs: 25 });
   t.after(() => cleanupPid(started.pid));
   await stopStartedFixtureHub(h.root, io, started.pid);
+});
+
+test('stopHubGraceful refuses control-channel escalation without /proc startTime proof and rejects mismatched control pid', { timeout: 60_000 }, async (t) => {
+  const root = useTempDir(t, 'helmx-launcher-ctrl-guard-');
+  const dataDir = useTempDir(t, 'helmx-launcher-ctrl-guard-data-');
+  const { io } = captureIo(sanitizedHostEnv());
+
+  // 1. Real live alien process ignores stop; hub.pid lacks startTime -> control-channel timeout refuses killProcessTree fail-closed.
+  const alienPid = spawnAlienProcess();
+  t.after(() => cleanupPid(alienPid));
+  const instanceId = 'b'.repeat(32);
+  const endpoint = controlEndpoint(dataDir, instanceId, HUB_CONTROL_PRODUCT);
+  const server = createControlServer({
+    endpoint,
+    instanceId,
+    onStatus: () => ({ pid: alienPid, state: 'serving', version: '1.0.0' }),
+    onStop: async () => {},
+  });
+  await server.listening;
+  t.after(() => server.close(), { timeout: 60_000 });
+  await atomicWriteJson(
+    hubControlRecordPath(dataDir),
+    { instanceId, endpoint, pid: alienPid, version: '1.0.0', port: 4_444, startedAt: new Date().toISOString() },
+    { mode: 0o600 },
+  );
+  await writePidRecord(root, {
+    pid: alienPid,
+    version: '1.0.0',
+    entryPath: '/nowhere/start.mjs',
+    port: 4_444,
+    dataDir,
+    startedAt: new Date().toISOString(),
+  });
+
+  await assert.rejects(
+    stopHubGraceful(root, io, { stopTimeoutMs: 50, escalationWaitMs: 50 }),
+    (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.equal(error.code, 'hub_identity_unverifiable');
+      return true;
+    },
+  );
+  // Alien process must still be alive and hub.pid retained.
+  process.kill(alienPid, 0);
+  assert.ok((await readPidRecord(root)) !== null);
+
+  // 2. Mismatched control.pid (unrelated process) must NOT stop via control channel and must NOT kill alienPid.
+  const otherPid = spawnAlienProcess();
+  t.after(() => cleanupPid(otherPid));
+  let otherStopCalls = 0;
+  const instanceId2 = 'c'.repeat(32);
+  const endpoint2 = controlEndpoint(dataDir, instanceId2, HUB_CONTROL_PRODUCT);
+  const server2 = createControlServer({
+    endpoint: endpoint2,
+    instanceId: instanceId2,
+    onStatus: () => ({ pid: otherPid, state: 'serving', version: '1.0.0' }),
+    onStop: async () => {
+      otherStopCalls += 1;
+    },
+  });
+  await server2.listening;
+  t.after(() => server2.close(), { timeout: 60_000 });
+  await atomicWriteJson(
+    hubControlRecordPath(dataDir),
+    { instanceId: instanceId2, endpoint: endpoint2, pid: otherPid, version: '1.0.0', port: 4_444, startedAt: new Date().toISOString() },
+    { mode: 0o600 },
+  );
+  await assert.rejects(
+    stopHubGraceful(root, io, { stopTimeoutMs: 50, escalationWaitMs: 50 }),
+    (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.equal(error.code, 'hub_identity_unverifiable');
+      return true;
+    },
+  );
+  assert.equal(otherStopCalls, 0, 'unrelated control channel must not receive stop');
+  process.kill(alienPid, 0);
+  process.kill(otherPid, 0);
+
+  // 3. On Linux with valid startTime in hub.pid, timeout escalation kills the verified process cleanly.
+  if (process.platform === 'linux') {
+    const startTime = await readProcessStartTime(alienPid);
+    assert.ok(startTime !== null);
+    const instanceId3 = 'd'.repeat(32);
+    const endpoint3 = controlEndpoint(dataDir, instanceId3, HUB_CONTROL_PRODUCT);
+    const server3 = createControlServer({
+      endpoint: endpoint3,
+      instanceId: instanceId3,
+      onStatus: () => ({ pid: alienPid, state: 'serving', version: '1.0.0' }),
+      onStop: async () => {},
+    });
+    await server3.listening;
+    t.after(() => server3.close(), { timeout: 60_000 });
+    await atomicWriteJson(
+      hubControlRecordPath(dataDir),
+      { instanceId: instanceId3, endpoint: endpoint3, pid: alienPid, version: '1.0.0', port: 4_444, startedAt: new Date().toISOString() },
+      { mode: 0o600 },
+    );
+    await writePidRecord(root, {
+      pid: alienPid,
+      version: '1.0.0',
+      entryPath: '/nowhere/start.mjs',
+      port: 4_444,
+      dataDir,
+      startedAt: new Date().toISOString(),
+      startTime,
+    });
+    const stopped = await stopHubGraceful(root, io, { stopTimeoutMs: 50, escalationWaitMs: 5_000 });
+    assert.equal(stopped.wasRunning, true);
+    assert.equal(stopped.via, 'control-channel');
+    assert.equal(stopped.escalated, true);
+    await waitUntilDead(alienPid);
+    assert.equal(await readPidRecord(root), null);
+  }
 });
 });

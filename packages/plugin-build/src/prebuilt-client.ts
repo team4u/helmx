@@ -5,7 +5,7 @@
  * sharing the exact `__helmx_shared_*` and `__helmx_import_chunk` ABI of `compilePluginClientModule`.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -28,6 +28,7 @@ import { renameAtomically } from '@helmx/env-io';
 import { compileClientBundle } from './client-bundler.js';
 import {
   assertEntryInsideRoot,
+  isInside,
   realPathOrThrow,
   safeFileName,
 } from './client-paths.js';
@@ -240,6 +241,116 @@ async function swapStagingIntoPlace(pluginId: string, stagingOut: string, resolv
   }
 }
 
+const nativeRealpathSync = realpathSync.native ?? realpathSync;
+
+function normalizeContainmentPath(targetPath: string): string {
+  return process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+}
+
+/**
+ * Canonically resolves `outDir`: when `outDir` does not exist yet, walks up to the nearest
+ * existing directory ancestor, takes its canonical realpath, and appends the missing trailing
+ * segments. Rejects dangling symlinks, symlink loops, non-directory components, and filesystem roots.
+ */
+function resolveOutDirReal(pluginId: string, outDir: string): string {
+  if (typeof outDir !== 'string' || outDir.trim().length === 0) {
+    throw new HelmxError('invalid_plugin_definition', `plugin ${pluginId} outDir must be a non-empty path`, 400, {
+      pluginId,
+      outDir,
+    });
+  }
+  const resolvedOut = resolve(outDir);
+  let cur = resolvedOut;
+  const trailing: string[] = [];
+  let ancestorReal: string;
+  let hops = 0;
+
+  for (;;) {
+    try {
+      const real = nativeRealpathSync(cur);
+      const st = statSync(real);
+      if (!st.isDirectory()) {
+        throw new HelmxError(
+          'invalid_plugin_definition',
+          `plugin ${pluginId} outDir ${trailing.length === 0 ? 'is not a directory' : 'parent is not a directory'}: ${outDir}`,
+          400,
+          { pluginId, outDir },
+        );
+      }
+      ancestorReal = real;
+      break;
+    } catch (err) {
+      if (err instanceof HelmxError) throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ELOOP') {
+        throw new HelmxError('invalid_plugin_definition', `plugin ${pluginId} outDir contains a symlink loop: ${outDir}`, 400, {
+          pluginId,
+          outDir,
+        });
+      }
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
+      // Reject dangling symlinks rather than masking them behind their parent directory.
+      try {
+        if (lstatSync(cur).isSymbolicLink()) {
+          throw new HelmxError(
+            'invalid_plugin_definition',
+            `plugin ${pluginId} outDir points through a dangling symlink: ${outDir}`,
+            400,
+            { pluginId, outDir },
+          );
+        }
+      } catch (lstatErr) {
+        if (lstatErr instanceof HelmxError) throw lstatErr;
+      }
+      const parent = dirname(cur);
+      if (parent === cur) {
+        throw new HelmxError('invalid_plugin_definition', `plugin ${pluginId} outDir cannot resolve ancestor: ${outDir}`, 400, {
+          pluginId,
+          outDir,
+        });
+      }
+      trailing.unshift(basename(cur));
+      cur = parent;
+      if (++hops > 4096) {
+        throw new HelmxError('invalid_plugin_definition', `plugin ${pluginId} outDir path depth exceeded: ${outDir}`, 400, {
+          pluginId,
+          outDir,
+        });
+      }
+    }
+  }
+
+  const outReal = trailing.length > 0 ? join(ancestorReal, ...trailing) : ancestorReal;
+  if (dirname(outReal) === outReal || dirname(resolvedOut) === resolvedOut) {
+    throw new HelmxError(
+      'invalid_plugin_definition',
+      `plugin ${pluginId} outDir cannot be a filesystem root: ${outDir}`,
+      400,
+      { pluginId, outDir },
+    );
+  }
+  return outReal;
+}
+
+function assertOutDirDisjointFromClientRoot(
+  pluginId: string,
+  clientRoot: string,
+  rootReal: string,
+  outDir: string,
+  outReal: string,
+): void {
+  const rootCmp = normalizeContainmentPath(nativeRealpathSync(rootReal));
+  const outCmp = normalizeContainmentPath(outReal);
+  if (outCmp === rootCmp || isInside(rootCmp, outCmp) || isInside(outCmp, rootCmp)) {
+    throw new HelmxError(
+      'invalid_plugin_definition',
+      `plugin ${pluginId} outDir (${outDir}) overlaps clientRoot (${clientRoot}); refusing build to prevent erasing source files`,
+      400,
+      { pluginId, clientRoot, outDir },
+    );
+  }
+}
+
 /**
  * Compiles one or more client entry modules under `clientRoot` into a standalone prebuilt directory
  * containing `manifest.json`, entry `.mjs` + `.gz`, and all split chunks `.js` + `.gz`.
@@ -252,6 +363,8 @@ export async function buildPluginClientBundleDir(
     throw new HelmxError('invalid_plugin_definition', 'buildPluginClientBundleDir requires a non-empty pluginId', 400);
   }
   const rootReal = resolveClientRootReal(pluginId, clientRoot);
+  const outReal = resolveOutDirReal(pluginId, outDir);
+  assertOutDirDisjointFromClientRoot(pluginId, clientRoot, rootReal, outDir, outReal);
   const targetModules = resolveTargetModules(pluginId, clientRoot, rootReal, options.modules);
   const resolvedEntries: ResolvedClientEntry[] = targetModules.map((moduleRef) => ({
     moduleRef,

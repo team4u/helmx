@@ -18,6 +18,7 @@
  * registry metadata, SRI-verified download, shell-free npm runner) comes from the update engine
  * in `update/`; this module only defines the Hub payload layout policy.
  */
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -166,16 +167,86 @@ export function resolveRegistryUrlForEnv(env: NodeJS.ProcessEnv, explicit?: stri
   return value.replace(/\/+$/, '');
 }
 
+const MAX_ISOLATION_SYMLINK_HOPS = 40;
+const nativeRealpathSync = fs.realpathSync.native ?? fs.realpathSync;
+
+/**
+ * Synchronously resolve the canonical path for containment checking: resolves existing
+ * prefixes with `realpathSync.native`, follows dangling symlinks via `lstatSync`/`readlinkSync`
+ * (bounded against symlink loops), and preserves non-existent trailing path segments.
+ */
+function resolveCanonicalIsolationPathSync(targetPath: string): string {
+  let cur = path.resolve(targetPath);
+  let trailing: string[] = [];
+  let hops = 0;
+
+  for (;;) {
+    try {
+      const real = nativeRealpathSync(cur);
+      return trailing.length > 0 ? path.join(real, ...trailing) : real;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ELOOP') {
+        throw new Error(`cannot resolve path "${targetPath}" for install isolation check: symlink loop detected`);
+      }
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw error;
+      }
+      let linkTarget: string | undefined;
+      try {
+        if (fs.lstatSync(cur).isSymbolicLink()) {
+          linkTarget = fs.readlinkSync(cur);
+        }
+      } catch (lstatError) {
+        const lstatCode = (lstatError as NodeJS.ErrnoException).code;
+        if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') {
+          throw lstatError;
+        }
+      }
+      if (linkTarget !== undefined) {
+        hops += 1;
+        if (hops > MAX_ISOLATION_SYMLINK_HOPS) {
+          throw new Error(`cannot resolve path "${targetPath}" for install isolation check: too many symlink levels`);
+        }
+        const resolvedTarget = path.resolve(path.dirname(cur), linkTarget);
+        cur = trailing.length > 0 ? path.join(resolvedTarget, ...trailing) : resolvedTarget;
+        trailing = [];
+        continue;
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) {
+        return trailing.length > 0 ? path.join(cur, ...trailing) : cur;
+      }
+      trailing.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function normalizePathCaseForHost(targetPath: string): string {
+  return process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+}
+
 /**
  * Program/data separation guard: the install root (releases, records, logs — written and replaced
  * by updates) must never overlap the Hub's data directory (conversations, plugins, credentials —
- * user data). Nesting in either direction is rejected explicitly.
+ * user data). Nesting in either direction is rejected explicitly across both lexical and
+ * canonical (symlink/junction-resolved) views.
  */
 export function assertInstallIsolation(installRoot: string, dataDir: string | undefined, env: NodeJS.ProcessEnv): void {
   const explicit = dataDir ?? (env.HELMX_DATA_DIR !== undefined && env.HELMX_DATA_DIR !== '' ? env.HELMX_DATA_DIR : undefined);
   const data = path.resolve(explicit ?? path.join(os.homedir(), '.helmx'));
   const program = path.resolve(installRoot);
-  if (isPathInside(data, program) || isPathInside(program, data)) {
+  const dataLex = normalizePathCaseForHost(data);
+  const programLex = normalizePathCaseForHost(program);
+  const dataReal = normalizePathCaseForHost(resolveCanonicalIsolationPathSync(data));
+  const programReal = normalizePathCaseForHost(resolveCanonicalIsolationPathSync(program));
+  if (
+    isPathInside(dataLex, programLex) ||
+    isPathInside(programLex, dataLex) ||
+    isPathInside(dataReal, programReal) ||
+    isPathInside(programReal, dataReal)
+  ) {
     throw new Error(
       `install root (${program}) and Hub data directory (${data}) must not overlap: program releases/state and user data are strictly separate trees (check HELMX_HUB_INSTALL_ROOT vs HELMX_DATA_DIR/--data-dir)`,
     );

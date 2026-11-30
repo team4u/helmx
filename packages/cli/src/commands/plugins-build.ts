@@ -56,25 +56,45 @@ function manifestString(
   return undefined
 }
 
-async function resolveNearestRealpath(
-  target: string,
-): Promise<{ kind: 'ok'; real: string } | { kind: 'dangling-symlink' }> {
-  let cur = target
+type NearestRealpathResult =
+  | { kind: 'ok'; real: string; ancestorReal: string }
+  | { kind: 'dangling-symlink' }
+  | { kind: 'symlink-loop' }
+  | { kind: 'not-directory' }
+
+function normalizeForOverlap(targetPath: string): string {
+  return process.platform === 'win32' ? targetPath.toLowerCase() : targetPath
+}
+
+async function resolveNearestRealpath(target: string): Promise<NearestRealpathResult> {
+  let cur = path.resolve(target)
+  const trailing: string[] = []
+  let hops = 0
   for (;;) {
     try {
-      return { kind: 'ok', real: await fsp.realpath(cur) }
+      const ancestorReal = await fsp.realpath(cur)
+      if (trailing.length > 0) {
+        const st = await fsp.stat(ancestorReal)
+        if (!st.isDirectory()) return { kind: 'not-directory' }
+      }
+      const real = trailing.length > 0 ? path.join(ancestorReal, ...trailing) : ancestorReal
+      return { kind: 'ok', real, ancestorReal }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
+      if (code === 'ELOOP') return { kind: 'symlink-loop' }
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err
       // A dangling symlink fails realpath with ENOENT; surface it as a symlink escape rather than masking via parent.
       try {
         if ((await fsp.lstat(cur)).isSymbolicLink()) return { kind: 'dangling-symlink' }
-      } catch {
+      } catch (lstatErr) {
+        if ((lstatErr as NodeJS.ErrnoException).code === 'ELOOP') return { kind: 'symlink-loop' }
         // Missing component: walk up to nearest existing ancestor.
       }
       const parent = path.dirname(cur)
       if (parent === cur) throw err
+      trailing.unshift(path.basename(cur))
       cur = parent
+      if (++hops > 4096) throw err
     }
   }
 }
@@ -99,7 +119,19 @@ async function assertPathInsidePluginRoot(
   }
   try {
     const resolved = await resolveNearestRealpath(resolvedPath)
-    if (resolved.kind === 'dangling-symlink' || isOutsideDir(dirReal, resolved.real)) {
+    if (resolved.kind === 'dangling-symlink' || resolved.kind === 'symlink-loop') {
+      throw new CliError(
+        `plugin ${pluginDir} ${field} symlink escapes plugin directory: ${rawSubpath}`,
+        'invalid_plugin_definition',
+      )
+    }
+    if (resolved.kind === 'not-directory') {
+      throw new CliError(
+        `plugin ${pluginDir} ${field} parent is not a directory: ${rawSubpath}`,
+        'invalid_plugin_definition',
+      )
+    }
+    if (isOutsideDir(dirReal, resolved.real)) {
       throw new CliError(
         `plugin ${pluginDir} ${field} symlink escapes plugin directory: ${rawSubpath}`,
         'invalid_plugin_definition',
@@ -110,6 +142,95 @@ async function assertPathInsidePluginRoot(
     throw new CliError(
       `failed to resolve ${field} (${resolvedPath}): ${err instanceof Error ? err.message : String(err)}`,
       'read_failed',
+    )
+  }
+}
+
+async function resolveOutDirRealForBuild(pluginDir: string, outDir: string): Promise<string> {
+  let resolved: NearestRealpathResult
+  try {
+    resolved = await resolveNearestRealpath(outDir)
+  } catch (err) {
+    throw new CliError(
+      `failed to resolve outDir (${outDir}): ${err instanceof Error ? err.message : String(err)}`,
+      'read_failed',
+    )
+  }
+  if (resolved.kind === 'dangling-symlink' || resolved.kind === 'symlink-loop') {
+    throw new CliError(
+      `plugin ${pluginDir} outDir contains a dangling or looping symlink: ${outDir}`,
+      'invalid_plugin_definition',
+    )
+  }
+  if (resolved.kind === 'not-directory') {
+    throw new CliError(
+      `plugin ${pluginDir} outDir parent is not a directory: ${outDir}`,
+      'invalid_plugin_definition',
+    )
+  }
+  if (resolved.real === resolved.ancestorReal) {
+    try {
+      const st = await fsp.stat(resolved.real)
+      if (!st.isDirectory()) {
+        throw new CliError(
+          `plugin ${pluginDir} outDir is not a directory: ${outDir}`,
+          'invalid_plugin_definition',
+        )
+      }
+    } catch (err) {
+      if (err instanceof CliError) throw err
+      throw new CliError(
+        `failed to inspect outDir (${outDir}): ${err instanceof Error ? err.message : String(err)}`,
+        'read_failed',
+      )
+    }
+  }
+  if (path.dirname(resolved.real) === resolved.real || path.dirname(path.resolve(outDir)) === path.resolve(outDir)) {
+    throw new CliError(
+      `plugin ${pluginDir} outDir cannot be a filesystem root: ${outDir}`,
+      'invalid_plugin_definition',
+    )
+  }
+  return resolved.real
+}
+
+async function assertBuildDirsDisjoint(
+  pluginDir: string,
+  dirReal: string,
+  clientRoot: string,
+  outDir: string,
+): Promise<void> {
+  const outReal = await resolveOutDirRealForBuild(pluginDir, outDir)
+  const outCmp = normalizeForOverlap(outReal)
+  const pluginCmp = normalizeForOverlap(dirReal)
+  // Reject outDir equal to or enclosing pluginDir (which would erase plugin.json / backend files).
+  if (outCmp === pluginCmp || !isOutsideDir(outCmp, pluginCmp)) {
+    throw new CliError(
+      `plugin ${pluginDir} outDir (${outDir}) overlaps plugin directory; refusing build to prevent erasing plugin files`,
+      'invalid_plugin_definition',
+    )
+  }
+  let rootReal: string
+  try {
+    rootReal = await fsp.realpath(clientRoot)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      const nearestRoot = await resolveNearestRealpath(clientRoot)
+      if (nearestRoot.kind !== 'ok') return
+      rootReal = nearestRoot.real
+    } else {
+      throw new CliError(
+        `failed to resolve clientRoot (${clientRoot}): ${err instanceof Error ? err.message : String(err)}`,
+        'read_failed',
+      )
+    }
+  }
+  const rootCmp = normalizeForOverlap(rootReal)
+  if (outCmp === rootCmp || !isOutsideDir(rootCmp, outCmp) || !isOutsideDir(outCmp, rootCmp)) {
+    throw new CliError(
+      `plugin ${pluginDir} outDir (${outDir}) overlaps clientRoot (${clientRoot}); refusing build to prevent erasing source files`,
+      'invalid_plugin_definition',
     )
   }
 }
@@ -188,8 +309,38 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
     await assertPathInsidePluginRoot(pluginDir, dirReal, manifestClientRoot, clientRoot, 'clientRoot')
   } else {
     const defaultClientDir = path.join(pluginDir, 'client')
-    const hasClientDir = await fsp.stat(defaultClientDir).then((s) => s.isDirectory(), () => false)
-    clientRoot = hasClientDir ? defaultClientDir : pluginDir
+    let defaultClientExists = true
+    try {
+      await fsp.lstat(defaultClientDir)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        defaultClientExists = false
+      } else {
+        throw new CliError(
+          `failed to inspect default client directory (${defaultClientDir}): ${err instanceof Error ? err.message : String(err)}`,
+          'read_failed',
+        )
+      }
+    }
+    if (defaultClientExists) {
+      await assertPathInsidePluginRoot(pluginDir, dirReal, 'client', defaultClientDir, 'clientRoot')
+      let isClientDir = false
+      try {
+        isClientDir = (await fsp.stat(defaultClientDir)).isDirectory()
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+          throw new CliError(
+            `failed to inspect default client directory (${defaultClientDir}): ${err instanceof Error ? err.message : String(err)}`,
+            'read_failed',
+          )
+        }
+      }
+      clientRoot = isClientDir ? defaultClientDir : pluginDir
+    } else {
+      clientRoot = pluginDir
+    }
   }
 
   const outFlag = ctx.flags.get('out')
@@ -203,8 +354,10 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
       await assertPathInsidePluginRoot(pluginDir, dirReal, manifestDist, outDir, 'clientDist')
     } else {
       outDir = path.join(pluginDir, PREBUILT_CLIENT_DIR_NAME)
+      await assertPathInsidePluginRoot(pluginDir, dirReal, PREBUILT_CLIENT_DIR_NAME, outDir, PREBUILT_CLIENT_DIR_NAME)
     }
   }
+  await assertBuildDirsDisjoint(pluginDir, dirReal, clientRoot, outDir)
 
   const specSet = new Set<string>()
   for (const list of [pluginJson?.['clientDependencies'], helmxField?.['clientDependencies']]) {
