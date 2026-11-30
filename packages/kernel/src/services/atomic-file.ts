@@ -59,25 +59,26 @@ export async function readJsonFileOptional(path: string): Promise<unknown> {
   }
 }
 
-/** Copy file securely (enforces 0600 on destination; used when ingesting artifact source files). */
+/** Copy file securely (enforces 0600 before rename so destination never briefly exposes looser perms). */
 export async function copyFilePrivate(src: string, dest: string, opts?: AtomicWriteOptions): Promise<void> {
   await fsp.mkdir(dirname(dest), { recursive: true })
   const tmp = join(dirname(dest), `.${randomUUID()}.tmp`)
   try {
     await fsp.copyFile(src, tmp)
+    // Apply 0600 on the hidden temp file BEFORE renameAtomically so dest never briefly holds source permissions
+    // and cannot suffer post-rename path-open races (POSIX chmod is meaningless on Windows).
+    if (process.platform !== 'win32') {
+      const handle = await fsp.open(tmp, 'r')
+      try {
+        await handle.chmod(0o600)
+      } finally {
+        await handle.close()
+      }
+    }
     await renameAtomically(tmp, dest, opts?.retry)
   } catch (err) {
     await fsp.rm(tmp, { force: true }).catch(() => {})
     throw err
-  }
-  // Rename preserves source file permissions; force 0600 on secret boundaries (POSIX chmod is meaningless on Windows).
-  if (process.platform !== 'win32') {
-    const handle = await fsp.open(dest, 'r')
-    try {
-      await handle.chmod(0o600)
-    } finally {
-      await handle.close()
-    }
   }
 }
 

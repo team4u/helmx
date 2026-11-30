@@ -321,6 +321,63 @@ function normalizeForFuzzyMatch(text: string): string {
   return text.split('\n').map(normalizeFuzzyLine).join('\n')
 }
 
+const FUZZY_CLUSTER_CONT_RE = /\p{M}|[\u1160-\u11FF\uD7B0-\uD7FF]/u
+
+/**
+ * Build a boundary offset table mapping every index `0..fuzzyLine.length` back to the exact
+ * UTF-16 offset in `origLine`, or `-1` when an index lies strictly inside an expanded NFKC
+ * source character (e.g. `'ﬁ' -> 'fi'`, `'㎡' -> 'm2'`) or inside a surrogate pair.
+ * Trailing whitespace trimmed by `trimEnd()` sits strictly beyond `fuzzyLine.length` and is
+ * therefore never absorbed by single-line matches.
+ */
+function buildFuzzyLineBoundaryMap(origLine: string, fuzzyLineLength: number): Int32Array {
+  const map = new Int32Array(fuzzyLineLength + 1)
+  map.fill(-1)
+  map[0] = 0
+  if (fuzzyLineLength === 0) return map
+
+  const fullNfkc = origLine.normalize('NFKC')
+  let origPos = 0
+  let nfkcPos = 0
+
+  while (origPos < origLine.length && nfkcPos < fuzzyLineLength) {
+    const code = origLine.charCodeAt(origPos)
+    if (
+      code < 0x80 &&
+      (origPos + 1 >= origLine.length || origLine.charCodeAt(origPos + 1) < 0x80)
+    ) {
+      origPos += 1
+      nfkcPos += 1
+      if (nfkcPos <= fuzzyLineLength) map[nfkcPos] = origPos
+      continue
+    }
+
+    const firstCp = origLine.codePointAt(origPos)!
+    let clusterEnd = origPos + (firstCp > 0xffff ? 2 : 1)
+    let clusterNorm = origLine.slice(origPos, clusterEnd).normalize('NFKC')
+
+    while (clusterEnd < origLine.length) {
+      const nextCp = origLine.codePointAt(clusterEnd)!
+      const nextStr = origLine.slice(clusterEnd, clusterEnd + (nextCp > 0xffff ? 2 : 1))
+      const nextNorm = nextStr.normalize('NFKC')
+      const mustExtend =
+        FUZZY_CLUSTER_CONT_RE.test(nextStr) ||
+        FUZZY_CLUSTER_CONT_RE.test(nextNorm) ||
+        !fullNfkc.startsWith(clusterNorm, nfkcPos) ||
+        origLine.slice(origPos, clusterEnd + nextStr.length).normalize('NFKC') !== clusterNorm + nextNorm
+      if (!mustExtend) break
+      clusterEnd += nextStr.length
+      clusterNorm = origLine.slice(origPos, clusterEnd).normalize('NFKC')
+    }
+
+    origPos = clusterEnd
+    nfkcPos += clusterNorm.length
+    if (nfkcPos <= fuzzyLineLength) map[nfkcPos] = origPos
+  }
+
+  return map
+}
+
 interface LineSpan {
   start: number
   end: number
@@ -336,19 +393,19 @@ function computeLineSpans(lfText: string): LineSpan[] {
       start = i + 1
     }
   }
-  if (start < lfText.length || lfText === '') {
-    spans.push({ start, end: lfText.length, text: lfText.slice(start) })
-  }
+  // Always include the final line span (even when empty after a trailing `\n`) so
+  // `computeLineSpans(lfOriginal).length === computeLineSpans(fuzzyText).length`.
+  spans.push({ start, end: lfText.length, text: lfText.slice(start) })
   return spans
 }
 
-function findNonOverlappingOccurrences(haystack: string, needle: string): number[] {
+function findOccurrences(haystack: string, needle: string, step: number): number[] {
   if (needle === '') return []
   const offsets: number[] = []
   let pos = haystack.indexOf(needle)
   while (pos !== -1) {
     offsets.push(pos)
-    pos = haystack.indexOf(needle, pos + needle.length)
+    pos = haystack.indexOf(needle, pos + step)
   }
   return offsets
 }
@@ -406,8 +463,7 @@ function extractSurroundingToken(text: string, start: number, end: number): stri
 function checkMatchIsolation(
   haystack: string,
   lineStarts: readonly number[],
-  offsets: readonly number[],
-  matchLen: number,
+  spans: ReadonlyArray<{ offset: number; length: number }>,
   previewSource: string,
   redact: (text: string) => string,
 ): string | undefined {
@@ -415,8 +471,9 @@ function checkMatchIsolation(
   const checkRight = IDENTIFIER_CHAR_RE.test(lastCodePointOf(previewSource))
   if (!checkLeft && !checkRight) return undefined
 
-  for (const start of offsets) {
-    const end = start + matchLen
+  for (const span of spans) {
+    const start = span.offset
+    const end = span.offset + span.length
     const leftTouch = checkLeft && IDENTIFIER_CHAR_RE.test(codePointBefore(haystack, start))
     const rightTouch = checkRight && IDENTIFIER_CHAR_RE.test(firstCodePointOf(haystack.slice(end)))
     if (leftTouch || rightTouch) {
@@ -440,17 +497,16 @@ function clipLine(text: string, max = DUPLICATE_LINE_CLIP_CHARS): string {
 function buildDuplicateDiagnostic(
   lfOriginal: string,
   lineStarts: readonly number[],
-  offsets: readonly number[],
-  matchLen: number,
+  matches: ReadonlyArray<{ offset: number; length: number }>,
   absPath: string,
   label: string,
   redact: (text: string) => string,
 ): string {
   const lines = lfOriginal.split('\n')
-  const shown = offsets.slice(0, MAX_DUPLICATE_MATCHES_SHOWN)
-  const items = shown.map((offset, idx) => {
-    const startLine = lineNumberAt(lineStarts, offset)
-    const endOffset = Math.max(offset, offset + matchLen - 1)
+  const shown = matches.slice(0, MAX_DUPLICATE_MATCHES_SHOWN)
+  const items = shown.map((match, idx) => {
+    const startLine = lineNumberAt(lineStarts, match.offset)
+    const endOffset = Math.max(match.offset, match.offset + match.length - 1)
     const endLine = lineNumberAt(lineStarts, endOffset)
     const ctxFrom = Math.max(1, startLine - 1)
     const ctxTo = Math.min(lines.length, endLine + 1)
@@ -462,9 +518,9 @@ function buildDuplicateDiagnostic(
     return `- Match ${idx + 1} (${rangeLabel}):\n${snippetRows.join('\n')}`
   })
   const omittedNote =
-    offsets.length > shown.length ? `\n... and ${offsets.length - shown.length} more occurrences.` : ''
+    matches.length > shown.length ? `\n... and ${matches.length - shown.length} more occurrences.` : ''
   return (
-    `edit_failed: ${label} appeared ${offsets.length} times in ${absPath} ` +
+    `edit_failed: ${label} appeared ${matches.length} times in ${absPath} ` +
     `(must match uniquely; include more surrounding context or pass replaceAll: true):\n` +
     `${items.join('\n')}${omittedNote}`
   )
@@ -588,6 +644,71 @@ interface PlannedReplacement {
   readonly replacementText: string
 }
 
+interface LazyFuzzyState {
+  lines?: LineSpan[]
+  origLines?: LineSpan[]
+  fuzzyText?: string
+  fuzzyLineStarts?: number[]
+  lineMaps?: Map<number, Int32Array>
+}
+
+function getFuzzyLineMap(
+  lineIndex: number,
+  origLineText: string,
+  fuzzyLineLength: number,
+  lineMaps: Map<number, Int32Array>,
+): Int32Array {
+  let cached = lineMaps.get(lineIndex)
+  if (cached === undefined) {
+    cached = buildFuzzyLineBoundaryMap(origLineText, fuzzyLineLength)
+    lineMaps.set(lineIndex, cached)
+  }
+  return cached
+}
+
+function mapFuzzySpanToOriginal(
+  fStart: number,
+  fEnd: number,
+  origLines: readonly LineSpan[],
+  fuzzyLines: readonly LineSpan[],
+  fuzzyLineStarts: readonly number[],
+  lineMaps: Map<number, Int32Array>,
+): { offset: number; length: number } | undefined {
+  const startLine = lineNumberAt(fuzzyLineStarts, fStart) - 1
+  const startFuzzySpan = fuzzyLines[startLine]!
+  const startOrigSpan = origLines[startLine]!
+  const startCol = fStart - startFuzzySpan.start
+  let origStart: number
+  if (startCol === startFuzzySpan.text.length) {
+    // Match begins right at the `\n` ending `startLine` — preserve any trailing whitespace before `\n`.
+    origStart = startOrigSpan.start + startOrigSpan.text.length
+  } else {
+    const startMap = getFuzzyLineMap(startLine, startOrigSpan.text, startFuzzySpan.text.length, lineMaps)
+    const mappedStartCol = startMap[startCol]
+    if (mappedStartCol === undefined || mappedStartCol < 0) return undefined
+    origStart = startOrigSpan.start + mappedStartCol
+  }
+
+  const endOffset = fEnd - 1
+  const endLine = lineNumberAt(fuzzyLineStarts, endOffset) - 1
+  const endFuzzySpan = fuzzyLines[endLine]!
+  const endOrigSpan = origLines[endLine]!
+  const endCol = fEnd - endFuzzySpan.start
+  let origEnd: number
+  if (endCol > endFuzzySpan.text.length) {
+    // Match crosses the `\n` ending `endLine`.
+    origEnd = endOrigSpan.end
+  } else {
+    const endMap = getFuzzyLineMap(endLine, endOrigSpan.text, endFuzzySpan.text.length, lineMaps)
+    const mappedEndCol = endMap[endCol]
+    if (mappedEndCol === undefined || mappedEndCol < 0) return undefined
+    origEnd = endOrigSpan.start + mappedEndCol
+  }
+
+  if (origEnd < origStart) return undefined
+  return { offset: origStart, length: origEnd - origStart }
+}
+
 function planSingleOperation(
   editIndex: number,
   op: EditOperation,
@@ -596,27 +717,24 @@ function planSingleOperation(
   lineStarts: readonly number[],
   absPath: string,
   redact: (text: string) => string,
-  lazyFuzzy: {
-    lines?: LineSpan[]
-    origLines?: LineSpan[]
-    fuzzyText?: string
-    fuzzyLineStarts?: number[]
-  },
+  lazyFuzzy: LazyFuzzyState,
 ): { ok: true; replacements: PlannedReplacement[] } | { ok: false; error: string } {
   const label = totalOps === 1 ? 'oldText' : `edits[${editIndex}].oldText`
   const needle = toLF(op.oldText)
   const newText = toLF(op.newText)
 
-  const exactOffsets = findNonOverlappingOccurrences(lfOriginal, needle)
+  // Uniqueness checks must step by 1 so overlapping occurrences (e.g. 'aa' in 'aaa') report ambiguity;
+  // replaceAll: true keeps non-overlapping replacement stepping by `needle.length`.
+  const exactOffsets = findOccurrences(lfOriginal, needle, op.replaceAll ? needle.length : 1)
   if (exactOffsets.length > 0) {
-    if (!op.replaceAll && exactOffsets.length > 1) {
+    const exactSpans = exactOffsets.map((offset) => ({ offset, length: needle.length }))
+    if (!op.replaceAll && exactSpans.length > 1) {
       return {
         ok: false,
         error: buildDuplicateDiagnostic(
           lfOriginal,
           lineStarts,
-          exactOffsets,
-          needle.length,
+          exactSpans,
           absPath,
           label,
           redact,
@@ -627,8 +745,7 @@ function planSingleOperation(
       const isolationErr = checkMatchIsolation(
         lfOriginal,
         lineStarts,
-        exactOffsets,
-        needle.length,
+        exactSpans,
         needle,
         redact,
       )
@@ -636,10 +753,10 @@ function planSingleOperation(
     }
     return {
       ok: true,
-      replacements: exactOffsets.map((offset) => ({
+      replacements: exactSpans.map((span) => ({
         editIndex,
-        offset,
-        length: needle.length,
+        offset: span.offset,
+        length: span.length,
         replacementText: newText,
       })),
     }
@@ -663,12 +780,14 @@ function planSingleOperation(
     lazyFuzzy.fuzzyText = fuzzyText
     lazyFuzzy.lines = computeLineSpans(fuzzyText)
     lazyFuzzy.fuzzyLineStarts = scanLineStarts(fuzzyText)
+    lazyFuzzy.lineMaps = new Map()
   }
 
   const origLines = lazyFuzzy.origLines!
   const fuzzyLines = lazyFuzzy.lines!
   const fuzzyText = lazyFuzzy.fuzzyText!
   const fuzzyLineStarts = lazyFuzzy.fuzzyLineStarts!
+  const lineMaps = lazyFuzzy.lineMaps!
 
   if (origLines.length !== fuzzyLines.length) {
     return {
@@ -677,21 +796,41 @@ function planSingleOperation(
     }
   }
 
-  const fuzzyOffsets = findNonOverlappingOccurrences(fuzzyText, fuzzyOld)
-  if (fuzzyOffsets.length === 0) {
+  const mappedMatches: Array<{ offset: number; length: number }> = []
+  let searchFrom = 0
+  while (searchFrom <= fuzzyText.length - fuzzyOld.length) {
+    const pos = fuzzyText.indexOf(fuzzyOld, searchFrom)
+    if (pos === -1) break
+    const mapped = mapFuzzySpanToOriginal(
+      pos,
+      pos + fuzzyOld.length,
+      origLines,
+      fuzzyLines,
+      fuzzyLineStarts,
+      lineMaps,
+    )
+    if (mapped !== undefined) {
+      mappedMatches.push(mapped)
+      searchFrom = pos + (op.replaceAll ? fuzzyOld.length : 1)
+    } else {
+      // Skip invalid matches that land strictly inside an expanded NFKC source character.
+      searchFrom = pos + 1
+    }
+  }
+
+  if (mappedMatches.length === 0) {
     return {
       ok: false,
       error: buildNotFoundDiagnostic(lfOriginal, needle, absPath, label, redact),
     }
   }
-  if (!op.replaceAll && fuzzyOffsets.length > 1) {
+  if (!op.replaceAll && mappedMatches.length > 1) {
     return {
       ok: false,
       error: buildDuplicateDiagnostic(
         lfOriginal,
-        fuzzyLineStarts,
-        fuzzyOffsets,
-        fuzzyOld.length,
+        lineStarts,
+        mappedMatches,
         absPath,
         label,
         redact,
@@ -700,55 +839,21 @@ function planSingleOperation(
   }
   if (op.replaceAll && !op.allowEmbeddedMatch) {
     const isolationErr = checkMatchIsolation(
-      fuzzyText,
-      fuzzyLineStarts,
-      fuzzyOffsets,
-      fuzzyOld.length,
-      fuzzyOld,
+      lfOriginal,
+      lineStarts,
+      mappedMatches,
+      needle,
       redact,
     )
     if (isolationErr !== undefined) return { ok: false, error: isolationErr }
   }
 
-  // Map each fuzzy match back to touched line block(s) in `lfOriginal`, merging contiguous line groups
-  // when multiple occurrences under `replaceAll` fall on the same line block.
-  interface LineGroup {
-    startLine: number
-    endLine: number
-    matches: Array<{ start: number; length: number }>
-  }
-  const groups: LineGroup[] = []
-  for (const fStart of fuzzyOffsets) {
-    const startLine = lineNumberAt(fuzzyLineStarts, fStart) - 1
-    const endOffset = Math.max(fStart, fStart + fuzzyOld.length - 1)
-    const endLine = lineNumberAt(fuzzyLineStarts, endOffset) - 1
-    const prev = groups[groups.length - 1]
-    if (prev !== undefined && startLine <= prev.endLine) {
-      prev.endLine = Math.max(prev.endLine, endLine)
-      prev.matches.push({ start: fStart, length: fuzzyOld.length })
-    } else {
-      groups.push({ startLine, endLine, matches: [{ start: fStart, length: fuzzyOld.length }] })
-    }
-  }
-
-  const replacements: PlannedReplacement[] = groups.map((group) => {
-    const fuzzyBlockStart = fuzzyLines[group.startLine]!.start
-    const fuzzyBlockEnd = fuzzyLines[group.endLine]!.end
-    let blockText = fuzzyText.slice(fuzzyBlockStart, fuzzyBlockEnd)
-    for (let m = group.matches.length - 1; m >= 0; m -= 1) {
-      const match = group.matches[m]!
-      const localOffset = match.start - fuzzyBlockStart
-      blockText = blockText.slice(0, localOffset) + newText + blockText.slice(localOffset + match.length)
-    }
-    const origBlockStart = origLines[group.startLine]!.start
-    const origBlockEnd = origLines[group.endLine]!.end
-    return {
-      editIndex,
-      offset: origBlockStart,
-      length: origBlockEnd - origBlockStart,
-      replacementText: blockText,
-    }
-  })
+  const replacements: PlannedReplacement[] = mappedMatches.map((match) => ({
+    editIndex,
+    offset: match.offset,
+    length: match.length,
+    replacementText: newText,
+  }))
 
   return { ok: true, replacements }
 }
@@ -768,12 +873,7 @@ export function applyEditOperations(
   const baseSeparators = splitSeparators(rawNoBom)
   const lfOriginal = toLF(rawNoBom)
   const lineStarts = scanLineStarts(lfOriginal)
-  const lazyFuzzy: {
-    lines?: LineSpan[]
-    origLines?: LineSpan[]
-    fuzzyText?: string
-    fuzzyLineStarts?: number[]
-  } = {}
+  const lazyFuzzy: LazyFuzzyState = {}
 
   const allReplacements: PlannedReplacement[] = []
   for (let i = 0; i < operations.length; i += 1) {

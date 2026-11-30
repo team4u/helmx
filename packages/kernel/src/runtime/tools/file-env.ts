@@ -6,7 +6,8 @@
  */
 import type { Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { atomicWriteFile } from '@helmx/env-io'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { targetPathShape, type TargetPlatform } from '@helmx/protocol'
 import { envWithFileMutationQueue, localWithFileMutationQueue } from '../../env/file-mutation-queue.js'
 import { nodePathForShape, resolveTargetPath } from './target-path.js'
@@ -18,6 +19,25 @@ type CanonicalProbeResult =
   | { ok: true; value: string }
   | { ok: false; error: { code: string; message: string } }
 
+/** Strict UTF-8 decoder: rejects invalid byte sequences instead of producing U+FFFD, while preserving leading BOM. */
+function decodeStrictUtf8(bytes: Uint8Array, path: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    throw new Error(`invalid UTF-8 bytes in ${path}; refusing to edit binary or non-UTF-8 file`)
+  }
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false
+  return Buffer.compare(a, b) === 0
+}
+
+export interface FileSnapshot {
+  text: string
+  bytes?: Uint8Array
+}
+
 /**
  * Unified writable execution environment for `write`/`edit`: node-agnostic single template.
  * Unwraps `Result` inside and throws on failure; outer template catches and returns redacted `*_failed` text.
@@ -26,9 +46,11 @@ interface WritableFileEnv {
   /** Canonical probe: resolves existing files (and symlinks) to their canonical paths (so symlink writes align with
    *  their target in mutex queues); falls back to lexical absolute path when missing. */
   canonicalProbe(path: string, context: Context): Promise<CanonicalProbeResult>
-  /** Read full UTF-8 text. */
-  readTextFile(path: string, context: Context): Promise<string>
-  /** Write full UTF-8 text. */
+  /** Read raw snapshot and decode with strict UTF-8 validation (`fatal: true`). */
+  readFileSnapshot(path: string, context: Context): Promise<FileSnapshot>
+  /** Verify target file bytes/text on disk still match the pre-edit snapshot right before atomic replacement. */
+  verifySnapshotUnchanged(path: string, snapshot: FileSnapshot, context: Context): Promise<void>
+  /** Atomically write full UTF-8 text (`temp -> fsync -> rename`, preserving existing permissions / umask for new files, following symlinks). */
   writeFile(path: string, content: string, context: Context): Promise<void>
   /** Recursively ensure parent directory exists. */
   ensureDir(path: string, context: Context): Promise<void>
@@ -36,7 +58,7 @@ interface WritableFileEnv {
   withMutationQueue<T>(path: string, fn: () => Promise<T>, context: Context): Promise<T>
 }
 
-/** Local write/edit implementation: in-process `node:fs`; errors propagate as-is. */
+/** Local write/edit implementation: in-process `node:fs` + `@helmx/env-io` atomic replacement; errors propagate as-is. */
 function localWritableEnv(): WritableFileEnv {
   return {
     // Use realpath directly for canonicalPath; treat resolution failures (missing/dangling symlink/EACCES)
@@ -54,9 +76,24 @@ function localWritableEnv(): WritableFileEnv {
         }
       }
     },
-    readTextFile: (path, _context) => readFile(path, 'utf8'),
-    writeFile: async (path, content, _context) => {
-      await writeFile(path, content, 'utf8')
+    readFileSnapshot: async (path, _context) => {
+      const buf = await readFile(path)
+      const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+      return { text: decodeStrictUtf8(bytes, path), bytes }
+    },
+    verifySnapshotUnchanged: async (path, snapshot, _context) => {
+      const latestBuf = await readFile(path)
+      const latest = new Uint8Array(latestBuf.buffer, latestBuf.byteOffset, latestBuf.byteLength)
+      if (snapshot.bytes !== undefined && !bytesEqual(snapshot.bytes, latest)) {
+        throw new Error(`file changed concurrently during edit (${path}); refusing to overwrite external modifications`)
+      }
+    },
+    writeFile: async (path, content, context) => {
+      await atomicWriteFile(path, content, {
+        mode: 'preserve',
+        followSymlinks: true,
+        ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
+      })
     },
     ensureDir: async (path, _context) => {
       await mkdir(path, { recursive: true })
@@ -69,10 +106,30 @@ function localWritableEnv(): WritableFileEnv {
 function remoteWritableEnv(env: ExecutionEnv): WritableFileEnv {
   return {
     canonicalProbe: (path, context) => env.canonicalPath(path, context),
-    readTextFile: async (path, context) => {
+    readFileSnapshot: async (path, context) => {
+      if (typeof env.readBinaryFile === 'function') {
+        const result = await env.readBinaryFile(path, context)
+        if (!result.ok) throw new Error(result.error.message)
+        return { text: decodeStrictUtf8(result.value, path), bytes: result.value }
+      }
       const result = await env.readTextFile(path, context)
       if (!result.ok) throw new Error(result.error.message)
-      return result.value
+      return { text: result.value }
+    },
+    verifySnapshotUnchanged: async (path, snapshot, context) => {
+      if (snapshot.bytes !== undefined && typeof env.readBinaryFile === 'function') {
+        const result = await env.readBinaryFile(path, context)
+        if (!result.ok) throw new Error(result.error.message)
+        if (!bytesEqual(snapshot.bytes, result.value)) {
+          throw new Error(`file changed concurrently during edit (${path}); refusing to overwrite external modifications`)
+        }
+        return
+      }
+      const result = await env.readTextFile(path, context)
+      if (!result.ok) throw new Error(result.error.message)
+      if (result.value !== snapshot.text) {
+        throw new Error(`file changed concurrently during edit (${path}); refusing to overwrite external modifications`)
+      }
     },
     writeFile: async (path, content, context) => {
       const result = await env.writeFile(path, content, context)

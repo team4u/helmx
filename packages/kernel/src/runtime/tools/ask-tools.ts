@@ -222,6 +222,10 @@ function normalizeQuestionBase(
   questionIds: Set<string>,
 ): Accepted<QuestionBase & { type: AskQuestionType }> {
   const id = typeof rawQ?.id === 'string' ? rawQ.id.trim() : ''
+  // Reject secret-bearing question IDs explicitly without echoing the raw value.
+  if (deps.redact(id) !== id) {
+    return { ok: false, error: toolError('Invalid ask_user question id: contains sensitive secret.') }
+  }
   if (!QUESTION_ID_RE.test(id)) {
     return { ok: false, error: toolError(`Invalid ask_user question id "${id}": must match /^[A-Za-z0-9_-]{1,40}$/.`) }
   }
@@ -315,7 +319,8 @@ function normalizeOption(
   questionId: string,
   optValues: Set<string>,
 ): Accepted<NormalizedOption> {
-  const val = typeof rawOpt?.value === 'string' ? rawOpt.value.trim() : ''
+  const rawVal = typeof rawOpt?.value === 'string' ? rawOpt.value.trim() : ''
+  const val = deps.redact(rawVal).trim()
   if (val === '' || val.length > ASK_OPTION_VALUE_MAX_CHARS) {
     return { ok: false, error: toolError(`Question "${questionId}" option value must be 1-${ASK_OPTION_VALUE_MAX_CHARS} characters.`) }
   }

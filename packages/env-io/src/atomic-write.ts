@@ -26,7 +26,7 @@
  */
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 /** Bounded backoff parameters when the target rename hits transient file locks (concurrent readers / AV / indexer). */
@@ -48,8 +48,24 @@ export interface RenameRetryOptions {
 
 /** Options shared by every atomic write entry point. */
 export interface AtomicWriteOptions {
-  /** Permission bits forced on the final target (default `0600`); POSIX only, ignored on Windows. */
-  mode?: number
+  /**
+   * Permission bits forced on the final target (default `0600`), or `'preserve'` to keep an existing
+   * target's POSIX mode (`stat.mode & 0o7777`) and use default umask (`0o666`) for new files;
+   * POSIX only, ignored on Windows.
+   */
+  mode?: number | 'preserve'
+  /**
+   * When true, preserve an existing target's POSIX mode (`stat.mode & 0o7777`) when overwriting;
+   * for newly created files falls back to numeric `mode` if provided or default umask (`0o666`).
+   */
+  preserveMode?: boolean
+  /**
+   * When true, resolve symlink chains (including dangling symlinks) before creating the sibling temp
+   * file so atomic replacement updates the symlink's target rather than replacing the symlink itself.
+   */
+  followSymlinks?: boolean
+  /** Optional cancellation signal checked before opening and before the final atomic rename. */
+  signal?: AbortSignal
   /** Optional backoff overrides for transient target-rename lock retries. */
   retry?: RenameRetryOptions
 }
@@ -136,6 +152,130 @@ function renameAtomicallySync(tmp: string, targetPath: string, retry?: RenameRet
   }
 }
 
+const MAX_SYMLINK_HOPS = 40
+
+function makeErrnoError(code: string, message: string, path?: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(message), { code, ...(path === undefined ? {} : { path }) })
+}
+
+function makeAbortError(): Error {
+  return Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR', name: 'AbortError' })
+}
+
+function isEnoent(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+}
+
+async function canonicalizeExistingPrefix(targetPath: string): Promise<string> {
+  try {
+    return await fsp.realpath(targetPath)
+  } catch (err) {
+    if (!isEnoent(err)) throw err
+    const parent = dirname(targetPath)
+    if (parent === targetPath) return targetPath
+    return join(await canonicalizeExistingPrefix(parent), basename(targetPath))
+  }
+}
+
+function canonicalizeExistingPrefixSync(targetPath: string): string {
+  try {
+    return fs.realpathSync(targetPath)
+  } catch (err) {
+    if (!isEnoent(err)) throw err
+    const parent = dirname(targetPath)
+    if (parent === targetPath) return targetPath
+    return join(canonicalizeExistingPrefixSync(parent), basename(targetPath))
+  }
+}
+
+async function resolveAtomicTarget(path: string, followSymlinks: boolean): Promise<string> {
+  if (!followSymlinks) return path
+  let current = path
+  for (let hop = 0; ; hop += 1) {
+    const candidate = await canonicalizeExistingPrefix(current)
+    let st: fs.Stats
+    try {
+      st = await fsp.lstat(candidate)
+    } catch (err) {
+      if (isEnoent(err)) return candidate
+      throw err
+    }
+    if (!st.isSymbolicLink()) return candidate
+    if (hop >= MAX_SYMLINK_HOPS) {
+      throw makeErrnoError('ELOOP', `ELOOP: too many symbolic links encountered, open '${path}'`, path)
+    }
+    const linkTarget = await fsp.readlink(candidate)
+    current = resolve(dirname(candidate), linkTarget)
+  }
+}
+
+function resolveAtomicTargetSync(path: string, followSymlinks: boolean): string {
+  if (!followSymlinks) return path
+  let current = path
+  for (let hop = 0; ; hop += 1) {
+    const candidate = canonicalizeExistingPrefixSync(current)
+    let st: fs.Stats
+    try {
+      st = fs.lstatSync(candidate)
+    } catch (err) {
+      if (isEnoent(err)) return candidate
+      throw err
+    }
+    if (!st.isSymbolicLink()) return candidate
+    if (hop >= MAX_SYMLINK_HOPS) {
+      throw makeErrnoError('ELOOP', `ELOOP: too many symbolic links encountered, open '${path}'`, path)
+    }
+    const linkTarget = fs.readlinkSync(candidate)
+    current = resolve(dirname(candidate), linkTarget)
+  }
+}
+
+interface ResolvedWriteMode {
+  openMode: number
+  forceChmod: boolean
+}
+
+async function resolveAtomicMode(resolvedTarget: string, opts?: AtomicWriteOptions): Promise<ResolvedWriteMode> {
+  const preserve = opts?.preserveMode === true || opts?.mode === 'preserve'
+  if (!preserve) {
+    return { openMode: typeof opts?.mode === 'number' ? opts.mode : 0o600, forceChmod: true }
+  }
+  try {
+    const st = await fsp.stat(resolvedTarget)
+    if (st.isDirectory()) {
+      throw makeErrnoError('EISDIR', `EISDIR: illegal operation on a directory, open '${resolvedTarget}'`, resolvedTarget)
+    }
+    return { openMode: st.mode & 0o7777, forceChmod: true }
+  } catch (err) {
+    if (!isEnoent(err)) throw err
+    if (typeof opts?.mode === 'number') {
+      return { openMode: opts.mode, forceChmod: true }
+    }
+    // New workspace files follow process umask (0o666 open mode without bypassing umask via chmod).
+    return { openMode: 0o666, forceChmod: false }
+  }
+}
+
+function resolveAtomicModeSync(resolvedTarget: string, opts?: AtomicWriteOptions): ResolvedWriteMode {
+  const preserve = opts?.preserveMode === true || opts?.mode === 'preserve'
+  if (!preserve) {
+    return { openMode: typeof opts?.mode === 'number' ? opts.mode : 0o600, forceChmod: true }
+  }
+  try {
+    const st = fs.statSync(resolvedTarget)
+    if (st.isDirectory()) {
+      throw makeErrnoError('EISDIR', `EISDIR: illegal operation on a directory, open '${resolvedTarget}'`, resolvedTarget)
+    }
+    return { openMode: st.mode & 0o7777, forceChmod: true }
+  } catch (err) {
+    if (!isEnoent(err)) throw err
+    if (typeof opts?.mode === 'number') {
+      return { openMode: opts.mode, forceChmod: true }
+    }
+    return { openMode: 0o666, forceChmod: false }
+  }
+}
+
 /** Hidden sibling temp name: unique per write, dot-prefixed so directory scans skip crash leftovers. */
 function tempPathFor(path: string): string {
   return join(dirname(path), `.${randomUUID()}.tmp`)
@@ -150,23 +290,27 @@ export async function atomicWriteFile(
   data: string | Uint8Array,
   opts?: AtomicWriteOptions,
 ): Promise<void> {
-  await fsp.mkdir(dirname(path), { recursive: true })
-  const tmp = tempPathFor(path)
-  const mode = opts?.mode ?? 0o600
-  const handle = await fsp.open(tmp, 'w', mode)
+  if (opts?.signal?.aborted) throw makeAbortError()
+  const resolvedTarget = await resolveAtomicTarget(path, opts?.followSymlinks === true)
+  const { openMode, forceChmod } = await resolveAtomicMode(resolvedTarget, opts)
+  await fsp.mkdir(dirname(resolvedTarget), { recursive: true })
+  if (opts?.signal?.aborted) throw makeAbortError()
+  const tmp = tempPathFor(resolvedTarget)
+  const handle = await fsp.open(tmp, 'w', openMode)
   let handleClosed = false
   try {
     try {
       await handle.writeFile(data)
       await handle.sync()
-      // The rename below carries this temp inode (and its mode) to the target; forcing the mode
-      // explicitly keeps a restrictive umask from weakening the requested permission.
-      if (process.platform !== 'win32') await handle.chmod(mode)
+      // The rename below carries this temp inode (and its mode) to the target; forcing explicit/preserved
+      // modes prevents umask from weakening them, while new workspace files (`forceChmod: false`) honor umask.
+      if (forceChmod && process.platform !== 'win32') await handle.chmod(openMode)
     } finally {
       await handle.close()
       handleClosed = true
     }
-    await renameAtomically(tmp, path, opts?.retry)
+    if (opts?.signal?.aborted) throw makeAbortError()
+    await renameAtomically(tmp, resolvedTarget, opts?.retry)
   } catch (err) {
     if (!handleClosed) await handle.close().catch(() => {})
     await fsp.rm(tmp, { force: true }).catch(() => {})
@@ -183,18 +327,20 @@ export function atomicWriteFileSync(
   data: string | Uint8Array,
   opts?: AtomicWriteOptions,
 ): void {
-  fs.mkdirSync(dirname(path), { recursive: true })
-  const tmp = tempPathFor(path)
-  const mode = opts?.mode ?? 0o600
+  if (opts?.signal?.aborted) throw makeAbortError()
+  const resolvedTarget = resolveAtomicTargetSync(path, opts?.followSymlinks === true)
+  const { openMode, forceChmod } = resolveAtomicModeSync(resolvedTarget, opts)
+  fs.mkdirSync(dirname(resolvedTarget), { recursive: true })
+  const tmp = tempPathFor(resolvedTarget)
   let fd: number | undefined
   try {
-    fd = fs.openSync(tmp, 'w', mode)
+    fd = fs.openSync(tmp, 'w', openMode)
     fs.writeFileSync(fd, data)
     fs.fsyncSync(fd)
-    if (process.platform !== 'win32') fs.fchmodSync(fd, mode)
+    if (forceChmod && process.platform !== 'win32') fs.fchmodSync(fd, openMode)
     fs.closeSync(fd)
     fd = undefined
-    renameAtomicallySync(tmp, path, opts?.retry)
+    renameAtomicallySync(tmp, resolvedTarget, opts?.retry)
   } catch (err) {
     if (fd !== undefined) {
       try {

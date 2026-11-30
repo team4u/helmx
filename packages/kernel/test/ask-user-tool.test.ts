@@ -633,4 +633,75 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
       await r2.close()
     }
   })
+
+  it('rejects secret-bearing question id without echoing and redacts options[].value before duplicate/length checks', { timeout: 60_000 }, async () => {
+    const { createAskUserTool } = await import('../src/runtime/tools.js')
+    const { SecretStash } = await import('../src/services/index.js')
+    const stash = new SecretStash()
+    stash.addRedaction('sk_id_top_secret')
+    stash.addRedaction('sk_opt_a')
+    stash.addRedaction('sk_opt_b')
+    let createdSpecs = 0
+    const tool = createAskUserTool({
+      redact: (t) => stash.redact(t),
+      getConversation: (id) => ({
+        id,
+        ownedBy: 'human',
+        title: 't',
+        status: 'idle',
+        createdAt: 1,
+        updatedAt: 1,
+        unread: false,
+        pinned: false,
+        stateChangeSeq: 0,
+        pendingAskCount: 0,
+        cwd: rootDir,
+      }),
+      asks: {
+        createAsk: async () => {
+          createdSpecs += 1
+          return { id: 'x', status: 'cancelled', answers: {} }
+        },
+        cancelAsk: async () => ({} as never),
+      },
+    })
+
+    // 1. Question id containing secret is rejected without echoing raw secret
+    const badIdRes = await tool.execute(
+      {
+        questions: [{ id: 'sk_id_top_secret', question: 'Confirm?' }],
+      },
+      { conversationId: 1 } as never,
+      {} as never,
+    )
+    assert.equal(badIdRes.isError, true)
+    const badIdMsg = (badIdRes.output as Array<{ text: string }>)[0]!.text
+    assert.equal(badIdMsg.includes('sk_id_top_secret'), false, 'secret question id must not be echoed')
+    assert.equal(createdSpecs, 0)
+
+    // 2. Two distinct option values that collide after redaction fail duplicate check without echoing secret
+    const dupOptRes = await tool.execute(
+      {
+        questions: [
+          {
+            id: 'env_pick',
+            question: 'Pick env',
+            type: 'single_select',
+            options: [
+              { value: 'sk_opt_a', label: 'A' },
+              { value: 'sk_opt_b', label: 'B' },
+            ],
+          },
+        ],
+      },
+      { conversationId: 1 } as never,
+      {} as never,
+    )
+    assert.equal(dupOptRes.isError, true)
+    const dupMsg = (dupOptRes.output as Array<{ text: string }>)[0]!.text
+    assert.ok(dupMsg.includes('duplicate option value "[REDACTED]"'), dupMsg)
+    assert.equal(dupMsg.includes('sk_opt_a'), false)
+    assert.equal(dupMsg.includes('sk_opt_b'), false)
+    assert.equal(createdSpecs, 0)
+  })
 })

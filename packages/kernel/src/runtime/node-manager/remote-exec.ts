@@ -60,6 +60,14 @@ export class NodeRemoteExec {
         // if exceeded without changing the frame protocol).
         ...(onChunk !== undefined ? { onOutputChunk: onChunk } : {}),
       })
+      if (result.errorCode === 'node_draining') {
+        throw new HelmxError(
+          'node_draining',
+          result.output !== '' ? result.output : `node ${nodeId} is draining (upgrade in progress); command rejected`,
+          503,
+          { nodeId },
+        )
+      }
       return {
         ok: result.ok,
         exitCode: result.exitCode,

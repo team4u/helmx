@@ -27,6 +27,7 @@ import type {
   AskListFilter,
   AskResult,
   AskSpec,
+  LocalizedText,
 } from '@helmx/protocol'
 import { HelmxError, isPlainObject, parseLocalizedText, parseNonEmptyLocalizedText } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
@@ -44,6 +45,69 @@ type WaiterOutcome = AskSettled | { failure: unknown }
 
 function redactAnswerValue(value: AskAnswerValue, redact: (text: string) => string): AskAnswerValue {
   return Array.isArray(value) ? value.map((item) => redact(item)) : redact(value)
+}
+
+function redactLocalizedText(text: LocalizedText, redact: (value: string) => string): LocalizedText {
+  if (typeof text === 'string') return redact(text)
+  const out: Record<string, string> = {}
+  for (const [locale, val] of Object.entries(text)) {
+    if (typeof val === 'string') {
+      out[locale] = redact(val)
+    }
+  }
+  return out as LocalizedText
+}
+
+function redactAskFieldSpec(field: AskFieldSpec, redact: (value: string) => string): AskFieldSpec {
+  return {
+    ...field,
+    name: redact(field.name),
+    label: redactLocalizedText(field.label, redact),
+    ...(field.placeholder !== undefined
+      ? { placeholder: redactLocalizedText(field.placeholder, redact) }
+      : {}),
+    ...(field.confirmLabel !== undefined
+      ? { confirmLabel: redactLocalizedText(field.confirmLabel, redact) }
+      : {}),
+    ...(field.rejectLabel !== undefined
+      ? { rejectLabel: redactLocalizedText(field.rejectLabel, redact) }
+      : {}),
+    ...(field.thinkingLevelField !== undefined
+      ? { thinkingLevelField: redact(field.thinkingLevelField) }
+      : {}),
+    ...(field.options !== undefined
+      ? {
+          options: field.options.map((opt) => ({
+            ...opt,
+            value: redact(opt.value),
+            label: redactLocalizedText(opt.label, redact),
+            ...(opt.description !== undefined
+              ? { description: redactLocalizedText(opt.description, redact) }
+              : {}),
+          })),
+        }
+      : {}),
+    ...(field.defaultValue !== undefined
+      ? { defaultValue: redactAnswerValue(field.defaultValue, redact) }
+      : {}),
+  }
+}
+
+function redactAskCreateSpec(spec: AskCreateSpec, redact: (value: string) => string): AskCreateSpec {
+  return {
+    ...spec,
+    title: redactLocalizedText(spec.title, redact),
+    ...(spec.description !== undefined
+      ? { description: redactLocalizedText(spec.description, redact) }
+      : {}),
+    ...(spec.hint !== undefined
+      ? { hint: redactLocalizedText(spec.hint, redact) }
+      : {}),
+    ...(spec.ownerPluginId !== undefined
+      ? { ownerPluginId: redact(spec.ownerPluginId) }
+      : {}),
+    fields: spec.fields.map((field) => redactAskFieldSpec(field, redact)),
+  }
 }
 
 export class AskService {
@@ -117,31 +181,44 @@ export class AskService {
    */
   async createAsk(spec: AskCreateSpec): Promise<AskResult> {
     this.assertWritable()
-    validateAskSpec(spec)
+    if (
+      spec !== null &&
+      typeof spec === 'object' &&
+      !Array.isArray(spec) &&
+      typeof spec.id === 'string' &&
+      this.redact(spec.id) !== spec.id
+    ) {
+      throw new HelmxError('validation_error', 'AskDoc id contains sensitive secret and cannot be persisted')
+    }
+    validateAskSpec(spec, this.redact)
+    const redactedSpec = redactAskCreateSpec(spec, this.redact)
+    // Re-validate after redaction so collisions introduced by masking distinct secret names/values fail before write.
+    validateAskSpec(redactedSpec, this.redact)
     if (this.validateConversation) {
-      const ok = await this.validateConversation(spec.conversationId)
+      const ok = await this.validateConversation(redactedSpec.conversationId)
       if (!ok) {
-        throw new HelmxError('not_found', `conversation not found: ${spec.conversationId}`, 404)
+        throw new HelmxError('not_found', `conversation not found: ${redactedSpec.conversationId}`, 404)
       }
     }
-    const id = spec.id ?? randomUUID()
+    const id = redactedSpec.id ?? randomUUID()
     // A pre-allocated ID must never overwrite any existing AskDoc (whether pending or already settled).
     if (this.store.getAsk(id) !== undefined) {
       const existing = this.store.getAsk(id)!
+      const safeId = this.redact(id)
       throw new HelmxError(
         'ask_id_conflict',
-        `AskDoc ID '${id}' already exists (status ${existing.status}); cannot overwrite existing approval`,
+        `AskDoc ID '${safeId}' already exists (status ${existing.status}); cannot overwrite existing approval`,
         409,
-        { askId: id, existingStatus: existing.status },
+        { askId: safeId, existingStatus: existing.status },
       )
     }
     const createdAt = Date.now()
     const full: AskSpec = {
-      ...spec,
+      ...redactedSpec,
       id,
       status: 'pending',
       createdAt,
-      expectedStateSeq: spec.expectedStateSeq,
+      expectedStateSeq: redactedSpec.expectedStateSeq,
     }
 
     // Waiters must register before any visible side effects: an ask.upsert subscriber might synchronously cancel/answer
@@ -178,31 +255,31 @@ export class AskService {
       try {
         this.store.putAsk({
           id,
-          conversationId: spec.conversationId,
-          ownerPluginId: spec.ownerPluginId,
+          conversationId: redactedSpec.conversationId,
+          ownerPluginId: redactedSpec.ownerPluginId,
           specJson: JSON.stringify(full),
           status: 'pending',
-          expectedStateSeq: spec.expectedStateSeq,
+          expectedStateSeq: redactedSpec.expectedStateSeq,
           createdAt,
         })
         // True persistence boundary: putAsk only updates the mirror and queues SQL; if flushPublic fails,
         // data is not guaranteed intact, so fail explicitly without publishing ask.upsert or faking success.
         await this.store.flushPublic()
-        const seqBeforePending = this.store.getConv(spec.conversationId)?.stateChangeSeq
-        if (spec.expectedStateSeq !== undefined && seqBeforePending === spec.expectedStateSeq) {
-          this.creatingPendingSeq.set(id, spec.expectedStateSeq)
+        const seqBeforePending = this.store.getConv(redactedSpec.conversationId)?.stateChangeSeq
+        if (redactedSpec.expectedStateSeq !== undefined && seqBeforePending === redactedSpec.expectedStateSeq) {
+          this.creatingPendingSeq.set(id, redactedSpec.expectedStateSeq)
         }
         try {
-          this.onConvPendingChanged(spec.conversationId)
+          this.onConvPendingChanged(redactedSpec.conversationId)
         } finally {
           this.creatingPendingSeq.delete(id)
         }
-        const seqAfterPending = this.store.getConv(spec.conversationId)?.stateChangeSeq
+        const seqAfterPending = this.store.getConv(redactedSpec.conversationId)?.stateChangeSeq
         if (
-          spec.expectedStateSeq !== undefined &&
+          redactedSpec.expectedStateSeq !== undefined &&
           seqBeforePending !== undefined &&
           seqAfterPending !== undefined &&
-          spec.expectedStateSeq === seqBeforePending &&
+          redactedSpec.expectedStateSeq === seqBeforePending &&
           seqAfterPending > seqBeforePending
         ) {
           const currentRow = this.store.getAsk(id)
@@ -241,7 +318,7 @@ export class AskService {
       throw new HelmxError('validation_error', 'expectedStateSeq must be a non-negative safe integer', 400)
     }
     const row = this.store.getAsk(id)
-    if (!row) throw new HelmxError('not_found', `AskDoc not found: ${id}`, 404)
+    if (!row) throw new HelmxError('not_found', `AskDoc not found: ${this.redact(id)}`, 404)
     if (row.status !== 'pending') {
       throw new HelmxError('ask_already_settled', `AskDoc is already in ${row.status} state`, 409)
     }
@@ -280,7 +357,7 @@ export class AskService {
       )
     }
 
-    validateAnswersAgainstFields(spec, answers)
+    validateAnswersAgainstFields(spec, answers, this.redact)
 
     const stored: AskAnswers = {}
     for (const field of spec.fields) {
@@ -303,7 +380,7 @@ export class AskService {
   cancelAsk(id: string, reason: 'cancelled' | 'superseded' = 'cancelled'): Promise<AskSpec> {
     this.assertWritable()
     const row = this.store.getAsk(id)
-    if (!row) throw new HelmxError('not_found', `AskDoc not found: ${id}`, 404)
+    if (!row) throw new HelmxError('not_found', `AskDoc not found: ${this.redact(id)}`, 404)
     if (row.status !== 'pending') {
       throw new HelmxError('ask_already_settled', `AskDoc is already in ${row.status} state`, 409)
     }
@@ -327,7 +404,7 @@ export class AskService {
       this.onEvent('notification', {
         level: 'warning',
         title: 'Pending AskDoc remaining after restart',
-        body: `AskDoc ${ask.id} (conversation ${ask.conversationId}) did not settle before process restart and remains pending for manual action`,
+        body: `AskDoc ${this.redact(ask.id)} (conversation ${ask.conversationId}) did not settle before process restart and remains pending for manual action`,
         conversationId: ask.conversationId,
       })
     }
@@ -349,7 +426,7 @@ export class AskService {
     options: { answers?: AskAnswers } = {},
   ): Promise<AskSpec> {
     const row = this.store.getAsk(id)
-    if (!row) throw new HelmxError('not_found', `AskDoc not found: ${id}`, 404)
+    if (!row) throw new HelmxError('not_found', `AskDoc not found: ${this.redact(id)}`, 404)
     if (row.status !== 'pending') {
       throw new HelmxError('ask_already_settled', `AskDoc is already in ${row.status} state`, 409)
     }
@@ -508,16 +585,18 @@ class AskFieldRegistry {
   private readonly names = new Set<string>()
   private readonly thinkingLevelFields = new Set<string>()
 
+  constructor(private readonly redact: (value: string) => string) {}
+
   registerName(name: string): void {
     if (this.names.has(name)) {
-      throw new HelmxError('validation_error', `duplicate field.name: ${name}`)
+      throw new HelmxError('validation_error', `duplicate field.name: ${this.redact(name)}`)
     }
     this.names.add(name)
   }
 
   registerThinkingLevelField(key: string): void {
     if (this.thinkingLevelFields.has(key)) {
-      throw new HelmxError('validation_error', `duplicate thinkingLevelField: ${key}`)
+      throw new HelmxError('validation_error', `duplicate thinkingLevelField: ${this.redact(key)}`)
     }
     this.thinkingLevelFields.add(key)
   }
@@ -525,14 +604,14 @@ class AskFieldRegistry {
   assertThinkingLevelFieldsAreNotFields(): void {
     for (const key of this.thinkingLevelFields) {
       if (this.names.has(key)) {
-        throw new HelmxError('validation_error', `thinkingLevelField '${key}' collides with field.name`)
+        throw new HelmxError('validation_error', `thinkingLevelField '${this.redact(key)}' collides with field.name`)
       }
     }
   }
 }
 
 /** Full boundary validation for AskCreateSpec (rejects every invalid shape before persisting). */
-function validateAskSpec(spec: AskCreateSpec): void {
+function validateAskSpec(spec: AskCreateSpec, redact: (value: string) => string): void {
   if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new HelmxError('validation_error', 'AskDoc spec must be an object')
   }
@@ -546,7 +625,7 @@ function validateAskSpec(spec: AskCreateSpec): void {
     throw new HelmxError('validation_error', 'AskDoc requires conversationId (positive integer)')
   }
   if (spec.kind !== undefined && spec.kind !== 'question' && spec.kind !== 'approval') {
-    throw new HelmxError('validation_error', `AskDoc kind must be 'question' | 'approval' (got '${String(spec.kind)}')`)
+    throw new HelmxError('validation_error', `AskDoc kind must be 'question' | 'approval' (got '${redact(String(spec.kind))}')`)
   }
   if (parseNonEmptyLocalizedText(spec.title) === undefined) {
     throw new HelmxError('validation_error', 'AskDoc requires title (non-empty string or LocalizedText map)')
@@ -568,15 +647,19 @@ function validateAskSpec(spec: AskCreateSpec): void {
   if (!Array.isArray(spec.fields) || spec.fields.length === 0) {
     throw new HelmxError('validation_error', 'AskDoc requires at least one field')
   }
-  const registry = new AskFieldRegistry()
+  const registry = new AskFieldRegistry(redact)
   for (const field of spec.fields) {
-    validateAskField(field, registry)
+    validateAskField(field, registry, redact)
   }
   registry.assertThinkingLevelFieldsAreNotFields()
 }
 
 /** Validate one field in declaration order: identity, type, type-restricted attributes, options, then default value. */
-function validateAskField(field: AskFieldSpec, registry: AskFieldRegistry): void {
+function validateAskField(
+  field: AskFieldSpec,
+  registry: AskFieldRegistry,
+  redact: (value: string) => string,
+): void {
   if (field === null || typeof field !== 'object') {
     throw new HelmxError('validation_error', 'field must be an object')
   }
@@ -584,29 +667,30 @@ function validateAskField(field: AskFieldSpec, registry: AskFieldRegistry): void
     throw new HelmxError('validation_error', 'field.name must be a non-empty string')
   }
   registry.registerName(field.name)
+  const safeName = redact(field.name)
   if (parseNonEmptyLocalizedText(field.label) === undefined) {
     throw new HelmxError(
       'validation_error',
-      `field '${field.name}' label must be a non-empty string or LocalizedText map`,
+      `field '${safeName}' label must be a non-empty string or LocalizedText map`,
     )
   }
   if (!ASK_FIELD_TYPES.includes(field.type)) {
     throw new HelmxError(
       'validation_error',
-      `invalid type for field '${field.name}': ${String(field.type)} (only ${ASK_FIELD_TYPES.join(' | ')})`,
+      `invalid type for field '${safeName}': ${redact(String(field.type))} (only ${ASK_FIELD_TYPES.join(' | ')})`,
     )
   }
-  validateBooleanAttribute(field, 'multiple', 'choice')
-  validateBooleanAttribute(field, 'allowCustom', 'choice')
-  validateBooleanAttribute(field, 'multiline', 'text')
-  validatePlaceholder(field)
-  validateConfirmButtonLabel(field, 'confirmLabel')
-  validateConfirmButtonLabel(field, 'rejectLabel')
-  validateThinkingLevelField(field, registry)
+  validateBooleanAttribute(field, 'multiple', 'choice', redact)
+  validateBooleanAttribute(field, 'allowCustom', 'choice', redact)
+  validateBooleanAttribute(field, 'multiline', 'text', redact)
+  validatePlaceholder(field, redact)
+  validateConfirmButtonLabel(field, 'confirmLabel', redact)
+  validateConfirmButtonLabel(field, 'rejectLabel', redact)
+  validateThinkingLevelField(field, registry, redact)
   if (field.type === 'select' || field.type === 'choice') {
-    validateFieldOptions(field)
+    validateFieldOptions(field, redact)
   }
-  validateFieldDefaultValue(field)
+  validateFieldDefaultValue(field, redact)
 }
 
 /** Boolean attribute restricted to one field type (`multiple`/`allowCustom` on choice, `multiline` on text). */
@@ -614,71 +698,84 @@ function validateBooleanAttribute(
   field: AskFieldSpec,
   attr: 'multiple' | 'allowCustom' | 'multiline',
   allowedType: AskFieldType,
+  redact: (value: string) => string,
 ): void {
   const value = field[attr]
   if (value === undefined) return
+  const safeName = redact(field.name)
   if (field.type !== allowedType) {
-    throw new HelmxError('validation_error', `field '${field.name}' ${attr} is only allowed on ${allowedType} fields`)
+    throw new HelmxError('validation_error', `field '${safeName}' ${attr} is only allowed on ${allowedType} fields`)
   }
   if (typeof value !== 'boolean') {
-    throw new HelmxError('validation_error', `field '${field.name}' ${attr} must be a boolean`)
+    throw new HelmxError('validation_error', `field '${safeName}' ${attr} must be a boolean`)
   }
 }
 
-function validatePlaceholder(field: AskFieldSpec): void {
+function validatePlaceholder(field: AskFieldSpec, redact: (value: string) => string): void {
   if (field.placeholder === undefined) return
+  const safeName = redact(field.name)
   if (field.type !== 'text' && !(field.type === 'choice' && field.allowCustom === true)) {
     throw new HelmxError(
       'validation_error',
-      `field '${field.name}' placeholder is only allowed on text or allowCustom choice fields`,
+      `field '${safeName}' placeholder is only allowed on text or allowCustom choice fields`,
     )
   }
   if (parseLocalizedText(field.placeholder) === undefined) {
     throw new HelmxError(
       'validation_error',
-      `field '${field.name}' placeholder must be a string or valid LocalizedText map`,
+      `field '${safeName}' placeholder must be a string or valid LocalizedText map`,
     )
   }
 }
 
 /** `confirmLabel` / `rejectLabel`: non-empty LocalizedText attributes restricted to confirm fields. */
-function validateConfirmButtonLabel(field: AskFieldSpec, attr: 'confirmLabel' | 'rejectLabel'): void {
+function validateConfirmButtonLabel(
+  field: AskFieldSpec,
+  attr: 'confirmLabel' | 'rejectLabel',
+  redact: (value: string) => string,
+): void {
   const value = field[attr]
   if (value === undefined) return
+  const safeName = redact(field.name)
   if (field.type !== 'confirm') {
-    throw new HelmxError('validation_error', `field '${field.name}' ${attr} is only allowed on confirm fields`)
+    throw new HelmxError('validation_error', `field '${safeName}' ${attr} is only allowed on confirm fields`)
   }
   if (parseNonEmptyLocalizedText(value) === undefined) {
     throw new HelmxError(
       'validation_error',
-      `field '${field.name}' ${attr} must be a non-empty string or LocalizedText map`,
+      `field '${safeName}' ${attr} must be a non-empty string or LocalizedText map`,
     )
   }
 }
 
-function validateThinkingLevelField(field: AskFieldSpec, registry: AskFieldRegistry): void {
+function validateThinkingLevelField(
+  field: AskFieldSpec,
+  registry: AskFieldRegistry,
+  redact: (value: string) => string,
+): void {
   const companion = field.thinkingLevelField
   if (companion === undefined) return
+  const safeName = redact(field.name)
   if (field.type !== 'model') {
     throw new HelmxError(
       'validation_error',
-      `field '${field.name}' thinkingLevelField is only allowed on model fields`,
+      `field '${safeName}' thinkingLevelField is only allowed on model fields`,
     )
   }
   if (typeof companion !== 'string' || companion.trim() === '') {
     throw new HelmxError(
       'validation_error',
-      `field '${field.name}' thinkingLevelField must be a non-empty string`,
+      `field '${safeName}' thinkingLevelField must be a non-empty string`,
     )
   }
   registry.registerThinkingLevelField(companion)
 }
 
-function validateFieldOptions(field: AskFieldSpec): void {
+function validateFieldOptions(field: AskFieldSpec, redact: (value: string) => string): void {
   if (!Array.isArray(field.options) || field.options.length === 0 || field.options.some(isInvalidFieldOption)) {
     throw new HelmxError(
       'validation_error',
-      `${field.type} field '${field.name}' requires non-empty options (each with a non-empty value, LocalizedText label, and optional LocalizedText description)`,
+      `${field.type} field '${redact(field.name)}' requires non-empty options (each with a non-empty value, LocalizedText label, and optional LocalizedText description)`,
     )
   }
 }
@@ -700,37 +797,43 @@ function hasOptionValue(field: AskFieldSpec, value: string): boolean {
   return (field.options ?? []).some((o) => o.value === value)
 }
 
-function validateFieldDefaultValue(field: AskFieldSpec): void {
+function validateFieldDefaultValue(field: AskFieldSpec, redact: (value: string) => string): void {
   const value = field.defaultValue
   if (value === undefined) return
   if (field.type === 'choice' && field.multiple === true) {
-    validateMultiChoiceDefault(field, value)
+    validateMultiChoiceDefault(field, value, redact)
     return
   }
+  const safeName = redact(field.name)
   if (typeof value !== 'string') {
-    throw new HelmxError('validation_error', `field '${field.name}' defaultValue must be a string`)
+    throw new HelmxError('validation_error', `field '${safeName}' defaultValue must be a string`)
   }
   // An empty default means "unset"; otherwise strict select/choice fields must default to an existing option.
   const mustMatchOption = value !== '' && (field.type === 'select' || (field.type === 'choice' && field.allowCustom !== true))
   if (mustMatchOption && !hasOptionValue(field, value)) {
     throw new HelmxError(
       'validation_error',
-      `defaultValue '${value}' for ${field.type} field '${field.name}' must match an option value`,
+      `defaultValue '${redact(value)}' for ${field.type} field '${safeName}' must match an option value`,
     )
   }
   if (field.type === 'confirm' && value !== '' && value !== 'true' && value !== 'false') {
     throw new HelmxError(
       'validation_error',
-      `defaultValue for confirm field '${field.name}' must be 'true' | 'false'`,
+      `defaultValue for confirm field '${safeName}' must be 'true' | 'false'`,
     )
   }
 }
 
-function validateMultiChoiceDefault(field: AskFieldSpec, value: AskAnswerValue): void {
+function validateMultiChoiceDefault(
+  field: AskFieldSpec,
+  value: AskAnswerValue,
+  redact: (value: string) => string,
+): void {
+  const safeName = redact(field.name)
   if (!Array.isArray(value)) {
     throw new HelmxError(
       'validation_error',
-      `field '${field.name}' defaultValue must be a string array when multiple is true`,
+      `field '${safeName}' defaultValue must be a string array when multiple is true`,
     )
   }
   const seen = new Set<string>()
@@ -738,20 +841,20 @@ function validateMultiChoiceDefault(field: AskFieldSpec, value: AskAnswerValue):
     if (typeof item !== 'string' || item.trim() === '') {
       throw new HelmxError(
         'validation_error',
-        `field '${field.name}' defaultValue items must be non-empty strings`,
+        `field '${safeName}' defaultValue items must be non-empty strings`,
       )
     }
     if (seen.has(item)) {
       throw new HelmxError(
         'validation_error',
-        `field '${field.name}' defaultValue contains duplicate value '${item}'`,
+        `field '${safeName}' defaultValue contains duplicate value '${redact(item)}'`,
       )
     }
     seen.add(item)
     if (field.allowCustom !== true && !hasOptionValue(field, item)) {
       throw new HelmxError(
         'validation_error',
-        `defaultValue '${item}' for choice field '${field.name}' must match an option value`,
+        `defaultValue '${redact(item)}' for choice field '${safeName}' must match an option value`,
       )
     }
   }
@@ -762,7 +865,11 @@ function isMultiChoiceField(field: AskFieldSpec): boolean {
 }
 
 /** Answer boundary validation: unknown fields / type mismatch / out-of-range options / invalid confirm values. */
-function validateAnswersAgainstFields(spec: AskSpec, answers: AskAnswers): void {
+function validateAnswersAgainstFields(
+  spec: AskSpec,
+  answers: AskAnswers,
+  redact: (value: string) => string,
+): void {
   if (answers === null || typeof answers !== 'object' || Array.isArray(answers)) {
     throw new HelmxError('validation_error', 'answers must be an object')
   }
@@ -775,51 +882,53 @@ function validateAnswersAgainstFields(spec: AskSpec, answers: AskAnswers): void 
   }
   for (const key of Object.keys(answers)) {
     const value = answers[key]
+    const safeKey = redact(key)
     if (!byName.has(key) && !thinkingLevelKeys.has(key)) {
-      throw new HelmxError('validation_error', `unknown answer field: ${key} (not declared on AskDoc)`)
+      throw new HelmxError('validation_error', `unknown answer field: ${safeKey} (not declared on AskDoc)`)
     }
     const field = byName.get(key)
     if (field !== undefined && isMultiChoiceField(field)) {
       if (!Array.isArray(value)) {
         throw new HelmxError(
           'validation_error',
-          `answer field '${key}' must be an array of strings`,
+          `answer field '${safeKey}' must be an array of strings`,
         )
       }
     } else if (typeof value !== 'string') {
-      throw new HelmxError('validation_error', `answer field '${key}' must be a string (got ${typeof value})`)
+      throw new HelmxError('validation_error', `answer field '${safeKey}' must be a string (got ${typeof value})`)
     }
   }
   for (const field of spec.fields) {
     const value = answers[field.name]
+    const safeName = redact(field.name)
     if (isMultiChoiceField(field)) {
       if (value === undefined) {
         if (field.required) {
-          throw new HelmxError('validation_error', `missing required field: ${field.name}`)
+          throw new HelmxError('validation_error', `missing required field: ${safeName}`)
         }
         continue
       }
       if (!Array.isArray(value)) {
-        throw new HelmxError('validation_error', `answer field '${field.name}' must be an array of strings`)
+        throw new HelmxError('validation_error', `answer field '${safeName}' must be an array of strings`)
       }
       if (value.length > 32) {
-        throw new HelmxError('validation_error', `answer field '${field.name}' exceeds 32 selections`)
+        throw new HelmxError('validation_error', `answer field '${safeName}' exceeds 32 selections`)
       }
       if (field.required && value.length === 0) {
-        throw new HelmxError('validation_error', `missing required field: ${field.name}`)
+        throw new HelmxError('validation_error', `missing required field: ${safeName}`)
       }
       const seen = new Set<string>()
       for (const item of value) {
         if (typeof item !== 'string' || item.trim() === '') {
           throw new HelmxError(
             'validation_error',
-            `answer items for multi-choice field '${field.name}' must be non-empty strings`,
+            `answer items for multi-choice field '${safeName}' must be non-empty strings`,
           )
         }
         if (seen.has(item)) {
           throw new HelmxError(
             'validation_error',
-            `duplicate selection '${item}' for multi-choice field '${field.name}'`,
+            `duplicate selection '${redact(item)}' for multi-choice field '${safeName}'`,
           )
         }
         seen.add(item)
@@ -828,7 +937,7 @@ function validateAnswersAgainstFields(spec: AskSpec, answers: AskAnswers): void 
           if (!valid) {
             throw new HelmxError(
               'validation_error',
-              `answer '${item}' for choice field '${field.name}' is not among the allowed options`,
+              `answer '${redact(item)}' for choice field '${safeName}' is not among the allowed options`,
             )
           }
         }
@@ -838,7 +947,7 @@ function validateAnswersAgainstFields(spec: AskSpec, answers: AskAnswers): void 
 
     const strValue = typeof value === 'string' ? value : undefined
     if (field.required && (strValue === undefined || strValue.trim() === '')) {
-      throw new HelmxError('validation_error', `missing required field: ${field.name}`)
+      throw new HelmxError('validation_error', `missing required field: ${safeName}`)
     }
     if (strValue === undefined || strValue === '') continue
     if (field.type === 'select' || (field.type === 'choice' && field.allowCustom !== true)) {
@@ -846,14 +955,14 @@ function validateAnswersAgainstFields(spec: AskSpec, answers: AskAnswers): void 
       if (!valid) {
         throw new HelmxError(
           'validation_error',
-          `answer '${strValue}' for ${field.type} field '${field.name}' is not among the allowed options`,
+          `answer '${redact(strValue)}' for ${field.type} field '${safeName}' is not among the allowed options`,
         )
       }
     }
     if (field.type === 'confirm' && strValue !== 'true' && strValue !== 'false') {
       throw new HelmxError(
         'validation_error',
-        `answer for confirm field '${field.name}' must be 'true' | 'false' (got '${strValue}')`,
+        `answer for confirm field '${safeName}' must be 'true' | 'false' (got '${redact(strValue)}')`,
       )
     }
   }

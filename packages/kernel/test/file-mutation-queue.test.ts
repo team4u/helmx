@@ -745,4 +745,63 @@ describe('error semantics and reentrant nesting', { timeout: 60_000 }, () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  test('redirects lock when queued target symlink changes before lock acquisition and guards infinite redirect loops', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'queue-redirect')
+    mkdirSync(dir, { recursive: true })
+    const fileA = join(dir, 'a.txt')
+    const fileB = join(dir, 'b.txt')
+    writeFileSync(fileA, 'a-init')
+    writeFileSync(fileB, 'b-init')
+    const events: string[] = []
+
+    let releaseFirst!: () => void
+    const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve })
+
+    // Task 1 locks a.txt, swaps a.txt -> b.txt while Task 2 is waiting on a.txt.
+    const task1 = localWithFileMutationQueue(fileA, async () => {
+      events.push('t1:start')
+      await holdFirst
+      await rm(fileA)
+      symlinkSync(fileB, fileA)
+      events.push('t1:swapped')
+    })
+    await delay(20)
+
+    const task2 = localWithFileMutationQueue(fileA, async () => {
+      events.push('t2:start')
+      // Hold b.txt lock briefly while checking serialized execution against Task 3 on b.txt
+      await delay(30)
+      events.push('t2:end')
+    })
+    await delay(20)
+    releaseFirst()
+    await delay(5)
+    // Task 3 targets b.txt directly after swap; must serialize strictly with redirected Task 2.
+    const task3 = localWithFileMutationQueue(fileB, async () => {
+      events.push('t3:start')
+      events.push('t3:end')
+    })
+
+    await Promise.all([task1, task2, task3])
+    assert.equal(fileMutationQueueSize(), 0)
+    const t2Start = events.indexOf('t2:start')
+    const t2End = events.indexOf('t2:end')
+    const t3Start = events.indexOf('t3:start')
+    assert.ok(t2Start > events.indexOf('t1:swapped'))
+    assert.ok(t3Start > t2End, `redirected Task 2 and Task 3 must not overlap: ${JSON.stringify(events)}`)
+
+    // Max redirect guard: constantly rotating canonicalPath throws instead of livelocking.
+    let counter = 0
+    const spinningEnv = {
+      id: 'remote:spin-node',
+      absolutePath: async (p: string) => ({ ok: true as const, value: p }),
+      canonicalPath: async (p: string) => ({ ok: true as const, value: `${p}#${++counter}` }),
+    }
+    await assert.rejects(
+      () => envWithFileMutationQueue(spinningEnv, '/ws/spin.txt', async () => 'unreachable', BACKGROUND_CONTEXT),
+      /file_mutation_queue_redirect_limit/,
+    )
+    assert.equal(fileMutationQueueSize(), 0)
+  })
 })

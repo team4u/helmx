@@ -879,11 +879,34 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
       (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result' && err.message.includes('presentationMetaSchema'),
     )
 
-    // 5. Legacy `details` field inside a tool envelope fails explicitly (no backward compatibility layer).
+    // 5. Legacy `details` field inside a tool envelope fails explicitly (no backward compatibility layer),
+    //    even when returned alone, non-enumerable, or as an accessor property.
     assert.throws(
       () => pluginToolResult({ output: 'ok', details: { badge: 'legacy' } }, redact, { presentationMetaSchema: metaSchema, toolName: 'demo' }),
       (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result' && err.message.includes('presentationMeta'),
     )
+    assert.throws(
+      () => pluginToolResult({ details: { badge: 'details-only' } }, redact, { presentationMetaSchema: metaSchema, toolName: 'demo' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result' && err.message.includes('presentationMeta'),
+    )
+    const hiddenDetails = {}
+    Object.defineProperty(hiddenDetails, 'details', { enumerable: false, value: { secret: 'x' } })
+    assert.throws(
+      () => pluginToolResult(hiddenDetails, redact, { presentationMetaSchema: metaSchema, toolName: 'demo' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result' && err.message.includes('presentationMeta'),
+    )
+    let getterCalled = false
+    const getterDetails = {
+      get details() {
+        getterCalled = true
+        return { secret: 'y' }
+      },
+    }
+    assert.throws(
+      () => pluginToolResult(getterDetails, redact, { presentationMetaSchema: metaSchema, toolName: 'demo' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result' && err.message.includes('presentationMeta'),
+    )
+    assert.equal(getterCalled, false, 'details getter must be rejected via descriptor check without evaluation')
 
     // 6. Oversized (>64 KiB), non-plain, prototype-key, or schema-invalid presentationMeta fails without truncation.
     assert.throws(

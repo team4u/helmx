@@ -179,14 +179,32 @@ const TEXT_BASENAMES = new Set([
   '.yarnrc',
 ])
 
+const EXTRA_TEXT_MIMES = new Set([
+  'application/json',
+  'application/xml',
+  'application/javascript',
+  'application/x-javascript',
+  'application/ecmascript',
+  'application/typescript',
+  'application/x-typescript',
+  'application/yaml',
+  'application/x-yaml',
+  'application/toml',
+  'application/x-toml',
+  'application/x-ndjson',
+  'application/graphql',
+  'application/sql',
+  'application/x-sh',
+])
+
 /** Whether a MIME type represents UTF-8 textual content (redacted & decoded as text). */
 export function isTextMime(mimeType: string): boolean {
   const base = mimeType.split(';', 1)[0]!.trim().toLowerCase()
   return (
     base.startsWith('text/') ||
-    base === 'application/json' ||
-    base === 'application/xml' ||
-    base === 'image/svg+xml'
+    base.endsWith('+json') ||
+    base.endsWith('+xml') ||
+    EXTRA_TEXT_MIMES.has(base)
   )
 }
 

@@ -91,6 +91,61 @@ const lazyPhotonImages: ImageProcessor = {
   },
 }
 
+function appendRelativeReadVariants(out: string[], seen: Set<string>, rel: string): void {
+  const candidates = [
+    rel.replace(UNICODE_SPACES_RE, ' '),
+    rel.replace(/ (AM|PM)\./g, '\u202F$1.'),
+    rel.normalize('NFD'),
+    rel.replace(/'/g, '\u2019'),
+    rel.normalize('NFD').replace(/'/g, '\u2019'),
+  ]
+  for (const candidate of candidates) {
+    if (!seen.has(candidate)) {
+      seen.add(candidate)
+      out.push(candidate)
+    }
+  }
+}
+
+function buildReadCandidates(raw: string): string[] {
+  const candidates: string[] = [raw]
+  const seen = new Set<string>(candidates)
+  if (!isAbsoluteTargetPath(raw)) {
+    appendRelativeReadVariants(candidates, seen, raw)
+  }
+  if (raw.startsWith('@') && raw.length > 1) {
+    const stripped = raw.slice(1)
+    if (!seen.has(stripped)) {
+      seen.add(stripped)
+      candidates.push(stripped)
+    }
+    if (!isAbsoluteTargetPath(stripped)) {
+      appendRelativeReadVariants(candidates, seen, stripped)
+    }
+  }
+  return candidates
+}
+
+function wrapReadExecutionEnv(env: ExecutionEnv, statTarget: string): ExecutionEnv {
+  return new Proxy(env, {
+    get(target, prop) {
+      if (prop === 'absolutePath') {
+        return async () => ({ ok: true as const, value: statTarget })
+      }
+      if (prop === 'exists') {
+        return async (candidate: string, callCtx: Context) => {
+          if (candidate !== statTarget) {
+            return { ok: true as const, value: false }
+          }
+          return await target.exists(statTarget, callCtx)
+        }
+      }
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
 const innerReadTool = createDurableReadTool({ images: lazyPhotonImages })
 
 function extractTruncationMeta(raw: unknown): Record<string, JsonValue> | undefined {
@@ -157,17 +212,16 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
       const platformInfo = targetPlatformForNode(deps.envFabric, nodeId)
       const platform = platformInfo.known ? platformInfo.platform : undefined
 
-      const normalizedRaw = raw.replace(UNICODE_SPACES_RE, ' ')
-      const resolvedR = resolveTargetPath(normalizedRaw, base, platform)
-      if (!resolvedR.ok) {
-        return readFailureResult(`invalid_path: ${resolvedR.reason}`)
+      const rawResolvedR = resolveTargetPath(raw, base, platform)
+      if (!rawResolvedR.ok) {
+        return readFailureResult(`invalid_path: ${rawResolvedR.reason}`)
       }
-      let lexicalAbs = resolvedR.abs
+      const rawLexicalAbs = rawResolvedR.abs
 
       const restricted =
         deps.restrictToCwdOf !== undefined && (await deps.restrictToCwdOf(conversationId)) === true
       if (restricted) {
-        const violation = cwdScopeViolationText(normalizedRaw, base, platform)
+        const violation = cwdScopeViolationText(raw, base, platform)
         if (violation !== undefined) {
           return readFailureResult(violation)
         }
@@ -192,51 +246,58 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
       }
 
       try {
-        // Explicit `@file` prefix rescue only when the literal path is missing, re-enforcing `restrictToCwd`
-        // BEFORE probing the stripped target so `@../escape` can never bypass the guardrail.
-        if (normalizedRaw.startsWith('@')) {
-          const literalExistsR = await env.exists(lexicalAbs, ctx)
-          if (literalExistsR.ok && !literalExistsR.value) {
-            const stripped = normalizedRaw.slice(1)
-            if (stripped !== '') {
-              if (restricted) {
-                const violation = cwdScopeViolationText(stripped, base, platform)
-                if (violation !== undefined) {
-                  return readFailureResult(violation)
-                }
-              }
-              const strippedR = resolveTargetPath(stripped, base, platform)
-              if (strippedR.ok) {
-                const strippedExistsR = await env.exists(strippedR.abs, ctx)
-                if (strippedExistsR.ok && strippedExistsR.value) {
-                  lexicalAbs = strippedR.abs
-                }
-              }
+        let primaryDisplayPath: string | undefined
+        let primaryStatTarget: string | undefined
+        let resolvedDisplayPath: string | undefined
+        let resolvedStatTarget: string | undefined
+
+        for (const [idx, candidateRaw] of buildReadCandidates(raw).entries()) {
+          if (idx > 0 && restricted) {
+            const violation = cwdScopeViolationText(candidateRaw, base, platform)
+            if (violation !== undefined) {
+              return readFailureResult(violation)
             }
           }
+          const candidateResolved = idx === 0 ? rawResolvedR : resolveTargetPath(candidateRaw, base, platform)
+          if (!candidateResolved.ok) {
+            continue
+          }
+          const candidateAbs = candidateResolved.abs
+          const canonR = await env.canonicalPath(candidateAbs, ctx)
+          if (!canonR.ok && canonR.error.code === 'aborted') {
+            throwIfToolAborted(ctx.abortSignal)
+          }
+          const canonical = canonR.ok ? canonR.value : undefined
+          const candidateDisplayPath = nodeId !== 'local' ? (canonical ?? candidateAbs) : candidateAbs
+          const candidateStatTarget = canonical ?? candidateAbs
+          if (idx === 0) {
+            primaryDisplayPath = candidateDisplayPath
+            primaryStatTarget = candidateStatTarget
+          }
+
+          const infoR = await env.fileInfo(candidateStatTarget, ctx)
+          if (infoR.ok) {
+            if (infoR.value.kind === 'directory') {
+              return readFailureResult(`read_failed: ${raw} is directory; read only supports regular files`)
+            }
+            if (infoR.value.kind !== 'file') {
+              return readFailureResult(`read_failed: ${raw} is not ordinary file (kind=${infoR.value.kind})`)
+            }
+            resolvedDisplayPath = candidateDisplayPath
+            resolvedStatTarget = candidateStatTarget
+            break
+          }
+          if (infoR.error.code === 'aborted') {
+            throwIfToolAborted(ctx.abortSignal)
+          }
+          if (infoR.error.code !== 'not_found') {
+            return readFailureResult(`read_failed: ${deps.redact(infoR.error.message)}`)
+          }
         }
 
-        const canonR = await env.canonicalPath(lexicalAbs, ctx)
-        if (!canonR.ok && canonR.error.code === 'aborted') {
-          throwIfToolAborted(ctx.abortSignal)
-        }
-        const canonical = canonR.ok ? canonR.value : undefined
-        const displayPath = nodeId !== 'local' ? (canonical ?? lexicalAbs) : lexicalAbs
-        const statTarget = canonical ?? lexicalAbs
-
-        const infoR = await env.fileInfo(statTarget, ctx)
-        if (infoR.ok) {
-          if (infoR.value.kind === 'directory') {
-            return readFailureResult(`read_failed: ${raw} is directory; read only supports regular files`)
-          }
-          if (infoR.value.kind !== 'file') {
-            return readFailureResult(`read_failed: ${raw} is not ordinary file (kind=${infoR.value.kind})`)
-          }
-        } else if (infoR.error.code === 'aborted') {
-          throwIfToolAborted(ctx.abortSignal)
-        } else if (infoR.error.code !== 'not_found') {
-          return readFailureResult(`read_failed: ${deps.redact(infoR.error.message)}`)
-        }
+        const displayPath = resolvedDisplayPath ?? primaryDisplayPath ?? rawLexicalAbs
+        const statTarget = resolvedStatTarget ?? primaryStatTarget ?? rawLexicalAbs
+        const readEnvProxy = wrapReadExecutionEnv(env, statTarget)
 
         const modelsPort =
           api.models !== undefined && typeof (api.models as { getModel?: unknown }).getModel === 'function'
@@ -245,7 +306,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
         const apiProxy: ToolExecutionApi = {
           ...api,
           get env() {
-            return env
+            return readEnvProxy
           },
           models: modelsPort,
           agent: async () => agent,

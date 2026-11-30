@@ -45,8 +45,8 @@
 import type { Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv, FileError } from '@earendil-works/pi-durable/env'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { realpath } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { lstat, readlink, realpath } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 
 /** Each file's queue tail (Promise<void>: resolves once all preceding tasks settle; never rejects). */
 const queues = new Map<string, Promise<void>>()
@@ -91,12 +91,16 @@ async function mutationKey(env: ExecutionEnv, path: string, context: Context): P
   return `${env.id}\u0000${await canonicalPath(env, absolute, context)}`
 }
 
+const MAX_CANONICAL_SYMLINK_HOPS = 40
+const MAX_KEY_REDIRECTS = 8
+
 /**
- * Local canonicalization: matches `canonicalPath` semantics using `node:fs` `realpath`.
- * Walks upward only on `ENOENT` / `ENOTDIR` (missing path component); real I/O errors (`EACCES`, `EIO`,
- * etc.) are rethrown so real faults are never masked as missing paths.
+ * Local canonicalization: matches `canonicalPath` semantics using `node:fs` `realpath`, and additionally
+ * follows dangling symlinks to their canonical parent + target name so writes via dangling symlinks
+ * share the same queue key as direct writes to the target. Walks upward only on `ENOENT` / `ENOTDIR`;
+ * real I/O errors (`EACCES`, `EIO`, `ELOOP`, etc.) are rethrown so real faults are never masked.
  */
-async function localCanonical(absolutePath: string): Promise<string> {
+async function localCanonical(absolutePath: string, hops = 0): Promise<string> {
   try {
     return await realpath(absolutePath)
   } catch (error) {
@@ -105,7 +109,26 @@ async function localCanonical(absolutePath: string): Promise<string> {
     const parent = dirname(absolutePath)
     // Termination condition: parent equals self (pathological filesystem where `realpath('/')` fails); stop recursing.
     if (parent === absolutePath) return absolutePath
-    return join(await localCanonical(parent), basename(absolutePath))
+    const candidate = join(await localCanonical(parent, hops), basename(absolutePath))
+    if (code === 'ENOENT') {
+      try {
+        const st = await lstat(candidate)
+        if (st.isSymbolicLink()) {
+          if (hops >= MAX_CANONICAL_SYMLINK_HOPS) {
+            throw Object.assign(new Error(`ELOOP: too many symbolic links encountered, stat '${absolutePath}'`), {
+              code: 'ELOOP',
+              path: absolutePath,
+            })
+          }
+          const linkTarget = await readlink(candidate)
+          return await localCanonical(resolve(dirname(candidate), linkTarget), hops + 1)
+        }
+      } catch (lstatErr) {
+        const lstatCode = (lstatErr as { code?: string }).code
+        if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') throw lstatErr
+      }
+    }
+    return candidate
   }
 }
 
@@ -180,9 +203,41 @@ async function runQueued<T>(
   }
 }
 
+async function runWithResolvedKey<T>(
+  resolveKey: () => Promise<string>,
+  fn: () => Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  let key = await resolveKey()
+  for (let redirect = 0; ; redirect += 1) {
+    const outcome = await runQueued(
+      key,
+      queues.get(key) ?? Promise.resolve(),
+      async () => {
+        const currentKey = await resolveKey()
+        if (currentKey === key) {
+          return { matched: true as const, value: await fn() }
+        }
+        if (redirect >= MAX_KEY_REDIRECTS) {
+          const canonical = currentKey.split('\u0000')[1] ?? currentKey
+          throw new Error(
+            `file_mutation_queue_redirect_limit: canonical path for ${canonical} kept changing across ${MAX_KEY_REDIRECTS} lock redirects`,
+          )
+        }
+        return { matched: false as const, nextKey: currentKey }
+      },
+      signal,
+    )
+    if (outcome.matched) return outcome.value
+    key = outcome.nextKey
+  }
+}
+
 /**
  * Strictly serialize mutations to the same canonical file; cancellations while queued reject immediately (see `runQueued`).
  * Concurrent calls targeting the same file queue in order of key resolution completion (matching `pi-durable`).
+ * Re-resolves the canonical key upon acquiring the lock; if the target was redirected while waiting, releases the
+ * stale lock first and re-queues under the new canonical key (bounded by `MAX_KEY_REDIRECTS`).
  */
 export async function envWithFileMutationQueue<T>(
   env: ExecutionEnv,
@@ -190,23 +245,24 @@ export async function envWithFileMutationQueue<T>(
   fn: () => Promise<T>,
   context: Context,
 ): Promise<T> {
-  const key = await mutationKey(env, path, context)
-  const previous = queues.get(key) ?? Promise.resolve()
-  return runQueued(key, previous, fn, context.abortSignal)
+  return runWithResolvedKey(() => mutationKey(env, path, context), fn, context.abortSignal)
 }
 
 /**
  * Local Hub disk file mutation queue (shares key namespace `'node:local'` and canonicalization rules
  * with `ExecutionEnv`'s local backend, so both entrypoints serialize against each other).
+ * Re-resolves the canonical key upon acquiring the lock; if redirected while waiting, releases first and re-queues.
  */
 export async function localWithFileMutationQueue<T>(
   absolutePath: string,
   fn: () => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  const key = `node:local\u0000${await localCanonical(absolutePath)}`
-  const previous = queues.get(key) ?? Promise.resolve()
-  return runQueued(key, previous, fn, signal)
+  return runWithResolvedKey(
+    async () => `node:local\u0000${await localCanonical(absolutePath)}`,
+    fn,
+    signal,
+  )
 }
 
 /** Current queue size (diagnostics/testing only; not exported from `env/index`). */

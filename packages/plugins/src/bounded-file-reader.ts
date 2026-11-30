@@ -5,6 +5,16 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { targetPathShape } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readlinkSync,
+  realpathSync,
+} from 'node:fs'
+import { join, sep } from 'node:path'
 
 const DEFAULT_UTF8_DECODER = new TextDecoder('utf-8')
 const BINARY_PROBE_BYTES = 8192
@@ -51,10 +61,110 @@ function hasNullBytePrefix(bytes: Uint8Array): boolean {
   return false
 }
 
+function openNoFollowFlags(): number {
+  let flags = fsConstants.O_RDONLY
+  if (process.platform !== 'win32') {
+    if (typeof fsConstants.O_NONBLOCK === 'number') flags |= fsConstants.O_NONBLOCK
+    if (typeof fsConstants.O_NOFOLLOW === 'number') flags |= fsConstants.O_NOFOLLOW
+  }
+  return flags
+}
+
+/**
+ * Post-open local containment verification (`node:local`):
+ * checks `realpathSync.native`, segment-by-segment `lstat` (zero intermediate symlinks), `O_NOFOLLOW` +
+ * `fstat` `(dev, ino)` & metadata consistency against the opened `BinaryReader`, and Linux `/proc/self/fd`.
+ */
+function verifyLocalOpenedContainment(
+  realPath: string,
+  canonicalRoot: string,
+  info: { size: number; mtimeMs: number },
+): { ok: true } | BoundedFileReadResult {
+  try {
+    const shape = targetPathShape(canonicalRoot)
+    const verifiedRoot = realpathSync.native(canonicalRoot)
+    const verifiedFile = realpathSync.native(realPath)
+    if (!isPathWithin(verifiedFile, verifiedRoot) || !isPathWithin(realPath, verifiedRoot)) {
+      return { kind: 'refused', failure: { stage: 'outside_dir' } }
+    }
+    const equalPath = (a: string, b: string): boolean =>
+      shape === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+    if (equalPath(verifiedFile, verifiedRoot)) {
+      return { kind: 'refused', failure: { stage: 'not_regular_file', fileKind: 'directory' } }
+    }
+    const rootSep = shape === 'win32' ? '\\' : sep
+    const rootPrefix = verifiedRoot.endsWith(rootSep) ? verifiedRoot : verifiedRoot + rootSep
+    const rel = realPath.slice(rootPrefix.length)
+    const segments = rel.split(/[\\/]+/).filter((seg) => seg !== '')
+    let cursor = verifiedRoot
+    for (const seg of segments) {
+      if (seg === '.' || seg === '..') {
+        return { kind: 'refused', failure: { stage: 'outside_dir' } }
+      }
+      cursor = join(cursor, seg)
+      if (lstatSync(cursor).isSymbolicLink()) {
+        return { kind: 'refused', failure: { stage: 'outside_dir' } }
+      }
+    }
+    if (!equalPath(cursor, verifiedFile)) {
+      return { kind: 'refused', failure: { stage: 'outside_dir' } }
+    }
+    const fd = openSync(verifiedFile, openNoFollowFlags())
+    try {
+      const fdStat = fstatSync(fd)
+      if (!fdStat.isFile()) {
+        return { kind: 'refused', failure: { stage: 'not_regular_file', fileKind: 'special' } }
+      }
+      if (process.platform === 'linux') {
+        try {
+          const fdLink = readlinkSync(`/proc/self/fd/${fd}`)
+          if (fdLink.endsWith(' (deleted)') || !isPathWithin(fdLink, verifiedRoot)) {
+            return { kind: 'refused', failure: { stage: 'outside_dir' } }
+          }
+        } catch {
+          // Minimal containers without procfs rely on (dev, ino) + lstat checks below.
+        }
+      }
+      const liveLst = lstatSync(verifiedFile)
+      if (liveLst.isSymbolicLink() || liveLst.dev !== fdStat.dev || liveLst.ino !== fdStat.ino) {
+        return { kind: 'refused', failure: { stage: 'outside_dir' } }
+      }
+      if (fdStat.size !== info.size || fdStat.mtimeMs !== info.mtimeMs) {
+        return {
+          kind: 'refused',
+          failure: {
+            stage: 'file_changed',
+            beforeSize: info.size,
+            afterSize: fdStat.size,
+            beforeMtime: info.mtimeMs,
+            afterMtime: fdStat.mtimeMs,
+          },
+        }
+      }
+    } finally {
+      closeSync(fd)
+    }
+    return { ok: true }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { kind: 'absent' }
+    }
+    if (code === 'ELOOP' || code === 'EXDEV') {
+      return { kind: 'refused', failure: { stage: 'outside_dir' } }
+    }
+    return {
+      kind: 'refused',
+      failure: { stage: 'open', code: code ?? 'unknown', message: String(error) },
+    }
+  }
+}
+
 /**
  * Bounded TOCTOU-safe UTF-8 read via ExecutionEnv:
- * canonicalPath -> optional containment check -> openBinaryReader({ noFollow: true }) ->
- * pre-read handle.info -> bounded handle.read(0, maxBytes + 1) -> post-read handle.info consistency.
+ * canonicalPath -> optional canonical withinDir containment check -> openBinaryReader({ noFollow: true }) ->
+ * pre-read handle.info + post-open containment check (local realpath/lstat/fstat/fd, remote canonicalPath re-check) ->
+ * bounded handle.read(0, maxBytes + 1) -> post-read handle.info consistency.
  */
 export async function readFileBounded(
   env: ExecutionEnv,
@@ -67,8 +177,17 @@ export async function readFileBounded(
     return { kind: 'refused', failure: { stage: 'canonical', code: canonical.error.code, message: canonical.error.message } }
   }
   const realPath = canonical.value
-  if (options.withinDir !== undefined && !isPathWithin(realPath, options.withinDir)) {
-    return { kind: 'refused', failure: { stage: 'outside_dir' } }
+  let canonicalRoot: string | undefined
+  if (options.withinDir !== undefined) {
+    const rootCanon = await env.canonicalPath(options.withinDir, BACKGROUND_CONTEXT)
+    if (!rootCanon.ok) {
+      if (isAbsentFileError(rootCanon.error)) return { kind: 'absent' }
+      return { kind: 'refused', failure: { stage: 'canonical', code: rootCanon.error.code, message: rootCanon.error.message } }
+    }
+    canonicalRoot = rootCanon.value
+    if (!isPathWithin(realPath, canonicalRoot)) {
+      return { kind: 'refused', failure: { stage: 'outside_dir' } }
+    }
   }
 
   const openedR = await env.openBinaryReader(realPath, { noFollow: true }, BACKGROUND_CONTEXT)
@@ -88,6 +207,23 @@ export async function readFileBounded(
     }
     if (info.size > options.maxBytes) {
       return { kind: 'refused', failure: { stage: 'size_exceeded', size: info.size, maxBytes: options.maxBytes } }
+    }
+    if (canonicalRoot !== undefined) {
+      if (env.id === 'node:local') {
+        const localCheck = verifyLocalOpenedContainment(realPath, canonicalRoot, info)
+        if ('kind' in localCheck) return localCheck
+      } else {
+        // Remote node RPC currently exposes no handle-bound fstat/fd path inspection; re-checking canonicalPath
+        // on the live target narrows intermediate-symlink swap windows without silent local fallback.
+        const postCanon = await env.canonicalPath(path, BACKGROUND_CONTEXT)
+        if (!postCanon.ok) {
+          if (isAbsentFileError(postCanon.error)) return { kind: 'absent' }
+          return { kind: 'refused', failure: { stage: 'canonical', code: postCanon.error.code, message: postCanon.error.message } }
+        }
+        if (!isPathWithin(postCanon.value, canonicalRoot) || postCanon.value !== realPath) {
+          return { kind: 'refused', failure: { stage: 'outside_dir' } }
+        }
+      }
     }
 
     const readR = await reader.read(0, options.maxBytes + 1, BACKGROUND_CONTEXT)

@@ -1521,3 +1521,158 @@ describe('Profile.restrictToCwd guardrail: file tools confined to the conversati
     assert.equal(!!result.isError, false, 'restrictToCwd=false must keep the unrestricted boundary')
   })
 })
+
+describe('read anti-rewrite, runShell overflow fidelity, bash finalResult retention, and register_artifact redaction', { timeout: 60_000 }, () => {
+  it('read probes raw literal first, prevents SDK path-utils global rewrite on cwd/abs paths, and enforces cwd guard on relative fallback', { timeout: 60_000 }, async () => {
+    const baseRoot = join(rootDir, 'read-anti-rewrite')
+    const outerCwd = join(baseRoot, 'ws', "owner's café 10 AM.proj")
+    const siblingPoison = join(baseRoot, 'ws', 'owner\u2019s cafe\u0301 10\u202FAM.proj')
+    mkdirSync(outerCwd, { recursive: true })
+    mkdirSync(siblingPoison, { recursive: true })
+    writeFileSync(join(siblingPoison, 'secret.txt'), 'POISONED_GLOBAL_REWRITE')
+
+    // 1. Must NOT globally rewrite cwd/abs path into siblingPoison via SDK path-utils
+    const deps = await makeRealDeps(outerCwd)
+    const readTool = createReadTool({ ...deps, restrictToCwdOf: async () => true })
+    const miss = await readTool.execute({ path: 'secret.txt' }, makeApi(outerCwd), BACKGROUND_CONTEXT)
+    assert.equal(miss.isError, true, 'must fail instead of rewriting cwd to sibling NFC/curly-quote dir')
+    assert.equal(JSON.stringify(miss).includes('POISONED_GLOBAL_REWRITE'), false)
+
+    // 2. When literal file with NBSP AND plain-space fallback both exist, raw literal MUST win first
+    writeFileSync(join(outerCwd, 'space\u00A0file.txt'), 'RAW_LITERAL_NBSP')
+    writeFileSync(join(outerCwd, 'space file.txt'), 'FALLBACK_ASCII_SPACE')
+    const rawWin = await readTool.execute({ path: 'space\u00A0file.txt' }, makeApi(outerCwd), BACKGROUND_CONTEXT)
+    assert.equal(!!rawWin.isError, false)
+    assert.ok((rawWin.structuredOutput as { content: string }).content.includes('RAW_LITERAL_NBSP'))
+
+    // 3. Relative NFD fallback works within cwd, while @../escape still blocks under restrictToCwd
+    writeFileSync(join(outerCwd, 'cafe\u0301-note.txt'), 'RELATIVE_NFD_OK')
+    const nfdOk = await readTool.execute({ path: 'café-note.txt' }, makeApi(outerCwd), BACKGROUND_CONTEXT)
+    assert.equal(!!nfdOk.isError, false)
+    assert.ok((nfdOk.structuredOutput as { content: string }).content.includes('RELATIVE_NFD_OK'))
+
+    writeFileSync(join(baseRoot, 'outside.txt'), 'ESCAPED')
+    const atEscape = await readTool.execute({ path: '@../../outside.txt' }, makeApi(outerCwd), BACKGROUND_CONTEXT)
+    assert.equal(atEscape.isError, true)
+    assert.ok((atEscape.output as Array<{ text: string }>)[0]!.text.includes('path_outside_workspace'))
+  })
+
+  it('runShell overflow preserves ok:false + output_limit_exceeded alongside timedOut, exitCode, and errorCode', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'runshell-overflow-fidelity')
+    mkdirSync(dir, { recursive: true })
+    const baseDeps = await makeRealDeps(dir)
+
+    // 1. Overflow + timeout -> timedOut: true, errorCode: 'timeout', ok: false, output_limit_exceeded
+    const timeoutEnv = {
+      id: 'remote:ovf-node',
+      cwd: '/w',
+      async exec(_cmd: string, opts: { onOutput?: (t: string, c: unknown, info: { stream: 'stdout' | 'stderr' }) => void }) {
+        opts.onOutput?.('A'.repeat(200), BACKGROUND_CONTEXT, { stream: 'stdout' })
+        return { ok: false as const, error: { code: 'timeout' as const, message: 'Command timed out' } }
+      },
+      async cleanup() {},
+    } as unknown as ExecutionEnv
+    const depsTimeout: HelmxToolDeps = {
+      ...baseDeps,
+      nodeIdOf: () => 'ovf-node',
+      envFabric: { isOnline: () => true, envForTarget: () => timeoutEnv } as never,
+    }
+    const rTimeout = await runShell(depsTimeout, 'yes', { nodeId: 'ovf-node', cwd: '/w', maxOutputBytes: 64 })
+    assert.equal(rTimeout.ok, false)
+    assert.equal(rTimeout.timedOut, true)
+    assert.equal(rTimeout.errorCode, 'timeout')
+    assert.ok(rTimeout.output.includes('output_limit_exceeded'))
+
+    // 2. Overflow + non-zero exit -> exitCode preserved alongside ok: false + output_limit_exceeded
+    const exitEnv = {
+      id: 'remote:ovf-node',
+      cwd: '/w',
+      async exec(_cmd: string, opts: { onOutput?: (t: string, c: unknown, info: { stream: 'stdout' | 'stderr' }) => void }) {
+        opts.onOutput?.('B'.repeat(200), BACKGROUND_CONTEXT, { stream: 'stdout' })
+        return { ok: true as const, value: { exitCode: 7 } }
+      },
+      async cleanup() {},
+    } as unknown as ExecutionEnv
+    const depsExit: HelmxToolDeps = {
+      ...baseDeps,
+      nodeIdOf: () => 'ovf-node',
+      envFabric: { isOnline: () => true, envForTarget: () => exitEnv } as never,
+    }
+    const rExit = await runShell(depsExit, 'yes', { nodeId: 'ovf-node', cwd: '/w', maxOutputBytes: 64 })
+    assert.equal(rExit.ok, false)
+    assert.equal(rExit.exitCode, 7)
+    assert.equal(rExit.timedOut, false)
+    assert.ok(rExit.output.includes('output_limit_exceeded'))
+  })
+
+  it('bash persisted pi.tool-result via pi-durable retains [Output truncated] and [Artifact] markers on >2050 line / >50 KiB failing output', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'bash-pi-durable-retention')
+    const kernel = (await openRuntime(dir)) as never as {
+      __faux: FauxHandle
+      close(): Promise<void>
+      conversations: {
+        submitInput(id: number, text: string): Promise<unknown>
+        waitForIdle(id: number): Promise<void>
+        getConversationDetail(id: number): Promise<{ entries: Array<{ kind: string; model?: unknown[] }> }>
+      }
+    }
+    try {
+      const cmd = `python3 -c "import sys; [print(f'line-{i:04d}-' + 'X'*24) for i in range(2100)]; print('TAIL_END_MARKER', file=sys.stderr); sys.exit(2)"`
+      kernel.__faux.setResponses([
+        fauxAssistantMessage([fauxToolCall('bash', { command: cmd })], { stopReason: 'toolUse' }),
+        fauxAssistantMessage('done'),
+      ])
+      await kernel.conversations.submitInput(1, 'run oversized failing bash')
+      await kernel.conversations.waitForIdle(1)
+
+      const detail = await kernel.conversations.getConversationDetail(1)
+      const bashMsg = detail.entries
+        .filter((e) => e.kind === 'pi.tool-result')
+        .flatMap((e) => (e.model ?? []) as Array<Record<string, unknown>>)
+        .find((m) => m['toolName'] === 'bash')
+      assert.ok(bashMsg, 'expected persisted pi.tool-result for bash')
+      const contentText = ((bashMsg!['content'] ?? []) as Array<{ type?: string; text?: string }>)
+        .map((c) => c.text ?? '')
+        .join('\n')
+      assert.ok(contentText.includes('TAIL_END_MARKER'), 'tail line must remain intact')
+      assert.ok(contentText.includes('[Output truncated'), 'truncation banner must not be sliced by pi-durable outputLimits')
+      assert.ok(contentText.includes('[Artifact] id='), '[Artifact] footer must not be sliced by pi-durable outputLimits')
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  it('register_artifact redacts sourcePath, name, and failure diagnostics without leaking registered secrets', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'register-art-redact')
+    const secret = 'sk-reg-path-secret-42'
+    const secretSubdir = join(dir, `dir-${secret}`)
+    mkdirSync(secretSubdir, { recursive: true })
+    const filePath = join(secretSubdir, `report-${secret}.yaml`)
+    writeFileSync(filePath, `token: ${secret}\n`)
+
+    const stash = new SecretStash()
+    stash.addRedaction(secret)
+    await ensureDataDir(dir)
+    const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
+    const deps: HelmxToolDeps = {
+      dataDir: dir,
+      defaultCwd: dir,
+      hubUrl: 'http://127.0.0.1:3202',
+      redact: (t) => stash.redact(t),
+      artifacts,
+    }
+    const tool = createRegisterArtifactTool(deps)
+
+    const okRes = await tool.execute({ path: `dir-${secret}/report-${secret}.yaml` }, makeApi(dir), BACKGROUND_CONTEXT)
+    assert.equal(!!okRes.isError, false)
+    const okJson = JSON.stringify(okRes)
+    assert.equal(okJson.includes(secret), false, 'register_artifact result must not leak secret in path/name/text')
+    assert.equal((okRes.structuredOutput as { mimeType: string; name: string }).mimeType, 'text/yaml')
+    assert.equal((okRes.structuredOutput as { name: string }).name, 'report-[REDACTED].yaml')
+
+    // Missing file diagnostic also redacts secret path
+    const errRes = await tool.execute({ path: `dir-${secret}/missing-${secret}.txt` }, makeApi(dir), BACKGROUND_CONTEXT)
+    assert.equal(errRes.isError, true)
+    assert.equal(JSON.stringify(errRes).includes(secret), false, 'register_artifact error diagnostic must not leak secret')
+  })
+})
