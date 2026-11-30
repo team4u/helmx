@@ -178,7 +178,9 @@ async function assertPathUnusedByProcesses(
     )
   }
   if (usage.matchedTotal > 0 || usage.processes.length > 0) {
-    const shown = usage.processes.map((p) => `${p.pid}${p.name !== undefined ? `(${p.name})` : ''}`)
+    const shown = usage.processes.map(
+      (p) => `${p.pid}${p.name !== undefined ? `(${p.name})` : ''}[${p.source}:${redact(p.path)}]`,
+    )
     throw new HelmxError(
       'worktree_process_in_use',
       `worktree '${record.path}'（节点 ${record.nodeId}）被 ${usage.matchedTotal} 个进程的工作目录或打开文件引用（${shown.join('、')}${usage.matchedTotal > shown.length ? ` 等 ${usage.matchedTotal} 个` : ''}${usage.processesTruncated ? '；清单截断' : ''}）；这是删除前快照，不会自动终止任何进程，请先在目标节点处理后再清理（force 也不可绕过）`,

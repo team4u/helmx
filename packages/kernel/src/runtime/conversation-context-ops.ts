@@ -217,10 +217,15 @@ export class ConversationContextOps {
       // Verify exact entry existence (min=max=entryId limit 1; missing yields 404).
       const page = await readSdkEntryPage(sourceConv, explicitEntryId, BACKGROUND_CONTEXT)
       if (page.items.length === 0 || Number(page.items[0]!.id) !== explicitEntryId) {
-        throw new HelmxError('not_found', `entry ${explicitEntryId} does not exist in conversation ${id}`, 404, {
-          conversationId: id,
-          entryId: explicitEntryId,
-        })
+        throw new HelmxError(
+          'not_found',
+          `entry ${explicitEntryId} does not exist in conversation ${id} (omit entryId to fork from the latest clean anchor, or pass an integer entry id returned by core:conversations.get)`,
+          404,
+          {
+            conversationId: id,
+            entryId: explicitEntryId,
+          },
+        )
       }
       entryId = explicitEntryId
     } else {

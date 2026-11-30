@@ -837,13 +837,28 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
                 env: {},
               },
             }),
-            envCanonicalPath: notFoundRpc,
-            envFileInfo: notFoundRpc,
+            envCanonicalPath: async (req: { path: string }) =>
+              req.path === remoteWorkDir
+                ? ({ ok: true, value: remoteWorkDir } as const)
+                : notFoundRpc(),
+            envFileInfo: async (req: { path: string }) =>
+              req.path === remoteWorkDir
+                ? ({
+                    ok: true,
+                    value: {
+                      name: 'remote-workspace',
+                      path: remoteWorkDir,
+                      kind: 'directory',
+                      size: 0,
+                      mtimeMs: 0,
+                    },
+                  } as const)
+                : notFoundRpc(),
             envListDir: notFoundRpc,
             envOpenDirReader: notFoundRpc,
             envOpenBinaryReader: notFoundRpc,
             envOpenTextLineReader: notFoundRpc,
-            envExists: async () => ({ ok: true, value: false }),
+            envExists: async (req: { path: string }) => ({ ok: true, value: req.path === remoteWorkDir }),
             $close: () => {},
           }) as never,
       )
@@ -882,6 +897,24 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
         (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
       )
       assert.equal(kernel.conversations.listConversations().length, convCountBeforeErrors, 'offline preflight must leave zero orphan conversations')
+
+      // 2b) Missing directory on online remote node rejects 400 cwd_not_found BEFORE creating any conversation
+      await assert.rejects(
+        () =>
+          kernel.plugins.invokeAction(
+            SWARM_PLUGIN_ID,
+            'dispatch_worker',
+            { groupId, name: 'missingremotecwd', prompt: 'Missing remote dir', nodeId: 'remote-box', cwd: '/srv/remote-missing', isolation: 'inherit' },
+            { conversationId: coord.id },
+          ),
+        (err: unknown) =>
+          err instanceof HelmxError &&
+          err.code === 'cwd_not_found' &&
+          err.status === 400 &&
+          (err.details as { nodeId?: string; cwd?: string })?.nodeId === 'remote-box' &&
+          (err.details as { nodeId?: string; cwd?: string })?.cwd === '/srv/remote-missing',
+      )
+      assert.equal(kernel.conversations.listConversations().length, convCountBeforeErrors, 'cwd_not_found must leave zero orphan conversations')
 
       // 3) Online remote node dispatch succeeds with isolation: 'inherit'
       setSwarmRoleResponses(env.faux, {

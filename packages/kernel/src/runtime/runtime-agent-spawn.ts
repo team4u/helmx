@@ -382,8 +382,10 @@ export class RuntimeAgentSpawn {
     resolvedAttachments: ReadonlyArray<ResolvedAttachmentItem> | undefined,
     resolvedAnchor: number | undefined,
   ): NativeSpawnDeps {
+    const resolvedEnvFabric = this.deps.toolDeps.envFabric ?? this.deps.envFabric
     return {
       ...this.deps.toolDeps,
+      ...(resolvedEnvFabric !== undefined ? { envFabric: resolvedEnvFabric } : {}),
       harness: this.deps.harness,
       getLastAssistantText: (id) => this.deps.tracker.getLastAssistantText(id),
       tracker: this.deps.tracker,

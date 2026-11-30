@@ -4,6 +4,7 @@
  * Splits section injection into two idempotent phases inside `HookBridge.transformBeforeTurn`:
  * 1. Pre-hook managed sections (seeded before plugin `before_turn` hooks run):
  *    - `profile.system` / `profile.assets-missing` (with deduplicated missing-asset warning notifications)
+ *    - `profile.runtime-env` (`<runtime_environment node="..." cwd="..." ownedBy="..." />`, byte-constant per conversation)
  *    - `profile.agents` / `profile.agents-unavailable` (workspace AGENTS.md)
  *    - `profile.workspace-boundary` (when `Profile.restrictToCwd === true`)
  * 2. Post-hook managed sections (projected after plugin `before_turn` hooks settle tools):
@@ -25,6 +26,7 @@ export interface PromptSection {
 export const PRE_HOOK_PROFILE_SECTION_IDS: ReadonlySet<string> = new Set([
   'profile.system',
   'profile.assets-missing',
+  'profile.runtime-env',
   'profile.agents',
   'profile.agents-unavailable',
   'profile.workspace-boundary',
@@ -139,6 +141,12 @@ export class TurnContextAssembler {
         ].join('\n'),
       })
     }
+    const effectiveNodeId = conversation.nodeId ?? 'local'
+    const effectiveOwnedBy = conversation.ownedBy ?? 'human'
+    preSections.push({
+      id: 'profile.runtime-env',
+      text: `<runtime_environment node="${escapeXml(effectiveNodeId)}" cwd="${escapeXml(conversation.cwd)}" ownedBy="${escapeXml(effectiveOwnedBy)}" />`,
+    })
     if (agentsMd.kind === 'section') {
       preSections.push({ id: agentsMd.id, text: agentsMd.text })
     }

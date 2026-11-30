@@ -211,6 +211,48 @@ describe('非 Git 目录显式拒绝', { timeout: 60_000 }, () => {
       await th.close()
     }
   })
+
+  it('allocate 与 isolation: worktree 在不存在目录或普通文件处抛 cwd_not_found（含 local 宿主机提示），不误报 not_a_git_repo', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 't3c')
+    const missing = join(dir, 'does-not-exist')
+    const regularFile = join(dir, 'regular-file')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(regularFile, 'not a dir\n')
+
+    const existingRepo = makeGitRepo(join(dir, 'base-repo'))
+    const th = await openSpawnHarness(existingRepo, join(dir, 'data'))
+    try {
+      for (const targetPath of [missing, regularFile]) {
+        await assert.rejects(
+          () => th.allocator.allocate({ nodeId: 'local', sourceCwd: targetPath, parentConversationId: 1 }),
+          (err: unknown) => {
+            assert.ok(err instanceof HelmxError, `expected HelmxError, got ${err}`)
+            assert.equal(err.code, 'cwd_not_found')
+            assert.equal(err.status, 400)
+            assert.deepEqual(err.details, { nodeId: 'local', sourceCwd: targetPath })
+            assert.ok(
+              err.message.includes('"local" refers to the Hub process host (not the Docker host if Hub runs in a container)'),
+              `missing local host hint: ${err.message}`,
+            )
+            return true
+          },
+        )
+        await assert.rejects(
+          () =>
+            th.spawnIsolated({
+              parentConversationId: 1,
+              prompt: '任务',
+              cwd: targetPath,
+              isolation: 'worktree',
+            } as never),
+          (err: unknown) => err instanceof HelmxError && err.code === 'cwd_not_found' && err.status === 400,
+        )
+      }
+      assert.equal(th.mirrors.size, 0, '失败路径不得派生任何子会话')
+    } finally {
+      await th.close()
+    }
+  })
 })
 
 describe('dirty 源仓库诚实提示', { timeout: 60_000 }, () => {

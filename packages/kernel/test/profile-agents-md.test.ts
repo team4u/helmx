@@ -42,7 +42,10 @@ import {
   type AgentsMdHostPort,
 } from '../src/runtime/agents-md.js'
 import { ScopedSkillService } from '../src/runtime/scoped-skills.js'
-import { TurnContextAssembler } from '../src/runtime/turn-context.js'
+import {
+  PRE_HOOK_PROFILE_SECTION_IDS,
+  TurnContextAssembler,
+} from '../src/runtime/turn-context.js'
 import { HookBridge, prepareToolResultWith } from '../src/runtime/hook-bridge.js'
 import { RuntimeToolRegistry } from '../src/runtime/tool-registry.js'
 
@@ -847,4 +850,33 @@ test('computeAgentsMdSection: open errors (not_found, is_directory, EISDIR), dan
     assert.ok(res.text.includes('[REDACTED]'))
     assert.ok(!res.text.includes('SECRET_probe'))
   }
+})
+
+test('TurnContextAssembler: profile.runtime-env is in PRE_HOOK_PROFILE_SECTION_IDS, byte-constant per conversation, and XML-escaped', { timeout: 60_000 }, async (t) => {
+  assert.equal(PRE_HOOK_PROFILE_SECTION_IDS.has('profile.runtime-env'), true)
+  const workspace = freshWorkspace()
+  const env = await makeEnv(workspace, { online: () => false })
+  t.after(() => env.close(), { timeout: 60_000 })
+
+  const convHuman = makeConversation(1, { cwd: workspace, nodeId: 'local', ownedBy: 'human' })
+  const turn1 = await env.assembler.prepare(convHuman)
+  const turn2 = await env.assembler.prepare(convHuman)
+  const rt1 = turn1.preSections.find((s) => s.id === 'profile.runtime-env')
+  const rt2 = turn2.preSections.find((s) => s.id === 'profile.runtime-env')
+  assert.ok(rt1 && rt2)
+  assert.equal(rt1.text, rt2.text, 'within a single conversation, <runtime_environment> must be byte-constant for prompt caching')
+  assert.equal(rt1.text, `<runtime_environment node="local" cwd="${workspace}" ownedBy="human" />`)
+
+  // Remote helmx-owned conversation with XML-special characters is escaped accurately.
+  const convSpecial = makeConversation(2, {
+    nodeId: 'gpu&"1"',
+    cwd: '/srv/a&b/<repo>"x"',
+    ownedBy: 'helmx',
+  })
+  const specialPrepared = await env.assembler.prepare(convSpecial)
+  const rtSpecial = specialPrepared.preSections.find((s) => s.id === 'profile.runtime-env')
+  assert.equal(
+    rtSpecial?.text,
+    '<runtime_environment node="gpu&amp;&quot;1&quot;" cwd="/srv/a&amp;b/&lt;repo&gt;&quot;x&quot;" ownedBy="helmx" />',
+  )
 })

@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   HelmxError,
+  LOCAL_NODE_HOST_HINT,
+  assertDirectoryOnEnv,
+  assertProfileId,
+  cwdNotFoundError,
   errorMessageOf,
   formatModelShortName,
   isJsonObject,
@@ -18,6 +22,9 @@ test('protocol utils: browser and root entries expose identical canonical helper
   assert.equal(browserEntry.isJsonObject, isJsonObject)
   assert.equal(browserEntry.isPlainObject, isPlainObject)
   assert.equal(browserEntry.formatModelShortName, formatModelShortName)
+  assert.equal(browserEntry.assertProfileId, assertProfileId)
+  assert.equal(browserEntry.cwdNotFoundError, cwdNotFoundError)
+  assert.equal(browserEntry.assertDirectoryOnEnv, assertDirectoryOnEnv)
 })
 
 test('errorMessageOf: extracts Error.message, stringifies primitives, and never throws on exotic objects', TIMEOUT, () => {
@@ -104,4 +111,137 @@ test('formatModelShortName: keeps tier/<id>, strips provider/route segments, and
   assert.equal(formatModelShortName('plain-model'), 'plain-model')
   assert.equal(formatModelShortName('provider/'), 'provider/')
   assert.equal(formatModelShortName('/'), '/')
+})
+
+test('assertProfileId: guides tier/<id> mistakes to model parameter while preserving illegal profile id diagnostics', TIMEOUT, () => {
+  assert.doesNotThrow(() => assertProfileId('assistant'))
+  assert.doesNotThrow(() => assertProfileId('code-reviewer-2'))
+
+  assert.throws(
+    () => assertProfileId('tier/reviewer'),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'validation_error' &&
+      err.status === 400 &&
+      err.message.includes('tier/reviewer') &&
+      err.message.includes('model') &&
+      !err.message.toLowerCase().includes('illegal profile id') &&
+      (err.details as { profileId?: string })?.profileId === 'tier/reviewer',
+  )
+
+  assert.throws(
+    () => assertProfileId('tier/'),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'validation_error' &&
+      err.status === 400 &&
+      err.message.includes('illegal profile id:'),
+  )
+
+  for (const bad of ['', '../escape', 'UpperCase', 'bad_id']) {
+    assert.throws(
+      () => assertProfileId(bad),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'validation_error' &&
+        err.status === 400 &&
+        err.message.includes(`illegal profile id: ${bad}`),
+    )
+  }
+})
+
+test('cwdNotFoundError and assertDirectoryOnEnv: distinguish directory, symlink target, missing/file, permission, and transport errors', TIMEOUT, async () => {
+  const localErr = cwdNotFoundError('local', '/missing/dir')
+  assert.equal(localErr.code, 'cwd_not_found')
+  assert.equal(localErr.status, 400)
+  assert.deepEqual(localErr.details, { nodeId: 'local', cwd: '/missing/dir' })
+  assert.ok(localErr.message.includes(LOCAL_NODE_HOST_HINT))
+
+  const remoteErr = cwdNotFoundError('gpu-1', '/srv/missing', { detailField: 'sourceCwd' })
+  assert.equal(remoteErr.code, 'cwd_not_found')
+  assert.equal(remoteErr.status, 400)
+  assert.deepEqual(remoteErr.details, { nodeId: 'gpu-1', sourceCwd: '/srv/missing' })
+  assert.equal(remoteErr.message.includes(LOCAL_NODE_HOST_HINT), false)
+
+  // Normal directory passes in a single fileInfo RPC (no canonicalPath call).
+  let canonicalCalls = 0
+  await assertDirectoryOnEnv(
+    {
+      fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }),
+      canonicalPath: async () => {
+        canonicalCalls += 1
+        return { ok: true, value: '/real/dir' }
+      },
+    },
+    'gpu-1',
+    '/srv/repo',
+    {},
+  )
+  assert.equal(canonicalCalls, 0)
+
+  // Symlink pointing to directory passes via canonicalPath + fileInfo.
+  await assertDirectoryOnEnv(
+    {
+      fileInfo: async (p) => ({ ok: true, value: { kind: p === '/srv/link' ? 'symlink' : 'directory' } }),
+      canonicalPath: async () => ({ ok: true, value: '/srv/real' }),
+    },
+    'gpu-1',
+    '/srv/link',
+    {},
+  )
+
+  // Regular file and symlink-to-file fail with 400 cwd_not_found.
+  await assert.rejects(
+    () => assertDirectoryOnEnv({ fileInfo: async () => ({ ok: true, value: { kind: 'file' } }) }, 'local', '/tmp/afile', {}),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'cwd_not_found' &&
+      err.status === 400 &&
+      err.message.includes(LOCAL_NODE_HOST_HINT),
+  )
+  await assert.rejects(
+    () =>
+      assertDirectoryOnEnv(
+        {
+          fileInfo: async (p) => ({ ok: true, value: { kind: p === '/srv/link-file' ? 'symlink' : 'file' } }),
+          canonicalPath: async () => ({ ok: true, value: '/srv/target.txt' }),
+        },
+        'gpu-1',
+        '/srv/link-file',
+        {},
+      ),
+    (err: unknown) => err instanceof HelmxError && err.code === 'cwd_not_found' && err.status === 400,
+  )
+
+  // Missing/not_directory -> 400 cwd_not_found; permission_denied -> 403; aborted -> 499; unknown -> 502.
+  for (const code of ['not_found', 'not_directory'] as const) {
+    await assert.rejects(
+      () => assertDirectoryOnEnv({ fileInfo: async () => ({ ok: false, error: { code, message: code } }) }, 'local', '/nope', {}),
+      (err: unknown) => err instanceof HelmxError && err.code === 'cwd_not_found' && err.status === 400,
+    )
+  }
+  await assert.rejects(
+    () =>
+      assertDirectoryOnEnv(
+        { fileInfo: async () => ({ ok: false, error: { code: 'permission_denied', message: 'EACCES' } }) },
+        'gpu-1',
+        '/secret/dir',
+        {},
+        { redact: (t) => t.replace('/secret', '/[REDACTED]') },
+      ),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'permission_denied' &&
+      err.status === 403 &&
+      err.message.includes('/[REDACTED]/dir') &&
+      !err.message.includes('/secret'),
+  )
+  await assert.rejects(
+    () => assertDirectoryOnEnv({ fileInfo: async () => ({ ok: false, error: { code: 'aborted', message: 'cancelled' } }) }, 'local', '/x', {}),
+    (err: unknown) => err instanceof HelmxError && err.code === 'aborted' && err.status === 499,
+  )
+  await assert.rejects(
+    () => assertDirectoryOnEnv({ fileInfo: async () => ({ ok: false, error: { code: 'unknown', message: 'rpc failed' } }) }, 'gpu-1', '/x', {}),
+    (err: unknown) => err instanceof HelmxError && err.code === 'cwd_check_failed' && err.status === 502,
+  )
 })

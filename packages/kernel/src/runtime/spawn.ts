@@ -20,7 +20,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { stat } from 'node:fs/promises'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { AgentChange, Conversation, Extension, Submission } from '@earendil-works/pi-durable'
 import type {
   AgentSpawnRequest,
@@ -30,7 +31,7 @@ import type {
   ConversationSummary,
   WhenBusy,
 } from '@helmx/protocol'
-import { HelmxError, parseModelTierRef, sanitizeAgentNamespacedMeta } from '@helmx/protocol'
+import { HelmxError, assertDirectoryOnEnv, cwdNotFoundError, parseModelTierRef, sanitizeAgentNamespacedMeta } from '@helmx/protocol'
 import type { Harness } from '@earendil-works/pi-durable'
 import type { Models } from '@earendil-works/pi-ai'
 import { THINKING_LEVELS, parseModelRef, type ModelRefParts, type ResolvedModelRef } from './models.js'
@@ -414,6 +415,7 @@ async function runNativeSpawnTurn(
   const structured = prepareStructuredSession(deps, request)
   let childId: number
   if (!resume.isResume) {
+    await assertSpawnTargetDirExists(deps, target.nodeId, target.childCwd, request.signal)
     childId = await createChildConversation({
       deps,
       request,
@@ -633,6 +635,66 @@ function resolveSpawnTargetForRequest(options: ResolveSpawnTargetForRequestOptio
   }
   deps.assertNodeAvailable?.(nodeId)
   return { nodeId, childCwd }
+}
+
+/**
+ * Verify target `(nodeId, cwd)` exists and is a directory before creating a new child conversation.
+ * Uses `envFabric.envFor` when available (local or remote), falling back to Node `fs.stat` on `'local'`
+ * when `envFabric` is absent; never falls back across nodes or silently passes on failure.
+ */
+async function assertSpawnTargetDirExists(
+  deps: NativeSpawnDeps,
+  nodeId: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) {
+    throw new HelmxError('aborted', 'Spawn request aborted before cwd verification', 499, { nodeId })
+  }
+  if (typeof deps.envFabric?.envFor === 'function') {
+    const probeCtx = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT)
+    await assertDirectoryOnEnv(deps.envFabric.envFor(nodeId, cwd), nodeId, cwd, probeCtx, {
+      redact: deps.redact,
+    })
+    return
+  }
+  if (nodeId !== 'local') {
+    throw new HelmxError(
+      'node_offline',
+      `Target node '${nodeId}' cannot verify working directory '${deps.redact(cwd)}' without envFabric; refusing unverified spawn`,
+      409,
+      { nodeId },
+    )
+  }
+  try {
+    const stats = await stat(cwd)
+    if (!stats.isDirectory()) {
+      throw cwdNotFoundError(nodeId, cwd, {
+        reason: 'path exists but is not a directory',
+        redact: deps.redact,
+      })
+    }
+  } catch (error) {
+    if (error instanceof HelmxError) throw error
+    const err = error as NodeJS.ErrnoException
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+      throw cwdNotFoundError(nodeId, cwd, { reason: err.code, redact: deps.redact })
+    }
+    if (err.code === 'EACCES' || err.code === 'EPERM') {
+      throw new HelmxError(
+        'permission_denied',
+        `Permission denied checking working directory '${deps.redact(cwd)}' on node '${nodeId}': ${deps.redact(err.message)}`,
+        403,
+        { nodeId, cwd: deps.redact(cwd) },
+      )
+    }
+    throw new HelmxError(
+      'cwd_check_failed',
+      `Failed to verify working directory '${deps.redact(cwd)}' on node '${nodeId}': ${deps.redact(err.message ?? String(error))}`,
+      502,
+      { nodeId, cwd: deps.redact(cwd) },
+    )
+  }
 }
 
 /** Initialize structured-output session slot (plain-text spawn when schema is omitted). */

@@ -224,6 +224,8 @@ test('fork：从既有条目或省略 entryId 干净锚点分叉（继承父链/
       const details = err.details as { conversationId: number; entryId: number }
       assert.equal(details.conversationId, emptyConv.id)
       assert.equal(details.entryId, 99999)
+      assert.ok(err.message.includes('omit entryId'), `missing omit guidance: ${err.message}`)
+      assert.ok(err.message.includes('core:conversations.get'), `missing core:conversations.get hint: ${err.message}`)
       return true
     },
   )

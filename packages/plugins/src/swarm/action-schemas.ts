@@ -48,7 +48,11 @@ export const dispatchInputSchema = S.obj(
       "Workspace isolation (default 'inherit'). Use 'worktree' for code-editing or integration workers so builtin:worktree allocates a managed worktree, injects <worktree_context>, attaches a hold, and populates worktreeSnapshot—never pre-create a manual git worktree via cwd",
     ),
     forkFrom: S.str({ minLength: 1, maxLength: 32, description: "Optional fork source: 'coordinator' or an existing member name" }),
-    forkEntryId: S.int(1),
+    forkEntryId: {
+      ...S.int(1),
+      description:
+        'Optional entry id in forkFrom to fork from (omit to fork from the latest clean anchor; when specified, pass an integer entry id returned by core:conversations.get)',
+    },
     model: S.str({
       minLength: 1,
       maxLength: 200,
@@ -66,7 +70,7 @@ export const dispatchInputSchema = S.obj(
       maxLength: 128,
       pattern: NODE_ID_PATTERN,
       description:
-        'Optional target compute node ID (overrides Profile/coordinator node; explicit "local" switches back to the Hub host; requires cwd or a compatible Profile cwd on remote nodes)',
+        'Optional target compute node ID (omit to inherit current/Profile/coordinator node; explicit "local" refers to the Hub process host, not the Docker host if Hub runs in a container; requires cwd or a compatible Profile cwd on remote nodes)',
     }),
     cwd: S.str({
       minLength: 1,

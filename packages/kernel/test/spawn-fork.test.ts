@@ -344,6 +344,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     const parentDir = join(dir, 'parent-cwd')
     const explicitDir = join(dir, 'explicit-cwd')
     const crossDir = join(dir, 'cross-cwd')
+    for (const d of [profileDir, parentDir, explicitDir, crossDir]) mkdirSync(d, { recursive: true })
 
     const { models, faux } = makeFauxModels({
       models: [
@@ -460,6 +461,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
   it('per-model thinking defaults: explicit effort outranks them; fork model switches drop the parent override', { timeout: 60_000 }, async () => {
     const dir = join(tmpRoot, 'per-model-thinking')
     const parentDir = join(dir, 'parent-cwd')
+    mkdirSync(parentDir, { recursive: true })
     const { models, faux } = makeFauxModels({
       models: [
         { id: 'faux-default', reasoning: true },

@@ -1,4 +1,5 @@
-import { HelmxError, assertProfileId, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
+import { HelmxError, assertDirectoryOnEnv, assertProfileId, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
 import type { AcquireWorktreeResult } from '../contracts.js'
 import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recentEntrySummaries } from '../entry-text.js'
 import {
@@ -223,6 +224,13 @@ export function createWorkerHandlers(
         if (finalNodeId !== 'local' && !ctx.host.nodeIpc.isOnline(finalNodeId)) {
           throw swarmError('node_offline', `目标节点 '${finalNodeId}' 离线或未注册，无法派工`, 409, { nodeId: finalNodeId })
         }
+        await assertDirectoryOnEnv(
+          ctx.host.executionEnv(finalNodeId, finalCwd),
+          finalNodeId,
+          finalCwd,
+          signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT),
+          ...(typeof ctx.host.redact === 'function' ? [{ redact: (text: string) => ctx.host.redact(text) }] : []),
+        )
 
         const workerTitle = (input.title?.trim() || `[${admission.groupTitle}] @${memberName}`).slice(0, 80)
         const effectiveModel = model

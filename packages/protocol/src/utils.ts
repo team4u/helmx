@@ -106,6 +106,14 @@ export function isValidProfileId(id: string): boolean {
 /** Assert a Profile ID per {@link isValidProfileId}; throws `400 validation_error`. Existence is the caller's concern. */
 export function assertProfileId(id: string): void {
   if (!isValidProfileId(id)) {
+    if (parseModelTierRef(id) !== undefined) {
+      throw new HelmxError(
+        'validation_error',
+        `invalid profile id '${id}': 'tier/<id>' is a model tier, not a Profile ID; pass '${id}' via the 'model' parameter instead`,
+        400,
+        { profileId: id },
+      )
+    }
     throw new HelmxError('validation_error', `illegal profile id: ${id} (only allows a-z 0-9 and hyphen)`, 400, {
       profileId: id,
     })
@@ -165,4 +173,119 @@ export function assertAgentTypeSyntax(agentType: unknown): void {
   if (error !== undefined) {
     throw new HelmxError('validation_error', error, 400, { agentType })
   }
+}
+
+/** Canonical diagnostic suffix explaining `'local'` node resolution in container deployments. */
+export const LOCAL_NODE_HOST_HINT = '"local" refers to the Hub process host (not the Docker host if Hub runs in a container)'
+
+/** Build a `400 cwd_not_found` error with honest node/host diagnostics (zero silent fallback). */
+export function cwdNotFoundError(
+  nodeId: string,
+  cwd: string,
+  options?: { readonly reason?: string; readonly detailField?: 'cwd' | 'sourceCwd'; readonly redact?: (text: string) => string },
+): HelmxError {
+  const safeCwd = options?.redact ? options.redact(cwd) : cwd
+  const detailField = options?.detailField ?? 'cwd'
+  const reasonSuffix = options?.reason ? ` (${options.reason})` : ''
+  const hostHint = nodeId === 'local' ? ` — ${LOCAL_NODE_HOST_HINT}` : ''
+  return new HelmxError(
+    'cwd_not_found',
+    `Working directory '${safeCwd}' does not exist or is not a directory on node '${nodeId}'${reasonSuffix}${hostHint}`,
+    400,
+    { nodeId, [detailField]: safeCwd },
+  )
+}
+
+/** Structural subset of pi-durable's `ExecutionEnv` needed to verify target working directories cleanly without heavy deps. */
+export interface DirectoryProbeEnv<TContext> {
+  fileInfo(
+    path: string,
+    context: TContext,
+  ): Promise<
+    | { readonly ok: true; readonly value: { readonly kind: string } }
+    | { readonly ok: false; readonly error: { readonly code?: string; readonly message?: string } }
+  >
+  canonicalPath?(
+    path: string,
+    context: TContext,
+  ): Promise<
+    | { readonly ok: true; readonly value: string }
+    | { readonly ok: false; readonly error: { readonly code?: string; readonly message?: string } }
+  >
+}
+
+function throwMappedProbeFailure(
+  nodeId: string,
+  rawCwd: string,
+  error: { readonly code?: string; readonly message?: string },
+  options?: { readonly detailField?: 'cwd' | 'sourceCwd'; readonly redact?: (text: string) => string },
+): never {
+  const redact = options?.redact ?? ((text: string) => text)
+  const safeCwd = redact(rawCwd)
+  const safeMsg = redact(error.message ?? '')
+  const detailField = options?.detailField ?? 'cwd'
+  if (error.code === 'not_found' || error.code === 'not_directory') {
+    throw cwdNotFoundError(nodeId, safeCwd, {
+      ...(safeMsg ? { reason: safeMsg } : {}),
+      detailField,
+    })
+  }
+  if (error.code === 'permission_denied') {
+    throw new HelmxError(
+      'permission_denied',
+      `Permission denied checking working directory '${safeCwd}' on node '${nodeId}'${safeMsg ? `: ${safeMsg}` : ''}`,
+      403,
+      { nodeId, [detailField]: safeCwd },
+    )
+  }
+  if (error.code === 'aborted') {
+    throw new HelmxError('aborted', safeMsg || 'Working directory check aborted', 499, { nodeId })
+  }
+  throw new HelmxError(
+    'cwd_check_failed',
+    `Failed to verify working directory '${safeCwd}' on node '${nodeId}'${safeMsg ? `: ${safeMsg}` : ''}`,
+    502,
+    { nodeId, [detailField]: safeCwd, ...(error.code ? { code: error.code } : {}) },
+  )
+}
+
+/**
+ * Verify that `cwd` exists and resolves to a directory on `env` (`ExecutionEnv` compatible).
+ * Resolves leaf symlinks via `canonicalPath` + `fileInfo` (at zero extra cost for normal directories),
+ * maps missing/non-directory results to `400 cwd_not_found`, and propagates permission/offline/transport
+ * failures explicitly without falling back.
+ */
+export async function assertDirectoryOnEnv<TContext>(
+  env: DirectoryProbeEnv<TContext>,
+  nodeId: string,
+  cwd: string,
+  context: TContext,
+  options?: { readonly detailField?: 'cwd' | 'sourceCwd'; readonly redact?: (text: string) => string },
+): Promise<void> {
+  const redact = options?.redact ?? ((text: string) => text)
+  const detailField = options?.detailField ?? 'cwd'
+  const info = await env.fileInfo(cwd, context)
+  if (!info.ok) {
+    throwMappedProbeFailure(nodeId, cwd, info.error, options)
+  }
+  if (info.value.kind === 'directory') return
+  if (info.value.kind === 'symlink' && typeof env.canonicalPath === 'function') {
+    const canon = await env.canonicalPath(cwd, context)
+    if (!canon.ok) {
+      throwMappedProbeFailure(nodeId, cwd, canon.error, options)
+    }
+    const targetInfo = await env.fileInfo(canon.value, context)
+    if (!targetInfo.ok) {
+      throwMappedProbeFailure(nodeId, cwd, targetInfo.error, options)
+    }
+    if (targetInfo.value.kind === 'directory') return
+    throw cwdNotFoundError(nodeId, redact(cwd), {
+      reason: `symlink target is ${targetInfo.value.kind}, not a directory`,
+      detailField,
+    })
+  }
+  throw cwdNotFoundError(nodeId, redact(cwd), {
+    reason: `path is ${info.value.kind}, not a directory`,
+    detailField,
+  })
 }

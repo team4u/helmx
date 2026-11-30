@@ -316,10 +316,10 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     replay: 'safe',
     promptGuidelines: [
       'Use subagent for one self-contained delegated subtask (use SubagentWorkflow for fixed multi-step/parallel graphs, or a peer collaboration board when available for open-ended multi-round peer collaboration).',
-      'In human conversations omit background (runs in background and auto-steers results back; never poll/sleep); never pass background: false for isolation: "worktree", gate, or multi-step work.',
+      'Always omit background by default: human conversations auto-run in background and auto-report results (never poll/sleep), while automated/worker conversations auto-run synchronously and multiple parallel calls in one turn already execute concurrently. Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries (never for isolation: "worktree", gate, or multi-step work).',
     ],
     description:
-      'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed multi-step/parallel graphs). Human conversations default to background and auto-steer results back; automated sessions run synchronously (background:true rejected). Concurrent identical calls are rejected (pass distinct label values for parallel probes). See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
+      'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed multi-step/parallel graphs). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true. Concurrent identical calls are rejected (pass distinct label values for parallel probes). See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -335,7 +335,8 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
           minLength: 1,
           maxLength: 128,
           pattern: NODE_ID_PATTERN,
-          description: 'Target compute node ID ("local" for Hub; mutually exclusive with resume)',
+          description:
+            'Optional target compute node ID (omit to inherit current/parent node; "local" refers to the Hub process host, not the Docker host if Hub runs in a container; mutually exclusive with resume)',
         },
         cwd: {
           type: 'string',
@@ -347,7 +348,8 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
         },
         background: {
           type: 'boolean',
-          description: 'Run in background (default true for human, false for automated); reserve false for seconds-long read-only queries',
+          description:
+            'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries',
         },
         isolation: {
           type: 'string',
@@ -732,9 +734,10 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     replay: 'safe',
     promptGuidelines: [
       'Use SubagentWorkflow for fixed multi-step/parallel graphs, shell gates, or replayable scripts (not open-ended peer negotiation); read load_skill({ skillId: "workflow", path: "references/dsl.md" }) before writing non-trivial scripts.',
+      'Omit background by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously and parallel calls in one turn already execute concurrently); never pass background: true, and reserve background: false strictly for seconds-long read-only queries in top-level human conversations.',
     ],
     description:
-      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront. Provide exactly one of script, scriptPath, or name (or only resumeFromRunId to replay). Human conversations default to background and auto-steer results back; automated sessions run synchronously.',
+      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront. Provide exactly one of script, scriptPath, or name (or only resumeFromRunId to replay). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -746,7 +749,8 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
         resumeFromRunId: { type: 'string', description: 'Existing runId to replay from checkpoint' },
         background: {
           type: 'boolean',
-          description: 'Run in background (default true for human, false for automated; omit in human conversations)',
+          description:
+            'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries',
         },
       },
       additionalProperties: false,

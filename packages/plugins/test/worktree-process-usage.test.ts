@@ -171,7 +171,8 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
             assert.equal(typeof hit!.name, 'string', '应含进程名（comm；不读 cmdline/environ）')
             assert.equal(details!.nodeId, 'local')
             assert.equal(details!.path, record.path)
-            assert.ok(!err.message.includes('cmdline'), '错误消息不得携带命令行')
+            assert.ok(err.message.includes(`[cwd:${record.path}]`), `错误消息应含安全占用快照 [cwd:path]：${err.message}`)
+            assert.ok(!err.message.includes('cmdline') && !err.message.includes('argv'), '错误消息不得携带命令行')
             return true
           },
         )
@@ -210,6 +211,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
           const details = err.details as { processes?: Array<{ pid: number; source: string }> }
           const hit = details!.processes!.find((p) => p.pid === process.pid && p.source === 'fd')
           assert.ok(hit, `应命中本进程 fd：${JSON.stringify(details!.processes!.filter((p) => p.pid === process.pid))}`)
+          assert.ok(err.message.includes(`[fd:${held}]`), `错误消息应含 [fd:path] 快照：${err.message}`)
           return true
         },
       )
@@ -490,10 +492,46 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     }
     await assert.rejects(
       () => allocator.cleanup({ worktreeId: record.id, force: true }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'worktree_process_in_use',
+      (err: unknown) => {
+        assert.ok(err instanceof HelmxError && err.code === 'worktree_process_in_use')
+        assert.ok(err.message.includes(`12345`) === false)
+        assert.ok(err.message.includes(`${process.pid}[fd:${record.path}]`), `应含 [source:path]：${err.message}`)
+        return true
+      },
     )
     assert.equal(calls, 1)
     assert.equal(existsSync(record.path), true)
+  })
+
+  it('占用快照错误消息对路径执行 redact 脱敏且绝不附带 cmdline/argv', { timeout: 60_000 }, async () => {
+    const repo = makeGitRepo(join(rootDir, 't-redact', 'repo'))
+    const kvStore = new MemoryKvStore()
+    const secretSeg = 'TOPSECRET_TOKEN_XYZ'
+    const allocator = new WorktreeAllocator({
+      ...localPorts(),
+      redact: (t) => t.replaceAll(secretSeg, '[REDACTED]'),
+      inspectPathUsage: async (_nodeId, path) => ({
+        path,
+        processes: [{ pid: 4321, name: 'holder', source: 'fd', path: `${path}/${secretSeg}.env` }],
+        matchedTotal: 1,
+        processesTruncated: false,
+        complete: true,
+        unobservable: 0,
+        diagnostics: [],
+      }),
+      kv: createMemoryWorktreeKv(kvStore),
+    })
+    const record = await allocator.allocate({ nodeId: 'local', sourceCwd: repo, parentConversationId: 1 })
+    await assert.rejects(
+      () => allocator.cleanup({ worktreeId: record.id, force: true }),
+      (err: unknown) => {
+        assert.ok(err instanceof HelmxError && err.code === 'worktree_process_in_use')
+        assert.equal(err.message.includes(secretSeg), false, '错误消息不得泄露明文 secret 路径片段')
+        assert.ok(err.message.includes(`4321(holder)[fd:${record.path}/[REDACTED].env]`), `应包含安全脱敏快照：${err.message}`)
+        assert.equal(err.message.includes('cmdline') || err.message.includes('argv'), false)
+        return true
+      },
+    )
   })
 
   it('fabric 入参校验：相对路径 / NUL 拒绝（validation_error）先于平台能力判定；远程未知节点离线显式 node_offline', { timeout: 60_000 }, async () => {

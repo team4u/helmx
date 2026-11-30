@@ -1492,6 +1492,7 @@ test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight
     peerCwd?: string
     peerProfileId?: string
     resolveImpl?: (input: Record<string, unknown>) => { nodeId: string; sourceCwd: string; parentCwd?: string }
+    executionEnvImpl?: (nodeId: string, cwd: string) => unknown
   } = {}) => {
     const onlineNodes = opts.onlineNodes ?? new Set(['remote-a'])
     const coordProfile = opts.coordProfile ?? { id: 'assistant', restrictToCwd: false }
@@ -1537,6 +1538,12 @@ test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight
         nodeIpc: {
           isOnline: (nodeId: string) => nodeId === 'local' || onlineNodes.has(nodeId),
         },
+        redact: (text: string) => text,
+        executionEnv:
+          opts.executionEnvImpl ??
+          (() => ({
+            fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }),
+          })),
         resolveSpawnTarget: async (input: Record<string, unknown>) => {
           resolveCalls.push(input)
           if (opts.resolveImpl !== undefined) return opts.resolveImpl(input)
@@ -1702,6 +1709,78 @@ test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight
       (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
     )
     assert.equal(h.forkCalls.length, 0)
+  }
+
+  // 7) dispatchWorker preflight checks (nodeId, cwd) exists and is directory BEFORE creating/forking or allocating worktree,
+  //    rejects tier/* in profileId with model guidance, and action-schemas document forkEntryId & nodeId.
+  {
+    const h = buildHarness({
+      onlineNodes: new Set(['remote-a']),
+      executionEnvImpl: () => ({
+        fileInfo: async (path: string) => {
+          if (path === '/missing-local') return { ok: false, error: { code: 'not_found', message: 'ENOENT' } }
+          if (path === '/srv/afile') return { ok: true, value: { kind: 'file' } }
+          if (path === '/srv/denied') return { ok: false, error: { code: 'permission_denied', message: 'EACCES' } }
+          return { ok: true, value: { kind: 'directory' } }
+        },
+      }),
+    })
+
+    await assert.rejects(
+      () =>
+        h.handlers.dispatchWorker(
+          { groupId: 'grp_dyn_1', name: 'wmissing', prompt: 'Missing local', nodeId: 'local', cwd: '/missing-local', isolation: 'worktree' },
+          1,
+        ),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'cwd_not_found' &&
+        err.status === 400 &&
+        err.message.includes('"local" refers to the Hub process host (not the Docker host if Hub runs in a container)') &&
+        (err.details as { nodeId?: string; cwd?: string })?.nodeId === 'local' &&
+        (err.details as { nodeId?: string; cwd?: string })?.cwd === '/missing-local',
+    )
+    await assert.rejects(
+      () =>
+        h.handlers.dispatchWorker(
+          { groupId: 'grp_dyn_1', name: 'wfile', prompt: 'Regular file', nodeId: 'remote-a', cwd: '/srv/afile', forkFrom: 'alpha' },
+          1,
+        ),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'cwd_not_found' &&
+        err.status === 400 &&
+        (err.details as { nodeId?: string; cwd?: string })?.nodeId === 'remote-a',
+    )
+    await assert.rejects(
+      () => h.handlers.dispatchWorker({ groupId: 'grp_dyn_1', name: 'wperm', prompt: 'Denied', nodeId: 'remote-a', cwd: '/srv/denied' }, 1),
+      (err: unknown) => err instanceof HelmxError && err.code === 'permission_denied' && err.status === 403,
+    )
+    assert.equal(h.createCalls.length, 0)
+    assert.equal(h.forkCalls.length, 0)
+    assert.equal(h.acquireCalls.length, 0)
+
+    await assert.rejects(
+      () => h.handlers.dispatchWorker({ groupId: 'grp_dyn_1', name: 'wtier', prompt: 'Tier in profileId', profileId: 'tier/reviewer' }, 1),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'validation_error' &&
+        err.status === 400 &&
+        err.message.includes('tier/reviewer') &&
+        err.message.includes('model'),
+    )
+
+    const props = (dispatchInputSchema as { properties?: Record<string, { description?: string }> }).properties!
+    assert.ok(
+      props['forkEntryId']?.description?.includes('omit') && props['forkEntryId']?.description?.includes('core:conversations.get'),
+      `forkEntryId schema description missing guidance: ${props['forkEntryId']?.description}`,
+    )
+    assert.ok(
+      props['nodeId']?.description?.includes('omit') &&
+        props['nodeId']?.description?.includes('Hub process host') &&
+        props['nodeId']?.description?.includes('Docker host'),
+      `dispatch nodeId schema description missing guidance: ${props['nodeId']?.description}`,
+    )
   }
 })
 
@@ -2910,6 +2989,8 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
       host: {
         profiles: { get: async (id: string) => profiles.get(id) },
         nodeIpc: { isOnline: () => true },
+        redact: (text: string) => text,
+        executionEnv: () => ({ fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }) }),
         resolveSpawnTarget: async () => ({ nodeId: 'local', sourceCwd: '/repo', parentCwd: '/repo' }),
         createConversation: async (init: Record<string, unknown>) => {
           createCalls.push(init)
@@ -3159,6 +3240,8 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
     host: {
       profiles: { get: async () => ({ id: 'assistant', name: 'Assistant' }) },
       nodeIpc: { isOnline: () => true },
+      redact: (text: string) => text,
+      executionEnv: () => ({ fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }) }),
       resolveSpawnTarget: async () => ({ nodeId: 'local', sourceCwd: '/repo', parentCwd: '/repo' }),
       createConversation: async (init: Record<string, unknown>) => {
         const id = nextConvId++

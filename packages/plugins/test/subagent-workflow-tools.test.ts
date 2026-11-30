@@ -136,6 +136,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
       })
 
       const childCwd = join(dir, 'child-work')
+      mkdirSync(childCwd, { recursive: true })
       faux.setResponses([
         fauxAssistantMessage(
           [
@@ -164,9 +165,20 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
       for (const field of ['label', 'agentType', 'nodeId', 'cwd', 'isolation', 'resume', 'model', 'effort', 'fork']) {
         assert.ok(props[field], `subagent 声明应含 ${field}`)
       }
-      const nodeIdSchema = props['nodeId'] as { type?: string; pattern?: string }
+      const nodeIdSchema = props['nodeId'] as { type?: string; pattern?: string; description?: string }
       assert.equal(nodeIdSchema.type, 'string')
       assert.equal(nodeIdSchema.pattern, NODE_ID_PATTERN, 'nodeId 声明应复用协议权威 NODE_ID_PATTERN')
+      assert.ok(
+        nodeIdSchema.description?.includes('omit') &&
+          nodeIdSchema.description?.includes('Hub process host') &&
+          nodeIdSchema.description?.includes('Docker host'),
+        `nodeId 声明应明确继承语义与 Docker 宿主机提示：${nodeIdSchema.description}`,
+      )
+      const bgSchema = props['background'] as { type?: string; description?: string }
+      assert.ok(
+        bgSchema.description?.includes('Omit by default') && bgSchema.description?.includes('Never pass background: true'),
+        `background 声明应紧缩指引：${bgSchema.description}`,
+      )
       const isolationSchema = props['isolation'] as { enum?: unknown[] }
       assert.deepEqual(isolationSchema.enum, ['worktree'], 'isolation 声明应仅允许 worktree')
       const modelSchema = props['model'] as { description?: string }
@@ -1085,6 +1097,16 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     const wfTool = tools.get('SubagentWorkflow')!
     assert.ok(wfTool.structuredOutputSchema, '应声明 structuredOutputSchema')
     assert.ok(wfTool.presentationMetaSchema, '应声明 presentationMetaSchema')
+    const wfProps = (wfTool.inputSchema as { properties?: Record<string, { description?: string }> }).properties!
+    assert.ok(
+      wfProps['background']?.description?.includes('Omit by default') &&
+        wfProps['background']?.description?.includes('Never pass background: true'),
+      `SubagentWorkflow.background 描述应紧缩：${wfProps['background']?.description}`,
+    )
+    assert.ok(
+      (wfTool.promptGuidelines ?? []).some((g) => g.includes('Omit background by default') && g.includes('never pass background: true')),
+      'SubagentWorkflow.promptGuidelines 应含 background 省略/并行引导',
+    )
 
     // 1) 同步终态（含 60KB summary）
     const settled = (await wfTool.execute(

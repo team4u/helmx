@@ -18,8 +18,11 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { HelmxError } from '@helmx/protocol'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { runNativeSpawn, type NativeSpawnDeps } from '../src/runtime/spawn.js'
@@ -36,19 +39,26 @@ interface SpawnEnv {
   harness: Harness
   deps: NativeSpawnDeps
   faux: FauxHandle
+  defaultCwd: string
+  dataDir: string
   mirrors: Map<number, { profileId: string; cwd: string; nodeId?: string; model: string }>
   updates: Array<{ id: number; patch: Record<string, unknown> }>
   close(): Promise<void>
 }
 
-/** Builds an envFabric stub: remote comes from registry; local can inject Hub platform fact. */
-function platformHostOf(platforms: Record<string, string>, hubPlatform?: string): TrustedPlatformHost {
+/** Builds an envFabric stub: remote comes from registry; local can inject Hub platform fact and optional envFor probe. */
+function platformHostOf(
+  platforms: Record<string, string>,
+  hubPlatform?: string,
+  envFor?: (nodeId: string, cwd: string) => unknown,
+): TrustedPlatformHost & { envFor?: (nodeId: string, cwd: string) => unknown } {
   return {
     registry: {
       get: (nodeId: string): { platform: string } | undefined =>
         platforms[nodeId] !== undefined ? { platform: platforms[nodeId] } : undefined,
     },
     hubPlatform: () => hubPlatform,
+    ...(envFor !== undefined ? { envFor } : {}),
   }
 }
 
@@ -56,6 +66,8 @@ async function openSpawnEnv(options: {
   platforms?: Record<string, string>
   hubPlatform?: string
   profiles?: Record<string, { cwd?: string; nodeId?: string }>
+  remoteDirs?: ReadonlySet<string>
+  envFor?: (nodeId: string, cwd: string) => unknown
 } = {}): Promise<SpawnEnv> {
   const { models, faux } = makeFauxModels()
   const storage = new MemoryStorage()
@@ -72,15 +84,31 @@ async function openSpawnEnv(options: {
   const lastTexts = new Map<number, string>()
   const observers = new Map<number, () => void>()
   const dataDir = await makeTempDir('helmx-spawn-cwd-')
+  const defaultCwd = join(dataDir, 'default-cwd')
+  mkdirSync(defaultCwd, { recursive: true })
+
+  const envFor =
+    options.envFor ??
+    (options.remoteDirs !== undefined
+      ? (nodeId: string, cwd: string) =>
+          nodeId === 'local'
+            ? new NodeExecutionEnv({ cwd })
+            : {
+                fileInfo: async (path: string) =>
+                  options.remoteDirs!.has(path)
+                    ? { ok: true as const, value: { kind: 'directory' } }
+                    : { ok: false as const, error: { code: 'not_found', message: `ENOENT: ${path}` } },
+              }
+      : undefined)
 
   const deps: NativeSpawnDeps = {
     dataDir,
-    defaultCwd: '/tmp/helmx-spawn-default',
+    defaultCwd,
     hubUrl: 'http://127.0.0.1:3200',
     redact: (t) => stash.redact(t),
     artifacts: new ArtifactService(dataDir, { get: () => undefined, list: () => [], put: () => {}, deleteByConversation: () => {} } as never),
     // Construct platform fact stub (remote registry; local injects Hub platform explicitly).
-    envFabric: platformHostOf(options.platforms ?? {}, options.hubPlatform) as unknown as EnvFabric,
+    envFabric: platformHostOf(options.platforms ?? {}, options.hubPlatform, envFor) as unknown as EnvFabric,
     harness,
     getLastAssistantText: (id) => lastTexts.get(id),
     resolveModel: () => ({ provider: 'faux', modelId: 'faux-1' }),
@@ -161,6 +189,8 @@ async function openSpawnEnv(options: {
     harness,
     deps,
     faux,
+    defaultCwd,
+    dataDir,
     mirrors,
     updates,
     async close() {
@@ -175,26 +205,32 @@ async function openSpawnEnv(options: {
 test('fresh spawn: cwd is normalized identically across SDK create, mirror, and onResolved (local platform)', { timeout: 60_000 }, async () => {
   const env = await openSpawnEnv({ hubPlatform: 'linux' })
   try {
+    const wtRoot = join(env.defaultCwd, 'wt/a/c')
+    mkdirSync(wtRoot, { recursive: true })
     env.faux.setResponses([fauxAssistantMessage('ok')])
     let resolved: { effectiveCwd?: string } | undefined
     await runNativeSpawn(env.deps, {
       parentConversationId: 1,
       prompt: 'dry',
-      cwd: '/tmp/helmx/wt/a/./b/../c',
+      cwd: `${env.defaultCwd}/wt/a/./b/../c`,
       onResolved: (info: unknown) => {
         resolved = info as { effectiveCwd?: string }
       },
     } as never)
-    assert.equal(resolved?.effectiveCwd, '/tmp/helmx/wt/a/c', 'onResolved returns canonical cwd once POSIX Hub platform is injected')
+    assert.equal(resolved?.effectiveCwd, wtRoot, 'onResolved returns canonical cwd once POSIX Hub platform is injected')
     const mirror = [...env.mirrors.values()].at(-1)!
-    assert.equal(mirror.cwd, '/tmp/helmx/wt/a/c', 'child conversation mirror stores canonical cwd')
+    assert.equal(mirror.cwd, wtRoot, 'child conversation mirror stores canonical cwd')
   } finally {
     await env.close()
   }
 })
 
 test('fresh spawn: remote win32 node (registered platform injected) -- deterministic WSL path conversion', { timeout: 60_000 }, async () => {
-  const env = await openSpawnEnv({ platforms: { 'win-build': 'win32' }, profiles: { assistant: { nodeId: 'win-build' } } })
+  const env = await openSpawnEnv({
+    platforms: { 'win-build': 'win32' },
+    profiles: { assistant: { nodeId: 'win-build' } },
+    remoteDirs: new Set(['C:\\repo\\helmx']),
+  })
   try {
     env.faux.setResponses([fauxAssistantMessage('ok')])
     let resolved: { nodeId?: string; effectiveCwd?: string } | undefined
@@ -230,7 +266,10 @@ test('fresh spawn: unmappable POSIX cwd on remote win32 node fails explicitly wi
 })
 
 test('fresh spawn: remote node with unknown platform -- passes cwd through unmodified (never guesses platform)', { timeout: 60_000 }, async () => {
-  const env = await openSpawnEnv({ profiles: { assistant: { nodeId: 'mystery-node' } } })
+  const env = await openSpawnEnv({
+    profiles: { assistant: { nodeId: 'mystery-node' } },
+    remoteDirs: new Set(['/home/build']),
+  })
   try {
     env.faux.setResponses([fauxAssistantMessage('ok')])
     await runNativeSpawn(env.deps, { parentConversationId: 1, prompt: 'dry', cwd: '/home/build' } as never)
@@ -270,7 +309,7 @@ test('resume: preserves original conversation cwd by default (no recompute, no u
     const second = await runNativeSpawn(env.deps, { parentConversationId: 1, prompt: 'resume', resume: String(childId) } as never)
     assert.equal(second, 'second')
     assert.equal(env.updates.length, 0, 'default resume triggers no config update (cwd semantics unchanged)')
-    assert.equal(env.mirrors.get(childId)!.cwd, '/tmp/helmx-spawn-default', 'default keeps original conversation cwd')
+    assert.equal(env.mirrors.get(childId)!.cwd, env.defaultCwd, 'default keeps original conversation cwd')
   } finally {
     await env.close()
   }
@@ -547,6 +586,7 @@ test('runNativeSpawn: dynamic nodeId override, explicit local fallback, remote m
   const env = await openSpawnEnv({
     hubPlatform: 'linux',
     platforms: { 'win-build': 'win32' },
+    remoteDirs: new Set(['C:\\work\\proj', 'C:\\prof-dir']),
     profiles: {
       assistant: {},
       'remote-win': { nodeId: 'win-build', cwd: 'C:\\prof-dir' },
@@ -584,7 +624,7 @@ test('runNativeSpawn: dynamic nodeId override, explicit local fallback, remote m
       },
     })
     assert.equal(resolvedLocal?.nodeId, 'local')
-    assert.equal(resolvedLocal?.effectiveCwd, '/tmp/helmx-spawn-default')
+    assert.equal(resolvedLocal?.effectiveCwd, env.defaultCwd)
 
     // 3. Remote nodeId without cwd rejects 400 validation_error without creating a conversation.
     const countBefore = env.mirrors.size
@@ -772,4 +812,84 @@ test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd aga
     await unrestricted({ parentConversationId: 1, requestNodeId: 'local', fork: true }),
     { nodeId: 'local', sourceCwd: '/tmp/helmx-fallback', parentCwd: '/srv/parent' },
   )
+})
+
+test('runNativeSpawn: validates target (nodeId, cwd) directory existence before child creation (missing/file/symlink/remote/permission)', { timeout: 60_000 }, async () => {
+  // 1) Local path without envFabric.envFor: uses node:fs/promises stat (missing/file -> 400 cwd_not_found + Hub/Docker hint; symlink-to-dir passes).
+  const localEnv = await openSpawnEnv({ hubPlatform: 'linux' })
+  try {
+    const realDir = join(localEnv.dataDir, 'real-ws')
+    const linkDir = join(localEnv.dataDir, 'link-ws')
+    const filePath = join(localEnv.dataDir, 'not-a-dir.txt')
+    const linkFile = join(localEnv.dataDir, 'link-file')
+    const missingDir = join(localEnv.dataDir, 'missing-ws')
+    mkdirSync(realDir, { recursive: true })
+    writeFileSync(filePath, 'hello')
+    symlinkSync(realDir, linkDir)
+    symlinkSync(filePath, linkFile)
+
+    for (const badCwd of [missingDir, filePath, linkFile]) {
+      await assert.rejects(
+        runNativeSpawn(localEnv.deps, { parentConversationId: 1, prompt: 'nope', cwd: badCwd }),
+        (err: unknown) =>
+          err instanceof HelmxError &&
+          err.code === 'cwd_not_found' &&
+          err.status === 400 &&
+          err.message.includes('"local" refers to the Hub process host (not the Docker host if Hub runs in a container)') &&
+          (err.details as { nodeId?: string; cwd?: string })?.nodeId === 'local' &&
+          (err.details as { nodeId?: string; cwd?: string })?.cwd === badCwd,
+      )
+    }
+    assert.equal(localEnv.mirrors.size, 0, 'cwd_not_found must abort before child creation')
+
+    localEnv.faux.setResponses([fauxAssistantMessage('symlink-ok')])
+    const linkRes = await runNativeSpawn(localEnv.deps, { parentConversationId: 1, prompt: 'ok', cwd: linkDir })
+    assert.equal(linkRes, 'symlink-ok')
+  } finally {
+    await localEnv.close()
+  }
+
+  // 2) With envFabric.envFor: symlink dir resolves via canonicalPath, remote missing -> 400 cwd_not_found, permission_denied -> 403.
+  const remoteEnv = await openSpawnEnv({
+    hubPlatform: 'linux',
+    platforms: { 'gpu-1': 'linux' },
+    envFor: (_nodeId, _cwd) => ({
+      fileInfo: async (path: string) => {
+        if (path === '/srv/link') return { ok: true, value: { kind: 'symlink' } }
+        if (path === '/srv/real') return { ok: true, value: { kind: 'directory' } }
+        if (path === '/srv/denied') return { ok: false, error: { code: 'permission_denied', message: 'EACCES' } }
+        return { ok: false, error: { code: 'not_found', message: 'ENOENT' } }
+      },
+      canonicalPath: async (path: string) =>
+        path === '/srv/link'
+          ? { ok: true, value: '/srv/real' }
+          : { ok: false, error: { code: 'not_found', message: 'ENOENT' } },
+    }),
+  })
+  try {
+    remoteEnv.faux.setResponses([fauxAssistantMessage('remote-link-ok')])
+    assert.equal(
+      await runNativeSpawn(remoteEnv.deps, { parentConversationId: 1, prompt: 'ok', nodeId: 'gpu-1', cwd: '/srv/link' }),
+      'remote-link-ok',
+    )
+    const countAfterOk = remoteEnv.mirrors.size
+
+    await assert.rejects(
+      runNativeSpawn(remoteEnv.deps, { parentConversationId: 1, prompt: 'missing', nodeId: 'gpu-1', cwd: '/srv/missing' }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'cwd_not_found' &&
+        err.status === 400 &&
+        (err.details as { nodeId?: string; cwd?: string })?.nodeId === 'gpu-1' &&
+        (err.details as { nodeId?: string; cwd?: string })?.cwd === '/srv/missing',
+    )
+
+    await assert.rejects(
+      runNativeSpawn(remoteEnv.deps, { parentConversationId: 1, prompt: 'denied', nodeId: 'gpu-1', cwd: '/srv/denied' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'permission_denied' && err.status === 403,
+    )
+    assert.equal(remoteEnv.mirrors.size, countAfterOk)
+  } finally {
+    await remoteEnv.close()
+  }
 })

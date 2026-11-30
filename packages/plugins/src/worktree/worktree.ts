@@ -8,8 +8,10 @@
  * - `inspect` / `verifyForResume` / `cleanup`：转发至子模块并与统一 `WorktreeStore` 共享状态。
  */
 import { randomUUID } from 'node:crypto'
-import { HelmxError, pathRulesForShape, targetPathShape } from '@helmx/protocol'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
+import { HelmxError, assertDirectoryOnEnv, cwdNotFoundError, pathRulesForShape, targetPathShape } from '@helmx/protocol'
 import {
+  dirExistsOnNode,
   gitExec,
   normalizePathValue,
   parseStatusPorcelainV2,
@@ -81,6 +83,20 @@ export class WorktreeAllocator {
       signal,
     )
     if (!rev.ok) {
+      const exists = await dirExistsOnNode(this.deps, nodeId, sourceCwd)
+      if (!exists) {
+        throw cwdNotFoundError(nodeId, sourceCwd, {
+          detailField: 'sourceCwd',
+          ...(this.deps.redact !== undefined ? { redact: this.deps.redact } : {}),
+        })
+      }
+      if (this.deps.executionEnv !== undefined) {
+        const probeCtx = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT)
+        await assertDirectoryOnEnv(this.deps.executionEnv(nodeId, sourceCwd), nodeId, sourceCwd, probeCtx, {
+          detailField: 'sourceCwd',
+          ...(this.deps.redact !== undefined ? { redact: this.deps.redact } : {}),
+        })
+      }
       const firstLine = rev.output.replace(/\r\n/g, '\n').split('\n')[0]?.trim()
       let isBare = firstLine === 'true'
       if (!isBare && !rev.output.toLowerCase().includes('not a git repository')) {
