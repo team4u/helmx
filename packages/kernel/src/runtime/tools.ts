@@ -12,10 +12,10 @@
  *   re-exported from `@helmx/protocol`;
  * - Remote guards (`env_fabric_missing` / `node_offline`): `tools/guards.ts` — fails explicitly when
  *   `EnvFabric` is missing or nodes are offline, never falling back silently to local;
- * - File tools (`read` / `write` / `edit`): `tools/file-ops.ts` + `tools/file-env.ts` —
- *   local (in-process fs) and remote `EnvFabric` paths share one execution-environment adapter and
- *   template; read-modify-write serializes via `env/file-mutation-queue`; edit line-level diffs live
- *   solely in `runtime/tool-edit-diff.ts`;
+ * - File tools (`read` / `write` / `edit`): `tools/file-ops.ts` + `tools/file-env.ts` + `tools/tool-target.ts` —
+ *   local and remote nodes share a single `ExecutionEnv` substrate and template via
+ *   `acquireNodeFileEnv` / `createWritableFileEnv`; read-modify-write serializes via
+ *   `env/file-mutation-queue`; edit line-level diffs live solely in `runtime/tool-edit-diff.ts`;
  * - `register_artifact` / `read_artifact`: `tools/artifact-tools.ts` — real regular-file copy
  *   registration (15 MiB cap, bounded single-fd read, explicit rejection on concurrent mutation) and
  *   paginated spill artifact reading (UTF-8 boundary alignment guarantees progress); `read_artifact`

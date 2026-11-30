@@ -1,18 +1,13 @@
 /**
- * Unified execution environment adapters for `write`/`edit`: local (`node:fs`) and remote (`EnvFabric`)
- * paths share one writable interface and `env/file-mutation-queue` canonical lock semantics.
- * Remote guards (`guards.requireRemoteEnv`) reject missing `EnvFabric` or offline nodes explicitly without
- * silently falling back to Hub's local disk.
+ * Unified execution environment adapter for `write`/`edit`: wraps a single `ExecutionEnv`
+ * (`LocalHostExecutionEnv` for local, `RemoteExecutionEnv` for remote) with `env/file-mutation-queue`
+ * canonical lock semantics, strict UTF-8 snapshot decoding, and pre-write byte verification.
  */
 import type { Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { atomicWriteFile } from '@helmx/env-io'
-import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { targetPathShape, type TargetPlatform } from '@helmx/protocol'
-import { envWithFileMutationQueue, localWithFileMutationQueue } from '../../env/file-mutation-queue.js'
+import { envWithFileMutationQueue } from '../../env/file-mutation-queue.js'
 import { nodePathForShape, resolveTargetPath } from './target-path.js'
-import { requireRemoteEnv, type FileOpAction } from './guards.js'
-import type { HelmxToolDeps } from '../tool-deps.js'
 
 /** Canonical probe result shape (aligned with `ExecutionEnv.canonicalPath` `Result`). */
 type CanonicalProbeResult =
@@ -42,7 +37,7 @@ export interface FileSnapshot {
  * Unified writable execution environment for `write`/`edit`: node-agnostic single template.
  * Unwraps `Result` inside and throws on failure; outer template catches and returns redacted `*_failed` text.
  */
-interface WritableFileEnv {
+export interface WritableFileEnv {
   /** Canonical probe: resolves existing files (and symlinks) to their canonical paths (so symlink writes align with
    *  their target in mutex queues); falls back to lexical absolute path when missing. */
   canonicalProbe(path: string, context: Context): Promise<CanonicalProbeResult>
@@ -58,52 +53,8 @@ interface WritableFileEnv {
   withMutationQueue<T>(path: string, fn: () => Promise<T>, context: Context): Promise<T>
 }
 
-/** Local write/edit implementation: in-process `node:fs` + `@helmx/env-io` atomic replacement; errors propagate as-is. */
-function localWritableEnv(): WritableFileEnv {
-  return {
-    // Use realpath directly for canonicalPath; treat resolution failures (missing/dangling symlink/EACCES)
-    // as missing so real IO errors surface on subsequent mkdir/writeFile.
-    canonicalProbe: async (path, _context): Promise<CanonicalProbeResult> => {
-      try {
-        return { ok: true, value: await realpath(path) }
-      } catch (error) {
-        return {
-          ok: false,
-          error: {
-            code: (error as { code?: string }).code ?? 'not_found',
-            message: String(error),
-          },
-        }
-      }
-    },
-    readFileSnapshot: async (path, _context) => {
-      const buf = await readFile(path)
-      const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
-      return { text: decodeStrictUtf8(bytes, path), bytes }
-    },
-    verifySnapshotUnchanged: async (path, snapshot, _context) => {
-      const latestBuf = await readFile(path)
-      const latest = new Uint8Array(latestBuf.buffer, latestBuf.byteOffset, latestBuf.byteLength)
-      if (snapshot.bytes !== undefined && !bytesEqual(snapshot.bytes, latest)) {
-        throw new Error(`file changed concurrently during edit (${path}); refusing to overwrite external modifications`)
-      }
-    },
-    writeFile: async (path, content, context) => {
-      await atomicWriteFile(path, content, {
-        mode: 'preserve',
-        followSymlinks: true,
-        ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
-      })
-    },
-    ensureDir: async (path, _context) => {
-      await mkdir(path, { recursive: true })
-    },
-    withMutationQueue: (path, fn, context) => localWithFileMutationQueue(path, fn, context.abortSignal),
-  }
-}
-
-/** Remote write/edit implementation: `EnvFabric` RPC; unwraps `Result` and throws on failure. */
-function remoteWritableEnv(env: ExecutionEnv): WritableFileEnv {
+/** Unified `write`/`edit` adapter over `ExecutionEnv`: unwraps `Result` and serializes via `envWithFileMutationQueue`. */
+export function createWritableFileEnv(env: ExecutionEnv): WritableFileEnv {
   return {
     canonicalProbe: (path, context) => env.canonicalPath(path, context),
     readFileSnapshot: async (path, context) => {
@@ -141,21 +92,6 @@ function remoteWritableEnv(env: ExecutionEnv): WritableFileEnv {
     },
     withMutationQueue: (path, fn, context) => envWithFileMutationQueue(env, path, fn, context),
   }
-}
-
-/** Construct `write`/`edit` execution environment: guards remote nodes first (explicit error text), local uses `node:fs`. */
-export function writableEnvFor(
-  deps: HelmxToolDeps,
-  nodeId: string,
-  base: string,
-  action: Extract<FileOpAction, 'write' | 'edit'>,
-): { error: string } | { env: WritableFileEnv } {
-  if (nodeId !== 'local') {
-    const remote = requireRemoteEnv(deps.envFabric, nodeId, base, action)
-    if ('error' in remote) return { error: remote.error }
-    return { env: remoteWritableEnv(remote.env) }
-  }
-  return { env: localWritableEnv() }
 }
 
 /**

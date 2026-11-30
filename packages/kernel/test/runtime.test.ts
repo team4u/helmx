@@ -711,4 +711,43 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
       await cleanupDir(dir)
     }
   })
+
+  it('offline remote node conversation: pure Hub tools (read_artifact) succeed while node-bound tools (read) reject with node_offline', { timeout: 60_000 }, async () => {
+    const dir = await makeTempDir('helmx-runtime-offline-hub-tools-')
+    const kernel = await openRuntime(dir)
+    try {
+      const conv = await kernel.conversations.createConversation({
+        nodeId: 'offline-worker',
+        cwd: '/remote/proj',
+      })
+      const art = await kernel.artifacts.writeUploaded(conv.id, {
+        name: 'notes.txt',
+        mimeType: 'text/plain',
+        bytes: Buffer.from('hub-artifact-ok', 'utf8'),
+      })
+      kernel.__faux.setResponses([
+        fauxAssistantMessage([fauxToolCall('read_artifact', { id: art.id }, { id: 'tc-art' })], { stopReason: 'toolUse' }),
+        fauxAssistantMessage([fauxToolCall('read', { path: 'remote.txt' }, { id: 'tc-read' })], { stopReason: 'toolUse' }),
+        fauxAssistantMessage('completed despite offline node'),
+      ])
+      await kernel.conversations.submitInput(conv.id, 'check artifact then remote file')
+      await kernel.conversations.waitForIdle(conv.id)
+
+      const detail = await kernel.conversations.getConversationDetail(conv.id)
+      const toolMsgs = detail.entries
+        .filter((e) => e.kind === 'pi.tool-result')
+        .flatMap((e) => (e.model ?? []) as Array<Record<string, unknown>>)
+      const artMsg = toolMsgs.find((m) => m['toolName'] === 'read_artifact')
+      const readMsg = toolMsgs.find((m) => m['toolName'] === 'read')
+      assert.ok(artMsg, 'read_artifact tool result should be recorded')
+      assert.equal(artMsg!['isError'], false, 'pure Hub tool must succeed even when bound node is offline')
+      assert.ok(JSON.stringify(artMsg!['content']).includes('hub-artifact-ok'))
+      assert.ok(readMsg, 'read tool result should be recorded')
+      assert.equal(readMsg!['isError'], true, 'node-bound tool must still fail explicitly when node is offline')
+      assert.ok(JSON.stringify(readMsg!['content']).includes('node_offline'))
+    } finally {
+      await kernel.close()
+      await cleanupDir(dir)
+    }
+  })
 })

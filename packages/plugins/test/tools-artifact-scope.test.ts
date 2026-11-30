@@ -456,6 +456,29 @@ describe('register_artifact：local 真实字节登记', { timeout: 60_000 }, ()
       await real.close()
     }
   })
+
+  it('local 节点优先走注入的 ExecutionEnv（与远端同轨，绝不绕过 env 直读本机磁盘）', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'ra-local-env-injection')
+    mkdirSync(dir, { recursive: true })
+    // 真实磁盘放一份不同内容：若绕过 ExecutionEnv 会错读这份本地内容
+    writeFileSync(join(dir, 'via-env.bin'), Buffer.from('DISK-BYPASS'))
+    const viaEnvBytes = Buffer.from('FROM-INJECTED-ENV')
+    const targetPath = join(dir, 'via-env.bin')
+    const { env, calls } = makeRemoteFileEnv({
+      canonical: { [targetPath]: targetPath },
+      files: new Map([[targetPath, { kind: 'file', size: viaEnvBytes.byteLength, bytes: viaEnvBytes }]]),
+    })
+    const deps = await makeDeps(join(dir, 'deps'))
+    const baseApi = makeApi(dir, 1) as unknown as Record<string, unknown>
+    const api = { ...baseApi, env } as never
+    const result = await createRegisterArtifactTool(deps).execute({ path: 'via-env.bin' }, api, BACKGROUND_CONTEXT)
+    assert.equal(!!result.isError, false)
+    assert.ok(calls.includes(`openBinaryReader:${targetPath}`), 'local 必须通过 ExecutionEnv.openBinaryReader 读取')
+    const structured = result.structuredOutput as { artifactId: string; nodeId: string }
+    assert.equal(structured.nodeId, 'local')
+    const stored = Buffer.from(await deps.artifacts.readBuffer(structured.artifactId))
+    assert.deepEqual([...stored], [...viaEnvBytes], '应登记注入 ExecutionEnv 的字节而非磁盘旁路')
+  })
 })
 
 /** 包装真实 FileHandle：限制每次 read 最多 maxPerRead 字节（验证短读循环）；

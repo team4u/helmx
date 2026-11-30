@@ -3,12 +3,10 @@
  *
  * `register_artifact`: copies real regular files from the conversation's target node into the current
  * conversation's artifacts (written via `artifacts.writeUploaded` under Hub `dataDir` for Web preview/download),
- * preserving binary bytes up to a 15 MiB cap. Honesty contract: remote paths run via `EnvFabric`
- * `canonicalPath` / `fileInfo` preflight + `openBinaryReader` bounded same-fd reads; offline nodes or missing
- * `EnvFabric` fail explicitly (`guards.ts`), never falling back to Hub disk or unbounded `readBinaryFile`
- * buffering; regular files only (`stat` preflight + `O_NONBLOCK` when supported to close `stat -> open` races +
- * authoritative `fstat` on the same fd); local uses bounded loops to EOF (`readArtifactBytesFromHandle`).
- * Size/mutation messages are defined once and shared across preflight, post-open, and post-read without drift.
+ * preserving binary bytes up to a 15 MiB cap. All node file access goes through a single `ExecutionEnv` path
+ * (`canonicalPath` / `fileInfo` preflight + `openBinaryReader({ noFollow: true })` bounded same-fd reads);
+ * offline nodes or missing `EnvFabric` fail explicitly (`guards.ts`), never falling back to Hub disk or
+ * unbounded `readBinaryFile` buffering; size/mutation checks reject `artifact_too_large` and `file_changed`.
  *
  * `read_artifact`: paginated reads (`<= 32 KiB`, default 16 KiB, guaranteed forward progress on UTF-8 boundaries)
  * and bounded literal substring search (`query`) of text artifacts; restricted to artifacts readable by the
@@ -20,17 +18,14 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable'
-import type { BinaryReader } from '@earendil-works/pi-durable/env'
+import type { BinaryReader, ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { bool, int, obj, opt, str } from '@earendil-works/pi-schema'
 import type { JsonSchema } from '@helmx/protocol'
 import { constants as fsConstants } from 'node:fs'
-import { open, stat } from 'node:fs/promises'
 import { BINARY_MIME, MAX_ARTIFACT_BYTES, detectWorkspaceFileMime, isTextMime } from '../../services/index.js'
 import { FileNotFoundError } from '../../services/index.js'
-import { cwdScopeViolationText } from './cwd-scope.js'
 import { resolveTargetPath } from './target-path.js'
-import { resolveToolTarget } from './tool-target.js'
-import { requireRemoteEnv } from './guards.js'
+import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget } from './tool-target.js'
 import { basenameForShape } from './file-env.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 
@@ -135,38 +130,30 @@ type ArtifactSourceRead =
   | { ok: true; bytes: Uint8Array; sourcePath: string }
   | { ok: false; error: ToolExecutionResult }
 
-/** Classify a local `stat` result for `register_artifact`: directory / special file / over-cap rejections. */
-function localStatRejection(
-  displayPath: string,
-  info: { isDirectory(): boolean; isFile(): boolean; size: number },
-  notOrdinaryFileText: string,
-  redact: (value: string) => string,
-): ToolExecutionResult | undefined {
-  if (info.isDirectory()) return registerFailure(registerIsDirectoryText(displayPath), redact)
-  if (!info.isFile()) return registerFailure(`register_failed: ${notOrdinaryFileText}`, redact)
-  if (info.size > MAX_ARTIFACT_BYTES) return registerFailure(artifactTooLargeText(displayPath, info.size), redact)
-  return undefined
-}
-
-/**
- * Remote source read: requires EnvFabric (explicit failure on missing/offline; never falls back locally).
- * Transport-level failures throw to the tool's catch-all (`register_failed`); shape/size/mutation rejections return.
- */
-async function readRemoteArtifactSource(
-  deps: HelmxToolDeps,
-  context: Context,
-  target: { nodeId: string; base: string },
+/** Unified `ExecutionEnv` source read (local and remote share the exact same preflight + bounded same-fd read). */
+async function readArtifactSourceFromEnv(
+  env: ExecutionEnv,
   request: ArtifactSourceRequest,
+  preferCanonicalDisplayPath: boolean,
+  context: Context,
 ): Promise<ArtifactSourceRead> {
-  const remote = requireRemoteEnv(deps.envFabric, target.nodeId, target.base, 'read')
-  if ('error' in remote) return { ok: false, error: registerFailure(remote.error, request.redact) }
-  const env = remote.env
   // Resolve symlinks via `canonicalPath` first (consistent with `read`): `fileInfo` uses `lstat` semantics.
   const targetRealR = await env.canonicalPath(request.lexicalAbs, context)
   if (!targetRealR.ok) throw new Error(targetRealR.error.message)
-  const sourcePath = targetRealR.value
-  const infoR = await env.fileInfo(sourcePath, context)
-  if (!infoR.ok) throw new Error(infoR.error.message)
+  const canonicalPath = targetRealR.value
+  const infoR = await env.fileInfo(canonicalPath, context)
+  if (!infoR.ok) {
+    if (infoR.error.code === 'invalid') {
+      return {
+        ok: false,
+        error: registerFailure(
+          `register_failed: ${request.displayPath} is not ordinary file (${infoR.error.message})`,
+          request.redact,
+        ),
+      }
+    }
+    throw new Error(infoR.error.message)
+  }
   const info = infoR.value
   if (info.kind === 'directory') {
     return { ok: false, error: registerFailure(registerIsDirectoryText(request.displayPath), request.redact) }
@@ -183,21 +170,32 @@ async function readRemoteArtifactSource(
   if (info.size > MAX_ARTIFACT_BYTES) {
     return { ok: false, error: registerFailure(artifactTooLargeText(request.displayPath, info.size), request.redact) }
   }
-  // Bounded binary read: `openBinaryReader` performs positional reads on one fd (daemon uses
-  // `O_NONBLOCK` + `fstat` to reject special files), avoiding unbounded `readBinaryFile` full-file buffering
-  // that would buffer gigabytes before rejecting. Open failures fail loudly with no fallback.
-  const readerR = await env.openBinaryReader(sourcePath, { noFollow: true }, context)
-  if (!readerR.ok) throw new Error(readerR.error.message)
+  // Bounded binary read: `openBinaryReader` performs positional reads on one fd (using `O_NONBLOCK` +
+  // `O_NOFOLLOW` + `fstat` to reject special files and symlink swaps), avoiding unbounded `readBinaryFile` buffering.
+  const readerR = await env.openBinaryReader(canonicalPath, { noFollow: true }, context)
+  if (!readerR.ok) {
+    if (readerR.error.code === 'invalid') {
+      return {
+        ok: false,
+        error: registerFailure(
+          `register_failed: ${request.displayPath} is not ordinary file (${readerR.error.message})`,
+          request.redact,
+        ),
+      }
+    }
+    throw new Error(readerR.error.message)
+  }
+  const sourcePath = preferCanonicalDisplayPath ? canonicalPath : request.lexicalAbs
   try {
-    return await readThroughRemoteReader(readerR.value, request, sourcePath, context)
+    return await readThroughBinaryReader(readerR.value, request, sourcePath, context)
   } finally {
-    // Release remote handle on cancel/error too (node readers tie to connection lifecycle; explicit close frees immediately).
-    await readerR.value.close(BACKGROUND_CONTEXT)
+    // Release handle on cancel/error too (remote readers tie to connection lifecycle; explicit close frees immediately).
+    await readerR.value.close(BACKGROUND_CONTEXT).catch(() => undefined)
   }
 }
 
 /** Re-verify kind/size on the opened fd, read `cap+1` bytes, then reject any mid-read mutation or size mismatch. */
-async function readThroughRemoteReader(
+async function readThroughBinaryReader(
   reader: BinaryReader,
   request: ArtifactSourceRequest,
   sourcePath: string,
@@ -255,47 +253,6 @@ async function readThroughRemoteReader(
   return { ok: true, bytes: readBytes, sourcePath }
 }
 
-/**
- * Local source read (matches `read` semantics): `stat` (follows symlinks) classifies dirs/special files/caps cleanly;
- * `open` uses `O_NONBLOCK` (when supported) to prevent `stat -> open` FIFO swaps from blocking; `fstat` re-verifies
- * on the same fd, then reads boundedly to EOF and checks mid-read changes (`file_changed`).
- * `stat`/`open` failures throw raw OS errors to the tool's catch-all (`register_failed`).
- */
-async function readLocalArtifactSource(request: ArtifactSourceRequest): Promise<ArtifactSourceRead> {
-  const preInfo = await stat(request.lexicalAbs)
-  const preflight = localStatRejection(
-    request.displayPath,
-    preInfo,
-    `${request.displayPath} is not ordinary file (special file)`,
-    request.redact,
-  )
-  if (preflight !== undefined) return { ok: false, error: preflight }
-  const handle = await open(request.lexicalAbs, artifactOpenFlags())
-  try {
-    const statInfo = await handle.stat()
-    const opened = localStatRejection(
-      request.displayPath,
-      statInfo,
-      `${request.displayPath} is not ordinary file after open (special file); read rejected`,
-      request.redact,
-    )
-    if (opened !== undefined) return { ok: false, error: opened }
-    const read = await readArtifactBytesFromHandle(handle)
-    if (!read.ok) {
-      if (read.code === 'artifact_too_large') {
-        return {
-          ok: false,
-          error: registerFailure(artifactTooLargeReadText(request.displayPath, read.read), request.redact),
-        }
-      }
-      return { ok: false, error: registerFailure(`file_changed: ${request.displayPath} ${read.detail}`, request.redact) }
-    }
-    return { ok: true, bytes: read.bytes, sourcePath: request.lexicalAbs }
-  } finally {
-    await handle.close()
-  }
-}
-
 const registerArtifactParameters = obj({
   path: str({ description: 'Source file path (relative to cwd or absolute)' }),
   name: opt(str({ description: 'Display name (defaults to source filename)' })),
@@ -346,18 +303,23 @@ export function createRegisterArtifactTool(
         }
         const lexicalAbs = resolvedR.abs
         // Profile.restrictToCwd guardrail: lexical escapes (absolute paths / ../) reject before any IO.
-        if (
-          deps.restrictToCwdOf !== undefined &&
-          (await deps.restrictToCwdOf(api.conversationId as number)) === true
-        ) {
-          const violation = cwdScopeViolationText(args.path, base, platform)
-          if (violation !== undefined) return registerFailure(violation, deps.redact)
-        }
+        const violation = await checkCwdScope(deps, api.conversationId as number, args.path, base, platform)
+        if (violation !== undefined) return registerFailure(violation, deps.redact)
+        const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'read')
+        if ('error' in acquired) return registerFailure(acquired.error, deps.redact)
         const source: ArtifactSourceRequest = { displayPath: args.path, lexicalAbs, redact: deps.redact }
-        const read =
-          nodeId !== 'local'
-            ? await readRemoteArtifactSource(deps, context, { nodeId, base }, source)
-            : await readLocalArtifactSource(source)
+        const read = await (async () => {
+          try {
+            return await readArtifactSourceFromEnv(
+              acquired.env,
+              source,
+              nodeId !== 'local',
+              context ?? BACKGROUND_CONTEXT,
+            )
+          } finally {
+            await acquired.dispose()
+          }
+        })()
         if (!read.ok) return read.error
 
         const meta = await deps.artifacts.writeUploaded(api.conversationId as number, {

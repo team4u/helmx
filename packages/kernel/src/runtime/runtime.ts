@@ -261,18 +261,15 @@ export class KernelRuntime {
       const conversationId = target.conversationId as number
       const conv = this.store.getConv(conversationId)
       const nodeId = conv?.nodeId ?? 'local'
+      if (nodeId !== 'local' && !this.envFabric.isOnline(nodeId)) {
+        // Pure Hub tools (`ask_user`/`read_artifact`/`run_action`) do not touch the node and must stay usable
+        // when the bound remote node is offline; node-bound tools fail explicitly via their own offline guards.
+        return undefined
+      }
       const rawCwd = target.cwd ?? conv?.cwd ?? this.init.cwd
       const cwdNorm = normalizePathForTarget(rawCwd, targetPlatformForNode(this.envFabric, nodeId))
       if (!cwdNorm.ok) {
         throw new HelmxError('invalid_path', invalidPathText(cwdNorm), 400)
-      }
-      if (nodeId !== 'local' && !this.envFabric.isOnline(nodeId)) {
-        throw new HelmxError(
-          'node_offline',
-          `node '${nodeId}' is offline; cannot establish remote execution environment (refusing to fall back to local)`,
-          409,
-          { nodeId },
-        )
       }
       return this.envFabric.envForTarget({
         conversationId,

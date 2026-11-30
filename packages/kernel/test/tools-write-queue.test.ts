@@ -9,13 +9,15 @@
  * bash semantics by design, since the queue enforces mutual exclusion rather than path policing.
  */
 
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
+import { FileError } from '@earendil-works/pi-durable/env'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { createLocalExecutionEnv } from '../src/env/local-host-env.js'
 import { createEditTool, createReadTool, createWriteTool } from '../src/runtime/tools.js'
 import { localWithFileMutationQueue, onFileMutationEnqueue } from '../src/env/file-mutation-queue.js'
 import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
@@ -418,5 +420,55 @@ describe('atomic write permissions, dangling symlinks, wait-window retarget, and
     assert.equal(writeCalled, false, 'pre-write verification must abort before calling writeFile')
     assert.ok((res.output as Array<{ text: string }>)[0]!.text.includes('changed concurrently'))
     assert.equal(currentBytes.toString('utf8'), 'alpha=external\n')
+  })
+
+  it('LocalHostExecutionEnv.writeFile creates parents, preserves mode, follows dangling symlinks, and returns FileError without throwing', { timeout: 60_000 }, async (t) => {
+    const dir = join(rootDir, 'local-host-atomic-write')
+    mkdirSync(dir, { recursive: true })
+    const env = createLocalExecutionEnv({ cwd: dir })
+    try {
+      const nested = await env.writeFile('sub/dir/new.txt', 'hello-atomic', BACKGROUND_CONTEXT)
+      assert.equal(nested.ok, true)
+      assert.equal(readFileSync(join(dir, 'sub', 'dir', 'new.txt'), 'utf8'), 'hello-atomic')
+
+      if (process.platform !== 'win32') {
+        const script = join(dir, 'tool.sh')
+        writeFileSync(script, '#!/bin/sh\necho 1\n')
+        chmodSync(script, 0o755)
+        const modeRes = await env.writeFile('tool.sh', '#!/bin/sh\necho 2\n', BACKGROUND_CONTEXT)
+        assert.equal(modeRes.ok, true)
+        assert.equal(statSync(script).mode & 0o777, 0o755, 'LocalHostExecutionEnv.writeFile must preserve +x mode')
+      }
+
+      const target = join(dir, 'dangling-dest.txt')
+      const link = join(dir, 'dangling-src.txt')
+      if (createSymlinkOrSkip(target, link, t)) {
+        const linkRes = await env.writeFile('dangling-src.txt', 'through-link', BACKGROUND_CONTEXT)
+        assert.equal(linkRes.ok, true)
+        assert.equal(lstatSync(link).isSymbolicLink(), true, 'dangling symlink itself must not be replaced')
+        assert.equal(readFileSync(target, 'utf8'), 'through-link')
+      }
+
+      const subdir = join(dir, 'as-dir')
+      mkdirSync(subdir)
+      const dirErr = await env.writeFile('as-dir', 'nope', BACKGROUND_CONTEXT)
+      assert.equal(dirErr.ok, false)
+      if (!dirErr.ok) {
+        assert.ok(dirErr.error instanceof FileError)
+        assert.equal(dirErr.error.code, 'is_directory')
+      }
+
+      const ac = new AbortController()
+      ac.abort()
+      const abortErr = await env.writeFile('aborted.txt', 'nope', withAbortSignal(ac.signal, BACKGROUND_CONTEXT))
+      assert.equal(abortErr.ok, false)
+      if (!abortErr.ok) {
+        assert.ok(abortErr.error instanceof FileError)
+        assert.equal(abortErr.error.code, 'aborted')
+      }
+      assert.equal(existsSync(join(dir, 'aborted.txt')), false)
+    } finally {
+      await env.cleanup(BACKGROUND_CONTEXT)
+    }
   })
 })

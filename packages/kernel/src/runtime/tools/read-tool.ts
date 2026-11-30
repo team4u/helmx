@@ -31,12 +31,10 @@ import {
   isAbsoluteTargetPath,
   type JsonSchema,
 } from '@helmx/protocol'
-import { createLocalExecutionEnv } from '../../env/local-host-env.js'
-import { targetPlatformForNode } from '../target-platform.js'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
-import { requireRemoteEnv } from './guards.js'
 import { resolveTargetPath } from './target-path.js'
+import { acquireNodeFileEnv, isCwdRestricted, resolveToolTarget } from './tool-target.js'
 
 const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g
 
@@ -199,18 +197,12 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
       throwIfToolAborted(ctx.abortSignal)
 
       const raw = args.path
-      const agent = await api.agent(ctx)
+      const target0 = await resolveToolTarget(deps, api, ctx)
       throwIfToolAborted(ctx.abortSignal)
-
-      const base = agent.cwd ?? deps.defaultCwd
-      if (!isAbsoluteTargetPath(base)) {
-        return readFailureResult(`read_failed: conversation cwd is not an absolute path (${base}); read rejected`)
+      if ('error' in target0) {
+        return readFailureResult(`read_failed: ${target0.error}`)
       }
-
-      const conversationId = api.conversationId as number
-      const nodeId = deps.nodeIdOf?.(conversationId) ?? 'local'
-      const platformInfo = targetPlatformForNode(deps.envFabric, nodeId)
-      const platform = platformInfo.known ? platformInfo.platform : undefined
+      const { nodeId, base, platform, agent } = target0
 
       const rawResolvedR = resolveTargetPath(raw, base, platform)
       if (!rawResolvedR.ok) {
@@ -218,8 +210,8 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
       }
       const rawLexicalAbs = rawResolvedR.abs
 
-      const restricted =
-        deps.restrictToCwdOf !== undefined && (await deps.restrictToCwdOf(conversationId)) === true
+      const conversationId = api.conversationId as number
+      const restricted = await isCwdRestricted(deps, conversationId)
       if (restricted) {
         const violation = cwdScopeViolationText(raw, base, platform)
         if (violation !== undefined) {
@@ -227,23 +219,12 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
         }
       }
 
-      let env: ExecutionEnv
-      let ephemeralEnv: ExecutionEnv | undefined
-      if (nodeId !== 'local') {
-        const remote = requireRemoteEnv(deps.envFabric, nodeId, base, 'read')
-        if ('error' in remote) {
-          throwIfToolAborted(ctx.abortSignal)
-          return readFailureResult(remote.error)
-        }
-        env = api.env ?? remote.env
-      } else if (api.env !== undefined) {
-        env = api.env
-      } else if (deps.envFabric !== undefined) {
-        env = deps.envFabric.envForTarget({ nodeId: 'local', cwd: base, conversationId })
-      } else {
-        ephemeralEnv = createLocalExecutionEnv({ cwd: base })
-        env = ephemeralEnv
+      const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'read')
+      if ('error' in acquired) {
+        throwIfToolAborted(ctx.abortSignal)
+        return readFailureResult(acquired.error)
       }
+      const env = acquired.env
 
       try {
         let primaryDisplayPath: string | undefined
@@ -416,9 +397,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
         const msg = error instanceof Error ? error.message : String(error)
         return readFailureResult(`read_failed: ${deps.redact(msg)}`)
       } finally {
-        if (ephemeralEnv !== undefined) {
-          await ephemeralEnv.cleanup(BACKGROUND_CONTEXT).catch(() => undefined)
-        }
+        await acquired.dispose()
       }
     },
   })
