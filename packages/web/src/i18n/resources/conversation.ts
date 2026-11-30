@@ -38,6 +38,8 @@ export const conversationMessages = {
   'conv.human.editAndResend': { en: 'Edit and resend', 'zh-CN': '编辑并重发' },
   'conv.human.forkFromMessage': { en: 'Fork a new conversation from this message', 'zh-CN': '从此消息分叉新会话' },
   'conv.human.sentAt': { en: 'Sent at {time}', 'zh-CN': '发送于 {time}' },
+  'conv.human.editingBadge': { en: 'Editing…', 'zh-CN': '正在编辑…' },
+  'conv.human.expandLongMessage': { en: 'Show full message', 'zh-CN': '展开完整消息' },
 
   // --- Context dividers -------------------------------------------------------
   'conv.divider.handoffSummary': { en: 'Handoff summary', 'zh-CN': '交接摘要' },
@@ -80,6 +82,8 @@ export const conversationMessages = {
     'zh-CN': '向助理描述目标，或从左侧选择会话开始',
   },
   'conv.timeline.generating': { en: 'Generating', 'zh-CN': '正在生成' },
+  'conv.timeline.generatingShort': { en: 'Generating…', 'zh-CN': '生成中…' },
+  'conv.timeline.newUpdates': { en: 'New updates', 'zh-CN': '有新消息' },
   'conv.timeline.backToBottom': { en: 'Back to bottom', 'zh-CN': '回到底部' },
   'conv.timeline.cardsLabel': { en: 'Timeline cards', 'zh-CN': '时间线卡片' },
 
@@ -125,6 +129,14 @@ export const conversationMessages = {
   'conv.turn.toolsDuration': { en: 'Tools cumulative {duration}', 'zh-CN': '工具累计 {duration}' },
   'conv.turn.forkFromHere': { en: 'Fork a new conversation from here', 'zh-CN': '从此处分叉新会话' },
   'conv.turn.regenerate': { en: 'Regenerate response', 'zh-CN': '重新生成回复' },
+  'conv.turn.copyAll': { en: 'Copy all', 'zh-CN': '复制全部' },
+  'conv.turn.copyAllTitle': { en: 'Copy full reply ({count} text segments)', 'zh-CN': '复制完整回复（共 {count} 段正文）' },
+  'conv.turn.metaDetailsAria': { en: 'Message model and timing details', 'zh-CN': '查看模型与耗时详情' },
+  'conv.turn.metaModel': { en: 'Model', 'zh-CN': '模型' },
+  'conv.turn.metaCompletedAt': { en: 'Completed', 'zh-CN': '完成时间' },
+  'conv.turn.metaDuration': { en: 'Duration', 'zh-CN': '总耗时' },
+  'conv.turn.metaModelTime': { en: 'Model time', 'zh-CN': '模型耗时' },
+  'conv.turn.metaToolsTime': { en: 'Tools cumulative', 'zh-CN': '工具累计' },
 
   // --- Conversation pane header / errors ---------------------------------------------
   'conv.pane.loadFailed': { en: 'Conversation #{id} failed to load: {error}', 'zh-CN': '会话 #{id} 加载失败：{error}' },
@@ -248,6 +260,8 @@ export const conversationMessages = {
   'conv.codeblock.renderFailed': { en: 'Code block extension render failed', 'zh-CN': '代码块扩展渲染失败' },
   'conv.codeblock.retryLoading': { en: 'Retry loading', 'zh-CN': '重试加载' },
   'conv.codeblock.loadingRenderer': { en: 'Loading {language} renderer...', 'zh-CN': '正在加载 {language} 渲染组件...' },
+  'conv.codeblock.enableWrap': { en: 'Enable word wrap', 'zh-CN': '开启自动换行' },
+  'conv.codeblock.disableWrap': { en: 'Disable word wrap', 'zh-CN': '关闭自动换行' },
   'conv.codeblock.viewBoundary': { en: '{language} render', 'zh-CN': '{language} 渲染' },
   'conv.codeblock.highlightFailed': {
     en: 'Syntax highlighting failed to load; full source shown below.',
@@ -340,6 +354,7 @@ export const conversationMessages = {
     'zh-CN': '请求的变更片段（执行失败，不判定文件是否已变）',
   },
   'conv.edit.appliedDiff': { en: 'Applied diff · {path} · +{added} −{removed}', 'zh-CN': '已应用的差异 · {path} · +{added} −{removed}' },
+  'conv.edit.appliedDiffLabel': { en: 'Applied diff', 'zh-CN': '已应用的差异' },
   'conv.edit.succeededNoDiff': { en: 'Execution succeeded · diff data unavailable', 'zh-CN': '执行成功 · 差异数据不可用' },
   'conv.edit.invalidMeta': {
     en: 'edit succeeded but diff metadata is missing or invalid ({reason}), so the real file diff cannot be shown; the raw input and output are kept below without fabricating file context.',
@@ -403,6 +418,7 @@ export const conversationMessages = {
   'conv.bash.noOutput': { en: '(no output)', 'zh-CN': '（无输出）' },
   'conv.bash.output': { en: 'Output', 'zh-CN': '输出' },
   'conv.bash.outputExecuting': { en: 'Output (executing)', 'zh-CN': '输出（执行中）' },
+  'conv.bash.copyOutput': { en: 'Copy output', 'zh-CN': '复制输出' },
 
   // --- Generic tool body ------------------------------------------------------------------------------
   'conv.generic.input': { en: 'Input', 'zh-CN': '入参' },
@@ -470,6 +486,10 @@ export const conversationMessages = {
     'zh-CN': '文本内容超过 {limit} 预览上限，已停止解码。请下载文件查看完整内容。',
   },
   'conv.artifact.readingText': { en: 'Reading text…', 'zh-CN': '正在读取文本…' },
+  'conv.preview.zoomIn': { en: 'Zoom in', 'zh-CN': '放大' },
+  'conv.preview.zoomOut': { en: 'Zoom out', 'zh-CN': '缩小' },
+  'conv.preview.zoomReset': { en: 'Reset', 'zh-CN': '重置' },
+  'conv.preview.openOriginal': { en: 'Open original', 'zh-CN': '打开原图' },
 
   // --- Workspace file preview modal ----------------------------------------------------------------------
   'conv.workspaceFile.previewAria': { en: 'Workspace file preview: {path}', 'zh-CN': '工作区文件预览：{path}' },

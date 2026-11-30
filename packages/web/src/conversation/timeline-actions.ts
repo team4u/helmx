@@ -8,6 +8,7 @@
  * 本模块只导出 hook 与纯类型（无组件），保持 .ts Fast Refresh 约定。
  */
 import { useSplitTarget, useStoreActions } from '../lib/store-context.js'
+import { isNarrowViewportForSplit } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -36,7 +37,10 @@ export function useTimelineEntryActions(
   const forkFromHere = useStableCallback(async (entryId: string): Promise<void> => {
     try {
       const forked = await conversationsApi.fork(conversation.id, entryId)
-      openTarget({ kind: 'conversation', conversationId: forked.id }, { split: splitTarget === null })
+      openTarget(
+        { kind: 'conversation', conversationId: forked.id },
+        { split: splitTarget === null && !isNarrowViewportForSplit() },
+      )
       pushNotice({
         type: 'notification',
         level: 'info',

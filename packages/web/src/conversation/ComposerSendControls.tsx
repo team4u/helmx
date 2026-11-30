@@ -29,6 +29,7 @@ export interface ComposerSendControlsProps {
   commandRunning?: boolean
   envBlocker: SessionEnvBlocker
   text: string
+  hasAttachments?: boolean
   send: (busyMode?: WhenBusy, strict?: boolean) => Promise<void>
   abortTurn: () => Promise<void>
 }
@@ -41,12 +42,14 @@ export function ComposerSendControls({
   commandRunning = false,
   envBlocker,
   text,
+  hasAttachments = false,
   send,
   abortTurn,
 }: ComposerSendControlsProps) {
   const { t } = useWebLocale()
   const inFlight = sending || uploading > 0 || commandRunning
   const busyDisabled = inFlight || envBlocker.blocked
+  const hasContent = text.trim() !== '' || hasAttachments
 
   return (
     <span className="composer-toolbar-right">
@@ -56,7 +59,7 @@ export function ComposerSendControls({
           size="md"
           pill
           pending={inFlight}
-          disabled={envBlocker.blocked || text.trim() === ''}
+          disabled={envBlocker.blocked || !hasContent}
           className="btn-send"
           icon={<HelmxIcon name="arrow-up" size={18} />}
           onClick={() => void send()}
@@ -77,7 +80,7 @@ export function ComposerSendControls({
                   : t('composer.sendControls.send')
           }
         />
-      ) : text.trim() === '' ? (
+      ) : !hasContent ? (
         <Tooltip content={t('composer.sendControls.stopExecution')} side="top">
           <IconButton
             variant="danger"

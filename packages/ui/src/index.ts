@@ -246,6 +246,13 @@ export { DetailDrawer } from './primitives/DetailDrawer.js'
 export type { DetailDrawerProps } from './primitives/DetailDrawer.js'
 export { DockTray, DockTrayRow } from './primitives/DockTray.js'
 export type { DockTrayProps, DockTrayRowProps } from './primitives/DockTray.js'
+export { ZoomPanStage } from './primitives/ZoomPanStage.js'
+export type {
+  ZoomPanAlign,
+  ZoomPanControlsLabels,
+  ZoomPanOffset,
+  ZoomPanStageProps,
+} from './primitives/ZoomPanStage.js'
 
 // ---- Clipboard, icons & pure formatting ----
 export { CopyButton } from './copy-button.js'

@@ -25,7 +25,7 @@ import { serverNow } from './server-clock.js'
 import { MarkdownView, CodeBlockView } from '../conversation/MarkdownView.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
-import { matchesUiScope } from './types.js'
+import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
 
 /** 从真实 HelmxExternalStore 构造引用稳定的宿主端口句柄（单 store 生命周期内构造一次即可）。 */
 export function createPluginClientHostPort(store: HelmxExternalStore): PluginClientHostPort {
@@ -138,9 +138,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       const narrowViewport =
         preferSplit &&
         store.getSplitTarget() === null &&
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(max-width: 860px)').matches
+        isNarrowViewportForSplit()
       return store.actions.openTarget(target, preferSplit && !narrowViewport ? { split: true } : undefined)
     },
     openConversationDrawer: (conversationId) => store.actions.openConversationDrawer(conversationId),

@@ -1,6 +1,6 @@
 import { memo, useContext, useMemo, useState } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
-import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
+import { CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { MarkdownView } from './MarkdownView.js'
 import { StepGroup, TraceRow } from './TimelineRows.js'
@@ -90,6 +90,17 @@ function AssistantTurnContent({
     const seg = turn.segments[lastTextSegIndex]
     return seg?.kind === 'text' ? seg.text : ''
   }, [turn.segments, lastTextSegIndex])
+  const textSegments = useMemo(
+    () =>
+      turn.segments.filter(
+        (seg): seg is Extract<typeof seg, { kind: 'text' }> => seg.kind === 'text' && seg.text.trim() !== '',
+      ),
+    [turn.segments],
+  )
+  const fullTurnText = useMemo(
+    () => (textSegments.length >= 2 ? textSegments.map((seg) => seg.text).join('\n\n') : ''),
+    [textSegments],
+  )
 
   const forkFromHere = async (): Promise<void> => {
     const entryId = turn.entryIds.length > 0 ? turn.entryIds[turn.entryIds.length - 1]! : undefined
@@ -185,6 +196,17 @@ function AssistantTurnContent({
   const showWorkingStopwatch =
     !showBlockedStopwatch && turn.live && liveTiming?.currentRunMs !== undefined
 
+  const metaPopoverItems: Array<{ key: string; value: string }> = []
+  if (showModelTag) metaPopoverItems.push({ key: t('conv.turn.metaModel'), value: modelFull })
+  if (fullTimestamp !== '') metaPopoverItems.push({ key: t('conv.turn.metaCompletedAt'), value: fullTimestamp })
+  if (durationText !== '') metaPopoverItems.push({ key: t('conv.turn.metaDuration'), value: durationText })
+  if (showBreakdown && hasModelDuration) {
+    metaPopoverItems.push({ key: t('conv.turn.metaModelTime'), value: formatDurationMs(turn.modelDurationMs) })
+  }
+  if (showBreakdown && hasToolDuration) {
+    metaPopoverItems.push({ key: t('conv.turn.metaToolsTime'), value: formatDurationMs(turn.toolDurationMs) })
+  }
+
   return (
     <div className="msg-ai-block">
       {turn.segments.map((seg, segIndex) => {
@@ -249,22 +271,47 @@ function AssistantTurnContent({
       ) : null}
       {hasTimeInfo || showHoverBar || showModelTag ? (
         <div className="msg-ai-footer">
-          {showModelTag ? (
-            <span className="msg-time-meta" title={t('conv.model.effective', { model: modelFull })}>
-              <HelmxIcon name="cpu" size={11} />
-              <span className="mono">{modelShort}</span>
-            </span>
-          ) : null}
-          {hasTimeInfo ? (
-            <span className="msg-time-meta" title={tooltipText}>
-              {displayTime !== '' ? <span>{displayTime}</span> : null}
-              {displayTime !== '' && durationText !== '' ? <span className="msg-time-sep">·</span> : null}
-              {durationText !== '' ? <span className="tabular-nums">{t('conv.turn.took', { duration: durationText })}</span> : null}
-            </span>
+          {showModelTag || hasTimeInfo ? (
+            <PopoverRoot>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="msg-meta-trigger"
+                  aria-label={t('conv.turn.metaDetailsAria')}
+                >
+                  {showModelTag ? (
+                    <span className="msg-time-meta" title={t('conv.model.effective', { model: modelFull })}>
+                      <HelmxIcon name="cpu" size={11} />
+                      <span className="mono">{modelShort}</span>
+                    </span>
+                  ) : null}
+                  {hasTimeInfo ? (
+                    <span className="msg-time-meta" title={tooltipText}>
+                      {displayTime !== '' ? <span>{displayTime}</span> : null}
+                      {displayTime !== '' && durationText !== '' ? <span className="msg-time-sep">·</span> : null}
+                      {durationText !== '' ? <span className="tabular-nums">{t('conv.turn.took', { duration: durationText })}</span> : null}
+                    </span>
+                  ) : null}
+                </button>
+              </PopoverTrigger>
+              {metaPopoverItems.length > 0 ? (
+                <PopoverContent portalled side="top" align="start" sideOffset={6} className="msg-meta-popover">
+                  <KvGrid className="msg-meta-kv" items={metaPopoverItems} />
+                </PopoverContent>
+              ) : null}
+            </PopoverRoot>
           ) : null}
           {showHoverBar ? (
             <span className="msg-hover-bar">
               {lastText !== '' ? <CopyButton text={lastText} className="btn btn-ghost btn-icon-xs" /> : null}
+              {fullTurnText !== '' ? (
+                <CopyButton
+                  text={fullTurnText}
+                  label={t('conv.turn.copyAll')}
+                  title={t('conv.turn.copyAllTitle', { count: textSegments.length })}
+                  className="btn btn-ghost btn-xs msg-copy-all-btn"
+                />
+              ) : null}
               {isLatestTurn && onRegenerate !== undefined && !hasBackgroundActivity ? (
                 <IconButton
                   icon={<HelmxIcon name="rotate-cw" size={12} />}

@@ -1,0 +1,897 @@
+/**
+ * DOM & helper tests covering P0/P1/P2 WebUI message rendering and interaction
+ * improvements across mobile and desktop:
+ * - Narrow-viewport fork opening (no forced split <= 860px vs desktop split);
+ * - Markdown GFM task lists, local ImageLightboxModal, nested link button guard;
+ * - CodeBlock soft-wrap toggle and Markdown table horizontal overflow fade attrs;
+ * - Bash copy gate and Edit/Write/Read clickable workspace paths;
+ * - ThinkingRow explicit userOverride preservation & streaming stick-to-bottom;
+ * - Timeline scroll-bottom pill, editing entry highlight, long-human clamp,
+ *   attachment-only human pill/copy omission, lastEditableHumanInput;
+ * - AssistantTurnView multi-segment Copy all + Radix metadata popover;
+ * - Composer image thumbnail preview + pure-attachment-only send enablement.
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { afterEach, describe, it } from 'node:test'
+import * as React from 'react'
+import { act } from 'react'
+import type { ConversationEntry, ConversationSummary, Profile, ToolEditDiff } from '@helmx/protocol/browser'
+import {
+  ensureHappyDom,
+  flushMicrotasks,
+  mountDomRoot,
+  resetHappyDom,
+  waitForCondition,
+  type MountedDomRoot,
+} from './helpers/dom-harness.js'
+import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
+import { firstChangedDiffLine } from '../src/conversation/tool-body-model.js'
+import {
+  EMPTY_STANDBY_DRAFT,
+  resetStandbyDrafts,
+  type StandbyDraftState,
+} from '../src/conversation/standby-model.js'
+import {
+  lastEditableHumanInput,
+  shouldClampSettledHumanText,
+  type AssistantTurn,
+  type HumanInputItem,
+} from '../src/conversation/timeline-model.js'
+
+ensureHappyDom()
+
+const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { conversationsApi } = await import('../src/lib/api.js')
+const { useTimelineEntryActions } = await import('../src/conversation/timeline-actions.js')
+const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
+const { StandardCodeBlock } = await import('../src/conversation/StandardCodeBlock.js')
+const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
+const { ThinkingRow } = await import('../src/conversation/TimelineRows.js')
+const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
+const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
+const { ComposerInputShell } = await import('../src/conversation/ComposerInputShell.js')
+const { ComposerSendControls } = await import('../src/conversation/ComposerSendControls.js')
+const { StandbyComposer } = await import('../src/conversation/agent-standby/StandbyComposer.js')
+
+const e = React.createElement
+const mountedRoots: MountedDomRoot[] = []
+
+function makeConversation(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
+  return {
+    id: 1,
+    title: 'Test Conversation',
+    profileId: 'assistant',
+    tags: [],
+    cwd: '/repo',
+    model: 'openai/gpt-5',
+    thinkingLevel: 'off',
+    status: 'idle',
+    stateChangeSeq: 1,
+    completionSeq: 0,
+    unread: false,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_060_000,
+    ...overrides,
+  }
+}
+
+function makeMountedStore(overrides: TestStoreOverrides = {}) {
+  const conv = makeConversation()
+  return makeTestStore({
+    locale: 'en',
+    conversations: [conv],
+    conversationDetails: { 1: { ...conv, entries: [] } },
+    ...overrides,
+  })
+}
+
+async function mountWithStore(
+  node: React.ReactElement,
+  overrides: TestStoreOverrides = {},
+) {
+  const store = makeMountedStore(overrides)
+  const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, node))
+  mountedRoots.push(mounted)
+  await flushMicrotasks()
+  return { store, ...mounted }
+}
+
+describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
+  afterEach(() => {
+    for (const root of mountedRoots.splice(0)) {
+      root.unmount()
+    }
+    resetStandbyDrafts()
+    resetHappyDom()
+  }, { timeout: 60_000 })
+
+  it('forks into main pane on narrow <= 860px viewport and splits on desktop', { timeout: 60_000 }, async () => {
+    const origMatchMedia = window.matchMedia
+    const origFork = conversationsApi.fork
+    let isNarrow = true
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({
+        matches: isNarrow && query.includes('860px'),
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    })
+    ;(conversationsApi as unknown as { fork: typeof conversationsApi.fork }).fork = async () =>
+      makeConversation({ id: 99, title: 'Forked Thread' })
+
+    try {
+      const conv = makeConversation()
+      const store = makeMountedStore({
+        conversations: [conv],
+        splitTarget: null,
+      })
+      const openCalls: Array<{ target: unknown; opts: unknown }> = []
+      const origOpenTarget = store.actions.openTarget
+      ;(store.actions as unknown as { openTarget: (t: unknown, o?: unknown) => void }).openTarget = (
+        target,
+        opts,
+      ) => {
+        openCalls.push({ target, opts })
+        origOpenTarget(target as Parameters<typeof origOpenTarget>[0], opts as Parameters<typeof origOpenTarget>[1])
+      }
+
+      let triggerFork: ((entryId: string) => Promise<void>) | undefined
+      function Harness() {
+        const actions = useTimelineEntryActions(conv, () => {})
+        triggerFork = actions.forkFromHere
+        return e('div', null, 'harness')
+      }
+
+      const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(Harness)))
+      mountedRoots.push(mounted)
+      await flushMicrotasks()
+
+      await act(async () => {
+        await triggerFork?.('e1')
+      })
+      assert.deepEqual(openCalls[0], {
+        target: { kind: 'conversation', conversationId: 99 },
+        opts: { split: false },
+      })
+
+      isNarrow = false
+      await act(async () => {
+        await triggerFork?.('e2')
+      })
+      assert.deepEqual(openCalls[1], {
+        target: { kind: 'conversation', conversationId: 99 },
+        opts: { split: true },
+      })
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, value: origMatchMedia })
+      ;(conversationsApi as unknown as { fork: typeof conversationsApi.fork }).fork = origFork
+    }
+  })
+
+  it('renders GFM task lists, opens local ImageLightboxModal, and avoids button-in-link nesting', { timeout: 60_000 }, async () => {
+    const markdown = [
+      '- [x] Completed check',
+      '- [ ] Pending check',
+      '',
+      '![Architecture](https://example.com/arch.png)',
+      '',
+      '[![Linked Thumb](https://example.com/thumb.png)](https://example.com/target)',
+    ].join('\n')
+
+    const { store, host } = await mountWithStore(
+      e(MarkdownView, { text: markdown, conversationId: 1 }),
+    )
+
+    const taskList = host.querySelector('ul.contains-task-list')
+    assert.ok(taskList !== null, 'GFM task list container rendered')
+    const taskCheckboxes = host.querySelectorAll('li.task-list-item input[type="checkbox"]')
+    assert.equal(taskCheckboxes.length, 2)
+    assert.equal((taskCheckboxes[0] as HTMLInputElement).checked, true)
+    assert.equal((taskCheckboxes[1] as HTMLInputElement).checked, false)
+
+    // Linked image stays a plain <img> inside <a> — no nested <button>
+    const outerLink = host.querySelector('a[href="https://example.com/target"]')
+    assert.ok(outerLink !== null, 'outer link rendered')
+    assert.ok(outerLink.querySelector('button') === null)
+    assert.ok(outerLink.querySelector('img[alt="Linked Thumb"]') !== null)
+
+    // Standalone external image wraps in .msg-md-img-btn and opens local lightbox
+    const imgBtn = host.querySelector('button.msg-md-img-btn') as HTMLButtonElement | null
+    assert.ok(imgBtn !== null, 'external standalone image button rendered')
+
+    await act(async () => {
+      imgBtn.click()
+      await flushMicrotasks()
+    })
+
+    const lightboxStage = document.body.querySelector('.image-lightbox-stage')
+    assert.ok(lightboxStage !== null, 'local ImageLightboxModal opened in portal')
+    assert.equal(store.getSnapshot().activeModal, null, 'URL-hash activeModal unchanged')
+
+    const openOrigLink = document.body.querySelector('a.image-lightbox-open-link') as HTMLAnchorElement | null
+    assert.equal(openOrigLink?.getAttribute('href'), 'https://example.com/arch.png')
+  })
+
+  it('toggles soft line wrap in StandardCodeBlock and updates MarkdownTableWrap overflow attrs', { timeout: 60_000 }, async () => {
+    const code = 'const veryLongLine = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
+    const md = [
+      '| ColA | ColB | ColC |',
+      '| --- | --- | --- |',
+      '| 1 | 2 | 3 |',
+    ].join('\n')
+
+    const { host } = await mountWithStore(
+      e('div', null,
+        e(StandardCodeBlock, { language: 'ts', code }),
+        e(MarkdownView, { text: md, conversationId: 1 }),
+      ),
+    )
+
+    const wrapBtn = host.querySelector('button.code-block-wrap-btn') as HTMLButtonElement | null
+    const pre = host.querySelector('.code-block-wrap pre')
+    assert.ok(wrapBtn !== null && pre !== null)
+    assert.equal(wrapBtn.getAttribute('aria-pressed'), 'false')
+    assert.equal(pre.classList.contains('code-block-pre-wrap'), false)
+
+    await act(async () => {
+      wrapBtn.click()
+      await flushMicrotasks()
+    })
+    assert.equal(wrapBtn.getAttribute('aria-pressed'), 'true')
+    assert.equal(pre.classList.contains('code-block-pre-wrap'), true)
+
+    const tableWrap = host.querySelector('.msg-md-table-wrap')
+    const tableScroll = host.querySelector('.msg-md-table-scroll') as HTMLDivElement | null
+    assert.ok(tableWrap !== null && tableScroll !== null, 'table wrapped in overflow container')
+
+    let currentScrollLeft = 0
+    Object.defineProperties(tableScroll, {
+      clientWidth: { configurable: true, get: () => 200 },
+      scrollWidth: { configurable: true, get: () => 500 },
+      scrollLeft: {
+        configurable: true,
+        get: () => currentScrollLeft,
+        set: (v: number) => { currentScrollLeft = v },
+      },
+    })
+
+    await act(async () => {
+      tableScroll.dispatchEvent(new Event('scroll'))
+      await flushMicrotasks()
+    })
+    assert.equal(tableWrap.getAttribute('data-overflow-left'), null)
+    assert.equal(tableWrap.getAttribute('data-overflow-right'), 'true')
+
+    currentScrollLeft = 40
+    await act(async () => {
+      tableScroll.dispatchEvent(new Event('scroll'))
+      await flushMicrotasks()
+    })
+    assert.equal(tableWrap.getAttribute('data-overflow-left'), 'true')
+    assert.equal(tableWrap.getAttribute('data-overflow-right'), 'true')
+
+    currentScrollLeft = 300
+    await act(async () => {
+      tableScroll.dispatchEvent(new Event('scroll'))
+      await flushMicrotasks()
+    })
+    assert.equal(tableWrap.getAttribute('data-overflow-left'), 'true')
+    assert.equal(tableWrap.getAttribute('data-overflow-right'), null)
+  })
+
+  it('enforces Bash copy gate and renders clickable workspace paths on Edit/Write/Read', { timeout: 60_000 }, async () => {
+    const origClipboard = navigator.clipboard
+    const copiedTexts: string[] = []
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (txt: string) => {
+          copiedTexts.push(txt)
+        },
+      },
+    })
+
+    const diff: ToolEditDiff = {
+      rows: [
+        { kind: 'context', oldLine: 10, newLine: 10, text: 'context' },
+        { kind: 'add', newLine: 11, text: 'added line' },
+      ],
+      addedLines: 1,
+      removedLines: 0,
+      firstChangedLine: 11,
+      truncated: false,
+    }
+    assert.equal(firstChangedDiffLine(diff), 11)
+
+    try {
+      const { store, host } = await mountWithStore(
+        e('div', null,
+          e('div', { className: 'case-bash-ok' },
+            e(ToolExpandedBody, {
+              conversationId: 1,
+              tool: {
+                key: 'bash-ok',
+                toolName: 'bash',
+                input: { command: 'echo hi' },
+                resultText: 'full output\n',
+                isError: false,
+                status: 'done',
+              },
+            }),
+          ),
+          e('div', { className: 'case-bash-trunc' },
+            e(ToolExpandedBody, {
+              conversationId: 1,
+              tool: {
+                key: 'bash-trunc',
+                toolName: 'bash',
+                input: { command: 'cat huge' },
+                resultText: 'partial...',
+                resultTruncation: { truncated: true, totalLines: 100, totalChars: 9999 },
+                isError: false,
+                status: 'done',
+              },
+            }),
+          ),
+          e(ToolExpandedBody, {
+            conversationId: 1,
+            tool: {
+              key: 'edit-1',
+              toolName: 'edit',
+              input: { path: '/repo/src/app.ts' },
+              presentationMeta: {
+                path: '/repo/src/app.ts',
+                nodeId: 'local',
+                replaced: true,
+                diff,
+              },
+              isError: false,
+              status: 'done',
+            },
+          }),
+          e(ToolExpandedBody, {
+            conversationId: 1,
+            tool: {
+              key: 'write-outside',
+              toolName: 'write',
+              input: { path: '/outside/secret.txt', content: 'abc' },
+              isError: false,
+              status: 'done',
+            },
+          }),
+          e(ToolExpandedBody, {
+            conversationId: 1,
+            tool: {
+              key: 'read-offset',
+              toolName: 'read',
+              input: { path: 'src/index.ts', offset: 42 },
+              resultText: 'code',
+              isError: false,
+              status: 'done',
+            },
+          }),
+        ),
+      )
+
+      const okCopyBtn = host.querySelector('.case-bash-ok .trace-code-head button') as HTMLButtonElement | null
+      const truncCopyBtn = host.querySelector('.case-bash-trunc .trace-code-head button') as HTMLButtonElement | null
+      assert.ok(okCopyBtn !== null && truncCopyBtn !== null)
+      assert.equal(okCopyBtn.disabled, false)
+      assert.equal(truncCopyBtn.disabled, true)
+
+      await act(async () => {
+        okCopyBtn.click()
+        await flushMicrotasks()
+      })
+      assert.deepEqual(copiedTexts, ['full output\n'])
+
+      const pathLinks = host.querySelectorAll('button.trace-path-link')
+      assert.equal(pathLinks.length, 2, 'only workspace paths (/repo/src/app.ts & src/index.ts) are clickable')
+      assert.ok(host.textContent?.includes('/outside/secret.txt'))
+
+      await act(async () => {
+        ;(pathLinks[0] as HTMLButtonElement).click()
+        await flushMicrotasks()
+      })
+      assert.deepEqual(store.getSnapshot().activeModal, {
+        kind: 'workspace-file',
+        conversationId: 1,
+        path: 'src/app.ts',
+        startLine: 11,
+      })
+
+      await act(async () => {
+        ;(pathLinks[1] as HTMLButtonElement).click()
+        await flushMicrotasks()
+      })
+      assert.deepEqual(store.getSnapshot().activeModal, {
+        kind: 'workspace-file',
+        conversationId: 1,
+        path: 'src/index.ts',
+        startLine: 42,
+      })
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
+    }
+  })
+
+  it('preserves explicit ThinkingRow user expansion across settlement and sticks to bottom while streaming', { timeout: 60_000 }, async () => {
+    const mounted = await mountWithStore(
+      e('div', null,
+        e(ThinkingRow, {
+          text: 'initial reasoning',
+          conversationId: 1,
+          active: true,
+          defaultOpen: false,
+        }),
+        e(ThinkingRow, {
+          text: 'auto reasoning',
+          conversationId: 1,
+          active: true,
+          defaultOpen: false,
+        }),
+      ),
+    )
+    const { store } = mounted
+
+    const getTriggers = () => mounted.host.querySelectorAll('button.trace-group-summary')
+    const getBodies = () => mounted.host.querySelectorAll('.thinking-expanded-body')
+
+    // Active rows start expanded (userOverride === null). Collapse then re-open row 0
+    // so row 0 holds explicit userOverride === true while row 1 remains untouched (null).
+    assert.equal(getBodies().length, 2)
+    await act(async () => {
+      ;(getTriggers()[0] as HTMLElement).click()
+      await flushMicrotasks()
+    })
+    assert.equal(getBodies().length, 1)
+    await act(async () => {
+      ;(getTriggers()[0] as HTMLElement).click()
+      await flushMicrotasks()
+    })
+    assert.equal(getBodies().length, 2)
+
+    const userOpenedBody = getBodies()[0] as HTMLDivElement
+    let mockScrollTop = 0
+    let mockScrollHeight = 500
+    Object.defineProperties(userOpenedBody, {
+      clientHeight: { configurable: true, get: () => 200 },
+      scrollHeight: { configurable: true, get: () => mockScrollHeight },
+      scrollTop: {
+        configurable: true,
+        get: () => mockScrollTop,
+        set: (v: number) => { mockScrollTop = v },
+      },
+    })
+
+    // Streaming appends text -> sticks to bottom
+    mockScrollHeight = 700
+    await mounted.rerender(
+      e(HostStoreProviders, { value: store },
+        e('div', null,
+          e(ThinkingRow, {
+            text: 'initial reasoning\nmore streaming tokens',
+            conversationId: 1,
+            active: true,
+            defaultOpen: false,
+          }),
+          e(ThinkingRow, {
+            text: 'auto reasoning\nmore auto tokens',
+            conversationId: 1,
+            active: true,
+            defaultOpen: false,
+          }),
+        ),
+      ),
+    )
+    await flushMicrotasks()
+    assert.equal(mockScrollTop, 700, 'scrolls to bottom while stickToBottom is true')
+
+    // User scrolls away > 24px -> pauses stick-to-bottom
+    mockScrollTop = 100
+    await act(async () => {
+      userOpenedBody.dispatchEvent(new Event('scroll'))
+      await flushMicrotasks()
+    })
+    mockScrollHeight = 900
+    await mounted.rerender(
+      e(HostStoreProviders, { value: store },
+        e('div', null,
+          e(ThinkingRow, {
+            text: 'initial reasoning\neven more tokens',
+            conversationId: 1,
+            active: true,
+            defaultOpen: false,
+          }),
+          e(ThinkingRow, {
+            text: 'auto reasoning\nmore auto tokens',
+            conversationId: 1,
+            active: true,
+            defaultOpen: false,
+          }),
+        ),
+      ),
+    )
+    await flushMicrotasks()
+    assert.equal(mockScrollTop, 100, 'does not yank scrollTop when user scrolled up')
+
+    // Transition active: true -> false:
+    // - first row (explicit userOverride === true) stays expanded!
+    // - second row (untouched userOverride === null) auto-collapses!
+    await mounted.rerender(
+      e(HostStoreProviders, { value: store },
+        e('div', null,
+          e(ThinkingRow, {
+            text: 'initial reasoning\neven more tokens',
+            conversationId: 1,
+            active: false,
+            defaultOpen: false,
+          }),
+          e(ThinkingRow, {
+            text: 'auto reasoning\nmore auto tokens',
+            conversationId: 1,
+            active: false,
+            defaultOpen: false,
+          }),
+        ),
+      ),
+    )
+    await flushMicrotasks()
+    assert.equal(getBodies().length, 1, 'explicit user expansion preserved; untouched active thinking collapsed')
+    assert.ok(getBodies()[0]?.textContent?.includes('initial reasoning'))
+  })
+
+  it('renders scroll-bottom status pill, highlights editing message, clamps long settled human text, and handles attachment-only items', { timeout: 60_000 }, async () => {
+    assert.equal(shouldClampSettledHumanText('short'), false)
+    assert.equal(shouldClampSettledHumanText('x'.repeat(901)), true)
+    assert.equal(shouldClampSettledHumanText(Array.from({ length: 15 }, (_, i) => `l${i}`).join('\n')), true)
+
+    const longText = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}: details`).join('\n')
+    const conv = makeConversation({ status: 'working', unread: true })
+    const entries: ConversationEntry[] = [
+      {
+        kind: 'helmx.input',
+        id: '10',
+        createdAt: 1_700_000_001_000,
+        data: { text: 'Editable target message', origin: 'human' },
+      },
+      {
+        kind: 'helmx.input',
+        id: '11',
+        createdAt: 1_700_000_002_000,
+        data: { text: longText, origin: 'human' },
+      },
+      {
+        kind: 'helmx.input',
+        id: '12',
+        createdAt: 1_700_000_003_000,
+        data: {
+          text: '',
+          attachments: [{ id: 'att-only', name: 'only.png', mimeType: 'image/png', size: 123 }],
+          origin: 'human',
+        },
+      },
+    ]
+
+    const editableLatest = lastEditableHumanInput(entries)
+    assert.deepEqual(editableLatest, {
+      text: '',
+      entryId: 12,
+      attachments: [{ id: 'att-only', name: 'only.png', mimeType: 'image/png', size: 123 }],
+    })
+
+    const { host } = await mountWithStore(
+      e(ConversationTimeline, {
+        conversation: conv,
+        detailEntries: entries,
+        editingEntryId: 10,
+        onRequestEdit: () => {},
+      }),
+      {
+        conversations: [conv],
+        conversationDetails: { 1: { ...conv, entries } },
+      },
+    )
+
+    // Scroll timeline away from bottom (wheel up + scroll >240px from bottom) to reveal status pill
+    const timelineEl = host.querySelector('.timeline-scroll') as HTMLDivElement | null
+    assert.ok(timelineEl !== null)
+    Object.defineProperties(timelineEl, {
+      clientHeight: { configurable: true, get: () => 300 },
+      scrollHeight: { configurable: true, get: () => 1200 },
+      scrollTop: { configurable: true, get: () => 50, set: () => {} },
+    })
+    await act(async () => {
+      timelineEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
+      timelineEl.dispatchEvent(new Event('scroll'))
+      await flushMicrotasks()
+    })
+
+    const pillBtn = host.querySelector('.timeline-scroll-bottom-btn')
+    assert.ok(pillBtn !== null, 'scroll bottom button visible')
+    assert.ok(pillBtn.classList.contains('timeline-scroll-bottom-btn--pill'), 'shows compact pill when working/unread')
+    assert.ok(pillBtn.querySelector('.timeline-scroll-bottom-dot') !== null)
+    assert.ok(pillBtn.querySelector('.timeline-scroll-bottom-label') !== null)
+
+    // Editing highlight + released containment
+    const editingRow = host.querySelector('.timeline-human-wrap[data-entry-id="10"]')
+    assert.ok(editingRow?.querySelector('.msg-human-pill-editing') !== null)
+    assert.ok(editingRow?.querySelector('.msg-editing-tag') !== null)
+
+    // Long settled human message clamped by default, expands on click
+    const longRow = host.querySelector('.timeline-human-wrap[data-entry-id="11"]')
+    assert.ok(longRow?.querySelector('.msg-human-body-clamped') !== null)
+    const clampBtn = longRow?.querySelector('.msg-human-clamp-btn') as HTMLButtonElement | null
+    assert.ok(clampBtn !== null)
+    assert.equal(clampBtn.getAttribute('aria-expanded'), 'false')
+    await act(async () => {
+      clampBtn.click()
+      await flushMicrotasks()
+    })
+    assert.equal(clampBtn.getAttribute('aria-expanded'), 'true')
+    assert.ok(longRow?.querySelector('.msg-human-body-clamped') === null)
+
+    // Attachment-only human message omits empty .msg-human-pill and Copy button
+    const attachOnlyRow = host.querySelector('.timeline-human-wrap[data-entry-id="12"]')
+    assert.ok(attachOnlyRow !== null)
+    assert.ok(attachOnlyRow.querySelector('.msg-human-pill') === null)
+    assert.ok(attachOnlyRow.querySelector('.msg-attachments-wrap') !== null)
+    assert.ok(attachOnlyRow.querySelector('.msg-hover-bar button[aria-label="Copy"]') === null)
+  })
+
+  it('auto-expands clamped human message on highlight and leaves queued agent collapse untouched', { timeout: 60_000 }, async () => {
+    const longText = 'z'.repeat(950)
+    const conv = makeConversation()
+    const queuedItem: HumanInputItem = {
+      kind: 'human',
+      key: 'q1',
+      entryId: 'q1',
+      inputId: 'sub-1',
+      text: Array.from({ length: 12 }, (_, i) => `Agent report line ${i}`).join('\n'),
+      origin: 'agent',
+      queuedMode: 'followUp',
+      fallback: false,
+    }
+    const settledItem: HumanInputItem = {
+      kind: 'human',
+      key: 'h1',
+      entryId: '20',
+      text: longText,
+      origin: 'human',
+      fallback: false,
+    }
+
+    const { host } = await mountWithStore(
+      e('div', null,
+        e(TimelineHumanMessage, {
+          item: settledItem,
+          conversation: conv,
+          isHighlighted: true,
+          onRequestEdit: () => {},
+          onForkFromHere: async () => {},
+          onWithdrawQueuedEdit: async () => {},
+        }),
+        e(TimelineHumanMessage, {
+          item: queuedItem,
+          conversation: conv,
+          onRequestEdit: () => {},
+          onForkFromHere: async () => {},
+          onWithdrawQueuedEdit: async () => {},
+        }),
+      ),
+    )
+
+    // Highlighted settled message expanded automatically
+    const rows = host.querySelectorAll('.msg-human-row')
+    assert.ok(rows[0] !== undefined)
+    assert.ok(rows[0].querySelector('.msg-human-body-clamped') === null)
+    assert.equal(rows[0].querySelector('.msg-human-clamp-btn')?.getAttribute('aria-expanded'), 'true')
+
+    // Queued agent message still uses .msg-human-pill-collapsible (unchanged mechanism)
+    assert.ok(rows[1] !== undefined)
+    assert.ok(rows[1].querySelector('.msg-human-pill-collapsible') !== null)
+    assert.ok(rows[1].querySelector('.msg-human-clamp-btn') === null)
+  })
+
+  it('renders AssistantTurnView Copy all button on multi-segment turns and metadata Popover', { timeout: 60_000 }, async () => {
+    const origClipboard = navigator.clipboard
+    const copied: string[] = []
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copied.push(text)
+        },
+      },
+    })
+
+    try {
+      const conv = makeConversation()
+      const turn: AssistantTurn = {
+        kind: 'assistant',
+        key: 't1',
+        entryIds: ['a1'],
+        live: false,
+        startedAt: 1_700_000_000_000,
+        settledAt: 1_700_000_005_000,
+        durationMs: 5000,
+        model: { provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
+        segments: [
+          { kind: 'text', key: 's1', text: 'First step intro' },
+          { kind: 'text', key: 's2', text: 'Final answer' },
+        ],
+      }
+
+      const { host } = await mountWithStore(
+        e(AssistantTurnView, {
+          turn,
+          conversation: conv,
+          onForkFromHere: async () => {},
+        }),
+      )
+
+      const defaultCopyBtn = host.querySelector('.msg-ai-footer .msg-hover-bar button[aria-label="Copy"]') as HTMLButtonElement | null
+      const copyAllBtn = host.querySelector('.msg-ai-footer .msg-hover-bar button.msg-copy-all-btn') as HTMLButtonElement | null
+      assert.ok(defaultCopyBtn !== null && copyAllBtn !== null)
+
+      await act(async () => {
+        defaultCopyBtn.click()
+        await flushMicrotasks()
+      })
+      assert.equal(copied[0], 'Final answer')
+
+      await act(async () => {
+        copyAllBtn.click()
+        await flushMicrotasks()
+      })
+      assert.equal(copied[1], 'First step intro\n\nFinal answer')
+
+      const metaTrigger = host.querySelector('button.msg-meta-trigger') as HTMLButtonElement | null
+      assert.ok(metaTrigger !== null)
+      await act(async () => {
+        metaTrigger.click()
+        await flushMicrotasks()
+      })
+
+      await waitForCondition(() => document.body.querySelector('.msg-meta-popover') !== null, 1500)
+      const pop = document.body.querySelector('.msg-meta-popover')
+      assert.ok(pop?.textContent?.includes('openai/gpt-5'))
+      assert.ok(pop?.textContent?.includes('high'))
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
+    }
+  })
+
+  it('previews Composer image thumbnail in ImageLightboxModal and enables pure-attachment sends', { timeout: 60_000 }, async () => {
+    const emptyDraft: StandbyDraftState = {
+      ...EMPTY_STANDBY_DRAFT,
+      model: 'openai/gpt-5',
+      uploaded: [
+        { artifactId: 'up-1', name: 'snap.png', size: 512, mimeType: 'image/png' },
+      ],
+    }
+
+    const profile: Profile = { id: 'assistant', name: 'Assistant' }
+    const textareaRef = React.createRef<HTMLTextAreaElement | null>()
+
+    const { host } = await mountWithStore(
+      e('div', null,
+        e(ComposerInputShell, {
+          attachments: [
+            {
+              key: 'img-1',
+              name: 'preview.png',
+              size: 4096,
+              icon: 'image',
+              previewUrl: 'blob:local-preview',
+              onRemove: () => {},
+            },
+          ],
+          draft: {
+            textareaRef,
+            ariaLabel: 'Message',
+            value: '',
+            placeholder: 'Ask',
+            onTextChange: () => {},
+            onKeyUp: () => {},
+            onClick: () => {},
+            onKeyDown: () => {},
+            onPaste: () => {},
+          },
+          dnd: {
+            dragging: false,
+            onDragEnter: () => {},
+            onDragOver: () => {},
+            onDragLeave: () => {},
+            onDrop: () => {},
+          },
+          plusMenu: {
+            fileInputRef: React.createRef<HTMLInputElement | null>(),
+            uploadButtonLabel: 'Upload',
+            onOpenFilePicker: () => {},
+            onFileInputChange: () => {},
+          },
+          completions: {
+            slashOpen: false,
+            popoverQuery: '',
+            slashMenuItems: [],
+            onPickSlash: () => {},
+            onCloseSlash: () => {},
+            completionOpen: false,
+            completionTrigger: '@',
+            completionSnapshot: {
+              hasSources: false,
+              items: [],
+              total: 0,
+              truncated: false,
+              loading: false,
+              errors: [],
+            },
+            onPickCompletion: () => {},
+            onCloseCompletion: () => {},
+          },
+          slots: {
+            modelPicker: e('span', null, 'model'),
+            sendControls: e(ComposerSendControls, {
+              working: false,
+              editingEntryId: null,
+              sending: false,
+              uploading: 0,
+              envBlocker: { blocked: false, reason: null },
+              text: '',
+              hasAttachments: true,
+              send: async () => {},
+              abortTurn: async () => {},
+            }),
+          },
+        }),
+        e(StandbyComposer, {
+          draftKey: 'primary:assistant',
+          draft: emptyDraft,
+          profile,
+          modelDefaults: { defaultModel: 'openai/gpt-5', defaultThinkingLevel: 'off' },
+          envError: null,
+          anchored: false,
+          anchoredConversation: undefined,
+          runningCommand: null,
+          slashPluginCommands: [],
+          onRunPluginCommand: () => {},
+          textareaRef: React.createRef<HTMLTextAreaElement | null>(),
+          onSend: () => {},
+          onAddFiles: () => {},
+          onResetEnvToDefault: () => {},
+        }),
+      ),
+      {
+        profiles: [profile],
+        models: [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] }],
+      },
+    )
+
+    // Thumbnail preview button opens local ImageLightboxModal
+    const thumbPreviewBtn = host.querySelector('button.composer-att-thumb-btn') as HTMLButtonElement | null
+    assert.ok(thumbPreviewBtn !== null, 'image thumbnail preview button rendered')
+    await act(async () => {
+      thumbPreviewBtn.click()
+      await flushMicrotasks()
+    })
+    assert.ok(document.body.querySelector('.image-lightbox-stage') !== null, 'composer preview opens ImageLightboxModal')
+
+    // Both active ComposerSendControls and StandbyComposer allow empty-text send when attachments exist
+    const sendBtns = host.querySelectorAll('button.btn-send')
+    assert.equal(sendBtns.length, 2)
+    assert.equal((sendBtns[0] as HTMLButtonElement).disabled, false)
+    assert.equal((sendBtns[1] as HTMLButtonElement).disabled, false)
+  })
+})

@@ -27,9 +27,10 @@ import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.j
  * v9: mtime/size stat fast-path on `npmDependencies` outside the 2s filesystem race window;
  * v10: add `@helmx/ui` shared external virtualization (`globalThis.__helmx_shared_ui`).
  * v11: add PopoverHeader, PopoverItem, useListKeyboardNav, MasterDetail, BatchBar to `UI_SHARED_EXPORTS`;
- * v12: build-time plugin CSS scoping under `@layer plugin-ui` and `:where([data-plugin-id="..."])`.
+ * v12: build-time plugin CSS scoping under `@layer plugin-ui` and `:where([data-plugin-id="..."])`;
+ * v13: add `ZoomPanStage` to `UI_SHARED_EXPORTS`.
  */
-export const DEPS_LIST_VERSION = 12;
+export const DEPS_LIST_VERSION = 13;
 const MAX_MEMORY_COMPILED_CACHE = 128;
 const CONTENT_HASH_PATTERN = /^[a-f0-9]{16,64}$/i;
 

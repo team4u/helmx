@@ -28,10 +28,11 @@ export interface SyntaxCodeProps {
   language: string
   showLineNumbers?: boolean
   highlightLines?: CodeLineRange
+  wrap?: boolean
 }
 
 /** 高亮按需加载；保留完整源码，复制和原文展示使用同一份字符串。 */
-export function SyntaxCode({ code, language, showLineNumbers, highlightLines }: SyntaxCodeProps) {
+export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wrap = false }: SyntaxCodeProps) {
   const [highlighter, setHighlighter] = useState<HLJSApi | null>(() => commonHighlighter)
   const [error, setError] = useState(false)
   const { t } = useWebLocale()
@@ -82,7 +83,7 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines }: 
   if (!lineMode || lineItems === null) {
     return <>
       {error && <span className="code-highlight-error">{t('conv.codeblock.highlightFailed')}</span>}
-      <pre className="code-block-pre selectable">
+      <pre className={`code-block-pre${wrap ? ' code-block-pre-wrap' : ''} selectable`}>
         {html !== null
           ? <code dangerouslySetInnerHTML={{ __html: html }} />
           : <code>{code}</code>}
@@ -95,7 +96,7 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines }: 
 
   return <>
     {error && <span className="code-highlight-error">{t('conv.codeblock.highlightFailed')}</span>}
-    <div className="code-block-pre code-lines-pre selectable">
+    <div className={`code-block-pre code-lines-pre${wrap ? ' code-lines-pre-wrap' : ''} selectable`}>
       {lineItems.map((line, index) => {
         const lineNum = index + 1
         const isHighlighted =

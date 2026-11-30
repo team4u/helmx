@@ -46,7 +46,15 @@ export function useComposerUpload(
           if (file.size > 15 * 1024 * 1024) throw new Error(t('composer.attach.tooLarge'))
           const meta = await conversationsApi.uploadArtifact(targetConversationId, file)
           if (!isActiveConversation(targetConversationId)) continue
-          const uploaded: PendingAttachment = { artifactId: meta.id, name: meta.name, size: meta.size, mimeType: meta.mimeType }
+          const isImageFile =
+            file.type.toLowerCase().startsWith('image/') || meta.mimeType.toLowerCase().startsWith('image/')
+          const uploaded: PendingAttachment = {
+            artifactId: meta.id,
+            name: meta.name,
+            size: meta.size,
+            mimeType: meta.mimeType,
+            ...(isImageFile ? { localFile: file } : {}),
+          }
           liveDraftRef.current = {
             ...liveDraftRef.current,
             attachments: [...liveDraftRef.current.attachments, meta.id],

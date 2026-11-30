@@ -654,7 +654,8 @@ export async function executeStandbySend(
 ): Promise<StandbySendResult> {
   const record = getStandbyDraft(key)
   const payload = record.text.trim()
-  if (payload === '') return 'invalid'
+  const hasAttachments = record.localFiles.length > 0 || record.uploaded.length > 0
+  if (payload === '' && !hasAttachments) return 'invalid'
   if (record.sending) return 'busy'
   const envError = standbyEnvError(record, t)
   if (envError !== null) {

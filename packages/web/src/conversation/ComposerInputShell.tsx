@@ -26,6 +26,7 @@ import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { CommandPopover } from './CommandPopover.js'
 import { CompletionPopover } from './CompletionPopover.js'
 import type { MergedCompletionItem } from './composer-completion-model.js'
+import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 
@@ -36,6 +37,8 @@ export interface ComposerAttachmentItem {
   name: string
   size: number
   icon: string
+  previewUrl?: string
+  onPreview?: () => void
   badge?: {
     label: string
     tone?: BadgeTone
@@ -210,6 +213,13 @@ export function ComposerInputShell({
   const plusTriggerRef = useRef<HTMLButtonElement | null>(null)
   const plusMenuContentRef = useRef<HTMLDivElement | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
+  const [lightboxAtt, setLightboxAtt] = useState<{ src: string; name: string } | null>(null)
+
+  useEffect(() => {
+    if (lightboxAtt !== null && !attachments.some((att) => att.previewUrl === lightboxAtt.src)) {
+      setLightboxAtt(null)
+    }
+  }, [attachments, lightboxAtt])
   const plusMenuOpenRef = useRef(plusMenuOpen)
   plusMenuOpenRef.current = plusMenuOpen
   const plusMenuClosedByActionRef = useRef(false)
@@ -310,9 +320,38 @@ export function ComposerInputShell({
           {attachments.length > 0 ? (
             <div className="composer-attachments">
               {attachments.map((att) => (
-                <span key={att.key} className="attachment-chip" title={att.name}>
-                  <HelmxIcon name={att.icon} size={11} />
-                  <span className="attachment-chip-name">{att.name}</span>
+                <span
+                  key={att.key}
+                  className={att.previewUrl !== undefined ? 'attachment-chip attachment-chip-image' : 'attachment-chip'}
+                  title={att.name}
+                >
+                  {att.previewUrl !== undefined ? (
+                    <button
+                      type="button"
+                      className="composer-att-thumb-btn"
+                      aria-label={t('conv.attachment.previewName', { name: att.name })}
+                      title={t('conv.attachment.clickToEnlarge', { name: att.name })}
+                      onClick={() => setLightboxAtt({ src: att.previewUrl!, name: att.name })}
+                    >
+                      <img src={att.previewUrl} alt={att.name} className="composer-att-thumb-img" />
+                    </button>
+                  ) : null}
+                  {att.previewUrl === undefined && att.onPreview !== undefined ? (
+                    <button
+                      type="button"
+                      className="composer-att-preview-trigger"
+                      aria-label={t('conv.attachment.previewName', { name: att.name })}
+                      onClick={att.onPreview}
+                    >
+                      <HelmxIcon name={att.icon} size={11} />
+                      <span className="attachment-chip-name">{att.name}</span>
+                    </button>
+                  ) : (
+                    <>
+                      {att.previewUrl === undefined ? <HelmxIcon name={att.icon} size={11} /> : null}
+                      <span className="attachment-chip-name">{att.name}</span>
+                    </>
+                  )}
                   <span className="attachment-chip-size mono tabular-nums">{formatBytes(att.size)}</span>
                   {att.badge !== undefined ? (
                     <Badge tone={att.badge.tone ?? 'neutral'} className={att.badge.className}>
@@ -475,6 +514,13 @@ export function ComposerInputShell({
         </div>
         {slots.statusRow !== undefined ? <ComposerStatusRow>{slots.statusRow}</ComposerStatusRow> : null}
       </div>
+      {lightboxAtt !== null ? (
+        <ImageLightboxModal
+          src={lightboxAtt.src}
+          alt={lightboxAtt.name}
+          onClose={() => setLightboxAtt(null)}
+        />
+      ) : null}
     </div>
   )
 }

@@ -3,9 +3,8 @@ import type { ReactNode } from 'react'
 import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
-import { SyntaxCode } from './SyntaxCode.js'
 import type { CodeLineRange } from './syntax-code-model.js'
-import { CopyButton, HelmxIcon, type HelmxIconName } from '@helmx/ui'
+import { HelmxIcon, type HelmxIconName } from '@helmx/ui'
 import { parseArtifactUrl } from '@helmx/plugin-client'
 import type { MarkdownViewProps } from '@helmx/plugin-client'
 import { useConversationSummary, useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
@@ -13,6 +12,8 @@ import { LazyMount } from '../ui/LazyMount.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { CodeBlockRenderer } from './CodeBlockRenderer.js'
+import { ImageLightboxModal } from './ImageLightboxModal.js'
+import { StandardCodeBlock } from './StandardCodeBlock.js'
 import { artifactsApi, conversationsApi } from '../lib/api.js'
 import {
   isDisallowedFileUrl,
@@ -63,6 +64,9 @@ function passthroughHandledMarkdownUrl(
  */
 const DeferWorkspaceMediaContext = createContext(false)
 
+/** Marks links/buttons wrapping Markdown content so external `<img>` never nests a `<button>` inside another interactive control. */
+const InsideMarkdownLinkContext = createContext(false)
+
 /** 宿主标准 Markdown 渲染的 props 契约唯一真源在 @helmx/plugin-client（本组件经宿主端口注入 SDK）。 */
 export type { MarkdownViewProps }
 
@@ -82,18 +86,13 @@ export function CodeBlockView({
   highlightLines?: CodeLineRange
 }): ReactNode {
   return (
-    <div className="code-block-wrap code-block-wrap-flush">
-      <div className="code-block-header">
-        <span>{language === '' ? 'text' : language}</span>
-        <CopyButton text={code} />
-      </div>
-      <SyntaxCode
-        code={code}
-        language={language}
-        showLineNumbers={showLineNumbers}
-        highlightLines={highlightLines}
-      />
-    </div>
+    <StandardCodeBlock
+      language={language}
+      code={code}
+      flush
+      showLineNumbers={showLineNumbers}
+      highlightLines={highlightLines}
+    />
   )
 }
 
@@ -298,6 +297,83 @@ function WorkspaceInlineMedia({ conversationId, fileRef, alt, title }: Workspace
   )
 }
 
+function ExternalMarkdownImage({ src, alt, title }: { src: string; alt?: string; title?: string }): ReactNode {
+  const { t } = useWebLocale()
+  const insideLink = useContext(InsideMarkdownLinkContext)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const label = alt || title || t('conv.workbench.formatImage')
+
+  if (insideLink) {
+    return <img src={src} alt={alt ?? ''} title={title} loading="lazy" />
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className="msg-md-img-btn"
+        title={t('conv.attachment.clickToEnlarge', { name: label })}
+        onClick={() => setLightboxOpen(true)}
+      >
+        <img src={src} alt={alt ?? ''} title={title} loading="lazy" />
+      </button>
+      {lightboxOpen ? (
+        <ImageLightboxModal
+          src={src}
+          alt={label}
+          openExternalUrl={src}
+          onClose={() => setLightboxOpen(false)}
+        />
+      ) : null}
+    </>
+  )
+}
+
+function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [overflow, setOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el === null) return
+
+    const syncOverflow = (): void => {
+      const left = el.scrollLeft > 2
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+      setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
+    }
+
+    syncOverflow()
+    el.addEventListener('scroll', syncOverflow, { passive: true })
+    const hasWindow = typeof window !== 'undefined'
+    if (hasWindow) {
+      window.addEventListener('resize', syncOverflow)
+    }
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncOverflow) : null
+    ro?.observe(el)
+
+    return () => {
+      el.removeEventListener('scroll', syncOverflow)
+      if (hasWindow) {
+        window.removeEventListener('resize', syncOverflow)
+      }
+      ro?.disconnect()
+    }
+  }, [])
+
+  return (
+    <div
+      className="msg-md-table-wrap"
+      data-overflow-left={overflow.left ? 'true' : undefined}
+      data-overflow-right={overflow.right ? 'true' : undefined}
+    >
+      <div ref={scrollRef} className="msg-md-table-scroll">
+        <table>{children}</table>
+      </div>
+    </div>
+  )
+}
+
 function WorkspaceMediaGate({
   conversationId,
   fileRef,
@@ -437,30 +513,28 @@ export const MarkdownView = memo(function MarkdownView({
       }
       return <blockquote>{children}</blockquote>
     },
-    table: ({ children }) => (
-      <div className="msg-md-table-wrap">
-        <table>{children}</table>
-      </div>
-    ),
+    table: ({ children }) => <MarkdownTableWrap>{children}</MarkdownTableWrap>,
     a: ({ href, children }) => {
       const artifactId = parseArtifactUrl(href)
       if (artifactId !== null) {
         return (
-          <button
-            type="button"
-            className="attachment-chip"
-            title={t('conv.attachment.clickToPreviewArtifact')}
-            onClick={() =>
-              setActiveModal({
-                kind: 'artifact-preview',
-                artifactId,
-                ...(conversationId !== undefined ? { conversationId } : {}),
-              })
-            }
-          >
-            <HelmxIcon name="file-text" size={11} />
-            <span>{children}</span>
-          </button>
+          <InsideMarkdownLinkContext.Provider value={true}>
+            <button
+              type="button"
+              className="attachment-chip"
+              title={t('conv.attachment.clickToPreviewArtifact')}
+              onClick={() =>
+                setActiveModal({
+                  kind: 'artifact-preview',
+                  artifactId,
+                  ...(conversationId !== undefined ? { conversationId } : {}),
+                })
+              }
+            >
+              <HelmxIcon name="file-text" size={11} />
+              <span>{children}</span>
+            </button>
+          </InsideMarkdownLinkContext.Provider>
         )
       }
       if (conversationId !== undefined) {
@@ -472,23 +546,25 @@ export const MarkdownView = memo(function MarkdownView({
         })
         if (fileRef !== null) {
           return (
-            <button
-              type="button"
-              className="attachment-chip"
-              title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
-              onClick={() =>
-                setActiveModal({
-                  kind: 'workspace-file',
-                  conversationId: fileRef.conversationId,
-                  path: fileRef.path,
-                  ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
-                  ...(fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}),
-                })
-              }
-            >
-              <HelmxIcon name="file-text" size={11} />
-              <span>{children}</span>
-            </button>
+            <InsideMarkdownLinkContext.Provider value={true}>
+              <button
+                type="button"
+                className="attachment-chip"
+                title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
+                onClick={() =>
+                  setActiveModal({
+                    kind: 'workspace-file',
+                    conversationId: fileRef.conversationId,
+                    path: fileRef.path,
+                    ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
+                    ...(fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}),
+                  })
+                }
+              >
+                <HelmxIcon name="file-text" size={11} />
+                <span>{children}</span>
+              </button>
+            </InsideMarkdownLinkContext.Provider>
           )
         }
       }
@@ -502,19 +578,21 @@ export const MarkdownView = memo(function MarkdownView({
       }
       const isHashOnly = safeHref.startsWith('#')
       return (
-        <a
-          href={safeHref}
-          target={isHashOnly ? undefined : '_blank'}
-          rel={isHashOnly ? undefined : 'noreferrer noopener'}
-          onClick={(event) => {
-            const cb = onLinkClickRef.current
-            if (cb !== undefined && !event.defaultPrevented) {
-              cb(safeHref, event)
-            }
-          }}
-        >
-          {children}
-        </a>
+        <InsideMarkdownLinkContext.Provider value={true}>
+          <a
+            href={safeHref}
+            target={isHashOnly ? undefined : '_blank'}
+            rel={isHashOnly ? undefined : 'noreferrer noopener'}
+            onClick={(event) => {
+              const cb = onLinkClickRef.current
+              if (cb !== undefined && !event.defaultPrevented) {
+                cb(safeHref, event)
+              }
+            }}
+          >
+            {children}
+          </a>
+        </InsideMarkdownLinkContext.Provider>
       )
     },
     img: ({ src, alt, title }) => {
@@ -579,7 +657,7 @@ export const MarkdownView = memo(function MarkdownView({
           </span>
         )
       }
-      return <img src={safeSrc} alt={alt} title={title} loading="lazy" />
+      return <ExternalMarkdownImage src={safeSrc} alt={alt} title={title} />
     },
   }), [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, setActiveModal, t])
 

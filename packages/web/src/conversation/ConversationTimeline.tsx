@@ -80,6 +80,7 @@ export interface ConversationTimelineProps {
   detailEntries: ReadonlyArray<ConversationEntry>
   live?: ConversationLive
   timelineItems?: ReadonlyArray<TimelineItem>
+  editingEntryId?: number | null
   sendingPending?: boolean
   outlineOpen?: boolean
   outlineScrollRequest?: OutlineScrollRequest | null
@@ -95,6 +96,7 @@ export function ConversationTimeline({
   detailEntries,
   live,
   timelineItems,
+  editingEntryId = null,
   sendingPending = false,
   outlineOpen = true,
   outlineScrollRequest,
@@ -264,8 +266,9 @@ export function ConversationTimeline({
     if (localHighlightEntryId !== null && localHighlightEntryId !== '') ids.add(localHighlightEntryId)
     const requested = outlineScrollRequest?.entryId
     if (requested !== undefined && requested !== '') ids.add(requested)
+    if (editingEntryId !== null && editingEntryId > 0) ids.add(String(editingEntryId))
     return ids
-  }, [highlightedEntry, conversation.id, localHighlightEntryId, outlineScrollRequest])
+  }, [highlightedEntry, conversation.id, localHighlightEntryId, outlineScrollRequest, editingEntryId])
 
   const cvExclusions = useMemo<ContainmentExclusions>(
     () => ({ releasedEntryIds, latestAssistantKey: lastAssistantKey, charsPerLine }),
@@ -343,16 +346,20 @@ export function ConversationTimeline({
             {items.map((item) => {
               const cvClass = resolveContainmentClass(item, cvExclusions, containmentEnabled)
               if (item.kind === 'human') {
+                const humanHighlight = highlightClass(item.entryId)
+                const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === String(editingEntryId)
                 return (
                   <div
                     key={item.key}
-                    className={`timeline-human-wrap ${highlightClass(item.entryId)}${cvClass !== '' ? ` ${cvClass}` : ''}`}
+                    className={`timeline-human-wrap ${humanHighlight}${cvClass !== '' ? ` ${cvClass}` : ''}`}
                     ref={highlightScrollRef}
                     data-entry-id={item.entryId}
                   >
                     <TimelineHumanMessage
                       item={item}
                       conversation={conversation}
+                      isEditing={isEditing}
+                      isHighlighted={humanHighlight !== ''}
                       onRequestEdit={onRequestEdit}
                       onForkFromHere={entryActions.forkFromHere}
                       onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit}
@@ -428,20 +435,26 @@ export function ConversationTimeline({
         </TimelineToolCallsContext.Provider>
         <div ref={bottomRef} className="timeline-scroll-anchor" />
       </div>
-      {showScrollBottom ? (
-        <button
-          type="button"
-          className={`timeline-scroll-bottom-btn${hasUnreadScrollUpdates ? ' has-unread' : ''}`}
-          aria-label={t('conv.timeline.backToBottom')}
-          title={t('conv.timeline.backToBottom')}
-          onClick={scrollToBottomAndFollow}
-        >
-          <HelmxIcon name="arrow-down" size={16} />
-          {isWorking || hasLiveTurn || sendingPending || hasUnreadScrollUpdates ? (
-            <span className="timeline-scroll-bottom-dot" aria-hidden="true" />
-          ) : null}
-        </button>
-      ) : null}
+      {showScrollBottom ? (() => {
+        const hasScrollActivity = isWorking || hasLiveTurn || sendingPending || hasUnreadScrollUpdates
+        return (
+          <button
+            type="button"
+            className={`timeline-scroll-bottom-btn${hasUnreadScrollUpdates ? ' has-unread' : ''}${hasScrollActivity ? ' timeline-scroll-bottom-btn--pill' : ''}`}
+            aria-label={t('conv.timeline.backToBottom')}
+            title={t('conv.timeline.backToBottom')}
+            onClick={scrollToBottomAndFollow}
+          >
+            {hasScrollActivity ? <span className="timeline-scroll-bottom-dot" aria-hidden="true" /> : null}
+            <HelmxIcon name="arrow-down" size={hasScrollActivity ? 14 : 16} />
+            {hasScrollActivity ? (
+              <span className="timeline-scroll-bottom-label">
+                {hasUnreadScrollUpdates ? t('conv.timeline.newUpdates') : t('conv.timeline.generatingShort')}
+              </span>
+            ) : null}
+          </button>
+        )
+      })() : null}
     </div>
   )
 }

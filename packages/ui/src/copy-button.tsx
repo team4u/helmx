@@ -9,7 +9,7 @@ import { uiCopy } from './ui-copy.js'
  * hint on failure so errors are never silently swallowed. Defaults follow
  * the shared UI locale; a caller-provided label overrides the idle text.
  */
-export function CopyButton({ text, label, className = 'btn btn-ghost btn-sm' }: { text: string; label?: string; className?: string }) {
+export function CopyButton({ text, label, title, className = 'btn btn-ghost btn-sm' }: { text: string; label?: string; title?: string; className?: string }) {
   const t = useUiTranslator()
   const [copied, setCopied] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -50,7 +50,7 @@ export function CopyButton({ text, label, className = 'btn btn-ghost btn-sm' }: 
         e.stopPropagation()
         void onCopy()
       }}
-      title={copied ? t(uiCopy.copied) : failed ? t(uiCopy.copyFailureHint) : t(uiCopy.copy)}
+      title={copied ? t(uiCopy.copied) : failed ? t(uiCopy.copyFailureHint) : (title ?? t(uiCopy.copy))}
       aria-label={copied ? t(uiCopy.copied) : failed ? t(uiCopy.copyFailed) : (label ?? t(uiCopy.copy))}
     >
       <HelmxIcon name={copied ? 'check' : failed ? 'alert-circle' : 'copy'} size={12} />

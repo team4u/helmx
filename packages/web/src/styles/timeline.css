@@ -106,8 +106,9 @@
 
 .timeline-scroll-bottom-btn {
   position: absolute;
-  right: max(20px, calc(50% - var(--conversation-max-width) / 2 + 8px));
-  bottom: 18px;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
   z-index: var(--z-floating);
   width: 34px;
   height: 34px;
@@ -124,6 +125,15 @@
   transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
 }
 
+.timeline-scroll-bottom-btn.timeline-scroll-bottom-btn--pill {
+  width: auto;
+  padding: 0 12px;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 @media (hover: hover) {
   .timeline-scroll-bottom-btn:hover {
     background: var(--bg-hover);
@@ -132,7 +142,7 @@
 }
 
 .timeline-scroll-bottom-btn:active {
-  transform: translateY(1px);
+  transform: translateX(-50%) translateY(1px);
 }
 
 .timeline-scroll-bottom-dot {
@@ -144,6 +154,12 @@
   border-radius: 999px;
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--bg-elevated);
+}
+
+.timeline-scroll-bottom-btn--pill .timeline-scroll-bottom-dot {
+  position: static;
+  flex-shrink: 0;
+  box-shadow: none;
 }
 
 /* 人类输入胶囊（右对齐轻胶囊） */
@@ -323,6 +339,62 @@
 }
 @media (hover: hover) {
   .msg-human-collapse-btn:hover {
+    outline: none;
+    color: var(--fg);
+    background: var(--bg-hover);
+    box-shadow: none;
+  }
+}
+
+/* 已结算超长人类/外部消息本地 CSS 限高折叠（完整 DOM 保留，支持检索与高亮自动展开） */
+.msg-human-body-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.msg-human-body-clamped {
+  max-height: 260px;
+  overflow: hidden;
+}
+
+.msg-human-body-clamped::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 52px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--human-pill-bg));
+}
+
+.msg-human-row-external .msg-human-body-clamped::after {
+  background: linear-gradient(to bottom, transparent, var(--bg-subtle));
+}
+
+.msg-human-clamp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+}
+
+.msg-human-clamp-btn:focus-visible {
+  outline: none;
+  color: var(--fg);
+  background: var(--bg-hover);
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .msg-human-clamp-btn:hover {
     outline: none;
     color: var(--fg);
     background: var(--bg-hover);
@@ -521,6 +593,59 @@
   opacity: 0.6;
 }
 
+/* 触屏友好元数据详情触发器与气泡（保留内部 .msg-time-meta 视觉与桌面 hover tooltip） */
+.msg-meta-trigger {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+@media (hover: hover) {
+  .msg-meta-trigger:hover {
+    background: var(--bg-hover);
+  }
+}
+
+.msg-meta-trigger:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+}
+
+.msg-meta-trigger .msg-time-meta {
+  cursor: inherit;
+}
+
+.msg-meta-popover {
+  width: min(320px, calc(100vw - 24px));
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.msg-meta-kv .kv-key {
+  font-size: 11px;
+}
+
+.msg-meta-kv .kv-val {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.msg-hover-bar .btn.msg-copy-all-btn {
+  padding: 0 6px;
+  font-size: 11px;
+  gap: 4px;
+}
+
 /* 搜索/大纲定位闪烁高亮 */
 @keyframes entryPulse {
   0% {
@@ -559,6 +684,16 @@
 
 .timeline-human-wrap.entry-highlighted .msg-human-pill {
   animation: entryPillPulse 2.2s ease-out;
+}
+
+.msg-editing-tag {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.msg-human-pill-editing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-bg), var(--shadow-sm);
 }
 
 

@@ -1,7 +1,7 @@
 /**
  * Human / queued / external-origin input pill row for ConversationTimeline.
  */
-import { memo, useId, useState } from 'react'
+import { memo, useEffect, useId, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -12,6 +12,7 @@ import { MarkdownView } from './MarkdownView.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import {
   queuedAgentTextCollapse,
+  shouldClampSettledHumanText,
   type EditRequestTarget,
   type HumanInputItem,
 } from './timeline-model.js'
@@ -34,6 +35,8 @@ function queuedModeText(mode: 'steer' | 'followUp', t: WebMessageTranslator): st
 export interface TimelineHumanMessageProps {
   item: HumanInputItem
   conversation: ConversationSummary
+  isEditing?: boolean
+  isHighlighted?: boolean
   onRequestEdit: (target: EditRequestTarget) => void
   onForkFromHere: (entryId: string) => Promise<void>
   onWithdrawQueuedEdit: (subId: string, target: EditRequestTarget) => Promise<void>
@@ -42,6 +45,8 @@ export interface TimelineHumanMessageProps {
 export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   item,
   conversation,
+  isEditing = false,
+  isHighlighted = false,
   onRequestEdit,
   onForkFromHere,
   onWithdrawQueuedEdit,
@@ -54,6 +59,9 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const humanTime = formatMessageTime(item.createdAt)
   const humanFullTime = formatFullTimestamp(item.createdAt)
   const hasHumanTime = item.createdAt !== undefined && humanTime !== ''
+  const hasText = item.text.trim() !== ''
+  const hasAttachments = item.attachments !== undefined && item.attachments.length > 0
+  const showPill = hasText || !hasAttachments
 
   const [longOpen, setLongOpen] = useState(false)
   const queuedCollapse =
@@ -61,6 +69,19 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       ? queuedAgentTextCollapse(item.text)
       : undefined
   const collapseBodyId = useId()
+
+  const canClampSettled =
+    showPill &&
+    item.queuedMode === undefined &&
+    shouldClampSettledHumanText(item.text)
+  const [clampExpanded, setClampExpanded] = useState(false)
+  const clampBodyId = useId()
+  useEffect(() => {
+    if (isHighlighted || isEditing) {
+      setClampExpanded(true)
+    }
+  }, [isHighlighted, isEditing])
+  const isClamped = canClampSettled && !clampExpanded && !isHighlighted && !isEditing
 
   const editRequest = async (): Promise<void> => {
     if (item.origin !== 'human') return
@@ -107,12 +128,22 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       </span>
     ) : queuedCollapse !== undefined ? (
       <div id={collapseBodyId}>{markdownBody}</div>
+    ) : canClampSettled ? (
+      <div id={clampBodyId} className={`msg-human-body-wrap${isClamped ? ' msg-human-body-clamped' : ''}`}>
+        {markdownBody}
+      </div>
     ) : (
       markdownBody
     )
 
   return (
-    <div className={`msg-human-row${item.origin !== 'human' ? ' msg-human-row-external' : ''}`}>
+    <div className={`msg-human-row${item.origin !== 'human' ? ' msg-human-row-external' : ''}${isEditing ? ' msg-human-row-editing' : ''}`}>
+      {isEditing ? (
+        <span className="msg-origin-tag msg-editing-tag" role="status">
+          <HelmxIcon name="edit" size={11} />
+          {t('conv.human.editingBadge')}
+        </span>
+      ) : null}
       {item.queuedMode !== undefined ? (
         <span className="msg-origin-tag" role="status">
           <HelmxIcon name={QUEUED_MODE_ICON[item.queuedMode]} size={11} />
@@ -124,27 +155,40 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
           {originLabel(item.origin, t)}
         </span>
       ) : null}
-      <div className={`msg-human-pill selectable${item.queuedMode !== undefined ? ' msg-human-pill-queued' : ''}${queuedCollapse?.collapsed === true ? ' msg-human-pill-collapsible' : ''}`}>
-        {bodyContent}
-        {queuedCollapse?.collapsed === true ? (
-          <button
-            type="button"
-            className="msg-human-collapse-btn"
-            aria-expanded={longOpen}
-            aria-controls={collapseBodyId}
-            onClick={() => setLongOpen((current) => !current)}
-          >
-            <HelmxIcon name={longOpen ? 'chevron-up' : 'chevron-down'} size={11} />
-            <span>{longOpen ? t('common.collapse') : t('conv.human.expandFullText', { count: item.text.length })}</span>
-          </button>
-        ) : null}
-      </div>
-      {item.attachments !== undefined && item.attachments.length > 0 ? (
-        <AttachmentChips attachments={item.attachments} conversationId={conversation.id} />
+      {showPill ? (
+        <div className={`msg-human-pill selectable${item.queuedMode !== undefined ? ' msg-human-pill-queued' : ''}${queuedCollapse?.collapsed === true ? ' msg-human-pill-collapsible' : ''}${isEditing ? ' msg-human-pill-editing' : ''}`}>
+          {bodyContent}
+          {queuedCollapse?.collapsed === true ? (
+            <button
+              type="button"
+              className="msg-human-collapse-btn"
+              aria-expanded={longOpen}
+              aria-controls={collapseBodyId}
+              onClick={() => setLongOpen((current) => !current)}
+            >
+              <HelmxIcon name={longOpen ? 'chevron-up' : 'chevron-down'} size={11} />
+              <span>{longOpen ? t('common.collapse') : t('conv.human.expandFullText', { count: item.text.length })}</span>
+            </button>
+          ) : canClampSettled ? (
+            <button
+              type="button"
+              className="msg-human-clamp-btn"
+              aria-expanded={!isClamped}
+              aria-controls={clampBodyId}
+              onClick={() => setClampExpanded((current) => !current)}
+            >
+              <HelmxIcon name={isClamped ? 'chevron-down' : 'chevron-up'} size={11} />
+              <span>{isClamped ? t('conv.human.expandLongMessage') : t('common.collapse')}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {hasAttachments ? (
+        <AttachmentChips attachments={item.attachments!} conversationId={conversation.id} />
       ) : null}
       <div className="msg-human-footer">
         <span className="msg-hover-bar">
-          <CopyButton text={item.text} className="btn btn-ghost btn-icon-xs" />
+          {hasText ? <CopyButton text={item.text} className="btn btn-ghost btn-icon-xs" /> : null}
           {item.origin === 'human' ? (
             <IconButton
               icon={<HelmxIcon name="edit" size={12} />}

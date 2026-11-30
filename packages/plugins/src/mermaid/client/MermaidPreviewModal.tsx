@@ -1,5 +1,5 @@
-/** Fullscreen zoom/pan Mermaid preview modal (ModalDialog, wheel zoom, pointer-capture pan, Esc close). */
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode, type WheelEvent } from 'react'
+/** Fullscreen zoom/pan Mermaid preview modal (ModalDialog, wheel zoom, pinch/drag pan via ZoomPanStage, Esc close). */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -9,6 +9,7 @@ import {
   LoadingState,
   ModalDialog,
   SegmentedControl,
+  ZoomPanStage,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { renderMermaidSvg } from './mermaid-loader.ts'
@@ -28,10 +29,8 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
   const [view, setView] = useState<'diagram' | 'source'>('diagram')
   const [renderedSvg, setRenderedSvg] = useState<string | null>(svg ?? null)
   const [error, setError] = useState<string | null>(null)
-  const [dragging, setDragging] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
 
-  const dragRef = useRef<{ id: number; sx: number; sy: number; bx: number; by: number } | null>(null)
   const seqRef = useRef(0)
   const lastRef = useRef({ theme, code, retryCount })
 
@@ -62,34 +61,6 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
 
   const resetView = useCallback(() => { setScale(1); setOffset({ x: 0, y: 0 }) }, [])
   const zoomBy = useCallback((d: number) => setScale((s) => clampScale(s + d)), [])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === '+' || e.key === '=') zoomBy(STEP)
-      else if (e.key === '-' || e.key === '_') zoomBy(-STEP)
-      else if (e.key === '0' || e.key === '1') resetView()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [zoomBy, resetView])
-
-  const onWheel = (e: WheelEvent<HTMLDivElement>): void => { e.preventDefault(); zoomBy(e.deltaY < 0 ? STEP : -STEP) }
-  const onPointerDown = (e: PointerEvent<HTMLDivElement>): void => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return
-    e.currentTarget.setPointerCapture?.(e.pointerId)
-    dragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, bx: offset.x, by: offset.y }
-    setDragging(true)
-  }
-  const onPointerMove = (e: PointerEvent<HTMLDivElement>): void => {
-    const d = dragRef.current
-    if (d && d.id === e.pointerId) setOffset({ x: Math.round(d.bx + e.clientX - d.sx), y: Math.round(d.by + e.clientY - d.sy) })
-  }
-  const endDrag = (e: PointerEvent<HTMLDivElement>): void => {
-    if (dragRef.current?.id !== e.pointerId) return
-    e.currentTarget.releasePointerCapture?.(e.pointerId)
-    dragRef.current = null
-    setDragging(false)
-  }
 
   return (
     <ModalDialog
@@ -123,19 +94,21 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
       {view === 'source' ? (
         <pre className="code-block-pre selectable mermaid-source-pre"><code>{code}</code></pre>
       ) : renderedSvg !== null ? (
-        <div
-          className={`mermaid-modal-stage${dragging ? ' is-dragging' : ''}`}
-          onDoubleClick={resetView}
-          onWheel={onWheel}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
+        <ZoomPanStage
+          scale={scale}
+          onScaleChange={setScale}
+          offset={offset}
+          onOffsetChange={setOffset}
+          minScale={MIN_SCALE}
+          maxScale={MAX_SCALE}
+          wheelStep={STEP}
+          align="top"
+          enableKeyboardShortcuts
+          className="mermaid-modal-stage"
+          planeClassName="mermaid-transform-plane"
         >
-          <div className="mermaid-transform-plane" style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})` }}>
-            <div className="mermaid-svg-layer" dangerouslySetInnerHTML={{ __html: renderedSvg }} />
-          </div>
-        </div>
+          <div className="mermaid-svg-layer" dangerouslySetInnerHTML={{ __html: renderedSvg }} />
+        </ZoomPanStage>
       ) : error !== null ? (
         <div className="mermaid-modal-status">
           <Callout tone="err" title={t(C.renderFailed)}>

@@ -13,6 +13,8 @@ export interface PendingAttachment {
   name: string
   size: number
   mimeType: string
+  /** Optional local File retained during the draft session for instant thumbnail previews. */
+  localFile?: File
 }
 
 /** Attachment refs carried by an edit target -> pending-send draft (fully

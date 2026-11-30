@@ -1,4 +1,4 @@
-import { memo, useId, useMemo, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ToolViewSpec } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, Tooltip, type BadgeTone } from '@helmx/ui'
@@ -339,7 +339,7 @@ function MultiStepGroup({
   const { t } = useWebLocale()
   if (prevActive !== active) {
     setPrevActive(active)
-    if (!active && userOverride !== null) {
+    if (!active && userOverride === false) {
       setUserOverride(null)
     }
   }
@@ -449,10 +449,12 @@ export function ThinkingRow({
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const [prevActive, setPrevActive] = useState(active)
   const [prevShortcutSeq, setPrevShortcutSeq] = useState<number | undefined>(shortcutToggle?.seq)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const stickToBottomRef = useRef(true)
   const { t } = useWebLocale()
   if (prevActive !== active) {
     setPrevActive(active)
-    if (!active && userOverride !== null) {
+    if (!active && userOverride === false) {
       setUserOverride(null)
     }
   }
@@ -461,6 +463,20 @@ export function ThinkingRow({
     setUserOverride(shortcutToggle.open)
   }
   const open = userOverride ?? (active || defaultOpen)
+
+  useEffect(() => {
+    if (open && active) {
+      stickToBottomRef.current = true
+    }
+  }, [open, active])
+
+  useEffect(() => {
+    if (!open || !active || !stickToBottomRef.current) return
+    const el = bodyRef.current
+    if (el !== null) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [text, open, active])
 
   return (
     <div className="trace-group">
@@ -477,7 +493,15 @@ export function ThinkingRow({
         {active ? t('conv.thinking.activeLabel') : t('conv.thinking.label')}
       </button>
       {open ? (
-        <div className="trace-expanded-body selectable thinking-expanded-body">
+        <div
+          ref={bodyRef}
+          className="trace-expanded-body selectable thinking-expanded-body"
+          onScroll={() => {
+            const el = bodyRef.current
+            if (el === null) return
+            stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+          }}
+        >
           {/* Active thinking blocks are live text still growing; static thinking never uses the streaming path */}
           <MarkdownView text={text} conversationId={conversationId} streaming={active} />
         </div>

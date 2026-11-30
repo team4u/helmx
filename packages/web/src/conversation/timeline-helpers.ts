@@ -31,6 +31,12 @@ const ART_REF_RE = /\bart_[A-Za-z0-9_-]{1,127}\b/
 const QUEUED_AGENT_COLLAPSE_CHARS = 600
 const QUEUED_AGENT_COLLAPSE_LINES = 8
 const QUEUED_AGENT_PREVIEW_CHARS = 240
+const SETTLED_HUMAN_CLAMP_CHARS = 900
+const SETTLED_HUMAN_CLAMP_LINES = 14
+
+export function shouldClampSettledHumanText(text: string): boolean {
+  return text.length > SETTLED_HUMAN_CLAMP_CHARS || text.split('\n').length > SETTLED_HUMAN_CLAMP_LINES
+}
 
 export function isStringRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -145,10 +151,11 @@ export function lastEditableHumanInput(entries: ReadonlyArray<ConversationEntry>
     if (entry.kind === 'helmx.input') {
       const data = parseHelmxInputData(entry.data)
       const entryId = Number(entry.id)
+      const hasAttachments = data?.attachments !== undefined && data.attachments.length > 0
       if (
         data !== undefined &&
         data.origin === 'human' &&
-        data.text.trim() !== '' &&
+        (data.text.trim() !== '' || hasAttachments) &&
         isSafePositiveInt(entryId)
       ) {
         return {

@@ -1050,6 +1050,7 @@ export const UI_SHARED_EXPORTS = [
   'DetailDrawer',
   'DockTray',
   'DockTrayRow',
+  'ZoomPanStage',
   'CopyButton',
   'copyToClipboard',
   'HelmxIcon',

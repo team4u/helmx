@@ -36,6 +36,7 @@ import { standbySkillScope } from '../../skills/skill-scope-model.js'
 import { isComposerSubmitEnterEvent } from '../keybindings-model.js'
 import { useComposerAttachments } from '../use-composer-attachments.js'
 import { useComposerCompletions } from '../use-composer-completions.js'
+import { useLocalFilePreviewUrls } from '../use-image-preview-urls.js'
 import { buildStandbyAttachmentItems } from './standby-attachment-items.js'
 import { StandbyComposerAboveBox } from './StandbyComposerAboveBox.js'
 
@@ -78,7 +79,8 @@ export function StandbyComposer({
   const isMobile = useIsMobile(680)
   const busy = draft.sending
   const inFlight = busy || runningCommand !== null
-  const sendDisabled = inFlight || draft.text.trim() === '' || envError !== null
+  const hasContent = draft.text.trim() !== '' || draft.localFiles.length > 0 || draft.uploaded.length > 0
+  const sendDisabled = inFlight || !hasContent || envError !== null
   const configLocked = busy || anchored
   const effectiveModel = anchoredConversation?.model || resolveStandbyEffectiveModel(
     draft.model,
@@ -133,9 +135,15 @@ export function StandbyComposer({
     }
   }
 
+  const standbyPreviewInput = useMemo(
+    () => draft.localFiles.map((att) => ({ key: att.key, file: att.file, mimeType: att.mimeType })),
+    [draft.localFiles],
+  )
+  const imagePreviewUrls = useLocalFilePreviewUrls(standbyPreviewInput)
+
   const attachmentItems = useMemo<ComposerAttachmentItem[]>(
-    () => buildStandbyAttachmentItems(draft, draftKey, busy, t),
-    [draft.localFiles, draft.uploaded, draftKey, busy, t],
+    () => buildStandbyAttachmentItems(draft, draftKey, busy, t, imagePreviewUrls),
+    [draft.localFiles, draft.uploaded, draftKey, busy, t, imagePreviewUrls],
   )
 
   return (

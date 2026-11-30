@@ -17,8 +17,10 @@ import {
   useGroupedUi,
   useHelmxExternalStore,
   useProfilesSlice,
+  useStoreActions,
 } from '../lib/store-context.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
+import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner } from './ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from './ComposerInputShell.js'
@@ -62,6 +64,8 @@ export interface ComposerProps {
   conversation: ConversationSummary
   /** 请求回填文本（时间线「编辑并重发」）；每次递增 tick 保证同文本也能再次触发。 */
   prefill: ComposerPrefill | null
+  /** 当前正在编辑的历史消息 entryId（通知父层同步高亮时间线对应条目）。 */
+  onEditingEntryIdChange?: (entryId: number | null) => void
   /** 真实发送请求开始/结束时通知父层（在途反馈；斜杠命令不触发）。 */
   onSendingChange?: (sending: boolean) => void
   /** /new 新话题入口：进入本智能体待命页（首次发送才落库）；宿主传入面板位置明确的导航回调。 */
@@ -103,6 +107,7 @@ function ConversationDurationStatus({ conversation }: { conversation: Conversati
 export const Composer = memo(function Composer({
   conversation,
   prefill,
+  onEditingEntryIdChange,
   onSendingChange,
   onNewThread,
   isSplit = false,
@@ -110,6 +115,7 @@ export const Composer = memo(function Composer({
   isDrawer = false,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
+  const { setActiveModal } = useStoreActions()
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
@@ -216,6 +222,14 @@ export const Composer = memo(function Composer({
 
   const nextTurnAllowed =
     composerEditable && !working && conversation.pendingAskCount === 0 && editingEntryId === null
+  useEffect(() => {
+    onEditingEntryIdChange?.(editingEntryId)
+  }, [editingEntryId, onEditingEntryIdChange])
+  useEffect(() => {
+    return () => {
+      onEditingEntryIdChange?.(null)
+    }
+  }, [onEditingEntryIdChange])
   const nextTurnOverride = nextTurnAllowed ? rawNextTurnOverride : null
   useEffect(() => {
     if (nextTurnState === null) return
@@ -359,6 +373,12 @@ export const Composer = memo(function Composer({
     }
   }
 
+  const imagePreviewInput = useMemo(
+    () => attachments.map((att) => ({ key: att.artifactId, file: att.localFile, mimeType: att.mimeType })),
+    [attachments],
+  )
+  const imagePreviewUrls = useLocalFilePreviewUrls(imagePreviewInput)
+
   const attachmentItems = useMemo<ComposerAttachmentItem[]>(
     () =>
       attachments.map((att) => ({
@@ -366,9 +386,16 @@ export const Composer = memo(function Composer({
         name: att.name,
         size: att.size,
         icon: 'paperclip',
+        previewUrl: imagePreviewUrls.get(att.artifactId),
+        onPreview: () =>
+          setActiveModal({
+            kind: 'artifact-preview',
+            artifactId: att.artifactId,
+            conversationId: conversation.id,
+          }),
         onRemove: () => removeAttachment(att.artifactId),
       })),
-    [attachments, removeAttachment],
+    [attachments, imagePreviewUrls, removeAttachment, setActiveModal, conversation.id],
   )
 
   return (
@@ -485,6 +512,7 @@ export const Composer = memo(function Composer({
                 commandRunning={runningCommand !== null}
                 envBlocker={envBlocker}
                 text={text}
+                hasAttachments={attachments.length > 0}
                 send={send}
                 abortTurn={abortTurn}
               />

@@ -39,12 +39,15 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .timeline-scroll,
   .composer-shell { --conversation-gutter: 14px; }
   .timeline-scroll { padding: 16px var(--conversation-gutter) 22px; }
-  .timeline-scroll-bottom-btn { right: 14px; bottom: 14px; }
+  .timeline-scroll-bottom-btn { bottom: 12px; }
   .msg-human-pill { max-width: 92%; }
   .msg-hover-bar { opacity: 0.85; }
   .trace-diff-row { grid-template-columns: 2.6em 2.6em 1fr; }
   .trace-diff-pending .trace-diff-row { grid-template-columns: minmax(0, 1fr); }
   .trace-kv { grid-template-columns: 1fr; gap: 2px; }
+  .msg-ai-body table:not(.helmx-table) { font-size: 12.5px; }
+  .msg-ai-body table:not(.helmx-table) th,
+  .msg-ai-body table:not(.helmx-table) td { padding: 5px 8px; }
   .composer-shell { padding-inline: var(--conversation-gutter); padding-bottom: max(8px, env(safe-area-inset-bottom)); }
   .composer-textarea { max-height: 120px; }
   .composer-toolbar .composer-picker-root { max-width: 100%; }
@@ -60,6 +63,10 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .conversation-topbar .pane-cwd-subtitle { max-width: 30vw; }
   .trace-row { gap: 6px; padding: 2px 6px; }
   .trace-row-left { gap: 5px; }
+  .trace-expanded-body { margin-left: 8px; padding-left: 8px; }
+  .trace-diff-row { grid-template-columns: 2.2em 2.2em minmax(0, 1fr); }
+  .trace-diff-pending .trace-diff-row { grid-template-columns: minmax(0, 1fr); }
+  .trace-diff-num { padding: 0 3px; font-size: 10px; }
   /* replaceRow 卡行首折叠开关随默认行同步收窄：chevron 居 x=6、插件行首图标居 x=22 */
   .trace-io-toggle { width: 22px; padding-left: 6px; }
 }
@@ -69,14 +76,19 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .composer-action-label { display: none; }
 }
 @media (hover: none) {
-  .msg-hover-bar { opacity: 0.85; }
+  .msg-hover-bar { opacity: 0.85; gap: 8px; }
   .msg-human-row:focus-within .msg-hover-bar,
   .msg-ai-block:focus-within .msg-hover-bar,
   .msg-hover-bar:active,
   .msg-hover-bar:focus-within { opacity: 1; }
-  .msg-hover-bar .btn { min-height: 28px; min-width: 28px; padding: 0 4px; }
+  .msg-hover-bar .btn { min-height: 32px; min-width: 32px; padding: 0 6px; }
 }
 @media (max-height: 450px) {
+  .ask-dock {
+    max-height: min(56dvh, 240px);
+    padding: 8px 10px;
+    gap: 6px;
+  }
   .composer-shell { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
   .composer-textarea { min-height: 34px; max-height: 90px; padding: 5px 10px 3px; }
   .composer-toolbar {
@@ -395,6 +407,14 @@ button, a, input, select, textarea { touch-action: manipulation; }
 
 @media (pointer: coarse) {
   .composer-icon-button { min-width: 34px; min-height: 34px; }
+  .trace-io-toggle { min-width: 32px; min-height: 32px; width: 32px; padding-left: 8px; opacity: 0.65; }
+  .conversation-outline-item { min-height: 38px; padding: 6px 10px; }
+  .conversation-outline-heading,
+  .conversation-outline-assistant,
+  .conversation-outline-card { min-height: 34px; }
+  .msg-human-collapse-btn,
+  .msg-human-clamp-btn { min-height: 32px; padding: 4px 8px; }
+  .msg-meta-trigger { min-height: 28px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

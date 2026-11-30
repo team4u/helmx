@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
-import { Callout } from '@helmx/ui'
+import { Callout, ZoomPanStage } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
 import { MAX_PREVIEW_TEXT_BYTES } from './artifact-preview-text.js'
@@ -52,11 +52,25 @@ export function FilePreviewBody({
 
   if (isImage) {
     return (
-      <img
-        src={blobUrl}
-        alt={name}
-        className="preview-modal-image"
-      />
+      <ZoomPanStage
+        className="preview-modal-image-stage"
+        doubleTapToggleZoom
+        showControls
+        enableKeyboardShortcuts
+        resetKey={blobUrl}
+        controlsLabels={{
+          zoomIn: t('conv.preview.zoomIn'),
+          zoomOut: t('conv.preview.zoomOut'),
+          reset: t('conv.preview.zoomReset'),
+        }}
+      >
+        <img
+          src={blobUrl}
+          alt={name}
+          className="preview-modal-image"
+          draggable={false}
+        />
+      </ZoomPanStage>
     )
   }
   if (isAudio) {

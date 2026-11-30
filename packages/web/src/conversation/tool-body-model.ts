@@ -12,7 +12,7 @@
  *   separately labeled cumulative durations — eligible model-response time and tool execution time).
  */
 
-import { isRecord } from '@helmx/protocol/browser'
+import { isRecord, type ToolEditDiff } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { FoldableStep, ToolResultTruncation, ToolTrace } from './timeline-model.js'
 import { languageFromFilename } from './code-language.js'
@@ -168,6 +168,7 @@ export function writeBodyData(tool: ToolTrace): WriteBodyData {
 }
 
 export interface ReadBodyData {
+  path: string | undefined
   /** Content to display (always comes from the raw tool resultText channel; presentationMeta intentionally omits file content). */
   content: string | undefined
   language: string
@@ -186,12 +187,29 @@ export function readBodyData(tool: ToolTrace): ReadBodyData {
   const mimeType = stringField(meta, 'mimeType')
   const imageUnsupportedByModel = stringField(meta, 'imageUnsupportedByModel')
   return {
+    path,
     content: tool.resultText,
     language: languageFromFilename(path),
     isSpill: tool.artifactRef !== undefined,
     ...(mimeType !== undefined && mimeType !== '' ? { mimeType } : {}),
     ...(imageUnsupportedByModel !== undefined && imageUnsupportedByModel !== '' ? { imageUnsupportedByModel } : {}),
   }
+}
+
+export function readOffsetLineOf(input: unknown): number | undefined {
+  const offset = asRecord(input)?.offset
+  return typeof offset === 'number' && Number.isSafeInteger(offset) && offset > 0 ? offset : undefined
+}
+
+export function firstChangedDiffLine(diff: ToolEditDiff): number | undefined {
+  if (typeof diff.firstChangedLine === 'number' && Number.isSafeInteger(diff.firstChangedLine) && diff.firstChangedLine > 0) {
+    return diff.firstChangedLine
+  }
+  for (const row of diff.rows) {
+    if (row.kind === 'add' && row.newLine > 0) return row.newLine
+    if (row.kind === 'remove' && row.oldLine > 0) return row.oldLine
+  }
+  return undefined
 }
 
 export interface BashBodyData {

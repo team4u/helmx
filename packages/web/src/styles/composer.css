@@ -10,6 +10,10 @@
   margin: 0 auto 8px;
   width: 100%;
   max-width: var(--conversation-max-width);
+  max-height: min(52dvh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   box-sizing: border-box;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
@@ -659,6 +663,59 @@ button.attachment-chip:disabled {
   width: 18px;
   height: 18px;
   border-radius: var(--radius-xs);
+}
+
+.attachment-chip-image {
+  padding: 3px 6px 3px 4px;
+}
+
+.composer-att-thumb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  cursor: zoom-in;
+  flex-shrink: 0;
+}
+
+@media (hover: hover) {
+  .composer-att-thumb-btn:hover {
+    border-color: var(--border-strong);
+  }
+}
+
+.composer-att-thumb-img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  display: block;
+}
+
+.composer-att-preview-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.composer-att-preview-trigger > svg {
+  flex-shrink: 0;
+}
+
+@media (hover: hover) {
+  .composer-att-preview-trigger:hover {
+    color: var(--fg);
+  }
 }
 
 .composer-file-input {

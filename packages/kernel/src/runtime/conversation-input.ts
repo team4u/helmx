@@ -368,10 +368,14 @@ export class ConversationInputPipeline {
     }
   }
 
-  /** Auto-title on first input (derived from redacted text; advances stateChangeSeq synchronously). */
-  applyFirstInputTitle(meta: ConvMeta, effectiveText: string): void {
+  /** Auto-title on first input (derived from redacted text, falling back to first attachment filename when text is empty; advances stateChangeSeq synchronously). */
+  applyFirstInputTitle(meta: ConvMeta, effectiveText: string, attachmentNames?: ReadonlyArray<string>): void {
     if (meta.title !== '') return
-    const title = deriveTitle(effectiveText)
+    const titleSource =
+      effectiveText.trim() !== ''
+        ? effectiveText
+        : (attachmentNames?.find((name) => name.trim() !== '') ?? '')
+    const title = deriveTitle(titleSource)
     this.host.store.upsertConv({ ...meta, title, stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
   }
 

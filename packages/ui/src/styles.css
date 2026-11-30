@@ -27,4 +27,5 @@
 @import './primitives/ModalDialog.css' layer(ui-primitives);
 @import './primitives/DetailDrawer.css' layer(ui-primitives);
 @import './primitives/DockTray.css' layer(ui-primitives);
+@import './primitives/ZoomPanStage.css' layer(ui-primitives);
 @import './primitives/Utilities.css' layer(ui-primitives);

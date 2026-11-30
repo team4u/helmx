@@ -95,6 +95,7 @@ export function ConversationPane({ conversationId, isSplit, onCloseSplit, isDraw
   const [titleDraft, setTitleDraft] = useState('')
   const [moreOpen, setMoreOpen] = useState(false)
   const [prefill, setPrefill] = useState<PanePrefill | null>(null)
+  const [editingEntryId, setEditingEntryId] = useState<number | null>(null)
   const [sendingInFlight, setSendingInFlight] = useState(false)
   const [confirmAction, setConfirmAction] = useState<ConversationConfirmAction | null>(null)
   const prefillTickRef = useRef(0)
@@ -118,6 +119,7 @@ export function ConversationPane({ conversationId, isSplit, onCloseSplit, isDraw
     setMoreOpen(false)
     outline.close()
     setPrefill(null)
+    setEditingEntryId(null)
   }, [conversationId])
 
   // 失去舞台（窗口被 <Activity> 隐藏）：关闭瞬态浮层（更多菜单、确认弹窗、重命名），
@@ -132,7 +134,8 @@ export function ConversationPane({ conversationId, isSplit, onCloseSplit, isDraw
 
   const requestEdit = useCallback((target: EditRequestTarget): void => {
     // prefill 绑定会话 id：即使未来 Pane 复用不重挂载，旧会话的编辑目标也不会注入新会话 Composer
-    if (target.text.trim() === '' && target.entryId === undefined) {
+    const hasAttachments = target.attachments !== undefined && target.attachments.length > 0
+    if (target.text.trim() === '' && target.entryId === undefined && !hasAttachments) {
       setPrefill(null)
       return
     }
@@ -291,6 +294,7 @@ export function ConversationPane({ conversationId, isSplit, onCloseSplit, isDraw
         conversation={conversation}
         detailEntries={detailEntries}
         timelineItems={timelineItems}
+        editingEntryId={editingEntryId}
         sendingPending={sendingPendingVisible(sendingInFlight, conversation.status)}
         outlineOpen={outline.open}
         outlineScrollRequest={outline.scrollRequest}
@@ -301,7 +305,7 @@ export function ConversationPane({ conversationId, isSplit, onCloseSplit, isDraw
         onRequestStarter={requestStarter}
       />
 
-      <Composer key={`composer-${conversation.id}`} conversation={conversation} prefill={prefill} onSendingChange={setSendingInFlight} onNewThread={startNewThread} isSplit={isSplit} staged={staged} isDrawer={isDrawer} />
+      <Composer key={`composer-${conversation.id}`} conversation={conversation} prefill={prefill} onEditingEntryIdChange={setEditingEntryId} onSendingChange={setSendingInFlight} onNewThread={startNewThread} isSplit={isSplit} staged={staged} isDrawer={isDrawer} />
 
       <ConversationConfirmDialogs
         conversationId={conversationId}

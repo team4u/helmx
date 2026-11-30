@@ -247,6 +247,7 @@ export class ConversationSubmit {
       }
     }
 
+    const attachmentNames = prepared.resolvedAttachments?.map((r) => r.ref.name)
     if (replaceFromEntryId !== undefined) {
       const finalInput = { ...prepared.finalInput, whenBusy: 'reject' as const }
       const targetId = replaceFromEntryId
@@ -259,7 +260,7 @@ export class ConversationSubmit {
         return dispatchWithOneTurnOverride(false, async () => {
           if (assertPendingAsk === undefined) {
             // Re-read metadata after prepareInput so mutations performed by onInput hooks (e.g. tags) are preserved.
-            host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText)
+            host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames)
           }
           const result = await host.rewind.rewriteConversationFrom(
             id,
@@ -276,7 +277,7 @@ export class ConversationSubmit {
           if (assertPendingAsk !== undefined) {
             const latestMeta = host.store.getConv(id)
             if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-              host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText)
+              host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
             }
           }
           return result
@@ -302,7 +303,7 @@ export class ConversationSubmit {
           const result = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
           const latestMeta = host.store.getConv(id)
           if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-            host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText)
+            host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
           }
           return result
         }),
@@ -316,14 +317,14 @@ export class ConversationSubmit {
         const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
         const latestMeta = host.store.getConv(id)
         if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-          host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText)
+          host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
         }
         return submitted
       })
     }
     return dispatchWithOneTurnOverride(false, async () => {
       // Re-read metadata after prepareInput so mutations performed by onInput hooks (e.g. tags) are preserved.
-      host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText)
+      host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames)
       const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
       if (prepared.finalInput.origin === 'human' && prepared.finalWhenBusy !== 'reject') {
         await host.supersedePendingAsks?.(id)

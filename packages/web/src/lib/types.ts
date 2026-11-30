@@ -406,6 +406,7 @@ export function spaceForTarget(target: ResolvedTarget): SidebarSpace {
 }
 
 export const COMPACT_MOBILE_MAX_WIDTH = 680
+export const SPLIT_NARROW_MAX_WIDTH = 860
 export const COMPACT_MOBILE_DETAIL_TURNS = 5
 export const DESKTOP_DETAIL_TURNS = 10
 /** Minimum desktop viewport width at which the right drawer docks non-modally beside the main stage. */
@@ -418,6 +419,12 @@ export function isCompactMobileViewport(): boolean {
     return window.matchMedia(`(max-width: ${COMPACT_MOBILE_MAX_WIDTH}px)`).matches
   }
   return typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= COMPACT_MOBILE_MAX_WIDTH
+}
+
+/** Whether the current viewport suppresses opening a new vertical split (`<= 860px`). */
+export function isNarrowViewportForSplit(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia(`(max-width: ${SPLIT_NARROW_MAX_WIDTH}px)`).matches
 }
 
 /** Whether the current viewport supports non-modal wide-desktop drawer docking (`>= 1280px`). */

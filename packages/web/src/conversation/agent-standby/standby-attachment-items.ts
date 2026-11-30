@@ -11,6 +11,7 @@ export function buildStandbyAttachmentItems(
   draftKey: string,
   busy: boolean,
   t: WebMessageTranslator,
+  previewUrls?: ReadonlyMap<string, string>,
 ): ComposerAttachmentItem[] {
   return [
     ...draft.localFiles.map((att): ComposerAttachmentItem => ({
@@ -18,6 +19,7 @@ export function buildStandbyAttachmentItems(
       name: att.name,
       size: att.size,
       icon: 'file',
+      previewUrl: previewUrls?.get(att.key),
       badge: {
         label: t('composer.standby.attachmentPending'),
         tone: 'neutral',

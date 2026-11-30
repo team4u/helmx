@@ -79,6 +79,27 @@ describe('KernelRuntime basic lifecycle', { timeout: 60_000 }, () => {
     }
   })
 
+  it('attachment-only first input derives conversation title from first attachment filename', { timeout: 60_000 }, async () => {
+    const kernel = await openRuntime(join(root, 't2-attach-title'))
+    try {
+      kernel.__faux.setResponses([fauxAssistantMessage('received image')])
+      const created = await kernel.conversations.createConversation({ title: '' })
+      const art = await kernel.artifacts.writeUploaded(created.id, {
+        name: 'screenshot-ux.png',
+        mimeType: 'image/png',
+        bytes: Uint8Array.from([137, 80, 78, 71]),
+      })
+      await kernel.conversations.submitInput(created.id, '', {
+        attachments: [art.id],
+      })
+      await kernel.conversations.waitForIdle(created.id)
+      const conv = kernel.conversations.getConversation(created.id)
+      assert.equal(conv?.title, 'screenshot-ux.png')
+    } finally {
+      await kernel.close()
+    }
+  })
+
   it('failure path: runFailure maps to error status; turn_settled failed keeps exact inputs', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 't3'))
     try {

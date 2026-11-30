@@ -146,7 +146,8 @@ export function useComposerSendPipeline(
   const send = useCallback(async (busyMode: WhenBusy = 'steer', strict = false): Promise<void> => {
     const draft = liveDraftRef.current.text
     const payload = draft.trim()
-    if (payload === '' || sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current) {
+    const hasAttachments = liveDraftRef.current.attachments.length > 0
+    if ((payload === '' && !hasAttachments) || sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current) {
       if (strict) throw new Error(t('composer.send.busyOrEmpty'))
       return
     }
@@ -166,7 +167,7 @@ export function useComposerSendPipeline(
     }
     // Plugin slash commands: executed when the draft's first token exactly
     // hits an in-scope plugin command (non-editing mode only).
-    const pluginCmd = matchExactPluginSlash(payload, slashPluginCommands)
+    const pluginCmd = payload !== '' ? matchExactPluginSlash(payload, slashPluginCommands) : undefined
     const editing = editingEntryId !== null
     if (!editing && pluginCmd !== undefined) {
       await executePluginCommand(pluginCmd, 'clear', strict)
@@ -175,7 +176,7 @@ export function useComposerSendPipeline(
     // Management commands like /new appearing inside edited text are just the
     // edited message's text, never executed immediately; only non-editing
     // input executes them as session management commands.
-    const slash = editing ? false : runSlashCommand(payload)
+    const slash = !editing && payload !== '' ? runSlashCommand(payload) : false
     if (slash) {
       setText('')
       syncLiveDraft('', editingEntryId, attachments)

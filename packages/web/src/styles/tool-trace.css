@@ -490,6 +490,31 @@
   color: var(--fg-muted);
 }
 
+.trace-path-link {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: inherit;
+  font-weight: 500;
+  color: var(--prose-link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--prose-link) 45%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+@media (hover: hover) {
+  .trace-path-link:hover {
+    color: var(--accent);
+    text-decoration-color: var(--accent);
+  }
+}
+
 /* 行差异表：旧/新行号 + 符号 + 内容；待执行片段形态无行号列 */
 .trace-diff {
   display: flex;
@@ -602,6 +627,21 @@
   line-height: 1.55;
 }
 
+/* 超长工具输出与 Diff 在展开体内部限高滚动，避免撑爆主时间线 */
+.trace-tool-body > .code-block-pre,
+.trace-tool-body .trace-code-sec .code-block-pre,
+.trace-raw-body .code-block-pre {
+  max-height: min(460px, 58dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.trace-tool-body .trace-diff {
+  max-height: min(480px, 60dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
 .trace-expanded-body .code-block-wrap .code-block-pre:not(.code-lines-pre),
 .trace-tool-body .code-block-wrap .code-block-pre:not(.code-lines-pre) {
   padding: 10px 12px;
@@ -657,5 +697,11 @@
   .trace-diff-row { grid-template-columns: 2.6em 2.6em 1fr; }
   .trace-diff-pending .trace-diff-row { grid-template-columns: minmax(0, 1fr); }
   .trace-kv { grid-template-columns: 1fr; gap: 2px; }
+}
+@media (max-width: 450px) {
+  .trace-expanded-body { margin-left: 8px; padding-left: 8px; }
+  .trace-diff-row { grid-template-columns: 2.2em 2.2em minmax(0, 1fr); }
+  .trace-diff-pending .trace-diff-row { grid-template-columns: minmax(0, 1fr); }
+  .trace-diff-num { padding: 0 3px; font-size: 10px; }
 }
 
