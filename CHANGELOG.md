@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.7.2 (2026-11-30)
+
+### 会话续跑
+
+- **失败重试改为基于当前进度续跑**：回合失败后点「重试」不再回滚历史、重发用户消息，而是接着已有进度原地继续，已完成的工作不丢；CLI 新增 `helmx conversations continue [id] [--current] [--wait]`（`--wait` 同步等待回答），断网、报错后的恢复更顺手。
+
+### 节点守护进程
+
+- **升级后所有命令立即用上新版本**：release 安装模式下，全局 `helmx-node` 把全部命令委托给 `current.json` 指向的活动 release 执行，不再受启动器与活动版本偏斜的影响；`status` 新增 `launcherVersion`（偏斜异常时附告警），`doctor` 新增 `current.json` 与启动器版本完整性检查。`--help` / `doctor` / `stop` / `service status` / `service uninstall` 仍由启动器自身执行，`current.json` 损坏时照常可诊断与恢复。
+- **`service install` 确认服务真正就绪**：`helmx` 与 `helmx-node` 注册并启动服务后，通过新 `instanceId` 的控制通道验证就绪；Linux 发现单元崩溃重拉时立即抓取 `journalctl` / `node.log` 日志、停止崩溃单元并报错，不再留下无限重启的单元；接管旧实例时也能识别 `activating` 重拉中的单元。
+- **Linux 自动开启 linger**：`service install` 发现 `linger` 未开启会自动尝试 `loginctl --no-ask-password enable-linger`（root 免授权），权限不足时在末尾打印醒目 `WARNING` 并给出命令；节点详情抽屉的服务安装提示同步说明。
+
 ## v0.7.1 (2026-11-30)
 
 ### 节点自动升级
