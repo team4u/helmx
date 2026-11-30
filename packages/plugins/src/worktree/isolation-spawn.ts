@@ -11,7 +11,7 @@ import {
 } from '@helmx/protocol'
 import { worktreeExecutionMeta, type WorktreeExecutionDescriptor } from '../contracts.js'
 import type { ManagedWorktreeRecord, WorktreeAllocator } from './worktree.js'
-import type { WorktreeStore } from './worktree-store.js'
+import type { WorktreeLeaseRecord, WorktreeStore } from './worktree-store.js'
 import type { WorktreeIsolationDeps } from './isolation-types.js'
 
 export interface IsolationSpawnContext {
@@ -168,40 +168,53 @@ export async function resumeWithWorktree(
       { nodeId: request.nodeId, resume: request.resume },
     )
   }
-  if (record.status === 'removed') {
-    throw new HelmxError('worktree_missing', `子会话绑定的隔离 worktree '${record.path}' 已被清理（branch: ${record.branch}）`, 409)
-  }
-  const conv = ctx.deps.host.getConversation(childId)
-  if ((conv.nodeId ?? 'local') !== record.nodeId) {
-    throw new HelmxError('resume_cwd_conflict', '隔离子会话必须在原节点和工作树上续接，不能切换节点', 409, {
-      conversationId: childId,
-      nodeId: record.nodeId,
-    })
-  }
-  if (request.cwd !== undefined && request.cwd !== record.path) {
-    throw new HelmxError(
-      'resume_cwd_conflict',
-      `子会话已绑定隔离 worktree '${record.path}'，不支持在 resume 时改写 cwd 为 '${request.cwd}'`,
-      409,
-      { existingCwd: record.path, requestedCwd: request.cwd },
-    )
-  }
+  let currentRecord = record
+  let leaseToken = ''
+  await ctx.store.withWorktreeLock(record.id, async () => {
+    const fresh = ctx.store.findById(record.id)
+    if (fresh === undefined) {
+      throw new HelmxError('not_found', `受管 worktree 记录 ${record.id} 不存在（存储状态不一致）`, 404, { id: record.id })
+    }
+    currentRecord = fresh
+    if (fresh.status === 'removed') {
+      throw new HelmxError('worktree_missing', `子会话绑定的隔离 worktree '${fresh.path}' 已被清理（branch: ${fresh.branch}）`, 409)
+    }
+    const conv = ctx.deps.host.getConversation(childId)
+    if ((conv.nodeId ?? 'local') !== fresh.nodeId) {
+      throw new HelmxError('resume_cwd_conflict', '隔离子会话必须在原节点和工作树上续接，不能切换节点', 409, {
+        conversationId: childId,
+        nodeId: fresh.nodeId,
+      })
+    }
+    if (request.cwd !== undefined && request.cwd !== fresh.path) {
+      throw new HelmxError(
+        'resume_cwd_conflict',
+        `子会话已绑定隔离 worktree '${fresh.path}'，不支持在 resume 时改写 cwd 为 '${request.cwd}'`,
+        409,
+        { existingCwd: fresh.path, requestedCwd: request.cwd },
+      )
+    }
 
-  const leaseToken = await ctx.store.openPendingLease({ nodeId: record.nodeId, path: record.path, worktreeId: record.id })
-  let enteredNext = false
+    leaseToken = await ctx.store.openPendingLease({ nodeId: fresh.nodeId, path: fresh.path, worktreeId: fresh.id })
+    try {
+      await ctx.allocator.verifyForResume(fresh, request.cwd, request.signal)
+    } catch (error) {
+      await ctx.store.settleLease(leaseToken, false, true).catch(() => {})
+      throw error
+    }
+  })
+
   let execution: AgentExecutionInfo | undefined
   try {
-    await ctx.allocator.verifyForResume(record, request.cwd, request.signal)
-    enteredNext = true
     const result = await next({
       ...request,
-      cwd: record.path,
+      cwd: currentRecord.path,
       isolation: undefined,
       onResolved: makeOnResolved({
         ctx,
         request,
-        record,
-        fallbackNodeId: record.nodeId,
+        record: currentRecord,
+        fallbackNodeId: currentRecord.nodeId,
         leaseToken,
         onCapture: (info) => {
           execution = info
@@ -209,10 +222,10 @@ export async function resumeWithWorktree(
       }),
     })
     await ctx.store.settleLease(leaseToken, true, false)
-    await clearStaleLeasesBestEffort(ctx, record.id)
+    await clearStaleLeasesBestEffort(ctx, currentRecord.id)
     return result
   } catch (error) {
-    await settleFailedNativeSpawn(ctx, leaseToken, enteredNext, execution)
+    await settleFailedNativeSpawn(ctx, leaseToken, true, execution)
     throw error
   }
 }
@@ -223,29 +236,56 @@ export async function reattachWithWorktree(
   record: ManagedWorktreeRecord,
   next: (finalRequest: AgentSpawnRequest) => Promise<unknown>,
 ): Promise<unknown> {
-  if (record.status === 'removed') {
-    throw new HelmxError('worktree_missing', `子会话绑定的隔离 worktree '${record.path}' 已被清理（branch: ${record.branch}）`, 409)
-  }
-  await ctx.allocator.verifyForResume(record, undefined, request.signal)
   const convId = request.reattach?.conversationId
+  let currentRecord = record
   let leaseToken = ''
-  let enteredNext = false
+  await ctx.store.withWorktreeLock(record.id, async () => {
+    const fresh = ctx.store.findById(record.id)
+    if (fresh === undefined) {
+      throw new HelmxError('not_found', `受管 worktree 记录 ${record.id} 不存在（存储状态不一致）`, 404, { id: record.id })
+    }
+    currentRecord = fresh
+    if (fresh.status === 'removed') {
+      throw new HelmxError('worktree_missing', `子会话绑定的隔离 worktree '${fresh.path}' 已被清理（branch: ${fresh.branch}）`, 409)
+    }
+
+    let previousLease: { token: string; lease: WorktreeLeaseRecord } | undefined
+    if (convId !== undefined) {
+      for (const [token, lease] of ctx.store.listLeases()) {
+        if (lease.worktreeId === fresh.id && lease.info.conversationId === convId) {
+          previousLease = { token, lease }
+          break
+        }
+      }
+    }
+
+    leaseToken = await ctx.store.acquireReattachLease(
+      { worktreeId: fresh.id, nodeId: fresh.nodeId, path: fresh.path },
+      { ...(convId !== undefined ? { conversationId: convId } : {}) },
+      { nodeId: fresh.nodeId, ...(convId !== undefined ? { conversationId: convId } : {}), effectiveCwd: fresh.path },
+    )
+    try {
+      await ctx.allocator.verifyForResume(fresh, undefined, request.signal)
+    } catch (error) {
+      if (previousLease !== undefined) {
+        await ctx.store.restoreLease(previousLease.token, previousLease.lease).catch(() => {})
+      } else {
+        await ctx.store.settleLease(leaseToken, false, true).catch(() => {})
+      }
+      throw error
+    }
+  })
+
   let execution: AgentExecutionInfo | undefined
   try {
-    leaseToken = await ctx.store.acquireReattachLease(
-      { worktreeId: record.id, nodeId: record.nodeId, path: record.path },
-      { ...(convId !== undefined ? { conversationId: convId } : {}) },
-      { nodeId: record.nodeId, ...(convId !== undefined ? { conversationId: convId } : {}), effectiveCwd: record.path },
-    )
-    enteredNext = true
     const result = await next({
       ...request,
       isolation: undefined,
       onResolved: makeOnResolved({
         ctx,
         request,
-        record,
-        fallbackNodeId: record.nodeId,
+        record: currentRecord,
+        fallbackNodeId: currentRecord.nodeId,
         leaseToken,
         flushOnResolve: true,
         onCapture: (info) => {
@@ -254,15 +294,11 @@ export async function reattachWithWorktree(
       }),
     })
     await ctx.store.settleLease(leaseToken, true, false)
-    await clearStaleLeasesBestEffort(ctx, record.id)
+    await clearStaleLeasesBestEffort(ctx, currentRecord.id)
     return result
   } catch (error) {
-    if (leaseToken !== '') {
-      if (!enteredNext) {
-        await ctx.store.settleLease(leaseToken, false, true).catch(() => {})
-      } else if (ctx.deps.host.isClosing !== true) {
-        await ctx.store.settleLeaseAfterNextFailure(leaseToken, execution).catch(() => {})
-      }
+    if (ctx.deps.host.isClosing !== true) {
+      await ctx.store.settleLeaseAfterNextFailure(leaseToken, execution).catch(() => {})
     }
     throw error
   }

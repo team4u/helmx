@@ -331,249 +331,256 @@ export async function cleanupWorktree(
     )
   }
 
-  const record = store.resolveRecord(input, 'cleanup')
-  if (!record.branch.startsWith(MANAGED_BRANCH_PREFIX)) {
+  const initial = store.resolveRecord(input, 'cleanup')
+  if (!initial.branch.startsWith(MANAGED_BRANCH_PREFIX)) {
     throw new HelmxError(
       'validation_error',
-      `受管 worktree '${record.path}' 的分支 '${record.branch}' 不在 helmx 受管前缀（${MANAGED_BRANCH_PREFIX}）内，拒绝清理`,
+      `受管 worktree '${initial.path}' 的分支 '${initial.branch}' 不在 helmx 受管前缀（${MANAGED_BRANCH_PREFIX}）内，拒绝清理`,
       400,
-      { path: record.path, branch: record.branch },
+      { path: initial.path, branch: initial.branch },
     )
   }
 
-  if (record.status === 'removed') {
-    let branchDeleted = record.branchDeleted === true
-    if (input.deleteBranch === true && !branchDeleted) {
-      const authority = await resolveRepoAuthority(deps, record.nodeId, record.repoRoot, input.signal)
-      await withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
-        const del = await deleteBranchAgainstAuthority(deps, record, authority.mainPath, authority.entries[0]!.head, input)
-        branchDeleted = del.deleted
-        if (del.deleted) {
-          store.updateRecord(record.id, (r) => {
-            const { branchDeleteError: _ignored, ...clean } = r
-            return { ...clean, branchDeleted: true }
-          })
-          return
-        }
-        store.updateRecord(record.id, (r) => ({
-          ...r,
-          branchDeleted: false,
-          branchDeleteError: (del.failureOutput ?? '').slice(0, 2000),
-        }))
+  // 共享准入锁（固定顺序：先 worktreeLock，再 repoLock）：防止清理检查/移除与并发 resume/reattach 竞态。
+  return store.withWorktreeLock(initial.id, async () => {
+    const record = store.findById(initial.id)
+    if (record === undefined) {
+      throw new HelmxError('not_found', `受管 worktree 记录 ${initial.id} 不存在（存储状态不一致）`, 404, { id: initial.id })
+    }
+    if (record.status === 'removed') {
+      let branchDeleted = record.branchDeleted === true
+      if (input.deleteBranch === true && !branchDeleted) {
+        const authority = await resolveRepoAuthority(deps, record.nodeId, record.repoRoot, input.signal)
+        await withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
+          const del = await deleteBranchAgainstAuthority(deps, record, authority.mainPath, authority.entries[0]!.head, input)
+          branchDeleted = del.deleted
+          if (del.deleted) {
+            store.updateRecord(record.id, (r) => {
+              const { branchDeleteError: _ignored, ...clean } = r
+              return { ...clean, branchDeleted: true }
+            })
+            return
+          }
+          store.updateRecord(record.id, (r) => ({
+            ...r,
+            branchDeleted: false,
+            branchDeleteError: (del.failureOutput ?? '').slice(0, 2000),
+          }))
+          throw new HelmxError(
+            'branch_delete_failed',
+            `重试删除分支 ${record.branch} 失败（登记保持 removed，可再次重试）：\n${(del.failureOutput ?? '').trim()}`,
+            502,
+            { worktreeId: record.id, branch: record.branch, output: (del.failureOutput ?? '').slice(0, 2000) },
+          )
+        })
+      }
+      return { removed: false, worktreeId: record.id, path: record.path, branch: record.branch, nodeId: record.nodeId, branchDeleted }
+    }
+
+    assertWorktreeUnoccupied(deps, store, redact, record, input.callerPluginId)
+
+    if (!(await dirExistsOnNode(deps, record.nodeId, record.path))) {
+      if (input.force !== true) {
         throw new HelmxError(
-          'branch_delete_failed',
-          `重试删除分支 ${record.branch} 失败（登记保持 removed，可再次重试）：\n${(del.failureOutput ?? '').trim()}`,
-          502,
-          { worktreeId: record.id, branch: record.branch, output: (del.failureOutput ?? '').slice(0, 2000) },
+          'worktree_missing',
+          `受管 worktree '${record.path}'（节点 ${record.nodeId}）目录已不存在（节点真实 fs 探测证实）；登记保留，请人工核对后处理（不自动 prune）；确认无需保留时可显式传 force: true 走登记清除（二次复核缺失后清登记，分支按 mergedInto/merged 规则处置，并在主仓执行 git worktree prune 收敛 git 侧残留）`,
+          409,
+          { worktreeId: record.id, path: record.path, branch: record.branch, nodeId: record.nodeId },
         )
-      })
-    }
-    return { removed: false, worktreeId: record.id, path: record.path, branch: record.branch, nodeId: record.nodeId, branchDeleted }
-  }
-
-  assertWorktreeUnoccupied(deps, store, redact, record, input.callerPluginId)
-
-  if (!(await dirExistsOnNode(deps, record.nodeId, record.path))) {
-    if (input.force !== true) {
-      throw new HelmxError(
-        'worktree_missing',
-        `受管 worktree '${record.path}'（节点 ${record.nodeId}）目录已不存在（节点真实 fs 探测证实）；登记保留，请人工核对后处理（不自动 prune）；确认无需保留时可显式传 force: true 走登记清除（二次复核缺失后清登记，分支按 mergedInto/merged 规则处置，并在主仓执行 git worktree prune 收敛 git 侧残留）`,
-        409,
-        { worktreeId: record.id, path: record.path, branch: record.branch, nodeId: record.nodeId },
-      )
-    }
-    return forceClearMissingRegistration(deps, store, redact, withRepoLock, record, input)
-  }
-
-  const { commonDir, canonicalCommonDir } = await resolveRepoCommonDir(deps, record.nodeId, record.repoRoot, input.signal)
-  let outcome:
-    | { removed: boolean; branchDeleted: boolean; processUsage?: 'verified' | 'unverified'; processUsageNote?: string }
-    | undefined
-
-  await withRepoLock(record.nodeId, canonicalCommonDir, async () => {
-    const fresh = store.findById(record.id)
-    if (fresh === undefined) {
-      throw new HelmxError('not_found', `受管 worktree 记录 ${record.id} 不存在（存储状态不一致）`, 404, { id: record.id })
-    }
-    if (fresh.status === 'removed') {
-      outcome = { removed: false, branchDeleted: fresh.branchDeleted === true }
-      return
-    }
-    assertWorktreeUnoccupied(deps, store, redact, fresh, input.callerPluginId)
-
-    const locked = await resolveRepoAuthority(deps, fresh.nodeId, fresh.repoRoot, input.signal, commonDir)
-    const entries = locked.entries
-    const mainEntry = entries[0]!
-    const match = matchWorktreeEntry(entries, fresh.path)
-    if (match === undefined) {
-      throw ownerMismatchError(
-        fresh,
-        'not_in_worktree_list',
-        '不在权威 worktree 登记中（目录仍存在：路径上的内容已不受本仓库管理）',
-        { registeredEntries: entries.map((e) => redact(e.path)).slice(0, 20) },
-      )
-    }
-    if (match === mainEntry || normalizePathValue(match.path) === normalizePathValue(mainEntry.path)) {
-      throw ownerMismatchError(fresh, 'main_worktree', '指向主工作树（主工作树绝不清除）', { mainPath: redact(mainEntry.path) })
-    }
-    if (match.locked) {
-      throw new HelmxError(
-        'worktree_locked',
-        `worktree '${fresh.path}'（节点 ${fresh.nodeId}）已被 git worktree lock 锁定${match.lockedReason !== undefined ? `（${redact(match.lockedReason)}）` : ''}，拒绝清理（请先解锁）`,
-        409,
-        { worktreeId: fresh.id, path: fresh.path, nodeId: fresh.nodeId, ...(match.lockedReason !== undefined ? { lockedReason: redact(match.lockedReason) } : {}) },
-      )
-    }
-    if (match.prunable) {
-      throw ownerMismatchError(
-        fresh,
-        'prunable',
-        `的 gitdir 链接已断（${match.prunableReason !== undefined ? redact(match.prunableReason) : 'prunable'}：登记路径上的目录可能已被替换）`,
-      )
-    }
-    if (match.branch !== `refs/heads/${fresh.branch}`) {
-      throw ownerMismatchError(
-        fresh,
-        'branch_changed',
-        `的权威登记分支为 ${match.branch ?? (match.detached ? 'detached' : '未知')}，与登记分支 ${fresh.branch} 不一致（工作树可能已被用户替换或改签分支）`,
-        { authorityBranch: redact(match.branch ?? '') },
-      )
-    }
-    if (match.head === '' || /^0+$/.test(match.head)) {
-      throw ownerMismatchError(fresh, 'head_unreadable', '的权威登记 HEAD 缺失（工作树状态不可信）', { authorityHead: match.head })
+      }
+      return forceClearMissingRegistration(deps, store, redact, withRepoLock, record, input)
     }
 
-    const canonicalRecord = await canonicalPathOnNode(deps, fresh.nodeId, fresh.path)
-    const canonicalMain = await canonicalPathOnNode(deps, fresh.nodeId, mainEntry.path)
-    if (canonicalRecord === canonicalMain) {
-      throw ownerMismatchError(fresh, 'main_worktree', `经真实路径解析指向主工作树 ${redact(mainEntry.path)}`, {
-        mainPath: redact(mainEntry.path),
-      })
-    }
-    for (const other of entries) {
-      if (other === match) continue
-      const canonicalOther = await canonicalPathOnNode(deps, fresh.nodeId, other.path)
-      if (canonicalRecord === canonicalOther) {
+    const { commonDir, canonicalCommonDir } = await resolveRepoCommonDir(deps, record.nodeId, record.repoRoot, input.signal)
+    let outcome:
+      | { removed: boolean; branchDeleted: boolean; processUsage?: 'verified' | 'unverified'; processUsageNote?: string }
+      | undefined
+
+    await withRepoLock(record.nodeId, canonicalCommonDir, async () => {
+      const fresh = store.findById(record.id)
+      if (fresh === undefined) {
+        throw new HelmxError('not_found', `受管 worktree 记录 ${record.id} 不存在（存储状态不一致）`, 404, { id: record.id })
+      }
+      if (fresh.status === 'removed') {
+        outcome = { removed: false, branchDeleted: fresh.branchDeleted === true }
+        return
+      }
+      assertWorktreeUnoccupied(deps, store, redact, fresh, input.callerPluginId)
+
+      const locked = await resolveRepoAuthority(deps, fresh.nodeId, fresh.repoRoot, input.signal, commonDir)
+      const entries = locked.entries
+      const mainEntry = entries[0]!
+      const match = matchWorktreeEntry(entries, fresh.path)
+      if (match === undefined) {
         throw ownerMismatchError(
           fresh,
-          'symlink_redirect',
-          `经真实路径解析指向其他工作树 ${redact(other.path)}（登记路径可能已被软链替换）`,
-          { redirectedTo: redact(other.path) },
+          'not_in_worktree_list',
+          '不在权威 worktree 登记中（目录仍存在：路径上的内容已不受本仓库管理）',
+          { registeredEntries: entries.map((e) => redact(e.path)).slice(0, 20) },
         )
       }
-    }
-
-    let unmergedCommits = 0
-    if (input.force !== true) {
-      const status = await gitExec(deps, fresh.nodeId, fresh.path, ['status', '--porcelain', '--untracked-files=all'], input.signal)
-      if (!status.ok) {
+      if (match === mainEntry || normalizePathValue(match.path) === normalizePathValue(mainEntry.path)) {
+        throw ownerMismatchError(fresh, 'main_worktree', '指向主工作树（主工作树绝不清除）', { mainPath: redact(mainEntry.path) })
+      }
+      if (match.locked) {
         throw new HelmxError(
-          'worktree_check_failed',
-          `无法确认 worktree '${fresh.path}' 的工作区状态（git status 失败；绝不当作干净或目录缺失，清理中止）：\n${status.output.trim()}`,
-          502,
-          { worktreeId: fresh.id, path: fresh.path, output: status.output.slice(0, 2000) },
+          'worktree_locked',
+          `worktree '${fresh.path}'（节点 ${fresh.nodeId}）已被 git worktree lock 锁定${match.lockedReason !== undefined ? `（${redact(match.lockedReason)}）` : ''}，拒绝清理（请先解锁）`,
+          409,
+          { worktreeId: fresh.id, path: fresh.path, nodeId: fresh.nodeId, ...(match.lockedReason !== undefined ? { lockedReason: redact(match.lockedReason) } : {}) },
         )
       }
-      const dirtyFiles = status.output.trim().split('\n').map((l) => l.trim()).filter((l) => l !== '')
-      const referenceHead = await resolveMergeReferenceHead(deps, {
-        nodeId: fresh.nodeId,
-        repoRoot: locked.mainPath,
-        mainHead: mainEntry.head,
-        mergedInto: input.mergedInto,
-        baseBranch: fresh.baseBranch,
+      if (match.prunable) {
+        throw ownerMismatchError(
+          fresh,
+          'prunable',
+          `的 gitdir 链接已断（${match.prunableReason !== undefined ? redact(match.prunableReason) : 'prunable'}：登记路径上的目录可能已被替换）`,
+        )
+      }
+      if (match.branch !== `refs/heads/${fresh.branch}`) {
+        throw ownerMismatchError(
+          fresh,
+          'branch_changed',
+          `的权威登记分支为 ${match.branch ?? (match.detached ? 'detached' : '未知')}，与登记分支 ${fresh.branch} 不一致（工作树可能已被用户替换或改签分支）`,
+          { authorityBranch: redact(match.branch ?? '') },
+        )
+      }
+      if (match.head === '' || /^0+$/.test(match.head)) {
+        throw ownerMismatchError(fresh, 'head_unreadable', '的权威登记 HEAD 缺失（工作树状态不可信）', { authorityHead: match.head })
+      }
+
+      const canonicalRecord = await canonicalPathOnNode(deps, fresh.nodeId, fresh.path)
+      const canonicalMain = await canonicalPathOnNode(deps, fresh.nodeId, mainEntry.path)
+      if (canonicalRecord === canonicalMain) {
+        throw ownerMismatchError(fresh, 'main_worktree', `经真实路径解析指向主工作树 ${redact(mainEntry.path)}`, {
+          mainPath: redact(mainEntry.path),
+        })
+      }
+      for (const other of entries) {
+        if (other === match) continue
+        const canonicalOther = await canonicalPathOnNode(deps, fresh.nodeId, other.path)
+        if (canonicalRecord === canonicalOther) {
+          throw ownerMismatchError(
+            fresh,
+            'symlink_redirect',
+            `经真实路径解析指向其他工作树 ${redact(other.path)}（登记路径可能已被软链替换）`,
+            { redirectedTo: redact(other.path) },
+          )
+        }
+      }
+
+      let unmergedCommits = 0
+      if (input.force !== true) {
+        const status = await gitExec(deps, fresh.nodeId, fresh.path, ['status', '--porcelain', '--untracked-files=all'], input.signal)
+        if (!status.ok) {
+          throw new HelmxError(
+            'worktree_check_failed',
+            `无法确认 worktree '${fresh.path}' 的工作区状态（git status 失败；绝不当作干净或目录缺失，清理中止）：\n${status.output.trim()}`,
+            502,
+            { worktreeId: fresh.id, path: fresh.path, output: status.output.slice(0, 2000) },
+          )
+        }
+        const dirtyFiles = status.output.trim().split('\n').map((l) => l.trim()).filter((l) => l !== '')
+        const referenceHead = await resolveMergeReferenceHead(deps, {
+          nodeId: fresh.nodeId,
+          repoRoot: locked.mainPath,
+          mainHead: mainEntry.head,
+          mergedInto: input.mergedInto,
+          baseBranch: fresh.baseBranch,
+          signal: input.signal,
+        })
+        unmergedCommits = await countUnmergedCommits(deps, fresh.nodeId, locked.mainPath, referenceHead, fresh.branch, input.signal)
+        if (dirtyFiles.length > 0 || unmergedCommits > 0) {
+          throw new HelmxError(
+            'worktree_dirty',
+            `worktree '${fresh.path}' (branch: ${fresh.branch}) 含未提交修改、未跟踪文件或未合入提交（相对参考提交 ${referenceHead}）；请先检视/合入，或显式传 force: true 强制清理`,
+            409,
+            { worktreeId: fresh.id, path: fresh.path, branch: fresh.branch, dirtyFiles: dirtyFiles.slice(0, 200), unmergedCommits, referenceHead },
+          )
+        }
+      }
+
+      const usageCheck = await assertPathUnusedByProcesses(deps, redact, fresh, {
+        allowUnverifiedUsage: input.allowUnverifiedUsage,
         signal: input.signal,
       })
-      unmergedCommits = await countUnmergedCommits(deps, fresh.nodeId, locked.mainPath, referenceHead, fresh.branch, input.signal)
-      if (dirtyFiles.length > 0 || unmergedCommits > 0) {
-        throw new HelmxError(
-          'worktree_dirty',
-          `worktree '${fresh.path}' (branch: ${fresh.branch}) 含未提交修改、未跟踪文件或未合入提交（相对参考提交 ${referenceHead}）；请先检视/合入，或显式传 force: true 强制清理`,
-          409,
-          { worktreeId: fresh.id, path: fresh.path, branch: fresh.branch, dirtyFiles: dirtyFiles.slice(0, 200), unmergedCommits, referenceHead },
-        )
-      }
-    }
 
-    const usageCheck = await assertPathUnusedByProcesses(deps, redact, fresh, {
-      allowUnverifiedUsage: input.allowUnverifiedUsage,
-      signal: input.signal,
-    })
-
-    const remove = await gitExec(
-      deps,
-      fresh.nodeId,
-      locked.mainPath,
-      ['worktree', 'remove', ...(input.force === true ? ['--force'] : []), fresh.path],
-      input.signal,
-    )
-    if (!remove.ok) {
-      throw new HelmxError(
-        'worktree_remove_failed',
-        `移除 worktree '${fresh.path}'（节点 ${fresh.nodeId}）失败：\n${remove.output.trim()}`,
-        502,
-        { worktreeId: fresh.id, path: fresh.path, branch: fresh.branch, output: remove.output.slice(0, 2000) },
-      )
-    }
-
-    let branchDeleted = false
-    if (input.deleteBranch === true) {
-      const del = await deleteManagedBranch(
+      const remove = await gitExec(
         deps,
         fresh.nodeId,
         locked.mainPath,
-        fresh.branch,
-        input.force === true || unmergedCommits === 0,
+        ['worktree', 'remove', ...(input.force === true ? ['--force'] : []), fresh.path],
         input.signal,
       )
-      branchDeleted = del.deleted
-      if (!del.deleted) {
-        store.updateRecord(fresh.id, (r) => {
-          const { hold: _clearedHold, ...withoutHold } = r
-          return {
-            ...withoutHold,
-            status: 'removed' as const,
-            removedAt: Date.now(),
-            ...(usageCheck.processUsage === 'unverified' ? { unverifiedUsage: true as const } : {}),
-            branchDeleted: false,
-            branchDeleteError: (del.failureOutput ?? '').slice(0, 2000),
-          }
-        })
+      if (!remove.ok) {
         throw new HelmxError(
-          'branch_delete_failed',
-          `worktree '${fresh.path}' 已移除，但删除分支 ${fresh.branch} 失败（登记已置 removed，可重试 cleanup 传 deleteBranch:true）：\n${(del.failureOutput ?? '').trim()}`,
+          'worktree_remove_failed',
+          `移除 worktree '${fresh.path}'（节点 ${fresh.nodeId}）失败：\n${remove.output.trim()}`,
           502,
-          { worktreeId: fresh.id, path: fresh.path, branch: fresh.branch, output: (del.failureOutput ?? '').slice(0, 2000) },
+          { worktreeId: fresh.id, path: fresh.path, branch: fresh.branch, output: remove.output.slice(0, 2000) },
         )
       }
-    }
-    store.updateRecord(fresh.id, (r) => {
-      const { hold: _clearedHold, ...withoutHold } = r
-      const unverifiedPatch = usageCheck.processUsage === 'unverified' ? { unverifiedUsage: true as const } : {}
-      if (input.deleteBranch !== true) {
-        return { ...withoutHold, ...unverifiedPatch, status: 'removed' as const, removedAt: Date.now() }
+
+      let branchDeleted = false
+      if (input.deleteBranch === true) {
+        const del = await deleteManagedBranch(
+          deps,
+          fresh.nodeId,
+          locked.mainPath,
+          fresh.branch,
+          input.force === true || unmergedCommits === 0,
+          input.signal,
+        )
+        branchDeleted = del.deleted
+        if (!del.deleted) {
+          store.updateRecord(fresh.id, (r) => {
+            const { hold: _clearedHold, ...withoutHold } = r
+            return {
+              ...withoutHold,
+              status: 'removed' as const,
+              removedAt: Date.now(),
+              ...(usageCheck.processUsage === 'unverified' ? { unverifiedUsage: true as const } : {}),
+              branchDeleted: false,
+              branchDeleteError: (del.failureOutput ?? '').slice(0, 2000),
+            }
+          })
+          throw new HelmxError(
+            'branch_delete_failed',
+            `worktree '${fresh.path}' 已移除，但删除分支 ${fresh.branch} 失败（登记已置 removed，可重试 cleanup 传 deleteBranch:true）：\n${(del.failureOutput ?? '').trim()}`,
+            502,
+            { worktreeId: fresh.id, path: fresh.path, branch: fresh.branch, output: (del.failureOutput ?? '').slice(0, 2000) },
+          )
+        }
       }
-      const { branchDeleteError: _ignored, ...clean } = withoutHold
-      return { ...clean, ...unverifiedPatch, status: 'removed' as const, removedAt: Date.now(), branchDeleted: true }
+      store.updateRecord(fresh.id, (r) => {
+        const { hold: _clearedHold, ...withoutHold } = r
+        const unverifiedPatch = usageCheck.processUsage === 'unverified' ? { unverifiedUsage: true as const } : {}
+        if (input.deleteBranch !== true) {
+          return { ...withoutHold, ...unverifiedPatch, status: 'removed' as const, removedAt: Date.now() }
+        }
+        const { branchDeleteError: _ignored, ...clean } = withoutHold
+        return { ...clean, ...unverifiedPatch, status: 'removed' as const, removedAt: Date.now(), branchDeleted: true }
+      })
+      outcome = {
+        removed: true,
+        branchDeleted,
+        processUsage: usageCheck.processUsage,
+        ...(usageCheck.processUsage === 'unverified' ? { processUsageNote: usageCheck.note } : {}),
+      }
     })
-    outcome = {
-      removed: true,
-      branchDeleted,
-      processUsage: usageCheck.processUsage,
-      ...(usageCheck.processUsage === 'unverified' ? { processUsageNote: usageCheck.note } : {}),
+
+    if (outcome === undefined) {
+      throw new HelmxError('worktree_check_failed', '清理未产生结果（内部状态不一致）', 500, { worktreeId: record.id })
+    }
+    return {
+      removed: outcome.removed,
+      worktreeId: record.id,
+      path: record.path,
+      branch: record.branch,
+      nodeId: record.nodeId,
+      branchDeleted: outcome.branchDeleted,
+      ...(outcome.processUsage !== undefined ? { processUsage: outcome.processUsage } : {}),
+      ...(outcome.processUsageNote !== undefined ? { processUsageNote: outcome.processUsageNote } : {}),
     }
   })
-
-  if (outcome === undefined) {
-    throw new HelmxError('worktree_check_failed', '清理未产生结果（内部状态不一致）', 500, { worktreeId: record.id })
-  }
-  return {
-    removed: outcome.removed,
-    worktreeId: record.id,
-    path: record.path,
-    branch: record.branch,
-    nodeId: record.nodeId,
-    branchDeleted: outcome.branchDeleted,
-    ...(outcome.processUsage !== undefined ? { processUsage: outcome.processUsage } : {}),
-    ...(outcome.processUsageNote !== undefined ? { processUsageNote: outcome.processUsageNote } : {}),
-  }
 }

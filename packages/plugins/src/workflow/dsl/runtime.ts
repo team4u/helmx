@@ -85,6 +85,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
   let settled = false
 
   const journalEntries: readonly WorkflowJournalEntry[] = options.journal?.entries ?? []
+  const inheritedEntries = options.journal?.inheritedEntries
   const inPlaceResume = options.journal?.inPlaceResume === true
   const retryFailedCalls = options.journal?.retryFailedCalls === true
   const appendJournal = options.journal?.append
@@ -216,6 +217,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       redactText,
       semaphore,
       replay,
+      ...(inheritedEntries !== undefined ? { inheritedEntries } : {}),
       inPlaceResume,
       retryFailedCalls,
       appendJournal,
@@ -326,7 +328,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         emitNode(index, node)
 
         const effectiveIdempotent = opts.idempotent ?? replayed.entry.idempotent === true
-        if (!inPlaceResume) {
+        if (!inPlaceResume || inheritedEntries?.has(replayed.entry) === true) {
           try {
             await recordAction({
               type: 'action',

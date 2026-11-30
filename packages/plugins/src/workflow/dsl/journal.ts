@@ -159,6 +159,7 @@ export interface JournalReadResult {
   actionUncertain: boolean
   ioErrors: number
   failedActions: number
+  missing?: true
   readFailed?: { code: string; message: string }
 }
 
@@ -185,7 +186,7 @@ export function readJournal(path: string): JournalReadResult {
     raw = readFileSync(path, 'utf-8')
   } catch (error) {
     const err = error as NodeJS.ErrnoException
-    if (err.code === 'ENOENT') return { entries: [], actionUncertain: false, ioErrors: 0, failedActions: 0 }
+    if (err.code === 'ENOENT') return { entries: [], actionUncertain: false, ioErrors: 0, failedActions: 0, missing: true }
     return {
       entries: [],
       actionUncertain: true,
@@ -433,7 +434,12 @@ export class JournalReplay {
         continue
       }
       const key = journalCoordKey(entry, entry.type === 'agent' ? (entry.attempt ?? 1) : 1)
-      if (this.settled.has(key)) {
+      const previous = this.settled.get(key)
+      if (previous !== undefined) {
+        if (previous.type === 'action' && previous.idempotent === true) {
+          this.settled.set(key, entry)
+          continue
+        }
         throw new Error(`workflow_action_uncertain: duplicate journal coordinate ${key}`)
       }
       this.settled.set(key, entry)

@@ -11,7 +11,7 @@
  * - settledAt 防漂移、启动窗口时序与停机屏障、emitEvent 故障收口。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test, type TestContext } from 'node:test'
@@ -29,6 +29,7 @@ import {
 } from '../src/workflow/dsl/index.js'
 import {
   createMemoryKvStore,
+  createWorkflowEngineHost,
   WorkflowService,
   type RunDetail,
   type RunHeader,
@@ -1300,4 +1301,538 @@ test('DSL agent() 未显式指定 opts.model 时由 onResolved 回填子会话�
   assert.equal(replayedSummary.nodes?.[0]?.model, 'anthropic/claude-sonnet-4-5', '重放缓存节点必须保留解析后的真实模型')
   assert.equal(replayedSummary.nodes?.[1]?.model, 'google/gemini-2.5-pro', '恢复节点落盘解析后的具体模型')
   assert.equal(kv.get(replayed.id)?.nodes?.[0]?.model, 'anthropic/claude-sonnet-4-5')
+})
+
+test('A4-1：resumeFromRunId 同步创建空 journal 再落 running header；零字节崩溃重启只读合并 replayedFrom，非幂等 action 不重跑且无重复坐标', timeout, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-1-'))
+  const crashDir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-1-crash-'))
+  const kv = createMemoryKvStore<RunHeader>()
+  const crashKv = createMemoryKvStore<RunHeader>()
+  let svc1: WorkflowService | undefined
+  let svc2: WorkflowService | undefined
+  t.after(async () => {
+    await svc1?.close()
+    await svc2?.close()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(crashDir, { recursive: true, force: true })
+  }, { timeout: 60_000 })
+
+  let actionCalls = 0
+  const spawnedPrompts: string[] = []
+  let shouldFailStep2 = true
+  const host1: WorkflowServiceHost = {
+    spawnAgent: async (req) => {
+      spawnedPrompts.push(req.prompt)
+      if (req.prompt === 'step2' && shouldFailStep2) throw new Error('step2 transient fail')
+      return `${req.prompt}-ok`
+    },
+    invokeAction: async (_pluginId, actionId) => {
+      assert.equal(actionId, 'once')
+      actionCalls += 1
+      return `action-${actionCalls}`
+    },
+    listActions: () => [{ pluginId: 'test', id: 'once', description: 'non-idempotent', inputSchema: {}, outputSchema: {} }],
+    getConversation: (id) => makeParentSummary(id, dir),
+    abortConversationGuarded: async () => {},
+    emitEvent: () => {},
+  }
+
+  svc1 = new WorkflowService({ dataDir: dir, kv, host: host1, autoRecoverOnRestart: false })
+  const script =
+    'export const meta = { name: "a4-1-zero-crash", description: "d" }\n' +
+    'const a = await action("once", { k: 1 })\n' +
+    'const b = await agent("step1")\n' +
+    'const c = await agent("step2")\n' +
+    'if (c === null) throw new Error("step2 transient fail")\n' +
+    'return [a, b, c]'
+
+  const run1 = await svc1.run({ conversationId: 5, script })
+  await svc1.wait(run1.id)
+  assert.equal(svc1.getRun(run1.id).status, 'failed')
+  assert.match(svc1.getRun(run1.id).error ?? '', /step2 transient fail/)
+  assert.equal(actionCalls, 1)
+  assert.deepEqual(spawnedPrompts, ['step1', 'step2'])
+
+  let zeroByteJournalSnapshotChecked = false
+  let run2JournalPath = ''
+  const snapshotFlushKv: WorkflowKvStore<RunHeader> = {
+    get: (k) => kv.get(k),
+    set: (k, v) => {
+      if (v.kind === 'workflow' && v.replayedFrom === run1.id && v.status === 'running') {
+        assert.equal(existsSync(v.journalPath), true, 'saveHeader 之前新 journal 文件必须已存在并同步落盘')
+        run2JournalPath = v.journalPath
+      }
+      kv.set(k, v)
+    },
+    delete: (k) => kv.delete(k),
+    list: (opts) => kv.list(opts),
+    flush: async () => {
+      await kv.flush()
+      if (run2JournalPath !== '' && !zeroByteJournalSnapshotChecked) {
+        zeroByteJournalSnapshotChecked = true
+        assert.equal(readFileSync(run2JournalPath, 'utf8'), '', 'driveWorkflowRun 启动前新 journal 应为空文件')
+        cpSync(dir, crashDir, { recursive: true })
+        for (const item of kv.list().items) {
+          const val = item.value
+          if (val.kind === 'workflow') {
+            crashKv.set(item.key, {
+              ...val,
+              journalPath: val.journalPath.replace(dir, crashDir),
+            })
+          } else {
+            crashKv.set(item.key, val)
+          }
+        }
+        await crashKv.flush()
+      }
+    },
+  }
+
+  // 在原 svc1 关闭后以 snapshotFlushKv 启动新 run2，捕捉 flush 后至 worker 写账本前的即时崩溃快照。
+  await svc1.close()
+  shouldFailStep2 = false
+  svc1 = new WorkflowService({ dataDir: dir, kv: snapshotFlushKv, host: host1, autoRecoverOnRestart: false })
+  const run2 = await svc1.run({ resumeFromRunId: run1.id })
+  await svc1.wait(run2.id)
+  assert.equal(zeroByteJournalSnapshotChecked, true)
+
+  // 用崩溃快照启动恢复（run2 journal 仍是 0 字节，但 replayedFrom = run1.id）
+  let recoveredActionCalls = 0
+  const recoveredSpawns: string[] = []
+  const host2: WorkflowServiceHost = {
+    spawnAgent: async (req) => {
+      recoveredSpawns.push(req.prompt)
+      return `${req.prompt}-recovered`
+    },
+    invokeAction: async () => {
+      recoveredActionCalls += 1
+      return 'should-never-rerun'
+    },
+    listActions: () => [{ pluginId: 'test', id: 'once', description: 'non-idempotent', inputSchema: {}, outputSchema: {} }],
+    getConversation: (id) => makeParentSummary(id, crashDir),
+    abortConversationGuarded: async () => {},
+    emitEvent: () => {},
+  }
+
+  svc2 = new WorkflowService({ dataDir: crashDir, kv: crashKv, host: host2, autoRecoverOnRestart: true })
+  await svc2.init()
+  const recoveredVal = await svc2.wait(run2.id)
+  assert.deepEqual(recoveredVal, ['action-1', 'step1-ok', 'step2-recovered'])
+  assert.equal(recoveredActionCalls, 0, '非幂等 action 必须从 replayedFrom 只读合并命中，绝不重执行')
+  assert.deepEqual(recoveredSpawns, ['step2'], '已完成的 step1 不得重复 spawn，仅恢复未完成的 step2')
+
+  const crashRun2Header = crashKv.get(run2.id)
+  assert.ok(crashRun2Header?.kind === 'workflow')
+  const parsedJournal = readJournal(crashRun2Header.journalPath)
+  assert.equal(parsedJournal.actionUncertain, false)
+  const coords = new Set<string>()
+  for (const entry of parsedJournal.entries) {
+    if (entry.type !== 'action' && entry.type !== 'agent') continue
+    const coord = `${entry.scopePath}#${entry.scopeCallIndex}:${entry.type}`
+    assert.equal(coords.has(coord), false, `恢复后新账本不得包含重复坐标: ${coord}`)
+    coords.add(coord)
+  }
+})
+
+test('A4-1：hasExplicitScriptOverride 脚本分叉后，分叉点及后续旧条目不被只读继承误命中', timeout, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-1-diverge-'))
+  const crashDir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-1-diverge-crash-'))
+  const kv = createMemoryKvStore<RunHeader>()
+  const crashKv = createMemoryKvStore<RunHeader>()
+  let svc1: WorkflowService | undefined
+  let svc2: WorkflowService | undefined
+  t.after(async () => {
+    await svc1?.close()
+    await svc2?.close()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(crashDir, { recursive: true, force: true })
+  }, { timeout: 60_000 })
+
+  let failRun1 = true
+  let tailActionCalls = 0
+  const spawned: string[] = []
+  const pauseDiverged = deferred<void>()
+  const divergedEntered = deferred<void>()
+  let snapshotTaken = false
+
+  const makeHost = (dataRoot: string, mode: 'run1' | 'override' | 'recover'): WorkflowServiceHost => ({
+    spawnAgent: async (req) => {
+      spawned.push(`${mode}:${req.prompt}`)
+      if (mode === 'run1' && req.prompt === 'fail-end' && failRun1) throw new Error('end failure')
+      if (mode === 'override' && req.prompt === 'step2-new') {
+        divergedEntered.resolve()
+        await pauseDiverged.promise
+        throw new Error('aborted during snapshot')
+      }
+      return `${req.prompt}-done`
+    },
+    invokeAction: async (_pluginId, actionId) => {
+      if (actionId === 'tail') tailActionCalls += 1
+      return `tail-${tailActionCalls}`
+    },
+    prepareAction: (_pluginId, actionId) => ({ idempotent: actionId === 'tail' }),
+    listActions: () => [{ pluginId: 'test', id: 'tail', description: 'tail action', idempotent: true, inputSchema: {}, outputSchema: {} }],
+    getConversation: (id) => makeParentSummary(id, dataRoot),
+    abortConversationGuarded: async () => {},
+    emitEvent: () => {},
+  })
+
+  svc1 = new WorkflowService({ dataDir: dir, kv, host: makeHost(dir, 'run1'), autoRecoverOnRestart: false })
+  const oldScript =
+    'export const meta = { name: "diverge", description: "d" }\n' +
+    'const s1 = await agent("step1-same")\n' +
+    'const s2 = await agent("step2-old")\n' +
+    'const t = await action("tail", { v: 1 })\n' +
+    'const s3 = await agent("fail-end")\n' +
+    'if (s3 === null) throw new Error("end failure")\n' +
+    'return [s1, s2, t, s3]'
+
+  const run1 = await svc1.run({ conversationId: 5, script: oldScript })
+  await svc1.wait(run1.id)
+  assert.equal(svc1.getRun(run1.id).status, 'failed')
+  assert.match(svc1.getRun(run1.id).error ?? '', /end failure/)
+  assert.equal(tailActionCalls, 1)
+  await svc1.close()
+
+  failRun1 = false
+  svc1 = new WorkflowService({ dataDir: dir, kv, host: makeHost(dir, 'override'), autoRecoverOnRestart: false })
+  const newScript =
+    'export const meta = { name: "diverge", description: "d" }\n' +
+    'const s1 = await agent("step1-same")\n' +
+    'const s2 = await agent("step2-new")\n' +
+    'if (s2 === null) throw new Error("aborted during snapshot")\n' +
+    'const t = await action("tail", { v: 1 })\n' +
+    'return [s1, s2, t]'
+
+  const run2 = await svc1.run({ resumeFromRunId: run1.id, script: newScript })
+  await divergedEntered.promise
+  if (!snapshotTaken) {
+    snapshotTaken = true
+    cpSync(dir, crashDir, { recursive: true })
+    for (const item of kv.list().items) {
+      const val = item.value
+      crashKv.set(
+        item.key,
+        val.kind === 'workflow' ? { ...val, journalPath: val.journalPath.replace(dir, crashDir) } : val,
+      )
+    }
+    await crashKv.flush()
+  }
+  pauseDiverged.resolve()
+  await svc1.wait(run2.id)
+  assert.equal(svc1.getRun(run2.id).status, 'failed')
+  assert.match(svc1.getRun(run2.id).error ?? '', /aborted during snapshot/)
+
+  svc2 = new WorkflowService({ dataDir: crashDir, kv: crashKv, host: makeHost(crashDir, 'recover'), autoRecoverOnRestart: true })
+  await svc2.init()
+  const out = await svc2.wait(run2.id)
+  assert.deepEqual(out, ['step1-same-done', 'step2-new-done', 'tail-2'])
+  assert.equal(tailActionCalls, 2, '分叉之后的旧 action("tail") 不得从 run1 误命中，必须在恢复后重新执行')
+  assert.deepEqual(
+    spawned.filter((s) => s.startsWith('recover:')),
+    ['recover:step2-new'],
+  )
+})
+
+test('A4-2：已有运行缺失 journal（ENOENT missing:true）拒绝盲重跑；幂等 action 双次重启恢复不抛重复坐标', timeout, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-2-'))
+  const doubleDir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-2-dbl1-'))
+  const doubleDir2 = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-2-dbl2-'))
+  const doubleDir3 = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-2-dbl3-'))
+  const kv = createMemoryKvStore<RunHeader>()
+  const doubleKv = createMemoryKvStore<RunHeader>()
+  let svc: WorkflowService | undefined
+  let dbl1: WorkflowService | undefined
+  let dbl2: WorkflowService | undefined
+  let dbl3: WorkflowService | undefined
+  t.after(async () => {
+    await svc?.close()
+    await dbl1?.close()
+    await dbl2?.close()
+    await dbl3?.close()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(doubleDir, { recursive: true, force: true })
+    rmSync(doubleDir2, { recursive: true, force: true })
+    rmSync(doubleDir3, { recursive: true, force: true })
+  }, { timeout: 60_000 })
+
+  // 1) ENOENT 缺失账本拒绝 resumeFromRunId 与 startup_in_place
+  const missingHost: WorkflowServiceHost = {
+    spawnAgent: async (req) => {
+      if (req.prompt === 'boom') throw new Error('fail-with-journal')
+      return 'ok'
+    },
+    invokeAction: async () => 'ok',
+    listActions: () => [],
+    getConversation: (id) => makeParentSummary(id, dir),
+    abortConversationGuarded: async () => {},
+    emitEvent: () => {},
+  }
+  svc = new WorkflowService({ dataDir: dir, kv, host: missingHost, autoRecoverOnRestart: false })
+  const r = await svc.run({
+    conversationId: 5,
+    script:
+      'export const meta = { name: "missing-j", description: "d" }\n' +
+      'await agent("ok")\n' +
+      'const b = await agent("boom")\n' +
+      'if (b === null) throw new Error("fail-with-journal")',
+  })
+  await svc.wait(r.id)
+  assert.equal(svc.getRun(r.id).status, 'failed')
+  assert.match(svc.getRun(r.id).error ?? '', /fail-with-journal/)
+  const hdr = kv.get(r.id)
+  assert.ok(hdr?.kind === 'workflow')
+  unlinkSync(hdr.journalPath)
+
+  await assert.rejects(
+    () => svc!.run({ resumeFromRunId: r.id }),
+    (err: unknown) => err instanceof HelmxError && /journal_read_failed|账本/.test(err.message),
+  )
+
+  // startup_in_place 对处于 running 但缺失 journal 的既有运行同样显式失败，绝不盲重跑
+  kv.set(r.id, { ...hdr, status: 'running', phase: 'running', settledAt: undefined, error: undefined, errorCode: undefined })
+  await kv.flush()
+  await svc.close()
+  svc = new WorkflowService({ dataDir: dir, kv, host: missingHost, autoRecoverOnRestart: true })
+  await svc.init()
+  const afterMissingRecovery = svc.getRun(r.id)
+  assert.equal(afterMissingRecovery.status, 'failed')
+  assert.equal(afterMissingRecovery.errorCode, 'journal_read_failed')
+
+  // 2) 双次重启恢复：第一次 idempotent action 失败（ok:false），重启 1 同一 journal 覆盖重试成功并崩在下一 agent，重启 2 不抛 duplicate coordinate
+  let idemCalls = 0
+  const pauseAtAgent = deferred<void>()
+  const agentEntered = deferred<void>()
+  const makeDblHost = (
+    dataRoot: string,
+    spawnImpl: WorkflowServiceHost['spawnAgent'],
+    invokeImpl: WorkflowServiceHost['invokeAction'],
+  ): WorkflowServiceHost => ({
+    spawnAgent: spawnImpl,
+    invokeAction: invokeImpl,
+    prepareAction: () => ({ idempotent: true }),
+    listActions: () => [{ pluginId: 'test', id: 'idem', description: 'idem', idempotent: true, inputSchema: {}, outputSchema: {} }],
+    getConversation: (id) => makeParentSummary(id, dataRoot),
+    abortConversationGuarded: async () => {},
+    emitEvent: () => {},
+  })
+  const snapshotDirAndKv = async (fromDir: string, toDir: string, fromKv: WorkflowKvStore<RunHeader>) => {
+    cpSync(fromDir, toDir, { recursive: true })
+    const nextKv = createMemoryKvStore<RunHeader>()
+    for (const item of fromKv.list().items) {
+      const val = item.value
+      nextKv.set(
+        item.key,
+        val.kind === 'workflow' ? { ...val, journalPath: val.journalPath.replace(fromDir, toDir) } : val,
+      )
+    }
+    await nextKv.flush()
+    return nextKv
+  }
+  const dblScript =
+    'export const meta = { name: "double-restart", description: "d" }\n' +
+    'let res = null\n' +
+    'try { res = await action("idem", { p: 1 }) } catch { res = "caught" }\n' +
+    'const a = await agent("wait-crash")\n' +
+    'return { res, a }'
+
+  const dblInvoke = async () => {
+    idemCalls += 1
+    if (idemCalls === 1) throw new Error('transient idem error')
+    return 'idem-v2'
+  }
+  dbl1 = new WorkflowService({
+    dataDir: doubleDir,
+    kv: doubleKv,
+    host: makeDblHost(
+      doubleDir,
+      async () => {
+        agentEntered.resolve()
+        await pauseAtAgent.promise
+        return 'agent-ok'
+      },
+      dblInvoke,
+    ),
+    autoRecoverOnRestart: false,
+  })
+  const dRun = await dbl1.run({ conversationId: 9, script: dblScript })
+  await agentEntered.promise
+
+  // 模拟 Crash #1：独立快照保留 running 记录与仅含 ok:false idem 的 journal
+  const dblSnap1 = await snapshotDirAndKv(doubleDir, doubleDir2, doubleKv)
+  pauseAtAgent.resolve()
+  await dbl1.wait(dRun.id)
+  await dbl1.close()
+
+  // Restart #1：re-run idem -> idemCalls=2 成功写入第二条同坐标 action(ok:true) 到同一 journal，然后卡在 wait-crash 模拟 Crash #2
+  const pause2 = deferred<void>()
+  const entered2 = deferred<void>()
+  dbl2 = new WorkflowService({
+    dataDir: doubleDir2,
+    kv: dblSnap1,
+    host: makeDblHost(
+      doubleDir2,
+      async () => {
+        entered2.resolve()
+        await pause2.promise
+        return 'unused'
+      },
+      dblInvoke,
+    ),
+    autoRecoverOnRestart: true,
+  })
+  await dbl2.init()
+  await entered2.promise
+
+  const dblSnap2 = await snapshotDirAndKv(doubleDir2, doubleDir3, dblSnap1)
+  pause2.resolve()
+  await dbl2.wait(dRun.id)
+  await dbl2.close()
+
+  // Restart #2：同一个 journal 已同时含两次同坐标 idempotent action 条目（ok:false + ok:true）
+  let idemCallsAfterRestart2 = 0
+  dbl3 = new WorkflowService({
+    dataDir: doubleDir3,
+    kv: dblSnap2,
+    host: makeDblHost(
+      doubleDir3,
+      async () => 'final-agent-ok',
+      async () => {
+        idemCallsAfterRestart2 += 1
+        return 'unexpected'
+      },
+    ),
+    autoRecoverOnRestart: true,
+  })
+  await dbl3.init()
+  const dblFinal = await dbl3.wait(dRun.id)
+  assert.deepEqual(dblFinal, { res: 'idem-v2', a: 'final-agent-ok' })
+  assert.equal(idemCallsAfterRestart2, 0, '双次重启后第二条同坐标 idempotent:true 条目覆盖前者并命中缓存')
+})
+
+test('A6：saveDetail 落盘前对 detail.script 与 detail.progress 脱敏，不破坏内存实时执行', timeout, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-a6-'))
+  const kv = createMemoryKvStore<RunHeader>()
+  let sawUnredactedLive = false
+  const host: WorkflowServiceHost = {
+    spawnAgent: async () => 'ok',
+    invokeAction: async (_p, _a, input) => {
+      const obj = input as { exactMatch?: boolean }
+      sawUnredactedLive = obj.exactMatch === true
+      return 'action-ok'
+    },
+    listActions: () => [{ pluginId: 'test', id: 'verify', description: 'v', inputSchema: {}, outputSchema: {} }],
+    getConversation: (id) => makeParentSummary(id, dir),
+    abortConversationGuarded: async () => {},
+    emitEvent: () => {},
+  }
+  const svc = new WorkflowService({
+    dataDir: dir,
+    kv,
+    host,
+    redact: (text) => text.replaceAll('TOP_SECRET_A6', '[REDACTED]'),
+  })
+  t.after(async () => {
+    await svc.close()
+    rmSync(dir, { recursive: true, force: true })
+  }, { timeout: 60_000 })
+
+  const script =
+    'export const meta = { name: "a6-redact", description: "d" }\n' +
+    'const tok = "TOP_SECRET_A6"\n' +
+    'phase("阶段 TOP_SECRET_A6")\n' +
+    'console.log("日志 TOP_SECRET_A6")\n' +
+    'return await action("verify", { exactMatch: tok === ("TOP_" + "SECRET_A6") })'
+
+  const run = await svc.run({ conversationId: 7, script })
+  const out = await svc.wait(run.id)
+  assert.equal(out, 'action-ok')
+  assert.equal(sawUnredactedLive, true, '内存实时执行必须保留真实脚本内容，不得受落盘脱敏影响')
+
+  const rawDetail = readFileSync(join(dir, 'artifacts', '7', `wf-${run.id}.detail.json`), 'utf8')
+  assert.equal(rawDetail.includes('TOP_SECRET_A6'), false, 'detail JSON 落盘不得残留明文 secret')
+  const parsedDetail = JSON.parse(rawDetail) as RunDetail
+  assert.ok(parsedDetail.script?.includes('[REDACTED]'), 'detail.script 必须经过 redact 脱敏')
+  assert.ok(
+    parsedDetail.progress?.some((p) => (p.kind === 'log' ? p.message.includes('[REDACTED]') : p.title.includes('[REDACTED]'))),
+    'detail.progress 必须经过 redact 脱敏',
+  )
+})
+
+test('Plugins P1：createWorkflowEngineHost abortConversationGuarded 在 state_seq_conflict 时重读 seq 并单次重试', timeout, async () => {
+  let seq = 1
+  const abortCalls: Array<{ id: number; guard?: { expectedOwnership?: 'helmx'; expectedStateSeq?: number } }> = []
+  let failOnceWithConflict = true
+  const host = createWorkflowEngineHost({
+    host: {
+      spawnAgent: async () => ({}),
+      invokeAction: async () => ({}),
+      prepareAction: () => ({}),
+      execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
+      listActions: () => [],
+      getConversation: (id) => ({ ...makeParentSummary(id, '/tmp'), stateChangeSeq: seq }),
+      getConversationOwnership: () => 'helmx',
+      abortConversationGuarded: async (id, guard) => {
+        abortCalls.push({ id, guard })
+        if (failOnceWithConflict) {
+          failOnceWithConflict = false
+          seq = 2
+          throw new HelmxError('state_seq_conflict', 'stale seq', 409)
+        }
+      },
+      emitEvent: () => {},
+      runGate: async () => ({ ok: true, output: '' }),
+      isClosing: () => false,
+    },
+    projection: {
+      sync: () => {},
+      upsertRun: () => {},
+      beginStopping: () => {},
+      isStopping: () => false,
+      reprojectOnConversationTreeChange: () => {},
+      reprojectOnConversationDeleted: () => {},
+    },
+    deliverBackgroundReport: async () => {},
+  })
+
+  await host.abortConversationGuarded(99)
+  assert.deepEqual(abortCalls, [
+    { id: 99, guard: { expectedOwnership: 'helmx', expectedStateSeq: 1 } },
+    { id: 99, guard: { expectedOwnership: 'helmx', expectedStateSeq: 2 } },
+  ])
+
+  // 连续两次冲突只重试一次并抛出第二次冲突，绝不无限循环；非冲突错误直接抛出。
+  let alwaysConflictCalls = 0
+  const alwaysConflictHost = createWorkflowEngineHost({
+    host: {
+      spawnAgent: async () => ({}),
+      invokeAction: async () => ({}),
+      prepareAction: () => ({}),
+      execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
+      listActions: () => [],
+      getConversation: (id) => ({ ...makeParentSummary(id, '/tmp'), stateChangeSeq: alwaysConflictCalls + 1 }),
+      getConversationOwnership: () => 'helmx',
+      abortConversationGuarded: async () => {
+        alwaysConflictCalls += 1
+        throw new HelmxError('state_seq_conflict', 'still stale', 409)
+      },
+      emitEvent: () => {},
+      runGate: async () => ({ ok: true, output: '' }),
+      isClosing: () => false,
+    },
+    projection: {
+      sync: () => {},
+      upsertRun: () => {},
+      beginStopping: () => {},
+      isStopping: () => false,
+      reprojectOnConversationTreeChange: () => {},
+      reprojectOnConversationDeleted: () => {},
+    },
+    deliverBackgroundReport: async () => {},
+  })
+  await assert.rejects(
+    () => alwaysConflictHost.abortConversationGuarded(100),
+    (err: unknown) => err instanceof HelmxError && err.code === 'state_seq_conflict',
+  )
+  assert.equal(alwaysConflictCalls, 2)
 })

@@ -5,12 +5,13 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest } from '@helmx/protocol'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { deferred } from '@helmx/test-kit'
 import { PluginHost, SecretStash } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { type ManagedWorktreeRecord } from '../src/worktree/worktree.js'
@@ -1111,6 +1112,228 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 2, ti
       },
     )
     assert.equal(leaseCount(handle.kvStore), 0, 'neverStarted 路径必须释放占位租约')
+  })
+
+  it('A4-3：liveLeaseTokens 保护进程内活跃 pending/reattach 租约不被 reconcileStoppedNativeLeases 误删，同时继续回收崩溃残留旧 KV 租约', {
+    timeout: 60_000,
+  }, async () => {
+    const kvStore = new MemoryKvStore()
+    kvStore.setParsed('builtin:worktree', LEASES_KV_NAMESPACE, 'stale-crashed-pending', {
+      phase: 'pending',
+      nodeId: 'local',
+      path: '/wt/stale-pending',
+      info: { nodeId: 'local' },
+      worktreeId: 'local:/wt/stale-pending',
+      createdAt: 1,
+    })
+    kvStore.setParsed('builtin:worktree', LEASES_KV_NAMESPACE, 'stale-crashed-reattach', {
+      phase: 'running',
+      nodeId: 'local',
+      path: '/wt/stale-running',
+      info: { nodeId: 'local', conversationId: 888 },
+      worktreeId: 'local:/wt/stale-running',
+      createdAt: 2,
+    })
+
+    const store = new WorktreeStore({
+      kv: createMemoryWorktreeKv(kvStore),
+      redact: (t) => t,
+      host: {
+        getConversation: () => ({ status: 'idle' }),
+        listActiveSpawnExecutions: () => [],
+      },
+    })
+
+    const livePending = await store.openPendingLease({
+      nodeId: 'local',
+      path: '/wt/live-pending',
+      worktreeId: 'local:/wt/live-pending',
+    })
+    const liveReattach = await store.acquireReattachLease(
+      { worktreeId: 'local:/wt/live-reattach', nodeId: 'local', path: '/wt/live-reattach' },
+      { conversationId: 999 },
+      { nodeId: 'local', conversationId: 999 },
+    )
+
+    const removed = await store.reconcileStoppedNativeLeases()
+    assert.equal(removed, 2, '仅崩溃前遗留的旧 KV 租约应被回收')
+    assert.equal(leasesOf(kvStore)['stale-crashed-pending'], undefined)
+    assert.equal(leasesOf(kvStore)['stale-crashed-reattach'], undefined)
+    assert.ok(leasesOf(kvStore)[livePending], '进程内刚开启的 pending 租约不得被启动 reconcile 误删')
+    assert.ok(leasesOf(kvStore)[liveReattach], '进程内刚获取的 reattach 租约不得被启动 reconcile 误删')
+
+    await store.settleLease(livePending, true, false)
+    await store.settleLease(liveReattach, true, false)
+    assert.equal(leaseCount(kvStore), 0, 'settleLease 结算后移除保护并清空 KV')
+  })
+
+  it('A4-4：cleanup_worktree 先持锁移除期间 resume/reattach 阻塞等待，随后读取 removed 拒绝；resume 持锁验证期间 cleanup 阻塞且释放锁后拒绝', {
+    timeout: 60_000,
+  }, async () => {
+    // 1) cleanup 先获取 withWorktreeLock 并停留在 git worktree remove 阶段：并发 resume 与 reattach 阻塞，待移除完成后读取 status=removed 拒绝
+    const dir = mkdtempSync(join(rootDir, 'a4-4-race-a-'))
+    const rawRepoDir = join(dir, 'repo')
+    const rawWtDir = join(dir, 'wt-a')
+    mkdirSync(join(rawRepoDir, '.git'), { recursive: true })
+    mkdirSync(rawWtDir, { recursive: true })
+    const repoDir = realpathSync(rawRepoDir)
+    const wtPath = realpathSync(rawWtDir)
+    const worktreeId = `local:${wtPath}`
+
+    const kvA = new MemoryKvStore()
+    kvA.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, worktreeId, {
+      id: worktreeId,
+      nodeId: 'local',
+      path: wtPath,
+      branch: 'helmx/spawn-race-a',
+      repoRoot: repoDir,
+      baseCommit: 'abc',
+      parentConversationId: 1,
+      conversationId: 42,
+      createdAt: 1,
+      status: 'active',
+      origin: 'native',
+    })
+
+    const removeEntered = deferred<void>()
+    const releaseRemove = deferred<void>()
+    const isoA = new WorktreeIsolation({
+      kv: createMemoryWorktreeKv(kvA),
+      host: {
+        resolveSpawnTarget: async () => ({ nodeId: 'local', sourceCwd: repoDir, parentCwd: repoDir }),
+        execEnv: async (req) => {
+          const cmd = Array.isArray(req.command) ? req.command.join(' ') : req.command
+          if (cmd.includes('--git-common-dir')) {
+            return { ok: true, exitCode: 0, output: `${repoDir}/.git\n`, timedOut: false }
+          }
+          if (cmd.includes('worktree remove')) {
+            removeEntered.resolve()
+            await releaseRemove.promise
+          }
+          if (cmd.includes('worktree list --porcelain')) {
+            return {
+              ok: true,
+              exitCode: 0,
+              output: `worktree ${repoDir}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0worktree ${wtPath}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/helmx/spawn-race-a\0\0`,
+              timedOut: false,
+            }
+          }
+          return { ok: true, exitCode: 0, output: '', timedOut: false }
+        },
+        executionEnv: (_nodeId, cwd) => new NodeExecutionEnv({ cwd }),
+        inspectNodePathUsage: async ({ path }) => ({
+          path,
+          processes: [],
+          matchedTotal: 0,
+          processesTruncated: false,
+          complete: true,
+          unobservable: 0,
+        }),
+        listActiveSpawnExecutions: () => [],
+        redact: (t) => t,
+        getConversation: () => ({ cwd: wtPath, nodeId: 'local', status: 'idle' }),
+      },
+    })
+
+    try {
+      const cleanupTask = isoA.cleanup({ worktreeId, allowUnverifiedUsage: true, force: true })
+      await removeEntered.promise
+
+      let resumeSettled = false
+      let reattachSettled = false
+      let nextCalls = 0
+      const resumeTask = isoA.aroundSpawn(
+        { parentConversationId: 1, prompt: '续接', resume: '42', onResolved: () => {} } as never,
+        async () => {
+          nextCalls += 1
+          return 'unexpected'
+        },
+      ).finally(() => {
+        resumeSettled = true
+      })
+      const reattachTask = isoA.aroundSpawn(
+        { parentConversationId: 1, prompt: '重挂', reattach: { conversationId: 42 }, onResolved: () => {} } as never,
+        async () => {
+          nextCalls += 1
+          return 'unexpected'
+        },
+      ).finally(() => {
+        reattachSettled = true
+      })
+
+      await Promise.resolve()
+      await Promise.resolve()
+      assert.equal(resumeSettled, false, 'cleanup 持有 withWorktreeLock 期间 resume 必须阻塞等待')
+      assert.equal(reattachSettled, false, 'cleanup 持有 withWorktreeLock 期间 reattach 必须阻塞等待')
+      assert.equal(nextCalls, 0)
+
+      releaseRemove.resolve()
+      const cleaned = await cleanupTask
+      assert.equal(cleaned.removed, true)
+
+      await assert.rejects(
+        () => resumeTask,
+        (err: unknown) => err instanceof HelmxError && err.code === 'worktree_missing',
+      )
+      await assert.rejects(
+        () => reattachTask,
+        (err: unknown) => err instanceof HelmxError && err.code === 'worktree_missing',
+      )
+      assert.equal(nextCalls, 0)
+      assert.equal(leaseCount(kvA), 0, '拒绝准入不得残留租约')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+
+    // 2) resume 先持锁：verifyForResume 期间 allocator.cleanup 阻塞；放行 verifyForResume 后释放锁并进入 next，cleanup 在 next 执行期间因活跃租约拒绝 worktree_in_use
+    const wtRaceB = '/wt/race-b'
+    const raceBId = `local:${wtRaceB}`
+    const handleB = makeFakeIsolation({ gatedExistsPath: wtRaceB })
+    handleB.kvStore.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, raceBId, {
+      id: raceBId,
+      nodeId: 'local',
+      path: wtRaceB,
+      branch: 'helmx/spawn-race-b',
+      repoRoot: '/repo',
+      baseCommit: 'abc',
+      parentConversationId: 1,
+      conversationId: 52,
+      createdAt: 1,
+      status: 'active',
+      origin: 'native',
+    })
+
+    const nextEntered = deferred<void>()
+    const releaseNext = deferred<void>()
+    const resumeB = handleB.isolation.aroundSpawn(
+      { parentConversationId: 1, prompt: '续接B', resume: '52', onResolved: () => {} } as never,
+      async () => {
+        nextEntered.resolve()
+        await releaseNext.promise
+        return 'resumed-b'
+      },
+    )
+    await handleB.probeEntered
+
+    let cleanupBSettled = false
+    const cleanupB = handleB.isolation.allocator.cleanup({ worktreeId: raceBId, allowUnverifiedUsage: true }).finally(() => {
+      cleanupBSettled = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(cleanupBSettled, false, 'resume 持有 withWorktreeLock 进行 verifyForResume 期间，allocator.cleanup 必须阻塞等待')
+
+    handleB.releaseProbe()
+    await nextEntered.promise
+    // 一旦进入 next()，准入锁必须已经释放，使 cleanupB 能拿到锁并因活跃租约明确失败（不等待子代理完成）
+    await assert.rejects(
+      () => cleanupB,
+      (err: unknown) => err instanceof HelmxError && err.code === 'worktree_in_use',
+    )
+    assert.equal(handleB.isolation.allocator.findActive({ worktreeId: raceBId })?.status, 'active')
+    releaseNext.resolve()
+    assert.equal(await resumeB, 'resumed-b')
+    assert.equal(leaseCount(handleB.kvStore), 0)
   })
 
   it('动态 nodeId：spawnWithWorktree / acquire_worktree 透传 requestNodeId、非法 nodeId 与 resume+nodeId 显式 400 validation_error', {

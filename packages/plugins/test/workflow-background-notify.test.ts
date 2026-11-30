@@ -379,17 +379,17 @@ it('prepareRecovery 容忍边界：ownership_conflict（human 接管）与 not_f
 // Background reports interject for every run kind and terminal status.
 // ---------------------------------------------------------------------------
 
-it('createBackgroundReporter 契约矩阵：kind × 终态（completed/failed/aborted）投递均 whenBusy=steer，requestId/meta 不变', timeout, async () => {
+it('createBackgroundReporter 契约矩阵：kind × 终态（completed/failed/aborted）投递均 whenBusy=steer，requestId/meta 不变且交由内核锁定 origin', timeout, async () => {
   interface RecordedSubmit {
     conversationId: number
     text: string
-    opts: { origin: string; whenBusy: string; requestId: string; meta: Record<string, unknown> }
+    opts: { whenBusy?: string; requestId: string; meta: Record<string, unknown> }
   }
   const submits: RecordedSubmit[] = []
   const deps: BackgroundReporterDeps = {
     getConversation: () => ({ id: 1 }),
     emitEvent: () => {},
-    submitInput: async (conversationId, text, opts) => {
+    deliverAgentReport: async (conversationId, text, opts) => {
       submits.push({ conversationId, text, opts })
     },
     isConversationCancelling: () => false,
@@ -429,7 +429,7 @@ it('createBackgroundReporter 契约矩阵：kind × 终态（completed/failed/ab
   assert.equal(submits.length, kinds.length * statuses.length, '每个 kind × 终态恰投递一次')
   for (const call of submits) {
     assert.equal(call.conversationId, 1)
-    assert.equal(call.opts.origin, 'agent')
+    assert.equal('origin' in call.opts, false, 'deliverAgentReport 由内核强制锁定 origin: agent，插件不传递 origin')
     assert.equal(call.opts.whenBusy, 'steer', `忙时策略必须 steer：${JSON.stringify(call.opts)}`)
     const kind = call.opts.meta['kind'] as string
     const expectedKindLabel = kind === 'subagent_report' ? 'subagent' : 'workflow'
@@ -444,7 +444,7 @@ it('createBackgroundReporter 契约矩阵：kind × 终态（completed/failed/ab
 it('createBackgroundReporter 忙时策略：parent working 且 runtimeModelOverride=true 时降级 followUp，其余仍 steer', timeout, async () => {
   interface RecordedSubmit {
     conversationId: number
-    opts: { origin: 'agent'; whenBusy: 'steer' | 'followUp'; requestId: string; meta: Record<string, unknown> }
+    opts: { whenBusy?: 'steer' | 'followUp'; requestId: string; meta: Record<string, unknown> }
   }
   const cases: Array<{
     label: string
@@ -462,7 +462,7 @@ it('createBackgroundReporter 忙时策略：parent working 且 runtimeModelOverr
     const reporter = createBackgroundReporter({
       getConversation: () => c.parent,
       emitEvent: () => {},
-      submitInput: async (conversationId, _text, opts) => {
+      deliverAgentReport: async (conversationId, _text, opts) => {
         submits.push({ conversationId, opts })
       },
       isConversationCancelling: () => false,

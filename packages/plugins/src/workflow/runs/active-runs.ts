@@ -134,6 +134,7 @@ export class RunCoordinatorCore {
     return {
       getTakenOverBy: (runId) => this.deps.repo.getTakenOverBy(runId),
       readScriptFile: (scriptPath) => this.deps.library.readScriptFile(scriptPath),
+      getHeader: (runId) => this.deps.repo.tryGetHeader(runId),
     }
   }
 

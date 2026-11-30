@@ -4,7 +4,7 @@
  */
 import { HelmxError } from '@helmx/protocol'
 import type { WorkflowNodeState } from '../../contracts.js'
-import type { JournalReadResult } from '../dsl/index.js'
+import type { JournalReadResult, WorkflowJournalEntry } from '../dsl/index.js'
 import { writeRedactedStderr, type RunCoordinatorCore } from './active-runs.js'
 import type { DslRunDriver } from './dsl-driver.js'
 import { inspectRunResumability } from './resumability.js'
@@ -22,6 +22,7 @@ type RecoveryPlanItem =
       detail: RunDetail
       script: string
       journal: JournalReadResult
+      inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
     }
 
 export class StartupRecoveryCoordinator {
@@ -105,6 +106,7 @@ export class StartupRecoveryCoordinator {
           detail,
           script: verdict.script,
           journal: verdict.journal,
+          ...(verdict.inheritedEntries !== undefined ? { inheritedEntries: verdict.inheritedEntries } : {}),
         })
       } else {
         for (const id of childIds) abortChildIds.add(id)
@@ -219,7 +221,13 @@ export class StartupRecoveryCoordinator {
             continue
           }
 
-          const horizon = this.dslDriver.reattachWorkflowRun(item.header, item.detail, item.script, item.journal)
+          const horizon = this.dslDriver.reattachWorkflowRun(
+            item.header,
+            item.detail,
+            item.script,
+            item.journal,
+            item.inheritedEntries,
+          )
           reattachHorizons.push(horizon)
         }
 

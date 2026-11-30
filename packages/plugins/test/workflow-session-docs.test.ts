@@ -59,7 +59,7 @@ class FakeBackend extends PluginHostBackendFixtureBase {
     this.conversations.set(2, makeConversation(2))
   }
   dispatchTrigger(): Promise<void> { return Promise.resolve() }
-  submitInput(): Promise<void> { return Promise.resolve() }
+  deliverAgentReport(): Promise<void> { return Promise.resolve() }
   createConversation(): Promise<ConversationSummary> { return Promise.resolve(makeConversation(99)) }
   listConversations(): ConversationSummary[] { return [...this.conversations.values()] }
   getConversation(id: number): ConversationSummary {

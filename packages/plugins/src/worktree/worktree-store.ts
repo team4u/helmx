@@ -178,6 +178,8 @@ export class WorktreeStore {
   private hydrated = false
   private readonly recordsById = new Map<string, ManagedWorktreeRecord>()
   private activeCount = 0
+  private readonly liveLeaseTokens = new Set<string>()
+  private readonly worktreeLocks = new Map<string, Promise<unknown>>()
 
   constructor(deps: WorktreeStoreDeps) {
     this.kv = deps.kv
@@ -221,6 +223,20 @@ export class WorktreeStore {
     if (prev.status === 'active') this.activeCount -= 1
     this.recordsById.delete(kvKey)
     return true
+  }
+
+  async withWorktreeLock<T>(recordId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.worktreeLocks.get(recordId) ?? Promise.resolve()
+    const run = previous.then(fn, fn)
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.worktreeLocks.set(recordId, tail)
+    void tail.then(() => {
+      if (this.worktreeLocks.get(recordId) === tail) this.worktreeLocks.delete(recordId)
+    })
+    return run
   }
 
   async flush(): Promise<void> {
@@ -535,16 +551,23 @@ export class WorktreeStore {
 
   async openPendingLease(target: { nodeId: string; path: string; worktreeId?: string }): Promise<string> {
     const token = randomUUID()
-    this.kv.leases.set(token, {
-      phase: 'pending',
-      nodeId: target.nodeId,
-      path: target.path,
-      info: { nodeId: target.nodeId },
-      worktreeId: target.worktreeId ?? `${target.nodeId}:${target.path}`,
-      createdAt: Date.now(),
-    })
-    await this.kv.leases.flush()
-    return token
+    this.liveLeaseTokens.add(token)
+    try {
+      this.kv.leases.set(token, {
+        phase: 'pending',
+        nodeId: target.nodeId,
+        path: target.path,
+        info: { nodeId: target.nodeId },
+        worktreeId: target.worktreeId ?? `${target.nodeId}:${target.path}`,
+        createdAt: Date.now(),
+      })
+      await this.kv.leases.flush()
+      return token
+    } catch (error) {
+      this.kv.leases.delete(token)
+      this.liveLeaseTokens.delete(token)
+      throw error
+    }
   }
 
   updateLease(token: string, info: AgentExecutionInfo): void {
@@ -561,6 +584,7 @@ export class WorktreeStore {
     if (match.conversationId !== undefined) {
       for (const [token, lease] of this.listLeases()) {
         if (lease.worktreeId === target.worktreeId && lease.info.conversationId === match.conversationId) {
+          this.liveLeaseTokens.add(token)
           this.kv.leases.set(token, {
             ...lease,
             phase: 'running',
@@ -574,20 +598,34 @@ export class WorktreeStore {
       }
     }
     const token = randomUUID()
-    this.kv.leases.set(token, {
-      phase: 'running',
-      nodeId: target.nodeId,
-      path: target.path,
-      info,
-      worktreeId: target.worktreeId,
-      createdAt: Date.now(),
-    })
+    this.liveLeaseTokens.add(token)
+    try {
+      this.kv.leases.set(token, {
+        phase: 'running',
+        nodeId: target.nodeId,
+        path: target.path,
+        info,
+        worktreeId: target.worktreeId,
+        createdAt: Date.now(),
+      })
+      await this.kv.leases.flush()
+      return token
+    } catch (error) {
+      this.kv.leases.delete(token)
+      this.liveLeaseTokens.delete(token)
+      throw error
+    }
+  }
+
+  async restoreLease(token: string, previous: WorktreeLeaseRecord): Promise<void> {
+    this.liveLeaseTokens.delete(token)
+    this.kv.leases.set(token, previous)
     await this.kv.leases.flush()
-    return token
   }
 
   async settleLease(token: string, succeeded: boolean, neverStarted: boolean): Promise<void> {
     if (!succeeded && !neverStarted) return
+    this.liveLeaseTokens.delete(token)
     if (!this.kv.leases.delete(token)) return
     await this.kv.leases.flush()
   }
@@ -604,7 +642,7 @@ export class WorktreeStore {
   async clearStaleLeases(worktreeId: string): Promise<void> {
     let changed = false
     for (const entry of listAllKv(this.kv.leases)) {
-      if (entry.value.worktreeId === worktreeId) {
+      if (entry.value.worktreeId === worktreeId && !this.liveLeaseTokens.has(entry.key)) {
         if (this.kv.leases.delete(entry.key)) changed = true
       }
     }
@@ -634,6 +672,7 @@ export class WorktreeStore {
     const activeKeys = new Set(activeInfos.map((info) => `${info.executionId ?? ''}\u0000${info.conversationId ?? ''}`))
     let removed = 0
     for (const { key: token, value: lease } of entries) {
+      if (this.liveLeaseTokens.has(token)) continue
       if (this.isLeaseActiveInHost(lease, activeInfos, activeKeys) || lease.info.executionId !== undefined) continue
       if (lease.phase === 'pending') {
         if (this.kv.leases.delete(token)) removed += 1
