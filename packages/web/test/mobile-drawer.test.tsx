@@ -1,11 +1,13 @@
 /**
- * 移动端侧栏滑动手势（防误触状态机 + DOM 冲突守卫 + Hook 集成）测试：
+ * 移动端侧栏滑动手势（防误触状态机 + DOM 冲突守卫 + Hook 集成）与抽屉焦点归还测试：
  * - 非边缘右滑打开、抽屉左滑关闭；左右 28px 边缘让位系统返回手势；
  * - 首段 12px 方向锁死（先竖滑后斜拉绝不误弹）；
  * - 220ms 起步时限、600ms 总时长上限与松手非空选区检查（拦截长按选字后右拖）；
  * - Radix Dialog / AlertDialog / Menu / Listbox / 非 Tooltip Popover 浮层拦截（不拦截 Tooltip）；
  * - 代码块/表格/输入框/tablist/data-swipe-ignore/touch-action:none/横向溢出容器无条件豁免；
- * - 多指触控与 touchcancel 取消。
+ * - 多指触控与 touchcancel 取消；
+ * - 抽屉关闭（Escape / 关闭按钮 / overlay / 滑动）同步把焦点归还 hamburger；导航关闭不抢焦点，
+ *   Radix 延迟的 onCloseAutoFocus 不得从已重新打开的抽屉里偷走焦点。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -382,6 +384,7 @@ test('App mobile shell: hamburger button carries the numberless attention status
       dispatchTouch(shell, 'touchend', [{ clientX: 145, clientY: 322 }], 510)
     })
     assert.ok(!shell.classList.contains('sidebar-open'), 'left swipe closes the mobile sidebar drawer')
+    assert.ok(document.activeElement === toggleBtn, 'left swipe close returns focus to the mobile nav toggle button')
   } finally {
     await act(async () => {
       root?.unmount()
@@ -394,7 +397,7 @@ test('App mobile shell: hamburger button carries the numberless attention status
   }
 })
 
-test('mobile sidebar drawer: closed inert/visibility reachability, modal focus entry, Tab trap, Escape dismiss, and focus restoration', { timeout: 60_000 }, async () => {
+test('mobile sidebar drawer: closed inert/visibility reachability, modal focus entry, Tab trap, Escape/close-button/overlay dismiss, and focus restoration', { timeout: 60_000 }, async () => {
   const { readFileSync } = await import('node:fs')
   const { dirname, join } = await import('node:path')
   const { fileURLToPath } = await import('node:url')
@@ -591,13 +594,40 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     assert.ok(!shell.classList.contains('sidebar-open'))
     assert.ok(document.activeElement === toggleBtn, 'close button dismissal restores focus to mobile nav toggle button')
 
-    // 6. Real Radix FocusScope Tab cycling inside sidebar + backdrop click dismisses via Radix DialogOverlay
-    await act(async () => {
+    // 6. Radix defers FocusScope onCloseAutoFocus via setTimeout(0). Synchronous acts keep that timer
+    //    pending across an immediate reopen, so the stale callback must not steal focus from the
+    //    freshly opened drawer once it fires.
+    act(() => {
+      toggleBtn.click()
+    })
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.ok(!shell.classList.contains('sidebar-open'))
+    assert.ok(document.activeElement === toggleBtn, 'synchronous Escape close restores focus without any macrotask')
+    act(() => {
       toggleBtn.click()
     })
     sidebar = getSidebar()
+    assert.ok(shell.classList.contains('sidebar-open'))
+    assert.ok(document.activeElement === sidebar)
+    // The new dialog's own focus trap would pull focus back, so watch the toggle directly.
+    let toggleFocusEvents = 0
+    const countToggleFocus = (): void => {
+      toggleFocusEvents += 1
+    }
+    toggleBtn.addEventListener('focus', countToggleFocus)
+    await flushMacrotask(0)
+    toggleBtn.removeEventListener('focus', countToggleFocus)
+    assert.equal(toggleFocusEvents, 0, 'stale deferred onCloseAutoFocus must not touch the toggle after an immediate reopen')
+    assert.ok(document.activeElement === sidebar, 'stale deferred onCloseAutoFocus must not steal focus from the re-opened drawer')
+
+    // 7. Real Radix FocusScope Tab cycling inside sidebar, then overlay dismissal (pointerdown + click
+    //    on .sidebar-backdrop, deferred by Radix until click) closes the drawer and restores focus
     const backdrop = container.querySelector<HTMLElement>('.sidebar-backdrop')
     assert.ok(backdrop !== null, 'DialogOverlay renders .sidebar-backdrop inside shellRef')
+    // Radix registers its document pointerdown-outside listener from a setTimeout(0) after mount
+    await flushMacrotask(0)
     await act(async () => {
       sidebar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
     })
@@ -606,12 +636,30 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
       return s.display !== 'none' && s.visibility !== 'hidden'
     })
     assert.ok(document.activeElement === openFocusables[0], 'Tab inside DialogContent moves focus into first control')
+    await act(async () => {
+      backdrop.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }))
+    })
+    assert.ok(shell.classList.contains('sidebar-open'), 'Radix defers overlay pointer-down dismissal until the click event')
+    await act(async () => {
+      backdrop.click()
+    })
+    sidebar = getSidebar()
+    assert.ok(!shell.classList.contains('sidebar-open'), 'overlay click dismisses the mobile sidebar drawer')
+    assert.ok(sidebar.hasAttribute('inert'))
+    assert.equal(main.hasAttribute('inert'), false)
+    assert.ok(document.activeElement === toggleBtn, 'overlay dismissal restores focus to mobile nav toggle button')
+
+    // 8. Synthetic window-targeted Escape (compat bridge) also closes and restores focus
+    await act(async () => {
+      toggleBtn.click()
+    })
+    sidebar = getSidebar()
     const escFromWindow = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
     await act(async () => {
       window.dispatchEvent(escFromWindow)
     })
     assert.ok(!shell.classList.contains('sidebar-open'))
-    assert.ok(document.activeElement === toggleBtn)
+    assert.ok(document.activeElement === toggleBtn, 'window-targeted Escape restores focus to mobile nav toggle button')
   } finally {
     await act(async () => {
       root?.unmount()

@@ -491,6 +491,10 @@ export function Sidebar({
         ? t('shell.sidebar.viewsHeader')
         : t('shell.sidebar.spaceHeaderSettings')
 
+  // Only the interactive (desktop or open dialog) aside owns the shared ref. The inert closed
+  // placeholder must stay out of it: it mounts in the same commit that closes the drawer while
+  // Radix Presence still keeps the dialog mounted, so sharing would retarget the ref before the
+  // shell's close-time focus check runs and hide that focus is still inside the closing dialog.
   const internalSidebarRef = useRef<HTMLElement | null>(null)
   const assignSidebarRef = useCallback(
     (node: HTMLElement | null) => {
@@ -642,7 +646,7 @@ export function Sidebar({
         </DialogPortal>
       </Dialog>
       {!isModalDrawerOpen ? (
-        <aside id={id} ref={assignSidebarRef} className="helmx-sidebar" aria-hidden="true" inert>
+        <aside id={id} className="helmx-sidebar" aria-hidden="true" inert>
           {sidebarContent}
         </aside>
       ) : null}

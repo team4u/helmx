@@ -416,8 +416,8 @@ function HelmxShellInner({
   const panesRef = useRef<HTMLDivElement | null>(null)
   const mobileNavToggleRef = useRef<HTMLButtonElement | null>(null)
   const sidebarRef = useRef<HTMLElement | null>(null)
-  const wasMobileDrawerOpenRef = useRef(false)
-  const skipNextDrawerFocusRestoreRef = useRef(false)
+  const isMobileDrawerOpenRef = useRef(false)
+  const skipDrawerFocusRestoreRef = useRef(false)
   const isDrawerViewport = useMaxWidthMediaQuery(MOBILE_DRAWER_MAX_WIDTH)
   const isWideDesktop = useMinWidthMediaQuery(WORKBENCH_DOCK_MIN_WIDTH)
   const isDockablePrimaryTarget =
@@ -427,21 +427,13 @@ function HelmxShellInner({
   const isDrawerDocked =
     drawerStack.length > 0 && isWideDesktop && splitTarget === null && isDockablePrimaryTarget
   const isMobileDrawerOpen = isDrawerViewport && sidebarOpen
-  const openMobileSidebar = useCallback(() => {
-    skipNextDrawerFocusRestoreRef.current = false
-    setSidebarOpen(true)
-  }, [])
+  const openMobileSidebar = useCallback(() => setSidebarOpen(true), [])
   const closeMobileSidebar = useCallback(() => setSidebarOpen(false), [])
   const closeMobileSidebarFromNavigation = useCallback(() => {
-    skipNextDrawerFocusRestoreRef.current = true
+    skipDrawerFocusRestoreRef.current = true
     setSidebarOpen(false)
   }, [])
-  const toggleMobileSidebar = useCallback(() => {
-    setSidebarOpen((open) => {
-      if (!open) skipNextDrawerFocusRestoreRef.current = false
-      return !open
-    })
-  }, [])
+  const toggleMobileSidebar = useCallback(() => setSidebarOpen((open) => !open), [])
   useMobileDrawerSwipe({
     containerRef: shellRef,
     enabled: authReady && !authError && authenticated && isDrawerViewport && activeModal === null && drawerStack.length === 0,
@@ -482,12 +474,13 @@ function HelmxShellInner({
     }
   }, [isDrawerViewport, sidebarOpen])
 
+  // Close-time focus return to the hamburger, shared by the synchronous close effect and the
+  // deferred Radix onCloseAutoFocus. Navigation closes opt out entirely (the navigation target
+  // owns focus), an already re-opened drawer keeps its focus, and focus only moves when it would
+  // otherwise be lost (body) or still sits inside the closing dialog.
   const restoreMobileToggleFocusIfEligible = useCallback(() => {
-    if (skipNextDrawerFocusRestoreRef.current) {
-      skipNextDrawerFocusRestoreRef.current = false
-      return
-    }
-    if (!isDrawerViewport || activeModal !== null || drawerStack.length > 0) return
+    if (skipDrawerFocusRestoreRef.current) return
+    if (isMobileDrawerOpenRef.current || !isDrawerViewport || activeModal !== null || drawerStack.length > 0) return
     const active = document.activeElement
     const sidebar = sidebarRef.current
     const focusLostOrInsideSidebar =
@@ -518,20 +511,18 @@ function HelmxShellInner({
     target.focus()
   }, [])
 
-  // Synchronous close-time focus restoration (Radix FocusScope schedules onUnmountAutoFocus
-  // via setTimeout(0); this guarantees synchronous restoration when closing via Escape/close
-  // without stealing focus after navigation to a new input).
+  // Synchronous close-time focus restoration. Radix Presence unmounts the closing dialog one
+  // sync render after the state flip, so while this effect runs sidebarRef still points at the
+  // dialog holding focus; moving focus to the toggle here avoids the body flash of the deferred
+  // onCloseAutoFocus timer. Every fresh open clears the navigation skip so it never leaks.
   useEffect(() => {
-    const wasOpen = wasMobileDrawerOpenRef.current
-    wasMobileDrawerOpenRef.current = isMobileDrawerOpen
-
-    if (isMobileDrawerOpen && !wasOpen) {
-      skipNextDrawerFocusRestoreRef.current = false
+    const wasOpen = isMobileDrawerOpenRef.current
+    isMobileDrawerOpenRef.current = isMobileDrawerOpen
+    if (isMobileDrawerOpen) {
+      if (!wasOpen) skipDrawerFocusRestoreRef.current = false
       return
     }
-    if (!isMobileDrawerOpen && wasOpen) {
-      restoreMobileToggleFocusIfEligible()
-    }
+    if (wasOpen) restoreMobileToggleFocusIfEligible()
   }, [isMobileDrawerOpen, restoreMobileToggleFocusIfEligible])
 
   // Compatibility bridge for synthetic window-targeted Escape/Tab events (real DOM events
