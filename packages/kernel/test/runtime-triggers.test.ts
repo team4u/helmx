@@ -168,3 +168,32 @@ test('no existing default target: concurrent triggers coalesce into single on-de
     ],
   )
 })
+
+test('defang redacts registered secrets BEFORE XML-escaping so angle brackets/quotes cannot bypass stash matching', { timeout: 60_000 }, async () => {
+  const secret = 'sk-<xml>&"secret'
+  const prompts: string[] = []
+  const dispatcher = new RuntimeTriggerDispatcher({
+    store: { listConvs: () => [{ id: 5, profileId: 'assistant', updatedAt: 1 }] } as never,
+    getConversation: (id: number) => ({ id } as never),
+    getConversationOwnership: () => 'human' as const,
+    createConversation: async () => ({ id: 5 } as never),
+    submitInput: (async (_id: number, text: string) => {
+      prompts.push(text)
+    }) as never,
+    redact: (text: string) => text.replaceAll(secret, '[REDACTED]'),
+  })
+
+  await dispatcher.dispatchTrigger(
+    envelope({
+      id: `id-${secret}`,
+      source: `src-${secret}`,
+      text: `body ${secret} & <tag>`,
+      targetConversationId: 5,
+    }),
+  )
+  assert.equal(prompts.length, 1)
+  assert.ok(prompts[0]!.includes('id-[REDACTED]'))
+  assert.ok(prompts[0]!.includes('source="src-[REDACTED]"'))
+  assert.ok(prompts[0]!.includes('body [REDACTED] &amp; &lt;tag&gt;'))
+  assert.equal(prompts[0]!.includes('sk-'), false)
+})

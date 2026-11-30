@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { withTimeout } from '@helmx/test-kit'
 import { handleApi, type CoreRoutesTarget } from '../src/http/routes.js'
-import type { NodeForwardEvent, NodeForwardSession } from '../src/env/forward.js'
+import { createEnvFabric } from '../src/env/index.js'
+import { NodeForwardService, type NodeForwardEvent, type NodeForwardSession } from '../src/env/forward.js'
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -227,4 +228,46 @@ test('GET events acts as lease holder: acquires on attach and releases on abort/
   await delay(30)
   assert.equal(lease2.acquisitions, 1)
   assert.equal(lease2.releases, 1, 'client cancel releases lease identically')
+})
+
+test('real NodeForwardService preserves private #forwards receiver across GET /:forwardId and GET /:forwardId/events', { timeout: 60_000 }, async () => {
+  const fabric = createEnvFabric({ authenticate: () => false })
+  const nodeForward = new NodeForwardService(fabric)
+  const kernel = {
+    nodes: {
+      listNodes: async () => [],
+      async issueNodeToken() { throw new Error('unused') },
+      async removeNode() { throw new Error('unused') },
+      async execEnv() { throw new Error('unused') },
+    },
+    nodeForward,
+  } as unknown as CoreRoutesTarget
+
+  try {
+    const session = await nodeForward.start('node-a', { listenHost: '127.0.0.1', listenPort: 0, targetPort: 18080 })
+    const detailRes = await handleApi(new Request(`http://hub/api/nodes/forward/${session.forwardId}`), kernel)
+    assert.equal(detailRes.status, 200)
+    const detail = (await detailRes.json()) as NodeForwardSession
+    assert.equal(detail.forwardId, session.forwardId)
+
+    const controller = new AbortController()
+    const eventsRes = await handleApi(
+      new Request(`http://hub/api/nodes/forward/${session.forwardId}/events`, {
+        headers: { accept: 'application/x-ndjson' },
+        signal: controller.signal,
+      }),
+      kernel,
+    )
+    assert.equal(eventsRes.status, 200)
+    assert.ok(eventsRes.body !== null)
+    const reader = eventsRes.body.getReader()
+    const firstChunk = await reader.read()
+    const firstFrame = JSON.parse(new TextDecoder().decode(firstChunk.value).trim()) as { type?: string }
+    assert.equal(firstFrame.type, 'started')
+    await reader.cancel()
+    controller.abort()
+  } finally {
+    await nodeForward.close()
+    await fabric.dispose()
+  }
 })

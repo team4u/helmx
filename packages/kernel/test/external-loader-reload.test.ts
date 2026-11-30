@@ -222,3 +222,59 @@ test('reloadExternalPlugin rejects builtin (403 plugin_locked), unregistered (40
   assert.deepEqual(missing.details, { pluginId: PLUGIN_ID, pluginsDir: join(dataDir, 'installed-plugins') })
   assert.deepEqual(mutationsOf(registered.calls), [])
 })
+
+test('reloadExternalPlugin passes skipInUse:true to unregister and rolls back iff plugin is no longer listed on unregister error', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-ext-reload-unreg-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  writePluginSource(dataDir)
+
+  // Case 1: unregister rejects before removing plugin from host list -> must NOT invoke duplicate rollback register().
+  const stillThereCalls: Array<{ op: string; options?: unknown }> = []
+  const stillThereSummary = makePluginSummary({ id: PLUGIN_ID, enabled: true })
+  const stillThereHost: ReloadablePluginHost = {
+    async list() {
+      stillThereCalls.push({ op: 'list' })
+      return [stillThereSummary]
+    },
+    async unregister(_id, opts) {
+      stillThereCalls.push({ op: 'unregister', options: opts })
+      throw new HelmxError('plugin_has_live_tasks', 'busy', 409)
+    },
+    async register(def) {
+      stillThereCalls.push({ op: 'register', options: def.id })
+    },
+  }
+  await assertRejectsCode(
+    () => reloadExternalPlugin(dataDir, PLUGIN_ID, stillThereHost),
+    'plugin_has_live_tasks',
+    409,
+  )
+  assert.deepEqual(
+    stillThereCalls.filter((c) => c.op !== 'list'),
+    [{ op: 'unregister', options: { skipInUse: true } }],
+  )
+
+  // Case 2: unregister already evicted plugin from host list before throwing -> must roll back via register().
+  let present = true
+  const evictedCalls: string[] = []
+  const evictedHost: ReloadablePluginHost = {
+    async list() {
+      evictedCalls.push('list')
+      return present ? [stillThereSummary] : []
+    },
+    async unregister() {
+      evictedCalls.push('unregister')
+      present = false
+      throw new Error('late unregister teardown failure')
+    },
+    async register(def, opts) {
+      evictedCalls.push(`register:${def.id}:${String(opts?.enabled)}`)
+      present = true
+    },
+  }
+  await assert.rejects(
+    () => reloadExternalPlugin(dataDir, PLUGIN_ID, evictedHost),
+    /late unregister teardown failure/,
+  )
+  assert.equal(evictedCalls.includes(`register:${PLUGIN_ID}:true`), true)
+})

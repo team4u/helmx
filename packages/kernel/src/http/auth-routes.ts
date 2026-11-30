@@ -3,14 +3,15 @@
  * GET /api/auth/status, POST /api/auth/setup, POST /api/auth/login (all three endpoints are public
  * and pre-allowed in hub.ts; all other auth subpaths return 404).
  */
-import { AUTH_CORE_OPERATIONS } from '@helmx/protocol'
+import { AUTH_CORE_OPERATIONS, HelmxError } from '@helmx/protocol'
 import type { AuthService } from '../services/index.js'
 import { createCoreOperationRouter } from './core-operation-router.js'
-import { bearerToken, errorResponse, type JsonRedactor } from './http-utils.js'
+import { bearerToken, errorResponse, isSetupOriginAllowed, type JsonRedactor } from './http-utils.js'
 import type { RouteContext } from './route-context.js'
 
 export interface AuthRoutesTarget {
-  readonly auth: Pick<AuthService, 'status' | 'verifyToken' | 'setup' | 'login'>
+  readonly auth: Pick<AuthService, 'status' | 'verifyToken' | 'setup' | 'login'> &
+    Partial<Pick<AuthService, 'verifyTokenKind'>>
 }
 
 function dispatchAuthRoutes(
@@ -26,7 +27,15 @@ function dispatchAuthRoutes(
       return { configured: status.configured, authenticated }
     },
 
-    'auth.setup': async (input) => {
+    'auth.setup': async (input, { route }) => {
+      const origin = route.request.headers.get('origin')
+      if (!isSetupOriginAllowed(route.request, origin)) {
+        throw new HelmxError(
+          'origin_not_allowed',
+          'cross-site Origin is not allowed on /api/auth/setup',
+          403,
+        )
+      }
       const issued = await kernel.auth.setup(input.password as string)
       return { token: issued.token }
     },

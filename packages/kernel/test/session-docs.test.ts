@@ -1201,4 +1201,31 @@ test('durable: false on ctx.sessionDoc works without sessionStore, performs zero
   smallRegistry.deleteConversation(1)
   assert.deepEqual(cappedSd.get(1), { s: 'ok' }, 'deleteConversation clears transient sessionDoc entry')
   assert.deepEqual(cappedSd.listConversationIds(), [])
+
+  // 3. A6-DocRegistry: redactText redacts doc & sessionDoc initial values, set, and update payloads.
+  const secret = 'SECRET_DOC_TOKEN_12345'
+  const redactRegistry = new PluginDocRegistry(
+    docs,
+    () => {},
+    {
+      sessionStore: spySessionStore,
+      assertConversationExists: (cid) => {
+        if (!existing.has(cid)) throw new HelmxError('not_found', 'missing', 404)
+      },
+      emitSessionDocUpdated: () => {},
+      redactText: (text) => text.replaceAll(secret, '[REDACTED]'),
+    },
+  )
+  const rDoc = redactRegistry.registerDoc('p:redact', 'd', { token: secret }, { public: true, durable: false }, () => {})
+  const rSd = redactRegistry.registerSessionDoc('p:redact', 'sd', { nested: [secret] }, { public: true, durable: false }, () => {})
+  assert.deepEqual(rDoc.get(), { token: '[REDACTED]' })
+  assert.deepEqual(rSd.get(1), { nested: ['[REDACTED]'] })
+  rDoc.set({ token: `prefix-${secret}` })
+  rSd.set(1, { nested: [`prefix-${secret}`] })
+  assert.deepEqual(rDoc.get(), { token: 'prefix-[REDACTED]' })
+  assert.deepEqual(rSd.get(1), { nested: ['prefix-[REDACTED]'] })
+  rDoc.update((cur) => ({ token: `${cur.token}-${secret}` }))
+  rSd.update(1, (cur) => ({ nested: [...cur.nested, secret] }))
+  assert.deepEqual(rDoc.get(), { token: 'prefix-[REDACTED]-[REDACTED]' })
+  assert.deepEqual(rSd.get(1), { nested: ['prefix-[REDACTED]', '[REDACTED]'] })
 })

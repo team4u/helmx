@@ -14,10 +14,18 @@ import {
 import { createGitTemplate, type GitTemplate } from '@helmx/test-kit/git'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createHubHandler, startHub, type PluginConfigStore, type PluginDocStore } from '@helmx/kernel'
+import {
+  ConfigService,
+  createHubHandler,
+  sha256hex,
+  startHub,
+  type PluginConfigStore,
+  type PluginDocStore,
+} from '@helmx/kernel'
 import { createHelmx, type HelmxOptions } from '../../src/app.js'
 
 export {
@@ -164,16 +172,40 @@ export interface HttpCallOptions {
   signal?: AbortSignal
 }
 
-export interface HttpCallResult<T = any> {
+/**
+ * Write a fast, scrypt-free `'user'` auth token directly into `config.json` via `ConfigService`
+ * (invalidates AuthService caches immediately without paying scrypt setup cost).
+ */
+export async function createFastTestUserToken(dataDir: string): Promise<string> {
+  const token = randomBytes(32).toString('hex')
+  const config = new ConfigService(dataDir)
+  const existing = (await config.get()) as Record<string, unknown>
+  const existingAuth = existing['auth'] as
+    | { passwordSalt?: string; passwordHash?: string; tokens?: Record<string, { digest: string; createdAt: string }> }
+    | undefined
+  const tokens = { ...(existingAuth?.tokens ?? {}) }
+  const tokenId = `t-fast-${Object.keys(tokens).length + 1}-${randomBytes(4).toString('hex')}`
+  tokens[tokenId] = { digest: sha256hex(token), createdAt: new Date().toISOString() }
+  await config.update({
+    auth: {
+      passwordSalt: typeof existingAuth?.passwordSalt === 'string' ? existingAuth.passwordSalt : '0'.repeat(32),
+      passwordHash: typeof existingAuth?.passwordHash === 'string' ? existingAuth.passwordHash : '0'.repeat(128),
+      tokens,
+    },
+  })
+  return token
+}
+
+export interface HttpCallResult<T = unknown> {
   status: number
   body: T
   raw: string
   headers: Headers
 }
 
-async function parseHttpResponse<T = any>(response: Response): Promise<HttpCallResult<T>> {
+async function parseHttpResponse<T = unknown>(response: Response): Promise<HttpCallResult<T>> {
   const raw = await response.text()
-  let parsed: any = null
+  let parsed: unknown = null
   if (raw.length > 0) {
     try {
       parsed = JSON.parse(raw)
@@ -187,11 +219,11 @@ async function parseHttpResponse<T = any>(response: Response): Promise<HttpCallR
 export interface HubHandlerTestEnv extends HubTestEnv {
   handler: (req: Request) => Promise<Response>
   token: string
-  call: <T = any>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) => Promise<HttpCallResult<T>>
+  call: <T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) => Promise<HttpCallResult<T>>
 }
 
 /**
- * 内存级 `createHubHandler` 集成环境（免 TCP 监听开销，默认使用 `createProcessToken` 免 scrypt 开销）。
+ * 内存级 `createHubHandler` 集成环境（免 TCP 监听开销，默认使用免 scrypt 的真实 `'user'` Token）。
  */
 export async function openHubHandlerEnv(
   options: OpenHubTestEnvOptions & { password?: string } = {},
@@ -201,7 +233,6 @@ export async function openHubHandlerEnv(
   try {
     const handler = createHubHandler(env.kernel as never)
     let token: string
-    let disposeProcessToken: (() => void) | undefined
     if (password !== undefined) {
       const setup = await handler(
         new Request('http://127.0.0.1:3202/api/auth/setup', {
@@ -213,15 +244,13 @@ export async function openHubHandlerEnv(
       assert.equal(setup.status, 200, `auth setup failed: ${setup.status}`)
       token = ((await setup.json()) as { token: string }).token
     } else {
-      const managed = env.kernel.auth.createProcessToken()
-      token = managed.token
-      disposeProcessToken = () => managed.dispose()
+      token = await createFastTestUserToken(env.dataDir)
     }
     return {
       ...env,
       handler,
       token,
-      async call<T = any>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) {
+      async call<T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) {
         const useToken = opts?.auth === false ? undefined : (opts?.token ?? token)
         const payload = opts?.rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined)
         const response = await handler(
@@ -239,7 +268,6 @@ export async function openHubHandlerEnv(
         return parseHttpResponse<T>(response)
       },
       async close() {
-        disposeProcessToken?.()
         await env.close()
       },
     }
@@ -253,11 +281,11 @@ export interface HubHttpTestEnv extends HubTestEnv {
   hub: Awaited<ReturnType<typeof startHub>>
   hubUrl: string
   token: string
-  call: <T = any>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) => Promise<HttpCallResult<T>>
+  call: <T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) => Promise<HttpCallResult<T>>
 }
 
 /**
- * 真实 `startHub(port: 0)` HTTP/WS 集成环境（默认使用 `createProcessToken` 免 scrypt 开销）。
+ * 真实 `startHub(port: 0)` HTTP/WS 集成环境（默认使用免 scrypt 的真实 `'user'` Token）。
  */
 export async function openHubHttpEnv(
   options: OpenHubTestEnvOptions & { password?: string } = {},
@@ -265,7 +293,6 @@ export async function openHubHttpEnv(
   const { password, ...baseOpts } = options
   const env = await openHubTestEnv(baseOpts)
   let hub: Awaited<ReturnType<typeof startHub>> | undefined
-  let disposeProcessToken: (() => void) | undefined
   try {
     hub = await startHub({ kernel: env.kernel as never, port: 0 })
     let token: string
@@ -278,9 +305,7 @@ export async function openHubHttpEnv(
       assert.equal(setup.status, 200, `auth setup failed: ${setup.status}`)
       token = ((await setup.json()) as { token: string }).token
     } else {
-      const managed = env.kernel.auth.createProcessToken()
-      token = managed.token
-      disposeProcessToken = () => managed.dispose()
+      token = await createFastTestUserToken(env.dataDir)
     }
     const hubInstance = hub
     return {
@@ -288,7 +313,7 @@ export async function openHubHttpEnv(
       hub: hubInstance,
       hubUrl: hubInstance.url,
       token,
-      async call<T = any>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) {
+      async call<T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) {
         const useToken = opts?.auth === false ? undefined : (opts?.token ?? token)
         const payload = opts?.rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined)
         const response = await fetch(`${hubInstance.url}${path}`, {
@@ -307,14 +332,12 @@ export async function openHubHttpEnv(
         try {
           await hubInstance.close().catch(() => {})
         } finally {
-          disposeProcessToken?.()
           await env.close()
         }
       },
     }
   } catch (error) {
     await hub?.close().catch(() => {})
-    disposeProcessToken?.()
     await env.close()
     throw error
   }

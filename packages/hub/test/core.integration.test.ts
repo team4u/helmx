@@ -724,7 +724,7 @@ test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增�
     const docFrame = (await docSub.frames).find((f) => f.includes('event: plugin.doc.updated'))!
     assert.ok(!docFrame.includes(DOC_SECRET) && docFrame.includes(docPlaceholder))
 
-    const delManaged = await mainEnv.call('DELETE', `/api/conversations/${managedConv.id}`)
+    const delManaged = await mainEnv.call<{ error: { code: string } }>('DELETE', `/api/conversations/${managedConv.id}`)
     assert.equal(delManaged.status, 409)
     assert.equal(delManaged.body.error.code, 'conversation_managed_by_plugin')
 
@@ -907,7 +907,7 @@ test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1�
     assert.equal((waited.body as { text: string }).text, 'HTTP wait answer')
 
     assert.equal((await call('POST', '/api/actions/builtin:memory/get', { input: {} })).status, 400)
-    assert.equal((await call('POST', '/api/actions/builtin:memory/get', { input: {}, conversationId: convId })).body.profileId, 'assistant')
+    assert.equal((await call<{ profileId: string }>('POST', '/api/actions/builtin:memory/get', { input: {}, conversationId: convId })).body.profileId, 'assistant')
     assert.equal((await call('POST', '/api/actions/builtin:memory/get', { input: { profileId: 'missing' }, conversationId: convId })).status, 404)
     assert.equal((await call('POST', '/api/actions/builtin:memory/get', { input: { profileId: '../outside' }, conversationId: convId })).status, 400)
     assert.equal((await call('POST', '/api/actions/test:probe/echo', { input: { text: 123 } })).status, 400)
@@ -1156,7 +1156,7 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
     assert.ok(seenSwitched[0]!.includes('ALIGN-SYS-CODER') && !seenSwitched[0]!.includes('# Researcher System'))
 
     assert.equal((await second.call('PATCH', `/api/conversations/${r1.id}`, { model: 'faux/faux-1' })).status, 200)
-    const cleared = await second.call('PATCH', `/api/conversations/${r1.id}`, { model: '' })
+    const cleared = await second.call<{ model?: string }>('PATCH', `/api/conversations/${r1.id}`, { model: '' })
     assert.equal(cleared.status, 200)
     assert.ok(typeof cleared.body.model === 'string' && cleared.body.model !== '')
   } finally {

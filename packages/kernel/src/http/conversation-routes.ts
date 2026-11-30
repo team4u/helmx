@@ -15,6 +15,7 @@ import {
   type AskStatus,
   type ConversationOwnership,
   type ConversationSearchOptions,
+  type GuardedMutationExpectation,
 } from '@helmx/protocol'
 import type { ArtifactService } from '../services/index.js'
 import type { AskService } from '../runtime/asks.js'
@@ -30,11 +31,13 @@ import {
   parseConversationCompactBody,
   parseConversationForkBody,
   parseConversationInit,
-  parseConversationPatch,
+  parseConversationPatchWithGuard,
   parseConversationResetBody,
   parseConversationWithdrawBody,
+  parseGuardedStateSeqBody,
   parseIdParam,
   parseInputBody,
+  resolveHttpCreateForkOwnership,
   ValidationError,
 } from './validate.js'
 import { methodNotAllowed, parseOptionalBooleanFlag, type RouteContext } from './route-context.js'
@@ -58,7 +61,23 @@ export interface ConversationRoutesTarget {
     | 'forkConversation'
     | 'search'
   > &
-    Partial<Pick<ConversationService, 'getConversationEntry' | 'withdrawQueuedInput' | 'readConversationFile'>>
+    Partial<
+      Pick<
+        ConversationService,
+        | 'getConversationEntry'
+        | 'withdrawQueuedInput'
+        | 'readConversationFile'
+        | 'updateConversationGuarded'
+        | 'deleteConversationGuarded'
+        | 'deleteConversationsGuarded'
+        | 'submitInputGuarded'
+        | 'continueConversationGuarded'
+        | 'withdrawQueuedInputGuarded'
+        | 'abortConversationGuarded'
+        | 'resetConversationGuarded'
+        | 'compactConversationGuarded'
+      >
+    >
   readonly artifacts: Pick<ArtifactService, 'list' | 'writeUploaded'>
   readonly asks: Pick<AskService, 'listAsks' | 'answerAsk' | 'cancelAsk'>
 }
@@ -97,6 +116,18 @@ async function respondSubmissionOrWait(
   })
 }
 
+function processGuard(expectedStateSeq?: number): GuardedMutationExpectation {
+  return expectedStateSeq !== undefined
+    ? { expectedOwnership: 'helmx', expectedStateSeq }
+    : { expectedOwnership: 'helmx' }
+}
+
+function assertGuardedPort(fn: unknown, name: string): void {
+  if (typeof fn !== 'function') {
+    throw new HelmxError('not_implemented', `current runtime does not support ${name}`, 501)
+  }
+}
+
 function dispatchConversationJsonRoutes(
   kernel: Pick<ConversationRoutesTarget, 'conversations' | 'artifacts'>,
 ): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
@@ -104,11 +135,25 @@ function dispatchConversationJsonRoutes(
     'conversations.list': (input) =>
       kernel.conversations.listConversations(normalizeConversationListFilter(input)),
 
-    'conversations.create': (_input, ctx) =>
-      kernel.conversations.createConversation(parseConversationInit(ctx.body)),
+    'conversations.create': (_input, ctx) => {
+      const { rest, ownedBy: enforcedOwnedBy } = resolveHttpCreateForkOwnership(
+        ctx.body,
+        ctx.route.authKind ?? 'user',
+      )
+      const init = parseConversationInit(rest)
+      return kernel.conversations.createConversation(
+        enforcedOwnedBy !== undefined ? { ...init, ownedBy: enforcedOwnedBy } : init,
+      )
+    },
 
-    'conversations.bulk_delete': (input) =>
-      kernel.conversations.deleteConversations(input.ids as number[]),
+    'conversations.bulk_delete': (input, ctx) => {
+      const ids = input.ids as number[]
+      if (ctx.route.authKind === 'process') {
+        assertGuardedPort(kernel.conversations.deleteConversationsGuarded, 'deleteConversationsGuarded')
+        return kernel.conversations.deleteConversationsGuarded!(ids, { expectedOwnership: 'helmx' })
+      }
+      return kernel.conversations.deleteConversations(ids)
+    },
 
     'conversations.get': (input) => {
       const opts: { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' } = {}
@@ -119,14 +164,25 @@ function dispatchConversationJsonRoutes(
       return kernel.conversations.getConversationDetail(input.conversationId as number, opts)
     },
 
-    'conversations.update': (input, ctx) =>
-      kernel.conversations.updateConversation(
-        input.conversationId as number,
-        parseConversationPatch(ctx.body),
-      ),
+    'conversations.update': (input, ctx) => {
+      const id = input.conversationId as number
+      const { patch, expectedStateSeq } = parseConversationPatchWithGuard(ctx.body)
+      if (ctx.route.authKind === 'process') {
+        assertGuardedPort(kernel.conversations.updateConversationGuarded, 'updateConversationGuarded')
+        return kernel.conversations.updateConversationGuarded!(id, patch, processGuard(expectedStateSeq))
+      }
+      return kernel.conversations.updateConversation(id, patch)
+    },
 
-    'conversations.delete': async (input) => {
-      await kernel.conversations.deleteConversation(input.conversationId as number)
+    'conversations.delete': async (input, ctx) => {
+      const id = input.conversationId as number
+      const { expectedStateSeq } = parseGuardedStateSeqBody(ctx.body)
+      if (ctx.route.authKind === 'process') {
+        assertGuardedPort(kernel.conversations.deleteConversationGuarded, 'deleteConversationGuarded')
+        await kernel.conversations.deleteConversationGuarded!(id, processGuard(expectedStateSeq))
+        return { ok: true }
+      }
+      await kernel.conversations.deleteConversation(id)
       return { ok: true }
     },
 
@@ -145,8 +201,37 @@ function dispatchConversationJsonRoutes(
       handle: async (input, ctx) => {
         const id = input.conversationId as number
         const wait = input.wait === true
-        const { text, whenBusy, whenPendingAsk, origin, meta, attachments, replaceFromEntryId, model, thinkingLevel } =
-          parseInputBody(ctx.body)
+        const {
+          text,
+          whenBusy,
+          whenPendingAsk,
+          origin,
+          meta,
+          attachments,
+          replaceFromEntryId,
+          model,
+          thinkingLevel,
+          expectedStateSeq,
+        } = parseInputBody(ctx.body)
+        if (ctx.route.authKind === 'process') {
+          assertGuardedPort(kernel.conversations.submitInputGuarded, 'submitInputGuarded')
+          const { submissionId } = await kernel.conversations.submitInputGuarded!(
+            id,
+            text,
+            {
+              origin: 'agent',
+              ...(whenBusy !== undefined ? { whenBusy } : {}),
+              ...(whenPendingAsk !== undefined ? { whenPendingAsk } : {}),
+              ...(meta !== undefined ? { meta } : {}),
+              ...(attachments !== undefined ? { attachments } : {}),
+              ...(replaceFromEntryId !== undefined ? { replaceFromEntryId } : {}),
+              ...(model !== undefined ? { model } : {}),
+              ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+            },
+            processGuard(expectedStateSeq),
+          )
+          return respondSubmissionOrWait(kernel, id, submissionId, wait, ctx.route.request.signal)
+        }
         const { submissionId } = await kernel.conversations.submitInput(id, text, {
           ...(origin !== undefined ? { origin } : {}),
           ...(whenBusy !== undefined ? { whenBusy } : {}),
@@ -166,12 +251,27 @@ function dispatchConversationJsonRoutes(
       handle: async (input, ctx) => {
         const id = input.conversationId as number
         const wait = input.wait === true
+        const { expectedStateSeq } = parseGuardedStateSeqBody(ctx.body)
+        if (ctx.route.authKind === 'process') {
+          assertGuardedPort(kernel.conversations.continueConversationGuarded, 'continueConversationGuarded')
+          const { submissionId } = await kernel.conversations.continueConversationGuarded!(
+            id,
+            processGuard(expectedStateSeq),
+          )
+          return respondSubmissionOrWait(kernel, id, submissionId, wait, ctx.route.request.signal)
+        }
         const { submissionId } = await kernel.conversations.continueConversation(id)
         return respondSubmissionOrWait(kernel, id, submissionId, wait, ctx.route.request.signal)
       },
     },
 
     'conversations.withdraw': (input, ctx) => {
+      const id = input.conversationId as number
+      const { submissionId, expectedStateSeq } = parseConversationWithdrawBody(ctx.body)
+      if (ctx.route.authKind === 'process') {
+        assertGuardedPort(kernel.conversations.withdrawQueuedInputGuarded, 'withdrawQueuedInputGuarded')
+        return kernel.conversations.withdrawQueuedInputGuarded!(id, { submissionId }, processGuard(expectedStateSeq))
+      }
       if (kernel.conversations.withdrawQueuedInput === undefined) {
         throw new HelmxError(
           'not_implemented',
@@ -179,34 +279,54 @@ function dispatchConversationJsonRoutes(
           501,
         )
       }
-      return kernel.conversations.withdrawQueuedInput(
-        input.conversationId as number,
-        parseConversationWithdrawBody(ctx.body),
-      )
+      return kernel.conversations.withdrawQueuedInput(id, { submissionId })
     },
 
-    'conversations.abort': async (input) => {
-      await kernel.conversations.abortConversation(input.conversationId as number)
+    'conversations.abort': async (input, ctx) => {
+      const id = input.conversationId as number
+      const { expectedStateSeq } = parseGuardedStateSeqBody(ctx.body)
+      if (ctx.route.authKind === 'process') {
+        assertGuardedPort(kernel.conversations.abortConversationGuarded, 'abortConversationGuarded')
+        await kernel.conversations.abortConversationGuarded!(id, processGuard(expectedStateSeq))
+        return { ok: true }
+      }
+      await kernel.conversations.abortConversation(id)
       return { ok: true }
     },
 
-    'conversations.reset': (input, ctx) =>
-      kernel.conversations.resetConversation(
-        input.conversationId as number,
-        parseConversationResetBody(ctx.body),
-      ),
+    'conversations.reset': (input, ctx) => {
+      const id = input.conversationId as number
+      const { handoff, expectedStateSeq } = parseConversationResetBody(ctx.body)
+      const resetOpts = handoff !== undefined ? { handoff } : undefined
+      if (ctx.route.authKind === 'process') {
+        assertGuardedPort(kernel.conversations.resetConversationGuarded, 'resetConversationGuarded')
+        return kernel.conversations.resetConversationGuarded!(id, resetOpts, processGuard(expectedStateSeq))
+      }
+      return kernel.conversations.resetConversation(id, resetOpts)
+    },
 
-    'conversations.compact': (input, ctx) =>
-      kernel.conversations.compactConversation(
-        input.conversationId as number,
-        parseConversationCompactBody(ctx.body),
-      ),
+    'conversations.compact': (input, ctx) => {
+      const id = input.conversationId as number
+      const { instructions, expectedStateSeq } = parseConversationCompactBody(ctx.body)
+      const compactOpts = instructions !== undefined ? { instructions } : undefined
+      if (ctx.route.authKind === 'process') {
+        assertGuardedPort(kernel.conversations.compactConversationGuarded, 'compactConversationGuarded')
+        return kernel.conversations.compactConversationGuarded!(id, compactOpts, processGuard(expectedStateSeq))
+      }
+      return kernel.conversations.compactConversation(id, compactOpts)
+    },
 
-    'conversations.fork': (input, ctx) =>
-      kernel.conversations.forkConversation(
+    'conversations.fork': (input, ctx) => {
+      const { rest, ownedBy: enforcedOwnedBy } = resolveHttpCreateForkOwnership(
+        ctx.body,
+        ctx.route.authKind ?? 'user',
+      )
+      const forkOpts = parseConversationForkBody(rest)
+      return kernel.conversations.forkConversation(
         input.conversationId as number,
-        parseConversationForkBody(ctx.body),
-      ),
+        enforcedOwnedBy !== undefined ? { ...forkOpts, ownedBy: enforcedOwnedBy } : forkOpts,
+      )
+    },
 
     'conversations.artifacts_list': (input) =>
       kernel.artifacts.list(input.conversationId as number),
@@ -280,6 +400,13 @@ function dispatchAsksJsonRoutes(
     },
 
     'asks.answer': async (input, ctx) => {
+      if (ctx.route.authKind === 'process') {
+        throw new HelmxError(
+          'forbidden',
+          'process token cannot answer asks (human-only operation)',
+          403,
+        )
+      }
       const { answers, expectedStateSeq } = parseAskAnswerBody(ctx.body)
       await kernel.asks.answerAsk(input.id as string, answers, expectedStateSeq)
       return { ok: true }

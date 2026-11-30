@@ -593,3 +593,60 @@ test('cleanup I/O failures thrown inside stop preserve original error in stop di
   assert.equal(summary?.enabled, false)
   await host.dispose()
 })
+
+test('PluginHost.stop() closes business host context after stopWindow and supports start()->stop()->start() & stop()->dispose()', { timeout: 60_000 }, async () => {
+  let lifecycleCount = 0
+  let stopWindowAllowed = false
+  let stopWindowBlocked = false
+  let runtimeHost!: Parameters<PluginDefinition['definePlugin']>[0]['host']
+  let runtimeGetConfig!: () => Record<string, unknown>
+  let runtimeDoc!: { set(value: { step: number }): void }
+
+  const host = makeHost()
+  await host.register({
+    id: 'test:host-stop-window',
+    name: 'host-stop-window',
+    definePlugin(ctx) {
+      ctx.configSchema({ mode: { type: 'string', default: 'normal' } })
+      const doc = ctx.doc('progress', { step: 0 }, { public: true })
+      runtimeHost = ctx.host
+      runtimeGetConfig = () => ctx.getConfig()
+      runtimeDoc = doc
+      ctx.service({
+        id: 'svc',
+        start() {
+          lifecycleCount += 1
+        },
+        async stop() {
+          stopWindowAllowed = runtimeHost.listConversations().length >= 1
+          try {
+            await runtimeHost.createConversation({ title: 'disallowed-in-stop' })
+          } catch (err) {
+            stopWindowBlocked = isContextExpired(err)
+          }
+        },
+      })
+    },
+  })
+  assert.equal(lifecycleCount, 1)
+
+  await host.stop()
+  assert.equal(stopWindowAllowed, true, 'STOP_WINDOW_HOST_CALLS must work during PluginHost.stop()')
+  assert.equal(stopWindowBlocked, true, 'non-stop-window calls must reject during PluginHost.stop()')
+  assert.throws(
+    () => runtimeGetConfig(),
+    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_context_closed' && err.status === 409,
+  )
+  assert.throws(() => runtimeDoc.set({ step: 2 }), isContextExpired)
+  assert.throws(() => runtimeHost.listConversations(), isContextExpired)
+
+  // Calling stop() again is idempotent; start() cleanly restarts services and opens a fresh active window.
+  await host.stop()
+  await host.start()
+  assert.equal(lifecycleCount, 2)
+  assert.equal(runtimeHost.listConversations().length >= 1, true)
+  assert.equal(runtimeGetConfig()['mode'], 'normal')
+
+  await host.stop()
+  await host.dispose()
+})

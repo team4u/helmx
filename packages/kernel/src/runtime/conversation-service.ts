@@ -610,6 +610,16 @@ export class ConversationService {
     return this.lifecycle.deleteConversations(ids)
   }
 
+  async deleteConversationsGuarded(
+    ids: readonly number[],
+    guard: GuardedMutationExpectation = {},
+    opts: { allowActive?: boolean } = {},
+  ): Promise<ConversationBulkDeleteResponse> {
+    this.assertWritable()
+    this.assertGuardShape(guard)
+    return this.lifecycle.deleteConversationsGuarded(ids, guard, opts)
+  }
+
   // ------------------------------------------------------------------
   // Artifact authorization and attachments (delegated to attachments)
   // ------------------------------------------------------------------

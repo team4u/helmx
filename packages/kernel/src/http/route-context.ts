@@ -15,6 +15,8 @@ export interface RouteContext {
   /** Strictly decoded path segments (with leading `api` prefix stripped). */
   segments: string[]
   url: URL
+  /** Authenticated credential classification stamped by Hub middleware (defaults to `'user'` on direct `handleApi`). */
+  readonly authKind?: 'user' | 'process'
 }
 
 export function methodNotAllowed(redactor: JsonRedactor | undefined, method: string): Response {

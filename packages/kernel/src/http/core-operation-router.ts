@@ -22,7 +22,31 @@ import {
   type RouteContext,
 } from './route-context.js'
 import { decodeSegment } from './route-match.js'
-import { parseIdParam, requireIdParam, ValidationError, assertBodySchema } from './validate.js'
+import {
+  assertBodySchema,
+  extractOptionalExpectedStateSeq,
+  parseIdParam,
+  requireIdParam,
+  resolveHttpCreateForkOwnership,
+  ValidationError,
+} from './validate.js'
+
+const CONVERSATION_STATE_SEQ_BODY_KEYS = new Set([
+  'conversations.send',
+  'conversations.abort',
+  'conversations.continue',
+  'conversations.withdraw',
+  'conversations.reset',
+  'conversations.compact',
+  'conversations.update',
+  'conversations.delete',
+])
+
+const CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ = new Set([
+  'conversations.abort',
+  'conversations.continue',
+  'conversations.delete',
+])
 
 const CORE_HTTP_CUSTOM_RESPONSE_TAG = Symbol('CoreOperationHttpCustomResponse')
 const FORWARD_ID_REGEX = /^fwd-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -374,11 +398,26 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
       }
 
       const pathObj = matchSegments(route.segments, ctx.segments)
-      const bodyObj = await readOperationBody(route.spec, ctx)
+      const bodyObj = CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ.has(route.spec.key)
+        ? await parseOptionalJsonObjectBody(ctx.request, (obj) => obj)
+        : await readOperationBody(route.spec, ctx)
+      let bodyForSchema = bodyObj
+      if (CONVERSATION_STATE_SEQ_BODY_KEYS.has(route.spec.key)) {
+        bodyForSchema = extractOptionalExpectedStateSeq(bodyForSchema).rest
+        if (
+          CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ.has(route.spec.key) &&
+          Object.keys(bodyForSchema).length > 0
+        ) {
+          throw new ValidationError(`${route.spec.key} body only allows optional expectedStateSeq`)
+        }
+      }
+      if (route.spec.key === 'conversations.create' || route.spec.key === 'conversations.fork') {
+        bodyForSchema = resolveHttpCreateForkOwnership(bodyForSchema, ctx.authKind ?? 'user').rest
+      }
       if (route.spec.http.bodyMode !== 'none') {
         if (route.spec.http.pathParams) {
           for (const fieldName of Object.values(route.spec.http.pathParams)) {
-            if (Object.hasOwn(bodyObj, fieldName)) {
+            if (Object.hasOwn(bodyForSchema, fieldName)) {
               throw new ValidationError(
                 `${route.spec.key} body does not allow unknown field ${fieldName}`,
               )
@@ -386,11 +425,11 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
           }
         }
         if (route.spec.http.bodySchema !== undefined) {
-          assertBodySchema(route.spec.http.bodySchema, bodyObj, `${route.spec.key} body`)
+          assertBodySchema(route.spec.http.bodySchema, bodyForSchema, `${route.spec.key} body`)
         }
       }
       const queryObj = extractQueryParams(route.spec, ctx.url)
-      const merged: Record<string, unknown> = { ...bodyObj, ...queryObj, ...pathObj }
+      const merged: Record<string, unknown> = { ...bodyForSchema, ...queryObj, ...pathObj }
       assertBodySchema(route.spec.inputSchema, merged, `${route.spec.key} request`)
 
       const handlerCtx: CoreOperationHttpHandlerContext = {

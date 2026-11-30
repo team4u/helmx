@@ -214,7 +214,7 @@ export default {
 - **Typed capability registry**: \`ctx.provide<T>(capabilityId, impl)\`, \`ctx.consume<T>(capabilityId)\`, and \`ctx.onCapabilityChanged(capabilityId, listener)\`:
   - \`capabilityId\` must match \`^[a-z0-9][a-z0-9._-]{0,63}$\`.
   - \`provide\` returns an idempotent release callback and auto-releases on disable/stop/rollback/uninstall; \`consume\` returns active providers (\`ReadonlyArray<{ pluginId: string; impl: T }>\`); \`onCapabilityChanged\` notifies on active provider changes and auto-unsubscribes on teardown.
-  - Well-known contracts: \`helmx.dispatch-tools\` (collaboration dispatch \`toolNames\`), \`helmx.model-tiers\` (live model-tier resolution consumed by kernel \`ModelRegistry\`), \`helmx.search\` (Omnibox search providers aggregated by \`GET /api/omnibox/search\`).
+  - Well-known contracts: \`helmx.dispatch-tools\` (collaboration dispatch \`toolNames\`), \`helmx.model-tiers\` (live model-tier resolution consumed by kernel \`ModelRegistry\`), \`helmx.search\` (Omnibox search providers aggregated by \`GET /api/omnibox/search\`), and \`helmx.conversation-action-guard\` (conversation-scoped \`run_action\` guard checked by kernel tool dispatch).
 
 ## Backend hooks ({{HOOK_COUNT}})
 
@@ -307,6 +307,7 @@ ctx.service({
 - \`ctx.host.execEnv(req, opts?)\`: runs commands across compute nodes through kernel EnvFabric (with \`SecretStash\` redaction and \`liveTasks\` tracking).
 - \`ctx.host.forkConversation(id, { entryId?, title? })\`: hot-forks from a specified visible entry or the latest clean anchor (skipping trailing unclosed \`toolCall\`s; mirrors \`POST /api/conversations/:id/fork\`; missing source/entry throws 404, invalid \`entryId\` 400, empty completed non-system history \`409 fork_empty_history\`). For sub-conversations derived through \`agent_spawn\`, pass \`ctx.host.spawnAgent({ ..., fork: true })\`.
 - \`ctx.host.openTunnel(nodeId, target, signal?)\`: opens TCP (\`{ host?, port }\`, node defaults host to \`127.0.0.1\`) duplex streams via EnvFabric, tracked as in-flight; requires no node-side plugin code. \`ctx.host.nodeIpc.listNodes()\` returns read-only \`NodeInfo[]\` without credentials/tokens (also allowed during \`stopWindow\`).
+- **Conversation ownership boundary**: backend plugins cannot submit inputs directly into human-owned conversations (\`ctx.host.conversations.deliverAgentReport(id, text, opts)\` requires \`requestId\` and \`meta.renderer\`, locks \`origin: 'agent'\`, and is intended for agent report delivery; \`run_action\` conversation actions and \`process\` HTTP tokens are doubly guarded against \`ownedBy === 'human'\`).
 
 ### Profile guardrails (host context)
 

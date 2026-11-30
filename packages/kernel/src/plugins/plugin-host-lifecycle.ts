@@ -208,6 +208,7 @@ export async function runRegisterTransaction(
 
 export async function runUnregisterTransaction(
   pluginId: string,
+  options: { force?: boolean; skipInUse?: boolean },
   ctx: PluginLifecycleContext,
 ): Promise<void> {
   const state = requirePlugin(ctx.plugins, pluginId);
@@ -218,6 +219,22 @@ export async function runUnregisterTransaction(
     ctx.emitPluginChanged(state);
     return;
   }
+  assertPluginIdle(pluginId, state, ctx);
+  if (options.force !== true && options.skipInUse !== true) {
+    const usages = await collectPluginInUse(pluginId, state, {
+      plugins: ctx.plugins,
+      host: ctx.host,
+    });
+    if (usages.length > 0) {
+      throw new HelmxError(
+        'plugin_in_use',
+        `Plugin ${pluginId} has ${usages.length} active resource usage(s); unregistering may break dependent features (pass force to override)`,
+        409,
+        { pluginId, usages },
+      );
+    }
+  }
+  // Re-check idle synchronously after async in-use probes and mark deactivating before stopping.
   assertPluginIdle(pluginId, state, ctx);
   state.phase = 'deactivating';
   let stopError: { err: unknown } | undefined;
@@ -248,6 +265,7 @@ export async function runEnableTransaction(
   assertDependenciesSatisfied(ctx.plugins, pluginId, state.dependencies);
   const prevConfigSchema = state.configSchema;
   state.epoch += 1;
+  state.servicesStopped = false;
   clearPluginRegistrations(state, ctx);
   state.configSchema = null;
   state.phase = 'defining';

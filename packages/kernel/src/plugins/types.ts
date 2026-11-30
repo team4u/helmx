@@ -276,6 +276,8 @@ export interface PluginState {
   releaseTsRoot?: () => void;
   /** True while awaiting service `stop()` chain; opens `STOP_WINDOW_HOST_CALLS` and final doc writes. */
   stopWindow: boolean;
+  /** True after host `stop()` completes until host `start()` or plugin re-enable runs; blocks post-stop calls. */
+  servicesStopped?: boolean;
   /** Most recent load/enable failure diagnostic (`status: 'failed'`). */
   lastError?: PluginDiagnosticError;
   /** Placeholder marker when scan/load failed without a valid definition (`enable` rejects with `409 plugin_load_failed`). */

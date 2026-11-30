@@ -59,10 +59,15 @@ export type CoreRoutesTarget = AuthRoutesTarget &
     readonly events: HttpEventHub
   }
 
+export interface HandleApiOptions {
+  readonly authKind?: 'user' | 'process'
+}
+
 export async function handleApi(
   request: Request,
   kernel: CoreRoutesTarget,
   redactor?: JsonRedactor,
+  options?: HandleApiOptions,
 ): Promise<Response> {
   const url = new URL(request.url)
   const segments = url.pathname.split('/').filter((s) => s.length > 0)
@@ -74,6 +79,7 @@ export async function handleApi(
     method: request.method,
     segments: segments.map((s) => decodeSegment(s)),
     url,
+    authKind: options?.authKind ?? 'user',
   }
 
   try {

@@ -829,3 +829,56 @@ test('global start barrier rollback stops every started plugin in reverse order 
   )
   await host2.dispose()
 })
+
+test('service start and reconcile barriers re-check dependencies before each step after isolated failure', { timeout: 60_000 }, async () => {
+  const host = makeHost({ deferServices: true })
+  const trace: string[] = []
+  try {
+    await host.register(
+      {
+        id: 'ext:iso-base',
+        definePlugin: (ctx) => {
+          ctx.service({
+            id: 'svc-base',
+            start() {
+              trace.push('start:base-fail')
+              throw new Error('base start failed')
+            },
+            reconcile() {
+              trace.push('reconcile:base')
+            },
+            stop() {},
+          })
+        },
+      },
+      { isolateFailure: true },
+    )
+    await host.register(
+      {
+        id: 'ext:iso-dep',
+        dependencies: ['ext:iso-base'],
+        definePlugin: (ctx) => {
+          ctx.service({
+            id: 'svc-dep',
+            start() {
+              trace.push('start:dep-should-not-run')
+            },
+            reconcile() {
+              trace.push('reconcile:dep-should-not-run')
+            },
+            stop() {},
+          })
+        },
+      },
+      { isolateFailure: true },
+    )
+
+    await host.start()
+    assert.deepEqual(trace, ['start:base-fail'])
+    assert.equal(host.get('ext:iso-base')?.status, 'failed')
+    assert.equal(host.get('ext:iso-dep')?.status, 'failed')
+    assert.equal(host.get('ext:iso-dep')?.error?.code, 'plugin_dependency_not_enabled')
+  } finally {
+    await host.dispose()
+  }
+})

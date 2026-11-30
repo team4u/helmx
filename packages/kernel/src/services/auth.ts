@@ -288,21 +288,29 @@ export class AuthService {
   }
 
   /**
+   * Classify a Bearer token into `'process'` (ephemeral in-process token), `'user'` (persisted user token),
+   * or `null` when invalid/expired/missing. Uses constant-time digest comparison without fallback.
+   */
+  async verifyTokenKind(token: string): Promise<'user' | 'process' | null> {
+    if (typeof token !== 'string' || token === '') return null
+    const digest = sha256Hex(token)
+    for (const stored of processTokenRegistry.get(this.dataDir) ?? []) {
+      if (safeEqualHex(digest, stored)) return 'process'
+    }
+    const state = await this.readStateCached()
+    if (state === undefined) return null
+    for (const record of Object.values(state.tokens)) {
+      if (safeEqualHex(digest, record.digest)) return 'user'
+    }
+    return null
+  }
+
+  /**
    * Verify a token: checks in-memory process-managed tokens first (works before setup), then persisted digests;
    * uses constant-time comparison, never fakes success when unconfigured, and never accepts empty/nullish values.
    */
   async verifyToken(token: string): Promise<boolean> {
-    if (typeof token !== 'string' || token === '') return false
-    const digest = sha256Hex(token)
-    for (const stored of processTokenRegistry.get(this.dataDir) ?? []) {
-      if (safeEqualHex(digest, stored)) return true
-    }
-    const state = await this.readStateCached()
-    if (state === undefined) return false
-    for (const record of Object.values(state.tokens)) {
-      if (safeEqualHex(digest, record.digest)) return true
-    }
-    return false
+    return (await this.verifyTokenKind(token)) !== null
   }
 
 }

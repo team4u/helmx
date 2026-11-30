@@ -25,6 +25,7 @@ export interface ByomConnectionSnapshot {
   connectedAt?: number
   lastSeenAt?: number
   health?: NodeHealthSnapshot
+  healthReceivedAt?: number
 }
 
 export class LocalNodeTelemetry {
@@ -116,7 +117,15 @@ export function projectByomNodeInfo(
   nodeId: string,
   conn: ByomConnectionSnapshot | undefined,
   autoUpgrade: NodeAutoUpgradeStatus | undefined,
+  options?: { now?: number; healthTtlMs?: number },
 ): NodeInfo {
+  const now = options?.now ?? Date.now()
+  const healthTtlMs = options?.healthTtlMs
+  const healthExpired =
+    conn?.health !== undefined &&
+    conn.healthReceivedAt !== undefined &&
+    healthTtlMs !== undefined &&
+    now - conn.healthReceivedAt > healthTtlMs
   return {
     id: nodeId,
     kind: 'byom',
@@ -128,7 +137,7 @@ export function projectByomNodeInfo(
     ...(conn?.hubUrl !== undefined ? { hubUrl: conn.hubUrl } : {}),
     ...(conn?.connectedAt !== undefined ? { connectedAt: conn.connectedAt } : {}),
     ...(conn?.lastSeenAt !== undefined ? { lastSeenAt: conn.lastSeenAt } : {}),
-    ...(conn?.health !== undefined ? { health: conn.health } : {}),
+    ...(conn?.health !== undefined && !healthExpired ? { health: conn.health } : {}),
     ...(autoUpgrade !== undefined ? { autoUpgrade } : {}),
   }
 }

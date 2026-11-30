@@ -502,6 +502,7 @@ export function assembleRuntimeServices(
   const triggers = new RuntimeTriggerDispatcher({
     store: options.store,
     assertWritable: options.assertWritable,
+    redact: (t) => options.stashService.redact(t),
     getConversation: (id) => conversations.getConversation(id),
     getConversationOwnership: (id) => ownership.getOwnership(id),
     createConversation: (cInit) => conversations.createConversation(cInit),

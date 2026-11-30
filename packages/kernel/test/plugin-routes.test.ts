@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { gunzipSync } from 'node:zlib'
+import { brotliCompressSync, deflateSync, gunzipSync, gzipSync } from 'node:zlib'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { createHubHandler, type KernelHttpTarget } from '../src/http/hub.js'
 import { PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES } from '../src/http/plugin-routes.js'
@@ -720,5 +720,109 @@ test('createHubHandler + gzipJsonResponse: oversized (>4 MiB) streaming JSON str
       releaseTail()
       await env.close()
     }
+  }
+})
+
+test('A6-HTTP pre-compressed plugin responses: gzip/deflate/br decompress and redact, bomb/unknown text fail 502, binary custom encoding passes through', { timeout: 60_000 }, async () => {
+  const stash = new SecretStash()
+  const secret = 'sk-PRECOMPRESSED-SECRET-999'
+  stash.addRedaction(secret)
+
+  const env = await makeRouteHarness(
+    [
+      {
+        id: 'ext:precomp',
+        definePlugin(ctx) {
+          ctx.route({
+            method: 'GET',
+            path: '/gzip-json',
+            handler: () =>
+              new Response(gzipSync(Buffer.from(JSON.stringify({ token: secret, ok: true }), 'utf8')), {
+                status: 200,
+                headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+              }),
+          })
+          ctx.route({
+            method: 'GET',
+            path: '/deflate-text',
+            handler: () =>
+              new Response(deflateSync(Buffer.from(`line:${secret}`, 'utf8')), {
+                status: 200,
+                headers: { 'content-type': 'text/plain; charset=utf-8', 'content-encoding': 'deflate' },
+              }),
+          })
+          ctx.route({
+            method: 'GET',
+            path: '/br-json',
+            handler: () =>
+              new Response(brotliCompressSync(Buffer.from(JSON.stringify({ secret }), 'utf8')), {
+                status: 200,
+                headers: { 'content-type': 'application/json', 'content-encoding': 'br' },
+              }),
+          })
+          ctx.route({
+            method: 'GET',
+            path: '/gzip-bomb',
+            handler: () =>
+              new Response(gzipSync(Buffer.alloc(17 * 1024 * 1024, 0x20)), {
+                status: 200,
+                headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip' },
+              }),
+          })
+          ctx.route({
+            method: 'GET',
+            path: '/unknown-encoding-json',
+            handler: () =>
+              new Response(Buffer.from(secret, 'utf8'), {
+                status: 200,
+                headers: { 'content-type': 'application/json', 'content-encoding': 'zstd' },
+              }),
+          })
+          ctx.route({
+            method: 'GET',
+            path: '/unknown-encoding-binary',
+            handler: () =>
+              new Response(Buffer.from([1, 2, 3, 4]), {
+                status: 200,
+                headers: { 'content-type': 'application/octet-stream', 'content-encoding': 'custom' },
+              }),
+          })
+        },
+      },
+    ],
+    stash,
+  )
+
+  try {
+    const prefix = `/api/plugins/${encodeURIComponent('ext:precomp')}/routes`
+
+    const gz = await env.req(`${prefix}/gzip-json`)
+    assert.equal(gz.status, 200)
+    assert.equal(gz.headers.get('content-encoding'), null)
+    assert.deepEqual(await gz.json(), { token: '[REDACTED]', ok: true })
+
+    const def = await env.req(`${prefix}/deflate-text`)
+    assert.equal(def.status, 200)
+    assert.equal(def.headers.get('content-encoding'), null)
+    assert.equal(await def.text(), 'line:[REDACTED]')
+
+    const br = await env.req(`${prefix}/br-json`)
+    assert.equal(br.status, 200)
+    assert.equal(br.headers.get('content-encoding'), null)
+    assert.deepEqual(await br.json(), { secret: '[REDACTED]' })
+
+    const bomb = await env.req(`${prefix}/gzip-bomb`)
+    assert.equal(bomb.status, 502)
+
+    const unknownText = await env.req(`${prefix}/unknown-encoding-json`)
+    assert.equal(unknownText.status, 502)
+    assert.equal((await unknownText.text()).includes(secret), false)
+
+    const unknownBin = await env.req(`${prefix}/unknown-encoding-binary`)
+    assert.equal(unknownBin.status, 200)
+    assert.equal(unknownBin.headers.get('content-encoding'), 'custom')
+    assert.deepEqual(Array.from(new Uint8Array(await unknownBin.arrayBuffer())), [1, 2, 3, 4])
+  } finally {
+    await env.close()
   }
 })

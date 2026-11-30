@@ -44,7 +44,8 @@ import type {
   RpcResult,
 } from '@helmx/protocol'
 import type { HubConnectionLocal } from '../src/env/registry.js'
-import { NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError } from '../src/env/index.js'
+import { attachNodeWsGateway, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError } from '../src/env/index.js'
+import http from 'node:http'
 import { KernelRuntime } from '../src/runtime/runtime.js'
 import { hubVersion, normalizeExplicitVersion, compareStrictSemVer } from '../src/runtime/semver.js'
 import { startHub } from '../src/http/index.js'
@@ -1345,6 +1346,74 @@ test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps t
     node.close()
   } finally {
     await app.close().catch(() => undefined)
+  }
+})
+
+test('registry.openTunnel rejects malformed RPC results with 502 and ws-gateway catches async dispatch rejections without unhandledRejection', { timeout: 60_000 }, async () => {
+  const registry = new NodeRegistry({ authenticate: () => true })
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  const server = http.createServer()
+  let wsClient: WebSocket | undefined
+  let gw: ReturnType<typeof attachNodeWsGateway> | undefined
+  try {
+    // 1. Malformed nodeTunnelOpen response (undefined / non-object) maps to 502 node_tunnel_connect_failed.
+    const socket = new RegistrySocket()
+    const reg = await registry.register(
+      socket as unknown as WsLike,
+      { nodeId: 't-malformed', token: 't-malformed:secret', hostname: 'h', platform: 'test' },
+      () => ({
+        $close() {},
+        nodeTunnelOpen: async () => undefined as never,
+      }) as never,
+    )
+    assert.equal(reg.accepted, true)
+    await assert.rejects(
+      () => registry.openTunnel('t-malformed', { port: 8080 }),
+      (err: unknown) =>
+        err instanceof Error &&
+        (err as { code?: string; status?: number }).code === 'node_tunnel_connect_failed' &&
+        (err as { status?: number }).status === 502,
+    )
+
+    // 2. Async rejection inside ws-gateway dispatch is caught & logged rather than crashing via unhandledRejection.
+    const errors: string[] = []
+    const badAuthRegistry = new NodeRegistry({
+      authenticate: async () => { throw new Error('auth backend exploded') },
+    })
+    gw = attachNodeWsGateway(server, {
+      registry: badAuthRegistry,
+      log: (msg) => errors.push(msg),
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const addr = server.address()
+    assert.ok(addr && typeof addr === 'object')
+
+    wsClient = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/node?nodeId=bad-node`)
+    await new Promise<void>((resolve, reject) => {
+      wsClient!.once('open', () => resolve())
+      wsClient!.once('error', reject)
+    })
+    const rpc = createBirpc<
+      { register(input: NodeRegisterInput): Promise<NodeRegisterResult> },
+      Record<string, never>
+    >({}, {
+      post: (d) => wsClient!.send(JSON.stringify(d)),
+      on: (cb) => wsClient!.on('message', (raw) => void cb(JSON.parse(String(raw)))),
+    })
+    await rpc.register({ nodeId: 'bad-node', token: 'tok', hostname: 'h', platform: 'test' }).catch(() => undefined)
+    // Also exercise non-dispatchable malformed birpc call triggering server dispatch error response / catch path.
+    wsClient.send(JSON.stringify({ t: 'q', id: 'bad-1', m: 'nonexistent', a: [] }))
+    await delay(50)
+    await badAuthRegistry.close()
+    assert.deepEqual(unhandled, [], 'ws-gateway must never leak unhandled rejections')
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+    wsClient?.close()
+    await gw?.close().catch(() => undefined)
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await registry.close()
   }
 })
 

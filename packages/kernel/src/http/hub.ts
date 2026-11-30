@@ -24,6 +24,7 @@ import {
   bearerToken,
   errorResponse,
   errorToResponse,
+  isSetupOriginAllowed,
   makeJsonRedactor,
   preflightResponse,
   withCors,
@@ -110,10 +111,22 @@ export function createHubHandler(
   return async (request: Request): Promise<Response> => {
     const origin = request.headers.get('origin')
     try {
+      const url = new URL(request.url)
+      // Strip trailing slash for consistency (`/api/conversations/` == `/api/conversations`)
+      const normalized = url.pathname.length > 1 && url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname
+
+      // Strict origin gate on unauthenticated /api/auth/setup (preflight OPTIONS + POST):
+      // never reflect Access-Control-Allow-Origin or allow cross-site setup hijack.
+      if (normalized === '/api/auth/setup' && !isSetupOriginAllowed(request, origin)) {
+        return gzipJsonResponse(
+          request,
+          errorResponse(redactor, 403, 'origin_not_allowed', 'cross-site Origin is not allowed on /api/auth/setup'),
+        )
+      }
+
       if (request.method === 'OPTIONS') {
         return preflightResponse(origin)
       }
-      const url = new URL(request.url)
 
       // Listen-before-start gate: while the kernel has not finished `start()` (plugin services +
       // scheduler resume still converging), every API route except the readiness probe answers
@@ -149,9 +162,6 @@ export function createHubHandler(
         return gzipJsonResponse(request, withCors(errorResponse(redactor, 404, 'not_found', 'route not found'), origin))
       }
 
-      // Strip trailing slash for consistency (`/api/conversations/` == `/api/conversations`)
-      const normalized = url.pathname.length > 1 && url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname
-
       const segments = decodeSegments(normalized)
 
       if (PUBLIC_PATHS.has(normalized)) {
@@ -175,9 +185,18 @@ export function createHubHandler(
       if (token === undefined) {
         return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'missing Bearer token'), origin))
       }
-      const valid = await kernel.auth.verifyToken(token)
-      if (valid !== true) {
-        return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
+      let authKind: 'user' | 'process' = 'user'
+      if (typeof kernel.auth.verifyTokenKind === 'function') {
+        const kind = await kernel.auth.verifyTokenKind(token)
+        if (kind === null) {
+          return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
+        }
+        authKind = kind
+      } else {
+        const valid = await kernel.auth.verifyToken(token)
+        if (valid !== true) {
+          return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
+        }
       }
 
       // Composition-root product routes: authenticated, ahead of core dispatch, never shadowed by it.
@@ -188,7 +207,7 @@ export function createHubHandler(
         }
       }
 
-      return gzipJsonResponse(request, withCors(await handleApi(request, kernel, redactor), origin))
+      return gzipJsonResponse(request, withCors(await handleApi(request, kernel, redactor, { authKind }), origin))
     } catch (error) {
       // Invalid path encoding (including during public route matching) must return structured 400 instead of 500.
       if (error instanceof PathDecodeError) {

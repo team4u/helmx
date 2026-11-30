@@ -107,6 +107,7 @@ export async function rollbackIsolatedPlugin(
   stage: PluginDiagnosticError['stage'],
   ctx: PluginTransitionContext,
 ): Promise<void> {
+  state.phase = 'deactivating';
   try {
     await teardownPluginState(state, { stopServices: stage === 'enable' }, ctx);
   } catch (rollbackErr) {

@@ -190,6 +190,20 @@ export class CapabilityRegistry {
     }
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
     this.actions.assertInvocableBy(entry, caller);
+    if (caller.authKind === 'process') {
+      if (
+        entry.scope?.ownedBy === 'human' ||
+        (pluginId === 'core:asks' && actionId === 'answer') ||
+        ((pluginId === 'core:plugins' || pluginId === 'core:secrets') && entry.idempotent !== true)
+      ) {
+        throw new HelmxError(
+          'forbidden',
+          `Action ${pluginId}.${actionId} is not allowed with process credentials`,
+          403,
+          { pluginId, actionId, authKind: 'process' },
+        );
+      }
+    }
     assertScopeAllows(pluginId, `Action ${pluginId}.${actionId}`, entry.scope, context.conversationId, options.getConversation);
     validatePluginInput(pluginId, actionId, entry.inputSchema, input);
     return { idempotent: entry.idempotent === true };
@@ -205,11 +219,12 @@ export class CapabilityRegistry {
     this.prepareAction(pluginId, actionId, input, context, options);
     const entry = this.actions.get(pluginId, actionId)!;
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
-    // Construct a fresh sanitized context: never trust caller-supplied `callerPluginId` or `callId`.
-    // `callerPluginId` is stamped exclusively from the host-trusted plugin invocation channel.
+    // Construct a fresh sanitized context: never trust caller-supplied `callerPluginId`, `callId`, or `authKind`.
+    // `callerPluginId` and `authKind` are stamped exclusively from host-trusted invocation channels.
     const effectiveContext: PluginActionContext = {
       ...(context.conversationId !== undefined ? { conversationId: context.conversationId } : {}),
       ...(context.signal !== undefined ? { signal: context.signal } : {}),
+      ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
       ...(caller.surface === 'plugin' &&
       typeof caller.callerPluginId === 'string' &&
       caller.callerPluginId.trim().length > 0

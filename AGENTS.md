@@ -29,7 +29,7 @@ pnpm verify                    # 一键全量验收（build + typecheck:only + l
 ## 3. 诚实性红线与安全不变量（禁止造假）
 
 - **边界强校验 & 禁静默降级**：外部输入在入口做类型/Schema 校验，非法即拒；能力不支持、节点离线（`409 node_offline`）、排空拒新（`node_draining`）或校验失败必须显式报错附诊断，**绝不回退本机或编造 fallback/mock**。
-- **归属权红线（内核强制）**：`ownedBy: 'human' | 'helmx'` 存 `helmx_conversations.owned_by`（缺省 `'human'`）；对 `'human'` 会话**严禁自动化发送输入或中止**。一切自动化提交/中止走 `submitInputGuarded` / `abortConversationGuarded`，原子复核 `expectedOwnership` 与 `expectedStateSeq`。
+- **归属权红线（内核强制）**：`ownedBy: 'human' | 'helmx'` 存 `helmx_conversations.owned_by`（缺省 `'human'`）；对 `'human'` 会话**严禁自动化发送输入或中止**（`ctx.host` 服务端向会话递交报告收口为 `deliverAgentReport`，非内置插件不得代人类发输入；`process` Token 的 HTTP 写/`asks.answer` 与 `run_action` 对话动作经 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 与 `*Guarded` 双层强拦截 `ownedBy !== 'helmx'`）。一切自动化提交/中止走 `submitInputGuarded` / `abortConversationGuarded` / `updateConversationGuarded` / `deleteConversationsGuarded` / `submitDurableInput(assertMutationGuard)`，原子复核 `expectedOwnership` 与 `expectedStateSeq`。
 - **CAS 乐观锁**：`AskDoc` 带 `expectedStateSeq`；会话 `stateChangeSeq` 已推进时迟到审批转 `superseded` 或报 `409 ask_state_conflict`，绝不重复提交。
 - **机密边界如实**：`SecretStash` 保证已登记凭据与受管令牌不落库、不进模型上下文与 SSE；但不承诺对 shell 与进程内可信插件零泄漏。
 - **会话与路由不变量**：`#1` 无删除豁免（凭 tombstone 不复活）；受管会话经 `ctx.host.manageConversation` 保护（`409 conversation_managed_by_plugin`）。无显式目标的 `dispatchTrigger` 选最新无父链 human-owned assistant；工作流新 run 须指定会话或 `--current`，resume 沿用原目标。忙时策略仅 `steer | followUp | reject`（默认 `steer`，批处理 `followUp`）；`origin: human | agent | trigger` 透传至 `turn_settled`。

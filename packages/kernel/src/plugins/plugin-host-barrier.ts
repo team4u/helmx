@@ -2,11 +2,10 @@
  * Plugin service start & reconcile barriers (`prepare -> start -> reconcile`, with fault isolation for external plugins) and reverse-topology shutdown.
  */
 import { HelmxError } from '@helmx/protocol';
+import { assertDependenciesSatisfied } from './plugin-host-deps.js';
 import {
   prepareServices,
-  reconcileServiceBarrier,
   reconcileServices,
-  startServiceBarrier,
   startServices,
   stopServicesQuietly,
 } from './service-coordinator.js';
@@ -38,21 +37,20 @@ async function rollbackStartBarrier(started: PluginState[]): Promise<void> {
 }
 
 /**
- * Global service startup barrier: runs atomically when no isolated plugins exist (any failure rolls back all),
- * or in phased mode when external isolated plugins are present (isolated failures transition to `failed`
- * without blocking the host, whereas built-in failures still roll back and fail startup).
+ * Global service startup barrier: runs `prepare()` for all enabled plugins before `start()`,
+ * re-checking hard dependencies before each step so an isolated dependency failure prevents
+ * dependent plugins from running against a broken peer (`409 plugin_dependency_not_enabled`).
  */
 export async function runServiceStartBarrier(
+  plugins: ReadonlyMap<string, PluginState>,
   enabledInOrder: PluginState[],
   onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
 ): Promise<void> {
-  if (!enabledInOrder.some((s) => s.isolateFailure === true)) {
-    await startServiceBarrier(enabledInOrder);
-    return;
-  }
   const prepared: PluginState[] = [];
   for (const state of enabledInOrder) {
+    if (!state.enabled) continue;
     try {
+      assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies);
       await prepareServices(state);
       prepared.push(state);
     } catch (err) {
@@ -65,7 +63,9 @@ export async function runServiceStartBarrier(
   }
   const started: PluginState[] = [];
   for (const state of prepared) {
+    if (!state.enabled) continue;
     try {
+      assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies);
       await startServices(state);
       started.push(state);
     } catch (err) {
@@ -80,19 +80,18 @@ export async function runServiceStartBarrier(
 
 /**
  * Global post-startup reconciliation barrier: runs each active plugin's `reconcile()` in
- * topological order (`dependencies` + active soft `reconcileAfter`). External isolated plugins
- * transition to `failed` on error without blocking the host; built-in failures propagate explicitly.
+ * topological order (`dependencies` + active soft `reconcileAfter`), re-checking hard
+ * dependencies before each plugin.
  */
 export async function runServiceReconcileBarrier(
+  plugins: ReadonlyMap<string, PluginState>,
   enabledInReconcileOrder: PluginState[],
   onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
 ): Promise<void> {
-  if (!enabledInReconcileOrder.some((s) => s.isolateFailure === true)) {
-    await reconcileServiceBarrier(enabledInReconcileOrder);
-    return;
-  }
   for (const state of enabledInReconcileOrder) {
+    if (!state.enabled || state.lastError !== undefined) continue;
     try {
+      assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies);
       await reconcileServices(state);
     } catch (err) {
       if (state.isolateFailure !== true) {

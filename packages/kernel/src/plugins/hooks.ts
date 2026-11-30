@@ -348,9 +348,20 @@ export class HookPipeline<K extends HookName> {
       for (let i = index; i < hooks.length; i += 1) {
         const hook = hooks[i]!;
         let called = false;
+        let closed = false;
         let nextPromise: Promise<unknown> | undefined;
         /** Controlled continuation: starts downstream chain once from index `i + 1` through `defaultRun`. */
         const next = (request: HookPayloadMap[K]): Promise<unknown> => {
+          if (closed) {
+            return Promise.reject(
+              new HelmxError(
+                'invalid_hook_result',
+                `Plugin ${hook.pluginId} ${this.name} hook cannot invoke next after handler settled`,
+                500,
+                { pluginId: hook.pluginId, hook: this.name },
+              ),
+            );
+          }
           if (called) {
             throw new HelmxError(
               'invalid_hook_result',
@@ -381,6 +392,8 @@ export class HookPipeline<K extends HookName> {
             500,
             { pluginId: hook.pluginId, hook: this.name },
           );
+        } finally {
+          closed = true;
         }
         if (nextPromise !== undefined) {
           // Once continuation runs, returning transform/handled conflicts with next()'s ownership; reject after joining.
