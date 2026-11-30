@@ -8,7 +8,7 @@
  */
 
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { SqliteDatabase } from '@earendil-works/chord/sqlite'
+import type { SqliteDatabase, SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite'
 import type { SqliteStorage as SqliteStorageT } from '@earendil-works/pi-durable/storage/sqlite'
@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS helmx_asks (
 CREATE INDEX IF NOT EXISTS helmx_asks_conv ON helmx_asks (conversation_id);
 CREATE TABLE IF NOT EXISTS helmx_fts_map (
   conversation_id INTEGER NOT NULL,
-  entry_id TEXT NOT NULL,
+  entry_id INTEGER NOT NULL,
   fts_rowid INTEGER NOT NULL UNIQUE,
   PRIMARY KEY (conversation_id, entry_id)
 );
@@ -116,7 +116,7 @@ CREATE TABLE IF NOT EXISTS helmx_tombstones (
  * Bump whenever the FTS5 tokenizer or indexed column shape changes so startup detects
  * the mismatch (and recovers from mid-rebuild crashes) and rebuilds the derived index once.
  */
-export const FTS_SCHEMA_VERSION = 3
+export const FTS_SCHEMA_VERSION = 4
 export const FTS_SCHEMA_VERSION_KEY = 'fts_schema_version'
 
 /**
@@ -127,7 +127,7 @@ export const FTS_SCHEMA_VERSION_KEY = 'fts_schema_version'
 const FTS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS helmx_fts_map (
   conversation_id INTEGER NOT NULL,
-  entry_id TEXT NOT NULL,
+  entry_id INTEGER NOT NULL,
   fts_rowid INTEGER NOT NULL UNIQUE,
   PRIMARY KEY (conversation_id, entry_id)
 );
@@ -140,33 +140,79 @@ CREATE VIRTUAL TABLE IF NOT EXISTS helmx_conversation_fts USING fts5(
 );
 `
 
+async function hasIntegerEntryIdColumn(db: SqliteExecutor): Promise<boolean> {
+  const columns = await db.all<{ name: string; type: string; notnull: number }>(
+    "PRAGMA table_info('helmx_fts_map')",
+  )
+  const entryIdCol = columns.find((col) => col.name === 'entry_id')
+  return (
+    entryIdCol !== undefined &&
+    entryIdCol.type.toUpperCase() === 'INTEGER' &&
+    entryIdCol.notnull === 1
+  )
+}
+
 /**
- * Ensure `helmx_conversation_fts` exists inside one atomic transaction:
- * - Already exists: fast path, skip both write transactions and `pi_` history probes.
- * - Brand-new empty DB (both `helmx_conversations` and authoritative `pi_` history are empty):
+ * Ensure `helmx_conversation_fts` and `helmx_fts_map` match the current schema inside one atomic transaction:
+ * - Current schema (`fts_schema_version` is `FTS_SCHEMA_VERSION` or pending `0`, with integer `helmx_fts_map.entry_id`):
+ *   fast path, skip both write transactions and `pi_` history probes.
+ * - Brand-new empty DB (no prior FTS table/version, integer map, and both `helmx_conversations` and `pi_` empty):
  *   creates the trigram table and marks `fts_schema_version = FTS_SCHEMA_VERSION` (no rebuild needed).
- * - Missing derived FTS table when `helmx_conversations` or `pi_` history already has conversations:
- *   creates the trigram table and persists `fts_schema_version = 0` so startup rebuilds (even across crashes).
+ * - Legacy schema (e.g. v3 `entry_id TEXT`) or missing derived FTS table when conversations/`pi_` history exist:
+ *   drops and recreates `helmx_conversation_fts` + `helmx_fts_map` and persists `fts_schema_version = 0`
+ *   so startup rebuilds (even across crashes).
  */
 async function ensureFtsSchema(
   db: NodeSqliteDatabase,
   hasPiHistory: () => Promise<boolean>,
 ): Promise<void> {
-  const existing = await db.get<{ sql: string | null }>(
+  const existingFts = await db.get<{ sql: string | null }>(
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'helmx_conversation_fts'",
   )
-  if (existing !== undefined) return
+  const verRow = await db.get<{ value: number }>(
+    'SELECT value FROM helmx_seq WHERE key = ?',
+    FTS_SCHEMA_VERSION_KEY,
+  )
+  const hasIntMap = await hasIntegerEntryIdColumn(db)
+  if (
+    existingFts !== undefined &&
+    hasIntMap &&
+    (verRow?.value === FTS_SCHEMA_VERSION || verRow?.value === 0)
+  ) {
+    return
+  }
 
   const piHistoryPresent = await hasPiHistory()
   await db.transaction(async (tx) => {
-    const current = await tx.get<{ sql: string | null }>(
+    const currentFts = await tx.get<{ sql: string | null }>(
       "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'helmx_conversation_fts'",
     )
-    if (current !== undefined) return
+    const currentVer = await tx.get<{ value: number }>(
+      'SELECT value FROM helmx_seq WHERE key = ?',
+      FTS_SCHEMA_VERSION_KEY,
+    )
+    const currentIntMap = await hasIntegerEntryIdColumn(tx)
+    if (
+      currentFts !== undefined &&
+      currentIntMap &&
+      (currentVer?.value === FTS_SCHEMA_VERSION || currentVer?.value === 0)
+    ) {
+      return
+    }
+    const hadExistingFts = currentFts !== undefined
+    const hadOldMap = !currentIntMap
+    const hadNonCurrentVersion = currentVer !== undefined && currentVer.value !== FTS_SCHEMA_VERSION
+    await tx.exec('DROP TABLE IF EXISTS helmx_conversation_fts')
+    await tx.exec('DROP TABLE IF EXISTS helmx_fts_map')
     await tx.exec(FTS_SCHEMA)
-    await tx.exec('DELETE FROM helmx_fts_map')
     const hasConvs = await tx.get<{ present: number }>('SELECT 1 AS present FROM helmx_conversations LIMIT 1')
-    const initialVersion = !piHistoryPresent && hasConvs === undefined ? FTS_SCHEMA_VERSION : 0
+    const isBrandNewEmpty =
+      !hadExistingFts &&
+      !hadOldMap &&
+      !hadNonCurrentVersion &&
+      !piHistoryPresent &&
+      hasConvs === undefined
+    const initialVersion = isBrandNewEmpty ? FTS_SCHEMA_VERSION : 0
     await tx.run(
       'INSERT INTO helmx_seq (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
       FTS_SCHEMA_VERSION_KEY,

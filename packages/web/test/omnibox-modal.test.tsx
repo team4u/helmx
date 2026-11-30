@@ -322,7 +322,7 @@ describe('omnibox-modal', () => {
       messages: [
         {
           conversationId: 99,
-          entryId: 'e-xss',
+          entryId: 101,
           title: '<b>Release</b>',
           snippet: 'run <script>deploy</script> now',
           highlights: [{ start: 12, end: 18 }],

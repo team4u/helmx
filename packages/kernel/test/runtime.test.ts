@@ -171,9 +171,11 @@ describe('busy origins and followUp', { timeout: 60_000 }, () => {
       await kernel.conversations.waitForIdle(1)
       const conv = kernel.conversations.getConversation(1)
       assert.equal(conv.status, 'done')
-      // FTS indexes both inputs
+      // FTS indexes both inputs with integer entryIds
       const hits = await kernel.conversations.search('second')
       assert.ok(hits.length >= 1)
+      assert.equal(typeof hits[0]?.entryId, 'number')
+      assert.ok(Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
     } finally {
       await kernel.close()
     }
@@ -214,6 +216,8 @@ describe('restart recovery', { timeout: 60_000 }, () => {
       // FTS remains searchable across restarts
       const hits = await kernel2.conversations.search('pre-restart question')
       assert.ok(hits.length >= 1)
+      assert.equal(typeof hits[0]?.entryId, 'number')
+      assert.ok(Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
       // Non-root conversations remain submittable after recovery (observer rebuilt rather than stalling forever).
       kernel2.__faux.setResponses([fauxAssistantMessage('post-restart answer')])
       await kernel2.conversations.submitInput(fresh.id, 'post-restart question')
@@ -367,10 +371,16 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
         assert.match(ddl?.sql ?? '', /tokenize\s*=\s*['"]?trigram/i)
         const ftsRows = inspectDb
           .prepare('SELECT entry_id, body FROM helmx_conversation_fts WHERE conversation_id = ?')
-          .all(convId) as Array<{ entry_id: string; body: string }>
+          .all(convId) as Array<{ entry_id: number; body: string }>
         assert.equal(ftsRows.length, 2, 'rebuilt FTS must contain only the user input and assistant reply (no pi.system)')
-        assert.ok(ftsRows.some((r) => r.entry_id.startsWith('input:') && r.body.includes('连接池')))
-        assert.ok(ftsRows.some((r) => r.entry_id.startsWith('entry:') && r.body.includes('登录失败')))
+        for (const row of ftsRows) {
+          assert.equal(typeof row.entry_id, 'number')
+          assert.ok(Number.isSafeInteger(row.entry_id) && row.entry_id > 0)
+        }
+        const userRow = ftsRows.find((r) => r.body.includes('连接池'))
+        const assistantRow = ftsRows.find((r) => r.body.includes('登录失败'))
+        assert.ok(userRow !== undefined && assistantRow !== undefined)
+        assert.notEqual(userRow.entry_id, assistantRow.entry_id)
       } finally {
         inspectDb.close()
       }
@@ -383,13 +393,14 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     const probeDb = new DatabaseSync(dbPath)
     probeDb
       .prepare('INSERT INTO helmx_conversation_fts (conversation_id, entry_id, title, body) VALUES (?, ?, ?, ?)')
-      .run(convId, 'probe:no-rebuild', 'probe', 'sentinel_no_repeat_rebuild_marker')
+      .run(convId, 999999, 'probe', 'sentinel_no_repeat_rebuild_marker')
     probeDb.close()
 
     const k3 = await openRuntime(dir)
     try {
       const probeHits = await k3.conversations.search('sentinel_no_repeat_rebuild_marker')
       assert.equal(probeHits.length, 1, 'steady-state restart must NOT redundantly wipe and rebuild FTS')
+      assert.equal(probeHits[0]?.entryId, 999999)
     } finally {
       await k3.close()
     }

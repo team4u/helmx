@@ -145,10 +145,12 @@ test('列表摘要已有 contextUsage 时保留 SSE 权威值，旧 HTTP 详情�
   assert.deepEqual(state.conversationDetails[1]?.contextUsage, fresh)
 })
 
-test('FTS input:/entry: 引用映射到真实时间线 entryId', { timeout: 60_000 }, () => {
-  assert.equal(entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'submission-1' } }, 'input:submission-1'), true)
-  assert.equal(entryMatchesReference({ id: '5', kind: 'pi.assistant' }, 'entry:5'), true)
-  assert.equal(entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'other' } }, 'input:submission-1'), false)
+test('entryMatchesReference 仅按真实时间线 entry.id 精确匹配（不再兼容旧 entry:/input: 前缀）', { timeout: 60_000 }, () => {
+  assert.equal(entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'submission-1' } }, '4'), true)
+  assert.equal(entryMatchesReference({ id: '5', kind: 'pi.assistant' }, '5'), true)
+  assert.equal(entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'submission-1' } }, 'input:submission-1'), false)
+  assert.equal(entryMatchesReference({ id: '5', kind: 'pi.assistant' }, 'entry:5'), false)
+  assert.equal(entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'other' } }, '5'), false)
 })
 
 test('模型菜单按真实 /api/models 契约组成 provider/model，思考档位缺省为 off', { timeout: 60_000 }, () => {

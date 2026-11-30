@@ -268,7 +268,7 @@ function makeKernel(): KernelHttpTarget {
       },
       async search(q: string, options?: ConversationSearchOptions) {
         searchCalls.push({ q, options })
-        return [{ conversationId: 1, entryId: 'entry:1', title: 'Sample', snippet: `hit:${q}`, highlights: [{ start: 4, end: 4 + q.length }] }]
+        return [{ conversationId: 1, entryId: 1, title: 'Sample', snippet: `hit:${q}`, highlights: [{ start: 4, end: 4 + q.length }] }]
       },
     },
     asks: {
@@ -1848,7 +1848,7 @@ test('search?q= passes through; filter query params validate strictly and forwar
   assert.equal(res.status, 200)
   assert.ok(Array.isArray(res.body))
   assert.deepEqual(res.body, [
-    { conversationId: 1, entryId: 'entry:1', title: 'Sample', snippet: 'hit:hello', highlights: [{ start: 4, end: 9 }] },
+    { conversationId: 1, entryId: 1, title: 'Sample', snippet: 'hit:hello', highlights: [{ start: 4, end: 9 }] },
   ])
   assert.deepEqual(searchCalls.at(-1), { q: 'hello', options: undefined })
 

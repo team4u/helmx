@@ -466,7 +466,7 @@ test('search,models,plugins,actions list,status', { timeout: 60_000 }, async (t)
         body: [
           {
             conversationId: 1,
-            entryId: 'entry:2',
+            entryId: 2,
             title: 'Greeting',
             snippet: 'hello world snippet',
             highlights: [
@@ -480,7 +480,7 @@ test('search,models,plugins,actions list,status', { timeout: 60_000 }, async (t)
         body: [
           {
             conversationId: 2,
-            entryId: 'entry:5',
+            entryId: 5,
             title: 'Worker',
             snippet: 'hello world worker',
             highlights: [{ start: 0, end: 11 }],
@@ -491,7 +491,7 @@ test('search,models,plugins,actions list,status', { timeout: 60_000 }, async (t)
         body: [
           {
             conversationId: 2,
-            entryId: 'entry:5',
+            entryId: 5,
             title: 'Worker',
             snippet: 'hello world worker',
             highlights: [{ start: 0, end: 11 }],
@@ -543,7 +543,9 @@ test('search,models,plugins,actions list,status', { timeout: 60_000 }, async (t)
   const s = await runCliCaptured(['search', 'hello', 'world', '--json'], env)
   assert.equal(s.code, 0, s.err)
   assert.equal(hub.recorded.hits.at(-1)?.path, '/api/search?q=hello%20world')
-  assert.deepEqual(JSON.parse(s.out)[0]?.highlights, [
+  const parsedSearchJson = JSON.parse(s.out) as Array<{ entryId?: unknown; highlights?: unknown }>
+  assert.equal(parsedSearchJson[0]?.entryId, 2)
+  assert.deepEqual(parsedSearchJson[0]?.highlights, [
     { start: 0, end: 5 },
     { start: 6, end: 11 },
   ])

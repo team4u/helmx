@@ -668,13 +668,28 @@ describe('omnibox-model', () => {
     const asyncMessageItems = buildAsyncMessageItems(
       Array.from({ length: 6 }, (_, idx) => ({
         conversationId: 100 + idx,
-        entryId: `e${idx}`,
+        entryId: idx + 1,
         title: `Archive ${idx}`,
         snippet: `deploy pipeline log ${idx}`,
       })),
       convs,
       tEn,
     )
+    assert.equal(asyncMessageItems[0]?.id, 'msg:100:1')
+    assert.equal(asyncMessageItems[0]?.intent.type, 'navigate')
+    if (asyncMessageItems[0]?.intent.type === 'navigate') {
+      assert.equal(asyncMessageItems[0].intent.highlightEntryId, '1')
+    }
+
+    const titleOnlyAsyncItems = buildAsyncMessageItems(
+      [{ conversationId: 200, title: 'Title only', snippet: 'Title only' }],
+      convs,
+      tEn,
+    )
+    assert.equal(titleOnlyAsyncItems[0]?.id, 'msg:200:')
+    if (titleOnlyAsyncItems[0]?.intent.type === 'navigate') {
+      assert.equal(titleOnlyAsyncItems[0].intent.highlightEntryId, undefined)
+    }
 
     const searchView = buildOmniboxView({
       query: 'deploy',
@@ -910,14 +925,21 @@ describe('omnibox-model', () => {
       asyncPluginItems: [],
       asyncMessageItems: buildAsyncMessageItems(
         [
-          { conversationId: 99, entryId: 'e-other', title: 'Other thread', snippet: 'mentions 42' },
-          { conversationId: 42, entryId: 'e-same', title: 'Target thread', snippet: 'inside 42' },
+          { conversationId: 99, entryId: 101, title: 'Other thread', snippet: 'mentions 42' },
+          { conversationId: 42, entryId: 102, title: 'Target thread', snippet: 'inside 42' },
+          { conversationId: 42, title: 'Target thread', snippet: 'title only hit' },
         ],
         convs,
         tEn,
       ),
     })
-    assert.equal(pinWithMessages.rows.some((r) => r.id === 'msg:99:e-other'), false)
-    assert.equal(pinWithMessages.rows.some((r) => r.id === 'msg:42:e-same'), true)
+    assert.equal(pinWithMessages.rows.some((r) => r.id === 'msg:99:101'), false)
+    const matchedHit = pinWithMessages.rows.find((r) => r.id === 'msg:42:102')
+    assert.ok(matchedHit !== undefined)
+    if (matchedHit.intent.type === 'navigate') {
+      assert.equal(matchedHit.intent.highlightEntryId, '102')
+    }
+    const titleOnlyHit = pinWithMessages.rows.find((r) => r.id === 'msg:42:')
+    assert.equal(titleOnlyHit, undefined, 'title-only hit without highlightEntryId deduplicates against matched local conv #42')
   })
 })

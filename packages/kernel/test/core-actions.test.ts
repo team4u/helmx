@@ -368,8 +368,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         1,
       )
       assert.equal(searchToolRes.isError, undefined)
-      const toolHits = JSON.parse(searchToolRes.text) as Array<{ conversationId: number; entryId?: string }>
+      const toolHits = JSON.parse(searchToolRes.text) as Array<{ conversationId: number; entryId?: number }>
       assert.equal(toolHits.filter((h) => h.conversationId === convA.id).length, 2)
+      for (const hit of toolHits) {
+        assert.equal(typeof hit.entryId, 'number')
+        assert.ok(Number.isSafeInteger(hit.entryId) && hit.entryId! > 0)
+      }
 
       // Invalid maxPerConversation: 21 rejected by schema
       const badActionSearch = await postCoreAction(kernel, 'conversations', 'search', {
@@ -403,6 +407,44 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       })
       assert.equal(entryRes.status, 200)
       assert.equal(entryRes.body.id, String(firstEntryId))
+
+      // End-to-end: hit.entryId returned by core:conversations.search for BOTH helmx.input (user)
+      // and pi.assistant (assistant) can be passed verbatim to core:conversations.entry to read full content.
+      const userSearchRes = await postCoreAction(kernel, 'conversations', 'search', {
+        q: 'quantumtoken message 2',
+      })
+      assert.equal(userSearchRes.status, 200)
+      const userHits = userSearchRes.body as Array<{ conversationId: number; entryId?: number }>
+      const userHit = userHits.find((h) => h.conversationId === convA.id)
+      assert.ok(userHit !== undefined)
+      assert.equal(typeof userHit.entryId, 'number')
+      assert.ok(Number.isSafeInteger(userHit.entryId) && userHit.entryId! > 0)
+      const userEntryRes = await postCoreAction(kernel, 'conversations', 'entry', {
+        conversationId: userHit.conversationId,
+        entryId: userHit.entryId,
+      })
+      assert.equal(userEntryRes.status, 200)
+      assert.equal(userEntryRes.body.id, String(userHit.entryId))
+      assert.equal(userEntryRes.body.kind, 'helmx.input')
+      assert.equal((userEntryRes.body.data as { text?: string } | undefined)?.text, 'quantumtoken message 2')
+
+      const assistantSearchRes = await postCoreAction(kernel, 'conversations', 'search', {
+        q: 'quantumreply two',
+      })
+      assert.equal(assistantSearchRes.status, 200)
+      const assistantHits = assistantSearchRes.body as Array<{ conversationId: number; entryId?: number }>
+      const assistantHit = assistantHits.find((h) => h.conversationId === convA.id)
+      assert.ok(assistantHit !== undefined)
+      assert.equal(typeof assistantHit.entryId, 'number')
+      assert.ok(Number.isSafeInteger(assistantHit.entryId) && assistantHit.entryId! > 0)
+      const assistantEntryRes = await postCoreAction(kernel, 'conversations', 'entry', {
+        conversationId: assistantHit.conversationId,
+        entryId: assistantHit.entryId,
+      })
+      assert.equal(assistantEntryRes.status, 200)
+      assert.equal(assistantEntryRes.body.id, String(assistantHit.entryId))
+      assert.equal(assistantEntryRes.body.kind, 'pi.assistant')
+      assert.match(JSON.stringify(assistantEntryRes.body.model), /quantumreply two/)
 
       // core:conversations.list mirrors GET /api/conversations defaults & rejects mutually exclusive flags
       const childHelmx = await kernel.conversations.createConversation({
@@ -492,6 +534,85 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       })
       assert.equal(deleteRes.status, 200)
       assert.deepEqual(deleteRes.body, { ok: true })
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  it('core:conversations.search -> core:conversations.entry resolves queued inbox and rewind resend via integer entryId', { timeout: 60_000 }, async () => {
+    const kernel = await openRuntime(join(root, 'conv-search-entry-e2e'))
+    try {
+      const conv = await kernel.conversations.createConversation({ title: 'Search Entry E2E' })
+      kernel.__faux.setResponses([
+        fauxAssistantMessage('initial reply needle_alpha'),
+        fauxAssistantMessage('queued reply needle_beta'),
+        fauxAssistantMessage('rewritten reply needle_gamma'),
+      ])
+
+      await kernel.conversations.submitInput(conv.id, 'initial user needle_one')
+      // Submit followUp while first turn is running (queued inbox path)
+      await kernel.conversations.submitInput(conv.id, 'queued user needle_two', { whenBusy: 'followUp' })
+      await kernel.conversations.waitForIdle(conv.id)
+
+      // Verify queued user & assistant entries are searchable with integer entryId -> readable via core:conversations.entry
+      const queuedUserSearch = await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_two' })
+      assert.equal(queuedUserSearch.status, 200)
+      const queuedUserHit = (queuedUserSearch.body as Array<{ conversationId: number; entryId?: number }>).find(
+        (h) => h.conversationId === conv.id,
+      )
+      assert.ok(queuedUserHit !== undefined && typeof queuedUserHit.entryId === 'number' && queuedUserHit.entryId > 0)
+      const queuedUserEntry = await postCoreAction(kernel, 'conversations', 'entry', {
+        conversationId: conv.id,
+        entryId: queuedUserHit.entryId,
+      })
+      assert.equal(queuedUserEntry.status, 200)
+      assert.equal(queuedUserEntry.body.kind, 'helmx.input')
+      assert.equal((queuedUserEntry.body.data as { text?: string }).text, 'queued user needle_two')
+
+      const queuedAssistantSearch = await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_beta' })
+      assert.equal(queuedAssistantSearch.status, 200)
+      const queuedAssistantHit = (queuedAssistantSearch.body as Array<{ conversationId: number; entryId?: number }>).find(
+        (h) => h.conversationId === conv.id,
+      )
+      assert.ok(queuedAssistantHit !== undefined && typeof queuedAssistantHit.entryId === 'number' && queuedAssistantHit.entryId > 0)
+      const queuedAssistantEntry = await postCoreAction(kernel, 'conversations', 'entry', {
+        conversationId: conv.id,
+        entryId: queuedAssistantHit.entryId,
+      })
+      assert.equal(queuedAssistantEntry.status, 200)
+      assert.equal(queuedAssistantEntry.body.kind, 'pi.assistant')
+      assert.match(JSON.stringify(queuedAssistantEntry.body.model), /needle_beta/)
+
+      // Rewind from queuedUserHit.entryId: old queued turn vanishes from search, rewritten turn is searchable & readable
+      await kernel.conversations.submitInput(conv.id, 'rewritten user needle_three', {
+        replaceFromEntryId: queuedUserHit.entryId,
+      })
+      await kernel.conversations.waitForIdle(conv.id)
+
+      assert.equal(
+        ((await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_two' })).body as unknown[]).length,
+        0,
+        'rewound user entry must be removed from FTS',
+      )
+      assert.equal(
+        ((await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_beta' })).body as unknown[]).length,
+        0,
+        'rewound assistant entry must be removed from FTS',
+      )
+
+      const rewrittenSearch = await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_three' })
+      assert.equal(rewrittenSearch.status, 200)
+      const rewrittenHit = (rewrittenSearch.body as Array<{ conversationId: number; entryId?: number }>).find(
+        (h) => h.conversationId === conv.id,
+      )
+      assert.ok(rewrittenHit !== undefined && typeof rewrittenHit.entryId === 'number' && rewrittenHit.entryId > queuedUserHit.entryId!)
+      const rewrittenEntry = await postCoreAction(kernel, 'conversations', 'entry', {
+        conversationId: conv.id,
+        entryId: rewrittenHit.entryId,
+      })
+      assert.equal(rewrittenEntry.status, 200)
+      assert.equal(rewrittenEntry.body.kind, 'helmx.input')
+      assert.equal((rewrittenEntry.body.data as { text?: string }).text, 'rewritten user needle_three')
     } finally {
       await kernel.close()
     }

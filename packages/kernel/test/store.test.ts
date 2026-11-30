@@ -227,7 +227,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     const base = await mkdtemp(join(dir, 'close-'))
     const { store, database } = await openStoreAt(base)
     store.upsertConv(conv(10))
-    store.indexFts(10, 'entry:1', 't', 'body text')
+    store.indexFts(10, 1, 't', 'body text')
     const closing = store.close() // Do not await first: close runs concurrently with in-flight write
     await closing
     await database.close()
@@ -284,24 +284,24 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     const { store, database } = await openStoreAt(base)
     store.upsertConv(conv(5, { title: 'old-title' }))
     // Re-index same entry repeatedly (observer replay scenario).
-    store.indexFts(5, 'entry:1', 'old-title', 'hello world alpha')
-    store.indexFts(5, 'entry:1', 'old-title', 'hello world alpha')
-    store.indexFts(5, 'entry:1', 'old-title', 'hello world alpha')
-    store.indexFts(5, 'entry:2', 'old-title', 'beta gamma')
+    store.indexFts(5, 1, 'old-title', 'hello world alpha')
+    store.indexFts(5, 1, 'old-title', 'hello world alpha')
+    store.indexFts(5, 1, 'old-title', 'hello world alpha')
+    store.indexFts(5, 2, 'old-title', 'beta gamma')
     let hits = await store.search('hello') // search internally awaits flushPublic first
     assert.equal(hits.length, 1, 'same entry must have at most one index row')
-    assert.equal(hits[0]?.entryId, 'entry:1')
+    assert.equal(hits[0]?.entryId, 1)
     // Title change updates all FTS rows for that conversation (not just one).
     store.upsertConv(conv(5, { title: 'new-title', updatedAt: 2000 }))
     await store.flushPublic()
-    const titleRows = await database.db.all<{ title: string; entry_id: string }>(
+    const titleRows = await database.db.all<{ title: string; entry_id: number }>(
       'SELECT title, entry_id FROM helmx_conversation_fts WHERE conversation_id = 5',
     )
     assert.equal(titleRows.length, 2)
     for (const r of titleRows) assert.equal(r.title, 'new-title')
     hits = await store.search('beta')
     assert.equal(hits.length, 1)
-    assert.equal(hits[0]?.entryId, 'entry:2')
+    assert.equal(hits[0]?.entryId, 2)
     await store.close()
     await database.close()
     await rm(base, { recursive: true, force: true })
@@ -312,7 +312,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     const { store, database } = await openStoreAt(base)
     try {
       store.upsertConv(conv(50, { title: 'original-title' }))
-      store.indexFts(50, 'entry:1', 'original-title', 'atomic title test body')
+      store.indexFts(50, 1, 'original-title', 'atomic title test body')
       await store.flushPublic()
 
       const fixture = attachFaults(database)
@@ -343,7 +343,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
   it('FTS atomic rebuild: failure rolls back preserving previous index (never fakes success)', { timeout: 60_000 }, async () => {
     const base = await mkdtemp(join(dir, 'rebuild-'))
     const { store, database } = await openStoreAt(base)
-    store.indexFts(6, 'entry:1', 't', 'original content')
+    store.indexFts(6, 1, 't', 'original content')
     await store.flushPublic()
     const fixture = attachFaults(database)
     fixture.failNext('DELETE FROM helmx_conversation_fts')
@@ -385,7 +385,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       size: 1,
       createdAt: 50,
     })
-    store.indexFts(11, 'entry:1', 'to-delete', 'findme deleted conv')
+    store.indexFts(11, 1, 'to-delete', 'findme deleted conv')
     await store.flushPublic()
     store.deleteConv(11)
     await store.flushPublic()
@@ -745,13 +745,13 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       store.upsertConv(conv(3, { title: 'AI 鉴权笔记' }))
       store.upsertConv(conv(4, { title: 'Special Punctuation' }))
 
-      store.indexFts(1, 'entry:1', '数据库架构设计', '我们使用 SQLite WAL 模式与数据库连接池配置来优化查询。')
-      store.indexFts(1, 'entry:2', '数据库架构设计', '登录接口在数据库连接异常时会触发重试。')
-      store.indexFts(2, 'entry:1', '前端排障记录', '登录页面偶发白屏，排查缓存刷新与路由焦点。')
-      store.indexFts(3, 'entry:1', 'AI 鉴权笔记', '确认 API 令牌走 SecretStash，不落库。')
+      store.indexFts(1, 1, '数据库架构设计', '我们使用 SQLite WAL 模式与数据库连接池配置来优化查询。')
+      store.indexFts(1, 2, '数据库架构设计', '登录接口在数据库连接异常时会触发重试。')
+      store.indexFts(2, 1, '前端排障记录', '登录页面偶发白屏，排查缓存刷新与路由焦点。')
+      store.indexFts(3, 1, 'AI 鉴权笔记', '确认 API 令牌走 SecretStash，不落库。')
       store.indexFts(
         4,
-        'entry:1',
+        1,
         'Special Punctuation',
         'Check foo_bar 100% "quoted" a*b [REDACTED] and NOT OR title:foo literally.',
       )
@@ -785,7 +785,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       const mixedMatch = await store.search('数据库 登录')
       assert.equal(mixedMatch.length, 1)
       assert.equal(mixedMatch[0]?.conversationId, 1)
-      assert.equal(mixedMatch[0]?.entryId, 'entry:2')
+      assert.equal(mixedMatch[0]?.entryId, 2)
       assertValidHighlights(mixedMatch[0]!, ['数据库', '登录'])
 
       const mixedMiss = await store.search('数据库 绝无')
@@ -799,7 +799,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       const crossCol = await store.search('架构 重试')
       assert.equal(crossCol.length, 1)
       assert.equal(crossCol[0]?.conversationId, 1)
-      assert.equal(crossCol[0]?.entryId, 'entry:2')
+      assert.equal(crossCol[0]?.entryId, 2)
       assertValidHighlights(crossCol[0]!, ['重试'])
 
       // Special FTS5 syntax characters, LIKE wildcards, and NUL bytes must never throw or inject.
@@ -817,11 +817,11 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       // 15-term query executes ALL terms honestly without silent truncation (previous cap of 12 would have dropped term 13..15).
       const fifteenTerms = Array.from({ length: 15 }, (_, i) => `tok${String(i).padStart(2, '0')}`)
       store.upsertConv(conv(5, { title: 'Long Multi-Term' }))
-      store.indexFts(5, 'entry:1', 'Long Multi-Term', fifteenTerms.join(' '))
-      store.indexFts(5, 'entry:2', 'Long Multi-Term', fifteenTerms.slice(0, 14).join(' '))
+      store.indexFts(5, 1, 'Long Multi-Term', fifteenTerms.join(' '))
+      store.indexFts(5, 2, 'Long Multi-Term', fifteenTerms.slice(0, 14).join(' '))
       const allFifteenHits = await store.search(fifteenTerms.join(' '))
       assert.equal(allFifteenHits.length, 1, '15th term must be enforced honestly (entry missing term 15 excluded)')
-      assert.equal(allFifteenHits[0]?.entryId, 'entry:1')
+      assert.equal(allFifteenHits[0]?.entryId, 1)
 
       // Queries exceeding explicit MAX_SEARCH_TERMS or MAX_SEARCH_QUERY_CHARS reject explicitly with 400 validation_error.
       const tooManyTerms = Array.from({ length: MAX_SEARCH_TERMS + 1 }, (_, i) => `t${i}`).join(' ')
@@ -839,10 +839,10 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       const longToken = `https://example.invalid/${'segment-'.repeat(35)}end`
       assert.ok(longToken.length > 256 && longToken.length <= MAX_SEARCH_QUERY_CHARS)
       store.upsertConv(conv(6, { title: 'URL Trace' }))
-      store.indexFts(6, 'entry:url', 'URL Trace', `prefix filler ${'context '.repeat(30)}${longToken} trailing text`)
+      store.indexFts(6, 101, 'URL Trace', `prefix filler ${'context '.repeat(30)}${longToken} trailing text`)
       const longTokenHits = await store.search(longToken)
       assert.equal(longTokenHits.length, 1)
-      assert.equal(longTokenHits[0]?.entryId, 'entry:url', 'long-token body match must retain locatable entryId')
+      assert.equal(longTokenHits[0]?.entryId, 101, 'long-token body match must retain locatable entryId')
       assertValidHighlights(longTokenHits[0]!, [longToken])
     } finally {
       await store.close()
@@ -861,10 +861,10 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       store.upsertConv(conv(3, { title: 'Cluster Ops' }))
 
       for (let i = 1; i <= 5; i += 1) {
-        store.indexFts(1, `entry:${i}`, 'Kubernetes Deployment Guide', `Kubernetes cluster step ${i} for kubernetes rollout.`)
+        store.indexFts(1, i, 'Kubernetes Deployment Guide', `Kubernetes cluster step ${i} for kubernetes rollout.`)
       }
-      store.indexFts(2, 'entry:1', 'Misc Notes', 'Mentioned kubernetes once while reviewing logs.')
-      store.indexFts(3, 'entry:1', 'Cluster Ops', 'Upgrading kubernetes control plane nodes.')
+      store.indexFts(2, 1, 'Misc Notes', 'Mentioned kubernetes once while reviewing logs.')
+      store.indexFts(3, 1, 'Cluster Ops', 'Upgrading kubernetes control plane nodes.')
 
       const hits = await store.search('kubernetes')
       // Conv #1 has 5 matches but default cap limits it to 2, allowing conv #2 and #3 to surface.
@@ -887,38 +887,38 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       // 2. Short-query (<3 char) ranking puts title hits ahead of body-only hits; title-only hits omit entryId and collapse to 1/conv.
       store.upsertConv(conv(10, { title: '日常杂记' }))
       store.upsertConv(conv(11, { title: '配置中心' }))
-      store.indexFts(10, 'entry:1', '日常杂记', '今天调整了一下系统配置。')
-      store.indexFts(11, 'entry:1', '配置中心', '查看默认参数列表。')
-      store.indexFts(11, 'entry:2', '配置中心', '好的收到。')
-      store.indexFts(11, 'entry:3', '配置中心', 'ok')
+      store.indexFts(10, 1, '日常杂记', '今天调整了一下系统配置。')
+      store.indexFts(11, 1, '配置中心', '查看默认参数列表。')
+      store.indexFts(11, 2, '配置中心', '好的收到。')
+      store.indexFts(11, 3, '配置中心', 'ok')
       const shortRanked = await store.search('配置')
       assert.equal(shortRanked.length, 2, 'multiple title-only messages in conv 11 must collapse to one conversation-level hit')
       assert.equal(shortRanked[0]?.conversationId, 11, 'short-query title hit must rank ahead of body-only hit')
       assert.equal(shortRanked[0]?.entryId, undefined, 'title-only hit must omit entryId rather than pointing at an unrelated message')
       assert.deepEqual(shortRanked[0]?.highlights, [], 'title-only hit must return explicit [] highlights')
       assert.equal(shortRanked[1]?.conversationId, 10)
-      assert.equal(shortRanked[1]?.entryId, 'entry:1')
+      assert.equal(shortRanked[1]?.entryId, 1)
       assertValidHighlights(shortRanked[1]!, ['配置'])
 
       // 2b. Trigram title-only vs body+title within same conversation: body match must win over short "ok" messages,
       // and a pure title-only conversation collapses to 1 hit without entryId.
       store.upsertConv(conv(13, { title: '专属架构专题' }))
-      store.indexFts(13, 'entry:1', '专属架构专题', 'ok')
-      store.indexFts(13, 'entry:2', '专属架构专题', '收到')
-      store.indexFts(13, 'entry:3', '专属架构专题', '好的')
+      store.indexFts(13, 1, '专属架构专题', 'ok')
+      store.indexFts(13, 2, '专属架构专题', '收到')
+      store.indexFts(13, 3, '专属架构专题', '好的')
       store.indexFts(
         13,
-        'entry:4',
+        4,
         '专属架构专题',
         `${'无关填充背景说明文字 '.repeat(40)} 这里详细记录了专属架构专题的落地细节。${'补充内容 '.repeat(40)}`,
       )
       store.upsertConv(conv(14, { title: '专属架构专题纯标题' }))
-      store.indexFts(14, 'entry:1', '专属架构专题纯标题', '纯闲聊消息一')
-      store.indexFts(14, 'entry:2', '专属架构专题纯标题', '纯闲聊消息二')
+      store.indexFts(14, 1, '专属架构专题纯标题', '纯闲聊消息一')
+      store.indexFts(14, 2, '专属架构专题纯标题', '纯闲聊消息二')
       const titleVsBody = await store.search('专属架构专题')
       const c13Hits = titleVsBody.filter((h) => h.conversationId === 13)
       assert.equal(c13Hits.length, 1, 'conv 13 should keep only its real body hit and drop redundant title-only rows')
-      assert.equal(c13Hits[0]?.entryId, 'entry:4', 'long body hit must beat shorter title-only "ok" rows in same conversation')
+      assert.equal(c13Hits[0]?.entryId, 4, 'long body hit must beat shorter title-only "ok" rows in same conversation')
       assertValidHighlights(c13Hits[0]!, ['专属架构专题'])
       const c14Hits = titleVsBody.filter((h) => h.conversationId === 14)
       assert.equal(c14Hits.length, 1, 'pure title-only conv 14 must collapse to one hit')
@@ -927,7 +927,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
 
       // 3. XSS / HTML safety: plain text preserved verbatim, zero injected tags, exact UTF-16 highlights.
       store.upsertConv(conv(12, { title: '' }))
-      store.indexFts(12, 'entry:1', '', 'Use <script>alert(1)</script> and <mark>数据库</mark> safely.')
+      store.indexFts(12, 1, '', 'Use <script>alert(1)</script> and <mark>数据库</mark> safely.')
       const xssHits = await store.search('数据库')
       assert.equal(xssHits.length, 1)
       assert.equal(xssHits[0]?.title, undefined, 'empty title must be omitted rather than empty string')
@@ -968,11 +968,11 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       store.upsertConv(conv(4, { title: '人工运维', profileId: 'ops', ownedBy: 'human', parentConversationId: 3 }))
 
       // Index rows for conversations 1..4 plus an orphan standalone FTS row (conv 99 has no helmx_conversations row).
-      store.indexFts(1, 'entry:1', '部署规划', '部署 pipeline 优化与灰度上线。')
-      store.indexFts(2, 'entry:1', '部署子任务', '部署 pipeline 子代理执行日志。')
-      store.indexFts(3, 'entry:1', '运维部署', '部署 pipeline 自动巡检报告。')
-      store.indexFts(4, 'entry:1', '人工运维', '部署 pipeline 人工排查记录。')
-      store.indexFts(99, 'entry:1', '独立索引', '部署 pipeline 孤立测试记录。')
+      store.indexFts(1, 1, '部署规划', '部署 pipeline 优化与灰度上线。')
+      store.indexFts(2, 1, '部署子任务', '部署 pipeline 子代理执行日志。')
+      store.indexFts(3, 1, '运维部署', '部署 pipeline 自动巡检报告。')
+      store.indexFts(4, 1, '人工运维', '部署 pipeline 人工排查记录。')
+      store.indexFts(99, 1, '独立索引', '部署 pipeline 孤立测试记录。')
 
       // Unfiltered (and topLevelOnly: false) queries must stay unjoined so standalone FTS rows remain visible.
       const unfilteredTrigram = await store.search('pipeline')
@@ -1091,7 +1091,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       const fresh = await openStoreAt(base)
       assert.equal(fresh.store.needsFtsRebuild, false)
       fresh.store.upsertConv(conv(1, { title: '旧会话' }))
-      fresh.store.indexFts(1, 'entry:1', '旧会话', '数据库连接池')
+      fresh.store.indexFts(1, 1, '旧会话', '数据库连接池')
       await fresh.store.close()
       await fresh.database.close()
 
@@ -1116,7 +1116,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       const crashedRetry = await openStoreAt(base)
       assert.equal(crashedRetry.store.needsFtsRebuild, true, 'pending rebuild must survive crash after table recreate')
       await crashedRetry.store.rebuildFts(async (index) => {
-        index(1, 'entry:1', '旧会话', '数据库连接池')
+        index(1, 1, '旧会话', '数据库连接池')
       })
       assert.equal(crashedRetry.store.needsFtsRebuild, false)
       const verRow = await crashedRetry.database.db.get<{ value: number }>(
@@ -1154,10 +1154,10 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
 
       const rebuild1 = store.rebuildFts(async (index) => {
         // Historical snapshot includes conv 21 (old title), conv 22 (about to be deleted), conv 23 (entry about to be removed).
-        index(21, 'entry:1', 'old-21', 'alpha history entry')
-        index(22, 'entry:1', 'to-delete-22', 'ghostconv should vanish')
-        index(23, 'entry:1', 'rewind-23', 'rewoundentry should vanish')
-        index(23, 'entry:2', 'rewind-23', 'keptentry survives')
+        index(21, 1, 'old-21', 'alpha history entry')
+        index(22, 1, 'to-delete-22', 'ghostconv should vanish')
+        index(23, 1, 'rewind-23', 'rewoundentry should vanish')
+        index(23, 2, 'rewind-23', 'keptentry survives')
         replayEntered.resolve()
         await replayRelease.promise
       })
@@ -1165,10 +1165,10 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       await replayEntered.promise
 
       // Live mutations arrive while async replay is in flight:
-      store.indexFts(20, 'entry:new', 't20', 'concurrent live write 中文增量')
+      store.indexFts(20, 99, 't20', 'concurrent live write 中文增量')
       store.upsertConv(conv(21, { title: 'renamed-during-rebuild', updatedAt: 5000 }))
       store.deleteConv(22)
-      store.removeFtsEntries(23, ['entry:1'])
+      store.removeFtsEntries(23, [1])
 
       replayRelease.resolve()
       await rebuild1
@@ -1176,6 +1176,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       const liveHits = await store.search('中文增量')
       assert.equal(liveHits.length, 1, 'concurrent indexFts during replay must not be lost')
       assert.equal(liveHits[0]?.conversationId, 20)
+      assert.equal(liveHits[0]?.entryId, 99)
 
       const renamedHits = await store.search('alpha')
       assert.equal(renamedHits.length, 1)
@@ -1191,7 +1192,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       const entered1 = deferred()
       const first = store.rebuildFts(async (index) => {
         order.push('r1-start')
-        index(20, 'entry:new', 't20', 'firstpass token')
+        index(20, 99, 't20', 'firstpass token')
         entered1.resolve()
         await gate1.promise
         order.push('r1-end')
@@ -1199,7 +1200,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       await entered1.promise
       const second = store.rebuildFts(async (index) => {
         order.push('r2-start')
-        index(20, 'entry:new', 't20', 'secondpass token')
+        index(20, 99, 't20', 'secondpass token')
         order.push('r2-end')
       })
       gate1.resolve()
@@ -1328,28 +1329,43 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     }
   })
 
-  it('FTS v3 helmx_fts_map handles point index/title/remove/delete without full scan and coalesces setEventSeq bursts in-queue', { timeout: 60_000 }, async () => {
-    assert.equal(FTS_SCHEMA_VERSION, 3)
+  it('FTS v4 helmx_fts_map handles point index/title/remove/delete without full scan and coalesces setEventSeq bursts in-queue', { timeout: 60_000 }, async () => {
+    assert.equal(FTS_SCHEMA_VERSION, 4)
     const { store, database, dir } = await openStore()
     try {
       store.upsertConv(conv(77, { title: 'Alpha Project' }))
-      store.indexFts(77, 'input:req-1', 'Alpha Project', 'first bravo needle message')
-      store.indexFts(77, 'entry:42', 'Alpha Project', 'second delta payload')
+      store.indexFts(77, 1, 'Alpha Project', 'first bravo needle message')
+      store.indexFts(77, 42, 'Alpha Project', 'second delta payload')
 
-      // Cross-title-and-body multi-term AND query works intact.
+      // Cross-title-and-body multi-term AND query works intact and returns positive integer entryId.
       const initialHits = await store.search('Alpha needle')
       assert.equal(initialHits.length, 1)
       assert.equal(initialHits[0]!.conversationId, 77)
+      assert.equal(initialHits[0]!.entryId, 1)
 
       // Title update rewrites FTS rows via helmx_fts_map rowids.
       store.upsertConv(conv(77, { title: 'Omega Project' }))
       assert.equal((await store.search('Alpha needle')).length, 0)
       assert.equal((await store.search('Omega needle')).length, 1)
 
-      // Point removal deletes only the targeted TEXT entry_id.
-      store.removeFtsEntries(77, ['entry:42'])
+      // Point removal deletes only the targeted INTEGER entry_id.
+      store.removeFtsEntries(77, [42])
       assert.equal((await store.search('delta')).length, 0)
-      assert.equal((await store.search('Omega needle')).length, 1)
+      const afterRemoveHits = await store.search('Omega needle')
+      assert.equal(afterRemoveHits.length, 1)
+      assert.equal(afterRemoveHits[0]!.entryId, 1)
+
+      // Invalid non-positive / non-integer entryId arguments reject explicitly.
+      for (const badId of [0, -1, 1.5, 'entry:1' as never]) {
+        assert.throws(
+          () => store.indexFts(77, badId, 'Omega Project', 'bad'),
+          (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+        )
+        assert.throws(
+          () => store.removeFtsEntries(77, [badId]),
+          (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+        )
+      }
 
       // Burst of 50 setEventSeq calls coalesces in-queue without timers while preserving flushPublic() FIFO.
       let seqWrites = 0
@@ -1384,6 +1400,99 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       await store.close()
       await database.close()
       await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('FTS v3 legacy schema (helmx_fts_map.entry_id TEXT) upgrades cleanly to v4 INTEGER and rejects legacy string rows', { timeout: 60_000 }, async () => {
+    const base = await mkdtemp(join(dir, 'fts-v3-upgrade-'))
+    try {
+      // Seed a DB, then downgrade helmx_fts_map & helmx_seq to simulate an on-disk v3 database.
+      const v3Prep = await openStoreAt(base)
+      v3Prep.store.upsertConv(conv(1, { title: 'Legacy v3 Conv' }))
+      await v3Prep.store.close()
+      await v3Prep.database.close()
+
+      const raw = new DatabaseSync(join(base, 'state.sqlite'))
+      raw.exec('DROP TABLE helmx_fts_map')
+      raw.exec('DROP TABLE helmx_conversation_fts')
+      raw.exec(`
+        CREATE TABLE helmx_fts_map (
+          conversation_id INTEGER NOT NULL,
+          entry_id TEXT NOT NULL,
+          fts_rowid INTEGER NOT NULL UNIQUE,
+          PRIMARY KEY (conversation_id, entry_id)
+        );
+        CREATE VIRTUAL TABLE helmx_conversation_fts USING fts5(
+          conversation_id UNINDEXED,
+          entry_id UNINDEXED,
+          title,
+          body,
+          tokenize='trigram'
+        );
+      `)
+      raw
+        .prepare('INSERT INTO helmx_conversation_fts (rowid, conversation_id, entry_id, title, body) VALUES (1, 1, ?, ?, ?)')
+        .run('input:req-legacy', 'Legacy v3 Conv', 'legacy v3 payload')
+      raw
+        .prepare('INSERT INTO helmx_fts_map (conversation_id, entry_id, fts_rowid) VALUES (1, ?, 1)')
+        .run('input:req-legacy')
+      raw
+        .prepare('INSERT INTO helmx_seq (key, value) VALUES (?, 3) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run(FTS_SCHEMA_VERSION_KEY)
+      raw.close()
+
+      // First boot on v3 DB must drop & recreate both FTS tables with INTEGER entry_id and flag needsFtsRebuild = true.
+      const upgraded = await openStoreAt(base)
+      try {
+        assert.equal(upgraded.store.needsFtsRebuild, true)
+        const mapCols = await upgraded.database.db.all<{ name: string; type: string; notnull: number }>(
+          "PRAGMA table_info('helmx_fts_map')",
+        )
+        const entryIdCol = mapCols.find((c) => c.name === 'entry_id')
+        assert.equal(entryIdCol?.type.toUpperCase(), 'INTEGER')
+        assert.equal(entryIdCol?.notnull, 1)
+        assert.equal((await upgraded.store.search('legacy')).length, 0, 'stale v3 string rows must be wiped')
+      } finally {
+        await upgraded.store.close()
+        await upgraded.database.close()
+      }
+
+      // Crash before rebuild completes: reopen must retain needsFtsRebuild = true and integer column.
+      const retry = await openStoreAt(base)
+      try {
+        assert.equal(retry.store.needsFtsRebuild, true)
+        await retry.store.rebuildFts(async (index) => {
+          index(1, 10, 'Legacy v3 Conv', 'rebuilt integer entry payload')
+        })
+        assert.equal(retry.store.needsFtsRebuild, false)
+        const hits = await retry.store.search('rebuilt integer')
+        assert.equal(hits.length, 1)
+        assert.equal(hits[0]?.entryId, 10)
+        assert.equal(typeof hits[0]?.entryId, 'number')
+      } finally {
+        await retry.store.close()
+        await retry.database.close()
+      }
+
+      // Corrupt string row injected directly into FTS must fail loudly (no legacy string fallback).
+      const tamper = new DatabaseSync(join(base, 'state.sqlite'))
+      tamper
+        .prepare('INSERT INTO helmx_conversation_fts (conversation_id, entry_id, title, body) VALUES (1, ?, ?, ?)')
+        .run('entry:legacy-corrupt', 'Legacy v3 Conv', 'corrupt string marker')
+      tamper.close()
+
+      const checked = await openStoreAt(base)
+      try {
+        await assert.rejects(
+          () => checked.store.search('corrupt string marker'),
+          (err: unknown) => err instanceof HelmxError && err.code === 'fts_corrupt' && err.status === 500,
+        )
+      } finally {
+        await checked.store.close()
+        await checked.database.close()
+      }
+    } finally {
+      await rm(base, { recursive: true, force: true })
     }
   })
 

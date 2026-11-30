@@ -5,7 +5,7 @@
  * concurrent write-delta overlay folding, and redacted trigram/short-term search queries.
  */
 
-import type { SearchHit } from '@helmx/protocol'
+import { HelmxError, type SearchHit } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import {
   buildFtsSearchSql,
@@ -16,21 +16,32 @@ import {
 } from '../fts-search.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
+function assertValidFtsEntryId(entryId: number): void {
+  if (typeof entryId !== 'number' || !Number.isSafeInteger(entryId) || entryId <= 0) {
+    throw new HelmxError(
+      'validation_error',
+      `FTS entryId must be a positive safe integer (received ${String(entryId)})`,
+      400,
+      { entryId },
+    )
+  }
+}
+
 type FtsRebuildOverlayOp =
-  | { op: 'upsert'; conversationId: number; entryId: string; title: string; body: string }
-  | { op: 'removeEntries'; conversationId: number; entryIds: readonly string[] }
+  | { op: 'upsert'; conversationId: number; entryId: number; title: string; body: string }
+  | { op: 'removeEntries'; conversationId: number; entryIds: readonly number[] }
   | { op: 'deleteConv'; conversationId: number }
   | { op: 'updateTitle'; conversationId: number; title: string }
 
 /** Replays every conversation entry into `index` (redaction happens inside the repo, never in the caller). */
-type FtsReplay = (index: (conversationId: number, entryId: string, title: string, body: string) => void) => Promise<void>
+type FtsReplay = (index: (conversationId: number, entryId: number, title: string, body: string) => void) => Promise<void>
 
 /** Replayed, already-redacted FTS row awaiting the atomic swap (tuple read by index while folding overlays). */
-type RebuildRow = [conversationId: number, entryId: string, title: string, body: string]
+type RebuildRow = [conversationId: number, entryId: number, title: string, body: string]
 /** Replay batch keyed by `${conversationId}\0${entryId}` so per-conversation overlays can address rows by key prefix. */
 type RebuildBatch = Map<string, RebuildRow>
 
-const rebuildRowKey = (conversationId: number, entryId: string): string => `${conversationId}\0${entryId}`
+const rebuildRowKey = (conversationId: number, entryId: number): string => `${conversationId}\0${entryId}`
 
 /** Overlay `deleteConv`: drop every replayed row of a conversation so deleted conversations never resurrect in the swap. */
 function dropConversationRows(batch: RebuildBatch, conversationId: number): void {
@@ -132,7 +143,8 @@ export class FtsRepo {
    * `(conversation_id, entry_id)` idempotent: repeated indexing of the same entry (e.g., observer replay)
    * deletes then inserts inside one transaction so FTS5 (which lacks unique constraints) never gets duplicate rows.
    */
-  index(conversationId: number, entryId: string, title: string, body: string): void {
+  index(conversationId: number, entryId: number, title: string, body: string): void {
+    assertValidFtsEntryId(entryId)
     this.queue.assertWritable()
     const safeTitle = this.deps.redact(title)
     const safeBody = this.deps.redact(body)
@@ -188,7 +200,7 @@ export class FtsRepo {
     if (sqlQuery === undefined) return []
     const rows = await this.queue.db.all<{
       conversation_id: number
-      entry_id: string
+      entry_id: unknown
       title: string
       body: string
     }>(sqlQuery.sql, ...sqlQuery.params)
@@ -200,6 +212,14 @@ export class FtsRepo {
     const candidates: Array<{ hit: SearchHit; isBodyMatch: boolean }> = []
     for (const r of rows) {
       if (this.deps.isDeleted(r.conversation_id)) continue
+      if (typeof r.entry_id !== 'number' || !Number.isSafeInteger(r.entry_id) || r.entry_id <= 0) {
+        throw new HelmxError(
+          'fts_corrupt',
+          `Corrupt FTS row: expected positive integer entry_id, got ${typeof r.entry_id} (${String(r.entry_id)})`,
+          500,
+          { conversationId: r.conversation_id, entryId: r.entry_id },
+        )
+      }
       const key = `${r.conversation_id}\0${r.entry_id}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -246,8 +266,9 @@ export class FtsRepo {
    * Delete specific FTS entries in a conversation (cleans truncated entries' derived index on in-place overwrite).
    * Touches only `helmx_conversation_fts` derived table without affecting `pi_` semantics; no-ops on empty list.
    */
-  removeEntries(conversationId: number, entryIds: ReadonlyArray<string>): void {
+  removeEntries(conversationId: number, entryIds: ReadonlyArray<number>): void {
     if (entryIds.length === 0) return
+    for (const entryId of entryIds) assertValidFtsEntryId(entryId)
     this.queue.assertWritable()
     const ids = [...entryIds]
     if (this.ftsRebuildOverlay !== null) {
@@ -319,6 +340,7 @@ export class FtsRepo {
   private async replayIntoBatch(replay: FtsReplay): Promise<RebuildBatch> {
     const batch: RebuildBatch = new Map()
     await replay((conversationId, entryId, title, body) => {
+      assertValidFtsEntryId(entryId)
       batch.set(rebuildRowKey(conversationId, entryId), [
         conversationId,
         entryId,

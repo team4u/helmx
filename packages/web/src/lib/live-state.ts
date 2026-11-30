@@ -337,9 +337,7 @@ export function applySnapshot(previous: LiveState, snapshot: HelmxSnapshot): Liv
 }
 
 export function entryMatchesReference(entry: ConversationEntry, reference: string): boolean {
-  if (entry.id === reference || `entry:${entry.id}` === reference) return true
-  if (entry.kind !== 'helmx.input' || !reference.startsWith('input:') || entry.data === null || typeof entry.data !== 'object') return false
-  return 'id' in entry.data && entry.data.id === reference.slice('input:'.length)
+  return entry.id === reference
 }
 
 /** SSE 已先订阅，HTTP 详情返回时保留其间收到的 entry 与更新过的摘要。 */

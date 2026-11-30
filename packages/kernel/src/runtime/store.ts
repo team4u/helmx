@@ -290,7 +290,7 @@ export class HelmxStore {
 
   // ---------------- FTS ----------------
 
-  indexFts(conversationId: number, entryId: string, title: string, body: string): void {
+  indexFts(conversationId: number, entryId: number, title: string, body: string): void {
     this.ftsRepo.index(conversationId, entryId, title, body)
   }
 
@@ -298,13 +298,13 @@ export class HelmxStore {
     return this.ftsRepo.search(query, options)
   }
 
-  removeFtsEntries(conversationId: number, entryIds: ReadonlyArray<string>): void {
+  removeFtsEntries(conversationId: number, entryIds: ReadonlyArray<number>): void {
     this.ftsRepo.removeEntries(conversationId, entryIds)
   }
 
   rebuildFts(
     replay: (
-      index: (conversationId: number, entryId: string, title: string, body: string) => void,
+      index: (conversationId: number, entryId: number, title: string, body: string) => void,
     ) => Promise<void>,
   ): Promise<void> {
     return this.ftsRepo.rebuild(replay)

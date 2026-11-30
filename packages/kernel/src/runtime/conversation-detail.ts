@@ -45,6 +45,17 @@ interface ConversationDetailHost {
   readonly ensureContextUsage?: (id: number) => Promise<void>
 }
 
+/** Extract searchable text from a `helmx.input` entry (`data.text` first, falling back to `model` text blocks). */
+export function helmxInputText(entry: { data?: unknown; model?: ReadonlyArray<unknown> }): string {
+  const data =
+    entry.data !== null && typeof entry.data === 'object' && !Array.isArray(entry.data)
+      ? (entry.data as { text?: unknown })
+      : undefined
+  return typeof data?.text === 'string' && data.text !== ''
+    ? data.text
+    : entryModelText(entry)
+}
+
 export class ConversationDetailService {
   private readonly rewindCache = new Map<number, RewindCacheEntry>()
 
@@ -263,7 +274,7 @@ export class ConversationDetailService {
         // Filter covered entries across all closed helmx.rewind [from, through] intervals after full scan so superseded
         // entries are never re-indexed (shares identical interval rules with collectRewindIntervals and detail projection).
         const rewindCuts: RewindInterval[] = []
-        const indexed: Array<{ id: number; entryKey: string; text: string }> = []
+        const indexed: Array<{ id: number; text: string }> = []
         let cursor: unknown = undefined
         for (;;) {
           const page = await scanSdkEntries(conversation, 'ascending', 50, cursor, BACKGROUND_CONTEXT)
@@ -281,34 +292,25 @@ export class ConversationDetailService {
             ) {
               continue
             }
+            const id = Number(record.id)
+            if (!Number.isSafeInteger(id) || id <= 0) continue
             if (record.kind === 'helmx.input') {
-              const data =
-                record.data !== null && typeof record.data === 'object' && !Array.isArray(record.data)
-                  ? (record.data as { id?: unknown; text?: unknown })
-                  : undefined
-              const text =
-                typeof data?.text === 'string' && data.text !== ''
-                  ? data.text
-                  : entryModelText(record)
-              const entryKey =
-                typeof data?.id === 'string' && data.id !== ''
-                  ? `input:${data.id}`
-                  : `entry:${record.id}`
-              if (text) indexed.push({ id: Number(record.id), entryKey, text })
+              const text = helmxInputText(record)
+              if (text) indexed.push({ id, text })
               continue
             }
             const text =
               record.kind === 'pi.assistant'
                 ? assistantTextOfModel(record.model) || entryModelText(record)
                 : entryModelText(record)
-            if (text) indexed.push({ id: Number(record.id), entryKey: `entry:${record.id}`, text })
+            if (text) indexed.push({ id, text })
           }
           if (!page.next) break
           cursor = page.next
         }
         for (const item of indexed) {
           if (coveredByRewind(item.id, rewindCuts)) continue
-          index(conv.id, item.entryKey, conv.title, this.host.stash.redact(item.text))
+          index(conv.id, item.id, conv.title, this.host.stash.redact(item.text))
         }
       }
     })

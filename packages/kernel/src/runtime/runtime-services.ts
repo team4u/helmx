@@ -48,6 +48,7 @@ import type { HelmxToolDeps } from './tool-deps.js'
 import { buildManagedEnv } from './tools.js'
 import { HelmxPluginConfigStore } from './plugin-config-store.js'
 import { ConversationService } from './conversation-service.js'
+import { helmxInputText } from './conversation-detail.js'
 import { NodeManager } from './node-manager.js'
 import { ModelRegistry } from './model-registry.js'
 import { HookBridge, prepareToolResultWith } from './hook-bridge.js'
@@ -340,14 +341,26 @@ export function assembleRuntimeServices(
           if (options.store.getConv(summary.id) === undefined || options.store.isDeleted(summary.id)) return
           events.publish('conversation.upsert', late.conversations.get().withOwnership(summary))
         },
-        onInputCommitted: (conversationId, input) => {
-          options.store.indexFts(conversationId, `input:${input.id}`, options.store.getConv(conversationId)?.title ?? '', input.text)
-        },
+        onInputCommitted: () => {},
         onAssistantText: (conversationId, entryId, text) => {
           tracker.recordAssistantText(conversationId, entryId, text)
-          options.store.indexFts(conversationId, `entry:${entryId}`, options.store.getConv(conversationId)?.title ?? '', text)
+          options.store.indexFts(conversationId, entryId, options.store.getConv(conversationId)?.title ?? '', text)
         },
         onEntryCommitted: (conversationId, entry) => {
+          if (entry.kind === 'helmx.input') {
+            const entryId = Number(entry.id)
+            if (Number.isSafeInteger(entryId) && entryId > 0) {
+              const safeText = options.stashService.redact(helmxInputText(entry))
+              if (safeText !== '') {
+                options.store.indexFts(
+                  conversationId,
+                  entryId,
+                  options.store.getConv(conversationId)?.title ?? '',
+                  safeText,
+                )
+              }
+            }
+          }
           const projected = projectDetailEntry(entry)
           if (projected === undefined) {
             events.dispatchInternalOnly('conversation.entry', { conversationId, entry })

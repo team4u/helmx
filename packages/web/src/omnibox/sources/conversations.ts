@@ -72,7 +72,10 @@ export function buildAsyncMessageItems(
   const out: OmniboxItem[] = []
 
   for (const hit of hits) {
-    const entryId = hit.entryId?.trim() || ''
+    const entryId =
+      typeof hit.entryId === 'number' && Number.isSafeInteger(hit.entryId) && hit.entryId > 0
+        ? String(hit.entryId)
+        : ''
     const key = `${hit.conversationId}:${entryId}`
     if (seen.has(key)) continue
     seen.add(key)

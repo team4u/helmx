@@ -108,10 +108,10 @@ export interface ConversationSearchOptions {
 export interface SearchHit {
   conversationId: number
   /**
-   * Locatable message entry reference (`entry:<id>` or `input:<requestId>`) when the query matched the entry body.
+   * Locatable positive integer entry ID when the query matched the entry body.
    * Omitted for title-only matches so clients perform conversation-level navigation instead of jumping to an unrelated message.
    */
-  entryId?: string
+  entryId?: number
   snippet: string
   title?: string
   /**

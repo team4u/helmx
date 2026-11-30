@@ -229,7 +229,7 @@ export class ConversationRewind {
     createdAt,
     newInput,
     assertBeforeRewrite,
-  }: RewriteTransactionInput): Promise<{ submissionId: SubmissionId; covered: { from: number; through: number }; ftsKeys: string[] }> {
+  }: RewriteTransactionInput): Promise<{ submissionId: SubmissionId; covered: { from: number; through: number }; ftsKeys: number[] }> {
     // -- Re-verify inside transaction (pure tx reads before any writes) --
     const { tailId, headLowerBound } = await this.assertRewriteIdle(tx, id, replaceFromEntryId)
     const tailEntries = await this.scanTailEntries(tx, id, replaceFromEntryId)
@@ -396,23 +396,24 @@ export class ConversationRewind {
     return baselineSystemNumericId
   }
 
-  /** Collect omission list and exact FTS keys across overwritten interval (baseline system and rewind markers stay). */
+  /** Collect omission list and exact FTS entry IDs across overwritten interval (baseline system and rewind markers stay). */
   private collectRewindOmissions(
     tailEntries: ReadonlyArray<EntryRecord>,
     baselineSystemNumericId: number | undefined,
-  ): { omittedEntryIds: number[]; omittedInputIds: string[]; ftsKeys: string[] } {
+  ): { omittedEntryIds: number[]; omittedInputIds: string[]; ftsKeys: number[] } {
     const omittedEntryIds: number[] = []
     const omittedInputIds: string[] = []
-    const ftsKeys: string[] = []
+    const ftsKeys: number[] = []
     for (const e of tailEntries) {
       const numericId = Number(e.id)
-      // Collect exact FTS keys across the overwritten interval (including retained baseline system and rewind marker
-      // entries—they contain no indexed text anyway, and uniform collection avoids parallel lists).
-      ftsKeys.push(`entry:${String(e.id)}`)
+      // Collect exact numeric FTS entry IDs across the overwritten interval (including retained baseline system
+      // and rewind marker entries—they contain no indexed text anyway, and uniform collection avoids parallel lists).
+      if (Number.isSafeInteger(numericId) && numericId > 0) {
+        ftsKeys.push(numericId)
+      }
       if (e.kind === 'helmx.input') {
         const inputId = (e.data as { id?: unknown } | undefined)?.id
         if (typeof inputId === 'string' && inputId !== '') {
-          ftsKeys.push(`input:${inputId}`)
           omittedInputIds.push(inputId)
         }
       }
@@ -469,10 +470,10 @@ export class ConversationRewind {
     }
   }
 
-  /** Post-transaction cleanup: delete exact stale FTS keys, invalidate lastAssistant cache, and advance stateChangeSeq. */
-  private cleanupRewindSideEffects(id: number, covered: { from: number; through: number }, ftsKeys: string[]): void {
-    // Delete only exact stale FTS keys from the overwritten interval (entry:<id> / input:<requestId>) so observer
-    // indices for new inputs/answers remain untouched (reverse scan stops at helmx.rewind to never re-burn old answers);
+  /** Post-transaction cleanup: delete exact stale FTS entry IDs, invalidate lastAssistant cache, and advance stateChangeSeq. */
+  private cleanupRewindSideEffects(id: number, covered: { from: number; through: number }, ftsKeys: number[]): void {
+    // Delete only exact stale FTS entry IDs from the overwritten interval so observer indices for new
+    // inputs/answers remain untouched (reverse scan stops at helmx.rewind to never re-burn old answers);
     // errors propagate through the tail queue (flushPublic / search read paths).
     // Invalidate lastAssistant cache only within the overwritten interval so failed resends never return stale answers.
     this.host.store.removeFtsEntries(id, ftsKeys)
