@@ -251,7 +251,7 @@ function createHostBackend(): PluginHostBackend {
   return {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: unused,
-    submitInput: unused,
+    deliverAgentReport: unused,
     createConversation: unused,
     listConversations: () => [],
     getConversation: unused,

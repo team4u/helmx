@@ -5,7 +5,9 @@
  */
 import {
   HelmxError,
+  isBuiltinNamespace,
   type ActionManifest,
+  type HelmxAgentReportOptions,
   type HelmxHostApi,
   type HelmxHostOpenTunnelPort,
   type MaybePromise,
@@ -88,6 +90,104 @@ function createControlledExecutionEnv(
  * and tracks in-flight calls in `PluginTaskTracker`. Optional backend function ports are produced by
  * `optionalPort` (late-bound, explicit 501); `nodeIpc` / `openTunnel` keep their bespoke 501 codes.
  */
+export interface NormalizedAgentReportOptions {
+  readonly requestId: string
+  readonly whenBusy: 'followUp' | 'steer'
+  readonly meta: {
+    readonly renderer: string
+    readonly [key: string]: unknown
+  }
+}
+
+/** Validates and normalizes `deliverAgentReport` options at both host and service boundaries. */
+export function normalizeAgentReportOptions(
+  conversationId: number,
+  text: string,
+  opts: HelmxAgentReportOptions,
+): NormalizedAgentReportOptions {
+  if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
+    throw new HelmxError(
+      'validation_error',
+      `invalid conversationId: ${String(conversationId)}`,
+      400,
+    )
+  }
+  if (typeof text !== 'string') {
+    throw new HelmxError('validation_error', 'deliverAgentReport text must be a string', 400)
+  }
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new HelmxError(
+      'validation_error',
+      'deliverAgentReport requires an options object',
+      400,
+    )
+  }
+  const raw = opts as unknown as Record<string, unknown>
+  if (raw.replaceFromEntryId !== undefined) {
+    throw new HelmxError(
+      'validation_error',
+      'deliverAgentReport does not support replaceFromEntryId',
+      400,
+    )
+  }
+  if (raw.attachments !== undefined) {
+    throw new HelmxError(
+      'validation_error',
+      'deliverAgentReport does not support attachments',
+      400,
+    )
+  }
+  if (raw.origin !== undefined) {
+    throw new HelmxError(
+      'validation_error',
+      'deliverAgentReport locks origin to agent and rejects caller-supplied origin',
+      400,
+    )
+  }
+  if (typeof raw.requestId !== 'string' || raw.requestId.trim().length === 0) {
+    throw new HelmxError(
+      'validation_error',
+      'deliverAgentReport requires a non-empty string requestId',
+      400,
+    )
+  }
+  let whenBusy: 'followUp' | 'steer' = 'followUp'
+  if (raw.whenBusy !== undefined) {
+    if (raw.whenBusy !== 'followUp' && raw.whenBusy !== 'steer') {
+      throw new HelmxError(
+        'validation_error',
+        "deliverAgentReport whenBusy only accepts 'followUp' or 'steer'",
+        400,
+      )
+    }
+    whenBusy = raw.whenBusy
+  }
+  const rawMeta = raw.meta
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+    throw new HelmxError(
+      'validation_error',
+      'deliverAgentReport requires a meta object',
+      400,
+    )
+  }
+  const metaRecord = rawMeta as Record<string, unknown>
+  if (typeof metaRecord.renderer !== 'string' || metaRecord.renderer.trim().length === 0) {
+    throw new HelmxError(
+      'validation_error',
+      'deliverAgentReport requires a non-empty string meta.renderer',
+      400,
+    )
+  }
+  return {
+    requestId: raw.requestId,
+    whenBusy,
+    meta: {
+      ...metaRecord,
+      renderer: metaRecord.renderer,
+    },
+  }
+}
+
 export function wrapHostApi(
   state: PluginState,
   epoch: number,
@@ -193,12 +293,19 @@ export function wrapHostApi(
     },
 
     // Conversation (guarded mutation ports stay kernel-enforced: unwired -> explicit 501, never a fallback)
-    submitInput: (id, text, opts) => {
-      guard('host.submitInput');
-      return deps.tracker.withTask(pluginId, 'host.submitInput', () =>
-        Promise.resolve(backend.submitInput(id, text, opts)),
-      );
-    },
+    deliverAgentReport: (id, text, opts) =>
+      tracked('host.deliverAgentReport', async () => {
+        if (!isBuiltinNamespace(pluginId)) {
+          throw new HelmxError(
+            'forbidden',
+            `Plugin ${pluginId} cannot call host.deliverAgentReport: restricted to builtin:* plugins`,
+            403,
+            { pluginId },
+          );
+        }
+        const normalized = normalizeAgentReportOptions(id, text, opts);
+        await backend.deliverAgentReport(id, text, normalized);
+      }),
     submitInputGuarded: optionalPort('submitInputGuarded', 'guarded input submission', conversationScope),
     createConversation: (init) => tracked('host.createConversation', () => backend.createConversation(init)),
     forkConversation: (id, opts) => tracked('host.forkConversation', () => backend.forkConversation(id, opts)),

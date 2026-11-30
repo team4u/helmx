@@ -347,7 +347,7 @@ function hostApiForPluginHost(): PluginHostBackend {
   return {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async () => summary(99, 'x'),
     listConversations: () => [...conversations.values()],
     getConversation: (id: number) => {

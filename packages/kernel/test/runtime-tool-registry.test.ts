@@ -4,11 +4,13 @@ import type { Extension } from '@earendil-works/pi-durable'
 import {
   ARTIFACT_READ_META_SCHEMA,
   ARTIFACT_REGISTER_META_SCHEMA,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
   TOOL_PRESENTATION_META_MAX_BYTES,
   TOOL_PRESENTATION_META_MAX_DEPTH,
   TOOL_PRESENTATION_META_MAX_NODES,
   type ActionManifest,
+  type ConversationActionGuardCapability,
   type JsonSchema,
   type PluginToolControl,
   type PluginToolResultEnvelope,
@@ -1984,5 +1986,185 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     assert.deepEqual(badFallbackMerged['diagnostics'], rawAbortResult.diagnostics)
     assert.equal(badFallbackMerged['details'], undefined)
     assert.deepEqual(badFallbackMerged['output'], [])
+  })
+
+  it('run_action invokes all CONVERSATION_ACTION_GUARD_CAPABILITY_ID providers with true idempotent and skips discover/describe', { timeout: 60_000 }, async () => {
+    const installed: Extension[] = []
+    const cap = new CapabilityRegistry()
+    const tracker = new PluginTaskTracker()
+    const getConv = (id: number) => ({
+      id,
+      title: 'test',
+      profileId: 'assistant',
+      tags: [],
+      cwd: '/mem/test',
+      model: 'faux/faux-1',
+      thinkingLevel: '',
+      status: 'idle' as const,
+      stateChangeSeq: 1,
+      completionSeq: 0,
+      unread: false,
+      pinned: false,
+      pendingAskCount: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    })
+    const execOpts = {
+      assertActive: () => {},
+      getConversation: getConv,
+      tracker,
+      isPluginRegistered: () => true,
+    }
+    cap.registerAction('demo', {
+      id: 'read',
+      description: 'idempotent read',
+      inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
+      outputSchema: { type: 'object' },
+      idempotent: true,
+      handler: async (input) => ({ read: input }),
+    })
+    cap.registerAction('demo', {
+      id: 'write',
+      description: 'mutating write',
+      inputSchema: { type: 'object', properties: { v: { type: 'string' } } },
+      outputSchema: { type: 'object' },
+      handler: async (input) => ({ wrote: input }),
+    })
+
+    const recorded: Array<{
+      conversationId: number
+      pluginId: string
+      actionId: string
+      idempotent: boolean
+      surface: string
+    }> = []
+    let invokeCount = 0
+
+    const guardProviders = [
+      {
+        pluginId: 'guard-audit',
+        impl: {
+          assertActionAllowed(input) {
+            recorded.push({ ...input })
+          },
+        } satisfies ConversationActionGuardCapability,
+      },
+      {
+        pluginId: 'guard-policy',
+        impl: {
+          assertActionAllowed(input) {
+            if (!input.idempotent) {
+              throw new HelmxError('plan_blocked', 'non-idempotent action blocked', 403)
+            }
+          },
+        } satisfies ConversationActionGuardCapability,
+      },
+    ]
+
+    let usePrepareAction = true
+    const fakeHost: PluginHostToolTarget = {
+      prepareAction: (p, a, input, ctx, caller) => {
+        if (!usePrepareAction) throw new Error('unexpected prepareAction call')
+        return cap.prepareAction(p, a, input, ctx ?? {}, { ...execOpts, ...(caller !== undefined ? { caller } : {}) })
+      },
+      invokeAction: async (p, a, input, ctx, caller) => {
+        invokeCount += 1
+        return cap.invokeAction(p, a, input, ctx ?? {}, { ...execOpts, ...(caller !== undefined ? { caller } : {}) })
+      },
+      executeTool: (name, input, ctx) => cap.executeTool(name, input, ctx, execOpts),
+      listTools: () => [],
+      listActions: () => cap.listActions(['demo']),
+      consumeCapability: <T,>(capabilityId: string) =>
+        (capabilityId === CONVERSATION_ACTION_GUARD_CAPABILITY_ID ? guardProviders : []) as unknown as ReadonlyArray<{
+          pluginId: string
+          impl: T
+        }>,
+    }
+
+    const artifacts = {
+      spill: async (_convId: number, _id: string, text: string) => ({ text }),
+      get: async () => ({} as never),
+      readContent: async () => '',
+      readBuffer: async () => new Uint8Array(),
+    }
+    const registryModule = new RuntimeToolRegistry({
+      registry: { install(ext) { installed.push(ext) } },
+      toolDeps: {
+        dataDir: '/mem/test',
+        defaultCwd: '/mem/test',
+        hubUrl: 'http://127.0.0.1:3202',
+        redact: (t) => t,
+        artifacts,
+      },
+      getPluginHost: () => fakeHost,
+      isArtifactAuthorized: () => true,
+      redact: (t) => t,
+      getConversation: (id) => ({
+        id,
+        title: 'test',
+        profileId: 'assistant',
+        tags: [],
+        cwd: '/mem/test',
+        model: 'faux/faux-1',
+        thinkingLevel: '',
+        status: 'idle',
+        stateChangeSeq: 1,
+        completionSeq: 0,
+        unread: false,
+        pinned: false,
+        pendingAskCount: 0,
+        createdAt: 0,
+        updatedAt: 0,
+      }),
+    })
+    registryModule.installKernelTools()
+    const runActionTool = installed[0]!.tools!.find((t) => t.name === 'run_action') as unknown as {
+      execute: (args: Record<string, unknown>, api: { conversationId: number }, ctx: { abortSignal?: AbortSignal }) => Promise<{
+        output: Array<{ type: 'text'; text: string }>
+        isError?: boolean
+      }>
+    }
+
+    // discover & describe never hit conversation action guard.
+    const disc = await runActionTool.execute({ discover: true }, { conversationId: 9 }, {})
+    assert.equal(disc.isError, undefined)
+    const desc = await runActionTool.execute({ actionId: 'demo.write', describe: true }, { conversationId: 9 }, {})
+    assert.equal(desc.isError, undefined)
+    assert.equal(recorded.length, 0)
+
+    // Idempotent read passes guard (from prepareAction) and invokes handler.
+    const readRes = await runActionTool.execute({ actionId: 'demo.read', input: { q: 'hi' } }, { conversationId: 9 }, {})
+    assert.equal(readRes.isError, undefined)
+    assert.equal(invokeCount, 1)
+    assert.deepEqual(recorded, [
+      { conversationId: 9, pluginId: 'demo', actionId: 'read', idempotent: true, surface: 'run_action' },
+    ])
+
+    // Non-idempotent write is blocked before invokeAction runs.
+    const writeRes = await runActionTool.execute({ actionId: 'demo.write', input: { v: 'mut' } }, { conversationId: 9 }, {})
+    assert.equal(writeRes.isError, true)
+    assert.ok(writeRes.output[0]!.text.includes('non-idempotent action blocked'))
+    assert.equal(invokeCount, 1)
+    assert.deepEqual(recorded.at(-1), {
+      conversationId: 9,
+      pluginId: 'demo',
+      actionId: 'write',
+      idempotent: false,
+      surface: 'run_action',
+    })
+
+    // Fallback when a host mock omits prepareAction: derives idempotent from listActions().
+    usePrepareAction = false
+    delete fakeHost.prepareAction
+    const fallbackRead = await runActionTool.execute({ actionId: 'demo.read', input: { q: 'fb' } }, { conversationId: 10 }, {})
+    assert.equal(fallbackRead.isError, undefined)
+    assert.equal(invokeCount, 2)
+    assert.deepEqual(recorded.at(-1), {
+      conversationId: 10,
+      pluginId: 'demo',
+      actionId: 'read',
+      idempotent: true,
+      surface: 'run_action',
+    })
   })
 })

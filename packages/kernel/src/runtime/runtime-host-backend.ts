@@ -64,8 +64,8 @@ function triggerBackend(runtime: RuntimeHostBackendSource): PluginHostTriggerBac
  */
 function conversationBackend(runtime: RuntimeHostBackendSource): PluginHostConversationBackend {
   return {
-    submitInput: async (id, text, opts) => {
-      await runtime.conversations.submitInput(id, text, opts)
+    deliverAgentReport: async (id, text, opts) => {
+      await runtime.conversations.deliverAgentReport(id, text, opts)
     },
     submitInputGuarded: async (id, text, opts, guard) => {
       await runtime.conversations.submitInputGuarded(id, text, opts, guard)

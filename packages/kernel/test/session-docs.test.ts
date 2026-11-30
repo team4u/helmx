@@ -56,7 +56,7 @@ function makeHostApi(options: { existing: Set<number> } = { existing: new Set([1
   const backend: PluginHostBackend = {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: async () => {},
-    submitInput: async () => {},
+    deliverAgentReport: async () => {},
     createConversation: async () => makeConversation(42),
     listConversations: () => [...options.existing].map((id) => makeConversation(id)),
     getConversation: (id) => {
