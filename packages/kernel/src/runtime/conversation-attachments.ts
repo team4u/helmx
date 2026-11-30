@@ -2,7 +2,9 @@
  * Conversation artifact authorization and attachment resolution / content assembly module.
  *
  * Responsibilities:
- * - Check conversation access authorization for artifacts (self or ancestor conversation chain, max depth 32 to prevent cycles);
+ * - Check conversation access authorization for artifacts:
+ *   - attachment mounting (`isArtifactAuthorized`): self or ancestor conversation chain (max depth 32 to prevent cycles);
+ *   - read-only inspection (`isArtifactReadable`): self, ancestor chain, or derived descendant chain (max depth 32);
  * - Resolve and validate attachment artifact IDs (existence, authorization, lightweight ref, metadata);
  * - Assemble model-visible attachment prompt block `[Attached Files]` (with node-independent CLI pull instructions);
  * - Assemble model-visible multimodal content when image attachments are present (plain text / text block + ImageContent base64).
@@ -44,17 +46,29 @@ interface ConversationAttachmentsHost {
 export class ConversationAttachments {
   constructor(private readonly host: ConversationAttachmentsHost) {}
 
-  /** Artifact authorization: current conversation or its ancestor chain (children can read parent artifacts); capped at 32 hops to avoid cycles. */
-  isArtifactAuthorized(conversationId: number, artifactConversationId: number): boolean {
-    if (conversationId === artifactConversationId) return true
-    let current: number | undefined = conversationId
+  private isAncestorOrSelf(childId: number, ancestorId: number): boolean {
+    if (childId === ancestorId) return true
+    let current: number | undefined = childId
     const seen = new Set<number>()
     for (let depth = 0; depth < 32 && current !== undefined && !seen.has(current); depth += 1) {
       seen.add(current)
-      if (current === artifactConversationId) return true
+      if (current === ancestorId) return true
       current = this.host.store.getConv(current)?.parentConversationId
     }
     return false
+  }
+
+  /** Artifact mount authorization: current conversation or its ancestor chain (children can mount parent artifacts); capped at 32 hops to avoid cycles. */
+  isArtifactAuthorized(conversationId: number, artifactConversationId: number): boolean {
+    return this.isAncestorOrSelf(conversationId, artifactConversationId)
+  }
+
+  /** Read-only artifact authorization: current conversation, its ancestor chain, or its derived descendant chain (parents can inspect child artifacts). */
+  isArtifactReadable(conversationId: number, artifactConversationId: number): boolean {
+    return (
+      this.isAncestorOrSelf(conversationId, artifactConversationId) ||
+      this.isAncestorOrSelf(artifactConversationId, conversationId)
+    )
   }
 
   /**
@@ -125,10 +139,10 @@ export class ConversationAttachments {
       }
       throw error
     })
-    if (!this.isArtifactAuthorized(conversationId, metadata.conversationId)) {
+    if (!this.isArtifactReadable(conversationId, metadata.conversationId)) {
       throw new HelmxError(
         'artifact_forbidden',
-        `artifact ${artifactId} does not belong to conversation ${conversationId} or its ancestor chain; refusing unauthorized read`,
+        `artifact ${artifactId} does not belong to conversation ${conversationId}, its ancestor chain, or its descendant chain; refusing unauthorized read`,
         403,
         { conversationId, artifactId, artifactConversationId: metadata.conversationId },
       )

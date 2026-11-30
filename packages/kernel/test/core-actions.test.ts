@@ -1782,7 +1782,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(actionNulSearch.status, 400)
       assert.equal(actionNulSearch.code, 'validation_error')
 
-      // 5. core:conversations.get supports turns (1..50) and enforces limit + turns mutual exclusion in its JSON Schema and HTTP boundary.
+      // 5. core:conversations.get supports turns (1..50), view ('full' | 'compact'), and enforces limit + turns mutual exclusion in its JSON Schema and HTTP boundary.
       const getManifest = kernel.plugins
         .listActions()
         .find((m) => m.pluginId === 'core:conversations' && m.id === 'get')
@@ -1791,8 +1791,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       validateOrThrow(getManifest.inputSchema, { conversationId: 1 }, 'core:conversations.get')
       validateOrThrow(getManifest.inputSchema, { conversationId: 1, limit: 10 }, 'core:conversations.get')
       validateOrThrow(getManifest.inputSchema, { conversationId: 1, turns: 2 }, 'core:conversations.get')
+      validateOrThrow(getManifest.inputSchema, { conversationId: 1, limit: 10, view: 'compact' }, 'core:conversations.get')
       assert.throws(
         () => validateOrThrow(getManifest.inputSchema, { conversationId: 1, limit: 10, turns: 2 }, 'core:conversations.get'),
+        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+      )
+      assert.throws(
+        () => validateOrThrow(getManifest.inputSchema, { conversationId: 1, view: 'raw' }, 'core:conversations.get'),
         (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
       )
 
@@ -1801,6 +1806,20 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         turns: 2,
       })
       assert.equal(getByTurns.status, 200)
+      const getCompact = await postCoreAction(kernel, 'conversations', 'get', {
+        conversationId: 1,
+        limit: 10,
+        view: 'compact',
+      })
+      assert.equal(getCompact.status, 200)
+      const httpCompact = await apiCall(kernel, 'GET', '/api/conversations/1?limit=10&view=compact')
+      assert.equal(httpCompact.status, 200)
+      const getBadView = await postCoreAction(kernel, 'conversations', 'get', {
+        conversationId: 1,
+        view: 'bogus',
+      })
+      assert.equal(getBadView.status, 400)
+      assert.equal(getBadView.code, 'validation_error')
       const getConflict = await postCoreAction(kernel, 'conversations', 'get', {
         conversationId: 1,
         limit: 10,
@@ -1808,6 +1827,28 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       })
       assert.equal(getConflict.status, 400)
       assert.equal(getConflict.code, 'validation_error')
+
+      // 6. core:conversations.artifacts_list enumerates artifact metadata cleanly (also accessible from helmx-owned recall).
+      const art = await kernel.services.artifacts.writeUploaded(1, {
+        name: 'timeline-note.txt',
+        bytes: Buffer.from('hello artifact', 'utf8'),
+        mimeType: 'text/plain',
+      })
+      const artListAction = await postCoreAction(kernel, 'conversations', 'artifacts_list', { conversationId: 1 })
+      const artListHttp = await apiCall(kernel, 'GET', '/api/conversations/1/artifacts')
+      assert.equal(artListAction.status, 200)
+      assert.equal(artListHttp.status, 200)
+      assert.deepEqual(artListAction.body, artListHttp.body)
+      assert.ok((artListAction.body as Array<{ id: string }>).some((item) => item.id === art.id))
+      const helmxSession = await kernel.conversations.createConversation({ title: 'watchdog-recall', ownedBy: 'helmx' })
+      const recallArts = await kernel.plugins.invokeAction(
+        'core:conversations',
+        'artifacts_list',
+        { conversationId: 1 },
+        { conversationId: helmxSession.id },
+        { surface: 'run_action' },
+      )
+      assert.ok((recallArts as Array<{ id: string }>).some((item) => item.id === art.id))
     } finally {
       await kernel.close()
     }
@@ -1819,7 +1860,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       const manifests = kernel.plugins.listActions().filter((m) => m.pluginId === 'core:conversations')
       assert.deepEqual(
         manifests.map((m) => m.id),
-        ['search', 'list', 'get', 'entry', 'create', 'update', 'send', 'continue', 'withdraw', 'abort', 'reset', 'compact', 'fork', 'delete'],
+        ['search', 'list', 'get', 'entry', 'create', 'update', 'send', 'continue', 'withdraw', 'abort', 'reset', 'compact', 'fork', 'delete', 'artifacts_list'],
       )
 
       const safePositiveInt: JsonSchema = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }

@@ -501,7 +501,7 @@ export function assembleRuntimeServices(
     toolDeps,
     getPluginHost: () => runtime.plugins,
     isArtifactAuthorized: (convId, artifactConvId) =>
-      conversations.isArtifactAuthorized(convId, artifactConvId),
+      conversations.isArtifactReadable(convId, artifactConvId),
     redact: (t) => options.stashService.redact(t),
     getConversation: (id) => conversations.getConversation(id),
     asks,

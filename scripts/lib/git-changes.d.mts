@@ -1,7 +1,7 @@
 export declare class GitChangeError extends Error {}
 
 export interface BaselineInfo {
-  kind: 'explicit' | 'upstream' | 'origin-head' | 'none'
+  kind: 'explicit' | 'upstream' | 'local-default' | 'origin-head' | 'none'
   ref: string | null
   mergeBase: string | null
 }

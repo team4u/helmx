@@ -38,7 +38,11 @@ import {
   planCheckCommands,
   testFilesOfPackage,
 } from './lib/workspace-meta.mjs';
-import { resolvePackageManagerInvoke, runSequentially } from './lib/spawn-checked.mjs';
+import {
+  formatDurationMs,
+  resolvePackageManagerInvoke,
+  runSequentiallyDetailed,
+} from './lib/spawn-checked.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -88,7 +92,7 @@ try {
 }
 
 const pkgs = loadWorkspacePackages(repoRoot);
-const { affected, fullTier, outside } = computeAffectedPackages(
+const { affected, fullTier, outside, cssOnly } = computeAffectedPackages(
   changes.files.map((f) => f.path),
   pkgs,
 );
@@ -96,13 +100,17 @@ const affectedDirs = [...affected].sort();
 const testFiles = affectedDirs.flatMap((p) => testFilesOfPackage(repoRoot, p));
 
 // ---- Reporting (--list and real runs share the same selection description for review) ----
-const kindLabel = { explicit: 'explicit --base', upstream: 'branch upstream', 'origin-head': 'origin/HEAD' };
+const kindLabel = {
+  explicit: 'explicit --base',
+  upstream: 'branch upstream',
+  'local-default': 'local default branch',
+  'origin-head': 'origin/HEAD',
+};
 const ahead = commitsAhead(repoRoot, changes.baseline.mergeBase);
-console.error(
-  // Keep the baseline label stable for CLI diagnostics.
-  `[check-changed] baseline: ${kindLabel[changes.baseline.kind]} ${changes.baseline.ref}` +
-    ` (merge-base ${shortRev(repoRoot, changes.baseline.mergeBase)}, HEAD is ${ahead} commits ahead)`,
-);
+const baselineSummary =
+  `${kindLabel[changes.baseline.kind]} ${changes.baseline.ref}` +
+  ` (merge-base ${shortRev(repoRoot, changes.baseline.mergeBase)}, HEAD is ${ahead} commits ahead)`;
+console.error(`[check-changed] baseline: ${baselineSummary}`);
 console.error(
   `[check-changed] changed files: ${changes.files.length}` +
     ` (committed ${changes.files.filter((f) => f.origin.includes('committed')).length}` +
@@ -118,12 +126,14 @@ if (outside.length > 0) {
 }
 
 const tierOf = (dir) => PACKAGE_TIERS[dir] ?? 'un-tiered';
+const affectedSummary =
+  (affectedDirs.length > 0
+    ? affectedDirs.map((d) => `${d}(${tierOf(d)})`).join(', ')
+    : 'none') +
+  (fullTier ? '' : `; test files: ${testFiles.length}`) +
+  (cssOnly ? ' [css-only: tsc skipped]' : '');
 console.error(
-  `[check-changed] affected packages${fullTier ? ' (root-level trigger -> all tiers)' : ''}: ` +
-    (affectedDirs.length > 0
-      ? affectedDirs.map((d) => `${d}(${tierOf(d)})`).join(', ')
-      : 'none') +
-    (fullTier ? '' : `; test files: ${testFiles.length}`),
+  `[check-changed] affected packages${fullTier ? ' (root-level trigger -> all tiers)' : ''}: ${affectedSummary}`,
 );
 
 const commands = planCheckCommands({
@@ -132,13 +142,24 @@ const commands = planCheckCommands({
   pm: resolvePackageManagerInvoke(),
   execPath: process.execPath,
   repoRoot,
+  cssOnly,
 });
+
+/** Render a command preview compactly so long `--files` lists do not flood output headers. */
+function formatCommandPreview(c) {
+  const filesIdx = c.args.indexOf('--files');
+  if (filesIdx === -1) return `${c.cmd} ${c.args.join(' ')}`;
+  const fileArgs = c.args.slice(filesIdx + 1);
+  if (fileArgs.length <= 6) return `${c.cmd} ${c.args.join(' ')}`;
+  const head = c.args.slice(0, filesIdx + 1).join(' ');
+  return `${c.cmd} ${head} <${fileArgs.length} files: ${fileArgs.slice(0, 2).join(', ')}, ...>`;
+}
 
 console.error('[check-changed] Commands to run:');
 if (commands.length === 0) {
   console.error('  (nothing — no package files changed; typecheck and tests both skipped)');
 } else {
-  for (const c of commands) console.error(`  ${c.cmd} ${c.args.join(' ')}`);
+  for (const c of commands) console.error(`  ${formatCommandPreview(c)}`);
 }
 
 if (args.list) {
@@ -150,10 +171,21 @@ if (commands.length === 0) {
   process.exit(0);
 }
 
-const code = await runSequentially(commands, { cwd: repoRoot });
-console.error(
-  code === 0
-    ? '[check-changed] fast gate passed (supplementary feedback: before merging you must still run the AGENTS §5 tiers and test:all)'
-    : `[check-changed] fast gate failed, exit code ${code}`,
+const result = await runSequentiallyDetailed(commands, { cwd: repoRoot });
+const stageParts = result.stages.map((s) =>
+  s.code === 0
+    ? `✓ ${s.label} (${formatDurationMs(s.durationMs)})`
+    : `✗ ${s.label} (${formatDurationMs(s.durationMs)}, exit ${s.code})`,
 );
-process.exit(code);
+const skippedCount = commands.length - result.stages.length;
+if (skippedCount > 0) stageParts.push(`(${skippedCount} skipped)`);
+console.error(`\n[check-changed] Summary (total ${formatDurationMs(result.totalMs)}):`);
+console.error(`  baseline: ${baselineSummary}`);
+console.error(`  affected: ${changes.files.length} changed file(s) -> ${affectedSummary}`);
+console.error(`  stages:   ${stageParts.join(' · ')}`);
+console.error(
+  result.code === 0
+    ? '[check-changed] fast gate passed (supplementary feedback: before merging you must still run the AGENTS §5 tiers and test:all)'
+    : `[check-changed] fast gate failed, exit code ${result.code}`,
+);
+process.exit(result.code);

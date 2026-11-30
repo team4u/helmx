@@ -216,7 +216,6 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
   const expectedNonActionKeys = new Set([
     'nodes.issue',
     'conversations.bulk_delete',
-    'conversations.artifacts_list',
     'providers.list',
     'providers.set',
     'credentials.list',

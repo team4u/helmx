@@ -272,17 +272,32 @@ export const ARTIFACT_REGISTER_META_SCHEMA: JsonSchema = {
   additionalProperties: false,
 }
 
-/** Presentation metadata schema for built-in `read_artifact` tool (omits chunk text already in model output). */
+/** Presentation metadata schema for built-in `read_artifact` tool (pagination slice or bounded literal search summary). */
 export const ARTIFACT_READ_META_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    id: { type: 'string', minLength: 1 },
-    offset: nonNegativeInt,
-    nextOffset: nonNegativeInt,
-    bytes: nonNegativeInt,
-  },
-  required: ['id', 'offset', 'bytes'],
-  additionalProperties: false,
+  oneOf: [
+    {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 1 },
+        offset: nonNegativeInt,
+        nextOffset: nonNegativeInt,
+        bytes: nonNegativeInt,
+      },
+      required: ['id', 'offset', 'bytes'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 1 },
+        query: { type: 'string', minLength: 1 },
+        matchCount: nonNegativeInt,
+        truncatedMatches: { type: 'boolean' },
+      },
+      required: ['id', 'query', 'matchCount'],
+      additionalProperties: false,
+    },
+  ],
 }
 
 /** Presentation metadata schema for built-in `ask_user` tool (summary of posed questions and human answers). */

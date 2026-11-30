@@ -111,10 +111,11 @@ function dispatchConversationJsonRoutes(
       kernel.conversations.deleteConversations(input.ids as number[]),
 
     'conversations.get': (input) => {
-      const opts: { limit?: number; turns?: number; cursor?: string } = {}
+      const opts: { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' } = {}
       if (input.limit !== undefined) opts.limit = input.limit as number
       if (input.turns !== undefined) opts.turns = input.turns as number
       if (input.cursor !== undefined) opts.cursor = input.cursor as string
+      if (input.view !== undefined) opts.view = input.view as 'full' | 'compact'
       return kernel.conversations.getConversationDetail(input.conversationId as number, opts)
     },
 

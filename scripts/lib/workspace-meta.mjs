@@ -34,10 +34,10 @@ export const FULL_TIER_TRIGGERS = new Set([
 ]);
 
 /**
- * @typedef {{ name: string, dir: string, workspaceDeps: string[] }} WorkspacePackage
+ * @typedef {{ name: string, dir: string, workspaceDeps: string[], prodDeps?: string[], devDeps?: string[] }} WorkspacePackage
  */
 
-/** Read every package under packages/ and its @helmx/* workspace dependency edges. */
+/** Read every package under packages/ and its @helmx/* workspace dependency edges (separating prod vs dev). */
 export function loadWorkspacePackages(repoRoot) {
   const packagesDir = path.join(repoRoot, 'packages');
   let entries;
@@ -55,43 +55,58 @@ export function loadWorkspacePackages(repoRoot) {
     } catch {
       continue;
     }
-    const deps = new Set([
-      ...Object.keys(pkg.dependencies ?? {}),
-      ...Object.keys(pkg.devDependencies ?? {}),
-    ]);
-    const workspaceDeps = [...deps].filter((d) => d.startsWith('@helmx/'));
-    pkgs.push({ name: pkg.name ?? e.name, dir: e.name, workspaceDeps });
+    const prodDeps = Object.keys(pkg.dependencies ?? {}).filter((d) => d.startsWith('@helmx/'));
+    const prodSet = new Set(prodDeps);
+    const devDeps = Object.keys(pkg.devDependencies ?? {}).filter((d) => d.startsWith('@helmx/') && !prodSet.has(d));
+    const workspaceDeps = [...prodDeps, ...devDeps];
+    pkgs.push({ name: pkg.name ?? e.name, dir: e.name, workspaceDeps, prodDeps, devDeps });
   }
   pkgs.sort((a, b) => a.dir.localeCompare(b.dir));
   return pkgs;
 }
 
 /**
- * Reverse closure: the seed package itself + every package that (transitively) depends on
- * the seed. Dependency edges resolve package names to directories.
+ * Reverse closure: transitive over production `dependencies`, plus 1-hop `devDependencies`
+ * consumers of any package in that production closure.
+ *
+ * Why devDependencies do not propagate transitively: a package's runtime surface never
+ * re-exports its devDependencies (for example `@helmx/plugins` only keeps `@helmx/ui` in
+ * devDependencies for precompiled browser clients/tests, so `@helmx/hub` depending on
+ * `@helmx/plugins` is unaffected by `@helmx/ui` changes).
  * @param {string[]} seedDirs
  * @param {WorkspacePackage[]} pkgs
  * @returns {Set<string>} set of package directories
  */
 export function reverseClosure(seedDirs, pkgs) {
   const byName = new Map(pkgs.map((p) => [p.name, p.dir]));
-  // dependents: dir -> list of dirs depending on it (edges point pkg -> dep, so reversing
-  // answers who uses dep).
-  const dependents = new Map(pkgs.map((p) => [p.dir, []]));
+  const prodDependents = new Map(pkgs.map((p) => [p.dir, []]));
+  const devDependents = new Map(pkgs.map((p) => [p.dir, []]));
   for (const p of pkgs) {
-    for (const depName of p.workspaceDeps) {
+    const prodList = p.prodDeps ?? p.workspaceDeps;
+    const devList = p.devDeps ?? [];
+    for (const depName of prodList) {
       const depDir = byName.get(depName);
-      if (depDir && depDir !== p.dir) dependents.get(depDir)?.push(p.dir);
+      if (depDir && depDir !== p.dir) prodDependents.get(depDir)?.push(p.dir);
+    }
+    for (const depName of devList) {
+      const depDir = byName.get(depName);
+      if (depDir && depDir !== p.dir) devDependents.get(depDir)?.push(p.dir);
     }
   }
-  const affected = new Set();
+  const prodAffected = new Set();
   const queue = [...seedDirs];
   while (queue.length > 0) {
     const cur = queue.pop();
-    if (affected.has(cur)) continue;
-    affected.add(cur);
-    for (const d of dependents.get(cur) ?? []) {
-      if (!affected.has(d)) queue.push(d);
+    if (prodAffected.has(cur)) continue;
+    prodAffected.add(cur);
+    for (const d of prodDependents.get(cur) ?? []) {
+      if (!prodAffected.has(d)) queue.push(d);
+    }
+  }
+  const affected = new Set(prodAffected);
+  for (const dir of prodAffected) {
+    for (const d of devDependents.get(dir) ?? []) {
+      affected.add(d);
     }
   }
   return affected;
@@ -121,7 +136,7 @@ export function classifyChange(file) {
  * Compute the affected test packages.
  * @param {string[]} files repo-root-relative changed file list
  * @param {WorkspacePackage[]} pkgs
- * @returns {{ affected: Set<string>, fullTier: boolean, outside: string[] }}
+ * @returns {{ affected: Set<string>, fullTier: boolean, outside: string[], cssOnly: boolean }}
  */
 export function computeAffectedPackages(files, pkgs) {
   const allDirs = new Set(pkgs.map((p) => p.dir));
@@ -129,6 +144,7 @@ export function computeAffectedPackages(files, pkgs) {
   const testOnly = new Set();
   const source = new Set();
   const outside = [];
+  let hasNonCssSource = false;
   for (const f of files) {
     const c = classifyChange(f);
     if (c.kind === 'root-trigger') {
@@ -136,8 +152,12 @@ export function computeAffectedPackages(files, pkgs) {
     } else if (c.kind === 'outside') {
       outside.push(f);
     } else if (c.pkg && allDirs.has(c.pkg)) {
-      if (c.kind === 'test') testOnly.add(c.pkg);
-      else source.add(c.pkg);
+      if (c.kind === 'test') {
+        testOnly.add(c.pkg);
+      } else {
+        source.add(c.pkg);
+        if (!f.endsWith('.css')) hasNonCssSource = true;
+      }
     } else if (c.pkg) {
       // An unregistered directory under packages/: conservatively folding it into source
       // would get filtered out by allDirs in the closure; escalate straight to all tiers as
@@ -145,10 +165,13 @@ export function computeAffectedPackages(files, pkgs) {
       fullTier = true;
     }
   }
-  if (fullTier) return { affected: new Set(allDirs), fullTier: true, outside: outside.sort() };
+  if (fullTier) return { affected: new Set(allDirs), fullTier: true, outside: outside.sort(), cssOnly: false };
   const affected = reverseClosure([...source], pkgs);
   for (const p of testOnly) affected.add(p);
-  return { affected, fullTier: false, outside: outside.sort() };
+  // Pure CSS edits (no TS/JS/config/test files changed) never affect TypeScript compilation,
+  // while CSS :hover hygiene, Vite web build, and affected tests still run.
+  const cssOnly = source.size > 0 && testOnly.size === 0 && !hasNonCssSource;
+  return { affected, fullTier: false, outside: outside.sort(), cssOnly };
 }
 
 /**
@@ -181,17 +204,18 @@ export function testFilesOfPackage(repoRoot, pkgDir) {
 /**
  * Fast-gate command plan (a pure function shared by CLI execution and --list review):
  *   0. any test files -> node scripts/check-test-hygiene.mjs --files <files...> (static
- *      hygiene check, before typecheck);
- *   1. any affected package -> pnpm typecheck (builds protocol/env-io/node/plugin-build/
- *      kernel/plugins/hub first; a type/runtime prerequisite of the tests);
- *   2. when test files exist and cli/web/payload are affected -> build @helmx/cli and/or
- *      @helmx/web (not built by pnpm typecheck, required by CLI/Web/payload tests);
+ *      hygiene check, incl. CSS :hover gate, before typecheck);
+ *   1. any affected package (unless pure `.css`-only edits) -> pnpm typecheck (builds
+ *      protocol/env-io/node/plugin-build/kernel/plugins/hub first; a type/runtime prerequisite);
+ *   2. when test files exist and cli/web/payload are affected -> build @helmx/cli (via pnpm)
+ *      and/or @helmx/web (invoking build-web.mjs directly to skip pnpm wrapper overhead while
+ *      reusing its SHA-256 fingerprint cache);
  *   3. any test files -> node scripts/test-suites.mjs --files <files...> (reusing the 4-pool
  *      concurrent scheduler, worker budget, cross-platform timeouts, and process-tree cleanup).
- * @param {{ affectedDirs: string[], testFiles: string[], pm: { cmd: string, args: string[] }, execPath: string, repoRoot: string }} input
+ * @param {{ affectedDirs: string[], testFiles: string[], pm: { cmd: string, args: string[] }, execPath: string, repoRoot: string, cssOnly?: boolean }} input
  * @returns {Array<{ cmd: string, args: string[], label: string }>}
  */
-export function planCheckCommands({ affectedDirs, testFiles, pm, execPath, repoRoot }) {
+export function planCheckCommands({ affectedDirs, testFiles, pm, execPath, repoRoot, cssOnly = false }) {
   const commands = [];
   if (testFiles.length > 0) {
     commands.push({
@@ -200,7 +224,7 @@ export function planCheckCommands({ affectedDirs, testFiles, pm, execPath, repoR
       label: `check-hygiene (${testFiles.length} affected test file(s))`,
     });
   }
-  if (affectedDirs.length > 0) {
+  if (affectedDirs.length > 0 && !cssOnly) {
     commands.push({
       cmd: pm.cmd,
       args: [...pm.args, 'typecheck'],
@@ -210,16 +234,18 @@ export function planCheckCommands({ affectedDirs, testFiles, pm, execPath, repoR
   if (testFiles.length > 0) {
     const needsCli = affectedDirs.includes('cli') || affectedDirs.includes('payload');
     const needsWeb = affectedDirs.includes('web') || affectedDirs.includes('payload');
-    if (needsCli || needsWeb) {
-      const filters = [
-        ...(needsCli ? ['--filter', '@helmx/cli'] : []),
-        ...(needsWeb ? ['--filter', '@helmx/web'] : []),
-      ];
-      const targets = [...(needsCli ? ['cli'] : []), ...(needsWeb ? ['web'] : [])].join('+');
+    if (needsCli) {
       commands.push({
         cmd: pm.cmd,
-        args: [...pm.args, ...filters, 'run', 'build'],
-        label: `pnpm build (${targets})`,
+        args: [...pm.args, '--filter', '@helmx/cli', 'run', 'build'],
+        label: 'pnpm build (cli)',
+      });
+    }
+    if (needsWeb) {
+      commands.push({
+        cmd: execPath,
+        args: [path.join(repoRoot, 'packages', 'web', 'scripts', 'build-web.mjs')],
+        label: 'build-web',
       });
     }
     commands.push({

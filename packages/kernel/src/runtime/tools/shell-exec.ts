@@ -26,7 +26,7 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { int, obj, opt, str } from '@earendil-works/pi-schema'
 import { createLocalExecutionEnv } from '../../env/local-host-env.js'
 import { redactJsonValue } from '../../redact.js'
-import { MAX_ARTIFACT_BYTES } from '../../services/artifacts.js'
+import { MAX_ARTIFACT_BYTES, formatArtifactSpillMarker } from '../../services/artifacts.js'
 import { SecretStash } from '../../services/secret-stash.js'
 import { invalidPathText, normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
@@ -397,11 +397,11 @@ async function persistShellSpillToArtifact(
     : ''
   if (deps.artifacts.writeSpillArtifact !== undefined) {
     const meta = await deps.artifacts.writeSpillArtifact(conversationId, callId, redactedFull)
-    return `${capNote}\n[Artifact] id=${meta.id} path=${meta.path} (call tool read_artifact to get full text)`
+    return `${capNote}\n${formatArtifactSpillMarker(meta)}`
   }
   const spill = await deps.artifacts.spill(conversationId, callId, redactedFull)
   if (spill.artifact !== undefined) {
-    return `${capNote}\n[Artifact] id=${spill.artifact.id} path=${spill.artifact.path} (call tool read_artifact to get full text)`
+    return `${capNote}\n${formatArtifactSpillMarker(spill.artifact)}`
   }
   return capNote
 }

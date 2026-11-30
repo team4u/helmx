@@ -725,6 +725,131 @@ describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () 
     assert.equal(errOob.isError, true)
     assert.equal(errOob.details, undefined)
   })
+
+  it('read_artifact: defaults to 16 KiB pages (max 32 KiB), declares outputLimits, includes metadata, rejects binary, and supports literal query search with byteOffset jump', { timeout: 60_000 }, async () => {
+    const dir = join(rootDir, 'ra-enhanced')
+    const deps = await makeRealDeps(dir)
+    const tool = createReadArtifactTool(deps, (conv, owner) => conv === owner)
+
+    // 1. Declares explicit outputLimits above max page/search budget so SDK never slices off [nextOffset=...].
+    assert.ok((tool.outputLimits?.maxBytes ?? 0) >= 40 * 1024)
+    assert.ok((tool.outputLimits?.maxLines ?? 0) >= 10_000)
+
+    // 2. Default page size is 16 KiB (40 KiB -> 3 pages: 16K + 16K + 8K) and structuredOutput carries metadata.
+    const bigLines = Array.from({ length: 1000 }, (_, i) => `line-${String(i + 1).padStart(4, '0')}: ${'x'.repeat(30)}`).join('\n')
+    const { artifact } = await deps.artifacts.spill(1, 'call-16k', bigLines)
+    assert.ok(artifact)
+    const p1 = await tool.execute({ id: artifact!.id }, makeApi(dir, 1), BACKGROUND_CONTEXT)
+    assert.equal(!!p1.isError, false)
+    const s1 = p1.structuredOutput as Record<string, unknown>
+    assert.equal(s1['conversationId'], 1)
+    assert.equal(s1['name'], artifact!.name)
+    assert.equal(s1['mimeType'], 'text/plain')
+    assert.equal(s1['size'], artifact!.size)
+    assert.equal(s1['nextOffset'], 16 * 1024)
+    assert.equal(Buffer.byteLength(s1['chunk'] as string, 'utf8'), 16 * 1024)
+
+    // 32 KiB limit works in a single call.
+    const p32k = await tool.execute({ id: artifact!.id, limit: 32 * 1024 }, makeApi(dir, 1), BACKGROUND_CONTEXT)
+    assert.equal(!!p32k.isError, false)
+    assert.equal((p32k.structuredOutput as { nextOffset?: number }).nextOffset, 32 * 1024)
+
+    // 3. Binary rejection (explicit image/png and octet-stream with NUL bytes).
+    const pngArt = await deps.artifacts.writeUploaded!(1, {
+      name: 'shot.png',
+      bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]),
+      mimeType: 'image/png',
+    })
+    const binRead = await tool.execute({ id: pngArt.id }, makeApi(dir, 1), BACKGROUND_CONTEXT)
+    assert.equal(binRead.isError, true)
+    assert.ok((binRead.output as Array<{ text: string }>)[0]!.text.includes('artifact_not_text'))
+    assert.ok((binRead.output as Array<{ text: string }>)[0]!.text.includes(`helmx artifacts get ${pngArt.id}`))
+
+    const octetArt = await deps.artifacts.writeUploaded!(1, {
+      name: 'blob.bin',
+      bytes: Buffer.from([0x01, 0x02, 0x00, 0xff, 0xfe]),
+      mimeType: 'application/octet-stream',
+    })
+    const octetRead = await tool.execute({ id: octetArt.id }, makeApi(dir, 1), BACKGROUND_CONTEXT)
+    assert.equal(octetRead.isError, true)
+    assert.ok((octetRead.output as Array<{ text: string }>)[0]!.text.includes('artifact_not_text'))
+
+    // 4. Literal substring query search (no ReDoS, contextLines, ignoreCase, maxMatches boundary, byteOffset jump).
+    const logBody = [
+      'alpha-one',
+      'ctx-before',
+      'NEEDLE_TARGET (a+)+$ 中文',
+      'ctx-after-1',
+      'ctx-after-2',
+      'middle-line',
+      'second needle_target line',
+      'third needle_target line',
+    ].join('\n')
+    const logArt = await deps.artifacts.writeUploaded!(1, {
+      name: 'run.log',
+      bytes: Buffer.from(logBody, 'utf8'),
+      mimeType: 'text/plain',
+    })
+
+    // Mutual exclusion with offset and non-empty query guard.
+    const conflict = await tool.execute({ id: logArt.id, offset: 0, query: 'NEEDLE' }, makeApi(dir, 1), BACKGROUND_CONTEXT)
+    assert.equal(conflict.isError, true)
+    assert.ok((conflict.output as Array<{ text: string }>)[0]!.text.includes('invalid_arguments'))
+
+    const emptyQ = await tool.execute({ id: logArt.id, query: '' }, makeApi(dir, 1), BACKGROUND_CONTEXT)
+    assert.equal(emptyQ.isError, true)
+
+    // Literal metacharacter match + contextLines=1 + exact byteOffset jump.
+    const literalRes = await tool.execute(
+      { id: logArt.id, query: '(a+)+$', contextLines: 1 },
+      makeApi(dir, 1),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(!!literalRes.isError, false)
+    const litMeta = assertBoundedPresentationMeta(literalRes.details, { schema: ARTIFACT_READ_META_SCHEMA })
+    assert.deepEqual(litMeta, { id: logArt.id, query: '(a+)+$', matchCount: 1 })
+    const litOut = literalRes.structuredOutput as {
+      matchCount: number
+      truncatedMatches: boolean
+      matches: Array<{ line: number; byteOffset: number; excerpt: string }>
+    }
+    assert.equal(litOut.matchCount, 1)
+    assert.equal(litOut.truncatedMatches, false)
+    assert.equal(litOut.matches[0]!.line, 3)
+    assert.ok(litOut.matches[0]!.excerpt.includes('2: ctx-before'))
+    assert.ok(litOut.matches[0]!.excerpt.includes('3: NEEDLE_TARGET (a+)+$ 中文'))
+    assert.ok(litOut.matches[0]!.excerpt.includes('4: ctx-after-1'))
+
+    // Jump straight to match byteOffset using pagination mode.
+    const jumped = await tool.execute(
+      { id: logArt.id, offset: litOut.matches[0]!.byteOffset, limit: 64 },
+      makeApi(dir, 1),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(!!jumped.isError, false)
+    assert.ok(((jumped.structuredOutput as { chunk: string }).chunk).startsWith('NEEDLE_TARGET (a+)+$ 中文'))
+
+    // ignoreCase + exact maxMatches (not truncated when count == maxMatches; truncated when count > maxMatches).
+    const exactCap = await tool.execute(
+      { id: logArt.id, query: 'needle_target', ignoreCase: true, maxMatches: 3, contextLines: 0 },
+      makeApi(dir, 1),
+      BACKGROUND_CONTEXT,
+    )
+    const exactStruct = exactCap.structuredOutput as { matchCount: number; truncatedMatches: boolean }
+    assert.equal(exactStruct.matchCount, 3)
+    assert.equal(exactStruct.truncatedMatches, false)
+
+    const overCap = await tool.execute(
+      { id: logArt.id, query: 'needle_target', ignoreCase: true, maxMatches: 2, contextLines: 0 },
+      makeApi(dir, 1),
+      BACKGROUND_CONTEXT,
+    )
+    const overStruct = overCap.structuredOutput as { matchCount: number; truncatedMatches: boolean }
+    assert.equal(overStruct.matchCount, 2)
+    assert.equal(overStruct.truncatedMatches, true)
+    const overMeta = assertBoundedPresentationMeta(overCap.details, { schema: ARTIFACT_READ_META_SCHEMA })
+    assert.deepEqual(overMeta, { id: logArt.id, query: 'needle_target', matchCount: 2, truncatedMatches: true })
+  })
 })
 
 describe('bash tool (SDK execute direct tune, real service dependency)', { timeout: 60_000 }, () => {

@@ -41,11 +41,11 @@ Follow a progressive funnel so you retrieve exact evidence without flooding cont
    - Enumerates conversations when you need to find recent threads by role, status (\`working | blocked | done | idle | error\`), tag, ownership, or parent conversation.
    - Mirrors \`GET /api/conversations\` defaults (top-level human conversations unless \`all\`, \`parentConversationId\`, \`tag\`, or \`ownedBy\` is specified).
 3. **Inspect conversation timeline (\`core:conversations.get\`)**
-   - Input: \`{ conversationId, limit?, turns?, cursor? }\`
-   - Fetches conversation metadata plus paginated recent timeline entries (\`limit\` \`1..500\` or turn-aligned \`turns\` \`1..50\`, mutually exclusive; pass the returned opaque \`nextCursor\` as \`cursor\` to walk older history). Long plain-text tool outputs may be head/tail truncated in detail pages.
-4. **Read full hit entry (\`core:conversations.entry\`)**
-   - Input: \`{ conversationId, entryId }\`
-   - Fetches the complete, untruncated content of a specific timeline entry returned by \`search\` or \`get\`.
+   - Input: \`{ conversationId, limit?, turns?, cursor?, view? }\`
+   - Fetches conversation metadata plus paginated recent timeline entries (\`limit\` \`1..500\` or turn-aligned \`turns\` \`1..50\`, mutually exclusive; pass the returned opaque \`nextCursor\` as \`cursor\` to walk older history). Set \`view: "compact"\` when scanning tool calls, \`durationMs\`, timestamps, or \`[Artifact] id=...\` markers across many entries to avoid output spills; omit or use \`"full"\` for standard detail pages.
+4. **Read full hit entry (\`core:conversations.entry\`) & list artifacts (\`core:conversations.artifacts_list\`)**
+   - \`core:conversations.entry\`: \`{ conversationId, entryId }\` — fetches the complete, untruncated content of a specific timeline entry returned by \`search\` or \`get\`.
+   - \`core:conversations.artifacts_list\`: \`{ conversationId }\` — lists artifact metadata (\`id\`, \`kind\`, \`name\`, \`mimeType\`, \`size\`, \`createdAt\`) for the conversation. To inspect or download an artifact, always use its \`id\` with \`read_artifact\` (paginate/search text) or \`helmx artifacts get <id> [--output <path>]\` in \`bash\` — never look up its internal \`path\` on local disk.
 
 ## Conversation Lifecycle Actions (\`core:conversations.*\`)
 

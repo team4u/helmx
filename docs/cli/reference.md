@@ -63,7 +63,7 @@
 
 **`helmx conversations list [--profile <id>] [--status <st>] [--tag <tag>] [--owned-by human|helmx] [--top-level | --all | --parent <id>]`** — 列出会话。`--status` 取值 `working|blocked|done|idle|error`。默认仅顶层人类会话；`--top-level` 显式仅顶层（`--top-level=false` 包含子会话）；`--all` 全量；`--parent <id>` 仅列出直接子会话（与 `--all`、`--top-level` 互斥）。
 
-**`helmx conversations get [id] [--current] [--limit <n> | --turns <n>] [--cursor <str>]`** — 会话详情与分页时间线；`--limit`（`1..500`，服务端缺省 100）与按轮次分页 `--turns`（`1..50`）互斥。详情对超长纯文本 tool-result 做头尾截断（携带 `truncated/totalChars/totalLines`），过滤 `pi.system` 与剥离供应商签名载荷。
+**`helmx conversations get [id] [--current] [--limit <n> | --turns <n>] [--cursor <str>] [--view full|compact]`** — 会话详情与分页时间线；`--limit`（`1..500`，服务端缺省 100）与按轮次分页 `--turns`（`1..50`）互斥。缺省 `full` 对超长纯文本 tool-result（含超过 6 KiB 的 shell 溢出输出）做头尾截断（保留 `[Artifact] id=...` 标记并携带 `truncated/totalChars/totalLines`），过滤 `pi.system` 与剥离供应商签名载荷；`--view compact` 保留时间戳、`durationMs`、工具名、`isError` 与 `[Artifact] id=...` 标记，同时剥离 `thinking` 块并紧凑截断较长的文本与工具载荷。
 
 **`helmx conversations entry [id] <entryId> [--current]`** — 单条时间线条目全文（详情投影截断后的未截断原文；被 rewind 隐藏的条目 404）。
 

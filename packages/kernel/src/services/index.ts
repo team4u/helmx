@@ -80,6 +80,7 @@ export {
   ArtifactService,
   InMemoryArtifactRepository,
   MAX_ARTIFACT_BYTES,
+  formatArtifactSpillMarker,
   sanitizeUploadFilename,
   type ArtifactKind,
   type ArtifactMetadata,

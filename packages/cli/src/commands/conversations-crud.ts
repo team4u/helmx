@@ -233,7 +233,9 @@ export function conversationCrudCommands(): CommandSpec[] {
         if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1 || turns > 50)) {
           throw new CliError(`--turns must be an integer between 1 and 50, got "${turns}"`, 'invalid_flag_value')
         }
-        return { ...input, conversationId }
+        const next: Record<string, unknown> = { ...input, conversationId }
+        if (next.view !== undefined) next.view = validateEnum(next.view, ['full', 'compact'] as const, 'view')
+        return next
       },
       'conversations.create': (input, ctx) => {
         const next: Record<string, unknown> = { ...input }
