@@ -755,11 +755,16 @@ test('node bundle: help, honest error paths, and release delegation run for real
       JSON.stringify({ version: '0.99.0', updatedAt: new Date().toISOString(), entries: { entryPath: stagedEntry } }),
       'utf8',
     );
+    // The launcher never delegates inside controlled daemon children; drop markers inherited from a
+    // helmx-managed shell so this global-launcher case is deterministic wherever the suite runs.
+    const launcherEnv: NodeJS.ProcessEnv = { ...process.env, HELMX_DATA_DIR: dataDir };
+    delete launcherEnv['HELMX_NODE_INSTANCE_ID'];
+    delete launcherEnv['HELMX_NODE_CONTROL_ENDPOINT'];
     const delegated = spawnSync(process.execPath, [path.join(nodeStagingDir, 'dist/cli.js'), 'status', '--json'], {
       cwd: dataDir,
       encoding: 'utf8',
       timeout: 50_000,
-      env: { ...process.env, HELMX_DATA_DIR: dataDir },
+      env: launcherEnv,
     });
     assert.equal(delegated.status, 0, `delegated status failed: ${delegated.stderr}`);
     const delegatedJson = JSON.parse(delegated.stdout) as { version?: string; launcherVersion?: string; launcherWarning?: string };
