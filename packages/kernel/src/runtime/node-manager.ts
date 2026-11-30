@@ -74,6 +74,8 @@ export class NodeManager {
   private eventsBound = false
   /** Optional external status projection provider for `NodeInfo.autoUpgrade` (`undefined` on bare kernel). */
   private autoUpgradeStatusProvider: ((nodeId: string) => NodeAutoUpgradeStatus | undefined) | undefined
+  /** Optional external retry handler for Hub-managed auto-upgrade (`undefined` on bare kernel). */
+  private autoUpgradeRetryHandler: ((nodeId: string) => NodeAutoUpgradeStatus) | undefined
   /** Registered BYOM node connection transition listeners (`online: false` runs before `node.changed`; `online: true` after). */
   private readonly connectionChangedListeners = new Set<(nodeId: string, online: boolean) => void>()
   /** Registered BYOM node removal listeners (`removeNode`). */
@@ -116,6 +118,13 @@ export class NodeManager {
     provider: ((nodeId: string) => NodeAutoUpgradeStatus | undefined) | undefined,
   ): void {
     this.autoUpgradeStatusProvider = provider
+  }
+
+  /** Attach or clear an external retry handler for Hub-managed automatic node upgrades. */
+  setAutoUpgradeRetryHandler(
+    handler: ((nodeId: string) => NodeAutoUpgradeStatus) | undefined,
+  ): void {
+    this.autoUpgradeRetryHandler = handler
   }
 
   /** Subscribe to registered BYOM node online/offline transitions. */
@@ -329,6 +338,20 @@ export class NodeManager {
     return runUpgradeNode(this.upgradeHost, nodeId, input)
   }
 
+  /** Trigger an immediate Hub-managed automatic upgrade retry for `nodeId`. */
+  retryNodeAutoUpgrade(nodeId: string): NodeAutoUpgradeStatus {
+    this.assertWritable()
+    if (this.autoUpgradeRetryHandler === undefined) {
+      throw new HelmxError(
+        'not_implemented',
+        'current runtime does not support automatic node upgrade retry',
+        501,
+        { nodeId },
+      )
+    }
+    return this.autoUpgradeRetryHandler(nodeId)
+  }
+
   execEnv(
     req: EnvExecRequest,
     onChunk?: (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void,
@@ -394,6 +417,7 @@ export class NodeManager {
     this.connectionChangedListeners.clear()
     this.nodeRemovedListeners.clear()
     this.autoUpgradeStatusProvider = undefined
+    this.autoUpgradeRetryHandler = undefined
     this.telemetry.stopRefreshTimer()
     await this.tokens.dispose()
     await this.telemetry.dispose()

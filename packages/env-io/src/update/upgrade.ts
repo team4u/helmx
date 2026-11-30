@@ -14,15 +14,15 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withCrossProcessFileLock } from '../process-utils.js';
-import { UpgradeCommitUnconfirmedError, UpgradeRejectedError } from './errors.js';
+import { UpgradeCommitUnconfirmedError, UpgradeCooldownError, UpgradeRejectedError } from './errors.js';
 import { assertStrictSemver, compareSemver, normalizeTargetVersion } from './semver.js';
 import { fetchLatestVersion, resolveRegistryUrl } from './registry.js';
 import {
   clearBlockedRelease,
   deleteCurrentRelease,
-  isBlockedVersionActive,
   readBlockedRelease,
   readCurrentRelease,
+  remainingBlockedCooldownMs,
   resolveBlockedCooldownMs,
   writeBlockedRelease,
   writeCurrentRelease,
@@ -240,9 +240,12 @@ async function assertTargetAllowed(
     );
   }
   const blocked = await readBlockedRelease(stateDir);
-  if (!options.force && isBlockedVersionActive(blocked, targetVersion, new Date(), resolveBlockedCooldownMs())) {
-    throw new UpgradeRejectedError(
+  const cooldownMs = resolveBlockedCooldownMs();
+  const remainingMs = remainingBlockedCooldownMs(blocked, targetVersion, new Date(), cooldownMs);
+  if (!options.force && remainingMs > 0) {
+    throw new UpgradeCooldownError(
       `version ${targetVersion} is in failure cooldown, rejecting retry: ${blocked!.reason} (blocked at ${blocked!.at})`,
+      { version: targetVersion, blockedAt: blocked!.at, retryAfterMs: remainingMs },
     );
   }
 }

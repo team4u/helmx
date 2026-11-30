@@ -315,7 +315,11 @@ async function openHubApp(
     nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 600,
     ...(options.autoStart !== undefined ? { autoStart: options.autoStart } : {}),
     ...(options.autoUpgradeNodes !== undefined ? { autoUpgradeNodes: options.autoUpgradeNodes } : {}),
-    ...(options.nodeAutoUpgradePolicy !== undefined ? { nodeAutoUpgradePolicy: options.nodeAutoUpgradePolicy } : {}),
+    nodeAutoUpgradePolicy: {
+      connectDwellMs: 0,
+      reconnectDwellMs: 0,
+      ...(options.nodeAutoUpgradePolicy ?? {}),
+    },
   })
   if (helmxApp.kernel.plugins.get('builtin:title')?.enabled) {
     await helmxApp.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
@@ -1060,7 +1064,7 @@ test('NodeAutoUpgradeCoordinator: fails closed for undefined or unknown runtime 
       notifications.push(payload)
     },
     log: () => {},
-    policy: { busyPollMs: 10, retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
+    policy: { busyPollMs: 10, connectDwellMs: 0, reconnectDwellMs: 0, retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
   })
   try {
     // 1. Missing installMode -> unknown_mode, no upgrade, no timer, no warning/error.
@@ -1244,7 +1248,7 @@ test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and
       notifications.push(payload)
     },
     log: () => {},
-    policy: { busyPollMs: 15, retryBaseMs: 15, retryMaxMs: 30, maxAttempts: 2 },
+    policy: { busyPollMs: 15, connectDwellMs: 0, reconnectDwellMs: 0, retryBaseMs: 15, retryMaxMs: 30, maxAttempts: 2 },
   })
   try {
     // 1. Busy error while node goes offline mid-RPC clears entry without leaving an armed pending timer.
@@ -1318,7 +1322,7 @@ test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.co
       logs.push(message)
     },
     // busyPollMs is wide enough for `waitFor` (10ms sampling) to observe the busy re-park before the poll fires.
-    policy: { busyPollMs: 60, retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
+    policy: { busyPollMs: 60, connectDwellMs: 0, reconnectDwellMs: 0, retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
   })
   try {
     // 1. source_mode code (no details) -> terminal source_skipped with exactly one info notice and no retry timer.
@@ -1366,5 +1370,253 @@ test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.co
   } finally {
     releaseThirdAttempt()
     coord.dispose()
+  }
+})
+
+test('NodeAutoUpgradeCoordinator: stability dwell filters DarkWake glitches, sleep/disconnect never exhausts retries, cooldown aligns backoff, and exhausted probe recovers silently', { timeout: 60_000 }, async () => {
+  const { HelmxError } = await import('@helmx/protocol')
+  let now = 1_700_000_000_000
+  let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = {
+    version: '0.1.0',
+    installMode: 'release',
+  }
+  let busyReason: string | undefined
+  let upgradeCalls = 0
+  let nextHandler: (() => Promise<NodeUpgradeResult>) | undefined
+  const notifications: Array<{ level: string; title: string; body?: string; view?: string }> = []
+  const logs: string[] = []
+
+  const coord = new NodeAutoUpgradeCoordinator({
+    isEnabled: () => true,
+    isHubReady: () => true,
+    getTargetVersion: () => '0.2.0',
+    getOnlineNode: (id) => (id === 'mac' ? onlineNode : undefined),
+    listOnlineNodeIds: () => (onlineNode !== undefined ? ['mac'] : []),
+    hasNode: (id) => id === 'mac',
+    hasUpgradeInFlight: () => false,
+    describeNodeBusy: () => busyReason,
+    runUpgrade: async () => {
+      upgradeCalls += 1
+      if (nextHandler !== undefined) return await nextHandler()
+      return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }
+    },
+    publishNodeChanged: () => {},
+    publishNotification: (payload) => {
+      notifications.push(payload)
+    },
+    log: (line) => {
+      logs.push(line)
+    },
+    policy: {
+      busyPollMs: 15,
+      connectDwellMs: 40,
+      reconnectDwellMs: 80,
+      retryBaseMs: 30,
+      retryMaxMs: 200,
+      maxAttempts: 2,
+      exhaustedProbeCooldownMs: 500,
+      now: () => now,
+    },
+  })
+
+  try {
+    // 1. Brief connect glitch during connectDwellMs -> 0 upgrade calls, clean offline drop.
+    coord.onNodeOnline('mac')
+    assert.equal(coord.statusOf('mac')?.status, 'pending')
+    await delay(10)
+    onlineNode = undefined
+    coord.onNodeOffline('mac')
+    await delay(50)
+    assert.equal(upgradeCalls, 0, 'brief DarkWake before connectDwellMs must not trigger upgrade')
+    assert.equal(coord.statusOf('mac'), undefined)
+
+    // 2. Stable connect passes connectDwellMs, then node_offline rejects without consuming attempts.
+    onlineNode = { version: '0.1.0', installMode: 'release' }
+    nextHandler = async () => {
+      throw new HelmxError('node_offline', 'node offline: mac', 409)
+    }
+    coord.onNodeOnline('mac')
+    now += 40
+    await waitFor(() => upgradeCalls === 1, 5_000, 'stable connect passes connectDwellMs and attempts upgrade')
+    await waitFor(() => coord.statusOf('mac') === undefined, 5_000, 'node_offline on attempt 1 clears cleanly without counting attempts')
+
+    // 3. Mid-flight disconnect/sleep interruption backs off via transientInterrupts without exhausting retries.
+    for (let i = 0; i < 3; i += 1) {
+      let releaseRun!: () => void
+      nextHandler = () =>
+        new Promise<NodeUpgradeResult>((_resolve, reject) => {
+          releaseRun = () => reject(new HelmxError('node_upgrade_unconfirmed', 'sleep disconnect', 502))
+        })
+      now += 1_000
+      onlineNode = { version: '0.1.0', installMode: 'release' }
+      coord.onNodeOnline('mac')
+      now += 80
+      await waitFor(() => upgradeCalls === 2 + i, 5_000, `transient run ${i + 1} starts`)
+      onlineNode = undefined
+      coord.onNodeOffline('mac')
+      releaseRun()
+      await waitFor(
+        () => coord.statusOf('mac')?.status === 'failed',
+        5_000,
+        `transient run ${i + 1} settles as failed`,
+      )
+      assert.equal(coord.statusOf('mac')?.attempts, 0, 'disconnect during upgrade must not consume attempts')
+      assert.equal(coord.statusOf('mac')?.exhausted, undefined, 'sleep/disconnect must never exhaust retries')
+      assert.equal(notifications.length, 0, 'transient disconnects must stay silent')
+    }
+
+    // 4. Reconnect after long sleep where backoffUntil already expired MUST STILL honor reconnectDwellMs.
+    now += 10_000
+    onlineNode = { version: '0.1.0', installMode: 'release' }
+    nextHandler = async () => {
+      throw new HelmxError('node_upgrade_cooldown', 'in cooldown', 409, { retryAfterMs: 60 })
+    }
+    coord.onNodeOnline('mac')
+    await delay(25)
+    assert.equal(upgradeCalls, 4, 'reconnect after expired backoffUntil must still wait for reconnectDwellMs')
+    assert.equal(coord.statusOf('mac')?.status, 'failed')
+    now += 80
+    await waitFor(() => upgradeCalls === 5, 5_000, 'reconnectDwellMs elapses and triggers upgrade')
+
+    // 5. node_upgrade_cooldown aligns backoffUntil without consuming attempts or emitting notifications.
+    assert.equal(coord.statusOf('mac')?.attempts, 0, 'cooldown rejection must not consume an attempt')
+    assert.equal(notifications.length, 0)
+    now += 100
+    nextHandler = async () => {
+      throw new HelmxError('node_upgrade_failed', 'disk full on continuous online node', 502)
+    }
+    await waitFor(() => coord.statusOf('mac')?.exhausted === true, 5_000, 'continuous online failures exhaust after maxAttempts=2')
+    assert.equal(coord.statusOf('mac')?.attempts, 2)
+    assert.equal(notifications.length, 1, 'exhaustion emits exactly one warning notification')
+
+    // 6. Reconnect before exhaustedProbeCooldownMs stays suppressed; after cooldown + reconnectDwellMs it runs one silent probe.
+    onlineNode = undefined
+    coord.onNodeOffline('mac')
+    now += 100
+    onlineNode = { version: '0.1.0', installMode: 'release' }
+    coord.onNodeOnline('mac')
+    await delay(100)
+    assert.equal(coord.statusOf('mac')?.exhausted, true, 'must not probe before exhaustedProbeCooldownMs')
+
+    onlineNode = undefined
+    coord.onNodeOffline('mac')
+    now += 1_000
+    onlineNode = { version: '0.1.0', installMode: 'release' }
+    const callsBeforeProbe = upgradeCalls
+    nextHandler = async () => {
+      throw new HelmxError('node_upgrade_failed', 'still broken on probe', 502)
+    }
+    coord.onNodeOnline('mac')
+    await delay(25)
+    assert.equal(upgradeCalls, callsBeforeProbe, 'exhausted self-healing probe still respects reconnectDwellMs')
+    now += 80
+    await waitFor(() => upgradeCalls === callsBeforeProbe + 1, 5_000, 'self-healing probe executes after dwell')
+    await waitFor(() => coord.statusOf('mac')?.exhausted === true, 5_000, 'failed probe returns cleanly to exhausted')
+    assert.equal(notifications.length, 1, 'failed self-healing probe must not duplicate warning notifications')
+
+    // 7. Exhausted node hitting busy gate during self-healing probe preserves exhausted state until idle, then succeeds.
+    onlineNode = undefined
+    coord.onNodeOffline('mac')
+    now += 1_000
+    busyReason = 'active conversation turn'
+    onlineNode = { version: '0.1.0', installMode: 'release' }
+    const callsWhileBusy = upgradeCalls
+    nextHandler = async () => {
+      onlineNode = { version: '0.2.0', installMode: 'release' }
+      return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }
+    }
+    coord.onNodeOnline('mac')
+    now += 80
+    await delay(35)
+    assert.equal(upgradeCalls, callsWhileBusy, 'exhausted probe must not interrupt busy node')
+    assert.equal(coord.statusOf('mac')?.exhausted, true, 'busy gate during probe must preserve exhausted=true')
+    busyReason = undefined
+    await waitFor(() => coord.statusOf('mac') === undefined, 5_000, 'successful self-healing probe converges after idle and clears entry')
+    assert.ok(logs.some((line) => line.includes('cooldownMs=60')), 'cooldown alignment is logged')
+  } finally {
+    coord.dispose()
+  }
+})
+
+test('NodeAutoUpgradeCoordinator.retryNow and POST /api/nodes/:id/auto-upgrade/retry: validates eligibility, respects busy gate, passes force=true, and recovers exhausted node', { timeout: 60_000 }, async () => {
+  const dir = await mkdtemp(join(rootDir, 'auto-manual-retry-'))
+  const app = await openHubApp(dir, {
+    nodeUpgradeTimeoutMs: 1_500,
+    nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 20, retryMaxMs: 40, maxAttempts: 1 },
+  })
+  try {
+    const node = await provisionNode(app.hub.url, app.token, 'retry-ui-node', '0.0.1', {
+      installMode: 'release',
+      initialPlan: {
+        rpcResult: { ok: false, error: { code: 'unknown', message: 'initial failure' } },
+      },
+    })
+    await waitFor(
+      () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'retry-ui-node')?.autoUpgrade?.exhausted === true,
+      10_000,
+      'retry-ui-node exhausts first attempt',
+    )
+
+    // Switch fixture plan to succeed only when force=true (verifies cooldown bypass without permitting downgrades)
+    // and verify the HTTP route clears exhaustion and converges the node.
+    node.setPlan({
+      rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+      onUpgrade: async (input) => {
+        if (input.force !== true) {
+          return {
+            ok: false,
+            error: { code: 'cooldown', message: 'still in cooldown', retryAfterMs: 60_000 } as unknown as {
+              code: 'invalid'
+              message: string
+            },
+          }
+        }
+        const plan: FixturePlan = {
+          rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+          reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
+        }
+        setTimeout(() => {
+          void connectCandidate(
+            app.hub.url.replace(/^http/, 'ws'),
+            'retry-ui-node',
+            node.nodeToken,
+            hubVersion(),
+            input.attemptId ?? '',
+            plan,
+          )
+        }, 10).unref()
+        return plan.rpcResult
+      },
+    })
+
+    const retryRes = await fetch(`${app.hub.url}/api/nodes/retry-ui-node/auto-upgrade/retry`, {
+      method: 'POST',
+      headers: authHeaders(app.token),
+    })
+    assert.equal(retryRes.status, 200)
+    const retryBody = (await retryRes.json()) as { ok: boolean; autoUpgrade: { status: string; targetVersion: string } }
+    assert.equal(retryBody.ok, true)
+    assert.equal(retryBody.autoUpgrade.targetVersion, hubVersion())
+
+    await waitFor(
+      () => {
+        const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'retry-ui-node')
+        return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
+      },
+      10_000,
+      'manual retry endpoint bypasses cooldown with force=true and converges node',
+    )
+
+    // Already up-to-date node rejects explicitly with 409 node_already_up_to_date.
+    const upToDateRes = await fetch(`${app.hub.url}/api/nodes/retry-ui-node/auto-upgrade/retry`, {
+      method: 'POST',
+      headers: authHeaders(app.token),
+    })
+    assert.equal(upToDateRes.status, 409)
+    const upToDateBody = (await upToDateRes.json()) as { error: { code: string } }
+    assert.equal(upToDateBody.error.code, 'node_already_up_to_date')
+    node.close()
+  } finally {
+    await app.close().catch(() => undefined)
   }
 })

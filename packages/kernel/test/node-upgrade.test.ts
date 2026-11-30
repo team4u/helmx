@@ -1287,6 +1287,67 @@ test('upgrade: uses real currentVersion from check as previousVersion when node 
   }
 })
 
+test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps to 409 node_upgrade_cooldown and retry port validates/delegates cleanly', { timeout: 60_000 }, async () => {
+  const dir = await mkdtemp(join(rootDir, 'cooldown-retry-route-'))
+  const app = await openHubApp(dir)
+  try {
+    const node = await provisionNode(app.hub.url, app.token, 'cd-node', '1.0.0', {
+      initialPlan: {
+        rpcResult: {
+          ok: false,
+          error: { code: 'cooldown', message: 'version 1.1.0 is in failure cooldown', retryAfterMs: 42_500.2 } as unknown as {
+            code: 'invalid'
+            message: string
+          },
+        },
+      },
+    })
+    const cooldownRes = await fetch(`${app.hub.url}/api/nodes/cd-node/upgrade`, {
+      method: 'POST',
+      headers: authHeaders(app.token),
+      body: JSON.stringify({ targetVersion: '1.1.0' }),
+    })
+    assert.equal(cooldownRes.status, 409)
+    const cooldownBody = (await cooldownRes.json()) as {
+      error: { code: string; details?: { retryAfterMs?: number } }
+    }
+    assert.equal(cooldownBody.error.code, 'node_upgrade_cooldown')
+    assert.equal(cooldownBody.error.details?.retryAfterMs, 42_501)
+
+    // Bare KernelRuntime without autoUpgradeRetryHandler returns 501 not_implemented.
+    const unmountedRes = await fetch(`${app.hub.url}/api/nodes/cd-node/auto-upgrade/retry`, {
+      method: 'POST',
+      headers: authHeaders(app.token),
+    })
+    assert.equal(unmountedRes.status, 501)
+
+    // Mounted retry handler delegates cleanly and returns { ok: true, autoUpgrade }.
+    app.kernel.nodes.setAutoUpgradeRetryHandler((nodeId) => ({
+      status: 'upgrading',
+      targetVersion: '1.1.0',
+      attempts: 1,
+      updatedAt: 999,
+      reason: `manual retry for ${nodeId}`,
+    }))
+    const retryRes = await fetch(`${app.hub.url}/api/nodes/cd-node/auto-upgrade/retry`, {
+      method: 'POST',
+      headers: authHeaders(app.token),
+    })
+    assert.equal(retryRes.status, 200)
+    const retryBody = (await retryRes.json()) as {
+      ok: boolean
+      autoUpgrade: { status: string; targetVersion: string; reason?: string }
+    }
+    assert.equal(retryBody.ok, true)
+    assert.equal(retryBody.autoUpgrade.status, 'upgrading')
+    assert.equal(retryBody.autoUpgrade.reason, 'manual retry for cd-node')
+
+    node.close()
+  } finally {
+    await app.close().catch(() => undefined)
+  }
+})
+
 test('teardown: clean up temporary directory', { timeout: 60_000 }, () => {
   rmSync(rootDir, { recursive: true, force: true })
 })

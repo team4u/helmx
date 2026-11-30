@@ -18,7 +18,7 @@ import { parseOptionalJsonObjectBody } from './route-context.js'
 export interface NodeRoutesTarget {
   readonly nodes: Pick<NodeManager, 'listNodes' | 'removeNode' | 'execEnv'> & {
     issueNodeToken(nodeId: string, opts?: { hubUrl?: string }): Promise<NodeIssuedToken>
-  } & Partial<Pick<NodeManager, 'getHubAccess' | 'checkNodeUpgrade' | 'upgradeNode'>>
+  } & Partial<Pick<NodeManager, 'getHubAccess' | 'checkNodeUpgrade' | 'upgradeNode' | 'retryNodeAutoUpgrade'>>
   readonly nodeForward?: Partial<
     Pick<NodeForwardService, 'start' | 'stop' | 'get' | 'list' | 'onEvent' | 'onStopped' | 'acquireLease'>
   >
@@ -108,6 +108,13 @@ function dispatchNodeJsonRoutes(
         if (input.force !== undefined) opts.force = input.force as boolean
         return kernel.nodes.upgradeNode(input.id as string, opts)
       },
+    },
+
+    'nodes.auto_upgrade_retry': (input) => {
+      if (kernel.nodes.retryNodeAutoUpgrade === undefined) {
+        throw new HelmxError('not_implemented', 'current runtime does not support automatic node upgrade retry', 501)
+      }
+      return { ok: true, autoUpgrade: kernel.nodes.retryNodeAutoUpgrade(input.id as string) }
     },
 
     'nodes.forwards': () => {

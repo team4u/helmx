@@ -21,7 +21,9 @@
  */
 export {
   UpgradeRejectedError,
+  UpgradeCooldownError,
   UpgradeCommitUnconfirmedError,
+  type UpgradeCooldownDetails,
 } from './errors.js';
 export {
   assertDistTag,
@@ -56,6 +58,7 @@ export {
   readStateJson,
   requireReleaseEntry,
   resolveBlockedCooldownMs,
+  remainingBlockedCooldownMs,
   isBlockedVersionActive,
   type CurrentReleaseRecord,
   type BlockedReleaseRecord,

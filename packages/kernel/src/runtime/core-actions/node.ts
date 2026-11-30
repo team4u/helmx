@@ -53,6 +53,10 @@ export function registerNodeCoreActions(runtime: CoreActionsRuntimeHost, pluginH
       return runtime.nodes.upgradeNode(input.id as string, opts)
     },
 
+    'nodes.auto_upgrade_retry': (input) => {
+      return { ok: true, autoUpgrade: runtime.nodes.retryNodeAutoUpgrade(input.id as string) }
+    },
+
     'nodes.forward_stop': async (input) => {
       const id = input.id as string
       if (runtime.nodeForward.get(id) === undefined) {

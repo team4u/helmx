@@ -461,6 +461,7 @@ test('helmx-cli skill assets stay synchronized with UI extensions and runtime ca
     'core:nodes.endpoints',
     'core:nodes.upgrade_check',
     'core:nodes.upgrade',
+    'core:nodes.auto_upgrade_retry',
     'core:nodes.remove',
     'core:nodes.forwards',
     'core:nodes.forward_inspect',

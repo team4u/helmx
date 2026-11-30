@@ -41,6 +41,7 @@ const ERROR_HINTS: Readonly<Record<string, string>> = {
   unauthorized: 'Run "helmx login" (or "helmx setup" for first-time setup) or set HELMX_TOKEN.',
   node_offline: 'Check node connectivity with "helmx nodes list" or run "helmx-node doctor" on the target machine.',
   node_draining: 'The target node is draining for an upgrade; retry shortly.',
+  node_upgrade_cooldown: 'The target version is inside its failure cooldown; wait for cooldown expiry or pass --force (or run "helmx nodes retry-upgrade <nodeId>").',
   hub_starting: 'The Hub is still starting up; retry shortly.',
   plugin_has_live_tasks: 'Wait for active plugin tasks to finish or abort them before retrying.',
   plugin_in_use: 'Pass --force to bypass persistent resource warnings, or remove those resources first.',

@@ -249,3 +249,42 @@ test('nodes list: human table includes version column', { timeout: 60_000 }, asy
   assert.match(r.out, /0\.1\.0/)
   assert.match(r.out, /0\.2\.0/)
 })
+
+test('nodes retry-upgrade: triggers POST /api/nodes/:id/auto-upgrade/retry, supports --json and surfaces Hub errors', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-node-retry-upgrade-')
+  const hub = await startMockHub(
+    {
+      'POST /api/nodes/mac-1/auto-upgrade/retry': () => ({
+        body: {
+          ok: true,
+          autoUpgrade: {
+            status: 'upgrading',
+            targetVersion: '0.8.0',
+            attempts: 1,
+            updatedAt: 1000,
+            reason: 'upgrading from 0.7.0 to 0.8.0',
+          },
+        },
+      }),
+      'POST /api/nodes/offline-1/auto-upgrade/retry': () => ({
+        status: 409,
+        body: { error: { code: 'node_offline', message: 'node offline: offline-1' } },
+      }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  const human = await runCliCaptured(['nodes', 'retry-upgrade', 'mac-1'], env)
+  assert.equal(human.code, 0, human.err)
+  assert.match(human.out, /Node mac-1 auto-upgrade retry: upgrading \(target 0\.8\.0\)/)
+  assert.match(human.out, /upgrading from 0\.7\.0 to 0\.8\.0/)
+
+  const jsonRes = await runCliCaptured(['nodes', 'retry-upgrade', 'mac-1', '--json'], env)
+  assert.equal(jsonRes.code, 0, jsonRes.err)
+  assert.equal(JSON.parse(jsonRes.out).autoUpgrade.status, 'upgrading')
+
+  const failed = await runCliCaptured(['nodes', 'retry-upgrade', 'offline-1'], env)
+  assert.equal(failed.code, 1)
+  assert.match(failed.err, /node_offline/)
+})

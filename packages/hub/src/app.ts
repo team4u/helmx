@@ -66,7 +66,11 @@ export async function createHelmx(options: HelmxOptions = {}) {
     hasNode: (nodeId) => kernel.nodes.hasNode(nodeId),
     hasUpgradeInFlight: (nodeId) => kernel.nodes.hasUpgradeInFlight(nodeId),
     describeNodeBusy: (nodeId) => kernel.describeNodeBusy(nodeId),
-    runUpgrade: (nodeId, targetVersion) => kernel.nodes.upgradeNode(nodeId, { targetVersion }),
+    runUpgrade: (nodeId, targetVersion, opts) =>
+      kernel.nodes.upgradeNode(nodeId, {
+        targetVersion,
+        ...(opts?.force === true ? { force: true } : {}),
+      }),
     publishNodeChanged: (nodeId) => kernel.nodes.publishNodeChanged(nodeId),
     publishNotification: (payload) => kernel.nodes.publishNotification(payload),
     log: (message) =>
@@ -78,6 +82,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
     policy: nodeAutoUpgradePolicy,
   });
   kernel.nodes.setAutoUpgradeStatusProvider((nodeId) => autoUpgrade.statusOf(nodeId));
+  kernel.nodes.setAutoUpgradeRetryHandler((nodeId) => autoUpgrade.retryNow(nodeId));
   const offNodeConnectionChanged = kernel.nodes.onNodeConnectionChanged((nodeId, online) => {
     if (online) autoUpgrade.onNodeOnline(nodeId);
     else autoUpgrade.onNodeOffline(nodeId);
@@ -98,6 +103,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
     offNodeRemoved();
     offNodeConnectionChanged();
     kernel.nodes.setAutoUpgradeStatusProvider(undefined);
+    kernel.nodes.setAutoUpgradeRetryHandler(undefined);
     autoUpgrade.dispose();
   };
   offClose = kernel.onClose(disposeAutoUpgrade);

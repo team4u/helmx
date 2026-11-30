@@ -124,7 +124,7 @@ function isRpcResultShape(value: unknown): value is { ok: boolean; value?: unkno
 export function rpcFailureToHelmxError(
   nodeId: string,
   action: string,
-  error: { code: string; message: string },
+  error: { code: string; message: string; retryAfterMs?: unknown },
 ): HelmxError {
   if (
     error === null || typeof error !== 'object' || Array.isArray(error) ||
@@ -143,6 +143,23 @@ export function rpcFailureToHelmxError(
       nodeId,
       nodeError: error,
     })
+  }
+  if (error.code === 'cooldown') {
+    const rawRetryAfterMs = error.retryAfterMs
+    const retryAfterMs =
+      typeof rawRetryAfterMs === 'number' && Number.isFinite(rawRetryAfterMs) && rawRetryAfterMs > 0
+        ? Math.ceil(rawRetryAfterMs)
+        : undefined
+    return new HelmxError(
+      'node_upgrade_cooldown',
+      `Node ${nodeId} ${action} is in failure cooldown (${error.message})`,
+      409,
+      {
+        nodeId,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        nodeError: error,
+      },
+    )
   }
   if (error.code === 'source_mode') {
     return new HelmxError(

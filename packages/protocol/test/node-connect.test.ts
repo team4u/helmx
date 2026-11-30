@@ -92,7 +92,7 @@ test('node-connect: loopback detection, listen summary formatting, and default U
 })
 
 test('core-ops/nodes: declarative NODE_CORE_OPERATIONS specs stay structurally valid and security-compliant', { timeout: 60_000 }, () => {
-  assert.equal(NODE_CORE_OPERATIONS.length, 9)
+  assert.equal(NODE_CORE_OPERATIONS.length, 10)
 
   const seenKeys = new Set<string>()
   const seenHttpRoutes = new Set<string>()

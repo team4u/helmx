@@ -166,6 +166,34 @@ export const NODE_CORE_OPERATIONS = [
     },
   },
   {
+    key: 'nodes.auto_upgrade_retry',
+    domain: 'nodes',
+    id: 'auto_upgrade_retry',
+    description: 'Retry Hub-managed automatic version-follow upgrade immediately for an online remote node',
+    inputSchema: {
+      type: 'object',
+      properties: { id: CORE_NODE_ID_SCHEMA },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
+    http: {
+      method: 'POST',
+      path: '/api/nodes/:id/auto-upgrade/retry',
+      pathParams: { id: 'id' },
+      pathValidators: { id: 'nodeId' },
+      bodyMode: 'none',
+    },
+    cli: {
+      command: ['nodes', 'retry-upgrade'],
+      positional: [{ field: 'id', required: true, label: 'nodeId' }],
+    },
+    action: {
+      scope: CORE_HOST_GOVERNANCE_SCOPE,
+      exposeToPrompt: false,
+    },
+  },
+  {
     key: 'nodes.forwards',
     domain: 'nodes',
     id: 'forwards',

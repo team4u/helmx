@@ -100,6 +100,18 @@ export const nodesMessages = {
     en: 'Auto-upgrade to v{version} failed (attempt {attempts}); will retry automatically when online',
     'zh-CN': '自动升级至 v{version} 失败（第 {attempts} 次），节点在线后将自动重试',
   },
+  'nodes.drawer.autoUpgrade.retryingDeferredTitle': {
+    en: 'Auto-upgrade to v{version} deferred; will retry automatically when online',
+    'zh-CN': '自动升级至 v{version} 暂缓，节点稳定在线后将自动重试',
+  },
+  'nodes.drawer.autoUpgrade.retryAction': {
+    en: 'Retry upgrade',
+    'zh-CN': '立即重试',
+  },
+  'nodes.drawer.autoUpgrade.retryingAction': {
+    en: 'Retrying…',
+    'zh-CN': '重试中…',
+  },
   'nodes.drawer.autoUpgrade.exhaustedTitle': {
     en: 'Auto-upgrade to v{version} stopped after {attempts} failed attempts',
     'zh-CN': '自动升级至 v{version} 连续失败 {attempts} 次，已停止自动重试',

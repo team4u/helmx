@@ -25,6 +25,7 @@ import type {
   ModelProviderSummary,
   ModelProvidersRefreshResult,
   ModelTierCatalogEntry,
+  NodeAutoUpgradeStatus,
   NodeInfo,
   NodeIssuedToken,
   NodeUpgradeCheckResult,
@@ -409,6 +410,11 @@ export const nodesApi = {
     const qs = registryUrl ? `?registryUrl=${encodeURIComponent(registryUrl)}` : ''
     return apiRequest<NodeUpgradeCheckResult>('GET', `/api/nodes/${encodeURIComponent(nodeId)}/upgrade/check${qs}`)
   },
+  retryAutoUpgrade: (nodeId: string) =>
+    apiRequest<{ ok: boolean; autoUpgrade: NodeAutoUpgradeStatus }>(
+      'POST',
+      `/api/nodes/${encodeURIComponent(nodeId)}/auto-upgrade/retry`,
+    ),
 }
 
 // ---------------------------------------------------------------------------

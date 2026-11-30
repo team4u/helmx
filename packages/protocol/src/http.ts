@@ -167,6 +167,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'nodes issue',
   'nodes remove',
   'nodes upgrade',
+  'nodes retry-upgrade',
   'nodes forward',
   'nodes forwards',
   'nodes forward-inspect',

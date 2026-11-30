@@ -14,6 +14,7 @@ const e = React.createElement
 // Import the components and models under test
 import {
   buildNodeCategoryCounts,
+  canRetryNodeAutoUpgrade,
   describeNodeAutoUpgrade,
   filterNodes,
   formatNodePlatformArch,
@@ -1263,6 +1264,70 @@ test('describeNodeAutoUpgrade: projects all autoUpgrade states into localized to
   assert.equal(retrying.role, 'status')
   assert.match(retrying.title, /attempt 2/)
 
+  const deferredZeroAttempts = describeNodeAutoUpgrade(
+    { status: 'failed', targetVersion: '0.6.0', attempts: 0, updatedAt: 1, reason: 'node sleeping' },
+    zhT,
+  )
+  assert.equal(deferredZeroAttempts.tone, 'warn')
+  assert.equal(deferredZeroAttempts.role, 'status')
+  assert.match(deferredZeroAttempts.title, /暂缓/)
+  assert.doesNotMatch(deferredZeroAttempts.title, /0 次/)
+
+  assert.equal(
+    canRetryNodeAutoUpgrade({
+      id: 'mac-1',
+      kind: 'byom',
+      online: true,
+      autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 3, exhausted: true, updatedAt: 1 },
+    }),
+    true,
+  )
+  assert.equal(
+    canRetryNodeAutoUpgrade({
+      id: 'mac-1',
+      kind: 'byom',
+      online: true,
+      autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 },
+    }),
+    true,
+  )
+  assert.equal(
+    canRetryNodeAutoUpgrade({
+      id: 'mac-1',
+      kind: 'byom',
+      online: false,
+      autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 3, exhausted: true, updatedAt: 1 },
+    }),
+    false,
+  )
+  assert.equal(
+    canRetryNodeAutoUpgrade({
+      id: 'mac-1',
+      kind: 'byom',
+      online: true,
+      autoUpgrade: { status: 'pending', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 },
+    }),
+    false,
+  )
+  assert.equal(
+    canRetryNodeAutoUpgrade({
+      id: 'mac-1',
+      kind: 'byom',
+      online: true,
+      autoUpgrade: { status: 'unknown_mode', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 },
+    }),
+    false,
+  )
+  assert.equal(
+    canRetryNodeAutoUpgrade({
+      id: 'local',
+      kind: 'local',
+      online: true,
+      autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 },
+    }),
+    false,
+  )
+
   const exhausted = describeNodeAutoUpgrade(
     {
       status: 'failed',
@@ -1378,4 +1443,151 @@ test('NodeDetailDrawer SSR: renders autoUpgrade Callout for existing nodes and o
     ),
   )
   assert.equal(newHtml.includes('Auto-upgrade'), false, 'isNew enrollment drawer must not render autoUpgrade Callout')
+})
+
+test('NodeDetailDrawer: retries failed auto-upgrade via nodesApi.retryAutoUpgrade, refreshes on success, surfaces errors, and discards stale responses on node switch', { timeout: 60_000 }, async () => {
+  resetHappyDom()
+  const originalRetry = nodesApi.retryAutoUpgrade
+  const retryCalls: string[] = []
+  let refreshCount = 0
+  const baseNode = mockNodes()[1]!
+  const failedOnlineNode: NodeInfo = {
+    ...baseNode,
+    online: true,
+    autoUpgrade: {
+      status: 'failed',
+      targetVersion: '0.6.0',
+      attempts: 3,
+      exhausted: true,
+      updatedAt: 1,
+      reason: 'stopped after 3 attempts',
+    },
+  }
+  const otherNode: NodeInfo = {
+    ...mockNodes()[2]!,
+    online: true,
+    autoUpgrade: {
+      status: 'pending',
+      targetVersion: '0.6.0',
+      attempts: 0,
+      updatedAt: 1,
+      reason: 'waiting for connection',
+    },
+  }
+  const store = makeTestStore({ locale: 'en', nodes: [mockNodes()[0]!, failedOnlineNode, otherNode] as any })
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  const findRetryButton = () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      /Retry upgrade/.test(b.textContent ?? ''),
+    )
+
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(NodeDetailDrawer, {
+            node: failedOnlineNode,
+            open: true,
+            inline: true,
+            onClose: () => {},
+            onRefresh: async () => {
+              refreshCount += 1
+            },
+          }),
+        ),
+      )
+    })
+
+    const retryBtn = findRetryButton()
+    assert.ok(retryBtn !== undefined, 'Retry upgrade button renders for online failed node')
+    assert.ok(!retryBtn.classList.contains('btn-primary'), 'Retry upgrade button must not use primary variant')
+    assert.ok(retryBtn.classList.contains('btn-sm'), 'Retry upgrade button uses sm size')
+
+    // 1. Rejection surfaces alert Callout without calling onRefresh
+    nodesApi.retryAutoUpgrade = async (nodeId: string) => {
+      retryCalls.push(nodeId)
+      throw new Error('node is busy')
+    }
+    await act(async () => {
+      retryBtn.click()
+    })
+    assert.deepEqual(retryCalls, [failedOnlineNode.id])
+    assert.equal(refreshCount, 0)
+    const retryAlerts = Array.from(container.querySelectorAll('.callout.callout-error [role="alert"]')).map(
+      (el) => el.textContent ?? '',
+    )
+    assert.ok(retryAlerts.some((text) => text.includes('node is busy')), 'failed retry must display error Callout')
+
+    // 2. Stale error after node switch is discarded and pending node hides retry button
+    let rejectLate!: (err: Error) => void
+    nodesApi.retryAutoUpgrade = () =>
+      new Promise((_, reject) => {
+        rejectLate = reject
+      })
+    await act(async () => {
+      findRetryButton()!.click()
+    })
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(NodeDetailDrawer, {
+            node: otherNode,
+            open: true,
+            inline: true,
+            onClose: () => {},
+            onRefresh: async () => {
+              refreshCount += 1
+            },
+          }),
+        ),
+      )
+    })
+    assert.ok(findRetryButton() === undefined, 'pending node must not show Retry upgrade button')
+    await act(async () => {
+      rejectLate(new Error('stale retry error'))
+    })
+    assert.ok(!container.textContent?.includes('stale retry error'), 'late retry error from previous node must be discarded')
+
+    // 3. Switch back and succeed -> calls onRefresh
+    nodesApi.retryAutoUpgrade = async (nodeId: string) => {
+      retryCalls.push(nodeId)
+      return {
+        ok: true,
+        autoUpgrade: { status: 'upgrading', targetVersion: '0.6.0', attempts: 1, updatedAt: 2 },
+      }
+    }
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(NodeDetailDrawer, {
+            node: failedOnlineNode,
+            open: true,
+            inline: true,
+            onClose: () => {},
+            onRefresh: async () => {
+              refreshCount += 1
+            },
+          }),
+        ),
+      )
+    })
+    await act(async () => {
+      findRetryButton()!.click()
+    })
+    assert.equal(refreshCount, 1)
+  } finally {
+    nodesApi.retryAutoUpgrade = originalRetry
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
 })

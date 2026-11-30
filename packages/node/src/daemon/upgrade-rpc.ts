@@ -18,6 +18,7 @@ import type {
 import { SOURCE_MODE_UPGRADE_MESSAGE } from '../service-entry.js';
 import {
   UpgradeCommitUnconfirmedError,
+  UpgradeCooldownError,
   UpgradeRejectedError,
   checkNodeUpgrade,
   filterRpcRegistryUrl,
@@ -102,10 +103,29 @@ export function assertUpgradeCommit(input: unknown): NodeUpgradeCommit {
 
 function rpcErrorOf(error: unknown): RpcEnvError {
   const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof UpgradeCooldownError) {
+    return {
+      code: 'cooldown',
+      message,
+      ...(Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0
+        ? { retryAfterMs: Math.ceil(error.retryAfterMs) }
+        : {}),
+    };
+  }
   if (error instanceof UpgradeRejectedError) return { code: 'invalid', message };
-  const code = (error as { code?: unknown } | null | undefined)?.code;
-  if (code === 'invalid' || code === 'not_supported' || code === 'source_mode' || code === 'aborted') {
-    return { code, message };
+  const rawRecord = error as { code?: unknown; retryAfterMs?: unknown } | null | undefined;
+  const code = rawRecord?.code;
+  if (code === 'invalid' || code === 'not_supported' || code === 'source_mode' || code === 'cooldown' || code === 'aborted') {
+    const rawRetryAfterMs = rawRecord?.retryAfterMs;
+    const retryAfterMs =
+      code === 'cooldown' && typeof rawRetryAfterMs === 'number' && Number.isFinite(rawRetryAfterMs) && rawRetryAfterMs > 0
+        ? Math.ceil(rawRetryAfterMs)
+        : undefined;
+    return {
+      code,
+      message,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    };
   }
   return { code: 'unknown', message };
 }
@@ -128,7 +148,10 @@ function resolveUpgradeRegistry(registryUrl: string | undefined, trustedRegistry
 async function unwrapRpc<T>(result: Promise<RpcResult<T>>): Promise<T> {
   const settled = await result;
   if (!settled.ok) {
-    throw Object.assign(new Error(settled.error.message), { code: settled.error.code });
+    throw Object.assign(new Error(settled.error.message), {
+      code: settled.error.code,
+      ...(settled.error.retryAfterMs !== undefined ? { retryAfterMs: settled.error.retryAfterMs } : {}),
+    });
   }
   return settled.value;
 }

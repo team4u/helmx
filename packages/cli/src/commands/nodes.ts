@@ -8,6 +8,7 @@ import {
   formatHubListenSummary,
   type HubAccessEndpoint,
   type HubAccessInfo,
+  type NodeAutoUpgradeStatus,
   type NodeConnectGuide,
   type NodeForwardSession,
   type NodeInfo,
@@ -187,6 +188,18 @@ function printUpgradeResult(io: Io, nodeId: string, result: NodeUpgradeResult): 
     `Node ${nodeId} upgraded: ${result.previousVersion} -> ${result.targetVersion}`,
     ...(result.pid !== undefined ? [`New daemon pid ${result.pid}`] : []),
   ].join('\n'))
+}
+
+function printAutoUpgradeRetryResult(
+  io: Io,
+  nodeId: string,
+  status: NodeAutoUpgradeStatus,
+): void {
+  const lines = [`Node ${nodeId} auto-upgrade retry: ${status.status} (target ${status.targetVersion})`]
+  if (status.reason !== undefined && status.reason !== '') {
+    lines.push(status.reason)
+  }
+  printText(io, lines.join('\n'))
 }
 
 function printForwardDetail(io: Io, forward: NodeForwardSession): void {
@@ -476,6 +489,21 @@ export function nodesCommands(): CommandSpec[] {
           throw new CliError('Hub forward list must be an array', 'invalid_response')
         }
       },
+      'nodes.auto_upgrade_retry': (value) => {
+        const res = value as { ok?: unknown; autoUpgrade?: Partial<NodeAutoUpgradeStatus> } | null | undefined
+        if (
+          !res ||
+          typeof res !== 'object' ||
+          Array.isArray(res) ||
+          res.ok !== true ||
+          !res.autoUpgrade ||
+          typeof res.autoUpgrade !== 'object' ||
+          typeof res.autoUpgrade.status !== 'string' ||
+          typeof res.autoUpgrade.targetVersion !== 'string'
+        ) {
+          throw new CliError('Hub auto-upgrade retry response is invalid', 'invalid_response')
+        }
+      },
     },
     formatHuman: {
       'nodes.list': (ctx, result) => {
@@ -486,6 +514,10 @@ export function nodesCommands(): CommandSpec[] {
       },
       'nodes.issue': (ctx, result) => {
         printIssuedToken(ctx.io, result as NodeIssuedToken)
+      },
+      'nodes.auto_upgrade_retry': (ctx, result, input) => {
+        const res = result as { autoUpgrade: NodeAutoUpgradeStatus }
+        printAutoUpgradeRetryResult(ctx.io, String(input.id), res.autoUpgrade)
       },
       'nodes.forwards': (ctx, result) => {
         printForwardsTable(ctx.io, result as NodeForwardSession[])

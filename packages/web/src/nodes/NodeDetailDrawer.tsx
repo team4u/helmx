@@ -29,6 +29,7 @@ import {
   validateNodeIdInput,
 } from '../modals/nodes-modal-model.js'
 import {
+  canRetryNodeAutoUpgrade,
   describeNodeAutoUpgrade,
   getNodeDisplayName,
   isNodeLocal,
@@ -106,10 +107,14 @@ export function NodeDetailDrawer({
   const [deleting, setDeleting] = useState(false)
   const [deleteErrorState, setDeleteErrorState] = useState<{ nodeId: string; message: string } | null>(null)
 
+  const [retryingAutoUpgrade, setRetryingAutoUpgrade] = useState(false)
+  const [retryAutoUpgradeErrorState, setRetryAutoUpgradeErrorState] = useState<{ nodeId: string; message: string } | null>(null)
+
   const mountedRef = useRef(true)
   const tokenGenerationRef = useRef(0)
   const healthGenerationRef = useRef(0)
   const deleteGenerationRef = useRef(0)
+  const retryGenerationRef = useRef(0)
 
   const isLocal = node ? isNodeLocal(node) : false
   const canDelete = !isNew && !isLocal && node !== null
@@ -185,6 +190,10 @@ export function NodeDetailDrawer({
     open && canDelete && node?.id && deleteErrorState !== null && deleteErrorState.nodeId === node.id
       ? deleteErrorState.message
       : null
+  const retryAutoUpgradeError =
+    open && !isNew && node?.id && retryAutoUpgradeErrorState !== null && retryAutoUpgradeErrorState.nodeId === node.id
+      ? retryAutoUpgradeErrorState.message
+      : null
 
   useEffect(() => {
     mountedRef.current = true
@@ -193,6 +202,7 @@ export function NodeDetailDrawer({
       tokenGenerationRef.current += 1
       healthGenerationRef.current += 1
       deleteGenerationRef.current += 1
+      retryGenerationRef.current += 1
     }
   }, [])
 
@@ -208,12 +218,15 @@ export function NodeDetailDrawer({
   useEffect(() => {
     healthGenerationRef.current += 1
     deleteGenerationRef.current += 1
+    retryGenerationRef.current += 1
     setHealthState(null)
     setHealthErrorState(null)
     setCheckingHealth(false)
     setConfirmDeleteOpen(false)
     setDeleting(false)
     setDeleteErrorState(null)
+    setRetryingAutoUpgrade(false)
+    setRetryAutoUpgradeErrorState(null)
     setIssuedHubAccess(null)
     setSelectedEndpointUrl(null)
     setCustomMode(false)
@@ -223,6 +236,12 @@ export function NodeDetailDrawer({
       setNewNodeId('')
     }
   }, [open, isNew, node?.id])
+
+  useEffect(() => {
+    if (node?.autoUpgrade?.status !== 'failed') {
+      setRetryAutoUpgradeErrorState(null)
+    }
+  }, [node?.autoUpgrade?.status])
 
   const serverConnectGuide =
     open &&
@@ -342,9 +361,36 @@ export function NodeDetailDrawer({
     }
   }
 
+  const handleRetryAutoUpgrade = async () => {
+    const requestedNodeId = node?.id
+    if (!requestedNodeId || !canRetryNodeAutoUpgrade(node) || retryingAutoUpgrade) return
+    const generation = ++retryGenerationRef.current
+    setRetryingAutoUpgrade(true)
+    setRetryAutoUpgradeErrorState(null)
+
+    try {
+      await nodesApi.retryAutoUpgrade(requestedNodeId)
+      if (!mountedRef.current || retryGenerationRef.current !== generation) return
+      if (onRefresh) {
+        await onRefresh()
+      }
+    } catch (err) {
+      if (!mountedRef.current || retryGenerationRef.current !== generation) return
+      setRetryAutoUpgradeErrorState({
+        nodeId: requestedNodeId,
+        message: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      if (mountedRef.current && retryGenerationRef.current === generation) {
+        setRetryingAutoUpgrade(false)
+      }
+    }
+  }
+
   const health = node?.health
   const autoUpgradeView =
     !isNew && node?.autoUpgrade !== undefined ? describeNodeAutoUpgrade(node.autoUpgrade, t) : null
+  const canRetryAutoUpgrade = !isNew && canRetryNodeAutoUpgrade(node)
   const memUsage = health ? formatUsage(health.memFreeBytes, health.memTotalBytes, t) : null
   const diskUsage = health ? formatUsage(health.diskFreeBytes, health.diskTotalBytes, t) : null
   const uptime = formatUptime(health?.uptimeSec ?? node?.uptimeSec)
@@ -446,9 +492,32 @@ export function NodeDetailDrawer({
               tone={autoUpgradeView.tone}
               title={autoUpgradeView.detail !== undefined ? autoUpgradeView.title : undefined}
             >
-              <div className="callout-text break-word" role={autoUpgradeView.role}>
-                {autoUpgradeView.detail ?? autoUpgradeView.title}
-              </div>
+              <Stack direction="vertical" gap="xs">
+                <div className="callout-text break-word" role={autoUpgradeView.role}>
+                  {autoUpgradeView.detail ?? autoUpgradeView.title}
+                </div>
+                {canRetryAutoUpgrade && (
+                  <Stack direction="horizontal" gap="sm" align="center">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon="rotate-ccw"
+                      pending={retryingAutoUpgrade}
+                      onClick={() => void handleRetryAutoUpgrade()}
+                    >
+                      {retryingAutoUpgrade
+                        ? t('nodes.drawer.autoUpgrade.retryingAction')
+                        : t('nodes.drawer.autoUpgrade.retryAction')}
+                    </Button>
+                  </Stack>
+                )}
+              </Stack>
+            </Callout>
+          )}
+
+          {retryAutoUpgradeError && (
+            <Callout tone="err">
+              <span className="callout-text break-word" role="alert">{retryAutoUpgradeError}</span>
             </Callout>
           )}
 

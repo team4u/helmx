@@ -158,6 +158,8 @@ PUT 为整体替换契约：update 走语义化标志时 CLI 先 GET 完整 Prof
 
 **`helmx nodes upgrade [<nodeId>] [--check] [--version <v>] [--registry <url>] [--force] [--current]`** — 检查或执行节点自升级（远端首次安装走 `npm install -g @helmx/node`）；`--current` 读 `HELMX_NODE_ID`；执行禁用客户端超时。
 
+**`helmx nodes retry-upgrade <nodeId>`** — 立即触发 Hub 托管的自动版本跟随重试（在线且版本落后于 Hub 时重置自动升级重试次数与冷却期，遵循繁忙门控）。
+
 **`helmx nodes forward [<nodeId> | --current] <[listenHost:]listenPort> <[targetHost:]targetPort>`** — 前台 **Hub 主机** TCP 端口转发：在 Hub 所在主机上监听（裸 `<listenPort>` 缺省绑定 `127.0.0.1`）并将连接经节点隧道转发到目标节点视角的 `host:port`（目标 host 缺省 `127.0.0.1`），Ctrl-C 退出即关闭。
 
 **`helmx nodes forwards` / `helmx nodes forward-inspect <forwardId>` / `helmx nodes forward-stop <forwardId>`** — 活动转发的列出、详情与停止（`forwardId` 形如 `fwd-<uuid>`）。

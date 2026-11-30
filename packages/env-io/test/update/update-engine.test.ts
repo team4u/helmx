@@ -22,6 +22,7 @@ import { sleep as delay } from '@helmx/test-kit';
 import { makeTempDir as tempDir } from '@helmx/test-kit/node';
 import {
   UpgradeRejectedError,
+  UpgradeCooldownError,
   UpgradeCommitUnconfirmedError,
   compareSemver,
   normalizeTargetVersion,
@@ -43,6 +44,7 @@ import {
   clearBlockedRelease,
   withUpdateLock,
   isBlockedVersionActive,
+  remainingBlockedCooldownMs,
   resolveBlockedCooldownMs,
   assertDistTag,
   assertListenUrlMatches,
@@ -1398,14 +1400,43 @@ test('withUpdateLock: recovers confirmed-dead stale PID locks, rejects live lock
   }
 });
 
-test('isBlockedVersionActive, resolveBlockedCooldownMs, and assertDistTag enforce shared policy boundaries', { timeout: 60_000 }, () => {
+test('isBlockedVersionActive, remainingBlockedCooldownMs, resolveBlockedCooldownMs, and assertDistTag enforce shared policy boundaries', { timeout: 60_000 }, async () => {
   const now = new Date('2026-11-20T12:00:00Z');
   const blocked = { version: '1.2.0', at: '2026-11-20T11:50:00Z' };
   assert.equal(isBlockedVersionActive(blocked, '1.2.0', now), true);
+  assert.equal(remainingBlockedCooldownMs(blocked, '1.2.0', now), 20 * 60_000);
   assert.equal(isBlockedVersionActive(blocked, '1.3.0', now), false);
+  assert.equal(remainingBlockedCooldownMs(blocked, '1.3.0', now), 0);
   assert.equal(isBlockedVersionActive({ ...blocked, at: '2026-11-20T11:30:00Z' }, '1.2.0', now), false);
+  assert.equal(remainingBlockedCooldownMs({ ...blocked, at: '2026-11-20T11:30:00Z' }, '1.2.0', now), 0);
   assert.equal(isBlockedVersionActive({ ...blocked, at: 'not-a-date' }, '1.2.0', now), true);
+  assert.equal(remainingBlockedCooldownMs({ ...blocked, at: 'not-a-date' }, '1.2.0', now), 30 * 60_000);
+  // Future clock skew caps at cooldownMs rather than locking out beyond cooldown.
+  assert.equal(remainingBlockedCooldownMs({ version: '1.2.0', at: '2026-11-20T14:00:00Z' }, '1.2.0', now), 30 * 60_000);
   assert.equal(isBlockedVersionActive(null, '1.2.0', now), false);
+  assert.equal(remainingBlockedCooldownMs(null, '1.2.0', now), 0);
+
+  const cooldownDir = await tempDir('helmx-cooldown-err-');
+  try {
+    await writeBlockedRelease(cooldownDir, { version: '1.2.0', reason: 'canary crashed', at: new Date().toISOString() });
+    await assert.rejects(
+      () =>
+        performUpdate(cooldownDir, NODE_SPEC, {
+          currentVersion: '1.0.0',
+          targetVersion: '1.2.0',
+          stageExtractor: fakeExtractor,
+          prepareReplacement: async () => makeReplacement(1234).replacement,
+        }),
+      (error: unknown) =>
+        error instanceof UpgradeCooldownError &&
+        error instanceof UpgradeRejectedError &&
+        error.version === '1.2.0' &&
+        error.retryAfterMs > 0 &&
+        error.retryAfterMs <= 30 * 60_000,
+    );
+  } finally {
+    await fs.rm(cooldownDir, { recursive: true, force: true });
+  }
 
   assert.equal(resolveBlockedCooldownMs({}), 30 * 60_000);
   assert.equal(resolveBlockedCooldownMs({ HELMX_UPGRADE_BLOCK_COOLDOWN_MS: '5000' }), 5000);

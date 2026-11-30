@@ -20,6 +20,7 @@ import { isStrictSemver, type NodeInstallMode, type NodeUpgradeCheckResult, type
 import { detectNodeInstallMode } from '../service-entry.js';
 import {
   UpgradeCommitUnconfirmedError,
+  UpgradeCooldownError,
   UpgradeRejectedError,
   checkForUpdate,
   clearBlockedRelease,
@@ -47,6 +48,7 @@ import {
 
 export {
   UpgradeRejectedError,
+  UpgradeCooldownError,
   UpgradeCommitUnconfirmedError,
   compareSemver,
   normalizeTargetVersion,

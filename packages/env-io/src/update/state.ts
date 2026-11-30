@@ -123,6 +123,24 @@ export function resolveBlockedCooldownMs(env: NodeJS.ProcessEnv = process.env): 
 }
 
 /**
+ * Remaining cooldown milliseconds for `blocked` on `version` (`0` when inactive or mismatched).
+ * Fail-closed: an unparseable timestamp returns `cooldownMs`; future-skewed timestamps are capped at `cooldownMs`.
+ */
+export function remainingBlockedCooldownMs(
+  blocked: Pick<BlockedReleaseRecord, 'version' | 'at'> | null,
+  version: string,
+  now: Date = new Date(),
+  cooldownMs: number = DEFAULT_BLOCKED_COOLDOWN_MS,
+): number {
+  if (blocked === null || blocked.version !== version) return 0;
+  const at = Date.parse(blocked.at);
+  if (!Number.isFinite(at)) return cooldownMs;
+  const elapsed = now.getTime() - at;
+  if (elapsed >= cooldownMs) return 0;
+  return Math.min(cooldownMs, Math.max(1, Math.ceil(cooldownMs - elapsed)));
+}
+
+/**
  * True while `blocked` still suppresses attempts at `version` within `cooldownMs`.
  * Fail-closed: an unparseable timestamp keeps blocking rather than guessing.
  */
@@ -132,10 +150,7 @@ export function isBlockedVersionActive(
   now: Date = new Date(),
   cooldownMs: number = DEFAULT_BLOCKED_COOLDOWN_MS,
 ): boolean {
-  if (blocked === null || blocked.version !== version) return false;
-  const at = Date.parse(blocked.at);
-  if (!Number.isFinite(at)) return true;
-  return now.getTime() - at < cooldownMs;
+  return remainingBlockedCooldownMs(blocked, version, now, cooldownMs) > 0;
 }
 
 const currentReleasePath = (stateDir: string) => path.join(stateDir, 'current.json');

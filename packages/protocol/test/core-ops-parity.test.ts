@@ -267,6 +267,7 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
   for (const key of [
     'nodes.remove',
     'nodes.upgrade',
+    'nodes.auto_upgrade_retry',
     'nodes.forward_stop',
     'asks.cancel',
     'plugins.config_set',

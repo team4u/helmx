@@ -249,10 +249,13 @@ export function describeNodeAutoUpgrade(
       } else {
         tone = 'warn'
         role = 'status'
-        title = t('nodes.drawer.autoUpgrade.retryingTitle', {
-          version,
-          attempts: autoUpgrade.attempts,
-        })
+        title =
+          autoUpgrade.attempts > 0
+            ? t('nodes.drawer.autoUpgrade.retryingTitle', {
+                version,
+                attempts: autoUpgrade.attempts,
+              })
+            : t('nodes.drawer.autoUpgrade.retryingDeferredTitle', { version })
       }
       break
     case 'not_supported':
@@ -278,4 +281,14 @@ export function describeNodeAutoUpgrade(
     title,
     ...(detail !== undefined ? { detail } : {}),
   }
+}
+
+/** Whether the drawer should offer a manual retry button for Hub-managed auto-upgrade. */
+export function canRetryNodeAutoUpgrade(node: NodeInfo | null): boolean {
+  return (
+    node !== null &&
+    !isNodeLocal(node) &&
+    isNodeOnline(node) &&
+    node.autoUpgrade?.status === 'failed'
+  )
 }

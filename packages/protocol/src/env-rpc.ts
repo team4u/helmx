@@ -281,7 +281,7 @@ export interface RpcLineScan {
 }
 
 /** Node upgrade-specific RPC error codes (kept separate from `RpcFileErrorCode` and `RpcExecutionErrorCode`). */
-export type NodeUpgradeErrorCode = 'source_mode'
+export type NodeUpgradeErrorCode = 'source_mode' | 'cooldown'
 
 /**
  * Unified RPC error envelope: drain-period rejections of `envExec` and `nodeTunnelOpen`
@@ -292,6 +292,8 @@ export interface RpcEnvError {
   code: RpcFileErrorCode | RpcExecutionErrorCode | NodeTunnelErrorCode | NodeUpgradeErrorCode
   message: string
   spillPath?: string
+  /** Remaining failure-cooldown duration in milliseconds (populated when `code === 'cooldown'`). */
+  retryAfterMs?: number
 }
 
 export type RpcResult<T> = { ok: true; value: T } | { ok: false; error: RpcEnvError }

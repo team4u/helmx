@@ -472,6 +472,18 @@ test('RPC input validation rejects non-objects, unknown fields, and bad types as
     assert.equal(badForce.ok, false);
     assert.equal(badForce.error?.code, 'invalid');
 
+    // Active update-blocked.json cooldown returns structured code='cooldown' + positive retryAfterMs
+    const { writeBlockedRelease } = await import('../src/index.js');
+    await writeBlockedRelease(dir, { version: '9.9.9', reason: 'canary failed', at: new Date().toISOString() });
+    const blockedRes = await call(rpc.nodeUpgrade, { targetVersion: '9.9.9' }) as {
+      ok: boolean;
+      error?: { code: string; message: string; retryAfterMs?: number };
+    };
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.error?.code, 'cooldown');
+    assert.equal(typeof blockedRes.error?.retryAfterMs, 'number');
+    assert.ok((blockedRes.error?.retryAfterMs ?? 0) > 0);
+
     // Trusted local CLI call (trustedRegistry=true) reaches engine validation (invalid SemVer rejected)
     await assert.rejects(
       () => stub.daemon.upgrade({ targetVersion: 'not-a-version' }, true),

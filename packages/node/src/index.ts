@@ -33,6 +33,7 @@ export {
 } from './daemon/doctor.js';
 export {
   UpgradeRejectedError,
+  UpgradeCooldownError,
   UpgradeCommitUnconfirmedError,
   checkNodeUpgrade,
   compareSemver,
