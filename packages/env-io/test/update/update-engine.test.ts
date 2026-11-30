@@ -21,6 +21,10 @@ import * as tar from 'tar';
 import { sleep as delay } from '@helmx/test-kit';
 import { makeTempDir as tempDir } from '@helmx/test-kit/node';
 import {
+  atomicWriteJson,
+  controlEndpoint,
+  createControlServer,
+  HUB_CONTROL_PRODUCT,
   UpgradeRejectedError,
   UpgradeCooldownError,
   UpgradeCommitUnconfirmedError,
@@ -1498,6 +1502,82 @@ test('assertListenUrlMatches and commitAndSwitchHubRelease enforce URL parity an
   }
 });
 
+test('commitAndSwitchHubRelease: clearBlockedRelease failure after target startup warns without rolling back, and catch clearBlockedRelease failure never masks startError', { timeout: 60_000 }, async () => {
+  // 1. After startRelease succeeds, failing clearBlockedRelease logs a warning and keeps the started release.
+  {
+    const dir = await tempDir('helmx-hub-switch-clearwarn-');
+    try {
+      const previous: CurrentReleaseRecord = {
+        version: '1.0.0',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        entries: { entryPath: '/releases/1.0.0/start.mjs' },
+      };
+      await writeCurrentRelease(dir, previous);
+      // Force fs.rm(update-blocked.json, { force: true }) without recursive:true to throw EISDIR.
+      await fs.mkdir(path.join(dir, 'update-blocked.json', 'lock-dir'), { recursive: true });
+      const phases: string[] = [];
+      const logs: string[] = [];
+
+      const outcome = await commitAndSwitchHubRelease({
+        root: dir,
+        targetVersion: '1.1.0',
+        targetEntryPath: '/releases/1.1.0/start.mjs',
+        previousRecord: previous,
+        shouldStart: true,
+        restartPreviousOnRollback: true,
+        onLog: (msg) => logs.push(msg),
+        startRelease: async ({ phase }) => {
+          phases.push(phase);
+          return { pid: 7777 };
+        },
+      });
+      assert.deepEqual(outcome.started, { pid: 7777 });
+      assert.deepEqual(phases, ['target'], 'must NOT attempt rollback restart after target started');
+      assert.equal((await readCurrentRelease(dir))?.version, '1.1.0', 'current.json must stay at target');
+      assert.ok(logs.some((l) => l.includes('warning:') && l.includes('update-blocked.json')));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 2. Inside catch(startError), when onStartError returns keep_committed/Error, failing clearBlockedRelease must NOT mask startError.
+  {
+    const dir = await tempDir('helmx-hub-switch-mask-');
+    try {
+      const previous: CurrentReleaseRecord = {
+        version: '1.0.0',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        entries: { entryPath: '/releases/1.0.0/start.mjs' },
+      };
+      await fs.mkdir(path.join(dir, 'update-blocked.json', 'lock-dir'), { recursive: true });
+      const logs: string[] = [];
+      const raceErr = new Error('concurrent hub already running');
+
+      await assert.rejects(
+        () =>
+          commitAndSwitchHubRelease({
+            root: dir,
+            targetVersion: '1.1.0',
+            targetEntryPath: '/releases/1.1.0/start.mjs',
+            previousRecord: previous,
+            shouldStart: true,
+            restartPreviousOnRollback: true,
+            onLog: (msg) => logs.push(msg),
+            startRelease: async () => {
+              throw new Error('original start error');
+            },
+            onStartError: () => raceErr,
+          }),
+        (err: unknown) => err === raceErr,
+      );
+      assert.equal((await readCurrentRelease(dir))?.version, '1.1.0');
+      assert.ok(logs.some((l) => l.includes('warning:') && l.includes('update-blocked.json')));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 6c. Shared invariants: one strict-SemVer gate and one lexical path-containment rule
 // ---------------------------------------------------------------------------
@@ -1509,6 +1589,11 @@ test('isPathInside / resolveRelativeInside / resolveInsideRelease: component-bou
   assert.equal(isPathInside(root, path.join(root, 'node_modules', 'dep', 'index.js')), true);
   assert.equal(isPathInside(root, `${root}-other/start.mjs`), false, 'a string-prefix sibling is not inside');
   assert.equal(isPathInside(root, path.resolve('/releases/1.0.0')), false, 'a parent is not inside');
+
+  // Root paths ending in path.sep (`/` on POSIX, `C:\` on win32) must contain their children.
+  const fsRoot = path.parse(root).root;
+  assert.equal(isPathInside(fsRoot, fsRoot), true);
+  assert.equal(isPathInside(fsRoot, path.join(fsRoot, 'var', 'helmx')), true);
 
   // Consumer-declared entries: relative only, absolute is a contract violation even when it points inside.
   assert.equal(resolveRelativeInside(root, 'start.mjs', 'entry'), path.join(root, 'start.mjs'));
@@ -1533,6 +1618,28 @@ test('assertInstallIsolation: nesting in either direction is rejected while pref
     assert.doesNotThrow(() => assertInstallIsolation(root, undefined, {}), 'a default data dir outside the root is fine');
     assert.throws(() => assertInstallIsolation(root, path.join(root, 'data'), {}), /must not overlap/);
     assert.throws(() => assertInstallIsolation(path.join(base, 'helmx-root-data', 'releases'), base, {}), /must not overlap/);
+
+    // Filesystem root overlaps everything.
+    assert.throws(() => assertInstallIsolation(path.parse(base).root, path.join(base, 'data'), {}), /must not overlap/);
+
+    // Symlink / junction into the other tree must be rejected even when nested subdirs do not exist yet.
+    const realData = path.join(base, 'real-data');
+    await fs.mkdir(realData, { recursive: true });
+    const linkToData = path.join(base, 'link-to-data');
+    await fs.symlink(realData, linkToData, 'junction');
+    assert.throws(() => assertInstallIsolation(path.join(linkToData, 'install-sub'), realData, {}), /must not overlap/);
+
+    // Dangling symlink pointing into the other tree must also be resolved and rejected.
+    const danglingIntoData = path.join(base, 'dangling-into-data');
+    await fs.symlink(path.join(realData, 'not-created-yet'), danglingIntoData, 'junction');
+    assert.throws(() => assertInstallIsolation(path.join(danglingIntoData, 'releases'), realData, {}), /must not overlap/);
+
+    // Symlink loop must fail explicitly rather than hanging or masking containment.
+    const loopA = path.join(base, 'loop-a');
+    const loopB = path.join(base, 'loop-b');
+    await fs.symlink(loopB, loopA, 'junction');
+    await fs.symlink(loopA, loopB, 'junction');
+    assert.throws(() => assertInstallIsolation(path.join(loopA, 'releases'), realData, {}), /symlink/);
   } finally {
     await fs.rm(base, { recursive: true, force: true });
   }
@@ -1885,6 +1992,143 @@ test('stopHubViaControlChannel returns no_control_record on ENOENT and throws on
 
   await fs.writeFile(hubControlRecordPath(dir), '{not-valid-json', 'utf8');
   await assert.rejects(() => stopHubViaControlChannel({ dataDir: dir }), /corrupt/);
+});
+
+test('stopHubViaControlChannel validates wrapper/control PID relationship and refuses unverified killProcessTree escalation', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('hub-switch-ctrl-verify-');
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }, { timeout: 60_000 });
+
+  const instanceId = '7'.repeat(32);
+  const endpoint = controlEndpoint(dir, instanceId, HUB_CONTROL_PRODUCT);
+  const controlPid = 55_501;
+  const wrapperPid = 55_500;
+  let stopInvoked = 0;
+  let alive = true;
+  const server = createControlServer({
+    endpoint,
+    instanceId,
+    onStatus: () => ({ pid: controlPid, state: 'serving', version: '1.0.0' }),
+    onStop: async () => {
+      stopInvoked += 1;
+    },
+  });
+  await server.listening;
+  t.after(() => server.close(), { timeout: 60_000 });
+  await atomicWriteJson(
+    hubControlRecordPath(dir),
+    { instanceId, endpoint, pid: controlPid, version: '1.0.0', port: 3202, startedAt: new Date().toISOString() },
+    { mode: 0o600 },
+  );
+
+  // 1. Mismatched options.pid (neither controlPid nor its direct parent) is rejected before sending stop.
+  const mismatch = await stopHubViaControlChannel({
+    dataDir: dir,
+    pid: 99_999,
+    readParentPid: async () => 1,
+    isAlive: () => alive,
+  });
+  assert.equal(mismatch.stopped, false);
+  if (!mismatch.stopped) assert.equal(mismatch.reason, 'control_rejected');
+  assert.equal(stopInvoked, 0, 'mismatched pid must not send stop to unrelated control endpoint');
+
+  // 2. Two-level wrapper (ppid === options.pid) passes, times out, and fails closed if expectedStartTime is missing or mismatched.
+  let killedPids: number[] = [];
+  await assert.rejects(
+    () =>
+      stopHubViaControlChannel({
+        dataDir: dir,
+        pid: wrapperPid,
+        stopTimeoutMs: 50,
+        escalationWaitMs: 50,
+        escalateOnTimeout: true,
+        isAlive: () => alive,
+        readParentPid: async (p) => (p === controlPid ? wrapperPid : null),
+        killTree: (p) => {
+          killedPids.push(p);
+        },
+      }),
+    /no \/proc start-time proof/,
+  );
+  assert.deepEqual(killedPids, [], 'must not call killProcessTree without expectedStartTime proof');
+  assert.equal(stopInvoked, 1);
+
+  // Re-open server for startTime mismatch (PID reuse) and valid match checks.
+  const dir2 = await tempDir('hub-switch-ctrl-verify2-');
+  t.after(async () => {
+    await fs.rm(dir2, { recursive: true, force: true }).catch(() => undefined);
+  }, { timeout: 60_000 });
+  const endpoint2 = controlEndpoint(dir2, instanceId, HUB_CONTROL_PRODUCT);
+  const server2 = createControlServer({
+    endpoint: endpoint2,
+    instanceId,
+    onStatus: () => ({ pid: controlPid, state: 'serving', version: '1.0.0' }),
+    onStop: async () => {},
+  });
+  await server2.listening;
+  t.after(() => server2.close(), { timeout: 60_000 });
+  await atomicWriteJson(
+    hubControlRecordPath(dir2),
+    { instanceId, endpoint: endpoint2, pid: controlPid, version: '1.0.0', port: 3202, startedAt: new Date().toISOString() },
+    { mode: 0o600 },
+  );
+
+  // PID reused between initial check (returns 100) and timeout escalation check (returns 200).
+  let checks = 0;
+  await assert.rejects(
+    () =>
+      stopHubViaControlChannel({
+        dataDir: dir2,
+        pid: wrapperPid,
+        expectedStartTime: 100,
+        stopTimeoutMs: 50,
+        escalationWaitMs: 50,
+        escalateOnTimeout: true,
+        isAlive: () => alive,
+        readParentPid: async (p) => (p === controlPid ? wrapperPid : null),
+        readStartTime: async () => (++checks === 1 ? 100 : 200),
+        killTree: (p) => {
+          killedPids.push(p);
+        },
+      }),
+    /pid was likely reused/,
+  );
+  assert.deepEqual(killedPids, [], 'must not call killProcessTree when startTime changes before escalation');
+
+  // Matching startTime on escalation calls killTree(wrapperPid) and settles.
+  const endpoint3 = controlEndpoint(dir2, '8'.repeat(32), HUB_CONTROL_PRODUCT);
+  const server3 = createControlServer({
+    endpoint: endpoint3,
+    instanceId: '8'.repeat(32),
+    onStatus: () => ({ pid: controlPid, state: 'serving', version: '1.0.0' }),
+    onStop: async () => {},
+  });
+  await server3.listening;
+  t.after(() => server3.close(), { timeout: 60_000 });
+  await atomicWriteJson(
+    hubControlRecordPath(dir2),
+    { instanceId: '8'.repeat(32), endpoint: endpoint3, pid: controlPid, version: '1.0.0', port: 3202, startedAt: new Date().toISOString() },
+    { mode: 0o600 },
+  );
+  let alive3 = true;
+  const escalatedRes = await stopHubViaControlChannel({
+    dataDir: dir2,
+    pid: wrapperPid,
+    expectedStartTime: 100,
+    stopTimeoutMs: 50,
+    escalationWaitMs: 200,
+    escalateOnTimeout: true,
+    isAlive: () => alive3,
+    readParentPid: async (p) => (p === controlPid ? wrapperPid : null),
+    readStartTime: async () => 100,
+    killTree: (p) => {
+      killedPids.push(p);
+      alive3 = false;
+    },
+  });
+  assert.deepEqual(escalatedRes, { stopped: true, pid: wrapperPid, escalated: true });
+  assert.deepEqual(killedPids, [wrapperPid]);
 });
 
 test('waitForHubListenLine: a dead Hub exit detail that lands after the death observation is reported, an absent one stays absent within the bound', { timeout: 60_000 }, async (t) => {

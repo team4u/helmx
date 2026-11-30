@@ -188,3 +188,89 @@ test('scopePluginCss: escapes quotes/backslashes in pluginId and returns blank C
   assert.equal(scopePluginCss('.raw { color: red; }', ''), '.raw { color: red; }')
   assert.equal(scopePluginCss('.raw { color: red; }', '   '), '.raw { color: red; }')
 })
+
+test('scopePluginCss: prevents + / ~ sibling combinators from escaping plugin root while preserving paren/bracket/escape selectors and idempotency', { timeout: 60_000 }, () => {
+  const scope = ':where([data-plugin-id="builtin:sib"])'
+  const raw = `
+    .a + .b { color: red; }
+    #one ~ .two { color: green; }
+    button + span { color: blue; }
+    button.primary ~ div { color: orange; }
+    *.item + .next { color: pink; }
+    [data-op="a > b"] + .b { color: teal; }
+    :is(.x > .y) + .b { color: navy; }
+    :nth-child(2n + 1) { color: purple; }
+    :nth-child(2n + 1) + .row { color: brown; }
+    .foo\\+bar { color: gray; }
+    .foo\\+bar + .baz { color: black; }
+    html > body { margin: 0; }
+    :root .inside + .sib { color: cyan; }
+    :root + .leak { display: none; }
+    :host ~ .leak { display: none; }
+    html + body { background: red; }
+    body ~ .modal { z-index: 9999; }
+    html.dark + body { color: white; }
+    + .bare-adj { color: red; }
+    ~ .bare-gen { color: red; }
+    .ok-keep, :root + .dropped-part { color: olive; }
+    .card {
+      color: red;
+      &:hover { color: pink; }
+      & + .next-card { color: blue; }
+      & ~ .later-card { color: green; }
+      + .rel-next { color: gold; }
+      @media (max-width: 600px) {
+        & + .mobile-next { color: silver; }
+      }
+    }
+  `
+  const scoped = scopePluginCss(raw, 'builtin:sib')
+
+  // Sibling combinators at top level emit ONLY descendant variant (never self-match on plugin root).
+  assert.ok(scoped.includes(`${scope} .a + .b {`))
+  assert.ok(!scoped.includes(`${scope}.a + .b`))
+  assert.ok(scoped.includes(`${scope} #one ~ .two {`))
+  assert.ok(!scoped.includes(`${scope}#one ~ .two`))
+  assert.ok(scoped.includes(`${scope} button + span {`))
+  assert.ok(!scoped.includes(`button${scope} + span`))
+  assert.ok(scoped.includes(`${scope} button.primary ~ div {`))
+  assert.ok(!scoped.includes(`button${scope}.primary ~ div`))
+  assert.ok(scoped.includes(`${scope} *.item + .next {`))
+  assert.ok(!scoped.includes(`${scope}*.item`))
+  assert.ok(scoped.includes(`${scope} [data-op="a > b"] + .b {`))
+  assert.ok(!scoped.includes(`${scope}[data-op="a > b"] + .b`))
+  assert.ok(scoped.includes(`${scope} :is(.x > .y) + .b {`))
+  assert.ok(!scoped.includes(`${scope}:is(.x > .y) + .b`))
+  assert.ok(scoped.includes(`${scope} :nth-child(2n + 1) + .row {`))
+  assert.ok(!scoped.includes(`${scope}:nth-child(2n + 1) + .row`))
+  assert.ok(scoped.includes(`${scope} .foo\\+bar + .baz {`))
+  assert.ok(!scoped.includes(`${scope}.foo\\+bar + .baz`))
+
+  // `+` inside :nth-child(...) and escaped `\+` inside class name are NOT top-level combinators -> both variants kept.
+  assert.ok(scoped.includes(`${scope} :nth-child(2n + 1), ${scope}:nth-child(2n + 1) {`))
+  assert.ok(scoped.includes(`${scope} .foo\\+bar, ${scope}.foo\\+bar {`))
+
+  // html > body and descendant-then-sibling (:root .inside + .sib) stay scoped safely.
+  assert.ok(scoped.includes(`${scope} > body {`))
+  assert.ok(scoped.includes(`${scope} .inside + .sib {`))
+
+  // :root/:host/html/body + sibling combinators and bare leading +/~ must not emit escaping selectors.
+  for (const leaked of ['.leak', 'html + body', '.modal', 'html.dark', '.bare-adj', '.bare-gen', '.dropped-part']) {
+    assert.equal(scoped.includes(leaked), false, `escaping selector "${leaked}" must not be emitted`)
+  }
+  assert.ok(scoped.includes(`${scope} .ok-keep, ${scope}.ok-keep {`))
+
+  // Native CSS nesting: &:hover remains untouched while & + .b / & ~ .b / + .b are anchored inside scopeAttr.
+  assert.ok(scoped.includes('&:hover { color: pink; }'))
+  assert.ok(scoped.includes(`${scope} & + .next-card { color: blue; }`))
+  assert.ok(scoped.includes(`${scope} & ~ .later-card { color: green; }`))
+  assert.ok(scoped.includes(`${scope} & + .rel-next { color: gold; }`))
+  assert.ok(scoped.includes(`${scope} & + .mobile-next { color: silver; }`))
+
+  // Only-escaping stylesheets emit no empty rule or leaked selector.
+  assert.equal(scopePluginCss(':root + .only-leak { color: red; }', 'builtin:sib'), '')
+  assert.equal(scopePluginCss('+ .only-bare { color: red; }', 'builtin:sib'), '')
+
+  // Idempotent on re-run.
+  assert.equal(scopePluginCss(scoped, 'builtin:sib'), scoped)
+})

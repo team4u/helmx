@@ -424,6 +424,8 @@ export interface StopHubViaControlOptions {
   dataDir: string;
   /** Process ID to await after stop acceptance (defaults to the control record's `pid`). */
   pid?: number;
+  /** Recorded Linux `/proc` start time for `pid` (required before escalating to `killProcessTree`). */
+  expectedStartTime?: number;
   /** Optional strict binding: refuse when `hub-control.json` does not match this endpoint/instanceId. */
   expectedControl?: { endpoint: string; instanceId: string };
   stopTimeoutMs?: number;
@@ -431,17 +433,47 @@ export interface StopHubViaControlOptions {
   /** When true, escalate to `killProcessTree` if graceful stop times out (CLI mode). */
   escalateOnTimeout?: boolean;
   isAlive?: (pid: number) => boolean;
+  /** Test seam overrides for `/proc` identity verification and forced tree termination. */
+  readStartTime?: (pid: number) => Promise<number | null>;
+  readParentPid?: (pid: number) => Promise<number | null>;
+  killTree?: (pid: number) => void;
 }
 
 export type StopHubViaControlOutcome =
   | { stopped: true; pid: number; escalated: boolean }
   | { stopped: false; reason: 'no_control_record' | 'control_rejected'; detail: string };
 
+function parseLinuxPpid(statContent: string): number | null {
+  const close = statContent.lastIndexOf(')');
+  if (close === -1) return null;
+  const fields = statContent.slice(close + 2).trim().split(/\s+/);
+  // fields[0] is `state` (field 3 overall); ppid is field 4 -> index 1.
+  const raw = fields[1];
+  if (raw === undefined || !/^\d+$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+async function readProcessPpid(pid: number): Promise<number | null> {
+  if (process.platform !== 'linux') return null;
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    return parseLinuxPpid(await fsp.readFile(`/proc/${pid}/stat`, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function unverifiableIdentityError(message: string): Error {
+  return Object.assign(new Error(message), { code: 'hub_identity_unverifiable' });
+}
+
 /**
  * Attempt a verified graceful Hub stop over `<dataDir>/hub-control.json`.
- * Returns `{ stopped: false }` when the channel is absent or rejects the request (callers decide
- * whether to fail closed or fall back to `/proc` start-time proof); throws when the Hub accepted
- * stop yet failed to exit within the configured budget.
+ * Returns `{ stopped: false }` when the channel is absent, mismatches the recorded PID/wrapper,
+ * or rejects the request (callers decide whether to fail closed or fall back to `/proc` start-time
+ * proof); throws when the Hub accepted stop yet failed to exit within the configured budget.
+ * Never escalates to `killProcessTree` without live `/proc` start-time identity proof.
  */
 export async function stopHubViaControlChannel(
   options: StopHubViaControlOptions,
@@ -467,12 +499,42 @@ export async function stopHubViaControlChannel(
       detail: `hub control record in "${options.dataDir}" does not match the expected instance`,
     };
   }
+  const readStartTime = options.readStartTime ?? readProcessStartTime;
+  const readParentPid = options.readParentPid ?? readProcessPpid;
+  const killTree = options.killTree ?? killProcessTree;
+  const targetPid = options.pid ?? control.pid;
+
+  if (options.pid !== undefined) {
+    if (options.pid !== control.pid) {
+      // Two-level payload layout: `hub.pid` records the `start.mjs` wrapper while `hub-control.json`
+      // records the Hub child (`ppid === options.pid`). Anything else is an unrelated instance.
+      const controlPpid = await readParentPid(control.pid);
+      if (controlPpid !== options.pid) {
+        return {
+          stopped: false,
+          reason: 'control_rejected',
+          detail: `hub control record pid ${control.pid} (ppid ${controlPpid ?? 'unavailable'}) does not match expected pid ${options.pid} or act as its direct child`,
+        };
+      }
+    }
+    if (options.expectedStartTime !== undefined) {
+      const currentStartTime = await readStartTime(targetPid);
+      if (currentStartTime === null || currentStartTime !== options.expectedStartTime) {
+        return {
+          stopped: false,
+          reason: 'control_rejected',
+          detail: `recorded hub pid ${targetPid} fails process start-time proof (expected ${options.expectedStartTime}, got ${currentStartTime ?? 'unavailable'})`,
+        };
+      }
+    }
+  }
+
   const stopTimeoutMs = options.stopTimeoutMs ?? CONTROL_STOP_TIMEOUT_MS;
   const reply = await controlRequest(
     control.endpoint,
     { type: 'stop', instanceId: control.instanceId },
     Math.max(stopTimeoutMs, CONTROL_STOP_TIMEOUT_MS),
-    { instanceId: control.instanceId },
+    { pid: control.pid, instanceId: control.instanceId },
   );
   if (reply === null || reply.ok !== true) {
     return {
@@ -481,7 +543,6 @@ export async function stopHubViaControlChannel(
       detail: reply === null ? 'no reply' : `error: ${reply.error ?? 'unknown'}`,
     };
   }
-  const targetPid = options.pid ?? control.pid;
   const isAlive = options.isAlive ?? isProcessAlive;
   const exited = await waitForPidExit(targetPid, stopTimeoutMs, isAlive);
   let escalated = false;
@@ -489,7 +550,26 @@ export async function stopHubViaControlChannel(
     if (options.escalateOnTimeout !== true) {
       throw new Error(`hub pid ${targetPid} accepted the stop but did not exit within ${stopTimeoutMs}ms`);
     }
-    killProcessTree(targetPid);
+    if (options.expectedStartTime === undefined) {
+      throw unverifiableIdentityError(
+        `hub pid ${targetPid} accepted the control-channel stop but did not exit within ${stopTimeoutMs}ms, and carries no /proc start-time proof to verify identity before force-killing (refusing to signal potentially reused pid)`,
+      );
+    }
+    const verifiedStartTime = await readStartTime(targetPid);
+    if (verifiedStartTime === null) {
+      if (!isAlive(targetPid)) {
+        return { stopped: true, pid: targetPid, escalated: false };
+      }
+      throw unverifiableIdentityError(
+        `hub pid ${targetPid} accepted the control-channel stop but did not exit within ${stopTimeoutMs}ms, and /proc start-time proof is unavailable to verify identity before force-killing (refusing to signal potentially reused pid)`,
+      );
+    }
+    if (verifiedStartTime !== options.expectedStartTime) {
+      throw unverifiableIdentityError(
+        `hub pid ${targetPid} accepted the control-channel stop but did not exit within ${stopTimeoutMs}ms, and its current start time (${verifiedStartTime}) no longer matches the recorded start time (${options.expectedStartTime}): pid was likely reused; refusing to signal it`,
+      );
+    }
+    killTree(targetPid);
     const escalationWaitMs = options.escalationWaitMs ?? 10_000;
     if (!(await waitForPidExit(targetPid, escalationWaitMs, isAlive))) {
       throw new Error(
@@ -550,20 +630,27 @@ export async function commitAndSwitchHubRelease<TStarted>(
     return { started: undefined };
   }
 
+  let started: TStarted;
   try {
-    const started = await options.startRelease({
+    started = await options.startRelease({
       version: targetVersion,
       entryPath: targetEntryPath,
       record: nextRecord,
       phase: 'target',
     });
-    await clearBlockedRelease(root);
-    return { started };
   } catch (startError) {
     if (options.onStartError !== undefined) {
       const action = await options.onStartError(startError);
       if (action !== 'rollback') {
-        await clearBlockedRelease(root);
+        try {
+          await clearBlockedRelease(root);
+        } catch (clearError) {
+          options.onLog?.(
+            `warning: failed to clear update-blocked.json after keeping ${targetVersion}: ${
+              clearError instanceof Error ? clearError.message : String(clearError)
+            }`,
+          );
+        }
         throw action === 'keep_committed' ? startError : action;
       }
     }
@@ -609,4 +696,17 @@ export async function commitAndSwitchHubRelease<TStarted>(
     });
     throw new Error(rollbackNotes.join('\n'));
   }
+
+  // Target release is committed and running; clearing the blocked marker is non-fatal so an
+  // error removing `update-blocked.json` never rolls back or restarts a superseded release.
+  try {
+    await clearBlockedRelease(root);
+  } catch (clearError) {
+    options.onLog?.(
+      `warning: hub ${targetVersion} started, but failed to clear update-blocked.json: ${
+        clearError instanceof Error ? clearError.message : String(clearError)
+      }`,
+    );
+  }
+  return { started };
 }

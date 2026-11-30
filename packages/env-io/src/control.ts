@@ -211,8 +211,9 @@ export function createControlServer(options: {
   /** Execute stop callback and flush response to peer before closing the server. */
   const runStopAndClose = async (socket: net.Socket, replyAndWait: (payload: Record<string, unknown>) => Promise<void>): Promise<void> => {
     try {
+      const stopPid = onStatus().pid;
       await onStop();
-      await replyAndWait({ ok: true, pid: process.pid, instanceId, state: 'stopping' });
+      await replyAndWait({ ok: true, pid: stopPid, instanceId, state: 'stopping' });
     } catch (error) {
       await replyAndWait({
         ok: false,

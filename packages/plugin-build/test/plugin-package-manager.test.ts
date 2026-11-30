@@ -14,6 +14,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { rename as fsRename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -1448,5 +1449,141 @@ test('store: assertSourceShape rejects non-string fields, delete throws config_c
     assert.equal(store2.listRecords().length, 0, 'load() must clear mirror when pluginPackages is undefined')
   } finally {
     rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('A3-2: update and same-source reinstall preserve staging backup and report backupPath when rollback rename fails', { timeout: 60_000 }, async () => {
+  // 1. update(): swap fails (payload -> target) AND restore fails (backup -> target): staging/backup must survive.
+  {
+    const env = makeEnv()
+    try {
+      const src = writeLocalPlugin(env.cwd, 'swap-fail-up', '1.0.0')
+      await env.manager.install(src)
+      writeLocalPlugin(env.cwd, 'swap-fail-up', '2.0.0')
+
+      let failMode: 'none' | 'swap-and-restore' = 'swap-and-restore'
+      const mgr = new PluginPackageManager({
+        dataDir: env.dataDir,
+        cwd: env.cwd,
+        store: env.store,
+        host: env.host,
+        rename: async (oldPath, newPath) => {
+          if (failMode === 'swap-and-restore' && !oldPath.endsWith('swap-fail-up') && newPath.endsWith('swap-fail-up')) {
+            throw new Error('simulated EACCES during swap/restore')
+          }
+          return fsRename(oldPath, newPath)
+        },
+      })
+
+      const err = (await assertRejectsCode(() => mgr.update('swap-fail-up'), 'plugin_package_update_failed', 500)) as HelmxError
+      const backupPath = (err.details as { backupPath?: string } | undefined)?.backupPath
+      assert.ok(typeof backupPath === 'string' && backupPath.length > 0, 'details.backupPath must be populated')
+      assert.ok(err.message.includes(backupPath), 'error message must include backupPath')
+      assert.ok(existsSync(backupPath), 'staging backup must NOT be deleted when restore rename fails')
+      const preservedManifest = JSON.parse(readFileSync(join(backupPath, 'plugin.json'), 'utf8')) as { version: string }
+      assert.equal(preservedManifest.version, '1.0.0')
+      failMode = 'none'
+    } finally {
+      env.close()
+    }
+  }
+
+  // 2. update(): commit fails AND rollback restore rename fails: staging/backup must survive with backupPath in message & details.
+  {
+    const env = makeEnv()
+    try {
+      const src = writeLocalPlugin(env.cwd, 'commit-fail-up', '1.0.0')
+      await env.manager.install(src)
+      writeLocalPlugin(env.cwd, 'commit-fail-up', '2.0.0')
+
+      env.host.updateManagedPlugin = async (pluginId: string) => {
+        throw new HelmxError('plugin_reload_failed_simulated', 'simulated reload error', 500, { pluginId })
+      }
+      const mgr = new PluginPackageManager({
+        dataDir: env.dataDir,
+        cwd: env.cwd,
+        store: env.store,
+        host: env.host,
+        rename: async (oldPath, newPath) => {
+          if (oldPath.endsWith('backup') && newPath.endsWith('commit-fail-up')) {
+            throw new Error('simulated EBUSY restoring backup')
+          }
+          return fsRename(oldPath, newPath)
+        },
+      })
+
+      const err = (await assertRejectsCode(() => mgr.update('commit-fail-up'), 'plugin_package_update_failed', 500)) as HelmxError
+      const details = err.details as { rolledBack?: boolean; backupPath?: string }
+      assert.equal(details.rolledBack, false)
+      assert.ok(typeof details.backupPath === 'string' && details.backupPath.length > 0)
+      assert.ok(err.message.includes(details.backupPath))
+      assert.ok(existsSync(details.backupPath), 'staging backup must be preserved on commit rollback rename failure')
+      const preservedManifest = JSON.parse(readFileSync(join(details.backupPath, 'plugin.json'), 'utf8')) as { version: string }
+      assert.equal(preservedManifest.version, '1.0.0')
+    } finally {
+      env.close()
+    }
+  }
+
+  // 3. install() via reinstallSameLocalSource: swap/restore failure AND commit/rollback failure must preserve backup in install().finally.
+  {
+    const env = makeEnv()
+    try {
+      const src = writeLocalPlugin(env.cwd, 'reinstall-backup', '1.0.0')
+      await env.manager.install(src)
+      writeLocalPlugin(env.cwd, 'reinstall-backup', '2.0.0')
+
+      const swapFailMgr = new PluginPackageManager({
+        dataDir: env.dataDir,
+        cwd: env.cwd,
+        store: env.store,
+        host: env.host,
+        rename: async (oldPath, newPath) => {
+          if (!oldPath.endsWith('reinstall-backup') && newPath.endsWith('reinstall-backup')) {
+            throw new Error('simulated swap/restore failure in reinstall')
+          }
+          return fsRename(oldPath, newPath)
+        },
+      })
+      const swapErr = (await assertRejectsCode(() => swapFailMgr.install(src), 'plugin_package_update_failed', 500)) as HelmxError
+      const swapBackup = (swapErr.details as { backupPath?: string }).backupPath
+      assert.ok(typeof swapBackup === 'string' && swapBackup.length > 0)
+      assert.ok(swapErr.message.includes(swapBackup))
+      assert.ok(existsSync(swapBackup), 'reinstall swap/restore failure must preserve backup in install finally')
+    } finally {
+      env.close()
+    }
+  }
+
+  // 4. Control: when swap fails (payload -> target) and restore (backup -> target) succeeds, staging IS cleaned up.
+  {
+    const env = makeEnv()
+    try {
+      const src = writeLocalPlugin(env.cwd, 'restore-ok-clean', '1.0.0')
+      await env.manager.install(src)
+      writeLocalPlugin(env.cwd, 'restore-ok-clean', '2.0.0')
+
+      const mgr = new PluginPackageManager({
+        dataDir: env.dataDir,
+        cwd: env.cwd,
+        store: env.store,
+        host: env.host,
+        rename: async (oldPath, newPath) => {
+          if (oldPath.endsWith('payload') && newPath.endsWith('restore-ok-clean')) {
+            throw new Error('simulated payload rename failure')
+          }
+          return fsRename(oldPath, newPath)
+        },
+      })
+      await assert.rejects(() => mgr.update('restore-ok-clean'), /simulated payload rename failure/)
+      const staging = join(env.dataDir, 'installed-plugins', '.staging')
+      assert.ok(!existsSync(staging) || readdirSync(staging).length === 0, 'staging must be cleaned once backup was restored')
+      const restoredManifest = JSON.parse(
+        readFileSync(join(env.dataDir, 'installed-plugins', 'restore-ok-clean', 'plugin.json'), 'utf8'),
+      ) as { version: string }
+      assert.equal(restoredManifest.version, '1.0.0')
+    } finally {
+      env.close()
+    }
   }
 })

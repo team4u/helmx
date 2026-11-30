@@ -30,11 +30,13 @@ import {
   hubLifecycleLockPath,
   hubLogPath,
   isStrictSemver,
+  killProcessTree,
   readCurrentRelease,
   readLaunchConfig,
   resolveEffectiveLaunchConfig,
   spawnDetachedHubRelease,
   stopHubViaControlChannel,
+  waitForPidExit,
   withCrossProcessFileLock,
   writeHubPidRecord,
 } from '@helmx/env-io';
@@ -150,17 +152,23 @@ async function main() {
             timeoutMs: readyTimeoutMs,
             pollMs: 250,
           });
-          await writeHubPidRecord(ROOT, {
-            pid: spawned.pid,
-            launchId: spawned.launchId,
-            version,
-            entryPath: entry,
-            port: config.port,
-            host: config.host,
-            ...(config.dataDir !== undefined ? { dataDir: config.dataDir } : {}),
-            startedAt: new Date().toISOString(),
-            ...(spawned.startTime !== null ? { startTime: spawned.startTime } : {}),
-          });
+          try {
+            await writeHubPidRecord(ROOT, {
+              pid: spawned.pid,
+              launchId: spawned.launchId,
+              version,
+              entryPath: entry,
+              port: config.port,
+              host: config.host,
+              ...(config.dataDir !== undefined ? { dataDir: config.dataDir } : {}),
+              startedAt: new Date().toISOString(),
+              ...(spawned.startTime !== null ? { startTime: spawned.startTime } : {}),
+            });
+          } catch (error) {
+            killProcessTree(spawned.pid);
+            await waitForPidExit(spawned.pid, 5_000).catch(() => undefined);
+            throw error;
+          }
           return spawned;
         },
       });

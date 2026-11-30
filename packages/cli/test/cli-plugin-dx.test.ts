@@ -638,6 +638,70 @@ test('plugins build: works when plugin directory traverses a symlinked/alias par
   assert.equal(parseCliError(danglingEscape).code, 'invalid_plugin_definition')
 })
 
+test('plugins build: rejects overlapping outDir/clientRoot/pluginDir and validates default client/ and dist-client boundaries', { timeout: 60_000 }, async (t) => {
+  const dataDir = useTempDir(t, 'helmx-cli-build-guards-')
+  const env = makeCliEnv('http://127.0.0.1:1', dataDir)
+  const initRes = await runCliCaptured(['plugins', 'init', 'guard-pl', '--dir', dataDir, '--json'], env)
+  assert.equal(initRes.code, 0, initRes.err)
+  const { dir: pluginDir } = JSON.parse(initRes.out) as { dir: string }
+  const clientSourcePath = path.join(pluginDir, 'client', 'index.tsx')
+  const originalSource = await fsp.readFile(clientSourcePath, 'utf8')
+
+  // 1. Overlapping outDir (--out ./client, ./client/sub, ., .., filesystem root, and symlink into client) must reject and keep sources intact.
+  for (const badOut of [
+    path.join(pluginDir, 'client'),
+    path.join(pluginDir, 'client', 'nested-out'),
+    pluginDir,
+    path.dirname(pluginDir),
+    path.parse(pluginDir).root,
+  ]) {
+    const res = await runCliCaptured(['plugins', 'build', pluginDir, '--out', badOut, '--json'], env)
+    assert.notEqual(res.code, 0, `expected failure for --out ${badOut}`)
+    assert.equal(parseCliError(res).code, 'invalid_plugin_definition')
+    assert.equal(await fsp.readFile(clientSourcePath, 'utf8'), originalSource)
+  }
+
+  // Symlink pointing into clientRoot as --out must also be rejected.
+  const symToClient = path.join(dataDir, 'sym-to-client')
+  await fsp.symlink(path.join(pluginDir, 'client'), symToClient, 'junction')
+  const symOutRes = await runCliCaptured(['plugins', 'build', pluginDir, '--out', path.join(symToClient, 'sub'), '--json'], env)
+  assert.notEqual(symOutRes.code, 0)
+  assert.equal(parseCliError(symOutRes).code, 'invalid_plugin_definition')
+  assert.equal(await fsp.readFile(clientSourcePath, 'utf8'), originalSource)
+
+  // Dangling symlink as --out must be rejected.
+  const danglingOut = path.join(dataDir, 'dangling-out')
+  await fsp.symlink(path.join(dataDir, 'missing-target'), danglingOut, 'junction')
+  const danglingOutRes = await runCliCaptured(['plugins', 'build', pluginDir, '--out', path.join(danglingOut, 'sub'), '--json'], env)
+  assert.notEqual(danglingOutRes.code, 0)
+  assert.equal(parseCliError(danglingOutRes).code, 'invalid_plugin_definition')
+
+  // 2. Default dist-client symlink escaping pluginDir must be rejected even without clientDist/--out.
+  const outsideTarget = path.join(dataDir, 'outside-default-dist')
+  await fsp.mkdir(outsideTarget, { recursive: true })
+  await fsp.symlink(outsideTarget, path.join(pluginDir, 'dist-client'), 'junction')
+  const defaultDistEscape = await runCliCaptured(['plugins', 'build', pluginDir, '--json'], env)
+  assert.notEqual(defaultDistEscape.code, 0)
+  assert.equal(parseCliError(defaultDistEscape).code, 'invalid_plugin_definition')
+  await fsp.rm(path.join(pluginDir, 'dist-client'), { force: true })
+
+  // 3. Default client/ (without manifest clientRoot) as dangling symlink or outside symlink must reject instead of falling back to pluginDir.
+  const noManifestClientPlugin = path.join(dataDir, 'default-client-pl')
+  await fsp.mkdir(noManifestClientPlugin, { recursive: true })
+  await fsp.writeFile(path.join(noManifestClientPlugin, 'plugin.json'), JSON.stringify({ id: 'default-client-pl', main: 'index.ts' }))
+  await fsp.writeFile(path.join(noManifestClientPlugin, 'index.ts'), 'export default { id: "default-client-pl", definePlugin() {} }\n')
+  await fsp.symlink(path.join(dataDir, 'missing-client-target'), path.join(noManifestClientPlugin, 'client'), 'junction')
+  const danglingDefaultClient = await runCliCaptured(['plugins', 'build', noManifestClientPlugin, '--json'], env)
+  assert.notEqual(danglingDefaultClient.code, 0)
+  assert.equal(parseCliError(danglingDefaultClient).code, 'invalid_plugin_definition')
+
+  await fsp.rm(path.join(noManifestClientPlugin, 'client'), { force: true })
+  await fsp.symlink(outsideTarget, path.join(noManifestClientPlugin, 'client'), 'junction')
+  const escapeDefaultClient = await runCliCaptured(['plugins', 'build', noManifestClientPlugin, '--json'], env)
+  assert.notEqual(escapeDefaultClient.code, 0)
+  assert.equal(parseCliError(escapeDefaultClient).code, 'invalid_plugin_definition')
+})
+
 const cliRequire = createRequire(import.meta.url)
 const tscCliScript = cliRequire.resolve('typescript/bin/tsc')
 const cliTestRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')

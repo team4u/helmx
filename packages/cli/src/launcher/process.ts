@@ -124,6 +124,8 @@ export interface TerminateHubOptions {
   stopTimeoutMs: number;
   /** Wait after escalation before declaring the process unstoppable. */
   escalationWaitMs: number;
+  /** Optional re-verification hook run right before `killProcessTree` (return false if already exited). */
+  beforeEscalate?: () => Promise<boolean>;
 }
 
 /**
@@ -145,6 +147,10 @@ export async function terminateHubPid(
     // Already gone — the exit wait below decides.
   }
   if (await waitForPidExit(pid, options.stopTimeoutMs, isAlive)) return false;
+  if (options.beforeEscalate !== undefined) {
+    const shouldEscalate = await options.beforeEscalate();
+    if (!shouldEscalate) return false;
+  }
   killProcessTree(pid);
   if (!(await waitForPidExit(pid, options.escalationWaitMs, isAlive))) {
     throw new Error(
@@ -301,6 +307,23 @@ async function stopVerifiedHub(root: string, record: HubPidRecord, io: LauncherI
   const escalated = await terminateHubPid(root, record.pid, isAlive, {
     stopTimeoutMs: options?.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
     escalationWaitMs: options?.escalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
+    beforeEscalate: async () => {
+      const rechecked = await readProcessStartTime(record.pid);
+      if (rechecked === null) {
+        if (!isAlive(record.pid)) return false;
+        throw new UsageError(
+          `pid ${record.pid} cannot be verified before escalation (recorded ${record.startTime}, current unavailable): refusing to signal it — remove ${paths.pidPath} after verifying manually`,
+          'hub_identity_unverifiable',
+        );
+      }
+      if (rechecked !== record.startTime) {
+        throw new UsageError(
+          `pid ${record.pid} no longer matches the recorded process start time before escalation (recorded ${record.startTime}, current ${rechecked}): the hub exited and the pid was probably reused; refusing to signal it — remove ${paths.pidPath} after verifying, then start the hub again`,
+          'hub_identity_unverifiable',
+        );
+      }
+      return true;
+    },
   });
   await removePidFileIfMatch(root, record);
   return { wasRunning: true, pid: record.pid, escalated, cleanedStalePid: false };
@@ -338,14 +361,26 @@ export async function stopHubGracefulLocked(root: string, io: LauncherIo, option
     record.dataDir ??
     resolveEffectiveLaunchConfig({ env: io.env, saved: await readLaunchConfig(root) }).dataDir ??
     defaultHubDataDir(io.env);
-  const controlOutcome = await stopHubViaControlChannel({
-    dataDir,
-    pid: record.pid,
-    stopTimeoutMs: options?.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
-    escalationWaitMs: options?.escalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
-    escalateOnTimeout: true,
-    isAlive,
-  });
+  let controlOutcome: Awaited<ReturnType<typeof stopHubViaControlChannel>>;
+  try {
+    controlOutcome = await stopHubViaControlChannel({
+      dataDir,
+      pid: record.pid,
+      ...(record.startTime !== undefined ? { expectedStartTime: record.startTime } : {}),
+      stopTimeoutMs: options?.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs,
+      escalationWaitMs: options?.escalationWaitMs ?? DEFAULTS.stopEscalationWaitMs,
+      escalateOnTimeout: true,
+      isAlive,
+    });
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === 'hub_identity_unverifiable') {
+      throw new UsageError(
+        `${error instanceof Error ? error.message : String(error)} (remove ${pathsOf(root).pidPath} after verifying manually)`,
+        'hub_identity_unverifiable',
+      );
+    }
+    throw error;
+  }
   if (controlOutcome.stopped) {
     await removePidFileIfMatch(root, record);
     return { wasRunning: true, pid: record.pid, escalated: controlOutcome.escalated, cleanedStalePid: false, via: 'control-channel' };

@@ -69,6 +69,12 @@ export interface PluginPackageManagerOptions {
    * used during doctor preflight for client module compilation and backend TS transpilation.
    */
   buildProvider?: PluginBuildProvider;
+  /** Test seam for injecting filesystem rename failures during atomic swap/rollback tests. */
+  rename?: (oldPath: string, newPath: string) => Promise<void>;
+}
+
+interface SwapBackupState {
+  backupPreserved: boolean;
 }
 
 export interface CreatePluginPackageManagerOptions extends PluginPackageManagerProviderContext {
@@ -121,6 +127,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
   private readonly runner: PackageRunner;
   private readonly timeoutMs: number;
   private readonly buildProvider?: PluginBuildProvider;
+  private readonly renameDir: (oldPath: string, newPath: string) => Promise<void>;
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(options: PluginPackageManagerOptions) {
@@ -131,6 +138,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     this.runner = options.runner ?? defaultPackageRunner;
     this.timeoutMs = options.commandTimeoutMs ?? 120_000;
     this.buildProvider = options.buildProvider;
+    this.renameDir = options.rename ?? rename;
   }
 
   async load(): Promise<void> {
@@ -231,7 +239,8 @@ export class PluginPackageManager implements PluginPackageManagerPort {
 
   /**
    * Atomically swap `target` with `payloadDir`, run `commitTransaction`, and roll back both directory
-   * and plugin instance if `commitTransaction` throws. Reports rollback failures honestly.
+   * and plugin instance if `commitTransaction` throws. Reports rollback failures honestly and sets
+   * `backupState.backupPreserved` across the backup window so `finally` never deletes an un-restored backup.
    */
   private async atomicSwapAndCommit<T>(params: {
     pluginId: string;
@@ -240,21 +249,24 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     staging: string;
     restoreOldInstance: boolean;
     operationLabel: string;
+    backupState: SwapBackupState;
     commitTransaction: () => Promise<T>;
   }): Promise<T> {
-    const { pluginId, target, payloadDir, staging, restoreOldInstance, operationLabel, commitTransaction } = params;
+    const { pluginId, target, payloadDir, staging, restoreOldInstance, operationLabel, backupState, commitTransaction } = params;
     assertInsideDataDir(this.pluginsDir(), target);
     const backup = join(staging, 'backup');
     if (await pathExists(target)) {
-      await rename(target, backup);
+      await this.renameDir(target, backup);
+      backupState.backupPreserved = true;
     }
     try {
-      await rename(payloadDir, target);
+      await this.renameDir(payloadDir, target);
     } catch (swapErr) {
       let restoreError: { message: string } | undefined;
-      if (await pathExists(backup)) {
+      if (backupState.backupPreserved || (await pathExists(backup))) {
         try {
-          await rename(backup, target);
+          await this.renameDir(backup, target);
+          backupState.backupPreserved = false;
         } catch (err) {
           restoreError = { message: errorMessage(err) };
         }
@@ -262,11 +274,12 @@ export class PluginPackageManager implements PluginPackageManagerPort {
       if (restoreError !== undefined) {
         throw new HelmxError(
           'plugin_package_update_failed',
-          `plugin ${pluginId} directory swap failed (${errorMessage(swapErr)}) and backup restore failed (${restoreError.message}); previous directory remains at ${backup}`,
+          `plugin ${pluginId} directory swap failed (${errorMessage(swapErr)}) and backup restore failed (${restoreError.message}); previous directory preserved at ${backup}`,
           500,
           {
             pluginId,
             installPath: target,
+            backupPath: backup,
             rolledBack: false,
             rollbackError: restoreError,
             cause: errorDetail(swapErr),
@@ -277,12 +290,17 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     }
 
     try {
-      return await commitTransaction();
+      const result = await commitTransaction();
+      backupState.backupPreserved = false;
+      return result;
     } catch (commitErr) {
       let rollbackError: { message: string } | undefined;
       try {
-        await rename(target, join(staging, 'failed-new'));
-        if (await pathExists(backup)) await rename(backup, target);
+        await this.renameDir(target, join(staging, 'failed-new'));
+        if (backupState.backupPreserved || (await pathExists(backup))) {
+          await this.renameDir(backup, target);
+          backupState.backupPreserved = false;
+        }
       } catch (rollbackErr) {
         rollbackError = {
           message: `directory restore failed: ${errorMessage(rollbackErr)}; manual inspection of managed directory required`,
@@ -297,13 +315,15 @@ export class PluginPackageManager implements PluginPackageManagerPort {
           };
         }
       }
+      const preservedSuffix = backupState.backupPreserved ? `; previous directory preserved at ${backup}` : '';
       throw new HelmxError(
         'plugin_package_update_failed',
-        `plugin ${pluginId} ${operationLabel} failed (${rollbackError === undefined ? 'rolled back to previous directory and instance' : `incomplete rollback: ${rollbackError.message}`}): ${errorMessage(commitErr)}`,
+        `plugin ${pluginId} ${operationLabel} failed (${rollbackError === undefined ? 'rolled back to previous directory and instance' : `incomplete rollback: ${rollbackError.message}`}${preservedSuffix}): ${errorMessage(commitErr)}`,
         500,
         {
           pluginId,
           installPath: target,
+          ...(backupState.backupPreserved ? { backupPath: backup } : {}),
           rolledBack: rollbackError === undefined,
           ...(rollbackError !== undefined ? { rollbackError } : {}),
           cause: errorDetail(commitErr),
@@ -323,6 +343,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     return this.enqueue(async () => {
       await this.ensureStagingRoot();
       const staging = await mkdtemp(join(this.stagingRoot(), 'pkg-'));
+      const backupState: SwapBackupState = { backupPreserved: false };
       try {
         const { payloadDir, pluginId, dirName, report } = await this.stageAndInspect(parsed, staging, 'install');
         this.assertDoctorPassed(report, parsed, payloadDir, 'install');
@@ -334,7 +355,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
             existingRecord.source.kind === 'local' &&
             (await canonicalLocalPath(parsed.path)) === (await canonicalLocalPath(existingRecord.source.path));
           if (sameLocalSource) {
-            return await this.reinstallSameLocalSource(existingRecord, parsed, payloadDir, staging, options);
+            return await this.reinstallSameLocalSource(existingRecord, parsed, payloadDir, staging, backupState, options);
           }
           throw new HelmxError(
             'plugin_package_already_installed',
@@ -362,10 +383,12 @@ export class PluginPackageManager implements PluginPackageManagerPort {
           );
         }
         await mkdir(dirname(target), { recursive: true });
-        await rename(payloadDir, target);
+        await this.renameDir(payloadDir, target);
         return await this.registerAndPersistInstall(pluginId, parsed, target, options);
       } finally {
-        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        if (!backupState.backupPreserved) {
+          await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        }
       }
     });
   }
@@ -533,6 +556,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     parsed: Extract<PluginPackageSource, { kind: 'local' }>,
     payloadDir: string,
     staging: string,
+    backupState: SwapBackupState,
     options: { enable?: boolean },
   ): Promise<PluginInstallResult> {
     const pluginId = existingRecord.pluginId;
@@ -548,6 +572,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
       staging,
       restoreOldInstance: isRegistered,
       operationLabel: 'reinstall reload',
+      backupState,
       commitTransaction: async () => {
         let { summary } = isRegistered
           ? await this.host.updateManagedPlugin(pluginId, target, { keepEnabled: true })
@@ -603,6 +628,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
       await this.host.assertManagedPluginUpdateSafe(pluginId);
       await this.ensureStagingRoot();
       const staging = await mkdtemp(join(this.stagingRoot(), 'pkg-'));
+      const backupState: SwapBackupState = { backupPreserved: false };
       try {
         const { payloadDir, pluginId: identifiedId, report } = await this.stageAndInspect(targetSource, staging, 'update');
         if (identifiedId !== pluginId) {
@@ -662,6 +688,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
           staging,
           restoreOldInstance: true,
           operationLabel: 'update reload',
+          backupState,
           commitTransaction: async () => {
             const { summary } = await this.host.updateManagedPlugin(pluginId, target, { keepEnabled: true });
             const updated = await this.store.save({
@@ -682,7 +709,9 @@ export class PluginPackageManager implements PluginPackageManagerPort {
           },
         });
       } finally {
-        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        if (!backupState.backupPreserved) {
+          await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+        }
       }
     });
   }

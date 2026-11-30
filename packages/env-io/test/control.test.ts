@@ -103,6 +103,28 @@ test('control stop runs the handler, replies, and closes the server', { timeout:
   assert.equal(after, null, 'server is closed after stop')
 })
 
+test('control stop aligns response pid with onStatus().pid rather than process.pid', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-envio-control-pid-')
+  const instanceId = '9'.repeat(32)
+  const endpoint = controlEndpoint(join(dir, 'data'), instanceId, 'helmx-test')
+  const reportedPid = process.pid + 12_345
+  const server = createControlServer({
+    endpoint,
+    instanceId,
+    onStatus: () => ({ pid: reportedPid, state: 'serving' }),
+    onStop: async () => {},
+  })
+  await server.listening
+  t.after(() => server.close(), { timeout: 60_000 })
+
+  const reply = await controlRequest(endpoint, { type: 'stop', instanceId }, 15_000, {
+    pid: reportedPid,
+    instanceId,
+  })
+  assert.ok(reply !== null && reply.ok === true)
+  assert.equal(reply.pid, reportedPid)
+})
+
 test('control stop settles even when the client vanishes before the reply is written', { timeout: 60_000 }, async (t) => {
   // Named pipe on Windows / UDS elsewhere (controlEndpoint): the server writes its stop reply to a peer
   // that already destroyed itself. No error may escape the server and `close()` must still settle.

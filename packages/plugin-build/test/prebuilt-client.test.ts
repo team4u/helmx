@@ -7,9 +7,9 @@
  */
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import {
   HelmxError,
@@ -243,4 +243,41 @@ test('node-chunk-bridge does not permanently cache rejections; bundler avoids {}
     g.__helmx_import_chunk = prevBridge
     g.__helmx_node_chunk_lookup = prevLookup
   }
+})
+
+test('buildPluginClientBundleDir: rejects overlapping outDir/clientRoot (including symlinks), dangling symlinks, and filesystem roots without touching sources', { timeout: 60_000 }, async () => {
+  const pluginDir = join(workDir, 'overlap-plugin')
+  const clientRoot = join(pluginDir, 'client')
+  mkdirSync(clientRoot, { recursive: true })
+  const sourceFile = join(clientRoot, 'index.tsx')
+  writeFileSync(sourceFile, 'export const KeepMe = () => "intact"\n')
+
+  for (const badOut of [
+    clientRoot,
+    join(clientRoot, 'nested'),
+    pluginDir,
+    parse(pluginDir).root,
+  ]) {
+    await assert.rejects(
+      buildPluginClientBundleDir({ pluginId: 'test:overlap', clientRoot, outDir: badOut }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
+      `expected invalid_plugin_definition for outDir=${badOut}`,
+    )
+    assert.equal(readFileSync(sourceFile, 'utf8'), 'export const KeepMe = () => "intact"\n')
+  }
+
+  const aliasToClient = join(workDir, 'alias-to-client')
+  symlinkSync(clientRoot, aliasToClient, 'junction')
+  await assert.rejects(
+    buildPluginClientBundleDir({ pluginId: 'test:sym-overlap', clientRoot, outDir: join(aliasToClient, 'sub') }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
+  )
+  assert.equal(readFileSync(sourceFile, 'utf8'), 'export const KeepMe = () => "intact"\n')
+
+  const dangling = join(workDir, 'dangling-out')
+  symlinkSync(join(workDir, 'nonexistent-target'), dangling, 'junction')
+  await assert.rejects(
+    buildPluginClientBundleDir({ pluginId: 'test:dangling', clientRoot, outDir: join(dangling, 'dist') }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
+  )
 })

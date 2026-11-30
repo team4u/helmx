@@ -11,7 +11,9 @@ import path from 'node:path';
 
 /** Component-boundary containment check over already-absolute paths (see module doc). */
 export function isPathInside(root: string, candidate: string): boolean {
-  return candidate === root || candidate.startsWith(root + path.sep);
+  if (candidate === root) return true;
+  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  return candidate.startsWith(prefix);
 }
 
 /**

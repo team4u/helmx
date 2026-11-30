@@ -26,6 +26,7 @@ import {
   createControlServer,
   HUB_CONTROL_PRODUCT,
   hubControlRecordPath,
+  isProcessAlive,
   killProcessTree,
   readBlockedRelease,
   readCurrentRelease,
@@ -76,12 +77,16 @@ function cleanupPid(pid: number | undefined): void {
 async function writeFakeReleaseEntry(
   root: string,
   version: string,
-  options: { bannerUrl?: (port: string) => string } = {},
+  options: { bannerUrl?: (port: string) => string; spawnedPidFile?: string } = {},
 ): Promise<{ releaseDir: string; entryPath: string }> {
   const releaseDir = path.join(root, 'releases', version, 'candidate');
   await fsp.mkdir(releaseDir, { recursive: true });
   const entryPath = path.join(releaseDir, 'start.mjs');
+  const recordPidLine = options.spawnedPidFile
+    ? `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(options.spawnedPidFile)}, String(process.pid), 'utf8');`
+    : '';
   const script = `#!/usr/bin/env node
+${recordPidLine}
 const port = process.env.HELMX_PORT || '3202';
 const url = ${options.bannerUrl ? `(${JSON.stringify(options.bannerUrl('__PORT__'))}).replace('__PORT__', port)` : '`http://127.0.0.1:${port}`'};
 process.stdout.write(\`Helmx Hub: \${url}\\n\`);
@@ -271,4 +276,103 @@ test('update-handoff: rejects mismatched listen URL (assertListenUrlMatches), ro
   const blocked = await readBlockedRelease(root);
   assert.equal(blocked?.version, '1.1.0');
   assert.match(blocked?.reason ?? '', /launch configuration expects/);
+});
+
+test('update-handoff: clearBlockedRelease failure after startup does not roll back, and writeHubPidRecord failure kills spawned child before rollback', { timeout: 60_000 }, async (t) => {
+  // 1. Failing clearBlockedRelease after target startup warns non-fatally, keeps 1.1.0 running, and clears update-ready.json.
+  {
+    const root = makeTempDir(t, 'helmx-handoff-clearwarn-');
+    const dataDir = makeTempDir(t, 'helmx-handoff-clearwarn-data-');
+    const port = await freePort();
+    const v1 = await writeFakeReleaseEntry(root, '1.0.0');
+    const v2 = await writeFakeReleaseEntry(root, '1.1.0');
+    await writeCurrentRelease(root, {
+      version: '1.0.0',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      entries: { entryPath: v1.entryPath },
+    });
+    await writeLaunchConfig(root, { port, host: '127.0.0.1', dataDir });
+    await fsp.mkdir(path.join(root, 'update-blocked.json', 'nested'), { recursive: true });
+    await writeUpdateReady(root, {
+      version: '1.1.0',
+      entryPath: 'start.mjs',
+      releaseDir: v2.releaseDir,
+      tag: 'latest',
+      stagedAt: new Date().toISOString(),
+    });
+    const fixture = await spawnControlFixture(t, dataDir, port);
+
+    const result = await runHandoff({
+      ...cleanEnv(),
+      HELMX_PORT: String(port),
+      HELMX_HOST: '127.0.0.1',
+      HELMX_HANDOFF_ROOT: root,
+      HELMX_HANDOFF_TARGET: '1.1.0',
+      HELMX_HANDOFF_ENTRY: v2.entryPath,
+      HELMX_HANDOFF_RELEASE_DIR: v2.releaseDir,
+      HELMX_HANDOFF_DATA_DIR: dataDir,
+      HELMX_HANDOFF_CONTROL_ENDPOINT: fixture.endpoint,
+      HELMX_HANDOFF_CONTROL_INSTANCE_ID: fixture.instanceId,
+      HELMX_HANDOFF_LAUNCH_ID: 'handoff-clearwarn',
+      HELMX_HANDOFF_GRACE_MS: '0',
+      HELMX_HANDOFF_TEST_READY_TIMEOUT_MS: '10000',
+    });
+    assert.equal(result.code, 0, `handoff must succeed when clearBlockedRelease fails; stderr:\n${result.stderr}`);
+    const pidRecord = await readHubPidRecord(root);
+    assert.ok(pidRecord !== null);
+    t.after(() => cleanupPid(pidRecord.pid));
+    assert.equal(pidRecord.version, '1.1.0');
+    assert.equal((await readCurrentRelease(root))?.version, '1.1.0');
+    assert.equal(await readUpdateReady(root), null, 'update-ready.json must still be cleared');
+    assert.match(result.stderr, /warning: hub 1\.1\.0 started, but failed to clear update-blocked\.json/);
+  }
+
+  // 2. Failing writeHubPidRecord after spawn kills the newly spawned target child before rolling back current.json.
+  {
+    const root = makeTempDir(t, 'helmx-handoff-pidfail-');
+    const dataDir = makeTempDir(t, 'helmx-handoff-pidfail-data-');
+    const port = await freePort();
+    const spawnedTargetPidFile = path.join(root, 'spawned-target.pid');
+    const v1 = await writeFakeReleaseEntry(root, '1.0.0');
+    const v2 = await writeFakeReleaseEntry(root, '1.1.0', { spawnedPidFile: spawnedTargetPidFile });
+    const previousRecord = {
+      version: '1.0.0',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      entries: { entryPath: v1.entryPath },
+    };
+    await writeCurrentRelease(root, previousRecord);
+    await writeLaunchConfig(root, { port, host: '127.0.0.1', dataDir });
+    await writeUpdateReady(root, {
+      version: '1.1.0',
+      entryPath: 'start.mjs',
+      releaseDir: v2.releaseDir,
+      tag: 'latest',
+      stagedAt: new Date().toISOString(),
+    });
+    // Directory at hub.pid causes writeHubPidRecord's atomic rename to fail with EISDIR after spawn.
+    await fsp.mkdir(path.join(root, 'hub.pid', 'nested'), { recursive: true });
+    const fixture = await spawnControlFixture(t, dataDir, port);
+
+    const result = await runHandoff({
+      ...cleanEnv(),
+      HELMX_PORT: String(port),
+      HELMX_HOST: '127.0.0.1',
+      HELMX_HANDOFF_ROOT: root,
+      HELMX_HANDOFF_TARGET: '1.1.0',
+      HELMX_HANDOFF_ENTRY: v2.entryPath,
+      HELMX_HANDOFF_RELEASE_DIR: v2.releaseDir,
+      HELMX_HANDOFF_DATA_DIR: dataDir,
+      HELMX_HANDOFF_CONTROL_ENDPOINT: fixture.endpoint,
+      HELMX_HANDOFF_CONTROL_INSTANCE_ID: fixture.instanceId,
+      HELMX_HANDOFF_LAUNCH_ID: 'handoff-pidfail',
+      HELMX_HANDOFF_GRACE_MS: '0',
+      HELMX_HANDOFF_TEST_READY_TIMEOUT_MS: '10000',
+    });
+    assert.equal(result.code, 1);
+    assert.deepEqual(await readCurrentRelease(root), previousRecord, 'current.json must be rolled back');
+    const targetPid = Number((await fsp.readFile(spawnedTargetPidFile, 'utf8')).trim());
+    assert.ok(Number.isInteger(targetPid) && targetPid > 0);
+    t.after(() => cleanupPid(targetPid));
+    assert.equal(isProcessAlive(targetPid), false, 'newly spawned target process must be killed when writeHubPidRecord fails');
+  }
 });
