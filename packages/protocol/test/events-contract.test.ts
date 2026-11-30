@@ -14,6 +14,7 @@ import {
   type ConversationLive,
   type ConversationLiveDelta,
   type ConversationLiveEvent,
+  type ConversationStreamEvent,
   type ConversationSummary,
   type HelmxEvent,
   type HelmxEventType,
@@ -181,13 +182,19 @@ test('encodeSessionDocSubParam rejects invalid subscription payloads without ech
 })
 
 test('Stage 0 protocol contracts lock transient live, clientHashes, lastEntryId, and multiplex frames', { timeout: 60_000 }, () => {
-  // Compile-time guard: 'conversation.live' must stay excluded from durable HelmxEventType / HelmxEvent.
+  // Compile-time guard: 'conversation.live' and 'conversation.stream' must stay excluded from durable HelmxEventType / HelmxEvent.
   type LiveExcludedFromEventType = Extract<HelmxEventType, 'conversation.live'> extends never ? true : false
   type LiveExcludedFromHelmxEvent = Extract<HelmxEvent, { type: 'conversation.live' }> extends never ? true : false
+  type StreamExcludedFromEventType = Extract<HelmxEventType, 'conversation.stream'> extends never ? true : false
+  type StreamExcludedFromHelmxEvent = Extract<HelmxEvent, { type: 'conversation.stream' }> extends never ? true : false
   const liveExcludedType: LiveExcludedFromEventType = true
   const liveExcludedEvent: LiveExcludedFromHelmxEvent = true
+  const streamExcludedType: StreamExcludedFromEventType = true
+  const streamExcludedEvent: StreamExcludedFromHelmxEvent = true
   assert.equal(liveExcludedType, true)
   assert.equal(liveExcludedEvent, true)
+  assert.equal(streamExcludedType, true)
+  assert.equal(streamExcludedEvent, true)
 
   const pluginSummary: PluginSummary = {
     id: 'builtin:workflow',
@@ -282,17 +289,19 @@ test('HostEventMap, typed onEvent/emitEvent overloads, and plugin/client contrac
   // and is exported identically from both root and @helmx/protocol/browser.
   type AllCoreMapped = Exclude<HelmxEventType, keyof HostEventMap> extends never ? true : false
   type LiveMapped = HostEventMap['conversation.live'] extends ConversationLiveEvent ? true : false
+  type StreamMapped = HostEventMap['conversation.stream'] extends ConversationStreamEvent ? true : false
   type BrowserMapMatches = BrowserHostEventMap extends HostEventMap ? (HostEventMap extends BrowserHostEventMap ? true : false) : false
   type NodesSliceMatches = BrowserHostNodesSlice extends ReadonlyArray<NodeInfo> ? (HostNodesSlice extends BrowserHostNodesSlice ? true : false) : false
   type ProfilesSliceMatches = BrowserHostProfilesSlice extends ReadonlyArray<Profile> ? (HostProfilesSlice extends BrowserHostProfilesSlice ? true : false) : false
-  const locks: [AllCoreMapped, LiveMapped, BrowserMapMatches, NodesSliceMatches, ProfilesSliceMatches] = [
+  const locks: [AllCoreMapped, LiveMapped, StreamMapped, BrowserMapMatches, NodesSliceMatches, ProfilesSliceMatches] = [
+    true,
     true,
     true,
     true,
     true,
     true,
   ]
-  assert.deepEqual(locks, [true, true, true, true, true])
+  assert.deepEqual(locks, [true, true, true, true, true, true])
 
   // Verify both method-shorthand and explicitly annotated implementations satisfy Pick<HelmxHostApi, 'onEvent' | 'emitEvent'>.
   const dispatched: Array<{ type: string; payload: unknown }> = []

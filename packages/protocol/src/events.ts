@@ -113,6 +113,78 @@ export interface ConversationLiveEvent extends HelmxTransientLiveFrame {
   type: 'conversation.live'
 }
 
+/** Content block kind observed on a raw model response stream (`conversation.stream`). */
+export type ConversationStreamBlockType = 'text' | 'thinking' | 'toolCall'
+
+/**
+ * In-process transient, content-free model stream lifecycle & chunk facts dispatched to
+ * `ctx.host.onEvent('conversation.stream', ...)` listeners directly from the kernel's
+ * `Models.streamSimple` boundary (zero UI/document throttling, zero text content, zero
+ * SSE broadcast, zero persistence). Intentionally excluded from durable `HelmxEventType`
+ * and `HelmxEvent`.
+ */
+export type ConversationStreamEvent =
+  | {
+      type: 'conversation.stream'
+      kind: 'request_start'
+      conversationId: number
+      taskId: number
+      attempt: number
+      at: number
+    }
+  | {
+      type: 'conversation.stream'
+      kind: 'block_start'
+      conversationId: number
+      taskId: number
+      attempt: number
+      blockType: ConversationStreamBlockType
+      /** Optional UTF-16 character count carried at block start (e.g. toolCall name). */
+      chars?: number
+      /** Optional CJK/fullwidth character count within `chars` (`0 <= cjkChars <= chars`). */
+      cjkChars?: number
+      /** Provider-reported cumulative output tokens when positive finite. */
+      usageOutput?: number
+      at: number
+    }
+  | {
+      type: 'conversation.stream'
+      kind: 'delta'
+      conversationId: number
+      taskId: number
+      attempt: number
+      blockType: ConversationStreamBlockType
+      /** UTF-16 length of the raw delta chunk (non-negative integer). */
+      chars: number
+      /** CJK/fullwidth character count within the delta chunk (`0 <= cjkChars <= chars`). */
+      cjkChars: number
+      /** Provider-reported cumulative output tokens when positive finite. */
+      usageOutput?: number
+      at: number
+    }
+  | {
+      type: 'conversation.stream'
+      kind: 'block_end'
+      conversationId: number
+      taskId: number
+      attempt: number
+      blockType: ConversationStreamBlockType
+      /** Provider-reported cumulative output tokens when positive finite. */
+      usageOutput?: number
+      at: number
+    }
+  | {
+      type: 'conversation.stream'
+      kind: 'response_end'
+      conversationId: number
+      taskId: number
+      attempt: number
+      stopReason: string
+      /** Provider-reported terminal output tokens when positive finite. */
+      usageOutput?: number
+      at: number
+    }
+
 export interface AskUpsertEvent {
   type: 'ask.upsert'
   ask: AskSpec
@@ -225,13 +297,14 @@ export type HelmxEvent =
 /**
  * Typed map of built-in host event names to the envelope payloads delivered to
  * `ctx.host.onEvent` listeners (every durable `HelmxEventType` variant plus transient
- * `conversation.live`).
+ * `conversation.live` and in-process `conversation.stream`).
  */
 export interface HostEventMap {
   'conversation.upsert': ConversationUpsertEvent
   'conversation.deleted': ConversationDeletedEvent
   'conversation.entry': ConversationEntryEvent
   'conversation.live': ConversationLiveEvent
+  'conversation.stream': ConversationStreamEvent
   'ask.upsert': AskUpsertEvent
   'ask.resolved': AskResolvedEvent
   'plugin.changed': PluginChangedEvent

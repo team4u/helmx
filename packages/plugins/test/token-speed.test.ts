@@ -2,26 +2,21 @@
  * builtin:token-speed 插件行为测试：
  *
  * 1. 纯算法层（tracker.ts，注入时间）：滑动窗口（正常 / 最小跨度 / burst-stall
- *    延伸 / 跨段不延伸 / 窗口滑空）、累计快照差分与重复帧、身份变化段重置
- *    （同任务重试 / 跨任务 handOver 不重复累计）、TTFT 与 decode 分离、
- *    工具阶段解码暂停（段间不拼接间隙）、provider usage 增量优先 + 最终
- *    entry 按 taskId 精确对账（entry 先于 / 晚于段关闭帧）、中途接入基线
- *    （不制造首帧尖峰、TTFT 省略；整条 usage 对账不进终态速率）、
- *    settle/resetChain、source 口径（provider / estimate / mixed）；
- * 2. 插件装配层（真 PluginHost + 事件替身）：conversation.live / entry /
- *    deleted 事件驱动 sessionDoc 发布（节流、阶段变化立即写、终态写）、
- *    上下文失效 marker（pi.reset / pi.compaction / helmx.rewind）清空、
- *    failed / aborted 回合清空（不冒充终态）、turn_settled working（链延续）
- *    与终态（链结算 + 下一 generation 帧重置）、UI 插槽注册到
- *    COMPOSER_STATUS_SLOT、生命周期（prepare 清上周期文档 / stop 清内存态）、
- *    停用后监听与文档写入停止。
+ *    延伸 / 跨段不延伸 / 静默思考锚点 / 窗口滑空 / 扩窗回溯）、CJK 感知字符估算、
+ *    非思考短回复与工具调用原始流计量、加密静默思考计时、provider usage 增量优先 +
+ *    stagnant/mixed 不双计 + 终态对账、中途接入基线、整包单块响应降级与单 token 守卫、
+ *    settle/resetChain；
+ * 2. 展示模型（label.ts）与边界守卫（asConversationStreamEvent）；
+ * 3. 插件装配层（真 PluginHost + 事件替身）：conversation.stream 驱动 sessionDoc
+ *    （节流、尾帧补写、阶段变化立即写、失败尝试即时清零、终态结算）、上下文失效 marker
+ *    清空、会话删除清理、停用/重启用与配置热更新。
  */
 import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
-import type { ConversationSummary, PluginDefinition } from '@helmx/protocol'
+import type { ConversationStreamEvent, ConversationSummary, PluginDefinition } from '@helmx/protocol'
 import { COMPOSER_STATUS_SLOT, HelmxError } from '@helmx/protocol'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
@@ -32,67 +27,132 @@ import {
   DOC_WRITE_INTERVAL_MS,
   TOKEN_SPEED_DOC,
   TOKEN_SPEED_PLUGIN_ID,
-  asAssistantCompletion,
-  asConversationLiveFrame,
+  asConversationStreamEvent,
   type TokenSpeedStatus,
 } from '../src/token-speed/contracts.js'
 import {
   ConversationTokenSpeedTracker,
   SlidingWindow,
   estimateTokensOf,
-  generatedCharsOf,
-  type CompletionFact,
 } from '../src/token-speed/tracker.js'
-// 展示模型是零依赖纯模块（客户端资产目录内的 .ts，tsx 直接可测）。
 import { tokenSpeedLabelOf } from '../src/token-speed/client/label.js'
-
-// ---------------------------------------------------------------------------
-// 1. 纯算法层
-// ---------------------------------------------------------------------------
 
 const WINDOW = 1000
 const MIN_SPAN = 100
+const CONV = 1
 
 function trackerOf(): ConversationTokenSpeedTracker {
   return new ConversationTokenSpeedTracker({ windowMs: WINDOW, minSpanMs: MIN_SPAN })
 }
 
-type Frame = { generation?: { taskId: number; attempt: number; message?: never }; hasTools?: boolean }
+function reqStart(taskId: number, at: number, attempt = 1, conversationId = CONV): ConversationStreamEvent {
+  return { type: 'conversation.stream', kind: 'request_start', conversationId, taskId, attempt, at }
+}
 
-/** 完成事实速记：成功 / 失败（entryId 保证不重复消费）。 */
-let entrySeq = 0
-function success(taskId: number, usageOutput?: number): CompletionFact {
-  entrySeq += 1
-  return { taskId, entryId: `e${entrySeq}`, usageOutput, stopReason: undefined }
+function blkStart(
+  taskId: number,
+  at: number,
+  blockType: 'text' | 'thinking' | 'toolCall',
+  opts?: { chars?: number; cjkChars?: number; usageOutput?: number; attempt?: number; conversationId?: number },
+): ConversationStreamEvent {
+  return {
+    type: 'conversation.stream',
+    kind: 'block_start',
+    conversationId: opts?.conversationId ?? CONV,
+    taskId,
+    attempt: opts?.attempt ?? 1,
+    blockType,
+    ...(opts?.chars !== undefined ? { chars: opts.chars } : {}),
+    ...(opts?.cjkChars !== undefined ? { cjkChars: opts.cjkChars } : {}),
+    ...(opts?.usageOutput !== undefined ? { usageOutput: opts.usageOutput } : {}),
+    at,
+  }
 }
-function failure(taskId: number, stopReason: 'aborted' | 'error'): CompletionFact {
-  entrySeq += 1
-  return { taskId, entryId: `e${entrySeq}`, usageOutput: undefined, stopReason }
+
+function chunk(
+  taskId: number,
+  at: number,
+  blockType: 'text' | 'thinking' | 'toolCall',
+  chars: number,
+  opts?: { cjkChars?: number; usageOutput?: number; attempt?: number; conversationId?: number },
+): ConversationStreamEvent {
+  return {
+    type: 'conversation.stream',
+    kind: 'delta',
+    conversationId: opts?.conversationId ?? CONV,
+    taskId,
+    attempt: opts?.attempt ?? 1,
+    blockType,
+    chars,
+    cjkChars: opts?.cjkChars ?? 0,
+    ...(opts?.usageOutput !== undefined ? { usageOutput: opts.usageOutput } : {}),
+    at,
+  }
 }
+
+function blkEnd(
+  taskId: number,
+  at: number,
+  blockType: 'text' | 'thinking' | 'toolCall',
+  opts?: { usageOutput?: number; attempt?: number; conversationId?: number },
+): ConversationStreamEvent {
+  return {
+    type: 'conversation.stream',
+    kind: 'block_end',
+    conversationId: opts?.conversationId ?? CONV,
+    taskId,
+    attempt: opts?.attempt ?? 1,
+    blockType,
+    ...(opts?.usageOutput !== undefined ? { usageOutput: opts.usageOutput } : {}),
+    at,
+  }
+}
+
+function respEnd(
+  taskId: number,
+  at: number,
+  stopReason: string,
+  opts?: { usageOutput?: number; attempt?: number; conversationId?: number },
+): ConversationStreamEvent {
+  return {
+    type: 'conversation.stream',
+    kind: 'response_end',
+    conversationId: opts?.conversationId ?? CONV,
+    taskId,
+    attempt: opts?.attempt ?? 1,
+    stopReason,
+    ...(opts?.usageOutput !== undefined ? { usageOutput: opts.usageOutput } : {}),
+    at,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. 纯算法层
+// ---------------------------------------------------------------------------
 
 test('SlidingWindow：spread 事件按实际跨度；最小跨度 100ms 防单点尖峰', { timeout: 60_000 }, () => {
   const win = new SlidingWindow(WINDOW, MIN_SPAN)
-  // 500 tokens 均匀 spread 在 500ms：tps = 500 / 0.5s = 1000。
   for (let i = 0; i < 5; i += 1) win.record(i * 100, 100, 1)
   assert.ok(Math.abs(win.getTps(500) - 1000) < 1e-6)
-  // 单点事件（now 与事件同刻）：跨度钳到 100ms → tps = 100 tokens / 0.1s = 1000。
+
   const single = new SlidingWindow(WINDOW, MIN_SPAN)
   single.record(1000, 100, 1)
   assert.ok(Math.abs(single.getTps(1000) - 1000) < 1e-6, '单点不产生 tokens/0ms 极端速率')
-  // 窗口滑空：事件全部老于窗口 → 0。
   assert.equal(win.getTps(2000), 0)
 })
 
-test('SlidingWindow：burst/stall——同段同刻冲刷向前延伸跨度；跨段绝不延伸', { timeout: 60_000 }, () => {
-  // 窗口 1000ms：20 tokens @0ms → 4s 停滞 → 500 tokens 同刻冲刷。冲刷时窗口内
-  // 只剩冲刷簇（同段同刻），跨度延伸到前驱事件：520 tok / 4s = 130 tok/s
-  // （不延伸则 500/0.1s = 5000 tok/s 尖峰；停滞期计入有效吞吐，README 语义）。
+test('SlidingWindow：burst/stall 与静默锚点——同段向前延伸跨度；跨段绝不延伸', { timeout: 60_000 }, () => {
   const win = new SlidingWindow(WINDOW, MIN_SPAN)
   win.record(0, 20, 1)
   win.record(4_000, 500, 1)
-  // 跨出窗口的 20 tokens 不计入分子（窗口内 tokens 只计窗口内事件）。
-  assert.ok(Math.abs(win.getTps(4_000) - 125) < 1e-6, '停滞期计入有效吞吐（README 语义）')
-  // 跨段（工具轮间隙后新段冲刷）：不延伸到前段（间隙不含工具时间）。
+  assert.ok(Math.abs(win.getTps(4_000) - 125) < 1e-6, '同段停滞期计入有效吞吐')
+
+  const silentWin = new SlidingWindow(WINDOW, MIN_SPAN)
+  silentWin.markAnchor(100, 1)
+  assert.equal(silentWin.getTps(100), 0, '仅有 0-token 锚点时不产生速率')
+  silentWin.record(5_100, 250, 1)
+  assert.ok(Math.abs(silentWin.getTps(5_100) - 50) < 1e-6, '静默推理结束携带 usage 时从锚点起算跨度（50 tok/s）')
+
   const cross = new SlidingWindow(WINDOW, MIN_SPAN)
   cross.record(0, 20, 1)
   cross.record(4_000, 500, 2)
@@ -107,291 +167,253 @@ test('SlidingWindow：压缩不改变结果；reset 清空', { timeout: 60_000 }
   assert.equal(win.getTps(6000), 0)
 })
 
-test('generatedCharsOf / estimateTokensOf：text+thinking+toolCall 全计；chars/4 向上取整', { timeout: 60_000 }, () => {
-  const chars = generatedCharsOf({
-    content: [
-      { type: 'text', text: 'a'.repeat(100) },
-      { type: 'thinking', thinking: 'b'.repeat(40) },
-      { type: 'toolCall', name: 'bash', arguments: { command: 'c'.repeat(60) } },
-    ],
-  })
-  assert.equal(chars, 100 + 40 + 'bash'.length + JSON.stringify({ command: 'c'.repeat(60) }).length)
+test('estimateTokensOf：CJK 感知估算（CJK 0.7 tok/char，ASCII 0.25 tok/char）', { timeout: 60_000 }, () => {
   assert.equal(estimateTokensOf(0), 0)
-  assert.equal(estimateTokensOf(1), 1)
-  assert.equal(estimateTokensOf(400), 100)
-  assert.equal(estimateTokensOf(401), 101)
+  assert.equal(estimateTokensOf(1, 0), 1)
+  assert.equal(estimateTokensOf(400, 0), 100)
+  assert.equal(estimateTokensOf(401, 0), 101)
+  assert.equal(estimateTokensOf(100, 100), 70, '100 个汉字按 0.7 估算为 70 tok')
+  assert.equal(estimateTokensOf(20, 10), Math.ceil(10 * 0.7 + 10 * 0.25), '混合中英文按各自权重累加向上取整')
 })
 
-function message(content: never[], usageOutput?: number): never {
-  return { content, ...(usageOutput !== undefined ? { usage: { output: usageOutput } } : {}) } as never
-}
-const text = (t: string): never => ({ type: 'text', text: t }) as never
-
-test('状态机：累计快照差分；重复帧 / 内容不变不重复计数', { timeout: 60_000 }, () => {
+test('状态机：非思考短回复（60ms 解码）依然精确统计实时与终态 TPS 及精确 TTFT', { timeout: 60_000 }, () => {
   const tracker = trackerOf()
-  tracker.observeFrame(0, { generation: { taskId: 1, attempt: 1 } })
-  tracker.observeFrame(100, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(40))]) } })
-  // 重复帧（同快照）：无增量。
-  tracker.observeFrame(200, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(40))]) } })
-  tracker.observeFrame(300, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(80))]) } })
-  const status = tracker.liveStatus(300)!
-  assert.equal(status.phase, 'decoding')
-  assert.equal(status.outputTokens, 20, '40+40 字符 / 4')
-  assert.equal(status.decodeMs, 200, '首增长 100ms -> 末增长 300ms')
-  assert.equal(status.ttftMs, 100, '空 generation 100ms 后首内容')
-  assert.equal(status.source, 'estimate')
-  assert.ok(Math.abs((status.tps ?? 0) - (20 / 200) * 1000) < 1e-6, '窗口速率 20 tok / 0.2s')
-})
+  tracker.observeStream(reqStart(1, 1000))
+  tracker.observeStream(blkStart(1, 1180, 'text'))
+  tracker.observeStream(chunk(1, 1180, 'text', 20))
+  tracker.observeStream(chunk(1, 1210, 'text', 20))
+  tracker.observeStream(chunk(1, 1240, 'text', 20))
+  tracker.observeStream(blkEnd(1, 1240, 'text'))
+  const live = tracker.liveStatus(1240)!
+  assert.equal(live.phase, 'decoding')
+  assert.equal(live.ttftMs, 180, 'TTFT 精确等于 request_start(1000) -> 首块内容(1180)')
+  assert.equal(live.outputTokens, 15)
+  assert.equal(live.decodeMs, 60)
+  assert.equal(live.source, 'estimate')
+  assert.ok(Math.abs(live.tps! - (15 / 100) * 1000) < 1e-6, '60ms 跨度受 minSpanMs=100ms 钳位平滑')
 
-test('状态机：身份变化构成段重置（重试 / 新任务不重复累计）；同身份回退只钳不重置', { timeout: 60_000 }, () => {
-  const tracker = trackerOf()
-  tracker.observeFrame(0, { generation: { taskId: 1, attempt: 1 } })
-  tracker.observeFrame(50, { generation: { taskId: 1, attempt: 1, message: message([text('x'.repeat(400))]) } })
-  // 同任务重试（attempt 递增）：message 清空 -> 新段，重放的 x 不重复计。
-  tracker.observeFrame(100, { generation: { taskId: 1, attempt: 2 } })
-  tracker.observeFrame(200, { generation: { taskId: 1, attempt: 2, message: message([text('y'.repeat(40))]) } })
-  let status = tracker.liveStatus(200)!
-  assert.equal(status.outputTokens, 100 + 10, '旧段估算 100 + 重试段 10')
-  // 跨任务（工具轮 handOver，attempt 重置 1）：身份变化 -> 新段。
-  tracker.observeFrame(300, { generation: { taskId: 2, attempt: 1 } })
-  tracker.observeFrame(400, { generation: { taskId: 2, attempt: 1, message: message([text('z'.repeat(80))]) } })
-  status = tracker.liveStatus(400)!
-  assert.equal(status.outputTokens, 100 + 10 + 20, '跨任务段重置，各段分别累计')
-  // 同身份小幅回退（provider *_end 重发整块文本）：不重置，钳位后续继续差分。
-  tracker.observeFrame(500, { generation: { taskId: 2, attempt: 1, message: message([text('z'.repeat(70))]) } })
-  tracker.observeFrame(600, { generation: { taskId: 2, attempt: 1, message: message([text('z'.repeat(160))]) } })
-  status = tracker.liveStatus(600)!
-  assert.equal(status.outputTokens, 100 + 10 + 20 + 20, '回退帧 0 增量，随后 160-80 字符继续同段差分')
-})
-
-test('状态机：工具阶段暂停解码时钟但保留最近速率——段间间隙绝不计入 decodeMs', { timeout: 60_000 }, () => {
-  const tracker = trackerOf()
-  // 段一：0-400ms 生成 200 tokens。
-  tracker.observeFrame(0, { generation: { taskId: 1, attempt: 1 } })
-  tracker.observeFrame(100, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) } })
-  tracker.observeFrame(400, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(800))]) } })
-  const decodingTps = tracker.liveStatus(400)!.tps!
-  assert.ok(Math.abs(decodingTps - (200 / 0.3)) < 1e-6)
-  // 工具阶段：generation 缺席（5s 工具执行）。
-  tracker.observeFrame(500, { hasTools: true })
-  tracker.observeFrame(5_000, { hasTools: true })
-  let status = tracker.liveStatus(5_000)!
-  assert.equal(status.phase, 'tools')
-  assert.equal(status.decodeMs, 300, '只有段一的 100->400ms')
-  assert.ok(Math.abs((status.tps ?? 0) - decodingTps) < 1e-6, '工具阶段保留最近有效速率不清空')
-  // 段二（工具轮 handOver：新任务 taskId，空 generation 首字等待期）：保持最近速率不断流。
-  tracker.observeFrame(5_100, { generation: { taskId: 2, attempt: 1 } })
-  status = tracker.liveStatus(5_100)!
-  assert.equal(status.phase, 'decoding')
-  assert.ok(Math.abs((status.tps ?? 0) - decodingTps) < 1e-6, '轮间首字等待期保持最近有效速率')
-  // 段二首增长帧到达：平滑切入新段窗口。
-  tracker.observeFrame(5_200, { generation: { taskId: 2, attempt: 1, message: message([text('b'.repeat(400))]) } })
-  status = tracker.liveStatus(5_200)!
-  assert.ok(Math.abs((status.tps ?? 0) - 1000) < 1e-6, '新增长帧到达后切入新请求窗口（100 tok / 100ms）')
-  tracker.observeFrame(5_500, { generation: { taskId: 2, attempt: 1, message: message([text('b'.repeat(800))]) } })
-  status = tracker.liveStatus(5_500)!
-  assert.equal(status.decodeMs, 300 + 300, '两段解码拼接，5s 工具时间被剔除')
-  assert.equal(status.outputTokens, 400, '两段各 200 tokens')
-})
-
-test('状态机：provider usage 增量优先；无上报退回估算（mixed 口径如实标注）', { timeout: 60_000 }, () => {
-  const tracker = trackerOf()
-  tracker.observeFrame(0, { generation: { taskId: 1, attempt: 1 } })
-  tracker.observeFrame(100, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))], 50) } })
-  let status = tracker.liveStatus(100)!
-  assert.equal(status.outputTokens, 50)
-  assert.equal(status.source, 'provider')
-  // usage 停滞（OpenAI 兼容网关只在终值上报）：本帧退回估算。
-  tracker.observeFrame(200, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(800))], 50) } })
-  status = tracker.liveStatus(200)!
-  assert.equal(status.outputTokens, 150, '50 provider + 100 字符估算')
-  assert.equal(status.source, 'mixed')
-})
-
-test('状态机：最终 usage 对账覆盖估算（entry 先于同提交 live 帧，按 taskId 关联）', { timeout: 60_000 }, () => {
-  const tracker = trackerOf()
-  tracker.observeFrame(0, { generation: { taskId: 1, attempt: 1 } })
-  tracker.observeFrame(100, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) } })
-  // 折叠提交：assistant entry（权威 usage 120）先到，段随后关闭。
-  tracker.noteCompletion(success(1, 120))
-  tracker.observeFrame(200, {})
-  // 对账后：估算 100 被权威 120 覆盖；source 回到 provider。
-  const status = tracker.liveStatus(200)!
-  assert.equal(status.outputTokens, 120)
-  assert.equal(status.source, 'provider')
-  // 重复 entry（同 entryId）与未知 taskId 的 usage 不重复消费（防御）。
-  tracker.noteCompletion(success(1, 999))
-  tracker.noteCompletion(success(99, 999))
-  assert.equal(tracker.liveStatus(200)!.outputTokens, 120)
-})
-
-test('状态机：中途接入（首帧即带内容）只建基线——无首帧尖峰、无 TTFT', { timeout: 60_000 }, () => {
-  const tracker = trackerOf()
-  tracker.observeFrame(0, { generation: { taskId: 1, attempt: 1, message: message([text('历史内容'.repeat(200))], 10_000) } })
-  let status = tracker.liveStatus(0)
-  assert.equal(status, undefined, '首帧历史内容不产生测量')
-  tracker.observeFrame(100, { generation: { taskId: 1, attempt: 1, message: message([text('历史内容'.repeat(200) + '新增'), ], 10_040) } })
-  status = tracker.liveStatus(100)!
-  assert.equal(status.outputTokens, 40, '只计接入后的增量（provider 增量 40）')
-  assert.equal(status.ttftMs, undefined, '拿不到可靠起点，不伪造 TTFT')
-})
-
-test('状态机：中途接入被整条 usage 对账——计数入总量但不进终态速率（不伪造分母）', { timeout: 60_000 }, () => {
-  const tracker = trackerOf()
-  tracker.observeFrame(0, { generation: { taskId: 7, attempt: 1, message: message([text('历史'.repeat(2000))], 5_000) } })
-  tracker.observeFrame(100, { generation: { taskId: 7, attempt: 1, message: message([text('历史'.repeat(2000) + '尾部'), ], 5_020) } })
-  tracker.noteCompletion(success(7, 5_000))
-  const settled = tracker.settle(200)!
-  assert.equal(settled.outputTokens, 5_000, '权威整条总量计入')
-  assert.equal(settled.tps, undefined, 'suffix 时间 × 整条计数不可配对，不产终态速率')
-})
-
-test('状态机：settle 产出终态（对账速率）；resetChain 彻底清零', { timeout: 60_000 }, () => {
-  const tracker = trackerOf()
-  tracker.observeFrame(0, { generation: { taskId: 1, attempt: 1 } })
-  tracker.observeFrame(100, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))], 100) } })
-  tracker.observeFrame(500, { generation: { taskId: 1, attempt: 1, message: message([text('a'.repeat(2000))], 500) } })
-  tracker.noteCompletion(success(1, 500))
-  const settled = tracker.settle(600)!
+  tracker.observeStream(respEnd(1, 1240, 'stop', { usageOutput: 18 }))
+  const settled = tracker.settle(1250)!
   assert.equal(settled.phase, 'settled')
-  assert.equal(settled.outputTokens, 500)
-  assert.equal(settled.decodeMs, 400)
-  assert.ok(Math.abs(settled.tps! - 1250) < 1e-6, '500 tok / 0.4s')
-  tracker.resetChain()
-  assert.equal(tracker.liveStatus(600), undefined)
-  assert.equal(tracker.settle(600), undefined)
+  assert.equal(settled.basis, 'decode')
+  assert.equal(settled.outputTokens, 18)
+  assert.equal(settled.decodeMs, 60)
+  assert.equal(settled.source, 'provider')
+  assert.ok(Math.abs(settled.tps! - (18 / 60) * 1000) < 1e-6, '60ms 真实净解码跨度 18/0.06 = 300 tok/s')
 })
 
-test('展示模型：实时/工具暂停/终态口径区分与诚实标注；无可靠速率返回 null（不以 0.0 冒充）', { timeout: 60_000 }, () => {
+test('状态机：非思考短工具调用（toolCall 原始 delta 流）实时计量并在工具执行期暂停计时', { timeout: 60_000 }, () => {
+  const tracker = trackerOf()
+  tracker.observeStream(reqStart(1, 0))
+  tracker.observeStream(blkStart(1, 100, 'toolCall', { chars: 4 }))
+  tracker.observeStream(chunk(1, 140, 'toolCall', 40))
+  tracker.observeStream(chunk(1, 180, 'toolCall', 36))
+  tracker.observeStream(blkEnd(1, 180, 'toolCall'))
+  tracker.observeStream(respEnd(1, 180, 'toolUse', { usageOutput: 24 }))
+
+  const duringTools = tracker.liveStatus(5_000)!
+  assert.equal(duringTools.phase, 'tools')
+  assert.equal(duringTools.decodeMs, 80)
+  assert.equal(duringTools.outputTokens, 24)
+  assert.ok(Math.abs(duringTools.tps! - (24 / 80) * 1000) < 1e-6, '工具执行期保留第 1 轮工具调用解码速率')
+
+  // 5 秒工具执行后第 2 轮生成最终文本
+  tracker.observeStream(reqStart(2, 5_100))
+  const waitingSecond = tracker.liveStatus(5_150)!
+  assert.equal(waitingSecond.phase, 'decoding')
+  assert.ok(Math.abs(waitingSecond.tps! - 300) < 1e-6, '第 2 轮等待首字期间保持第 1 轮有效速率')
+
+  tracker.observeStream(blkStart(2, 5_200, 'text'))
+  tracker.observeStream(chunk(2, 5_200, 'text', 200))
+  tracker.observeStream(chunk(2, 5_400, 'text', 200))
+  tracker.observeStream(blkEnd(2, 5_400, 'text'))
+  tracker.observeStream(respEnd(2, 5_400, 'stop', { usageOutput: 100 }))
+
+  const settled = tracker.settle(5_450)!
+  assert.equal(settled.basis, 'decode')
+  assert.equal(settled.decodeMs, 80 + 200, '5s 工具耗时与轮间等待绝不计入 decodeMs')
+  assert.equal(settled.outputTokens, 124)
+  assert.equal(settled.ttftMs, 100, 'TTFT 仍为第 1 轮首字延迟 100ms')
+  assert.ok(Math.abs(settled.tps! - (124 / 280) * 1000) < 1e-6)
+})
+
+test('状态机：静默/加密思考模式（thinking_start -> 5s -> thinking_end 无 delta）正确计入解码耗时', { timeout: 60_000 }, () => {
+  const tracker = trackerOf()
+  tracker.observeStream(reqStart(1, 0))
+  tracker.observeStream(blkStart(1, 100, 'thinking'))
+  tracker.observeStream(blkEnd(1, 5_100, 'thinking', { usageOutput: 250 }))
+  const live = tracker.liveStatus(5_100)!
+  assert.equal(live.phase, 'decoding')
+  assert.equal(live.decodeMs, 5_000)
+  assert.equal(live.outputTokens, 250)
+  assert.ok(Math.abs(live.tps! - 50) < 1e-6, '静默思考 5s 产出 250 tok -> 50 tok/s')
+
+  tracker.observeStream(blkStart(1, 5_100, 'text'))
+  tracker.observeStream(chunk(1, 5_300, 'text', 80))
+  tracker.observeStream(blkEnd(1, 5_300, 'text'))
+  tracker.observeStream(respEnd(1, 5_300, 'stop', { usageOutput: 270 }))
+  const settled = tracker.settle(5_310)!
+  assert.equal(settled.decodeMs, 5_200)
+  assert.equal(settled.outputTokens, 270)
+  assert.ok(Math.abs(settled.tps! - (270 / 5_200) * 1000) < 1e-6)
+})
+
+test('状态机：provider usage 优先且不因 stagnant/faux 前置 usage 双倍计数', { timeout: 60_000 }, () => {
+  // 1) faux 式前置 usageOutput：start 报 120，后续 delta 仍保持 120，流式总量保持 120 不膨胀为 240
+  const fauxTracker = trackerOf()
+  fauxTracker.observeStream(reqStart(1, 0))
+  fauxTracker.observeStream(blkStart(1, 100, 'text', { usageOutput: 120 }))
+  fauxTracker.observeStream(chunk(1, 200, 'text', 240, { usageOutput: 120 }))
+  fauxTracker.observeStream(chunk(1, 300, 'text', 240, { usageOutput: 120 }))
+  const fauxLive = fauxTracker.liveStatus(300)!
+  assert.equal(fauxLive.outputTokens, 120, '前置 usageOutput 与后续等长 delta 不得重复叠加')
+  assert.equal(fauxLive.source, 'provider')
+
+  // 2) 部分上报退回估算（mixed 口径如实标注，终态由 response_end 对账）
+  const mixedTracker = trackerOf()
+  mixedTracker.observeStream(reqStart(1, 0))
+  mixedTracker.observeStream(blkStart(1, 100, 'text', { usageOutput: 50 }))
+  mixedTracker.observeStream(chunk(1, 200, 'text', 400, { usageOutput: 50 }))
+  const mixedLive = mixedTracker.liveStatus(200)!
+  assert.equal(mixedLive.outputTokens, 100, '前置 50 + 累计 400 chars 估算上限 100')
+  assert.equal(mixedLive.source, 'mixed')
+
+  mixedTracker.observeStream(respEnd(1, 200, 'stop', { usageOutput: 130 }))
+  const settled = mixedTracker.settle(210)!
+  assert.equal(settled.outputTokens, 130)
+  assert.equal(settled.source, 'provider')
+})
+
+test('状态机：中途接入（无 request_start）省略 TTFT，整条 usage 对账不进终态速率', { timeout: 60_000 }, () => {
+  const tracker = trackerOf()
+  tracker.observeStream(chunk(7, 100, 'text', 40, { usageOutput: 5_000 }))
+  let live = tracker.liveStatus(100)!
+  assert.equal(live.outputTokens, 10, '首帧仅计接入后的 delta 估算，不把历史 5000 usage 算成首帧尖峰')
+  assert.equal(live.ttftMs, undefined, '无 request_start 不伪造 TTFT')
+
+  tracker.observeStream(chunk(7, 200, 'text', 40, { usageOutput: 5_020 }))
+  live = tracker.liveStatus(200)!
+  assert.equal(live.outputTokens, 30, '10 suffix + 20 provider delta')
+
+  tracker.observeStream(respEnd(7, 200, 'stop', { usageOutput: 5_020 }))
+  const settled = tracker.settle(210)!
+  assert.equal(settled.outputTokens, 5_020, '权威总量如实保留')
+  assert.equal(settled.tps, undefined, 'suffix 时长 × 整条 usage 不可配对，不伪造终态速率')
+})
+
+test('状态机：整包单块响应（decodeSpan < 20ms）混合流式与端到端诚实兜底 + 1-token 守卫', { timeout: 60_000 }, () => {
+  // 1) 全回合均为整包单块（>= 2 tok, reqMs >= 100ms）-> basis: 'end_to_end'
+  const buffered = trackerOf()
+  buffered.observeStream(reqStart(1, 0))
+  buffered.observeStream(blkStart(1, 500, 'toolCall', { chars: 4 }))
+  buffered.observeStream(chunk(1, 500, 'toolCall', 60))
+  buffered.observeStream(blkEnd(1, 500, 'toolCall'))
+  buffered.observeStream(respEnd(1, 500, 'toolUse', { usageOutput: 25 }))
+  const liveTools = buffered.liveStatus(500)!
+  assert.equal(liveTools.phase, 'tools')
+  assert.equal(liveTools.basis, 'end_to_end')
+  assert.equal(liveTools.decodeMs, 500)
+  assert.ok(Math.abs(liveTools.tps! - 50) < 1e-6, '端到端吞吐 25 tok / 0.5s = 50 tok/s，绝不报数万尖峰')
+
+  const settledBuf = buffered.settle(600)!
+  assert.equal(settledBuf.basis, 'end_to_end')
+  assert.equal(settledBuf.decodeMs, 500)
+  assert.ok(Math.abs(settledBuf.tps! - 50) < 1e-6)
+
+  // 2) 混合回合：第 1 轮整包 + 第 2 轮真流式 -> 终态采用真流式 decode 口径，总量包含两轮
+  buffered.observeStream(reqStart(2, 1000))
+  buffered.observeStream(blkStart(2, 1100, 'text'))
+  buffered.observeStream(chunk(2, 1300, 'text', 200))
+  buffered.observeStream(blkEnd(2, 1300, 'text'))
+  buffered.observeStream(respEnd(2, 1300, 'stop', { usageOutput: 80 }))
+  const mixedTurn = buffered.settle(1310)!
+  assert.equal(mixedTurn.basis, 'decode')
+  assert.equal(mixedTurn.outputTokens, 105)
+  assert.equal(mixedTurn.decodeMs, 200)
+  assert.ok(Math.abs(mixedTurn.tps! - 400) < 1e-6)
+
+  // 3) 1-token 瞬回（outputTokens === 1, span === 0）：物理上不存在词间解码间隔，不编造速率
+  const singleTok = trackerOf()
+  singleTok.observeStream(reqStart(1, 0))
+  singleTok.observeStream(blkStart(1, 150, 'text'))
+  singleTok.observeStream(chunk(1, 150, 'text', 1))
+  singleTok.observeStream(blkEnd(1, 150, 'text'))
+  singleTok.observeStream(respEnd(1, 150, 'stop', { usageOutput: 1 }))
+  const singleSettled = singleTok.settle(160)!
+  assert.equal(singleSettled.outputTokens, 1)
+  assert.equal(singleSettled.tps, undefined)
+
+  singleTok.resetChain()
+  assert.equal(singleTok.liveStatus(200), undefined)
+  assert.equal(singleTok.settle(200), undefined)
+})
+
+test('展示模型：实时/工具暂停/终态/整包口径区分；无可靠速率返回 null；中英双语切换', { timeout: 60_000 }, () => {
   const base = { outputTokens: 500, decodeMs: 4_000, source: 'mixed', windowMs: 1000 }
-  // 无速率（首字前 / 无测量）：不渲染。
   assert.equal(tokenSpeedLabelOf({ ...base, phase: 'tools' }), null)
   assert.equal(tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 0 }), null)
   assert.equal(tokenSpeedLabelOf({ ...base, phase: 'settled', tps: Number.NaN }), null)
-  // 正的低速率四舍五入后钳到 1，绝不渲染 "0 t/s"（0 = 无可测量速率，应返回 null）。
   assert.equal(tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 0.3 })!.text, '1 t/s')
-  // 工具暂停期保留最近有效速率，并在 tooltip 如实标注暂停计时。
-  const tools = tokenSpeedLabelOf({ ...base, phase: 'tools', tps: 52.35, ttftMs: 640 })!
-  assert.equal(tools.text, '52 t/s')
-  assert.match(tools.title, /Timer paused during tools · latest decode 52 tok\/s/)
-  assert.match(tools.title, /tool execution time is not counted as decode time/)
-  assert.match(tools.title, /provider usage \+ char estimate mixed/)
-  assert.match(tools.title, /TTFT 640ms/)
-  // 实时：滑动窗口口径 + 口径标注 + TTFT 首次观测声明；徽标为四舍五入整数（无 ≈/小数），
-  // 近似性披露由 tooltip 文本承担。
-  const live = tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 52.35, ttftMs: 640 })!
+
+  const live = tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 52.35, ttftMs: 180 })!
   assert.equal(live.text, '52 t/s')
   assert.match(live.title, /Live decode 52 tok\/s/)
-  assert.match(live.title, /1\.0s sliding-window streaming rate/)
-  assert.match(live.title, /provider usage \+ char estimate mixed/)
-  assert.match(live.title, /time is a throttled-frame approximation, not exact server decode time/)
-  assert.match(live.title, /excludes TTFT and tool execution/)
-  assert.match(live.title, /TTFT 640ms \(first observed by the plugin, not the exact request start\)/)
-  // 终态：对账口径（不再提滑动窗口）；时间仍为帧观测近似。
+  assert.match(live.title, /1\.0s sliding-window rate/)
+  assert.match(live.title, /CJK-aware char estimate/)
+  assert.match(live.title, /TTFT 180ms\)$/)
+  assert.doesNotMatch(live.title, /first observed by the plugin/)
+  assert.doesNotMatch(live.title, /throttled-frame approximation/)
+
+  const tools = tokenSpeedLabelOf({ ...base, phase: 'tools', tps: 52.35, ttftMs: 180 })!
+  assert.match(tools.title, /Timer paused during tools · latest decode 52 tok\/s/)
+
   const settled = tokenSpeedLabelOf({ ...base, phase: 'settled', tps: 125 })!
-  assert.equal(settled.text, '125 t/s')
-  const fourDigit = tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 1024 })!
-  assert.equal(fourDigit.text, '1024 t/s')
-  assert.equal(fourDigit.text.length, 8)
-  assert.match(settled.title, /Last turn decode 125 tok\/s \(settled/)
-  assert.match(settled.title, /observed net decode time/)
-  assert.doesNotMatch(settled.title, /sliding-window/)
-  // 无 TTFT（中途接入）：tooltip 不编造首字延迟测量值。
-  assert.doesNotMatch(tokenSpeedLabelOf({ ...base, phase: 'settled', tps: 10 })!.title, /TTFT \d+ms/)
+  assert.match(settled.title, /Last turn decode 125 tok\/s \(settled total 500 tok, net decode time 4\.0s/)
+
+  const endToEndEn = tokenSpeedLabelOf({ ...base, phase: 'settled', basis: 'end_to_end', tps: 50 }, 'en')!
+  assert.match(endToEndEn.title, /buffered single-chunk response: 500 tok over 4\.0s end-to-end incl\. request latency/)
+
+  const endToEndZh = tokenSpeedLabelOf({ ...base, phase: 'settled', basis: 'end_to_end', tps: 50, ttftMs: 500 }, 'zh-CN')!
+  assert.match(endToEndZh.title, /整包响应：500 tok \/ 端到端 4\.0s，含请求等待.*首字延迟 500ms/)
+
+  const liveZh = tokenSpeedLabelOf({ ...base, phase: 'decoding', source: 'provider', tps: 52.35 }, 'zh-CN')!
+  assert.match(liveZh.title, /实时解码 52 tok\/s（1\.0s 滑动窗口速率，口径 供应商 usage；不含首字延迟与工具执行；已生成 500 tok \/ 解码 4\.0s）$/)
 })
 
-test('展示模型：文案随显式 locale 切换（zh-CN 走中文口径，默认 en）', { timeout: 60_000 }, () => {
-  const base = { outputTokens: 500, decodeMs: 4_000, source: 'provider', windowMs: 1000 }
-  const zh = tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 52.35 }, 'zh-CN')!
-  assert.match(zh.title, /实时解码 52 tok\/s（1\.0s 滑动窗口流式观测速率，口径 供应商 usage；/)
-  assert.match(zh.title, /时间为节流帧观测近似，非服务器精确解码时间；不含首字延迟与工具执行；已生成 500 tok \/ 观测解码 4\.0s）$/)
-  const en = tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 52.35 })!
-  assert.match(en.title, /\(1\.0s sliding-window streaming rate, basis provider usage; time is a throttled-frame approximation, not exact server decode time; excludes TTFT and tool execution; 500 tok generated \/ 4\.0s observed decode\)$/)
-})
+test('事件守卫：asConversationStreamEvent 校验全部变体并拒绝非法载荷', { timeout: 60_000 }, () => {
+  assert.equal(asConversationStreamEvent(null), undefined)
+  assert.equal(asConversationStreamEvent({ type: 'conversation.live' }), undefined)
+  assert.equal(asConversationStreamEvent({ type: 'conversation.stream', kind: 'request_start', conversationId: 0, taskId: 1, attempt: 1, at: 1 }), undefined)
+  assert.equal(asConversationStreamEvent({ type: 'conversation.stream', kind: 'request_start', conversationId: 1, taskId: 1, attempt: 1, at: -1 }), undefined)
+  assert.equal(asConversationStreamEvent({ type: 'conversation.stream', kind: 'block_start', conversationId: 1, taskId: 1, attempt: 1, blockType: 'text', cjkChars: 1, at: 1 }), undefined)
+  assert.equal(asConversationStreamEvent({ type: 'conversation.stream', kind: 'delta', conversationId: 1, taskId: 1, attempt: 1, blockType: 'text', chars: 2, cjkChars: 3, at: 1 }), undefined)
+  assert.equal(asConversationStreamEvent({ type: 'conversation.stream', kind: 'block_end', conversationId: 1, taskId: 1, attempt: 1, blockType: 'thinking', usageOutput: 0, at: 1 }), undefined)
+  assert.equal(asConversationStreamEvent({ type: 'conversation.stream', kind: 'response_end', conversationId: 1, taskId: 1, attempt: 1, stopReason: '', at: 1 }), undefined)
 
-test('事件守卫：非法载荷丢弃（asConversationLiveFrame），合法最小帧通过', { timeout: 60_000 }, () => {
-  assert.equal(asConversationLiveFrame({ type: 'conversation.live', live: null }), undefined)
-  assert.equal(asConversationLiveFrame({ type: 'other' }), undefined)
-  assert.equal(
-    asConversationLiveFrame({ type: 'conversation.live', live: { conversationId: 1, text: '', tools: [], updatedAt: 1, generation: { taskId: 1, attempt: 0 } } }),
-    undefined,
-    'attempt 非正整数拒绝',
-  )
-  assert.equal(
-    asConversationLiveFrame({ type: 'conversation.live', live: { conversationId: 1, text: '', tools: [], updatedAt: 1, generation: { attempt: 1 } } }),
-    undefined,
-    'generation 缺 taskId（身份不明）拒绝',
-  )
-  assert.equal(
-    asConversationLiveFrame({ type: 'conversation.live', live: { conversationId: 1, text: '', tools: [], updatedAt: 1, generation: { taskId: 1, attempt: 1, message: { content: 'bad' } } } }),
-    undefined,
-    'message 形状非法拒绝',
-  )
-  assert.equal(
-    asConversationLiveFrame({ type: 'conversation.live', live: { conversationId: 1, text: '', tools: [], updatedAt: 1, generation: { taskId: 'task-9', attempt: 1 } } }),
-    undefined,
-    'taskId 非正整数（如字符串）整体拒绝（请求身份事实存在即必须合法）',
-  )
-  const frame = asConversationLiveFrame({
-    type: 'conversation.live',
-    live: { conversationId: 2, text: '', tools: [], updatedAt: 42, generation: { taskId: 9, attempt: 3 } },
+  const okDelta = asConversationStreamEvent({
+    type: 'conversation.stream',
+    kind: 'delta',
+    conversationId: 2,
+    taskId: 9,
+    attempt: 1,
+    blockType: 'toolCall',
+    chars: 12,
+    cjkChars: 2,
+    usageOutput: 30,
+    at: 42,
   })
-  assert.deepEqual(frame, { conversationId: 2, generation: { taskId: 9, attempt: 3 }, hasTools: false, updatedAt: 42 })
-})
-
-test('事件守卫：asAssistantCompletion 抽取通用完成事实（role/stopReason 校验，不过滤成败）', { timeout: 60_000 }, () => {
-  const base = { type: 'conversation.entry', conversationId: 3 }
-  // 信封 / kind / model 形状 / role / stopReason 逐层校验。
-  assert.equal(asAssistantCompletion({ ...base, entry: { id: '1', kind: 'pi.user', model: [{ role: 'user' }] } }), undefined, '非 pi.assistant 不消费')
-  assert.equal(
-    asAssistantCompletion({ ...base, entry: { id: '1', kind: 'pi.assistant', model: [{ role: 'user', stopReason: 'stop' }] } }),
-    undefined,
-    'model[0].role 非 assistant 拒绝',
-  )
-  assert.equal(
-    asAssistantCompletion({ ...base, entry: { id: '1', kind: 'pi.assistant', model: [{ role: 'assistant' }] } }),
-    undefined,
-    '缺 stopReason 的载荷不完整，拒绝',
-  )
-  // 成功终态：taskId（正整数）+ entryId + usage + stopReason 全量事实。
-  assert.deepEqual(
-    asAssistantCompletion({ ...base, entry: { id: '1', kind: 'pi.assistant', taskId: 9, model: [{ role: 'assistant', stopReason: 'stop', usage: { output: 120 } }] } }),
-    { conversationId: 3, taskId: 9, entryId: '1', usageOutput: 120, stopReason: 'stop' },
-  )
-  // 失败 / 中止同样是终结事实（策略层需知道该请求已结束），照实携带不过滤。
-  assert.deepEqual(
-    asAssistantCompletion({ ...base, entry: { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', usage: { output: 40 } }] } }),
-    { conversationId: 3, taskId: undefined, entryId: '2', usageOutput: 40, stopReason: 'aborted' },
-  )
-  // usage 缺失 / 零值不携带（绝不以 0 对账）；taskId 非法形状视为缺省（身份不明）。
-  const noUsage = asAssistantCompletion({ ...base, entry: { id: '3', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error' }] } })
-  assert.deepEqual(noUsage, { conversationId: 3, taskId: undefined, entryId: '3', usageOutput: undefined, stopReason: 'error' })
-  const zeroUsage = asAssistantCompletion({ ...base, entry: { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', usage: { output: 0 } }] } })
-  assert.equal(zeroUsage!.usageOutput, undefined)
-  const badTaskId = asAssistantCompletion({ ...base, entry: { id: '5', kind: 'pi.assistant', taskId: 'task-9', model: [{ role: 'assistant', stopReason: 'stop' }] } })
-  assert.equal(badTaskId!.taskId, undefined)
-  // 含 content 数组时提取 text + thinking + toolCall 的字符总量。
-  const withContent = asAssistantCompletion({
-    ...base,
-    entry: {
-      id: '6',
-      kind: 'pi.assistant',
-      taskId: 10,
-      model: [
-        {
-          role: 'assistant',
-          stopReason: 'toolUse',
-          content: [
-            { type: 'thinking', thinking: 'think' },
-            { type: 'text', text: 'hello' },
-            { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } },
-          ],
-          usage: { output: 25 },
-        },
-      ],
-    },
+  assert.deepEqual(okDelta, {
+    type: 'conversation.stream',
+    kind: 'delta',
+    conversationId: 2,
+    taskId: 9,
+    attempt: 1,
+    blockType: 'toolCall',
+    chars: 12,
+    cjkChars: 2,
+    usageOutput: 30,
+    at: 42,
   })
-  assert.equal(withContent?.contentChars, 5 + 5 + 4 + JSON.stringify({ command: 'ls' }).length)
 })
 
 // ---------------------------------------------------------------------------
@@ -428,7 +450,6 @@ class MemorySessionDocStore {
   async flush(): Promise<void> {}
 }
 
-/** 事件替身后端：捕获 ctx.host.onEvent 监听器；getConversation 按删除集模拟存在性。 */
 class EventBackend {
   readonly listeners = new Map<string, Set<(payload: unknown) => unknown>>()
   readonly deletedConversations = new Set<number>()
@@ -476,7 +497,6 @@ class EventBackend {
         return conversationOf(id, 'working')
       },
     }
-    void deleted
   }
   async dispatch(type: string, payload: unknown): Promise<void> {
     for (const listener of [...(this.listeners.get(type) ?? [])]) await listener(payload)
@@ -503,44 +523,6 @@ function conversationOf(id: number, status: ConversationSummary['status']): Conv
   }
 }
 
-function liveEvent(conversationId: number, updatedAt: number, generation?: { taskId: number; attempt: number; message?: never }, tools: unknown[] = []): unknown {
-  return {
-    type: 'conversation.live',
-    live: {
-      conversationId,
-      text: '',
-      thinking: undefined,
-      tools,
-      ...(generation !== undefined
-        ? {
-            generation: {
-              taskId: generation.taskId,
-              attempt: generation.attempt,
-              ...(generation.message !== undefined
-                ? { message: JSON.parse(JSON.stringify(generation.message)) }
-                : {}),
-            },
-          }
-        : {}),
-      updatedAt,
-    },
-  }
-}
-
-function entryEvent(conversationId: number, taskId: number | undefined, output: number, options?: { stopReason?: string; entryId?: string }): unknown {
-  return {
-    type: 'conversation.entry',
-    conversationId,
-    entry: {
-      id: options?.entryId ?? `entry-${conversationId}-${taskId ?? 'anon'}`,
-      kind: 'pi.assistant',
-      ...(taskId !== undefined ? { taskId } : {}),
-      model: [{ role: 'assistant', stopReason: options?.stopReason ?? 'stop', usage: { output } }],
-    },
-  }
-}
-
-/** 上下文失效 marker 条目事件（pi.reset / pi.compaction / helmx.rewind）。 */
 function markerEvent(conversationId: number, kind: 'pi.reset' | 'pi.compaction' | 'helmx.rewind'): unknown {
   return { type: 'conversation.entry', conversationId, entry: { id: '10', kind } }
 }
@@ -586,31 +568,41 @@ async function openPlugin(options?: { now?: () => number }): Promise<Harness> {
   }
 }
 
-test('插件装配：流式帧驱动 sessionDoc（首测立即写 + 节流 + 阶段变化立即写）', { timeout: 60_000 }, async () => {
+test('插件装配：原始流事件驱动 sessionDoc（首测立即写 + 节流 + 阶段变化立即写 + 失败尝试即时清零）', { timeout: 60_000 }, async () => {
   const { backend, docOf, writesOf, close } = await openPlugin()
   try {
-    const CONV = 1
-    // 空 generation 帧：尚无测量，不写文档。
-    await backend.dispatch('conversation.live', liveEvent(CONV, 0, { taskId: 1, attempt: 1 }))
-    assert.equal(docOf(CONV), null)
-    // 首测：立即写。
-    await backend.dispatch('conversation.live', liveEvent(CONV, 100, { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) }))
-    const first = docOf(CONV)!
+    const cid = 1
+    await backend.dispatch('conversation.stream', reqStart(1, 0, 1, cid))
+    assert.equal(docOf(cid), null)
+    await backend.dispatch('conversation.stream', blkStart(1, 100, 'text', { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(1, 100, 'text', 400, { conversationId: cid }))
+    const first = docOf(cid)!
     assert.equal(first.phase, 'decoding')
     assert.equal(first.outputTokens, 100)
     assert.ok(first.tps! > 0)
     assert.equal(first.windowMs, 1000)
-    const writesAfterFirst = writesOf(CONV)
-    // 同阶段密集帧：120ms 节流内不立即写（进入尾帧延迟补写）。
-    await backend.dispatch('conversation.live', liveEvent(CONV, 120, { taskId: 1, attempt: 1, message: message([text('a'.repeat(440))]) }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 140, { taskId: 1, attempt: 1, message: message([text('a'.repeat(480))]) }))
-    assert.equal(writesOf(CONV), writesAfterFirst, '同阶段节流窗口内不写')
-    // 阶段变化（工具）：立即写（取消待写定时器并保留最近有效速率）。
-    await backend.dispatch('conversation.live', liveEvent(CONV, 160, undefined, [{ callId: 'c1', toolName: 'bash', status: 'running' }]))
-    const tools = docOf(CONV)!
+
+    const writesAfterFirst = writesOf(cid)
+    await backend.dispatch('conversation.stream', chunk(1, 120, 'text', 40, { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(1, 140, 'text', 40, { conversationId: cid }))
+    assert.equal(writesOf(cid), writesAfterFirst, '同阶段节流窗口内不写')
+
+    await backend.dispatch('conversation.stream', blkEnd(1, 160, 'text', { conversationId: cid }))
+    await backend.dispatch('conversation.stream', respEnd(1, 160, 'toolUse', { conversationId: cid, usageOutput: 120 }))
+    const tools = docOf(cid)!
     assert.equal(tools.phase, 'tools')
+    assert.equal(tools.outputTokens, 120)
     assert.ok(typeof tools.tps === 'number' && tools.tps > 0, '工具阶段保留最近有效速率')
-    assert.equal(writesOf(CONV), writesAfterFirst + 1)
+    assert.equal(writesOf(cid), writesAfterFirst + 1)
+
+    // 独立会话的唯一尝试在重试前失败：sessionDoc 立即清空为 null，不残留过期速率
+    const cidFail = 2
+    await backend.dispatch('conversation.stream', reqStart(1, 0, 1, cidFail))
+    await backend.dispatch('conversation.stream', blkStart(1, 100, 'text', { conversationId: cidFail }))
+    await backend.dispatch('conversation.stream', chunk(1, 100, 'text', 400, { conversationId: cidFail }))
+    assert.notEqual(docOf(cidFail), null)
+    await backend.dispatch('conversation.stream', respEnd(1, 150, 'error', { conversationId: cidFail }))
+    assert.equal(docOf(cidFail), null, '失败尝试结束立刻清除过期读数')
   } finally {
     await close()
   }
@@ -620,79 +612,80 @@ test('插件装配：节流尾帧延迟补写；reset/turn_settled 取消待写�
   let fakeClock = 100
   const { backend, host, docOf, writesOf, close } = await openPlugin({ now: () => fakeClock })
   try {
-    const CONV = 11
-    await backend.dispatch('conversation.live', liveEvent(CONV, 100, { taskId: 1, attempt: 1 }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 120, { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) }))
-    const writesAfterFirst = writesOf(CONV)
-    // 节流窗口内再发一帧：不立即写，由尾定时器在 120ms 到期补写。
+    const cid = 11
+    await backend.dispatch('conversation.stream', reqStart(1, 100, 1, cid))
+    await backend.dispatch('conversation.stream', blkStart(1, 120, 'text', { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(1, 120, 'text', 400, { conversationId: cid }))
+    const writesAfterFirst = writesOf(cid)
     fakeClock = 140
-    await backend.dispatch('conversation.live', liveEvent(CONV, 140, { taskId: 1, attempt: 1, message: message([text('a'.repeat(800))]) }))
-    assert.equal(writesOf(CONV), writesAfterFirst)
-    assert.equal(docOf(CONV)!.outputTokens, 100)
+    await backend.dispatch('conversation.stream', chunk(1, 140, 'text', 400, { conversationId: cid }))
+    assert.equal(writesOf(cid), writesAfterFirst)
+    assert.equal(docOf(cid)!.outputTokens, 100)
     fakeClock = 260
     await new Promise((resolve) => setTimeout(resolve, 160))
-    assert.equal(writesOf(CONV), writesAfterFirst + 1, '窗口尾部自动补写最后一跳')
-    assert.equal(docOf(CONV)!.outputTokens, 200)
+    assert.equal(writesOf(cid), writesAfterFirst + 1, '窗口尾部自动补写最后一跳')
+    assert.equal(docOf(cid)!.outputTokens, 200)
 
-    // 再入节流窗口后立刻 reset：待写定时器必须被取消，绝不回写幽灵数据。
     fakeClock = 280
-    await backend.dispatch('conversation.live', liveEvent(CONV, 280, { taskId: 1, attempt: 1, message: message([text('a'.repeat(1200))]) }))
-    assert.equal(writesOf(CONV), writesAfterFirst + 1)
-    await backend.dispatch('conversation.entry', markerEvent(CONV, 'pi.reset'))
-    assert.equal(docOf(CONV), null)
+    await backend.dispatch('conversation.stream', chunk(1, 280, 'text', 400, { conversationId: cid }))
+    assert.equal(writesOf(cid), writesAfterFirst + 1)
+    await backend.dispatch('conversation.entry', markerEvent(cid, 'pi.reset'))
+    assert.equal(docOf(cid), null)
     await new Promise((resolve) => setTimeout(resolve, 160))
-    assert.equal(docOf(CONV), null, 'reset 后已取消待写定时器，绝不复活旧数据')
+    assert.equal(docOf(cid), null, 'reset 后已取消待写定时器，绝不复活旧数据')
 
-    // 再入节流窗口后 failed turn_settled：同样取消定时器且不回写。
     fakeClock = 500
-    await backend.dispatch('conversation.live', liveEvent(CONV, 500, { taskId: 2, attempt: 1 }))
+    await backend.dispatch('conversation.stream', reqStart(2, 500, 1, cid))
     fakeClock = 520
-    await backend.dispatch('conversation.live', liveEvent(CONV, 520, { taskId: 2, attempt: 1, message: message([text('b'.repeat(400))]) }))
-    const writesBeforeThrottle = writesOf(CONV)
+    await backend.dispatch('conversation.stream', blkStart(2, 520, 'text', { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(2, 520, 'text', 400, { conversationId: cid }))
+    const writesBeforeThrottle = writesOf(cid)
     fakeClock = 540
-    await backend.dispatch('conversation.live', liveEvent(CONV, 540, { taskId: 2, attempt: 1, message: message([text('b'.repeat(800))]) }))
-    assert.equal(writesOf(CONV), writesBeforeThrottle)
-    await host.runHook('turn_settled', { conversation: conversationOf(CONV, 'error'), inputs: [], outcome: 'failed', error: 'err', settledAt: 550 })
-    assert.equal(docOf(CONV), null)
+    await backend.dispatch('conversation.stream', chunk(2, 540, 'text', 400, { conversationId: cid }))
+    assert.equal(writesOf(cid), writesBeforeThrottle)
+    await host.runHook('turn_settled', { conversation: conversationOf(cid, 'error'), inputs: [], outcome: 'failed', error: 'err', settledAt: 550 })
+    assert.equal(docOf(cid), null)
     await new Promise((resolve) => setTimeout(resolve, 160))
-    assert.equal(docOf(CONV), null, 'failed 后待写定时器已取消，不复活测量')
+    assert.equal(docOf(cid), null, 'failed 后待写定时器已取消，不复活测量')
   } finally {
     await close()
   }
 })
 
-test('插件装配：终态对账——entry usage 到达 + turn_settled 结算写 settled', { timeout: 60_000 }, async () => {
+test('插件装配：终态对账——response_end usage 到达 + turn_settled 结算写 settled', { timeout: 60_000 }, async () => {
   const { backend, host, docOf, close } = await openPlugin()
   try {
-    const CONV = 2
-    await backend.dispatch('conversation.live', liveEvent(CONV, 0, { taskId: 1, attempt: 1 }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 100, { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 500, { taskId: 1, attempt: 1, message: message([text('a'.repeat(2000))]) }))
-    // 工具轮中间结算（conversation.status 仍 working）：链延续，不写终态。
+    const cid = 2
+    await backend.dispatch('conversation.stream', reqStart(1, 0, 1, cid))
+    await backend.dispatch('conversation.stream', blkStart(1, 100, 'text', { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(1, 100, 'text', 400, { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(1, 500, 'text', 1600, { conversationId: cid }))
+    await backend.dispatch('conversation.stream', blkEnd(1, 500, 'text', { conversationId: cid }))
     await host.runHook('turn_settled', {
-      conversation: conversationOf(CONV, 'working'),
+      conversation: conversationOf(cid, 'working'),
       inputs: [],
       outcome: 'completed',
       settledAt: 600,
     })
-    assert.equal(docOf(CONV)?.phase ?? 'decoding', 'decoding', 'working 中间结算不产生终态')
-    // 最终权威 usage + 终态结算。
-    await backend.dispatch('conversation.entry', entryEvent(CONV, 1, 600))
+    assert.equal(docOf(cid)?.phase ?? 'decoding', 'decoding', 'working 中间结算不产生终态')
+
+    await backend.dispatch('conversation.stream', respEnd(1, 500, 'stop', { conversationId: cid, usageOutput: 600 }))
     await host.runHook('turn_settled', {
-      conversation: conversationOf(CONV, 'done'),
+      conversation: conversationOf(cid, 'done'),
       inputs: [],
       outcome: 'completed',
       settledAt: 700,
     })
-    const settled = docOf(CONV)!
+    const settled = docOf(cid)!
     assert.equal(settled.phase, 'settled')
     assert.equal(settled.outputTokens, 600, '估算被最终 usage 对账覆盖')
     assert.equal(settled.source, 'provider')
     assert.ok(Math.abs(settled.tps! - (600 / 400) * 1000) < 1e-6, '600 tok / 0.4s 解码净耗时')
-    // 下一回合首帧：链重置（累计从零，终态值保留到新首测覆盖）。
-    await backend.dispatch('conversation.live', liveEvent(CONV, 800, { taskId: 2, attempt: 1 }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 900, { taskId: 2, attempt: 1, message: message([text('b'.repeat(40))]) }))
-    const next = docOf(CONV)!
+
+    await backend.dispatch('conversation.stream', reqStart(2, 800, 1, cid))
+    await backend.dispatch('conversation.stream', blkStart(2, 900, 'text', { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(2, 900, 'text', 40, { conversationId: cid }))
+    const next = docOf(cid)!
     assert.equal(next.phase, 'decoding')
     assert.equal(next.outputTokens, 10, '新回合计数从零开始')
   } finally {
@@ -700,182 +693,61 @@ test('插件装配：终态对账——entry usage 到达 + turn_settled 结算�
   }
 })
 
-test('插件装配：会话删除彻底清理（瞬态内存态清理；会话行已删时文档删除按 not_found 容忍）', { timeout: 60_000 }, async () => {
-  const { backend, docOf, writesOf, sessionDocs, close } = await openPlugin()
+test('插件装配：会话删除与停用彻底清理；上下文失效 marker 清空', { timeout: 60_000 }, async () => {
+  const { host, backend, docOf, writesOf, sessionDocs, close } = await openPlugin()
   try {
-    const CONV = 3
-    await backend.dispatch('conversation.live', liveEvent(CONV, 0, { taskId: 1, attempt: 1 }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 100, { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) }))
-    assert.ok(docOf(CONV) !== null)
-    assert.equal(sessionDocs.writes.length, 0)
-    // 会话行先于事件消失（真实时序）：sessionDoc.delete 容忍 not_found，同时 PluginHost 释放内存条目。
-    backend.deletedConversations.add(CONV)
-    await backend.dispatch('conversation.deleted', { type: 'conversation.deleted', conversationId: CONV })
-    assert.throws(
-      () => docOf(CONV),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
-      '已删会话读取公共会话文档显式 404',
-    )
-    // 删除后事件不再驱动任何写入（状态机已清理；会话也不存在了）。
-    const writesBefore = writesOf(CONV)
-    await backend.dispatch('conversation.live', liveEvent(CONV, 200, { taskId: 1, attempt: 1, message: message([text('b'.repeat(400))]) }))
-    assert.equal(writesOf(CONV), writesBefore, '删除后无残留写入')
-  } finally {
-    await close()
-  }
-})
+    const cid = 3
+    await backend.dispatch('conversation.stream', reqStart(1, 0, 1, cid))
+    await backend.dispatch('conversation.stream', blkStart(1, 100, 'text', { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(1, 100, 'text', 400, { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(1, 300, 'text', 400, { conversationId: cid }))
+    await backend.dispatch('conversation.stream', respEnd(1, 300, 'stop', { conversationId: cid, usageOutput: 200 }))
+    await host.runHook('turn_settled', { conversation: conversationOf(cid, 'done'), inputs: [], outcome: 'completed', settledAt: 400 })
+    assert.equal(docOf(cid)!.phase, 'settled')
 
-test('插件装配：UI 插槽注册到 COMPOSER_STATUS_SLOT；停用后监听与写入停止', { timeout: 60_000 }, async () => {
-  const { host, backend, docOf, writesOf, close } = await openPlugin()
-  try {
-    // 插槽注册：UI registry 的插件贡献包含目标槽位。
-    const registry = (host as unknown as { uiRegistry: { getUiByPlugin(id: string): Array<{ spec: { target?: string; id?: string } }> } }).uiRegistry
-    const ui = registry.getUiByPlugin(TOKEN_SPEED_PLUGIN_ID)
-    const slot = ui.find((item) => item.spec.target === COMPOSER_STATUS_SLOT)
-    assert.ok(slot, '必须向 COMPOSER_STATUS_SLOT 注册贡献')
-    // 停用：监听解除，事件不再产生文档写入，公开读取 404。
+    for (const kind of ['pi.compaction', 'helmx.rewind', 'pi.reset'] as const) {
+      await backend.dispatch('conversation.stream', reqStart(2, 500, 1, cid))
+      await backend.dispatch('conversation.stream', blkStart(2, 600, 'text', { conversationId: cid }))
+      await backend.dispatch('conversation.stream', chunk(2, 800, 'text', 400, { conversationId: cid }))
+      await backend.dispatch('conversation.stream', respEnd(2, 800, 'stop', { conversationId: cid, usageOutput: 100 }))
+      await host.runHook('turn_settled', { conversation: conversationOf(cid, 'done'), inputs: [], outcome: 'completed', settledAt: 900 })
+      assert.equal(docOf(cid)!.phase, 'settled')
+      await backend.dispatch('conversation.entry', markerEvent(cid, kind))
+      assert.equal(docOf(cid), null, `${kind} 清空文档`)
+      assert.equal(sessionDocs.get(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, cid), undefined)
+    }
+
+    await backend.dispatch('conversation.stream', reqStart(3, 1000, 1, cid))
+    await backend.dispatch('conversation.stream', blkStart(3, 1100, 'text', { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(3, 1100, 'text', 400, { conversationId: cid }))
+    backend.deletedConversations.add(cid)
+    await backend.dispatch('conversation.deleted', { type: 'conversation.deleted', conversationId: cid })
+    assert.throws(
+      () => docOf(cid),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
+    )
+    const writesBefore = writesOf(cid)
+    await backend.dispatch('conversation.stream', chunk(3, 1200, 'text', 400, { conversationId: cid }))
+    assert.equal(writesOf(cid), writesBefore)
+
+    const registry = (host as unknown as { uiRegistry: { getUiByPlugin(id: string): Array<{ spec: { target?: string } }> } }).uiRegistry
+    assert.ok(registry.getUiByPlugin(TOKEN_SPEED_PLUGIN_ID).some((item) => item.spec.target === COMPOSER_STATUS_SLOT))
+
     await host.disable(TOKEN_SPEED_PLUGIN_ID)
-    await backend.dispatch('conversation.live', liveEvent(4, 0, { taskId: 1, attempt: 1 }))
-    await backend.dispatch('conversation.live', liveEvent(4, 100, { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) }))
-    assert.equal(writesOf(4), 0, '停用后事件监听解除，无任何写入')
+    await backend.dispatch('conversation.stream', reqStart(1, 0, 1, 4))
+    await backend.dispatch('conversation.stream', blkStart(1, 100, 'text', { conversationId: 4 }))
+    await backend.dispatch('conversation.stream', chunk(1, 100, 'text', 400, { conversationId: 4 }))
+    assert.equal(writesOf(4), 0)
     assert.throws(
       () => docOf(4),
       (err: unknown) => err instanceof HelmxError && err.code === 'plugin_doc_not_found',
-      '停用后公共会话文档读取 404',
     )
-  } finally {
-    await close()
-  }
-})
 
-test('插件装配：非法事件载荷丢弃，不抛错不写入', { timeout: 60_000 }, async () => {
-  const { backend, docOf, close } = await openPlugin()
-  try {
-    await backend.dispatch('conversation.live', { type: 'conversation.live', live: { conversationId: 5, text: '', tools: [], updatedAt: 1, generation: { taskId: 1, attempt: -1 } } })
-    await backend.dispatch('conversation.entry', { type: 'conversation.entry', conversationId: 5, entry: { id: '1', kind: 'pi.user' } })
-    assert.equal(docOf(5), null)
-  } finally {
-    await close()
-  }
-})
-
-test('插件装配：空闲时上下文失效 marker（reset/compaction/rewind）清空上一回合 settled 文档与状态机', { timeout: 60_000 }, async () => {
-  const { backend, host, sessionDocs, docOf, close } = await openPlugin()
-  try {
-    const CONV = 6
-    // 先积累一个已结算终态（两次增长帧保证 decodeMs > 0；空闲时徽标显示 settled 值）。
-    await backend.dispatch('conversation.live', liveEvent(CONV, 0, { taskId: 1, attempt: 1 }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 100, { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 400, { taskId: 1, attempt: 1, message: message([text('a'.repeat(800))]) }))
-    await backend.dispatch('conversation.entry', entryEvent(CONV, 1, 200))
-    await host.runHook('turn_settled', { conversation: conversationOf(CONV, 'done'), inputs: [], outcome: 'completed', settledAt: 500 })
-    assert.equal(docOf(CONV)!.phase, 'settled')
-    // 三种边界 marker 逐个验证：任一到达即彻底清空，不残留旧回合值。
-    for (const kind of ['pi.compaction', 'helmx.rewind', 'pi.reset'] as const) {
-      await backend.dispatch('conversation.live', liveEvent(CONV, 600, { taskId: 2, attempt: 1 }))
-      await backend.dispatch('conversation.live', liveEvent(CONV, 700, { taskId: 2, attempt: 1, message: message([text('b'.repeat(400))]) }))
-      await backend.dispatch('conversation.live', liveEvent(CONV, 900, { taskId: 2, attempt: 1, message: message([text('b'.repeat(800))]) }))
-      await backend.dispatch('conversation.entry', entryEvent(CONV, 2, 200))
-      await host.runHook('turn_settled', { conversation: conversationOf(CONV, 'done'), inputs: [], outcome: 'completed', settledAt: 1_000 })
-      assert.equal(docOf(CONV)!.phase, 'settled', `重建终态后验证 ${kind} 清空`)
-      await backend.dispatch('conversation.entry', markerEvent(CONV, kind))
-      assert.equal(docOf(CONV), null, `${kind} 到达后文档清空`)
-      assert.equal(sessionDocs.get(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, CONV), undefined, `${kind} 后持久行删除`)
-    }
-    // marker 后新回合计数从零开始（旧上下文速率事实不可归属，不回退旧 TPS）。
-    await backend.dispatch('conversation.live', liveEvent(CONV, 1_100, { taskId: 3, attempt: 1 }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 1_200, { taskId: 3, attempt: 1, message: message([text('c'.repeat(40))]) }))
-    assert.equal(docOf(CONV)!.outputTokens, 10, '新回合从零累计，不携带 marker 前测量')
-  } finally {
-    await close()
-  }
-})
-
-test('插件装配：失败 / 中止回合直接清空测量，不冒充正常终态', { timeout: 60_000 }, async () => {
-  const { backend, host, docOf, close } = await openPlugin()
-  try {
-    const CONV = 7
-    const buildMeasurement = async () => {
-      await backend.dispatch('conversation.live', liveEvent(CONV, 0, { taskId: 1, attempt: 1 }))
-      await backend.dispatch('conversation.live', liveEvent(CONV, 100, { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) }))
-      await backend.dispatch('conversation.live', liveEvent(CONV, 300, { taskId: 1, attempt: 1, message: message([text('a'.repeat(800))]) }))
-    }
-    // failed：清空，不产出 settled。
-    await buildMeasurement()
-    await host.runHook('turn_settled', { conversation: conversationOf(CONV, 'error'), inputs: [], outcome: 'failed', error: 'provider 503', settledAt: 400 })
-    assert.equal(docOf(CONV), null, 'failed 回合不把未完成回答装成终态')
-    // aborted：同样清空。
-    await buildMeasurement()
-    await host.runHook('turn_settled', { conversation: conversationOf(CONV, 'error'), inputs: [], outcome: 'aborted', settledAt: 500 })
-    assert.equal(docOf(CONV), null, 'aborted 回合不产出终态')
-    // 失败请求的 entry 完成事实（stopReason: aborted）到达也不对账冒充成功。
-    await buildMeasurement()
-    await backend.dispatch('conversation.entry', entryEvent(CONV, 1, 999, { stopReason: 'aborted' }))
-    await host.runHook('turn_settled', { conversation: conversationOf(CONV, 'error'), inputs: [], outcome: 'failed', settledAt: 600 })
-    assert.equal(docOf(CONV), null)
-    // completed 链中点（working）不受影响：失败清理不涉及链延续路径。
-    await buildMeasurement()
-    await host.runHook('turn_settled', { conversation: conversationOf(CONV, 'working'), inputs: [], outcome: 'completed', settledAt: 700 })
-    assert.equal(docOf(CONV)?.phase ?? 'decoding', 'decoding', 'working 中间结算仍不产生终态')
-  } finally {
-    await close()
-  }
-})
-
-test('插件装配：生命周期——durable: false 不读写持久化存储，停用立即清空内存态，重启用无过期实时状态', { timeout: 60_000 }, async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-token-speed-'))
-  const backend = new EventBackend()
-  const docs = new MemoryDocStore()
-  const sessionDocs = new MemorySessionDocStore()
-  // 预置旧周期持久表遗留行：durable: false 不读写 sessionDocs，绝不读取也不误展示，且零写入持久化存储。
-  const stale: TokenSpeedStatus = {
-    phase: 'decoding',
-    tps: 88.8,
-    outputTokens: 999,
-    decodeMs: 4_000,
-    source: 'provider',
-    windowMs: 1_000,
-    updatedAt: 1,
-  }
-  sessionDocs.put(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, 8, JSON.stringify(stale))
-  const staleWrites = sessionDocs.writes.length
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    host: backend.base,
-    docs,
-    sessionDocs: sessionDocs as never,
-  })
-  const readTransient = (conversationId: number) =>
-    (host.getPublicSessionDoc(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, conversationId)?.value as TokenSpeedStatus | null | undefined) ?? null
-  try {
-    await host.register(createTokenSpeedPlugin(), { enabled: true })
-    assert.equal(readTransient(8), null, 'durable: false 启动不读取历史持久遗留行')
-    assert.equal(sessionDocs.writes.length, staleWrites, '注册与启用零持久化写入')
-    // 本周期新流量写入内存瞬态文档。
-    await backend.dispatch('conversation.live', liveEvent(8, 0, { taskId: 1, attempt: 1 }))
-    await backend.dispatch('conversation.live', liveEvent(8, 100, { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) }))
-    assert.notEqual(readTransient(8), null, '本周期实时测量已写入瞬态内存文档')
-    assert.equal(sessionDocs.writes.length, staleWrites, '实时写入全程零持久化存储写操作')
-    // 停用：stop 清内存态；瞬态 sessionDoc 同步从内存清理，UI 与公开文档均消失。
-    await host.disable(TOKEN_SPEED_PLUGIN_ID)
-    assert.throws(
-      () => readTransient(8),
-      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_doc_not_found',
-      '停用后瞬态会话文档立即下线（404）',
-    )
-    assert.equal(sessionDocs.writes.length, staleWrites)
-    // 重新启用：全新空白瞬态文档，无任何上周期残留。
     await host.enable(TOKEN_SPEED_PLUGIN_ID)
-    assert.equal(readTransient(8), null, '重启用后无上周期残留态')
-    const registry = (host as unknown as { uiRegistry: { getUiByPlugin(id: string): Array<{ spec: { target?: string; id?: string } }> } }).uiRegistry
-    assert.ok(
-      registry.getUiByPlugin(TOKEN_SPEED_PLUGIN_ID).some((item) => item.spec.target === COMPOSER_STATUS_SLOT),
-      '重启用后 UI 插槽贡献恢复',
-    )
+    assert.equal(docOf(4), null)
+    assert.ok(registry.getUiByPlugin(TOKEN_SPEED_PLUGIN_ID).some((item) => item.spec.target === COMPOSER_STATUS_SLOT))
   } finally {
-    await host.dispose()
-    rmSync(dataDir, { recursive: true, force: true })
+    await close()
   }
 })
 
@@ -887,19 +759,14 @@ test('文档写入节流常量与窗口配置存在性', { timeout: 60_000 }, ()
 })
 
 test('配置热更新：修改 slidingWindowMs 经 plugin.changed 即时热生效并覆盖节流待写帧，扩大窗口回溯已保留样本', { timeout: 60_000 }, async () => {
-  // 1) SlidingWindow 扩大窗口宽度时必须回溯 start 指针，重新纳入保留窗口内的旧样本
   const sw = new SlidingWindow(1000, MIN_SPAN)
   sw.record(100, 100, 1)
   sw.record(600, 100, 1)
   sw.record(1200, 100, 1)
-  // window=1000 @1200: 仅 [600, 1200] 200 tok / 600ms = 333.33 tok/s
   assert.ok(Math.abs(sw.getTps(1200) - (200 * 1000) / 600) < 1e-6)
-  // 扩窗到 2000ms @1200: 回溯纳入 t=100 -> 300 tok / 1100ms = 272.73 tok/s
   sw.setWindowMs(2000)
   assert.ok(Math.abs(sw.getTps(1200) - (300 * 1000) / 1100) < 1e-6, '扩窗后应立即重新计入已保留样本')
 
-  // 2) 插件装配：setConfig 触发 plugin.changed 后，运行中会话无需等待下一帧即刻刷新 sessionDoc，
-  //    且取消节流窗口内排队中的旧 windowMs 待写定时器（防倒灌回旧值）
   const { MemoryConfigStore } = await import('./helpers/plugin-test-env.js')
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-token-speed-cfg-'))
   const backend = new EventBackend()
@@ -918,49 +785,31 @@ test('配置热更新：修改 slidingWindowMs 经 plugin.changed 即时热生�
     (host.getPublicSessionDoc(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC, cid)?.value as TokenSpeedStatus | null | undefined) ?? null
   try {
     await host.register(createTokenSpeedPlugin(), { enabled: true })
-    const CONV = 19
-    await backend.dispatch('conversation.live', liveEvent(CONV, 0, { taskId: 1, attempt: 1 }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 100, { taskId: 1, attempt: 1, message: message([text('a'.repeat(400))]) }))
-    assert.equal(docOf(CONV)?.windowMs, 1000)
-    // 节流窗口内再推一帧（140ms < 100+120ms），形成挂起定时器（带旧 windowMs=1000）
-    await backend.dispatch('conversation.live', liveEvent(CONV, 140, { taskId: 1, attempt: 1, message: message([text('a'.repeat(800))]) }))
-    assert.equal(docOf(CONV)?.outputTokens, 100, '节流期内尚未落盘')
+    const cid = 19
+    await backend.dispatch('conversation.stream', reqStart(1, 0, 1, cid))
+    await backend.dispatch('conversation.stream', blkStart(1, 100, 'text', { conversationId: cid }))
+    await backend.dispatch('conversation.stream', chunk(1, 100, 'text', 400, { conversationId: cid }))
+    assert.equal(docOf(cid)?.windowMs, 1000)
 
-    // 变更配置：无需后续 live 帧，plugin.changed 应立刻以新 windowMs=2500 发布并取消旧待写定时器
+    await backend.dispatch('conversation.stream', chunk(1, 140, 'text', 400, { conversationId: cid }))
+    assert.equal(docOf(cid)?.outputTokens, 100, '节流期内尚未落盘')
+
     await host.setConfig(TOKEN_SPEED_PLUGIN_ID, { slidingWindowMs: 2500 })
-    assert.equal(docOf(CONV)?.windowMs, 2500, 'setConfig 后经 plugin.changed 即时刷新运行会话 windowMs')
-    assert.equal(docOf(CONV)?.outputTokens, 200, '挂起尾帧按新 windowMs 立即发布')
+    assert.equal(docOf(cid)?.windowMs, 2500, 'setConfig 后经 plugin.changed 即时刷新运行会话 windowMs')
+    assert.equal(docOf(cid)?.outputTokens, 200, '挂起尾帧按新 windowMs 立即发布')
 
-    // 等待超过 120ms 节流周期：旧定时器已取消，绝不倒灌回 windowMs=1000
     await new Promise((r) => setTimeout(r, 160))
-    assert.equal(docOf(CONV)?.windowMs, 2500, '旧节流定时器不得倒灌旧 windowMs')
+    assert.equal(docOf(cid)?.windowMs, 2500, '旧节流定时器不得倒灌旧 windowMs')
 
-    // 删除后迟到帧遇 404 时立即清理瞬态状态，不再为已删会话挂起定时器
-    backend.deletedConversations.add(CONV)
-    await backend.dispatch('conversation.deleted', { type: 'conversation.deleted', conversationId: CONV })
+    backend.deletedConversations.add(cid)
+    await backend.dispatch('conversation.deleted', { type: 'conversation.deleted', conversationId: cid })
     const writesBeforeLate = backend.sessionDocEvents.length
-    await backend.dispatch('conversation.live', liveEvent(CONV, 300, { taskId: 2, attempt: 1, message: message([text('z'.repeat(400))]) }))
-    await backend.dispatch('conversation.live', liveEvent(CONV, 320, { taskId: 2, attempt: 1, message: message([text('z'.repeat(800))]) }))
+    await backend.dispatch('conversation.stream', reqStart(2, 300, 1, cid))
+    await backend.dispatch('conversation.stream', chunk(2, 320, 'text', 400, { conversationId: cid }))
     await new Promise((r) => setTimeout(r, 160))
     assert.equal(backend.sessionDocEvents.length, writesBeforeLate, '已删会话迟到帧遇 404 后不残留定时器与写入')
   } finally {
     await host.dispose()
     rmSync(dataDir, { recursive: true, force: true })
   }
-})
-
-test('ConversationTokenSpeedTracker：seenEntries 超限采用 FIFO 淘汰最老条目而非整表清空', { timeout: 60_000 }, () => {
-  const tracker = trackerOf()
-  for (let i = 1; i <= 257; i += 1) {
-    tracker.observeFrame(i * 10, { generation: { taskId: i, attempt: 1 } })
-    tracker.noteCompletion({ taskId: i, entryId: `entry-${i}`, usageOutput: 10, stopReason: undefined, contentChars: 40 }, i * 10 + 5)
-  }
-  // entry-257 加入后集合大小为 257 > 256：仅最老的 entry-1 被淘汰，entry-2..entry-257 仍保留去重。
-  tracker.observeFrame(3000, { generation: { taskId: 300, attempt: 1 } })
-  tracker.noteCompletion({ taskId: 300, entryId: 'entry-2', usageOutput: 50, stopReason: undefined, contentChars: 200 }, 3010)
-  assert.equal(tracker.liveStatus(3010)?.outputTokens, 257 * 10, '次老条目 entry-2 不得因整表 clear 而丢失去重')
-
-  tracker.observeFrame(3020, { generation: { taskId: 301, attempt: 1 } })
-  tracker.noteCompletion({ taskId: 301, entryId: 'entry-1', usageOutput: 50, stopReason: undefined, contentChars: 200 }, 3030)
-  assert.equal(tracker.liveStatus(3030)?.outputTokens, 257 * 10 + 50, '最老条目 entry-1 应按 FIFO 被淘汰')
 })

@@ -10,6 +10,11 @@ export { parseProfileBody } from './http/validate.js';
 export { debugBackendTsLoaderState } from './plugins/backend-ts-loader.js';
 export { EventHub } from './runtime/events.js';
 export { wrapModelsForCompaction } from './runtime/models.js';
+export {
+  ModelStreamObserver,
+  countDeltaChars,
+  wrapModelsForStreamObservation,
+} from './runtime/stream-observer.js';
 export { HelmxPluginConfigStore } from './runtime/plugin-config-store.js';
 export { runNativeSpawn, type NativeSpawnDeps } from './runtime/spawn.js';
 export { openHelmxDatabase, type HelmxDatabase } from './runtime/sqlite.js';

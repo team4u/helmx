@@ -51,6 +51,7 @@ import { ConversationService } from './conversation-service.js'
 import { helmxInputText } from './conversation-detail.js'
 import { NodeManager } from './node-manager.js'
 import { ModelRegistry } from './model-registry.js'
+import { ModelStreamObserver } from './stream-observer.js'
 import { HookBridge, prepareToolResultWith } from './hook-bridge.js'
 import { RuntimeToolRegistry } from './tool-registry.js'
 import { AssetReloader } from './asset-reloader.js'
@@ -405,6 +406,22 @@ export function assembleRuntimeServices(
     }),
   )
 
+  // ---- raw model stream observer ----
+  const streamObserver = new ModelStreamObserver({
+    emit: (event) => {
+      events.dispatchTransientStream(event)
+    },
+    onError: (error) => {
+      init.emitDiagnostic({
+        level: 'warn',
+        source: 'stream_observer',
+        message: 'Failed while dispatching transient conversation.stream event',
+        error,
+      })
+    },
+  })
+  init.setStreamObserver(streamObserver)
+
   // ---- hook bridge ----
   const hookBridge = new HookBridge({
     registry: init.registry,
@@ -417,6 +434,13 @@ export function assembleRuntimeServices(
     artifacts: artifactsSvc,
     shouldResetRuntimeModelOnRunEnd: (id) => late.conversations.get().hasAutoResetRuntimeModel(id),
     onAfterRunBoundary: (id) => late.conversations.get().resetRuntimeModelOnRunEnd(id),
+    onBeforeModelRequest: ({ signal, conversationId, taskId }) => {
+      streamObserver.registerRequest(signal, {
+        conversationId,
+        taskId,
+        attempt: tracker.generationAttemptOf(conversationId),
+      })
+    },
     turnContext: turnContextAssembler,
     onHookDiagnostic: ({ source, message, error }) => {
       init.emitDiagnostic({ level: 'warn', source, message, error })

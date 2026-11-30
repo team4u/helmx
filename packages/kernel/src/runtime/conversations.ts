@@ -187,6 +187,12 @@ export class ConversationTracker {
     return this.settlement.isCompacting(conversationId)
   }
 
+  /** Current generation attempt ordinal from `pi.live.generation.attempt` (defaults to 1 when unavailable). */
+  generationAttemptOf(conversationId: number): number {
+    const attempt = this.core.mirrors.get(conversationId)?.live?.generation?.attempt
+    return typeof attempt === 'number' && Number.isSafeInteger(attempt) && attempt >= 1 ? attempt : 1
+  }
+
   /** Whether the conversation currently has any Hub-tracked active work (run, queued inbox, compaction, or turn_settled in flight). */
   isConversationBusy(conversationId: number): boolean {
     return this.activity.isConversationBusy(conversationId)

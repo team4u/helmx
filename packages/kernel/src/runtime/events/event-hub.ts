@@ -33,6 +33,7 @@ import { randomUUID } from 'node:crypto'
 import { diffConversationLive } from '@helmx/protocol'
 import type {
   ConversationLive,
+  ConversationStreamEvent,
   ConversationSummary,
   HelmxEvent,
   HelmxEventFrame,
@@ -44,7 +45,12 @@ import type {
 } from '@helmx/protocol'
 import { redactJsonValue } from '../../redact.js'
 import type { KernelDiagnosticEmitter } from '../diagnostics.js'
-import { assembleHelmxEvent, pruneUndefined, validateAndRedactConversationLive } from '../event-validation.js'
+import {
+  assembleHelmxEvent,
+  pruneUndefined,
+  validateAndRedactConversationLive,
+  validateConversationStreamEvent,
+} from '../event-validation.js'
 import { encodeSseChunk, SseStreamController } from '../sse-stream.js'
 import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, MAX_PENDING_EVENTS } from './constants.js'
 
@@ -77,10 +83,11 @@ interface RingEntry {
   chunk: Uint8Array
 }
 
-/** Event dispatched internally to plugin host listeners (`HelmxEvent` plus transient `conversation.live`). */
+/** Event dispatched internally to plugin host listeners (`HelmxEvent` plus transient `conversation.live` and `conversation.stream`). */
 export type HostDispatchedEvent =
   | HelmxEvent
   | { type: 'conversation.live'; live: ConversationLive }
+  | ConversationStreamEvent
 
 /** Internal host event dispatcher installed by `KernelRuntime`. */
 type HostEventDispatcher = (event: HostDispatchedEvent) => MaybePromise<void>
@@ -261,6 +268,16 @@ export class EventHub {
   dispatchInternalOnly(type: string, payload: unknown): MaybePromise<void> | undefined {
     const event = this.buildEvent(type, payload)
     return this.hostDispatcher?.(event)
+  }
+
+  /**
+   * Dispatch an in-process content-free `conversation.stream` event exclusively to
+   * `ctx.host.onEvent` listeners without advancing `seq`, persisting, entering the replay
+   * ring, or broadcasting to any SSE stream.
+   */
+  dispatchTransientStream(event: ConversationStreamEvent): MaybePromise<void> | undefined {
+    const validated = validateConversationStreamEvent(event)
+    return this.hostDispatcher?.(validated)
   }
 
   /**
