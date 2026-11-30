@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, parse } from 'node:path'
 import { test } from 'node:test'
 import type { DirReader, ExecutionEnv, FileInfo, Result } from '@earendil-works/pi-durable/env'
 import { FileError, err, ok } from '@earendil-works/pi-durable/env'
@@ -68,7 +68,7 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
   assert.equal(listing.path, work)
   assert.equal(listing.parent, root)
   assert.equal(listing.truncated, false)
-  assert.ok(listing.home && listing.home.startsWith('/'))
+  assert.ok(listing.home !== undefined && isAbsolute(listing.home))
 
   assert.deepEqual(
     listing.entries.map((e) => ({ name: e.name, path: e.path, isSymlink: e.isSymlink ?? false })),
@@ -88,13 +88,14 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
   )
   assert.equal(defaultListing.path, defaultListing.home)
 
-  // Root path returns parent: null
+  // Root path (platform root: '/' on POSIX, 'C:\' on Windows) returns parent: null
+  const rootPath = parse(root).root
   const rootListing = await listNodeDirectories(
     { envFabric: fabric, defaultCwd: root, hasNode: () => false },
     'local',
-    { path: '/' },
+    { path: rootPath },
   )
-  assert.equal(rootListing.path, '/')
+  assert.equal(rootListing.path, rootPath)
   assert.equal(rootListing.parent, null)
 
   // Missing directory -> 404 not_found

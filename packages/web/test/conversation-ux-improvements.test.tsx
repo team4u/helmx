@@ -751,7 +751,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
         menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
         await flushMicrotasks()
       })
-      await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2, 1500)
+      await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2)
       const firstMenuItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
       assert.ok(firstMenuItems[0]?.textContent?.includes('Copy final reply'))
       assert.ok(firstMenuItems[1]?.textContent?.includes('Copy full response'))
@@ -766,7 +766,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
         menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
         await flushMicrotasks()
       })
-      await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2, 1500)
+      await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2)
       const secondMenuItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
       await act(async () => {
         secondMenuItems[1]!.click()
@@ -781,7 +781,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
         await flushMicrotasks()
       })
 
-      await waitForCondition(() => document.body.querySelector('.msg-meta-popover') !== null, 1500)
+      await waitForCondition(() => document.body.querySelector('.msg-meta-popover') !== null)
       const pop = document.body.querySelector('.msg-meta-popover')
       assert.ok(pop?.textContent?.includes('openai/gpt-5'))
       assert.ok(pop?.textContent?.includes('high'))

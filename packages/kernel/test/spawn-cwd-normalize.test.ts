@@ -203,7 +203,7 @@ async function openSpawnEnv(options: {
 }
 
 test('fresh spawn: cwd is normalized identically across SDK create, mirror, and onResolved (local platform)', { timeout: 60_000 }, async () => {
-  const env = await openSpawnEnv({ hubPlatform: 'linux' })
+  const env = await openSpawnEnv({ hubPlatform: process.platform })
   try {
     const wtRoot = join(env.defaultCwd, 'wt/a/c')
     mkdirSync(wtRoot, { recursive: true })
@@ -217,7 +217,7 @@ test('fresh spawn: cwd is normalized identically across SDK create, mirror, and 
         resolved = info as { effectiveCwd?: string }
       },
     } as never)
-    assert.equal(resolved?.effectiveCwd, wtRoot, 'onResolved returns canonical cwd once POSIX Hub platform is injected')
+    assert.equal(resolved?.effectiveCwd, wtRoot, 'onResolved returns canonical cwd normalized by the local Hub platform')
     const mirror = [...env.mirrors.values()].at(-1)!
     assert.equal(mirror.cwd, wtRoot, 'child conversation mirror stores canonical cwd')
   } finally {
