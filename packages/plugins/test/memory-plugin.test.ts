@@ -718,3 +718,30 @@ test('memory 删除 Profile 时清理 disabledProfiles 与 initializedProfiles�
     await host.dispose().catch(() => {})
   }
 })
+
+test('A6 脱敏：MemoryStore.updateMemory 在 replace/append 写入前经 host.redact 脱敏并复核 MAX_MEMORY_CHARS', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-memory-redact-')
+  const profiles = new ProfileService(dir)
+  await profiles.ensureDefault()
+  const baseHost = createProfileFileHost(dir, profiles)
+  const store = new MemoryStore({
+    ...baseHost,
+    redact: (text) => text.replace(/sk-mem-secret/g, '[REDACTED]').replace(/!expand!/g, 'E'.repeat(100)),
+  })
+
+  const replaced = await store.updateMemory('assistant', '# Prefs\ntoken=sk-mem-secret', 'replace')
+  assert.equal(replaced, '# Prefs\ntoken=[REDACTED]')
+  assert.equal(await store.getMemory('assistant'), '# Prefs\ntoken=[REDACTED]')
+
+  const appended = await store.updateMemory('assistant', 'second=sk-mem-secret', 'append')
+  assert.equal(appended, '# Prefs\ntoken=[REDACTED]\nsecond=[REDACTED]')
+  assert.equal(await store.getMemory('assistant'), '# Prefs\ntoken=[REDACTED]\nsecond=[REDACTED]')
+
+  // 脱敏膨胀超过 MAX_MEMORY_CHARS 时拒绝且保持原文件不变
+  const beforeOverflow = await store.getMemory('assistant')
+  await assert.rejects(
+    () => store.updateMemory('assistant', `${'a'.repeat(MAX_MEMORY_CHARS - 20)}!expand!`, 'replace'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded' && err.status === 400,
+  )
+  assert.equal(await store.getMemory('assistant'), beforeOverflow)
+})

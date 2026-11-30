@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, type ConversationSummary, type HelmxHostApi } from '@helmx/protocol'
 
-type MemoryFileHost = Pick<HelmxHostApi, 'profiles' | 'withFileLock' | 'atomicWriteFile'>
+type MemoryFileHost = Pick<HelmxHostApi, 'profiles' | 'withFileLock' | 'atomicWriteFile' | 'redact'>
 
 async function readMemoryFile(path: string): Promise<string> {
   try {
@@ -120,9 +120,9 @@ export class MemoryStore {
     if (typeof text !== 'string') throw new Error('memory text must be a string')
     const path = await this.memoryPath(profileId)
     return this.host.withFileLock(path, async () => {
-      let next: string
+      let rawNext: string
       if (mode === 'replace') {
-        next = text
+        rawNext = text
       } else {
         let current = ''
         try {
@@ -131,10 +131,11 @@ export class MemoryStore {
           if (!(err instanceof HelmxError && err.code === 'not_found')) throw err
           // When MEMORY.md is missing, append starts from empty (the next write self-heals it).
         }
-        next = current.endsWith('\n') || current === '' ? current + text : current + '\n' + text
+        rawNext = current.endsWith('\n') || current === '' ? current + text : current + '\n' + text
       }
+      const next = this.host.redact(rawNext)
       if (next.length > MAX_MEMORY_CHARS) {
-        throw memoryLimitError(profileId, next.length, mode, text.length)
+        throw memoryLimitError(profileId, next.length, mode, this.host.redact(text).length)
       }
       await this.host.atomicWriteFile(path, next)
       return next
@@ -147,7 +148,7 @@ export class MemoryStore {
    * must hash exactly to expectedHash (captured when the dream started); a mismatch or a vanished
    * file resolves { applied: false } without writing — the caller keeps candidates and diagnostics
    * and never clobbers a concurrent human edit. The hard cap (`MAX_MEMORY_CHARS`) is re-enforced on
-   * the final text here as the last authoritative gate before the atomic write.
+   * the final redacted text here as the last authoritative gate before the atomic write.
    *
    * `opts.guard` (policy from the dream engine, evaluated by the mechanism here): re-checked inside
    * the lock AFTER the hash re-validation and immediately before the write — a per-Profile memory
@@ -172,10 +173,11 @@ export class MemoryStore {
       }
       if (hashOf(current) !== expectedHash) return { applied: false }
       if (opts?.guard !== undefined && !opts.guard()) return { applied: false, guarded: true }
-      if (next.length > MAX_MEMORY_CHARS) {
-        throw memoryLimitError(profileId, next.length, 'replace', next.length)
+      const redacted = this.host.redact(next)
+      if (redacted.length > MAX_MEMORY_CHARS) {
+        throw memoryLimitError(profileId, redacted.length, 'replace', redacted.length)
       }
-      await this.host.atomicWriteFile(path, next)
+      await this.host.atomicWriteFile(path, redacted)
       return { applied: true }
     })
   }

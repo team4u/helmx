@@ -202,6 +202,32 @@ test('durable-scheduler 纯函数：MAX_TIMEOUT_MS 长延迟分段与 advanceCro
   const missedFire = Date.parse('2026-01-10T03:00:00Z')
   const next = advanceCronAfterFire('0 3 * * *', 'UTC', missedFire, t0)
   assert.equal(next, Date.parse('2026-01-15T03:00:00Z'), '跨多天停机只补跑一次并直接跳到未来点')
+
+  // 墙钟回拨（delay <= MAX_TIMEOUT_MS）：回调醒来时 clock.now() < targetAt，绝不提前触发而是继续重排
+  let backwardNow = t0
+  let backwardFired = 0
+  const pendingBack: Array<{ at: number; fn: () => void; cleared: boolean }> = []
+  const backwardClock = {
+    now: () => backwardNow,
+    setTimeout: (fn: () => void, ms: number) => {
+      const entry = { at: backwardNow + ms, fn, cleared: false }
+      pendingBack.push(entry)
+      return { clear: () => { entry.cleared = true } }
+    },
+  }
+  const targetAt = t0 + 10_000
+  const backHandle = armChunkedTimer(backwardClock, targetAt, () => { backwardFired += 1 })
+  assert.equal(pendingBack.length, 1)
+  // 模拟墙钟回拨 60s 后旧定时器触发（此时 clock.now() = t0 - 50_000 < targetAt）
+  backwardNow = t0 - 50_000
+  pendingBack[0]!.fn()
+  assert.equal(backwardFired, 0, '墙钟回拨后 clock.now() < targetAt 绝不得提前触发')
+  assert.equal(pendingBack.length, 2, '回拨后应重新挂载剩余差值定时器')
+  assert.equal(pendingBack[1]!.at, targetAt)
+  backwardNow = targetAt
+  pendingBack[1]!.fn()
+  assert.equal(backwardFired, 1, '真正到达 targetAt 后准确触发一次')
+  backHandle.clear()
 })
 
 // ---------------------------------------------------------------------------
@@ -237,6 +263,23 @@ test('MemoryStore 梦境 CAS：成功、冲突、文件消失、4k 锁内拒绝'
     (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded',
   )
   assert.equal(await store.getMemory('assistant'), MEMORY_DEFAULT, '拒绝时文件保持旧值')
+
+  // A6 原子写前脱敏 + 脱敏后超限锁内拒绝
+  const redactStore = new MemoryStore({
+    ...fileHost,
+    redact: (text) => text.replace(/sk-dream-secret/g, '[REDACTED]').replace(/!boom!/g, 'B'.repeat(100)),
+  })
+  const { hash: hash4 } = await redactStore.readMemoryWithHash('assistant')
+  await assert.rejects(
+    () => redactStore.commitDreamMemory('assistant', hash4, `${'a'.repeat(MAX_MEMORY_CHARS - 20)}!boom!`),
+    (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded',
+  )
+  assert.equal(await redactStore.getMemory('assistant'), MEMORY_DEFAULT)
+  assert.deepEqual(
+    await redactStore.commitDreamMemory('assistant', hash4, '# Dream\ntoken=sk-dream-secret'),
+    { applied: true },
+  )
+  assert.equal(await redactStore.getMemory('assistant'), '# Dream\ntoken=[REDACTED]')
 })
 
 // ---------------------------------------------------------------------------

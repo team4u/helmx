@@ -4,9 +4,12 @@
  * Contract:
  * - Public route POST /webhook/:id (host full path /api/plugins/builtin%3Atriggers/
  *   routes/webhook/:id; public:true skips token auth -- the plugin verifies signatures itself);
- * - HMAC-SHA256: header x-helmx-signature: sha256=<hex>, covering raw body bytes; timingSafeEqual;
- *   missing/malformed/wrong signature or invalid/unknown id 401 unauthorized (no existence oracle,
- *   no secret read before signature header validation), success 202 {accepted:true};
+ * - HMAC-SHA256: required headers `x-helmx-signature: sha256=<hex>`, `x-helmx-timestamp` (Unix
+ *   seconds within ±300s replay window), and `x-helmx-delivery-id` (`^[A-Za-z0-9._:-]{1,128}$`),
+ *   signing `${timestamp}.${deliveryId}.${rawBody}` (Buffer-concatenated raw bytes) with timingSafeEqual;
+ *   missing/malformed/expired headers or unknown id return uniform 401 unauthorized (no existence oracle,
+ *   no secret read before header validation); bounded TTL dedup cache per `${webhookId}:${deliveryId}`
+ *   returns idempotent 202 `{accepted:true}` without duplicate delivery;
  * - The secret lands only in credentials.json pluginSecrets['builtin:triggers']['webhook:<id>']
  *   (0600, via ctx.host.secrets) plus global secrets.addRedaction; the doc stores metadata only;
  * - webhook_create rejects conversation contexts (403 webhook_secret_context_forbidden);
@@ -53,9 +56,20 @@ const MAX_WEBHOOK_BODY_BYTES = 256 * 1024
 export const STOP_REQUEST_WAIT_MS = 10_000
 
 const SIGNATURE_HEADER = 'x-helmx-signature'
+const TIMESTAMP_HEADER = 'x-helmx-timestamp'
+const DELIVERY_ID_HEADER = 'x-helmx-delivery-id'
 const SIGNATURE_PREFIX = 'sha256='
 const SIGNATURE_FORMAT_RE = /^sha256=[0-9a-f]{64}$/i
+const TIMESTAMP_FORMAT_RE = /^(?:0|[1-9]\d{0,15})$/
+const DELIVERY_ID_FORMAT_RE = /^[A-Za-z0-9._:-]{1,128}$/
 const WEBHOOK_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+/** Anti-replay timestamp tolerance (±300 Unix seconds). */
+export const WEBHOOK_REPLAY_WINDOW_SECONDS = 300
+/** In-process idempotent delivery deduplication window (10 minutes). */
+export const WEBHOOK_DEDUP_TTL_MS = 10 * 60 * 1000
+/** Upper bound on cached `(webhookId:deliveryId)` entries in memory. */
+export const WEBHOOK_DEDUP_MAX_ENTRIES = 10_000
 
 const WEBHOOK_ID_PROP: JsonSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' }
 
@@ -160,6 +174,7 @@ interface WebhookStore {
   isActive(): boolean
   assertActive(): void
   readDoc(): WebhooksDoc
+  readonly dedup: WebhookDeliveryDedupCache
   trackRequest<T>(run: () => Promise<T>): Promise<T>
   start(): Promise<void>
   stop(): Promise<void>
@@ -170,6 +185,68 @@ interface WebhookStore {
   listWebhooks(): { webhooks: WebhookMeta[] }
   deleteWebhook(input: { id: string }): Promise<{ deleted: true }>
   getWebhook(id: string): WebhookMeta | undefined
+}
+
+class WebhookDeliveryDedupCache {
+  private readonly seen = new Map<string, number>()
+  private readonly inflight = new Map<string, Promise<boolean>>()
+
+  constructor(
+    private readonly ttlMs: number = WEBHOOK_DEDUP_TTL_MS,
+    private readonly maxEntries: number = WEBHOOK_DEDUP_MAX_ENTRIES,
+  ) {}
+
+  private pruneExpired(now: number): void {
+    for (const [key, expiresAt] of this.seen) {
+      if (expiresAt <= now) this.seen.delete(key)
+    }
+  }
+
+  has(key: string, now: number): boolean {
+    const expiresAt = this.seen.get(key)
+    if (expiresAt === undefined) return false
+    if (expiresAt <= now) {
+      this.seen.delete(key)
+      return false
+    }
+    return true
+  }
+
+  record(key: string, now: number): void {
+    this.seen.delete(key)
+    if (this.seen.size >= this.maxEntries) {
+      this.pruneExpired(now)
+      while (this.seen.size >= this.maxEntries) {
+        const oldest = this.seen.keys().next().value
+        if (oldest === undefined) break
+        this.seen.delete(oldest)
+      }
+    }
+    this.seen.set(key, now + this.ttlMs)
+  }
+
+  getInflight(key: string): Promise<boolean> | undefined {
+    return this.inflight.get(key)
+  }
+
+  setInflight(key: string, promise: Promise<boolean>): void {
+    this.inflight.set(key, promise)
+  }
+
+  clearInflight(key: string, promise: Promise<boolean>): void {
+    if (this.inflight.get(key) === promise) this.inflight.delete(key)
+  }
+
+  deletePrefix(prefix: string): void {
+    for (const key of this.seen.keys()) {
+      if (key.startsWith(prefix)) this.seen.delete(key)
+    }
+  }
+
+  clear(): void {
+    this.seen.clear()
+    this.inflight.clear()
+  }
 }
 
 function webhookError(status: number, code: string, message: string): Response {
@@ -189,13 +266,28 @@ const unauthorizedWebhookResponse = (): Response =>
   webhookError(
     401,
     'unauthorized',
-    `signature verification failed (expected ${SIGNATURE_HEADER}: sha256=<64-hex>, covering the raw body bytes)`,
+    `signature verification failed (expected ${SIGNATURE_HEADER}: sha256=<64-hex>, ${TIMESTAMP_HEADER}: <unix-seconds>, ${DELIVERY_ID_HEADER}: <1..128-id>, signing \${timestamp}.\${deliveryId}.\${rawBody})`,
   )
 
-function verifySignature(secret: string, body: Uint8Array, header: string): boolean {
+function isValidTimestampWindow(rawTimestamp: string, nowMs: number): boolean {
+  if (!TIMESTAMP_FORMAT_RE.test(rawTimestamp)) return false
+  const timestampSec = Number(rawTimestamp)
+  if (!Number.isSafeInteger(timestampSec)) return false
+  const nowSec = Math.floor(nowMs / 1000)
+  return Math.abs(nowSec - timestampSec) <= WEBHOOK_REPLAY_WINDOW_SECONDS
+}
+
+function verifySignature(
+  secret: string,
+  timestamp: string,
+  deliveryId: string,
+  body: Uint8Array,
+  header: string,
+): boolean {
   if (!SIGNATURE_FORMAT_RE.test(header)) return false
   const hex = header.slice(SIGNATURE_PREFIX.length)
-  const expectedHex = createHmac('sha256', secret).update(body).digest('hex')
+  const preimage = Buffer.concat([Buffer.from(`${timestamp}.${deliveryId}.`, 'utf8'), body])
+  const expectedHex = createHmac('sha256', secret).update(preimage).digest('hex')
   const provided = Buffer.from(hex.toLowerCase(), 'utf8')
   const expected = Buffer.from(expectedHex, 'utf8')
   return timingSafeEqual(provided, expected)
@@ -327,6 +419,7 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
   }
 
   const secretRedactions = new Map<string, () => void>()
+  const dedup = new WebhookDeliveryDedupCache()
   let active = false
   const requestTracker = createWebhookRequestTracker(() => active)
 
@@ -358,6 +451,7 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
     isActive: () => active,
     assertActive,
     readDoc,
+    dedup,
 
     trackRequest<T>(run: () => Promise<T>): Promise<T> {
       return requestTracker.track(run)
@@ -382,6 +476,7 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
       }
       for (const release of secretRedactions.values()) release()
       secretRedactions.clear()
+      dedup.clear()
       mutationQueue.clear()
     },
 
@@ -412,7 +507,11 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
       }
       const id = assertTriggerId('webhook', input.id)
       const secret = assertWebhookSecret(input.secret)
-      const description = input.description === undefined ? undefined : assertDescription(input.description)
+      const rawDescription = input.description === undefined ? undefined : assertDescription(input.description)
+      const description =
+        rawDescription === undefined
+          ? undefined
+          : assertDescription(host.redact(rawDescription).replaceAll(secret, '[REDACTED]'))
       const target = normalizeTriggerTargetInput({
         targetConversationId: input.targetConversationId,
         mode: input.mode,
@@ -475,7 +574,13 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
           { field: 'id' },
         )
       }
-      const description = input.description === undefined ? undefined : assertDescription(input.description)
+      const rawDescription = input.description === undefined ? undefined : assertDescription(input.description)
+      const description =
+        rawDescription === undefined
+          ? undefined
+          : rawDescription === ''
+            ? ''
+            : assertDescription(host.redact(rawDescription))
       assertTriggerTargetPatchSyntax({
         targetConversationId: input.targetConversationId,
         mode: input.mode,
@@ -535,6 +640,7 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
           )
         }
         releaseSecretRedaction(id)
+        dedup.deletePrefix(`${id}:`)
         return { deleted: true }
       })
     },
@@ -567,10 +673,20 @@ function createWebhookRequestHandler(
     if (typeof decodedId !== 'string') return decodedId
     const id = decodedId
 
-    // Check signature header presence and format BEFORE inspecting webhook metadata or
-    // reading secrets so unsigned/malformed probes cannot enumerate IDs or trigger secret I/O.
+    // Check ALL required auth headers (signature, timestamp window, delivery ID format) BEFORE
+    // inspecting webhook metadata or reading secrets so unsigned/malformed/expired probes cannot
+    // enumerate IDs or trigger secret I/O.
     const signature = request.headers.get(SIGNATURE_HEADER)
-    if (signature === null || !SIGNATURE_FORMAT_RE.test(signature)) {
+    const timestamp = request.headers.get(TIMESTAMP_HEADER)
+    const deliveryId = request.headers.get(DELIVERY_ID_HEADER)
+    if (
+      signature === null ||
+      !SIGNATURE_FORMAT_RE.test(signature) ||
+      timestamp === null ||
+      !isValidTimestampWindow(timestamp, Date.now()) ||
+      deliveryId === null ||
+      !DELIVERY_ID_FORMAT_RE.test(deliveryId)
+    ) {
       return unauthorizedWebhookResponse()
     }
 
@@ -600,7 +716,7 @@ function createWebhookRequestHandler(
       }
       return webhookError(400, 'invalid_body', `webhook body read failed: ${safeRedactError(host, err)}`)
     }
-    if (!verifySignature(secret, body, signature)) {
+    if (!verifySignature(secret, timestamp, deliveryId, body, signature)) {
       return unauthorizedWebhookResponse()
     }
     let text: string
@@ -620,12 +736,34 @@ function createWebhookRequestHandler(
     if (secretAtDispatch !== secret || metaAtDispatch.rev !== meta.rev || metaAtDispatch.createdAt !== meta.createdAt) {
       return webhookError(409, 'webhook_changed', 'the webhook configuration changed; please resend with the current secret')
     }
+
+    const dedupKey = `${id}:${deliveryId}`
+    for (;;) {
+      if (store.dedup.has(dedupKey, Date.now())) {
+        return acceptedResponse()
+      }
+      const pending = store.dedup.getInflight(dedupKey)
+      if (pending === undefined) break
+      const settledOk = await pending
+      if (!store.isActive()) {
+        return webhookError(409, 'plugin_disabled', 'the builtin:triggers webhook service is disabled; refusing delivery')
+      }
+      if (settledOk) return acceptedResponse()
+    }
+
+    let resolveInflight!: (ok: boolean) => void
+    const inflightPromise = new Promise<boolean>((resolve) => {
+      resolveInflight = resolve
+    })
+    store.dedup.setInflight(dedupKey, inflightPromise)
+    let dispatched = false
     try {
+      const redactedText = host.redact(text)
       await dispatch(
         {
-          id: `webhook:${id}:${randomUUID()}`,
+          id: `webhook:${id}:${deliveryId}`,
           source: `webhook:${id}`,
-          text,
+          text: redactedText,
           whenBusy: 'followUp',
           ...(metaAtDispatch.targetConversationId !== undefined
             ? { targetConversationId: metaAtDispatch.targetConversationId }
@@ -645,11 +783,16 @@ function createWebhookRequestHandler(
             store.persistDedicatedConversationId(metaAtDispatch.id, metaAtDispatch.rev, conversationId),
         }),
       )
+      store.dedup.record(dedupKey, Date.now())
+      dispatched = true
     } catch (err) {
       if (err instanceof HelmxError && (err.code === 'runtime_closing' || err.code === 'not_found')) {
         return webhookError(err.status, err.code, err.message)
       }
       return webhookError(500, 'webhook_dispatch_failed', `trigger delivery failed: ${safeRedactError(host, err)}`)
+    } finally {
+      store.dedup.clearInflight(dedupKey, inflightPromise)
+      resolveInflight(dispatched)
     }
     return acceptedResponse()
   }

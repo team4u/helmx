@@ -1,7 +1,7 @@
 /**
  * builtin:swarm worker wakeup delivery & micro-batched coordinator report dispatcher.
  */
-import type { HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import {
   BOARD_REPORT_RENDERER,
   BOARD_WAKEUP_RENDERER,
@@ -44,6 +44,12 @@ export interface WakeDispatcherPorts {
 
 export type WakeDispatcher = ReturnType<typeof createWakeDispatcher>
 
+const MAX_STATE_SEQ_CONFLICT_RETRIES = 2
+
+function isStateSeqConflictError(err: unknown): boolean {
+  return err instanceof HelmxError && err.code === 'state_seq_conflict'
+}
+
 export function createWakeDispatcher(ports: WakeDispatcherPorts) {
   const inflightWakeups = new Map<string, { promise: Promise<void>; requestRetry: (fromTurnSettled?: boolean) => void }>()
   const scheduledReports = new Map<string, { promise: Promise<void>; trigger: (delayMs: number, excludeConvId?: number) => void; cancel: () => void }>()
@@ -71,7 +77,12 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       })) ||
     shouldSendCoordinatorIdleCatchup(group, excludeConvId)
 
-  const executeSingleMemberWakeup = async (groupId: string, memberName: string, fromTurnSettled: boolean): Promise<void> => {
+  const executeSingleMemberWakeup = async (
+    groupId: string,
+    memberName: string,
+    fromTurnSettled: boolean,
+    casConflictCount = 0,
+  ): Promise<'cas_retry' | void> => {
     if (!ports.isAlive()) return
     const coord = ports.getCoordinator()
     const group = ports.getGroup(groupId)
@@ -132,7 +143,10 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
             ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
           },
         },
-        { expectedOwnership: 'helmx' },
+        {
+          expectedOwnership: 'helmx',
+          ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),
+        },
       )
       await ports.updateMember(groupId, memberName, (t) => {
         t.readCursorSeq = Math.max(t.readCursorSeq, toSeq)
@@ -142,11 +156,19 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       })
     } catch (err) {
       const teardown = isLifecycleTeardownError(err)
+      const casConflict = isStateSeqConflictError(err)
       await ports.updateMember(groupId, memberName, (t) => {
         if (t.inflightWakeup?.requestId === requestId) delete t.inflightWakeup
         if (t.lastWakeCompletionSeq === baseCompletionSeq) delete t.lastWakeCompletionSeq
-        if (!teardown && attempt > 0) t.wakeupRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
+        if (!teardown && !casConflict && attempt > 0) t.wakeupRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
       }).catch(() => {})
+      if (!teardown && casConflict) {
+        if (ports.isAlive() && casConflictCount < MAX_STATE_SEQ_CONFLICT_RETRIES) {
+          return 'cas_retry'
+        }
+        coord.reportError(`协作组 ${groupId} 成员 @${memberName} 唤醒投递状态水位冲突`, err)
+        return
+      }
       if (!teardown) {
         coord.reportError(`协作组 ${groupId} 成员 @${memberName} 唤醒投递失败`, err)
         if (attempt > 0) {
@@ -173,11 +195,20 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       .track(`board-wakeup:${lockKey}`, () =>
         ports.ctx.host.withFileLock(ports.wakeupLockPath(groupId, memberName), async () => {
           let curFromSettled = retryFromSettled
+          let casConflictCount = 0
           for (;;) {
             retryRequested = false
             retryFromSettled = false
-            await executeSingleMemberWakeup(groupId, memberName, curFromSettled)
-            if (!retryRequested || !ports.isAlive()) break
+            const outcome = await executeSingleMemberWakeup(groupId, memberName, curFromSettled, casConflictCount)
+            if (!ports.isAlive()) break
+            if (outcome === 'cas_retry') {
+              casConflictCount += 1
+              await new Promise<void>((resolve) => setImmediate(resolve))
+              curFromSettled = retryFromSettled || curFromSettled
+              continue
+            }
+            casConflictCount = 0
+            if (!retryRequested) break
             curFromSettled = retryFromSettled
           }
         }),

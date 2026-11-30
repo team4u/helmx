@@ -54,6 +54,16 @@ export function nextFireTime(schedule: string, timezone: string, afterMs: number
   }
 }
 
+/** Compute the latest planned time at or before `atOrBeforeMs`; undefined when no prior point exists. */
+export function prevFireTime(schedule: string, timezone: string, atOrBeforeMs: number): number | undefined {
+  try {
+    const iter = CronExpressionParser.parse(schedule, { currentDate: new Date(atOrBeforeMs + 1), tz: timezone })
+    return iter.hasPrev() ? iter.prev().getTime() : undefined
+  } catch (err) {
+    assertNextTimeAvailable(schedule, timezone, atOrBeforeMs, err)
+  }
+}
+
 /** Compute the next planned point after a fire, jumping past downtime instead of replaying interval by interval. */
 export function advanceAfterFire(schedule: string, timezone: string, fireAt: number, now: number): number | undefined {
   try {

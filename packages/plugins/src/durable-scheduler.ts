@@ -40,7 +40,7 @@ export function armChunkedTimer(clock: SchedulerClock, targetAt: number, onDue: 
     handle = clock.setTimeout(() => {
       handle = undefined
       if (cleared) return
-      if (delay > MAX_TIMEOUT_MS && clock.now() < targetAt) arm()
+      if (clock.now() < targetAt) arm()
       else onDue()
     }, Math.min(delay, MAX_TIMEOUT_MS))
   }

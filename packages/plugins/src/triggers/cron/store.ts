@@ -4,7 +4,7 @@
  */
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { CRON_DOC_NAME, failCorrupt, type CronClock, type CronDoc, type CronJob, type CronUpdateInput } from './contracts.js'
-import { buildUpdatedCronJob } from './inputs.js'
+import { buildUpdatedCronJob, sanitizeCronDescription, sanitizeCronText } from './inputs.js'
 import { assertValidSchedule, nextFireTime, parseCronDoc } from './parse.js'
 
 export interface CronStore {
@@ -88,6 +88,10 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock): Cron
     tryUpdateJob,
 
     async createJob(jobInput) {
+      const redact = (text: string): string => ctx.host.redact(text)
+      const redactedText = sanitizeCronText(jobInput.text, redact)
+      const redactedDescription =
+        jobInput.description === undefined ? undefined : sanitizeCronDescription(jobInput.description, redact)
       const nextRunAt = nextFireTime(jobInput.schedule, jobInput.timezone, clock.now())
       if (nextRunAt === undefined) {
         throw new HelmxError(
@@ -102,7 +106,12 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock): Cron
         if (current.jobs.some((j) => j.id === jobInput.id)) {
           throw new HelmxError('cron_duplicate_id', `cron job already exists: ${jobInput.id}`, 409, { id: jobInput.id })
         }
-        const created: CronJob = { ...jobInput, nextRunAt }
+        const created: CronJob = {
+          ...jobInput,
+          text: redactedText,
+          ...(redactedDescription !== undefined ? { description: redactedDescription } : {}),
+          nextRunAt,
+        }
         doc.set({ version: 1, jobs: [...current.jobs, created] })
         try {
           await doc.flush()
@@ -122,7 +131,7 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock): Cron
         if (prevJob === undefined) {
           throw new HelmxError('not_found', `cron job does not exist: ${input.id}`, 404, { id: input.id })
         }
-        const updated = buildUpdatedCronJob(prevJob, input, clock.now())
+        const updated = buildUpdatedCronJob(prevJob, input, clock.now(), (text) => ctx.host.redact(text))
         onBeforeFlush()
         const jobs = [...current.jobs]
         jobs[index] = updated

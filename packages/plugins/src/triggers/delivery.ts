@@ -5,7 +5,7 @@
  * - `kind: 'conversation'`: deliver directly to an explicit existing conversation with `whenBusy: 'followUp'`
  *   (deleted/missing targets fail loudly with 404, never silently rerouted);
  * - `kind: 'isolated'`: validate target Profile exists, create a fresh `ownedBy: 'helmx'` conversation tagged
- *   `[TRIGGER_TAG, triggerSourceTag(kind, id)]`, dispatch with `whenBusy: 'followUp'`, and best-effort prune excess
+ *   `[TRIGGER_TAG, triggerSourceTag(kind, id), TRIGGER_ISOLATED_TAG]`, dispatch with `whenBusy: 'followUp'`, and best-effort prune excess
  *   older settled runs beyond `keepLast`;
  * - `kind: 'dedicated'`: validate target Profile exists, resolve or single-flight create one dedicated
  *   `ownedBy: 'helmx'` conversation for this trigger, persist its binding via `onDedicatedConversationId`,
@@ -18,6 +18,8 @@ import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.j
 import {
   DEFAULT_TRIGGER_KEEP_LAST,
   DEFAULT_TRIGGER_PROFILE_ID,
+  TRIGGER_DEDICATED_TAG,
+  TRIGGER_ISOLATED_TAG,
   TRIGGER_TAG,
   assertTriggerProfileId,
   triggerSourceTag,
@@ -136,7 +138,8 @@ const PRUNE_BENIGN_ERROR_CODES = new Set([
 
 /**
  * Prunes excess settled isolated runs for a trigger via kernel `deleteConversationGuarded`:
- * - Only touches top-level `ownedBy === 'helmx'` conversations carrying `triggerSourceTag(kind, id)`;
+ * - Only touches top-level `ownedBy === 'helmx'` conversations carrying `triggerSourceTag(kind, id)`
+ *   and `TRIGGER_ISOLATED_TAG` (never touching `dedicated` sessions);
  * - Never deletes `working`, `blocked`, `error`, pending-ask, or `excludeConversationId` conversations;
  * - Keeps the newest `keepLast` settled runs (or `keepLast - 1` when `reserveSlotForActive` is true).
  */
@@ -156,6 +159,8 @@ export async function pruneIsolatedRuns(
       (c) =>
         c.parentConversationId === undefined &&
         (c.ownedBy ?? 'human') === 'helmx' &&
+        c.tags.includes(TRIGGER_ISOLATED_TAG) &&
+        !c.tags.includes(TRIGGER_DEDICATED_TAG) &&
         c.id !== options?.excludeConversationId &&
         c.status !== 'working' &&
         c.status !== 'blocked' &&
@@ -291,7 +296,7 @@ export function createDeliveryDispatch(options: {
           timezone: target.timezone,
         }),
         profileId: effectiveProfileId,
-        tags: [TRIGGER_TAG, sourceTag],
+        tags: [TRIGGER_TAG, sourceTag, TRIGGER_ISOLATED_TAG],
         ownedBy: 'helmx',
       })
       if (created.ownedBy !== 'helmx') {
@@ -377,7 +382,9 @@ async function resolveDedicatedConversation(
         existing.parentConversationId === undefined &&
         (existing.ownedBy ?? 'human') === 'helmx' &&
         existing.profileId === profileId &&
-        existing.tags.includes(sourceTag)
+        existing.tags.includes(sourceTag) &&
+        existing.tags.includes(TRIGGER_DEDICATED_TAG) &&
+        !existing.tags.includes(TRIGGER_ISOLATED_TAG)
       ) {
         return existing.id
       }
@@ -392,7 +399,9 @@ async function resolveDedicatedConversation(
       (c) =>
         c.parentConversationId === undefined &&
         (c.ownedBy ?? 'human') === 'helmx' &&
-        c.profileId === profileId,
+        c.profileId === profileId &&
+        c.tags.includes(TRIGGER_DEDICATED_TAG) &&
+        !c.tags.includes(TRIGGER_ISOLATED_TAG),
     )
     .sort((a, b) => a.id - b.id)
   if (discovered[0] !== undefined) {
@@ -414,7 +423,7 @@ async function resolveDedicatedConversation(
         label: target.label,
       }),
       profileId,
-      tags: [TRIGGER_TAG, sourceTag],
+      tags: [TRIGGER_TAG, sourceTag, TRIGGER_DEDICATED_TAG],
       ownedBy: 'helmx',
     })
     if (created.ownedBy !== 'helmx') {

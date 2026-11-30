@@ -240,7 +240,12 @@ async function abortOrRejectBusyMembers(
     const s = readConversationOrUndefined(m.conversationId)
     if (!s || !isWorkerBusy(coordinator, m.conversationId, s.status, freshGroup.id, m.name)) continue
     if (!closing.abortRunning) throw busyMemberError(freshGroup, m)
-    if (s.status === 'working' || s.status === 'blocked') await ctx.host.abortConversationGuarded(m.conversationId, { expectedOwnership: 'helmx' })
+    if (s.status === 'working' || s.status === 'blocked') {
+      await ctx.host.abortConversationGuarded(m.conversationId, {
+        expectedOwnership: 'helmx',
+        ...(s.stateChangeSeq !== undefined ? { expectedStateSeq: s.stateChangeSeq } : {}),
+      })
+    }
   }
 }
 
