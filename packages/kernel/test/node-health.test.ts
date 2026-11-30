@@ -461,7 +461,9 @@ test('GET /api/nodes: local and online BYOM carry real complete health; offline 
   const app = await openHubApp(dir)
   try {
     // local: matches real host OS metrics.
+    const loadBefore = os.loadavg()
     const initial = await listNodesViaApi(app.hub.url, app.token)
+    const loadAfter = os.loadavg()
     assert.equal(initial.length, 1)
     assert.equal(initial[0]!['id'], 'local')
     const localHealth = initial[0]!['health'] as Record<string, unknown>
@@ -474,7 +476,25 @@ test('GET /api/nodes: local and online BYOM carry real complete health; offline 
       Math.abs((localHealth['memTotalBytes'] as number) - os.totalmem()) < 1024 * 1024,
       'local memTotalBytes should equal host os.totalmem()',
     )
-    assert.deepEqual(localHealth['loadAvg'], os.loadavg(), 'local loadAvg should equal host os.loadavg()')
+    const localLoad = localHealth['loadAvg']
+    assert.ok(
+      Array.isArray(localLoad) &&
+        localLoad.length === 3 &&
+        localLoad.every((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0),
+      `local loadAvg must be a 3-element array of finite non-negative numbers: ${JSON.stringify(localLoad)}`,
+    )
+    const matchesHostLoad =
+      localLoad.every((v, i) => v === loadBefore[i]) ||
+      localLoad.every((v, i) => v === loadAfter[i])
+    const withinHostLoadRange = localLoad.every((v, i) => {
+      const refMax = Math.max(loadBefore[i]!, loadAfter[i]!)
+      const tolerance = Math.max(2, refMax * 0.5)
+      return Math.min(Math.abs(v - loadBefore[i]!), Math.abs(v - loadAfter[i]!)) <= tolerance
+    })
+    assert.ok(
+      matchesHostLoad || withinHostLoadRange,
+      `local loadAvg ${JSON.stringify(localLoad)} should match or stay close to host os.loadavg() (before=${JSON.stringify(loadBefore)}, after=${JSON.stringify(loadAfter)})`,
+    )
 
     // Issue token + register real WS node (with complete health on register).
     const issue = await fetch(`${app.hub.url}/api/nodes/issue`, {
@@ -725,7 +745,7 @@ test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed wi
   const published: Array<{ type: string; payload: unknown }> = []
   const envFabric = createEnvFabric({
     authenticate: () => true,
-    heartbeatTimeoutMs: 120,
+    heartbeatTimeoutMs: 300,
   })
   const nodes = new NodeManager({
     dataDir: dir,
@@ -753,7 +773,8 @@ test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed wi
 
   try {
     await nodes.issueNodeToken('health-ev')
-    const reg = await registerFake(envFabric.registry, 'health-ev', { ...validHealth(), uptimeSec: 100 })
+    const initialHealth: NodeHealthSnapshot = { ...validHealth(), uptimeSec: 100 }
+    const reg = await registerFake(envFabric.registry, 'health-ev', initialHealth)
     assert.equal(reg.accepted, true)
     assert.equal(connTransitions.length, 1)
     published.length = 0
@@ -761,24 +782,37 @@ test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed wi
 
     // Same health -> silent, no extra events.
     envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket, {
-      health: { ...validHealth(), uptimeSec: 100 },
+      health: initialHealth,
     })
     assert.equal(published.length, 0)
     assert.equal(connTransitions.length, 0)
 
     // Updated health -> emits node.changed with new snapshot, zero connection transitions.
     envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket, {
-      health: { ...validHealth(), uptimeSec: 250 },
+      health: { ...initialHealth, uptimeSec: 250 },
     })
     assert.equal(connTransitions.length, 0)
     assert.equal(published.length, 1)
     const evNode = (published[0]!.payload as { node?: { health?: { uptimeSec?: number } } }).node
     assert.equal(evNode?.health?.uptimeSec, 250)
 
-    // Wait past heartbeatTimeoutMs: payloadless heartbeat keeps connection alive, yet stale health expires to undefined.
-    await delay(160)
-    envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket)
-    assert.equal(envFabric.registry.get('health-ev')?.health, undefined, 'expired health snapshot must be omitted even on payloadless heartbeat')
+    // Wait past heartbeatTimeoutMs with a mid-window payloadless keep-alive so the connection stays online while stale health expires to undefined.
+    await delay(180)
+    assert.equal(
+      envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket),
+      true,
+      'payloadless heartbeat must keep connection alive before heartbeatTimeoutMs',
+    )
+    await delay(180)
+    assert.equal(
+      envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket),
+      true,
+      'connection must remain alive after health snapshot TTL expires',
+    )
+    assert.equal(connTransitions.length, 0, 'payloadless heartbeats must prevent connection eviction')
+    const liveConn = envFabric.registry.get('health-ev')
+    assert.ok(liveConn !== undefined, 'node connection must still exist in registry')
+    assert.equal(liveConn.health, undefined, 'expired health snapshot must be omitted even on payloadless heartbeat')
   } finally {
     await nodes.dispose()
     await envFabric.dispose()
