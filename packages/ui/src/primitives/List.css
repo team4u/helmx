@@ -9,6 +9,7 @@
   overflow: hidden;
   width: 100%;
   min-width: 0;
+  flex-shrink: 0;
   box-sizing: border-box;
   container-type: inline-size;
 }

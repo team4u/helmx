@@ -84,6 +84,7 @@ export function DirectoryPickerModal({
   const filterInputRef = useRef<HTMLInputElement | null>(null)
   const pathInputRef = useRef<HTMLInputElement | null>(null)
   const breadcrumbsRef = useRef<HTMLDivElement | null>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
 
   const abortInFlight = useCallback(() => {
     if (abortRef.current !== null) {
@@ -219,11 +220,15 @@ export function DirectoryPickerModal({
     }
   }, [open, effectiveNodeId, abortInFlight, t])
 
-  // Keep breadcrumb tail visible when navigating deeper.
+  // Keep breadcrumb tail visible and reset vertical scroll when navigating between directories.
   useEffect(() => {
-    const el = breadcrumbsRef.current
-    if (!open || el === null) return
-    el.scrollLeft = el.scrollWidth
+    if (!open) return
+    if (breadcrumbsRef.current !== null) {
+      breadcrumbsRef.current.scrollLeft = breadcrumbsRef.current.scrollWidth
+    }
+    if (bodyRef.current !== null) {
+      bodyRef.current.scrollTop = 0
+    }
   }, [open, listing?.path])
 
   const filtered = useMemo(
@@ -303,12 +308,14 @@ export function DirectoryPickerModal({
           {effectiveNodeId}
         </Badge>
       }
-      onOpenAutoFocus={(event) => {
-        if (!isMobile && !isCoarseTouchViewport()) {
-          event.preventDefault()
-          filterInputRef.current?.focus({ preventScroll: true })
-        }
-      }}
+      onOpenAutoFocus={
+        isMobile || isCoarseTouchViewport()
+          ? undefined
+          : (event) => {
+              event.preventDefault()
+              filterInputRef.current?.focus({ preventScroll: true })
+            }
+      }
       onEscapeKeyDown={handleEscapeKeyDown}
       footer={
         <div className="dir-picker-footer">
@@ -449,7 +456,7 @@ export function DirectoryPickerModal({
           </Button>
         </div>
 
-        <div className="dir-picker-body">
+        <div ref={bodyRef} className="dir-picker-body">
           {fallbackNotice !== null && (
             <Callout tone="warn">
               <span className="callout-text">{fallbackNotice}</span>

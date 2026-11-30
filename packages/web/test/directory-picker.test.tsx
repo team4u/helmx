@@ -459,4 +459,115 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     assert.equal(currentCwd, '/home/dev/project')
     assert.equal(inputEl.value, '/home/dev/project')
   })
+
+  test('DirectoryPickerModal renders 30+ entries, navigates via End+Enter and Up button while resetting scrollTop, and skips filter auto-focus on mobile', { timeout: 60_000 }, async () => {
+    const entries = Array.from({ length: 30 }, (_, idx) => {
+      const name = `dir-${String(idx + 1).padStart(2, '0')}`
+      return { name, path: `/root/${name}` }
+    })
+    const listings: Record<string, NodeDirectoryListing> = {
+      '/root': {
+        nodeId: 'local',
+        platform: 'posix',
+        path: '/root',
+        parent: '/',
+        home: '/root',
+        entries,
+        truncated: false,
+      },
+      '/root/dir-30': {
+        nodeId: 'local',
+        platform: 'posix',
+        path: '/root/dir-30',
+        parent: '/root',
+        home: '/root',
+        entries: [{ name: 'nested', path: '/root/dir-30/nested' }],
+        truncated: false,
+      },
+    }
+
+    installFetchMock((url) => {
+      if (url.pathname === '/api/nodes/local/dirs') {
+        const reqPath = url.searchParams.get('path') ?? '/root'
+        const found = listings[reqPath]
+        if (found) return jsonResponse(found)
+      }
+      return jsonResponse({ error: { code: 'not_found', message: 'missing' } }, 404)
+    })
+
+    const originalMatchMedia = window.matchMedia
+    const originalWidth = window.innerWidth
+    try {
+      Object.defineProperty(window, 'innerWidth', { value: 375, configurable: true, writable: true })
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes('max-width: 680px') || query.includes('pointer: coarse'),
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia
+
+      const mounted = await mountDomRoot(
+        e(DirectoryPickerModal, {
+          open: true,
+          inline: true,
+          nodeId: 'local',
+          initialPath: '/root',
+          onClose: () => {},
+          onSelect: () => {},
+        }),
+      )
+      mounts.push(mounted)
+
+      await waitForCondition(() =>
+        (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root',
+      )
+
+      const bodyEl = mounted.host.querySelector<HTMLElement>('.dir-picker-body')!
+      const listEl = bodyEl.querySelector<HTMLElement>(':scope > .helmx-list')!
+      assert.ok(listEl !== null)
+      const rows = listEl.querySelectorAll('.helmx-list-row')
+      assert.equal(rows.length, 30)
+
+      const filterInput = mounted.host.querySelector<HTMLInputElement>('.dir-picker-search input')!
+      const modalEl = mounted.host.querySelector<HTMLElement>('.dir-picker-modal')!
+      assert.ok(document.activeElement !== filterInput, 'mobile open must not focus filter input')
+      assert.ok(document.activeElement === modalEl, 'mobile open should focus dialog container')
+
+      bodyEl.scrollTop = 240
+      assert.equal(bodyEl.scrollTop, 240)
+
+      const shellEl = mounted.host.querySelector<HTMLElement>('.dir-picker-shell')!
+      await act(async () => {
+        shellEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+      })
+      await act(async () => {
+        shellEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+
+      await waitForCondition(() =>
+        (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root/dir-30',
+      )
+      assert.equal(bodyEl.scrollTop, 0, 'entering child directory resets scrollTop')
+
+      bodyEl.scrollTop = 180
+      assert.equal(bodyEl.scrollTop, 180)
+      const upBtn = mounted.host.querySelectorAll<HTMLButtonElement>('.dir-picker-nav button')[0]!
+      await act(async () => {
+        upBtn.click()
+      })
+
+      await waitForCondition(() =>
+        (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root',
+      )
+      assert.equal(bodyEl.scrollTop, 0, 'navigating to parent directory resets scrollTop')
+      assert.equal(mounted.host.querySelectorAll('.dir-picker-body > .helmx-list .helmx-list-row').length, 30)
+    } finally {
+      window.matchMedia = originalMatchMedia
+      Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true, writable: true })
+    }
+  })
 })
