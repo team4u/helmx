@@ -1605,7 +1605,7 @@ describe('read anti-rewrite, runShell overflow fidelity, bash finalResult retent
     assert.ok(rExit.output.includes('output_limit_exceeded'))
   })
 
-  it('bash persisted pi.tool-result via pi-durable retains [Output truncated] and [Artifact] markers on >2050 line / >50 KiB failing output', { timeout: 60_000 }, async () => {
+  it('bash persisted pi.tool-result retains the tail line, [Output truncated] and [Artifact] footers on >2000 line / >50 KiB failing output for stdout, stderr and mixed-stream tails, without pi-durable re-truncation', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 'bash-pi-durable-retention')
     const kernel = (await openRuntime(dir)) as never as {
       __faux: FauxHandle
@@ -1613,30 +1613,80 @@ describe('read anti-rewrite, runShell overflow fidelity, bash finalResult retent
       conversations: {
         submitInput(id: number, text: string): Promise<unknown>
         waitForIdle(id: number): Promise<void>
-        getConversationDetail(id: number): Promise<{ entries: Array<{ kind: string; model?: unknown[] }> }>
+        createConversation(init?: { title?: string }): Promise<{ id: number }>
+        getConversationDetail(id: number): Promise<{ entries: Array<{ id: string; kind: string }> }>
+        getConversationEntry(id: number, entryId: number): Promise<{
+          id: string
+          kind: string
+          data?: { diagnostics?: Array<{ severity?: string; code?: string }> }
+          model?: unknown[]
+        }>
       }
     }
+    // Python buffers stdout to a pipe in 8 KiB blocks and flushes the remainder only at interpreter exit, so the
+    // OS-level write order of the original marker-after-loop-on-stderr command was `stdout x N -> stderr -> stdout
+    // tail`, and which pipe the parent reads first is scheduler-dependent (CI flake). `bash` tails the arrival-order
+    // aggregate by design, so the retained-tail-line contract is asserted only where the marker is the last write of
+    // its own stream (one pipe = deterministic arrival order); the mixed-stream case asserts the deterministic footer
+    // contract only.
+    const cases = [
+      {
+        name: 'stdout tail line',
+        cmd: `python3 -c "import sys; [print(f'line-{i:04d}-' + 'X'*24) for i in range(2100)]; print('TAIL_END_MARKER'); sys.exit(2)"`,
+        expectTailLine: true,
+      },
+      {
+        name: 'stderr tail line',
+        cmd: `python3 -c "import sys; [print(f'line-{i:04d}-' + 'X'*24, file=sys.stderr) for i in range(2100)]; print('TAIL_END_MARKER', file=sys.stderr); sys.exit(2)"`,
+        expectTailLine: true,
+      },
+      {
+        name: 'mixed streams (stderr marker after stdout drained)',
+        cmd: `python3 -c "import sys; [print(f'line-{i:04d}-' + 'X'*24) for i in range(2100)]; sys.stdout.flush(); print('TAIL_END_MARKER', file=sys.stderr); sys.exit(2)"`,
+        expectTailLine: false,
+      },
+    ]
     try {
-      const cmd = `python3 -c "import sys; [print(f'line-{i:04d}-' + 'X'*24) for i in range(2100)]; print('TAIL_END_MARKER', file=sys.stderr); sys.exit(2)"`
-      kernel.__faux.setResponses([
-        fauxAssistantMessage([fauxToolCall('bash', { command: cmd })], { stopReason: 'toolUse' }),
-        fauxAssistantMessage('done'),
-      ])
-      await kernel.conversations.submitInput(1, 'run oversized failing bash')
-      await kernel.conversations.waitForIdle(1)
+      for (const testCase of cases) {
+        const conversation = await kernel.conversations.createConversation({ title: testCase.name })
+        const conversationId = conversation.id
+        kernel.__faux.setResponses([
+          fauxAssistantMessage([fauxToolCall('bash', { command: testCase.cmd })], { stopReason: 'toolUse' }),
+          fauxAssistantMessage('done'),
+        ])
+        await kernel.conversations.submitInput(conversationId, `run oversized failing bash: ${testCase.name}`)
+        await kernel.conversations.waitForIdle(conversationId)
 
-      const detail = await kernel.conversations.getConversationDetail(1)
-      const bashMsg = detail.entries
-        .filter((e) => e.kind === 'pi.tool-result')
-        .flatMap((e) => (e.model ?? []) as Array<Record<string, unknown>>)
-        .find((m) => m['toolName'] === 'bash')
-      assert.ok(bashMsg, 'expected persisted pi.tool-result for bash')
-      const contentText = ((bashMsg!['content'] ?? []) as Array<{ type?: string; text?: string }>)
-        .map((c) => c.text ?? '')
-        .join('\n')
-      assert.ok(contentText.includes('TAIL_END_MARKER'), 'tail line must remain intact')
-      assert.ok(contentText.includes('[Output truncated'), 'truncation banner must not be sliced by pi-durable outputLimits')
-      assert.ok(contentText.includes('[Artifact] id='), '[Artifact] footer must not be sliced by pi-durable outputLimits')
+        const detail = await kernel.conversations.getConversationDetail(conversationId)
+        const entry = detail.entries.find((e) => e.kind === 'pi.tool-result')
+        assert.ok(entry, `${testCase.name}: expected a persisted pi.tool-result entry`)
+        // Read the untruncated original entry (detail pages apply the HTTP projection's head/tail preview cap).
+        const original = await kernel.conversations.getConversationEntry(conversationId, Number(entry!.id))
+        const bashMsg = ((original.model ?? []) as Array<Record<string, unknown>>).find((m) => m['toolName'] === 'bash')
+        assert.ok(bashMsg, `${testCase.name}: expected persisted pi.tool-result for bash`)
+        assert.equal(bashMsg!['isError'], true, `${testCase.name}: exit 2 must persist as an error result`)
+        const contentText = ((bashMsg!['content'] ?? []) as Array<{ type?: string; text?: string }>)
+          .map((c) => c.text ?? '')
+          .join('\n')
+
+        const tailLineIndex = contentText.indexOf('TAIL_END_MARKER')
+        const truncationIndex = contentText.indexOf('[Output truncated')
+        const artifactIndex = contentText.indexOf('[Artifact] id=')
+        if (testCase.expectTailLine) {
+          assert.ok(tailLineIndex >= 0, `${testCase.name}: tail line must remain intact`)
+          assert.ok(truncationIndex > tailLineIndex, `${testCase.name}: truncation banner must follow the retained tail`)
+        }
+        assert.ok(truncationIndex >= 0, `${testCase.name}: truncation banner must not be sliced by pi-durable outputLimits`)
+        assert.ok(artifactIndex > truncationIndex, `${testCase.name}: [Artifact] footer must follow the truncation banner`)
+        assert.ok(
+          contentText.trimEnd().endsWith(')'),
+          `${testCase.name}: [Artifact] footer must be the last text, not sliced by pi-durable outputLimits`,
+        )
+        assert.match(contentText, /\[Output truncated \((bytes|lines)\): showing trailing \d+ lines \/ \d+ bytes of \d+ lines \/ \d+ total bytes\]/)
+        // pi-durable's own outputLimits never re-truncated the tool result (the headroom above bash's tail is enough).
+        const harnessTruncations = (original.data?.diagnostics ?? []).filter((d) => d['code'] === 'truncated')
+        assert.equal(harnessTruncations.length, 0, `${testCase.name}: pi-durable must not truncate bash output again`)
+      }
     } finally {
       await kernel.close()
     }
