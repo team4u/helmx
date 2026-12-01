@@ -638,7 +638,7 @@ test('plugins build: works when plugin directory traverses a symlinked/alias par
   assert.equal(parseCliError(danglingEscape).code, 'invalid_plugin_definition')
 })
 
-test('plugins build: rejects overlapping outDir/clientRoot/pluginDir and validates default client/ and dist-client boundaries', { timeout: 60_000 }, async (t) => {
+test('plugins build: allows nested outDir inside clientRoot while guarding enclosing, symlink, and non-prebuilt boundaries', { timeout: 60_000 }, async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-build-guards-')
   const env = makeCliEnv('http://127.0.0.1:1', dataDir)
   const initRes = await runCliCaptured(['plugins', 'init', 'guard-pl', '--dir', dataDir, '--json'], env)
@@ -647,27 +647,50 @@ test('plugins build: rejects overlapping outDir/clientRoot/pluginDir and validat
   const clientSourcePath = path.join(pluginDir, 'client', 'index.tsx')
   const originalSource = await fsp.readFile(clientSourcePath, 'utf8')
 
-  // 1. Overlapping outDir (--out ./client, ./client/sub, ., .., filesystem root, and symlink into client) must reject and keep sources intact.
+  const panelsDir = path.join(pluginDir, 'client', 'panels')
+  const panelSourcePath = path.join(panelsDir, 'Card.tsx')
+  const libDir = path.join(pluginDir, 'lib')
+  const libFilePath = path.join(libDir, 'helper.mjs')
+  await fsp.mkdir(panelsDir, { recursive: true })
+  await fsp.mkdir(libDir, { recursive: true })
+  const originalPanel = 'export function Card() { return null }\n'
+  const originalLib = 'export const helper = 1\n'
+  await fsp.writeFile(panelSourcePath, originalPanel)
+  await fsp.writeFile(libFilePath, originalLib)
+
+  const symToClient = path.join(dataDir, 'sym-to-client')
+  await fsp.symlink(path.join(pluginDir, 'client'), symToClient, 'junction')
+  const symToDataDir = path.join(dataDir, 'sym-to-datadir')
+  await fsp.symlink(dataDir, symToDataDir, 'junction')
+
+  // 1. Negative: equal/enclosing outDir, filesystem root, symlink itself, ancestor-symlink equal/enclosing, and existing non-prebuilt dirs must reject and keep files intact.
   for (const badOut of [
     path.join(pluginDir, 'client'),
-    path.join(pluginDir, 'client', 'nested-out'),
     pluginDir,
     path.dirname(pluginDir),
     path.parse(pluginDir).root,
+    symToClient,
+    path.join(symToDataDir, 'guard-pl', 'client'),
+    path.join(symToDataDir, 'guard-pl'),
+    panelsDir,
+    libDir,
   ]) {
     const res = await runCliCaptured(['plugins', 'build', pluginDir, '--out', badOut, '--json'], env)
     assert.notEqual(res.code, 0, `expected failure for --out ${badOut}`)
     assert.equal(parseCliError(res).code, 'invalid_plugin_definition')
     assert.equal(await fsp.readFile(clientSourcePath, 'utf8'), originalSource)
+    assert.equal(await fsp.readFile(panelSourcePath, 'utf8'), originalPanel)
+    assert.equal(await fsp.readFile(libFilePath, 'utf8'), originalLib)
   }
 
-  // Symlink pointing into clientRoot as --out must also be rejected.
-  const symToClient = path.join(dataDir, 'sym-to-client')
-  await fsp.symlink(path.join(pluginDir, 'client'), symToClient, 'junction')
-  const symOutRes = await runCliCaptured(['plugins', 'build', pluginDir, '--out', path.join(symToClient, 'sub'), '--json'], env)
-  assert.notEqual(symOutRes.code, 0)
-  assert.equal(parseCliError(symOutRes).code, 'invalid_plugin_definition')
-  assert.equal(await fsp.readFile(clientSourcePath, 'utf8'), originalSource)
+  // Explicit --module must still reject replacing an existing source directory inside clientRoot.
+  const explicitIntoSourceDir = await runCliCaptured(
+    ['plugins', 'build', pluginDir, '--out', panelsDir, '--module', 'index.tsx', '--json'],
+    env,
+  )
+  assert.notEqual(explicitIntoSourceDir.code, 0)
+  assert.equal(parseCliError(explicitIntoSourceDir).code, 'invalid_plugin_definition')
+  assert.equal(await fsp.readFile(panelSourcePath, 'utf8'), originalPanel)
 
   // Dangling symlink as --out must be rejected.
   const danglingOut = path.join(dataDir, 'dangling-out')
@@ -700,6 +723,57 @@ test('plugins build: rejects overlapping outDir/clientRoot/pluginDir and validat
   const escapeDefaultClient = await runCliCaptured(['plugins', 'build', noManifestClientPlugin, '--json'], env)
   assert.notEqual(escapeDefaultClient.code, 0)
   assert.equal(parseCliError(escapeDefaultClient).code, 'invalid_plugin_definition')
+
+  // 4. Positive: clientRoot '.' + default dist-client (initial + overwrite rebuild), matching golden fixture.
+  const rootClientPlugin = path.join(dataDir, 'root-client-pl')
+  await fsp.mkdir(rootClientPlugin, { recursive: true })
+  const rootPanelSrc = 'export function Panel() { return null }\n'
+  await fsp.writeFile(path.join(rootClientPlugin, 'plugin.json'), JSON.stringify({ id: 'root-client-pl', clientRoot: '.' }))
+  await fsp.writeFile(path.join(rootClientPlugin, 'client.tsx'), rootPanelSrc)
+  const rootBuild1 = await runCliCaptured(['plugins', 'build', rootClientPlugin, '--module', 'client.tsx', '--json'], env)
+  assert.equal(rootBuild1.code, 0, rootBuild1.err)
+  const rootBody1 = JSON.parse(rootBuild1.out) as { outDir: string; manifest: { modules: Record<string, { exports: string[] }> } }
+  assert.equal(rootBody1.outDir, path.join(rootClientPlugin, 'dist-client'))
+  assert.deepEqual(rootBody1.manifest.modules['client.tsx']?.exports, ['Panel'])
+  const rootBuild2 = await runCliCaptured(['plugins', 'build', rootClientPlugin, '--module', 'client.tsx', '--json'], env)
+  assert.equal(rootBuild2.code, 0, rootBuild2.err)
+  assert.equal(await fsp.readFile(path.join(rootClientPlugin, 'client.tsx'), 'utf8'), rootPanelSrc)
+
+  // 5. Positive: omitted clientRoot (falls back to pluginDir) + default dist-client.
+  const fallbackClientPlugin = path.join(dataDir, 'fallback-client-pl')
+  await fsp.mkdir(fallbackClientPlugin, { recursive: true })
+  const fallbackClientSrc = 'export function FallbackPanel() { return null }\n'
+  const fallbackMainSrc = 'export default { id: "fallback-client-pl", definePlugin() {} }\n'
+  await fsp.writeFile(path.join(fallbackClientPlugin, 'plugin.json'), JSON.stringify({ id: 'fallback-client-pl', main: 'index.ts' }))
+  await fsp.writeFile(path.join(fallbackClientPlugin, 'index.ts'), fallbackMainSrc)
+  await fsp.writeFile(path.join(fallbackClientPlugin, 'client.tsx'), fallbackClientSrc)
+  const fallbackBuild = await runCliCaptured(['plugins', 'build', fallbackClientPlugin, '--module', 'client.tsx', '--json'], env)
+  assert.equal(fallbackBuild.code, 0, fallbackBuild.err)
+  const fallbackBody = JSON.parse(fallbackBuild.out) as { outDir: string; manifest: { modules: Record<string, { exports: string[] }> } }
+  assert.equal(fallbackBody.outDir, path.join(fallbackClientPlugin, 'dist-client'))
+  assert.deepEqual(fallbackBody.manifest.modules['client.tsx']?.exports, ['FallbackPanel'])
+  assert.equal(await fsp.readFile(path.join(fallbackClientPlugin, 'index.ts'), 'utf8'), fallbackMainSrc)
+  assert.equal(await fsp.readFile(path.join(fallbackClientPlugin, 'client.tsx'), 'utf8'), fallbackClientSrc)
+
+  // 6. Positive: nested --out inside clientRoot (`client/nested-out`) and via ancestor symlink (`sym-to-client/sub`).
+  const nestedOutRes = await runCliCaptured(
+    ['plugins', 'build', pluginDir, '--out', path.join(pluginDir, 'client', 'nested-out'), '--json'],
+    env,
+  )
+  assert.equal(nestedOutRes.code, 0, nestedOutRes.err)
+  const nestedOutBody = JSON.parse(nestedOutRes.out) as { manifest: { modules: Record<string, unknown> } }
+  assert.ok(nestedOutBody.manifest.modules['index.tsx'])
+  assert.ok(nestedOutBody.manifest.modules['panels/Card.tsx'])
+
+  const symNestedRes = await runCliCaptured(
+    ['plugins', 'build', pluginDir, '--out', path.join(symToClient, 'sub'), '--json'],
+    env,
+  )
+  assert.equal(symNestedRes.code, 0, symNestedRes.err)
+  const symNestedBody = JSON.parse(symNestedRes.out) as { manifest: { modules: Record<string, unknown> } }
+  assert.ok(symNestedBody.manifest.modules['index.tsx'])
+  assert.equal(await fsp.readFile(clientSourcePath, 'utf8'), originalSource)
+  assert.equal(await fsp.readFile(panelSourcePath, 'utf8'), originalPanel)
 })
 
 const cliRequire = createRequire(import.meta.url)

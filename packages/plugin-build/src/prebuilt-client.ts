@@ -69,7 +69,8 @@ const CLIENT_ENTRY_PATTERN = /\.(ts|tsx)$/;
 const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/i;
 
 /** Scans `clientRoot` recursively for non-declaration `.ts`/`.tsx` entry modules (POSIX relative paths). */
-function discoverClientModules(clientRootReal: string): string[] {
+function discoverClientModules(clientRootReal: string, skipDirReal?: string): string[] {
+  const skipCmp = skipDirReal !== undefined ? normalizeContainmentPath(skipDirReal) : undefined;
   const found: string[] = [];
   const visit = (dir: string, relPrefix: string): void => {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareCodeUnit(a.name, b.name));
@@ -78,6 +79,7 @@ function discoverClientModules(clientRootReal: string): string[] {
       const abs = join(dir, entry.name);
       const rel = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`;
       if (entry.isDirectory()) {
+        if (skipCmp !== undefined && normalizeContainmentPath(nativeRealpathSync(abs)) === skipCmp) continue;
         visit(abs, rel);
       } else if (entry.isFile() || entry.isSymbolicLink()) {
         if (CLIENT_ENTRY_PATTERN.test(entry.name) && !DECLARATION_FILE_PATTERN.test(entry.name)) {
@@ -129,9 +131,10 @@ function resolveTargetModules(
   clientRoot: string,
   rootReal: string,
   modules: ReadonlyArray<string> | undefined,
+  skipOutReal?: string,
 ): string[] {
   if (modules !== undefined) return resolveExplicitModules(pluginId, modules);
-  const discovered = discoverClientModules(rootReal);
+  const discovered = discoverClientModules(rootReal, skipOutReal);
   if (discovered.length === 0) {
     throw new HelmxError(
       'client_root_invalid',
@@ -260,6 +263,27 @@ function resolveOutDirReal(pluginId: string, outDir: string): string {
     });
   }
   const resolvedOut = resolve(outDir);
+  // Reject replacing a symlink itself (swapStagingIntoPlace would delete the symlink and substitute a directory).
+  try {
+    if (lstatSync(resolvedOut).isSymbolicLink()) {
+      throw new HelmxError(
+        'invalid_plugin_definition',
+        `plugin ${pluginId} outDir cannot be a symbolic link: ${outDir}`,
+        400,
+        { pluginId, outDir },
+      );
+    }
+  } catch (err) {
+    if (err instanceof HelmxError) throw err;
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') {
+      throw new HelmxError('invalid_plugin_definition', `plugin ${pluginId} outDir contains a symlink loop: ${outDir}`, 400, {
+        pluginId,
+        outDir,
+      });
+    }
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
+  }
   let cur = resolvedOut;
   const trailing: string[] = [];
   let ancestorReal: string;
@@ -332,7 +356,18 @@ function resolveOutDirReal(pluginId: string, outDir: string): string {
   return outReal;
 }
 
-function assertOutDirDisjointFromClientRoot(
+const PREBUILT_ARTIFACT_FILE_PATTERN =
+  /^[A-Za-z0-9._-]+-[0-9a-f]{6}\.[0-9a-f]{16,64}(?:\.mjs(?:\.gz)?|\.chunk\.[A-Za-z0-9._-]+\.js(?:\.gz)?)$/i;
+
+function isPrebuiltArtifactFileName(name: string): boolean {
+  return name === PREBUILT_CLIENT_MANIFEST_FILE || PREBUILT_ARTIFACT_FILE_PATTERN.test(name);
+}
+
+/**
+ * Allows `outDir` strictly nested inside `clientRoot` (e.g. `clientRoot: '.'` + default `dist-client/`),
+ * while still rejecting `outDir` equal to or enclosing `clientRoot`.
+ */
+function assertOutDirDoesNotEncloseClientRoot(
   pluginId: string,
   clientRoot: string,
   rootReal: string,
@@ -341,13 +376,37 @@ function assertOutDirDisjointFromClientRoot(
 ): void {
   const rootCmp = normalizeContainmentPath(nativeRealpathSync(rootReal));
   const outCmp = normalizeContainmentPath(outReal);
-  if (outCmp === rootCmp || isInside(rootCmp, outCmp) || isInside(outCmp, rootCmp)) {
+  if (outCmp === rootCmp || isInside(outCmp, rootCmp)) {
     throw new HelmxError(
       'invalid_plugin_definition',
-      `plugin ${pluginId} outDir (${outDir}) overlaps clientRoot (${clientRoot}); refusing build to prevent erasing source files`,
+      `plugin ${pluginId} outDir (${outDir}) equals or encloses clientRoot (${clientRoot}); refusing build to prevent erasing source files`,
       400,
       { pluginId, clientRoot, outDir },
     );
+  }
+}
+
+/**
+ * Ensures an existing non-empty `outDir` contains only flat prebuilt bundle artifacts before
+ * `swapStagingIntoPlace` replaces it, preventing accidental erasure of source or asset folders.
+ */
+function assertOutDirSafeToReplace(pluginId: string, outDir: string, outReal: string): void {
+  let entries;
+  try {
+    entries = readdirSync(outReal, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !isPrebuiltArtifactFileName(entry.name)) {
+      throw new HelmxError(
+        'invalid_plugin_definition',
+        `plugin ${pluginId} outDir (${outDir}) already exists and contains non-prebuilt entry "${entry.name}"; refusing build to prevent erasing existing files`,
+        400,
+        { pluginId, outDir, unexpectedEntry: entry.name },
+      );
+    }
   }
 }
 
@@ -364,8 +423,12 @@ export async function buildPluginClientBundleDir(
   }
   const rootReal = resolveClientRootReal(pluginId, clientRoot);
   const outReal = resolveOutDirReal(pluginId, outDir);
-  assertOutDirDisjointFromClientRoot(pluginId, clientRoot, rootReal, outDir, outReal);
-  const targetModules = resolveTargetModules(pluginId, clientRoot, rootReal, options.modules);
+  assertOutDirDoesNotEncloseClientRoot(pluginId, clientRoot, rootReal, outDir, outReal);
+  assertOutDirSafeToReplace(pluginId, outDir, outReal);
+  const rootCmp = normalizeContainmentPath(nativeRealpathSync(rootReal));
+  const outCmp = normalizeContainmentPath(outReal);
+  const skipOutReal = isInside(rootCmp, outCmp) ? outReal : undefined;
+  const targetModules = resolveTargetModules(pluginId, clientRoot, rootReal, options.modules, skipOutReal);
   const resolvedEntries: ResolvedClientEntry[] = targetModules.map((moduleRef) => ({
     moduleRef,
     entryReal: assertEntryInsideRoot(pluginId, rootReal, moduleRef),

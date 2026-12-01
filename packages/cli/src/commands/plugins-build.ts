@@ -147,6 +147,30 @@ async function assertPathInsidePluginRoot(
 }
 
 async function resolveOutDirRealForBuild(pluginDir: string, outDir: string): Promise<string> {
+  const resolvedOut = path.resolve(outDir)
+  try {
+    if ((await fsp.lstat(resolvedOut)).isSymbolicLink()) {
+      throw new CliError(
+        `plugin ${pluginDir} outDir cannot be a symbolic link: ${outDir}`,
+        'invalid_plugin_definition',
+      )
+    }
+  } catch (err) {
+    if (err instanceof CliError) throw err
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ELOOP') {
+      throw new CliError(
+        `plugin ${pluginDir} outDir contains a symlink loop: ${outDir}`,
+        'invalid_plugin_definition',
+      )
+    }
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      throw new CliError(
+        `failed to resolve outDir (${outDir}): ${err instanceof Error ? err.message : String(err)}`,
+        'read_failed',
+      )
+    }
+  }
   let resolved: NearestRealpathResult
   try {
     resolved = await resolveNearestRealpath(outDir)
@@ -194,7 +218,7 @@ async function resolveOutDirRealForBuild(pluginDir: string, outDir: string): Pro
   return resolved.real
 }
 
-async function assertBuildDirsDisjoint(
+async function assertBuildOutDirSafe(
   pluginDir: string,
   dirReal: string,
   clientRoot: string,
@@ -206,7 +230,7 @@ async function assertBuildDirsDisjoint(
   // Reject outDir equal to or enclosing pluginDir (which would erase plugin.json / backend files).
   if (outCmp === pluginCmp || !isOutsideDir(outCmp, pluginCmp)) {
     throw new CliError(
-      `plugin ${pluginDir} outDir (${outDir}) overlaps plugin directory; refusing build to prevent erasing plugin files`,
+      `plugin ${pluginDir} outDir (${outDir}) equals or encloses plugin directory; refusing build to prevent erasing plugin files`,
       'invalid_plugin_definition',
     )
   }
@@ -227,9 +251,11 @@ async function assertBuildDirsDisjoint(
     }
   }
   const rootCmp = normalizeForOverlap(rootReal)
-  if (outCmp === rootCmp || !isOutsideDir(rootCmp, outCmp) || !isOutsideDir(outCmp, rootCmp)) {
+  // Allow outDir strictly nested inside clientRoot (e.g. clientRoot: '.' + default dist-client/);
+  // only reject outDir equal to or enclosing clientRoot.
+  if (outCmp === rootCmp || !isOutsideDir(outCmp, rootCmp)) {
     throw new CliError(
-      `plugin ${pluginDir} outDir (${outDir}) overlaps clientRoot (${clientRoot}); refusing build to prevent erasing source files`,
+      `plugin ${pluginDir} outDir (${outDir}) equals or encloses clientRoot (${clientRoot}); refusing build to prevent erasing source files`,
       'invalid_plugin_definition',
     )
   }
@@ -357,7 +383,7 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
       await assertPathInsidePluginRoot(pluginDir, dirReal, PREBUILT_CLIENT_DIR_NAME, outDir, PREBUILT_CLIENT_DIR_NAME)
     }
   }
-  await assertBuildDirsDisjoint(pluginDir, dirReal, clientRoot, outDir)
+  await assertBuildOutDirSafe(pluginDir, dirReal, clientRoot, outDir)
 
   const specSet = new Set<string>()
   for (const list of [pluginJson?.['clientDependencies'], helmxField?.['clientDependencies']]) {

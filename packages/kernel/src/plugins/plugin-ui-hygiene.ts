@@ -1121,7 +1121,7 @@ export function scanPluginTsxUiHygiene(filePath: string, source: string): Plugin
   return violations;
 }
 
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', '.helmx']);
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-client', '.git', '.helmx']);
 
 function toPosix(p: string): string {
   return p.replace(/\\/g, '/');
@@ -1129,7 +1129,7 @@ function toPosix(p: string): string {
 
 /**
  * Recursively scans an external plugin's `clientRoot` for TSX UI hygiene and CSS `:hover` gate violations.
- * Skips symlinks and build/dependency folders (`node_modules`, `dist`, `.git`, `.helmx`).
+ * Skips symlinks and build/dependency folders (`node_modules`, `dist`, `dist-client`, `.git`, `.helmx`).
  */
 export function scanPluginClientDirUiHygiene(pluginDir: string, clientRoot: string): PluginUiHygieneViolation[] {
   if (!existsSync(clientRoot)) return [];

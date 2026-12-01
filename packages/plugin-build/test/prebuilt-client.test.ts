@@ -245,18 +245,44 @@ test('node-chunk-bridge does not permanently cache rejections; bundler avoids {}
   }
 })
 
-test('buildPluginClientBundleDir: rejects overlapping outDir/clientRoot (including symlinks), dangling symlinks, and filesystem roots without touching sources', { timeout: 60_000 }, async () => {
+test('buildPluginClientBundleDir: allows nested outDir inside clientRoot while rejecting enclosing, symlink, dangling, and non-prebuilt targets', { timeout: 60_000 }, async () => {
   const pluginDir = join(workDir, 'overlap-plugin')
   const clientRoot = join(pluginDir, 'client')
-  mkdirSync(clientRoot, { recursive: true })
+  const panelsDir = join(clientRoot, 'panels')
+  const libDir = join(pluginDir, 'lib')
+  const assetsNestedDir = join(pluginDir, 'assets', 'nested')
+  mkdirSync(panelsDir, { recursive: true })
+  mkdirSync(libDir, { recursive: true })
+  mkdirSync(assetsNestedDir, { recursive: true })
   const sourceFile = join(clientRoot, 'index.tsx')
+  const cardFile = join(panelsDir, 'Card.tsx')
+  const libFile = join(libDir, 'helper.mjs')
+  const assetsDir = join(pluginDir, 'assets')
   writeFileSync(sourceFile, 'export const KeepMe = () => "intact"\n')
+  writeFileSync(cardFile, 'export const Card = () => "card"\n')
+  writeFileSync(libFile, 'export const helper = () => "keep"\n')
 
+  const aliasToClient = join(workDir, 'alias-to-client')
+  symlinkSync(clientRoot, aliasToClient, 'junction')
+  const emptyTarget = join(workDir, 'empty-target')
+  mkdirSync(emptyTarget, { recursive: true })
+  const aliasToEmpty = join(workDir, 'alias-to-empty')
+  symlinkSync(emptyTarget, aliasToEmpty, 'junction')
+  const aliasToWorkDir = join(workDir, 'alias-to-workdir')
+  symlinkSync(workDir, aliasToWorkDir, 'junction')
+
+  // 1. Negative: equal/enclosing outDir, filesystem root, symlink itself, ancestor-symlink equal/enclosing, and existing non-prebuilt dirs.
   for (const badOut of [
     clientRoot,
-    join(clientRoot, 'nested'),
     pluginDir,
     parse(pluginDir).root,
+    aliasToClient,
+    aliasToEmpty,
+    join(aliasToWorkDir, 'overlap-plugin', 'client'),
+    join(aliasToWorkDir, 'overlap-plugin'),
+    panelsDir,
+    libDir,
+    assetsDir,
   ]) {
     await assert.rejects(
       buildPluginClientBundleDir({ pluginId: 'test:overlap', clientRoot, outDir: badOut }),
@@ -264,15 +290,17 @@ test('buildPluginClientBundleDir: rejects overlapping outDir/clientRoot (includi
       `expected invalid_plugin_definition for outDir=${badOut}`,
     )
     assert.equal(readFileSync(sourceFile, 'utf8'), 'export const KeepMe = () => "intact"\n')
+    assert.equal(readFileSync(cardFile, 'utf8'), 'export const Card = () => "card"\n')
+    assert.equal(readFileSync(libFile, 'utf8'), 'export const helper = () => "keep"\n')
+    assert.equal(existsSync(assetsNestedDir), true)
   }
 
-  const aliasToClient = join(workDir, 'alias-to-client')
-  symlinkSync(clientRoot, aliasToClient, 'junction')
+  // Explicit `modules` must still refuse replacing an existing source subdirectory inside clientRoot.
   await assert.rejects(
-    buildPluginClientBundleDir({ pluginId: 'test:sym-overlap', clientRoot, outDir: join(aliasToClient, 'sub') }),
+    buildPluginClientBundleDir({ pluginId: 'test:overlap-explicit', clientRoot, outDir: panelsDir, modules: ['index.tsx'] }),
     (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
   )
-  assert.equal(readFileSync(sourceFile, 'utf8'), 'export const KeepMe = () => "intact"\n')
+  assert.equal(readFileSync(cardFile, 'utf8'), 'export const Card = () => "card"\n')
 
   const dangling = join(workDir, 'dangling-out')
   symlinkSync(join(workDir, 'nonexistent-target'), dangling, 'junction')
@@ -280,4 +308,46 @@ test('buildPluginClientBundleDir: rejects overlapping outDir/clientRoot (includi
     buildPluginClientBundleDir({ pluginId: 'test:dangling', clientRoot, outDir: join(dangling, 'dist') }),
     (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
   )
+
+  // 2. Positive: golden layout where clientRoot is the plugin root and outDir is nested `dist-client/` (initial + rebuild).
+  const rootPluginDir = join(workDir, 'root-client-plugin')
+  mkdirSync(rootPluginDir, { recursive: true })
+  const rootClientFile = join(rootPluginDir, 'client.tsx')
+  writeFileSync(rootClientFile, 'export function Panel() { return "root" }\n')
+  const rootOutDir = join(rootPluginDir, 'dist-client')
+  const goldenFirst = await buildPluginClientBundleDir({
+    pluginId: 'test:root-client',
+    clientRoot: rootPluginDir,
+    outDir: rootOutDir,
+    modules: ['client.tsx'],
+  })
+  assert.deepEqual(goldenFirst.manifest.modules['client.tsx']?.exports, ['Panel'])
+  const goldenRebuild = await buildPluginClientBundleDir({
+    pluginId: 'test:root-client',
+    clientRoot: rootPluginDir,
+    outDir: rootOutDir,
+  })
+  assert.deepEqual(Object.keys(goldenRebuild.manifest.modules), ['client.tsx'])
+  assert.equal(readFileSync(rootClientFile, 'utf8'), 'export function Panel() { return "root" }\n')
+
+  // 3. Positive: nested outDir strictly inside clientRoot (fresh dir, pre-existing empty dir, rebuild, and via ancestor symlink).
+  const nestedOut = join(clientRoot, 'nested-out')
+  const nestedFirst = await buildPluginClientBundleDir({ pluginId: 'test:nested', clientRoot, outDir: nestedOut })
+  assert.deepEqual(Object.keys(nestedFirst.manifest.modules).sort(), ['index.tsx', 'panels/Card.tsx'])
+  const nestedSecond = await buildPluginClientBundleDir({ pluginId: 'test:nested', clientRoot, outDir: nestedOut })
+  assert.deepEqual(Object.keys(nestedSecond.manifest.modules).sort(), ['index.tsx', 'panels/Card.tsx'])
+
+  const emptyNestedOut = join(clientRoot, 'empty-nested-out')
+  mkdirSync(emptyNestedOut, { recursive: true })
+  const nestedEmptyRes = await buildPluginClientBundleDir({ pluginId: 'test:nested-empty', clientRoot, outDir: emptyNestedOut })
+  assert.ok(nestedEmptyRes.manifest.modules['index.tsx'])
+
+  const symNestedRes = await buildPluginClientBundleDir({
+    pluginId: 'test:sym-nested',
+    clientRoot,
+    outDir: join(aliasToClient, 'sub'),
+  })
+  assert.ok(symNestedRes.manifest.modules['index.tsx'])
+  assert.equal(readFileSync(sourceFile, 'utf8'), 'export const KeepMe = () => "intact"\n')
+  assert.equal(readFileSync(cardFile, 'utf8'), 'export const Card = () => "card"\n')
 })
