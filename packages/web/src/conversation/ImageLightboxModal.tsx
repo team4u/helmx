@@ -5,6 +5,7 @@
 import type { ReactNode } from 'react'
 import { HelmxIcon, ModalDialog, ZoomPanStage } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useImageNaturalSize } from './use-image-natural-size.js'
 
 export interface ImageLightboxModalProps {
   src: string
@@ -23,6 +24,11 @@ function safeExternalHttpUrl(raw: string | undefined): string | null {
   return null
 }
 
+function isSvgImageSource(src: string): boolean {
+  const lower = src.trim().toLowerCase()
+  return lower.startsWith('data:image/svg+xml') || /\.svg(?:[?#]|$)/.test(lower)
+}
+
 export function ImageLightboxModal({
   src,
   alt,
@@ -33,6 +39,7 @@ export function ImageLightboxModal({
   const { t } = useWebLocale()
   const externalHref = safeExternalHttpUrl(openExternalUrl)
   const displayTitle = alt.trim() !== '' ? alt : t('conv.workbench.formatImage')
+  const { imgRef, naturalSize, onImageLoad } = useImageNaturalSize(src)
 
   return (
     <ModalDialog
@@ -62,6 +69,8 @@ export function ImageLightboxModal({
     >
       <ZoomPanStage
         className="image-lightbox-stage"
+        intrinsicSize={naturalSize}
+        allowUpscale={isSvgImageSource(src)}
         doubleTapToggleZoom
         showControls
         enableKeyboardShortcuts
@@ -73,10 +82,12 @@ export function ImageLightboxModal({
         }}
       >
         <img
+          ref={imgRef}
           src={src}
           alt={displayTitle}
           className="image-lightbox-img"
           draggable={false}
+          onLoad={onImageLoad}
         />
       </ZoomPanStage>
     </ModalDialog>

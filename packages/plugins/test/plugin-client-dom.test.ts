@@ -172,6 +172,7 @@ function createComponentHarness<P>(initialProps: P) {
     LoadingState: (props: Record<string, unknown>) => ({ type: 'LoadingState', props }),
     SegmentedControl: (props: Record<string, unknown>) => ({ type: 'SegmentedControl', props }),
     ModalDialog: (props: Record<string, unknown>) => ({ type: 'ModalDialog', props }),
+    ZoomPanStage: (props: Record<string, unknown>) => ({ type: 'ZoomPanStage', props }),
     Dialog: (props: Record<string, unknown>) => ({ type: 'Dialog', props }),
     DialogPortal: (props: Record<string, unknown>) => ({ type: 'DialogPortal', props }),
     DialogOverlay: (props: Record<string, unknown>) => ({ type: 'DialogOverlay', props }),
@@ -523,7 +524,9 @@ test('MermaidPreviewModal 编译产物状态：独立按需加载 mermaid，失�
         default: {
           initialize() {},
           async render() {
-            return { svg: '<svg viewBox="0 0 120 80"></svg>' }
+            return {
+              svg: '<svg id="m1" width="100%" style="max-width: 524px; background: transparent;" viewBox="0 0 524 340"><foreignObject width="120" height="40"><div style="max-width: 200px;">Node</div></foreignObject></svg>',
+            }
           },
         },
       }
@@ -583,9 +586,45 @@ test('MermaidPreviewModal 编译产物状态：独立按需加载 mermaid，失�
         (n) => n.type === 'div' && n.props.className === 'mermaid-svg-layer',
       )[0]
       assert.ok(svgLayer, '弹窗重试成功后应渲染 SVG 图层')
+      const injectedHtml = (svgLayer.props.dangerouslySetInnerHTML as { __html?: string } | undefined)?.__html ?? ''
+      assert.doesNotMatch(
+        injectedHtml.match(/<svg[^>]*>/)?.[0] ?? '',
+        /max-width\s*:/i,
+        'Mermaid 预览弹窗必须剥离根 <svg> 的内联 max-width，避免全屏适屏居中被锁死在窄宽度',
+      )
+      assert.match(
+        injectedHtml,
+        /<div style="max-width: 200px;">Node<\/div>/,
+        '不得误删 SVG 内部 foreignObject 节点样式',
+      )
+
+      const zoomStage = collectNodes(tree, (n) => n.type === harness.ui.ZoomPanStage)[0]
+      assert.ok(zoomStage, '图表视图必须通过 ZoomPanStage 承载')
+      assert.deepEqual(
+        zoomStage.props.intrinsicSize,
+        { width: 524, height: 340 },
+        '必须向 ZoomPanStage 传入 viewBox 解析出的真实固有宽高以进行矢量布局缩放',
+      )
+      assert.equal(zoomStage.props.allowUpscale, true, 'Mermaid 预览默认允许适屏放大填满窗口')
+      assert.notEqual(zoomStage.props.align, 'top', 'Mermaid 预览默认居中展示，不得固定贴顶')
+      assert.notEqual(
+        zoomStage.props.planeClassName,
+        'mermaid-transform-plane',
+        '不得透传含 will-change: transform / 贴顶定位的旧变换层类名',
+      )
 
       const settledModal = collectNodes(tree, (n) => n.type === harness.ui.ModalDialog)[0]
       assert.ok(settledModal, '应渲染 ModalDialog 节点')
+      const headerZoomInBtn = collectNodes(
+        settledModal.props.headerActions,
+        (n) => n.type === harness.ui.IconButton && n.props.icon === 'zoom-in',
+      )[0]
+      assert.ok(headerZoomInBtn && typeof headerZoomInBtn.props.onClick === 'function', 'headerActions 应包含放大按钮')
+      ;(headerZoomInBtn.props.onClick as () => void)()
+      ;(headerZoomInBtn.props.onClick as () => void)()
+      tree = harness.render(mod.MermaidPreviewModal)
+      const zoomedStage = collectNodes(tree, (n) => n.type === harness.ui.ZoomPanStage)[0]
+      assert.equal(zoomedStage?.props.scale, 1.4, '快速连点两次放大按钮须累加至 140%，不得因陈旧 ref 卡在 120%')
       const headerSegCtrl = collectNodes(
         settledModal.props.headerActions,
         (n) => n.type === harness.ui.SegmentedControl,

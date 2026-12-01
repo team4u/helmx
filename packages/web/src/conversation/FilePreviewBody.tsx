@@ -6,6 +6,7 @@ import { MAX_PREVIEW_TEXT_BYTES } from './artifact-preview-text.js'
 import { CodeBlockView, MarkdownView } from './MarkdownView.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 import type { FilePreviewTextState } from './use-file-preview.js'
+import { useImageNaturalSize } from './use-image-natural-size.js'
 
 export interface FilePreviewBodyProps {
   name: string
@@ -22,6 +23,45 @@ export interface FilePreviewBodyProps {
   markdownPreviewRef: RefObject<HTMLDivElement | null>
   showLineNumbers?: boolean
   highlightLines?: CodeLineRange
+}
+
+function ImagePreviewStage({
+  blobUrl,
+  name,
+  mime,
+}: {
+  blobUrl: string
+  name: string
+  mime: string
+}): ReactNode {
+  const { t } = useWebLocale()
+  const { imgRef, naturalSize, onImageLoad } = useImageNaturalSize(blobUrl)
+
+  return (
+    <ZoomPanStage
+      className="preview-modal-image-stage"
+      intrinsicSize={naturalSize}
+      allowUpscale={mime === 'image/svg+xml'}
+      doubleTapToggleZoom
+      showControls
+      enableKeyboardShortcuts
+      resetKey={blobUrl}
+      controlsLabels={{
+        zoomIn: t('conv.preview.zoomIn'),
+        zoomOut: t('conv.preview.zoomOut'),
+        reset: t('conv.preview.zoomReset'),
+      }}
+    >
+      <img
+        ref={imgRef}
+        src={blobUrl}
+        alt={name}
+        className="preview-modal-image"
+        draggable={false}
+        onLoad={onImageLoad}
+      />
+    </ZoomPanStage>
+  )
 }
 
 /**
@@ -51,27 +91,7 @@ export function FilePreviewBody({
   const isPdf = mime === 'application/pdf'
 
   if (isImage) {
-    return (
-      <ZoomPanStage
-        className="preview-modal-image-stage"
-        doubleTapToggleZoom
-        showControls
-        enableKeyboardShortcuts
-        resetKey={blobUrl}
-        controlsLabels={{
-          zoomIn: t('conv.preview.zoomIn'),
-          zoomOut: t('conv.preview.zoomOut'),
-          reset: t('conv.preview.zoomReset'),
-        }}
-      >
-        <img
-          src={blobUrl}
-          alt={name}
-          className="preview-modal-image"
-          draggable={false}
-        />
-      </ZoomPanStage>
-    )
+    return <ImagePreviewStage blobUrl={blobUrl} name={name} mime={mime} />
   }
   if (isAudio) {
     // eslint-disable-next-line jsx-a11y/media-has-caption

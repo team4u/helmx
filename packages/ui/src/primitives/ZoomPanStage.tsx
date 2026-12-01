@@ -2,6 +2,10 @@
  * Shared zoom & pan interactive canvas stage for diagrams and images (`@helmx/ui`).
  *
  * Supports:
+ * - crisp native-resolution zoom: when `intrinsicSize` is supplied and the stage
+ *   is measured, scales actual layout `width`/`height` (`fitted * scale`) at
+ *   integer pixel coordinates with pure 2D `translate(x, y)`, avoiding GPU 1x
+ *   composited bitmap texture stretching on high-DPI images and vector SVGs;
  * - mouse wheel zoom & double-click zoom/reset;
  * - single-pointer drag panning with pointer capture;
  * - two-pointer pinch-to-zoom anchored around the pinch midpoint and seamless
@@ -12,25 +16,39 @@
  *
  * Exports ONLY the `ZoomPanStage` component and TS types (Fast Refresh friendly).
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent,
+  type ReactNode,
+} from 'react'
 import { joinClass } from '../join-class.js'
 import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { Badge } from './Badge.js'
 import { Button, IconButton } from './Button.js'
 import {
+  ZOOM_PAN_DEFAULT_MAX_UPSCALE,
+  ZOOM_PAN_DEFAULT_PADDING,
   ZOOM_PAN_MAX_SCALE,
   ZOOM_PAN_MIN_SCALE,
   ZOOM_PAN_STEP,
   clampZoomScale,
+  computeContainSize,
   computeDoubleTapZoom,
   computePinchTransform,
+  computeZoomStep,
   pointerDistance,
   pointerMidpoint,
   type ZoomPanOffset,
+  type ZoomPanSize,
 } from './zoom-pan-model.js'
 
-export type { ZoomPanOffset }
+export type { ZoomPanOffset, ZoomPanSize }
 
 export type ZoomPanAlign = 'center' | 'top'
 
@@ -50,7 +68,15 @@ export interface ZoomPanStageProps {
   minScale?: number
   maxScale?: number
   wheelStep?: number
-  /** Transform plane alignment (`'center'` for images/media, `'top'` for tall Mermaid graphs). */
+  /** Intrinsic natural/viewBox dimensions for crisp layout-sized zooming. */
+  intrinsicSize?: ZoomPanSize | null
+  /** Allow small vector assets (e.g. Mermaid SVG) to upscale and fill the stage cleanly at 100%. */
+  allowUpscale?: boolean
+  /** Maximum initial upscale factor when `allowUpscale` is `true` (default `4`). */
+  maxUpscale?: number
+  /** Symmetric stage padding around fitted content at 100% scale (default `24`). */
+  fitPadding?: number
+  /** Transform plane alignment (`'center'` default). */
   align?: ZoomPanAlign
   /** Double-click / double-tap toggles between 1x and 2x instead of always resetting to 1x. */
   doubleTapToggleZoom?: boolean
@@ -82,6 +108,17 @@ function tryReleasePointerCapture(el: HTMLDivElement, pointerId: number): void {
   }
 }
 
+function readStageSize(el: HTMLDivElement): ZoomPanSize | null {
+  const cw = el.clientWidth
+  const ch = el.clientHeight
+  if (cw > 0 && ch > 0) return { width: cw, height: ch }
+  const rect = el.getBoundingClientRect()
+  if (rect.width > 0 && rect.height > 0) {
+    return { width: Math.round(rect.width), height: Math.round(rect.height) }
+  }
+  return null
+}
+
 export function ZoomPanStage({
   scale: controlledScale,
   onScaleChange,
@@ -90,6 +127,10 @@ export function ZoomPanStage({
   minScale = ZOOM_PAN_MIN_SCALE,
   maxScale = ZOOM_PAN_MAX_SCALE,
   wheelStep = ZOOM_PAN_STEP,
+  intrinsicSize,
+  allowUpscale = false,
+  maxUpscale = ZOOM_PAN_DEFAULT_MAX_UPSCALE,
+  fitPadding = ZOOM_PAN_DEFAULT_PADDING,
   align = 'center',
   doubleTapToggleZoom = false,
   enableKeyboardShortcuts = false,
@@ -104,6 +145,7 @@ export function ZoomPanStage({
   const [internalScale, setInternalScale] = useState(1)
   const [internalOffset, setInternalOffset] = useState<ZoomPanOffset>({ x: 0, y: 0 })
   const [dragging, setDragging] = useState(false)
+  const [stageSize, setStageSize] = useState<ZoomPanSize | null>(null)
 
   const scale = controlledScale ?? internalScale
   const offset = controlledOffset ?? internalOffset
@@ -128,6 +170,30 @@ export function ZoomPanStage({
   onOffsetChangeRef.current = onOffsetChange
   const isScaleControlled = controlledScale !== undefined
   const isOffsetControlled = controlledOffset !== undefined
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (el === null) return
+
+    const syncStageSize = (): void => {
+      const next = readStageSize(el)
+      setStageSize((prev) => {
+        if (next === null) return prev === null ? prev : null
+        if (prev !== null && prev.width === next.width && prev.height === next.height) return prev
+        return next
+      })
+    }
+
+    syncStageSize()
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncStageSize) : null
+    ro?.observe(el)
+    const hasWindow = typeof window !== 'undefined'
+    if (hasWindow) window.addEventListener('resize', syncStageSize)
+    return () => {
+      ro?.disconnect()
+      if (hasWindow) window.removeEventListener('resize', syncStageSize)
+    }
+  }, [intrinsicSize?.width, intrinsicSize?.height])
 
   const prevResetKeyRef = useRef(resetKey)
   useEffect(() => {
@@ -166,10 +232,21 @@ export function ZoomPanStage({
   }, [commitScale, commitOffset])
 
   const zoomBy = useCallback(
-    (delta: number) => {
-      commitScale(scaleRef.current + delta)
+    (delta: number, anchorOffset?: ZoomPanOffset) => {
+      const next = computeZoomStep(
+        scaleRef.current,
+        offsetRef.current,
+        delta,
+        minScale,
+        maxScale,
+        anchorOffset,
+      )
+      commitScale(next.scale)
+      if (next.offset.x !== offsetRef.current.x || next.offset.y !== offsetRef.current.y) {
+        commitOffset(next.offset)
+      }
     },
-    [commitScale],
+    [commitScale, commitOffset, minScale, maxScale],
   )
 
   useEffect(() => {
@@ -177,11 +254,28 @@ export function ZoomPanStage({
     if (el === null) return
     const onWheel = (e: WheelEvent): void => {
       e.preventDefault()
-      zoomBy(e.deltaY < 0 ? wheelStep : -wheelStep)
+      let anchorOffset: ZoomPanOffset | undefined
+      if (e.clientX !== 0 || e.clientY !== 0) {
+        const rect = el.getBoundingClientRect()
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom
+        ) {
+          anchorOffset = {
+            x: e.clientX - (rect.left + rect.width / 2),
+            y: align === 'top' ? e.clientY - rect.top : e.clientY - (rect.top + rect.height / 2),
+          }
+        }
+      }
+      zoomBy(e.deltaY < 0 ? wheelStep : -wheelStep, anchorOffset)
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [wheelStep, zoomBy])
+  }, [align, wheelStep, zoomBy])
 
   useEffect(() => {
     if (!enableKeyboardShortcuts || typeof window === 'undefined') return
@@ -315,6 +409,35 @@ export function ZoomPanStage({
     commitOffset(next.offset)
   }
 
+  const fittedBaseSize = useMemo(() => {
+    if (intrinsicSize === undefined || intrinsicSize === null || stageSize === null) return null
+    return computeContainSize(intrinsicSize, stageSize, {
+      padding: fitPadding,
+      allowUpscale,
+      maxUpscale,
+    })
+  }, [intrinsicSize, stageSize, fitPadding, allowUpscale, maxUpscale])
+
+  const isLayoutSized = fittedBaseSize !== null && stageSize !== null
+  let planeStyle: CSSProperties
+  if (isLayoutSized) {
+    const scaledWidth = Math.max(1, Math.round(fittedBaseSize.width * scale))
+    const scaledHeight = Math.max(1, Math.round(fittedBaseSize.height * scale))
+    const left = Math.round((stageSize.width - scaledWidth) / 2)
+    const top = align === 'top' ? fitPadding : Math.round((stageSize.height - scaledHeight) / 2)
+    planeStyle = {
+      left: `${left}px`,
+      top: `${top}px`,
+      width: `${scaledWidth}px`,
+      height: `${scaledHeight}px`,
+      transform: `translate(${offset.x}px, ${offset.y}px)`,
+    }
+  } else {
+    planeStyle = {
+      transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+    }
+  }
+
   const zoomInLabel = controlsLabels?.zoomIn ?? t(uiCopy.zoomIn)
   const zoomOutLabel = controlsLabels?.zoomOut ?? t(uiCopy.zoomOut)
   const resetLabel = controlsLabels?.reset ?? t(uiCopy.resetZoom)
@@ -324,7 +447,7 @@ export function ZoomPanStage({
       ref={stageRef}
       className={joinClass(
         'helmx-zoom-stage',
-        align === 'top' ? 'helmx-zoom-stage-top' : undefined,
+        align === 'top' && !isLayoutSized ? 'helmx-zoom-stage-top' : undefined,
         dragging ? 'is-dragging' : undefined,
         className,
       )}
@@ -337,10 +460,11 @@ export function ZoomPanStage({
       <div
         className={joinClass(
           'helmx-zoom-plane',
-          align === 'top' ? 'helmx-zoom-plane-top' : undefined,
+          align === 'top' && !isLayoutSized ? 'helmx-zoom-plane-top' : undefined,
+          isLayoutSized ? 'helmx-zoom-plane-sized' : undefined,
           planeClassName,
         )}
-        style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})` }}
+        style={planeStyle}
       >
         {children}
       </div>

@@ -22,13 +22,12 @@
   touch-action: none; overscroll-behavior: none;
 }
 .mermaid-modal-stage.is-dragging { cursor: grabbing; }
-.mermaid-transform-plane {
-  transform-origin: top center; position: absolute; inset: 0 0 auto 0;
-  display: flex; flex-direction: column; align-items: center; padding: 32px 24px 64px;
-  pointer-events: none; will-change: transform;
+.mermaid-modal-stage .mermaid-svg-layer {
+  display: block; width: 100%; height: 100%; background: transparent; pointer-events: auto;
 }
-.mermaid-modal-stage .mermaid-svg-layer { display: inline-block; background: transparent; pointer-events: auto; }
-.mermaid-modal-stage .mermaid-svg-layer svg { display: block; max-width: none; height: auto; overflow: visible; }
+.mermaid-modal-stage .mermaid-svg-layer svg {
+  display: block; width: 100%; height: 100%; max-width: none; max-height: none; overflow: visible;
+}
 
 .mermaid-modal-status {
   flex: 1; width: 100%; height: 100%; min-height: 0; display: flex;

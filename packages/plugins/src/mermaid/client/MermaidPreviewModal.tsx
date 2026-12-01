@@ -1,5 +1,5 @@
-/** Fullscreen zoom/pan Mermaid preview modal (ModalDialog, wheel zoom, pinch/drag pan via ZoomPanStage, Esc close). */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+/** Fullscreen zoom/pan Mermaid preview modal (ModalDialog, crisp layout-scaled vector ZoomPanStage, centered fit-window default, Esc close). */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -13,11 +13,13 @@ import {
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { renderMermaidSvg } from './mermaid-loader.ts'
+import { prepareModalMermaidSvg } from './mermaid-svg.ts'
 import { MERMAID_COPY as C, mermaidModalStatus } from './copy.ts'
 
-const MIN_SCALE = 0.2
-const MAX_SCALE = 4
+const MIN_SCALE = 0.25
+const MAX_SCALE = 8
 const STEP = 0.2
+const FIT_PADDING = 32
 const clampScale = (v: number): number => Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number(v.toFixed(2))))
 
 export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?: string | null; onClose: () => void }): ReactNode {
@@ -33,6 +35,8 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
 
   const seqRef = useRef(0)
   const lastRef = useRef({ theme, code, retryCount })
+  const scaleRef = useRef(scale)
+  scaleRef.current = scale
 
   useEffect(() => {
     if (svg) { seqRef.current += 1; setRenderedSvg(svg); setError(null) }
@@ -40,8 +44,13 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
 
   useEffect(() => {
     const prev = lastRef.current
-    const changed = prev.theme !== theme || prev.code !== code || prev.retryCount !== retryCount
+    const codeChanged = prev.code !== code
+    const changed = prev.theme !== theme || codeChanged || prev.retryCount !== retryCount
     lastRef.current = { theme, code, retryCount }
+    if (codeChanged) {
+      setScale(1)
+      setOffset({ x: 0, y: 0 })
+    }
     if (svg && !changed) return
     if (changed) { setRenderedSvg(null); setError(null) }
     let cancelled = false
@@ -59,8 +68,27 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
     return () => { cancelled = true }
   }, [code, svg, theme, retryCount])
 
-  const resetView = useCallback(() => { setScale(1); setOffset({ x: 0, y: 0 }) }, [])
-  const zoomBy = useCallback((d: number) => setScale((s) => clampScale(s + d)), [])
+  const prepared = useMemo(
+    () => (renderedSvg !== null ? prepareModalMermaidSvg(renderedSvg) : null),
+    [renderedSvg],
+  )
+
+  const resetView = useCallback(() => {
+    scaleRef.current = 1
+    setScale(1)
+    setOffset({ x: 0, y: 0 })
+  }, [])
+  const zoomBy = useCallback((d: number) => {
+    const cur = scaleRef.current
+    const next = clampScale(cur + d)
+    scaleRef.current = next
+    const ratio = cur > 0 ? next / cur : 1
+    setScale(next)
+    setOffset((prev) => ({
+      x: Math.round(prev.x * ratio),
+      y: Math.round(prev.y * ratio),
+    }))
+  }, [])
 
   return (
     <ModalDialog
@@ -93,7 +121,7 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
     >
       {view === 'source' ? (
         <pre className="code-block-pre selectable mermaid-source-pre"><code>{code}</code></pre>
-      ) : renderedSvg !== null ? (
+      ) : prepared !== null ? (
         <ZoomPanStage
           scale={scale}
           onScaleChange={setScale}
@@ -102,12 +130,14 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
           minScale={MIN_SCALE}
           maxScale={MAX_SCALE}
           wheelStep={STEP}
-          align="top"
+          intrinsicSize={prepared.intrinsicSize}
+          allowUpscale
+          fitPadding={FIT_PADDING}
+          doubleTapToggleZoom
           enableKeyboardShortcuts
           className="mermaid-modal-stage"
-          planeClassName="mermaid-transform-plane"
         >
-          <div className="mermaid-svg-layer" dangerouslySetInnerHTML={{ __html: renderedSvg }} />
+          <div className="mermaid-svg-layer" dangerouslySetInnerHTML={{ __html: prepared.svg }} />
         </ZoomPanStage>
       ) : error !== null ? (
         <div className="mermaid-modal-status">

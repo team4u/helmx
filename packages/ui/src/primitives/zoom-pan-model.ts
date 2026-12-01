@@ -1,17 +1,34 @@
 /**
  * Pure geometry and state-transform helpers for `ZoomPanStage`:
  * - scale clamping with stable 2-decimal precision;
+ * - aspect-preserving contain fit (with optional vector upscaling);
+ * - anchor-preserving zoom step;
  * - midpoint-anchored two-finger pinch transform;
  * - double-click / double-tap zoom toggle or reset.
  */
 
 export const ZOOM_PAN_MIN_SCALE = 0.25
-export const ZOOM_PAN_MAX_SCALE = 5
+export const ZOOM_PAN_MAX_SCALE = 8
 export const ZOOM_PAN_STEP = 0.2
+export const ZOOM_PAN_DEFAULT_PADDING = 24
+export const ZOOM_PAN_DEFAULT_MAX_UPSCALE = 4
 
 export interface ZoomPanOffset {
   x: number
   y: number
+}
+
+export interface ZoomPanSize {
+  width: number
+  height: number
+}
+
+export interface ComputeContainSizeOptions {
+  padding?: number
+  /** Allow upscaling small vector diagrams so they fill the viewport cleanly at 100%. */
+  allowUpscale?: boolean
+  /** Upper bound on initial contain upscaling when `allowUpscale` is enabled. */
+  maxUpscale?: number
 }
 
 export function clampZoomScale(
@@ -21,6 +38,65 @@ export function clampZoomScale(
 ): number {
   if (!Number.isFinite(scale)) return 1
   return Math.min(maxScale, Math.max(minScale, Number(scale.toFixed(2))))
+}
+
+/**
+ * Compute the 100%-scale (`scale = 1`) base layout box that fits `intrinsic`
+ * cleanly inside `stage` with symmetric padding, preserving aspect ratio.
+ */
+export function computeContainSize(
+  intrinsic: ZoomPanSize,
+  stage: ZoomPanSize,
+  options?: ComputeContainSizeOptions,
+): ZoomPanSize | null {
+  if (
+    !Number.isFinite(intrinsic.width) ||
+    !Number.isFinite(intrinsic.height) ||
+    !Number.isFinite(stage.width) ||
+    !Number.isFinite(stage.height) ||
+    intrinsic.width <= 0 ||
+    intrinsic.height <= 0 ||
+    stage.width <= 0 ||
+    stage.height <= 0
+  ) {
+    return null
+  }
+  const padding = options?.padding ?? ZOOM_PAN_DEFAULT_PADDING
+  const availW = Math.max(64, stage.width - padding * 2)
+  const availH = Math.max(64, stage.height - padding * 2)
+  const rawRatio = Math.min(availW / intrinsic.width, availH / intrinsic.height)
+  const maxRatio =
+    options?.allowUpscale === true ? (options.maxUpscale ?? ZOOM_PAN_DEFAULT_MAX_UPSCALE) : 1
+  const ratio = Math.min(rawRatio, maxRatio)
+
+  return {
+    width: Math.max(1, Math.round(intrinsic.width * ratio)),
+    height: Math.max(1, Math.round(intrinsic.height * ratio)),
+  }
+}
+
+/**
+ * Step zoom scale by `delta` while keeping `anchorOffset` (relative to stage
+ * center; defaults to `{ x: 0, y: 0 }`) stationary on screen.
+ */
+export function computeZoomStep(
+  currentScale: number,
+  currentOffset: ZoomPanOffset,
+  delta: number,
+  minScale: number = ZOOM_PAN_MIN_SCALE,
+  maxScale: number = ZOOM_PAN_MAX_SCALE,
+  anchorOffset: ZoomPanOffset = { x: 0, y: 0 },
+): { scale: number; offset: ZoomPanOffset } {
+  const safeCurrent = Number.isFinite(currentScale) && currentScale > 0 ? currentScale : 1
+  const nextScale = clampZoomScale(safeCurrent + delta, minScale, maxScale)
+  const ratio = nextScale / safeCurrent
+  return {
+    scale: nextScale,
+    offset: {
+      x: Math.round(anchorOffset.x - (anchorOffset.x - currentOffset.x) * ratio),
+      y: Math.round(anchorOffset.y - (anchorOffset.y - currentOffset.y) * ratio),
+    },
+  }
 }
 
 export function pointerDistance(a: ZoomPanOffset, b: ZoomPanOffset): number {

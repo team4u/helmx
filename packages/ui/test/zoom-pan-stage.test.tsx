@@ -14,8 +14,10 @@ const { renderToString } = await import('react-dom/server')
 const { ZoomPanStage } = await import('../src/index.js')
 const {
   clampZoomScale,
+  computeContainSize,
   computeDoubleTapZoom,
   computePinchTransform,
+  computeZoomStep,
 } = await import('../src/primitives/zoom-pan-model.js')
 
 const e = React.createElement
@@ -128,13 +130,13 @@ test('ZoomPanStage DOM: drag pan, two-finger pinch, 2->1 handover, wheel, double
     stage.getBoundingClientRect = () =>
       ({ left: 0, top: 0, width: 400, height: 400, right: 400, bottom: 400, x: 0, y: 0, toJSON: () => {} }) as DOMRect
 
-    // 1. Single-pointer pan
+    // 1. Single-pointer pan (uses pure 2D translate without translate3d GPU texture lock)
     await act(async () => {
       stage.dispatchEvent(makePointerEvent('pointerdown', { pointerId: 1, clientX: 100, clientY: 120 }))
       stage.dispatchEvent(makePointerEvent('pointermove', { pointerId: 1, clientX: 145, clientY: 90 }))
     })
     assert.ok(stage.classList.contains('is-dragging'))
-    assert.equal(plane.style.transform, 'translate3d(45px, -30px, 0) scale(1)')
+    assert.equal(plane.style.transform, 'translate(45px, -30px) scale(1)')
 
     // 2. Lift finger then pinch with two pointers
     await act(async () => {
@@ -168,7 +170,7 @@ test('ZoomPanStage DOM: drag pan, two-finger pinch, 2->1 handover, wheel, double
       resetBtn.click()
     })
     assert.ok(host.textContent?.includes('100%'))
-    assert.equal(plane.style.transform, 'translate3d(0px, 0px, 0) scale(1)')
+    assert.equal(plane.style.transform, 'translate(0px, 0px) scale(1)')
 
     await act(async () => {
       stage.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
@@ -183,5 +185,84 @@ test('ZoomPanStage DOM: drag pan, two-finger pinch, 2->1 handover, wheel, double
   } finally {
     act(() => root.unmount())
     host.remove()
+  }
+})
+
+test('ZoomPanStage crisp layout-sizing mode: scales width/height with pure 2D translate and zero scale() bitmap stretch', { timeout: 60_000 }, async () => {
+  // Pure contain-size & anchored zoom step math
+  assert.deepEqual(
+    computeContainSize({ width: 2400, height: 1200 }, { width: 1048, height: 648 }, { padding: 24 }),
+    { width: 1000, height: 500 },
+    'downscales large raster image to contain within padded stage',
+  )
+  assert.deepEqual(
+    computeContainSize({ width: 200, height: 100 }, { width: 1048, height: 648 }, { padding: 24 }),
+    { width: 200, height: 100 },
+    'keeps small raster image at 1:1 by default without upscaling',
+  )
+  assert.deepEqual(
+    computeContainSize({ width: 400, height: 250 }, { width: 1048, height: 648 }, { padding: 24, allowUpscale: true }),
+    { width: 960, height: 600 },
+    'upscales small vector diagram to fill available stage cleanly when allowUpscale=true',
+  )
+  assert.deepEqual(
+    computeZoomStep(1, { x: -120, y: 80 }, 1, 0.25, 8),
+    { scale: 2, offset: { x: -240, y: 160 } },
+    'scales offset proportionally when zooming in after panning so viewport center stays anchored',
+  )
+
+  const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+  const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+  Object.defineProperties(HTMLElement.prototype, {
+    clientWidth: { configurable: true, get: () => 1048 },
+    clientHeight: { configurable: true, get: () => 648 },
+  })
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => {
+      root.render(
+        e(ZoomPanStage, {
+          intrinsicSize: { width: 400, height: 250 },
+          allowUpscale: true,
+          fitPadding: 24,
+          showControls: true,
+          wheelStep: 0.5,
+          children: e('div', { className: 'vector-child' }),
+        }),
+      )
+    })
+
+    const plane = host.querySelector<HTMLDivElement>('.helmx-zoom-plane')!
+    assert.ok(plane.classList.contains('helmx-zoom-plane-sized'), 'plane switches to layout-sized mode')
+    assert.equal(plane.style.width, '960px', 'fills stage at 100% (400 * 2.4 = 960)')
+    assert.equal(plane.style.height, '600px', 'fills stage height at 100% (250 * 2.4 = 600)')
+    assert.equal(plane.style.left, '44px', 'horizontally centered at integer pixel')
+    assert.equal(plane.style.top, '24px', 'vertically centered at integer pixel')
+    assert.equal(plane.style.transform, 'translate(0px, 0px)', 'no scale() or translate3d() in transform')
+
+    // Click Zoom In (+) twice (100% -> 150% -> 200%): layout dimensions double while transform stays pure translate!
+    const zoomInBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
+    assert.ok(zoomInBtn)
+    await act(async () => {
+      zoomInBtn.click()
+      zoomInBtn.click()
+    })
+    assert.ok(host.textContent?.includes('200%'))
+    assert.equal(plane.style.width, '1920px', 'zoomed layout width = 960 * 2 = 1920px')
+    assert.equal(plane.style.height, '1200px', 'zoomed layout height = 600 * 2 = 1200px')
+    assert.equal(plane.style.left, '-436px', 'centered overflow left = (1048 - 1920) / 2 = -436px')
+    assert.equal(plane.style.top, '-276px', 'centered overflow top = (648 - 1200) / 2 = -276px')
+    assert.equal(plane.style.transform, 'translate(0px, 0px)', 'zoomed plane still has zero CSS scale() blur')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    if (origClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth)
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
+    if (origClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight)
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
   }
 })

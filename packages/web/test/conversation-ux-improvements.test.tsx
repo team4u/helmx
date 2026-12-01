@@ -55,6 +55,8 @@ const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js
 const { ComposerInputShell } = await import('../src/conversation/ComposerInputShell.js')
 const { ComposerSendControls } = await import('../src/conversation/ComposerSendControls.js')
 const { StandbyComposer } = await import('../src/conversation/agent-standby/StandbyComposer.js')
+const { ImageLightboxModal } = await import('../src/conversation/ImageLightboxModal.js')
+const { FilePreviewBody } = await import('../src/conversation/FilePreviewBody.js')
 
 const e = React.createElement
 const mountedRoots: MountedDomRoot[] = []
@@ -1045,5 +1047,85 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     assert.ok(plusBtn !== null)
     assert.equal(plusBtn.classList.contains('composer-icon-button'), false, '不再携带旧 26px 覆写类')
     assert.equal(plusBtn.classList.contains('btn-icon-sm'), true, '使用共享 IconButton size="sm" 28px 档位')
+  })
+
+  it('zooms ImageLightboxModal and FilePreviewBody images via crisp layout dimensions instead of CSS scale() bitmap stretch', { timeout: 60_000 }, async () => {
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    Object.defineProperties(HTMLElement.prototype, {
+      clientWidth: { configurable: true, get: () => 1048 },
+      clientHeight: { configurable: true, get: () => 648 },
+    })
+
+    try {
+      const { host } = await mountWithStore(
+        e('div', null,
+          e(ImageLightboxModal, {
+            src: 'blob:lightbox-hires',
+            alt: 'Architecture HD',
+            inline: true,
+            onClose: () => {},
+          }),
+          e(FilePreviewBody, {
+            name: 'chart.png',
+            mime: 'image/png',
+            blobUrl: 'blob:artifact-hires',
+            text: null,
+            textState: 'idle',
+            isTextLike: false,
+            markdown: false,
+            view: 'rich',
+            language: '',
+            markdownPreviewRef: { current: null },
+          }),
+        ),
+      )
+
+      const lightboxImg = host.querySelector<HTMLImageElement>('img.image-lightbox-img')!
+      const artifactImg = host.querySelector<HTMLImageElement>('img.preview-modal-image')!
+      assert.ok(lightboxImg !== null && artifactImg !== null)
+
+      for (const img of [lightboxImg, artifactImg]) {
+        Object.defineProperties(img, {
+          naturalWidth: { configurable: true, value: 2400 },
+          naturalHeight: { configurable: true, value: 1200 },
+        })
+      }
+
+      await act(async () => {
+        lightboxImg.dispatchEvent(new Event('load'))
+        artifactImg.dispatchEvent(new Event('load'))
+        await flushMicrotasks()
+      })
+
+      const lightboxPlane = host.querySelector<HTMLDivElement>('.image-lightbox-stage .helmx-zoom-plane')!
+      const artifactPlane = host.querySelector<HTMLDivElement>('.preview-modal-image-stage .helmx-zoom-plane')!
+      assert.ok(lightboxPlane.classList.contains('helmx-zoom-plane-sized'), 'lightbox switches to layout-sized plane')
+      assert.ok(artifactPlane.classList.contains('helmx-zoom-plane-sized'), 'file preview switches to layout-sized plane')
+      assert.equal(lightboxPlane.style.width, '1000px')
+      assert.equal(lightboxPlane.style.height, '500px')
+      assert.equal(lightboxPlane.style.transform, 'translate(0px, 0px)')
+
+      const lightboxZoomIn = host.querySelector<HTMLButtonElement>('.image-lightbox-stage button[aria-label*="Zoom in"], .image-lightbox-stage button[aria-label*="放大"]')!
+      const artifactZoomIn = host.querySelector<HTMLButtonElement>('.preview-modal-image-stage button[aria-label*="Zoom in"], .preview-modal-image-stage button[aria-label*="放大"]')!
+      assert.ok(lightboxZoomIn !== null && artifactZoomIn !== null)
+
+      await act(async () => {
+        lightboxZoomIn.click()
+        artifactZoomIn.click()
+      })
+
+      assert.equal(lightboxPlane.style.width, '1200px', 'lightbox zoom-in expands layout width directly (1000 * 1.2)')
+      assert.equal(lightboxPlane.style.height, '600px', 'lightbox zoom-in expands layout height directly (500 * 1.2)')
+      assert.equal(lightboxPlane.style.transform, 'translate(0px, 0px)', 'lightbox transform keeps pure translate without scale()')
+      assert.equal(artifactPlane.style.width, '1200px', 'artifact zoom-in expands layout width directly (1000 * 1.2)')
+      assert.equal(artifactPlane.style.height, '600px', 'artifact zoom-in expands layout height directly (500 * 1.2)')
+      assert.equal(artifactPlane.style.transform, 'translate(0px, 0px)', 'artifact transform keeps pure translate without scale()')
+    } finally {
+      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
+      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
+    }
   })
 })

@@ -256,6 +256,7 @@ export type {
   ZoomPanAlign,
   ZoomPanControlsLabels,
   ZoomPanOffset,
+  ZoomPanSize,
   ZoomPanStageProps,
 } from './primitives/ZoomPanStage.js'
 
