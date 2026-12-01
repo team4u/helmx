@@ -499,6 +499,9 @@ export const conversationMessages = {
   'conv.workspaceFile.previewAria': { en: 'Workspace file preview: {path}', 'zh-CN': '工作区文件预览：{path}' },
   'conv.workspaceFile.loading': { en: 'Loading file…', 'zh-CN': '正在加载文件…' },
   'conv.workspaceFile.loadFailed': { en: 'File failed to load: {message}', 'zh-CN': '文件加载失败：{message}' },
+  'conv.workspaceFile.refresh': { en: 'Refresh file', 'zh-CN': '刷新文件' },
+  'conv.workspaceFile.refreshFailed': { en: 'Failed to refresh file', 'zh-CN': '刷新文件失败' },
+  'conv.workspaceFile.staleBadge': { en: 'Sync failed', 'zh-CN': '同步失败' },
   'conv.workspaceFile.lineSingle': { en: 'L{line}', 'zh-CN': '第 {line} 行' },
   'conv.workspaceFile.lineRange': { en: 'L{start}-{end}', 'zh-CN': '第 {start}-{end} 行' },
 

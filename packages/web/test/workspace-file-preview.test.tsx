@@ -5,6 +5,11 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ConversationSummary } from '@helmx/protocol'
+import {
+  ModalMinimizedBar,
+  ModalWindowProvider,
+  ModalWindowRegistry,
+} from '@helmx/ui'
 import type { ActiveModal } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { setStoredToken } from '../src/lib/api.js'
@@ -22,7 +27,7 @@ const e = React.createElement
 function conv(
   id: number,
   cwd: string,
-  extra: Partial<Pick<ConversationSummary, 'nodeId' | 'parentConversationId' | 'status' | 'updatedAt'>> = {},
+  extra: Partial<Pick<ConversationSummary, 'nodeId' | 'parentConversationId' | 'status' | 'updatedAt' | 'completionSeq'>> = {},
 ): ConversationSummary {
   return {
     id,
@@ -33,6 +38,7 @@ function conv(
     ...(extra.parentConversationId !== undefined ? { parentConversationId: extra.parentConversationId } : {}),
     tags: [],
     status: extra.status ?? 'idle',
+    completionSeq: extra.completionSeq ?? 0,
     createdAt: '2026-01-01T00:00:00Z',
     updatedAt: extra.updatedAt ?? '2026-01-01T00:00:00Z',
   } as unknown as ConversationSummary
@@ -938,6 +944,248 @@ describe('WorkspaceFilePreviewModal', { timeout: 60_000 }, () => {
         (richSeg.compareDocumentPosition(richOutlineTrigger) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
         'outline trigger stays after segmented control in rich view',
       )
+    } finally {
+      mounted.unmount()
+      shim.restore()
+      globalThis.fetch = origFetch
+      resetBody()
+    }
+  })
+
+  test('in-place refreshes Markdown on manual button, window focus, visibilitychange, and turn settlement while preserving DOM & scrollTop', { timeout: 60_000 }, async () => {
+    const origFetch = globalThis.fetch
+    const shim = installObjectUrlShim()
+    let currentContent = '# Version 1\n\nInitial body'
+    let fetchCount = 0
+    globalThis.fetch = (async () => {
+      fetchCount += 1
+      return new Response(new Blob([currentContent], { type: 'text/markdown' }), {
+        status: 200,
+        headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      })
+    }) as typeof fetch
+
+    const store = makeTestStore({
+      conversations: [conv(8, '/repo', { status: 'working', completionSeq: 1 })],
+    })
+    resetBody()
+    const mounted = mount(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(WorkspaceFilePreviewModal, {
+          conversationId: 8,
+          path: 'docs/notes.md',
+          onClose: () => {},
+          inline: true,
+        }),
+      ),
+    )
+
+    try {
+      await flush()
+      const previewBefore = document.querySelector<HTMLElement>('.artifact-markdown-preview')
+      const modalBody = document.querySelector<HTMLElement>('.preview-modal-body')
+      assert.ok(previewBefore !== null && modalBody !== null)
+      assert.match(previewBefore.textContent ?? '', /Version 1/)
+      assert.equal(fetchCount, 1)
+
+      modalBody.scrollTop = 240
+
+      // 1. Conversation turn settles -> auto-refreshes updated content with zero unmount & preserves scrollTop
+      currentContent = '# Version 2\n\nAgent updated body'
+      await act(async () => {
+        store.updateLive((prev) => ({
+          ...prev,
+          conversations: [conv(8, '/repo', { status: 'idle', completionSeq: 2 })],
+        }))
+      })
+      await flush()
+      assert.equal(fetchCount, 2)
+      const previewAfterTurn = document.querySelector<HTMLElement>('.artifact-markdown-preview')
+      assert.ok(previewAfterTurn === previewBefore, 'Markdown preview container never unmounts on refresh')
+      assert.equal(modalBody.scrollTop, 240, 'scrollTop stays preserved across refresh')
+      assert.match(previewBefore.textContent ?? '', /Version 2/)
+
+      // 2. Manual refresh when bytes are unchanged -> no extra ObjectURL created and DOM nodes untouched
+      const refreshBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Refresh file"]')
+      assert.ok(refreshBtn !== null, 'manual refresh button rendered')
+      const createdAfterTurn = shim.created().length
+      const paragraphBeforeSame = previewBefore.querySelector('p')
+      await act(async () => {
+        refreshBtn.click()
+      })
+      await flush()
+      assert.equal(fetchCount, 3)
+      assert.equal(shim.created().length, createdAfterTurn, 'identical bytes do not allocate new ObjectURL')
+      assert.ok(previewBefore.querySelector('p') === paragraphBeforeSame, 'identical bytes keep inner DOM node untouched')
+
+      // 3. Manual refresh button updates immediately when content changed
+      currentContent = '# Version 3\n\nLocal edit body'
+      await act(async () => {
+        refreshBtn.click()
+      })
+      await flush()
+      assert.equal(fetchCount, 4)
+      assert.ok(document.querySelector('.artifact-markdown-preview') === previewBefore)
+      assert.equal(modalBody.scrollTop, 240)
+      assert.match(previewBefore.textContent ?? '', /Version 3/)
+
+      // 4. Focus event triggers revalidation, and immediate visibilitychange within 1s cooldown is deduplicated
+      currentContent = '# Version 4\n\nFocus updated body'
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      await flush()
+      assert.equal(fetchCount, 5)
+      assert.ok(document.querySelector('.artifact-markdown-preview') === previewBefore)
+      assert.match(previewBefore.textContent ?? '', /Version 4/)
+
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await flush()
+      assert.equal(fetchCount, 5, 'back-to-back visibilitychange inside 1s cooldown does not duplicate fetch')
+    } finally {
+      mounted.unmount()
+      shim.restore()
+      globalThis.fetch = origFetch
+      resetBody()
+    }
+  })
+
+  test('background refresh error keeps body visible with warn stale badge; manual refresh error notifies; subsequent refresh clears badge', { timeout: 60_000 }, async () => {
+    const origFetch = globalThis.fetch
+    const shim = installObjectUrlShim()
+    let failNext = false
+    let content = '# Stable Doc\n\nOriginal paragraph'
+    globalThis.fetch = (async () => {
+      if (failNext) {
+        return new Response(JSON.stringify({ error: { code: 'not_found', message: 'Temporarily missing' } }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(new Blob([content], { type: 'text/markdown' }), { status: 200 })
+    }) as typeof fetch
+
+    const store = makeTestStore({ conversations: [conv(8, '/repo')] })
+    resetBody()
+    const mounted = mount(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(WorkspaceFilePreviewModal, {
+          conversationId: 8,
+          path: 'README.md',
+          onClose: () => {},
+          inline: true,
+        }),
+      ),
+    )
+
+    try {
+      await flush()
+      assert.match(document.body.textContent ?? '', /Stable Doc/)
+
+      // Background focus failure preserves body and renders warn badge without pushing toast notice
+      failNext = true
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      await flush()
+      assert.match(document.body.textContent ?? '', /Stable Doc/, 'existing body stays visible on background refresh error')
+      assert.match(document.body.textContent ?? '', /Sync failed/, 'stale warn badge shown')
+      assert.equal(store.getNotices().length, 0, 'background failure stays non-intrusive without toast')
+
+      // Manual refresh failure pushes explicit error notification while still preserving body
+      const refreshBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Refresh file"]')!
+      await act(async () => {
+        refreshBtn.click()
+      })
+      await flush()
+      assert.equal(store.getNotices().length, 1, 'manual refresh failure surfaces explicit notice')
+      assert.match(store.getNotices()[0]!.body ?? '', /Temporarily missing/)
+
+      // Successful manual refresh updates content and clears stale badge
+      failNext = false
+      content = '# Recovered Doc\n\nFresh content'
+      await act(async () => {
+        refreshBtn.click()
+      })
+      await flush()
+      assert.match(document.body.textContent ?? '', /Recovered Doc/)
+      assert.doesNotMatch(document.body.textContent ?? '', /Sync failed/, 'stale badge clears after recovery')
+    } finally {
+      mounted.unmount()
+      shim.restore()
+      globalThis.fetch = origFetch
+      resetBody()
+    }
+  })
+
+  test('suppresses auto-refresh while minimized and automatically revalidates upon restore', { timeout: 60_000 }, async () => {
+    const origFetch = globalThis.fetch
+    const shim = installObjectUrlShim()
+    let fetchCount = 0
+    let content = '# Initial Minimized Test'
+    globalThis.fetch = (async () => {
+      fetchCount += 1
+      return new Response(new Blob([content], { type: 'text/markdown' }), { status: 200 })
+    }) as typeof fetch
+
+    const store = makeTestStore({
+      conversations: [conv(8, '/repo', { status: 'working', completionSeq: 1 })],
+    })
+    const registry = new ModalWindowRegistry({ canDock: true })
+    resetBody()
+    const mounted = mount(
+      <HostStoreProviders value={store}>
+        <ModalWindowProvider registry={registry} canDock>
+          <ModalMinimizedBar />
+          <WorkspaceFilePreviewModal
+            conversationId={8}
+            path="docs/parked.md"
+            windowId="file:8:docs/parked.md"
+            onClose={() => {}}
+            inline
+          />
+        </ModalWindowProvider>
+      </HostStoreProviders>,
+    )
+
+    try {
+      await flush()
+      assert.equal(fetchCount, 1)
+
+      // Minimize window -> focus & turn settlement must NOT fetch while parked
+      const minBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Minimize"]')
+      assert.ok(minBtn !== null, 'minimize button available')
+      await act(async () => {
+        minBtn.click()
+      })
+      await flush()
+
+      content = '# Updated While Minimized'
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+        store.updateLive((prev) => ({
+          ...prev,
+          conversations: [conv(8, '/repo', { status: 'idle', completionSeq: 2 })],
+        }))
+      })
+      await flush()
+      assert.equal(fetchCount, 1, 'no background fetch while minimized')
+
+      // Restore from minimized bar -> triggers immediate revalidation and shows fresh content
+      const restoreBtn = document.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore')
+      assert.ok(restoreBtn !== null, 'minimized restore pill rendered')
+      await act(async () => {
+        restoreBtn.click()
+      })
+      await flush()
+      assert.equal(fetchCount, 2, 'restoring from minimized triggers revalidation')
+      assert.match(document.body.textContent ?? '', /Updated While Minimized/)
     } finally {
       mounted.unmount()
       shim.restore()

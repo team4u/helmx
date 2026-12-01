@@ -1,7 +1,7 @@
 /**
  * Shared state hooks for file/artifact preview modals (pure .ts, Fast Refresh safe).
  */
-import { useEffect, useMemo, useState, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { decodePreviewText, shouldDecodeText } from './artifact-preview-text.js'
 import {
   buildMarkdownOutline,
@@ -21,14 +21,24 @@ export function useFilePreviewText(
   loadedBlob: Blob | undefined,
   meta: { name?: string } | undefined,
   mime: string,
+  resetKey?: string,
 ): { text: string | null; textState: FilePreviewTextState } {
   const [text, setText] = useState<string | null>(null)
   const [textState, setTextState] = useState<FilePreviewTextState>('idle')
+  const textRef = useRef<string | null>(null)
+  textRef.current = text
+  const prevResetKeyRef = useRef<string | undefined>(resetKey)
   // 仅以「是否需要解码」布尔值作为 effect 依赖：避免元数据对象引用刷新（如产物列表重拉）
   // 导致相同 Blob 被清空重解码并短暂卸载 Markdown 预览视图。
   const wantDecode = loadedBlob !== undefined && shouldDecodeText(meta, mime)
 
   useEffect(() => {
+    const sameTargetRefresh =
+      resetKey !== undefined &&
+      prevResetKeyRef.current === resetKey &&
+      textRef.current !== null
+    prevResetKeyRef.current = resetKey
+
     if (loadedBlob === undefined) {
       setText(null)
       setTextState('idle')
@@ -40,25 +50,32 @@ export function useFilePreviewText(
       return
     }
     let cancelled = false
-    setText(null)
-    setTextState('decoding')
+    // 同一目标静默刷新时保留上一版文本直至新文本解码完成，防止 MarkdownView 卸载与滚动位置归零。
+    if (!sameTargetRefresh) {
+      setText(null)
+      setTextState('decoding')
+    }
     void decodePreviewText(loadedBlob)
       .then((value) => {
         if (cancelled) return
         if (value === null) {
+          setText(null)
           setTextState('exceeded')
         } else {
-          setText(value)
+          setText((prev) => (prev === value ? prev : value))
           setTextState('idle')
         }
       })
       .catch(() => {
-        if (!cancelled) setTextState('binary')
+        if (!cancelled) {
+          setText(null)
+          setTextState('binary')
+        }
       })
     return () => {
       cancelled = true
     }
-  }, [loadedBlob, wantDecode])
+  }, [loadedBlob, wantDecode, resetKey])
 
   return { text, textState }
 }
@@ -89,7 +106,7 @@ export function useMarkdownOutlineSync(opts: {
 
   useEffect(() => {
     setActiveMarkdownHeading(undefined)
-  }, [resetKey, text])
+  }, [resetKey])
 
   useEffect(() => {
     if (!markdown || markdownOutline.length === 0) return

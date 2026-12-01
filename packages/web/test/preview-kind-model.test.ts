@@ -10,7 +10,16 @@ import * as React from 'react'
 import { act } from 'react'
 import { ensureHappyDom, flushMicrotasks, resetHappyDom } from './helpers/dom-harness.js'
 import { deriveFilePreviewKind } from '../src/conversation/preview-modal/preview-kind-model.js'
-import { usePreviewBlobLoad } from '../src/conversation/preview-modal/use-preview-blob-load.js'
+import {
+  usePreviewBlobLoad,
+  useRefreshablePreviewBlobLoad,
+  type RefreshablePreviewBlobState,
+} from '../src/conversation/preview-modal/use-preview-blob-load.js'
+import {
+  areBlobBytesEqual,
+  hasWorkspaceConversationSettled,
+  shouldTriggerFocusRevalidate,
+} from '../src/conversation/preview-modal/workspace-refresh-model.js'
 import type { FilePreviewLoadState } from '../src/conversation/use-file-preview.js'
 
 ensureHappyDom()
@@ -145,5 +154,138 @@ test('usePreviewBlobLoad：加载失败显式落 error 并透出消息，不编�
   } finally {
     act(() => { root.unmount() })
     host.remove()
+  }
+})
+
+test('workspace-refresh-model：回合结算判定、焦点防抖冷却与字节比对', { timeout: 60_000 }, () => {
+  assert.equal(hasWorkspaceConversationSettled({}, { id: 1, status: 'idle', completionSeq: 1 }), false)
+  assert.equal(
+    hasWorkspaceConversationSettled(
+      { id: 1, status: 'working', completionSeq: 1 },
+      { id: 2, status: 'idle', completionSeq: 2 },
+    ),
+    false,
+    '不同会话 ID 不误判结算',
+  )
+  assert.equal(
+    hasWorkspaceConversationSettled(
+      { id: 1, status: 'idle', completionSeq: 1 },
+      { id: 1, status: 'idle', completionSeq: 2 },
+    ),
+    true,
+    'completionSeq 推进判定结算',
+  )
+  assert.equal(
+    hasWorkspaceConversationSettled(
+      { id: 1, status: 'working', completionSeq: 1 },
+      { id: 1, status: 'idle', completionSeq: 1 },
+    ),
+    true,
+    'working -> idle 状态切换判定结算',
+  )
+  assert.equal(
+    hasWorkspaceConversationSettled(
+      { id: 1, status: 'idle', completionSeq: 1 },
+      { id: 1, status: 'working', completionSeq: 1 },
+    ),
+    false,
+  )
+
+  assert.equal(shouldTriggerFocusRevalidate(0, 100), true)
+  assert.equal(shouldTriggerFocusRevalidate(1000, 1500, 1000), false)
+  assert.equal(shouldTriggerFocusRevalidate(1000, 2000, 1000), true)
+
+  assert.equal(areBlobBytesEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 3])), true)
+  assert.equal(areBlobBytesEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2])), false)
+  assert.equal(areBlobBytesEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 9, 3])), false)
+})
+
+test('useRefreshablePreviewBlobLoad：同字节短路零重渲染、变更字节无闪烁替换后回收旧 URL、失败保旧内容可重试', { timeout: 60_000 }, async () => {
+  resetHappyDom()
+  const origCreate = URL.createObjectURL
+  const origRevoke = URL.revokeObjectURL
+  const created: string[] = []
+  const revoked: string[] = []
+  let urlSeq = 0
+  URL.createObjectURL = ((blob: Blob) => {
+    urlSeq += 1
+    const url = `blob:swr-${urlSeq}-${blob.size}`
+    created.push(url)
+    return url
+  }) as typeof URL.createObjectURL
+  URL.revokeObjectURL = ((url: string) => {
+    revoked.push(url)
+  }) as typeof URL.revokeObjectURL
+
+  let mode: 'v1' | 'v2' | 'fail' = 'fail'
+  const holder: { latest: RefreshablePreviewBlobState | null } = { latest: null }
+  const phases: string[] = []
+
+  function Probe(): null {
+    holder.latest = useRefreshablePreviewBlobLoad('file:1:doc.md', async () => {
+      if (mode === 'fail') throw new Error('network error')
+      return new Blob([mode === 'v1' ? '# v1' : '# v2 updated'], { type: 'text/markdown' })
+    })
+    phases.push(holder.latest.state.phase)
+    return null
+  }
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(Probe))
+    })
+    await flushMicrotasks()
+    assert.equal(holder.latest?.state.phase, 'error')
+
+    // 1. Recover from error phase via revalidate()
+    mode = 'v1'
+    let res = await act(async () => holder.latest!.revalidate())
+    await flushMicrotasks()
+    assert.deepEqual(res, { ok: true, changed: true })
+    const afterRecover = holder.latest!
+    assert.equal(afterRecover.state.phase, 'loaded')
+    assert.equal(afterRecover.refreshError, null)
+    const firstUrl = afterRecover.state.phase === 'loaded' ? afterRecover.state.blobUrl : ''
+    assert.equal(created.length, 1)
+
+    // 2. Revalidate with identical bytes -> short-circuits with zero new ObjectURL and zero loading flash
+    const phasesBeforeSame = phases.length
+    res = await act(async () => afterRecover.revalidate())
+    await flushMicrotasks()
+    assert.deepEqual(res, { ok: true, changed: false })
+    const afterSame = holder.latest!
+    assert.equal(created.length, 1, 'identical bytes create no extra ObjectURL')
+    assert.equal(revoked.length, 0)
+    assert.equal(afterSame.state.phase === 'loaded' ? afterSame.state.blobUrl : '', firstUrl)
+    assert.equal(phases.slice(phasesBeforeSame).includes('loading'), false)
+
+    // 3. Revalidate with changed bytes -> updates atomically without loading flash, then revokes old URL
+    mode = 'v2'
+    const phasesBeforeChange = phases.length
+    res = await act(async () => afterSame.revalidate())
+    await flushMicrotasks()
+    assert.deepEqual(res, { ok: true, changed: true })
+    assert.equal(created.length, 2)
+    assert.deepEqual(revoked, [firstUrl], 'old URL revoked after commit')
+    assert.equal(phases.slice(phasesBeforeChange).includes('loading'), false, 'never flashes loading during in-place update')
+
+    // 4. Failed background revalidate keeps v2 content and exposes refreshError
+    mode = 'fail'
+    res = await act(async () => holder.latest!.revalidate())
+    await flushMicrotasks()
+    assert.deepEqual(res, { ok: false, changed: false, error: 'network error' })
+    const afterFail = holder.latest!
+    assert.equal(afterFail.state.phase, 'loaded')
+    assert.equal(afterFail.refreshError, 'network error')
+    assert.equal(revoked.length, 1, 'v2 ObjectURL stays alive on failed revalidate')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    URL.createObjectURL = origCreate
+    URL.revokeObjectURL = origRevoke
   }
 })
