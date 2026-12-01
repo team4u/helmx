@@ -764,6 +764,9 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
         await flushMicrotasks()
       })
       assert.equal(copied[0], 'Final answer')
+      // Radix closes the menu and returns focus to the trigger from a deferred `setTimeout(0)`; let that finish
+      // before re-opening, otherwise the pending close swallows the next pointerdown and the menu never reappears.
+      await flushMacrotask()
 
       await act(async () => {
         menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
