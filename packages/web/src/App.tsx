@@ -15,7 +15,17 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { Button, HelmxIcon, LoadingState, Stack, TooltipProvider } from '@helmx/ui'
+import {
+  Button,
+  HelmxIcon,
+  LoadingState,
+  ModalDockStageSlot,
+  ModalMinimizedBar,
+  ModalWindowProvider,
+  ModalWindowRegistry,
+  Stack,
+  TooltipProvider,
+} from '@helmx/ui'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationPane } from './conversation/ConversationPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
@@ -50,6 +60,8 @@ import { HubUpgradedNotice } from './shell/HubUpgradedNotice.js'
 import { useMobileDrawerSwipe } from './shell/use-mobile-drawer-swipe.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from './lib/use-media-query.js'
 import { loadSplitRatio, saveSplitRatio } from './shell/split-ratio-model.js'
+import { loadModalDockRatio, saveModalDockRatio } from './shell/viewer-window-pool-model.js'
+import { ViewerWindowStage } from './shell/ViewerWindowStage.js'
 import { SplitResizeHandle } from './ui/SplitResizeHandle.js'
 
 /** SSE 断线横幅展示防抖：短于 1500ms 的瞬断或页面初始握手不闪现重连提示。 */
@@ -402,8 +414,16 @@ function HelmxShellInner({
   const sidebarCollapsed = useSidebarCollapsed()
   const drawerStack = useDrawerStack()
   const activeModal = useActiveModal()
-  const { setActiveModal, setFocusedPanel, checkAuth, closeSplit } = useStoreActions()
+  const { setActiveModal, setFocusedPanel, checkAuth, closeSplit, closeAllDrawers } = useStoreActions()
   const { t } = useWebLocale()
+  const [modalWindowRegistry] = useState(
+    () => new ModalWindowRegistry({ initialDockRatio: loadModalDockRatio() }),
+  )
+  const modalWindowSnap = useSyncExternalStore(
+    modalWindowRegistry.subscribe,
+    modalWindowRegistry.getSnapshot,
+    modalWindowRegistry.getSnapshot,
+  )
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [mobileQuickEntryVisible, setMobileQuickEntryVisible] = useState(false)
   const [showConnectionBanner, setShowConnectionBanner] = useState(false)
@@ -420,12 +440,21 @@ function HelmxShellInner({
   const skipDrawerFocusRestoreRef = useRef(false)
   const isDrawerViewport = useMaxWidthMediaQuery(MOBILE_DRAWER_MAX_WIDTH)
   const isWideDesktop = useMinWidthMediaQuery(WORKBENCH_DOCK_MIN_WIDTH)
+  const hasDockedModal = !isDrawerViewport && modalWindowSnap.dockedEntry !== null
   const isDockablePrimaryTarget =
     primaryTarget.kind === 'conversation' ||
     primaryTarget.kind === 'agent' ||
     primaryTarget.kind === 'overview'
   const isDrawerDocked =
-    drawerStack.length > 0 && isWideDesktop && splitTarget === null && isDockablePrimaryTarget
+    drawerStack.length > 0 && isWideDesktop && splitTarget === null && !hasDockedModal && isDockablePrimaryTarget
+  const handleModalDockActivate = useCallback(() => {
+    if (drawerStack.length > 0 && isWideDesktop && splitTarget === null && isDockablePrimaryTarget) {
+      closeAllDrawers()
+    }
+  }, [drawerStack.length, isWideDesktop, splitTarget, isDockablePrimaryTarget, closeAllDrawers])
+  const handleModalDockRatioCommit = useCallback((ratio: number) => {
+    saveModalDockRatio(ratio)
+  }, [])
   const isMobileDrawerOpen = isDrawerViewport && sidebarOpen
   const openMobileSidebar = useCallback(() => setSidebarOpen(true), [])
   const closeMobileSidebar = useCallback(() => setSidebarOpen(false), [])
@@ -610,9 +639,15 @@ function HelmxShellInner({
         : undefined
 
   return (
+    <ModalWindowProvider
+      registry={modalWindowRegistry}
+      canDock={!isDrawerViewport}
+      onDockActivate={handleModalDockActivate}
+      onDockRatioCommit={handleModalDockRatioCommit}
+    >
       <div
         ref={assignShellRef}
-        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${mobileQuickEntryVisible ? ' mq-quick-on' : ''}${isDrawerDocked ? ' drawer-docked' : ''}`}
+        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${mobileQuickEntryVisible ? ' mq-quick-on' : ''}${isDrawerDocked ? ' drawer-docked' : ''}${hasDockedModal ? ' has-modal-dock' : ''}`}
         onClick={(event) => {
           const target = event.target as HTMLElement
           if (target.closest('.nav-item')) {
@@ -716,11 +751,20 @@ function HelmxShellInner({
               </>
             )}
           </div>
+          <ModalMinimizedBar />
         </main>
+
+        <ModalDockStageSlot />
 
         {drawerStack.length > 0 && (
           <DrawerStackShell activeConversationId={activeConversationId} docked={isDrawerDocked} />
         )}
+
+        <ViewerWindowStage
+          ArtifactPreviewModal={ArtifactPreviewModal}
+          WorkspaceFilePreviewModal={WorkspaceFilePreviewModal}
+          HubChangelogModal={HubChangelogModal}
+        />
 
         {activeModal?.kind === 'command-palette' && (
           <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingCommandPalette')} iconSize={13} /></div>}>
@@ -732,34 +776,10 @@ function HelmxShellInner({
             <ShortcutsModal onClose={closeModal} />
           </Suspense>
         )}
-        {activeModal?.kind === 'hub-changelog' && (
-          <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('shell.hubChangelog.loading')} iconSize={13} /></div>}>
-            <HubChangelogModal from={activeModal.from} onClose={closeModal} />
-          </Suspense>
-        )}
-        {activeModal?.kind === 'artifact-preview' && (
-          <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingPreview')} iconSize={13} /></div>}>
-            <ArtifactPreviewModal
-              artifactId={activeModal.artifactId}
-              conversationId={activeModal.conversationId}
-              onClose={closeModal}
-            />
-          </Suspense>
-        )}
-        {activeModal?.kind === 'workspace-file' && (
-          <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingPreview')} iconSize={13} /></div>}>
-            <WorkspaceFilePreviewModal
-              conversationId={activeModal.conversationId}
-              path={activeModal.path}
-              startLine={activeModal.startLine}
-              endLine={activeModal.endLine}
-              onClose={closeModal}
-            />
-          </Suspense>
-        )}
 
         <ToastOverlay />
       </div>
+    </ModalWindowProvider>
   )
 }
 

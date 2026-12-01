@@ -36,6 +36,22 @@ const UI_HOST_EXPORTS = [
   'subscribeOverlayStack',
   'getOpenOverlayCount',
   'useHasOpenOverlay',
+  'DEFAULT_MODAL_DOCK_RATIO',
+  'MIN_MODAL_DOCK_RATIO',
+  'MAX_MODAL_DOCK_RATIO',
+  'MODAL_DOCK_RATIO_STEP',
+  'clampModalDockRatio',
+  'stepModalDockRatio',
+  'formatModalDockWidthCss',
+  'extractModalWindowTitleText',
+  'ModalWindowRegistry',
+  'ModalWindowManagerContext',
+  'useModalWindowRegistry',
+  'useModalWindowSnapshot',
+  'useHasDockedModalWindow',
+  'ModalWindowProvider',
+  'ModalDockStageSlot',
+  'ModalMinimizedBar',
 ] as const
 
 /** Semantic DOM marker classes intentionally unstyled in `@helmx/ui` CSS (visuals carried by sibling classes). */

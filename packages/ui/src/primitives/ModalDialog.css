@@ -31,6 +31,7 @@
   justify-content: center;
   padding: 24px;
   z-index: var(--z-modal);
+  overscroll-behavior: contain;
   animation: helmxOverlayFadeIn var(--dur-normal) var(--ease-out);
   box-sizing: border-box;
 }
@@ -161,6 +162,7 @@
 .helmx-modal-body {
   padding: 16px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -206,4 +208,221 @@
   .helmx-modal-fullscreen .helmx-modal-body:not(.helmx-modal-body-flush) {
     padding-bottom: max(16px, env(safe-area-inset-bottom));
   }
+}
+
+/* ==========================================================================
+ * 通用可停靠 / 可最小化窗口原语（ModalDialog dockable + 宿主停靠槽与挂起栏）
+ * ========================================================================== */
+
+.helmx-modal-window-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 6px;
+  margin-left: 2px;
+  border-left: 1px solid var(--line-2);
+  flex-shrink: 0;
+}
+
+.helmx-modal-header-actions > .helmx-modal-window-controls:first-child {
+  padding-left: 0;
+  margin-left: 0;
+  border-left: none;
+}
+
+.helmx-modal-minimized-frame {
+  display: none !important;
+}
+
+.helmx-modal-dock-frame {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--helmx-modal-dock-width);
+  max-width: 100vw;
+  height: 100dvh;
+  z-index: var(--z-floating);
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  box-sizing: border-box;
+}
+
+.helmx-modal-docked {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: 100%;
+  border-radius: 0;
+  border-left: 1px solid var(--border);
+  box-shadow: none;
+  animation: none;
+  container-type: inline-size;
+}
+
+@container (max-width: 560px) {
+  .helmx-modal-docked > .helmx-modal-header {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 6px 8px;
+  }
+  .helmx-modal-docked > .helmx-modal-header > .helmx-modal-header-actions {
+    flex-wrap: wrap;
+    margin-left: auto;
+  }
+}
+
+/* 宿主主框架右侧停靠占位槽与可拖拽分隔条 */
+.helmx-modal-dock-stage {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  height: 100%;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.helmx-modal-dock-stage[data-resizing='true'] {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.helmx-modal-dock-slot {
+  width: var(--helmx-modal-dock-width);
+  max-width: calc(100vw - 320px);
+  height: 100%;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.helmx-modal-dock-resizer {
+  position: relative;
+  flex: 0 0 1px;
+  width: 1px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: var(--border);
+  cursor: col-resize;
+  z-index: calc(var(--z-floating) + 1);
+  touch-action: none;
+  transition: background var(--dur-fast) ease;
+}
+
+.helmx-modal-dock-resizer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+}
+
+.helmx-modal-dock-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  right: -1px;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) ease;
+}
+
+.helmx-modal-dock-resizer:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.helmx-modal-dock-resizer:focus-visible::after,
+.helmx-modal-dock-resizer[data-dragging='true']::after {
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  .helmx-modal-dock-resizer:hover::after {
+    opacity: 1;
+  }
+}
+
+/* 宿主底部已最小化窗口挂起栏（Quiet Surface 单行胶囊条） */
+.helmx-modal-minimized-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 12px max(4px, env(safe-area-inset-bottom));
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.helmx-modal-minimized-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.helmx-modal-minimized-item {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  max-width: 240px;
+  padding: 0 2px 0 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.helmx-modal-minimized-restore {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  min-width: 0;
+  padding: 0 6px 0 8px;
+  border: none;
+  border-radius: var(--radius-xs) 0 0 var(--radius-xs);
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--control-font-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.helmx-modal-minimized-restore:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+}
+
+@media (hover: hover) {
+  .helmx-modal-minimized-restore:hover {
+    background: var(--bg-hover);
+  }
+}
+
+.helmx-modal-minimized-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-secondary);
+  flex-shrink: 0;
+}
+
+.helmx-modal-minimized-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-modal-minimized-close {
+  flex-shrink: 0;
 }

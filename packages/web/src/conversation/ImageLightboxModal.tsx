@@ -44,6 +44,8 @@ export function ImageLightboxModal({
   return (
     <ModalDialog
       open
+      dockable
+      windowTitle={displayTitle}
       inline={inline}
       onClose={onClose}
       size="fullscreen"

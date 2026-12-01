@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { artifactsApi } from '../lib/api.js'
-import { SegmentedControl } from '@helmx/ui'
+import { SegmentedControl, type ModalWindowMode } from '@helmx/ui'
 import {
   useConversationArtifacts,
   useStoreActions,
@@ -16,6 +16,8 @@ import { useFilePreviewText, useMarkdownOutlineSync } from './use-file-preview.j
 export interface ArtifactPreviewModalProps {
   artifactId: string
   conversationId?: number
+  windowId?: string
+  onWindowModeChange?: (mode: ModalWindowMode) => void
   onClose: () => void
   /** 强制内联渲染（跳过 body portal；node 测试环境 Radix portal 不可用时用）。 */
   inline?: boolean
@@ -25,7 +27,14 @@ export interface ArtifactPreviewModalProps {
  * 产物预览弹窗：宿主默认渲染（图片 / 音视频 / PDF / Markdown / 代码高亮 / 纯文本），
  * 文本仅解码 ≤1MiB（超限显式说明，不截断伪装），ObjectURL 及时回收。
  */
-export function ArtifactPreviewModal({ artifactId, conversationId, onClose, inline }: ArtifactPreviewModalProps) {
+export function ArtifactPreviewModal({
+  artifactId,
+  conversationId,
+  windowId,
+  onWindowModeChange,
+  onClose,
+  inline,
+}: ArtifactPreviewModalProps) {
   const convArtifacts = useConversationArtifacts(conversationId)
   const { loadConversationArtifacts, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
@@ -77,6 +86,8 @@ export function ArtifactPreviewModal({ artifactId, conversationId, onClose, inli
     <PreviewModalShell
       title={name}
       ariaLabel={t('conv.artifact.previewAria', { name })}
+      windowId={windowId}
+      onWindowModeChange={onWindowModeChange}
       inline={inline}
       onClose={onClose}
       onDownload={download}

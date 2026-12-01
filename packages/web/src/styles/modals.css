@@ -15,7 +15,7 @@
 }
 
 /* Hub 变更日志弹窗 */
-.hub-changelog-modal:not(.helmx-modal-fullscreen) {
+.hub-changelog-modal:not(.helmx-modal-fullscreen):not(.helmx-modal-docked) {
   max-width: min(860px, 94vw);
   max-height: 88vh;
 }

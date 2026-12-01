@@ -12,6 +12,12 @@ export interface DialogProps extends RadixDialog.DialogProps {
    * the default so an empty string is never returned.
    */
   inline?: boolean
+  /**
+   * Override whether this dialog occupies a modal z-index slot in `overlayStack`.
+   * Defaults to the resolved `open` state; non-modal docked/minimized windows
+   * pass `false` so underlying menus, shortcuts, and modals are never blocked.
+   */
+  overlayActive?: boolean
 }
 
 /**
@@ -20,10 +26,10 @@ export interface DialogProps extends RadixDialog.DialogProps {
  * - Ships Escape-key listening, DismissableLayer passthrough protection and focus trapping;
  * - Supports the inline parameter for SSR / renderToString compatibility.
  */
-export function Dialog({ inline = false, children, open, defaultOpen, onOpenChange, ...props }: DialogProps) {
+export function Dialog({ inline = false, overlayActive, children, open, defaultOpen, onOpenChange, ...props }: DialogProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen ?? false)
   const isOpen = open ?? uncontrolledOpen
-  const layer = useOverlayLayer(isOpen)
+  const layer = useOverlayLayer(overlayActive ?? isOpen)
   const handleOpenChange = React.useCallback((nextOpen: boolean) => {
     if (open === undefined) setUncontrolledOpen(nextOpen)
     onOpenChange?.(nextOpen)

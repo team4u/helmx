@@ -58,15 +58,21 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 - **唯一工具栏原则**：宿主功能页面通过 `<ScreenFrame>` 与 `<Screen>` 承载，插件独立 `screen` 复用 `@helmx/ui` 的 `<Screen>` 与 `<ScreenToolbar>`；每个功能页面只保留一个主工具栏，禁止在内容区再次叠放冗余页面级标题条。
 - **右侧详情抽屉（`DetailDrawer`）**：桌面宽度固定 **`min(540px, 94vw)`**，头部高度基准 **`min-height: 46px`**，窄屏自动贴边铺满。配置列表的创建/编辑统一使用 `DetailDrawer` 或 `MasterDetail`，禁止把管理型列表与长表单塞入居中模态框。
 
-### 3.2 居中弹窗（`ModalDialog`）与前端全量弹窗分类
+### 3.2 居中与可停靠弹窗（`ModalDialog`）与前端全量弹窗分类
 
-`<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`540px`，默认）、`lg`（`680px`）、`fullscreen`（`100vw x 100dvh`）**。整个 Web 工作台的模态窗口严格分为三类：
+`<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`540px`，默认）、`lg`（`680px`）、`fullscreen`（`100vw x 100dvh`）**。只读检视类弹窗（文件/产物预览、更新日志、图片灯箱、`builtin:mermaid` 图表预览及插件检视窗）统一启用 **`dockable`**，在保持默认居中弹窗的同时内建三项通用工作台窗口控制（同实例切换零卸载，完整保留滚动位置、缩放平移与内部状态）：
+
+- **侧边停靠（`docked`）**：桌面端（`> 860px`）消除遮罩并停靠于主舞台右侧 `ModalDockStageSlot`（带可拖拽分隔条调节 `--helmx-modal-dock-width`，退出模态 `overlayStack`）；
+- **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，支持多窗口挂起与一键原位恢复；
+- **全屏切换（`fullscreen`）**：在窗口模式与全视口模式间一键切换。
+
+整个 Web 工作台的模态窗口严格分为三类：
 
 | 类别 | 组件名与用途 | 触发与路由归属 |
 | :--- | :--- | :--- |
-| **URL 持久化深链弹窗** | **`ArtifactPreviewModal`**：产物预览（Markdown / 代码 / 图片）与下载<br>**`WorkspaceFilePreviewModal`**：工作区文件浏览与 `startLine`–`endLine` 行高亮定位 | 写入 Hash 参数（`modal=artifact` / `modal=file`），支持刷新保留与跨标签页分享（详情见 [web-navigation.md](./web-navigation.md)）。 |
-| **宿主瞬态 `ActiveModal`** | **`OmniboxModal`**：全局命令面板与联合搜索<br>**`ShortcutsModal`**：快捷键总览（`max-width: 520px`）<br>**`HubChangelogModal`**：Hub 版本更新日志弹窗 | 由顶层 `ActiveModal` 驱动但不序列化进 URL（`Esc` 或关闭即释放）。 |
-| **局部 `<ModalDialog>` 浮层** | **`DirectoryPickerModal`**：跨节点工作目录选择器（`max-width: 560px`，对接 `/api/nodes/:id/dirs`）<br>**`ImageLightboxModal`**：图片灯箱（封装 `@helmx/ui` **`<ZoomPanStage>`** 缩放平移舞台） | 由所属触发组件局部管理开关状态，独立于全局路由树。 |
+| **URL 持久化深链弹窗** | **`ArtifactPreviewModal`**：产物预览（Markdown / 代码 / 图片 / 音视频 / PDF）与下载（`dockable`）<br>**`WorkspaceFilePreviewModal`**：工作区文件浏览与 `startLine`–`endLine` 行高亮定位（`dockable`） | 前台模态写入 Hash 参数（`modal=artifact` / `modal=file`）；由 `ViewerWindowStage` 有界保活池托管，侧边停靠或最小化后不阻塞新弹窗或 `Mod+K`（详情见 [web-navigation.md](./web-navigation.md)）。 |
+| **宿主瞬态 `ActiveModal`** | **`OmniboxModal`**：全局命令面板与联合搜索<br>**`ShortcutsModal`**：快捷键总览（`max-width: 520px`）<br>**`HubChangelogModal`**：Hub 版本更新日志弹窗（`dockable`） | 由顶层 `ActiveModal` 驱动但不序列化进 URL（`Omnibox` / `Shortcuts` 打开时不销毁底层检视窗）。 |
+| **局部 `<ModalDialog>` 浮层** | **`DirectoryPickerModal`**：跨节点工作目录选择器（`max-width: 560px`，对接 `/api/nodes/:id/dirs`）<br>**`ImageLightboxModal`**：图片灯箱（封装 `@helmx/ui` **`<ZoomPanStage>`** 缩放平移舞台，`dockable`） | 由所属触发组件局部管理开关状态，独立于全局路由树。 |
 
 ---
 

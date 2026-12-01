@@ -1,0 +1,320 @@
+/**
+ * Universal `<ModalDialog dockable>` workbench windowing tests (happy-dom + SSR):
+ * - Zero-unmount transitions across `modal` <-> `docked` <-> `minimized` <-> `fullscreen`
+ *   preserving child DOM identity, React state, and inner scroll offsets;
+ * - Non-modal semantics & `overlayStack` decoupling in `docked` and `minimized` modes
+ *   (outside pointerdown / Escape never dismiss when docked);
+ * - Single-docked-slot contention: docking window B automatically parks window A
+ *   into `ModalMinimizedBar` with `restoreMode: 'docked'`, and restoring A swaps back;
+ * - Responsive `canDock={false}` fallback and keyboard/double-click dock width resizing.
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import React, { act, useState } from 'react'
+import { renderToString } from 'react-dom/server'
+import { createRoot } from 'react-dom/client'
+import {
+  DEFAULT_MODAL_DOCK_RATIO,
+  MAX_MODAL_DOCK_RATIO,
+  MIN_MODAL_DOCK_RATIO,
+  ModalDialog,
+  ModalDockStageSlot,
+  ModalMinimizedBar,
+  ModalWindowProvider,
+  ModalWindowRegistry,
+  getOpenOverlayCount,
+  type ModalWindowMode,
+} from '../src/index.js'
+
+const e = React.createElement
+
+function StatefulScrollableChild({ id }: { id: string }) {
+  const [count, setCount] = useState(0)
+  return e(
+    'div',
+    { id: `${id}-scroll`, style: { height: '120px', overflowY: 'auto' } },
+    e(
+      'button',
+      {
+        type: 'button',
+        id: `${id}-inc`,
+        onClick: () => setCount((c) => c + 1),
+      },
+      `count:${count}`,
+    ),
+  )
+}
+
+test('ModalDialog dockable SSR: renders cleanly without DOM or provider', { timeout: 60_000 }, () => {
+  const html = renderToString(
+    e(ModalDialog, {
+      open: true,
+      dockable: true,
+      inline: true,
+      onClose: () => {},
+      title: 'Architecture Spec',
+      size: 'lg',
+      children: e('p', null, 'Long document content'),
+    }),
+  )
+  assert.ok(html.includes('Architecture Spec'))
+  assert.ok(html.includes('helmx-modal-window-controls'))
+  assert.ok(html.includes('helmx-modal-backdrop'))
+})
+
+test('ModalDialog dockable DOM: switches modal <-> docked <-> minimized <-> fullscreen with zero unmount, preserving state and scrollTop, and exits overlayStack when non-modal', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const registry = new ModalWindowRegistry({ canDock: true })
+  const observedModes: ModalWindowMode[] = []
+  let closeCalls = 0
+  let dockActivateCalls = 0
+
+  function Harness({ canDock = true }: { canDock?: boolean }) {
+    return (
+      <ModalWindowProvider
+        registry={registry}
+        canDock={canDock}
+        onDockActivate={() => {
+          dockActivateCalls += 1
+        }}
+      >
+        <div className="test-stage">
+          <ModalMinimizedBar />
+        </div>
+        <ModalDockStageSlot />
+        <ModalDialog
+          open
+          dockable
+          windowId="win-a"
+          size="lg"
+          title={<span className="inline-title">design-doc.md</span>}
+          icon="file-text"
+          onWindowModeChange={(mode) => observedModes.push(mode)}
+          onClose={() => {
+            closeCalls += 1
+          }}
+        >
+          <StatefulScrollableChild id="doc-a" />
+        </ModalDialog>
+      </ModalWindowProvider>
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(e(Harness, { canDock: true }))
+    })
+
+    // 1. Starts in centered modal mode and occupies overlayStack
+    assert.equal(getOpenOverlayCount(), 1, 'modal mode registers in overlayStack')
+    assert.ok(document.querySelector('.helmx-modal-dock-stage') === null, 'no dock stage in modal mode')
+    assert.ok(document.querySelector('.helmx-modal-minimized-bar') === null, 'no minimized bar initially')
+
+    const incBtnBefore = document.getElementById('doc-a-inc') as HTMLButtonElement | null
+    const scrollBoxBefore = document.getElementById('doc-a-scroll') as HTMLDivElement | null
+    assert.ok(incBtnBefore !== null && scrollBoxBefore !== null)
+
+    await act(async () => {
+      incBtnBefore.click()
+    })
+    assert.equal(incBtnBefore.textContent, 'count:1')
+
+    await act(async () => {
+      scrollBoxBefore.scrollTop = 280
+      scrollBoxBefore.dispatchEvent(new Event('scroll', { bubbles: false }))
+    })
+
+    // 2. Switch to docked side-by-side mode
+    const dockBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Dock to side"], button[aria-label="侧边停靠"]')
+    assert.ok(dockBtn !== null, 'dock button rendered')
+    await act(async () => {
+      dockBtn.click()
+    })
+
+    assert.equal(dockActivateCalls, 1, 'onDockActivate fired on entering docked mode')
+    assert.equal(getOpenOverlayCount(), 0, 'docked mode exits modal overlayStack')
+    assert.ok(document.querySelector('.helmx-modal-dock-stage') !== null, 'dock stage slot mounted')
+    const dockedSurface = document.querySelector<HTMLElement>('.helmx-modal-docked')
+    assert.ok(dockedSurface !== null, 'content carries .helmx-modal-docked')
+    assert.equal(dockedSurface.getAttribute('role'), 'complementary', 'docked panel uses non-modal complementary role')
+
+    // Escape and outside pointerdown must NOT dismiss while docked
+    await act(async () => {
+      dockedSurface.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))
+    })
+    assert.equal(closeCalls, 0, 'docked window ignores Escape and outside pointerdown')
+
+    // Same live DOM node, state, and scrollTop preserved
+    assert.ok(document.getElementById('doc-a-inc') === incBtnBefore, 'child button was NOT unmounted on dock')
+    assert.equal(incBtnBefore.textContent, 'count:1')
+    assert.equal(scrollBoxBefore.scrollTop, 280)
+
+    // 3. Minimize to bottom shelf bar -> parked live without unmounting
+    const minBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Minimize"], button[aria-label="最小化"]')
+    assert.ok(minBtn !== null, 'minimize button rendered')
+    await act(async () => {
+      minBtn.click()
+    })
+
+    assert.equal(getOpenOverlayCount(), 0, 'minimized mode stays out of overlayStack')
+    assert.ok(document.querySelector('.helmx-modal-dock-stage') === null, 'dock stage collapses while minimized')
+    const minBar = document.querySelector('.helmx-modal-minimized-bar')
+    assert.ok(minBar !== null, 'minimized bar appears')
+    assert.equal(minBar.querySelectorAll('button button').length, 0, 'no nested buttons inside minimized item')
+
+    const restoreBtn = minBar.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore')
+    assert.ok(restoreBtn !== null)
+    assert.match(restoreBtn.textContent ?? '', /design-doc\.md/)
+
+    // 4. Restore from minimized -> returns to docked mode with exact DOM identity & scrollTop
+    await act(async () => {
+      restoreBtn.click()
+    })
+    assert.ok(document.querySelector('.helmx-modal-docked') !== null, 'restored back to prior docked mode')
+    assert.ok(document.getElementById('doc-a-inc') === incBtnBefore, 'child button preserved across minimize/restore')
+    assert.equal(incBtnBefore.textContent, 'count:1')
+    assert.equal(scrollBoxBefore.scrollTop, 280, 'scrollTop restored after unminimizing')
+
+    // 5. Responsive narrow viewport (`canDock=false`) falls back gracefully to modal, then snaps back
+    await act(async () => {
+      root.render(e(Harness, { canDock: false }))
+    })
+    assert.ok(document.querySelector('.helmx-modal-dock-stage') === null, 'narrow viewport hides dock stage')
+    assert.equal(getOpenOverlayCount(), 1, 'fallback modal re-enters overlayStack')
+    assert.ok(document.getElementById('doc-a-inc') === incBtnBefore, 'child preserved across responsive fallback')
+
+    await act(async () => {
+      root.render(e(Harness, { canDock: true }))
+    })
+    assert.ok(document.querySelector('.helmx-modal-docked') !== null, 'widening viewport restores docked mode')
+
+    // 6. Keyboard & double-click resizing on `.helmx-modal-dock-resizer`
+    const resizer = document.querySelector<HTMLElement>('.helmx-modal-dock-resizer')
+    assert.ok(resizer !== null)
+    await act(async () => {
+      resizer.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    })
+    assert.equal(registry.getSnapshot().dockRatio, MAX_MODAL_DOCK_RATIO)
+
+    await act(async () => {
+      resizer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    })
+    assert.equal(registry.getSnapshot().dockRatio, MIN_MODAL_DOCK_RATIO)
+
+    await act(async () => {
+      resizer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+    })
+    assert.equal(registry.getSnapshot().dockRatio, DEFAULT_MODAL_DOCK_RATIO)
+
+    // 7. Fullscreen toggle -> modal toggle -> Escape dismisses in modal mode
+    const fsBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Fullscreen"], button[aria-label="全屏"]')
+    assert.ok(fsBtn !== null)
+    await act(async () => {
+      fsBtn.click()
+    })
+    assert.ok(document.querySelector('.helmx-modal-fullscreen') !== null, 'entered fullscreen mode')
+    assert.equal(getOpenOverlayCount(), 1)
+
+    const exitFsBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Exit fullscreen"], button[aria-label="退出全屏"]')
+    assert.ok(exitFsBtn !== null)
+    await act(async () => {
+      exitFsBtn.click()
+    })
+    assert.ok(document.querySelector('.helmx-modal-lg') !== null, 'returned to lg modal mode')
+    assert.ok(observedModes.includes('docked') && observedModes.includes('minimized') && observedModes.includes('fullscreen'))
+
+    const modalEl = document.querySelector<HTMLElement>('.helmx-modal-lg')!
+    await act(async () => {
+      modalEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(closeCalls, 1, 'Escape closes once back in modal mode')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+  }
+})
+
+test('ModalWindowRegistry single-docked contention: docking B parks A into minimized shelf and restoring A swaps back without unmount', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const registry = new ModalWindowRegistry({ canDock: true })
+  let closedB = 0
+
+  try {
+    await act(async () => {
+      root.render(
+        <ModalWindowProvider registry={registry} canDock>
+          <ModalMinimizedBar />
+          <ModalDockStageSlot />
+          <ModalDialog
+            open
+            dockable
+            windowId="win-1"
+            defaultWindowMode="docked"
+            title="overview.md"
+            onClose={() => {}}
+          >
+            <StatefulScrollableChild id="w1" />
+          </ModalDialog>
+          <ModalDialog
+            open
+            dockable
+            windowId="win-2"
+            title="mermaid-graph"
+            size="fullscreen"
+            onClose={() => {
+              closedB += 1
+            }}
+          >
+            <StatefulScrollableChild id="w2" />
+          </ModalDialog>
+        </ModalWindowProvider>,
+      )
+    })
+
+    const w1Btn = document.getElementById('w1-inc')!
+    const w2Btn = document.getElementById('w2-inc')!
+    assert.equal(registry.getEntry('win-1')?.mode, 'docked')
+    assert.equal(registry.getEntry('win-2')?.mode, 'modal')
+
+    // Dock win-2 -> win-1 automatically parks into minimized bar with restoreMode='docked'
+    await act(async () => {
+      registry.setMode('win-2', 'docked')
+    })
+    assert.equal(registry.getEntry('win-2')?.mode, 'docked')
+    assert.equal(registry.getEntry('win-1')?.mode, 'minimized')
+    assert.equal(registry.getEntry('win-1')?.restoreMode, 'docked')
+
+    // Click win-1 in minimized bar -> win-1 returns to dock, win-2 parks into minimized bar!
+    const restoreW1 = document.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore')
+    assert.ok(restoreW1 !== null)
+    assert.match(restoreW1.textContent ?? '', /overview\.md/)
+    await act(async () => {
+      restoreW1.click()
+    })
+    assert.equal(registry.getEntry('win-1')?.mode, 'docked')
+    assert.equal(registry.getEntry('win-2')?.mode, 'minimized')
+    assert.ok(document.getElementById('w1-inc') === w1Btn, 'win-1 never unmounted')
+    assert.ok(document.getElementById('w2-inc') === w2Btn, 'win-2 never unmounted')
+
+    // Close parked win-2 directly from minimized bar close button
+    const closeParkedBtn = document.querySelector<HTMLButtonElement>('.helmx-modal-minimized-close')
+    assert.ok(closeParkedBtn !== null)
+    await act(async () => {
+      closeParkedBtn.click()
+    })
+    assert.equal(closedB, 1, 'closing minimized pill triggers its onClose')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+  }
+})

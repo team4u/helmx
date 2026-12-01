@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Badge, SegmentedControl } from '@helmx/ui'
+import { Badge, SegmentedControl, type ModalWindowMode } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { useStoreActions } from '../lib/store-context.js'
@@ -15,6 +15,8 @@ export interface WorkspaceFilePreviewModalProps {
   path: string
   startLine?: number
   endLine?: number
+  windowId?: string
+  onWindowModeChange?: (mode: ModalWindowMode) => void
   onClose: () => void
   /** Force inline rendering (skips body portal in node test environments). */
   inline?: boolean
@@ -41,6 +43,8 @@ export function WorkspaceFilePreviewModal({
   path,
   startLine,
   endLine,
+  windowId,
+  onWindowModeChange,
   onClose,
   inline,
 }: WorkspaceFilePreviewModalProps): ReactNode {
@@ -103,6 +107,8 @@ export function WorkspaceFilePreviewModal({
     <PreviewModalShell
       title={path}
       ariaLabel={t('conv.workspaceFile.previewAria', { path })}
+      windowId={windowId}
+      onWindowModeChange={onWindowModeChange}
       inline={inline}
       onClose={onClose}
       onDownload={download}

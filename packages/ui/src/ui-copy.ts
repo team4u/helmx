@@ -27,4 +27,16 @@ export const uiCopy = {
   zoomIn: { en: 'Zoom in', 'zh-CN': '放大' },
   zoomOut: { en: 'Zoom out', 'zh-CN': '缩小' },
   resetZoom: { en: 'Reset zoom', 'zh-CN': '重置缩放' },
+  minimizeWindow: { en: 'Minimize', 'zh-CN': '最小化' },
+  restoreWindow: { en: 'Restore window', 'zh-CN': '恢复窗口' },
+  dockToSide: { en: 'Dock to side', 'zh-CN': '侧边停靠' },
+  undockToModal: { en: 'Float as dialog', 'zh-CN': '恢复弹窗' },
+  enterFullscreen: { en: 'Fullscreen', 'zh-CN': '全屏' },
+  exitFullscreen: { en: 'Exit fullscreen', 'zh-CN': '退出全屏' },
+  minimizedWindowsRegion: { en: 'Minimized windows', 'zh-CN': '已最小化窗口' },
+  resizeDockAria: { en: 'Resize docked panel', 'zh-CN': '调整侧边停靠面板宽度' },
+  resizeDockHint: {
+    en: 'Drag to resize docked panel; double-click to reset width',
+    'zh-CN': '拖拽调整侧边停靠宽度，双击重置默认宽度',
+  },
 } as const satisfies Record<string, LocalizedText>

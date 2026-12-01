@@ -347,7 +347,7 @@
 }
 
 /* 文件/产物预览弹窗（ModalDialog flushBody + 独立滚动体与宽屏阅读留白） */
-.preview-modal:not(.helmx-modal-fullscreen) {
+.preview-modal:not(.helmx-modal-fullscreen):not(.helmx-modal-docked) {
   max-width: min(1280px, 94vw);
   max-height: 90vh;
 }
@@ -366,6 +366,10 @@
   .preview-modal-body {
     padding: 28px 40px;
     min-height: min(320px, 50vh);
+  }
+  .helmx-modal-docked .preview-modal-body {
+    padding: 20px 24px;
+    min-height: 0;
   }
 }
 @media (max-width: 680px) {

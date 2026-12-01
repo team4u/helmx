@@ -93,6 +93,7 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
   return (
     <ModalDialog
       open
+      dockable
       onClose={onClose}
       size="fullscreen"
       flushBody

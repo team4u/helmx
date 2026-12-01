@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type RefObject } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import {
   Badge,
   Button,
@@ -8,6 +8,7 @@ import {
   IconButton,
   LoadingState,
   ModalDialog,
+  type ModalWindowMode,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
@@ -17,6 +18,8 @@ import type { FilePreviewLoadState } from './use-file-preview.js'
 export interface PreviewModalShellProps {
   title: string
   ariaLabel: string
+  windowId?: string
+  onWindowModeChange?: (mode: ModalWindowMode) => void
   inline?: boolean
   onClose: () => void
   onDownload: () => void
@@ -32,13 +35,15 @@ export interface PreviewModalShellProps {
 }
 
 /**
- * Shared modal shell for ArtifactPreviewModal and WorkspaceFilePreviewModal:
- * ModalDialog, mobile/desktop fullscreen toggle, copy/download/close controls,
- * and standard loading/error states.
+ * Shared modal/dockable shell for ArtifactPreviewModal and WorkspaceFilePreviewModal:
+ * `<ModalDialog dockable>` (minimize to shelf, side-by-side desktop dock, fullscreen toggle),
+ * copy/download/close controls, and standard loading/error states.
  */
 export function PreviewModalShell({
   title,
   ariaLabel,
+  windowId,
+  onWindowModeChange,
   inline,
   onClose,
   onDownload,
@@ -53,20 +58,21 @@ export function PreviewModalShell({
   children,
 }: PreviewModalShellProps): ReactNode {
   const { t } = useWebLocale()
-  const [desktopFullscreen, setDesktopFullscreen] = useState(false)
   const isMobile = useIsMobile(680)
-  const isFullscreen = isMobile || desktopFullscreen
 
-  // Escape dismissal is delegated strictly to Radix Dialog's DismissableLayer
-  // so nested popovers/menus (e.g. MarkdownOutlinePopover, Select) close first
-  // without tearing down the modal, and modals layered above the drawer stack
-  // close only themselves.
+  // Escape dismissal in modal/fullscreen mode is delegated strictly to Radix Dialog's
+  // DismissableLayer so nested popovers/menus (e.g. MarkdownOutlinePopover, Select)
+  // close first without tearing down the preview; docked mode stays non-modal.
   return (
     <ModalDialog
       open
+      dockable
+      windowId={windowId}
+      windowTitle={title}
+      onWindowModeChange={onWindowModeChange}
       inline={inline}
       onClose={onClose}
-      size={isFullscreen ? 'fullscreen' : 'lg'}
+      size={isMobile ? 'fullscreen' : 'lg'}
       flushBody
       icon="file-text"
       title={<span className="preview-modal-title" title={title}>{title}</span>}
@@ -83,16 +89,6 @@ export function PreviewModalShell({
       headerActions={
         <>
           {headerActions}
-          {!isMobile ? (
-            <Button
-              size="sm"
-              icon={<HelmxIcon name={desktopFullscreen ? 'minimize-2' : 'maximize-2'} size={12} />}
-              onClick={() => setDesktopFullscreen((v) => !v)}
-              title={desktopFullscreen ? t('conv.artifact.windowModeTitle') : t('conv.artifact.fullscreenTitle')}
-            >
-              {desktopFullscreen ? t('conv.artifact.windowLabel') : t('conv.pane.fullscreen')}
-            </Button>
-          ) : null}
           {copyText !== undefined && copyText !== null ? (
             <CopyButton
               text={copyText}
@@ -115,7 +111,7 @@ export function PreviewModalShell({
               onClick={onDownload}
               title={t('common.download')}
             >
-              {t('common.download')}
+              <span className="pane-action-label">{t('common.download')}</span>
             </Button>
           )}
         </>

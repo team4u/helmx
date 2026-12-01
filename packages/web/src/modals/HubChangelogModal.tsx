@@ -5,7 +5,7 @@
  * - 未随附 changelog（老 payload / 特殊部署）如实显示空态，不装假数据。
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { Badge, Callout, LoadingState, ModalDialog } from '@helmx/ui'
+import { Badge, Callout, LoadingState, ModalDialog, type ModalWindowMode } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { apiRequest, ApiClientError } from '../lib/api.js'
 import { useIsMobile } from '../conversation/composer-model.js'
@@ -30,7 +30,21 @@ type LoadState =
   | { phase: 'error'; message: string }
   | { phase: 'loaded'; data: ChangelogResponse }
 
-export function HubChangelogModal({ from, onClose, inline = false }: { from?: string; onClose: () => void; inline?: boolean }): ReactNode {
+export interface HubChangelogModalProps {
+  from?: string
+  windowId?: string
+  onWindowModeChange?: (mode: ModalWindowMode) => void
+  onClose: () => void
+  inline?: boolean
+}
+
+export function HubChangelogModal({
+  from,
+  windowId,
+  onWindowModeChange,
+  onClose,
+  inline = false,
+}: HubChangelogModalProps): ReactNode {
   const { t } = useWebLocale()
   const isMobile = useIsMobile(680)
   const [state, setState] = useState<LoadState>({ phase: 'loading' })
@@ -52,6 +66,9 @@ export function HubChangelogModal({ from, onClose, inline = false }: { from?: st
   return (
     <ModalDialog
       open
+      dockable
+      windowId={windowId}
+      onWindowModeChange={onWindowModeChange}
       inline={inline}
       onClose={onClose}
       size={isMobile ? 'fullscreen' : 'lg'}

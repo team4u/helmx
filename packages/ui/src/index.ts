@@ -108,6 +108,39 @@ export {
 export { ModalDialog } from './primitives/ModalDialog.js'
 export type { ModalDialogProps, ModalDialogSize } from './primitives/ModalDialog.js'
 export {
+  DEFAULT_MODAL_DOCK_RATIO,
+  MIN_MODAL_DOCK_RATIO,
+  MAX_MODAL_DOCK_RATIO,
+  MODAL_DOCK_RATIO_STEP,
+  clampModalDockRatio,
+  stepModalDockRatio,
+  formatModalDockWidthCss,
+  extractModalWindowTitleText,
+  ModalWindowRegistry,
+  ModalWindowManagerContext,
+  useModalWindowRegistry,
+  useModalWindowSnapshot,
+  useHasDockedModalWindow,
+} from './primitives/modal-window-model.js'
+export type {
+  ModalWindowMode,
+  ModalWindowRestoreMode,
+  ModalWindowMeta,
+  ModalWindowEntry,
+  ModalWindowSnapshot,
+  ModalWindowRegistryOptions,
+} from './primitives/modal-window-model.js'
+export {
+  ModalWindowProvider,
+  ModalDockStageSlot,
+  ModalMinimizedBar,
+} from './primitives/ModalWindowHost.js'
+export type {
+  ModalWindowProviderProps,
+  ModalDockStageSlotProps,
+  ModalMinimizedBarProps,
+} from './primitives/ModalWindowHost.js'
+export {
   Popover,
   PopoverRoot,
   PopoverTrigger,
