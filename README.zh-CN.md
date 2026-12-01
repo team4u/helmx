@@ -2,59 +2,90 @@
 
 [English](README.md) · **简体中文**
 
-Helmx 用来在自己的机器上运行和管理编程助手。Hub 保存会话和任务记录，助手在你指定的机器和仓库里工作。你可以在浏览器里跟进，也可以用 `helmx` 命令操作。
+Helmx 是运行在你自己机器上的极简持久微内核个人助理与确定性多智能体编排系统。Hub 统一保存会话、技能、长期记忆与任务记录，编程助手在你指定的机器和仓库中执行任务，可通过 Web 控制台、`helmx` CLI、HTTP API 或外部聊天软件接入协作。
 
-## 先跑起来
+## 快速上手与免打扰运维
 
-安装 Node.js 24.12 或更新版本，然后执行：
+准备 Node.js 24.12 或更新版本（需要在机器上使用隔离工作树时安装 Git）：
 
 ```bash
 npm install -g @helmx/cli
 helmx start
 ```
 
-保持这个终端开着，访问 <http://127.0.0.1:3202>。设置管理员密码，在「模型与凭证中心」配置供应商凭据，再选一个默认模型。想让 Hub 在后台常驻（关终端不停）：`helmx start -d`，用 `helmx stop` / `helmx restart` 管理；`helmx service install` 可注册为开机自启的系统服务。打开新会话，把工作目录设为你的项目，先问一句「这里的测试从哪儿跑？」需要给成员分配独立工作树时，在实际执行的机器上安装 Git。 [安装与 CLI 配置](docs/getting-started/installation.md)
+浏览器打开 <http://127.0.0.1:3202>，设置主控密码，在「模型与凭证中心」添加供应商密钥并选择默认模型即可开始。
 
-## 一个搜索框找所有东西
+- **后台常驻与系统服务**：`helmx start -d` 后台启动（`helmx stop` / `helmx restart` 管理），或用 `helmx service install` 注册开机自启系统服务（`launchd` / `systemd --user` / `schtasks`，Linux 自动尝试开启 `linger`）。
+- **后台静默备包与回滚**：npm 托管的 Hub 会在后台静默下载、校验并暂存新版，不打断运行中的会话；「会话总览」顶部出现提示后点击「立即切换」（或命令行 `helmx update`）即可平滑升级，新版启动失败会自动回滚，侧栏「版本与更新」可离线查阅变更明细。
 
-在 Web 界面按 ⌘K（Windows 上是 Ctrl+K）。一次查询同时搜会话内容、页面、命令和插件资源，比如已保存工作流、端口映射规则。选中结果直接跳过去，页面能定位的地方会高亮你搜中的内容。终端里用 `helmx omnibox search` 查的是同一份索引。 [CLI 手册](docs/cli/reference.md)
+## 日常对话与工作台体验
 
-## 先出方案，再动手
+- **插话、排队、撤回与分叉**：生成中按 `Enter` 在下一步边界「插话引导」，`⌘/Ctrl+Enter`「排队发送」到本回合结束后执行；输入框首行空草稿按 `↑` 可撤回排队消息或编辑历史并重发；支持从任意消息或回合分叉出新会话对照探索。
+- **失败原地续跑与结构化提问**：回合中断或失败后点「立即重试」（CLI：`helmx conversations continue`）直接基于已有进度续跑，不回滚历史；助手可通过 `ask_user` 卡片一次发起最多 4 道单选、多选、填空或确认题。
+- **高效检视与跳转**：通过「大纲」目录快速定位长对话，跨工作树点击文件链接与代码 diff 在线预览，全屏灯箱缩放图片和 Mermaid 图表，按需选择「复制最终回复」或「复制完整回答」，并用可视化目录浏览器（「浏览」/ `helmx nodes dirs`）跨节点点选工作目录。
+- **工作台、分屏与模型作用域**：宽屏下右侧「工作台」（改动、步骤、产物、执行计划、Swarm、工作流）可与「分屏」并排停靠，全局态势在「会话总览」（`#/overview`）一屏掌握。按 `Ctrl+L` 打开模型选择器，在「会话」与「临时」（仅对下一条消息生效）之间切换，或复用 `tier/<id>` 语义模型档位。
+- **长任务与产物检索**：命令执行超时上限支持到 30 分钟（默认 2 分钟），超长输出自动溢写为可按关键字检索跳转的文本产物（`read_artifact` 单次分页上限 32 KiB）。
 
-输入 `/plan` 把会话切到只读规划：助手先调研，有歧义就问你，然后写一份计划让你改、让你批；批准后才拿回写工具（也可选带精简计划开新上下文或切换执行模型）。 [计划模式](docs/plugins/plan.md)
+| 快捷键 / 命令 | 用途 |
+| --- | --- |
+| `⌘K` / `Ctrl+K`（`helmx omnibox search`） | 全局搜索消息正文、页面、命令与插件资源 |
+| `⌘⇧O` / `Ctrl+Shift+O` | 开始新话题（在待命页连按可切换角色） |
+| `Ctrl+.` / `/plan` | 切入只读计划模式 |
+| `Ctrl+L` / `⌘J`（`Ctrl+J`） | 切换模型 / 展开或收起右侧工作台 |
+| `↑`（空草稿）/ `Esc × 2` | 撤回排队消息或编辑历史 / 中止当前回合 |
+| `⌘/` / `Ctrl+/` | 查看完整快捷键列表 |
 
-## 试试 Swarm
+[日常对话指南](docs/guides/daily-conversation.md) · [导航与分屏约定](docs/conventions/web-navigation.md)
 
-在自己打开的顶层会话里发送：
+## 先规划，再执行
 
-```text
-/skill:swarm 看看这个项目怎么跑测试。请一个成员读 CI 配置，另一个读测试脚本，核对后告诉我本地该跑哪些命令。保持文件原样。
+输入 `/plan` 或按 `Ctrl+.`，将顶层会话切入只读调研模式：助手仅读取文件、跑只读命令（含只读 `run_action` 查询）并提出澄清问题，在右侧「执行计划」面板草拟并支持直接修改方案；批准后归档 `plan-v<N>.md` 并恢复写工具，还可选带摘要开启干净新上下文或切换专用执行模型。[计划模式](docs/plugins/plan.md)
+
+## 多智能体编排：Swarm 与工作流
+
+- **Swarm 对等协同看板（`/skill:swarm`）**：在共享 `#seq` 看板上按需拆分任务。写作者各持独立 Git worktree，只读审查者直接检视分支 diff 并退回修改（按需 `wake` 唤醒），仅在受阻或交付时唤醒主控。[Swarm 实战](docs/getting-started/orchestration-guide.md) · [Swarm 手册](docs/plugins/swarm.md)
+- **确定性 JavaScript 工作流**：用 `parallel`、`phase`、`agent`、`goal` 与 `gate` 测试门禁固化稳定流水线。引擎逐条记录调用流水，失败续跑或 Hub 重启后自动复用已完成步骤，不重复执行非幂等动作。[第一个工作流](docs/getting-started/first-workflow.md) · [JavaScript 编排 API](docs/workflows/dsl-guide.md)
+
+| 当你需要…… | 使用 |
+| --- | --- |
+| 先安全调研、人工改完方案再批准动手 | 计划模式（`Ctrl+.` / `/plan`） |
+| 把单个边界清晰的子任务交给独立助手 | `subagent`（[工作流手册](docs/plugins/workflow.md)） |
+| 多成员动态分工、互相审查与往返修改 | Swarm（`/skill:swarm`） |
+| 固化可重复流水线、测试门禁与断点续跑 | JavaScript 工作流（`helmx workflows run`） |
+| 按定时计划或外部 HTTP 事件自动触发 | Cron 与 Webhook（[触发器手册](docs/plugins/triggers.md)） |
+
+## 免入站 SSH 的跨机器执行
+
+在 Linux、macOS 或 Windows 机器上安装 `@helmx/node`，并用 Hub 签发的一次性令牌（`helmx nodes issue <nodeId>`）接入：
+
+```bash
+npm install -g @helmx/node
+helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<secret>'
 ```
 
-当前会话负责分工。成员可以在共享看板上直接交接，你也能从右侧工作台点开成员会话，看它查了什么、为什么这么判断。实际写代码时，可以让开发成员各用一个 Git worktree。审查成员发现问题后，把意见发给负责修改的人即可。 [Swarm 实战](docs/getting-started/orchestration-guide.md)
+节点主动出站连接 Hub，远端机器无需开放入站 SSH。可将会话或角色绑定到任意节点，通过持久「端口映射」规则或 `helmx nodes forward` 访问远端服务；节点默认跟随 Hub 版本自动升级，具备稳定在线等待与有界重试（支持 `helmx nodes retry-upgrade <nodeId>` 手动触发）。[安装与节点配置](docs/getting-started/installation.md) · [跨机器节点与运维](docs/guides/remote-nodes-and-ops.md)
 
-## 把任务交给另一台机器
+## 角色、技能与长期记忆
 
-在 Windows、macOS 或 Linux 上装 `@helmx/node`，让它主动连接 Hub。远端机器只需能出站访问 Hub，无需开放入站 SSH。给会话选好节点和工作目录，读文件、改代码和跑命令就会在那台机器上进行。想直接访问节点里启动的网页或数据库，在「端口映射」页建一条持久规则，或者用一次 `helmx nodes forward` 转发到命令结束。 [节点接入](docs/getting-started/installation.md#接入远端节点) · [端口映射](docs/plugins/port-forward.md) · [EnvFabric 参考](docs/architecture/envfabric.md)
+- **智能体角色（Profile）**：为常用工作区固化系统提示词（`SYSTEM.md`）、默认节点与目录、绑定模型/档位、可用技能白名单、引导词和工作目录护栏。
+- **跨节点技能发现与 `@` 点名**：自动聚合 Hub（`~/.helmx/skills`）、机器共享目录（`~/.agents/skills`）与节点工作区（`<cwd>/.helmx/skills`）技能，配合 `builtin:mentions` 支持跨角色 `@` 协作。
+- **每角色独立记忆与 Dream 整理**：按 Profile 维护 `MEMORY.md`，既可显式通过 `update_memory` 记住或遗忘，也由每日低峰期的 **Dream** 任务自动脱敏提炼与收敛。
 
-## 把经常跑的步骤存成工作流
+[角色、技能与长期记忆](docs/guides/profiles-skills-memory.md)
 
-流程固定后，可以用 JavaScript 写下来。比如让两个助手分别检查一处改动，再汇总审查结果。写代码的步骤可以在成员自己的工作树里跑测试，测试通过才算该步成功。失败后续跑时，引擎会复用仍与运行记录匹配的已完成步骤。 [第一个工作流](docs/getting-started/first-workflow.md) · [恢复规则](docs/workflows/journaling-recovery.md)
+## 交互卡片、全栈微应用、触发器与聊天渠道
 
-## 不打断助手，也能看它做到哪了
+- **对话卡片与全栈微应用**：助手可在回复中输出 ` ```ui ` 安全声明式交互卡片（21 种原语）与 `Mermaid` 图表；结合自包含的 `plugin-dev` 技能，可开发带后端路由、工作台或独立页面的全栈微应用，并在「扩展插件中心」统一管理 16 个模块化内置插件与外部插件包。
+- **定时任务与 Webhook**：支持按 Cron 计划或防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`）在隔离或专属自动化会话中触发执行。
+- **外部聊天渠道（`ctx.humanChannel`）**：可将微信、飞书、Telegram、Discord 等插件接入为「人类交互渠道」，消息以人类身份进入会话并标出来源，直接在聊天软件里使用 `/new`、`/clear`、`/compact`、`/retry`、`/stop`、`/fork` 与问答回复。
 
-助手干活时，步骤清单显示在输入框上方，全部做完自动收起，有失败项就留着。右侧「改动」面板列出会话工作区或其受管工作树里的 Git 改动，点文件原地看 diff。两处都是只读视图，看不会打断它。 [步骤清单](docs/plugins/steps.md) · [改动检视](docs/plugins/changes.md)
+[聊天渠道与微应用](docs/guides/channels-and-apps.md) · [Cron 与 Webhook](docs/plugins/triggers.md) · [插件开发实战](docs/plugins/plugin-development.md)
 
-## 只换一轮模型
+## 五端契约一致与安全边界
 
-打开模型选择器，选「仅本轮」，用另一个模型发一条消息，回合结束自动换回来。把模型和思考强度存成档位，角色和全局默认按名字引用它，改了档位会一起跟着变。 [模型档位](docs/plugins/tiers.md)
+通过 `ctx.action` 声明的能力会自动映射到 HTTP 接口、`helmx` CLI 子命令（`--json`、`--current`、`helmx conversations get --view compact`）、智能体 `run_action`（支持 `discover: true` 与 `describe: true`）、工作流与 Web 界面（可在「扩展插件中心」查看内核能力目录）。
 
-## 文档
+Helmx 采用单管理员账户。插件与 shell 命令均以执行进程的系统权限运行；`SecretStash` 确保已登记凭据与受管令牌不落库、不进模型上下文与 SSE 流，内核归属权守卫禁止自动化与未授权插件篡改人类会话。项目处于快速演进期，接口与数据格式可能随版本调整。
 
-- 定时跑任务或接收外部事件，见 [Cron 与 Webhook](docs/plugins/triggers.md)。
-- 想把经常做的事做成浏览器里能直接打开的工具（在插件中心按应用视图筛选与打开），见 [插件开发](docs/plugins/plugin-development.md)。
-- 从 [文档目录](docs/README.md) 进入 [CLI 手册](docs/cli/reference.md)、[架构说明](docs/architecture/overview.md) 和各插件手册。详细指南为中文。
-
-Helmx 采用单管理员账户。插件和 shell 命令以执行它们的进程权限运行。项目仍在开发，接口和数据格式可能随版本变化。 [部署与凭据](docs/getting-started/installation.md) · [插件权限](docs/plugins/overview.md)
-
-[参与开发](AGENTS.md) · [MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+- [文档目录](docs/README.md) · [快速上手](docs/getting-started/index.md) · [CLI 命令参考](docs/cli/reference.md) · [架构总览](docs/architecture/overview.md)
+- [参与开发](AGENTS.md) · [MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

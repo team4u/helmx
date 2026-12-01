@@ -1,61 +1,129 @@
-# 受管工作树插件
+# 受管工作树插件（`builtin:worktree`）
 
-`builtin:worktree` 默认启用。子代理需要独立改代码时，请求 `isolation: 'worktree'`，本插件在 `agent_spawn` 管道上分配隔离树、登记租约，结束后安全清理。上层编排（Workflow 的 `subagent`、Swarm 的派工）对此透明，两个插件之间零静态依赖。 [Worktree 生命周期与清理规则](../workflows/worktree-and-gate.md)
+`builtin:worktree` 为需要独立改代码的子代理与协同成员提供跨节点受管 Git Worktree 分配、持久化租约与持有锁、轻量两段式只读检视，以及带六道安全门禁的清理机制。
 
-## 分配与持有
+## 为什么好用 / 适用场景
 
-- **分配**：`agent_spawn` around 钩子（priority 200）包裹整个派生。按 `resolveSpawnTarget`（支持动态 `request.nodeId` 覆盖）在目标节点从主仓切出 `helmx/spawn-*` 分支再改写 `cwd`；续接已有隔离子会话（`resume`）不支持传 `nodeId`（`400 validation_error`）。目录建在目标节点主工作树同级 `.helmx-worktrees/` 下，不嵌套；远端真实路径以 execution metadata / `worktreeId` 为准。
-- **租约**：`git worktree add` 执行前先持久登记占位。进程崩溃后无法证明执行已停止时，清理显式拒绝（`worktree_execution_unknown`），交人工确认。
-- **持有锁（hold）**：跨插件长占用（如 Swarm 协作期）通过 `acquire_worktree`（支持可选 `requestNodeId` 动态指定目标节点） / `release_worktree_hold` 两个内部动作加 `ManagedWorktreeHold` 持久保护。这两个动作不进模型 `<available_actions>` 目录，仅供插件间互调。
-- **上下文注入（单轨 `before_turn`）**：`<worktree_context>` 的坐标（`worktreeId` / `path` / `branch` / `baseCommit` / `baseBranch` / `dirtySource`）与「结束回合前 `git add` + `git commit`」提醒由 `worktree-context.ts` 统一渲染，并在 `before_turn` 钩子以 `builtin:worktree.context` 系统段落单轨注入给所有活跃工作树会话（无论由 `agent_spawn`、`acquire_worktree` 还是 `(nodeId, cwd)` 位置匹配识别）；工作树被清理或租约移除后自动停止注入，消除双轨冗余与清理后残余提示。
-- **执行描述**：派生结果把 worktree 描述写入 execution meta 的 `builtin:worktree` 命名空间，编排脚本可据此续接、合入或清理。
+- **并发改代码互不踩踏**：多个子代理或 Swarm 写手同时修改同一仓库的不同模块时，各自获得独立的 `.helmx-worktrees/<repo>-<shortId>` 目录与 `helmx/spawn-<shortId>` 分支，彻底避开工作区冲突与 `.git/index.lock` 争用。
+- **不丢未合入代码、不误删人类目录**：清理前强制经过仓库级串行锁、主工作树/软链校验、未提交与未合入检查、以及 Linux `/proc` 进程占用扫描，绝不靠裸 `rm -rf` 或盲目 `git worktree remove` 赌运气。
+- **崩溃可追溯、恢复不竞态**：`git worktree add` 之前先写入持久化租约，异常重启后若无法确认子执行已停止则拒绝盲删，恢复期间清理动作会等待锁释放，不会边恢复边误删。
 
-## 工具与动作
+## 快速上手
 
-- **`cleanup_worktree` 工具**：清理受管隔离 Git Worktree。子代理可在任务收尾时自行清理；错误分支绝不伪造 metadata。
+### 在编排中启用隔离
 
-| 动作 | CLI | 说明 |
-| :--- | :--- | :--- |
-| `cleanup_worktree` | `helmx worktrees cleanup` | 清理（选择器 `--worktree-id` / `--conversation-id` / `--path [--node-id]` 三选一互斥，`--delete-branch` / `--merged-into` / `--force` / `--allow-unverified-usage`） |
-| `list_worktrees` | `helmx worktrees list` | 全部登记（含已清理记录的元数据） |
-| `inspect_worktree` | `helmx worktrees inspect <worktreeId>` | 只读结构化检视：登记元数据 + 目标节点两段式 git 探测（文件清单/增删统计/提交列表/未合入数，不跑全量 diff） |
-| `inspect_worktree_file` | `helmx worktrees file <worktreeId> --file-path <path>` | 单文件按需结构化 diff 或未跟踪文件有界安全预览（超限/二进制/特殊文件诚实标示） |
+只需要在派生子代理或 Swarm 成员时声明 `isolation: 'worktree'`（上层插件对本插件零静态依赖）：
 
-`cleanup_worktree` 动作对会话目标有显式冲突校验：输入 `conversationId` 与调用上下文同时存在且不一致时显式 `400 validation_error`。无任何显式选择器时以当前会话为选择器。
+- **单子代理**：`subagent({ prompt: "修复导出模块并跑单测", isolation: "worktree" })`
+- **工作流 DSL**：`await agent("重构模块", { isolation: "worktree", gate: "pnpm test" })`
+- **Swarm 成员**：`swarm_dispatch_worker({ ..., isolation: "worktree", access: "readwrite" })`
 
-### 受管技能 `worktree`
+进入受管工作树会话后，`before_turn` 会自动注入 `<worktree_context>`，告知当前 `worktreeId`、`path`、`branch`、`baseCommit` 及源工作区是否脏，并提醒回合结束前执行 `git add` 与 `git commit`。
 
-插件服务启动时经 `ctx.host.skills.ensureSkill` 自举受管技能 `worktree`（`managedByPlugin: builtin:worktree`），供模型在涉及 `isolation: 'worktree'` 或排查/清理受管工作树时按需加载，覆盖目录与分支规则、铁律（严禁裸 `rm -rf` 或 `git worktree remove`）、`list_worktrees` / `inspect_worktree` / `cleanup_worktree` 选择器与安全防线。
+### CLI 速用示例
 
-## 前端贡献
+```bash
+# 1. 列出全部受管工作树登记（含已清理记录与持久 hold 状态）
+helmx worktrees list --json
 
-本插件为纯后端机制插件，不贡献前端界面或清理按钮；受管工作树的创建、合入与清理均由智能体工具或 `helmx worktrees` CLI 完成。
+# 2. 两段式只读检视（CLI 需传 <worktreeId> 位置参数或 --worktree-id；按 conversationId/path 查请改用 --input）：
+helmx worktrees inspect local:/repo/.helmx-worktrees/repo-ab12cd34 --json
+helmx worktrees file local:/repo/.helmx-worktrees/repo-ab12cd34 --file-path src/app.ts --json
+#    按会话 ID 查询时使用完整 --input JSON（--input 与其它属性标志、位置参数互斥）：
+helmx worktrees inspect --input '{"conversationId":42}' --json
+helmx worktrees file --input '{"conversationId":42,"filePath":"src/app.ts"}' --json
 
-改动检视界面（全屏/分屏只读检视台与快捷入口）由独立的 [`builtin:changes`](changes.md) 插件提供，与本插件零静态依赖。
+# 3. 合入到目标分支后安全清理工作树并一并删除 helmx/spawn-* 分支
+helmx worktrees cleanup --conversation-id 42 --merged-into main --delete-branch
 
-## 停用语义
+# 4. 非 Linux 节点（如 macOS/Windows）遇到 501 worktree_usage_unverifiable 时，
+#    人工确认无终端或进程占用目录后再显式传 --allow-unverified-usage 清理：
+helmx worktrees cleanup --worktree-id mac-node:/repo/.helmx-worktrees/repo-ab12cd34 --delete-branch --allow-unverified-usage
+```
 
-- 停用后 `cleanup_worktree` 工具、`worktrees` CLI 与受管技能 `worktree` 即时消失，不留幻影提示词或失效动作；`builtin:changes` 对普通会话工作区的差异检视不受影响。
-- 仍有活跃 `ManagedWorktreeHold` 时停用被拒（`409 plugin_in_use`）；`--force` 可越过，磁盘登记保留。
-- 停用期间工作树登记与租约不清除，重新启用后 cleanup 仍可定位。此时请求 `isolation: 'worktree'` 在内核边界显式失败（`unsupported_runtime`），不静默降级；非隔离的 `subagent` 派生不受影响。
+> [!CAUTION]
+> 严禁对受管工作树目录手工执行 `rm -rf` 或直接运行 `git worktree remove`。绕过插件清理会留下孤儿登记/租约（触发 `409 worktree_missing`），并跳过进程占用与未合入提交保护；始终使用 `cleanup_worktree` 工具或 `helmx worktrees cleanup`。
 
-## 数据与恢复
+## 核心能力与工作机制
 
-登记表、租约表与 agentId 绑定按条目独立存于插件私有 KV（`ctx.kv('worktrees')`、`ctx.kv('leases')`、`ctx.kv('agent-bindings')`，落库 `state.sqlite` 的 `helmx_plugin_kv` 表），避免整表序列化与单文档上限，停用期间不清除。会话删除时裁剪对应绑定与已移除记录，活跃记录与租约保留。Hub 重启后在统一 `service.reconcile()` 阶段（`reconcileAfter: ['builtin:workflow']`）回收可证明已停止的原生崩溃租约——确保遗留子会话先收敛空闲，再扫描租约，避免误判在途执行。
+### 1. 分配、`agent_spawn` 钩子与上下文注入
 
-## 源码与测试入口
+- **分配与路径规范**：在 `agent_spawn` around 钩子（`priority: 200`，位于 `builtin:workflow` 深度守卫 `300` 之内）拦截 `isolation: 'worktree'`、续接与重挂请求。分配时先经 `resolveSpawnTarget` 解析目标节点（支持显式 `nodeId` 覆盖）与源目录，通过单次 `git rev-parse` 与 `git worktree list --porcelain -z` 定位真正主仓（即使源目录本身已是某个 worktree，也不会嵌套创建），拒绝裸仓库与非常规布局（`400 worktree_unsupported_layout` / `not_a_git_repo`）。隔离树建在主工作树同级 `.helmx-worktrees/<repo>-<shortId>`，分支为 `helmx/spawn-<shortId>`（基于锁定瞬间 `baseCommit` 创建，并记录 `baseBranch`、`parentWorktreeId`、`dirtySource`）。
+- **续接与重挂边界**：已绑定工作树的子会话在 `resume` / `reattach` 时严格沿用原节点与原工作树路径——传 `nodeId` 报 `400 validation_error`，改写 `cwd` 或未隔离会话试图中途切隔离报 `409 resume_cwd_conflict`，目录已清理报 `409 worktree_missing`。
+- **单轨 `<worktree_context>` 注入**：`before_turn` 钩子按 `conversationId` 或 `(nodeId, cwd)` 匹配活跃记录并注入 `builtin:worktree.context` 系统段落；清理后自动撤除（`cleanup_worktree` 工具自身保持静态注册，不随活跃数剥离，避免触发模型前缀缓存抖动）。
+
+### 2. 仓库级串行锁与工作树锁（并发与恢复同步）
+
+- **仓库级串行锁（`withRepoLock`）**：以 `${nodeId}\0${canonicalCommonDir}` 为键维护进程内串行队列，保护 `git worktree add` 与 `cleanup`（移除工作树、删分支、`git worktree prune`），杜绝同一仓库并发操作抢占 `.git/config.lock`。
+- **工作树级串行锁（`withWorktreeLock`）**：按 `worktreeId` 串行化 `cleanupWorktree`、`resumeWithWorktree` 与 `reattachWithWorktree`（固定加锁顺序：先 `worktreeLock` 再 `repoLock`）。当恢复验证持锁校验目录或重挂租约时，`cleanup_worktree` 会阻塞等待；当清理持锁移除目录后，并发进来的 `resume` / `reattach` 等待完读取最新 `status === 'removed'` 后确定性拒绝。
+
+### 3. 持久化租约、持有锁（`hold`）与重启恢复
+
+- **占位先于副作用**：执行 `git worktree add` 前先经 `openPendingLease` 在 `ctx.kv('leases')` 持久化写入 `phase: 'pending'` 租约，并同步登记内存 `liveLeaseTokens`；执行启动后更新为 `phase: 'running'`。执行成功、未启动即失败或宿主确认子会话已停止时才释放本次租约。
+- **失败闭环（`worktree_execution_unknown`）**：进程崩溃或未正常收敛导致残留租约且无法证明对应子执行已停止时，清理前 `assertNoUnknownExecution` 会显式拒绝 `409 worktree_execution_unknown` 交由人工核实。
+- **重启对账（`reconcileAfter: ['builtin:workflow']`）**：Hub 重启后在统一 `reconcile()` 阶段先等 `builtin:workflow` 完成恢复重挂与遗留子会话收敛，再由 `reconcileStoppedNativeLeases()` 清理确认已停止的原生崩溃租约（跳过 `liveLeaseTokens` 保护中的活跃挂起/重挂租约与外部执行租约）。
+- **跨插件持有锁（`ManagedWorktreeHold`）**：如 [`builtin:swarm`](swarm.md) 在协同期间通过内部动作 `acquire_worktree` / `release_worktree_hold` 挂载持久持有锁（归属取自宿主盖章的 `callerPluginId`），防止协同尚未结单时工作树被意外清理。
+
+### 4. 六道清理安全检查与进程占用扫描
+
+```mermaid
+flowchart TD
+    Start["cleanup_worktree 请求 (withWorktreeLock)"] --> C1["1. 占用与持有锁检查 (hold / 在跑会话 / 租约)"]
+    C1 --> C2["2. 前缀检查 (helmx/spawn-) & 目录存在检查"]
+    C2 --> Lock["进入 withRepoLock"]
+    Lock --> C3["3. 权威登记、主根保护、realpath 防软链、locked/branch/HEAD 校验"]
+    C3 --> C4["4. 脏工作区与未合入提交检查 (可被 force 放行)"]
+    C4 --> C5["5. 目标节点进程占用扫描 (Linux /proc | 非 Linux 需 allowUnverifiedUsage)"]
+    C5 --> C6["6. git worktree remove + 可选 deleteBranch"]
+```
+
+六道检查分工明确，其中除第 4 项外 **`force: true` 均不可绕过**：
+
+| 阶段 | 检查内容 | 失败错误码 | `force` / 例外机制 |
+| :--- | :--- | :--- | :--- |
+| 1. 占用与持有锁 | 其他插件 `hold`（或交叉路径 hold）、关联子会话 `working`/`blocked`、在途 spawn 或租约 | `409 worktree_in_use` | 不可越过（同一插件只能放行自身持有的记录） |
+| 2. 权威与主根 | 分支须带 `helmx/spawn-`；目录缺失（非 `force`）；未在 `git worktree list`；指向主仓；realpath 软链跳转；`prunable` / 分支改签 / HEAD 不可读 | `400 validation_error` / `409 worktree_missing` / `worktree_owner_mismatch` | 目录确认缺失时传 `force: true` 二次复核后执行 `git worktree prune` 并标 `removedReason: 'directory_missing_forced'` |
+| 3. Git 锁状态 | 已被 `git worktree lock` 锁定 | `409 worktree_locked` | 不可越过（须先解锁） |
+| 4. 脏工作区与未合入 | 含未提交修改、未跟踪文件，或相对参考提交（`mergedInto` > `baseBranch` > 主仓 `HEAD`）存在未合入提交 | `409 worktree_dirty` | **`force: true` 可越过**（放弃未合入内容） |
+| 5. 进程占用扫描 | 目标节点上仍有进程以其为 cwd 或打开其中文件句柄（Linux `/proc` 不完整且 0 命中时短退避复查至多 2 次） | `409 worktree_process_in_use` / `501 worktree_usage_unverifiable` / `502 worktree_process_check_failed` | 仅非 Linux 平台报 `path_usage_not_supported` -> `worktree_usage_unverifiable` 时，人工确认无占用后可传 **`allowUnverifiedUsage: true`** 放行并留痕 `unverifiedUsage: true`；Linux 上绝不跳过扫描 |
+| 6. 移除与删分支 | `git worktree remove` 与可选 `deleteBranch` | `502 worktree_remove_failed` / `502 branch_delete_failed` | 若目录已删但删分支失败，状态先固化为 `removed`（`branchDeleted: false`），可安全重试 `cleanup` 传 `deleteBranch: true` |
+
+## 动作、工具与 CLI 速查
+
+| 动作 ID | 可见性 / 工具 | CLI 命令 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `cleanup_worktree` | `public` / 模型工具 `cleanup_worktree` | `helmx worktrees cleanup` | 安全清理受管工作树；支持 `--delete-branch`、`--merged-into <ref>`、`--force`、`--allow-unverified-usage` |
+| `list_worktrees` | `public` / `exposeToPrompt: false` (`idempotent: true`) | `helmx worktrees list` | 列出全部受管工作树登记（含已清理记录与 `hold` 信息） |
+| `inspect_worktree` | `public` / `exposeToPrompt: false` (`idempotent: true`) | `helmx worktrees inspect <worktreeId>` | 只读元数据 + 两段式 Git 摘要（`scope: all \| committed \| uncommitted`、`commit`） |
+| `inspect_worktree_file` | `public` / `exposeToPrompt: false` (`idempotent: true`) | `helmx worktrees file <worktreeId> --file-path <path>` | 单文件结构化 Diff 或未跟踪文件有界安全预览（`contextLines` `0..20`） |
+| `acquire_worktree` | `internal` | — | 仅供插件经 `ctx.host.invokeAction` 分配工作树并原子挂载 `ManagedWorktreeHold` |
+| `release_worktree_hold` | `internal` | — | 仅供插件经 `ctx.host.invokeAction` 释放自身 `pluginId + holdId` 持有锁（不匹配报 `409 worktree_hold_mismatch`） |
+
+**选择器互斥约束**：`cleanup_worktree`、`inspect_worktree` 与 `inspect_worktree_file` 接受 `worktreeId`（`<nodeId>:<path>`）、`conversationId` 或 `path` 三选一互斥；`nodeId` 仅可配合 `path` 用于跨节点同名路径消歧。其中 `inspect_worktree` 与 `inspect_worktree_file` 在 CLI 中声明了必填位置参数 `<worktreeId>`，直接传 `--conversation-id` 或 `--path` 而不传 `<worktreeId>` / `--worktree-id` 会触发 `missing_positional`；按 `conversationId` 或 `path` 经 CLI 查询须改传完整 `--input` JSON（如 `--input '{"conversationId":42}'` 或 `--input '{"conversationId":42,"filePath":"src/app.ts"}'`，且 `--input` 与其它属性标志、位置参数互斥）。`cleanup_worktree` 无必填位置参数，省略全部选择器时默认使用当前会话（`--current`）；传 `conversationId` 与调用上下文冲突时报 `400 validation_error`。
+
+## 配置、数据边界与停用语义
+
+- **纯后端机制插件**：无插件配置项，也不注册任何前端界面；桌面端只读改动检视由独立的 [`builtin:changes`](changes.md) 提供。
+- **按条目独立 KV 存储**：登记表、租约表与 `agentId` 绑定分别写入 `ctx.kv('worktrees')`、`ctx.kv('leases')` 与 `ctx.kv('agent-bindings')`（`state.sqlite` `helmx_plugin_kv`，Key 超 256 字符或含控制字符时单射编码为 `sha256:<hex>`），避免整表写入与 2 MiB 文档上限；持久化前经 `assertMetadataSecretFree` 阻断已登记机密写入坐标（`worktree_metadata_secret`）。
+- **会话删除裁剪**：`conversation.deleted` 事件触发 `pruneConversation`，清除相关 `agent-bindings` 及无租约、无 hold 的已清理（`removed`）历史登记（活跃记录与租约保留）。
+- **停用语义**：
+  - 停用后 `cleanup_worktree` 工具、`helmx worktrees` CLI 与受管技能 `worktree` 即时消失，不留幻影提示词；[`builtin:changes`](changes.md) 对普通工作区的检视不受影响；
+  - 存在活跃 `ManagedWorktreeHold` 时停用报 `409 plugin_in_use`（`--force` 可绕过，磁盘登记保留）；
+  - 停用期间 KV 中的登记与租约不清除，重新启用后仍可定位清理；停用期间新的 `isolation: 'worktree'` 请求会在内核边界显式返回 `unsupported_runtime`（不静默降级），非隔离派生照常运行。
+
+## 源码与测试入口 + 相关文档
 
 | 内容 | 位置 |
 | :--- | :--- |
-| 插件入口（组装与 KV 声明） | `packages/plugins/src/worktree.ts` |
-| 受管技能资产 | `packages/plugins/src/worktree/skill/SKILL.md` |
-| 隔离 / 分配 / 清理 / 检视 / 动作 / 工具 | `packages/plugins/src/worktree/`（`isolation*.ts`、`worktree*.ts`、`actions.ts`、`tools.ts`） |
-| 共享契约（meta 命名空间与执行描述） | `packages/plugins/src/contracts.ts` |
-| 主要测试 | `packages/plugins/test/native-worktree.test.ts`、`worktree-process-usage.test.ts`、`contracts.test.ts`、`packages/hub/test/worktree-inspect.integration.test.ts`、`worktree-runtime.integration.test.ts` |
+| 插件入口与服务/Hook 装配 | [`packages/plugins/src/worktree.ts`](../../packages/plugins/src/worktree.ts) |
+| 受管技能资产 | [`packages/plugins/src/worktree/skill/SKILL.md`](../../packages/plugins/src/worktree/skill/SKILL.md) |
+| 分配、隔离、锁、清理、检视与动作实现 | `packages/plugins/src/worktree/`（`worktree.ts`、`worktree-store.ts`、`worktree-cleanup.ts`、`worktree-inspect.ts`、`worktree-git.ts`、`worktree-context.ts`、`isolation.ts`、`isolation-spawn.ts`、`actions.ts`） |
+| 共享只读 Git 探测引擎 | `packages/plugins/src/git-diff/` |
+| 单测与集成测试 | [`packages/plugins/test/native-worktree-allocation.test.ts`](../../packages/plugins/test/native-worktree-allocation.test.ts)、[`packages/plugins/test/native-worktree-cleanup.test.ts`](../../packages/plugins/test/native-worktree-cleanup.test.ts)、[`packages/plugins/test/native-worktree-isolation.test.ts`](../../packages/plugins/test/native-worktree-isolation.test.ts)、[`packages/plugins/test/worktree-process-usage.test.ts`](../../packages/plugins/test/worktree-process-usage.test.ts)、[`packages/plugins/test/contracts.test.ts`](../../packages/plugins/test/contracts.test.ts)、[`packages/hub/test/worktree-inspect.integration.test.ts`](../../packages/hub/test/worktree-inspect.integration.test.ts)、[`packages/hub/test/worktree-runtime.integration.test.ts`](../../packages/hub/test/worktree-runtime.integration.test.ts) |
 
-## 相关文档
-
-- [Git Worktree 与代码门禁](../workflows/worktree-and-gate.md)：分配时序、durable 租约、六道清理安全检查与进程占用探测
-- [工作流与子代理编排](workflow.md)：`isolation: 'worktree'` 的请求方与 `gate` 验收
-- [Swarm 对等协同](swarm.md)：跨插件持有锁的主要使用方
-- [CLI 命令参考](../cli/reference.md)：`helmx worktrees` 命令族
+相关文档：
+- [Git Worktree 与代码门禁](../workflows/worktree-and-gate.md)
+- [工作流与子代理编排插件（`builtin:workflow`）](workflow.md)
+- [Swarm 对等协同插件（`builtin:swarm`）](swarm.md)
+- [通用改动检视插件（`builtin:changes`）](changes.md)
+- [CLI 命令参考](../cli/reference.md)

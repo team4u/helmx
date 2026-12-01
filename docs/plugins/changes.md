@@ -1,44 +1,106 @@
 # 通用改动检视插件（`builtin:changes`）
 
-`builtin:changes` 默认启用，提供**跨普通会话工作区与受管工作树**的统一只读 Git 差异检视体验，与 `builtin:worktree`、`builtin:workflow`、`builtin:swarm` 保持零静态依赖。
+`builtin:changes` 在会话右侧工作台与独立分屏中提供跨普通工作区和受管工作树的统一只读 Git 彩色 Diff 检视，与 `builtin:worktree`、`builtin:workflow`、`builtin:swarm` 保持零静态依赖。
 
-## 当前状态
+## 为什么好用 / 适用场景
 
-默认启用、可按需停用。停用后工作台「改动」面板、分屏检视台、向 `builtin:workflow` / `builtin:swarm` 贡献的工作树入口、`helmx changes` 命令与 Omnibox 深链即时消失；面板全部只读，不承担合入、审阅或工作树清理等写操作。
+- **不用离开对话即可核对全部代码改动**：无论是助理在本地或远端节点主工作区做的修改，还是子代理与 Swarm 成员在隔离工作树分支里提交的改动，点开工作台「改动」页签就能按文件展开看彩色 Diff，左侧对话和输入全程保持可用。
+- **对大仓库和大文件友好**：采用「轻量概览 + 按需单文件」两段式探测，跳过整仓全量 `git diff` 避免触发 1 MiB 输出限制；二进制文件、超大补丁、指向仓库外的软链均给出明确诊断与复核命令，不会拖卡浏览器。
+- **纯只读边界**：只负责检视文件列表、提交与差异，不混入合入、提交或删除工作树等写操作。
 
-## 核心能力与视图形态
+## 快速上手
 
-1. **两段式只读探测（彻底避免全量 `git diff` 超出 1 MiB 输出上限）**：
-   - 先拉取轻量结构化概览（`status --porcelain=v2 --branch -z` + `--numstat -z` + `--name-status -z` + 有界 `git log`）；
-   - 选中或展开单文件后按需拉取单文件差异（已跟踪文件先经 `--numstat` 预检行数/二进制，超限或超大补丁显式返回 `too_large` / `binary`，未跟踪文件走 TOCTOU 安全的有界读取返回预览或 `special_file`）。
-2. **会话工作台面板（`workbenchPanel: changes`——默认零跳转主路径）**：
-   - **极简单行顶栏**：左侧范围分段切换（工作区 `未提交 / [未推送] / 提交`；受管工作树 `全部 / 已提交 / 未提交`），右侧仅保留 `刷新` 与唯一 `分屏检视` 图标按钮（点击分屏检视时先收起工作台抽屉再打开右分屏，避免抽屉遮罩覆盖分屏）；
-   - **本会话作用域合并**：仅当当前会话存在活跃受管工作树（或经 `params.wt` 指定）时展示目标切换下拉框（严格限于当前工作区与本会话活跃工作树），无工作树时不展示任何目标选择框；
-   - **原地手风琴展开单文件 Diff**：点击文件行直接在下方展开单列吸顶行号彩色 Diff（支持自动换行切换、复制路径、350 行折叠与按需重新拉取），左侧对话与输入全程可用，回合 settle 后自动清缓存并刷新。
-3. **按需分屏 / 全屏检视台（`screen:builtin:changes/inspector`）**：
-   - 面向大改动多文件审阅，通过工作台右上角 `分屏检视` 或深链按需进入（不注册全局侧栏 `sidebarItem`，不展示跨会话全局下拉框，仅限定在当前目标会话及其活跃工作树内切换）；
-   - `< 8` 个文件时自动隐藏搜索框；宽容器（`> 680px`）左右分栏独立滚动，窄容器（`@container (max-width: 680px)`）以 URL `sp.file` 驱动列表/单文件切换（单文件默认直达 diff、顶部 `< i/n >` 快速翻页、单列吸顶行号、默认横向滚动 + `wrap-text` 换行开关、移动端侧滑返回回到文件列表），不承担任何会话输入、审阅合入或工作树清理写操作。
-4. **跨插件只读 UI 插槽**：向 `builtin:workflow` 贡献 `worktree-inspect` / `worktree-trace-inspect`，向 `builtin:swarm` 贡献 `worktree-actions`（成员行、保留分支行与看板快照行）。在会话上下文中点击统一调用 `ctx.openWorkbench('plugin:builtin:changes/changes', { wt })` 直接切至工作台「改动」页签并选中该工作树（无会话上下文时回退打开分屏检视），停用本插件时所有入口即时无痕消失。
+### Web 入口
 
-## 动作与 CLI（`exposeToPrompt: false`，全部只读幂等）
+1. **右侧工作台「改动」面板（主路径）**：在带 Git 工作目录的会话右侧展开工作台并切到「改动」（`workbenchPanel: changes`），直接点选文件行在行内展开彩色 Diff；当会话存在活跃受管工作树时，顶部自动出现下拉框可在「当前工作区」与各工作树分支间切换。
+2. **工作流 / Swarm 直达入口**：在「工作流与子代理」面板、子代理轨迹行或「Swarm 协同编组」面板中，点击工作树旁的「查看改动」/ Diff 图标，可直接跳转到工作台「改动」页签并自动选中对应工作树。
+3. **分屏 / 全屏检视台**：点击工作台右上角「分屏检视」图标按钮（会自动收起抽屉再开分屏，避免遮挡），或经 `⌘K` Omnibox 搜索「改动」进入 `screen:builtin:changes/inspector`。
 
-| 动作 | CLI | 说明 |
-| :--- | :--- | :--- |
-| `inspect_workspace` | `helmx changes inspect` | 按 `conversationId`（或 `--current`）解析权威 `(nodeId, cwd)`，返回非 Git 判定或结构化文件/提交概览 |
-| `inspect_workspace_file` | `helmx changes file` | 单文件按需差异或未跟踪文件有界预览（严格校验仓内相对路径，拒绝穿越与任意绝对路径） |
+### CLI 速用示例
 
-## 源码与测试入口
+```bash
+# 查看当前会话工作区的未提交改动概览
+helmx changes inspect --current --json
+
+# 查看尚未推送到上游分支的提交与文件统计
+helmx changes inspect --current --scope unpushed --json
+
+# 按需读取单个文件的彩色 Diff 上下文（或未跟踪新文件有界预览）
+helmx changes file --current --file-path packages/plugins/src/changes.ts --context-lines 3 --json
+```
+
+## 核心能力与工作机制
+
+### 1. 会话工作台面板（`ChangesWorkbenchPanel`）
+
+- **范围分段与目标切换**：
+  - 顶栏左侧切换对比范围：**普通工作区**支持 `未提交`（`working`）/ `未推送`（`unpushed`）/ `提交`（`commit`；选中后出现提交选择器；若通过参数传入 `since` + `base` 则支持相对基线提交对比）；**受管工作树**支持 `全部`（`all`）/ `已提交`（`committed`）/ `未提交`（`uncommitted`）。
+  - 顶栏右侧提供「刷新」与「分屏检视」按钮；仅当 `builtin:worktree` 启用且本会话关联有活跃受管工作树（或经 `params.wt` 指定）时，展示仅限当前会话作用域的目标切换下拉框。
+- **行内手风琴彩色 Diff**：
+  - 点击任意文件行原地展开单列吸顶行号彩色 Diff（支持增删行的词级局部高亮 `computeWordDiffSegments`、顶部切换横向滚动或 `wrap-text` 自动换行、一键复制路径、超过 `350` 行自动折叠）；
+  - 当工作台列表超过 `100` 个文件或结果截断时给出提示，引导点「分屏检视」看完整清单；左侧会话回合一旦 settle，工作台会自动清理缓存并刷新最新状态。
+
+### 2. 分屏 / 全屏检视台（`screen:builtin:changes/inspector`）
+
+- **专注多文件审阅**：支持 URL 参数 `?wt=<worktreeId>`、`?conv=<conversationId>`、`?scope=<scope>`、`?commit=<sha>`、`?base=<sha>`、`?file=<path>` 驱动，不注册全局侧栏项，也不提供跨无关会话的全局目录。
+- **自适应双栏与窄屏交互**：
+  - 当文件数少于 `8` 个（`SEARCH_VISIBILITY_THRESHOLD = 8`）时自动隐藏搜索框；支持文件列表 `ArrowUp` / `ArrowDown` 键盘切换；
+  - 宽容器（`> 680px`）采用 `MasterDetail` 左右分栏独立滚动（左栏 `300px` 文件列表 + 右侧 Diff 视图）；
+  - 窄容器（`<= 680px`）按 URL `file` 参数驱动列表与单文件面板切换，仅单文件改动时直接打开 Diff，顶部提供 `< i/n >` 快速翻页与返回文件列表入口。
+
+### 3. 两段式只读 Git 探测与安全边界（`git-diff-probe.ts`）
+
+```mermaid
+flowchart LR
+    Q1["1. 概览探测 (probeGitSummary)"] -->|"git status/numstat/name-status -z + git log"| L1["文件统计 (上限 500) + 提交列表 (30/50)"]
+    L1 -->|"用户展开或选中单文件"| Q2["2. 单文件按需探测 (probeGitFileDiff)"]
+    Q2 -->|"--numstat 预检"| Kind{"类型与预算判定"}
+    Kind -->|"文本 <= 4000 行且 <= 256 KiB"| Diff["hunks 彩色 Diff (64 项 LRU 缓存)"]
+    Kind -->|"未跟踪普通文件"| Untracked["TOCTOU 安全有界预览"]
+    Kind -->|"超限 / 二进制 / 越界软链"| Safe["返回 too_large / binary / special_file + 复核命令"]
+```
+
+- **绝不跑全量 `git diff`**：第一阶段仅拉取 `-z` 元数据（单次最多返回 `500` 个文件，`MAX_SUMMARY_FILES = 500`，统计数字仍覆盖全部文件；工作区最多返回 `30` 条提交、工作树最多 `50` 条提交），非 Git 目录或裸仓库如实返回 `isGitRepo: false`（`not_a_git_repo` / `bare_repository`）。
+- **单文件预算与路径安全**：第二阶段先通过 `--numstat` 检查，超过 `4,000` 行或 `256 KiB` 显式返回 `too_large`（并附可直接复制在节点终端运行的 `git diff` / `git show` 命令），二进制返回 `binary`，已移除或无差异返回 `absent` / `unchanged`，符号链接指向仓库外或非常规文件返回 `special_file`（`symlink_outside_repo`）。前端维护最多 `64` 项 LRU 单文件缓存（`MAX_FILE_CACHE_ENTRIES = 64`）。
+- **权威坐标锁定**：`inspect_workspace` 与 `inspect_workspace_file` 从不接受客户端传入任意系统路径，始终以 `conversationId`（或 `--current`）在后端从 `ctx.host.getConversation` 读取权威 `(nodeId, cwd)`，文件参数严格校检为仓内相对 POSIX 路径。
+
+### 4. 跨插件只读插槽（零静态依赖）
+
+本插件向协同兄弟插件贡献三个纯只读 UI 插槽，全部统一调用 `ctx.openWorkbench('plugin:builtin:changes/changes', { wt })`（无会话上下文时回退打开分屏检视 `screen:builtin:changes/inspector?wt=...`）：
+
+- `builtin:workflow/worktree-inspect`（工作台任务详情条）
+- `builtin:workflow/worktree-trace-inspect`（时间线子代理轨迹行图标按钮）
+- `builtin:swarm/worktree-actions`（成员行、保留待合入分支行与看板 `worktreeSnapshot` 图标按钮）
+
+## 动作、工具与 CLI 速查
+
+本插件不向模型暴露任何直接工具（全部动作声明 `exposeToPrompt: false` 与 `idempotent: true`），在规划模式下也可经 `run_action` 安全调用：
+
+| 动作 ID | CLI 命令 | 核心参数 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `inspect_workspace` | `helmx changes inspect` | `conversationId?`（默认 `--current`）, `scope?` (`working \| unpushed \| commit \| since`), `commit?`, `baseCommit?`（`since` 时必填） | 解析会话权威 `(nodeId, cwd)` 返回 Git 状态、提交列表与变更文件统计 |
+| `inspect_workspace_file` | `helmx changes file` | `conversationId?`, `filePath`（必填，仓内相对路径）, `oldPath?`, `scope?`, `commit?`, `baseCommit?`, `contextLines?`（`0..20`，默认 `3`） | 返回单文件 `diff` / `untracked` / `binary` / `too_large` / `special_file` / `unchanged` / `absent` |
+
+注：受管工作树的只读摘要与单文件检视由 [`builtin:worktree`](worktree.md) 的 `inspect_worktree` / `inspect_worktree_file` 提供，前端面板统一调度两套只读动作。
+
+## 配置、数据边界与停用语义
+
+- **配置与持久存储**：无插件配置项，也不创建任何 `ctx.kv`、`ctx.doc` 或 `ctx.sessionDoc`；所有探测实时执行（单次 Git 探测超时 `120,000` ms），路径与异常消息均经 `ctx.host.redact` 脱敏。
+- **停用语义**：停用本插件后，工作台「改动」面板、分屏检视台、`helmx changes` 命令、`⌘K` 深链以及向 `builtin:workflow` / `builtin:swarm` 贡献的三个工作树检视插槽全部即时消失；停用 `builtin:worktree` 不影响本插件检视普通会话工作区。
+
+## 源码与测试入口 + 相关文档
 
 | 内容 | 位置 |
 | :--- | :--- |
-| 插件入口与动作 | `packages/plugins/src/changes.ts`、`packages/plugins/src/changes/actions.ts` |
-| 共享只读 Git 探测引擎 | `packages/plugins/src/git-diff/` |
-| 客户端视图、面板与插槽 | `packages/plugins/src/changes/client/` |
-| 集成与交互测试 | `packages/hub/test/changes-inspect.integration.test.ts`、`packages/plugins/test/git-diff.test.ts`、`packages/web/test/changes-client-interactions.test.tsx` |
+| 插件入口与 UI 注册 | [`packages/plugins/src/changes.ts`](../../packages/plugins/src/changes.ts) |
+| 工作区只读动作 | [`packages/plugins/src/changes/actions.ts`](../../packages/plugins/src/changes/actions.ts) |
+| 共享只读 Git 探测引擎 | `packages/plugins/src/git-diff/`（`git-diff-probe.ts`、`git-diff-parser.ts`、`git-diff-schemas.ts`、`git-diff-types.ts`） |
+| 前端工作台、分屏、Diff 渲染与插槽 | `packages/plugins/src/changes/client/`（`workbench.tsx`、`screen.tsx`、`slots.tsx`、`DiffViewer.tsx`、`useChangesInspectorModel.ts`、`diff-model.ts`、`inspector-helpers.ts`、`copy.ts`、`styles.css`） |
+| 单测、集成与前端测试 | [`packages/plugins/test/git-diff.test.ts`](../../packages/plugins/test/git-diff.test.ts)、[`packages/hub/test/changes-inspect.integration.test.ts`](../../packages/hub/test/changes-inspect.integration.test.ts)、[`packages/web/test/changes-client-interactions.test.tsx`](../../packages/web/test/changes-client-interactions.test.tsx)、[`packages/web/test/changes-inspector-model.test.tsx`](../../packages/web/test/changes-inspector-model.test.tsx) |
 
-## 相关文档
-
+相关文档：
 - [插件系统设计与契约](overview.md)
 - [受管工作树插件（`builtin:worktree`）](worktree.md)
-- [工作流插件（`builtin:workflow`）](workflow.md)
+- [工作流与子代理编排插件（`builtin:workflow`）](workflow.md)
+- [Swarm 对等协同插件（`builtin:swarm`）](swarm.md)
 - [导航、分屏与深链约定](../conventions/web-navigation.md)

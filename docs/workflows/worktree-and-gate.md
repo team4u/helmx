@@ -1,154 +1,81 @@
-# Git Worktree 与代码门禁
+# Git Worktree、测试门禁与清理
 
-本文面向使用 `isolation: 'worktree'` 与 `gate` 选项的编排开发者，以及负责回收工作树的维护者：介绍 `builtin:worktree` 插件的受管工作树机制——`WorktreeIsolation` 如何经 `agent_spawn` 钩子包裹每一次派生、Gate 如何做到恰好一次验收、清理链如何在不丢代码的前提下安全回收工作树。机制全部位于插件内（`packages/plugins/src/worktree/`），内核不参与。DSL 侧的选项语义见 [DSL 手册](dsl-guide.md)。
+> [!NOTE]
+> **Quick Overview / 何时使用**
+> - **一句话定位**：`builtin:worktree` 为并发改代码的子代理分配独立 Git 工作树与 `helmx/spawn-*` 隔离分支，结合工作流 `gate` 验收门禁与六道安全清理，避免多个代理在同一目录互相覆盖或未合入即被误删。
+> - **何时使用**：多个子代理同时修改同一 Git 仓库代码、需要独立分支跑 `gate` 测试门禁后再审阅合入，或需要在后台长期保留改动工作区。只读分析或互不碰同一工作区的单次任务无需开 `isolation: 'worktree'`。
+> - **核心入口**：在 `agent()` / `goal()` / `subagent` / `swarm_dispatch_worker` 中传 `isolation: 'worktree'`；审阅与清理用 `helmx worktrees list|inspect|file|cleanup` 或工具 `cleanup_worktree`。
 
-## WorktreeIsolation：经 agent_spawn 包裹的隔离生命周期
+---
 
-插件在 `agent_spawn` 管道上挂载一个 priority 200 的 around（continuation）钩子。priority 数值越大越外层：它位于 `builtin:workflow` 深度守卫（priority 300）之内，包裹隔离派生与续接。钩子只对两类派生介入，其余零开销透传：
-
-```mermaid
-flowchart TD
-    Spawn["agent_spawn 请求"] --> Resume{"resume 续接？"}
-    Resume -->|"已绑定隔离树"| Reuse["严格沿用原树（禁止中途迁移节点/cwd）"]
-    Resume -->|"无旧绑定但请求 isolation"| Reject["显式拒绝 resume_cwd_conflict"]
-    Resume -->|"普通 resume / 普通派生"| Track["不预分配：透传执行"]
-    Spawn -->|"新建 + isolation: 'worktree'"| Alloc["WorktreeAllocator 预分配 → 改写 cwd 为隔离树 → next → 终态收敛"]
-```
-
-原生分配路径（`isolation: 'worktree'`）的完整时序：先经宿主 `resolveSpawnTarget` 解析真实最终节点（显式 `request.nodeId` > Profile 绑定节点 > 父会话节点 > `local`）与源目录，再在目标节点对源 `cwd` 执行 Git 派生，把最终请求的 `cwd` 改写为隔离树并清除 `isolation` 标记后调 `next` 进入真实执行链。
-
-### 分配细节
-
-主工作树以 Git 权威清单定位：执行 `git worktree list --porcelain -z` 取首条登记即主工作树根目录——即使派生时已处于某个隔离 worktree 内，也总能定位到真正主仓，绝不以 `dirname` 猜根，也不会嵌套出 `.helmx-worktrees/.helmx-worktrees`。隔离目录建在主工作树同级：
-
-- 目录：目标节点的 `<主工作树同级>/.helmx-worktrees/<repo>-<shortId>`；远端节点的平台路径与分隔符可能不同，实际坐标以 execution metadata / `worktreeId` 为准。
-- 分支：`helmx/spawn-<shortId>`，基于分配时刻记录的 `baseCommit` 创建（不追易变 HEAD——锁内创建瞬间主仓 HEAD 可能已被推进）
-- 源状态：如实记录源工作区是否脏（`dirtySource`）。源仓库脏时明确告知：隔离树基于 HEAD 创建，不包含源工作区未提交的改动。
-- 上下文注入：每次启动（新建与 `resume`）都向子代理提示词末尾注入 `<worktree_context>`，内容含 `worktreeId`、`path`、`branch`、`baseCommit`、`baseBranch`（若有）与 `dirtySource` 提示，并提醒子代理在结束回合前运行 `git add` 与 `git commit` 保持工作区干净。
-
-所有 Git 命令经 EnvFabric 节点通道以 argv 数组直跑（无 shell 拼接），路径含空格或特殊字符在 Linux、macOS 与 Windows 上同样安全。分配成功后元数据按条目独立持久化在插件私有 KV（`ctx.kv('worktrees')` / `ctx.kv('leases')` / `ctx.kv('agent-bindings')`，落库 `state.sqlite` 的 `helmx_plugin_kv` 表）：
-
-| 字段 | 说明 |
-| :--- | :--- |
-| `id` | 唯一标识，格式 `${nodeId}:${path}` |
-| `repoRoot` / `path` / `branch` / `baseCommit` | 主仓根、隔离树路径、分支名、基线提交 |
-| `baseBranch` | 创建时源目录检出的本地分支名（detached HEAD 时为空），供清理时判定已合入目标 |
-| `parentWorktreeId` | 源目录本身是受管 Worktree 时记录其 ID，标识父子关系 |
-| `dirtySource` | 派生时源工作区是否含未提交修改 |
-| `conversationId` / `executionId` | 绑定的子会话与执行标识（`onResolved` 回填） |
-| `origin` | `'native'`（受管 Worktree 分配器创建） |
-| `status` | `'active'` / `'removed'`；`branchDeleted` 单独记录分支删除状态 |
-
-### durable 租约（fail-closed）
-
-工作树占用采用持久租约保护，安全红线是「不能证明停止就不能清理」：
-
-- **占位先于副作用**：`git worktree add` 执行之前，先在租约 KV（`leases`）持久登记占位并落盘。进程在此之后崩溃，重启后该占位仍在——清理时无法证明没有执行启动，会以 `worktree_execution_unknown` 显式阻塞，交人工确认。
-- **释放仅限确认停止的状态**：执行确认成功；执行确认从未启动（`next` 调用前就抛错，此时占位自身可证明无执行）；或原生子会话的回合以失败收场（门禁未过、回合超时、Schema 校验失败、被中止/取消）且宿主确认该会话已停止。此时释放本次运行租约，同时保留 Worktree 记录与子会话映射，供下一轮 `resume` 续接或后续 `cleanup_worktree` 清理；`resume` 成功完成时顺带清掉该登记下残留的旧租约。
-- **未知状态保留租约**：进程崩溃后重启、`onResolved` 失败、外部进程可能已启动但未回填标识，均保留租约并以 `worktree_execution_unknown` 阻塞清理，交人工确认。
-- **元数据机密检查**：将要落库的路径/分支/仓路径字段若包含已登记机密，以 `worktree_metadata_secret` 拒绝持久化（诊断输出使用脱敏值）。
-
-resume 与租约的交互：已绑定隔离树的子会话在 resume 时严格沿用原树——目录缺失经节点真实探测证实后显式失败（探测失败与目录缺失严格区分，绝不把节点离线当作缺失）；中途迁移节点或改写 `cwd` 显式拒绝（`resume_cwd_conflict`）。创建时未启用隔离的会话，不允许在 resume 时中途切换为 worktree 隔离。
-
-## Gate：恰好一次验收
-
-`gate` 是验收子智能体产出的 shell 命令（如 `pnpm test`）。执行权在宿主，语义是恰好一次：
+## 一、隔离分配与上下文注入流程
 
 ```mermaid
-sequenceDiagram
-    participant E as 编排引擎
-    participant X as 执行环境
-    participant H as 宿主 runGate
-    E->>X: spawn（经 agent_spawn 管道透传 gate，执行环境可原生验收）
-    X->>X: 子智能体完成后在自身工作目录执行 gate（若支持）
-    X-->>E: onGateResult 回报结果
-    alt 执行环境未回报
-        E->>H: 宿主在确认过的工作目录补跑一次
-        H-->>E: 兜底结果
-    end
-    Note over E,H: 任一来源命中即定论，绝不二次执行；两路均未产生结果或宿主缺 runGate 则显式以 gate_result_missing 失败
+flowchart LR
+  A["agent_spawn 请求 (isolation: 'worktree')"] --> B["前置强校验: 节点在线 + 非裸 Git 仓库"]
+  B --> C["withRepoLock 创建工作树 (helmx/spawn-*) 与 durable 租约"]
+  C --> D["onBeforeTurn 动态注入 builtin:worktree.context"]
+  D --> E["子代理改代码 -> 单次执行 gate (默认 2m / 上限 30m)"]
+  E --> F["withWorktreeLock 排队并执行六道清理校验"]
 ```
 
-判定标准：退出码为 0 且未超时即通过；非零退出码或超时把该次 `agent` 调用判定为失败（节点状态记录 gate 输出，便于定位缺陷），确定性账本不会将门禁失败的调用记为成功结果。结果以 `AgentGateResult` 完整回传，字段固定为：
+1. **前置强校验（无静默回退）**：在 `agent_spawn` 钩子（`aroundSpawn`，优先级 `200`）创建 Worktree 前，系统先解析 `(nodeId, cwd)` 并确认目标节点在线（离线报 `409 node_offline`，绝不回退 `local`），再确认 `cwd` 属于真实的非裸 Git 仓库（`bare repository` 或非 Git 目录均显式拒绝）。
+2. **创建隔离分支与目录**：在 `(nodeId, canonicalCommonDir)` 维度仓库锁 `withRepoLock` 保护下执行 `git worktree add`，在仓库公共目录旁生成受管工作树并切出 `helmx/spawn-<shortId>` 分支，记录创建时基线 `baseCommit`，并将子会话的 `cwd` 覆写为该 Worktree 路径。
+3. **动态注入 `<worktree_context>`**：`builtin:worktree` 通过 `ctx.hook.onBeforeTurn`（段 ID `builtin:worktree.context`）在每轮推理前动态注入隔离目录路径、分支名、基线提交及注意事项。凡状态为 `'active'` 的 Worktree 会话（含 `agent_spawn`、`resume`、重启 `reattach` 或按 `(nodeId, cwd)` 命中的会话）均会自动获得该系统段；**一旦 Worktree 完成清理退出 `'active'` 状态，上下文段随即消失**。
 
-| 字段 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `ok` | `boolean` | 退出码为 0 且未超时 |
-| `output` | `string` | 聚合输出（已脱敏） |
-| `exitCode` | `number \| null` | 进程退出码；超时被杀时为 `null` |
-| `timedOut` | `boolean` | 是否超时 |
+---
 
-宿主执行的门禁有独立超时：`agent()` 的 `gateTimeoutMs` 选项（`1_000 .. 1_800_000` 整数，默认 `120_000` 毫秒）传给宿主 `runGate`。超时由宿主终止整个进程组，返回 `timedOut: true` 与 `exitCode: null`。门禁未过时的失败在 `details` 中附带 `exitCode`、`timedOut` 与输出尾部，供失败重试时定位缺陷。
+## 二、Durable 租约、Fail-Closed 保护与重启恢复
 
-宿主自跑 fallback 的工作目录只使用引擎确认过的值（执行环境回传的 `cwd` 或父会话 `cwd`），绝不猜测远端目录；宿主缺 `runGate` 能力则显式失败该调用。
+- **持久租约（Durable Leases）**：Worktree 分配记录与插件持仓（`holds` / `acquire_worktree`）持久化在插件存储中。仅当某条 Worktree 的全部持仓与绑定会话已释放时，才允许进入安全删除；仍被持仓占用时会拒绝删除（`worktree_lease_held`）。
+- **Crash-Safe Fail-Closed（`worktree_execution_unknown`）**：若在 `git worktree add` 之后、落盘登记完成前或执行状态无法确认时发生异常，插件宁可将该工作树标记为 `worktree_execution_unknown` 保留现场等待人工或恢复流程确认，也不贸然 `rm -rf`。
+- **Hub 重启恢复与清理并发串行化（v0.8.0）**：
+  - `cleanup_worktree` 在校验进程占用与获取 `withRepoLock` 之前，必须先获取目标记录的 **`store.withWorktreeLock(record.id, ...)`**。
+  - 重启恢复期间的 `reattachWithWorktree`（及原会话 `resumeWithWorktree`）同样持有该 `withWorktreeLock`，因此**重启恢复与清理请求不会发生竞态，`cleanup_worktree` 会等待恢复持仓完成再执行**。
+  - 启动顺序由 `reconcileAfter: [WORKFLOW_PLUGIN_ID]` 协同，待工作流恢复结束后执行 `reconcileStoppedNativeLeases()` 校准停机遗留原生租约；在此之前 HTTP 层返回 `503 hub_starting`，杜绝恢复尚未落定就放行外部清理调用。
 
-## 安全回收
+---
 
-工作树完成使命后需要回收，但直接删除可能丢掉未合入的成果。清理链的设计目标：绝不误删人类目录、绝不丢失未合入代码、并发安全。
+## 三、`gate` 测试门禁语义
 
-### 仓库级串行锁
+在工作流 `agent(prompt, { gate, gateTimeoutMs })` 或 `goal({ objective, gate, gateTimeoutMs })` 中，`gate` 用于以客观命令退出码判定子代理交付是否合格：
 
-每个 Git 仓库以 canonical `git common-dir` 真实路径为键维护进程内串行队列。同一仓库的不同 worktree 清理也按序串行，避免并发操作抢占 `.git/config.lock`。锁外先做占用快速失败检查，锁内再以最新记录复查一遍（并发清理与状态变更在锁内收敛到同一事实）。
+- **执行位置与频率**：`gate` 在子代理本轮执行**结束（settled）后执行且仅执行一次**，运行于子代理的生效 `effectiveCwd`（若启用了 Worktree，即运行在隔离 Worktree 内）及所属 `nodeId` 上，底层经 EnvFabric `runGate` 调用对应节点执行。
+- **超时约束（v0.8.0）**：`gateTimeoutMs` 默认 **`120_000` ms（2 分钟）**，可调范围 `1_000 .. 1_800_000` ms，**上限为 30 分钟（`1_800_000` ms，即 `ENV_EXEC_MAX_TIMEOUT_MS`）**。
+- **判定逻辑**：仅当命令 `exitCode === 0 && !timedOut` 时 `gate.passed = true`；非零退出码或超时时，若使用 `agent()` 且未达到/无 `maxAttempts` 预算则直接抛出门禁失败错误，若使用 `agent.withMeta()` 或 `goal()` 且仍有重试配额，则携带门禁输出摘要进入下一轮修复。
+- **并行合入建议**：多分支分别用 Worktree 跑通各自 `gate` 后，**切忌直接盲合进主分支**；推荐在独立集成 Worktree（或协调者检查各分支 `inspect_worktree` 差异）中合并后再跑一次全量集成验证，确认无交叉冲突后再合入主线。
 
-### 六道清理安全检查
+---
 
-锁内重新取证权威 `git worktree list` 登记，并在移除前完成以下检查：
+## 四、六道清理安全校验与进程占用探测
 
-| 检查 | 拒绝错误码 | force 可否越过 |
-| :--- | :--- | :--- |
-| 1. 占用检查：关联子会话运行中（`working` / `blocked`），或路径仍被在途 spawn 执行 / 本插件租约引用 | `worktree_in_use` | 否 |
-| 2. 主根保护：登记路径即主工作树，或经 realpath 解析指向主工作树 | `worktree_owner_mismatch` | 否 |
-| 3. realpath 校验：登记路径经软链跳到其他工作树（登记可能已被替换）；附加权威登记的 path / branch / HEAD 归属匹配、prunable / locked 状态检查 | `worktree_owner_mismatch` / `worktree_locked` | 否（locked 需先解锁） |
-| 4. 进程占用保护：目标节点上的进程仍以工作树或其子目录为 cwd，或持有其中的文件句柄；探测不完整或不支持时同样拒绝 | `worktree_process_in_use` / `worktree_usage_unverifiable` / `worktree_process_check_failed` | 否（`allowUnverifiedUsage` 仅对 `worktree_usage_unverifiable` 显式放行） |
-| 5. 脏工作区保护：含未提交修改或未跟踪文件（与 `git worktree remove` 同口径；gitignored 产物按定义可弃，不计入阻断） | `worktree_dirty` | 是（`force`） |
-| 6. 未合入保护：分支存在相对基准提交未合入的提交（`git rev-list --count`） | `worktree_dirty` | 是（`force`） |
+调用 `cleanup_worktree`（或 `helmx worktrees cleanup`）清理受管 Worktree 时，除非明确传入覆盖开关，否则必须在锁保护下依次通过以下**六道安全检查**：
 
-第 6 项检查的基准提交按以下顺序确定：
+1. **持仓与活跃会话校验**：核对当前无活跃会话正在运行（`conversation` 仍在 `working`）且无其他插件持久化 `hold` 仍未释放。
+2. **进程占用探测（Process Usage Probe）**：检查是否仍有外部进程的工作目录（cwd）或打开文件句柄落在该 Worktree 路径内：
+   - **Linux 节点**：通过 EnvFabric 在目标节点扫描同 UID 可观测 `/proc/<pid>` 视图；若确认存在占用进程，明确拒绝并列出占用 PID（`worktree_in_use`）。若非权限原因导致探测不完整（`complete: false`）或节点探测失败（`usage_probe_failed`），同样拒绝将其视为零占用。
+   - **非 Linux 节点（macOS / Windows 等）**：节点无通用进程占用扫描视图时会显式上报 `usage_probe_unsupported` / 未验证状态，**不会静默假装零占用直接删目录**。操作者在自行确认无进程占用后，可显式传 **`allowUnverifiedUsage: true`**（CLI `--allow-unverified-usage`）放行清理。
+3. **受管路径与托管分支归属校验**：核实目标确实为 Helmx 登记的受管 Worktree 路径与受管分支（`helmx/spawn-*`），拒绝把用户手建工作区当托管 Worktree 删掉。
+4. **工作区脏状态检查（`git status --porcelain`）**：存在未暂存修改、已暂存未提交改动或未追踪文件时拒绝删除（保留现场防止代码丢失）。
+5. **分支合入与提交领先检查**：比对当前 `HEAD` 与目标基线（`mergedInto` 指定分支、Worktree 记录的 `baseCommit` 或仓库主干），若存在尚未合入的独立提交（unmerged commits），拒绝直接删除工作树或分支。
+6. **分支删除安全检查（`deleteBranch: true`）**：若同时要求删分支，二次确认目标分支未处于其他 worktree 检出状态且未丢失唯一提交，完成后执行 `git worktree remove`、`git worktree prune` 并更新登记表状态为 `removed`。
 
-1. 调用方传入 `mergedInto`（动作输入或 CLI `--merged-into`）：校验其为合法 ref（非空、不含空白与控制字符、不含 `..` / `~` / `^` / `:`，不以 `-` 开头），在仓库内 `git rev-parse --verify --quiet "<ref>^{commit}"` 解析。解析不到提交以 `400 validation_error` 显式拒绝，不回退主工作树。
-2. 未传 `mergedInto` 但登记了 `baseBranch`：父分支仍存在时用其当前提交；父分支已删则回退主工作树 HEAD。
-3. 其他情况用主工作树当前 HEAD。
+> [!IMPORTANT]
+> **`force` 与 `allowUnverifiedUsage` 的正交职责**
+> - `allowUnverifiedUsage: true` **只解决**「非 Linux 节点（或无法完整探测 `/proc` 时）无法证明无进程占用」的问题，**不会跳过**未提交改动或未合入提交检查！
+> - `force: true` **只解决**「强行丢弃未提交改动 / 未合入提交（或目录已预先缺失时清理登记条目）」的问题，**通常不能绕过活跃运行会话或仍受保护的独占锁**。两者的设计刻意正交，避免为了跳过平台探测误删了未合入代码。
+> - 注意：`builtin:worktree.cleanup_worktree` 在动作契约上**未声明 `idempotent: true`**（尽管对已 `removed` 且无需重删分支的记录返回 `{ removed: false }`，工作流中涉及清理时仍应遵守非幂等动作恢复规则）。
 
-计数为 `0` 且工作区干净时，说明提交已全部合入目标分支，不传 `force` 即可删除。确认合入（或 `force`）后统一用 `git branch -D` 删除分支：基准提交不是 `main` 时 `git branch -d` 会拒绝删除，`-D` 避免误报。这套基准规则服务于父子 Worktree：模块分支 `B` 派生的子分支 `C` 已合入 `B`、而 `B` 尚未合入 `main` 时，清理 `C` 传入 `mergedInto: B` 即可正常回收，不需要 `force`。
+---
 
-检查命令本身失败（如 `git status` 报错）会以 `worktree_check_failed` 显式中止清理，绝不当作干净或目录缺失。全部通过后执行真实 `git worktree remove`；分支删除部分失败时先固化「树已 removed」事实（`branchDeleted: false` 与诊断保留在记录上），可再次 cleanup 传 `deleteBranch` 重试。
+## 五、常用 CLI 与查看命令
 
-### 进程占用探测
+- **列出受管 Worktree（含已清理历史记录）**：`helmx worktrees list`
+- **只读查看变更摘要与提交列表**：`helmx worktrees inspect <worktreeId> [--scope all|committed|uncommitted]`
+- **单文件 diff 或未追踪预览**：`helmx worktrees file <worktreeId> --file-path <repoRelPath>`
+- **安全清理 Worktree（附带删分支 / 非 Linux 放行）**：
+  - `helmx worktrees cleanup --worktree-id <id> --delete-branch`
+  - 非 Linux 节点确认无占用后：`helmx worktrees cleanup --worktree-id <id> --delete-branch --allow-unverified-usage`
+  - 放弃实验分支并强删：`helmx worktrees cleanup --worktree-id <id> --delete-branch --force`
 
-进程探测在实际目标节点执行，远端节点不可达时不会改查 Hub 本机。命中占用时，错误详情给出 PID、进程名和占用方式，不采集命令行或环境变量；框架只拒绝清理，不终止进程。调用方核对归属并完成自己的进程收尾后，可重试清理。
-
-进程 exec 或退出期间可能短暂拒绝读取 `/proc`。当快照没有发现占用但不完整时，清理链最多额外复查两次；只有重新取得完整且零占用的快照才放行。发现实际占用时立即拒绝，快照持续不完整也继续拒绝，不凭等待时间推断进程已经退出。
-
-当前探测只支持 Linux 的可见 `/proc` 视图。macOS、Windows 返回不支持（`501 path_usage_not_supported`），默认情况下清理以 `501 worktree_usage_unverifiable` 显式拒绝；调用方在确认没有残留子会话或后台进程占用该目录后，可显式传 `allowUnverifiedUsage: true`（CLI：`--allow-unverified-usage`）承担风险放行，清理结果会在 `processUsage: 'unverified'`（附 `processUsageNote`）与记录的 `unverifiedUsage: true` 中如实留痕。Windows NTFS 虽会拒绝删除被 cwd 或无共享删除句柄锁住的文件，但目录移除并非原子预检，在脏树配合 `force: true` 清理时仍可能删掉部分未提交文件后再失败——因此 `allowUnverifiedUsage` 默认必须关闭。Linux 上扫描把「结构性盲区」与「扫描异常」分开：持久的权限拒绝（跨 uid 或 non-dumpable 进程，如 `systemd --user`——属主自己也读不了；这是操作系统能力模型的结构性事实）计入快照的 `unobservable` 计数并在诊断中如实呈现，不影响完整性判定，不再阻塞清理；与 Hub 同 uid 的普通可转储进程（helmx 自己派生的子代理、git、shell）永远可观测，保护面不受影响。非权限类读取异常（如 EIO）或扫描上限触发仍使快照不完整（`complete=false`），清理以 `502 worktree_process_check_failed` 拒绝。`force` 不跳过平台、权限或完整性检查；`allowUnverifiedUsage` 仅针对 `path_usage_not_supported`，在支持扫描的 Linux 节点上**绝不跳过扫描**，也不绕过 `worktree_process_in_use` 或 `worktree_process_check_failed`。
-
-这次探测是删除前的进程快照，不是跨进程的原子锁：扫描之后新进程仍可能进入该目录。需要交付的文件应先用 `register_artifact` 或 `pnpm helmx artifacts put` 登记为产物——登记成功后副本保存在 Helmx 数据目录，源 worktree 清理不会删除副本（所属会话删除仍会级联删除产物）。
-
-分支删除只允许 `helmx/spawn-` 与 `helmx/wf-` 两个受管前缀，绝不触碰人类分支。目录已不存在的记录默认以 `worktree_missing` 显式报错并保留登记（节点真实 fs stat 证明缺失才算），绝不主动 `prune`。确认无需保留时可传 `force: true` 走登记清除：二次复核目录确不存在后清除登记（记录置 `removed` 并留 `removedReason: 'directory_missing_forced'`），分支按 `mergedInto` / merged 规则处置（默认保留分支），并在主仓执行 `git worktree prune` 收敛 git 侧残留登记（prune 结果在返回值 `prune` 字段如实上报；`prune` 只清理 git 自身判定 prunable 的登记，不碰其他工作树）。
-
-### CLI 与模型工具
-
-```bash
-# 三种互斥选择器定位目标
-pnpm helmx worktrees cleanup --worktree-id local:/repo/.helmx-worktrees/repo-ab12cd34
-pnpm helmx worktrees cleanup --conversation-id 42
-pnpm helmx worktrees cleanup --path /repo/.helmx-worktrees/repo-ab12cd34 --node-id local
-
-# 选项：--delete-branch 一并删除受管分支；--merged-into <ref> 指定已合入的
-# 目标分支或提交（缺省用登记的 baseBranch，再回退主工作树 HEAD）；
-# --force 越过脏工作区/未合入保护（不可越过占用、归属与 locked 校验）；
-# --allow-unverified-usage 仅在非 Linux 节点不支持进程占用扫描时显式承担风险清理
-pnpm helmx worktrees cleanup --conversation-id 42 --merged-into helmx/spawn-ab12cd34 --delete-branch
-
-pnpm helmx worktrees list                # 全部登记（含已清理记录的元数据）
-pnpm helmx worktrees inspect --conversation-id 42 --json   # 只读结构化检视（文件统计 + 提交列表，不跑全量 diff）
-pnpm helmx worktrees file --conversation-id 42 --file-path src/app.ts --json   # 单文件按需 diff / 未跟踪预览
-```
-
-同一能力暴露为模型工具 `cleanup_worktree`（参数同构：`worktreeId` / `conversationId` / `path` + `nodeId` / `deleteBranch` / `mergedInto` / `force` / `allowUnverifiedUsage`），子智能体可在任务收尾时自行清理。CLI 旗标由动作 Schema 动态派生（camelCase 入参映射为 kebab-case 旗标），与工具参数一一对应；动作 Schema 新增入参即自动出现对应旗标，无需改 CLI 实现。工具侧的 `--current` 语义：无任何显式选择器时以当前会话为选择器（即子会话自己的 worktree），显式选择器永不被上下文覆盖。清理前还有一道租约终检：存在重启中断或未确认停止的执行租约时以 `worktree_execution_unknown` 拒绝（见上文 fail-closed 红线）。
-
-## 边界与约束
-
-- 插件停用期间工作树登记与租约不清除，重新启用后 cleanup 仍可定位（不丢元数据）；停用时有活跃 `ManagedWorktreeHold`（如 Swarm 协作期持有的租约）会以 `409 plugin_in_use` 拒绝；停用后新的 `isolation: 'worktree'` 请求在内核边界显式失败（`unsupported_runtime`），非隔离派生不受影响。在途工作树占用不经宿主声明端口：cleanup 链直接以宿主在途 spawn 执行坐标（`ctx.host.listActiveSpawnExecutions`）与本插件 durable 租约判定。
-- 内核 EnvFabric 另提供按 `nodeId + canonicalPath` 的文件互斥，但只约束经过 EnvFabric 的受管操作：同步 shell 命令与外部编辑器直接写文件不受它保证（详见 [EnvFabric](../architecture/envfabric.md)）。
-- 非常规仓库布局（裸仓库、`--separate-git-dir`）显式拒绝（`worktree_unsupported_layout` / `not_a_git_repo`），不猜测主仓路径。
-- 多级派生：源目录本身是受管 Worktree 时，新隔离树仍从权威主仓定位的同级目录创建，记录 `parentWorktreeId` 标识父子关系；父树未清理不影响子树清理（各记录独立判定）。
+完整参数说明见 [CLI 命令参考](../cli/reference.md) 与 [builtin:worktree 插件文档](../plugins/worktree.md)。

@@ -1,296 +1,261 @@
-# 原生 JavaScript 编排 DSL 手册
+# JavaScript 工作流 DSL 手册
 
-本手册面向编写 Helmx 工作流的编排开发者，是 DSL 的权威参考：执行模型、全部原语（`agent` / `agent.withMeta` / `goal` / `parallel` / `pipeline` / `action` / `workflow` / `phase` / `log`）、失败语义、确定性约束与资源配额。工作流由 `builtin:workflow` 插件（默认启用）的编排引擎执行；插件的能力全貌见[工作流编排插件](../plugins/workflow.md)，Worktree 隔离与门禁见[Git Worktree 与代码门禁](worktree-and-gate.md)，恢复语义见[状态流水与故障恢复](journaling-recovery.md)。
+> [!NOTE]
+> **Quick Overview / 何时使用**
+> - **一句话定位**：Helmx 的工作流引擎在独立的 `worker_threads` + `node:vm` 沙盒中执行确定性 JavaScript 脚本，并将每一次 `agent()`、`goal()` 与 `action()` 调用记入可重放账本。
+> - **何时使用 DSL 工作流**：需要固定阶段流水线、大规模并发扇出（`parallel` / `pipeline`）、带代码隔离与命令门禁的修改任务（`isolation: 'worktree'` + `gate`）、严格 JSON Schema 校验或自动重试闭环，且需要支持中断后零重复副作用续跑。
+> - **何时换用其它方式**：单次轻量派工直接调用内置 `subagent` 工具；需要角色间自由讨论、接力修正或动态改派时，使用 [Swarm 多角色协作](../plugins/swarm.md)。
+> - **运行入口**：CLI 执行 `helmx workflows run <file> --current --wait`，或由模型通过 `run_workflow` 工具发起；恢复失败运行传 `resumeFromRunId`。
 
-工作流就是一段普通 JavaScript：脚本在独立的 Worker 线程与 `node:vm` 上下文中执行，所有副作用（派生智能体、调用动作）都以 RPC 消息出走宿主统一记账——这层边界换来两个核心性质：脚本是确定性的（同输入同执行轨迹，可安全前缀重放），且任意时刻可终止（`worker.terminate()` 能停掉自旋或卡死的脚本）。
+---
 
-## 执行模型与脚本结构
+## 一、脚本结构与静态元数据 `meta`
 
-两层边界构成执行模型：宿主线程与 Worker 线程之间以 `postMessage` 通信（Worker 层负责可杀性与消息协议），Worker 线程内再用 `node:vm` 创建受限 realm（VM 层负责确定性与事故防范）。`codeGeneration: { strings: false, wasm: false }` 使 `eval` 与 `Function` 构造器直接抛 `EvalError`。需要说明：这是确定性与可终止性边界，不是对恶意代码的安全沙箱——注入的宿主原语本身持有宿主能力，我们缩小表面但不声称封闭。
+每个工作流脚本由两部分组成：**顶层静态元数据 `export const meta = { ... }`** 与 **顶层异步执行体**（引擎将正文包装在 `(async () => { ... })()` 中执行，支持顶层 `await` 与顶层 `return`）。
 
-脚本由两部分组成。顶部是静态元数据 `meta`，引擎在执行前经字符串扫描提取并在空 VM 上下文求值该片段（阶段声明用于界面首帧分组）；其余部分是顶层 `await` 风格的执行体。`meta` 必须是纯静态字面量，支持的字段如下：
-
-```javascript
+```js
 export const meta = {
-  name: "code-review-pipeline",        // 必填：工作流唯一标识
-  description: "多维度代码审查流水线",   // 必填：功能描述
-  whenToUse: "需要对拉取请求做全面静态分析时使用",  // 可选：适用场景
-  phases: [                            // 可选：阶段声明，供界面预渲染
-    { title: "并行审查", detail: "多维度并行分析" },
-    { title: "汇总报告", detail: "聚合结果并输出建议", model: "openai/gpt-5" },
+  name: 'cross-review',
+  description: '同一目标由两个模型独立实现，再由第三个模型对比汇总',
+  whenToUse: '高风险修改需要多模型交叉验证时使用',
+  phases: [
+    { title: '并行实现', detail: '模型 A 与模型 B 在各自 worktree 独立实现' },
+    { title: '交叉评审', detail: '对比两套方案并给出最终合入结论' },
   ],
 }
+
+phase('并行实现')
+const [a, b] = await parallel([
+  () => agent.withMeta(`实现目标：${args.task}`, { model: args.modelA, isolation: 'worktree', gate: 'pnpm test' }),
+  () => agent.withMeta(`实现目标：${args.task}`, { model: args.modelB, isolation: 'worktree', gate: 'pnpm test' }),
+])
+
+phase('交叉评审')
+const summary = await agent(`对比方案 A 与方案 B，选出更优实现并说明原因`, { model: args.reviewer })
+return { summary, aOk: a?.ok ?? false, bOk: b?.ok ?? false }
 ```
 
-变量、函数调用、扩展运算符、模板插值（`${...}`）都是非法的，违规声明会在求值时抛错并拒绝执行。动态输入经全局 `args` 访问，CLI 传入的 JSON 字符串会被自动解包（最多两层，防模型双重序列化）：
+### `meta` 提取与纯字面量约束
 
-```bash
-pnpm helmx workflows run ./review.js --args '{"pr": 1024, "strict": true}' --conversation-id 1
-```
+工作流保存（`workflows.save`）与启动前都会调用词法级 `extractMeta(source)` 提取并校验 `meta`：
 
-最小可运行示例见仓库 [`demo/hello-orchestra.workflow.js`](../../demo/hello-orchestra.workflow.js)（并行两路翻译 + 汇总）；进阶示例见 [`docs/workflows/examples/`](examples/)（`cross-review.js` 多视角交叉审查、`module-dev.js` 单模块开发、`arch-master.js` 多模块总控）。
+1. **必须为顶层纯对象字面量**：引擎在注释、字符串与正则之外扫描真实的 `export const meta = { ... }` 声明（不会误抓注释中的示例），且 `=` 后必须紧接 `{`。
+2. **禁止动态求值**：严禁模板插值 `${...}`、变量引用、函数调用、展开运算符（`...`）及非常量成员访问；在独立 VM 上下文中以 `DETERMINISM_PRELUDE` + `codeGeneration: { strings: false, wasm: false }` 求值，**求值超时上限 `100 ms`**。
+3. **支持字段**（对应 `WorkflowMeta`）：
+   - `name`（必填，非空字符串）：工作流定义标识；通过 `workflows.save` 保存为跨会话资产时默认以此命名。
+   - `description`（必填，非空字符串）：用途说明。
+   - `whenToUse`（可选，字符串）：面向模型与操作者的选用指引。
+   - `phases`（可选，`Array<{ title: string; detail?: string; model?: string }>`）：声明预期阶段列表，驱动时间线进度面板渲染。
 
-## 全局注入原语
+### 参数 `args` 传入与边界检查
 
-沙箱为脚本注入以下全局量。所有 `agent` / `action` / `workflow` 调用必须被 `await` 或 `return`，脚本完成时仍存在未等待的调用会以致命错误收尾。
+- `args` 可在运行发起时传任意可 JSON 序列化的值（如 CLI `--args '{"task":"..."}'` 或嵌套 `workflow(ref, args)` 传参）。
+- 启动前由 `normalizeWorkflowArgs` 处理；进入沙盒后通过 `sandbox.args` 以纯对象形式注入。
+- 严格禁止传入不可 JSON 序列化值（如函数、`Symbol`、`BigInt`、`NaN`、`Infinity`、循环引用或带自定义原型的对象）；仅根级 `args` 允许为 `undefined`。
 
-### `args`
+---
 
-外部传入的任意 JSON 值（对象、数组或标量均可），脚本内直接读取，如 `args?.pr ?? 0`。
+## 二、沙盒可用确定性 API
 
-### `agent(prompt, options)`
+沙盒启动时通过 `vm.createContext` 构造纯净全局作用域，仅注入下述 10 个核心全局绑定与标准内置构造器（并附带 `DETERMINISM_PRELUDE` 限制）：
 
-派生子智能体执行推理与工具调用任务，返回其最终文本（配置 `schema` 时返回校验后的原生 JSON 对象，失败时返回 `null`）。
+| 全局符号 | 用途 | 核心返回 / 行为 |
+| --- | --- | --- |
+| `args` | 工作流运行入参 | JSON 反序列化后的纯值（未传时为 `undefined`） |
+| `agent(prompt, opts?)` | 派发子代理并等待文本结论 | 成功返回子代理文本响应 `string`；失败（错误/门禁/Schema/超时）抛异常 |
+| `agent.withMeta(prompt, opts?)` | 派发子代理并返回完整元数据 | **不因任务/门禁/Schema 失败抛异常**，返回 `AgentWithMetaResult` |
+| `goal(spec)` | 目标函数驱动闭环（默认最多 3 次） | 内部复用 `agent.withMeta`，返回 `AgentWithMetaResult` |
+| `parallel(thunks)` | 并发执行多个无参函数 `() => Promise<T>` | 等待全部 settled；单分支普通失败返回 `null`，致命错误直接上抛 |
+| `pipeline(items, ...stages)` | 多元素并发按阶段串行处理 | 每个 `stage(val, item, index)` 顺序推进；单条分支普通失败返回 `null` |
+| `phase(title)` | 切换当前作用域的环境阶段标题 | 向事件流与详情页发送 `workflow_phase` 进度更新 |
+| `workflow(nameOrRef, args?)` | 调用已保存工作流或脚本文件 | 最大嵌套深度 `2` 层，拥有独立 `workflowRootPath` 与账本作用域 |
+| `action(actionId, input?, opts?)` | 调用 Helmx 插件或核心受控动作 | 默认视为非幂等（需 `{ idempotent: true }` 显式标注幂等动作） |
+| `log(msg)` / `console` | 写入运行实时日志 | 支持 `console.log` / `info` / `warn` / `error` / `debug`（带层级作用域前缀） |
 
-| 选项 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `label` | `string` | 展示名；同时是本 run 内 `resume` 的引用句柄 |
-| `phase` | `string` | 所属阶段名（覆盖当前 ambient 阶段） |
-| `model` | `string` | 模型覆盖，支持语义档位 `'tier/<id>'` 或具体 `'provider/model'`（传 `'tier/<id>'` 且省略 `effort` 时继承档位预设思考力度） |
-| `agentType` | `string` | 原生 Profile ID（小写 `a-z0-9-`，不带 `@`）或插件认领的外部运行时 `<namespace>:<kind>`；不要把 `'tier/<id>'` 或具体模型填进 `agentType`（模型请走 `model`） |
-| `isolation` | `'worktree'` | 启用独立 Git Worktree 隔离（唯一合法值） |
-| `gate` | `string` | 验收 shell 命令，退出码非 0 或超时判定失败；完整结果（`exitCode`、`timedOut`）经 `agent.withMeta` 回传 |
-| `resume` | `string` | 续接本 run 内既有智能体的 label |
-| `effort` | `string` | 思考力度：`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
-| `schema` | `object` | 结构化输出的 JSON Schema |
-| `attachments` | `string[]` | 本次调用携带的产物 ID 列表 |
-| `maxSubagentDepth` | `number` | 相对任务树根的绝对子代理层级上限（1..5 整数；默认继承上限 1，根会话为第 0 层）。根会话可为大任务提高上限；受管子代理不得提高继承上限。续接未传时保留授权，显式设置重新校验；字段参与恢复缓存指纹 |
-| `nodeId` | `string` | 目标计算节点 ID（匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`；覆写 Profile/父会话默认节点；显式 `'local'` 可切回 Hub 本机；指向远端节点时需提供 `cwd` 或使用同节点兼容的 Profile `cwd`）。字段参与恢复缓存指纹 |
-| `cwd` | `string` | 子代理工作目录（跨平台绝对路径）。不带 `isolation` 时直接在该目录运行；带 `isolation: 'worktree'` 时从该目录切出子级 Worktree。字段参与恢复缓存指纹 |
-| `timeoutMs` | `number` | 单回合超时毫秒数（1_000 .. 3_600_000 整数）。超时中止子会话并按失败返回；只限制执行时限，不改变调用身份，不记入恢复缓存 Key |
-| `gateTimeoutMs` | `number` | 单次门禁命令超时毫秒数（1_000 .. 1_800_000 整数，默认 120_000）。仅在设置 `gate` 时有效 |
-| `maxAttempts` | `number` | 失败自动重试次数上限（1 .. 10 整数，默认 1）。配合 `gate` 或 `timeoutMs` 使用；需要 `label`，未传时自动生成 |
+### 1. `agent(prompt, opts?)` 与 `agent.withMeta(prompt, opts?)`
 
-选项互斥规则：`resume` 与 `agentType`、`model`、`isolation`、`effort`、`nodeId`、`cwd` 互斥（续接会话保持它启动时的类型、模型、计算节点、工作目录与思考配置；需要换节点或换目录就新建调用），但允许与 `schema`、`gate`、`attachments`、`maxSubagentDepth` 组合（续接回合可携带新的输出契约、门禁与本轮附件；附件只属于本轮提交，不自动沿用原任务的附件列表）。传未知选项名会直接报错，可用键固定为 `label, phase, model, agentType, isolation, gate, resume, effort, schema, attachments, maxSubagentDepth, nodeId, cwd, timeoutMs, gateTimeoutMs, maxAttempts`。
+`agent()` 与 `agent.withMeta()` 共用统一的参数校验与调度通道，受全部支持选项表（`AGENT_OPTION_KEYS`）约束，传未知键名会抛出 `ScriptCallOptionError`（非致命，脚本可 `try/catch`）：
 
-**结构化输出**：配置 `schema` 时宿主为子智能体挂载结构化契约，引擎解析其 JSON 回复并按 Schema 校验，通过则返回原生对象，不通过（非 JSON 或不合契约）返回 `null`：
+| 选项 | 类型 / 约束 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `label` | `string`（非空） | 截取 `prompt` 首行 | 节点展示名，同时作为当前 `workflowRootPath` 内的续跑登记键 |
+| `phase` | `string`（非空） | 继承当前 `phase()` | 仅对本次调用覆盖所属阶段标题 |
+| `model` | `string` | 继承 Profile/Hub 默认 | 显式模型 `provider/model` 或语义分层 `tier/<id>` |
+| `agentType` | `string` | 默认子代理类型 | 指定子代理类型标签（校验合法标识语法） |
+| `effort` | `'off' \| 'minimal' \| 'low' \| 'medium' \| 'high' \| 'xhigh' \| 'max'` | 继承模型默认 | 推理思考深度 |
+| `nodeId` | `string`（符合节点 ID 规范） | 继承 Profile / 父会话 / `'local'` | 指定子代理运行节点；**v0.8.0 强校验节点在线，离线直接报错** |
+| `cwd` | `string`（非空） | 继承 Profile / 父会话 / 主机默认 | 目标节点上的工作目录；**v0.8.0 spawn 前跨节点校验目录存在** |
+| `isolation` | `'worktree'` | 无隔离 | 在目标节点 Git 仓库上创建受管独立工作树执行本次任务 |
+| `gate` | `string`（非空命令字符串） | 无门禁 | 子代理完成后在生效工作目录（含 worktree）执行的验收命令 |
+| `gateTimeoutMs` | 整数 `1_000 .. 1_800_000` ms | `120_000`（2 分钟） | 门禁命令超时时间，**上限 30 分钟（`1_800_000` ms）**；必须配合 `gate` 使用 |
+| `timeoutMs` | 整数 `1_000 .. 3_600_000` ms | 不额外覆盖 | 单次子代理 turn 最大等待时长（1 秒至 60 分钟） |
+| `maxAttempts` | 整数 `1 .. 10` | `1`（`goal()` 默认 `3`） | 失败/门禁/Schema 不通过时的最大尝试次数；自动携带失败上下文重试 |
+| `maxSubagentDepth` | 整数 `1 .. 5` | 继承插件配置（默认 `1`） | 限制该子代理内部还能再派生几层子代理或嵌套工作流 |
+| `schema` | JSON Schema 对象 | 无结构化约束 | 根必须是 `type: 'object'`、序列化 `<= 64 KiB`；校验子代理输出 JSON |
+| `attachments` | `string[]`（非空产物 ID 数组） | `[]` | 作为首轮附件挂载给子代理 |
+| `resume` | `string`（同作用域前置 `label`） | 新建子会话 | 在原会话与原 Worktree 上原地继续执行（不可改换节点/目录/模型/隔离模式） |
 
-```javascript
-const result = await agent("提取提交的修改范围与风险点", {
-  label: "风险提取",
-  schema: {
-    type: "object",
-    properties: {
-      scope: { type: "string" },
-      riskLevel: { type: "string", enum: ["low", "medium", "high"] },
-    },
-    required: ["scope", "riskLevel"],
-  },
-})
-if (result === null) throw new Error("结构化输出校验失败")
-```
+> [!IMPORTANT]
+> **互斥规则**：当指定 `resume` 时，**禁止**同时传 `agentType`、`model`、`isolation`、`nodeId`、`cwd`、`effort`——续跑会话必须沿用原会话创建时的运行环境和模型配置。`gateTimeoutMs` 必须与 `gate` 同时使用。
 
-**跨 Profile 点名与模型档位区分**：`agentType` 填真实 Profile ID（如 `ops` 或 `lx`）或插件认领的外部运行时 `<namespace>:<kind>`，不带 `@` 前缀，也不是显示名；选择模型档位（如 `model: "tier/reviewer"`）则始终走 `model` 参数，不能填进 `agentType`。用户在会话里写 `@ops` 是向当前智能体点名——那只是认知约定，实际执行仍由当前会话经 `subagent` 的 `agentType`（或脚本内 `agent()`）落地，点名本身不构成授权。
-
-**同步节点语义**：`agent()` 没有也不接受 `background` 选项——run 内的 DSL 节点始终等待真实结果（可用键固定列表不含 `background`，传未知选项名直接报错）。后台策略发生在工具层：`subagent` / `SubagentWorkflow` 模型工具按当前会话归属缺省（人类直连会话缺省后台、自动化会话缺省同步且显式 `background: true` 被拒绝）；CLI/动作 `pnpm helmx workflows run` 则是缺省启动即返回、`--wait` 才同步。三个入口互不混同，不要在脚本里期待后台句柄。
-
-**attachments 授权边界**：只允许当前编排会话及其父链有权使用的产物；数组不能包含空 ID、纯空白 ID 或非字符串项（空数组合法，且与未提供在重放指纹上是不同调用）。宿主会校验产物存在性与授权。当前授权不覆盖子会话或兄弟会话——不能把上一个子代理产出的产物 ID 直接转交给下一个子代理，需要交接时先由有权读取的会话显式导出内容，再按接收方有权使用的方式登记。不同节点、目录与 Worktree 之间没有自动文件同步。
-
-**resume 的边界**：只有该子会话仍存在、归属校验通过且不忙时才能真正续接。`resume` 续接的是会话上下文，`resumeFromRunId` 重放的是工作流账本，两者是不同操作。前缀失配后命中「仅存在于账本缓存」的子结果时，引擎会显式失败而不是伪造续接。
-
-### `agent.withMeta(prompt, options)` 与 `goal(spec)`
-
-`agent(prompt, opts)` 的返回值保持不变：成功返回文本或 `schema` 解析后的原生对象，失败返回 `null`。需要执行信息与门禁结果时改用 `agent.withMeta(prompt, opts)`，选项与 `agent()` 完全相同（传入 `schema` 时 `result.output` 同样为校验解析后的原生对象），返回值携带完整执行元数据：
+#### `agent.withMeta` 返回值结构（`AgentWithMetaResult`）
 
 ```ts
 interface AgentWithMetaResult<T = unknown> {
-  ok: boolean
-  output: T | null
-  attempts: number          // 实际执行的尝试次数
-  error?: string            // 失败原因
-  timedOut?: boolean        // 回合是否超时
+  ok: boolean                 // 子代理执行、Schema 校验与 gate 均通过时为 true
+  output: T | null            // 传入 opts.schema 时为校验后的对象，否则为文本 string；失败时为 null
+  attempts: number            // 本次（含跨断点累积）已执行的尝试次数
+  error?: string              // 失败摘要（超时、错误、门禁退出码、Schema 违例原因等）
+  timedOut?: boolean          // 是否因 timeoutMs 或门禁超时失败
   execution?: {
-    nodeId?: string
-    conversationId?: number // 子会话 ID，可凭它 resume
-    executionId?: string
-    effectiveCwd?: string
-    worktree?: WorktreeExecutionDescriptor  // { id, path, branch, ... }
+    nodeId?: string           // 实际执行节点
+    conversationId?: number   // 底层子会话 ID（含 resume / reattach 复用后）
+    executionId?: string      // 单次执行 ID
+    effectiveCwd?: string     // 实际工作目录（启用 worktree 时为新工作树路径）
+    worktree?: WorktreeExecutionDescriptor // worktreeId / path / branch / baseCommit / repoRoot 等
   }
-  gate?: AgentGateResult
+  gate?: {
+    command: string           // 实际执行的门禁命令
+    passed: boolean           // exitCode === 0 && !timedOut
+    exitCode: number | null
+    timedOut: boolean
+    output: string            // 门禁输出摘要
+  }
 }
 ```
 
-`AgentGateResult` 是门禁的完整结果，字段固定为：
+#### Spawn 前强校验与零静默回退（v0.8.0）
 
-| 字段 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `ok` | `boolean` | 退出码为 0 且未超时 |
-| `output` | `string` | 聚合输出（已脱敏） |
-| `exitCode` | `number \| null` | 进程退出码；超时被杀时为 `null` |
-| `timedOut` | `boolean` | 是否超时 |
+在创建任何子会话或 Worktree 之前，内核按 `request > profile > parent > default` 解析目标 `(nodeId, cwd)` 并执行两步强校验（详见 [Worktree 分配时序](worktree-and-gate.md) 与 [EnvFabric 架构](../architecture/envfabric.md)）：
 
-`goal(spec)` 是 `agent.withMeta` 的简写，`maxAttempts` 缺省为 3：`goal({ label, objective, gate, maxAttempts = 3, ...rest })` 等价于 `agent.withMeta(objective, { ...rest, label, gate, maxAttempts })`（`objective` 就是 prompt）：
+1. **节点在线检查（`assertNodeAvailable`）**：若目标 `nodeId` 离线，直接抛出 `409 node_offline`，**绝不静默回退到 `local` 节点**。
+2. **目录平台标准化与存在性探测（`assertSpawnTargetDirExists`）**：按目标节点的操作系统规范校验路径格式（如阻止将不可映射的 POSIX 路径发往 Windows 节点），并通过节点目录探测确认该目录真实存在且为可访问目录。目录不存在报 `cwd_not_found`，权限受阻或非目录均显式失败。
 
-```javascript
-const res = await goal({
-  label: "impl-auth",
-  objective: "实现登录模块，完成后 git add 并 git commit 到当前分支",
-  isolation: "worktree",
-  gate: "pnpm test --filter auth && test -z \"$(git status --porcelain)\"",
-  maxAttempts: 3,
-  gateTimeoutMs: 120_000,
+### 2. `goal(spec)`：目标函数驱动循环
+
+`goal(spec)` 把 `agent.withMeta` 封装为面向验收标准的重试循环：
+
+- `spec` 接受 `{ objective, ...AGENT_OPTION_KEYS }`，其中 `objective` 为必填目标描述。
+- 若未显式传 `maxAttempts`，默认设为 **`3`**。
+- 若某次尝试因 `agent` 失败、`opts.schema` 校验未通过或 `opts.gate` 返回非零退出码而未过关，引擎自动构造带 `[attempt N failed]` 失败摘要的重试提示词，在原配置基础上再次尝试直至成功或耗尽 `maxAttempts`。
+- 返回结构与 `agent.withMeta()` 完全一致（失败不抛异常，由 `result.ok` 与 `result.gate` 判定）。
+
+```js
+const check = await goal({
+  objective: '修复 parser 对转义引号的边界处理并补齐单元测试',
+  isolation: 'worktree',
+  gate: 'node scripts/run-tests.mjs packages/parser/test/escape.test.ts',
+  gateTimeoutMs: 300_000, // 5 分钟（默认 120_000 ms，最高 1_800_000 ms）
+  maxAttempts: 4,
 })
-if (!res.ok) throw new Error(`重试 ${res.attempts} 次后未通过: ${res.error}`)
-const wt = res.execution?.worktree  // { id, path, branch, ... }，后续可据此合入或清理
+if (!check.ok) {
+  log(`未在 4 次内过门禁：${check.error}`)
+}
 ```
 
-**`maxAttempts` 重试语义**：任意一次 agent 尝试失败且已取得子会话执行句柄（`conversationId` 或 `executionId`）时，引擎可自动以 `resume: label` 携带失败原因与报错输出续跑，最多执行 `maxAttempts` 次；例如模型回合、结构化输出校验、门禁或超时失败都可能进入重试。重试沿用同一子会话与同一 Worktree，不重建隔离树；第 2 次起的提示词为原文追加 `[attempt N failed]` 失败块（失败原因先经宿主脱敏再生成重试提示词与账本 Key）。失败分支同样保留 `execution`（含 Worktree 描述）与 `gate` 结果，脚本可据此决定人工介入或清理；无执行句柄的失败不可续接。
+### 3. `parallel(thunks)` 与 `pipeline(items, ...stages)`
 
-`maxAttempts` 限制每一轮实际执行次数。恢复失败 Run 时，scope 末尾的失败目标可获新预算，沿原句柄继续；`attempts` 累计包含历史尝试。已经被脚本处理并继续执行后续调用的失败结果保持回放，成功兄弟节点复用缓存。每次尝试独立落账，细节见[状态流水与故障恢复](journaling-recovery.md)。
+- **`parallel(thunks)`**：传入无参函数数组 `Array<() => Promise<T>>`，在统一并发信号量 `maxConcurrentAgents` 控制下并发执行，按输入顺序返回结果数组。每条分支获得独立账本路径 `scopePath/<branchIndex>`。
+- **`pipeline(items, ...stages)`**：对 `items` 并发执行多阶段流水线；每个元素依次经过 `stage(currentVal, origItem, itemIndex)`，上阶段返回值传给下一阶段。
+- **局部容错 vs 致命中断**：任一分支抛出普通脚本文法错误、子代理业务失败时，`parallel` / `pipeline` 在该下标位置返回 **`null`**（其余分支继续执行，便于实现「部分失败可降级汇总」）；但若触发宿主机配额超限（`WORKFLOW_AGENT_CAP` 等）、运行时中止（abort）或账本损坏等致命错误（`isFatal`），整批立即中断并上抛异常。
 
-### `parallel(thunks)` 与 `pipeline(items, ...stages)`
+### 4. `workflow(nameOrRef, args?)`：多级嵌套工作流
 
-`parallel` 接收无参异步函数数组，并发执行全部任务并按原顺序返回结算结果；`pipeline` 接收数据项数组与若干顺序处理函数，对每个 item 依次流过全部 stage（stage 签名为 `(value, item, index)`）。两者容错语义一致：普通失败折叠为 `null`（`parallel` 不影响其余任务；`pipeline` 跳过该 item 的后续 stage），只有致命错误（配额突破、账本失效）才向外抛出。每个分支或 item 有独立恢复路径，`pipeline` 的同一 item 跨 stage 保持该身份。
+- **调用方式**：传已保存工作流名称字符串 `workflow('sub-name', args)`，或对象 `{ name }` / `{ scriptPath }`（二者至少提供一个）。
+- **深度限制**：`MAX_WORKFLOW_NESTING_DEPTH = 2`（即根工作流 `depth = 0` -> 一级子工作流 `depth = 1` -> 二级子工作流 `depth = 2`；超过 2 层立即拒接提示内联调用 `agent()`）。
+- **作用域隔离**：每次进入子工作流会分配递增 `workflowRootPath`（根为 `'root'`，依次为 `'root/0'`、`'root/0/1'` 等）。所有 `label` 与 `resume` 均按 `scopedResumeKey(workflowRootPath, label) = "${workflowRootPath}:${label}"` 登记，彻底隔离父/子或并发工作流间的同名 `label`；子工作流在独立 AsyncLocalStorage 上下文中记录自身 `scopePath` 与顺序号。
 
-```javascript
-// pipeline：item 在 stage 间流水推进，无需等全部 item 完成第一个 stage
-const reports = await pipeline(
-  ["src/a.ts", "src/b.ts"],
-  async (file) => await agent(`检查文件语法: ${file}`),
-  async (syntaxReport, file) => await agent(`基于语法报告优化: ${syntaxReport}`),
+### 5. `action(actionId, input?, opts?)`：调用插件与内核受控动作
+
+```js
+// 非幂等写动作（默认 idempotent: false）：未完成或中断时恢复阶段会拒绝盲目重跑
+await action('builtin:worktree.cleanup_worktree', {
+  worktreeId: res.execution.worktree.worktreeId,
+  deleteBranch: true,
+})
+
+// 只读/确定性幂等动作：显式传 { idempotent: true }
+const execRes = await action(
+  'env.exec',
+  { command: 'pnpm typecheck:only', nodeId: 'local', cwd: repoRoot, timeoutMs: 300_000 },
+  { idempotent: true, label: 'typecheck' },
 )
 ```
 
-优先用 `pipeline` 而非手写 `parallel` 分批：`parallel` 的每一批是一次完整同步屏障（全部完成才进入下一步），`pipeline` 让不同 item 的 stage 天然错峰推进，减少不必要的等待。
+- `input` 省略或为 `undefined` 时规范化为 `{}`；必须为纯 JSON 对象且通过边界校验。
+- `opts` 仅允许 `{ idempotent?: boolean; label?: string; phase?: string }`。
+- **跨节点命令超时口径**：无论在 DSL 内部通过 `action('env.exec', { timeoutMs })` 还是使用模型 `bash` 工具或 `agent({ gate, gateTimeoutMs })`，命令执行的超时配置统一受 `ENV_EXEC_MAX_TIMEOUT_MS` 约束：**默认 `120_000` ms（2 分钟），上限 `1_800_000` ms（30 分钟）**。
+- **重要恢复语义**：未标记 `idempotent: true` 的动作在运行中途失败、失联或断点续跑发生分叉时**不会自动重新执行**，详见 [运行记录、断点续跑与重启恢复](journaling-recovery.md)。
 
-两者共享单次列表容量上限（4096 项，见配额表）。
+---
 
-### `action(id, input, options)`
+## 三、确定性禁止清单与严格 JSON 边界
 
-零 Token 调用插件注册的动作或内建命令执行，适合一切不需要模型推理的确定性步骤。
+工作流能实现精确的重放与断点续跑，前提是脚本逻辑对输入 `args` 与账本返回保持决定性（Deterministic）。因此沙盒实施三层强制边界：
 
-- `id`（必填）：动作标识。全限定形式 `pluginId.actionName`（如 `memory.get`）；短名唯一时可用（如 `get`）；歧义短名会以 `ambiguous_action` 报错并列出候选。
-- `input`（可选，缺省 `{}`）：传给动作的 JSON 对象，经边界校验后由宿主做 inputSchema 校验。
-- `options.idempotent`（boolean）：调用端的幂等承诺声明，覆盖动作定义端的默认值。
-- `options.label` / `options.phase`：节点展示标签与阶段覆盖。
+### 1. 禁止的非确定性与外部 I/O API
 
-`idempotent` 的准确语义：它是对「该动作可安全重复执行（包括部分完成或中断后重试）」的承诺，由动作作者或脚本作者作出，不是引擎检测所得。引擎用它决定恢复策略——已声明幂等的动作失败或中断后允许 `resumeFromRunId` 放行并断链重跑；未声明幂等的动作失败或存在悬挂意图行时，恢复会被保守拒绝（见[状态流水与故障恢复](journaling-recovery.md)）。注意内建 `env.exec` 定义为非幂等：脚本里对它显式标 `idempotent: true` 前，请确认命令真的可安全重放（如纯只读查询）。要在工作流里执行支持断点续跑的 `git merge` 时，先检查已合入再合并：`git merge-base --is-ancestor "<branch>" HEAD || git merge --no-ff -m "<msg>" "<branch>"`——已合入则跳过，未合入才执行合并，这样可安全声明 `idempotent: true`。
+| 类别 | 明确禁止 | 替代做法 / 例外说明 |
+| --- | --- | --- |
+| 非确定性时间 | `Date.now()`、无参 `new Date()` | 由调用方通过 `args` 传入固定时间戳；允许带参 `new Date(fixedMsOrIso)` |
+| 伪随机数 | `Math.random()` | 通过 `args` 传入固定种子或索引计算 |
+| 动态代码生成 | `eval()`、`new Function()`、`WebAssembly` | VM 创建时已关闭 `codeGeneration: { strings: false, wasm: false }` |
+| Node / 宿主模块 | `require()`、`import()`、`process`、`fs`、`fetch`、`Buffer` | 文件读写与命令执行委托给 `agent()` 或 `action()` |
+| 异步定时器 | `setTimeout`、`setInterval`、`setImmediate` | 沙盒未注入任何计时器全局对象 |
 
-**内建动作 `env.exec`（短名 `exec`）**：经内核 EnvFabric 在节点上执行命令。输入结构与返回值如下：
+### 2. 严格 JSON 边界检查（`assertBoundarySafe`）
 
-| 输入字段 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `command` | `string \| string[]` | 必填。命令行或 argv 数组（数组不经 shell 解析，跨平台同构） |
-| `nodeId` | `string` | 可选。目标节点，缺省当前会话所在节点 |
-| `cwd` | `string` | 可选。跨平台绝对路径工作目录 |
-| `env` | `Record<string, string>` | 可选。注入的环境变量字典（普通参数，机密传递应走 SecretStash） |
-| `timeoutMs` | `number` | 可选。1 ~ 1800000 毫秒 |
-| `allowFailure` | `boolean` | 可选。`true` 时非零退出码不抛异常，返回带退出码的结果对象 |
+跨越宿主与 VM 边界的所有数据（`meta`、`args`、分支返回值、`action()` 入参、`opts.schema`、嵌套 `workflow()` 传参与返回值、根工作流最终返回值）均强制满足纯 JSON 契约：
 
-返回 `{ ok: boolean, exitCode: number | null, output: string, timedOut: boolean }`（`output` 为聚合的 stdout+stderr 且已经宿主脱敏）：
+- **允许值**：`string`、`boolean`、有限 `number`（非 `NaN`/`Infinity`）、`null`、无空洞数组（dense array）、普通对象（原型仅为 `Object.prototype` 或 `null`）。
+- **根级 `undefined`**：仅工作流入参 `args` 与最终返回值（以及嵌套 `workflow()` 返回值）允许为 `undefined`；对象属性和数组元素中的 `undefined`（除 `input` 省略转 `{}` 外）会触发 `WorkflowRuntimeError`。
+- **明确拒绝**：`function`、`symbol`、`BigInt`、`NaN` / `±Infinity`、稀疏数组、循环引用、带 Symbol 键的对象、以及任何类实例（包括 `Date` 实例、`RegExp`、`Map`、`Set`、`Error` 等非纯对象）。
 
-```javascript
-const diff = await action("env.exec", {
-  command: ["git", "diff", "--stat", "origin/main"],
-}, { idempotent: true, label: "差异提取" })
-if (diff.ok) log(diff.output)
-```
+### 3. `agent(..., { schema })` 结构化输出边界
 
-### `workflow(ref, args)`
+- `opts.schema` 顶层必须为 `{ type: 'object', ... }`（非 object 根被 `compileJsonSchema` 直接拒绝，因为模型结构化输出需要具名对象契约）。
+- `JSON.stringify(schema).length` 不得超过 **`65_536` 字节（64 KiB）**，且须通过协议层 `assertSchemaCompilable` 与 AJV 编译校验。
+- 子代理最后一条回复须为有效 JSON 对象文本（引擎兼容剥离标准 Markdown JSON 代码围栏后解析）并通过 schema 校验；校验失败视为一次失败尝试，可结合 `maxAttempts` 自动纠正重试。
 
-嵌套调用其他工作流。`ref` 是已保存工作流名字符串，或 `{ scriptPath }` / `{ name }` 对象（均未提供则抛错）；`args` 原样传给子工作流。子工作流的名字用于进度前缀与错误定位。
+---
 
-嵌套深度上限为 2 层（`MAX_WORKFLOW_NESTING_DEPTH = 2`，根工作流为第 0 层），总调用数受 `WORKFLOW_NESTED_CAP = 256` 约束。整棵工作流树在同一 Worker 进程内执行，所有 `agent` 与 `action` 节点共用一个 `workflow-<runId>.jsonl` 账本。全局 `index` 记录本次 run 的审计顺序；恢复按稳定 scope 路径、局部调用序号和尝试序号匹配。中途中断后对根 `runId` 调一次 `resumeFromRunId`，可复用各 scope 的成功前缀；并发模块中一个失败，不会让另一个模块的成功节点和动作重跑。同一 scope 内的调用发起顺序须保持确定。
+## 四、引擎配额与运行时配置
 
-每次 `workflow()` 调用分配递增的 `scopeId`（根工作流为 `0`）。`label` 与 `resume` 以 `${scopeId}:${label}` 为键登记：并发运行的多个子工作流可以各自使用同名 `label`（如 `"plan"`），互不覆盖对方的续接目标。
+### 硬编码运行配额（每次 `runId` 及全链路约束）
 
-### `phase(title)` 与 `log(message)`
+| 配额常量 | 上限 / 范围 | 触发行为 |
+| --- | --- | --- |
+| `MAX_SCRIPT_LENGTH` | `524_288` 字节（512 KiB） | 脚本正文超限拒绝启动（`validation_error`） |
+| `WORKFLOW_AGENT_CAP` | `1000` 次 `agent()`/`goal()` 调用 | 超限置 `workflowFatal`，中止整次运行 |
+| `WORKFLOW_ACTION_CAP` | `4096` 次 `action()` 调用 | 超限置 `workflowFatal`，中止整次运行 |
+| `WORKFLOW_NESTED_CAP` | `256` 次嵌套 `workflow()` 调用 | 超限置 `workflowFatal`，中止整次运行 |
+| `WORKFLOW_TIMELINE_CAP` | `1000` 条时间线节点 | 超限不再追加明细节点并截断提示 |
+| `WORKFLOW_ITEM_CAP` | `4096` 条进度记录条目 | 超限裁剪保留有界历史 |
+| `MAX_AGENT_ATTEMPTS` | `1 .. 10`（单次调用 `maxAttempts`） | 断点续跑开启 `retryFailedCalls` 时，允许追加预算至 `previousAttempts + maxAttempts` |
+| `MAX_WORKFLOW_NESTING_DEPTH` | `2` 层嵌套 | 第 3 层调用 `workflow()` 抛出非致命错误阻止无限递归 |
+| `MAX_SCHEMA_BYTES` | `65_536` 字节（64 KiB） | `opts.schema` 超限直接抛出 `ScriptCallOptionError` |
+| `META_EVAL_TIMEOUT_MS` | `100` ms | `export const meta` 字面量求值超时即拒 |
+| `ENV_EXEC_MAX_TIMEOUT_MS` | `1_800_000` ms（30 分钟，默认 `120_000` ms） | `gateTimeoutMs` 与 `env.exec` `timeoutMs` 超限拒绝 |
+| 子代理 turn `timeoutMs` | `1_000 .. 3_600_000` ms（1s ~ 60m） | 越界或非整数抛出 `ScriptCallOptionError` |
 
-`phase(title)` 声明进入指定业务阶段（非空字符串），之后的 `agent` / `action` 自动归入该阶段，直至下一次调用；`agent` / `action` 各自的 `options.phase` 可覆盖当前 ambient 阶段。阶段在首次出现时分配序号并发出进度事件，同名阶段复用同一序号。`log(message)` 输出一条时间线日志（自动附加嵌套作用域前缀）。`console.log` / `info` / `warn` / `error` / `debug` 是 `log` 的同义别名。
+### `builtin:workflow` 插件可调配置
 
-## 确定性约束与配额
+通过 `helmx plugins config builtin:workflow` 可查看或调整：
 
-### 禁用的非确定性 API
+- `maxConcurrentAgents`：整数 `1 .. 128`，默认 `Math.max(2, Math.min(32, cpuCount * 2))`（全局调度信号量）。
+- `maxSubagentDepth`：整数 `1 .. 5`，默认 `1`（父代理与工作流最大派生深度）。
+- `autoRecoverOnRestart`：布尔值，默认 `true`；也可通过环境变量 `HELMX_AUTO_RECOVER=0` 或 `false` 在重启时关闭自动续跑。
 
-脚本体之前注入确定性前导垫片：`Date.now()`、`Math.random()`、无参 `new Date()` 全部抛出明确异常（`globalThis.Date` 别名同样被替换，不能绕过）；带参数的 `new Date(timestamp)` 放行。`eval` 与 `Function` 构造器因 VM 关闭代码生成而不可用。需要时间戳时经 `args` 外部传入，或在脚本返回后由宿主统一记录。
+---
 
-### 严格 JSON 边界
+## 五、内置示例与进阶阅读
 
-所有跨越沙箱边界的值（`args`、`agent` 附件与结果、`action` 输入输出、脚本根返回值）必须是可 JSON 往返的普通数据。深度递归检查拒绝：`undefined`（仅脚本根返回值豁免）、`BigInt`、`Symbol`（含 Symbol 键对象）、`Function`、非有限数值（`NaN` / `Infinity`）、稀疏数组、非普通对象（自定义原型链实例）、循环引用。
-
-### 资源配额
-
-| 配额 | 常量 | 值 |
-| :--- | :--- | :--- |
-| 脚本源码长度 | `MAX_SCRIPT_LENGTH` | 512 KB |
-| 单 run 智能体总数 | `WORKFLOW_AGENT_CAP` | 1000 |
-| 单次 `parallel` / `pipeline` 列表项 | `WORKFLOW_ITEM_CAP` | 4096 |
-| 嵌套 `workflow()` 调用总数 | `WORKFLOW_NESTED_CAP` | 256 |
-
-脚本含控制字符（制表符、回车、换行除外）会在编译前被拒绝。单个 run 的并发子代理数由插件配置 `maxConcurrentAgents` 控制（`1 .. 128`，缺省 `max(2, min(32, CPU 核数 × 2))`），超出并发的调用在信号量上排队。经 `workflow()` 调用的子工作流共用当前 run 的信号量；子代理在回合内经工具同步派发的子任务使用独立信号量——父节点不会占着槽位等子节点完成，子节点也不会在队列外等父节点释放槽位。
-
-## 完整示例
-
-```javascript
-export const meta = {
-  name: "comprehensive-audit",
-  description: "结合 Worktree 沙箱、并行审查与门禁的完整流程",
-  phases: [
-    { title: "环境准备" },
-    { title: "并行审查" },
-    { title: "门禁验证" },
-    { title: "总结报告" },
-  ],
-}
-
-const targetBranch = args?.targetBranch ?? "main"
-log(`针对分支 ${targetBranch} 执行审计`)
-
-phase("环境准备")
-const diff = await action("env.exec", {
-  command: ["git", "diff", "--stat", `origin/${targetBranch}`],
-}, { idempotent: true, label: "差异提取" })
-
-phase("并行审查")
-const [security, style] = await parallel([
-  () => agent(`审查以下提交的安全隐患:\n${diff.output}`, {
-    label: "安全审查",
-    effort: "high",
-    schema: {
-      type: "object",
-      properties: {
-        vulnerabilities: { type: "array", items: { type: "string" } },
-        score: { type: "number" },
-      },
-      required: ["vulnerabilities", "score"],
-    },
-  }),
-  () => agent(`审查代码架构与设计规范:\n${diff.output}`, { label: "架构审查", effort: "medium" }),
-])
-
-phase("门禁验证")
-const fix = await agent("修复安全审查中发现的严重漏洞并验证测试", {
-  label: "自动化修复",
-  isolation: "worktree",
-  gate: "pnpm test",
-})
-
-phase("总结报告")
-const verdict = await agent("整理各阶段发现，生成最终审查简报", {
-  label: "报告汇总",
-  schema: {
-    type: "object",
-    properties: { approved: { type: "boolean" }, summary: { type: "string" } },
-    required: ["approved", "summary"],
-  },
-})
-
-return { security, style, fix, verdict }
-```
-
-`isolation: 'worktree'` 分配独立 Git Worktree、`gate` 执行恰好一次验收命令，两者的完整生命周期（租约、清理安全链）见[Git Worktree 与代码门禁](worktree-and-gate.md)；失败语义与恢复策略见[状态流水与故障恢复](journaling-recovery.md)。
-
-## 运行与观察
-
-常用命令（仓库内开发形态；`pnpm link:bins` 后可直接用 `helmx`）：
-
-```bash
-pnpm helmx workflows list                                   # 已保存工作流
-pnpm helmx workflows run ./review.js --current --wait       # 在当前会话启动并等待终态
-pnpm helmx workflows runs --current --json                  # 当前会话的运行记录
-pnpm helmx workflows inspect wf_1a2b3c4d5e6f                # 单个运行详情
-pnpm helmx workflows abort wf_1a2b3c4d5e6f                  # 中止运行
-pnpm helmx workflows run ./pipeline.js --resume-from-run-id wf_1a2b3c4d5e6f   # 断点续跑
-```
-
-新 run 必须显式指定会话（`--conversation-id` 或 `--current`）；`resumeFromRunId` 沿用原 run 的目标会话。Web 界面的运行面板、执行树与工作流库由 `builtin:workflow` 的 UI 扩展提供。
+- **完整参考脚本**（`docs/workflows/examples/` 与 `demo/`）：
+  - [cross-review.js](examples/cross-review.js)：多模型并行实现 + 交叉评审汇总。
+  - [module-dev.js](examples/module-dev.js)：嵌套子工作流 + 阶段推进模式。
+  - [arch-master.js](examples/arch-master.js)：大型架构设计与多阶段门禁流水线。
+  - [hello-orchestra.workflow.js](../../demo/hello-orchestra.workflow.js)：快速入门双并行翻译示例。
+- **相关专题**：
+  - [Git Worktree、测试门禁与清理](worktree-and-gate.md)：隔离树分配、6 道安全校验与门禁交互。
+  - [运行记录、断点续跑与重启恢复](journaling-recovery.md)：账本重放、非幂等保护与 Hub 重启恢复规则。
+  - [builtin:workflow 插件说明](../plugins/workflow.md)：工作流存储、详情投影与 `helmx workflows` 管理命令。

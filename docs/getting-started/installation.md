@@ -1,58 +1,65 @@
 # 安装与配置 Helmx
 
-如果只想在本机试用，装 CLI 并启动 Hub 就够了。Hub 保存会话和配置，提供 Web 界面。只有要用另一台机器的文件或工具时，才需要在那台机器上装 `helmx-node`。
+如果只想在本机使用，安装 CLI 并启动 Hub 就够了。Hub 保存会话、记忆、技能和配置，并提供 Web 控制台。只有需要让助手直接读写另一台机器的文件或运行那台机器上的工具时，才需要在目标机器上安装 `@helmx/node`。
 
 ## 用 npm 启动本机 Hub
 
-先安装 Node.js 24.12 或更新版本。有些工作流会创建 Git worktree，这时还要在执行任务的机器上安装 Git。直接用 npm 安装运行时只需要以下两条命令。
+准备 Node.js 24.12 或更新版本。需要使用多智能体隔离 Git worktree 时，还要在实际执行任务的机器上安装 Git。
 
 ```bash
 npm install -g @helmx/cli
 helmx start
 ```
 
-首次运行会下载并校验 `@helmx/hub`。启动后访问 <http://127.0.0.1:3202>，根据页面提示设置管理员密码。然后在「模型与凭证中心」添加供应商凭据、选择默认模型，就能开始对话。`helmx start` 在前台运行，按 `Ctrl+C` 会停止它启动的 Hub；安装完成后也可以离线启动已有版本。
+首次运行会自动下载、解压并校验 `@helmx/hub`。启动后访问 <http://127.0.0.1:3202>，按提示设置管理员主控密码，并在「模型与凭证中心」添加供应商凭据、选择默认模型即可开始对话。
 
-### 生命周期与更新
+`helmx start` 默认在前台运行（`Ctrl+C` 优雅停止）；安装完成后也可离线启动已有版本。
 
-生命周期动词和 `helmx-node` 对齐，更新是显式的主动动作（`claude update` 语义）：
+### 生命周期与系统服务
+
+`helmx` 与 `helmx-node` 采用一致的生命周期命令：
 
 | 命令 | 用法 |
 | --- | --- |
 | `helmx start` | 安装（如需）并前台启动本机 Hub；`-d` 后台常驻（关终端不停）。 |
-| `helmx stop` | 优雅停止 Hub：优先走 Hub 自己的控制通道（Linux/macOS/Windows 行为一致），验证不了进程身份时退回 pid 记录身份证明并显式报错。 |
-| `helmx restart` | 优雅停止后按粘性启动配置后台重启。 |
-| `helmx service install` | 注册开机自启的系统服务（launchd / systemd --user / schtasks），以前台 `helmx start` 运行、由 OS 监督器负责重启；macOS/Linux 会快照当前终端 `PATH`、优先使用稳定 `node` 符号链接；重装或此前已以 `-d` 启动时会自动安全停旧再由系统服务接管启动；Linux 会检查并提示 `systemd` 用户 `linger` 状态（`helmx service status` 可查看服务内 `PATH`）。 |
-| `helmx update` | 主动更新：检查 → 校验暂存 → 空闲时切换重启（未安装时先安装）。 |
-| `helmx update --check --json` | 只读查询可用的更新。 |
-| `helmx status` | 登录态 + 本机 Hub 进程/版本/健康快照（本机未安装时只报登录态）。 |
+| `helmx stop` | 优雅停止本机 Hub：优先走经 `instanceId` 校验的控制通道，不可达时回退 PID 记录身份证明并显式报错。 |
+| `helmx restart` | 优雅停止后按粘性启动配置在后台重启 Hub。 |
+| `helmx service install` | 注册开机自启系统服务（macOS `launchd` / Linux `systemd --user` / Windows `schtasks`），以前台 `helmx start` 运行并由 OS 监督器保活。 |
+| `helmx service status` / `uninstall` | 查看系统服务状态（含服务内注入的 `PATH` 与 `linger` 提示）或卸载服务。 |
+| `helmx update` | 主动更新本机 Hub：检查 -> 校验暂存 -> 空闲时切换重启（未安装时先安装）。 |
+| `helmx update --check --json` | 只读查询 npm 通道是否有新版本。 |
+| `helmx status` / `helmx doctor` | 查看登录态、本机 Hub 运行快照，或执行只读体检（数据目录权限、模型、节点连通性）。 |
 
-#### 后台静默备包与一键切换
+`service install` 的关键行为：
 
-npm 管理的 Hub 进程内建更新检查器（默认每 15 分钟，`HELMX_HUB_UPDATE_INTERVAL_MS` 调整，`0` 关闭；`HELMX_HUB_UPDATE_TAG` 选通道）：发现新版本后**静默下载校验并暂存**（不打扰运行中的会话），然后在总览页顶部出现「Hub 更新已就绪」卡片——点「立即切换」经控制通道优雅停机、秒级切换到新版本；Hub 正在忙（会话、工具、压缩、排队输入）时会如实展示计数并要求确认。`helmx update` 随时手动触发同样的切换。切换会短暂停机，新版启动失败时 handoff 会恢复上一版并记录 blocked 冷却。
+- macOS 与 Linux 会快照当前终端的 `PATH`，优先使用稳定的 `node` 符号链接路径写入服务定义，避免升级 Node 后服务找不到命令。
+- 如果本机此前已经以 `-d` 后台启动（或 Linux 用户单元处于重启中的 `activating` 状态），`service install` 会先安全接管停止旧实例，再由系统服务启动。
+- **Linux 自动开启 `linger`**：`service install` 检查 `systemd` 用户 `linger` 状态并尝试自动执行 `loginctl --no-ask-password enable-linger`（root 免额外授权），保证退出 SSH 后服务不中断且开机无需登录即可自启；若当前用户权限受限，输出末尾会给出醒目的 `WARNING` 与可执行命令（如 `sudo loginctl enable-linger <user>`）。
 
-Docker / 源码运行的 Hub 没有安装根，更新检查器如实回报「非托管」，更新方式与部署方式一致（重建镜像 / 重新构建）。
+### 后台静默备包、一键切换与离线变更日志
 
-#### 已安装版本变更日志
+npm 管理的 Hub 内建后台更新检查器（默认每 15 分钟检查一次，可用 `HELMX_HUB_UPDATE_INTERVAL_MS` 调整，`0` 关闭；`HELMX_HUB_UPDATE_TAG` 指定 `latest` 或 `beta`）：
 
-每个版本的变更明细随包分发（`CHANGELOG.md`，与该版本 GitHub Release 正文同源，离线可读）：侧栏底部「版本与更新」随时打开完整历史；Hub 被动升级后总览页会出现一次性提示「已从 vX 更新到 vY」，点「查看更新内容」即看到跨过的所有版本（新版本在上）。老安装包未附带变更日志时界面如实说明，不装假数据。
+1. **后台静默暂存**：发现新版本后在后台静默下载、校验并完成依赖安装与自检，绝不打扰运行中的会话、工具调用或排队任务。
+2. **Web 一键切换（人工凭据门禁）**：候选版本就绪后，「会话总览」顶部出现「Hub 更新已就绪」提示条。点击「立即切换」经控制通道优雅停机并秒级切换至新版（该操作只接受人类登录凭据，拒绝自动化 `process` 令牌）。
+3. **繁忙确认与失败自动回滚**：若 Hub 正有运行中的会话、工具、上下文压缩或排队输入，切换前会如实展示计数并等待空闲（除非显式确认「仍要切换」或 CLI 传 `--force`）。切换会短暂重启 Hub，若新版就绪自检失败，handoff 辅助进程会自动回滚恢复上一版并记录冷却期，避免反复踩坑。
+4. **离线变更日志**：每个随包分发的版本自带同源 `CHANGELOG.md`。在侧栏底部「版本与更新」可离线查阅完整历史；升级完成后「会话总览」会显示一次性横幅「已从 vX 更新到 vY」，点击「查看更新内容」即可看全跨越版本的所有变更。
 
-遇到在跑的会话、工具、上下文压缩或排队任务，`helmx update` 会推迟切换：候选版本先暂存，等下一次确认空闲再切（`--force` 可跳过）。无法确认活动状态时也会等。切换会短暂停机，新版启动失败时会尝试恢复上一版。空闲检查结束后刚接入的回合，仍可能在重启后恢复执行。
-
-`helmx update` 管的是 Hub。升级 `helmx` 命令本身时，重新执行 `npm install -g @helmx/cli`。全局 CLI 的 `helmx plugins build` 使用本机 Hub 发行包里的编译器，需要先安装 Hub。
+> [!NOTE]
+> Docker 或从源码直接运行的 Hub 没有安装包根目录，更新检查器会如实显示为「非托管」，请按对应部署方式更新（重建镜像或拉取源码重新构建）。升级 `helmx` 命令本身时重新运行 `npm install -g @helmx/cli`；全局 CLI 的 `helmx plugins build` 复用本机 Hub 发行包编译器，需先安装 Hub。
 
 ## 用 CLI 登录和配置模型
 
-另开一个终端。如果已经在浏览器里设置过管理员密码，执行 `helmx login`。想从 CLI 初始化时，用 `helmx setup`，它会同时保存登录凭据。
+另开终端连接本机 Hub。如果已在浏览器设置了管理员密码，直接运行 `helmx login`；想从 CLI 初始化密码时运行 `helmx setup`（均支持 `--password` 或从非 TTY 的 stdin 读取一行密码）：
 
 ```bash
 helmx login --password '<管理员密码>'
 helmx status --json
 ```
 
-状态中的 `configured` 和 `authenticated` 都应为 `true`。`login` 和 `setup` 也支持从非 TTY 的 stdin 读一行密码。连接另一台 Hub 时，用 `HELMX_HUB_URL` 指定它的地址。如果目标地址和保存的登录地址不同，CLI 会保留旧凭据并要求你为目标 Hub 登录或提供 `HELMX_TOKEN`。
+确认输出中的 `configured` 和 `authenticated` 均为 `true`。若要管理另一台 Hub，可通过 `HELMX_HUB_URL` 指定地址（不同地址的凭据互不覆盖，或通过 `HELMX_TOKEN` 显式传令牌）。
 
-从命令行添加模型时，先查可用供应商。把命令里的 `provider-id`、`api-key` 和 `provider/model` 换成实际值。
+配置供应商 API Key 与默认模型：
 
 ```bash
 helmx models providers --json
@@ -64,41 +71,51 @@ helmx models default --set '<provider/model>' --json
 
 ## 接入远端节点
 
-在 Hub 的「计算节点」页面点击「接入节点」，为那台机器起一个名字，比如 `dev-win`，再签发接入令牌。CLI 的对应命令是 `helmx nodes issue dev-win --json`。请保存返回的令牌，完整值只在签发时显示。
+在 Web 控制台「计算节点中心」点击「接入节点」（或命令行执行 `helmx nodes issue <nodeId> --json`），为目标机器签发一次性接入令牌（`nodeId:secret`，完整密钥仅在签发时展示一次）。
 
-在远端机器上安装 Node.js 24.12 或更新版本，再执行下面两条命令。把地址换成这台机器能访问的 Hub 地址，把令牌换成刚才签发的值。Hub 默认监听 `127.0.0.1`，远端接入时需要一个能到达它的地址。跨网络连接时使用提供 TLS 的 Hub 地址。
+Hub 默认仅监听 `127.0.0.1`；跨机器接入时，需确保 Hub 监听地址对远端可达（如 `HELMX_HOST=0.0.0.0` 或前面配置 TLS 反向代理），并用 `helmx nodes issue` 自动识别或手动填写的真实可达 URL。
+
+在远端机器（Linux / macOS / Windows）安装 Node.js 24.12+ 并运行：
 
 ```bash
 npm install -g @helmx/node
-# 长期运行推荐：一步绑定并注册为开机自启系统服务
+# 推荐：一步校验注册并安装为开机自启系统服务
 helmx-node service install --hub 'https://hub.example.com' --token 'dev-win:<secret>'
 ```
 
-如果只是容器或临时调试（不注册系统服务），也可用 `helmx-node start -d --hub 'https://hub.example.com' --token 'dev-win:<secret>'` 后台运行；后续随时可执行 `helmx-node service install` 无缝切由系统服务接管。Linux 无头服务器上执行 `service install` 时会尝试自动开启 `systemd` 用户 `linger`（root 无需额外授权；若非 root 权限受限，按输出末尾的 `WARNING` 提示执行 `sudo loginctl enable-linger <user>` 即可），确保离开 SSH 会话不掉线且重启自启。
+若处于容器环境或仅需临时后台运行，可用 `helmx-node start -d --hub 'https://hub.example.com' --token 'dev-win:<secret>'`；之后随时可再运行 `helmx-node service install` 无缝切由系统服务接管。更换令牌可执行 `helmx-node restart --token '<nodeId>:<new-secret>'`。
 
-在「计算节点」页面或用 `helmx nodes list` 确认节点在线。创建会话时选 `dev-win`，工作目录填那台机器上的绝对路径。也可以先用 CLI 确认目标仓库，以下是从控制端检查 Windows 节点的例子。
+### 节点服务就绪校验、委托执行与自动升级
+
+- **服务就绪与崩溃保护**：`helmx-node service install` 启动系统服务后，会通过新 `instanceId` 的控制通道验证守护进程真正就绪；Linux 上若检测到服务立即崩溃重拉，会自动抓取 `journalctl` 与 `node.log` 日志并停止崩溃单元报错，不会留下无限重启的僵尸单元；同样支持 Linux 自动开启 `linger`。
+- **发布版命令委托**：release 模式下安装的全局 `helmx-node` 会把日常命令委托给 `current.json` 指向的活动版本执行，升级后所有命令立即与新版本对齐；`status` 与 `doctor` 会检查启动器与活动版本是否一致（`launcherVersion`）。
+- **节点自动跟随 Hub 升级（默认开启）**：通过 npm 安装的节点版本落后于 Hub 时，Hub 会在双方就绪、节点稳定在线（首次连接等 5 秒，重连等 30 秒）且空闲（无运行中会话、隧道、端口转发与远程命令）时自动将其升级到与 Hub 一致；降级、源码运行节点（`source`）及未上报安装模式的旧节点（`<= v0.2.0`）均自动跳过，不作猜测。离线或繁忙不消耗重试次数；持续在线下最多尝试 4 次（首次升级 + 最多 3 次退避重试：1 -> 5 -> 15 分钟）后转为 `exhausted` 并发出一条告警，稳定重连满 1 小时后会静默自愈探测一次；也可随时在节点详情抽屉点击「立即重试」或运行 `helmx nodes retry-upgrade <nodeId>`（设置 `HELMX_AUTO_UPGRADE_NODES=0` 可关闭自动升级）。
+
+节点上线后，可在「计算节点中心」或执行以下命令查看与测试：
 
 ```bash
+helmx nodes list
+helmx nodes dirs dev-win --path 'C:\Users\alice\repo'
 helmx env exec --node dev-win --cwd 'C:\Users\alice\repo' --stream -- git status
 ```
 
-节点主动连接 Hub，因此只需让它能访问 Hub。节点离线时，针对该节点的执行会等待重连或明确报错，执行目标始终是你选的机器。节点升级可从 Hub 发起，端口转发也可从 CLI 管理。 [节点升级和 TCP 隧道](../architecture/envfabric.md) · [节点命令](../cli/reference.md#节点与跨节点执行)
+要从 Hub 本机访问远端节点上的网页或数据库，见 [端口映射](../plugins/port-forward.md) 与 [跨机器节点与运维](../guides/remote-nodes-and-ops.md)。
 
 ## 用 Docker 部署 Hub
 
-仓库自带的 Compose 配置把宿主机的 `3333` 映射到容器里的 `3202`，并把 Hub 数据保存在宿主机的 `~/.helmx-hub-docker`。在已克隆的仓库根目录运行以下命令。
+仓库自带的 [docker-compose.yml](../../docker-compose.yml) 将宿主机的 `3333` 端口映射到容器内 `3202`，并将数据持久化到宿主机 `~/.helmx-hub-docker`（与宿主机 `~/.helmx` 隔离，避免锁冲突）。在仓库根目录执行：
 
 ```bash
 docker compose up -d --build
 ```
 
-在宿主机打开 <http://127.0.0.1:3333>。这份 Compose 配置也会监听宿主机的局域网地址。在可信网络内，可用宿主机的局域网地址和同一端口访问。需要让容器里的 Hub 操作宿主机仓库时，在宿主机装 `helmx-node`，接入后将会话的节点选为宿主机，再填宿主机上的仓库路径。复制浏览器生成的接入命令时，核对 URL 是否能从目标机器访问。
+在宿主机访问 <http://127.0.0.1:3333>（局域网内可信任网络下通过宿主机局域网 IP 访问 `3333`）。若需要容器里的 Hub 操作宿主机上的代码仓库，在宿主机另行安装并启动 `helmx-node` 接入容器内的 Hub，在会话中选中该节点并填写宿主机路径即可。
 
-更新镜像时可以再次执行 `docker compose up -d --build`。容器会重建，节点随后重连。会话、凭据和产物沿用挂载的数据目录。 [Compose 配置](../../docker-compose.yml)
+更新容器时再次运行 `docker compose up -d --build`，节点会自动重连，会话、凭据与产物保留在挂载卷目录。
 
 ## 从源码启动
 
-在 Linux、macOS 或 WSL2 上准备 Node.js、pnpm 12 和 Git，再运行以下命令。
+在 Linux、macOS 或 WSL2 上准备 Node.js 24.12+、pnpm 12 和 Git：
 
 ```bash
 git clone https://github.com/team4u/helmx.git
@@ -108,36 +125,37 @@ pnpm build
 HELMX_PORT=3202 pnpm dev
 ```
 
-Web 开发服务器在 <http://127.0.0.1:3201>，把 `/api` 和 `/ws` 代理到 `3202` 上的 Hub。分开调试时，在两个终端分别运行 `HELMX_PORT=3202 pnpm dev:kernel` 和 `pnpm dev:web`。
+Web 开发服务器监听 <http://127.0.0.1:3201>，代理 `/api` 与 `/ws` 到 `3202` 端口的 Hub。分开调试可用 `HELMX_PORT=3202 pnpm dev:kernel` 与 `pnpm dev:web`。
 
-源码仓根目录可以直接用 `pnpm helmx`、`pnpm helmx-node` 和 `pnpm helmx-hub`。也可以在 Linux 或 macOS 上执行 `pnpm link:bins`，生成指向源码的命令包装脚本。安装位置默认是 `/usr/local/bin`，可用 `HELMX_BIN_DIR` 覆盖。已有的其他同名命令会受到保护。用 `pnpm unlink:bins` 移除包装脚本。 [开发约定](../../AGENTS.md)
+源码仓根目录可直接使用 `pnpm helmx`、`pnpm helmx-node`、`pnpm helmx-hub`；在 Linux / macOS 上也可运行 `pnpm link:bins` 生成指向源码的包装命令（默认 `/usr/local/bin`，可用 `HELMX_BIN_DIR` 覆盖，`pnpm unlink:bins` 卸载；已有非 Helmx 同名命令受保护不会被覆盖）。开发规范见 [仓库开发约定](../../AGENTS.md)。
 
 ## 目录与环境变量
 
-Hub 运行文件默认放在 `~/.helmx-hub`，会话、凭据和插件数据默认放在 `~/.helmx`。修改目录时，请让这两个位置各自独立。启动配置优先使用命令行参数，其次是环境变量和上一次保存的配置。用 `helmx start --help` 查看启动选项。
+Hub 安装程序根目录默认位于 `~/.helmx-hub`，各组件运行数据默认位于 `~/.helmx`。修改路径时请保持二者相互独立。启动参数优先级为：命令行参数 > 环境变量 > 上次保存的启动配置（`helmx start --help` 可查看全部选项）。
 
 | 变量 | 用途 |
 | --- | --- |
-| `HELMX_HUB_INSTALL_ROOT` | npm 模式下的 Hub 版本安装根，默认 `~/.helmx-hub`。 |
+| `HELMX_HUB_INSTALL_ROOT` | npm 模式下 Hub 版本与启动器根目录，默认 `~/.helmx-hub`。 |
 | `HELMX_DATA_DIR` | 组件的运行数据目录，默认 `~/.helmx`。 |
-| `HELMX_HOST` / `HELMX_PORT` | Hub 的监听地址和端口，默认 `127.0.0.1:3202`。 |
-| `HELMX_WEB_DIST_DIR` | Hub 托管的 Web 静态文件目录。`false`、`0` 或空字符串关闭托管。 |
+| `HELMX_HOST` / `HELMX_PORT` | Hub 监听地址和端口，默认 `127.0.0.1:3202`。 |
+| `HELMX_WEB_DIST_DIR` | Hub 托管的 Web 静态文件目录；设为 `false`、`0` 或空字符串可关闭托管。 |
 | `HELMX_HUB_URL` | CLI 或节点访问的 Hub 地址。 |
-| `HELMX_TOKEN` | CLI 显式使用的令牌，优先于已保存的登录凭据。 |
-| `HELMX_CONVERSATION_ID` / `HELMX_NODE_ID` | 支持 `--current` 的命令用它们识别当前会话或节点。 |
-| `HELMX_CWD` | Hub 的默认工作目录。受管执行中表示会话的工作目录。 |
+| `HELMX_TOKEN` | CLI 显式使用的令牌，优先于已保存登录凭据。 |
+| `HELMX_CONVERSATION_ID` / `HELMX_NODE_ID` | 支持 `--current` 的 CLI 命令用它们定位当前会话或节点。 |
+| `HELMX_CWD` | Hub 默认工作目录；受管执行中表示会话工作目录。 |
 | `HELMX_MODEL` | 覆盖 Hub 启动时的默认模型。 |
-| `HELMX_NODE_JOIN_GRACE_MS` | Hub 重启时为「恢复所依赖且已注册的远端节点」等待回连的上限毫秒数，默认 10000；`0` 关闭等待。超时后照常启动，绑定该节点的工作按真实在线状态显式失败。 |
-| `HELMX_HUB_UPDATE_INTERVAL_MS` | Hub 进程内更新检查器的检查间隔毫秒数，默认 900000（15 分钟）；`0` 关闭后台静默备包。 |
-| `HELMX_HUB_UPDATE_TAG` | Hub 进程内更新检查器跟随的 npm dist-tag，默认 `latest`，预发布通道 `beta`。 |
-| `VITE_HOST` | Web 开发服务器的监听地址，默认 `0.0.0.0`。 |
+| `HELMX_NODE_JOIN_GRACE_MS` | Hub 重启时等待恢复所依赖远端节点回连的上限毫秒数，默认 `10000`（`0` 关闭）。 |
+| `HELMX_HUB_UPDATE_INTERVAL_MS` | Hub 后台静默更新检查间隔毫秒数，默认 `900000`（15 分钟）；`0` 关闭后台备包。 |
+| `HELMX_HUB_UPDATE_TAG` | Hub 更新检查器跟随的 npm dist-tag，默认 `latest`（预发布通道 `beta`）。 |
+| `HELMX_AUTO_UPGRADE_NODES` | 设为 `0` / `false` / `off` / `no` 可关闭节点自动跟随 Hub 升级（默认开启）。 |
+| `VITE_HOST` | Web 开发服务器监听地址，默认 `0.0.0.0`。 |
 
-## 凭据存放在哪里
+## 凭据存放与安全边界
 
-| 文件 | 内容 |
+| 文件 | 用途 |
 | --- | --- |
-| CLI 的 `cli-token` | `setup` 或 `login` 保存的 Hub 地址和令牌。 |
-| Hub 的 `credentials.json` | 模型供应商密钥和插件私密配置。 |
-| 节点机的 `node.json` | 节点身份和接入令牌。可以用 `helmx-node doctor` 检查绑定。 |
+| CLI 的 `cli-token` | `helmx setup` 或 `helmx login` 保存的 Hub 地址与认证令牌（`0600`）。 |
+| Hub 的 `credentials.json` | 模型供应商密钥与插件私密配置（`0600`）。 |
+| 节点机的 `node.json` | 节点身份与接入令牌（可用 `helmx-node doctor` 检查权限与绑定）。 |
 
-三个文件都位于各自组件的数据目录。会话临时机密由 Hub 的 `SecretStash` 保存在内存中。获得机密的进程可以读取自己的环境变量，安装的插件也以宿主权限运行。Helmx 当前采用单管理员账户。如果需要从另一台机器访问，优先放在可信内网或受控的反向代理后面。 [会话机密与审批](../architecture/pi-durable.md) · [插件权限](../plugins/overview.md)
+三个文件均存放于各自组件的数据目录。会话临时机密由 Hub 内存中的 `SecretStash` 保管与脱敏，不落库、不进模型上下文与 SSE 流；但执行 shell 命令与进程内插件仍拥有宿主机对应进程权限。Helmx 采用单管理员账户模型；若需跨机器访问 Hub，建议置于可信内网或受控 TLS 反向代理之后。相关机制见 [持久会话状态机与安全边界](../architecture/pi-durable.md) · [插件系统总览](../plugins/overview.md)。

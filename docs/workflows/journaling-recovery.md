@@ -1,121 +1,101 @@
-# 状态流水与故障恢复
+# 运行记录、断点续跑与重启恢复
 
-本文面向需要理解工作流可靠性的读者：编写可恢复工作流的编排开发者（决定哪些步骤建模为幂等 `action`）、排查中断与续跑问题的维护者，以及评审副作用语义的设计者。内容覆盖 `builtin:workflow` 的确定性执行流水（journaling）：账本如何记账、恢复时为何坚持前缀重放而非无序查表、Agent 与 Action 的不同失败语义，以及 Hub 重启后的恢复边界。所有机制位于插件内（`packages/plugins/src/workflow/dsl/` 的 `journal.ts` / `runtime.ts` / `worker-source.ts` 与 `packages/plugins/src/workflow/runs/` 的 `run-repository.ts` / `run-coordinator.ts` / `resumability.ts`）。
+> [!NOTE]
+> **Quick Overview / 何时使用**
+> - **一句话定位**：Helmx 为每次工作流运行维护一份可校验的追加写 NDJSON 账本（`workflow-<runId>.jsonl`），支撑失败后按步骤精准续跑（`resumeFromRunId` / `helmx workflows resume-failed`）以及 Hub 进程重启后的 3 阶段无感自动恢复。
+> - **核心铁律**：已完成且签名匹配的 `agent()` / `goal()` / `action()` 直接复用账本缓存；**未标注 `idempotent: true` 的 `action()` 一旦结果不明或脚本发生分叉，引擎绝不重复执行**，直接以 `workflow_action_uncertain` 阻断；既有运行账本缺失同样直接拒跑（`journal_read_failed`）。
+> - **常用入口**：`helmx workflows resume-failed --current`（或 `--all`）、`helmx workflows run <file> --resume-from-run-id <runId>`、`helmx workflows inspect <runId>`。
 
-## 账本布局与事件契约
+---
 
-每个工作流 run 拥有专属 JSONL 账本，这是引擎的私有恢复资产（不是公开 API 数据形状，HTTP / CLI 客户端不得依赖其字段细节做重放决策）：
+## 一、运行落盘布局与原子启动
 
-```
-<Hub 数据目录>/plugins/builtin%3Aworkflow/artifacts/<conversationId>/workflow-<runId>.jsonl
-```
+每次工作流运行数据落在 `builtin:workflow` 插件目录的 `runs` 命名空间下：
 
-默认数据目录下示例：`~/.helmx/plugins/builtin%3Aworkflow/artifacts/42/workflow-wf_1a2b3c4d5e6f.jsonl`（`runId` 形如 `wf_<12 位十六进制>`）。紧凑的 `RunHeader`（`id`、`name`、`conversationId`、`status`、`phase`、`kind`、`createdAt`、`updatedAt`、`settledAt`、`errorCode`、`journalPath`、`replayedFrom`、`notifyParentOnSettle`、`notifiedAt`、`crashRecoveries`）按 `runId` 独立持久化在插件私有 KV 命名空间 `ctx.kv('runs')` 中（单键原子写入，零整表序列化）；接管关系（`resumedByRunId`）由单键 `replayedFrom` 在内存中自动派生，杜绝跨记录双写撕裂。每个 run 的完整详情（节点列表、参数、源码、结果）经原子写（`.tmp` + `fsync` + `rename`）按需落盘为 `<插件数据目录>/artifacts/<conversationId>/wf-<runId>.detail.json`（配 128 项 LRU 缓存）。Web 界面摘要经按会话分片的 `runs` 投影增量订阅；进度树中节点的 `prompt`、`gate.output` 与 `error` 只保留最多 1024 字符的截断预览，完整内容以子会话与账本为准。经 `workflow()` 嵌套的整棵工作流树共用同一份账本与本次运行的全局审计序号；恢复身份按各工作流的稳定 scope 路径与局部调用序号区分。
+- **账本文件**：`workflow-<runId>.jsonl`（逐行 JSON 记录，`action` 写入启用 `fsyncActions` 强持久化）。
+- **详情快照**：`wf-<runId>.detail.json`（存储节点进度、门禁输出与错误预览，单段文本受 `MAX_DETAIL_TEXT_CHARS = 1024` 截断，服务端保留容量 `128` 的内存 LRU 缓存）。
+- **原子创建时序**：新建 `runId` 时，协调器先用排他标志 `openSync(journalPath, 'wx')` + `fsyncSync` 建好账本文件，再持久化 detail 与 header；若 header 尚未保存前发生失败，自动清理空账本，绝不留下无账本的幽灵运行记录。
 
-每行一个 JSON 对象，四类事件行（序列化时始终保证 `"type"` 为首个字段，供截断恢复精准识别）：
+---
 
-| `type` | 语义 | 关键字段 |
-| :--- | :--- | :--- |
-| `agent_started` | 智能体调用意图（用于 Hub 重启原位重挂） | `index`, `key`, `requestId`, `attempt?`, `invocationIndex?`, `conversationId?` |
-| `agent` | 智能体调用终态（每次尝试各占一行） | `index`（本次尝试的独立位次）, `key`, `ok`, `text`（成功时的回复文本）, `attempt?`（尝试序号）, `invocationIndex?`（所属调用的首位次，并发下重试槽位按它对齐）, `prompt?`（本次尝试的实际提示词，已脱敏）, `error?`（失败原因，已脱敏）, `timedOut?`, `resumed?`, `execution?`（执行信息，含 worktree 描述）, `gate?`（`AgentGateResult`） |
-| `action_started` | 动作执行意图（先于 handler 落盘） | `index`, `key`, `idempotent?` |
-| `action` | 动作调用终态 | `index`, `key`, `ok`, `result` / `error`, `idempotent?` |
+## 二、账本条目结构与确定性坐标
 
-每行必须携带 `scopePath` 与 `scopeCallIndex`：前者由父工作流路径和嵌套调用的位置组成，后者是该 scope 内 agent/action 调用的发起序号。自动重试共用同一局部调用序号，以 `attempt` 区分。`parallel` 的每个分支和 `pipeline` 的每个 item 也有独立路径；同一 item 的各 stage 共用该路径。异步上下文负责把这些身份传到 agent/action，嵌套加载或模型完成的先后顺序不改变恢复身份。
+引擎通过双因子定位每一次调用：**作用域调用坐标 `(scopePath, scopeCallIndex)`**（例如根脚本 `root` 第 0、1 次调用，或 `parallel` 分支 `root/0/1`）与 **32 位 SHA-256 指纹 `key`**（`agentJournalKey` `v: 5` 对规范化排序的提示词、参数、`workflowRootPath` 等求哈希）。
 
-`index` 是本次 run 内的全局尝试/动作位次，`invocationIndex` 用于把多次尝试折叠到同一进度节点；恢复时重新分配这些审计序号。`seq` 是落盘物理单调序号（经 `JournalWriter` 严格串行链分配，遇不可恢复 I/O 错误时置 `poisoned` 阻断后续写入）；`key` 是调用载荷的哈希摘要。缺少必需 scope 字段的账本不属于当前格式，不提供旧格式读取或迁移。
+| 条目 `type` | 记录时机 | 关键字段与恢复用途 |
+| --- | --- | --- |
+| `agent_started` (`v: 1`) | 派发子代理并创建会话后 | `seq, scopePath, scopeCallIndex, index, key, attempt?, requestId, execution`（`execution` 内含 `nodeId? / conversationId? / executionId? / effectiveCwd? / worktree?`）；重启恢复优先据此原地 **reattach** 原原生子会话 |
+| `agent` | `agent` / `goal` 终态或单次尝试结束 | `ok, output / error, timedOut, attempts, execution, gate, label?`；重放命中时 `agent.withMeta` 与 `goal` 完整还原 `execution`（含 Worktree 信息）与 `gate` |
+| `action_started` | `prepareAction` 预检通过后、handler 执行前 | `scopePath, scopeCallIndex, key, idempotent?`；作为外部副作用「已发起尚未收口」的不可抹除凭证 |
+| `action` | `action()` handler 正常返回或抛错后 | `ok, result? / error?, idempotent?`；成功且签名匹配时直接复用 `result` |
 
-**Key 计算**（SHA-256，取 32 位十六进制）：agent 的 Key 覆盖 `prompt`、`label`、`model`、`agentType`、`effort`、`isolation`、`gate`、`resume`、`attachments`（原样序列化，不去重不排序——ID 或次序变化都是不同调用；未提供与空数组语义不同，不归一化）、`schema` 的规范序列化形式、`maxSubagentDepth`、`cwd` 与 `nodeId`，采用带版本标记的固定槽 canonical 形态（新增字段只追加在版本号之后，杜绝槽位碰撞）。`timeoutMs` 与 `gateTimeoutMs` 只限制执行时限，不改变调用身份，不记入 Key；`maxAttempts` 的每次尝试各占一条独立 `index` 记录，不做归并。action 的 Key 覆盖全限定 `actionId` 与按键排序规范序列化（`canonicalJson`）后的输入对象。任何参数微调都会改变 Key，防止误用过期缓存。自动重试的失败原因先经宿主脱敏，再生成本次尝试的重试提示词（原文追加 `[attempt N failed]` 失败块）与 Key——重试提示词不同，每次尝试的 Key 也不同。
+多级工作流与并行的 `label` 均以 `${workflowRootPath}:${label}`（见 [DSL 手册](dsl-guide.md)）登记，同名 `label` 在不同嵌套层级与并发分支之间天然隔离，互不串写。
 
-当前 Key 版本为 **v5**（固定槽 canonical 序列化 + `actionJournalKey` 稳定键排序）。开发阶段无迁移，旧账本安全降级为断链重跑，不存在跨版本兼容承诺。不符合当前契约的开发账本应清理后新建运行。
+---
 
-## 前缀重放，不是查表缓存
-
-恢复时引擎在每个 scope 内按 `scopeCallIndex`、`attempt`、载荷哈希 `key` 与调用类型匹配。成功终态复用历史结果；可识别的失败尝试沿 `attempt` 链还原重试进度。首次失配会使该 scope 及其后续子 scope 断链；兄弟 scope 保持各自的前缀，因此并发模块 B 失败不会让已完成的模块 A 重跑。每次转入实时执行前仍检查未复用的非幂等动作，存在副作用风险则显式拒绝。
-
-为什么不做「输入相同就复用」的无序查表？因为在编排流程里，上游环境变化意味着后续调用处于不同业务状态——另一场 run 第 12 位恰好相同的 prompt 不是同一份工作。乱序复用后续匹配，等同于在不同上下文中冒用历史结果。每个 scope 的前缀单调匹配保证：只有当前 scope 的前序调用仍匹配时，历史结果才可复用。父 scope 断链后，后续子 scope 也不能冒用旧结果。同一 scope 的调用发起顺序须确定；各 scope 之间的并发结算顺序可以改变。
-
-两类特殊失配的守卫：伪造或不一致的缓存行拒绝——`resumed` 标记必须与本次调用是否 resume 严格对应；重放命中的行若带 `schema`，还会用当前契约复检一次。前缀失配后命中「仅存在于账本缓存」（无原生 `conversationId` 持久会话句柄或属于外部运行时 `executionId`）的 resume 目标时显式失败，绝不伪造 live 续接；若重放命中的原生 `agent({ label })` 行携带持久子会话句柄（`execution.conversationId` 且无外部 `executionId`），引擎会保留其 `resumeRef`，后续未落账的 `agent({ resume: label })` 可跨 `resumeFromRunId` 直接续接该原生子会话。
-
-重放命中 `agent` 行时，`agent.withMeta` 与 `goal` 从账本还原该行的 `execution`（含 Worktree 描述）与 `gate` 字段，脚本可继续对该 Worktree 执行合入或清理。多级工作流的 `label` 以 `${scopeId}:${label}` 登记（见 [DSL 手册](dsl-guide.md)的 `workflow()` 一节）：同名 `label` 在不同子工作流内是不同节点，前缀匹配按各自的 Key 逐项比对，整棵树对根 `runId` 一次续跑。
-
-**尝试链的重放**：`maxAttempts` 的每次尝试各占一条独立 `index` 行；恢复使用同一 `scopePath + scopeCallIndex` 下的 `attempt` 链匹配，进度树按本次 run 的 `invocationIndex` 折叠节点。重试句柄使用稳定调用身份，不依赖上一次 run 的全局序号。账本终态齐全时整份重放零执行：已成功的尝试直接复用结果；进程重启后从最后一次尝试继续——已失败的尝试行按 `attempt` 链重放登记，下次尝试从最后失败处续接同一子会话。目标已耗尽 `maxAttempts` 后，若原 run 已完成，或脚本随后仍执行了同一 scope 内的其他调用，重放如实回放失败（`goal` / `agent.withMeta` 得到 `ok: false` 与最后一次 `error`），保留既有后续结果。若原 run 为 `failed`，且该目标是其 scope 的末尾失败调用，新 run 会给它新的 `maxAttempts` 次执行预算，沿原句柄继续；历史失败不消耗新预算，`attempt` 与返回的 `attempts` 累计计数——例如历史两次失败，恢复首次成功即为第 3 次尝试。未配置重试（默认 `maxAttempts: 1`）的失败行不作为成功前缀，断链后转 live 重试。只有带执行句柄（`execution.conversationId` / `executionId`）的失败行才能作为续接锚点，无句柄的失败不可续接。
-
-## Agent 尽力记账 vs Action 强一致
-
-两类调用对账本的一致性要求完全不同。智能体推理的账本只是未来 resume 的优化，而外部动作有不可回滚的物理副作用（发消息、写数据、扣费）——后者必须先证明「可记账」才允许执行。
+## 三、前缀重放、分叉边界与非幂等动作保护
 
 ```mermaid
 flowchart TD
-    subgraph Agent["agent：尽力记账"]
-        A1["执行智能体调用"] --> A2["终态落账（失败行也照记）"]
-        A2 -->|"append 异常"| A3["仅计数 ioErrors，不中断 run（损失的是恢复优化，不是正确性）"]
-    end
-    subgraph Action["action：意图先行 + 终态确认"]
-        B0["Pre-flight 校验前置"] --> B1["action_started 追加 + fsync"]
-        B1 --> B2["执行 handler"]
-        B2 --> B3["action 终态行落盘"]
-        B3 --> B4["才 resolve 调用 promise"]
-        B1 -.->|"任一写失败"| BF["fatal：workflow_action_uncertain"]
-        B3 -.->|"写失败"| BF
-    end
+  Start["发起恢复 (resumeFromRunId 或 Hub 重启)"] --> ReadJ{"检查账本文件"}
+  ReadJ -- "文件缺失 (ENOENT)" --> FailMissing["拒绝恢复: journal_read_failed"]
+  ReadJ -- "存在孤立非幂等 action_started 或失败" --> FailUncertain["拒绝恢复: workflow_action_uncertain"]
+  ReadJ -- "账本健康" --> Walk["按 (scopePath, scopeCallIndex) 逐步比对"]
+  Walk -- "坐标与指纹一致" --> CacheHit["复用 agent / action 缓存结果; 失败 agent 允许按配额重试"]
+  Walk -- "发生脚本/参数分叉 (miss)" --> SuffixCheck{"剩余后缀是否存在未消费非幂等 action?"}
+  SuffixCheck -- "是" --> FailUncertain
+  SuffixCheck -- "否" --> LiveExec["安全从分叉点继续实时执行"]
 ```
 
-**Pre-flight 校验前置**：动作解析（未知动作、歧义短名）、插件启用状态、会话 scope 与 inputSchema 校验都发生在写入 `action_started` 之前。Pre-flight 失败时 handler 完全未执行（零副作用），引擎不写 `action_started`，只记一条幂等失败行（`ok: false, idempotent: true`）——避免参数拼写失误这类纯客户端错误把账本锁死为不可恢复。缓存复用分支同样受强一致约束：复用历史结果也要补记终态行，补记失败即 fatal（默默容忍会让新账本缺终态，下次 resume 无法复用而重执行副作用）。
+### 1. 既有运行账本缺失直接拒跑
 
-**幂等承诺的边界**：`idempotent` 是动作作者（`PluginActionSpec.idempotent`）或脚本作者（`action(..., { idempotent: true })`）对「可安全重复执行（包括部分完成或中断状态下重试）」的主观承诺，不是引擎静态分析或动态检测所得。已声明幂等的动作，其悬挂 `action_started` 或失败终态行不触发不确定性拒绝；成功时前缀重放照常复用，失败或中断时允许 `resumeFromRunId` 放行并断链重跑。内建 `env.exec` 定义为非幂等。
+虽然 `readJournal` 在底层对 `ENOENT` 返回 `{ ..., missing: true }`，但 `inspectJournalHealth` 对**显式恢复（`explicit_resume`）**与**重启原地恢复（`startup_in_place`）**均执行严格校验：**既有运行的账本一旦丢失，直接以 `journal_read_failed` 报错终止**，绝不将缺失账本视为空账本从头重跑。
 
-**后缀非幂等断链保护**：当前 scope 断链时，若其后续调用或子 scope 中仍有未复用的非幂等动作，恢复以 `workflow_action_uncertain` 显式拒绝。已经补记并复用的动作不重复执行；兄弟 scope 的动作不受另一个模块失败影响。父 scope 变化仍会检查后代动作；分支断链也会检查祖先中未复用的后续动作。未知 scope 可能由脚本移动调用位置产生，存在未复用非幂等动作时显式拒绝，避免把位置变化当成全新安全调用。
+### 2. 非幂等 `action()` 绝不在恢复中重跑
 
-**agent 的弹性语义**：账本写入异常仅计数 `ioErrors` 供宿主诊断。默认 `maxAttempts: 1` 的失败调用在恢复时断链转 live；自动重试的失败尝试按尝试链重放。节点重试安全由任务作者自行保证——引擎不为智能体调用执行命令、写文件等副作用提供恰好一次承诺。
+在 DSL 中调用 `action(actionId, input, opts)` 若未显式传 `{ idempotent: true }`，即按**不可自动重放的外部副作用动作**对待。以下任一情形触发 Fail-Closed 拦截（`workflow_action_uncertain`）：
 
-## 恢复时的不确定性判定
+1. **孤立的 `action_started`**：存在没有对应终态 `action` 行的非幂等 `action_started`（说明 Hub 恰好在外部调用期间崩掉，结果不可知）。
+2. **非幂等失败记录**：旧账本已记下非幂等 `action` 且 `ok: false`。
+3. **前缀分叉波及未消费后缀**：用户修改了脚本/入参或分支条件变化导致在某点命中 `JournalReplay.miss` 时，只要对应作用域后续未消费条目中（同作用域 `>= scopeCallIndex`、子孙作用域、祖先作用域或未知作用域）仍存在未标记 `idempotent: true` 的 `action` 或 `action_started`，即视为存在已生效但位置发生错位的外部副作用，拒绝恢复执行。
 
-读取账本时，以下任一情形都无法证明「副作用未发生或已完整发生」，`readJournal` 置 `actionUncertain`：
+与之相对，显式标注 **`{ idempotent: true }`** 的动作（例如只读查询、幂等检查）允许在重启或分叉重试时覆盖/重放同坐标记录，两次重启也不会误报 `duplicate journal coordinate`。
 
-| 触发情形 | 说明 |
-| :--- | :--- |
-| 悬挂非幂等意图行 | 存在 `action_started`（未标 `idempotent`）且无对应终态行——不论 `seq` 位置 |
-| 损坏行无法判定类型 | 单条损坏但能从残余文本读出完整 `"type":"agent"` 或 `"type":"agent_started"` 前缀的候选行计 `ioError` 后跳过（诊断暴露、不阻断其余行重放）；其余（含可解析但形状未知的行）一律保守 uncertain |
-| 非幂等动作失败终态 | 存在 `ok: false` 且未标幂等的 action 行（handler 抛错不等于零副作用） |
-| 序号冲突 | 相同 `seq` 对应不同记录，无法安全去重；版本或序号字段非法的 action 行也显式拒绝恢复 |
-| 文件不可读 | 权限或磁盘错误（`journal_read_failed`）；ENOENT 视为正常空账本 |
+### 3. 多跳恢复链（`replayedFrom` 链合并）
 
-一旦判定 uncertain，恢复以 `workflow_action_uncertain` 显式拒绝并附账本路径与计数，禁止自动重跑，必须人工确认外部系统实际状态后，从账本移除对应 action 行或放弃 resume。所有失败或中断的动作为幂等时放行断链恢复，从该步起 live 重跑。
+当对一次运行连续多次执行 `resumeFromRunId` 时，引擎按 `replayedFrom` 指针回溯整条恢复链（内置环路检测），通过 `resolveMergedWorkflowJournal` 合并祖先确定性前缀作为只读 `inheritedEntries`：
 
-## Hub 重启恢复
+- 祖先中已确定的成功条目可直接贯穿复用；
+- 一旦当前脚本发生显式脚本覆盖（`hasExplicitScriptOverride`）或实跑重试引起作用域分叉，该作用域分叉点之后的剩余继承条目自动失效；
+- 原地恢复写入时按 `!inPlaceResume || inheritedEntries?.has(...)` 控制持久化，防止覆盖历史证据。
 
-每个 `RunHeader` 用显式四态状态机 `RunPhase = 'running' | 'suspended' | 'cleanup_pending' | 'settled'` 取代散落布尔标记。默认开启重启无感原位恢复（配置 `autoRecoverOnRestart`，默认 `true`；`false` 或环境变量 `HELMX_AUTO_RECOVER=0` 时回退中止收敛模式）：
+---
 
-**优雅关停（`ctx.host.isClosing === true && effectiveAutoRecover`）**：引擎调用 `workflows.suspend()`——终止进程内 Worker 与本地等待句柄、排空已在途的 `action` 终态写盘后再关闭账本（防止留下悬挂 `action_started`），**不**调用 `abortConversationGuarded`、**不**改写终态、**不**触发 `onRunSettled` / 父会话通知，对在途 `RunHeader` 落盘 `phase: 'suspended'`（保持 `status: 'running'`）并维持 Worktree `running` 租约 fail-closed 保留。单插件停用（`ctx.host.isClosing === false`）或关闭自动恢复时完整保留既有 `close()` 中止落盘 `aborted`（`phase: 'settled'`）语义。
+## 四、Hub 进程重启 3 阶段自动恢复
 
-**阶段一 `prepareRecovery`（全局 prepare 屏障内）**：扫描全部 `phase === 'cleanup_pending'` 的记录，以及（当自动恢复关闭、或运行触发 `crashRecoveries > 3` 熔断 / `actionUncertain` 不可原位恢复时）对应 `running` / `suspended` 记录的遗留子会话，经 `abortConversationGuarded` 落持久 abort 标记；可原位恢复的健康记录不中止子会话，保留给 `harness.resume()` 与原位重挂。
+默认配置下（`autoRecoverOnRestart: true`，可通过环境变量 `HELMX_AUTO_RECOVER=0` 或 `false` 关闭），Hub 重启时由 `builtin:workflow` 协同内核执行严格时序的恢复流程：
 
-**阶段二 `init`（服务 start）**：
-- 若 `phase === 'suspended'`：恢复为 `phase: 'running'` 且不递增 `crashRecoveries`；若为异常崩溃（`phase === 'running'`）：先递增 `crashRecoveries` 并落盘，`crashRecoveries > 3` 时触发 `[crash_recovery_limit]` 熔断（守卫中止子会话并标 `failed`）；
-- 健康后台单子代理（`kind === 'subagent'`）：凭原 `runId`、`requestId` 与 `reattach` 原位重挂（原生 `conversationId` 于 `harness.resume()` 前同步等待 `onResolved` 就位结构化输出与 Worktree 租约）；
-- 健康 DSL 工作流：沿用原 `runId` 启动 Worker，以 `initialSeq = maxExistingSeq + 1`、`inPlaceResume: true` 追加打开原账本（已落盘终态 0 Token 重放且不重复追加），遇到未配对终态的 `agent_started` 行时以原 `requestId` + `reattach`（越过就绪屏障与并发信号量）原位重挂完成后继续执行；
-- `subagent` 与 `SubagentWorkflow` 模型工具均声明 `replay: 'safe'` 并按受信 `(conversationId, callId)` 幂等重放，重启恢复 `ToolTask` 时继续等待原 run 或直接返回终态结果，不重复派生。
-- 已达成终态（或由 `cleanup_pending` 收敛为终态）且未发送父会话汇报的后台运行仍由 outbox 补发（`notifiedAt` 防重复）。
+1. **阶段一 · `prepareRecovery()`（`init` 之前）**：扫描 `RunRepository` 中所有处于 `running`、`suspended`、`cleanup_pending` 的非终态运行，校验崩溃恢复计数（单条恢复链上限 **`MAX_CRASH_RECOVERIES = 3`**；超限转入 `crash_recovery_limit`）。
+2. **阶段二 · `init` 与 `reconcile()`（HTTP 对外开放前）**：
+   - 先运行 `workflow` 恢复逻辑，再依 `reconcileAfter: [WORKFLOW_PLUGIN_ID]` 由 `builtin:worktree` 执行 `reconcileStoppedNativeLeases()` 校准停机遗留工作树租约。
+   - **原生子会话原地 Reattach**：对中断时已在目标节点跑起来的原生子会话，恢复引擎绕过工作流 `runtimeReadyGate` 与 `semaphore` 并发配额直接重新挂载监听（避免恢复本身死锁），并保留已有 `execution` 现场。
+   - **Cleanup 并发等待保护（v0.8.0）**：`reattachWithWorktree` 持有对应工作树的 `store.withWorktreeLock`，因此恢复过程中收到 `cleanup_worktree` 会安全排队等待恢复落锁，不会抢删正在被 reattach 的工作区；同时 HTTP 网关在 `harness.resume()` 与全部插件 `reconcile()` 完成前统一返回 **`503 hub_starting`**。
+3. **阶段三 · 终态结算与后台投递边界**：
+   - **后台工作流 / 后台子代理**：恢复并跑到终态后，通过 `ctx.host.deliverAgentReport` 向父会话递交结算汇报（父会话正 `working` 且开启临时模型覆写 `runtimeModelOverride === true` 时使用 `followUp`，常规使用 `steer`；遇到 `state_seq_conflict` 自动重试一次），全链路经由内核归属权与 CAS 水位线校验守护。
+   - **孤儿同步任务防护**：重启前已失去前端/CLI 连接的同步工作流，在恢复时安全守卫中止其遗留原生 `childConversationIds` 以免在后台空耗资源，且不向父会话发送后台报告通知。
 
-**阶段三 `service.reconcile()`（`harness.resume()` 后统一启动对账）**：按拓扑与 `reconcileAfter` 软序执行：先由 `builtin:workflow` 放行 pre-resolve 重挂并等待待收敛的遗留子会话结算至 `idle`（`awaitPreparedChildrenSettled`），随后 `builtin:worktree` 回收可证明已停止的原生 Worktree 崩溃租约（活跃重挂租约保持 fail-closed 保留），`builtin:swarm` 完成协作组对账。
+---
 
-对于已因重启熔断或历史原因处于 `failed` 的任务，开发者可单条或批量续跑：
+## 五、不可恢复错误码与批量恢复
 
-```bash
-# 从单条 failed/aborted 工作流或具句柄的单子代理恢复
-pnpm helmx workflows run ./pipeline.js --resume-from-run-id wf_1a2b3c4d5e6f --wait
+以下 7 类错误属于结构性或副作用不确定阻断（`NON_RETRYABLE_ERROR_CODES`），无法通过原地续跑自动修复：
 
-# 批量续接当前会话或全局全部可恢复的失败工作流与后台单子代理（不可恢复项记入 skipped）
-pnpm helmx workflows resume-failed --current
-pnpm helmx workflows resume-failed --all
-```
+- `workflow_action_uncertain`：非幂等动作结果未知或分叉后缀含未消费副作用
+- `journal_read_failed`：既有运行的账本文件丢失或损坏无法解析
+- `validation_error` / `syntax_error`：参数或脚本语法/静态校验未通过
+- `crash_recovery_limit`：连续重启崩溃恢复已达 3 次上限
+- `missing_subagent_spec` / `missing_script_source`：缺少恢复所需的子代理定义或脚本源码快照
 
-恢复执行继承原 run 的 `args`（显式传入可覆盖），已成功前缀的智能体调用零 Token 瞬间返回，自中断点起实时接续。单卡恢复与批量 `resume_failed` 共享同一接管防重契约：原 run 的 `resumedByRunId` 指向新 run 后，禁止重复续跑；索引本身形状损坏时以 `workflow_index_corrupt` 显式拒绝读取、启动恢复和写入，不将损坏索引当空列表。
+使用 `helmx workflows resume-failed --current`（或 `--all`）批量恢复失败任务时，引擎会先调用 `inspectResumability` 逐条体检：命中上述不可恢复错误码或已被后续 `resumedByRunId` 接管的运行记录，会如实列入返回结果的 `skipped` 数组并附原因说明，绝不跳过校验强行重启。
 
-## 边界与约束
-
-- 账本字符串值落盘前经宿主统一脱敏（秘密替换为 marker）：重放只能取回脱敏值，机密传递应走 SecretStash 或节点环境预置，不能依赖重放还原。
-- 同一 run 仍处 `running` 时不可恢复（`409 conflict`）；恢复目标会话与原 run 不一致以 `400 validation_error` 拒绝。
-- 外部动作的副作用不承诺恰好一次：幂等承诺 + 意图先行 + 保守拒绝共同把风险收敛到「最多一次」与「显式失败」两种可处理状态，但不是分布式事务。
-- 本机制不为智能体调用（含其工具执行）的副作用提供恰好一次保证；需要该强度的操作应建模为声明幂等的 `action`。
+相关参考：[JavaScript 工作流 DSL 手册](dsl-guide.md) · [Git Worktree、测试门禁与清理](worktree-and-gate.md) · [CLI 命令参考](../cli/reference.md)。

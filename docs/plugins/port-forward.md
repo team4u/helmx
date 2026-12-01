@@ -1,84 +1,110 @@
-# 端口映射插件（`builtin:port-forward`）
+# 端口映射（`builtin:port-forward`）
 
-`builtin:port-forward` 把 Hub 主机上的一个 TCP 端口持久转发到某个计算节点可达的服务：Hub 侧始终持有本地监听，每个连接经 EnvFabric `openTunnel` 隧道接到节点视角的 `targetHost:targetPort`。规则、监听状态与活跃连接数在专属管理页、设置面板与节点详情页三处可见，全部逻辑位于插件层。
+`builtin:port-forward` 把 Hub 主机上的本地 TCP 端口持久化转发到任意在线计算节点可达的 `targetHost:targetPort` 服务，并通过图形管理页、节点详情插槽、CLI 与受管技能 `port-forward` 提供统一的全生命周期管理。
 
-## 当前状态
+## 为什么好用 / 适用场景
 
-默认启用、可按需停用。停用后管理页、设置面板、节点详情插槽、`helmx port-forward` 命令、Omnibox 检索与受管技能 `port-forward` 即时消失；存在运行中的监听时停用返回 `409 plugin_in_use`（占用项列出每条活跃规则），`--force` 停用会在停止窗口内关闭全部监听与隧道。重新启用后按持久化的 `enabled` 标志自动恢复监听。
+- **不靠 SSH 隧道长期访问远端内网服务**：当远端节点上跑着开发服务器、监控面板或数据库且不暴露公网端口时，一条映射规则即可让 Hub 本机直接通过 `127.0.0.1:<listenPort>` 访问。
+- **Hub 重启后自动拉起、断连不丢端口**：已启用的规则会在 Hub 启动时自动恢复监听；即使远端节点短暂掉线，Hub 侧也会继续占住本地监听端口，防止端口被其他进程抢占。
+- **Web、CLI、搜索与 Agent 协同四端打通**：可在网页端按节点查看连接数，在 `Mod+K` 里一键搜到并编辑映射规则，也能让助理加载受管技能 `port-forward` 帮你创建、排查和启停规则。
 
-## 与 `helmx nodes forward` 的分工
+## 快速上手
 
-端口转发有两套入口，别混用：
+### 1. Web 界面新建与管理
 
-| | `builtin:port-forward` 规则 | `helmx nodes forward` |
-| :--- | :--- | :--- |
-| 生命周期 | 持久化；Hub 启动时 `reconcile()` 自动恢复 `enabled` 的监听 | 一次性；绑定 CLI 进程，Ctrl-C 或流中断即关闭 |
-| 管理入口 | 侧栏「端口映射」页 / 设置面板 / 节点详情插槽 / `helmx port-forward <action>` | `helmx nodes forwards` / `forward-inspect` / `forward-stop` |
-| 适合 | 长期访问远端节点上的网页、数据库等开发服务 | 临时调试一次 |
+1. 点击左侧栏「**端口映射**」（路由 `#/views/builtin:port-forward/main`），或按 `Mod+K` 执行「**新建端口映射**」，也可以在「节点管理」某个节点的详情页直接展开端口映射区块。
+2. 填写目标节点 ID（如 `gpu-01` 或 `local`）、Hub 监听端口（默认监听 `127.0.0.1`）以及节点视角的目标主机和端口（默认 `127.0.0.1`），保存后立即开始监听。
+3. 通过 `Mod+K` 输入规则名、节点 ID 或端口号，即可直接跳转到对应规则编辑抽屉。
 
-两者共用同一套 Hub 主机监听语义，`listenPort` 不得撞车。
+### 2. CLI 与受管技能
 
-## 规则契约
+```bash
+# 创建一条持久化规则：把远端节点 gpu-01 上的 127.0.0.1:8080 映射到 Hub 本机 18080
+helmx port-forward create --name "gpu-dashboard" --node-id gpu-01 --listen-port 18080 --target-port 8080
 
-```typescript
-// packages/plugins/src/port-forward/contracts.ts（节选）
-export interface PortForwardRule {
-  id: string          // randomUUID
-  name: string
-  nodeId: string      // 目标计算节点（local 或远端 nodeId）
-  listenHost: string  // Hub 监听地址，默认 127.0.0.1
-  listenPort: number  // Hub 监听端口，1–65535，禁止保留端口
-  targetHost: string  // 节点视角的目标主机，默认 127.0.0.1
-  targetPort: number  // 节点视角的目标端口
-  enabled: boolean
-  createdAt: number
-  updatedAt: number
-}
+# 查看全部规则及实时监听状态、活跃连接数与节点在线状态
+helmx port-forward list --json
+
+# 单独启停某条规则（会持久化 enabled 状态）
+helmx port-forward stop --id <ruleId>
+helmx port-forward start --id <ruleId>
 ```
 
-- **上限**：最多 `MAX_PORT_FORWARD_RULES = 200` 条，超出报 `400 validation_error`。
-- **保留端口**：`listenPort` 不得使用 `RESERVED_HUB_PORTS`（`3000`、`3001`、`3002`、`3101`、`3102`、`3201`、`3202`，即 `AGENTS.md` §1 的端口铁律），违反报 `400 validation_error`。
-- **监听冲突**：与既有规则的监听端点重叠报 `409 port_forward_conflict`。
-- **公网绑定默认关闭**：`listenHost` 为非回环地址时拒绝 `403 public_bind_disabled`，需先在插件设置中开启 `allowPublicBind`。`list` 输出附带 `allowPublicBind` 供界面提示。
-- **节点离线不拆监听**：`enabled` 为真时 Hub 无论节点是否在线都持有本地监听，避免瞬时断连期间端口被无关进程抢占；节点离线时连接显式失败并记入 `lastError`，不会静默回退本机。
-- **状态文档**：规则持久化于 `ctx.doc('rules')`；运行态经节流的非持久公开文档 `ctx.doc('runtime', { durable: false })` 投影 `listenerState`（`stopped | listening | error`）、`activeConnections`、`totalConnections`、`startedAt` 与 `lastError`，稳态连接数变化按 1 秒合并推送。
+在对话中让助理代为排查或创建持久化映射时，助理会自动按需加载受管技能 **`port-forward`**（与负责一次性前台 `helmx nodes forward` 的 `nodes` 技能明确分工），通过 `run_action` 调用对应动作而非在 `bash` 里拼装命令。
 
-## 动作与 CLI
+### 3. 与 `helmx nodes forward` 的分工
 
-全部动作 `exposeToPrompt: false`（不进模型上下文），按默认规则映射为 `helmx port-forward <action>`：
+两套入口共用 Hub 主机监听端口空间（`listenPort` 不可撞车），但生命周期与适用场景不同：
 
-| 动作 | CLI | 说明 |
+| 对比维度 | `builtin:port-forward` 规则（技能 `port-forward`） | `helmx nodes forward`（技能 `nodes`） |
 | :--- | :--- | :--- |
-| `list` | `helmx port-forward list` | 规则与实时监听状态合并视图，附节点在线状态（`idempotent: true`） |
-| `create` | `helmx port-forward create --node-id <id> --listen-port <port> --target-port <port> [--name] [--listen-host] [--target-host] [--enabled]` | 新建规则；`enabled` 默认为真，立即监听并在 Hub 启动时自动恢复 |
-| `update` | `helmx port-forward update --id <id> [字段]` | 更新规则并即时对账监听 |
-| `delete` | `helmx port-forward delete --id <id>` | 停止监听、关闭隧道并永久删除 |
-| `start` / `stop` | `helmx port-forward start --id <id>` / `stop --id <id>` | 启停单条规则，并把 `enabled` 持久化为对应值 |
-| `stop_all` | `helmx port-forward stop-all` | 持久化停用全部规则并关闭所有监听与隧道 |
-| `pause_runtime` | `helmx port-forward pause-runtime` | 仅关闭内存中的监听与隧道，不改写 `enabled`；下次 `reconcile()` 恢复 |
+| 生命周期 | 持久化；Hub 启动经 `reconcile()` 自动恢复 `enabled` 规则 | 一次性前台进程；绑定当前终端，Ctrl-C 或断开即退出 |
+| 管理入口 | Web「端口映射」页 / 设置面板 / 节点详情插槽 / `helmx port-forward <action>` | `helmx nodes forward` / `forwards` / `forward-inspect` / `forward-stop` |
+| 适用场景 | 长期访问远端节点的 Web 应用、API、数据库或后台面板 | 临时调试一次，用完即撤 |
 
-规则不存在统一报 `404 not_found`。
+## 核心能力与工作机制
 
-## 前端界面
+### 1. EnvFabric 隧道转发与并发安全
 
-- **`PortForwardManagerScreen`**（`sidebarItem` order 17）：规则列表、新建/编辑抽屉与实时状态；命令面板的「新建端口映射」直达 `?create=1`。
-- **`PortForwardSettingsPanel`**（`settingsPanel` order 45）：规则总数、监听状态与连接数概览。
-- **`NodePortForwardsSection`**（`NODE_DETAIL_SECTION_SLOT` order 20）：在节点详情页直接查看与该节点相关的规则。
-- **Omnibox**：经 `helmx.search` 按名称、ID、节点、端口与端点实时检索，命中直达 `screen:builtin:port-forward/main?edit=<id>`。
+- Hub 侧使用 `node:net` 监听指定 `listenHost:listenPort`，每当收到 TCP 入站连接，立即调用 `ctx.host.openTunnel(rule.nodeId, { host: rule.targetHost, port: rule.targetPort })` 经 EnvFabric 建立端到端双工流并双向透传字节。
+- **按规则串行锁（`createKeyedQueue`）**：单条规则的 `start` / `update` / `stop` / `delete` / `reconcile` 均在同一把按规则键控的队列内串行执行，杜绝并发操作遗留孤儿监听或未关闭套接字；`create` 若首次绑定端口失败会自动回滚规则不留幽灵条目，`update` 重新绑定失败会自动尝试恢复原监听。
+
+### 2. 规则边界与安全策略
+
+- **数量与字段上限**：最多 `MAX_PORT_FORWARD_RULES = 200` 条规则（超限报 `400 validation_error`）；规则名称上限 `120` 字符，节点 ID 上限 `128` 字符，主机名上限 `255` 字符。
+- **禁止占用 Hub 保留端口**：`listenPort` 禁止使用 `RESERVED_HUB_PORTS`（`3000`、`3001`、`3002`、`3101`、`3102`、`3201`、`3202`）及当前进程 `HELMX_PORT`（违反报 `400 validation_error`；这些端口仍可作为远端节点的 `targetPort`）。
+- **监听端点冲突检测**：支持 IPv6（如 `::1` / `::`）与 `localhost` 归一到 `127.0.0.1` 的冲突比对；与已有规则重叠报 `409 port_forward_conflict`，操作系统端口被外部占用（如 `EADDRINUSE`）显式报 `409 port_forward_listen_failed`。
+- **默认禁止公网绑定**：`listenHost` 为非回环地址（如 `0.0.0.0`、`::` 或局域网 IP）时默认拒绝 `403 public_bind_disabled`，必须先在插件配置开启 `allowPublicBind: true`。
+- **节点离线诚实语义**：目标节点离线时，已启用的 Hub 监听保持绑定（避免重连期间端口被抢占），绝不静默回退到 `local`；新连接到来时隧道失败并如实记录到 `lastError`，并在 `list` 视图通过 `nodeOnline` 如实反映节点状态。
+
+### 3. 运行态投影与界面集成
+
+- **双文档分离**：规则配置持久化在公开文档 `ctx.doc('rules')`；实时监听态（`listenerState`: `'stopped' | 'listening' | 'error'`、`activeConnections`、`totalConnections`、`startedAt`、`lastError`）通过瞬态公开文档 `ctx.doc('runtime', { durable: false })` 发布（状态变化/错误/0-1 连接跳变立即推送，稳态连接计数按 `1s` 合并节流）。
+- **4 处 UI 与搜索集成**：管理主屏 `PortForwardManagerScreen`、设置面板概览 `PortForwardSettingsPanel`、节点详情抽屉插槽 `NodePortForwardsSection`（`NODE_DETAIL_SECTION_SLOT`）、命令面板 `port-forward-create`（直达 `?create=1`）以及 `helmx.search` 全局搜索（直达 `?edit=<id>`）。
+
+## 动作、工具与 CLI 速查
+
+本插件不注册模型工具，共暴露 8 个 `ctx.action`（均设 `exposeToPrompt: false`，Agent 回合内按 `port-forward` 技能指引经 `run_action` 调用；规则不存在统一报 `404 not_found`）：
+
+| 动作 | CLI 命令 | 说明 |
+| :--- | :--- | :--- |
+| `list` | `helmx port-forward list` | 返回全部持久化规则与实时监听状态、`nodeOnline` 及 `allowPublicBind`（`idempotent: true`） |
+| `create` | `helmx port-forward create --node-id <id> --listen-port <port> --target-port <port>` | 创建持久化规则；可选 `--name`、`--listen-host`（默认 `127.0.0.1`）、`--target-host`（默认 `127.0.0.1`）、`--enabled`（默认 `true`，立即启动监听） |
+| `update` | `helmx port-forward update --id <id> [字段]` | 更新规则配置并即时对账重构监听；新配置监听失败时尝试恢复旧监听 |
+| `delete` | `helmx port-forward delete --id <id>` | 停止监听、销毁活跃隧道并永久删除规则 |
+| `start` | `helmx port-forward start --id <id>` | 启动单条规则监听并持久化 `enabled: true` |
+| `stop` | `helmx port-forward stop --id <id>` | 停止监听、关闭活跃隧道并持久化 `enabled: false` |
+| `stop_all` | `helmx port-forward stop-all` | 持久化禁用全部规则（`enabled: false`）并关闭所有监听与隧道 |
+| `pause_runtime` | `helmx port-forward pause-runtime` | 仅关闭内存中的全部监听与活跃连接（不修改持久化的 `enabled` 标志），供维护窗口或停用前平滑摘除；下次 `reconcile()` 自动恢复 |
+
+### 受管技能
+
+- **`port-forward`**（`managedByPlugin: builtin:port-forward`）：在 `service.start()` 启动时通过 `ctx.host.skills.ensureSkill` 自动注册，在插件停用时同步下线。
+
+## 配置、数据边界与停用语义
+
+| 配置项 | 类型 | 缺省值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `allowPublicBind` | `boolean` | `false` | 是否允许规则监听 `0.0.0.0`、`::` 等非回环地址；默认关闭，防止把节点内网服务意外暴露到外部网络 |
+
+- **持久化与服务阶段**：规则存于 `ctx.doc('rules')`，运行态存于内存态 `ctx.doc('runtime', { durable: false })`。服务按 `prepare()`（重置生命周期标志）-> `start()`（自举 `port-forward` 技能）-> `reconcile()`（在节点接入窗口后自动拉起所有 `enabled: true` 规则，单条失败只记入 `error` 不阻塞 Hub 启动）顺序运行。
+- **停用语义**：存在运行中的监听时，停用插件会被 `inUse()` 拦下并返回 `409 plugin_in_use`（逐条列出活跃映射）；使用 `--force` 或先执行 `pause_runtime` / `stop_all` 后停用，插件会在 `stop()` 窗口内中止待建拨号、销毁全部活跃隧道与套接字并等待所有 `net.Server` 关闭完成。停用后管理页、设置面板、节点详情插槽、`helmx port-forward` CLI 命令、Omnibox 搜索项与受管技能 `port-forward` 即时消失；磁盘规则配置保留，重新启用后自动恢复。
 
 ## 源码与测试入口
 
-| 内容 | 位置 |
+| 模块 | 路径 |
 | :--- | :--- |
-| 插件入口、动作与服务声明 | `packages/plugins/src/port-forward.ts` |
-| 契约与输出 Schema | `packages/plugins/src/port-forward/contracts.ts` |
-| Hub 监听与隧道管理器（按规则串行锁、停止窗口清理） | `packages/plugins/src/port-forward/forward-manager.ts` |
-| 主机/端口/冲突校验 | `packages/plugins/src/port-forward/validation.ts` |
-| 管理页、设置面板与节点插槽 | `packages/plugins/src/port-forward/client/` |
-| 测试 | `packages/plugins/test/port-forward.test.ts` |
+| 插件入口、动作、Omnibox 与服务生命周期 | `packages/plugins/src/port-forward.ts` |
+| 契约、常量与 Schema | `packages/plugins/src/port-forward/contracts.ts` |
+| Hub 监听与 EnvFabric 隧道管理器 | `packages/plugins/src/port-forward/forward-manager.ts` |
+| 主机、端口与冲突校验 | `packages/plugins/src/port-forward/validation.ts` |
+| 受管技能资产 | `packages/plugins/src/port-forward/skill/SKILL.md` |
+| 前端管理页、设置面板与节点插槽 | `packages/plugins/src/port-forward/client/` |
+| 测试 | `packages/plugins/test/port-forward.test.ts`、`packages/web/test/port-forward-client-interactions.test.tsx`、`packages/web/test/port-forward-manager-model.test.tsx` |
 
 ## 相关文档
 
-- [插件系统设计与契约](overview.md)
-- [EnvFabric 节点执行与 `openTunnel`](../architecture/envfabric.md)
-- [`helmx nodes forward` 一次性前台转发](../cli/reference.md)
+- [远程节点与运维指南](../guides/remote-nodes-and-ops.md)：节点接入与端口转发日常使用
+- [EnvFabric 节点执行与隧道](../architecture/envfabric.md)：底层 `openTunnel` 多路复用隧道机制
+- [插件系统设计与契约](overview.md)：`prepare -> start -> reconcile` 生命周期与 `inUse` 预检
+- [CLI 命令参考](../cli/reference.md)：`helmx port-forward` 与一次性 `helmx nodes forward` 命令

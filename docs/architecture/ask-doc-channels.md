@@ -1,206 +1,141 @@
-# AskDoc 文本通道与 IM 桥接入指南
+# 人机交互门控（AskDoc）与多渠道闭环
 
-本文面向 IM 桥、Bot 适配器与无卡片 UI 消费端的开发者：说明如何在纯文本通道中无竞态地接入 `AskDoc`（含内核 `ask_user` 提问与插件审批，如 `builtin:plan` 的 `plan_propose`）、映射 5 类表单字段、解析 `LocalizedText` 多语言文案，以及守住 CAS 水位线与权限红线。
-
-## 架构职责边界
-
-Helmx 采用**机制与策略分离**：
-
-- **内核（`@helmx/kernel`）只负责通用机制**：`AskDoc` 生命周期持久化、阻塞状态（`blocked`）、乐观锁 CAS 水位校验、`whenPendingAsk: 'reject'` 原子防撞守卫，以及全权限边界与脱敏。内核**不**猜自由文本答案，也**不**内置多轮表单采集状态机。
-- **通道适配器（IM 桥）负责交互策略**：订阅 SSE 与查询待答列表、把 `AskSpec` 渲染成纯文本消息、收集用户输入并映射为强类型 `AskAnswers`、调用 `POST /api/asks/:id/answer` 或 `cancel`。
-
-这样同一会话同时被 Web 工作台与 IM 桥使用时，不会出现协议分裂，也不会把无关的普通聊天消息误判为 `answered`。
+> **读者、解决的问题与核心速览**
+> - **适用读者**：需要实现工具审批、结构化澄清提问或构建外部 IM/交互渠道的插件与前端开发者。
+> - **解决的问题**：将"挂起等待人类决策"这一运行时状态机制与 Web 交互卡片、CLI、外部 IM 渠道的展现形式彻底解耦，并通过 CAS 序列号消除并发回复、插话覆盖与迟到审批的竞态错乱。
+> - **核心速览**：
+>   - **机制与策略分离**：内核定义 `AskDoc` 挂起对象、`whenPendingAsk` 并发门控与 `expectedStateSeq` CAS 校验；前端与插件负责卡片渲染或文本降级转化。
+>   - **5 种字段 + `LocalizedText` 9 字段**：支持 `confirm`、`choice`（单选/多选）、`select`、`text`（单行/多行）与 `model` 控件，全部展现文案遵循双语协议且不改写执行提示词。
+>   - **全链路权限防伪**：会话内调用 `core:asks.answer` 与 `process` Token 调 HTTP 审批一律返回 `403`；外部交互渠道通过 `ctx.humanChannel` 受权接入并由宿主加盖不可伪造的 `input.channel`。
 
 ---
 
-## 无竞态交互协议（必读）
+## 1. 核心理念：提问是机制，呈现是策略
 
-不要用“内存缓存猜测有没有待答卡”或直接裸调 `POST /api/conversations/:id/input`（默认策略 `whenPendingAsk: 'supersede'` 会立即作废同会话待答卡）。推荐按以下闭环实现：
+Helmx 将人机交互拆分为两个独立正交层：
+
+- **内核机制层（Pi Durable + AskService）**：负责挂起运行态（状态转入 `blocked`）、记录 `AskSpec` 与当前会话基准 `expectedStateSeq`、聚合活跃会话及其子孙会话的待决提问、执行 CAS 校验并在结算后继续或释放回合。
+- **前端与渠道策略层**：
+  - Web 前端通过 `AskDock` 在主视图底部聚合展示当前会话及其所有子孙会话的 pending `AskDoc`（实际回答与取消仍按各自的 `ask.conversationId` 携带 `expectedStateSeq` 调用）；
+  - 通过 `ctx.humanChannel(spec)` 注册的交互渠道可将 `AskDoc` 转换为平台原生卡片按钮（如飞书/Slack/Telegram 交互消息），或在不具备交互组件能力时交由人类以文本消息配合 `whenPendingAsk` 接管。
+
+### `ask_user` 原生工具作用域
+
+内置工具 **`ask_user`** 的启用作用域严格锁定为 **`{ topLevelOnly: true, ownedBy: 'human' }`**，单次提问可包含 **1 至 4 个**结构化字段。自动化子会话或后台代理无法调用 `ask_user` 阻塞自身执行；子孙会话若需人工批准操作（如插件触发的高危工具审批），其待决 `AskDoc` 会沿父链聚合显示到人类顶层会话的 `AskDock` 中统一裁决。
+
+---
+
+## 2. 竞态安全时序与 `whenPendingAsk`
+
+当某会话存在 pending `AskDoc` 时，真实用户既可能点击交互卡片完成审批，也可能直接在输入框继续发送新指令，甚至存在已经点击后才到达的过期请求。以下时序保障状态零冲突：
 
 ```mermaid
 sequenceDiagram
-    participant User as IM 用户
-    participant Bridge as IM 通道桥
-    participant Hub as Helmx Hub HTTP/SSE
+  participant Agent as 智能体或插件工具
+  participant Kernel as Pi Durable 与 AskService
+  participant UI as Web 前端或 HumanChannel
 
-    Hub-->>Bridge: SSE ask.upsert (含 ask.id / conversationId / expectedStateSeq)
-    Bridge->>User: 渲染纯文本问题或选项列表
-
-    alt 用户提交选项/答案
-        User->>Bridge: 回复 "1" / "A" / 自由文本
-        Bridge->>Hub: POST /api/asks/:id/answer { answers, expectedStateSeq }
-        Hub-->>Bridge: 200 { ok: true } + SSE ask.resolved (answered)
-    else 用户回复普通文本（或尚未收到 ask.upsert 的并发输入）
-        User->>Bridge: 发送普通文本
-        Bridge->>Hub: POST /api/conversations/:id/input { text, whenPendingAsk: "reject" }
-        alt 存在挂起 AskDoc
-            Hub-->>Bridge: 409 ask_pending { details: { conversationId, pendingAskIds } }
-            Bridge->>Hub: GET /api/asks?conversationId=:id&status=pending
-            Bridge->>User: 提示当前存在待答卡（或引导确认是否跳过）
-        else 无挂起 AskDoc
-            Hub-->>Bridge: 202 { submissionId }
-        end
-    else 用户明确要求忽略/退回修改
-        User->>Bridge: 回复 "跳过/取消" 或明确发新指令打断
-        Bridge->>Hub: POST /api/asks/:id/cancel （或 input 时显式传 whenPendingAsk: "supersede"）
+  Agent->>Kernel: 挂起 AskDoc (锁定基准 stateChangeSeq = N)
+  Kernel-->>UI: SSE 推送 blocked 状态与 AskSpec
+  par 路径 A: 人类点击交互卡片
+    UI->>Kernel: answerAsk(askId, answers, expectedStateSeq = N)
+    Kernel->>Kernel: CAS 校验 stateChangeSeq == N (通过并递增至 N+1)
+    Kernel-->>Agent: 写入 AskResult 并恢复 working 运行
+  and 路径 B: 人类直接发送文本插话
+    UI->>Kernel: submitInput(text, whenPendingAsk = "supersede" | "reject")
+    alt whenPendingAsk == "reject"
+      Kernel-->>UI: 拒绝投递 (409 ask_pending)
+    else whenPendingAsk == "supersede"
+      Kernel->>Kernel: 将原 AskDoc 置为 superseded 并递增 stateChangeSeq 至 N+1
+      Kernel-->>Agent: 新用户输入入队并开启后续回合
     end
+  end
+  Note over UI,Kernel: 路径 B 后若再到达原卡片延迟提交 (expectedStateSeq = N)，因 N != N+1 被拒收 (409 ask_state_conflict)
 ```
 
-### 关键接口
-
-1. **实时订阅与断线恢复**：连接 `GET /api/events` SSE（记录 `bootId` 与 `seq`，重连携带 `?afterSeq=&bootId=`）；桥进程冷启动或重连回退全量时，通过 `GET /api/asks?conversationId=<id>&status=pending`（CLI：`helmx asks list --conversation <id> --status pending --json`）直接向内核兜底恢复。
-2. **常规入站默认加锁**：除非用户明确选择跳过当前问题，桥向 `POST /api/conversations/:id/input` 转发人类消息时应显式携带 `whenPendingAsk: 'reject'`。若撞上刚生成但 SSE 尚未送达的待答卡，内核会在提交与 `onInput` 副作用前原子返回 `409 ask_pending`（`details.pendingAskIds`），卡片完好无损。
-3. **显式打断与计划修改意见**：
-   - 用户明确取消卡片：调用 `POST /api/asks/:id/cancel`。
-   - 用户希望直接发新指令覆盖待答卡（例如对 `plan_propose` 直接用自然语言提出修改意见）：桥在确认意图后携带 `whenPendingAsk: 'supersede'`（或省略）调用 `POST /api/conversations/:id/input`，内核会提交新消息并将挂起卡结算为 `superseded`。
+- **`whenPendingAsk: 'reject'`**：要求在进入下一步之前必须显式完成或取消当前 `AskDoc`；例如原地续跑 `continueConversation` 在检测到 pending `AskDoc` 时固定拦截并返回 **`409 ask_pending`**。
+- **`whenPendingAsk: 'supersede'`**：允许人类在对话流中直接用自然语言覆盖挂起中的提问；宿主原子将旧 `AskDoc` 转为 **`superseded`** 终态，推进 `stateChangeSeq`，确保过期按钮不会在事后二次篡改已前进的会话。
 
 ---
 
-## 字段类型、必填优先规则与文本映射
+## 3. 协议规格与字段映射
 
-`AskSpec.fields` 支持 5 种字段类型（完整类型见 [`packages/protocol/src/ask.ts`](../../packages/protocol/src/ask.ts)）。
+### 3.1 `AskSpec` 的两种类型与 5 种字段
 
-### 多字段卡片：优先只采集必填字段（`required !== false`）
+`AskKind` 分为 **`'approval'`**（高危动作/流程确认）与 **`'question'`**（信息澄清提问；字段数 >= 2 时 Web 渲染为分步 Question Stepper）。必填校验规则为：只有显式标记 **`required: true`** 的字段才会阻止提交，各控件的默认填写规则对齐下表：
 
-纯文本通道应遵循 **`required !== false` 优先原则**：
+| `AskFieldType` | 核心属性与扩展能力 | 回答值形态与 UI 控件 |
+| :--- | :--- | :--- |
+| **`'confirm'`** | 可自定义 `confirmLabel` / `rejectLabel` | 按钮确认字符串（二元审批） |
+| **`'choice'`** | 选项列表 `options`；支持 `multiple: true` 多选与自定义输入项 | 单选为 `string`；多选为 `string[]` |
+| **`'select'`** | 选项列表 `options` | 使用 `@helmx/ui` `<Select>` 下拉单选 `string` |
+| **`'text'`** | 支持 `multiline: true` 与 `placeholder` | 单行 `<Input>` 或多行 `<Textarea>` 字符串 |
+| **`'model'`** | 选择模型与关联思考等级（`thinkingLevel`） | 复用模型选择器输出目标模型标识 |
 
-- 若字段声明 `required: false`，纯文本快捷作答默认跳过该字段不渲染（若字段有非空 `defaultValue`，可在提交 `answers` 时原样保留或省略，留空字段由 `AskService` 跳过校验）。
-- 典型例子是 `builtin:plan` 的 `plan_propose`：它包含 `decision`（`choice`，`required: true`）、`executionModel`（`model`，`required: false`）与 `feedback`（`text`，`required: false`）。跳过非必填字段后，`plan_propose` 在 IM 中天然收敛为清爽的单题三选一（批准并在新上下文执行 / 批准并在当前上下文继续 / 退回修改）。
-- 若存在多个 `required !== false` 字段（如 `ask_user` 最多 4 题），桥可在本地维护轻量按 `(conversationId, askId)` 索引的逐题采集状态，收齐最后一题后一次性调用 `POST /api/asks/:id/answer`；收到 `ask.resolved` 时清理本地状态。
-
-### 5 类字段校验与提交值契约
-
-| `field.type` | 典型渲染方式 | 提交到 `answers[field.name]` 的值 | 常见踩坑 |
-| :--- | :--- | :--- | :--- |
-| `select` | 编号列表 `1..N`（标记 `recommended`） | `string`：必须严格等于某项 `option.value` | 不能提交显示文案 `option.label` 或序号本身 |
-| `choice`（`multiple !== true`） | 编号列表 `1..N`（若 `allowCustom: true` 附自定义输入提示） | `string`：`option.value`；仅 `allowCustom === true` 时可为任意非空自由文本 | `allowCustom !== true` 时非选项值会报 `400 validation_error` |
-| `choice`（`multiple === true`） | 编号列表，支持逗号/空格分隔多选（如 `1,3`） | `string[]`：最多 32 个非空、去重字符串 | 必须传数组；重复值或非数组报 `400 validation_error` |
-| `confirm` | 二元选项（`confirmLabel` / `rejectLabel`，缺省是/否） | `'true'` 或 `'false'` **字符串** | **不是布尔值 `true`/`false`**，传 boolean 会报 `400` |
-| `text` | 直接文本提示（展示 `placeholder`） | `string` | `required !== false` 时空白字符串报 `400` |
-| `model` | 若 `required: false` 可省略；若必填需从 `/api/models` 挑 `provider/model` | `string`（若同时填了 `thinkingLevelField`，可在 `answers[field.thinkingLevelField]` 附思考档位字符串） | 非 `required` 场景切勿要求 IM 用户手打模型 ID |
-
-### 参考实现：单题用户输入映射（TypeScript）
-
-以下参考函数把用户输入（`1`、`A`、`option.value`、`1,3` 或自定义文本）确定性映射为合法 `AskAnswerValue`（若无匹配返回 `undefined`，桥可提示重选或按需确认后转发）：
+插件侧构建 `AskSpec` 的典型 TypeScript 映射示例：
 
 ```ts
-import type { AskAnswerValue, AskFieldSpec, HelmxLocale } from '@helmx/protocol'
+import type { AskSpec } from '@helmx/protocol'
 
-export function resolveTextAnswerForField(
-  field: AskFieldSpec,
-  rawInput: string,
-  locale: HelmxLocale = 'zh-CN',
-): AskAnswerValue | undefined {
-  const input = rawInput.trim()
-  if (!input) return undefined
-
-  if (field.type === 'text' || field.type === 'model') {
-    return input
-  }
-
-  if (field.type === 'confirm') {
-    const lower = input.toLowerCase()
-    const yesLabel = field.confirmLabel ? resolveLocalizedText(field.confirmLabel, locale).toLowerCase() : ''
-    const noLabel = field.rejectLabel ? resolveLocalizedText(field.rejectLabel, locale).toLowerCase() : ''
-    if (['y', 'yes', 'true', '1', '是', '确认', '确定', '同意', yesLabel].filter(Boolean).includes(lower)) {
-      return 'true'
-    }
-    if (['n', 'no', 'false', '0', '否', '取消', '拒绝', noLabel].filter(Boolean).includes(lower)) {
-      return 'false'
-    }
-    return undefined
-  }
-
-  const options = field.options ?? []
-  const matchSingle = (token: string): string | undefined => {
-    const trimmed = token.trim()
-    if (!trimmed) return undefined
-    // 1) 1-based 数字序号 ("1", "2", ...)
-    if (/^\d+$/.test(trimmed)) {
-      const idx = Number(trimmed) - 1
-      if (idx >= 0 && idx < options.length) return options[idx]!.value
-    }
-    // 2) 单字母序号 ("A".."Z", 不区分大小写; 仅当选项 <= 26)
-    if (/^[a-z]$/i.test(trimmed)) {
-      const idx = trimmed.toUpperCase().charCodeAt(0) - 65
-      if (idx >= 0 && idx < options.length) return options[idx]!.value
-    }
-    // 3) 精确匹配 option.value 或本地化 option.label
-    const byValue = options.find((o) => o.value === trimmed)
-    if (byValue) return byValue.value
-    const lower = trimmed.toLowerCase()
-    const byLabel = options.find((o) => resolveLocalizedText(o.label, locale).toLowerCase() === lower)
-    if (byLabel) return byLabel.value
-    // 4) 允许自由输入时保留原文
-    return field.type === 'choice' && field.allowCustom === true ? trimmed : undefined
-  }
-
-  if (field.type === 'choice' && field.multiple === true) {
-    const parts = input.split(/[\s,，、]+/).map((p) => p.trim()).filter(Boolean)
-    if (parts.length === 0) return undefined
-    const mapped: string[] = []
-    const seen = new Set<string>()
-    for (const part of parts) {
-      const value = matchSingle(part)
-      if (value === undefined) return undefined
-      if (!seen.has(value)) {
-        seen.add(value)
-        mapped.push(value)
-      }
-    }
-    return mapped
-  }
-
-  return matchSingle(input)
+const spec: Omit<AskSpec, 'id' | 'conversationId' | 'expectedStateSeq' | 'status'> = {
+  kind: 'question',
+  title: { en: 'Select release scope', 'zh-CN': '选择发布范围' },
+  description: { en: 'Choose target package and confirmation strategy.', 'zh-CN': '选择目标包与确认策略。' },
+  fields: [
+    {
+      type: 'choice',
+      name: 'packages',
+      label: { en: 'Packages', 'zh-CN': '目标包' },
+      multiple: true,
+      required: true,
+      options: [
+        { value: 'kernel', label: '@helmx/kernel' },
+        { value: 'web', label: '@helmx/web' },
+      ],
+    },
+    {
+      type: 'confirm',
+      name: 'proceed',
+      label: { en: 'Confirm execution', 'zh-CN': '确认继续' },
+      required: true,
+      confirmLabel: { en: 'Proceed', 'zh-CN': '确认执行' },
+      rejectLabel: { en: 'Abort', 'zh-CN': '放弃' },
+    },
+  ],
 }
 ```
 
----
+### 3.2 `LocalizedText` 9 字段与语言解析契约
 
-## `LocalizedText` 公开解析契约
+为保证展示文案双语友好且**不因界面语言差异改变智能体提示词行为**，协议严格区分两类文本（见 [locale.ts](../../packages/protocol/src/locale.ts)）：
 
-`GET /api/asks` 与 SSE（`snapshot.pendingAsks`、`ask.upsert`）**统一返回原始 `LocalizedText`**，不做单端点投影，保证 HTTP 与 SSE 两条链路数据结构一致。
+- **`ExecutionText`**：面向大模型上下文、日志与工作流判定的纯字符串，永远不参与界面本地化翻译。
+- **`LocalizedText`**：可传入纯 `string` 或 `{ en?, 'zh-CN'? }` 映射（入口边界经 `parseLocalizedText` / `parseNonEmptyLocalizedText` 拒绝未知语种键与空白值），前端与渠道使用 `resolveLocalizedText(text, locale)` 按 **`精确匹配当前语言 -> 回落 DEFAULT_HELMX_LOCALE ('en') -> 首个可用条目 -> ''`** 解析。
 
-- **受支持语言列表**：`['en', 'zh-CN']`（默认兜底 `'en'`），定义于 [`packages/protocol/src/locale.ts`](../../packages/protocol/src/locale.ts)。
-- **可能是 `LocalizedText` 的全部 9 个字段**：
-  - `AskSpec` 顶层：`title`、`description`、`hint`
-  - `AskFieldSpec`：`label`、`placeholder`、`confirmLabel`、`rejectLabel`
-  - `AskFieldOption`：`label`、`description`
-- **解析规则**（TypeScript / JS 桥可直接复用 `@helmx/protocol` 的 `resolveLocalizedText`，其他语言桥按以下 5 行逻辑实现即可）：
+在 `AskDoc` 体系中，以下 **9 个展示字段**均支持 `LocalizedText`：
 
-```ts
-const HELMX_LOCALES = ['en', 'zh-CN'] as const
-
-export function resolveLocalizedText(
-  text: string | Partial<Record<'en' | 'zh-CN', string>>,
-  locale: 'en' | 'zh-CN',
-): string {
-  if (typeof text === 'string') return text
-  if (typeof text[locale] === 'string') return text[locale]
-  if (typeof text.en === 'string') return text.en
-  for (const key of HELMX_LOCALES) {
-    if (typeof text[key] === 'string') return text[key]!
-  }
-  return ''
-}
-```
+| 层级 | `LocalizedText` 字段 |
+| :--- | :--- |
+| **Ask 卡片级（3 项）** | `ask.title`、`ask.description`、`ask.hint` |
+| **字段级（4 项）** | `field.label`、`field.placeholder`、`field.confirmLabel`、`field.rejectLabel` |
+| **选项级（2 项）** | `option.label`、`option.description` |
 
 ---
 
-## 安全边界与 CAS 水位纪律
+## 4. 安全边界：审批隔离与 `ctx.humanChannel`
 
-1. **`core:asks.answer` 禁止在会话内调用（`NO_CONVERSATION_SCOPE`）**：
-   [`core-actions/ask.ts`](../../packages/kernel/src/runtime/core-actions/ask.ts) 中的 `core:asks.answer` 刻意设置了 `scope: { conversationIds: [] }`，防止模型或子代理通过 `run_action` 自问自答、绕过人类审批。**严禁**为适配通道而放宽该 scope；外部 IM 桥必须以人类凭据直连 Hub HTTP（`POST /api/asks/:id/answer`）或 CLI（`helmx asks answer`）。
-2. **携带 `expectedStateSeq` 的 CAS 语义**：
-   若 `AskSpec.expectedStateSeq` 存在，桥应在 `POST /api/asks/:id/answer` 时原样带回，防止并发推进后误提交：
-   - 携带的 `expectedStateSeq` 与记录不一致 → `409 ask_state_conflict`（客户端视图陈旧）；
-   - 审批已结算 → `409 ask_already_settled`；
-   - 会话运行状态已越过该水位 → `answerAsk` 结算为 `superseded`。
-3. **待答期间的 `PATCH /api/conversations/:id` 注意事项**：
-   修改实质元数据、作用域或执行配置（`title` / `tags` / `model` / `thinkingLevel` / `profileId` / `nodeId` / `cwd`）仍会推进 `stateChangeSeq`，从而让基于旧上下文发起的待答卡自动 `superseded`（符合 CAS 预期）；因此通道桥在有待答卡时不要顺手调用 `PATCH` 改写 `title` 或 `tags`。只有纯界面已读/置顶开关（`unread` / `pinned`）与 `blocked` 期间的 `doing` 摘要更新不会推进 `stateChangeSeq`。
+### 4.1 审批越权三重阻断
 
----
+1. **禁止会话内直接调用 `core:asks.answer`**：受管运行时将 `core:asks.answer` 屏蔽/拦截于对话作用域之外，防止模型尝试直接调用核心动作替用户审批自己提出的请求。
+2. **禁止 `process` Token 调用 HTTP 审批接口**：`POST /api/asks/:id/answer` 检测 `authKind === 'process'` 时立即返回 **`403 forbidden`**，审批请求只能来自真实人类用户会话认证（`authKind === 'user'`）。
+3. **CAS 状态序列校验**：任意回答均须附带挂起时刻的 `expectedStateSeq`；若期间会话已重置、继续或被人类消息推翻，原子校验失败并返回 **`409 ask_state_conflict`**。
 
-## 可选兜底：完全不需要结构化卡片的纯文本通道
+### 4.2 外部交互渠道接入规范（`ctx.humanChannel`）
 
-如果某条极简通道只转发纯文本、不希望触发 `ask_user` 卡片交互，可以通过插件在 `before_turn` Hook 按会话 `tags` 过滤掉 `ask_user` 工具（[`HookBridge`](../../packages/kernel/src/runtime/hook-bridge.ts) 会自动同步移除 `<ask_user>` 提示词段落），模型即会改用普通对话文本向用户提问。（注意：此举不适用于需要显式审批卡的插件能力如 `plan_propose`。）
+外部 IM 机器人或独立渠道插件必须通过 `ctx.humanChannel(spec)`（详情参见 [pi-durable.md](./pi-durable.md)）声明交互通道，而不应绕过宿主直接操作底层会话：
+
+| 职责 | 约束细则 |
+| :--- | :--- |
+| **归属权闭环** | 渠道句柄只能创建或向 **`ownedBy === 'human'`** 会话发起 `submitInput`、`continueConversation` 与 `abortConversation`；若目标会话已变为 `helmx` 归属，`assertBeforeCommit` 立即拦截。 |
+| **不可伪造来源印记** | `submitInput` 投递的消息 `origin` 固定为 `'human'`，并由宿主按渠道绑定事实自动盖章 **`input.channel`**（`pluginId`、`externalMessageId?`、`externalThreadId?`、`senderName?`）。 |
+| **渠道侧卡片与文本回退** | 支持交互卡片的 IM 渠道应订阅 `AskDoc` 事件并透传 `expectedStateSeq` 回传 `answerAsk`；纯文本渠道或用户直接打字回复时，可向 `submitInput` 传入 `whenPendingAsk: 'supersede'` 以自然消息推动对话流。 |

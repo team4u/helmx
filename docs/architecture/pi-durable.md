@@ -1,105 +1,161 @@
-# 持久会话、存储、机密隔离与 CAS 审批
+# Pi Durable 会话引擎与状态闭环
 
-本文面向需要理解会话层内部机制的读者：排查会话状态与输入投递问题的维护者、要正确使用 `ctx.host.submitInputGuarded / abortConversationGuarded / createAsk` 的插件开发者，以及关心「机密到底存在哪里、谁能看到」的安全评审者。Helmx 的会话层构建在 `pi-durable` 之上：每个智能体执行上下文抽象为通用 `Conversation(nodeId, cwd)`，配合五态状态机、单一 SQLite 持久层、纯内存机密保险箱与 CAS 乐观锁审批流。这一层与业务正交——内核没有任何角色枚举，会话职责由 `profileId` 与 `tags` 表达（见[架构总览](overview.md)）。
+> **读者、解决的问题与核心速览**
+> - **适用读者**：微内核运行时开发者、CLI/HTTP 接口维护者与需要理解会话状态机及安全边界的插件作者。
+> - **解决的问题**：保证多轮推理、并发插话、失败原地续跑、人机审批与 Hub 重启后的会话状态始终一致且可追溯，同时在底层锁死自动化进程对人类对话的越权篡改。
+> - **核心速览**：
+>   - **单写者状态机 + 双水位**：每个会话由串行互斥锁保护，`appendWatermark` 与 `dispatchWatermark` 分离落盘真相与队列调度，支持 `steer | followUp | reject` 与失败回合原地 `continue`。
+>   - **可重建整数索引**：`JSONL` 为事实真源，`state.sqlite`（`FTS_SCHEMA_VERSION = 4`）提供正整数 `entryId` 的 FTS5 搜索与单条直查，并支持 `view=compact` 紧凑审计视图。
+>   - **严格归属权闭环**：`human` 与 `helmx` 会话通过 `*Guarded` 原子复核、`process` Token 拦截、`deliverAgentReport` 与 `ctx.humanChannel` 实现全链路防伪隔离。
 
-## 五态状态机
+---
+
+## 1. 核心定位与存储分层
+
+Pi Durable 引擎以"确定性持久化优先"为目标，将单个会话拆分为三层职责明确的存储与运行态结构：
+
+| 层级 | 载体 | 定位与恢复保证 |
+| :--- | :--- | :--- |
+| **真相层** | `JSONL` 会话日志文件 | 追加写为唯一事实源，包含用户输入、模型推理、工具调用/结果与 Rewind 分段记录。 |
+| **派生索引层** | `state.sqlite`（含 `helmx_conversations`、`helmx_fts`、`helmx_fts_map`） | **纯可重建派生索引**，删除后可从 `JSONL` 与元数据全量重建；不承载任何私有专有表语义。 |
+| **内存运行层** | `ConversationLiveState`、`AskDoc`、`EventHub` 环形缓冲 | 承载 `bootId`、当前运行状态、双水位、`runFailure`、待审批 `AskDoc` 与实时 SSE 增量切片。 |
+
+---
+
+## 2. 会话五态模型与迁移
+
+`CONVERSATION_STATUSES` 定义任意会话在任意时刻的五个互斥状态：**`working` | `blocked` | `done` | `idle` | `error`**（见 [conversation.ts](../../packages/protocol/src/conversation.ts)）：
 
 ```mermaid
-stateDiagram-v2
-    [*] --> idle: 初始化创建
-    idle --> working: 接收新输入
-    done --> working: 接收新输入
-    working --> blocked: 创建 AskDoc / 等待确认
-    blocked --> working: 审批通过 / 终端按键恢复
-    working --> done: 回合正常完成（unread=true）
-    working --> error: 未捕获错误（lastError 注入）
-    error --> working: 重新提交输入重试
-    done --> idle: 人类显式聚焦 / 标记已读
+flowchart LR
+  Idle["idle (空闲可读)"]
+  Working["working (推理、执行工具或等待子代理)"]
+  Blocked["blocked (等待 AskDoc 审批或终端确认)"]
+  Done["done (任务完成，待人类审阅 unread=true)"]
+  Error["error (最新回合异常失败)"]
+
+  Idle -->|"提交输入 / 原地 continue"| Working
+  Working -->|"挂起 AskDoc 或等待确认"| Blocked
+  Blocked -->|"审批通过且 CAS 命中"| Working
+  Blocked -->|"拒绝 / supersede / 撤销"| Idle
+  Working -->|"成功结算且 unread=true"| Done
+  Done -->|"已读清除未读 / 发起新输入"| Idle
+  Working -->|"用户或外部中止"| Idle
+  Working -->|"未捕获异常失败"| Error
+  Error -->|"原地 continue / 提交新输入"| Working
 ```
 
-| 状态 | 含义 |
-| :--- | :--- |
-| `idle` | 空闲且历史已读 |
-| `working` | 正在执行推理、工具调用或等待子代理 |
-| `blocked` | 挂起等待人类审批（pending AskDoc）或子代理终端确认 |
-| `done` | 本回合完毕待人类查阅（`unread = true`） |
-| `error` | 最近一轮因未捕获异常终止（`lastError` 携带诊断，随下一回合开始自动清除） |
+每次状态变更、Rewind 或归档切换都会单调递增会话级 **`stateChangeSeq`**。该序号是所有并发互斥与乐观锁校验的唯一时钟基准；当 Hub 进程意外重启并重新拉起时，内存运行层通过新的 `bootId` 重新接续持久化未决状态与恢复队列，无需独立持久态枚举。
 
-### 序列号水位线与并发策略
+---
 
-两条单调递增序列号支撑前端同步与调度对账：`stateChangeSeq` 在任何状态跃迁、实时动作（`doing` 零 Token 摘要）或审批项更新时递增，既是 SSE 推送的水位线也是 AskDoc CAS 乐观锁基准；`completionSeq` 在每次回合终态递增，供工作流调度器对账「回合是否真正结束」。`unread` 守恒：普通 API 读取不清零，仅人类在 Web/CLI 显式聚焦或显式 PATCH 时清零——自动化探针不会吞掉未读标记。
+## 3. 双水位控制与并发策略（`WhenBusy`）
 
-会话正忙（`working`）时新输入的三种策略由 `WhenBusy` 表达：`steer`（内核默认）中止当前步骤并注入新指令；`followUp` 排队至当前回合结束后作为下轮输入；`reject` 直接拒绝并返回冲突。无第三种隐式行为，批处理投递请显式 `followUp`。
+为了将"消息已经可靠落盘"与"推理引擎何时吸收该消息"解耦，内核对每个活跃会话维护两条水位线：
 
-### 输入身份、来源与归属权
+1. **`appendWatermark`（落盘水位）**：输入已通过入口校验、权限复核与 `JSONL` 追加写，并由 `state.sqlite` 记录待调度条目。
+2. **`dispatchWatermark`（派发水位）**：正在运行的 Agent 回合已真正从收件队列提取并吸收该条输入。
 
-输入以持久 `ConversationInput.id` 为唯一身份，该值也是提交给 SDK 的 `requestId`。SDK 的 `run.inputs` 使用 submission ID，追踪器通过独立的 `submissionId → requestId` 索引关联，不能把两种标识当作同一个值。重启恢复活跃回合时，追踪器按 SDK 的权威 submission 清单精确回读对应 entry，补齐来源、元数据和附件。
+当会话处于忙碌态（`working`）时，新的提交按 `whenBusy` 策略处理：
 
-每次提交的 `helmx.input` entry 附着输入来源 `origin: 'human' | 'agent' | 'trigger'`，从 CLI/HTTP 一路透传到 `turn_settled` 钩子，供插件区分人类直连输入与代理/外部触发输入（例如 `builtin:memory` 的每日 Dream 仅从 `origin === 'human'` 的输入采集长期记忆候选）。
-
-会话归属权 `ownedBy: 'human' | 'helmx'`（缺省 `human`，持久化在 `helmx_conversations.owned_by` 列，O(1) 读写）是自动化红线的唯一可信判定来源：对 `helmx` 归属的后台会话允许自动恢复或中止；对 `human` 的人类直连会话**严禁自动化发送输入或中止指令**，仅允许只读诊断与通知。未标记一律按 `human` 对待。
-
-### guarded 端口：人类会话保护的执行层落地
-
-一切自动化中止或输入提交必须走 `ctx.host.abortConversationGuarded(id, guard)` 与 `ctx.host.submitInputGuarded(id, text, opts, guard)`：调用方携带探针时刻的 `expectedOwnership`（严禁 `human`）与可选 `expectedStateSeq`，内核在会话串行域内、于第一个不可逆动作前同步复核，不匹配即抛 `404 not_found / 409 ownership_conflict / 409 state_seq_conflict` 且绝不产生副作用。`submitInputGuarded` 的全部准备工作（input 钩子、模型解析、附件授权）完成后才到达提交点复核；`abortConversationGuarded` 相位自适应——SDK 调度器已运行时中止并等待空闲；调度器仍处 paused（全局服务 prepare 屏障、resume 之前）时只对会话名下的存活 SDK 任务提交持久 abort 标记，不唤醒调度器、不等结算，供恢复编排（如 workflow 的 `prepareRecovery`）在调度器启动前持久取消中断任务。内核绝不批量取消任意会话：目标会话永远由调用方逐个显式给出。
-
-插件可经 `ctx.host.manageConversation(id)` 声明会话管理权——受管期间会话删除保护（`409 conversation_managed_by_plugin`），插件停用/回滚时宿主自动释放。初始入口会话没有 ID 级删除豁免，删除后重启凭 tombstone 不复活、不补种。
-
-## 单一 state.sqlite 存储架构
-
-全部持久化收敛到 `<dataDir>/state.sqlite` 一个数据库文件（`packages/kernel/src/runtime/sqlite.ts`），pi-durable 原生表（`pi_` 前缀，由 SDK 管理与演进）与 Helmx 扩展表共享同一连接与事务队列：
-
-| 分组 | 表 | 用途 |
+| 策略值 | 适用场景 | 行为 |
 | :--- | :--- | :--- |
-| pi-durable 原生 | `pi_*`（SDK 管理） | 会话骨架与消息/事件流水 |
-| Helmx 扩展 | `helmx_conversations` | 会话元数据：title、profile_id、tags、parent_conversation_id、owned_by、node_id、cwd、model、thinking_level、unread、pinned、state_change_seq、completion_seq |
-| Helmx 扩展 | `helmx_conversation_tool_links` | 子会话与父工具调用 ID 关联 |
-| Helmx 扩展 | `helmx_asks` | AskDoc 审批（spec、status、expected_state_seq） |
-| Helmx 扩展 | `helmx_artifacts` | 产物索引（path、mime_type、size；按 conversation_id 索引） |
-| Helmx 扩展 | `helmx_plugin_docs` / `helmx_plugin_session_docs` | 插件全局文档与会话分片文档 |
-| Helmx 扩展 | `helmx_seq` / `helmx_tombstones` | 事件序列号发生器与删除墓碑 |
-| 派生索引 | `helmx_conversation_fts` | FTS5 全文检索（见下） |
+| **`steer`**（默认） | 人类实时交互纠偏、加塞指令 | 在最近安全检查点立即注入当前活跃回合，改变后续推理与工具执行方向。 |
+| **`followUp`** | 批处理、定时触发、异步协作回传 | 追加到待执行队列尾部，等待当前回合彻底结算（`turn_settled`）后再启动下一回合。 |
+| **`reject`** | 严格独占式自动化控制 | 若会话非 `idle`，立即返回 `409 conversation_busy`，不写入队列。 |
 
-连接纪律：所有 SQL 一律经同一 `NodeSqliteDatabase` adapter 排队执行——绕过 facade 的裸调用可能与 pi 事务互相回滚，绝不另开连接。打开时显式设置 PRAGMA：`journal_mode=WAL`、`synchronous=NORMAL`、`busy_timeout=5000ms`、`wal_autocheckpoint=1000` 页。
+同时，每条输入必须携带 **`origin: 'human' | 'agent' | 'trigger'`**，该来源标记在整轮执行期间保持透传，并最终传递给 `turn_settled` Hook 供插件判断是否触发自动化后续策略。
 
-### FTS5：纯可重建的派生索引
+---
 
-`helmx_conversation_fts(conversation_id UNINDEXED, entry_id UNINDEXED, title, body, tokenize='trigram')` 是**可重建的派生索引**，不是权威数据：`body` 只索引脱敏后的纯文本（secret 值永不入库），启动期检测 `sqlite_master` DDL 与 `helmx_seq('fts_schema_version')` 版本水位，仅在分词器 DDL 变更或上次重建中断时自动执行一次原子重建，常态重启不重复全表扫描，绝不允许向其写入 `pi_*` 表语义。全文检索入口为 `GET /api/search?q=` 与 `pnpm helmx search <query>`：多词按空格拆分执行 **AND** 语义（引号转义防语法注入；超过 1000 字符或 32 个去重词项在边界显式返回 `400 validation_error`，绝不静默截断查询词）；>= 3 码点词项走 FTS5 `trigram` 倒排索引与 `bm25`（标题加权）排序，< 3 码点短词（如两字中文与短英文词）诚实走 `instr(lower(...))` 精确子串过滤并在混合查询中叠加于 `trigram` 候选集之上；结果按每会话上限（默认 2 条，同会话内正文命中优先于纯标题命中）去重截断，返回纯文本 `snippet`、会话 `title` 与 UTF-16 安全偏移 `highlights`（零 HTML / 控制哨兵泄露；纯标题命中省略 `entryId` 且每会话折叠为一条会话级导航，避免定位到不含查询词的无关消息）。
+## 4. 失败回合原地续跑（Continue-in-Place）
 
-## SecretStash：全局纯内存明文脱敏
+当大模型请求因网络抖动、速率限制或超时中断导致回合异常失败，但历史末尾实际上已经留有待响应的 `user` 输入或 `toolResult` 条目（或队列中有未消费的待发送条目）时，会话无需回退历史、也不必伪造一条"请继续"的用户消息，而是直接执行**原地续跑**。
 
-`SecretStash` 是纯内存的全局明文脱敏器（`addRedaction(value)`、`redact(text)`、`createStreamingRedactor()`、`clear()`）：已登记的凭据与受管令牌（如 `HELMX_TOKEN`、模型供应商 API Key、插件配置 `secret: true` 字段）在写入工具输出、日志、产物文本、时间线、FTS 索引与 SSE 事件前统一替换为 `[REDACTED]`，支持跨 chunk 流式脱敏；多个登记可引用计数叠放同一值，全部释放后才停止脱敏。插件私有 secrets 持久化于 `credentials.json` 的 `pluginSecrets.<pluginId>`（恒 0600），明文不进入公共文档、事件或模型上下文。
+- **暴露入口**：
+  - 内核服务：`continueConversation` / `continueConversationGuarded`
+  - HTTP：`POST /api/conversations/:id/continue`
+  - 核心动作与 CLI：`core:conversations.continue`、`helmx conversations continue [id] [--current] [--wait]`
+  - 交互渠道句柄：`HumanChannelHandle.continueConversation`
+- **不变量与状态门控**：
+  1. **不增生条目**：续跑直接沿用历史尾部 `user` / `toolResult` 作为触发上下文重新唤醒推理，不在 `JSONL` 追加冗余消息；
+  2. **待审批互斥**：若会话存在未决 `AskDoc`，拒绝续跑并返回 `409 ask_pending`；
+  3. **尾部可续跑校验**：若末尾既不是 `user` / `toolResult`，队列中又无待处理条目，返回 `409 nothing_to_continue`；
+  4. **失败关联追踪**：异常中断回合记录的 `live.runFailure.first` 用于标识关联的首次失败输入并在成功接续或显式重置时清理。
 
-### 诚实安全边界
+---
 
-`SecretStash` 防的是**持久化泄漏与上下文泄漏**：提示词注入、日志落盘、数据库文件被读取都拿不到已登记明文。但它**不承诺对可信代码零泄漏**：任意 Shell 命令与进程内插件（含全栈微应用）天然拥有宿主权限，可以读环境变量、扫描进程内存——这是可信代码的固有权限，本模块不设防也不应宣称设防。
+## 5. 归属权红线、交互渠道闭环与 `process` Token 边界
 
-## AskDoc 与 `ask_user`：通用人机提问与 CAS 乐观锁审批
+会话在创建时由 `helmx_conversations.owned_by` 持久化归属权 **`ownedBy: 'human' | 'helmx'`**（未指定时默认 `'human'`），并在微内核层锁死以下不可绕过的安全边界：
 
-智能体或插件需要人类澄清或确认时创建 `AskDoc`（支持 `kind: 'question' | 'approval'`）并把会话置为 `blocked`。字段类型支持 `text`（含 `multiline`、`placeholder`）、`select`（单选列表）、`choice`（结构化选项卡片，支持 `recommended` 推荐徽标、`multiple` 多选返回 `string[]`、`allowCustom` 内联「其他」自定义输入）、`confirm`（确认框，支持 `confirmLabel`/`rejectLabel`）与 `model`。`ctx.host.createAsk(spec)` 返回 Promise，正常三态终局（`answered / cancelled / superseded`）均 resolve，只有验证/I/O/宿主失败才 reject——调用方无需区分「人取消了」与「系统坏了」；结算事件 `ask.resolved` 同步携带经 `SecretStash` 脱敏后的 `answers` 供时间线回看。
+### 5.1 `*Guarded` 原子复核与 `ownedBy` 分流
 
-内核提供内建工具 `ask_user`（`ownerPluginId = 'core:ask_user'`，仅注入顶层人类直连会话，自动从子代理与 `ownedBy: 'helmx'` 会话剥离），统一承接普通模式与计划模式下的结构化澄清提问；人类用户在 Composer 直接发送非 `whenBusy: 'reject'` 且非 `whenPendingAsk: 'reject'` 的新输入时，内核提交新输入后自动将同一会话的挂起 AskDoc 结算为 `superseded`，重启初始化时也会自动清理残留的孤儿 `core:ask_user` AskDoc，避免会话永久卡死在 `blocked`。IM 等纯文本通道可传入 `whenPendingAsk: 'reject'`（待答期间原子返回 `409 ask_pending`，不误作废卡片）并用 `GET /api/asks?conversationId=&status=pending` 恢复挂起项，完整接入约定见 [AskDoc 文本通道接入指南](ask-doc-channels.md)。
+所有可能跨边界发起的会话写操作（提交输入、续跑、中止、更新元数据、重置、压缩、删除）在内核互斥锁内部强制走受保护通道：
 
-### expectedStateSeq 防竞态
+- `submitInputGuarded` / `submitDurableInput(assertMutationGuard)`
+- `continueConversationGuarded`
+- `abortConversationGuarded`
+- `updateConversationGuarded`
+- `deleteConversationsGuarded`
 
-`AskDoc` 可携带持久化水位 `spec.expectedStateSeq` 防止迟到提交覆盖最新状态（纯界面已读/置顶开关 `PATCH { unread/pinned }` 与 `blocked` 期间的 `doing` 摘要刷新不推进 `stateChangeSeq`，避免前端清未读或并行工具误杀挂起提问；而修改 `title` / `tags` / `model` / `thinkingLevel` / `profileId` / `nodeId` / `cwd` 仍正常推进 `stateChangeSeq`）：
+在落盘或改变运行时状态前的最后一刻，守卫同步复核 **`expectedOwnership`** 与 **`expectedStateSeq`**，彻底消除锁等待期间归属变更或状态跃迁带来的竞态漏洞。
 
-- 客户端提交审批时若提供的 `expectedStateSeq` 与审批记录不一致，返回 `409 ask_state_conflict`；
-- 会话当前 `stateChangeSeq` 已推进超过 `expectedStateSeq` 时，审批自动流转 `superseded` 销单，绝不重复提交；
-- 已结算审批再操作返回 `409 ask_already_settled`；
-- `pnpm helmx asks answer --expected-state-seq N` 在 CLI 侧提供同一保护。
+### 5.2 插件写权与 `ctx.humanChannel` / `deliverAgentReport`
 
-## EventHub SSE：快照、事件代与短断线续传
+| 调用方 | 允许的操作与渠道边界 | 严禁的越权行为 |
+| :--- | :--- | :--- |
+| **非内置插件** | 仅可创建或管理自身 `ownedBy === 'helmx'` 受管会话，以及通过插件 Tool / Action / KV 协作 | 调用 **`ctx.host.deliverAgentReport`（仅限 `builtin:*` 内置插件，非内置调用直接 `403 forbidden`）**；对 `human` 会话输入/续跑/中止/重置/压缩、创建或分叉 `human` 会话，或经 `invokeAction` 调用非幂等 `core:*` 动作 |
+| **内置插件（`builtin:*`）** | 可通过 `host.updateConversation` 修补 `human` 会话的 `title` 与 `tags`，并通过 `deliverAgentReport` 递交结构化汇报 | 通过 `host` 创建或分叉 `human` 会话、私自越权篡改 `human` 对话输入 |
+| **人类交互渠道插件**（声明 `ctx.humanChannel(spec)`） | 经专属 `HumanChannelHandle` 向 `ownedBy === 'human'` 会话投递 **`origin: 'human'`** 输入、创建新的 `human` 会话、原地续跑或中止当前人类会话 | 操作 `ownedBy === 'helmx'` 会话；自行伪造消息渠道标签 |
 
-全局 `GET /api/events` SSE 流由内核 `EventHub` 提供，seq 持久化（`helmx_seq`）单调递增、重启不回退。每个 EventHub 实例启动时随机生成 `bootId`（事件代）：**seq 只在同代内连续可比**，跨代（服务端重启换实例）绝不凭裸 seq 续传。
+**不可伪造的 `input.channel` 盖章**：通过 `ctx.humanChannel(spec)` 注册的渠道插件在调用 `handle.submitInput()` 时，内核通过 `assertBeforeCommit` 再次确认目标会话为 `ownedBy === 'human'`，并由宿主按该句柄绑定身份直接盖章 `input.channel`（真实字段定义在 [conversation.ts](../../packages/protocol/src/conversation.ts)：**`pluginId`、`externalMessageId?`、`externalThreadId?`、`senderName?`**），任何外部调用方提交的伪造 `channel` 都会被覆盖或拒绝。
 
-首帧有两种形态：
+### 5.3 子进程 `process` Token 强制隔离
 
-- `event: snapshot`（`HelmxSnapshot`，含 `bootId`）：全量对齐。客户端清空并重建本地状态，记录 `{bootId, seq}` 作为续传凭据；
-- `event: resumed`（`HelmxResumedFrame {bootId, seq, headSeq}`）：短断线续传。客户端携带 `?afterSeq=<seq>&bootId=<bootId>` 双凭据重连，服务端校验通过后先发该控制帧，再按 seq 顺序补发 `(afterSeq, headSeq]` 的缓存帧，随后无缝衔接实时增量——严格无重复、无遗漏。
+`KernelRuntime` 为会话内拉起的受控工具子进程签发作用域受限的 `process` Token（`authKind === 'process'`），在 HTTP 路由层与 `core:*` 动作层实行双重拦截：
 
-服务端续传判定（任一不满足即回退 snapshot，绝不越缺口假成功）：`bootId` 必须与当前实例一致；`afterSeq` 不大于当前 head；需要补发的帧必须全部仍在内存 ring 中。畸形凭据显式 `400 invalid_input`，绝不静默忽略或半续传。
+1. **会话读写边界**：HTTP 对话写操作（`create`、`fork`、`update`、`send`、`continue`、`withdraw`、`abort`、`reset`、`compact`、`delete`、`bulk_delete`）在 `authKind === 'process'` 时强制走 `*Guarded` 并固定 **`expectedOwnership: 'helmx'`**；`create`/`fork` 显式传入 `'human'` 时直接拒绝返回 `403`；`send` 强制将 `origin` 锁定为 `'agent'`。
+2. **禁止自改与禁止自批**：会话内部子进程通过 `core:conversations.*` 修改当前会话本身会触发 **`403 ownership_violation`**；`POST /api/asks/:id/answer` 与 `POST /api/hub-update/apply` 对 `authKind === 'process'` 无条件返回 **`403 forbidden`**，防止代理自行批准高危交互门控或升级 Hub。
 
-发布严格按「组装脱敏 → 编码 → 持久化 nextSeq → 推进内存水位 → 入 ring → 广播」排序：持久化抛错不推进水位、不留裸 seq 半成品，从根源上消除 ring 缺口。内存 ring 只保存发布时编码一次的脱敏 SSE 字节（订阅者 fan-out 与重放共享同一份，不可变），帧数与字节双上限（默认 256 帧 / 1 MiB）超限从头淘汰；单帧超字节预算即清空 ring——任何客户端都无法跨该帧续传，宁可回退 snapshot。
+### 5.4 `#1` Tombstone 与受管保护
 
-客户端（Web `HelmxStoreProvider`）纪律：resumed 握手必须校验本地已初始化同 `bootId` 且水位一致，否则作废凭据强制全量；续传水位按帧实际应用成功才推进；协议错误作废凭据；登出/重新鉴权清空续传凭据；重连退避为指数退避加随机抖动。会话文档专用 SSE（`plugin.session_doc.updated`）不进入全局流，每连接独立首帧快照、不经 ring 续传。
+- `#1` 主会话被删除后写入持久化 tombstone，Hub 重启或客户端刷新时**不会自动复活**。
+- 插件通过 `ctx.host.manageConversation` 声明托管的会话（如活跃工作流会话），受内核保护并在未解除托管前拒绝直接删除（`409 conversation_managed_by_plugin`）。
+
+---
+
+## 6. 索引机制：整数 `entryId` FTS5 检索与紧凑视图
+
+`state.sqlite` 的全文检索结构采用 `FTS_SCHEMA_VERSION = 4`：
+
+- **正整数 `entryId` 映射**：`helmx_fts_map` 表以 `entry_id INTEGER NOT NULL` 严格映射每一条已索引消息条目，检索链路在读取时使用 `assertValidFtsEntryId` 校验整型范围；若检测到非整型或损坏索引行，立即显式报错 `fts_corrupt` 并允许安全重建，绝不返回错误条目或静默吞错。
+- **全文检索与单条直达**：
+  - `GET /api/search` 的内容正文命中在 `SearchHit.entryId` 返回精确的正整数 `entryId`（仅命中标题时省略 `entryId`）；
+  - 取得 `entryId` 后，前端与 CLI 可直接请求 **`GET /api/conversations/:id/entries/:entryId`**（核心动作 `core:conversations.entry`、CLI `helmx conversations entry <id> <entryId>`）获取该条目上下文，无需拉取全量历史即可在 Omnibox 中完成精准跳转高亮。
+- **紧凑视图（`view=compact`）**：
+  - `GET /api/conversations/:id?view=compact` 与 CLI `helmx conversations get <id> --view compact` 专门用于轻量回看长会话：完整保留每条消息的角色、`entryId`、时间戳、持续时长、调用工具名与 Artifact 引用标记，同时对大段正文与冗长工具输出做紧凑摘要裁剪。
+
+---
+
+## 7. `SecretStash` 凭据防泄露边界
+
+内核提供统一的 `SecretStash` 运行时脱敏设施，对已登记的供应商密钥、`process` Token、Node Join Token 与插件受管机密执行运行时替换：
+
+- **强制覆盖链路**：模型上下文输入组装、工具输出摘要、`JSONL` 写入、`EventHub` SSE 事件广播以及插件动态 HTTP 路由响应体（包括解压后的流式/JSON 载荷）。
+- **诚实的安全边界**：`SecretStash` **不承诺**对进程内受信任代码（拥有完整宿主对象引用的插件后端）或用户在工作区终端通过 `bash` 显式读取宿主机环境变量/配置文件实现物理级防泄露；隔离进程级机密依赖系统用户与节点权限边界。
+
+---
+
+## 8. `EventHub` SSE 实时分发与增量恢复
+
+`EventHub` 向 Web 与外部订阅端提供单向 SSE 事件流：
+
+- 每个运行中 Hub 实例生成唯一 **`bootId`**，所有外发事件携带单调递增 **`seq`** 并缓存在固定容量的内存环形缓冲区；
+- 客户端断线重连携带 `Last-Event-ID` 时，服务端比对请求 `bootId` 与缓冲下界：区间连续则零丢失增量补发；若 `bootId` 变化（Hub 已重启）或序号已滑出缓冲窗口，则显式发出 **`snapshot`** 事件通知订阅端执行全量视图对齐。
+
+---
+
+## 9. `AskDoc` 门控与 CAS 乐观锁集成
+
+`ask_user` 工具（作用域锁定为 `topLevelOnly: true` 且 `ownedBy === 'human'`）与插件交互审批统一在内存挂起 `AskDoc`，将状态置为 `blocked`，并附带当前会话 `expectedStateSeq`。提交答复时通过 CAS 复核序列号，若会话状态已在外部推进则直接拒绝并返回 `409 ask_state_conflict` 或转为 `superseded`。完整交互协议与渠道适配见 [ask-doc-channels.md](./ask-doc-channels.md)。

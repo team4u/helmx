@@ -1,47 +1,72 @@
-# Mermaid 图表渲染插件
+# Mermaid 图表渲染（`builtin:mermaid`）
 
-`builtin:mermaid` 解决「在聊天消息里渲染 Mermaid 图表」的问题：接管 ```mermaid 代码围栏，把 Mermaid 文本渲染为流程图、时序图、甘特图等矢量 SVG。适合输出架构图、时序图的使用者。它是内核 markdown 代码块扩展机制之上的普通消费者——宿主核心不感知任何具体图表库，与 [`builtin:json-render`](json-render.md) 同构。
+`builtin:mermaid` 接管聊天回复中的 ```` ```mermaid ```` 代码块，将其即时渲染为适配当前明暗主题的矢量 SVG 图表，并支持一键全屏缩放、平移查看与源码切换。
 
-## 当前状态
+## 为什么好用 / 适用场景
 
-默认启用、可停用。停用后 ```mermaid 围栏回退为带语法高亮的普通代码块。
+- **架构图、时序图直接在对话里看**：无需把模型输出的 Mermaid 语法复制到第三方网页工具，聊天消息内自动排版为清晰流程图、状态图或时序图。
+- **大图不挤在一小块里**：点击图表右上角「**放大预览**」，即可进入支持滚轮/双指缩放（25%–800%）、拖拽平移与「图表 / 源码」切换的全屏视口，看清复杂调用链。
+- **自适应明暗主题与语法容错**：切换系统明暗主题时自动重绘配色；遇到语法拼写错误时直接显示具体报错与可复制的原始源码，并保留重试按钮，绝不留一片空白。
 
-## 能力和入口
+## 快速上手
 
-唯一注册点是 `ctx.ui.markdownCodeBlock({ id: 'mermaid-diagram', languages: ['mermaid'], client: ... })`，客户端组件 `MermaidCodeBlock` 负责渲染：
+在对话中让助理用 Mermaid 绘制流程图或时序图即可（支持所有标准 Mermaid 语法）。若节点标签内包含括号、方括号或冒号等特殊字符，建议用双引号包裹标签文本以防止解析歧义：
 
-- **明暗主题自适应**：跟随宿主 `usePluginContext()` 的 `theme`（light → `neutral`、dark → `dark` 并覆盖主题变量），主题切换即时重绘；代码内容变化经 250ms 防抖后重绘；
-- **缓存与代际守卫**：按 `(theme, code)` 缓存渲染 SVG（上限 200 条 LRU 淘汰）；渲染异步，参数变化推进代际计数，卸载或变更后迟到的异步结果一律丢弃；
-- **源码与图表切换**：正常渲染内联 SVG，提供复制源码与放大预览模态；
-- **失败显式诊断**：语法错误等渲染失败显式展示错误信息与可复制源码，绝不静默截取脏文本或留空白冒充成功。
+````markdown
+```mermaid
+flowchart LR
+  User["用户请求 (Enter / CLI)"] --> Hub["Helmx Hub"]
+  Hub -->|"安全路由"| Worker["工作树隔离执行"]
+  Worker --> Gate["验收门禁: build + test"]
+```
+````
 
-### 受控 npm 依赖打包
+渲染完成后，代码块顶栏提供两个快捷操作：
 
-Mermaid 库体量大且迭代频繁，本插件采用**受控 npm 依赖**机制打包进编译产物：
+- **放大预览**：按需懒加载全屏交互预览弹窗（`MermaidPreviewModal`），支持放大、缩小、重置居中适配、切换源码视图及 `Esc` 关闭；
+- **复制源码**：一键复制原始 Mermaid 定义文本。
 
-- 插件定义声明 `npmDependencies: { mermaid: <@helmx/plugins 包根> }`——版本由仓库 pnpm-lock 锁定，插件自身不携带依赖；
-- 宿主编译器把该说明符解析进 bundle，逐文件 containment 校验（不越解析根）；依赖文件 hash 随缓存清单持久化，缓存命中时复查——解析根消失或文件变化即失效重编译，绝不静默复用旧产物；
-- 浏览器端**零预加载**：宿主不预先加载任何图表库，`mermaid` 只在本插件编译产物 chunk 中按需 `import()`。
+## 核心能力与工作机制
 
-外部插件等价机制是在 `plugin.json` / `package.json` `helmx` 字段声明 `clientDependencies: string[]`，宿主映射为「解析根 = 插件自身目录」的受控依赖（代码内自指解析根对外部插件无效）。
+### 1. 主题自适应、防抖与串行渲染队列
 
-## 配置与数据边界
+客户端组件 `MermaidCodeBlock` 通过 `ctx.ui.markdownCodeBlock` 注册接管 `languages: ['mermaid']`：
 
-插件自身无 `ctx.configSchema` 配置项、无持久文档、无后端动作。渲染完全在浏览器端完成，失败信息不回传服务端。
+- **明暗主题与测量字体栈**：读取宿主主题（light 映射 `neutral`、dark 映射 `dark` 与暗色主题变量），启用 `securityLevel: 'strict'` 与 `suppressErrorRendering: true`。渲染配置显式注入具体字体栈 `MERMAID_FONT_FAMILY`（因 Mermaid 使用 Canvas 2D 测量文字边界框，无法解析 `var(--font-sans)` 等 CSS 变量），防止中文与英文节点宽度估算偏窄截断标签。
+- **250ms 防抖与代际丢弃**：代码内容变更时经 `250ms` 防抖后触发渲染；通过进程内全局串行渲染队列（`mermaid-loader.ts`）去重懒加载并序列化 `mermaid.render` 调用，仅在主题变化时重新执行 `mermaid.initialize`；每次渲染携带递增代际计数 `seqRef`，组件卸载或代码变化后迟到的异步结果直接丢弃。
+- **200 条 LRU SVG 缓存**：按 `${theme}:${code}` 键缓存已渲染 SVG（上限 `200` 条 LRU 淘汰），滚动消息列表或重新展开会话时秒开不重算。
 
-## 停用与失败语义
+### 2. 全屏交互预览（按需懒加载）
 
-停用后 ```mermaid 围栏平滑回退普通代码块，其他插件的围栏渲染与宿主 Markdown 能力不受影响；重新启用即时恢复。找不到受控依赖（未安装）时插件加载显式报 `mermaid_dependency_missing`，不带病运行。
+全屏弹窗 `MermaidPreviewModal` 仅在用户首次点击「**放大预览**」时动态 `import()` 加载，不增加日常对话初始包体积；内置 `ZoomPanStage`（缩放范围 `0.25x`–`8x`，步进 `0.2`，支持双击/键盘缩放与居中 fit-window 适配）以及「图表 / 源码」分段切换。
+
+### 3. 受控 npm 依赖打包与零预加载
+
+Mermaid 库体积较大且仅服务本插件，因此采用**受控 npm 依赖**机制：
+
+- 预构建分发包（`prebuiltClientDir`）已将 `mermaid` 静态打包进独立 chunk；
+- 源码编译模式下，插件定义通过 `npmDependencies: { 'mermaid/dist/mermaid.esm.min.mjs': resolvePluginsPackageRoot() }` 交由宿主编译器打包并执行逐文件 containment 校验（不越解析根），依赖哈希随缓存清单持久化，源码或依赖变更自动失效重编译；
+- 宿主浏览器端**零预加载**：只有真正遇到 ```` ```mermaid ```` 代码块时才会按需拉取对应 chunk。外部插件的等价声明方式为在清单中配置 `clientDependencies`。
+
+## 动作、工具与 CLI 速查
+
+本插件不注册 `ctx.action`、模型工具、斜杠命令或 CLI 命令，仅注册单一前端扩展点 `ctx.ui.markdownCodeBlock`（`id: 'mermaid-diagram'`，`languages: ['mermaid']`）。
+
+## 配置、数据边界与停用语义
+
+- **无配置与无持久状态**：本插件不声明 `ctx.configSchema`、不持有 `ctx.doc` 或 `ctx.kv`，渲染与缓存完全在浏览器内存完成，错误诊断不回传服务端。
+- **停用与故障语义**：停用后对话中的 ```` ```mermaid ```` 围栏平滑回退为带复制按钮的普通代码块，不影响宿主 Markdown 排版与其他代码围栏插件；重新启用即恢复。若源码模式下缺少 `mermaid` 运行时依赖，插件加载阶段显式抛出 `500 mermaid_dependency_missing`，不会静默失败。
 
 ## 源码与测试入口
 
-| 内容 | 位置 |
+| 模块 | 路径 |
 | :--- | :--- |
-| 插件入口 | `packages/plugins/src/mermaid.ts` |
-| 前端渲染组件 | `packages/plugins/src/mermaid/client/` |
-| 测试 | `packages/web/test/mermaid-theme.test.ts`、`markdown-codeblock-plugins.test.ts`、`packages/plugins/test/plugin-client.test.ts` |
+| 插件入口（代码块注册与依赖声明） | `packages/plugins/src/mermaid.ts` |
+| 前端组件、全屏弹窗、加载队列与主题配置 | `packages/plugins/src/mermaid/client/`（`index.tsx`、`MermaidPreviewModal.tsx`、`mermaid-loader.ts`、`mermaid-theme.ts`、`mermaid-svg.ts`、`copy.ts`、`styles.css`） |
+| 测试 | `packages/web/test/markdown-codeblock-plugins.test.ts`、`packages/plugins/test/plugin-client.test.ts` |
 
 ## 相关文档
 
-- [JSON 卡片渲染](json-render.md)：同属 `markdownCodeBlock` 扩展点的姊妹插件
-- [插件开发实战](plugin-development.md)：外部插件 `clientDependencies` 声明
+- [JSON 卡片渲染](json-render.md)：同属 `markdownCodeBlock` 扩展点的交互卡片插件
+- [日常对话与工作台指南](../guides/daily-conversation.md)：图片与 Mermaid 全屏灯箱预览体验
+- [插件开发实战](plugin-development.md)：外部插件 `clientDependencies` 受控依赖声明

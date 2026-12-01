@@ -1,90 +1,156 @@
-# 工作流与子代理编排插件
+# 工作流与子代理编排插件（`builtin:workflow`）
 
-`builtin:workflow` 默认启用。委派一个子任务时用 `subagent`，要固定一连串步骤时用 `SubagentWorkflow` 或 `helmx workflows run`。运行记录可在会话工作台查看。需要执行真实测试来验收代码时，可以为子代理分配 Git worktree，并指定一条测试命令。 [第一个工作流](../getting-started/first-workflow.md) · [JavaScript 编排 API](../workflows/dsl-guide.md)
+`builtin:workflow` 提供单任务委派工具 `subagent`、确定性 JavaScript 多智能体编排工具 `SubagentWorkflow` 与后台纠偏工具 `workflow_steer`，配套运行账本断点恢复、单层默认嵌套防线与并发重复调用拦截。
 
-受管工作树的分配与清理由 [`builtin:worktree`](worktree.md) 提供：`isolation: 'worktree'` 请求经 `agent_spawn` 管道由其兑现，无插件兑现而到达原生执行路径时显式返回 `unsupported_runtime`。 [工作树与门禁](../workflows/worktree-and-gate.md)
+## 为什么好用 / 适用场景
 
-### 模型工具（2 个，外加动态 `workflow_steer`）
+- **小任务轻量委派，大流水线确定重放**：只派一个独立子任务（单次 blind review、定向调研或带验收门禁的隔离改造）时用 `subagent`，省去脚本与黑板开销；需要固定拓扑的多路并发或分阶段流水线时用 `SubagentWorkflow`，既能强制输出 `schema` 与 `gate` 验收，也能从失败或重启节点断点续跑。
+- **不阻塞对话，可随时插话纠偏**：人类会话默认在后台启动子代理与工作流，完成后自动把结构化结果汇报回父会话；运行途中发现方向跑偏时，可用 `workflow_steer` 直接向运行中的原生后台子代理插话，不必等它跑完重来。
+- **恢复稳健、不瞎重跑副作用**：已完成的确定性步骤在恢复时零消耗直接复用结果；如果中途触及或包含不确定状态的非幂等步骤，引擎显式报错阻断，绝不冒风险重复执行外部副作用。
 
-- **`subagent`**：派生子代理。支持 `fork: true` 从父会话上下文分叉（默认收口为叶子，除非显式传入 `maxSubagentDepth`）、`nodeId` 动态目标计算节点覆写（显式 `'local'` 可切回本机，远端节点需兼容 `cwd`，与 `resume` 互斥）、`isolation: 'worktree'` 隔离工作树、`resume` 续接已结束子代理（凭 `runId` / `execution.conversationId` / `executionId`；运行中子代理显式拒绝并指引等待自动回传或使用 `workflow_steer`）、`schema` 结构化输出、`gate` 验收命令、`model` / `effort` 覆盖、`maxSubagentDepth` 显式授予派生深度；
-- **`SubagentWorkflow`**：确定性 DSL 编排（内联 `script` / `scriptPath` / 已保存 `name`），journal 账本支持 `resumeFromRunId` 断点恢复。
+## 快速上手
 
-后台策略按**当前会话归属**判定：human 会话缺省后台（终态后幂等汇报自动到达父会话，禁止 sleep 轮询；若父会话处于 `working` 且持有 `runtimeModelOverride: true`，汇报以 `whenBusy: 'followUp'` 排队送达以免中途抢占临时执行模型，其余忙态沿用 `steer`）、显式 `background: false` 同步等待；`helmx` 自动化会话缺省同步、显式 `background: true` 拒绝。同步 `subagent` 直接经内核 `ctx.host.spawnAgent` 执行并按 `(parentConversationId, parentToolCallId)` 幂等续接，不创建 `WorkflowRun` 磁盘账本记录；后台 `subagent` 与 `SubagentWorkflow` 由引擎账本持久化跟踪。`helmx workflows run` 动作与模型工具的 `background` 是不同参数、不同入口。同时，本插件通过 `helmx.dispatch-tools`（`['subagent', 'SubagentWorkflow']`）与 `helmx.planning-orchestration-tools`（`['subagent', 'SubagentWorkflow', 'workflow_steer']`）分别对接深度守卫与跨插件协作单轨守卫。
+### 对话与 Web 入口
 
-### 动作（10 个，五端复用）
+- **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动出现 `workflow_steer`。
+- **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）汇总本会话及后代发起的执行树、关联模型与运行结果；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度或中止。
+- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`）或按 `⌘K` Omnibox 搜索工作流名称，可只读浏览已保存脚本并指定会话发起运行。
 
-| 动作 | CLI 映射 | 说明 |
+### CLI 速用示例
+
+```bash
+# 1. 保存本地编排脚本为跨会话资产（默认取脚本内的 meta.name）
+helmx workflows save ./code-review.workflow.js
+
+# 2. 在当前会话启动工作流并等待终态返回
+helmx workflows run code-review-pipeline --args '{"branch":"main"}' --current --wait --json
+
+# 3. 观察运行详情 / 向运行中的后台子代理插话纠偏 / 断点续跑
+helmx workflows inspect wf_1a2b3c4d5e6f --json
+helmx workflows steer wf_1a2b3c4d5e6f --text "只扫描 packages/plugins 目录即可"
+helmx workflows run --resume-from-run-id wf_1a2b3c4d5e6f --wait
+helmx workflows resume-failed --current
+```
+
+## 核心能力与工作机制
+
+### 1. 模型工具（`subagent`、`SubagentWorkflow` 与动态 `workflow_steer`）
+
+- **`subagent`（单子代理派生）**：
+  - 支持 `agentType`（Profile ID 或插件外部运行时 `<namespace>:<kind>`，不得填 `tier/<id>` 或具体模型）、`model` / `effort`（支持 `tier/<id>` 或 `provider/model`）、`nodeId`（显式 `'local'` 切回 Hub 本机，远端节点需兼容 `cwd`，与 `resume` 互斥）、`cwd`、`fork`（从父会话上下文分叉，与 `resume` 互斥）、`isolation: 'worktree'`（经 `agent_spawn` 交 [`builtin:worktree`](worktree.md) 分配）、`schema`、`gate`（退出码非 0 判失败）、`attachments`（产物 ID 数组）、`maxSubagentDepth` 及 `resume`（凭 `runId`、`execution.conversationId` 或 `executionId` 续接已结束子代理；对仍运行中的子代理调用 `resume` 会被显式拒绝并提示等待自动汇报或改用 `workflow_steer`）。
+  - **并发相同调用防护（`InflightSubagentRegistry`）**：同一父会话内若已存在语义完全相同的在途 `subagent` 调用或活跃后台子代理运行（`subagentCallSignature` 覆盖 `prompt`、`label`、`agentType`、`nodeId`、`cwd`、`isolation`、`fork`、`resume`、`model`、`effort`、`gate`、`maxSubagentDepth`、`schema`、`attachments`，排除 `callId`、`requestId`、`agentId` 与 `background`），第二次调用立即被拒绝（`duplicate_subagent_call`）。需要并行多份副本时，传入不同的 `label` 即可区分。
+- **`SubagentWorkflow`（确定性 JS DSL 编排）**：
+  - 每次必须且仅提供 `script`（内联）、`scriptPath`（绝对路径）或 `name`（已保存工作流）之一（或仅传 `resumeFromRunId` 续跑），可选 `label` 与 JSON `args`。在独立 Worker 线程与受限 `node:vm` 上下文内运行。
+- **后台策略与汇报投递（`deliverAgentReport`）**：
+  - 默认策略严格按**当前会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（普通忙态用 `whenBusy: 'steer'`；若父会话在 `working` 且持有临时切模 `runtimeModelOverride: true`，改用 `whenBusy: 'followUp'` 排队送达以免打断临时模型回合；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
+  - 同步 `subagent` 直走内核 `ctx.host.spawnAgent` 按 `(parentConversationId, parentToolCallId)` 幂等重连，不写 `WorkflowRun` 磁盘账本；后台 `subagent` 与 `SubagentWorkflow` 均由账本持久化跟踪。
+- **`workflow_steer`（动态在途纠偏）**：
+  - 通过 `steer` 动作的 `exposeAsTool` 仅在当前任务树存在运行中的 `kind: 'subagent'` 原生后台子代理时暴露给模型（DSL 多节点工作流及外部运行时执行不支持）；
+  - 仅限运行发起会话自身或祖先（以及人工 HTTP/CLI）调用，拒绝 `human` 归属会话与处于级联取消窗口的子树，经 `ctx.host.submitInputGuarded` 携带 `{ expectedOwnership: 'helmx', expectedStateSeq }` 在内核串行域原子复核后投递；返回 `steered: true` 仅代表投递成功，不自动重试超时或断连。
+
+### 2. 单层默认嵌套上限与三道防线（`maxSubagentDepth`）
+
+受管子代理（含 `subagent`、编排引擎以及经 `helmx.conversation-depth` 上报 `depth = 1` 的 [`builtin:swarm`](swarm.md) 成员）默认嵌套上限为 **1 层**（主会话为第 0 层），即第一层子代理默认即为编排叶子，不能继续派生子代理、启动工作流或创建协同群：
+
+- 非分叉子代理仅当插件配置 `maxSubagentDepth` 设为 `2..5` 或调用时显式传入 `maxSubagentDepth`（`2..5`，不能超过继承上限）才允许继续嵌套；
+- `fork: true` 子代理即使在全局调高配置时，仍默认收口为当前深度叶子（持久化 `forked: true`，并在 `before_turn` 注入 `<forked_subagent_context>` 边界规则防止重复执行继承来的派工指令），仅在显式传入且不超上限的 `maxSubagentDepth` 时放开；
+- **三道防线**：① `before_turn` 剥离叶子回合的全部派工工具（消费活跃 `helmx.dispatch-tools` 提供方，同步抑制 `<available_profiles>`）；② 工具/动作入口前置检查 `assertCanSpawn`（`403 subagent_depth_exceeded`）；③ `agent_spawn` 钩子（`priority: 300`）兜底拦截。人工会话级 `conversations fork` 不进登记表、不受限。DSL `workflow()` 脚本自身组合深度上限为 `2` 层（`MAX_WORKFLOW_NESTING_DEPTH = 2`），与子代理层级分别计数。
+
+### 3. 恢复语义、非幂等保护与 `cleanup_worktree` 并发等待
+
+```mermaid
+sequenceDiagram
+    participant Host as Hub 重启屏障
+    participant WF as builtin:workflow 恢复
+    participant WT as builtin:worktree 对账
+    participant Tool as cleanup_worktree 与 resume
+    Host->>WF: 1. prepareRecovery 标定计划并中止不可恢复子会话
+    Host->>WF: 2. init 按 replayedFrom 合并前缀并重挂健康运行
+    Host->>WF: 3. reconcile 放行 runtimeReadyGate 并等待遗留子会话空闲
+    WF-->>WT: 4. 按 reconcileAfter 软序接棒
+    WT->>WT: 5. reconcileStoppedNativeLeases 回收已停止崩溃租约 (跳过 liveLeaseTokens)
+    Note over WT,Tool: resume/reattach 持有 withWorktreeLock 期间，cleanup_worktree 阻塞等待而非并发删除
+```
+
+- **非幂等步骤在恢复时不重跑**：
+  - DSL 中的 `action()` 在执行前先完成 Pre-flight 校验与 `action_started` 意图写盘（含 `idempotent` 标记，取自 `PluginActionSpec.idempotent` 或脚本 `opts.idempotent`；内建 `env.exec` 恒定非幂等），执行完成后再写入 `action` 终态行才 resolve；
+  - `resumeFromRunId` 与 Hub 重启原位恢复通过 `resolveMergedWorkflowJournal` 合并前驱 `replayedFrom` 链：已成功完成的步骤通过前缀校验（v5 canonical SHA-256 Key）零重跑直接复用历史结果；若遇到未确认完成或失败的非幂等记录、非幂等调用参数失配、坐标重复或断链后后缀仍包含未复用的非幂等动作，引擎直接拒绝恢复并返回 `workflow_action_uncertain`，绝不重放不确定副作用。
+- **恢复期间 `cleanup_worktree` 会等待**：
+  - 启动三阶段恢复中，`builtin:worktree` 声明 `reconcileAfter: ['builtin:workflow']`，等工作流引擎放行 `runtimeReadyGate` 并确认待清理遗留子会话收敛至空闲后，才执行 `reconcileStoppedNativeLeases()`（同时跳过内存 `liveLeaseTokens` 保护的在途挂起与重挂租约）；
+  - 对于绑定了隔离工作树的运行，[`builtin:worktree`](worktree.md) 在 `resumeWithWorktree`、`reattachWithWorktree` 与 `cleanupWorktree` 三条路径上共享同一把按 `worktreeId` 加锁的 `withWorktreeLock`（固定顺序：先 `worktreeLock` 后 `repoLock`）。因此恢复验证或重挂持有锁期间，`cleanup_worktree` 会阻塞等待，不会一边恢复一边删除目录。
+
+### 4. 受管技能与前端界面
+
+- **受管技能 `workflow`**：服务启动通过 `ctx.host.skills.ensureSkill` 自举（含 `references/dsl.md` 与 `references/subagents.md`），停用本插件后即时消失；使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，不硬编码跨插件动作。
+- **前端 5 个贡献面**：
+  - `timelineRenderer` `background-report`：折叠展示后台汇报卡（完成默认折叠，失败/中止/损坏默认展开）；
+  - `toolView` `subagent-card` / `workflow-card`：将调用收口为 `26px .trace-row`，只消费有界 `presentationMeta` 与共享 1Hz 时钟；
+  - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
+  - `workbenchPanel` `tasks`：订阅按会话分片的 `runs`（单卡折叠仅渲染 `resultPreview`，展开结果才调 `inspect` 按需拉取并缓存完整 `result`），并通过 `<PluginSlot name="worktree-inspect" />` 与 `worktree-trace-inspect` 对接 [`builtin:changes`](changes.md)；
+  - `sidebarItem` + `screen` `library` + `helmx.search`：全屏「工作流库」与 `⌘K` 全局搜索直达（只读浏览源码与阶段，选定会话发起运行，支持两步确认删除定义）。
+
+## 动作、工具与 CLI 速查
+
+### 模型工具
+
+- `subagent`（`replay: 'safe'`）
+- `SubagentWorkflow`（`replay: 'safe'`）
+- `workflow_steer`（由 `steer` 动作 `exposeAsTool` 在存在运行中后台原生子代理时动态提供）
+
+### 公开动作与 CLI（均设 `exposeToPrompt: false`）
+
+| 动作 ID | CLI 命令 | 说明 |
 | :--- | :--- | :--- |
-| `list` | `helmx workflows list` | 列出已保存定义（每条携带真实文件事实 `updatedAt` / `size`；元数据非法条目保留并附 `metadataError`） |
-| `get` | `helmx workflows get <name>` | 读取完整定义（只读源码 + 元数据；Web/AI 只读，不提供编辑） |
-| `save` | `helmx workflows save <fileOrScript>` | 直接提供 `script`（位置参数为本地脚本文件时自动读入）；缺省名用 `meta.name`；默认拒绝覆盖，`--overwrite` 才覆盖；保存前语法预检，原子写入 |
-| `delete` | `helmx workflows delete <name>` | 删除定义文件（历史运行记录不受影响）；防目录外符号链接 |
-| `run` | `helmx workflows run [nameOrFile]` | 启动运行；新 run 必须显式指定会话（CLI `--current` 或 `--conversation-id`）；`--wait` 同步等终态；`--resume-from-run-id` 同时支持失败 DSL 工作流与具可续接句柄的 `failed/aborted` 单子代理 |
-| `runs` | `helmx workflows runs` | 列出运行记录，支持按会话过滤 |
-| `inspect` | `helmx workflows inspect <runId>` | 单个运行详情（节点状态 + 进度时间线） |
+| `list` | `helmx workflows list` | 列出已保存定义（携带 `updatedAt` / `size`；元数据非法条目保留并附 `metadataError`，`idempotent: true`） |
+| `get` | `helmx workflows get <name>` | 读取完整定义源码与元数据（只读，`idempotent: true`） |
+| `save` | `helmx workflows save <fileOrScript>` | 保存脚本为跨会话资产（位置参数支持读本地文件；缺省名取 `meta.name`；默认拒覆盖，需 `--overwrite`；保存前语法预检） |
+| `delete` | `helmx workflows delete <name>` | 删除已保存定义文件（不影响历史运行记录） |
+| `run` | `helmx workflows run [nameOrFile]` | 启动运行（新 run 须指定会话或 `--current`；`--wait` 同步等待终态；`--resume-from-run-id` 支持失败 DSL 与具句柄的 `failed`/`aborted` 单子代理） |
+| `runs` | `helmx workflows runs [--conversation-id <id> \| --current]` | 列出运行记录，支持按会话过滤（`idempotent: true`） |
+| `inspect` | `helmx workflows inspect <runId>` | 查询单个运行详情（节点状态与进度时间线，`idempotent: true`） |
 | `abort` | `helmx workflows abort <runId>` | 中止运行中的工作流或后台子代理 |
-| `steer` | `helmx workflows steer <runId> --text` | 向在途后台子代理插话纠偏（通过 `exposeAsTool: { name: 'workflow_steer' }` 仅在存在在途后台子代理时暴露给模型）；经内核 guarded 端口按归属与 CAS 水位提交（`guardLevel: 'cas'`）；`steered=true` 仅代表投递成功 |
-| `resume_failed` | `helmx workflows resume-failed` | 批量续接指定会话（`--conversation-id` / `--current`）或全局（`--all`）下所有可恢复的 `failed` 工作流与后台单子代理；不可恢复项如实记入 `skipped` |
+| `steer` | `helmx workflows steer <runId> --text "<指导>"` | 向运行中的后台原生子代理插话纠偏（CAS 守卫） |
+| `resume_failed` | `helmx workflows resume-failed [--conversation-id <id> \| --current \| --all]` | 批量续跑可恢复的 `failed` 工作流与后台单子代理；不可恢复项记入 `skipped` |
 
-`run` 与 `resume_failed` 对会话目标有显式冲突校验：输入 `conversationId` 与调用上下文同时存在且不一致时显式 `400 validation_error`；`resume_failed` 同时要求 `conversationId` 与 `all: true` 互斥。`worktrees` 命令族（清理 / 登记 / 检视）由 [`builtin:worktree`](worktree.md) 提供。
+`run`、`runs` 与 `resume_failed` 对 `conversationId` 与调用上下文冲突均报 `400 validation_error`；`resume_failed` 同时要求 `conversationId` 与 `all: true` 互斥。
 
-### 受管技能 `workflow`
+## 配置、数据边界与停用语义
 
-服务启动时经 `ctx.host.skills.ensureSkill` 自举受管技能 `workflow`（`managedByPlugin: builtin:workflow`，含 `references/dsl.md` 与 `references/subagents.md`）。主手册 `SKILL.md` 不硬编码 `builtin:worktree.*` 动作指令，而是在使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，确保停用 `builtin:worktree` 时不留幻影提示词。
+### 插件配置
 
-### 前端贡献
-
-- `toolView`：`subagent-card`（`replaceRow: true`）与 `workflow-card`（`replaceRow: true`）；时间线单行收口为 26px `.trace-row`，`SubagentToolView` 通过 `{ includeDetail: false, includeLive: false }` 同时跳过子会话全量详情拉取与 60Hz 流式正文订阅；视图直接消费宿主持久化到 `details` 的有界 `presentationMeta`（配合 `useTimelineToolCalls('subagent')` 按工具名分片订阅续接关系，零 `JSON.parse` / 尾注文本刮取），并通过叶子组件 `ElapsedClock` / `WorkflowTimingClock` 隔离宿主共享 1Hz 时钟 `useSharedNowMs`；
-- `timelineRenderer` `background-report`：后台结算汇报折叠卡，基于 `KvGrid` / `Callout` 原语直接解析入口 `data.meta.report` 结构化载荷（完成默认折叠，失败/中止/损坏默认展开）；
-- `slot` `active-tray`（基于 `@helmx/ui` `DockTray` / `DockTrayRow`，空闲返回 `null` 零 1Hz 计时渲染）与 `workbenchPanel` `tasks`（badge 绑定 `run-badges`，工作台与停靠区统一以 `runs` 为唯一执行树根来源，人类 `fork` 与 Swarm 成员会话不进入工作流树；工作台统一使用 `WorkflowRunCard` + `ExecutionNodeRow`，`aborted` 独立呈现不折算成完成；运行卡折叠仅渲染 `resultPreview`，点击展开结果才调 `inspect` 按需拉取并缓存完整 `result`）；工作树只读差异检视入口经 `<PluginSlot name="worktree-inspect" />` / `<PluginSlot name="worktree-trace-inspect" />` 开放给 [`builtin:changes`](changes.md) 贡献，停用 `builtin:changes` 时自动隐去；
-- `sidebarItem` + `screen` `library`：工作流库全屏视图（基于 `Screen` / `SearchBox` / `DetailDrawer` / `ConfirmDialog` 原语，原生 `<button>` 卡片、只读浏览、显式选择目标会话运行、两步确认删除；无编辑器，「交由助手修改」仅提供可复制请求文本）。
-
-## 配置与数据边界
-
-| 配置 | 类型 | 缺省 | 说明 |
+| 配置项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `maxConcurrentAgents` | integer | 按 CPU 并行度计算（2..32） | 单个 run 的并发 agent 上限（1..128） |
-| `maxSubagentDepth` | integer | 1 | 受管子代理嵌套深度上限（1..5）；主会话为第 0 层，变更只影响新派生任务树 |
-| `autoRecoverOnRestart` | boolean | `true` | Hub 重启后尝试恢复在途任务。设为 `false` 或 `HELMX_AUTO_RECOVER=0` 时，关停会中止任务，启动时会把遗留的运行标为失败。 |
+| `maxConcurrentAgents` | `number` | 按 CPU 并行度计算（`2..32`） | 单个 run 的并发 agent 上限（整数 `1..128`） |
+| `maxSubagentDepth` | `number` | `1` | 受管子代理嵌套深度上限（整数 `1..5`；主会话为 0，只影响新派生任务树） |
+| `autoRecoverOnRestart` | `boolean` | `true` | 重启后自动挂起并原位恢复在途任务；设为 `false` 或 `HELMX_AUTO_RECOVER=0` 时关停中止任务并标失败 |
 
-状态按冷热分层持久化与投影，彻底消除整表写放大：
+### 存储、投影与能力提供
 
-| 存储 / 文档 | 类型 | 内容 |
-| :--- | :--- | :--- |
-| `ctx.kv('runs')` | 私有按键 KV（SQLite） | 每 run 紧凑 `RunHeader`（`id` / `name` / `conversationId` / `status` / `phase` / `kind` / `createdAt` / `updatedAt` / `settledAt` / `errorCode` / `journalPath` / `replayedFrom` / `notifyParentOnSettle` / `notifiedAt` / `crashRecoveries`）；`resumedByRunId`（接管索引）由单键 `replayedFrom` 在内存派生，零双写；完整节点/参数/结果按需原子落盘至 `<ctx.dataDir>/artifacts/<conversationId>/wf-<runId>.detail.json`（128 项 LRU 缓存） |
-| `ctx.kv('depth')` | 私有按键 KV（SQLite） | 按会话 ID 存储的受管子代理深度记录（`depth` / `parentConversationId` / 子树上限 / 可选 `forked` 事实），深度契约唯一事实来源 |
-| `runs` | 公开 `ctx.sessionDoc`（`durable: false`） | 纯内存瞬态投影（真增量 `O(depth)` 更新）：当前会话及后代发起的 run 分片（专有 SSE 订阅，单分片 `MAX_PROJECTED_RUNS_PER_CONVERSATION = 100` 保留全部 `running` + 最新终态，剥离完整 `result` 仅保留 `hasResult`/`resultPreview` 并附带 `errorCode`/`resumable`）；启动时自 `ctx.kv('runs')` 重建，停用不落盘 |
-| `run-badges` | 公开 `ctx.doc`（`durable: false`） | 纯内存瞬态投影：基于全量运行态聚合的每会话紧凑角标（`count / tone / footerText`，不受 100 条分片滑窗影响；**一级口径**——只计本会话直接发起的 run，后代 run 归其发起会话自己的角标）；启动时自 `ctx.kv('runs')` 重建，停用不落盘 |
+- **私有 KV 与详情文件**：`ctx.kv('runs')` 按 `runId` 存储紧凑 `RunHeader`（接管关系 `resumedByRunId` 由单键 `replayedFrom` 内存派生），完整详情原子写至 `<ctx.dataDir>/artifacts/<conversationId>/wf-<runId>.detail.json`（`128` 项 LRU 缓存），JSONL 账本位于 `<ctx.dataDir>/artifacts/<conversationId>/workflow-<runId>.jsonl`；`ctx.kv('depth')` 按会话 ID 持久化子代理深度事实；工作流定义文件保存在 `<ctx.dataDir>/workflows/<name>.js`。
+- **公共瞬态投影（`durable: false`）**：`runs`（`ctx.sessionDoc`，单会话分片保留全部 `running` + 最新终态最多 `100` 条，`MAX_PROJECTED_RUNS_PER_CONVERSATION = 100`）与 `run-badges`（`ctx.doc`，仅计本会话一级发起的 run）；启动时从 `ctx.kv('runs')` 重建，停用不落盘。
+- **进程内事件与能力提供**：发布 `workflow.updated` 与 `workflow.settled`（`broadcast: false`）；向宿主提供 `helmx.dispatch-tools`（`['subagent', 'SubagentWorkflow']`）、`helmx.planning-orchestration-tools`（含 `workflow_steer`）与 `helmx.search`。
 
-工作流定义文件唯一存储真源是 `<ctx.dataDir>/workflows/<name>.js`。引擎经 `emitEvent` 发布 `workflow.updated`（全局仅状态失效提示）与 `workflow.settled`（完整 summary，`broadcast: false` 进程内分发）。
+### 停用与失败语义
 
-**嵌套深度契约**：受管子代理（经 `subagent` / 编排引擎 / 任何 `agent_spawn` 管道派生、`onResolved` 回传 `conversationId` 的子会话）默认上限为 1 层（即第 1 层子代理默认即为编排叶子，不能继续派生子代理、工作流或 Swarm）；非分叉子代理仅当通过插件配置或显式 `maxSubagentDepth`（2..5）授予更高上限时才允许继续嵌套。`fork: true` 即使在全局配置调高时仍默认收口为当前子层级的叶子（`maxSubagentDepth = childDepth`）并持久记录 `forked: true`，在 `before_turn` 经共享 `FORKED_CHILD_CONTEXT_GUIDANCE` 边界助手注入 `<forked_subagent_context>` 边界段落防止重复派发继承来的父级委托指令，仅当显式传入 `maxSubagentDepth`（且不超出继承上限）时才允许继续嵌套。`builtin:swarm` 成员通过 `helmx.conversation-depth` 上报 `depth = 1`（`forkFrom` 成员标记为叶子），统一复用本插件 `maxSubagentDepth` 上限（默认 `1`）。三道防线：`before_turn` 剥离叶子回合的派工工具（含所有活跃 `helmx.dispatch-tools` 提供方声明的工具，自然抑制 `<available_profiles>`）、工具/动作入口前置拒绝（`403 subagent_depth_exceeded`）、`agent_spawn` 钩子（priority 300）兜底。人工会话级 `conversations fork` 不进登记表、不受限。DSL `workflow()` 脚本组合深度上限为 2 层（`MAX_WORKFLOW_NESTING_DEPTH = 2`），与子代理层级分别计数。
+- **停用硬阻断**：有任务处于 `running` 状态时停用报 `409 plugin_has_live_tasks`，`--force` 不可绕过；停用时先停止发布 `runs` / `run-badges`，再按 `isClosing && effectiveAutoRecover` 执行 `suspend()`（写 `phase: 'suspended'` 并保持租约）或 `close()`（中止收敛为 `aborted`）并刷新 KV。
+- **失败保护**：连续崩溃超过 `MAX_CRASH_RECOVERIES = 3` 触发 `crash_recovery_limit` 熔断；索引结构损坏报 `workflow_index_corrupt`；父会话中止后在 `turn_settled` 级联取消子树运行（中止子会话前经 `abortConversationGuarded` 复核归属）；停用本插件不影响独立的 [`builtin:worktree`](worktree.md) 继续工作。
 
-## 停用与失败语义
-
-- 有任务正在运行时，停用插件会返回 `409 plugin_has_live_tasks`，`--force` 也无法继续。
-- Hub 重启时，默认保留可恢复的 `running` 任务（`RunPhase` 置为 `'suspended'`）。启动阶段会在调度器恢复前为无法原位恢复的子会话写入中止标记，再重新接上符合条件的后台子代理与工作流，并补发未送达的汇报。关闭自动恢复、连续崩溃超过上限或遇到未确认的动作副作用，都会改变恢复结果。 [Hub 重启恢复](../workflows/journaling-recovery.md#hub-重启恢复)
-- 插件停用时先停止发布 `runs` 和 `run-badges`，再执行 `suspend()`（优雅关闭）或 `close()`（插件停用/关闭自动恢复）并收敛在途落盘与动作终态写入。索引损坏时以 `workflow_index_corrupt` 显式报错。
-- 父会话中止后，`turn_settled` 会取消其子树里的在途运行。中止受管子会话前，内核用 `abortConversationGuarded` 复核会话归属。
-- 工作树租约与清理由 [`builtin:worktree`](worktree.md) 承载：租约在 `git worktree add` 前持久登记，崩溃后无法确认执行已经停止时，清理会返回 `worktree_execution_unknown` 并保留租约。停用本插件不影响该插件独立工作。
-
-## 源码与测试入口
+## 源码与测试入口 + 相关文档
 
 | 内容 | 位置 |
 | :--- | :--- |
-| 插件入口（组装与生命周期编排） | `packages/plugins/src/workflow.ts` |
-| 受管技能资产 | `packages/plugins/src/workflow/skill/`（`SKILL.md`、`references/dsl.md`、`references/subagents.md`） |
-| 纯 JS DSL 运行时与账本 | `packages/plugins/src/workflow/dsl/`（`types.ts`、`meta.ts`、`boundary.ts`、`journal.ts`、`worker-source.ts`、`runtime.ts`） |
-| Run 协调、仓储、恢复与库管理 | `packages/plugins/src/workflow/runs/`（`run-repository.ts`、`run-coordinator.ts`、`cancellation.ts`、`action-bridge.ts`、`resumability.ts`、`spawn-bridge.ts`、`library-store.ts`） |
-| 适配器与投影 | `packages/plugins/src/workflow/`（`depth.ts`、`projection.ts`、`hooks.ts`、`tools.ts`、`actions.ts`、`steer.ts`、`config.ts`） |
-| 前端 UI（12 模块） | `packages/plugins/src/workflow/client/`（`index.tsx`、`execution-model.ts`、`parsers.ts`、`hooks.ts`、`copy.ts`、`ElapsedClock.tsx`、`ExecutionNodeRow.tsx`、`ToolTraceRows.tsx`、`WorkflowRunPanel.tsx`、`WorkflowActiveTray.tsx`、`WorkflowLibrary.tsx`、`styles.css`） |
-| 共享契约（run/doc/meta 形状） | `packages/plugins/src/contracts.ts` |
-| 主要测试 | `packages/plugins/test/workflow*.test.ts`（DSL 引擎、恢复重放、steer、abort 级联、库管理、前端模型/交互/三区/插槽检视测试）、`workflow-shutdown.integration.test.ts`、`background-restart.integration.test.ts`、`workflow-seamless-recovery.integration.test.ts` |
+| 插件入口与服务组装 | [`packages/plugins/src/workflow.ts`](../../packages/plugins/src/workflow.ts) |
+| 受管技能与参考手册 | [`packages/plugins/src/workflow/skill/SKILL.md`](../../packages/plugins/src/workflow/skill/SKILL.md)、`references/{dsl.md,subagents.md}` |
+| DSL 运行时、账本、重放与边界校验 | `packages/plugins/src/workflow/dsl/`（`types.ts`、`meta.ts`、`boundary.ts`、`journal.ts`、`worker-source.ts`、`runtime.ts`、`action-execute.ts`、`agent-execute.ts`、`agent-replay.ts`） |
+| Run 协调、仓储、恢复、可恢复性判定与工作流库 | `packages/plugins/src/workflow/runs/`（`run-repository.ts`、`run-coordinator.ts`、`recovery.ts`、`resumability.ts`、`action-bridge.ts`、`spawn-bridge.ts`、`cancellation.ts`、`dsl-driver.ts`、`subagent-driver.ts`、`library-store.ts`） |
+| 适配器与投影 | `packages/plugins/src/workflow/`（`config.ts`、`depth.ts`、`background.ts`、`steer.ts`、`subagent-dedup.ts`、`projection.ts`、`hooks.ts`、`tools.ts`、`actions.ts`、`ui.ts`） |
+| 前端 UI 模块 | `packages/plugins/src/workflow/client/` |
+| 主要测试 | `packages/plugins/test/workflow*.test.ts`（含 `workflow.test.ts`、`workflow-service-core.test.ts`、`workflow-steer.test.ts`、`workflow-scope-replay.test.ts`、`workflow-resume-replay.test.ts`、`workflow-abort-cascade.integration.test.ts`、`workflow-shutdown.integration.test.ts`、`workflow-seamless-recovery.integration.test.ts`、`subagent-workflow-tools.test.ts`、`subagent-depth.test.ts`）、[`packages/plugins/test/background-restart.integration.test.ts`](../../packages/plugins/test/background-restart.integration.test.ts)、[`packages/hub/test/workflow-goal.integration.test.ts`](../../packages/hub/test/workflow-goal.integration.test.ts) |
 
-## 相关文档
-
-- [受管工作树](worktree.md)：`isolation: 'worktree'` 的分配、租约与清理（`builtin:worktree`）
-- [Swarm 对等协同](swarm.md)：复用 `builtin:worktree` 受管工作树的横向对等协同黑板
-- [原生 JavaScript DSL 手册](../workflows/dsl-guide.md)：`agent` / `parallel` / `pipeline` / `phase` 语法与确定性约束
-- [Git Worktree 与代码门禁](../workflows/worktree-and-gate.md)：Worktree 生命周期、租约与 Gate 验收
-- [状态流水与故障恢复](../workflows/journaling-recovery.md)：journal 记账、前缀重放与断点续跑语义
+相关文档：
+- [第一个工作流](../getting-started/first-workflow.md)
+- [原生 JavaScript 编排 DSL 手册](../workflows/dsl-guide.md)
+- [Git Worktree 与代码门禁](../workflows/worktree-and-gate.md)
+- [状态流水与故障恢复](../workflows/journaling-recovery.md)
+- [受管工作树插件（`builtin:worktree`）](worktree.md)
+- [Swarm 对等协同插件（`builtin:swarm`）](swarm.md)

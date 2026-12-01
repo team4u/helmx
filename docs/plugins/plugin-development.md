@@ -1,222 +1,450 @@
-# 插件开发实战
+# 插件与微应用开发实战
 
-本文是外部插件的全栈开发指南，面向准备为 Helmx 编写插件的开发者：从 `helmx plugins init` 脚手架起步，完成后端 `definePlugin(ctx)` 与前端 `client.tsx`，经 `doctor` 静态自检、`rescan` 发现、`enable` 启用、`reload` 热重载完成闭环。读完你应当能独立交付一个可安装、可诊断、可热更新的插件。契约总览见[插件系统设计与契约](overview.md)，Hook 与 UI 扩展点逐项契约见[扩展点详解](../architecture/extension-points.md)。
+本文是 Helmx 外部插件与全栈微应用的端到端开发手册，覆盖两条交付形态：面向自动化、工具扩展、工作台面板或外部聊天终端的**通用外部插件**，以及至少声明一个 `ctx.ui.screen`、可安装并在插件中心一键打开的**全栈微应用**。
 
-## 当前状态
+读完本文，你将能独立完成从 `helmx plugins init` 脚手架起步，编写后端 `definePlugin(ctx)` 与前端 `client.tsx`，接入宿主插槽、快捷键或人类交互渠道，并通过 `doctor`、`types`、`build`、`install` / `reload` 交付与排障。架构总览与契约边界见[插件系统设计与契约](overview.md)，Hook 与 10 个 UI 扩展点的逐项规范见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
 
-外部插件加载与生命周期由内核 `PluginHost` 提供（`packages/kernel/src/plugins/`），产品组合根注入 `@helmx/plugin-build` 构建实现（client.tsx 编译 + 后端 TS 转译）；未注入构建端口的宿主对 TS 源与 client UI 显式拒绝。插件是**可信进程内代码，没有沙箱**——安装启用即在 Hub 进程内以宿主权限执行，仅安装可信来源。
+**安全前提**：外部插件由 `PluginHost` 在 Hub 进程内直接加载，**不设权限沙箱**——启用即拥有宿主进程完整权限，只安装与开发可信源码。同时，CLI 中的 `doctor`、`install <本地路径>` 等路径参数均在 **Hub 所在主机文件系统**解析，不读取远端计算节点磁盘。
 
-## 能力和入口：开发闭环四步曲
+## 快速起步：技能自包含与 `helmx plugins init`
 
-### ① 脚手架：`helmx plugins init`
+### 让 Agent 直接用 `plugin-dev` 受管技能开工
 
-本地命令（不访问 Hub），三档模板：
+Helmx 内置受管技能 `plugin-dev`（归属 `core:plugins`）。从 v0.8.0 起，原独立技能 `app-builder` 已移除并合并进自包含的 `plugin-dev` 技能中——无论开发全栈微应用还是通用后端/面板插件，只需这一个技能即可按需加载全部 SOP、后端 API、前端 SDK、UI HIG 规范、JSX 配方与代码分割指南。
+
+在触发词或任务里要求创建插件或微应用时，先明确交付形态：
+
+- **L1 会话内临时卡片**：仅需在当前对话展示一次交互表格或表单、不需要持久状态与后端动作，直接使用 `builtin:json-render` 围栏卡片（`generative-ui` 技能）。
+- **L2 全栈微应用**：用户希望“保存/安装/以后随时打开”，或需要跨会话持久化与独立主视图——实现为至少声明一个 `ctx.ui.screen` 的外部插件（默认不必塞入 `ctx.ui.sidebarItem`，安装后自动出现在插件中心「应用视图」筛选与一键打开入口）。
+- **通用外部插件**：纯后端连接器/动作（`minimal`）、侧栏/工作台/插槽扩展（`full`），或接入微信/飞书等终端的人类交互渠道。
+
+> 编写任何 `client/*.tsx` 前，Agent 必须先通过 `load_skill({ skillId: "plugin-dev", path: "references/ui-hig.md" })` 读取统一 UI HIG 约束。
+
+### 使用 `helmx plugins init` 脚手架与 `types`
+
+`helmx plugins init` 是纯本地离线命令（不连接 Hub），提供三档模板：
 
 ```bash
-helmx plugins init my-plugin                          # 生成到 ~/.helmx/installed-plugins/my-plugin/（默认 full）
-helmx plugins init my-plugin --dir ~/code             # 生成到 ~/code/my-plugin/
-helmx plugins init my-plugin --template minimal       # 仅后端探针动作（无前端文件）
-helmx plugins init my-app --template app              # 全栈微应用骨架（带 ctx.ui.screen，可直接 doctor 与 install）
-helmx plugins types ~/code/my-plugin                  # 离线写入/刷新 .helmx/types/ 声明快照（不修改既有 tsconfig.json）
+helmx plugins init my-plugin                        # 默认 --template full，生成到 ~/.helmx/installed-plugins/my-plugin/
+helmx plugins init my-plugin --dir ~/code           # 生成到 ~/code/my-plugin/（推荐工作区源码开发）
+helmx plugins init my-plugin --template minimal     # 纯后端 ping 探针动作（无 client/ 目录）
+helmx plugins init my-app --template app            # 全栈微应用骨架（双 Schema 动作 + ctx.ui.screen + 侧栏入口）
+helmx plugins types ~/code/my-app                   # 仅写入或刷新 .helmx/types/ 离线声明快照（不修改既有 tsconfig.json）
 ```
 
-full 模板产出 `plugin.json`（含 `clientRoot: "./client"`）、`index.ts`（doc 与 `increment` 动作）、`tsconfig.json`（含指向 `.helmx/types/` 的 `paths`）、`.helmx/types/`（离线 `@helmx/protocol` / `@helmx/protocol/browser` / `@helmx/ui` / `@helmx/plugin-client` 类型声明快照，仓外无需 `node_modules` 即可 `tsc --noEmit`）、`client/index.tsx`（`@helmx/ui` 原语 + `@helmx/plugin-client` Hooks 示例面板）与 `README.md`；minimal 仅后端 ping 探针；app 模板产出 public doc + 双 Schema 动作 + `ctx.ui.screen` 主视图 + 可选侧栏直达入口，生成目录可直接通过 `helmx plugins doctor`（回报 `screens: ["main"]`），再经 `helmx plugins install <dir> --enable` 安装并在插件中心「应用视图」筛选与一键打开。已有插件目录可随时执行 `helmx plugins types [dir]` 刷新 `.helmx/types/`（只读检测 `tsconfig.json` 并在未配置 `paths` 时打印建议配置片段，绝不改写用户文件）。目标目录非空默认拒绝，`--force` 继续（同名文件被覆盖，不删除现有文件）。
+三档模板产出差异：
 
-### ② 插件目录与清单
+| 模板 | 生成内容 | 适用场景 |
+| :--- | :--- | :--- |
+| `minimal` | `plugin.json`、`index.ts`（幂等 `ping` 动作）、`tsconfig.json`、`README.md`、`.helmx/types/` | 纯后端动作、触发器、服务或渠道原型 |
+| `full`（默认） | 以上全部 + `client/index.tsx`（`ctx.doc` + `increment` 动作 + `workbenchPanel`） | 挂载在会话右侧工作台、插槽或命令面板的插件 |
+| `app` | 以上全部 + `add_item` / `set_done` 双 Schema 动作（含 `await flush()`）+ `ctx.ui.screen`（`main`）+ `sidebarItem` | 开箱通过 `helmx plugins doctor`（回报 `screens: ["main"]`）并可直接安装的全栈微应用 |
 
-外部插件代码统一存放在 `~/.helmx/installed-plugins/<pluginId>/`（`HELMX_DATA_DIR` 覆盖时随数据目录；与运行期数据目录 `ctx.dataDir = <dataDir>/plugins/<id>/` 物理分离）。推荐结构：
+目录非空时 `init` 默认拒绝，传 `--force` 仅覆盖同名模板文件而不删除已有文件。`helmx plugins types [dir]` 会原子刷新 `.helmx/types/` 下的 `@helmx/protocol`、`@helmx/protocol/browser`、`@helmx/ui`、`@helmx/plugin-client` 及独立 React 类型垫片，并只读检测 `tsconfig.json`（状态为 `configured` / `missing` / `needs_paths` / `unreadable`），绝不改写你的既有配置文件。
+
+## 目录结构与清单规范
+
+外部插件代码统一存放于 `<dataDir>/installed-plugins/<dir>/`（默认 `~/.helmx/installed-plugins/`，受 `HELMX_DATA_DIR` 控制），与运行期数据目录 `ctx.dataDir = <dataDir>/plugins/<id>/` 物理隔离：
 
 ```text
-~/.helmx/installed-plugins/sample-plugin/
-├── plugin.json        # 插件清单
+my-plugin/
+├── plugin.json        # 显式清单（与 package.json#helmx 二选一，建议保留 plugin.json）
 ├── index.ts           # 后端入口（export default PluginDefinition）
-├── tsconfig.json      # 本地类型检查（编辑器与 CI 用，运行时不依赖）
-├── package.json       # 可选：npm 依赖声明
-└── client/            # 前端组件源码目录（clientRoot）
-    └── index.tsx      # 默认零私有样式表；确需自定义样式时才增加 styles.css（限定自有类名 + 宿主 CSS 变量）
+├── tsconfig.json      # 本地 IDE 与 tsc --noEmit 检查用（运行期加载器不读取 paths）
+├── package.json       # 可选：标准 npm dependencies 或 helmx 字段
+├── .helmx/types/      # helmx plugins init / types 同步的离线 SDK 类型快照
+└── client/            # 前端源码目录（对应 clientRoot: "./client"）
+    ├── index.tsx      # 组件导出（默认零私有 CSS）
+    └── styles.css     # 仅在原子组件无法满足特定域结构时按需引入
 ```
+
+`plugin.json` 示例：
 
 ```json
 {
-  "id": "sample-plugin",
-  "name": "示例业务插件",
-  "version": "1.0.0",
+  "id": "my-plugin",
+  "name": { "en": "My Plugin", "zh-CN": "我的插件" },
+  "version": "0.1.0",
   "main": "index.ts",
   "clientRoot": "./client",
-  "clientDependencies": ["chart.js"],
+  "clientDependencies": ["dayjs"],
   "dependencies": ["builtin:workflow"]
 }
 ```
 
-清单约束与入口发现：
+清单解析与边界规则（`packages/kernel/src/plugins/plugin-manifest.ts`、`external-loader.ts`）：
 
-- `id` 仅允许字母、数字、下划线与连字符，**禁止冒号**（冒号保留给 `builtin:` 命名空间）与 `builtin:` 前缀；
-- `main` 缺省时按约定顺序探测 `index.ts / index.tsx / index.mjs / index.mts / index.js`（TypeScript 优先），也支持 `package.json` 的 `helmx.main` / `main` 回落（`.js` 后缀自动重写同名 TS 源）；`main` 越出插件目录（含符号链接）显式拒绝；
-- `clientRoot` 缺省为插件目录本身，必须是插件目录内的非空相对路径；未声明时一切 `client` 组件引用在注册边界拒绝（不允许无法编译的悬空引用）；
-- `clientDependencies: string[]` 是前端受控 npm 依赖说明符（裸包名或子路径）：宿主映射为「解析根 = 插件自身目录」的受控依赖，client.tsx 中同名裸导入解析进 `<插件目录>/node_modules` 并逐文件 containment 校验后打进 bundle；未声明的裸依赖编译期显式拒绝。版本建议同时声明在 `package.json` 的 `dependencies`（受管安装优先取该 range）。在代码内声明 `npmDependencies` 自指解析根对外部插件无效；
-- `dependencies: string[]` 是插件间依赖（仅插件 ID）：启用前依赖必须已注册且已启用（缺失/未启用分别 `409 plugin_dependency_missing` / `plugin_dependency_not_enabled`）；依赖图成环在注册时拒绝；`package.json` 顶层 `dependencies` 保持 npm 运行时依赖语义，不会被误读。
+1. **显式清单强制（无盲猜探测）**：目录内**必须**存在 `plugin.json`（且声明非空字符串 `main`），或在 `package.json` 内显式声明 `"helmx": { "main": "..." }`。缺少两者会直接报 `plugin_manifest_missing`；仅放一个普通 `package.json` 不会被识别为插件。
+2. **TS 入口映射**：`package.json` 的 `helmx.main` 若声明编译产物后缀（`.js` / `.mjs` / `.cjs`），加载器会优先探测同目录同名 `.ts` / `.mts` / `.cts` 源码。`main` 路径越出插件目录（含符号链接逃逸）立即拒绝（`plugin_manifest_invalid`）。
+3. **ID 字符集**：外部插件 `id` 仅允许 `[A-Za-z0-9_-]`，**禁止冒号 `:`** 及 `builtin:` / `core:` 前缀。
+4. **`clientRoot` 与 `clientDist`**：`plugin.json` 优先级高于 `package.json#helmx`。若代码或清单均未声明 `clientRoot` 且不存在预编译目录，`clientRoot` 默认为插件根目录本身；若前端文件放在 `./client/` 下，务必同时在 `plugin.json` 和 `index.ts` 声明 `clientRoot: './client'`。预编译产物目录按代码 `prebuiltClientDir` > 清单 `clientDist` > 默认 `dist-client/` 解析，存在时直接校验并读取，不再触发运行期编译。
+5. **`clientDependencies`**：声明前端 `client.tsx` 允许导入的第三方裸包名或子路径（如 `"dayjs"` 或 `"lodash/map"`，禁止相对路径或 `..`），宿主会映射为以插件目录为根的受控 `npmDependencies`（代码内手写 `npmDependencies` 对外部插件会被剥离）。请同步在 `package.json` 的 `dependencies` 中写明 SemVer 版本范围以便受管安装自动安装。
+6. **`dependencies`**：声明插件间依赖的插件 ID 列表（如 `["builtin:workflow"]`），会在代码、 `plugin.json` 与 `package.json#helmx` 之间合并去重；与 `package.json` 顶层的 npm `dependencies` 语义完全分离。
 
-首次注册默认停用，经 `helmx plugins enable <id>` 显式激活。
+## 后端开发：免构建 TypeScript 与核心能力
 
-### ③ 后端：TypeScript 源码免构建直接加载
+### 免构建 TypeScript 加载规则
 
-后端入口导出定义对象（外部加载器只接受对象形式默认导出，不接受工厂函数）：
+外部加载器只接受 `export default`（或具名 `plugin`）的对象形式 `PluginDefinition`，不接受工厂函数：
+
+- **转译机制**：宿主通过 Node `module.registerHooks` + 构建端口 `transformBackendTs` 按依赖闭包同步转译 `.ts` / `.tsx` / `.mts` / `.cts`；`import.meta.url` 指向插件目录内真实源文件路径。
+- **相对导入兼容**：支持 TypeScript `NodeNext` 习惯写法（`.js` 自动映射 `.ts`/`.tsx`、无后缀映射 `.ts`/`.tsx`/`index.ts`）及带 `with { type: 'json' }` 的本地 JSON 导入；拒绝越出插件目录的 TS 符号链接逃逸。
+- **包导入白名单**：允许导入插件自身 `node_modules` 中的 npm 包；对于 `@helmx/*` 仅放行公开契约包 `@helmx/protocol` 与 `@helmx/protocol/browser`（与宿主共享单例以保持 `HelmxError` 等原型一致），禁止导入 `@helmx/kernel`、`@helmx/hub`、`@helmx/env-io`、`@helmx/plugin-build`、`@helmx/plugins`、`@helmx/node` 等宿主内部包。
+- **运行时不读 `tsconfig` `paths`**：`tsconfig.json` 中的 `paths` 仅服务编辑器与 `tsc --noEmit`；运行时代码内请勿使用自定义路径别名。
+- **`definePlugin` 顶层禁调运行时宿主端口**：`helmx plugins doctor` 会在沙盒后端执行 `definePlugin(ctx)`，此时调用运行时 `ctx.host.*` 端口会直接报 `501 unsupported`。所有宿主查询或变更必须放进 `ctx.action`、`ctx.tool`、`ctx.route`、`ctx.service` 或 `ctx.hook` 回调中。
+
+### 完整后端骨架示例
 
 ```typescript
 import { type PluginDefinition } from '@helmx/protocol';
 
 export default {
-  id: 'sample-plugin',
-  name: '示例业务插件',
-  version: '1.0.0',
+  id: 'release-notifier',
+  name: { en: 'Release Notifier', 'zh-CN': '发布通知器' },
+  version: '0.1.0',
+  clientRoot: './client',
   definePlugin(ctx) {
-    // 1. 配置 Schema（secret: true 自动分离至 credentials.json 并入 SecretStash；
-    //    string 字段可用 format 声明宿主标准选择控件：model / node / profile）
+    // 1. 声明配置（secret 分离至 credentials.json；format 交由宿主渲染标准选择器）
     ctx.configSchema({
-      apiKey: { type: 'string', secret: true, description: '远端服务认证密钥' },
-      retryCount: { type: 'number', default: 3 },
-      model: { type: 'string', format: 'model', label: '执行模型' },
-      nodeId: { type: 'string', format: 'node', label: '目标计算节点' },
+      webhookSecret: {
+        type: 'string',
+        secret: true,
+        label: { en: 'Webhook Secret', 'zh-CN': '回调签名密钥' },
+      },
+      targetNode: {
+        type: 'string',
+        format: 'node',
+        default: 'local',
+        label: { en: 'Target Node', 'zh-CN': '目标计算节点' },
+      },
     });
 
-    // 2. 持久状态文档（紧凑状态；单文档 JSON 上限 2 MiB）
-    const statsDoc = ctx.doc('stats', { totalCalls: 0 }, { public: true });
+    // 2. 紧凑公开文档 + 高频按键 KV
+    const summaryDoc = ctx.doc('summary', { totalRuns: 0 }, { public: true });
+    const historyKv = ctx.kv<{ at: number; ok: boolean }>('release-logs');
 
-    // 3. 单点 Schema 动作（五端复用 + 会话动作目录自动发现）
-    ctx.action({
-      id: 'send_notice',
-      description: '发送业务通知消息',
-      promptGuidelines: ['发送前核对目标与内容；失败时如实报告，不自动重复发送'],
+    // 3. 五端复用动作
+    ctx.action<{ tag: string }, { ok: boolean; recordedAt: number }>({
+      id: 'record_release',
+      description: 'Record a release tag and update dashboard stats',
+      promptGuidelines: ['调用前确认 tag 非空，写入后向用户汇报精确时间戳。'],
       inputSchema: {
         type: 'object',
-        properties: { target: { type: 'string' }, content: { type: 'string' } },
-        required: ['target', 'content'],
+        properties: { tag: { type: 'string', minLength: 1 } },
+        required: ['tag'],
         additionalProperties: false,
       },
       outputSchema: {
         type: 'object',
-        properties: { success: { type: 'boolean' } },
-        required: ['success'],
+        properties: { ok: { type: 'boolean' }, recordedAt: { type: 'number' } },
+        required: ['ok', 'recordedAt'],
         additionalProperties: false,
       },
-      exposeAsTool: true,
+      exposeAsTool: { name: 'record_release', replay: 'unsafe' },
       async handler(input) {
-        statsDoc.update((s) => ({ ...s, totalCalls: s.totalCalls + 1 }));
-        return { success: true };
+        const at = Date.now();
+        historyKv.set(input.tag, { at, ok: true });
+        summaryDoc.update((cur) => ({ totalRuns: cur.totalRuns + 1 }));
+        await Promise.all([historyKv.flush(), summaryDoc.flush()]);
+        return { ok: true, recordedAt: at };
       },
     });
 
-    // 4. 后台服务与在途任务声明（停用预检消费）
-    let activeJobs = 0;
+    // 4. 后台服务与在途任务跟踪
+    let activeSyncs = 0;
     ctx.service({
-      id: 'worker-service',
+      id: 'sync-worker',
       async start() {},
       async stop() {},
-      liveTasks() {
-        return activeJobs > 0 ? [`job-count:${activeJobs}`] : [];
-      },
+      liveTasks: () => (activeSyncs > 0 ? [`sync:${activeSyncs}`] : []),
     });
   },
 } satisfies PluginDefinition;
 ```
 
-加载机制：宿主经 Node `module.registerHooks` 钩子加载源码，`.ts` / `.tsx` 经插件构建端口同步转译（不打包）按依赖闭包逐文件处理；`import.meta.url` 始终指向插件目录内真实源文件；裸 npm 说明符从插件自身目录解析（可自带 `node_modules`），`@helmx/*` 协议包与宿主共享同一实例。加载器不承诺解析 `tsconfig` `paths` 别名。插件根注册成功后常驻宿主进程；停用不卸载已加载模块，完全重载代码走 `helmx plugins reload`。**`definePlugin` 顶层不要调用 `ctx.host.*`**（doctor 的 register 检查会如实失败）——宿主调用应放入动作处理器、服务生命周期或钩子内。
+### `ctx.action`：五端复用、可见性与目录发现
 
-#### `ctx.action` 五端映射与暴露方式
+一份 `ctx.action(spec)` 同步驱动 HTTP（`POST /api/actions/:pluginId/:actionId`）、CLI（`helmx <plugin> <action>`）、Agent Tool、Workflow DSL（`action('pluginId.actionId', input)`）与 Web UI（`callAction`）：
 
-一次 Schema 声明自动映射：HTTP（`POST /api/actions/<pluginId>/<actionId>`）、CLI（`helmx <plugin> <action>`，`cli.command` 可覆写路径、`cli.positional` 按序消费位置参数、`readFileInto` 读本地文件入字段、`cli.timeoutMs: 0` 表示无超时）、Agent Tool（`exposeAsTool: true` 直接入工具列表）、Workflow（`action('pluginId.actionId', input)`）与 Web UI（`ctx.callAction`）。三种暴露方式的边界：
+- **三种可见性（`visibility`，缺省 `'public'`）**：
+  - `'public'`：五端全开放；未开启 `exposeAsTool` 且 `exposeToPrompt !== false` 时自动进入 `<available_actions>` 目录，模型按需通过 `run_action({ discover: true, query?, pluginId? })` 检索、`run_action({ actionId, describe: true })` 查看完整 Schema，再 `run_action({ actionId, input })` 调用。
+  - `'ui'`：仅供 Web 界面 / HTTP（`callAction` 与 `GET /api/actions` 清单校验）及 `ctx.host.invokeAction` 使用；隐藏出 CLI 与 `<available_actions>`，拒绝 `run_action`、Workflow DSL 与 `exposeAsTool`。
+  - `'internal'`：仅供插件间 `ctx.host.invokeAction`（宿主写入不可伪造的 `context.callerPluginId`）；不进入 `GET /api/actions`，拒绝 HTTP、`run_action`、Workflow DSL、`exposeAsTool` 与 `composer.completer`。
+- **`exposeAsTool` 派生直投工具**：可设为 `true` 或 `{ name?, description?, replay?, formatOutput? }`。`handler` 仍返回符合 `outputSchema` 的原始结构化对象（保证 HTTP/CLI/Web/Workflow 契约一致），同时可通过 `formatOutput(input, output)` 为模型生成精简文本，通过 `presentationMetaSchema` + `projectPresentationMeta(input, output)` 为时间线卡片生成有界展示元数据。
+- **`cli` 微调**：支持 `cli.command` 覆写命令段、`cli.hidden: true` 隐藏 CLI 入口、`cli.positional`（支持 `readFileInto` 自动把本地文件路径读取为 UTF-8 文本填入目标字段）、`cli.timeoutMs: 0` 禁用超时。
+- **`idempotent: true` 与 `scope`**：只读或可安全重跑动作务必标 `idempotent: true`，工作流据此做前缀缓存与 `resume` 重跑；`scope` 同时约束模型目录、自省与执行（人工 HTTP/CLI 不受 `scope` 限制）。
 
-| 方式 | 会话内形态 | 适用场景 |
+### `ctx.tool`：模型专用工具与三通道分离
+
+对于无需五端映射的纯粹会话内模型机制，使用 `ctx.tool(spec)`：
+
+- **三通道结果信封（`PluginToolResultEnvelope`）**：除直接返回纯字符串外，可返回 `{ output?, structuredOutput?, presentationMeta?, isError?, control? }`（禁止返回裸 `details` 键）：
+  - `output`：字符串或文本块数组，进入模型上下文（超过 32 KiB 自动落盘为产物供 `read_artifact` 检索）。
+  - `structuredOutput`：程序化机器消费结果，须声明 `structuredOutputSchema`，不自动镜像到持久化 `details` 或模型提示词。
+  - `presentationMeta`：有界纯 JSON UI 重放元数据，须声明 `presentationMetaSchema`，持久化至 `pi.tool-result.model[0].details` 供 `toolView` 与时间线回放使用，**绝不进入模型上下文**。硬限制：**64 KiB UTF-8、深度 12、2000 节点**（拒绝原型键、循环引用、稀疏数组、`undefined`、非有限数字、函数与 BigInt）。
+  - `control`：`{ handoff?, terminate? }`（不可与 `isError: true` 同用），供控制型工具交接或结束回合。
+- **流式进度与中止补偿**：调用 `context.onUpdate({ output, isError })` 上报至今**累计快照**（宿主全量脱敏后差量推入 Web 实时工具卡，跨分片拼接的凭据不会漏脱敏）；调用 `context.setAbortFallback({ output?, presentationMeta? })` 登记用户主动中止时的兜底展示载荷。
+
+### `ctx.route`：挂载 Web Standard HTTP 路由
+
+`ctx.route({ method, path, public?, handler })` 挂载在 `/api/plugins/<encodeURIComponent(pluginId)>/routes<path>`：
+
+- 支持 `GET | POST | PUT | PATCH | DELETE | HEAD`；`path` 必须以 `/` 开头且至少包含一段（禁止 `/` 或 `/api/*`、禁止 `?` 与 `#`）。
+- 动态参数如 `/items/:id` 经解码后传入第二参数 `ctx.params.id`；静态路径优先匹配，同签名路由在注册期以 `400 validation_error` 拒绝。
+- 默认校验 `HELMX_TOKEN`，仅对第三方 Webhook 回调等场景设置 `public: true`。
+- **流式追踪与自动脱敏**：未闭合的流式响应体计入 `liveTasks`（阻塞停用直至 EOF/cancel）；当 `SecretStash` 激活时，响应自动脱敏（`text/*` / `text/event-stream` / `application/x-ndjson` 流式脱敏；JSON 在 4 MiB 内逐值脱敏、超限转流式；`gzip` / `deflate` / `br` 在 16 MiB 解压上限内先解压脱敏，未知编码报 `502`；二进制流零缓冲透传）。
+- 前端统一通过 `usePluginContext().fetchRoute('/items/123')` 发起带鉴权头的请求（自动注入 Bearer Token 且不暴露给插件 JS）。
+
+### 存储选型：`ctx.doc`、`ctx.sessionDoc` 与 `ctx.kv`
+
+| 场景需求 | 选用接口 | 关键注意 |
 | :--- | :--- | :--- |
-| 自动发现（缺省） | `<available_actions>` 目录摘要，经 `run_action` 按需调用 | 大多数动作；目录成本最低 |
-| `exposeAsTool: true` | 独立模型工具（schema 即 inputSchema），不重复列目录 | 高频/需模型主动选用 |
-| `ctx.tool(spec)` | 不进五端映射与目录，仅模型可见 | 非业务能力的会话内机制 |
+| 全局配置视图、应用列表（< 2 MiB，需自动推到前端） | `ctx.doc(name, initial, { public: true })` | 写后如需向用户确认已持久化，必须 `await doc.flush()`；非持久化缓存传 `durable: false` |
+| 按会话隔离的面板数据、实时进度 | `ctx.sessionDoc(name, initial, { public: true })` | 不进全局首帧，仅按 `(pluginId, name, conversationId)` 走专用 SSE；会话删除自动清理；禁与 `ctx.doc` 重名 |
+| 聊天频道绑定、增量游标、大条目索引或高频局部读写 | `ctx.kv<T>(namespace)` | 落盘 `helmx_plugin_kv`；单条上限 256 KiB UTF-8 JSON（`413 plugin_kv_too_large`）；支持 `list({ prefix, limit, cursor })`（`limit <= 1000`）；写入自动过 `SecretStash` 脱敏；停用保留、卸载清除 |
 
-目录随插件启停自动增删，无需修改 SYSTEM.md。完整契约获取：`run_action({ actionId, describe: true })` 只读自省，或 `helmx actions list --json`。`scope`（conversationIds / tags / profileIds / modelProviders）同时约束目录可见性、describe 与调用；人工 HTTP/CLI 不受 scope 限制。`idempotent: true` 声明是安全重试承诺，工作流账本据此做前缀缓存复用与恢复重跑。
+### 跨插件解耦协作
 
-### ④ 前端：client.tsx 单轨与双共享包（`@helmx/ui` + `@helmx/plugin-client`）
+绝不直接 `import` 另一个插件的文件（每个插件拥有独立模块代数与热重载生命周期）。请选用以下四种受控通道之一：
 
-视图类扩展点统一 React 组件单轨（`UiSpecBase` 只接受 `client: ClientComponentRef`）。宿主通过 `@helmx/plugin-build` 将两个正交的共享浏览器包虚拟化为全局命名空间，与宿主共享同一份 React 与实例（外部插件严禁导入 `/pure` 子路径）：
+1. **声明依赖 + 动作互调**：在清单与定义中声明 `dependencies: ['other-plugin']`，运行时调用 `await ctx.host.invokeAction('other-plugin', 'do_work', input)`（`other-plugin` 可将此类动作设为 `visibility: 'internal'`）。
+2. **类型化能力共享**：提供方 `const release = ctx.provide<MyCap>('my.capability', impl)`；消费方 `ctx.consume<MyCap>('my.capability')` 或 `ctx.onCapabilityChanged('my.capability', listener)`（停用或回滚时自动释放）。
+3. **宿主事件总线**：`await ctx.host.emitEvent('my-plugin:updated', payload, { broadcast: false })` 与 `ctx.host.onEvent('my-plugin:updated', handler)`（停用自动退订）。
+4. **UI 子插槽**：使用 `PluginSlot` 与 `ctx.ui.slot`（见下文）。
 
-1. **`@helmx/ui`**（唯一真源 `UI_SHARED_EXPORTS`，虚拟化至 `globalThis.__helmx_shared_ui`）：独立 Quiet Surface 设计系统，零插件运行时依赖——提供全部通用 UI 原语、布局外壳、图标、作用域/语言上下文、剪贴板与纯格式化函数；
-2. **`@helmx/plugin-client`**（唯一真源 `PLUGIN_CLIENT_SHARED_EXPORTS`，与 `UI_SHARED_EXPORTS` 严格不相交，虚拟化至 `globalThis.__helmx_shared_plugin_client`）：纯插件运行时 Hooks、插件间插槽与宿主耦合组件（`ModelPickerControl`、`Markdown*`、`ToolCallDetails`）。
+## 前端开发：`client.tsx` 单轨、UI HIG 与宿主插槽
 
-| 包 | 分类 | 符号 |
+### 双共享模块与编译边界
+
+所有前端 UI 扩展点统一走 `client.tsx` React 组件单轨。编译时 `@helmx/plugin-build` 将以下模块虚拟化为宿主全局变量（与宿主共享唯一一份 React 与上下文，**严禁导入 `/pure` 子路径或自打包 React**）：
+
+| 包 | 角色 | 典型导出（完整签名见 `.helmx/types/`） |
 | :--- | :--- | :--- |
-| `@helmx/ui` | 作用域与多语言 | `UiScope` / `useUiScopeId`、`UiLocaleProvider` / `useUiLocale` / `useUiTranslator` 与协议语言纯函数（`HELMX_LOCALES`、`DEFAULT_HELMX_LOCALE`、`isHelmxLocale`、`normalizeLocaleTag`、`parseLocalizedText`、`resolveLocalizedText`、`createLocaleTranslator`） |
-| `@helmx/ui` | 基础控件与表单 | `Button` / `IconButton`（5 变体 `secondary \| primary \| ghost \| danger \| inline`，禁 `default`；`md/sm/xs` 三档、`pending` 忙态、`forwardRef` 兼容 Radix `asChild`）、`Input` / `Textarea`（`size`/`prefix`/`suffix`/`mono`/`invalid` + `FieldContext` 自动接线）、`Field` / `HelperText` / `ErrorText`、`Switch`、`Select` / `MultiSelect`、`Checkbox`、`Tabs` / `TabsList` / `TabsTrigger` / `TabsContent` / `TabCount` / `SegmentedControl`、`Dialog` 系列 / `ModalDialog`、`Popover` 系列、`Tooltip` / `TooltipProvider` 系列、`DropdownMenu` 系列、`AlertDialog` 系列 / `ConfirmDialog`、`SearchBox`、`EmptyState`、`LoadingState`、`StatusLight`（`STATUS_LIGHT_TONES`、`normalizeStatusLightTone`、`isKnownStatusLightStatus`）、`Badge`、`Kbd`、`MonoId`、`ViewBoundary`、`Callout` |
-| `@helmx/ui` | 布局、卡片与工具 | `Screen`、`ScreenSection`、`ScreenToolbar`、`Stack`、`Card`、`SelectCard` + `CardGrid`、`List` + `ListRow`、`DataTable`、`KvGrid`、`DetailDrawer`、`DockTray` / `DockTrayRow`、`ZoomPanStage`、`HelmxIcon`、`CopyButton` / `copyToClipboard`、`formatTime` / `formatCompactTimestamp` / `formatDurationMs` / `formatStopwatchMs` / `formatOffsetMs` / `resolveConversationTiming` / `formatBytes` |
-| `@helmx/plugin-client` | 插件运行时 Hooks | `usePluginContext`（`callAction / fetchRoute / submitInput / openScreen / openSplitScreen / openConversationDrawer / openArtifact / openWorkbench / notify / theme / locale / translate / composer`）、`usePluginDoc` / `usePluginDocState`、`usePluginSessionDoc` / `usePluginSessionDocState`、`useConversations`、`useConversation`、`useHostModels` / `useHostNodes` / `useHostProfiles`（稳定句柄只读切片，严格区分 `undefined` 与空集合）、`usePlugins`、`usePluginConfig`、`usePluginAction`、`usePluginLocale` / `usePluginTranslator`、`useScreenParams`、`useScreenDrawer`、`useToolActivity`、`useTimelineToolCalls`、`useSharedNowMs`、`usePanelShortcut`、`useComposerCommand` |
-| `@helmx/plugin-client` | 宿主耦合组件与插槽 | `ModelPickerControl`（`variant="composer \| field"`，配套 `formatModelShortName`、`resolveEffectiveThinkingLevel`、`resolveDefaultChainThinkingLevel`）、`MarkdownView`、`MarkdownText`、`CodeBlockView`、`ToolCallDetails`、`PluginSlot`、`PluginScope` |
+| `@helmx/ui`（`UI_SHARED_EXPORTS`） | 独立 Quiet Surface 设计系统，零插件运行时依赖 | **外壳与布局**：`Screen`、`ScreenSection`、`ScreenToolbar`、`MasterDetail`、`BatchBar`、`DataTable`、`KvGrid`、`DetailDrawer`、`DockTray`、`DockTrayRow`、`ZoomPanStage`<br>**控件与表单**：`Button`、`IconButton`、`Input`、`Textarea`、`Field`、`HelperText`、`ErrorText`、`Switch`、`Checkbox`、`Select`、`MultiSelect`、`SearchBox`、`Tabs` / `TabsList` / `TabsTrigger` / `TabsContent` / `TabCount`、`SegmentedControl`、`Badge`、`Kbd`、`MonoId`、`StatusLight`<br>**浮层与状态**：`Dialog` / `ModalDialog`、`Popover`（含 `PopoverHeader` / `PopoverItem` / `useListKeyboardNav`）、`Tooltip`、`DropdownMenu`、`AlertDialog` / `ConfirmDialog`、`ViewBoundary`、`Callout`、`EmptyState`、`LoadingState`<br>**工具与多语言**：`HelmxIcon`、`CopyButton`、`copyToClipboard`、`UiScope`、`UiLocaleProvider` / `useUiLocale` / `useUiTranslator`、`formatTime` / `formatCompactTimestamp` / `formatDurationMs` / `formatStopwatchMs` / `formatOffsetMs` / `resolveConversationTiming` / `formatBytes` |
+| `@helmx/plugin-client`（`PLUGIN_CLIENT_SHARED_EXPORTS`） | 插件运行时 Hooks、插槽与宿主耦合组件（与 `@helmx/ui` 严格不相交） | **上下文与动作**：`usePluginContext`（`callAction / fetchRoute / submitInput / openScreen / openSplitScreen / openConversationDrawer / openArtifact / openWorkbench / closeWorkbench / notify / getPluginDoc / getPluginSessionDoc / theme / locale / translate / composer`）、`usePluginAction`、`usePluginLocale` / `usePluginTranslator`、`useSharedNowMs`<br>**文档与宿主切片**：`usePluginDoc` / `usePluginDocState`、`usePluginSessionDoc` / `usePluginSessionDocState`、`useConversations` / `useConversation`、`usePlugins`、`usePluginConfig`（不含 `secret: true` 字段）、`useHostModels` / `useHostNodes` / `useHostProfiles`（严格区分 `undefined` 与 `[]`）<br>**视图、时间线与输入区**：`useScreenParams`、`useScreenDrawer`、`useToolActivity`、`useTimelineToolCalls`、`usePanelShortcut`、`useComposerCommand`<br>**宿主组件与插槽**：`ModelPickerControl`、`formatModelShortName`、`resolveEffectiveThinkingLevel`、`resolveDefaultChainThinkingLevel`、`MarkdownView`、`MarkdownText`、`CodeBlockView`、`ToolCallDetails`、`PluginSlot`、`PluginScope` |
+
+### UI HIG 核心守则
+
+外部微应用与内置页面遵守同一套 Quiet Surface Human Interface Guidelines（详细示例见 `plugin-dev` 技能的 `references/ui-hig.md` 与 `references/ui-patterns.md`）：
+
+1. **零 Emoji 与 Fast Refresh**：界面文案、空状态、标题与图标严禁出现 Emoji，图标统一用 `<HelmxIcon name="..." />`（lucide 线性图标名）；`.tsx` 文件只导出 React 组件与 TypeScript 类型。
+2. **三档控件高度齐平**：同一行并排控件必须使用同一档位——`md`（32px，抽屉与弹窗表单）、`sm`（28px，顶栏、`ScreenToolbar`、窄面板）、`xs`（22px，列表行尾微操作、输入区交互胶囊 `.helmx-toolbar-pill`）。
+3. **5 变体 `Button` 与唯一主按钮**：`secondary`（`Button` 默认） / `primary`（每个视觉焦点区至多 1 个，放最右） / `ghost`（`IconButton` 默认） / `danger`（不可逆操作必须套 `<ConfirmDialog danger />`） / `inline`。**禁止写 `variant="default"`**。
+4. **物理位置驱动的选型**：
+   - `Tabs(variant="underline")` + `<TabsList scrollable>` **仅用于**容器或抽屉内部分割 tab 栏；
+   - 2-5 个互斥模式用 `SegmentedControl(size="sm")` 或 `Tabs(variant="segmented")`；
+   - 多状态过滤带计数用 `Tabs(variant="pills", size="sm")` + `<TabCount>`；
+   - 5+ 选项用 Radix `Select` / `MultiSelect`；**全仓严禁原生 `<select>` 与 `<input type="search">`**（搜索框一律用 `SearchBox`）。
+5. **单层 `<Screen toolbar>` 与右侧 `DetailDrawer`**：全屏视图使用唯一 `<Screen toolbar={<ScreenToolbar actions={<SearchBox variant="toolbar" size="sm" />}>}>`（左侧切换/过滤、右侧搜索，主动作放 `<Screen actions>`）；详情/创建打开右侧 `DetailDrawer`（520-560px，无左方框图标）并配 `useScreenDrawer` 同步 URL Hash；居中弹窗 `<ModalDialog>` 仅用于确认、短表单（<= 4 字段）或预览，绝不塞入管理目录。
+6. **5 种舞台原型**：`List` + `ListRow`（规则/触发器/窄面板列表）、`CardGrid` + `SelectCard`（目录网格，标签放 `children` 内用锐角 `<Badge>`）、`ScreenSection(collapsible)` + `BatchBar`（分组治理面板）、`DataTable`（窄面板 `< 560px` 内不超过 3 列）、`Screen(layout="full-bleed")` + `MasterDetail`（Diff/画布/双栏）。
+
+### 完整微应用前端示例（`Screen` + `DetailDrawer`）
 
 ```tsx
-import { HelmxIcon, KvGrid, Screen, ScreenSection } from '@helmx/ui';
-import { usePluginDoc } from '@helmx/plugin-client';
+import { useMemo, useState, type ReactNode } from 'react';
+import type { ScreenProps } from '@helmx/protocol/browser';
+import {
+  Badge,
+  Button,
+  DetailDrawer,
+  EmptyState,
+  Field,
+  Input,
+  List,
+  ListRow,
+  LoadingState,
+  Screen,
+  ScreenToolbar,
+  SearchBox,
+  Stack,
+} from '@helmx/ui';
+import {
+  usePluginAction,
+  usePluginContext,
+  usePluginDocState,
+  useScreenDrawer,
+} from '@helmx/plugin-client';
 
-export function SampleWidget() {
-  const stats = usePluginDoc<{ totalCalls: number; failedCalls: number }>('stats');
+interface Item {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+export function MainScreen(props: Partial<ScreenProps>): ReactNode {
+  const ctx = usePluginContext();
+  const docState = usePluginDocState<{ list: Item[] }>('items');
+  const actions = usePluginAction({ notifyError: true });
+  const [query, setQuery] = useState('');
+  const [draft, setDraft] = useState('');
+
+  const list = docState.data?.list ?? [];
+  const drawer = useScreenDrawer({
+    param: 'item',
+    createParam: 'create',
+    hasItem: (id) => docState.status === 'loading' || list.some((it) => it.id === id),
+    scope: props,
+  });
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return q === '' ? list : list.filter((it) => it.title.toLowerCase().includes(q));
+  }, [list, query]);
+
+  const selected = drawer.itemId !== undefined ? list.find((it) => it.id === drawer.itemId) : undefined;
+
+  const handleCreate = async (): Promise<void> => {
+    const title = draft.trim();
+    if (title === '') return;
+    const ok = await actions.run('add_item', { title }, { key: 'add_item' });
+    if (ok !== undefined) {
+      setDraft('');
+      ctx.notify('已添加条目');
+      drawer.close();
+    }
+  };
+
   return (
-    <Screen title={<><HelmxIcon name="activity" size={14} />业务运行状态</>}>
-      <ScreenSection title="概览">
-        <KvGrid items={[{ key: '累计调用', value: stats?.totalCalls ?? 0 }]} />
-      </ScreenSection>
+    <Screen
+      layout="contained"
+      title="Task Desk"
+      actions={
+        <Button variant="primary" size="sm" icon="plus" onClick={() => drawer.openCreate()}>
+          <span className="pane-action-label">新建</span>
+        </Button>
+      }
+      toolbar={
+        <ScreenToolbar
+          label="搜索过滤"
+          actions={
+            <SearchBox
+              variant="toolbar"
+              size="sm"
+              value={query}
+              onChange={setQuery}
+              placeholder="搜索条目..."
+              ariaLabel="搜索条目"
+            />
+          }
+        />
+      }
+    >
+      {docState.status === 'loading' ? (
+        <LoadingState label="加载中..." />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon="list-checks"
+          title={list.length === 0 ? '暂无条目' : '没有匹配条目'}
+          action={
+            list.length === 0 ? (
+              <Button variant="primary" size="sm" icon="plus" onClick={() => drawer.openCreate()}>
+                新建条目
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <List label="条目列表">
+          {filtered.map((item) => (
+            <ListRow
+              key={item.id}
+              selected={drawer.itemId === item.id}
+              title={item.title}
+              trailing={<Badge tone={item.done ? 'ok' : 'neutral'}>{item.done ? '已完成' : '待办'}</Badge>}
+              onClick={() => drawer.openItem(item.id)}
+            />
+          ))}
+        </List>
+      )}
+
+      <DetailDrawer
+        {...drawer.drawerProps}
+        title={drawer.creating ? '新建条目' : (selected?.title ?? '条目详情')}
+        footer={
+          drawer.creating ? (
+            <>
+              <div className="flex-1" />
+              <Button variant="ghost" size="sm" onClick={() => drawer.close()}>取消</Button>
+              <Button
+                variant="primary"
+                size="sm"
+                pending={actions.pendingKey === 'add_item'}
+                disabled={draft.trim() === ''}
+                onClick={() => void handleCreate()}
+              >
+                创建
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {drawer.creating ? (
+          <Stack gap="md">
+            <Field label="标题" required>
+              <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="输入任务标题" />
+            </Field>
+          </Stack>
+        ) : selected !== undefined ? (
+          <Stack gap="md">
+            <Badge tone={selected.done ? 'ok' : 'neutral'}>{selected.done ? '已完成' : '待办'}</Badge>
+          </Stack>
+        ) : null}
+      </DetailDrawer>
     </Screen>
   );
 }
 ```
 
-后端注册组件引用（module 为相对 clientRoot 的路径、export 为具名导出名）：
+### 8 个宿主保留插槽（`HOST_SLOT_CATALOG`）
+
+通过 `ctx.ui.slot({ id, target, order?, priority?, client })` 可把组件精确注入宿主的 8 个保留扩展区（定义于 `packages/protocol/src/ui.ts`；这些虚拟目标名不对应同名内置插件）：
+
+| 协议常量 | 目标标识 | 会话上下文 | 组件接收 Props 与使用纪律 |
+| :--- | :--- | :--- | :--- |
+| `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `none` | `ProfileDetailSlotProps` (`{ profileId, isNew, disabled }`) |
+| `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `none` | `ModelProviderDetailSlotProps` (`{ providerId, pluginId?, isDynamic, isNew }`)；新建自定义供应商或含密钥字段时保持克制，不直接回显 API Key |
+| `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `none` | `NodeDetailSlotProps` (`{ nodeId, isLocal, isOnline, isNew }`)；不接收或泄露节点接入令牌，新建节点表单应跳过 |
+| `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `optional` | `ComposerStatusSlotProps`（已持久化会话传 `conversation` + `composer`，待命页草稿传 `effectiveModel` + `profileId`）；遵守二元语法：只读指标用纯文本，可点击状态指示用 `.helmx-toolbar-pill` |
+| `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `optional` | `ComposerToolbarSlotProps`（含 `draftMeta`、`setDraftMeta`、`disabled`）；仅放紧凑激活态胶囊或微控件 |
+| `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `optional` | `ComposerMenuSlotProps`（在 `ComposerToolbarSlotProps` 基础上增加 `onCloseMenu`）；挂载进输入框 `+` 菜单，优先用 `<DropdownMenuItem>` |
+| `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `required` | `ComposerScopeProps` (`{ conversation, composer }`)；显示在输入框上方、AskDock 之上，无内容时返回 `null` 归零高度 |
+| `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `required` | `OverviewCardMetaSlotProps` (`{ rootConversation, memberIds }`)；仅放只读徽章/跳转胶囊 |
+
+### 插件命令、快捷键（`Ctrl+.` 等）与待命页对齐（Standby Parity）
+
+通过 `ctx.ui.command` 注册的命令可同时进入 `Mod+K` 命令面板、`/` 斜杠菜单与快捷键总览（`Mod+/`）：
 
 ```typescript
-ctx.ui.workbenchPanel({ id: 'sample-widget-panel', label: '业务监控', client: { module: 'index.tsx', export: 'SampleWidget' } });
+ctx.ui.command({
+  id: 'toggle-feature',
+  title: { en: 'Toggle Feature', 'zh-CN': '切换功能模式' },
+  slash: 'myfeature',
+  shortcut: 'Ctrl+.',
+  actionId: 'toggle',
+  scope: { ownedBy: 'human', topLevelOnly: true },
+});
 ```
 
-- **样式托管链**：插件样式以 clientRoot 内本地 `.css` 导入（`import './styles.css'`），不得写进宿主样式表。编译器按依赖顺序合并 CSS（根内本地 `@import` 允许；根外、符号链接逃逸与远程 `@import` 拒绝），经保留导出 `__helmxClientCss` 内联进插件 JS；宿主注入 `<style data-helmx-plugin-css>`，停用/卸载或登出时回收。`url()` 支持 `data:` 内联与 HTTP(S) 绝对地址，本地相对与片段资源 URL 显式拒绝。可复用宿主设计变量（`var(--fg-muted)`）与通用类（`.badge`、`.btn`）。插件私有样式表同样受 `:hover` 门禁约束（`:hover` 规则必须在 `@media (hover: hover)` 内，`pnpm check:hygiene` 对插件 CSS 一并检查）。
-- **两条硬纪律**：界面文案与状态徽标**严禁 Emoji**，图标统一 lucide 线性名；`client.tsx` 是可信代码而非沙箱——展示不可信 HTML 必须用 `<iframe sandbox srcDoc>` 且默认不授予脚本、同源、表单或导航权限，不得直接注入宿主 DOM。
+- **快捷键格式与校验**：必须为单个组合键 `<Mod|Ctrl>[+Alt][+Shift]+<Key>`（上限 32 字符；`<Key>` 支持 `A-Z`、`0-9` 及标点 `` . , / ; [ ] ' ` - = \ ``）。
+- **宿主保留组合禁占**：`RESERVED_PLUGIN_COMMAND_SHORTCUTS`（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+L`、`Ctrl+O`）不可占用，注册期按冲突桶拦截（由于在 Linux/Windows 上 `Mod` 解析为 `Ctrl`，同修饰键与物理键的 `Mod+*` 与 `Ctrl+*` 视为冲突）。
+- **IME 防误触**：全局派发使用 `matchesPluginCommandShortcut`，在 `event.isComposing` 期间抑制触发，并兼容中文输入法下按 `event.code`（如 `Period`、`KeyP`）精确匹配。
+- **待命页（Standby）完全对齐**：在新建话题未发送首条消息的待命页（`#/a/<profileId>`），宿主构造 `standbyScopeTarget`（`{ profileId, tags: [], ownedBy: 'human', model? }`）过滤指令与 `+` 菜单项，并通过 `draftMeta` / `setDraftMeta` 将模式状态随首条消息写入 `inputMeta`。输入区插槽组件可使用 `useComposerCommand(commandId, handler)` 接管命令在当前面板（含待命页）的本地切换，或用 `usePanelShortcut` 按 `[data-helmx-panel]` 面板隔离响应快捷键（左右分屏互不串台）。
 
-### 自检、发现、启用与热重载
+### 样式隔离、静态卫生门禁与代码分割
 
-```bash
-# 静态自检（真实执行，不是近似检查）
-helmx plugins doctor /root/code/my-plugin     # 按目录
-helmx plugins doctor my-plugin                # 按已注册插件 id
-
-# 增量发现：放入新插件目录后无需重启 Hub（只注册未注册的，默认停用）
-helmx plugins rescan
-helmx plugins enable my-plugin
-
-# 受控热重载：不重启 Hub 重载插件代码
-helmx plugins reload my-plugin
-```
-
-- **doctor 四层检查**逐项真实执行：manifest 合法性与入口越根 → backend TS 转译与代际导入 → register 临时 PluginHost 真实执行 `definePlugin`（与生产同一校验链：action/tool/ui/doc/sessionDoc/kv/service/provider 形状、重复、scope，内置临时内存 `doc` / `sessionDoc` 存储并放行顶层 `ctx.host.onEvent` 注册）→ client 编译并校验具名导出真实存在（悬空 `export` 在此暴露，不留到运行期渲染空白）。检查使用独立代际号（`?helmxgen=N`），不影响已注册实例；doctor 专用后端对运行期 `ctx.host.*` 读写调用一律 501 显式拒绝——`definePlugin` 顶层依赖运行期宿主查询/变更的插件在此如实失败，这是设计而非缺陷。
-- **reload 安全链**：在途任务预检（`409 plugin_has_live_tasks`）→ dry-run 完整 doctor 预检（失败则旧实例保持不动，`422 plugin_reload_preflight_failed` 附完整报告）→ 新代际切换（失败用旧代回滚）→ 启用状态保持。内置插件禁止热重载（403）。
-- **受管包安装**（区别于手放置入目录）：`helmx plugins install npm:<spec>|git:<repo>[@<ref>]|<https-git-url>|<本地路径> [--enable]`、`helmx plugins update [<id>] [--all] [--source <source>]`（`--all` 顺序更新全部受管外部插件，`--source` 支持保留既有 `ctx.doc`/`ctx.kv` 数据换源升版；内容未变时跳过重载并回报 `changed: false`）、`helmx plugins remove <id> [--yes]`。同一规范本地目录重复执行 `helmx plugins install` 会原地幂等热更新（保留既有 `ctx.doc` 数据，未显式传 `enable: false` 时确保启用）；不同来源覆盖既有插件 ID 仍诚实拒绝 `409 plugin_package_already_installed`。安装启用即在 Hub 内执行可信插件代码，无沙箱；来源由 Hub 解析，本地路径相对 Hub 主机。
-
-## 常见进阶模式
-
-### 工具展示元数据与时间线分片订阅
-
-- **三通道结果分离**：`ctx.tool` 返回纯字符串（入 `output`）或 `PluginToolResultEnvelope`（`{ output?, structuredOutput?, presentationMeta?, isError? }`），分别承载模型文本、程序化结果（配合 `structuredOutputSchema`）与有界 UI 重放元数据（配合 `presentationMetaSchema`，硬上限 64 KiB UTF-8 / 深度 12 / 2000 节点，落盘至 `details` 且不进模型上下文）；`ctx.action({ exposeAsTool: true })` 保持裸业务返回值不变，通过可选 `presentationMetaSchema` + `projectPresentationMeta(input, output)` 投影展示元数据。
-- **`toolView` 组件契约**：接收 `ToolViewProps`，直接读取 `props.presentationMeta`（不再提供旧 `structuredOutput` 或 `siblingCalls`），严禁 `JSON.parse(props.result)` 兜底；需要关联同时间线同类工具调用时，调用 `@helmx/plugin-client` 的 `useTimelineToolCalls(toolName)` 读取按工具名分片的 `TimelineToolCallSummary[]`（无关工具与流式文本更新零重渲染）。
-- **只读契约自省**：运行 `helmx plugins manifest <id>`（或 `GET /api/plugins/:id/manifest`）可随时查看任意插件经确定性排序与边界校验的 `PluginManifestProjection`（含 `tools[].structuredOutputSchema` / `presentationMetaSchema`、`actions`、`ui`、`routes`、公开 `docs` 与去默认密码的 `configFields`）；`helmx plugins doctor` 也会在 `register` dry-run 阶段捕获 `report.manifest`。
-
-### 节点详情子插槽
-
-```typescript
-import { NODE_DETAIL_SECTION_SLOT } from '@helmx/protocol';
-ctx.ui.slot({ id: 'node-inspection', target: NODE_DETAIL_SECTION_SLOT, client: { module: 'client.tsx', export: 'NodeInspectionSection' } });
-```
-
-组件接收 `{ nodeId, isLocal, isOnline, isNew: false }`，按 `nodeId` 调用插件自己的 Action 获取诊断。宿主保留插槽 `PROFILE_DETAIL_SECTION_SLOT`（虚拟命名空间 `builtin:profile/detail-section`，不对应同名插件）同理（Props `{ profileId, isNew, disabled }`）。
-
-### 输入补全源
-
-补全源三种数据源：`{ kind: 'doc', name, itemsField }`（公开文档顶层数组字段）、`{ kind: 'action', actionId }`（须声明 `idempotent: true`；输入 `{ query, conversationId }` 输出 `{ items: Array<{id, label, insertText, hint?, icon?}> }`）、`{ kind: 'sessionDoc', ... }`。补全只插入 `insertText`，不执行、不发送、不审批。
+1. **CSS 作用域隔离**：默认不引入自定义样式表；确需自定义样式时在 `clientRoot` 内写 `import './styles.css'`。`@helmx/plugin-build` 在编译期将样式包裹进 `@layer plugin-ui { ... }`（主应用级联顺序为 `ui-base < ui-primitives < host-components < plugin-ui`，无需 `!important`），并将全部选择器重写在零优先级属性选择器 `:where([data-plugin-id="<id>"])` 下（与 `<PluginScope>`、`<Screen>` 及 Radix 浮层联动）。`@keyframes` 会自动加插件唯一前缀，`:root` / `:host` / `html` / `body` 被重映射至 `[data-plugin-id]` 根元素，前导兄弟组合器会被收敛，从而确保样式绝不泄漏到插件子树之外。远端 `@import` 与本地相对资源 `url()` 均会被编译器拒绝（仅支持 `data:` 与 `https?://`）。
+2. **静态 UI/CSS 卫生门禁（`doctor` 自动执行 5 条规则）**：
+   - `no-native-select`：禁止原生 `<select>`；
+   - `no-search-input`：禁止 `<input type="search">`；
+   - `no-ui-emoji`：禁止界面文本或字面量中的 Emoji；
+   - `no-raw-control-class`：禁止在原生小写 JSX 标签上使用已废弃类名（`.btn*`、`.input` / `.input-sm`、`.section-flat`、`.form-grid`、`.kv-list`、`.tabs-bar`、`.tab-btn`、`modal` / `modal-*`、`.dropdown-panel`、`.kbd-hint`、`.card`）；
+   - `hover-media-gate`：任何 `:hover` CSS 规则必须置于 `@media (hover: hover)` 或 `@media (hover: none)` 内。
+3. **代码分割**：重型图表、编辑器或解析库请用标准 ESM 动态导入 `const mod = await import('./heavy.ts')`（切勿手写 `globalThis.__helmx_import_chunk` 或拼接 `/api/plugins/:id/client.mjs` URL）。构建器自动生成带 `contentHash` 与 `.gz` 的独立 chunk 并经 Bearer 鉴权按需下发；可用 `helmx plugins client <id> --module index.tsx --chunk <name> --json` 查看产物体积。
+4. **工具卡片与输入补全**：`ctx.ui.toolView` 直接读取 `props.presentationMeta`（严禁 `JSON.parse(props.result)`），需关联同时间线同类工具调用时使用 `useTimelineToolCalls(toolName)`。`ctx.ui.composerCompleter` 支持触发符 `@` / `#` / `:`（`/` 保留给指令与技能），数据源为 `{ kind: 'doc' | 'sessionDoc', name, itemsField }` 或 `{ kind: 'action', actionId }`（目标动作必须标 `idempotent: true`，接收 `{ query, conversationId?, profileId? }` 并返回 `{ items: [{ id, label, insertText, hint?, icon? }] }`）。
 
 ### 人类交互渠道插件（`ctx.humanChannel`：微信 / 飞书 / Telegram / Discord）
 
-需要将外部聊天终端接为一等「人类交互渠道」时，在 `definePlugin(ctx)` 内声明 `ctx.humanChannel({ label, icon?, description? })` 获取专属 `HumanChannelHandle`（每插件至多声明一次）：
+需要将外部聊天软件接入 Helmx 作为一等人类交互终端时，在 `definePlugin(ctx)` 内调用 `ctx.humanChannel(spec)`（每插件至多一次）获取 `HumanChannelHandle`：
 
 ```typescript
 import { type PluginDefinition } from '@helmx/protocol';
@@ -224,53 +452,112 @@ import { type PluginDefinition } from '@helmx/protocol';
 export default {
   id: 'wechat-channel',
   name: { en: 'WeChat Channel', 'zh-CN': '微信渠道' },
+  version: '0.1.0',
   definePlugin(ctx) {
     ctx.configSchema({
-      botToken: { type: 'string', secret: true, label: 'Bot Token' },
-      defaultProfileId: { type: 'string', format: 'profile', default: 'assistant', label: '默认角色' },
+      botToken: { type: 'string', secret: true, label: { en: 'Bot Token', 'zh-CN': '机器人令牌' } },
+      defaultProfileId: {
+        type: 'string',
+        format: 'profile',
+        default: 'assistant',
+        label: { en: 'Default Profile', 'zh-CN': '默认助手角色' },
+      },
     });
 
+    // 1. 声明人类交互渠道：停用态也向插件中心/manifest 公开声明；启用即激活句柄
     const channel = ctx.humanChannel({
       label: { en: 'WeChat', 'zh-CN': '微信' },
       icon: 'message-circle',
-      description: '将微信私聊与命令转发至人类归属会话',
+      description: { en: 'Bridge WeChat chats to human-owned conversations', 'zh-CN': '将微信会话桥接至人类归属会话' },
     });
 
+    // 2. 用 ctx.kv 存储「外部聊天线程 -> Helmx 会话 ID」映射（避免放进 configSchema）
     const bindings = ctx.kv<{ conversationId: number }>('chat-bindings');
 
-    // 回复出站：turn_settled 自带本回合脱敏后的 assistantText（仅 outcome === 'completed' 且非空时提供）
+    // 3. 模型回合结算后回传：核对 origin 来源标与 outcome === 'completed'
     ctx.hook.onTurnSettled(async (payload) => {
-      const channelInput = payload.inputs.findLast((i) => i.channel?.pluginId === ctx.pluginId);
-      if (channelInput && payload.outcome === 'completed' && payload.assistantText) {
-        // 将 payload.assistantText 发回 channelInput.channel.externalThreadId
+      const fromMe = payload.inputs.findLast((item) => item.channel?.pluginId === ctx.pluginId);
+      if (!fromMe?.channel?.externalThreadId) return;
+      if (payload.outcome === 'completed' && payload.assistantText) {
+        // 调用外部 IM SDK 把 payload.assistantText 发回 fromMe.channel.externalThreadId
       }
     });
 
-    // 入站消息与斜杠命令：handle 严格限人类归属会话（ownedBy: 'human'），helmx 会话一律 409
-    void channel;
-    void bindings;
+    // 4. 入站消息与斜杠命令：通过 Webhook 路由或后台长轮询服务接收外部事件
+    ctx.route({
+      method: 'POST',
+      path: '/webhook',
+      public: true,
+      async handler(req) {
+        // 先验证外部平台请求签名，再解析 threadId / messageId / senderName / text
+        const body = (await req.json()) as {
+          threadId: string;
+          messageId: string;
+          senderName?: string;
+          text: string;
+        };
+        let binding = bindings.get(body.threadId);
+        if (!binding || body.text.trim() === '/new') {
+          const defaultProfileId = String(ctx.getConfig().defaultProfileId || 'assistant');
+          const conv = await channel.createConversation({ profileId: defaultProfileId });
+          binding = { conversationId: conv.id };
+          bindings.set(body.threadId, binding);
+          await bindings.flush();
+          if (body.text.trim() === '/new') {
+            return Response.json({ ok: true, conversationId: conv.id });
+          }
+        }
+
+        // 斜杠命令映射示例：/stop、/clear、/compact、/retry
+        const cmd = body.text.trim();
+        if (cmd === '/stop') {
+          await channel.abortConversation(binding.conversationId);
+          return Response.json({ ok: true });
+        }
+        if (cmd === '/clear') {
+          await channel.resetConversation(binding.conversationId);
+          return Response.json({ ok: true });
+        }
+        if (cmd === '/compact') {
+          await channel.compactConversation(binding.conversationId);
+          return Response.json({ ok: true });
+        }
+        if (cmd === '/retry') {
+          await channel.continueConversation(binding.conversationId);
+          return Response.json({ ok: true });
+        }
+
+        // 普通文本入站：requestId 用于外部平台重试去重；宿主盖章写入不可伪造来源
+        const { submissionId } = await channel.submitInput(binding.conversationId, body.text, {
+          requestId: `wechat:${body.messageId}`,
+          externalMessageId: body.messageId,
+          externalThreadId: body.threadId,
+          senderName: body.senderName,
+          whenBusy: 'followUp',
+          whenPendingAsk: 'supersede',
+        });
+        return Response.json({ ok: true, submissionId });
+      },
+    });
   },
 } satisfies PluginDefinition;
 ```
 
-设计边界与能力说明：
+`HumanChannelHandle` 能力与安全边界：
 
-- **启用即授权，停用即吊销**：插件在 `enabled: false` 注册探测阶段仍会公开 `humanChannel` 宣言（插件中心与 CLI `plugins list / manifest` 可见），启用后立即激活；停用或重载后旧句柄立即抛 `409 plugin_context_expired`，在途通道调用计入 `liveTasks` 硬阻断停用；
-- **完整交互原语**：`HumanChannelHandle` 提供 `createConversation`（`/new`，强制 `ownedBy: 'human'`）、`submitInput`（支持 `whenBusy` / `whenPendingAsk` / `attachments` / `requestId` 幂等 / 单回合 `model` 与 `thinkingLevel` / `externalMessageId` / `externalThreadId` / `senderName`）、`waitForInput`、`withdrawQueuedInput`、`continueConversation`（`/retry`）、`abortConversation`（`/stop`）、`resetConversation`（`/clear`）、`compactConversation`（`/compact`）、`forkConversation`（`/fork`，强制 `ownedBy: 'human'`）、`updateConversation`、`listAsks` 与 `answerAsk`（含 `403 ask_conversation_mismatch` 与 `expectedStateSeq` CAS 校验）；刻意不开放 `deleteConversation` 与 `replaceFromEntryId`；
-- **不可伪造来源**：`channel.submitInput` 由宿主盖章写入 `origin: 'human'` 与 `input.channel = { pluginId, externalMessageId?, externalThreadId?, senderName? }`（经 `SecretStash` 脱敏），`onInput` 钩子不得伪造或篡改 `input.channel`（违规抛 `500 invalid_hook_result`）；Web 时间线与排队胶囊据此渲染来源标签；
-- **宿主边界收敛**：无守卫 `ctx.host.abortConversation` / `resetConversation` / `compactConversation` 已从 `HelmxHostConversationApi` 移除（自动化操作须走 `*Guarded`）；非内置插件在 `ctx.host` 上禁止 `markConversationOwnership`（403），`createConversation` / `forkConversation` 默认锁定 `ownedBy: 'helmx'`（传 `'human'` 报 403），`updateConversation` 与 `setConversationRuntimeModel` 仅限操作 `helmx` 归属会话；同时非内置插件禁止经 `ctx.host.invokeAction` 调用非幂等 `core:*` 内核动作（返回 `403 forbidden`），避免绕过 `ctx.humanChannel` 或归属权守卫。
+| 类别 | 方法 / 机制 | 边界与说明 |
+| :--- | :--- | :--- |
+| 消息收发与排队 | `submitInput`、`waitForInput`、`withdrawQueuedInput` | `submitInput` 支持 `whenBusy`、`whenPendingAsk`、`attachments`（配合 `ctx.host.createArtifact`）、`requestId` 幂等去重、单回合 `model` / `thinkingLevel`、`externalMessageId` / `externalThreadId` / `senderName`；宿主写入 `origin: 'human'` 与 `input.channel`（经 `SecretStash` 脱敏），`onInput` 钩子不得伪造或篡改 `input.channel`（违规抛 `500 invalid_hook_result`） |
+| 会话控制与命令 | `createConversation`（`/new`）、`forkConversation`（`/fork`）、`continueConversation`（`/retry`）、`abortConversation`（`/stop`）、`resetConversation`（`/clear`）、`compactConversation`（`/compact`）、`updateConversation` | 创建与分叉强制锁定 `ownedBy: 'human'`（拒绝传 `ownedBy`）；所有操作均在入口及提交点复核目标会话属于 `'human'`（操作 `'helmx'` 会话一律 `409 ownership_conflict`）；刻意不开放 `deleteConversation` 与 `replaceFromEntryId` |
+| 提问交互 | `listAsks`、`answerAsk` | 严格限制 `ask.conversationId === conversationId`（跨会话报 `403 ask_conversation_mismatch`），支持 `expectedStateSeq` 乐观锁防并发覆盖 |
+| 生命周期隔离 | 启用授权 / 停用吊销 | 停用或重载后句柄立即失效（`409 plugin_context_expired`）；在途调用计入 `liveTasks` 硬阻断停用 |
+| 与 `ctx.host` 对比 | 非内置插件红线 | 后台自动化只能通过 `ctx.host.*Guarded` 操作 `'helmx'` 会话；非内置插件无法通过 `ctx.host` 新建/分叉/修改 `'human'` 会话、不能调 `deliverAgentReport` 或 `markConversationOwnership`，也不能通过 `ctx.host.invokeAction` 调用非幂等 `core:*` 动作（全部 `403` / `409`） |
 
-### 自举受管技能
+## 自举受管技能与配置 / 凭据管理
 
-动作目录指引适合简短要点；需要完整手册时用受管技能自举（内置与外部插件同一端口）：
+### `ensureSkill` 受管技能自举
 
-```text
-my-plugin/
-├── index.ts
-└── skill-assets/
-    ├── SKILL.md          # frontmatter: name / description / managedByPlugin: my-plugin
-    └── references/rollback.md
-```
+需要向模型提供完整领域 SOP（而不把长篇说明书塞进 `promptGuidelines`）时，在 `ctx.service.start()` 中调用 `ctx.host.skills.ensureSkill`：
 
 ```typescript
 ctx.service({
@@ -278,39 +565,120 @@ ctx.service({
   async start() {
     await ctx.host.skills.ensureSkill({
       id: 'deploy-guide',
-      skillMd: readFileSync(join(skillDir, 'SKILL.md'), 'utf-8'),
-      references: { 'rollback.md': readFileSync(join(skillDir, 'references/rollback.md'), 'utf-8') },
+      skillMd: '---\nname: deploy-guide\ndescription: 部署与回滚操作规程\nmanagedByPlugin: my-plugin\n---\n\n# 部署规程\n遇到故障先读取 references/rollback.md。\n',
+      references: {
+        'rollback.md': '# 回滚步骤\n...',
+      },
     });
   },
   async stop() {},
 });
 ```
 
-三个生效条件：`managedByPlugin` 必须是本插件 ID（宿主校验防冒名，受管技能常规写入接口 403）；随插件启停进出可用目录（停用不留幻影提示词）；受 `Profile.skills` 白名单过滤（限定目录的 Profile 需显式勾选才可见）。
+生效条件：frontmatter 中的 `managedByPlugin` 必须严格等于本插件 ID；受管技能会阻塞常规技能修改接口（`403`），随插件启用/停用自动进出 `<available_skills>`，并受 Profile 的 `skills` 白名单过滤。
 
-## 配置、数据与错误边界
+### 配置架构（`configSchema`）与机密管理（`secret: true` / `ctx.host.secrets`）
 
-- **配置**：`ctx.configSchema` 声明字段（`type: string/number/boolean` + `label` / `description` / `default`，`string` 字段支持 `format: 'model' | 'node' | 'profile'` 由宿主渲染标准选择控件——模型目录 / 计算节点 / Profile，渲染权永远在宿主，插件不自带表单组件；存储值仍是普通字符串 id）；`secret: true` 自动分离至 `credentials.json` `pluginSecrets.<pluginId>` 并入 SecretStash 脱敏。插件配置写入**仅走管理面**（Web 插件中心或 `helmx plugins config <id>`），`ctx.host` 不提供自写配置端口；插件运行期由用户命令或动作动态变更的状态（如聊天频道/会话级 Profile 绑定）应存入 `ctx.kv` / `ctx.doc`，以 `ctx.getConfig()` 作为静态默认兜底。
-- **契约自查（升级后对齐）**：升级 Helmx 后，外部插件应先运行 `helmx plugins types [dir]` 刷新 `.helmx/types/` 离线类型快照，再执行 `tsc --noEmit`（建议配合 `keyof LocalHostPort extends keyof HelmxHostApi` 静态断言）与 `helmx plugins doctor [dir]`，在上线前暴露宿主端口签名漂移，避免运行期惰性触发 `TypeError`。
-- **数据**：专属数据目录 `<dataDir>/plugins/<id>/`；`ctx.doc` / `ctx.sessionDoc` 与 `ctx.kv<T>(namespace)` 在 `state.sqlite` 按 `<id>` 严格隔离；单文档超 2 MiB 显式 `413 plugin_doc_too_large`，`ctx.kv` 按条目独立存储并自动 SecretStash 脱敏（单条上限 256 KiB，超限 `413 plugin_kv_too_large`），大体量内容落盘文件资产。
-- **错误边界**：所有外部输入（HTTP body、动作入参、事件载荷）在入口边界 Schema 校验，非法显式拒绝；能力不支持、节点离线（`409 node_offline`）、交接失败必须显式报错附诊断，绝不静默降级、绝不编造 fallback 数据；错误信封统一 `{ error: { code, message, details? } }`。加载/启用失败置 `status: failed` 附结构化 `error`（`stage: scan | load | define | enable`），不拖垮内核。
+- **`format` 标准选择器**：对 `type: 'string'` 字段声明 `format: 'model' | 'node' | 'profile'` 时，配置表单由宿主统一渲染模型目录、计算节点或 Profile 选择器（渲染权在宿主，底层存纯字符串 ID）。
+- **`secret: true` 自动分离**：声明 `secret: true` 的配置字段会自动落盘到 `credentials.json` 的 `pluginSecrets.<pluginId>`（权限 `0600`）并注册到 `SecretStash` 脱敏词典，绝不出现在 `PluginSummary.publicConfig`、`usePluginConfig()` 或 `PluginManifestProjection` 中。
+- **管理面只写与动态状态分离**：插件配置只能由管理员经 Web 插件中心或 `helmx plugins config <id> [--set key=val] [--unset key]` 写入，`ctx.host` 不提供自写配置接口；运行期由命令或动作产生的人机绑定（如聊天线程绑定、用户偏好）应写入 `ctx.kv` / `ctx.doc` / `ctx.sessionDoc`，并以 `ctx.getConfig()` 作为静态默认值兜底。
+- **运行期动态凭据**：若需在动作执行期动态保存或刷新 OAuth Token，使用 `ctx.host.secrets.get / set / delete / addRedaction`（绑定插件私有命名空间）。
+
+## 完整 DX 闭环：自检、发现、热重载、升级与预编译
+
+### 1. 静态自检：`helmx plugins doctor`（4 阶段流水线）
+
+```bash
+helmx plugins doctor ~/code/my-plugin --json   # 按绝对路径（在 Hub 主机上执行）
+helmx plugins doctor my-plugin                 # 按已注册插件 ID
+```
+
+`doctor` 按顺序真实执行四阶段校验（非近似语法扫描）：
+
+1. **`manifest`**：校验 `plugin.json` 或 `package.json#helmx`，确认 `main` 存在且未越根或符号链接逃逸。
+2. **`backend`**：注册临时 TS 钩子并用递增代数 `?helmxgen=N` 隔离导入入口，校验 `PluginDefinition` 结构。
+3. **`register`**：在临时目录启动沙盒 `PluginHostCore`（配备内存临时 `DoctorDocStore` / `DoctorSessionDocStore` / `DoctorKvStore` 与 `doctorBackend`），真实执行 `definePlugin` 并捕获 `screens` 与 `manifest`（`PluginManifestProjection`）；`doctorBackend` 仅放行结构性接口（`isClosing`、`redact`、`onEvent`、`emitEvent`、`withFileLock`、`listActiveSpawnExecutions`），顶层误调运行时 `ctx.host.*` 端口会如实失败（`501 unsupported`）。
+4. **`client`**：逐一编译所有声明的 `clientRoot` 模块（或验证 `prebuiltClientDir`）、核对具名 `export` 真实存在（杜绝运行期空白组件），并对 `clientRoot` 执行 5 条 UI/CSS 静态卫生扫描（`plugin_client_ui_hygiene_failed`）。
+
+### 2. 发现、启停、热重载与受管包
+
+```bash
+# 手工开发闭环（代码置于 ~/.helmx/installed-plugins/<dir>/）
+helmx plugins rescan            # 增量发现新目录（默认停用，不影响已注册插件）
+helmx plugins enable my-plugin  # 激活（校验依赖、编译前端、挂载 Provider、启动服务）
+helmx plugins reload my-plugin  # 热重载：liveTasks 预检 -> 完整 doctor -> 新代数切换（失败自动回滚）
+helmx plugins disable my-plugin # 停用（遇持久资源占用时可加 --force；遇在途任务不可强制）
+
+# 受管包安装与分发闭环（npm: / git: / HTTPS Git / Hub 本地路径）
+helmx plugins install ~/code/my-plugin --enable   # 首次拷贝并启用；同一规范本地目录重复 install 会原地热更新并保留 ctx.doc/ctx.kv
+helmx plugins update my-plugin                    # 拉取更新并按需重载（内容未变回报 changed: false）
+helmx plugins update --all                        # 顺序更新全部受管外部插件
+helmx plugins update my-plugin --source <newSrc>  # 保留数据换源升版
+helmx plugins remove my-plugin --yes              # 停用、删除目录、安装记录与持久化 doc/sessionDoc/kv
+
+# 只读契约、文档与产物自省
+helmx plugins manifest my-plugin
+helmx plugins doc my-plugin summary
+helmx plugins doc my-plugin session-state --current --watch
+```
+
+### 3. Helmx 升级后的契约对齐检查
+
+每次升级 Helmx 后，建议按以下顺序验证外部插件与宿主契约无漂移：
+
+```bash
+helmx plugins types ~/code/my-plugin
+cd ~/code/my-plugin && npx tsc --noEmit
+helmx plugins doctor ~/code/my-plugin --json
+```
+
+若外部插件自行封装了窄宿主端口接口，可在源码中加入编译期断言 `type _Check = keyof LocalHostPort extends keyof HelmxHostApi ? true : never`，配合 `helmx plugins types` 刷新即可在上线前暴露宿主签名变化。
+
+### 4. 预编译前端产物：`helmx plugins build`
+
+目标环境不希望在运行期执行 esbuild 编译或安装前端依赖时，可使用本地离线命令提前构建静态 `dist-client/`：
+
+```bash
+helmx plugins build ~/code/my-plugin
+helmx plugins build ~/code/my-plugin --out ./dist-client --module index.tsx
+```
+
+构建产物包含 `manifest.json`、带内容哈希的入口 `.mjs` + `.mjs.gz` 及分割异步 chunk（`.js` + `.js.gz`）。核心安全防护机制（`packages/cli/src/commands/plugins-build.ts`、`packages/plugin-build/src/prebuilt-client.ts`）：
+
+- **嵌套 `clientRoot` 安全校验**：允许输出目录严格嵌套在 `clientRoot` 内部（例如 `clientRoot: "."` 搭配默认的 `dist-client/`，构建器自动跳过输出目录不把它当作源码入口）；同时严格拒绝与 `pluginDir` 或 `clientRoot` 相等或包住它们的输出路径、符号链接输出目录及文件系统根目录，避免清空源码或 `plugin.json`。
+- **非产物目录保护（Non-artifact Guard）**：当目标输出目录已存在且非空时，原子替换前会校验目录内每一项都是合法预编译产物文件（`manifest.json` 或匹配哈希规则的 `.mjs(.gz)` / `.chunk.*.js(.gz)`）。一旦发现任意子目录或非产物文件，构建立即中止并报错（`invalid_plugin_definition`），绝不误删用户资产。
+- **生产加载不静默回退**：Hub 检测到 `clientDist` 或 `dist-client/` 后直接按预编译模式校验与服务；若预编译产物损坏或过期会显式拒绝，不会静默退回 `clientRoot` 编译。因此修改前端源码后请及时重新运行 `helmx plugins build`。
+
+## 常见故障排查速查
+
+| 错误码 / 现象 | 常见原因 | 排查与修复 |
+| :--- | :--- | :--- |
+| `plugin_manifest_missing` | 目录缺少 `plugin.json` 且 `package.json` 无 `helmx.main` | 补全 `plugin.json`（含 `id`、`main`）或 `package.json` `"helmx": { "main": "..." }` |
+| `doctor` 在 `register` 阶段报 `501 unsupported` | 在 `definePlugin(ctx)` 顶层直接调用了 `ctx.host.*` 运行时端口 | 将 `ctx.host.*` 调用移入 `action.handler`、`tool.execute`、`service.start` 或 `hook` 回调中 |
+| `invalid_client_export` / `client_compile_failed` | `clientRoot` 未设为 `./client`、`client/index.tsx` 缺少具名导出，或未在 `clientDependencies` 声明第三方包 | 检查 `plugin.json` 与 `index.ts` 的 `clientRoot`、导出名及 `clientDependencies` 列表 |
+| `plugin_client_ui_hygiene_failed` | 使用了 `<select>`、`<input type="search">`、Emoji、废弃类名（如 `.btn` / `.modal-*` / `.card`）或未包裹在 `@media (hover: hover)` 内的 `:hover` | 改用 `@helmx/ui` 原语、`HelmxIcon`，并将 `:hover` 放入 `@media (hover: hover)` |
+| `409 plugin_has_live_tasks` | 存在执行中的动作/工具/子代理、开放的 `openTunnel` / SSE 流式响应，或 `service.liveTasks()` 非空 | 等待在途任务结束或主动关闭流式连接后再停用/重载（不可 `--force`） |
+| `409 plugin_in_use` | 存在活跃依赖插件、持久 Cron/Webhook 规则或 Profile/会话模型引用 | 先停用占用资源或依赖方，或使用 `helmx plugins disable <id> --force` |
+| `409 ownership_conflict` / `403 forbidden` | 外部插件试图通过 `ctx.host` 修改 `'human'` 会话或通过 `invokeAction` 调用非幂等 `core:*` 动作 | 自动化业务限定操作 `'helmx'` 会话；人类终端交互迁移至 `ctx.humanChannel(spec)` |
+| `413 plugin_doc_too_large` / `plugin_kv_too_large` | 单文档超过 2 MiB 或单条 KV 超过 256 KiB | 拆分大状态为 `ctx.kv` 分条存储或 `ctx.sessionDoc`，二进制与大文本写入产物/文件资产 |
+| `outDir already exists and contains non-prebuilt entry` | `helmx plugins build` 目标目录内混入了非构建产物的自定义文件或子目录 | 清理或更换 `--out` 指向干净输出目录，避免覆盖自有文件 |
+| `409 plugin_package_already_installed` | 从不同来源路径安装了已存在 ID 的插件 | 原路径热更新请使用同一规范本地路径；切换来源请用 `helmx plugins update <id> --source <src>` |
 
 ## 源码与测试入口
 
 | 内容 | 位置 |
 | :--- | :--- |
-| 外部加载器与入口探测 | `packages/kernel/src/plugins/external-loader.ts`、`scan-visitor.ts` |
-| 清单解析（plugin.json / package.json helmx 字段） | `packages/kernel/src/plugins/plugin-manifest.ts` |
-| doctor 四阶段 | `packages/kernel/src/plugins/plugin-doctor.ts` |
-| 受管包安装 | `packages/kernel/src/plugins/package-manager.ts`、`package-store.ts` |
-| client 编译实现 | `packages/plugin-build/` |
-| 共享 UI 设计系统 | `packages/ui/` |
-| 共享插件运行时 SDK | `packages/plugin-client/` |
-| CLI 脚手架模板 | `packages/cli/src/commands/scaffold-templates.ts` |
-| 测试 | `packages/kernel/test/plugins.test.ts` 与 `plugin-*.test.ts`（生命周期、依赖、doctor、受管包）、`packages/cli/test/`（init/doctor/reload 命令）、`packages/plugin-build/test/`、`packages/ui/test/`、`packages/plugin-client/test/` |
+| 脚手架模板与 CLI 命令 | `packages/cli/src/commands/scaffold-templates.ts`、`plugins*.ts` |
+| 外部加载、清单解析、doctor、TS 钩子、KV 与渠道 | `packages/kernel/src/plugins/` |
+| 内置插件自包含开发技能（`plugin-dev`） | `packages/kernel/src/runtime/core-skills/plugin-dev.ts`、`ui-hig.ts` |
+| 前端编译、CSS 作用域隔离、预编译与包管理 | `packages/plugin-build/src/` |
+| 共享设计系统与插件运行时 SDK | `packages/ui/src/`、`packages/plugin-client/src/` |
+| 相关测试 | `packages/kernel/test/plugins.test.ts`、`plugin-*.test.ts`；`packages/cli/test/`；`packages/plugin-build/test/`；`packages/ui/test/`；`packages/plugin-client/test/` |
 
 ## 相关文档
 
-- [插件系统设计与契约](overview.md)：`definePlugin(ctx)` 能力面、五端映射与停用预检
-- [生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)：4 个 Hook 与 10 个 UI surface
-- [Web 前端设计系统](../conventions/web-frontend.md)：视图形态、字号与零 Emoji 铁律
+- [插件系统设计与契约](overview.md)：16 个内置插件分组总览、`definePlugin(ctx)` 全契约、8 大 `ctx.host` 切片与两段式停用守卫
+- [生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)：4 个后端 Hook 与 10 个前端 extension surface
+- [Web 前端设计系统](../conventions/web-frontend.md)：Quiet Surface 设计体系、视图形态与组件规范
+- [Web 导航与状态管理](../conventions/web-navigation.md)：Hash 路由、待命页与 `DetailDrawer` 导航约定
+- [CLI 参考手册](../cli/reference.md)：`helmx plugins *` 与动态插件命令详解

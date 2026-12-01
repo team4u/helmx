@@ -1,48 +1,85 @@
-# Helmx 文档
+# Helmx 文档中心
 
-第一次使用 Helmx，从 [安装并发出第一条消息](getting-started/index.md) 开始。已经在用，可以按手头的任务找对应的页面。
+Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，建议按「快速上手」完成本机启动并发出第一条消息；日常高频用法见「使用指南」；查具体功能契约或开发扩展插件，按下方四层目录进入对应手册。
 
-## 使用 Helmx
+## 1. 快速上手
 
-| 要做的事 | 文档 |
+| 文档 | 适合场景 |
 | --- | --- |
-| 安装 Hub、添加模型、连接节点或用 Docker 部署 | [安装与配置](getting-started/installation.md) |
-| 让几个助手一起改代码、互相审查 | [Swarm 实战与编排选型](getting-started/orchestration-guide.md) |
-| 用 JavaScript 跑一次并行任务 | [第一个工作流](getting-started/first-workflow.md) |
-| 查命令和参数 | [CLI 命令参考](cli/reference.md) |
-| 用一个搜索框找会话、页面、命令和插件资源（⌘K / Ctrl+K） | [导航与深链约定](conventions/web-navigation.md) · [`helmx omnibox search`](cli/reference.md) |
-| 让助手先只读调研、出计划，批准后再动手 | [计划模式](plugins/plan.md) |
+| [安装并发出第一条消息](getting-started/index.md) | 5 分钟启动 Hub、配置默认模型并在项目目录开始首次对话 |
+| [安装、节点接入与运维配置](getting-started/installation.md) | npm / Docker / 源码部署、系统服务（`linger` 与就绪检查）、静默升级与远端节点接入 |
+| [Swarm 实战与编排选型](getting-started/orchestration-guide.md) | 用 `/skill:swarm` 组织多助手分工、worktree 隔离与互审，及各类编排方式对比 |
+| [第一个 JavaScript 工作流](getting-started/first-workflow.md) | 编写、运行并行翻译示例并从失败断点续跑 |
 
-## 工作流参考
+## 2. 使用指南
 
-- [JavaScript 编排 API](workflows/dsl-guide.md)
-- [Git Worktree、测试门禁与清理](workflows/worktree-and-gate.md)
-- [运行记录、断点续跑与重启恢复](workflows/journaling-recovery.md)
+面向终端用户的场景化实战指南：
 
-## 插件手册
-
-| 插件 | 用途 |
+| 指南 | 覆盖内容 |
 | --- | --- |
-| [Swarm](plugins/swarm.md) | 派工、交接、审查和结单 |
-| [Workflow](plugins/workflow.md) | 子代理和脚本运行 |
-| [受管工作树](plugins/worktree.md) | 分配隔离工作树、登记租约和安全清理 |
-| [改动检视](plugins/changes.md) | 在工作台原地查看工作区或工作树的 Git 差异，全程只读 |
-| [角色点名](plugins/mentions.md) | 跨角色 `@` 点名补全与 `<available_profiles>` 协作目录 |
-| [长期记忆](plugins/memory.md) | 按 Profile 保存偏好和约定 |
-| [Cron 与 Webhook](plugins/triggers.md) | 定时投递与接收外部事件 |
-| [Magpie](plugins/magpie.md) | 网关模型目录、配额和路由 |
-| [JSON 卡片](plugins/json-render.md) | 在聊天里展示表格、表单和操作按钮 |
-| [Mermaid](plugins/mermaid.md) | 在聊天里渲染图表 |
-| [Token 速率](plugins/token-speed.md) | 查看生成速度和首字延迟估算 |
-| [模型档位](plugins/tiers.md) | 维护 `tier/<id>` 语义档位映射与多套自定义模板 |
-| [会话标题](plugins/title.md) | 首轮静默自动命名与 `/title` 按需整理 |
-| [计划模式](plugins/plan.md) | 只读调研、澄清问答、计划草拟、`AskDoc` 审批归档与交接执行 |
-| [步骤清单](plugins/steps.md) | 输入框上方的实时步骤清单，做完自动收起 |
-| [端口映射](plugins/port-forward.md) | 把 Hub 端口持久转发到计算节点上的服务 |
+| [日常对话与工作台体验](guides/daily-conversation.md) | 插话与排队、队列撤回与编辑重发、分叉、失败原地续跑、`ask_user`、大纲、图片/图表灯箱、目录浏览、`Mod+K` 与快捷键 |
+| [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制与工作目录护栏、跨节点技能发现、`@` 点名协作、`MEMORY.md` 与每日 Dream 整理 |
+| [聊天渠道、卡片与微应用](guides/channels-and-apps.md) | 微信/飞书/Telegram/Discord 等人类交互渠道（`ctx.humanChannel`）、` ```ui ` 交互卡片、Mermaid 与 `plugin-dev` 微应用 |
+| [跨机器节点、端口映射与运维](guides/remote-nodes-and-ops.md) | `@helmx/node` 无 SSH 接入、持久/临时端口转发、节点自动升级与重试、Hub 后台备包切换与离线变更日志 |
 
-## 开发 Helmx 和插件
+## 3. 内置插件手册
 
-- [架构总览](architecture/overview.md) · [EnvFabric 节点执行](architecture/envfabric.md) · [持久会话与审批](architecture/pi-durable.md) · [AskDoc 文本通道接入](architecture/ask-doc-channels.md)
-- [插件契约](plugins/overview.md) · [插件开发教程](plugins/plugin-development.md) · [后端 Hook 和前端扩展点](architecture/extension-points.md)
-- [前端组件和样式约定](conventions/web-frontend.md) · [导航和分屏约定](conventions/web-navigation.md)
-- [仓库开发约定](../AGENTS.md) · [发布流程](releasing.md) · [历史设计归档](archive/README.md)
+Helmx 默认启用 16 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
+
+### 协同与编排（6 个）
+
+| 插件 | 文档 | 定位 |
+| --- | --- | --- |
+| `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档与可选新上下文/执行模型交接 |
+| `builtin:swarm` | [Swarm 对等协同](plugins/swarm.md) | 会话内按需建组、共享 `#seq` 看板交接、事件驱动唤醒与工作树隔离协同 |
+| `builtin:workflow` | [工作流与子代理](plugins/workflow.md) | `subagent` / `SubagentWorkflow`、`workflow_steer`、运行账本与故障恢复 |
+| `builtin:worktree` | [受管工作树](plugins/worktree.md) | 按仓库加锁分配隔离 Git worktree、租约跟踪与六步安全清理 |
+| `builtin:changes` | [改动检视](plugins/changes.md) | 工作台只读「改动」面板与分屏 diff 检视（支持主工作区与受管工作树切换） |
+| `builtin:steps` | [步骤清单](plugins/steps.md) | 输入框上方实时步骤清单，全部完成后自动收起，含失败项则保留 |
+
+### 智能体与模型（6 个）
+
+| 插件 | 文档 | 定位 |
+| --- | --- | --- |
+| `builtin:mentions` | [角色点名](plugins/mentions.md) | 跨角色 `@` 补全与协作目录注入 |
+| `builtin:memory` | [长期记忆](plugins/memory.md) | 每 Profile 独立的 `MEMORY.md`、`update_memory` 工具与每日 Dream 自动整理 |
+| `builtin:tiers` | [模型档位](plugins/tiers.md) | `tier/<id>` 语义模型档位、可复用模板、符号继承与「会话 / 临时」作用域配合 |
+| `builtin:magpie` | [Magpie 网关](plugins/magpie.md) | Magpie 模型目录同步、配额状态展示与供应商详情页网关设置 |
+| `builtin:title` | [会话标题](plugins/title.md) | 首轮对话后静默自动命名与 `/title` 按需重命名 |
+| `builtin:token-speed` | [Token 速率](plugins/token-speed.md) | 基于模型原始流计量的实时解码速率与首字延迟显示（失败或中止回合自动清零） |
+
+### 卡片渲染、自动化与运维（4 个）
+
+| 插件 | 文档 | 定位 |
+| --- | --- | --- |
+| `builtin:json-render` | [JSON 卡片渲染](plugins/json-render.md) | 对话内 ` ```ui ` 声明式安全交互卡片（21 种原语）与 `generative-ui` 受管技能 |
+| `builtin:mermaid` | [Mermaid 图表](plugins/mermaid.md) | 对话内流程图、时序图等矢量渲染与全屏缩放灯箱预览 |
+| `builtin:triggers` | [Cron 与 Webhook](plugins/triggers.md) | 定时调度与防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`），支持隔离与专属会话 |
+| `builtin:port-forward` | [端口映射](plugins/port-forward.md) | Hub 到计算节点的持久化 TCP 端口转发规则与 `port-forward` 受管技能 |
+
+### 插件系统与开发指南
+
+- [插件系统总览与契约](plugins/overview.md)：16 个内置插件全景、`definePlugin(ctx)` 五端动作映射、`ctx.host` 权限域与双阶段停用防护。
+- [插件与微应用开发实战](plugins/plugin-development.md)：使用 `plugin-dev` 自包含技能与 `helmx plugins init` 构建插件、微应用及 `ctx.humanChannel` 外部聊天渠道。
+
+## 4. 工作流、CLI 与架构开发
+
+### 工作流与命令参考
+
+- [JavaScript 编排 API](workflows/dsl-guide.md)：确定性沙盒、`agent` / `goal` / `parallel` / `workflow` 原语与编排示例（[cross-review.js](workflows/examples/cross-review.js) · [module-dev.js](workflows/examples/module-dev.js) · [arch-master.js](workflows/examples/arch-master.js)）。
+- [Git Worktree、测试门禁与清理](workflows/worktree-and-gate.md)：隔离工作树分配、`gate` 命令门禁、合入顺序与安全清理条件。
+- [运行记录、断点续跑与重启恢复](workflows/journaling-recovery.md)：调用流水前缀复用、非幂等动作重放边界与 Hub 重启无感恢复。
+- [CLI 命令参考](cli/reference.md)：`helmx` 与 `helmx-node` 全量命令、参数及 `--json` / `--current` 约定。
+
+### 架构与工程规范
+
+- [微内核架构总览](architecture/overview.md)：单向包依赖、机制与策略分离及进程边界。
+- [EnvFabric 跨节点执行](architecture/envfabric.md)：出站连接、命令执行、节点自动升级策略与 TCP 隧道。
+- [持久会话状态机与安全边界](architecture/pi-durable.md)：会话归属权红线（`human` / `helmx`）、CAS 乐观锁、`SecretStash` 机密隔离与审批流程。
+- [生命周期 Hook 与全界面扩展点](architecture/extension-points.md)：后端 4 个 Hook 与前端 `ctx.ui` 10 种扩展点（含 8 个宿主插槽）。
+- [AskDoc 文本通道接入](architecture/ask-doc-channels.md)：文本通道如何通过结构化问答推进审批流。
+- [Web 前端组件与样式约定](conventions/web-frontend.md) · [Web 导航与分屏约定](conventions/web-navigation.md)：设计系统、零 Emoji、Hash 唯一路由与分屏规则。
+
+### 仓库协作、发布与归档
+
+- [仓库开发约定](../AGENTS.md) · [发布流程与三制品流水线](releasing.md) · [历史资料归档索引](archive/README.md)

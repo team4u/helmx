@@ -1,102 +1,106 @@
-# Web 导航与 URL Hash 开发约定
+# Web 导航与状态路由规范
 
-本文是 Web 端位置管理的可执行贡献指南：新增或修改会话入口、插件 Screen、分屏、工作台页签、管理弹窗或产物预览前先阅读本文；排查刷新后位置丢失、深链失效、浏览器前进/后退异常或弹窗选中项不同步时也应阅读。设计系统与视图形态约定见[Web 前端设计系统](web-frontend.md)。
+> **读者、解决的问题与核心速览**
+> - **适用读者**：Web 前端开发者、状态管理维护者与开发独立 Screen 或 Drawer 面板的插件作者。
+> - **解决的问题**：保证地址栏 Hash、浏览历史栈、双栏分屏、右侧工作台抽屉与深链弹窗之间始终单源同步，防止新建草稿产生脏会话、前后退错乱或抽屉在不同视图间串台。
+> - **核心速览**：
+>   - **唯一 Hash 真相源**：所有导航态收口于 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 与 Store；禁止平行路由或直调 `window.history.*`。
+>   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主屏与分屏参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
+>   - **宽屏停靠三条件与会话记忆**：仅在 `>= 1280px`、无分屏且主视图为 `conversation | agent | overview` 时以非模态停靠 `DrawerStackShell`，并按会话粒度记忆面板栈。
 
-## 当前状态与可恢复状态的边界
+---
 
-全站位置由唯一模型管理，可定位界面必须支持复制链接直达、刷新恢复与浏览器前进/后退。不是所有组件状态都要进 URL：输入草稿、未保存表单、展开/悬停状态、全局搜索面板（Omnibox）与短暂落地聚焦高亮（`searchFocusAnchor` / 消息高亮）不属于位置；**密钥、令牌及表单内容严禁写入 URL**。
+## 1. 唯一 Hash 路由真源
 
-## 唯一导航机制
+Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、归一化、序列化与历史操作集中在 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts)、[HelmxStoreProvider.tsx](../../packages/web/src/lib/HelmxStoreProvider.tsx) 与 `nav-actions.ts`：
 
-组件不得另建平行实现，三个层次各司其职：
+- 任意页面跳转、分屏切换、抽屉推入或关闭弹窗均必须通过 Store 导航动作完成，**严禁在组件内直接调用 `window.history.pushState` / `replaceState` 或维护第二套本地路由状态**；
+- 缺省根入口或不可识别的非法 Hash 统一回落到 **`#/settings/profiles`**，保证冷启动与刷新还原具备完全确定性。
 
-| 层次 | 位置 | 职责 |
+---
+
+## 2. 分层 URL Hash 模型与查询参数隔离
+
+### 2.1 主视图路由树（`primaryTarget`）
+
+| Hash 路径形态 | 目标视图说明 | 支持的专用路径段 / 查询参数 |
 | :--- | :--- | :--- |
-| 位置类型 | `packages/web/src/lib/types.ts` | `ResolvedTarget` / `ActiveModal` / `SidebarSpace`（含 `spaceForTarget` 推导） |
-| Hash 契约 | `packages/web/src/lib/url-hash-model.ts` | 唯一编解码真源（零 React/DOM 依赖的纯函数） |
-| 浏览器同步 | `packages/web/src/lib/HelmxStoreProvider.tsx` | 唯一写回路径与历史策略 |
+| `#/c/<id>` | 已落库会话时间线 | 数字会话 ID |
+| `#/a/<profileId>` | Agent 新建待命页 | `?node=<nodeId>&cwd=<dir>`（草稿执行环境绑定） |
+| `#/overview` | 多智能体任务总览 | `sp.*` 筛选条件参数 |
+| `#/settings/profiles[/<profileId>]` | Profile 管理中心（默认根路由） | 可选当前选中 Profile |
+| `#/settings/models[/<providerId>\|/defaults\|/<providerId>/defaults]` | 模型管理中心 | **`defaults`** 为保留路径段，表示全局默认配置页签 |
+| `#/settings/skills[/<skillId>]` | 技能中心 | **`?node=<nodeId>`**（仅节点作用域；缺省表示未指定特定远端节点） |
+| `#/settings/nodes[/<nodeId>]` | 节点管理中心 | 可选当前选中节点 |
+| `#/settings/plugins[/<pluginId>\|/core[/<coreOwner>[/<coreAction>]]]` | 插件与核心能力中心 | **`core`** 为保留路径段，指向微内核核心能力视图 |
+| `#/views/<pluginId>/<screenId>` | 插件全屏页面 | `sp.*` 页面自有查询参数 |
 
-组件统一调用 `store.openTarget / closeSplit / setScreenParams / openConversationDrawer / openWorkbenchDrawer / popDrawer / truncateDrawerStack / closeAllDrawers / setWorkbenchOpen / setWorkbenchTab / openSpace / setActiveModal` 导航。不得另建平行路由、直接操作 `history.*`，或用组件本地状态管理已有全局位置。
+### 2.2 顶层多视图参数与 `sp.*` / `ssp.*` 命名空间隔离
 
-### 层级化路径树
+1. **分屏（`split=`）与抽屉（`drawer=` / `drawerStack`）**：支持在主视图右侧并排展示另一个 `splitTarget`，序列化在同一 Hash 顶层；
+2. **`sp.<k>=<v>` 与 `ssp.<k>=<v>` 严格隔离**：
+   - `sp.*` 仅绑定到**主视图（`primaryTarget`）**的 `screen` 或 `overview`；
+   - `ssp.*` 仅绑定到**分屏视图（`splitTarget`）**的 `screen` 或 `overview`；
+   - 即使左右分屏同时打开同一个插件页面 `#/views/<pluginId>/<screenId>`，两者查询状态也互不覆盖、各自保真。
 
-| Hash | 目标 |
-| :--- | :--- |
-| `#/c/<id>` | 会话 |
-| `#/a/<profileId>` | 智能体待命页 |
-| `#/overview` | 会话总览（对话空间的一级全量看板与治理大盘：分层态势分组舞台、已归档治理 `sp.bucket=archived`、卡片/后代芯片直进主屏、菜单抽屉速览与右分屏、顶栏新话题；筛选与分组状态经 `sp.*` 路由参数持久化） |
-| `#/views/<pluginId>/<screenId>` | 插件全屏视图 |
-| `#/settings/profiles[/<profileId>]` | 角色中心 |
-| `#/settings/models[/<providerId> \| /defaults \| /<providerId>/defaults]` | 模型中心（`defaults` 保留段 = 全局默认 Tab） |
-| `#/settings/skills[/<skillId>]` | 技能中心（可携带顶层 `node=<nodeId>` 参数，选中在线计算节点；无参数即 Hub 全局目录，见下文「技能中心的节点参数」） |
-| `#/settings/nodes[/<nodeId>]` | 节点中心 |
-| `#/settings/plugins[/<pluginId> \| /core[/<coreOwner>[/<coreAction>]]]` | 插件中心（`core` 保留段 = 内核能力透视 Tab，支持只读抽屉深链与技能双向导航） |
+### 2.3 三类弹窗在路由中的职责划分
 
-侧栏空间（`conversations | views | settings`）由主屏目标唯一推导，不是独立 URL/Store 状态（`#/overview` 归属 `conversations` 空间，侧栏顶栏不设常驻总览按钮，按需由对话工作集底部的「查看全部」「已归档会话 `sp.bucket=archived`」「搜索查看匹配」或全局搜索面板 Omnibox 进入；全局会话态势收敛为无数字染色状态圆点 `.attention-status-dot`，在跨空间浏览或桌面侧栏折叠时挂于 Activity Rail 对话空间图标、移动端挂于左上角汉堡按钮，明细计数由 Tooltip / `aria-label` 承载）：Rail 点击经 `store.openSpace` 导航到该空间最近记忆的主屏目标（无记忆取空间缺省），经 push 入栈；已在当前空间 no-op 不产生历史项；记忆指向已失效目标时安全清理并回退缺省，绝不伪造不存在目标。浏览器前进/后退（hashchange/popstate）以 URL 为唯一事实来源。路径段内斜杠必须编码、冒号保留可读；非法段（含全部旧路径形态）静默回退默认主屏 `#/settings/profiles`。**首页落地**：空 Hash 进入不是导航意图——认证与资产就绪后主屏统一以 replace 落到对话空间缺省目标（存在未归档人类根会话时落到最新根会话所属角色的待命页 `#/a/<profileId>`，无会话时落到首个可用角色待命页，无可用角色时保持解析缺省 `#/settings/profiles`），不入历史栈。
+为防止短期浮层污染浏览器历史栈，弹窗按可分享性明确分级（完整视觉规格见 [web-frontend.md](./web-frontend.md)）：
 
-### 智能体待命目标与「首次发送才落库」
+| 分类 | 具体组件 | 是否写入 Hash | 关闭与回退行为 |
+| :--- | :--- | :--- | :--- |
+| **可分享深链弹窗** | `ArtifactPreviewModal` (`modal=artifact`)、`WorkspaceFilePreviewModal` (`modal=file`) | **写入 Hash**（携带 `id`/`conv`/`path`/`line`） | 推入历史记录；关闭或浏览器后退时对称关闭弹窗并回到原页面。 |
+| **瞬态 `ActiveModal`** | `OmniboxModal` (`command-palette`)、`ShortcutsModal` (`shortcuts`)、`HubChangelogModal` (`hub-changelog`) | 不写入 Hash | 由顶层 `ActiveModal` 管理；刷新不保留，`Esc` 关闭。 |
+| **组件局部 `<ModalDialog>`** | `DirectoryPickerModal`、`ImageLightboxModal` | 不写入 Hash | 归属所属业务组件内部开关状态，不进入导航路由树。 |
 
-- `{ kind: 'agent'; profileId; nodeId?; cwd? }` 表达待命页：智能体是稳定会话入口，删除会话不等于离开智能体；
-- 草稿环境用顶层查询参数 `node=<nodeId>&cwd=<cwd>` 序列化；分屏目标的环境编码在 `split` 值内部（`split=a/<id>?node=…&cwd=…`），两套命名空间互不串扰；
-- **新建对话进待命页、首次发送才落库**：待命草稿不预创建会话；发送时按草稿环境创建真实会话并迁移（`replace` 不污染后退栈）。
+---
 
-### 技能中心的节点参数
+## 3. 新建对话待命态（Agent Standby）与首发落库
 
-- `{ kind: 'skills'; skillId?; nodeId? }` 表达技能中心目标：`skillId` 是详情抽屉选中项，`nodeId` 是当前选中的计算节点（来自在线节点列表，不携带会话或 `cwd`）；
-- 节点选择经顶层 `node` 查询参数序列化（如 `#/settings/skills/git-commit?node=code2`，空值与 `'local'` 归一回无参 Hub 形态）；分屏内技能中心的节点参数编码在 `split` 值内部，两套命名空间互不串扰；
-- 无 `node` 参数即 Hub 全局目录（消费 `GET /api/skills`）；携带节点时经内核技能作用域端点 `GET /api/skills/scoped/catalog` 与 `GET /api/skills/:id?nodeId=...`（对应 `core:skills.catalog` / `core:skills.read`）拉取该节点的 Hub + 节点机器级合并目录与节点技能内容（同名 Hub 版本优先、节点来源只读、离线/未注册显式报错）；
-- 所选节点属于位置的一部分：深链直达、刷新与浏览器前进/后退都可恢复当前节点与选中详情；目标相等比较包含 `nodeId`，切换节点 `push` 入历史栈以便后退返回上一节点，关闭详情抽屉保留节点参数。
+```mermaid
+flowchart LR
+  Start["发起新对话 (Mod+Shift+O / 点击 Profile)"]
+  Standby["进入待命视图 (#/a/<profileId>?node=&cwd=)"]
+  DraftEdit["本地调整草稿模型 / 目录 / 插件插槽状态 (未落库)"]
+  FirstSend["发送首条有效消息"]
+  Commit["原子创建会话并 replace 至 #/c/<id>"]
 
-### 历史策略红线
+  Start --> Standby --> DraftEdit --> FirstSend --> Commit
+```
 
-- push：切换主屏/分屏、五大中心与插件屏从列表打开详情/新建抽屉（含分屏与 `.../new`）、抽屉栈打开与加深压栈（`drawer=wb/...` / `drawer=c/<id>`）、持久弹窗、Rail 空间切换；
-- replace（及对称出栈）：抽屉栈退层（`<- 返回` / `Esc` / 面包屑截断 / 关闭整栈）、同一抽屉/弹窗内切换子项、关闭详情/新建抽屉（当回到刚才 `pushState` 前的同一列表 Hash 时，由 `HelmxStoreProvider` 对称执行 `history.back()` 消费该栈帧，避免多次开关后出现必须连点/连划多次返回才离开的重复历史帧；深链直入无前驱帧时仍安全 `replaceState`）、工作台内切 Tab、同一 screen / overview 目标仅改参数（含总览筛选与搜索）、待命目标改草稿环境或待命页内切换角色、删除回退与草稿→真实会话迁移；
-- 插件屏内的 `DetailDrawer` 统一复用 `@helmx/plugin-client` 的 `useScreenDrawer` 控制器（无需手工拼 `setParams(..., { push: true })` 与悬空深链判空），由其统一保障开关历史策略。
-- `replace` 只替换当前历史项，不能也不宣称清空整个历史栈；历史策略统一维护在 `shouldPushLocationHistory`，调用方可经 `openTarget({ history })` 覆写下一拍；
-- 访问已删除会话的深链显式提示不存在，不得路由循环或静默跳转；
-- **抽屉栈与顶层模态正交**：右侧抽屉栈通过重复查询参数 `drawer=wb/<tab>`、`drawer=wb@<convId>/<tab>`、`drawer=c/<id>` 按底到顶序列化（同帧去重截断、上限 5 层），与顶层居中预览模态（`modal=artifact` / `modal=file`）完全正交、互不覆盖；
-- **宽屏非模态停靠与窄屏叠加退化**：在非分屏（`splitTarget === null`）、主屏为可停靠视图（`conversation` / `agent` / `overview`）且桌面视口宽于 `1280px` 时，`DrawerStackShell` 直接在 `.helmx-shell` 内作为 flex 兄弟流内停靠（`modal={false}`、无遮罩、`46px` 顶栏高度与主栏对齐）：工作台栈顶按 `--helmx-drawer-narrow-width` 固定侧栏列宽，子会话/子代理栈顶以 `flex: 1 1 0%` 与 `.helmx-main-stage` 实现与 Split View 一致的 50/50 均分分屏；不足 `1280px`、处于分屏或位于设置/插件屏（`models` / `profiles` / `nodes` / `skills` / `plugins` / `screen`）时自动退回挂载在 `document.body` 顶层的带遮罩叠加模态抽屉，确保 `DetailDrawer` 与子会话抽屉互不遮挡；
-- **主屏导航抽屉栈收起与宽屏停靠记忆**：在宽屏非分屏停靠态（`>= 1280px` 且 `splitTarget === null`）下，非 split 的 `openTarget` 按会话独立记忆停靠的 `drawerStack`（有界 LRU；显式关闭、会话删除或登出时清空）：切离会话 A 时保存 A 的停靠抽屉栈，切入会话 B 时按 B 自己的记忆恢复（无记忆则为空 `[]`），再切回 A（含经 `openSpace('conversations')` 返回）自动恢复 A 的工作台与已下钻子会话多屏；切往非会话目标（`overview` / `agent` / `settings` / `screen`），或在窄屏（`< 1280px`）/ 分屏（`splitTarget !== null`）下推进主屏目标时仍清空 `drawerStack` 为 `[]`，避免模态抽屉遮挡新主屏；分屏导航（`{ split: true }`）不改变 `drawerStack`；深链恢复（`applyExternalLocation`）仍以 URL 为唯一事实来源。
+- **不预创建空会话**：打开新建入口仅导航至 `#/a/<profileId>` 渲染 [AgentStandbyPane.tsx](../../packages/web/src/conversation/AgentStandbyPane.tsx)，此时数据库中不存在空白会话；只有发送第一条消息（或带附件提交）时才一次性落库。
+- **浏览历史无缝衔接**：首发落库后使用 **`replace`**（而非 `push`）原地切换为 `#/c/<id>`，保证用户点击浏览器"后退"时不会回到已失去上下文意义的待命空白页。
+- **与已落库会话能力对齐**：待命页完整挂载插件斜杠命令、快捷键触发、`COMPOSER_STATUS_SLOT`、`COMPOSER_TOOLBAR_SLOT` 与 `COMPOSER_MENU_SLOT`，支持通过 `DirectoryPickerModal` 选择远端节点工作目录并在首发瞬间同步生效。
 
-## 目标路由参数（Screen 与总览共用 `sp.*` / `ssp.*` 机制）
+---
 
-目标可携带字符串参数（`ResolvedTarget.params`），当前承载方为插件 `screen` 目标与宿主 `overview` 目标（总览筛选与分组状态），三类入口：
+## 4. 历史栈策略（Push vs Replace）与对称返回
 
-1. 声明式目标字符串 `screen:<pluginId>/<screenId>?k1=v1` 或 `overview` / `overview?k1=v1`（由 `resolveTargetString` 统一解析，供 `sidebarItem.target` / `command.target` / Omnibox `helmx.search` 命中 / `helmx:open` / `ctx.openScreen` 复用）；
-2. 地址栏命名空间参数：主屏 `sp.<k>=<v>`，分屏 `ssp.<k>=<v>`——两套命名空间互不冲突，同一 screen 双开时参数各自独立；
-3. 组件内 `setParams(patch, { push? })`——经 `store.setScreenParams` 消费，值为 `undefined` 时删除键。
+| 导航动作 | 历史栈策略 | 设计原因 |
+| :--- | :--- | :--- |
+| 切换主目标（不同会话、不同设置中心、插件 `#/views/...` 页面） | **`push`** | 构成清晰的用户路径，支持自然前进后退。 |
+| 打开/切换可分享深链弹窗（`modal=artifact` / `modal=file`）或分屏 | **`push`** | 保障浏览深链后后退能精确返回关闭前视角。 |
+| 更新同页面筛选参数（`sp.*` / `ssp.*`）、更新草稿环境 | **`replace`** | 避免微调筛选或目录选择把历史栈填满无意义步骤。 |
+| 待命页首发落库切入 `#/c/<id>`、非法 Hash 纠正 | **`replace`** | 消除无效中间态与死链回退。 |
 
-约束：参数键非空且匹配 `^[A-Za-z0-9._-]+$`；`__proto__` / `constructor` / `prototype` 等原型键一律拒绝；声明式目标字符串严格解析（非法编码、空键值、重复键判整体无效），地址栏不合法 `sp.*` / `ssp.*` 项静默丢弃；参数按字典序稳定序列化；主屏切回会话或关闭分屏时对应命名空间参数随之丢弃；同一 screen / overview 目标仅参数变化默认 `replace`（避免筛选器每次按键污染后退栈），显式 `{ push: true }` 才入栈。总览 `overview` 目标的参数键（`bucket` / `profile` / `node` / `source` / `q` / `group`）由宿主总览视图自持并做值级校验自愈（非法枚举值与未知键以 replace 修正为规范形态）；组件统一经 `store.setScreenParams` 写入（主屏 `sp.`、分屏 `ssp.`），不另建平行路由。
+---
 
-## 新增界面的接入方式
+## 5. 宽屏非模态停靠抽屉与会话记忆
 
-- 新增会话、插件 Screen 或工作台面板：复用现有目标 ID，无需新增路由分支或插件 ID 特判；
-- 新增顶层弹窗类型：同步补齐 `ActiveModal`、Hash 编解码（`modal=<kind>` + `id=<选中项>` 形态）、宿主渲染与测试；
-- 插件内部子页面不自动恢复；需要独立深链先明确位置契约，不自行拼接 Hash。`sp.*` / `ssp.*` 由宿主统一编解码与恢复，不受此限制。
+[App.tsx](../../packages/web/src/App.tsx) 与 `nav-actions.ts` 对右侧工作台抽屉（[DrawerStackShell.tsx](../../packages/web/src/conversation/DrawerStackShell.tsx)）执行严格的上下文守门与记忆机制：
 
-## 弹窗选中项双向同步
+1. **停靠准入三条件（`isDrawerDocked`）**：只有当以下三项同时满足时，抽屉才以非模态内联停靠形态（`modal={false}`）展开在主区域右侧：
+   - 视口宽度满足宽屏标准 **`>= 1280px`**（`isWideDesktopViewport()`）；
+   - 当前未开启分屏（**`splitTarget === null`**）；
+   - 当前主视图满足 `isDockablePrimaryTarget`，即属于 **`conversation` | `agent` | `overview`** 三类之一。
+2. **不满足时的降级与收敛**：一旦开启双栏分屏或缩窄窗口，非模态停靠自动转为覆盖模态抽屉（`modal={true}`）；当切入 `settings` 或 `screen` 等独立管理视图时，不以停靠形态抢占主操作面。
+3. **按会话粒度记忆 `drawerStack`**：在宽屏单栏工作流中，导航控制器按每个 `conversationId` 单独记忆最后打开的 `drawerStack`，在多个会话之间来回切换时自动恢复各自的对应工作台面板；而切换到 `agent`、`overview`、`settings`、`screen` 或离开停靠条件时清理临时停靠队列，防止上一会话的审阅/步骤抽屉错位残留到无关视图。
 
-列表内点选必须写回 `activeModal`。外部 URL 导致的 `initial*Id` 变化须更新本地选中项，但不得用旧选中项反向覆盖 URL，也不得在关闭或切换后重开旧弹窗。可复用 `packages/web/src/modals/list-modal-selection.ts` 的决策函数。两条语义红线：不得把「空列表」等同「加载完成且目标不存在」；不得因导航同步重置本地刚创建的表单草稿。
+---
 
-## 错误语义与验收
+## 6. 全局导航快捷键体系
 
-- 未认证时保留请求的深链；合法但不存在的会话或不可用视图必须显式提示，不得因初始数据未返回而回退默认页（待命页显式区分「加载中」与「不存在」）；
-- 修改位置契约时补齐编解码往返、特殊字符与非法输入测试（基础用例 `packages/web/test/url-hash*.test.ts`，含浏览器式交互历史测试）；
-- 纯函数测试不能替代浏览器交互验收：需实际验证直达后刷新、前进/后退、异步加载与弹窗内选中项同步（可用 `scripts/web-acceptance.mjs` 的真实浏览器验收服务）。
+`use-global-shortcuts.ts` 与 `shortcuts-model.ts` 集中维护宿主快捷键（含 `Mod+B` 折叠桌面端侧栏、`Mod+Shift+O` 新建话题以及命令面板/快捷键总览等），并与协议保留集合 `RESERVED_PLUGIN_COMMAND_SHORTCUTS` 严格对齐：
 
-## 源码与测试入口
-
-| 内容 | 位置 |
-| :--- | :--- |
-| Hash 编解码纯函数 | `packages/web/src/lib/url-hash-model.ts` |
-| 位置类型与空间推导 | `packages/web/src/lib/types.ts` |
-| 浏览器同步与历史策略 | `packages/web/src/lib/HelmxStoreProvider.tsx` |
-| 五大中心「列表目标 → 选中项 → 详情抽屉 / 分屏」共享 hook | `packages/web/src/ui/use-center-drawer-navigation.ts`（各中心只提供 `buildTarget` / `readSelectedId` 与自己的 tab、scope，测试 `packages/web/test/center-drawer-navigation.test.tsx`） |
-| 弹窗选中项决策 | `packages/web/src/modals/list-modal-selection.ts` |
-| 测试 | `packages/web/test/url-hash*.test.ts` |
-
-## 相关文档
-
-- [Web 前端设计系统](web-frontend.md)：视图形态与组件约定
-- [插件开发实战](../plugins/plugin-development.md)：`ctx.openScreen` 与声明式目标
-- [JSON 卡片渲染](../plugins/json-render.md)：`helmx:open` 动作指令的目标语法
+- 在输入框组合输入法（IME `isComposing`）阶段自动抑制快捷键触发；
+- 系统保留按键由内核在插件注册阶段提前拒绝冲突，确保跨浏览器与跨插件场景下全局导航和弦的响应永远确定可靠。

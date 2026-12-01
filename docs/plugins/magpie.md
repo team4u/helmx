@@ -1,67 +1,96 @@
-# Magpie 动态模型网关插件
+# Magpie 网关（`builtin:magpie`）
 
-`builtin:magpie` 解决「把 Magpie 网关的模型目录接入 Helmx 并展示配额状态」的问题：经 `ctx.provider` 注册动态目录 Provider，把 `magpie/<model>` 形式的模型接入全局目录，并提供状态快照、目录刷新与配额查询动作。适合使用 Magpie 多协议模型网关的使用者。本插件只做接入与配额展示，不改变内核 Model/Auth 机制。
+`builtin:magpie` 把本地或远端 Magpie 多协议模型网关动态接入 Helmx：自动同步 `magpie/<model>` 模型目录、按模型原生协议路由请求，并在模型供应商详情抽屉与聊天输入框状态栏实时展示各账号配额与连通诊断。
 
-## 当前状态
+## 为什么好用 / 适用场景
 
-默认启用，随 `createHelmx()` 启动即挂载，可按需 `helmx plugins disable builtin:magpie` 停用。Provider 由宿主在服务启动前挂载、停用后注销，插件内不绕宿主手动挂卸。
+- **本地网关零配置即用**：只要本机运行着默认端口（`http://127.0.0.1:3425`）的 Magpie 网关，启用插件即可发现全部模型，无需手工填写模型清单或逐条粘贴 Key。
+- **按模型原生协议精确分发**：自动识别模型暴露的 `native_endpoints`，将 Anthropic Messages、OpenAI Responses 与 OpenAI Chat Completions 请求发往对应原生端点（包括为 Claude 4.6+ 自动启用自适应思考）。
+- **额度一目了然，不占对话视野**：选中任意 `magpie/*` 模型时，输入框状态栏会显示当前账号的剩余额度摘要，多账号可点击角标 `+N` 展开查看各账号重置时间，且不影响非 Magpie 模型的界面整洁。
 
-## 能力和入口
+## 快速上手
 
-### 动态目录与多协议分发
+### 1. 在「模型与凭据」或插件设置中查看与配置
 
-模型目录不静态硬编码：Provider `refreshModels` 经 `GET /v1/models` 从网关拉取，成功后原子写回内核持久缓存（`models-store.json` 按 provider 分区）；`allowNetwork: false` 的 cache-only 恢复只读缓存不触网。目录恢复与发布按当前网关 root 过滤——切换网关后旧目录绝不冒充新网关缓存。协议族由目录项 `native_endpoints` 判定并动态修正 BaseURL（绝不依赖目录缓存静态地址）：Anthropic Messages 挂网关根、OpenAI Responses 与 Chat Completions 挂根 + `/v1`。本机 loopback 网关免登录即用。
+1. **查看与刷新**：在「**模型与凭据**」点击 `magpie` 供应商进入详情抽屉，插件通过 `MODEL_PROVIDER_DETAIL_SECTION_SLOT` 在抽屉内直接嵌入网关连通状态、不可用诊断、各供应商实时配额及「**刷新模型目录**」按钮（同时也可在「插件中心 -> Magpie 网关」设置面板查看相同面板）。
+2. **连接远端网关**：如需连接非本机回环的 Magpie 服务，在插件详情配置表单中填写 `gatewayUrl`（如 `http://host:3425`）和 `apiKey`（也可在环境变量设置 `MAGPIE_GW_URL` / `MAGPIE_ADDR`）。
+3. **随时刷新**：使用 `Mod+K` 调出命令面板执行「**刷新 Magpie 模型目录**」，或在聊天框选中 `magpie/*` 模型后点击底部额度胶囊右上角的刷新按钮。
 
-### 动作（五端复用）
+### 2. CLI 快捷诊断
 
-| 动作 | CLI | 说明 |
+```bash
+# 查看当前网关连接状态、缓存/实时模型数与配额摘要
+helmx magpie status --json
+
+# 强制刷新网关模型目录与实时配额
+helmx magpie refresh --json
+
+# 按指定模型过滤查询实时配额
+helmx magpie quota --model magpie/anthropic/claude-sonnet-4-6 --json
+```
+
+## 核心能力与工作机制
+
+### 1. 动态目录同步与原生协议路由
+
+- **按需拉取与缓存隔离**：通过 `ctx.provider` 注册 `magpie` Provider，调用 `GET /v1/models` 获取目录并原子写入内核持久缓存（`models-store.json`）；离线/仅缓存恢复（`allowNetwork: false`）只读本地缓存且按当前网关 root（`servedByRoot`）过滤，切换网关后旧目录绝不会冒充新网关缓存。
+- **原生端点分发**：根据目录项 `native_endpoints` 实时计算协议族与 `baseUrl`：
+  - `/v1/responses` -> OpenAI Responses（挂载 `{root}/v1`）；
+  - `/v1/messages` -> Anthropic Messages（挂载 `{root}`；对 Claude 4.6+ 自动设置 `forceAdaptiveThinking: true`）；
+  - 其他回退为 OpenAI Chat Completions（挂载 `{root}/v1`）。
+- **推理档位与上下文窗口诚实性**：将网关 `supported_reasoning_levels` 映射到内部 `thinkingLevelMap`；仅当上游明确返回正数窗口大小时才标记 `helmxContextWindowKnown: true`，否则使用保守默认值 `128,000` 但不展示误导性的百分比。
+
+### 2. 状态栏配额与自适应刷新
+
+- **按当前模型与账号聚合展示**：注入 `COMPOSER_STATUS_SLOT`（同时覆盖已建会话与新建待命页）。当启用 `showQuotaStatus` 且当前选中 `magpie/*` 模型（自动解引用 `tier/<id>` 档位）时，依据 `modelOwners`（网关 `owned_by`）与模型池（`pool`）精准过滤关联配额；外层仅展示主生效账号摘要，存在多账号时优先展示仍有余量的账号并附 `+N` 角标，点击弹出 Radix `Popover` 列出全部关联账号、各窗口剩余额度与重置时间。切换至非 Magpie 模型或关闭开关后立即隐藏。
+- **增量轮询与回合结算刷新**：前台可见且使用 Magpie 模型时，按 `refreshIntervalSec`（默认 `5` 秒，多窗格共享单飞锁）静默轮询；当 `/v1/models` 指纹（`catalogFingerprint`）未变时跳过磁盘重写与 `models.changed` 广播，避免写放大。每次回合结算（`onTurnSettled`）后也会以 `?kept=1` 静默同步最新缓存配额，不额外打扰上游供应商。
+
+### 3. 诚实性契约与快照代数守卫
+
+- **网络失败一律显式**：通用目录刷新（`helmx models refresh`）会把 Magpie 网络错误直接呈现在 `errors['magpie']`；插件后台启动刷新失败时仅将 `status.reachable` 置为 `false` 并记录 `lastError`，不阻断内核启动；`reachable: false` 时 `modelCount` 仅为缓存计数，绝不冒充实时刷新成功。
+- **配置快照守卫（`sameGateway`）**：每次读取都会冻结当前 `{ root, token }` 快照；如果在异步请求期间切换了网关地址或密钥，旧请求结果会被直接丢弃或返回 `409 magpie_gateway_changed`，绝不串写到新网关名下。
+
+## 动作、工具与 CLI 速查
+
+本插件不注册模型工具，共暴露 3 个 `ctx.action`（均 `exposeToPrompt: false`），通过 `run_action` 或 `helmx magpie <action>` 调用：
+
+| 动作 | CLI 命令 | 说明 |
 | :--- | :--- | :--- |
-| `status` | `helmx magpie status` | 状态快照（可达性、模型数、配额）；配置切换后 doc 指向旧 root 时如实返回新 root 的空结论，不冒充 |
-| `refresh` | `helmx magpie refresh` | 强制刷新目录与配额；失败显式抛 `502 magpie_gateway_unreachable` |
-| `quota` | `helmx magpie quota [--model <id>]` | 实时查询配额（`GET /v1/magpie/quotas`），可按模型归属 provider 过滤 |
+| `status` | `helmx magpie status` | 返回网关可达性、是否显式配置（`configuredRoot`）、是否本机回环（`local`）、模型数、`modelOwners`、`quotas` 与 `diagnostics`；配置刚切换且未刷新时如实返回新地址的空快照 |
+| `refresh` | `helmx magpie refresh` | 强制刷新 `/v1/models` 与实时配额；支持可选 `{ onlyIfChanged: true }` 仅在目录变化时重写；不可达报 `502 magpie_gateway_unreachable`，配置中途变更报 `409 magpie_gateway_changed` |
+| `quota` | `helmx magpie quota [--model <id>]` | 实时请求 `GET /v1/magpie/quotas` 并更新状态文档；可按模型（支持带或不带 `magpie/` 前缀）过滤所属提供方；远端网关会额外附带只能读取网关自身上报配额的 `note` |
 
-### 受管技能 `magpie`
+### UI 扩展与受管技能
 
-`magpie-gateway` 服务启动时经 `ctx.host.skills.ensureSkill` 自举受管技能 `magpie`（`managedByPlugin: builtin:magpie`），覆盖网关连通性诊断、`status` / `quota` / `refresh` 动作与 CLI 用法、缓存与实况计数边界及密钥脱敏约束。
+- **Web 界面扩展**：`MODEL_PROVIDER_DETAIL_SECTION_SLOT`（`MagpieProviderDetailSection`，挂载于「模型与凭据」中 `magpie` 供应商详情抽屉）、`settingsPanel`（`magpie-panel`）、`COMPOSER_STATUS_SLOT`（`MagpieComposerQuotaStatus`）与全局命令 `magpie-refresh`。
+- **受管技能**：服务启动时通过 `ctx.host.skills.ensureSkill` 自举 `magpie` 技能（`managedByPlugin: builtin:magpie`），覆盖网关连通排查、缓存与实况边界及脱敏规范。
 
-### 状态文档、状态栏配额与自动刷新
+## 配置、数据边界与停用语义
 
-公开文档 `status` 实时汇总：`gatewayUrl` / `configuredRoot` / `local` / `reachable` / `modelCount` / `modelOwners`（当前网关目录 `modelId -> provider` 映射）/ `lastRefreshedAt` / `quotasRefreshedAt` / `quotasUpdatedAt` / `lastError` / `quotasError`（成功后清除不残留）/ `quotas`（保留原始单位、`pool`、`last`、`resetsAt` 与错误原因）/ `diagnostics`。驱动设置面板（`magpie-panel`）、命令面板（`magpie-refresh`）与输入框底部状态栏插槽（`COMPOSER_STATUS_SLOT`，同时覆盖已建会话与新建对话待命页）。
-
-- **当前模型单账号直出 + 多账号按需展开**：状态栏仅针对当前选中的 `magpie/*` 模型（自动解引用 `tier/<id>` 档位）按 `modelOwners`（网关 `/v1/models` 的 `owned_by`）与模型池（`pool`）双重过滤，剔除无关模型池与非聊天窗口；外层只展示当前生效的单账号额度窗口（省略泛化的 `Subscription` / `Quota` 标签以节省状态栏空间，多账号存在已耗尽账号时优先展示仍有余量的账号并附 `+N` 展开角标），点击弹出 Radix `Popover` 列表完整呈现该模型下的相关账号与窗口，右上角提供手动刷新与关闭（`X`）按钮；非 Magpie 模型或关闭 `showQuotaStatus` 后返回 `null` 自动收起；
-- **前台可配置轮询 + 回合结算刷新**：开启 `showQuotaStatus`、前台可见且使用 Magpie 模型时按 `refreshIntervalSec`（默认 `5` 秒，`0` 关闭；多窗格/分屏共享单飞锁）自动刷新模型目录与实时配额（目录未变时跳过磁盘落盘与全局 `models.changed` 广播，避免写放大）；`turn_settled` 后继续后台静默刷新配额（`?kept=1`，不问供应商、不阻塞回合）。
-
-## 配置与数据边界
-
-| 配置 | 类型 | 缺省 | 说明 |
+| 配置项 | 类型 | 缺省值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `gatewayUrl` | string | `http://127.0.0.1:3425` | 网关地址（可填 `http://host:3425`） |
-| `apiKey` | string（secret） | 空 | API Key；本机 loopback 缺省 `magpie`，远端网关填写对应密钥。secret 字段分离至 credentials.json，绝不进 doc / 动作输出 / 错误文本 |
-| `showQuotaStatus` | boolean | `true` | 是否在输入框状态栏与设置面板中显示配额信息；关闭后即时隐藏并停止前台配额轮询 |
-| `refreshIntervalSec` | number（integer，0..3600） | `5` | 前台使用 Magpie 模型时自动刷新模型目录与配额的间隔秒数；设为 `0` 关闭自动刷新，在插件详情配置表单中修改后即时生效 |
+| `gatewayUrl` | `string` | `http://127.0.0.1:3425` | 网关根地址（自动去除末尾 `/` 与 `/v1`）；可被 `MAGPIE_GW_URL` / `MAGPIE_ADDR` 覆盖；非法格式直接报 `400 magpie_invalid_gateway_url` |
+| `apiKey` | `string` (`secret: true`) | 空（回环缺省 `magpie`） | 远端网关 Bearer 密钥；分离存储于 `credentials.json`，经 `Bearer ***` 剥离与 `ctx.host.redact` 双重脱敏，绝不进入状态文档、动作返回值或报错信息 |
+| `showQuotaStatus` | `boolean` | `true` | 是否在输入框状态栏与设置面板展示配额；关闭后立即隐藏并停止前台配额轮询 |
+| `refreshIntervalSec` | `integer` (`0..3600`) | `5` | 前台使用 Magpie 模型时自动刷新间隔秒数；设为 `0` 关闭自动轮询，保存后即时生效 |
 
-诚实性契约（硬约束）：
-
-- **网络失败一律显式**：通用目录刷新（`helmx models refresh`）把失败呈现在 `errors['magpie']`；插件 `service.start` 的后台刷新失败只更新 `reachable: false` / `lastError`，不阻断启用与内核启动；`reachable: false` 时 `modelCount` 是缓存计数，绝不冒充实时刷新成功；
-- **配置快照代数守卫**：所有网关读取以「读取时刻冻结的 root + token 快照」执行，发布前 `sameGateway` 校验快照仍是当前生效配置——fetch 期间切换网关时旧结果不发布到新网关名下。
-
-## 停用与失败语义
-
-停用后 Provider 注销（`magpie/` 模型从目录消失）、动作与动态命令、受管技能 `magpie`、设置面板与命令面板即时消失；持久缓存保留，重新启用后按当前网关 root 恢复。`service.stop` 置停用信号并中止在途网关读取，停用后不再写 doc。
+- **公开瞬态文档**：`ctx.doc('status', ..., { public: true, durable: false })` 仅驻留内存，不落盘敏感信息，支持前端实时订阅。
+- **停用语义**：停用后 `magpie` Provider 注销（`magpie/*` 模型从目录移除），3 个动作、CLI 命令、受管技能 `magpie`、供应商抽屉面板、设置面板与输入框配额徽标即时消失；持久模型缓存保留，重新启用后按当前网关 root 恢复。`service.stop` 会中止所有在途网关 HTTP 请求并停止写入文档。
 
 ## 源码与测试入口
 
-| 内容 | 位置 |
+| 模块 | 路径 |
 | :--- | :--- |
-| 插件入口 | `packages/plugins/src/magpie.ts` |
-| 受管技能资产 | `packages/plugins/src/magpie/skill/SKILL.md` |
-| 网关 / 目录 / 配额解析 | `packages/plugins/src/magpie/gateway.ts`、`catalog.ts`、`quota.ts` |
-| Provider 注册 | `packages/plugins/src/magpie/provider.ts` |
-| 前端设置面板与状态栏 | `packages/plugins/src/magpie/client/` |
-| 测试 | `packages/plugins/test/magpie-plugin.test.ts`、`magpie-app.integration.test.ts`、`packages/web/test/magpie-client-interactions.test.tsx` |
+| 插件入口（配置/动作/事件/生命周期） | `packages/plugins/src/magpie.ts` |
+| 网关配置解析与 HTTP 请求 | `packages/plugins/src/magpie/gateway.ts` |
+| 模型目录与原生协议映射 | `packages/plugins/src/magpie/catalog.ts` |
+| 配额行解析与 Provider 封装 | `packages/plugins/src/magpie/quota.ts`、`packages/plugins/src/magpie/provider.ts` |
+| 受管技能与共享契约 | `packages/plugins/src/magpie/skill/SKILL.md`、`packages/plugins/src/magpie/contracts.ts` |
+| 前端组件（抽屉/设置/状态栏） | `packages/plugins/src/magpie/client/` |
+| 测试 | `packages/plugins/test/magpie-plugin.test.ts`、`packages/plugins/test/magpie-app.integration.test.ts`、`packages/web/test/magpie-client-interactions.test.tsx` |
 
 ## 相关文档
 
-- [插件系统设计与契约](overview.md)：`ctx.provider` 生命周期与配置 secret 分离
-- [CLI 命令参考](../cli/reference.md)：`helmx magpie` / `helmx models` 命令
-- [安装与配置指南](../getting-started/installation.md)：模型网关与凭据规划
+- [插件系统设计与契约](overview.md)：`ctx.provider`、Host 插槽与 `secret` 配置分离机制
+- [安装与配置指南](../getting-started/installation.md)：模型供应商与凭据规划
+- [CLI 命令参考](../cli/reference.md)：`helmx magpie` 与 `helmx models` 命令

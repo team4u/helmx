@@ -1,170 +1,176 @@
-# 微内核架构总览
+# 架构总览与包边界
 
-Hub 负责把产品接起来。`@helmx/kernel` 管理会话、节点执行、模型与鉴权，以及插件的加载和运行。`@helmx/hub` 选择要加载的插件，并提供 Web 服务入口。子代理和工作流由 Workflow 管理，成员之间的派工和交接由 Swarm 管理。两者都使用内核提供的会话与执行端口。 [插件契约](../plugins/overview.md) · [扩展点](extension-points.md)
+> **读者、解决的问题与核心速览**
+> - **适用读者**：`@helmx/kernel` 微内核开发者、插件作者、Hub/CLI 维护者与前端工程师。
+> - **解决的问题**：厘清微内核机制、内置插件策略与组合根之间的代码边界，明确包依赖方向、生命周期与系统诚实性红线，防止编排逻辑或业务耦合回流内核。
+> - **核心速览**：
+>   - **机制与策略分离**：`@helmx/kernel` 只承担 Pi Durable 会话引擎、EnvFabric 执行环境、PluginHost 扩展宿主与核心安全闭环；工作流、worktree、看板、记忆、规划守卫等全在插件层。
+>   - **严格单向依赖**：`@helmx/hub` 作为唯一组合根连接 `@helmx/kernel` 与 16 个内置插件；内核零依赖插件，前端共享层 `@helmx/plugin-client` 零反向依赖 `@helmx/web`。
+>   - **单点声明多端映射**：业务能力通过 `ctx.action` 统一映射到 HTTP、CLI、`run_action` 工具、Workflow 与 Web 五端，停用插件即消除其全部界面与提示词入口。
 
-## 微内核四块通用机制
+---
 
-`@helmx/kernel` 的职责收敛为四块机制，每块都与具体业务正交。`helmx-hub` 进程入口属于 `@helmx/hub`，由它选择插件、注入构建实现并启动内核：
+## 1. 核心定位与设计原则
 
-| 机制 | 核心内容 | 明确不包含 |
+Helmx 是一个极简持久微内核个人助理与多智能体确定性编排系统，工程设计遵循三条核心原则：
+
+1. **第一性原理与极简实现**：先确认问题域与最小抽象，再编写实现；当扩展点变得笨重时优先审视边界划分，而不是在主干叠加特判补丁。
+2. **机制与策略分离**：微内核只提供高可靠的通用运行时原语（持久化对话状态机、跨节点抽象、插件宿主与安全校验），所有产品化工作流、协作语义、界面面板与渠道适配都由可独立启停的插件承担。
+3. **单一真源与破坏性契约演进**：配置、路由、Action Schema 与核心状态均以单一规范定义为准，不保留向后兼容层、双写路径或静默降级通道；契约更新时全仓源码与测试同步收敛到最新定义。
+
+---
+
+## 2. 极简微内核：四块边界与零角色枚举
+
+`@helmx/kernel` 将全部内核能力严格收敛在以下四块区域：
+
+| 内核模块 | 核心职责 | 典型实现与产物 |
 | :--- | :--- | :--- |
-| `pi-durable` 持久会话 | 通用 `Conversation(nodeId, cwd)` 五态状态机、`state.sqlite` + FTS5 派生索引、`AskDoc` 审批流、`SecretStash` 机密隔离、纯文件资产热重载、通用角色/技能上下文装配（`TurnContextAssembler` / `ScopedSkillService` / `load_skill` / `core:profiles` 默认 `assistant` / `core:*` 核心技能）、`submitInput` 单轮模型/思考强度临时覆写（`setConversationRuntimeModel(..., { resetOnRunEnd: true })`，仅空闲会话可用）、原生 `spawnAgent` 子会话派生（`agent_spawn` Hook 管道 + 默认执行行） | 编排引擎（`builtin:workflow`）、Worktree 租约（`builtin:worktree`）、跨角色 `@` 协作（`builtin:mentions`） |
-| `EnvFabric` + `NodeRegistry` | `/ws/node` 反向 WebSocket 网关、`/ws/node-tunnel` 节点任意 TCP 透传隧道（TCP-only `openTunnel` 原语）、内建 `local` 节点 + 远端 `@helmx/node` 守护进程、`bash / read / write / edit` 内核工具与 `runGate` / `env exec` 宿主端口、按 `nodeId + canonicalPath` 的文件互斥 | 外部终端主控逻辑 |
-| Model 与 Auth | 模型供应商接入、模型禁用过滤、凭据（`credentials.json`）与令牌管理 | 业务级模型路由策略（`builtin:magpie`） |
-| `PluginHost` | 唯一强类型插件宿主 `definePlugin(ctx)`：生命周期 Hook、动作/工具/路由注册、doc 持久化、服务协调 | 任何具体插件的功能实现 |
+| **Pi Durable 会话引擎** | 单写者状态机、双水位入队控制、`JSONL` 真相存储、可重建 `state.sqlite` 派生索引、FTS5 全文与单条条目检索、断线增量 SSE | [pi-durable.md](./pi-durable.md) |
+| **EnvFabric 执行环境** | 统一本地与远端节点的 `ExecutionEnv`、反向 WS 隧道、Join Token、节点在线/排空守卫、目录浏览、文件并发锁与自升级控制面 | [envfabric.md](./envfabric.md) |
+| **PluginHost 扩展宿主** | 4 个后端 Hook、`ctx.action` 五端映射、`ctx.kv` 持久键值、`ctx.provide`/`ctx.consume` 能力总线、`ctx.humanChannel`、`ctx.doc`/`ctx.sessionDoc`、10 种 `ctx.ui` 表面、8 个宿主保留插槽与插件 `client.tsx` 静态分发 | [extension-points.md](./extension-points.md) |
+| **核心治理与安全闭环** | `human` / `helmx` 会话归属权隔离、`*Guarded` 原子复核、`process` Token 鉴权边界、`AskDoc` CAS 乐观锁、`SecretStash` 出站与流式脱敏 | [ask-doc-channels.md](./ask-doc-channels.md) |
 
-```mermaid
-flowchart TD
-    subgraph Core["@helmx/kernel 微内核"]
-        Durable["pi-durable 持久会话、Spawn 与角色技能底座"]
-        Fabric["EnvFabric + NodeRegistry 执行底座"]
-        ModelAuth["Model 与 Auth"]
-        Host["PluginHost 强类型宿主"]
-    end
-    subgraph Plugins["插件生态"]
-        Workflow["builtin:workflow 编排引擎"]
-        Worktree["builtin:worktree 受管工作树"]
-        Swarm["builtin:swarm 对等协同黑板"]
-        Mentions["builtin:mentions 跨角色点名协作"]
-        Memory["builtin:memory 长期记忆"]
-        Others["builtin:changes / triggers / magpie / json-render / mermaid / token-speed / tiers / title / plan / steps / port-forward"]
-        External["外部插件"]
-    end
-    Plugins --> Core
-```
+### 显式排除出内核的职责
 
-以下能力**不在内核**，这是架构红线而非实现现状的描述：
+以下能力**均不属于**微内核职责，必须以外部或内置插件的形式在扩展边界之外实现：
 
-- **编排引擎**：`subagent` / `SubagentWorkflow` 两个模型工具与 DSL 编排引擎（`packages/plugins/src/workflow/engine`）由 `builtin:workflow` 插件承载。
-- **Worktree 管理**：受管 Git Worktree 的分配、租约、持有锁与安全清理由 `builtin:worktree` 插件承载（与 `builtin:workflow` 零静态依赖，仅经共享契约与 execution meta 命名空间协作）。内核对 Git 零语义——`AgentSpawnRequest.isolation` 等执行环境要求由插件层经 `agent_spawn` continuation 改写请求兑现，无插件兑现而原样到达原生执行行时显式返回 `unsupported_runtime`。
-- **记忆与跨角色点名协作**：内核提供通用 Profile 资产机制（`SYSTEM.md` / `AGENTS.md` / `restrictToCwd` / `core:profiles` 默认 `assistant` 托管）、跨节点只读技能发现与 `load_skill` 工具（`ScopedSkillService`）；而 `profiles/<id>/MEMORY.md` 长期记忆归 [`builtin:memory`](../plugins/memory.md)，跨 Profile `@` 协作目录（`<available_profiles>`）与补全归 [`builtin:mentions`](../plugins/mentions.md)（可独立停用）。内核仍对「Router / Worker」等具体业务角色零感知。
-- **巡检定时器**：内核不提供 `watchdog` 定时器，也不存在 `watchdog_tick` Hook。周期性任务一律由插件自管服务调度（例如 `builtin:triggers` 的 Cron 调度或 `builtin:memory` 的每日 Dream 整理）。
-- **声明式 JSON 渲染与 Mermaid**：分别由 `builtin:json-render` 与 `builtin:mermaid` 插件提供，停用后相关围栏回退普通代码块。
+- 工作流 DSL 解析、步骤调度与失败重试（由 `builtin:workflow` 与 `builtin:steps` 插件承担）
+- Git worktree 隔离、分支工作区与变更审阅（由 `builtin:worktree` 与 `builtin:changes` 插件承担）
+- 多智能体看板、提及路由、记忆注入与只读规划模式（由 `builtin:swarm`、`builtin:mentions`、`builtin:memory`、`builtin:plan` 插件承担）
+- 提示词自动标题、耗时速率统计、模型分层与定时触发器（由 `builtin:title`、`builtin:token-speed`、`builtin:tiers`、`builtin:triggers` 插件承担）
 
-## 零业务角色硬编码
+### 零角色枚举约束
 
-内核类型系统中不存在 `'router' | 'worker' | 'watchdog'` 之类的业务角色枚举。会话职责由两个正交的元数据维度表达，`ConversationSummary`（`packages/protocol/src/conversation.ts`）中只有 `profileId` 与 `tags`：
+内核中**不存在**任何硬编码角色枚举类型或基于固定角色名的分发分支：
 
-- **`profileId` 表达身份**：绑定独立的 `SYSTEM.md` 提示词、`MEMORY.md` 记忆、技能白名单、默认模型与工作目录，决定「这个会话是谁」。
-- **`tags` 表达运行态**：由插件或用户声明的生命周期标记（如 `worker`、`archived`），决定「这个会话处于什么编排阶段」，可随时增删。
+- 静态身份配置统一通过 **`profileId`**（Profile 的模型、System Prompt 模板与允许工具/插件范围）表达；
+- 运行时协作标识统一通过自由标签 **`tags: string[]`** 与会话归属 **`ownedBy`** 表达；
+- 插件通过 Hooks、Capabilities 与宿主插槽按标签与上下文动态挂载策略，而非要求内核感知特定代理身份。
 
-```typescript
-// packages/protocol/src/conversation.ts（节选）
-export interface ConversationSummary {
-  id: number
-  title: string
-  profileId: string        // 身份：提示词 / 记忆 / 技能 / 模型
-  tags: string[]           // 运行态：生命周期与分组标记
-  ownedBy?: 'human' | 'helmx'  // 归属权（自动化红线的判定依据，持久化在 helmx_conversations.owned_by）
-  nodeId?: string          // 绑定计算节点（缺省 'local'）
-  cwd: string              // 目标节点视角工作目录
-  status: ConversationStatus
-  // ...
-}
-```
+---
 
-工程收益是直接的：新增一种智能体角色或协作模式只需创建 Profile 与（可选的）插件，内核代码与数据库结构零改动。`builtin:swarm` 是典型实践——它按需给顶层主控与成员会话挂载 `swarm-coordinator` / `swarm-worker` 标签，内核将它们视为普通会话，看板、唤醒与自愈逻辑完全由插件 Hook 与自有服务驱动。
+## 3. 单向包依赖拓扑
 
-## 单向包依赖拓扑
-
-```mermaid
-flowchart TD
-    Hub["@helmx/hub 产品组合根"] --> Kernel["@helmx/kernel 机制"]
-    Hub --> Plugins["@helmx/plugins 官方插件"]
-    Hub --> Build["@helmx/plugin-build 构建实现"]
-    Kernel --> Protocol["@helmx/protocol 通用契约"]
-    Plugins --> Protocol
-    Plugins --> Ui["@helmx/ui 设计系统"]
-    Plugins --> Client["@helmx/plugin-client 插件运行时 SDK"]
-    Build --> Protocol
-    Client --> Ui
-    Client --> Protocol
-    Ui --> Protocol
-    Web["@helmx/web 应用"] --> Ui
-    Web --> Client
-    Web --> Protocol
-    Cli["@helmx/cli"] --> Protocol
-    Node["@helmx/node"] --> Protocol
-    Kernel --> EnvIo["@helmx/env-io 执行侧共享实现"]
-    Cli --> EnvIo
-    Node --> EnvIo
-    EnvIo --> Protocol
-```
-
-- `@helmx/protocol` 只放通用跨包契约（会话、RPC、插件契约类型、错误码与 `CORE_CLI_COMMAND_PATHS`），零运行时重依赖；工作流、工作树等插件业务契约归属 `@helmx/plugins`。
-- 内核不得依赖插件或组合根；生产源码不得通过相对路径跨包或导入其他包的私有 `src`；新增依赖必须声明，包依赖图必须无环。
-- `@helmx/ui` 是零插件运行时依赖的独立 Quiet Surface 设计系统包；`@helmx/plugin-client` 是独立浏览器插件运行时 SDK（依赖 `@helmx/ui` 与 `@helmx/protocol/browser`），均不反向依赖 Web 应用；插件 client.tsx 与宿主经全局虚拟化共享同一份 React、`@helmx/ui` 与 `@helmx/plugin-client` 实例。
-- `@helmx/plugin-build` 提供构建实现，由产品层通过端口注入宿主；内核自身不携带 esbuild，未注入端口时对 client UI 与 TS 插件显式拒绝。
-
-| 包 | 可执行 | 职责 |
-| :--- | :--- | :--- |
-| `@helmx/protocol` | — | 通用类型、Schema、错误码与 `CORE_CLI_COMMAND_PATHS` |
-| `@helmx/kernel` | — | 持久会话、EnvFabric、Model/Auth、PluginHost 与 HTTP 服务机制 |
-| `@helmx/plugins` | — | 官方插件、插件业务契约、客户端视图与技能资产 |
-| `@helmx/ui` | — | 独立 Quiet Surface 设计系统（tokens/base/组件样式、Radix 原语、布局外壳、图标与格式化纯函数） |
-| `@helmx/plugin-client` | — | 插件运行时上下文、Hooks、宿主接入端口、插件间插槽与宿主耦合组件（`ModelPickerControl` / `Markdown*` / `ToolCallDetails`） |
-| `@helmx/plugin-build` | — | 插件源码构建实现，由产品组合根注入宿主 |
-| `@helmx/env-io` | — | 执行侧共享 I/O 与共享自更新引擎（路径进程占用扫描；更新引擎位于 `src/update/`；控制通道与 OS 服务安装从包根导出；payload staging 经 `./hub-payload` 子路径导出，`tar` 依赖不进 node bundle 四外部契约） |
-| `@helmx/hub` | `helmx-hub` | 默认插件注册、构建实现接线、服务进程启动与关闭、进程内控制通道（`hub-control.json`）与后台更新检查器（静默备包 + `/api/hub-update` 一键切换） |
-| `@helmx/node` | `helmx-node` | 远端执行、文件系统操作与自升级 |
-| `@helmx/cli` | `helmx` | 静态核心命令表 + 动作清单动态命令（含 `src/launcher/` 的本机 Hub 生命周期面：`helmx start/stop/restart/service` 与主动更新 `helmx update`） |
-| `@helmx/web` | — | Web 应用（开发端口 3201，代理至 Hub 3202） |
-| `@helmx/payload` | — | npm 三制品组装器（Hub payload / CLI bundle / node 守护进程 bundle） |
-
-`helmx`（控制 CLI）与 `helmx-node`（节点守护进程）不得混装在同一包或同一命令中：二者的信任模型与部署位置完全不同。
-
-## Hub 组合根：唯一选择默认插件的地方
-
-`@helmx/hub` 的 `createHelmx()`（`packages/hub/src/app.ts`）只做三件事：
-
-1. **注入构建实现**：默认注入 `@helmx/plugin-build` 的 provider（client.tsx 编译 + 外部 TS 转译），调用方可整体替换；内核机制与构建工具分离。
-2. **注册内置插件并设定启停**：`builtin:mentions`、`builtin:workflow`、`builtin:worktree`、`builtin:changes`、`builtin:swarm`、`builtin:memory`、`builtin:json-render`、`builtin:mermaid`、`builtin:triggers`、`builtin:magpie`、`builtin:token-speed`、`builtin:tiers`、`builtin:title`、`builtin:plan`、`builtin:steps`、`builtin:port-forward` 十六个内置插件全部默认启用且均可按需停用。启动后由统一的 `service.reconcile()` 按依赖拓扑与 `reconcileAfter` 软序执行恢复对账（`builtin:workflow` 先收敛遗留子会话，随后 `builtin:worktree` 回收崩溃租约、`builtin:swarm` 完成协作组对账、`builtin:plan` 清理重启遗留孤儿计划审批）。随后从数据目录加载外部插件。启停规则和各插件的用途见 [内置插件清单](../plugins/overview.md#当前状态)。
-3. **统一启动**：全部插件注册后执行 `kernel.start()`——先按依赖拓扑对全体服务 `prepare()`，再依次 `start()`，恢复 SDK 调度器后统一执行 `reconcile()`。
-
-直接使用 `KernelRuntime.open()` 时不隐式注册任何内置插件，可独立验证内核机制；使用 `createHelmx()` 得到完整产品。Web 静态目录托管属于产品层：直接使用内核 HTTP handler 时缺省只服务 API，提供 `webDistDir` 才启用静态托管。
-
-插件的 `dependencies` 字段声明插件间依赖（仅 ID，不做版本解析）：启用时逐项校验依赖必须已注册且已启用，否则 `409 plugin_dependency_missing` / `plugin_dependency_not_enabled`；注册边界检测环路（含自依赖）返回 `409 plugin_dependency_cycle`；全局启动屏障按依赖拓扑序 prepare/start，stop/dispose 按逆拓扑序。
-
-## 插件宿主生命周期与停止/重载边界
-
-`PluginHost` 管理每个插件的注册（register）、启用（enable）、停用（disable）、注销（unregister）状态机。同插件的启停操作经 per-plugin 队列串行，不同插件之间并行。
-
-**启停的原子性**：停用先把 phase 置为 `deactivating` 再进入 await，期间新的 `invokeAction / executeTool / runHook` 一律拒绝，任务不会进入正在拆毁的注册表；`inUse()` 是异步 IO，返回后二次门禁再置 `deactivating`，消除与新任务的竞态窗口。每个启用周期递增 epoch：旧 `definePlugin` 上下文（含 doc 句柄与宿主生命周期资源）在新周期或停用后立即失效，防止异步残留注册污染新周期。
-
-**停用与卸载的拒绝边界**（两类业务停用门禁不可混用；另对内置/核心命名空间 `builtin:*` / `core:*` 禁止外部重载与受管卸载，返回 `403 plugin_locked`）：
-
-| 拒绝原因 | 错误码 | force 可否越过 |
-| :--- | :--- | :--- |
-| 在途任务：服务 `liveTasks()` 非空、在途动作/工具/路由请求、活动隧道 | `409 plugin_has_live_tasks` | 否（不可 force） |
-| 持久生效资源：`inUse()` 非空（如受管会话、未清理工作树）、被其他启用插件依赖 | `409 plugin_in_use` | 是（`--force`；被依赖时依赖方标记 broken） |
-
-`liveTasks` 阻断保护的是运行中的执行——在途回调可能持有旧周期句柄，强制拆除会留下不可回收的资源；`inUse` 阻断保护的是持久状态——force 停用不删除数据，重新启用后资源仍在，但相关功能在停用期间不可用。`inUse()` 函数抛错时按「未知即占用」原则拒绝停用，绝不静默当空放行。
-
-**停用即时消失**：插件停用后其工具、动作、CLI 命令、受管技能与 UI 贡献即时消失，不留幻影提示词——动作目录、工具注册表与 UI 清单都只投影当前已启用插件。外部插件的热重载（`reload`）走 doctor 预检 + 原子替换，同样受在途任务硬阻断。
-
-## API 与 CLI 同权
-
-Hub 不存在仅 Web 可用或仅 CLI 可用的私有接口。新增面向用户的 HTTP 接口必须在同一次改动补齐 CLI 映射（`packages/cli/src/commands/`，含 `--json` 与 `--current` 会话/节点自动感知），并同步 `@helmx/protocol` 的 `CORE_CLI_COMMAND_PATHS` 与内核 `core:host` 的 `helmx-cli` 技能文档（`packages/kernel/src/runtime/core-skills/helmx-cli.ts`，测试双向锁定校验）。
-
-插件通过 `ctx.action({ id, inputSchema, outputSchema })` 单点声明动作，自动获得五端映射：
+Monorepo 内所有包遵循严格的有向无环依赖（DAG）。生产源码严禁通过相对路径跨包引用，也不允许导入其他包的 `src/` 目录：
 
 ```mermaid
 flowchart LR
-    Action["ctx.action() 单点声明"] --> Http["POST /api/actions/:pluginId/:actionId"]
-    Action --> Cli["helmx &lt;plugin&gt; &lt;action&gt;"]
-    Action --> Tool["Agent Tool（exposeAsTool 或 run_action）"]
-    Action --> Wf["Workflow action()"]
-    Action --> Web["Web UI invokeAction"]
+  Protocol["@helmx/protocol (通用契约与 Schema)"]
+  EnvIO["@helmx/env-io (跨节点环境原语)"]
+  Kernel["@helmx/kernel (微内核运行时)"]
+  Plugins["@helmx/plugins (16 个内置插件与契约)"]
+  UI["@helmx/ui (Quiet Surface 设计原语)"]
+  PluginClient["@helmx/plugin-client (插件前端 SDK)"]
+  Hub["@helmx/hub (组合根与自升级协调器)"]
+  Web["@helmx/web (Web 控制台)"]
+  CLI["@helmx/cli (命令行工具)"]
+  NodePkg["@helmx/node (远端节点守护进程)"]
+  PluginBuild["@helmx/plugin-build (插件构建器)"]
+
+  Protocol --> EnvIO
+  Protocol --> Kernel
+  EnvIO --> Kernel
+  Protocol --> Plugins
+  Protocol --> UI
+  Protocol --> PluginClient
+  UI --> PluginClient
+  Protocol --> PluginBuild
+  Protocol --> NodePkg
+  EnvIO --> NodePkg
+
+  Kernel --> Hub
+  Plugins --> Hub
+  Protocol --> Hub
+
+  Protocol --> CLI
+  PluginClient --> Web
+  UI --> Web
+  Protocol --> Web
 ```
 
-关键规则：`pluginId` 含 `:` 时按 URI 编码；内置插件自动剥离 `builtin:` 前缀生成 CLI 命令路径，`cli.command` 可整体覆写（如 `builtin:worktree` 的 `cleanup_worktree` 动作注册为 `helmx worktrees cleanup`）；`cli.positional` 声明位置参数映射，`readFileInto` 支持把本地文件内容读入目标字段；`cli.timeoutMs = 0` 表示无超时，供长耗时动作使用；`idempotent: true` 的动作在工作流中断后允许从该步安全重跑。人工 HTTP/CLI 调用可无 `conversationId`，模型路径（`run_action`）与 Workflow 路径必须携带 `conversationId` 供宿主校验会话作用域（`scope`），防止绕过会话边界。
+各包边界职责如下：
 
-## 边界纪律
+| Workspace 包 | 职责与核心约束 |
+| :--- | :--- |
+| `@helmx/protocol` | 全仓跨包 DTO、错误码、`UI_SURFACES`、`HOST_SLOT_CATALOG`、`CORE_CLI_COMMAND_PATHS` 与校验器；保持轻量、零运行时重依赖。 |
+| `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取、路径安全校验、命令执行与流压缩原语。 |
+| `@helmx/kernel` | 微内核引擎与 HTTP/WS 服务；**绝不**导入 `@helmx/plugins`、`@helmx/hub` 或 `@helmx/web`。 |
+| `@helmx/plugins` | 16 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 |
+| `@helmx/hub` | 唯一组合根；装配内核实例、挂载默认内置插件列表，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |
+| `@helmx/ui` | `tokens.css` 与 Radix UI 封装原语（导出 `Screen`、`ScreenToolbar`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 仅供宿主使用，不向插件导出），实现零业务依赖。 |
+| `@helmx/plugin-client` | 插件前端入口 `client.tsx` 的唯一运行时 SDK（导出 `usePluginContext`、`usePluginDoc`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）；**禁止**反向依赖 `@helmx/web`。 |
+| `@helmx/web` / `@helmx/cli` | 分别承接前端工作台渲染与终端命令交互；其中 `@helmx/web` 通过 `window.__HELMX_SHARED__` 向异步加载的插件包暴露共享模块。 |
+| `@helmx/node` / `@helmx/plugin-build` / `@helmx/test-kit` | 分别为远端执行节点代理、`client.tsx` 外部打包器与仅用于测试的 `@helmx/test-kit` 基座。 |
 
-三条纪律贯穿所有改动：
+---
 
-1. **边界处强校验**：所有外部输入——HTTP body、插件产物、工作流 DSL、事件载荷、外部交接文件——在入口处执行类型/Schema 校验，非法输入显式拒绝而非静默降级；能力不支持、节点离线、交接失败必须显式报错并附诊断，绝不静默回退本机或编造数据。
-2. **公共接口消费方普查**：改动跨包类型或导出符号前先改契约所属包，再全仓搜索全部消费方并同步，漏改即事故。
-3. **活跃开发阶段不兼容、不迁移**：允许对 helmx 代码、公共接口、配置、数据库结构和开发数据直接做破坏性修改；严禁编写向后兼容层、旧格式读取、迁移脚本或双写。旧开发数据按新结构重建，运行数据固定位于 `~/.helmx`（或 `HELMX_DATA_DIR`）。
+## 4. 组合根 `createHelmx()` 与内置插件生态
 
-验证覆盖两条路径：无默认插件打开 `KernelRuntime` 确认会话与节点机制可用、缺少构建端口时相关请求显式失败；使用 `createHelmx` 注册官方插件确认工具、动作、UI 与技能生效且停用后贡献消失。全量验收命令见根 [AGENTS.md](../../AGENTS.md)。
+组合根 [app.ts](../../packages/hub/src/app.ts) 在启动阶段装配内核与 16 个内置插件，所有内置插件在架构上均属于**可停用**的可选策略模块：
+
+| 类别 | 内置插件 ID |
+| :--- | :--- |
+| **协作与编排** | `mentions`、`workflow`、`worktree`、`changes`、`swarm` |
+| **辅助与认知** | `memory`、`plan`、`steps`、`title`、`token-speed`、`tiers` |
+| **展示与连接** | `json-render`、`mermaid`、`triggers`、`magpie`、`port-forward` |
+
+### 启动阶段与停用保障
+
+1. **三阶段确定性激活**：
+   - 先按插件声明的硬依赖拓扑排序，顺序执行全体的 `prepare(ctx)` 完成动作、能力与工具声明；
+   - 拓扑全体 `prepare()` 完成后，按同样顺序执行全部 `start()`；
+   - 最后依据 `reconcileAfter` 软依赖顺序执行各插件 `reconcile()`，使中断的任务、受管工作树或监听通道在服务就绪后按确定顺序恢复。
+2. **停用即净身**：停用或卸载插件后，其贡献的工具、Action、CLI 入口、受管技能、Hook 与全部前端 `ctx.ui` 渲染即时消失，不会在系统提示词或配置菜单中留下残留提示词。
+3. **停用与热重载防护**：
+   - **硬阻断（`409 plugin_has_live_tasks`）**：插件存在未结单的 `liveTasks`（如在途异步后台任务或未读取完的流式动态路由响应）时，禁止停用或热重载，且不可通过 `--force` 强行跳过；
+   - **软阻断（`409 plugin_in_use`）**：插件仍持有受管会话（`manageConversation`）或被其他活跃插件依赖时默认拒绝停用，仅在显式携带 `--force` 时强制接管并释放。
+
+---
+
+## 5. 统一能力映射与接口一致性
+
+插件与内核遵循"一处声明、多端同步投影"的契约原则，避免各端各自维护一套重复参数定义：
+
+```mermaid
+flowchart TB
+  ActionDef["ctx.action (id + inputSchema + outputSchema)"]
+  HTTP["HTTP (/api/actions/:pluginId/:action)"]
+  CLI["CLI (helmx &lt;plugin&gt; &lt;action&gt; --json)"]
+  Tool["Agent 工具 (run_action)"]
+  WF["Workflow 运行时 (callAction)"]
+  Web["Web 客户端 (callAction)"]
+
+  ActionDef --> HTTP
+  ActionDef --> CLI
+  ActionDef --> Tool
+  ActionDef --> WF
+  ActionDef --> Web
+```
+
+- **核心操作与 CLI 双向锁定**：内核HTTP路由、CLI命令组（`packages/cli/src/commands/`）与 `@helmx/protocol` 中的 `CORE_CLI_COMMAND_PATHS` 及内核内置 `helmx-cli` 技能文档保持一致性校验，CLI 所有核心查询与变更命令均提供 `--json` 机器可读输出与 `--current` 当前会话推断。
+- **插件业务能力发现**：模型侧通过 `run_action` 配合 `discover: true` 检索当前已激活插件的公开动作，通过 `describe: true` 查看完整 JSON Schema，再发起受权调用；受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 约束时（如处于 `builtin:plan` 只读规划态），非幂等动作调用将被拦截。
+
+---
+
+## 6. 系统诚实性与安全边界
+
+微内核与 Hub 在入口处强制实施以下不变量，任何插件或客户端均不可绕过：
+
+1. **边界强校验与零静默降级**：所有 HTTP、RPC 与工具入参都在入口经过 Schema 严格校验；当目标节点离线（`409 node_offline`）、处于排空拒新态（`node_draining`）或能力不支持时，系统必须返回带诊断上下文的明确错误，**绝不悄悄回退到本机执行或编造 mock 结果**。
+2. **会话归属权红线（`ownedBy: 'human' | 'helmx'`）**：
+   - 人类对话（`ownedBy === 'human'`）与自动化派生会话（`ownedBy === 'helmx'`）严格隔离；
+   - 服务端异步协作回传统一收口至 `deliverAgentReport`，非内置插件不得对人类会话发起写操作、创建/分叉人类会话或调用非幂等 `core:*` 动作；
+   - 交互式第三方 IM / Web 渠道必须通过 `ctx.humanChannel(spec)` 声明注册，并由宿主同步盖章不可伪造的 `input.channel` 元数据；
+   - 下发给子进程的受管 `process` Token 在 HTTP 接口与核心动作层均受 `*Guarded`（`expectedOwnership: 'helmx'`）强制拦截，无法修改、继续、中止、删除或审批人类会话。
+3. **CAS 乐观锁与凭据边界**：`AskDoc` 审批携带会话 `expectedStateSeq` 执行 CAS 提交，状态序号推进后迟到审批自动转为 `superseded` 或返回 `409 ask_state_conflict`；`SecretStash` 保证已登记凭据与受管令牌不落盘、不进入模型上下文、SSE 流与插件 HTTP 响应体。
+
+---
+
+## 延伸阅读
+
+- 会话引擎与存储机制：[pi-durable.md](./pi-durable.md)
+- 跨节点执行与自升级状态机：[envfabric.md](./envfabric.md)
+- 扩展点、宿主插槽与能力契约：[extension-points.md](./extension-points.md)
+- 人机交互门控与渠道接入：[ask-doc-channels.md](./ask-doc-channels.md)
+- 内置插件总览与开发指南：[../plugins/overview.md](../plugins/overview.md) / [../plugins/plugin-development.md](../plugins/plugin-development.md)

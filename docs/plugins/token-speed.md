@@ -1,62 +1,81 @@
-# Token 速率插件
+# 解码速率（`builtin:token-speed`）
 
-`builtin:token-speed` 解决「直观看到当前会话解码有多快」的问题：在宿主输入区状态行显示实时解码速率（tok/s）、精确首字延迟与终态对账值。适合关心模型响应速度的使用者。它是机制与策略分离的典型案例——内核只在 `Models.streamSimple` 边界旁路透传无内容、零节流的 `conversation.stream` 原始流事实（请求起止、内容块起止、`text` / `thinking` / `toolCall` 原始增量字符与 CJK 计数、`usage.output` 累计值），零速率计算、零持久化、零文本泄漏；滑动窗口、CJK 感知估算、TTFT、burst/stall 平滑、按 `(taskId, attempt)` 对账、工具执行时间剔除、静默思考跨度与整包单块降级等全部策略在本插件。
+`builtin:token-speed` 在聊天输入区状态行实时显示当前对话的模型解码速率（`<N> t/s`），并在悬停提示中展示净解码耗时、估算口径与精确首字延迟（TTFT），帮助你直观判断模型响应快慢与是否受工具阻塞。
 
-## 当前状态
+## 为什么好用 / 适用场景
 
-默认启用、可按需停用。纯只读展示：无动作、无工具、无 CLI 命令（不触发五端映射义务）。
+- **实时看清模型到底有多快**：生成过程中实时更新滑动窗口速率，工具执行期间自动暂停计时并保持最近有效速率，不会把跑 shell 或读文件的耗时算成模型变慢。
+- **非思考短回复与工具调用同样精准**：直接基于内核在模型流边界透传的原始无节流流事件测量，即使是不带思考链的极快短回复或快速 `toolCall` 参数流，也能以 0ms 延迟准确捕获。
+- **诚实呈现，绝不残留假数字**：回合失败或被中途停止时立即清零，重置、压缩或回退上下文后即时抹除旧读数，只用单 token 瞬回时绝不编造虚假速率。
 
-## 能力和入口
+## 快速上手
 
-### 展示与数据流
+1. 本插件默认启用，无需任何配置。打开任意会话并发送消息，模型开始输出后输入区状态行会自动出现紧凑的等宽读数（如 `68 t/s`）。
+2. 将鼠标悬停在该读数上，即可看到完整说明：当前阶段（实时解码 / 工具执行暂停计时 / 最近回合对账）、累计输出 Token 数、净解码时长、统计口径（`供应商 usage` / `中英字符估算` / `混合`）及首字延迟（TTFT）。
+3. **调优慢速本地或远端服务**：如果模型吐字抖动大，可在「插件中心 -> 解码速率」中把 `slidingWindowMs`（默认 `1000` 毫秒）调大至 `3000–15000` 毫秒，保存后立即对当前与后续状态生效。
 
-经 `ctx.ui.slot` 注入 `COMPOSER_STATUS_SLOT`（宿主输入区状态行），组件 `TokenSpeedStatusBadge` 经专用 SSE 订阅公共会话文档 `speed`（`ctx.sessionDoc`，写入按 120ms 节流并在窗口尾部延迟补写末帧；首测 / 阶段变化 / 速率首现 / 失败清零 / 终态立即写）。外层徽标以紧凑的四舍五入整数 `<N> t/s` 呈现（无 `≈` 前缀、无小数）并按等宽 `8ch` 预留最小宽度，避免流式速率位数变化导致布局抖动或将后续状态项挤换行；tooltip 内展示完整 `tok/s` 口径说明。
+## 核心能力与工作机制
 
+本插件遵循严格的**机制与策略分离**：内核仅在 `Models.streamSimple` 边界旁路透传无内容、零节流的 `conversation.stream` 原始流事实（请求起止、块起止、`text` / `thinking` / `toolCall` 的增量字符数与 CJK 字符数、以及 `usage.output` 累计值），不做任何速率计算或持久化；所有速率估算、分段归并、TTFT 与对账策略全部在本插件实现。
+
+```mermaid
+flowchart LR
+  Stream["内核 Models.streamSimple 原始流 (conversation.stream)"] --> Tracker["纯状态机 (tracker.ts)"]
+  Tracker -->|"120ms 节流 + 关键边界立即写"| SessionDoc["瞬态公共 sessionDoc (speed, durable: false)"]
+  SessionDoc -->|"专用 SSE 订阅"| Badge["状态行徽标 (TokenSpeedStatusBadge)"]
+  Reset["pi.reset / pi.compaction / helmx.rewind / failed / aborted"] -->|"立即清零删除"| SessionDoc
 ```
-内核 Models.streamSimple 旁路（conversation.stream 无内容原始流事实）→ 状态机（tracker.ts）
-conversation.entry：pi.reset / pi.compaction / helmx.rewind → 彻底清空该会话状态
-turn_settled：failed/aborted → 清空当前测量；completed 链终点 → 终态写入 sessionDoc
-conversation.deleted → 状态机与会话文档彻底清理
-```
 
-### 算法口径（诚实性）
+### 1. 零节流原始流观测与隔离
 
-- **零节流原始流观测**：内核通过 `GenerationTask.beforeRequest` 按当次请求的 `AbortSignal` 关联 `{ conversationId, taskId, attempt }`，仅包裹该生成请求的 `streamSimple` 异步迭代器（`pi.compaction` 走 `completeSimple` 天然隔离，绝不污染会话速率）。因此非思考短回复（< 100ms）与快速 `toolCall` 原始参数流均可 0ms 延迟进入状态机，不再受 `pi.live` 100ms+75ms 节流丢尾帧影响；
-- **段（segment）**：以 `(taskId, attempt)` 标识一次模型请求；工具轮切换由任务身份区分、重试由 attempt 区分；失败/中止/deferred 尝试直接剔除，多轮中第 2 轮失败会恢复第 1 轮有效基线；已完成段超缓存上限折叠为累计值，长回合不丢计数；
-- **解码净耗时**：各段「首次内容活动（含静默/加密 `thinking_start -> thinking_end`）→ 末次内容活动」之和，工具执行与请求等待不计入；工具执行期保持最近有效速率显示并明示暂停计时，不断流、不以 0.0 冒充；
-- **TTFT**：起点为 `request_start`（真实请求发起时刻），终点为本回合首个有效内容事件（中途接入拿不到起点时省略）；
-- **速率与整包单块降级**：时间滑动窗口内新增生成量 / 实际跨度（跨度下限 100ms 防尖峰，跨段绝不延伸）。终态优先汇总解码跨度 `>= 20ms` 且计数与时长可配对的成功响应（`basis: 'decode'`）；若全回合均为整包单块一次性返回（`decodeSpan < 20ms` 且 `tokens >= 2`、`requestMs >= 100ms`），回退按端到端请求耗时计算并诚实标注 `basis: 'end_to_end'`；仅 1 个 token 的瞬回不编造速率；
-- **token 口径**：优先 `usage.output` 供应商增量（避免前置或停滞 usage 与字符估算双倍叠加），无增量时使用 **CJK 感知轻量估算**（CJK/全角 `0.7 tok/char`、ASCII/JSON `0.25 tok/char`），`response_end` 携带权威 `usage.output` 时立即对账覆盖，`mixed` 如实标注。
+- 内核 `GenerationTask.beforeRequest` 按当前请求 `AbortSignal` 关联 `{ conversationId, taskId, attempt }`，仅包裹该生成任务的 `streamSimple` 异步迭代器；上下文压缩（`pi.compaction` 走 `completeSimple`）天然隔离，绝不污染会话解码速率。
+- 非思考短回复（如 `< 100ms` 的直出回答）与极快的 `toolCall` 原始参数流都能以 0ms 延迟直接进入状态机，不受历史事件节流影响。
 
-## 配置与数据边界
+### 2. 分段计量、失败清零与净解码耗时
 
-| 配置 | 类型 | 缺省 | 说明 |
+- **分段与重试剔除**：以 `(taskId, attempt)` 标识一次模型请求（工具多轮调用由 `taskId` 区分，重试由 `attempt` 区分）。当流中出现 `response_end` 且 `stopReason` 为 `'error'`、`'aborted'` 或 `'deferred'` 时，当次失败尝试会被直接丢弃并恢复上一有效基线；若无前序有效段，则立即清空发布 `null`。
+- **回合失败/中止全量清零**：`turn_settled` 收到 `outcome === 'failed'` 或 `'aborted'` 时，立即清空该会话状态机并删除 `speed` 文档，未完成或失败的回合绝不保留过期或虚假读数。
+- **上下文失效即刻重置**：监听 `conversation.entry`，一旦出现 `pi.reset`、`pi.compaction` 或 `helmx.rewind`，立即彻底重置状态与文档；会话删除（`conversation.deleted`）同步清理内存与文档。
+- **剔除工具执行与等待时间**：净解码时长仅统计每段「首次内容活动（包含静默/加密思考段 `thinking_start -> thinking_end`）到末次内容活动」的时间之和；工具执行期状态切为 `tools`，暂停计时并保留最近有效解码速率，不断流也不以 `0` 冒充。
+- **首字延迟（TTFT）**：以本回合首段 `request_start` 至首个有效内容事件的毫秒差计算；若在流中途接入且缺少 `request_start` 起点，则诚实省略 TTFT。
+
+### 3. 滑动窗口、CJK 估算与整包单块降级
+
+- **Token 计量口径**：优先采信模型流增量中的 `usage.output`；缺少实时 usage 增量时使用 **CJK 感知轻量估算**（CJK/全角按 `0.7 tok/char`、ASCII/JSON 按 `0.25 tok/char`）；当 `response_end` 携带权威 `usage.output` 时立即对账覆盖，`source` 如实标为 `provider`、`estimate` 或 `mixed`。
+- **终态对账与整包降级**：正常流式输出汇总解码跨度 `>= 20ms`（`MIN_SETTLED_DECODE_MS`）的成功段并标记 `basis: 'decode'`；若整回合均为上游缓冲后一次性整包返回（总解码跨度 `< 20ms`，且至少 `2` 个 Token、`requestMs >= 100ms`），则按端到端请求耗时计算并诚实标注 `basis: 'end_to_end'`；仅 `1` 个 Token 的瞬时响应不编造速率。
+
+### 4. 发布节流与无抖动徽标
+
+- 写入 `speed` 文档采用 `120ms`（`DOC_WRITE_INTERVAL_MS`）节流与窗口尾部补写，但在**首次读数、阶段切换（`decoding` / `tools` / `settled`）、速率首现、失败清零及终态结算**时立即同步写入。
+- 前端组件 `TokenSpeedStatusBadge` 注入 `COMPOSER_STATUS_SLOT`，外层显示四舍五入整数 `<N> t/s`（当 `status` 为空或 `tps <= 0` 时返回 `null` 隐藏），并按 `8ch` 等宽预留最小宽度，避免数字位数跳动影响状态栏排版。
+
+## 动作、工具与 CLI 速查
+
+本插件为纯只读实时状态展示，**不注册动作、工具、斜杠命令或 CLI 命令**。
+
+## 配置、数据边界与停用语义
+
+| 配置项 | 类型 | 缺省值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `slidingWindowMs` | integer | 1000 | 时间滑动窗口（100..30000 毫秒）；慢服务器建议 3000–15000；从下一回合生效 |
+| `slidingWindowMs` | `integer` (`100..30000`) | `1000` | 实时速率滑动窗口毫秒数；慢速上游建议设为 `3000–15000`；通过 `plugin.changed` 事件即时热更新并重算 |
 
-会话速率状态只进 public `sessionDoc`（专用 SSE 按需订阅），绝不进全局 `ctx.doc` 或 conversation summary；`conversation.stream` 为纯进程内无内容瞬态事件，零 SQLite 持久化与零 SSE 广播开销。
-
-## 停用与失败语义
-
-本插件数据全部是**派生测量**（可由新流量重建，无迁移、无回退）：
-
-- **启用周期开始**（`prepare` 屏障，先于任何服务 start 与输入恢复）：清空上一周期遗留的全部 `speed` 会话文档——重启或中途启用拿不到完整测量，宁可显示空，绝不把上周期 decoding/tools 态冒充当前；
-- **上下文失效**：`pi.reset` / `pi.compaction` / `helmx.rewind` 落库即彻底清空该会话状态，不回读旧上下文、不回退旧 TPS；
-- **失败/中止回合**：直接清空当前测量，未完成回答绝不冒充正常终态；completed 终态保留显示到下一回合首测覆盖；
-- **停用**：UI 贡献、事件监听与文档订阅即时消失，无幻影残留；内核零额外计算。
+- **瞬态内存存储（`durable: false`）**：状态通过 `ctx.sessionDoc('speed', null, { public: true, durable: false })` 发布，仅存在于进程内存并经专用 SSE 按需推送，**零 SQLite 持久化、零全局 `ctx.doc` 占用**。Hub 重启或重新启用插件时天然从空态开始，绝不会把旧周期的残留状态冒充当前进度。
+- **零文本泄漏**：`conversation.stream` 只携带字符计数与 `usage.output` 数值，不携带任何模型输出文本或提示词内容。
+- **停用语义**：停用后状态栏徽标、事件监听与 `speed` 文档订阅即时消失，定时器全数清理，内核流边界零额外计算开销。
 
 ## 源码与测试入口
 
-| 内容 | 位置 |
+| 模块 | 路径 |
 | :--- | :--- |
 | 内核原始流旁路观测（无内容事实） | `packages/kernel/src/runtime/stream-observer.ts` |
-| 插件入口（事件接线 + 节流发布 + 生命周期） | `packages/plugins/src/token-speed.ts` |
-| 契约与常量 | `packages/plugins/src/token-speed/contracts.ts` |
-| 纯状态机（时间注入可测） | `packages/plugins/src/token-speed/tracker.ts` |
-| 前端徽标 | `packages/plugins/src/token-speed/client/index.tsx` |
-| 测试 | `packages/plugins/test/token-speed.test.ts`、`token-speed-metering.test.ts`（重试、瞬时工具轮、CJK 估算、长回合计量）、`token-speed.integration.test.ts`（真实组合层 + 极快非思考短回复/短工具调用）；内核流旁路 `packages/kernel/test/stream-observer.test.ts`、`event-validation.test.ts` |
+| 插件入口（事件监听、节流发布与生命周期） | `packages/plugins/src/token-speed.ts` |
+| 契约、常量与事件边界校验 | `packages/plugins/src/token-speed/contracts.ts` |
+| 纯状态机（可注入时钟） | `packages/plugins/src/token-speed/tracker.ts` |
+| 前端徽标与多语言文案 | `packages/plugins/src/token-speed/client/index.tsx`、`packages/plugins/src/token-speed/client/label.ts` |
+| 测试 | `packages/plugins/test/token-speed.test.ts`、`packages/plugins/test/token-speed-metering.test.ts`、`packages/plugins/test/token-speed.integration.test.ts`；内核旁路测试 `packages/kernel/test/stream-observer.test.ts`、`packages/kernel/test/event-validation.test.ts` |
 
 ## 相关文档
 
-- [插件系统设计与契约](overview.md)：`ctx.sessionDoc` 分片与专用 SSE 机制
-- [微内核架构总览](../architecture/overview.md)：内核只透传通用流式事实的边界
+- [日常对话与工作台指南](../guides/daily-conversation.md)：输入区状态栏与对话操作说明
+- [插件系统设计与契约](overview.md)：`ctx.sessionDoc` 瞬态分片与专用 SSE 机制
+- [微内核架构总览](../architecture/overview.md)：内核只透传无内容原始流事件的边界设计

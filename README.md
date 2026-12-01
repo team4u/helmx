@@ -2,59 +2,90 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Helmx runs coding agents on your own machines. A Hub keeps conversation history and task records in one place, while agents work in the repositories and environments you choose. You can follow their work in a browser or from the `helmx` CLI.
+Helmx is a durable microkernel personal assistant and deterministic multi-agent orchestration platform that runs on your own machines. A single Hub keeps conversation history, skills, memory, and task records in one place, while coding agents work in the repositories and remote hosts you choose via the Web console, `helmx` CLI, HTTP API, or external chat channels.
 
-## Get started
+## Quick start and zero-touch operations
 
-With Node.js 24.12 or newer installed, run:
+Requires Node.js 24.12+ (and Git on machines where agents use isolated worktrees):
 
 ```bash
 npm install -g @helmx/cli
 helmx start
 ```
 
-Leave this terminal open and visit <http://127.0.0.1:3202>. Prefer a background Hub that survives the terminal: `helmx start -d`, and `helmx stop` / `helmx restart` manage it. Register it as an OS login service with `helmx service install`. Create an admin password, add your provider credentials under **Models & Credentials Center**, and choose a default model. Open a conversation in your project directory and try asking where the tests start and how to run them. Use Git on any machine where agents will work in separate worktrees. [Installation and CLI setup (Chinese)](docs/getting-started/installation.md)
+Open <http://127.0.0.1:3202>, set your master password, add provider keys in **Models & Credentials Center**, and choose a default model.
 
-## Search everything from one box
+- **Background & boot services**: Run `helmx start -d` for background mode (`helmx stop` / `helmx restart`), or `helmx service install` to register a supervised OS login service (`launchd` / `systemd --user` / `schtasks`, with Linux `linger` auto-enable).
+- **Silent Hub updates & rollback**: npm-managed Hubs silently download, verify, and stage new releases in the background without interrupting active turns. Click **Switch now** in **Conversation overview** (`helmx update` in terminal) to restart onto the staged release, with automatic rollback on boot failure and an offline **Version & updates** changelog.
 
-Press ⌘K (Ctrl+K on Windows) in the Web UI. One query covers conversation text, pages, commands and plugin resources such as saved workflows and port-forward rules. Pick a result to jump there directly; where the page can point at the match, it is highlighted. The same index answers `helmx omnibox search` in the terminal. [CLI reference](docs/cli/reference.md)
+## Daily conversation and workbench ergonomics
+
+- **Steer, queue, recall, and fork**: Press `Enter` while the agent is working to steer at the next step boundary, or `⌘/Ctrl+Enter` to queue a follow-up for after the turn. Press `↑` on an empty first line to withdraw a queued message or edit and resend history; fork a new thread from any message or turn.
+- **In-place retry & structured input**: Failed turns show **Retry** to resume in place without losing completed work (`helmx conversations continue`). Agents can ask up to 4 structured questions via `ask_user` cards (`single_select` / `multi_select` / `text` / `confirm`) without breaking flow.
+- **Inspection & navigation**: Jump through long conversations with **Outline**, preview cross-worktree files and diffs inline, zoom images and Mermaid diagrams in a fullscreen lightbox, choose **Copy final reply** or **Copy full response**, and browse folders across any node with **Browse** (`helmx nodes dirs`).
+- **Workbench, split view & model scope**: Wide screens dock the **Workbench** (**Changes**, **Steps**, **Artifacts**, **Plan**, **Swarm**, **Workflow**) alongside **Split** view; monitor all threads from **Conversation overview** (`#/overview`). Press `Ctrl+L` to toggle the model picker between **Session** (conversation scope) and **Temp** (temporary next-message override), or assign reusable `tier/<id>` semantic model tiers.
+- **Long tasks & artifact search**: Shell commands support up to 30-minute timeouts (2 minutes default), with oversized output spilling to searchable artifacts (`read_artifact` keyword jump and 32 KiB pages).
+
+| Shortcut / Command | Action |
+| --- | --- |
+| `⌘K` / `Ctrl+K` (`helmx omnibox search`) | Global search across messages, pages, commands, and plugin resources |
+| `⌘⇧O` / `Ctrl+Shift+O` | Start new topic (press again on standby to switch profile) |
+| `Ctrl+.` / `/plan` | Enter read-only Plan mode |
+| `Ctrl+L` / `⌘J` (`Ctrl+J`) | Switch model or toggle right Workbench |
+| `↑` (empty draft) / `Esc × 2` | Recall queued message or edit history / Abort running turn |
+| `⌘/` / `Ctrl+/` | Open full keyboard shortcuts catalog |
+
+[Daily conversation guide (Chinese)](docs/guides/daily-conversation.md) · [Omnibox & navigation (Chinese)](docs/conventions/web-navigation.md)
 
 ## Plan first, then execute
 
-Type `/plan` to switch a conversation to read-only planning. The agent investigates, asks when something is unclear and drafts a plan you can edit and approve; only after approval does it get its write tools back (optionally handing off into a fresh context or a different execution model). [Plan mode (Chinese)](docs/plugins/plan.md)
+Press `Ctrl+.` or type `/plan` to switch a top-level conversation into read-only exploration. The agent inspects files, runs read-only commands (including read-only `run_action` queries), asks clarifying questions, and drafts an editable plan in the **Plan** panel. Approving the plan archives `plan-v<N>.md`, restores write tools, and optionally restarts in a clean context or switches to a dedicated execution model. [Plan mode (Chinese)](docs/plugins/plan.md)
 
-## Try Swarm
+## Multi-agent orchestration: Swarm and workflows
 
-In a top-level conversation, send:
+- **Swarm peer board (`/skill:swarm`)**: Split open-ended work across named peers on a shared `#seq` blackboard. Writers work in isolated Git worktrees while read-only verifiers inspect diffs and request fixes directly on the board (`wake: true/false`), waking the coordinator only on blockers or final handoffs. [Swarm guide (Chinese)](docs/getting-started/orchestration-guide.md) · [Swarm manual (Chinese)](docs/plugins/swarm.md)
+- **Deterministic JavaScript workflows**: Capture repeatable pipelines with `parallel`, `phase`, `agent`, `goal`, and `gate` test verification. Every call is journaled so interrupted runs or Hub restarts resume cleanly without re-running completed non-idempotent steps. [First workflow (Chinese)](docs/getting-started/first-workflow.md) · [Workflow DSL (Chinese)](docs/workflows/dsl-guide.md)
 
-```text
-/skill:swarm Find out how this project runs its tests. Have one agent read the CI configuration and another check the test scripts. Compare their findings and give me the commands to run locally. Leave the files as they are.
+| When you need to... | Use |
+| --- | --- |
+| Research safely and review an editable plan first | Plan mode (`Ctrl+.` / `/plan`) |
+| Delegate one bounded task to an isolated assistant | `subagent` ([Workflow manual](docs/plugins/workflow.md)) |
+| Coordinate peers with back-and-forth review & handoffs | Swarm (`/skill:swarm`) |
+| Run a repeatable pipeline with test gates & resume | JS Workflow (`helmx workflows run`) |
+| Trigger work on a schedule or inbound HTTP event | Cron & Webhooks ([Triggers](docs/plugins/triggers.md)) |
+
+## Cross-machine execution without inbound SSH
+
+Install `@helmx/node` on any Linux, macOS, or Windows machine and enroll it with a one-time token (`helmx nodes issue <nodeId>`):
+
+```bash
+npm install -g @helmx/node
+helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<secret>'
 ```
 
-The conversation coordinates the work. Agents can hand findings to each other on a shared board, and you can open a member's conversation from the workbench to see how they arrived at a conclusion. For a coding task, give each writer a separate Git worktree and let a reviewer ask the writer for changes on the board. [Swarm walkthrough (Chinese)](docs/getting-started/orchestration-guide.md)
+Nodes open outbound connections to the Hub—no inbound SSH required. Bind conversations or Profiles to any node, expose remote services via persistent **Port Forwarding** rules or `helmx nodes forward`, and let nodes auto-upgrade with the Hub after stability dwell checks and bounded retries (`helmx nodes retry-upgrade <nodeId>`). [Installation & nodes (Chinese)](docs/getting-started/installation.md) · [Remote nodes & ops (Chinese)](docs/guides/remote-nodes-and-ops.md)
 
-## Run work across machines
+## Profiles, Skills, and long-term Memory
 
-Install `@helmx/node` on a Windows, macOS, or Linux machine and connect it to a Hub. The node opens the connection, so it needs outbound access to the Hub. Set a conversation's node and working directory to run its file and shell tools there. To reach a web page or database the node can see, forward a Hub port to it as a persistent rule in the Port Forwarding page, or for the duration of one `helmx nodes forward` command. [Node setup (Chinese)](docs/getting-started/installation.md#接入远端节点) · [Port forwarding (Chinese)](docs/plugins/port-forward.md) · [EnvFabric reference (Chinese)](docs/architecture/envfabric.md)
+- **Profiles**: Bind system prompts (`SYSTEM.md`), default node and working directory, model or tier, skill allowlist, starter prompts, and optional cwd guardrails to reusable agent personas.
+- **Cross-node Skills & `@` mentions**: Merge skills across the Hub (`~/.helmx/skills`), machine shared roots (`~/.agents/skills`), and the active node workspace (`<cwd>/.helmx/skills`), plus cross-profile `@` mentions (`builtin:mentions`).
+- **Per-profile Memory & Dream**: Each profile maintains a bounded `MEMORY.md` updated explicitly via `update_memory` and consolidated daily during low-traffic **Dream** runs with secret redaction.
 
-## Save a workflow
+[Profiles, Skills & Memory (Chinese)](docs/guides/profiles-skills-memory.md)
 
-If you run the same sequence often, write it as a JavaScript workflow. For example, have two agents review different parts of a change, then combine their findings. A coding step can run a test command in the agent's worktree before it counts as successful. When you resume a failed run, the engine can reuse completed steps that still match the recorded calls. [First workflow (Chinese)](docs/getting-started/first-workflow.md) · [Recovery rules (Chinese)](docs/workflows/journaling-recovery.md)
+## Interactive cards, micro-apps, triggers, and chat channels
 
-## Follow the work without interrupting it
+- **Rich chat UI & micro-apps**: Agents emit declarative ` ```ui ` JSON cards (21 safe primitives) and `Mermaid` diagrams inline. Build custom backend routes, workbench panels, or full-stack micro-apps using the self-contained `plugin-dev` skill and manage all 16 modular built-in plugins (plus external packages) in **Plugin Center**.
+- **Cron & Webhooks**: Run scheduled jobs and anti-replay signed webhooks (`x-helmx-timestamp` + `x-helmx-delivery-id`) in isolated or dedicated automated conversations.
+- **External chat channels (`ctx.humanChannel`)**: Connect WeChat, Feishu, Telegram, or Discord plugins as first-class human channels—messages enter your human-owned sessions with provenance badges and support `/new`, `/clear`, `/compact`, `/retry`, `/stop`, `/fork`, and `ask_user` replies.
 
-While an agent works, its step checklist shows above the input box. It folds away when everything is done and stays if a step failed. The Changes panel on the right lists Git changes in the conversation's workspace or one of its managed worktrees; click a file to read the diff in place. Both views are read-only, so looking never stops the agent. [Steps (Chinese)](docs/plugins/steps.md) · [Changes (Chinese)](docs/plugins/changes.md)
+[Channels & micro-apps (Chinese)](docs/guides/channels-and-apps.md) · [Cron & Webhooks (Chinese)](docs/plugins/triggers.md) · [Plugin development (Chinese)](docs/plugins/plugin-development.md)
 
-## Try another model for one turn
+## CLI / API / Web parity and trust boundaries
 
-Open the model picker and pick **Next turn only** to send one message with a different model; the conversation's own model returns when the turn ends. Save a model with its thinking level as a tier, and profiles or the global default can refer to it by name and follow later changes. [Model tiers (Chinese)](docs/plugins/tiers.md)
+Every domain action defined via `ctx.action` exposes unified HTTP endpoints, `helmx` CLI subcommands (`--json`, `--current`, `helmx conversations get --view compact`), agent `run_action` calls (`discover: true` / `describe: true`), and Web UI controls (inspectable in **Plugin Center** under Core Capabilities).
 
-## Documentation
+Helmx uses a single administrator account. Installed plugins and shell tools run with the privileges of the executing process. `SecretStash` keeps registered credentials and managed tokens out of SQLite, model context, and SSE streams, while kernel ownership guards block automation from modifying human-owned sessions. Interfaces and storage formats may change between pre-1.0 releases.
 
-- For scheduled work and inbound events, see [Cron and Webhooks](docs/plugins/triggers.md).
-- To turn a recurring task into a tool you can open from the browser (via Plugin Center), see [plugin development](docs/plugins/plugin-development.md).
-- Start from the [documentation index](docs/README.md) for the [CLI reference](docs/cli/reference.md), [architecture](docs/architecture/overview.md) and every plugin manual. Detailed guides are in Chinese.
-
-Helmx uses a single administrator account. Installed plugins and shell commands run with the privileges of the process that executes them. Interfaces and data formats can change between releases. [Deployment and credential details (Chinese)](docs/getting-started/installation.md) · [Plugin trust model (Chinese)](docs/plugins/overview.md)
-
-[Contributing](AGENTS.md) · [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+- [Documentation Index](docs/README.md) · [Quick Start](docs/getting-started/index.md) · [CLI Reference](docs/cli/reference.md) · [Architecture](docs/architecture/overview.md) (detailed docs in Chinese)
+- [Contributing](AGENTS.md) · [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
