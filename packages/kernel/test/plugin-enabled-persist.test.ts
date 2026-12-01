@@ -22,7 +22,7 @@ import {
   CredentialService,
 } from '../src/services/index.js';
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js';
-import { HelmxError, type PluginDefinition } from '@helmx/protocol';
+import { HelmxError, type PluginDefinition, type PluginSummary } from '@helmx/protocol';
 import {
   PluginHost,
   type PluginConfigStore,
@@ -155,7 +155,7 @@ function servicePlugin(
 function pluginChangedPayloads(recorder: Array<{ type: string; payload: unknown }>) {
   return recorder
     .filter((e) => e.type === 'plugin.changed')
-    .map((e) => e.payload as { plugin: { id: string; enabled: boolean }; ui: unknown[] });
+    .map((e) => e.payload as { plugin: PluginSummary; ui: unknown[] });
 }
 
 beforeEach(async () => {
@@ -470,7 +470,7 @@ test('disable dual failure (stop + persist): stop error is primary and persistEr
   assert.equal(pluginChangedPayloads(rec).length, before + 1);
 });
 
-test('enable persistence failure: rolls back to disabled, emits no enabled event, and recovers cleanly on retry', { timeout: 60_000 }, async () => {
+test('enable persistence failure: rolls back to disabled, records enable error via failed plugin.changed frame, and recovers cleanly on retry', { timeout: 60_000 }, async () => {
   const store = new MemoryToggleStore();
   const host = makeHost(store);
   await host.register(servicePlugin('builtin:herdr'), { enabled: false });
@@ -482,16 +482,26 @@ test('enable persistence failure: rolls back to disabled, emits no enabled event
   assert.match(err.message, /network disconnected/);
   assert.doesNotThrow(() => JSON.stringify(err.details));
 
-  // Rolled back: disabled, service stopped, no enabled:true event emitted
+  // Rolled back: disabled, status failed, enable error recorded via disabled plugin.changed frame (never enabled:true)
   const summary = host.list().find((p) => p.id === 'builtin:herdr')!;
   assert.equal(summary.enabled, false);
+  assert.equal(summary.status, 'failed');
+  assert.equal(summary.error?.stage, 'enable');
+  assert.match(summary.error?.message ?? '', /network disconnected/);
   const changed = pluginChangedPayloads(rec);
-  assert.equal(changed.length, before, 'failed enable must not publish any plugin.changed');
+  assert.equal(changed.length, before + 1);
+  assert.equal(changed.at(-1)!.plugin.enabled, false, 'failed enable must emit disabled rollback frame, never enabled:true');
+  assert.equal(changed.at(-1)!.plugin.status, 'failed');
+  assert.equal(changed.at(-1)!.plugin.error?.stage, 'enable');
+  assert.deepEqual(changed.at(-1)!.ui, []);
 
   // Can re-enable cleanly after store recovers
   store.failSetEnabled = undefined;
   await host.enable('builtin:herdr');
-  assert.equal(host.list().find((p) => p.id === 'builtin:herdr')!.enabled, true);
+  const recovered = host.list().find((p) => p.id === 'builtin:herdr')!;
+  assert.equal(recovered.enabled, true);
+  assert.equal(recovered.status, 'active');
+  assert.equal(recovered.error, undefined);
   assert.equal(store.enabled.get('builtin:herdr'), true);
 });
 

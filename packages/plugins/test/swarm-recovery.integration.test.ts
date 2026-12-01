@@ -411,6 +411,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
           title: 'Worker A',
           profileId: 'assistant',
           cwd: env1.repoDir,
+          ownedBy: 'helmx',
           tags: [WORKER_TAG],
         })
       ).id
@@ -419,6 +420,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
           title: 'Worker B',
           profileId: 'assistant',
           cwd: env1.repoDir,
+          ownedBy: 'helmx',
           tags: [WORKER_TAG],
         })
       ).id
@@ -427,6 +429,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
           title: 'Worker C',
           profileId: 'assistant',
           cwd: env1.repoDir,
+          ownedBy: 'helmx',
           tags: [WORKER_TAG],
         })
       ).id
@@ -744,6 +747,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
         title: 'Worker A',
         profileId: 'assistant',
         cwd: env1.repoDir,
+        ownedBy: 'helmx',
         tags: [WORKER_TAG],
       })
       workerAId = convA.id
@@ -751,6 +755,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
         title: 'Worker B',
         profileId: 'assistant',
         cwd: env1.repoDir,
+        ownedBy: 'helmx',
         tags: [WORKER_TAG],
       })
       workerBId = convB.id

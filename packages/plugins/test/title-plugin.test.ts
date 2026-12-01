@@ -238,6 +238,11 @@ async function openTitleHarness(
       if (!conv) throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
       return structuredClone(conv)
     },
+    getConversationOwnership(id) {
+      const conv = conversations.get(id)
+      if (!conv) throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
+      return conv.ownedBy ?? 'human'
+    },
     async getConversationDetail(id): Promise<ConversationDetail> {
       const conv = conversations.get(id)
       if (!conv) throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })

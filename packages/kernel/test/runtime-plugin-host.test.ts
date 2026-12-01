@@ -329,7 +329,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
       })
       kernel.refreshPluginTools()
 
-      const conv = await kernel.conversations.createConversation({ title: 'handoff e2e' })
+      const conv = await kernel.conversations.createConversation({ title: 'handoff e2e', ownedBy: 'helmx' })
       const cid = conv.id
       assert.equal(conv.model, 'faux/faux-1')
 
