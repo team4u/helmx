@@ -96,6 +96,14 @@ export interface CapabilityExecutionOptions {
   isPluginRegistered: (pluginId: string) => boolean;
   /** Trusted invocation surface and host-stamped callerPluginId (defaults to fail-closed `{ surface: 'http' }`). */
   caller?: ActionCallerIdentity;
+  /** Optional host-level conversation action guard callback invoked for plugin-surface calls carrying conversationId. */
+  assertConversationActionGuard?: (input: {
+    conversationId: number;
+    pluginId: string;
+    actionId: string;
+    idempotent: boolean;
+    surface: 'plugin';
+  }) => void;
 }
 
 export class CapabilityRegistry {
@@ -183,7 +191,7 @@ export class CapabilityRegistry {
     actionId: string,
     input: unknown,
     context: PluginActionContext,
-    options: Pick<CapabilityExecutionOptions, 'assertActive' | 'getConversation' | 'caller'>,
+    options: Pick<CapabilityExecutionOptions, 'assertActive' | 'getConversation' | 'caller' | 'assertConversationActionGuard'>,
   ): { idempotent: boolean } {
     options.assertActive(pluginId);
     const entry = this.actions.get(pluginId, actionId);
@@ -196,7 +204,7 @@ export class CapabilityRegistry {
       if (
         entry.scope?.ownedBy === 'human' ||
         (pluginId === 'core:asks' && actionId === 'answer') ||
-        ((pluginId === 'core:plugins' || pluginId === 'core:secrets') && entry.idempotent !== true)
+        (pluginId === 'core:plugins' && entry.idempotent !== true)
       ) {
         throw new HelmxError(
           'forbidden',
@@ -206,27 +214,47 @@ export class CapabilityRegistry {
         );
       }
     }
-    if (
-      caller.surface === 'plugin' &&
-      isCoreNamespace(pluginId) &&
-      entry.idempotent !== true &&
-      !(typeof caller.callerPluginId === 'string' && isBuiltinNamespace(caller.callerPluginId))
-    ) {
-      throw new HelmxError(
-        'forbidden',
-        `Plugin ${caller.callerPluginId ?? '<unknown>'} cannot invoke mutating core action ${pluginId}.${actionId} via ctx.host.invokeAction`,
-        403,
-        {
-          pluginId,
-          actionId,
-          surface: caller.surface,
-          ...(caller.callerPluginId !== undefined ? { callerPluginId: caller.callerPluginId } : {}),
-        },
-      );
+    if (caller.surface === 'plugin' && isCoreNamespace(pluginId) && entry.idempotent !== true) {
+      if (!(typeof caller.callerPluginId === 'string' && isBuiltinNamespace(caller.callerPluginId))) {
+        throw new HelmxError(
+          'forbidden',
+          `Plugin ${caller.callerPluginId ?? '<unknown>'} cannot invoke mutating core action ${pluginId}.${actionId} via ctx.host.invokeAction`,
+          403,
+          {
+            pluginId,
+            actionId,
+            surface: caller.surface,
+            ...(caller.callerPluginId !== undefined ? { callerPluginId: caller.callerPluginId } : {}),
+          },
+        );
+      }
+      if (context.conversationId === undefined) {
+        throw new HelmxError(
+          'forbidden',
+          `Builtin plugin ${caller.callerPluginId} must supply conversationId when invoking mutating core action ${pluginId}.${actionId}`,
+          403,
+          {
+            pluginId,
+            actionId,
+            surface: caller.surface,
+            callerPluginId: caller.callerPluginId,
+          },
+        );
+      }
     }
     assertScopeAllows(pluginId, `Action ${pluginId}.${actionId}`, entry.scope, context.conversationId, options.getConversation);
     validatePluginInput(pluginId, actionId, entry.inputSchema, input);
-    return { idempotent: entry.idempotent === true };
+    const idempotent = entry.idempotent === true;
+    if (caller.surface === 'plugin' && context.conversationId !== undefined && options.assertConversationActionGuard !== undefined) {
+      options.assertConversationActionGuard({
+        conversationId: context.conversationId,
+        pluginId,
+        actionId,
+        idempotent,
+        surface: 'plugin',
+      });
+    }
+    return { idempotent };
   }
 
   async invokeAction(
@@ -234,7 +262,7 @@ export class CapabilityRegistry {
     actionId: string,
     input: unknown,
     context: PluginActionContext,
-    options: Pick<CapabilityExecutionOptions, 'assertActive' | 'getConversation' | 'tracker' | 'caller'>,
+    options: Pick<CapabilityExecutionOptions, 'assertActive' | 'getConversation' | 'tracker' | 'caller' | 'assertConversationActionGuard'>,
   ): Promise<unknown> {
     this.prepareAction(pluginId, actionId, input, context, options);
     const entry = this.actions.get(pluginId, actionId)!;

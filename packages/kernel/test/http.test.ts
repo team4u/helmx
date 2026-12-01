@@ -2391,10 +2391,12 @@ test('CORS: reflects allowed origins on Bearer APIs without Access-Control-Allow
 test('productRoutes run authenticated ahead of core dispatch and fall through on undefined', { timeout: 60_000 }, async () => {
   const kernel = makeKernel()
   const seen: string[] = []
+  const seenContexts: Array<{ authKind?: string; hasRedactor: boolean }> = []
   const handler = createHubHandler({
     kernel,
-    productRoutes: async (request) => {
+    productRoutes: async (request, context) => {
       seen.push(new URL(request.url).pathname)
+      seenContexts.push({ authKind: context?.authKind, hasRedactor: typeof context?.redactor === 'function' })
       if (new URL(request.url).pathname === '/api/product/hello') {
         return new Response(JSON.stringify({ ok: true, product: true }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
@@ -2407,11 +2409,12 @@ test('productRoutes run authenticated ahead of core dispatch and fall through on
   assert.equal(unauth.status, 401)
   assert.deepEqual(seen, [], 'unauthenticated requests never reach product routes')
 
-  // Authenticated hit answers from the product handler.
+  // Authenticated hit answers from the product handler with authKind + redactor context.
   const hit = await call(handler, 'GET', '/api/product/hello')
   assert.equal(hit.status, 200)
   assert.deepEqual(hit.body, { ok: true, product: true })
   assert.deepEqual(seen, ['/api/product/hello'])
+  assert.deepEqual(seenContexts, [{ authKind: 'user', hasRedactor: true }])
 
   // Everything else is consulted but falls through to the core router untouched.
   const core = await call(handler, 'GET', '/api/conversations')

@@ -718,7 +718,7 @@ test('onInput hooks cannot forge, strip, or mutate input.channel (continue or tr
 })
 
 test('non-builtin ctx.host and core:* action invokeAction restrictions, while HTTP /api/plugins/* permits process tokens', { timeout: 60_000 }, async (t) => {
-  const { kernel } = await openRuntimeWithCleanup(t, 'helmx-hc-security-')
+  const { kernel, faux } = await openRuntimeWithCleanup(t, 'helmx-hc-security-')
 
   let extHost!: HelmxHostApi
   let builtinHost!: HelmxHostApi
@@ -764,11 +764,40 @@ test('non-builtin ctx.host and core:* action invokeAction restrictions, while HT
     409,
   )
 
-  // Non-builtin works normally on helmx-owned conversations; builtin:* still works on human conversations.
+  // Non-builtin works normally on helmx-owned conversations; builtin:* obeys ownership defaults on create/fork
+  // and is restricted to title/tags metadata on human conversations.
   const updatedAuto = await extHost.updateConversation(autoConv.id, { title: 'Auto Updated' })
   assert.equal(updatedAuto.title, 'Auto Updated')
-  const updatedHumanByBuiltin = await builtinHost.updateConversation(humanConv.id, { title: 'Builtin Updated' })
+  const builtinAuto = await builtinHost.createConversation({ title: 'Builtin Auto Default' })
+  assert.equal(builtinAuto.ownedBy, 'helmx')
+  await assertRejectsCode(
+    () => builtinHost.createConversation({ title: 'bad', ownedBy: 'human' }),
+    'ownership_violation',
+    403,
+  )
+  await assertRejectsCode(
+    () => builtinHost.forkConversation(humanConv.id, { ownedBy: 'human' }),
+    'ownership_violation',
+    403,
+  )
+  faux.setResponses([() => fauxAssistantMessage('fork seed')])
+  await kernel.conversations.submitInput(humanConv.id, 'seed turn for fork')
+  await kernel.conversations.waitForIdle(humanConv.id)
+  const builtinForkAuto = await builtinHost.forkConversation(humanConv.id, { title: 'Builtin Fork Default' })
+  assert.equal(builtinForkAuto.ownedBy, 'helmx')
+  const updatedHumanByBuiltin = await builtinHost.updateConversation(humanConv.id, {
+    title: 'Builtin Updated',
+    tags: ['tagged'],
+  })
   assert.equal(updatedHumanByBuiltin.title, 'Builtin Updated')
+  assert.deepEqual(updatedHumanByBuiltin.tags, ['tagged'])
+  for (const disallowedPatch of [{ model: 'faux/faux-1' }, { cwd: '/tmp/hijack' }, { profileId: 'other' }]) {
+    await assertRejectsCode(
+      () => builtinHost.updateConversation(humanConv.id, disallowedPatch),
+      'ownership_conflict',
+      409,
+    )
+  }
   builtinHost.markConversationOwnership(humanConv.id, 'helmx')
   assert.equal(kernel.ownership.getOwnership(humanConv.id), 'helmx')
   builtinHost.markConversationOwnership(humanConv.id, 'human')
@@ -808,13 +837,38 @@ test('non-builtin ctx.host and core:* action invokeAction restrictions, while HT
     403,
   )
 
-  // Read-only idempotent core:* queries remain allowed for external plugins; builtin:* retains mutating access.
+  // Read-only idempotent core:* queries remain allowed for external plugins; builtin:* mutating core:* access requires conversationId + scope match.
   const pluginList = (await extHost.invokeAction('core:plugins', 'list', {})) as Array<{ id: string }>
   assert.ok(Array.isArray(pluginList) && pluginList.some((p) => p.id === 'ext:untrusted-shape'))
-  const builtinCfgRes = await builtinHost.invokeAction('core:plugins', 'config_set', {
-    id: 'ext:untrusted-shape',
-    values: { label: 'by-builtin' },
-  })
+  await assertRejectsCode(
+    () =>
+      builtinHost.invokeAction('core:plugins', 'config_set', {
+        id: 'ext:untrusted-shape',
+        values: { label: 'missing-conv-id' },
+      }),
+    'forbidden',
+    403,
+  )
+  await assertRejectsCode(
+    () =>
+      builtinHost.invokeAction(
+        'core:plugins',
+        'config_set',
+        { id: 'ext:untrusted-shape', values: { label: 'helmx-conv-scope' } },
+        { conversationId: autoConv.id },
+      ),
+    'conversation_scope_violation',
+    403,
+  )
+  const builtinCfgRes = await builtinHost.invokeAction(
+    'core:plugins',
+    'config_set',
+    {
+      id: 'ext:untrusted-shape',
+      values: { label: 'by-builtin' },
+    },
+    { conversationId: humanConv.id },
+  )
   assert.deepEqual(builtinCfgRes, { ok: true })
   assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'by-builtin')
 

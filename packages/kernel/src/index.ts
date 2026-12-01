@@ -15,11 +15,14 @@ export {
   startHub,
   errorResponse,
   jsonOk,
+  makeJsonRedactor,
   readJsonBody,
   type HttpEventHub,
+  type JsonRedactor,
   type KernelHttpTarget,
   type StartHubOptions,
   type HubHandle,
+  type ProductRouteContext,
   type ProductRouteHandler,
 } from './http/index.js';
 export {

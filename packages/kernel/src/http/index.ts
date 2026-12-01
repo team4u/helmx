@@ -8,6 +8,7 @@ export {
   createHubHandler,
   type HubHandlerOptions,
   type KernelHttpTarget,
+  type ProductRouteContext,
   type ProductRouteHandler,
 } from './hub.js'
 export {

@@ -13,6 +13,7 @@ import { readUpdateReady, writeUpdateReady, clearUpdateReady, updateReadyPath, t
 import { isBlockedVersionActive, resolveUpdaterConfig, startHubUpdater } from '../src/updater.js';
 import { createHubUpdateRoutes } from '../src/updater-routes.js';
 import { hubControlRecordPath } from '../src/control.js';
+import { makeJsonRedactor } from '@helmx/kernel';
 
 function fakeCore(spec: { latest: string; fail?: Error }): HubUpdateCore {
   return {
@@ -288,6 +289,64 @@ test('hub-update routes & updater: handle case-insensitive content-type and surf
   await assert.rejects(() => routes(makeApply()), /update-ready\.json/);
   await updater.triggerCheck();
   assert.match(updater.status().lastError ?? '', /update-ready\.json/);
+});
+
+test('hub-update routes: reject process tokens on apply and redact errors via context.redactor', { timeout: 60_000 }, async (t) => {
+  const { mkdir } = await import('node:fs/promises');
+  const root = useTempDir(t, 'helmx-hub-routes-sec-');
+  const dataDir = join(root, 'data');
+  await mkdir(dataDir, { recursive: true });
+  await writeCurrentRelease(root, { version: '1.0.0', updatedAt: new Date().toISOString(), entries: { entryPath: 'start.mjs' } });
+  await writeUpdateReady(root, { version: '1.1.0', entryPath: 'start.mjs', releaseDir: '/fake/releases/1.1.0/uuid', tag: 'latest', stagedAt: new Date().toISOString() });
+
+  const secret = 'sk-SECRET-HUB-UPDATER-999';
+  const kernel = { activitySnapshot: () => emptyCounts(), dataDir };
+  const updater = startHubUpdater({
+    root,
+    pkgName: '@fake/hub',
+    env: {},
+    dataDir,
+    core: fakeCore({ latest: '1.1.0', fail: new Error(`fetch failed with ${secret}`) }),
+    intervalMs: 3_600_000,
+  });
+  assert.ok(updater !== null);
+  t.after(() => updater.stop(), { timeout: 60_000 });
+  await updater.triggerCheck();
+
+  let spawned = 0;
+  const routes = createHubUpdateRoutes({
+    updater,
+    kernel,
+    root,
+    changelog: { available: false, sourcePath: null, sections: [], version: '1.0.0' },
+    upgrade: { upgradedFrom: null },
+    spawnHandoff: async () => {
+      spawned += 1;
+      throw new Error(`spawn boom ${secret}`);
+    },
+  });
+
+  const redactor = makeJsonRedactor((text) => text.replaceAll(secret, '[REDACTED]'));
+
+  // 1. Process tokens are forbidden on POST /api/hub-update/apply.
+  const procRes = await routes(makeApply({ force: true }), { authKind: 'process', redactor });
+  assert.ok(procRes !== undefined && procRes.status === 403);
+  assert.equal((await procRes.json()).error.code, 'forbidden');
+  assert.equal(spawned, 0, 'process token must never invoke spawnHandoff');
+
+  // 2. Redactor scrubs secret values in GET /api/hub-update/status (lastError) and apply spawn errors.
+  const statusRes = await routes(new Request('http://x/api/hub-update/status'), { authKind: 'user', redactor });
+  assert.ok(statusRes !== undefined && statusRes.status === 200);
+  const statusText = await statusRes.text();
+  assert.ok(!statusText.includes(secret), 'status payload must not expose secrets');
+  assert.ok(statusText.includes('[REDACTED]'), 'status payload must include redacted marker');
+
+  const applyErrRes = await routes(makeApply(), { authKind: 'user', redactor });
+  assert.ok(applyErrRes !== undefined && applyErrRes.status === 500);
+  const applyErrText = await applyErrRes.text();
+  assert.ok(!applyErrText.includes(secret), 'apply error payload must not expose secrets');
+  assert.ok(applyErrText.includes('[REDACTED]'), 'apply error payload must include redacted marker');
+  await clearUpdateReady(root);
 });
 
 import { emptyCounts, makeApply } from './updater-helpers.js';

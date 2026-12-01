@@ -37,11 +37,22 @@ import { acceptsGzip, gzipJsonResponse } from './gzip.js'
 import { HelmxError } from '@helmx/protocol'
 
 /**
- * Product route handler: receives the authenticated request and returns a complete Response, or
- * `undefined` to fall through to the core API router. Runs behind the same bearer-token gate as
- * core routes (public paths never reach it).
+ * Context forwarded by `createHubHandler` to `ProductRouteHandler` after Bearer authentication.
  */
-export type ProductRouteHandler = (request: Request) => Promise<Response | undefined>
+export interface ProductRouteContext {
+  readonly authKind: 'user' | 'process'
+  readonly redactor?: JsonRedactor
+}
+
+/**
+ * Product route handler: receives the authenticated request and host-verified auth/redaction context,
+ * returning a complete Response or `undefined` to fall through to the core API router. Runs behind the
+ * same bearer-token gate as core routes (public paths never reach it).
+ */
+export type ProductRouteHandler = (
+  request: Request,
+  context?: ProductRouteContext,
+) => Promise<Response | undefined>
 
 export type KernelHttpTarget = CoreRoutesTarget & {
   readonly dataDir?: string
@@ -201,7 +212,7 @@ export function createHubHandler(
 
       // Composition-root product routes: authenticated, ahead of core dispatch, never shadowed by it.
       if (productRoutes !== undefined) {
-        const handled = await productRoutes(request)
+        const handled = await productRoutes(request, { authKind, redactor })
         if (handled !== undefined) {
           return gzipJsonResponse(request, withCors(handled, origin))
         }

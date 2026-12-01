@@ -299,9 +299,6 @@ export function createDeliveryDispatch(options: {
         tags: [TRIGGER_TAG, sourceTag, TRIGGER_ISOLATED_TAG],
         ownedBy: 'helmx',
       })
-      if (created.ownedBy !== 'helmx') {
-        host.markConversationOwnership?.(created.id, 'helmx')
-      }
       try {
         if (isClosing()) {
           throw new HelmxError('runtime_closing', 'the runtime is closing; new trigger deliveries are rejected', 409, {
@@ -426,9 +423,6 @@ async function resolveDedicatedConversation(
       tags: [TRIGGER_TAG, sourceTag, TRIGGER_DEDICATED_TAG],
       ownedBy: 'helmx',
     })
-    if (created.ownedBy !== 'helmx') {
-      host.markConversationOwnership?.(created.id, 'helmx')
-    }
     await target.onDedicatedConversationId?.(created.id)
     return created.id
   })()

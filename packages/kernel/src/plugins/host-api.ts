@@ -188,6 +188,21 @@ export function normalizeAgentReportOptions(
   }
 }
 
+const HUMAN_CONVERSATION_ALLOWED_BUILTIN_PATCH_KEYS = new Set(['title', 'tags']);
+
+function collectDisallowedHumanPatchKeys(patch: unknown): string[] | null {
+  if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+    return null;
+  }
+  const disallowed: string[] = [];
+  for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
+    if (value !== undefined && !HUMAN_CONVERSATION_ALLOWED_BUILTIN_PATCH_KEYS.has(key)) {
+      disallowed.push(key);
+    }
+  }
+  return disallowed;
+}
+
 export function wrapHostApi(
   state: PluginState,
   epoch: number,
@@ -309,9 +324,6 @@ export function wrapHostApi(
     submitInputGuarded: optionalPort('submitInputGuarded', 'guarded input submission', conversationScope),
     createConversation: (init) =>
       tracked('host.createConversation', () => {
-        if (isBuiltinNamespace(pluginId)) {
-          return backend.createConversation(init);
-        }
         if (init === undefined) {
           return backend.createConversation({ ownedBy: 'helmx' });
         }
@@ -333,9 +345,6 @@ export function wrapHostApi(
       }),
     forkConversation: (id, opts) =>
       tracked('host.forkConversation', () => {
-        if (isBuiltinNamespace(pluginId)) {
-          return backend.forkConversation(id, opts);
-        }
         if (opts === undefined) {
           return backend.forkConversation(id, { ownedBy: 'helmx' });
         }
@@ -369,22 +378,37 @@ export function wrapHostApi(
     getConversationSubmission: optionalPort('getConversationSubmission', 'durable submission lookup', conversationScope),
     updateConversation: (id, patch) =>
       tracked('host.updateConversation', () => {
-        if (isBuiltinNamespace(pluginId)) {
-          return backend.updateConversation(id, patch);
-        }
         const currentOwnership = backend.getConversationOwnership(id);
         if (currentOwnership !== 'helmx') {
-          throw new HelmxError(
-            'ownership_conflict',
-            `Plugin ${pluginId} cannot call host.updateConversation on ${currentOwnership}-owned conversation ${id}`,
-            409,
-            {
-              pluginId,
-              conversationId: id,
-              currentOwnership,
-              expectedOwnership: 'helmx',
-            },
-          );
+          if (!isBuiltinNamespace(pluginId)) {
+            throw new HelmxError(
+              'ownership_conflict',
+              `Plugin ${pluginId} cannot call host.updateConversation on ${currentOwnership}-owned conversation ${id}`,
+              409,
+              {
+                pluginId,
+                conversationId: id,
+                currentOwnership,
+                expectedOwnership: 'helmx',
+              },
+            );
+          }
+          const disallowedKeys = collectDisallowedHumanPatchKeys(patch);
+          if (disallowedKeys === null || disallowedKeys.length > 0) {
+            throw new HelmxError(
+              'ownership_conflict',
+              `Builtin plugin ${pluginId} can only update title/tags via host.updateConversation on ${currentOwnership}-owned conversation ${id}`,
+              409,
+              {
+                pluginId,
+                conversationId: id,
+                currentOwnership,
+                expectedOwnership: 'helmx',
+                ...(disallowedKeys !== null ? { disallowedKeys } : {}),
+              },
+            );
+          }
+          return backend.updateConversation(id, patch);
         }
         if (backend.updateConversationGuarded !== undefined) {
           return backend.updateConversationGuarded(id, patch, { expectedOwnership: 'helmx' });

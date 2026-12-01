@@ -461,7 +461,7 @@ export interface ModelTiersCapability {
   onChanged?(listener: () => MaybePromise<void>): (() => void) | void
 }
 
-/** Well-known `'helmx.conversation-action-guard'` capability contract: guards plugin action invocations via `run_action`. */
+/** Well-known `'helmx.conversation-action-guard'` capability contract: guards plugin action invocations via `run_action` or delegated plugin invocations. */
 export const CONVERSATION_ACTION_GUARD_CAPABILITY_ID = 'helmx.conversation-action-guard' as const
 
 export interface ConversationActionGuardCapability {
@@ -470,7 +470,7 @@ export interface ConversationActionGuardCapability {
     pluginId: string
     actionId: string
     idempotent: boolean
-    surface: 'run_action'
+    surface: 'run_action' | 'plugin'
   }): void
 }
 

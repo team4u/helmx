@@ -3,12 +3,14 @@
  * document, and task-tracking engine for `PluginHost` (free of external DX/doctor cycles).
  */
 import {
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
   compareCodeUnit,
   isBuiltinNamespace,
   isCoreNamespace,
   isValidCoreOwnerId,
   type ActionManifest,
+  type ConversationActionGuardCapability,
   type ConversationSummary,
   type HookName,
   type HookPayloadMap,
@@ -498,6 +500,23 @@ export class PluginHostCore {
       getConversation: (id: number) => this.options.host.getConversation(id),
       tracker: this.tracker,
       isPluginRegistered: (pluginId: string) => this.plugins.has(pluginId) || this.coreOwnerIds.has(pluginId),
+      assertConversationActionGuard: (input: {
+        conversationId: number;
+        pluginId: string;
+        actionId: string;
+        idempotent: boolean;
+        surface: 'plugin';
+      }) => {
+        const guards = this.capabilityServiceRegistry.consume<ConversationActionGuardCapability>(
+          CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+          new Set(getActiveEnabledPluginIds(this.plugins)),
+        );
+        for (const provider of guards) {
+          if (provider.impl && typeof provider.impl.assertActionAllowed === 'function') {
+            provider.impl.assertActionAllowed(input);
+          }
+        }
+      },
     };
   }
 

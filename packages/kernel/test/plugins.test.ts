@@ -870,3 +870,105 @@ test('input/before_turn/turn_settled hooks validate ConversationInput attachment
     await assertRejectsCode(() => pipeline.prepareInput(1, 'hi', undefined, undefined), 'invalid_hook_result');
   }
 });
+
+test('builtin plugin runtime enable failure records lastError and emits plugin.changed; plugin surface invokes CONVERSATION_ACTION_GUARD_CAPABILITY_ID', { timeout: 60_000 }, async () => {
+  const { CONVERSATION_ACTION_GUARD_CAPABILITY_ID } = await import('@helmx/protocol');
+  const host = makeHost();
+  let shouldFailStart = false;
+  const guardCalls: Array<Record<string, unknown>> = [];
+  let callerHost: Parameters<PluginDefinition['definePlugin']>[0]['host'] | undefined;
+
+  await host.register({
+    id: 'builtin:flaky-runtime',
+    definePlugin: (ctx) => {
+      ctx.service({
+        id: 'svc',
+        start() {
+          if (shouldFailStart) throw new HelmxError('service_boot_failed', 'simulated enable failure', 500);
+        },
+        stop() {},
+      });
+    },
+  });
+  await host.disable('builtin:flaky-runtime');
+
+  eventPayloads.length = 0;
+  shouldFailStart = true;
+  await assertRejectsCode(() => host.enable('builtin:flaky-runtime'), 'service_boot_failed');
+  const failedSummary = host.list().find((p) => p.id === 'builtin:flaky-runtime');
+  assert.equal(failedSummary?.enabled, false);
+  assert.equal(failedSummary?.status, 'failed');
+  assert.equal(failedSummary?.error?.stage, 'enable');
+  assert.equal(failedSummary?.error?.code, 'service_boot_failed');
+  const changedFailureEvent = eventPayloads.find(
+    (entry) =>
+      entry.type === 'plugin.changed' &&
+      (entry.payload as { plugin?: { id?: string; error?: { stage?: string } } }).plugin?.id === 'builtin:flaky-runtime',
+  );
+  assert.ok(changedFailureEvent, 'runtime enable failure on builtin plugin must emit plugin.changed');
+  assert.equal(
+    (changedFailureEvent.payload as { plugin?: { error?: { stage?: string; code?: string } } }).plugin?.error?.stage,
+    'enable',
+  );
+  assert.equal(
+    (changedFailureEvent.payload as { plugin?: { error?: { code?: string } } }).plugin?.error?.code,
+    'service_boot_failed',
+  );
+
+  shouldFailStart = false;
+  await host.enable('builtin:flaky-runtime');
+  assert.equal(host.list().find((p) => p.id === 'builtin:flaky-runtime')?.status, 'active');
+
+  await host.register({
+    id: 'builtin:action-guard',
+    definePlugin: (ctx) => {
+      ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
+        assertActionAllowed(input: Record<string, unknown>) {
+          guardCalls.push(input);
+          if (input['idempotent'] !== true) {
+            throw new HelmxError('action_read_only_violation', 'blocked by test guard', 403);
+          }
+        },
+      });
+    },
+  });
+  await host.register({
+    id: 'builtin:caller-and-target',
+    definePlugin: (ctx) => {
+      callerHost = ctx.host;
+      ctx.action({
+        id: 'mutate',
+        description: 'mutating action',
+        inputSchema: { type: 'object' },
+        outputSchema: { type: 'object' },
+        handler: () => ({ ok: true }),
+      });
+      ctx.action({
+        id: 'query',
+        description: 'idempotent action',
+        idempotent: true,
+        inputSchema: { type: 'object' },
+        outputSchema: { type: 'object' },
+        handler: () => ({ ok: true }),
+      });
+    },
+  });
+
+  assert.ok(callerHost);
+  assert.deepEqual(
+    await callerHost!.invokeAction('builtin:caller-and-target', 'query', {}, { conversationId: 1 }),
+    { ok: true },
+  );
+  assert.equal(guardCalls.length, 1);
+  assert.equal(guardCalls[0]?.['surface'], 'plugin');
+
+  await assertRejectsCode(
+    () => callerHost!.invokeAction('builtin:caller-and-target', 'mutate', {}, { conversationId: 1 }),
+    'action_read_only_violation',
+  );
+  assert.throws(
+    () => callerHost!.prepareAction('builtin:caller-and-target', 'mutate', {}, { conversationId: 1 }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'action_read_only_violation',
+  );
+  await host.dispose();
+});

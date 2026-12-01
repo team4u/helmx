@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
-import { errorResponse, jsonOk, readJsonBody, type ProductRouteHandler } from '@helmx/kernel';
+import { errorResponse, jsonOk, readJsonBody, type ProductRouteContext, type ProductRouteHandler } from '@helmx/kernel';
 import { BodyError, isHubActivityBusy, type HubActivityCounts } from '@helmx/protocol';
 import { isBlockedVersionActive, isStrictSemver, readBlockedRelease, resolveBlockedCooldownMs } from '@helmx/env-io';
 import { readUpdateReady, type UpdateReadyRecord } from '@helmx/env-io/hub-payload';
@@ -36,7 +36,11 @@ const MAX_APPLY_BODY_BYTES = 64 * 1024;
  * over the control channel, commits the staged release, starts the new one, and rolls back on
  * failure (see `packages/payload/src/update-handoff.mjs`).
  */
-async function defaultSpawnHandoff(ready: UpdateReadyRecord, control: { endpoint: string; instanceId: string } | null): Promise<{ pid: number }> {
+async function defaultSpawnHandoff(
+  ready: UpdateReadyRecord,
+  control: { endpoint: string; instanceId: string } | null,
+  paths: { root: string; dataDir: string },
+): Promise<{ pid: number }> {
   if (control === null) {
     throw new Error('the running Hub exposes no control channel; apply requires a Hub started through the payload launcher');
   }
@@ -46,11 +50,11 @@ async function defaultSpawnHandoff(ready: UpdateReadyRecord, control: { endpoint
     stdio: 'ignore',
     env: {
       ...process.env,
-      HELMX_HANDOFF_ROOT: process.env.HELMX_HUB_INSTALL_ROOT ?? '',
+      HELMX_HANDOFF_ROOT: paths.root,
       HELMX_HANDOFF_TARGET: ready.version,
       HELMX_HANDOFF_ENTRY: path.resolve(ready.releaseDir, ready.entryPath),
       HELMX_HANDOFF_RELEASE_DIR: ready.releaseDir,
-      HELMX_HANDOFF_DATA_DIR: process.env.HELMX_DATA_DIR ?? '',
+      HELMX_HANDOFF_DATA_DIR: paths.dataDir,
       HELMX_HANDOFF_CONTROL_ENDPOINT: control.endpoint,
       HELMX_HANDOFF_CONTROL_INSTANCE_ID: control.instanceId,
       HELMX_HANDOFF_LAUNCH_ID: randomUUID(),
@@ -78,9 +82,11 @@ async function defaultSpawnHandoff(ready: UpdateReadyRecord, control: { endpoint
 }
 
 export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHandler {
-  const spawnHandoff = deps.spawnHandoff ?? defaultSpawnHandoff;
+  const spawnHandoff = deps.spawnHandoff;
   let applyInFlight = false;
-  return async (request: Request): Promise<Response | undefined> => {
+  return async (request: Request, context?: ProductRouteContext): Promise<Response | undefined> => {
+    const redactor = context?.redactor;
+    const authKind = context?.authKind ?? 'user';
     const url = new URL(request.url);
     const normalized = url.pathname.replace(/\/+$/, '');
     if (normalized !== '/api/hub-update/status' && normalized !== '/api/hub-update/apply' && normalized !== '/api/hub-update/changelog') {
@@ -88,17 +94,17 @@ export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHa
     }
     if (normalized === '/api/hub-update/changelog') {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return errorResponse(undefined, 405, 'method_not_allowed', 'changelog is read-only; use GET');
+        return errorResponse(redactor, 405, 'method_not_allowed', 'changelog is read-only; use GET');
       }
       const from = url.searchParams.get('from') ?? undefined;
       if (from !== undefined && !isStrictSemver(from)) {
-        return errorResponse(undefined, 400, 'invalid_from', 'from must be a strict SemVer version such as 1.2.3');
+        return errorResponse(redactor, 400, 'invalid_from', 'from must be a strict SemVer version such as 1.2.3');
       }
       if (!deps.changelog.available) {
-        return jsonOk(undefined, { available: false, version: deps.changelog.version });
+        return jsonOk(redactor, { available: false, version: deps.changelog.version });
       }
       const sliced = sliceChangelog(deps.changelog.sections, from);
-      return jsonOk(undefined, {
+      return jsonOk(redactor, {
         available: true,
         version: deps.changelog.version,
         ...(from !== undefined ? { from, fromMatched: sliced.fromMatched } : {}),
@@ -107,12 +113,12 @@ export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHa
     }
     if (normalized === '/api/hub-update/status') {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return errorResponse(undefined, 405, 'method_not_allowed', 'use GET for status and POST for apply');
+        return errorResponse(redactor, 405, 'method_not_allowed', 'use GET for status and POST for apply');
       }
       const ready = deps.root !== null ? await readUpdateReady(deps.root) : null;
       const blocked = deps.root !== null ? await readBlockedRelease(deps.root) : null;
       const updaterStatus = deps.updater?.status() ?? null;
-      return jsonOk(undefined, {
+      return jsonOk(redactor, {
         active: deps.root !== null && updaterStatus !== null,
         ...(updaterStatus !== null ? { channel: updaterStatus.channel, intervalMs: updaterStatus.intervalMs, lastCheckAt: updaterStatus.lastCheckAt, lastError: updaterStatus.lastError } : {}),
         currentVersion: updaterStatus?.currentVersion ?? deps.changelog.version,
@@ -125,13 +131,21 @@ export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHa
 
     // POST /api/hub-update/apply { force?: boolean }
     if (request.method !== 'POST') {
-      return errorResponse(undefined, 405, 'method_not_allowed', 'use GET for status and POST for apply');
+      return errorResponse(redactor, 405, 'method_not_allowed', 'use GET for status and POST for apply');
+    }
+    if (authKind === 'process') {
+      return errorResponse(
+        redactor,
+        403,
+        'forbidden',
+        'Hub update apply requires user credentials (process tokens are not permitted)',
+      );
     }
     if (deps.root === null || deps.updater === null) {
-      return errorResponse(undefined, 409, 'hub_update_unmanaged', 'this Hub is not running from a payload-managed install root; update it the way it was deployed (e.g. rebuild the image, or helmx update from the host)');
+      return errorResponse(redactor, 409, 'hub_update_unmanaged', 'this Hub is not running from a payload-managed install root; update it the way it was deployed (e.g. rebuild the image, or helmx update from the host)');
     }
     if (applyInFlight) {
-      return errorResponse(undefined, 409, 'hub_update_in_progress', 'another Hub update apply request is already in progress');
+      return errorResponse(redactor, 409, 'hub_update_in_progress', 'another Hub update apply request is already in progress');
     }
     applyInFlight = true;
     try {
@@ -143,34 +157,41 @@ export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHa
           parsed = await readJsonBody(request, MAX_APPLY_BODY_BYTES);
         } catch (error) {
           if (error instanceof BodyError) {
-            return errorResponse(undefined, error.status, error.code, error.message);
+            return errorResponse(redactor, error.status, error.code, error.message);
           }
           throw error;
         }
         const rawForce = parsed['force'];
         if (rawForce !== undefined && typeof rawForce !== 'boolean') {
-          return errorResponse(undefined, 400, 'invalid_body', 'force must be a boolean');
+          return errorResponse(redactor, 400, 'invalid_body', 'force must be a boolean');
         }
         force = rawForce === true;
       }
       const ready = await readUpdateReady(deps.root);
       if (ready === null) {
-        return errorResponse(undefined, 409, 'no_staged_update', 'no staged update is waiting; run helmx update (or wait for the background check) first');
+        return errorResponse(redactor, 409, 'no_staged_update', 'no staged update is waiting; run helmx update (or wait for the background check) first');
       }
       const blocked = await readBlockedRelease(deps.root);
       if (isBlockedVersionActive(blocked, ready.version, new Date(), resolveBlockedCooldownMs())) {
-        return errorResponse(undefined, 409, 'update_blocked_cooldown', `version ${ready.version} is blocked (${blocked!.reason}) and inside the retry cooldown`);
+        return errorResponse(redactor, 409, 'update_blocked_cooldown', `version ${ready.version} is blocked (${blocked!.reason}) and inside the retry cooldown`);
       }
       const counts = deps.kernel.activitySnapshot();
       if (!force && isHubActivityBusy(counts)) {
-        return errorResponse(undefined, 409, 'hub_busy', 'the Hub has live work (conversations, tools, compaction, or queued input); retry when idle or pass force', { counts });
+        return errorResponse(redactor, 409, 'hub_busy', 'the Hub has live work (conversations, tools, compaction, or queued input); retry when idle or pass force', { counts });
       }
       const control = await readHubControlRecord(deps.kernel.dataDir);
       try {
-        const spawned = await spawnHandoff(ready, control !== null ? { endpoint: control.endpoint, instanceId: control.instanceId } : null);
-        return jsonOk(undefined, { ok: true, switching: true, targetVersion: ready.version, handoffPid: spawned.pid }, { status: 202 });
+        const handoffControl = control !== null ? { endpoint: control.endpoint, instanceId: control.instanceId } : null;
+        const spawned =
+          spawnHandoff !== undefined
+            ? await spawnHandoff(ready, handoffControl)
+            : await defaultSpawnHandoff(ready, handoffControl, {
+                root: deps.root,
+                dataDir: deps.kernel.dataDir,
+              });
+        return jsonOk(redactor, { ok: true, switching: true, targetVersion: ready.version, handoffPid: spawned.pid }, { status: 202 });
       } catch (error) {
-        return errorResponse(undefined, 500, 'handoff_spawn_failed', error instanceof Error ? error.message : String(error));
+        return errorResponse(redactor, 500, 'handoff_spawn_failed', error instanceof Error ? error.message : String(error));
       }
     } finally {
       applyInFlight = false;

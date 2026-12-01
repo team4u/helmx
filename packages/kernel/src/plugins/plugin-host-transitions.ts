@@ -197,10 +197,8 @@ export async function rollbackEnablePlugin(
     }
   }
   const pluginId = state.definition.id;
-  if (!isBuiltinNamespace(pluginId)) {
-    state.lastError = toDiagnosticError(err, 'enable');
-    ctx.emitPluginChanged(state);
-  }
+  state.lastError = toDiagnosticError(err, 'enable');
+  ctx.emitPluginChanged(state);
   throw wrapEnableError(pluginId, err, rollbackError);
 }
 

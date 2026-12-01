@@ -2092,6 +2092,26 @@ test('CONVERSATION_ACTION_GUARD_CAPABILITY_ID blocks non-idempotent run_action i
       () =>
         guard.assertActionAllowed({
           conversationId: 1,
+          pluginId: 'builtin:triggers',
+          actionId: 'cron_create',
+          idempotent: false,
+          surface: 'plugin',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'action_read_only_violation' && err.status === 403,
+    )
+    assert.doesNotThrow(() =>
+      guard.assertActionAllowed({
+        conversationId: 1,
+        pluginId: PLAN_PLUGIN_ID,
+        actionId: 'get',
+        idempotent: true,
+        surface: 'plugin',
+      }),
+    )
+    assert.throws(
+      () =>
+        guard.assertActionAllowed({
+          conversationId: 1,
           pluginId: PLAN_PLUGIN_ID,
           actionId: 'set_mode',
           idempotent: false,

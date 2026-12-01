@@ -199,12 +199,10 @@ export async function reconcileOrphanConversations(
     if (activeCoordinators.has(conv.id)) {
       if (!hasCoord || hasArchCoord) await setConversationTags(ctx, conv, COORDINATOR_TAG, [ARCHIVED_COORDINATOR_TAG])
     } else if (activeWorkers.has(conv.id)) {
-      ctx.host.markConversationOwnership(conv.id, 'helmx')
       if (!hasWorker || hasArchWorker || hasCoord) {
         await setConversationTags(ctx, conv, WORKER_TAG, [ARCHIVED_WORKER_TAG, COORDINATOR_TAG])
       }
     } else if (hasWorker || (hasCoord && conv.parentConversationId !== undefined)) {
-      ctx.host.markConversationOwnership(conv.id, 'helmx')
       await setConversationTags(ctx, conv, ARCHIVED_WORKER_TAG, [WORKER_TAG, COORDINATOR_TAG])
     } else if (hasCoord && conv.parentConversationId === undefined) {
       await setConversationTags(ctx, conv, ARCHIVED_COORDINATOR_TAG, [COORDINATOR_TAG])
