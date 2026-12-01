@@ -157,12 +157,17 @@ test('bash 截断：单一全文入口（主展开按钮即取回），预览折
   t.after(() => { m.unmount(); restoreFetch() })
   await m.render(bodyUi(store, truncTrace({ artifactRef: 'art_demo-1' })))
   const text = m.host.textContent ?? ''
-  assert.match(text, /server returned a preview only \(300 lines in total\)/, '截断说明携带服务端计数')
-  assert.match(text, /holds only the Spill preview/, 'spill 场景不声称单条 endpoint 还原原文')
-  assert.ok(findButton(m.host, 'Expand full text (300 lines in total)'), '展开全文=主展开按钮，直接取回')
+  assert.match(text, /Output too long; full content saved as an artifact — showing a short preview/, 'artifact 截断说明明确完整内容在产物')
+  assert.doesNotMatch(text, /300 lines in total/, '不把截断尾部行数误报为产物全文行数')
+  assert.ok(findButton(m.host, 'Load more preview'), 'artifact 场景拉取按钮诚实命名为 Load more preview')
+  assert.equal(findButton(m.host, 'Expand full text'), undefined, 'artifact 场景不声称单条 endpoint 展开全文')
   assert.ok(findButton(m.host, 'Expand preview') === undefined, '不出现第二个相近的预览展开入口')
   assert.match(text, /2 lines collapsed above/, '预览折叠事实如实（尾 8 行）')
-  assert.ok(findButton(m.host, 'Open full artifact'), 'Artifact 尾标不受截断影响')
+  const artifactBtn = findButton(m.host, 'Open full artifact')
+  assert.ok(artifactBtn, 'Artifact 尾标不受截断影响')
+  assert.equal(artifactBtn!.textContent, 'Open full artifact')
+  assert.equal(artifactBtn!.title, 'art_demo-1')
+  assert.equal(artifactBtn!.classList.contains('btn-inline'), true)
 })
 
 test('无截断标记：既有展示与复制完全不变', { timeout: 60_000 }, async (t) => {
@@ -173,7 +178,7 @@ test('无截断标记：既有展示与复制完全不变', { timeout: 60_000 },
   delete tool.resultTruncation
   delete tool.resultEntryId
   await m.render(bodyUi(store, tool))
-  assert.doesNotMatch(m.host.textContent ?? '', /server returned a preview/)
+  assert.doesNotMatch(m.host.textContent ?? '', /showing a preview only/)
   assert.ok(findButton(m.host, 'Expand all (10 lines)'), '本地折叠标签不变')
   assert.ok(findButton(m.host, 'Expand preview') === undefined, '无取回入口')
 })
@@ -192,7 +197,7 @@ test('RawToolData 原始输出复制在截断未取回前禁用，不静默复�
   assert.ok(gate, '原始输出复制入口存在')
   assert.equal(gate!.disabled, true, '截断未取回前禁用')
   assert.match(gate!.title ?? '', /server-truncated preview/)
-  assert.match(m.host.textContent ?? '', /server returned a preview/, '原始数据区同样呈现截断事实')
+  assert.match(m.host.textContent ?? '', /showing a preview only/, '原始数据区同样呈现截断事实')
 })
 
 test('Artifact Spill 原始输出是产物预览，禁用复制并保留full artifact入口', { timeout: 60_000 }, async (t) => {
@@ -205,7 +210,11 @@ test('Artifact Spill 原始输出是产物预览，禁用复制并保留full art
   assert.ok(copy)
   assert.equal(copy!.disabled, true, 'spill entry 仅有预览，不能把它当全文复制')
   assert.match(copy!.title ?? '', /full artifact/)
-  assert.ok(findButton(m.host, 'Open full artifact'), '完整原文仍由 Artifact 入口提供')
+  const artifactBtn = findButton(m.host, 'Open full artifact')
+  assert.ok(artifactBtn, '完整原文仍由 Artifact 入口提供')
+  assert.equal(artifactBtn!.textContent, 'Open full artifact')
+  assert.equal(artifactBtn!.title, 'art_demo-1')
+  assert.equal(artifactBtn!.classList.contains('btn-inline'), true)
 })
 
 test('read：原始输出通道截断时复制内容始终被门禁（即使携带 presentationMeta）', { timeout: 60_000 }, async (t) => {
@@ -214,7 +223,7 @@ test('read：原始输出通道截断时复制内容始终被门禁（即使携�
   t.after(() => { m.unmount(); restoreFetch() })
 
   await m.render(bodyUi(store, truncTrace({ toolName: 'read', presentationMeta: { path: '/a.ts', nodeId: 'local', content: 'ignored' } })))
-  assert.match(m.host.textContent ?? '', /server returned a preview/, 'read 正文走 resultText 通道，受服务端截断约束')
+  assert.match(m.host.textContent ?? '', /showing a preview only/, 'read 正文走 resultText 通道，受服务端截断约束')
   const metaGate = findButton(m.host, 'Copy content')
   assert.ok(metaGate, '携带 presentationMeta 时复制入口存在')
   assert.equal(metaGate!.disabled, true, '截断预览仍禁用复制，不绕过门禁')
@@ -257,7 +266,7 @@ test('点击展开全文：按 entry id 请求，成功后回填并在重渲染�
   assert.equal(fullTool.resultTruncation, undefined, '全文条目重建后截断标记消失')
   await m.render(bodyUi(store, fullTool))
   assert.match(m.host.textContent ?? '', /full-line-39/, '展示全文')
-  assert.doesNotMatch(m.host.textContent ?? '', /server returned a preview/)
+  assert.doesNotMatch(m.host.textContent ?? '', /showing a preview only/)
   assert.ok(findButton(m.host, 'Expand all'), '回到本地折叠语义（真实总量）')
   await act(async () => { findButton(m.host, 'Raw data')?.click() })
   const copy = findButton(m.host, 'Copy raw output')
@@ -345,6 +354,8 @@ test('generic 工具输出：截断同样提供取回入口与失败呈现', { t
   const m = createMount()
   t.after(() => { m.unmount(); restoreFetch() })
   await m.render(bodyUi(store, truncTrace({ toolName: 'some_tool' })))
-  assert.match(m.host.textContent ?? '', /server returned a preview/)
-  assert.ok(findButton(m.host, 'Expand full text'))
+  assert.match(m.host.textContent ?? '', /showing a preview only \(300 lines in total\)/)
+  const expandBtn = findButton(m.host, 'Expand full text')
+  assert.ok(expandBtn)
+  assert.equal(expandBtn!.textContent, 'Expand full text', '非产物截断按钮不重复显示行数')
 })

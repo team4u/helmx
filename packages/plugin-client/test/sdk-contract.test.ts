@@ -1103,7 +1103,7 @@ test('usePluginLocale / usePluginTranslator: context takes precedence over port,
   ])
 })
 
-test('ToolCallDetails: bootstraps artifact trigger via @helmx/ui Button size="xs" (SSR)', { timeout: 60_000 }, () => {
+test('ToolCallDetails: bootstraps artifact trigger via @helmx/ui Button variant="inline" (SSR)', { timeout: 60_000 }, () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log, { locale: 'en' })
   const pluginCtx = SDK.createPluginClientContext(port, 'builtin:workflow', 7)
@@ -1117,9 +1117,10 @@ test('ToolCallDetails: bootstraps artifact trigger via @helmx/ui Button size="xs
   )
   assert.match(
     withArtifact,
-    /<button[^>]*type="button"[^>]*class="btn btn-secondary btn-xs"[^>]*>[^<]*<!-- -->\s*#\s*<!-- -->art_42<\/button>/,
-    'ToolCallDetails artifact button must render through @helmx/ui Button size="xs"',
+    /<button[^>]*type="button"[^>]*class="btn btn-inline"[^>]*title="art_42"[^>]*><svg[^>]*>[\s\S]*<\/svg><span class="btn-label">Open full artifact<\/span><\/button>/,
+    'ToolCallDetails artifact button must render through @helmx/ui Button variant="inline" with icon and title',
   )
+  assert.doesNotMatch(withArtifact, /#art_42/, 'ToolCallDetails artifact button label must not embed raw artifact ID')
 
   const withoutArtifact = renderToString(
     e(
@@ -1726,13 +1727,16 @@ test('ToolCallDetails: renders raw input/output with host trace classes; the art
     assert.match(details.textContent!, /done text/, 'string result passes through verbatim')
     const artifact = details.querySelector('button')
     assert.ok(artifact !== null, 'artifactRef renders an open-artifact button')
-    assert.match(artifact.textContent!, /打开完整产物 #art_full/)
+    assert.equal(artifact.textContent, '打开完整产物')
+    assert.equal(artifact.title, 'art_full')
+    assert.equal(artifact.classList.contains('btn-inline'), true)
     await act(async () => {
       artifact!.click()
     })
     assert.deepEqual(log.artifacts, [{ artifactId: 'art_full', conversationId: 7 }], 'the button forwards to the host artifact previewer via the port (bound to the context conversation)')
     act(() => reactive.setLocale('en'))
     assert.equal(host.querySelector('summary')?.textContent, 'Call details')
+    assert.equal(artifact.textContent, 'Open full artifact')
     assert.deepEqual(
       [...host.querySelectorAll('.trace-section-label')].map((n) => n.textContent),
       ['Input', 'Output'],

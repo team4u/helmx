@@ -7,6 +7,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
+  max-width: 100%;
   height: var(--control-h-md);
   padding: 0 11px;
   border-radius: var(--control-radius-md);
@@ -22,6 +23,15 @@
   user-select: none;
   -webkit-user-select: none;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 100ms ease, filter 120ms ease, transform 100ms var(--ease-out);
+}
+.btn > svg {
+  flex-shrink: 0;
+}
+.btn-label,
+.btn > .pane-action-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 @media (hover: hover) {
   .btn:hover:not(:disabled) {
