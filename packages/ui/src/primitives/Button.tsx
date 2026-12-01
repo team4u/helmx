@@ -7,9 +7,11 @@
  *   (TooltipTrigger, PopoverTrigger, DialogClose);
  * - `pending` automatically disables interaction, marks `aria-busy`, and shows
  *   a subtle spinning loader icon (seamless pairing with `usePluginAction`);
- * - Children are direct flex items of `.btn` (no wrapper element): a label
- *   hidden by responsive CSS (`.pane-action-label { display: none }`) leaves
- *   zero ghost gap, so icon-only collapses stay centered in every container.
+ * - Plain text/number children wrap in `<span className="btn-label">` so long
+ *   labels truncate safely with ellipsis at `max-width: 100%`, while React
+ *   element children (such as `<span className="pane-action-label">`) stay
+ *   direct flex items of `.btn` so responsive `display: none` leaves zero
+ *   ghost gap and icon-only collapses stay centered.
  */
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
@@ -102,6 +104,18 @@ function renderIconNode(
   return icon
 }
 
+function renderButtonChildren(children: React.ReactNode): React.ReactNode {
+  if (children === undefined || children === null || typeof children === 'boolean') return null
+  const items = React.Children.toArray(children)
+  if (items.length === 0) return null
+  const allPrimitiveText = items.every((item) => typeof item === 'string' || typeof item === 'number')
+  if (allPrimitiveText) {
+    if (!items.some((item) => String(item) !== '')) return null
+    return <span className="btn-label">{children}</span>
+  }
+  return children
+}
+
 /** Standard action button wrapping the host `.btn` family with ref forwarding and `pending` state. */
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   {
@@ -138,7 +152,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
       aria-busy={pending ? true : ariaBusy}
     >
       {leading}
-      {children}
+      {renderButtonChildren(children)}
     </button>
   )
 })

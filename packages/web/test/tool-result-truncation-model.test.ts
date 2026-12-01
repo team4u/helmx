@@ -125,9 +125,9 @@ test('readBodyData：始终读取 resultText（不消费 presentationMeta.conten
 })
 
 test('truncationPreviewNote：总量未知不伪造，绝不把预览行数当全文', { timeout: 60_000 }, () => {
-  assert.equal(truncationPreviewNote({ truncated: true }, enT), 'Output too long; the server returned a preview only')
-  assert.equal(truncationPreviewNote({ truncated: true, totalLines: 300 }, enT), 'Output too long; the server returned a preview only (300 lines in total)')
-  assert.equal(truncationPreviewNote({ truncated: true, totalChars: 9000 }, enT), 'Output too long; the server returned a preview only (9000 chars in total)')
+  assert.equal(truncationPreviewNote({ truncated: true }, enT), 'Output too long; showing a preview only')
+  assert.equal(truncationPreviewNote({ truncated: true, totalLines: 300 }, enT), 'Output too long; showing a preview only (300 lines in total)')
+  assert.equal(truncationPreviewNote({ truncated: true, totalChars: 9000 }, enT), 'Output too long; showing a preview only (9000 chars in total)')
 })
 
 // ---------------------------------------------------------------------------

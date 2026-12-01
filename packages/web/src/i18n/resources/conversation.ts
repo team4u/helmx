@@ -310,28 +310,29 @@ export const conversationMessages = {
     en: 'The server entry was fetched but is still marked truncated; no extra content was obtained.',
     'zh-CN': '已取回服务端条目，但服务端仍标记截断，未能获得更多内容。',
   },
-  'conv.trunc.linesTotalParens': { en: ' ({count} lines in total)', 'zh-CN': '（全文 {count} 行）' },
-  'conv.trunc.spillNote': {
-    en: '; the entry holds only the Spill preview — see the artifact entry below for the full text',
-    'zh-CN': '；条目仅存 Spill 预览，完整原文见下方产物入口',
+  'conv.trunc.artifactPreviewOnly': {
+    en: 'Output too long; full content saved as an artifact — showing a short preview',
+    'zh-CN': '输出超长，完整内容已存为产物，当前仅显示片段预览',
   },
+  'conv.trunc.loadMorePreview': { en: 'Load more preview', 'zh-CN': '加载更多预览' },
+  'conv.trunc.loadingMorePreview': { en: 'Loading more preview…', 'zh-CN': '正在加载更多预览…' },
   'conv.trunc.fetchingFullText': { en: 'Fetching full text…', 'zh-CN': '正在取回全文…' },
-  'conv.trunc.expandFullText': { en: 'Expand full text{total}', 'zh-CN': '展开全文{total}' },
+  'conv.trunc.expandFullText': { en: 'Expand full text', 'zh-CN': '展开全文' },
   'conv.trunc.previewOnly': {
-    en: 'Output too long; the server returned a preview only',
-    'zh-CN': '输出超长，服务端仅传回预览',
+    en: 'Output too long; showing a preview only',
+    'zh-CN': '输出超长，当前仅显示预览',
   },
   'conv.trunc.previewOnlyWithTotal': {
-    en: 'Output too long; the server returned a preview only ({total})',
-    'zh-CN': '输出超长，服务端仅传回预览（{total}）',
+    en: 'Output too long; showing a preview only ({total})',
+    'zh-CN': '输出超长，当前仅显示预览（{total}）',
   },
-  'conv.trunc.linesTotal': { en: '{count} lines in total', 'zh-CN': '全文 {count} 行' },
-  'conv.trunc.charsTotal': { en: '{count} chars in total', 'zh-CN': '全文 {count} 字符' },
+  'conv.trunc.linesTotal': { en: '{count} lines in total', 'zh-CN': '共 {count} 行' },
+  'conv.trunc.charsTotal': { en: '{count} chars in total', 'zh-CN': '共 {count} 字符' },
 
   // --- Copy gate (preview must never be copied as full text) -------------------------------
   'conv.copy.spillPreviewTitle': {
-    en: 'This is a Spill artifact preview; open the full artifact to view or copy the whole text',
-    'zh-CN': '这是 Spill 产物预览；请打开完整产物查看或复制全文',
+    en: 'This is an artifact preview; open the full artifact to view or copy the whole text',
+    'zh-CN': '当前为产物预览，请打开完整产物查看或复制全文',
   },
   'conv.copy.fetchingTitle': {
     en: 'Fetching full text from the server; copy becomes available once done',
@@ -391,7 +392,7 @@ export const conversationMessages = {
   'conv.tool.expandAll': { en: 'Expand all ({count} lines)', 'zh-CN': '展开全部（共 {count} 行）' },
   'conv.tool.collapsedBelow': { en: '{count} lines collapsed below', 'zh-CN': '已折叠后 {count} 行' },
   'conv.tool.collapsedAbove': { en: '{count} lines collapsed above', 'zh-CN': '已折叠前 {count} 行' },
-  'conv.tool.openFullArtifact': { en: 'Open full artifact #{id}', 'zh-CN': '打开完整产物 #{id}' },
+  'conv.tool.openFullArtifact': { en: 'Open full artifact', 'zh-CN': '打开完整产物' },
 
   // --- Read tool body ------------------------------------------------------------------------------
   'conv.read.failed': { en: 'Read failed', 'zh-CN': '读取失败' },
@@ -410,8 +411,8 @@ export const conversationMessages = {
   'conv.read.noOutput': { en: 'No content output.', 'zh-CN': '无内容输出。' },
   'conv.read.withArtifacts': { en: 'Read result (with artifact references)', 'zh-CN': '读取结果（含产物引用）' },
   'conv.read.headPreviewNote': {
-    en: 'This is the head preview of the output; see the artifact entry below for the full content.',
-    'zh-CN': '以上为输出头部预览，完整内容见下方产物入口。',
+    en: 'Showing a head preview only; full content is saved as an artifact.',
+    'zh-CN': '当前仅显示头部预览，完整内容已存为产物。',
   },
   'conv.read.copyContent': { en: 'Copy content', 'zh-CN': '复制内容' },
 

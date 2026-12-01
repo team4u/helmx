@@ -77,8 +77,13 @@ export function ToolCallDetails({ input, result, artifactRef, defaultOpen = fals
           </div>
         ) : null}
         {artifactRef !== undefined && artifactRef !== '' ? (
-          <Button size="xs" onClick={() => ctx.openArtifact(artifactRef)}>
-            {t(TOOL_DETAILS_COPY.openFullArtifact)} #{artifactRef}
+          <Button
+            variant="inline"
+            icon="external-link"
+            title={artifactRef}
+            onClick={() => ctx.openArtifact(artifactRef)}
+          >
+            {t(TOOL_DETAILS_COPY.openFullArtifact)}
           </Button>
         ) : null}
       </div>

@@ -233,9 +233,11 @@ test('edit completed with artifactId: renders applied diff cleanly alongside ope
     assert.ok(m.host.querySelector('.callout-error') === null, 'valid artifactId meta must not show invalidMeta alert')
     assert.ok(m.host.querySelector('.trace-diff-row-add') !== null, 'applied diff rows render cleanly')
     const artifactBtn = [...m.host.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('art-edit-1'),
+      b.textContent?.trim() === 'Open full artifact',
     ) as HTMLButtonElement | undefined
     assert.ok(artifactBtn !== undefined, 'open-artifact button renders alongside applied diff')
+    assert.equal(artifactBtn.title, 'art-edit-1')
+    assert.equal(artifactBtn.classList.contains('btn-inline'), true)
     await act(async () => {
       artifactBtn.click()
     })
@@ -488,14 +490,33 @@ test('read：spill 输出不做源码高亮并保留产物入口；普通结果�
       ),
     )
     assert.match(m.host.textContent ?? '', /with artifact references/)
+    assert.match(m.host.textContent ?? '', /Showing a head preview only; full content is saved as an artifact\./)
     assert.ok(m.host.querySelector('.trace-code-sec') === null, 'spill 不走语法高亮形态')
-    const artifactBtn = [...m.host.querySelectorAll('button')].find((b) => b.textContent?.includes('Open full artifact')) as HTMLButtonElement
+    const artifactBtn = [...m.host.querySelectorAll('button')].find((b) => b.textContent === 'Open full artifact') as HTMLButtonElement
     assert.ok(artifactBtn, '保留打开完整产物入口')
+    assert.equal(artifactBtn.title, 'abc-1')
+    assert.equal(artifactBtn.classList.contains('btn-inline'), true)
     modalCalls.length = 0
     await act(async () => {
       artifactBtn.click()
     })
     assert.equal(modalCalls[0]?.artifactId, 'abc-1')
+
+    await m.render(
+      bodyUi(
+        trace({
+          toolName: 'read',
+          input: { path: 'src/big.log' },
+          resultText: spillText,
+          resultTruncation: { truncated: true, totalLines: 120 },
+          resultEntryId: '42',
+          presentationMeta: { path: '/abs/src/big.log', nodeId: 'local' },
+          artifactRef: 'abc-1',
+        }),
+      ),
+    )
+    assert.match(m.host.textContent ?? '', /Output too long; full content saved as an artifact — showing a short preview/)
+    assert.doesNotMatch(m.host.textContent ?? '', /Showing a head preview only/)
   } finally {
     m.unmount()
   }
@@ -1492,8 +1513,12 @@ test('TraceRow：replaceRow=true 卡片统一提供宿主输入/输出展开开�
     assert.ok(panel.querySelector('.trace-kv') !== null, '入参以可读键值形态展示')
     assert.match(panel.textContent ?? '', /Line 1: audit auth\nLine 2: run tests/, '多行入参按真实换行展示')
     assert.match(panel.textContent ?? '', /Dispatched @author \(#51\), brief=#1\./, '输出完整可见')
-    assert.match(panel.textContent ?? '', /Expand full text \(120 lines in total\)/, '服务端截断时保留展开全文取回入口')
-    assert.match(panel.textContent ?? '', /Open full artifact #art_sw_1/, 'Spill 产物入口保留')
+    assert.match(panel.textContent ?? '', /Load more preview/, '服务端截断且含产物引用时提示加载更多预览')
+    assert.doesNotMatch(panel.textContent ?? '', /#art_sw_1/, '按钮文案不再内嵌原始产物 ID')
+    const artifactBtn = [...panel.querySelectorAll('button')].find((b) => b.textContent === 'Open full artifact') as HTMLButtonElement | undefined
+    assert.ok(artifactBtn !== undefined, 'Spill 产物入口保留')
+    assert.equal(artifactBtn!.title, 'art_sw_1')
+    assert.equal(artifactBtn!.classList.contains('btn-inline'), true)
     const copyOut = [...panel.querySelectorAll('button')].find((b) => b.textContent?.includes('Copy output')) as HTMLButtonElement | undefined
     assert.ok(copyOut !== undefined && copyOut.disabled === true, '截断态输出复制受门禁保护')
 

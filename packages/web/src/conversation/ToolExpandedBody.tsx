@@ -208,13 +208,19 @@ function TruncatedOutputFooter({
     // The marker survived the backfill: a server contract anomaly — state it honestly, never claim more content was obtained.
     return <div className="trace-tool-note">{t('conv.trunc.stillTruncated')}</div>
   }
-  const total = truncation.totalLines !== undefined ? t('conv.trunc.linesTotalParens', { count: truncation.totalLines }) : ''
-  const note = truncationPreviewNote(truncation, t)
+  const hasArtifact = tool.artifactRef !== undefined
+  const note = hasArtifact ? t('conv.trunc.artifactPreviewOnly') : truncationPreviewNote(truncation, t)
+  const buttonLabel = hasArtifact
+    ? resultFetch.phase === 'loading'
+      ? t('conv.trunc.loadingMorePreview')
+      : t('conv.trunc.loadMorePreview')
+    : resultFetch.phase === 'loading'
+      ? t('conv.trunc.fetchingFullText')
+      : t('conv.trunc.expandFullText')
   return (
     <div className="trace-out-foot">
       <span className="trace-tool-note">
         {hiddenNote !== undefined ? `${hiddenNote} · ${note}` : note}
-        {tool.artifactRef !== undefined ? t('conv.trunc.spillNote') : ''}
       </span>
       <Button
         variant="inline"
@@ -222,7 +228,7 @@ function TruncatedOutputFooter({
         pending={resultFetch.phase === 'loading'}
         onClick={resultFetch.load}
       >
-        {resultFetch.phase === 'loading' ? t('conv.trunc.fetchingFullText') : t('conv.trunc.expandFullText', { total })}
+        {buttonLabel}
       </Button>
     </div>
   )
@@ -596,7 +602,7 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
               {expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: slice.totalLines })}
             </Button>
           ) : null}
-          <span className="trace-tool-note">{t('conv.read.headPreviewNote')}</span>
+          {!truncated ? <span className="trace-tool-note">{t('conv.read.headPreviewNote')}</span> : null}
         </>
       ) : (
         <div className="trace-code-sec">
@@ -786,12 +792,12 @@ function ArtifactEntry({ tool, conversationId }: { tool: ToolTrace; conversation
   if (artifactRef === undefined) return null
   return (
     <Button
-      variant="primary"
-      size="sm"
-      icon={<HelmxIcon name="external-link" size={12} />}
+      variant="inline"
+      icon="external-link"
+      title={artifactRef}
       onClick={() => setActiveModal({ kind: 'artifact-preview', artifactId: artifactRef, conversationId })}
     >
-      {t('conv.tool.openFullArtifact', { id: artifactRef })}
+      {t('conv.tool.openFullArtifact')}
     </Button>
   )
 }
