@@ -792,12 +792,16 @@ button.attachment-chip:disabled {
   gap: 5px;
 }
 .composer-toolbar .composer-model-has-next-turn .composer-model-button {
-  background: var(--accent-bg);
+  color: var(--fg);
+}
+.composer-toolbar .composer-model-button[data-state='open'] {
+  background: var(--bg-muted);
   color: var(--fg);
 }
 @media (hover: hover) {
-  .composer-toolbar .composer-model-has-next-turn .composer-model-button:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent-bg) 82%, var(--bg-hover));
+  .composer-toolbar .composer-model-button:hover:not(:disabled) {
+    background: var(--bg-muted);
+    color: var(--fg);
   }
 }
 .composer-model-button > svg { flex-shrink: 0; }

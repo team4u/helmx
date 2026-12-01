@@ -716,12 +716,18 @@ test('ModelPickerControl nextTurnMode: toggles one-turn tab, stages badge + quic
     assert.ok(popover !== null)
     assert.match(popover.textContent ?? '', /tier\/coder/)
     const tabs = Array.from(popover.querySelectorAll<HTMLButtonElement>('.composer-model-mode-bar [role="tab"]'))
-    const nextTurnTab = tabs.find((btn) => (btn.textContent ?? '').includes('Next turn only'))
+    assert.deepEqual(
+      tabs.map((btn) => (btn.textContent ?? '').trim()),
+      ['Session', 'Temp'],
+    )
+    const nextTurnTab = tabs.find((btn) => (btn.textContent ?? '').trim() === 'Temp')
     assert.ok(nextTurnTab !== undefined)
     await act(async () => {
       nextTurnTab.click()
     })
     assert.equal(popover.getAttribute('data-mode'), 'next-turn')
+    assert.match(popover.querySelector('.composer-model-mode-hint')?.textContent ?? '', /Applies to the next message only/)
+    assert.ok(popover.querySelector('.composer-model-mode-hint svg') === null)
     const tierRow = Array.from(popover.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')).find((btn) =>
       (btn.textContent ?? '').includes('tier/coder'),
     )
@@ -753,7 +759,11 @@ test('ModelPickerControl nextTurnMode: toggles one-turn tab, stages badge + quic
     assert.match(trigger.textContent ?? '', /claude-3-7-sonnet/)
     assert.match(trigger.textContent ?? '', /high/)
     assert.match(trigger.textContent ?? '', /Temp/)
-    assert.equal(trigger.querySelector('.composer-model-temp-badge')?.textContent?.trim(), 'Temp')
+    const stagedBadge = trigger.querySelector<HTMLElement>('.composer-model-temp-badge')
+    assert.ok(stagedBadge !== null)
+    assert.equal(stagedBadge.textContent?.trim(), 'Temp')
+    assert.equal(stagedBadge.classList.contains('badge-neutral'), true)
+    assert.equal(stagedBadge.classList.contains('badge-accent'), false)
     const clearBtn = run2.container.querySelector<HTMLButtonElement>('button.composer-model-next-turn-clear')
     assert.ok(clearBtn !== null)
     await act(async () => {
@@ -791,7 +801,7 @@ test('ModelPickerControl nextTurnMode: toggles one-turn tab, stages badge + quic
     const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')
     assert.ok(popover !== null)
     const tabs = Array.from(popover.querySelectorAll<HTMLButtonElement>('.composer-model-mode-bar [role="tab"]'))
-    const nextTurnTab = tabs.find((btn) => (btn.textContent ?? '').includes('Next turn only'))
+    const nextTurnTab = tabs.find((btn) => (btn.textContent ?? '').trim() === 'Temp')
     assert.ok(nextTurnTab !== undefined)
     assert.equal(nextTurnTab.disabled, true)
     const modelRow = Array.from(popover.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')).find((btn) => {
@@ -821,7 +831,11 @@ test('ModelPickerControl nextTurnMode: toggles one-turn tab, stages badge + quic
     assert.equal(rootEl.classList.contains('composer-model-has-next-turn'), false)
     const trigger = run4.container.querySelector<HTMLButtonElement>('button.composer-model-button')
     assert.ok(trigger !== null)
-    assert.equal(trigger.querySelector('.composer-model-temp-badge')?.textContent?.trim(), 'Temp')
+    const stagedBadge = trigger.querySelector<HTMLElement>('.composer-model-temp-badge')
+    assert.ok(stagedBadge !== null)
+    assert.equal(stagedBadge.textContent?.trim(), 'Temp')
+    assert.equal(stagedBadge.classList.contains('badge-neutral'), true)
+    assert.equal(stagedBadge.classList.contains('badge-accent'), false)
     assert.ok(run4.container.querySelector('button.composer-model-next-turn-clear') === null)
   } finally {
     await run4.cleanup()

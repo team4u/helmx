@@ -147,8 +147,8 @@ export const composerMessages = {
   'composer.model.buttonAria': { en: 'Model and thinking level: {model}{level}', 'zh-CN': '模型与思考档位：{model}{level}' },
   'composer.model.levelSuffix': { en: ' · {level}', 'zh-CN': ' · {level}' },
   'composer.model.defaultLabel': { en: 'Default model', 'zh-CN': '默认模型' },
-  'composer.model.defaultModeLabel': { en: 'Switch model', 'zh-CN': '切换模型' },
-  'composer.model.nextTurnModeLabel': { en: 'Next turn only', 'zh-CN': '仅本轮' },
+  'composer.model.defaultModeLabel': { en: 'Session', 'zh-CN': '会话' },
+  'composer.model.nextTurnModeLabel': { en: 'Temp', 'zh-CN': '临时' },
   'composer.model.nextTurnModeHint': {
     en: 'Applies to the next message only (restores baseline after turn ends)',
     'zh-CN': '仅对下一条消息生效（回合结束后恢复原模型）',

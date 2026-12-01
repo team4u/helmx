@@ -62,11 +62,11 @@ export function ModelPickerHeader({
                 items={[
                   {
                     value: 'default',
-                    label: copy.defaultModeLabel ?? DEFAULT_MODEL_PICKER_COPY.defaultModeLabel ?? 'Default',
+                    label: copy.defaultModeLabel ?? DEFAULT_MODEL_PICKER_COPY.defaultModeLabel ?? 'Session',
                   },
                   {
                     value: 'nextTurn',
-                    label: copy.nextTurnModeLabel ?? DEFAULT_MODEL_PICKER_COPY.nextTurnModeLabel ?? 'Next turn only',
+                    label: copy.nextTurnModeLabel ?? DEFAULT_MODEL_PICKER_COPY.nextTurnModeLabel ?? 'Temp',
                     disabled: nextTurnDisabled,
                   },
                 ]}

@@ -121,7 +121,7 @@ export function ModelPickerTrigger({
       <span className={labelClassName}>{shortName}</span>
       {showLevel ? <span className="composer-model-level">· {effectiveLevel}</span> : null}
       {showTempBadge ? (
-        <Badge tone="accent" className="composer-model-temp-badge">
+        <Badge tone="neutral" className="composer-model-temp-badge">
           {copy.tempOverrideBadge ?? DEFAULT_MODEL_PICKER_COPY.tempOverrideBadge}
         </Badge>
       ) : null}

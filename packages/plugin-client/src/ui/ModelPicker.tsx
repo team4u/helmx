@@ -258,7 +258,6 @@ export function ModelPickerControl({
               onClosePopover={() => state.setOpen(false)}
             />
             <ModelPickerFooter
-              hasModeActive={state.activeNextTurnTab}
               activeModeHint={activeModeHint}
               shouldShowReset={shouldShowReset}
               disabled={disabled}

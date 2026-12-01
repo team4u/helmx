@@ -106,8 +106,8 @@ function openModelPopover(host: HTMLElement): HTMLElement {
 
 function selectNextTurnTab(popover: HTMLElement): HTMLButtonElement {
   const tab = Array.from(popover.querySelectorAll<HTMLButtonElement>('[role="radio"], button'))
-    .find((btn) => btn.textContent?.trim() === 'Next turn only')
-  assert.ok(tab !== undefined, 'Next turn only mode tab must exist')
+    .find((btn) => btn.textContent?.trim() === 'Temp')
+  assert.ok(tab !== undefined, 'Temp mode tab must exist')
   act(() => { tab.click() })
   return tab
 }
@@ -170,7 +170,11 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
 
       assert.equal(api.patches.length, 0, 'staging one-turn override must not call PATCH')
       assert.ok(h.host.querySelector('.composer-picker-root.composer-model-has-next-turn') !== null)
-      assert.equal(h.host.querySelector('.composer-model-temp-badge')?.textContent?.trim(), 'Temp')
+      const stagedBadge = h.host.querySelector<HTMLElement>('button.composer-model-button .composer-model-temp-badge')
+      assert.ok(stagedBadge !== null)
+      assert.equal(stagedBadge.textContent?.trim(), 'Temp')
+      assert.equal(stagedBadge.classList.contains('badge-neutral'), true)
+      assert.equal(stagedBadge.classList.contains('badge-accent'), false)
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-opus-4-6')
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
       const triggerTitle = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')?.title ?? ''
@@ -253,8 +257,8 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.ok(h.host.querySelector('.composer-model-next-turn-clear') === null)
       const busyPop = openModelPopover(h.host)
       const busyTab = Array.from(busyPop.querySelectorAll<HTMLButtonElement>('[role="radio"], button'))
-        .find((btn) => btn.textContent?.trim() === 'Next turn only')
-      assert.ok(busyTab !== undefined && busyTab.disabled, 'Next turn only tab disabled while working')
+        .find((btn) => btn.textContent?.trim() === 'Temp')
+      assert.ok(busyTab !== undefined && busyTab.disabled, 'Temp tab disabled while working')
       act(() => {
         busyPop.querySelector('input[aria-label="Search models"]')?.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
@@ -284,12 +288,12 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.equal(api.submits[1]?.body.replaceFromEntryId, 99)
       assert.equal(api.submits[1]?.body.model, undefined)
 
-      // 3) pendingAskCount > 0 and compacting disable Next turn tab
+      // 3) pendingAskCount > 0 and compacting disable Temp tab
       h.rerender(makeConv(1, { pendingAskCount: 1 }), { text: '', tick: 2 })
       const askPop = openModelPopover(h.host)
       const askTab = Array.from(askPop.querySelectorAll<HTMLButtonElement>('[role="radio"], button'))
-        .find((btn) => btn.textContent?.trim() === 'Next turn only')
-      assert.ok(askTab !== undefined && askTab.disabled, 'pendingAskCount > 0 disables Next turn only tab')
+        .find((btn) => btn.textContent?.trim() === 'Temp')
+      assert.ok(askTab !== undefined && askTab.disabled, 'pendingAskCount > 0 disables Temp tab')
       act(() => {
         askPop.querySelector('input[aria-label="Search models"]')?.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
@@ -299,20 +303,20 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       h.rerender(makeConv(1, { contextUsage: { tokens: 1000, contextWindow: 8000, compacting: true } }))
       const compactPop = openModelPopover(h.host)
       const compactTab = Array.from(compactPop.querySelectorAll<HTMLButtonElement>('[role="radio"], button'))
-        .find((btn) => btn.textContent?.trim() === 'Next turn only')
-      assert.ok(compactTab !== undefined && compactTab.disabled, 'compacting disables Next turn only tab')
+        .find((btn) => btn.textContent?.trim() === 'Temp')
+      assert.ok(compactTab !== undefined && compactTab.disabled, 'compacting disables Temp tab')
       act(() => {
         compactPop.querySelector('input[aria-label="Search models"]')?.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
         )
       })
 
-      // 4) Non-human conversation disables Next turn tab
+      // 4) Non-human conversation disables Temp tab
       h.rerender(makeConv(1, { ownedBy: 'helmx' }))
       const managedPop = openModelPopover(h.host)
       const managedTab = Array.from(managedPop.querySelectorAll<HTMLButtonElement>('[role="radio"], button'))
-        .find((btn) => btn.textContent?.trim() === 'Next turn only')
-      assert.ok(managedTab !== undefined && managedTab.disabled, 'ownedBy=helmx disables Next turn only tab')
+        .find((btn) => btn.textContent?.trim() === 'Temp')
+      assert.ok(managedTab !== undefined && managedTab.disabled, 'ownedBy=helmx disables Temp tab')
     } finally {
       api.restore()
       h.unmount()
@@ -335,10 +339,11 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.ok(root !== null, 'runtime override indicator renders on picker root')
       assert.equal(root.classList.contains('composer-model-has-next-turn'), false)
       assert.ok(h.host.querySelector('button.composer-model-next-turn-clear') === null)
-      assert.equal(
-        h.host.querySelector('button.composer-model-button .composer-model-temp-badge')?.textContent?.trim(),
-        'Temp',
-      )
+      const runtimeBadge = h.host.querySelector<HTMLElement>('button.composer-model-button .composer-model-temp-badge')
+      assert.ok(runtimeBadge !== null)
+      assert.equal(runtimeBadge.textContent?.trim(), 'Temp')
+      assert.equal(runtimeBadge.classList.contains('badge-neutral'), true)
+      assert.equal(runtimeBadge.classList.contains('badge-accent'), false)
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-opus-4-6')
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
 
@@ -359,10 +364,11 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
         thinkingLevel: 'max',
       }))
       assert.ok(h.host.querySelector('.composer-picker-root[data-runtime-override="true"]') !== null)
-      assert.equal(
-        h.host.querySelector('button.composer-model-button .composer-model-temp-badge')?.textContent?.trim(),
-        'Temp',
-      )
+      const defaultRuntimeBadge = h.host.querySelector<HTMLElement>('button.composer-model-button .composer-model-temp-badge')
+      assert.ok(defaultRuntimeBadge !== null)
+      assert.equal(defaultRuntimeBadge.textContent?.trim(), 'Temp')
+      assert.equal(defaultRuntimeBadge.classList.contains('badge-neutral'), true)
+      assert.equal(defaultRuntimeBadge.classList.contains('badge-accent'), false)
       const defaultBtn = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
       assert.ok(defaultBtn.title.includes('profile/global default'))
 
@@ -411,10 +417,11 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.ok(root !== null)
       assert.equal(root.classList.contains('composer-model-has-next-turn'), false)
       assert.ok(h.host.querySelector('button.composer-model-next-turn-clear') === null)
-      assert.equal(
-        h.host.querySelector('button.composer-model-button .composer-model-temp-badge')?.textContent?.trim(),
-        'Temp',
-      )
+      const runtimeBadge = h.host.querySelector<HTMLElement>('button.composer-model-button .composer-model-temp-badge')
+      assert.ok(runtimeBadge !== null)
+      assert.equal(runtimeBadge.textContent?.trim(), 'Temp')
+      assert.equal(runtimeBadge.classList.contains('badge-neutral'), true)
+      assert.equal(runtimeBadge.classList.contains('badge-accent'), false)
     } finally {
       h.unmount()
     }

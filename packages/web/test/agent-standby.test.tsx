@@ -432,8 +432,8 @@ describe('agent-standby', () => {
     clickButton('button.composer-model-button')
     const nextTurnPopover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
     const nextTurnTab = [...nextTurnPopover.querySelectorAll<HTMLButtonElement>('[role="radio"], button')]
-      .find((btn) => btn.textContent?.trim() === 'Next turn only')
-    assert.ok(nextTurnTab, 'Standby ModelPicker renders Next turn only mode tab')
+      .find((btn) => btn.textContent?.trim() === 'Temp')
+    assert.ok(nextTurnTab, 'Standby ModelPicker renders Temp mode tab')
     await act(async () => { nextTurnTab.click() })
     await settle()
 
@@ -460,7 +460,7 @@ describe('agent-standby', () => {
     clickButton('button.composer-model-button')
     const rePopover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
     const reNextTab = [...rePopover.querySelectorAll<HTMLButtonElement>('[role="radio"], button')]
-      .find((btn) => btn.textContent?.trim() === 'Next turn only')!
+      .find((btn) => btn.textContent?.trim() === 'Temp')!
     await act(async () => { reNextTab.click() })
     await settle()
     const reOpusRow = [...rePopover.querySelectorAll<HTMLElement>('.composer-model-row')]

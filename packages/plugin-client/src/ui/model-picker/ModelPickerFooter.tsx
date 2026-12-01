@@ -2,7 +2,6 @@ import type { ReactNode } from 'react'
 import { HelmxIcon, Kbd } from '@helmx/ui'
 
 export interface ModelPickerFooterProps {
-  hasModeActive: boolean
   activeModeHint: string
   shouldShowReset: boolean
   disabled: boolean
@@ -14,7 +13,6 @@ export interface ModelPickerFooterProps {
 }
 
 export function ModelPickerFooter({
-  hasModeActive,
   activeModeHint,
   shouldShowReset,
   disabled,
@@ -26,12 +24,9 @@ export function ModelPickerFooter({
 }: ModelPickerFooterProps): ReactNode {
   if (activeModeHint === '' && !shouldShowReset && !hasNavItems) return null
   return (
-    <div className="composer-model-footer" data-mode-active={hasModeActive ? 'true' : undefined}>
+    <div className="composer-model-footer">
       {activeModeHint !== '' ? (
-        <span className="composer-model-mode-hint">
-          <HelmxIcon name="sparkles" size={11} />
-          <span>{activeModeHint}</span>
-        </span>
+        <span className="composer-model-mode-hint">{activeModeHint}</span>
       ) : null}
       {shouldShowReset ? (
         <button

@@ -79,7 +79,7 @@ export interface ModelPickerControlProps {
   renderTrigger?: (state: { open: boolean; disabled: boolean; pending: boolean }) => ReactNode
   /** Enable the host Ctrl+L panel shortcut toggle. */
   enableShortcut?: boolean
-  /** Built-in one-turn local draft mode (`Next turn only` toggle inside the popover and indicator on trigger). */
+  /** Built-in one-turn local draft mode (`Temp` toggle inside the popover and indicator on trigger). */
   nextTurnMode?: ModelPickerNextTurnMode
   /**
    * Marks an active server-side transient runtime model override.
