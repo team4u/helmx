@@ -702,7 +702,7 @@ test('onInput hooks cannot forge, strip, or mutate input.channel (continue or tr
   })
 })
 
-test('non-builtin ctx.host restrictions and HTTP process-token block on all plugin write routes', { timeout: 60_000 }, async (t) => {
+test('non-builtin ctx.host and core:* action invokeAction restrictions, while HTTP /api/plugins/* permits process tokens', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-hc-security-')
   const { kernel } = await openRuntime(dir)
   t.after(() => kernel.close(), { timeout: 60_000 })
@@ -725,7 +725,7 @@ test('non-builtin ctx.host restrictions and HTTP process-token block on all plug
 
   const humanConv = await kernel.conversations.createConversation({ title: 'Human Owned' })
 
-  // 1. Non-builtin ctx.host restrictions
+  // 1. Non-builtin ctx.host restrictions & core:* mutating action block
   assert.throws(() => extHost.markConversationOwnership(humanConv.id, 'helmx'), isHelmxErr('forbidden', 403))
   await assertRejectsCode(
     () => extHost.createConversation({ title: 'bad', ownedBy: 'human' }),
@@ -761,7 +761,51 @@ test('non-builtin ctx.host restrictions and HTTP process-token block on all plug
   builtinHost.markConversationOwnership(humanConv.id, 'human')
   assert.equal(kernel.ownership.getOwnership(humanConv.id), 'human')
 
-  // 2. HTTP /api/plugins/* write routes block authKind === 'process' (403 forbidden) while allowing read routes.
+  // Non-builtin plugins cannot invoke mutating core:* actions (prevents bypassing humanChannel/ownership guards).
+  for (const [targetPluginId, actionId, payload] of [
+    ['core:conversations', 'send', { conversationId: humanConv.id, text: 'spoof', origin: 'human' }],
+    ['core:conversations', 'delete', { conversationId: humanConv.id }],
+    ['core:asks', 'answer', { askId: 'missing-ask', answers: {} }],
+    ['core:plugins', 'config_set', { id: 'ext:untrusted-shape', values: { label: 'spoof' } }],
+    ['core:plugins', 'enable', { id: 'ext:untrusted-shape' }],
+  ] as const) {
+    assert.throws(
+      () => extHost.prepareAction(targetPluginId, actionId, payload),
+      isHelmxErr('forbidden', 403),
+      `extHost.prepareAction(${targetPluginId}.${actionId}) must reject with 403`,
+    )
+    await assertRejectsCode(
+      () => extHost.invokeAction(targetPluginId, actionId, payload),
+      'forbidden',
+      403,
+    )
+  }
+
+  // Missing callerPluginId on plugin surface is also fail-closed for mutating core:* actions.
+  await assertRejectsCode(
+    () =>
+      kernel.plugins.invokeAction(
+        'core:plugins',
+        'config_set',
+        { id: 'ext:untrusted-shape', values: { label: 'anon-spoof' } },
+        {},
+        { surface: 'plugin' },
+      ),
+    'forbidden',
+    403,
+  )
+
+  // Read-only idempotent core:* queries remain allowed for external plugins; builtin:* retains mutating access.
+  const pluginList = (await extHost.invokeAction('core:plugins', 'list', {})) as Array<{ id: string }>
+  assert.ok(Array.isArray(pluginList) && pluginList.some((p) => p.id === 'ext:untrusted-shape'))
+  const builtinCfgRes = await builtinHost.invokeAction('core:plugins', 'config_set', {
+    id: 'ext:untrusted-shape',
+    values: { label: 'by-builtin' },
+  })
+  assert.deepEqual(builtinCfgRes, { ok: true })
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'by-builtin')
+
+  // 2. HTTP /api/plugins/* write and read routes allow process tokens (enabling in-session agent plugin dev/management).
   const { token: userToken } = await kernel.auth.setup('human-pass-12345')
   const processToken = kernel.auth.createProcessToken().token
   const handler = createHubHandler(kernel as never)
@@ -781,10 +825,18 @@ test('non-builtin ctx.host restrictions and HTTP process-token block on all plug
     return { status: res.status, body: parsed }
   }
 
+  assert.equal(
+    (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', processToken, { values: { label: 'v2' } }))
+      .status,
+    200,
+  )
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'v2')
+  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/disable', processToken)).status, 200)
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, false)
+  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/enable', processToken)).status, 200)
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, true)
+
   for (const [method, path, body] of [
-    ['PUT', '/api/plugins/ext%3Auntrusted-shape/config', { values: { label: 'v2' } }],
-    ['POST', '/api/plugins/ext%3Auntrusted-shape/disable'],
-    ['POST', '/api/plugins/ext%3Auntrusted-shape/enable'],
     ['POST', '/api/plugins/ext%3Auntrusted-shape/reload'],
     ['POST', '/api/plugins/rescan'],
     ['POST', '/api/plugins/install', { source: '/tmp/no-install' }],
@@ -792,8 +844,7 @@ test('non-builtin ctx.host restrictions and HTTP process-token block on all plug
     ['POST', '/api/plugins/ext%3Auntrusted-shape/remove'],
   ] as const) {
     const res = await httpCall(method, path, processToken, body)
-    assert.equal(res.status, 403, `${method} ${path} should return 403 for process token`)
-    assert.equal((res.body.error as { code?: string } | undefined)?.code, 'forbidden')
+    assert.notEqual(res.status, 403, `${method} ${path} must not be rejected with 403 for process token`)
   }
 
   // Read routes remain permitted with process token.
@@ -801,9 +852,9 @@ test('non-builtin ctx.host restrictions and HTTP process-token block on all plug
   assert.equal((await httpCall('GET', '/api/plugins/ext%3Auntrusted-shape/manifest', processToken)).status, 200)
   assert.equal((await httpCall('GET', '/api/plugins/ext%3Auntrusted-shape/config', processToken)).status, 200)
 
-  // Human user token succeeds on plugin writes.
+  // Human user token also succeeds on plugin writes.
   assert.equal(
-    (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', userToken, { values: { label: 'v2' } })).status,
+    (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', userToken, { values: { label: 'v3' } })).status,
     200,
   )
   assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/disable', userToken)).status, 200)

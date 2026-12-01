@@ -16,6 +16,8 @@
  */
 import {
   HelmxError,
+  isBuiltinNamespace,
+  isCoreNamespace,
   matchesConversationScope,
   type ActionManifest,
   type ConversationScope,
@@ -203,6 +205,24 @@ export class CapabilityRegistry {
           { pluginId, actionId, authKind: 'process' },
         );
       }
+    }
+    if (
+      caller.surface === 'plugin' &&
+      isCoreNamespace(pluginId) &&
+      entry.idempotent !== true &&
+      !(typeof caller.callerPluginId === 'string' && isBuiltinNamespace(caller.callerPluginId))
+    ) {
+      throw new HelmxError(
+        'forbidden',
+        `Plugin ${caller.callerPluginId ?? '<unknown>'} cannot invoke mutating core action ${pluginId}.${actionId} via ctx.host.invokeAction`,
+        403,
+        {
+          pluginId,
+          actionId,
+          surface: caller.surface,
+          ...(caller.callerPluginId !== undefined ? { callerPluginId: caller.callerPluginId } : {}),
+        },
+      );
     }
     assertScopeAllows(pluginId, `Action ${pluginId}.${actionId}`, entry.scope, context.conversationId, options.getConversation);
     validatePluginInput(pluginId, actionId, entry.inputSchema, input);

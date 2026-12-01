@@ -88,7 +88,7 @@
 - 受管 Git Worktree 清理不在 `ctx.host`——需要清理时调用 `builtin:worktree` 的 `cleanup_worktree` 动作；
 - `execEnv` 目标节点或目录缺省继承请求会话坐标，节点离线显式报 `409 node_offline`，绝不静默回退本机；插件不得经 `execEnv`/`executionEnv` 反向调用宿主 `helmx` CLI 绕过类型契约与归属红线；
 - 会话上下文重置与压缩必须走内核 `resetConversation*` / `compactConversation*` 端口，**不得**用 `createConversation` 另起会话冒充上下文清理：人类交互渠道（微信/飞书/Telegram 等）通过 `ctx.humanChannel(spec)` 获授权句柄，向 `ownedBy: 'human'` 会话转发用户输入与 `/new` / `/clear` / `/compact` / `/fork` / `/stop` / `/retry` / Ask 审批（支持在途提交与撤回排队）；后台自动化与巡检维护通过 `ctx.host.*Guarded` 操作 `helmx` 归属会话；
-- **管理面鉴权隔离**：插件启停、配置修改、安装/更新/卸载与热重载（`/api/plugins/*` 写接口）仅接受人类登录凭据，拒绝进程令牌（`authKind === 'process'` 返回 `403 forbidden`），避免持有 `HELMX_TOKEN` 的子进程代人类启用人类交互渠道插件。
+- **非内置插件 `core:*` 动作隔离**：非内置插件禁止通过 `ctx.host.invokeAction` 调用非幂等 `core:*` 写动作（返回 `403 forbidden`，只读幂等查询不受影响），防止绕过 `ctx.humanChannel` 与会话归属权红线；`/api/plugins/*` HTTP 管理接口保持对 `HELMX_TOKEN` 开放以支持 Agent 自主开发与管理插件。
 
 ## 配置与数据边界
 

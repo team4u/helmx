@@ -255,10 +255,10 @@ export default {
 
 设计边界与能力说明：
 
-- **启用即授权，停用即吊销**：插件在 `enabled: false` 注册探测阶段仍会公开 `humanChannel` 宣言（插件中心与 CLI `plugins list / manifest` 可见），由用户显式启用后激活；`/api/plugins/*` 写端点拒绝进程令牌（`HELMX_TOKEN` 返回 403），停用或重载后旧句柄立即抛 `409 plugin_context_expired`，在途通道调用计入 `liveTasks` 硬阻断停用；
+- **启用即授权，停用即吊销**：插件在 `enabled: false` 注册探测阶段仍会公开 `humanChannel` 宣言（插件中心与 CLI `plugins list / manifest` 可见），启用后立即激活；停用或重载后旧句柄立即抛 `409 plugin_context_expired`，在途通道调用计入 `liveTasks` 硬阻断停用；
 - **完整交互原语**：`HumanChannelHandle` 提供 `createConversation`（`/new`，强制 `ownedBy: 'human'`）、`submitInput`（支持 `whenBusy` / `whenPendingAsk` / `attachments` / `requestId` 幂等 / 单回合 `model` 与 `thinkingLevel` / `externalMessageId` / `externalThreadId` / `senderName`）、`waitForInput`、`withdrawQueuedInput`、`continueConversation`（`/retry`）、`abortConversation`（`/stop`）、`resetConversation`（`/clear`）、`compactConversation`（`/compact`）、`forkConversation`（`/fork`，强制 `ownedBy: 'human'`）、`updateConversation`、`listAsks` 与 `answerAsk`（含 `403 ask_conversation_mismatch` 与 `expectedStateSeq` CAS 校验）；刻意不开放 `deleteConversation` 与 `replaceFromEntryId`；
 - **不可伪造来源**：`channel.submitInput` 由宿主盖章写入 `origin: 'human'` 与 `input.channel = { pluginId, externalMessageId?, externalThreadId?, senderName? }`（经 `SecretStash` 脱敏），`onInput` 钩子不得伪造或篡改 `input.channel`（违规抛 `500 invalid_hook_result`）；Web 时间线与排队胶囊据此渲染来源标签；
-- **宿主边界收敛**：无守卫 `ctx.host.abortConversation` / `resetConversation` / `compactConversation` 已从 `HelmxHostConversationApi` 移除（自动化操作须走 `*Guarded`）；非内置插件在 `ctx.host` 上禁止 `markConversationOwnership`（403），`createConversation` / `forkConversation` 默认锁定 `ownedBy: 'helmx'`（传 `'human'` 报 403），`updateConversation` 与 `setConversationRuntimeModel` 仅限操作 `helmx` 归属会话。
+- **宿主边界收敛**：无守卫 `ctx.host.abortConversation` / `resetConversation` / `compactConversation` 已从 `HelmxHostConversationApi` 移除（自动化操作须走 `*Guarded`）；非内置插件在 `ctx.host` 上禁止 `markConversationOwnership`（403），`createConversation` / `forkConversation` 默认锁定 `ownedBy: 'helmx'`（传 `'human'` 报 403），`updateConversation` 与 `setConversationRuntimeModel` 仅限操作 `helmx` 归属会话；同时非内置插件禁止经 `ctx.host.invokeAction` 调用非幂等 `core:*` 内核动作（返回 `403 forbidden`），避免绕过 `ctx.humanChannel` 或归属权守卫。
 
 ### 自举受管技能
 
