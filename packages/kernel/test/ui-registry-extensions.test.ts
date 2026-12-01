@@ -223,6 +223,17 @@ test('assertCrossPluginUnique: checks across active+pending while excluding self
   // Pending plugin with zero declarations passes
   const ui3 = new UiRegistry(createPluginBuildProvider());
   ui3.assertCrossPluginUnique('empty', ['a', 'b']);
+
+  // Shortcut collisions across active plugins reject with 409 duplicate_command_shortcut (treating Mod and Ctrl equivalently)
+  const ui4 = new UiRegistry(createPluginBuildProvider());
+  ui4.registerUi('a', 'commandPalette', { id: 'cmd-a', title: 'A', shortcut: 'Ctrl+P', actionId: 'noop' });
+  ui4.registerUi('b', 'commandPalette', { id: 'cmd-b', title: 'B', shortcut: 'Mod+P', actionId: 'noop' });
+  ui4.registerUi('c', 'commandPalette', { id: 'cmd-c', title: 'C', shortcut: 'Ctrl+.', actionId: 'noop' });
+  ui4.assertCrossPluginUnique('c', ['a', 'c']);
+  assert.throws(
+    () => ui4.assertCrossPluginUnique('b', ['a', 'b']),
+    isHelmxError('duplicate_command_shortcut'),
+  );
 });
 
 test('inactive probe reserves no global names: disabled-by-default registrations skip final check', { timeout: 60_000 }, () => {

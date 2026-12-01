@@ -1,9 +1,10 @@
 /**
  * The single global single-key shortcut dispatch hook:
- * strictly one key per function (Ctrl+L / Ctrl+O / Ctrl+. / Mod+K / Mod+I / Mod+/ / Mod+Shift+O / Mod+B / Mod+J / Esc×2), no aliases.
+ * strictly one key per function (Ctrl+L / Ctrl+O / Mod+K / Mod+I / Mod+/ / Mod+Shift+O / Mod+B / Mod+J / Esc×2 + plugin shortcuts), no aliases.
  * Display copy is not produced here, so no locale seam is needed.
  */
 import { useEffect } from 'react'
+import { matchesPluginCommandShortcut } from '@helmx/protocol/browser'
 import {
   hasAnyOpenOverlay,
   hasBlockingAlertDialog,
@@ -16,7 +17,6 @@ import {
   isConversationAbortable,
   isEditableShortcutTarget,
   isInlineInputEscapeTarget,
-  isPeriodShortcutKey,
   isSemicolonShortcutKey,
   isSlashShortcutKey,
   resolveNewTopicTarget,
@@ -28,7 +28,7 @@ import { topConversationDrawerId, topDrawerFrame } from './drawer-stack-model.js
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isImeComposing } from './ime.js'
-import { isSameResolvedTarget } from './types.js'
+import { isSameResolvedTarget, matchesUiScope, resolveTargetString } from './types.js'
 
 export function useGlobalShortcuts(store: HelmxExternalStore): void {
   useEffect(() => {
@@ -231,10 +231,30 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         return
       }
 
-      if (isCtrlOnly && isPeriodShortcutKey(event)) {
+      for (const cmd of store.getGroupedUi().commands) {
+        const rawShortcut = cmd.spec.shortcut
+        if (rawShortcut === undefined || !matchesPluginCommandShortcut(event, rawShortcut)) continue
         event.preventDefault()
-        const detail: HelmxShortcutDetail = { action: 'toggle-plan-mode', panel }
+        store.navActions.clearEscAbortPrompt()
+        const detail: HelmxShortcutDetail = {
+          action: 'run-plugin-command',
+          panel,
+          pluginId: cmd.pluginId,
+          commandId: cmd.spec.id,
+        }
         window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
+        if (cmd.spec.actionId === undefined && cmd.spec.target !== undefined) {
+          const activeConversation =
+            activeTarget.kind === 'conversation'
+              ? (store.getConversationSummary(activeTarget.conversationId) ?? store.getConversationDetail(activeTarget.conversationId))
+              : undefined
+          if (!matchesUiScope(activeConversation, cmd.spec.scope)) return
+          const target = resolveTargetString(cmd.spec.target, store.getConversations())
+          if (target !== null) {
+            store.actions.openTarget(target, panel === 'split' ? { split: true } : undefined)
+          }
+        }
+        return
       }
     }
 

@@ -1057,7 +1057,7 @@ describe("composer-keybindings", () => {
     )
     assert.equal(
       ta.getAttribute('placeholder'),
-      '输入消息开始新话题；/ 命令与技能 · @ 点名，⌘V 粘贴附件',
+      '输入消息开始新话题；/ 命令与技能，⌘V 粘贴附件',
       'the desktop placeholder renders the zh-CN copy',
     )
     assert.ok(

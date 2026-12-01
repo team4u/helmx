@@ -938,7 +938,7 @@ test('createPluginClientContext.openWorkbench: resolves short local panelId, pre
 
   assert.deepEqual(openCalls, [
     { tab: 'plugin:builtin:workflow/tasks', conversationId: 42, params: { runId: 'wf_1', nodeId: 'n1' } },
-    { tab: 'files', conversationId: 42 },
+    { tab: 'plugin:builtin:workflow/files', conversationId: 42 },
     { tab: 'artifacts', conversationId: 42 },
     { tab: 'plugin:builtin:swarm/groups', conversationId: 42, params: { groupId: 'g1' } },
     { conversationId: 42 },

@@ -10,6 +10,7 @@ import type { ConversationAttachmentRef, ConversationEntry, ConversationScope, C
 import type { NodeInfo } from './env-rpc.js'
 import type { HelmxLocale, LocaleTranslator, LocalizedText } from './locale.js'
 import type { PluginSummary } from './plugin-dto.js'
+import { isReservedPluginCommandShortcut, parsePluginCommandShortcut } from './shortcut.js'
 import { isPlainObject } from './utils.js'
 
 /** Reserved CSS text export name kept by the compiler; the loader mounts it onto the page only after validating the module. */
@@ -298,6 +299,9 @@ export interface PluginSlotContributionSpec extends UiSpecBase {
 /** Namespace reserved by the host Profile detail drawer extension sub-slot (does not imply a builtin:profile plugin exists). */
 export const PROFILE_DETAIL_SECTION_SLOT = 'builtin:profile/detail-section' as const
 
+/** Namespace reserved by the host model provider detail drawer extension sub-slot (does not imply a builtin:model plugin exists). */
+export const MODEL_PROVIDER_DETAIL_SECTION_SLOT = 'builtin:model/provider-detail-section' as const
+
 /** Namespace reserved by the host node center; does not imply a builtin:node plugin exists. */
 export const NODE_DETAIL_SECTION_SLOT = 'builtin:node/detail-section' as const
 
@@ -334,9 +338,10 @@ export const COMPOSER_DOCK_SLOT = 'builtin:composer/dock' as const
  * Read-only badge/link pills (e.g. task number + column link) are contributed via ctx.ui.slot; heavy actions belong in the plugin's own screen/drawer. */
 export const OVERVIEW_CARD_META_SLOT = 'builtin:overview/card-meta' as const
 
-/** Single source of truth of the 7 host-reserved sub-slot target identifiers. */
+/** Single source of truth of the 8 host-reserved sub-slot target identifiers. */
 export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT,
+  MODEL_PROVIDER_DETAIL_SECTION_SLOT,
   NODE_DETAIL_SECTION_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
@@ -357,7 +362,7 @@ export interface HostSlotCatalogEntry {
   readonly description: string
 }
 
-/** Single read-only protocol catalog of the 7 real host-mounted sub-slots. */
+/** Single read-only protocol catalog of the 8 real host-mounted sub-slots. */
 export const HOST_SLOT_CATALOG = Object.freeze([
   Object.freeze({
     target: PROFILE_DETAIL_SECTION_SLOT,
@@ -367,6 +372,15 @@ export const HOST_SLOT_CATALOG = Object.freeze([
     propsType: 'ProfileDetailSlotProps',
     conversationContext: 'none',
     description: 'Profile detail drawer extension section',
+  }),
+  Object.freeze({
+    target: MODEL_PROVIDER_DETAIL_SECTION_SLOT,
+    ownerPluginId: 'builtin:model',
+    slotName: 'provider-detail-section',
+    mode: 'list',
+    propsType: 'ModelProviderDetailSlotProps',
+    conversationContext: 'none',
+    description: 'Model provider detail drawer extension section',
   }),
   Object.freeze({
     target: NODE_DETAIL_SECTION_SLOT,
@@ -431,6 +445,18 @@ type _AssertAllHostSlotsCataloged =
 const _assertAllHostSlotsCataloged: _AssertAllHostSlotsCataloged = true
 void _assertAllHostSlotsCataloged
 
+/** Only mounted for existing model providers; contains no API keys or plugin secrets. */
+export interface ModelProviderDetailSlotProps {
+  /** Provider ID currently inspected in the drawer (empty string only in new-custom creation mode). */
+  providerId: string
+  /** Owning plugin ID when the provider is plugin-managed (e.g. builtin:magpie). */
+  pluginId?: string
+  /** Whether the provider model catalog is dynamically contributed at runtime. */
+  isDynamic: boolean
+  /** Whether the drawer is creating a brand-new custom provider. */
+  isNew: boolean
+}
+
 /** Only mounted for existing nodes; contains no node access tokens or other credentials. */
 export interface NodeDetailSlotProps {
   nodeId: string
@@ -457,19 +483,18 @@ export interface OverviewCardMetaSlotProps {
   memberIds: ReadonlyArray<number>
 }
 
-/** commandPalette `shortcut` / `target` wire limits; the registration boundary already rejects violations, this is the read-side guard. */
-const COMMAND_SHORTCUT_MAX_LENGTH = 32
+/** commandPalette `target` wire limit; the registration boundary already rejects violations, this is the read-side guard. */
 const COMMAND_TARGET_MAX_LENGTH = 512
 const COMMAND_SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
 
-/** `UI_SURFACES.commandPalette.normalize`: trims valid single-line `shortcut` / `target`, drops invalid values instead of trusting them. */
+/** `UI_SURFACES.commandPalette.normalize`: canonicalizes valid non-reserved `shortcut` and trims single-line `target`, dropping invalid values instead of trusting them. */
 function normalizeCommandSpec(baseUnknown: unknown, rawSpec: Record<string, unknown>): CommandSpec {
   let spec = baseUnknown as CommandSpec
   if (Object.hasOwn(rawSpec, 'shortcut')) {
     const rawShortcut = rawSpec['shortcut']
-    const trimmed = typeof rawShortcut === 'string' ? rawShortcut.trim() : ''
-    if (trimmed.length >= 1 && trimmed.length <= COMMAND_SHORTCUT_MAX_LENGTH && !COMMAND_SINGLE_LINE_CONTROL_RE.test(trimmed)) {
-      if (trimmed !== rawShortcut) spec = { ...spec, shortcut: trimmed }
+    const parsed = typeof rawShortcut === 'string' ? parsePluginCommandShortcut(rawShortcut) : null
+    if (parsed !== null && !isReservedPluginCommandShortcut(parsed)) {
+      if (parsed.canonical !== rawShortcut) spec = { ...spec, shortcut: parsed.canonical }
     } else {
       const { shortcut: _ignored, ...rest } = spec
       spec = rest
@@ -764,7 +789,7 @@ export interface PluginClientContext {
   /**
    * Opens the workbench drawer.
    * - `panelId`: local panel ID registered by this plugin (automatically qualified to
-   *   `plugin:<pluginId>/<panelId>`), a built-in host tab (`'artifacts'` / `'files'`),
+   *   `plugin:<pluginId>/<panelId>`), the built-in host tab (`'artifacts'`),
    *   or an explicit `'plugin:<id>/<panel>'` target;
    * - `params`: optional focus/deep-link payload delivered via `WorkbenchPanelProps.params`.
    */

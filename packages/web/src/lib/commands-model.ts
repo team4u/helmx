@@ -58,6 +58,20 @@ export interface PluginSlashCommandOptions {
   hasLocalHandler?: (pluginId: string, commandId: string) => boolean
 }
 
+function matchesPluginCommandScope(
+  cmd: QualifiedCommand,
+  conversation: ConversationSummary | undefined,
+  options?: PluginSlashCommandOptions,
+): boolean {
+  if (cmd.spec.scope === undefined) return true
+  if (conversation !== undefined) return matchesConversationScope(cmd.spec.scope, conversation)
+  return (
+    options?.standbyTarget !== undefined &&
+    options.hasLocalHandler?.(cmd.pluginId, cmd.spec.id) === true &&
+    matchesConversationScope(cmd.spec.scope, options.standbyTarget)
+  )
+}
+
 /**
  * 可出现在当前会话输入框 '/' 补全中的插件命令：
  * 声明 slash + actionId（无 actionId 无从执行）、命中会话作用域；
@@ -76,19 +90,31 @@ export function pluginSlashCommandsFor(
     if (slash === undefined || cmd.spec.actionId === undefined) continue
     if (!isValidPluginSlash(slash)) continue
     if (seen.has(slash)) continue
-    const scopeMatched =
-      cmd.spec.scope === undefined
-        ? true
-        : conversation !== undefined
-          ? matchesConversationScope(cmd.spec.scope, conversation)
-          : options?.standbyTarget !== undefined &&
-            options.hasLocalHandler?.(cmd.pluginId, cmd.spec.id) === true &&
-            matchesConversationScope(cmd.spec.scope, options.standbyTarget)
-    if (!scopeMatched) continue
+    if (!matchesPluginCommandScope(cmd, conversation, options)) continue
     seen.add(slash)
     out.push(cmd)
   }
   return out
+}
+
+/**
+ * Resolve an in-scope composer plugin command triggered by a global shortcut
+ * (`run-plugin-command`), matching `(pluginId, commandId)` without requiring `slash`.
+ */
+export function findComposerShortcutCommand(
+  commands: ReadonlyArray<QualifiedCommand>,
+  pluginId: string,
+  commandId: string,
+  conversation: ConversationSummary | undefined,
+  options?: PluginSlashCommandOptions,
+): QualifiedCommand | undefined {
+  return commands.find(
+    (cmd) =>
+      cmd.pluginId === pluginId &&
+      cmd.spec.id === commandId &&
+      (cmd.spec.actionId !== undefined || options?.hasLocalHandler?.(pluginId, commandId) === true) &&
+      matchesPluginCommandScope(cmd, conversation, options),
+  )
 }
 
 /** 命令面板按会话作用域过滤（无会话上下文时仅保留不限作用域的命令，与输入框 '/' 行为一致）。 */

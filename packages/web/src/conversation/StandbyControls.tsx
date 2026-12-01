@@ -5,7 +5,11 @@
  */
 import { useEffect, useRef } from 'react'
 import type * as React from 'react'
-import type { Profile } from '@helmx/protocol/browser'
+import {
+  MODEL_TIER_PREFIX,
+  parseModelTierRef,
+  type Profile,
+} from '@helmx/protocol/browser'
 import { Button, HelmxIcon } from '@helmx/ui'
 import { ModelPickerControl, resolveEffectiveThinkingLevel, useHostModels } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -54,8 +58,8 @@ export function StandbyModelPicker({
     modelDefaults.defaultModel,
   )
   const activeTier =
-    effectiveModel !== undefined && effectiveModel.startsWith('tier/')
-      ? hostModels?.modelTiers?.find((tier) => `tier/${tier.id}` === effectiveModel)
+    effectiveModel !== undefined && parseModelTierRef(effectiveModel) !== undefined
+      ? hostModels?.modelTiers?.find((tier) => `${MODEL_TIER_PREFIX}/${tier.id}` === effectiveModel)
       : undefined
   const resolvedConcreteModel = activeTier?.model ?? effectiveModel
   const currentModel = resolvedConcreteModel !== undefined
@@ -77,8 +81,8 @@ export function StandbyModelPicker({
     if (modelId === undefined || modelId === '') return ['off']
     const concrete = models.find((model) => model.id === modelId)
     if (concrete !== undefined) return concrete.thinkingLevels ?? ['off']
-    if (modelId.startsWith('tier/')) {
-      const tier = hostModels?.modelTiers?.find((item) => `tier/${item.id}` === modelId)
+    if (parseModelTierRef(modelId) !== undefined) {
+      const tier = hostModels?.modelTiers?.find((item) => `${MODEL_TIER_PREFIX}/${item.id}` === modelId)
       if (tier !== undefined) return tier.thinkingLevels ?? ['off']
     }
     return ['off']

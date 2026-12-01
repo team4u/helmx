@@ -799,6 +799,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
           id: 'other-cmd',
           title: 'Refresh Summary',
           slash: 'summary',
+          shortcut: 'Ctrl+.',
           actionId: 'refresh',
           icon: 'sparkles',
         },
@@ -855,6 +856,22 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
       'non-slot plugin command dispatches action POST',
     )
 
+    // Dispatch generic plugin shortcut -> invokes action POST without mutating draft
+    const refreshCallsBeforeConvShortcut = fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length
+    await act(async () => {
+      window.dispatchEvent(
+        new window.CustomEvent('helmx:shortcut', {
+          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'builtin:other-plugin', commandId: 'other-cmd' },
+        }),
+      )
+    })
+    assert.equal(textarea.value, 'hello @helper')
+    assert.equal(
+      fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length,
+      refreshCallsBeforeConvShortcut + 1,
+      'run-plugin-command shortcut on Composer invokes matching command directly',
+    )
+
     // Reopen and trigger Upload attachment -> clicks hidden file input
     await openPlusMenu(host)
     const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!
@@ -870,7 +887,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     })
     assert.equal(fileInputClicks, 1)
 
-    // 2. Standby pane menu: shows Upload + COMPOSER_MENU_SLOT
+    // 2. Standby pane menu: shows Upload + COMPOSER_MENU_SLOT + deduplicated non-slot commands + shortcuts
     resetStandbyDrafts()
     const standbyStore = makeTestStore({
       locale: 'en',
@@ -886,6 +903,28 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
             client: { module: 'index.tsx', export: 'MenuSlotProbe' },
           },
         },
+        {
+          pluginId: 'builtin:menu-probe',
+          surface: 'commandPalette',
+          spec: {
+            id: 'dup-cmd',
+            title: 'Duplicate Menu Cmd',
+            slash: 'dup',
+            actionId: 'dup',
+          },
+        },
+        {
+          pluginId: 'builtin:other-plugin',
+          surface: 'commandPalette',
+          spec: {
+            id: 'other-cmd',
+            title: 'Refresh Summary',
+            slash: 'summary',
+            shortcut: 'Ctrl+.',
+            actionId: 'refresh',
+            icon: 'sparkles',
+          },
+        },
       ],
     })
     await act(async () => {
@@ -895,6 +934,12 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     const standbyItems = menuText()
     assert.ok(standbyItems.some((t) => t.includes('Choose attachments')))
     assert.ok(standbyItems.some((t) => t.includes('Slot Standby Action')))
+    assert.equal(
+      standbyItems.some((t) => t.includes('Duplicate Menu Cmd')),
+      false,
+      'standby plusMenu must deduplicate plugins contributing COMPOSER_MENU_SLOT',
+    )
+    assert.ok(standbyItems.some((t) => t.includes('Refresh Summary') && t.includes('/summary')))
 
     const standbySlotItem = document.querySelector<HTMLElement>('.menu-slot-probe-item')!
     await act(async () => {
@@ -905,6 +950,51 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
       { 'builtin:menu-probe': { armed: true } },
     )
     assert.deepEqual(standbyDirtyDraftKeys(), [], 'standby menu slot setDraftMeta must not mark empty draft dirty')
+
+    const standbyTextarea = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(standbyTextarea, 'standby @helper')
+      standbyTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await openPlusMenu(host)
+    const callsBeforeStandbyCmd = fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length
+    const standbyCmdItem = [...document.querySelectorAll<HTMLElement>('.composer-plus-menu [role="menuitem"]')].find((el) =>
+      (el.textContent ?? '').includes('Refresh Summary'),
+    )!
+    await act(async () => {
+      standbyCmdItem.click()
+    })
+    assert.equal(standbyTextarea.value, 'standby @helper', 'standby plusMenu command must preserve draft text')
+    assert.equal(
+      fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length,
+      callsBeforeStandbyCmd + 1,
+    )
+
+    // Mismatched panel shortcut is ignored; matching primary panel invokes directly without mutating draft
+    await act(async () => {
+      window.dispatchEvent(
+        new window.CustomEvent('helmx:shortcut', {
+          detail: { action: 'run-plugin-command', panel: 'split', pluginId: 'builtin:other-plugin', commandId: 'other-cmd' },
+        }),
+      )
+    })
+    assert.equal(
+      fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length,
+      callsBeforeStandbyCmd + 1,
+    )
+    await act(async () => {
+      window.dispatchEvent(
+        new window.CustomEvent('helmx:shortcut', {
+          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'builtin:other-plugin', commandId: 'other-cmd' },
+        }),
+      )
+    })
+    assert.equal(standbyTextarea.value, 'standby @helper')
+    assert.equal(
+      fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length,
+      callsBeforeStandbyCmd + 2,
+    )
   } finally {
     resetStandbyDrafts()
     resetPluginClientCache()

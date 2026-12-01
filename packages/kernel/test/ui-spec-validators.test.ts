@@ -43,12 +43,12 @@ function expectThrow(
 // Early phase: commandPalette / plugin.slot
 // ---------------------------------------------------------------------------
 
-test('commandPalette: slash+actionId+shortcut pass; reserved words, duplicate slash, and invalid shortcut reject', { timeout: 60_000 }, () => {
+test('commandPalette: slash+actionId+shortcut pass; reserved words, duplicate slash, and invalid/duplicate shortcut reject', { timeout: 60_000 }, () => {
   const ctx = makeCtx('commandPalette', [
     { pluginId: 'p1', surface: 'commandPalette', spec: { id: 'c0', slash: 'chart' } },
   ]);
   validateUiSpecEarly('commandPalette', { id: 'c1', slash: 'diagram', shortcut: 'Ctrl+.', actionId: 'act' }, 'c1', ctx);
-  validateUiSpecEarly('commandPalette', { id: 'c2', shortcut: 'A'.repeat(32), actionId: 'act' }, 'c2', ctx);
+  validateUiSpecEarly('commandPalette', { id: 'c2', shortcut: 'Mod+Shift+P', actionId: 'act' }, 'c2', ctx);
   expectThrow(
     () => validateUiSpecEarly('commandPalette', { id: 'c1', slash: 'new', actionId: 'act' }, 'c1', makeCtx('commandPalette')),
     'invalid_ui_spec',
@@ -67,6 +67,27 @@ test('commandPalette: slash+actionId+shortcut pass; reserved words, duplicate sl
       'shortcut must be a trimmed non-empty string',
     );
   }
+  for (const badChord of ['Shift+A', 'Alt+Shift+P', 'Mod+Ctrl+P', 'Ctrl+F1']) {
+    expectThrow(
+      () => validateUiSpecEarly('commandPalette', { id: 'c1', shortcut: badChord, actionId: 'act' }, 'c1', makeCtx('commandPalette')),
+      'invalid_ui_spec',
+      'must be a valid single chord',
+    );
+  }
+  for (const reservedChord of ['Mod+K', 'Ctrl+K', 'Ctrl+;', 'Mod+Shift+O', 'Ctrl+L']) {
+    expectThrow(
+      () => validateUiSpecEarly('commandPalette', { id: 'c1', shortcut: reservedChord, actionId: 'act' }, 'c1', makeCtx('commandPalette')),
+      'invalid_ui_spec',
+      'conflicts with a host reserved shortcut',
+    );
+  }
+  const dupCtx = makeCtx('commandPalette', [
+    { pluginId: 'p1', surface: 'commandPalette', spec: { id: 'c0', shortcut: 'Ctrl+P', actionId: 'act' } },
+  ]);
+  expectThrow(
+    () => validateUiSpecEarly('commandPalette', { id: 'c1', shortcut: 'Mod+P', actionId: 'act' }, 'c1', dupCtx),
+    'duplicate_command_shortcut',
+  );
 });
 
 test('commandPalette: target / keywords / description validation and triggerability (actionId | client | target)', { timeout: 60_000 }, () => {

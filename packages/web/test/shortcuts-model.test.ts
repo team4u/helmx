@@ -16,7 +16,6 @@ import {
   isApplePlatform,
   isConversationAbortable,
   isEditableShortcutTarget,
-  isPeriodShortcutKey,
   isSemicolonShortcutKey,
   isSlashShortcutKey,
   resolveNewTopicTarget,
@@ -80,13 +79,6 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   assert.equal(isSlashShortcutKey({ key: '/', isComposing: true }), false)
   assert.equal(isSlashShortcutKey({ key: '、', code: 'Slash', keyCode: 229 }, { blockProcessKeyCode: true }), false)
   assert.equal(isSlashShortcutKey({ key: 'k', code: 'KeyK' }), false)
-
-  assert.equal(isPeriodShortcutKey({ key: '.' }), true)
-  assert.equal(isPeriodShortcutKey({ key: '。', code: 'Period' }), true)
-  assert.equal(isPeriodShortcutKey({ key: 'Process', code: 'Period', keyCode: 229 }), true)
-  assert.equal(isPeriodShortcutKey({ key: '.', isComposing: true }), false)
-  assert.equal(isPeriodShortcutKey({ key: '。', code: 'Period', keyCode: 229 }, { blockProcessKeyCode: true }), false)
-  assert.equal(isPeriodShortcutKey({ key: 'o', code: 'KeyO' }), false)
 
   assert.equal(isSemicolonShortcutKey({ key: ';' }), true)
   assert.equal(isSemicolonShortcutKey({ key: '；', code: 'Semicolon' }), true)
@@ -236,6 +228,32 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   const catalogWithoutPlugin = buildShortcutCatalog({ pluginCommands: [], locale: 'en' })
   const convItemsEmpty = catalogWithoutPlugin.find((s) => s.key === 'conversation')?.items ?? []
   assert.equal(convItemsEmpty.some((item) => item.keys === 'Ctrl+.'), false)
+  const composerItemsNoMentions = catalogWithoutPlugin.find((s) => s.key === 'composer')?.items ?? []
+  assert.equal(composerItemsNoMentions.some((item) => item.id === 'composer:mentions'), false)
+
+  const catalogWithHashCompleter = buildShortcutCatalog({
+    pluginCommands: [],
+    composerCompleters: [
+      { pluginId: 'ext:tags', spec: { id: 'tags', label: 'Tags', trigger: '#', source: { kind: 'doc', name: 'tags', itemsField: 'items' } } },
+    ],
+    locale: 'en',
+  })
+  assert.equal(
+    (catalogWithHashCompleter.find((s) => s.key === 'composer')?.items ?? []).some((item) => item.id === 'composer:mentions'),
+    false,
+  )
+
+  const catalogWithMentionCompleter = buildShortcutCatalog({
+    pluginCommands: [],
+    composerCompleters: [
+      { pluginId: 'builtin:mentions', spec: { id: 'mentions', label: 'Mentions', trigger: '@', source: { kind: 'doc', name: 'catalog', itemsField: 'items' } } },
+    ],
+    locale: 'en',
+  })
+  assert.equal(
+    (catalogWithMentionCompleter.find((s) => s.key === 'composer')?.items ?? []).some((item) => item.id === 'composer:mentions'),
+    true,
+  )
 
   assert.equal(isEditableShortcutTarget(null), false)
   assert.equal(hasAnyOpenOverlay({ kind: 'command-palette' }, false), true)

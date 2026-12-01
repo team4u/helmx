@@ -269,6 +269,7 @@ describe('plan-client-interactions', () => {
     ctx: PluginClientContextType,
     element: React.ReactElement,
     harness = createSessionDocHarness(),
+    registry?: ReturnType<typeof createComposerCommandRegistry>,
   ): Promise<{
     host: HTMLElement
     harness: ReturnType<typeof createSessionDocHarness>
@@ -279,13 +280,16 @@ describe('plan-client-interactions', () => {
     document.body.appendChild(host)
     const root = createRoot(host)
     const renderElement = async (nextEl: React.ReactElement): Promise<void> => {
+      const inner = e(
+        PluginClientHostContext.Provider,
+        { value: harness.hostPort },
+        e(PluginClientContext.Provider, { value: ctx }, nextEl),
+      )
       await act(async () => {
         root.render(
-          e(
-            PluginClientHostContext.Provider,
-            { value: harness.hostPort },
-            e(PluginClientContext.Provider, { value: ctx }, nextEl),
-          ),
+          registry !== undefined
+            ? e(ComposerCommandContext.Provider, { value: registry }, inner)
+            : inner,
         )
       })
     }
@@ -405,7 +409,7 @@ describe('plan-client-interactions', () => {
     assert.equal(planSaveStatsLabel(1, 42, 'en'), '1 line · 42 chars')
   })
 
-  test('PlanToolbarButton: active-only compact pill (hidden shortcut anchor in normal/unarmed state, Ctrl+. still active, sleek pill + exit when active)', { timeout: 60_000 }, async () => {
+  test('PlanToolbarButton: active-only compact pill (null DOM in normal/unarmed state, composer command toggle still active, sleek pill + exit when active)', { timeout: 60_000 }, async () => {
     const spy = makeSpyCtx({ conversationId: 10 })
 
     // 1. Standby draft without setDraftMeta -> null, zero subscriptions
@@ -423,8 +427,9 @@ describe('plan-client-interactions', () => {
       await standbyReadOnlyMount.unmount()
     }
 
-    // 1b. Standby draft WITH setDraftMeta -> unarmed renders hidden shortcut anchor (no visible button), Ctrl+. still arms, armed renders sleek pill + close icon
+    // 1b. Standby draft WITH setDraftMeta -> unarmed renders null (no hidden anchor DOM), composer command still arms, armed renders sleek pill + close icon
     const standbyHarness = createSessionDocHarness()
+    const standbyRegistry = createComposerCommandRegistry()
     const metaWrites: Array<{ key: string; value: unknown }> = []
     const standbyMount = await mountWithSessionHost(
       spy,
@@ -435,29 +440,24 @@ describe('plan-client-interactions', () => {
         setDraftMeta: (key, value) => metaWrites.push({ key, value }),
       }),
       standbyHarness,
+      standbyRegistry,
     )
     try {
       assert.ok(
         standbyMount.host.querySelector('button.plan-toolbar-btn') === null,
         'unarmed standby draft must not render a toolbar button',
       )
-      const anchor = standbyMount.host.querySelector<HTMLElement>('.plan-shortcut-anchor')
-      assert.ok(anchor !== null, 'expected hidden shortcut anchor while unarmed')
-      assert.equal(anchor.hidden, true)
-      assert.equal(anchor.getAttribute('data-plan-mode'), 'normal')
+      assert.ok(
+        standbyMount.host.querySelector('.plan-shortcut-anchor') === null,
+        'unarmed standby draft must not leak a hidden .plan-shortcut-anchor span',
+      )
+      assert.equal(standbyMount.host.textContent ?? '', '')
       assert.equal(standbyHarness.subscribedKeys.length, 0, 'standby draft must not open sessionDoc subscription')
 
-      // Ctrl+. shortcut toggles standby draft even when unarmed/hidden; mismatched panel ('split') is ignored
+      assert.equal(standbyRegistry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), true)
       await act(async () => {
-        window.dispatchEvent(
-          new window.CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plan-mode', panel: 'split' } }),
-        )
-      })
-      assert.equal(metaWrites.length, 0)
-      await act(async () => {
-        window.dispatchEvent(
-          new window.CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plan-mode', panel: 'primary' } }),
-        )
+        const res = standbyRegistry.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID)
+        assert.equal(res.handled, true)
       })
       assert.deepEqual(metaWrites[0], { key: 'builtin:plan', value: { mode: 'planning' } })
 
@@ -528,7 +528,8 @@ describe('plan-client-interactions', () => {
       await helmxMount.unmount()
     }
 
-    // 4. Eligible top-level human conversation: normal hidden anchor + Ctrl+. -> planning pill -> awaitingApproval
+    // 4. Eligible top-level human conversation: null DOM in normal mode + composer command toggle -> planning pill -> awaitingApproval
+    const liveRegistry = createComposerCommandRegistry()
     const liveHarness = createSessionDocHarness({
       [`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/10`]: {
         hasValue: true,
@@ -541,19 +542,19 @@ describe('plan-client-interactions', () => {
       spy,
       e(components.PlanToolbarButton, { conversation: makeConv(10) }),
       liveHarness,
+      liveRegistry,
     )
     try {
       assert.ok(
         liveMount.host.querySelector('button.plan-toolbar-btn') === null,
         'normal persisted conversation must render zero visible toolbar button',
       )
-      const anchor = liveMount.host.querySelector<HTMLElement>('.plan-shortcut-anchor')
-      assert.ok(anchor !== null && anchor.hidden)
+      assert.ok(liveMount.host.querySelector('.plan-shortcut-anchor') === null)
+      assert.equal(liveMount.host.textContent ?? '', '')
 
       await act(async () => {
-        window.dispatchEvent(
-          new window.CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plan-mode', panel: 'primary' } }),
-        )
+        const res = liveRegistry.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID)
+        assert.equal(res.handled, true)
       })
       assert.equal(spy.actionCalls.length, 1)
       assert.deepEqual(spy.actionCalls[0], {

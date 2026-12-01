@@ -24,12 +24,14 @@ export interface HelmxShortcutEventDetail {
   action:
     | 'toggle-model-picker'
     | 'toggle-process-groups'
-    | 'toggle-plan-mode'
+    | 'run-plugin-command'
     | 'toggle-plus-menu'
     | 'focus-composer'
     | string
   panel: HelmxPanel | 'drawer'
   drawerConversationId?: number
+  pluginId?: string
+  commandId?: string
 }
 
 /** Split a catalog entry into primary display name and secondary source/route label. */

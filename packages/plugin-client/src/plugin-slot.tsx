@@ -16,7 +16,7 @@
  */
 import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
-import type { ComposerController } from '@helmx/protocol/browser'
+import type { ComposerController, ConversationScopeTarget } from '@helmx/protocol/browser'
 import { HelmxIcon } from '@helmx/ui'
 import { usePluginTranslator } from './i18n.js'
 import { usePluginClientHost, type PluginSlotPortItem } from './host-port.js'
@@ -27,14 +27,19 @@ const EMPTY_SLOT_ITEMS: ReadonlyArray<PluginSlotPortItem> = []
 
 /** Explicit dependency carrier so React hooks track reactive store snapshots without a lint suppression. */
 function collectSlotItemsWithDeps(
-  collectItems: (qualified: string, conversationId?: number) => ReadonlyArray<PluginSlotPortItem>,
+  collectItems: (
+    qualified: string,
+    conversationId: number | undefined,
+    scopeTarget?: ConversationScopeTarget,
+  ) => ReadonlyArray<PluginSlotPortItem>,
   qualified: string,
   conversationId: number | undefined,
+  scopeTarget: ConversationScopeTarget | undefined,
   _pluginsSnapshot: unknown,
   _summary: unknown,
   _detailFallback: unknown,
 ): ReadonlyArray<PluginSlotPortItem> {
-  return collectItems(qualified, conversationId)
+  return collectItems(qualified, conversationId, scopeTarget)
 }
 
 export interface PluginSlotProps {
@@ -52,6 +57,8 @@ export interface PluginSlotProps {
   /** For scenarios without a PluginClientContext such as the declarative track: explicitly provide the owner plugin and conversation. */
   ownerPluginId?: string
   conversationId?: number
+  /** Prospective scope target used when `conversationId` is absent (e.g. standby draft before first send). */
+  scopeTarget?: ConversationScopeTarget
   /** Explicitly provided by the host when mounting the slot in the composer area (injected into child
    * usePluginContext().composer); inside plugin components, the composer of the surrounding context is used by default. */
   composer?: ComposerController
@@ -125,6 +132,7 @@ export function PluginSlot(props: PluginSlotProps): ReactNode {
     inline = false,
     ownerPluginId,
     conversationId: explicitConversationId,
+    scopeTarget,
     composer: explicitComposer,
   } = props
   const t = usePluginTranslator()
@@ -175,12 +183,13 @@ export function PluginSlot(props: PluginSlotProps): ReactNode {
             host.slots.collectItems,
             validQualified,
             conversationId,
+            scopeTarget,
             pluginsSnapshot,
             summary,
             detailFallback,
           )
         : EMPTY_SLOT_ITEMS,
-    [host, validQualified, conversationId, pluginsSnapshot, summary, detailFallback],
+    [host, validQualified, conversationId, scopeTarget, pluginsSnapshot, summary, detailFallback],
   )
 
   if (!hasValidOwner) {

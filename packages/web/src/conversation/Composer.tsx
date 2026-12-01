@@ -11,7 +11,7 @@ import {
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { pluginSlashCommandsFor } from '../lib/commands-model.js'
+import { findComposerShortcutCommand, pluginSlashCommandsFor } from '../lib/commands-model.js'
 import {
   useConversationDetail,
   useGroupedUi,
@@ -409,6 +409,16 @@ export const Composer = memo(function Composer({
             panel: isDrawer ? 'drawer' : isSplit ? 'split' : 'primary',
             drawerConversationId: isDrawer ? conversation.id : undefined,
             active: staged,
+            onRunShortcutCommand: (pluginId, commandId) => {
+              const cmd = findComposerShortcutCommand(
+                groupedUi.commands,
+                pluginId,
+                commandId,
+                conversation,
+                { hasLocalHandler: (p, id) => commandRegistry.has(p, id) },
+              )
+              if (cmd !== undefined) runPluginCommandDirect(cmd)
+            },
           }}
           draft={buildComposerDraftGroup({
             textareaRef,

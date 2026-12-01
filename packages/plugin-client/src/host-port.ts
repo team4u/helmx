@@ -28,6 +28,7 @@ import type {
   ComposerController,
   ConversationDetail,
   ConversationLive,
+  ConversationScopeTarget,
   ConversationSummary,
   HelmxLocale,
   HostModelsSlice,
@@ -274,8 +275,12 @@ export interface PluginClientNavigationPort {
 export interface PluginClientRenderPort {
   /** Sub-slots (matching/ordering done by the host; cycle guard and depth limit by the SDK component). */
   slots: {
-    /** Contribution items matching the current conversation scope (priority descending, order ascending, stable sort). */
-    collectItems(qualifiedName: string, conversationId: number | undefined): ReadonlyArray<PluginSlotPortItem>
+    /** Contribution items matching the current conversation (or standby scope target) (priority descending, order ascending, stable sort). */
+    collectItems(
+      qualifiedName: string,
+      conversationId: number | undefined,
+      scopeTarget?: ConversationScopeTarget,
+    ): ReadonlyArray<PluginSlotPortItem>
     /** Render a single contribution item (host PluginUiView: the sub context's pluginId is the contributing plugin). */
     renderItem(
       item: PluginSlotPortItem,

@@ -1,5 +1,9 @@
 import { useState } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import {
+  MODEL_TIER_PREFIX,
+  parseModelTierRef,
+  type ConversationSummary,
+} from '@helmx/protocol/browser'
 import { conversationsApi } from '../lib/api.js'
 import {
   formatModelShortName,
@@ -107,8 +111,8 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
     if (modelId === undefined || modelId === '') return ['off']
     const concrete = models.find((model) => model.id === modelId)
     if (concrete !== undefined) return concrete.thinkingLevels ?? ['off']
-    if (modelId.startsWith('tier/')) {
-      const tier = hostModels?.modelTiers?.find((item) => `tier/${item.id}` === modelId)
+    if (parseModelTierRef(modelId) !== undefined) {
+      const tier = hostModels?.modelTiers?.find((item) => `${MODEL_TIER_PREFIX}/${item.id}` === modelId)
       if (tier !== undefined) return tier.thinkingLevels ?? ['off']
     }
     return ['off']

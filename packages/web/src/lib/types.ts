@@ -9,6 +9,7 @@ import type {
   ConversationEntry,
   ConversationLive,
   ConversationScope,
+  ConversationScopeTarget,
   ConversationSummary,
   CredentialSummary,
   HelmxLocale,
@@ -102,9 +103,9 @@ export interface ToastNotice extends Omit<NotificationEvent, 'conversationId'> {
   target?: ResolvedTarget
 }
 
-/** Whether the conversation matches the plugin-declared ConversationScope. */
+/** Whether the conversation or standby scope target matches the plugin-declared ConversationScope. */
 export function matchesUiScope(
-  conversation: ConversationSummary | undefined,
+  conversation: ConversationScopeTarget | undefined,
   scope: ConversationScope | undefined,
 ): boolean {
   if (!scope) return true

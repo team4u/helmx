@@ -12,7 +12,7 @@
  * honoring the .ts Fast Refresh rule.
  */
 import { useCallback, useEffect, useState } from 'react'
-import type { ComposerCompleterSpec, ConversationSummary } from '@helmx/protocol/browser'
+import type { ComposerCompleterSpec, ConversationScopeTarget, ConversationSummary } from '@helmx/protocol/browser'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { replaceSlashToken } from '../lib/commands-model.js'
@@ -62,6 +62,8 @@ export interface UseComposerPopoversInput {
   /** A real conversation (or an anchored standby conversation); undefined for
    * the pure draft state. */
   conversation: ConversationSummary | undefined
+  /** Prospective scope target used when `conversation` is absent (standby draft). */
+  scopeTarget?: ConversationScopeTarget
   /** Standby draft profile id (for action completion sources supporting
    * profileId when no conversation exists). */
   profileId?: string
@@ -97,6 +99,7 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     setDraftState,
     completers,
     conversation,
+    scopeTarget,
     profileId,
     resetKey,
     disabled = false,
@@ -187,6 +190,7 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     token: completionToken,
     completers,
     conversation,
+    scopeTarget,
     profileId,
   })
   const slashOpen = popover !== null

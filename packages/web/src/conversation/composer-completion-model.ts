@@ -18,6 +18,7 @@ import type {
   ActionManifest,
   ComposerCompleterSpec,
   ComposerCompletionItem,
+  ConversationScopeTarget,
   ConversationSummary,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -103,15 +104,17 @@ export function replaceTriggerToken(
   return { next, nextCaret: start + insertText.length }
 }
 
-/** Completion sources available in the current conversation for a trigger:
+/** Completion sources available in the current conversation (or standby scope target) for a trigger:
  * trigger + scope hits, stable order by descending priority. */
 export function completersForTrigger(
   completers: ReadonlyArray<QualifiedUiSpec<ComposerCompleterSpec>> | undefined,
   trigger: CompletionTrigger,
   conversation: ConversationSummary | undefined,
+  scopeTarget?: ConversationScopeTarget,
 ): Array<QualifiedUiSpec<ComposerCompleterSpec>> {
+  const effectiveTarget = conversation ?? scopeTarget
   return (completers ?? [])
-    .filter((c) => c.spec.trigger === trigger && matchesUiScope(conversation, c.spec.scope))
+    .filter((c) => c.spec.trigger === trigger && matchesUiScope(effectiveTarget, c.spec.scope))
     .sort((a, b) => (b.spec.priority ?? 0) - (a.spec.priority ?? 0))
 }
 

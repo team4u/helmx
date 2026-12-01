@@ -95,8 +95,8 @@ export const composerMessages = {
   'composer.standby.firstMessageAria': { en: 'Type the first message to {name}', 'zh-CN': '向 {name} 输入首条消息' },
   'composer.standby.placeholderMobile': { en: 'Type a message to start a new topic…', 'zh-CN': '输入消息开始新话题…' },
   'composer.standby.placeholder': {
-    en: 'Type a message to start a new topic; / commands and skills · @ mentions, ⌘V to paste attachments',
-    'zh-CN': '输入消息开始新话题；/ 命令与技能 · @ 点名，⌘V 粘贴附件',
+    en: 'Type a message to start a new topic; / for commands and skills, ⌘V to paste attachments',
+    'zh-CN': '输入消息开始新话题；/ 命令与技能，⌘V 粘贴附件',
   },
   'composer.standby.chooseAttachments': { en: 'Choose attachments (uploaded on send)', 'zh-CN': '选择附件（发送时才上传）' },
   'composer.standby.sendTitle': { en: 'Send (Enter); the conversation is created on first send', 'zh-CN': '发送 (Enter)；会话将在首次发送时创建' },

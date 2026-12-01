@@ -22,7 +22,10 @@ import {
   UI_SURFACES,
   WORKBENCH_PANEL_BADGE_FIELDS,
   isPlainObject,
+  isReservedPluginCommandShortcut,
   parseNonEmptyLocalizedText,
+  parsePluginCommandShortcut,
+  pluginShortcutConflictKey,
   type PluginUiContribution,
   type UiSurfaceMethodName,
   type UiSurfaceName,
@@ -161,6 +164,37 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
     }
     return { message: `plugin ${pluginId} ui.command actionPluginId must be a non-empty plugin ID`, details: { pluginId, id } };
   });
+  const shortcut = spec['shortcut'] as string | undefined;
+  if (shortcut !== undefined) {
+    const parsedShortcut = parsePluginCommandShortcut(shortcut);
+    if (parsedShortcut === null) {
+      throw new HelmxError(
+        'invalid_ui_spec',
+        `plugin ${pluginId} ui.command shortcut "${shortcut}" must be a valid single chord (<Mod|Ctrl>[+Alt][+Shift]+<A-Z|0-9|punctuation>)`,
+        400,
+        { pluginId, id, shortcut },
+      );
+    }
+    if (isReservedPluginCommandShortcut(parsedShortcut)) {
+      throw new HelmxError(
+        'invalid_ui_spec',
+        `plugin ${pluginId} ui.command shortcut "${shortcut}" conflicts with a host reserved shortcut`,
+        400,
+        { pluginId, id, shortcut },
+      );
+    }
+    const candidateKey = pluginShortcutConflictKey(parsedShortcut);
+    for (const u of ctx.siblings) {
+      if (u.surface !== 'commandPalette') continue;
+      const existing = (u.spec as { shortcut?: unknown }).shortcut;
+      if (typeof existing === 'string' && pluginShortcutConflictKey(existing) === candidateKey) {
+        throw new HelmxError('duplicate_command_shortcut', `plugin ${pluginId} duplicate declaration shortcut ${shortcut}`, 409, {
+          pluginId,
+          shortcut,
+        });
+      }
+    }
+  }
   const slash = spec['slash'] as string | undefined;
   if (slash !== undefined) {
     if (RESERVED_COMMAND_SLASH.has(slash) || slash.startsWith('skill:')) {

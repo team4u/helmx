@@ -167,15 +167,16 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
 
     // ---- PluginClientRenderPort: sub-slots ----
     slots: {
-      collectItems: (qualifiedName, conversationId) => {
+      collectItems: (qualifiedName, conversationId, scopeTarget) => {
         const conversation =
           conversationId !== undefined
             ? (store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId))
             : undefined
+        const effectiveScopeTarget = conversation ?? scopeTarget
         return collectSlotItems(
           store.getGroupedUi().pluginSlots,
           qualifiedName,
-          (scope) => matchesUiScope(conversation, scope),
+          (scope) => matchesUiScope(effectiveScopeTarget, scope),
         ).map((item): PluginSlotPortItem => ({ pluginId: item.pluginId, contributionId: item.spec.id, spec: item.spec }))
       },
       renderItem: (item, options) =>

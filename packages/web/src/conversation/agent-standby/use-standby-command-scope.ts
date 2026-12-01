@@ -14,6 +14,7 @@ import { resolveStandbyEffectiveModel, type StandbyDraftState } from '../standby
 
 export interface StandbyCommandScope {
   readonly anchoredConversation: ConversationSummary | undefined
+  readonly standbyScopeTarget: ConversationScopeTarget | undefined
   readonly slashPluginCommands: ReadonlyArray<QualifiedCommand>
 }
 
@@ -55,5 +56,5 @@ export function useStandbyCommandScope(input: {
       }),
     [groupedUi.commands, anchoredConversation, standbyScopeTarget, commandRegistry, commandRegistryVersion],
   )
-  return { anchoredConversation, slashPluginCommands }
+  return { anchoredConversation, standbyScopeTarget, slashPluginCommands }
 }

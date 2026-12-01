@@ -122,7 +122,16 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
     host.appendChild(shell)
     assert.equal(isSwipeExcludedTarget(para.firstChild, shell, () => ({ overflowX: 'visible', touchAction: 'auto' })), false)
 
-    // 代码块 / 表格 / 输入框 / tablist / data-swipe-ignore / composer-pills / mermaid-body 均豁免
+    // 代码块 / 表格 / 输入框 / tablist / data-swipe-ignore / composer-pills 均豁免
+    const bareMermaid = document.createElement('div')
+    bareMermaid.className = 'mermaid-body selectable'
+    shell.appendChild(bareMermaid)
+    assert.equal(
+      isSwipeExcludedTarget(bareMermaid, shell, () => ({ overflowX: 'visible', touchAction: 'auto' })),
+      false,
+      'bare class .mermaid-body must not be hardcoded in host swipe exclusions (plugin sets data-swipe-ignore)',
+    )
+    bareMermaid.remove()
     for (const tag of ['pre', 'table', 'input', 'textarea', 'select', 'canvas']) {
       const el = document.createElement(tag)
       const child = document.createElement('span')

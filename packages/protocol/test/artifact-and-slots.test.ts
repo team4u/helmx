@@ -11,6 +11,7 @@ import {
   COMPOSER_TOOLBAR_SLOT,
   HOST_SLOT_CATALOG,
   HOST_SLOT_TARGETS,
+  MODEL_PROVIDER_DETAIL_SECTION_SLOT,
   NODE_DETAIL_SECTION_SLOT,
   OVERVIEW_CARD_META_SLOT,
   PROFILE_DETAIL_SECTION_SLOT,
@@ -31,9 +32,14 @@ test('OVERVIEW_CARD_META_SLOT is exported and follows the builtin:overview/* nam
   assert.equal(OVERVIEW_CARD_META_SLOT, 'builtin:overview/card-meta')
 })
 
-test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 7 real host slots', { timeout: 60_000 }, () => {
+test('MODEL_PROVIDER_DETAIL_SECTION_SLOT is exported and follows the builtin:model/* namespace', { timeout: 60_000 }, () => {
+  assert.equal(MODEL_PROVIDER_DETAIL_SECTION_SLOT, 'builtin:model/provider-detail-section')
+})
+
+test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 8 real host slots', { timeout: 60_000 }, () => {
   assert.deepEqual(HOST_SLOT_TARGETS, [
     PROFILE_DETAIL_SECTION_SLOT,
+    MODEL_PROVIDER_DETAIL_SECTION_SLOT,
     NODE_DETAIL_SECTION_SLOT,
     COMPOSER_STATUS_SLOT,
     COMPOSER_TOOLBAR_SLOT,
@@ -41,7 +47,7 @@ test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 7 real host
     COMPOSER_DOCK_SLOT,
     OVERVIEW_CARD_META_SLOT,
   ])
-  assert.equal(HOST_SLOT_CATALOG.length, 7)
+  assert.equal(HOST_SLOT_CATALOG.length, 8)
   assert.equal(Object.isFrozen(HOST_SLOT_CATALOG), true)
   const seen = new Set<string>()
   for (const entry of HOST_SLOT_CATALOG) {

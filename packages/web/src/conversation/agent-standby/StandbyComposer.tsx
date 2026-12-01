@@ -12,14 +12,16 @@ import {
   type ComposerMenuSlotProps,
   type ComposerStatusSlotProps,
   type ComposerToolbarSlotProps,
+  type ConversationScopeTarget,
   type ConversationSummary,
   type Profile,
 } from '@helmx/protocol/browser'
 import { HelmxIcon, IconButton } from '@helmx/ui'
-import { PluginSlot } from '@helmx/plugin-client'
+import { PluginSlot, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
-import type { QualifiedCommand } from '../../lib/commands-model.js'
+import { findComposerShortcutCommand, type QualifiedCommand } from '../../lib/commands-model.js'
+import { useGroupedUi } from '../../lib/store-context.js'
 import { isImeComposing } from '../../lib/ime.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
@@ -48,9 +50,12 @@ interface StandbyComposerProps {
   envError: string | null
   anchored: boolean
   anchoredConversation: ConversationSummary | undefined
+  standbyScopeTarget?: ConversationScopeTarget
+  commandRegistry?: ComposerCommandRegistry
   runningCommand: QualifiedCommand | null
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
   onRunPluginCommand: (cmd: QualifiedCommand) => void
+  onRunPluginCommandDirect?: (cmd: QualifiedCommand) => void
   isSplit?: boolean
   textareaRef: RefObject<HTMLTextAreaElement | null>
   onSend: () => void
@@ -66,9 +71,12 @@ export function StandbyComposer({
   envError,
   anchored,
   anchoredConversation,
+  standbyScopeTarget,
+  commandRegistry,
   runningCommand,
   slashPluginCommands,
   onRunPluginCommand,
+  onRunPluginCommandDirect,
   isSplit,
   textareaRef,
   onSend,
@@ -76,7 +84,23 @@ export function StandbyComposer({
   onResetEnvToDefault,
 }: StandbyComposerProps) {
   const { locale, t } = useWebLocale()
+  const groupedUi = useGroupedUi()
   const isMobile = useIsMobile(680)
+  const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
+  const runCommandDirect = onRunPluginCommandDirect ?? onRunPluginCommand
+  const menuSlotPluginIds = useMemo(
+    () =>
+      new Set(
+        groupedUi.pluginSlots
+          .filter((entry) => entry.spec.target === COMPOSER_MENU_SLOT)
+          .map((entry) => entry.pluginId),
+      ),
+    [groupedUi.pluginSlots],
+  )
+  const plusMenuCommands = useMemo(
+    () => slashPluginCommands.filter((cmd) => !menuSlotPluginIds.has(cmd.pluginId)),
+    [slashPluginCommands, menuSlotPluginIds],
+  )
   const busy = draft.sending
   const inFlight = busy || runningCommand !== null
   const hasContent = draft.text.trim() !== '' || draft.localFiles.length > 0 || draft.uploaded.length > 0
@@ -108,6 +132,7 @@ export function StandbyComposer({
     readLiveDraft,
     setDraftState,
     conversation: anchoredConversation,
+    scopeTarget,
     profile,
     skillScope: standbyScope,
     slashPluginCommands,
@@ -149,7 +174,22 @@ export function StandbyComposer({
   return (
     <ComposerInputShell
       attachments={attachmentItems}
-      shortcuts={{ panel: isSplit ? 'split' : 'primary' }}
+      shortcuts={{
+        panel: isSplit ? 'split' : 'primary',
+        onRunShortcutCommand: (pluginId, commandId) => {
+          const cmd = findComposerShortcutCommand(
+            groupedUi.commands,
+            pluginId,
+            commandId,
+            anchoredConversation,
+            {
+              standbyTarget: scopeTarget,
+              hasLocalHandler: (p, id) => commandRegistry?.has(p, id) ?? false,
+            },
+          )
+          if (cmd !== undefined) runCommandDirect(cmd)
+        },
+      }}
       draft={buildComposerDraftGroup({
         textareaRef,
         ariaLabel: t('composer.standby.firstMessageAria', { name: profile.name || profile.id }),
@@ -170,6 +210,8 @@ export function StandbyComposer({
           <PluginSlot
             ownerPluginId="builtin:composer"
             name={COMPOSER_MENU_SLOT}
+            conversationId={anchoredConversation?.id}
+            scopeTarget={scopeTarget}
             slotProps={{
               effectiveModel,
               profileId: profile.id,
@@ -180,6 +222,9 @@ export function StandbyComposer({
             } satisfies ComposerMenuSlotProps}
           />
         ),
+        commands: plusMenuCommands,
+        commandsDisabled: inFlight,
+        onRunCommand: runCommandDirect,
       })}
       completions={buildComposerCompletionGroup(completions)}
       slots={{
@@ -210,6 +255,8 @@ export function StandbyComposer({
           <PluginSlot
             ownerPluginId="builtin:composer"
             name={COMPOSER_TOOLBAR_SLOT}
+            conversationId={anchoredConversation?.id}
+            scopeTarget={scopeTarget}
             className="composer-toolbar-slot"
             slotProps={{
               effectiveModel,
@@ -240,6 +287,8 @@ export function StandbyComposer({
           <PluginSlot
             ownerPluginId="builtin:composer"
             name={COMPOSER_STATUS_SLOT}
+            conversationId={anchoredConversation?.id}
+            scopeTarget={scopeTarget}
             className="composer-status-slot"
             slotProps={{ effectiveModel, profileId: profile.id } satisfies ComposerStatusSlotProps}
           />

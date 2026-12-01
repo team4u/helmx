@@ -285,3 +285,33 @@ test('createPluginClientHostPort：slots.collectItems 在 conversations 缺席�
   assert.equal(matched[0]!.contributionId, 'scoped')
   assert.equal(port.slots.collectItems('owner/detail-scope', 999).length, 0)
 })
+
+test('createPluginClientHostPort：slots.collectItems 在无 conversationId 时基于 standby scopeTarget 评估 scope', { timeout: 60_000 }, () => {
+  const store = makeTestStore({
+    uiContributions: [
+      slotContribution('p1', 'by-profile', 'builtin:composer/toolbar', {
+        scope: { profileIds: ['coder'], modelProviders: ['openai'] },
+      }),
+    ],
+  })
+  const port = createPluginClientHostPort(store)
+  assert.equal(
+    port.slots.collectItems('builtin:composer/toolbar', undefined, {
+      profileId: 'coder',
+      tags: [],
+      ownedBy: 'human',
+      model: 'openai/gpt-5',
+    }).length,
+    1,
+  )
+  assert.equal(
+    port.slots.collectItems('builtin:composer/toolbar', undefined, {
+      profileId: 'assistant',
+      tags: [],
+      ownedBy: 'human',
+      model: 'openai/gpt-5',
+    }).length,
+    0,
+  )
+  assert.equal(port.slots.collectItems('builtin:composer/toolbar', undefined).length, 0)
+})

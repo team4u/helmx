@@ -26,10 +26,12 @@ export interface StandbyPluginCommands {
   readonly runningCommand: QualifiedCommand | null
   /** In-flight sentinel read by the submit decision (ref, never a stale render snapshot). */
   readonly commandPendingRef: RefObject<boolean>
-  /** `token` strips the trigger before the caret; `clear` empties the draft (exact hit). */
-  readonly executeStandbyPluginCommand: (cmd: QualifiedCommand, mode: 'token' | 'clear') => void
-  /** Slash-menu entry (stable identity). */
+  /** `token` strips the trigger before the caret; `clear` empties the draft (exact hit); `none` preserves the draft. */
+  readonly executeStandbyPluginCommand: (cmd: QualifiedCommand, mode: 'token' | 'clear' | 'none') => void
+  /** Slash-menu entry (stable identity, strips trigger before caret). */
   readonly runPluginCommand: (cmd: QualifiedCommand) => void
+  /** Direct execution without mutating the draft (`+` menu & shortcuts). */
+  readonly runPluginCommandDirect: (cmd: QualifiedCommand) => void
 }
 
 export function useStandbyPluginCommands(input: {
@@ -64,7 +66,7 @@ export function useStandbyPluginCommands(input: {
     setRunningCommand(null)
   }, [draftKey])
 
-  const executeStandbyPluginCommand = useCallback((cmd: QualifiedCommand, mode: 'token' | 'clear'): void => {
+  const executeStandbyPluginCommand = useCallback((cmd: QualifiedCommand, mode: 'token' | 'clear' | 'none'): void => {
     const record = getStandbyDraft(draftKey)
     if (commandPendingRef.current || record.sending) return
     const gen = ++commandGenRef.current
@@ -75,6 +77,7 @@ export function useStandbyPluginCommands(input: {
     const resolved = mode === 'token' ? removeTokenBeforeCaret(beforeText, caret) : { next: '', nextCaret: 0 }
     const restoreDraftIfUntouched = (): void => {
       if (
+        mode !== 'none' &&
         mountedRef.current &&
         epoch === currentStandbyDraftEpoch() &&
         gen === commandGenRef.current &&
@@ -84,6 +87,7 @@ export function useStandbyPluginCommands(input: {
       }
     }
     const applyDraftUpdate = (): void => {
+      if (mode === 'none') return
       updateStandbyDraft(draftKey, { text: resolved.next })
       if (mode === 'token' && el !== null && el.isConnected) focusWithCaret(el, resolved.nextCaret)
     }
@@ -113,6 +117,17 @@ export function useStandbyPluginCommands(input: {
   const runPluginCommand = useStableCallback((cmd: QualifiedCommand): void => {
     executeStandbyPluginCommand(cmd, 'token')
   })
+  const runPluginCommandDirect = useStableCallback((cmd: QualifiedCommand): void => {
+    executeStandbyPluginCommand(cmd, 'none')
+  })
 
-  return { commandRegistry, commandRegistryVersion, runningCommand, commandPendingRef, executeStandbyPluginCommand, runPluginCommand }
+  return {
+    commandRegistry,
+    commandRegistryVersion,
+    runningCommand,
+    commandPendingRef,
+    executeStandbyPluginCommand,
+    runPluginCommand,
+    runPluginCommandDirect,
+  }
 }

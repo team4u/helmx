@@ -19,8 +19,14 @@ export function ShortcutsModal({ onClose, inline = false }: ShortcutsModalProps)
   const groupedUi = useGroupedUi()
 
   const sections = useMemo(
-    () => buildShortcutCatalog({ pluginCommands: groupedUi.commands, locale, t }),
-    [groupedUi.commands, locale, t],
+    () =>
+      buildShortcutCatalog({
+        pluginCommands: groupedUi.commands,
+        composerCompleters: groupedUi.composerCompleters,
+        locale,
+        t,
+      }),
+    [groupedUi.commands, groupedUi.composerCompleters, locale, t],
   )
 
   return (

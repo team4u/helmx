@@ -108,6 +108,7 @@ export interface ComposerShortcutScopeProps {
   panel?: 'primary' | 'split' | 'drawer'
   drawerConversationId?: number
   active?: boolean
+  onRunShortcutCommand?: (pluginId: string, commandId: string) => void
 }
 
 export interface ComposerInputShellProps {
@@ -118,6 +119,28 @@ export interface ComposerInputShellProps {
   completions: ComposerCompletionGroupProps
   slots: ComposerSlotsProps
   shortcuts?: ComposerShortcutScopeProps
+}
+
+function matchesShortcutScopeElement(
+  el: HTMLElement | null,
+  detail: Partial<HelmxShortcutDetail>,
+  shortcutPanel: 'primary' | 'split' | 'drawer',
+  shortcutDrawerConversationId: number | undefined,
+): boolean {
+  if (detail.drawerConversationId !== shortcutDrawerConversationId) return false
+  if (el === null || !el.isConnected) return false
+  if (!isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) {
+    return false
+  }
+  if (shortcutPanel === 'drawer') {
+    return detail.panel === 'drawer'
+  }
+  if (el.closest('.conversation-drawer') !== null && el.closest('[data-helmx-panel]') === null) {
+    return false
+  }
+  const ownerAttr = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
+  const resolvedPanel = ownerAttr === 'primary' || ownerAttr === 'split' ? ownerAttr : shortcutPanel
+  return detail.panel === resolvedPanel
 }
 
 function ComposerStatusRow({ children }: { children: React.ReactNode }): React.JSX.Element {
@@ -235,6 +258,8 @@ export function ComposerInputShell({
   const shortcutPanel = shortcuts?.panel ?? 'primary'
   const shortcutDrawerConversationId = shortcuts?.drawerConversationId
   const shortcutActive = shortcuts?.active ?? true
+  const onRunShortcutCommandRef = useRef(shortcuts?.onRunShortcutCommand)
+  onRunShortcutCommandRef.current = shortcuts?.onRunShortcutCommand
   const plusMenuDisabled = plusMenu.disabled ?? false
   const uploadDisabled = plusMenu.uploadDisabled ?? false
   const menuCommandsDisabled = plusMenu.commandsDisabled ?? false
@@ -244,23 +269,20 @@ export function ComposerInputShell({
     if (!shortcutActive || typeof window === 'undefined') return
     const onShortcut = (event: Event): void => {
       const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
-      if (detail === undefined || detail === null || detail.action !== 'toggle-plus-menu') return
-      if (detail.drawerConversationId !== shortcutDrawerConversationId) return
-      const triggerEl = plusTriggerRef.current
-      if (triggerEl === null || !triggerEl.isConnected) return
-      if (plusMenuDisabled || triggerEl.disabled) return
-      if (!isElementVisibleInDocument(triggerEl) || triggerEl.closest('[inert], [aria-hidden="true"]') !== null) {
-        return
-      }
-      if (shortcutPanel === 'drawer') {
-        if (detail.panel !== 'drawer') return
-      } else {
-        if (triggerEl.closest('.conversation-drawer') !== null && triggerEl.closest('[data-helmx-panel]') === null) {
+      if (detail === undefined || detail === null) return
+      if (detail.action === 'run-plugin-command') {
+        if (typeof detail.pluginId !== 'string' || typeof detail.commandId !== 'string') return
+        if (!matchesShortcutScopeElement(composerBoxRef.current, detail, shortcutPanel, shortcutDrawerConversationId)) {
           return
         }
-        const ownerAttr = triggerEl.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
-        const resolvedPanel = ownerAttr === 'primary' || ownerAttr === 'split' ? ownerAttr : shortcutPanel
-        if (detail.panel !== resolvedPanel) return
+        onRunShortcutCommandRef.current?.(detail.pluginId, detail.commandId)
+        return
+      }
+      if (detail.action !== 'toggle-plus-menu') return
+      const triggerEl = plusTriggerRef.current
+      if (plusMenuDisabled || triggerEl === null || triggerEl.disabled) return
+      if (!matchesShortcutScopeElement(triggerEl, detail, shortcutPanel, shortcutDrawerConversationId)) {
+        return
       }
 
       if (plusMenuOpenRef.current) {

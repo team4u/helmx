@@ -157,12 +157,12 @@ export function assertValidPluginRoutePath(path: string): void {
   }
 }
 
-const BUILTIN_WORKBENCH_TABS = new Set(['artifacts', 'files'])
+const BUILTIN_WORKBENCH_TABS = new Set(['artifacts'])
 
 /**
  * Resolves a plugin-facing workbench panel argument into the host workbench tab key:
  * - empty / undefined -> undefined (open drawer without forcing a tab switch);
- * - built-in host tabs (`'artifacts'`, `'files'`) or explicit `'plugin:...'` -> unchanged;
+ * - built-in host tab (`'artifacts'`) or explicit `'plugin:...'` -> unchanged;
  * - short local panel ID (e.g. `'tasks'`, `'groups'`) -> `plugin:${pluginId}/${panelId}`.
  */
 export function resolveWorkbenchPanelTabId(pluginId: string, panelId?: string): string | undefined {

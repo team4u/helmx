@@ -304,7 +304,9 @@ describe('helmx-store-shortcuts-e2e', () => {
       const beforeDot = seenShortcuts.length
       const evImeCtrlDot = dispatchWindowKey({ key: 'Process', code: 'Period', keyCode: 229, ctrlKey: true, isComposing: false }, overviewSearch)
       assert.equal(evImeCtrlDot.defaultPrevented, true)
-      assert.deepEqual(seenShortcuts.slice(beforeDot), [{ action: 'toggle-plan-mode', panel: 'primary' }])
+      assert.deepEqual(seenShortcuts.slice(beforeDot), [
+        { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:plan-like', commandId: 'toggle-mode' },
+      ])
     } finally {
       window.removeEventListener('helmx:shortcut', onShortcut)
     }

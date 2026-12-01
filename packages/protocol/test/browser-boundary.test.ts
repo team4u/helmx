@@ -8,7 +8,11 @@ import * as rootExports from '../src/index.js'
 import type { CoreOperationSpec } from '../src/index.js'
 import {
   KNOWN_PLUGIN_UI_SURFACES,
+  isReservedPluginCommandShortcut,
+  matchesPluginCommandShortcut,
+  parsePluginCommandShortcut,
   parsePluginUiContribution,
+  pluginShortcutConflictKey,
   type KnownPluginUiContribution,
   type PluginUiContribution,
 } from '../src/browser.js'
@@ -43,8 +47,14 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'COMPOSER_COMPLETER_DOC_KINDS',
     'parsePluginUiContribution',
     'RESERVED_SLASH_COMMANDS',
+    'RESERVED_PLUGIN_COMMAND_SHORTCUTS',
+    'parsePluginCommandShortcut',
+    'isReservedPluginCommandShortcut',
+    'pluginShortcutConflictKey',
+    'matchesPluginCommandShortcut',
     'PLUGIN_CLIENT_CSS_EXPORT',
     'PROFILE_DETAIL_SECTION_SLOT',
+    'MODEL_PROVIDER_DETAIL_SECTION_SLOT',
     'NODE_DETAIL_SECTION_SLOT',
     'COMPOSER_STATUS_SLOT',
     'COMPOSER_TOOLBAR_SLOT',
@@ -194,7 +204,7 @@ test('parsePluginUiContribution: covers every known surface and rejects invalid 
     assert.equal(parsePluginUiContribution(c.value), undefined, `${c.label} must return undefined`)
   }
 
-  // Command shortcut parsing: trims non-empty strings <= 32 chars, strips invalid/blank/overlong values
+  // Command shortcut parsing: validates & canonicalizes chord syntax, rejects reserved/invalid/blank/overlong values
   const clean = parsePluginUiContribution({
     pluginId: 'demo:plugin',
     surface: 'commandPalette',
@@ -211,16 +221,15 @@ test('parsePluginUiContribution: covers every known surface and rejects invalid 
   assert.ok(trimmed !== undefined && trimmed.surface === 'commandPalette')
   assert.equal(trimmed.spec.shortcut, 'Ctrl+.')
 
-  const maxBoundary = 'A'.repeat(32)
-  const boundaryParsed = parsePluginUiContribution({
+  const canonicalized = parsePluginUiContribution({
     pluginId: 'demo:plugin',
     surface: 'commandPalette',
-    spec: { id: 'c3', title: 'Toggle', shortcut: maxBoundary },
+    spec: { id: 'c3', title: 'Toggle', shortcut: 'mod+shift+p' },
   })
-  assert.ok(boundaryParsed !== undefined && boundaryParsed.surface === 'commandPalette')
-  assert.equal(boundaryParsed.spec.shortcut, maxBoundary)
+  assert.ok(canonicalized !== undefined && canonicalized.surface === 'commandPalette')
+  assert.equal(canonicalized.spec.shortcut, 'Mod+Shift+P')
 
-  for (const badShortcut of ['', '   ', 'A'.repeat(33), 42, null, undefined]) {
+  for (const badShortcut of ['', '   ', 'A'.repeat(32), 'Ctrl+K', 'Mod+K', 'Shift+A', 'A'.repeat(33), 42, null, undefined]) {
     const stripped = parsePluginUiContribution({
       pluginId: 'demo:plugin',
       surface: 'commandPalette',
@@ -407,4 +416,38 @@ test('core-ops/plugins & skills: declarative specs stay structurally valid and s
     assert.ok(op.action !== false)
     assert.deepEqual(op.action.scope, { conversationIds: [] })
   }
+})
+
+test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single-chord grammar, reserved list, and IME code matching', { timeout: 60_000 }, () => {
+  const dot = parsePluginCommandShortcut('Ctrl+.')
+  assert.deepEqual(dot, {
+    canonical: 'Ctrl+.',
+    primary: 'ctrl',
+    alt: false,
+    shift: false,
+    key: '.',
+    keyLower: '.',
+    code: 'Period',
+  })
+  assert.equal(parsePluginCommandShortcut('shift+alt+mod+p')?.canonical, 'Mod+Alt+Shift+P')
+  assert.equal(parsePluginCommandShortcut('Mod+0')?.code, 'Digit0')
+
+  for (const bad of ['', '   ', 'K', 'Shift+A', 'Alt+Shift+P', 'Mod+Ctrl+P', 'Mod+Mod+P', 'Mod+Shift+F1', 'Ctrl+K L']) {
+    assert.equal(parsePluginCommandShortcut(bad), null, `expected invalid shortcut "${bad}" to return null`)
+  }
+
+  for (const reserved of ['Mod+K', 'Ctrl+K', 'Mod+/', 'Mod+J', 'Mod+I', 'Mod+B', 'Mod+Shift+O', 'Ctrl+Shift+O', 'Ctrl+;', 'Ctrl+L', 'Mod+L', 'Ctrl+O']) {
+    assert.equal(isReservedPluginCommandShortcut(reserved), true, `expected ${reserved} to be reserved`)
+    assert.equal(matchesPluginCommandShortcut({ key: '.', code: 'Period', ctrlKey: true, metaKey: true }, reserved), false)
+  }
+  assert.equal(isReservedPluginCommandShortcut('Ctrl+.'), false)
+  assert.equal(pluginShortcutConflictKey('Mod+P'), pluginShortcutConflictKey('Ctrl+P'))
+
+  assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true }, 'Ctrl+.'), true)
+  assert.equal(matchesPluginCommandShortcut({ key: '。', code: 'Period', ctrlKey: true }, 'Ctrl+.'), true)
+  assert.equal(matchesPluginCommandShortcut({ key: 'Process', code: 'Period', ctrlKey: true, isComposing: false }, 'Ctrl+.'), true)
+  assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true, isComposing: true }, 'Ctrl+.'), false)
+  assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true, metaKey: true }, 'Ctrl+.'), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'p', metaKey: true, shiftKey: true }, 'Mod+Shift+P'), true)
+  assert.equal(matchesPluginCommandShortcut({ key: 'p', ctrlKey: true, shiftKey: true }, 'Mod+Shift+P'), true)
 })

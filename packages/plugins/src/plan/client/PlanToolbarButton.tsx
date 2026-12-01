@@ -1,17 +1,15 @@
 /**
  * Composer toolbar active-only Plan mode pill (`COMPOSER_TOOLBAR_SLOT`).
- * Renders zero visible chrome in normal/unarmed state while mounting a hidden
- * DOM anchor so host `Ctrl+.` panel shortcut (`toggle-plan-mode`) works at all
- * times. When active (planning / armed / awaiting), renders a compact pill with
- * quick exit affordance.
+ * Renders null in normal/unarmed state while registering its local toggle command
+ * via `useComposerCommand` so host command/shortcut dispatch works at all times.
+ * When active (planning / armed / awaiting), renders a compact pill with quick exit affordance.
  * Returns null on non-eligible conversations (subagents / `helmx`-owned) without subscribing.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useRef } from 'react'
 import type { ReactNode } from 'react'
 import type { ComposerToolbarSlotProps } from '@helmx/protocol/browser'
 import { HelmxIcon, StatusLight, resolveLocalizedText } from '@helmx/ui'
-import { useComposerCommand, usePanelShortcut, usePluginLocale } from '@helmx/plugin-client'
+import { useComposerCommand, usePluginLocale } from '@helmx/plugin-client'
 import { PLAN_COPY } from './copy.ts'
 import {
   isPlanEligibleConversation,
@@ -25,10 +23,6 @@ function PlanToolbarButtonConversation({ conversationId }: { conversationId: num
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
   const { effectiveView, docError, pending, toggle } = usePlanConversationToggle(conversationId)
-  const anchorRef = useRef<HTMLElement | null>(null)
-  const setAnchorRef = useCallback((el: HTMLElement | null): void => {
-    anchorRef.current = el
-  }, [])
 
   const handleToggle = (): void => {
     if (!pending) {
@@ -36,20 +30,11 @@ function PlanToolbarButtonConversation({ conversationId }: { conversationId: num
     }
   }
 
-  usePanelShortcut(anchorRef, 'toggle-plan-mode', handleToggle)
   useComposerCommand(PLAN_COMMAND_ID, handleToggle)
 
   const visual = resolvePlanVisualState(effectiveView)
   if (visual === 'normal') {
-    return (
-      <span
-        ref={setAnchorRef}
-        className="plan-shortcut-anchor"
-        data-plan-mode="normal"
-        data-plan-awaiting="false"
-        hidden
-      />
-    )
+    return null
   }
 
   const label = visual === 'awaiting' ? t(PLAN_COPY.toolbarAwaiting) : t(PLAN_COPY.toolbarPlanning)
@@ -61,7 +46,6 @@ function PlanToolbarButtonConversation({ conversationId }: { conversationId: num
 
   return (
     <button
-      ref={setAnchorRef}
       type="button"
       className={`helmx-toolbar-pill ${toneClass} plan-toolbar-btn ${stateClass}`}
       aria-pressed="true"
@@ -97,10 +81,6 @@ function PlanToolbarButtonStandby({
 }): ReactNode {
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const anchorRef = useRef<HTMLElement | null>(null)
-  const setAnchorRef = useCallback((el: HTMLElement | null): void => {
-    anchorRef.current = el
-  }, [])
   const armed = isStandbyPlanArmed(draftMeta)
 
   const handleToggle = (): void => {
@@ -109,19 +89,10 @@ function PlanToolbarButtonStandby({
     }
   }
 
-  usePanelShortcut(anchorRef, 'toggle-plan-mode', handleToggle)
   useComposerCommand(PLAN_COMMAND_ID, handleToggle)
 
   if (!armed) {
-    return (
-      <span
-        ref={setAnchorRef}
-        className="plan-shortcut-anchor"
-        data-plan-mode="normal"
-        data-plan-awaiting="false"
-        hidden
-      />
-    )
+    return null
   }
 
   const label = t(PLAN_COPY.toolbarPlanning)
@@ -129,7 +100,6 @@ function PlanToolbarButtonStandby({
 
   return (
     <button
-      ref={setAnchorRef}
       type="button"
       className="helmx-toolbar-pill helmx-toolbar-pill--accent plan-toolbar-btn plan-toolbar-btn--planning"
       aria-pressed="true"

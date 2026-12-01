@@ -475,7 +475,21 @@ describe("helmx-store-shortcuts", () => {
   })
 
   test('HelmxStoreProvider split-focus routing and global single-key shortcut dispatch (Ctrl+L/O, Mod+K/B/J)', { timeout: 60_000 }, async () => {
-    const store = await mountProvider('#/c/1')
+    const store = await mountProvider('#/c/1', {
+      ui: [
+        {
+          pluginId: 'ext:plan-like',
+          surface: 'commandPalette',
+          spec: {
+            id: 'toggle-mode',
+            title: 'Toggle Plan mode',
+            shortcut: 'Ctrl+.',
+            actionId: 'toggle',
+            scope: {},
+          },
+        },
+      ],
+    })
     assert.equal(store.focusedPanel, 'primary')
 
     // Open the split, test Pointer/Focus entering split, and closing the split auto-resets to primary
@@ -516,7 +530,7 @@ describe("helmx-store-shortcuts", () => {
       assert.deepEqual(fired, [
         { action: 'toggle-model-picker', panel: 'split' },
         { action: 'toggle-process-groups', panel: 'split' },
-        { action: 'toggle-plan-mode', panel: 'split' },
+        { action: 'run-plugin-command', panel: 'split', pluginId: 'ext:plan-like', commandId: 'toggle-mode' },
         { action: 'toggle-plus-menu', panel: 'split' },
       ])
 
@@ -803,7 +817,23 @@ describe("helmx-store-shortcuts", () => {
       makeConversation(1, { profileId: 'coder', nodeId: 'remote-1', cwd: '/remote/repo', updatedAt: 500 }),
       makeConversation(2, { profileId: 'assistant', nodeId: 'local', cwd: '', updatedAt: 100 }),
     ]
-    await mountProvider('#/overview', { conversations, profiles })
+    await mountProvider('#/overview', {
+      conversations,
+      profiles,
+      ui: [
+        {
+          pluginId: 'ext:plan-like',
+          surface: 'commandPalette',
+          spec: {
+            id: 'toggle-mode',
+            title: 'Toggle Plan mode',
+            shortcut: 'Ctrl+.',
+            actionId: 'toggle',
+            scope: {},
+          },
+        },
+      ],
+    })
 
     // 1) Mod+/ toggles ShortcutsModal open and closed (including from inside an input and via IME code:'Slash')
     const primaryInput = document.querySelector<HTMLInputElement>('[data-testid="primary-input"]')!
@@ -903,11 +933,19 @@ describe("helmx-store-shortcuts", () => {
         cwd: '/remote/repo',
       })
 
-      // 8) IME-safe Ctrl+. (Chinese period '。' with code: 'Period') dispatches toggle-plan-mode
+      // 8) IME-safe Ctrl+. (Chinese period '。' with code: 'Period') dispatches plugin command when declared
       const beforeDot = fired.length
       const evImeDot = dispatchWindowKey({ key: '。', code: 'Period', ctrlKey: true })
       assert.equal(evImeDot.defaultPrevented, true)
-      assert.deepEqual(fired.slice(beforeDot), [{ action: 'toggle-plan-mode', panel: 'primary' }])
+      assert.deepEqual(fired.slice(beforeDot), [
+        { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:plan-like', commandId: 'toggle-mode' },
+      ])
+
+      // 9) Unbound plugin chord is not swallowed by the host
+      const beforeUnbound = fired.length
+      const evUnbound = dispatchWindowKey({ key: 'm', ctrlKey: true, shiftKey: true })
+      assert.equal(evUnbound.defaultPrevented, false)
+      assert.equal(fired.length, beforeUnbound)
     } finally {
       window.removeEventListener('helmx:shortcut', onShortcut)
     }

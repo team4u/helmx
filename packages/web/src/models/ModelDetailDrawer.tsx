@@ -10,6 +10,8 @@ import {
   MonoId,
   Stack,
 } from '@helmx/ui'
+import { PluginSlot } from '@helmx/plugin-client'
+import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps } from '@helmx/protocol/browser'
 import { useOptionalModels, useOptionalStoreActions } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
@@ -521,6 +523,19 @@ export function ModelDetailDrawer({
                   : undefined,
               }}
             />
+
+            {!isNewCustom && provider && (
+              <PluginSlot
+                ownerPluginId="builtin:model"
+                name={MODEL_PROVIDER_DETAIL_SECTION_SLOT}
+                slotProps={{
+                  providerId: provider.id,
+                  ...(provider.pluginId ? { pluginId: provider.pluginId } : {}),
+                  isDynamic: provider.dynamic === true,
+                  isNew: false,
+                } satisfies ModelProviderDetailSlotProps}
+              />
+            )}
 
             {!isNewCustom && provider && (
               <ProviderModelChipsSection

@@ -3,7 +3,7 @@
  * orchestration hook used by both Composer and AgentStandbyPane.
  */
 import { useLayoutEffect, useMemo } from 'react'
-import type { ConversationSummary, HelmxLocale, Profile } from '@helmx/protocol/browser'
+import type { ConversationScopeTarget, ConversationSummary, HelmxLocale, Profile } from '@helmx/protocol/browser'
 import { buildSlashMenuItems, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, usePlugins, useSkills } from '../lib/store-context.js'
@@ -25,6 +25,7 @@ export interface UseComposerCompletionsInput {
   readLiveDraft: () => string
   setDraftState: (next: string) => void
   conversation: ConversationSummary | undefined
+  scopeTarget?: ConversationScopeTarget
   profile: Profile | undefined
   skillScope: SkillScope | undefined
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
@@ -45,6 +46,7 @@ export function useComposerCompletions({
   readLiveDraft,
   setDraftState,
   conversation,
+  scopeTarget,
   profile,
   skillScope,
   slashPluginCommands,
@@ -70,6 +72,7 @@ export function useComposerCompletions({
     setDraftState,
     completers: groupedUi.composerCompleters,
     conversation,
+    scopeTarget,
     profileId: profile?.id,
     resetKey,
     disabled,

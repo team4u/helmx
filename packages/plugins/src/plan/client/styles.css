@@ -1,9 +1,6 @@
 /* builtin:plan plugin-specific styles (.plan-* prefix; primitives & tokens inherited from host). */
 
 /* ---- Composer toolbar active-only compact Plan pill (geometry from .helmx-toolbar-pill) ---- */
-.plan-shortcut-anchor {
-  display: none;
-}
 
 .plan-toolbar-btn-label {
   overflow: hidden;

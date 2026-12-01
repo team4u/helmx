@@ -7,6 +7,7 @@
 import {
   resolveLocalizedText,
   type CommandSpec,
+  type ComposerCompleterSpec,
   type ConversationSummary,
   type HelmxLocale,
   type PluginSummary,
@@ -33,7 +34,7 @@ export type HelmxShortcutAction =
   | 'toggle-model-picker'
   | 'toggle-profile-picker'
   | 'toggle-process-groups'
-  | 'toggle-plan-mode'
+  | 'run-plugin-command'
   | 'toggle-plus-menu'
   | 'focus-composer'
   | 'open-shortcuts'
@@ -42,6 +43,8 @@ export interface HelmxShortcutDetail {
   action: HelmxShortcutAction
   panel: FocusedPanel | 'drawer'
   drawerConversationId?: number
+  pluginId?: string
+  commandId?: string
 }
 
 export interface ShortcutKeyEventShape {
@@ -77,6 +80,7 @@ export interface ShortcutCatalogSection {
 
 export interface BuildShortcutCatalogInput {
   pluginCommands: ReadonlyArray<QualifiedUiSpec<CommandSpec>>
+  composerCompleters?: ReadonlyArray<QualifiedUiSpec<ComposerCompleterSpec>>
   locale: HelmxLocale
   t?: WebMessageTranslator
 }
@@ -255,15 +259,6 @@ export function isSlashShortcutKey(
   return event.key === '/' || event.code === 'Slash'
 }
 
-/** IME-safe matcher for '.' (supports Chinese IME producing '。' or 'Process' with physical code 'Period'). */
-export function isPeriodShortcutKey(
-  event: ShortcutKeyEventShape,
-  options?: SymbolShortcutMatchOptions,
-): boolean {
-  if (isImeComposing(event, options?.blockProcessKeyCode ?? false)) return false
-  return event.key === '.' || event.code === 'Period'
-}
-
 /** IME-safe matcher for ';' (supports Chinese IME producing '；' or 'Process' with physical code 'Semicolon'). */
 export function isSemicolonShortcutKey(
   event: ShortcutKeyEventShape,
@@ -406,6 +401,8 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
     })
   }
 
+  const hasMentionCompleter = (input.composerCompleters ?? []).some((c) => c.spec.trigger === '@')
+
   const composerItems: ShortcutCatalogItem[] = [
     {
       id: 'composer:send-or-steer',
@@ -432,11 +429,15 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
       keys: '/',
       label: t('modals.shortcuts.item.slashCommands'),
     },
-    {
-      id: 'composer:mentions',
-      keys: '@',
-      label: t('modals.shortcuts.item.mentions'),
-    },
+    ...(hasMentionCompleter
+      ? [
+          {
+            id: 'composer:mentions',
+            keys: '@',
+            label: t('modals.shortcuts.item.mentions'),
+          },
+        ]
+      : []),
     {
       id: 'composer:dismiss-or-cancel',
       keys: 'Esc',

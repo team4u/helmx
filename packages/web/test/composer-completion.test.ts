@@ -99,6 +99,28 @@ test('completersForTrigger: trigger + scope filtering with stable priority desc'
   assert.deepEqual(at.map((c) => c.pluginId), ['p3', 'p5', 'p1'], 'stable priority desc; scope misses removed')
   assert.deepEqual(completersForTrigger(grouped.composerCompleters, '#', conv).map((c) => c.pluginId), ['p2'])
   assert.deepEqual(completersForTrigger(grouped.composerCompleters, ':', conv), [], 'unregistered sources stay inactive')
+
+  const standbyGrouped = groupUiContributions([
+    mk('p-coder', { scope: { profileIds: ['coder'] } }),
+    mk('p-any', {}),
+  ])
+  assert.deepEqual(
+    completersForTrigger(standbyGrouped.composerCompleters, '@', undefined, {
+      profileId: 'coder',
+      tags: [],
+      ownedBy: 'human',
+    }).map((c) => c.pluginId),
+    ['p-coder', 'p-any'],
+    'standby scopeTarget matches scoped completers when conversation is undefined',
+  )
+  assert.deepEqual(
+    completersForTrigger(standbyGrouped.composerCompleters, '@', undefined, {
+      profileId: 'assistant',
+      tags: [],
+      ownedBy: 'human',
+    }).map((c) => c.pluginId),
+    ['p-any'],
+  )
 })
 
 test('extract/parse: per-item boundary validation; invalid items dropped with diagnostics', { timeout: 60_000 }, () => {

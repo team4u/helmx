@@ -1,7 +1,15 @@
 /**
  * builtin:magpie: the Magpie gateway integration plugin (model catalog / quotas).
  */
-import { COMPOSER_STATUS_SLOT, HelmxError, type HelmxPluginContext, type JsonSchema, type PluginDefinition, type TurnSettledPayload } from '@helmx/protocol'
+import {
+  COMPOSER_STATUS_SLOT,
+  HelmxError,
+  MODEL_PROVIDER_DETAIL_SECTION_SLOT,
+  type HelmxPluginContext,
+  type JsonSchema,
+  type PluginDefinition,
+  type TurnSettledPayload,
+} from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { errorMessageOf } from './shared-helpers.js'
 import { servedByRoot, toPiModels, type PiMagpieModel } from './magpie/catalog.js'
@@ -561,6 +569,12 @@ function registerMagpieActionsAndUi(ctx: HelmxPluginContext, runtime: MagpieRunt
     target: COMPOSER_STATUS_SLOT,
     order: 20,
     client: { module: 'composer-quota.tsx', export: 'MagpieComposerQuotaStatus' },
+  })
+  ctx.ui.slot({
+    id: 'magpie-provider-detail',
+    target: MODEL_PROVIDER_DETAIL_SECTION_SLOT,
+    order: 20,
+    client: { module: 'settings.tsx', export: 'MagpieProviderDetailSection' },
   })
   ctx.ui.settingsPanel({
     id: 'magpie-panel',

@@ -14,6 +14,8 @@ const { renderToStaticMarkup } = await import('react-dom/server')
 const { ModelDetailDrawer } = await import('../src/models/ModelDetailDrawer.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
+const { MODEL_PROVIDER_DETAIL_SECTION_SLOT } = await import('@helmx/protocol')
 import type { ProviderItem, ProviderModelItem } from '../src/models/model-center-model.js'
 import type { ModelDetailDrawerProps as DrawerProps } from '../src/models/ModelDetailDrawer.js'
 
@@ -934,4 +936,60 @@ test('ModelDetailDrawer: SSE refresh with same provider.id preserves unsaved for
     })
     container.remove()
   }
+})
+
+test('MODEL_PROVIDER_DETAIL_SECTION_SLOT: mounts only for existing providers and forwards ModelProviderDetailSlotProps', { timeout: 60_000 }, () => {
+  seedPluginClientModule('builtin:magpie', 'settings.tsx', {
+    MagpieProviderDetailSection: (props: Record<string, unknown>) =>
+      e('section', {
+        'data-probe': 'MagpieProviderDetailSection',
+        'data-props': JSON.stringify(props),
+      }, `provider=${String(props['providerId'] ?? '')}`),
+  })
+  const store = makeTestStore({
+    uiContributions: [
+      {
+        pluginId: 'builtin:magpie',
+        surface: 'plugin.slot',
+        spec: {
+          id: 'magpie-provider-detail',
+          target: MODEL_PROVIDER_DETAIL_SECTION_SLOT,
+          client: { module: 'settings.tsx', export: 'MagpieProviderDetailSection' },
+        },
+      },
+    ],
+  })
+
+  const renderWithStore = (props: Partial<DrawerProps> & { provider: ProviderItem | null }) =>
+    renderToStaticMarkup(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(ModelDetailDrawer, { open: true, inline: true, onClose: () => {}, ...props }),
+      ),
+    )
+
+  const magpieHtml = renderWithStore({
+    provider: {
+      id: 'magpie',
+      name: 'Magpie',
+      type: 'custom',
+      configured: true,
+      dynamic: true,
+      pluginId: 'builtin:magpie',
+      modelsCount: 2,
+      models: [],
+    },
+  })
+  assert.match(magpieHtml, /data-probe="MagpieProviderDetailSection"/)
+  assert.match(magpieHtml, /&quot;providerId&quot;:&quot;magpie&quot;/)
+  assert.match(magpieHtml, /&quot;pluginId&quot;:&quot;builtin:magpie&quot;/)
+  assert.match(magpieHtml, /&quot;isDynamic&quot;:true/)
+  assert.match(magpieHtml, /&quot;isNew&quot;:false/)
+
+  const newCustomHtml = renderWithStore({ provider: null, isNewCustom: true })
+  assert.doesNotMatch(newCustomHtml, /data-probe="MagpieProviderDetailSection"/, 'new custom provider must not mount slot')
+
+  const emptyHtml = renderWithStore({ provider: null })
+  assert.doesNotMatch(emptyHtml, /data-probe="MagpieProviderDetailSection"/, 'empty selection must not mount slot')
 })

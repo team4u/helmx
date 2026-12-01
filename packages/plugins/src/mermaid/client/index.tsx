@@ -124,7 +124,7 @@ export function MermaidCodeBlock({ code }: MarkdownCodeBlockProps): ReactNode {
           <CopyButton text={code} label={t(C.copySource)} />
         </span>
       </div>
-      <div className="mermaid-body selectable">
+      <div className="mermaid-body selectable" data-swipe-ignore="">
         {svg !== null ? (
           <div className="mermaid-svg-host" dangerouslySetInnerHTML={{ __html: svg }} />
         ) : error !== null ? (

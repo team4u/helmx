@@ -25,6 +25,7 @@ import {
   assertPrebuiltClientManifest,
   clientNpmRootsOf,
   parseNonEmptyLocalizedText,
+  pluginShortcutConflictKey,
   prebuiltChunkFileName,
   type PluginBuildProvider,
   type PluginClientBundle,
@@ -510,6 +511,7 @@ export class UiRegistry {
   /**
    * Final cross-plugin uniqueness check across all enabled plugins (including `pending`):
    * - `commandPalette` `slash` must be unique (`/completion` triggers must map unambiguously).
+   * - `commandPalette` `shortcut` must be unique across active plugins (normalizing `Mod`/`Ctrl`).
    *
    * Called by `PluginHost` at the synchronous enable commit point (`enabled = true`): checks during `define`
    * only inspect the plugin itself (so default-disabled probes with `enabled: false` do not reserve global
@@ -519,12 +521,14 @@ export class UiRegistry {
    */
   assertCrossPluginUnique(pluginId: string, activePluginIds: Iterable<string>): void {
     const slashOwners = new Map<string, string>();
+    const shortcutOwners = new Map<string, string>();
     const sweep = (ownerPluginId: string): void => {
       const list = this.ui.get(ownerPluginId);
       if (!list) return;
       for (const u of list) {
-        const spec = u.spec as { slash?: unknown };
-        if (u.surface === 'commandPalette' && typeof spec.slash === 'string') {
+        if (u.surface !== 'commandPalette') continue;
+        const spec = u.spec as { slash?: unknown; shortcut?: unknown };
+        if (typeof spec.slash === 'string') {
           const prev = slashOwners.get(spec.slash);
           if (prev !== undefined) {
             throw new HelmxError(
@@ -535,6 +539,21 @@ export class UiRegistry {
             );
           }
           slashOwners.set(spec.slash, ownerPluginId);
+        }
+        if (typeof spec.shortcut === 'string') {
+          const conflictKey = pluginShortcutConflictKey(spec.shortcut);
+          if (conflictKey !== null) {
+            const prev = shortcutOwners.get(conflictKey);
+            if (prev !== undefined) {
+              throw new HelmxError(
+                'duplicate_command_shortcut',
+                `plugin ${ownerPluginId} declaration command shortcut ${spec.shortcut} already by plugin ${prev} occupy`,
+                409,
+                { pluginId: ownerPluginId, shortcut: spec.shortcut, ownerPluginId: prev },
+              );
+            }
+            shortcutOwners.set(conflictKey, ownerPluginId);
+          }
         }
       }
     };

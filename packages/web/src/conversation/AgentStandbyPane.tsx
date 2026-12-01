@@ -85,7 +85,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit, onCloseSplit
   })
 
   const commands = useStandbyPluginCommands({ draftKey, textareaRef, invokePluginAction, pushNotice, locale, t })
-  const { anchoredConversation, slashPluginCommands } = useStandbyCommandScope({
+  const { anchoredConversation, standbyScopeTarget, slashPluginCommands } = useStandbyCommandScope({
     draft,
     profile,
     humanSelectable,
@@ -196,9 +196,12 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit, onCloseSplit
             envError={envError}
             anchored={draft.conversationId !== undefined}
             anchoredConversation={anchoredConversation}
+            standbyScopeTarget={standbyScopeTarget}
+            commandRegistry={commands.commandRegistry}
             runningCommand={commands.runningCommand}
             slashPluginCommands={slashPluginCommands}
             onRunPluginCommand={commands.runPluginCommand}
+            onRunPluginCommandDirect={commands.runPluginCommandDirect}
             isSplit={isSplit}
             textareaRef={textareaRef}
             onSend={submitDraft}

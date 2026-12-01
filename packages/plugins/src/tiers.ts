@@ -548,7 +548,7 @@ export function createTiersPlugin(): PluginDefinition {
         label,
         icon: 'layers',
         target: `screen:${TIERS_PLUGIN_ID}/${TIERS_SCREEN_ID}`,
-        order: 16,
+        order: 18,
       })
       ctx.ui.screen({
         id: TIERS_SCREEN_ID,

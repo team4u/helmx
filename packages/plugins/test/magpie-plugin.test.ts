@@ -27,7 +27,14 @@ import { fileURLToPath } from 'node:url'
 
 import { createModels } from '@earendil-works/pi-ai/models'
 import type { Provider } from '@earendil-works/pi-ai'
-import { COMPOSER_STATUS_SLOT, HelmxError, redactJsonValue, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol'
+import {
+  COMPOSER_STATUS_SLOT,
+  HelmxError,
+  MODEL_PROVIDER_DETAIL_SECTION_SLOT,
+  redactJsonValue,
+  resolveLocalizedText,
+  type ConversationSummary,
+} from '@helmx/protocol'
 import { quotaRows } from '../src/magpie/quota.js'
 import { MAGPIE_COL_PROVIDER } from '../src/magpie/client/copy.js'
 import {
@@ -441,9 +448,12 @@ test('magpie6: 启用经 providers 端口挂载并拉取目录；停用后注销
     assert.deepEqual(actions, ['quota', 'refresh', 'status'])
     const uiItems = env.host.listUi().filter((u) => u.pluginId === MAGPIE)
     const surfaces = uiItems.map((u) => u.surface).sort()
-    assert.deepEqual(surfaces, ['commandPalette', 'plugin.slot', 'settings.panel'])
-    const statusSlot = uiItems.find((u) => u.surface === 'plugin.slot')
-    assert.equal((statusSlot?.spec as { target?: string })?.target, COMPOSER_STATUS_SLOT)
+    assert.deepEqual(surfaces, ['commandPalette', 'plugin.slot', 'plugin.slot', 'settings.panel'])
+    const slotTargets = uiItems
+      .filter((u) => u.surface === 'plugin.slot')
+      .map((u) => (u.spec as { target?: string })?.target)
+      .sort()
+    assert.deepEqual(slotTargets, [COMPOSER_STATUS_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT].sort())
 
     await waitFor(() => statusDoc(env).reachable === true)
     const doc = statusDoc(env)

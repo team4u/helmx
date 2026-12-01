@@ -153,7 +153,7 @@ export function hasActiveTextSelection(win: Pick<Window, 'getSelection'> | null 
 }
 
 const EXCLUDED_TAG_NAMES = new Set(['PRE', 'TABLE', 'INPUT', 'TEXTAREA', 'SELECT', 'CANVAS'])
-const EXCLUDED_CLASSES = ['composer-pills', 'mermaid-body', 'helmx-table-wrap']
+const EXCLUDED_CLASSES = ['composer-pills', 'helmx-table-wrap']
 
 export interface SwipeComputedStyleLike {
   overflowX: string

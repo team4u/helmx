@@ -4,6 +4,7 @@
  */
 import './styles.css'
 import type { ReactNode } from 'react'
+import type { ModelProviderDetailSlotProps } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
@@ -221,4 +222,12 @@ export function MagpieSettingsPanel(): ReactNode {
       ) : null}
     </Stack>
   )
+}
+
+/** Provider detail drawer extension section for builtin:magpie (mounted on ModelDetailDrawer for the magpie provider). */
+export function MagpieProviderDetailSection(props: ModelProviderDetailSlotProps): ReactNode {
+  if (props.isNew || (props.providerId !== 'magpie' && props.pluginId !== 'builtin:magpie')) {
+    return null
+  }
+  return <MagpieSettingsPanel />
 }

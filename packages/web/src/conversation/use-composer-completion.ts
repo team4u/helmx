@@ -13,7 +13,12 @@
  * .ts Fast Refresh rule.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { ComposerCompleterSpec, ComposerCompletionItem, ConversationSummary } from '@helmx/protocol/browser'
+import type {
+  ComposerCompleterSpec,
+  ComposerCompletionItem,
+  ConversationScopeTarget,
+  ConversationSummary,
+} from '@helmx/protocol/browser'
 import {
   useCatalogActions,
   useLoadErrorsSubset,
@@ -87,13 +92,15 @@ export interface UseComposerCompletionSourcesInput {
   token: CompletionToken | null
   completers: ReadonlyArray<QualifiedUiSpec<ComposerCompleterSpec>>
   conversation?: ConversationSummary
+  /** Prospective scope target used when `conversation` is absent (standby draft). */
+  scopeTarget?: ConversationScopeTarget
   /** Used by profileId-capable action sources when no conversation exists
    * (standby draft state). */
   profileId?: string
 }
 
 export function useComposerCompletionSources(input: UseComposerCompletionSourcesInput): CompletionSourceSnapshot {
-  const { token, completers, conversation, profileId } = input
+  const { token, completers, conversation, scopeTarget, profileId } = input
   const conversationId = conversation?.id
   const contextKey = `${conversationId ?? ''}:${profileId ?? ''}`
   const {
@@ -112,8 +119,8 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   // ---- Active sources (trigger + scope filter, stable priority desc); a
   // constant empty array while inactive ----
   const sources = useMemo(
-    () => (active && trigger !== null ? completersForTrigger(completers, trigger, conversation) : []),
-    [active, trigger, completers, conversation],
+    () => (active && trigger !== null ? completersForTrigger(completers, trigger, conversation, scopeTarget) : []),
+    [active, trigger, completers, conversation, scopeTarget],
   )
   const hasSources = sources.length > 0
   const sourceKey = useMemo(
