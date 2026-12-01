@@ -72,13 +72,17 @@ export class TrackerSettlement {
   }
 
   /**
-   * Whether resuming the scheduler would execute or admit work in this conversation: an active run
-   * (re-driven) or queued inbox submissions (admitted on resume). Used by the startup node-join grace
-   * to decide whether a conversation's bound node is needed before recovery (read-only fact, no state).
+   * Whether resuming the scheduler would execute work in this conversation: an active run
+   * or an active compaction task (dormant inbox items left after abort/failure wait for explicit
+   * user send/continue and are not driven on `harness.resume()`). Used by the startup node-join
+   * grace to decide whether a conversation's bound node is needed before recovery (read-only fact, no state).
    */
   hasRunnableWork(conversationId: number): boolean {
     const mirror = this.core.mirrors.get(conversationId)
-    return mirror !== undefined && (mirror.live?.run !== undefined || (mirror.inbox?.length ?? 0) > 0)
+    return (
+      mirror !== undefined &&
+      (mirror.live?.run !== undefined || (mirror.live?.compactions?.length ?? 0) > 0)
+    )
   }
 
   /** Whether the conversation has an active context compaction task (separate from hasLiveWork so compaction never fabricates turn_settled). */
@@ -91,8 +95,10 @@ export class TrackerSettlement {
     const mirror = this.core.mirrors.get(conversationId)
     const taskId = mirror?.runTaskId
     if (taskId !== undefined && mirror?.lastSettledRun === taskId) {
-      // Observe path already settled this run (aborted/failed/completed): do not duplicate.
+      // Observe path already settled this run (aborted/failed/completed): do not duplicate,
+      // but still reconcile withdrawn queued entries that were not part of the run's inputs.
       this.inputs.resetConsumed(conversationId)
+      this.inputs.clearQueuedTracking(conversationId)
       return
     }
     if (taskId !== undefined) {
@@ -148,6 +154,7 @@ export class TrackerSettlement {
           )
         }
       } else {
+        for (const submissionId of prevRun.inputs) this.inputs.markConsumed(id, submissionId)
         const consumed = this.inputs.takeConsumed(id)
         const candidate = mirror.lastAssistant ?? findLatestAssistantEntry(view.entries)
         const hasExplicitFirst = prevRun.first !== undefined && Number.isFinite(Number(prevRun.first))
@@ -155,17 +162,25 @@ export class TrackerSettlement {
           candidate !== undefined &&
           (hasExplicitFirst
             ? candidate.entryId >= Number(prevRun.first)
-            : mirror.runFirstEntry === undefined || candidate.entryId > mirror.runFirstEntry)
+            : mirror.runFirstEntry === undefined || candidate.entryId >= mirror.runFirstEntry)
         const assistantText = matchesRun && candidate.text.trim() !== '' ? candidate.text : undefined
         this.emitSettled(id, 'completed', consumed, undefined, assistantText)
       }
     }
     this.inputs.resetConsumed(id)
-    const tail = view.entries.length
-      ? Number(view.entries[view.entries.length - 1]?.id)
-      : undefined
-    if (tail !== undefined && Number.isFinite(tail)) {
-      if (mirror.runFirstEntry === undefined || tail > mirror.runFirstEntry) mirror.runFirstEntry = tail
+    if (!live?.run && live?.runFailure?.reason === 'aborted') {
+      this.inputs.clearQueuedTracking(id)
+    }
+    if (!live?.run) {
+      const tail = view.entries.length
+        ? Number(view.entries[view.entries.length - 1]?.id)
+        : undefined
+      if (tail !== undefined && Number.isFinite(tail)) {
+        const nextMin = tail + 1
+        if (mirror.runFirstEntry === undefined || nextMin > mirror.runFirstEntry) {
+          mirror.runFirstEntry = nextMin
+        }
+      }
     }
     return true
   }

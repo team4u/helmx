@@ -266,7 +266,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     }
   })
 
-  it('abortConversation aborts manual compaction, clears queued input, and never misreports unnecessary compaction', { timeout: 60_000 }, async () => {
+  it('abortConversation aborts manual compaction, preserves kept queued input while clearing busy state, and allows explicit withdraw', { timeout: 60_000 }, async () => {
     const { kernel, faux } = await openRuntime('abort-during-compact')
     let releaseSummary = () => {}
     const recorder = recordNotifications(kernel, 1)
@@ -286,15 +286,11 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
 
       await kernel.conversations.compactConversation(1)
       await enteredPromise
-      await kernel.conversations.submitInput(1, 'input dropped upon abort', { whenBusy: 'steer' })
+      const { submissionId } = await kernel.conversations.submitInput(1, 'input kept across abort', { whenBusy: 'steer' })
       await waitFor(() => (findLive(kernel, 1)?.queuedInputs?.length ?? 0) === 1, 10_000)
 
       await kernel.conversations.abortConversation(1)
       await waitFor(() => kernel.conversations.getConversation(1).contextUsage?.compacting === undefined, 15_000)
-      await waitFor(() => {
-        const live = findLive(kernel, 1)
-        return live === undefined || (live.queuedInputs?.length ?? 0) === 0
-      }, 10_000)
       await new Promise((r) => setTimeout(r, 80))
 
       assert.equal(
@@ -311,14 +307,30 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
       assert.equal(detail.entries.some((e) => e.kind === 'pi.compaction'), false)
       assert.equal(
         detail.entries.some(
-          (e) => e.kind === 'helmx.input' && (e.data as { text?: string } | undefined)?.text === 'input dropped upon abort',
+          (e) => e.kind === 'helmx.input' && (e.data as { text?: string } | undefined)?.text === 'input kept across abort',
         ),
         false,
+        'kept input must stay queued in inbox rather than executing on uncompacted context',
       )
+      const keptLive = findLive(kernel, 1)
+      assert.equal(keptLive?.queuedInputs?.length, 1, 'kept queued input must remain in live.queuedInputs after abort')
+      assert.equal(keptLive?.queuedInputs?.[0]?.text, 'input kept across abort')
+      assert.equal(kernel.activitySnapshot().queuedConversations, 0, 'dormant queue must not count as active queuedConversations')
+
       const tracker = (kernel as unknown as { tracker: ConversationTracker }).tracker
+      assert.equal(tracker.isConversationBusy(1), false, 'dormant queue must not leave conversation busy')
       const mirror = tracker.core.mirrors.get(1)
-      assert.equal(mirror?.trackedInputs.size ?? 0, 0, 'trackedInputs must be empty after abort cleanup')
-      assert.equal(mirror?.submissionIndex.size ?? 0, 0, 'submissionIndex must be empty after abort cleanup')
+      assert.equal(mirror?.trackedInputs.size ?? 0, 1, 'trackedInputs must preserve kept input metadata')
+      assert.equal(mirror?.submissionIndex.size ?? 0, 1, 'submissionIndex must preserve kept input binding')
+
+      const withdrawn = await kernel.conversations.withdrawQueuedInput(1, { submissionId: Number(submissionId) })
+      assert.equal(withdrawn.status, 'withdrawn')
+      await waitFor(() => {
+        const live = findLive(kernel, 1)
+        return live === undefined || (live.queuedInputs?.length ?? 0) === 0
+      }, 10_000)
+      assert.equal(mirror?.trackedInputs.size ?? 0, 0, 'trackedInputs must be empty after explicit withdraw')
+      assert.equal(mirror?.submissionIndex.size ?? 0, 0, 'submissionIndex must be empty after explicit withdraw')
     } finally {
       recorder.stop()
       releaseSummary()

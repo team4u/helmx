@@ -1,6 +1,6 @@
 /**
  * Auxiliary timeline rows extracted from ConversationTimeline:
- * ContextDivider, PluginCard, TurnErrorNotice, and TimelineLiveWaitingRow.
+ * ContextDivider, PluginCard, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
  */
 import { useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
@@ -119,6 +119,40 @@ export function TurnErrorNotice({
             </Button>
           </>
         ) : null}
+      </span>
+    </div>
+  )
+}
+
+export function QueuedIdleNotice({
+  count,
+  onContinueTurn,
+}: {
+  count: number
+  onContinueTurn: () => Promise<void>
+}) {
+  const { t } = useWebLocale()
+  const [sending, setSending] = useState(false)
+  return (
+    <div className="callout" role="status" aria-label={t('conv.queued.continueTitle')}>
+      <HelmxIcon name="clock" size={12} />
+      <span className="callout-text">
+        {t('conv.queued.idleNotice', { count })}
+        {' '}
+        <Button
+          variant="primary"
+          size="xs"
+          icon="play"
+          pending={sending}
+          title={t('conv.queued.continueTitle')}
+          aria-label={t('conv.queued.continueTitle')}
+          onClick={() => {
+            setSending(true)
+            void onContinueTurn().finally(() => setSending(false))
+          }}
+        >
+          {t('conv.queued.continueNow')}
+        </Button>
       </span>
     </div>
   )

@@ -302,6 +302,7 @@ export class ConversationSubmit {
       content,
       requestId: opts?.requestId,
       ...(opts?.whenIdle !== undefined ? { whenIdle: opts.whenIdle } : {}),
+      ...(opts?.onAbort !== undefined ? { onAbort: opts.onAbort } : {}),
       ...(opts?.mutationGuard !== undefined ? { mutationGuard: opts.mutationGuard } : {}),
       ...(combinedAssertBeforeCommit !== undefined ? { assertBeforeCommit: combinedAssertBeforeCommit } : {}),
     }

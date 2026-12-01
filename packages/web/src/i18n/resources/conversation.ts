@@ -31,6 +31,14 @@ export const conversationMessages = {
   },
   'conv.queued.steer': { en: 'Steer · injected at the next step boundary', 'zh-CN': '插话引导 · 待当前步骤后注入' },
   'conv.queued.followUp': { en: 'Queued · sent after the current turn ends', 'zh-CN': '排队中 · 待当前回合结束后发送' },
+  'conv.queued.paused': { en: 'Queued · paused until next send', 'zh-CN': '已保留在队列 · 待继续发送' },
+  'conv.queued.idleNotice': {
+    en: 'Paused with {count} queued message(s). Send a new message to include them, or send now.',
+    'zh-CN': '已暂停，还有 {count} 条排队消息。发新消息会一并带入，也可直接发送。',
+  },
+  'conv.queued.continueNow': { en: 'Send queued', 'zh-CN': '立即发送' },
+  'conv.queued.continueTitle': { en: 'Send the queued messages now', 'zh-CN': '立即发送队列中的消息' },
+  'conv.queued.continueFailedTitle': { en: 'Failed to send queued messages', 'zh-CN': '发送排队消息失败' },
 
   // --- Human message row -----------------------------------------------------
   'conv.human.expandFullText': { en: 'Expand full text ({count} chars)', 'zh-CN': '展开全文（{count} 字符）' },
@@ -40,6 +48,7 @@ export const conversationMessages = {
     'zh-CN': '消息锚点无效（entryId={entryId}），已取消编辑。',
   },
   'conv.human.withdrawQueueAndEdit': { en: 'Withdraw queue and edit', 'zh-CN': '撤回排队并编辑' },
+  'conv.human.discardQueued': { en: 'Discard queued message', 'zh-CN': '丢弃排队消息' },
   'conv.human.editAndResend': { en: 'Edit and resend', 'zh-CN': '编辑并重发' },
   'conv.human.forkFromMessage': { en: 'Fork a new conversation from this message', 'zh-CN': '从此消息分叉新会话' },
   'conv.human.sentAt': { en: 'Sent at {time}', 'zh-CN': '发送于 {time}' },
@@ -449,6 +458,7 @@ export const conversationMessages = {
     'zh-CN': '提交已进入执行（status={status}）',
   },
   'conv.withdraw.failedTitle': { en: 'Failed to withdraw queued message', 'zh-CN': '撤回排队消息失败' },
+  'conv.withdraw.discardFailedTitle': { en: 'Failed to discard queued message', 'zh-CN': '丢弃排队消息失败' },
 
   // --- Shell lazy loading fallbacks (App.tsx) -------------------------------------------------------------
   'conv.shell.loadViewFailed': { en: 'Failed to load view', 'zh-CN': '加载视图失败' },

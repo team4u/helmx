@@ -32,6 +32,10 @@ function queuedModeText(mode: 'steer' | 'followUp', t: WebMessageTranslator): st
   return mode === 'steer' ? t('conv.queued.steer') : t('conv.queued.followUp')
 }
 
+function queuedSubmissionId(entryId: string): string {
+  return entryId.startsWith('queued:') ? entryId.slice('queued:'.length) : entryId
+}
+
 export interface TimelineHumanMessageProps {
   item: HumanInputItem
   conversation: ConversationSummary
@@ -40,6 +44,7 @@ export interface TimelineHumanMessageProps {
   onRequestEdit: (target: EditRequestTarget) => void
   onForkFromHere: (entryId: string) => Promise<void>
   onWithdrawQueuedEdit: (subId: string, target: EditRequestTarget) => Promise<void>
+  onDiscardQueued?: (subId: string) => Promise<void>
 }
 
 export const TimelineHumanMessage = memo(function TimelineHumanMessage({
@@ -50,12 +55,14 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onRequestEdit,
   onForkFromHere,
   onWithdrawQueuedEdit,
+  onDiscardQueued,
 }: TimelineHumanMessageProps) {
   const { pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
   const [forking, setForking] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
+  const [discarding, setDiscarding] = useState(false)
 
   const channelMeta = item.origin === 'human' ? item.channel : undefined
   const channelPlugin = channelMeta !== undefined ? plugins?.find((p) => p.id === channelMeta.pluginId) : undefined
@@ -124,7 +131,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       onRequestEdit({ text: item.text, entryId: numericId, ...attachments })
       return
     }
-    const subId = item.entryId.startsWith('queued:') ? item.entryId.slice('queued:'.length) : item.entryId
+    const subId = queuedSubmissionId(item.entryId)
     setWithdrawing(true)
     try {
       await onWithdrawQueuedEdit(subId, { text: item.text, ...attachments })
@@ -132,6 +139,23 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       setWithdrawing(false)
     }
   }
+
+  const discardRequest = async (): Promise<void> => {
+    if (item.origin !== 'human' || item.queuedMode === undefined || onDiscardQueued === undefined) return
+    const subId = queuedSubmissionId(item.entryId)
+    setDiscarding(true)
+    try {
+      await onDiscardQueued(subId)
+    } finally {
+      setDiscarding(false)
+    }
+  }
+
+  const isPausedQueue =
+    item.queuedMode !== undefined &&
+    conversation.status !== 'working' &&
+    conversation.status !== 'blocked' &&
+    conversation.contextUsage?.compacting !== true
 
   const forkFromHere = async (): Promise<void> => {
     setForking(true)
@@ -180,8 +204,8 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       ) : null}
       {item.queuedMode !== undefined ? (
         <span className="msg-origin-tag" role="status">
-          <HelmxIcon name={QUEUED_MODE_ICON[item.queuedMode]} size={11} />
-          {queuedModeText(item.queuedMode, t)}
+          <HelmxIcon name={isPausedQueue ? 'clock' : QUEUED_MODE_ICON[item.queuedMode]} size={11} />
+          {isPausedQueue ? t('conv.queued.paused') : queuedModeText(item.queuedMode, t)}
         </span>
       ) : item.origin !== 'human' ? (
         <span className="msg-origin-tag">
@@ -229,8 +253,20 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
               variant="ghost"
               size="xs"
               pending={withdrawing}
+              disabled={discarding}
               label={item.queuedMode !== undefined ? t('conv.human.withdrawQueueAndEdit') : t('conv.human.editAndResend')}
               onClick={() => void editRequest()}
+            />
+          ) : null}
+          {item.origin === 'human' && item.queuedMode !== undefined && onDiscardQueued !== undefined ? (
+            <IconButton
+              icon={<HelmxIcon name="x" size={12} />}
+              variant="ghost"
+              size="xs"
+              pending={discarding}
+              disabled={withdrawing}
+              label={t('conv.human.discardQueued')}
+              onClick={() => void discardRequest()}
             />
           ) : null}
           {item.queuedMode === undefined ? (

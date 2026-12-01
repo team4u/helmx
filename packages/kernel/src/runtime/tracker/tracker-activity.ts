@@ -32,7 +32,11 @@ export class TrackerActivity {
    *   rounds, and approval-blocked runs whose tool call is still in flight; `summaryOf` labels
    *   those `blocked`, the run itself stays live);
    * - `activeCompactions`: in-flight context-compaction tasks;
-   * - `queuedConversations`: conversations with queued (not yet admitted) inbox input;
+   * - `queuedConversations`: conversations with queued (not yet admitted) inbox input while an
+   *   active run or compaction task is in flight; dormant inbox items left after abort (`onAbort: 'keep'`)
+   *   or failed run/compaction are durable paused state (like pending AskDocs) that do not auto-run until
+   *   explicit user input/continue, so they must not wedge `isHubActivityBusy`, `describeNodeBusy`, or
+   *   `assertIdleForOneTurnOverride`;
    * - `settlingConversations`: conversations whose `turn_settled` callbacks are still running.
    * Every conversation gets a mirror (startup recovery observes all), so mirror iteration is the
    * complete live view — idle conversations simply contribute zero. A pending approval whose run
@@ -60,7 +64,7 @@ export class TrackerActivity {
     }
   }
 
-  /** Whether the conversation currently has any Hub-tracked active work (run, queued inbox, compaction, or turn_settled in flight). */
+  /** Whether the conversation currently has any Hub-tracked active work (active run, active queued inbox, compaction, or turn_settled in flight). */
   isConversationBusy(conversationId: number): boolean {
     const mirror = this.core.mirrors.get(conversationId)
     if (mirror === undefined) return false
@@ -76,7 +80,9 @@ export class TrackerActivity {
   syncMirror(mirror: ConversationMirror): void {
     const nextActive: 0 | 1 = mirror.live?.run !== undefined ? 1 : 0
     const nextCompactions = mirror.live?.compactions?.length ?? 0
-    const nextQueued: 0 | 1 = (mirror.inbox?.length ?? 0) > 0 ? 1 : 0
+    const hasActiveWork = nextActive > 0 || nextCompactions > 0
+    // Dormant inbox items (no live run or compaction) wait for explicit user send/continue and do not count as busy.
+    const nextQueued: 0 | 1 = hasActiveWork && (mirror.inbox?.length ?? 0) > 0 ? 1 : 0
     const nextSettling: 0 | 1 = mirror.settledInflight > 0 ? 1 : 0
     this.busyActiveTotal += nextActive - mirror.busyActive
     this.busyCompactionsTotal += nextCompactions - mirror.busyCompactions

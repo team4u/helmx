@@ -324,7 +324,17 @@ export class TrackerObserver {
       this.summary.forwardAssistantEntry(id, latestAssistant)
     }
 
-    this.inputs.adoptFromEntries(id, view.entries, mirror.runFirstEntry)
+    if (prev?.run !== undefined || live?.run !== undefined) {
+      const liveFirst =
+        prev?.run === undefined && live?.run?.first !== undefined && Number.isFinite(Number(live.run.first))
+          ? Number(live.run.first)
+          : undefined
+      const minEntryId =
+        liveFirst !== undefined
+          ? Math.max(mirror.runFirstEntry ?? 0, liveFirst)
+          : mirror.runFirstEntry
+      this.inputs.adoptFromEntries(id, view.entries, minEntryId)
+    }
     const inbox = view.docs['pi.inbox'] as { items?: InboxItemShape[] } | undefined
     const inboxItems = inbox?.items ?? []
     mirror.inbox = inboxItems

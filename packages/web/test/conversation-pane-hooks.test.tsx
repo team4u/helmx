@@ -184,3 +184,97 @@ test('useConversationPaneActions：resetContext 与 deleteConversation 走对应
     h.unmount()
   }
 })
+
+test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点抢回更多按钮，保留重命名输入框焦点', { timeout: 60_000 }, async () => {
+  const { ConversationPaneActions } = await import('../src/conversation/conversation-pane/ConversationPaneActions.js')
+  const { HostStoreProviders } = await import('./helpers/host-store.js')
+  const store = makeTestStore({ conversations: [conv(1, '原标题')] })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const HarnessPane = (): React.ReactNode => {
+    const [moreOpen, setMoreOpen] = React.useState(false)
+    const [renaming, setRenaming] = React.useState(false)
+    return React.createElement(
+      HostStoreProviders,
+      { value: store },
+      React.createElement(
+        'div',
+        null,
+        renaming
+          ? React.createElement('input', {
+              className: 'pane-title-rename-input',
+              autoFocus: true,
+              defaultValue: '原标题',
+            })
+          : null,
+        React.createElement(ConversationPaneActions, {
+          conversation: conv(1, '原标题'),
+          isCompacting: false,
+          compactPending: false,
+          actionPending: null,
+          canCreateThread: false,
+          archived: false,
+          canManageArchive: false,
+          outline: {
+            open: false,
+            onOpenChange: () => {},
+            nodes: [],
+            activeNodeKey: undefined,
+            badgeCount: 0,
+            scrollRequest: null,
+            onActiveAnchorChange: () => {},
+            hasEarlierHistory: false,
+            loadingEarlierHistory: false,
+            loadEarlierHistory: () => {},
+            onSelectTarget: () => {},
+            close: () => {},
+          },
+          timelineHasItems: false,
+          workbench: {
+            tabs: [],
+            badge: { totalCount: 0, tone: 'neutral' },
+            hasPanel: false,
+            active: false,
+            hasAnyArtifacts: false,
+          },
+          split: { isSplitActive: false, toggleSplit: () => {} },
+          moreOpen,
+          onMoreOpenChange: setMoreOpen,
+          runAction: async () => {},
+          onRename: () => setRenaming(true),
+          onNewThread: () => {},
+          onOpenWorkbench: () => {},
+          onOpenFullscreen: () => {},
+          onRequestReset: () => {},
+          onRequestDelete: () => {},
+        }),
+      ),
+    )
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(HarnessPane))
+    })
+    const moreBtn = host.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]')
+    assert.ok(moreBtn, '更多操作按钮存在')
+    await act(async () => {
+      moreBtn!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      moreBtn!.click()
+    })
+    const renameItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((el) =>
+      el.textContent?.includes('Rename conversation'),
+    )
+    assert.ok(renameItem, '重命名菜单项存在')
+    await act(async () => {
+      renameItem!.click()
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const input = host.querySelector<HTMLInputElement>('.pane-title-rename-input')
+    assert.ok(input, '重命名输入框已挂载')
+    assert.ok(document.activeElement === input, '重命名输入框必须保留焦点，不得被更多按钮抢走')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})

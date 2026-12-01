@@ -292,3 +292,27 @@ test('ConversationTimeline: 外部来源（agent / trigger）行附加 msg-human
   assert.match(html, /msg-human-footer/)
   assert.match(html, /msg-origin-tag/)
 })
+
+test('ConversationTimeline: 空闲保留队列渲染暂停横幅、立即发送按钮与人类丢弃按钮（agent 胶囊无编辑/丢弃）', { timeout: 60_000 }, () => {
+  const live: ConversationLive = {
+    conversationId: 1,
+    text: '',
+    tools: [],
+    updatedAt: 5,
+    queuedInputs: [
+      { id: 'h-1', submissionId: '21', text: '保留的人类消息', mode: 'steer', origin: 'human', createdAt: 1 },
+      { id: 'a-1', submissionId: '22', text: '保留的子代理汇报', mode: 'steer', origin: 'agent', createdAt: 2 },
+    ],
+  }
+  const idleHtml = renderTimeline('idle', { live })
+  assert.match(idleHtml, /Queued · paused until next send/)
+  assert.match(idleHtml, /Paused with 2 queued message\(s\)\./)
+  assert.match(idleHtml, /Send queued/)
+  assert.equal((idleHtml.match(/aria-label="Discard queued message"/g) ?? []).length, 1, '仅人类排队消息显示丢弃按钮')
+  assert.equal((idleHtml.match(/aria-label="Withdraw queue and edit"/g) ?? []).length, 1, '仅人类排队消息显示编辑按钮')
+
+  for (const status of ['working', 'blocked', 'error'] as const) {
+    const busyHtml = renderTimeline(status, { live })
+    assert.doesNotMatch(busyHtml, /Send queued/, `${status} 状态不显示空闲排队发送横幅`)
+  }
+})

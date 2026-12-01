@@ -374,3 +374,88 @@ test('多级后台：中段会话 abort 级联取消其子树 run，深层 runs/
   assert.equal(readShard(env, rootId).find((r) => r.id === level2.run.id)?.status, 'aborted', '根分片仍聚合二级 run 终态')
   assert.equal(readShard(env, childD!).some((r) => r.id === level2.run.id), true, 'D 分片含自己发起的 run')
 })
+
+test('子代理结算汇报排队期间父会话 abort：汇报卡保留在队列中且可通过 continue 落盘恢复', { timeout: 60_000 }, async () => {
+  const env = sharedEnv
+  resetCase(env, 'hang')
+  const rootId = (await env.kernel.conversations.createConversation({ title: 'keep-report-on-abort' })).id
+
+  let releaseChild!: () => void
+  const childGate = new Promise<void>((resolve) => { releaseChild = resolve })
+  let parentSecondRoundEntered!: () => void
+  const parentSecondRound = new Promise<void>((resolve) => { parentSecondRoundEntered = resolve })
+  let releaseParentSecondRound!: () => void
+  const parentSecondGate = new Promise<void>((resolve) => { releaseParentSecondRound = resolve })
+  let afterAbortMode = false
+
+  env.faux.setResponses(
+    Array.from({ length: 20 }, () => async (
+      context: { messages: Array<{ role: string; content: unknown }> },
+      options?: { signal?: AbortSignal },
+    ) => {
+      const last = context.messages.at(-1)
+      const text = JSON.stringify(last?.content ?? '')
+      if (afterAbortMode) {
+        return fauxAssistantMessage('parent acknowledged kept subagent report')
+      }
+      if (last?.role === 'user' && text.includes('KEEP-CHILD')) {
+        await childGate
+        return fauxAssistantMessage('subagent kept report body')
+      }
+      if (last?.role === 'toolResult') {
+        parentSecondRoundEntered()
+        return await new Promise<AssistantMessage>((resolve, reject) => {
+          const onAbort = (): void => reject(new Error('parent aborted while report queued'))
+          if (options?.signal?.aborted) {
+            onAbort()
+            return
+          }
+          options?.signal?.addEventListener('abort', onAbort, { once: true })
+          void parentSecondGate.then(() => {
+            options?.signal?.removeEventListener('abort', onAbort)
+            resolve(fauxAssistantMessage('released'))
+          })
+        })
+      }
+      return fauxAssistantMessage(
+        [fauxToolCall('subagent', { prompt: 'KEEP-CHILD 后台任务', background: true }, { id: 'call-bg-keep' })],
+        { stopReason: 'toolUse' },
+      )
+    }),
+  )
+
+  try {
+    await env.kernel.conversations.submitInput(rootId, '先派一个后台子代理')
+    await parentSecondRound
+    // 子代理在父回合挂起期间完成，deliverAgentReport 排队进父会话 pi.inbox
+    releaseChild()
+
+    await until(() => {
+      const live = (env.kernel.events.currentSnapshot().conversationLives ?? []).find((l) => l.conversationId === rootId)
+      return (live?.queuedInputs ?? []).some((q) => q.origin === 'agent')
+    }, '子代理汇报入队父会话')
+
+    await env.kernel.conversations.abortConversation(rootId)
+    await env.kernel.conversations.waitForIdle(rootId).catch(() => {})
+
+    assert.equal(env.kernel.conversations.getConversation(rootId).status, 'idle')
+    const keptLive = (env.kernel.events.currentSnapshot().conversationLives ?? []).find((l) => l.conversationId === rootId)
+    const keptAgent = keptLive?.queuedInputs?.find((q) => q.origin === 'agent')
+    assert.ok(keptAgent, '父会话 abort 后子代理汇报必须保留在队列中')
+    assert.ok(keptAgent!.text.includes('subagent kept report body'))
+
+    afterAbortMode = true
+    await env.kernel.conversations.continueConversation(rootId)
+    await env.kernel.conversations.waitForIdle(rootId)
+
+    const entries = await env.kernel.conversations.getConversationDetail(rootId, { limit: 50 })
+    const reportEntry = entries.entries.find(
+      (e) => e.kind === 'helmx.input' && (e.data as { origin?: string; meta?: { renderer?: string } } | undefined)?.origin === 'agent',
+    )
+    assert.ok(reportEntry, 'continue 后子代理汇报必须正式落盘')
+    assert.equal((reportEntry!.data as { meta?: { renderer?: string } }).meta?.renderer, 'workflow:background-report')
+  } finally {
+    releaseChild()
+    releaseParentSecondRound()
+  }
+})

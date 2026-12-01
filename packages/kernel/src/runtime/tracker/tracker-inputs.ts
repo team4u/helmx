@@ -17,12 +17,36 @@ import type { ConversationInput } from '@helmx/protocol'
 import type { EntryRecord } from '@earendil-works/pi-durable'
 import { extractHelmxInputMetas } from '../conversation-tracker-helpers.js'
 import {
+  type ConversationMirror,
   type HelmxInputMeta,
   type InboxItemShape,
   inputFromMeta,
   mergeInputMeta,
 } from '../conversation-mirror.js'
 import type { TrackerCore } from './tracker-core.js'
+
+/**
+ * Collect submissionIds and requestIds still held in `mirror.inbox` (non-write items) so abort
+ * cleanup preserves tracking metadata for kept (`onAbort: 'keep'`) items without leaking settled runs.
+ */
+function collectInboxRequestIds(mirror: ConversationMirror): {
+  submissionIds: Set<number>
+  requestIds: Set<string>
+} {
+  const submissionIds = new Set<number>()
+  const requestIds = new Set<string>()
+  for (const item of mirror.inbox ?? []) {
+    if (item.mode === 'write') continue
+    submissionIds.add(item.id)
+    const data = item.entry?.data as HelmxInputMeta | undefined
+    const requestId =
+      item.entry?.kind === 'helmx.input' && typeof data?.id === 'string'
+        ? data.id
+        : mirror.submissionIndex.get(item.id)
+    if (requestId !== undefined) requestIds.add(requestId)
+  }
+  return { submissionIds, requestIds }
+}
 
 export class TrackerInputs {
   constructor(private readonly core: TrackerCore) {}
@@ -125,23 +149,36 @@ export class TrackerInputs {
   }
 
   /** Clear leftover queued tracking records after an explicit abort while idle (conversation.abort() already withdrew
-   * pi.inbox without triggering settleAborted; clears only when no live.run exists, never interfering with new concurrent runs). */
+   * non-kept pi.inbox items without triggering settleAborted; clears only when no live.run exists and preserves any
+   * items kept in `mirror.inbox`, never interfering with new concurrent runs). */
   clearQueuedTracking(conversationId: number): void {
     const mirror = this.core.mirrors.get(conversationId)
     if (mirror === undefined || mirror.live?.run !== undefined) return
+    const kept = collectInboxRequestIds(mirror)
     for (const [submissionId, requestId] of [...mirror.submissionIndex]) {
-      mirror.submissionIndex.delete(submissionId)
-      mirror.trackedInputs.delete(requestId)
+      if (!kept.submissionIds.has(submissionId)) {
+        mirror.submissionIndex.delete(submissionId)
+      }
+      if (!kept.requestIds.has(requestId)) {
+        mirror.trackedInputs.delete(requestId)
+      }
+    }
+    for (const requestId of [...mirror.trackedInputs.keys()]) {
+      if (!kept.requestIds.has(requestId)) {
+        mirror.trackedInputs.delete(requestId)
+      }
     }
   }
 
   /** Collect all inputs of the current run (for abort settlement): admitted inputs (run.inputs via index) + consumed set +
-   * registered submissions without a submissionId yet, deduplicated by input.id; never iterates historical runs'
-   * tracking records (settled inputs never re-appear, keeping origins accurate and avoiding pollution). */
+   * registered submissions without a submissionId yet (excluding items kept in `mirror.inbox`), deduplicated by input.id;
+   * preserves tracking/index entries for kept inbox items so later `continue` / `withdraw` / `turn_settled` retain origin
+   * and metadata without leaking settled runs. */
   takeCurrentRunInputs(conversationId: number): ConversationInput[] {
     const mirror = this.core.mirrors.get(conversationId)
     const out: ConversationInput[] = []
     if (mirror === undefined) return out
+    const kept = collectInboxRequestIds(mirror)
     const run = mirror.live?.run
     const seen = new Set<string>()
     const collect = (input: ConversationInput | undefined): void => {
@@ -160,10 +197,22 @@ export class TrackerInputs {
     }
     const bound = new Set(mirror.submissionIndex.values())
     for (const [requestId, input] of mirror.trackedInputs) {
-      if (!bound.has(requestId)) collect(input)
+      if (!bound.has(requestId) && !kept.requestIds.has(requestId)) collect(input)
     }
-    mirror.trackedInputs = new Map()
-    mirror.submissionIndex = new Map()
+    const nextTracked = new Map<string, ConversationInput>()
+    for (const requestId of kept.requestIds) {
+      const existing = mirror.trackedInputs.get(requestId)
+      if (existing !== undefined) nextTracked.set(requestId, existing)
+    }
+    const nextIndex = new Map<number, string>()
+    for (const [submissionId, requestId] of mirror.submissionIndex) {
+      if (kept.submissionIds.has(submissionId) && kept.requestIds.has(requestId)) {
+        nextIndex.set(submissionId, requestId)
+      }
+    }
+    mirror.trackedInputs = nextTracked
+    mirror.submissionIndex = nextIndex
+    this.adoptFromInbox(conversationId, mirror.inbox ?? [])
     return out
   }
 

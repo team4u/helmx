@@ -64,12 +64,16 @@ function ConversationMoreMenu({
   const { t } = useWebLocale()
   const moreButtonRef = useRef<HTMLButtonElement | null>(null)
   const moreInteractedOutsideRef = useRef(false)
+  const suppressCloseFocusRef = useRef(false)
   const archivePending = actionPending === 'archive' || actionPending === 'restore-archive'
   return (
     <DropdownMenu
       open={open}
       onOpenChange={(next) => {
-        if (next) moreInteractedOutsideRef.current = false
+        if (next) {
+          moreInteractedOutsideRef.current = false
+          suppressCloseFocusRef.current = false
+        }
         onOpenChange(next)
       }}
     >
@@ -92,6 +96,11 @@ function ConversationMoreMenu({
             moreInteractedOutsideRef.current = true
           }}
           onCloseAutoFocus={(e) => {
+            if (suppressCloseFocusRef.current) {
+              suppressCloseFocusRef.current = false
+              e.preventDefault()
+              return
+            }
             if (moreInteractedOutsideRef.current) {
               moreInteractedOutsideRef.current = false
               return
@@ -103,6 +112,7 @@ function ConversationMoreMenu({
           <DropdownMenuItem
             className="popover-item"
             onSelect={() => {
+              suppressCloseFocusRef.current = true
               onRename()
             }}
           >
@@ -155,6 +165,7 @@ function ConversationMoreMenu({
             danger
             disabled={actionPending !== null}
             onSelect={() => {
+              suppressCloseFocusRef.current = true
               onRequestReset()
             }}
           >
@@ -168,6 +179,7 @@ function ConversationMoreMenu({
               className="popover-item popover-item-danger"
               danger
               onSelect={() => {
+                suppressCloseFocusRef.current = true
                 onRequestDelete()
               }}
             >

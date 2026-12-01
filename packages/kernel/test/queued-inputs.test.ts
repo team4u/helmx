@@ -418,3 +418,305 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
     }
   })
 })
+
+// ---------------------------------------------------------------------------
+// 4. onAbort: 'keep' preservation across abortConversation
+// ---------------------------------------------------------------------------
+
+describe('onAbort: keep preservation across abortConversation', { timeout: 60_000 }, () => {
+  let root = ''
+
+  before(async () => {
+    root = await makeTempDir('helmx-queued-keep-')
+  }, { timeout: 60_000 })
+
+  after(async () => {
+    await cleanupDir(root)
+  }, { timeout: 60_000 })
+
+  it('human, deliverAgentReport, and trigger queued inputs survive abortConversation and drain on continueConversation or next submit', { timeout: 60_000 }, async () => {
+    const dir = join(root, 'keep-all')
+    const { models, faux } = makeFauxModels()
+    let entered!: () => void
+    let release = () => {}
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    faux.setResponses([
+      async (_ctx, opts) => {
+        entered()
+        opts?.signal?.addEventListener('abort', () => release(), { once: true })
+        if (!opts?.signal?.aborted) await gate
+        return fauxAssistantMessage('unused aborted reply')
+      },
+    ])
+    const kernel = await KernelRuntime.open({
+      dataDir: dir,
+      cwd: dir,
+      model: 'faux/faux-1',
+      models,
+    })
+    const settledEvents: Array<{ conversationId: number; outcome: string; texts: string[] }> = []
+    const unsub = kernel.events.subscribe((frame) => {
+      if (frame.event.type !== 'turn.settled') return
+      const p = frame.event.payload as { conversation?: { id?: number }; outcome?: string; inputs?: Array<{ text?: string }> }
+      if (typeof p.conversation?.id === 'number') {
+        settledEvents.push({
+          conversationId: p.conversation.id,
+          outcome: String(p.outcome ?? ''),
+          texts: (p.inputs ?? []).map((i) => i.text ?? ''),
+        })
+      }
+    })
+    try {
+      const conv = await kernel.conversations.createConversation({ title: 'keep-on-abort' })
+      const submit1 = kernel.conversations.submitInput(conv.id, 'first turn question').catch(() => {})
+      await started
+      await waitFor(() => kernel.conversations.getConversation(conv.id).status === 'working', 5_000)
+
+      await kernel.conversations.submitInput(conv.id, 'human steer kept', { origin: 'human', whenBusy: 'steer' })
+      await kernel.conversations.deliverAgentReport(conv.id, 'subagent report kept', {
+        requestId: 'rep-keep-1',
+        whenBusy: 'steer',
+        meta: {
+          renderer: 'workflow:background-report',
+          kind: 'subagent_report',
+          report: { runId: 'wf_1', name: 'worker', status: 'completed', otherRunningTasks: [] },
+        },
+      })
+      await kernel.conversations.submitInput(conv.id, 'trigger followup kept', { origin: 'trigger', whenBusy: 'followUp' })
+
+      await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 3, 5_000)
+
+      await kernel.conversations.abortConversation(conv.id)
+      await kernel.conversations.waitForIdle(conv.id)
+      await submit1
+
+      const convAfterAbort = kernel.conversations.getConversation(conv.id)
+      assert.equal(convAfterAbort.status, 'idle')
+
+      const abortedSettle = settledEvents.find((e) => e.conversationId === conv.id && e.outcome === 'aborted')
+      assert.ok(abortedSettle, 'aborted turn must emit turn.settled')
+      assert.deepEqual(abortedSettle!.texts, ['first turn question'], 'aborted turn_settled must NOT include kept queued inputs')
+
+      const kept = findLive(kernel, conv.id)?.queuedInputs ?? []
+      assert.equal(kept.length, 3, 'all 3 queued inputs must remain in live.queuedInputs after abort')
+      assert.deepEqual(
+        kept.map((q) => [q.origin, q.text]),
+        [
+          ['human', 'human steer kept'],
+          ['agent', 'subagent report kept'],
+          ['trigger', 'trigger followup kept'],
+        ],
+      )
+
+      const activity = kernel.activitySnapshot()
+      assert.deepEqual(activity, {
+        activeConversations: 0,
+        activeCompactions: 0,
+        queuedConversations: 0,
+        settlingConversations: 0,
+      })
+      const tracker = (kernel as unknown as { tracker: ConversationTracker }).tracker
+      assert.equal(tracker.isConversationBusy(conv.id), false)
+      assert.equal(tracker.hasRunnableWork(conv.id), false)
+      const mirror = tracker.core.mirrors.get(conv.id)
+      assert.equal(mirror?.trackedInputs.size, 3)
+      assert.equal(mirror?.submissionIndex.size, 3)
+
+      // Draining via continueConversation commits all 3 kept inputs in order and cleans tracking.
+      faux.setResponses([fauxAssistantMessage('continued answer')])
+      await kernel.conversations.continueConversation(conv.id)
+      await kernel.conversations.waitForIdle(conv.id)
+      await waitFor(() => {
+        const live = findLive(kernel, conv.id)
+        return live === undefined || (live.queuedInputs?.length ?? 0) === 0
+      }, 5_000)
+
+      const detail1 = await kernel.conversations.getConversationDetail(conv.id, { limit: 50 })
+      const inputs1 = detail1.entries
+        .filter((e) => e.kind === 'helmx.input')
+        .map((e) => e.data as { text?: string; origin?: string })
+      assert.deepEqual(
+        inputs1.map((d) => [d.origin, d.text]),
+        [
+          ['human', 'first turn question'],
+          ['human', 'human steer kept'],
+          ['agent', 'subagent report kept'],
+          ['trigger', 'trigger followup kept'],
+        ],
+      )
+      assert.equal(
+        mirror?.trackedInputs.size ?? 0,
+        0,
+        `expected trackedInputs empty, got: ${JSON.stringify([...(mirror?.trackedInputs.entries() ?? [])])}, index: ${JSON.stringify([...(mirror?.submissionIndex.entries() ?? [])])}`,
+      )
+      assert.equal(mirror?.submissionIndex.size ?? 0, 0)
+
+      // Also verify submitting a new input while a kept item is dormant drains the kept item alongside it.
+      let entered2!: () => void
+      let release2 = () => {}
+      const started2 = new Promise<void>((resolve) => { entered2 = resolve })
+      const gate2 = new Promise<void>((resolve) => { release2 = resolve })
+      faux.setResponses([
+        async (_ctx, opts) => {
+          entered2()
+          opts?.signal?.addEventListener('abort', () => release2(), { once: true })
+          if (!opts?.signal?.aborted) await gate2
+          return fauxAssistantMessage('unused')
+        },
+      ])
+      const submit2 = kernel.conversations.submitInput(conv.id, 'turn before second abort').catch(() => {})
+      await started2
+      await kernel.conversations.submitInput(conv.id, 'kept before new submit', { origin: 'human', whenBusy: 'followUp' })
+      await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 1, 5_000)
+      await kernel.conversations.abortConversation(conv.id)
+      await kernel.conversations.waitForIdle(conv.id)
+      await submit2
+
+      faux.setResponses([fauxAssistantMessage('drained with new submit')])
+      await kernel.conversations.submitInput(conv.id, 'fresh message after abort')
+      await kernel.conversations.waitForIdle(conv.id)
+      await waitFor(() => {
+        const live = findLive(kernel, conv.id)
+        return live === undefined || (live.queuedInputs?.length ?? 0) === 0
+      }, 5_000)
+      const detail2 = await kernel.conversations.getConversationDetail(conv.id, { limit: 50 })
+      const texts2 = detail2.entries
+        .filter((e) => e.kind === 'helmx.input')
+        .map((e) => (e.data as { text?: string }).text)
+      assert.ok(texts2.includes('kept before new submit'))
+      assert.ok(texts2.includes('fresh message after abort'))
+      assert.equal(
+        mirror?.trackedInputs.size ?? 0,
+        0,
+        `expected trackedInputs empty, got: ${JSON.stringify([...(mirror?.trackedInputs.entries() ?? [])])}, index: ${JSON.stringify([...(mirror?.submissionIndex.entries() ?? [])])}`,
+      )
+      assert.equal(mirror?.submissionIndex.size ?? 0, 0)
+    } finally {
+      unsub()
+      release()
+      await kernel.close()
+    }
+  })
+
+  it('explicit withdrawQueuedInput discards kept items one by one while idle after abort', { timeout: 60_000 }, async () => {
+    const dir = join(root, 'discard-kept')
+    const { models, faux } = makeFauxModels()
+    let entered!: () => void
+    let release = () => {}
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    faux.setResponses([
+      async (_ctx, opts) => {
+        entered()
+        opts?.signal?.addEventListener('abort', () => release(), { once: true })
+        if (!opts?.signal?.aborted) await gate
+        return fauxAssistantMessage('unused')
+      },
+    ])
+    const kernel = await KernelRuntime.open({
+      dataDir: dir,
+      cwd: dir,
+      model: 'faux/faux-1',
+      models,
+    })
+    try {
+      const conv = await kernel.conversations.createConversation({ title: 'discard-kept' })
+      const submit1 = kernel.conversations.submitInput(conv.id, 'initial turn').catch(() => {})
+      await started
+      const q1 = await kernel.conversations.submitInput(conv.id, 'kept one', { whenBusy: 'steer' })
+      const q2 = await kernel.conversations.submitInput(conv.id, 'kept two', { whenBusy: 'followUp' })
+      await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 2, 5_000)
+
+      await kernel.conversations.abortConversation(conv.id)
+      await kernel.conversations.waitForIdle(conv.id)
+      await submit1
+
+      const w1 = await kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(q1.submissionId) })
+      assert.equal(w1.status, 'withdrawn')
+      await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 1, 5_000)
+      assert.equal(findLive(kernel, conv.id)!.queuedInputs![0]!.text, 'kept two')
+
+      const tracker = (kernel as unknown as { tracker: ConversationTracker }).tracker
+      const mirror = tracker.core.mirrors.get(conv.id)
+      assert.equal(mirror?.trackedInputs.size, 1)
+      assert.equal(mirror?.submissionIndex.size, 1)
+
+      const w2 = await kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(q2.submissionId) })
+      assert.equal(w2.status, 'withdrawn')
+      await waitFor(() => {
+        const live = findLive(kernel, conv.id)
+        return live === undefined || (live.queuedInputs?.length ?? 0) === 0
+      }, 5_000)
+      assert.equal(
+        mirror?.trackedInputs.size ?? 0,
+        0,
+        `expected trackedInputs empty, got: ${JSON.stringify([...(mirror?.trackedInputs.entries() ?? [])])}, index: ${JSON.stringify([...(mirror?.submissionIndex.entries() ?? [])])}`,
+      )
+      assert.equal(mirror?.submissionIndex.size ?? 0, 0)
+    } finally {
+      release()
+      await kernel.close()
+    }
+  })
+
+  it('whenIdle=reject live-only steer still withdraws on abortConversationGuarded', { timeout: 60_000 }, async () => {
+    const dir = join(root, 'when-idle-reject')
+    const { models, faux } = makeFauxModels()
+    let entered!: () => void
+    let release = () => {}
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    faux.setResponses([
+      async (_ctx, opts) => {
+        entered()
+        opts?.signal?.addEventListener('abort', () => release(), { once: true })
+        if (!opts?.signal?.aborted) await gate
+        return fauxAssistantMessage('unused')
+      },
+    ])
+    const kernel = await KernelRuntime.open({
+      dataDir: dir,
+      cwd: dir,
+      model: 'faux/faux-1',
+      models,
+    })
+    try {
+      const conv = await kernel.conversations.createConversation({ title: 'helmx-steer' })
+      kernel.ownership.markOwnership(conv.id, 'helmx')
+      const submit1 = kernel.conversations.submitInputGuarded(
+        conv.id,
+        'initial automated turn',
+        { origin: 'agent' },
+        { expectedOwnership: 'helmx' },
+      ).catch(() => {})
+      await started
+      await kernel.conversations.submitInputGuarded(
+        conv.id,
+        'live-only steer',
+        { origin: 'agent', whenBusy: 'steer', whenIdle: 'reject' },
+        { expectedOwnership: 'helmx' },
+      )
+      await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) === 1, 5_000)
+
+      await kernel.conversations.abortConversationGuarded(conv.id, { expectedOwnership: 'helmx' })
+      await kernel.conversations.waitForIdle(conv.id)
+      await submit1
+      await waitFor(() => {
+        const live = findLive(kernel, conv.id)
+        return live === undefined || (live.queuedInputs?.length ?? 0) === 0
+      }, 5_000)
+      const tracker = (kernel as unknown as { tracker: ConversationTracker }).tracker
+      const mirror = tracker.core.mirrors.get(conv.id)
+      assert.equal(
+        mirror?.trackedInputs.size ?? 0,
+        0,
+        `expected trackedInputs empty, got: ${JSON.stringify([...(mirror?.trackedInputs.entries() ?? [])])}, index: ${JSON.stringify([...(mirror?.submissionIndex.entries() ?? [])])}`,
+      )
+      assert.equal(mirror?.submissionIndex.size ?? 0, 0)
+    } finally {
+      release()
+      await kernel.close()
+    }
+  })
+})

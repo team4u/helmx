@@ -64,6 +64,11 @@ export interface SubmitInputOptions {
    * (used by Human Channel to re-verify plugin epoch and `ownedBy === 'human'`).
    */
   assertBeforeCommit?: () => void
+  /**
+   * @internal Override SDK queue behavior on conversation abort (`'keep'` preserves queued inputs across
+   * `Conversation.abort()`, while `'withdraw'` cancels them). Never exposed on HTTP/CLI.
+   */
+  readonly onAbort?: 'withdraw' | 'keep'
 }
 
 /** Minimal tracker callbacks needed to register, correlate, and roll back a durable input submission. */
@@ -84,6 +89,7 @@ export interface DurableInputSubmitOptions {
   /** Durable deduplication key (`pi_submissions.request_id`); defaults to `input.id`. */
   readonly requestId?: string
   readonly whenIdle?: 'reject'
+  readonly onAbort?: 'withdraw' | 'keep'
   /** Optional tracker correlation port (wired in full `KernelRuntime`; omitted in standalone `runNativeSpawn` unit tests). */
   readonly tracker?: DurableInputTracker
   /** Optional commit-point atomic guard re-check (synchronous, zero awaits). */
@@ -114,6 +120,7 @@ export async function submitDurableInput(
     whenBusy,
     content,
     whenIdle,
+    onAbort,
     tracker,
     assertMutationGuard,
   } = options
@@ -181,6 +188,7 @@ export async function submitDurableInput(
             kind: 'helmx.input',
             data: entryData,
           },
+          ...(onAbort === 'keep' ? { onAbort: 'keep' as const } : {}),
         })
         return { handled: true as const, submissionId: sub.id as number, alreadySettled: false }
       }
@@ -219,6 +227,7 @@ export async function submitDurableInput(
         content,
         whenBusy,
         ...(whenIdle !== undefined ? { whenIdle } : {}),
+        ...(onAbort !== undefined ? { onAbort } : {}),
         entry: {
           kind: 'helmx.input',
           data: entryData,
@@ -430,6 +439,7 @@ export class ConversationInputPipeline {
       content: PromptContent
       requestId: string | undefined
       whenIdle?: 'reject'
+      onAbort?: 'withdraw' | 'keep'
       /** Guarded mutation commit-point atomic re-check payload (omitted for normal submissions). */
       mutationGuard?: GuardedMutationExpectation
       /** Additional synchronous commit-point assertion (e.g. whenPendingAsk=reject). */
@@ -437,6 +447,7 @@ export class ConversationInputPipeline {
     },
   ): Promise<{ submissionId: string }> {
     const { finalInput, finalWhenBusy, effectiveText, resolvedAttachments, content, mutationGuard, assertBeforeCommit } = prepared
+    const onAbort = prepared.onAbort ?? (prepared.whenIdle === 'reject' ? 'withdraw' : 'keep')
     const input: ConversationInput = {
       ...finalInput,
       text: effectiveText,
@@ -463,6 +474,7 @@ export class ConversationInputPipeline {
       content,
       requestId: prepared.requestId ?? finalInput.id,
       whenIdle: prepared.whenIdle,
+      onAbort,
       tracker: this.host.tracker,
       assertMutationGuard: assertGuard,
     })

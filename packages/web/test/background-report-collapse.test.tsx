@@ -249,3 +249,82 @@ test('HumanMessage: 所有来源和模式的待处理卡片在折叠、展开时
     else document.documentElement.setAttribute('data-theme', originalTheme)
   }
 })
+
+test('ConversationTimeline: 暂停态点击丢弃仅调 withdraw 不进编辑；点击立即发送调用 continue', { timeout: 60_000 }, async () => {
+  const { conversationsApi } = await import('../src/lib/api.js')
+  const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+  const originalWithdraw = conversationsApi.withdraw
+  const originalContinue = conversationsApi.continue
+  const withdraws: Array<{ id: number; submissionId: number | string }> = []
+  const continues: number[] = []
+  const editCalls: unknown[] = []
+  conversationsApi.withdraw = (async (id: number, submissionId: number | string) => {
+    withdraws.push({ id, submissionId })
+    return { status: 'withdrawn' }
+  }) as typeof conversationsApi.withdraw
+  conversationsApi.continue = (async (id: number) => {
+    continues.push(id)
+    return { submissionId: 'cont-1' }
+  }) as typeof conversationsApi.continue
+
+  const conversation: ConversationSummary = {
+    id: 1, title: '测试会话', profileId: 'assistant', tags: [], cwd: '/tmp',
+    model: 'faux/faux-1', thinkingLevel: 'off', status: 'idle',
+    stateChangeSeq: 1, completionSeq: 0, unread: false, pinned: false, pendingAskCount: 0,
+    createdAt: 1, updatedAt: 1,
+  }
+  const live: ConversationLive = {
+    conversationId: 1,
+    text: '',
+    tools: [],
+    updatedAt: 9,
+    queuedInputs: [
+      { id: 'q-human', submissionId: '31', text: '人类排队消息', mode: 'steer', origin: 'human', createdAt: 5 },
+      { id: 'q-agent', submissionId: '32', text: '子代理汇报', mode: 'steer', origin: 'agent', createdAt: 6 },
+    ],
+  }
+  const store = makeTestStore({
+    conversations: [conversation],
+    conversationDetails: { 1: { ...conversation, entries: [] } },
+  })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(ConversationTimeline, {
+            conversation,
+            detailEntries: [],
+            live,
+            onRequestEdit: (target) => editCalls.push(target),
+          }),
+        ),
+      )
+    })
+    await act(async () => {})
+
+    const discardBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Discard queued message"]')
+    assert.equal(discardBtns.length, 1, '仅人类排队胶囊渲染丢弃按钮')
+    await act(async () => {
+      discardBtns[0]!.click()
+    })
+    assert.deepEqual(withdraws, [{ id: 1, submissionId: 31 }])
+    assert.equal(editCalls.length, 0, '丢弃操作不得触发编辑回填')
+
+    const sendQueuedBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Send the queued messages now"]')
+    assert.ok(sendQueuedBtn, '空闲排队横幅应渲染立即发送按钮')
+    await act(async () => {
+      sendQueuedBtn!.click()
+    })
+    assert.deepEqual(continues, [1])
+  } finally {
+    conversationsApi.withdraw = originalWithdraw
+    conversationsApi.continue = originalContinue
+    act(() => root.unmount())
+    host.remove()
+  }
+})

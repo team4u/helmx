@@ -19,6 +19,7 @@ import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
 import {
   ContextDivider,
   PluginCard,
+  QueuedIdleNotice,
   TimelineLiveWaitingRow,
   TurnErrorNotice,
 } from './TimelineAuxRows.js'
@@ -295,6 +296,17 @@ export function ConversationTimeline({
     !sendingPending &&
     (live?.queuedInputs?.length ?? 0) === 0 &&
     items.length === 0
+  const queuedCount = items.reduce(
+    (acc, item) => (item.kind === 'human' && item.queuedMode !== undefined ? acc + 1 : acc),
+    0,
+  )
+  const showQueuedIdleNotice =
+    !isWorking &&
+    conversation.status !== 'blocked' &&
+    conversation.status !== 'error' &&
+    conversation.contextUsage?.compacting !== true &&
+    !sendingPending &&
+    queuedCount > 0
   const hasLeadingCenterSlot =
     hasOlderCursor || Boolean(historyError) || loading || showEmptyState || startersVisible
 
@@ -363,6 +375,7 @@ export function ConversationTimeline({
                       onRequestEdit={onRequestEdit}
                       onForkFromHere={entryActions.forkFromHere}
                       onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit}
+                      onDiscardQueued={entryActions.discardQueued}
                     />
                   </div>
                 )
@@ -429,6 +442,12 @@ export function ConversationTimeline({
                 editTarget={latestRetryTarget}
                 onRequestEdit={onRequestEdit}
                 onContinueTurn={entryActions.continueTurn}
+              />
+            ) : null}
+            {showQueuedIdleNotice ? (
+              <QueuedIdleNotice
+                count={queuedCount}
+                onContinueTurn={() => entryActions.continueTurn(t('conv.queued.continueFailedTitle'))}
               />
             ) : null}
           </div>
