@@ -16,6 +16,7 @@ import {
   type PluginDefinition,
   type TurnSettledPayload,
 } from '@helmx/protocol'
+import { registerClosableTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
 import { createHubHandler } from '../src/http/hub.js'
 import { doctorPluginDir } from '../src/plugins/plugin-doctor.js'
 import { PluginHost } from '../src/plugins/plugin-host.js'
@@ -45,6 +46,24 @@ async function openRuntime(dir: string) {
     buildProvider: createPluginBuildProvider(),
   })
   return { kernel, faux }
+}
+
+/**
+ * Opens a real runtime whose temp data dir is removed only after `kernel.close()`.
+ * node:test runs `after` hooks in registration order and skips the rest once one fails, so a
+ * `useTempDir` registered before `kernel.close()` deletes the dir first; on Windows that hits EBUSY
+ * on the open SQLite handle (≈11s retry, then the hook fails), `kernel.close()` never runs and the
+ * leaked runtime keeps the test process alive. `registerClosableTempDir` registers one hook that
+ * closes first and cleans in `finally`.
+ */
+async function openRuntimeWithCleanup(t: CleanupRegistrar, prefix: string) {
+  let kernel: KernelRuntime | undefined
+  const dir = await registerClosableTempDir(t, prefix, async () => {
+    await kernel?.close()
+  })
+  const opened = await openRuntime(dir)
+  kernel = opened.kernel
+  return opened
 }
 
 // ---------------------------------------------------------------------------
@@ -295,9 +314,7 @@ test('enable/disable lifecycle invalidates stale handle (409) and in-flight hand
 // ---------------------------------------------------------------------------
 
 test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable channel provenance & red line', { timeout: 60_000 }, async (t) => {
-  const dir = useTempDir(t, 'helmx-hc-rt-')
-  const { kernel, faux } = await openRuntime(dir)
-  t.after(() => kernel.close(), { timeout: 60_000 })
+  const { kernel, faux } = await openRuntimeWithCleanup(t, 'helmx-hc-rt-')
 
   const toolGate = deferred<void>()
   const disposeSecret = kernel.stash.addRedaction('WECHAT_SECRET_XYZ')
@@ -610,9 +627,7 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
 // ---------------------------------------------------------------------------
 
 test('onInput hooks cannot forge, strip, or mutate input.channel (continue or transform)', { timeout: 60_000 }, async (t) => {
-  const dir = useTempDir(t, 'helmx-hc-hook-forge-')
-  const { kernel, faux } = await openRuntime(dir)
-  t.after(() => kernel.close(), { timeout: 60_000 })
+  const { kernel, faux } = await openRuntimeWithCleanup(t, 'helmx-hc-hook-forge-')
 
   let channel!: HumanChannelHandle
   let mode: 'forge-transform' | 'strip-transform' | 'mutate-continue' | 'valid-transform' = 'valid-transform'
@@ -703,9 +718,7 @@ test('onInput hooks cannot forge, strip, or mutate input.channel (continue or tr
 })
 
 test('non-builtin ctx.host and core:* action invokeAction restrictions, while HTTP /api/plugins/* permits process tokens', { timeout: 60_000 }, async (t) => {
-  const dir = useTempDir(t, 'helmx-hc-security-')
-  const { kernel } = await openRuntime(dir)
-  t.after(() => kernel.close(), { timeout: 60_000 })
+  const { kernel } = await openRuntimeWithCleanup(t, 'helmx-hc-security-')
 
   let extHost!: HelmxHostApi
   let builtinHost!: HelmxHostApi
