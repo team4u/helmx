@@ -112,16 +112,6 @@ test('parseLocationHash: #/settings/plugins/<pluginId> 正确还原携带 plugin
   assert.deepEqual(parsedColon.primaryTarget, { kind: 'plugins', pluginId: 'builtin:workflow' })
 })
 
-test('parseLocationHash: 旧 ?p 查询参数不再参与解码，目标只来自路径段', { timeout: 60_000 }, () => {
-  // 旧 ?p 参数被静默忽略，路径段本身无子项
-  const parsed = parseLocationHash('#/settings/plugins?p=builtin:workflow')
-  assert.deepEqual(parsed.primaryTarget, { kind: 'plugins' })
-
-  // 旧顶层 #/plugins 路径形态整体非法，回退默认主屏（角色中心）
-  const legacy = parseLocationHash('#/plugins?p=builtin:workflow')
-  assert.deepEqual(legacy.primaryTarget, { kind: 'profiles' })
-})
-
 test('roundtrip: plugins 目标双向编解码往返无损', { timeout: 60_000 }, () => {
   const states: WorkspaceLocationState[] = [
     baseState({ kind: 'plugins' }),

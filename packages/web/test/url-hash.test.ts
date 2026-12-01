@@ -322,6 +322,9 @@ test('parse: 旧路径与旧查询参数一律回退默认（不保留兼容层�
   ]) {
     assert.deepEqual(parseLocationHash(raw).primaryTarget, { kind: 'profiles' }, raw)
   }
+  // 现役 settings 路径携带旧 ?p：路径段本身合法（不回退默认），旧查询参数静默忽略，目标只来自路径段
+  const legacyP = parseLocationHash('#/settings/plugins?p=builtin:workflow')
+  assert.deepEqual(legacyP.primaryTarget, { kind: 'plugins' })
   // split 内旧 id/p/tab 查询与旧路径同样失效（子项走路径段）
   assert.equal(parseLocationHash('#/c/1?split=profiles%3Fid%3Dwatchdog').splitTarget, null)
   assert.equal(parseLocationHash('#/c/1?split=plugins%3Fp%3Dbuiltin%3Aherdr').splitTarget, null)
