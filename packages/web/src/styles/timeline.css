@@ -493,10 +493,10 @@
   animation-delay: 0.32s;
 }
 
-/* 消息悬停操作条（纯图标按钮，无卡边框与背景，避免喧宾夺主） */
+/* 消息操作条（纯图标按钮，无卡边框与背景；默认对无悬停/粗指针设备常显，仅精细悬停设备按需显现） */
 .msg-hover-bar {
-  opacity: 0;
-  transition: opacity 120ms ease;
+  opacity: 0.85;
+  transition: opacity var(--dur-fast) ease;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -508,36 +508,10 @@
   max-width: max-content;
 }
 
-.msg-hover-bar .btn {
-  height: 22px;
-  min-height: 22px;
-  padding: 0 4px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--fg-muted);
-  box-shadow: none;
-}
-
-@media (hover: hover) {
-  .msg-hover-bar .btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-    color: var(--fg);
-    border: none;
+@media (hover: hover) and (pointer: fine) {
+  .msg-hover-bar {
+    opacity: 0;
   }
-}
-
-.msg-hover-bar .btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.msg-human-row .msg-hover-bar {
-  align-self: flex-end;
-}
-
-.msg-ai-block .msg-hover-bar {
-  align-self: flex-start;
 }
 
 @media (hover: hover) {
@@ -545,12 +519,31 @@
   .msg-ai-block:hover .msg-hover-bar {
     opacity: 1;
   }
+
+  .msg-hover-bar .btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+    border: none;
+  }
 }
 
+.msg-human-row:has(:focus-visible) .msg-hover-bar,
+.msg-ai-block:has(:focus-visible) .msg-hover-bar,
+.msg-hover-bar:active,
 .msg-hover-bar:focus-within,
 .msg-hover-bar:has([data-state='open']),
-.msg-hover-bar:has([data-copied='true']) {
+.msg-hover-bar:has([data-copied='true']),
+.msg-hover-bar:has([data-copy-failed='true']) {
   opacity: 1;
+}
+
+.msg-hover-bar .btn {
+  color: var(--fg-muted);
+}
+
+.msg-hover-bar .btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 /* 消息底部栏（时间元数据 + 悬停操作条） */
@@ -644,6 +637,55 @@
 .msg-meta-kv .kv-val {
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  .msg-ai-footer {
+    gap: 2px 12px;
+  }
+
+  .msg-human-footer {
+    gap: 2px 10px;
+  }
+
+  /* 32px 透明热区盒内含 9px 单侧空白，横向微出血使首尾图标在折行/单列时与正文/气泡边缘视觉齐平 */
+  .msg-hover-bar {
+    margin-inline: -6px;
+  }
+
+  .msg-hover-bar .btn {
+    width: var(--control-h-md);
+    height: var(--control-h-md);
+    border-radius: var(--control-radius-md);
+  }
+
+  .msg-hover-bar .btn.helmx-copy-menu-trigger {
+    width: auto;
+    min-width: 38px;
+    padding: 0 6px;
+  }
+
+  .msg-hover-bar .btn svg:not(.helmx-copy-menu-chevron) {
+    width: 14px;
+    height: 14px;
+  }
+
+  .msg-hover-bar .btn .helmx-copy-menu-chevron {
+    width: 10px;
+    height: 10px;
+  }
+
+  .msg-meta-trigger {
+    min-height: var(--control-h-md);
+    padding-block: 0;
+    margin-block: 0;
+  }
+
+  .msg-human-collapse-btn,
+  .msg-human-clamp-btn {
+    min-height: var(--control-h-md);
+    padding: 4px 8px;
+  }
 }
 
 /* 搜索/大纲定位闪烁高亮 */

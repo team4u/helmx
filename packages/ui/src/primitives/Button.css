@@ -199,9 +199,14 @@
 }
 
 /* 纯图标按钮原语：固定正方形与内边距归零，严格对齐三档高度与圆角 */
-.btn-icon { width: var(--control-h-md); height: var(--control-h-md); border-radius: var(--control-radius-md); padding: 0 !important; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-.btn-icon-sm { width: var(--control-h-sm); height: var(--control-h-sm); border-radius: var(--control-radius-sm); padding: 0 !important; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-.btn-icon-xs { width: var(--control-h-xs); height: var(--control-h-xs); border-radius: var(--control-radius-xs); padding: 0 !important; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.btn.btn-icon { width: var(--control-h-md); height: var(--control-h-md); border-radius: var(--control-radius-md); padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.btn.btn-icon-sm { width: var(--control-h-sm); height: var(--control-h-sm); border-radius: var(--control-radius-sm); padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.btn.btn-icon-xs { width: var(--control-h-xs); height: var(--control-h-xs); border-radius: var(--control-radius-xs); padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.btn-icon > svg,
+.btn-icon-sm > svg,
+.btn-icon-xs > svg {
+  flex-shrink: 0;
+}
 
 /* 幽灵与纯图标按钮开关激活态（IconButton active={true} 等）：悬停保持激活可读性 */
 .btn-ghost.is-active,
@@ -227,20 +232,20 @@
 .helmx-copy-menu-trigger {
   gap: 2px;
 }
-.btn-icon.helmx-copy-menu-trigger {
+.btn.btn-icon.helmx-copy-menu-trigger {
   width: auto;
   min-width: var(--control-h-md);
-  padding: 0 6px !important;
+  padding: 0 6px;
 }
-.btn-icon-sm.helmx-copy-menu-trigger {
+.btn.btn-icon-sm.helmx-copy-menu-trigger {
   width: auto;
   min-width: var(--control-h-sm);
-  padding: 0 5px !important;
+  padding: 0 5px;
 }
-.btn-icon-xs.helmx-copy-menu-trigger {
+.btn.btn-icon-xs.helmx-copy-menu-trigger {
   width: auto;
   min-width: var(--control-h-xs);
-  padding: 0 4px !important;
+  padding: 0 4px;
 }
 .helmx-copy-menu-chevron {
   opacity: 0.72;

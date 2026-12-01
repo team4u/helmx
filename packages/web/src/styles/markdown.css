@@ -430,8 +430,11 @@ pre {
 .code-block-header .btn-ghost {
   flex: 0 0 auto;
   height: 20px;
-  padding: 0 6px;
   color: var(--fg-muted);
+}
+
+.code-block-header .btn-ghost:not(.btn-icon, .btn-icon-sm, .btn-icon-xs) {
+  padding: 0 6px;
 }
 
 @media (hover: hover) {
