@@ -11,6 +11,7 @@ import {
   type PluginConfigFieldSchema,
   type PluginDefinition,
   type PluginDiagnosticError,
+  type PluginHumanChannelInfo,
   type PluginPackageManagerPort,
   type PluginSummary,
 } from '@helmx/protocol';
@@ -172,6 +173,7 @@ export async function rollbackAndRemovePlugin(
 export async function rollbackEnablePlugin(
   state: PluginState,
   prevConfigSchema: Record<string, PluginConfigFieldSchema> | null,
+  prevHumanChannel: PluginHumanChannelInfo | null,
   err: unknown,
   persistedEnabled: boolean,
   ctx: PluginTransitionContext,
@@ -183,6 +185,7 @@ export async function rollbackEnablePlugin(
     rollbackError = toJsonSafeError(teardownErr);
   }
   state.configSchema = prevConfigSchema;
+  state.humanChannel = prevHumanChannel;
   state.enabled = false;
   state.epoch += 1;
   state.phase = 'idle';
@@ -244,6 +247,7 @@ export function registerFailedPlaceholder(
       services: [],
       providers: [],
       configSchema: null,
+      humanChannel: null,
       hostReleases: new Set(),
       stopWindow: false,
     } satisfies PluginState);
@@ -252,6 +256,7 @@ export function registerFailedPlaceholder(
   state.enabled = false;
   state.phase = 'idle';
   state.epoch += 1;
+  state.humanChannel = null;
   state.loadFailed = true;
   state.lastError = spec.error;
   clearPluginRegistrations(state, ctx);

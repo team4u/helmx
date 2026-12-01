@@ -65,7 +65,6 @@ function makeHostApi(events: string[]): PluginHostBackend & { __payload: Array<{
     createAsk: async () => ({ id: 'ask-1', status: 'answered' as const, answers: {} }),
     cancelAsk: async () => {},
     onEvent: () => () => {},
-    abortConversation: async () => {},
     getConversationOwnership(): 'helmx' | 'human' {
       return 'human'
     },

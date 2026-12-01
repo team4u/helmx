@@ -217,8 +217,9 @@ export function ConfigPanel() {
   assert.ok(compiled.code.length > 0, '使用 usePluginConfig 的外部 client.tsx 编译成功')
   assert.match(compiled.code, /usePluginConfig/)
 
-  // 验证 setConfig 经 HTTP API 变更配置后，publicConfig 更新且 secret 依旧不可见
+  // 验证 setConfig 经 HTTP API（人类用户令牌）变更配置后，publicConfig 更新且 secret 依旧不可见
   const handler = createHubHandler(env.app.kernel)
+  const { token: userToken } = await env.app.kernel.auth.setup('token-speed-test-pass')
   const procToken = env.app.kernel.auth.createProcessToken()
   const changedEvents: PluginSummary[] = []
   const off = env.app.kernel.onEvent('plugin.changed', (payload) => {
@@ -232,7 +233,7 @@ export function ConfigPanel() {
       new Request('http://127.0.0.1:3202/api/plugins/test%3Apublic-config-client/config', {
         method: 'PUT',
         headers: {
-          authorization: `Bearer ${procToken.token}`,
+          authorization: `Bearer ${userToken}`,
           'content-type': 'application/json',
         },
         body: JSON.stringify({

@@ -492,6 +492,7 @@ export function pluginSummaryOf(
     ...(state.definition.icon ? { icon: state.definition.icon } : {}),
     version: state.definition.version,
     ...(state.dependencies.length > 0 ? { dependencies: [...state.dependencies] } : {}),
+    ...(state.humanChannel !== null ? { humanChannel: jsonClone(state.humanChannel) } : {}),
     enabled: state.enabled,
     status: failed ? 'failed' : active ? 'active' : 'disabled',
     ...(failed ? { error: state.lastError } : {}),

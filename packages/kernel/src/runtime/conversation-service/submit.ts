@@ -220,6 +220,7 @@ export class ConversationSubmit {
     if (opts?.mutationGuard !== undefined) {
       host.assertMutationGuard(id, opts.mutationGuard)
     }
+    opts?.assertBeforeCommit?.()
     if (prepared.kind === 'handled') return { submissionId: prepared.submissionId }
     if (prepared.finalWhenPendingAsk === 'reject') {
       this.assertNoPendingAsks(id)
@@ -286,6 +287,13 @@ export class ConversationSubmit {
     }
     const assertPendingAsk =
       prepared.finalWhenPendingAsk === 'reject' ? () => this.assertNoPendingAsks(id) : undefined
+    const combinedAssertBeforeCommit =
+      assertPendingAsk !== undefined || opts?.assertBeforeCommit !== undefined
+        ? () => {
+            opts?.assertBeforeCommit?.()
+            assertPendingAsk?.()
+          }
+        : undefined
     const freshSubmission = {
       finalInput: prepared.finalInput,
       finalWhenBusy: prepared.finalWhenBusy,
@@ -295,7 +303,7 @@ export class ConversationSubmit {
       requestId: opts?.requestId,
       ...(opts?.whenIdle !== undefined ? { whenIdle: opts.whenIdle } : {}),
       ...(opts?.mutationGuard !== undefined ? { mutationGuard: opts.mutationGuard } : {}),
-      ...(assertPendingAsk !== undefined ? { assertBeforeCommit: assertPendingAsk } : {}),
+      ...(combinedAssertBeforeCommit !== undefined ? { assertBeforeCommit: combinedAssertBeforeCommit } : {}),
     }
     if (opts?.mutationGuard !== undefined) {
       return host.withMutationGate(id, () =>
@@ -309,15 +317,22 @@ export class ConversationSubmit {
         }),
       )
     }
-    if (assertPendingAsk !== undefined) {
+    if (combinedAssertBeforeCommit !== undefined) {
       // Re-check before commit and again synchronously at commit point via assertBeforeCommit;
-      // defer title derivation until after commit succeeds so 409 ask_pending leaves zero side effects.
-      assertPendingAsk()
+      // defer title derivation until after commit succeeds so 409 leaves zero side effects.
+      combinedAssertBeforeCommit()
       return dispatchWithOneTurnOverride(false, async () => {
         const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
         const latestMeta = host.store.getConv(id)
         if (latestMeta !== undefined && !host.store.isDeleted(id)) {
           host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
+        }
+        if (
+          assertPendingAsk === undefined &&
+          prepared.finalInput.origin === 'human' &&
+          prepared.finalWhenBusy !== 'reject'
+        ) {
+          await host.supersedePendingAsks?.(id)
         }
         return submitted
       })
@@ -340,7 +355,7 @@ export class ConversationSubmit {
    */
   async continueConversation(
     id: number,
-    opts?: { mutationGuard?: GuardedMutationExpectation },
+    opts?: { mutationGuard?: GuardedMutationExpectation; assertBeforeCommit?: () => void },
   ): Promise<{ submissionId: string }> {
     const { host } = this
     host.assertWritable()
@@ -361,6 +376,7 @@ export class ConversationSubmit {
     if (opts?.mutationGuard !== undefined) {
       host.assertMutationGuard(id, opts.mutationGuard)
     }
+    opts?.assertBeforeCommit?.()
     this.assertNoPendingAsks(id, 'continue')
 
     return host.withMutationGate(id, async () => {
@@ -408,6 +424,7 @@ export class ConversationSubmit {
             if (opts?.mutationGuard !== undefined) {
               host.assertMutationGuard(id, opts.mutationGuard)
             }
+            opts?.assertBeforeCommit?.()
             this.assertNoPendingAsks(id, 'continue')
 
             const hasQueuedUserInputs = inbox.items.some(
@@ -446,6 +463,7 @@ export class ConversationSubmit {
             if (opts?.mutationGuard !== undefined) {
               host.assertMutationGuard(id, opts.mutationGuard)
             }
+            opts?.assertBeforeCommit?.()
             this.assertNoPendingAsks(id, 'continue')
             const submissionId = await conversation.admit(tx, { type: 'continue' })
             return { retry: false as const, submissionId: String(submissionId) }

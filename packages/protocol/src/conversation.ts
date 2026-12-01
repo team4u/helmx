@@ -194,6 +194,18 @@ export interface ConversationListFilter {
   topLevelOnly?: boolean
 }
 
+/** Host-stamped provenance for human inputs submitted via a declared Human Channel plugin. */
+export interface ConversationInputChannel {
+  /** Host-stamped owning plugin ID (unforgeable; never accepted from HTTP/hook callers). */
+  readonly pluginId: string
+  /** Optional external platform message ID (redacted, non-whitespace, <= 256 chars). */
+  readonly externalMessageId?: string
+  /** Optional external chat/thread ID (redacted, non-whitespace, <= 256 chars). */
+  readonly externalThreadId?: string
+  /** Optional external sender display name (redacted, non-whitespace, <= 256 chars). */
+  readonly senderName?: string
+}
+
 /** A single conversation input (`POST /api/conversations/:id/input` request body). */
 export interface ConversationInput {
   id: string
@@ -208,6 +220,8 @@ export interface ConversationInput {
   meta?: Record<string, unknown>
   /** Artifact pointers attached to the input (written into the helmx.input entry after authorization checks; lightweight metadata only, no bytes). */
   attachments?: ConversationAttachmentRef[]
+  /** Host-stamped provenance when submitted by a declared Human Channel plugin. */
+  channel?: ConversationInputChannel
 }
 
 // ---------------------------------------------------------------------------
@@ -347,6 +361,8 @@ export interface QueuedConversationInput {
   origin: InputOrigin
   createdAt: number
   attachments?: ConversationAttachmentRef[]
+  /** Host-stamped provenance when submitted by a declared Human Channel plugin. */
+  channel?: ConversationInputChannel
 }
 
 /** Conversation live incremental view (transient SSE `conversation.live` frame payload and snapshot/resumed `conversationLives`). */
@@ -434,6 +450,8 @@ export interface TurnSettledPayload {
   conversation: ConversationSummary
   inputs: ConversationInput[]
   outcome: TurnOutcome
+  /** Redacted final assistant text produced by this settled turn (set only when `outcome === 'completed'` and non-empty). */
+  assistantText?: string
   /** Error summary when outcome is failed. */
   error?: string
   settledAt: number

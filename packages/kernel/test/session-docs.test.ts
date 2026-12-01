@@ -71,7 +71,6 @@ function makeHostApi(options: { existing: Set<number> } = { existing: new Set([1
     createAsk: async () => ({ id: 'ask-1', status: 'answered', answers: {} }),
     cancelAsk: async () => {},
     onEvent: () => () => {},
-    abortConversation: async () => {},
     getConversationOwnership(): 'helmx' | 'human' {
       return 'human'
     },

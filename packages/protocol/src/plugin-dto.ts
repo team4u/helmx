@@ -15,6 +15,7 @@ import type {
   HookName,
   PluginConfigFieldSchema,
   PluginDiagnosticError,
+  PluginHumanChannelInfo,
   PluginStatus,
 } from './plugin-contract-types.js'
 import type { PluginManifestProjection } from './plugin-manifest.js'
@@ -182,6 +183,8 @@ export interface PluginSummary {
   version?: string
   /** Other plugin IDs this plugin depends on (deduplicated at the registration boundary; all must be enabled before enabling). */
   dependencies?: string[]
+  /** Present when the plugin declares itself as an interactive human channel via `ctx.humanChannel(spec)`. */
+  humanChannel?: PluginHumanChannelInfo
   enabled: boolean
   /** Current plugin status: active | disabled | failed. */
   status?: PluginStatus

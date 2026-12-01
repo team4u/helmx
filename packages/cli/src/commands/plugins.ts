@@ -77,10 +77,20 @@ export function pluginsCommands(): CommandSpec[] {
           return
         }
         const list = result as PluginSummary[]
+        const hasChannel = list.some((p) => p.humanChannel !== undefined)
         printTableColumns(ctx.io, list, [
           { label: 'id', value: (p) => p.id },
           { label: 'status', value: (p) => p.status ?? (p.enabled ? 'active' : 'disabled') },
           { label: 'name', value: (p) => resolveDisplayString(p.name) },
+          ...(hasChannel
+            ? [
+                {
+                  label: 'channel',
+                  value: (p: PluginSummary) =>
+                    p.humanChannel !== undefined ? resolveDisplayString(p.humanChannel.label) : '',
+                },
+              ]
+            : []),
           { label: 'description', value: (p) => (p.description !== undefined ? resolveDisplayString(p.description) : '') },
           { label: 'error', value: (p) => (p.error ? `${p.error.code} (${p.error.stage}): ${p.error.message}` : '') },
         ])

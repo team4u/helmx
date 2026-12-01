@@ -26,6 +26,7 @@ import { CONVERSATION_STATUSES, type ConversationInput, type ConversationSummary
 const NonEmptyString = Type.String({ minLength: 1 })
 /** At least one non-whitespace character (attachment ids must not be blank). */
 const NonWhitespaceString = Type.String({ pattern: /\S/.source })
+const BoundedNonWhitespaceString = Type.String({ pattern: /\S/.source, maxLength: 256 })
 const SafePositiveInt = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 const SafeNonNegativeInt = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
 
@@ -43,6 +44,16 @@ const ConversationAttachmentRefSchema = Type.Object({
   size: SafeNonNegativeInt,
 })
 
+const ConversationInputChannelSchema = Type.Object(
+  {
+    pluginId: NonWhitespaceString,
+    externalMessageId: Type.Optional(BoundedNonWhitespaceString),
+    externalThreadId: Type.Optional(BoundedNonWhitespaceString),
+    senderName: Type.Optional(BoundedNonWhitespaceString),
+  },
+  { additionalProperties: false },
+)
+
 const ConversationInputDtoSchema = Type.Object({
   id: NonEmptyString,
   text: Type.String(),
@@ -52,6 +63,7 @@ const ConversationInputDtoSchema = Type.Object({
   createdAt: SafeNonNegativeInt,
   meta: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   attachments: Type.Optional(Type.Array(ConversationAttachmentRefSchema)),
+  channel: Type.Optional(ConversationInputChannelSchema),
 })
 
 const CONVERSATION_CONTEXT_USAGE_SCHEMA = Type.Object(

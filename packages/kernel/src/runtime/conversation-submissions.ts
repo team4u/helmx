@@ -151,6 +151,7 @@ export class ConversationSubmissionService {
     id: number,
     opts: { submissionId: number },
     guard?: GuardedMutationExpectation,
+    assertBeforeCommit?: () => void,
   ): Promise<ConversationWithdrawResponse> {
     if (this.host.isClosed()) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting withdrawal', 503)
     const raw = opts.submissionId
@@ -161,6 +162,7 @@ export class ConversationSubmissionService {
       })
     }
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
     requireConv(this.host.store, id)
     const sub = await getSdkSubmission(this.host.harness, raw, BACKGROUND_CONTEXT)
     const rec = sub ? await sub.status(BACKGROUND_CONTEXT) : undefined
@@ -171,6 +173,7 @@ export class ConversationSubmissionService {
       })
     }
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
     const outcome = await abortSdkSubmission(this.host.harness, raw, BACKGROUND_CONTEXT, id)
     if (outcome === 'not_found') {
       throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, {
@@ -190,16 +193,21 @@ export class ConversationSubmissionService {
     }
   }
 
-  async abortConversation(id: number): Promise<void> {
-    const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
-    if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-    const wasBusy = this.host.tracker.hasLiveWork(id)
-    await conversation.abort(BACKGROUND_CONTEXT)
-    if (this.host.hasAutoResetRuntimeModel?.(id)) {
-      await this.host.resetRuntimeModelOnRunEnd?.(id)
+  async abortConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<void> {
+    const run = async (): Promise<void> => {
+      opts?.assertBeforeCommit?.()
+      const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
+      if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+      opts?.assertBeforeCommit?.()
+      const wasBusy = this.host.tracker.hasLiveWork(id)
+      await conversation.abort(BACKGROUND_CONTEXT)
+      if (this.host.hasAutoResetRuntimeModel?.(id)) {
+        await this.host.resetRuntimeModelOnRunEnd?.(id, opts?.assertBeforeCommit !== undefined ? { insideMutationGate: true } : undefined)
+      }
+      if (wasBusy) this.host.tracker.settleAborted(id)
+      else this.host.tracker.clearQueuedTracking(id)
     }
-    if (wasBusy) this.host.tracker.settleAborted(id)
-    else this.host.tracker.clearQueuedTracking(id)
+    return opts?.assertBeforeCommit !== undefined ? this.host.withMutationGate(id, run) : run()
   }
 
   async abortConversationGuarded(id: number, guard: GuardedMutationExpectation): Promise<void> {

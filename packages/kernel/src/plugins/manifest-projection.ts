@@ -249,6 +249,7 @@ export function buildPluginManifestProjection(
       ? { error: normalizeDiagnosticError(state.lastError) }
       : {}),
     dependencies,
+    ...(state.humanChannel !== null ? { humanChannel: jsonClone(state.humanChannel) } : {}),
     hooks,
     actions,
     tools,

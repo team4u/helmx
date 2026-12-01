@@ -79,12 +79,12 @@ function makeManagedAssetsPlugin(dataDir: string, onStarted?: (ids: { routerId: 
             title: 'Managed Hub',
             profileId: 'managed-hub',
           })
-          ctx.host.markConversationOwnership(router.id, 'helmx')
+          assert.equal(router.ownedBy, 'helmx')
           const helper = await ctx.host.createConversation({
             title: 'Managed Helper',
             profileId: 'managed-helper',
           })
-          ctx.host.markConversationOwnership(helper.id, 'helmx')
+          assert.equal(helper.ownedBy, 'helmx')
           releases = [
             ctx.host.manageConversation(router.id),
             ctx.host.manageConversation(helper.id),

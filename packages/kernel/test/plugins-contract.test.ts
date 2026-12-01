@@ -60,8 +60,16 @@ class FakeBackend extends PluginHostBackendFixtureBase {
   updateConversation(id: number): Promise<ConversationSummary> {
     return Promise.resolve(this.getConversation(id));
   }
-  abortConversation(): Promise<void> {
-    return Promise.resolve();
+  updateConversationGuarded(
+    id: number,
+    _patch: unknown,
+    guard: { expectedOwnership?: string } = {},
+  ): Promise<ConversationSummary> {
+    const owner = this.getConversationOwnership();
+    if (owner === 'human' || (guard.expectedOwnership !== undefined && owner !== guard.expectedOwnership)) {
+      throw new HelmxError('ownership_conflict', `conversation ${id} is owned by ${owner}`, 409);
+    }
+    return Promise.resolve(this.getConversation(id));
   }
   getConversationOwnership(): 'helmx' | 'human' {
     return 'human';
@@ -716,7 +724,7 @@ test('stale-epoch ctx rejects host lifecycle acquisitions on disable', { timeout
   throwsCode(() => stolenHost!.onEvent('workflow.settled', () => {}), 'plugin_context_expired');
 });
 
-test('ctx.host wrapper forwards updateConversation / markConversationOwnership / createAsk cleanly', { timeout: 60_000 }, async () => {
+test('ctx.host wrapper forwards updateConversation / markConversationOwnership / createAsk for builtin:* and enforces ownership boundaries for external plugins', { timeout: 60_000 }, async () => {
   const host = makeHost();
   const marked: Array<{ id: number; owner: string }> = [];
   const origMark = backend.markConversationOwnership.bind(backend);
@@ -725,7 +733,7 @@ test('ctx.host wrapper forwards updateConversation / markConversationOwnership /
     origMark(id, owner);
   };
   await host.register({
-    id: 'p:fwd',
+    id: 'builtin:fwd',
     definePlugin: (ctx) => {
       void ctx.host.updateConversation(1, { title: 'renamed' });
       ctx.host.markConversationOwnership(5, 'helmx');
@@ -736,7 +744,17 @@ test('ctx.host wrapper forwards updateConversation / markConversationOwnership /
       });
     },
   });
-  assert.equal(host.list().length, 1);
+  let extHost: Parameters<PluginDefinition['definePlugin']>[0]['host'] | undefined;
+  await host.register({
+    id: 'ext:fwd',
+    definePlugin: (ctx) => {
+      extHost = ctx.host;
+    },
+  });
+  assert.ok(extHost);
+  throwsCode(() => extHost!.markConversationOwnership(5, 'helmx'), 'forbidden');
+  await assertRejectsCode(() => extHost!.updateConversation(1, { title: 'blocked' }), 'ownership_conflict');
+  assert.equal(host.list().length, 2);
   assert.deepEqual(marked, [{ id: 5, owner: 'helmx' }]);
 });
 

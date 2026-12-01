@@ -101,12 +101,14 @@ export class ConversationContextOps {
     id: number,
     opts?: { handoff?: string },
     guard?: GuardedMutationExpectation,
+    assertBeforeCommit?: () => void,
   ): Promise<ConversationSummary> {
     this.assertOpen()
     assertPositiveConversationId(id)
     const handoff = assertOptionalStringOption(opts, 'handoff')
     const { conversation } = await this.conversationForContextOp(id)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
     const safeHandoff = handoff !== undefined && handoff !== '' ? this.host.stash.redact(handoff) : undefined
     await conversation.reset(safeHandoff, BACKGROUND_CONTEXT)
     if (this.host.hasRuntimeModelOverride?.(id) === true) {
@@ -133,12 +135,14 @@ export class ConversationContextOps {
     id: number,
     opts?: { instructions?: string },
     guard?: GuardedMutationExpectation,
+    assertBeforeCommit?: () => void,
   ): Promise<{ taskId: number; conversation: ConversationSummary }> {
     this.assertOpen()
     assertPositiveConversationId(id)
     const instructions = assertOptionalStringOption(opts, 'instructions')
     const { conversation } = await this.conversationForContextOp(id)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
     const safeInstructions =
       instructions !== undefined && instructions !== ''
         ? this.host.stash.redact(instructions)

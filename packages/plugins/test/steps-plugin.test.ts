@@ -102,7 +102,6 @@ function makeBaseBackend(): PluginHostBackend {
     getConversation: () => unsupported('host.getConversation'),
     getConversationDetail: () => unsupported('host.getConversationDetail'),
     updateConversation: () => unsupported('host.updateConversation'),
-    abortConversation: () => unsupported('host.abortConversation'),
     getConversationOwnership: () => unsupported('host.getConversationOwnership'),
     markConversationOwnership: () => unsupported('host.markConversationOwnership'),
     spawnAgent: () => unsupported('host.spawnAgent'),

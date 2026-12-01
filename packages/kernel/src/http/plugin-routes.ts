@@ -70,6 +70,17 @@ export interface PluginRoutesTarget {
   readonly stash?: PluginRoutesStash
 }
 
+function assertHumanAuthForPluginMutation(route: RouteContext, operation: string): void {
+  if (route.authKind === 'process') {
+    throw new HelmxError(
+      'forbidden',
+      `Plugin management write operation '${operation}' requires human authentication (process tokens are rejected)`,
+      403,
+      { operation, authKind: route.authKind },
+    )
+  }
+}
+
 function dispatchPluginJsonRoutes(
   kernel: Pick<PluginRoutesTarget, 'plugins' | 'stash'>,
 ): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
@@ -131,37 +142,43 @@ function dispatchPluginJsonRoutes(
       },
     },
 
-    'plugins.config_set': async (input) => {
+    'plugins.config_set': async (input, { route }) => {
+      assertHumanAuthForPluginMutation(route, 'plugins.config_set')
       await kernel.plugins.setConfig(input.id as string, { ...(input.values as Record<string, unknown>) })
       return { ok: true }
     },
 
-    'plugins.enable': async (input) => {
+    'plugins.enable': async (input, { route }) => {
+      assertHumanAuthForPluginMutation(route, 'plugins.enable')
       await kernel.plugins.enable(input.id as string)
       return kernel.plugins.list()
     },
 
-    'plugins.disable': async (input, { body, query }) => {
+    'plugins.disable': async (input, { route, body, query }) => {
+      assertHumanAuthForPluginMutation(route, 'plugins.disable')
       const force = body.force === true || query.force === true
       await kernel.plugins.disable(input.id as string, force ? { force: true } : undefined)
       return kernel.plugins.list()
     },
 
-    'plugins.reload': (input, { redactor }) => {
+    'plugins.reload': (input, { route, redactor }) => {
+      assertHumanAuthForPluginMutation(route, 'plugins.reload')
       if (kernel.plugins.reloadExternalPlugin === undefined) {
         return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin hot reload')
       }
       return kernel.plugins.reloadExternalPlugin(input.id as string)
     },
 
-    'plugins.rescan': (_input, { redactor }) => {
+    'plugins.rescan': (_input, { route, redactor }) => {
+      assertHumanAuthForPluginMutation(route, 'plugins.rescan')
       if (kernel.plugins.rescanExternalPlugins === undefined) {
         return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin rescan')
       }
       return kernel.plugins.rescanExternalPlugins()
     },
 
-    'plugins.install': (input, { redactor }) => {
+    'plugins.install': (input, { route, redactor }) => {
+      assertHumanAuthForPluginMutation(route, 'plugins.install')
       if (kernel.plugins.installPluginPackage === undefined) {
         return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin package installation')
       }
@@ -172,7 +189,8 @@ function dispatchPluginJsonRoutes(
       )
     },
 
-    'plugins.update': (input, { redactor }) => {
+    'plugins.update': (input, { route, redactor }) => {
+      assertHumanAuthForPluginMutation(route, 'plugins.update')
       if (kernel.plugins.updatePluginPackage === undefined) {
         return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin package updates')
       }
@@ -180,7 +198,8 @@ function dispatchPluginJsonRoutes(
       return kernel.plugins.updatePluginPackage(input.id as string, opts)
     },
 
-    'plugins.remove': (input, { redactor }) => {
+    'plugins.remove': (input, { route, redactor }) => {
+      assertHumanAuthForPluginMutation(route, 'plugins.remove')
       if (kernel.plugins.removePluginPackage === undefined) {
         return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin package removal')
       }

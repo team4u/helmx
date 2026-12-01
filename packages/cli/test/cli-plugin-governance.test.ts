@@ -254,6 +254,67 @@ test('plugins manifest: GET /api/plugins/:id/manifest with URI encoding, --json 
   assert.notEqual(extra.code, 0)
 })
 
+test('plugins list and manifest surface humanChannel metadata with LocalizedText resolution', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-hc-')
+  const summary = [
+    makePluginSummary({
+      id: 'ext:wechat',
+      name: { en: 'WeChat Bridge', 'zh-CN': '微信桥接' },
+      enabled: false,
+      status: 'disabled',
+      humanChannel: {
+        label: { en: 'WeChat', 'zh-CN': '微信' },
+        icon: 'message-circle',
+      },
+    }),
+  ]
+  const manifest = {
+    id: 'ext:wechat',
+    name: { en: 'WeChat Bridge', 'zh-CN': '微信桥接' },
+    enabled: false,
+    status: 'disabled',
+    dependencies: [],
+    humanChannel: {
+      label: { en: 'WeChat', 'zh-CN': '微信' },
+      icon: 'message-circle',
+      description: { en: 'Relay messages', 'zh-CN': '转发消息' },
+    },
+    hooks: [],
+    actions: [],
+    tools: [],
+    ui: [],
+    routes: [],
+    docs: [],
+    configFields: [],
+    providers: [],
+    services: [],
+    clientModules: [],
+  }
+  const hub = await startMockHub(
+    {
+      'GET /api/plugins': () => ({ body: summary }),
+      'GET /api/plugins/ext%3Awechat/manifest': () => ({ body: manifest }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  const lj = await runCliCaptured(['plugins', 'list', '--json'], env)
+  assert.equal(lj.code, 0, lj.err)
+  assert.deepEqual(JSON.parse(lj.out), summary)
+
+  const lh = await runCliCaptured(['plugins', 'list'], env)
+  assert.equal(lh.code, 0, lh.err)
+  assert.ok(lh.out.includes('channel'), lh.out)
+  assert.ok(lh.out.includes('WeChat'), lh.out)
+
+  const mh = await runCliCaptured(['plugins', 'manifest', 'ext:wechat'], env)
+  assert.equal(mh.code, 0, mh.err)
+  assert.ok(mh.out.includes('humanChannel'), mh.out)
+  assert.ok(mh.out.includes('WeChat'), mh.out)
+  assert.ok(!mh.out.includes('"zh-CN"'), `raw localized map must not leak into human output:\n${mh.out}`)
+})
+
 test('plugins config-catalog: GET /api/plugins/config-catalog with --json passthrough and human table formatting', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const catalog = [

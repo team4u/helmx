@@ -13,6 +13,7 @@ import type {
   PluginConfigFieldType,
   PluginConfigFieldValue,
   PluginDiagnosticError,
+  PluginHumanChannelInfo,
   PluginPromptFields,
   PluginRouteMethod,
   PluginStatus,
@@ -94,6 +95,8 @@ export interface PluginManifestProjection {
   status: PluginStatus
   error?: PluginDiagnosticError
   dependencies: string[]
+  /** Present when the plugin declares itself as an interactive human channel via `ctx.humanChannel(spec)`. */
+  humanChannel?: PluginHumanChannelInfo
   hooks: HookName[]
   actions: PluginManifestAction[]
   tools: PluginManifestTool[]

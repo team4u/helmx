@@ -25,6 +25,7 @@ import { assertValidId, idempotentRelease, jsonClone } from './shared.js';
 import { isPluginStateActive, resolveEffectiveConfig } from './lifecycle-helpers.js';
 import { assertValidProviderShape } from './provider-coordinator.js';
 import { wrapHostApi, type HostApiDependencies } from './host-api.js';
+import { createHumanChannelHandle, normalizeHumanChannelSpec } from './human-channel.js';
 import type {
   PluginConfigStore,
   PluginState,
@@ -354,6 +355,20 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
     },
 
     ui,
+
+    humanChannel: (spec) => {
+      assertOpen('declare humanChannel');
+      if (state.humanChannel !== null) {
+        throw new HelmxError(
+          'duplicate_human_channel',
+          `Plugin ${pluginId} declared duplicate humanChannel`,
+          409,
+          { pluginId },
+        );
+      }
+      state.humanChannel = normalizeHumanChannelSpec(pluginId, spec);
+      return createHumanChannelHandle(state, epoch, hostDeps);
+    },
 
     host,
   };

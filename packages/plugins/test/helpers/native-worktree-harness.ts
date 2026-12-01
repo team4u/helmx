@@ -443,7 +443,6 @@ export async function executeCleanupTool(
     getConversation: (id: number) =>
       makeConversationSummary({ id, cwd: dataDir, model: '', createdAt: 1, updatedAt: 1 }),
     updateConversation: async () => ({}) as never,
-    abortConversation: async () => {},
     getConversationOwnership(id: number): 'helmx' | 'human' {
       return id === 1 ? 'human' : 'helmx'
     },
@@ -555,7 +554,6 @@ export async function openWorkflowPluginHost(options: {
     getConversation: (id: number) =>
       makeConversationSummary({ id, cwd: options.repoDir, model: '', createdAt: 1, updatedAt: 1 }),
     updateConversation: async () => ({}) as never,
-    abortConversation: async () => {},
     getConversationOwnership: (id: number) => (id === 1 ? 'human' : 'helmx'),
     spawnAgent: async () => ({}),
     runGate: async () => ({ ok: true, output: '' }),

@@ -2,6 +2,16 @@
  * PluginHost type and interface definitions.
  */
 import type {
+  AskAnswers,
+  AskSpec,
+  AskStatus,
+  ConversationForkOptions,
+  ConversationInit,
+  ConversationInputChannel,
+  ConversationInputResult,
+  ConversationPatch,
+  ConversationSummary,
+  ConversationWithdrawResponse,
   HelmxHostAgentApi,
   HelmxHostAskApi,
   HelmxHostAssetApi,
@@ -16,10 +26,13 @@ import type {
   PluginConfigFieldSchema,
   PluginDefinition,
   PluginDiagnosticError,
+  PluginHumanChannelInfo,
   PluginPackageManagerProvider,
   PluginPackagesConfigPort,
   PluginServiceSpec,
   PluginSkillAsset,
+  WhenBusy,
+  WhenPendingAsk,
 } from '@helmx/protocol';
 import type { Provider } from '@earendil-works/pi-ai';
 import type { KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
@@ -88,20 +101,18 @@ export type PluginHostTriggerBackend = HelmxHostTriggerApi
 /** Conversation ports a composition root may leave unwired (`ctx.host` rejects with 501 `not_supported`). */
 type PluginHostOptionalConversationPort =
   | 'submitInputGuarded'
+  | 'updateConversationGuarded'
   | 'getConversationSubmission'
   | 'searchConversations'
   | 'setConversationRuntimeModel'
   | 'abortConversationGuarded'
   | 'deleteConversationGuarded'
-  | 'resetConversation'
   | 'resetConversationGuarded'
-  | 'compactConversation'
   | 'compactConversationGuarded'
 
 /**
  * Conversation domain: the public slice, except `manageConversation` (tagged with the owning
- * `pluginId`) and the ports a host may leave unwired — guarded mutations, human-channel
- * maintenance and conversation reads/search.
+ * `pluginId`) and the ports a host may leave unwired — guarded mutations and conversation reads/search.
  */
 export interface PluginHostConversationBackend
   extends Omit<HelmxHostConversationApi, 'manageConversation' | PluginHostOptionalConversationPort>,
@@ -144,6 +155,75 @@ export interface PluginHostEnvBackend extends Omit<HelmxHostEnvApi, 'nodeIpc' | 
   openTunnel?: HelmxHostOpenTunnelPort
 }
 
+export interface PluginHostHumanChannelSubmitOptions {
+  whenBusy?: WhenBusy;
+  whenPendingAsk?: WhenPendingAsk;
+  attachments?: string[];
+  requestId?: string;
+  model?: string;
+  thinkingLevel?: string;
+  meta?: Record<string, unknown>;
+  channel: ConversationInputChannel;
+  assertBeforeCommit: () => void;
+}
+
+/**
+ * Host backend port backing `ctx.humanChannel(spec)` (`HumanChannelHandle`).
+ * Optional on `PluginHostBackend` (wired in `KernelRuntime`; 501 `not_supported` when absent).
+ */
+export interface PluginHostHumanChannelBackend {
+  submitInput(
+    conversationId: number,
+    text: string,
+    opts: PluginHostHumanChannelSubmitOptions,
+  ): Promise<{ submissionId: string }>;
+  waitForInput(
+    conversationId: number,
+    submissionId: string,
+    signal?: AbortSignal,
+  ): Promise<ConversationInputResult>;
+  withdrawQueuedInput(
+    conversationId: number,
+    opts: { submissionId: number },
+    assertBeforeCommit: () => void,
+  ): Promise<ConversationWithdrawResponse>;
+  continueConversation(
+    conversationId: number,
+    assertBeforeCommit: () => void,
+  ): Promise<{ submissionId: string }>;
+  abortConversation(
+    conversationId: number,
+    assertBeforeCommit: () => void,
+  ): Promise<void>;
+  resetConversation(
+    conversationId: number,
+    opts: { handoff?: string } | undefined,
+    assertBeforeCommit: () => void,
+  ): Promise<ConversationSummary>;
+  compactConversation(
+    conversationId: number,
+    opts: { instructions?: string } | undefined,
+    assertBeforeCommit: () => void,
+  ): Promise<{ taskId: number; conversation: ConversationSummary }>;
+  createConversation(init: ConversationInit): Promise<ConversationSummary>;
+  forkConversation(
+    id: number,
+    opts: Pick<ConversationForkOptions, 'entryId' | 'title' | 'ownedBy'>,
+  ): Promise<ConversationSummary>;
+  updateConversation(
+    conversationId: number,
+    patch: ConversationPatch,
+    assertBeforeCommit: () => void,
+  ): Promise<ConversationSummary>;
+  listAsks(conversationId: number, status?: AskStatus): AskSpec[];
+  getAsk(askId: string): AskSpec | undefined;
+  answerAsk(
+    askId: string,
+    answers: AskAnswers,
+    expectedStateSeq?: number,
+  ): Promise<void>;
+}
+
 export interface PluginHostBackend
   extends PluginHostCoreBackend,
     PluginHostTriggerBackend,
@@ -151,7 +231,10 @@ export interface PluginHostBackend
     PluginHostAskBackend,
     PluginHostAgentBackend,
     PluginHostAssetBackend,
-    PluginHostEnvBackend {}
+    PluginHostEnvBackend {
+  /** Optional interactive Human Channel backend port (wired in full KernelRuntime; 501 `not_supported` when absent). */
+  humanChannel?: PluginHostHumanChannelBackend;
+}
 
 /** Optional backend function ports mapped to their (non-undefined) call signatures. */
 type PluginHostOptionalFunctionPorts = {
@@ -237,7 +320,6 @@ export type PluginPhase = 'idle' | 'defining' | 'deactivating';
 export const STOP_WINDOW_HOST_CALLS: ReadonlySet<string> = new Set([
   'host.listConversations',
   'host.getConversation',
-  'host.abortConversation',
   'host.abortConversationGuarded',
   'host.cancelAsk',
   'host.emitEvent',
@@ -270,6 +352,8 @@ export interface PluginState {
   /** Model providers declared in this cycle (mounted on enable, unmounted in reverse order on disable). */
   providers: ProviderEntry[];
   configSchema: Record<string, PluginConfigFieldSchema> | null;
+  /** Human Channel capability metadata declared via `ctx.humanChannel(spec)`, or `null` if undeclared. */
+  humanChannel: PluginHumanChannelInfo | null;
   /** Host lifecycle resource release handles acquired during this enablement cycle. */
   hostReleases: Set<() => void>;
   /** Backend TS loader root release handle bound to the registered external plugin instance lifetime. */

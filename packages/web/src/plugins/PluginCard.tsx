@@ -89,7 +89,12 @@ export function PluginCard({
   const toolCount = plugin.tools?.length ?? 0
   const actionCount = plugin.actions?.length ?? 0
   const hookCount = plugin.hooks?.length ?? 0
-  const hasCapabilityBadges = toolCount > 0 || actionCount > 0 || hookCount > 0
+  const humanChannelLabel =
+    plugin.humanChannel !== undefined
+      ? resolveLocalizedText(plugin.humanChannel.label, locale) || t('plugins.card.humanChannelBadge')
+      : null
+  const hasCapabilityBadges =
+    plugin.humanChannel !== undefined || toolCount > 0 || actionCount > 0 || hookCount > 0
   const errorSummary = failed && plugin.error?.message ? plugin.error.message : null
 
   return (
@@ -223,6 +228,15 @@ export function PluginCard({
         <>
           {hasCapabilityBadges && (
             <Stack direction="horizontal" gap="xs" align="center" wrap>
+              {plugin.humanChannel !== undefined && humanChannelLabel !== null && (
+                <Badge
+                  tone="accent"
+                  icon={plugin.humanChannel.icon ?? plugin.icon ?? 'message-circle'}
+                  title={t('plugins.card.humanChannelTitle', { label: humanChannelLabel })}
+                >
+                  {humanChannelLabel}
+                </Badge>
+              )}
               {toolCount > 0 && (
                 <Badge tone="neutral" mono icon="wrench" title={t('plugins.card.toolsTitle', { count: toolCount })}>
                   {`${toolCount} Tools`}

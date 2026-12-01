@@ -114,7 +114,6 @@ function makeControlledBackend(dataDir: string): ControlledBackend & PluginHostB
     async cancelAsk() {},
     onEvent() { return () => {} },
     getConversationOwnership: () => 'human',
-    abortConversation: async () => {},
     spawnAgent: async () => ({}),
     runGate: async () => ({ ok: true, output: '' }),
     execEnv: async () => { throw new HelmxError('unsupported', '本 fixture 不执行节点命令', 501) },

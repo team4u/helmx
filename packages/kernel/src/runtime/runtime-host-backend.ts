@@ -19,6 +19,7 @@ import type {
   PluginHostConversationBackend,
   PluginHostCoreBackend,
   PluginHostEnvBackend,
+  PluginHostHumanChannelBackend,
   PluginHostTriggerBackend,
 } from '../plugins/types.js'
 import type { HelmxStore } from './store.js'
@@ -78,13 +79,11 @@ function conversationBackend(runtime: RuntimeHostBackendSource): PluginHostConve
     getConversationDetail: (id, options) => runtime.conversations.getConversationDetail(id, options),
     getConversationSubmission: (id, requestId) => runtime.conversations.getConversationSubmission(id, requestId),
     updateConversation: (id, patch) => runtime.conversations.updateConversation(id, patch),
+    updateConversationGuarded: (id, patch, guard) => runtime.conversations.updateConversationGuarded(id, patch, guard),
     setConversationRuntimeModel: (id, target) => runtime.conversations.setConversationRuntimeModel(id, target),
-    abortConversation: (id) => runtime.conversations.abortConversation(id),
     abortConversationGuarded: (id, guard) => runtime.conversations.abortConversationGuarded(id, guard),
     deleteConversationGuarded: (id, guard, opts) => runtime.conversations.deleteConversationGuarded(id, guard, opts),
-    resetConversation: (id, opts) => runtime.conversations.resetConversation(id, opts),
     resetConversationGuarded: (id, opts, guard) => runtime.conversations.resetConversationGuarded(id, opts, guard),
-    compactConversation: (id, opts) => runtime.conversations.compactConversation(id, opts),
     compactConversationGuarded: (id, opts, guard) => runtime.conversations.compactConversationGuarded(id, opts, guard),
     getConversationOwnership: (id) => runtime.ownership.getOwnership(id),
     manageConversation: (id, pluginId) => runtime.ownership.manage(id, pluginId),
@@ -188,6 +187,44 @@ function envBackend(runtime: RuntimeHostBackendSource): PluginHostEnvBackend {
 }
 
 /**
+ * Human Channel domain: first-class interactive human-owned conversation port.
+ */
+function humanChannelBackend(runtime: RuntimeHostBackendSource): PluginHostHumanChannelBackend {
+  return {
+    submitInput: (conversationId, text, opts) =>
+      runtime.conversations.submitInput(conversationId, text, {
+        ...opts,
+        origin: 'human',
+      }),
+    waitForInput: (conversationId, submissionId, signal) =>
+      runtime.conversations.waitForInput(conversationId, submissionId, signal),
+    withdrawQueuedInput: (conversationId, opts, assertBeforeCommit) =>
+      runtime.conversations.withdrawQueuedInput(conversationId, opts, { assertBeforeCommit }),
+    continueConversation: (conversationId, assertBeforeCommit) =>
+      runtime.conversations.continueConversation(conversationId, { assertBeforeCommit }),
+    abortConversation: (conversationId, assertBeforeCommit) =>
+      runtime.conversations.abortConversation(conversationId, { assertBeforeCommit }),
+    resetConversation: (conversationId, opts, assertBeforeCommit) =>
+      runtime.conversations.resetConversation(conversationId, opts, { assertBeforeCommit }),
+    compactConversation: (conversationId, opts, assertBeforeCommit) =>
+      runtime.conversations.compactConversation(conversationId, opts, { assertBeforeCommit }),
+    createConversation: (init) => runtime.conversations.createConversation(init),
+    forkConversation: (id, opts) => runtime.conversations.forkConversation(id, opts),
+    updateConversation: (conversationId, patch, assertBeforeCommit) =>
+      runtime.conversations.updateConversation(conversationId, patch, { assertBeforeCommit }),
+    listAsks: (conversationId, status) =>
+      runtime.asks.listAsks({
+        conversationId,
+        ...(status !== undefined ? { status } : {}),
+      }),
+    getAsk: (askId) => runtime.asks.getAsk(askId),
+    answerAsk: async (askId, answers, expectedStateSeq) => {
+      await runtime.asks.answerAsk(askId, answers, expectedStateSeq)
+    },
+  }
+}
+
+/**
  * Construct the host backend interface required by `PluginHost` (`PluginHostBackend`): one adapter
  * per capability domain, composed into the flat backend shape.
  */
@@ -200,6 +237,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource): Plug
     ...agentBackend(runtime),
     ...assetBackend(runtime),
     ...envBackend(runtime),
+    humanChannel: humanChannelBackend(runtime),
   }
 }
 

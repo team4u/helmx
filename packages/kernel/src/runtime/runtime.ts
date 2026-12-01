@@ -707,7 +707,14 @@ export class KernelRuntime {
       }
     }
     const latestConversation = this.safeSummary(convId) ?? payload.conversation
-    const turnEvent: TurnSettledPayload = { ...payload, conversation: latestConversation, inputs: consumed }
+    const redactedAssistantText =
+      payload.assistantText !== undefined ? this.stash.redact(payload.assistantText) : undefined
+    const turnEvent: TurnSettledPayload = {
+      ...payload,
+      conversation: latestConversation,
+      inputs: consumed,
+      ...(redactedAssistantText !== undefined ? { assistantText: redactedAssistantText } : {}),
+    }
     try {
       const outcome = await this.svc.hookBridge.runHookChain('turn_settled', turnEvent)
       if (outcome?.action === 'handled') return

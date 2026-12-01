@@ -2,12 +2,12 @@
  * Human / queued / external-origin input pill row for ConversationTimeline.
  */
 import { memo, useEffect, useId, useState } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
 import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
-import { useStoreActions } from '../lib/store-context.js'
+import { useOptionalPlugins, useStoreActions } from '../lib/store-context.js'
 import { MarkdownView } from './MarkdownView.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import {
@@ -52,9 +52,31 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onWithdrawQueuedEdit,
 }: TimelineHumanMessageProps) {
   const { pushNotice } = useStoreActions()
-  const { t } = useWebLocale()
+  const { locale, t } = useWebLocale()
+  const plugins = useOptionalPlugins()
   const [forking, setForking] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
+
+  const channelMeta = item.origin === 'human' ? item.channel : undefined
+  const channelPlugin = channelMeta !== undefined ? plugins?.find((p) => p.id === channelMeta.pluginId) : undefined
+  const channelLabel =
+    channelMeta === undefined
+      ? undefined
+      : (channelPlugin?.humanChannel ? resolveLocalizedText(channelPlugin.humanChannel.label, locale) : '') ||
+        (channelPlugin ? resolveLocalizedText(channelPlugin.name, locale) : '') ||
+        channelMeta.pluginId
+  const channelIcon =
+    channelMeta === undefined ? undefined : channelPlugin?.humanChannel?.icon ?? channelPlugin?.icon ?? 'message-circle'
+  const channelDisplay =
+    channelMeta !== undefined && channelLabel !== undefined
+      ? channelMeta.senderName !== undefined && channelMeta.senderName !== channelLabel
+        ? `${channelLabel} · ${channelMeta.senderName}`
+        : channelLabel
+      : undefined
+  const channelTitle =
+    channelMeta !== undefined && channelLabel !== undefined
+      ? t('conv.origin.channelTitle', { label: channelLabel, pluginId: channelMeta.pluginId })
+      : undefined
 
   const humanTime = formatMessageTime(item.createdAt)
   const humanFullTime = formatFullTimestamp(item.createdAt)
@@ -148,6 +170,12 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
         <span className="msg-origin-tag msg-editing-tag" role="status">
           <HelmxIcon name="edit" size={11} />
           {t('conv.human.editingBadge')}
+        </span>
+      ) : null}
+      {channelDisplay !== undefined && channelIcon !== undefined ? (
+        <span className="msg-origin-tag msg-channel-tag" title={channelTitle}>
+          <HelmxIcon name={channelIcon} size={11} />
+          {t('conv.origin.channel', { channel: channelDisplay })}
         </span>
       ) : null}
       {item.queuedMode !== undefined ? (

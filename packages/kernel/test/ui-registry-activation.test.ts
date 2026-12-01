@@ -15,7 +15,7 @@ function createHostBackend(): PluginHostBackend {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: unused, deliverAgentReport: unused, createConversation: unused,
     listConversations: () => [], getConversation: unused, updateConversation: unused,
-    abortConversation: unused, manageConversation: () => () => {},
+    manageConversation: () => () => {},
     getConversationOwnership: () => 'human' as const,
     markConversationOwnership: unused, spawnAgent: unused, runGate: unused,
     execEnv: unused,

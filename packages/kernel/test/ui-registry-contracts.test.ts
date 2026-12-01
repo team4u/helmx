@@ -256,7 +256,6 @@ function createHostBackend(): PluginHostBackend {
     listConversations: () => [],
     getConversation: unused,
     updateConversation: unused,
-    abortConversation: unused,
     getConversationOwnership: () => 'human' as const,
     manageConversation: () => () => {},
     markConversationOwnership: unused,

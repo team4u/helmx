@@ -569,11 +569,17 @@ export class ConversationService {
     return this.lifecycle.createConversation(init)
   }
 
-  async updateConversation(id: number, patch: ConversationPatch): Promise<ConversationSummary> {
+  async updateConversation(
+    id: number,
+    patch: ConversationPatch,
+    extra?: { assertBeforeCommit?: () => void },
+  ): Promise<ConversationSummary> {
     this.assertWritable()
-    return this.profileAlignment.withConversationChange(id, () =>
-      this.lifecycle.updateConversationConfiguration(id, patch),
-    )
+    const run = () =>
+      this.profileAlignment.withConversationChange(id, () =>
+        this.lifecycle.updateConversationConfiguration(id, patch, undefined, extra?.assertBeforeCommit),
+      )
+    return extra?.assertBeforeCommit !== undefined ? this.withMutationGate(id, run) : run()
   }
 
   async updateConversationGuarded(
@@ -711,8 +717,11 @@ export class ConversationService {
     })
   }
 
-  async continueConversation(id: number): Promise<{ submissionId: string }> {
-    return this.submit.continueConversation(id)
+  async continueConversation(
+    id: number,
+    opts?: { assertBeforeCommit?: () => void },
+  ): Promise<{ submissionId: string }> {
+    return this.submit.continueConversation(id, opts)
   }
 
   async continueConversationGuarded(
@@ -734,9 +743,17 @@ export class ConversationService {
     return this.submissionOps.waitForInput(id, submissionId, signal)
   }
 
-  async withdrawQueuedInput(id: number, opts: { submissionId: number }): Promise<ConversationWithdrawResponse> {
+  async withdrawQueuedInput(
+    id: number,
+    opts: { submissionId: number },
+    extra?: { assertBeforeCommit?: () => void },
+  ): Promise<ConversationWithdrawResponse> {
     this.assertWritable()
-    return this.submissionOps.withdrawQueuedInputInternal(id, opts)
+    return extra?.assertBeforeCommit !== undefined
+      ? this.withMutationGate(id, () =>
+          this.submissionOps.withdrawQueuedInputInternal(id, opts, undefined, extra.assertBeforeCommit),
+        )
+      : this.submissionOps.withdrawQueuedInputInternal(id, opts)
   }
 
   async withdrawQueuedInputGuarded(
@@ -749,18 +766,26 @@ export class ConversationService {
     return this.withMutationGate(id, () => this.submissionOps.withdrawQueuedInputInternal(id, opts, guard))
   }
 
-  async abortConversation(id: number): Promise<void> {
+  async abortConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<void> {
     this.assertWritable()
-    return this.submissionOps.abortConversation(id)
+    return this.submissionOps.abortConversation(id, opts)
   }
 
   // ------------------------------------------------------------------
   // reset / compact / fork (delegated to contextOps)
   // ------------------------------------------------------------------
 
-  async resetConversation(id: number, opts?: { handoff?: string }): Promise<ConversationSummary> {
+  async resetConversation(
+    id: number,
+    opts?: { handoff?: string },
+    extra?: { assertBeforeCommit?: () => void },
+  ): Promise<ConversationSummary> {
     this.assertWritable()
-    return this.contextOps.resetConversation(id, opts)
+    return extra?.assertBeforeCommit !== undefined
+      ? this.withMutationGate(id, () =>
+          this.contextOps.resetConversation(id, opts, undefined, extra.assertBeforeCommit),
+        )
+      : this.contextOps.resetConversation(id, opts)
   }
 
   async resetConversationGuarded(
@@ -776,9 +801,14 @@ export class ConversationService {
   async compactConversation(
     id: number,
     opts?: { instructions?: string },
+    extra?: { assertBeforeCommit?: () => void },
   ): Promise<{ taskId: number; conversation: ConversationSummary }> {
     this.assertWritable()
-    return this.contextOps.compactConversation(id, opts)
+    return extra?.assertBeforeCommit !== undefined
+      ? this.withMutationGate(id, () =>
+          this.contextOps.compactConversation(id, opts, undefined, extra.assertBeforeCommit),
+        )
+      : this.contextOps.compactConversation(id, opts)
   }
 
   async compactConversationGuarded(

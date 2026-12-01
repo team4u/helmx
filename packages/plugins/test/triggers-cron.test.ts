@@ -158,7 +158,6 @@ function makeHarness(
       createAsk: async () => ({}) as never,
       cancelAsk: async () => {},
       onEvent: () => () => {},
-    abortConversation: async () => {},
     getConversationOwnership(): 'helmx' | 'human' {
       return 'human'
     },

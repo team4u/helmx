@@ -62,6 +62,14 @@ export const pluginsMessages = {
     en: '{count} kernel lifecycle hooks',
     'zh-CN': '{count} 个内核生命周期钩子',
   },
+  'plugins.card.humanChannelBadge': {
+    en: 'Human Channel',
+    'zh-CN': '人类交互渠道',
+  },
+  'plugins.card.humanChannelTitle': {
+    en: 'Interactive human channel: {label} (enabling authorizes human session relay)',
+    'zh-CN': '人类交互渠道：{label}（启用即授权收发人类会话消息）',
+  },
   'plugins.card.openViewTitle': { en: 'Open plugin view', 'zh-CN': '打开插件视图' },
   'plugins.card.openViewAria': { en: 'Open {name} view', 'zh-CN': '打开 {name} 视图' },
   'plugins.card.openSplitTitle': {
@@ -311,6 +319,11 @@ export const pluginsMessages = {
   },
   'plugins.drawer.forceDisable': { en: 'Force disable', 'zh-CN': '强制停用' },
   'plugins.drawer.capabilities': { en: 'Capabilities', 'zh-CN': '能力清单' },
+  'plugins.drawer.humanChannelTitle': { en: 'Human Channel', 'zh-CN': '人类交互渠道' },
+  'plugins.drawer.humanChannelDesc': {
+    en: 'Enabling this plugin authorizes it to relay human messages and controls to human-owned conversations.',
+    'zh-CN': '启用该插件即授权其向人类归属会话收发消息与执行控制操作。',
+  },
   'plugins.drawer.noTools': { en: 'No declared tools', 'zh-CN': '无声明工具' },
   'plugins.drawer.noActions': { en: 'No declared actions', 'zh-CN': '无声明动作' },
   'plugins.drawer.noHooks': { en: 'No hooks', 'zh-CN': '无拦截钩子' },

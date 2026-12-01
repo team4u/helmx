@@ -24,6 +24,11 @@ export const conversationMessages = {
   // --- Input origin / queued-input badges -----------------------------------
   'conv.origin.agentReport': { en: 'From agent report', 'zh-CN': '来自智能体汇报' },
   'conv.origin.trigger': { en: 'From trigger', 'zh-CN': '来自触发器' },
+  'conv.origin.channel': { en: 'Via {channel}', 'zh-CN': '来自 {channel}' },
+  'conv.origin.channelTitle': {
+    en: 'Human channel: {label} ({pluginId})',
+    'zh-CN': '人类交互渠道：{label}（{pluginId}）',
+  },
   'conv.queued.steer': { en: 'Steer · injected at the next step boundary', 'zh-CN': '插话引导 · 待当前步骤后注入' },
   'conv.queued.followUp': { en: 'Queued · sent after the current turn ends', 'zh-CN': '排队中 · 待当前回合结束后发送' },
 

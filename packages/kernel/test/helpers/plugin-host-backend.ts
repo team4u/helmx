@@ -125,18 +125,18 @@ export class PluginHostBackendFixtureBase implements PluginHostBackend {
     unsupported('host.updateConversation')
   }
 
+  updateConversationGuarded(
+    ...args: Parameters<NonNullable<Port<'updateConversationGuarded'>>>
+  ): ReturnType<NonNullable<Port<'updateConversationGuarded'>>> {
+    void args
+    unsupported('host.updateConversationGuarded')
+  }
+
   setConversationRuntimeModel(
     ...args: Parameters<NonNullable<Port<'setConversationRuntimeModel'>>>
   ): ReturnType<NonNullable<Port<'setConversationRuntimeModel'>>> {
     void args
     unsupported('host.setConversationRuntimeModel')
-  }
-
-  abortConversation(
-    ...args: Parameters<Port<'abortConversation'>>
-  ): ReturnType<Port<'abortConversation'>> {
-    void args
-    unsupported('host.abortConversation')
   }
 
   abortConversationGuarded(
@@ -153,25 +153,11 @@ export class PluginHostBackendFixtureBase implements PluginHostBackend {
     unsupported('host.deleteConversationGuarded')
   }
 
-  resetConversation(
-    ...args: Parameters<NonNullable<Port<'resetConversation'>>>
-  ): ReturnType<NonNullable<Port<'resetConversation'>>> {
-    void args
-    unsupported('host.resetConversation')
-  }
-
   resetConversationGuarded(
     ...args: Parameters<NonNullable<Port<'resetConversationGuarded'>>>
   ): ReturnType<NonNullable<Port<'resetConversationGuarded'>>> {
     void args
     unsupported('host.resetConversationGuarded')
-  }
-
-  compactConversation(
-    ...args: Parameters<NonNullable<Port<'compactConversation'>>>
-  ): ReturnType<NonNullable<Port<'compactConversation'>>> {
-    void args
-    unsupported('host.compactConversation')
   }
 
   compactConversationGuarded(
@@ -359,13 +345,11 @@ export function createPluginHostBackendFixture(): PluginHostBackend {
     getConversationDetail: f(d.getConversationDetail),
     getConversationSubmission: f(d.getConversationSubmission),
     updateConversation: f(d.updateConversation),
+    updateConversationGuarded: f(d.updateConversationGuarded),
     setConversationRuntimeModel: f(d.setConversationRuntimeModel),
-    abortConversation: f(d.abortConversation),
     abortConversationGuarded: f(d.abortConversationGuarded),
     deleteConversationGuarded: f(d.deleteConversationGuarded),
-    resetConversation: f(d.resetConversation),
     resetConversationGuarded: f(d.resetConversationGuarded),
-    compactConversation: f(d.compactConversation),
     compactConversationGuarded: f(d.compactConversationGuarded),
     getConversationOwnership: f(d.getConversationOwnership),
     listArtifacts: f(d.listArtifacts),

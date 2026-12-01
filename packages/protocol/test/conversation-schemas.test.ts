@@ -163,6 +163,18 @@ describe('CONVERSATION_DTO_SCHEMAS', { timeout: 60_000 }, () => {
     accepts(check, input({ text: '' }), 'empty text (redaction may blank it)')
     accepts(
       check,
+      input({
+        channel: {
+          pluginId: 'wechat',
+          externalMessageId: 'msg-1',
+          externalThreadId: 'chat-1',
+          senderName: 'Alice',
+        },
+      }),
+      'input with valid channel provenance',
+    )
+    accepts(
+      check,
       { id: 'inp-2', text: 'x', origin: 'trigger', createdAt: 0 },
       'minimal input without optional fields',
     )
@@ -187,6 +199,11 @@ describe('CONVERSATION_DTO_SCHEMAS', { timeout: 60_000 }, () => {
       { attachments: [{ id: 'art-1', name: 'a', mimeType: 'text/plain', size: -1 }] },
       { attachments: [{ id: 'art-1', name: 'a', mimeType: 'text/plain', size: 1.5 }] },
       { attachments: [{ id: 'art-1', name: 'a', mimeType: 'text/plain' }] },
+      { channel: null },
+      { channel: { pluginId: '   ' } },
+      { channel: { pluginId: 'wechat', externalMessageId: '' } },
+      { channel: { pluginId: 'wechat', senderName: 'x'.repeat(257) } },
+      { channel: { pluginId: 'wechat', extra: 1 } },
     ]
     const { origin: _dropped, ...withoutOrigin } = input()
     rejects(check, withoutOrigin, 'missing origin')

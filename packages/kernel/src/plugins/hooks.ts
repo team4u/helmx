@@ -145,7 +145,11 @@ const PAYLOAD_CHECKS: Record<HookName, PayloadCheck> = {
   turn_settled: (v) => {
     if (!isObj(v)) return 'must be a TurnSettledPayload object';
     let err =
-      conversationSummaryViolation(v.conversation) ?? reqArray(v, 'inputs') ?? optString(v, 'error') ?? reqNonNegativeInt(v, 'settledAt');
+      conversationSummaryViolation(v.conversation) ??
+      reqArray(v, 'inputs') ??
+      optString(v, 'assistantText') ??
+      optString(v, 'error') ??
+      reqNonNegativeInt(v, 'settledAt');
     if (err) return err;
     if (!['completed', 'failed', 'aborted'].includes(String(v.outcome))) {
       return 'field outcome must be completed|failed|aborted';

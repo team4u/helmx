@@ -52,7 +52,6 @@ const backend: PluginHostBackend = {
   createAsk: async () => ({ id: 'ask-1', status: 'answered', answers: {} }),
   cancelAsk: async () => {},
   onEvent: () => () => {},
-  abortConversation: async () => {},
   getConversationOwnership(): 'helmx' | 'human' {
     return 'human'
   },

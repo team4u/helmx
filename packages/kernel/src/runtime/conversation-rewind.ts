@@ -448,6 +448,7 @@ export class ConversationRewind {
             ...(newInput.resolvedAttachments !== undefined
               ? { attachments: newInput.resolvedAttachments.map((r) => r.ref) }
               : {}),
+            ...(newInput.finalInput.channel !== undefined ? { channel: newInput.finalInput.channel } : {}),
           },
           { omitUndefinedProperties: true },
         ),

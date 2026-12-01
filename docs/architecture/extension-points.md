@@ -40,9 +40,11 @@ export type HookName =
 | `input` | 输入提交 | 输入审计、斜杠入口门控、上下文预处理 | `continue / transform / handled / block` |
 | `before_turn` | 回合推理前 | 注入记忆段落、动态增删工具 | `continue / transform` |
 | `agent_spawn` | 子代理派生 | 接管外部运行时或包裹隔离生命周期 | `continue / transform / handled` + around |
-| `turn_settled` | 回合终态结算 | 向中枢汇报、级联取消、记忆采集与自愈 | `continue / transform / handled` |
+| `turn_settled` | 回合终态结算 | 向中枢汇报、级联取消、记忆采集与渠道出站回传（`completed` 回合附带脱敏后的 `assistantText`） | `continue / transform / handled` |
 
-四种控制流的语义：`continue` 放行；`transform` 原地改写载荷交由后续处理器与内核消费；`handled` 短路接管并终止默认行为；`block` 门控拦截并附带显式 reason（仅 `input` 允许）。非法产物——缺 action、未知 action、该钩子不允许的组合、`transform` 缺 value、`block` 缺 reason——在宿主处显式抛 `invalid_hook_result`，绝不静默当 continue。
+四种控制流的语义：`continue` 放行；`transform` 原地改写载荷交由后续处理器与内核消费；`handled` 短路接管并终止默认行为；`block` 门控拦截并附带显式 reason（仅 `input` 允许）。非法产物——缺 action、未知 action、该钩子不允许的组合、`transform` 缺 value、`block` 缺 reason——在宿主处显式抛 `invalid_hook_result`，绝不静默当 continue。此外，`input.channel` 为宿主针对 `ctx.humanChannel(spec)` 插件投递盖章的来源标识（`{ pluginId, externalMessageId?, externalThreadId?, senderName? }`），`input` 钩子无论 `continue` 还是 `transform` 均不得伪造、删改或抹除 `input.channel`（违者抛 `invalid_hook_result`）。
+
+此外，针对微信 / 飞书 / Telegram / Discord 等交互式消息渠道，契约在 Hook 之外提供独立能力端口 `ctx.humanChannel(spec) -> HumanChannelHandle`：声明信息随 `PluginSummary.humanChannel` / `PluginManifestProjection.humanChannel` 暴露（停用态亦可读）；启用期间向 `ownedBy: 'human'` 会话投递 `origin: 'human'` 输入与控制操作（含 `TurnSettledPayload.assistantText` 供无竞态出站回传），详情见[插件开发实战](../plugins/plugin-development.md#人类交互渠道插件ctxhumanchannel微信--飞书--telegram--discord)。
 
 载荷形状校验只有一份基线：`input`/`before_turn`/`turn_settled` 入口与 `transform` 产物中的 `ConversationSummary`/`ConversationInput`/`ConversationAttachmentRef` 均按 `@helmx/protocol` 的 `CONVERSATION_DTO_SCHEMAS`（与 DTO 接口双向编译期锁定）校验，并与 `conversation.upsert` 事件边界共用同一 schema，两侧不会再各自漂移。可选字段遵循"可缺省、不可错"，额外字段放行（仅 `contextUsage` 内禁止）；hook 侧唯一叠加的更严约束是 `conversation.title` 非空（新建会话在首次输入自动命名前合法为 `''`，事件侧放行）。违规显式抛 `invalid_hook_result`，`details.violation` 携带首个违规路径。
 

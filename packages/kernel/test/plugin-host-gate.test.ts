@@ -37,6 +37,7 @@ function makeState(
     services: [],
     providers: [],
     configSchema: null,
+    humanChannel: null,
     hostReleases: new Set(),
     stopWindow: false,
   };

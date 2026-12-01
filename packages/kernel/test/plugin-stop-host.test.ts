@@ -22,6 +22,7 @@ import {
   HelmxError,
   type ConversationSummary,
   type EnvExecResponse,
+  type HumanChannelHandle,
   type NodeTunnelTarget,
   type PluginDefinition,
   type PluginDocHandle,
@@ -95,9 +96,58 @@ class StopWindowBackend implements PluginHostBackend {
   async updateConversation(id: number): Promise<ConversationSummary> {
     return this.getConversation(id)
   }
-  async abortConversation(id: number): Promise<void> {
-    this.record('abortConversation')
+  async abortConversationGuarded(id: number): Promise<void> {
+    this.record('abortConversationGuarded')
     if (!this.conversations.has(id)) throw new HelmxError('not_found', `conversation missing: ${id}`, 404)
+  }
+  readonly humanChannel = {
+    submitInput: async () => {
+      this.record('channel.submitInput')
+      return { submissionId: 's1' }
+    },
+    waitForInput: async () => {
+      this.record('channel.waitForInput')
+      return {} as never
+    },
+    withdrawQueuedInput: async () => {
+      this.record('channel.withdrawQueuedInput')
+      return { status: 'withdrawn' as const }
+    },
+    continueConversation: async () => {
+      this.record('channel.continueConversation')
+      return { submissionId: 's2' }
+    },
+    abortConversation: async () => {
+      this.record('channel.abortConversation')
+    },
+    resetConversation: async (id: number) => {
+      this.record('channel.resetConversation')
+      return makeConversation(id)
+    },
+    compactConversation: async (id: number) => {
+      this.record('channel.compactConversation')
+      return { taskId: 1, conversation: makeConversation(id) }
+    },
+    createConversation: async () => {
+      this.record('channel.createConversation')
+      return makeConversation(10)
+    },
+    forkConversation: async (id: number) => {
+      this.record('channel.forkConversation')
+      return makeConversation(id + 10)
+    },
+    updateConversation: async (id: number) => {
+      this.record('channel.updateConversation')
+      return makeConversation(id)
+    },
+    listAsks: () => {
+      this.record('channel.listAsks')
+      return []
+    },
+    getAsk: () => undefined,
+    answerAsk: async () => {
+      this.record('channel.answerAsk')
+    },
   }
   getConversationOwnership(): 'helmx' | 'human' {
     return 'helmx'
@@ -279,6 +329,7 @@ afterEach(async () => {
 interface ProbeHandles {
   host: Parameters<Parameters<PluginHost['register']>[0]['definePlugin']>[0]['host']
   doc: PluginDocHandle<Record<string, unknown>>
+  channel?: HumanChannelHandle
 }
 
 /**
@@ -324,7 +375,7 @@ test('disable stop window allows cleanup subset (reads / cancels / IPC cleanup /
     [
       { label: 'listConversations', run: async (host) => { const list = host.listConversations(); ok.push('listConversations'); assert.equal(list.length >= 1, true) } },
       { label: 'getConversation', run: async (host) => { const conv = host.getConversation(1); ok.push('getConversation'); assert.equal(conv.id, 1) } },
-      { label: 'abortConversation', run: (host) => host.abortConversation(1).then(() => ok.push('abortConversation')) },
+      { label: 'abortConversationGuarded', run: (host) => host.abortConversationGuarded(1, {}).then(() => ok.push('abortConversationGuarded')) },
       { label: 'cancelAsk', run: (host) => host.cancelAsk('ask-1', 'cancelled').then(() => ok.push('cancelAsk')) },
       { label: 'redact', run: (host) => { host.redact('secret'); ok.push('redact') } },
       { label: 'nodeIpc.isOnline', run: (host) => { assert.equal(host.nodeIpc.isOnline('remote-1'), true); ok.push('nodeIpc.isOnline') } },
@@ -340,7 +391,7 @@ test('disable stop window allows cleanup subset (reads / cancels / IPC cleanup /
   for (const call of [
     'listConversations',
     'getConversation',
-    'abortConversation',
+    'abortConversationGuarded',
     'cancelAsk',
     'redact',
     'nodeIpc.isOnline',
@@ -356,7 +407,7 @@ test('disable stop window allows cleanup subset (reads / cancels / IPC cleanup /
   assert.deepEqual(ok, [
     'listConversations',
     'getConversation',
-    'abortConversation',
+    'abortConversationGuarded',
     'cancelAsk',
     'redact',
     'nodeIpc.isOnline',
@@ -388,8 +439,8 @@ test('dispose stop window permits cleanup subset (including final doc writes and
           seen.push('listConversations')
           await ctx.host.cancelAsk('ask-d', 'cancelled')
           seen.push('cancelAsk')
-          await ctx.host.abortConversation(1)
-          seen.push('abortConversation')
+          await ctx.host.abortConversationGuarded(1, {})
+          seen.push('abortConversationGuarded')
           assert.equal(ctx.host.nodeIpc.isOnline('remote-1'), true)
           seen.push('nodeIpc.isOnline')
           assert.equal(ctx.host.nodeIpc.listNodes?.().length, 1)
@@ -413,7 +464,7 @@ test('dispose stop window permits cleanup subset (including final doc writes and
     'getConfig',
     'listConversations',
     'cancelAsk',
-    'abortConversation',
+    'abortConversationGuarded',
     'nodeIpc.isOnline',
     'nodeIpc.listNodes',
     'openTunnel',
@@ -430,6 +481,7 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
     id: 'test:stop-reject',
     name: 'stop-reject',
     definePlugin(ctx) {
+      const channel = ctx.humanChannel({ label: 'Stop Channel' })
       ctx.service({
         id: 'svc',
         start() {},
@@ -446,8 +498,9 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
                 }),
             },
             // New-work optional ports: the lifecycle guard rejects before the port lookup (never a 501 masking the window).
-            // (`abortConversationGuarded` is a cancellation and belongs to the allowed cleanup subset, like `abortConversation`.)
+            // (`abortConversationGuarded` is a cancellation and belongs to the allowed cleanup subset.)
             { label: 'submitInputGuarded', run: () => ctx.host.submitInputGuarded(1, 'late') },
+            { label: 'updateConversationGuarded', run: () => ctx.host.updateConversationGuarded(1, { title: 'late' }) },
             { label: 'deleteConversationGuarded', run: () => ctx.host.deleteConversationGuarded(1) },
             { label: 'setConversationRuntimeModel', run: () => ctx.host.setConversationRuntimeModel(1, { model: 'faux/faux-1' }) },
             { label: 'listModels', run: () => ctx.host.listModels() },
@@ -455,10 +508,12 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
             { label: 'dispatchTrigger', run: () => ctx.host.dispatchTrigger({ kind: 'webhook' } as never) },
             { label: 'createAsk', run: () => ctx.host.createAsk({ conversationId: 1, ownerPluginId: 'x', title: 't' } as never) },
             { label: 'execEnv', run: () => ctx.host.execEnv({ command: ['ls'] }) },
-            { label: 'resetConversation', run: () => ctx.host.resetConversation(1) },
             { label: 'resetConversationGuarded', run: () => ctx.host.resetConversationGuarded(1) },
-            { label: 'compactConversation', run: () => ctx.host.compactConversation(1) },
             { label: 'compactConversationGuarded', run: () => ctx.host.compactConversationGuarded(1) },
+            { label: 'channel.submitInput', run: () => channel.submitInput(1, 'late') },
+            { label: 'channel.abortConversation', run: () => channel.abortConversation(1) },
+            { label: 'channel.resetConversation', run: () => channel.resetConversation(1) },
+            { label: 'channel.compactConversation', run: () => channel.compactConversation(1) },
             { label: 'createArtifact', run: () => ctx.host.createArtifact(1, { name: 'late.txt', bytes: new Uint8Array([1]) }) },
             { label: 'readArtifact', run: () => ctx.host.readArtifact(1, 'art-late') },
             { label: 'getConversationSubmission', run: () => ctx.host.getConversationSubmission(1, 'req-late') },
@@ -489,6 +544,7 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
     'spawnAgent',
     'deliverAgentReport',
     'submitInputGuarded',
+    'updateConversationGuarded',
     'deleteConversationGuarded',
     'setConversationRuntimeModel',
     'listModels',
@@ -496,10 +552,12 @@ test('stop window blocks new work (spawn/submit(+guarded)/createConversation/dis
     'dispatchTrigger',
     'createAsk',
     'execEnv',
-    'resetConversation',
     'resetConversationGuarded',
-    'compactConversation',
     'compactConversationGuarded',
+    'channel.submitInput',
+    'channel.abortConversation',
+    'channel.resetConversation',
+    'channel.compactConversation',
     'createArtifact',
     'readArtifact',
     'getConversationSubmission',
@@ -521,7 +579,7 @@ test('stop window closes after stop returns: any old ctx call (including cleanup
   const calls: Array<() => unknown> = [
     () => captured.handles!.host.listConversations(),
     () => captured.handles!.host.getConversation(1),
-    () => captured.handles!.host.abortConversation(1),
+    () => captured.handles!.host.abortConversationGuarded(1, {}),
     () => captured.handles!.host.cancelAsk('a', 'cancelled'),
     () => captured.handles!.host.emitEvent('x', { type: 'x' }),
     () => captured.handles!.host.nodeIpc.isOnline('remote-1'),

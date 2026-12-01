@@ -16,6 +16,7 @@ import type {
   ArtifactMetadata,
   ConversationAttachmentRef,
   ConversationInput,
+  ConversationInputChannel,
   GuardedMutationExpectation,
   InputOrigin,
   WhenBusy,
@@ -53,6 +54,16 @@ export interface SubmitInputOptions {
    * failing 409/404 with zero submission side effects.
    */
   mutationGuard?: GuardedMutationExpectation
+  /**
+   * @internal Host-stamped provenance when submitted through a declared Human Channel plugin;
+   * never accepted from HTTP `parseInputBody` or `core:conversations.send`.
+   */
+  channel?: ConversationInputChannel
+  /**
+   * @internal Synchronous commit-point check executed right before SDK submit with zero awaits
+   * (used by Human Channel to re-verify plugin epoch and `ownedBy === 'human'`).
+   */
+  assertBeforeCommit?: () => void
 }
 
 /** Minimal tracker callbacks needed to register, correlate, and roll back a durable input submission. */
@@ -119,6 +130,7 @@ export async function submitDurableInput(
       ...(input.attachments !== undefined && input.attachments.length > 0
         ? { attachments: input.attachments }
         : {}),
+      ...(input.channel !== undefined ? { channel: input.channel } : {}),
     },
     { omitUndefinedProperties: true },
   )
@@ -271,6 +283,21 @@ export class ConversationInputPipeline {
       opts?.meta !== undefined
         ? (redactJsonValue(opts.meta, (t) => this.host.stash.redact(t)) as Record<string, unknown>)
         : undefined
+    const safeChannel: ConversationInputChannel | undefined =
+      opts?.channel !== undefined
+        ? {
+            pluginId: opts.channel.pluginId,
+            ...(opts.channel.externalMessageId !== undefined
+              ? { externalMessageId: this.host.stash.redact(opts.channel.externalMessageId) }
+              : {}),
+            ...(opts.channel.externalThreadId !== undefined
+              ? { externalThreadId: this.host.stash.redact(opts.channel.externalThreadId) }
+              : {}),
+            ...(opts.channel.senderName !== undefined
+              ? { senderName: this.host.stash.redact(opts.channel.senderName) }
+              : {}),
+          }
+        : undefined
     const payload: { conversationId: number; input: ConversationInput } = {
       conversationId: id,
       input: {
@@ -284,6 +311,7 @@ export class ConversationInputPipeline {
         ...(initialAttachments !== undefined
           ? { attachments: initialAttachments.map((r) => r.ref) }
           : {}),
+        ...(safeChannel !== undefined ? { channel: { ...safeChannel } } : {}),
       },
     }
     const hookOutcome = await this.host.runInputHook(payload)
@@ -326,15 +354,26 @@ export class ConversationInputPipeline {
       finalWhenBusy = finalInput.whenBusy ?? finalWhenBusy
       finalWhenPendingAsk = finalInput.whenPendingAsk ?? finalWhenPendingAsk
     }
+    if (!channelsEqual(safeChannel, finalInput.channel)) {
+      throw new HelmxError(
+        'invalid_hook_result',
+        'input hook must not forge or modify input.channel',
+        500,
+      )
+    }
     finalWhenBusy = finalWhenBusy ?? 'steer'
     const cleanInput = { ...finalInput }
     if (finalWhenPendingAsk === undefined) {
       delete cleanInput.whenPendingAsk
     }
+    if (safeChannel === undefined) {
+      delete cleanInput.channel
+    }
     finalInput = {
       ...cleanInput,
       whenBusy: finalWhenBusy,
       ...(finalWhenPendingAsk !== undefined ? { whenPendingAsk: finalWhenPendingAsk } : {}),
+      ...(safeChannel !== undefined ? { channel: safeChannel } : {}),
     }
     const finalIds = finalInput.attachments?.map((a) => a.id) ?? []
     const resolvedAttachments =
@@ -429,6 +468,26 @@ export class ConversationInputPipeline {
     })
     return { submissionId }
   }
+}
+
+function channelsEqual(
+  expected: ConversationInputChannel | undefined,
+  actual: unknown,
+): boolean {
+  if (expected === undefined && actual === undefined) return true
+  if (expected === undefined || actual === null || typeof actual !== 'object' || Array.isArray(actual)) {
+    return false
+  }
+  const obj = actual as Record<string, unknown>
+  const expectedKeys = Object.keys(expected)
+  const actualKeys = Object.keys(obj).filter((k) => obj[k] !== undefined)
+  if (expectedKeys.length !== actualKeys.length) return false
+  return (
+    obj['pluginId'] === expected.pluginId &&
+    obj['externalMessageId'] === expected.externalMessageId &&
+    obj['externalThreadId'] === expected.externalThreadId &&
+    obj['senderName'] === expected.senderName
+  )
 }
 
 function normalizeBusyError(error: unknown): unknown {

@@ -4,6 +4,7 @@
 import type {
   ConversationAttachmentRef,
   ConversationEntry,
+  ConversationInputChannel,
   ConversationLive,
   InputOrigin,
   TimelineRendererSpec,
@@ -32,6 +33,7 @@ export interface HelmxInputData {
   createdAt?: number
   meta?: Record<string, unknown>
   attachments?: ConversationAttachmentRef[]
+  channel?: ConversationInputChannel
 }
 
 export type ToolTraceStatus = 'running' | 'done' | 'error' | 'unknown'
@@ -109,6 +111,7 @@ export interface HumanInputItem {
   origin: InputOrigin
   meta?: Record<string, unknown>
   attachments?: ConversationAttachmentRef[]
+  channel?: ConversationInputChannel
   inputId?: string
   queuedMode?: 'steer' | 'followUp'
   fallback: boolean

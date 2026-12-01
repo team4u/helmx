@@ -151,6 +151,7 @@ export async function runRegisterTransaction(
     services: [],
     providers: [],
     configSchema: null,
+    humanChannel: null,
     hostReleases: new Set(),
     ...(releaseTsRoot !== undefined ? { releaseTsRoot } : {}),
     stopWindow: false,
@@ -264,10 +265,12 @@ export async function runEnableTransaction(
   }
   assertDependenciesSatisfied(ctx.plugins, pluginId, state.dependencies);
   const prevConfigSchema = state.configSchema;
+  const prevHumanChannel = state.humanChannel;
   state.epoch += 1;
   state.servicesStopped = false;
   clearPluginRegistrations(state, ctx);
   state.configSchema = null;
+  state.humanChannel = null;
   state.phase = 'defining';
   let persistedEnabled = false;
   try {
@@ -286,7 +289,7 @@ export async function runEnableTransaction(
     state.lastError = undefined;
     commitEnabled(state, ctx);
   } catch (err) {
-    await rollbackEnablePlugin(state, prevConfigSchema, err, persistedEnabled, ctx);
+    await rollbackEnablePlugin(state, prevConfigSchema, prevHumanChannel, err, persistedEnabled, ctx);
   }
   ctx.emitPluginChanged(state);
 }

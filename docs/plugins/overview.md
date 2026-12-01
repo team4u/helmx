@@ -50,6 +50,7 @@
 | `ctx.service(spec)` | 注册后台长驻服务 | `prepare / start / reconcile / stop / liveTasks / inUse` |
 | `ctx.provider(provider)` | 注册模型供应商网关 | 启用时挂载、停用后注销，宿主统一协调 |
 | `ctx.ui` | 前端扩展点注册表（10 个 surface） | 见[扩展点详解](../architecture/extension-points.md) |
+| `ctx.humanChannel(spec)` | 声明插件为人类交互渠道并获取 `HumanChannelHandle` | 每插件至多声明一次；启用即授权向 `ownedBy: 'human'` 会话投递 `origin: 'human'` 输入（宿主自动盖章不可伪造的 `input.channel`）并执行 `/new` / `/clear` / `/compact` / `/fork` / `/stop` / `/retry` / Ask 审批与会话配置；停用立即使句柄失效，卸载与停用前经 `liveTasks` 阻断在途调用；`PluginSummary` / `PluginManifestProjection` 即使停用也向管理面透传 `humanChannel` 声明 |
 | `ctx.host` | 宿主运行时能力（`HelmxHostApi`） | 见下文 |
 
 启动时序遵守**全局 prepare 后 start 屏障**：`PluginHost.start` 先对全体已启用服务执行 `prepare()`，全部完成后才依次 `start()`，最后恢复会话调度。热启用单个插件同样先 prepare 后 start。`stop()` 返回后本周期 doc 句柄失效；宿主在 await `stop()` 链期间开放受控停止窗口，允许本插件当前周期的 doc 句柄完成最终写入（`builtin:workflow` 在此窗口做最终 runs 投影并 `await flush()`）。
@@ -75,7 +76,7 @@
 | 分组 | 端口 |
 | :--- | :--- |
 | 外部事件（`HelmxHostTriggerApi`） | `dispatchTrigger(envelope)`（统一 defang 防逃逸投递） |
-| 输入与会话（`HelmxHostConversationApi`） | `deliverAgentReport`（仅限内置 `builtin:*` 插件投递结构化自动化汇报，锁定 `origin: 'agent'`、必填 `requestId` 与 `meta.renderer`、缺省 `whenBusy: 'followUp'`，不支持附件或历史截断） / `submitInputGuarded`（支持 `attachments` 产物 ID 列表，按会话或祖先链授权挂载）、`createConversation / forkConversation / listConversations / getConversation / getConversationDetail / getConversationSubmission / updateConversation / updateConversationGuarded / deleteConversationGuarded / abortConversation / abortConversationGuarded`、`resetConversation / resetConversationGuarded / compactConversation / compactConversationGuarded`（原地重置与手动压缩：无守卫版供人类交互通道代理保持 `ownedBy: 'human'`，Guarded 版供后台自动化在串行域内强制归属红线与可选 CAS 水位；`handoff`/`instructions` 经统一脱敏）、`manageConversation`（删除保护）、`markConversationOwnership`（仅允许 `'human' \| 'helmx'`，非法值显式 400） |
+| 输入与会话（`HelmxHostConversationApi`） | `deliverAgentReport`（仅限内置 `builtin:*` 插件投递结构化自动化汇报，锁定 `origin: 'agent'`、必填 `requestId` 与 `meta.renderer`、缺省 `whenBusy: 'followUp'`，不支持附件或历史截断） / `submitInputGuarded`（支持 `attachments` 产物 ID 列表，按会话或祖先链授权挂载）、`createConversation / forkConversation / listConversations / getConversation / getConversationDetail / getConversationSubmission / updateConversation / updateConversationGuarded / setConversationRuntimeModel / deleteConversationGuarded / abortConversationGuarded / resetConversationGuarded / compactConversationGuarded`（非内置插件的 `createConversation` / `forkConversation` 默认锁定 `ownedBy: 'helmx'` 并拒绝显式 `'human'`；`updateConversation` 与 `setConversationRuntimeModel` 在非内置插件上仅限操作 `helmx` 归属会话；自动化中止/删除/重置/压缩一律走 `*Guarded` 在串行域内强制归属红线与可选 CAS 水位；`handoff`/`instructions` 经统一脱敏）、`manageConversation`（删除保护）、`markConversationOwnership`（仅允许 `builtin:*` 将会话标为自动化域或切换，非内置插件 403） |
 | 人机审批（`HelmxHostAskApi`） | `createAsk / cancelAsk` |
 | 子代理与执行（`HelmxHostAgentApi`） | `spawnAgent / runGate / execEnv / resolveSpawnTarget / listActiveSpawnExecutions` |
 | 动作互调与治理（`HelmxHostActionApi`） | `prepareAction / invokeAction / listActions / listPlugins / listUi`（由 `PluginHost` 直接提供，不转发后端） |
@@ -86,7 +87,8 @@
 使用纪律：
 - 受管 Git Worktree 清理不在 `ctx.host`——需要清理时调用 `builtin:worktree` 的 `cleanup_worktree` 动作；
 - `execEnv` 目标节点或目录缺省继承请求会话坐标，节点离线显式报 `409 node_offline`，绝不静默回退本机；插件不得经 `execEnv`/`executionEnv` 反向调用宿主 `helmx` CLI 绕过类型契约与归属红线；
-- 会话上下文重置与压缩必须走内核 `resetConversation*` / `compactConversation*` 端口，**不得**用 `createConversation` 另起会话冒充上下文清理：人类聊天通道转发用户显式 `/clear`、`/compact` 时走无守卫版（保持会话 `ownedBy: 'human'`，使长期记忆 Dream 与 Web 归档/删除正常生效），后台自动化/巡检维护**一律走** `resetConversationGuarded` / `compactConversationGuarded`。
+- 会话上下文重置与压缩必须走内核 `resetConversation*` / `compactConversation*` 端口，**不得**用 `createConversation` 另起会话冒充上下文清理：人类交互渠道（微信/飞书/Telegram 等）通过 `ctx.humanChannel(spec)` 获授权句柄，向 `ownedBy: 'human'` 会话转发用户输入与 `/new` / `/clear` / `/compact` / `/fork` / `/stop` / `/retry` / Ask 审批（支持在途提交与撤回排队）；后台自动化与巡检维护通过 `ctx.host.*Guarded` 操作 `helmx` 归属会话；
+- **管理面鉴权隔离**：插件启停、配置修改、安装/更新/卸载与热重载（`/api/plugins/*` 写接口）仅接受人类登录凭据，拒绝进程令牌（`authKind === 'process'` 返回 `403 forbidden`），避免持有 `HELMX_TOKEN` 的子进程代人类启用人类交互渠道插件。
 
 ## 配置与数据边界
 

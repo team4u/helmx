@@ -233,8 +233,10 @@ export class ConversationLifecycleService {
     id: number,
     patch: ConversationPatch,
     guard?: GuardedMutationExpectation,
+    assertBeforeCommit?: () => void,
   ): Promise<ConversationSummary> {
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
     const meta = requireConv(this.host.store, id)
     if (patch.profileId !== undefined) {
       const found = await this.host.profileAlignment.readProfile(patch.profileId)
@@ -310,6 +312,7 @@ export class ConversationLifecycleService {
     const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
     if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
     await conversation.configure(configureChange, BACKGROUND_CONTEXT)
     const latest = requireConv(this.host.store, id)
     // Pure UI read/bookmark toggles (unread/pinned) must not advance stateChangeSeq while an AskDoc is

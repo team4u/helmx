@@ -36,6 +36,7 @@ import {
   matchTimelineRenderer,
   parseAssistantModelIdentity,
   parseHelmxInputData,
+  parseInputChannel,
   queuedAgentTextCollapse,
   readResultTruncation,
   resolveAssistantAnchorEntry,
@@ -717,6 +718,7 @@ function humanItemOf(entry: ConversationEntry, data: HelmxInputData, fallback: b
     origin: data.origin,
     ...(data.meta !== undefined ? { meta: data.meta } : {}),
     ...(data.attachments !== undefined && data.attachments.length > 0 ? { attachments: data.attachments } : {}),
+    ...(data.channel !== undefined ? { channel: data.channel } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
     fallback,
   }
@@ -937,6 +939,7 @@ export function buildLiveTimelineTail(
       if (q.mode !== 'steer' && q.mode !== 'followUp') continue
       if (prefix.seenInputIds.has(q.id) || tailSeenIds.has(q.id)) continue
       tailSeenIds.add(q.id)
+      const channel = parseInputChannel(q.channel)
       tailItems.push({
         kind: 'human',
         key: `human:id:${q.id}`,
@@ -945,6 +948,7 @@ export function buildLiveTimelineTail(
         text: q.text,
         origin: q.origin === 'agent' || q.origin === 'trigger' ? q.origin : 'human',
         ...(Array.isArray(q.attachments) && q.attachments.length > 0 ? { attachments: q.attachments } : {}),
+        ...(channel !== undefined ? { channel } : {}),
         ...(typeof q.createdAt === 'number' && Number.isFinite(q.createdAt) && q.createdAt > 0
           ? { createdAt: q.createdAt }
           : {}),

@@ -1,5 +1,5 @@
 import React from 'react'
-import type { PluginSummary, SkillSummary } from '@helmx/protocol/browser'
+import { resolveLocalizedText, type PluginSummary, type SkillSummary } from '@helmx/protocol/browser'
 import { Badge, Button, Card, HelmxIcon, HelperText, Stack } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { HelmxStoreActions } from '../../lib/helmx-store.js'
@@ -35,8 +35,16 @@ export function PluginCapabilitiesCard({
   onOpenSkill,
   actions,
 }: PluginCapabilitiesCardProps): React.JSX.Element {
-  const { t } = useWebLocale()
+  const { locale, t } = useWebLocale()
   const managedSkills = pluginManagedSkills(skills, plugin.id)
+  const humanChannelLabel =
+    plugin.humanChannel !== undefined
+      ? resolveLocalizedText(plugin.humanChannel.label, locale) || t('plugins.drawer.humanChannelTitle')
+      : undefined
+  const humanChannelDesc =
+    plugin.humanChannel?.description !== undefined
+      ? resolveLocalizedText(plugin.humanChannel.description, locale)
+      : undefined
   const handleOpenSkill = (skillId: string) => {
     if (onOpenSkill) onOpenSkill(skillId)
     else actions?.openTarget({ kind: 'skills', skillId })
@@ -53,6 +61,26 @@ export function PluginCapabilitiesCard({
       }
     >
       <div className="plugin-drawer-capabilities">
+        {plugin.humanChannel !== undefined && humanChannelLabel !== undefined && (
+          <div className="plugin-capability-group">
+            <div className="plugin-capability-group-header">
+              <HelmxIcon name={plugin.humanChannel.icon ?? plugin.icon ?? 'message-circle'} size={11} />
+              <span className="plugin-capability-group-title">
+                {t('plugins.drawer.humanChannelTitle')}
+              </span>
+            </div>
+            <Stack direction="horizontal" gap="xs" align="center" wrap className="plugin-capability-tags">
+              <Badge tone="accent" icon={plugin.humanChannel.icon ?? plugin.icon ?? 'message-circle'}>
+                {humanChannelLabel}
+              </Badge>
+            </Stack>
+            {humanChannelDesc !== undefined && humanChannelDesc !== '' && (
+              <HelperText>{humanChannelDesc}</HelperText>
+            )}
+            <HelperText>{t('plugins.drawer.humanChannelDesc')}</HelperText>
+          </div>
+        )}
+
         <div className="plugin-capability-group">
           <div className="plugin-capability-group-header">
             <HelmxIcon name="wrench" size={11} />

@@ -125,7 +125,6 @@ function makeControlledBackend(): ControlledBackend {
     onEvent() {
       return () => {}
     },
-    async abortConversation() {},
     async spawnAgent() {
       return {}
     },

@@ -189,3 +189,10 @@ export interface ActionManifest extends PluginPromptFields {
   cli?: PluginActionCliSpec
   scope?: ConversationScope
 }
+
+/** Serializable Human Channel capability metadata declared via `ctx.humanChannel(spec)`. */
+export interface PluginHumanChannelInfo {
+  label: LocalizedText
+  icon?: string
+  description?: LocalizedText
+}

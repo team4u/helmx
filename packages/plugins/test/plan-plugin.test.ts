@@ -140,7 +140,6 @@ function makeUnsupportedBackendBase(): PluginHostBackend {
     getConversationDetail: () => unsupportedHostCapability('host.getConversationDetail'),
     updateConversation: () => unsupportedHostCapability('host.updateConversation'),
     setConversationRuntimeModel: () => unsupportedHostCapability('host.setConversationRuntimeModel'),
-    abortConversation: () => unsupportedHostCapability('host.abortConversation'),
     getConversationOwnership: () => unsupportedHostCapability('host.getConversationOwnership'),
     markConversationOwnership: () => unsupportedHostCapability('host.markConversationOwnership'),
     spawnAgent: () => unsupportedHostCapability('host.spawnAgent'),

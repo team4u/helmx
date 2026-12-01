@@ -145,13 +145,14 @@ test('KernelRuntime: unwired packageManagerProvider rejects API and HTTP install
     await assertRejectsCode(() => kernel.plugins.removePluginPackage('x'), 'unsupported_package_manager', 501)
 
     const handler = createHubHandler(kernel as never)
-    const token = kernel.auth.createProcessToken().token
-    const call = async (path: string, body?: unknown) => {
+    const { token } = await kernel.auth.setup('user-password-123')
+    const processToken = kernel.auth.createProcessToken().token
+    const call = async (path: string, body?: unknown, authToken = token) => {
       const res = await handler(
         new Request(`http://127.0.0.1:3202${path}`, {
           method: 'POST',
           headers: {
-            authorization: `Bearer ${token}`,
+            authorization: `Bearer ${authToken}`,
             ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
           },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -159,6 +160,10 @@ test('KernelRuntime: unwired packageManagerProvider rejects API and HTTP install
       )
       return { status: res.status, body: (await res.json()) as { error?: { code?: string } } }
     }
+
+    const procInstallRes = await call('/api/plugins/install', { source: '/tmp/x' }, processToken)
+    assert.equal(procInstallRes.status, 403)
+    assert.equal(procInstallRes.body.error?.code, 'forbidden')
 
     const installRes = await call('/api/plugins/install', { source: '/tmp/x' })
     assert.equal(installRes.status, 501)

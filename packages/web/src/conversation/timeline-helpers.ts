@@ -5,6 +5,7 @@
 import type {
   ConversationAttachmentRef,
   ConversationEntry,
+  ConversationInputChannel,
   InputOrigin,
   TimelineToolCallSummary,
   ToolResultTruncation,
@@ -95,6 +96,25 @@ export function filterRewoundEntries(entries: ReadonlyArray<ConversationEntry>):
   })
 }
 
+function optionalNonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+export function parseInputChannel(raw: unknown): ConversationInputChannel | undefined {
+  if (!isStringRecord(raw)) return undefined
+  const pluginId = optionalNonEmptyString(raw.pluginId)
+  if (pluginId === undefined) return undefined
+  const externalMessageId = optionalNonEmptyString(raw.externalMessageId)
+  const externalThreadId = optionalNonEmptyString(raw.externalThreadId)
+  const senderName = optionalNonEmptyString(raw.senderName)
+  return {
+    pluginId,
+    ...(externalMessageId !== undefined ? { externalMessageId } : {}),
+    ...(externalThreadId !== undefined ? { externalThreadId } : {}),
+    ...(senderName !== undefined ? { senderName } : {}),
+  }
+}
+
 export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return undefined
   const d = data as Record<string, unknown>
@@ -106,6 +126,7 @@ export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
           a !== null && typeof a === 'object' && typeof (a as { id?: unknown }).id === 'string',
       )
     : []
+  const channel = parseInputChannel(d.channel)
   return {
     ...(typeof d.id === 'string' && d.id !== '' ? { id: d.id } : {}),
     text: d.text,
@@ -116,6 +137,7 @@ export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
     ...(typeof d.createdAt === 'number' && Number.isFinite(d.createdAt) ? { createdAt: d.createdAt } : {}),
     ...(isStringRecord(d.meta) ? { meta: d.meta } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
+    ...(channel !== undefined ? { channel } : {}),
   }
 }
 

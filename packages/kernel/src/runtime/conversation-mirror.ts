@@ -16,7 +16,13 @@
  *   see context-usage-refresh.ts.
  */
 
-import type { ConversationInput, ConversationLive, InputOrigin, WhenBusy } from '@helmx/protocol'
+import type {
+  ConversationInput,
+  ConversationInputChannel,
+  ConversationLive,
+  InputOrigin,
+  WhenBusy,
+} from '@helmx/protocol'
 import type { LiveCompactionFailureShape, LiveCompactionShape } from './context-usage.js'
 
 /** Subset of SDK pi.live document structure (observed shape used by tracker). */
@@ -48,6 +54,7 @@ export interface HelmxInputMeta {
   createdAt?: number
   meta?: Record<string, unknown>
   attachments?: unknown
+  channel?: unknown
 }
 
 /** Per-conversation aggregate mirror: fields correspond 1:1 with the prior per-tracker Maps. */
@@ -155,8 +162,31 @@ export function createConversationMirror(): ConversationMirror {
   }
 }
 
+/** Validates and clones a persisted `helmx.input` channel provenance payload (drops malformed shapes without fabricating). */
+export function normalizeInputChannel(raw: unknown): ConversationInputChannel | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  const pluginId = raw['pluginId']
+  if (typeof pluginId !== 'string' || pluginId.trim() === '') return undefined
+  const externalMessageId = raw['externalMessageId']
+  const externalThreadId = raw['externalThreadId']
+  const senderName = raw['senderName']
+  return {
+    pluginId,
+    ...(typeof externalMessageId === 'string' && externalMessageId.trim() !== '' && externalMessageId.length <= 256
+      ? { externalMessageId }
+      : {}),
+    ...(typeof externalThreadId === 'string' && externalThreadId.trim() !== '' && externalThreadId.length <= 256
+      ? { externalThreadId }
+      : {}),
+    ...(typeof senderName === 'string' && senderName.trim() !== '' && senderName.length <= 256
+      ? { senderName }
+      : {}),
+  }
+}
+
 /** Reconstruct a ConversationInput from a helmx.input entry / inbox payload without fabricating missing fields. */
 export function inputFromMeta(meta: HelmxInputMeta): ConversationInput {
+  const channel = normalizeInputChannel(meta.channel)
   return {
     id: meta.id!,
     text: meta.text!,
@@ -169,6 +199,7 @@ export function inputFromMeta(meta: HelmxInputMeta): ConversationInput {
     ...(Array.isArray(meta.attachments)
       ? { attachments: meta.attachments as ConversationInput['attachments'] }
       : {}),
+    ...(channel !== undefined ? { channel } : {}),
   }
 }
 
@@ -182,6 +213,9 @@ export function mergeInputMeta(existing: ConversationInput, rebuilt: Conversatio
       : {}),
     ...(existing.whenBusy !== undefined && rebuilt.whenBusy === undefined
       ? { whenBusy: existing.whenBusy }
+      : {}),
+    ...(existing.channel !== undefined && rebuilt.channel === undefined
+      ? { channel: existing.channel }
       : {}),
   }
 }

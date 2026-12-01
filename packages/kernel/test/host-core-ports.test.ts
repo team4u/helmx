@@ -24,6 +24,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import {
   HelmxError,
   type HelmxHostApi,
+  type HumanChannelHandle,
   type NodeTunnelTarget,
   type PluginDefinition,
 } from '@helmx/protocol'
@@ -98,7 +99,6 @@ function makeBackend(over: {
     getConversation: (id) => makeConversation(id),
     getConversationDetail: async (id) => ({ ...makeConversation(id), entries: [] }) as never,
     updateConversation: async (id) => makeConversation(id),
-    abortConversation: async () => {},
     getConversationOwnership: () => 'helmx',
     listArtifacts: async () => [],
     refreshModels: async () => ({ providers: [], aborted: false, errors: {}, models: [], providerCatalog: [] }),
@@ -174,9 +174,8 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
       () => captured!.completeText({ conversationId: 1, systemPrompt: '', text: '' }),
       () => captured!.searchConversations('x'),
       () => captured!.forkConversation(1, { entryId: 1 }),
-      () => captured!.resetConversation(1),
+      () => captured!.updateConversationGuarded(1, { title: 'x' }),
       () => captured!.resetConversationGuarded(1),
-      () => captured!.compactConversation(1),
       () => captured!.compactConversationGuarded(1),
       () => captured!.listArtifacts(1),
       () => captured!.createArtifact(1, { name: 'a.txt', bytes: new Uint8Array([1]) }),
@@ -210,19 +209,21 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
   await t.test('every unwired optional backend port rejects 501 not_supported with diagnostics and never falls back to an unguarded sibling', { timeout: 60_000 }, async () => {
     // The shared fixture stubs every optional port with a throwing `unsupported` function; clear them all
     // so each call below hits the wrapper's own 501 path (guard first, then the late-bound port lookup).
-    // `submitInput` / `abortConversation` stay wired as sentinels: a guarded port falling back to its
-    // unguarded sibling would resolve instead of rejecting (the message assertion names the exact port).
+    // `deliverAgentReport` / `updateConversation` stay wired as sentinels: a guarded port falling back to
+    // an unguarded sibling would resolve instead of rejecting (the message assertion names the exact port).
     const siblingCalls: string[] = []
     const bareBackend: PluginHostBackend = {
       ...makeBackend({}),
       deliverAgentReport: async () => { siblingCalls.push('deliverAgentReport') },
-      abortConversation: async () => { siblingCalls.push('abortConversation') },
+      updateConversation: async (id) => {
+        siblingCalls.push('updateConversation')
+        return makeConversation(id)
+      },
       submitInputGuarded: undefined,
+      updateConversationGuarded: undefined,
       abortConversationGuarded: undefined,
       deleteConversationGuarded: undefined,
-      resetConversation: undefined,
       resetConversationGuarded: undefined,
-      compactConversation: undefined,
       compactConversationGuarded: undefined,
       getConversationSubmission: undefined,
       searchConversations: undefined,
@@ -242,11 +243,10 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     assert.ok(api)
     const cases: Array<{ call: () => unknown; port: PluginHostOptionalFunctionPort; details?: Record<string, unknown> }> = [
       { call: () => api!.submitInputGuarded(7, 'late'), port: 'submitInputGuarded', details: { conversationId: 7 } },
+      { call: () => api!.updateConversationGuarded(7, { title: 'late' }), port: 'updateConversationGuarded', details: { conversationId: 7 } },
       { call: () => api!.abortConversationGuarded(7, {}), port: 'abortConversationGuarded', details: { conversationId: 7 } },
       { call: () => api!.deleteConversationGuarded(7), port: 'deleteConversationGuarded', details: { conversationId: 7 } },
-      { call: () => api!.resetConversation(7), port: 'resetConversation', details: { conversationId: 7 } },
       { call: () => api!.resetConversationGuarded(7), port: 'resetConversationGuarded', details: { conversationId: 7 } },
-      { call: () => api!.compactConversation(7), port: 'compactConversation', details: { conversationId: 7 } },
       { call: () => api!.compactConversationGuarded(7), port: 'compactConversationGuarded', details: { conversationId: 7 } },
       { call: () => api!.getConversationSubmission(7, 'req-1'), port: 'getConversationSubmission', details: { conversationId: 7 } },
       { call: () => api!.searchConversations('hello'), port: 'searchConversations' },
@@ -258,12 +258,12 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     // The table must cover the full optional-port union derived from PluginHostBackend.
     const covered = new Set<PluginHostOptionalFunctionPort>(cases.map((c) => c.port))
     const expectedPorts: PluginHostOptionalFunctionPort[] = [
-      'submitInputGuarded', 'abortConversationGuarded', 'deleteConversationGuarded', 'resetConversation',
-      'resetConversationGuarded', 'compactConversation', 'compactConversationGuarded', 'getConversationSubmission',
+      'submitInputGuarded', 'updateConversationGuarded', 'abortConversationGuarded', 'deleteConversationGuarded',
+      'resetConversationGuarded', 'compactConversationGuarded', 'getConversationSubmission',
       'searchConversations', 'setConversationRuntimeModel', 'createArtifact', 'readArtifact', 'listModels',
     ]
     for (const port of expectedPorts) assert.ok(covered.has(port), `test table must cover optional port ${port}`)
-    assert.equal(cases.length, 13)
+    assert.equal(cases.length, 12)
     for (const { call, port, details } of cases) {
       await assert.rejects(async () => call(), (err: unknown) => {
         assert.ok(err instanceof HelmxError, `${port}: expected HelmxError, got ${String(err)}`)
@@ -285,7 +285,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     // `port(...)` call from the wrapper would throw TypeError instead of reaching the body.
     class LatePortsBackend {
       readonly log: string[] = []
-      async resetConversation(id: number): Promise<ReturnType<typeof makeConversation>> {
+      async resetConversationGuarded(id: number): Promise<ReturnType<typeof makeConversation>> {
         this.log.push(`reset:${id}`)
         await resetGate
         return makeConversation(id)
@@ -295,7 +295,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     const recorder = new LatePortsBackend()
     const backend: PluginHostBackend = Object.assign(recorder, makeBackend({}), {
       setConversationRuntimeModel: undefined,
-      resetConversation: undefined,
+      resetConversationGuarded: undefined,
     })
     const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs: new MemoryDocStore() })
     let api: HelmxHostApi | undefined
@@ -310,7 +310,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     // 1) Unwired after registration -> explicit 501 (no tracker entry is left behind).
     for (const call of [
       () => api!.setConversationRuntimeModel(1, { model: 'faux/faux-1' }),
-      () => api!.resetConversation(3),
+      () => api!.resetConversationGuarded(3),
     ]) {
       await assert.rejects(
         async () => call(),
@@ -321,12 +321,12 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
 
     // 2) Installed after registration: the existing ctx.host handle resolves them at call time.
     backend.setConversationRuntimeModel = async (id, target) => ({ ...makeConversation(id), title: `model:${target?.model ?? 'default'}` })
-    delete backend.resetConversation // reveal the prototype method
+    delete backend.resetConversationGuarded // reveal the prototype method
     const switched = await api!.setConversationRuntimeModel(1, { model: 'faux/faux-1' })
     assert.equal(switched.title, 'model:faux/faux-1')
 
     // 3) Bound `this` + task tracking: the in-flight optional-port call blocks disable, then settles cleanly.
-    const resetting = api!.resetConversation(3)
+    const resetting = api!.resetConversationGuarded(3)
     assert.deepEqual(recorder.log, ['reset:3'], 'backend method must receive the backend as this')
     assert.equal(host.activeTaskCount('p:late-ports'), 1)
     await assert.rejects(
@@ -659,13 +659,16 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     })
     try {
       let realHost: HelmxHostApi | undefined
+      let realChannel: HumanChannelHandle | undefined
       await runtime.plugins.register({
         id: 'p:attach-real',
         definePlugin(ctx) {
           realHost = ctx.host
+          realChannel = ctx.humanChannel({ label: 'Attach Test Channel' })
         },
       }, { enabled: true })
       assert.ok(realHost)
+      assert.ok(realChannel)
 
       await runtime.services.profiles.save({
         id: 'courier',
@@ -819,8 +822,8 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
         (err: unknown) => err instanceof HelmxError && err.status === 500 && err.code === 'artifact_path_illegal',
       )
 
-      // Human-channel vs guarded context maintenance via ctx.host:
-      // 1) ownedBy: 'human' -> plain reset/compact succeed (keeping ownedBy='human'), guarded variants reject 409.
+      // Human-channel vs guarded context maintenance:
+      // 1) ownedBy: 'human' -> HumanChannelHandle reset/compact succeed (keeping ownedBy='human'), guarded variants reject 409.
       assert.equal(realHost!.getConversationOwnership(conv.id), 'human')
       await assert.rejects(
         () => realHost!.resetConversationGuarded(conv.id, { handoff: 'blocked' }),
@@ -831,16 +834,20 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
         (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'ownership_conflict',
       )
       const seqBeforeHumanReset = realHost!.getConversation(conv.id).stateChangeSeq
-      const humanReset = await realHost!.resetConversation(conv.id, { handoff: 'human /clear' })
+      const humanReset = await realChannel!.resetConversation(conv.id, { handoff: 'human /clear' })
       assert.equal(humanReset.ownedBy, 'human')
       assert.equal(humanReset.stateChangeSeq, seqBeforeHumanReset + 1)
-      const humanCompact = await realHost!.compactConversation(conv.id, { instructions: 'human /compact' })
+      const humanCompact = await realChannel!.compactConversation(conv.id, { instructions: 'human /compact' })
       assert.ok(Number.isSafeInteger(humanCompact.taskId) && humanCompact.taskId > 0)
       assert.equal(humanCompact.conversation.ownedBy, 'human')
       assert.equal(humanCompact.conversation.stateChangeSeq, seqBeforeHumanReset + 2)
 
-      // 2) ownedBy: 'helmx' -> guarded reset/compact succeed with CAS and reject stale expectedStateSeq.
-      realHost!.markConversationOwnership(childConv.id, 'helmx')
+      // 2) ownedBy: 'helmx' (defaulted by non-builtin forkConversation) -> guarded reset/compact succeed with CAS and reject stale expectedStateSeq.
+      assert.equal(realHost!.getConversationOwnership(childConv.id), 'helmx')
+      assert.throws(
+        () => realHost!.markConversationOwnership(childConv.id, 'human'),
+        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'forbidden',
+      )
       const childSeq = realHost!.getConversation(childConv.id).stateChangeSeq
       await assert.rejects(
         () => realHost!.resetConversationGuarded(childConv.id, undefined, { expectedStateSeq: childSeq + 10 }),
@@ -981,9 +988,9 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
         () => realHost!.listArtifacts(conv.id),
         () => realHost!.createArtifact(conv.id, { name: 'late.txt', bytes: new TextEncoder().encode('x') }),
         () => realHost!.readArtifact(conv.id, textMeta.id),
-        () => realHost!.resetConversation(conv.id),
+        () => realChannel!.resetConversation(conv.id),
         () => realHost!.resetConversationGuarded(conv.id),
-        () => realHost!.compactConversation(conv.id),
+        () => realChannel!.compactConversation(conv.id),
         () => realHost!.compactConversationGuarded(conv.id),
       ]) {
         await assert.rejects(

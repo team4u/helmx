@@ -21,7 +21,7 @@ import type { ConversationInput, TurnOutcome, TurnSettledPayload } from '@helmx/
 import type { ConversationView } from '@earendil-works/pi-durable'
 import type { ConvMeta } from '../store.js'
 import { summaryOf } from '../store.js'
-import { lastErrorOf, statusNow } from '../conversation-tracker-helpers.js'
+import { findLatestAssistantEntry, lastErrorOf, statusNow } from '../conversation-tracker-helpers.js'
 import type { ConversationMirror, LiveStateShape } from '../conversation-mirror.js'
 import type { TrackerActivity } from './tracker-activity.js'
 import type { TrackerCore } from './tracker-core.js'
@@ -149,7 +149,15 @@ export class TrackerSettlement {
         }
       } else {
         const consumed = this.inputs.takeConsumed(id)
-        this.emitSettled(id, 'completed', consumed, undefined)
+        const candidate = mirror.lastAssistant ?? findLatestAssistantEntry(view.entries)
+        const hasExplicitFirst = prevRun.first !== undefined && Number.isFinite(Number(prevRun.first))
+        const matchesRun =
+          candidate !== undefined &&
+          (hasExplicitFirst
+            ? candidate.entryId >= Number(prevRun.first)
+            : mirror.runFirstEntry === undefined || candidate.entryId > mirror.runFirstEntry)
+        const assistantText = matchesRun && candidate.text.trim() !== '' ? candidate.text : undefined
+        this.emitSettled(id, 'completed', consumed, undefined, assistantText)
       }
     }
     this.inputs.resetConsumed(id)
@@ -223,6 +231,7 @@ export class TrackerSettlement {
     outcome: TurnOutcome,
     inputs: ConversationInput[],
     error: string | undefined,
+    assistantText?: string,
   ): void {
     const generation = this.core.mirrors.get(conversationId)?.observeGeneration
     this.beginSettled(conversationId)
@@ -277,6 +286,7 @@ export class TrackerSettlement {
         conversation: this.summary.summaryOf(conversationId, outcome),
         inputs,
         outcome,
+        ...(assistantText !== undefined ? { assistantText } : {}),
         error,
         settledAt,
       }

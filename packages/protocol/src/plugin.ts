@@ -9,12 +9,13 @@
 import type { Provider } from '@earendil-works/pi-ai'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { Duplex } from 'node:stream'
-import type { AskCreateSpec, AskResult } from './ask.js'
+import type { AskAnswers, AskCreateSpec, AskResult, AskSpec, AskStatus } from './ask.js'
 import type {
   ConversationDetail,
   ConversationForkOptions,
   ConversationInit,
   ConversationInput,
+  ConversationInputResult,
   ConversationListFilter,
   ConversationOwnership,
   ConversationPatch,
@@ -24,6 +25,7 @@ import type {
   InputOrigin,
   TurnSettledPayload,
   WhenBusy,
+  WhenPendingAsk,
 } from './conversation.js'
 import type { ArtifactMetadata } from './artifact.js'
 import type { Profile, SkillSummary, ModelCatalog, ModelProvidersRefreshResult, ModelTierSpec } from './assets.js'
@@ -35,7 +37,7 @@ import type {
   NodeTunnelTarget,
 } from './env-rpc.js'
 import type { HostEventEmitPayload, HostEventMap } from './events.js'
-import type { ConversationSearchOptions, SearchHit } from './http.js'
+import type { ConversationSearchOptions, ConversationWithdrawResponse, SearchHit } from './http.js'
 import type { PluginUiContribution, PluginUiRegistry } from './ui.js'
 import type { AgentNamespacedMeta } from './meta.js'
 import type { ExecutionText, LocalizedText } from './locale.js'
@@ -52,6 +54,7 @@ import type {
   PluginActionVisibility,
   PluginConfigFieldSchema,
   PluginDocOptions,
+  PluginHumanChannelInfo,
   PluginInUseItem,
   PluginPromptFields,
   PluginRouteMethod,
@@ -687,8 +690,8 @@ export interface HelmxHostTriggerApi {
 
 /**
  * `ctx.host` 输入与会话域：输入提交（含 guarded）、会话查询/分叉/搜索、维护
- * （中止/删除/重置/压缩，均含 guarded 变体）与归属权、管理权标记。
- * 无守卫的 reset/compact 仅供人类交互通道代理，后台自动化必须走 guarded 端口。
+ * （中止/删除/重置/压缩，非内置插件仅限操作 `helmx` 归属会话）与归属权、管理权标记。
+ * 人类交互通道请经 `ctx.humanChannel(spec)` 声明并获取 `HumanChannelHandle`。
  */
 export interface HelmxAgentReportOptions {
   /** 跨重启幂等提交标识（必填，非空字符串；重复提交同一 requestId 自动跳过）。 */
@@ -700,6 +703,83 @@ export interface HelmxAgentReportOptions {
     renderer: string
     [key: string]: unknown
   }
+}
+
+/** Declaration spec for `ctx.humanChannel(spec)`. */
+export type HumanChannelSpec = PluginHumanChannelInfo
+
+/** Submission options for `HumanChannelHandle.submitInput`. */
+export interface HumanChannelSubmitOptions {
+  whenBusy?: WhenBusy
+  whenPendingAsk?: WhenPendingAsk
+  attachments?: string[]
+  /** Durable idempotency key (recommended: `<channel>:${externalMessageId}` for IM webhook retry dedup). */
+  requestId?: string
+  /** One-turn runtime model override (`'provider/modelId'` or `'tier/<id>'`). */
+  model?: string
+  /** One-turn runtime thinking level override. */
+  thinkingLevel?: string
+  /** Optional external platform message ID (redacted, non-whitespace, <= 256 chars). */
+  externalMessageId?: string
+  /** Optional external chat/thread ID (redacted, non-whitespace, <= 256 chars). */
+  externalThreadId?: string
+  /** Optional external sender display name (redacted, non-whitespace, <= 256 chars). */
+  senderName?: string
+  meta?: Record<string, unknown>
+}
+
+/**
+ * First-class interactive Human Channel capability handle returned by `ctx.humanChannel(spec)`.
+ * Bound to the plugin's enabled lifecycle epoch and strictly enforced against `ownedBy: 'human'`
+ * conversations (automation `helmx` sessions are rejected with `409 ownership_conflict`).
+ */
+export interface HumanChannelHandle {
+  /** Submit human input (`origin: 'human'`, host-stamped `input.channel.pluginId`). */
+  submitInput(
+    conversationId: number,
+    text: string,
+    opts?: HumanChannelSubmitOptions,
+  ): Promise<{ submissionId: string }>
+  /** Wait for a submitted turn to settle and return the final assistant reply entry. */
+  waitForInput(
+    conversationId: number,
+    submissionId: string,
+    signal?: AbortSignal,
+  ): Promise<ConversationInputResult>
+  /** Withdraw a still-queued human input from `pi.inbox`. */
+  withdrawQueuedInput(
+    conversationId: number,
+    opts: { submissionId: number },
+  ): Promise<ConversationWithdrawResponse>
+  /** Continue an idle human conversation after an interrupted/failed tail (`/retry`). */
+  continueConversation(conversationId: number): Promise<{ submissionId: string }>
+  /** Abort the active run of a human conversation (`/stop`). */
+  abortConversation(conversationId: number): Promise<void>
+  /** Reset conversation context in place while keeping `ownedBy: 'human'` (`/clear`). */
+  resetConversation(conversationId: number, opts?: { handoff?: string }): Promise<ConversationSummary>
+  /** Enqueue manual context compaction while keeping `ownedBy: 'human'` (`/compact`). */
+  compactConversation(
+    conversationId: number,
+    opts?: { instructions?: string },
+  ): Promise<{ taskId: number; conversation: ConversationSummary }>
+  /** Create a new `ownedBy: 'human'` conversation (`/new`). */
+  createConversation(init?: Omit<ConversationInit, 'ownedBy'>): Promise<ConversationSummary>
+  /** Fork a human conversation into a new `ownedBy: 'human'` conversation (`/fork`). */
+  forkConversation(
+    id: number,
+    opts?: Pick<ConversationForkOptions, 'entryId' | 'title'>,
+  ): Promise<ConversationSummary>
+  /** Update human conversation settings (`model`, `thinkingLevel`, `title`, `cwd`, `nodeId`, `unread`, `pinned`, `tags`, `profileId`). */
+  updateConversation(conversationId: number, patch: ConversationPatch): Promise<ConversationSummary>
+  /** List AskDocs scoped strictly to a human conversation. */
+  listAsks(conversationId: number, status?: AskStatus): AskSpec[]
+  /** Answer a pending AskDoc belonging to `conversationId` with optional CAS `expectedStateSeq`. */
+  answerAsk(
+    conversationId: number,
+    askId: string,
+    answers: AskAnswers,
+    opts?: { expectedStateSeq?: number },
+  ): Promise<void>
 }
 
 export interface HelmxHostConversationApi {
@@ -729,19 +809,23 @@ export interface HelmxHostConversationApi {
       /** 仅向现有运行投递；SDK 在接纳输入时原子拒绝已空闲的会话。 */
       whenIdle?: 'reject'
       meta?: Record<string, unknown>
-      /** 要挂载的产物 ID 列表（与 submitInput 同一授权与提交链）。 */
+      /** 要挂载的产物 ID 列表（与 submitInputGuarded / HumanChannelHandle.submitInput 同一授权与提交链）。 */
       attachments?: string[]
       /** 跨重启幂等提交标识（重复提交同一 requestId 自动跳过）。 */
       requestId?: string
     },
     guard?: GuardedMutationExpectation,
   ): Promise<void>
+  /**
+   * 新建会话：非内置插件强制锁定 `ownedBy: 'helmx'`（显式传 `'human'` 报 403）；
+   * 人类交互渠道创建 `human` 会话请使用 `HumanChannelHandle.createConversation`。
+   */
   createConversation(init: ConversationInit): Promise<ConversationSummary>
   /**
    * 从源会话指定可见条目或最新干净锚点分叉新会话（与 POST /api/conversations/:id/fork 同源）。
    * 省略 entryId 时自动解析最新已完成干净锚点（无非系统历史抛 409 fork_empty_history）；
    * 源会话或指定条目不存在抛 404 not_found；显式 entryId 非安全正整数抛 400 validation_error；
-   * 省略 ownedBy 时默认继承源会话归属权，自动化调用方可显式传 `'helmx'`。
+   * 非内置插件强制锁定 `ownedBy: 'helmx'`（显式传 `'human'` 报 403）。
    */
   forkConversation(
     id: number,
@@ -770,19 +854,27 @@ export interface HelmxHostConversationApi {
     id: number,
     requestId: string,
   ): Promise<ConversationSubmissionInfo | undefined>
-  /** 部分更新会话；返回更新后的摘要。 */
+  /** 部分更新会话；非内置插件仅限更新 `helmx` 归属会话（人类会话走 `HumanChannelHandle.updateConversation`）。 */
   updateConversation(id: number, patch: ConversationPatch): Promise<ConversationSummary>
+  /**
+   * 自动化 guarded 会话更新（Watchdog 红线内核执行层）：在会话串行域内同步复核
+   * 会话存在性、归属（严禁 human）与可选 CAS 水位后再写入。
+   */
+  updateConversationGuarded(
+    id: number,
+    patch: ConversationPatch,
+    guard?: GuardedMutationExpectation,
+  ): Promise<ConversationSummary>
   /**
    * Switch a conversation's active SDK runtime model/thinkingLevel without overwriting persisted
    * `modelOverride` / `thinkingLevelOverride` or advancing `stateChangeSeq` (safe against pending AskDoc CAS).
    * Pass `null` to clear the transient runtime override and restore the conversation's configured baseline.
+   * Non-builtin plugins are restricted to `helmx`-owned conversations.
    */
   setConversationRuntimeModel(
     id: number,
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
   ): Promise<ConversationSummary>
-  /** 中止指定会话的在途执行。 */
-  abortConversation(id: number): Promise<void>
   /**
    * 自动化 guarded 中止（Watchdog 红线内核执行层）：在会话串行域内、于
    * 第一个不可逆动作（SDK abort 调用）前同步复核会话存在性、归属（严禁
@@ -802,12 +894,6 @@ export interface HelmxHostConversationApi {
     opts?: { allowActive?: boolean },
   ): Promise<void>
   /**
-   * 原地重置会话上下文（人类交互通道代理入口，与 POST /api/conversations/:id/reset 同源）：
-   * 用于外部聊天渠道转发人类显式发起的 `/clear` 等指令（保持会话 `ownedBy: 'human'`）。
-   * 后台自动化/巡检维护必须使用 `resetConversationGuarded`，不得调用本端口绕过归属红线。
-   */
-  resetConversation(id: number, opts?: { handoff?: string }): Promise<ConversationSummary>
-  /**
    * 自动化 guarded 上下文重置（Watchdog 红线内核执行层）：在会话串行域内、
    * 于第一个不可逆动作（SDK reset 调用）前同步复核会话存在性、归属（严禁
    * human）与可选 CAS 水位；复核失败抛 404 not_found / 409 ownership_conflict
@@ -820,15 +906,6 @@ export interface HelmxHostConversationApi {
     opts?: { handoff?: string },
     guard?: GuardedMutationExpectation,
   ): Promise<ConversationSummary>
-  /**
-   * 手动压缩会话上下文（人类交互通道代理入口，与 POST /api/conversations/:id/compact 同源）：
-   * 用于外部聊天渠道转发人类显式发起的 `/compact` 等指令（保持会话 `ownedBy: 'human'`）。
-   * 后台自动化/巡检维护必须使用 `compactConversationGuarded`，不得调用本端口绕过归属红线。
-   */
-  compactConversation(
-    id: number,
-    opts?: { instructions?: string },
-  ): Promise<{ taskId: number; conversation: ConversationSummary }>
   /**
    * 自动化 guarded 手动压缩（Watchdog 红线内核执行层）：入队后台压缩任务前
    * 在会话串行域内同步复核会话存在性、归属（严禁 human）与可选 CAS 水位，
@@ -848,7 +925,7 @@ export interface HelmxHostConversationApi {
    * 返回释放函数；插件停用/回滚时宿主自动释放。
    */
   manageConversation(id: number): () => void
-  /** 标记会话归属权；'human' 会话严禁自动按键/中止（Watchdog 红线）。 */
+  /** 标记会话归属权（仅限 `builtin:*` 将会话标为自动化域或切换）；非内置插件一律拒绝。 */
   markConversationOwnership(id: number, owner: ConversationOwnership): void
 }
 
@@ -953,7 +1030,7 @@ export interface HelmxHostAssetApi {
    * 以内存字节写入会话产物（kind 'upload'）：与 HTTP 上传同一条服务链
    * （参数与文件名边界校验、15 MiB 上限、文本 MIME 过 SecretStash 脱敏、
    * 会话写删串行链防孤儿）；目标会话不存在抛 404。返回元数据供
-   * submitInput / submitInputGuarded 的 attachments 挂载。
+   * `submitInputGuarded` 或 `HumanChannelHandle.submitInput` 的 `attachments` 挂载。
    */
   createArtifact(
     conversationId: number,
@@ -1092,6 +1169,9 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
 
   /** 前端 10 个全界面扩展点。 */
   ui: PluginUiRegistry
+
+  /** 声明为人类交互渠道（如微信/飞书终端），在启用期间获取受保护的人类会话操作句柄；每插件至多声明一次。 */
+  humanChannel(spec: HumanChannelSpec): HumanChannelHandle
 
   /** 宿主运行时能力。 */
   host: HelmxHostApi

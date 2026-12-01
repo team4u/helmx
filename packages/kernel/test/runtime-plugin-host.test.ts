@@ -295,7 +295,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     try {
       const settled: TurnSettledPayload[] = []
       await kernel.plugins.register({
-        id: 'test:handoff',
+        id: 'builtin:handoff',
         definePlugin(ctx) {
           ctx.hook.onTurnSettled((payload) => {
             settled.push(payload)

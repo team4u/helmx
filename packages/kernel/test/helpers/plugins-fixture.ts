@@ -54,7 +54,6 @@ export function makeHostApi(
     onEvent: () => () => {
       events.push('unregister-workflow-settled')
     },
-    abortConversation: async () => {},
     getConversationOwnership(): 'helmx' | 'human' {
       return 'human'
     },
