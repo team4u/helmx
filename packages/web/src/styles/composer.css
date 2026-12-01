@@ -803,8 +803,7 @@ button.attachment-chip:disabled {
 .composer-model-button > svg { flex-shrink: 0; }
 .composer-model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: normal; }
 .composer-model-level { flex-shrink: 0; color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
-.composer-model-next-turn-badge,
-.composer-model-runtime-badge {
+.composer-model-temp-badge {
   flex-shrink: 0;
   font-size: 10.5px;
   line-height: 1.2;
@@ -821,14 +820,6 @@ button.attachment-chip:disabled {
     color: var(--fg);
     background: var(--bg-hover);
   }
-}
-.composer-model-runtime-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
-  flex: 0 1 auto;
 }
 .composer-plus-trigger[data-state='open'] {
   background: var(--bg-muted);

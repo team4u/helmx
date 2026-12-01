@@ -19,7 +19,7 @@ export function buildModelPickerControlCopy(t: WebMessageTranslator): ModelPicke
     defaultModeLabel: t('composer.model.defaultModeLabel'),
     nextTurnModeLabel: t('composer.model.nextTurnModeLabel'),
     nextTurnModeHint: t('composer.model.nextTurnModeHint'),
-    nextTurnBadge: t('composer.model.nextTurnBadge'),
+    tempOverrideBadge: t('composer.model.tempOverrideBadge'),
     clearNextTurnLabel: t('composer.model.clearNextTurnLabel'),
     modeBarAria: t('composer.model.modeBarAria'),
     catalogUnavailable: t('composer.model.catalogUnavailable'),

@@ -445,7 +445,7 @@ describe('agent-standby', () => {
     await settle()
 
     assert.ok(document.querySelector('.composer-picker-root.composer-model-has-next-turn') !== null)
-    assert.equal(document.querySelector('.composer-model-next-turn-badge')?.textContent?.trim(), 'Next turn')
+    assert.equal(document.querySelector('.composer-model-temp-badge')?.textContent?.trim(), 'Temp')
     assert.equal(document.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-opus-4-6')
     assert.equal(document.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
 
@@ -453,7 +453,7 @@ describe('agent-standby', () => {
     assert.ok(clearBtn, 'clear one-turn override button renders')
     await act(async () => { clearBtn.click() })
     await settle()
-    assert.ok(document.querySelector('.composer-model-next-turn-badge') === null)
+    assert.ok(document.querySelector('.composer-model-temp-badge') === null)
     assert.equal(document.querySelector('.composer-model-label')?.textContent?.trim(), 'glm-4.6')
     assert.equal(document.querySelector('.composer-model-level')?.textContent?.trim(), '· low')
 

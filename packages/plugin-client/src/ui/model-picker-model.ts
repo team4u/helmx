@@ -226,8 +226,8 @@ export interface ModelPickerControlCopy {
   nextTurnModeLabel?: string
   /** Optional footer hint when one-turn override mode is active. */
   nextTurnModeHint?: string
-  /** Optional badge text shown on the trigger pill when a one-turn override is staged. */
-  nextTurnBadge?: string
+  /** Optional badge text shown inside the composer trigger for a staged one-turn draft or active transient runtime override. */
+  tempOverrideBadge?: string
   /** Optional button label/title to clear a staged one-turn override. */
   clearNextTurnLabel?: string
   /** Optional aria-label for the mode switcher segmented bar. */
@@ -269,7 +269,7 @@ export const DEFAULT_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Objec
   defaultModeLabel: 'Switch model',
   nextTurnModeLabel: 'Next turn only',
   nextTurnModeHint: 'Applies to the next message only (restores baseline after turn ends)',
-  nextTurnBadge: 'Next turn',
+  tempOverrideBadge: 'Temp',
   clearNextTurnLabel: 'Clear one-turn override',
   modeBarAria: 'Model selection mode',
   searchAria: 'Search models',

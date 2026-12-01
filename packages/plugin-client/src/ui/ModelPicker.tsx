@@ -55,6 +55,7 @@ export function ModelPickerControl({
   renderTrigger,
   enableShortcut = true,
   nextTurnMode,
+  runtimeOverride = false,
   initialMode,
   showThinkingLevels = true,
   allowTiers = true,
@@ -129,20 +130,27 @@ export function ModelPickerControl({
     : activeThinkingLevel
 
   const isFieldVariant = variant === 'field'
+  const hasStagedNextTurnInComposer = !isFieldVariant && state.hasStagedNextTurn
+  const hasRuntimeOverride = !isFieldVariant && runtimeOverride && !state.hasStagedNextTurn
   const popoverId = useId()
   const resolvedPopoverSide = popoverSide ?? (isFieldVariant ? 'bottom' : 'top')
   const rootClassName = [
     'composer-picker-root',
     isFieldVariant ? 'helmx-model-picker-field' : undefined,
     isFieldVariant && size === 'sm' ? 'helmx-model-picker-sm' : undefined,
-    state.hasStagedNextTurn ? 'composer-model-has-next-turn' : undefined,
+    hasStagedNextTurnInComposer ? 'composer-model-has-next-turn' : undefined,
     className,
   ]
     .filter(Boolean)
     .join(' ')
 
   return (
-    <span className={rootClassName} ref={state.rootRef} data-next-turn={state.hasStagedNextTurn ? 'true' : undefined}>
+    <span
+      className={rootClassName}
+      ref={state.rootRef}
+      data-next-turn={state.hasStagedNextTurn ? 'true' : undefined}
+      data-runtime-override={hasRuntimeOverride ? 'true' : undefined}
+    >
       <Popover open={state.open} onOpenChange={state.handlePopoverOpenChange}>
         <ModelPickerTrigger
           open={state.open}
@@ -161,6 +169,7 @@ export function ModelPickerControl({
           models={models}
           tiers={catalog?.modelTiers ?? EMPTY_TIERS}
           hasStagedNextTurn={state.hasStagedNextTurn}
+          hasRuntimeOverride={hasRuntimeOverride}
           isNextTurnDisabled={state.isNextTurnDisabled}
           nextTurnMode={nextTurnMode}
           copy={copy}

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { MODEL_TIER_PREFIX, type HostModelEntry, type ModelTierCatalogEntry } from '@helmx/protocol/browser'
 import {
+  Badge,
   HelmxIcon,
   IconButton,
   PopoverAnchor,
@@ -33,6 +34,7 @@ export interface ModelPickerTriggerProps {
   models: ReadonlyArray<HostModelEntry>
   tiers: ReadonlyArray<ModelTierCatalogEntry>
   hasStagedNextTurn: boolean
+  hasRuntimeOverride: boolean
   isNextTurnDisabled: boolean
   nextTurnMode?: ModelPickerNextTurnMode
   copy: ModelPickerControlCopy
@@ -56,6 +58,7 @@ export function ModelPickerTrigger({
   models,
   tiers,
   hasStagedNextTurn,
+  hasRuntimeOverride,
   isNextTurnDisabled,
   nextTurnMode,
   copy,
@@ -110,15 +113,17 @@ export function ModelPickerTrigger({
       level: showLevel ? formatModelPickerCopy(copy.levelSuffix, { level: effectiveLevel }) : '',
     })
 
+  const showTempBadge = !isFieldVariant && (hasStagedNextTurn || hasRuntimeOverride)
+
   const triggerBody = (
     <>
       {pending ? <HelmxIcon name="loader" size={12} className="spin-slow" /> : null}
       <span className={labelClassName}>{shortName}</span>
       {showLevel ? <span className="composer-model-level">· {effectiveLevel}</span> : null}
-      {hasStagedNextTurn ? (
-        <span className="badge badge-accent composer-model-next-turn-badge">
-          {copy.nextTurnBadge ?? DEFAULT_MODEL_PICKER_COPY.nextTurnBadge}
-        </span>
+      {showTempBadge ? (
+        <Badge tone="accent" className="composer-model-temp-badge">
+          {copy.tempOverrideBadge ?? DEFAULT_MODEL_PICKER_COPY.tempOverrideBadge}
+        </Badge>
       ) : null}
       <HelmxIcon
         name="chevron-down"

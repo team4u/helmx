@@ -752,7 +752,8 @@ test('ModelPickerControl nextTurnMode: toggles one-turn tab, stages badge + quic
     assert.ok(trigger !== null)
     assert.match(trigger.textContent ?? '', /claude-3-7-sonnet/)
     assert.match(trigger.textContent ?? '', /high/)
-    assert.match(trigger.textContent ?? '', /Next turn/)
+    assert.match(trigger.textContent ?? '', /Temp/)
+    assert.equal(trigger.querySelector('.composer-model-temp-badge')?.textContent?.trim(), 'Temp')
     const clearBtn = run2.container.querySelector<HTMLButtonElement>('button.composer-model-next-turn-clear')
     assert.ok(clearBtn !== null)
     await act(async () => {
@@ -804,6 +805,42 @@ test('ModelPickerControl nextTurnMode: toggles one-turn tab, stages badge + quic
     assert.deepEqual([...initialChanges], ['anthropic/claude-3-7-sonnet'])
   } finally {
     await run3.cleanup()
+  }
+
+  // 4. runtimeOverride renders unified inline Temp badge inside composer trigger without staged fill or clear button
+  const run4 = await renderPicker({
+    runtimeOverride: true,
+    effectiveModel: 'anthropic/claude-3-7-sonnet',
+    activeThinkingLevel: 'high',
+  })
+  try {
+    const rootEl = run4.container.querySelector<HTMLElement>('.composer-picker-root')
+    assert.ok(rootEl !== null)
+    assert.equal(rootEl.getAttribute('data-runtime-override'), 'true')
+    assert.equal(rootEl.getAttribute('data-next-turn'), null)
+    assert.equal(rootEl.classList.contains('composer-model-has-next-turn'), false)
+    const trigger = run4.container.querySelector<HTMLButtonElement>('button.composer-model-button')
+    assert.ok(trigger !== null)
+    assert.equal(trigger.querySelector('.composer-model-temp-badge')?.textContent?.trim(), 'Temp')
+    assert.ok(run4.container.querySelector('button.composer-model-next-turn-clear') === null)
+  } finally {
+    await run4.cleanup()
+  }
+
+  // 5. variant="field" ignores runtimeOverride badge and attribute
+  const run5 = await renderPicker({
+    variant: 'field',
+    runtimeOverride: true,
+    effectiveModel: 'anthropic/claude-3-7-sonnet',
+    activeThinkingLevel: 'high',
+  })
+  try {
+    const rootEl = run5.container.querySelector<HTMLElement>('.composer-picker-root')
+    assert.ok(rootEl !== null)
+    assert.equal(rootEl.getAttribute('data-runtime-override'), null)
+    assert.ok(run5.container.querySelector('.composer-model-temp-badge') === null)
+  } finally {
+    await run5.cleanup()
   }
 })
 

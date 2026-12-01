@@ -8,7 +8,6 @@ import {
   useHostModels,
   type ModelPickerNextTurnMode,
 } from '@helmx/plugin-client'
-import { Badge } from '@helmx/ui'
 import { useModels, useStoreActions } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
@@ -188,11 +187,12 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
     })
   }
 
-  const picker = (
+  return (
     <ModelPickerControl
       effectiveModel={displayEffectiveModel}
       activeThinkingLevel={displayThinkingLevel}
       nextTurnMode={nextTurnMode}
+      runtimeOverride={isRuntimeOverride}
       resetLabel={t('composer.model.clearOverride')}
       resetTitle={t('composer.model.clearOverride')}
       buttonTitle={buttonTitle}
@@ -204,16 +204,5 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
       onResetDefault={resetToProfileDefault}
       onReturnFocus={onReturnFocus}
     />
-  )
-
-  if (!isRuntimeOverride) return picker
-
-  return (
-    <span className="composer-model-runtime-wrap" data-runtime-override="true">
-      {picker}
-      <Badge tone="accent" className="composer-model-runtime-badge">
-        {t('composer.model.runtimeOverrideBadge')}
-      </Badge>
-    </span>
   )
 }

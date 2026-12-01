@@ -170,7 +170,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
 
       assert.equal(api.patches.length, 0, 'staging one-turn override must not call PATCH')
       assert.ok(h.host.querySelector('.composer-picker-root.composer-model-has-next-turn') !== null)
-      assert.equal(h.host.querySelector('.composer-model-next-turn-badge')?.textContent?.trim(), 'Next turn')
+      assert.equal(h.host.querySelector('.composer-model-temp-badge')?.textContent?.trim(), 'Temp')
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-opus-4-6')
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
       const triggerTitle = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')?.title ?? ''
@@ -181,7 +181,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const clearBtn = h.host.querySelector<HTMLButtonElement>('button.composer-model-next-turn-clear')
       assert.ok(clearBtn !== null, 'clear one-turn button renders when staged')
       await act(async () => { clearBtn.click() })
-      assert.ok(h.host.querySelector('.composer-model-next-turn-badge') === null)
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'glm-4.6')
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· low')
 
@@ -201,7 +201,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
         origin: 'human',
         model: 'anthropic/claude-3-7-sonnet',
       })
-      assert.ok(h.host.querySelector('.composer-model-next-turn-badge') === null, 'staged badge clears after submit resolves')
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null, 'staged badge clears after submit resolves')
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'glm-4.6')
     } finally {
       api.restore()
@@ -226,11 +226,11 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       })
       assert.equal(api.submits.length, 1)
       assert.equal(h.ta().value, '失败保留测试', 'draft rolls back on submit failure')
-      assert.ok(h.host.querySelector('.composer-model-next-turn-badge') !== null, 'staged override survives submit failure')
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null, 'staged override survives submit failure')
 
       // Switching conversation on the same mounted Composer clears the staged override immediately
       h.rerender(makeConv(2))
-      assert.ok(h.host.querySelector('.composer-model-next-turn-badge') === null, 'conversation switch clears staged override')
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null, 'conversation switch clears staged override')
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'glm-4.6')
     } finally {
       api.restore()
@@ -246,10 +246,10 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const pop1 = openModelPopover(h.host)
       selectNextTurnTab(pop1)
       await act(async () => { findLevelChip(findRow(pop1, 'anthropic/claude-opus-4-6'), 'max').click() })
-      assert.ok(h.host.querySelector('.composer-model-next-turn-badge') !== null)
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null)
 
       h.rerender(makeConv(1, { status: 'working' }))
-      assert.ok(h.host.querySelector('.composer-model-next-turn-badge') === null, 'working clears staged badge')
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null, 'working clears staged badge')
       assert.ok(h.host.querySelector('.composer-model-next-turn-clear') === null)
       const busyPop = openModelPopover(h.host)
       const busyTab = Array.from(busyPop.querySelectorAll<HTMLButtonElement>('[role="radio"], button'))
@@ -274,10 +274,10 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const pop2 = openModelPopover(h.host)
       selectNextTurnTab(pop2)
       await act(async () => { findLevelChip(findRow(pop2, 'anthropic/claude-opus-4-6'), 'max').click() })
-      assert.ok(h.host.querySelector('.composer-model-next-turn-badge') !== null)
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null)
 
       h.rerender(makeConv(1, { status: 'idle' }), { text: '重编历史', entryId: 99, tick: 1 })
-      assert.ok(h.host.querySelector('.composer-model-next-turn-badge') === null, 'editing mode clears staged badge')
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null, 'editing mode clears staged badge')
       await act(async () => {
         h.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
@@ -331,10 +331,14 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       TEST_TIERS,
     )
     try {
-      const wrap = h.host.querySelector('.composer-model-runtime-wrap[data-runtime-override="true"]')
-      assert.ok(wrap !== null, 'runtime override indicator wrapper renders')
-      assert.equal(h.host.querySelector('.composer-model-runtime-badge')?.textContent?.trim(), 'Temp override')
-      assert.ok(h.host.querySelector('.composer-model-runtime-baseline') === null, 'inline baseline text omitted for mobile cleanliness')
+      const root = h.host.querySelector<HTMLElement>('.composer-picker-root[data-runtime-override="true"]')
+      assert.ok(root !== null, 'runtime override indicator renders on picker root')
+      assert.equal(root.classList.contains('composer-model-has-next-turn'), false)
+      assert.ok(h.host.querySelector('button.composer-model-next-turn-clear') === null)
+      assert.equal(
+        h.host.querySelector('button.composer-model-button .composer-model-temp-badge')?.textContent?.trim(),
+        'Temp',
+      )
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-opus-4-6')
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
 
@@ -354,8 +358,11 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
         runtimeModelOverride: true,
         thinkingLevel: 'max',
       }))
-      assert.ok(h.host.querySelector('.composer-model-runtime-wrap') !== null)
-      assert.ok(h.host.querySelector('.composer-model-runtime-baseline') === null)
+      assert.ok(h.host.querySelector('.composer-picker-root[data-runtime-override="true"]') !== null)
+      assert.equal(
+        h.host.querySelector('button.composer-model-button .composer-model-temp-badge')?.textContent?.trim(),
+        'Temp',
+      )
       const defaultBtn = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
       assert.ok(defaultBtn.title.includes('profile/global default'))
 
@@ -365,7 +372,8 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
         modelOverride: 'tier/claude-auto',
         thinkingLevel: 'high',
       }))
-      assert.ok(h.host.querySelector('.composer-model-runtime-wrap') === null)
+      assert.ok(h.host.querySelector('.composer-picker-root[data-runtime-override="true"]') === null)
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'tier/claude-auto')
       assert.ok(h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!.title.includes('tier/claude-auto (anthropic/claude-3-7-sonnet)'))
     } finally {
@@ -374,7 +382,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('renders inherited effectiveModelRef tier label and shows Temp override badge during runtimeModelOverride', { timeout: 60_000 }, () => {
+  test('renders inherited effectiveModelRef tier label and shows Temp badge during runtimeModelOverride', { timeout: 60_000 }, () => {
     const h = mountComposerApp(
       makeConv(1, {
         model: 'anthropic/claude-3-7-sonnet',
@@ -386,8 +394,8 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     try {
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'tier/claude-auto')
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· high')
-      assert.ok(h.host.querySelector('.composer-model-runtime-wrap') === null)
-      assert.ok(h.host.querySelector('.composer-model-runtime-badge') === null)
+      assert.ok(h.host.querySelector('.composer-picker-root[data-runtime-override="true"]') === null)
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
 
       h.rerender(
         makeConv(1, {
@@ -399,8 +407,14 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       )
       assert.equal(h.host.querySelector('.composer-model-label')?.textContent?.trim(), 'claude-opus-4-6')
       assert.equal(h.host.querySelector('.composer-model-level')?.textContent?.trim(), '· max')
-      assert.ok(h.host.querySelector('.composer-model-runtime-wrap') !== null)
-      assert.equal(h.host.querySelector('.composer-model-runtime-badge')?.textContent?.trim(), 'Temp override')
+      const root = h.host.querySelector<HTMLElement>('.composer-picker-root[data-runtime-override="true"]')
+      assert.ok(root !== null)
+      assert.equal(root.classList.contains('composer-model-has-next-turn'), false)
+      assert.ok(h.host.querySelector('button.composer-model-next-turn-clear') === null)
+      assert.equal(
+        h.host.querySelector('button.composer-model-button .composer-model-temp-badge')?.textContent?.trim(),
+        'Temp',
+      )
     } finally {
       h.unmount()
     }

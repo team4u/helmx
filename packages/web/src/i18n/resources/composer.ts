@@ -153,14 +153,13 @@ export const composerMessages = {
     en: 'Applies to the next message only (restores baseline after turn ends)',
     'zh-CN': '仅对下一条消息生效（回合结束后恢复原模型）',
   },
-  'composer.model.nextTurnBadge': { en: 'Next turn', 'zh-CN': '仅本轮' },
+  'composer.model.tempOverrideBadge': { en: 'Temp', 'zh-CN': '临时' },
   'composer.model.clearNextTurnLabel': { en: 'Clear one-turn override', 'zh-CN': '清除单轮换模' },
   'composer.model.nextTurnTitle': {
     en: 'Next turn only: {model}{thinking} (baseline: {baseline}) ({shortcut})',
     'zh-CN': '仅下轮生效：{model}{thinking}（基线：{baseline}）({shortcut})',
   },
   'composer.model.baselineDefault': { en: 'default', 'zh-CN': '默认' },
-  'composer.model.runtimeOverrideBadge': { en: 'Temp override', 'zh-CN': '临时换模' },
   'composer.model.runtimeOverrideTitle': {
     en: 'Temporary runtime override active: {model}{thinking} (baseline: {baseline}) ({shortcut})',
     'zh-CN': '临时换模生效中：{model}{thinking}（基线：{baseline}）({shortcut})',

@@ -81,6 +81,12 @@ export interface ModelPickerControlProps {
   enableShortcut?: boolean
   /** Built-in one-turn local draft mode (`Next turn only` toggle inside the popover and indicator on trigger). */
   nextTurnMode?: ModelPickerNextTurnMode
+  /**
+   * Marks an active server-side transient runtime model override.
+   * Renders the unified inline temporary badge inside the trigger button (no
+   * staged-draft background fill or clear button; composer variant only).
+   */
+  runtimeOverride?: boolean
   /** Optional standby initial-model configuration mode. */
   initialMode?: ModelPickerInitialMode
   /** Hide inline thinking-level chips (plain model-id config fields, e.g. plugin config format:'model'). */
