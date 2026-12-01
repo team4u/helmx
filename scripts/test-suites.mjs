@@ -288,7 +288,10 @@ if (suiteName === '--files') {
   }
 
   label = suiteName === 'all' ? 'all(unit+integration)' : suiteName;
-  const breakdown = ALL_SUITE_ENTRIES.map((p) => `${p}=${testFilesOf(p).length}`).join(' ');
+  // Breakdown lists only the entries this suite runs (unit/integration = own tier, all = every
+  // entry) so per-entry counts sum to `files.length` instead of the repo-wide total.
+  const breakdownEntries = suiteName === 'all' ? ALL_SUITE_ENTRIES : SUITES[suiteName];
+  const breakdown = breakdownEntries.map((p) => `${p}=${testFilesOf(p).length}`).join(' ');
   log(`suite ${label}: ${files.length} file(s) (${breakdown})`);
 }
 
@@ -360,6 +363,12 @@ if (compileCacheDir) {
 }
 
 /**
+ * One spawned test process plan.
+ *
+ * `wallClockMs` (`isolated-direct` only) is the parent-observed monotonic wall-clock span (ms)
+ * from just before spawn until the child process exits; it is filled by spawnOne and consumed
+ * by the post-run timing merge.
+ *
  * @typedef {{
  *   kind: 'shard-worker' | 'isolated-direct' | 'run-tests-fallback',
  *   label: string,
@@ -369,6 +378,7 @@ if (compileCacheDir) {
  *   enableDomPreload?: boolean,
  *   ipcPool?: 'node-shared' | 'dom-shared',
  *   expectedFiles?: string[],
+ *   wallClockMs?: number,
  * }} ExecPlan
  */
 
@@ -866,6 +876,10 @@ function runPlanPool(initialPlans, maxPermits) {
           q.bootingWorkers += 1;
         }
 
+        // Isolated-direct shards are one file per dedicated OS process. The in-child timing
+        // reporter only sees node:test's own span and misses process spawn, tsx boot, module
+        // load and exit, so the parent measures the whole child with a monotonic clock instead.
+        const isolatedWallClockStart = plan.kind === 'isolated-direct' ? performance.now() : null;
         const child = spawn(process.execPath, plan.args, {
           stdio: useIpc ? ['inherit', 'inherit', 'inherit', 'ipc'] : 'inherit',
           env,
@@ -914,6 +928,9 @@ function runPlanPool(initialPlans, maxPermits) {
           if (settled) return;
           settled = true;
           activeChildren.delete(entry);
+          if (isolatedWallClockStart !== null) {
+            plan.wallClockMs = performance.now() - isolatedWallClockStart;
+          }
           let effectiveCode = code;
           if (q) {
             if (!seenFirstNext) {
@@ -1033,9 +1050,9 @@ try {
         }
       }
 
+      const expected = plan.expectedFiles ?? [];
       let shardComplete = true;
       if (!plan.ipcPool) {
-        const expected = plan.expectedFiles ?? [];
         if (plan.kind === 'shard-worker') {
           /** @type {Set<string>} */
           const shardCompleted = new Set();
@@ -1069,10 +1086,22 @@ try {
         }
       }
 
-      if (exitCodes[i] === 0 && shardComplete && parsed?.files && typeof parsed.files === 'object') {
-        for (const [rawPath, dur] of Object.entries(parsed.files)) {
-          if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) {
-            observed[normalizeTimingKey(repoRoot, rawPath)] = dur;
+      if (exitCodes[i] === 0 && shardComplete) {
+        if (plan.kind === 'isolated-direct') {
+          // One file per dedicated OS process: feed the parent-observed wall-clock span of the whole
+          // child (spawn + boot + test + exit) as that file's weight. The in-child reporter only measures
+          // node:test's own span, which under-weights isolated shards in LPT and strands cores at the tail.
+          const wallClockMs = plan.wallClockMs ?? 0;
+          if (expected.length === 1 && Number.isFinite(wallClockMs) && wallClockMs > 0) {
+            observed[expected[0]] = Math.max(1, Math.round(wallClockMs));
+          }
+        } else if (parsed?.files && typeof parsed.files === 'object') {
+          // Static shard / IPC worker manifests carry exact per-file durations measured inside the worker;
+          // a whole-shard span must never be attributed to each of their files.
+          for (const [rawPath, dur] of Object.entries(parsed.files)) {
+            if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) {
+              observed[normalizeTimingKey(repoRoot, rawPath)] = dur;
+            }
           }
         }
       }

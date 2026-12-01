@@ -5,6 +5,10 @@
  * flags (`--test-reporter=spec --test-reporter-destination=stdout --test-reporter=<this>
  * --test-reporter-destination=<tmpfile>`), keeping stdout human-readable while automatically
  * feeding real per-file timings into the LPT timing cache.
+ *
+ * Caveat: this reporter only sees node:test's own span, not process spawn / tsx boot / exit.
+ * `isolated-direct` shards therefore use it for completion accounting (`sawSummary`) only, and
+ * `test-suites.mjs` records their LPT weight as the parent-observed wall-clock of the whole child.
  */
 export default async function* timingReporter(source) {
   /** @type {Map<string, number>} */
