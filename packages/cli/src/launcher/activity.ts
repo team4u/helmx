@@ -1,5 +1,5 @@
 /**
- * Launcher-side reader of the Hub's activity heartbeat file (`@helmx/kernel`'s
+ * Launcher-side reader of the Hub's activity heartbeat file (`@helmx/hub`'s
  * `activity-heartbeat.ts` writer; contract in `@helmx/protocol`'s `activity.ts`).
  *
  * This is the update busy-gate's evidence source — a process-private local file instead of any

@@ -6,14 +6,13 @@
 import type { ModelTiersCapability, ModelTierSpec, ProvidedCapability } from '@helmx/protocol'
 import {
   HelmxError,
+  MODEL_TIERS_CAPABILITY_ID,
   MODEL_TIER_PREFIX,
   isValidModelTierId,
 } from '@helmx/protocol'
 import type { KernelDiagnosticEmitter } from './diagnostics.js'
 import type { ResolvedModelRef } from './models.js'
 import { parseModelRefOrThrow } from './model-config-helpers.js'
-
-const MODEL_TIERS_CAPABILITY_ID = 'helmx.model-tiers'
 
 export interface ModelTiersCapabilityHost {
   consumeCapability<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>>

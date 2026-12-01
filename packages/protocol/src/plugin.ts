@@ -447,11 +447,15 @@ export interface ProvidedCapability<T = unknown> {
  * Well-known `'helmx.dispatch-tools'` capability contract:
  * - `toolNames`: dispatch/spawn entry tools (unlocks `<available_profiles>` in `builtin:mentions` and stripped at max subagent depth).
  */
+export const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
+
 export interface DispatchToolsCapability {
   readonly toolNames: readonly string[]
 }
 
 /** Well-known `'helmx.model-tiers'` capability contract: provides a live model-tier table consumed by kernel ModelRegistry. */
+export const MODEL_TIERS_CAPABILITY_ID = 'helmx.model-tiers' as const
+
 export interface ModelTiersCapability {
   getTiers(): Readonly<Record<string, ModelTierSpec>>
   /**

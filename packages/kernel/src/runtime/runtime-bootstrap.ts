@@ -14,7 +14,7 @@ import type { Models, ModelsStore, Provider } from '@earendil-works/pi-ai'
 import { Harness, createRegistry, type EnvTarget as HarnessEnvTarget, type Registry, type SessionEnd } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { HelmxError, type PluginBuildProvider, type PluginPackageManagerProvider } from '@helmx/protocol'
-import { CredentialService, ProviderService, ensureDataDir, resolveDataDir } from '../services/index.js'
+import { CredentialService, DEFAULT_PROFILE_ID, ProviderService, ensureDataDir, resolveDataDir } from '../services/index.js'
 import {
   createDiagnosticEmitter,
   type KernelDiagnosticEmitter,
@@ -310,7 +310,7 @@ export async function ensureInitialConversation(deps: {
   let deferredTierAlignment = false
   let resolved: ResolvedModelRef | undefined
   try {
-    resolved = await deps.conversations.resolveEffectiveModelDetails(undefined, 'assistant')
+    resolved = await deps.conversations.resolveEffectiveModelDetails(undefined, DEFAULT_PROFILE_ID)
   } catch (err) {
     // Cold boot runs before plugins register/prepare (e.g. `builtin:tiers` mounts `tier/*` in `prepare()`),
     // and force-disabled tiers may leave dangling defaults. Defer unresolved tiers to `KernelRuntime.start()`
@@ -325,7 +325,7 @@ export async function ensureInitialConversation(deps: {
   }
   const thinking = await deps.conversations.resolveEffectiveThinkingLevel(
     undefined,
-    'assistant',
+    DEFAULT_PROFILE_ID,
     modelRef,
     resolved?.tierThinkingLevel,
   )
@@ -342,8 +342,8 @@ export async function ensureInitialConversation(deps: {
     deps.store.upsertConv({
       id,
       title: 'person assist',
-      profileId: 'assistant',
-      tags: ['assistant'],
+      profileId: DEFAULT_PROFILE_ID,
+      tags: [DEFAULT_PROFILE_ID],
       nodeId: 'local',
       cwd: deps.cwd,
       model: effective ?? '',
@@ -383,7 +383,7 @@ export async function recoverExistingConversations(deps: {
     deps.store.upsertConv({
       id,
       title: `conversation ${id}`,
-      profileId: 'assistant',
+      profileId: DEFAULT_PROFILE_ID,
       tags: [],
       parentConversationId,
       cwd: agent?.cwd ?? deps.defaultCwd,

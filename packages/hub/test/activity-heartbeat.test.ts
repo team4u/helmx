@@ -7,12 +7,16 @@
  */
 import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it, test } from 'node:test';
 import type { HubActivityCounts, HubActivityFile } from '@helmx/protocol';
-import { hubActivityFilePath, startActivityHeartbeat, type ActivityHeartbeat } from '../src/runtime/activity-heartbeat.js';
-import { cleanupDir, makeTempDir, waitFor } from './helpers.js';
+import { waitFor } from '@helmx/test-kit/node';
+import { hubActivityFilePath, startActivityHeartbeat, type ActivityHeartbeat } from '../src/activity-heartbeat.js';
+
+const makeTempDir = (prefix: string): Promise<string> => fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+const cleanupDir = (dir: string): Promise<void> => fsp.rm(dir, { recursive: true, force: true });
 
 const IDLE: HubActivityCounts = { activeConversations: 0, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0 };
 const BUSY: HubActivityCounts = { activeConversations: 1, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0 };
@@ -69,7 +73,7 @@ describe('activity heartbeat writer', { timeout: 60_000 }, () => {
 
     // Periodic refresh: counts flip and the next tick lands them (no transition listener needed).
     counts = { ...BUSY };
-    await waitFor(async () => (await parseFile(file)).counts.activeConversations === 1, 5_000);
+    await waitFor(async () => (await parseFile(file)).counts.activeConversations === 1, { timeoutMs: 5_000 });
 
     // Stop removes the file (clean shutdown leaves no stale idle evidence) and is idempotent.
     await heart.stop();
@@ -137,7 +141,7 @@ describe('activity heartbeat writer', { timeout: 60_000 }, () => {
 
     await fsp.rm(dir, { recursive: true, force: true });
     await fsp.writeFile(dir, 'occupied by a file'); // the data dir path is now a file: writes fail
-    await waitFor(() => failures.length > 0, 5_000);
+    await waitFor(() => failures.length > 0, { timeoutMs: 5_000 });
     await fsp.rm(dir, { force: true }); // recover
     await waitFor(async () => {
       try {
@@ -146,7 +150,7 @@ describe('activity heartbeat writer', { timeout: 60_000 }, () => {
       } catch {
         return false;
       }
-    }, 5_000);
+    }, { timeoutMs: 5_000 });
     await heart.stop();
   });
 });

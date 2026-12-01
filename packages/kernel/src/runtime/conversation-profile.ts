@@ -13,7 +13,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { AgentChange, Harness } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel, Models } from '@earendil-works/pi-ai'
 import type { ConversationSummary } from '@helmx/protocol'
-import { HelmxError, assertProfileId } from '@helmx/protocol'
+import { HelmxError, MODEL_TIER_PREFIX, assertProfileId, parseModelTierRef } from '@helmx/protocol'
 import { type Profile, type ProfileService } from '../services/index.js'
 import {
   clampThinkingLevelForModel,
@@ -116,7 +116,7 @@ export class ConversationProfileService {
     const resolved = this.resolveRef(raw)
     return {
       ...resolved,
-      rawRef: resolved.tierId !== undefined ? `tier/${resolved.tierId}` : raw,
+      rawRef: resolved.tierId !== undefined ? `${MODEL_TIER_PREFIX}/${resolved.tierId}` : raw,
     }
   }
 
@@ -168,7 +168,8 @@ export class ConversationProfileService {
       const meta = this.host.store.getConv(id)
       if (!meta) return {}
       const resolved = await this.resolveEffectiveModelDetails(meta.modelOverride, meta.profileId, batchProfiles)
-      const nextEffectiveModelRef = resolved?.rawRef?.startsWith('tier/') ? resolved.rawRef : undefined
+      const nextEffectiveModelRef =
+        resolved?.rawRef !== undefined && parseModelTierRef(resolved.rawRef) !== undefined ? resolved.rawRef : undefined
       const prevEffectiveModelRef = this.host.getEffectiveModelRef?.(id)
       const effectiveRefChanged = prevEffectiveModelRef !== nextEffectiveModelRef
       const effective = resolved?.canonicalRef

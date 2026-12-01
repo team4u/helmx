@@ -32,7 +32,7 @@ import type {
   SearchHit,
   HelmxAgentReportOptions,
 } from '@helmx/protocol'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, parseModelTierRef } from '@helmx/protocol'
 import { normalizeAgentReportOptions } from '../plugins/host-api.js'
 import type { EnvFabric } from '../env/index.js'
 import type { ArtifactService as SvcArtifactService, Profile, ProfileService, SecretStash } from '../services/index.js'
@@ -396,7 +396,7 @@ export class ConversationService {
   }
 
   setEffectiveModelRef(id: number, rawRef: string | undefined): void {
-    if (rawRef !== undefined && rawRef.startsWith('tier/')) {
+    if (rawRef !== undefined && parseModelTierRef(rawRef) !== undefined) {
       this.effectiveModelRefs.set(id, rawRef)
     } else {
       this.effectiveModelRefs.delete(id)

@@ -15,7 +15,7 @@ import type {
   ConversationSummary,
   GuardedMutationExpectation,
 } from '@helmx/protocol'
-import { HelmxError, isPlainObject } from '@helmx/protocol'
+import { HelmxError, isPlainObject, parseModelTierRef } from '@helmx/protocol'
 import type { SecretStash } from '../services/index.js'
 import type { ConversationTracker } from './conversations.js'
 import type { EventHub } from './events.js'
@@ -211,7 +211,7 @@ export class ConversationContextOps {
     // Child / `'helmx'`-owned forks freeze symbolic `'tier/<id>'` overrides to the concrete parent model.
     const forkedModelOverride =
       rawForkedModelOverride !== undefined &&
-      rawForkedModelOverride.startsWith('tier/') &&
+      parseModelTierRef(rawForkedModelOverride) !== undefined &&
       (effectiveParentId !== undefined || effectiveOwnedBy === 'helmx')
         ? (sourceMeta.model !== '' ? sourceMeta.model : undefined)
         : rawForkedModelOverride

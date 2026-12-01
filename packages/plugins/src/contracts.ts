@@ -14,6 +14,7 @@
  * schema 显式验证，非法输入显式拒绝、诊断不退化。protocol 不再出口这些类型。
  */
 import {
+  DISPATCH_TOOLS_CAPABILITY_ID,
   HelmxError,
   sanitizeAgentNamespacedMeta,
   validateOrThrow,
@@ -442,14 +443,13 @@ export interface AcquireWorktreeResult {
 // ---------------------------------------------------------------------------
 
 /**
- * 派工工具能力契约 ID。契约类型 `DispatchToolsCapability` 由 protocol 导出（mentions 等协作插件
- * 亦消费），ID 只在此集中声明，内置插件不得散落硬编码字符串。
- * 语义：提供方暴露的派工入口工具（会派生新子代理 / 子会话）。消费方：
+ * 派工工具能力契约 ID。契约 ID 与契约类型 `DispatchToolsCapability` 均由 `@helmx/protocol`
+ * 权威定义并在此统一转出口，供协作/编排内置插件共享，避免散落硬编码字符串：
  * - builtin:workflow 叶子会话剥离：达到深度上限的受管子代理禁止一切派工工具（含提供方自家）；
  * - builtin:swarm 单轨守卫：主控 / 分叉 Worker 剥离外部派工工具；
  * - builtin:mentions 以存活派工工具解锁 `<available_profiles>`。
  */
-export const DISPATCH_TOOLS_CAPABILITY_ID = 'helmx.dispatch-tools' as const
+export { DISPATCH_TOOLS_CAPABILITY_ID }
 
 /** 能力契约：协作规划/协调工具白名单（如 Swarm Coordinator / Workflow steer 工具集，供单轨守卫剥离外部轨道）。 */
 export const PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID = 'helmx.planning-orchestration-tools' as const

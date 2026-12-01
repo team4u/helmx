@@ -9,6 +9,7 @@
 
 import { HelmxError, escapeXml } from '@helmx/protocol'
 import type { ConversationInit, ConversationOwnership, ConversationSummary, ExternalTriggerEnvelope } from '@helmx/protocol'
+import { DEFAULT_PROFILE_ID } from '../services/profile-service.js'
 import type { HelmxStore } from './store.js'
 
 interface RuntimeTriggerDispatcherDeps {
@@ -50,7 +51,7 @@ export class RuntimeTriggerDispatcher {
     const candidates = this.deps.store
       .listConvs()
       .filter((c) =>
-        c.profileId === 'assistant' &&
+        c.profileId === DEFAULT_PROFILE_ID &&
         c.parentConversationId === undefined &&
         this.deps.getConversationOwnership(c.id) === 'human',
       )
@@ -61,8 +62,8 @@ export class RuntimeTriggerDispatcher {
     const creation = this.deps
       .createConversation({
         title: 'person assist',
-        profileId: 'assistant',
-        tags: ['assistant'],
+        profileId: DEFAULT_PROFILE_ID,
+        tags: [DEFAULT_PROFILE_ID],
       })
       .then((created) => created.id)
     this.defaultTriggerTargetCreation = creation

@@ -84,7 +84,7 @@ else {
   const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const bannerPort = mode === 'wrong-port-banner' ? (port === 1 ? 2 : 1) : port;
 
-  // ---- activity heartbeat writer (mirrors the real hub's @helmx/kernel activity-heartbeat) ----
+  // ---- activity heartbeat writer (mirrors the real hub's @helmx/hub activity-heartbeat) ----
   // Enabled only when a data directory is resolvable (HELMX_DATA_DIR): the launcher's update
   // busy-gate binds this record to hub.pid's wrapper identity. The state file (optional) is
   // re-read every tick so tests can flip busy/idle/stale/missing/garbage at runtime.

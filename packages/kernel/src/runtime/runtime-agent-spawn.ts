@@ -17,7 +17,7 @@ import type {
   ConversationPatch,
   ConversationSummary,
 } from '@helmx/protocol'
-import { HelmxError, isValidNodeId, NODE_ID_PATTERN } from '@helmx/protocol'
+import { HelmxError, isValidNodeId, NODE_ID_PATTERN, parseModelTierRef } from '@helmx/protocol'
 import type { Harness, Registry } from '@earendil-works/pi-durable'
 import type { EnvFabric } from '../env/index.js'
 import { assertSchemaCompilable } from '../plugins/schema.js'
@@ -462,7 +462,7 @@ export class RuntimeAgentSpawn {
         )
         // Child conversations never retain symbolic `'tier/<id>'` in `modelOverride`: freeze to concrete `modelMirror`.
         const inheritedModelOverride =
-          rawInheritedOverride !== undefined && rawInheritedOverride.startsWith('tier/')
+          rawInheritedOverride !== undefined && parseModelTierRef(rawInheritedOverride) !== undefined
             ? (modelMirror !== '' ? modelMirror : undefined)
             : rawInheritedOverride
         const now = Date.now()

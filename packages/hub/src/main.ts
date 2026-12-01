@@ -2,7 +2,8 @@
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHelmx } from './app.js';
-import { hubActivityFilePath, hubVersion, startActivityHeartbeat, startHub } from '@helmx/kernel';
+import { hubVersion, startHub } from '@helmx/kernel';
+import { hubActivityFilePath, startActivityHeartbeat } from './activity-heartbeat.js';
 import { resolveWebDistOption } from './web-dist.js';
 import { startHubControlServer, type HubControlHandle } from './control.js';
 import { startHubUpdater } from './updater.js';
@@ -69,12 +70,15 @@ try {
   // Hub's `NodeAutoUpgradeCoordinator.onHubReady()`, and the readiness banner below still prints only
   // when the Hub is fully started and its control channel is listening).
   await app.kernel.start();
+  const listeningHub = hub;
+  const parsedPort = listeningHub.url !== null ? Number(new URL(listeningHub.url).port) : NaN;
+  const boundPort = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : port;
   // Activity heartbeat (process-private update busy-gate signal; see activity-heartbeat.ts). Started
   // only after the server is listening so the recorded port is the real bound one; stopped first on
   // shutdown so no stale record outlives this instance.
   heartbeat = startActivityHeartbeat({
     file: hubActivityFilePath(app.kernel.dataDir),
-    port,
+    port: boundPort,
     ...(launchId !== undefined ? { launchId } : {}),
     snapshot: () => app.kernel.activitySnapshot(),
     subscribeBusyEntered: (listener) => app.kernel.onActivityBusyEntered(listener),
@@ -82,7 +86,6 @@ try {
       process.stderr.write(`[hub] activity heartbeat write failed: ${error instanceof Error ? error.message : String(error)}\n`);
     },
   });
-  const listeningHub = hub;
   const activeHeartbeat = heartbeat;
   const activeUpdater = updater;
   let control: HubControlHandle | undefined;
@@ -109,7 +112,7 @@ try {
   control = await startHubControlServer({
     dataDir: app.kernel.dataDir,
     version,
-    port: listeningHub.url !== null ? Number(new URL(listeningHub.url).port) : port,
+    port: boundPort,
     requestStop: () => shutdown('control'),
   });
   const onSignal = (): void => {

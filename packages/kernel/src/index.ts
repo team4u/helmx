@@ -5,12 +5,6 @@ export {
   type KernelRuntimeOptions,
 } from './runtime/index.js';
 export {
-  startActivityHeartbeat,
-  hubActivityFilePath,
-  type ActivityHeartbeat,
-  type ActivityHeartbeatOptions,
-} from './runtime/activity-heartbeat.js';
-export {
   createHubHandler,
   startHub,
   errorResponse,

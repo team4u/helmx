@@ -410,9 +410,14 @@ test('helmx-cli and plugin-dev skill assets stay synchronized with CLI, UI exten
     'TimelineToolCallSummary',
     'sp.<key>',
     'ssp.<key>',
+    'MODEL_PROVIDER_DETAIL_SECTION_SLOT',
   ]) {
     assert.ok(PLUGIN_DEV_FRONTEND_SDK_MD.includes(api), `plugin-dev frontend-sdk.md must include ${api}`)
   }
+  assert.ok(PLUGIN_DEV_BACKEND_API_MD.includes('ctx.host.deliverAgentReport'))
+  assert.ok(!PLUGIN_DEV_BACKEND_API_MD.includes('ctx.host.conversations.deliverAgentReport'))
+  assert.ok(!NODES_SKILL_MD.includes('builtin:port-forward') && !NODES_SKILL_MD.includes('`port-forward`'), 'core nodes skill must not hardcode optional port-forward plugin')
+  assert.ok(!PLUGIN_DEV_SKILL_MD.includes('generative-ui'), 'core plugin-dev skill must not hardcode optional generative-ui skill')
   assert.ok(
     HELMX_CLI_SKILL_MD.includes('helmx conversations fork [id] [--current] [--entry-id <n>] [--title <t>]'),
     'SKILL.md should document optional --entry-id on helmx conversations fork',

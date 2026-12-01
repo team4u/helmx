@@ -2,6 +2,7 @@
 import {
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
+  MODEL_TIERS_CAPABILITY_ID,
   MODEL_TIER_DESCRIPTION_MAX_LENGTH,
   type ModelCatalog,
   type ModelTiersCapability,
@@ -171,7 +172,7 @@ export function createTiersPlugin(): PluginDefinition {
         if (notifyTiers) await notifyTiersChanged()
       }
 
-      ctx.provide<ModelTiersCapability>('helmx.model-tiers', {
+      ctx.provide<ModelTiersCapability>(MODEL_TIERS_CAPABILITY_ID, {
         getTiers: () => readState().tiers,
         onChanged: (listener) => {
           tierChangeListeners.add(listener)

@@ -22,7 +22,7 @@ export const MAX_AGENTS_MD_CHARS = 64_000
 /** Pre-read byte limit (bounded guard; covers max chars UTF-8 with margin). */
 export const MAX_AGENTS_MD_BYTES = 256 * 1024
 
-const AGENTS_MD_TRUNCATION_NOTE = `\n[ helmx 提示：AGENTS.md 超过 ${MAX_AGENTS_MD_CHARS} 字符上限，以上为前 ${MAX_AGENTS_MD_CHARS} 字符 ]`
+const AGENTS_MD_TRUNCATION_NOTE = `\n[helmx notice: AGENTS.md exceeded the ${MAX_AGENTS_MD_CHARS}-character limit; showing the first ${MAX_AGENTS_MD_CHARS} characters above]`
 const AGENTS_MD_UTF8_DECODER = new TextDecoder('utf-8')
 
 export type AgentsMdInjection =
@@ -57,7 +57,7 @@ function readFailureBody(
   message: string,
   redact: (text: string) => string,
 ): string {
-  return `读取工作区 ${escapeXml(agentsPath)} 失败（${escapeXml(code)}）：${escapeXml(redact(message))}`
+  return `Failed to read workspace ${escapeXml(agentsPath)} (${escapeXml(code)}): ${escapeXml(redact(message))}`
 }
 
 function formatAgentsMdFailure(
@@ -67,26 +67,26 @@ function formatAgentsMdFailure(
 ): string {
   switch (failure.stage) {
     case 'canonical':
-      return `解析工作区 ${escapeXml(agentsPath)} 真实路径失败（${escapeXml(failure.code)}）：${escapeXml(redact(failure.message))}`
+      return `Failed to resolve canonical path for workspace ${escapeXml(agentsPath)} (${escapeXml(failure.code)}): ${escapeXml(redact(failure.message))}`
     case 'outside_dir':
-      return `工作区 ${escapeXml(agentsPath)} 解析到目录之外，拒绝读取`
+      return `Refused to read workspace ${escapeXml(agentsPath)}: resolved path escapes workspace directory`
     case 'open':
     case 'info':
     case 'read':
     case 'after_info':
       return readFailureBody(agentsPath, failure.code, failure.message, redact)
     case 'not_regular_file':
-      return `工作区 ${escapeXml(agentsPath)} 在打开后不是普通文件（kind=${escapeXml(failure.fileKind)}），拒绝读取`
+      return `Refused to read workspace ${escapeXml(agentsPath)}: opened path is not a regular file (kind=${escapeXml(failure.fileKind)})`
     case 'size_exceeded':
-      return `工作区 ${escapeXml(agentsPath)} 为 ${failure.size} 字节，超过 ${failure.maxBytes} 字节读取上限，本回合未读取正文`
+      return `Workspace ${escapeXml(agentsPath)} is ${failure.size} bytes, exceeding the ${failure.maxBytes}-byte read limit; body not loaded this turn`
     case 'binary_file':
-      return `工作区 ${escapeXml(agentsPath)} 为二进制文件（${failure.size} 字节），本回合不注入正文`
+      return `Workspace ${escapeXml(agentsPath)} is a binary file (${failure.size} bytes); body not injected this turn`
     case 'read_exceeded':
-      return `工作区 ${escapeXml(agentsPath)} 读取到 ${failure.bytesRead} 字节，超过 ${failure.maxBytes} 字节读取上限，本回合不注入正文`
+      return `Workspace ${escapeXml(agentsPath)} read ${failure.bytesRead} bytes, exceeding the ${failure.maxBytes}-byte read limit; body not injected this turn`
     case 'file_changed':
-      return `工作区 ${escapeXml(agentsPath)} 读取期间文件发生变化（size ${failure.beforeSize} -> ${failure.afterSize}，mtime ${failure.beforeMtime} -> ${failure.afterMtime}），本回合不注入可能不完整的快照`
+      return `Workspace ${escapeXml(agentsPath)} changed while reading (size ${failure.beforeSize} -> ${failure.afterSize}, mtime ${failure.beforeMtime} -> ${failure.afterMtime}); incomplete snapshot not injected this turn`
     case 'size_mismatch':
-      return `工作区 ${escapeXml(agentsPath)} 读取到 ${failure.bytesRead} 字节与稳定大小 ${failure.stableSize} 不一致，本回合不注入可能不完整的快照`
+      return `Workspace ${escapeXml(agentsPath)} read ${failure.bytesRead} bytes, mismatching stable size ${failure.stableSize}; incomplete snapshot not injected this turn`
   }
 }
 
@@ -110,14 +110,14 @@ export async function computeAgentsMdSection(
         return unavailableSection(
           agentsPath,
           nodeId,
-          `目标节点 ${escapeXml(nodeId)} 当前离线，本回合未能读取工作区 ${escapeXml(agentsPath)}。`,
+          `Target node ${escapeXml(nodeId)} is currently offline; unable to read workspace ${escapeXml(agentsPath)} this turn.`,
         )
       }
     } catch (err) {
       return unavailableSection(
         agentsPath,
         nodeId,
-        `检查目标节点 ${escapeXml(nodeId)} 在线状态失败（${escapeXml(errorCodeOf(err))}）：${escapeXml(redact(errorMessageOf(err)))}`,
+        `Failed to check online status of target node ${escapeXml(nodeId)} (${escapeXml(errorCodeOf(err))}): ${escapeXml(redact(errorMessageOf(err)))}`,
       )
     }
   }

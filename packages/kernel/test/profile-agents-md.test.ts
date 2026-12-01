@@ -373,7 +373,7 @@ test(`TurnContextAssembler: AGENTS.md over ${MAX_AGENTS_MD_CHARS} chars is trunc
   t.after(() => env.close(), { timeout: 60_000 })
   const sections = await assembleTurn(env, makeTurn(workspace))
   const agents = sections.find((s) => s.id === 'profile.agents')!
-  const note = `[ helmx 提示：AGENTS.md 超过 ${MAX_AGENTS_MD_CHARS} 字符上限，以上为前 ${MAX_AGENTS_MD_CHARS} 字符 ]`
+  const note = `[helmx notice: AGENTS.md exceeded the ${MAX_AGENTS_MD_CHARS}-character limit; showing the first ${MAX_AGENTS_MD_CHARS} characters above]`
   assert.ok(agents.text.includes(note))
   const body = agents.text.slice(
     `<project_instructions path="${join(workspace, AGENTS_MD_FILENAME)}">\n`.length,
@@ -391,8 +391,8 @@ test(`TurnContextAssembler: local file exceeding ${MAX_AGENTS_MD_BYTES} bytes fa
   t.after(() => env.close(), { timeout: 60_000 })
   const sections = await assembleTurn(env, makeTurn(workspace))
   const unavailable = sections.find((s) => s.id === 'profile.agents-unavailable')!
-  assert.ok(unavailable.text.includes(`为 ${size} 字节`))
-  assert.ok(unavailable.text.includes(`超过 ${MAX_AGENTS_MD_BYTES} 字节读取上限`))
+  assert.ok(unavailable.text.includes(`${size} bytes`))
+  assert.ok(unavailable.text.includes(`exceeding the ${MAX_AGENTS_MD_BYTES}-byte read limit`))
   assert.ok(!sections.some((s) => s.id === 'profile.agents'))
 })
 
@@ -408,7 +408,7 @@ test('TurnContextAssembler: executionEnv throwing unsupported surfaces profile.a
   const sections = await assembleTurn(env, makeTurn(workspace))
   const unavailable = sections.find((s) => s.id === 'profile.agents-unavailable')!
   assert.ok(unavailable)
-  assert.ok(unavailable.text.includes('（unsupported）'))
+  assert.ok(unavailable.text.includes('(unsupported)'))
   assert.ok(unavailable.text.includes('host.executionEnv'))
   assert.ok(!sections.some((s) => s.id === 'profile.agents'))
 })
@@ -473,7 +473,7 @@ test('TurnContextAssembler: remote offline node injects agents-unavailable witho
   const sections = await assembleTurn(env, makeTurn(workspace, { nodeId: 'remote-1' }))
   const unavailable = sections.find((s) => s.id === 'profile.agents-unavailable')!
   assert.ok(unavailable.text.startsWith('<project_instructions_unavailable path="/srv/app/AGENTS.md" node="remote-1">'))
-  assert.ok(unavailable.text.includes('目标节点 remote-1 当前离线'))
+  assert.ok(unavailable.text.includes('Target node remote-1 is currently offline'))
   assert.ok(!sections.some((s) => s.id === 'profile.agents'))
   assert.equal(env.envCalls.length, 0)
 })
@@ -491,7 +491,7 @@ test('TurnContextAssembler: isOnline throwing node_ipc_unavailable injects agent
   t.after(() => env.close(), { timeout: 60_000 })
   const sections = await assembleTurn(env, makeTurn(workspace, { nodeId: 'remote-1' }))
   const unavailable = sections.find((s) => s.id === 'profile.agents-unavailable')!
-  assert.ok(unavailable.text.includes('在线状态失败（node_ipc_unavailable）'))
+  assert.ok(unavailable.text.includes('online status of target node remote-1 (node_ipc_unavailable)'))
   assert.ok(unavailable.text.includes('EnvFabric IPC unavailable'))
   assert.ok(!sections.some((s) => s.id === 'profile.agents'))
   assert.equal(env.envCalls.length, 0)
@@ -516,7 +516,7 @@ test('TurnContextAssembler: remote read errors & close errors close handles and 
   t.after(() => envDenied.close(), { timeout: 60_000 })
   const s1 = await assembleTurn(envDenied, makeTurn(workspace, { nodeId: 'remote-1' }))
   const u1 = s1.find((s) => s.id === 'profile.agents-unavailable')!
-  assert.ok(u1.text.includes('读取工作区 /srv/app/AGENTS.md 失败（permission_denied）'))
+  assert.ok(u1.text.includes('Failed to read workspace /srv/app/AGENTS.md (permission_denied)'))
   assert.ok(u1.text.includes('EACCES'))
 
   const throwEnv = fakeEnv({
@@ -533,7 +533,7 @@ test('TurnContextAssembler: remote read errors & close errors close handles and 
   t.after(() => envThrow.close(), { timeout: 60_000 })
   const s2 = await assembleTurn(envThrow, makeTurn(workspace, { nodeId: 'remote-1' }))
   const u2 = s2.find((s) => s.id === 'profile.agents-unavailable')!
-  assert.ok(u2.text.includes('（node_offline）'))
+  assert.ok(u2.text.includes('(node_offline)'))
   assert.deepEqual(opsOf(throwEnv), ['canonicalPath', 'openBinaryReader', 'info', 'read', 'close'])
 
   const closeErrEnv = fakeEnv({
@@ -563,7 +563,7 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
   const e1 = await makeEnv(workspace, { envFor: () => overEnv })
   t.after(() => e1.close(), { timeout: 60_000 })
   const s1 = await assembleTurn(e1, makeTurn(workspace, { nodeId: 'remote-1' }))
-  assert.ok(s1.find((s) => s.id === 'profile.agents-unavailable')!.text.includes(`为 ${MAX_AGENTS_MD_BYTES + 1} 字节`))
+  assert.ok(s1.find((s) => s.id === 'profile.agents-unavailable')!.text.includes(`${MAX_AGENTS_MD_BYTES + 1} bytes`))
   assert.deepEqual(opsOf(overEnv), ['canonicalPath', 'openBinaryReader', 'info', 'close'])
 
   // 2. growth between info and read
@@ -581,7 +581,7 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
   const s2 = await assembleTurn(e2, makeTurn(workspace, { nodeId: 'remote-1' }))
   assert.ok(
     s2.find((s) => s.id === 'profile.agents-unavailable')!.text.includes(
-      `读取到 ${MAX_AGENTS_MD_BYTES + 1} 字节，超过 ${MAX_AGENTS_MD_BYTES} 字节读取上限`,
+      `read ${MAX_AGENTS_MD_BYTES + 1} bytes, exceeding the ${MAX_AGENTS_MD_BYTES}-byte read limit`,
     ),
   )
   assert.deepEqual(readCallLengths(growEnv), [MAX_AGENTS_MD_BYTES + 1])
@@ -591,14 +591,14 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
   const e3 = await makeEnv('/srv/app-3', { envFor: () => invalidEnv })
   t.after(() => e3.close(), { timeout: 60_000 })
   const s3 = await assembleTurn(e3, makeTurn(workspace, { nodeId: 'remote-1' }))
-  assert.ok(s3.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('（invalid）'))
+  assert.ok(s3.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('(invalid)'))
   assert.deepEqual(opsOf(invalidEnv), ['canonicalPath', 'openBinaryReader'])
 
   const dirEnv = fakeEnv({ openBinaryReader: () => ({ ok: true, value: { kind: 'directory' } }) })
   const e4 = await makeEnv('/srv/app-4', { envFor: () => dirEnv })
   t.after(() => e4.close(), { timeout: 60_000 })
   const s4 = await assembleTurn(e4, makeTurn(workspace, { nodeId: 'remote-1' }))
-  assert.ok(s4.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('在打开后不是普通文件（kind=directory）'))
+  assert.ok(s4.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('not a regular file (kind=directory)'))
   assert.deepEqual(opsOf(dirEnv), ['canonicalPath', 'openBinaryReader', 'info', 'close'])
 
   // 4. symlink canonicalization + ELOOP
@@ -658,7 +658,7 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
   const e8 = await makeEnv('/srv/app-8', { envFor: () => shortEnv })
   t.after(() => e8.close(), { timeout: 60_000 })
   const s8 = await assembleTurn(e8, makeTurn(workspace, { nodeId: 'remote-1' }))
-  assert.ok(s8.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('读取到 7 字节与稳定大小 10 不一致'))
+  assert.ok(s8.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('read 7 bytes, mismatching stable size 10'))
 
   const utf8Text = '# 约定 𠮷 中文 emoji 🚀 конец\n'
   const utf8Env = fakeEnv({ openBinaryReader: () => ({ ok: true, value: { text: utf8Text } }) })
@@ -824,7 +824,7 @@ test('computeAgentsMdSection: open errors (not_found, is_directory, EISDIR), dan
   assert.equal(refused.kind, 'section')
   if (refused.kind === 'section') {
     assert.equal(refused.id, 'profile.agents-unavailable')
-    assert.ok(refused.text.includes('（permission_denied）'))
+    assert.ok(refused.text.includes('(permission_denied)'))
   }
 
   const blankEnv = fakeEnv({ openBinaryReader: () => ({ ok: true, value: { text: '   \n\t\n' } }) })
@@ -846,7 +846,7 @@ test('computeAgentsMdSection: open errors (not_found, is_directory, EISDIR), dan
   assert.equal(res.kind, 'section')
   if (res.kind === 'section') {
     assert.equal(res.id, 'profile.agents-unavailable')
-    assert.ok(res.text.includes('在线状态失败（unknown）'))
+    assert.ok(res.text.includes('online status of target node remote-1 (unknown)'))
     assert.ok(res.text.includes('[REDACTED]'))
     assert.ok(!res.text.includes('SECRET_probe'))
   }

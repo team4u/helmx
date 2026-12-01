@@ -4,7 +4,7 @@
  */
 
 import type { ConversationOwnership, ConversationStatus, ConversationSummary } from '@helmx/protocol'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, parseModelTierRef } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { parseStoredStringArray } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
@@ -289,7 +289,7 @@ export function summaryOf({
     cwd: meta.cwd,
     model: meta.model,
     ...(meta.modelOverride !== undefined && meta.modelOverride !== '' ? { modelOverride: meta.modelOverride } : {}),
-    ...(effectiveModelRef !== undefined && effectiveModelRef.startsWith('tier/') ? { effectiveModelRef } : {}),
+    ...(effectiveModelRef !== undefined && parseModelTierRef(effectiveModelRef) !== undefined ? { effectiveModelRef } : {}),
     ...(runtimeModelOverride === true ? { runtimeModelOverride: true } : {}),
     thinkingLevel: meta.thinkingLevel,
     ...(meta.thinkingLevelOverride !== undefined ? { thinkingLevelOverride: meta.thinkingLevelOverride } : {}),

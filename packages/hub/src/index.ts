@@ -8,6 +8,12 @@
  */
 export { createHelmx, type HelmxOptions } from './app.js';
 export {
+  hubActivityFilePath,
+  startActivityHeartbeat,
+  type ActivityHeartbeat,
+  type ActivityHeartbeatOptions,
+} from './activity-heartbeat.js';
+export {
   NodeAutoUpgradeCoordinator,
   resolveAutoUpgradeNodesEnabled,
   DEFAULT_AUTO_UPGRADE_BUSY_POLL_MS,

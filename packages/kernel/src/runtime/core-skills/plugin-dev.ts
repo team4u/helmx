@@ -34,7 +34,7 @@ Use this skill when developing external Helmx plugins or building reusable full-
 
 ## 1. Choose the delivery form first
 
-- **L1 ephemeral card (\`\`\`ui code block)**: one-off tables, metrics, or confirmation forms inside the current conversation; no persistent state or backend logic. Check \`<available_skills>\` for \`generative-ui\` when available.
+- **L1 ephemeral card**: one-off interactive tables, metrics, or confirmation forms inside the current conversation; no persistent state or backend logic. Check \`<available_skills>\` when an inline interactive UI card skill is available.
 - **L2 full-stack micro-app**: tool desks the user wants to "save/install/open again later", or needing cross-conversation persistent state, custom backend actions, or a standalone view. Built as a standard external plugin with at least one \`ctx.ui.screen\` (omit \`ctx.ui.sidebarItem\` by default unless the user asks for a permanent sidebar entry, preventing sidebar bloat).
 - **General external plugin**: backend-only (\`minimal\`) or panel/hook/tool/slot extension (\`full\`).
 
@@ -84,7 +84,7 @@ helmx plugins doctor <absDir> --json
 - **Hand-managed directory workflow**: place in \`<dataDir>/installed-plugins/<dir>\`, run \`helmx plugins rescan\`, \`helmx plugins enable <id>\`, and after code edits run \`helmx plugins reload <id>\` (runs \`doctor\` first; keeps old instance intact on failure). Disabling/uninstalling with in-flight tasks is rejected (\`409 plugin_has_live_tasks\`).
 - **Draft mode (review first)**: when asked to inspect code before installing, stop after \`doctor\` passes and summarize docs, actions, screens, and source path.
 - **Uninstall**: \`helmx plugins remove <id> --yes\` (deletes Hub copy and persisted docs; workspace source is untouched).
-- **L2 delivery card**: after successful install, if \`generative-ui\` is in \`<available_skills>\`, you may emit a \`\`\`ui card with "Open side-by-side in right split" (\`{ "type": "helmx:open", "target": "screen:<appId>/main", "split": true }\`) and "Open in Plugin Center" (\`{ "type": "helmx:open", "target": "plugins:<appId>" }\`); otherwise give clear navigation steps (Plugin Center -> **With views** -> **Open view**).
+- **L2 delivery**: after successful install, provide clear navigation steps (Plugin Center -> **With views** -> **Open view**, or use an inline UI card skill if present in \`<available_skills>\` linking to \`screen:<appId>/main\` and \`plugins:<appId>\`).
 
 ## 3. Boundary facts (state honestly)
 
@@ -307,7 +307,7 @@ ctx.service({
 - \`ctx.host.execEnv(req, opts?)\`: runs commands across compute nodes through kernel EnvFabric (with \`SecretStash\` redaction and \`liveTasks\` tracking).
 - \`ctx.host.forkConversation(id, { entryId?, title? })\`: hot-forks from a specified visible entry or the latest clean anchor (skipping trailing unclosed \`toolCall\`s; mirrors \`POST /api/conversations/:id/fork\`; missing source/entry throws 404, invalid \`entryId\` 400, empty completed non-system history \`409 fork_empty_history\`). For sub-conversations derived through \`agent_spawn\`, pass \`ctx.host.spawnAgent({ ..., fork: true })\`.
 - \`ctx.host.openTunnel(nodeId, target, signal?)\`: opens TCP (\`{ host?, port }\`, node defaults host to \`127.0.0.1\`) duplex streams via EnvFabric, tracked as in-flight; requires no node-side plugin code. \`ctx.host.nodeIpc.listNodes()\` returns read-only \`NodeInfo[]\` without credentials/tokens (also allowed during \`stopWindow\`).
-- **Conversation ownership boundary**: backend plugins cannot submit inputs directly into human-owned conversations (\`ctx.host.conversations.deliverAgentReport(id, text, opts)\` requires \`requestId\` and \`meta.renderer\`, locks \`origin: 'agent'\`, and is intended for agent report delivery; \`run_action\` conversation actions and \`process\` HTTP tokens are doubly guarded against \`ownedBy === 'human'\`).
+- **Conversation ownership boundary**: backend plugins cannot submit inputs directly into human-owned conversations (\`ctx.host.deliverAgentReport(id, text, opts)\` requires \`requestId\` and \`meta.renderer\`, locks \`origin: 'agent'\`, and is intended for agent report delivery; \`run_action\` conversation actions and \`process\` HTTP tokens are doubly guarded against \`ownedBy === 'human'\`).
 
 ### Profile guardrails (host context)
 
@@ -380,7 +380,7 @@ export function CounterScreen(): ReactNode {
 - **\`screen\` & URL-hash navigation**: \`sp.<key>\` (main pane) and \`ssp.<key>\` (split pane) namespaces keep multiple instances isolated. \`setParams\` replaces by default; pass \`{ push: true }\` to push history. Never build parallel routing or call \`history.*\` directly. For right-side \`DetailDrawer\` navigation, use \`useScreenDrawer\`.
 - **\`command\` slash trigger**: declaring \`slash\` derives a \`/\` completion item; reserved words ({{RESERVED_SLASH_COMMANDS}}) and the \`skill:\` prefix cannot be claimed; names must not collide across active plugins and must bind to this plugin's \`actionId\` (or \`actionPluginId\` cross-plugin).
 - **\`composerCompleter\`**: declares pure-data reference completion for \`@ / # :\` (\`/\` is reserved for commands/skills). \`source\` must be \`{ kind: 'action', actionId, actionPluginId? }\` (input \`{ query, conversationId?, profileId? }\`, output \`{ items: [{ id, label, insertText, hint?, icon? }] }\`, \`idempotent: true\`) or \`{ kind: 'doc' | 'sessionDoc', name, itemsField }\` (top-level array field on this plugin's own public doc/sessionDoc — never guess \`docs[0]\`). Inserts text only; never submits.
-- **Slots & cross-plugin composition**: \`ctx.ui.slot\` injects components into named host/plugin slots; \`NODE_DETAIL_SECTION_SLOT\` (\`builtin:node/detail-section\`) is the host-reserved node-center slot (Props: \`{ nodeId, isLocal, isOnline, isNew: false }\` — pass no join tokens/commands and do not mount on new-node join forms). Read other plugins' public docs with \`usePluginDoc(name, pluginId)\` and invoke cross-plugin actions with \`callAction(actionId, input, { pluginId })\`.
+- **Slots & cross-plugin composition**: \`ctx.ui.slot\` injects components into named host/plugin slots; host-reserved detail slots include \`NODE_DETAIL_SECTION_SLOT\` (\`builtin:node/detail-section\`, Props: \`{ nodeId, isLocal, isOnline, isNew: false }\` — no join tokens/commands, omit on new-node forms) and \`MODEL_PROVIDER_DETAIL_SECTION_SLOT\` (\`builtin:model/provider-detail-section\`, Props: \`{ providerId, pluginId?, isDynamic, isNew: false }\` — no API keys/secrets, omit on new-custom forms). Read other plugins' public docs with \`usePluginDoc(name, pluginId)\` and invoke cross-plugin actions with \`callAction(actionId, input, { pluginId })\`.
 
 ## \`@helmx/ui\` shared exports (\`UI_SHARED_EXPORTS\`)
 
