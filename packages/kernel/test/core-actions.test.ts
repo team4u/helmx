@@ -500,7 +500,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(forkRes.status, 200)
       const forkedId = forkRes.body.id as number
       assert.equal(forkRes.body.title, 'Forked Alpha')
-      assert.equal(forkRes.body.parentConversationId, convA.id)
+      assert.equal(forkRes.body.parentConversationId, undefined)
 
       // core:conversations.reset / abort / compact / withdraw / delete
       const resetRes = await postCoreAction(kernel, 'conversations', 'reset', {

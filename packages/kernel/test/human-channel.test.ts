@@ -550,7 +550,7 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
 
     const forked = await channel.forkConversation(conv.id, { title: 'WeChat Fork' })
     assert.equal(forked.ownedBy, 'human')
-    assert.equal(forked.parentConversationId, conv.id)
+    assert.equal(forked.parentConversationId, undefined)
     await assertRejectsCode(
       () => channel.forkConversation(conv.id, { ownedBy: 'helmx' } as never),
       'validation_error',

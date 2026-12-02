@@ -192,7 +192,7 @@ test('fork：从既有条目或省略 entryId 干净锚点分叉（继承父链/
 
   const forked = await env.kernel.conversations.forkConversation(source.id, { entryId })
   assert.notEqual(forked.id, source.id)
-  assert.equal(forked.parentConversationId, source.id)
+  assert.equal(forked.parentConversationId, undefined)
   assert.equal(forked.title, 'source conversation (fork)')
   assert.equal(forked.profileId, source.profileId)
   assert.equal(forked.cwd, source.cwd)
@@ -203,7 +203,7 @@ test('fork：从既有条目或省略 entryId 干净锚点分叉（继承父链/
 
   const cleanForked = await env.kernel.conversations.forkConversation(source.id)
   assert.notEqual(cleanForked.id, source.id)
-  assert.equal(cleanForked.parentConversationId, source.id)
+  assert.equal(cleanForked.parentConversationId, undefined)
   assert.equal(cleanForked.title, 'source conversation (fork)')
   assert.equal(cleanForked.profileId, source.profileId)
   assert.equal(cleanForked.cwd, source.cwd)
@@ -311,17 +311,20 @@ test('HTTP 上下文路由：reset / compact / fork / replaceFromEntryId / withd
   assert.equal(compact.status, 202)
   assert.ok(Number.isInteger(compact.body.taskId) && compact.body.taskId > 0)
 
-  const fork = await env.call<{ title: string; parentConversationId: number }>('POST', `/api/conversations/${conv.id}/fork`, { entryId, title: 'HTTP fork' })
+  const fork = await env.call<{ id: number; title?: string; parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`, { entryId, title: 'HTTP fork' })
   assert.equal(fork.status, 201)
   assert.equal(fork.body.title, 'HTTP fork')
-  assert.equal(fork.body.parentConversationId, conv.id)
-  const forkClean = await env.call<{ title: string; parentConversationId: number }>('POST', `/api/conversations/${conv.id}/fork`, {})
+  assert.equal(fork.body.parentConversationId, undefined)
+  const listedTopLevel = await env.call<Array<{ id: number }>>('GET', '/api/conversations')
+  assert.equal(listedTopLevel.status, 200)
+  assert.ok(listedTopLevel.body.some((c) => c.id === fork.body.id), 'forked conversation must appear in default top-level list')
+  const forkClean = await env.call<{ title?: string; parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`, {})
   assert.equal(forkClean.status, 201)
   assert.equal(forkClean.body.title, 'HTTP context (fork)')
-  assert.equal(forkClean.body.parentConversationId, conv.id)
-  const forkNoBody = await env.call<{ parentConversationId: number }>('POST', `/api/conversations/${conv.id}/fork`)
+  assert.equal(forkClean.body.parentConversationId, undefined)
+  const forkNoBody = await env.call<{ parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`)
   assert.equal(forkNoBody.status, 201)
-  assert.equal(forkNoBody.body.parentConversationId, conv.id)
+  assert.equal(forkNoBody.body.parentConversationId, undefined)
   const emptyHttpConv = await env.kernel.conversations.createConversation({ title: 'HTTP empty fork' })
   const forkEmpty = await env.call<{ error: { code: string } }>('POST', `/api/conversations/${emptyHttpConv.id}/fork`, {})
   assert.equal(forkEmpty.status, 409)
@@ -644,4 +647,81 @@ test('spawnAgent 附件：前置授权拒绝不建子会话；合法派生注入
   assert.equal(result, 'receives attachment')
   assert.equal(typeof childPrompt, 'string')
   assert.ok((childPrompt as string).includes('[Attached Files]') && (childPrompt as string).includes(`id=${artId}`))
+})
+
+test('peer fork：子会话分叉继承同父平级、删除源会话不级联删除分叉、多跳分叉单向继承附件授权', { timeout: 60_000 }, async () => {
+  // 1. Forking a child conversation inherits its parentConversationId (sibling of child, not grandchild)
+  const rootConv = await env.kernel.conversations.createConversation({ title: 'fork root parent' })
+  const childConv = await env.kernel.conversations.createConversation({
+    title: 'child conv',
+    parentConversationId: rootConv.id,
+  })
+  env.faux.setResponses([fauxAssistantMessage('child answer')])
+  await env.kernel.conversations.submitInput(childConv.id, 'child question')
+  await env.kernel.conversations.waitForIdle(childConv.id)
+  const childSiblingFork = await env.kernel.conversations.forkConversation(childConv.id, { title: 'child sibling fork' })
+  assert.equal(childSiblingFork.parentConversationId, rootConv.id)
+
+  // 2. Peer fork on top-level source: deleting source does NOT cascade-delete peer fork, and peer fork keeps working
+  const source = await env.kernel.conversations.createConversation({ title: 'peer source' })
+  const sourceArt = await uploadArtifact(source.id, 'source.txt', new TextEncoder().encode('source-payload'))
+  env.faux.setResponses([
+    fauxAssistantMessage('source turn 1'),
+    fauxAssistantMessage('fork-1 turn 2'),
+    fauxAssistantMessage('fork-2 post-delete turn'),
+  ])
+  await env.kernel.conversations.submitInput(source.id, 'seed source turn')
+  await env.kernel.conversations.waitForIdle(source.id)
+
+  const fork1 = await env.kernel.conversations.forkConversation(source.id, { title: 'peer fork 1' })
+  assert.equal(fork1.parentConversationId, undefined)
+  const fork1Art = await uploadArtifact(fork1.id, 'fork1.txt', new TextEncoder().encode('fork1-payload'))
+
+  // Multi-hop fork-of-fork
+  await env.kernel.conversations.submitInput(fork1.id, 'continue fork 1')
+  await env.kernel.conversations.waitForIdle(fork1.id)
+  const fork2 = await env.kernel.conversations.forkConversation(fork1.id, { title: 'peer fork 2' })
+  assert.equal(fork2.parentConversationId, undefined)
+  const fork2Art = await uploadArtifact(fork2.id, 'fork2.txt', new TextEncoder().encode('fork2-payload'))
+
+  // 3. Asymmetric fork-source artifact authorization (before delete)
+  assert.equal(env.kernel.conversations.isArtifactReadable(fork1.id, source.id), true)
+  assert.equal(env.kernel.conversations.isArtifactAuthorized(fork1.id, source.id), true)
+  assert.equal(env.kernel.conversations.isArtifactReadable(fork2.id, source.id), true)
+  assert.equal(env.kernel.conversations.isArtifactAuthorized(fork2.id, source.id), true)
+  assert.equal(env.kernel.conversations.isArtifactReadable(fork2.id, fork1.id), true)
+  assert.equal(env.kernel.conversations.isArtifactAuthorized(fork2.id, fork1.id), true)
+
+  assert.equal(env.kernel.conversations.isArtifactReadable(source.id, fork1.id), false)
+  assert.equal(env.kernel.conversations.isArtifactAuthorized(source.id, fork1.id), false)
+  assert.equal(env.kernel.conversations.isArtifactReadable(source.id, fork2.id), false)
+  assert.equal(env.kernel.conversations.isArtifactReadable(fork1.id, fork2.id), false)
+
+  const readFromFork1 = await env.kernel.conversations.readAuthorizedArtifact(fork1.id, sourceArt)
+  assert.equal(Buffer.from(readFromFork1.bytes).toString('utf8'), 'source-payload')
+  const readFromFork2 = await env.kernel.conversations.readAuthorizedArtifact(fork2.id, sourceArt)
+  assert.equal(Buffer.from(readFromFork2.bytes).toString('utf8'), 'source-payload')
+  const attachedOnFork2 = await env.kernel.conversations.resolveAuthorizedAttachments(fork2.id, [sourceArt, fork1Art])
+  assert.equal(attachedOnFork2.length, 2)
+
+  await assert.rejects(
+    env.kernel.conversations.readAuthorizedArtifact(source.id, fork1Art),
+    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
+  )
+  await assert.rejects(
+    env.kernel.conversations.resolveAuthorizedAttachments(source.id, [fork1Art]),
+    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
+  )
+  await assert.rejects(
+    env.kernel.conversations.readAuthorizedArtifact(fork1.id, fork2Art),
+    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
+  )
+
+  // 4. Deleting source does not delete fork1 or fork2, and fork2 continues working cleanly
+  await env.kernel.conversations.deleteConversation(source.id)
+  assert.equal(env.kernel.conversations.getConversation(fork1.id).id, fork1.id)
+  assert.equal(env.kernel.conversations.getConversation(fork2.id).id, fork2.id)
+  await env.kernel.conversations.submitInput(fork2.id, 'after source deleted')
+  await env.kernel.conversations.waitForIdle(fork2.id)
+  assert.equal(await env.kernel.conversations.getLastAssistantText(fork2.id), 'fork-2 post-delete turn')
 })

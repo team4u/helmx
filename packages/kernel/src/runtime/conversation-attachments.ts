@@ -3,8 +3,8 @@
  *
  * Responsibilities:
  * - Check conversation access authorization for artifacts:
- *   - attachment mounting (`isArtifactAuthorized`): self or ancestor conversation chain (max depth 32 to prevent cycles);
- *   - read-only inspection (`isArtifactReadable`): self, ancestor chain, or derived descendant chain (max depth 32);
+ *   - attachment mounting (`isArtifactAuthorized`): self, ancestor conversation chain, or fork source lineage (max depth 32 to prevent cycles);
+ *   - read-only inspection (`isArtifactReadable`): self, ancestor/fork-source chain, or derived delegation descendant chain (max depth 32);
  * - Resolve and validate attachment artifact IDs (existence, authorization, lightweight ref, metadata);
  * - Assemble model-visible attachment prompt block `[Attached Files]` (with node-independent CLI pull instructions);
  * - Assemble model-visible multimodal content when image attachments are present (plain text / text block + ImageContent base64).
@@ -41,12 +41,14 @@ export interface ResolvedAttachmentItem {
 interface ConversationAttachmentsHost {
   readonly store: HelmxStore
   readonly artifactsSvc: ArtifactService
+  readonly forkSourceOf?: (conversationId: number) => number | undefined
 }
 
 export class ConversationAttachments {
   constructor(private readonly host: ConversationAttachmentsHost) {}
 
-  private isAncestorOrSelf(childId: number, ancestorId: number): boolean {
+  /** Walk delegation ancestry (`parentConversationId`) only; capped at 32 hops, cycle-safe. */
+  private isParentAncestorOrSelf(childId: number, ancestorId: number): boolean {
     if (childId === ancestorId) return true
     let current: number | undefined = childId
     const seen = new Set<number>()
@@ -58,16 +60,40 @@ export class ConversationAttachments {
     return false
   }
 
-  /** Artifact mount authorization: current conversation or its ancestor chain (children can mount parent artifacts); capped at 32 hops to avoid cycles. */
-  isArtifactAuthorized(conversationId: number, artifactConversationId: number): boolean {
-    return this.isAncestorOrSelf(conversationId, artifactConversationId)
+  /**
+   * Walk both delegation ancestry (`parentConversationId`) and fork history provenance (`forkSourceOf`),
+   * up to 32 hops and cycle-safe. Allows peer forks (and their descendants) to read/re-mount artifacts
+   * inherited in their transcript without making the fork a child in the conversation tree.
+   */
+  private isAccessibleAncestorOrSelf(conversationId: number, targetId: number): boolean {
+    if (conversationId === targetId) return true
+    const visited = new Set<number>([conversationId])
+    const queue: Array<{ id: number; depth: number }> = [{ id: conversationId, depth: 0 }]
+    for (let i = 0; i < queue.length; i += 1) {
+      const { id, depth } = queue[i]!
+      if (depth >= 32) continue
+      const parentId = this.host.store.getConv(id)?.parentConversationId
+      const forkSourceId = this.host.forkSourceOf?.(id)
+      for (const next of [parentId, forkSourceId]) {
+        if (next === undefined || visited.has(next)) continue
+        if (next === targetId) return true
+        visited.add(next)
+        queue.push({ id: next, depth: depth + 1 })
+      }
+    }
+    return false
   }
 
-  /** Read-only artifact authorization: current conversation, its ancestor chain, or its derived descendant chain (parents can inspect child artifacts). */
+  /** Artifact mount authorization: current conversation, its ancestor chain, or fork source lineage (children and peer forks can mount inherited artifacts); capped at 32 hops to avoid cycles. */
+  isArtifactAuthorized(conversationId: number, artifactConversationId: number): boolean {
+    return this.isAccessibleAncestorOrSelf(conversationId, artifactConversationId)
+  }
+
+  /** Read-only artifact authorization: current conversation, its ancestor/fork-source chain, or its derived delegation descendant chain (parents can inspect child artifacts, while fork sources cannot inspect peer fork artifacts). */
   isArtifactReadable(conversationId: number, artifactConversationId: number): boolean {
     return (
-      this.isAncestorOrSelf(conversationId, artifactConversationId) ||
-      this.isAncestorOrSelf(artifactConversationId, conversationId)
+      this.isAccessibleAncestorOrSelf(conversationId, artifactConversationId) ||
+      this.isParentAncestorOrSelf(artifactConversationId, conversationId)
     )
   }
 

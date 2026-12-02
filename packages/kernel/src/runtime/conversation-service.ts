@@ -153,6 +153,8 @@ export class ConversationService {
   private readonly runtimeModelOverrides = new Map<number, { resetOnRunEnd: boolean }>()
   /** Derived symbolic tier references (`'tier/<id>'`) for active conversations (never persisted in SQLite). */
   private readonly effectiveModelRefs = new Map<number, string>()
+  /** Derived fork history edges (`conversationId -> forkSourceConversationId`), hydrated from `pi-durable` on startup and updated on `forkConversation`. */
+  private readonly forkSources = new Map<number, number>()
 
   private readonly withMutationGate = <T>(id: number, op: () => Promise<T>): Promise<T> =>
     this.mutationMutex.run(id, op)
@@ -171,6 +173,7 @@ export class ConversationService {
     this.attachments = new ConversationAttachments({
       store,
       artifactsSvc,
+      forkSourceOf: (id) => this.forkSources.get(id),
     })
 
     this.rewind = new ConversationRewind({
@@ -218,6 +221,9 @@ export class ConversationService {
         this.runtimeModelOverrides.delete(id)
       },
       withOwnership: (summary) => this.withOwnership(summary),
+      recordForkSource: (conversationId, sourceConversationId) => {
+        this.forkSources.set(conversationId, sourceConversationId)
+      },
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
     })
 
@@ -930,6 +936,9 @@ export class ConversationService {
         alignConversationModel: (id, emitEvent, profileCache, options) =>
           this.alignConversationModel(id, emitEvent, profileCache, options),
         tracker: this.tracker,
+        onForkSource: (conversationId, sourceConversationId) => {
+          this.forkSources.set(conversationId, sourceConversationId)
+        },
       },
       onMissingMirror,
     )

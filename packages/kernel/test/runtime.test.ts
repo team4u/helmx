@@ -750,4 +750,77 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
       await cleanupDir(dir)
     }
   })
+
+  it('peer fork artifact lineage survives KernelRuntime restart across multi-hop forks', { timeout: 60_000 }, async () => {
+    const dir = await makeTempDir('helmx-runtime-fork-lineage-restart-')
+    let convSId = 0
+    let fork1Id = 0
+    let fork2Id = 0
+    let artSId = ''
+    let artF1Id = ''
+
+    const kernel1 = await openRuntime(dir)
+    try {
+      const convS = await kernel1.conversations.createConversation({ title: 'source S' })
+      convSId = convS.id
+      const artS = await kernel1.artifacts.writeUploaded(convS.id, {
+        name: 's.txt',
+        mimeType: 'text/plain',
+        bytes: Buffer.from('from-source-S', 'utf8'),
+      })
+      artSId = artS.id
+      kernel1.__faux.setResponses([
+        fauxAssistantMessage('reply from S'),
+        fauxAssistantMessage('reply from F1'),
+      ])
+      await kernel1.conversations.submitInput(convS.id, 'seed S')
+      await kernel1.conversations.waitForIdle(convS.id)
+
+      const fork1 = await kernel1.conversations.forkConversation(convS.id, { title: 'fork F1' })
+      fork1Id = fork1.id
+      assert.equal(fork1.parentConversationId, undefined)
+      const artF1 = await kernel1.artifacts.writeUploaded(fork1.id, {
+        name: 'f1.txt',
+        mimeType: 'text/plain',
+        bytes: Buffer.from('from-fork-F1', 'utf8'),
+      })
+      artF1Id = artF1.id
+      await kernel1.conversations.submitInput(fork1.id, 'seed F1')
+      await kernel1.conversations.waitForIdle(fork1.id)
+
+      const fork2 = await kernel1.conversations.forkConversation(fork1.id, { title: 'fork F2' })
+      fork2Id = fork2.id
+      assert.equal(fork2.parentConversationId, undefined)
+    } finally {
+      await kernel1.close()
+    }
+
+    const kernel2 = await openRuntime(dir)
+    try {
+      assert.equal(kernel2.conversations.getConversation(fork1Id).parentConversationId, undefined)
+      assert.equal(kernel2.conversations.getConversation(fork2Id).parentConversationId, undefined)
+
+      const readF1 = await kernel2.conversations.readAuthorizedArtifact(fork1Id, artSId)
+      assert.equal(Buffer.from(readF1.bytes).toString('utf8'), 'from-source-S')
+      const readF2 = await kernel2.conversations.readAuthorizedArtifact(fork2Id, artSId)
+      assert.equal(Buffer.from(readF2.bytes).toString('utf8'), 'from-source-S')
+
+      const attachF1 = await kernel2.conversations.resolveAuthorizedAttachments(fork1Id, [artSId])
+      assert.equal(attachF1.length, 1)
+      const attachF2 = await kernel2.conversations.resolveAuthorizedAttachments(fork2Id, [artSId])
+      assert.equal(attachF2.length, 1)
+
+      await assert.rejects(
+        () => kernel2.conversations.readAuthorizedArtifact(convSId, artF1Id),
+        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'artifact_forbidden',
+      )
+      await assert.rejects(
+        () => kernel2.conversations.resolveAuthorizedAttachments(convSId, [artF1Id]),
+        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'artifact_forbidden',
+      )
+    } finally {
+      await kernel2.close()
+      await cleanupDir(dir)
+    }
+  })
 })

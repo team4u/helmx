@@ -116,19 +116,20 @@ describe('turn settlement unread governance', { timeout: 60_000 }, () => {
     }
   })
 
-  it('human fork (has parent chain, human ownership) completed: unread=true (not uniformly suppressed)', { timeout: 60_000 }, async () => {
+  it('human peer fork and human-owned child conversation completed: unread=true (not uniformly suppressed)', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 't3'))
     try {
       kernel.__faux.setResponses([
         fauxAssistantMessage('original conversation answer'),
         fauxAssistantMessage('post-fork answer'),
+        fauxAssistantMessage('human child answer'),
       ])
       await kernel.conversations.submitInput(1, 'original conversation question')
       await kernel.conversations.waitForIdle(1)
       const detail = await kernel.conversations.getConversationDetail(1)
       const entryId = Number(detail.entries[0]!.id)
       const forked = await kernel.conversations.forkConversation(1, { entryId })
-      assert.equal(forked.parentConversationId, 1, 'fork has parent chain')
+      assert.equal(forked.parentConversationId, undefined, 'peer fork stays top-level without parentConversationId')
 
       await kernel.conversations.submitInput(forked.id, 'post-fork question')
       await kernel.conversations.waitForIdle(forked.id)
@@ -137,6 +138,15 @@ describe('turn settlement unread governance', { timeout: 60_000 }, () => {
       assert.notEqual(fresh.ownedBy, 'bot')
       assert.equal(fresh.unread, true, 'human fork completion still marks conversation unread')
       assert.equal(fresh.status, 'done')
+
+      const humanChild = await kernel.conversations.forkConversation(1, { entryId, parentConversationId: 1 })
+      assert.equal(humanChild.parentConversationId, 1, 'explicit parentConversationId retains parent chain')
+      await kernel.conversations.submitInput(humanChild.id, 'human child question')
+      await kernel.conversations.waitForIdle(humanChild.id)
+      const freshChild = kernel.conversations.getConversation(humanChild.id) as ConversationSummary & { ownedBy?: string }
+      assert.equal(freshChild.ownedBy, 'human')
+      assert.equal(freshChild.unread, true, 'human-owned child completion still marks conversation unread')
+      assert.equal(freshChild.status, 'done')
     } finally {
       await kernel.close()
     }

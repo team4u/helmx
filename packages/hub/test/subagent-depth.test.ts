@@ -462,7 +462,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', { timeo
     assert.ok(numericEntry, 'should have a forkable entry')
 
     const forked = await sharedApp.kernel.conversations.forkConversation(rootId, { entryId: Number(numericEntry!.id) })
-    assert.equal(forked.parentConversationId, rootId)
+    assert.equal(forked.parentConversationId, undefined)
 
     sharedFaux.setResponses([fauxAssistantMessage('fork subagent answer')])
     const spawnedFromFork = await sharedApp.kernel.agentSpawn.spawnAgent({

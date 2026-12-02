@@ -156,7 +156,7 @@ export interface ConversationForkOptions {
   /** Fork anchor entry ID (positive safe integer); defaults to the latest clean anchor when omitted. */
   entryId?: number
   title?: string
-  /** Optional explicit parent conversation override (defaults to source conversation ID). */
+  /** Optional explicit parent conversation override (defaults to inheriting source's parentConversationId so forks stay peers/siblings of the source conversation). */
   parentConversationId?: number
   /** Initial ownership for the forked conversation (defaults to inheriting source ownership; automated callers may pass 'helmx'). */
   ownedBy?: ConversationOwnership

@@ -604,7 +604,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
         entryId: lastEntryId,
         title: 'custom fork title',
       })
-      assert.equal(forked.parentConversationId, parent.id)
+      assert.equal(forked.parentConversationId, undefined)
       assert.equal(forked.title, 'custom fork title')
       assert.equal(forked.profileId, 'reviewer')
       assert.equal(forked.cwd, rtDir)
@@ -614,7 +614,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
       assert.ok(JSON.stringify(forkedDetail.entries).includes('ALPHA-99'))
 
       const cleanForked = await realHost!.forkConversation(parent.id)
-      assert.equal(cleanForked.parentConversationId, parent.id)
+      assert.equal(cleanForked.parentConversationId, undefined)
       assert.equal(cleanForked.title, 'parent conversation (fork)')
       const cleanForkedDetail = await runtime.conversations.getConversationDetail(cleanForked.id)
       assert.ok(JSON.stringify(cleanForkedDetail.entries).includes('ALPHA-99'))
@@ -798,10 +798,20 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
         `model transcript carried the attachment manifest (timeline: ${timelineText.slice(0, 2000)})`,
       )
 
-      // Ancestor-chain authorization: forked child conversation can read parent's artifact.
+      // Fork-source lineage authorization: peer fork can read source's artifact without parentConversationId,
+      // while source cannot read artifacts created on the peer fork.
       const childConv = await realHost!.forkConversation(conv.id, { title: 'child reader' })
+      assert.equal(childConv.parentConversationId, undefined)
       const childRead = await realHost!.readArtifact(childConv.id, imageMeta.id)
       assert.deepEqual([...childRead.bytes], [...pngBytes])
+      const peerOwnMeta = await realHost!.createArtifact(childConv.id, {
+        name: 'peer-only.txt',
+        bytes: new TextEncoder().encode('peer secret'),
+      })
+      await assert.rejects(
+        () => realHost!.readArtifact(conv.id, peerOwnMeta.id),
+        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'artifact_forbidden',
+      )
 
       // Disk file missing -> truthful 404 artifact_file_missing; symlink escape -> 500 artifact_path_illegal.
       const missingMeta = await realHost!.createArtifact(conv.id, {

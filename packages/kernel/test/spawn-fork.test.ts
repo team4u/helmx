@@ -1265,8 +1265,9 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
       assert.equal(forkedContexts.length, 2)
       assert.equal(await kernel.conversations.getLastAssistantText(capturedForkIds!.defaultId), 'forked ok: continue on default fork')
       assert.equal(await kernel.conversations.getLastAssistantText(capturedForkIds!.workerId), 'forked ok: continue on worker fork')
+      assert.equal(kernel.conversations.getConversation(capturedForkIds!.defaultId).parentConversationId, undefined)
       assert.equal(kernel.conversations.getConversation(capturedForkIds!.workerId).title, 'worker fork')
-      assert.equal(kernel.conversations.getConversation(capturedForkIds!.workerId).parentConversationId, 1)
+      assert.equal(kernel.conversations.getConversation(capturedForkIds!.workerId).parentConversationId, undefined)
       assert.equal(await kernel.conversations.getLastAssistantText(1), 'parent turn 2 done')
 
       // Post-reset without handoff has no completed non-system entries -> 409 fork_empty_history.
@@ -1280,6 +1281,11 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
         parentConversationId: topTarget.id,
       })
       assert.equal(flattened.parentConversationId, topTarget.id)
+      // Forking a child conversation without explicit parentConversationId inherits its parent (peer/sibling under topTarget).
+      const peerOfFlattened = await pluginHost!.forkConversation(flattened.id, {
+        title: 'peer of flattened',
+      })
+      assert.equal(peerOfFlattened.parentConversationId, topTarget.id)
       await assertRejectsCode(
         () => pluginHost!.forkConversation(capturedForkIds!.workerId, { parentConversationId: -1 }),
         'validation_error',

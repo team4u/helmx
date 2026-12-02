@@ -25,6 +25,7 @@ export interface ConversationRecoveryHost {
     options?: { deferUnregisteredProvider?: boolean },
   ) => Promise<{ deferredProvider?: boolean } | void>
   readonly tracker: Pick<ConversationTracker, 'observe'>
+  readonly onForkSource?: (conversationId: number, sourceConversationId: number) => void
 }
 
 export async function recoverConversations(
@@ -38,6 +39,9 @@ export async function recoverConversations(
     const page = await scanSdkConversations(host.storage, 500, cursor, BACKGROUND_CONTEXT)
     for (const record of page.items) {
       const id = Number(record.id)
+      if (record.parent?.conversationId !== undefined) {
+        host.onForkSource?.(id, Number(record.parent.conversationId))
+      }
       if (host.store.isDeleted(id)) continue
       if (!host.store.getConv(id)) {
         await onMissingMirror(id, record.parent?.conversationId)
