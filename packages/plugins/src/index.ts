@@ -1,5 +1,5 @@
 /**
- * @helmx/plugins 聚合出口：十六个内置插件的生产者侧工厂与公开契约。
+ * @helmx/plugins 聚合出口：十七个内置插件的生产者侧工厂与公开契约。
  *
  * 消费方向（包拓扑铁律）：本包只依赖 @helmx/protocol 与外部 SDK，绝不依赖
  * @helmx/kernel 实现；产品组合（注册顺序与缺省启停）由 @helmx/hub 负责。
@@ -104,3 +104,30 @@ export {
   type PortForwardRuntimeEntry,
   type PortForwardViewItem,
 } from './port-forward.js';
+export {
+  createNotesPlugin,
+  DEFAULT_NOTES_PROFILE_NAME,
+  DEFAULT_NOTES_STARTERS,
+  DEFAULT_NOTES_SYSTEM_MD,
+  NOTES_MAX_FILE_BYTES,
+  NOTES_MAX_SCAN_FILES,
+  NOTES_META_DOC,
+  NOTES_PLUGIN_ID,
+  NOTES_PROFILE_ID,
+  NOTES_RECENT_LIMIT,
+  NOTES_SCREEN_ID,
+  NOTES_SKILL_ID,
+  NOTES_VAULT_SUBDIRS,
+  normalizeNoteRelPath,
+  parseNoteMarkdown,
+  type NoteDeleteResult,
+  type NoteReadResult,
+  type NoteSaveResult,
+  type NotesIndexResult,
+  type NotesMetaDoc,
+  type NotesPluginConfig,
+  type NoteSummary,
+  type NoteTagCount,
+  type NoteTreeNode,
+  type ParsedNoteMarkdown,
+} from './notes.js';

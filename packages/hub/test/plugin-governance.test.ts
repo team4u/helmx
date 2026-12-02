@@ -434,12 +434,12 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   await rejectsCode(store.set('ext:req', { token: 42 }, reqSchema), 'validation_error', 400)
 })
 
-test('createHelmx 全部 16 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
+test('createHelmx 全部 17 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
     const initial = kernel.plugins.listManifests()
-    assert.equal(initial.length, 16)
+    assert.equal(initial.length, 17)
     assert.ok(initial.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
 
     const wfManifest = kernel.plugins.getManifest('builtin:workflow')
@@ -512,6 +512,23 @@ test('createHelmx 全部 16 个内置插件的只读契约投影完整暴露 pre
     assert.equal(changesManifest.ui.filter((u) => u.surface === 'plugin.slot').length, 3)
     assert.equal(changesManifest.actions.find((a) => a.id === 'inspect_workspace')?.idempotent, true)
     assert.equal(changesManifest.actions.find((a) => a.id === 'inspect_workspace_file')?.idempotent, true)
+
+    const notesManifest = kernel.plugins.getManifest('builtin:notes')
+    assert.equal(notesManifest.docs.find((d) => d.name === 'meta')?.durable, false)
+    assert.equal(notesManifest.docs.find((d) => d.name === 'meta')?.public, true)
+    assert.equal(notesManifest.tools.length, 0)
+    assert.deepEqual(
+      notesManifest.actions.map((a) => a.id).sort(),
+      ['delete', 'index', 'read', 'save'],
+    )
+    assert.ok(notesManifest.actions.every((a) => a.visibility === 'ui'))
+    assert.equal(notesManifest.actions.find((a) => a.id === 'index')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'read')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'save')?.idempotent, false)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'delete')?.idempotent, false)
+    assert.equal(notesManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'library')
+    assert.equal(notesManifest.ui.filter((u) => u.surface === 'sidebar.item').length, 2)
+    assert.equal(notesManifest.ui.find((u) => u.surface === 'commandPalette')?.spec.id, 'open-library')
   } finally {
     await app.close()
   }

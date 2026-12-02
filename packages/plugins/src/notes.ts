@@ -1,0 +1,482 @@
+/**
+ * `builtin:notes`: personal Notes & Quick Captures assistant, managed `notes`
+ * profile and skill bootstrap, UI-only Vault browser/editor actions, live
+ * `onTurnSettled` refresh signal, and `Mod+K` Omnibox note search.
+ */
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import {
+  HELMX_SEARCH_CAPABILITY_ID,
+  HelmxError,
+  type HelmxHostProfilesPort,
+  type PluginDefinition,
+  type PluginSearchItem,
+  type PluginSearchProvider,
+} from '@helmx/protocol'
+import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { compactOneLine, rankSearchCandidates } from './search-utils.js'
+import { getConversationOrUndefined } from './shared-helpers.js'
+import {
+  DELETE_INPUT_SCHEMA,
+  DELETE_OUTPUT_SCHEMA,
+  INDEX_INPUT_SCHEMA,
+  INDEX_OUTPUT_SCHEMA,
+  NOTES_MAX_FILE_BYTES,
+  NOTES_MAX_SCAN_FILES,
+  NOTES_META_DOC,
+  NOTES_PLUGIN_ID,
+  NOTES_PROFILE_ID,
+  NOTES_RECENT_LIMIT,
+  NOTES_SCREEN_ID,
+  NOTES_SKILL_ID,
+  NOTES_VAULT_SUBDIRS,
+  READ_INPUT_SCHEMA,
+  READ_OUTPUT_SCHEMA,
+  SAVE_INPUT_SCHEMA,
+  SAVE_OUTPUT_SCHEMA,
+  type NoteDeleteResult,
+  type NoteReadResult,
+  type NoteSaveResult,
+  type NotesIndexResult,
+  type NotesMetaDoc,
+  type NotesPluginConfig,
+  type NoteSummary,
+  type NoteTagCount,
+  type NoteTreeNode,
+} from './notes/contracts.js'
+import {
+  DEFAULT_NOTES_PROFILE_NAME,
+  DEFAULT_NOTES_STARTERS,
+  DEFAULT_NOTES_SYSTEM_MD,
+} from './notes/defaults.js'
+import {
+  deleteVaultNote,
+  readVaultNote,
+  saveVaultNote,
+  scanVaultNotes,
+  type ScannedNoteRecord,
+} from './notes/vault.js'
+
+export {
+  DEFAULT_NOTES_PROFILE_NAME,
+  DEFAULT_NOTES_STARTERS,
+  DEFAULT_NOTES_SYSTEM_MD,
+  NOTES_MAX_FILE_BYTES,
+  NOTES_MAX_SCAN_FILES,
+  NOTES_META_DOC,
+  NOTES_PLUGIN_ID,
+  NOTES_PROFILE_ID,
+  NOTES_RECENT_LIMIT,
+  NOTES_SCREEN_ID,
+  NOTES_SKILL_ID,
+  NOTES_VAULT_SUBDIRS,
+  type NoteDeleteResult,
+  type NoteReadResult,
+  type NoteSaveResult,
+  type NotesIndexResult,
+  type NotesMetaDoc,
+  type NotesPluginConfig,
+  type NoteSummary,
+  type NoteTagCount,
+  type NoteTreeNode,
+}
+export { parseNoteMarkdown, type ParsedNoteMarkdown } from './notes/frontmatter.js'
+export { normalizeNoteRelPath } from './notes/vault.js'
+
+const execFileAsync = promisify(execFile)
+
+function readNotesSkillAsset() {
+  return loadManagedSkillAsset({
+    pluginId: NOTES_PLUGIN_ID,
+    skillId: NOTES_SKILL_ID,
+    relativeDir: 'notes/skill',
+    missingErrorCode: 'notes_skill_missing',
+  })
+}
+
+async function resolveDefaultVaultDir(
+  ctxDataDir: string,
+  profiles: HelmxHostProfilesPort,
+  configuredVaultDir: string | undefined,
+): Promise<string> {
+  const configured = typeof configuredVaultDir === 'string' ? configuredVaultDir.trim() : ''
+  if (configured !== '') {
+    if (!path.isAbsolute(configured)) {
+      throw new HelmxError(
+        'validation_error',
+        `Configured vaultDir must be an absolute path: '${configured}'`,
+        400,
+        { vaultDir: configured },
+      )
+    }
+    return path.resolve(configured)
+  }
+
+  // Standard Hub layout: ctx.dataDir = <dataDir>/plugins/<encodedPluginId> -> <dataDir>/notes
+  if (path.basename(path.dirname(ctxDataDir)) === 'plugins') {
+    return path.resolve(ctxDataDir, '..', '..', 'notes')
+  }
+
+  // Secondary check: derive <dataDir>/notes from profiles.directory('notes') = <dataDir>/profiles/notes
+  try {
+    const profileDir = await profiles.directory(NOTES_PROFILE_ID)
+    if (path.basename(path.dirname(profileDir)) === 'profiles') {
+      return path.resolve(profileDir, '..', '..', 'notes')
+    }
+  } catch {
+    // Ignore when profiles.directory is unwired in isolated unit harnesses.
+  }
+
+  // Safe isolated fallback inside ctx.dataDir (never writes outside temp test roots).
+  return path.join(ctxDataDir, 'notes')
+}
+
+async function ensureVaultSubdirs(vaultDir: string): Promise<void> {
+  await mkdir(vaultDir, { recursive: true })
+  await Promise.all(
+    NOTES_VAULT_SUBDIRS.map((sub) => mkdir(path.join(vaultDir, sub), { recursive: true })),
+  )
+}
+
+async function trySilentGitInit(vaultDir: string): Promise<void> {
+  if (existsSync(path.join(vaultDir, '.git'))) return
+  try {
+    await execFileAsync('git', ['init'], {
+      cwd: vaultDir,
+      timeout: 5_000,
+      windowsHide: true,
+    })
+  } catch {
+    // Best-effort only: missing git or init failure must never block plugin startup.
+  }
+}
+
+function buildSearchSubtitle(
+  note: ScannedNoteRecord,
+  redact: (text: string) => string,
+): string | undefined {
+  const parts: string[] = [note.path]
+  if (note.tags.length > 0) {
+    parts.push(note.tags.slice(0, 4).map((tag) => `#${tag}`).join(' '))
+  }
+  if (note.excerpt !== '') {
+    parts.push(note.excerpt)
+  }
+  return compactOneLine(redact(parts.join(' · ')), 160)
+}
+
+function buildNoteDeepLinkTarget(note: Pick<NoteSummary, 'path' | 'isCapture'>): string {
+  const encodedPath = encodeURIComponent(note.path)
+  if (note.isCapture) {
+    return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?tab=captures&path=${encodedPath}`
+  }
+  return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodedPath}`
+}
+
+export function createNotesPlugin(): PluginDefinition {
+  return {
+    id: NOTES_PLUGIN_ID,
+    name: { en: 'Notes', 'zh-CN': '笔记与速记' },
+    description: {
+      en: 'Built-in personal Notes & Quick Captures assistant with a Markdown Vault library view and Mod+K global search.',
+      'zh-CN': '内置个人笔记与速记助手，配套 Markdown 笔记库浏览编辑视图与 Mod+K 全局秒搜。',
+    },
+    icon: 'notebook-pen',
+    version: '0.1.0',
+    ...resolvePluginClientAssets(NOTES_PLUGIN_ID, 'notes', 'notes_plugin_client_missing'),
+    definePlugin(ctx) {
+      ctx.configSchema({
+        vaultDir: {
+          type: 'string',
+          default: '',
+          label: { en: 'Notes Vault Directory', 'zh-CN': '笔记库目录' },
+          description: {
+            en: 'Optional absolute path override for the default local Notes Vault directory (leave empty to use <dataDir>/notes; an existing Notes profile cwd takes precedence).',
+            'zh-CN': '默认本地笔记库目录的可选绝对路径覆写（留空使用 <dataDir>/notes；若 Notes 角色已配置自定义 cwd，则以角色目录为准）。',
+          },
+        },
+      })
+
+      const metaDoc = ctx.doc<NotesMetaDoc>(NOTES_META_DOC, { rev: 0 }, { public: true, durable: false })
+
+      const bumpMetaRev = (): void => {
+        metaDoc.update((prev) => ({
+          rev: (typeof prev?.rev === 'number' && Number.isFinite(prev.rev) ? prev.rev : 0) + 1,
+        }))
+      }
+
+      const getConfiguredVaultDir = (): string | undefined => {
+        const raw = (ctx.getConfig() as NotesPluginConfig).vaultDir
+        return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
+      }
+
+      const resolveEffectiveVaultDir = async (): Promise<string> => {
+        const profile = await ctx.host.profiles.get(NOTES_PROFILE_ID)
+        const nodeId = profile?.nodeId?.trim() || 'local'
+        if (nodeId !== 'local') {
+          throw new HelmxError(
+            'notes_remote_node_unsupported',
+            `Notes profile '${NOTES_PROFILE_ID}' is bound to remote node '${nodeId}'; browsing or editing a remote Vault from the Notes Library is not supported yet`,
+            501,
+            { nodeId, profileId: NOTES_PROFILE_ID },
+          )
+        }
+        const profileCwd = profile?.cwd?.trim()
+        if (profileCwd !== undefined && profileCwd !== '') {
+          return path.resolve(profileCwd)
+        }
+        return resolveDefaultVaultDir(ctx.dataDir, ctx.host.profiles, getConfiguredVaultDir())
+      }
+
+      ctx.service({
+        id: 'notes-bootstrap',
+        async start() {
+          await ctx.host.skills.ensureSkill(readNotesSkillAsset())
+
+          const defaultVaultDir = await resolveDefaultVaultDir(
+            ctx.dataDir,
+            ctx.host.profiles,
+            getConfiguredVaultDir(),
+          )
+          const existing = await ctx.host.profiles.get(NOTES_PROFILE_ID)
+
+          if (existing === undefined) {
+            const isBrandNewDir = !existsSync(defaultVaultDir)
+            await ensureVaultSubdirs(defaultVaultDir)
+            if (isBrandNewDir) {
+              await trySilentGitInit(defaultVaultDir)
+            }
+            await ctx.host.profiles.save({
+              id: NOTES_PROFILE_ID,
+              name: DEFAULT_NOTES_PROFILE_NAME,
+              nodeId: 'local',
+              cwd: defaultVaultDir,
+              restrictToCwd: true,
+              managedByPlugin: NOTES_PLUGIN_ID,
+              starters: DEFAULT_NOTES_STARTERS.map((s) => ({ ...s })),
+              system: DEFAULT_NOTES_SYSTEM_MD,
+            })
+            return
+          }
+
+          if (existing.managedByPlugin === NOTES_PLUGIN_ID) {
+            // Preserve all user edits to model / cwd / starters / SYSTEM.md.
+            // Only ensure default subdirs when the profile still points at the default Vault directory.
+            const effectiveCwd = existing.cwd?.trim()
+            if (
+              effectiveCwd === undefined ||
+              effectiveCwd === '' ||
+              path.resolve(effectiveCwd) === path.resolve(defaultVaultDir)
+            ) {
+              await ensureVaultSubdirs(defaultVaultDir)
+            }
+            return
+          }
+
+          // Anti-preemption guard: never overwrite a user-created custom profile named 'notes'.
+          const warningTitle = 'Notes profile bootstrap skipped'
+          const warningBody = `A custom profile named '${NOTES_PROFILE_ID}' already exists (not managed by ${NOTES_PLUGIN_ID}); builtin:notes kept your existing profile untouched.`
+          console.warn(`[builtin:notes] ${warningBody}`)
+          try {
+            await ctx.host.emitEvent('notification', {
+              type: 'notification',
+              level: 'warning',
+              title: warningTitle,
+              body: warningBody,
+            })
+          } catch {
+            // Notification delivery failure must never fail plugin startup.
+          }
+        },
+        stop() {
+          // Stateless vault access; no background timers to tear down.
+        },
+        liveTasks() {
+          return ctx.host
+            .listConversations({ profileId: NOTES_PROFILE_ID })
+            .filter((conv) => conv.status === 'working' || conv.status === 'blocked')
+            .map((conv) => `notes:conversation:${conv.id}`)
+        },
+        inUse() {
+          const conversations = ctx.host.listConversations({ profileId: NOTES_PROFILE_ID })
+          if (conversations.length === 0) return []
+          return [
+            {
+              kind: 'profile_conversations',
+              id: NOTES_PROFILE_ID,
+              label: `Profile '${NOTES_PROFILE_ID}' has ${conversations.length} existing conversation${conversations.length === 1 ? '' : 's'}`,
+            },
+          ]
+        },
+      })
+
+      ctx.hook.onTurnSettled((payload) => {
+        const liveConv = getConversationOrUndefined(ctx.host, payload.conversation.id)
+        if ((liveConv ?? payload.conversation).profileId === NOTES_PROFILE_ID) {
+          bumpMetaRev()
+        }
+      })
+
+      ctx.action<Record<string, never>, NotesIndexResult>({
+        id: 'index',
+        description: 'Scan the local Notes Vault and return captures, document tree, recent notes, and tag counts',
+        visibility: 'ui',
+        idempotent: true,
+        inputSchema: INDEX_INPUT_SCHEMA,
+        outputSchema: INDEX_OUTPUT_SCHEMA,
+        async handler(_input, context) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const scanned = await scanVaultNotes(vaultDir, { signal: context.signal })
+          return {
+            vaultDir: scanned.vaultDir,
+            captures: scanned.captures,
+            tree: scanned.tree,
+            recent: scanned.recent,
+            tags: scanned.tags,
+          }
+        },
+      })
+
+      ctx.action<{ path: string }, NoteReadResult>({
+        id: 'read',
+        description: 'Read and parse a single Markdown note from the local Notes Vault',
+        visibility: 'ui',
+        idempotent: true,
+        inputSchema: READ_INPUT_SCHEMA,
+        outputSchema: READ_OUTPUT_SCHEMA,
+        async handler(input) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          return readVaultNote(vaultDir, input.path)
+        },
+      })
+
+      ctx.action<{ path: string; content: string; expectedSha256?: string }, NoteSaveResult>({
+        id: 'save',
+        description: 'Atomically save a Markdown note inside the local Notes Vault with optional CAS digest check',
+        visibility: 'ui',
+        idempotent: false,
+        inputSchema: SAVE_INPUT_SCHEMA,
+        outputSchema: SAVE_OUTPUT_SCHEMA,
+        async handler(input) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const result = await saveVaultNote(vaultDir, input, {
+            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+            atomicWriteFile: (p, c) => ctx.host.atomicWriteFile(p, c),
+            redact: (t) => ctx.host.redact(t),
+          })
+          bumpMetaRev()
+          return result
+        },
+      })
+
+      ctx.action<{ path: string }, NoteDeleteResult>({
+        id: 'delete',
+        description: 'Delete a single Markdown note from the local Notes Vault',
+        visibility: 'ui',
+        idempotent: false,
+        inputSchema: DELETE_INPUT_SCHEMA,
+        outputSchema: DELETE_OUTPUT_SCHEMA,
+        async handler(input) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const result = await deleteVaultNote(vaultDir, input.path, {
+            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+          })
+          bumpMetaRev()
+          return result
+        },
+      })
+
+      ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
+        async search(input, signal) {
+          if (signal.aborted) return []
+          const vaultDir = await resolveEffectiveVaultDir()
+          const scanned = await scanVaultNotes(vaultDir, { signal, includeBody: true })
+          if (signal.aborted) return []
+
+          return rankSearchCandidates<ScannedNoteRecord, PluginSearchItem>({
+            query: input.query,
+            limit: input.limit,
+            signal,
+            items: scanned.allNotes,
+            fields: (note) => ({
+              primary: [compactOneLine(ctx.host.redact(note.title)), note.path],
+              secondary: [
+                ...note.tags,
+                note.folder,
+                note.searchBody !== undefined ? ctx.host.redact(note.searchBody) : note.excerpt,
+              ],
+              keywords: [
+                'note',
+                'notes',
+                'vault',
+                'markdown',
+                '笔记',
+                '笔记库',
+                ...(note.isCapture ? ['capture', 'inbox', '速记'] : ['doc', 'document', '文档']),
+              ],
+            }),
+            tieBreaker: (note) => `${String(Number.MAX_SAFE_INTEGER - note.modifiedAt).padStart(16, '0')}:${note.path}`,
+            toResult: (note, score) => {
+              const title = compactOneLine(ctx.host.redact(note.title)) ?? note.path
+              const subtitle = buildSearchSubtitle(note, (t) => ctx.host.redact(t))
+              return {
+                id: `note:${note.path}`,
+                kind: 'resource',
+                title,
+                ...(subtitle !== undefined ? { subtitle } : {}),
+                breadcrumb: [{ en: 'Notes Library', 'zh-CN': '笔记库' }],
+                icon: note.isCapture ? 'notebook-pen' : 'file-text',
+                badge: note.isCapture
+                  ? { en: 'Capture', 'zh-CN': '速记' }
+                  : { en: 'Doc', 'zh-CN': '文档' },
+                target: buildNoteDeepLinkTarget(note),
+                score,
+              }
+            },
+          })
+        },
+      })
+
+      ctx.ui.sidebarItem({
+        id: 'notes-assistant',
+        label: { en: 'Notes', 'zh-CN': '笔记与速记' },
+        icon: 'notebook-pen',
+        target: `conversation:profile:${NOTES_PROFILE_ID}`,
+        order: 10,
+      })
+      ctx.ui.sidebarItem({
+        id: 'notes-library',
+        label: { en: 'Notes Library', 'zh-CN': '笔记库' },
+        icon: 'book-open',
+        target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`,
+        order: 19,
+        quickEntry: true,
+      })
+      ctx.ui.screen({
+        id: NOTES_SCREEN_ID,
+        label: { en: 'Notes Library', 'zh-CN': '笔记库' },
+        icon: 'book-open',
+        description: {
+          en: 'Browse chronological quick captures, filter by tags, and read or edit Markdown notes in your Vault.',
+          'zh-CN': '浏览时间线速记流、按标签筛选，并阅读或轻量编辑个人笔记库中的 Markdown 文档。',
+        },
+        keywords: ['notes', 'vault', 'capture', 'inbox', '笔记', '速记', '知识库'],
+        client: { module: 'screen.tsx', export: 'NotesLibraryScreen' },
+      })
+      ctx.ui.command({
+        id: 'open-library',
+        title: { en: 'Open Notes Library', 'zh-CN': '打开笔记库' },
+        description: {
+          en: 'Open the personal Notes Library view to browse captures and documents.',
+          'zh-CN': '打开个人笔记库视图，浏览速记流与结构化文档。',
+        },
+        icon: 'book-open',
+        target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`,
+        keywords: ['notes', 'vault', '笔记', '速记'],
+      })
+    },
+  }
+}

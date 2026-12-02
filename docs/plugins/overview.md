@@ -2,13 +2,13 @@
 
 Helmx 采用微内核 + 全业务插件化架构：内核包（`@helmx/kernel`）只保留持久会话与通用 Profile/技能底座、跨节点执行底座（EnvFabric）、Model/Auth 与插件宿主（`PluginHost`）四块通用机制；协作编排、记忆、界面渲染与运维连接器全部以插件形态承载，由产品组合根（`packages/hub/src/app.ts` 的 `createHelmx`）装配并开放统一扩展面。
 
-本文面向内核/插件贡献者与技术选型开发者，系统说明 16 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 五端映射、`ctx.host` 八大切片与安全/归属权红线、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
+本文面向内核/插件贡献者与技术选型开发者，系统说明 17 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 五端映射、`ctx.host` 八大切片与安全/归属权红线、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
 
 ```mermaid
 flowchart LR
   P["@helmx/protocol (跨端契约、零重依赖)"]
   K["@helmx/kernel (PluginHost 与四大通用机制)"]
-  PL["@helmx/plugins (16 个内置插件与业务契约)"]
+  PL["@helmx/plugins (17 个内置插件与业务契约)"]
   PB["@helmx/plugin-build (TS 转译 / client 构建 / 包管理)"]
   H["@helmx/hub (createHelmx 组合根)"]
   EXT["external plugins (dataDir/installed-plugins/)"]
@@ -28,7 +28,7 @@ flowchart LR
 
 ## 当前状态
 
-`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **16 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `loadExternalPlugins` 扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件。
+`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **17 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `loadExternalPlugins` 扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件。
 
 按生态分工分组总览如下：
 
@@ -40,6 +40,7 @@ flowchart LR
 | 协作与编排 | `builtin:worktree` | 受管工作树 | 经 `agent_spawn` around 钩子分配隔离 Git Worktree、持久租约与持有锁（`ctx.kv`）、`cleanup_worktree` 工具与 `worktrees` CLI | [worktree](worktree.md) |
 | 协作与编排 | `builtin:mentions` | 角色点名 | 输入框 `@` 角色点名补全（`role-mentions`），并在存在派工工具时注入 `<available_profiles>` 协作目录 | [mentions](mentions.md) |
 | 助手与模型治理 | `builtin:memory` | 长期记忆 | 按 Profile 管理 `MEMORY.md` 注入与启停、`update_memory` 工具、Profile 详情插槽与每日 Dream 自动整理 | [memory](memory.md) |
+| 助手与模型治理 | `builtin:notes` | 笔记与速记 | 受管 `notes` 角色与技能自举、防 AI 味速记规范、「笔记库」浏览/轻量编辑视图与 `Mod+K` 全库秒搜 | [notes](notes.md) |
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
 | 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断、供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`）与设置面板 | [magpie](magpie.md) |
 | 助手与模型治理 | `builtin:title` | 会话标题 | 人类顶层会话首轮完成后后台静默整理标题，提供 `/title` 命令按当前内容重整 | [title](title.md) |
@@ -203,7 +204,7 @@ sequenceDiagram
 
 ## 相关文档
 
-- 各内置插件深度文档：[mentions](mentions.md) · [workflow](workflow.md) · [worktree](worktree.md) · [changes](changes.md) · [swarm](swarm.md) · [memory](memory.md) · [triggers](triggers.md) · [magpie](magpie.md) · [json-render](json-render.md) · [mermaid](mermaid.md) · [token-speed](token-speed.md) · [tiers](tiers.md) · [title](title.md) · [plan](plan.md) · [steps](steps.md) · [port-forward](port-forward.md)
+- 各内置插件深度文档：[mentions](mentions.md) · [workflow](workflow.md) · [worktree](worktree.md) · [changes](changes.md) · [swarm](swarm.md) · [memory](memory.md) · [notes](notes.md) · [triggers](triggers.md) · [magpie](magpie.md) · [json-render](json-render.md) · [mermaid](mermaid.md) · [token-speed](token-speed.md) · [tiers](tiers.md) · [title](title.md) · [plan](plan.md) · [steps](steps.md) · [port-forward](port-forward.md)
 - [插件与微应用开发实战](plugin-development.md)：脚手架、后端、`client.tsx`、8 大宿主插槽、`ctx.humanChannel` 与 DX 闭环
 - [生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)：4 个 Hook 与 10 个 UI surface 逐项契约
 - [微内核架构总览](../architecture/overview.md)：微内核四块机制与单向依赖图

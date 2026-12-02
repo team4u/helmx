@@ -1,0 +1,527 @@
+/**
+ * `builtin:notes` unit & real `KernelRuntime` integration tests:
+ * - Deterministic zero-dep frontmatter & trailing `### 原始记录` parser (colons,
+ *   quotes, Chinese tags, inline & multi-line arrays, fallback titles, malformed input);
+ * - Strict Vault path validation (rejects `..`, absolute paths, backslashes, hidden
+ *   segments like `.git`/`.obsidian`, non-`.md` files) and `lstat`/`realpath` symlink
+ *   escape protection on `index`, `read`, `save`, and `delete`;
+ * - Isolated `<dataDir>/notes` default Vault bootstrap, 4 interactive `starters`
+ *   (label <= 24 code points), `SYSTEM.md` summary <= 100 code points, managed skill
+ *   `notes` lifecycle, restart preservation of user edits, and anti-preemption guard
+ *   for user-created `notes` profiles;
+ * - UI-only visibility (`visibility: 'ui'`), atomic CAS `save` (`409 conflict`) +
+ *   `SecretStash` redaction, honest remote-node rejection (`501 notes_remote_node_unsupported`);
+ * - `onTurnSettled` live `meta.rev` bump strictly for `notes` profile turns;
+ * - Two-phase disable guard (`liveTasks` working/blocked hard block `409 plugin_has_live_tasks`,
+ *   `inUse` existing conversations `409 plugin_in_use` with `force: true` override).
+ */
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { test } from 'node:test'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import {
+  PROFILE_STARTER_LABEL_MAX_LENGTH,
+  parseSkillFrontmatter,
+  type HelmxError,
+} from '@helmx/protocol'
+import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
+import {
+  DEFAULT_NOTES_STARTERS,
+  DEFAULT_NOTES_SYSTEM_MD,
+  NOTES_META_DOC,
+  NOTES_PLUGIN_ID,
+  NOTES_PROFILE_ID,
+  NOTES_SKILL_ID,
+  NOTES_VAULT_SUBDIRS,
+  createNotesPlugin,
+  normalizeNoteRelPath,
+  parseNoteMarkdown,
+  type NoteDeleteResult,
+  type NoteReadResult,
+  type NoteSaveResult,
+  type NotesIndexResult,
+  type NotesMetaDoc,
+} from '../src/notes.js'
+import {
+  assertRejectsCode,
+  cleanupDir,
+  deferred,
+  makeTempDir,
+  openMinimalRuntime,
+  sameRealPath,
+  waitFor,
+} from './helpers/plugin-test-env.js'
+
+const TIMEOUT = { timeout: 60_000 } as const
+
+test('frontmatter parser: parses double-quoted/unquoted colons, inline & multiline Chinese tags, and trailing raw record without throwing', TIMEOUT, () => {
+  const richNote = [
+    '---',
+    'title: "架构评审: Helmx \"微内核\" 边界"',
+    'tags: ["架构", "笔记:速记", "Helmx"]',
+    'captured_at: "2026-04-12T10:30:00+08:00"',
+    '---',
+    '',
+    '先保留一条正文分隔线：',
+    '',
+    '---',
+    '',
+    '核心结论：保持机制与策略分离。',
+    '',
+    '---',
+    '',
+    '### 原始记录',
+    '',
+    '今天开会聊了很多，先记下来：机制一定留在内核，策略放插件。',
+  ].join('\n')
+
+  const parsed = parseNoteMarkdown(richNote, 'inbox/2026-04/20260412-1030-arch.md')
+  assert.equal(parsed.title, '架构评审: Helmx "微内核" 边界')
+  assert.deepEqual(parsed.tags, ['架构', '笔记:速记', 'Helmx'])
+  assert.equal(parsed.capturedAt, '2026-04-12T10:30:00+08:00')
+  assert.ok(parsed.body.includes('核心结论：保持机制与策略分离。'))
+  assert.equal(parsed.body.includes('### 原始记录'), false)
+  assert.equal(parsed.rawRecord, '今天开会聊了很多，先记下来：机制一定留在内核，策略放插件。')
+  assert.ok(parsed.excerpt.length > 0)
+
+  // Multi-line YAML tags + unquoted colon title + single quotes
+  const multiLineNote = [
+    '---',
+    'title: API: 认证与会话设计',
+    'tags:',
+    '  - 后端',
+    "  - 'OAuth:PKCE'",
+    '  - "中文标签"',
+    '  - 后端',
+    '---',
+    '',
+    '# 忽略 H1，优先 frontmatter 标题',
+    '',
+    '正文第一段。',
+  ].join('\n')
+  const parsedMulti = parseNoteMarkdown(multiLineNote, 'topics/auth.md')
+  assert.equal(parsedMulti.title, 'API: 认证与会话设计')
+  assert.deepEqual(parsedMulti.tags, ['后端', 'OAuth:PKCE', '中文标签'])
+  assert.equal(parsedMulti.rawRecord, undefined)
+
+  // Unterminated frontmatter never throws; falls back to H1 then filename
+  const brokenFm = '---\ntitle: "unclosed\n\n# 真实标题\n\n内容'
+  const parsedBroken = parseNoteMarkdown(brokenFm, 'topics/fallback-name.md')
+  assert.equal(parsedBroken.title, '真实标题')
+
+  const plainFile = '只有一句短笔记，没有标题。'
+  const parsedPlain = parseNoteMarkdown(plainFile, 'inbox/2026-04/20260412-short-note.md')
+  assert.equal(parsedPlain.title, '20260412-short-note')
+  assert.equal(parsedPlain.body, '只有一句短笔记，没有标题。')
+})
+
+test('normalizeNoteRelPath & default assets: validates paths, starter labels <= 24 code points, and SYSTEM.md summary <= 100 code points', TIMEOUT, () => {
+  assert.equal(normalizeNoteRelPath('inbox/2026-04/note.md'), 'inbox/2026-04/note.md')
+  assert.equal(normalizeNoteRelPath('topics/Architecture.MD'), 'topics/Architecture.MD')
+
+  for (const bad of [
+    '',
+    '   ',
+    '/etc/passwd.md',
+    '../escape.md',
+    'inbox/../../escape.md',
+    'inbox\\win.md',
+    'C:drive/note.md',
+    '.git/config.md',
+    '.obsidian/workspace.md',
+    'topics/.hidden.md',
+    'topics/sub//dup.md',
+    'topics/plain.txt',
+    'inbox/null\0byte.md',
+  ]) {
+    assert.throws(
+      () => normalizeNoteRelPath(bad),
+      (err: unknown) => err instanceof Error && (err as HelmxError).code === 'validation_error',
+      `expected validation_error for "${bad}"`,
+    )
+  }
+
+  assert.equal(DEFAULT_NOTES_STARTERS.length, 4)
+  for (const starter of DEFAULT_NOTES_STARTERS) {
+    assert.ok(
+      [...starter.label.trim()].length <= PROFILE_STARTER_LABEL_MAX_LENGTH,
+      `starter label "${starter.label}" must be <= ${PROFILE_STARTER_LABEL_MAX_LENGTH} code points`,
+    )
+    assert.match(starter.prompt, /\{\{[^}]+\}\}/, `starter "${starter.label}" should contain template slots`)
+  }
+
+  const summary = extractSystemSummary(DEFAULT_NOTES_SYSTEM_MD)
+  assert.ok(summary !== undefined && summary.length > 0)
+  assert.ok(
+    [...summary].length <= PROFILE_SUMMARY_MAX_CODEPOINTS,
+    `SYSTEM.md summary should be <= ${PROFILE_SUMMARY_MAX_CODEPOINTS} code points`,
+  )
+  assert.equal(summary.endsWith('…'), false, 'SYSTEM.md first paragraph should fit without truncation')
+})
+
+test('bootstrap & lifecycle: isolates default Vault in dataDir, registers managed profile/skill, preserves user edits across restart, and blocks custom notes preemption', TIMEOUT, async () => {
+  const dataDir = await makeTempDir('helmx-notes-bootstrap-')
+  const expectedVaultDir = path.join(dataDir, 'notes')
+  try {
+    // 1) Fresh startup bootstraps <dataDir>/notes, subdirs, managed profile & managed skill
+    const rt1 = await openMinimalRuntime([createNotesPlugin()], { dataDir })
+    try {
+      const profile = await rt1.kernel.profiles.get(NOTES_PROFILE_ID)
+      assert.ok(profile !== undefined, 'notes profile should be bootstrapped')
+      assert.equal(profile.id, NOTES_PROFILE_ID)
+      assert.equal(profile.name, 'Notes')
+      assert.equal(profile.nodeId, 'local')
+      assert.equal(profile.restrictToCwd, true)
+      assert.equal(profile.managedByPlugin, NOTES_PLUGIN_ID)
+      assert.ok(profile.cwd !== undefined && sameRealPath(profile.cwd, expectedVaultDir))
+      assert.equal(profile.starters?.length, 4)
+
+      for (const sub of NOTES_VAULT_SUBDIRS) {
+        assert.equal(existsSync(path.join(expectedVaultDir, sub)), true, `expected ${sub}/ subdir`)
+      }
+
+      const skills = await rt1.kernel.skills.list()
+      const notesSkill = skills.find((s) => s.id === NOTES_SKILL_ID)
+      assert.ok(notesSkill !== undefined, 'managed skill notes should be bootstrapped')
+      assert.equal(notesSkill.managedByPlugin, NOTES_PLUGIN_ID)
+      const skillMd = await rt1.kernel.skills.readFile(NOTES_SKILL_ID, 'SKILL.md')
+      assert.equal(parseSkillFrontmatter(skillMd).managedByPlugin, NOTES_PLUGIN_ID)
+      assert.ok(skillMd.includes('### 原始记录'))
+      assert.ok(skillMd.includes('register_artifact'))
+
+      // User customizes managed notes profile (model, cwd, starters, SYSTEM.md)
+      const customVaultDir = path.join(dataDir, 'my-custom-vault')
+      await mkdir(customVaultDir, { recursive: true })
+      await rt1.kernel.profiles.save({
+        ...profile,
+        model: 'faux/faux-1',
+        cwd: customVaultDir,
+        starters: [{ label: '自定义', prompt: '记录：{{内容}}' }],
+        system: '用户自定义的笔记系统提示词。',
+      })
+    } finally {
+      await rt1.close()
+    }
+
+    // 2) Restart MUST NOT overwrite user's customized managed notes profile
+    const rt2 = await openMinimalRuntime([createNotesPlugin()], { dataDir })
+    try {
+      const profileAfterRestart = await rt2.kernel.profiles.get(NOTES_PROFILE_ID)
+      assert.ok(profileAfterRestart !== undefined)
+      assert.equal(profileAfterRestart.managedByPlugin, NOTES_PLUGIN_ID)
+      assert.equal(profileAfterRestart.model, 'faux/faux-1')
+      assert.ok(
+        profileAfterRestart.cwd !== undefined &&
+          sameRealPath(profileAfterRestart.cwd, path.join(dataDir, 'my-custom-vault')),
+      )
+      assert.deepEqual(profileAfterRestart.starters, [{ label: '自定义', prompt: '记录：{{内容}}' }])
+      const systemAfterRestart = await rt2.kernel.profiles.getSystem(NOTES_PROFILE_ID)
+      assert.equal(systemAfterRestart, '用户自定义的笔记系统提示词。')
+    } finally {
+      await rt2.close()
+    }
+  } finally {
+    await cleanupDir(dataDir)
+  }
+
+  // 3) Anti-preemption: pre-existing user-created `notes` profile must NEVER be overwritten
+  const customDataDir = await makeTempDir('helmx-notes-custom-profile-')
+  try {
+    const customCwd = path.join(customDataDir, 'existing-user-notes')
+    await mkdir(customCwd, { recursive: true })
+    const preRt = await openMinimalRuntime([], { dataDir: customDataDir })
+    try {
+      await preRt.kernel.profiles.save({
+        id: NOTES_PROFILE_ID,
+        name: 'My Own Notes',
+        nodeId: 'local',
+        cwd: customCwd,
+        system: '我的私有角色提示词，绝不可覆盖。',
+      })
+    } finally {
+      await preRt.close()
+    }
+
+    const notifications: Array<{ level?: string; title?: string; body?: string }> = []
+    let unsubEvents: (() => void) | undefined
+    const rtWithPlugin = await openMinimalRuntime([createNotesPlugin()], {
+      dataDir: customDataDir,
+      beforeStart(kernel) {
+        unsubEvents = kernel.events.subscribe((frame) => {
+          if (frame.event.type === 'notification') {
+            const ev = frame.event as { level?: string; title?: string; body?: string }
+            notifications.push(ev)
+          }
+        })
+      },
+    })
+    try {
+      const preserved = await rtWithPlugin.kernel.profiles.get(NOTES_PROFILE_ID)
+      assert.ok(preserved !== undefined)
+      assert.equal(preserved.name, 'My Own Notes')
+      assert.equal(preserved.managedByPlugin, undefined, 'must not hijack managedByPlugin')
+      assert.ok(preserved.cwd !== undefined && sameRealPath(preserved.cwd, customCwd))
+      assert.equal(await rtWithPlugin.kernel.profiles.getSystem(NOTES_PROFILE_ID), '我的私有角色提示词，绝不可覆盖。')
+      assert.ok(
+        notifications.some((n) => n.level === 'warning' && (n.body ?? '').includes(NOTES_PROFILE_ID)),
+        'should emit warning notification when custom notes profile already exists',
+      )
+    } finally {
+      unsubEvents?.()
+      await rtWithPlugin.close()
+    }
+  } finally {
+    await cleanupDir(customDataDir)
+  }
+})
+
+test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remote-node honesty', TIMEOUT, async () => {
+  const outsideDir = await makeTempDir('helmx-notes-outside-')
+  const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-vault-' })
+  try {
+    const vaultDir = path.join(rt.dataDir, 'notes')
+    const secretValue = 'sk-notes-super-secret-token-987654'
+    rt.kernel.stash.addRedaction(secretValue)
+
+    // Write visible captures, docs, hidden files, and an escaping symlink
+    await mkdir(path.join(vaultDir, 'inbox', '2026-04'), { recursive: true })
+    await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
+    await mkdir(path.join(vaultDir, '.obsidian'), { recursive: true })
+    await writeFile(path.join(vaultDir, '.obsidian', 'secret.md'), '# Hidden\n', 'utf-8')
+    await writeFile(path.join(outsideDir, 'outside.md'), '# Outside Secret\n', 'utf-8')
+    await symlink(path.join(outsideDir, 'outside.md'), path.join(vaultDir, 'topics', 'escape.md'))
+
+    await writeFile(
+      path.join(vaultDir, 'inbox', '2026-04', '20260410-0900-older.md'),
+      '---\ntitle: "旧速记"\ntags: ["想法"]\ncaptured_at: "2026-04-10T09:00:00Z"\n---\n\n早期灵感。\n',
+      'utf-8',
+    )
+    await writeFile(
+      path.join(vaultDir, 'inbox', '2026-04', '20260412-1100-newer.md'),
+      '---\ntitle: "新速记: 重要"\ntags: ["想法", "产品"]\ncaptured_at: "2026-04-12T11:00:00Z"\n---\n\n核心想法。\n\n---\n\n### 原始记录\n\n口述原始记录。\n',
+      'utf-8',
+    )
+    await writeFile(
+      path.join(vaultDir, 'topics', 'design.md'),
+      '---\ntitle: "设计原则"\ntags: ["产品"]\n---\n\n# 设计原则\n\n保持极简。\n',
+      'utf-8',
+    )
+
+    // All 4 actions are visibility='ui' (zero model tools exposed)
+    const manifests = rt.kernel.plugins.listActions().filter((a) => a.pluginId === NOTES_PLUGIN_ID)
+    assert.deepEqual(manifests.map((m) => m.id).sort(), ['delete', 'index', 'read', 'save'])
+    assert.ok(manifests.every((m) => m.visibility === 'ui'))
+    assert.equal(rt.kernel.plugins.getManifest(NOTES_PLUGIN_ID).tools.length, 0)
+
+    // 1) index: newest capture first, hidden & escaping symlinks excluded, tree excludes inbox/
+    const idx = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})) as NotesIndexResult
+    assert.ok(sameRealPath(idx.vaultDir, vaultDir))
+    assert.deepEqual(
+      idx.captures.map((c) => c.path),
+      ['inbox/2026-04/20260412-1100-newer.md', 'inbox/2026-04/20260410-0900-older.md'],
+    )
+    assert.equal(
+      idx.recent.some((n) => n.path.includes('.obsidian') || n.path.includes('escape.md')),
+      false,
+      'index must never expose hidden files or symlinks escaping Vault',
+    )
+    assert.equal(idx.tree.length, 1)
+    assert.equal(idx.tree[0]!.name, 'topics')
+    assert.equal(idx.tree[0]!.children?.length, 1)
+    assert.equal(idx.tree[0]!.children?.[0]?.path, 'topics/design.md')
+    assert.deepEqual(idx.tags, [
+      { tag: '产品', count: 2 },
+      { tag: '想法', count: 2 },
+    ])
+
+    // 2) read: parses body, rawRecord, tags, sha256; rejects traversal, hidden & escaping symlink
+    const readRes = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'inbox/2026-04/20260412-1100-newer.md',
+    })) as NoteReadResult
+    assert.equal(readRes.title, '新速记: 重要')
+    assert.equal(readRes.body, '核心想法。')
+    assert.equal(readRes.rawRecord, '口述原始记录。')
+    assert.ok(readRes.sha256.length === 64)
+
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: '../escape.md' }),
+      'validation_error',
+      400,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: '.obsidian/secret.md' }),
+      'validation_error',
+      400,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: 'topics/escape.md' }),
+      'notes_path_escape',
+      403,
+    )
+
+    // 3) save: CAS conflict rejected, valid save persists redacted text and increments meta.rev
+    const revBeforeSave =
+      (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc)?.rev ?? 0
+    await assertRejectsCode(
+      () =>
+        rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+          path: 'inbox/2026-04/20260412-1100-newer.md',
+          content: 'stale overwrite',
+          expectedSha256: '0'.repeat(64),
+        }),
+      'conflict',
+      409,
+    )
+
+    const saved = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      path: 'inbox/2026-04/20260412-1100-newer.md',
+      content: `---\ntitle: "新速记: 已修订"\ntags: ["产品"]\n---\n\n含机密 ${secretValue}\n`,
+      expectedSha256: readRes.sha256,
+    })) as NoteSaveResult
+    assert.notEqual(saved.sha256, readRes.sha256)
+    const onDisk = await readFile(path.join(vaultDir, 'inbox', '2026-04', '20260412-1100-newer.md'), 'utf-8')
+    assert.equal(onDisk.includes(secretValue), false, 'saved note must redact registered secrets')
+    const revAfterSave =
+      (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc)?.rev ?? 0
+    assert.equal(revAfterSave, revBeforeSave + 1)
+
+    await assertRejectsCode(
+      () =>
+        rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+          path: 'topics/escape.md',
+          content: 'should never overwrite outside file',
+        }),
+      'notes_path_escape',
+      403,
+    )
+
+    // 4) delete: rejects symlink escape, deletes real note and increments meta.rev
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete', { path: 'topics/escape.md' }),
+      'notes_path_escape',
+      403,
+    )
+    const deleted = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete', {
+      path: 'inbox/2026-04/20260410-0900-older.md',
+    })) as NoteDeleteResult
+    assert.deepEqual(deleted, { path: 'inbox/2026-04/20260410-0900-older.md', deleted: true })
+    assert.equal(existsSync(path.join(vaultDir, 'inbox', '2026-04', '20260410-0900-older.md')), false)
+    const revAfterDelete =
+      (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc)?.rev ?? 0
+    assert.equal(revAfterDelete, revAfterSave + 1)
+
+    // 5) Config vaultDir fallback when notes profile has no cwd
+    const configVaultDir = path.join(rt.dataDir, 'configured-vault')
+    await mkdir(path.join(configVaultDir, 'topics'), { recursive: true })
+    await writeFile(path.join(configVaultDir, 'topics', 'cfg.md'), '# Configured Vault\n', 'utf-8')
+    const baseProfile = (await rt.kernel.profiles.get(NOTES_PROFILE_ID))!
+    const { cwd: _omittedCwd, ...profileWithoutCwd } = baseProfile
+    await rt.kernel.profiles.save(profileWithoutCwd)
+    await rt.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: configVaultDir })
+    const cfgIndex = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})) as NotesIndexResult
+    assert.ok(sameRealPath(cfgIndex.vaultDir, configVaultDir))
+    assert.ok(cfgIndex.recent.some((n) => n.path === 'topics/cfg.md'))
+
+    // 6) Remote node honesty: profile bound to non-local node MUST fail explicitly (never silently read local)
+    const profile = (await rt.kernel.profiles.get(NOTES_PROFILE_ID))!
+    await rt.kernel.profiles.save({ ...profile, nodeId: 'remote-gpu-1', cwd: '/srv/remote-notes' })
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {}),
+      'notes_remote_node_unsupported',
+      501,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: 'topics/design.md' }),
+      'notes_remote_node_unsupported',
+      501,
+    )
+  } finally {
+    await rt.close()
+    await cleanupDir(outsideDir)
+  }
+})
+
+test('onTurnSettled & two-phase disable guard: bumps meta.rev only for notes turns, blocks working disable (liveTasks), and gates idle conversations via inUse', TIMEOUT, async () => {
+  const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-guards-' })
+  try {
+    const readRev = (): number =>
+      (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc | undefined)?.rev ?? 0
+
+    // 1) Non-notes conversation turn settled does NOT increment meta.rev
+    const assistantConv = await rt.kernel.conversations.createConversation({ profileId: 'assistant', title: 'chat' })
+    rt.faux.setResponses([fauxAssistantMessage('hello from assistant')])
+    const rev0 = readRev()
+    await rt.kernel.conversations.submitInput(assistantConv.id, 'hi')
+    await rt.kernel.conversations.waitForIdle(assistantConv.id)
+    assert.equal(readRev(), rev0, 'assistant turn must not bump notes meta.rev')
+
+    // 2) Notes conversation turn settled DOES increment meta.rev
+    const notesConv = await rt.kernel.conversations.createConversation({ profileId: NOTES_PROFILE_ID, title: 'quick capture' })
+    rt.faux.setResponses([fauxAssistantMessage('saved note')])
+    await rt.kernel.conversations.submitInput(notesConv.id, '记一下测试')
+    await rt.kernel.conversations.waitForIdle(notesConv.id)
+    await waitFor(() => readRev() === rev0 + 1, { message: 'notes turn settled bumps meta.rev' })
+
+    // 3) While a notes conversation is actively working, disable is HARD-BLOCKED even with force: true
+    const gate = deferred<void>()
+    let started = false
+    rt.faux.setResponses([
+      async () => {
+        started = true
+        await gate.promise
+        return fauxAssistantMessage('done after gate')
+      },
+    ])
+    await rt.kernel.conversations.submitInput(notesConv.id, '正在整理速记')
+    await waitFor(() => started, { message: 'notes turn entered working state' })
+
+    try {
+      const liveErr = (await assertRejectsCode(
+        () => rt.kernel.plugins.disable(NOTES_PLUGIN_ID, { force: true }),
+        'plugin_has_live_tasks',
+        409,
+      )) as HelmxError
+      assert.ok(
+        JSON.stringify(liveErr.details ?? {}).includes(`notes:conversation:${notesConv.id}`),
+        'liveTasks error details should include notes:conversation:<id>',
+      )
+    } finally {
+      gate.resolve()
+    }
+    await rt.kernel.conversations.waitForIdle(notesConv.id)
+
+    // 4) Once idle, existing notes conversation triggers inUse (409 plugin_in_use), overridable via force: true
+    const inUseErr = (await assertRejectsCode(
+      () => rt.kernel.plugins.disable(NOTES_PLUGIN_ID),
+      'plugin_in_use',
+      409,
+    )) as HelmxError
+    const usages = (inUseErr.details as { usages?: Array<{ kind?: string; id?: string }> } | undefined)?.usages ?? []
+    assert.ok(
+      usages.some((u) => u.kind === 'profile_conversations' && u.id === NOTES_PROFILE_ID),
+      'inUse usages must declare kind="profile_conversations"',
+    )
+    await rt.kernel.plugins.disable(NOTES_PLUGIN_ID, { force: true })
+
+    // 5) After disable, UI contributions vanish and managed skill is no longer available to load
+    assert.equal(
+      rt.kernel.plugins.listUi().some((u) => u.pluginId === NOTES_PLUGIN_ID),
+      false,
+      'UI contributions must disappear immediately on disable',
+    )
+    const notesProfile = await rt.kernel.profiles.get(NOTES_PROFILE_ID)
+    assert.ok(notesProfile !== undefined)
+    const activePlugins = new Set(rt.kernel.plugins.list().filter((p) => p.enabled).map((p) => p.id))
+    assert.equal(activePlugins.has(NOTES_PLUGIN_ID), false)
+    const skillsAfterDisable = await rt.kernel.skills.list()
+    const notesSkillMeta = skillsAfterDisable.find((s) => s.id === NOTES_SKILL_ID)
+    assert.ok(
+      notesSkillMeta === undefined || notesSkillMeta.managedByPlugin === NOTES_PLUGIN_ID,
+      'notes skill remains tagged with disabled builtin:notes owner so host availability filter hides it',
+    )
+  } finally {
+    await rt.close()
+  }
+})

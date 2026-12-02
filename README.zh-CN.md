@@ -70,12 +70,13 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 - **智能体角色（Profile）**：为常用工作区固化系统提示词（`SYSTEM.md`）、默认节点与目录、绑定模型/档位、可用技能白名单、引导词和工作目录护栏。
 - **跨节点技能发现与 `@` 点名**：自动聚合 Hub（`~/.helmx/skills`）、机器共享目录（`~/.agents/skills`）与节点工作区（`<cwd>/.helmx/skills`）技能，配合 `builtin:mentions` 支持跨角色 `@` 协作。
 - **每角色独立记忆与 Dream 整理**：按 Profile 维护 `MEMORY.md`，既可显式通过 `update_memory` 记住或遗忘，也由每日低峰期的 **Dream** 任务自动脱敏提炼与收敛。
+- **内置笔记与速记库**：通过受管 `notes` 助手随手记下想法并跨仓库 `@notes` 召回，在「笔记库」页面按速记流或目录树浏览与轻量编辑 Markdown，并支持 `⌘K` / `Ctrl+K` 全库秒搜。[笔记与速记手册](docs/plugins/notes.md)
 
 [角色、技能与长期记忆](docs/guides/profiles-skills-memory.md)
 
 ## 交互卡片、全栈微应用、触发器与聊天渠道
 
-- **对话卡片与全栈微应用**：助手可在回复中输出 ` ```ui ` 安全声明式交互卡片（21 种原语）与 `Mermaid` 图表；结合自包含的 `plugin-dev` 技能，可开发带后端路由、工作台或独立页面的全栈微应用，并在「扩展插件中心」统一管理 16 个模块化内置插件与外部插件包。
+- **对话卡片与全栈微应用**：助手可在回复中输出 ` ```ui ` 安全声明式交互卡片（21 种原语）与 `Mermaid` 图表；结合自包含的 `plugin-dev` 技能，可开发带后端路由、工作台或独立页面的全栈微应用，并在「扩展插件中心」统一管理 17 个模块化内置插件与外部插件包。
 - **定时任务与 Webhook**：支持按 Cron 计划或防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`）在隔离或专属自动化会话中触发执行。
 - **外部聊天渠道（`ctx.humanChannel`）**：可将微信、飞书、Telegram、Discord 等插件接入为「人类交互渠道」，消息以人类身份进入会话并标出来源，直接在聊天软件里使用 `/new`、`/clear`、`/compact`、`/retry`、`/stop`、`/fork` 与问答回复。
 

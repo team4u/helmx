@@ -5,7 +5,7 @@
 > - **解决的问题**：厘清微内核机制、内置插件策略与组合根之间的代码边界，明确包依赖方向、生命周期与系统诚实性红线，防止编排逻辑或业务耦合回流内核。
 > - **核心速览**：
 >   - **机制与策略分离**：`@helmx/kernel` 只承担 Pi Durable 会话引擎、EnvFabric 执行环境、PluginHost 扩展宿主与核心安全闭环；工作流、worktree、看板、记忆、规划守卫等全在插件层。
->   - **严格单向依赖**：`@helmx/hub` 作为唯一组合根连接 `@helmx/kernel` 与 16 个内置插件；内核零依赖插件，前端共享层 `@helmx/plugin-client` 零反向依赖 `@helmx/web`。
+>   - **严格单向依赖**：`@helmx/hub` 作为唯一组合根连接 `@helmx/kernel` 与 17 个内置插件；内核零依赖插件，前端共享层 `@helmx/plugin-client` 零反向依赖 `@helmx/web`。
 >   - **单点声明多端映射**：业务能力通过 `ctx.action` 统一映射到 HTTP、CLI、`run_action` 工具、Workflow 与 Web 五端，停用插件即消除其全部界面与提示词入口。
 
 ---
@@ -59,7 +59,7 @@ flowchart LR
   Protocol["@helmx/protocol (通用契约与 Schema)"]
   EnvIO["@helmx/env-io (跨节点环境原语)"]
   Kernel["@helmx/kernel (微内核运行时)"]
-  Plugins["@helmx/plugins (16 个内置插件与契约)"]
+  Plugins["@helmx/plugins (17 个内置插件与契约)"]
   UI["@helmx/ui (Quiet Surface 设计原语)"]
   PluginClient["@helmx/plugin-client (插件前端 SDK)"]
   Hub["@helmx/hub (组合根与自升级协调器)"]
@@ -96,7 +96,7 @@ flowchart LR
 | `@helmx/protocol` | 全仓跨包 DTO、错误码、`UI_SURFACES`、`HOST_SLOT_CATALOG`、`CORE_CLI_COMMAND_PATHS` 与校验器；保持轻量、零运行时重依赖。 |
 | `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取、路径安全校验、命令执行与流压缩原语。 |
 | `@helmx/kernel` | 微内核引擎与 HTTP/WS 服务；**绝不**导入 `@helmx/plugins`、`@helmx/hub` 或 `@helmx/web`。 |
-| `@helmx/plugins` | 16 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 |
+| `@helmx/plugins` | 17 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 |
 | `@helmx/hub` | 唯一组合根；装配内核实例、挂载默认内置插件列表，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |
 | `@helmx/ui` | `tokens.css` 与 Radix UI 封装原语（导出 `Screen`、`ScreenToolbar`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 仅供宿主使用，不向插件导出），实现零业务依赖。 |
 | `@helmx/plugin-client` | 插件前端入口 `client.tsx` 的唯一运行时 SDK（导出 `usePluginContext`、`usePluginDoc`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）；**禁止**反向依赖 `@helmx/web`。 |
@@ -107,12 +107,12 @@ flowchart LR
 
 ## 4. 组合根 `createHelmx()` 与内置插件生态
 
-组合根 [app.ts](../../packages/hub/src/app.ts) 在启动阶段装配内核与 16 个内置插件，所有内置插件在架构上均属于**可停用**的可选策略模块：
+组合根 [app.ts](../../packages/hub/src/app.ts) 在启动阶段装配内核与 17 个内置插件，所有内置插件在架构上均属于**可停用**的可选策略模块：
 
 | 类别 | 内置插件 ID |
 | :--- | :--- |
 | **协作与编排** | `mentions`、`workflow`、`worktree`、`changes`、`swarm` |
-| **辅助与认知** | `memory`、`plan`、`steps`、`title`、`token-speed`、`tiers` |
+| **辅助与认知** | `memory`、`notes`、`plan`、`steps`、`title`、`token-speed`、`tiers` |
 | **展示与连接** | `json-render`、`mermaid`、`triggers`、`magpie`、`port-forward` |
 
 ### 启动阶段与停用保障

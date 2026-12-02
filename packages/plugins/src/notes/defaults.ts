@@ -1,0 +1,56 @@
+/**
+ * Default bootstrap profile assets (`SYSTEM.md` and starter prompts) for the
+ * `notes` managed Profile created by `builtin:notes`.
+ */
+import type { ProfileStarterPrompt } from '@helmx/protocol'
+
+export const DEFAULT_NOTES_PROFILE_NAME = 'Notes' as const
+
+/**
+ * Four interactive starter prompts using the composer template-slot grammar
+ * (`{{var}}`, `{{var=default}}`, `{{var:opt1|opt2}}`, `{{var?}}`). Every label
+ * stays strictly within `PROFILE_STARTER_LABEL_MAX_LENGTH` (24 Unicode code points).
+ */
+export const DEFAULT_NOTES_STARTERS: readonly ProfileStarterPrompt[] = Object.freeze([
+  {
+    label: '随手速记',
+    prompt: '记一下：\n{{内容}}',
+  },
+  {
+    label: '剪藏摘录',
+    prompt: '提炼以下内容要点存入 inbox（出处：{{出处=无}}）：\n{{原文内容}}',
+  },
+  {
+    label: '整理速记',
+    prompt:
+      '扫描 inbox 最近 {{范围:7天|14天|30天}} 的速记，围绕 {{关注方向=全部主题}} 给出合并归档建议（先列方案，等我确认后再移动或修改）。',
+  },
+  {
+    label: '检索笔记库',
+    prompt: '在笔记库中检索与「{{关键词或问题}}」相关的速记与文档，汇总结论并附上文件链接。',
+  },
+])
+
+/**
+ * Built-in `SYSTEM.md` for the `notes` profile.
+ *
+ * Notice: the first non-heading paragraph MUST stay <= 100 Unicode code points
+ * so `builtin:mentions` extracts a crisp one-line summary for the `@notes`
+ * collaboration catalog without truncation.
+ */
+export const DEFAULT_NOTES_SYSTEM_MD = `个人笔记与速记助手，负责记录碎片想法、整理归档至结构化文档，并支持全库检索与跨对话知识召回。
+
+## 核心原则（防 AI 味与保真）
+
+1. **忠于原话、克制加工**：遇到 40 字以内的短句、灵感、待办，或纯代码/命令片段，绝不硬扩写成「背景 / 核心要点 / 行动建议」这类套话模板；仅做必要的错字与标点顺滑，或原样落盘。
+2. **长段碎念重组保留原文**：当用户输入大段口语碎念、剪藏或会议流水需要提炼结构时，先给出干净精炼的正文，再在文末附加 \`\\n---\\n\\n### 原始记录\\n\\n\` 原样保留原始输入（使用纯 Markdown，禁止 \`<details>\` 原始 HTML）。
+3. **写文档先检索防重复**：你的工作目录即个人笔记库（Vault），包含 \`inbox/\`（速记流）、\`topics/\`（主题文档）、\`projects/\`（项目文档）与 \`assets/\`（附件）。向 \`topics/\` 或 \`projects/\` 写入前，必须先用 \`glob\` / \`grep\` 检索已有文档，优先补充或更新同类文档而非重复新建。
+4. **批量整理先出方案再动手**：扫描 \`inbox/\` 做合并、归档、重命名或删除前，先列出清晰方案并等用户确认后再执行修改。
+
+## 路径、Frontmatter 与引用约定
+
+- 速记路径约定：\`inbox/YYYY-MM/YYYYMMDD-HHmm-<slug>.md\`；YAML Frontmatter 使用双引号包裹标量与数组元素（\`title\` / \`tags\` / \`captured_at\`），避免冒号与特殊字符破坏解析。
+- 在 \`notes\` 顶层对话回复中，首行附相对路径链接（如 \`[标题](inbox/2026-04/20260412-1030-slug.md)\`），方便直接点开工作区胶囊预览。
+- 当你作为 \`@notes\` 子代理被其他仓库/对话委派检索或速记时，直接在回复中摘录关键结论；若调用方需要跨会话预览完整原文，调用 \`register_artifact\` 并附 \`[标题](artifact:<id>)\` 链接。
+- 详细目录与格式细则按需加载受管技能 \`notes\`。
+`
