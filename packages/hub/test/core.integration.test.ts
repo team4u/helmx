@@ -1014,7 +1014,12 @@ test('HTTP 与 CLI 真实鉴权往返闭环：setup/login、cli-token、真实�
     assert.equal((await call('GET', '/api/conversations/1')).status, 404)
 
     const wfScript = (name: string) => `export const meta = { name: "${name}", description: "t" }\nreturn 42`
-    assert.notEqual((await run(['workflows', 'run', '--script', wfScript('no-target'), '--wait', '--json'])).code, 0)
+    const standaloneRes = await run(['workflows', 'run', '--script', wfScript('standalone-default'), '--wait', '--json'])
+    assert.equal(standaloneRes.code, 0, standaloneRes.err)
+    const standaloneRun = (JSON.parse(standaloneRes.out) as { run: { conversationId?: number; result?: unknown } }).run
+    assert.equal(standaloneRun.conversationId, undefined)
+    assert.equal(standaloneRun.result, 42)
+    assert.notEqual((await run(['workflows', 'run', '--script', wfScript('deleted-conv'), '--conversation-id', '1', '--wait', '--json'])).code, 0)
     assert.equal(JSON.parse((await run(['workflows', 'run', '--script', wfScript('cur'), '--wait', '--current', '--json'], { HELMX_CONVERSATION_ID: String(convId) })).out).run.conversationId, convId)
     assert.equal(JSON.parse((await run(['workflows', 'run', '--script', wfScript('exp'), '--wait', '--conversation-id', String(convId), '--json'])).out).run.conversationId, convId)
 
