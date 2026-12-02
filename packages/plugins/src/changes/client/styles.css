@@ -403,34 +403,43 @@
   display: none;
 }
 
-/* Workbench Changes panel */
-.chg-wb-panel {
+/* Workbench Changes adaptive stage (.chg-wb-stage inside .workbench-plugin-body.is-full-bleed) */
+.chg-wb-stage {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 2px;
+  flex: 1 1 0%;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chg-wb-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+  flex-shrink: 0;
   min-width: 0;
 }
 
-.chg-wb-bar {
+.chg-wb-toolbar-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
-.chg-wb-bar-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.chg-wb-controls-row {
+.chg-wb-toolbar-controls {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -441,97 +450,6 @@
   gap: 6px;
   font-size: 11.5px;
   min-width: 0;
-}
-
-.chg-wb-files {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.chg-wb-file-item {
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-xs);
-  min-width: 0;
-}
-
-.chg-wb-file-item.is-expanded {
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-}
-
-.chg-wb-file-item.is-expanded > .chg-file-row {
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border);
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
-}
-
-.chg-wb-chevron {
-  color: var(--fg-muted);
-  flex-shrink: 0;
-}
-
-.chg-wb-diff-drawer {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.chg-wb-diff-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
-  min-width: 0;
-}
-
-.chg-wb-diff-path {
-  font-size: 11px;
-  color: var(--fg-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.chg-wb-diff-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.chg-wb-diff-state {
-  padding: 10px 8px;
-}
-
-.chg-wb-diff-drawer .chg-diff-surface {
-  border: none;
-  border-radius: 0;
-}
-
-.chg-wb-diff-drawer .chg-diff-row {
-  grid-template-columns: 2.8em minmax(0, 1fr);
-}
-
-.chg-wb-diff-drawer .chg-diff-num-old,
-.chg-wb-diff-drawer .chg-diff-num-new {
-  display: none;
-}
-
-.chg-wb-diff-drawer .chg-diff-num-single {
-  display: block;
-  position: sticky;
-  left: 0;
-  z-index: 1;
-  padding: 0 5px 0 3px;
 }
 
 /* Sibling slots (Workflow & Swarm) */
@@ -577,22 +495,55 @@
   .screen-toolbar-bar:has(.chg-toolbar-narrow-diff) {
     display: none;
   }
+  .chg-wb-stage.chg-is-narrow-diff > .chg-wb-toolbar {
+    display: none;
+  }
+  .chg-wb-stage > .helmx-master-detail.chg-split-stage {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .chg-wb-stage .helmx-master-detail-master,
+  .chg-wb-stage .helmx-master-detail-detail {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .chg-wb-stage .chg-files-list {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .chg-wb-stage .chg-main-diff,
+  .chg-wb-stage .chg-viewer {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .chg-wb-stage .chg-viewer-body {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0;
+  }
   .chg-target-select-wrap,
   .chg-commit-select-wrap {
     min-width: 0;
     max-width: none;
     flex: 1 1 180px;
   }
-  .chg-files-list {
+  .chg-screen .chg-files-list {
     overflow: visible;
   }
   .chg-file-row {
     min-height: 40px;
     padding: 7px 10px;
   }
-  .chg-main-diff,
-  .chg-viewer,
-  .chg-viewer-body {
+  .chg-screen .chg-main-diff,
+  .chg-screen .chg-viewer,
+  .chg-screen .chg-viewer-body {
     flex: 1 0 auto;
     height: auto;
     overflow: visible;

@@ -729,7 +729,7 @@ describe('changes-client-interactions', { timeout: 60_000 }, () => {
     }
   })
 
-  test('ChangesWorkbenchPanel & SwarmWorktreeActionsSlot：原地手风琴 Diff、本会话收敛、关抽屉再分屏与工作台切签', TIMEOUT, async () => {
+  test('ChangesWorkbenchPanel & SwarmWorktreeActionsSlot：统一 MasterDetail 自适应舞台、本会话收敛、无嵌套分屏与工作台切签', TIMEOUT, async () => {
     const conv = makeConv(1)
 
     // 1. Clean working tree with NO worktrees: hides target selector, and `Inspect recent commits` switches in place
@@ -767,7 +767,7 @@ describe('changes-client-interactions', { timeout: 60_000 }, () => {
       cleanWb.unmount()
     }
 
-    // 2. Full Workbench flow: inline accordion diff + scoped worktree selector + params.wt + closeWorkbench before openSplitScreen + Swarm slot
+    // 2. Unified adaptive Workbench flow: MasterDetail + DiffViewer + scoped worktree selector + params.wt + Swarm slot (zero expandSplit nesting)
     const h = createChangesHarness({
       conversationId: 1,
       conversations: [conv, makeConv(99, { title: 'Unrelated conv' })],
@@ -793,6 +793,16 @@ describe('changes-client-interactions', { timeout: 60_000 }, () => {
       assert.equal(text.includes('Full view'), false)
       assert.equal(text.includes('Managed worktrees'), false, 'Redundant bottom worktree jump section must be removed')
       assert.ok(wb.container.querySelector('button[aria-label="Ask coordinator to review & merge"]') === null)
+      assert.ok(wb.container.querySelector('button[aria-label="Open in split view"]') === null, 'Host owns right-stage maximize; plugin must omit duplicate expandSplit')
+
+      const wbStage = wb.container.querySelector('.chg-wb-stage')
+      const stageEl = wb.container.querySelector('.chg-split-stage')
+      assert.ok(wbStage !== null && stageEl !== null, 'Workbench must mount unified MasterDetail stage')
+      assert.equal(stageEl.classList.contains('helmx-master-detail'), true)
+      assert.equal(stageEl.getAttribute('data-mobile-pane'), 'master')
+      assert.match(text, /const x = oldVal/)
+      assert.match(text, /const x = newVal/)
+      assert.ok(wb.container.querySelectorAll('.chg-diff-num-single').length > 0)
 
       // Target selector lists ONLY current workspace + conversation 1's active worktrees (never conv 99's worktree)
       const targetTrigger = wb.container.querySelector('button[aria-label="Change target"]') as HTMLButtonElement | null
@@ -808,22 +818,21 @@ describe('changes-client-interactions', { timeout: 60_000 }, () => {
         targetTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       })
 
-      // Clicking workspace file row expands single-file diff inline inside `.chg-wb-diff-drawer` (zero split jump)
-      await act(async () => { buttonByText(wb.container, 'app.ts').click() })
+      // Clicking binary file row updates DiffViewer in place and switches narrow drill-down pane to detail with <- Files
+      await act(async () => { buttonByText(wb.container, 'logo.png').click() })
       await act(async () => { await flushMacrotask(0) })
-      assert.equal(h.logs.splitScreens.length, 0, 'Clicking file row in workbench must expand inline without jumping to split')
-      const drawerEl = wb.container.querySelector('.chg-wb-diff-drawer')
-      assert.ok(drawerEl !== null, 'Inline diff drawer must render under expanded file row')
-      assert.match(drawerEl.textContent ?? '', /const x = oldVal/)
-      assert.match(drawerEl.textContent ?? '', /const x = newVal/)
-      assert.ok(drawerEl.querySelectorAll('.chg-diff-num-single').length > 0)
-
-      // Clicking the same file row collapses it
-      await act(async () => { buttonByText(wb.container, 'app.ts').click() })
+      assert.equal(h.logs.splitScreens.length, 0)
+      assert.match(wb.container.textContent ?? '', /Binary file/)
+      assert.equal(stageEl.getAttribute('data-mobile-pane'), 'detail')
+      assert.equal(wbStage.classList.contains('chg-is-narrow-diff'), true)
+      const backBtn = wb.container.querySelector('.chg-mobile-back') as HTMLButtonElement | null
+      assert.ok(backBtn !== null)
+      await act(async () => { backBtn.click() })
       await act(async () => { await flushMacrotask(0) })
-      assert.ok(wb.container.querySelector('.chg-wb-diff-drawer') === null, 'Clicking expanded row again must collapse it')
+      assert.equal(stageEl.getAttribute('data-mobile-pane'), 'master')
+      assert.equal(wbStage.classList.contains('chg-is-narrow-diff'), false)
 
-      // Passing `params: { wt }` switches workbench cleanly to that worktree and expands worktree file inline
+      // Passing `params: { wt }` switches workbench cleanly to that worktree and shows worktree file diff
       await wb.rerender(
         e('div', null,
           e(components.ChangesWorkbenchPanel, {
@@ -843,21 +852,7 @@ describe('changes-client-interactions', { timeout: 60_000 }, () => {
       assert.match(wb.container.textContent ?? '', /wt-file\.ts/)
       await act(async () => { buttonByText(wb.container, 'wt-file.ts').click() })
       await act(async () => { await flushMacrotask(0) })
-      assert.match(wb.container.querySelector('.chg-wb-diff-drawer')?.textContent ?? '', /export const wt = 1/)
-
-      // Clicking sole `Open in split view` closes workbench first and then opens split inspector with wt & file
-      const splitBtn = wb.container.querySelector('button[aria-label="Open in split view"]') as HTMLButtonElement | null
-      assert.ok(splitBtn !== null)
-      await act(async () => { splitBtn.click() })
-      assert.equal(h.logs.workbenchCloses, 1)
-      assert.deepEqual(
-        h.logs.splitScreens,
-        ['screen:builtin:changes/inspector?wt=local%3A%2Frepo%2F.helmx-worktrees%2Fwt-1&file=wt-file.ts'],
-      )
-      assert.deepEqual(h.logs.events.slice(-2), [
-        'closeWorkbench',
-        'openSplitScreen:screen:builtin:changes/inspector?wt=local%3A%2Frepo%2F.helmx-worktrees%2Fwt-1&file=wt-file.ts',
-      ])
+      assert.match(wb.container.textContent ?? '', /export const wt = 1/)
 
       // Clicking Swarm read-only diff icon button opens Workbench `Changes` tab with `{ wt }` & never submits prompts
       const swarmInspectBtn = wb.container.querySelector('button[aria-label="View changes: helmx/spawn-wt1"]') as HTMLButtonElement | null
@@ -870,7 +865,7 @@ describe('changes-client-interactions', { timeout: 60_000 }, () => {
           params: { wt: SAMPLE_WORKTREE_INSPECT.record.id },
         },
       ])
-      assert.equal(h.logs.splitScreens.length, 1)
+      assert.equal(h.logs.splitScreens.length, 0)
       assert.equal(h.logs.submissions.length, 0)
     } finally {
       wb.unmount()

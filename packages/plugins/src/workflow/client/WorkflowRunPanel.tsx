@@ -37,6 +37,7 @@ import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-type
 import {
   COPY,
   actionFailedNotice,
+  nonResumableReasonLabel,
   replayAcceptedNotice,
   replayMetaText,
   resumeInitiatedNotice,
@@ -171,7 +172,13 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
     notifyError: true,
     formatError: (err, id) =>
       actionFailedNotice(
-        id === 'abort' ? t(COPY.abort) : id === 'run' ? t(COPY.replay) : t(COPY.resume),
+        id === 'abort'
+          ? t(COPY.abort)
+          : id === 'run'
+            ? displayRun.status === 'completed'
+              ? t(COPY.replay)
+              : t(COPY.resume)
+            : t(COPY.resume),
         err instanceof Error ? err.message : String(err),
         locale,
       ),
@@ -260,6 +267,8 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
     }
     if (displayRun.resumedByRunId) {
       items.push({ key: t(COPY.runKvResumedBy), value: <span className="mono">{displayRun.resumedByRunId}</span> })
+    } else if (displayRun.resumable === false && displayRun.nonResumableCode !== undefined) {
+      items.push({ key: t(COPY.runKvResumability), value: nonResumableReasonLabel(displayRun.nonResumableCode, locale) })
     }
     return items
   }, [displayRun, runModels, locale])

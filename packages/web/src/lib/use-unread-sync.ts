@@ -7,18 +7,17 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from './api.js'
 import { isPageActive } from './browser-notification.js'
-import { topDrawerFrame } from './drawer-stack-model.js'
+import { topRightStageFrame } from './right-stage-model.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isArtifactsWatermarkCurrent } from './sync-watermarks.js'
-import type { ActiveModal, DrawerFrame, ResolvedTarget } from './types.js'
+import type { ActiveModal, ResolvedTarget, RightStageFrame } from './types.js'
 
 export interface UseUnreadSyncOptions {
   store: HelmxExternalStore
   authenticated: boolean
   primaryTarget: ResolvedTarget
-  splitTarget: ResolvedTarget | null
-  drawerStack: DrawerFrame[]
+  rightStack: RightStageFrame[]
   activeModal: ActiveModal
 }
 
@@ -34,8 +33,7 @@ export function useUnreadSync({
   store,
   authenticated,
   primaryTarget,
-  splitTarget,
-  drawerStack,
+  rightStack,
   activeModal,
 }: UseUnreadSyncOptions): UseUnreadSyncResult {
   const unreadClearInFlight = useRef(new Set<number>())
@@ -43,12 +41,11 @@ export function useUnreadSync({
 
   const visibleConversationIds = useCallback((): number[] => {
     const ids = new Set<number>()
-    for (const target of [store.getPrimaryTarget(), store.getSplitTarget()]) {
-      if (target?.kind === 'conversation') ids.add(target.conversationId)
-    }
-    const topDrawer = topDrawerFrame(store.getDrawerStack())
-    if (topDrawer?.kind === 'conversation') {
-      ids.add(topDrawer.conversationId)
+    const primary = store.getPrimaryTarget()
+    if (primary.kind === 'conversation') ids.add(primary.conversationId)
+    const topRight = topRightStageFrame(store.getRightStack())
+    if (topRight?.kind === 'conversation') {
+      ids.add(topRight.conversationId)
     }
     const modal = store.getActiveModal()
     if (modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file') {
@@ -149,8 +146,7 @@ export function useUnreadSync({
   }, [
     authenticated,
     primaryTarget,
-    splitTarget,
-    drawerStack,
+    rightStack,
     activeModal,
     store,
     visibleConversationIds,

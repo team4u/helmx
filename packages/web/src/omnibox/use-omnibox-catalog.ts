@@ -101,7 +101,7 @@ export function useOmniboxCatalog({
 }: UseOmniboxCatalogOptions): OmniboxCatalog {
   const conversations = useConversations()
   const { authenticated } = useAuthConnection()
-  const { primaryTarget, splitTarget, focusedPanel } = useLocationTargets()
+  const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
   const { workbenchOpen } = useWorkbenchState()
   const sidebarCollapsed = useSidebarCollapsed()
   const { themePreference, localePreference: storeLocalePref, quietNotifyEnabled } = useThemePreferencesState()
@@ -135,8 +135,8 @@ export function useOmniboxCatalog({
 
   const close = useCallback(() => onClose(), [onClose])
 
-  const activePanel = resolveFocusedPanel(focusedPanel ?? 'primary', splitTarget)
-  const activeTarget = activeTargetForPanel(primaryTarget, splitTarget, activePanel)
+  const activePanel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
+  const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, activePanel, rightOpen)
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
 
   const activeConversation = useMemo(() => {
@@ -191,22 +191,22 @@ export function useOmniboxCatalog({
         plugins,
         sidebarItems: groupedUi.sidebarItems,
         locale,
-        splitTarget,
+        rightOpen,
         setWorkbenchOpen: actions.setWorkbenchOpen,
-        closeSplit: actions.closeSplit,
+        closeRightStage: actions.closeRightStage,
         t,
       }),
     [
       activePanel,
       activeTarget,
-      actions.closeSplit,
+      actions.closeRightStage,
       actions.setWorkbenchOpen,
       conversations,
       groupedUi.sidebarItems,
       locale,
       plugins,
       profiles,
-      splitTarget,
+      rightOpen,
       t,
       workbenchOpen,
     ],
@@ -405,7 +405,7 @@ export function useOmniboxCatalog({
       if (intent.type === 'workbench') {
         skipCloseAutoFocusRef.current = true
         close()
-        actions.openWorkbenchDrawer({
+        actions.openRightWorkbench({
           tab: intent.tab,
           ...(intent.conversationId !== undefined ? { conversationId: intent.conversationId } : {}),
           ...(intent.params !== undefined ? { params: intent.params } : {}),

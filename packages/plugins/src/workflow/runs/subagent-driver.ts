@@ -26,7 +26,7 @@ import {
   writeRedactedStderr,
   type RunCoordinatorCore,
 } from './active-runs.js'
-import { classifyRunFailureCode, inspectRunResumability } from './resumability.js'
+import { applyTerminalResumability, classifyRunFailureCode, inspectRunResumability } from './resumability.js'
 import { childIdsOfHeader, errorMessage, formatResultPreview, newRunId } from './run-repository.js'
 import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModel } from './spawn-bridge.js'
 import type { ActiveRun, PersistedSubagentSpec, RunDetail, SubagentRunHeader } from './types.js'
@@ -534,6 +534,7 @@ export class SubagentRunDriver {
           delete header.error
           delete header.errorCode
           delete header.resumable
+          delete header.nonResumableCode
         } else {
           // Honest status: aborted subagent node is 'aborted' (never mislabeled 'skipped').
           node.status = aborted ? 'aborted' : 'failed'
@@ -551,12 +552,8 @@ export class SubagentRunDriver {
           header.error = redactedMsg
           if (header.status === 'failed') {
             header.errorCode = classifyRunFailureCode(effective.ok ? undefined : effective.error, message, 'subagent_failed')
-            header.resumable = inspectRunResumability(header, run.detail, this.core.resumabilityContext(), {
-              mode: 'failed',
-            }).resumable
           } else {
             delete header.errorCode
-            delete header.resumable
           }
         }
         if (node.conversationId !== undefined) {
@@ -565,6 +562,9 @@ export class SubagentRunDriver {
         }
         header.nodes = [node]
         run.detail.nodes = [node]
+        if (!suspending) {
+          applyTerminalResumability(header, run.detail, this.core.resumabilityContext())
+        }
         return { suspending }
       },
       getNotifyInfo: () => {

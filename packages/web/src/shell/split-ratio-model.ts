@@ -6,6 +6,7 @@ import { readStorageItem, writeStorageItem, type StorageReader, type StorageWrit
 
 export const SPLIT_RATIO_STORAGE_KEY = 'helmx:split-ratio'
 export const DEFAULT_SPLIT_RATIO = 0.5
+export const COMPACT_WORKBENCH_SPLIT_RATIO = 0.58
 export const MIN_SPLIT_RATIO = 0.28
 export const MAX_SPLIT_RATIO = 0.72
 export const SPLIT_RATIO_STEP = 0.05
@@ -23,6 +24,12 @@ export function stepSplitRatio(current: number, delta: number): number {
 }
 
 /** Reads the persisted desktop split ratio safely (SSR / private-mode tolerant). */
+export function hasStoredSplitRatio(storage?: StorageReader | null): boolean {
+  const raw = readStorageItem(SPLIT_RATIO_STORAGE_KEY, storage)
+  if (raw === null || raw.trim() === '') return false
+  return Number.isFinite(Number(raw))
+}
+
 export function loadSplitRatio(storage?: StorageReader | null): number {
   const raw = readStorageItem(SPLIT_RATIO_STORAGE_KEY, storage)
   if (raw === null || raw.trim() === '') return DEFAULT_SPLIT_RATIO

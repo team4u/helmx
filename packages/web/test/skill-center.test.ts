@@ -2186,7 +2186,7 @@ test('SkillDetailDrawer: core:* 与插件受管技能支持双向导航回插件
   }
 })
 
-test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转 core 与普通插件归属仅替换 splitTarget 且 Hash 往返一致', { timeout: 60_000 }, async () => {
+test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转 core 与普通插件归属仅替换 rightTarget 且 Hash 往返一致', { timeout: 60_000 }, async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -2221,7 +2221,7 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
   const store = makeTestStore({
     skills: [coreSkill, pluginSkill],
     primaryTarget: primary,
-    splitTarget: { kind: 'skills', skillId: 'helmx-cli' },
+    rightTarget: { kind: 'skills', skillId: 'helmx-cli' },
   })
   const realOpenTarget = store.actions.openTarget
   ;(store.actions as unknown as { openTarget: typeof realOpenTarget }).openTarget = (target, opts) => {
@@ -2230,7 +2230,7 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
   }
 
   try {
-    // 1. 分屏 SkillCenter 中打开 core:* 技能详情 -> 点击归属按钮仅替换 splitTarget，主屏保持不变
+    // 1. 分屏 SkillCenter 中打开 core:* 技能详情 -> 点击归属按钮仅替换 rightTarget，主屏保持不变
     await act(async () => {
       root.render(
         e(HostStoreProviders, { value: store }, e(SkillCenter, { isSplit: true, inlineDrawer: true })),
@@ -2254,7 +2254,7 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
     })
     const afterCoreOwner = store.getLocationTargetsSlice()
     assert.deepEqual(afterCoreOwner.primaryTarget, primary, '分屏跳转 core owner 不得覆盖主屏')
-    assert.deepEqual(afterCoreOwner.splitTarget, {
+    assert.deepEqual(afterCoreOwner.rightTarget, {
       kind: 'plugins',
       tab: 'core',
       coreOwner: 'core:host',
@@ -2262,19 +2262,18 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
 
     const coreOwnerHash = formatLocationHash({
       primaryTarget: afterCoreOwner.primaryTarget,
-      splitTarget: afterCoreOwner.splitTarget,
-      drawerStack: [],
+      rightStack: store.getRightStack(),
       activeModal: null,
     })
     const parsedCoreOwner = parseLocationHash(coreOwnerHash)
     assert.deepEqual(parsedCoreOwner.primaryTarget, primary)
-    assert.deepEqual(parsedCoreOwner.splitTarget, {
+    assert.deepEqual(parsedCoreOwner.rightStack, [{
       kind: 'plugins',
       tab: 'core',
       coreOwner: 'core:host',
-    })
+    }])
 
-    // 2. 分屏切换到普通插件受管技能 -> 点击归属按钮仅替换 splitTarget，主屏保持不变
+    // 2. 分屏切换到普通插件受管技能 -> 点击归属按钮仅替换 rightTarget，主屏保持不变
     await act(async () => {
       realOpenTarget({ kind: 'skills', skillId: 'workflow-guide' }, { split: true })
     })
@@ -2296,29 +2295,28 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
     })
     const afterPluginOwner = store.getLocationTargetsSlice()
     assert.deepEqual(afterPluginOwner.primaryTarget, primary, '分屏跳转 plugin owner 不得覆盖主屏')
-    assert.deepEqual(afterPluginOwner.splitTarget, {
+    assert.deepEqual(afterPluginOwner.rightTarget, {
       kind: 'plugins',
       pluginId: 'builtin:workflow',
     })
 
     const pluginOwnerHash = formatLocationHash({
       primaryTarget: afterPluginOwner.primaryTarget,
-      splitTarget: afterPluginOwner.splitTarget,
-      drawerStack: [],
+      rightStack: store.getRightStack(),
       activeModal: null,
     })
     const parsedPluginOwner = parseLocationHash(pluginOwnerHash)
     assert.deepEqual(parsedPluginOwner.primaryTarget, primary)
-    assert.deepEqual(parsedPluginOwner.splitTarget, {
+    assert.deepEqual(parsedPluginOwner.rightStack, [{
       kind: 'plugins',
       pluginId: 'builtin:workflow',
-    })
+    }])
 
     // 3. 单独挂载 SkillDetailDrawer({ isSplit: true }) 且不传 onOpenOwner 时，fallback 也必须携带 { split: true }
     const standaloneCalls: Array<{ target: unknown; opts: unknown }> = []
     const standaloneStore = makeTestStore({
       primaryTarget: primary,
-      splitTarget: { kind: 'skills', skillId: 'helmx-cli' },
+      rightTarget: { kind: 'skills', skillId: 'helmx-cli' },
     })
     const realStandaloneOpen = standaloneStore.actions.openTarget
     ;(standaloneStore.actions as unknown as { openTarget: typeof realStandaloneOpen }).openTarget = (
@@ -2359,18 +2357,18 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
       opts: { split: true },
     })
     assert.deepEqual(standaloneStore.getLocationTargetsSlice().primaryTarget, primary)
-    assert.deepEqual(standaloneStore.getLocationTargetsSlice().splitTarget, {
+    assert.deepEqual(standaloneStore.getLocationTargetsSlice().rightTarget, {
       kind: 'plugins',
       tab: 'core',
       coreOwner: 'core:host',
     })
 
-    // 4. 对照：非分屏 SkillCenter 反向跳转不携带 split 选项，更新 primaryTarget 且 splitTarget 保持 null
+    // 4. 对照：非分屏 SkillCenter 反向跳转不携带 split 选项，更新 primaryTarget 且 rightTarget 保持 null
     const primaryCalls: Array<{ target: unknown; opts: unknown }> = []
     const primaryStore = makeTestStore({
       skills: [coreSkill, pluginSkill],
       primaryTarget: { kind: 'skills', skillId: 'workflow-guide' },
-      splitTarget: null,
+      rightTarget: null,
     })
     const realPrimaryOpen = primaryStore.actions.openTarget
     ;(primaryStore.actions as unknown as { openTarget: typeof realPrimaryOpen }).openTarget = (
@@ -2403,7 +2401,7 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
       kind: 'plugins',
       pluginId: 'builtin:workflow',
     })
-    assert.equal(primaryStore.getLocationTargetsSlice().splitTarget, null)
+    assert.equal(primaryStore.getLocationTargetsSlice().rightTarget, null)
   } finally {
     globalThis.fetch = originalFetch
     await act(async () => {

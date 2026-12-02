@@ -147,7 +147,9 @@ async function invokeAndJournalAction(ctx: RuntimeSharedContext, params: ActionC
   const outcome = await invokeActionSafely(ctx, params)
   // Even if suspend() stopped the worker while this action was executing, if the action already succeeded,
   // persist its terminal row so restart never misclassifies it as dangling `workflow_action_uncertain`.
-  if (ctx.isSettled() || (ctx.isSuspended() && !outcome.ok)) return
+  // Conversely, if the run was aborted/suspended while `inflightActionWrites` was still draining
+  // (before `settled = true`), an abort-induced failure must NOT be written as `failed` — `finish()` settles it as `aborted`.
+  if (ctx.isSettled() || ((ctx.isSuspended() || ctx.isAborted()) && !outcome.ok)) return
 
   const finishedAt = Date.now()
   const writeTerminal = (async () => {

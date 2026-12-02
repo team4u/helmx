@@ -7,6 +7,7 @@ import {
   JournalWriter,
   redactJournalEntry,
   runWorkflow,
+  settleInflightNodes,
   type JournalReadResult,
   type WorkflowJournalEntry,
   type WorkflowRunResult,
@@ -17,7 +18,7 @@ import {
   writeRedactedStderr,
   type RunCoordinatorCore,
 } from './active-runs.js'
-import { classifyRunFailureCode, inspectRunResumability } from './resumability.js'
+import { applyTerminalResumability, classifyRunFailureCode } from './resumability.js'
 import { errorMessage, formatResultPreview } from './run-repository.js'
 import { buildEngineHost } from './spawn-bridge.js'
 import type { ActiveRun, DslWorkflowRunHeader, RunDetail } from './types.js'
@@ -183,8 +184,10 @@ export class DslRunDriver {
       run.timeline.push(entry)
     }
 
+    let runEnded = false
+
     const onEvent = (event: WorkflowRuntimeEvent): void => {
-      if (this.core.closed) return
+      if (this.core.closed || runEnded) return
       let immediate = false
       if (event.type === 'node') {
         const idx = parseDslNodeIndex(event.node.id, run.nodesByIndex.size)
@@ -261,6 +264,8 @@ export class DslRunDriver {
         })
       } catch (error) {
         failure = error
+      } finally {
+        runEnded = true
       }
       await this.settleWorkflow(run, writer, opts.resumeJournalIoErrors, result, failure)
     })()
@@ -274,6 +279,9 @@ export class DslRunDriver {
     failure?: unknown,
   ): Promise<void> {
     const { redact } = this.core.deps
+    // Close the journal writer before applyOutcome so pending journal appends and writer.agentIoErrors
+    // are finalized before readJournal / applyTerminalResumability inspect the persisted journal.
+    await writer.close().catch(() => {})
     await this.core.executeSettlement(run, {
       applyOutcome: async (hostClosing) => {
         const header = run.header as DslWorkflowRunHeader
@@ -324,10 +332,26 @@ export class DslRunDriver {
           header.journalIoErrors = journalIoErrors.map((m) => redact(m))
         }
 
-        const finalNodes = result !== undefined && result.nodes.length > 0 ? result.nodes : this.core.orderedNodesOf(run)
+        const rawFinalNodes =
+          result !== undefined && result.nodes.length > 0 ? result.nodes : this.core.orderedNodesOf(run)
+        const finalNodes =
+          !suspending && header.status !== 'completed'
+            ? settleInflightNodes(rawFinalNodes, {
+                status: 'aborted',
+                settledAt: Date.now(),
+                ...(header.status === 'aborted' && header.error !== undefined ? { error: header.error } : {}),
+              })
+            : rawFinalNodes
         if (!suspending || finalNodes.length > 0) {
           header.nodes = finalNodes
           run.detail.nodes = finalNodes
+          if (!suspending) {
+            run.nodesByIndex.clear()
+            for (let i = 0; i < finalNodes.length; i++) {
+              const node = finalNodes[i]!
+              run.nodesByIndex.set(parseDslNodeIndex(node.id, i), node)
+            }
+          }
         }
         const finalTimeline = result !== undefined && result.timeline.length > 0 ? result.timeline : run.timeline
         if (!suspending || finalTimeline.length > 0) {
@@ -335,10 +359,8 @@ export class DslRunDriver {
           run.detail.progress = finalTimeline
         }
 
-        if (!suspending && header.status === 'failed') {
-          header.resumable = inspectRunResumability(header, run.detail, this.core.resumabilityContext(), {
-            mode: 'failed',
-          }).resumable
+        if (!suspending) {
+          applyTerminalResumability(header, run.detail, this.core.resumabilityContext())
         }
         return { suspending }
       },

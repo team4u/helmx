@@ -13,8 +13,7 @@ import { isSameResolvedTarget, resolveTargetString, type ResolvedTarget } from '
 
 const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
   primaryTarget: target,
-  splitTarget: null,
-  drawerStack: [],
+  rightStack: [],
   activeModal: null,
 })
 
@@ -77,11 +76,11 @@ test('serializeHash: empty or blank ids count as no sub-item, outputting only th
   assert.equal(serializeHash({ kind: 'models', providerId: '' }), '#/settings/models')
 })
 
-test('serializeHash: the four centers as the main screen compose orthogonally with split, drawer stack and modals', { timeout: 60_000 }, () => {
+test('serializeHash: the four centers as the main screen compose orthogonally with right stack and modals', { timeout: 60_000 }, () => {
   const state: WorkspaceLocationState = {
     primaryTarget: { kind: 'profiles', profileId: 'superagent' },
-    splitTarget: { kind: 'models', providerId: 'anthropic' },
-    drawerStack: [
+    rightStack: [
+      { kind: 'models', providerId: 'anthropic' },
       { kind: 'workbench', tab: 'artifacts' },
       { kind: 'conversation', conversationId: 5 },
     ],
@@ -90,8 +89,7 @@ test('serializeHash: the four centers as the main screen compose orthogonally wi
   const hash = formatLocationHash(state)
   const search = new URLSearchParams(hash.slice(hash.indexOf('?') + 1))
   assert.equal(hash.startsWith('#/settings/profiles/superagent?'), true)
-  assert.equal(search.get('split'), 'settings/models/anthropic')
-  assert.deepEqual(search.getAll('drawer'), ['wb/artifacts', 'c/5'])
+  assert.deepEqual(search.getAll('right'), ['settings/models/anthropic', 'wb/artifacts', 'c/5'])
   assert.equal(search.get('modal'), 'artifact')
 })
 
@@ -162,8 +160,10 @@ test('roundtrip: the four center targets encode and decode losslessly in both di
     baseState({ kind: 'models', providerId: 'deepseek', tab: 'defaults' }),
     {
       primaryTarget: { kind: 'profiles', profileId: 'coder' },
-      splitTarget: { kind: 'nodes', nodeId: 'local' },
-      drawerStack: [{ kind: 'workbench', tab: 'artifacts' }],
+      rightStack: [
+        { kind: 'nodes', nodeId: 'local' },
+        { kind: 'workbench', tab: 'artifacts' },
+      ],
       activeModal: null,
     },
   ]

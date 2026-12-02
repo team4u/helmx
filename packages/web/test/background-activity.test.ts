@@ -850,7 +850,7 @@ test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights
     sidebarStore({
       uiContributions: viewContributions,
       primaryTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },
-      splitTarget: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'runs' },
+      rightTarget: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'runs' },
       focusedPanel: 'split',
     }),
   )
@@ -874,7 +874,7 @@ test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights
     sidebarStore({
       uiContributions: viewContributions,
       primaryTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },
-      splitTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },
+      rightTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },
     }),
   )
   const herdrBothRow = findNavRow(viewSameHtml, 'Herdr 终端')
@@ -886,7 +886,7 @@ test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights
   const singleSettingsHtml = renderSidebar(
     sidebarStore({
       primaryTarget: { kind: 'profiles' },
-      splitTarget: null,
+      rightTarget: null,
     }),
   )
   const singleProfiles = findNavRow(singleSettingsHtml, 'Profile')
@@ -898,7 +898,7 @@ test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights
   const splitSettingsHtml = renderSidebar(
     sidebarStore({
       primaryTarget: { kind: 'profiles' },
-      splitTarget: { kind: 'models' },
+      rightTarget: { kind: 'models' },
       focusedPanel: 'split',
     }),
   )
@@ -926,7 +926,7 @@ test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights
   const sameSettingsHtml = renderSidebar(
     sidebarStore({
       primaryTarget: { kind: 'profiles' },
-      splitTarget: { kind: 'profiles', profileId: 'coder' },
+      rightTarget: { kind: 'profiles', profileId: 'coder' },
       focusedPanel: 'primary',
     }),
   )

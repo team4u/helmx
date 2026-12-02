@@ -101,7 +101,7 @@ function stubFetch(): void {
 
 interface ProbeSnapshot {
   primaryTarget: HelmxStoreValue['primaryTarget']
-  splitTarget: HelmxStoreValue['splitTarget']
+  rightTarget: HelmxStoreValue['rightTarget']
   hash: string
   historyLength: number
 }
@@ -128,7 +128,7 @@ interface Mount {
  * 构造，与 ScreenHost.tsx 内 slotProps 组装保持同构。
  */
 function mountApp(): Mount {
-  let captured: ProbeSnapshot = { primaryTarget: { kind: 'conversation', conversationId: 1 }, splitTarget: null, hash: '', historyLength: 0 }
+  let captured: ProbeSnapshot = { primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: null, hash: '', historyLength: 0 }
   let primaryProps: ScreenPropsCapture | undefined
   let splitProps: ScreenPropsCapture | undefined
   let openTargetFn: ((target: string, opts?: { split?: boolean }) => void) | undefined
@@ -136,7 +136,7 @@ function mountApp(): Mount {
   const makeScreenProbe = (isSplit: boolean) =>
     function ScreenProbe(): React.ReactNode {
       const store = useHelmxStore()
-      const target = isSplit ? store.splitTarget : store.primaryTarget
+      const target = isSplit ? store.rightTarget : store.primaryTarget
       const matched =
         target !== null && target.kind === 'screen' && target.pluginId === 'test:nav' && target.screenId === 'board'
       const params = matched && target.params !== undefined ? target.params : {}
@@ -156,7 +156,7 @@ function mountApp(): Mount {
     const store = useHelmxStore()
     captured = {
       primaryTarget: store.primaryTarget,
-      splitTarget: store.splitTarget,
+      rightTarget: store.rightTarget,
       hash: '', // settle 后由 probe 现场读地址栏（写回 effect 在渲染后执行，不触发重渲染）
       historyLength: window.history.length,
     }
@@ -200,7 +200,7 @@ test('刷新深链恢复：sp.*/ssp.* 参数从地址栏还原，异步初始数
   t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 12 // SSE snapshot 延迟到达（异步初始数据）
   armSnapshotSent()
-  resetLocation('#/views/test:nav/board?sp.tab=runs&sp.q=%E4%B8%AD%E6%96%87&split=views/test:nav/board&ssp.tab=logs')
+  resetLocation('#/views/test:nav/board?sp.tab=runs&sp.q=%E4%B8%AD%E6%96%87&right=views/test:nav/board&ssp.tab=logs')
   const app = mountApp()
   try {
     await snapshotSentPromise
@@ -210,15 +210,15 @@ test('刷新深链恢复：sp.*/ssp.* 参数从地址栏还原，异步初始数
       kind: 'screen', pluginId: 'test:nav', screenId: 'board',
       params: { tab: 'runs', q: '中文' },
     })
-    assert.deepEqual(snapshot.splitTarget, {
+    assert.deepEqual(snapshot.rightTarget, {
       kind: 'screen', pluginId: 'test:nav', screenId: 'board',
       params: { tab: 'logs' },
     })
-    // 地址栏保持规范编码：split 值为 canonical 目标路径（views/...）经 URLSearchParams 转义，
-    // 中文参数值百分号编码；键序为 formatLocationHash 的稳定插入序（split → sp.* 字典序 → ssp.*）。
+    // 地址栏保持规范编码：right 值为 canonical 目标路径（views/...）经 URLSearchParams 转义，
+    // 中文参数值百分号编码；键序为 formatLocationHash 的稳定插入序（sp.* 字典序 → right → ssp.*）。
     assert.equal(
       snapshot.hash,
-      '#/views/test:nav/board?split=views%2Ftest%3Anav%2Fboard&sp.q=%E4%B8%AD%E6%96%87&sp.tab=runs&ssp.tab=logs',
+      '#/views/test:nav/board?sp.q=%E4%B8%AD%E6%96%87&sp.tab=runs&right=views%2Ftest%3Anav%2Fboard&ssp.tab=logs',
     )
     // ScreenProps 探针拿到的是各自的参数（主/分屏不串）
     assert.deepEqual(app.primaryScreen()!.params, { tab: 'runs', q: '中文' })
@@ -296,7 +296,7 @@ test('主屏与分屏同 screen 双开：setParams 各自独立，互不串扰',
   stubFetch()
   t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   snapshotDelayMs = 0
-  resetLocation('#/views/test:nav/board?sp.tab=runs&split=views/test:nav/board&ssp.tab=logs')
+  resetLocation('#/views/test:nav/board?sp.tab=runs&right=views/test:nav/board&ssp.tab=logs')
   const app = mountApp()
   try {
     await app.settle()
@@ -393,7 +393,7 @@ test('overview 筛选参数：sp.* 写入默认 replace 不入栈，跨坐标 pu
     const store = useHelmxStore()
     captured = {
       primaryTarget: store.primaryTarget,
-      splitTarget: store.splitTarget,
+      rightTarget: store.rightTarget,
       hash: '',
       historyLength: window.history.length,
     }
@@ -497,7 +497,7 @@ test('skills 节点选择：深链还原、节点切换 push、详情开合保�
     openTargetFn = (t2) => store.openTarget(t2)
     captured = {
       primaryTarget: store.primaryTarget,
-      splitTarget: store.splitTarget,
+      rightTarget: store.rightTarget,
       hash: '',
       historyLength: window.history.length,
     }

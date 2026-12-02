@@ -605,3 +605,155 @@ test('SubagentToolView：受管 worktree 仅凭 descriptor.id 元数据即渲染
     ui.unmount()
   }
 })
+
+test('aborted 卡片：resumable=false 隐藏续跑按钮并在 KvGrid 与 warn 色调节点框展示原因；resumable=true 正常续跑且报错标签为续跑失败', { timeout: 60_000 }, async () => {
+  const parent = makeConvSummary(1)
+  const nonResumableAborted: WorkflowRunSummary = {
+    id: 'wf_abort_no',
+    name: '不可续跑部署流',
+    conversationId: 1,
+    kind: 'workflow',
+    status: 'aborted',
+    resumable: false,
+    nonResumableCode: 'workflow_action_uncertain',
+    error: 'Workflow aborted.',
+    createdAt: 10,
+    updatedAt: 20,
+    settledAt: 20,
+    nodes: [
+      {
+        id: 'action-0',
+        kind: 'action',
+        status: 'aborted',
+        label: 'docker-up',
+        startedAt: 11,
+        settledAt: 20,
+        durationMs: 9,
+        error: 'Workflow aborted.',
+      },
+    ],
+  }
+  const resumableAborted: WorkflowRunSummary = {
+    id: 'wf_abort_ok',
+    name: '可续跑调研流',
+    conversationId: 1,
+    kind: 'workflow',
+    status: 'aborted',
+    resumable: true,
+    error: 'Workflow aborted.',
+    createdAt: 30,
+    updatedAt: 40,
+    settledAt: 40,
+    nodes: [
+      {
+        id: 'agent-0',
+        kind: 'agent',
+        status: 'aborted',
+        label: 'research',
+        startedAt: 31,
+        settledAt: 40,
+        durationMs: 9,
+        error: 'Workflow aborted.',
+      },
+    ],
+  }
+  const nonResumableSubagent: WorkflowRunSummary = {
+    id: 'wf_sub_no_handle',
+    name: '未建连子代理',
+    conversationId: 1,
+    kind: 'subagent',
+    status: 'aborted',
+    resumable: false,
+    nonResumableCode: 'missing_execution_handle',
+    error: '后台子代理执行已取消',
+    createdAt: 5,
+    updatedAt: 6,
+    settledAt: 6,
+    nodes: [
+      {
+        id: 'subagent-0',
+        kind: 'agent',
+        status: 'aborted',
+        label: '未建连子代理',
+        startedAt: 5,
+        settledAt: 6,
+        durationMs: 1,
+        error: '后台子代理执行已取消',
+      },
+    ],
+  }
+
+  let failResume = false
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [parent],
+    runsByConversation: { 1: [nonResumableAborted, resumableAborted, nonResumableSubagent] },
+    locale: 'zh-CN',
+    onAction: (_plugin, actionId) => {
+      if (actionId === 'run' && failResume) {
+        throw new Error('resume rejected')
+      }
+      if (actionId === 'run') {
+        return { run: { id: 'wf_resumed_1' } }
+      }
+      return undefined
+    },
+  })
+
+  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
+  try {
+    // 1) nonResumableAborted：顶栏不渲染「续跑」按钮；展开后 KvGrid 展示双语原因；展开节点错误框为 warn 色调
+    const noCard = ui.container.querySelector('[data-run-id="wf_abort_no"]')!
+    assert.ok(noCard !== null)
+    const noCardButtons = [...noCard.querySelectorAll('.wf-run-actions button')]
+    assert.equal(noCardButtons.some((b) => (b.textContent ?? '').includes('续跑')), false)
+    const noToggle = noCard.querySelector('.wf-run-toggle') as HTMLButtonElement | null
+    if (noToggle?.getAttribute('aria-expanded') !== 'true') {
+      await act(async () => {
+        noToggle?.click()
+      })
+    }
+    assert.ok(noCard.textContent!.includes('不可续跑（含未确认完成或失败的非幂等步骤，可能已产生外部副作用）'))
+
+    const nodeExpandBtn = noCard.querySelector('.wf-node-clickable') as HTMLButtonElement | null
+    assert.ok(nodeExpandBtn !== null)
+    await act(async () => {
+      nodeExpandBtn.click()
+    })
+    assert.ok(noCard.querySelector('.wf-node-details .callout-warn') !== null, 'aborted 节点错误框应为 warn 色调')
+    assert.ok(noCard.querySelector('.wf-node-details .callout-error') === null, 'aborted 节点错误框不得使用 err 红色')
+
+    // 2) resumableAborted：渲染「续跑」按钮，点击触发 run({ resumeFromRunId })，报错使用「续跑失败」而非「重放失败」
+    const okCard = ui.container.querySelector('[data-run-id="wf_abort_ok"]')!
+    assert.ok(okCard !== null)
+    const resumeBtn = buttonByText(okCard.querySelector('.wf-run-actions')!, '续跑')
+    await act(async () => {
+      resumeBtn.click()
+    })
+    assert.deepEqual(
+      h.log.actions.map((a) => [a.actionId, a.input]),
+      [['run', { resumeFromRunId: 'wf_abort_ok', conversationId: 1 }]],
+    )
+    failResume = true
+    await act(async () => {
+      resumeBtn.click()
+    })
+    const lastNotice = h.log.notices.at(-1)
+    assert.equal(lastNotice?.tone, 'error')
+    assert.ok(lastNotice?.message.includes('续跑失败'), `应提示续跑失败而非重放失败（实得：${lastNotice?.message}）`)
+
+    // 3) 独立 aborted 子代理（missing_execution_handle）：无续跑按钮，展开显示双语不可续跑原因
+    const subCard = ui.container.querySelector('[data-run-id="wf_sub_no_handle"]')!
+    assert.ok(subCard !== null)
+    assert.equal(subCard.querySelectorAll('.wf-node-actions button[aria-label="续跑"]').length, 0)
+    const subExpandBtn = subCard.querySelector('.wf-node-clickable') as HTMLButtonElement | null
+    assert.ok(subExpandBtn !== null)
+    await act(async () => {
+      subExpandBtn.click()
+    })
+    assert.ok(subCard.textContent!.includes('不可续跑（停止前尚未建立子会话，请直接重新发起）'))
+    assert.ok(subCard.querySelector('.wf-node-details .callout-warn') !== null)
+  } finally {
+    ui.unmount()
+  }
+})

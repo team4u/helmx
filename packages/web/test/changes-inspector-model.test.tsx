@@ -1008,7 +1008,7 @@ describe('changes-inspector-model', TIMEOUT, () => {
       }
     }
 
-    // 2. ChangesWorkbenchPanel supports `params: { scope: 'since', base }` and forwards `base` into split view
+    // 2. ChangesWorkbenchPanel supports `params: { scope: 'since', base }` inline without nested split
     const wbSinceHarness = createModelHarness({
       conversationId: 1,
       onAction: (_pluginId, actionId, input) => {
@@ -1047,15 +1047,9 @@ describe('changes-inspector-model', TIMEOUT, () => {
         baseCommit: 'abc1234',
       })
 
-      const splitBtn = wbSinceUi.container.querySelector('button[aria-label="Open in split view"]') as HTMLButtonElement | null
-      assert.ok(splitBtn !== null)
-      await act(async () => {
-        splitBtn.click()
-      })
-      assert.equal(wbSinceHarness.workbenchCloses, 1)
-      assert.deepEqual(wbSinceHarness.splitScreens, [
-        'screen:builtin:changes/inspector?conv=1&scope=since&base=abc1234&file=src%2Fa.ts',
-      ])
+      assert.ok(wbSinceUi.container.querySelector('.chg-wb-stage .helmx-master-detail') !== null)
+      assert.ok(wbSinceUi.container.querySelector('.chg-viewer') !== null)
+      assert.ok(wbSinceUi.container.querySelector('button[aria-label="Open in split view"]') === null)
     } finally {
       wbSinceUi.unmount()
     }

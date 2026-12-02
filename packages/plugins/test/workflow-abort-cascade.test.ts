@@ -343,11 +343,52 @@ describe('WorkflowService 级联取消', () => {
 
     await service.abort(started.id)
 
-    assert.equal(service.getRun(started.id).status, 'aborted', 'run 终态 aborted（非悬挂 running）')
+    const finalRun = service.getRun(started.id)
+    assert.equal(finalRun.status, 'aborted', 'run 终态 aborted（非悬挂 running）')
+    assert.equal(finalRun.resumable, true)
+    assert.equal(finalRun.nonResumableCode, undefined)
+    assert.equal(finalRun.nodes?.some((n) => n.status === 'running' || n.status === 'pending'), false)
+    assert.equal(finalRun.nodes?.[0]?.status, 'aborted')
+    assert.equal(typeof finalRun.nodes?.[0]?.settledAt, 'number')
+    assert.equal(finalRun.nodes?.[0]?.error, 'Workflow aborted.')
     assert.ok(
       host.guardedAborts.includes(31),
       `同步子会话 31 经守卫端口中止（实际 ${JSON.stringify(host.guardedAborts)}）`,
     )
+    await service.close()
+  })
+
+  it('后台子代理建连前中止标记 nonResumableCode=missing_execution_handle，建连后中止标记 resumable=true', timeout, async () => {
+    const host = makeHost()
+    host.conversations.set(1, conv(1))
+    host.conversations.set(41, conv(41, 1))
+    const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
+
+    // 1) 未收到 onResolved 即被取消：无子会话句柄，不可续跑
+    host.plan = { rejectOnAbort: true }
+    const noHandlePromise = service.startBackgroundAgent({ parentConversationId: 1, prompt: '未建连即取消' })
+    await until(
+      () => service.listRuns().some((r) => r.kind === 'subagent' && r.conversationId === 1 && r.status === 'running'),
+      '后台子代理在建连前已登记 active',
+    )
+    const noHandleRunId = service.listRuns().find((r) => r.kind === 'subagent' && r.status === 'running')!.id
+    await service.abort(noHandleRunId)
+    await assert.rejects(() => noHandlePromise)
+
+    const noHandleRun = service.getRun(noHandleRunId)
+    assert.equal(noHandleRun.status, 'aborted')
+    assert.equal(noHandleRun.resumable, false)
+    assert.equal(noHandleRun.nonResumableCode, 'missing_execution_handle')
+
+    // 2) 已建立子会话后被取消：可续跑
+    host.plan = { executionConversationId: 41, rejectOnAbort: true }
+    const withHandle = await service.startBackgroundAgent({ parentConversationId: 1, prompt: '建连后取消' })
+    await service.abort(withHandle.run.id)
+
+    const withHandleRun = service.getRun(withHandle.run.id)
+    assert.equal(withHandleRun.status, 'aborted')
+    assert.equal(withHandleRun.resumable, true)
+    assert.equal(withHandleRun.nonResumableCode, undefined)
     await service.close()
   })
 

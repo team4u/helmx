@@ -207,10 +207,6 @@ export const conversationMessages = {
   'conv.pane.archiveConversation': { en: 'Archive conversation', 'zh-CN': '归档会话' },
   'conv.pane.resetContextCmd': { en: 'Reset context (/reset)', 'zh-CN': '重置上下文 (/reset)' },
   'conv.pane.deleteConversation': { en: 'Delete conversation', 'zh-CN': '删除会话' },
-  'conv.pane.closeDrawerAria': { en: 'Close drawer', 'zh-CN': '关闭抽屉' },
-  'conv.pane.closeChildDrawer': { en: 'Close child conversation drawer (Esc)', 'zh-CN': '关闭子会话抽屉 (Esc)' },
-  'conv.pane.childEnv': { en: 'Child conversation environment', 'zh-CN': '子会话环境上下文' },
-  'conv.pane.ownerBadge': { en: 'Owner {owner}', 'zh-CN': '归属 {owner}' },
   'conv.pane.resetConfirmTitle': { en: 'Reset the context of conversation #{id}?', 'zh-CN': '重置会话 #{id} 的上下文？' },
   'conv.pane.resetConfirmDesc': {
     en: 'History is preserved; the model starts from a fresh context.',
@@ -224,22 +220,28 @@ export const conversationMessages = {
   'conv.pane.conversationDeletedBody': { en: 'Conversation #{id} deleted', 'zh-CN': '会话 #{id} 已删除' },
   'conv.pane.deleteFailed': { en: 'Failed to delete conversation', 'zh-CN': '删除会话失败' },
 
-  // --- Child conversation & stacked inspection drawer ---------------------------------
-  'conv.drawer.title': { en: 'Child conversation #{id} drawer', 'zh-CN': '子会话 #{id} 抽屉' },
-  'conv.drawer.titleWithName': {
-    en: 'Child conversation #{id} · {title} drawer',
-    'zh-CN': '子会话 #{id} · {title} 抽屉',
+  // --- Unified right stage & inline conversation multi-surface tabs -----------------------
+  'conv.rightStage.chatTab': { en: 'Chat', 'zh-CN': '对话' },
+  'conv.rightStage.surfaceBarAria': { en: 'Panel views', 'zh-CN': '右侧面板视图' },
+  'conv.rightStage.moveToPrimary': { en: 'Move to main', 'zh-CN': '移至主屏' },
+  'conv.rightStage.moveToPrimaryTitle': {
+    en: 'Promote this conversation to the main pane',
+    'zh-CN': '将此会话移至主屏显示',
   },
-  'conv.drawer.stackAria': { en: 'Inspection drawer', 'zh-CN': '检视抽屉' },
-  'conv.drawer.breadcrumbAria': { en: 'Drawer navigation trail', 'zh-CN': '抽屉层级路径' },
-  'conv.drawer.backAria': { en: 'Back to {label}', 'zh-CN': '返回上一层：{label}' },
-  'conv.drawer.backLabel': { en: 'Back', 'zh-CN': '返回' },
-  'conv.drawer.openSplit': { en: 'Open in split view', 'zh-CN': '在右侧分屏对照打开' },
-  'conv.drawer.splitLabel': { en: 'Split', 'zh-CN': '分屏' },
-  'conv.drawer.closeAll': { en: 'Close drawer', 'zh-CN': '关闭抽屉' },
-  'conv.drawer.workbenchLabel': { en: 'Workbench', 'zh-CN': '工作台' },
-  'conv.drawer.convLabel': { en: '#{id}', 'zh-CN': '#{id}' },
-  'conv.drawer.convLabelWithName': { en: '#{id} {title}', 'zh-CN': '#{id} {title}' },
+  'conv.rightStage.stageAria': { en: 'Right panel', 'zh-CN': '右侧面板' },
+  'conv.rightStage.breadcrumbAria': { en: 'Navigation trail', 'zh-CN': '层级路径' },
+  'conv.rightStage.backAria': { en: 'Back to {label}', 'zh-CN': '返回上一层：{label}' },
+  'conv.rightStage.backLabel': { en: 'Back', 'zh-CN': '返回' },
+  'conv.rightStage.close': { en: 'Close right panel', 'zh-CN': '关闭右侧面板' },
+  'conv.rightStage.workbenchLabel': { en: 'Workbench', 'zh-CN': '工作台' },
+  'conv.rightStage.workbenchAria': { en: 'Workbench panel', 'zh-CN': '工作台面板' },
+  'conv.rightStage.convLabel': { en: '#{id}', 'zh-CN': '#{id}' },
+  'conv.rightStage.convLabelWithName': { en: '#{id} {title}', 'zh-CN': '#{id} {title}' },
+  'conv.rightStage.convAria': { en: 'Conversation #{id}', 'zh-CN': '会话 #{id}' },
+  'conv.rightStage.convAriaWithName': {
+    en: 'Conversation #{id} · {title}',
+    'zh-CN': '会话 #{id} · {title}',
+  },
 
   // --- Outline popover ---------------------------------------------------------------
   'conv.outline.trigger': { en: 'Outline', 'zh-CN': '大纲' },
@@ -543,7 +545,6 @@ export const conversationMessages = {
   },
   'conv.workbench.spillTitle': { en: 'Oversized tool output snapshot', 'zh-CN': '超长工具输出快照' },
   'conv.workbench.clickToExpand': { en: 'Click to expand', 'zh-CN': '点击展开' },
-  'conv.workbench.drawerAria': { en: 'Workbench drawer', 'zh-CN': '工作台抽屉' },
   'conv.workbench.noActiveConversation': { en: 'No active conversation context', 'zh-CN': '无活跃会话上下文' },
   'conv.workbench.panelLabel': { en: 'Workbench {label}', 'zh-CN': '工作台 {label}' },
   'conv.workbench.tabUnavailable': {

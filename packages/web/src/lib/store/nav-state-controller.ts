@@ -3,20 +3,24 @@
  * pending tracker for HelmxExternalStore.
  */
 import { getStoredSidebarCollapsed } from '../../shell/shortcuts-model.js'
-import { DEFAULT_WORKBENCH_TAB, isSameDrawerStack, topDrawerFrame, type DrawerFrame } from '../drawer-stack-model.js'
-import type { ActiveModal, FocusedPanel, ResolvedTarget, SearchFocusAnchor } from '../types.js'
+import {
+  activeRightWorkbenchTab,
+  collectRightStageConversationIds,
+  DEFAULT_WORKBENCH_TAB,
+  isSameRightStageStack,
+  isTopRightWorkbenchActive,
+  rightStageTopAsResolvedTarget,
+  type RightStageFrame,
+} from '../right-stage-model.js'
+import { isSameResolvedTarget, type ActiveModal, type FocusedPanel, type ResolvedTarget, type SearchFocusAnchor } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import { emptyPlan } from './helpers.js'
 import type { LocationTargetsSlice, NavSlice, NotifyPlan, WorkbenchSlice } from './types.js'
 
 function collectSecondaryNavConversationIds(
-  nav: Pick<NavSlice, 'splitTarget' | 'drawerStack' | 'activeModal' | 'highlightedEntry'>,
+  nav: Pick<NavSlice, 'rightStack' | 'activeModal' | 'highlightedEntry'>,
 ): Set<number> {
-  const ids = new Set<number>()
-  if (nav.splitTarget?.kind === 'conversation') ids.add(nav.splitTarget.conversationId)
-  for (const frame of nav.drawerStack) {
-    if (frame.conversationId !== undefined) ids.add(frame.conversationId)
-  }
+  const ids = new Set<number>(collectRightStageConversationIds(nav.rightStack))
   const modal = nav.activeModal
   if ((modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file') && modal.conversationId !== undefined) {
     ids.add(modal.conversationId)
@@ -59,16 +63,19 @@ export class StoreNavStateController {
     this.emit = options.onEmit
     this.onNavCommitted = options.onNavCommitted
 
-    const initialTop = topDrawerFrame(bootLocation.drawerStack)
-    const initialWbOpen = initialTop?.kind === 'workbench'
-    const initialWbTab = initialTop?.kind === 'workbench' ? initialTop.tab : DEFAULT_WORKBENCH_TAB
+    const initialRightTarget = rightStageTopAsResolvedTarget(bootLocation.rightStack)
+    const initialRightOpen = bootLocation.rightStack.length > 0
+    const initialWbOpen = isTopRightWorkbenchActive(bootLocation.rightStack)
+    const initialWbTab = activeRightWorkbenchTab(bootLocation.rightStack) ?? DEFAULT_WORKBENCH_TAB
     this.navState = {
       primaryTarget: bootLocation.primaryTarget,
-      splitTarget: bootLocation.splitTarget,
+      rightStack: bootLocation.rightStack,
+      rightTarget: initialRightTarget,
+      rightOpen: initialRightOpen,
+      rightMaximized: false,
       focusedPanel: 'primary',
       sidebarCollapsed: getStoredSidebarCollapsed(),
       pendingEscAbortConversationId: null,
-      drawerStack: bootLocation.drawerStack,
       workbenchOpen: initialWbOpen,
       workbenchTab: initialWbTab,
       workbenchParams: null,
@@ -78,7 +85,9 @@ export class StoreNavStateController {
     }
     this.locationTargetsSlice = {
       primaryTarget: this.navState.primaryTarget,
-      splitTarget: this.navState.splitTarget,
+      rightTarget: this.navState.rightTarget,
+      rightOpen: this.navState.rightOpen,
+      rightMaximized: this.navState.rightMaximized,
       focusedPanel: this.navState.focusedPanel,
     }
     this.workbenchSlice = {
@@ -88,8 +97,7 @@ export class StoreNavStateController {
     }
     this.locationStateCache = {
       primaryTarget: this.navState.primaryTarget,
-      splitTarget: this.navState.splitTarget,
-      drawerStack: this.navState.drawerStack,
+      rightStack: this.navState.rightStack,
       activeModal: this.navState.activeModal,
     }
     this.homeLandingPendingCache = this.computeHomeLandingPending()
@@ -98,11 +106,13 @@ export class StoreNavStateController {
   getNavSlice = (): NavSlice => this.navState
   getLocationTargetsSlice = (): LocationTargetsSlice => this.locationTargetsSlice
   getPrimaryTarget = (): ResolvedTarget => this.navState.primaryTarget
-  getSplitTarget = (): ResolvedTarget | null => this.navState.splitTarget
+  getRightStack = (): RightStageFrame[] => this.navState.rightStack
+  getRightTarget = (): ResolvedTarget | null => this.navState.rightTarget
+  getRightOpen = (): boolean => this.navState.rightOpen
+  getRightMaximized = (): boolean => this.navState.rightMaximized
   getFocusedPanel = (): FocusedPanel => this.navState.focusedPanel
   getSidebarCollapsed = (): boolean => this.navState.sidebarCollapsed
   getPendingEscAbort = (): number | null => this.navState.pendingEscAbortConversationId
-  getDrawerStack = (): DrawerFrame[] => this.navState.drawerStack
   getWorkbenchSlice = (): WorkbenchSlice => this.workbenchSlice
   getActiveModal = (): ActiveModal => this.navState.activeModal
   getLocationState = (): WorkspaceLocationState => this.locationStateCache
@@ -134,24 +144,32 @@ export class StoreNavStateController {
   patchNav = (patch: Partial<NavSlice>, plan = emptyPlan(), deferEmit = false): void => {
     const prev = this.navState
     const next: NavSlice = { ...prev, ...patch }
-    if (next.splitTarget === null && next.focusedPanel !== 'primary') {
-      next.focusedPanel = 'primary'
+    const rightStackChanged = !isSameRightStageStack(prev.rightStack, next.rightStack)
+    if (!rightStackChanged) next.rightStack = prev.rightStack
+    next.rightOpen = next.rightStack.length > 0
+    if (!next.rightOpen) {
+      if (next.focusedPanel !== 'primary') next.focusedPanel = 'primary'
+      if (next.rightMaximized) next.rightMaximized = false
+    } else if (next.rightMaximized && next.focusedPanel !== 'split') {
+      next.focusedPanel = 'split'
     }
-    const top = topDrawerFrame(next.drawerStack)
-    next.workbenchOpen = top?.kind === 'workbench'
-    if (top?.kind === 'workbench') {
-      next.workbenchTab = top.tab
+    const derivedRightTarget = rightStageTopAsResolvedTarget(next.rightStack)
+    const rightTargetChanged = !isSameResolvedTarget(prev.rightTarget, derivedRightTarget)
+    next.rightTarget = rightTargetChanged ? derivedRightTarget : prev.rightTarget
+    const activeWbTab = activeRightWorkbenchTab(next.rightStack)
+    next.workbenchOpen = activeWbTab !== undefined
+    if (activeWbTab !== undefined) {
+      next.workbenchTab = activeWbTab
     }
     if (!next.workbenchOpen || (next.workbenchParams !== null && next.workbenchParams.tab !== next.workbenchTab)) {
       next.workbenchParams = null
     }
     const primaryChanged = next.primaryTarget !== prev.primaryTarget
-    const splitChanged = next.splitTarget !== prev.splitTarget
+    const rightOpenChanged = next.rightOpen !== prev.rightOpen
+    const rightMaximizedChanged = next.rightMaximized !== prev.rightMaximized
     const focusedChanged = next.focusedPanel !== prev.focusedPanel
     const collapsedChanged = next.sidebarCollapsed !== prev.sidebarCollapsed
     const escChanged = next.pendingEscAbortConversationId !== prev.pendingEscAbortConversationId
-    const drawerStackChanged = !isSameDrawerStack(prev.drawerStack, next.drawerStack)
-    if (!drawerStackChanged) next.drawerStack = prev.drawerStack
     const wbChanged =
       next.workbenchOpen !== prev.workbenchOpen ||
       next.workbenchTab !== prev.workbenchTab ||
@@ -162,11 +180,13 @@ export class StoreNavStateController {
 
     if (
       !primaryChanged &&
-      !splitChanged &&
+      !rightStackChanged &&
+      !rightTargetChanged &&
+      !rightOpenChanged &&
+      !rightMaximizedChanged &&
       !focusedChanged &&
       !collapsedChanged &&
       !escChanged &&
-      !drawerStackChanged &&
       !wbChanged &&
       !modalChanged &&
       !highlightChanged &&
@@ -186,19 +206,22 @@ export class StoreNavStateController {
     plan.domains.add('nav')
     plan.domains.add('all')
     if (primaryChanged) plan.domains.add('primaryTarget')
-    if (splitChanged) plan.domains.add('splitTarget')
+    if (rightTargetChanged) plan.domains.add('rightTarget')
+    if (rightMaximizedChanged) plan.domains.add('rightMaximized')
     if (focusedChanged) plan.domains.add('focusedPanel')
-    if (primaryChanged || splitChanged || focusedChanged) {
+    if (primaryChanged || rightTargetChanged || rightOpenChanged || rightMaximizedChanged || focusedChanged) {
       this.locationTargetsSlice = {
         primaryTarget: next.primaryTarget,
-        splitTarget: next.splitTarget,
+        rightTarget: next.rightTarget,
+        rightOpen: next.rightOpen,
+        rightMaximized: next.rightMaximized,
         focusedPanel: next.focusedPanel,
       }
       plan.domains.add('locationTargets')
     }
     if (collapsedChanged) plan.domains.add('sidebarCollapsed')
     if (escChanged) plan.domains.add('pendingEscAbort')
-    if (drawerStackChanged) plan.domains.add('drawerStack')
+    if (rightStackChanged) plan.domains.add('rightStack')
     if (wbChanged) {
       this.workbenchSlice = {
         workbenchOpen: next.workbenchOpen,
@@ -208,11 +231,10 @@ export class StoreNavStateController {
       plan.domains.add('workbench')
     }
     if (modalChanged) plan.domains.add('activeModal')
-    if (primaryChanged || splitChanged || drawerStackChanged || modalChanged) {
+    if (primaryChanged || rightStackChanged || modalChanged) {
       this.locationStateCache = {
         primaryTarget: next.primaryTarget,
-        splitTarget: next.splitTarget,
-        drawerStack: next.drawerStack,
+        rightStack: next.rightStack,
         activeModal: next.activeModal,
       }
       plan.domains.add('locationState')
@@ -243,10 +265,10 @@ export class StoreNavStateController {
     this.patchNav(
       {
         activeModal: null,
-        splitTarget: null,
+        rightStack: [],
+        rightMaximized: false,
         focusedPanel: 'primary',
         primaryTarget: { kind: 'profiles' },
-        drawerStack: [],
         workbenchTab: DEFAULT_WORKBENCH_TAB,
         workbenchParams: null,
         pendingEscAbortConversationId: null,

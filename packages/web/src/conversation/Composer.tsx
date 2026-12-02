@@ -72,7 +72,6 @@ export interface ComposerProps {
   onNewThread?: (opts?: { flush?: boolean }) => void
   isSplit?: boolean
   staged?: boolean
-  isDrawer?: boolean
 }
 
 function ContextUsageStatus({ conversation }: { conversation: ConversationSummary }) {
@@ -112,7 +111,6 @@ export const Composer = memo(function Composer({
   onNewThread,
   isSplit = false,
   staged = true,
-  isDrawer = false,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
   const { setActiveModal } = useStoreActions()
@@ -126,8 +124,6 @@ export const Composer = memo(function Composer({
     textareaRef,
     panel: isSplit ? 'split' : 'primary',
     staged,
-    isDrawer,
-    conversationId: conversation.id,
   })
 
   const compacting = conversation.contextUsage?.compacting === true
@@ -406,8 +402,7 @@ export const Composer = memo(function Composer({
       <ComposerInputShell
           attachments={attachmentItems}
           shortcuts={{
-            panel: isDrawer ? 'drawer' : isSplit ? 'split' : 'primary',
-            drawerConversationId: isDrawer ? conversation.id : undefined,
+            panel: isSplit ? 'split' : 'primary',
             active: staged,
             onRunShortcutCommand: (pluginId, commandId) => {
               const cmd = findComposerShortcutCommand(
@@ -460,7 +455,7 @@ export const Composer = memo(function Composer({
                 />
                 <AskDock
                   conversationId={conversation.id}
-                  shortcutPanel={isDrawer ? 'drawer' : isSplit ? 'split' : 'primary'}
+                  shortcutPanel={isSplit ? 'split' : 'primary'}
                   shortcutActive={staged}
                   onFocusReturn={returnFocusToTextarea}
                 />

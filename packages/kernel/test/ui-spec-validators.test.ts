@@ -320,17 +320,38 @@ test('composer.completer: valid action/doc sources pass; invalid trigger, client
   );
 });
 
-test('workbench.panel: valid badge shape passes; unknown badge keys reject', { timeout: 60_000 }, () => {
+test('workbench.panel: valid badge, layout, and preferredWidth pass; unknown badge keys and invalid layout/preferredWidth reject', { timeout: 60_000 }, () => {
   validateUiSpecLate(
     'workbench.panel',
-    { id: 'w1', badge: { doc: 'stats', countField: 'count', toneField: 'tone' } },
+    {
+      id: 'w1',
+      layout: 'full-bleed',
+      preferredWidth: 'wide',
+      badge: { doc: 'stats', countField: 'count', toneField: 'tone' },
+    },
     'w1',
+    makeCtx('workbench.panel'),
+  );
+  validateUiSpecLate(
+    'workbench.panel',
+    { id: 'w2', layout: 'padded', preferredWidth: 'compact' },
+    'w2',
     makeCtx('workbench.panel'),
   );
   expectThrow(
     () => validateUiSpecLate('workbench.panel', { id: 'w1', badge: { doc: 'stats', unknown: 1 } }, 'w1', makeCtx('workbench.panel')),
     'invalid_ui_spec',
     'badge only allows',
+  );
+  expectThrow(
+    () => validateUiSpecLate('workbench.panel', { id: 'w1', layout: 'grid' }, 'w1', makeCtx('workbench.panel')),
+    'invalid_ui_spec',
+    "layout must be 'padded' | 'full-bleed'",
+  );
+  expectThrow(
+    () => validateUiSpecLate('workbench.panel', { id: 'w1', preferredWidth: 'huge' }, 'w1', makeCtx('workbench.panel')),
+    'invalid_ui_spec',
+    "preferredWidth must be 'compact' | 'wide'",
   );
 });
 

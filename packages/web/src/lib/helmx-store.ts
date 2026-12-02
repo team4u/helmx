@@ -31,13 +31,13 @@ import { resetRecoverableDrafts } from '../conversation/composer-send/recoverabl
 import type { WorkspaceConversationNode } from '../conversation/workspace-file-url.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import { setStoredToken, type ModelCatalogDefaults, type ModelDescriptor } from './api.js'
-import type { DrawerFrame } from './drawer-stack-model.js'
+import { isCompanionRightStage, type RightStageFrame } from './right-stage-model.js'
 import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
 import { StoreRequestManager } from './request-manager.js'
 import { getSessionDocState, resetSessionDocSubscriptions, retrySessionDoc, subscribeSessionDoc } from './session-docs.js'
 import {
-  isWideDesktopViewport,
+  isInlineRightStageViewport,
   type ActiveModal,
   type FocusedPanel,
   type GroupedUiSpecs,
@@ -220,13 +220,17 @@ export class HelmxExternalStore {
     }
     if (
       bootLocation.primaryTarget.kind === 'conversation' &&
-      bootLocation.drawerStack.length > 0 &&
-      bootLocation.splitTarget === null &&
-      isWideDesktopViewport()
-    ) {
-      this.navActions.rememberConversationDrawer(
+      bootLocation.rightStack.length > 0 &&
+      isInlineRightStageViewport() &&
+      isCompanionRightStage(
+        bootLocation.rightStack,
         bootLocation.primaryTarget.conversationId,
-        bootLocation.drawerStack,
+        this.live.getConversations(),
+      )
+    ) {
+      this.navActions.rememberConversationRightStage(
+        bootLocation.primaryTarget.conversationId,
+        bootLocation.rightStack,
       )
     }
 
@@ -254,18 +258,21 @@ export class HelmxExternalStore {
       getPluginSessionDoc: this.requestActions.getPluginSessionDoc,
       retrySessionDoc,
       openTarget: this.navActions.openTarget,
-      closeSplit: this.navActions.closeSplit,
       setFocusedPanel: this.navActions.setFocusedPanel,
       setSidebarCollapsed: this.navActions.setSidebarCollapsed,
       toggleSidebarCollapsed: this.navActions.toggleSidebarCollapsed,
       setScreenParams: this.navActions.setScreenParams,
       setWorkbenchOpen: this.navActions.setWorkbenchOpen,
       setWorkbenchTab: this.navActions.setWorkbenchTab,
-      openConversationDrawer: this.navActions.openConversationDrawer,
-      openWorkbenchDrawer: this.navActions.openWorkbenchDrawer,
-      popDrawer: this.navActions.popDrawer,
-      truncateDrawerStack: this.navActions.truncateDrawerStack,
-      closeAllDrawers: this.navActions.closeAllDrawers,
+      openRightConversation: this.navActions.openRightConversation,
+      openRightWorkbench: this.navActions.openRightWorkbench,
+      setRightConversationTab: this.navActions.setRightConversationTab,
+      promoteRightConversationToPrimary: this.navActions.promoteRightConversationToPrimary,
+      popRightFrame: this.navActions.popRightFrame,
+      truncateRightStack: this.navActions.truncateRightStack,
+      closeRightStage: this.navActions.closeRightStage,
+      setRightMaximized: this.navActions.setRightMaximized,
+      toggleRightMaximized: this.navActions.toggleRightMaximized,
       openSpace: this.navActions.openSpace,
       setActiveModal: this.navActions.setActiveModal,
       focusSearchAnchor: this.navActions.focusSearchAnchor,
@@ -380,11 +387,13 @@ export class HelmxExternalStore {
   getNavSlice = (): NavSlice => this.nav.getNavSlice()
   getLocationTargetsSlice = (): LocationTargetsSlice => this.nav.getLocationTargetsSlice()
   getPrimaryTarget = (): ResolvedTarget => this.nav.getPrimaryTarget()
-  getSplitTarget = (): ResolvedTarget | null => this.nav.getSplitTarget()
+  getRightStack = (): RightStageFrame[] => this.nav.getRightStack()
+  getRightTarget = (): ResolvedTarget | null => this.nav.getRightTarget()
+  getRightOpen = (): boolean => this.nav.getRightOpen()
+  getRightMaximized = (): boolean => this.nav.getRightMaximized()
   getFocusedPanel = (): FocusedPanel => this.nav.getFocusedPanel()
   getSidebarCollapsed = (): boolean => this.nav.getSidebarCollapsed()
   getPendingEscAbort = (): number | null => this.nav.getPendingEscAbort()
-  getDrawerStack = (): DrawerFrame[] => this.nav.getDrawerStack()
   getWorkbenchSlice = (): WorkbenchSlice => this.nav.getWorkbenchSlice()
   getActiveModal = (): ActiveModal => this.nav.getActiveModal()
   getLocationState = (): WorkspaceLocationState => this.nav.getLocationState()
@@ -623,7 +632,7 @@ export class HelmxExternalStore {
     const plan = emptyPlan()
     this.patchAuth({ authenticated: false, sseConnected: false, connectionError: null }, plan, true)
     this.navActions.resetSpaceMemory({ settings: { kind: 'profiles' } })
-    this.navActions.resetConversationDrawerMemory()
+    this.navActions.resetConversationRightMemory()
     this.nav.resetOnLogout(plan, true)
     this.updateLive(emptyLiveState, plan, true)
     this.cache.clearWindowTracking()

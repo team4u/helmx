@@ -55,13 +55,14 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   const primary: ResolvedTarget = { kind: 'conversation', conversationId: 1 }
   const split: ResolvedTarget = { kind: 'conversation', conversationId: 2 }
 
-  assert.equal(resolveFocusedPanel('split', null), 'primary')
-  assert.equal(resolveFocusedPanel('split', split), 'split')
-  assert.equal(resolveFocusedPanel('primary', split), 'primary')
+  assert.equal(resolveFocusedPanel('split', false), 'primary')
+  assert.equal(resolveFocusedPanel('split', true), 'split')
+  assert.equal(resolveFocusedPanel('primary', true), 'primary')
 
-  assert.deepEqual(activeTargetForPanel(primary, null, 'split'), primary)
-  assert.deepEqual(activeTargetForPanel(primary, split, 'split'), split)
-  assert.deepEqual(activeTargetForPanel(primary, split, 'primary'), primary)
+  assert.deepEqual(activeTargetForPanel(primary, null, 'split', false), primary)
+  assert.deepEqual(activeTargetForPanel(primary, split, 'split', true), split)
+  assert.deepEqual(activeTargetForPanel(primary, null, 'split', true), primary)
+  assert.deepEqual(activeTargetForPanel(primary, split, 'primary', true), primary)
 
   assert.equal(isConversationAbortable(undefined), false)
   assert.equal(isConversationAbortable(makeConversation(1, { status: 'idle' })), false)

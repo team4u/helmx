@@ -42,6 +42,7 @@ import {
   evictSessionDocSubscriptions,
   restoreSessionDocSubscriptions,
 } from './session-docs.js'
+import { collectRightStageConversationIds, topRightStageFrame } from './right-stage-model.js'
 import { standbyFallbackTarget } from './space-navigation.js'
 import { isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
 import type { UseUnreadSyncResult } from './use-unread-sync.js'
@@ -91,20 +92,16 @@ function syncDeletedConversationNav(
 ): void {
   const fallback = standbyFallbackTarget(deletedSummary)
   const primaryTarget = store.getPrimaryTarget()
-  const splitTarget = store.getSplitTarget()
   const activeModal = store.getActiveModal()
   const primaryHit =
     primaryTarget.kind === 'conversation' && primaryTarget.conversationId === deletedConversationId
-  const splitHit =
-    splitTarget?.kind === 'conversation' && splitTarget.conversationId === deletedConversationId
-  const drawerHit = store.getDrawerStack().some((frame) => frame.conversationId === deletedConversationId)
+  const rightHit = collectRightStageConversationIds(store.getRightStack()).includes(deletedConversationId)
   const modalHit =
     (activeModal?.kind === 'artifact-preview' || activeModal?.kind === 'workspace-file') &&
     activeModal.conversationId === deletedConversationId
-  if (primaryHit || splitHit || drawerHit || modalHit) store.pendingHistoryMode = 'replace'
+  if (primaryHit || rightHit || modalHit) store.pendingHistoryMode = 'replace'
   if (primaryHit) store.navActions.applyPrimaryTarget(fallback)
-  if (splitHit) store.navActions.setSplitTarget(null)
-  store.navActions.pruneConversationFromDrawerStack(deletedConversationId)
+  store.navActions.pruneConversationFromRightStage(deletedConversationId)
   if (modalHit) store.actions.setActiveModal(null)
 }
 
@@ -379,14 +376,21 @@ function dispatchFrameSideEffects(
   if (archivedSummary !== undefined) {
     const fallback = standbyFallbackTarget(archivedSummary)
     const primaryTarget = store.getPrimaryTarget()
-    const splitTarget = store.getSplitTarget()
+    const rightStack = store.getRightStack()
+    const topRight = topRightStageFrame(rightStack)
     const primaryHit =
       primaryTarget.kind === 'conversation' && primaryTarget.conversationId === archivedSummary.id
-    const splitHit =
-      splitTarget?.kind === 'conversation' && splitTarget.conversationId === archivedSummary.id
-    if (primaryHit || splitHit) store.pendingHistoryMode = 'replace'
+    const rightTopHit =
+      topRight?.kind === 'conversation' && topRight.conversationId === archivedSummary.id
+    if (primaryHit || rightTopHit) store.pendingHistoryMode = 'replace'
     if (primaryHit) store.navActions.applyPrimaryTarget(fallback)
-    if (splitHit) store.navActions.setSplitTarget(fallback)
+    if (rightTopHit) {
+      if (rightStack.length === 1 && archivedSummary.parentConversationId === undefined) {
+        store.navActions.openTarget(fallback, { split: true })
+      } else {
+        store.navActions.pruneConversationFromRightStage(archivedSummary.id)
+      }
+    }
   }
   if (deletedConversationId !== undefined) {
     unreadSync.unreadClearInFlight.current.delete(deletedConversationId)

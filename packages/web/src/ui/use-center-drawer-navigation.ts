@@ -28,8 +28,8 @@ export type CenterTarget<K extends CenterTargetKind> = Extract<ResolvedTarget, {
 
 /** The center's target in the pane it is rendered in (split pane under `isSplit`); `null` when that pane shows another kind. */
 export function useCenterTarget<K extends CenterTargetKind>(kind: K, isSplit: boolean): CenterTarget<K> | null {
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const active = isSplit ? splitTarget : primaryTarget
+  const { primaryTarget, rightTarget } = useLocationTargets()
+  const active = isSplit ? rightTarget : primaryTarget
   return active !== null && active.kind === kind ? (active as CenterTarget<K>) : null
 }
 

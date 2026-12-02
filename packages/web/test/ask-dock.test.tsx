@@ -197,9 +197,9 @@ describe("ask-dock", () => {
     assert.ok(btn)
     await act(async () => { btn!.click() })
     assert.deepEqual(
-      store.getDrawerStack(),
+      store.getRightStack(),
       [{ kind: 'conversation', conversationId: 11 }],
-      'child conversation #11 drawer opens on the drawer stack',
+      'child conversation #11 opens on the unified right stage',
     )
   })
 
@@ -1369,11 +1369,11 @@ describe("ask-dock", () => {
     const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
     assert.equal(radios[1]?.getAttribute('aria-checked'), 'false', 'blocked while modal is open')
 
-    // Suppressed when split panel has focus instead of primary panel
+    // Suppressed when right panel has focus instead of primary panel
     await act(async () => {
       hydrateNav.patchNav({
         activeModal: null,
-        splitTarget: { kind: 'conversation', conversationId: 9 },
+        rightStack: [{ kind: 'conversation', conversationId: 9 }],
         focusedPanel: 'split',
       })
     })
@@ -1383,7 +1383,7 @@ describe("ask-dock", () => {
     assert.equal(radios[1]?.getAttribute('aria-checked'), 'false', 'blocked while split panel is focused')
 
     await act(async () => {
-      hydrateNav.patchNav({ focusedPanel: 'primary', splitTarget: null })
+      hydrateNav.patchNav({ focusedPanel: 'primary', rightStack: [] })
     })
     outside.focus()
 

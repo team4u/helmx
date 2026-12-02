@@ -116,7 +116,7 @@ describe("screen-host-shell", () => {
 
     // 2) 已注册 client screen 渲染时，内层 Screen 包裹于单层 .screen-host-body[data-screen-host="true"]，
     // ScreenHostContext(hosted=true) 使内层 Screen 结构化省略重复 .screen-title 并保留副标题与动作栏；
-    // 主/分屏分别从 primaryTarget / splitTarget 注入标准 ScreenProps 并把 setParams 路由到对应面板；
+    // 主/分屏分别从 primaryTarget / rightTarget 注入标准 ScreenProps 并把 setParams 路由到对应面板；
     // 嵌套子组件（不经 slotProps）经 useScreenParams 读取宿主建立的同一 scope。
     const { useScreenParams } = await import('@helmx/plugin-client')
     const receivedProps: Array<Record<string, unknown>> = []
@@ -152,7 +152,7 @@ describe("screen-host-shell", () => {
     const paramCalls: Array<{ patch: Record<string, string | undefined>; options?: { split?: boolean; push?: boolean } }> = []
     const activeStore = makeTestStore({
       primaryTarget: { kind: 'screen', pluginId: 'ext-demo', screenId: 'board', params: { view: 'main' } },
-      splitTarget: { kind: 'screen', pluginId: 'ext-demo', screenId: 'board', params: { view: 'right' } },
+      rightTarget: { kind: 'screen', pluginId: 'ext-demo', screenId: 'board', params: { view: 'right' } },
       uiContributions: [
         {
           pluginId: 'ext-demo',
@@ -357,7 +357,7 @@ describe("screen-host-shell", () => {
 
     const toolbarStore = makeTestStore({
       primaryTarget: { kind: 'screen', pluginId: 'ext-demo', screenId: 'with-toolbar' },
-      splitTarget: { kind: 'screen', pluginId: 'ext-demo', screenId: 'with-toolbar' },
+      rightTarget: { kind: 'screen', pluginId: 'ext-demo', screenId: 'with-toolbar' },
       uiContributions: [
         {
           pluginId: 'ext-demo',
@@ -426,7 +426,7 @@ describe("screen-host-shell", () => {
         activeModal: { kind: 'command-palette' },
         conversations,
         primaryTarget: { kind: 'conversation', conversationId: 1 },
-        splitTarget: { kind: 'conversation', conversationId: 6 },
+        rightTarget: { kind: 'conversation', conversationId: 6 },
         focusedPanel: 'split',
       })
 

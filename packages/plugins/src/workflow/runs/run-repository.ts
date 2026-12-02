@@ -25,11 +25,12 @@ import {
   type PluginKvListOptions,
   type PluginKvListResult,
 } from '@helmx/protocol'
-import type {
-  WorkflowNodeState,
-  WorkflowProgressEntry,
-  WorkflowRunStatus,
-  WorkflowRunSummary,
+import {
+  isWorkflowNonResumableCode,
+  type WorkflowNodeState,
+  type WorkflowProgressEntry,
+  type WorkflowRunStatus,
+  type WorkflowRunSummary,
 } from '../../contracts.js'
 import type { RunDetail, RunHeader, RunPhase } from './types.js'
 
@@ -267,6 +268,12 @@ function validateHeader(key: string, value: unknown): RunHeader {
   }
   if (r['errorCode'] !== undefined && typeof r['errorCode'] !== 'string') {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header errorCode invalid`, 500, { runId: key })
+  }
+  if (r['resumable'] !== undefined && typeof r['resumable'] !== 'boolean') {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header resumable invalid`, 500, { runId: key })
+  }
+  if (r['nonResumableCode'] !== undefined && !isWorkflowNonResumableCode(r['nonResumableCode'])) {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header nonResumableCode invalid`, 500, { runId: key })
   }
   if (r['kind'] === 'workflow' && (typeof r['journalPath'] !== 'string' || r['journalPath'] === '')) {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header journalPath invalid`, 500, { runId: key })
@@ -625,9 +632,13 @@ export class RunRepository {
   /** Zero-IO compact summary derived purely from RunHeader + reverse takeover index. */
   summaryOfHeader(header: RunHeader): WorkflowRunSummary {
     const resumedByRunId = this.takenOverBy.get(header.id)
-    const resumable =
-      header.status === 'failed'
-        ? header.resumable === true && resumedByRunId === undefined
+    const isInterrupted = header.status === 'failed' || header.status === 'aborted'
+    const resumable = isInterrupted
+      ? header.resumable === true && resumedByRunId === undefined
+      : undefined
+    const nonResumableCode =
+      isInterrupted && resumable === false && resumedByRunId === undefined
+        ? header.nonResumableCode
         : undefined
     return {
       id: header.id,
@@ -651,6 +662,7 @@ export class RunRepository {
       ...(header.error !== undefined ? { error: header.error } : {}),
       ...(header.errorCode !== undefined ? { errorCode: header.errorCode } : {}),
       ...(resumable !== undefined ? { resumable } : {}),
+      ...(nonResumableCode !== undefined ? { nonResumableCode } : {}),
       ...(header.hasResult !== undefined ? { hasResult: header.hasResult } : {}),
       ...(header.resultPreview !== undefined ? { resultPreview: header.resultPreview } : {}),
       ...(header.nodes !== undefined ? { nodes: header.nodes } : {}),

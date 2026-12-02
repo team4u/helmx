@@ -77,18 +77,21 @@ export type TestStoreOverrides = Omit<
   | 'getPluginSessionDoc'
   | 'retrySessionDoc'
   | 'openTarget'
-  | 'closeSplit'
   | 'setFocusedPanel'
   | 'setSidebarCollapsed'
   | 'toggleSidebarCollapsed'
   | 'setScreenParams'
   | 'setWorkbenchOpen'
   | 'setWorkbenchTab'
-  | 'openConversationDrawer'
-  | 'openWorkbenchDrawer'
-  | 'popDrawer'
-  | 'truncateDrawerStack'
-  | 'closeAllDrawers'
+  | 'openRightConversation'
+  | 'openRightWorkbench'
+  | 'setRightConversationTab'
+  | 'promoteRightConversationToPrimary'
+  | 'popRightFrame'
+  | 'truncateRightStack'
+  | 'closeRightStage'
+  | 'setRightMaximized'
+  | 'toggleRightMaximized'
   | 'openSpace'
   | 'setActiveModal'
   | 'focusSearchAnchor'
@@ -129,22 +132,23 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     plugins, uiContributions, pluginDocs, nodes, nodesLoaded,
     conversationArtifacts, loadErrors,
     profiles, profilesLoaded, assetsLoaded, models, modelDefaults, providers, credentials, skills, actions, pluginConfigCatalog,
-    primaryTarget, splitTarget, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
-    drawerStack, workbenchOpen, workbenchTab, activeModal, highlightedEntry, searchFocusAnchor,
+    primaryTarget, rightStack, rightTarget, rightMaximized, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
+    workbenchOpen, workbenchTab, activeModal, highlightedEntry, searchFocusAnchor,
     notices,
   } = overrides
 
-  const initialDrawerStack =
-    drawerStack !== undefined
-      ? drawerStack
-      : workbenchOpen
-        ? [{ kind: 'workbench' as const, tab: workbenchTab ?? 'artifacts' }]
-        : []
+  const initialRightStack =
+    rightStack !== undefined
+      ? rightStack
+      : rightTarget !== undefined && rightTarget !== null
+        ? [rightTarget]
+        : workbenchOpen
+          ? [{ kind: 'workbench' as const, tab: workbenchTab ?? 'artifacts' }]
+          : []
 
   const store = new HelmxExternalStore({
     primaryTarget: primaryTarget ?? { kind: 'conversation', conversationId: 1 },
-    splitTarget: splitTarget ?? null,
-    drawerStack: initialDrawerStack,
+    rightStack: initialRightStack,
     activeModal: activeModal ?? null,
   })
   const hydrate = hydrationSurface(store)
@@ -185,6 +189,9 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     highlightedEntry: highlightedEntry ?? null,
     searchFocusAnchor: searchFocusAnchor ?? null,
   })
+  if (rightMaximized === true) {
+    store.actions.setRightMaximized(true)
+  }
   store.updateLive(() => ({
     ...emptyLiveState(),
     conversations: conversations ?? [],

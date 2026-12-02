@@ -33,10 +33,10 @@ import type {
 import type { SessionDocKey } from './session-docs.js'
 import type {
   ActiveModal,
-  DrawerFrame,
   GroupedUiSpecs,
   HelmxStoreValue,
   ResolvedTarget,
+  RightStageFrame,
   SearchFocusAnchor,
   ToastNotice,
 } from './types.js'
@@ -364,16 +364,20 @@ export function usePrimaryTarget(): ResolvedTarget {
   return useDomainSlice('primaryTarget', (s) => s.getPrimaryTarget())
 }
 
-export function useSplitTarget(): ResolvedTarget | null {
-  return useDomainSlice('splitTarget', (s) => s.getSplitTarget())
+export function useRightTarget(): ResolvedTarget | null {
+  return useDomainSlice('rightTarget', (s) => s.getRightTarget())
 }
 
 export function useSidebarCollapsed(): boolean {
   return useDomainSlice('sidebarCollapsed', (s) => s.getSidebarCollapsed())
 }
 
-export function useDrawerStack(): DrawerFrame[] {
-  return useDomainSlice('drawerStack', (s) => s.getDrawerStack())
+export function useRightStack(): RightStageFrame[] {
+  return useDomainSlice('rightStack', (s) => s.getRightStack())
+}
+
+export function useRightMaximized(): boolean {
+  return useDomainSlice('rightMaximized', (s) => s.getRightMaximized())
 }
 
 export function useWorkbenchState(): WorkbenchSlice {

@@ -252,10 +252,22 @@ type _AssertAllWorkbenchBadgeFieldsListed =
 const _assertAllWorkbenchBadgeFieldsListed: _AssertAllWorkbenchBadgeFieldsListed = true
 void _assertAllWorkbenchBadgeFieldsListed
 
+/** Container layout mode for `workbench.panel`: 'padded' (default scrolled padding) or 'full-bleed' (edge-to-edge canvas). */
+export const WORKBENCH_PANEL_LAYOUTS = ['padded', 'full-bleed'] as const
+export type WorkbenchPanelLayout = (typeof WORKBENCH_PANEL_LAYOUTS)[number]
+
+/** Initial width hint when opening a `workbench.panel` on desktop when the user has not manually resized the right stage. */
+export const WORKBENCH_PANEL_WIDTHS = ['compact', 'wide'] as const
+export type WorkbenchPanelWidth = (typeof WORKBENCH_PANEL_WIDTHS)[number]
+
 export interface WorkbenchPanelSpec extends UiSpecBase {
   label: LocalizedText
   icon?: string
   order?: number
+  /** Container layout mode inside the right workbench surface (defaults to 'padded'). */
+  layout?: WorkbenchPanelLayout
+  /** Preferred desktop right-stage width when first opened without a stored drag ratio (defaults to 'compact'). */
+  preferredWidth?: WorkbenchPanelWidth
   /** Dynamic badge and status bar config (drives workbench drawer tab counts, footer summaries and the top bar "Workbench" aggregate badge). */
   badge?: WorkbenchPanelBadgeSpec
 }
@@ -784,21 +796,21 @@ export interface PluginClientContext {
   submitInput(text: string, options?: { conversationId?: number; whenBusy?: WhenBusy }): Promise<void>
   /** Opens a target on the main screen (conversation:<id> / screen:<pluginId>/<screenId> etc.). */
   openScreen(target: string): void
-  /** Opens a target in the right split pane. */
+  /** Opens a target in the right stage pane (split / right-stage view). */
   openSplitScreen(target: string): void
-  /** Opens the sub-conversation side drawer modal (unified sub-conversation view entry; does not change workbench open state). */
+  /** Opens a conversation in the right stage pane (pushes onto the right stage stack or focuses it). */
   openConversationDrawer(conversationId: number): void
   /** Opens the artifact preview modal. */
   openArtifact(artifactId: string): void
   /**
-   * Opens the workbench drawer.
+   * Opens a workbench panel in the right stage (or switches to it in-place when inspecting a conversation there).
    * - `panelId`: local panel ID registered by this plugin (automatically qualified to
    *   `plugin:<pluginId>/<panelId>`), the built-in host tab (`'artifacts'`),
    *   or an explicit `'plugin:<id>/<panel>'` target;
    * - `params`: optional focus/deep-link payload delivered via `WorkbenchPanelProps.params`.
    */
   openWorkbench(panelId?: string, params?: Record<string, unknown>): void
-  /** Closes the workbench drawer. */
+  /** Closes the active workbench panel (returns to conversation tab if inside a right-stage conversation, or pops/closes the workbench frame). */
   closeWorkbench(): void
   /** Sends a global notification toast. */
   notify(message: string, tone?: 'info' | 'warning' | 'error'): void

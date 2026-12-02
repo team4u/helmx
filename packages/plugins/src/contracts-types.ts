@@ -14,6 +14,25 @@ export type WorkflowRunStatus = 'running' | 'completed' | 'failed' | 'aborted'
 
 export type WorkflowNodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'aborted'
 
+export const WORKFLOW_NON_RESUMABLE_CODES = [
+  'workflow_action_uncertain',
+  'journal_read_failed',
+  'missing_script_source',
+  'missing_subagent_spec',
+  'missing_execution_handle',
+  'validation_error',
+  'syntax_error',
+  'crash_recovery_limit',
+] as const
+
+export type WorkflowNonResumableCode = (typeof WORKFLOW_NON_RESUMABLE_CODES)[number]
+
+const VALID_NON_RESUMABLE_CODES: ReadonlySet<string> = new Set(WORKFLOW_NON_RESUMABLE_CODES)
+
+export function isWorkflowNonResumableCode(value: unknown): value is WorkflowNonResumableCode {
+  return typeof value === 'string' && VALID_NON_RESUMABLE_CODES.has(value)
+}
+
 /** 受管 worktree 描述（execution meta 业务形状）。 */
 export type WorktreeExecutionDescriptor = {
   /** worktree 绝对路径。 */
@@ -131,8 +150,10 @@ export interface WorkflowRunSummary {
   error?: string
   /** 结构化错误码（如 validation_error / workflow_action_uncertain / crash_recovery_limit 等；取代错误文本子串猜测）。 */
   errorCode?: string
-  /** 引擎权威判定的可续跑标记（仅 status='failed' 且账本/规格完整可恢复且未被活跃接管时为 true）。 */
+  /** 引擎权威判定的可续跑标记（仅 status='failed' | 'aborted' 且账本/规格完整可恢复且未被活跃接管时为 true）。 */
   resumable?: boolean
+  /** 不可续跑原因的结构化代码（仅 status='failed' | 'aborted' 且 resumable=false 且未被接管时提供，供 UI 本地化展示）。 */
+  nonResumableCode?: WorkflowNonResumableCode
   /** 投影分片瘦身：runs 会话分片剥离大体积原始 result 时保留的单行截断预览与存在标记（完整 result 经 inspect 动作按需读取）。 */
   resultPreview?: string
   hasResult?: boolean

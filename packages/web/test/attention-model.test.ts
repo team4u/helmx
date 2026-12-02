@@ -218,20 +218,20 @@ test('representative and target selection are deterministic on recency ties', { 
 // 纯函数：indicator（微标聚合）与摘要
 // ---------------------------------------------------------------------------
 
-test('collectViewedConversationIds: collects exact main, split, top drawer and conversation-scoped modal ids', { timeout: 60_000 }, () => {
+test('collectViewedConversationIds: collects primary, rightStack top frame, and conversation-scoped modal ids', { timeout: 60_000 }, () => {
   const viewed = collectViewedConversationIds({
     primaryTarget: { kind: 'conversation', conversationId: 11 },
-    splitTarget: { kind: 'conversation', conversationId: 2 },
-    drawerStack: [
+    rightTarget: { kind: 'conversation', conversationId: 2 },
+    rightStack: [
       { kind: 'conversation', conversationId: 99 },
       { kind: 'conversation', conversationId: 33 },
     ],
     activeModal: { kind: 'workspace-file', conversationId: 44, path: 'README.md' },
   })
-  assert.deepEqual([...viewed].sort((a, b) => a - b), [2, 11, 33, 44], 'only main, split, top drawer, and modal conversation ids are marked viewed')
+  assert.deepEqual([...viewed].sort((a, b) => a - b), [2, 11, 33, 44], 'only primary, rightTarget, top rightStack frame, and modal conversation ids are marked viewed')
   const nonConversation = collectViewedConversationIds({
     primaryTarget: { kind: 'agent', profileId: 'assistant' },
-    splitTarget: null,
+    rightTarget: null,
   })
   assert.equal(nonConversation.size, 0, 'agent/screen targets mark no conversation as viewed')
 })

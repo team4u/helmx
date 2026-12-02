@@ -672,7 +672,7 @@ test('PluginCenter: 顶栏页签切换（Plugins <-> Core）、动作点击选�
   }
 })
 
-test('PluginCenter(isSplit=true) -> SkillCenter 双向分屏导航：Core 与普通插件抽屉跳转受管技能仅替换 splitTarget 且 Hash 往返一致', { timeout: 60_000 }, async () => {
+test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与普通插件抽屉跳转受管技能仅替换 rightTarget 且 Hash 往返一致', { timeout: 60_000 }, async () => {
   const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -685,7 +685,7 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向分屏导航：Core 与普
     actions: mockCoreActions,
     skills: mockCoreSkills,
     primaryTarget: primary,
-    splitTarget: { kind: 'plugins', tab: 'core', coreOwner: 'core:plugins' },
+    rightTarget: { kind: 'plugins', tab: 'core', coreOwner: 'core:plugins' },
   })
   const realOpenTarget = store.actions.openTarget
   ;(store.actions as unknown as { openTarget: typeof realOpenTarget }).openTarget = (target, opts) => {
@@ -700,7 +700,7 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向分屏导航：Core 与普
       )
     })
 
-    // 1. 分屏 CoreCapabilityDetailDrawer -> 点击受管技能「在技能中心查看」仅替换 splitTarget，主屏保持不变
+    // 1. 分屏 CoreCapabilityDetailDrawer -> 点击受管技能「在技能中心查看」仅替换 rightTarget，主屏保持不变
     const coreSkillBtn = host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')
     assert.ok(coreSkillBtn, '分屏 CoreCapabilityDetailDrawer 应渲染受管技能跳转按钮')
     await act(async () => {
@@ -713,19 +713,18 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向分屏导航：Core 与普
     })
     const afterCoreJump = store.getLocationTargetsSlice()
     assert.deepEqual(afterCoreJump.primaryTarget, primary, '分屏从 Core 抽屉跳转技能不得覆盖主屏')
-    assert.deepEqual(afterCoreJump.splitTarget, { kind: 'skills', skillId: 'plugin-dev' })
+    assert.deepEqual(afterCoreJump.rightTarget, { kind: 'skills', skillId: 'plugin-dev' })
 
     const coreJumpHash = formatLocationHash({
       primaryTarget: afterCoreJump.primaryTarget,
-      splitTarget: afterCoreJump.splitTarget,
-      drawerStack: [],
+      rightStack: store.getRightStack(),
       activeModal: null,
     })
     const parsedCoreJump = parseLocationHash(coreJumpHash)
     assert.deepEqual(parsedCoreJump.primaryTarget, primary)
-    assert.deepEqual(parsedCoreJump.splitTarget, { kind: 'skills', skillId: 'plugin-dev' })
+    assert.deepEqual(parsedCoreJump.rightStack, [{ kind: 'skills', skillId: 'plugin-dev' }])
 
-    // 2. 分屏切换到普通插件抽屉 PluginDetailDrawer -> 点击受管技能同样仅替换 splitTarget
+    // 2. 分屏切换到普通插件抽屉 PluginDetailDrawer -> 点击受管技能同样仅替换 rightTarget
     await act(async () => {
       realOpenTarget({ kind: 'plugins', pluginId: 'builtin:workflow' }, { split: true })
     })
@@ -742,25 +741,24 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向分屏导航：Core 与普
     })
     const afterPluginJump = store.getLocationTargetsSlice()
     assert.deepEqual(afterPluginJump.primaryTarget, primary, '分屏从插件抽屉跳转技能不得覆盖主屏')
-    assert.deepEqual(afterPluginJump.splitTarget, { kind: 'skills', skillId: 'workflow-guide' })
+    assert.deepEqual(afterPluginJump.rightTarget, { kind: 'skills', skillId: 'workflow-guide' })
 
     const pluginJumpHash = formatLocationHash({
       primaryTarget: afterPluginJump.primaryTarget,
-      splitTarget: afterPluginJump.splitTarget,
-      drawerStack: [],
+      rightStack: store.getRightStack(),
       activeModal: null,
     })
     const parsedPluginJump = parseLocationHash(pluginJumpHash)
     assert.deepEqual(parsedPluginJump.primaryTarget, primary)
-    assert.deepEqual(parsedPluginJump.splitTarget, { kind: 'skills', skillId: 'workflow-guide' })
+    assert.deepEqual(parsedPluginJump.rightStack, [{ kind: 'skills', skillId: 'workflow-guide' }])
 
-    // 3. 对照：非分屏 PluginCenter 跳转技能不携带 split 选项，更新 primaryTarget 且不污染 splitTarget
+    // 3. 对照：非分屏 PluginCenter 跳转技能不携带 split 选项，更新 primaryTarget 且不污染 rightTarget
     const primaryStore = makeTestStore({
       plugins: mockPlugins,
       actions: mockCoreActions,
       skills: mockCoreSkills,
       primaryTarget: { kind: 'plugins', tab: 'core', coreOwner: 'core:plugins' },
-      splitTarget: null,
+      rightTarget: null,
     })
     const primaryCalls: Array<{ target: unknown; opts: unknown }> = []
     const realPrimaryOpen = primaryStore.actions.openTarget
@@ -787,7 +785,7 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向分屏导航：Core 与普
       kind: 'skills',
       skillId: 'plugin-dev',
     })
-    assert.equal(primaryStore.getLocationTargetsSlice().splitTarget, null)
+    assert.equal(primaryStore.getLocationTargetsSlice().rightTarget, null)
   } finally {
     await act(async () => {
       root.unmount()

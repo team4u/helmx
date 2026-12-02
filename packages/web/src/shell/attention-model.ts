@@ -21,8 +21,8 @@
 
 import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { topDrawerFrame } from '../lib/drawer-stack-model.js'
-import type { ActiveModal, DrawerFrame, ResolvedTarget } from '../lib/types.js'
+import { topRightStageFrame } from '../lib/right-stage-model.js'
+import type { ActiveModal, ResolvedTarget, RightStageFrame } from '../lib/types.js'
 import { resolveStandingStatusIndicator } from './background-activity-model.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
@@ -283,17 +283,17 @@ export function composeHonestTreeSummary(input: {
  */
 export function collectViewedConversationIds(input: {
   primaryTarget: ResolvedTarget | null
-  splitTarget: ResolvedTarget | null
-  drawerStack?: readonly DrawerFrame[]
+  rightTarget?: ResolvedTarget | null
+  rightStack?: readonly RightStageFrame[]
   activeModal?: ActiveModal
 }): Set<number> {
   const viewed = new Set<number>()
-  for (const target of [input.primaryTarget, input.splitTarget]) {
+  for (const target of [input.primaryTarget, input.rightTarget ?? null]) {
     if (target?.kind === 'conversation') viewed.add(target.conversationId)
   }
-  const topDrawer = input.drawerStack !== undefined ? topDrawerFrame(input.drawerStack) : undefined
-  if (topDrawer?.kind === 'conversation') {
-    viewed.add(topDrawer.conversationId)
+  const topRight = input.rightStack !== undefined ? topRightStageFrame(input.rightStack) : undefined
+  if (topRight?.kind === 'conversation') {
+    viewed.add(topRight.conversationId)
   }
   const modal = input.activeModal
   if (modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file') {

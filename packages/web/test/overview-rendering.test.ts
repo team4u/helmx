@@ -159,9 +159,9 @@ test('ConversationOverview renders the card grid with honest facts and directly 
       peekItem.click()
     })
     assert.deepEqual(
-      store.getDrawerStack(),
+      store.getRightStack(),
       [{ kind: 'conversation', conversationId: 11 }],
-      'drawer peek opens the existing conversation drawer at the card target',
+      'drawer peek opens the existing conversation frame on the right stage',
     )
 
     // 冲刷 Radix DropdownMenu 关闭态的 macrotask 清理，再重新展开菜单
@@ -180,9 +180,9 @@ test('ConversationOverview renders the card grid with honest facts and directly 
       splitItemAgain.click()
     })
     assert.deepEqual(
-      store.getNavSlice().splitTarget,
+      store.getNavSlice().rightTarget,
       { kind: 'conversation', conversationId: 11 },
-      'the right-split action opens the card target in the split pane',
+      'the right-split action opens the card target in the right stage',
     )
   } finally {
     await act(async () => {
@@ -756,7 +756,7 @@ test('ConversationOverview split instance navigates conversations into the same 
     profiles: [{ id: 'assistant', name: '个人助理' }],
     conversations: [conv({ id: 1, title: '出错的重构', profileId: 'assistant', createdAt: 9000, updatedAt: 9000 })],
     primaryTarget: { kind: 'agent', profileId: 'assistant' },
-    splitTarget: { kind: 'overview' },
+    rightTarget: { kind: 'overview' },
   })
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -773,18 +773,18 @@ test('ConversationOverview split instance navigates conversations into the same 
       card.click()
     })
     assert.deepEqual(
-      store.getNavSlice().splitTarget,
+      store.getNavSlice().rightTarget,
       { kind: 'conversation', conversationId: 1 },
-      'clicking a card inside the split overview navigates the same split pane',
+      'clicking a card inside the split overview navigates the same right stage',
     )
     assert.ok(store.getNavSlice().primaryTarget.kind === 'agent', 'the main pane stays untouched')
     await act(async () => {
       newTopicBtn?.click()
     })
     assert.deepEqual(
-      store.getNavSlice().splitTarget,
+      store.getNavSlice().rightTarget,
       { kind: 'agent', profileId: 'assistant' },
-      'the new-topic button also opens standby inside the same split pane',
+      'the new-topic button also opens standby inside the same right stage',
     )
   } finally {
     await act(async () => {

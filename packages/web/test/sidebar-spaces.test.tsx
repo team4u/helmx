@@ -165,7 +165,7 @@ test('Sidebar 设置空间：点击设置空间按钮切换列表，点击插件
     pluginsItem!.click()
   })
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'plugins' })
-  assert.equal(store.getSplitTarget(), null)
+  assert.equal(store.getRightTarget(), null)
 })
 
 test('Sidebar 工作集截断、在场保底、近期排序与全量搜索透传至总览', { timeout: 60_000 }, async () => {
@@ -369,7 +369,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、搜索防藏
       { id: 'coder', name: '编码专员' },
     ],
     primaryTarget: { kind: 'conversation', conversationId: 20 },
-    splitTarget: { kind: 'conversation', conversationId: 11 },
+    rightTarget: { kind: 'conversation', conversationId: 11 },
     focusedPanel: 'primary',
   })
 

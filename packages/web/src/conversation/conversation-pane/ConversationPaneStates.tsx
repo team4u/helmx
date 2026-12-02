@@ -2,7 +2,7 @@
  * Non-content states of the conversation pane: detail load failure (retry + close affordances)
  * and the first detail read still pending.
  */
-import { Button, HelmxIcon, IconButton, LoadingState } from '@helmx/ui'
+import { Button, HelmxIcon, LoadingState, Tooltip } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { CloseSplitButton } from '../../ui/SplitControls.js'
 
@@ -10,8 +10,7 @@ interface PaneStateProps {
   conversationId: number
   isSplit?: boolean
   onCloseSplit?: () => void
-  isDrawer?: boolean
-  onCloseDrawer?: () => void
+  rightStageBack?: { label: string; onBack: () => void }
 }
 
 export interface ConversationPaneErrorProps extends PaneStateProps {
@@ -19,42 +18,57 @@ export interface ConversationPaneErrorProps extends PaneStateProps {
   onRetry: () => void
 }
 
-export function ConversationPaneError({ conversationId, detailError, isSplit, onCloseSplit, isDrawer, onCloseDrawer, onRetry }: ConversationPaneErrorProps) {
+export function ConversationPaneError({ conversationId, detailError, isSplit, onCloseSplit, rightStageBack, onRetry }: ConversationPaneErrorProps) {
   const { t } = useWebLocale()
   return (
-    <div className={`${isSplit ? 'helmx-split-pane' : 'helmx-pane'} pane-error`} role="alert">
+    <div className="helmx-pane pane-error" role="alert">
       <div className="pane-error-row">
         <p>{t('conv.pane.loadFailed', { id: conversationId, error: detailError })}</p>
         <span className="pane-error-actions">
+          {rightStageBack !== undefined ? (
+            <Tooltip content={t('conv.rightStage.backAria', { label: rightStageBack.label })} side="bottom">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="right-stage-back-btn"
+                icon={<HelmxIcon name="arrow-left" size={13} />}
+                aria-label={t('conv.rightStage.backAria', { label: rightStageBack.label })}
+                onClick={rightStageBack.onBack}
+              >
+                <span className="right-stage-back-label">{t('conv.rightStage.backLabel')}</span>
+              </Button>
+            </Tooltip>
+          ) : null}
           <Button size="sm" onClick={onRetry}>{t('common.retry')}</Button>
-          {isDrawer && onCloseDrawer !== undefined ? (
-            <Button size="sm" variant="ghost" className="conversation-drawer-close-btn" aria-label={t('conv.pane.closeDrawerAria')} onClick={onCloseDrawer}>{t('common.close')}</Button>
-          ) : isSplit && onCloseSplit !== undefined ? <CloseSplitButton onCloseSplit={onCloseSplit} /> : null}
+          {isSplit && onCloseSplit !== undefined ? <CloseSplitButton onCloseSplit={onCloseSplit} /> : null}
         </span>
       </div>
     </div>
   )
 }
 
-export function ConversationPaneLoading({ conversationId, isSplit, onCloseSplit, isDrawer, onCloseDrawer }: PaneStateProps) {
+export function ConversationPaneLoading({ conversationId, isSplit, onCloseSplit, rightStageBack }: PaneStateProps) {
   const { t } = useWebLocale()
   return (
-    <div className={`${isSplit ? 'helmx-split-pane' : 'helmx-pane'} pane-loading`}>
+    <div className="helmx-pane pane-loading">
       <LoadingState label={t('conv.pane.loading', { id: conversationId })} iconSize={13} />
-      {isDrawer && onCloseDrawer !== undefined ? (
+      {isSplit && (onCloseSplit !== undefined || rightStageBack !== undefined) ? (
         <span className="pane-loading-split-close">
-          <IconButton
-            icon={<HelmxIcon name="x" size={14} />}
-            variant="ghost"
-            size="sm"
-            className="conversation-drawer-close-btn"
-            aria-label={t('conv.pane.closeDrawerAria')}
-            onClick={onCloseDrawer}
-          />
-        </span>
-      ) : isSplit && onCloseSplit !== undefined ? (
-        <span className="pane-loading-split-close">
-          <CloseSplitButton onCloseSplit={onCloseSplit} />
+          {rightStageBack !== undefined ? (
+            <Tooltip content={t('conv.rightStage.backAria', { label: rightStageBack.label })} side="bottom">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="right-stage-back-btn"
+                icon={<HelmxIcon name="arrow-left" size={13} />}
+                aria-label={t('conv.rightStage.backAria', { label: rightStageBack.label })}
+                onClick={rightStageBack.onBack}
+              >
+                <span className="right-stage-back-label">{t('conv.rightStage.backLabel')}</span>
+              </Button>
+            </Tooltip>
+          ) : null}
+          {onCloseSplit !== undefined ? <CloseSplitButton onCloseSplit={onCloseSplit} /> : null}
         </span>
       ) : null}
     </div>

@@ -227,6 +227,121 @@ describe('workflow abort', () => {
     const handles = (process as unknown as { _getActiveHandles: () => unknown[] })._getActiveHandles()
     assert.ok(Array.isArray(handles))
   })
+
+  it('settles blocking action node as aborted with settledAt, durationMs, and error on abort', timeout, async () => {
+    const controller = new AbortController()
+    const actionEntered = deferred<void>()
+    let releaseAction: (() => void) | undefined
+    const host = makeFakeHost({
+      actionHandler: async () => {
+        actionEntered.resolve()
+        await new Promise<void>((resolve) => {
+          releaseAction = resolve
+        })
+        return { ok: true }
+      },
+    })
+    const promise = runWorkflow({
+      script: META('abort-action') + 'return await action("p.deploy", { env: "prod" })',
+      host,
+      signal: controller.signal,
+    })
+    await actionEntered.promise
+    controller.abort()
+    const result = await promise
+    releaseAction?.()
+
+    assert.equal(result.status, 'killed')
+    assert.equal(result.nodes.length, 1)
+    const node = result.nodes[0]!
+    assert.equal(node.kind, 'action')
+    assert.equal(node.status, 'aborted')
+    assert.equal(typeof node.settledAt, 'number')
+    assert.ok(node.durationMs !== undefined && node.durationMs >= 0)
+    assert.equal(node.error, 'Workflow aborted.')
+  })
+
+  it('keeps in-flight nodes as running when suspended for restart recovery', timeout, async () => {
+    const controller = new AbortController()
+    const agentEntered = deferred<void>()
+    let releaseAgent: (() => void) | undefined
+    const host = makeFakeHost()
+    const realSpawn = host.spawnAgent.bind(host)
+    host.spawnAgent = async (req) => {
+      agentEntered.resolve()
+      await new Promise<void>((resolve) => {
+        releaseAgent = resolve
+      })
+      return realSpawn(req)
+    }
+    try {
+      const promise = runWorkflow({
+        script: META('suspend-keep-running') + 'return await agent("hang")',
+        host,
+        signal: controller.signal,
+        isSuspended: () => true,
+      })
+      await agentEntered.promise
+      controller.abort()
+      const result = await promise
+
+      assert.equal(result.status, 'killed')
+      assert.equal(result.nodes.length, 1)
+      assert.equal(result.nodes[0]!.status, 'running')
+      assert.equal(result.nodes[0]!.settledAt, undefined)
+    } finally {
+      releaseAgent?.()
+    }
+  })
+
+  it('marks only the fatal culprit node as failed and remaining in-flight parallel siblings as aborted', timeout, async () => {
+    const agentEntered = deferred<void>()
+    let releaseAgent: (() => void) | undefined
+    const host = makeFakeHost({
+      actionHandler: async () => ({ ok: true }),
+    })
+    const realSpawn = host.spawnAgent.bind(host)
+    host.spawnAgent = async (req) => {
+      agentEntered.resolve()
+      await new Promise<void>((resolve) => {
+        releaseAgent = resolve
+      })
+      return realSpawn(req)
+    }
+    let result
+    try {
+      result = await runWorkflow({
+        script:
+          META('parallel-fatal-isolation') +
+          'return await parallel([\n' +
+          '  () => agent("slow sibling"),\n' +
+          '  () => action("p.write", {}),\n' +
+          '])',
+        host,
+        journal: {
+          append: async (entry) => {
+            if (entry.type === 'action_started') {
+              await agentEntered.promise
+              throw new Error('disk full')
+            }
+          },
+        },
+      })
+    } finally {
+      releaseAgent?.()
+    }
+
+    assert.equal(result.status, 'failed')
+    const failedAction = result.nodes.find((n) => n.kind === 'action')
+    const abortedSibling = result.nodes.find((n) => n.kind === 'agent')
+    assert.ok(failedAction !== undefined && abortedSibling !== undefined)
+    assert.equal(failedAction.status, 'failed')
+    assert.equal(typeof failedAction.settledAt, 'number')
+    assert.ok((failedAction.error ?? '').includes('workflow_action_uncertain'), failedAction.error)
+    assert.equal(abortedSibling.status, 'aborted')
+    assert.equal(typeof abortedSibling.settledAt, 'number')
+    assert.equal(abortedSibling.error, undefined, 'innocent sibling must not inherit culprit error')
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -825,6 +940,9 @@ describe('workflow action primitive', { concurrency: 4, timeout: 60_000 }, () =>
     assert.equal(result.status, 'failed', 'replay bookkeeping failure must fail the run')
     assert.ok(result.error!.includes('replay bookkeeping failed'), result.error)
     assert.equal(getCount(), 0, 'no side effect during replay')
+    const replayNode = result.nodes.find((n) => n.kind === 'action')
+    assert.equal(replayNode?.status, 'failed', 'failed replay bookkeeping must settle node as failed, never done')
+    assert.ok((replayNode?.error ?? '').includes('replay bookkeeping failed'), replayNode?.error)
   })
 
   it('non-JSON input is rejected before any host call', timeout, async () => {
@@ -1569,8 +1687,119 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     assert.equal(spawned, 1)
     const final = service.getRun(summary.id)
     assert.equal(final.status, 'aborted')
+    assert.equal(final.resumable, true)
+    assert.equal(final.nonResumableCode, undefined)
+    assert.equal(final.nodes?.length, 1)
+    assert.equal(final.nodes?.[0]?.status, 'aborted')
+    assert.equal(typeof final.nodes?.[0]?.settledAt, 'number')
+    assert.ok((final.nodes?.[0]?.durationMs ?? -1) >= 0)
+    assert.equal(final.nodes?.[0]?.error, 'Workflow aborted.')
     assert.deepEqual(host.aborted, [childConvId])
     resolveSpawn?.()
+    await service.close()
+  })
+
+  it('aborting an in-flight non-idempotent action settles header/detail nodes as aborted and marks nonResumableCode=workflow_action_uncertain', timeout, async () => {
+    const actionEntered = deferred<void>()
+    let releaseAction: (() => void) | undefined
+    const host = makeServiceHost()
+    host.invokeAction = async () => {
+      actionEntered.resolve()
+      await new Promise<void>((resolve) => {
+        releaseAction = resolve
+      })
+      return { ok: true }
+    }
+    const state = makeStateStore()
+    const service = new WorkflowService({ dataDir, host, kv: state })
+    const summary = await service.run({
+      conversationId: 1,
+      script: META('abort-non-idem-action') + 'return await action("builtin:demo.update.memory", { step: "docker-up" })',
+    })
+    await actionEntered.promise
+    await service.abort(summary.id)
+    releaseAction?.()
+
+    const header = state.get(summary.id)!
+    const detail = readRunDetail(dataDir, 1, summary.id)
+    const inspected = service.getRun(summary.id)
+    for (const nodes of [header.nodes, detail.nodes, inspected.nodes]) {
+      assert.equal(nodes?.length, 1)
+      const n = nodes![0]!
+      assert.equal(n.kind, 'action')
+      assert.equal(n.status, 'aborted')
+      assert.equal(typeof n.settledAt, 'number')
+      assert.ok(n.durationMs !== undefined && n.durationMs >= 0)
+      assert.equal(n.error, 'Workflow aborted.')
+    }
+    assert.equal(header.status, 'aborted')
+    assert.equal(header.resumable, false)
+    assert.equal(header.nonResumableCode, 'workflow_action_uncertain')
+    assert.equal(inspected.resumable, false)
+    assert.equal(inspected.nonResumableCode, 'workflow_action_uncertain')
+    await service.close()
+  })
+
+  it('aborting idempotent/queued nodes settles both running and pending to aborted with resumable=true and allows resumeFromRunId', timeout, async () => {
+    const firstEntered = deferred<void>()
+    let releaseFirst: (() => void) | undefined
+    let blockFirst = true
+    let count = 0
+    const host = makeServiceHost()
+    host.spawnAgent = async (req) => {
+      count++
+      if (blockFirst) {
+        firstEntered.resolve()
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve
+        })
+      }
+      return `ok:${req.prompt}:${count}`
+    }
+    const state = makeStateStore()
+    const service = new WorkflowService({ dataDir, host, kv: state, concurrency: 1 })
+    const summary = await service.run({
+      conversationId: 1,
+      script:
+        META('abort-queued-resumable') +
+        'const pre = await action("builtin:demo.update.memory", {}, { idempotent: true })\n' +
+        'const pair = await parallel([() => agent("first"), () => agent("second")])\n' +
+        'return { pre, pair }',
+    })
+    await firstEntered.promise
+    // Wait until both parallel nodes are registered (one running, one pending behind concurrency=1).
+    for (let i = 0; i < 100; i++) {
+      const nodes = service.getRun(summary.id).nodes ?? []
+      if (nodes.length === 3 && nodes[1]?.status === 'running' && nodes[2]?.status === 'pending') break
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    await service.abort(summary.id)
+    releaseFirst?.()
+
+    const abortedRun = service.getRun(summary.id)
+    assert.equal(abortedRun.status, 'aborted')
+    assert.equal(abortedRun.resumable, true)
+    assert.equal(abortedRun.nonResumableCode, undefined)
+    assert.equal(abortedRun.nodes?.length, 3)
+    assert.equal(abortedRun.nodes?.[0]?.status, 'done')
+    const runningNode = abortedRun.nodes?.[1]!
+    const pendingNode = abortedRun.nodes?.[2]!
+    assert.equal(runningNode.status, 'aborted')
+    assert.equal(typeof runningNode.settledAt, 'number')
+    assert.ok(runningNode.durationMs !== undefined && runningNode.durationMs >= 0)
+    assert.equal(runningNode.error, 'Workflow aborted.')
+    assert.equal(pendingNode.status, 'aborted')
+    assert.equal(typeof pendingNode.settledAt, 'number')
+    assert.equal(pendingNode.durationMs, undefined, 'pending node never started so durationMs stays omitted')
+    assert.equal(pendingNode.error, 'Workflow aborted.')
+
+    blockFirst = false
+    const resumed = await service.run({ resumeFromRunId: summary.id })
+    const resumedResult = await service.wait(resumed.id)
+    assert.equal(service.getRun(resumed.id).status, 'completed')
+    assert.equal((resumedResult as { pre: { n: number } }).pre.n, 1)
+    assert.equal(service.getRun(summary.id).resumable, false)
+    assert.equal(service.getRun(summary.id).nonResumableCode, undefined)
     await service.close()
   })
 

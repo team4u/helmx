@@ -106,7 +106,7 @@ describe('helmx-store-shortcuts-e2e', () => {
       },
     ]
     await harness.mountApp(
-      '#/c/1?split=c/2',
+      '#/c/1?right=c/2',
       () =>
         harness.getHost()?.querySelector('[data-helmx-panel="primary"] textarea.composer-textarea') !== null &&
         harness.getHost()?.querySelector('[data-helmx-panel="split"] textarea.composer-textarea') !== null,
@@ -173,22 +173,28 @@ describe('helmx-store-shortcuts-e2e', () => {
     await waitPlusMenuClosed(splitTa)
     assert.ok(document.activeElement === splitTa, 'closing split + menu returns focus to split textarea')
 
-    // Return to primary, close split, open drawer #3 -> test Mod+I & Ctrl+; & Workbench blocking
+    // Return to primary, open conversation #3 in right stage -> test Mod+I & Ctrl+; & inline workbench surface toggle
     await act(async () => {
       primaryPane.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
     })
-    window.history.replaceState(null, '', '#/c/1?drawer=c/3')
+    window.history.replaceState(null, '', '#/c/1?right=c/3')
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
-    await waitForCondition(() => document.querySelector('.drawer-stack-dialog textarea.composer-textarea') !== null)
-    const drawerDialog = document.querySelector<HTMLElement>('.drawer-stack-dialog')!
-    const drawerTa = drawerDialog.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    const drawerTrigger = drawerDialog.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!
-    drawerDialog.focus()
+    await waitForCondition(() => {
+      const pane3 = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')
+      return pane3?.textContent?.includes('Drawer conv') === true && pane3.querySelector('textarea.composer-textarea') !== null
+    })
+    const rightPane3 = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
+    const drawerTa = rightPane3.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const drawerTrigger = rightPane3.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!
+    await act(async () => {
+      rightPane3.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    })
+    drawerTa.blur()
     const evDrawerI = dispatchWindowKey(modInit('i'))
     assert.equal(evDrawerI.defaultPrevented, true)
-    assert.ok(document.activeElement === drawerTa, 'Mod+I focuses top conversation drawer textarea')
+    assert.ok(document.activeElement === drawerTa, 'Mod+I focuses right stage conversation #3 textarea')
 
     const seenDrawerEvents: HelmxShortcutDetail[] = []
     const onDrawerShortcut = (ev: Event) => {
@@ -203,34 +209,34 @@ describe('helmx-store-shortcuts-e2e', () => {
       await waitPlusMenuOpen()
       assert.deepEqual(seenDrawerEvents[0], {
         action: 'toggle-plus-menu',
-        panel: 'drawer',
-        drawerConversationId: 3,
+        panel: 'split',
       })
       menus = [...document.querySelectorAll<HTMLElement>('.composer-plus-menu')]
-      assert.equal(menus.length, 1, 'drawer Ctrl+; opens exactly one + menu')
+      assert.equal(menus.length, 1, 'right conversation Ctrl+; opens exactly one + menu')
       assert.ok(document.activeElement !== drawerTrigger)
       dispatchWindowKey({ key: ';', ctrlKey: true }, document.activeElement ?? window)
       await waitPlusMenuClosed(drawerTa)
 
+      // Mod+J switches #3 in-place to inline workbench surface -> Ctrl+; is suppressed
       dispatchWindowKey(modInit('j'))
-      await waitForCondition(() => document.querySelector('.helmx-workbench') !== null)
+      await waitForCondition(() => rightPane3.querySelector('.right-conv-wb-surface:not([hidden])') !== null)
       const countBeforeWb = seenDrawerEvents.length
       const evBlockedByWb = dispatchWindowKey({ key: ';', ctrlKey: true })
       assert.equal(evBlockedByWb.defaultPrevented, false)
       assert.equal(seenDrawerEvents.length, countBeforeWb)
       dispatchWindowKey(modInit('j'))
-      await waitForCondition(() => document.querySelector('.helmx-workbench') === null)
+      await waitForCondition(() => rightPane3.querySelector('.right-conv-wb-surface:not([hidden])') === null)
     } finally {
       window.removeEventListener('helmx:shortcut', onDrawerShortcut)
     }
 
-    // Close drawer, navigate primary to #/c/2 -> Mod+I skips hidden #/c/1, Cmd+K Focus message input works
+    // Close right stage, navigate primary to #/c/2 -> Mod+I skips hidden #/c/1, Cmd+K Focus message input works
     window.history.replaceState(null, '', '#/c/2')
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
     await waitForCondition(() =>
-      document.querySelector('.drawer-stack-dialog') === null &&
+      host.querySelector('[data-helmx-panel="split"]') === null &&
       [...primaryPane.querySelectorAll<HTMLTextAreaElement>('textarea.composer-textarea')]
         .some((ta) => ta !== primaryTa && ta.closest('.helmx-pane')?.getAttribute('style')?.includes('none') !== true),
     )

@@ -105,8 +105,7 @@ export interface ComposerSlotsProps {
 }
 
 export interface ComposerShortcutScopeProps {
-  panel?: 'primary' | 'split' | 'drawer'
-  drawerConversationId?: number
+  panel?: 'primary' | 'split'
   active?: boolean
   onRunShortcutCommand?: (pluginId: string, commandId: string) => void
 }
@@ -124,18 +123,10 @@ export interface ComposerInputShellProps {
 function matchesShortcutScopeElement(
   el: HTMLElement | null,
   detail: Partial<HelmxShortcutDetail>,
-  shortcutPanel: 'primary' | 'split' | 'drawer',
-  shortcutDrawerConversationId: number | undefined,
+  shortcutPanel: 'primary' | 'split',
 ): boolean {
-  if (detail.drawerConversationId !== shortcutDrawerConversationId) return false
   if (el === null || !el.isConnected) return false
   if (!isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) {
-    return false
-  }
-  if (shortcutPanel === 'drawer') {
-    return detail.panel === 'drawer'
-  }
-  if (el.closest('.conversation-drawer') !== null && el.closest('[data-helmx-panel]') === null) {
     return false
   }
   const ownerAttr = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
@@ -256,7 +247,6 @@ export function ComposerInputShell({
   }, [])
 
   const shortcutPanel = shortcuts?.panel ?? 'primary'
-  const shortcutDrawerConversationId = shortcuts?.drawerConversationId
   const shortcutActive = shortcuts?.active ?? true
   const onRunShortcutCommandRef = useRef(shortcuts?.onRunShortcutCommand)
   onRunShortcutCommandRef.current = shortcuts?.onRunShortcutCommand
@@ -272,7 +262,7 @@ export function ComposerInputShell({
       if (detail === undefined || detail === null) return
       if (detail.action === 'run-plugin-command') {
         if (typeof detail.pluginId !== 'string' || typeof detail.commandId !== 'string') return
-        if (!matchesShortcutScopeElement(composerBoxRef.current, detail, shortcutPanel, shortcutDrawerConversationId)) {
+        if (!matchesShortcutScopeElement(composerBoxRef.current, detail, shortcutPanel)) {
           return
         }
         onRunShortcutCommandRef.current?.(detail.pluginId, detail.commandId)
@@ -281,7 +271,7 @@ export function ComposerInputShell({
       if (detail.action !== 'toggle-plus-menu') return
       const triggerEl = plusTriggerRef.current
       if (plusMenuDisabled || triggerEl === null || triggerEl.disabled) return
-      if (!matchesShortcutScopeElement(triggerEl, detail, shortcutPanel, shortcutDrawerConversationId)) {
+      if (!matchesShortcutScopeElement(triggerEl, detail, shortcutPanel)) {
         return
       }
 
@@ -303,7 +293,7 @@ export function ComposerInputShell({
     }
     window.addEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
     return () => window.removeEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
-  }, [shortcutActive, shortcutPanel, shortcutDrawerConversationId, plusMenuDisabled, textareaRef])
+  }, [shortcutActive, shortcutPanel, plusMenuDisabled, textareaRef])
 
   useEffect(() => {
     if (!plusMenuOpen || !plusMenuOpenedByKeyboardRef.current) return

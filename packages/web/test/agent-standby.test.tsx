@@ -205,7 +205,7 @@ describe('agent-standby', () => {
   test('primary/split draft isolation: two standby drafts in one browser never cross-talk', { timeout: 60_000 }, async () => {
     await mountStandbyPane(
       { kind: 'agent', profileId: 'assistant' },
-      { splitTarget: { kind: 'agent', profileId: 'coder' } },
+      { rightTarget: { kind: 'agent', profileId: 'coder' } },
     )
     const main = textarea(MAIN_LABEL)
     const split = textarea('Type the first message to 编码专员')
@@ -297,19 +297,19 @@ describe('agent-standby', () => {
     assert.equal(state.submitCalls.length, 1)
   })
 
-  test('split-pane standby first send: the primary conversation stays untouched; the new conversation lands on the split only', { timeout: 60_000 }, async () => {
-    await mountStandbyApp('#/c/1?split=a/assistant')
+  test('right-stage standby first send: the primary conversation stays untouched; the new conversation lands on the right stage only', { timeout: 60_000 }, async () => {
+    await mountStandbyApp('#/c/1?right=a/assistant')
     assert.ok(document.body.textContent?.includes('会话 1'), 'the primary panel keeps the original conversation')
     const input = textarea(MAIN_LABEL)
     act(() => { typeInto(input, '右屏首发') })
     await act(async () => { pressEnter(input) })
-    await waitForCondition(() => window.location.hash === '#/c/1?split=c%2F9')
+    await waitForCondition(() => window.location.hash === '#/c/1?right=c%2F9')
     assert.equal(state.createCalls.length, 1)
     assert.equal(state.submitCalls.length, 1)
-    assert.equal(window.location.hash, '#/c/1?split=c%2F9', 'the new conversation replaces onto the split without hijacking the primary')
+    assert.equal(window.location.hash, '#/c/1?right=c%2F9', 'the new conversation replaces onto the right stage without hijacking the primary')
     assert.ok(document.body.textContent?.includes('会话 1'), 'the primary conversation still renders')
-    const splitPanes = document.querySelectorAll('.helmx-split-pane')
-    assert.ok(splitPanes.length > 0 && splitPanes[0]!.textContent?.includes('会话 9'), 'the split renders the new conversation')
+    const rightPanes = document.querySelectorAll('.helmx-right-pane')
+    assert.ok(rightPanes.length > 0 && rightPanes[0]!.textContent?.includes('会话 9'), 'the right pane renders the new conversation')
   })
 
   test('model selection restores defaults: after an explicit pick you can still return to the profile default; create carries no model', { timeout: 60_000 }, async () => {

@@ -117,6 +117,7 @@ export function resolveAgentCallConfig(
   const isolation = resumed !== undefined ? resumed.isolation : opts.isolation
   const nodeId = resumed !== undefined ? undefined : opts.nodeId
   ctx.openLaunches.set(callId, label)
+  ctx.nodeIndexByCallId.set(callId, index)
 
   const node: WorkflowNodeState = {
     id: `agent-${index}`,

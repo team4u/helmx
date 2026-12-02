@@ -14,6 +14,8 @@ export const uiMessages = {
   'ui.split.closeThisView': { en: 'Close this split view', 'zh-CN': '关闭本分屏' },
   'ui.split.sideBySide': { en: 'Side-by-side split', 'zh-CN': '并排分屏' },
   'ui.split.toggleTitle': { en: 'Open / close the split view on the right', 'zh-CN': '在右屏并排打开 / 关闭分屏' },
+  'ui.split.maximizeRight': { en: 'Expand right panel', 'zh-CN': '最大化右侧面板' },
+  'ui.split.restoreRight': { en: 'Restore split view', 'zh-CN': '还原分栏宽度' },
 
   // PluginUiView load/render states (thrown loader errors stay English execution copy).
   'ui.pluginUi.loading': { en: 'Loading plugin component {pluginId}...', 'zh-CN': '正在加载插件组件 {pluginId}...' },

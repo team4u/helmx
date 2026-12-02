@@ -53,16 +53,17 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 ## 3. 页面骨架、抽屉与全部弹窗清单
 
-### 3.1 页面骨架与右侧详情抽屉
+### 3.1 页面骨架、统一右侧舞台与详情抽屉
 
 - **唯一工具栏原则**：宿主功能页面通过 `<ScreenFrame>` 与 `<Screen>` 承载，插件独立 `screen` 复用 `@helmx/ui` 的 `<Screen>` 与 `<ScreenToolbar>`；每个功能页面只保留一个主工具栏，禁止在内容区再次叠放冗余页面级标题条。
+- **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-right-pane` 与 `.helmx-workbench-view` 建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
 - **右侧详情抽屉（`DetailDrawer`）**：桌面宽度固定 **`min(540px, 94vw)`**，头部高度基准 **`min-height: 46px`**，窄屏自动贴边铺满。配置列表的创建/编辑统一使用 `DetailDrawer` 或 `MasterDetail`，禁止把管理型列表与长表单塞入居中模态框。
 
 ### 3.2 居中与可停靠弹窗（`ModalDialog`）与前端全量弹窗分类
 
 `<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`540px`，默认）、`lg`（`680px`）、`fullscreen`（`100vw x 100dvh`）**。只读检视类弹窗（文件/产物预览、更新日志、图片灯箱、`builtin:mermaid` 图表预览及插件检视窗）统一启用 **`dockable`**，在保持默认居中弹窗的同时内建三项通用工作台窗口控制（同实例切换零卸载，完整保留滚动位置、缩放平移与内部状态）：
 
-- **侧边停靠（`docked`）**：桌面端（`> 860px`）消除遮罩并停靠于主舞台右侧 `ModalDockStageSlot`（带可拖拽分隔条调节 `--helmx-modal-dock-width`，退出模态 `overlayStack`）；
+- **侧边停靠（`docked`）**：桌面端（`> 860px`）消除遮罩并停靠于主舞台右侧 `ModalDockStageSlot`（带可拖拽分隔条调节 `--helmx-modal-dock-width`，退出模态 `overlayStack`；与内联 `RightStageShell` 保持双向互斥——切入内联右侧舞台时自动取消侧边停靠，点击侧边停靠时收起 `rightStack`）；
 - **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，支持多窗口挂起与一键原位恢复；
 - **全屏切换（`fullscreen`）**：在窗口模式与全视口模式间一键切换。
 
@@ -100,7 +101,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 1. **核心布局断点**：
    - **`<= 680px`（`COMPACT_MOBILE_MAX_WIDTH`）**：紧凑移动端布局，详情抽屉与对话框贴边全宽，`Kbd` 按键提示自动隐藏。
    - **`<= 860px`**：主导航侧栏收起为 off-canvas 抽屉遮罩层。
-   - **`>= 1280px`（`WORKBENCH_DOCK_MIN_WIDTH`）**：单栏视图下可开启工作台抽屉停靠模式，窄抽屉宽度采用 **`--helmx-drawer-narrow-width: clamp(380px, 34vw, 540px)`**。
+   - **`>= 1024px`（`RIGHT_STAGE_INLINE_MIN_WIDTH`）**：右侧统一舞台切换为非模态内联分栏（`.helmx-right-pane`），工作台与会话视图均按容器查询 `@container` 随实际分配宽度自适应排版；`< 1024px` 时统一降级为单层叠加对话框（`.right-stage-overlay-dialog`）。
 2. **触控设备可达性**：在 `(max-width: 680px), (pointer: coarse)` 下增大高频按钮点击热区（如抽屉关闭按钮保障 `44px x 44px`），不把关键操作按钮藏在仅桌面端鼠标悬停才触发的隐式面板中。
 3. **`:hover` 媒介门禁（CI 强制检查）**：全部 CSS 中的 `:hover` 规则**必须置于 `@media (hover: hover) { ... }` 内**（或配套 `@media (hover: none)` 显式覆盖），杜绝移动端点击后持续粘滞悬停底色。
 

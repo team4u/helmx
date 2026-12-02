@@ -22,7 +22,7 @@ const { createRoot } = await import('react-dom/client')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
-const { DrawerStackShell } = await import('../src/conversation/DrawerStackShell.js')
+const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { WorkbenchView } = await import('../src/conversation/WorkbenchView.js')
 
 const e = React.createElement
@@ -356,7 +356,7 @@ describe("timeline-workbench-ux", () => {
 
     // 2) 分屏激活态：分屏关闭按钮不被 .pane-split-btn 隐藏
     await act(async () => {
-      baseStore.navActions.setSplitTarget({ kind: 'conversation', conversationId: 99 })
+      baseStore.actions.openTarget({ kind: 'conversation', conversationId: 99 }, { split: true })
     })
     await ui.render(
       baseStore,
@@ -364,28 +364,31 @@ describe("timeline-workbench-ux", () => {
     )
     assert.ok(ui.host.querySelector('.pane-split-btn') === null, '已激活分屏时关闭分屏按钮不受 .pane-split-btn 隐藏')
 
-    // 3) 抽屉模式：展示环境条，且 [×] 关闭按钮严格位于 .pane-actions 最右侧（在全屏和更多菜单之后）
+    // 3) 统一右舞台会话态：展示内联表面页签条，且 [Move to main] -> 更多菜单 -> [×] 关闭按钮严格依次排列，无嵌套工作台按钮
     await ui.render(
       baseStore,
-      e(ConversationPane, { conversationId: 42, isDrawer: true, onCloseDrawer: () => {} }),
+      e(ConversationPane, {
+        conversationId: 42,
+        isSplit: true,
+        activeSurfaceTab: 'chat',
+        onSurfaceTabChange: () => {},
+        onPromoteToPrimary: () => {},
+        onCloseSplit: () => {},
+      }),
     )
-    const envBar = ui.host.querySelector('.pane-drawer-env-bar')
-    assert.ok(envBar, '抽屉态必须渲染精简环境上下文条')
-    assert.match(envBar.textContent ?? '', /#42/)
-    assert.match(envBar.textContent ?? '', /coder/)
-    assert.match(envBar.textContent ?? '', /gpu-box-1:\/srv\/app\/repo/)
-    assert.match(envBar.textContent ?? '', /Owner helmx/)
+    const surfaceBar = ui.host.querySelector('.right-conv-surface-bar')
+    assert.ok(surfaceBar, '右舞台多表面模式必须渲染内联表面页签条')
 
     const actionsContainer = ui.host.querySelector('.pane-actions')
     assert.ok(actionsContainer)
     const children = [...actionsContainer.children]
-    const fullscreenIdx = children.findIndex((el) => el.getAttribute('aria-label') === 'Open this conversation fullscreen')
+    const promoteIdx = children.findIndex((el) => el.classList.contains('right-stage-promote-btn') || el.querySelector('.right-stage-promote-btn') !== null)
     const moreIdx = children.findIndex((el) => el.classList.contains('pane-more-menu'))
-    const closeIdx = children.findIndex((el) => el.classList.contains('conversation-drawer-close-btn'))
-    assert.ok(fullscreenIdx >= 0 && moreIdx > fullscreenIdx && closeIdx === children.length - 1, '抽屉 [×] 必须严格固定在最右侧')
+    const closeIdx = children.findIndex((el) => el.classList.contains('split-close-btn') || el.querySelector('.split-close-btn') !== null)
+    assert.ok(promoteIdx >= 0 && moreIdx > promoteIdx && closeIdx === children.length - 1, '右舞台会话 [×] 必须严格固定在最右侧')
     assert.ok(
-      [...actionsContainer.querySelectorAll('button[aria-label]')].some((btn) => btn.getAttribute('aria-label') === 'Workbench'),
-      '抽屉模式顶栏应渲染与主会话一致的工作台按钮',
+      [...actionsContainer.querySelectorAll('button[aria-label]')].every((btn) => btn.getAttribute('aria-label') !== 'Workbench'),
+      '右舞台会话顶栏不得重复渲染嵌套工作台按钮',
     )
   })
 
@@ -461,7 +464,7 @@ describe("timeline-workbench-ux", () => {
     })
 
     const ui = mountNode()
-    await ui.render(storeMixed, e(DrawerStackShell, { activeConversationId: 1, inline: true }))
+    await ui.render(storeMixed, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     await waitForCondition(() => ui.host.querySelector('.tab-btn') !== null)
 
     // 页签标题绝不出现 `产物 (2) 2`
@@ -470,9 +473,9 @@ describe("timeline-workbench-ux", () => {
     assert.ok(!tabTexts.some((t) => t?.includes('(2)')))
     assert.ok(!tabTexts.some((t) => /MEMORY/i.test(t ?? '')), '不添加 MEMORY.md 标签页')
 
-    // 关闭按钮统一归属抽屉顶栏最右侧，工作台 tabs-bar 不再重复渲染关闭按钮
-    const closeBtn = ui.host.querySelector('.drawer-stack-header .drawer-stack-close-btn')
-    assert.ok(closeBtn, '关闭按钮 [×] 应位于统一抽屉顶栏最右侧')
+    // 关闭按钮统一归属右舞台顶栏最右侧，工作台 tabs-bar 不再重复渲染关闭按钮
+    const closeBtn = ui.host.querySelector('.right-stage-wb-header .right-stage-close-btn')
+    assert.ok(closeBtn, '关闭按钮 [×] 应位于统一右舞台顶栏最右侧')
     assert.ok(ui.host.querySelector('.workbench-tabs-scroll .workbench-close-btn') === null)
 
     // 正式产物区可见注册产物与上传附件，不含 spill 文件名
@@ -588,10 +591,10 @@ describe("timeline-workbench-ux", () => {
       conversationArtifacts: { 1: [registered] },
     })
     const ui = mountNode()
-    await ui.render(storeZh, e(DrawerStackShell, { activeConversationId: 1, inline: true }))
+    await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     await waitForCondition(() => ui.host.querySelector('.tab-btn') !== null)
-    assert.ok(ui.host.querySelector('[aria-label="工作台抽屉"]') !== null)
-    assert.ok(ui.host.querySelector('[aria-label="关闭抽屉"]') !== null)
+    assert.ok(ui.host.querySelector('[aria-label="工作台面板"]') !== null)
+    assert.ok(ui.host.querySelector('[aria-label="关闭右侧面板"]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="正式产物"]') !== null)
     assert.match(ui.host.textContent ?? '', /产物1/)
     assert.match(ui.host.textContent ?? '', /注册产物/)
@@ -601,9 +604,9 @@ describe("timeline-workbench-ux", () => {
     await act(async () => {
       storeZh.setLocale('en')
     })
-    await ui.render(storeZh, e(DrawerStackShell, { activeConversationId: 1, inline: true }))
-    assert.ok(ui.host.querySelector('[aria-label="Workbench drawer"]') !== null)
-    assert.ok(ui.host.querySelector('[aria-label="Close drawer"]') !== null)
+    await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+    assert.ok(ui.host.querySelector('[aria-label="Workbench panel"]') !== null)
+    assert.ok(ui.host.querySelector('[aria-label="Close right panel"]') !== null)
     assert.match(ui.host.textContent ?? '', /Artifacts1/)
     assert.match(ui.host.textContent ?? '', /Registered artifact/)
     localStorage.removeItem('helmx:locale')
@@ -710,7 +713,7 @@ describe("timeline-workbench-ux", () => {
     globalThis.fetch = originalFetch
   })
 
-  test('WorkbenchView 将 openWorkbenchDrawer 的 params 透传给目标插件面板，并在再次聚焦或切页时更新/清理', { timeout: 60_000 }, async () => {
+  test('WorkbenchView 将 openRightWorkbench 的 params 透传给目标插件面板，并在再次聚焦或切页时更新/清理', { timeout: 60_000 }, async () => {
     const receivedParams: Array<Readonly<Record<string, unknown>> | undefined> = []
     function FocusPanel(props: { conversation?: ConversationSummary; params?: Readonly<Record<string, unknown>> }) {
       receivedParams.push(props.params)
@@ -731,7 +734,7 @@ describe("timeline-workbench-ux", () => {
       ],
     })
 
-    store.actions.openWorkbenchDrawer({ tab: 'plugin:sample/tasks', conversationId: 1, params: { runId: 'wf_first' } })
+    store.actions.openRightWorkbench({ tab: 'plugin:sample/tasks', conversationId: 1, params: { runId: 'wf_first' } })
     const ui = mountNode()
     await ui.render(store, e(WorkbenchView, { conversationId: 1 }))
     await waitForCondition(() => ui.host.querySelector('[data-testid="focus-panel"]')?.textContent === 'wf_first')
@@ -739,7 +742,7 @@ describe("timeline-workbench-ux", () => {
 
     // 同一面板再次聚焦新 runId：keep-alive 挂载中的面板实时收到新 params
     await act(async () => {
-      store.actions.openWorkbenchDrawer({ tab: 'plugin:sample/tasks', conversationId: 1, params: { runId: 'wf_second' } })
+      store.actions.openRightWorkbench({ tab: 'plugin:sample/tasks', conversationId: 1, params: { runId: 'wf_second' } })
     })
     assert.equal(ui.host.querySelector('[data-testid="focus-panel"]')?.textContent, 'wf_second')
     assert.deepEqual(receivedParams.at(-1), { runId: 'wf_second' })
@@ -767,7 +770,7 @@ describe("timeline-workbench-ux", () => {
       })),
     })
 
-    store.actions.openWorkbenchDrawer({ tab: 'artifacts', conversationId: 1 })
+    store.actions.openRightWorkbench({ tab: 'artifacts', conversationId: 1 })
     const ui = mountNode()
     await ui.render(store, e(WorkbenchView, { conversationId: 1 }))
 

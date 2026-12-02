@@ -36,6 +36,34 @@ export function respondWorkflowAborted(ctx: RuntimeSharedContext, callId: number
   ctx.respond(callId, false, undefined, 'Workflow aborted.', true)
 }
 
+/**
+ * Settles any remaining in-flight (`running` / `pending`) nodes when a workflow run terminates
+ * non-completed (aborted, fatal error, or unrecoverable crash recovery), preserving already-settled
+ * nodes and `startedAt`-based `durationMs` without synthesizing bogus durations for `pending` nodes.
+ */
+export function settleInflightNodes(
+  nodes: readonly WorkflowNodeState[],
+  settlement: {
+    status: 'aborted' | 'failed'
+    settledAt: number
+    error?: string
+  },
+): WorkflowNodeState[] {
+  const { status, settledAt, error } = settlement
+  return nodes.map((node) => {
+    if (node.status !== 'running' && node.status !== 'pending') return node
+    const durationMs =
+      node.startedAt !== undefined ? Math.max(0, settledAt - node.startedAt) : undefined
+    return {
+      ...node,
+      status,
+      settledAt,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(error !== undefined ? { error } : {}),
+    }
+  })
+}
+
 export async function waitReadyGate(
   gate: Promise<void> | undefined,
   onEnter: () => void,
@@ -68,6 +96,7 @@ export interface RuntimeSharedContext {
   inflightActionWrites: Set<Promise<void>>
   completedByLabel: Map<string, CompletedChild>
   openLaunches: Map<number, string>
+  nodeIndexByCallId: Map<number, number>
   pendingNativeReattaches: Set<string>
   isAborted: () => boolean
   isWorkerStopped: () => boolean

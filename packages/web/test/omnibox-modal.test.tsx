@@ -596,8 +596,7 @@ describe('omnibox-modal', () => {
     // URL hash NEVER contains searchFocusAnchor!
     const hash = formatLocationHash({
       primaryTarget: store.getPrimaryTarget(),
-      splitTarget: null,
-      drawerStack: [],
+      rightStack: [],
       activeModal: null,
     })
     assert.equal(hash, '#/settings/plugins/builtin:memory')

@@ -138,18 +138,18 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       const preferSplit = options?.split === true
       const narrowViewport =
         preferSplit &&
-        store.getSplitTarget() === null &&
+        store.getRightStack().length === 0 &&
         isNarrowViewportForSplit()
       return store.actions.openTarget(target, preferSplit && !narrowViewport ? { split: true } : undefined)
     },
-    openConversationDrawer: (conversationId) => store.actions.openConversationDrawer(conversationId),
+    openConversationDrawer: (conversationId) => store.actions.openRightConversation(conversationId),
     openArtifactPreview: (artifactId, conversationId) =>
       store.actions.setActiveModal({
         kind: 'artifact-preview',
         artifactId,
         ...(conversationId !== undefined ? { conversationId } : {}),
       }),
-    openWorkbench: (options) => store.actions.openWorkbenchDrawer(options),
+    openWorkbench: (options) => store.actions.openRightWorkbench(options),
     setWorkbenchOpen: (open) => store.actions.setWorkbenchOpen(open),
     setWorkbenchTab: (tab) => store.actions.setWorkbenchTab(tab),
     notify: (message, tone, conversationId) =>

@@ -33,7 +33,7 @@ const originalFetch = globalThis.fetch
 let root: Root | undefined
 let host: HTMLElement | undefined
 let sendEvent: SseFrameSender | undefined
-let observed: { primary: ResolvedTarget; split: ResolvedTarget | null; notices: Array<{ title: string; level: string }> } | undefined
+let observed: { primary: ResolvedTarget; split: ResolvedTarget | null; rightStack: import('../src/lib/types.js').RightStageFrame[]; notices: Array<{ title: string; level: string }> } | undefined
 let navigateTo: ((target: ResolvedTarget) => void) | undefined
 let patchRequests: Array<{ url: string; method: string; body: { tags?: string[] } }> = []
 /** holdPatch=true 时 PATCH 挂起不回包也不广播，供「迟到迁移」测试手动放行。 */
@@ -149,29 +149,25 @@ function App(): React.ReactNode {
   const store = useHelmxStore()
   observed = {
     primary: store.primaryTarget,
-    split: store.splitTarget,
+    split: store.rightTarget,
+    rightStack: store.rightStack,
     notices: store.notices.map((n) => ({ title: n.title, level: n.level })),
   }
   navigateTo = (target) => store.openTarget(target)
-  const pane = (target: ResolvedTarget | null, key: string, props: { isSplit?: boolean; isDrawer?: boolean } = {}) =>
+  const pane = (target: ResolvedTarget | null, key: string, props: { isSplit?: boolean } = {}) =>
     target?.kind === 'conversation'
       ? e(ConversationPane, {
           key,
           conversationId: target.conversationId,
           ...props,
-          ...(props.isSplit ? { onCloseSplit: store.closeSplit } : {}),
-          ...(props.isDrawer ? { onCloseDrawer: () => store.setActiveModal(null) } : {}),
+          ...(props.isSplit ? { onCloseSplit: store.closeRightStage } : {}),
         })
       : null
-  const topDrawer = store.drawerStack[store.drawerStack.length - 1]
   return e(React.Fragment, null,
     store.primaryTarget.kind === 'overview'
       ? e(ConversationOverview, { key: 'primary:overview' })
       : pane(store.primaryTarget, `primary:${store.primaryTarget.kind === 'conversation' ? store.primaryTarget.conversationId : 'other'}`),
-    pane(store.splitTarget, `split:${store.splitTarget?.kind === 'conversation' ? store.splitTarget.conversationId : 'other'}`, { isSplit: true }),
-    topDrawer?.kind === 'conversation'
-      ? pane({ kind: 'conversation', conversationId: topDrawer.conversationId }, `drawer:${topDrawer.conversationId}`, { isDrawer: true })
-      : null,
+    pane(store.rightTarget, `split:${store.rightTarget?.kind === 'conversation' ? store.rightTarget.conversationId : 'other'}`, { isSplit: true }),
   )
 }
 
@@ -308,28 +304,24 @@ describe("conversation-archive-menu", () => {
     assert.equal(window.location.hash, `#/a/assistant?node=remote-node&cwd=${encodeURIComponent('/remote/work')}`)
   })
 
-  test('归档分屏目标：分屏原地替换为待命页，主屏会话保持不变', { timeout: 60_000 }, async () => {
+  test('归档右舞台目标：右舞台会话原地替换为待命页，主屏会话保持不变', { timeout: 60_000 }, async () => {
     conversations = [summary(1), summary(2)]
-    await mount('#/c/1?split=c/2')
+    await mount('#/c/1?right=c/2')
     await openMenu(1)
     await clickMenuItem('Archive conversation')
     assert.equal(patchRequests[0]?.url, '/api/conversations/2')
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
-    assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' }, '分屏应原地变为待命页而非收起')
+    assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' }, '右舞台归档后应原地变为待命页而非收起')
   })
 
-  test('归档抽屉会话：会话仍可查看，抽屉与主屏均不动', { timeout: 60_000 }, async () => {
+  test('归档堆叠右舞台会话：从栈顶剥离并保留下层帧与主屏', { timeout: 60_000 }, async () => {
     conversations = [summary(1), summary(2)]
-    await mount('#/c/1?drawer=c/2')
+    await mount('#/c/1?right=wb/artifacts&right=c/2')
     await openMenu(1)
     await clickMenuItem('Archive conversation')
     assert.equal(patchRequests[0]?.url, '/api/conversations/2')
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
-    // 抽屉保持打开（App 仍渲染 drawer pane 才有第二个菜单按钮可再开）
-    await openMenu(1)
-    const restoreItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      .find((el) => el.textContent?.includes('Restore conversation'))
-    assert.ok(restoreItem, '抽屉内菜单应随 SSE 迁移切换为恢复动作')
+    assert.deepEqual(observed?.rightStack, [{ kind: 'workbench', tab: 'artifacts' }], '堆叠右舞台会话归档后应仅剥离顶层，保留下层工作台')
   })
 
   test('恢复已归档会话不导航：主屏目标保持当前会话', { timeout: 60_000 }, async () => {

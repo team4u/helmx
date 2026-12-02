@@ -137,7 +137,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
       const conv = makeConversation()
       const store = makeMountedStore({
         conversations: [conv],
-        splitTarget: null,
+        rightTarget: null,
       })
       const openCalls: Array<{ target: unknown; opts: unknown }> = []
       const origOpenTarget = store.actions.openTarget

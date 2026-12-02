@@ -76,7 +76,7 @@ export type ActiveModal =
   | { kind: 'workspace-file'; conversationId: number; path: string; startLine?: number; endLine?: number }
   | null
 
-export type { DrawerFrame } from './drawer-stack-model.js'
+export type { RightStageFrame } from './right-stage-model.js'
 
 export interface QualifiedUiSpec<T> {
   pluginId: string
@@ -410,8 +410,8 @@ export const COMPACT_MOBILE_MAX_WIDTH = 680
 export const SPLIT_NARROW_MAX_WIDTH = 860
 export const COMPACT_MOBILE_DETAIL_TURNS = 5
 export const DESKTOP_DETAIL_TURNS = 10
-/** Minimum desktop viewport width at which the right drawer docks non-modally beside the main stage. */
-export const WORKBENCH_DOCK_MIN_WIDTH = 1280
+/** Minimum desktop viewport width at which the right stage renders inline beside the primary stage. */
+export const RIGHT_STAGE_INLINE_MIN_WIDTH = 1024
 
 /** Whether the current viewport is a compact mobile layout (`<= 680px`). */
 export function isCompactMobileViewport(): boolean {
@@ -428,13 +428,13 @@ export function isNarrowViewportForSplit(): boolean {
   return window.matchMedia(`(max-width: ${SPLIT_NARROW_MAX_WIDTH}px)`).matches
 }
 
-/** Whether the current viewport supports non-modal wide-desktop drawer docking (`>= 1280px`). */
-export function isWideDesktopViewport(): boolean {
+/** Whether the current viewport renders the right stage inline beside the primary stage (`>= 1024px`). */
+export function isInlineRightStageViewport(): boolean {
   if (typeof window === 'undefined') return false
   if (typeof window.matchMedia === 'function') {
-    return window.matchMedia(`(min-width: ${WORKBENCH_DOCK_MIN_WIDTH}px)`).matches
+    return window.matchMedia(`(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`).matches
   }
-  return typeof window.innerWidth === 'number' && window.innerWidth >= WORKBENCH_DOCK_MIN_WIDTH
+  return typeof window.innerWidth === 'number' && window.innerWidth >= RIGHT_STAGE_INLINE_MIN_WIDTH
 }
 
 /** Default turn count for conversation detail requests based on current viewport width. */
@@ -492,18 +492,23 @@ export interface HelmxStoreValue {
   actions: ActionManifest[]
   pluginConfigCatalog: PluginConfigCatalogEntry[]
 
-  // View routing & workbench state
+  // View routing & unified right-stage state
   primaryTarget: ResolvedTarget
-  splitTarget: ResolvedTarget | null
-  /** Currently focused panel (memory only, not in the URL; reset to 'primary' when the split closes). */
+  /** Ordered unified right-stage navigation stack (bottom -> top). */
+  rightStack: import('./right-stage-model.js').RightStageFrame[]
+  /** Top frame projected as a ResolvedTarget (null when empty or top is a workbench frame). */
+  rightTarget: ResolvedTarget | null
+  /** Whether any frame is currently open in the unified right stage. */
+  rightOpen: boolean
+  /** Desktop inline right-stage maximized state (memory only, not in the URL). */
+  rightMaximized: boolean
+  /** Currently focused panel (memory only, not in the URL; reset to 'primary' when the right stage closes). */
   focusedPanel: FocusedPanel
   /** Desktop left secondary navigation collapsed state (localStorage persisted; not in the URL). */
   sidebarCollapsed: boolean
   /** Conversation ID inside the 1.5s double-Esc abort confirmation window (null = not armed). */
   pendingEscAbortConversationId: number | null
-  /** Ordered right-hand drawer navigation stack (bottom -> top: workbench and child conversation frames). */
-  drawerStack: import('./drawer-stack-model.js').DrawerFrame[]
-  /** True while the top drawer frame is a workbench frame. */
+  /** True while the active right-stage surface is a workbench panel (standalone workbench or conversation workbench tab). */
   workbenchOpen: boolean
   workbenchTab: string // 'artifacts' | `plugin:${pluginId}/${panelId}` (dynamic tab, falls back in WorkbenchView)
   /** Transient focus/deep-link payload delivered to the active workbench panel (never persisted to the URL). */
@@ -558,8 +563,7 @@ export interface HelmxStoreValue {
     target: string | ResolvedTarget,
     opts?: { split?: boolean; highlightEntryId?: string; history?: 'push' | 'replace' },
   ): void
-  closeSplit(): void
-  /** Updates the currently focused panel; switching to 'split' is ignored while splitTarget is empty. */
+  /** Updates the currently focused panel; switching to 'split' is ignored while the right stage is closed. */
   setFocusedPanel(panel: FocusedPanel): void
   /** Sets the desktop sidebar collapsed state and persists it. */
   setSidebarCollapsed(collapsed: boolean): void
@@ -569,16 +573,24 @@ export interface HelmxStoreValue {
   setScreenParams(patch: Record<string, string | undefined>, options?: { split?: boolean; push?: boolean }): void
   setWorkbenchOpen(open: boolean): void
   setWorkbenchTab(tab: string): void
-  /** Push (or unwind to) a child conversation frame on the drawer navigation stack. */
-  openConversationDrawer(conversationId: number): void
-  /** Push (or focus) a workbench frame on the drawer navigation stack, optionally delivering transient focus params. */
-  openWorkbenchDrawer(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
-  /** Pop the topmost drawer frame (closes the drawer when at depth 1). */
-  popDrawer(): void
-  /** Jump back to a specific depth in the drawer stack (breadcrumb click). */
-  truncateDrawerStack(index: number): void
-  /** Close the entire drawer stack. */
-  closeAllDrawers(): void
+  /** Push (or unwind to) a conversation frame onto the unified right stage. */
+  openRightConversation(conversationId: number): void
+  /** Open a workbench panel in the right stage (in-place when inspecting the matching right-stage conversation). */
+  openRightWorkbench(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
+  /** Switch inline surface tab ('chat' or workbench panel id) on a right-stage conversation frame. */
+  setRightConversationTab(tab: string): void
+  /** Promote the top right-stage conversation to the primary stage (preserving any active workbench tab in the right stage). */
+  promoteRightConversationToPrimary(): void
+  /** Pop the topmost frame from the right stage stack (closes when at depth 1). */
+  popRightFrame(): void
+  /** Jump back to a specific depth in the right stage stack (breadcrumb click). */
+  truncateRightStack(index: number): void
+  /** Close the entire right stage stack. */
+  closeRightStage(): void
+  /** Expand or restore the desktop inline right stage to full width. */
+  setRightMaximized(maximized: boolean): void
+  /** Toggle desktop inline right-stage maximization. */
+  toggleRightMaximized(): void
   /** Activity Rail space switch: navigates the primary pane to the space's most recent target (space default when none remembered), pushing history. */
   openSpace(space: SidebarSpace): void
   setActiveModal(modal: ActiveModal): void

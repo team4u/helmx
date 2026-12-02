@@ -42,6 +42,7 @@ import {
   SPIN_CLASS,
   actionFailedNotice,
   libRunsConvBadge,
+  nonResumableReasonLabel,
   replayAcceptedNotice,
   replayMetaText,
   resumeInitiatedNotice,
@@ -456,6 +457,11 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
             <MonoId value={displayRun.resumedByRunId} />
           ),
       })
+    } else if (displayRun.resumable === false && displayRun.nonResumableCode !== undefined) {
+      items.push({
+        key: t(COPY.runKvResumability),
+        value: nonResumableReasonLabel(displayRun.nonResumableCode, locale),
+      })
     }
     return items
   }, [displayRun, locale, onOpenWorkflow, onSelectRun, ctx])
@@ -621,7 +627,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
           {displayRun.error ? (
             <div className="wf-drawer-section">
               <div className="trace-section-label">{t(COPY.nodeSectionError)}</div>
-              <Callout tone="err">{displayRun.error}</Callout>
+              <Callout tone={displayRun.status === 'aborted' ? 'warn' : 'err'}>{displayRun.error}</Callout>
             </div>
           ) : null}
 

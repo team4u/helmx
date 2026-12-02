@@ -40,7 +40,7 @@ export interface OmniboxModalProps {
  */
 export function OmniboxModal({ onClose, searchDebounceMs = 200 }: OmniboxModalProps) {
   const { locale, t } = useWebLocale()
-  const { primaryTarget, splitTarget, focusedPanel } = useLocationTargets()
+  const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
   const [scope, setScope] = useState<OmniboxScope>('all')
   const [inputEl, setInputEl] = useState<HTMLInputElement | null>(null)
   const [modalEl, setModalEl] = useState<HTMLDivElement | null>(null)
@@ -78,10 +78,10 @@ export function OmniboxModal({ onClose, searchDebounceMs = 200 }: OmniboxModalPr
   }, [modalEl])
 
   const activeConversationId = useMemo(() => {
-    const panel = resolveFocusedPanel(focusedPanel ?? 'primary', splitTarget)
-    const activeTarget = activeTargetForPanel(primaryTarget, splitTarget, panel)
+    const panel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
+    const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, panel, rightOpen)
     return activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined
-  }, [focusedPanel, primaryTarget, splitTarget])
+  }, [focusedPanel, primaryTarget, rightTarget, rightOpen])
 
   const search = useOmniboxSearch({
     inputEl,

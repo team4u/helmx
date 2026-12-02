@@ -98,7 +98,7 @@ test('PluginCard：enabled 且有 Screen 时底栏渲染打开视图，点击阻
     openBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
   assert.deepEqual(
-    [{ target: store.getPrimaryTarget(), split: store.getSplitTarget() !== null }],
+    [{ target: store.getPrimaryTarget(), split: store.getRightTarget() !== null }],
     [{ target: { kind: 'screen', pluginId: 'todo-app', screenId: 'main' }, split: false }],
     '点击打开视图以主屏 screen target 导航（首个 Screen 为主视图，不开分屏）',
   )
@@ -108,7 +108,7 @@ test('PluginCard：enabled 且有 Screen 时底栏渲染打开视图，点击阻
     splitBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
   assert.deepEqual(
-    store.getSplitTarget(),
+    store.getRightTarget(),
     { kind: 'screen', pluginId: 'todo-app', screenId: 'main' },
     '点击卡片分屏按钮应以 split: true 打开首个 Screen',
   )
@@ -197,13 +197,13 @@ test('PluginDetailDrawer 契约：enabled 插件经 store.openTarget 打开主�
     assert.deepEqual(
       [
         { target: store.getPrimaryTarget(), split: false },
-        { target: store.getSplitTarget(), split: true },
+        { target: store.getRightTarget(), split: true },
       ],
       [
         { target: { kind: 'screen', pluginId: 'todo-app', screenId: 'main' }, split: false },
         { target: { kind: 'screen', pluginId: 'todo-app', screenId: 'main' }, split: true },
       ],
-      '主屏与分屏按钮应经真实 openTarget 推进导航目标（主屏 target + splitTarget）',
+      '主屏与分屏按钮应经真实 openTarget 推进导航目标（主屏 target + rightTarget）',
     )
 
   } finally {

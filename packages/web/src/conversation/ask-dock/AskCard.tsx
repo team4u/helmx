@@ -38,11 +38,11 @@ export function AskCard({
   hostConversationId: number
   isPrimaryCard: boolean
   hasNextPendingAsk: boolean
-  shortcutPanel: 'primary' | 'split' | 'drawer'
+  shortcutPanel: 'primary' | 'split'
   shortcutActive: boolean
   onFocusReturn?: () => void
 }) {
-  const { openConversationDrawer } = useStoreActions()
+  const { openRightConversation } = useStoreActions()
   const { locale, t } = useWebLocale()
   // The same approval/prompt can appear in both an ancestor panel and a child
   // conversation drawer; form labels associate with this instance only.
@@ -163,7 +163,7 @@ export function AskCard({
         source={source}
         onPrevStep={goToPrevStep}
         onNextStep={goToNextStep}
-        onOpenSource={openConversationDrawer}
+        onOpenSource={openRightConversation}
       />
       {visibleDescription !== undefined ? (
         <div className="ask-dock-desc">{visibleDescription}</div>

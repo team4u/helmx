@@ -8,6 +8,7 @@ import {
   type HelmxLocale,
   type LocalizedText,
 } from '@helmx/ui'
+import type { WorkflowNonResumableCode } from '../../contracts-types.js'
 
 const zh = (locale: HelmxLocale): boolean => locale === 'zh-CN'
 
@@ -123,6 +124,7 @@ export const COPY = {
   runKvSavedDef: { en: 'Definition', 'zh-CN': '定义名' },
   runKvSourceRun: { en: 'Replayed from', 'zh-CN': '重放来源' },
   runKvResumedBy: { en: 'Resumed by', 'zh-CN': '已被续跑' },
+  runKvResumability: { en: 'Resumability', 'zh-CN': '续跑状态' },
   nodeKvBackend: { en: 'Agent', 'zh-CN': '代理类型' },
   nodeKvNode: { en: 'Node', 'zh-CN': '节点' },
   nodeKvExecution: { en: 'Execution', 'zh-CN': '执行句柄' },
@@ -473,6 +475,48 @@ export function libListInvalid(locale: HelmxLocale = DEFAULT_HELMX_LOCALE): stri
 
 export function actionFailedNotice(label: string, message: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   return zh(locale) ? `${label}失败：${message}` : `${label} failed: ${message}`
+}
+
+const NON_RESUMABLE_COPY: Record<WorkflowNonResumableCode, LocalizedText> = {
+  workflow_action_uncertain: {
+    en: 'Not resumable (in-flight or failed non-idempotent step with uncertain side effects)',
+    'zh-CN': '不可续跑（含未确认完成或失败的非幂等步骤，可能已产生外部副作用）',
+  },
+  journal_read_failed: {
+    en: 'Not resumable (workflow journal is missing or unreadable)',
+    'zh-CN': '不可续跑（工作流账本缺失或损坏）',
+  },
+  missing_script_source: {
+    en: 'Not resumable (script source was not persisted)',
+    'zh-CN': '不可续跑（未持久化脚本源）',
+  },
+  missing_subagent_spec: {
+    en: 'Not resumable (subagent launch spec is missing)',
+    'zh-CN': '不可续跑（缺少子代理持久化规格）',
+  },
+  missing_execution_handle: {
+    en: 'Not resumable (child session was not established before stopping)',
+    'zh-CN': '不可续跑（停止前尚未建立子会话，请直接重新发起）',
+  },
+  validation_error: {
+    en: 'Not resumable (validation error)',
+    'zh-CN': '不可续跑（参数或定义校验失败）',
+  },
+  syntax_error: {
+    en: 'Not resumable (script syntax error)',
+    'zh-CN': '不可续跑（脚本存在语法错误）',
+  },
+  crash_recovery_limit: {
+    en: 'Not resumable (crash recovery limit reached)',
+    'zh-CN': '不可续跑（连续崩溃恢复已达上限）',
+  },
+}
+
+export function nonResumableReasonLabel(
+  code: WorkflowNonResumableCode,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  return resolveLocalizedText(NON_RESUMABLE_COPY[code], locale)
 }
 
 export function buildWorkflowEditRequestLines(

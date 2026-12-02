@@ -13,6 +13,7 @@ import type {
 } from '@helmx/protocol'
 import type {
   WorkflowNodeState,
+  WorkflowNonResumableCode,
   WorkflowProgressEntry,
   WorkflowRunStatus,
   WorkflowRunSummary,
@@ -97,6 +98,7 @@ interface RunHeaderBase {
   error?: string
   errorCode?: string
   resumable?: boolean
+  nonResumableCode?: WorkflowNonResumableCode
   hasResult?: boolean
   resultPreview?: string
   replayedFrom?: string

@@ -4,10 +4,10 @@
  */
 import { HelmxError } from '@helmx/protocol'
 import type { WorkflowNodeState } from '../../contracts.js'
-import type { JournalReadResult, WorkflowJournalEntry } from '../dsl/index.js'
+import { settleInflightNodes, type JournalReadResult, type WorkflowJournalEntry } from '../dsl/index.js'
 import { writeRedactedStderr, type RunCoordinatorCore } from './active-runs.js'
 import type { DslRunDriver } from './dsl-driver.js'
-import { inspectRunResumability } from './resumability.js'
+import { applyTerminalResumability, inspectRunResumability } from './resumability.js'
 import { childIdsOfHeader, errorMessage } from './run-repository.js'
 import type { SubagentRunDriver } from './subagent-driver.js'
 import type { DslWorkflowRunHeader, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
@@ -195,20 +195,13 @@ export class StartupRecoveryCoordinator {
             if (item.code === 'crash_recovery_limit') {
               item.header.crashRecoveries = (item.header.crashRecoveries ?? 0) + 1
             }
-            const updateNodes = (nodes: WorkflowNodeState[] | undefined) =>
-              nodes?.map((n) =>
-                n.status === 'running' || n.status === 'pending'
-                  ? { ...n, status: 'failed' as const, settledAt: now, error: item.header.error }
-                  : n,
-              )
-            item.header.nodes = updateNodes(item.header.nodes)
-            item.detail.nodes = updateNodes(item.detail.nodes)
-            item.header.resumable = inspectRunResumability(
-              item.header,
-              item.detail,
-              this.core.resumabilityContext(),
-              { mode: 'failed' },
-            ).resumable
+            const settle = (nodes: WorkflowNodeState[] | undefined) =>
+              nodes !== undefined
+                ? settleInflightNodes(nodes, { status: 'failed', settledAt: now, error: item.header.error })
+                : undefined
+            item.header.nodes = settle(item.header.nodes)
+            item.detail.nodes = settle(item.detail.nodes)
+            applyTerminalResumability(item.header, item.detail, this.core.resumabilityContext())
             await repo.saveDetail(item.detail)
             repo.saveHeader(item.header)
             changed = true
@@ -230,6 +223,8 @@ export class StartupRecoveryCoordinator {
             item.header.crashRecoveries = (item.header.crashRecoveries ?? 0) + 1
             item.header.phase = 'running'
           }
+          delete item.header.resumable
+          delete item.header.nonResumableCode
           item.header.updatedAt = Date.now()
           repo.saveHeader(item.header)
           changed = true

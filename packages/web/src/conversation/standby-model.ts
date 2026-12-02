@@ -26,7 +26,7 @@ import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
-import type { ActiveModal, FocusedPanel, ResolvedTarget } from '../lib/types.js'
+import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen } from '../shell/shortcuts-model.js'
 import { isTextInputElement } from '../shell/version-watch-model.js'
 import { envDraftError, parseCompactSlashCommand, type EnvDraft } from './composer-model.js'
@@ -389,9 +389,10 @@ export function isCoarseTouchViewport(
 export interface StandbyAutoFocusInput {
   panel: 'primary' | 'split'
   focusedPanel: FocusedPanel
-  splitTarget: ResolvedTarget | null
+  rightOpen: boolean
+  rightMaximized?: boolean
+  rightOverlayOpen: boolean
   activeModal: ActiveModal
-  drawerStackLength: number
   isMobile: boolean
   /** True only when triggered by an explicit user action (e.g. clicking New Topic); allows mobile focus inside user gesture. */
   explicitFocus?: boolean
@@ -435,10 +436,14 @@ function isEditableFocusTarget(el: Element | null): boolean {
  *    not block focusing a newly opened standby composer.
  */
 export function shouldAutoFocusStandbyTextarea(input: StandbyAutoFocusInput): boolean {
-  if (input.panel !== resolveFocusedPanel(input.focusedPanel, input.splitTarget)) {
+  const effectiveFocused = input.rightMaximized && input.rightOpen ? 'split' : input.focusedPanel
+  if (input.panel !== resolveFocusedPanel(effectiveFocused, input.rightOpen)) {
     return false
   }
-  if (input.activeModal !== null || input.drawerStackLength > 0) {
+  if (input.panel === 'primary' && input.rightMaximized) {
+    return false
+  }
+  if (input.activeModal !== null || input.rightOverlayOpen) {
     return false
   }
   const dialogOpen = input.hasOpenDialog !== undefined ? input.hasOpenDialog : hasDialogOpen()
@@ -463,7 +468,7 @@ export function shouldAutoFocusStandbyTextarea(input: StandbyAutoFocusInput): bo
     if (input.paneEl !== undefined && input.paneEl !== null && input.paneEl.contains(activeEl)) {
       return false
     }
-    if (input.splitTarget !== null && typeof activeEl.closest === 'function') {
+    if (input.rightOpen && typeof activeEl.closest === 'function') {
       const activePanel = activeEl.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
       if ((activePanel === 'primary' || activePanel === 'split') && activePanel !== input.panel) {
         return false

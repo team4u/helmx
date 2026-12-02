@@ -119,7 +119,7 @@ flowchart LR
 | `markdownCodeBlock` | `'markdown.codeBlock'` | 自定义 fenced code block（如 Mermaid、JSON Render）可视化渲染器。 |
 | `toolView` | `'tool.view'` | 自定义特定工具调用条目的折叠摘要与展开视图（建议配合 `useTimelineToolCalls` 读取同回合工具追踪）。 |
 | `composerCompleter` | `'composer.completer'` | 输入框触发字符补全数据源；`COMPOSER_COMPLETER_TRIGGERS` 限定合法触发符为 **`'@'` \| `'#'` \| `':'`**（`'/'` 保留给宿主命令与技能，禁止用于补全器）。 |
-| `workbenchPanel` | `'workbench.panel'` | 右侧抽屉工作台标签页（支持宽屏非模态停靠与窄屏抽屉栈）。 |
+| `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页（支持 `layout: 'padded' \| 'full-bleed'` 与 `preferredWidth: 'compact' \| 'wide'` 自适应宿主容器，以及右栏会话内联页签切换）。 |
 | `command` | `'commandPalette'` | 命令面板动作、斜杠命令与可选全局快捷键绑定。 |
 | `settingsPanel` | `'settings.panel'` | 插件中心 / 设置页中的配置面板视图。 |
 | `slot` | `'plugin.slot'` | 精准注入宿主预留的 8 个界面扩展插槽之一。 |

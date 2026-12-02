@@ -7,9 +7,10 @@
 import { useCallback, useContext, useEffect, useRef } from 'react'
 import type * as React from 'react'
 import { isElementVisibleInDocument } from '../../lib/dom-visibility.js'
-import { topDrawerFrame } from '../../lib/drawer-stack-model.js'
 import { resolveFocusedPanel } from '../../lib/panel-focus.js'
+import { topRightStageFrame } from '../../lib/right-stage-model.js'
 import { HelmxExternalStoreContext } from '../../lib/store-context.js'
+import { isInlineRightStageViewport } from '../../lib/types.js'
 import { hasAnyOpenOverlay } from '../../shell/shortcuts-model.js'
 import { shouldAutoFocusAskDock } from '../ask-dock-model.js'
 
@@ -31,7 +32,7 @@ interface AskCardFocusOptions {
   isPrimaryCard: boolean
   safeActiveStep: number
   safeActiveStepRef: React.RefObject<number>
-  shortcutPanel: 'primary' | 'split' | 'drawer'
+  shortcutPanel: 'primary' | 'split'
   shortcutActive: boolean
   hostConversationId: number
 }
@@ -60,17 +61,25 @@ export function useAskCardFocus({
     const activeModal = externalStore?.getActiveModal() ?? null
     if (activeModal !== null || hasAnyOpenOverlay(null, false)) return false
     if (externalStore === null) return true
-    const drawerStack = externalStore.getDrawerStack()
-    const topFrame = topDrawerFrame(drawerStack)
-    if (topFrame !== undefined) {
+    const rightOpen = externalStore.getRightOpen()
+    const topFrame = topRightStageFrame(externalStore.getRightStack())
+    if (rightOpen && !isInlineRightStageViewport()) {
       return (
-        topFrame.kind === 'conversation' &&
-        shortcutPanel === 'drawer' &&
+        topFrame?.kind === 'conversation' &&
+        topFrame.tab === undefined &&
+        shortcutPanel === 'split' &&
         topFrame.conversationId === hostConversationId
       )
     }
-    const focused = resolveFocusedPanel(externalStore.getFocusedPanel(), externalStore.getSplitTarget())
-    return focused === shortcutPanel
+    if (shortcutPanel === 'split') {
+      return (
+        topFrame?.kind === 'conversation' &&
+        topFrame.tab === undefined &&
+        topFrame.conversationId === hostConversationId &&
+        resolveFocusedPanel(externalStore.getFocusedPanel(), rightOpen) === 'split'
+      )
+    }
+    return resolveFocusedPanel(externalStore.getFocusedPanel(), rightOpen) === 'primary'
   }, [isPrimaryCard, shortcutActive, externalStore, shortcutPanel, hostConversationId, formRef])
 
   const focusStepPrimaryControl = useCallback((stepIndex: number): boolean => {

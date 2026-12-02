@@ -66,7 +66,7 @@ function mountHarness(profileId = 'assistant', nodeId?: string): Harness {
   const store = makeTestStore({
     profiles,
     primaryTarget: { kind: 'agent', profileId, ...(nodeId !== undefined ? { nodeId } : {}) },
-    splitTarget: null,
+    rightTarget: null,
     focusedPanel: 'primary',
   })
   const draftKey = standbyDraftKey({ panel: 'primary', profileId, nodeId })

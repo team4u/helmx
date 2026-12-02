@@ -52,7 +52,7 @@ export function useStandbySend(input: {
     t,
   } = input
   const { openTarget } = useStoreActions()
-  const { primaryTarget, splitTarget } = useLocationTargets()
+  const { primaryTarget, rightTarget } = useLocationTargets()
 
   const coordinateTarget = useMemo<ResolvedTarget>(
     () => ({
@@ -65,7 +65,7 @@ export function useStandbySend(input: {
   )
   const viewingRef = useRef(false)
   const isViewingTarget = isSplit
-    ? isSameResolvedTarget(splitTarget, coordinateTarget)
+    ? isSameResolvedTarget(rightTarget, coordinateTarget)
     : isSameResolvedTarget(primaryTarget, coordinateTarget)
   useLayoutEffect(() => {
     viewingRef.current = isViewingTarget

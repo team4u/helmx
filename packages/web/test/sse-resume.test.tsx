@@ -2184,7 +2184,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('reconnect snapshot deleting visible conversations syncs primary fallback, split, drawerStack, modal, and suppresses 404 detail/artifact requests', { timeout: 60_000 }, async () => {
+  test('reconnect snapshot deleting visible conversations syncs primary fallback, rightStack, modal, and suppresses 404 detail/artifact requests', { timeout: 60_000 }, async () => {
     const detailRequested: number[] = []
     const artifactsRequested: number[] = []
     const historyLog: Array<{ method: 'push' | 'replace'; hash: string }> = []
@@ -2200,12 +2200,12 @@ describe("sse-resume", () => {
     }) as typeof history.replaceState
 
     const c1 = { ...conv(1, 'PrimaryRemote'), nodeId: 'gpu-1', cwd: '/remote/p1', stateChangeSeq: 1, lastEntryId: 10 }
-    const c2 = { ...conv(2, 'SplitConv'), stateChangeSeq: 1, lastEntryId: 20 }
-    const c3 = { ...conv(3, 'TopDrawerConv'), stateChangeSeq: 1, lastEntryId: 30 }
-    const c4 = { ...conv(4, 'LowerDrawerSurviving'), stateChangeSeq: 2, lastEntryId: 40 }
+    const c2 = { ...conv(2, 'TopRightConv'), stateChangeSeq: 1, lastEntryId: 20 }
+    const c3 = { ...conv(3, 'MidRightConv'), stateChangeSeq: 1, lastEntryId: 30 }
+    const c4 = { ...conv(4, 'LowerRightSurviving'), stateChangeSeq: 2, lastEntryId: 40 }
 
     const h = await mountProvider({
-      hash: '#/c/1?split=c/2&drawer=c/4&drawer=c/3&drawer=wb@3/artifacts&modal=file&conv=2&path=README.md',
+      hash: '#/c/1?right=c/4&right=c/3@artifacts&right=c/2&modal=file&conv=2&path=README.md',
       onFetch: (path) => {
         const artMatch = /^\/api\/conversations\/(\d+)\/artifacts/.exec(path)
         if (artMatch) {
@@ -2267,9 +2267,9 @@ describe("sse-resume", () => {
         nodeId: 'gpu-1',
         cwd: '/remote/p1',
       })
-      // 2. Split closed, drawerStack pruned #3 + wb@3 leaving only surviving #4, modal bound to #2 closed
-      assert.equal(h.store().splitTarget, null)
-      assert.deepEqual(h.store().drawerStack, [{ kind: 'conversation', conversationId: 4 }])
+      // 2. Right stack pruned #2 + #3 leaving only surviving #4, modal bound to #2 closed
+      assert.deepEqual(h.store().rightTarget, { kind: 'conversation', conversationId: 4 })
+      assert.deepEqual(h.store().rightStack, [{ kind: 'conversation', conversationId: 4 }])
       assert.equal(h.store().activeModal, null)
       // 3. History write-back used replace (no dead push entry)
       assert.ok(historyLog.length > 0 && historyLog.every((entry) => entry.method === 'replace'), `expected replace-only history sync, got ${JSON.stringify(historyLog)}`)
