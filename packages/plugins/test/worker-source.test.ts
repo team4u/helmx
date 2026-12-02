@@ -79,13 +79,14 @@ function runWorkerRaw(
         return
       }
       if (message.method === 'workflow') {
-        outcome.workflowRefs.push(message.payload)
-        const source = message.payload?.name !== undefined ? options.workflows?.[message.payload.name] : undefined
+        const ref = message.payload?.ref
+        outcome.workflowRefs.push(ref)
+        const source = ref?.name !== undefined ? options.workflows?.[ref.name] : undefined
         if (source === undefined) {
-          worker.postMessage({ type: 'response', callId: message.callId, ok: false, error: `missing '${message.payload?.name}'` })
+          worker.postMessage({ type: 'response', callId: message.callId, ok: false, error: `missing '${ref?.name}'` })
           return
         }
-        worker.postMessage({ type: 'response', callId: message.callId, ok: true, value: { name: message.payload.name, body: source } })
+        worker.postMessage({ type: 'response', callId: message.callId, ok: true, value: { name: ref.name, body: source } })
         return
       }
       worker.postMessage({ type: 'response', callId: message.callId, ok: false, error: `unsupported '${message.method}'` })
