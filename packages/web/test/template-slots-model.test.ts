@@ -10,6 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { DEFAULT_NOTES_STARTERS } from '@helmx/plugins/notes'
 import {
   createInitialTemplateValues,
   createTemplateSession,
@@ -183,5 +184,57 @@ describe('template-slots-model', () => {
     const parsed = parsePromptTemplate('检索「{{关键词}}」并聚焦 {{目录=全部}}')
     assert.equal(findFirstMissingRequiredSlot(parsed, { 关键词: '   ', 目录: '全部' })?.name, '关键词')
     assert.equal(findFirstMissingRequiredSlot(parsed, { 关键词: '缓存', 目录: '' }), null)
+  })
+
+  test('parses and renders all 4 builtin:notes default starters cleanly without unresolved braces', { timeout: 60_000 }, () => {
+    assert.equal(DEFAULT_NOTES_STARTERS.length, 4)
+
+    for (const starter of DEFAULT_NOTES_STARTERS) {
+      const parsed = parsePromptTemplate(starter.prompt)
+      assert.equal(parsed.hasSlots, true, `starter "${starter.label}" should contain template slots`)
+      assert.ok(parsed.slots.length > 0, `starter "${starter.label}" should expose non-empty slots`)
+
+      for (const seg of parsed.segments) {
+        if (seg.kind === 'text') {
+          assert.equal(seg.text.includes('{{'), false, `unresolved "{{" in starter "${starter.label}"`)
+          assert.equal(seg.text.includes('}}'), false, `unresolved "}}" in starter "${starter.label}"`)
+        }
+      }
+
+      const init = createTemplateSession(starter.prompt)
+      assert.ok(init !== null, `starter "${starter.label}" should create a template session`)
+      assert.equal(init.text.includes('{{'), false, `default render of "${starter.label}" leaked "{{"`)
+      assert.equal(init.text.includes('}}'), false, `default render of "${starter.label}" leaked "}}"`)
+      assert.ok(init.text.trim().length > 0, `default render of "${starter.label}" should be non-empty`)
+
+      const filled: Record<string, string> = { ...init.session.values }
+      for (const slot of parsed.slots) {
+        if (slot.required) {
+          filled[slot.name] = `示例_${slot.name}`
+        }
+      }
+      assert.equal(
+        findFirstMissingRequiredSlot(parsed, filled),
+        null,
+        `starter "${starter.label}" should pass validation after filling required slots`,
+      )
+      const rendered = renderTemplateText(parsed, filled)
+      assert.equal(rendered.includes('{{'), false, `filled render of "${starter.label}" leaked "{{"`)
+      assert.equal(rendered.includes('}}'), false, `filled render of "${starter.label}" leaked "}}"`)
+      for (const slot of parsed.slots) {
+        assert.ok(rendered.includes(filled[slot.name]!), `filled render of "${starter.label}" missing slot "${slot.name}"`)
+      }
+    }
+
+    // Spot-check slot kinds and multiline semantics across the 4 default starters.
+    const [quickCapture, clip, organize, search] = DEFAULT_NOTES_STARTERS.map((s) => parsePromptTemplate(s.prompt))
+    assert.equal(quickCapture?.slotByName['内容']?.multiline, true)
+    assert.equal(clip?.slotByName['出处']?.defaultValue, '无')
+    assert.equal(clip?.slotByName['原文内容']?.multiline, true)
+    assert.deepEqual(organize?.slotByName['范围']?.options, ['7天', '14天', '30天'])
+    assert.equal(organize?.slotByName['关注方向']?.defaultValue, '全部主题')
+    assert.equal(findFirstMissingRequiredSlot(organize!, createInitialTemplateValues(organize!)), null)
+    assert.equal(search?.slotByName['关键词或问题']?.required, true)
+    assert.equal(search?.slotByName['关键词或问题']?.multiline, false)
   })
 })
