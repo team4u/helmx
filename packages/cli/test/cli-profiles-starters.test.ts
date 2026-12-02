@@ -96,10 +96,13 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
     [['profiles', 'create', 'w', '--starters', '[{"label":" ","prompt":"y"}]'], /label cannot be empty after trimming/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":""}]'], /prompt cannot be whitespace-only/],
     [
-      ['profiles', 'create', 'w', '--starters', JSON.stringify(Array.from({ length: 7 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })))],
-      /--starters supports at most 6 items/,
+      ['profiles', 'create', 'w', '--starters', JSON.stringify(Array.from({ length: 21 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })))],
+      /--starters supports at most 20 items/,
     ],
-    [['profiles', 'update', 'w', '--starters', '[{"label":"x","prompt":"y","extra":1}]'], /only accepts label and prompt fields/],
+    [['profiles', 'update', 'w', '--starters', '[{"label":"x","prompt":"y","extra":1}]'], /only accepts label, prompt, pinToEmpty, model, and thinkingLevel fields/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","pinToEmpty":"yes"}]'], /pinToEmpty must be a boolean/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":123}]'], /model must be a string/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","thinkingLevel":123}]'], /thinkingLevel must be a string/],
   ]
   for (const [argv, pattern] of bad) {
     const r = await runCliCaptured(argv, env)
@@ -108,4 +111,80 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
   }
   // Validation runs before HTTP requests: zero Hub hits
   assert.equal(hub.hits.length, 0, `validation should run before HTTP, got ${JSON.stringify(hub.hits)}`)
+})
+
+test('profiles create --starters supports pinToEmpty, model, thinkingLevel and up to 20 items; helmx templates list/save/delete work end-to-end', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-templates-')
+  const savedTemplates = [
+    { id: 'code-review', label: 'Code Review', prompt: 'Review {{目录@directory}}', model: 'tier/reviewer', thinkingLevel: 'high' },
+  ]
+  const hub = await startMockHub(
+    {
+      'POST /api/profiles': (body) => ({ body }),
+      'GET /api/templates': () => ({ body: savedTemplates }),
+      'PUT /api/templates/code-review': (body) => ({ body: { id: 'code-review', ...(body as Record<string, unknown>) } }),
+      'DELETE /api/templates/code-review': () => ({ body: { ok: true } }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  // Up to 20 starters with optional pinToEmpty / model / thinkingLevel accepted
+  const starters20 = Array.from({ length: 20 }, (_, i) => ({
+    label: `Template ${i + 1}`,
+    prompt: `Run task ${i + 1}`,
+    ...(i === 0 ? { pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high' } : {}),
+  }))
+  const created = await runCliCaptured(
+    ['profiles', 'create', 'helper20', '--starters', JSON.stringify(starters20), '--json'],
+    env,
+  )
+  assert.equal(created.code, 0, created.err)
+  const postBody = hub.hits.find((h) => h.method === 'POST')?.body as { starters: unknown[] }
+  assert.equal(postBody.starters.length, 20)
+  assert.deepEqual(postBody.starters[0], {
+    label: 'Template 1',
+    prompt: 'Run task 1',
+    pinToEmpty: false,
+    model: 'tier/reviewer',
+    thinkingLevel: 'high',
+  })
+
+  // helmx templates list (JSON & human)
+  const listed = await runCliCaptured(['templates', 'list', '--json'], env)
+  assert.equal(listed.code, 0, listed.err)
+  assert.deepEqual(JSON.parse(listed.out), savedTemplates)
+
+  const listedHuman = await runCliCaptured(['templates', 'list'], env)
+  assert.equal(listedHuman.code, 0, listedHuman.err)
+  assert.match(listedHuman.out, /code-review/)
+  assert.match(listedHuman.out, /Code Review/)
+
+  // helmx templates save
+  const saved = await runCliCaptured(
+    [
+      'templates', 'save', 'code-review',
+      '--label', 'Code Review',
+      '--prompt', 'Review {{目录@directory}}',
+      '--model', 'tier/reviewer',
+      '--thinking', 'high',
+      '--json',
+    ],
+    env,
+  )
+  assert.equal(saved.code, 0, saved.err)
+  const putHit = hub.hits.find((h) => h.method === 'PUT' && h.path === '/api/templates/code-review')
+  assert.ok(putHit !== undefined)
+  assert.deepEqual(putHit.body, {
+    label: 'Code Review',
+    prompt: 'Review {{目录@directory}}',
+    model: 'tier/reviewer',
+    thinkingLevel: 'high',
+  })
+
+  // helmx templates delete
+  const deleted = await runCliCaptured(['templates', 'delete', 'code-review', '--json'], env)
+  assert.equal(deleted.code, 0, deleted.err)
+  assert.deepEqual(JSON.parse(deleted.out), { ok: true })
+  assert.ok(hub.hits.some((h) => h.method === 'DELETE' && h.path === '/api/templates/code-review'))
 })

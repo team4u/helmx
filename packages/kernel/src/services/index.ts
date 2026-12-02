@@ -39,6 +39,14 @@ export {
 } from './profile-service.js'
 
 export {
+  TemplateService,
+  validatePromptTemplate,
+  type PromptTemplate,
+  type TemplateSaveHooks,
+  type TemplateServiceEvents,
+} from './template-service.js'
+
+export {
   SkillService,
   MAX_SKILL_FILE_BYTES,
   MAX_CUSTOM_SKILL_REFERENCES,

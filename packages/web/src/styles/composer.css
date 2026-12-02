@@ -1047,6 +1047,21 @@ button.attachment-chip:disabled {
   min-width: 240px;
 }
 
+.composer-starter-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.composer-starter-model-badge {
+  font-size: 10.5px;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .composer-starter-slot-badge {
   font-size: 10.5px;
 }
@@ -1205,6 +1220,52 @@ button.attachment-chip:disabled {
   border-radius: var(--radius-xs);
   background: var(--bg-subtle);
   border-color: var(--border-strong);
+}
+
+.template-slot-schema {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin: 1px 3px;
+  max-width: 100%;
+}
+
+.template-slot-schema-directory,
+.template-slot-schema-file {
+  min-width: 220px;
+  max-width: min(420px, 100%);
+}
+
+.template-slot-schema-directory .cwd-picker-row,
+.template-slot-schema-file .cwd-picker-row {
+  width: 100%;
+  min-width: 0;
+}
+
+.template-slot-schema-model,
+.template-slot-schema-node,
+.template-slot-schema-profile {
+  min-width: 120px;
+  max-width: min(260px, 100%);
+}
+
+.template-slot-schema-node .helmx-select,
+.template-slot-schema-profile .helmx-select {
+  width: 100%;
+}
+
+.template-slot-schema.is-optional .helmx-input-wrap,
+.template-slot-schema.is-optional .helmx-select-trigger,
+.template-slot-schema.is-optional .composer-model-button-field {
+  border-style: dashed;
+}
+
+.template-slot-schema.is-invalid .helmx-input-wrap,
+.template-slot-schema.is-invalid .helmx-select-trigger,
+.template-slot-schema.is-invalid .composer-model-button-field {
+  border-style: solid;
+  border-color: var(--err);
+  background: var(--err-bg);
 }
 
 .template-slot-multiline {

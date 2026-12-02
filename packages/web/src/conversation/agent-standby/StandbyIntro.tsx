@@ -14,6 +14,11 @@ import { useIsMobile } from '../composer-model.js'
 import { COMPOSER_SHORTCUTS } from '../keybindings-model.js'
 import { StandbyProfilePicker } from '../StandbyProfilePicker.js'
 import { isCoarseTouchViewport, type StandbyProfileOption } from '../standby-model.js'
+import {
+  presetOfTemplate,
+  selectEmptyPinnedStarters,
+  type PromptTemplateModelPreset,
+} from '../prompt-templates-model.js'
 import { parsePromptTemplate } from '../template-slots-model.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
@@ -31,7 +36,7 @@ export interface StandbyIntroProps {
   sending: boolean
   textareaRef: RefObject<HTMLTextAreaElement | null>
   onSwitchProfile: (nextProfileId: string, closePicker?: () => void) => void
-  onApplyStarter: (prompt: string) => void
+  onApplyStarter: (prompt: string, preset?: PromptTemplateModelPreset) => void
 }
 
 export function StandbyIntro({
@@ -77,6 +82,8 @@ export function StandbyIntro({
     )
   }, [panel])
 
+  const pinnedStarters = selectEmptyPinnedStarters(profile.starters)
+
   return (
     <>
       <div className="agent-standby-intro">
@@ -112,9 +119,9 @@ export function StandbyIntro({
           </Stack>
         </div>
       ) : null}
-      {profile.starters !== undefined && profile.starters.length > 0 ? (
+      {pinnedStarters.length > 0 ? (
         <div className="timeline-starters">
-          {profile.starters.map((starter, index) => {
+          {pinnedStarters.map((starter, index) => {
             const parsed = parsePromptTemplate(starter.prompt)
             return (
               <button
@@ -124,7 +131,7 @@ export function StandbyIntro({
                 title={starter.prompt}
                 disabled={sending}
                 data-template-slots={parsed.hasSlots ? parsed.slots.length : undefined}
-                onClick={() => onApplyStarter(starter.prompt)}
+                onClick={() => onApplyStarter(starter.prompt, presetOfTemplate(starter))}
               >
                 <HelmxIcon name={parsed.hasSlots ? 'sliders' : 'corner-down-right'} size={11} />
                 <span className="timeline-starter-label">{starter.label}</span>

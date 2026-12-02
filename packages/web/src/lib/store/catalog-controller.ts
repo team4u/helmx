@@ -8,6 +8,7 @@ import type {
   HostModelsSlice,
   HostProfilesSlice,
   PluginConfigCatalogEntry,
+  PromptTemplate,
   ProviderConfig,
   SkillSummary,
 } from '@helmx/protocol/browser'
@@ -27,6 +28,7 @@ export class StoreCatalogController {
     skills: [],
     actions: [],
     pluginConfigCatalog: [],
+    templates: [],
   }
   private profilesSlice: ProfilesSlice = {
     profiles: [],
@@ -53,6 +55,7 @@ export class StoreCatalogController {
   getSkills = (): SkillSummary[] => this.catalogState.skills
   getActionsList = (): ActionManifest[] => this.catalogState.actions
   getPluginConfigCatalog = (): PluginConfigCatalogEntry[] => this.catalogState.pluginConfigCatalog
+  getTemplates = (): PromptTemplate[] => this.catalogState.templates
 
   patchCatalog = (patch: Partial<CatalogSlice>, plan = emptyPlan(), deferEmit = false): void => {
     const prev = this.catalogState
@@ -109,6 +112,7 @@ export class StoreCatalogController {
     if (next.skills !== prev.skills) { plan.domains.add('skills'); changed = true }
     if (next.actions !== prev.actions) { plan.domains.add('actions'); changed = true }
     if (next.pluginConfigCatalog !== prev.pluginConfigCatalog) { plan.domains.add('pluginConfigCatalog'); changed = true }
+    if (next.templates !== prev.templates) { plan.domains.add('templates'); changed = true }
     if (!changed) return
     this.catalogState = next
     plan.domains.add('catalog')
@@ -129,6 +133,7 @@ export class StoreCatalogController {
         skills: [],
         actions: [],
         pluginConfigCatalog: [],
+        templates: [],
       },
       plan,
       deferEmit,

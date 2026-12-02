@@ -116,7 +116,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit, onCloseSplit
     pushNotice,
     t,
   })
-  const { addFiles, applyStarter } = useStandbyDraftActions({ draftKey, textareaRef, pushNotice, t })
+  const { addFiles, applyStarter, applySlashTemplate } = useStandbyDraftActions({ draftKey, textareaRef, pushNotice, t })
   const { resetEnvToDefault, switchProfile } = useStandbyProfileNavigation({
     draftKey,
     draft,
@@ -206,6 +206,8 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit, onCloseSplit
             textareaRef={textareaRef}
             onSend={submitDraft}
             onAddFiles={addFiles}
+            onApplyStarter={applyStarter}
+            onApplySlashTemplate={applySlashTemplate}
             onResetEnvToDefault={resetEnvToDefault}
           />
         </ComposerCommandContext.Provider>

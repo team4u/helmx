@@ -21,6 +21,19 @@ import {
   renderTemplateText,
   updateTemplateSessionValue,
 } from '../src/conversation/template-slots-model.js'
+import {
+  formatTemplateModelBadge,
+  mergePromptTemplates,
+  presetOfTemplate,
+  selectEmptyPinnedStarters,
+} from '../src/conversation/prompt-templates-model.js'
+import { detectCompletionToken } from '../src/conversation/composer-completion-model.js'
+import {
+  buildSlashMenuItems,
+  filterSlashMenuItems,
+  removeTokenBeforeCaret,
+} from '../src/lib/commands-model.js'
+import { createWebTranslator } from '../src/i18n/catalog.js'
 
 describe('template-slots-model', () => {
   test('parses all 4 slot syntaxes and produces expected specs and initial values', { timeout: 60_000 }, () => {
@@ -236,5 +249,143 @@ describe('template-slots-model', () => {
     assert.equal(findFirstMissingRequiredSlot(organize!, createInitialTemplateValues(organize!)), null)
     assert.equal(search?.slotByName['关键词或问题']?.required, true)
     assert.equal(search?.slotByName['关键词或问题']?.multiline, false)
+  })
+
+  test('parses @directory/@file/@model/@node/@profile format suffixes with ? and =default while rejecting @unknown', { timeout: 60_000 }, () => {
+    const raw =
+      '检查 {{目录@directory}} 下的 {{文件@file?}}，用 {{评审模型@model=tier/reviewer}} 在 {{节点@node}} 由 {{角色@profile=coder}} 执行，邮箱 {{邮箱=user@example.com}}，忽略 {{未知@unknown}} 和 {{@directory}}'
+    const parsed = parsePromptTemplate(raw)
+
+    assert.equal(parsed.slots.length, 6)
+    assert.deepEqual(parsed.slotByName['目录'], {
+      name: '目录',
+      kind: 'required',
+      required: true,
+      defaultValue: '',
+      multiline: false,
+      format: 'directory',
+    })
+    assert.deepEqual(parsed.slotByName['文件'], {
+      name: '文件',
+      kind: 'optional',
+      required: false,
+      defaultValue: '',
+      multiline: false,
+      format: 'file',
+    })
+    assert.deepEqual(parsed.slotByName['评审模型'], {
+      name: '评审模型',
+      kind: 'default',
+      required: false,
+      defaultValue: 'tier/reviewer',
+      multiline: false,
+      format: 'model',
+    })
+    assert.deepEqual(parsed.slotByName['节点'], {
+      name: '节点',
+      kind: 'required',
+      required: true,
+      defaultValue: '',
+      multiline: false,
+      format: 'node',
+    })
+    assert.deepEqual(parsed.slotByName['角色'], {
+      name: '角色',
+      kind: 'default',
+      required: false,
+      defaultValue: 'coder',
+      multiline: false,
+      format: 'profile',
+    })
+    // Default value containing `@` must stay a normal default text slot!
+    assert.deepEqual(parsed.slotByName['邮箱'], {
+      name: '邮箱',
+      kind: 'default',
+      required: false,
+      defaultValue: 'user@example.com',
+      multiline: false,
+    })
+
+    // Unknown format suffix stays verbatim literal text
+    const rendered = renderTemplateText(parsed, {
+      ...createInitialTemplateValues(parsed),
+      目录: '/repo/app',
+      节点: 'gpu-1',
+    })
+    assert.ok(rendered.includes('/repo/app'))
+    assert.ok(rendered.includes('tier/reviewer'))
+    assert.ok(rendered.includes('user@example.com'))
+    assert.ok(rendered.includes('{{未知@unknown}}'), 'invalid @unknown suffix must stay literal plain text')
+
+    // Standalone unknown format or empty name before @ is rejected cleanly
+    assert.equal(hasTemplateSlots('{{foo@bar}}'), false)
+    assert.equal(hasTemplateSlots('{{@directory}}'), false)
+    assert.equal(hasTemplateSlots('{{a@directory:opt1|opt2}}'), false)
+
+    // Duplicate slot names propagate format from later typed occurrence
+    const dup = parsePromptTemplate('先看 {{目标}}，再在 {{目标@directory}} 运行测试')
+    assert.equal(dup.slots.length, 1)
+    assert.equal(dup.slotByName['目标']?.format, 'directory')
+  })
+
+  test('prompt-templates-model helpers and slash menu fuzzy template search (incl. Chinese)', { timeout: 60_000 }, () => {
+    const starters = [
+      { label: 'P1', prompt: 'p1' },
+      { label: 'Unpinned', prompt: 'p-hide', pinToEmpty: false },
+      { label: 'P2', prompt: 'p2', pinToEmpty: true, model: 'openai/gpt-5', thinkingLevel: 'high' },
+      { label: 'P3', prompt: 'p3' },
+      { label: 'P4', prompt: 'p4' },
+      { label: 'P5', prompt: 'p5' },
+      { label: 'P6', prompt: 'p6' },
+      { label: 'P7', prompt: 'p7' },
+    ]
+    const pinned = selectEmptyPinnedStarters(starters)
+    assert.deepEqual(
+      pinned.map((s) => s.label),
+      ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'],
+    )
+    assert.deepEqual(presetOfTemplate(starters[2]!), { model: 'openai/gpt-5', thinkingLevel: 'high' })
+    assert.equal(presetOfTemplate(starters[0]!), undefined)
+    assert.equal(formatTemplateModelBadge(starters[2]!), 'gpt-5 · high')
+
+    const merged = mergePromptTemplates(
+      [{ label: '角色代码审查', prompt: '审查 {{目录@directory}}', model: 'tier/reviewer' }],
+      [{ id: 'daily-summary', label: '每日进度总结', prompt: '总结今天的工作' }],
+    )
+    assert.equal(merged.length, 2)
+    assert.equal(merged[0]?.source, 'profile')
+    assert.equal(merged[1]?.source, 'global')
+
+    const picked: string[] = []
+    const zhT = createWebTranslator('zh-CN')
+    const slashItems = buildSlashMenuItems([], [], () => {}, 'zh-CN', zhT, {
+      templates: merged,
+      onSelectTemplate: (tpl) => picked.push(tpl.key),
+    })
+
+    // Chinese substring & subsequence fuzzy search + global template ID search
+    const bySubstr = filterSlashMenuItems(slashItems, '代码')
+    assert.equal(bySubstr[0]?.label, '角色代码审查')
+    assert.equal(bySubstr[0]?.badge, '角色')
+
+    const bySubseq = filterSlashMenuItems(slashItems, '每总')
+    assert.equal(bySubseq[0]?.label, '每日进度总结')
+    assert.equal(bySubseq[0]?.badge, '通用')
+
+    const byGlobalId = filterSlashMenuItems(slashItems, 'daily')
+    assert.equal(byGlobalId[0]?.label, '每日进度总结')
+
+    // Running picked template invokes callback rather than inserting dead text
+    assert.equal(bySubstr[0]?.apply, undefined)
+    bySubstr[0]?.run?.()
+    assert.deepEqual(picked, [merged[0]!.key])
+
+    // Slash completion token supports Chinese queries while never hijacking paths
+    assert.deepEqual(detectCompletionToken('/代码评审'), { trigger: '/', query: '代码评审', tokenStart: 0 })
+    assert.deepEqual(detectCompletionToken('先看 /每总'), { trigger: '/', query: '每总', tokenStart: 3 })
+    assert.equal(detectCompletionToken('/root/code'), null)
+    assert.equal(detectCompletionToken('a/b'), null)
+    assert.deepEqual(removeTokenBeforeCaret('/代码评审', 5), { next: '', nextCaret: 0 })
+    assert.deepEqual(removeTokenBeforeCaret('已有草稿 /代码评审', 10), { next: '已有草稿 ', nextCaret: 5 })
   })
 })

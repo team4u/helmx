@@ -21,7 +21,7 @@ import { PluginSlot, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { findComposerShortcutCommand, type QualifiedCommand } from '../../lib/commands-model.js'
-import { useGroupedUi } from '../../lib/store-context.js'
+import { useGroupedUi, useTemplates } from '../../lib/store-context.js'
 import { isImeComposing } from '../../lib/ime.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
@@ -43,6 +43,12 @@ import {
   TemplateSlotComposer,
   type TemplateSlotComposerHandle,
 } from '../TemplateSlotComposer.js'
+import {
+  mergePromptTemplates,
+  presetOfTemplate,
+  type PromptTemplateModelPreset,
+  type ResolvedPromptTemplate,
+} from '../prompt-templates-model.js'
 import { updateTemplateSessionValue } from '../template-slots-model.js'
 import { buildStandbyAttachmentItems } from './standby-attachment-items.js'
 import { StandbyComposerAboveBox } from './StandbyComposerAboveBox.js'
@@ -65,6 +71,8 @@ interface StandbyComposerProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>
   onSend: () => void
   onAddFiles: (files: ReadonlyArray<File>) => void
+  onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  onApplySlashTemplate?: (prompt: string, preset?: PromptTemplateModelPreset) => void
   onResetEnvToDefault: () => void
 }
 
@@ -86,10 +94,13 @@ export function StandbyComposer({
   textareaRef,
   onSend,
   onAddFiles,
+  onApplyStarter,
+  onApplySlashTemplate,
   onResetEnvToDefault,
 }: StandbyComposerProps) {
   const { locale, t } = useWebLocale()
   const groupedUi = useGroupedUi()
+  const globalTemplates = useTemplates()
   const isMobile = useIsMobile(680)
   const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
   const runCommandDirect = onRunPluginCommandDirect ?? onRunPluginCommand
@@ -166,6 +177,20 @@ export function StandbyComposer({
     if (!sendDisabled) onSend()
   }, [draftKey, onSend, sendDisabled])
 
+  const profileStarters =
+    profile.starters !== undefined && profile.starters.length > 0 ? profile.starters : undefined
+  const mergedTemplates = useMemo(
+    () => mergePromptTemplates(profileStarters, globalTemplates),
+    [profileStarters, globalTemplates],
+  )
+  const handleSelectSlashTemplate = useCallback(
+    (tpl: ResolvedPromptTemplate) => {
+      onApplySlashTemplate?.(tpl.prompt, presetOfTemplate(tpl))
+    },
+    [onApplySlashTemplate],
+  )
+  const browseNodeId = draft.envCustomized ? (draft.envNodeId || 'local') : (profile.nodeId || 'local')
+
   const standbyScope = useMemo(
     () => standbySkillScope(draft, profile),
     [draft.envCustomized, draft.envNodeId, draft.envCwd, profile],
@@ -183,6 +208,8 @@ export function StandbyComposer({
     skillScope: standbyScope,
     slashPluginCommands,
     onRunPluginCommand,
+    templates: onApplySlashTemplate !== undefined ? mergedTemplates : undefined,
+    onSelectTemplate: onApplySlashTemplate !== undefined ? handleSelectSlashTemplate : undefined,
     locale,
     resetKey: draftKey,
     disabled: busy,
@@ -271,6 +298,14 @@ export function StandbyComposer({
         commands: plusMenuCommands,
         commandsDisabled: inFlight,
         onRunCommand: runCommandDirect,
+        ...(onApplyStarter !== undefined && (profileStarters !== undefined || globalTemplates.length > 0)
+          ? {
+              starters: profileStarters,
+              globalTemplates: globalTemplates.length > 0 ? globalTemplates : undefined,
+              startersDisabled: inFlight,
+              onApplyStarter,
+            }
+          : {}),
       })}
       completions={buildComposerCompletionGroup(completions)}
       slots={{
@@ -292,6 +327,7 @@ export function StandbyComposer({
               handleRef={templateHandleRef}
               session={draft.templateSession}
               disabled={busy}
+              browseNodeId={browseNodeId}
               onSlotChange={handleTemplateSlotChange}
               onSubmit={() => handleSend()}
               onEditAsText={handleExitTemplateToPlainText}

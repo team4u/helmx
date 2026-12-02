@@ -32,6 +32,11 @@ import {
   type ContainmentExclusions,
 } from './timeline-containment-model.js'
 import type { OutlineAnchor } from './outline-model.js'
+import {
+  presetOfTemplate,
+  selectEmptyPinnedStarters,
+  type PromptTemplateModelPreset,
+} from './prompt-templates-model.js'
 import { parsePromptTemplate } from './template-slots-model.js'
 import {
   buildActiveEntryIndex,
@@ -89,7 +94,7 @@ export interface ConversationTimelineProps {
   /** 当前阅读位置对应的大纲激活锚点（entryId + 回合内 headingIndex / 卡片 cardId）。 */
   onActiveOutlineChange?: (anchor: OutlineAnchor | undefined) => void
   onRequestEdit: (target: EditRequestTarget) => void
-  onRequestStarter?: (text: string) => void
+  onRequestStarter?: (text: string, preset?: PromptTemplateModelPreset) => void
   starters?: ProfileStarterPrompt[]
 }
 
@@ -290,9 +295,9 @@ export function ConversationTimeline({
   const hasOlderCursor = Boolean(conversationDetail?.nextCursor)
   const showEmptyState =
     !loading && !sendingPending && !isWorking && items.length === 0
+  const visibleStarters = useMemo(() => selectEmptyPinnedStarters(starters), [starters])
   const startersVisible =
-    starters !== undefined &&
-    starters.length > 0 &&
+    visibleStarters.length > 0 &&
     onRequestStarter !== undefined &&
     !loading &&
     conversationDetail?.nextCursor === undefined &&
@@ -342,7 +347,7 @@ export function ConversationTimeline({
             ) : null}
             {startersVisible ? (
               <div className="timeline-starters">
-                {starters.map((starter, index) => {
+                {visibleStarters.map((starter, index) => {
                   const parsed = parsePromptTemplate(starter.prompt)
                   return (
                     <button
@@ -351,7 +356,7 @@ export function ConversationTimeline({
                       className={`timeline-starter-btn${parsed.hasSlots ? ' timeline-starter-btn-template' : ''}`}
                       title={starter.prompt}
                       data-template-slots={parsed.hasSlots ? parsed.slots.length : undefined}
-                      onClick={() => onRequestStarter?.(starter.prompt)}
+                      onClick={() => onRequestStarter?.(starter.prompt, presetOfTemplate(starter))}
                     >
                       <HelmxIcon name={parsed.hasSlots ? 'sliders' : 'corner-down-right'} size={11} />
                       <span className="timeline-starter-label">{starter.label}</span>

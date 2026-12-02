@@ -12,6 +12,7 @@ import type {
   PluginConfigCatalogEntry,
   PluginSummary,
   Profile,
+  PromptTemplate,
   ProviderConfig,
   SkillSummary,
 } from '@helmx/protocol/browser'
@@ -212,6 +213,14 @@ export function useSkills(): SkillSummary[] {
 
 export function usePluginConfigCatalog(): PluginConfigCatalogEntry[] {
   return useDomainSlice('pluginConfigCatalog', (s) => s.getPluginConfigCatalog())
+}
+
+export function useTemplates(): PromptTemplate[] {
+  return useDomainSlice('templates', (s) => s.getTemplates())
+}
+
+export function useOptionalTemplates(): PromptTemplate[] | undefined {
+  return useDomainSlice('templates', (s) => s.getTemplates(), () => undefined)
 }
 
 export function useCatalogActions(enabled = true): ActionManifest[] {

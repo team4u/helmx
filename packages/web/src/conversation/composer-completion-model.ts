@@ -55,9 +55,10 @@ export function resetCompletionQueryDebounceMs(): void {
   completionQueryDebounceMs = COMPLETION_QUERY_DEBOUNCE_MS
 }
 
-/** Slash command token: the existing three-source commands plus skill trigger
- * words (ASCII); the character set stays unchanged. */
-const SLASH_TOKEN_RE = /(?:^|\s)\/([a-zA-Z0-9:_-]*)$/
+/** Slash command / prompt template / skill token: preceded by start-of-line or
+ * whitespace, allows Unicode (e.g. Chinese template title queries) while rejecting
+ * additional path slashes so `/root/code` or `a/b` never triggers the slash menu. */
+const SLASH_TOKEN_RE = /(?:^|\s)\/([^\s/]*)$/
 /** '@' '#' ':' completion token: the trigger must be preceded by start-of-line
  * or whitespace; the token allows non-whitespace chars (Chinese/slashes/dots). */
 const TRIGGER_TOKEN_RE = /(?:^|\s)([@#:])([^\s]*)$/

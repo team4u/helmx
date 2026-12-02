@@ -228,6 +228,10 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   skillSave: {
     command: ['skills', 'save'],
   },
+  templateSave: {
+    command: ['templates', 'save'],
+    aliases: { thinkingLevel: 'thinking' },
+  },
   providersPut: {
     command: ['providers', 'set'],
     aliases: { providers: 'input' },

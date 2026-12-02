@@ -29,6 +29,7 @@ import { Composer } from './Composer.js'
 import { openStandbyWithFocus } from './standby-focus.js'
 import { sendingPendingVisible } from './composer-model.js'
 import { ConversationTimeline } from './ConversationTimeline.js'
+import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { resolveActiveWorkbenchTab, summarizeWorkbenchBadge } from './workbench-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
 import { WorkbenchSurfaceBody } from './WorkbenchView.js'
@@ -55,6 +56,8 @@ interface PanePrefill {
   tick: number
   onlyIfEmpty?: boolean
   activateTemplate?: boolean
+  model?: string
+  thinkingLevel?: string
 }
 
 export interface ConversationPaneProps {
@@ -163,9 +166,16 @@ export function ConversationPane({
   }, [])
 
   // 空白会话引导词：仅回填草稿（onlyIfEmpty 交 Composer 原子保护，非空草稿不覆盖）
-  const requestStarter = useCallback((text: string): void => {
+  const requestStarter = useCallback((text: string, preset?: PromptTemplateModelPreset): void => {
     prefillTickRef.current += 1
-    setPrefill({ text, tick: prefillTickRef.current, onlyIfEmpty: true, activateTemplate: true })
+    setPrefill({
+      text,
+      tick: prefillTickRef.current,
+      onlyIfEmpty: true,
+      activateTemplate: true,
+      ...(preset?.model !== undefined ? { model: preset.model } : {}),
+      ...(preset?.thinkingLevel !== undefined ? { thinkingLevel: preset.thinkingLevel } : {}),
+    })
   }, [])
 
   // 新话题：进入该智能体待命页并继承当前会话环境（远端节点/目录不回落本机）；
@@ -249,7 +259,8 @@ export function ConversationPane({
     )
   }
   const profile = profiles.find((p) => p.id === conversation.profileId)
-  const profileStarters = profile !== undefined && profile.starters !== undefined && profile.starters.length > 0 ? profile.starters : undefined
+  const pinnedStarters = selectEmptyPinnedStarters(profile?.starters)
+  const profileStarters = pinnedStarters.length > 0 ? pinnedStarters : undefined
   const enabledPluginIds = collectEnabledPluginIds(plugins)
   const canCreateThread = profile !== undefined &&
     isHumanSelectableProfile(profile, enabledPluginIds) &&

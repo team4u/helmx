@@ -102,7 +102,17 @@ function sortedSkillsKey(ids: string[]): string {
 }
 
 function sameStartersDraft(a: StarterDraft[], b: StarterDraft[]): boolean {
-  return a.length === b.length && a.every((item, idx) => item.label === b[idx]?.label && item.prompt === b[idx]?.prompt)
+  return (
+    a.length === b.length &&
+    a.every(
+      (item, idx) =>
+        item.label === b[idx]?.label &&
+        item.prompt === b[idx]?.prompt &&
+        (item.pinToEmpty !== false) === (b[idx]?.pinToEmpty !== false) &&
+        (item.model ?? '') === (b[idx]?.model ?? '') &&
+        (item.thinkingLevel ?? '') === (b[idx]?.thinkingLevel ?? ''),
+    )
+  )
 }
 
 /** 异步详情到达时仅回填用户未改动的字段（与初值逐项比较），保留进行中的编辑。 */

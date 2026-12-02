@@ -96,6 +96,12 @@ const CORE_OWNER_META: Record<string, CoreOwnerMeta> = {
     nameKey: 'plugins.core.owner.skills.name',
     descKey: 'plugins.core.owner.skills.desc',
   },
+  templates: {
+    icon: 'sliders',
+    order: 75,
+    nameKey: 'plugins.core.owner.templates.name',
+    descKey: 'plugins.core.owner.templates.desc',
+  },
   host: {
     icon: 'terminal',
     order: 80,

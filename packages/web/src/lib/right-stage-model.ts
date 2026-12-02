@@ -283,7 +283,13 @@ export function isOpeningCenterDrawer(
     return !prevHasDrawer && nextHasDrawer
   }
   if (prevT.kind === 'profiles' && nextT.kind === 'profiles') {
-    return prevT.profileId === undefined && nextT.profileId !== undefined
+    const prevHasDrawer =
+      (prevT.profileId !== undefined && prevT.profileId !== '') ||
+      (prevT.templateId !== undefined && prevT.templateId !== '')
+    const nextHasDrawer =
+      (nextT.profileId !== undefined && nextT.profileId !== '') ||
+      (nextT.templateId !== undefined && nextT.templateId !== '')
+    return !prevHasDrawer && nextHasDrawer
   }
   if (prevT.kind === 'skills' && nextT.kind === 'skills') {
     return prevT.skillId === undefined && nextT.skillId !== undefined

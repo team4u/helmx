@@ -7,22 +7,32 @@
  * - `{{name=default}}`: text slot pre-filled with `default` (editable / clearable; not blocking);
  * - `{{name:opt1|opt2|...}}`: single-select enum slot (at least 2 distinct non-empty options;
  *   defaults to the first option);
- * - `{{name?}}`: optional text slot (empty string when blank; never blocks submit).
+ * - `{{name?}}`: optional text slot (empty string when blank; never blocks submit);
+ * - `{{name@directory}}`, `{{name@file}}`, `{{name@model}}`, `{{name@node}}`, `{{name@profile}}`:
+ *   typed semantic schema controls (composable with `?` and `=default`, e.g. `{{dir@directory?}}`,
+ *   `{{reviewer@model=tier/reviewer}}`; unknown `@format` suffixes stay verbatim as plain text).
  *
  * Anti-false-positive guards:
  * - ignores `${{...}}` (e.g. GitHub Actions expressions);
  * - ignores triple/nested braces (`{{{...}}}`, `{{a{b}}}`);
  * - ignores tokens with leading/trailing whitespace (`{{ .Values }}`, Go/Helm/Mustache);
- * - ignores tokens containing newlines or invalid delimiter shapes (`{{name:single}}`).
+ * - ignores tokens containing newlines, unknown `@format`, or invalid delimiter shapes (`{{name:single}}`).
  */
 
 export type TemplateSlotKind = 'required' | 'default' | 'enum' | 'optional'
+
+export const TEMPLATE_SLOT_FORMATS = ['directory', 'file', 'model', 'node', 'profile'] as const
+export type TemplateSlotFormat = (typeof TEMPLATE_SLOT_FORMATS)[number]
+
+const TEMPLATE_SLOT_FORMAT_SET: ReadonlySet<string> = new Set(TEMPLATE_SLOT_FORMATS)
 
 export interface TemplateSlotSpec {
   /** Unique slot variable name (shared key across duplicate occurrences). */
   readonly name: string
   readonly kind: TemplateSlotKind
-  /** True only for `{{name}}` slots without `=`, `:`, or `?`. */
+  /** Optional typed control format (`@directory` / `@file` / `@model` / `@node` / `@profile`). */
+  readonly format?: TemplateSlotFormat
+  /** True only for `{{name}}` / `{{name@format}}` slots without `=`, `:`, or `?`. */
   readonly required: boolean
   /** Initial value: `default` for `=`, first option for `:`, empty string otherwise. */
   readonly defaultValue: string
@@ -71,6 +81,7 @@ const FORBIDDEN_SLOT_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
 interface ParsedToken {
   name: string
   kind: TemplateSlotKind
+  format?: TemplateSlotFormat
   required: boolean
   defaultValue: string
   options?: string[]
@@ -80,8 +91,20 @@ function isValidSlotName(name: string): boolean {
   if (name.length === 0) return false
   if (name !== name.trim()) return false
   if (FORBIDDEN_SLOT_NAMES.has(name)) return false
-  if (/[?:={}]/.test(name)) return false
+  if (/[?:=@{}]/.test(name)) return false
   return true
+}
+
+function parseSlotNameAndFormat(head: string): { name: string; format?: TemplateSlotFormat } | null {
+  const atIdx = head.indexOf('@')
+  if (atIdx === -1) {
+    return isValidSlotName(head) ? { name: head } : null
+  }
+  const name = head.slice(0, atIdx)
+  const rawFormat = head.slice(atIdx + 1)
+  if (!isValidSlotName(name)) return null
+  if (!TEMPLATE_SLOT_FORMAT_SET.has(rawFormat)) return null
+  return { name, format: rawFormat as TemplateSlotFormat }
 }
 
 function parseSlotInner(inner: string): ParsedToken | null {
@@ -113,12 +136,14 @@ function parseSlotInner(inner: string): ParsedToken | null {
   }
 
   if (eqIdx !== -1 && (colonIdx === -1 || eqIdx < colonIdx)) {
-    const name = inner.slice(0, eqIdx)
+    const head = inner.slice(0, eqIdx)
     const defaultValue = inner.slice(eqIdx + 1)
-    if (!isValidSlotName(name)) return null
     if (defaultValue.startsWith('=')) return null
+    const parsedHead = parseSlotNameAndFormat(head)
+    if (parsedHead === null) return null
     return {
-      name,
+      name: parsedHead.name,
+      ...(parsedHead.format !== undefined ? { format: parsedHead.format } : {}),
       kind: 'default',
       required: false,
       defaultValue,
@@ -126,19 +151,22 @@ function parseSlotInner(inner: string): ParsedToken | null {
   }
 
   if (inner.endsWith('?')) {
-    const name = inner.slice(0, -1)
-    if (!isValidSlotName(name)) return null
+    const parsedHead = parseSlotNameAndFormat(inner.slice(0, -1))
+    if (parsedHead === null) return null
     return {
-      name,
+      name: parsedHead.name,
+      ...(parsedHead.format !== undefined ? { format: parsedHead.format } : {}),
       kind: 'optional',
       required: false,
       defaultValue: '',
     }
   }
 
-  if (!isValidSlotName(inner)) return null
+  const parsedHead = parseSlotNameAndFormat(inner)
+  if (parsedHead === null) return null
   return {
-    name: inner,
+    name: parsedHead.name,
+    ...(parsedHead.format !== undefined ? { format: parsedHead.format } : {}),
     kind: 'required',
     required: true,
     defaultValue: '',
@@ -186,6 +214,7 @@ export function parsePromptTemplate(raw: string): ParsedPromptTemplate {
     {
       name: string
       kind: TemplateSlotKind
+      format?: TemplateSlotFormat
       required: boolean
       defaultValue: string
       options?: string[]
@@ -223,6 +252,7 @@ export function parsePromptTemplate(raw: string): ParsedPromptTemplate {
       mutableSlots.set(parsedToken.name, {
         name: parsedToken.name,
         kind: parsedToken.kind,
+        ...(parsedToken.format !== undefined ? { format: parsedToken.format } : {}),
         required: parsedToken.required,
         defaultValue: parsedToken.defaultValue,
         ...(parsedToken.options !== undefined ? { options: parsedToken.options } : {}),
@@ -230,12 +260,15 @@ export function parsePromptTemplate(raw: string): ParsedPromptTemplate {
       })
       slotOrder.push(parsedToken.name)
     } else {
-      // Preserve first explicit modifier; upgrade a plain earlier reference if a later one defines enum/default.
+      // Preserve first explicit modifier; upgrade a plain earlier reference if a later one defines enum/default/format.
       if (existing.kind === 'required' && (parsedToken.kind === 'enum' || parsedToken.kind === 'default')) {
         existing.kind = parsedToken.kind
         existing.required = false
         existing.defaultValue = parsedToken.defaultValue
         if (parsedToken.options !== undefined) existing.options = parsedToken.options
+      }
+      if (existing.format === undefined && parsedToken.format !== undefined) {
+        existing.format = parsedToken.format
       }
       if (multiline) existing.multiline = true
     }
@@ -260,6 +293,7 @@ export function parsePromptTemplate(raw: string): ParsedPromptTemplate {
     const spec: TemplateSlotSpec = {
       name: entry.name,
       kind: entry.kind,
+      ...(entry.format !== undefined ? { format: entry.format } : {}),
       required: entry.required,
       defaultValue: entry.defaultValue,
       ...(entry.options !== undefined ? { options: [...entry.options] } : {}),

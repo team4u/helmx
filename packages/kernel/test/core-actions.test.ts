@@ -153,7 +153,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         'core:plugins',
         'core:profiles',
         'core:skills',
+        'core:templates',
       ])
+
+      const templateActionIds = coreManifests.filter((m) => m.pluginId === 'core:templates').map((m) => m.id)
+      assert.deepEqual(templateActionIds, ['list', 'save', 'delete'])
 
       const profileActionIds = coreManifests.filter((m) => m.pluginId === 'core:profiles').map((m) => m.id)
       assert.deepEqual(profileActionIds, ['list', 'get', 'create', 'update', 'delete'])

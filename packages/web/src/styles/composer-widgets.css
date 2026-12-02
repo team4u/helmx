@@ -35,6 +35,27 @@
   gap: 10px;
   padding: 4px 10px;
 }
+.composer-popover .popover-item-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.composer-popover .popover-item-icon {
+  flex-shrink: 0;
+  color: var(--fg-subtle);
+}
+.composer-popover .popover-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.composer-popover .popover-item-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+}
 .composer-popover .popover-item-meta {
   max-width: 180px;
 }

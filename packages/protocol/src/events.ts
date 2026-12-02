@@ -8,7 +8,7 @@
  */
 
 import type { AskAnswers, AskSpec } from './ask.js'
-import type { Profile } from './assets.js'
+import type { Profile, PromptTemplate } from './assets.js'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from './conversation.js'
 import type { ConversationLiveDelta } from './live-delta.js'
 import type { NodeInfo } from './env-rpc.js'
@@ -65,6 +65,7 @@ export type HelmxEventType =
   | 'models.changed'
   | 'node.changed'
   | 'profile.changed'
+  | 'templates.changed'
   | 'notification'
 
 /** A summary upsert; its runtime shape is validated at the publish boundary by `CONVERSATION_DTO_SCHEMAS.summary` (shared with the hook payload validators). */
@@ -250,6 +251,14 @@ export interface ProfileChangedEvent {
   removed?: boolean
 }
 
+/** Global prompt template created/updated/deleted: clients re-read the global template catalog. */
+export interface TemplatesChangedEvent {
+  type: 'templates.changed'
+  template: PromptTemplate
+  /** True when the template was deleted. */
+  removed?: boolean
+}
+
 /** Human notification (e.g. Watchdog read-only diagnostic alerts). */
 export interface NotificationEvent {
   type: 'notification'
@@ -291,6 +300,7 @@ export type HelmxEvent =
   | ModelsChangedEvent
   | NodeChangedEvent
   | ProfileChangedEvent
+  | TemplatesChangedEvent
   | NotificationEvent
   | CustomHelmxEvent
 
@@ -313,6 +323,7 @@ export interface HostEventMap {
   'models.changed': ModelsChangedEvent
   'node.changed': NodeChangedEvent
   'profile.changed': ProfileChangedEvent
+  'templates.changed': TemplatesChangedEvent
   notification: NotificationEvent
 }
 

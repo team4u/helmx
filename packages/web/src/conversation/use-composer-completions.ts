@@ -5,6 +5,7 @@
 import { useLayoutEffect, useMemo } from 'react'
 import type { ConversationScopeTarget, ConversationSummary, HelmxLocale, Profile } from '@helmx/protocol/browser'
 import { buildSlashMenuItems, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
+import type { ResolvedPromptTemplate } from './prompt-templates-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, usePlugins, useSkills } from '../lib/store-context.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
@@ -30,6 +31,8 @@ export interface UseComposerCompletionsInput {
   skillScope: SkillScope | undefined
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
   onRunPluginCommand: (cmd: QualifiedCommand) => void
+  templates?: ReadonlyArray<ResolvedPromptTemplate>
+  onSelectTemplate?: (template: ResolvedPromptTemplate) => void
   locale: HelmxLocale
   resetKey: string | number
   disabled?: boolean
@@ -51,6 +54,8 @@ export function useComposerCompletions({
   skillScope,
   slashPluginCommands,
   onRunPluginCommand,
+  templates,
+  onSelectTemplate,
   locale,
   resetKey,
   disabled = false,
@@ -91,8 +96,12 @@ export function useComposerCompletions({
     [profile, skills, enabledPluginIds, scopedSkillCatalog.catalog],
   )
   const slashMenuItems = useMemo(
-    () => buildSlashMenuItems(availableSkills, slashPluginCommands, onRunPluginCommand, locale, t),
-    [availableSkills, slashPluginCommands, onRunPluginCommand, locale, t],
+    () =>
+      buildSlashMenuItems(availableSkills, slashPluginCommands, onRunPluginCommand, locale, t, {
+        templates,
+        onSelectTemplate,
+      }),
+    [availableSkills, slashPluginCommands, onRunPluginCommand, locale, t, templates, onSelectTemplate],
   )
 
   return {

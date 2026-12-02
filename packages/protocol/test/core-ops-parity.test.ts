@@ -14,6 +14,7 @@ import {
   PROFILE_CORE_OPERATIONS,
   PROVIDER_CORE_OPERATIONS,
   SKILL_CORE_OPERATIONS,
+  TEMPLATE_CORE_OPERATIONS,
   assertSchemaCompilable,
   type CoreOperationSpec,
 } from '../src/index.js'
@@ -53,6 +54,7 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
     ...PLUGIN_CORE_OPERATIONS,
     ...SKILL_CORE_OPERATIONS,
     ...OMNIBOX_CORE_OPERATIONS,
+    ...TEMPLATE_CORE_OPERATIONS,
   ]
   assert.deepEqual(CORE_OPERATIONS, expectedMerged)
 
@@ -68,6 +70,7 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
     'profiles',
     'providers',
     'skills',
+    'templates',
   ]
   const actualNamespaces = [...new Set(CORE_OPERATIONS.map((op) => op.domain))].sort()
   assert.deepEqual(actualNamespaces, expectedNamespaces)
@@ -303,6 +306,8 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
     'plugins.rescan',
     'skills.save',
     'skills.delete',
+    'templates.save',
+    'templates.delete',
   ]) {
     const op = byKey.get(key)
     assert.ok(op && op.action !== false, `missing actionable governance operation ${key}`)

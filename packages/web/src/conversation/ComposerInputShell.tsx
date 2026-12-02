@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
-import type { ProfileStarterPrompt } from '@helmx/protocol/browser'
+import type { ProfileStarterPrompt, PromptTemplate } from '@helmx/protocol/browser'
 import {
   Badge,
   DropdownMenuContent,
@@ -31,6 +31,11 @@ import { CompletionPopover } from './CompletionPopover.js'
 import type { MergedCompletionItem } from './composer-completion-model.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
+import {
+  formatTemplateModelBadge,
+  presetOfTemplate,
+  type PromptTemplateModelPreset,
+} from './prompt-templates-model.js'
 import { parsePromptTemplate } from './template-slots-model.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 
@@ -85,8 +90,9 @@ export interface ComposerPlusMenuGroupProps {
   commandsDisabled?: boolean
   onRunCommand?: (cmd: QualifiedCommand) => void
   starters?: ReadonlyArray<ProfileStarterPrompt>
+  globalTemplates?: ReadonlyArray<PromptTemplate>
   startersDisabled?: boolean
-  onApplyStarter?: (prompt: string) => void
+  onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset) => void
 }
 
 export interface ComposerCompletionGroupProps {
@@ -323,9 +329,13 @@ export function ComposerInputShell({
   }, [plusMenuOpen])
   const hasToolsSection =
     plusMenu.renderSlot !== undefined || (plusMenu.commands !== undefined && plusMenu.commands.length > 0)
-  const hasStartersSection =
+  const hasProfileStartersSection =
     plusMenu.starters !== undefined &&
     plusMenu.starters.length > 0 &&
+    plusMenu.onApplyStarter !== undefined
+  const hasGlobalTemplatesSection =
+    plusMenu.globalTemplates !== undefined &&
+    plusMenu.globalTemplates.length > 0 &&
     plusMenu.onApplyStarter !== undefined
   const startersDisabled = plusMenu.startersDisabled ?? false
 
@@ -528,30 +538,83 @@ export function ComposerInputShell({
                       ))}
                     </div>
                   ) : null}
-                  {hasStartersSection ? (
+                  {hasProfileStartersSection ? (
                     <DropdownMenuGroup className="composer-plus-menu-starters">
                       <DropdownMenuSeparator />
-                      <DropdownMenuLabel>{t('composer.plusMenu.startersHeading')}</DropdownMenuLabel>
+                      <DropdownMenuLabel>
+                        {hasGlobalTemplatesSection
+                          ? t('composer.plusMenu.profileTemplatesHeading')
+                          : t('composer.plusMenu.startersHeading')}
+                      </DropdownMenuLabel>
                       {plusMenu.starters!.map((starter, index) => {
                         const parsed = parsePromptTemplate(starter.prompt)
+                        const modelBadge = formatTemplateModelBadge(starter)
                         return (
                           <DropdownMenuItem
                             key={`starter:${index}:${starter.label}`}
                             icon={parsed.hasSlots ? 'sliders' : 'corner-down-right'}
                             trailing={
-                              parsed.hasSlots ? (
-                                <Badge tone="neutral" className="composer-starter-slot-badge">
-                                  {t('composer.starter.slotsCount', { count: parsed.slots.length })}
-                                </Badge>
+                              parsed.hasSlots || modelBadge !== undefined ? (
+                                <span className="composer-starter-trailing">
+                                  {modelBadge !== undefined ? (
+                                    <Badge tone="neutral" className="composer-starter-model-badge mono">
+                                      {modelBadge}
+                                    </Badge>
+                                  ) : null}
+                                  {parsed.hasSlots ? (
+                                    <Badge tone="neutral" className="composer-starter-slot-badge">
+                                      {t('composer.starter.slotsCount', { count: parsed.slots.length })}
+                                    </Badge>
+                                  ) : null}
+                                </span>
                               ) : undefined
                             }
                             disabled={startersDisabled}
                             onSelect={() => {
                               plusMenuClosedByActionRef.current = true
-                              plusMenu.onApplyStarter?.(starter.prompt)
+                              plusMenu.onApplyStarter?.(starter.prompt, presetOfTemplate(starter))
                             }}
                           >
                             {starter.label}
+                          </DropdownMenuItem>
+                        )
+                      })}
+                    </DropdownMenuGroup>
+                  ) : null}
+                  {hasGlobalTemplatesSection ? (
+                    <DropdownMenuGroup className="composer-plus-menu-global-templates">
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel>{t('composer.plusMenu.globalTemplatesHeading')}</DropdownMenuLabel>
+                      {plusMenu.globalTemplates!.map((tpl) => {
+                        const parsed = parsePromptTemplate(tpl.prompt)
+                        const modelBadge = formatTemplateModelBadge(tpl)
+                        return (
+                          <DropdownMenuItem
+                            key={`global-tpl:${tpl.id}`}
+                            icon={parsed.hasSlots ? 'sliders' : 'corner-down-right'}
+                            trailing={
+                              parsed.hasSlots || modelBadge !== undefined ? (
+                                <span className="composer-starter-trailing">
+                                  {modelBadge !== undefined ? (
+                                    <Badge tone="neutral" className="composer-starter-model-badge mono">
+                                      {modelBadge}
+                                    </Badge>
+                                  ) : null}
+                                  {parsed.hasSlots ? (
+                                    <Badge tone="neutral" className="composer-starter-slot-badge">
+                                      {t('composer.starter.slotsCount', { count: parsed.slots.length })}
+                                    </Badge>
+                                  ) : null}
+                                </span>
+                              ) : undefined
+                            }
+                            disabled={startersDisabled}
+                            onSelect={() => {
+                              plusMenuClosedByActionRef.current = true
+                              plusMenu.onApplyStarter?.(tpl.prompt, presetOfTemplate(tpl))
+                            }}
+                          >
+                            {tpl.label}
                           </DropdownMenuItem>
                         )
                       })}

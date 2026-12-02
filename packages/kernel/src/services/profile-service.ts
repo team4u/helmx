@@ -11,6 +11,7 @@ import {
   PROFILE_STARTERS_MAX_ITEMS,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   PROFILE_STARTER_PROMPT_MAX_LENGTH,
+  REQUEST_SCHEMA_PATTERNS,
   assertProfileId,
   assertSkillId,
   isJsonObject,
@@ -70,15 +71,17 @@ function codePointLength(text: string): number {
   return count
 }
 
+const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'model', 'thinkingLevel'])
+
 /** Validate a single starter prompt at the boundary: label is normalized by trimming, prompt preserves original text;
  * unknown fields are rejected (starters are user-editable data; silently dropping fields causes data loss in UI saves). */
 function validateProfileStarter(item: unknown, at: string, fail: (message: string) => never): ProfileStarterPrompt {
-  if (!isJsonObject(item)) fail(`${at} must be { label, prompt } object`)
+  if (!isJsonObject(item)) fail(`${at} must be { label, prompt, pinToEmpty?, model?, thinkingLevel? } object`)
   const obj = item as Record<string, unknown>
   const label = obj['label']
   const prompt = obj['prompt']
-  if (Object.keys(obj).some((key) => key !== 'label' && key !== 'prompt')) {
-    fail(`${at} may only accept label and prompt fields`)
+  if (Object.keys(obj).some((key) => !ALLOWED_STARTER_KEYS.has(key))) {
+    fail(`${at} may only accept label, prompt, pinToEmpty, model, and thinkingLevel fields`)
   }
   if (typeof label !== 'string') fail(`${at}.label must be a string`)
   const normalizedLabel = (label as string).trim()
@@ -92,7 +95,35 @@ function validateProfileStarter(item: unknown, at: string, fail: (message: strin
   if (codePointLength(promptText) > PROFILE_STARTER_PROMPT_MAX_LENGTH) {
     fail(`${at}.prompt at most ${PROFILE_STARTER_PROMPT_MAX_LENGTH} Unicode code points (preserves original text without truncation)`)
   }
-  return { label: normalizedLabel, prompt: promptText }
+  const starter: ProfileStarterPrompt = { label: normalizedLabel, prompt: promptText }
+  const pinToEmpty = obj['pinToEmpty']
+  if (pinToEmpty !== undefined) {
+    if (typeof pinToEmpty !== 'boolean') fail(`${at}.pinToEmpty must be a boolean`)
+    starter.pinToEmpty = pinToEmpty
+  }
+  const model = obj['model']
+  if (model !== undefined) {
+    if (typeof model !== 'string') fail(`${at}.model must be a string`)
+    const modelStr = model as string
+    if (modelStr !== '') {
+      if (!REQUEST_SCHEMA_PATTERNS.modelRef.test(modelStr)) {
+        fail(`${at}.model must be in provider/model format or an empty string`)
+      }
+      starter.model = modelStr
+    }
+  }
+  const thinkingLevel = obj['thinkingLevel']
+  if (thinkingLevel !== undefined) {
+    if (typeof thinkingLevel !== 'string') fail(`${at}.thinkingLevel must be a string`)
+    const levelStr = thinkingLevel as string
+    if (levelStr !== '') {
+      if (!THINKING_LEVELS.has(levelStr)) {
+        fail(`${at}.thinkingLevel is invalid (valid values: ${[...THINKING_LEVELS].join(' | ')})`)
+      }
+      starter.thinkingLevel = levelStr
+    }
+  }
+  return starter
 }
 
 /** Shared Profile starters validation (used by both ProfileService and HTTP parseProfileBody). */
@@ -193,9 +224,9 @@ export function validateProfileInput(input: unknown): Profile {
     }
     profile.skills = deduped
   }
-  // Empty-conversation starter prompts: up to 6 items; label is trimmed, non-empty, and <=24 code points (persisted trimmed);
+  // Profile prompt templates (starters): up to 20 items; label is trimmed, non-empty, and <=24 code points (persisted trimmed);
   // prompt must not be pure whitespace and preserves original text (<=4000 code points, never truncated).
-  // An empty array [] is explicitly persisted (meaning "cleared custom starters, fall back to host defaults"); omitted leaves field unset.
+  // An empty array [] is explicitly persisted (meaning "cleared custom starters"); omitted leaves field unset.
   const starters = input['starters']
   if (starters !== undefined) {
     profile.starters = validateProfileStarters(starters, { prefix })
@@ -489,6 +520,16 @@ function assertProfileModelEnabled(
   assertModelEnabled(model.slice(0, slash), model.slice(slash + 1))
 }
 
+function assertStarterModelsEnabled(
+  starters: ReadonlyArray<ProfileStarterPrompt> | undefined,
+  assertModelEnabled?: (providerId: string, modelId: string) => void,
+): void {
+  if (starters === undefined || assertModelEnabled === undefined) return
+  for (const starter of starters) {
+    assertProfileModelEnabled(starter.model, assertModelEnabled)
+  }
+}
+
 /**
  * Create a Profile via user/action boundary (`POST /api/profiles`, `core:profiles.create`):
  * - Rejects spoofing `managedByPlugin` or overwriting an existing plugin-managed Profile (`403 profile_managed_by_plugin`);
@@ -518,6 +559,7 @@ export async function createManagedGuardedProfile(
     )
   }
   assertProfileModelEnabled(profile.model, hooks?.assertModelEnabled)
+  assertStarterModelsEnabled(profile.starters, hooks?.assertModelEnabled)
   const saved = await store.save(profile)
   await hooks?.alignProfileConversations?.(saved.id)
   return enrichProfileWithSystem(store, saved)
@@ -552,6 +594,7 @@ export async function replaceManagedGuardedProfile(
     )
   }
   assertProfileModelEnabled(profile.model, hooks?.assertModelEnabled)
+  assertStarterModelsEnabled(profile.starters, hooks?.assertModelEnabled)
   const saved = await store.save({ ...profile, id: profileId })
   await hooks?.alignProfileConversations?.(saved.id)
   return enrichProfileWithSystem(store, saved)
@@ -613,6 +656,9 @@ async function patchManagedGuardedProfile(
     delete merged.managedByPlugin
   }
   assertProfileModelEnabled(merged.model, hooks?.assertModelEnabled)
+  if (Object.hasOwn(rawInput, 'starters')) {
+    assertStarterModelsEnabled(merged.starters, hooks?.assertModelEnabled)
+  }
   const saved = await store.save(merged)
   await hooks?.alignProfileConversations?.(saved.id)
   return enrichProfileWithSystem(store, saved)

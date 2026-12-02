@@ -19,7 +19,7 @@ import { afterEach, describe, test } from 'node:test'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { ConversationSummary, Profile } from '@helmx/protocol'
+import type { ConversationSummary, Profile, PromptTemplate } from '@helmx/protocol'
 import {
   ensureHappyDom,
   flushMacrotask,
@@ -684,6 +684,251 @@ describe('TemplateSlotComposer & starter integration', () => {
     )
     assert.match(zhHtml, /支持交互填空变量/)
     assert.match(zhHtml, /\{\{名称\}\}/)
+    assert.match(zhHtml, /@directory/)
     assert.doesNotMatch(zhHtml, EMOJI_REGEX)
+  })
+
+  test('TemplateSlotComposer renders SchemaFieldControl for @directory/@file/@model/@node/@profile with browseNodeId forwarding and zero native <select>', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const origFetch = globalThis.fetch
+    const fetchedUrls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      fetchedUrls.push(url)
+      if (url.includes('/api/nodes/gpu-box/dirs')) {
+        return new Response(
+          JSON.stringify({
+            nodeId: 'gpu-box',
+            path: '/srv',
+            parent: '/',
+            entries: [{ name: 'repo', path: '/srv/repo', kind: 'directory' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    try {
+      const remoteProfile: Profile = {
+        id: 'ops',
+        name: 'Ops',
+        nodeId: 'gpu-box',
+        tags: [],
+        starters: [
+          {
+            label: '远端目录评审',
+            prompt:
+              '检查 {{目录@directory}} 与 {{配置@file?}}，使用 {{模型@model=openai/gpt-5}} 在 {{节点@node}} 由 {{角色@profile}} 执行',
+          },
+        ],
+      }
+      const conv = makeConv(31, { profileId: 'ops', nodeId: 'gpu-box', cwd: '/srv' })
+      const store = makeStore({
+        profiles: [remoteProfile, notesProfile],
+        nodes: [
+          { id: 'local', kind: 'local', online: true },
+          { id: 'gpu-box', kind: 'byom', online: true },
+        ],
+        conversations: [conv],
+        conversationDetails: { 31: { ...conv, entries: [] } },
+        primaryTarget: { kind: 'conversation', conversationId: 31 },
+      })
+
+      mounted = await mountDomRoot(
+        e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
+      )
+
+      // Open `+` menu and click `远端目录评审`
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+        )
+      })
+      const item = document.body.querySelector<HTMLElement>('.composer-plus-menu-starters [role="menuitem"]')!
+      assert.ok(item !== null)
+      await act(async () => {
+        item.click()
+      })
+
+      const editor = mounted.host.querySelector<HTMLElement>('[data-template-slot-composer]')!
+      assert.ok(editor !== null)
+      assert.ok(editor.querySelector('select') === null, 'SchemaFieldControl slots must render zero native <select>')
+      assert.ok(editor.querySelector('[data-slot-format="directory"]') !== null)
+      assert.ok(editor.querySelector('[data-slot-format="file"]') !== null)
+      assert.ok(editor.querySelector('[data-slot-format="model"]') !== null)
+      assert.ok(editor.querySelector('[data-slot-format="node"]') !== null)
+      assert.ok(editor.querySelector('[data-slot-format="profile"]') !== null)
+
+      // Clicking Browse on `@directory` slot hits `/api/nodes/gpu-box/dirs` (browseNodeId forwarded!)
+      const dirBrowseBtn = editor.querySelector<HTMLButtonElement>(
+        '[data-slot-format="directory"] button[aria-label*="Browse"], [data-slot-format="directory"] button[aria-label*="浏览"]',
+      )!
+      assert.ok(dirBrowseBtn !== null, '@directory renders DirectoryInput browse button')
+      await act(async () => {
+        dirBrowseBtn.click()
+      })
+      await flushMacrotask(10)
+      assert.ok(
+        fetchedUrls.some((url) => url.includes('/api/nodes/gpu-box/dirs')),
+        `expected browseNodeId=gpu-box dir fetch, got: ${JSON.stringify(fetchedUrls)}`,
+      )
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test('Standby + menu exposes merged profile & global templates and stages one-turn model preset on first send', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const submitted: Array<{ id: number; payload: Record<string, unknown> }> = []
+    const origCreate = conversationsApi.create
+    const origSubmit = conversationsApi.submitInput
+    conversationsApi.create = (async () => makeConv(88)) as unknown as typeof conversationsApi.create
+    conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => {
+      submitted.push({ id, payload })
+      return { submissionId: 's-standby' }
+    }) as unknown as typeof conversationsApi.submitInput
+
+    try {
+      const globalTemplates: PromptTemplate[] = [
+        {
+          id: 'deep-review',
+          label: '深度代码评审',
+          prompt: '请评审 {{模块}} 的安全性',
+          model: 'openai/gpt-5',
+          thinkingLevel: 'high',
+        },
+      ]
+      const store = makeStore({ templates: globalTemplates })
+      mounted = await mountDomRoot(
+        e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'notes' })),
+      )
+
+      // Open `+` menu on standby page
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+        )
+      })
+      const profileGroup = document.body.querySelector<HTMLElement>('.composer-plus-menu-starters')
+      const globalGroup = document.body.querySelector<HTMLElement>('.composer-plus-menu-global-templates')
+      assert.ok(profileGroup !== null, 'standby + menu renders profile templates group')
+      assert.ok(globalGroup !== null, 'standby + menu renders global templates group')
+
+      const globalItem = globalGroup.querySelector<HTMLElement>('[role="menuitem"]')!
+      assert.ok(globalItem !== null)
+      assert.match(globalItem.textContent ?? '', /深度代码评审/)
+      await act(async () => {
+        globalItem.click()
+      })
+
+      // Enters TemplateSlotComposer AND stages one-turn model preset on standby draft
+      const editor = mounted.host.querySelector<HTMLElement>('[data-template-slot-composer]')!
+      assert.ok(editor !== null)
+      const key = standbyDraftKey({ panel: 'primary', profileId: 'notes' })
+      assert.equal(getStandbyDraft(key).nextTurnModel, 'openai/gpt-5')
+      assert.equal(getStandbyDraft(key).nextTurnThinkingLevel, 'high')
+      assert.match(mounted.host.textContent ?? '', /Temp/)
+
+      const modInput = editor.querySelector<HTMLInputElement>('input[data-slot-name="模块"]')!
+      await act(async () => {
+        typeIntoControl(modInput, 'auth-token')
+      })
+      await act(async () => {
+        dispatchKey(modInput, 'Enter')
+      })
+      await flushMacrotask(10)
+      assert.equal(submitted.length, 1)
+      assert.equal(submitted[0]!.payload.text, '请评审 auth-token 的安全性')
+      assert.equal(submitted[0]!.payload.model, 'openai/gpt-5')
+      assert.equal(submitted[0]!.payload.thinkingLevel, 'high')
+    } finally {
+      conversationsApi.create = origCreate
+      conversationsApi.submitInput = origSubmit
+    }
+  })
+
+  test('Composer `/` slash menu fuzzy-searches templates, activates slot mode + one-turn model preset, and refuses non-empty draft overwrite', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
+    const origSubmit = conversationsApi.submitInput
+    conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => {
+      submits.push({ id, payload })
+      return { submissionId: 's-slash' }
+    }) as unknown as typeof conversationsApi.submitInput
+
+    try {
+      const conv = makeConv(42, { status: 'idle' })
+      const globalTemplates: PromptTemplate[] = [
+        {
+          id: 'release-check',
+          label: '发布前检查清单',
+          prompt: '核对版本 {{版本号}} 的变更风险',
+          model: 'openai/gpt-5',
+          thinkingLevel: 'high',
+        },
+      ]
+      const store = makeStore({
+        locale: 'zh-CN',
+        templates: globalTemplates,
+        conversations: [conv],
+        conversationDetails: { 42: { ...conv, entries: [] } },
+        primaryTarget: { kind: 'conversation', conversationId: 42 },
+      })
+
+      mounted = await mountDomRoot(
+        e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
+      )
+      const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+      assert.ok(ta !== null)
+
+      // 1. Non-empty draft + `/检查` -> warns and refuses to overwrite draft
+      await act(async () => {
+        typeIntoControl(ta, '已有正文 /检查')
+        ta.setSelectionRange(ta.value.length, ta.value.length)
+      })
+      const options1 = [...document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')]
+      const match1 = options1.find((el) => (el.textContent ?? '').includes('发布前检查清单'))
+      assert.ok(match1 !== undefined, 'Chinese fuzzy search in / menu must show matching global template')
+      assert.match(match1.textContent ?? '', /通用/, 'global template carries concise badge')
+      await act(async () => {
+        match1.click()
+      })
+      assert.ok(mounted.host.querySelector('[data-template-slot-composer]') === null, 'non-empty draft must not enter template mode')
+      assert.equal(ta.value, '已有正文 /检查', 'non-empty draft must remain intact')
+      assert.equal(store.getNotices().length, 1)
+      assert.equal(store.getNotices()[0]!.level, 'warning')
+
+      // 2. Clean draft typing `/发清` (Chinese subsequence fuzzy search) -> enters TemplateSlotComposer + stages nextTurnOverride
+      await act(async () => {
+        typeIntoControl(ta, '/发清')
+        ta.setSelectionRange(ta.value.length, ta.value.length)
+      })
+      const options2 = [...document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')]
+      const match2 = options2.find((el) => (el.textContent ?? '').includes('发布前检查清单'))
+      assert.ok(match2 !== undefined, 'subsequence query /发清 must match 发布前检查清单')
+      await act(async () => {
+        match2.click()
+      })
+
+      const editor = mounted.host.querySelector<HTMLElement>('[data-template-slot-composer]')!
+      assert.ok(editor !== null, 'selecting template from / menu activates TemplateSlotComposer instead of inserting dead text')
+      assert.match(mounted.host.textContent ?? '', /临时/, 'one-turn model preset visibly staged on ModelPicker')
+
+      const verInput = editor.querySelector<HTMLInputElement>('input[data-slot-name="版本号"]')!
+      await act(async () => {
+        typeIntoControl(verInput, 'v0.9.0')
+      })
+      await act(async () => {
+        dispatchKey(verInput, 'Enter')
+      })
+      await flushMacrotask(10)
+      assert.equal(submits.length, 1)
+      assert.equal(submits[0]!.payload.text, '核对版本 v0.9.0 的变更风险')
+      assert.equal(submits[0]!.payload.model, 'openai/gpt-5')
+      assert.equal(submits[0]!.payload.thinkingLevel, 'high')
+    } finally {
+      conversationsApi.submitInput = origSubmit
+    }
   })
 })

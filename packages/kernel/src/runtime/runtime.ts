@@ -35,6 +35,7 @@ import {
   ProviderService,
   SecretStash,
   SkillService,
+  TemplateService,
 } from '../services/index.js'
 import { PluginHost } from '../plugins/index.js'
 import type { EnvFabric } from '../env/index.js'
@@ -770,6 +771,7 @@ export class KernelRuntime {
   }
   get pluginConfigStore(): HelmxPluginConfigStore { return this.svc.pluginConfig }
   get profiles(): ProfileService { return this.svc.profilesSvc }
+  get templates(): TemplateService { return this.svc.templatesSvc }
   get skills(): SkillService { return this.svc.skillsSvc }
   get scopedSkills(): ScopedSkillService { return this.svc.scopedSkillsSvc }
   get artifacts(): SvcArtifactService { return this.svc.artifactsSvc }
@@ -784,6 +786,7 @@ export class KernelRuntime {
 
   get services(): {
     profiles: ProfileService
+    templates: TemplateService
     skills: SkillService
     artifacts: SvcArtifactService
     auth: SvcAuthService
@@ -793,6 +796,7 @@ export class KernelRuntime {
   } {
     return {
       profiles: this.svc.profilesSvc,
+      templates: this.svc.templatesSvc,
       skills: this.svc.skillsSvc,
       artifacts: this.svc.artifactsSvc,
       auth: this.svc.authSvc,

@@ -11,7 +11,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { ConversationEntry, ConversationSummary, InputOrigin, Profile } from '@helmx/protocol'
+import type { ConversationEntry, ConversationSummary, InputOrigin, Profile, ProfileStarterPrompt } from '@helmx/protocol'
 import {
   startersToDrafts,
   validateStarterDraft,
@@ -55,8 +55,13 @@ test('starters pure functions: validation edges and shape conversion', { timeout
   assert.equal(first!.index, 1)
 
   assert.deepEqual(startersToDrafts([{ label: 'L', prompt: 'P' }]), [{ label: 'L', prompt: 'P' }])
+  assert.deepEqual(
+    startersToDrafts([{ label: 'L', prompt: 'P', pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high' }]),
+    [{ label: 'L', prompt: 'P', pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high' }],
+  )
   assert.deepEqual(startersToDrafts(undefined), [])
-  assert.equal(startersAtLimit(Array.from({ length: 6 }, (_, i) => ({ label: `s${i}`, prompt: 'p' }))), true)
+  assert.equal(startersAtLimit(Array.from({ length: 19 }, (_, i) => ({ label: `s${i}`, prompt: 'p' }))), false)
+  assert.equal(startersAtLimit(Array.from({ length: 20 }, (_, i) => ({ label: `s${i}`, prompt: 'p' }))), true)
 })
 
 // ---------------------------------------------------------------------------
@@ -92,9 +97,28 @@ test('ProfileDetailDrawer: the starters editor renders existing entries and the 
   assert.match(html, /写日报/)
   assert.match(html, /请生成今日工作日报/)
   assert.match(html, /清空收件箱/)
-  assert.match(html, /2\/6/, 'the count renders 2/6')
+  assert.match(html, /2\/20/, 'the count renders 2/20')
+  assert.match(html, /Pin to empty page/)
   assert.match(html, /Add starter/)
   assert.doesNotMatch(html, EMOJI_REGEX)
+})
+
+test('ConversationTimeline empty-page chips only display first 6 starters with pinToEmpty !== false', { timeout: 60_000 }, () => {
+  const manyStarters = [
+    { label: 'Pinned 1', prompt: 'p1' },
+    { label: 'Hidden Unpinned', prompt: 'p-hidden', pinToEmpty: false },
+    { label: 'Pinned 2', prompt: 'p2', pinToEmpty: true },
+    { label: 'Pinned 3', prompt: 'p3' },
+    { label: 'Pinned 4', prompt: 'p4' },
+    { label: 'Pinned 5', prompt: 'p5' },
+    { label: 'Pinned 6', prompt: 'p6' },
+    { label: 'Overflow 7', prompt: 'p7' },
+  ]
+  const { html } = renderTimeline({ starters: manyStarters })
+  assert.match(html, /Pinned 1/)
+  assert.match(html, /Pinned 6/)
+  assert.doesNotMatch(html, /Hidden Unpinned/, 'pinToEmpty: false must stay off empty chip strip')
+  assert.doesNotMatch(html, /Overflow 7/, 'empty chip strip caps at first 6 pinned items')
 })
 
 // ---------------------------------------------------------------------------
@@ -117,7 +141,7 @@ function renderTimeline(opts: {
   nextCursor?: string
   omitDetail?: boolean
   loadErrors?: Record<string, string>
-  starters?: Array<{ label: string; prompt: string }>
+  starters?: ProfileStarterPrompt[]
   sendingPending?: boolean
   live?: { tools?: never[]; queuedInputs: Array<{ id: string; text: string; mode: 'steer' | 'followUp'; origin: InputOrigin; createdAt: number; submissionId: string }> }
 }): { html: string; clicks: string[] } {

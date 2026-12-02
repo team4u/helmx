@@ -12,7 +12,7 @@ export const PROFILES_SKILL_OWNER = 'core:profiles'
 
 const PROFILES_SKILL_TEMPLATE = `---
 name: {{SKILL_ID}}
-description: Use when inspecting, creating, configuring, or deleting Profiles (roles), SYSTEM.md personas, starter slot templates, restrictToCwd guardrails, or skill allowlists via core:profiles.* actions.
+description: Use when inspecting, creating, configuring, or deleting Profiles (roles), SYSTEM.md personas, starter slot templates (role starters and global prompt templates), restrictToCwd guardrails, or skill allowlists via core:profiles.* and core:templates.* actions.
 managedByPlugin: {{MANAGED_BY}}
 ---
 
@@ -37,6 +37,14 @@ Manage roles (Profiles) via \`run_action({ actionId: "core:profiles.<id>", input
 - **\`core:profiles.update\`**: \`{ id, name?, model?, thinkingLevel?, nodeId?, cwd?, restrictToCwd?, tags?, skills?, starters?, system? }\` — partial merge preserving untouched fields; \`managedByPlugin\` is immutable and cannot be modified or stripped.
 - **\`core:profiles.delete\`**: \`{ id }\` — delete an unused, non-managed Profile (fails if still bound to any conversation, or if plugin-managed / default \`assistant\`).
 
+## Global Prompt Template Actions (\`core:templates.*\`)
+
+Manage cross-profile reusable prompt templates (\`<dataDir>/templates.json\`, max 50 items) via \`run_action({ actionId: "core:templates.<id>", input })\`:
+
+- **\`core:templates.list\`**: \`{}\` — list all global reusable prompt templates (public idempotent read).
+- **\`core:templates.save\`**: \`{ id, label, prompt, model?, thinkingLevel? }\` — create or replace a global template by slug ID (\`^[a-z0-9][a-z0-9_-]{0,63}$\`; host governance scope: top-level \`ownedBy: "human"\` only).
+- **\`core:templates.delete\`**: \`{ id }\` — delete a global template by ID (host governance scope).
+
 ## Guardrails & Invariants (Enforced by the Kernel)
 
 - **\`managedByPlugin\` Protection**: \`managedByPlugin\` is reserved for plugin bootstrap metadata — spoofing it on \`create\` is rejected, and \`update\` never modifies or removes an existing \`managedByPlugin\` marker.
@@ -57,19 +65,22 @@ Manage roles (Profiles) via \`run_action({ actionId: "core:profiles.<id>", input
 const PROFILES_STARTER_SLOTS_SECTION = `
 ## Starter Prompt Templates (Interactive Slot Syntax)
 
-Starter prompts (\`starters: [{ label, prompt }]\`, max 6 items; \`label\` <= 24 code points) support lightweight inline fill-in slots when clicked in the standby pane or active conversation \`+\` menu:
+Both Profile starters (\`starters: [{ label, prompt, pinToEmpty?, model?, thinkingLevel? }]\`, max 20 items; \`label\` <= 24 code points) and global templates (\`core:templates.*\`, max 50 items) appear in the standby and active-conversation \`+\` menu and \`/\` slash menu. Empty standby/timeline chip bars display at most the first 6 Profile starters with \`pinToEmpty !== false\`. When a template declares optional \`model\` / \`thinkingLevel\`, picking it pre-fills the Composer one-turn override (editable or clearable before send).
+
+Supported compact slot syntax:
 
 - **\`{{name}}\`** — required text slot (blocks submit until filled).
 - **\`{{name=default}}\`** — text slot pre-filled with \`default\` (editable or clearable; does not block submit).
 - **\`{{name:opt1|opt2|opt3}}\`** — single-select enum slot (requires at least 2 distinct non-empty options; defaults to the first option).
 - **\`{{name?}}\`** — optional text slot (outputs an empty string when left blank; never blocks submit).
+- **\`{{name@directory}}\` / \`{{name@file}}\` / \`{{name@model}}\` / \`{{name@node}}\` / \`{{name@profile}}\`** — semantic schema controls (directory/file browser on the active node, model picker, node selector, or profile selector). Composes cleanly with \`?\` and \`=default\` (e.g. \`{{dir@directory?}}\`, \`{{reviewer@model=tier/reviewer}}\`); unknown \`@format\` suffixes remain literal plain text.
 
 ### Layout, Synchronization & Restraint Rules
 
-- **Standalone multiline slots**: placing a slot alone on its own line (surrounded only by optional spaces/tabs) automatically renders it as an auto-growing multi-line textarea — ideal for pasted source material such as \`{{原文内容}}\` or \`{{source_text}}\`.
+- **Standalone multiline slots**: placing a plain text slot alone on its own line (surrounded only by optional spaces/tabs) automatically renders it as an auto-growing multi-line textarea — ideal for pasted source material such as \`{{原文内容}}\` or \`{{source_text}}\`.
 - **Same-name synchronization**: repeating the same \`name\` inside one prompt shares a single value across every occurrence.
-- **No false positives**: keep braces tight with no outer whitespace inside \`{{...}}\` (patterns like \`{{ .Values }}\` and \`\${{ secrets.TOKEN }}\` are intentionally treated as plain text).
-- **Stay restrained**: limit each starter to 1–4 high-value variables. Never embed an optional \`{{opt?}}\` inside half-open punctuation or parentheses (e.g. avoid \`（备注：{{note?}}）\`, which leaves dangling \`（备注：）\` when blank); prefer a default such as \`{{出处=无}}\` or place optional text on a clean standalone line.
+- **No false positives**: keep braces tight with no outer whitespace inside \`{{...}}\` (patterns like \`{{ .Values }}\`, \`\${{ secrets.TOKEN }}\`, and unknown \`{{foo@bar}}\` are intentionally treated as plain text).
+- **Stay restrained**: limit each template to 1–4 high-value variables. Never embed an optional \`{{opt?}}\` inside half-open punctuation or parentheses (e.g. avoid \`（备注：{{note?}}）\`, which leaves dangling \`（备注：）\` when blank); prefer a default such as \`{{出处=无}}\` or place optional text on a clean standalone line.
 
 ### Examples
 
@@ -77,6 +88,8 @@ Starter prompts (\`starters: [{ label, prompt }]\`, max 6 items; \`label\` <= 24
   \`提炼以下内容要点存入 inbox（出处：{{出处=无}}）：\\n{{原文内容}}\`
 - Scoped review / digest (enum slot + default slot):
   \`扫描最近 {{范围:7天|14天|30天}} 的记录，围绕 {{关注方向=全部主题}} 给出整理建议。\`
+- Cross-directory review with typed controls (directory picker + model picker):
+  \`请检查目录 {{目录@directory}}，参考 {{评审模型@model=tier/reviewer}} 的标准输出评审结论。\`
 `
 
 const profilesSkillVars: Record<string, string> = {

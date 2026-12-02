@@ -1,8 +1,11 @@
 import React from 'react'
 import { PROFILE_STARTERS_MAX_ITEMS } from '@helmx/protocol/browser'
-import { Button, Card, ErrorText, HelperText, IconButton, Input, Textarea } from '@helmx/ui'
+import { Button, Card, Checkbox, ErrorText, HelperText, IconButton, Input, Textarea } from '@helmx/ui'
+import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
+import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
+import { useModelPickerControlAdapter } from '../../conversation/model-picker-adapter.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
-import { startersAtLimit, validateStarterDraft } from '../profile-center-model.js'
+import { startersAtLimit, validateStarterDraft, type StarterDraft } from '../profile-center-model.js'
 import type { StarterFormItem } from './profile-form-model.js'
 
 export interface ProfileStartersCardProps {
@@ -14,10 +17,12 @@ export interface ProfileStartersCardProps {
   onAdd: () => void
 }
 
-/** 空会话开场建议（上限 PROFILE_STARTERS_MAX_ITEMS）：逐行校验并即时提示。 */
+/** 角色引导模板（上限 PROFILE_STARTERS_MAX_ITEMS）：支持置顶空白页与可选单轮模型预设。 */
 export function ProfileStartersCard({ starters, disabled, onStartersChange, onAdd }: ProfileStartersCardProps): React.JSX.Element {
   const { t } = useWebLocale()
-  const patchStarter = (key: string, patch: { label?: string; prompt?: string }) => {
+  const hostModels = useHostModels()
+  const pickerAdapter = useModelPickerControlAdapter()
+  const patchStarter = (key: string, patch: Partial<StarterDraft>) => {
     onStartersChange(starters.map((item) => (item.key === key ? { ...item, ...patch } : item)))
   }
 
@@ -39,6 +44,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
         ) : (
           starters.map((starter, index) => {
             const issue = validateStarterDraft(starter, t)
+            const modelValue = starter.model ?? ''
             return (
               <div key={starter.key} className="profile-starter-item">
                 <div className="profile-starter-fields">
@@ -59,6 +65,48 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                     aria-label={t('profiles.drawer.starters.promptAria', { index: index + 1 })}
                     onChange={(e) => patchStarter(starter.key, { prompt: e.target.value })}
                   />
+                  <div className="profile-starter-options">
+                    <Checkbox
+                      checked={starter.pinToEmpty !== false}
+                      disabled={disabled}
+                      label={t('profiles.drawer.starters.pinToEmpty')}
+                      title={t('profiles.drawer.starters.pinToEmptyHint')}
+                      onChange={(checked) =>
+                        patchStarter(starter.key, { pinToEmpty: checked ? undefined : false })
+                      }
+                    />
+                    <div className="profile-starter-model">
+                      <ModelPickerControl
+                        variant="field"
+                        buttonAriaLabel={t('profiles.drawer.starters.modelLabel')}
+                        buttonTitle={modelValue || t('profiles.drawer.starters.modelDefault')}
+                        placeholderLabel={t('profiles.drawer.starters.modelDefault')}
+                        effectiveModel={modelValue}
+                        activeThinkingLevel={resolveDefaultChainThinkingLevel(
+                          hostModels,
+                          modelValue,
+                          starter.thinkingLevel,
+                        )}
+                        resetLabel={t('profiles.drawer.starters.modelDefault')}
+                        resetTitle={t('profiles.drawer.starters.modelDefault')}
+                        enableShortcut={false}
+                        disabled={disabled}
+                        {...pickerAdapter}
+                        onApply={(model, level) =>
+                          patchStarter(starter.key, {
+                            model,
+                            thinkingLevel: level ?? undefined,
+                          })
+                        }
+                        onResetDefault={() =>
+                          patchStarter(starter.key, {
+                            model: undefined,
+                            thinkingLevel: undefined,
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
                 </div>
                 {issue !== null ? (
                   <ErrorText live className="profile-starter-error">

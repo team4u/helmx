@@ -7,7 +7,8 @@
  */
 import { Type, type Static } from 'typebox'
 import { NODE_ID_PATTERN, NODE_ID_REGEX } from './agent-exec.js'
-import type { ProfileStarterPrompt, ProviderConfig } from './assets.js'
+import type { ProfileStarterPrompt, PromptTemplate, ProviderConfig } from './assets.js'
+import { TEMPLATE_ID_PATTERN } from './assets.js'
 import { CONVERSATION_STATUSES, MODEL_THINKING_LEVELS, type ConversationListFilter } from './conversation.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
 import type {
@@ -27,6 +28,7 @@ const MAX_SAFE_INTEGER = 9007199254740991
 /** Single source of truth for reusable HTTP request field validation regex patterns. */
 export const REQUEST_SCHEMA_PATTERNS = Object.freeze({
   id: /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/,
+  templateId: TEMPLATE_ID_PATTERN,
   nodeId: NODE_ID_REGEX,
   skillId: SKILL_ID_PATTERN,
   modelRef: /^[^/\s]+\/[^\s]+$/,
@@ -239,8 +241,24 @@ const ProfileStarterSchema = Type.Object(
     label: Type.String(),
     prompt: Type.String({
       description:
-        'Starter prompt filled into the composer on click. Supports interactive template slots: {{name}} (required), {{name=default}} (default value), {{name:opt1|opt2}} (single-select enum, defaults to first option), and {{name?}} (optional).',
+        'Starter prompt filled into the composer on click. Supports interactive template slots: {{name}} (required), {{name=default}} (default value), {{name:opt1|opt2}} (single-select enum, defaults to first option), {{name?}} (optional), and typed controls {{name@directory|file|model|node|profile}}.',
     }),
+    pinToEmpty: Type.Optional(Type.Boolean()),
+    model: Type.Optional(Type.String()),
+    thinkingLevel: Type.Optional(Type.String()),
+  },
+  { additionalProperties: false },
+)
+
+const TemplateSaveSchema = Type.Object(
+  {
+    label: Type.String(),
+    prompt: Type.String({
+      description:
+        'Reusable prompt template filled into the composer on click. Supports interactive template slots: {{name}}, {{name=default}}, {{name:opt1|opt2}}, {{name?}}, and typed controls {{name@directory|file|model|node|profile}}.',
+    }),
+    model: Type.Optional(Type.String()),
+    thinkingLevel: Type.Optional(ThinkingLevelSchema),
   },
   { additionalProperties: false },
 )
@@ -465,6 +483,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   omniboxSearchQuery: OmniboxSearchQuerySchema,
   conversationListQuery: ConversationListQuerySchema,
   profileStarter: ProfileStarterSchema,
+  templateSave: TemplateSaveSchema,
   profileCreate: ProfileCreateSchema,
   profileUpdate: ProfileUpdateSchema,
   skillSave: SkillSaveSchema,
@@ -494,6 +513,7 @@ type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : ne
 
 const _requestSchemaParityLocks: [
   AssertExact<Static<typeof ProfileStarterSchema>, ProfileStarterPrompt>,
+  AssertExact<Omit<Static<typeof TemplateSaveSchema>, 'thinkingLevel'>, Omit<PromptTemplate, 'id' | 'thinkingLevel'>>,
   AssertExact<Static<typeof ProviderItemSchema>, ProviderConfig>,
   AssertExact<Static<typeof ConversationResetSchema>, { handoff?: string }>,
   AssertExact<Static<typeof ConversationCompactSchema>, { instructions?: string }>,
@@ -517,6 +537,6 @@ const _requestSchemaParityLocks: [
   AssertExact<keyof Static<typeof SkillSaveSchema>, keyof SkillSaveRequest>,
 ] = [
   true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-  true, true, true,
+  true, true, true, true,
 ]
 void _requestSchemaParityLocks

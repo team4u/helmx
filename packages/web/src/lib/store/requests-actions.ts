@@ -177,6 +177,7 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
       assetsApi.listSkills({ signal }),
       pluginsApi.listActions({ signal }),
       pluginsApi.configCatalog({ signal }),
+      assetsApi.listTemplates({ signal }),
     ]).then((results) => {
       if (isStale()) return
       const plan = emptyPlan()
@@ -204,6 +205,9 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
       if (results[4].status === 'fulfilled') patch.actions = results[4].value
       if (results[5].status === 'fulfilled' && Array.isArray(results[5].value)) {
         patch.pluginConfigCatalog = results[5].value
+      }
+      if (results[6].status === 'fulfilled' && Array.isArray(results[6].value)) {
+        patch.templates = results[6].value
       }
       host.patchCatalog(patch, plan, true)
       if (nextErrors !== undefined) host.setLoadErrors(nextErrors, plan, true)

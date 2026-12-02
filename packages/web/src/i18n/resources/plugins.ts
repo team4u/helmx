@@ -460,6 +460,11 @@ export const pluginsMessages = {
     en: 'Hub skill catalog listing and skill document inspection.',
     'zh-CN': 'Hub 技能目录列表与技能文档只读检索能力。',
   },
+  'plugins.core.owner.templates.name': { en: 'Prompt Templates', 'zh-CN': '通用模板' },
+  'plugins.core.owner.templates.desc': {
+    en: 'Cross-profile reusable prompt templates with interactive slots and optional one-turn model presets.',
+    'zh-CN': '跨角色复用的全局引导模板，支持变量填空与可选单轮模型预设。',
+  },
   'plugins.core.owner.host.name': { en: 'Host & CLI', 'zh-CN': '宿主与命令行' },
   'plugins.core.owner.host.desc': {
     en: 'Host-level operational contracts, CLI usage manuals and core host skills.',

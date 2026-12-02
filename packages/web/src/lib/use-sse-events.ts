@@ -357,6 +357,7 @@ function dispatchFrameSideEffects(
   }
   if (event.type === 'models.changed') void store.actions.refreshAssets()
   if (event.type === 'profile.changed') void store.actions.refreshAssets()
+  if (event.type === 'templates.changed') void store.actions.refreshAssets()
   if (event.type === 'conversation.upsert' && 'conversation' in event) {
     const conv = event.conversation
     const clearedSeq = unreadSync.unreadClearedSeq.current.get(conv.id)

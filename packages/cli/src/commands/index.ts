@@ -15,6 +15,7 @@ import { conversationsCommands } from './conversations.js'
 import { askCommands } from './ask.js'
 import { asksCommands } from './asks.js'
 import { profilesCommands } from './profiles.js'
+import { templatesCommands } from './templates.js'
 import { providersCommands } from './providers.js'
 import { nodesCommands } from './nodes.js'
 import { envCommands } from './env.js'
@@ -114,6 +115,7 @@ export function coreCommands(): CommandSpec[] {
     ...askCommands(),
     ...asksCommands(),
     ...profilesCommands(),
+    ...templatesCommands(),
     ...providersCommands(),
     ...nodesCommands(),
     ...envCommands(),

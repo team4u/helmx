@@ -20,6 +20,7 @@ import type {
   NodeInfo,
   PluginConfigCatalogEntry,
   PluginSummary,
+  PromptTemplate,
   ProviderConfig,
   SkillSummary,
   UsePluginsResult,
@@ -370,6 +371,7 @@ export class HelmxExternalStore {
   getSkills = (): SkillSummary[] => this.catalog.getSkills()
   getActionsList = (): ActionManifest[] => this.catalog.getActionsList()
   getPluginConfigCatalog = (): PluginConfigCatalogEntry[] => this.catalog.getPluginConfigCatalog()
+  getTemplates = (): PromptTemplate[] => this.catalog.getTemplates()
   getLiveState = (): LiveState => this.live.getLiveState()
   getConversations = (): ConversationSummary[] => this.live.getConversations()
   getConversationDetailsMap = (): Record<number, ConversationDetail> => this.live.getConversationDetailsMap()
@@ -432,6 +434,7 @@ export class HelmxExternalStore {
       skills: catalog.skills,
       actions: catalog.actions,
       pluginConfigCatalog: catalog.pluginConfigCatalog,
+      templates: catalog.templates,
       conversationArtifacts: this.cache.getConversationArtifactsMap(),
       loadErrors: this.cache.getLoadErrorsMap(),
       ...this.nav.getNavSlice(),

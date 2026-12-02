@@ -21,6 +21,7 @@ export const ASSET_LOAD_FAILURE_TITLES: ReadonlyArray<WebMessageKey> = [
   'shell.assets.skillsLoadFailed',
   'shell.assets.actionsLoadFailed',
   'shell.assets.pluginConfigCatalogLoadFailed',
+  'shell.assets.templatesLoadFailed',
 ]
 
 export function emptyPlan(): NotifyPlan {
