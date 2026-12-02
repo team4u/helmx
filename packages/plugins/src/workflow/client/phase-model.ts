@@ -6,7 +6,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY } from './copy.js'
 import { formatShortModelName } from './parsers.js'
-import type { ExecutionStatus } from './status-model.js'
+import type { ExecutionNode, ExecutionStatus } from './status-model.js'
 
 export interface WorkflowPhaseSection {
   key: string
@@ -184,4 +184,32 @@ export function listResumableFailedRuns(
       r.resumable === true &&
       r.resumedByRunId === undefined,
   )
+}
+
+export function collectPendingAskConversations(
+  run: Pick<WorkflowRunSummary, 'carrierConversationId' | 'nodes'>,
+  conversationsById: ReadonlyMap<number, ConversationSummary>,
+  descendantNodes?: ReadonlyArray<ExecutionNode>,
+): ConversationSummary[] {
+  const ids = new Set<number>()
+  if (run.carrierConversationId !== undefined) ids.add(run.carrierConversationId)
+  for (const n of run.nodes ?? []) {
+    if (n.conversationId !== undefined) ids.add(n.conversationId)
+  }
+  const visit = (nodes: ReadonlyArray<ExecutionNode>): void => {
+    for (const node of nodes) {
+      if (node.conversationId !== undefined) ids.add(node.conversationId)
+      if (node.children.length > 0) visit(node.children)
+    }
+  }
+  if (descendantNodes !== undefined && descendantNodes.length > 0) {
+    visit(descendantNodes)
+  }
+  const blocked: ConversationSummary[] = []
+  for (const id of ids) {
+    const conv = conversationsById.get(id)
+    if (conv !== undefined && conv.pendingAskCount > 0) blocked.push(conv)
+  }
+  blocked.sort((a, b) => a.id - b.id)
+  return blocked
 }

@@ -431,8 +431,14 @@ test('DOM：瘦身 run 折叠零 inspect 请求；点击 Expand 按需拉取并�
   })
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }))
   try {
-    assert.ok(ui.container.textContent!.includes('{"summary":"预览"}'), '折叠态直接展示 resultPreview')
+    assert.equal(ui.container.querySelector('.wf-run-toggle')?.getAttribute('aria-expanded'), 'false', '已完成 run 默认收起')
     assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0, '挂载卡片不得提前发起 inspect 请求')
+
+    await act(async () => {
+      ui.container.querySelector<HTMLButtonElement>('.wf-run-toggle')!.click()
+    })
+    assert.ok(ui.container.textContent!.includes('{"summary":"预览"}'), '展开卡片但结果未展开时展示 resultPreview')
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0, '仅展开卡片但结果保持预览态仍不得提前发起 inspect')
 
     const expandBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Expand'))!
     await act(async () => { expandBtn.click() })
@@ -475,6 +481,9 @@ test('DOM：WorkflowRunCard 字符串结果通过 MarkdownView 渲染并携带 r
   })
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: summary(42, 'idle') }))
   try {
+    await act(async () => {
+      ui.container.querySelector<HTMLButtonElement>('.wf-run-toggle')!.click()
+    })
     const expandBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Expand'))!
     await act(async () => {
       expandBtn.click()
@@ -528,6 +537,10 @@ test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownVi
 
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }))
   try {
+    // 0. 已完成卡片默认折叠，先展开主卡片
+    await act(async () => {
+      ui.container.querySelector<HTMLButtonElement>('.wf-run-toggle')!.click()
+    })
     // 1. 展开 WorkflowRunCard 字符串 result -> 走 .wf-result-box [data-testid="markdown-view"].msg-ai-body.wf-result-markdown
     const expandBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Expand'))!
     await act(async () => { expandBtn.click() })
@@ -601,11 +614,13 @@ test('WorkflowWorkbenchPanel：切换 conversationId 时重置 openRunIds 与 re
 
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: conv1 }))
   try {
-    // Expand the second run card + result in conv1.
+    // 非运行中卡片全部默认收起；手动展开两张卡和其中一张的结果，切会话再切回时必须全部重置为默认收起
     const toggles1 = [...ui.container.querySelectorAll<HTMLButtonElement>('.wf-run-toggle')]
     assert.equal(toggles1.length, 2)
+    assert.equal(toggles1[0]?.getAttribute('aria-expanded'), 'false')
     assert.equal(toggles1[1]?.getAttribute('aria-expanded'), 'false')
     await act(async () => {
+      toggles1[0]!.click()
       toggles1[1]!.click()
     })
     const expandResultBtn = [...ui.container.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -629,7 +644,7 @@ test('WorkflowWorkbenchPanel：切换 conversationId 时重置 openRunIds 与 re
       await Promise.resolve()
     })
     const resetToggles = [...ui.container.querySelectorAll<HTMLButtonElement>('.wf-run-toggle')]
-    assert.equal(resetToggles[0]?.getAttribute('aria-expanded'), 'true', 'default first card stays open')
+    assert.equal(resetToggles[0]?.getAttribute('aria-expanded'), 'false', 'non-active first card resets to collapsed')
     assert.equal(resetToggles[1]?.getAttribute('aria-expanded'), 'false', 'second card manual expand must reset on conv switch')
     assert.ok(
       ui.container.querySelector('[data-run-id="wf_conv1_a"] .wf-result-markdown') === null,
@@ -729,11 +744,15 @@ test('DOM：WorkflowWorkbenchPanel 统一模型徽章展示（独立子代理、
     assert.equal(subLiveBadge.textContent, 'gpt-5')
     assert.equal(subLiveBadge.getAttribute('title'), 'openai/gpt-5')
 
-    // 2. 历史子代理（无 conversation summary，回退持久化 node.model）
+    // 2. 历史子代理（默认收起，展开后从持久化 node.model 回退渲染徽章）
     const subHistEl = ui.container.querySelector('[data-run-id="wf_sub_hist"]')
     assert.ok(subHistEl !== null)
+    assert.ok(subHistEl.querySelector('.wf-node-meta') === null, 'settled 历史子代理默认收起')
+    const subHistToggle = subHistEl.querySelector<HTMLButtonElement>('.wf-node-clickable')!
+    assert.equal(subHistToggle.getAttribute('aria-expanded'), 'false')
+    await act(async () => { subHistToggle.click() })
     const subHistBadge = subHistEl.querySelector('.wf-node-meta .wf-model-badge.badge.badge-neutral.mono')
-    assert.ok(subHistBadge !== null, '无 summary 的历史子代理应回退渲染 node.model 徽章')
+    assert.ok(subHistBadge !== null, '展开历史子代理后应回退渲染 node.model 徽章')
     assert.equal(subHistBadge.textContent, 'claude-sonnet-4-5')
     assert.equal(subHistBadge.getAttribute('title'), 'anthropic/claude-sonnet-4-5')
 
@@ -911,8 +930,11 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
 
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
   try {
-    // 1. 挂载阶段零 inspect 请求；展开工作流主卡片仍保持零 inspect 请求；所有副行无 corner-down-right SVG 图标且标签带冒号
+    // 1. 挂载阶段零 inspect 请求（settled 独立子代理也默认收起）；展开工作流主卡片仍保持零 inspect 请求；所有副行无 corner-down-right SVG 图标且标签带冒号
     assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0)
+    const subCard = ui.container.querySelector('[data-run-id="wf_slim_sub"]')!
+    assert.equal(subCard.querySelectorAll('.wf-node-subline').length, 0, 'settled 独立子代理未展开时不渲染副行')
+
     const wfCard = ui.container.querySelector('[data-run-id="wf_slim_steps"]')!
     const wfRunToggle = wfCard.querySelector<HTMLButtonElement>('.wf-run-toggle')!
     await act(async () => {
@@ -920,19 +942,15 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
     })
     assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0, '仅展开工作流主卡片不得提前发起 inspect')
 
-    const sublines = [...ui.container.querySelectorAll('.wf-node-subline')]
-    assert.equal(sublines.length, 4, '应渲染工作流步骤(2)、独立子代理(1)与实时子代理(1)副行')
-    for (const subline of sublines) {
+    const sublinesBeforeSubExpand = [...ui.container.querySelectorAll('.wf-node-subline')]
+    assert.equal(sublinesBeforeSubExpand.length, 3, '展开工作流卡片后渲染工作流步骤(2)与实时运行子代理(1)副行')
+    for (const subline of sublinesBeforeSubExpand) {
       assert.equal(subline.querySelectorAll('svg').length, 0, '副行不得再渲染回车/拐角 SVG 图标')
     }
 
     const wfStepCards = [...wfCard.querySelectorAll('.wf-phase-nodes .wf-node-card')]
     assert.equal(wfStepCards[0]!.querySelector('.wf-node-subline-tag')?.textContent, 'Output:')
     assert.equal(wfStepCards[0]!.querySelector('.wf-node-subline-text')?.textContent, '步骤一完成摘要')
-
-    const subCard = ui.container.querySelector('[data-run-id="wf_slim_sub"]')!
-    assert.equal(subCard.querySelector('.wf-node-subline-tag')?.textContent, 'Output:')
-    assert.equal(subCard.querySelector('.wf-node-subline-text')?.textContent, '子代理输出摘要')
 
     const liveCard = ui.container.querySelector('[data-run-id="wf_live_sub"]')!
     assert.equal(liveCard.querySelector('.wf-node-subline-tag')?.textContent, 'Tool:')
@@ -954,11 +972,15 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
     await waitFor(() => wfCard.querySelector('.wf-result-box [data-testid="markdown-view"]') !== null)
     assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 1, '已命中同一 run inspect 缓存不重复请求')
 
-    // 3. 展开独立瘦身子代理详情 -> 按需触发 inspect，失败显式可重试，重试成功后折叠/再展开命中缓存
-    const subDetailBtn = subCard.querySelector<HTMLButtonElement>('.wf-node-actions button[aria-expanded]')!
+    // 3. 展开 settled 独立瘦身子代理卡片 -> 同时展开副行与详情、按需触发 inspect，失败可重试，收起彻底隐藏、再展开命中缓存
+    const subCollapseBtn = subCard.querySelector<HTMLButtonElement>('.wf-node-collapse-btn[aria-expanded]')!
+    assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'false')
     await act(async () => {
-      subDetailBtn.click()
+      subCollapseBtn.click()
     })
+    assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'true')
+    assert.equal(subCard.querySelector('.wf-node-subline-tag')?.textContent, 'Output:')
+    assert.equal(subCard.querySelector('.wf-node-subline-text')?.textContent, '子代理输出摘要')
     await waitFor(() => (subCard.textContent ?? '').includes('子代理 inspect 暂时失败'))
     assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 2)
 
@@ -969,16 +991,233 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
     await waitFor(() => (subCard.querySelector('.wf-node-md-box')?.textContent ?? '').includes('子代理完整正文'))
     assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 3)
 
-    // 折叠再展开命中缓存
+    // 收起彻底隐藏副行与详情，再展开命中缓存不重发 inspect
     await act(async () => {
-      subDetailBtn.click()
+      subCollapseBtn.click()
     })
+    assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'false')
+    assert.equal(subCard.querySelectorAll('.wf-node-subline').length, 0)
+    assert.equal(subCard.querySelectorAll('.wf-node-md-box').length, 0)
+
     await act(async () => {
-      subDetailBtn.click()
+      subCollapseBtn.click()
     })
     assert.ok((subCard.querySelector('.wf-node-md-box')?.textContent ?? '').includes('子代理完整正文'))
     assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 3, '独立子代理命中缓存不重发 inspect')
   } finally {
     ui.unmount()
+  }
+})
+
+test('WorkflowWorkbenchPanel：running/blocked 置顶并默认展开；其余按时间倒序且默认收起；结束自动收起；用户手动收起（含时间线聚焦与独立子代理）绝不回弹', { timeout: 60_000 }, async () => {
+  const rootConv = summary(1, 'idle')
+  const convBlocked = makeConvSummary(11, {
+    parentConversationId: 1,
+    status: 'blocked',
+    pendingAskCount: 1,
+    title: '审批子会话',
+    updatedAt: 50,
+  })
+  const convWorking = makeConvSummary(12, {
+    parentConversationId: 1,
+    status: 'working',
+    title: '执行子会话',
+    doing: 'bash: pnpm verify',
+    updatedAt: 80,
+  })
+  const convSubFailed = makeConvSummary(13, {
+    parentConversationId: 1,
+    status: 'error',
+    title: '历史失败子代理',
+    updatedAt: 200,
+  })
+  const convGrandchild = makeConvSummary(23, {
+    parentConversationId: 13,
+    status: 'error',
+    title: '嵌套失败孙子会话',
+    updatedAt: 200,
+  })
+
+  const rBlocked = run({
+    id: 'wf_blocked',
+    kind: 'workflow',
+    name: '等审批工作流',
+    status: 'running',
+    createdAt: 10,
+    updatedAt: 50,
+    nodes: [node({ id: 'b1', kind: 'agent', status: 'running', conversationId: 11 })],
+  })
+  const rWorking = run({
+    id: 'wf_working',
+    kind: 'workflow',
+    name: '运行中工作流',
+    status: 'running',
+    createdAt: 20,
+    updatedAt: 80,
+    nodes: [node({ id: 'w1', kind: 'agent', status: 'running', conversationId: 12 })],
+  })
+  const rNewDone = run({
+    id: 'wf_new_done',
+    kind: 'workflow',
+    name: '较新完成工作流',
+    status: 'completed',
+    createdAt: 400,
+    updatedAt: 500,
+    result: '### 完成报告\n\n一切正常',
+    hasResult: true,
+    nodes: [node({ id: 'd1', kind: 'action', status: 'done', label: 'ok' })],
+  })
+  const rOldFailed = run({
+    id: 'wf_old_failed',
+    kind: 'workflow',
+    name: '更早失败工作流',
+    status: 'failed',
+    error: '上游报错',
+    createdAt: 300,
+    updatedAt: 400,
+    nodes: [node({ id: 'f1', kind: 'action', status: 'failed', label: 'fail' })],
+  })
+  const rSubFailed = run({
+    id: 'wf_sub_failed',
+    kind: 'subagent',
+    name: '更早失败子代理',
+    status: 'failed',
+    error: '子代理执行异常',
+    createdAt: 150,
+    updatedAt: 200,
+    nodes: [{ id: 's1', kind: 'agent', status: 'failed', conversationId: 13 }],
+  })
+  const rGrandSub = run({
+    id: 'wf_grand_sub',
+    kind: 'subagent',
+    conversationId: 13,
+    name: '孙子任务',
+    status: 'failed',
+    createdAt: 160,
+    updatedAt: 200,
+    nodes: [{ id: 'g1', kind: 'agent', status: 'failed', conversationId: 23 }],
+  })
+
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [rootConv, convBlocked, convWorking, convSubFailed, convGrandchild],
+    runsByConversation: { 1: [rOldFailed, rSubFailed, rWorking, rNewDone, rBlocked, rGrandSub] },
+    locale: 'en',
+  })
+
+  // 1. 无聚焦参数进入：仅 blocked & working 置顶并默认展开；done / failed 按时间倒序且默认收起
+  const ui1 = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
+  try {
+    const orderedIds = [...ui1.container.querySelectorAll('.wf-workbench-item')].map((el) =>
+      el.getAttribute('data-run-id'),
+    )
+    assert.deepEqual(orderedIds, ['wf_blocked', 'wf_working', 'wf_new_done', 'wf_old_failed', 'wf_sub_failed'])
+
+    const blockedCard = ui1.container.querySelector('[data-run-id="wf_blocked"]')!
+    const workingCard = ui1.container.querySelector('[data-run-id="wf_working"]')!
+    const newDoneCard = ui1.container.querySelector('[data-run-id="wf_new_done"]')!
+    const oldFailedCard = ui1.container.querySelector('[data-run-id="wf_old_failed"]')!
+    const subFailedCard = ui1.container.querySelector('[data-run-id="wf_sub_failed"]')!
+
+    assert.equal(blockedCard.querySelector('.wf-run-toggle')?.getAttribute('aria-expanded'), 'true')
+    assert.equal(workingCard.querySelector('.wf-run-toggle')?.getAttribute('aria-expanded'), 'true')
+    assert.equal(newDoneCard.querySelector('.wf-run-toggle')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(oldFailedCard.querySelector('.wf-run-toggle')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(
+      subFailedCard.querySelector('.wf-node-collapse-btn')?.getAttribute('aria-expanded'),
+      'false',
+      'settled 失败独立子代理默认收起',
+    )
+    assert.equal(subFailedCard.querySelectorAll('.wf-node-subline').length, 0, '未展开时报错副行隐藏')
+    assert.equal(subFailedCard.querySelectorAll('.wf-node-children').length, 0, '未展开时子树隐藏')
+
+    // 共享详情齐备：running blocked 卡片内有待审批 Ask 横幅；展开 done 卡片 Result 有 CopyButton
+    assert.match(blockedCard.textContent ?? '', /Approval required in child agent/)
+    await act(async () => {
+      newDoneCard.querySelector<HTMLButtonElement>('.wf-run-toggle')!.click()
+    })
+    assert.ok(newDoneCard.querySelector('.wf-result-actions button') !== null, '工作台结果区包含 CopyButton')
+
+    // 用户手动折叠运行中的 wf_working，随后 runs 更新（updatedAt 刷新），绝不自动回弹打开
+    const workingToggle = workingCard.querySelector<HTMLButtonElement>('.wf-run-toggle')!
+    await act(async () => {
+      workingToggle.click()
+    })
+    assert.equal(workingToggle.getAttribute('aria-expanded'), 'false')
+    await act(async () => {
+      h.setRuns(1, [rOldFailed, rSubFailed, { ...rWorking, updatedAt: 85 }, rNewDone, rBlocked, rGrandSub])
+    })
+    assert.equal(
+      ui1.container.querySelector('[data-run-id="wf_working"] .wf-run-toggle')?.getAttribute('aria-expanded'),
+      'false',
+      '用户手动收起的 running 卡片不得在后台刷新时回弹打开',
+    )
+
+    // 用户未手动干预的 wf_blocked 在子审批与运行一并结束（settled failed）后，自动收拢为单行
+    await act(async () => {
+      h.setConversations([
+        rootConv,
+        { ...convBlocked, status: 'error', pendingAskCount: 0, updatedAt: 95 },
+        convWorking,
+        convSubFailed,
+        convGrandchild,
+      ])
+      h.setRuns(1, [
+        rOldFailed,
+        rSubFailed,
+        { ...rWorking, updatedAt: 85 },
+        rNewDone,
+        { ...rBlocked, status: 'failed', error: '审批超时', updatedAt: 95, settledAt: 95, nodes: [node({ id: 'b1', status: 'failed', conversationId: 11 })] },
+        rGrandSub,
+      ])
+    })
+    assert.equal(
+      ui1.container.querySelector('[data-run-id="wf_blocked"] .wf-run-toggle')?.getAttribute('aria-expanded'),
+      'false',
+      '用户未手动点开过的卡片在运行结束失败后应自动收起',
+    )
+
+    // 失败独立子代理可点开展示错误副行与嵌套子树，再点必须能关闭
+    const subCollapseBtn = ui1.container.querySelector<HTMLButtonElement>(
+      '[data-run-id="wf_sub_failed"] .wf-node-collapse-btn',
+    )!
+    await act(async () => {
+      subCollapseBtn.click()
+    })
+    assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'true')
+    assert.ok(ui1.container.querySelector('[data-run-id="wf_sub_failed"] .wf-node-subline') !== null)
+    assert.ok(ui1.container.querySelector('[data-run-id="wf_sub_failed"] .wf-node-children') !== null)
+    await act(async () => {
+      subCollapseBtn.click()
+    })
+    assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'false')
+    assert.equal(ui1.container.querySelectorAll('[data-run-id="wf_sub_failed"] .wf-node-subline').length, 0)
+    assert.equal(ui1.container.querySelectorAll('[data-run-id="wf_sub_failed"] .wf-node-children').length, 0)
+  } finally {
+    ui1.unmount()
+  }
+
+  // 2. 从时间线带 params.runId 聚焦进入：仅首次默认展开；点关闭后重渲染与 runs 刷新绝不弹回
+  const focusParams = { runId: 'wf_old_failed' }
+  const ui2 = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv, params: focusParams }))
+  try {
+    const failedToggle = ui2.container.querySelector<HTMLButtonElement>('[data-run-id="wf_old_failed"] .wf-run-toggle')!
+    assert.equal(failedToggle.getAttribute('aria-expanded'), 'true', '时间线跳转目标首次展开')
+    await act(async () => {
+      failedToggle.click()
+    })
+    assert.equal(failedToggle.getAttribute('aria-expanded'), 'false', '点击收起必须立刻关上')
+
+    ui2.rerender(e(WorkflowWorkbenchPanel, { conversation: { ...rootConv, updatedAt: 999 }, params: focusParams }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    assert.equal(
+      ui2.container.querySelector('[data-run-id="wf_old_failed"] .wf-run-toggle')?.getAttribute('aria-expanded'),
+      'false',
+      '带同 params 刷新后绝不回弹展开',
+    )
+  } finally {
+    ui2.unmount()
   }
 })

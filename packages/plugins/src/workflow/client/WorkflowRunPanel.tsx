@@ -1,6 +1,7 @@
 /**
  * Workbench-only workflow run card (`WorkflowRunCard`) and right workbench panel
- * (`WorkflowWorkbenchPanel`).
+ * (`WorkflowWorkbenchPanel`), backed by the shared `<WorkflowRunDetail>` and
+ * `<WorkflowReplayPopover>` components.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -12,21 +13,12 @@ import {
   Callout,
   EmptyState,
   HelmxIcon,
-  Input,
-  KvGrid,
   LoadingState,
-  PopoverContent,
-  PopoverRoot,
-  PopoverTrigger,
   Stack,
   StatusLight,
-  formatCompactTimestamp,
-  formatOffsetMs,
   resolveLocalizedText,
-  type HelmxLocale,
 } from '@helmx/ui'
 import {
-  MarkdownView,
   formatModelShortName,
   useConversations,
   usePluginAction,
@@ -37,11 +29,8 @@ import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-type
 import {
   COPY,
   actionFailedNotice,
-  nonResumableReasonLabel,
   replayAcceptedNotice,
-  replayMetaText,
   resumeInitiatedNotice,
-  runStatusLabel,
   selfVsSubtreeAriaLabel,
   statusLabel,
   workbenchResumeAllSkipped,
@@ -51,15 +40,15 @@ import {
 } from './copy.js'
 import { WorkflowTimingClock } from './ElapsedClock.js'
 import { ExecutionNodeRow } from './ExecutionNodeRow.js'
+import { WorkflowReplayPopover, WorkflowRunDetail } from './WorkflowRunDetail.js'
 import {
   aggregateExecutionNodes,
   buildExecutionTree,
-  buildWorkflowPhaseSections,
   canReplayWorkflowRun,
   canResumeWorkflowRun,
   effectiveRunStatus,
   executionLightStatus,
-  extractWorkflowLogs,
+  isActiveExecutionStatus,
   listResumableFailedRuns,
   resolveRunDisplayName,
   resolveRunModels,
@@ -67,67 +56,13 @@ import {
   type ExecutionNode,
 } from './execution-model.js'
 import { useInspectedRun, useWorkflowRunsDoc } from './hooks.js'
-import { asPlainRecord, parseResumeFailedResult, parseWorkflowArgsInput, stringifyPretty, summarizeJsonPreview } from './parsers.js'
+import { asPlainRecord, parseResumeFailedResult } from './parsers.js'
 
 const MAX_RUN_MODEL_BADGES = 3
 
 function nodeMatchesRunId(node: ExecutionNode, targetRunId: string): boolean {
   if (node.run?.id === targetRunId) return true
   return node.children.some((c) => nodeMatchesRunId(c, targetRunId))
-}
-
-function RunResultBody(props: {
-  resultOpen: boolean
-  inspected: {
-    loading: boolean
-    error?: string
-    result?: unknown
-    retry: () => void
-  }
-  conversationId?: number
-  resultPretty?: string
-  collapsedPreview?: string
-  locale: HelmxLocale
-}): ReactNode {
-  const { resultOpen, inspected, conversationId, resultPretty, collapsedPreview, locale } = props
-  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-
-  if (!resultOpen) {
-    if (!collapsedPreview) return null
-    return (
-      <div className="wf-result-preview selectable" title={collapsedPreview}>
-        {collapsedPreview}
-      </div>
-    )
-  }
-  if (inspected.loading) return <LoadingState label={t(COPY.loading)} />
-  if (inspected.error) {
-    return (
-      <Callout tone="err">
-        <div>{inspected.error}</div>
-        <Button size="xs" onClick={inspected.retry}>
-          {t(COPY.retry)}
-        </Button>
-      </Callout>
-    )
-  }
-  if (typeof inspected.result === 'string') {
-    return (
-      <MarkdownView
-        text={inspected.result}
-        conversationId={conversationId}
-        className="wf-result-markdown selectable"
-      />
-    )
-  }
-  if (resultPretty !== undefined) {
-    return (
-      <pre className="code-block-pre wf-pre selectable">
-        <code>{resultPretty}</code>
-      </pre>
-    )
-  }
-  return null
 }
 
 interface WorkflowRunCardProps {
@@ -158,15 +93,11 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
     requireResult: needsResultInspect,
   })
   const inspectedNodeById = useMemo(() => {
+    if (inspected.nodes === undefined) return undefined
     const map = new Map<string, WorkflowNodeState>()
-    for (const n of inspected.nodes ?? []) map.set(n.id, n)
+    for (const n of inspected.nodes) map.set(n.id, n)
     return map
   }, [inspected.nodes])
-  const displayRun = run
-
-  const [replayOpen, setReplayOpen] = useState(false)
-  const [replayArgs, setReplayArgs] = useState('')
-  const [replayError, setReplayError] = useState<string | undefined>(undefined)
 
   const actionCtl = usePluginAction({
     notifyError: true,
@@ -175,7 +106,7 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
         id === 'abort'
           ? t(COPY.abort)
           : id === 'run'
-            ? displayRun.status === 'completed'
+            ? run.status === 'completed'
               ? t(COPY.replay)
               : t(COPY.resume)
             : t(COPY.resume),
@@ -194,192 +125,115 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
   }, [childNodes])
 
   const subtree = useMemo(() => aggregateExecutionNodes(childNodes), [childNodes])
-  const selfStatus = statusFromRun(displayRun)
-  const effectiveStatus = effectiveRunStatus(displayRun, subtree)
+  const selfStatus = statusFromRun(run)
+  const effectiveStatus = effectiveRunStatus(run, subtree)
   const statusAriaLabel =
     effectiveStatus !== selfStatus ? selfVsSubtreeAriaLabel(selfStatus, effectiveStatus, locale) : undefined
-  const sections = useMemo(() => buildWorkflowPhaseSections(displayRun, locale), [displayRun, locale])
-  const logs = useMemo(() => extractWorkflowLogs(displayRun), [displayRun])
-  const displayName = resolveRunDisplayName(displayRun)
-  const runModels = useMemo(() => resolveRunModels(displayRun, conversationsById), [displayRun, conversationsById])
+  const displayName = resolveRunDisplayName(run)
+  const runModels = useMemo(() => resolveRunModels(run, conversationsById), [run, conversationsById])
   const visibleRunModels = runModels.slice(0, MAX_RUN_MODEL_BADGES)
   const hiddenRunModels = runModels.slice(MAX_RUN_MODEL_BADGES)
-  const totalNodes = displayRun.nodes?.length ?? 0
-  const doneNodes = displayRun.nodes?.filter((n) => n.status === 'done').length ?? 0
-  const canResume = canResumeWorkflowRun(displayRun)
-  const canReplay = canReplayWorkflowRun(displayRun)
-
-  const handleReplay = (): void => {
-    const parsed = parseWorkflowArgsInput(replayArgs, locale)
-    if (!parsed.ok) {
-      setReplayError(parsed.error)
-      return
-    }
-    setReplayError(undefined)
-    void actionCtl.run(
-      'run',
-      {
-        resumeFromRunId: displayRun.id,
-        ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
-        ...(parsed.args !== undefined ? { args: parsed.args } : {}),
-      },
-      {
-        key: `replay:${displayRun.id}`,
-        onSuccess: (raw) => {
-          const newRunId = asPlainRecord(asPlainRecord(raw)?.['run'])?.['id']
-          if (typeof newRunId === 'string') {
-            ctx.notify(replayAcceptedNotice(newRunId, locale))
-          }
-          setReplayOpen(false)
-          setReplayArgs('')
-        },
-        onError: (msg) => setReplayError(msg),
-      },
-    )
-  }
-
-  const collapsedPreview = useMemo(
-    () => displayRun.resultPreview ?? summarizeJsonPreview(displayRun.result, 160),
-    [displayRun.resultPreview, displayRun.result],
-  )
-  const resultPretty = useMemo(
-    () => (inspected.hasResolvedResult ? stringifyPretty(inspected.result) : undefined),
-    [inspected.hasResolvedResult, inspected.result],
-  )
-
-  const metaKv = useMemo(() => {
-    const items: Array<{ key: ReactNode; value: ReactNode }> = [
-      { key: t(COPY.runKvRunId), value: <span className="mono">{displayRun.id}</span> },
-      { key: t(COPY.runKvStatus), value: runStatusLabel(displayRun.status, locale) },
-      { key: t(COPY.runKvCreatedAt), value: <span className="tabular-nums">{formatCompactTimestamp(displayRun.createdAt)}</span> },
-    ]
-    if (displayRun.settledAt !== undefined) {
-      items.push({ key: t(COPY.runKvSettledAt), value: <span className="tabular-nums">{formatCompactTimestamp(displayRun.settledAt)}</span> })
-    }
-    if (displayRun.savedName) {
-      items.push({ key: t(COPY.runKvSavedDef), value: <span className="mono">{displayRun.savedName}</span> })
-    }
-    if (runModels.length > 0) {
-      items.push({ key: t(COPY.nodeKvModel), value: <span className="mono">{runModels.join(', ')}</span> })
-    }
-    if (displayRun.replayedFrom) {
-      items.push({ key: t(COPY.runKvSourceRun), value: <span className="mono">{displayRun.replayedFrom}</span> })
-    }
-    if (displayRun.resumedByRunId) {
-      items.push({ key: t(COPY.runKvResumedBy), value: <span className="mono">{displayRun.resumedByRunId}</span> })
-    } else if (displayRun.resumable === false && displayRun.nonResumableCode !== undefined) {
-      items.push({ key: t(COPY.runKvResumability), value: nonResumableReasonLabel(displayRun.nonResumableCode, locale) })
-    }
-    return items
-  }, [displayRun, runModels, locale])
+  const totalNodes = run.nodes?.length ?? 0
+  const doneNodes = run.nodes?.filter((n) => n.status === 'done').length ?? 0
+  const canResume = canResumeWorkflowRun(run)
+  const canReplay = canReplayWorkflowRun(run)
 
   return (
     <div className={`wf-run-card${effectiveStatus === 'error' ? ' wf-run-card-error' : ''}`}>
       <div className="wf-run-header">
         <div className="wf-run-head">
-        <button
-          type="button"
-          className="wf-run-toggle"
-          aria-expanded={open}
-          aria-controls={bodyId}
-          onClick={onToggle}
-        >
-          <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
-          <StatusLight
-            status={executionLightStatus(effectiveStatus)}
-            label={statusAriaLabel ?? statusLabel(effectiveStatus, locale)}
-          />
-          <span className="wf-run-title" title={displayName}>
-            {displayName}
-          </span>
-          {displayRun.savedName ? <Badge tone="neutral">{t(COPY.runSavedBadge)}</Badge> : null}
-          {totalNodes > 0 ? (
-            <Badge tone="neutral" className="tabular-nums">{`${doneNodes}/${totalNodes}`}</Badge>
-          ) : null}
-          <WorkflowTimingClock run={displayRun} className="wf-run-elapsed" />
-        </button>
+          <button
+            type="button"
+            className="wf-run-toggle"
+            aria-expanded={open}
+            aria-controls={bodyId}
+            onClick={onToggle}
+          >
+            <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
+            <StatusLight
+              status={executionLightStatus(effectiveStatus)}
+              label={statusAriaLabel ?? statusLabel(effectiveStatus, locale)}
+            />
+            <span className="wf-run-title" title={displayName}>
+              {displayName}
+            </span>
+            {run.savedName ? <Badge tone="neutral">{t(COPY.runSavedBadge)}</Badge> : null}
+            {totalNodes > 0 ? (
+              <Badge tone="neutral" className="tabular-nums">{`${doneNodes}/${totalNodes}`}</Badge>
+            ) : null}
+            <WorkflowTimingClock run={run} className="wf-run-elapsed" />
+          </button>
 
-        <div className="wf-run-actions">
-          {displayRun.status === 'running' ? (
-            <Button
-              variant="danger"
-              size="xs"
-              icon="square"
-              disabled={actionCtl.pending}
-              onClick={() => void actionCtl.run('abort', { runId: displayRun.id }, { key: `abort:${displayRun.id}` })}
-            >
-              {t(COPY.abort)}
-            </Button>
-          ) : null}
-          {canResume ? (
-            <Button
-              size="xs"
-              icon="rotate-cw"
-              pending={actionCtl.pendingKey === `resume:${displayRun.id}`}
-              disabled={actionCtl.pending}
-              onClick={() =>
-                void actionCtl.run(
-                  'run',
-                  {
-                    resumeFromRunId: displayRun.id,
-                    ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
-                  },
-                  {
-                    key: `resume:${displayRun.id}`,
-                    onSuccess: (raw) => {
-                      const newId = asPlainRecord(asPlainRecord(raw)?.['run'])?.['id']
-                      ctx.notify(resumeInitiatedNotice(typeof newId === 'string' ? newId : undefined, locale))
+          <div className="wf-run-actions">
+            {run.status === 'running' ? (
+              <Button
+                variant="danger"
+                size="xs"
+                icon="square"
+                disabled={actionCtl.pending}
+                onClick={() => void actionCtl.run('abort', { runId: run.id }, { key: `abort:${run.id}` })}
+              >
+                {t(COPY.abort)}
+              </Button>
+            ) : null}
+            {canResume ? (
+              <Button
+                size="xs"
+                icon="rotate-cw"
+                pending={actionCtl.pendingKey === `resume:${run.id}`}
+                disabled={actionCtl.pending}
+                onClick={() =>
+                  void actionCtl.run(
+                    'run',
+                    {
+                      resumeFromRunId: run.id,
+                      ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
                     },
-                  },
-                )
-              }
-            >
-              {t(COPY.resume)}
-            </Button>
-          ) : null}
-          {canReplay ? (
-            <PopoverRoot open={replayOpen} onOpenChange={setReplayOpen}>
-              <PopoverTrigger asChild>
-                <Button size="xs" icon="rotate-cw" disabled={actionCtl.pending}>
-                  {t(COPY.replay)}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="wf-replay-popover">
-                <div className="wf-replay-form">
-                  <div className="wf-replay-meta">
-                    {replayMetaText(displayRun.id, displayRun.conversationId, displayRun.savedName, locale)}
-                  </div>
-                  <div className="wf-replay-hint">{t(COPY.replayHint)}</div>
-                  <div className="wf-replay-row">
-                    <Input
-                      type="text"
-                      size="sm"
-                      className="wf-replay-input"
-                      invalid={replayError !== undefined}
-                      placeholder={t(COPY.replayArgsPlaceholder)}
-                      value={replayArgs}
-                      onChange={(e) => {
-                        setReplayArgs(e.target.value)
-                        setReplayError(undefined)
-                      }}
-                    />
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      icon="play"
-                      pending={actionCtl.pendingKey === `replay:${displayRun.id}`}
-                      disabled={actionCtl.pending}
-                      onClick={handleReplay}
-                    >
-                      {t(COPY.replaySubmit)}
-                    </Button>
-                  </div>
-                  {replayError ? <Callout tone="err">{replayError}</Callout> : null}
-                </div>
-              </PopoverContent>
-            </PopoverRoot>
-          ) : null}
-        </div>
+                    {
+                      key: `resume:${run.id}`,
+                      onSuccess: (raw) => {
+                        const newId = asPlainRecord(asPlainRecord(raw)?.['run'])?.['id']
+                        ctx.notify(resumeInitiatedNotice(typeof newId === 'string' ? newId : undefined, locale))
+                      },
+                    },
+                  )
+                }
+              >
+                {t(COPY.resume)}
+              </Button>
+            ) : null}
+            {canReplay ? (
+              <WorkflowReplayPopover
+                run={run}
+                buttonSize="xs"
+                buttonVariant="secondary"
+                popoverAlign="end"
+                pending={actionCtl.pendingKey === `replay:${run.id}`}
+                disabled={actionCtl.pending}
+                onSubmitArgs={(args, callbacks) => {
+                  void actionCtl.run(
+                    'run',
+                    {
+                      resumeFromRunId: run.id,
+                      ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
+                      ...(args !== undefined ? { args } : {}),
+                    },
+                    {
+                      key: `replay:${run.id}`,
+                      onSuccess: (raw) => {
+                        const newRunId = asPlainRecord(asPlainRecord(raw)?.['run'])?.['id']
+                        if (typeof newRunId === 'string') {
+                          ctx.notify(replayAcceptedNotice(newRunId, locale))
+                        }
+                        callbacks.resetAndClose()
+                      },
+                      onError: (msg) => callbacks.setError(msg),
+                    },
+                  )
+                }}
+              />
+            ) : null}
+          </div>
         </div>
         {runModels.length > 0 ? (
           <div className="wf-run-meta">
@@ -400,80 +254,25 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
       <div id={bodyId} hidden={!open}>
         {open ? (
           <div className="wf-run-body">
-            {displayRun.error ? (
-              <Callout tone={displayRun.status === 'aborted' ? 'warn' : 'err'}>{displayRun.error}</Callout>
-            ) : null}
-
-            <KvGrid items={metaKv} />
-
-            {sections.every((s) => s.nodes.length === 0) ? (
-              <div className="wf-muted-note">{t(COPY.runNoNodes)}</div>
-            ) : (
-              <div className="wf-phases">
-                {sections.map((section) => (
-                  <div key={section.key} className="wf-phase-section">
-                    {section.title !== '' ? (
-                      <div className="wf-phase-head">
-                        <StatusLight status={executionLightStatus(section.status)} label={statusLabel(section.status, locale)} />
-                        <span className="wf-phase-title">{section.title}</span>
-                        {section.totalCount > 0 ? (
-                          <Badge tone="neutral" className="tabular-nums">{`${section.doneCount}/${section.totalCount}`}</Badge>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    <div className="wf-phase-nodes">
-                      {section.nodes.map((node: WorkflowNodeState) => (
-                        <ExecutionNodeRow
-                          key={node.id}
-                          node={node}
-                          run={displayRun}
-                          parentConversationId={displayRun.conversationId ?? displayRun.carrierConversationId}
-                          childrenNodes={childrenByNodeId.get(node.id)}
-                          inspectedNode={inspectedNodeById.get(node.id)}
-                          inspectLoading={inspected.loading}
-                          inspectError={inspected.error}
-                          onRequestInspect={() => setNodeInspectRequested(true)}
-                          onRetryInspect={inspected.retry}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {logs.length > 0 ? (
-              <div className="wf-detail-block">
-                <div className="trace-section-label">{t(COPY.runLogsSection)}</div>
-                <div className="wf-log-list tabular-nums">
-                  {logs.map((line) => (
-                    <div key={line.key} className="wf-log-row">
-                      <span className="wf-log-offset">{formatOffsetMs(Math.max(0, line.at - displayRun.createdAt))}</span>
-                      <span className="wf-log-msg">{line.message}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {displayRun.status === 'completed' && inspected.hasResult ? (
-              <div className="wf-result-box">
-                <div className="wf-result-header">
-                  <span className="trace-section-label">{t(COPY.runResultSection)}</span>
-                  <Button variant="ghost" size="xs" icon={resultOpen ? 'chevron-down' : 'chevron-right'} onClick={onToggleResult}>
-                    {t(resultOpen ? COPY.runCollapseResult : COPY.runExpandResult)}
-                  </Button>
-                </div>
-                <RunResultBody
-                  resultOpen={resultOpen}
-                  inspected={inspected}
-                  conversationId={displayRun.conversationId ?? displayRun.carrierConversationId}
-                  resultPretty={resultPretty}
-                  collapsedPreview={collapsedPreview}
-                  locale={locale}
-                />
-              </div>
-            ) : null}
+            <WorkflowRunDetail
+              run={run}
+              conversationsById={conversationsById}
+              childrenByNodeId={childrenByNodeId}
+              descendantNodes={childNodes}
+              inspectedNodeById={inspectedNodeById}
+              inspectLoading={inspected.loading}
+              inspectError={inspected.error}
+              onRequestInspect={() => setNodeInspectRequested(true)}
+              onRetryInspect={inspected.retry}
+              hasResult={inspected.hasResult}
+              hasResolvedResult={inspected.hasResolvedResult}
+              resolvedResult={inspected.result}
+              collapsibleResult
+              resultOpen={resultOpen}
+              onToggleResult={onToggleResult}
+              showModeRow={false}
+              showPhasesHeading={false}
+            />
           </div>
         ) : null}
       </div>
@@ -492,11 +291,15 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
   const requestedRunId =
     typeof props?.params?.['runId'] === 'string' && props.params['runId'] !== '' ? props.params['runId'] : undefined
   const [focusedRunId, setFocusedRunId] = useState<string | undefined>(requestedRunId)
-  const [openRunIds, setOpenRunIds] = useState<Record<string, boolean>>(() =>
+  // Tracks ONLY explicit user toggles and one-shot timeline deep-link opens; never overwrites manual collapse on re-render.
+  const [userOpenOverrides, setUserOpenOverrides] = useState<Record<string, boolean>>(() =>
     requestedRunId !== undefined ? { [requestedRunId]: true } : {},
   )
   const [resultOpenIds, setResultOpenIds] = useState<Record<string, boolean>>({})
   const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const consumedFocusTokenRef = useRef<unknown>(
+    requestedRunId !== undefined ? (props?.params ?? requestedRunId) : undefined,
+  )
   const scrolledToken = useRef<unknown>(undefined)
   const prevConversationId = useRef<number | undefined>(conversationId)
 
@@ -507,9 +310,21 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
       nodeRefs.current = {}
       scrolledToken.current = undefined
       setResultOpenIds({})
-      setOpenRunIds(requestedRunId !== undefined ? { [requestedRunId]: true } : {})
+      if (requestedRunId !== undefined) {
+        consumedFocusTokenRef.current = props?.params ?? requestedRunId
+        setUserOpenOverrides({ [requestedRunId]: true })
+      } else {
+        consumedFocusTokenRef.current = undefined
+        setUserOpenOverrides({})
+      }
     } else if (requestedRunId !== undefined) {
-      setOpenRunIds((prev) => ({ ...prev, [requestedRunId]: true }))
+      const token = props?.params ?? requestedRunId
+      if (consumedFocusTokenRef.current !== token) {
+        consumedFocusTokenRef.current = token
+        setUserOpenOverrides((prev) => ({ ...prev, [requestedRunId]: true }))
+      }
+    } else {
+      consumedFocusTokenRef.current = undefined
     }
     setFocusedRunId(requestedRunId)
   }, [conversationId, props?.params, requestedRunId])
@@ -529,7 +344,9 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
     if (scrolledToken.current === token) return
     const matched = tree.find((n) => nodeMatchesRunId(n, focusedRunId))
     if (matched === undefined) return
-    const el = nodeRefs.current[matched.run?.id ?? matched.key]
+    const refKey = matched.run?.id ?? matched.key
+    setUserOpenOverrides((prev) => (prev[refKey] === true ? prev : { ...prev, [refKey]: true }))
+    const el = nodeRefs.current[refKey]
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' })
     scrolledToken.current = token
   }, [conversationId, focusedRunId, props?.params, tree])
@@ -613,16 +430,24 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
         <EmptyState compact title={t(COPY.workbenchNoRuns)} />
       ) : (
         <div className="wf-workbench-list">
-          {tree.map((node, idx) => {
+          {tree.map((node) => {
             const run = node.run
-            const refKey = run?.id ?? node.key
+            const itemKey = run?.id ?? node.key
             const isFocused = focusedRunId !== undefined && nodeMatchesRunId(node, focusedRunId)
+            const isActive = isActiveExecutionStatus(node.aggregated.status)
+            const isOpen = userOpenOverrides[itemKey] ?? isActive
+            const toggleOpen = () =>
+              setUserOpenOverrides((prev) => ({
+                ...prev,
+                [itemKey]: !(prev[itemKey] ?? isActive),
+              }))
+
             return (
               <div
                 key={node.key}
                 data-run-id={run?.id}
                 ref={(el) => {
-                  nodeRefs.current[refKey] = el
+                  nodeRefs.current[itemKey] = el
                 }}
                 className={`wf-workbench-item${isFocused ? ' wf-workbench-focused' : ''}`}
               >
@@ -631,11 +456,8 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
                     run={run}
                     childNodes={node.children}
                     conversationsById={conversationsById}
-                    open={openRunIds[run.id] ?? (focusedRunId !== undefined ? isFocused : idx === 0 || run.status === 'running')}
-                    onToggle={() => {
-                      const def = focusedRunId !== undefined ? isFocused : idx === 0 || run.status === 'running'
-                      setOpenRunIds((prev) => ({ ...prev, [run.id]: !(prev[run.id] ?? def) }))
-                    }}
+                    open={isOpen}
+                    onToggle={toggleOpen}
                     resultOpen={resultOpenIds[run.id] ?? false}
                     onToggleResult={() =>
                       setResultOpenIds((prev) => ({ ...prev, [run.id]: !(prev[run.id] ?? false) }))
@@ -666,6 +488,8 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
                     parentConversationId={conversationId}
                     childrenNodes={node.children}
                     standalone
+                    open={isOpen}
+                    onToggleOpen={toggleOpen}
                   />
                 )}
               </div>

@@ -598,3 +598,108 @@ test('buildWorkflowRunTargetOptions：仅列顶层会话按 updatedAt 降序', {
   ])
   assert.deepEqual(opts.map((o) => o.value), ['3', '1'])
 })
+
+test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > running > 时间倒序；阶段灯与复制结果）', { timeout: 60_000 }, async () => {
+  const blockedChild = makeConvSummary(41, {
+    parentConversationId: 2,
+    status: 'blocked',
+    pendingAskCount: 1,
+    title: '审批中节点',
+  })
+  const runsPayload: WorkflowRunSummary[] = [
+    {
+      id: 'wf_old_fail',
+      name: 'release',
+      savedName: 'release',
+      status: 'failed',
+      error: 'step 1 failed',
+      createdAt: 100,
+      updatedAt: 200,
+    },
+    {
+      id: 'wf_new_done',
+      name: 'release',
+      savedName: 'release',
+      status: 'completed',
+      createdAt: 300,
+      updatedAt: 400,
+      phases: [{ title: '构建' }],
+      nodes: [{ id: 'n1', kind: 'agent', status: 'done', phaseTitle: '构建', label: '编译', output: 'ok' }],
+      hasResult: true,
+      result: '## 发布成功\n\n已部署至生产环境',
+    },
+    {
+      id: 'wf_running',
+      name: 'release',
+      savedName: 'release',
+      status: 'running',
+      createdAt: 250,
+      updatedAt: 350,
+    },
+    {
+      id: 'wf_blocked',
+      name: 'release',
+      savedName: 'release',
+      conversationId: 2,
+      status: 'running',
+      createdAt: 50,
+      updatedAt: 90,
+      nodes: [{ id: 'n_ask', kind: 'agent', status: 'running', conversationId: 41, label: '人工审批' }],
+    },
+  ]
+
+  const h = createWorkflowHostHarness({
+    conversationId: 2,
+    conversations: [makeConvSummary(2), blockedChild],
+    locale: 'en',
+    onAction: (_pluginId, actionId, input) => {
+      if (actionId === 'list') return LIST_RAW
+      if (actionId === 'get') return GET_RESULT
+      if (actionId === 'runs') return { runs: runsPayload }
+      if (actionId === 'inspect') {
+        const targetId = (input as { runId?: string } | undefined)?.runId
+        const found = runsPayload.find((r) => r.id === targetId)
+        return found ? { run: found } : undefined
+      }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps({ tab: 'runs' })
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    const listIds = [...ui.container.querySelectorAll('.helmx-list-row[data-run-id]')].map((el) =>
+      el.getAttribute('data-run-id'),
+    )
+    assert.deepEqual(
+      listIds,
+      ['wf_blocked', 'wf_running', 'wf_new_done', 'wf_old_fail'],
+      'Runs 页签与工作台同源：blocked > running > 新完成 > 旧失败',
+    )
+
+    // 切到 Definitions 打开 release 的 Runs Tab 同样遵循统一排序
+    props.setParams({ tab: undefined, wf: 'release' })
+    ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+    await act(async () => {})
+    const libDrawer = ui.container.querySelector('.wf-lib-drawer')!
+    await act(async () => { buttonByText(libDrawer, 'Runs').click() })
+    await act(async () => {})
+    const defRunIds = [...libDrawer.querySelectorAll('.helmx-list-row[data-run-id]')].map((el) =>
+      el.getAttribute('data-run-id'),
+    )
+    assert.deepEqual(defRunIds, ['wf_blocked', 'wf_running', 'wf_new_done', 'wf_old_fail'])
+
+    // 点击新完成记录进入 RunDrawer，验证共享 WorkflowRunDetail 的阶段进度徽章与 CopyButton
+    await act(async () => { libDrawer.querySelector<HTMLElement>('[data-run-id="wf_new_done"]')?.click() })
+    ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+    await act(async () => {})
+    const runDrawer = ui.container.querySelector('.wf-run-drawer')!
+    assert.ok(runDrawer !== null)
+    assert.ok(runDrawer.querySelector('.wf-phases .wf-phase-head .badge') !== null, 'Drawer 使用共享阶段头展示 1/1 进度')
+    assert.ok(runDrawer.querySelector('.wf-result-box .wf-result-actions button') !== null, 'Drawer 结果区渲染 CopyButton')
+    assert.match(runDrawer.textContent ?? '', /已部署至生产环境/)
+  } finally {
+    ui.unmount()
+  }
+})

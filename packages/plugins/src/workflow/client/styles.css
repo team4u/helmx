@@ -379,6 +379,10 @@
   flex: 0 0 auto;
 }
 
+.wf-node-collapse-btn {
+  flex-shrink: 0;
+}
+
 .wf-node-meta {
   display: flex;
   flex-wrap: wrap;
@@ -498,6 +502,13 @@
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
+}
+
+.wf-result-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 
 .wf-result-preview {
@@ -692,6 +703,13 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.wf-drawer-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
 }
 
 .wf-pending-ask-list {

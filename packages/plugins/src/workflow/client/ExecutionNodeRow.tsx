@@ -107,6 +107,10 @@ export interface ExecutionNodeRowProps {
   onRequestInspect?: () => void
   /** Retries failed parent `WorkflowRunCard` lazy `inspect`. */
   onRetryInspect?: () => void
+  /** Controlled outer collapse state for top-level standalone cards in Workbench. */
+  open?: boolean
+  /** Toggles outer collapse state for top-level standalone cards in Workbench. */
+  onToggleOpen?: () => void
 }
 
 export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
@@ -125,6 +129,8 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     inspectError,
     onRequestInspect,
     onRetryInspect,
+    open,
+    onToggleOpen,
   } = props
 
   const convId = node.conversationId
@@ -133,8 +139,30 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   const summary = conv.summary
   const pendingAsk = conv.pendingAsks[0]
 
+  const isCollapsibleStandalone = standalone && onToggleOpen !== undefined
+  const cardOpen = isCollapsibleStandalone ? (open ?? false) : true
+  const bodyId = useId()
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsId = useId()
+
+  const status: ExecutionStatus = useMemo(() => {
+    if (isAction) return statusFromRunNode(node)
+    if (convId !== undefined) {
+      if (pendingAsk !== undefined) return 'blocked'
+      const nodeToolStatus: 'running' | 'done' | 'error' | 'unknown' =
+        node.status === 'running' ? 'running' : node.status === 'failed' ? 'error' : node.status === 'done' ? 'done' : 'unknown'
+      return node.status === 'aborted'
+        ? 'aborted'
+        : statusFromConversation(summary, standalone ? run : undefined, nodeToolStatus)
+    }
+    return statusFromRunNode(node)
+  }, [isAction, convId, pendingAsk, summary, standalone, run, node])
+
+  const isRunning = status === 'working' || status === 'blocked'
+  // Settled collapsible standalone cards (or external ones without a child drawer) expand details together with the outer card; running child-conversation ones keep prompt/output behind the inner toggle.
+  const showDetails = isCollapsibleStandalone
+    ? cardOpen && (convId === undefined || !isRunning || detailsOpen)
+    : detailsOpen
 
   const standaloneNeedsInspect =
     standalone &&
@@ -144,7 +172,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     (node.outputPreview !== undefined || run.hasResult === true)
   const standaloneInspected = useInspectedRun(
     standalone ? run : undefined,
-    detailsOpen && standaloneNeedsInspect,
+    showDetails && standaloneNeedsInspect,
     { requireResult: run?.hasResult === true && node.outputPreview === undefined },
   )
   const hydratedNode = standalone
@@ -176,19 +204,6 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
         locale,
       ),
   })
-
-  const status: ExecutionStatus = useMemo(() => {
-    if (isAction) return statusFromRunNode(node)
-    if (convId !== undefined) {
-      if (pendingAsk !== undefined) return 'blocked'
-      const nodeToolStatus: 'running' | 'done' | 'error' | 'unknown' =
-        node.status === 'running' ? 'running' : node.status === 'failed' ? 'error' : node.status === 'done' ? 'done' : 'unknown'
-      return node.status === 'aborted'
-        ? 'aborted'
-        : statusFromConversation(summary, standalone ? run : undefined, nodeToolStatus)
-    }
-    return statusFromRunNode(node)
-  }, [isAction, convId, pendingAsk, summary, standalone, run, node])
 
   const resolvedTitle = useMemo(
     () =>
@@ -241,7 +256,6 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     effectiveNode.error !== undefined ||
     nonResumableCode !== undefined
 
-  const isRunning = status === 'working' || status === 'blocked'
   const startedAt = effectiveNode.startedAt ?? (standalone ? run?.createdAt : undefined)
   const settledMs = resolveNodeElapsedMs(effectiveNode)
 
@@ -329,9 +343,173 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     </>
   )
 
+  const useInnerDetailsToggle = (!isCollapsibleStandalone || (convId !== undefined && isRunning)) && hasDetailContent
+
+  const detailsBlock =
+    showDetails && hasDetailContent ? (
+      <div className="wf-node-details selectable">
+        {kvItems.length > 0 ? <KvGrid items={kvItems} /> : null}
+        {effectiveNode.gateCommand !== undefined || effectiveNode.gate !== undefined ? (
+          <div className="wf-detail-block">
+            <div className="trace-section-label">{t(COPY.nodeSectionGate)}</div>
+            {effectiveNode.gateCommand ? (
+              <pre className="code-block-pre wf-pre">
+                <code>{effectiveNode.gateCommand}</code>
+              </pre>
+            ) : null}
+            {effectiveNode.gate !== undefined && effectiveNode.gate.output !== '' ? (
+              <pre className={`code-block-pre wf-pre${effectiveNode.gate.ok ? '' : ' wf-pre-err'}`}>
+                <code>{effectiveNode.gate.output}</code>
+              </pre>
+            ) : null}
+          </div>
+        ) : null}
+        {effectiveNode.prompt ? (
+          <div className="wf-detail-block">
+            <div className="trace-section-label">{t(COPY.nodeSectionPrompt)}</div>
+            <MarkdownView
+              text={effectiveNode.prompt}
+              conversationId={convId ?? parentConversationId}
+              className="wf-result-markdown wf-node-md-box"
+              breaks
+            />
+          </div>
+        ) : null}
+        {outputPretty !== undefined || (hasSlimmedOutput && (effectiveInspectLoading || effectiveInspectError !== undefined)) ? (
+          <div className="wf-detail-block">
+            <div className="trace-section-label">{t(COPY.nodeSectionOutput)}</div>
+            {outputPretty !== undefined ? (
+              typeof resolvedOutput === 'string' ? (
+                <MarkdownView
+                  text={resolvedOutput}
+                  conversationId={convId ?? parentConversationId}
+                  className="wf-result-markdown wf-node-md-box"
+                />
+              ) : (
+                <pre className="code-block-pre wf-pre">
+                  <code>{outputPretty}</code>
+                </pre>
+              )
+            ) : effectiveInspectError !== undefined ? (
+              <Callout tone="err">
+                <div>{effectiveInspectError}</div>
+                {effectiveInspectRetry !== undefined ? (
+                  <Button size="xs" onClick={effectiveInspectRetry}>
+                    {t(COPY.retry)}
+                  </Button>
+                ) : null}
+              </Callout>
+            ) : (
+              <LoadingState label={t(COPY.loading)} />
+            )}
+          </div>
+        ) : null}
+        {effectiveNode.error ? (
+          <Callout tone={effectiveNode.status === 'aborted' ? 'warn' : 'err'}>{effectiveNode.error}</Callout>
+        ) : null}
+      </div>
+    ) : null
+
+  const bodyContent = (
+    <>
+      {hasMetaRow ? (
+        <div className="wf-node-meta">
+          {resolvedModelShort !== '' ? (
+            <Badge tone="neutral" mono className="wf-model-badge" title={resolvedModel}>
+              {resolvedModelShort}
+            </Badge>
+          ) : null}
+          {node.cached ? <Badge tone="warn">{t(COPY.runCachedBadge)}</Badge> : null}
+          {node.attempt !== undefined && node.attempt > 1 ? (
+            <Badge tone="neutral">{attemptBadge(node.attempt, locale)}</Badge>
+          ) : null}
+          {node.gate !== undefined ? (
+            <Badge tone={node.gate.ok ? 'ok' : 'err'}>
+              {t(node.gate.ok ? COPY.runGatePassed : COPY.runGateFailed)}
+            </Badge>
+          ) : null}
+          {stats.length > 0 ? <span className="wf-node-stats tabular-nums">{stats.join(' · ')}</span> : null}
+        </div>
+      ) : null}
+
+      {snippet !== undefined ? (
+        <div
+          className={`wf-node-subline${snippet.isError ? ' wf-node-subline-error' : ''}`}
+          title={snippet.tag ? `${snippet.tag}: ${snippet.text}` : snippet.text}
+        >
+          {snippet.tag ? <span className="wf-node-subline-tag">{`${snippet.tag}:`}</span> : null}
+          <span className="wf-node-subline-text">{snippet.text}</span>
+        </div>
+      ) : null}
+
+      {useInnerDetailsToggle ? (
+        <div id={detailsId} hidden={!detailsOpen}>
+          {detailsBlock}
+        </div>
+      ) : (
+        detailsBlock
+      )}
+
+      {node.worktree !== undefined ? (
+        <WorktreeSlots
+          worktree={node.worktree}
+          nodeId={inspectNodeId}
+          taskLabel={node.label}
+          parentConversationId={parentConversationId}
+        />
+      ) : null}
+
+      {childrenNodes.length > 0 ? (
+        <div className="wf-node-children">
+          {childrenNodes.map((child) => {
+            const syntheticNode: WorkflowNodeState = child.runNode ?? {
+              id: child.key,
+              kind: child.kind === 'action' ? 'action' : 'agent',
+              label: child.label ?? child.run?.name ?? child.key,
+              status:
+                child.status === 'working' || child.status === 'blocked'
+                  ? 'running'
+                  : child.status === 'done'
+                    ? 'done'
+                    : child.status === 'aborted'
+                      ? 'aborted'
+                      : child.status === 'error'
+                        ? 'failed'
+                        : 'pending',
+              ...(child.conversationId !== undefined ? { conversationId: child.conversationId } : {}),
+            }
+            return (
+              <ExecutionNodeRow
+                key={child.key}
+                node={syntheticNode}
+                run={child.run}
+                parentConversationId={convId ?? parentConversationId}
+                childrenNodes={child.children}
+                standalone={child.run?.kind === 'subagent' && child.run !== run}
+                depth={depth + 1}
+              />
+            )
+          })}
+        </div>
+      ) : null}
+    </>
+  )
+
   return (
     <div className={rowClass}>
       <div className="wf-node-header">
+        {isCollapsibleStandalone && convId !== undefined ? (
+          <IconButton
+            variant="ghost"
+            size="xs"
+            className="wf-node-collapse-btn"
+            icon={cardOpen ? 'chevron-down' : 'chevron-right'}
+            aria-expanded={cardOpen}
+            aria-controls={bodyId}
+            label={t(cardOpen ? COPY.collapseDetails : COPY.expandDetails)}
+            onClick={onToggleOpen}
+          />
+        ) : null}
         {convId !== undefined ? (
           <button
             type="button"
@@ -339,6 +517,17 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
             aria-label={`${resolvedTitle.text} — ${traceOpenChildLabel(convId, locale)}`}
             onClick={() => ctx.openConversationDrawer(convId)}
           >
+            {headerCore}
+          </button>
+        ) : isCollapsibleStandalone ? (
+          <button
+            type="button"
+            className="wf-node-main wf-node-clickable"
+            aria-expanded={cardOpen}
+            aria-controls={bodyId}
+            onClick={onToggleOpen}
+          >
+            <HelmxIcon name={cardOpen ? 'chevron-down' : 'chevron-right'} size={11} />
             {headerCore}
           </button>
         ) : hasDetailContent ? (
@@ -357,7 +546,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
         )}
 
         <div className="wf-node-actions">
-          {convId !== undefined && hasDetailContent ? (
+          {convId !== undefined && useInnerDetailsToggle && (!isCollapsibleStandalone || cardOpen) ? (
             <IconButton
               variant="ghost"
               size="xs"
@@ -404,144 +593,13 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
         </div>
       </div>
 
-      {hasMetaRow ? (
-        <div className="wf-node-meta">
-          {resolvedModelShort !== '' ? (
-            <Badge tone="neutral" mono className="wf-model-badge" title={resolvedModel}>
-              {resolvedModelShort}
-            </Badge>
-          ) : null}
-          {node.cached ? <Badge tone="warn">{t(COPY.runCachedBadge)}</Badge> : null}
-          {node.attempt !== undefined && node.attempt > 1 ? (
-            <Badge tone="neutral">{attemptBadge(node.attempt, locale)}</Badge>
-          ) : null}
-          {node.gate !== undefined ? (
-            <Badge tone={node.gate.ok ? 'ok' : 'err'}>
-              {t(node.gate.ok ? COPY.runGatePassed : COPY.runGateFailed)}
-            </Badge>
-          ) : null}
-          {stats.length > 0 ? <span className="wf-node-stats tabular-nums">{stats.join(' · ')}</span> : null}
+      {isCollapsibleStandalone ? (
+        <div id={bodyId} hidden={!cardOpen}>
+          {cardOpen ? bodyContent : null}
         </div>
-      ) : null}
-
-      {snippet !== undefined ? (
-        <div
-          className={`wf-node-subline${snippet.isError ? ' wf-node-subline-error' : ''}`}
-          title={snippet.tag ? `${snippet.tag}: ${snippet.text}` : snippet.text}
-        >
-          {snippet.tag ? <span className="wf-node-subline-tag">{`${snippet.tag}:`}</span> : null}
-          <span className="wf-node-subline-text">{snippet.text}</span>
-        </div>
-      ) : null}
-
-      <div id={detailsId} hidden={!detailsOpen}>
-        {detailsOpen && hasDetailContent ? (
-          <div className="wf-node-details selectable">
-            {kvItems.length > 0 ? <KvGrid items={kvItems} /> : null}
-            {effectiveNode.gateCommand !== undefined || effectiveNode.gate !== undefined ? (
-              <div className="wf-detail-block">
-                <div className="trace-section-label">{t(COPY.nodeSectionGate)}</div>
-                {effectiveNode.gateCommand ? (
-                  <pre className="code-block-pre wf-pre">
-                    <code>{effectiveNode.gateCommand}</code>
-                  </pre>
-                ) : null}
-                {effectiveNode.gate !== undefined && effectiveNode.gate.output !== '' ? (
-                  <pre className={`code-block-pre wf-pre${effectiveNode.gate.ok ? '' : ' wf-pre-err'}`}>
-                    <code>{effectiveNode.gate.output}</code>
-                  </pre>
-                ) : null}
-              </div>
-            ) : null}
-            {effectiveNode.prompt ? (
-              <div className="wf-detail-block">
-                <div className="trace-section-label">{t(COPY.nodeSectionPrompt)}</div>
-                <MarkdownView
-                  text={effectiveNode.prompt}
-                  conversationId={convId ?? parentConversationId}
-                  className="wf-result-markdown wf-node-md-box"
-                  breaks
-                />
-              </div>
-            ) : null}
-            {outputPretty !== undefined || (hasSlimmedOutput && (effectiveInspectLoading || effectiveInspectError !== undefined)) ? (
-              <div className="wf-detail-block">
-                <div className="trace-section-label">{t(COPY.nodeSectionOutput)}</div>
-                {outputPretty !== undefined ? (
-                  typeof resolvedOutput === 'string' ? (
-                    <MarkdownView
-                      text={resolvedOutput}
-                      conversationId={convId ?? parentConversationId}
-                      className="wf-result-markdown wf-node-md-box"
-                    />
-                  ) : (
-                    <pre className="code-block-pre wf-pre">
-                      <code>{outputPretty}</code>
-                    </pre>
-                  )
-                ) : effectiveInspectError !== undefined ? (
-                  <Callout tone="err">
-                    <div>{effectiveInspectError}</div>
-                    {effectiveInspectRetry !== undefined ? (
-                      <Button size="xs" onClick={effectiveInspectRetry}>
-                        {t(COPY.retry)}
-                      </Button>
-                    ) : null}
-                  </Callout>
-                ) : (
-                  <LoadingState label={t(COPY.loading)} />
-                )}
-              </div>
-            ) : null}
-            {effectiveNode.error ? (
-              <Callout tone={effectiveNode.status === 'aborted' ? 'warn' : 'err'}>{effectiveNode.error}</Callout>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-
-      {node.worktree !== undefined ? (
-        <WorktreeSlots
-          worktree={node.worktree}
-          nodeId={inspectNodeId}
-          taskLabel={node.label}
-          parentConversationId={parentConversationId}
-        />
-      ) : null}
-
-      {childrenNodes.length > 0 ? (
-        <div className="wf-node-children">
-          {childrenNodes.map((child) => {
-            const syntheticNode: WorkflowNodeState = child.runNode ?? {
-              id: child.key,
-              kind: child.kind === 'action' ? 'action' : 'agent',
-              label: child.label ?? child.run?.name ?? child.key,
-              status:
-                child.status === 'working' || child.status === 'blocked'
-                  ? 'running'
-                  : child.status === 'done'
-                    ? 'done'
-                    : child.status === 'aborted'
-                      ? 'aborted'
-                      : child.status === 'error'
-                        ? 'failed'
-                        : 'pending',
-              ...(child.conversationId !== undefined ? { conversationId: child.conversationId } : {}),
-            }
-            return (
-              <ExecutionNodeRow
-                key={child.key}
-                node={syntheticNode}
-                run={child.run}
-                parentConversationId={convId ?? parentConversationId}
-                childrenNodes={child.children}
-                standalone={child.run?.kind === 'subagent' && child.run !== run}
-                depth={depth + 1}
-              />
-            )
-          })}
-        </div>
-      ) : null}
+      ) : (
+        bodyContent
+      )}
     </div>
   )
 }

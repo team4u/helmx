@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ScreenProps } from '@helmx/protocol/browser'
+import type { ConversationSummary, ScreenProps } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
@@ -87,7 +87,14 @@ import {
   workbenchResumeInvalidResult,
   workbenchResumeStarted,
 } from './copy.js'
-import { executionLightStatus, resolveRunDisplayName, statusFromRun } from './execution-model.js'
+import {
+  executionLightStatus,
+  resolveRunDisplayName,
+  resolveRunDisplayStatus,
+  sortWorkflowRunsForDisplay,
+  statusFromRun,
+  type ExecutionStatus,
+} from './execution-model.js'
 import { useWorkflowLibrary, useWorkflowRunsQuery, useWorkflowRunsSignal } from './hooks.js'
 import {
   buildWorkflowEditRequest,
@@ -127,13 +134,14 @@ function runRowTrailingText(run: WorkflowRunSummary): string {
 
 function WorkflowRunListRow(props: {
   run: WorkflowRunSummary
+  effectiveStatus?: ExecutionStatus
   selected: boolean
   locale: HelmxLocale
   onSelect: (run: WorkflowRunSummary) => void
 }): ReactNode {
-  const { run, selected, locale, onSelect } = props
+  const { run, effectiveStatus, selected, locale, onSelect } = props
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const execStatus = statusFromRun(run)
+  const execStatus = effectiveStatus ?? statusFromRun(run)
   const title = resolveRunDisplayName(run)
   const modeBadge =
     run.conversationId !== undefined ? (
@@ -294,6 +302,17 @@ function WorkflowLibraryDrawer(props: {
     enabled: drawerTab === 'runs',
     refreshKey: signal?.rev ?? 0,
   })
+  const conversationsById = useMemo(
+    () => new Map<number, ConversationSummary>(conversations.map((c) => [c.id, c])),
+    [conversations],
+  )
+  const sortedDefRuns = useMemo(
+    () =>
+      defRunsQuery.runs === undefined
+        ? undefined
+        : sortWorkflowRunsForDisplay(defRunsQuery.runs, conversationsById),
+    [defRunsQuery.runs, conversationsById],
+  )
 
   const conversationOptions = useMemo(() => buildWorkflowRunTargetOptions(conversations), [conversations])
   const nodeOptions = useMemo(() => {
@@ -641,15 +660,16 @@ function WorkflowLibraryDrawer(props: {
               </Button>
             </Callout>
           ) : null}
-          {defRunsQuery.runs !== undefined && defRunsQuery.runs.length === 0 && !defRunsQuery.error ? (
+          {sortedDefRuns !== undefined && sortedDefRuns.length === 0 && !defRunsQuery.error ? (
             <EmptyState compact title={t(COPY.libRunsNoDefRuns)} />
           ) : null}
-          {defRunsQuery.runs !== undefined && defRunsQuery.runs.length > 0 ? (
+          {sortedDefRuns !== undefined && sortedDefRuns.length > 0 ? (
             <List label={t(COPY.libDrawerTabRuns)}>
-              {defRunsQuery.runs.map((run) => (
+              {sortedDefRuns.map((run) => (
                 <WorkflowRunListRow
                   key={run.id}
                   run={run}
+                  effectiveStatus={resolveRunDisplayStatus(run, conversationsById)}
                   selected={false}
                   locale={locale}
                   onSelect={onOpenRun}
@@ -715,6 +735,11 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
 
   const { items, error, loading, reload } = useWorkflowLibrary()
   const signal = useWorkflowRunsSignal()
+  const conversations = useConversations()
+  const conversationsById = useMemo(
+    () => new Map<number, ConversationSummary>(conversations.map((c) => [c.id, c])),
+    [conversations],
+  )
 
   const activeTab: LibraryScreenTab = props.params['tab'] === 'runs' ? 'runs' : 'definitions'
   const queryParam = props.params['q'] ?? ''
@@ -764,8 +789,11 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     [items, queryDraft],
   )
   const filteredRuns = useMemo(
-    () => (runsQuery.runs === undefined ? undefined : filterWorkflowRuns(runsQuery.runs, queryDraft)),
-    [runsQuery.runs, queryDraft],
+    () =>
+      runsQuery.runs === undefined
+        ? undefined
+        : sortWorkflowRunsForDisplay(filterWorkflowRuns(runsQuery.runs, queryDraft), conversationsById),
+    [runsQuery.runs, queryDraft, conversationsById],
   )
 
   const resumableStandaloneCount = useMemo(
@@ -1047,6 +1075,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                 <WorkflowRunListRow
                   key={run.id}
                   run={run}
+                  effectiveStatus={resolveRunDisplayStatus(run, conversationsById)}
                   selected={selectedRunId === run.id}
                   locale={locale}
                   onSelect={handleOpenRun}

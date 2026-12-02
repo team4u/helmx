@@ -4,8 +4,8 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import {
-  STATUS_PRIORITY,
   aggregateStatuses,
+  compareExecutionListItems,
   statusFromConversation,
   statusFromRun,
   statusFromRunNode,
@@ -195,11 +195,22 @@ export function buildExecutionTree(input: BuildExecutionTreeInput): ExecutionNod
 }
 
 function sortExecutionNodes(nodes: ExecutionNode[]): ExecutionNode[] {
-  return nodes.sort((a, b) => {
-    const rank = STATUS_PRIORITY[a.aggregated.status] - STATUS_PRIORITY[b.aggregated.status]
-    if (rank !== 0) return rank
-    return b.updatedAt - a.updatedAt
-  })
+  return nodes.sort((a, b) =>
+    compareExecutionListItems(
+      {
+        status: a.aggregated.status,
+        updatedAt: a.updatedAt,
+        ...(a.run?.createdAt !== undefined ? { createdAt: a.run.createdAt } : {}),
+        id: a.run?.id ?? a.key,
+      },
+      {
+        status: b.aggregated.status,
+        updatedAt: b.updatedAt,
+        ...(b.run?.createdAt !== undefined ? { createdAt: b.run.createdAt } : {}),
+        id: b.run?.id ?? b.key,
+      },
+    ),
+  )
 }
 
 /** Children of a conversation: claimed native subagent conversations first, then the runs it started. */

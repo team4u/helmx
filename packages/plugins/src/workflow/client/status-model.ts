@@ -57,6 +57,79 @@ export const STATUS_PRIORITY: Record<ExecutionStatus, number> = {
   done: 5,
 }
 
+export function isActiveExecutionStatus(status: ExecutionStatus): boolean {
+  return status === 'blocked' || status === 'working'
+}
+
+/**
+ * List display bucket: active (`blocked` > `working`) pinned to top; all settled/non-active
+ * statuses share bucket 2 so list ordering falls back strictly to recency without error jumps.
+ */
+export function executionListSortBucket(status: ExecutionStatus): number {
+  if (status === 'blocked') return 0
+  if (status === 'working') return 1
+  return 2
+}
+
+export interface ExecutionListSortableItem {
+  status: ExecutionStatus
+  updatedAt: number
+  createdAt?: number
+  id: string
+}
+
+export function compareExecutionListItems(a: ExecutionListSortableItem, b: ExecutionListSortableItem): number {
+  const bucketDiff = executionListSortBucket(a.status) - executionListSortBucket(b.status)
+  if (bucketDiff !== 0) return bucketDiff
+  if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+  const aCreated = a.createdAt ?? 0
+  const bCreated = b.createdAt ?? 0
+  if (aCreated !== bCreated) return bCreated - aCreated
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+export function resolveRunDisplayStatus(
+  run: Pick<WorkflowRunSummary, 'status' | 'carrierConversationId' | 'nodes'>,
+  conversationsById?: ReadonlyMap<number, Pick<ConversationSummary, 'status' | 'pendingAskCount'>>,
+): ExecutionStatus {
+  if (run.status === 'running' && conversationsById !== undefined) {
+    const ids: Array<number | undefined> = [
+      run.carrierConversationId,
+      ...(run.nodes ?? []).map((n) => n.conversationId),
+    ]
+    for (const id of ids) {
+      if (id === undefined) continue
+      const conv = conversationsById.get(id)
+      if (conv !== undefined && (conv.pendingAskCount > 0 || conv.status === 'blocked')) {
+        return 'blocked'
+      }
+    }
+  }
+  return statusFromRun(run)
+}
+
+export function sortWorkflowRunsForDisplay(
+  runs: ReadonlyArray<WorkflowRunSummary>,
+  conversationsById?: ReadonlyMap<number, Pick<ConversationSummary, 'status' | 'pendingAskCount'>>,
+): WorkflowRunSummary[] {
+  return [...runs].sort((a, b) =>
+    compareExecutionListItems(
+      {
+        status: resolveRunDisplayStatus(a, conversationsById),
+        updatedAt: a.updatedAt,
+        createdAt: a.createdAt,
+        id: a.id,
+      },
+      {
+        status: resolveRunDisplayStatus(b, conversationsById),
+        updatedAt: b.updatedAt,
+        createdAt: b.createdAt,
+        id: b.id,
+      },
+    ),
+  )
+}
+
 export function aggregateStatuses(statuses: ReadonlyArray<ExecutionStatus>): ExecutionStatus {
   const first = statuses[0]
   if (first === undefined) return 'pending'

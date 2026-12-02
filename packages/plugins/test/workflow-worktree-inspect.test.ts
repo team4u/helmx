@@ -189,7 +189,13 @@ test('工作流节点卡 WorktreeInspectSlot 工作台切签看改动 + 展开�
 
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
   try {
-    // 1. 仅渲染一处只读 worktree-inspect；无审阅合入/清理写操作按钮；未点击不拉动作
+    // 1. settled 工作流默认收起（未展开前不渲染 .chg-slot-bar），点击折叠按钮展开后渲染唯一只读 worktree-inspect
+    assert.equal(ui.container.querySelectorAll('.chg-slot-bar').length, 0, 'completed run 默认收起，未展开前不渲染插槽')
+    const runToggle = ui.container.querySelector<HTMLButtonElement>('.wf-run-toggle')!
+    assert.equal(runToggle.getAttribute('aria-expanded'), 'false')
+    await act(async () => { runToggle.click() })
+    assert.equal(runToggle.getAttribute('aria-expanded'), 'true')
+
     const slotBar = ui.container.querySelector('.chg-slot-bar')
     assert.ok(slotBar !== null)
     assert.equal(ui.container.querySelectorAll('.chg-slot-bar').length, 1)
@@ -282,6 +288,12 @@ test('独立子代理卡与直接挂载的 WorkflowWorktreeInspectSlot：无 par
   })
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
   try {
+    assert.equal(ui.container.querySelectorAll('.chg-slot-bar').length, 0, 'settled 独立子代理默认收起')
+    const collapseBtn = ui.container.querySelector<HTMLButtonElement>('.wf-node-collapse-btn[aria-expanded]')!
+    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'false')
+    await act(async () => { collapseBtn.click() })
+    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
+
     assert.equal(ui.container.querySelectorAll('.chg-slot-bar').length, 1)
     await act(async () => { buttonByText(ui.container, 'View changes').click() })
     assert.deepEqual(h.log.workbenchTabs, ['plugin:builtin:changes/changes'])

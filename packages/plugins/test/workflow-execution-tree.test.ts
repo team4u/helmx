@@ -454,3 +454,90 @@ test('buildActiveTraySummary：按固定 ID 升序排列不随状态/updatedAt �
   assert.equal(fallbackEn.items[0]!.title, 'Subagent')
   assert.equal(fallbackEn.items[0]!.startedAt, 13_000, 'node.startedAt 缺失时应回退到 summary.runStartedAt')
 })
+
+test('统一列表排序规则：活跃置顶（blocked > working），其余已结束按时间倒序（failed 不插队于更新的 completed）', { timeout: 60_000 }, () => {
+  assert.equal(m.isActiveExecutionStatus('blocked'), true)
+  assert.equal(m.isActiveExecutionStatus('working'), true)
+  assert.equal(m.isActiveExecutionStatus('error'), false)
+  assert.equal(m.isActiveExecutionStatus('aborted'), false)
+  assert.equal(m.isActiveExecutionStatus('pending'), false)
+  assert.equal(m.isActiveExecutionStatus('done'), false)
+
+  assert.equal(m.executionListSortBucket('blocked'), 0)
+  assert.equal(m.executionListSortBucket('working'), 1)
+  assert.equal(m.executionListSortBucket('error'), 2)
+  assert.equal(m.executionListSortBucket('aborted'), 2)
+  assert.equal(m.executionListSortBucket('pending'), 2)
+  assert.equal(m.executionListSortBucket('done'), 2)
+
+  const rootConv = summary(1, 'idle')
+  const blockedChild = summary(11, 'blocked', 1, { pendingAskCount: 1, updatedAt: 50 })
+  const workingChild = summary(12, 'working', 1, { updatedAt: 90 })
+  const conversationsById = new Map([
+    [1, rootConv],
+    [11, blockedChild],
+    [12, workingChild],
+  ])
+
+  const rBlocked = run({
+    id: 'wf_blocked',
+    kind: 'workflow',
+    status: 'running',
+    createdAt: 10,
+    updatedAt: 50,
+    nodes: [node({ id: 'n1', status: 'running', conversationId: 11 })],
+  })
+  const rWorking = run({
+    id: 'wf_working',
+    kind: 'workflow',
+    status: 'running',
+    createdAt: 20,
+    updatedAt: 90,
+    nodes: [node({ id: 'n1', status: 'running', conversationId: 12 })],
+  })
+  const rNewDone = run({
+    id: 'wf_done_new',
+    kind: 'workflow',
+    status: 'completed',
+    createdAt: 400,
+    updatedAt: 500,
+    nodes: [node({ id: 'n1', status: 'done' })],
+  })
+  const rOldFailed = run({
+    id: 'wf_failed_old',
+    kind: 'workflow',
+    status: 'failed',
+    createdAt: 300,
+    updatedAt: 400,
+    nodes: [node({ id: 'n1', status: 'failed' })],
+  })
+  const rOldestAborted = run({
+    id: 'wf_aborted_oldest',
+    kind: 'workflow',
+    status: 'aborted',
+    createdAt: 200,
+    updatedAt: 300,
+    nodes: [node({ id: 'n1', status: 'aborted' })],
+  })
+
+  const sortedRuns = m.sortWorkflowRunsForDisplay(
+    [rOldFailed, rOldestAborted, rWorking, rNewDone, rBlocked],
+    conversationsById,
+  )
+  assert.deepEqual(
+    sortedRuns.map((r) => r.id),
+    ['wf_blocked', 'wf_working', 'wf_done_new', 'wf_failed_old', 'wf_aborted_oldest'],
+    '运行列表：blocked > working > 已结束纯按时间倒序（旧 failed 不得压过新 completed）',
+  )
+
+  const tree = m.buildExecutionTree({
+    rootConversationId: 1,
+    conversations: [rootConv, blockedChild, workingChild],
+    runs: [rOldFailed, rOldestAborted, rWorking, rNewDone, rBlocked],
+  })
+  assert.deepEqual(
+    tree.map((n) => n.run?.id),
+    ['wf_blocked', 'wf_working', 'wf_done_new', 'wf_failed_old', 'wf_aborted_oldest'],
+    'buildExecutionTree 顶层与列表排序同源一致',
+  )
+})

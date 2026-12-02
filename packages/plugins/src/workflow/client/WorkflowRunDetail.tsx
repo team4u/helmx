@@ -1,0 +1,463 @@
+/**
+ * Shared workflow run detail body (`WorkflowRunDetail`) and replay popover
+ * (`WorkflowReplayPopover`), used by both the Conversation Workbench accordion card
+ * (`WorkflowRunPanel.tsx`) and the Library right drawer (`WorkflowRunDrawer.tsx`).
+ * Exports only React components and TS types (Fast Refresh compliant).
+ */
+import { useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
+import type { ConversationSummary } from '@helmx/protocol/browser'
+import {
+  Badge,
+  Button,
+  Callout,
+  CopyButton,
+  Input,
+  KvGrid,
+  LoadingState,
+  MonoId,
+  PopoverContent,
+  PopoverRoot,
+  PopoverTrigger,
+  StatusLight,
+  formatCompactTimestamp,
+  formatOffsetMs,
+  resolveLocalizedText,
+} from '@helmx/ui'
+import { MarkdownView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
+import {
+  COPY,
+  nonResumableReasonLabel,
+  replayMetaText,
+  runDrawerPendingAskItem,
+  runStatusLabel,
+  statusLabel,
+} from './copy.js'
+import { ExecutionNodeRow } from './ExecutionNodeRow.js'
+import {
+  buildWorkflowPhaseSections,
+  collectPendingAskConversations,
+  executionLightStatus,
+  extractWorkflowLogs,
+  resolveRunModels,
+  type ExecutionNode,
+} from './execution-model.js'
+import { parseWorkflowArgsInput, stringifyPretty, summarizeJsonPreview } from './parsers.js'
+
+export interface WorkflowReplaySubmitCallbacks {
+  resetAndClose: () => void
+  setError: (message: string) => void
+}
+
+export interface WorkflowReplayPopoverProps {
+  run: WorkflowRunSummary
+  disabled?: boolean
+  pending?: boolean
+  buttonSize?: 'xs' | 'sm'
+  buttonVariant?: 'secondary' | 'ghost'
+  popoverAlign?: 'start' | 'end'
+  onSubmitArgs: (args: unknown | undefined, callbacks: WorkflowReplaySubmitCallbacks) => void
+}
+
+export function WorkflowReplayPopover(props: WorkflowReplayPopoverProps): ReactNode {
+  const {
+    run,
+    disabled = false,
+    pending = false,
+    buttonSize = 'xs',
+    buttonVariant = 'secondary',
+    popoverAlign = 'end',
+    onSubmitArgs,
+  } = props
+  const locale = usePluginLocale()
+  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+
+  const [replayOpen, setReplayOpen] = useState(false)
+  const [replayArgs, setReplayArgs] = useState('')
+  const [replayError, setReplayError] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    setReplayOpen(false)
+    setReplayArgs('')
+    setReplayError(undefined)
+  }, [run.id])
+
+  const handleReplay = (): void => {
+    const parsed = parseWorkflowArgsInput(replayArgs, locale)
+    if (!parsed.ok) {
+      setReplayError(parsed.error)
+      return
+    }
+    setReplayError(undefined)
+    onSubmitArgs(parsed.args, {
+      resetAndClose: () => {
+        setReplayOpen(false)
+        setReplayArgs('')
+        setReplayError(undefined)
+      },
+      setError: (message) => setReplayError(message),
+    })
+  }
+
+  return (
+    <PopoverRoot open={replayOpen} onOpenChange={setReplayOpen}>
+      <PopoverTrigger asChild>
+        <Button variant={buttonVariant} size={buttonSize} icon="rotate-cw" disabled={disabled}>
+          {t(COPY.replay)}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align={popoverAlign} className="wf-replay-popover">
+        <div className="wf-replay-form">
+          <div className="wf-replay-meta">
+            {replayMetaText(run.id, run.conversationId, run.savedName, locale)}
+          </div>
+          <div className="wf-replay-hint">{t(COPY.replayHint)}</div>
+          <div className="wf-replay-row">
+            <Input
+              type="text"
+              size="sm"
+              className="wf-replay-input"
+              invalid={replayError !== undefined}
+              placeholder={t(COPY.replayArgsPlaceholder)}
+              value={replayArgs}
+              onChange={(e) => {
+                setReplayArgs(e.target.value)
+                setReplayError(undefined)
+              }}
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              icon="play"
+              pending={pending}
+              disabled={disabled}
+              onClick={handleReplay}
+            >
+              {t(COPY.replaySubmit)}
+            </Button>
+          </div>
+          {replayError ? <Callout tone="err">{replayError}</Callout> : null}
+        </div>
+      </PopoverContent>
+    </PopoverRoot>
+  )
+}
+
+export interface WorkflowRunDetailProps {
+  run: WorkflowRunSummary
+  conversationsById: ReadonlyMap<number, ConversationSummary>
+  childrenByNodeId: ReadonlyMap<string, ReadonlyArray<ExecutionNode>>
+  descendantNodes?: ReadonlyArray<ExecutionNode>
+  inspectedNodeById?: ReadonlyMap<string, WorkflowNodeState>
+  inspectLoading?: boolean
+  inspectError?: string
+  onRequestInspect?: () => void
+  onRetryInspect?: () => void
+  hasResult: boolean
+  hasResolvedResult: boolean
+  resolvedResult?: unknown
+  collapsibleResult?: boolean
+  resultOpen?: boolean
+  onToggleResult?: () => void
+  showModeRow?: boolean
+  showPhasesHeading?: boolean
+  onOpenWorkflow?: (name: string) => void
+  onSelectRun?: (runId: string) => void
+}
+
+export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
+  const {
+    run,
+    conversationsById,
+    childrenByNodeId,
+    descendantNodes,
+    inspectedNodeById,
+    inspectLoading = false,
+    inspectError,
+    onRequestInspect,
+    onRetryInspect,
+    hasResult,
+    hasResolvedResult,
+    resolvedResult,
+    collapsibleResult = false,
+    resultOpen = true,
+    onToggleResult,
+    showModeRow = false,
+    showPhasesHeading = false,
+    onOpenWorkflow,
+    onSelectRun,
+  } = props
+
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+
+  const ownerConvId = run.conversationId ?? run.carrierConversationId
+  const pendingAskConversations = useMemo(
+    () => collectPendingAskConversations(run, conversationsById, descendantNodes),
+    [run, conversationsById, descendantNodes],
+  )
+  const sections = useMemo(() => buildWorkflowPhaseSections(run, locale), [run, locale])
+  const logs = useMemo(() => extractWorkflowLogs(run), [run])
+  const runModels = useMemo(() => resolveRunModels(run, conversationsById), [run, conversationsById])
+
+  const collapsedPreview = useMemo(
+    () => run.resultPreview ?? summarizeJsonPreview(run.result, 160),
+    [run.resultPreview, run.result],
+  )
+  const resultPretty = useMemo(
+    () => (hasResolvedResult ? stringifyPretty(resolvedResult) : undefined),
+    [hasResolvedResult, resolvedResult],
+  )
+  const resultCopyText =
+    hasResolvedResult && resolvedResult !== undefined
+      ? typeof resolvedResult === 'string'
+        ? resolvedResult
+        : resultPretty
+      : undefined
+
+  const metaKv = useMemo(() => {
+    const items: Array<{ key: ReactNode; value: ReactNode }> = [
+      { key: t(COPY.runKvRunId), value: <MonoId value={run.id} /> },
+      { key: t(COPY.runKvStatus), value: runStatusLabel(run.status, locale) },
+    ]
+    if (showModeRow) {
+      items.push({
+        key: t(COPY.runDrawerMode),
+        value:
+          run.conversationId !== undefined ? (
+            <Button
+              variant="inline"
+              size="xs"
+              onClick={() => ctx.openScreen(`conversation:${run.conversationId}`)}
+            >
+              {`#${run.conversationId}`}
+            </Button>
+          ) : (
+            t(COPY.libRunsStandaloneBadge)
+          ),
+      })
+    }
+    items.push({
+      key: t(COPY.runKvCreatedAt),
+      value: <span className="tabular-nums">{formatCompactTimestamp(run.createdAt)}</span>,
+    })
+    if (run.settledAt !== undefined || run.status !== 'running') {
+      items.push({
+        key: t(COPY.runKvSettledAt),
+        value: <span className="tabular-nums">{formatCompactTimestamp(run.settledAt ?? run.updatedAt)}</span>,
+      })
+    }
+    if (run.savedName !== undefined) {
+      items.push({
+        key: t(COPY.runKvSavedDef),
+        value:
+          onOpenWorkflow !== undefined ? (
+            <Button variant="inline" size="xs" onClick={() => onOpenWorkflow(run.savedName!)}>
+              {run.savedName}
+            </Button>
+          ) : (
+            <span className="mono">{run.savedName}</span>
+          ),
+      })
+    }
+    if (runModels.length > 0) {
+      items.push({ key: t(COPY.nodeKvModel), value: <span className="mono">{runModels.join(', ')}</span> })
+    }
+    if (run.nodeId !== undefined) {
+      items.push({ key: t(COPY.runDrawerNode), value: <span className="mono">{run.nodeId}</span> })
+    }
+    if (run.cwd !== undefined) {
+      items.push({ key: t(COPY.runDrawerCwd), value: <span className="mono">{run.cwd}</span> })
+    }
+    if (run.profileId !== undefined) {
+      items.push({ key: t(COPY.runDrawerProfile), value: <span className="mono">{run.profileId}</span> })
+    }
+    if (run.carrierConversationId !== undefined) {
+      items.push({
+        key: t(COPY.runDrawerCarrier),
+        value: (
+          <Button
+            variant="inline"
+            size="xs"
+            onClick={() => ctx.openConversationDrawer(run.carrierConversationId!)}
+          >
+            {`#${run.carrierConversationId}`}
+          </Button>
+        ),
+      })
+    }
+    if (run.replayedFrom !== undefined) {
+      items.push({
+        key: t(COPY.runKvSourceRun),
+        value:
+          onSelectRun !== undefined ? (
+            <Button variant="inline" size="xs" onClick={() => onSelectRun(run.replayedFrom!)}>
+              {run.replayedFrom}
+            </Button>
+          ) : (
+            <MonoId value={run.replayedFrom} />
+          ),
+      })
+    }
+    if (run.resumedByRunId !== undefined) {
+      items.push({
+        key: t(COPY.runKvResumedBy),
+        value:
+          onSelectRun !== undefined ? (
+            <Button variant="inline" size="xs" onClick={() => onSelectRun(run.resumedByRunId!)}>
+              {run.resumedByRunId}
+            </Button>
+          ) : (
+            <MonoId value={run.resumedByRunId} />
+          ),
+      })
+    } else if (run.resumable === false && run.nonResumableCode !== undefined) {
+      items.push({
+        key: t(COPY.runKvResumability),
+        value: nonResumableReasonLabel(run.nonResumableCode, locale),
+      })
+    }
+    return items
+  }, [run, runModels, showModeRow, locale, onOpenWorkflow, onSelectRun, ctx])
+
+  const showExpandedResult = !collapsibleResult || resultOpen
+
+  return (
+    <>
+      {pendingAskConversations.length > 0 ? (
+        <Callout tone="warn" title={t(COPY.runDrawerPendingAskTitle)}>
+          <div className="wf-pending-ask-list">
+            {pendingAskConversations.map((conv) => (
+              <div key={conv.id} className="wf-pending-ask-row">
+                <span>{runDrawerPendingAskItem(conv.id, conv.title, conv.pendingAskCount, locale)}</span>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => ctx.openConversationDrawer(conv.id)}
+                >
+                  {t(COPY.runDrawerApproveAsk)}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Callout>
+      ) : null}
+
+      {run.error ? (
+        <Callout tone={run.status === 'aborted' ? 'warn' : 'err'}>{run.error}</Callout>
+      ) : null}
+
+      <KvGrid items={metaKv} />
+
+      <div className="wf-detail-block">
+        {showPhasesHeading ? <div className="trace-section-label">{t(COPY.runDrawerPhases)}</div> : null}
+        {sections.every((s) => s.nodes.length === 0) ? (
+          <div className="wf-muted-note">{t(COPY.runNoNodes)}</div>
+        ) : (
+          <div className="wf-phases">
+            {sections.map((section) => (
+              <div key={section.key} className="wf-phase-section">
+                {section.title !== '' ? (
+                  <div className="wf-phase-head">
+                    <StatusLight
+                      status={executionLightStatus(section.status)}
+                      label={statusLabel(section.status, locale)}
+                    />
+                    <span className="wf-phase-title">{section.title}</span>
+                    {section.totalCount > 0 ? (
+                      <Badge tone="neutral" className="tabular-nums">{`${section.doneCount}/${section.totalCount}`}</Badge>
+                    ) : null}
+                  </div>
+                ) : null}
+                <div className="wf-phase-nodes">
+                  {section.nodes.map((node: WorkflowNodeState) => (
+                    <ExecutionNodeRow
+                      key={node.id}
+                      node={node}
+                      run={run}
+                      parentConversationId={ownerConvId}
+                      childrenNodes={childrenByNodeId.get(node.id)}
+                      inspectedNode={inspectedNodeById?.get(node.id)}
+                      inspectLoading={inspectLoading}
+                      inspectError={inspectError}
+                      onRequestInspect={onRequestInspect}
+                      onRetryInspect={onRetryInspect}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {logs.length > 0 ? (
+        <div className="wf-detail-block">
+          <div className="trace-section-label">{t(COPY.runLogsSection)}</div>
+          <div className="wf-log-list tabular-nums">
+            {logs.map((line) => (
+              <div key={line.key} className="wf-log-row">
+                <span className="wf-log-offset">{formatOffsetMs(Math.max(0, line.at - run.createdAt))}</span>
+                <span className="wf-log-msg">{line.message}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {run.status === 'completed' && hasResult ? (
+        <div className="wf-result-box">
+          <div className="wf-result-header">
+            <span className="trace-section-label">{t(COPY.runResultSection)}</span>
+            <div className="wf-result-actions">
+              {resultCopyText !== undefined ? (
+                <CopyButton text={resultCopyText} label={t(COPY.runDrawerCopyResult)} />
+              ) : null}
+              {collapsibleResult ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  icon={resultOpen ? 'chevron-down' : 'chevron-right'}
+                  onClick={onToggleResult}
+                >
+                  {t(resultOpen ? COPY.runCollapseResult : COPY.runExpandResult)}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {!showExpandedResult ? (
+            collapsedPreview ? (
+              <div className="wf-result-preview selectable" title={collapsedPreview}>
+                {collapsedPreview}
+              </div>
+            ) : null
+          ) : inspectLoading ? (
+            <LoadingState label={t(COPY.loading)} />
+          ) : inspectError ? (
+            <Callout tone="err">
+              <div>{inspectError}</div>
+              {onRetryInspect !== undefined ? (
+                <Button size="xs" onClick={onRetryInspect}>
+                  {t(COPY.retry)}
+                </Button>
+              ) : null}
+            </Callout>
+          ) : typeof resolvedResult === 'string' ? (
+            <MarkdownView
+              text={resolvedResult}
+              conversationId={ownerConvId}
+              className="wf-result-markdown selectable"
+            />
+          ) : resultPretty !== undefined ? (
+            <pre className="code-block-pre wf-pre selectable">
+              <code>{resultPretty}</code>
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  )
+}
