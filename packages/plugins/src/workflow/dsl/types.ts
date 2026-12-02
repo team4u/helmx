@@ -19,6 +19,7 @@ export interface WorkflowMeta {
   description: string
   whenToUse?: string
   phases?: WorkflowPhaseMeta[]
+  inputSchema?: Record<string, unknown>
 }
 
 export interface MetaExtraction {
@@ -310,10 +311,15 @@ export interface WorkerActionCallPayload {
   scopePrefix?: string
 }
 
+export interface WorkerWorkflowCallPayload {
+  ref: WorkflowScriptRef
+  args?: unknown
+}
+
 export type WorkerMessage =
   | { type: 'progress'; entries: Array<{ type: 'workflow_phase'; index: number; title: string } | { type: 'workflow_log'; message: string }> }
   | { type: 'call'; callId: number; method: 'agent'; payload: WorkerAgentCallPayload }
   | { type: 'call'; callId: number; method: 'action'; payload: WorkerActionCallPayload }
-  | { type: 'call'; callId: number; method: 'workflow'; payload: WorkflowScriptRef }
+  | { type: 'call'; callId: number; method: 'workflow'; payload: WorkerWorkflowCallPayload }
   | { type: 'complete'; resultJson?: string }
   | { type: 'error'; message: string; stack?: string }

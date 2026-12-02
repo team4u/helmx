@@ -6,15 +6,17 @@ import { availableParallelism } from 'node:os'
 import { Script } from 'node:vm'
 import {
   agentTypeSyntaxError,
-  assertSchemaCompilable,
   ENV_EXEC_MAX_TIMEOUT_MS,
   isValidNodeId,
   NODE_ID_PATTERN,
-  validateOrThrow,
-  type JsonSchema,
 } from '@helmx/protocol'
 import { HARD_MAX_SUBAGENT_DEPTH } from '../../contracts.js'
-import { assertBoundarySafe, WorkflowRuntimeError } from './boundary-safe.js'
+import {
+  assertBoundarySafe,
+  compileWorkflowObjectSchema,
+  WorkflowRuntimeError,
+  type SchemaCompilation,
+} from './boundary-safe.js'
 import { extractMeta } from './meta.js'
 import type {
   CompiledSchema,
@@ -26,7 +28,13 @@ import type {
   WorkflowSpawnResult,
 } from './types.js'
 
-export { assertBoundarySafe, WorkflowRuntimeError } from './boundary-safe.js'
+export {
+  assertBoundarySafe,
+  compileWorkflowObjectSchema,
+  validateWorkflowInputArgs,
+  WorkflowRuntimeError,
+  type SchemaCompilation,
+} from './boundary-safe.js'
 
 export const MAX_SCRIPT_LENGTH = 524_288
 export const WORKFLOW_AGENT_CAP = 1000
@@ -35,7 +43,6 @@ export const WORKFLOW_TIMELINE_CAP = 1000
 export const WORKFLOW_ITEM_CAP = 4096
 export const WORKFLOW_NESTED_CAP = 256
 export const MAX_AGENT_ATTEMPTS = 10
-const MAX_SCHEMA_BYTES = 64 * 1024
 const PREVIEW_LENGTH = 200
 
 /** Shared effort levels across subagent tool, DSL agent(), and kernel THINKING_LEVELS. */
@@ -164,59 +171,8 @@ export function isValidAttachments(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((id) => typeof id === 'string' && id.trim() !== '')
 }
 
-export type SchemaCompilation =
-  | { ok: true; compiled: CompiledSchema }
-  | { ok: false; message: string }
-
 export function compileJsonSchema(schema: unknown): SchemaCompilation {
-  if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) {
-    return { ok: false, message: 'agent() opts.schema must be a JSON Schema object.' }
-  }
-  const root = schema as Record<string, unknown>
-  if (root['type'] !== 'object') {
-    return {
-      ok: false,
-      message:
-        'agent() opts.schema must have `type: "object"` at its root — it becomes the structured-output contract, ' +
-        'and a non-object root is not something a model can be asked to fill.',
-    }
-  }
-  let serialized: string
-  try {
-    serialized = JSON.stringify(root)
-  } catch {
-    return { ok: false, message: 'agent() opts.schema must be JSON-serializable.' }
-  }
-  if (serialized.length > MAX_SCHEMA_BYTES) {
-    return {
-      ok: false,
-      message: `agent() opts.schema is too large (${serialized.length} bytes; the limit is ${MAX_SCHEMA_BYTES}).`,
-    }
-  }
-  try {
-    assertSchemaCompilable(root as JsonSchema)
-  } catch (error) {
-    return {
-      ok: false,
-      message: `agent() opts.schema is not a schema this runtime can validate: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    }
-  }
-  return {
-    ok: true,
-    compiled: {
-      schema: root,
-      check(value: unknown): true | string {
-        try {
-          validateOrThrow(root as JsonSchema, value, 'schema mismatch')
-          return true
-        } catch (error) {
-          return error instanceof Error ? error.message.replace(/^schema mismatch:\s*/, '') : String(error)
-        }
-      },
-    },
-  }
+  return compileWorkflowObjectSchema(schema, 'agent() opts.schema')
 }
 
 export function applySchema(result: WorkflowSpawnResult, compiled: CompiledSchema): WorkflowSpawnResult {

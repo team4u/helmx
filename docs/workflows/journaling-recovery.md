@@ -2,18 +2,18 @@
 
 > [!NOTE]
 > **Quick Overview / 何时使用**
-> - **一句话定位**：Helmx 为每次工作流运行维护一份可校验的追加写 NDJSON 账本（`workflow-<runId>.jsonl`），支撑失败后按步骤精准续跑（`resumeFromRunId` / `helmx workflows resume-failed`）以及 Hub 进程重启后的 3 阶段无感自动恢复。
+> - **一句话定位**：Helmx 为每次工作流运行维护一份可校验的追加写 NDJSON 账本（`<ctx.dataDir>/runs/<runId>.jsonl`），支撑失败后按步骤精准续跑（`resumeFromRunId` / `helmx workflows resume-failed`）以及 Hub 进程重启后的 3 阶段无感自动恢复。
 > - **核心铁律**：已完成且签名匹配的 `agent()` / `goal()` / `action()` 直接复用账本缓存；**未标注 `idempotent: true` 的 `action()` 一旦结果不明或脚本发生分叉，引擎绝不重复执行**，直接以 `workflow_action_uncertain` 阻断；既有运行账本缺失同样直接拒跑（`journal_read_failed`）。
-> - **常用入口**：`helmx workflows resume-failed --current`（或 `--all`）、`helmx workflows run <file> --resume-from-run-id <runId>`、`helmx workflows inspect <runId>`。
+> - **常用入口**：`helmx workflows resume-failed --current`（或 `--standalone` / `--all`）、`helmx workflows run <file> --resume-from-run-id <runId>`、`helmx workflows inspect <runId>`。
 
 ---
 
 ## 一、运行落盘布局与原子启动
 
-每次工作流运行数据落在 `builtin:workflow` 插件目录的 `runs` 命名空间下：
+每次工作流运行数据按 `runId` 平铺落在 `builtin:workflow` 插件目录的 `<ctx.dataDir>/runs/` 下（独立运行与会话绑定运行统一存储，不再依赖 `<conversationId>` 子目录）：
 
-- **账本文件**：`workflow-<runId>.jsonl`（逐行 JSON 记录，`action` 写入启用 `fsyncActions` 强持久化）。
-- **详情快照**：`wf-<runId>.detail.json`（存储节点进度、门禁输出与错误预览，单段文本受 `MAX_DETAIL_TEXT_CHARS = 1024` 截断，服务端保留容量 `128` 的内存 LRU 缓存）。
+- **账本文件**：`runs/<runId>.jsonl`（逐行 JSON 记录，`action` 写入启用 `fsyncActions` 强持久化）。
+- **详情快照**：`runs/<runId>.detail.json`（存储节点进度、门禁输出与错误预览，单段文本受 `MAX_DETAIL_TEXT_CHARS = 1024` 截断，服务端保留容量 `128` 的内存 LRU 缓存）。
 - **原子创建时序**：新建 `runId` 时，协调器先用排他标志 `openSync(journalPath, 'wx')` + `fsyncSync` 建好账本文件，再持久化 detail 与 header；若 header 尚未保存前发生失败，自动清理空账本，绝不留下无账本的幽灵运行记录。
 
 ---
@@ -81,7 +81,7 @@ flowchart TD
    - **原生子会话原地 Reattach**：对中断时已在目标节点跑起来的原生子会话，恢复引擎绕过工作流 `runtimeReadyGate` 与 `semaphore` 并发配额直接重新挂载监听（避免恢复本身死锁），并保留已有 `execution` 现场。
    - **Cleanup 并发等待保护（v0.8.0）**：`reattachWithWorktree` 持有对应工作树的 `store.withWorktreeLock`，因此恢复过程中收到 `cleanup_worktree` 会安全排队等待恢复落锁，不会抢删正在被 reattach 的工作区；同时 HTTP 网关在 `harness.resume()` 与全部插件 `reconcile()` 完成前统一返回 **`503 hub_starting`**。
 3. **阶段三 · 终态结算与后台投递边界**：
-   - **后台工作流 / 后台子代理**：恢复并跑到终态后，通过 `ctx.host.deliverAgentReport` 向父会话递交结算汇报（父会话正 `working` 且开启临时模型覆写 `runtimeModelOverride === true` 时使用 `followUp`，常规使用 `steer`；遇到 `state_seq_conflict` 自动重试一次），全链路经由内核归属权与 CAS 水位线校验守护。
+   - **后台工作流 / 后台子代理**：绑定 `conversationId` 的运行恢复到终态后，通过 `ctx.host.deliverAgentReport` 向父会话递交结算汇报（父会话正 `working` 且开启临时模型覆写 `runtimeModelOverride === true` 时使用 `followUp`，常规使用 `steer`；遇到 `state_seq_conflict` 自动重试一次），全链路经由内核归属权与 CAS 水位线校验守护；未绑定会话的独立运行（`conversationId === undefined`；0-agent 时亦无需载体会话）在重启期间同样安全结算为终态或原地续跑，且不向人类会话发送虚假汇报。
    - **孤儿同步任务防护**：重启前已失去前端/CLI 连接的同步工作流，在恢复时安全守卫中止其遗留原生 `childConversationIds` 以免在后台空耗资源，且不向父会话发送后台报告通知。
 
 ---
@@ -96,6 +96,6 @@ flowchart TD
 - `crash_recovery_limit`：连续重启崩溃恢复已达 3 次上限
 - `missing_subagent_spec` / `missing_script_source`：缺少恢复所需的子代理定义或脚本源码快照
 
-使用 `helmx workflows resume-failed --current`（或 `--all`）批量恢复失败任务时，引擎会先调用 `inspectResumability` 逐条体检：命中上述不可恢复错误码或已被后续 `resumedByRunId` 接管的运行记录，会如实列入返回结果的 `skipped` 数组并附原因说明，绝不跳过校验强行重启。
+使用 `helmx workflows resume-failed --current`（或 `--standalone` / `--all`）批量恢复失败任务时，引擎会先调用 `inspectResumability` 逐条体检：命中上述不可恢复错误码或已被后续 `resumedByRunId` 接管的运行记录，会如实列入返回结果的 `skipped` 数组并附原因说明，绝不跳过校验强行重启。
 
 相关参考：[JavaScript 工作流 DSL 手册](dsl-guide.md) · [Git Worktree、测试门禁与清理](worktree-and-gate.md) · [CLI 命令参考](../cli/reference.md)。

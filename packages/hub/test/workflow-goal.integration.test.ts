@@ -156,15 +156,14 @@ async function openRuntime(dataDir: string, repoDir: string): Promise<RuntimeEnv
   }
 }
 
-/** Reads the run's real journal file (`plugins/builtin%3Aworkflow/artifacts/<convId>/workflow-<runId>.jsonl`). */
-function readJournal(dataDir: string, conversationId: number, runId: string): Array<Record<string, any>> {
+/** Reads the run's real journal file (`plugins/builtin%3Aworkflow/runs/<runId>.jsonl`). */
+function readJournal(dataDir: string, _conversationId: number, runId: string): Array<Record<string, any>> {
   const path = join(
     dataDir,
     'plugins',
     'builtin%3Aworkflow',
-    'artifacts',
-    String(conversationId),
-    `workflow-${runId}.jsonl`,
+    'runs',
+    `${runId}.jsonl`,
   )
   return readFileSync(path, 'utf8')
     .split('\n')

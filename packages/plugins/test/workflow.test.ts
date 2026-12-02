@@ -1347,8 +1347,8 @@ function makeFailingFlushStore(failAfter: number): WorkflowKvStore<RunHeader> & 
   }
 }
 
-function runDetailPath(dataDir: string, conversationId: number, runId: string): string {
-  return join(dataDir, 'artifacts', String(conversationId), `wf-${runId}.detail.json`)
+function runDetailPath(dataDir: string, _conversationId: number, runId: string): string {
+  return join(dataDir, 'runs', `${runId}.detail.json`)
 }
 
 function readRunDetail(dataDir: string, conversationId: number, runId: string): RunDetail {
@@ -1365,7 +1365,7 @@ function seedRunningWorkflowHeader(kv: WorkflowKvStore<RunHeader>, dataDir: stri
     phase: 'running',
     createdAt: 1,
     updatedAt: 1,
-    journalPath: join(dataDir, 'artifacts', String(conversationId), `workflow-${runId}.jsonl`),
+    journalPath: join(dataDir, 'runs', `${runId}.jsonl`),
   })
 }
 
@@ -1441,12 +1441,16 @@ function makeServiceHost(options: { actionFail?: boolean } = {}): WorkflowServic
 describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
   const dataDir = trackedTempDir('wf-service-')
 
-  it('新 run 缺少目标会话时显式 400；resume 复用原 run 会话并拒绝改投', timeout, async () => {
+  it('新 run 省略会话时以 standalone 运行；resume 复用原 run 目标并拒绝改投', timeout, async () => {
     const host = makeServiceHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
+    const standalone = await service.run({ script: META('standalone-entry') + 'return 1' })
+    assert.equal(standalone.conversationId, undefined, '未传 conversationId 时应为独立运行')
+    const standaloneResult = await service.wait(standalone.id)
+    assert.equal(standaloneResult, 1)
     await assert.rejects(
-      () => service.run({ script: META('missing-target') + 'return 1' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400 && /目标会话/.test(err.message),
+      () => service.run({ resumeFromRunId: standalone.id, conversationId: 1 }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400 && /目标不匹配/.test(err.message),
     )
 
     const first = await service.run({ script: META('resume-target') + 'return 2', conversationId: 2 })
@@ -1841,7 +1845,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
         phase: 'running',
         createdAt: 1,
         updatedAt: 1,
-        journalPath: join(dataDir, 'artifacts', '1', 'workflow-wf_deadbeef0001.jsonl'),
+        journalPath: join(dataDir, 'runs', 'wf_deadbeef0001.jsonl'),
       }),
     )
     const host = makeServiceHost()
@@ -2366,9 +2370,9 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       'const b = await agent("nat-job", { label: "nat", nodeId: "gpu-2", cwd: "/srv/work" })\n' +
       'return [b]'
     const natKey = agentJournalKey({ prompt: 'nat-job', label: 'nat', nodeId: 'gpu-2', cwd: '/srv/work' })
-    const artifactsDir = join(reattachDir, 'artifacts', '1')
-    mkdirSync(artifactsDir, { recursive: true })
-    const journalPath = join(artifactsDir, `workflow-${runId}.jsonl`)
+    const runsDir = join(reattachDir, 'runs')
+    mkdirSync(runsDir, { recursive: true })
+    const journalPath = join(runsDir, `${runId}.jsonl`)
     writeFileSync(
       journalPath,
       [
@@ -2400,7 +2404,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       updatedAt: now,
     })
     writeFileSync(
-      join(artifactsDir, `wf-${runId}.detail.json`),
+      join(runsDir, `${runId}.detail.json`),
       JSON.stringify({ id: runId, script }),
       'utf8',
     )

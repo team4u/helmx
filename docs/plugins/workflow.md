@@ -14,7 +14,7 @@
 
 - **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动出现 `workflow_steer`。
 - **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）汇总本会话及后代发起的执行树、关联模型与运行结果；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度或中止。
-- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`）或按 `⌘K` Omnibox 搜索工作流名称，可只读浏览已保存脚本并指定会话发起运行。
+- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`）或按 `⌘K` Omnibox 搜索工作流名称，提供「工作流定义 / 运行记录」双视图，默认以**独立模式**（可选节点、`cwd` 与 Profile，无需先选会话）结合 `meta.inputSchema` 自动表单一键运行，并直入右侧运行详情抽屉实时查看步骤、`pendingAsk` 子会话一键审批、Abort/Resume/Replay 以及「带结果进对话」（新建人类会话并携带运行产出延续协作）。
 
 ### CLI 速用示例
 
@@ -22,14 +22,18 @@
 # 1. 保存本地编排脚本为跨会话资产（默认取脚本内的 meta.name）
 helmx workflows save ./code-review.workflow.js
 
-# 2. 在当前会话启动工作流并等待终态返回
+# 2. 独立脚本无会话运行：自动注入本机 cwd，支持管道传入 --args-file - 与 --result-only 提取结果
+echo '{"branch":"main"}' | helmx workflows run code-review-pipeline --args-file - --wait --result-only
+
+# 3. 绑定当前会话启动运行
 helmx workflows run code-review-pipeline --args '{"branch":"main"}' --current --wait --json
 
-# 3. 观察运行详情 / 向运行中的后台子代理插话纠偏 / 断点续跑
+# 4. 按状态/模式筛选、观察详情、向运行中子代理插话纠偏、断点续跑或批量恢复
+helmx workflows runs --standalone --status failed --json
 helmx workflows inspect wf_1a2b3c4d5e6f --json
 helmx workflows steer wf_1a2b3c4d5e6f --text "只扫描 packages/plugins 目录即可"
 helmx workflows run --resume-from-run-id wf_1a2b3c4d5e6f --wait
-helmx workflows resume-failed --current
+helmx workflows resume-failed --standalone
 ```
 
 ## 核心能力与工作机制
@@ -87,7 +91,7 @@ sequenceDiagram
   - `toolView` `subagent-card` / `workflow-card`：将调用收口为 `26px .trace-row`，只消费有界 `presentationMeta` 与共享 1Hz 时钟；
   - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
   - `workbenchPanel` `tasks`：订阅按会话分片的 `runs`（单卡折叠仅渲染 `resultPreview`，展开结果才调 `inspect` 按需拉取并缓存完整 `result`），并通过 `<PluginSlot name="worktree-inspect" />` 与 `worktree-trace-inspect` 对接 [`builtin:changes`](changes.md)；
-  - `sidebarItem` + `screen` `library` + `helmx.search`：全屏「工作流库」与 `⌘K` 全局搜索直达（只读浏览源码与阶段，选定会话发起运行，支持两步确认删除定义）。
+  - `sidebarItem` + `screen` `library` + `helmx.search`：全屏「工作流库」（支持工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、`WorkflowRunDrawer` 实时观察与带结果进对话、源码只读浏览及两步确认删除）。
 
 ## 动作、工具与 CLI 速查
 
@@ -105,14 +109,19 @@ sequenceDiagram
 | `get` | `helmx workflows get <name>` | 读取完整定义源码与元数据（只读，`idempotent: true`） |
 | `save` | `helmx workflows save <fileOrScript>` | 保存脚本为跨会话资产（位置参数支持读本地文件；缺省名取 `meta.name`；默认拒覆盖，需 `--overwrite`；保存前语法预检） |
 | `delete` | `helmx workflows delete <name>` | 删除已保存定义文件（不影响历史运行记录） |
-| `run` | `helmx workflows run [nameOrFile]` | 启动运行（新 run 须指定会话或 `--current`；`--wait` 同步等待终态；`--resume-from-run-id` 支持失败 DSL 与具句柄的 `failed`/`aborted` 单子代理） |
-| `runs` | `helmx workflows runs [--conversation-id <id> \| --current]` | 列出运行记录，支持按会话过滤（`idempotent: true`） |
+| `run` | `helmx workflows run [nameOrFile]` | 启动运行（默认无会话独立运行，CLI 本机自动注入 `cwd`；支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、 `--args-file <path\|->`、`--wait --result-only` 及 `--resume-from-run-id`） |
+| `runs` | `helmx workflows runs` | 列出运行记录，支持 `--conversation-id <n>` / `--current`、`--standalone`、`--saved-name <name>`、`--status <status>` 与 `--limit <n>` 过滤（`idempotent: true`） |
 | `inspect` | `helmx workflows inspect <runId>` | 查询单个运行详情（节点状态与进度时间线，`idempotent: true`） |
 | `abort` | `helmx workflows abort <runId>` | 中止运行中的工作流或后台子代理 |
 | `steer` | `helmx workflows steer <runId> --text "<指导>"` | 向运行中的后台原生子代理插话纠偏（CAS 守卫） |
-| `resume_failed` | `helmx workflows resume-failed [--conversation-id <id> \| --current \| --all]` | 批量续跑可恢复的 `failed` 工作流与后台单子代理；不可恢复项记入 `skipped` |
+| `resume_failed` | `helmx workflows resume-failed [--conversation-id <id> \| --current \| --standalone \| --all]` | 批量续跑可恢复的 `failed` 工作流与后台单子代理；支持仅扫独立运行（`--standalone`），不可恢复项记入 `skipped` |
 
-`run`、`runs` 与 `resume_failed` 对 `conversationId` 与调用上下文冲突均报 `400 validation_error`；`resume_failed` 同时要求 `conversationId` 与 `all: true` 互斥。
+`run`、`runs` 与 `resume_failed` 对 `conversationId` 与调用上下文 / `standalone` / 靶点（`nodeId`/`cwd`/`profileId`）冲突均报 `400 validation_error`；`resume_failed` 同时要求范围参数三选一互斥。
+
+### 独立运行与懒载体会话模型
+
+- **默认独立运行（`conversationId` 可选）**：省略 `conversationId` 时，纯 `action()` / `env.exec()` 脚本**零会话创建**，直接继承运行级 `nodeId` / `cwd`。
+- **Single-flight 懒载体会话**：独立运行首次调用 `agent()` 时，并发合并（single-flight）懒创建至多 1 个 `ownedBy: 'helmx'` 根载体会话（`carrierConversationId`，标记 `['workflow', 'workflow:standalone', ...]` 并透传 `profileId`/`nodeId`/`cwd`）供子代理父链与 worktree 审计锚定；整个过程中不向人类对话静默投递汇报。
 
 ## 配置、数据边界与停用语义
 
@@ -126,8 +135,8 @@ sequenceDiagram
 
 ### 存储、投影与能力提供
 
-- **私有 KV 与详情文件**：`ctx.kv('runs')` 按 `runId` 存储紧凑 `RunHeader`（接管关系 `resumedByRunId` 由单键 `replayedFrom` 内存派生），完整详情原子写至 `<ctx.dataDir>/artifacts/<conversationId>/wf-<runId>.detail.json`（`128` 项 LRU 缓存），JSONL 账本位于 `<ctx.dataDir>/artifacts/<conversationId>/workflow-<runId>.jsonl`；`ctx.kv('depth')` 按会话 ID 持久化子代理深度事实；工作流定义文件保存在 `<ctx.dataDir>/workflows/<name>.js`。
-- **公共瞬态投影（`durable: false`）**：`runs`（`ctx.sessionDoc`，单会话分片保留全部 `running` + 最新终态最多 `100` 条，`MAX_PROJECTED_RUNS_PER_CONVERSATION = 100`）与 `run-badges`（`ctx.doc`，仅计本会话一级发起的 run）；启动时从 `ctx.kv('runs')` 重建，停用不落盘。
+- **私有 KV 与详情文件**：`ctx.kv('runs')` 按 `runId` 存储紧凑 `RunHeader`（接管关系 `resumedByRunId` 由单键 `replayedFrom` 内存派生），完整详情原子写至 `<ctx.dataDir>/runs/<runId>.detail.json`（`128` 项 LRU 缓存），JSONL 账本平铺位于 `<ctx.dataDir>/runs/<runId>.jsonl`；`ctx.kv('depth')` 按会话 ID 持久化子代理深度事实；工作流定义文件保存在 `<ctx.dataDir>/workflows/<name>.js`。
+- **公共瞬态投影（`durable: false`）**：`runs`（`ctx.sessionDoc`，单会话分片保留全部 `running` + 最新终态最多 `100` 条，`MAX_PROJECTED_RUNS_PER_CONVERSATION = 100`，绝不含独立运行）、`run-badges`（`ctx.doc`，仅计会话绑定的一级 run）与 `runs-signal`（`ctx.doc`，仅含 `{ rev, runningCount, standaloneRunningCount, updatedAt }` 计数信号驱动工作流库实时刷新，恒定 `< 120 B`）；启动时从 `ctx.kv('runs')` 重建，停用不落盘。
 - **进程内事件与能力提供**：发布 `workflow.updated` 与 `workflow.settled`（`broadcast: false`）；向宿主提供 `helmx.dispatch-tools`（`['subagent', 'SubagentWorkflow']`）、`helmx.planning-orchestration-tools`（含 `workflow_steer`）与 `helmx.search`。
 
 ### 停用与失败语义

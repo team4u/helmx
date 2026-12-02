@@ -628,3 +628,82 @@
   flex: 1 1 160px;
   min-width: 120px;
 }
+
+.wf-lib-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+}
+
+.wf-target-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wf-target-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wf-args-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wf-args-form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wf-args-json-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wf-lib-args-input {
+  width: 100%;
+}
+
+.wf-lib-run-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+.wf-runs-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.wf-runs-status-select {
+  min-width: 140px;
+}
+
+.wf-run-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wf-pending-ask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wf-pending-ask-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+

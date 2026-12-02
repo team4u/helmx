@@ -88,8 +88,8 @@ export interface ExecutionNodeRowProps {
   node: WorkflowNodeState
   /** Parent workflow or background subagent run owning this node (when applicable). */
   run?: WorkflowRunSummary
-  /** Parent conversation id (for worktree review handoff). */
-  parentConversationId: number
+  /** Parent conversation id (for worktree review handoff; optional for pure-action standalone runs). */
+  parentConversationId?: number
   /** Nested execution children (descendant subagents / workflows). */
   childrenNodes?: ReadonlyArray<ExecutionNode>
   /** True when rendered as a top-level standalone subagent card in the Workbench. */
@@ -382,7 +382,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
               onClick={() =>
                 void actionCtl.run(
                   'run',
-                  { resumeFromRunId: run.id, conversationId: run.conversationId },
+                  { resumeFromRunId: run.id, ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}) },
                   {
                     key: `resume:${run.id}`,
                     onSuccess: (raw) => {

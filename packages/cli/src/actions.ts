@@ -25,14 +25,16 @@ import {
   isCoreNamespace,
   stripBuiltinNamespace,
   type ActionManifest,
+  type PluginActionCliDefaultCwdSpec,
   type PluginActionCliPositionalSpec,
+  type PluginActionCliResultExtractSpec,
 } from '@helmx/protocol'
 import path from 'node:path'
-import { booleanPositionalHint } from './args.js'
+import { booleanPositionalHint, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
 import type { HubClient } from './hub-client.js'
 import type { Io } from './options.js'
-import type { CommandSpec } from './commands/index.js'
+import type { CommandContext, CommandSpec } from './commands/index.js'
 import { resolveConversationTarget } from './commands/index.js'
 import { printValue } from './output.js'
 import {
@@ -45,6 +47,8 @@ import {
 } from './schema-flags.js'
 
 export { flagsFromSchema }
+
+const FORBIDDEN_FIELD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 function manifestLabel(manifest: ActionManifest): string {
   return `${manifest.pluginId}.${manifest.id}`
@@ -177,6 +181,249 @@ function validateTimeoutMs(manifest: ActionManifest): number | undefined {
     )
   }
   return raw
+}
+
+function requireSchemaProperties(manifest: ActionManifest, feature: string): Record<string, unknown> {
+  const properties = schemaPropertiesOf(manifest.inputSchema)
+  if (properties === undefined) {
+    throw new CliError(
+      `action ${manifestLabel(manifest)} declared ${feature}, but inputSchema is not an object with properties`,
+      'invalid_action_manifest',
+    )
+  }
+  return properties
+}
+
+function assertManifestFieldRef(
+  manifest: ActionManifest,
+  raw: unknown,
+  label: string,
+  properties: Record<string, unknown>,
+  expectedType?: 'string' | 'boolean',
+): string {
+  if (typeof raw !== 'string' || raw.length === 0) {
+    throw new CliError(`action ${manifestLabel(manifest)} ${label} must be a non-empty string`, 'invalid_action_manifest')
+  }
+  if (FORBIDDEN_FIELD_KEYS.has(raw)) {
+    throw new CliError(
+      `action ${manifestLabel(manifest)} ${label} "${raw}" is forbidden (prototype-polluting key)`,
+      'invalid_action_manifest',
+    )
+  }
+  if (!Object.hasOwn(properties, raw)) {
+    throw new CliError(
+      `action ${manifestLabel(manifest)} ${label} "${raw}" does not exist in inputSchema.properties`,
+      'invalid_action_manifest',
+    )
+  }
+  if (expectedType !== undefined) {
+    const prop = properties[raw] as { type?: unknown } | null | undefined
+    if (prop === null || typeof prop !== 'object' || prop.type !== expectedType) {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} ${label} "${raw}" must be a type: ${expectedType} property`,
+        'invalid_action_manifest',
+      )
+    }
+  }
+  return raw
+}
+
+function validateDefaultCwd(manifest: ActionManifest): PluginActionCliDefaultCwdSpec | undefined {
+  const raw = manifest.cli?.defaultCwd
+  if (raw === undefined) return undefined
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new CliError(`action ${manifestLabel(manifest)} cli.defaultCwd must be an object`, 'invalid_action_manifest')
+  }
+  const allowed = new Set(['field', 'nodeIdField', 'unlessFields'])
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} cli.defaultCwd contains unknown key "${key}"`,
+        'invalid_action_manifest',
+      )
+    }
+  }
+  const properties = requireSchemaProperties(manifest, 'cli.defaultCwd')
+  const spec = raw as Partial<PluginActionCliDefaultCwdSpec>
+  const field = assertManifestFieldRef(manifest, spec.field, 'cli.defaultCwd.field', properties, 'string')
+  let nodeIdField: string | undefined
+  if (spec.nodeIdField !== undefined) {
+    nodeIdField = assertManifestFieldRef(manifest, spec.nodeIdField, 'cli.defaultCwd.nodeIdField', properties, 'string')
+  }
+  let unlessFields: string[] | undefined
+  if (spec.unlessFields !== undefined) {
+    if (!Array.isArray(spec.unlessFields) || spec.unlessFields.length === 0) {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} cli.defaultCwd.unlessFields must be a non-empty string array`,
+        'invalid_action_manifest',
+      )
+    }
+    unlessFields = spec.unlessFields.map((item) =>
+      assertManifestFieldRef(manifest, item, 'cli.defaultCwd.unlessFields[]', properties),
+    )
+  }
+  return {
+    field,
+    ...(nodeIdField !== undefined ? { nodeIdField } : {}),
+    ...(unlessFields !== undefined ? { unlessFields } : {}),
+  }
+}
+
+function validateResultExtract(manifest: ActionManifest): PluginActionCliResultExtractSpec | undefined {
+  const raw = manifest.cli?.resultExtract
+  if (raw === undefined) return undefined
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new CliError(`action ${manifestLabel(manifest)} cli.resultExtract must be an object`, 'invalid_action_manifest')
+  }
+  const allowed = new Set(['path', 'requiresFlag'])
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} cli.resultExtract contains unknown key "${key}"`,
+        'invalid_action_manifest',
+      )
+    }
+  }
+  const properties = requireSchemaProperties(manifest, 'cli.resultExtract')
+  const spec = raw as Partial<PluginActionCliResultExtractSpec>
+  if (!Array.isArray(spec.path) || spec.path.length === 0) {
+    throw new CliError(
+      `action ${manifestLabel(manifest)} cli.resultExtract.path must be a non-empty string array`,
+      'invalid_action_manifest',
+    )
+  }
+  for (const seg of spec.path) {
+    if (typeof seg !== 'string' || seg.length === 0 || FORBIDDEN_FIELD_KEYS.has(seg)) {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} cli.resultExtract.path segments must be safe non-empty strings`,
+        'invalid_action_manifest',
+      )
+    }
+  }
+  let requiresFlag: string | undefined
+  if (spec.requiresFlag !== undefined) {
+    requiresFlag = assertManifestFieldRef(
+      manifest,
+      spec.requiresFlag,
+      'cli.resultExtract.requiresFlag',
+      properties,
+      'boolean',
+    )
+  }
+  for (const propName of Object.keys(properties)) {
+    if (kebabCase(propName) === 'result-only') {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} cli.resultExtract "--result-only" collides with property "${propName}"`,
+        'invalid_action_manifest',
+      )
+    }
+  }
+  return {
+    path: [...spec.path],
+    ...(requiresFlag !== undefined ? { requiresFlag } : {}),
+  }
+}
+
+function validateJsonFileFields(
+  manifest: ActionManifest,
+  hasResultExtract: boolean,
+): Array<{ field: string; flagName: string }> {
+  const raw = manifest.cli?.jsonFileFields
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new CliError(
+      `action ${manifestLabel(manifest)} cli.jsonFileFields must be a non-empty string array`,
+      'invalid_action_manifest',
+    )
+  }
+  const properties = requireSchemaProperties(manifest, 'cli.jsonFileFields')
+  const propFlags = new Set(Object.keys(properties).map(kebabCase))
+  const seenFields = new Set<string>()
+  const seenFlags = new Set<string>()
+  const result: Array<{ field: string; flagName: string }> = []
+  for (const item of raw) {
+    const field = assertManifestFieldRef(manifest, item, 'cli.jsonFileFields[]', properties)
+    if (seenFields.has(field)) {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} cli.jsonFileFields duplicates field "${field}"`,
+        'invalid_action_manifest',
+      )
+    }
+    seenFields.add(field)
+    const flagName = `${kebabCase(field)}-file`
+    if (
+      RESERVED_FLAG_NAMES.has(flagName) ||
+      (hasResultExtract && flagName === 'result-only') ||
+      propFlags.has(flagName) ||
+      seenFlags.has(flagName)
+    ) {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} cli.jsonFileFields derived flag "--${flagName}" collides with an existing or reserved flag`,
+        'invalid_action_manifest',
+      )
+    }
+    seenFlags.add(flagName)
+    result.push({ field, flagName })
+  }
+  return result
+}
+
+async function readJsonFileOrStdin(flagName: string, rawPath: string, ctx: CommandContext): Promise<unknown> {
+  let rawText: string
+  if (rawPath === '-') {
+    if (ctx.io.stdin.isTTY) {
+      throw new CliError(`--${flagName} - requires piped stdin (stdin is a TTY)`, 'missing_stdin')
+    }
+    rawText = await ctx.io.stdin.readAll()
+  } else {
+    const fsp = await import('node:fs/promises')
+    const target = path.resolve(ctx.cwd, expandHome(rawPath, ctx.env))
+    let stat: Awaited<ReturnType<typeof fsp.stat>>
+    try {
+      stat = await fsp.stat(target)
+    } catch (err) {
+      if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new CliError(`--${flagName} file not found: ${rawPath}`, 'flag_file_not_found')
+      }
+      throw new CliError(
+        `--${flagName} failed to stat ${rawPath}: ${err instanceof Error ? err.message : String(err)}`,
+        'flag_file_unreadable',
+      )
+    }
+    if (!stat.isFile()) {
+      throw new CliError(
+        `--${flagName} does not point to a regular file (${rawPath}${stat.isDirectory() ? ', is a directory' : ''})`,
+        'flag_not_a_file',
+      )
+    }
+    try {
+      rawText = await fsp.readFile(target, 'utf-8')
+    } catch (err) {
+      throw new CliError(
+        `--${flagName} failed to read file ${rawPath}: ${err instanceof Error ? err.message : String(err)}`,
+        'flag_file_unreadable',
+      )
+    }
+  }
+  try {
+    return JSON.parse(rawText) as unknown
+  } catch (err) {
+    throw new CliError(
+      `--${flagName} contains invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      'invalid_json',
+    )
+  }
+}
+
+function extractResponsePath(value: unknown, segments: readonly string[]): unknown {
+  let current: unknown = value
+  for (const seg of segments) {
+    if (current === null || typeof current !== 'object' || Array.isArray(current) || !Object.hasOwn(current, seg)) {
+      return undefined
+    }
+    current = (current as Record<string, unknown>)[seg]
+  }
+  return current
 }
 
 /**
@@ -370,8 +617,28 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
   }
   const positionals = validatePositionals(manifest)
   const timeoutMs = validateTimeoutMs(manifest)
+  const defaultCwd = validateDefaultCwd(manifest)
+  const resultExtract = validateResultExtract(manifest)
+  const jsonFileFields = validateJsonFileFields(manifest, resultExtract !== undefined)
   const { flags, skipped } = flagsFromSchema(manifest.inputSchema)
   const propertyNames = schemaPropertyNames(manifest.inputSchema)
+  const jsonFileFlagSpecs: FlagSpec[] = jsonFileFields.map(({ field, flagName }) => ({
+    name: flagName,
+    type: 'string',
+    help: `read JSON value for "${field}" from local file path or "-" for piped stdin`,
+  }))
+  const resultOnlyFlagSpecs: FlagSpec[] =
+    resultExtract !== undefined
+      ? [
+          {
+            name: 'result-only',
+            type: 'boolean',
+            help:
+              `print only ${resultExtract.path.join('.')} from the response` +
+              (resultExtract.requiresFlag !== undefined ? ` (requires --${kebabCase(resultExtract.requiresFlag)})` : ''),
+          },
+        ]
+      : []
   const inputHelp = skipped.length > 0
     ? `full input JSON; properties ${skipped.map((s) => `"${s}"`).join(', ')} have no standalone flags (name collision) and must be passed via --input`
     : 'full input JSON (mutually exclusive with property flags and positionals)'
@@ -383,6 +650,8 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
     description: `${description} (plugin action ${pluginId}.${actionId})`,
     flags: [
       ...flags,
+      ...jsonFileFlagSpecs,
+      ...resultOnlyFlagSpecs,
       { name: 'input', type: 'json', help: inputHelp },
       { name: 'current', type: 'boolean', help: 'attach conversation context from HELMX_CONVERSATION_ID' },
     ],
@@ -394,6 +663,8 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
       // Enforce required checks below rather than in parseFlags (since whole --input satisfies required fields)
       const parseSpecs = [
         ...flags.map((f) => ({ ...f, required: false })),
+        ...jsonFileFlagSpecs,
+        ...resultOnlyFlagSpecs,
         { name: 'input', type: 'json' as const },
         { name: 'current', type: 'boolean' as const },
       ]
@@ -406,7 +677,7 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
             'unexpected_positional',
           )
         }
-        for (const flag of flags) {
+        for (const flag of [...flags, ...jsonFileFlagSpecs]) {
           if (parsed.flags.has(flag.name)) {
             throw new CliError(`--input and property flag --${flag.name} are mutually exclusive`, 'conflicting_flags')
           }
@@ -427,10 +698,21 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         // Null-prototype object prevents __proto__ property assignment from mutating the prototype chain (defense in depth alongside manifest validation)
         const obj: Record<string, unknown> = Object.create(null)
         for (const [flagName, value] of parsed.flags) {
-          if (flagName === 'current') continue
+          if (flagName === 'current' || flagName === 'result-only') continue
           const propName = propertyNames.get(flagName)
           if (propName === undefined) continue
           obj[propName] = value
+        }
+        for (const { field, flagName } of jsonFileFields) {
+          const fileArg = parsed.flags.get(flagName)
+          if (fileArg === undefined) continue
+          if (obj[field] !== undefined) {
+            throw new CliError(
+              `--${kebabCase(field)} and --${flagName} are mutually exclusive`,
+              'conflicting_flags',
+            )
+          }
+          obj[field] = await readJsonFileOrStdin(flagName, String(fileArg), ctx)
         }
         // Apply positionals last: conflicts with same-named property flags fail explicitly (never silently overwritten)
         await applyPositionals({
@@ -442,6 +724,16 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
           cwd: ctx.cwd,
           env: ctx.env,
         })
+        if (defaultCwd !== undefined) {
+          const nodeVal = defaultCwd.nodeIdField !== undefined ? obj[defaultCwd.nodeIdField] : undefined
+          const suppressed =
+            parsed.flags.get('current') === true ||
+            (defaultCwd.unlessFields?.some((u) => obj[u] !== undefined) ?? false) ||
+            (nodeVal !== undefined && nodeVal !== 'local')
+          if (!suppressed && obj[defaultCwd.field] === undefined) {
+            obj[defaultCwd.field] = ctx.cwd
+          }
+        }
         input = obj
       }
       // Final required-field check (covers both schema.required and positional.required; skipped when --input is passed, leaving validation to the server)
@@ -459,6 +751,19 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
           }
         }
       }
+      const resultOnly = resultExtract !== undefined && parsed.flags.get('result-only') === true
+      if (resultOnly && resultExtract.requiresFlag !== undefined) {
+        const reqVal =
+          input !== null && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, resultExtract.requiresFlag)
+            ? (input as Record<string, unknown>)[resultExtract.requiresFlag]
+            : undefined
+        if (reqVal !== true) {
+          throw new CliError(
+            `--result-only requires --${kebabCase(resultExtract.requiresFlag)}`,
+            'missing_required_flag',
+          )
+        }
+      }
       const body: Record<string, unknown> = { input }
       if (parsed.flags.get('current') === true) {
         body.conversationId = resolveConversationTarget(parsed.flags, undefined, ctx.env)
@@ -469,6 +774,15 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`,
         { body, ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
       )
+      if (resultOnly) {
+        const extracted = extractResponsePath(result, resultExtract.path)
+        if (extracted === undefined) {
+          if (ctx.json) ctx.io.out('null\n')
+        } else {
+          printValue(ctx.io, extracted, ctx.json)
+        }
+        return
+      }
       printValue(ctx.io, result, ctx.json)
     },
   }

@@ -673,13 +673,13 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', { timeout: 60_
       assert.deepEqual(parsedSummary.result?.topics, ['星辰', '大海'])
 
       // 验证持久化层（新契约）：runs KV 存紧凑 RunHeader；完整 RunDetail（含 args）
-      // 落插件私有 artifacts/1/wf-<runId>.detail.json，args 必须为真实 dict 而非 string。
+      // 落插件私有 runs/<runId>.detail.json，args 必须为真实 dict 而非 string。
       const listed = (await app.kernel.plugins.invokeAction('builtin:workflow', 'runs', { conversationId: 1 })) as {
         runs: Array<{ id: string }>
       }
       assert.ok(listed.runs.some((item) => item.id === runId), `runs 列表应含该 run（实际 ${JSON.stringify(listed.runs)}）`)
       const persistedDetail = JSON.parse(
-        readFileSync(join(dir, 'plugins', 'builtin%3Aworkflow', 'artifacts', '1', `wf-${runId}.detail.json`), 'utf-8'),
+        readFileSync(join(dir, 'plugins', 'builtin%3Aworkflow', 'runs', `${runId}.detail.json`), 'utf-8'),
       ) as { args?: unknown }
       assert.equal(typeof persistedDetail.args, 'object', '持久化 args 必须为真对象而非字符串')
       assert.deepEqual(persistedDetail.args, { topics: ['星辰', '大海'], n: 42 })
@@ -712,7 +712,7 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', { timeout: 60_
       assert.equal(parsedSummary2.status, 'completed')
       assert.deepEqual(parsedSummary2.result, [20, 40], '双重序列化自动解包，map 正常计算')
       const persistedRecord2 = JSON.parse(
-        readFileSync(join(dir, 'plugins', 'builtin%3Aworkflow', 'artifacts', '1', `wf-${runId2}.detail.json`), 'utf-8'),
+        readFileSync(join(dir, 'plugins', 'builtin%3Aworkflow', 'runs', `${runId2}.detail.json`), 'utf-8'),
       ) as { args?: unknown }
       assert.equal(typeof persistedRecord2.args, 'object', '持久化 args 必须为真对象')
       assert.deepEqual(persistedRecord2.args, { items: [10, 20] })

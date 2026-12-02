@@ -832,9 +832,8 @@ test('runs 分片节点/进度瘦身与 1.5 MiB 字节预算保护、conversatio
     dataDir,
     'plugins',
     'builtin%3Aworkflow',
-    'artifacts',
-    '31',
-    `wf-${doomedDone.run.id}.detail.json`,
+    'runs',
+    `${doomedDone.run.id}.detail.json`,
   )
   assert.ok(existsSync(doomedDetailPath), '异步 saveDetail 已落盘终态详情文件')
 

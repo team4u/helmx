@@ -1,9 +1,84 @@
 /**
- * dsl/boundary-safe.ts — Leaf boundary-safety primitives shared by `meta.ts` and `boundary.ts`
- * (breaks the `meta.ts <-> boundary.ts` ESM cycle).
+ * dsl/boundary-safe.ts — Leaf boundary-safety primitives and JSON Schema compilers
+ * shared by `meta.ts` and `boundary.ts` (breaks the `meta.ts <-> boundary.ts` ESM cycle).
  */
+import { assertSchemaCompilable, validateOrThrow, type JsonSchema } from '@helmx/protocol'
+import type { CompiledSchema } from './types.js'
+
+export const MAX_SCHEMA_BYTES = 64 * 1024
 
 export class WorkflowRuntimeError extends Error {}
+
+export type SchemaCompilation =
+  | { ok: true; compiled: CompiledSchema }
+  | { ok: false; message: string }
+
+export function compileWorkflowObjectSchema(schema: unknown, label = 'schema'): SchemaCompilation {
+  if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) {
+    return { ok: false, message: `${label} must be a JSON Schema object.` }
+  }
+  const root = schema as Record<string, unknown>
+  if (root['type'] !== 'object') {
+    return {
+      ok: false,
+      message:
+        label === 'agent() opts.schema'
+          ? 'agent() opts.schema must have `type: "object"` at its root — it becomes the structured-output contract, ' +
+            'and a non-object root is not something a model can be asked to fill.'
+          : `${label} must have \`type: "object"\` at its root.`,
+    }
+  }
+  let serialized: string
+  try {
+    serialized = JSON.stringify(root)
+  } catch {
+    return { ok: false, message: `${label} must be JSON-serializable.` }
+  }
+  if (serialized.length > MAX_SCHEMA_BYTES) {
+    return {
+      ok: false,
+      message: `${label} is too large (${serialized.length} bytes; the limit is ${MAX_SCHEMA_BYTES}).`,
+    }
+  }
+  try {
+    assertSchemaCompilable(root as JsonSchema)
+  } catch (error) {
+    return {
+      ok: false,
+      message: `${label} is not a schema this runtime can validate: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    }
+  }
+  return {
+    ok: true,
+    compiled: {
+      schema: root,
+      check(value: unknown): true | string {
+        try {
+          validateOrThrow(root as JsonSchema, value, 'schema mismatch')
+          return true
+        } catch (error) {
+          return error instanceof Error ? error.message.replace(/^schema mismatch:\s*/, '') : String(error)
+        }
+      },
+    },
+  }
+}
+
+export function validateWorkflowInputArgs(
+  schema: Record<string, unknown>,
+  args: unknown,
+): { ok: true; args: unknown } | { ok: false; message: string } {
+  const compiled = compileWorkflowObjectSchema(schema, 'meta.inputSchema')
+  if (!compiled.ok) return compiled
+  const candidate = args === undefined ? {} : args
+  const verdict = compiled.compiled.check(candidate)
+  if (verdict !== true) {
+    return { ok: false, message: `workflow args do not match meta.inputSchema: ${verdict}` }
+  }
+  return { ok: true, args: candidate }
+}
 
 function boundaryError(what: string, path: string): WorkflowRuntimeError {
   return new WorkflowRuntimeError(`Cannot pass ${what} across the workflow VM boundary (at ${path}).`)

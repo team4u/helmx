@@ -276,7 +276,7 @@ function makeScope(name, depth, rootPath) {
     const childPath = parentState.path + "/" + parentState.nextChildIndex++;
     let loaded;
     try {
-      loaded = await callHost("workflow", ref);
+      loaded = await callHost("workflow", { ref, ...(args !== undefined ? { args } : {}) });
     } catch (error) {
       if (isFatal(error)) throw error;
       throw new Error('workflow("' + label + '"): ' + describe(error));
@@ -295,8 +295,9 @@ function makeScope(name, depth, rootPath) {
     } catch (error) {
       throw new Error('workflow("' + label + '"): ' + describe(error));
     }
+    const effectiveArgs = loaded.hasArgs ? toRealmValue(loaded.args) : toRealmValue(args);
     const value = await journalCtx.run({ rootPath: child.rootPath, state: child }, () =>
-      fn(child.agent, child.phase, child.log, child.workflow, child.action, child.console, toRealmValue(args), child.goal)
+      fn(child.agent, child.phase, child.log, child.workflow, child.action, child.console, effectiveArgs, child.goal)
     );
     checkBoundary(value, 'the result of workflow("' + label + '")', true);
     return value;

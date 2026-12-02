@@ -8,14 +8,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   usePluginContext,
+  usePluginDoc,
   usePluginLocale,
   usePluginSessionDocState,
   type PluginDocLoadStatus,
 } from '@helmx/plugin-client'
-import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
-import { libListInvalid } from './copy.js'
-import { asPlainRecord, parseSavedWorkflowList, type SavedWorkflowView } from './parsers.js'
+import {
+  type WorkflowNodeState,
+  type WorkflowRunStatus,
+  type WorkflowRunSummary,
+  type WorkflowRunsSignalDocState,
+} from '../../contracts-types.js'
+import { COPY, libListInvalid } from './copy.js'
+import {
+  asPlainRecord,
+  parseSavedWorkflowList,
+  parseWorkflowRunList,
+  type SavedWorkflowView,
+} from './parsers.js'
 
+const RUNS_SIGNAL_DOC_NAME = 'runs-signal'
 const EMPTY_RUNS: ReadonlyArray<WorkflowRunSummary> = Object.freeze([])
 
 export interface WorkflowRunsDocResult {
@@ -189,4 +201,94 @@ export function useWorkflowLibrary(): WorkflowLibraryState {
   }, [reload])
 
   return { items, loading, error, reload }
+}
+
+export function useWorkflowRunsSignal(): WorkflowRunsSignalDocState | undefined {
+  return usePluginDoc<WorkflowRunsSignalDocState>(RUNS_SIGNAL_DOC_NAME)
+}
+
+export interface UseWorkflowRunsQueryOptions {
+  savedName?: string
+  standalone?: boolean
+  status?: WorkflowRunStatus
+  limit?: number
+  enabled?: boolean
+  refreshKey?: number | string
+}
+
+export interface WorkflowRunsQueryState {
+  runs: WorkflowRunSummary[] | undefined
+  loading: boolean
+  refreshing: boolean
+  error: string | undefined
+  reload: () => Promise<void>
+}
+
+export function useWorkflowRunsQuery(options: UseWorkflowRunsQueryOptions = {}): WorkflowRunsQueryState {
+  const { savedName, standalone, status, limit = 100, enabled = true, refreshKey = 0 } = options
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const ctxRef = useRef(ctx)
+  ctxRef.current = ctx
+  const localeRef = useRef(locale)
+  localeRef.current = locale
+
+  const [runs, setRuns] = useState<WorkflowRunSummary[] | undefined>(undefined)
+  const [loading, setLoading] = useState(enabled)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const [nonce, setNonce] = useState(0)
+  const generation = useRef(0)
+  const hasLoadedOnce = useRef(false)
+
+  const reload = useCallback(async (): Promise<void> => {
+    setNonce((n) => n + 1)
+  }, [])
+
+  useEffect(() => {
+    if (!enabled) {
+      setLoading(false)
+      setRefreshing(false)
+      return
+    }
+    const current = ++generation.current
+    const initialLoad = !hasLoadedOnce.current
+    if (initialLoad) setLoading(true)
+    else setRefreshing(true)
+    setError(undefined)
+
+    const input: Record<string, unknown> = { limit }
+    if (savedName !== undefined) input['savedName'] = savedName
+    if (standalone !== undefined) input['standalone'] = standalone
+    if (status !== undefined) input['status'] = status
+
+    void ctxRef.current
+      .callAction('runs', input)
+      .then((raw) => {
+        if (generation.current !== current) return
+        const parsed = parseWorkflowRunList(raw)
+        if (parsed === undefined) {
+          setError(localeRef.current === 'zh-CN' ? COPY.libRunsLoadError['zh-CN'] : COPY.libRunsLoadError.en)
+        } else {
+          hasLoadedOnce.current = true
+          setRuns(parsed)
+        }
+      })
+      .catch((err: unknown) => {
+        if (generation.current !== current) return
+        setError(err instanceof Error ? err.message : String(err))
+      })
+      .finally(() => {
+        if (generation.current === current) {
+          setLoading(false)
+          setRefreshing(false)
+        }
+      })
+
+    return () => {
+      generation.current += 1
+    }
+  }, [enabled, savedName, standalone, status, limit, refreshKey, nonce])
+
+  return { runs, loading, refreshing, error, reload }
 }

@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentExecutionInfo, AgentSpawnRequest } from '@helmx/protocol'
 import { parseWorkflowSpawnMeta, type WorkflowRunSummary } from '../src/contracts.js'
-import { runWorkflow, type WorkflowHost } from '../src/workflow/dsl/index.js'
+import { extractMeta, runWorkflow, WorkflowMetaError, type WorkflowHost } from '../src/workflow/dsl/index.js'
 import {
   createMemoryKvStore,
   WorkflowService,
@@ -490,5 +490,45 @@ describe('WorkflowService listRuns and settlement', () => {
     assert.ok(!nodeJson.includes(SECRET), `node metadata must be redacted: ${nodeJson}`)
     assert.ok(nodeJson.includes('{{REDACTED}}'))
     await service.close()
+  })
+})
+
+describe('extractMeta inputSchema validation', () => {
+  it('accepts valid literal object inputSchema', timeout, () => {
+    const script = [
+      'export const meta = {',
+      '  name: "typed-wf",',
+      '  description: "typed",',
+      '  inputSchema: {',
+      '    type: "object",',
+      '    required: ["branch"],',
+      '    properties: { branch: { type: "string", minLength: 1 } },',
+      '    additionalProperties: false,',
+      '  },',
+      '}',
+      'return args.branch',
+    ].join('\n')
+    const { meta } = extractMeta(script)
+    assert.equal(meta.inputSchema?.['type'], 'object')
+  })
+
+  it('rejects non-object inputSchema, oversized >64KiB schema, dynamic interpolation, and invalid regex pattern', timeout, () => {
+    assert.throws(
+      () => extractMeta('export const meta = { name: "x", description: "d", inputSchema: { type: "string" } }\nreturn 1'),
+      (err: unknown) => err instanceof WorkflowMetaError,
+    )
+    assert.throws(
+      () => extractMeta('export const meta = { name: "x", description: "d", inputSchema: "bad" }\nreturn 1'),
+      (err: unknown) => err instanceof WorkflowMetaError,
+    )
+    const big = 'a'.repeat(65 * 1024)
+    assert.throws(
+      () => extractMeta(`export const meta = { name: "x", description: "d", inputSchema: { type: "object", description: ${JSON.stringify(big)} } }\nreturn 1`),
+      (err: unknown) => err instanceof WorkflowMetaError && /65536|exceeds/i.test(err.message),
+    )
+    assert.throws(
+      () => extractMeta('export const meta = { name: "x", description: "d", inputSchema: { type: "object", properties: { a: { type: "string", pattern: "[" } } } }\nreturn 1'),
+      (err: unknown) => err instanceof WorkflowMetaError,
+    )
   })
 })

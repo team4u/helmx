@@ -86,11 +86,29 @@ export type WorkflowProgressEntry =
   | { at: number; kind: 'phase'; index: number; title: string }
   | { at: number; kind: 'log'; message: string }
 
+export const WORKFLOW_RUNS_SIGNAL_DOC = 'runs-signal' as const
+
+export interface WorkflowRunsSignalDocState {
+  rev: number
+  runningCount: number
+  standaloneRunningCount: number
+  updatedAt: number
+}
+
 /** builtin:workflow 的 run/runs/inspect 动作与会话投影使用的运行摘要。 */
 export interface WorkflowRunSummary {
   id: string
   name: string
-  conversationId: number
+  /** 关联父会话 ID；独立运行（standalone）时缺省。 */
+  conversationId?: number
+  /** 独立运行首次调用 agent() 时惰性创建的 helmx 载体会话 ID（仅用于后端挂载与 UI 子树查看）。 */
+  carrierConversationId?: number
+  /** 独立运行目标节点 ID（关联会话运行时不设）。 */
+  nodeId?: string
+  /** 独立运行目标工作目录（关联会话运行时不设）。 */
+  cwd?: string
+  /** 独立运行目标 Profile ID（关联会话运行时不设）。 */
+  profileId?: string
   /** run 种类：DSL 编排工作流（缺省/'workflow'）或后台单子代理（'subagent'）。 */
   kind?: 'workflow' | 'subagent'
   /** 触发本次 run 的已保存工作流名（按保存定义重跑的稳定入口；内联脚本无此字段）。 */

@@ -241,8 +241,8 @@ function makeEnv(
   return { dataDir, kv, service, guardedAborts }
 }
 
-const detailPath = (dataDir: string, conversationId: number, runId: string) =>
-  join(dataDir, 'artifacts', String(conversationId), `wf-${runId}.detail.json`)
+const detailPath = (dataDir: string, _conversationId: number, runId: string) =>
+  join(dataDir, 'runs', `${runId}.detail.json`)
 
 const readDetailFile = (dataDir: string, conversationId: number, runId: string) =>
   JSON.parse(readFileSync(detailPath(dataDir, conversationId, runId), 'utf-8')) as RunDetail
@@ -675,9 +675,9 @@ function seedPersistedRun(
     journal?: string[]
   },
 ): { journalPath: string; detailFile: string } {
-  const dir = join(dataDir, 'artifacts', String(spec.conversationId))
+  const dir = join(dataDir, 'runs')
   mkdirSync(dir, { recursive: true })
-  const journalPath = join(dir, `workflow-${spec.runId}.jsonl`)
+  const journalPath = join(dir, `${spec.runId}.jsonl`)
   const detailFile = detailPath(dataDir, spec.conversationId, spec.runId)
   const createdAt = spec.createdAt ?? 1_000
   const updatedAt = spec.updatedAt ?? 2_000
@@ -1750,7 +1750,7 @@ test('A6：saveDetail 落盘前对 detail.script 与 detail.progress 脱敏，�
   assert.equal(out, 'action-ok')
   assert.equal(sawUnredactedLive, true, '内存实时执行必须保留真实脚本内容，不得受落盘脱敏影响')
 
-  const rawDetail = readFileSync(join(dir, 'artifacts', '7', `wf-${run.id}.detail.json`), 'utf8')
+  const rawDetail = readFileSync(join(dir, 'runs', `${run.id}.detail.json`), 'utf8')
   assert.equal(rawDetail.includes('TOP_SECRET_A6'), false, 'detail JSON 落盘不得残留明文 secret')
   const parsedDetail = JSON.parse(rawDetail) as RunDetail
   assert.ok(parsedDetail.script?.includes('[REDACTED]'), 'detail.script 必须经过 redact 脱敏')

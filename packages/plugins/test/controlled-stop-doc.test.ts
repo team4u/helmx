@@ -460,9 +460,9 @@ test('真实 workflow 插件：运行中 run 受控 dispose，终态落私有 re
   assert.equal(header.id, started.run.id, 'RunHeader id 匹配')
   assert.equal(header.status, 'aborted', `close 应把运行中 run 显式结算为 aborted（实际 ${JSON.stringify(header)}）`)
   assert.equal(header.phase, 'settled', '受控 close 后 phase 应落 settled')
-  // 完整 RunDetail：插件私有 artifacts detail file 已落盘。
+  // 完整 RunDetail：插件私有 runs detail file 已落盘。
   const detail = JSON.parse(
-    readFileSync(join(dataDir, 'plugins', 'builtin%3Aworkflow', 'artifacts', '1', `wf-${started.run.id}.detail.json`), 'utf-8'),
+    readFileSync(join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${started.run.id}.detail.json`), 'utf-8'),
   ) as { id?: string }
   assert.equal(detail.id, started.run.id, 'RunDetail id 匹配')
 

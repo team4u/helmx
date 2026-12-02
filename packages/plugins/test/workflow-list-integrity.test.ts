@@ -46,8 +46,8 @@ import { deferred, makeFauxProvider, MemoryKvStore } from './helpers/plugin-test
 
 const timeout = { timeout: 60_000 } as const
 
-function detailFileOf(dataDir: string, runId: string, conversationId = 1): string {
-  return join(dataDir, 'artifacts', String(conversationId), `wf-${runId}.detail.json`)
+function detailFileOf(dataDir: string, runId: string, _conversationId = 1): string {
+  return join(dataDir, 'runs', `${runId}.detail.json`)
 }
 
 function pluginEngineDataDir(hostDataDir: string): string {
@@ -454,8 +454,8 @@ describe('workflow listRuns failure visibility over HTTP (plugin actions)', () =
     const engineDir = pluginEngineDataDir(pluginDataDir)
     const kv = new MemoryKvStore()
     const victim = 'wf_http_detail01'
-    kv.put('builtin:workflow', 'runs', victim, JSON.stringify(makeValidHeader({ id: victim, journalPath: join(engineDir, 'artifacts', '1', `workflow-${victim}.jsonl`) })))
-    mkdirSync(join(engineDir, 'artifacts', '1'), { recursive: true })
+    kv.put('builtin:workflow', 'runs', victim, JSON.stringify(makeValidHeader({ id: victim, journalPath: join(engineDir, 'runs', `${victim}.jsonl`) })))
+    mkdirSync(join(engineDir, 'runs'), { recursive: true })
     writeFileSync(detailFileOf(engineDir, victim), '{bad-json', 'utf8')
 
     const host = new PluginHost({
@@ -548,7 +548,7 @@ test('CLI: helmx workflows inspect 在 detail 损坏时非零退出并显示错�
     let detailFile = ''
     const locate = (dir: string): void => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (entry.name === `wf-${victim}.detail.json`) detailFile = join(dir, entry.name)
+        if (entry.name === `${victim}.detail.json`) detailFile = join(dir, entry.name)
         else if (entry.isDirectory() && entry.name !== 'cli-home') locate(join(dir, entry.name))
       }
     }

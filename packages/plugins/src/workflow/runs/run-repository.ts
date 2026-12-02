@@ -5,7 +5,7 @@
  * - Compact `RunHeader` rows live in `ctx.kv('runs')` (one key per runId; O(1) SQLite row UPSERT,
  *   auto-redacted by PluginKvRegistry, zero 2 MiB whole-array doc ceiling, bounded memory footprint);
  * - Heavy `RunDetail` (`script`, `args`, `result`, full `nodes` with prompt/schema/output, `progress`
- *   logs, `subagentSpec`) lives lazily in `artifacts/<convId>/wf-<runId>.detail.json` with a 128-entry
+ *   logs, `subagentSpec`) lives lazily in `runs/<runId>.detail.json` with a 128-entry
  *   in-memory LRU cache — `listRuns()` and session projections perform ZERO disk I/O;
  * - Takeover tracking (`resumedByRunId`) is NEVER dual-written to storage: derived purely in memory
  *   from each header's single-key atomic `replayedFrom` field (`takenOverBy` reverse index),
@@ -222,17 +222,39 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (typeof r['name'] !== 'string') {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header name invalid`, 500, { runId: key })
   }
-  if (!Number.isInteger(r['conversationId']) || (r['conversationId'] as number) < 1) {
+  if (r['kind'] !== 'workflow' && r['kind'] !== 'subagent') {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header kind invalid`, 500, { runId: key })
+  }
+  if (r['kind'] === 'subagent') {
+    if (!Number.isInteger(r['conversationId']) || (r['conversationId'] as number) < 1) {
+      throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header conversationId invalid`, 500, { runId: key })
+    }
+  } else if (
+    r['conversationId'] !== undefined &&
+    (!Number.isInteger(r['conversationId']) || (r['conversationId'] as number) < 1)
+  ) {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header conversationId invalid`, 500, { runId: key })
+  }
+  if (
+    r['carrierConversationId'] !== undefined &&
+    (!Number.isInteger(r['carrierConversationId']) || (r['carrierConversationId'] as number) < 1)
+  ) {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header carrierConversationId invalid`, 500, { runId: key })
+  }
+  if (r['nodeId'] !== undefined && !isValidNodeId(r['nodeId'])) {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header nodeId invalid`, 500, { runId: key })
+  }
+  if (r['cwd'] !== undefined && (typeof r['cwd'] !== 'string' || r['cwd'].trim() === '')) {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header cwd invalid`, 500, { runId: key })
+  }
+  if (r['profileId'] !== undefined && (typeof r['profileId'] !== 'string' || r['profileId'].trim() === '')) {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header profileId invalid`, 500, { runId: key })
   }
   if (typeof r['status'] !== 'string' || !VALID_STATUSES.has(r['status'])) {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header status invalid`, 500, { runId: key })
   }
   if (typeof r['phase'] !== 'string' || !VALID_PHASES.has(r['phase'])) {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header phase invalid`, 500, { runId: key })
-  }
-  if (r['kind'] !== 'workflow' && r['kind'] !== 'subagent') {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header kind invalid`, 500, { runId: key })
   }
   if (typeof r['createdAt'] !== 'number' || !Number.isFinite(r['createdAt'])) {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header createdAt invalid`, 500, { runId: key })
@@ -294,16 +316,16 @@ export class RunRepository {
     this.onTakeoverUpdated = options.onTakeoverUpdated
   }
 
-  artifactsDir(conversationId: number): string {
-    return join(this.dataDir, 'artifacts', String(conversationId))
+  runsDir(): string {
+    return join(this.dataDir, 'runs')
   }
 
-  journalPathFor(conversationId: number, runId: string): string {
-    return join(this.artifactsDir(conversationId), `workflow-${runId}.jsonl`)
+  journalPathFor(runId: string): string {
+    return join(this.runsDir(), `${runId}.jsonl`)
   }
 
-  detailPathFor(conversationId: number, runId: string): string {
-    return join(this.artifactsDir(conversationId), `wf-${runId}.detail.json`)
+  detailPathFor(runId: string): string {
+    return join(this.runsDir(), `${runId}.detail.json`)
   }
 
   /** Clear cached header index so next access re-hydrates from KV (e.g. after a failed init flush). */
@@ -419,9 +441,9 @@ export class RunRepository {
   }
 
   /** Atomically write heavy RunDetail to disk (serialized per run, non-blocking async fsync) and cache in bounded LRU. */
-  saveDetail(conversationId: number, detail: RunDetail): Promise<void> {
-    const dir = this.artifactsDir(conversationId)
-    const target = this.detailPathFor(conversationId, detail.id)
+  saveDetail(detail: RunDetail): Promise<void> {
+    const dir = this.runsDir()
+    const target = this.detailPathFor(detail.id)
     const sanitized: RunDetail = {
       id: detail.id,
       ...(detail.result !== undefined ? { result: redactJsonValue(detail.result, this.redact) } : {}),
@@ -499,7 +521,7 @@ export class RunRepository {
       this.detailLru.set(header.id, cached)
       return cached
     }
-    const path = this.detailPathFor(header.conversationId, header.id)
+    const path = this.detailPathFor(header.id)
     let raw: string
     try {
       raw = readFileSync(path, 'utf-8')
@@ -555,7 +577,10 @@ export class RunRepository {
     this.ensureHydrated()
     const victims: RunHeader[] = []
     for (const header of this.headers.values()) {
-      if (header.conversationId !== conversationId) continue
+      const owns =
+        header.conversationId === conversationId ||
+        (header.kind === 'workflow' && header.carrierConversationId === conversationId)
+      if (!owns) continue
       if (excludeRunIds.has(header.id)) continue
       if (header.status === 'running' || header.phase !== 'settled') continue
       victims.push(header)
@@ -576,18 +601,17 @@ export class RunRepository {
       }
 
       const pendingWrite = this.detailWriteChains.get(runId) ?? Promise.resolve()
-      const detailPath = this.detailPathFor(conversationId, runId)
-      const journalPath = header.kind === 'workflow' ? header.journalPath : this.journalPathFor(conversationId, runId)
+      const detailPath = this.detailPathFor(runId)
+      const journalPath = header.kind === 'workflow' ? header.journalPath : undefined
       unlinkTasks.push(
         pendingWrite.then(async () => {
           await fsPromises.unlink(detailPath).catch(() => {})
-          await fsPromises.unlink(journalPath).catch(() => {})
+          if (journalPath !== undefined) await fsPromises.unlink(journalPath).catch(() => {})
         }),
       )
     }
 
     await Promise.all([this.kv.flush(), ...unlinkTasks])
-    await fsPromises.rmdir(this.artifactsDir(conversationId)).catch(() => {})
     return purgedIds
   }
 
@@ -608,11 +632,17 @@ export class RunRepository {
     return {
       id: header.id,
       name: header.name,
-      conversationId: header.conversationId,
+      ...(header.conversationId !== undefined ? { conversationId: header.conversationId } : {}),
       kind: header.kind,
       ...(header.kind === 'workflow' && header.savedName !== undefined ? { savedName: header.savedName } : {}),
       ...(header.kind === 'workflow' && header.description !== undefined ? { description: header.description } : {}),
       ...(header.kind === 'workflow' && header.phases !== undefined ? { phases: header.phases } : {}),
+      ...(header.kind === 'workflow' && header.carrierConversationId !== undefined
+        ? { carrierConversationId: header.carrierConversationId }
+        : {}),
+      ...(header.kind === 'workflow' && header.nodeId !== undefined ? { nodeId: header.nodeId } : {}),
+      ...(header.kind === 'workflow' && header.cwd !== undefined ? { cwd: header.cwd } : {}),
+      ...(header.kind === 'workflow' && header.profileId !== undefined ? { profileId: header.profileId } : {}),
       ...(header.parentToolCallId !== undefined ? { parentToolCallId: header.parentToolCallId } : {}),
       status: header.status,
       createdAt: header.createdAt,

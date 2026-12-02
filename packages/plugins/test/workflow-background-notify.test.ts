@@ -191,7 +191,7 @@ describe('后台 workflow run 通知与恢复', () => {
   it('重启恢复（后台 workflow running）：prepareRecovery 标记子会话、init 守卫中止、failed(interrupted) 保留 resume 提示并补发通知', timeout, async () => {
     const host = makeHost()
     const kv = makeStateStore()
-    const journalPath = join(dataDir, 'artifacts', '1', 'workflow-wf_bgdead000001.jsonl')
+    const journalPath = join(dataDir, 'runs', 'wf_bgdead000001.jsonl')
     kv.set('wf_bgdead000001', {
       id: 'wf_bgdead000001',
       name: 'bg-notify',
@@ -285,7 +285,7 @@ describe('后台 workflow run 通知与恢复', () => {
   it('重启恢复（同步 workflow running）：同样守卫中止遗留子会话以防孤儿，但绝不通知父会话', timeout, async () => {
     const host = makeHost()
     const kv = makeStateStore()
-    const journalPath = join(dataDir, 'artifacts', '1', 'workflow-wf_syncdead0001.jsonl')
+    const journalPath = join(dataDir, 'runs', 'wf_syncdead0001.jsonl')
     kv.set('wf_syncdead0001', {
       id: 'wf_syncdead0001',
       kind: 'workflow',

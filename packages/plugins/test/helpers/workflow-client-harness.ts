@@ -21,6 +21,8 @@ import type {
   ConversationLive,
   ConversationSummary,
   HelmxLocale,
+  NodeInfo,
+  Profile,
 } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../../src/contracts.js'
 
@@ -72,6 +74,8 @@ export interface WorkflowClientStubOptions {
   docValue?: unknown
   docStatus?: SDKTypes.PluginDocLoadStatus
   conversations?: unknown[]
+  nodes?: NodeInfo[]
+  profiles?: Profile[]
   conversation?: (
     id: number | undefined,
     options?: { includeDetail?: boolean; includeLive?: boolean },
@@ -112,6 +116,8 @@ const stubPluginClientNamespace = {
   usePluginSessionDoc: () => stub.docValue,
   usePluginSessionDocState: () => ({ data: stub.docValue, status: stub.docStatus ?? ('ready' as const), retry: NOOP_RETRY }),
   useConversations: () => stub.conversations ?? [],
+  useHostNodes: () => stub.nodes,
+  useHostProfiles: () => stub.profiles,
   useConversation: (id: number | undefined, options?: { includeDetail?: boolean; includeLive?: boolean }) =>
     stub.conversation?.(id, options) ?? {
       summary: undefined,
@@ -192,6 +198,12 @@ export async function importWorkflowParsers(
   cacheDir = WORKFLOW_CLIENT_CACHE_DIR,
 ): Promise<typeof import('../../src/workflow/client/parsers.ts')> {
   return (await importWorkflowClientModule('parsers.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/parsers.ts')
+}
+
+export async function importWorkflowArgsFormModel(
+  cacheDir = WORKFLOW_CLIENT_CACHE_DIR,
+): Promise<typeof import('../../src/workflow/client/args-form-model.ts')> {
+  return (await importWorkflowClientModule('args-form-model.ts', cacheDir)) as unknown as typeof import('../../src/workflow/client/args-form-model.ts')
 }
 
 export async function importWorkflowExecutionModel(
@@ -276,6 +288,8 @@ export interface WorkflowHostLog {
 export function createWorkflowHostHarness(init: {
   conversationId: number
   conversations?: ConversationSummary[]
+  nodes?: NodeInfo[]
+  profiles?: Profile[]
   conversationDetails?: Record<number, ConversationDetail>
   conversationLives?: Record<number, ConversationLive>
   pendingAsks?: AskSpec[]
@@ -304,6 +318,8 @@ export function createWorkflowHostHarness(init: {
     activeToolCallIds,
   }
   let currentConversations = init.conversations ?? [makeConvSummary(init.conversationId, { ownedBy: 'human' })]
+  const currentNodes = init.nodes
+  const currentProfiles = init.profiles
   const emptyRuns: WorkflowRunSummary[] = []
   const sessionRuns = new Map<number, WorkflowRunSummary[]>()
   for (const [k, v] of Object.entries(init.runsByConversation ?? {})) {
@@ -312,6 +328,8 @@ export function createWorkflowHostHarness(init: {
   const sessionStates = new Map<string, { hasValue: boolean; deleted: boolean; connected: boolean; value: unknown }>()
   const listeners = new Set<() => void>()
   const hostListeners = new Set<() => void>()
+  const pluginDocValues = new Map<string, unknown>(Object.entries(init.pluginDocs ?? {}))
+  const pluginDocListeners = new Map<string, Set<() => void>>()
 
   const getState = (key: { pluginId: string; docName: string; conversationId: number }) => {
     const cacheKey = `${key.pluginId}/${key.docName}/${key.conversationId}`
@@ -336,7 +354,6 @@ export function createWorkflowHostHarness(init: {
   const details = init.conversationDetails ?? {}
   const lives = init.conversationLives ?? {}
   const loadErrors = init.loadErrors ?? {}
-  const pluginDocs = init.pluginDocs ?? {}
   const pluginsSnapshot = { plugins: [], screens: [] }
   const pendingAsksByConv = new Map<number, AskSpec[]>()
   for (const ask of init.pendingAsks ?? []) {
@@ -360,6 +377,18 @@ export function createWorkflowHostHarness(init: {
     subscribePrefs: () => noopUnsub,
     getConversations: () => currentConversations,
     subscribeConversations: subscribeHost,
+    ...(currentNodes !== undefined
+      ? {
+          getNodes: () => currentNodes,
+          subscribeNodes: subscribeHost,
+        }
+      : {}),
+    ...(currentProfiles !== undefined
+      ? {
+          getProfiles: () => currentProfiles,
+          subscribeProfiles: subscribeHost,
+        }
+      : {}),
     getConversationSummary: (id) => currentConversations.find((c) => c.id === id),
     subscribeConversationSummary: (_id, listener) => subscribeHost(listener),
     getConversationDetail: (id) => details[id],
@@ -375,9 +404,20 @@ export function createWorkflowHostHarness(init: {
     subscribeLoadError: () => noopUnsub,
     getPluginsSnapshot: () => pluginsSnapshot,
     subscribePlugins: () => noopUnsub,
-    getPluginDocValue: (docKey) => (Object.hasOwn(pluginDocs, docKey) ? pluginDocs[docKey] : undefined),
-    subscribePluginDoc: () => noopUnsub,
-    ensurePluginDoc: async () => undefined,
+    getPluginDocValue: (docKey) => pluginDocValues.get(docKey),
+    hasPluginDoc: (docKey) => pluginDocValues.has(docKey),
+    subscribePluginDoc: (docKey, listener) => {
+      let set = pluginDocListeners.get(docKey)
+      if (set === undefined) {
+        set = new Set()
+        pluginDocListeners.set(docKey, set)
+      }
+      set.add(listener)
+      return () => {
+        set.delete(listener)
+      }
+    },
+    ensurePluginDoc: async (pluginId, docName) => pluginDocValues.get(`${pluginId}/${docName}`),
     getPluginSessionDoc: async (_p, _d, convId) => ({ runs: sessionRuns.get(convId) ?? emptyRuns }),
     subscribeSessionDoc: (_key, listener) => {
       listeners.add(listener)
@@ -545,6 +585,16 @@ export function createWorkflowHostHarness(init: {
     })
   }
 
+  const setPluginDoc = (docKey: string, value: unknown) => {
+    pluginDocValues.set(docKey, value)
+    const set = pluginDocListeners.get(docKey)
+    if (set !== undefined) {
+      act(() => {
+        for (const listener of [...set]) listener()
+      })
+    }
+  }
+
   return {
     log,
     port: basePort,
@@ -554,6 +604,7 @@ export function createWorkflowHostHarness(init: {
     renderSsr,
     setRuns,
     setConversations,
+    setPluginDoc,
     setTimelineToolCalls,
   }
 }

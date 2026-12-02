@@ -21,9 +21,15 @@ import { assertConversationScope, assertValidId } from './shared.js';
 export const PROVIDER_SAFE_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const VALID_ACTION_VISIBILITIES = new Set<PluginActionVisibility>(['public', 'ui', 'internal']);
 const ALLOWED_EXPOSE_AS_TOOL_KEYS = new Set(['name', 'description', 'replay', 'formatOutput']);
+const FORBIDDEN_CLI_FIELD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CLI_RESERVED_FLAG_NAMES = new Set(['json', 'help', 'input', 'current', 'h']);
 export const KERNEL_TOOL_NAME_SET: ReadonlySet<string> = new Set<string>(KERNEL_TOOL_NAMES);
 const CORE_CLI_COMMAND_PATH_SET: ReadonlySet<string> = new Set<string>(CORE_CLI_COMMAND_PATHS);
 export const CORE_CLI_COMMAND_SEGMENT_LIST: ReadonlyArray<readonly string[]> = CORE_CLI_COMMAND_PATHS.map((p) => p.split(' '));
+
+function cliKebabCase(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+}
 
 export interface NormalizedExposeAsTool {
   readonly enabled: boolean;
@@ -124,6 +130,63 @@ export function validateActionBasics<TIn, TOut>(pluginId: string, spec: PluginAc
   }
 }
 
+function requireCliProperties<TIn, TOut>(
+  pluginId: string,
+  spec: PluginActionSpec<TIn, TOut>,
+  feature: string,
+): Record<string, unknown> {
+  const properties =
+    spec.inputSchema.type === 'object' && isJsonObject(spec.inputSchema.properties)
+      ? (spec.inputSchema.properties as Record<string, unknown>)
+      : undefined;
+  if (properties === undefined) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${spec.id} declared ${feature}, but inputSchema is not an object with properties`,
+      400,
+    );
+  }
+  return properties;
+}
+
+function assertSafeCliFieldRef(
+  pluginId: string,
+  actionId: string,
+  field: unknown,
+  label: string,
+  properties: Record<string, unknown>,
+  expectedType?: 'string' | 'boolean',
+): string {
+  if (typeof field !== 'string' || field.length === 0) {
+    throw new HelmxError('invalid_action_spec', `Plugin ${pluginId} action ${actionId} ${label} must be a non-empty string`, 400);
+  }
+  if (FORBIDDEN_CLI_FIELD_KEYS.has(field)) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} ${label} "${field}" is forbidden (prototype key)`,
+      400,
+    );
+  }
+  if (!Object.hasOwn(properties, field)) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} ${label} "${field}" is not in inputSchema.properties`,
+      400,
+    );
+  }
+  if (expectedType !== undefined) {
+    const prop = properties[field] as { type?: unknown } | null | undefined;
+    if (prop === null || typeof prop !== 'object' || prop.type !== expectedType) {
+      throw new HelmxError(
+        'invalid_action_spec',
+        `Plugin ${pluginId} action ${actionId} ${label} "${field}" must have type: ${expectedType}`,
+        400,
+      );
+    }
+  }
+  return field;
+}
+
 export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
   if (
     spec.cli?.command !== undefined &&
@@ -145,17 +208,7 @@ export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: Plugi
         400,
       );
     }
-    const properties =
-      spec.inputSchema.type === 'object' && isJsonObject(spec.inputSchema.properties)
-        ? (spec.inputSchema.properties as Record<string, unknown>)
-        : undefined;
-    if (properties === undefined) {
-      throw new HelmxError(
-        'invalid_action_spec',
-        `Plugin ${pluginId} action ${spec.id} declared cli.positional, but inputSchema is not an object with properties`,
-        400,
-      );
-    }
+    const properties = requireCliProperties(pluginId, spec, 'cli.positional');
     validateCliPositionals(pluginId, spec.id, spec.cli.positional, properties);
   }
   if (
@@ -167,6 +220,145 @@ export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: Plugi
       `Plugin ${pluginId} action ${spec.id} cli.timeoutMs must be a finite number >= 0 (0 disables timeout)`,
       400,
     );
+  }
+  if (spec.cli?.defaultCwd !== undefined) {
+    const properties = requireCliProperties(pluginId, spec, 'cli.defaultCwd');
+    validateCliDefaultCwd(pluginId, spec.id, spec.cli.defaultCwd, properties);
+  }
+  if (spec.cli?.jsonFileFields !== undefined) {
+    const properties = requireCliProperties(pluginId, spec, 'cli.jsonFileFields');
+    validateCliJsonFileFields(
+      pluginId,
+      spec.id,
+      spec.cli.jsonFileFields,
+      properties,
+      spec.cli.resultExtract !== undefined,
+    );
+  }
+  if (spec.cli?.resultExtract !== undefined) {
+    const properties = requireCliProperties(pluginId, spec, 'cli.resultExtract');
+    validateCliResultExtract(pluginId, spec.id, spec.cli.resultExtract, properties);
+  }
+}
+
+function validateCliDefaultCwd(
+  pluginId: string,
+  actionId: string,
+  raw: unknown,
+  properties: Record<string, unknown>,
+): void {
+  if (
+    !isPlainObject(raw) ||
+    Object.keys(raw).some((k) => k !== 'field' && k !== 'nodeIdField' && k !== 'unlessFields')
+  ) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} cli.defaultCwd may only contain { field, nodeIdField?, unlessFields? }`,
+      400,
+    );
+  }
+  assertSafeCliFieldRef(pluginId, actionId, raw['field'], 'cli.defaultCwd.field', properties, 'string');
+  if (raw['nodeIdField'] !== undefined) {
+    assertSafeCliFieldRef(pluginId, actionId, raw['nodeIdField'], 'cli.defaultCwd.nodeIdField', properties, 'string');
+  }
+  if (raw['unlessFields'] !== undefined) {
+    if (!Array.isArray(raw['unlessFields']) || raw['unlessFields'].length === 0) {
+      throw new HelmxError(
+        'invalid_action_spec',
+        `Plugin ${pluginId} action ${actionId} cli.defaultCwd.unlessFields must be a non-empty string array`,
+        400,
+      );
+    }
+    for (const item of raw['unlessFields']) {
+      assertSafeCliFieldRef(pluginId, actionId, item, 'cli.defaultCwd.unlessFields[]', properties);
+    }
+  }
+}
+
+function validateCliJsonFileFields(
+  pluginId: string,
+  actionId: string,
+  raw: unknown,
+  properties: Record<string, unknown>,
+  hasResultExtract: boolean,
+): void {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} cli.jsonFileFields must be a non-empty string array`,
+      400,
+    );
+  }
+  const propFlags = new Set(Object.keys(properties).map(cliKebabCase));
+  const seenFields = new Set<string>();
+  const seenFlags = new Set<string>();
+  for (const item of raw) {
+    const field = assertSafeCliFieldRef(pluginId, actionId, item, 'cli.jsonFileFields[]', properties);
+    if (seenFields.has(field)) {
+      throw new HelmxError(
+        'invalid_action_spec',
+        `Plugin ${pluginId} action ${actionId} cli.jsonFileFields duplicates field "${field}"`,
+        400,
+      );
+    }
+    seenFields.add(field);
+    const derivedFlag = `${cliKebabCase(field)}-file`;
+    if (
+      CLI_RESERVED_FLAG_NAMES.has(derivedFlag) ||
+      (hasResultExtract && derivedFlag === 'result-only') ||
+      propFlags.has(derivedFlag) ||
+      seenFlags.has(derivedFlag)
+    ) {
+      throw new HelmxError(
+        'invalid_action_spec',
+        `Plugin ${pluginId} action ${actionId} cli.jsonFileFields derived flag "--${derivedFlag}" collides with an existing or reserved flag`,
+        400,
+      );
+    }
+    seenFlags.add(derivedFlag);
+  }
+}
+
+function validateCliResultExtract(
+  pluginId: string,
+  actionId: string,
+  raw: unknown,
+  properties: Record<string, unknown>,
+): void {
+  if (!isPlainObject(raw) || Object.keys(raw).some((k) => k !== 'path' && k !== 'requiresFlag')) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} cli.resultExtract may only contain { path, requiresFlag? }`,
+      400,
+    );
+  }
+  if (!Array.isArray(raw['path']) || raw['path'].length === 0) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} cli.resultExtract.path must be a non-empty string array`,
+      400,
+    );
+  }
+  for (const seg of raw['path']) {
+    if (typeof seg !== 'string' || seg.length === 0 || FORBIDDEN_CLI_FIELD_KEYS.has(seg)) {
+      throw new HelmxError(
+        'invalid_action_spec',
+        `Plugin ${pluginId} action ${actionId} cli.resultExtract.path segments must be safe non-empty strings`,
+        400,
+      );
+    }
+  }
+  if (raw['requiresFlag'] !== undefined) {
+    assertSafeCliFieldRef(pluginId, actionId, raw['requiresFlag'], 'cli.resultExtract.requiresFlag', properties, 'boolean');
+  }
+  for (const propName of Object.keys(properties)) {
+    if (cliKebabCase(propName) === 'result-only') {
+      throw new HelmxError(
+        'invalid_action_spec',
+        `Plugin ${pluginId} action ${actionId} cli.resultExtract "--result-only" collides with property "${propName}"`,
+        400,
+      );
+    }
   }
 }
 
@@ -363,7 +555,12 @@ export function validateActionVisibilityAndMeta<TIn, TOut>(
     }
     if (
       spec.cli !== undefined &&
-      (spec.cli.hidden === false || spec.cli.command !== undefined || spec.cli.positional !== undefined)
+      (spec.cli.hidden === false ||
+        spec.cli.command !== undefined ||
+        spec.cli.positional !== undefined ||
+        spec.cli.defaultCwd !== undefined ||
+        spec.cli.jsonFileFields !== undefined ||
+        spec.cli.resultExtract !== undefined)
     ) {
       throw new HelmxError(
         'invalid_action_spec',

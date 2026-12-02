@@ -107,14 +107,24 @@ export async function steerBackgroundSubagent(
     )
   }
 
+  const parentConvId = run.conversationId
+  if (parentConvId === undefined) {
+    throw steerError(
+      'steer_unsupported_run',
+      `运行 ${runId} 缺少发起会话上下文，拒绝插话`,
+      400,
+      { runId },
+    )
+  }
+
   // 4) 级联取消边界内拒绝：取消期间注入输入会唤醒被取消子树的新回合
   //    （与「取消窗口内拒绝该子树新 run/spawn」同一纪律）。
-  if (ports.isConversationCancelling(run.conversationId)) {
+  if (ports.isConversationCancelling(parentConvId)) {
     throw steerError(
       'steer_run_cancelling',
       `运行 ${runId} 所在子树正在级联取消，拒绝插话（取消边界内不投递新输入）`,
       409,
-      { runId, conversationId: run.conversationId },
+      { runId, conversationId: parentConvId },
     )
   }
 
@@ -130,12 +140,12 @@ export async function steerBackgroundSubagent(
   // 5) caller → run 授权证明：会话上下文调用必须是 run 发起会话的自身或
   //    祖先（跨树控制拒绝）；人工 HTTP/CLI 无会话上下文不受限。
   const caller = context.conversationId
-  if (caller !== undefined && !isAncestorOrSelf(run.conversationId, caller, parentOf)) {
+  if (caller !== undefined && !isAncestorOrSelf(parentConvId, caller, parentOf)) {
     throw steerError(
       'steer_out_of_scope',
-      `会话 ${caller} 无权插话运行 ${runId}：运行由会话 ${run.conversationId} 发起，仅其自身或祖先（或人工 HTTP/CLI）可插话`,
+      `会话 ${caller} 无权插话运行 ${runId}：运行由会话 ${parentConvId} 发起，仅其自身或祖先（或人工 HTTP/CLI）可插话`,
       403,
-      { callerConversationId: caller, runConversationId: run.conversationId, runId },
+      { callerConversationId: caller, runConversationId: parentConvId, runId },
     )
   }
 
@@ -179,12 +189,12 @@ export async function steerBackgroundSubagent(
   // 7) run → child 后代证明：子会话父链必须可达 run 发起会话（记录漂移或
   //    伪装的 conversationId 在此拦截）；子会话已删除则 not_found 透传。
   const childSummary = ports.getConversation(childId)
-  if (childId === run.conversationId || !isAncestorOrSelf(childId, run.conversationId, parentOf)) {
+  if (childId === parentConvId || !isAncestorOrSelf(childId, parentConvId, parentOf)) {
     throw steerError(
       'steer_lineage_mismatch',
-      `子会话 ${childId} 不在运行 ${runId} 发起会话 ${run.conversationId} 的后代树内（记录与真实会话树不一致），拒绝插话`,
+      `子会话 ${childId} 不在运行 ${runId} 发起会话 ${parentConvId} 的后代树内（记录与真实会话树不一致），拒绝插话`,
       403,
-      { runId, conversationId: childId, runConversationId: run.conversationId },
+      { runId, conversationId: childId, runConversationId: parentConvId },
     )
   }
 

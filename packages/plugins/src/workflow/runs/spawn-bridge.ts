@@ -36,7 +36,10 @@ type EngineHostPorts = Pick<
   | 'emitEvent'
   | 'runGate'
   | 'isClosing'
->
+> &
+  Partial<Pick<HelmxHostApi, 'createConversation'>> & {
+    hasProfile?: (profileId: string) => boolean | Promise<boolean>
+  }
 
 /** Shared readable title derivation from a subagent prompt (used by sync tool, background runner, and DSL). */
 export function deriveSubagentNameFromPrompt(prompt: string, redact: (text: string) => string): string | undefined {
@@ -107,6 +110,10 @@ export function createWorkflowEngineHost(deps: {
     execEnv: (req, signal) => host.execEnv(req, { signal }),
     listActions: () => host.listActions(),
     getConversation: (id) => host.getConversation(id),
+    ...(host.createConversation !== undefined
+      ? { createConversation: (init) => host.createConversation!(init) }
+      : {}),
+    ...(host.hasProfile !== undefined ? { hasProfile: (id) => host.hasProfile!(id) } : {}),
     abortConversationGuarded: async (id) => {
       try {
         await attemptGuardedAbort(id)
@@ -124,7 +131,13 @@ export function createWorkflowEngineHost(deps: {
         if (type === 'workflow.updated') {
           const run = (payload as { run: WorkflowRunSummary }).run
           projection.upsertRun(run)
-          await host.emitEvent(type, { run: { id: run.id, conversationId: run.conversationId, status: run.status } })
+          await host.emitEvent(type, {
+            run: {
+              id: run.id,
+              ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
+              status: run.status,
+            },
+          })
           return
         }
         await host.emitEvent(type, payload)
@@ -188,6 +201,7 @@ export interface EngineHostBridgeDeps {
   isClosed(): boolean
   isCancelling(conversationId: number): boolean
   isSuspending(run: ActiveRun): boolean
+  ensureSpawnParentConversation(run: ActiveRun): Promise<number>
   persistChildConversationFact(run: ActiveRun, conversationId: number): void
   loadWorkflowRef(
     ref: { name?: string; scriptPath?: string },
@@ -198,7 +212,7 @@ export interface EngineHostBridgeDeps {
 export function buildEngineHost(
   deps: EngineHostBridgeDeps,
   run: ActiveRun,
-  parent: ConversationSummary,
+  parent: ConversationSummary | undefined,
 ): WorkflowHost {
   const conversationByAgent = new Map<string, number>()
 
@@ -208,7 +222,26 @@ export function buildEngineHost(
       return { ok: false, error: deps.isSuspending(run) ? 'Workflow suspended.' : 'Workflow aborted.' }
     }
     if (deps.isClosed() || run.abort.signal.aborted) return { ok: false, error: 'Workflow aborted.' }
-    if (deps.isCancelling(run.conversationId)) {
+    if (
+      (run.conversationId !== undefined && deps.isCancelling(run.conversationId)) ||
+      (run.carrierConversationId !== undefined && deps.isCancelling(run.carrierConversationId))
+    ) {
+      return { ok: false, error: '[aborted] 发起会话所在任务树正在取消，拒绝派生子代理' }
+    }
+
+    let parentConversationId: number
+    try {
+      parentConversationId = await deps.ensureSpawnParentConversation(run)
+    } catch (error) {
+      if (deps.host.isHostClosing?.() === true) run.abort.abort()
+      if (error instanceof HelmxError) return { ok: false, error: `[${error.code}] ${error.message}` }
+      return { ok: false, error: errorMessage(error) }
+    }
+    if (deps.isClosed() || run.abort.signal.aborted) return { ok: false, error: 'Workflow aborted.' }
+    if (
+      deps.isCancelling(parentConversationId) ||
+      (run.conversationId !== undefined && deps.isCancelling(run.conversationId))
+    ) {
       return { ok: false, error: '[aborted] 发起会话所在任务树正在取消，拒绝派生子代理' }
     }
 
@@ -265,7 +298,7 @@ export function buildEngineHost(
         : ''
 
     const proto: AgentSpawnRequest = {
-      parentConversationId: run.conversationId,
+      parentConversationId,
       prompt: request.prompt,
       ...(freshTitle !== '' ? { title: freshTitle } : {}),
       agentId: nativeAgentId,
@@ -395,10 +428,21 @@ export function buildEngineHost(
     ...(deps.host.runGate !== undefined
       ? {
           runGate: (command: string, options: { agentId: string; cwd?: string; gateTimeoutMs?: number }) => {
-            const convId = conversationByAgent.get(options.agentId)
+            const convId =
+              conversationByAgent.get(options.agentId) ?? run.conversationId ?? run.carrierConversationId
+            let carrierCwd: string | undefined
+            if (parent === undefined && run.carrierConversationId !== undefined) {
+              try {
+                carrierCwd = deps.host.getConversation(run.carrierConversationId).cwd
+              } catch {
+                carrierCwd = undefined
+              }
+            }
+            const wfCwd = run.header.kind === 'workflow' ? run.header.cwd : undefined
+            const effectiveCwd = options.cwd ?? parent?.cwd ?? carrierCwd ?? wfCwd
             return deps.host.runGate!(command, {
-              cwd: options.cwd ?? parent.cwd,
-              conversationId: convId ?? parent.id,
+              ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
+              ...(convId !== undefined ? { conversationId: convId } : {}),
               signal: run.abort.signal,
               ...(options.gateTimeoutMs !== undefined ? { gateTimeoutMs: options.gateTimeoutMs } : {}),
             })

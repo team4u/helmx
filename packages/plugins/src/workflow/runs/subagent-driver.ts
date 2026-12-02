@@ -142,7 +142,7 @@ export class SubagentRunDriver {
     run.nodesByIndex.set(0, node)
     this.core.active.set(runId, run)
     try {
-      await repo.saveDetail(request.parentConversationId, detail)
+      await repo.saveDetail(detail)
       repo.saveHeader(header)
       await repo.flush()
     } catch (error) {
@@ -365,7 +365,7 @@ export class SubagentRunDriver {
       }
       repo.saveHeader(header)
       void repo
-        .saveDetail(run.conversationId, run.detail)
+        .saveDetail(run.detail)
         .then(() => repo.flush())
         .catch((e) => writeRedactedStderr(redact, `workflow ${run.runId}: flush onResolved failed`, e))
       this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })

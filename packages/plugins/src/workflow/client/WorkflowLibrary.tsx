@@ -1,8 +1,11 @@
 /**
- * Workflow Library fullscreen view (`screen` extension point) + right DetailDrawer.
- * Built 100% on `@helmx/ui` primitives: Screen, ScreenSection,
- * ScreenToolbar, SearchBox, DetailDrawer, KvGrid, Select, ConfirmDialog,
- * CopyButton, EmptyState, LoadingState, Callout, and usePluginAction.
+ * Workflow Library fullscreen view (`screen` extension point) + right DetailDrawers:
+ * - Definitions | Runs top-level `<SegmentedControl>` + `<SearchBox>` inside single `<ScreenToolbar>`;
+ * - Definition `WorkflowLibraryDrawer` (`Run | Runs | Source` tabs, Standalone-first by default with
+ *   Node / CWD / Profile pickers + `<WorkflowArgsForm>` driven by `meta.inputSchema`, Run never
+ *   blocked by empty conversations in standalone mode);
+ * - Execution `WorkflowRunDrawer` for live step observation, pending Ask approval jump,
+ *   Abort/Resume/Replay, and "Open conversation with result".
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -16,6 +19,7 @@ import {
   CopyButton,
   DetailDrawer,
   EmptyState,
+  Field,
   HelmxIcon,
   Input,
   KvGrid,
@@ -25,18 +29,40 @@ import {
   Screen,
   ScreenToolbar,
   SearchBox,
+  SegmentedControl,
   Select,
+  StatusLight,
+  TabCount,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   formatBytes,
+  formatCompactTimestamp,
+  formatDurationMs,
   formatTime,
   resolveLocalizedText,
+  type HelmxLocale,
 } from '@helmx/ui'
 import {
   useConversations,
+  useHostNodes,
+  useHostProfiles,
   usePluginAction,
   usePluginContext,
   usePluginLocale,
   useScreenDrawer,
 } from '@helmx/plugin-client'
+import type { WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
+import {
+  buildInitialFormState,
+  compileFormValuesToArgs,
+  extractSchemaFormFields,
+  hydrateFormValuesFromJson,
+  serializeFormValuesToJson,
+} from './args-form-model.js'
+import { WorkflowArgsForm, type ArgsInputMode } from './WorkflowArgsForm.js'
+import { WorkflowRunDrawer } from './WorkflowRunDrawer.js'
 import {
   COPY,
   SPIN_CLASS,
@@ -49,16 +75,30 @@ import {
   libPhasesSummary,
   libPickConversationFirst,
   libRunStarted,
+  libRunStartedStandalone,
+  libRunsConvBadge,
+  libRunsNoMatch,
+  libRunsResumeFailedStandaloneLabel,
+  libRunsSubtitle,
+  libSchemaFieldsBadge,
   libSubtitle,
+  statusLabel,
+  workbenchResumeAllSkipped,
+  workbenchResumeInvalidResult,
+  workbenchResumeStarted,
 } from './copy.js'
-import { useWorkflowLibrary } from './hooks.js'
+import { executionLightStatus, resolveRunDisplayName, statusFromRun } from './execution-model.js'
+import { useWorkflowLibrary, useWorkflowRunsQuery, useWorkflowRunsSignal } from './hooks.js'
 import {
   buildWorkflowEditRequest,
   buildWorkflowRunTargetOptions,
   filterSavedWorkflows,
+  filterWorkflowRuns,
   firstLineOf,
+  parseResumeFailedResult,
   parseWorkflowArgsInput,
   parseWorkflowDetail,
+  parseWorkflowRunResult,
   type SavedWorkflowDetailView,
   type SavedWorkflowView,
 } from './parsers.js'
@@ -67,31 +107,116 @@ export interface WorkflowLibraryScreenProps extends ScreenProps {
   inlineDrawer?: boolean
 }
 
+type LibraryScreenTab = 'definitions' | 'runs'
+type DefinitionDrawerTab = 'run' | 'runs' | 'source'
+type RunTargetMode = 'standalone' | 'conversation'
+type RunsModeFilter = 'all' | 'standalone' | 'conversation'
+type RunsStatusFilter = 'all' | WorkflowRunStatus
+
+const PROFILE_DEFAULT_OPTION = '__default__'
+
+function runRowTrailingText(run: WorkflowRunSummary): string {
+  const parts: string[] = []
+  if (run.nodeId !== undefined && run.nodeId !== 'local') parts.push(run.nodeId)
+  if (run.status !== 'running') {
+    parts.push(formatDurationMs(Math.max(0, run.updatedAt - run.createdAt)))
+  }
+  parts.push(formatCompactTimestamp(run.createdAt))
+  return parts.join(' · ')
+}
+
+function WorkflowRunListRow(props: {
+  run: WorkflowRunSummary
+  selected: boolean
+  locale: HelmxLocale
+  onSelect: (run: WorkflowRunSummary) => void
+}): ReactNode {
+  const { run, selected, locale, onSelect } = props
+  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+  const execStatus = statusFromRun(run)
+  const title = resolveRunDisplayName(run)
+  const modeBadge =
+    run.conversationId !== undefined ? (
+      <Badge tone="neutral">{libRunsConvBadge(run.conversationId, locale)}</Badge>
+    ) : (
+      <Badge tone="neutral">{t(COPY.libRunsStandaloneBadge)}</Badge>
+    )
+  const descParts: string[] = [run.id]
+  if (run.savedName !== undefined && run.savedName !== title) descParts.push(run.savedName)
+  if (run.cwd !== undefined) descParts.push(run.cwd)
+  if (run.error !== undefined && run.error.trim() !== '') descParts.push(firstLineOf(run.error, 80))
+
+  return (
+    <ListRow
+      data-run-id={run.id}
+      selected={selected}
+      tone={run.status === 'failed' ? 'danger' : 'default'}
+      leading={
+        <StatusLight
+          status={executionLightStatus(execStatus)}
+          aria-label={statusLabel(execStatus, locale)}
+        />
+      }
+      title={title}
+      meta={modeBadge}
+      description={<span className="mono">{descParts.join(' · ')}</span>}
+      trailing={<span className="wf-lib-row-facts tabular-nums">{runRowTrailingText(run)}</span>}
+      onSelect={() => onSelect(run)}
+    />
+  )
+}
+
 function WorkflowLibraryDrawer(props: {
   item: SavedWorkflowView
   inline?: boolean
   onClose: () => void
   onDeleted: () => void
+  onRunStarted: (run: WorkflowRunSummary | undefined) => void
+  onOpenRun: (run: WorkflowRunSummary) => void
 }): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const { item, onClose, onDeleted } = props
+  const { item, onClose, onDeleted, onRunStarted, onOpenRun } = props
 
+  const [drawerTab, setDrawerTab] = useState<DefinitionDrawerTab>('run')
   const [detail, setDetail] = useState<SavedWorkflowDetailView | undefined>(undefined)
   const [detailError, setDetailError] = useState<string | undefined>(undefined)
   const [detailLoading, setDetailLoading] = useState(true)
-  const [argsDraft, setArgsDraft] = useState('')
-  const [argsError, setArgsError] = useState<string | undefined>(undefined)
+
+  const [runMode, setRunMode] = useState<RunTargetMode>('standalone')
+  const [targetNodeId, setTargetNodeId] = useState('local')
+  const [targetCwd, setTargetCwd] = useState('')
+  const [targetProfileId, setTargetProfileId] = useState('')
   const [conversationId, setConversationId] = useState('')
+
+  const activeSchema = detail?.inputSchema ?? item.inputSchema
+  const extractedSchema = useMemo(() => extractSchemaFormFields(activeSchema), [activeSchema])
+
+  const [argsMode, setArgsMode] = useState<ArgsInputMode>('form')
+  const [argsJsonDraft, setArgsJsonDraft] = useState('')
+  const [argsFormValues, setArgsFormValues] = useState<Record<string, string | boolean>>(() =>
+    buildInitialFormState(extractSchemaFormFields(item.inputSchema).fields).values,
+  )
+  const [argsTouched, setArgsTouched] = useState<Record<string, boolean>>(() =>
+    buildInitialFormState(extractSchemaFormFields(item.inputSchema).fields).touched,
+  )
+  const [argsFieldErrors, setArgsFieldErrors] = useState<Record<string, string>>({})
+  const [argsError, setArgsError] = useState<string | undefined>(undefined)
   const [confirmOpen, setConfirmOpen] = useState(false)
+
   const generation = useRef(0)
   const conversations = useConversations()
+  const nodes = useHostNodes()
+  const profiles = useHostProfiles()
+  const signal = useWorkflowRunsSignal()
 
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
   const localeRef = useRef(locale)
   localeRef.current = locale
+  const itemSchemaRef = useRef(item.inputSchema)
+  itemSchemaRef.current = item.inputSchema
 
   const runCtl = usePluginAction({
     notifyError: true,
@@ -122,45 +247,174 @@ function WorkflowLibraryDrawer(props: {
   }, [item.name])
 
   useEffect(() => {
+    const initialFields = extractSchemaFormFields(itemSchemaRef.current).fields
+    const init = buildInitialFormState(initialFields)
+    setDrawerTab('run')
     setDetail(undefined)
     setDetailError(undefined)
     setDetailLoading(true)
-    setArgsDraft('')
-    setArgsError(undefined)
+    setRunMode('standalone')
+    setTargetNodeId('local')
+    setTargetCwd('')
+    setTargetProfileId('')
     setConversationId('')
+    setArgsMode('form')
+    setArgsJsonDraft('')
+    setArgsFormValues(init.values)
+    setArgsTouched(init.touched)
+    setArgsFieldErrors({})
+    setArgsError(undefined)
     setConfirmOpen(false)
     clearDeleteErrorRef.current()
     void loadDetail()
   }, [item.name, loadDetail])
 
+  // If `get` returned richer inputSchema defaults while user hasn't typed, hydrate form defaults cleanly.
+  useEffect(() => {
+    if (detail?.inputSchema === undefined) return
+    const nextFields = extractSchemaFormFields(detail.inputSchema).fields
+    if (nextFields.length === 0) return
+    setArgsFormValues((prev) => {
+      const defaults = buildInitialFormState(nextFields).values
+      let changed = false
+      const merged = { ...prev }
+      for (const f of nextFields) {
+        if (!Object.hasOwn(merged, f.key) && Object.hasOwn(defaults, f.key)) {
+          merged[f.key] = defaults[f.key]!
+          changed = true
+        }
+      }
+      return changed ? merged : prev
+    })
+  }, [detail?.inputSchema])
+
+  const defRunsQuery = useWorkflowRunsQuery({
+    savedName: item.name,
+    limit: 50,
+    enabled: drawerTab === 'runs',
+    refreshKey: signal?.rev ?? 0,
+  })
+
   const conversationOptions = useMemo(() => buildWorkflowRunTargetOptions(conversations), [conversations])
+  const nodeOptions = useMemo(() => {
+    const opts = [{ value: 'local', label: t(COPY.libNodeLocalDefault) }]
+    for (const node of nodes ?? []) {
+      if (node.id === 'local') continue
+      const suffix = node.hostname ? ` (${node.hostname})` : ''
+      const offline = node.online ? '' : locale === 'zh-CN' ? ' [离线]' : ' [offline]'
+      opts.push({ value: node.id, label: `${node.id}${suffix}${offline}` })
+    }
+    return opts
+  }, [nodes, locale])
+
+  const profileOptions = useMemo(
+    () => [
+      { value: PROFILE_DEFAULT_OPTION, label: t(COPY.libProfileDefaultOption) },
+      ...(profiles ?? []).map((p) => ({
+        value: p.id,
+        label: p.name && p.name !== p.id ? `${p.name} (${p.id})` : p.id,
+      })),
+    ],
+    [profiles, locale],
+  )
+
   const editRequestText = useMemo(
     () => buildWorkflowEditRequest(item.name, { description: detail?.description }, locale),
     [item.name, detail?.description, locale],
   )
 
+  const handleArgsModeChange = (next: ArgsInputMode): void => {
+    setArgsError(undefined)
+    setArgsFieldErrors({})
+    if (next === 'json' && argsMode === 'form') {
+      setArgsJsonDraft(serializeFormValuesToJson(extractedSchema.fields, argsFormValues, argsTouched))
+      setArgsMode('json')
+      return
+    }
+    if (next === 'form' && argsMode === 'json') {
+      const hydrated = hydrateFormValuesFromJson(extractedSchema.fields, argsJsonDraft)
+      if (hydrated.ok) {
+        setArgsFormValues(hydrated.values)
+        setArgsTouched(hydrated.touched)
+      }
+      setArgsMode('form')
+      return
+    }
+    setArgsMode(next)
+  }
+
+  const handleFieldChange = (key: string, value: string | boolean): void => {
+    setArgsFormValues((prev) => ({ ...prev, [key]: value }))
+    setArgsTouched((prev) => ({ ...prev, [key]: true }))
+    setArgsFieldErrors((prev) => {
+      if (!Object.hasOwn(prev, key)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+    setArgsError(undefined)
+  }
+
   const handleRun = (): void => {
-    if (conversationId === '') {
+    if (runMode === 'conversation' && conversationId === '') {
       setArgsError(libPickConversationFirst(locale))
       return
     }
-    const parsed = parseWorkflowArgsInput(argsDraft, locale)
-    if (!parsed.ok) {
-      setArgsError(parsed.error)
-      return
+
+    let resolvedArgs: unknown
+    if (extractedSchema.supported && argsMode === 'form') {
+      const compiled = compileFormValuesToArgs(
+        extractedSchema.fields,
+        argsFormValues,
+        argsTouched,
+        locale,
+      )
+      if (!compiled.ok) {
+        setArgsFieldErrors(compiled.fieldErrors)
+        setArgsError(compiled.summary)
+        return
+      }
+      if (Object.keys(compiled.args).length > 0) {
+        resolvedArgs = compiled.args
+      }
+    } else {
+      const parsed = parseWorkflowArgsInput(argsJsonDraft, locale)
+      if (!parsed.ok) {
+        setArgsError(parsed.error)
+        return
+      }
+      resolvedArgs = parsed.args
     }
+
     setArgsError(undefined)
-    void runCtl.run(
-      'run',
-      {
-        name: item.name,
-        conversationId: Number(conversationId),
-        ...(parsed.args !== undefined ? { args: parsed.args } : {}),
+    setArgsFieldErrors({})
+
+    const trimmedCwd = targetCwd.trim()
+    const payload: Record<string, unknown> = {
+      name: item.name,
+      ...(resolvedArgs !== undefined ? { args: resolvedArgs } : {}),
+    }
+    if (runMode === 'conversation') {
+      payload['conversationId'] = Number(conversationId)
+    } else {
+      if (targetNodeId !== '' && targetNodeId !== 'local') payload['nodeId'] = targetNodeId
+      if (trimmedCwd !== '') payload['cwd'] = trimmedCwd
+      if (targetProfileId !== '' && targetProfileId !== PROFILE_DEFAULT_OPTION) {
+        payload['profileId'] = targetProfileId
+      }
+    }
+
+    void runCtl.run('run', payload, {
+      onSuccess: (raw) => {
+        const started = parseWorkflowRunResult(raw)
+        if (runMode === 'conversation') {
+          ctx.notify(libRunStarted(item.name, conversationId, locale))
+        } else {
+          ctx.notify(libRunStartedStandalone(item.name, started?.id, locale))
+        }
+        onRunStarted(started)
       },
-      {
-        onSuccess: () => ctx.notify(libRunStarted(item.name, conversationId, locale)),
-      },
-    )
+    })
   }
 
   const handleDelete = (): void => {
@@ -190,161 +444,393 @@ function WorkflowLibraryDrawer(props: {
   ]
 
   return (
-    <>
-      <DetailDrawer
-        open
-        inline={props.inline}
-        onClose={onClose}
-        className="wf-lib-drawer"
-        title={item.name}
-        titleExtra={
-          <>
-            <Badge tone="neutral" className="tabular-nums">{formatBytes(item.size)}</Badge>
-            <Badge tone="neutral" className="tabular-nums">{formatTime(item.updatedAt)}</Badge>
-            {item.metadataError ? <Badge tone="warn">{t(COPY.libMetadataBadge)}</Badge> : null}
-          </>
-        }
-        meta={item.path ?? item.name}
-        closeLabel={t(COPY.close)}
-        footer={
-          <>
-            <Button
-              variant="danger"
-              size="sm"
-              icon="trash-2"
-              pending={deleteCtl.pending}
-              onClick={() => setConfirmOpen(true)}
-            >
-              {t(COPY.delete)}
-            </Button>
-            <div className="flex-1" />
-            <Button variant="ghost" size="sm" onClick={onClose}>
-              {t(COPY.close)}
-            </Button>
-          </>
+    <DetailDrawer
+      open
+      inline={props.inline}
+      onClose={onClose}
+      className="wf-lib-drawer"
+      title={item.name}
+      titleExtra={
+        <>
+          <Badge tone="neutral" className="tabular-nums">{formatBytes(item.size)}</Badge>
+          <Badge tone="neutral" className="tabular-nums">{formatTime(item.updatedAt)}</Badge>
+          {extractedSchema.fields.length > 0 ? (
+            <Badge tone="neutral">{libSchemaFieldsBadge(extractedSchema.fields.length, locale)}</Badge>
+          ) : null}
+          {item.metadataError ? <Badge tone="warn">{t(COPY.libMetadataBadge)}</Badge> : null}
+        </>
+      }
+      meta={item.path ?? item.name}
+      closeLabel={t(COPY.close)}
+      aux={
+        <ConfirmDialog
+          open={confirmOpen}
+          onOpenChange={setConfirmOpen}
+          inline={props.inline}
+          danger
+          pending={deleteCtl.pending}
+          title={t(COPY.libDeleteTitle)}
+          description={libDeleteConfirmDesc(item.name, locale)}
+          confirmText={deleteCtl.pending ? t(COPY.deleting) : t(COPY.libDeleteConfirmBtn)}
+          cancelText={t(COPY.cancel)}
+          onConfirm={handleDelete}
+        />
+      }
+      footer={
+        <>
+          <Button
+            variant="danger"
+            size="sm"
+            icon="trash-2"
+            pending={deleteCtl.pending}
+            onClick={() => setConfirmOpen(true)}
+          >
+            {t(COPY.delete)}
+          </Button>
+          <div className="flex-1" />
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            {t(COPY.close)}
+          </Button>
+        </>
+      }
+    >
+      {item.metadataError ? <Callout tone="warn">{libMetadataErrorText(item.metadataError, locale)}</Callout> : null}
+      {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
+
+      <Tabs
+        variant="underline"
+        size="sm"
+        value={drawerTab}
+        onValueChange={(next) =>
+          setDrawerTab(next === 'runs' ? 'runs' : next === 'source' ? 'source' : 'run')
         }
       >
-        {item.metadataError ? <Callout tone="warn">{libMetadataErrorText(item.metadataError, locale)}</Callout> : null}
+        <TabsList>
+          <TabsTrigger value="run">{t(COPY.libDrawerTabRun)}</TabsTrigger>
+          <TabsTrigger value="runs">
+            <span>{t(COPY.libDrawerTabRuns)}</span>
+            {defRunsQuery.runs !== undefined ? <TabCount>{defRunsQuery.runs.length}</TabCount> : null}
+          </TabsTrigger>
+          <TabsTrigger value="source">{t(COPY.libDrawerTabSource)}</TabsTrigger>
+        </TabsList>
 
-        <KvGrid items={kvItems} />
-
-        <div className="wf-drawer-section">
-          <div className="wf-section-head">
-            <span className="trace-section-label">{t(COPY.libSourceSection)}</span>
-            <Button
-              variant="ghost"
-              size="xs"
-              icon={<HelmxIcon name="rotate-cw" size={11} className={detailLoading ? SPIN_CLASS : undefined} />}
-              disabled={detailLoading}
-              onClick={() => void loadDetail()}
-            >
-              {t(COPY.refresh)}
-            </Button>
-          </div>
-          {detailLoading && detail === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
-          {detailError ? (
-            <Callout tone="err">
-              <div>{detailError}</div>
-              <Button size="xs" onClick={() => void loadDetail()}>
-                {t(COPY.retry)}
-              </Button>
-            </Callout>
+        <TabsContent value="run" className="wf-lib-tab-panel">
+          {(detail?.description ?? item.description) ? (
+            <div className="wf-muted-note">{detail?.description ?? item.description}</div>
           ) : null}
-          {detail !== undefined ? (
-            <>
-              <pre className="code-block-pre wf-lib-source selectable">
-                <code>{detail.script}</code>
-              </pre>
-              <CopyButton text={detail.script} label={t(COPY.libCopySource)} />
-            </>
-          ) : null}
-        </div>
 
-        <div className="wf-drawer-section">
-          <div className="trace-section-label">{t(COPY.libRunSection)}</div>
-          <div className="wf-lib-run-row">
-            <div className="wf-lib-run-select">
-              <Select
-                value={conversationId}
-                options={conversationOptions}
-                onChange={(e) => setConversationId(e.target.value)}
-                placeholder={t(COPY.libRunSelectPlaceholder)}
-                aria-label={t(COPY.libRunSelectAria)}
+          <div className="wf-drawer-section">
+            <div className="wf-section-head">
+              <span className="trace-section-label">{t(COPY.libModeLabel)}</span>
+              <SegmentedControl
+                size="sm"
+                aria-label={t(COPY.libModeLabel)}
+                value={runMode}
+                onValueChange={(next) => {
+                  setRunMode(next === 'conversation' ? 'conversation' : 'standalone')
+                  setArgsError(undefined)
+                }}
+                items={[
+                  { value: 'standalone', label: t(COPY.libModeStandalone) },
+                  { value: 'conversation', label: t(COPY.libModeConversation) },
+                ]}
               />
             </div>
-            <Input
-              type="text"
-              className="wf-lib-args"
-              invalid={argsError !== undefined}
-              placeholder={t(COPY.libArgsPlaceholder)}
-              value={argsDraft}
-              onChange={(e) => {
-                setArgsDraft(e.target.value)
+
+            {runMode === 'standalone' ? (
+              <div className="wf-target-fields">
+                <div className="wf-target-grid">
+                  <Field label={t(COPY.libTargetNodeLabel)}>
+                    <Select
+                      size="sm"
+                      inline={props.inline}
+                      value={targetNodeId}
+                      options={nodeOptions}
+                      placeholder={nodes === undefined ? t(COPY.libNodeLoadingPlaceholder) : undefined}
+                      onChange={(e) => setTargetNodeId(e.target.value)}
+                    />
+                  </Field>
+                  <Field label={t(COPY.libTargetProfileLabel)}>
+                    <Select
+                      size="sm"
+                      inline={props.inline}
+                      value={targetProfileId}
+                      options={profileOptions}
+                      placeholder={t(COPY.libProfileDefaultOption)}
+                      onChange={(e) => setTargetProfileId(e.target.value)}
+                    />
+                  </Field>
+                </div>
+                <Field label={t(COPY.libTargetCwdLabel)}>
+                  <Input
+                    type="text"
+                    mono
+                    placeholder={t(COPY.libTargetCwdPlaceholder)}
+                    value={targetCwd}
+                    onChange={(e) => setTargetCwd(e.target.value)}
+                  />
+                </Field>
+              </div>
+            ) : (
+              <Field label={t(COPY.libRunSelectAria)}>
+                <Select
+                  size="sm"
+                  inline={props.inline}
+                  value={conversationId}
+                  options={conversationOptions}
+                  onChange={(e) => {
+                    setConversationId(e.target.value)
+                    setArgsError(undefined)
+                  }}
+                  placeholder={t(COPY.libRunSelectPlaceholder)}
+                  aria-label={t(COPY.libRunSelectAria)}
+                />
+                {conversationOptions.length === 0 ? (
+                  <div className="wf-muted-note">{t(COPY.libNoConversations)}</div>
+                ) : null}
+              </Field>
+            )}
+          </div>
+
+          <div className="wf-drawer-section">
+            <WorkflowArgsForm
+              fields={extractedSchema.fields}
+              mode={argsMode}
+              onModeChange={handleArgsModeChange}
+              jsonDraft={argsJsonDraft}
+              onJsonDraftChange={(val) => {
+                setArgsJsonDraft(val)
                 setArgsError(undefined)
               }}
+              formValues={argsFormValues}
+              onFieldChange={handleFieldChange}
+              fieldErrors={argsFieldErrors}
+              error={argsError}
+              inline={props.inline}
             />
+          </div>
+
+          <div className="wf-lib-run-actions">
             <Button
               variant="primary"
               size="md"
               icon="play"
               pending={runCtl.pending}
-              disabled={conversationOptions.length === 0}
-              title={conversationOptions.length === 0 ? t(COPY.libNoConversations) : undefined}
+              disabled={runMode === 'conversation' && conversationOptions.length === 0}
+              title={
+                runMode === 'conversation' && conversationOptions.length === 0
+                  ? t(COPY.libNoConversations)
+                  : undefined
+              }
               onClick={handleRun}
             >
               {t(COPY.run)}
             </Button>
           </div>
-          {argsError ? <Callout tone="err">{argsError}</Callout> : null}
-        </div>
+        </TabsContent>
 
-        <div className="wf-drawer-section">
-          <div className="trace-section-label">{t(COPY.libEditSection)}</div>
-          <div className="wf-muted-note">{t(COPY.libEditHint)}</div>
-          <pre className="code-block-pre wf-pre selectable">
-            <code>{editRequestText}</code>
-          </pre>
-          <CopyButton text={editRequestText} label={t(COPY.libCopyEdit)} />
-        </div>
+        <TabsContent value="runs" className="wf-lib-tab-panel">
+          {defRunsQuery.loading && defRunsQuery.runs === undefined ? (
+            <LoadingState label={t(COPY.loading)} />
+          ) : null}
+          {defRunsQuery.error ? (
+            <Callout tone="err">
+              <div>{defRunsQuery.error}</div>
+              <Button size="xs" onClick={() => void defRunsQuery.reload()}>
+                {t(COPY.retry)}
+              </Button>
+            </Callout>
+          ) : null}
+          {defRunsQuery.runs !== undefined && defRunsQuery.runs.length === 0 && !defRunsQuery.error ? (
+            <EmptyState compact title={t(COPY.libRunsNoDefRuns)} />
+          ) : null}
+          {defRunsQuery.runs !== undefined && defRunsQuery.runs.length > 0 ? (
+            <List label={t(COPY.libDrawerTabRuns)}>
+              {defRunsQuery.runs.map((run) => (
+                <WorkflowRunListRow
+                  key={run.id}
+                  run={run}
+                  selected={false}
+                  locale={locale}
+                  onSelect={onOpenRun}
+                />
+              ))}
+            </List>
+          ) : null}
+        </TabsContent>
 
-        {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
-      </DetailDrawer>
+        <TabsContent value="source" className="wf-lib-tab-panel">
+          <KvGrid items={kvItems} />
 
-      <ConfirmDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        inline={props.inline}
-        danger
-        pending={deleteCtl.pending}
-        title={t(COPY.libDeleteTitle)}
-        description={libDeleteConfirmDesc(item.name, locale)}
-        confirmText={deleteCtl.pending ? t(COPY.deleting) : t(COPY.libDeleteConfirmBtn)}
-        cancelText={t(COPY.cancel)}
-        onConfirm={handleDelete}
-      />
-    </>
+          <div className="wf-drawer-section">
+            <div className="wf-section-head">
+              <span className="trace-section-label">{t(COPY.libSourceSection)}</span>
+              <Button
+                variant="ghost"
+                size="xs"
+                icon={<HelmxIcon name="rotate-cw" size={11} className={detailLoading ? SPIN_CLASS : undefined} />}
+                disabled={detailLoading}
+                onClick={() => void loadDetail()}
+              >
+                {t(COPY.refresh)}
+              </Button>
+            </div>
+            {detailLoading && detail === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
+            {detailError ? (
+              <Callout tone="err">
+                <div>{detailError}</div>
+                <Button size="xs" onClick={() => void loadDetail()}>
+                  {t(COPY.retry)}
+                </Button>
+              </Callout>
+            ) : null}
+            {detail !== undefined ? (
+              <>
+                <pre className="code-block-pre wf-lib-source selectable">
+                  <code>{detail.script}</code>
+                </pre>
+                <CopyButton text={detail.script} label={t(COPY.libCopySource)} />
+              </>
+            ) : null}
+          </div>
+
+          <div className="wf-drawer-section">
+            <div className="trace-section-label">{t(COPY.libEditSection)}</div>
+            <div className="wf-muted-note">{t(COPY.libEditHint)}</div>
+            <pre className="code-block-pre wf-pre selectable">
+              <code>{editRequestText}</code>
+            </pre>
+            <CopyButton text={editRequestText} label={t(COPY.libCopyEdit)} />
+          </div>
+        </TabsContent>
+      </Tabs>
+    </DetailDrawer>
   )
 }
 
 export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactNode {
-  const { items, error, loading, reload } = useWorkflowLibrary()
+  const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
 
+  const { items, error, loading, reload } = useWorkflowLibrary()
+  const signal = useWorkflowRunsSignal()
+
+  const activeTab: LibraryScreenTab = props.params['tab'] === 'runs' ? 'runs' : 'definitions'
   const queryParam = props.params['q'] ?? ''
   const [queryDraft, setQueryDraft] = useState(queryParam)
   useEffect(() => {
     setQueryDraft(queryParam)
   }, [queryParam])
 
+  const [runsModeFilter, setRunsModeFilter] = useState<RunsModeFilter>('all')
+  const [runsStatusFilter, setRunsStatusFilter] = useState<RunsStatusFilter>('all')
+  const [cachedRunsById, setCachedRunsById] = useState<Record<string, WorkflowRunSummary>>({})
+
   const drawer = useScreenDrawer({
     param: 'wf',
     hasItem: (name) => items === undefined || items.some((i) => i.name === name),
     scope: props,
   })
-  const selectedName = drawer.itemId
+  const runDrawer = useScreenDrawer({
+    param: 'run',
+    hasItem: () => true,
+    scope: props,
+  })
+
+  const selectedRunId = runDrawer.itemId
+  const selectedName = selectedRunId === undefined ? drawer.itemId : undefined
   const selectedItem = selectedName !== undefined ? items?.find((i) => i.name === selectedName) : undefined
-  const filtered = useMemo(() => (items === undefined ? undefined : filterSavedWorkflows(items, queryDraft)), [items, queryDraft])
+
+  const runsQuery = useWorkflowRunsQuery({
+    ...(runsModeFilter === 'standalone'
+      ? { standalone: true }
+      : runsModeFilter === 'conversation'
+        ? { standalone: false }
+        : {}),
+    ...(runsStatusFilter !== 'all' ? { status: runsStatusFilter } : {}),
+    limit: 100,
+    enabled: activeTab === 'runs',
+    refreshKey: signal?.rev ?? 0,
+  })
+
+  const batchResumeCtl = usePluginAction({
+    notifyError: true,
+    formatError: (err) => actionFailedNotice(t(COPY.resume), err instanceof Error ? err.message : String(err), locale),
+  })
+
+  const filteredDefinitions = useMemo(
+    () => (items === undefined ? undefined : filterSavedWorkflows(items, queryDraft)),
+    [items, queryDraft],
+  )
+  const filteredRuns = useMemo(
+    () => (runsQuery.runs === undefined ? undefined : filterWorkflowRuns(runsQuery.runs, queryDraft)),
+    [runsQuery.runs, queryDraft],
+  )
+
+  const resumableStandaloneCount = useMemo(
+    () =>
+      (runsQuery.runs ?? []).filter(
+        (r) =>
+          r.conversationId === undefined &&
+          r.status === 'failed' &&
+          r.resumable === true &&
+          r.resumedByRunId === undefined,
+      ).length,
+    [runsQuery.runs],
+  )
+
+  const handleOpenRun = (run: WorkflowRunSummary): void => {
+    setCachedRunsById((prev) => ({ ...prev, [run.id]: run }))
+    runDrawer.openItem(run.id, selectedName !== undefined ? { wf: undefined } : undefined)
+  }
+
+  const handleResumeFailedStandalone = (): void => {
+    void batchResumeCtl.run(
+      'resume_failed',
+      { standalone: true },
+      {
+        onSuccess: (raw) => {
+          const parsed = parseResumeFailedResult(raw)
+          if (parsed === undefined) {
+            ctx.notify(workbenchResumeInvalidResult(locale), 'error')
+            return
+          }
+          if (parsed.resumedCount > 0) {
+            ctx.notify(workbenchResumeStarted(parsed.resumedCount, parsed.skippedCount, locale))
+          } else {
+            ctx.notify(workbenchResumeAllSkipped(parsed.skippedCount, locale), 'warning')
+          }
+          void runsQuery.reload()
+        },
+      },
+    )
+  }
+
+  const statusOptions = useMemo(
+    () => [
+      { value: 'all', label: t(COPY.libRunsStatusAll) },
+      { value: 'running', label: statusLabel('working', locale) },
+      { value: 'completed', label: statusLabel('done', locale) },
+      { value: 'failed', label: statusLabel('error', locale) },
+      { value: 'aborted', label: statusLabel('aborted', locale) },
+    ],
+    [locale],
+  )
+
+  const isRefreshing = activeTab === 'runs' ? runsQuery.loading || runsQuery.refreshing : loading
+  const activeRunInitial =
+    selectedRunId !== undefined
+      ? (runsQuery.runs?.find((r) => r.id === selectedRunId) ?? cachedRunsById[selectedRunId])
+      : undefined
+  const activeCountText =
+    activeTab === 'runs'
+      ? libRunsSubtitle(
+          runsQuery.runs?.length ?? 0,
+          signal?.runningCount ?? (runsQuery.runs ?? []).filter((r) => r.status === 'running').length,
+          locale,
+        )
+      : libSubtitle(items?.length ?? 0, locale)
 
   return (
     <Screen
@@ -355,16 +841,16 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         <Button
           variant="secondary"
           size="sm"
-          icon={<HelmxIcon name="rotate-cw" size={12} className={loading ? SPIN_CLASS : undefined} />}
-          disabled={loading}
-          onClick={() => void reload()}
+          icon={<HelmxIcon name="rotate-cw" size={12} className={isRefreshing ? SPIN_CLASS : undefined} />}
+          disabled={isRefreshing}
+          onClick={() => void (activeTab === 'runs' ? runsQuery.reload() : reload())}
         >
           <span className="pane-action-label">{t(COPY.refresh)}</span>
         </Button>
       }
       toolbar={
         <ScreenToolbar
-          label={t(COPY.libSearchAria)}
+          label={t(COPY.libTitle)}
           actions={
             <SearchBox
               variant="toolbar"
@@ -374,81 +860,202 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                 setQueryDraft(value)
                 props.setParams({ q: value === '' ? undefined : value })
               }}
-              placeholder={t(COPY.libSearchPlaceholder)}
+              placeholder={
+                activeTab === 'runs'
+                  ? t(COPY.libRunsSearchPlaceholder)
+                  : t(COPY.libSearchPlaceholder)
+              }
               ariaLabel={t(COPY.libSearchAria)}
             />
           }
         >
-          <span className="text-muted tabular-nums wf-lib-count">
-            {libSubtitle(items?.length ?? 0, locale)}
-          </span>
+          <SegmentedControl
+            size="sm"
+            aria-label={t(COPY.libTitle)}
+            value={activeTab}
+            onValueChange={(next) =>
+              props.setParams({ tab: next === 'runs' ? 'runs' : undefined })
+            }
+            items={[
+              {
+                value: 'definitions',
+                label: t(COPY.libTabDefinitions),
+                ...(items !== undefined ? { badge: <TabCount>{items.length}</TabCount> } : {}),
+              },
+              {
+                value: 'runs',
+                label: t(COPY.libTabRuns),
+                ...((signal?.runningCount ?? 0) > 0
+                  ? { badge: <TabCount>{signal!.runningCount}</TabCount> }
+                  : runsQuery.runs !== undefined
+                    ? { badge: <TabCount>{runsQuery.runs.length}</TabCount> }
+                    : {}),
+              },
+            ]}
+          />
+          <span className="text-muted tabular-nums wf-lib-count">{activeCountText}</span>
         </ScreenToolbar>
       }
     >
-      {loading && items === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
-      {error ? (
-        <Callout tone="err">
-          <div>{error}</div>
-          <Button variant="secondary" size="xs" onClick={() => void reload()}>
-            {t(COPY.retry)}
-          </Button>
-        </Callout>
-      ) : null}
-      {items !== undefined && items.length === 0 && !error ? (
-        <EmptyState
-          icon={<HelmxIcon name="workflow" size={20} />}
-          title={t(COPY.libEmptyTitle)}
-          hint={t(COPY.libEmptyHint)}
-        />
-      ) : null}
-      {filtered !== undefined && filtered.length === 0 && queryDraft.trim() !== '' ? (
-        <EmptyState compact title={libNoMatch(queryDraft.trim(), locale)} />
-      ) : null}
+      {activeTab === 'definitions' ? (
+        <>
+          {loading && items === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
+          {error ? (
+            <Callout tone="err">
+              <div>{error}</div>
+              <Button variant="secondary" size="xs" onClick={() => void reload()}>
+                {t(COPY.retry)}
+              </Button>
+            </Callout>
+          ) : null}
+          {items !== undefined && items.length === 0 && !error ? (
+            <EmptyState
+              icon={<HelmxIcon name="workflow" size={20} />}
+              title={t(COPY.libEmptyTitle)}
+              hint={t(COPY.libEmptyHint)}
+            />
+          ) : null}
+          {filteredDefinitions !== undefined && filteredDefinitions.length === 0 && queryDraft.trim() !== '' ? (
+            <EmptyState compact title={libNoMatch(queryDraft.trim(), locale)} />
+          ) : null}
 
-      {filtered !== undefined && filtered.length > 0 ? (
-        <List label={t(COPY.libTitle)}>
-          {filtered.map((item) => (
-            <ListRow
-              key={item.name}
-              data-workflow-name={item.name}
-              selected={selectedName === item.name}
-              tone={item.metadataError ? 'warn' : 'default'}
-              leading={<HelmxIcon name="workflow" size={14} className="text-muted" />}
-              title={
-                <span className="mono" title={item.path ?? item.name}>
-                  {item.name}
-                </span>
-              }
-              meta={
-                item.metadataError ? (
-                  <Badge tone="warn">{t(COPY.libMetadataBadge)}</Badge>
-                ) : item.phases ? (
-                  <Badge tone="neutral" title={item.phases.map((p) => p.title).join(' → ')}>
-                    {libPhasesSummary(item.phases.length, item.phases.map((p) => p.title).join(' / '), locale)}
-                  </Badge>
-                ) : undefined
-              }
-              description={
-                item.metadataError ? (
-                  <span className="wf-lib-row-warn">
-                    {libMetadataErrorText(firstLineOf(item.metadataError, 120), locale)}
-                  </span>
-                ) : item.description ? (
-                  firstLineOf(item.description, 140)
-                ) : (
-                  t(COPY.libNoDescription)
+          {filteredDefinitions !== undefined && filteredDefinitions.length > 0 ? (
+            <List label={t(COPY.libTitle)}>
+              {filteredDefinitions.map((item) => {
+                const paramCount = extractSchemaFormFields(item.inputSchema).fields.length
+                return (
+                  <ListRow
+                    key={item.name}
+                    data-workflow-name={item.name}
+                    selected={selectedName === item.name}
+                    tone={item.metadataError ? 'warn' : 'default'}
+                    leading={<HelmxIcon name="workflow" size={14} className="text-muted" />}
+                    title={
+                      <span className="mono" title={item.path ?? item.name}>
+                        {item.name}
+                      </span>
+                    }
+                    meta={
+                      item.metadataError ? (
+                        <Badge tone="warn">{t(COPY.libMetadataBadge)}</Badge>
+                      ) : (
+                        <>
+                          {item.phases ? (
+                            <Badge tone="neutral" title={item.phases.map((p) => p.title).join(' → ')}>
+                              {libPhasesSummary(item.phases.length, item.phases.map((p) => p.title).join(' / '), locale)}
+                            </Badge>
+                          ) : null}
+                          {paramCount > 0 ? (
+                            <Badge tone="neutral">{libSchemaFieldsBadge(paramCount, locale)}</Badge>
+                          ) : null}
+                        </>
+                      )
+                    }
+                    description={
+                      item.metadataError ? (
+                        <span className="wf-lib-row-warn">
+                          {libMetadataErrorText(firstLineOf(item.metadataError, 120), locale)}
+                        </span>
+                      ) : item.description ? (
+                        firstLineOf(item.description, 140)
+                      ) : (
+                        t(COPY.libNoDescription)
+                      )
+                    }
+                    trailing={
+                      <span className="wf-lib-row-facts tabular-nums">
+                        {formatTime(item.updatedAt)} · {formatBytes(item.size)}
+                      </span>
+                    }
+                    onSelect={() =>
+                      drawer.openItem(
+                        item.name,
+                        selectedRunId !== undefined ? { run: undefined } : undefined,
+                      )
+                    }
+                  />
+                )
+              })}
+            </List>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <div className="wf-runs-filter-bar">
+            <SegmentedControl
+              size="sm"
+              aria-label={t(COPY.runDrawerMode)}
+              value={runsModeFilter}
+              onValueChange={(next) =>
+                setRunsModeFilter(
+                  next === 'standalone' ? 'standalone' : next === 'conversation' ? 'conversation' : 'all',
                 )
               }
-              trailing={
-                <span className="wf-lib-row-facts tabular-nums">
-                  {formatTime(item.updatedAt)} · {formatBytes(item.size)}
-                </span>
-              }
-              onSelect={() => drawer.openItem(item.name)}
+              items={[
+                { value: 'all', label: t(COPY.libRunsAllModes) },
+                { value: 'standalone', label: t(COPY.libModeStandalone) },
+                { value: 'conversation', label: t(COPY.libModeConversation) },
+              ]}
             />
-          ))}
-        </List>
-      ) : null}
+            <div className="wf-runs-status-select">
+              <Select
+                size="sm"
+                inline={props.inlineDrawer}
+                value={runsStatusFilter}
+                options={statusOptions}
+                aria-label={t(COPY.libRunsStatusAria)}
+                onChange={(e) => setRunsStatusFilter(e.target.value as RunsStatusFilter)}
+              />
+            </div>
+            <div className="flex-1" />
+            {resumableStandaloneCount > 0 ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="rotate-cw"
+                pending={batchResumeCtl.pending}
+                onClick={handleResumeFailedStandalone}
+              >
+                {libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)}
+              </Button>
+            ) : null}
+          </div>
+
+          {runsQuery.loading && runsQuery.runs === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
+          {runsQuery.error ? (
+            <Callout tone="err">
+              <div>{runsQuery.error}</div>
+              <Button variant="secondary" size="xs" onClick={() => void runsQuery.reload()}>
+                {t(COPY.retry)}
+              </Button>
+            </Callout>
+          ) : null}
+          {runsQuery.runs !== undefined && runsQuery.runs.length === 0 && !runsQuery.error ? (
+            <EmptyState
+              icon={<HelmxIcon name="workflow" size={20} />}
+              title={t(COPY.libRunsEmptyTitle)}
+              hint={t(COPY.libRunsEmptyHint)}
+            />
+          ) : null}
+          {filteredRuns !== undefined && filteredRuns.length === 0 && queryDraft.trim() !== '' ? (
+            <EmptyState compact title={libRunsNoMatch(queryDraft.trim(), locale)} />
+          ) : null}
+
+          {filteredRuns !== undefined && filteredRuns.length > 0 ? (
+            <List label={t(COPY.libTabRuns)}>
+              {filteredRuns.map((run) => (
+                <WorkflowRunListRow
+                  key={run.id}
+                  run={run}
+                  selected={selectedRunId === run.id}
+                  locale={locale}
+                  onSelect={handleOpenRun}
+                />
+              ))}
+            </List>
+          ) : null}
+        </>
+      )}
 
       {selectedItem !== undefined ? (
         <WorkflowLibraryDrawer
@@ -458,6 +1065,28 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
           onDeleted={() => {
             void reload()
             drawer.close()
+          }}
+          onRunStarted={(started) => {
+            if (started !== undefined) {
+              handleOpenRun(started)
+            }
+          }}
+          onOpenRun={handleOpenRun}
+        />
+      ) : null}
+
+      {selectedRunId !== undefined ? (
+        <WorkflowRunDrawer
+          runId={selectedRunId}
+          initialRun={activeRunInitial}
+          inline={props.inlineDrawer}
+          onClose={() => runDrawer.close()}
+          onSelectRun={(nextRunId) => runDrawer.openItem(nextRunId, { wf: undefined })}
+          onOpenWorkflow={(name) => {
+            drawer.openItem(name, { run: undefined, tab: undefined })
+          }}
+          onMutated={() => {
+            if (activeTab === 'runs') void runsQuery.reload()
           }}
         />
       ) : null}

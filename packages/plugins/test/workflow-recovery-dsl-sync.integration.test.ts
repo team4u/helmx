@@ -226,7 +226,7 @@ await kernel.plugins.register(createWorkflowPlugin())
 await kernel.start()
 const script = 'export const meta = { name: "t2-kill", description: "sigkill" }\\nconst a = await agent("s1")\\nconst b = await agent("s2:" + a)\\nreturn a + "|" + b'
 const { run } = await kernel.plugins.invokeAction('builtin:workflow', 'run', { conversationId: 1, script })
-const jPath = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'artifacts', '1', 'workflow-' + run.id + '.jsonl')
+const jPath = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', run.id + '.jsonl')
 for (let i = 0; i < 1500; i++) {
   await delay(2)
   if (callIdx >= 1) {
@@ -249,7 +249,7 @@ process.kill(process.pid, 'SIGKILL')
   assert.ok(runId, `未拿到 runId: ${out}`)
 
   // 模拟进程强杀导致尾行额外残留半截 agent_started 行：应计 ioError 而不触发 actionUncertain
-  const journalPath = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'artifacts', '1', `workflow-${runId}.jsonl`)
+  const journalPath = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${runId}.jsonl`)
   appendFileSync(journalPath, '{"type":"agent_started","scopePath":"root","trunc', 'utf8')
   const checkTruncated = readJournal(journalPath)
   assert.equal(checkTruncated.actionUncertain, false, '截断的 agent_started 尾行不得误判为 actionUncertain')
@@ -286,15 +286,15 @@ process.kill(process.pid, 'SIGKILL')
   const uncertainDir = useTempDir(t, 'helmx-t2-uncertain-')
   const abortedChildren: number[] = []
   const memKv: WorkflowKvStore<RunHeader> = createMemoryKvStore<RunHeader>()
-  const uJournalPath = join(uncertainDir, 'artifacts', '1', 'workflow-wf_uncertain01.jsonl')
-  mkdirSync(join(uncertainDir, 'artifacts', '1'), { recursive: true })
+  const uJournalPath = join(uncertainDir, 'runs', 'wf_uncertain01.jsonl')
+  mkdirSync(join(uncertainDir, 'runs'), { recursive: true })
   writeFileSync(
     uJournalPath,
     `${JSON.stringify({ type: 'action_started', scopePath: 'root', scopeCallIndex: 0, index: 0, key: 'k1', v: 1, seq: 0 })}\n`,
     'utf8',
   )
   writeFileSync(
-    join(uncertainDir, 'artifacts', '1', 'wf-wf_uncertain01.detail.json'),
+    join(uncertainDir, 'runs', 'wf_uncertain01.detail.json'),
     JSON.stringify({
       id: 'wf_uncertain01',
       script: 'export const meta = { name: "u", description: "u" }\nreturn 1',

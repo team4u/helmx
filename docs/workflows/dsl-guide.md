@@ -5,7 +5,7 @@
 > - **一句话定位**：Helmx 的工作流引擎在独立的 `worker_threads` + `node:vm` 沙盒中执行确定性 JavaScript 脚本，并将每一次 `agent()`、`goal()` 与 `action()` 调用记入可重放账本。
 > - **何时使用 DSL 工作流**：需要固定阶段流水线、大规模并发扇出（`parallel` / `pipeline`）、带代码隔离与命令门禁的修改任务（`isolation: 'worktree'` + `gate`）、严格 JSON Schema 校验或自动重试闭环，且需要支持中断后零重复副作用续跑。
 > - **何时换用其它方式**：单次轻量派工直接调用内置 `subagent` 工具；需要角色间自由讨论、接力修正或动态改派时，使用 [Swarm 多角色协作](../plugins/swarm.md)。
-> - **运行入口**：CLI 执行 `helmx workflows run <file> --current --wait`，或由模型通过 `run_workflow` 工具发起；恢复失败运行传 `resumeFromRunId`。
+> - **运行入口**：独立脚本默认无会话直接运行（CLI 执行 `helmx workflows run <file> --wait --result-only`，或指定 `--node-id` / `--cwd` / `--profile-id`）；需要关联对话上下文时传 `--current` / `conversationId`，或由模型通过 `SubagentWorkflow` / `run_action` 发起；恢复失败运行传 `resumeFromRunId`。
 
 ---
 
@@ -46,12 +46,13 @@ return { summary, aOk: a?.ok ?? false, bOk: b?.ok ?? false }
    - `description`（必填，非空字符串）：用途说明。
    - `whenToUse`（可选，字符串）：面向模型与操作者的选用指引。
    - `phases`（可选，`Array<{ title: string; detail?: string; model?: string }>`）：声明预期阶段列表，驱动时间线进度面板渲染。
+   - `inputSchema`（可选，纯字面量 JSON Schema 对象）：须声明 `type: 'object'` 且序列化体积不超过 `64 KiB`（保存与运行前预编译校验）。声明后，`workflows.run` 入口及嵌套 `workflow()` 会对传入的 `args` 做严格校验（若调用方省略 `args` 且 `{}` 满足 Schema，则自动传入 `{}`）；工作流库抽屉也会据此渲染结构化参数表单。
 
 ### 参数 `args` 传入与边界检查
 
-- `args` 可在运行发起时传任意可 JSON 序列化的值（如 CLI `--args '{"task":"..."}'` 或嵌套 `workflow(ref, args)` 传参）。
-- 启动前由 `normalizeWorkflowArgs` 处理；进入沙盒后通过 `sandbox.args` 以纯对象形式注入。
-- 严格禁止传入不可 JSON 序列化值（如函数、`Symbol`、`BigInt`、`NaN`、`Infinity`、循环引用或带自定义原型的对象）；仅根级 `args` 允许为 `undefined`。
+- `args` 可在运行发起时传任意可 JSON 序列化的值（如 CLI `--args '{"task":"..."}'`、`--args-file path/to/args.json`、`--args-file -` 从管道 stdin 读取，或嵌套 `workflow(ref, args)` 传参）。
+- 启动前由 `normalizeWorkflowArgs` 处理（若声明 `meta.inputSchema` 则同步完成预检与 `{}` 默认化）；进入沙盒后通过 `sandbox.args` 以纯对象形式注入。
+- 严格禁止传入不可 JSON 序列化值（如函数、`Symbol`、`BigInt`、`NaN`、`Infinity`、循环引用或带自定义原型的对象）；仅根级 `args` 在未声明 `meta.inputSchema` 时允许为 `undefined`。
 
 ---
 

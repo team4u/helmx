@@ -25,9 +25,9 @@ const reports = await pipeline(
 return { reports: reports.filter(report => report !== null) }
 ```
 
-`meta` must be a pure object literal. Variables, function calls, spreads, and template interpolation are rejected. Required fields are `name` and `description`; optional fields are `whenToUse` and `phases` (`title`, `detail`, and display-only `model`).
+`meta` must be a pure object literal. Variables, function calls, spreads, and template interpolation are rejected. Required fields are `name` and `description`; optional fields are `whenToUse`, `phases` (`title`, `detail`, and display-only `model`), and `inputSchema` (a `type: "object"` JSON Schema <= 64 KiB enforced at workflow entry and nested `workflow()`).
 
-The runtime input is available as `args`. It may be an object, array, scalar, or `undefined`. Tool-side JSON strings representing objects or arrays are normalized before entering the VM.
+The runtime input is available as `args`. It may be an object, array, scalar, or `undefined` (omitted `args` coerces to `{}` when `meta.inputSchema` accepts `{}`). Tool-side JSON strings representing objects or arrays are normalized before entering the VM.
 
 ## Injected APIs
 
@@ -120,5 +120,5 @@ Runs a saved nested workflow by name, or a local reference such as `{ scriptPath
 ## Running and replaying
 
 - Inside Agent turns, call `SubagentWorkflow` (or `run_action({ actionId: "builtin:workflow.run", input: ... })`) with exactly one of `script`, `scriptPath`, or `name`, passing `args` for runtime input — do not shell out to `helmx` via `bash`.
-- (CLI for terminals/scripts: `helmx workflows run <nameOrFile> --args <json> --current`; add `--wait` only when the CLI caller needs the terminal result.)
+- (CLI for terminals/scripts: `helmx workflows run <nameOrFile> --args <json>` or `--args-file <path|->`; runs standalone by default when `--current` / `--conversation-id` are omitted and `--wait --result-only` extracts `run.result` for shell pipelines.)
 - Pass `resumeFromRunId` (CLI for terminals/scripts: `--resume-from-run-id`) to replay the ledger. Replay matches completed nodes by canonical v5 key hash within each scope prefix; changed inputs, options, or non-idempotent side effects may invalidate reuse.

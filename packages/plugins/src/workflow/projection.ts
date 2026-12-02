@@ -13,6 +13,7 @@ import type { LocalizedText, PluginDocHandle, PluginSessionDocHandle } from '@he
 import {
   type WorkflowRunSessionDocState,
   type WorkflowRunSummary,
+  type WorkflowRunsSignalDocState,
 } from '../contracts.js'
 import {
   formatResultPreview,
@@ -27,6 +28,8 @@ export const MAX_PROJECTED_RUNS_PER_CONVERSATION = 100
 export const MAX_RUNS_SHARD_BYTES = 1_536 * 1024
 /** 全局 run-badges 条目上限：优先保留 running/failed 活跃会话，超限按时间淘汰最早已完成会话条目。 */
 export const MAX_RUN_BADGE_ENTRIES = 200
+/** 全局 runs-signal 活跃进度心跳节流间隔（ms）。 */
+const RUNS_SIGNAL_THROTTLE_MS = 1_000
 
 const ERROR_PREVIEW_MAX_CHARS = 1024
 const DESCRIPTION_PREVIEW_MAX_CHARS = 512
@@ -183,10 +186,11 @@ function computeBadge(directRuns: WorkflowRunSummary[]): WorkflowLocalizedBadgeE
 export function createRunsProjection(deps: {
   runsDoc: PluginSessionDocHandle<WorkflowRunSessionDocState>
   badgesDoc: PluginDocHandle<WorkflowLocalizedBadgesDocState>
+  runsSignalDoc?: PluginDocHandle<WorkflowRunsSignalDocState>
   listRuns: () => WorkflowRunSummary[]
   listConversations: () => Array<{ id: number; parentConversationId?: number }>
 }): RunsProjection {
-  const { runsDoc, badgesDoc } = deps
+  const { runsDoc, badgesDoc, runsSignalDoc } = deps
 
   let stopping = false
   let hydrated = false
@@ -197,6 +201,70 @@ export function createRunsProjection(deps: {
   const parentByConv = new Map<number, number | undefined>()
   const childrenByConv = new Map<number, Set<number>>()
   let conversationTreeFingerprint = ''
+
+  // 轻量全局信号文档状态（恒定 < 120 字节，仅用于驱动工作流库实时刷新）。
+  let signalRev = 0
+  let lastSignalCountsKey = ''
+  let lastSignalAt = 0
+  let signalTimer: ReturnType<typeof setTimeout> | undefined
+
+  function clearSignalTimer(): void {
+    if (signalTimer !== undefined) {
+      clearTimeout(signalTimer)
+      signalTimer = undefined
+    }
+  }
+
+  function currentRunningCounts(): { runningCount: number; standaloneRunningCount: number } {
+    let runningCount = 0
+    let standaloneRunningCount = 0
+    for (const run of runsById.values()) {
+      if (run.status !== 'running') continue
+      runningCount++
+      if (run.conversationId === undefined) standaloneRunningCount++
+    }
+    return { runningCount, standaloneRunningCount }
+  }
+
+  function writeSignalDoc(runningCount: number, standaloneRunningCount: number): void {
+    clearSignalTimer()
+    if (stopping || runsSignalDoc === undefined) return
+    const now = Date.now()
+    signalRev += 1
+    lastSignalCountsKey = `${runningCount}:${standaloneRunningCount}`
+    lastSignalAt = now
+    runsSignalDoc.set({
+      rev: signalRev,
+      runningCount,
+      standaloneRunningCount,
+      updatedAt: now,
+    })
+  }
+
+  function publishRunsSignal(immediate: boolean): void {
+    if (stopping || runsSignalDoc === undefined) return
+    const { runningCount, standaloneRunningCount } = currentRunningCounts()
+    const key = `${runningCount}:${standaloneRunningCount}`
+    if (immediate || key !== lastSignalCountsKey) {
+      writeSignalDoc(runningCount, standaloneRunningCount)
+      return
+    }
+    if (runningCount === 0) return
+    const elapsed = Date.now() - lastSignalAt
+    if (elapsed >= RUNS_SIGNAL_THROTTLE_MS) {
+      writeSignalDoc(runningCount, standaloneRunningCount)
+      return
+    }
+    if (signalTimer === undefined) {
+      signalTimer = setTimeout(() => {
+        signalTimer = undefined
+        if (stopping) return
+        const latest = currentRunningCounts()
+        writeSignalDoc(latest.runningCount, latest.standaloneRunningCount)
+      }, RUNS_SIGNAL_THROTTLE_MS - elapsed)
+      signalTimer.unref?.()
+    }
+  }
 
   // 幂等写缓存：每会话 runs SHA-256 摘要、每会话 badge 与最近活跃时间戳。
   const writtenRunsDigestByConv = new Map<number, string>()
@@ -209,10 +277,12 @@ export function createRunsProjection(deps: {
     const existing = runsById.get(runId)
     if (existing === undefined) return
     runsById.delete(runId)
-    const set = directRunsByConv.get(existing.conversationId)
-    if (set !== undefined) {
-      set.delete(runId)
-      if (set.size === 0) directRunsByConv.delete(existing.conversationId)
+    if (existing.conversationId !== undefined) {
+      const set = directRunsByConv.get(existing.conversationId)
+      if (set !== undefined) {
+        set.delete(runId)
+        if (set.size === 0) directRunsByConv.delete(existing.conversationId)
+      }
     }
   }
 
@@ -235,12 +305,14 @@ export function createRunsProjection(deps: {
       }
     }
     runsById.set(run.id, run)
-    let set = directRunsByConv.get(run.conversationId)
-    if (set === undefined) {
-      set = new Set<string>()
-      directRunsByConv.set(run.conversationId, set)
+    if (run.conversationId !== undefined) {
+      let set = directRunsByConv.get(run.conversationId)
+      if (set === undefined) {
+        set = new Set<string>()
+        directRunsByConv.set(run.conversationId, set)
+      }
+      set.add(run.id)
     }
-    set.add(run.id)
     return prevConvId
   }
 
@@ -425,6 +497,7 @@ export function createRunsProjection(deps: {
     if (stopping) return
     hydrateFromListRuns()
     projectAll()
+    publishRunsSignal(true)
   }
 
   function upsertRun(run: WorkflowRunSummary): void {
@@ -433,27 +506,47 @@ export function createRunsProjection(deps: {
       hydrateFromListRuns()
       indexRun(run)
       projectAll()
+      publishRunsSignal(true)
       return
     }
+    const prev = runsById.get(run.id)
     const prevConvId = indexRun(run)
-    if (!parentByConv.has(run.conversationId)) {
-      refreshConversationTree()
+    if (run.conversationId !== undefined) {
+      if (!parentByConv.has(run.conversationId)) {
+        refreshConversationTree()
+      }
+      const affectedShards = new Set<number>()
+      if (parentByConv.has(run.conversationId)) {
+        affectedShards.add(run.conversationId)
+        for (const anc of ancestorsOf(run.conversationId)) affectedShards.add(anc)
+      }
+      if (prevConvId !== undefined && parentByConv.has(prevConvId)) {
+        affectedShards.add(prevConvId)
+        for (const anc of ancestorsOf(prevConvId)) affectedShards.add(anc)
+      }
+      for (const convId of affectedShards) {
+        writeRunsShard(convId)
+      }
+      let badgeDirty = updateBadgeForConversation(run.conversationId)
+      if (prevConvId !== undefined && updateBadgeForConversation(prevConvId)) badgeDirty = true
+      flushBadges(badgeDirty)
+    } else if (prevConvId !== undefined) {
+      const affectedShards = new Set<number>()
+      if (parentByConv.has(prevConvId)) {
+        affectedShards.add(prevConvId)
+        for (const anc of ancestorsOf(prevConvId)) affectedShards.add(anc)
+      }
+      for (const convId of affectedShards) {
+        writeRunsShard(convId)
+      }
+      flushBadges(updateBadgeForConversation(prevConvId))
     }
-    const affectedShards = new Set<number>()
-    if (parentByConv.has(run.conversationId)) {
-      affectedShards.add(run.conversationId)
-      for (const anc of ancestorsOf(run.conversationId)) affectedShards.add(anc)
-    }
-    if (prevConvId !== undefined && parentByConv.has(prevConvId)) {
-      affectedShards.add(prevConvId)
-      for (const anc of ancestorsOf(prevConvId)) affectedShards.add(anc)
-    }
-    for (const convId of affectedShards) {
-      writeRunsShard(convId)
-    }
-    let badgeDirty = updateBadgeForConversation(run.conversationId)
-    if (prevConvId !== undefined && updateBadgeForConversation(prevConvId)) badgeDirty = true
-    flushBadges(badgeDirty)
+    const immediateSignal =
+      prev === undefined ||
+      prev.status !== run.status ||
+      prev.carrierConversationId !== run.carrierConversationId ||
+      prevConvId !== undefined
+    publishRunsSignal(immediateSignal)
   }
 
   function reprojectOnConversationTreeChange(): void {
@@ -498,6 +591,7 @@ export function createRunsProjection(deps: {
         deleteRunsDocShardSafe(deletedConversationId)
       }
       projectAll()
+      publishRunsSignal(true)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       process.stderr.write(`builtin:workflow: 会话删除后的 runs 投影失败: ${message}\n`)
@@ -509,6 +603,7 @@ export function createRunsProjection(deps: {
     upsertRun,
     beginStopping: () => {
       stopping = true
+      clearSignalTimer()
     },
     isStopping: () => stopping,
     reprojectOnConversationTreeChange,

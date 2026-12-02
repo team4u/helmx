@@ -136,30 +136,32 @@ function indexExecutionTree(
   for (const run of runs) {
     if (seenRunIds.has(run.id)) continue
     seenRunIds.add(run.id)
-    const bucket = index.runsByParent.get(run.conversationId)
+    const ownerConvId = run.conversationId ?? run.carrierConversationId
+    if (ownerConvId === undefined) continue
+    const bucket = index.runsByParent.get(ownerConvId)
     if (bucket) bucket.push(run)
-    else index.runsByParent.set(run.conversationId, [run])
-    if (run.kind === 'subagent') indexSubagentRun(index, run)
-    else indexDslRun(index, run)
+    else index.runsByParent.set(ownerConvId, [run])
+    if (run.kind === 'subagent') indexSubagentRun(index, run, ownerConvId)
+    else indexDslRun(index, run, ownerConvId)
   }
   return index
 }
 
 /** A `kind: 'subagent'` run claims the conversations its nodes spawned (or, failing that, its parent tool call's child). */
-function indexSubagentRun(index: ExecutionTreeIndex, run: WorkflowRunSummary): void {
+function indexSubagentRun(index: ExecutionTreeIndex, run: WorkflowRunSummary, ownerConvId: number): void {
   const nodes = run.nodes ?? []
   const claimedIds = nodes.map((n) => n.conversationId).filter((id): id is number => id !== undefined)
   if (claimedIds.length === 0 && nodes.every((n) => n.executionId === undefined) && run.parentToolCallId) {
-    const byCall = index.convByParentCall.get(parentCallKey(run.conversationId, run.parentToolCallId))
+    const byCall = index.convByParentCall.get(parentCallKey(ownerConvId, run.parentToolCallId))
     if (byCall !== undefined) claimedIds.push(byCall.id)
   }
   if (claimedIds.length === 0) return
 
   index.subagentClaimedRunIds.add(run.id)
-  let byConv = index.subagentClaimsByParent.get(run.conversationId)
+  let byConv = index.subagentClaimsByParent.get(ownerConvId)
   if (byConv === undefined) {
     byConv = new Map()
-    index.subagentClaimsByParent.set(run.conversationId, byConv)
+    index.subagentClaimsByParent.set(ownerConvId, byConv)
   }
   for (const id of claimedIds) {
     const list = byConv.get(id)
@@ -169,11 +171,11 @@ function indexSubagentRun(index: ExecutionTreeIndex, run: WorkflowRunSummary): v
 }
 
 /** A DSL run claims every conversation its nodes mounted; the strongest run among claimers owns the subtree. */
-function indexDslRun(index: ExecutionTreeIndex, run: WorkflowRunSummary): void {
-  let claimed = index.dslClaimedByParent.get(run.conversationId)
+function indexDslRun(index: ExecutionTreeIndex, run: WorkflowRunSummary, ownerConvId: number): void {
+  let claimed = index.dslClaimedByParent.get(ownerConvId)
   if (claimed === undefined) {
     claimed = new Set()
-    index.dslClaimedByParent.set(run.conversationId, claimed)
+    index.dslClaimedByParent.set(ownerConvId, claimed)
   }
   for (const node of run.nodes ?? []) {
     if (node.conversationId === undefined) continue

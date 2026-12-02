@@ -17,6 +17,8 @@ import {
   unawaitedLaunchMessage,
   validateActionCallOptions,
   validateScript,
+  validateWorkflowInputArgs,
+  WorkflowRuntimeError,
   WORKFLOW_ACTION_CAP,
   WORKFLOW_AGENT_CAP,
   WORKFLOW_ITEM_CAP,
@@ -46,9 +48,9 @@ import type {
   WorkerActionCallPayload,
   WorkerAgentCallPayload,
   WorkerMessage,
+  WorkerWorkflowCallPayload,
   WorkflowJournalEntry,
   WorkflowRunResult,
-  WorkflowScriptRef,
 } from './types.js'
 import { WORKER_SOURCE } from './worker-source.js'
 
@@ -56,10 +58,15 @@ export { Semaphore }
 
 export async function runWorkflow(options: RunWorkflowOptions): Promise<WorkflowRunResult> {
   const { script, host } = options
-  const normalizedArgs = normalizeWorkflowArgs(options.args)
+  let normalizedArgs = normalizeWorkflowArgs(options.args)
   assertBoundarySafe(normalizedArgs, 'args', true)
 
   const { meta, body } = validateScript(script)
+  if (meta.inputSchema !== undefined) {
+    const checked = validateWorkflowInputArgs(meta.inputSchema, normalizedArgs)
+    if (!checked.ok) throw new WorkflowRuntimeError(checked.message)
+    normalizedArgs = checked.args
+  }
   const agentCap = options.agentCap ?? WORKFLOW_AGENT_CAP
   const actionCap = options.actionCap ?? WORKFLOW_ACTION_CAP
   const timelineCap = Math.max(1, options.timelineCap ?? WORKFLOW_TIMELINE_CAP)
@@ -352,7 +359,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       await executeAndJournalAction(runtimeCtx, { callId, index, scope, key, opts, node, recordAction })
     }
 
-    const handleLoadWorkflow = async (callId: number, ref: WorkflowScriptRef): Promise<void> => {
+    const handleLoadWorkflow = async (callId: number, payload: WorkerWorkflowCallPayload): Promise<void> => {
       const loadWorkflow = host.loadWorkflow?.bind(host)
       if (loadWorkflow === undefined) {
         respond(callId, false, undefined, 'This workflow host cannot run nested workflows.', true)
@@ -360,7 +367,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       }
       let source
       try {
-        source = await loadWorkflow(ref)
+        source = await loadWorkflow(payload.ref)
       } catch (error) {
         respond(callId, false, undefined, errorMessageOf(error), false)
         return
@@ -371,7 +378,16 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       }
       try {
         const child = validateScript(source.script)
-        respond(callId, true, { name: child.meta.name, body: child.body })
+        if (child.meta.inputSchema !== undefined) {
+          const checked = validateWorkflowInputArgs(child.meta.inputSchema, payload.args)
+          if (!checked.ok) {
+            respond(callId, false, undefined, checked.message, false)
+            return
+          }
+          respond(callId, true, { name: child.meta.name, body: child.body, hasArgs: true, args: checked.args })
+          return
+        }
+        respond(callId, true, { name: child.meta.name, body: child.body, hasArgs: false })
       } catch (error) {
         respond(callId, false, undefined, errorMessageOf(error), false)
       }

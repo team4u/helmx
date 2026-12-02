@@ -1,7 +1,7 @@
 /**
  * runs/dsl-driver.ts — DSL workflow launch, live progress/journal bridge, in-place reattach, and settlement.
  */
-import { redactJsonValue, type ConversationSummary } from '@helmx/protocol'
+import { HelmxError, redactJsonValue, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowProgressEntry } from '../../contracts.js'
 import {
   JournalWriter,
@@ -38,7 +38,8 @@ export class DslRunDriver {
     journal: JournalReadResult,
     inheritedEntries?: ReadonlySet<WorkflowJournalEntry>,
   ): Promise<void> {
-    const parent = this.core.deps.host.getConversation(header.conversationId)
+    const parentId = header.conversationId ?? header.carrierConversationId
+    const parent = parentId !== undefined ? this.core.deps.host.getConversation(parentId) : undefined
     const ownEntries =
       inheritedEntries === undefined
         ? journal.entries
@@ -72,9 +73,55 @@ export class DslRunDriver {
     return horizonGate
   }
 
+  /** Single-flight lazy creation of a hidden `ownedBy: 'helmx'` carrier conversation when a standalone run first calls `agent()`. */
+  private async ensureSpawnParentConversation(run: ActiveRun): Promise<number> {
+    if (run.conversationId !== undefined) return run.conversationId
+    if (run.carrierConversationId !== undefined) return run.carrierConversationId
+    if (run.carrierCreatePromise !== undefined) return run.carrierCreatePromise
+
+    const promise = (async (): Promise<number> => {
+      if (this.core.closed || run.abort.signal.aborted || this.core.deps.host.isHostClosing?.() === true) {
+        throw new HelmxError('aborted', '工作流已中止，拒绝创建载体会话', 409)
+      }
+      const createConversation = this.core.deps.host.createConversation
+      if (createConversation === undefined) {
+        throw new HelmxError('not_supported', '当前工作流宿主不支持创建独立运行的载体会话', 501)
+      }
+      const header = run.header as DslWorkflowRunHeader
+      const tags = [
+        'workflow',
+        'workflow:standalone',
+        ...(header.savedName !== undefined ? [`workflow:${header.savedName}`] : []),
+      ]
+      const created = await createConversation({
+        title: `[workflow] ${header.name}`,
+        ownedBy: 'helmx',
+        tags,
+        ...(header.profileId !== undefined ? { profileId: header.profileId } : {}),
+        ...(header.nodeId !== undefined ? { nodeId: header.nodeId } : {}),
+        ...(header.cwd !== undefined ? { cwd: header.cwd } : {}),
+      })
+      run.carrierConversationId = created.id
+      header.carrierConversationId = created.id
+      header.updatedAt = Date.now()
+      const { repo } = this.core.deps
+      repo.saveHeader(header)
+      await repo.flush()
+      this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
+      return created.id
+    })()
+
+    run.carrierCreatePromise = promise
+    try {
+      return await promise
+    } finally {
+      if (run.carrierCreatePromise === promise) run.carrierCreatePromise = undefined
+    }
+  }
+
   driveWorkflowRun(
     run: ActiveRun,
-    parent: ConversationSummary,
+    parent: ConversationSummary | undefined,
     writer: JournalWriter,
     opts: {
       script: string
@@ -96,6 +143,7 @@ export class DslRunDriver {
         isClosed: () => this.core.closed,
         isCancelling: (id) => cancellation.isCancelling(id),
         isSuspending: (r) => this.core.isRunSuspending(r),
+        ensureSpawnParentConversation: (r) => this.ensureSpawnParentConversation(r),
         persistChildConversationFact: (r, childId) => {
           r.header.childConversationIds = [...r.childConversations]
           try {
@@ -294,7 +342,9 @@ export class DslRunDriver {
         }
         return { suspending }
       },
-      getNotifyInfo: () => ({ parentConversationId: run.conversationId }),
+      getNotifyInfo: () => ({
+        ...(run.conversationId !== undefined ? { parentConversationId: run.conversationId } : {}),
+      }),
     })
   }
 }

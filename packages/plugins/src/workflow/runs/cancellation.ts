@@ -124,12 +124,17 @@ export class CancellationTracker {
         const next = [...this.active.values()].filter((r) => !aborted.has(r) && match(r, isWithin, seeds))
         if (next.length === 0 && !expanded) break
         for (const run of next) {
-          // Mark ONLY the run's child conversations (and run.conversationId ONLY if it is already inside seeds).
+          // Mark ONLY the run's child conversations (and run.conversationId/carrierConversationId ONLY if already inside seeds).
           for (const childId of run.childConversations) markSeed(childId)
-          for (const seed of seeds) {
-            if (isWithin(run.conversationId, seed)) {
-              markSeed(run.conversationId)
-              break
+          const ownedConvs: number[] = []
+          if (run.conversationId !== undefined) ownedConvs.push(run.conversationId)
+          if (run.carrierConversationId !== undefined) ownedConvs.push(run.carrierConversationId)
+          for (const convId of ownedConvs) {
+            for (const seed of seeds) {
+              if (isWithin(convId, seed)) {
+                markSeed(convId)
+                break
+              }
             }
           }
           aborted.add(run)

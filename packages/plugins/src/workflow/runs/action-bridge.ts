@@ -185,7 +185,8 @@ export async function prepareEngineAction(
     return { pluginId: resolved.pluginId, actionId: resolved.actionId, idempotent: false }
   }
   if (host.prepareAction !== undefined) {
-    const prep = host.prepareAction(resolved.pluginId, resolved.actionId, input, { conversationId: run.conversationId })
+    const prepCtx = run.conversationId !== undefined ? { conversationId: run.conversationId } : undefined
+    const prep = host.prepareAction(resolved.pluginId, resolved.actionId, input, prepCtx)
     return { pluginId: resolved.pluginId, actionId: resolved.actionId, idempotent: prep?.idempotent }
   }
   const manifest = host.listActions().find((m) => m.pluginId === resolved.pluginId && m.id === resolved.actionId)
@@ -203,14 +204,17 @@ export async function invokeEngineAction(
   const resolved = resolveActionId(host, actionId)
   if (resolved.builtin === 'env.exec') {
     const parsed = validateEnvExecInput(host, input)
+    const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
+    const effectiveNodeId = parsed.nodeId ?? wfHeader?.nodeId
+    const effectiveCwd = parsed.cwd ?? wfHeader?.cwd
     const execPromise = host.execEnv?.(
       {
         command: parsed.command,
-        ...(parsed.nodeId !== undefined ? { nodeId: parsed.nodeId } : {}),
-        ...(parsed.cwd !== undefined ? { cwd: parsed.cwd } : {}),
+        ...(effectiveNodeId !== undefined ? { nodeId: effectiveNodeId } : {}),
+        ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
         ...(parsed.env !== undefined ? { env: parsed.env } : {}),
         ...(parsed.timeoutMs !== undefined ? { timeoutMs: parsed.timeoutMs } : {}),
-        conversationId: run.conversationId,
+        ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
       },
       context.signal,
     )
@@ -242,7 +246,7 @@ export async function invokeEngineAction(
     }
   }
   const result = await host.invokeAction(resolved.pluginId, resolved.actionId, input, {
-    conversationId: run.conversationId,
+    ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
     ...(context.signal !== undefined ? { signal: context.signal } : {}),
   })
   return { pluginId: resolved.pluginId, actionId: resolved.actionId, result }

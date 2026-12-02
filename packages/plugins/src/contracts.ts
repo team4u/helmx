@@ -41,11 +41,13 @@ export {
   CHANGES_PANEL_ID,
   CHANGES_PLUGIN_ID,
   CHANGES_SCREEN_ID,
+  WORKFLOW_RUNS_SIGNAL_DOC,
   type WorkflowNodeState,
   type WorkflowNodeStatus,
   type WorkflowProgressEntry,
   type WorkflowRunStatus,
   type WorkflowRunSummary,
+  type WorkflowRunsSignalDocState,
   type WorktreeExecutionDescriptor,
 } from './contracts-types.js'
 
@@ -66,6 +68,7 @@ export interface SavedWorkflowSummary {
   description?: string
   whenToUse?: string
   phases?: Array<{ title: string; detail?: string; model?: string }>
+  inputSchema?: JsonSchema
 }
 
 /** builtin:workflow/get 动作返回的完整定义（只读源码 + 元数据 + 文件事实）。 */
@@ -109,8 +112,14 @@ export interface WorkflowRunRequest {
   /** 原样传给脚本 args，不限于对象。 */
   args?: unknown
   resumeFromRunId?: string
-  /** 目标会话；新 run 必须明确指定，resume 省略时沿用原 run 的会话。 */
+  /** 目标会话；省略时作为无会话独立运行（standalone），与 nodeId/cwd/profileId 互斥。 */
   conversationId?: number
+  /** 独立运行目标计算节点 ID（缺省为 'local'）。 */
+  nodeId?: string
+  /** 独立运行目标工作目录（绝对路径）。 */
+  cwd?: string
+  /** 独立运行目标 Profile ID。 */
+  profileId?: string
 }
 
 /**

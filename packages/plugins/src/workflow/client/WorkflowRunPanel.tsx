@@ -83,7 +83,7 @@ function RunResultBody(props: {
     result?: unknown
     retry: () => void
   }
-  conversationId: number
+  conversationId?: number
   resultPretty?: string
   collapsedPreview?: string
   locale: HelmxLocale
@@ -213,7 +213,7 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
       'run',
       {
         resumeFromRunId: displayRun.id,
-        conversationId: displayRun.conversationId,
+        ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
         ...(parsed.args !== undefined ? { args: parsed.args } : {}),
       },
       {
@@ -311,7 +311,10 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
               onClick={() =>
                 void actionCtl.run(
                   'run',
-                  { resumeFromRunId: displayRun.id, conversationId: displayRun.conversationId },
+                  {
+                    resumeFromRunId: displayRun.id,
+                    ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
+                  },
                   {
                     key: `resume:${displayRun.id}`,
                     onSuccess: (raw) => {
@@ -415,7 +418,7 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
                           key={node.id}
                           node={node}
                           run={displayRun}
-                          parentConversationId={displayRun.conversationId}
+                          parentConversationId={displayRun.conversationId ?? displayRun.carrierConversationId}
                           childrenNodes={childrenByNodeId.get(node.id)}
                           inspectedNode={inspectedNodeById.get(node.id)}
                           inspectLoading={inspected.loading}
@@ -455,7 +458,7 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
                 <RunResultBody
                   resultOpen={resultOpen}
                   inspected={inspected}
-                  conversationId={displayRun.conversationId}
+                  conversationId={displayRun.conversationId ?? displayRun.carrierConversationId}
                   resultPretty={resultPretty}
                   collapsedPreview={collapsedPreview}
                   locale={locale}

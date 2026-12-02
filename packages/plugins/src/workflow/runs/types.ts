@@ -38,6 +38,15 @@ export interface WorkflowServiceHost {
   execEnv?(req: Omit<EnvExecRequest, 'stream'>, signal?: AbortSignal): Promise<EnvExecResponse>
   listActions(): ActionManifest[]
   getConversation(id: number): ConversationSummary
+  createConversation?(init: {
+    title?: string
+    profileId?: string
+    nodeId?: string
+    cwd?: string
+    tags?: string[]
+    ownedBy?: 'helmx'
+  }): Promise<ConversationSummary>
+  hasProfile?(profileId: string): boolean | Promise<boolean>
   emitEvent(type: string, payload: unknown): void
   onRunSettled?(summary: WorkflowRunSummary): Promise<void> | void
   onBackgroundAgentSettled?(
@@ -78,7 +87,7 @@ export interface PersistedSubagentSpec {
 interface RunHeaderBase {
   id: string
   name: string
-  conversationId: number
+  conversationId?: number
   parentToolCallId?: string
   status: WorkflowRunStatus
   phase: RunPhase
@@ -104,6 +113,7 @@ interface RunHeaderBase {
 
 export interface SubagentRunHeader extends RunHeaderBase {
   kind: 'subagent'
+  conversationId: number
   agentType?: string
   execution?: AgentExecutionInfo
 }
@@ -115,12 +125,16 @@ export interface DslWorkflowRunHeader extends RunHeaderBase {
   description?: string
   phases?: WorkflowPhaseMeta[]
   scriptPath?: string
+  carrierConversationId?: number
+  nodeId?: string
+  cwd?: string
+  profileId?: string
 }
 
 /** Compact persisted header stored per-key in `ctx.kv('runs')` (~1–3 KiB typical). */
 export type RunHeader = SubagentRunHeader | DslWorkflowRunHeader
 
-/** Heavy per-run detail stored lazily on disk (`artifacts/<convId>/wf-<runId>.detail.json`). */
+/** Heavy per-run detail stored lazily on disk (`runs/<runId>.detail.json`). */
 export interface RunDetail {
   id: string
   result?: unknown
@@ -135,12 +149,14 @@ export interface RunDetail {
 /** In-flight runtime handle held exclusively in `WorkflowService.active`. */
 export interface ActiveRun {
   readonly runId: string
-  readonly conversationId: number
+  readonly conversationId?: number
   readonly abort: AbortController
   header: RunHeader
   detail: RunDetail
   done: Promise<void>
   writer?: JournalWriter
+  carrierConversationId?: number
+  carrierCreatePromise?: Promise<number>
   nodesByIndex: Map<number, WorkflowNodeState>
   timeline: WorkflowProgressEntry[]
   pendingAborts: Set<Promise<void>>

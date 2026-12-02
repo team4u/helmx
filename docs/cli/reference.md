@@ -18,7 +18,7 @@
 | 节点配对、浏览、升级与隧道 | `helmx nodes issue <nodeId>` · `helmx nodes list` · `helmx nodes dirs <nodeId> --path /srv` · `helmx nodes upgrade <nodeId>` · `helmx nodes retry-upgrade <nodeId>` · `helmx nodes forward <nodeId> 8080 3000` |
 | 节点守护进程运维（远端） | `helmx-node service install --hub <url> --token <tok>` · `helmx-node start -d` · `helmx-node stop` · `helmx-node status` · `helmx-node doctor` · `helmx-node upgrade` |
 | 跨节点命令执行 | `helmx env exec --node <nodeId> --cwd /repo -- pnpm test` |
-| 工作流、工作树与代码变更 | `helmx workflows run ./flow.js --current --wait` · `helmx workflows inspect <runId>` · `helmx workflows resume-failed --current` · `helmx worktrees list` · `helmx worktrees cleanup --worktree-id <id> --delete-branch` · `helmx changes inspect --current` |
+| 工作流、工作树与代码变更 | `helmx workflows run ./flow.js --wait --result-only` · `helmx workflows inspect <runId>` · `helmx workflows resume-failed --standalone` · `helmx worktrees list` · `helmx worktrees cleanup --worktree-id <id> --delete-branch` · `helmx changes inspect --current` |
 | 全局搜索与插件管理 | `helmx omnibox search "deploy"` · `helmx search "error"` · `helmx plugins doctor ./my-plugin` · `helmx plugins install ./my-plugin --enable` · `helmx plugins config <id> --set key=val` |
 
 ---
@@ -222,7 +222,7 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 
 | 插件 | 动态 CLI 命令（与对应标志说明） |
 | --- | --- |
-| `builtin:workflow` | `workflows list` · `workflows get <name>` · `workflows save [name] --script/--overwrite` · `workflows delete <name>` · `workflows runs [--conversation-id <n>]` · `workflows inspect <runId>` · `workflows abort <runId>` · `workflows run [file\|name] [--current] [--wait] [--args <json>] [--label <str>] [--resume-from-run-id <id>]` · `workflows steer <runId> --text <str>` · `workflows resume-failed [--current \| --conversation-id <n> \| --all]` |
+| `builtin:workflow` | `workflows list` · `workflows get <name>` · `workflows save [name] --script/--overwrite` · `workflows delete <name>` · `workflows runs [--conversation-id <n> \| --standalone \| --saved-name <s> \| --status <s> \| --limit <n>]` · `workflows inspect <runId>` · `workflows abort <runId>` · `workflows run [file\|name] [--node-id <id>] [--cwd <dir>] [--profile-id <id>] [--current \| --conversation-id <n>] [--wait] [--result-only] [--args <json> \| --args-file <path\|->] [--label <str>] [--resume-from-run-id <id>]` · `workflows steer <runId> --text <str>` · `workflows resume-failed [--current \| --conversation-id <n> \| --standalone \| --all]` |
 | `builtin:worktree` | `worktrees list` · `worktrees inspect <worktreeId> [--scope all\|committed\|uncommitted] [--commit <sha>]` · `worktrees file <worktreeId> --file-path <p> [--old-path <p>] [--scope ...] [--commit <sha>] [--context-lines <0-20>]` · `worktrees cleanup [--worktree-id <id> \| --conversation-id <n> \| --path <p>] [--node-id <n>] [--delete-branch] [--merged-into <b>] [--force] [--allow-unverified-usage] [--current]` |
 | `builtin:changes` | `changes inspect [--conversation-id <n>] [--scope working\|unpushed\|commit\|since] [--commit <sha>] [--base-commit <sha>] [--current]` · `changes file --file-path <p> [--old-path <p>] [--scope ...] [--commit <sha>] [--base-commit <sha>] [--context-lines <0-20>] [--current]` |
 | `builtin:swarm` | `swarm list-groups` · `swarm create-group` · `swarm update-group` · `swarm dispatch-worker` · `swarm board-post` · `swarm board-read` · `swarm board-status` · `swarm abort-worker` · `swarm switch-model` · `swarm inspect-worker` · `swarm archive-worker` · `swarm close-group` |

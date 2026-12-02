@@ -1,18 +1,24 @@
 /**
  * builtin:workflow 工作流库 client 测试（真实 esbuild 编译产物）：
- * - 纯逻辑（parsers.ts）：parseSavedWorkflowList / parseWorkflowDetail /
- *   parseWorkflowArgsInput / filterSavedWorkflows / buildWorkflowEditRequest；
- * - DOM 交互（WorkflowLibraryScreen）：卡片网格（原生 button）+ URL q/wf 参数同步、
- *   DetailDrawer 只读源码（零 textarea）、Select 选择目标会话（空会话禁用运行）、
- *   ConfirmDialog 两步确认删除（delete + reload + 清理 wf 参数）、切换条目重置 args 草稿。
+ * - 纯逻辑（parsers.ts / args-form-model.ts）：parseSavedWorkflowList / parseWorkflowDetail /
+ *   parseWorkflowRunList / filterWorkflowRuns / buildDiscussRunPrompt / schema 表单推导与校验；
+ * - DOM 交互（WorkflowLibraryScreen）：
+ *   1. Definitions | Runs 顶栏 SegmentedControl 切换 + SearchBox 搜索；
+ *   2. 抽屉三 Tab（Run | Runs | Source）：默认 Standalone（0 会话亦可运行）、Bind to Conversation
+ *      （0 会话禁用 Run）、Source 只读源码（0 textarea）、ConfirmDialog 两步确认删除；
+ *   3. inputSchema 表单填参 + 独立发起运行 -> 自动切入 WorkflowRunDrawer（runs-signal 实时刷新、
+ *      待审批 Ask 跳转抽屉、Abort/Resume、“带结果进对话” create+send+openScreen）；
+ *   4. Runs 页签筛选与 standalone 失败批量恢复。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { ScreenProps } from '@helmx/protocol'
+import type { NodeInfo, Profile, ScreenProps } from '@helmx/protocol'
+import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
   React,
   act,
   createWorkflowHostHarness,
+  importWorkflowArgsFormModel,
   importWorkflowClientModule,
   importWorkflowParsers,
   makeConvSummary,
@@ -22,10 +28,22 @@ import {
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
 const p = await importWorkflowParsers()
+const formModel = await importWorkflowArgsFormModel()
 const mod = await importWorkflowClientModule('library.tsx', undefined, { realHooks: true })
 const WorkflowLibraryScreen = mod['WorkflowLibraryScreen'] as (
   props: ScreenProps & { inlineDrawer?: boolean },
 ) => React.ReactElement
+
+const RELEASE_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['env'],
+  properties: {
+    env: { type: 'string', enum: ['staging', 'prod'], description: '发布环境' },
+    tag: { type: 'string', default: 'v1.0.0', description: '版本标签' },
+    dryRun: { type: 'boolean', default: false, description: '演练模式' },
+    retries: { type: 'integer', default: 2 },
+  },
+}
 
 const LIST_RAW = {
   workflows: [
@@ -36,6 +54,7 @@ const LIST_RAW = {
       updatedAt: 1_700_000_123_456,
       size: 4096,
       phases: [{ title: '检查' }, { title: '发布', detail: '执行发布' }],
+      inputSchema: RELEASE_INPUT_SCHEMA,
       path: '/data/workflows/release.js',
     },
     { name: 'audit', description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024 },
@@ -49,20 +68,22 @@ const GET_RESULT = {
     description: '发布流程：检查并发布',
     updatedAt: 1_700_000_123_456,
     size: 4096,
+    inputSchema: RELEASE_INPUT_SCHEMA,
     script: 'export const meta = { name: "release", description: "发布" }\nreturn 1',
   },
 }
 
 // ---------------------------------------------------------------------------
-// 纯逻辑：列表/详情/参数/筛选/修改请求
+// 纯逻辑：列表/详情/运行/参数/筛选/修改请求/带结果进对话/Schema 表单推导
 // ---------------------------------------------------------------------------
 
-test('parseSavedWorkflowList：updatedAt/size 必需非负安全整数，缺失或非法条目整体拒绝', { timeout: 60_000 }, () => {
+test('parseSavedWorkflowList：updatedAt/size 必需非负安全整数，捕获 inputSchema 并拒绝非法条目', { timeout: 60_000 }, () => {
   const parsed = p.parseSavedWorkflowList(LIST_RAW)
   assert.ok(parsed !== undefined)
   assert.equal(parsed.length, 3)
   assert.equal(parsed[0]!.updatedAt, 1_700_000_123_456)
   assert.equal(parsed[0]!.size, 4096)
+  assert.ok(parsed[0]!.inputSchema !== undefined)
   assert.equal(parsed[2]!.metadataError, 'meta.name is required')
 
   const without = (key: string, extra: Record<string, unknown> = {}): Record<string, unknown> => {
@@ -77,7 +98,7 @@ test('parseSavedWorkflowList：updatedAt/size 必需非负安全整数，缺失�
   assert.equal(p.parseSavedWorkflowList({ workflows: [{ name: 'ok', updatedAt: 1, size: 1 }, 42] }), undefined)
 })
 
-test('parseWorkflowDetail / filterSavedWorkflows / buildWorkflowEditRequest', { timeout: 60_000 }, () => {
+test('parseWorkflowDetail / filterSavedWorkflows / buildWorkflowEditRequest / parseWorkflowRunList / buildDiscussRunPrompt', { timeout: 60_000 }, () => {
   const detail = p.parseWorkflowDetail(GET_RESULT)
   assert.ok(detail !== undefined)
   assert.equal(detail.name, 'release')
@@ -99,10 +120,69 @@ test('parseWorkflowDetail / filterSavedWorkflows / buildWorkflowEditRequest', { 
   assert.match(en, /Current description: 发布流程/)
   const zh = p.buildWorkflowEditRequest('release', { description: '发布流程' }, 'zh-CN')
   assert.match(zh, /当前描述：发布流程/)
+
+  const runsRaw = {
+    runs: [
+      { id: 'wf_r1', name: 'release', savedName: 'release', status: 'completed', createdAt: 100, updatedAt: 200, cwd: '/repo/a', result: { ok: true } },
+      { id: 'wf_r2', name: 'audit', conversationId: 5, status: 'failed', createdAt: 300, updatedAt: 400, error: 'boom' },
+    ],
+  }
+  const parsedRuns = p.parseWorkflowRunList(runsRaw)
+  assert.ok(parsedRuns !== undefined && parsedRuns.length === 2)
+  assert.equal(p.parseWorkflowRunList({ runs: [{ id: '', name: 'x', status: 'running', createdAt: 1, updatedAt: 1 }] }), undefined)
+  assert.deepEqual(p.filterWorkflowRuns(parsedRuns, '/repo/a').map((r) => r.id), ['wf_r1'])
+  assert.deepEqual(p.filterWorkflowRuns(parsedRuns, '#5').map((r) => r.id), ['wf_r2'])
+
+  const promptZh = p.buildDiscussRunPrompt(parsedRuns[0]!, 'zh-CN')
+  assert.match(promptZh, /wf_r1/)
+  assert.match(promptZh, /"ok": true/)
+  assert.match(promptZh, /\/repo\/a/)
+})
+
+test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JSON 互转', { timeout: 60_000 }, () => {
+  const { supported, fields } = formModel.extractSchemaFormFields(RELEASE_INPUT_SCHEMA)
+  assert.equal(supported, true)
+  assert.deepEqual(fields.map((f) => f.kind), ['enum', 'string', 'boolean', 'integer'])
+
+  const init = formModel.buildInitialFormState(fields)
+  const missingReq = formModel.compileFormValuesToArgs(fields, init.values, init.touched, 'en')
+  assert.equal(missingReq.ok, false)
+  if (!missingReq.ok) assert.ok(typeof missingReq.fieldErrors['env'] === 'string')
+
+  const valid = formModel.compileFormValuesToArgs(
+    fields,
+    { ...init.values, env: 'opt:1', dryRun: true, retries: '3' },
+    { ...init.touched, env: true, dryRun: true, retries: true },
+    'en',
+  )
+  assert.equal(valid.ok, true)
+  if (valid.ok) {
+    assert.deepEqual(valid.args, { env: 'prod', tag: 'v1.0.0', dryRun: true, retries: 3 })
+  }
+
+  const badInt = formModel.compileFormValuesToArgs(
+    fields,
+    { ...init.values, env: 'opt:0', retries: '1.5' },
+    { ...init.touched, env: true, retries: true },
+    'en',
+  )
+  assert.equal(badInt.ok, false)
+
+  const jsonStr = formModel.serializeFormValuesToJson(
+    fields,
+    { ...init.values, env: 'opt:0', retries: '4' },
+    { ...init.touched, env: true, retries: true },
+  )
+  const back = formModel.hydrateFormValuesFromJson(fields, jsonStr)
+  assert.equal(back.ok, true)
+  if (back.ok) {
+    assert.equal(back.values['env'], 'opt:0')
+    assert.equal(back.values['retries'], '4')
+  }
 })
 
 // ---------------------------------------------------------------------------
-// DOM 交互：WorkflowLibraryScreen（Screen / SearchBox / DetailDrawer / ConfirmDialog）
+// DOM helpers
 // ---------------------------------------------------------------------------
 
 function makeScreenProps(initial: Record<string, string> = {}) {
@@ -136,6 +216,24 @@ function buttonByText(scope: ParentNode, text: string): HTMLButtonElement {
   return found
 }
 
+function exactButton(scope: ParentNode, label: string): HTMLButtonElement {
+  const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
+  const found = buttons.find((b) => (b.textContent ?? '').trim() === label)
+  assert.ok(found !== undefined, `应存在精确文本「${label}」的按钮（实得：${buttons.map((b) => b.textContent).join(' | ')}）`)
+  return found
+}
+
+function submitRunButton(scope: ParentNode): HTMLButtonElement {
+  const btn = scope.querySelector('.wf-lib-run-actions button') as HTMLButtonElement | null
+  assert.ok(btn !== null, '应存在 Run 提交按钮')
+  return btn
+}
+
+function activateTab(btn: HTMLElement): void {
+  btn.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+  btn.click()
+}
+
 function setControlledValue(input: HTMLInputElement, value: string): void {
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set
   setter?.call(input, value)
@@ -148,7 +246,11 @@ function setControlledValue(input: HTMLInputElement, value: string): void {
   })
 }
 
-test('工作流库 Screen：List + ListRow 渲染元数据诊断；点击回写 wf；深链 q 恢复搜索', { timeout: 60_000 }, async () => {
+// ---------------------------------------------------------------------------
+// DOM 交互：WorkflowLibraryScreen（Definitions | Runs / Drawer / RunDrawer）
+// ---------------------------------------------------------------------------
+
+test('工作流库 Screen：List + ListRow 渲染元数据与参数徽章；点击回写 wf；深链 q 恢复搜索', { timeout: 60_000 }, async () => {
   const h = createWorkflowHostHarness({
     conversationId: 1,
     conversations: [],
@@ -166,6 +268,7 @@ test('工作流库 Screen：List + ListRow 渲染元数据诊断；点击回写 
     assert.ok(ui.container.querySelector('.screen-toolbar-bar .search-box-toolbar.search-box-sm') !== null, '使用统一 28px 工具栏搜索框')
     assert.match(ui.container.textContent!, /Workflow Library/)
     assert.match(ui.container.textContent!, /发布流程/)
+    assert.match(ui.container.textContent!, /4 params/)
     assert.match(ui.container.textContent!, /Metadata error: meta\.name is required/)
     assert.ok(document.body.querySelector('.wf-lib-drawer') === null)
 
@@ -177,7 +280,6 @@ test('工作流库 Screen：List + ListRow 渲染元数据诊断；点击回写 
       '从列表点选工作流必须传 { push: true }，使移动端后退可关抽屉',
     )
 
-    // 悬空失效 wf 参数（列表已加载但无该条目）：再点真实条目仍应走 push
     const staleProps = makeScreenProps({ wf: 'deleted-wf' })
     ui.rerender(e(WorkflowLibraryScreen, staleProps))
     await act(async () => {})
@@ -188,7 +290,6 @@ test('工作流库 Screen：List + ListRow 渲染元数据诊断；点击回写 
       { patch: { wf: 'release' }, options: { push: true } },
     )
 
-    // 深链 q 参数恢复搜索框并过滤列表行
     const qProps = makeScreenProps({ q: 'audit' })
     ui.rerender(e(WorkflowLibraryScreen, qProps))
     await act(async () => {})
@@ -201,14 +302,28 @@ test('工作流库 Screen：List + ListRow 渲染元数据诊断；点击回写 
   }
 })
 
-test('详情抽屉：只读源码无编辑输入、空会话禁用运行、切换条目清空 args 草稿、ConfirmDialog 两步确认删除', { timeout: 60_000 }, async () => {
+test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会话禁用；Source Tab 只读无 textarea；切换重置草稿并两步删除', { timeout: 60_000 }, async () => {
   const h = createWorkflowHostHarness({
     conversationId: 1,
     conversations: [],
     locale: 'en',
-    onAction: (_plugin, actionId) => {
+    onAction: (_plugin, actionId, input) => {
       if (actionId === 'list') return LIST_RAW
-      if (actionId === 'get') return GET_RESULT
+      if (actionId === 'get') {
+        const name = (input as { name?: string }).name
+        if (name === 'audit') {
+          return {
+            workflow: {
+              name: 'audit',
+              description: '审计流程',
+              updatedAt: 1_700_000_000_000,
+              size: 1024,
+              script: 'export const meta = { name: "audit", description: "审计流程" }\nreturn 2',
+            },
+          }
+        }
+        return GET_RESULT
+      }
       if (actionId === 'delete') return { deleted: true, name: 'release', path: '/data/workflows/release.js' }
       return undefined
     },
@@ -221,15 +336,19 @@ test('详情抽屉：只读源码无编辑输入、空会话禁用运行、切�
     const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement | null
     assert.ok(drawer !== null, 'wf 深链直开详情抽屉')
     assert.deepEqual(h.log.actions.find((c) => c.actionId === 'get')?.input, { name: 'release' })
-    assert.match(drawer.textContent!, /export const meta = \{ name: "release"/)
     assert.equal(drawer.querySelectorAll('textarea').length, 0, '抽屉不得提供源码编辑器')
 
-    const runBtn = [...drawer.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Run')
-    assert.ok(runBtn !== undefined)
-    assert.equal(runBtn.disabled, true, '无可用顶层会话时禁用 Run 按钮')
+    // 默认 Standalone 模式：即使 0 会话，Run 按钮仍必须可用
+    assert.equal(submitRunButton(drawer).disabled, false, 'Standalone 默认模式下 0 会话不禁用 Run')
 
-    // 写入非法 args 草稿，再切换 wf 到 audit，验证草稿重置
-    const argsInput = drawer.querySelector('.wf-lib-args') as HTMLInputElement
+    // 切到 Bind to conversation 模式：0 会话时禁用 Run
+    await act(async () => { buttonByText(drawer, 'Bind to conversation').click() })
+    assert.equal(submitRunButton(drawer).disabled, true, '绑定会话模式在无顶层会话时禁用 Run')
+    await act(async () => { buttonByText(drawer, 'Standalone').click() })
+
+    // 切到 JSON 参数模式写入非法草稿，再切换 wf 到 audit，验证草稿重置
+    await act(async () => { buttonByText(drawer, 'JSON').click() })
+    const argsInput = drawer.querySelector('.wf-lib-args-input') as HTMLInputElement
     assert.ok(argsInput !== null)
     await act(async () => { setControlledValue(argsInput, '{oops}') })
     assert.equal(argsInput.value, '{oops}')
@@ -237,18 +356,21 @@ test('详情抽屉：只读源码无编辑输入、空会话禁用运行、切�
     const auditProps = makeScreenProps({ wf: 'audit' })
     ui.rerender(e(WorkflowLibraryScreen, { ...auditProps, inlineDrawer: true }))
     await act(async () => {})
-    const auditArgs = ui.container.querySelector('.wf-lib-drawer .wf-lib-args') as HTMLInputElement
+    const auditArgs = ui.container.querySelector('.wf-lib-drawer .wf-lib-args-input') as HTMLInputElement
     assert.equal(auditArgs.value, '', '切换工作流后 args 草稿清空不串行')
 
-    // 切回 release 并走 ConfirmDialog 两步删除
+    // 切回 release -> 切到 Source Tab 验证只读源码展示，再走 ConfirmDialog 两步删除
     ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
     await act(async () => {})
     const drawer2 = ui.container.querySelector('.wf-lib-drawer')!
-    await act(async () => { buttonByText(drawer2, 'Delete').click() })
+    await act(async () => { activateTab(exactButton(drawer2, 'Source')) })
+    assert.match(drawer2.textContent!, /export const meta = \{ name: "release"/)
+    assert.equal(drawer2.querySelectorAll('textarea').length, 0, 'Source Tab 仍不得含 textarea')
+
+    await act(async () => { exactButton(drawer2, 'Delete').click() })
     assert.equal(h.log.actions.filter((c) => c.actionId === 'delete').length, 0, '第一步仅打开确认框不删除')
     assert.match(ui.container.textContent!, /Delete saved workflow "release"\?/)
 
-    // 点击确认对话框中的确认删除按钮
     const confirmDialog = ui.container.querySelector('[role="alertdialog"], .confirm-dialog, .helmx-dialog') ?? ui.container
     const deleteBtns = [...confirmDialog.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete')
     await act(async () => { deleteBtns.at(-1)!.click() })
@@ -256,12 +378,213 @@ test('详情抽屉：只读源码无编辑输入、空会话禁用运行、切�
     assert.deepEqual(h.log.actions.find((c) => c.actionId === 'delete')?.input, { name: 'release' })
     assert.ok(h.log.notices.some((n) => n.message.includes('Deleted workflow release')))
     assert.ok(h.log.actions.filter((c) => c.actionId === 'list').length >= 2, '删除后重新加载列表')
-    assert.ok(props.setParamsCalls.some((p) => p['wf'] === undefined), '删除后清理 wf 深链参数')
+    assert.ok(props.setParamsCalls.some((x) => x['wf'] === undefined), '删除后清理 wf 深链参数')
     assert.deepEqual(
       props.setParamsRecords.filter((r) => r.patch['wf'] === undefined).at(-1),
       { patch: { wf: undefined }, options: undefined },
       '关闭/删除清理抽屉参数走 replace 而非 push',
     )
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer -> runs-signal 刷新 -> Ask 审批跳转 -> 带结果进对话', { timeout: 60_000 }, async () => {
+  const nodes: NodeInfo[] = [
+    { id: 'local', kind: 'local', online: true },
+    { id: 'gpu-box', kind: 'byom', online: true, hostname: 'gpu-1' },
+  ]
+  const profiles: Profile[] = [
+    { id: 'ops', name: 'Ops Engineer' },
+  ]
+  const initialRun: WorkflowRunSummary = {
+    id: 'wf_std_1',
+    name: 'audit',
+    savedName: 'audit',
+    nodeId: 'gpu-box',
+    cwd: '/srv/app',
+    profileId: 'ops',
+    carrierConversationId: 41,
+    status: 'running',
+    createdAt: 1000,
+    updatedAt: 1100,
+    nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'running', conversationId: 42, startedAt: 1005 }],
+  }
+  const settledRun: WorkflowRunSummary = {
+    ...initialRun,
+    status: 'completed',
+    updatedAt: 2000,
+    result: 'Audit finished cleanly',
+    hasResult: true,
+    nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'done', conversationId: 42, startedAt: 1005, endedAt: 1990 }],
+  }
+
+  let inspectCalls = 0
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [
+      makeConvSummary(41, { title: '[workflow] audit', ownedBy: 'helmx', pendingAskCount: 0 }),
+      makeConvSummary(42, { title: 'Inspect repo', ownedBy: 'helmx', parentConversationId: 41, pendingAskCount: 1 }),
+    ],
+    nodes,
+    profiles,
+    locale: 'en',
+    pluginDocs: {
+      'builtin:workflow/runs-signal': { rev: 1, runningCount: 1, standaloneRunningCount: 1, updatedAt: 1100 },
+    },
+    onAction: (pluginId, actionId, input) => {
+      if (pluginId === 'builtin:workflow' && actionId === 'list') {
+        return { workflows: [{ name: 'audit', description: 'Run audit', updatedAt: 1, size: 100, inputSchema: { type: 'object', required: ['branch'], properties: { branch: { type: 'string' }, fix: { type: 'boolean', default: true } } } }] }
+      }
+      if (pluginId === 'builtin:workflow' && actionId === 'get') {
+        return { workflow: { name: 'audit', description: 'Run audit', updatedAt: 1, size: 100, script: 'export const meta = { name: "audit", description: "d" }\nreturn 1' } }
+      }
+      if (pluginId === 'builtin:workflow' && actionId === 'run') {
+        return { run: initialRun }
+      }
+      if (pluginId === 'builtin:workflow' && actionId === 'inspect') {
+        inspectCalls++
+        return { run: inspectCalls === 1 ? initialRun : settledRun }
+      }
+      if (pluginId === 'core:conversations' && actionId === 'create') {
+        return makeConvSummary(99, { title: String((input as { title?: string }).title ?? 'new'), ownedBy: 'human' })
+      }
+      if (pluginId === 'core:conversations' && actionId === 'send') {
+        return { submissionId: 777 }
+      }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps({ wf: 'audit' })
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    await act(async () => {})
+
+    const drawer = ui.container.querySelector('.wf-lib-drawer')!
+    // 填入 CWD + 必填表单字段 branch（未填时点击 Run 会本地拦截，不发 action）
+    await act(async () => { submitRunButton(drawer).click() })
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'run').length, 0, '必填 schema 字段缺失时阻止提交')
+    assert.match(drawer.textContent!, /branch is required/)
+
+    const inputs = [...drawer.querySelectorAll('input[type="text"]')] as HTMLInputElement[]
+    const cwdInput = inputs.find((i) => i.placeholder.includes('/path/to/repo'))!
+    const branchInput = inputs.find((i) => i !== cwdInput)!
+    await act(async () => { setControlledValue(cwdInput, '/srv/app') })
+    await act(async () => { setControlledValue(branchInput, 'main') })
+
+    await act(async () => { submitRunButton(drawer).click() })
+    await act(async () => {})
+
+    const runCall = h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')
+    assert.ok(runCall !== undefined)
+    assert.deepEqual(runCall.input, {
+      name: 'audit',
+      cwd: '/srv/app',
+      args: { branch: 'main', fix: true },
+    }, 'Standalone 运行必须省略 conversationId 并携带表单 args 与 cwd')
+    assert.equal(props.params['run'], 'wf_std_1', '启动后自动切入 WorkflowRunDrawer (?run=...)')
+
+    // 重渲染反映 ?run=wf_std_1，验证 pendingAsk 审批提示跳转 & runs-signal 刷新终态
+    ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+    await act(async () => {})
+    const runDrawer = ui.container.querySelector('.wf-run-drawer')!
+    assert.ok(runDrawer !== null)
+    assert.match(runDrawer.textContent!, /Approval required in child agent/)
+    await act(async () => { buttonByText(runDrawer, 'Review & approve').click() })
+    assert.deepEqual(h.log.drawers, [42], '点击审批跳转子会话 42 抽屉')
+
+    // 推送 runs-signal 新 rev -> RunDrawer 自动再拉 inspect 并展示终态结果 + “带结果进对话”
+    h.setPluginDoc('builtin:workflow/runs-signal', { rev: 2, runningCount: 0, standaloneRunningCount: 0, updatedAt: 2000 })
+    await act(async () => {})
+    assert.match(runDrawer.textContent!, /Audit finished cleanly/)
+
+    const discussBtn = buttonByText(runDrawer, 'Open conversation with result')
+    await act(async () => { discussBtn.click() })
+    await act(async () => {})
+
+    const createCall = h.log.actions.find((a) => a.pluginId === 'core:conversations' && a.actionId === 'create')
+    const sendCall = h.log.actions.find((a) => a.pluginId === 'core:conversations' && a.actionId === 'send')
+    assert.deepEqual(createCall?.input, {
+      title: 'audit (wf_std_1)',
+      nodeId: 'gpu-box',
+      cwd: '/srv/app',
+      profileId: 'ops',
+    })
+    assert.equal((sendCall?.input as { conversationId?: number }).conversationId, 99)
+    assert.match((sendCall?.input as { text?: string }).text ?? '', /Audit finished cleanly/)
+    assert.deepEqual(h.log.screens, ['conversation:99'])
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('Runs 页签：筛选 standalone 运行并执行失败批量恢复', { timeout: 60_000 }, async () => {
+  const runsPayload: WorkflowRunSummary[] = [
+    {
+      id: 'wf_fail_std',
+      name: 'nightly',
+      status: 'failed',
+      resumable: true,
+      createdAt: 100,
+      updatedAt: 200,
+      error: 'timeout',
+    },
+    {
+      id: 'wf_conv_done',
+      name: 'helper',
+      conversationId: 3,
+      status: 'completed',
+      createdAt: 50,
+      updatedAt: 90,
+    },
+  ]
+
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [],
+    locale: 'en',
+    onAction: (_pluginId, actionId, input) => {
+      if (actionId === 'list') return { workflows: [] }
+      if (actionId === 'runs') {
+        const { standalone } = (input ?? {}) as { standalone?: boolean }
+        return {
+          runs: standalone === true ? runsPayload.filter((r) => r.conversationId === undefined) : runsPayload,
+        }
+      }
+      if (actionId === 'resume_failed') {
+        return { resumed: [{ id: 'wf_new_1' }], skipped: [] }
+      }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps()
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    // 切换顶栏 SegmentedControl 到 Runs
+    await act(async () => { buttonByText(ui.container, 'Runs').click() })
+    ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+    await act(async () => {})
+
+    assert.equal(props.params['tab'], 'runs')
+    assert.equal(ui.container.querySelectorAll('.helmx-list-row[data-run-id]').length, 2)
+
+    // 筛选 Standalone
+    const filterBar = ui.container.querySelector('.wf-runs-filter-bar')!
+    await act(async () => { buttonByText(filterBar, 'Standalone').click() })
+    await act(async () => {})
+    const runsCall = h.log.actions.filter((a) => a.actionId === 'runs').at(-1)
+    assert.deepEqual(runsCall?.input, { limit: 100, standalone: true })
+    assert.equal(ui.container.querySelectorAll('.helmx-list-row[data-run-id]').length, 1)
+
+    // 点击批量恢复失败
+    await act(async () => { buttonByText(filterBar, 'Resume failed (1)').click() })
+    await act(async () => {})
+    const batchCall = h.log.actions.find((a) => a.actionId === 'resume_failed')
+    assert.deepEqual(batchCall?.input, { standalone: true })
   } finally {
     ui.unmount()
   }

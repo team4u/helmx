@@ -6,6 +6,8 @@ import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync } from 'node:fs'
 import { basename } from 'node:path'
 import {
   HelmxError,
+  isAbsoluteTargetPath,
+  isValidNodeId,
   redactJsonValue,
   type AgentExecutionInfo,
   type AgentSpawnRequest,
@@ -25,6 +27,7 @@ import {
   JournalWriter,
   MAX_SCRIPT_LENGTH,
   normalizeWorkflowArgs,
+  validateWorkflowInputArgs,
   WORKFLOW_ACTION_CAP,
   WORKFLOW_AGENT_CAP,
   WORKFLOW_ITEM_CAP,
@@ -308,7 +311,8 @@ export class WorkflowService {
     await this.cancellation.cancelBoundary(`run:${runId}`, [...activeRun.childConversations], (run, isWithin, seeds) => {
       if (run === activeRun) return true
       for (const seed of seeds) {
-        if (isWithin(run.conversationId, seed)) return true
+        if (run.conversationId !== undefined && isWithin(run.conversationId, seed)) return true
+        if (run.carrierConversationId !== undefined && isWithin(run.carrierConversationId, seed)) return true
       }
       return false
     })
@@ -318,7 +322,8 @@ export class WorkflowService {
   async cancelRunsUnderConversation(conversationId: number): Promise<void> {
     if (this.core.isHostClosing() && this.core.isAutoRecoverOnRestart()) return
     await this.cancellation.cancelBoundary(`conv:${conversationId}`, [conversationId], (run, isWithin) =>
-      isWithin(run.conversationId, conversationId),
+      (run.conversationId !== undefined && isWithin(run.conversationId, conversationId)) ||
+      (run.carrierConversationId !== undefined && isWithin(run.carrierConversationId, conversationId)),
     )
   }
 
@@ -329,7 +334,7 @@ export class WorkflowService {
     const task = (async () => {
       await this.cancelRunsUnderConversation(conversationId)
       const directSettling = [...this.core.settling.values()]
-        .filter((r) => r.conversationId === conversationId)
+        .filter((r) => r.conversationId === conversationId || r.carrierConversationId === conversationId)
         .map((r) => r.done)
       if (directSettling.length > 0) await Promise.allSettled(directSettling)
       if (this.core.closed) return
@@ -389,6 +394,47 @@ export class WorkflowService {
     }
     const explicitLabel = request.label !== undefined ? this.redact(request.label.trim()) : undefined
 
+    if (request.nodeId !== undefined && !isValidNodeId(request.nodeId)) {
+      throw new HelmxError(
+        'validation_error',
+        `nodeId 格式非法：${String(request.nodeId)}`,
+        400,
+        { nodeId: request.nodeId },
+      )
+    }
+    let normalizedCwd: string | undefined
+    if (request.cwd !== undefined) {
+      if (typeof request.cwd !== 'string' || request.cwd.trim() === '' || !isAbsoluteTargetPath(request.cwd)) {
+        throw new HelmxError(
+          'validation_error',
+          `cwd 必须是非空绝对路径（收到 ${String(request.cwd)}）`,
+          400,
+          { cwd: request.cwd },
+        )
+      }
+      normalizedCwd = request.cwd
+    }
+    let normalizedProfileId: string | undefined
+    if (request.profileId !== undefined) {
+      if (typeof request.profileId !== 'string' || request.profileId.trim() === '') {
+        throw new HelmxError(
+          'validation_error',
+          `profileId 必须为非空字符串（收到 ${String(request.profileId)}）`,
+          400,
+          { profileId: request.profileId },
+        )
+      }
+      normalizedProfileId = request.profileId.trim()
+      if (this.host.hasProfile !== undefined && !(await this.host.hasProfile(normalizedProfileId))) {
+        throw new HelmxError(
+          'validation_error',
+          `profileId 不存在：${normalizedProfileId}`,
+          400,
+          { profileId: normalizedProfileId },
+        )
+      }
+    }
+
     const sources = [request.name, request.script, request.scriptPath].filter((v) => v !== undefined)
     if (sources.length > 1) {
       throw new HelmxError(
@@ -421,6 +467,13 @@ export class WorkflowService {
       }
 
       if (replayHeader.kind === 'subagent') {
+        if (request.nodeId !== undefined || normalizedCwd !== undefined || normalizedProfileId !== undefined) {
+          throw new HelmxError(
+            'validation_error',
+            '单子代理 resumeFromRunId 不允许指定 nodeId/cwd/profileId',
+            400,
+          )
+        }
         return this.subagentDriver.resumeSubagentByRunId(replayHeader, replayDetail, request, {
           parentToolCallId,
           explicitLabel,
@@ -431,15 +484,66 @@ export class WorkflowService {
     }
 
     const conversationId = request.conversationId ?? replayHeader?.conversationId
-    if (conversationId === undefined) {
-      throw new HelmxError('validation_error', '缺少工作流目标会话：提供 conversationId，或从 CLI 使用 --current', 400)
+    const hasStandaloneTarget =
+      request.nodeId !== undefined || normalizedCwd !== undefined || normalizedProfileId !== undefined
+    if (conversationId !== undefined && hasStandaloneTarget) {
+      throw new HelmxError(
+        'validation_error',
+        'conversationId 与 nodeId/cwd/profileId 互斥：关联会话运行时靶点由会话继承，独立运行请省略 conversationId',
+        400,
+        { conversationId, nodeId: request.nodeId, cwd: normalizedCwd, profileId: normalizedProfileId },
+      )
     }
 
-    let parent: ConversationSummary
-    try {
-      parent = this.host.getConversation(conversationId)
-    } catch {
-      throw new HelmxError('not_found', `会话 ${conversationId} 不存在，无法在其下运行工作流`, 404, { conversationId })
+    let effectiveNodeId = request.nodeId
+    let effectiveCwd = normalizedCwd
+    let effectiveProfileId = normalizedProfileId
+    let carrierConversationId: number | undefined
+    if (replayHeader !== undefined && replayHeader.kind === 'workflow' && replayHeader.conversationId === undefined) {
+      if (effectiveNodeId !== undefined && effectiveNodeId !== replayHeader.nodeId) {
+        throw new HelmxError(
+          'validation_error',
+          `独立工作流 ${replayHeader.id} 的 nodeId（${replayHeader.nodeId ?? '默认'}）与请求的 ${effectiveNodeId} 不一致`,
+          400,
+          { runId: replayHeader.id, recordedNodeId: replayHeader.nodeId, requestedNodeId: effectiveNodeId },
+        )
+      }
+      if (effectiveCwd !== undefined && effectiveCwd !== replayHeader.cwd) {
+        throw new HelmxError(
+          'validation_error',
+          `独立工作流 ${replayHeader.id} 的 cwd（${replayHeader.cwd ?? '默认'}）与请求的 ${effectiveCwd} 不一致`,
+          400,
+          { runId: replayHeader.id, recordedCwd: replayHeader.cwd, requestedCwd: effectiveCwd },
+        )
+      }
+      if (effectiveProfileId !== undefined && effectiveProfileId !== replayHeader.profileId) {
+        throw new HelmxError(
+          'validation_error',
+          `独立工作流 ${replayHeader.id} 的 profileId（${replayHeader.profileId ?? '默认'}）与请求的 ${effectiveProfileId} 不一致`,
+          400,
+          { runId: replayHeader.id, recordedProfileId: replayHeader.profileId, requestedProfileId: effectiveProfileId },
+        )
+      }
+      effectiveNodeId = replayHeader.nodeId
+      effectiveCwd = replayHeader.cwd
+      effectiveProfileId = replayHeader.profileId
+      if (replayHeader.carrierConversationId !== undefined) {
+        try {
+          this.host.getConversation(replayHeader.carrierConversationId)
+          carrierConversationId = replayHeader.carrierConversationId
+        } catch {
+          carrierConversationId = undefined
+        }
+      }
+    }
+
+    let parent: ConversationSummary | undefined
+    if (conversationId !== undefined) {
+      try {
+        parent = this.host.getConversation(conversationId)
+      } catch {
+        throw new HelmxError('not_found', `会话 ${conversationId} 不存在，无法在其下运行工作流`, 404, { conversationId })
+      }
     }
 
     let script = ''
@@ -490,27 +594,40 @@ export class WorkflowService {
       throw new HelmxError('validation_error', `工作流脚本 ${script.length} 字符，超过上限 ${MAX_SCRIPT_LENGTH}`, 400)
     }
 
-    const args =
+    let args =
       request.args !== undefined
         ? normalizeWorkflowArgs(request.args)
         : replayDetail?.args !== undefined
           ? replayDetail.args
           : undefined
 
+    const meta = this.library.peekMeta(script)
+    if (meta?.inputSchema !== undefined) {
+      const checked = validateWorkflowInputArgs(meta.inputSchema, args)
+      if (!checked.ok) {
+        throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name })
+      }
+      args = checked.args
+    }
+
     const runId = newRunId()
     const createdAt = Date.now()
-    const journalPath = this.repo.journalPathFor(conversationId, runId)
-    const meta = this.library.peekMeta(script)
+    const journalPath = this.repo.journalPathFor(runId)
     const scriptBase = scriptPath !== undefined ? basename(scriptPath, '.js') : undefined
     const notifyParentOnSettle =
-      context?.notifyParentOnSettle === true ||
-      (context?.notifyParentOnSettle === undefined && replayHeader?.notifyParentOnSettle === true)
+      conversationId !== undefined &&
+      (context?.notifyParentOnSettle === true ||
+        (context?.notifyParentOnSettle === undefined && replayHeader?.notifyParentOnSettle === true))
 
     const header: DslWorkflowRunHeader = {
       id: runId,
       kind: 'workflow',
       name: explicitLabel ?? meta?.name ?? replayHeader?.name ?? (scriptBase || runId),
-      conversationId,
+      ...(conversationId !== undefined ? { conversationId } : {}),
+      ...(carrierConversationId !== undefined ? { carrierConversationId } : {}),
+      ...(effectiveNodeId !== undefined ? { nodeId: effectiveNodeId } : {}),
+      ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
+      ...(effectiveProfileId !== undefined ? { profileId: effectiveProfileId } : {}),
       ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
       status: 'running',
       phase: 'running',
@@ -535,8 +652,9 @@ export class WorkflowService {
     if (replayHeader !== undefined) this.core.resumingLocks.add(replayHeader.id)
     try {
       this.core.assertNotClosed()
-      this.cancellation.assertNotCancelling(conversationId)
-      mkdirSync(this.repo.artifactsDir(conversationId), { recursive: true })
+      if (conversationId !== undefined) this.cancellation.assertNotCancelling(conversationId)
+      if (carrierConversationId !== undefined) this.cancellation.assertNotCancelling(carrierConversationId)
+      mkdirSync(this.repo.runsDir(), { recursive: true })
       const journalFd = openSync(journalPath, 'wx')
       try {
         fsyncSync(journalFd)
@@ -548,7 +666,7 @@ export class WorkflowService {
       this.core.active.set(runId, run)
       let headerSaved = false
       try {
-        await this.repo.saveDetail(conversationId, detail)
+        await this.repo.saveDetail(detail)
         headerSaved = true
         this.repo.saveHeader(header)
         await this.repo.flush()

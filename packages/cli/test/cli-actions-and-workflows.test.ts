@@ -725,3 +725,118 @@ test('plugins doc: GET /api/plugins/:id/docs/:name; --json returns full envelope
   assert.equal(noArgs.code, 1)
   assert.equal(parseCliError(noArgs).code, 'missing_id')
 })
+
+test('workflows run extensions: defaultCwd suppression, --args-file <path|->, and --result-only', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-wf-ext-')
+  const manifests = [
+    {
+      pluginId: 'builtin:workflow',
+      id: 'run',
+      description: 'Start a workflow run',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          script: { type: 'string' },
+          args: {},
+          resumeFromRunId: { type: 'string' },
+          conversationId: { type: 'integer' },
+          nodeId: { type: 'string' },
+          cwd: { type: 'string' },
+          wait: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      outputSchema: { type: 'object', properties: { run: { type: 'object' } }, required: ['run'], additionalProperties: false },
+      cli: {
+        command: ['workflows', 'run'],
+        positional: [{ field: 'name', readFileInto: 'script' }],
+        timeoutMs: 0,
+        defaultCwd: { field: 'cwd', nodeIdField: 'nodeId', unlessFields: ['conversationId', 'resumeFromRunId'] },
+        jsonFileFields: ['args'],
+        resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
+      },
+    },
+  ]
+  const hub = await startMockHub(
+    {
+      'POST /api/actions/builtin%3Aworkflow/run': (body) => {
+        const input = ((body as { input?: Record<string, unknown> })?.input ?? {}) as Record<string, unknown>
+        return {
+          body: {
+            run: {
+              id: 'wf_ext',
+              status: 'completed',
+              ...(input['name'] !== 'void-wf' ? { result: { summary: 'ok', args: input['args'] } } : {}),
+            },
+          },
+        }
+      },
+    },
+    { defaultActions: manifests, autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  // 1. Standalone local call auto-injects ctx.cwd
+  const stdLocal = await runCliCaptured(['workflows', 'run', 'my-wf', '--json'], env, { cwd: dir })
+  assert.equal(stdLocal.code, 0, stdLocal.err)
+  assert.deepEqual((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input, {
+    name: 'my-wf',
+    cwd: dir,
+  })
+
+  // 2. Non-local --node-id / --conversation-id / --current / --resume-from-run-id all suppress auto cwd
+  await runCliCaptured(['workflows', 'run', 'my-wf', '--node-id', 'gpu-1', '--json'], env, { cwd: dir })
+  assert.equal((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['cwd'], undefined)
+
+  await runCliCaptured(['workflows', 'run', 'my-wf', '--conversation-id', '5', '--json'], env, { cwd: dir })
+  assert.equal((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['cwd'], undefined)
+
+  await runCliCaptured(['workflows', 'run', '--resume-from-run-id', 'wf_old', '--json'], env, { cwd: dir })
+  assert.equal((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['cwd'], undefined)
+
+  await runCliCaptured(['workflows', 'run', 'my-wf', '--current', '--json'], { ...env, HELMX_CONVERSATION_ID: '3' }, { cwd: dir })
+  assert.equal((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['cwd'], undefined)
+
+  // 3. --args-file <path> & --args-file - (piped stdin); conflict with --args; TTY error
+  const argsFile = path.join(dir, 'args.json')
+  await fsp.writeFile(argsFile, JSON.stringify({ env: 'staging', n: 2 }), 'utf8')
+  const fromFile = await runCliCaptured(['workflows', 'run', 'my-wf', '--args-file', argsFile, '--json'], env, { cwd: dir })
+  assert.equal(fromFile.code, 0, fromFile.err)
+  assert.deepEqual((hub.hits.at(-1)?.body as { input?: Record<string, unknown> })?.input?.['args'], { env: 'staging', n: 2 })
+
+  const fromStdin = await runCliCaptured(
+    ['workflows', 'run', 'my-wf', '--args-file', '-', '--wait', '--result-only', '--json'],
+    env,
+    { cwd: dir, stdin: { isTTY: false, readAll: async () => '{"from":"pipe"}' } },
+  )
+  assert.equal(fromStdin.code, 0, fromStdin.err)
+  assert.deepEqual(JSON.parse(fromStdin.out), { summary: 'ok', args: { from: 'pipe' } })
+
+  // TTY stdin rejected
+  const ttyErr = await runCliCaptured(
+    ['workflows', 'run', 'my-wf', '--args-file', '-', '--json'],
+    env,
+    { cwd: dir, stdin: { isTTY: true, readAll: async () => '' } },
+  )
+  assert.equal(ttyErr.code, 1)
+  assert.equal(parseCliError(ttyErr).code, 'missing_stdin')
+
+  // Conflict --args + --args-file
+  const conflict = await runCliCaptured(
+    ['workflows', 'run', 'my-wf', '--args', '{}', '--args-file', argsFile, '--json'],
+    env,
+    { cwd: dir },
+  )
+  assert.equal(conflict.code, 1)
+  assert.equal(parseCliError(conflict).code, 'conflicting_flags')
+
+  // 4. --result-only without --wait fails; void result prints null in --json mode
+  const noWait = await runCliCaptured(['workflows', 'run', 'my-wf', '--result-only', '--json'], env, { cwd: dir })
+  assert.equal(noWait.code, 1)
+  assert.equal(parseCliError(noWait).code, 'missing_required_flag')
+
+  const voidResult = await runCliCaptured(['workflows', 'run', 'void-wf', '--wait', '--result-only', '--json'], env, { cwd: dir })
+  assert.equal(voidResult.code, 0, voidResult.err)
+  assert.equal(voidResult.out.trim(), 'null')
+})

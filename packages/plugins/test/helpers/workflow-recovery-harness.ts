@@ -70,14 +70,13 @@ function tsxDirectArgs(): readonly string[] {
   return cachedTsxLoaderArgs
 }
 
-export function detailPathOf(dataDir: string, convId: number, runId: string): string {
+export function detailPathOf(dataDir: string, _convId: number, runId: string): string {
   return join(
     dataDir,
     'plugins',
     'builtin%3Aworkflow',
-    'artifacts',
-    String(convId),
-    `wf-${runId}.detail.json`,
+    'runs',
+    `${runId}.detail.json`,
   )
 }
 

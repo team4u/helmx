@@ -40,14 +40,14 @@ const timeout = { timeout: 60_000 } as const
 
 function readDetail(dataDir: string, runId: string): RunDetail {
   return JSON.parse(
-    readFileSync(join(dataDir, 'artifacts', '1', `wf-${runId}.detail.json`), 'utf-8'),
+    readFileSync(join(dataDir, 'runs', `${runId}.detail.json`), 'utf-8'),
   ) as RunDetail
 }
 
-function writeDetail(dataDir: string, detail: RunDetail, conversationId = 1): void {
-  const dir = join(dataDir, 'artifacts', String(conversationId))
+function writeDetail(dataDir: string, detail: RunDetail, _conversationId = 1): void {
+  const dir = join(dataDir, 'runs')
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, `wf-${detail.id}.detail.json`), JSON.stringify(detail), 'utf8')
+  writeFileSync(join(dir, `${detail.id}.detail.json`), JSON.stringify(detail), 'utf8')
 }
 
 function makeStateStore(): WorkflowKvStore<RunHeader> {
@@ -243,7 +243,7 @@ describe('startBackgroundAgent', () => {
     const header = readHeader(state, run.id)
     assert.equal(header.kind, 'subagent')
     assert.ok(typeof header.notifiedAt === 'number')
-    assert.equal(existsSync(join(dataDir, 'artifacts', '1', `workflow-${run.id}.jsonl`)), false, '单子代理不得打开/创建空 .jsonl 账本文件')
+    assert.equal(existsSync(join(dataDir, 'runs', `${run.id}.jsonl`)), false, '单子代理不得打开/创建空 .jsonl 账本文件')
     await service.close()
     const reopened = new WorkflowService({ dataDir, host, kv: state })
     await reopened.init()
@@ -564,7 +564,7 @@ describe('startBackgroundAgent', () => {
   it('常规 workflow 的 interrupted 记录沿用账本恢复文案（不误用 subagent 文案）', timeout, async () => {
     const host = makeHost()
     const state = makeStateStore()
-    const journalPath = join(dataDir, 'artifacts', '1', 'workflow-wf_wfdsldead00001.jsonl')
+    const journalPath = join(dataDir, 'runs', 'wf_wfdsldead00001.jsonl')
     state.set('wf_wfdsldead00001', {
       id: 'wf_wfdsldead00001',
       kind: 'workflow',

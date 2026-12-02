@@ -80,21 +80,27 @@ export class StartupRecoveryCoordinator {
         continue
       }
 
-      try {
-        host.getConversation(header.conversationId)
-      } catch (error) {
-        const kindLabel = header.kind === 'subagent' ? 'subagent' : '工作流'
-        const code = error instanceof HelmxError && error.code !== '' ? error.code : 'parent_conversation_unavailable'
-        for (const id of childIds) abortChildIds.add(id)
-        plan.push({
-          kind: 'fail_and_abort',
-          header,
-          detail,
-          code,
-          reason: `${kindLabel} 所属父会话 ${header.conversationId} 不可用，无法恢复：${errorMessage(error)}`,
-          childIds,
-        })
-        continue
+      const parentCheckId =
+        header.kind === 'subagent'
+          ? header.conversationId
+          : (header.conversationId ?? header.carrierConversationId)
+      if (parentCheckId !== undefined) {
+        try {
+          host.getConversation(parentCheckId)
+        } catch (error) {
+          const kindLabel = header.kind === 'subagent' ? 'subagent' : '工作流'
+          const code = error instanceof HelmxError && error.code !== '' ? error.code : 'parent_conversation_unavailable'
+          for (const id of childIds) abortChildIds.add(id)
+          plan.push({
+            kind: 'fail_and_abort',
+            header,
+            detail,
+            code,
+            reason: `${kindLabel} 所属${header.conversationId === undefined ? '载体' : '父'}会话 ${parentCheckId} 不可用，无法恢复：${errorMessage(error)}`,
+            childIds,
+          })
+          continue
+        }
       }
 
       if (header.kind === 'subagent') {
@@ -150,7 +156,12 @@ export class StartupRecoveryCoordinator {
 
         // Queue outbox notifications for already-settled runs that never finished notifying.
         for (const header of repo.listHeaders()) {
-          if (header.phase === 'settled' && header.notifyParentOnSettle === true && header.notifiedAt === undefined) {
+          if (
+            header.phase === 'settled' &&
+            header.conversationId !== undefined &&
+            header.notifyParentOnSettle === true &&
+            header.notifiedAt === undefined
+          ) {
             this.queueOutboxNotify(header, repo.loadDetail(header))
           }
         }
@@ -161,7 +172,11 @@ export class StartupRecoveryCoordinator {
             item.header.phase = 'settled'
             item.header.updatedAt = Date.now()
             repo.saveHeader(item.header)
-            if (item.header.notifyParentOnSettle === true && item.header.notifiedAt === undefined) {
+            if (
+              item.header.conversationId !== undefined &&
+              item.header.notifyParentOnSettle === true &&
+              item.header.notifiedAt === undefined
+            ) {
               this.queueOutboxNotify(item.header, repo.loadDetail(item.header))
             }
             changed = true
@@ -194,10 +209,14 @@ export class StartupRecoveryCoordinator {
               this.core.resumabilityContext(),
               { mode: 'failed' },
             ).resumable
-            await repo.saveDetail(item.header.conversationId, item.detail)
+            await repo.saveDetail(item.detail)
             repo.saveHeader(item.header)
             changed = true
-            if (item.header.notifyParentOnSettle === true && item.header.notifiedAt === undefined) {
+            if (
+              item.header.conversationId !== undefined &&
+              item.header.notifyParentOnSettle === true &&
+              item.header.notifiedAt === undefined
+            ) {
               this.queueOutboxNotify(item.header, item.detail)
             }
             this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(item.header) })
@@ -284,6 +303,8 @@ export class StartupRecoveryCoordinator {
   }
 
   private queueOutboxNotify(header: RunHeader, detail: RunDetail): void {
+    const parentConversationId = header.conversationId
+    if (parentConversationId === undefined) return
     const { host, repo } = this.core.deps
     this.pendingOutboxNotifies.push(async () => {
       if (host.onBackgroundAgentSettled === undefined) return
@@ -291,11 +312,11 @@ export class StartupRecoveryCoordinator {
       const info =
         header.kind === 'subagent'
           ? {
-              parentConversationId: header.conversationId,
+              parentConversationId,
               ...(header.agentType !== undefined ? { agentType: header.agentType } : {}),
               ...(header.execution !== undefined ? { execution: header.execution } : {}),
             }
-          : { parentConversationId: header.conversationId }
+          : { parentConversationId }
       await host.onBackgroundAgentSettled(summary, info)
       header.notifiedAt = Date.now()
       repo.saveHeader(header)

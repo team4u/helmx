@@ -42,6 +42,22 @@ export interface PluginActionCliPositionalSpec {
   readFileInto?: string
 }
 
+export interface PluginActionCliDefaultCwdSpec {
+  /** Input property name that receives the CLI caller's working directory (`cwd`). */
+  field: string
+  /** Optional target nodeId property name; `cwd` is injected only when omitted or `'local'`. */
+  nodeIdField?: string
+  /** Optional sibling property names that suppress default `cwd` injection when present. */
+  unlessFields?: string[]
+}
+
+export interface PluginActionCliResultExtractSpec {
+  /** Property path extracted from the action response when `--result-only` is passed. */
+  path: string[]
+  /** Optional boolean input field that must be true when `--result-only` is passed. */
+  requiresFlag?: string
+}
+
 export interface PluginActionCliSpec {
   /** Top-level command path; defaults to [pluginId without the builtin: prefix, actionId]. */
   command?: string[]
@@ -53,6 +69,12 @@ export interface PluginActionCliSpec {
   positional?: PluginActionCliPositionalSpec[]
   /** Overrides the CLI request default timeout (milliseconds; 0 means no timeout, for long-running actions like workflow run). */
   timeoutMs?: number
+  /** Injects the CLI caller's `cwd` into the named input field when target is local and none of `unlessFields` is set. */
+  defaultCwd?: PluginActionCliDefaultCwdSpec
+  /** Generates `--<field>-file <path|->` flags to load JSON values from files or piped stdin. */
+  jsonFileFields?: string[]
+  /** Registers `--result-only` to extract and print a nested field from the action response. */
+  resultExtract?: PluginActionCliResultExtractSpec
 }
 
 /**

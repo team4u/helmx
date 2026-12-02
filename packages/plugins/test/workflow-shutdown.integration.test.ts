@@ -43,7 +43,7 @@ async function verifyShutdownPersistence(options: { autoRecover: boolean }): Pro
       assert.equal(header.phase, 'settled')
     }
     const detail = JSON.parse(
-      await readFile(join(dataDir, 'plugins', 'builtin%3Aworkflow', 'artifacts', '1', `wf-${run.id}.detail.json`), 'utf-8'),
+      await readFile(join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${run.id}.detail.json`), 'utf-8'),
     ) as { id: string; script?: string }
     assert.equal(detail.id, run.id)
     assert.ok(typeof detail.script === 'string' && detail.script.includes('shutdown-persistence'))

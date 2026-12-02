@@ -23,7 +23,7 @@ export interface RunRuntimeCaps {
 
 export interface RunSettlementSpec {
   applyOutcome(hostClosing: boolean): Promise<{ suspending: boolean }> | { suspending: boolean }
-  getNotifyInfo(): { parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo }
+  getNotifyInfo(): { parentConversationId?: number; agentType?: string; execution?: AgentExecutionInfo }
 }
 
 /** Redact arbitrary error/diagnostic text safely without throwing. */
@@ -59,7 +59,19 @@ export function assertResumeConversationMatch(
   replayHeader: RunHeader,
   requestedConversationId: number | undefined,
 ): void {
-  if (requestedConversationId === undefined || requestedConversationId === replayHeader.conversationId) {
+  if (requestedConversationId === undefined) return
+  if (replayHeader.conversationId === undefined) {
+    throw new HelmxError(
+      'validation_error',
+      `恢复目标不匹配：工作流 ${replayHeader.id} 为独立运行，不能改在会话 ${requestedConversationId} 下恢复`,
+      400,
+      {
+        runId: replayHeader.id,
+        requestedConversationId,
+      },
+    )
+  }
+  if (requestedConversationId === replayHeader.conversationId) {
     return
   }
   const targetLabel = replayHeader.kind === 'subagent' ? '子代理' : '工作流'
@@ -146,7 +158,10 @@ export class RunCoordinatorCore {
     const now = Date.now()
     const run: ActiveRun = {
       runId: header.id,
-      conversationId: header.conversationId,
+      ...(header.conversationId !== undefined ? { conversationId: header.conversationId } : {}),
+      ...(header.kind === 'workflow' && header.carrierConversationId !== undefined
+        ? { carrierConversationId: header.carrierConversationId }
+        : {}),
       abort: new AbortController(),
       header,
       detail,
@@ -257,7 +272,7 @@ export class RunCoordinatorCore {
 
   private async persistTerminalState(run: ActiveRun): Promise<void> {
     try {
-      await this.deps.repo.saveDetail(run.conversationId, run.detail)
+      await this.deps.repo.saveDetail(run.detail)
       this.deps.repo.saveHeader(run.header)
       await this.deps.repo.flush()
     } catch (persistError) {
@@ -331,8 +346,13 @@ export class RunCoordinatorCore {
     spec: RunSettlementSpec,
     onBackgroundAgentSettled: NonNullable<WorkflowServiceHost['onBackgroundAgentSettled']>,
   ): Promise<void> {
+    const info = spec.getNotifyInfo()
+    if (info.parentConversationId === undefined) return
     try {
-      await onBackgroundAgentSettled({ ...run.summary }, spec.getNotifyInfo())
+      await onBackgroundAgentSettled(
+        { ...run.summary },
+        info as { parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo },
+      )
       run.header.notifiedAt = Date.now()
       this.deps.repo.saveHeader(run.header)
       await this.deps.repo.flush()

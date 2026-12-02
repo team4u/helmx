@@ -5,6 +5,7 @@
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import { formatModelShortName } from '@helmx/plugin-client'
 import type { ConversationEntry, ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
+import type { WorkflowRunSummary } from '../../contracts-types.js'
 import {
   buildWorkflowEditRequestLines,
   libArgsInvalidJson,
@@ -340,6 +341,7 @@ export interface SavedWorkflowView {
   description?: string
   whenToUse?: string
   phases?: Array<{ title: string; detail?: string; model?: string }>
+  inputSchema?: Record<string, unknown>
 }
 
 export interface SavedWorkflowDetailView extends SavedWorkflowView {
@@ -373,6 +375,7 @@ function parseSavedWorkflowEntry(item: unknown): SavedWorkflowView | undefined {
   const metadataError = inspectString(rec, 'metadataError')
   const description = inspectString(rec, 'description')
   const whenToUse = inspectString(rec, 'whenToUse')
+  const inputSchema = asPlainRecord(rec['inputSchema'])
   return {
     name,
     updatedAt: rec['updatedAt'],
@@ -382,6 +385,7 @@ function parseSavedWorkflowEntry(item: unknown): SavedWorkflowView | undefined {
     ...(description !== undefined ? { description } : {}),
     ...(whenToUse !== undefined ? { whenToUse } : {}),
     ...(phases !== undefined ? { phases } : {}),
+    ...(inputSchema !== undefined ? { inputSchema } : {}),
   }
 }
 
@@ -464,4 +468,96 @@ export function parseResumeFailedResult(raw: unknown): { resumedCount: number; s
     if (s === undefined || typeof s['runId'] !== 'string' || typeof s['reason'] !== 'string') return undefined
   }
   return { resumedCount: rec['resumed'].length, skippedCount: rec['skipped'].length }
+}
+
+const VALID_RUN_STATUSES = new Set(['running', 'completed', 'failed', 'aborted'])
+
+export function parseWorkflowRunSummary(raw: unknown): WorkflowRunSummary | undefined {
+  const rec = asPlainRecord(raw)
+  if (rec === undefined) return undefined
+  if (typeof rec['id'] !== 'string' || rec['id'] === '') return undefined
+  if (typeof rec['name'] !== 'string') return undefined
+  if (typeof rec['status'] !== 'string' || !VALID_RUN_STATUSES.has(rec['status'])) return undefined
+  if (typeof rec['createdAt'] !== 'number' || typeof rec['updatedAt'] !== 'number') return undefined
+  return rec as unknown as WorkflowRunSummary
+}
+
+export function parseWorkflowRunList(raw: unknown): WorkflowRunSummary[] | undefined {
+  const rec = asPlainRecord(raw)
+  if (rec === undefined || !Array.isArray(rec['runs'])) return undefined
+  const out: WorkflowRunSummary[] = []
+  for (const item of rec['runs']) {
+    const parsed = parseWorkflowRunSummary(item)
+    if (parsed === undefined) return undefined
+    out.push(parsed)
+  }
+  return out
+}
+
+export function parseWorkflowRunResult(raw: unknown): WorkflowRunSummary | undefined {
+  const rec = asPlainRecord(raw)
+  if (rec === undefined) return undefined
+  return parseWorkflowRunSummary(rec['run'])
+}
+
+export function filterWorkflowRuns(runs: ReadonlyArray<WorkflowRunSummary>, query: string): WorkflowRunSummary[] {
+  const q = query.trim().toLowerCase()
+  if (q === '') return [...runs]
+  return runs.filter((run) => {
+    const convText = run.conversationId !== undefined ? `#${run.conversationId}` : ''
+    return (
+      run.id.toLowerCase().includes(q) ||
+      run.name.toLowerCase().includes(q) ||
+      (run.savedName ?? '').toLowerCase().includes(q) ||
+      (run.cwd ?? '').toLowerCase().includes(q) ||
+      (run.nodeId ?? '').toLowerCase().includes(q) ||
+      (run.profileId ?? '').toLowerCase().includes(q) ||
+      (run.error ?? '').toLowerCase().includes(q) ||
+      convText.includes(q)
+    )
+  })
+}
+
+const DISCUSS_RESULT_MAX_CHARS = 6000
+
+export function buildDiscussRunPrompt(
+  run: WorkflowRunSummary,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  const title = run.savedName ?? run.name
+  const isZh = locale === 'zh-CN'
+  const lines: string[] = [
+    isZh
+      ? `工作流「${title}」（runId: ${run.id}，状态: ${run.status}）已结束，请基于以下运行信息继续协助处理：`
+      : `Workflow "${title}" (runId: ${run.id}, status: ${run.status}) finished. Continue working with this output:`,
+  ]
+  if (run.cwd !== undefined) {
+    lines.push(isZh ? `- 工作目录：\`${run.cwd}\`` : `- Working directory: \`${run.cwd}\``)
+  }
+  if (run.nodeId !== undefined) {
+    lines.push(isZh ? `- 执行节点：\`${run.nodeId}\`` : `- Node: \`${run.nodeId}\``)
+  }
+  if (run.error !== undefined && run.error.trim() !== '') {
+    lines.push('')
+    lines.push(isZh ? '### 错误信息' : '### Error')
+    lines.push(run.error.trim())
+  }
+  if (run.result !== undefined) {
+    const rawText = typeof run.result === 'string' ? run.result : (stringifyPretty(run.result) ?? String(run.result))
+    const truncated =
+      rawText.length > DISCUSS_RESULT_MAX_CHARS
+        ? `${rawText.slice(0, DISCUSS_RESULT_MAX_CHARS)}\n…(truncated, ${rawText.length} chars total)`
+        : rawText
+    lines.push('')
+    lines.push(isZh ? '### 运行结果' : '### Output')
+    lines.push(typeof run.result === 'string' ? truncated : `\`\`\`json\n${truncated}\n\`\`\``)
+  } else if (run.hasResult === true) {
+    lines.push('')
+    lines.push(
+      isZh
+        ? `（结果体积较大未内联，可调用 builtin:workflow.inspect({ runId: "${run.id}" }) 读取完整结果。）`
+        : `(Result omitted inline; call builtin:workflow.inspect({ runId: "${run.id}" }) to read full output.)`,
+    )
+  }
+  return lines.join('\n')
 }

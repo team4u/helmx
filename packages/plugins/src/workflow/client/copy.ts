@@ -162,10 +162,45 @@ export const COPY = {
   libPhasesUndeclared: { en: 'Not declared', 'zh-CN': '未声明' },
   libSourceSection: { en: 'Script Source (Read-only)', 'zh-CN': '脚本源码（只读）' },
   libCopySource: { en: 'Copy source', 'zh-CN': '复制源码' },
-  libRunSection: { en: 'Run in Conversation', 'zh-CN': '在指定会话中运行' },
+  libTabDefinitions: { en: 'Definitions', 'zh-CN': '工作流定义' },
+  libTabRuns: { en: 'Runs', 'zh-CN': '运行记录' },
+  libDrawerTabRun: { en: 'Run', 'zh-CN': '运行' },
+  libDrawerTabRuns: { en: 'Runs', 'zh-CN': '运行记录' },
+  libDrawerTabSource: { en: 'Source', 'zh-CN': '定义与源码' },
+  libModeLabel: { en: 'Execution mode', 'zh-CN': '运行模式' },
+  libModeStandalone: { en: 'Standalone', 'zh-CN': '独立运行' },
+  libModeConversation: { en: 'Bind to conversation', 'zh-CN': '绑定会话' },
+  libTargetNodeLabel: { en: 'Compute node', 'zh-CN': '执行节点' },
+  libTargetCwdLabel: { en: 'Working directory', 'zh-CN': '工作目录' },
+  libTargetCwdPlaceholder: { en: 'Optional absolute path, e.g. /path/to/repo', 'zh-CN': '可选绝对路径，例如 /path/to/repo' },
+  libTargetProfileLabel: { en: 'Profile (optional)', 'zh-CN': '角色预设（可选）' },
+  libProfileDefaultOption: { en: 'Default profile', 'zh-CN': '默认角色预设' },
+  libNodeLoadingPlaceholder: { en: 'Loading nodes…', 'zh-CN': '正在加载节点…' },
+  libNodeLocalDefault: { en: 'local (Hub host)', 'zh-CN': 'local（本机）' },
+  libArgsSection: { en: 'Arguments', 'zh-CN': '输入参数' },
+  libArgsModeForm: { en: 'Form', 'zh-CN': '表单' },
+  libArgsModeJson: { en: 'JSON', 'zh-CN': 'JSON' },
+  libArgsNoSchemaHint: {
+    en: 'This workflow has no declared inputSchema; enter optional JSON arguments.',
+    'zh-CN': '该工作流未声明 inputSchema，可输入可选 JSON 参数。',
+  },
+  libArgsEnumUnset: { en: '(unset)', 'zh-CN': '（不指定）' },
+  libRunsAllModes: { en: 'All', 'zh-CN': '全部' },
+  libRunsStatusAll: { en: 'All statuses', 'zh-CN': '全部状态' },
+  libRunsStatusAria: { en: 'Filter by run status', 'zh-CN': '按运行状态筛选' },
+  libRunsEmptyTitle: { en: 'No workflow runs yet', 'zh-CN': '暂无工作流运行记录' },
+  libRunsEmptyHint: {
+    en: 'Run any workflow in standalone or conversation mode from the Definitions tab or CLI.',
+    'zh-CN': '可在“工作流定义”页或通过 CLI 发起独立或绑定会话的工作流运行。',
+  },
+  libRunsNoDefRuns: { en: 'No runs recorded for this workflow yet.', 'zh-CN': '该工作流暂无运行记录。' },
+  libRunsLoadError: { en: 'Failed to load runs', 'zh-CN': '加载运行记录失败' },
+  libRunsStandaloneBadge: { en: 'Standalone', 'zh-CN': '独立' },
+  libRunsSearchPlaceholder: { en: 'Search runs by id, name, path, or node…', 'zh-CN': '按运行 ID、名称、路径或节点筛选…' },
+  libRunSection: { en: 'Launch Workflow', 'zh-CN': '启动运行' },
   libRunSelectPlaceholder: { en: 'Select a target conversation…', 'zh-CN': '选择目标会话…' },
   libRunSelectAria: { en: 'Target conversation', 'zh-CN': '目标会话' },
-  libArgsPlaceholder: { en: 'Optional JSON args', 'zh-CN': '可选 JSON 参数' },
+  libArgsPlaceholder: { en: 'Optional JSON args, e.g. {"target":"api"}', 'zh-CN': '可选 JSON 参数，例如 {"target":"api"}' },
   libNoConversations: { en: 'No top-level conversations available.', 'zh-CN': '当前没有可用的顶层会话。' },
   libEditSection: { en: 'Edit via Assistant', 'zh-CN': '交由助手修改' },
   libEditHint: {
@@ -175,6 +210,23 @@ export const COPY = {
   libCopyEdit: { en: 'Copy request', 'zh-CN': '复制修改提示' },
   libDeleteTitle: { en: 'Delete workflow', 'zh-CN': '删除工作流' },
   libDeleteConfirmBtn: { en: 'Delete', 'zh-CN': '确认删除' },
+
+  // Run detail drawer
+  runDrawerMode: { en: 'Mode', 'zh-CN': '模式' },
+  runDrawerNode: { en: 'Node', 'zh-CN': '节点' },
+  runDrawerCwd: { en: 'CWD', 'zh-CN': '工作目录' },
+  runDrawerProfile: { en: 'Profile', 'zh-CN': '角色预设' },
+  runDrawerCarrier: { en: 'Carrier session', 'zh-CN': '内部载体会话' },
+  runDrawerCopyResult: { en: 'Copy result', 'zh-CN': '复制结果' },
+  runDrawerOpenConv: { en: 'Open conversation', 'zh-CN': '打开所属会话' },
+  runDrawerDiscuss: { en: 'Open conversation with result', 'zh-CN': '带结果进对话' },
+  runDrawerPendingAskTitle: {
+    en: 'Approval required in child agent',
+    'zh-CN': '子代理存在待审批请求',
+  },
+  runDrawerApproveAsk: { en: 'Review & approve', 'zh-CN': '查看并审批' },
+  runDrawerNotFound: { en: 'Workflow run not found or still loading.', 'zh-CN': '未找到该运行记录或仍在加载。' },
+  runDrawerPhases: { en: 'Execution steps', 'zh-CN': '执行步骤' },
 } as const
 
 // ---------------------------------------------------------------------------
@@ -247,8 +299,16 @@ export function trayAwaitingElapsed(elapsed: string, locale: HelmxLocale = DEFAU
   return zh(locale) ? `等待 ${elapsed}` : `waiting ${elapsed}`
 }
 
-export function replayMetaText(runId: string, conversationId: number, savedName: string | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+export function replayMetaText(
+  runId: string,
+  conversationId: number | undefined,
+  savedName: string | undefined,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
   const base = savedName !== undefined ? `${savedName} (${runId})` : runId
+  if (conversationId === undefined) {
+    return zh(locale) ? `独立重放 ${base}（无绑定会话）` : `Replay ${base} standalone`
+  }
   return zh(locale) ? `从 ${base} 重放到会话 #${conversationId}` : `Replay ${base} in conversation #${conversationId}`
 }
 
@@ -315,6 +375,82 @@ export function libPickConversationFirst(locale: HelmxLocale = DEFAULT_HELMX_LOC
 
 export function libRunStarted(name: string, convId: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   return zh(locale) ? `已在会话 #${convId} 启动工作流 ${name}` : `Started workflow ${name} in conversation #${convId}`
+}
+
+export function libRunStartedStandalone(
+  name: string,
+  runId: string | undefined,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  const suffix = runId !== undefined ? ` (${runId})` : ''
+  return zh(locale) ? `已独立启动工作流 ${name}${suffix}` : `Started standalone workflow ${name}${suffix}`
+}
+
+export function libRunsSubtitle(
+  count: number,
+  runningCount: number,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  if (zh(locale)) {
+    return runningCount > 0 ? `共 ${count} 条运行（${runningCount} 运行中）` : `共 ${count} 条运行记录`
+  }
+  return runningCount > 0
+    ? `${count} run${count === 1 ? '' : 's'} (${runningCount} running)`
+    : `${count} run${count === 1 ? '' : 's'}`
+}
+
+export function libRunsNoMatch(query: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? `未找到匹配 “${query}” 的运行记录` : `No runs matching "${query}"`
+}
+
+export function libRunsConvBadge(convId: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? `会话 #${convId}` : `Conv #${convId}`
+}
+
+export function libSchemaFieldsBadge(count: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? `${count} 个参数` : `${count} param${count === 1 ? '' : 's'}`
+}
+
+export function libRunsResumeFailedStandaloneLabel(
+  count: number,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  return zh(locale) ? `恢复独立失败 (${count})` : `Resume failed (${count})`
+}
+
+export function formFieldRequiredError(label: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? `“${label}” 为必填项` : `${label} is required`
+}
+
+export function formFieldNumberError(
+  label: string,
+  integerOnly: boolean,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  if (integerOnly) return zh(locale) ? `“${label}” 必须为整数` : `${label} must be an integer`
+  return zh(locale) ? `“${label}” 必须为有效数字` : `${label} must be a valid number`
+}
+
+export function formFieldJsonError(
+  label: string,
+  message: string,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  return zh(locale) ? `“${label}” JSON 无效：${message}` : `Invalid JSON for ${label}: ${message}`
+}
+
+export function formValidationSummary(count: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? `有 ${count} 个参数字段校验未通过` : `${count} parameter field${count === 1 ? '' : 's'} invalid`
+}
+
+export function runDrawerPendingAskItem(
+  convId: number,
+  title: string | undefined,
+  count: number,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  const name = title && title !== '' ? `${title} (#${convId})` : `#${convId}`
+  return zh(locale) ? `${name} 有 ${count} 条待审批` : `${name} (${count} pending)`
 }
 
 export function libDeletedNotice(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {

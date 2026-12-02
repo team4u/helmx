@@ -11,7 +11,7 @@
  *   blocking Date.now(), Math.random(), eval/Function, functions, symbols, and class instances.
  */
 import { createContext, Script } from 'node:vm'
-import { assertBoundarySafe } from './boundary-safe.js'
+import { assertBoundarySafe, compileWorkflowObjectSchema } from './boundary-safe.js'
 import type { MetaExtraction, WorkflowMeta, WorkflowPhaseMeta } from './types.js'
 
 export class WorkflowMetaError extends Error {}
@@ -386,12 +386,19 @@ export function extractMeta(source: string): MetaExtraction {
     fail('`meta.whenToUse` must be a string.')
   }
   const phases = assertPhases(raw['phases'])
+  let inputSchema: Record<string, unknown> | undefined
+  if (raw['inputSchema'] !== undefined) {
+    const compiled = compileWorkflowObjectSchema(raw['inputSchema'], '`meta.inputSchema`')
+    if (!compiled.ok) fail(compiled.message)
+    inputSchema = compiled.compiled.schema
+  }
 
   const meta: WorkflowMeta = {
     name: raw['name'],
     description: raw['description'],
     ...(raw['whenToUse'] !== undefined ? { whenToUse: raw['whenToUse'] } : {}),
     ...(phases !== undefined ? { phases } : {}),
+    ...(inputSchema !== undefined ? { inputSchema } : {}),
   }
 
   const body = `${source.slice(0, decl.exportAt)}${' '.repeat(6)}${source.slice(decl.exportAt + 6)}`

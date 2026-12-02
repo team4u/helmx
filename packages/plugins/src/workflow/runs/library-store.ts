@@ -62,6 +62,7 @@ function summaryFromSource(
       description: meta.description,
       ...(meta.whenToUse !== undefined ? { whenToUse: meta.whenToUse } : {}),
       ...(meta.phases !== undefined ? { phases: meta.phases } : {}),
+      ...(meta.inputSchema !== undefined ? { inputSchema: meta.inputSchema } : {}),
     }
   } catch (error) {
     return {

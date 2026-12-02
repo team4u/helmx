@@ -23,6 +23,7 @@ import {
   PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID,
   WORKFLOW_RUNS_DOC,
+  WORKFLOW_RUNS_SIGNAL_DOC,
   WORKFLOW_RUN_BADGES_DOC,
   WORKFLOW_SKILL_ID,
   type ConversationDepthCapability,
@@ -30,6 +31,7 @@ import {
   type PlanningOrchestrationToolsCapability,
   type SavedWorkflowSummary,
   type WorkflowRunSessionDocState,
+  type WorkflowRunsSignalDocState,
 } from './contracts.js'
 import { registerWorkflowActions, WORKFLOW_STEER_TOOL_NAME } from './workflow/actions.js'
 import { readWorkflowSkillAsset } from './workflow/assets.js'
@@ -77,6 +79,11 @@ export function createWorkflowPlugin(): PluginDefinition {
         { byConversation: {} },
         { public: true, durable: false },
       )
+      const runsSignalDoc = ctx.doc<WorkflowRunsSignalDocState>(
+        WORKFLOW_RUNS_SIGNAL_DOC,
+        { rev: 0, runningCount: 0, standaloneRunningCount: 0, updatedAt: 0 },
+        { public: true, durable: false },
+      )
 
       // Durable per-key KV namespaces (O(1) SQLite row UPSERT, auto-redacted).
       const runsKv = ctx.kv<RunHeader>('runs')
@@ -110,6 +117,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       const projection = createRunsProjection({
         runsDoc,
         badgesDoc,
+        runsSignalDoc,
         listRuns: () => workflows.listRuns(),
         listConversations: () => ctx.host.listConversations(),
       })
@@ -132,6 +140,8 @@ export function createWorkflowPlugin(): PluginDefinition {
             execEnv: (req, opts) => ctx.host.execEnv(req, opts),
             listActions: () => ctx.host.listActions(),
             getConversation: (id) => ctx.host.getConversation(id),
+            createConversation: (init) => ctx.host.createConversation(init),
+            hasProfile: async (id) => (await ctx.host.profiles.get(id)) !== undefined,
             getConversationOwnership: (id) => ctx.host.getConversationOwnership(id),
             abortConversationGuarded: (id, guard) => ctx.host.abortConversationGuarded(id, guard),
             emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }) {

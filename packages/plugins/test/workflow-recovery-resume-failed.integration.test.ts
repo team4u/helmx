@@ -68,7 +68,7 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
 
   const conv1 = 1
   const conv2 = (await app.kernel.conversations.createConversation({ title: 'second-conv' })).id
-  const wfDir = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'artifacts', String(conv1))
+  const wfDir = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs')
   mkdirSync(wfDir, { recursive: true })
 
   // 种子 5 条 conv1 下的 failed 任务（createdAt 严格递增 100..500）：
@@ -83,10 +83,10 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
   })
   app.kernel.ownership.markOwnership(realChild.id, 'helmx')
 
-  const seedFailedRecord = (convId: number, header: RunHeader, detail: RunDetail) => {
-    const dir = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'artifacts', String(convId))
+  const seedFailedRecord = (_convId: number, header: RunHeader, detail: RunDetail) => {
+    const dir = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs')
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, `wf-${header.id}.detail.json`), JSON.stringify(detail), 'utf8')
+    writeFileSync(join(dir, `${header.id}.detail.json`), JSON.stringify(detail), 'utf8')
     app.kernel.kvStore.put('builtin:workflow', 'runs', header.id, JSON.stringify(header))
   }
 
@@ -94,7 +94,7 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
     [1, 'wf_fail_dsl_01', 100],
     [2, 'wf_fail_dsl_02', 200],
   ] as const) {
-    const jPath = join(wfDir, `workflow-${id}.jsonl`)
+    const jPath = join(wfDir, `${id}.jsonl`)
     writeFileSync(jPath, '', 'utf8')
     seedFailedRecord(
       conv1,
@@ -177,7 +177,7 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
     },
   )
 
-  const uncertainJPath = join(wfDir, 'workflow-wf_fail_uncertain_05.jsonl')
+  const uncertainJPath = join(wfDir, 'wf_fail_uncertain_05.jsonl')
   writeFileSync(
     uncertainJPath,
     `${JSON.stringify({ type: 'action_started', scopePath: 'root', scopeCallIndex: 0, index: 0, key: 'act', v: 1, seq: 0 })}\n`,
@@ -206,8 +206,7 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
   )
 
   // 在 conv2 再放 1 条可恢复失败 workflow 验证 --current 与 --all 边界
-  const conv2JPath = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'artifacts', String(conv2), 'workflow-wf_fail_conv2_06.jsonl')
-  mkdirSync(join(dataDir, 'plugins', 'builtin%3Aworkflow', 'artifacts', String(conv2)), { recursive: true })
+  const conv2JPath = join(wfDir, 'wf_fail_conv2_06.jsonl')
   writeFileSync(conv2JPath, '', 'utf8')
   seedFailedRecord(
     conv2,

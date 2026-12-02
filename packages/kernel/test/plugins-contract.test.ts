@@ -809,3 +809,121 @@ test('relative routing: host prepends plugin namespace and listRoutes returns fu
   );
   assert.equal(host.listRoutes().length, 1);
 });
+
+// ---------------------------------------------------------------------------
+// 6. Action CLI metadata extensions (defaultCwd, jsonFileFields, resultExtract)
+// ---------------------------------------------------------------------------
+
+test('action cli extensions: accepts valid specs and rejects bad refs, flag collisions, non-boolean requiresFlag, and non-public visibility', { timeout: 60_000 }, async () => {
+  const host = makeHost();
+  const baseSchema = {
+    type: 'object',
+    properties: {
+      cwd: { type: 'string' },
+      nodeId: { type: 'string' },
+      conversationId: { type: 'integer' },
+      args: {},
+      wait: { type: 'boolean' },
+    },
+  } as const;
+
+  await host.register({
+    id: 'builtin:cliok',
+    definePlugin: (ctx) => {
+      ctx.action({
+        id: 'run',
+        description: 'valid cli extensions',
+        inputSchema: baseSchema,
+        outputSchema: { type: 'object' },
+        cli: {
+          command: ['cliok', 'run'],
+          defaultCwd: { field: 'cwd', nodeIdField: 'nodeId', unlessFields: ['conversationId'] },
+          jsonFileFields: ['args'],
+          resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
+        },
+        handler: async () => ({ ok: true }),
+      });
+    },
+  });
+  const manifest = host.listActions().find((m) => m.pluginId === 'builtin:cliok' && m.id === 'run');
+  assert.ok(manifest?.cli?.defaultCwd?.field === 'cwd');
+  assert.deepEqual(manifest?.cli?.jsonFileFields, ['args']);
+  assert.deepEqual(manifest?.cli?.resultExtract, { path: ['run', 'result'], requiresFlag: 'wait' });
+
+  // Bad field ref for defaultCwd
+  await assertRejectsCode(
+    () =>
+      host.register({
+        id: 'p:badcwd',
+        definePlugin: (ctx) => {
+          ctx.action({
+            id: 'a',
+            description: 'bad',
+            inputSchema: baseSchema,
+            outputSchema: { type: 'object' },
+            cli: { defaultCwd: { field: 'missingField' } },
+            handler: async () => ({}),
+          });
+        },
+      }),
+    'invalid_action_spec',
+  );
+
+  // Colliding derived `--args-file` flag
+  await assertRejectsCode(
+    () =>
+      host.register({
+        id: 'p:badjsonfile',
+        definePlugin: (ctx) => {
+          ctx.action({
+            id: 'a',
+            description: 'bad',
+            inputSchema: { type: 'object', properties: { args: {}, argsFile: { type: 'string' } } },
+            outputSchema: { type: 'object' },
+            cli: { jsonFileFields: ['args'] },
+            handler: async () => ({}),
+          });
+        },
+      }),
+    'invalid_action_spec',
+  );
+
+  // Non-boolean requiresFlag on resultExtract
+  await assertRejectsCode(
+    () =>
+      host.register({
+        id: 'p:badextract',
+        definePlugin: (ctx) => {
+          ctx.action({
+            id: 'a',
+            description: 'bad',
+            inputSchema: baseSchema,
+            outputSchema: { type: 'object' },
+            cli: { resultExtract: { path: ['res'], requiresFlag: 'cwd' } },
+            handler: async () => ({}),
+          });
+        },
+      }),
+    'invalid_action_spec',
+  );
+
+  // Visibility 'ui' forbids defaultCwd / jsonFileFields / resultExtract
+  await assertRejectsCode(
+    () =>
+      host.register({
+        id: 'p:badvis',
+        definePlugin: (ctx) => {
+          ctx.action({
+            id: 'a',
+            description: 'bad',
+            visibility: 'ui',
+            inputSchema: baseSchema,
+            outputSchema: { type: 'object' },
+            cli: { resultExtract: { path: ['res'] } },
+            handler: async () => ({}),
+          });
+        },
+      }),
+    'invalid_action_spec',
+  );
+});
