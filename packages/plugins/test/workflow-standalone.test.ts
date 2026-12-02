@@ -72,13 +72,13 @@ class StandaloneFakeBackend implements PluginHostBackend {
     this.profiles = {
       list: async () => [...this.registeredProfiles.values()],
       get: async (id: string) => this.registeredProfiles.get(id),
-      getSystem: async () => undefined,
+      getSystem: async () => '',
       save: async (p) => {
         const saved: Profile = { id: p.id, name: p.name }
         this.registeredProfiles.set(saved.id, saved)
         return saved
       },
-      directory: () => '/tmp/unused',
+      directory: async () => '/tmp/unused',
     }
   }
 
@@ -98,14 +98,14 @@ class StandaloneFakeBackend implements PluginHostBackend {
   createArtifact(): Promise<never> { return unsupported('createArtifact') }
   readArtifact(): Promise<never> { return unsupported('readArtifact') }
   completeText(): Promise<never> { return unsupported('completeText') }
-  executionEnv(): Promise<never> { return unsupported('executionEnv') }
+  executionEnv(): never { return unsupported('executionEnv') }
   withFileLock<T>(): Promise<T> { return unsupported('withFileLock') }
   atomicWriteFile(): Promise<never> { return unsupported('atomicWriteFile') }
   resolveSpawnTarget(): Promise<never> { return unsupported('resolveSpawnTarget') }
   listActiveSpawnExecutions(): never[] { return [] }
-  inspectNodePathUsage(): { activeConversations: number; activeSpawns: number } { return { activeConversations: 0, activeSpawns: 0 } }
+  inspectNodePathUsage(): Promise<never> { return unsupported('inspectNodePathUsage') }
   refreshModels(): Promise<never> { return unsupported('refreshModels') }
-  listModels(): never[] { return [] }
+  listModels(): Promise<never> { return unsupported('listModels') }
   dispatchTrigger(): Promise<void> { return Promise.resolve() }
   deliverAgentReport(): Promise<void> { return Promise.resolve() }
   createConversation(init: ConversationInit): Promise<ConversationSummary> {

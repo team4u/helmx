@@ -416,7 +416,7 @@ test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer ->
     updatedAt: 2000,
     result: 'Audit finished cleanly',
     hasResult: true,
-    nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'done', conversationId: 42, startedAt: 1005, endedAt: 1990 }],
+    nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'done', conversationId: 42, startedAt: 1005, settledAt: 1990 }],
   }
 
   let inspectCalls = 0
