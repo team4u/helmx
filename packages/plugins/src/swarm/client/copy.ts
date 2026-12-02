@@ -103,6 +103,12 @@ export const trayToggleLabel = (expanded: boolean, countText: string, locale: He
 export const trayRowOpenLabel = traceOpenMemberLabel
 export const trayAbortFailed = (err: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   T(locale, `Abort failed: ${err}`, `中止失败：${err}`)
+export const trayAbortStillSettling = (memberName: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  T(
+    locale,
+    `Abort requested for @${memberName}, but the worker has not settled to idle yet.`,
+    `已向 @${memberName} 发送中止请求，但成员尚未完全进入空闲状态。`,
+  )
 export const trayProgress = (done: number, total: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   T(locale, `${done}/${total} delivered`, `已交付 ${done}/${total}`)
 export function trayFrontline(

@@ -156,7 +156,9 @@ export function classifyMemberDetailOutcome(
     for (let j = entry.model.length - 1; j >= 0; j -= 1) {
       const msg = entry.model[j]
       if (!isJsonObject(msg) || msg['role'] !== 'assistant') continue
-      if (msg['stopReason'] === 'aborted') return { kind: 'aborted' }
+      // classifyMemberDetailOutcome only runs on already-settled non-working conversations, so a trailing
+      // toolUse assistant entry without a follow-up terminal reply means the turn was aborted mid-tool-loop.
+      if (msg['stopReason'] === 'aborted' || msg['stopReason'] === 'toolUse') return { kind: 'aborted' }
       if (msg['stopReason'] === 'error') {
         const errText = typeof msg['errorMessage'] === 'string' ? msg['errorMessage'].trim() : ''
         return { kind: 'failed', ...(errText !== '' ? { error: errText } : {}) }

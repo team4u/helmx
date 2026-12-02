@@ -578,7 +578,13 @@ describe('swarm-client-interactions', () => {
       docs: { index: coordinatorIndexFixture(), 'board-badges': { byConversation: {} } },
       sessionDocs: { 'builtin:swarm/board-view/50': blockedFixture },
     })
-    const blockedSpy = h.makeSpyCtx({ conversationId: 50 })
+    const blockedSpy = h.makeSpyCtx({
+      conversationId: 50,
+      callAction: async (actionId, input, options) => {
+        blockedSpy.actionCalls.push({ actionId, input, ...(options !== undefined ? { options } : {}) })
+        return { aborted: true, settled: false, workerConversationId: 52, name: 'verifier' }
+      },
+    })
     const blockedMount = await h.mount(
       blockedSpy,
       e(h.components.SwarmActiveTray, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }),
@@ -601,6 +607,9 @@ describe('swarm-client-interactions', () => {
         [{ actionId: 'abort_worker', input: { groupId: 'grp-live', name: 'verifier' } }],
         'blocked 成员中止同样走 abort_worker',
       )
+      assert.equal(blockedSpy.notifyCalls.length, 1, 'settled=false 时托盘应弹 warning 提示')
+      assert.equal(blockedSpy.notifyCalls[0]!.tone, 'warning')
+      assert.match(blockedSpy.notifyCalls[0]!.message, /@verifier.*not settled/i)
     } finally {
       blockedMount.unmount()
     }

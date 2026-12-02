@@ -21,6 +21,7 @@ import {
   findIdleCatchupAnchorPost,
   formatCoordinatorReportEnvelope,
   formatWorkerWakeupEnvelope,
+  maxActionablePostSeq,
   selectPostsForCoordinatorReport,
   selectPostsForMemberWakeup,
   shouldFlushCoordinatorReport,
@@ -148,8 +149,12 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
           ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),
         },
       )
+      const maxActionableSeq = maxActionablePostSeq(selected)
       await ports.updateMember(groupId, memberName, (t) => {
         t.readCursorSeq = Math.max(t.readCursorSeq, toSeq)
+        if (maxActionableSeq !== undefined) {
+          t.lastWakeTaskSeq = Math.max(t.lastWakeTaskSeq ?? 0, maxActionableSeq)
+        }
         t.lastWakeCompletionSeq = baseCompletionSeq
         delete t.inflightWakeup
         delete t.wakeupRecovery
@@ -427,6 +432,8 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     shouldSendCoordinatorIdleCatchup,
     canFlushCoordinator,
     hasInflightWakeup: (groupId: string, memberName: string) => inflightWakeups.has(`${groupId}:${memberName}`),
+    awaitInflightWakeup: (groupId: string, memberName: string): Promise<void> =>
+      inflightWakeups.get(`${groupId}:${memberName}`)?.promise ?? Promise.resolve(),
     hasInflightDeliveriesForGroup: (groupId: string) => scheduledReports.has(groupId) || hasInflightWakeupsForGroup(groupId),
     liveTaskLabels: () => [
       ...[...scheduledReports.keys()].map((id) => `board-report-schedule:${id}`),

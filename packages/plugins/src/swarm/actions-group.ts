@@ -228,23 +228,176 @@ interface GroupClosing {
   summary: string | undefined
 }
 
-/** 仍在运行的成员：默认拒绝收尾（409 swarm_worker_busy）；abortRunning 时对 working / blocked 成员发起受守护的中止后继续。 */
+const MAX_ABORT_CAS_RETRIES = 2
+const CLOSE_ABORT_SETTLE_TIMEOUT_MS = 5_000
+
+export interface AbortAttemptResult {
+  aborted: boolean
+  beforeCompletionSeq: number
+  /** True when a newer turn (completionSeq > beforeCompletionSeq) was observed already running on CAS conflict; must NOT be killed behind CAS's back. */
+  newerTurnStarted?: boolean
+}
+
+export async function abortWorkerTurnWithCasRetry(
+  ctx: HelmxPluginContext,
+  coordinator: SwarmCoordinator,
+  groupId: string,
+  member: Pick<GroupMemberState, 'name' | 'conversationId'>,
+  options?: { signal?: AbortSignal; skipPreDrain?: boolean },
+): Promise<AbortAttemptResult> {
+  const { readConversationOrUndefined, settlingWorkers, groups, waitForWorkerSettled } = coordinator
+  const signal = options?.signal
+  let summary = readConversationOrUndefined(member.conversationId)
+  if (!summary) {
+    throw new HelmxError('not_found', `会话 #${member.conversationId} 不存在`, 404, { workerConversationId: member.conversationId })
+  }
+
+  if (
+    !options?.skipPreDrain &&
+    summary.status !== 'working' &&
+    summary.status !== 'blocked' &&
+    (settlingWorkers.has(member.conversationId) || groups.hasInflightWakeup(groupId, member.name))
+  ) {
+    if (waitForWorkerSettled) {
+      await waitForWorkerSettled({
+        groupId,
+        memberName: member.name,
+        conversationId: member.conversationId,
+        ...(signal ? { signal } : {}),
+      })
+    } else {
+      await groups.awaitInflightWakeup(groupId, member.name)
+    }
+    summary = readConversationOrUndefined(member.conversationId)
+    if (!summary) {
+      throw new HelmxError('not_found', `会话 #${member.conversationId} 不存在`, 404, { workerConversationId: member.conversationId })
+    }
+  }
+
+  if (summary.status !== 'working' && summary.status !== 'blocked') {
+    return { aborted: false, beforeCompletionSeq: summary.completionSeq }
+  }
+
+  const beforeCompletionSeq = summary.completionSeq
+  for (let attempt = 0; ; attempt += 1) {
+    const attemptedSeq = summary.stateChangeSeq
+    try {
+      await ctx.host.abortConversationGuarded(member.conversationId, {
+        expectedOwnership: 'helmx',
+        ...(attemptedSeq !== undefined ? { expectedStateSeq: attemptedSeq } : {}),
+      })
+      return { aborted: true, beforeCompletionSeq }
+    } catch (err) {
+      if (!(err instanceof HelmxError && err.code === 'state_seq_conflict')) {
+        throw err
+      }
+      const fresh = readConversationOrUndefined(member.conversationId)
+      if (!fresh) throw err
+      if (fresh.status !== 'working' && fresh.status !== 'blocked') {
+        // Turn finished naturally before abort took effect; never misreport aborted=true.
+        return { aborted: false, beforeCompletionSeq }
+      }
+      if (fresh.completionSeq > beforeCompletionSeq) {
+        // Guarded mutation contract forbids acting on a newer turn behind CAS's back.
+        return { aborted: false, beforeCompletionSeq, newerTurnStarted: true }
+      }
+      if (attempt < MAX_ABORT_CAS_RETRIES && fresh.stateChangeSeq !== undefined && fresh.stateChangeSeq !== attemptedSeq) {
+        summary = fresh
+        continue
+      }
+      throw err
+    }
+  }
+}
+
+/** 仍在运行的成员：默认拒绝收尾（409 swarm_worker_busy）；abortRunning 时两阶段并发中止与等结算。 */
 async function abortOrRejectBusyMembers(
   closing: GroupClosing,
   freshGroup: CollabGroupRecord,
   activeMembers: GroupMemberState[],
 ): Promise<void> {
   const { ctx, coordinator } = closing
-  const { readConversationOrUndefined } = coordinator
+  const { readConversationOrUndefined, groups, waitForWorkerSettled } = coordinator
+  const busyMembers = activeMembers.filter((m) => {
+    const s = readConversationOrUndefined(m.conversationId)
+    return s !== undefined && isWorkerBusy(coordinator, m.conversationId, s.status, freshGroup.id, m.name)
+  })
+  if (busyMembers.length === 0) return
+  if (!closing.abortRunning) throw busyMemberError(freshGroup, busyMembers[0]!)
+
+  const toWait: Array<{ member: GroupMemberState; minCompletionSeq?: number }> = []
+  const deferredMembers: GroupMemberState[] = []
+
+  // Phase 1a: Abort every currently working/blocked member immediately so siblings cannot post new wakeups.
+  for (const m of busyMembers) {
+    const s = readConversationOrUndefined(m.conversationId)
+    if (!s) continue
+    if (s.status === 'working' || s.status === 'blocked') {
+      const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, {
+        ...(closing.signal ? { signal: closing.signal } : {}),
+        skipPreDrain: true,
+      })
+      if (res.newerTurnStarted) throw busyMemberError(freshGroup, m)
+      const after = readConversationOrUndefined(m.conversationId)
+      const minSeq = after !== undefined && after.completionSeq > res.beforeCompletionSeq ? after.completionSeq : undefined
+      toWait.push({ member: m, ...(minSeq !== undefined ? { minCompletionSeq: minSeq } : {}) })
+    } else {
+      deferredMembers.push(m)
+    }
+  }
+
+  // Phase 1b: Drain any in-flight wakeup for members that were idle+inflight, and abort if they entered running.
+  if (deferredMembers.length > 0) {
+    await Promise.all(
+      deferredMembers.map((m) =>
+        groups.hasInflightWakeup(freshGroup.id, m.name) ? groups.awaitInflightWakeup(freshGroup.id, m.name) : Promise.resolve(),
+      ),
+    )
+    for (const m of deferredMembers) {
+      const s = readConversationOrUndefined(m.conversationId)
+      if (!s) continue
+      if (s.status === 'working' || s.status === 'blocked') {
+        const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, {
+          ...(closing.signal ? { signal: closing.signal } : {}),
+          skipPreDrain: true,
+        })
+        if (res.newerTurnStarted) throw busyMemberError(freshGroup, m)
+        const after = readConversationOrUndefined(m.conversationId)
+        const minSeq = after !== undefined && after.completionSeq > res.beforeCompletionSeq ? after.completionSeq : undefined
+        toWait.push({ member: m, ...(minSeq !== undefined ? { minCompletionSeq: minSeq } : {}) })
+      } else {
+        toWait.push({ member: m })
+      }
+    }
+  }
+
+  // Phase 2: Wait concurrently with a shared deadline for all aborted/settling members to reach idle.
+  if (waitForWorkerSettled && toWait.length > 0) {
+    const deadline = Date.now() + CLOSE_ABORT_SETTLE_TIMEOUT_MS
+    await Promise.all(
+      toWait.map((item) =>
+        waitForWorkerSettled({
+          groupId: freshGroup.id,
+          memberName: item.member.name,
+          conversationId: item.member.conversationId,
+          ...(item.minCompletionSeq !== undefined ? { minCompletionSeq: item.minCompletionSeq } : {}),
+          timeoutMs: Math.max(0, deadline - Date.now()),
+          ...(closing.signal ? { signal: closing.signal } : {}),
+        }),
+      ),
+    )
+  }
+
+  // Honest final check: refuse closure if any member is still busy/blocked after abort + settle wait.
   for (const m of activeMembers) {
     const s = readConversationOrUndefined(m.conversationId)
-    if (!s || !isWorkerBusy(coordinator, m.conversationId, s.status, freshGroup.id, m.name)) continue
-    if (!closing.abortRunning) throw busyMemberError(freshGroup, m)
-    if (s.status === 'working' || s.status === 'blocked') {
-      await ctx.host.abortConversationGuarded(m.conversationId, {
-        expectedOwnership: 'helmx',
-        ...(s.stateChangeSeq !== undefined ? { expectedStateSeq: s.stateChangeSeq } : {}),
-      })
+    if (s && isWorkerBusy(coordinator, m.conversationId, s.status, freshGroup.id, m.name)) {
+      throw swarmError(
+        'swarm_worker_busy',
+        `协作组 '${freshGroup.id}' 成员 @${m.name} (#${m.conversationId}) 在中止后仍未进入空闲状态（${s.status}），无法安全结单`,
+        409,
+        { groupId: freshGroup.id, memberName: m.name, workerConversationId: m.conversationId, status: s.status },
+      )
     }
   }
 }

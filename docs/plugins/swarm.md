@@ -69,12 +69,12 @@ flowchart LR
 
 - **面板交互**：支持按 `groupId`（及可选 `postSeq`）深链跳转；顶部**编组切换器**列出当前活跃组及最近最多 `50` 个已结单历史编组（展示标题、状态与创建时间）；消息正文里的 `#seq` 支持点击弹出**引用速览浮卡**（浮卡内可连续点击更早引用并回退、通过 `seqs` 精确补拉早期帖子，点「定位到列表」后出现 `← 返回 #seq` 回跳栈）；非默认 `wake` 会在帖子头展示轻量状态标签；「查看完整记录」一次加载最多 200 条，可继续「加载更早记录」。
 - **无缝衔接改动检视**：活跃工作树成员行、结单后的「保留待合入分支」行及看板 `worktreeSnapshot` 行均通过 `worktree-actions` 插槽开放给 [`builtin:changes`](changes.md)，一键直达对应工作树的只读彩色 Diff。
-- **输入框 `@` 补全与成员管理**：参与者会话输入 `@` 可补全活跃成员、`@coordinator` 或 `@all`；`swarm_switch_worker_model` 支持在成员空闲或失败后原位更换模型（`provider/model` 或 `tier/<id>`）与思考强度并可选附带 `prompt` 立即续跑（保留会话历史与工作树持有锁）；`swarm_abort_worker` 在中止前携带 `expectedStateSeq` 做受守护中止。
+- **输入框 `@` 补全与成员管理**：参与者会话输入 `@` 可补全活跃成员、`@coordinator` 或 `@all`；`swarm_switch_worker_model` 支持在成员空闲或失败后原位更换模型（`provider/model` 或 `tier/<id>`）与思考强度并可选附带 `prompt` 立即续跑（保留会话历史与工作树持有锁）；`swarm_abort_worker` 在中止前携带 `expectedStateSeq` 做受守护中止（遇同轮并发状态推进最多重试 2 次）、等待成员回合结算至空闲，并撤防尚未投递的 `pendingWakeupSeq`（不丢弃未读帖子，后续新 `brief` 或带 `prompt` 切模会自动一并扫入）同时返回 `settled` 与可选 `pausedWakeupCount`；`swarm_board_status` 对存在已暂停未读唤醒的空闲成员附带 `pausedWakeups=N`。
 
 ### 4. 结单、分支保留（`keepWorktree`）与非 Linux 清理（`allowUnverifiedUsage`）
 
 - `swarm_archive_worker`（单个归档）与 `swarm_close_group`（整组结单）：
-  1. 若成员仍在执行，默认拒绝 `409 swarm_worker_busy`（`close_group` 传 `abortRunning: true` 可先经 `abortConversationGuarded` 携带 `expectedStateSeq` 刹停成员）；
+  1. 若成员仍在执行，默认拒绝 `409 swarm_worker_busy`（`close_group` 传 `abortRunning: true` 先并发对全部忙碌成员发起受守护中止，再统一等待结算至空闲；仍未空闲则拒报 `409 swarm_worker_busy`）；
   2. 检查受管工作树是否有未提交修改或未合入提交，发现即拒报 `409 swarm_worktree_unmerged`；
   3. **`keepWorktree: true`**：释放 `ManagedWorktreeHold` 持有锁并归档成员，但保留有改动或未合入的工作树与分支，结果写入 `retainedWorktrees`（含 `memberName`、`nodeId`、`worktreeId`、`branch`、`path`、`commitsAhead`）；`close_group` 期间已干净合入的其他工作树仍正常清理；
   4. **`allowUnverifiedUsage: true`（CLI `--allow-unverified-usage`）**：若目标节点不支持进程占用扫描（如 macOS / Windows），默认策略会安全释放持有锁并正常完成结单/归档，但**保留未删除的干净工作树目录**并在 `uncleanedWorktrees` / `uncleanedWorktree`（`reason: 'usage_unverifiable'`）显式提示；人工确认无进程占用后可单独调用 `cleanup_worktree` 或直接传 `allowUnverifiedUsage: true` 清理；
@@ -90,7 +90,7 @@ flowchart LR
 | `board_post` | `swarm_board_post` | `helmx swarm board-post` | 发黑板消息（`to`/`kind`/`body`/`wake`/`refs`）（全组成员） |
 | `board_read` | `swarm_board_read` | `helmx swarm board-read` | 分页读黑板（`sinceSeq`/`seqs`/`limit` 1..200，`idempotent: true`）（全组成员及历史成员） |
 | `board_status` | `swarm_board_status` | `helmx swarm board-status` | 查编组态势、成员游标、实时状态与保留工作树（`idempotent: true`）（全组成员及历史成员） |
-| `abort_worker` | `swarm_abort_worker` | `helmx swarm abort-worker` | 原位中止成员当前回合，保留历史与工作树（主控） |
+| `abort_worker` | `swarm_abort_worker` | `helmx swarm abort-worker` | 原位中止成员当前回合、撤防待唤醒门铃并等待结算空闲，保留历史、未读帖与工作树（主控） |
 | `switch_worker_model` | `swarm_switch_worker_model` | `helmx swarm switch-model` | 给闲置成员原位换模型与思考档位，可选 `prompt` 立即唤醒（主控） |
 | `inspect_worker` | `swarm_inspect_worker` | `helmx swarm inspect-worker` | 查成员近期时间线、产物列表与工作树 ID（`idempotent: true`）（全组成员） |
 | `archive_worker` | `swarm_archive_worker` | `helmx swarm archive-worker` | 归档闲置成员并处理工作树租约（支持 `keepWorktree`/`force`/`allowUnverifiedUsage`）（主控） |
@@ -117,7 +117,7 @@ flowchart LR
 - **磁盘存储（`<dataDir>/groups/<groupId>/`）**：`board.jsonl` 先同步追加写盘，再以 `meta.json` 的 `headSeq` 提交。重启时若发现单条未提交尾行自动安全截断；超出多行或已提交行损坏报 `500 swarm_doc_corrupt`。建组、派工与发帖均按会话与 `callId` 去重防重放重复。
 - **公共文档投影**：`index`（`ctx.doc`，保留全部活跃组与最多 `MAX_INDEX_CLOSED_GROUPS = 50` 个最近已结单组）与 `board-badges`（`ctx.doc`）提供全局索引与计数；`board-view`（`ctx.sessionDoc`）按主控会话分片推送（单条帖子正文截断上限 `4,000` 字符，整文档上限 `1,536 KiB`）。主控与成员通过会话标签 `swarm-coordinator`、`swarm-worker`、`swarm-coordinator-archived`、`swarm-worker-archived` 标识。
 - **防掉棒与重启恢复**：
-  - 成员回合失败后将脱敏错误写为 `blocker` 报给主控；收到派工/交接/审阅但结束回合未发帖的成员，最多自动补发 `1` 次恢复提醒（同样走 CAS 重试），仍无回应则记录受阻；全组空闲却未交付时由静默守卫生成 `stall` 诊断已知线索。
+  - 成员回合失败或被主动中止后均撤防待投递唤醒（不自动用原模型续跑，保留未读帖子游标）；失败回合将脱敏错误与暂停唤醒提示写为 `blocker` 报给主控等待切模或新 `brief` 介入；收到派工/交接/审阅但结束回合未发帖的成员，最多自动补发 `1` 次恢复提醒（同样走 CAS 重试），仍无回应则记录受阻；全组空闲却未交付时由静默守卫生成 `stall` 诊断已知线索。
   - 启动对账在 `reconcileAfter: ['builtin:workflow', 'builtin:worktree']` 之后执行，优先核对会话标签、释放已删除成员孤儿工作树 hold 并清理孤儿工作树，再补送需要恢复的唤醒与汇报。
 
 ### 停用语义

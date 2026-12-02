@@ -4,6 +4,7 @@
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
+  ACTIONABLE_WAKE_KINDS,
   MAX_UNANSWERED_RECOVERY_RETRIES,
   hasPendingDeliverableWakeup,
   isIdleCatchupExhausted,
@@ -17,7 +18,8 @@ import {
   type MemberTurnSettledInput,
   type SwarmCoordinator,
 } from './contracts.js'
-import { evaluateGroupQuiescence, evaluateSilentExit, type MemberRuntimeSnapshot } from './board-stall.js'
+import { computeStallWatermark, evaluateGroupQuiescence, evaluateSilentExit, type MemberRuntimeSnapshot } from './board-stall.js'
+import { countPausedUnreadWakeups, maxActionablePostSeq, selectPostsForMemberWakeup } from './board-router.js'
 import {
   classifyInflightIntent,
   classifyMemberDetailOutcome,
@@ -96,17 +98,44 @@ function clearMemberTaskFields(target: GroupMemberState, includeWakeup = false):
   }
 }
 
+function resolveDeliveredTaskSeq(member: GroupMemberState, posts: readonly BoardPost[]): number | undefined {
+  if (member.lastWakeTaskSeq !== undefined && member.lastWakeTaskSeq <= member.readCursorSeq) {
+    return member.lastWakeTaskSeq
+  }
+  let latestSeq: number | undefined
+  for (const p of posts) {
+    if (
+      p.seq <= member.readCursorSeq &&
+      p.from !== member.name &&
+      p.wake &&
+      ACTIONABLE_WAKE_KINDS.has(p.kind) &&
+      p.resolvedTargets.includes(member.name) &&
+      (latestSeq === undefined || p.seq > latestSeq)
+    ) {
+      latestSeq = p.seq
+    }
+  }
+  return latestSeq
+}
+
 function applyRecoveredWakeup(
   target: GroupMemberState,
   status: InflightIntentStatus,
   liveCompletionSeq: number | undefined,
   groupId: string,
   logDiagnostic: (message: string) => void,
+  posts?: readonly BoardPost[],
 ): { fromSeq: number; toSeq: number } | undefined {
   const inf = target.inflightWakeup
   if (!inf) return undefined
   if (status === 'active' || status === 'settled') {
     target.readCursorSeq = Math.max(target.readCursorSeq, inf.toSeq)
+    if (posts !== undefined) {
+      const maxActionableSeq = maxActionablePostSeq(selectPostsForMemberWakeup(target, posts, inf.fromSeq, inf.toSeq))
+      if (maxActionableSeq !== undefined) {
+        target.lastWakeTaskSeq = Math.max(target.lastWakeTaskSeq ?? 0, maxActionableSeq)
+      }
+    }
     delete target.wakeupRecovery
   }
   applyWakeCompletionSeq(target, status, inf.baseCompletionSeq, liveCompletionSeq)
@@ -309,9 +338,10 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     let wakeupExhausted: { fromSeq: number; toSeq: number } | undefined
     let nudgeExhausted: { taskSeq: number } | undefined
 
+    const groupPosts = store.getPosts(groupId)
     await store.updateMember(groupId, m.name, (t) => {
       if (wakeStatus) {
-        wakeupExhausted = applyRecoveredWakeup(t, wakeStatus, summary?.completionSeq, groupId, ports.logDiagnostic)
+        wakeupExhausted = applyRecoveredWakeup(t, wakeStatus, summary?.completionSeq, groupId, ports.logDiagnostic, groupPosts)
       }
       if (nudgeStatus) {
         nudgeExhausted = applyRecoveredNudge(t, nudgeStatus, summary?.completionSeq, groupId, ports.logDiagnostic)
@@ -331,22 +361,81 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     }
   }
 
-  const handleFailedOrAbortedMemberTurn = async (input: MemberTurnSettledInput, prevTaskSeq: number | undefined): Promise<void> => {
+  const handleFailedOrAbortedMemberTurn = async (input: MemberTurnSettledInput, prevMember: GroupMemberState): Promise<void> => {
     const coord = ports.getCoordinator()
-    await store.updateMember(input.groupId, input.memberName, (t) => clearMemberTaskFields(t))
+    if (prevMember.inflightWakeup !== undefined && dispatcher.hasInflightWakeup(input.groupId, input.memberName)) {
+      await dispatcher.awaitInflightWakeup(input.groupId, input.memberName)
+    }
+
+    let deliveredTaskSeq: number | undefined
+    await store.updateGroupMeta(input.groupId, (draft) => {
+      if (draft.status !== 'active') return
+      const target = draft.members.find((m) => m.name === input.memberName && m.lifecycle === 'active')
+      if (!target) return
+      const posts = store.getPosts(input.groupId) ?? []
+      deliveredTaskSeq = resolveDeliveredTaskSeq(target, posts)
+      clearMemberTaskFields(target)
+      // Disarm automatic wakeup doorbell without advancing readCursorSeq so unread posts remain
+      // intact and are swept when coordinator manually posts a new brief or switches model with prompt.
+      target.pendingWakeupSeq = Math.min(target.pendingWakeupSeq, target.readCursorSeq)
+      delete target.wakeupRecovery
+
+      if (input.outcome === 'aborted' && draft.headSeq > 0) {
+        const activeMembers = draft.members.filter((m) => m.lifecycle === 'active')
+        const allIdle =
+          activeMembers.length > 0 &&
+          activeMembers.every((m) => {
+            if (
+              m.pendingWakeupSeq > m.readCursorSeq ||
+              m.inflightWakeup !== undefined ||
+              dispatcher.hasInflightWakeup(draft.id, m.name)
+            ) {
+              return false
+            }
+            if (m.conversationId !== input.conversationId && coord.settlingWorkers.has(m.conversationId)) {
+              return false
+            }
+            const s = coord.readConversationOrUndefined(m.conversationId)
+            return (
+              s !== undefined &&
+              s.status !== 'working' &&
+              s.status !== 'blocked' &&
+              (m.lastWakeCompletionSeq === undefined || s.completionSeq > m.lastWakeCompletionSeq)
+            )
+          })
+        if (allIdle) {
+          draft.lastStallWatermark = computeStallWatermark(
+            draft.headSeq,
+            activeMembers.map((m) => ({
+              name: m.name,
+              completionSeq:
+                m.conversationId === input.conversationId
+                  ? input.completionSeq
+                  : (coord.readConversationOrUndefined(m.conversationId)?.completionSeq ?? 0),
+            })),
+          )
+        }
+      }
+    })
+
     if (input.outcome === 'failed') {
       const summary = coord.readConversationOrUndefined(input.conversationId)
       const safeErr = ports.ctx.host.redact(input.error ?? summary?.lastError ?? 'unknown turn failure')
+      const freshGroup = store.getGroup(input.groupId)
+      const freshMember = freshGroup?.members.find((m) => m.name === input.memberName && m.lifecycle === 'active')
+      const pausedCount =
+        freshGroup && freshMember
+          ? countPausedUnreadWakeups(freshMember, store.getPosts(input.groupId) ?? [], freshGroup.headSeq)
+          : 0
+      const pausedSuffix =
+        pausedCount > 0
+          ? ` (${pausedCount} pending wakeup post${pausedCount === 1 ? '' : 's'} paused; send a new brief or use swarm_switch_worker_model with prompt to resume)`
+          : ''
       await postSystemBlocker(
         input.groupId,
-        `Member @${input.memberName} (#${input.conversationId}, model: ${summary?.model ?? 'unknown'}) turn failed: ${safeErr}`,
-        prevTaskSeq,
+        `Member @${input.memberName} (#${input.conversationId}, model: ${summary?.model ?? 'unknown'}) turn failed: ${safeErr}${pausedSuffix}`,
+        deliveredTaskSeq,
       )
-    }
-    const refreshed = store.getGroup(input.groupId)?.members.find((m) => m.name === input.memberName && m.lifecycle === 'active')
-    if (refreshed && hasPendingDeliverableWakeup(refreshed)) {
-      await dispatcher.deliverWorkerWakeup(input.groupId, input.memberName, { fromTurnSettled: true })
-      return
     }
     await flushCoordinatorIfReady(input.groupId, input.conversationId)
   }
@@ -453,10 +542,11 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     const summary = ports.getCoordinator().readConversationOrUndefined(input.conversationId)
     const status = await classifyInflightIntent(ports.ctx.host, input.conversationId, summary, inf)
     if (status !== 'settled') return member
+    const groupPosts = store.getPosts(input.groupId)
     await store.updateMember(input.groupId, input.memberName, (t) => {
       // 期间若已被 dispatcher 的游标推进清除、或已被更新的唤醒替换，则不归并。
       if (t.inflightWakeup?.requestId !== inf.requestId) return
-      applyRecoveredWakeup(t, status, summary?.completionSeq, input.groupId, ports.logDiagnostic)
+      applyRecoveredWakeup(t, status, summary?.completionSeq, input.groupId, ports.logDiagnostic, groupPosts)
     })
     if (dispatcher.hasInflightWakeup(input.groupId, input.memberName)) {
       await dispatcher.deliverWorkerWakeup(input.groupId, input.memberName)
@@ -472,7 +562,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     if (!group || !member) return
 
     if (input.outcome === 'failed' || input.outcome === 'aborted') {
-      await handleFailedOrAbortedMemberTurn(input, member.lastWakeTaskSeq)
+      await handleFailedOrAbortedMemberTurn(input, member)
       return
     }
     const settledMember = await settleCompletedInflightWakeup(input, member)
@@ -551,13 +641,29 @@ export function createMemberHealing(ports: MemberHealingPorts) {
   }
 
   const resumePendingRecoveredMember = async (groupId: string, member: GroupMemberState): Promise<void> => {
+    const summary = ports.getCoordinator().readConversationOrUndefined(member.conversationId)
+    const hasUnsettledCompletedOrFailedRun =
+      summary !== undefined &&
+      summary.status !== 'working' &&
+      summary.status !== 'blocked' &&
+      (summary.status === 'error' ||
+        (member.lastWakeCompletionSeq !== undefined && summary.completionSeq > member.lastWakeCompletionSeq))
+
     if (member.pendingWakeupSeq > member.readCursorSeq) {
-      if (hasPendingDeliverableWakeup(member)) void dispatcher.deliverWorkerWakeup(groupId, member.name)
+      if (!hasUnsettledCompletedOrFailedRun) {
+        if (hasPendingDeliverableWakeup(member)) void dispatcher.deliverWorkerWakeup(groupId, member.name)
+        return
+      }
+    } else if (member.lastWakeTaskSeq === undefined || (member.lastPostSeq ?? 0) >= member.lastWakeTaskSeq) {
       return
     }
-    if (member.lastWakeTaskSeq === undefined || (member.lastPostSeq ?? 0) >= member.lastWakeTaskSeq) return
-    const summary = ports.getCoordinator().readConversationOrUndefined(member.conversationId)
     if (!summary || summary.status === 'working' || summary.status === 'blocked') return
+
+    const posts = store.getPosts(groupId) ?? []
+    const deliveredTaskSeq =
+      resolveDeliveredTaskSeq(member, posts) ??
+      member.lastWakeTaskSeq ??
+      (member.readCursorSeq > 0 ? member.readCursorSeq : undefined)
 
     if (
       member.nudgeRecovery !== undefined &&
@@ -585,11 +691,18 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         throw err
       }
     }
-    const classified = classifyMemberDetailOutcome(entries, summary, groupId, member)
-    if (classified.kind === 'pending_queue') return
+    const memberForClassify =
+      deliveredTaskSeq === member.lastWakeTaskSeq
+        ? member
+        : { ...member, ...(deliveredTaskSeq !== undefined ? { lastWakeTaskSeq: deliveredTaskSeq } : {}) }
+    const classified = classifyMemberDetailOutcome(entries, summary, groupId, memberForClassify)
+    if (classified.kind === 'pending_queue') {
+      if (hasPendingDeliverableWakeup(member)) void dispatcher.deliverWorkerWakeup(groupId, member.name)
+      return
+    }
 
     const lastReplySummary =
-      classified.kind === 'aborted' ? '' : await collectMemberLastReplySummary(ports.ctx.host, member.conversationId)
+      classified.kind === 'completed' ? await collectMemberLastReplySummary(ports.ctx.host, member.conversationId) : ''
     await onMemberTurnSettled({
       groupId,
       memberName: member.name,

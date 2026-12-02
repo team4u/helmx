@@ -39,6 +39,7 @@ import {
   SWARM_PLUGIN_ID,
   WORKER_TAG,
   type BoardPost,
+  type BoardViewDoc,
   type CollabGroupRecord,
 } from '../src/swarm.js'
 
@@ -1160,6 +1161,202 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
       }
     } finally {
       await kernel.close()
+    }
+  })
+
+  test('swarm-int24: restart after abort_worker keeps paused wakeup disarmed, and crash-window recovery classifies settled error/aborted turn before pendingWakeupSeq', { timeout: 60_000 }, async (t) => {
+    const root = useTempDir(t, 'helmx-swarm-abort-recover-')
+    const env1 = await openSwarmEnv(root, gitTemplate)
+    let groupAId = ''
+    let workerAId = 0
+    let groupBId = ''
+    let coordBId = 0
+    let workerErrId = 0
+    let workerAbrtId = 0
+
+    try {
+      const { kernel } = env1.app
+
+      // Part A: real abort_worker with paused wakeup before shutdown
+      const coordA = await kernel.conversations.createConversation({ title: 'Restart Abort Coord', profileId: 'assistant', cwd: env1.repoDir })
+      groupAId = (
+        (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
+          title: 'Restart Abort Squad',
+          conversationId: coordA.id,
+        })) as { groupId: string }
+      ).groupId
+      env1.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 30' })], { stopReason: 'toolUse' }),
+      ])
+      const wA = (await kernel.plugins.invokeAction(
+        SWARM_PLUGIN_ID,
+        'dispatch_worker',
+        { groupId: groupAId, name: 'worker_a', prompt: 'Sleep until aborted.' },
+        { conversationId: coordA.id },
+      )) as { workerConversationId: number }
+      workerAId = wA.workerConversationId
+      await waitFor(() => (kernel.conversations.getConversation(workerAId).doing ?? '').includes('bash'))
+      await kernel.plugins.invokeAction(
+        SWARM_PLUGIN_ID,
+        'board_post',
+        { groupId: groupAId, to: ['worker_a'], kind: 'brief', body: 'Paused before restart' },
+        { conversationId: coordA.id },
+      )
+      const abortRes = (await kernel.plugins.invokeAction(
+        SWARM_PLUGIN_ID,
+        'abort_worker',
+        { groupId: groupAId, name: 'worker_a' },
+        { conversationId: coordA.id },
+      )) as { aborted: boolean; settled: boolean; pausedWakeupCount?: number }
+      assert.equal(abortRes.aborted, true)
+      assert.equal(abortRes.settled, true)
+      assert.equal(abortRes.pausedWakeupCount, 1)
+
+      // Part B: seed standalone error and aborted worker conversations for crash-window fixture
+      const coordB = await kernel.conversations.createConversation({ title: 'Crash Window Coord', profileId: 'assistant', cwd: env1.repoDir })
+      coordBId = coordB.id
+      groupBId = (
+        (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
+          title: 'Crash Window Squad',
+          conversationId: coordB.id,
+        })) as { groupId: string }
+      ).groupId
+
+      workerErrId = (
+        await kernel.conversations.createConversation({
+          title: 'Worker Err',
+          profileId: 'assistant',
+          cwd: env1.repoDir,
+          ownedBy: 'helmx',
+          tags: [WORKER_TAG],
+        })
+      ).id
+      workerAbrtId = (
+        await kernel.conversations.createConversation({
+          title: 'Worker Abrt',
+          profileId: 'assistant',
+          cwd: env1.repoDir,
+          ownedBy: 'helmx',
+          tags: [WORKER_TAG],
+        })
+      ).id
+
+      env1.faux.setResponses([
+        () => {
+          throw new Error('model 503 down')
+        },
+      ])
+      await kernel.conversations.submitInput(workerErrId, '[swarm_worker_brief] Task #1 for worker_err.', {
+        origin: 'agent',
+        requestId: `swarm-wakeup:${groupBId}:worker_err:1-1`,
+      })
+      await waitFor(() => kernel.conversations.getConversation(workerErrId).status === 'error')
+      await kernel.conversations.waitForIdle(workerErrId)
+
+      env1.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 30' })], { stopReason: 'toolUse' }),
+      ])
+      await kernel.conversations.submitInput(workerAbrtId, '[swarm_worker_brief] Task #2 for worker_abrt.', {
+        origin: 'agent',
+        requestId: `swarm-wakeup:${groupBId}:worker_abrt:2-2`,
+      })
+      await waitFor(() => (kernel.conversations.getConversation(workerAbrtId).doing ?? '').includes('bash'))
+      await kernel.conversations.abortConversation(workerAbrtId)
+      await kernel.conversations.waitForIdle(workerAbrtId)
+    } finally {
+      await env1.close()
+    }
+
+    // Mutate groupB disk state to simulate crash after turn settlement + mid-turn pending posts, BEFORE onMemberTurnSettled persisted
+    const groupDirB = join(env1.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupBId)
+    const now = Date.now()
+    const postsB: BoardPost[] = [
+      {
+        groupId: groupBId, seq: 1, from: 'coordinator', to: ['worker_err'], resolvedTargets: ['worker_err'],
+        wake: true, kind: 'brief', refs: [], body: 'Initial task #1 for worker_err.', createdAt: now - 40,
+      },
+      {
+        groupId: groupBId, seq: 2, from: 'coordinator', to: ['worker_abrt'], resolvedTargets: ['worker_abrt'],
+        wake: true, kind: 'brief', refs: [], body: 'Initial task #2 for worker_abrt.', createdAt: now - 30,
+      },
+      {
+        groupId: groupBId, seq: 3, from: 'coordinator', to: ['worker_err'], resolvedTargets: ['worker_err'],
+        wake: true, kind: 'brief', refs: [], body: 'Mid-turn brief #3 for worker_err.', createdAt: now - 20,
+      },
+      {
+        groupId: groupBId, seq: 4, from: 'coordinator', to: ['worker_abrt'], resolvedTargets: ['worker_abrt'],
+        wake: true, kind: 'brief', refs: [], body: 'Mid-turn brief #4 for worker_abrt.', createdAt: now - 10,
+      },
+    ]
+    writeFileSync(join(groupDirB, 'board.jsonl'), `${postsB.map((p) => JSON.stringify(p)).join('\n')}\n`, 'utf8')
+    const metaBPath = join(groupDirB, 'meta.json')
+    const metaB = JSON.parse(readFileSync(metaBPath, 'utf8')) as CollabGroupRecord
+    metaB.headSeq = 4
+    metaB.members = [
+      {
+        name: 'worker_err', conversationId: workerErrId, profileId: 'assistant', access: 'readwrite', isolation: 'inherit',
+        nodeId: 'local', cwd: env1.repoDir, lifecycle: 'active', readCursorSeq: 1, pendingWakeupSeq: 3,
+        lastWakeTaskSeq: 3, lastWakeCompletionSeq: 0, createdAt: now - 40,
+      },
+      {
+        name: 'worker_abrt', conversationId: workerAbrtId, profileId: 'assistant', access: 'readwrite', isolation: 'inherit',
+        nodeId: 'local', cwd: env1.repoDir, lifecycle: 'active', readCursorSeq: 2, pendingWakeupSeq: 4,
+        lastWakeTaskSeq: 4, lastWakeCompletionSeq: 0, createdAt: now - 30,
+      },
+    ]
+    writeFileSync(metaBPath, `${JSON.stringify(metaB, null, 2)}\n`, 'utf8')
+
+    // Reopen runtime: Part A worker_a stays idle (no zombie resurrection);
+    // Part B worker_err emits [blocker] citing #1 + disarms #3 without waking; worker_abrt disarms #4 without resurrecting or emitting blocker.
+    const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
+    setSwarmRoleResponses(faux2, {
+      coordinator: [fauxAssistantMessage('Coordinator noted crash-window blocker.')],
+    })
+    const app2 = await openSwarmRuntime({
+      dataDir: env1.dataDir,
+      cwd: env1.repoDir,
+      faux: faux2,
+    })
+    try {
+      await waitFor(
+        () =>
+          app2.kernel.conversations.getConversation(coordBId).completionSeq >= 1 &&
+          app2.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0,
+        { timeoutMs: 8_000 },
+      )
+      await app2.kernel.conversations.waitForIdle(coordBId)
+
+      assert.equal(app2.kernel.conversations.getConversation(workerAId).status, 'idle')
+      const detailA = await app2.kernel.conversations.getConversationDetail(workerAId, { limit: 20 })
+      assert.equal(detailA.entries.filter((e) => e.kind === 'helmx.input').length, 1, 'aborted worker_a must not resurrect on restart')
+
+      const detailErr = await app2.kernel.conversations.getConversationDetail(workerErrId, { limit: 20 })
+      assert.equal(detailErr.entries.filter((e) => e.kind === 'helmx.input').length, 1, 'crash-window error worker must not auto-wake #3')
+      const detailAbrt = await app2.kernel.conversations.getConversationDetail(workerAbrtId, { limit: 20 })
+      assert.equal(detailAbrt.entries.filter((e) => e.kind === 'helmx.input').length, 1, 'crash-window aborted worker must not resurrect #4')
+
+      const readB = (await app2.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId: groupBId })) as {
+        posts: BoardPost[]
+      }
+      const errBlocker = readB.posts.find((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@worker_err'))
+      assert.ok(errBlocker !== undefined, 'crash-window error worker must emit [blocker]')
+      assert.deepEqual(errBlocker!.refs, [1], 'crash-window blocker must cite delivered #1, not undelivered #3')
+      assert.match(errBlocker!.body, /1 pending wakeup post paused/)
+      assert.equal(
+        readB.posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@worker_abrt')),
+        false,
+        'crash-window aborted worker must not emit failure blocker',
+      )
+
+      const statusB = (await app2.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId: groupBId })) as BoardViewDoc
+      const errMember = statusB.members.find((m) => m.name === 'worker_err')!
+      const abrtMember = statusB.members.find((m) => m.name === 'worker_abrt')!
+      assert.equal(errMember.readCursorSeq, 1)
+      assert.equal(errMember.pendingWakeupSeq, 1)
+      assert.equal(abrtMember.readCursorSeq, 2)
+      assert.equal(abrtMember.pendingWakeupSeq, 2)
+    } finally {
+      await app2.close()
     }
   })
 })

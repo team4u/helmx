@@ -465,6 +465,7 @@ describe('swarm-client-panel-interactions', () => {
         coordSpy.actionCalls.map((c) => ({ actionId: c.actionId, input: c.input })),
         [{ actionId: 'abort_worker', input: { groupId: 'grp-live', name: 'verifier' } }],
       )
+      assert.equal(coordSpy.notifyCalls.length, 0, 'abort 返回空对象或 settled=true 时不弹 warning')
 
       const closeBtn = coordPanel.host.querySelector<HTMLButtonElement>('.sw-panel-close-btn')
       assert.ok(closeBtn !== null, '主控面板提供结单按钮')
@@ -493,6 +494,31 @@ describe('swarm-client-panel-interactions', () => {
       assert.ok(workerPanel.host.querySelector('.sw-panel-close-btn') === null, 'Worker 视角不渲染结单按钮')
     } finally {
       workerPanel.unmount()
+    }
+
+    const unsettledSpy = h.makeSpyCtx({
+      conversationId: 50,
+      locale: 'zh-CN',
+      callAction: async (actionId, input, options) => {
+        unsettledSpy.actionCalls.push({ actionId, input, ...(options !== undefined ? { options } : {}) })
+        return { aborted: true, settled: false, workerConversationId: 52, name: 'verifier' }
+      },
+    })
+    const unsettledPanel = await h.mount(
+      unsettledSpy,
+      e(h.components.SwarmWorkbenchPanel, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }),
+    )
+    try {
+      const abortBtn = unsettledPanel.host.querySelector<HTMLButtonElement>('.sw-panel-member-abort')!
+      assert.ok(abortBtn !== null)
+      await act(async () => {
+        abortBtn.click()
+      })
+      assert.equal(unsettledSpy.notifyCalls.length, 1, 'abort 返回 settled=false 时工作台面板应弹 warning 提示')
+      assert.equal(unsettledSpy.notifyCalls[0]!.tone, 'warning')
+      assert.match(unsettledSpy.notifyCalls[0]!.message, /@verifier.*尚未完全进入空闲状态/)
+    } finally {
+      unsettledPanel.unmount()
     }
     h.resetDefaultStubs()
   })

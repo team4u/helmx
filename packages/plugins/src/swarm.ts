@@ -37,11 +37,15 @@ import {
   type SwarmCoordinator,
   type SwarmDocs,
   type SwarmIndexDoc,
+  type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
+import { isWorkerBusy } from './swarm/actions-group.js'
 import { registerSwarmHooks } from './swarm/hooks.js'
 import { registerSwarmUi } from './swarm/ui.js'
+
+const DEFAULT_ABORT_SETTLE_TIMEOUT_MS = 5_000
 
 export function createSwarmPlugin(): PluginDefinition {
   return {
@@ -60,9 +64,33 @@ export function createSwarmPlugin(): PluginDefinition {
       const dispatchQueue = createKeyedQueue()
       const liveTasks = new Map<string, number>()
       const settlingWorkers = new Map<number, number>()
+      const settledCompletionSeq = new Map<number, number>()
+      const settleWaiters = new Map<number, Set<() => void>>()
       let upsertUnsub: (() => void) | undefined
       let deletedUnsub: (() => void) | undefined
       let reconcilePromise: Promise<void> | undefined
+
+      const notifySettleWaiters = (conversationId?: number): void => {
+        if (conversationId === undefined) {
+          for (const waiters of settleWaiters.values()) {
+            for (const wake of waiters) wake()
+          }
+          settleWaiters.clear()
+          return
+        }
+        const waiters = settleWaiters.get(conversationId)
+        if (!waiters) return
+        settleWaiters.delete(conversationId)
+        for (const wake of waiters) wake()
+      }
+
+      const noteTurnSettled = (conversationId: number, completionSeq: number): void => {
+        const prev = settledCompletionSeq.get(conversationId)
+        if (prev === undefined || completionSeq > prev) {
+          settledCompletionSeq.set(conversationId, completionSeq)
+        }
+        notifySettleWaiters(conversationId)
+      }
 
       async function track<T>(label: string, task: () => MaybePromise<T>): Promise<T> {
         if (shutdown) {
@@ -99,6 +127,74 @@ export function createSwarmPlugin(): PluginDefinition {
 
       let coordinatorRef!: SwarmCoordinator
       const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinatorRef)
+      const waitForWorkerSettled = async (input: WaitForWorkerSettledInput): Promise<boolean> => {
+        const deadline = Date.now() + Math.max(0, input.timeoutMs ?? DEFAULT_ABORT_SETTLE_TIMEOUT_MS)
+        const isSettledNow = (): boolean => {
+          if (!active || shutdown) return true
+          const summary = readConversationOrUndefined(input.conversationId)
+          if (!summary) return true
+          if (summary.status === 'working' || summary.status === 'blocked') return false
+          if (settlingWorkers.has(input.conversationId)) return false
+          if (groupsRuntime.hasInflightWakeup(input.groupId, input.memberName)) return false
+          if (
+            input.minCompletionSeq !== undefined &&
+            (settledCompletionSeq.get(input.conversationId) ?? -1) < input.minCompletionSeq
+          ) {
+            return false
+          }
+          return true
+        }
+        const waitNextChange = async (): Promise<void> => {
+          const remaining = deadline - Date.now()
+          if (remaining <= 0 || input.signal?.aborted) return
+          const inflightPromise = groupsRuntime.hasInflightWakeup(input.groupId, input.memberName)
+            ? groupsRuntime.awaitInflightWakeup(input.groupId, input.memberName)
+            : undefined
+          await new Promise<void>((resolve) => {
+            let done = false
+            const finish = (): void => {
+              if (done) return
+              done = true
+              clearTimeout(timer)
+              input.signal?.removeEventListener('abort', finish)
+              const set = settleWaiters.get(input.conversationId)
+              if (set !== undefined) {
+                set.delete(finish)
+                if (set.size === 0) settleWaiters.delete(input.conversationId)
+              }
+              resolve()
+            }
+            const timer = setTimeout(finish, remaining)
+            timer.unref?.()
+            input.signal?.addEventListener('abort', finish, { once: true })
+            let set = settleWaiters.get(input.conversationId)
+            if (!set) {
+              set = new Set()
+              settleWaiters.set(input.conversationId, set)
+            }
+            set.add(finish)
+            if (inflightPromise) void inflightPromise.then(finish, finish)
+          })
+        }
+
+        while (!isSettledNow()) {
+          if (input.signal?.aborted || Date.now() >= deadline) break
+          await waitNextChange()
+        }
+        const finalSummary = readConversationOrUndefined(input.conversationId)
+        if (!finalSummary) return true
+        if (isWorkerBusy(coordinator, input.conversationId, finalSummary.status, input.groupId, input.memberName)) {
+          return false
+        }
+        if (
+          input.minCompletionSeq !== undefined &&
+          (settledCompletionSeq.get(input.conversationId) ?? -1) < input.minCompletionSeq
+        ) {
+          return false
+        }
+        return true
+      }
+
       const coordinator: SwarmCoordinator = {
         isActive: () => active,
         isShutdown: () => shutdown,
@@ -110,6 +206,8 @@ export function createSwarmPlugin(): PluginDefinition {
         reportError,
         enqueueDispatch: dispatchQueue.enqueue,
         track,
+        noteTurnSettled,
+        waitForWorkerSettled,
         groups: groupsRuntime,
         settlingWorkers,
       }
@@ -197,12 +295,19 @@ export function createSwarmPlugin(): PluginDefinition {
           upsertUnsub = ctx.host.onEvent('conversation.upsert', (p) => {
             if (!active || shutdown) return
             const ev = asConversationUpsertEvent(p)
-            if (ev) groupsRuntime.onConversationUpsert(ev.id)
+            if (ev) {
+              groupsRuntime.onConversationUpsert(ev.id)
+              notifySettleWaiters(ev.id)
+            }
           })
           deletedUnsub = ctx.host.onEvent('conversation.deleted', async (p) => {
             if (!active || shutdown) return
             const id = asDeletedConversationId(p)
-            if (id !== undefined) await groupsRuntime.onConversationDeleted(id)
+            if (id !== undefined) {
+              settledCompletionSeq.delete(id)
+              notifySettleWaiters(id)
+              await groupsRuntime.onConversationDeleted(id)
+            }
           })
           active = true
           await groupsRuntime.loadAllFromDisk()
@@ -233,6 +338,8 @@ export function createSwarmPlugin(): PluginDefinition {
             reconcilePromise = undefined
           }
           settlingWorkers.clear()
+          settledCompletionSeq.clear()
+          notifySettleWaiters()
         },
       })
     },

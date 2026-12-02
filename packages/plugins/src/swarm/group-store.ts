@@ -828,6 +828,7 @@ export function createCollabGroupRuntime(
     },
 
     hasInflightWakeup: (groupId, memberName) => dispatcher.hasInflightWakeup(groupId, memberName),
+    awaitInflightWakeup: (groupId, memberName) => dispatcher.awaitInflightWakeup(groupId, memberName),
 
     async afterMemberArchived(groupId: string) {
       if (!isAlive()) return
