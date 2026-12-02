@@ -237,6 +237,12 @@ test('ConversationOverview bucket filter narrows the grid (segmented control) an
       root.render(e(HostStoreProviders, { value: store }, e(ConversationOverview)))
     })
     assert.equal(container.querySelectorAll('.overview-card').length, 3)
+    const bucketTabLabels = [...container.querySelectorAll('.segmented-control-btn')].map((btn) => btn.textContent?.trim() ?? '')
+    assert.ok(bucketTabLabels.length >= 4)
+    assert.ok(bucketTabLabels[0]?.startsWith('All') === true)
+    assert.ok(bucketTabLabels[1]?.startsWith('Needs attention') === true)
+    assert.ok(bucketTabLabels[2]?.startsWith('Unread') === true)
+    assert.ok(bucketTabLabels[3]?.startsWith('Running') === true)
     const runningTab = [...container.querySelectorAll('.segmented-control-btn')].find((btn) =>
       btn.textContent?.includes('Running'),
     ) as HTMLElement | undefined

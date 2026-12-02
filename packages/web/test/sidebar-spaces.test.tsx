@@ -389,9 +389,9 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、搜索防藏
   )
   await act(async () => {})
 
-  // 四态分节顺序：需处理 -> 进行中 -> 未读完成 -> 空闲（与总览页分节命名统一）
+  // 四态分节顺序：需处理 -> 未读完成 -> 进行中 -> 空闲（与总览页分节命名统一）
   const sectionTitles = [...document.body.querySelectorAll('.sidebar-overview-section-title')].map((el) => el.textContent)
-  assert.deepEqual(sectionTitles, ['需处理', '进行中', '未读完成', '空闲'])
+  assert.deepEqual(sectionTitles, ['需处理', '未读完成', '进行中', '空闲'])
   assert.ok(!document.body.textContent!.includes('累计'), '窄栏工作集不展示静态累计耗时')
 
   // 主屏当前会话高亮 + 焦点的「主」微标

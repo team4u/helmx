@@ -1100,3 +1100,140 @@ test('tablet viewport (760px): disables mq-quick-on while keeping drawer swipe a
     window.history.replaceState(null, '', originalHash || '#')
   }
 })
+
+test('App mobile hamburger attention dot: prioritizes unread done over running and excludes currently viewed conversation', { timeout: 60_000 }, async () => {
+  const originalFetch = globalThis.fetch
+  const originalMatchMedia = window.matchMedia
+  const originalWidth = window.innerWidth
+  const originalHash = window.location.hash
+  const encoder = new TextEncoder()
+  const jsonResponse = (body: unknown): Response =>
+    new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+
+  const conv7 = {
+    id: 7,
+    title: '正在跑的任务',
+    profileId: 'assistant',
+    tags: [],
+    cwd: '/tmp',
+    model: 'test/model',
+    thinkingLevel: '',
+    status: 'working',
+    stateChangeSeq: 1,
+    completionSeq: 1,
+    unread: false,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: 1000,
+    updatedAt: 1000,
+  }
+  const conv8 = {
+    id: 8,
+    title: '已完成未读任务',
+    profileId: 'assistant',
+    tags: [],
+    cwd: '/tmp',
+    model: 'test/model',
+    thinkingLevel: '',
+    status: 'done',
+    stateChangeSeq: 2,
+    completionSeq: 2,
+    unread: true,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: 2000,
+    updatedAt: 2000,
+  }
+
+  Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('max-width'),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent() { return false },
+  })) as typeof window.matchMedia
+  window.history.replaceState(null, '', '#/c/7')
+
+  let snapshotConversations: Array<typeof conv7 | typeof conv8> = [conv7, conv8]
+  let pushEvent: ((chunk: Uint8Array) => void) | null = null
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input)
+    if (path === '/api/auth/status') return jsonResponse({ configured: true, authenticated: true })
+    if (path === '/api/events') {
+      return new Response(
+        hangingEventStream((send) => {
+          pushEvent = send
+          send(
+            encoder.encode(
+              `event: snapshot\ndata: ${JSON.stringify({
+                bootId: 'test-boot-dot',
+                seq: 1,
+                conversations: snapshotConversations,
+                pendingAsks: [],
+                plugins: [],
+                ui: [],
+              })}\n\n`,
+            ),
+          )
+        }, { signal: init?.signal }),
+        { status: 200 },
+      )
+    }
+    if (path === '/api/profiles') return jsonResponse([{ id: 'assistant', name: 'Assistant' }])
+    if (/^\/api\/conversations\/7(?:\?|$)/.test(path)) return jsonResponse({ ...conv7, entries: [], nextCursor: null })
+    if (/^\/api\/conversations\/7\/artifacts(?:\?|$)/.test(path)) return jsonResponse([])
+    return jsonResponse([])
+  }) as typeof fetch
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  let root: Root | undefined
+  try {
+    await act(async () => {
+      root = createRoot(container)
+      root.render(e(App, { connectionBannerDelayMs: 60_000 }))
+    })
+    await waitForCondition(() => container.querySelector('.mobile-nav-dot[data-tone="done"]') !== null)
+
+    const toggleBtn = container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!
+    assert.ok(toggleBtn !== null)
+    assert.ok(toggleBtn.querySelector('.attention-status-dot.mobile-nav-dot[data-tone="done"]') !== null, 'hamburger prioritizes unread_done (green dot) while viewing working #7')
+    assert.ok(toggleBtn.getAttribute('aria-label')?.includes('unread') === true)
+    assert.ok(toggleBtn.getAttribute('aria-label')?.includes('running') === false, 'currently viewed working #7 is excluded from hamburger running count')
+
+    // Remove unread_done #8 via SSE conversation.deleted; only viewed working #7 remains -> dot disappears while viewing #/c/7
+    snapshotConversations = [conv7]
+    await act(async () => {
+      pushEvent?.(
+        encoder.encode(
+          `event: conversation.deleted\ndata: ${JSON.stringify({ seq: 2, event: { type: 'conversation.deleted', conversationId: 8 } })}\n\n`,
+        ),
+      )
+    })
+    await waitForCondition(() => container.querySelector('.mobile-nav-dot') === null)
+    assert.ok(toggleBtn.querySelector('.mobile-nav-dot') === null, 'hamburger dot disappears when the only running conversation is currently viewed')
+
+    // Navigating away from #/c/7 to standby #/a/assistant surfaces the running blue dot
+    window.history.replaceState(null, '', '#/a/assistant')
+    await act(async () => {
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    await waitForCondition(() => container.querySelector('.mobile-nav-dot[data-tone="running"]') !== null)
+    assert.ok(toggleBtn.querySelector('.attention-status-dot.mobile-nav-dot[data-tone="running"]') !== null, 'leaving #/c/7 restores the running dot on the hamburger button')
+  } finally {
+    await act(async () => {
+      root?.unmount()
+    })
+    container.remove()
+    resetStandbyDrafts()
+    globalThis.fetch = originalFetch
+    window.matchMedia = originalMatchMedia
+    Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true })
+    window.history.replaceState(null, '', originalHash || '#')
+  }
+})

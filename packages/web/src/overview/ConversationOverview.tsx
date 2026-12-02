@@ -728,8 +728,8 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
             items={[
               { value: 'all', label: t('shell.overview.filterAll'), badge: <TabCount>{bucketCounts.all}</TabCount> },
               { value: 'needs_attention', label: t('shell.overview.filterNeeds'), badge: <TabCount>{bucketCounts.needs_attention}</TabCount> },
-              { value: 'running', label: t('shell.overview.filterRunning'), badge: <TabCount>{bucketCounts.running}</TabCount> },
               { value: 'unread_done', label: t('shell.overview.filterUnread'), badge: <TabCount>{bucketCounts.unread_done}</TabCount> },
+              { value: 'running', label: t('shell.overview.filterRunning'), badge: <TabCount>{bucketCounts.running}</TabCount> },
               ...(showArchivedTab
                 ? [{ value: 'archived' as const, label: t('shell.overview.filterArchived'), badge: <TabCount>{bucketCounts.archived}</TabCount> }]
                 : []),

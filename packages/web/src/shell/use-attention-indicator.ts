@@ -27,9 +27,9 @@ import {
 } from './attention-model.js'
 
 export interface GlobalAttentionValue {
-  /** 全局态势微标（与 `#/overview` 三活跃桶 1:1 同源，仅 `unread_done` 做乐观已读）。 */
+  /** 入口视野外态势指示（按成员级排除正在查看的会话，优先级 `error > blocked > done > running`）。 */
   indicator: GlobalAttentionIndicator
-  /** 当前可见的主屏/分屏/顶层抽屉/关联弹窗目标，用于 `unread_done` 乐观已读与卡片绿点即时消除。 */
+  /** 当前可见的主屏/分屏/顶层抽屉/关联弹窗目标，用于成员级视野外排除与 `unread_done` 乐观已读。 */
   viewedConversationIds: ReadonlySet<number>
   /** 后台在途索引（与会话行单灯位、插件 SDK 快照共享同一事实源）。 */
   background: ConversationBackgroundIndex

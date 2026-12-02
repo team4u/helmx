@@ -18,8 +18,8 @@ import {
 
 const ORDERED_BUCKETS: readonly OverviewCardBucket[] = [
   'needs_attention',
-  'running',
   'unread_done',
+  'running',
   'quiet',
   'archived',
 ]
@@ -249,7 +249,7 @@ const OVERVIEW_DEFAULT_FILTER: OverviewFilterState = {
   groupBy: 'status',
 }
 
-const VALID_BUCKET_FILTERS = new Set<string>(['needs_attention', 'running', 'unread_done', 'archived'])
+const VALID_BUCKET_FILTERS = new Set<string>(['needs_attention', 'unread_done', 'running', 'archived'])
 const VALID_SOURCE_FILTERS = new Set<string>(['automated', 'all'])
 const VALID_GROUP_BY = new Set<string>(['profile', 'node'])
 

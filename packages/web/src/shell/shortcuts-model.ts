@@ -469,11 +469,12 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
  *
  * Attention-first ordering (shares the global attention verdict, zero
  * re-implementation): conversations that need attention (error / blocked)
- * outrank running ones (working or background in flight, when the background
- * index is provided), which outrank unread completions (done && unread); the
- * rest keep the updatedAt-descending recency order. Existing callers without
- * a background index keep working — background in-flight simply cannot be
- * detected there and falls through to the base five-state verdicts.
+ * outrank unread completions (done && unread without background in flight),
+ * which outrank running ones (working or background in flight, when the
+ * background index is provided); the rest keep the updatedAt-descending
+ * recency order. Existing callers without a background index keep working —
+ * background in-flight simply cannot be detected there and falls through to
+ * the base five-state verdicts.
  */
 export function selectRecentConversationsForPalette(
   conversations: ReadonlyArray<ConversationSummary>,
@@ -483,8 +484,9 @@ export function selectRecentConversationsForPalette(
 ): ConversationSummary[] {
   const attentionTier = (conversation: ConversationSummary): number => {
     if (conversation.status === 'error' || conversation.status === 'blocked') return 0
-    if (conversation.status === 'working' || background?.get(conversation.id)?.active === true) return 1
-    if (conversation.status === 'done' && conversation.unread === true) return 2
+    const bgActive = background?.get(conversation.id)?.active === true
+    if (conversation.status === 'done' && conversation.unread === true && !bgActive) return 1
+    if (conversation.status === 'working' || bgActive) return 2
     return 3
   }
   return conversations

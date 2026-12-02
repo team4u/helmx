@@ -32,8 +32,8 @@ export * from './sidebar-working-set.js'
 
 const CARD_BUCKET_ORDER: Record<OverviewCardBucket, number> = {
   needs_attention: 0,
-  running: 1,
-  unread_done: 2,
+  unread_done: 1,
+  running: 2,
   quiet: 3,
   archived: 4,
 }

@@ -99,8 +99,8 @@ test('buildOverviewCards: attention trees lead, quiet trees follow; bucket order
     cards.map((card) => [card.root.id, card.bucket]),
     [
       [1, 'needs_attention'],
-      [2, 'running'],
       [3, 'unread_done'],
+      [2, 'running'],
       [5, 'quiet'],
       [4, 'quiet'],
     ],
@@ -329,8 +329,8 @@ test('groupOverviewCards / overviewShouldShowSectionHeaders: status, profile and
     byStatus.map((g) => [g.key, g.label, g.cards.map((c) => c.root.id)]),
     [
       ['bucket:needs_attention', 'Needs attention', [1]],
-      ['bucket:running', 'Running', [2]],
       ['bucket:unread_done', 'Unread completed', [3]],
+      ['bucket:running', 'Running', [2]],
       ['bucket:quiet', 'Idle', [4]],
     ],
   )
@@ -346,7 +346,7 @@ test('groupOverviewCards / overviewShouldShowSectionHeaders: status, profile and
     byProfile.map((g) => [g.key, g.label, g.cards.map((c) => c.root.id)]),
     [
       ['profile:assistant', '个人助理', [1, 4]],
-      ['profile:coder', '编码专员', [2, 3]],
+      ['profile:coder', '编码专员', [3, 2]],
     ],
   )
 
@@ -460,7 +460,7 @@ test('overview timing pure helpers: earliest pendingAskSince, root/descendant ru
   const byId = new Map(cards.map((c) => [c.root.id, c]))
   assert.deepEqual(
     cards.map((c) => c.root.id),
-    [1, 6, 3, 2, 4, 5],
+    [1, 4, 6, 3, 2, 5],
     'timing fields must never alter canonical bucket + createdAt-desc ordering',
   )
   assert.deepEqual(resolveOverviewCardTiming(byId.get(1)!, now), { waitingMs: 45_000 })

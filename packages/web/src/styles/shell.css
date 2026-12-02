@@ -787,18 +787,38 @@
 
 
 /* 全局态势无数字状态圆点（tone 四色染色）：移动端汉堡按钮 .mobile-nav-toggle 与
- * Activity Rail 对话空间按钮共用；tone = 聚合灯色（error > blocked > running > done），
- * 有信号才渲染，全安静零圆点；明细计数由按钮 Tooltip / aria-label 承载。 */
+ * Activity Rail 对话空间按钮共用；tone = 聚合灯色（error > blocked > done > running），
+ * running 复用 status-dot-pulse 轻呼吸以与静止实心灯区分；有信号才渲染，全安静零圆点；
+ * 明细计数由按钮 Tooltip / aria-label 承载。 */
 .attention-status-dot {
   position: absolute;
   border-radius: 999px;
   pointer-events: none;
 }
 
-.attention-status-dot[data-tone='error'] { background: var(--err); }
-.attention-status-dot[data-tone='blocked'] { background: var(--warn); }
-.attention-status-dot[data-tone='running'] { background: var(--accent); }
-.attention-status-dot[data-tone='done'] { background: var(--ok); }
+.attention-status-dot[data-tone='error'] {
+  background: var(--err);
+  box-shadow: 0 0 0 2px var(--err-bg);
+}
+.attention-status-dot[data-tone='blocked'] {
+  background: var(--warn);
+  box-shadow: 0 0 0 2px var(--warn-bg);
+}
+.attention-status-dot[data-tone='done'] {
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--ok-bg);
+}
+.attention-status-dot[data-tone='running'] {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-bg);
+  animation: status-dot-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attention-status-dot[data-tone='running'] {
+    animation: none;
+  }
+}
 
 /* Hub 更新卡片与升级提示条（主舞台壳层顶部；仅存在就绪更新或未读升级时渲染） */
 .helmx-card.hub-update-card {

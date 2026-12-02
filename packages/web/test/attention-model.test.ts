@@ -2,14 +2,14 @@
  * 全局并发态势（attention）测试：
  * - 纯函数契约：aggregateAttentionTrees（根树聚合、三桶归属、unread_done 乐观
  *   已读、代表位与直达目标、暴露边界——已归档根树/停用插件托管 Profile 不进态势、
- *   sidebarSection 接管的会话仍纳入）、buildAttentionModel（全局态势计数与
- *   #/overview 三桶 1:1 对账、tone 优先级 error > blocked > running > done）、
+ *   sidebarSection 接管的会话仍纳入）、buildAttentionModel（成员级视野外排除、
+ *   tone 优先级 error > blocked > done > running）、
  *   collectViewedConversationIds、composeHonestTreeSummary / composeAttentionSummary；
  * - 命令面板态势优先排序：selectRecentConversationsForPalette 可选 background
- *   索引（需处理 > 运行中 > 未读完成 > 其余按 updatedAt 倒序）；
+ *   索引（需处理 > 未读完成 > 运行中 > 其余按 updatedAt 倒序）；
  * - Sidebar 渲染与交互：顶栏无常驻会话总览按钮，Activity Rail 对话空间图标在跨空间浏览或桌面折叠时
- *   展示无数字染色圆点（.attention-status-dot.rail-space-dot），aria-label/Tooltip 明细不随
- *   切换当前活跃会话而跳变、全安静时零圆点、空间切换可恢复 #/overview 记忆；
+ *   展示无数字染色圆点（.attention-status-dot.rail-space-dot），aria-label/Tooltip 明细按视野外口径
+ *   排除当前正在查看的会话、全安静时零圆点、空间切换可恢复 #/overview 记忆；
  * - 挂载路径：useGlobalAttention 自洽发现并按需加载 workbench badge doc
  *   （移动端合着抽屉也不漏后台任务）；
  * - 命令面板渲染：会话行（最近 + 匹配）行首灯槽对齐展示 ConversationStatusDot。
@@ -236,16 +236,24 @@ test('collectViewedConversationIds: collects primary, rightStack top frame, and 
   assert.equal(nonConversation.size, 0, 'agent/screen targets mark no conversation as viewed')
 })
 
-test('buildAttentionModel: global counts stay invariant across viewed active sessions, apply optimistic read only to unread_done, and reconcile 1:1 with overview buckets', { timeout: 60_000 }, () => {
-  // Reproduces the reported mobile mismatch: root #555 is working itself, while
-  // root #332 is idle with working child #502. Switching between standby, #555,
-  // #332, or split view must keep the global running count steady at 2.
+test('buildAttentionModel: excludes viewed members at member granularity while overview buckets stay full-scope, and prioritizes error > blocked > done > running', { timeout: 60_000 }, () => {
+  // Root #555 is working itself, while root #332 is idle with working child #502.
+  // Overview running bucket always stays 2; the entry indicator excludes viewed members
+  // at member granularity (viewing root #332 keeps unviewed working child #502 visible).
   const twoRunningTrees = [
     conv({ id: 555, status: 'working', createdAt: 9500, updatedAt: 9500 }),
     conv({ id: 332, status: 'idle', createdAt: 9000, updatedAt: 9000 }),
     conv({ id: 502, parentConversationId: 332, status: 'working', createdAt: 9100, updatedAt: 9100 }),
   ]
-  for (const viewed of [new Set<number>(), new Set([555]), new Set([332]), new Set([555, 332]), new Set([502])]) {
+  const cases: Array<{ viewed: Set<number>; expected: [number, number, number, number, GlobalAttentionIndicator['tone']] }> = [
+    { viewed: new Set(), expected: [0, 2, 0, 2, 'running'] },
+    { viewed: new Set([555]), expected: [0, 1, 0, 1, 'running'] },
+    { viewed: new Set([332]), expected: [0, 2, 0, 2, 'running'] },
+    { viewed: new Set([555, 332]), expected: [0, 1, 0, 1, 'running'] },
+    { viewed: new Set([502]), expected: [0, 1, 0, 1, 'running'] },
+    { viewed: new Set([555, 502]), expected: [0, 0, 0, 0, null] },
+  ]
+  for (const { viewed, expected } of cases) {
     const indicator = buildIndicator(twoRunningTrees, viewed)
     const counts = overviewBucketCounts(
       buildOverviewCards({
@@ -259,15 +267,24 @@ test('buildAttentionModel: global counts stay invariant across viewed active ses
     )
     assert.deepEqual(
       [indicator.needsAttentionCount, indicator.runningCount, indicator.unreadDoneCount, indicator.totalCount, indicator.tone],
-      [0, 2, 0, 2, 'running'],
-      `running trees stay stably counted at 2 for viewed=[${[...viewed].join(',')}]`,
+      expected,
+      `entry indicator reflects unviewed running trees for viewed=[${[...viewed].join(',')}]`,
     )
-    assert.equal(indicator.runningCount, counts.running, 'indicator runningCount reconciles 1:1 with overview running bucket')
-    assert.equal(indicator.totalCount, counts.needs_attention + counts.running + counts.unread_done)
+    assert.equal(counts.running, 2, 'overview running bucket stays full-scope regardless of viewed sessions')
   }
 
-  // needs_attention (error / blocked) is never subtracted by viewing the conversation itself,
-  // and tone strictly follows error > blocked > running > done > null.
+  // Member-level exclusion keeps unviewed blocked/error descendants visible when viewing their root.
+  const nestedBlocked = [
+    conv({ id: 1, status: 'idle', createdAt: 9000 }),
+    conv({ id: 11, parentConversationId: 1, status: 'blocked', createdAt: 9100 }),
+  ]
+  const rootViewedNested = buildIndicator(nestedBlocked, new Set([1]))
+  assert.deepEqual(
+    [rootViewedNested.needsAttentionCount, rootViewedNested.runningCount, rootViewedNested.unreadDoneCount, rootViewedNested.totalCount, rootViewedNested.tone],
+    [1, 0, 0, 1, 'blocked'],
+  )
+
+  // Mixed trees: error > blocked > done > running > null, with member-level viewed exclusion.
   const mixed = [
     conv({ id: 1, status: 'error', lastError: 'boom', createdAt: 9000 }),
     conv({ id: 2, status: 'blocked', createdAt: 8900 }),
@@ -281,7 +298,7 @@ test('buildAttentionModel: global counts stay invariant across viewed active ses
     [allUnviewed.needsAttentionCount, allUnviewed.runningCount, allUnviewed.unreadDoneCount, allUnviewed.totalCount, allUnviewed.tone],
     [2, 1, 1, 4, 'error'],
   )
-  // Viewing error #1 and blocked #2 keeps both counted; viewing unread child #41 does not clear root #4.
+  // Viewing #1, #2, #3, and idle child #41 leaves only unviewed unread_done root #4.
   const viewingActiveAndChild = buildIndicator(mixed, new Set([1, 2, 3, 41]))
   assert.deepEqual(
     [
@@ -291,7 +308,7 @@ test('buildAttentionModel: global counts stay invariant across viewed active ses
       viewingActiveAndChild.totalCount,
       viewingActiveAndChild.tone,
     ],
-    [2, 1, 1, 4, 'error'],
+    [0, 0, 1, 1, 'done'],
   )
   // Viewing unread_done root #4 optimistically clears it in BOTH indicator and overview buckets.
   const viewingUnreadRoot = new Set([4])
@@ -312,13 +329,21 @@ test('buildAttentionModel: global counts stay invariant across viewed active ses
   )
   assert.deepEqual(
     [overviewAfterRead.needs_attention, overviewAfterRead.running, overviewAfterRead.unread_done],
-    [afterRead.needsAttentionCount, afterRead.runningCount, afterRead.unreadDoneCount],
-    'optimistic unread_done read reconciles 1:1 between indicator and overview bucket counts',
+    [2, 1, 0],
+    'overview unread_done bucket clears optimistically when root #4 is viewed',
   )
 
-  // Tone hierarchy verification: blocked > running > done > null.
+  // Tone hierarchy verification: error > blocked > done > running > null.
   assert.equal(buildIndicator([conv({ id: 10, status: 'blocked' }), conv({ id: 11, status: 'working' })]).tone, 'blocked')
-  assert.equal(buildIndicator([conv({ id: 11, status: 'working' }), conv({ id: 12, status: 'done', unread: true })]).tone, 'running')
+  assert.equal(buildIndicator([conv({ id: 11, status: 'working' }), conv({ id: 12, status: 'done', unread: true })]).tone, 'done')
+  assert.deepEqual(
+    buildIndicator([conv({ id: 11, status: 'working' }), conv({ id: 12, status: 'done', unread: true })], new Set([11])),
+    { needsAttentionCount: 0, runningCount: 0, unreadDoneCount: 1, totalCount: 1, tone: 'done' },
+  )
+  assert.deepEqual(
+    buildIndicator([conv({ id: 10, status: 'blocked' }), conv({ id: 12, status: 'done', unread: true })], new Set([10])),
+    { needsAttentionCount: 0, runningCount: 0, unreadDoneCount: 1, totalCount: 1, tone: 'done' },
+  )
   assert.equal(buildIndicator([conv({ id: 12, status: 'done', unread: true })]).tone, 'done')
   assert.equal(buildIndicator([conv({ id: 12, status: 'done', unread: true })], new Set([12])).tone, null)
   assert.equal(buildIndicator([]).tone, null)
@@ -353,7 +378,8 @@ test('automated helmx top-level trees stay quiet on working/done and only alert 
   assert.equal(alertingAuto.tone, 'error')
 })
 
-test('composeAttentionSummary lists only non-zero buckets', { timeout: 60_000 }, () => {
+test('composeAttentionSummary lists only non-zero buckets in priority order (needs attention, unread completed, running)', { timeout: 60_000 }, () => {
+  assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 1, unreadDoneCount: 3, totalCount: 6, tone: 'error' }, enT), '2 need attention · 3 unread completed · 1 running')
   assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 0, unreadDoneCount: 3, totalCount: 5, tone: 'error' }, enT), '2 need attention · 3 unread completed')
   assert.equal(composeAttentionSummary({ needsAttentionCount: 0, runningCount: 0, unreadDoneCount: 0, totalCount: 0, tone: null }, enT), '')
 })
@@ -362,7 +388,7 @@ test('composeAttentionSummary lists only non-zero buckets', { timeout: 60_000 },
 // 命令面板态势优先排序（纯函数）
 // ---------------------------------------------------------------------------
 
-test('selectRecentConversationsForPalette: attention tiers first (error/blocked > working/background > done+unread), the rest stay updatedAt-descending', { timeout: 60_000 }, () => {
+test('selectRecentConversationsForPalette: attention tiers first (error/blocked > done+unread > working/background), the rest stay updatedAt-descending', { timeout: 60_000 }, () => {
   const conversations = [
     conv({ id: 1, status: 'idle', updatedAt: 9000 }),
     conv({ id: 2, status: 'done', unread: true, updatedAt: 8900 }),
@@ -376,20 +402,36 @@ test('selectRecentConversationsForPalette: attention tiers first (error/blocked 
   const ordered = selectRecentConversationsForPalette(conversations, undefined, 10, background)
   assert.deepEqual(
     ordered.map((c) => c.id),
-    [5, 6, 1, 3, 2, 4, 7],
-    'error and blocked lead (recency within the tier), then background-in-flight and working, then unread completion, then plain recency',
+    [5, 6, 2, 1, 3, 4, 7],
+    'error and blocked lead (recency within the tier), then unread completion, then background-in-flight and working, then plain recency',
   )
   const withoutBackground = selectRecentConversationsForPalette(conversations, undefined, 10)
   assert.deepEqual(
     withoutBackground.map((c) => c.id),
-    [5, 6, 3, 2, 1, 4, 7],
+    [5, 6, 2, 3, 1, 4, 7],
     'without a background index the idle conversation falls back to plain recency (compatible signature)',
   )
   const excluded = selectRecentConversationsForPalette(conversations, 6, 3, background)
   assert.deepEqual(
     excluded.map((c) => c.id),
-    [5, 1, 3],
+    [5, 2, 1],
     'the active conversation is excluded and the limit applies after ordering',
+  )
+
+  // A done+unread conversation with background work still in flight stays in the running tier after pure unread_done
+  const doneWithBackground = selectRecentConversationsForPalette(
+    [
+      conv({ id: 8, status: 'done', unread: true, updatedAt: 9900 }),
+      conv({ id: 9, status: 'done', unread: true, updatedAt: 8000 }),
+    ],
+    undefined,
+    10,
+    new Map([[8, { active: true, summary: '1 Running' }]]),
+  )
+  assert.deepEqual(
+    doneWithBackground.map((c) => c.id),
+    [9, 8],
+    'done+unread with background in flight sorts in the running tier behind pure unread completions',
   )
 
   // Automated top-level roots are omitted when quiet/working/done+unread, but kept when error/blocked
@@ -457,7 +499,7 @@ test('Sidebar omits the topbar overview button and renders the numberless attent
     'conversations rail button aria-label carries the honest bucket summary',
   )
 
-  // Collapsed desktop sidebar while viewing active running root (#2): collapsed-only dot & summary stay invariant
+  // Collapsed desktop sidebar while viewing active running root (#2): #2 is excluded from entry indicator while unviewed #1 error remains
   const viewingRunningCollapsed = attentionScenarioStore()
   viewingRunningCollapsed.actions.openTarget({ kind: 'conversation', conversationId: 2 })
   viewingRunningCollapsed.actions.setSidebarCollapsed(true)
@@ -467,8 +509,8 @@ test('Sidebar omits the topbar overview button and renders the numberless attent
     'collapsed conversations rail button renders the collapsed-only numberless status dot',
   )
   assert.ok(
-    collapsedHtml.includes('aria-label="Conversations space · 1 need attention · 1 running"'),
-    'viewing an active conversation keeps the rail attention summary unchanged',
+    collapsedHtml.includes('aria-label="Conversations space · 1 need attention"'),
+    'viewing an active running conversation excludes it from the collapsed rail summary while preserving unviewed errors',
   )
 
   const quietSettingsHtml = renderSidebar(

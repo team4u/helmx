@@ -15,8 +15,10 @@
  *
  * 诚实性：摘要只呈现真实 lastError / doing / backgroundSummary / 后代运行
  * 计数，绝不编造进度百分比；tone 只是既有五态事实的聚合灯色。逐树明细的
- * 展示形态是侧栏工作集与会话总览（overview-model 消费 aggregateAttentionTrees），
- * Activity Rail 对话空间图标与移动端汉堡按钮消费同源无数字态势状态圆点及可读摘要。
+ * 展示形态是侧栏工作集与会话总览（overview-model 消费 aggregateAttentionTrees，
+ * 保持全量运行/待处理口径）；Activity Rail 对话空间图标与移动端汉堡按钮消费
+ * 视野外入口态势指示（buildAttentionModel 按成员级排除正在查看的会话，优先级
+ * error > blocked > done > running）。
  */
 
 import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
@@ -33,10 +35,10 @@ import {
 } from './conversation-status-model.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 
-/** 态势三桶：需关注 > 运行中 > 未读完成。 */
+/** 态势三桶：需关注 > 未读完成 > 运行中。 */
 export type AttentionBucket = 'needs_attention' | 'running' | 'unread_done'
 
-/** 全局态势灯色（聚合优先级 error > blocked > running > done；null = 无事发生）。 */
+/** 全局态势灯色（聚合优先级 error > blocked > done > running；null = 无事发生）。 */
 export type GlobalAttentionTone = 'error' | 'blocked' | 'running' | 'done' | null
 
 /** 会话是否处于「等待人类」状态（blocked 或有待答 Ask）。 */
@@ -53,9 +55,11 @@ function isMachineActive(
 }
 
 /**
- * 全局态势指示（移动端汉堡按钮与 Activity Rail 对话空间圆点消费）：
- * 与会话总览 `#/overview` 三活跃桶 1:1 同源对账——`needs_attention` 与
- * `running` 始终计全量活跃根树，仅 `unread_done` 对正在查看的根会话做乐观已读。
+ * 全局视野外态势指示（移动端汉堡按钮与 Activity Rail 对话空间圆点消费）：
+ * 基于 aggregateAttentionTrees 的根树与曝光边界，对 `viewedConversationIds`
+ * 做成员级视野外排除（正在当前屏幕查看的会话不点亮抽屉/空间入口圆点，同树
+ * 未查看后代的异常/审批/在途信号保留）；`#/overview` 仍通过
+ * aggregateAttentionTrees 保持全量口径。
  */
 export interface GlobalAttentionIndicator {
   /** 需关注树数（error 或等待人类）。 */
@@ -66,7 +70,7 @@ export interface GlobalAttentionIndicator {
   unreadDoneCount: number
   /** 参与计数的树总数。 */
   totalCount: number
-  /** 聚合灯色（error > blocked > running > done；无信号为 null）。 */
+  /** 聚合灯色（error > blocked > done > running；无信号为 null）。 */
   tone: GlobalAttentionTone
 }
 
@@ -199,18 +203,20 @@ export function aggregateAttentionTrees(input: {
 }
 
 /**
- * 构建全局态势指示（移动端汉堡按钮与 Activity Rail 对话空间按钮的同源 indicator）：
- * 直接汇总 aggregateAttentionTrees 的三桶结果与最高优先级灯色
- * （error > blocked > running > done），与 `#/overview` 桶计数 1:1 同源对账。
+ * 构建全局视野外态势指示（移动端汉堡按钮与 Activity Rail 对话空间按钮的同源 indicator）：
+ * 基于 aggregateAttentionTrees 对每棵根树的成员做 `viewedConversationIds` 成员级排除
+ * （只剔除当前主屏/分屏/顶层抽屉正在查看的会话自身，同树未查看后代仍计入），并按
+ * `error > blocked > done > running` 裁决最高优先级灯色。
  */
 export function buildAttentionModel(input: {
   conversations: ReadonlyArray<ConversationSummary>
   background: ConversationBackgroundIndex
   profiles: ReadonlyArray<Profile>
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
-  /** 当前正在查看的会话 ID（透传给 aggregateAttentionTrees 做 unread_done 乐观已读）。 */
+  /** 当前正在查看的会话 ID（成员级视野外排除；缺省不排除任何会话）。 */
   viewedConversationIds?: ReadonlySet<number>
 }): GlobalAttentionIndicator {
+  const viewed = input.viewedConversationIds ?? EMPTY_VIEWED
   let needsAttentionCount = 0
   let runningCount = 0
   let unreadDoneCount = 0
@@ -218,21 +224,39 @@ export function buildAttentionModel(input: {
   let toneRank = 0
   let tone: GlobalAttentionTone = null
   for (const aggregate of aggregateAttentionTrees(input)) {
-    if (aggregate.bucket === null) continue
+    const { root, members } = aggregate
+    let unviewedHasError = false
+    let unviewedHasWaiting = false
+    let unviewedHasMachineActive = false
+    for (const member of members) {
+      if (viewed.has(member.id)) continue
+      if (member.status === 'error') unviewedHasError = true
+      if (isWaitingForHuman(member)) unviewedHasWaiting = true
+      if (isMachineActive(member, input.background)) unviewedHasMachineActive = true
+    }
+    const isAutomatedRoot = root.ownedBy === 'helmx'
+    const indicatorBucket: AttentionBucket | null = unviewedHasError || unviewedHasWaiting
+      ? 'needs_attention'
+      : unviewedHasMachineActive
+        ? 'running'
+        : !isAutomatedRoot && root.status === 'done' && root.unread === true && !viewed.has(root.id)
+          ? 'unread_done'
+          : null
+    if (indicatorBucket === null) continue
     // 自动化顶层根树：后台运行/完成保持静默，仅在 error/blocked 时计入全局态势微标。
-    if (aggregate.root.ownedBy === 'helmx' && aggregate.bucket !== 'needs_attention') continue
+    if (isAutomatedRoot && indicatorBucket !== 'needs_attention') continue
     totalCount += 1
-    if (aggregate.bucket === 'needs_attention') needsAttentionCount += 1
-    else if (aggregate.bucket === 'running') runningCount += 1
+    if (indicatorBucket === 'needs_attention') needsAttentionCount += 1
+    else if (indicatorBucket === 'running') runningCount += 1
     else unreadDoneCount += 1
     const indicatorTone: Exclude<GlobalAttentionTone, null> =
-      aggregate.bucket === 'needs_attention'
-        ? aggregate.hasError
+      indicatorBucket === 'needs_attention'
+        ? unviewedHasError
           ? 'error'
           : 'blocked'
-        : aggregate.bucket === 'running'
-          ? 'running'
-          : 'done'
+        : indicatorBucket === 'unread_done'
+          ? 'done'
+          : 'running'
     if (TONE_RANK[indicatorTone] > toneRank) {
       toneRank = TONE_RANK[indicatorTone]
       tone = indicatorTone
@@ -305,15 +329,15 @@ export function collectViewedConversationIds(input: {
 const TONE_RANK: Record<Exclude<GlobalAttentionTone, null>, number> = {
   error: 4,
   blocked: 3,
-  running: 2,
-  done: 1,
+  done: 2,
+  running: 1,
 }
 
 const EMPTY_VIEWED: ReadonlySet<number> = new Set()
 
 /**
  * 态势可读摘要（移动端汉堡按钮与 Activity Rail 对话空间按钮的 aria-label / Tooltip 附加段）：
- * 只列出非零桶，以「 · 」连接；无信号返回空串（调用方据此不加后缀）。
+ * 只列出非零桶，按优先级（需关注 · 未读完成 · 运行中）以「 · 」连接；无信号返回空串（调用方据此不加后缀）。
  */
 export function composeAttentionSummary(
   indicator: GlobalAttentionIndicator,
@@ -323,11 +347,11 @@ export function composeAttentionSummary(
   if (indicator.needsAttentionCount > 0) {
     parts.push(t('shell.attention.needsCount', { count: indicator.needsAttentionCount }))
   }
-  if (indicator.runningCount > 0) {
-    parts.push(t('shell.attention.runningCount', { count: indicator.runningCount }))
-  }
   if (indicator.unreadDoneCount > 0) {
     parts.push(t('shell.attention.unreadCount', { count: indicator.unreadDoneCount }))
+  }
+  if (indicator.runningCount > 0) {
+    parts.push(t('shell.attention.runningCount', { count: indicator.runningCount }))
   }
   return parts.join(' · ')
 }
