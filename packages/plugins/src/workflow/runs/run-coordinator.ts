@@ -53,6 +53,7 @@ import {
 } from './run-repository.js'
 import {
   deriveScriptPathLabel,
+  isProfileRestrictedToCwd,
   readNodeScriptFile,
   readSkillScript,
   resolveWorkflowScriptSource,
@@ -217,6 +218,7 @@ export class WorkflowService {
 
     let targetNodeId = 'local'
     let targetCwd: string | undefined
+    let parentProfileId: string | undefined
     if (convId !== undefined) {
       let parent: ConversationSummary
       try {
@@ -228,6 +230,7 @@ export class WorkflowService {
       }
       targetNodeId = parent.nodeId ?? 'local'
       targetCwd = parent.cwd
+      parentProfileId = parent.profileId
     } else {
       if (request.nodeId !== undefined) {
         if (!isValidNodeId(request.nodeId)) {
@@ -247,6 +250,11 @@ export class WorkflowService {
       }
     }
 
+    const restrictToCwd =
+      request.scriptPath !== undefined
+        ? await isProfileRestrictedToCwd(this.host, parentProfileId)
+        : false
+
     const resolved = await resolveWorkflowScriptSource({
       source: {
         ...(request.scriptPath !== undefined ? { scriptPath: request.scriptPath } : {}),
@@ -256,6 +264,7 @@ export class WorkflowService {
       ...(convId !== undefined ? { conversationId: convId } : {}),
       nodeId: targetNodeId,
       ...(targetCwd !== undefined ? { cwd: targetCwd } : {}),
+      ...(restrictToCwd ? { restrictToCwd: true } : {}),
       host: this.host,
       library: this.library,
       redact: this.redact,
@@ -657,10 +666,13 @@ export class WorkflowService {
       scriptPath = this.library.resolveSavedName(request.name)
       script = this.library.readScriptFile(scriptPath)
     } else if (request.scriptPath !== undefined) {
+      const restrictProfileId = parent !== undefined ? parent.profileId : effectiveProfileId
+      const restrictToCwd = await isProfileRestrictedToCwd(this.host, restrictProfileId)
       const loaded = await readNodeScriptFile({
         rawPath: request.scriptPath,
         nodeId: sourceNodeId,
         ...(sourceCwd !== undefined ? { cwd: sourceCwd } : {}),
+        ...(restrictToCwd ? { restrictToCwd: true } : {}),
         host: this.host,
         library: this.library,
         redact: this.redact,

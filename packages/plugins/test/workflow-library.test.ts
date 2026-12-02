@@ -23,7 +23,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HelmxError, type ConversationSummary, type HostSkillReadOptions } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
+import {
+  createMemoryKvStore,
+  readNodeScriptFile,
+  WorkflowLibrary,
+  WorkflowService,
+  type WorkflowServiceHost,
+} from '../src/workflow/runs/index.js'
 import { MAX_SCRIPT_LENGTH } from '../src/workflow/dsl/index.js'
 
 const timeout = { timeout: 60_000 } as const
@@ -447,6 +453,120 @@ describe('WorkflowService.save：scriptPath（本地与远端节点）、skill �
       )
     } finally {
       await service.close()
+    }
+  })
+
+  it('readNodeScriptFile：restrictToCwd 在任何 IO 之前拦截越界路径（POSIX/Windows/同前缀/~/无 cwd）并放行 cwd 内脚本', timeout, async () => {
+    const dataDir = join(root, 'save-restrict-unit')
+    const library = new WorkflowLibrary(dataDir)
+    let onlineChecked = 0
+    let envCalled = 0
+    const noIoHost: Pick<WorkflowServiceHost, 'executionEnv' | 'isNodeOnline'> = {
+      isNodeOnline: () => {
+        onlineChecked += 1
+        return false
+      },
+      executionEnv: () => {
+        envCalled += 1
+        throw new Error('must not be reached on path_outside_workspace')
+      },
+    }
+
+    const rejectedCases: Array<{ rawPath: string; cwd?: string; nodeId?: string }> = [
+      // 无 cwd fail-closed
+      { rawPath: 'wf.js', cwd: undefined },
+      { rawPath: '/repo/wf.js', cwd: '' },
+      // ~ / ~/ / ~\ 拒绝
+      { rawPath: '~', cwd: '/repo' },
+      { rawPath: '~/secret.js', cwd: '/repo' },
+      { rawPath: '~\\secret.js', cwd: 'C:\\repo' },
+      // POSIX 绝对路径、../ 逃逸、同前缀 /repo-evil、cwd 目录本身
+      { rawPath: '/etc/passwd', cwd: '/repo', nodeId: 'remote-offline' },
+      { rawPath: '../secret.js', cwd: '/repo', nodeId: 'remote-offline' },
+      { rawPath: 'sub/../../secret.js', cwd: '/repo' },
+      { rawPath: '/repo-evil/wf.js', cwd: '/repo' },
+      { rawPath: '../repo-evil/wf.js', cwd: '/repo' },
+      { rawPath: '/repo', cwd: '/repo' },
+      // Windows 形态：同前缀 C:\repo-evil、跨盘、驱动器相对路径 C:rel、路径形态混用
+      { rawPath: 'C:\\repo-evil\\wf.js', cwd: 'C:\\repo' },
+      { rawPath: 'D:\\repo\\wf.js', cwd: 'C:\\repo' },
+      { rawPath: '..\\outside.js', cwd: 'C:\\repo' },
+      { rawPath: 'C:rel.js', cwd: 'C:\\repo' },
+      { rawPath: '/repo/wf.js', cwd: 'C:\\repo' },
+      { rawPath: 'C:\\repo\\wf.js', cwd: '/repo' },
+    ]
+    for (const c of rejectedCases) {
+      await assertHelmxErrorAsync(
+        () =>
+          readNodeScriptFile({
+            rawPath: c.rawPath,
+            nodeId: c.nodeId ?? 'local',
+            ...(c.cwd !== undefined ? { cwd: c.cwd } : {}),
+            restrictToCwd: true,
+            host: noIoHost,
+            library,
+            redact: (t) => t,
+          }),
+        'path_outside_workspace',
+        { status: 403 },
+      )
+    }
+    assert.equal(onlineChecked, 0, 'restrictToCwd 拦截必须在 isNodeOnline 之前触发')
+    assert.equal(envCalled, 0, 'restrictToCwd 拦截必须在 executionEnv 之前触发')
+
+    // Windows 大小写不敏感合法子路径可放行至 executionEnv
+    let winOpenedPath: string | undefined
+    const winOk = await readNodeScriptFile({
+      rawPath: 'c:/REPO/workflows/ok.js',
+      nodeId: 'win-box',
+      cwd: 'C:\\Repo',
+      restrictToCwd: true,
+      host: {
+        isNodeOnline: () => true,
+        executionEnv: () =>
+          makeMemoryExecutionEnv('win-box', { 'c:\\REPO\\workflows\\ok.js': GOOD_SCRIPT }),
+      },
+      library: {
+        resolveExplicitPath: (p) => {
+          winOpenedPath = p
+          return p
+        },
+        readScriptFile: () => GOOD_SCRIPT,
+      },
+      redact: (t) => t,
+    })
+    assert.equal(winOpenedPath, undefined)
+    assert.equal(winOk.script, GOOD_SCRIPT)
+
+    // isProfileRestrictedToCwd 读错时 fail-closed 向上传播（不降级放行）
+    const failClosedHost: WorkflowServiceHost = {
+      ...host,
+      getConversation: (id) =>
+        ({
+          id,
+          title: 'Broken Profile Session',
+          profileId: 'broken-profile',
+          nodeId: 'local',
+          cwd: '/repo',
+          status: 'idle',
+          ownedBy: 'human',
+          stateChangeSeq: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        }) as ConversationSummary,
+      isProfileRestrictedToCwd: async () => {
+        throw new HelmxError('profile_read_failed', 'simulated profile read failure', 500)
+      },
+    }
+    const failClosedService = new WorkflowService({ dataDir, host: failClosedHost, kv: makeStateStore() })
+    try {
+      await assertHelmxErrorAsync(
+        () => failClosedService.save({ scriptPath: 'ok.js' }, { conversationId: 1 }),
+        'profile_read_failed',
+        { status: 500 },
+      )
+    } finally {
+      await failClosedService.close()
     }
   })
 })

@@ -54,6 +54,7 @@ export interface WorkflowServiceHost {
     ownedBy?: 'helmx'
   }): Promise<ConversationSummary>
   hasProfile?(profileId: string): boolean | Promise<boolean>
+  isProfileRestrictedToCwd?(profileId: string): boolean | Promise<boolean>
   emitEvent(type: string, payload: unknown): void
   onRunSettled?(summary: WorkflowRunSummary): Promise<void> | void
   onBackgroundAgentSettled?(

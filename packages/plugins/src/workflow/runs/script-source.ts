@@ -10,6 +10,7 @@
  *   and `Hub > ~/.agents/skills > node/workspace` priority);
  * - Enforces `MAX_SCRIPT_LENGTH` uniformly across all sources (`400 validation_error`).
  */
+import { posix, win32 } from 'node:path'
 import {
   HelmxError,
   assertSafeSkillRelativePath,
@@ -101,8 +102,37 @@ export function deriveScriptPathLabel(scriptPath: string): string {
   return base
 }
 
+/** Windows drive-relative path (`C:rel` or bare `C:`): depends on per-drive process cwd and must never bypass cwd guardrails. */
+const WINDOWS_DRIVE_RELATIVE = /^[A-Za-z]:($|[^\\/])/
+
 function isHomeRelativePath(rawPath: string): boolean {
   return rawPath === '~' || rawPath.startsWith('~/') || rawPath.startsWith('~\\')
+}
+
+/**
+ * Strict lexical workspace containment mirroring kernel `Profile.restrictToCwd` (`isStrictlyInsideRoot`):
+ * `target` must be strictly beneath `root` (never equal to `root` itself, immune to `/repo-evil` prefix collisions,
+ * case-insensitive on Windows path shapes).
+ */
+function isStrictlyInsideWorkspace(target: string, root: string, shape: 'posix' | 'win32'): boolean {
+  const isWin = shape === 'win32'
+  const t = isWin ? target.toLowerCase() : target
+  const r = isWin ? root.toLowerCase() : root
+  if (t === r) return false
+  const sep = isWin ? '\\' : '/'
+  if (r.endsWith(sep)) {
+    return t.startsWith(r) && t.length > r.length
+  }
+  return t.startsWith(r + sep)
+}
+
+/** Query whether a Profile enforces `restrictToCwd: true` (propagates fail-closed host read errors). */
+export async function isProfileRestrictedToCwd(
+  host: Pick<WorkflowServiceHost, 'isProfileRestrictedToCwd'>,
+  profileId: string | undefined,
+): Promise<boolean> {
+  if (profileId === undefined || host.isProfileRestrictedToCwd === undefined) return false
+  return (await host.isProfileRestrictedToCwd(profileId)) === true
 }
 
 function mapBoundedReadFailure(
@@ -135,7 +165,7 @@ function mapBoundedReadFailure(
         { nodeId, path: safePath },
       )
     case 'outside_dir':
-      return new HelmxError('validation_error', `工作流脚本路径越界（node=${nodeId}）：${safePath}`, 400, {
+      return new HelmxError('path_outside_workspace', `工作流脚本路径越界（node=${nodeId}）：${safePath}`, 403, {
         nodeId,
         path: safePath,
       })
@@ -197,12 +227,13 @@ export async function readNodeScriptFile(params: {
   rawPath: unknown
   nodeId: string
   cwd?: string
+  restrictToCwd?: boolean
   host: Pick<WorkflowServiceHost, 'executionEnv' | 'isNodeOnline'>
   library: Pick<WorkflowLibrary, 'resolveExplicitPath' | 'readScriptFile'>
   redact: (text: string) => string
   signal?: AbortSignal
 }): Promise<{ script: string; resolvedPath: string }> {
-  const { rawPath, nodeId, cwd, host, library, redact, signal } = params
+  const { rawPath, nodeId, cwd, restrictToCwd, host, library, redact, signal } = params
   if (typeof rawPath !== 'string' || rawPath.trim() === '' || rawPath.includes('\0')) {
     throw new HelmxError('validation_error', 'scriptPath 必须为不含空字节的非空字符串', 400)
   }
@@ -213,7 +244,57 @@ export async function readNodeScriptFile(params: {
 
   const trimmedCwd = cwd !== undefined && cwd.trim() !== '' ? cwd : undefined
   let resolvedPath: string
-  if (isAbsoluteTargetPath(rawPath)) {
+  if (restrictToCwd === true) {
+    // Enforce Profile.restrictToCwd strictly BEFORE any isNodeOnline / executionEnv / readFileBounded IO.
+    if (trimmedCwd === undefined || !isAbsoluteTargetPath(trimmedCwd)) {
+      throw new HelmxError(
+        'path_outside_workspace',
+        `path_outside_workspace: 当前 Profile 启用了 restrictToCwd，但缺少合法工作目录 cwd，拒绝读取 scriptPath（${safeRawPath}）`,
+        403,
+        { nodeId, path: safeRawPath },
+      )
+    }
+    const safeCwd = redact(trimmedCwd)
+    if (isHomeRelativePath(rawPath) || WINDOWS_DRIVE_RELATIVE.test(rawPath)) {
+      throw new HelmxError(
+        'path_outside_workspace',
+        `path_outside_workspace: ${safeRawPath} 超出工作目录边界（${safeCwd}）；当前 Profile 启用了 restrictToCwd`,
+        403,
+        { nodeId, path: safeRawPath, cwd: safeCwd },
+      )
+    }
+    const cwdShape = targetPathShape(trimmedCwd)
+    if (cwdShape === undefined) {
+      throw new HelmxError(
+        'path_outside_workspace',
+        `path_outside_workspace: 工作目录（${safeCwd}）路径形态无法识别；当前 Profile 启用了 restrictToCwd`,
+        403,
+        { nodeId, path: safeRawPath, cwd: safeCwd },
+      )
+    }
+    if (isAbsoluteTargetPath(rawPath) && targetPathShape(rawPath) !== cwdShape) {
+      throw new HelmxError(
+        'path_outside_workspace',
+        `path_outside_workspace: ${safeRawPath} 路径形态与工作目录（${safeCwd}）不一致；当前 Profile 启用了 restrictToCwd`,
+        403,
+        { nodeId, path: safeRawPath, cwd: safeCwd },
+      )
+    }
+    const nodePath = cwdShape === 'win32' ? win32 : posix
+    const normalizedCwd = nodePath.resolve(trimmedCwd)
+    const lexicallyResolved = nodePath.resolve(normalizedCwd, rawPath)
+    if (!isStrictlyInsideWorkspace(lexicallyResolved, normalizedCwd, cwdShape)) {
+      const safeLexical = redact(lexicallyResolved)
+      const safeNormCwd = redact(normalizedCwd)
+      throw new HelmxError(
+        'path_outside_workspace',
+        `path_outside_workspace: ${safeRawPath} 解析为 ${safeLexical}，超出工作目录（${safeNormCwd}）；当前 Profile 启用了 restrictToCwd`,
+        403,
+        { nodeId, path: safeRawPath, resolvedPath: safeLexical, cwd: safeNormCwd },
+      )
+    }
+    resolvedPath = lexicallyResolved
+  } else if (isAbsoluteTargetPath(rawPath)) {
     resolvedPath = pathRulesForShape(targetPathShape(rawPath)).normalize(rawPath)
   } else if (isHomeRelativePath(rawPath)) {
     resolvedPath = rawPath
@@ -377,6 +458,7 @@ export async function resolveWorkflowScriptSource(params: {
   nodeId: string
   cwd?: string
   profileId?: string
+  restrictToCwd?: boolean
   host: Pick<WorkflowServiceHost, 'executionEnv' | 'isNodeOnline' | 'readSkillFile'>
   library: Pick<WorkflowLibrary, 'resolveSavedName' | 'resolveExplicitPath' | 'readScriptFile'>
   redact: (text: string) => string
@@ -438,6 +520,7 @@ export async function resolveWorkflowScriptSource(params: {
       rawPath: source.scriptPath,
       nodeId: params.nodeId,
       ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
+      ...(params.restrictToCwd === true ? { restrictToCwd: true } : {}),
       host: params.host,
       library: params.library,
       redact: params.redact,

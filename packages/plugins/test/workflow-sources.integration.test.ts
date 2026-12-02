@@ -1073,4 +1073,216 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
       { code: 'workflow_failed', status: 500, match: /离线|offline/i },
     )
   })
+
+  it('Profile.restrictToCwd: true 严守 scriptPath 边界（save / run / SubagentWorkflow / 嵌套 workflow），同时放行 cwd 内脚本、已保存 name 与可见 skill', timeout, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'helmx-wf-sources-restrict-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }), timeout)
+
+    const ws = join(root, 'repo')
+    const siblingPrefixDir = join(root, 'repo-evil')
+    mkdirSync(join(ws, 'workflows'), { recursive: true })
+    mkdirSync(siblingPrefixDir, { recursive: true })
+
+    const insideScript = 'export const meta = { name: "inside-wf", description: "inside cwd" }\nreturn "inside-ok"'
+    const outsideScript = 'export const meta = { name: "outside-wf", description: "outside cwd" }\nreturn "LEAKED"'
+    writeFileSync(join(ws, 'workflows', 'inside.js'), insideScript, 'utf8')
+    const outsideAbs = join(root, 'outside.js')
+    const siblingAbs = join(siblingPrefixDir, 'evil.js')
+    writeFileSync(outsideAbs, outsideScript, 'utf8')
+    writeFileSync(siblingAbs, outsideScript, 'utf8')
+
+    const { kernel, faux, dataDir } = await openTestKernel(root, { cwd: ws })
+    t.after(() => kernel.close(), timeout)
+
+    // 准备已保存工作流与可见 Hub Skill（验证 restrictToCwd 不误伤 name 与 skill）
+    await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'save', {
+      script: 'export const meta = { name: "saved-shared", description: "saved asset" }\nreturn "saved-ok"',
+    })
+    writeSkillFiles(join(dataDir, 'skills'), 'allowed-skill', {
+      'SKILL.md': skillMd('Allowed Skill'),
+      'workflows/ok.js': 'export const meta = { name: "skill-ok", description: "from skill" }\nreturn "skill-ok"',
+    })
+
+    await kernel.profiles.save({
+      id: 'sandboxed',
+      name: 'Sandboxed',
+      restrictToCwd: true,
+      skills: ['allowed-skill'],
+    })
+    const conv = await kernel.conversations.createConversation({
+      title: 'Sandboxed Conv',
+      cwd: ws,
+      profileId: 'sandboxed',
+    })
+
+    // 1. workflows.save({ scriptPath }) 拦截越界路径（绝对、../、同前缀 /repo-evil、~/），放行 cwd 内脚本与可见 skill
+    for (const badPath of [outsideAbs, '../outside.js', siblingAbs, '../repo-evil/evil.js', '~/secret.js']) {
+      await assertHelmxError(
+        () =>
+          kernel.plugins.invokeAction(
+            WORKFLOW_PLUGIN_ID,
+            'save',
+            { scriptPath: badPath },
+            { conversationId: conv.id },
+          ),
+        { code: 'path_outside_workspace', status: 403 },
+      )
+    }
+    const savedInside = (await kernel.plugins.invokeAction(
+      WORKFLOW_PLUGIN_ID,
+      'save',
+      { scriptPath: 'workflows/inside.js' },
+      { conversationId: conv.id },
+    )) as WorkflowSaveResult
+    assert.equal(savedInside.workflow.name, 'inside-wf')
+
+    const savedSkill = (await kernel.plugins.invokeAction(
+      WORKFLOW_PLUGIN_ID,
+      'save',
+      { skill: { skillId: 'allowed-skill', path: 'workflows/ok.js' } },
+      { conversationId: conv.id },
+    )) as WorkflowSaveResult
+    assert.equal(savedSkill.workflow.name, 'skill-ok')
+
+    // 2. workflows.run({ scriptPath }) 在会话模式与独立 profileId 模式（含无 cwd）拦截越界，放行 cwd 内、name、skill
+    for (const badPath of [outsideAbs, '../outside.js', siblingAbs, '~/secret.js']) {
+      await assertHelmxError(
+        () =>
+          kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+            conversationId: conv.id,
+            scriptPath: badPath,
+            wait: true,
+          }),
+        { code: 'path_outside_workspace', status: 403 },
+      )
+    }
+    // 独立模式显式 profileId 启用 restrictToCwd：缺 cwd 必 fail-closed 403，越界 403，cwd 内放行
+    await assertHelmxError(
+      () =>
+        kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+          profileId: 'sandboxed',
+          scriptPath: outsideAbs,
+          wait: true,
+        }),
+      { code: 'path_outside_workspace', status: 403 },
+    )
+    await assertHelmxError(
+      () =>
+        kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+          profileId: 'sandboxed',
+          cwd: ws,
+          scriptPath: '../repo-evil/evil.js',
+          wait: true,
+        }),
+      { code: 'path_outside_workspace', status: 403 },
+    )
+    // 远端离线节点 + 越界路径：在 isNodeOnline IO 前即拦截 403 path_outside_workspace（非 409 node_offline）
+    await assertHelmxError(
+      () =>
+        kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+          profileId: 'sandboxed',
+          nodeId: 'remote-offline-box',
+          cwd: '/remote/repo',
+          scriptPath: '../repo-evil/evil.js',
+          wait: true,
+        }),
+      { code: 'path_outside_workspace', status: 403 },
+    )
+
+    const { run: runInside } = (await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+      conversationId: conv.id,
+      scriptPath: 'workflows/inside.js',
+      wait: true,
+    })) as { run: WorkflowRunSummary }
+    assert.equal(runInside.result, 'inside-ok')
+
+    const { run: runStandaloneInside } = (await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+      profileId: 'sandboxed',
+      cwd: ws,
+      scriptPath: 'workflows/inside.js',
+      wait: true,
+    })) as { run: WorkflowRunSummary }
+    assert.equal(runStandaloneInside.result, 'inside-ok')
+
+    const { run: runSaved } = (await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+      conversationId: conv.id,
+      name: 'saved-shared',
+      wait: true,
+    })) as { run: WorkflowRunSummary }
+    assert.equal(runSaved.result, 'saved-ok')
+
+    const { run: runSkill } = (await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+      conversationId: conv.id,
+      skill: { skillId: 'allowed-skill', path: 'workflows/ok.js' },
+      wait: true,
+    })) as { run: WorkflowRunSummary }
+    assert.equal(runSkill.result, 'skill-ok')
+
+    // 3. SubagentWorkflow 工具受 restrictToCwd 约束：拦截越界 scriptPath，放行 cwd 内 scriptPath 与可见 skill
+    faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall('SubagentWorkflow', { scriptPath: '../outside.js', background: false })],
+        { stopReason: 'toolUse' },
+      ),
+      fauxAssistantMessage('已拦截越界'),
+    ])
+    await kernel.conversations.submitInput(conv.id, '尝试越界读取')
+    await kernel.conversations.waitForIdle(conv.id)
+    const deniedDetail = await kernel.conversations.getConversationDetail(conv.id, { limit: 50 })
+    const deniedText = toolResultText(deniedDetail, 'SubagentWorkflow')
+    assert.match(deniedText, /workflow_failed/)
+    assert.match(deniedText, /path_outside_workspace/)
+
+    faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall('SubagentWorkflow', { scriptPath: 'workflows/inside.js', background: false })],
+        { stopReason: 'toolUse' },
+      ),
+      fauxAssistantMessage('cwd 内执行完成'),
+    ])
+    await kernel.conversations.submitInput(conv.id, '运行工作区内脚本')
+    await kernel.conversations.waitForIdle(conv.id)
+    const okDetail = await kernel.conversations.getConversationDetail(conv.id, { limit: 50 })
+    const okRunId = extractRunId(toolResultText(okDetail, 'SubagentWorkflow'))
+    assert.ok(okRunId)
+    const okInspected = (await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'inspect', { runId: okRunId })) as {
+      run: WorkflowRunSummary
+    }
+    assert.equal(okInspected.run.result, 'inside-ok')
+
+    // 4. DSL 嵌套 workflow({ scriptPath }) 拦截越界（会话与独立 profileId 模式），放行 cwd 内、name、skill
+    await assertHelmxError(
+      () =>
+        kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+          conversationId: conv.id,
+          script:
+            'export const meta = { name: "Nested Escape", description: "t" }\nreturn await workflow({ scriptPath: "../repo-evil/evil.js" })',
+          wait: true,
+        }),
+      { code: 'workflow_failed', status: 500, match: /path_outside_workspace/ },
+    )
+    await assertHelmxError(
+      () =>
+        kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+          profileId: 'sandboxed',
+          cwd: ws,
+          script:
+            'export const meta = { name: "Standalone Nested Escape", description: "t" }\nreturn await workflow({ scriptPath: "../outside.js" })',
+          wait: true,
+        }),
+      { code: 'workflow_failed', status: 500, match: /path_outside_workspace/ },
+    )
+    const { run: nestedAllowed } = (await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', {
+      conversationId: conv.id,
+      script: [
+        'export const meta = { name: "Nested Allowed", description: "t" }',
+        'const a = await workflow({ scriptPath: "workflows/inside.js" })',
+        'const b = await workflow({ name: "saved-shared" })',
+        'const c = await workflow({ skill: { skillId: "allowed-skill", path: "workflows/ok.js" } })',
+        'return { a, b, c }',
+      ].join('\n'),
+      wait: true,
+    })) as { run: WorkflowRunSummary }
+    assert.deepEqual(nestedAllowed.result, { a: 'inside-ok', b: 'saved-ok', c: 'skill-ok' })
+  })
 })

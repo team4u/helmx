@@ -20,7 +20,7 @@ import {
 } from './active-runs.js'
 import { applyTerminalResumability, classifyRunFailureCode } from './resumability.js'
 import { errorMessage, formatResultPreview } from './run-repository.js'
-import { resolveWorkflowScriptSource } from './script-source.js'
+import { isProfileRestrictedToCwd, resolveWorkflowScriptSource } from './script-source.js'
 import { buildEngineHost } from './spawn-bridge.js'
 import type { ActiveRun, DslWorkflowRunHeader, RunDetail } from './types.js'
 
@@ -160,10 +160,32 @@ export class DslRunDriver {
         loadWorkflowRef: async (ref) => {
           try {
             const header = run.header as DslWorkflowRunHeader
+            let effectiveParent = parent
+            if (run.conversationId !== undefined) {
+              try {
+                effectiveParent = host.getConversation(run.conversationId)
+              } catch {
+                // Fall back to the parent snapshot captured at run launch if the conversation was removed.
+              }
+              if (effectiveParent === undefined && ref.scriptPath !== undefined) {
+                throw new HelmxError(
+                  'not_found',
+                  `会话 ${run.conversationId} 不存在，无法校验嵌套 workflow({ scriptPath }) 的工作目录边界`,
+                  404,
+                  { conversationId: run.conversationId },
+                )
+              }
+            }
             const targetNodeId =
-              run.conversationId !== undefined ? (parent?.nodeId ?? 'local') : (header.nodeId ?? 'local')
-            const targetCwd = run.conversationId !== undefined ? parent?.cwd : header.cwd
+              run.conversationId !== undefined ? (effectiveParent?.nodeId ?? 'local') : (header.nodeId ?? 'local')
+            const targetCwd = run.conversationId !== undefined ? effectiveParent?.cwd : header.cwd
             const targetProfileId = run.conversationId === undefined ? header.profileId : undefined
+            const restrictProfileId =
+              run.conversationId !== undefined ? effectiveParent?.profileId : header.profileId
+            const restrictToCwd =
+              ref.scriptPath !== undefined
+                ? await isProfileRestrictedToCwd(host, restrictProfileId)
+                : false
             const loaded = await resolveWorkflowScriptSource({
               source: ref,
               allowSavedName: true,
@@ -171,6 +193,7 @@ export class DslRunDriver {
               nodeId: targetNodeId,
               ...(targetCwd !== undefined ? { cwd: targetCwd } : {}),
               ...(targetProfileId !== undefined ? { profileId: targetProfileId } : {}),
+              ...(restrictToCwd ? { restrictToCwd: true } : {}),
               host,
               library,
               redact,

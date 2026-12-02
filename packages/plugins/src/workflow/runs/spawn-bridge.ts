@@ -47,6 +47,7 @@ type EngineHostPorts = Pick<
 > &
   Partial<Pick<HelmxHostApi, 'createConversation' | 'executionEnv'>> & {
     hasProfile?: (profileId: string) => boolean | Promise<boolean>
+    isProfileRestrictedToCwd?: (profileId: string) => boolean | Promise<boolean>
     isNodeOnline?: (nodeId: string) => boolean
     readSkillFile?: (skillId: string, path?: string, options?: HostSkillReadOptions) => Promise<string>
   }
@@ -129,6 +130,9 @@ export function createWorkflowEngineHost(deps: {
       ? { createConversation: (init) => host.createConversation!(init) }
       : {}),
     ...(host.hasProfile !== undefined ? { hasProfile: (id) => host.hasProfile!(id) } : {}),
+    ...(host.isProfileRestrictedToCwd !== undefined
+      ? { isProfileRestrictedToCwd: (id) => host.isProfileRestrictedToCwd!(id) }
+      : {}),
     abortConversationGuarded: async (id) => {
       try {
         await attemptGuardedAbort(id)

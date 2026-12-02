@@ -41,6 +41,7 @@ export { WorkflowService, type WorkflowServiceOptions } from './run-coordinator.
 export {
   WORKFLOW_SKILL_SOURCE_SCHEMA,
   deriveScriptPathLabel,
+  isProfileRestrictedToCwd,
   readNodeScriptFile,
   readSkillScript,
   resolveWorkflowScriptSource,
