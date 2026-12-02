@@ -230,6 +230,10 @@ export function OmniboxModal({ onClose, searchDebounceMs = 200 }: OmniboxModalPr
             className="helmx-modal palette-modal"
             aria-label={t('modals.palette.dialogTitle')}
             onKeyDown={onKeyDown}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              inputRef.current?.focus({ preventScroll: true })
+            }}
             onEscapeKeyDown={handleEscapeKeyDown}
             onCloseAutoFocus={catalog.handleCloseAutoFocus}
           >

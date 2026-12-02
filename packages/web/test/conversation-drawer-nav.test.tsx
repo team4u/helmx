@@ -325,7 +325,13 @@ describe('conversation-right-stage-nav', () => {
     mockViewportWidth(false)
     await mount('#/c/1?right=wb/artifacts')
     assert.deepEqual(observed?.rightStack, [{ kind: 'workbench', tab: 'artifacts' }])
-    assert.ok(document.querySelector('.right-stage-overlay-dialog') !== null, '< 1024px 应以单模态 Dialog 渲染')
+    const overlayDialog = document.querySelector<HTMLElement>('.right-stage-overlay-dialog')
+    const overlayCloseBtn = overlayDialog?.querySelector<HTMLButtonElement>('.right-stage-close-btn') ?? null
+    assert.ok(overlayDialog !== null, '< 1024px 应以单模态 Dialog 渲染')
+    assert.ok(overlayCloseBtn !== null, '右舞台关闭按钮应存在')
+    assert.ok(document.activeElement === overlayDialog, '打开窄屏右舞台工作台时应聚焦 Dialog 容器本身')
+    assert.ok(document.activeElement !== overlayCloseBtn, '不得自动聚焦右上角关闭按钮')
+    assert.ok(document.querySelector('.helmx-tooltip-content') === null, '打开工作台时不得默认弹出关闭按钮 Tooltip 浮层')
     assert.ok(document.querySelector('.right-stage-back-btn') === null, '第 1 层不显示返回按钮')
 
     // 工作台 -> 子会话 #11（深度 2，顶栏内单一返回键，无 subbar）

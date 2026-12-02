@@ -332,7 +332,16 @@ describe('swarm-client-panel-interactions', () => {
       await act(async () => {
         ref1.click()
       })
-      const peekHead = panel.host.querySelector<HTMLElement>('.sw-peek-popover .sw-peek-head')!
+      const peekPopover = panel.host.querySelector<HTMLElement>('.sw-peek-popover')!
+      const peekClose = peekPopover.querySelector<HTMLButtonElement>('.sw-peek-close-btn')
+      const peekLocate = peekPopover.querySelector<HTMLButtonElement>('.sw-peek-locate-btn')
+      assert.ok(peekClose !== null && peekLocate !== null)
+      assert.ok(document.activeElement === peekPopover, '打开速览浮卡应聚焦浮卡容器本身')
+      assert.ok(
+        document.activeElement !== peekClose && document.activeElement !== peekLocate,
+        '速览浮卡不得自动聚焦头部关闭或定位按钮',
+      )
+      const peekHead = peekPopover.querySelector<HTMLElement>('.sw-peek-head')!
       assert.match(peekHead.textContent ?? '', /未唤醒/, '速览浮卡帖子头同样展示偏离默认的未唤醒轻标签')
     } finally {
       panel.unmount()

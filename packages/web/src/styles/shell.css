@@ -446,6 +446,11 @@
   animation: drawerSlideIn var(--dur-normal) var(--ease-out);
 }
 
+.right-stage-overlay-dialog:focus,
+.right-stage-overlay-dialog:focus-visible {
+  outline: none;
+}
+
 .right-stage-shell.is-inline {
   flex: 1 1 auto;
   width: 100%;

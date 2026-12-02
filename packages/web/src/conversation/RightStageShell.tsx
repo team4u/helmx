@@ -321,6 +321,7 @@ export function RightStageShell({
           data-right-depth={rightStack.length}
           aria-label={topAriaLabel}
           aria-describedby={undefined}
+          /* Relies on DialogContent's container auto-focus so opening never focuses the top-right close button or triggers its Tooltip. */
           onEscapeKeyDown={(event) => {
             event.preventDefault()
             popRightFrame()

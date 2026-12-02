@@ -911,6 +911,84 @@ test('Tooltip DOM: strips native title when active to prevent double tooltips an
   }
 })
 
+test('Tooltip DOM: suppresses focus-triggered tooltip on touch devices and non-focus-visible focus, while mouse hover still opens', { timeout: 60_000 }, async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const originalMatchMedia = window.matchMedia
+  let hoverNone = false
+
+  window.matchMedia = ((query: string) => ({
+    matches: hoverNone && query === '(hover: none)',
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent() {
+      return false
+    },
+  })) as typeof window.matchMedia
+
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          TooltipProvider,
+          {
+            delayDuration: 0,
+            children: e(
+              Tooltip,
+              { content: 'Guarded tooltip', inline: true },
+              e('button', { type: 'button', 'data-btn': 'guarded' }, 'Guarded'),
+            ),
+          },
+        ),
+      )
+    })
+
+    const btn = container.querySelector<HTMLButtonElement>('button[data-btn="guarded"]')
+    assert.ok(btn !== null)
+
+    // 1. Touch / (hover: none): programmatic or close-restore focus must NOT pop open a tooltip
+    hoverNone = true
+    await act(async () => {
+      btn.focus()
+    })
+    assert.ok(document.activeElement === btn, 'trigger still receives focus without opening tooltip')
+    assert.ok(!container.textContent?.includes('Guarded tooltip'), 'tooltip must not open on focus under (hover: none)')
+    await act(async () => {
+      btn.blur()
+    })
+
+    // 2. Desktop hover-capable, but :focus-visible === false (pointer/programmatic restore focus): must NOT pop open a tooltip
+    hoverNone = false
+    const originalMatches = btn.matches.bind(btn)
+    btn.matches = (selector: string) => (selector === ':focus-visible' ? false : originalMatches(selector))
+    await act(async () => {
+      btn.focus()
+    })
+    assert.ok(!container.textContent?.includes('Guarded tooltip'), 'tooltip must not open when :focus-visible is false')
+    await act(async () => {
+      btn.blur()
+    })
+
+    // 3. Mouse hover (pointerType: 'mouse') still opens cleanly
+    await act(async () => {
+      btn.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+      await new Promise((resolve) => window.setTimeout(resolve, 10))
+    })
+    assert.ok(container.textContent?.includes('Guarded tooltip'), 'mouse hover must still open tooltip')
+  } finally {
+    window.matchMedia = originalMatchMedia
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})
+
 test('DropdownMenu SSR: renders host overlay classes and stamps data-plugin-id inside UiScope', { timeout: 60_000 }, () => {
   const html = renderToString(
     e(

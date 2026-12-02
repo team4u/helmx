@@ -1,7 +1,7 @@
 /**
  * Inline peek popover for Swarm board `#seq` references (Fast Refresh compliant).
  */
-import type { ReactNode, RefObject } from 'react'
+import { useRef, type ReactNode, type RefObject } from 'react'
 import {
   Badge,
   Button,
@@ -36,6 +36,7 @@ export interface SwarmPostPeekPopoverProps {
 
 export function SwarmPostPeekPopover(props: SwarmPostPeekPopoverProps): ReactNode {
   const locale = usePluginLocale()
+  const contentRef = useRef<HTMLDivElement | null>(null)
   const { peekState, anchorRef, post, loading, error, onPushRef, onBack, onLocate, onRetry, onClose } = props
   const targetSeq = currentPeekSeq(peekState)
   const prevSeq = previousPeekSeq(peekState)
@@ -45,8 +46,14 @@ export function SwarmPostPeekPopover(props: SwarmPostPeekPopoverProps): ReactNod
     <Popover open onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
       <PopoverAnchor virtualRef={anchorRef as RefObject<HTMLElement>} />
       <PopoverContent
+        ref={contentRef}
+        tabIndex={-1}
         portalled={false} side="top" align="start" sideOffset={6} collisionPadding={12}
         className="sw-peek-popover" aria-label={C.peekRegionAria(targetSeq, locale)}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          contentRef.current?.focus({ preventScroll: true })
+        }}
         onEscapeKeyDown={(e) => { if (prevSeq !== undefined) { e.preventDefault(); onBack() } }}
       >
         <div className="sw-peek-head">

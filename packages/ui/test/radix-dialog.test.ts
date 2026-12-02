@@ -325,3 +325,81 @@ test('ConfirmDialog blocks Escape dismissal while pending and resumes Escape dis
     container.remove()
   }
 })
+
+test('DialogContent DOM: focuses dialog container by default instead of inner close button, and honors explicit onOpenAutoFocus', { timeout: 60_000 }, async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  const inputRef = React.createRef<HTMLInputElement>()
+
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          Dialog,
+          { key: 'default-dialog', open: true, inline: true },
+          e(
+            DialogPortal,
+            null,
+            e(
+              DialogContent,
+              { id: 'default-focus-dialog', className: 'helmx-modal helmx-modal-md' },
+              e(DialogTitle, null, 'Default focus test'),
+              e(
+                DialogClose,
+                { asChild: true },
+                e('button', { type: 'button', id: 'default-focus-close' }, 'Close'),
+              ),
+              e('button', { type: 'button', id: 'default-focus-inner' }, 'Inner action'),
+            ),
+          ),
+        ),
+      )
+    })
+
+    const content = document.getElementById('default-focus-dialog')
+    const closeBtn = document.getElementById('default-focus-close')
+    assert.ok(content !== null && closeBtn !== null)
+    assert.ok(document.activeElement === content, 'DialogContent must focus container by default on open')
+    assert.ok(document.activeElement !== closeBtn, 'DialogContent must not auto-focus top-right close button')
+
+    await act(async () => {
+      root.render(
+        e(
+          Dialog,
+          { key: 'custom-dialog', open: true, inline: true },
+          e(
+            DialogPortal,
+            null,
+            e(
+              DialogContent,
+              {
+                id: 'custom-focus-dialog',
+                className: 'helmx-modal helmx-modal-md',
+                onOpenAutoFocus: (event: Event) => {
+                  event.preventDefault()
+                  inputRef.current?.focus({ preventScroll: true })
+                },
+              },
+              e(DialogTitle, null, 'Custom focus test'),
+              e(
+                DialogClose,
+                { asChild: true },
+                e('button', { type: 'button', id: 'custom-focus-close' }, 'Close'),
+              ),
+              e('input', { ref: inputRef, id: 'custom-focus-input', type: 'text' }),
+            ),
+          ),
+        ),
+      )
+    })
+
+    const customInput = document.getElementById('custom-focus-input')
+    assert.ok(customInput !== null && document.activeElement === customInput, 'explicit onOpenAutoFocus must still override container focus')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

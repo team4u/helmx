@@ -110,18 +110,47 @@ function isInsideToastOverlay(target: EventTarget | null): boolean {
 export const DialogContent = React.forwardRef<
   React.ComponentRef<typeof RadixDialog.Content>,
   DialogContentProps
->(function DialogContent({ className, style, onPointerDownOutside, onInteractOutside, ...props }, ref) {
+>(function DialogContent({
+  className,
+  style,
+  tabIndex,
+  onOpenAutoFocus,
+  onPointerDownOutside,
+  onInteractOutside,
+  ...props
+}, ref) {
   const layer = React.useContext(OverlayLayerContext)
   const pluginScopeId = useUiScopeId()
+  const contentRef = React.useRef<React.ComponentRef<typeof RadixDialog.Content> | null>(null)
+  const assignContentRef = React.useCallback(
+    (node: React.ComponentRef<typeof RadixDialog.Content> | null) => {
+      contentRef.current = node
+      if (typeof ref === 'function') {
+        ref(node)
+      } else if (ref !== null) {
+        ;(ref as React.MutableRefObject<React.ComponentRef<typeof RadixDialog.Content> | null>).current = node
+      }
+    },
+    [ref],
+  )
   const layeredStyle = layer === null
     ? style
     : ({ ...style, zIndex: layer.contentZIndex, '--dialog-layer-z': layer.contentZIndex } as React.CSSProperties)
   return (
     <RadixDialog.Content
-      ref={ref}
+      ref={assignContentRef}
+      tabIndex={tabIndex ?? -1}
       data-plugin-id={pluginScopeId}
       className={className ?? 'helmx-modal'}
       style={layeredStyle}
+      onOpenAutoFocus={(event) => {
+        if (onOpenAutoFocus !== undefined) {
+          onOpenAutoFocus(event)
+          return
+        }
+        event.preventDefault()
+        contentRef.current?.focus({ preventScroll: true })
+      }}
       onPointerDownOutside={(event) => {
         if (isInsideToastOverlay(event.target) || isInsideToastOverlay(event.detail.originalEvent.target)) {
           event.preventDefault()

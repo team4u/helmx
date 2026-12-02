@@ -162,6 +162,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
   const refreshIntervalSec = resolveRefreshIntervalSec(config)
   const nowMs = useSharedNowMs(isMagpieActive, 15_000)
 
+  const popoverRef = useRef<HTMLDivElement | null>(null)
   const callActionRef = useRef(ctx.callAction)
   callActionRef.current = ctx.callAction
 
@@ -238,12 +239,18 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
         </button>
       </PopoverTrigger>
       <PopoverContent
+        ref={popoverRef}
+        tabIndex={-1}
         portalled
         side="top"
         align="start"
         sideOffset={8}
         collisionPadding={12}
         className="magpie-quota-popover"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          popoverRef.current?.focus({ preventScroll: true })
+        }}
       >
         <PopoverHeader
           divider

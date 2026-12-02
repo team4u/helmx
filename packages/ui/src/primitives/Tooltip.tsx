@@ -46,7 +46,44 @@ export function TooltipRoot(props: TooltipPrimitive.TooltipProps) {
   return <TooltipPrimitive.Root {...props} />
 }
 
-export const TooltipTrigger = TooltipPrimitive.Trigger
+export interface TooltipTriggerProps extends React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Trigger> {}
+
+function isHoverCapableDevice(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
+  return !window.matchMedia('(hover: none)').matches
+}
+
+function shouldOpenTooltipOnFocus(event: React.FocusEvent<HTMLElement>): boolean {
+  if (!isHoverCapableDevice()) return false
+  const target = event.currentTarget
+  if (typeof target.matches === 'function') {
+    try {
+      return target.matches(':focus-visible')
+    } catch {
+      return true
+    }
+  }
+  return true
+}
+
+export const TooltipTrigger = React.forwardRef<
+  React.ComponentRef<typeof TooltipPrimitive.Trigger>,
+  TooltipTriggerProps
+>(function TooltipTrigger({ onFocus, ...props }, ref) {
+  return (
+    <TooltipPrimitive.Trigger
+      ref={ref}
+      {...props}
+      onFocus={(event) => {
+        onFocus?.(event)
+        if (!event.defaultPrevented && !shouldOpenTooltipOnFocus(event)) {
+          event.preventDefault()
+        }
+      }}
+    />
+  )
+})
+TooltipTrigger.displayName = 'TooltipTrigger'
 
 export interface TooltipPortalProps extends TooltipPrimitive.TooltipPortalProps {
   /** Explicitly render inline (do not mount into document.body). */
@@ -157,9 +194,9 @@ export function Tooltip({
       onOpenChange={onOpenChange}
       delayDuration={delayDuration}
     >
-      <TooltipPrimitive.Trigger asChild>
+      <TooltipTrigger asChild>
         {triggerChild}
-      </TooltipPrimitive.Trigger>
+      </TooltipTrigger>
       <TooltipPortal inline={inline}>
         <TooltipContent side={side} align={align} sideOffset={sideOffset} className={className}>
           {content}

@@ -498,6 +498,14 @@ describe("magpie-client-interactions", () => {
         })
         const popover = document.body.querySelector<HTMLElement>('.magpie-quota-popover')
         assert.ok(popover !== null, '点击弹出 Radix Popover 列表')
+        const refreshBtn = popover.querySelector<HTMLButtonElement>('button[aria-label="立即刷新"]')
+        const closeBtn = popover.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')
+        assert.ok(refreshBtn !== null && closeBtn !== null, 'Popover 头部含刷新与关闭按钮')
+        assert.ok(document.activeElement === popover, '打开配额 Popover 时应聚焦容器本身')
+        assert.ok(
+          document.activeElement !== refreshBtn && document.activeElement !== closeBtn,
+          '不得默认聚焦头部刷新或关闭按钮',
+        )
         const popText = popover.textContent ?? ''
         assert.match(popText, /gemini-4-carbon/, '标题显示当前模型短名')
         assert.match(popText, /halt/, '包含主账号 halt')
@@ -508,8 +516,6 @@ describe("magpie-client-interactions", () => {
         assert.doesNotMatch(popText, /zhipu|codex|workbuddy/, '列表内彻底剔除无关供应商')
 
         // 点击列表内手动刷新按钮触发强制 refresh({})
-        const refreshBtn = popover.querySelector<HTMLButtonElement>('button[aria-label="立即刷新"]')
-        assert.ok(refreshBtn !== null, 'Popover 内含手动立即刷新按钮')
         await act(async () => {
           refreshBtn.click()
         })
@@ -519,8 +525,6 @@ describe("magpie-client-interactions", () => {
         )
 
         // 点击右上角 X 关闭按钮可收起 Popover
-        const closeBtn = popover.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')
-        assert.ok(closeBtn !== null, 'Popover 右上角含关闭按钮')
         await act(async () => {
           closeBtn.click()
         })
