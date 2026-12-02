@@ -10,7 +10,7 @@ description: Use when designing, implementing, or refactoring any Helmx Web UI�
 > **Diverse list and stage patterns by domain; single unified shell, atoms, and interaction grammar across core and plugins.**
 > （模式随业务多元，外壳与原子零件全站唯一。）
 
-Core `@helmx/web` views (Five System Centers, Conversation Overview, workbench, modals) and all plugins (built-in and external micro-apps) share **100% of the same `@helmx/ui` primitives, geometry tokens, and interaction grammar** (with plugin runtime hooks, slots, and host-coupled widgets such as `ModelPickerControl` provided by `@helmx/plugin-client`). Never create parallel page shells, legacy aliases, or per-page form/button restyles.
+Core `@helmx/web` views (Five System Centers, Conversation Overview, workbench, modals) and all plugins (built-in and external micro-apps) share **100% of the same `@helmx/ui` primitives, geometry tokens, and interaction grammar** (with plugin runtime hooks, slots, and host-coupled widgets such as `ModelPickerControl`, `DirectoryInput`, `DirectoryPickerModal`, and `SchemaFieldControl` provided by `@helmx/plugin-client`). Never create parallel page shells, legacy aliases, or per-page form/button restyles.
 
 ## 1. Quiet Surface Visual Principles
 
@@ -25,7 +25,7 @@ All interactive controls share three locked height tiers defined in `tokens.css`
 
 | Tier | Height Token | Radius Token | Font / Icon | Primary Placement | Exact Height-Parity Controls |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`md`** | `--control-h-md: 32px` | `--control-radius-md` (`--radius-sm`, 7px) | `--control-font-md: 13px` / 14px | Drawer and modal form fields, standalone input rows, dialog footers | `Button`, `IconButton`, `Input`, `Select`, `MultiSelect`, `SearchBox`, `SegmentedControl`, `ModelPickerControl(variant="field")` |
+| **`md`** | `--control-h-md: 32px` | `--control-radius-md` (`--radius-sm`, 7px) | `--control-font-md: 13px` / 14px | Drawer and modal form fields, standalone input rows, dialog footers | `Button`, `IconButton`, `Input`, `Select`, `MultiSelect`, `SearchBox`, `SegmentedControl`, `ModelPickerControl(variant="field")`, `DirectoryInput` |
 | **`sm`** | `--control-h-sm: 28px` | `--control-radius-sm` (`--radius-xs`, 5px) | `--control-font-sm: 12px` / 13px | **Topbar actions, `ScreenToolbar`, narrow panels, list/card inline controls** | All controls above + `Tabs(variant="pills")` (radius `999px`) |
 | **`xs`** | `--control-h-xs: 22px` | `--control-radius-xs` (`--radius-xs`, 5px) | `--control-font-xs: 11px` / 12px | List/table trailing micro-buttons, `SelectCard` single-line footer actions, composer toolbar pills, tool trace actions | `Button`, `IconButton`, `.helmx-toolbar-pill` (`Badge` is a fixed `20px` sharp `5px` tag; `Kbd` is `20px` `md` / `18px` `sm`) |
 
@@ -56,6 +56,8 @@ The ambiguous `'default'` variant is **removed** from `Button`, `IconButton`, an
   - **Never hand-roll search inputs in sidebars, popovers, or modals, and never use `<input type="search">`**.
 - **`Input`**: Supports `size?: 'sm' | 'md'`, `prefix?: ReactNode` (e.g. `prefix="tier/"`), `suffix?: ReactNode` (e.g. `suffix="s"`), `inputClassName?: string`, `mono`, and `invalid`. The outer `.helmx-input-wrap` carries the border and `:focus-within` ring with full `FieldContext` wiring—never build ad-hoc prefix wrapper divs.
 - **`ModelPickerControl`**: Supports `variant?: 'composer' | 'field'` (default `'composer'`), `size?: 'sm' | 'md'` (default `'md'`), `invalid?: boolean`, and `className?: string`. Use `variant="field"` inside all forms and drawers (`32px`/`28px` bordered trigger matching `Select`, defaults `popoverSide="bottom"`, auto-connects to enclosing `<Field>`). Never restyle `.composer-model-button` locally.
+- **`DirectoryInput` & `DirectoryPickerModal`** (`@helmx/plugin-client`): Use `<DirectoryInput nodeId={...} size="md|sm" />` for working-directory form inputs (32/28px parity `<Input mono>` + browse `<Button>` + integrated `<DirectoryPickerModal />` with host node-status honesty), or `<DirectoryPickerModal />` directly when pairing a custom trigger button. Never hand-roll filesystem directory browsers or shell commands in UI.
+- **`SchemaFieldControl`** (`@helmx/plugin-client`): Shared schema-driven field renderer (`boolean | select | multi-select | string-list | number | model | node | profile | directory | text`); reuse it instead of duplicating form field switches.
 
 ### Selector & Physical-Location Tab Rules
 

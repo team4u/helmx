@@ -191,13 +191,18 @@ test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JS
       model: { type: 'string', format: 'model' },
       node: { type: 'string', format: 'node', default: 'local' },
       profile: { type: 'string', format: 'profile' },
+      repoDir: { type: 'string', format: 'directory' },
       env: { type: 'string', enum: ['dev', 'prod'], default: 'dev' },
     },
   }
   const rich = formModel.extractSchemaFormFields(richSchema)
   assert.deepEqual(
     rich.fields.map((f) => f.kind),
-    ['multi-enum', 'string-list', 'integer', 'model', 'node', 'profile', 'enum'],
+    ['multi-enum', 'string-list', 'integer', 'model', 'node', 'profile', 'directory', 'enum'],
+  )
+  assert.deepEqual(
+    formModel.toSchemaFieldSpec(rich.fields.find((f) => f.key === 'repoDir')!, undefined, 'gpu-1'),
+    { kind: 'directory', nodeId: 'gpu-1' },
   )
   // Defaulted non-empty fields do not allow fake "(unset)" option; optional without default allows unset
   assert.equal(formModel.allowsUnsetChoice(rich.fields.find((f) => f.key === 'node')!), false)
@@ -224,8 +229,8 @@ test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JS
   // Valid compilation trims string-list blank lines & omits blank optional number
   const richValid = formModel.compileFormValuesToArgs(
     rich.fields,
-    { ...richInit.values, model: 'openai/gpt-5', paths: [' a ', '', '  b  '], profile: 'ops' },
-    { ...richInit.touched, model: true, paths: true, profile: true },
+    { ...richInit.values, model: 'openai/gpt-5', paths: [' a ', '', '  b  '], profile: 'ops', repoDir: '/srv/repo' },
+    { ...richInit.touched, model: true, paths: true, profile: true, repoDir: true },
     'en',
   )
   assert.equal(richValid.ok, true)
@@ -236,6 +241,7 @@ test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JS
       model: 'openai/gpt-5',
       node: 'local',
       profile: 'ops',
+      repoDir: '/srv/repo',
       env: 'dev',
     })
   }
@@ -249,14 +255,19 @@ test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JS
   assert.equal(badTypeHydrate.ok, false)
   if (!badTypeHydrate.ok) assert.equal(badTypeHydrate.reason, 'incompatible_value')
 
+  const badDirHydrate = formModel.hydrateFormValuesFromJson(rich.fields, '{"repoDir": 123}')
+  assert.equal(badDirHydrate.ok, false)
+  if (!badDirHydrate.ok) assert.equal(badDirHydrate.reason, 'incompatible_value')
+
   const unlistedHydrate = formModel.hydrateFormValuesFromJson(
     rich.fields,
-    '{"env": "canary", "node": "ghost-node", "scopes": ["test", "legacy"]}',
+    '{"env": "canary", "node": "ghost-node", "repoDir": "/data/proj", "scopes": ["test", "legacy"]}',
   )
   assert.equal(unlistedHydrate.ok, true)
   if (unlistedHydrate.ok) {
     assert.equal(unlistedHydrate.values['env'], 'canary')
     assert.equal(unlistedHydrate.values['node'], 'ghost-node')
+    assert.equal(unlistedHydrate.values['repoDir'], '/data/proj')
     assert.deepEqual(unlistedHydrate.values['scopes'], ['test', 'legacy'])
   }
 })
@@ -908,6 +919,170 @@ test('工作流库表单：渲染 ModelPickerControl / MultiSelect / Textarea / 
         paths: ['packages/plugins', 'packages/web'],
         retries: 3,
       },
+    })
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('工作流库 DirectoryInput：独立 targetCwd 与 schema format="directory" 共用跨节点目录选择器并保留已填路径', { timeout: 60_000 }, async () => {
+  const dirSchema = {
+    type: 'object',
+    properties: {
+      repoDir: { type: 'string', format: 'directory', title: '仓库目录' },
+    },
+  }
+  const dirCalls: Array<{ nodeId: string; path?: string }> = []
+  const waitForPickerPath = async (scope: ParentNode, expectedPath: string): Promise<void> => {
+    for (let i = 0; i < 40; i += 1) {
+      if ((scope.querySelector('.dir-picker-footer-path')?.textContent ?? '') === expectedPath) return
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+    assert.fail(`expected picker path "${expectedPath}", got "${scope.querySelector('.dir-picker-footer-path')?.textContent ?? ''}"`)
+  }
+
+  const h = createWorkflowHostHarness({
+    conversationId: 7,
+    conversations: [makeConvSummary(7, { title: '构建盒会话', nodeId: 'build-box' })],
+    nodes: [
+      { id: 'local', kind: 'local', online: true },
+      { id: 'gpu-1', kind: 'byom', online: true },
+      { id: 'build-box', kind: 'byom', online: true },
+    ],
+    locale: 'zh-CN',
+    listNodeDirs: async (nodeId, opts) => {
+      dirCalls.push({ nodeId, ...(opts?.path !== undefined ? { path: opts.path } : {}) })
+      const byNode: Record<string, string> = {
+        local: '/workspace/local-app',
+        'gpu-1': '/srv/gpu-repo',
+        'build-box': '/home/builder/project',
+      }
+      const homeDir = byNode[nodeId] ?? '/tmp'
+      const reqPath = opts?.path
+      if (reqPath !== undefined && reqPath !== homeDir && !reqPath.startsWith(`${homeDir}/`)) {
+        throw Object.assign(new Error(`missing on ${nodeId}: ${reqPath}`), { code: 'not_found' })
+      }
+      const dirPath = reqPath ?? homeDir
+      return {
+        nodeId,
+        platform: 'posix' as const,
+        path: dirPath,
+        parent: '/',
+        home: dirPath,
+        entries: [{ name: 'sub', path: `${dirPath}/sub` }],
+        truncated: false,
+      }
+    },
+    onAction: (_pluginId, actionId) => {
+      if (actionId === 'list') {
+        return {
+          workflows: [{ name: 'dir-wf', description: '目录测试', updatedAt: 100, size: 512, inputSchema: dirSchema }],
+        }
+      }
+      if (actionId === 'get') {
+        return {
+          workflow: {
+            name: 'dir-wf',
+            description: '目录测试',
+            updatedAt: 100,
+            size: 512,
+            inputSchema: dirSchema,
+            script: 'export const meta = { name: "dir-wf", description: "目录测试" }\nreturn args',
+          },
+        }
+      }
+      if (actionId === 'run') {
+        return {
+          run: { id: 'wf_dir_1', name: 'dir-wf', savedName: 'dir-wf', status: 'running', createdAt: 1, updatedAt: 1 },
+        }
+      }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps({ wf: 'dir-wf' })
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    await act(async () => {})
+    const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement | null
+    assert.ok(drawer !== null)
+
+    const browseTriggers = [...drawer.querySelectorAll('button.cwd-picker-trigger')] as HTMLButtonElement[]
+    assert.equal(browseTriggers.length, 2, '独立目标工作目录与 schema repoDir 均应渲染 DirectoryInput 浏览按钮')
+
+    // 1. 独立 targetCwd 默认浏览 local 节点
+    await act(async () => { browseTriggers[0]!.click() })
+    await waitForPickerPath(drawer, '/workspace/local-app')
+    assert.equal(dirCalls.at(-1)?.nodeId, 'local')
+    await act(async () => {
+      (drawer.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).click()
+    })
+    assert.equal((drawer.querySelectorAll('input.cwd-picker-input')[0] as HTMLInputElement).value, '/workspace/local-app')
+
+    // 2. 切换目标节点到 gpu-1：不应清空已填 targetCwd，再次浏览命中 gpu-1
+    const targetNodeSelect = drawer.querySelector('.wf-target-grid button[role="combobox"]') as HTMLButtonElement
+    await act(async () => { targetNodeSelect.click() })
+    const gpuOpt = [...drawer.querySelectorAll('[role="option"]')].find((el) => (el.textContent ?? '').includes('gpu-1')) as HTMLElement
+    await act(async () => { gpuOpt.click() })
+    assert.equal((drawer.querySelectorAll('input.cwd-picker-input')[0] as HTMLInputElement).value, '/workspace/local-app', '切换节点时应保留已填路径')
+
+    await act(async () => { browseTriggers[0]!.click() })
+    await waitForPickerPath(drawer, '/srv/gpu-repo')
+    assert.equal(dirCalls.at(-1)?.nodeId, 'gpu-1')
+    await act(async () => {
+      (drawer.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).click()
+    })
+
+    // Standalone 模式下 schema repoDir 同样跟随 targetNodeId ('gpu-1') 浏览
+    const schemaBrowse = [...drawer.querySelectorAll('.wf-args-form-fields button.cwd-picker-trigger')][0] as HTMLButtonElement
+    await act(async () => { schemaBrowse.click() })
+    await waitForPickerPath(drawer, '/srv/gpu-repo')
+    assert.equal(dirCalls.at(-1)?.nodeId, 'gpu-1')
+    await act(async () => {
+      (drawer.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).click()
+    })
+
+    // 提交 Standalone 运行校验 nodeId + cwd + args.repoDir
+    await act(async () => { submitRunButton(drawer).click() })
+    await act(async () => {})
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, {
+      name: 'dir-wf',
+      nodeId: 'gpu-1',
+      cwd: '/srv/gpu-repo',
+      args: { repoDir: '/srv/gpu-repo' },
+    })
+
+    // 3. 切回详情页 -> 切换对话绑定模式 -> schema repoDir 跟随选中会话节点 build-box 浏览
+    await act(async () => { exactButton(ui.container, '关闭').click() })
+    await act(async () => {})
+    const reProps = makeScreenProps({ wf: 'dir-wf' })
+    ui.rerender(e(WorkflowLibraryScreen, { ...reProps, inlineDrawer: true }))
+    await act(async () => {})
+    await act(async () => {})
+    const drawer2 = ui.container.querySelector('.wf-lib-drawer') as HTMLElement
+    await act(async () => { exactButton(drawer2, '绑定会话').click() })
+    const convSelect = drawer2.querySelector('button[aria-label="目标会话"]') as HTMLButtonElement
+    await act(async () => { convSelect.click() })
+    const convOpt = [...drawer2.querySelectorAll('[role="option"]')].find((el) => (el.textContent ?? '').includes('构建盒会话')) as HTMLElement
+    await act(async () => { convOpt.click() })
+
+    const schemaBrowse2 = drawer2.querySelector('.wf-args-form-fields button.cwd-picker-trigger') as HTMLButtonElement
+    await act(async () => { schemaBrowse2.click() })
+    await waitForPickerPath(drawer2, '/home/builder/project')
+    assert.equal(dirCalls.at(-1)?.nodeId, 'build-box')
+    await act(async () => {
+      (drawer2.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).click()
+    })
+
+    await act(async () => { submitRunButton(drawer2).click() })
+    await act(async () => {})
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, {
+      name: 'dir-wf',
+      conversationId: 7,
+      args: { repoDir: '/home/builder/project' },
     })
   } finally {
     ui.unmount()

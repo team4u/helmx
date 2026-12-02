@@ -30,6 +30,7 @@ export type ArgsFormFieldKind =
   | 'model'
   | 'node'
   | 'profile'
+  | 'directory'
   | 'json'
 
 export type ArgsFormValue = SchemaFieldDraftValue
@@ -109,6 +110,7 @@ function classifyFieldKind(
     if (fmt === 'model') return { kind: 'model' }
     if (fmt === 'node') return { kind: 'node' }
     if (fmt === 'profile') return { kind: 'profile' }
+    if (fmt === 'directory') return { kind: 'directory' }
     return { kind: 'string' }
   }
   return { kind: 'json' }
@@ -120,7 +122,11 @@ export function allowsUnsetChoice(field: Pick<ArgsFormFieldSpec, 'required' | 'h
 }
 
 /** Map a workflow field spec into the shared `<SchemaFieldControl />` spec. */
-export function toSchemaFieldSpec(field: ArgsFormFieldSpec, unsetLabel?: string): SchemaFieldSpec {
+export function toSchemaFieldSpec(
+  field: ArgsFormFieldSpec,
+  unsetLabel?: string,
+  browseNodeId?: string,
+): SchemaFieldSpec {
   const allowUnset = allowsUnsetChoice(field)
   switch (field.kind) {
     case 'boolean':
@@ -167,6 +173,11 @@ export function toSchemaFieldSpec(field: ArgsFormFieldSpec, unsetLabel?: string)
         kind: 'profile',
         allowUnset,
         ...(unsetLabel !== undefined ? { unsetLabel } : {}),
+      }
+    case 'directory':
+      return {
+        kind: 'directory',
+        ...(browseNodeId !== undefined ? { nodeId: browseNodeId } : {}),
       }
     case 'json':
       return { kind: 'text', mono: true }
@@ -350,7 +361,13 @@ export function compileFormValuesToArgs(
       continue
     }
 
-    if (field.kind === 'string' || field.kind === 'model' || field.kind === 'node' || field.kind === 'profile') {
+    if (
+      field.kind === 'string' ||
+      field.kind === 'model' ||
+      field.kind === 'node' ||
+      field.kind === 'profile' ||
+      field.kind === 'directory'
+    ) {
       if (strVal === '') {
         if (field.required) fieldErrors[field.key] = formFieldRequiredError(field.label, locale)
         else if (field.hasDefault && field.defaultValue === '') args[field.key] = ''
@@ -490,7 +507,13 @@ export function hydrateFormValuesFromJson(
       touched[field.key] = true
       continue
     }
-    if (field.kind === 'string' || field.kind === 'model' || field.kind === 'node' || field.kind === 'profile') {
+    if (
+      field.kind === 'string' ||
+      field.kind === 'model' ||
+      field.kind === 'node' ||
+      field.kind === 'profile' ||
+      field.kind === 'directory'
+    ) {
       if (typeof val !== 'string') {
         return { ok: false, reason: 'incompatible_value', detail: field.label }
       }

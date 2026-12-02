@@ -8,14 +8,15 @@
  * never crash and unrelated field rows incur zero catalog re-renders.
  */
 import React, { useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
-import {
-  DEFAULT_HELMX_LOCALE,
-  type HelmxLocale,
-  type HostNodesSlice,
-  type HostProfilesSlice,
+import type {
+  HelmxLocale,
+  HostNodesSlice,
+  HostProfilesSlice,
 } from '@helmx/protocol/browser'
 import { Input, MultiSelect, Select, Switch, Textarea } from '@helmx/ui'
 import { PluginClientHostContext } from '../host-port.js'
+import { usePluginLocale } from '../i18n.js'
+import { DirectoryInput } from './DirectoryInput.js'
 import { ModelPickerControl } from './ModelPicker.js'
 import {
   buildEnumSelectOptions,
@@ -43,6 +44,8 @@ export interface SchemaFieldControlProps {
   disabled?: boolean
   inline?: boolean
   popoverClassName?: string
+  /** Optional compute node ID used when rendering `spec.kind === 'directory'` (overridden by `spec.nodeId`). */
+  browseNodeId?: string
   locale?: HelmxLocale
   copy?: SchemaFieldControlCopyOverride
   onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
@@ -265,10 +268,13 @@ export function SchemaFieldControl({
   disabled = false,
   inline = false,
   popoverClassName = 'helmx-select-popover-wide',
-  locale = DEFAULT_HELMX_LOCALE,
+  browseNodeId,
+  locale: localeProp,
   copy: copyOverride,
   onNotice,
 }: SchemaFieldControlProps): React.JSX.Element {
+  const hostLocale = usePluginLocale()
+  const locale = localeProp ?? hostLocale
   const copy = useMemo(
     () => mergeSchemaFieldCopy(resolveSchemaFieldCopy(locale), copyOverride),
     [locale, copyOverride],
@@ -415,6 +421,25 @@ export function SchemaFieldControl({
         inline={inline}
         popoverClassName={popoverClassName}
         copy={copy}
+        onChange={(next) => onChange(next)}
+      />
+    )
+  }
+
+  if (spec.kind === 'directory') {
+    const strValue = typeof value === 'string' ? value : value === undefined ? '' : String(value)
+    return (
+      <DirectoryInput
+        id={id}
+        size={size}
+        invalid={invalid}
+        disabled={disabled}
+        inline={inline}
+        ariaLabel={ariaLabel}
+        placeholder={placeholder}
+        nodeId={spec.nodeId ?? browseNodeId ?? 'local'}
+        locale={localeProp}
+        value={strValue}
         onChange={(next) => onChange(next)}
       />
     )

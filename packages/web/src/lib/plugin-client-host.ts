@@ -19,7 +19,7 @@
 import { createElement } from 'react'
 import { createLocaleTranslator, type HelmxLocale, type LocaleTranslator } from '@helmx/protocol/browser'
 import { assertValidPluginRoutePath, type PluginClientHostPort, type PluginSlotPortItem } from '@helmx/plugin-client'
-import { assetsApi, conversationsApi, getStoredToken } from './api.js'
+import { assetsApi, conversationsApi, getStoredToken, nodesApi } from './api.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { serverNow } from './server-clock.js'
 import { MarkdownView, CodeBlockView } from '../conversation/MarkdownView.js'
@@ -86,6 +86,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     // ---- PluginClientNodesPort (three-state nodesLoaded gate) ----
     getNodes: store.getHostNodesSlice,
     subscribeNodes: (listener) => store.subscribeDomain('hostNodes', listener),
+    listNodeDirs: (nodeId, opts) => nodesApi.listDirs(nodeId, opts),
 
     // ---- PluginClientProfilesPort (three-state profilesLoaded gate) ----
     getProfiles: store.getHostProfilesSlice,

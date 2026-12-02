@@ -301,6 +301,7 @@ export function createWorkflowHostHarness(init: {
   locale?: HelmxLocale
   serverNowMs?: number
   worktreeSlots?: WorktreeSlotComponents
+  listNodeDirs?: SDKTypes.PluginClientNodesPort['listNodeDirs']
   onAction?: (pluginId: string, actionId: string, input: unknown) => Promise<unknown> | unknown
 }) {
   const activeToolCallIds = new Set<string>()
@@ -391,6 +392,7 @@ export function createWorkflowHostHarness(init: {
           subscribeNodes: subscribeHost,
         }
       : {}),
+    ...(init.listNodeDirs !== undefined ? { listNodeDirs: init.listNodeDirs } : {}),
     ...(currentProfiles !== undefined
       ? {
           getProfiles: () => currentProfiles,

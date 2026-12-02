@@ -21,7 +21,6 @@ import {
   EmptyState,
   Field,
   HelmxIcon,
-  Input,
   KvGrid,
   List,
   ListRow,
@@ -45,6 +44,7 @@ import {
   type HelmxLocale,
 } from '@helmx/ui'
 import {
+  DirectoryInput,
   useConversations,
   useHostNodes,
   useHostProfiles,
@@ -343,6 +343,11 @@ function WorkflowLibraryDrawer(props: {
     () => buildWorkflowEditRequest(item.name, { description: detail?.description }, locale),
     [item.name, detail?.description, locale],
   )
+  const effectiveBrowseNodeId = useMemo(() => {
+    if (runMode === 'standalone') return targetNodeId || 'local'
+    const selectedConv = conversationId !== '' ? conversationsById.get(Number(conversationId)) : undefined
+    return selectedConv?.nodeId || 'local'
+  }, [runMode, targetNodeId, conversationId, conversationsById])
 
   const handleArgsModeChange = (next: ArgsInputMode): void => {
     setArgsError(undefined)
@@ -585,12 +590,14 @@ function WorkflowLibraryDrawer(props: {
                   </Field>
                 </div>
                 <Field label={t(COPY.libTargetCwdLabel)}>
-                  <Input
-                    type="text"
-                    mono
+                  <DirectoryInput
+                    size="md"
+                    inline={props.inline}
+                    nodeId={targetNodeId || 'local'}
+                    resetKey={item.name}
                     placeholder={t(COPY.libTargetCwdPlaceholder)}
                     value={targetCwd}
-                    onChange={(e) => setTargetCwd(e.target.value)}
+                    onChange={setTargetCwd}
                   />
                 </Field>
               </div>
@@ -630,6 +637,7 @@ function WorkflowLibraryDrawer(props: {
               fieldErrors={argsFieldErrors}
               error={argsError}
               inline={props.inline}
+              browseNodeId={effectiveBrowseNodeId}
               onNotice={(message, tone) => ctx.notify(message, tone)}
             />
           </div>

@@ -168,6 +168,28 @@ export type {
   SchemaFieldSelectOption,
   SchemaFieldSpec,
 } from './ui/schema-field-model.js'
+export { DirectoryPickerModal } from './ui/DirectoryPickerModal.js'
+export type { DirectoryPickerModalProps } from './ui/DirectoryPickerModal.js'
+export { DirectoryInput } from './ui/DirectoryInput.js'
+export type { DirectoryInputProps } from './ui/DirectoryInput.js'
+export {
+  ancestorPathsOf,
+  filterDirectoryEntries,
+  formatDirectoryPickerCopy,
+  isMissingDirectoryError,
+  mergeDirectoryPickerCopy,
+  resolveBrowseNodeTarget,
+  resolveBrowseNodeTooltip,
+  resolveDirectoryPickerCopy,
+  splitPathBreadcrumbs,
+} from './ui/directory-picker-model.js'
+export type {
+  BrowseNodeStatus,
+  BrowseNodeTarget,
+  DirectoryBreadcrumb,
+  DirectoryPickerCopy,
+  ResolveBrowseNodeTargetOptions,
+} from './ui/directory-picker-model.js'
 export { MarkdownText } from './markdown.js'
 export type { MarkdownTextProps } from './markdown.js'
 export { MarkdownView, CodeBlockView } from './markdown-host.js'

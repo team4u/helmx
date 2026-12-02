@@ -37,6 +37,7 @@ export interface WorkflowArgsFormProps {
   fieldErrors: Readonly<Record<string, string>>
   error?: string
   inline?: boolean
+  browseNodeId?: string
   onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
 }
 
@@ -69,6 +70,7 @@ export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
     fieldErrors,
     error,
     inline,
+    browseNodeId,
     onNotice,
   } = props
   const locale = usePluginLocale()
@@ -112,7 +114,7 @@ export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
                 htmlFor={isBoolean ? false : undefined}
               >
                 <SchemaFieldControl
-                  spec={toSchemaFieldSpec(field, unsetLabel)}
+                  spec={toSchemaFieldSpec(field, unsetLabel, browseNodeId)}
                   value={formValues[field.key]}
                   onChange={(next) => onFieldChange(field.key, next)}
                   ariaLabel={field.label}
@@ -120,6 +122,7 @@ export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
                   size="md"
                   invalid={fieldError !== undefined}
                   inline={inline}
+                  browseNodeId={browseNodeId}
                   locale={locale}
                   copy={fieldCopy}
                   onNotice={onNotice}

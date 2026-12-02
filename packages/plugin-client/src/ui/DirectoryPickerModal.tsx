@@ -1,17 +1,24 @@
 /**
- * Cross-node working directory picker modal (`DirectoryPickerModal`):
- * - Uses shared `@helmx/ui` primitives (`ModalDialog`, `Input`, `SearchBox`, `List`, `ListRow`,
- *   `Button`, `IconButton`, `Badge`, `Callout`, `LoadingState`, `EmptyState`, `useListKeyboardNav`);
- * - Queries `GET /api/nodes/:id/dirs` with generation guards and AbortController cancellation;
+ * Shared cross-node working directory picker modal (`DirectoryPickerModal`):
+ * - Consumes `@helmx/ui` primitives and `PluginClientNodesPort.listNodeDirs`;
  * - On initial open, probes up to 4 parent directories + node home when `initialPath` is missing
  *   and displays an honest fallback notice; manual path jumps fail explicitly with diagnostics;
+ * - Avoids nested `<form>` inside host/plugin forms by handling Enter on the path jump field;
  * - Supports keyboard navigation (ArrowDown/Up, Home/End, Enter to descend, Alt+ArrowUp for parent,
  *   Cmd/Ctrl+Enter to select current directory, layered Esc to clear filter before closing).
  *
  * Exports only the component and its props type (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { isAbsoluteTargetPath, type NodeDirectoryListing } from '@helmx/protocol/browser'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
+import { isAbsoluteTargetPath, type HelmxLocale, type NodeDirectoryListing } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
@@ -27,15 +34,17 @@ import {
   SearchBox,
   useListKeyboardNav,
 } from '@helmx/ui'
-import { useIsMobile } from '../conversation/composer-model.js'
-import { isCoarseTouchViewport } from '../conversation/standby-model.js'
-import { useWebLocale } from '../i18n/use-web-locale.js'
-import { nodesApi } from '../lib/api.js'
+import { PluginClientHostContext, type PluginClientNodesPort } from '../host-port.js'
+import { usePluginLocale } from '../i18n.js'
 import {
   ancestorPathsOf,
   filterDirectoryEntries,
+  formatDirectoryPickerCopy,
   isMissingDirectoryError,
+  mergeDirectoryPickerCopy,
+  resolveDirectoryPickerCopy,
   splitPathBreadcrumbs,
+  type DirectoryPickerCopy,
 } from './directory-picker-model.js'
 
 export interface DirectoryPickerModalProps {
@@ -43,8 +52,53 @@ export interface DirectoryPickerModalProps {
   nodeId: string
   initialPath?: string
   inline?: boolean
+  locale?: HelmxLocale
+  copy?: Partial<DirectoryPickerCopy>
+  /** Optional override for host `PluginClientNodesPort.listNodeDirs` (useful in isolated tests). */
+  listDirs?: PluginClientNodesPort['listNodeDirs']
   onClose: () => void
   onSelect: (path: string) => void
+}
+
+const COARSE_TOUCH_MEDIA_QUERY = '(pointer: coarse), (hover: none)'
+
+function isCoarseTouchViewport(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  try {
+    return window.matchMedia(COARSE_TOUCH_MEDIA_QUERY).matches === true
+  } catch {
+    return false
+  }
+}
+
+function useIsNarrowViewport(maxWidth = 680): boolean {
+  const [matches, setMatches] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+    try {
+      return window.matchMedia(`(max-width: ${maxWidth}px)`).matches === true
+    } catch {
+      return false
+    }
+  })
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const query = `(max-width: ${maxWidth}px)`
+    const mql = window.matchMedia(query)
+    const sync = (): void => setMatches(mql.matches === true)
+    sync()
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', sync)
+      return () => mql.removeEventListener('change', sync)
+    }
+    if (typeof mql.addListener === 'function') {
+      mql.addListener(sync)
+      return () => mql.removeListener(sync)
+    }
+    return undefined
+  }, [maxWidth])
+
+  return matches
 }
 
 function isAbortError(error: unknown, signal?: AbortSignal): boolean {
@@ -61,12 +115,23 @@ export function DirectoryPickerModal({
   nodeId,
   initialPath,
   inline = false,
+  locale: localeProp,
+  copy: copyOverride,
+  listDirs: listDirsProp,
   onClose,
   onSelect,
 }: DirectoryPickerModalProps) {
-  const { t } = useWebLocale()
-  const isMobile = useIsMobile(680)
+  const hostLocale = usePluginLocale()
+  const hostPort = useContext(PluginClientHostContext)
+  const effectiveLocale = localeProp ?? hostLocale
+  const copy = useMemo(
+    () => mergeDirectoryPickerCopy(resolveDirectoryPickerCopy(effectiveLocale), copyOverride),
+    [effectiveLocale, copyOverride],
+  )
+  const isMobile = useIsNarrowViewport(680)
   const effectiveNodeId = nodeId.trim() || 'local'
+  const effectiveListDirs = listDirsProp ?? hostPort?.listNodeDirs
+  const hasListDirs = effectiveListDirs !== undefined
 
   const [listing, setListing] = useState<NodeDirectoryListing | null>(null)
   const [pathInput, setPathInput] = useState('')
@@ -78,6 +143,10 @@ export function DirectoryPickerModal({
 
   const initialPathRef = useRef(initialPath)
   initialPathRef.current = initialPath
+  const copyRef = useRef(copy)
+  copyRef.current = copy
+  const listDirsRef = useRef(effectiveListDirs)
+  listDirsRef.current = effectiveListDirs
 
   const loadGenRef = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
@@ -97,6 +166,13 @@ export function DirectoryPickerModal({
     async (targetPath?: string) => {
       abortInFlight()
       const gen = ++loadGenRef.current
+      const listFn = listDirsRef.current
+      if (listFn === undefined) {
+        setLoading(false)
+        setFallbackNotice(null)
+        setError(copyRef.current.nodeUnavailableTooltip)
+        return
+      }
       const controller = new AbortController()
       abortRef.current = controller
 
@@ -105,7 +181,7 @@ export function DirectoryPickerModal({
       setFallbackNotice(null)
 
       try {
-        const res = await nodesApi.listDirs(effectiveNodeId, {
+        const res = await listFn(effectiveNodeId, {
           ...(targetPath !== undefined && targetPath !== '' ? { path: targetPath } : {}),
           signal: controller.signal,
         })
@@ -115,7 +191,7 @@ export function DirectoryPickerModal({
         setQuery('')
       } catch (err) {
         if (loadGenRef.current !== gen || isAbortError(err, controller.signal)) return
-        setError(err instanceof Error ? err.message : t('modals.dirPicker.loadFailed'))
+        setError(err instanceof Error ? err.message : copyRef.current.loadFailed)
       } finally {
         if (loadGenRef.current === gen) {
           setLoading(false)
@@ -123,7 +199,7 @@ export function DirectoryPickerModal({
         }
       }
     },
-    [abortInFlight, effectiveNodeId, t],
+    [abortInFlight, effectiveNodeId],
   )
 
   // Initial load on open / node change: probe parent directories + home if `initialPath` is missing.
@@ -139,6 +215,18 @@ export function DirectoryPickerModal({
     }
 
     abortInFlight()
+    const listFn = listDirsRef.current
+    if (!hasListDirs || listFn === undefined) {
+      loadGenRef.current += 1
+      setListing(null)
+      setQuery('')
+      setShowHidden(false)
+      setFallbackNotice(null)
+      setLoading(false)
+      setError(copyRef.current.nodeUnavailableTooltip)
+      return
+    }
+
     const gen = ++loadGenRef.current
     const controller = new AbortController()
     abortRef.current = controller
@@ -157,7 +245,7 @@ export function DirectoryPickerModal({
     void (async () => {
       try {
         if (!canTryInitial) {
-          const homeListing = await nodesApi.listDirs(effectiveNodeId, { signal: controller.signal })
+          const homeListing = await listFn(effectiveNodeId, { signal: controller.signal })
           if (loadGenRef.current !== gen || controller.signal.aborted) return
           setListing(homeListing)
           setPathInput(homeListing.path)
@@ -165,7 +253,7 @@ export function DirectoryPickerModal({
         }
 
         try {
-          const initialListing = await nodesApi.listDirs(effectiveNodeId, {
+          const initialListing = await listFn(effectiveNodeId, {
             path: rawInitial,
             signal: controller.signal,
           })
@@ -176,14 +264,14 @@ export function DirectoryPickerModal({
         } catch (initialErr) {
           if (loadGenRef.current !== gen || isAbortError(initialErr, controller.signal)) return
           if (!isMissingDirectoryError(initialErr)) {
-            setError(initialErr instanceof Error ? initialErr.message : t('modals.dirPicker.loadFailed'))
+            setError(initialErr instanceof Error ? initialErr.message : copyRef.current.loadFailed)
             return
           }
 
           const candidates: Array<string | undefined> = [...ancestorPathsOf(rawInitial), undefined]
           for (const candidate of candidates) {
             try {
-              const fallbackListing = await nodesApi.listDirs(effectiveNodeId, {
+              const fallbackListing = await listFn(effectiveNodeId, {
                 ...(candidate !== undefined ? { path: candidate } : {}),
                 signal: controller.signal,
               })
@@ -191,7 +279,7 @@ export function DirectoryPickerModal({
               setListing(fallbackListing)
               setPathInput(fallbackListing.path)
               setFallbackNotice(
-                t('modals.dirPicker.fallbackNotice', {
+                formatDirectoryPickerCopy(copyRef.current.fallbackNotice, {
                   requested: rawInitial,
                   resolved: fallbackListing.path,
                 }),
@@ -200,12 +288,15 @@ export function DirectoryPickerModal({
             } catch (candidateErr) {
               if (loadGenRef.current !== gen || isAbortError(candidateErr, controller.signal)) return
               if (!isMissingDirectoryError(candidateErr) || candidate === undefined) {
-                setError(candidateErr instanceof Error ? candidateErr.message : t('modals.dirPicker.loadFailed'))
+                setError(candidateErr instanceof Error ? candidateErr.message : copyRef.current.loadFailed)
                 return
               }
             }
           }
         }
+      } catch (err) {
+        if (loadGenRef.current !== gen || isAbortError(err, controller.signal)) return
+        setError(err instanceof Error ? err.message : copyRef.current.loadFailed)
       } finally {
         if (loadGenRef.current === gen) {
           setLoading(false)
@@ -218,7 +309,7 @@ export function DirectoryPickerModal({
       loadGenRef.current += 1
       controller.abort()
     }
-  }, [open, effectiveNodeId, abortInFlight, t])
+  }, [open, effectiveNodeId, hasListDirs, abortInFlight])
 
   // Keep breadcrumb tail visible and reset vertical scroll when navigating between directories.
   useEffect(() => {
@@ -257,6 +348,13 @@ export function DirectoryPickerModal({
   const breadcrumbs = listing !== null ? splitPathBreadcrumbs(listing.path, listing.platform) : []
   const canGoUp = !loading && listing !== null && listing.parent !== null
 
+  const submitJumpPath = () => {
+    const trimmed = pathInput.trim()
+    if (trimmed !== '' && !loading) {
+      void loadDir(trimmed)
+    }
+  }
+
   const handleEscapeKeyDown = (event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) {
       event.preventDefault()
@@ -285,7 +383,7 @@ export function DirectoryPickerModal({
       return
     }
 
-    // Do not intercept cursor movement or form submission inside the path jump input or buttons.
+    // Do not intercept cursor movement or Enter jump inside the path input or buttons.
     if (event.target === pathInputRef.current) return
     if ((event.key === 'Home' || event.key === 'End') && event.target instanceof HTMLInputElement) return
     if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) return
@@ -302,7 +400,7 @@ export function DirectoryPickerModal({
       flushBody
       className="dir-picker-modal"
       icon="folder-open"
-      title={t('modals.dirPicker.title')}
+      title={copy.title}
       titleExtra={
         <Badge mono icon={effectiveNodeId === 'local' ? 'laptop' : 'server'}>
           {effectiveNodeId}
@@ -324,7 +422,7 @@ export function DirectoryPickerModal({
           </div>
           <div className="dir-picker-footer-actions">
             <Button size="sm" variant="ghost" onClick={onClose}>
-              {t('common.cancel')}
+              {copy.cancel}
             </Button>
             <Button
               size="sm"
@@ -335,7 +433,7 @@ export function DirectoryPickerModal({
                 if (listing !== null) onSelect(listing.path)
               }}
             >
-              {t('modals.dirPicker.confirm')}
+              {copy.confirm}
             </Button>
           </div>
         </div>
@@ -347,7 +445,7 @@ export function DirectoryPickerModal({
             size="sm"
             variant="secondary"
             icon="arrow-up"
-            label={t('modals.dirPicker.up')}
+            label={copy.up}
             disabled={!canGoUp}
             onClick={() => {
               if (listing?.parent !== null && listing?.parent !== undefined) {
@@ -359,44 +457,46 @@ export function DirectoryPickerModal({
             size="sm"
             variant="secondary"
             icon="home"
-            label={t('modals.dirPicker.home')}
-            disabled={loading}
+            label={copy.home}
+            disabled={loading || !hasListDirs}
             onClick={() => void loadDir(listing?.home ?? '~')}
           />
-          <form
-            className="dir-picker-path-form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const trimmed = pathInput.trim()
-              if (trimmed !== '') void loadDir(trimmed)
-            }}
-          >
+          <div className="dir-picker-path-form" role="group" aria-label={copy.pathInputAria}>
             <Input
               ref={pathInputRef}
               size="sm"
               mono
               className="dir-picker-path-input"
-              aria-label={t('modals.dirPicker.pathInputAria')}
-              placeholder={t('modals.dirPicker.pathInputPlaceholder')}
+              aria-label={copy.pathInputAria}
+              placeholder={copy.pathInputPlaceholder}
               value={pathInput}
-              disabled={loading}
+              disabled={loading || !hasListDirs}
               onChange={(event) => setPathInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  if (event.nativeEvent?.isComposing || event.keyCode === 229) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  submitJumpPath()
+                }
+              }}
             />
             <IconButton
-              type="submit"
+              type="button"
               size="sm"
               variant="secondary"
               icon="arrow-right"
-              label={t('modals.dirPicker.go')}
-              disabled={loading || pathInput.trim() === ''}
+              label={copy.go}
+              disabled={loading || !hasListDirs || pathInput.trim() === ''}
+              onClick={submitJumpPath}
             />
-          </form>
+          </div>
           <IconButton
             size="sm"
             variant="ghost"
             icon="refresh-cw"
-            label={t('common.refresh')}
-            disabled={loading}
+            label={copy.refresh}
+            disabled={loading || !hasListDirs}
             onClick={() => void loadDir(listing?.path ?? (pathInput.trim() || undefined))}
           />
         </div>
@@ -405,7 +505,7 @@ export function DirectoryPickerModal({
           <nav
             ref={breadcrumbsRef}
             className="dir-picker-breadcrumbs"
-            aria-label={t('modals.dirPicker.breadcrumbsAria')}
+            aria-label={copy.breadcrumbsAria}
           >
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1
@@ -435,8 +535,8 @@ export function DirectoryPickerModal({
             surface="subtle"
             className="dir-picker-search"
             inputRef={filterInputRef}
-            ariaLabel={t('modals.dirPicker.filterAria')}
-            placeholder={t('modals.dirPicker.filterPlaceholder')}
+            ariaLabel={copy.filterAria}
+            placeholder={copy.filterPlaceholder}
             value={query}
             onChange={setQuery}
             clearOnEscape={false}
@@ -451,8 +551,8 @@ export function DirectoryPickerModal({
             onClick={() => setShowHidden((prev) => !prev)}
           >
             {filtered.hiddenCount > 0
-              ? `${t('modals.dirPicker.hiddenToggle')} (${filtered.hiddenCount})`
-              : t('modals.dirPicker.hiddenToggle')}
+              ? `${copy.hiddenToggle} (${filtered.hiddenCount})`
+              : copy.hiddenToggle}
           </Button>
         </div>
 
@@ -465,7 +565,7 @@ export function DirectoryPickerModal({
           {listing?.truncated === true && (
             <Callout tone="warn">
               <span className="callout-text">
-                {t('modals.dirPicker.truncatedNotice', { count: listing.entries.length })}
+                {formatDirectoryPickerCopy(copy.truncatedNotice, { count: listing.entries.length })}
               </span>
             </Callout>
           )}
@@ -479,11 +579,11 @@ export function DirectoryPickerModal({
 
           {loading ? (
             <div className="dir-picker-loading">
-              <LoadingState label={t('common.loading')} />
+              <LoadingState label={copy.loading} />
             </div>
           ) : listing !== null ? (
             filtered.visible.length > 0 ? (
-              <List density="compact" label={t('modals.dirPicker.listAria')}>
+              <List density="compact" label={copy.listAria}>
                 {filtered.visible.map((entry, index) => (
                   <ListRow
                     key={entry.path}
@@ -493,7 +593,7 @@ export function DirectoryPickerModal({
                     title={
                       <span className="dir-picker-row-title">
                         <span className="mono dir-picker-row-name">{entry.name}</span>
-                        {entry.isSymlink ? <Badge>{t('modals.dirPicker.symlinkBadge')}</Badge> : null}
+                        {entry.isSymlink ? <Badge>{copy.symlinkBadge}</Badge> : null}
                       </span>
                     }
                     trailing={<HelmxIcon name="chevron-right" size={13} className="dir-picker-chevron" />}
@@ -503,7 +603,7 @@ export function DirectoryPickerModal({
                         variant="secondary"
                         onClick={() => onSelect(entry.path)}
                       >
-                        {t('modals.dirPicker.pickRow')}
+                        {copy.pickRow}
                       </Button>
                     }
                     onSelect={() => void loadDir(entry.path)}
@@ -514,15 +614,15 @@ export function DirectoryPickerModal({
               <EmptyState
                 compact
                 icon="search"
-                title={t('modals.dirPicker.noMatchTitle')}
-                hint={t('modals.dirPicker.noMatchDesc')}
+                title={copy.noMatchTitle}
+                hint={copy.noMatchDesc}
               />
             ) : filtered.hiddenCount > 0 ? (
               <EmptyState
                 compact
                 icon="eye-off"
-                title={t('modals.dirPicker.onlyHiddenTitle')}
-                hint={t('modals.dirPicker.onlyHiddenDesc', { count: filtered.hiddenCount })}
+                title={copy.onlyHiddenTitle}
+                hint={formatDirectoryPickerCopy(copy.onlyHiddenDesc, { count: filtered.hiddenCount })}
                 action={
                   <Button
                     size="sm"
@@ -530,7 +630,7 @@ export function DirectoryPickerModal({
                     icon="eye"
                     onClick={() => setShowHidden(true)}
                   >
-                    {t('modals.dirPicker.showHidden')}
+                    {copy.showHidden}
                   </Button>
                 }
               />
@@ -538,25 +638,27 @@ export function DirectoryPickerModal({
               <EmptyState
                 compact
                 icon="folder-open"
-                title={t('modals.dirPicker.emptyTitle')}
-                hint={t('modals.dirPicker.emptyDesc')}
+                title={copy.emptyTitle}
+                hint={copy.emptyDesc}
               />
             )
           ) : error !== null ? (
             <EmptyState
               compact
               icon="alert-circle"
-              title={t('modals.dirPicker.loadFailed')}
+              title={copy.loadFailed}
               hint={error}
               action={
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon="refresh-cw"
-                  onClick={() => void loadDir(pathInput.trim() || undefined)}
-                >
-                  {t('common.retry')}
-                </Button>
+                hasListDirs ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="refresh-cw"
+                    onClick={() => void loadDir(pathInput.trim() || undefined)}
+                  >
+                    {copy.retry}
+                  </Button>
+                ) : undefined
               }
             />
           ) : null}

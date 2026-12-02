@@ -88,6 +88,7 @@ test('SchemaFieldControl: SSR outside PluginClientHostContext never throws even 
     { kind: 'model' },
     { kind: 'node' },
     { kind: 'profile' },
+    { kind: 'directory' },
     { kind: 'text', secret: true },
   ]
   for (const spec of specs) {
@@ -270,6 +271,90 @@ test('SchemaFieldControl: renders all 9 kinds, preserves blank number without sn
       for (const fn of profileListeners) fn()
     })
     assert.equal(textRenderCount, baselineTextRenders, 'nodes/profiles revisions must not re-render non-catalog fields')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})
+
+test('SchemaFieldControl: kind="directory" renders DirectoryInput targeting browseNodeId / spec.nodeId', { timeout: 60_000 }, async () => {
+  const listCalls: Array<{ nodeId: string; path?: string }> = []
+  const stableNodes: HostNodesSlice = [
+    { id: 'local', kind: 'local', online: true },
+    { id: 'gpu-1', kind: 'byom', online: true },
+  ]
+  const port = {
+    getLocale: () => 'en',
+    subscribePrefs: () => () => {},
+    getNodes: (): HostNodesSlice => stableNodes,
+    subscribeNodes: () => () => {},
+    listNodeDirs: async (nodeId: string, opts?: { path?: string }) => {
+      listCalls.push({ nodeId, ...(opts?.path !== undefined ? { path: opts.path } : {}) })
+      return {
+        nodeId,
+        platform: 'posix' as const,
+        path: '/srv/work',
+        parent: '/srv',
+        home: '/srv',
+        entries: [{ name: 'repo', path: '/srv/work/repo' }],
+        truncated: false,
+      }
+    },
+  } as unknown as PluginClientHostPort
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  let latestVal: SchemaFieldDraftValue = ''
+
+  function Harness() {
+    const [val, setVal] = React.useState<SchemaFieldDraftValue>('')
+    return e(
+      PluginClientHostContext.Provider,
+      { value: port },
+      e(SchemaFieldControl, {
+        spec: { kind: 'directory' },
+        browseNodeId: 'gpu-1',
+        inline: true,
+        ariaLabel: 'repo-dir',
+        value: val,
+        onChange: (next) => {
+          latestVal = next
+          setVal(next)
+        },
+      }),
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(e(Harness))
+    })
+    const browseBtn = container.querySelector('button.cwd-picker-trigger') as HTMLButtonElement | null
+    assert.ok(browseBtn !== null)
+    assert.equal(browseBtn.disabled, false)
+
+    await act(async () => {
+      browseBtn.click()
+    })
+    for (let i = 0; i < 40; i += 1) {
+      if (container.querySelector('.dir-picker-footer-actions button.btn-primary') !== null && listCalls.length > 0) {
+        const footerPath = container.querySelector('.dir-picker-footer-path')?.textContent ?? ''
+        if (footerPath === '/srv/work') break
+      }
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+    assert.equal(listCalls[0]?.nodeId, 'gpu-1')
+    const confirmBtn = container.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement | null
+    assert.ok(confirmBtn !== null && !confirmBtn.disabled)
+    await act(async () => {
+      confirmBtn.click()
+    })
+    assert.equal(latestVal, '/srv/work')
   } finally {
     await act(async () => {
       root.unmount()

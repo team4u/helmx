@@ -2,13 +2,19 @@
  * Shared execution-node Select + working-directory input fields used by both
  * SessionEnvBar (empty conversation) and StandbyEnvBar (standby draft).
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type * as React from 'react'
+import {
+  DirectoryPickerModal,
+  PluginClientHostContext,
+  resolveBrowseNodeTarget,
+  resolveBrowseNodeTooltip,
+  resolveDirectoryPickerCopy,
+} from '@helmx/plugin-client'
 import { HelmxIcon, IconButton, Input, Select } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { nodesApi } from '../lib/api.js'
 import { useNodes } from '../lib/store-context.js'
-import { DirectoryPickerModal } from '../modals/DirectoryPickerModal.js'
-import { resolveBrowseNodeTarget } from '../modals/directory-picker-model.js'
 import { buildNodeSelectOptions } from '../modals/nodes-modal-model.js'
 
 export interface ComposerEnvFieldsProps {
@@ -24,6 +30,9 @@ export interface ComposerEnvFieldsProps {
   onCwdKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void
 }
 
+const NOOP_SUBSCRIBE = (_listener: () => void): (() => void) => () => {}
+const UNDEFINED_SNAPSHOT = (): undefined => undefined
+
 export function ComposerEnvFields({
   nodeId,
   cwd,
@@ -36,20 +45,38 @@ export function ComposerEnvFields({
   onCwdChange,
   onCwdKeyDown,
 }: ComposerEnvFieldsProps): React.JSX.Element {
+  const hostPort = useContext(PluginClientHostContext)
   const nodes = useNodes()
-  const { t } = useWebLocale()
+  const subscribeHostNodes = useCallback(
+    (listener: () => void) => (hostPort?.subscribeNodes ? hostPort.subscribeNodes(listener) : NOOP_SUBSCRIBE(listener)),
+    [hostPort],
+  )
+  const getHostNodesSnapshot = useCallback(
+    () => (hostPort?.getNodes ? hostPort.getNodes() : undefined),
+    [hostPort],
+  )
+  const hostNodes = useSyncExternalStore(
+    subscribeHostNodes,
+    getHostNodesSnapshot,
+    hostPort?.getNodes ? getHostNodesSnapshot : UNDEFINED_SNAPSHOT,
+  )
+  const { locale, t } = useWebLocale()
   const [pickerOpen, setPickerOpen] = useState(false)
 
   useEffect(() => {
     if (disabled) setPickerOpen(false)
   }, [disabled])
 
-  const browseTarget = useMemo(() => resolveBrowseNodeTarget(nodeId, nodes), [nodeId, nodes])
-  const browseTitle = browseTarget.isOffline
-    ? t('modals.dirPicker.nodeOfflineTooltip', { nodeId: browseTarget.nodeId })
-    : browseTarget.isUnknown
-      ? t('modals.dirPicker.nodeUnknownTooltip', { nodeId: browseTarget.nodeId })
-      : t('composer.env.browseCwdAria')
+  const dirCopy = useMemo(() => resolveDirectoryPickerCopy(locale), [locale])
+  const effectiveNodes = hostPort?.getNodes !== undefined ? hostNodes : nodes
+  const browseTarget = useMemo(
+    () => resolveBrowseNodeTarget(nodeId, effectiveNodes, { hasListDirs: true }),
+    [nodeId, effectiveNodes],
+  )
+  const browseTitle = useMemo(
+    () => resolveBrowseNodeTooltip(browseTarget, dirCopy, t('composer.env.browseCwdAria')),
+    [browseTarget, dirCopy, t],
+  )
 
   const nodeOptions = useMemo(
     () =>
@@ -102,6 +129,8 @@ export function ComposerEnvFields({
         open={pickerOpen}
         nodeId={nodeId}
         initialPath={cwd}
+        locale={locale}
+        listDirs={hostPort?.listNodeDirs ?? nodesApi.listDirs}
         onClose={() => setPickerOpen(false)}
         onSelect={(dir) => {
           setPickerOpen(false)

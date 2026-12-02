@@ -25,12 +25,12 @@ import {
   isMissingDirectoryError,
   resolveBrowseNodeTarget,
   splitPathBreadcrumbs,
-} from '../src/modals/directory-picker-model.js'
+} from '@helmx/plugin-client'
 
 ensureHappyDom()
 
+const { DirectoryPickerModal } = await import('@helmx/plugin-client')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { DirectoryPickerModal } = await import('../src/modals/DirectoryPickerModal.js')
 const { ProfileDetailDrawer } = await import('../src/profiles/ProfileDetailDrawer.js')
 const { ComposerEnvFields } = await import('../src/conversation/ComposerEnvFields.js')
 
@@ -325,14 +325,18 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     })
 
     const mounted = await mountDomRoot(
-      e(DirectoryPickerModal, {
-        open: true,
-        inline: true,
-        nodeId: 'local',
-        initialPath: '/root/missing/nested',
-        onClose: () => {},
-        onSelect: () => {},
-      }),
+      e(
+        HostStoreProviders,
+        { value: makeTestStore() },
+        e(DirectoryPickerModal, {
+          open: true,
+          inline: true,
+          nodeId: 'local',
+          initialPath: '/root/missing/nested',
+          onClose: () => {},
+          onSelect: () => {},
+        }),
+      ),
     )
     mounts.push(mounted)
 
@@ -511,14 +515,18 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
       })) as typeof window.matchMedia
 
       const mounted = await mountDomRoot(
-        e(DirectoryPickerModal, {
-          open: true,
-          inline: true,
-          nodeId: 'local',
-          initialPath: '/root',
-          onClose: () => {},
-          onSelect: () => {},
-        }),
+        e(
+          HostStoreProviders,
+          { value: makeTestStore() },
+          e(DirectoryPickerModal, {
+            open: true,
+            inline: true,
+            nodeId: 'local',
+            initialPath: '/root',
+            onClose: () => {},
+            onSelect: () => {},
+          }),
+        ),
       )
       mounts.push(mounted)
 

@@ -67,6 +67,11 @@ export type SchemaFieldSpec =
       unsetLabel?: string
     }
   | {
+      kind: 'directory'
+      /** Target compute node to browse (defaults to `'local'` when omitted). */
+      nodeId?: string
+    }
+  | {
       kind: 'text'
       secret?: boolean
       mono?: boolean

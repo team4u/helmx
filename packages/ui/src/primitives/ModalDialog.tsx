@@ -34,6 +34,7 @@ import { useUiTranslator } from '../ui-locale-context.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
+import { FieldContext } from './field-context.js'
 import { ModalShell } from './ModalShell.js'
 import { OverlayLayerContext } from './overlay-stack.js'
 import {
@@ -597,9 +598,13 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
  * and optional footer.
  */
 export function ModalDialog(props: ModalDialogProps): ReactNode {
-  return props.dockable === true ? (
-    <DockableModalDialog {...props} />
-  ) : (
-    <StandardModalDialog {...props} />
+  return (
+    <FieldContext.Provider value={null}>
+      {props.dockable === true ? (
+        <DockableModalDialog {...props} />
+      ) : (
+        <StandardModalDialog {...props} />
+      )}
+    </FieldContext.Provider>
   )
 }

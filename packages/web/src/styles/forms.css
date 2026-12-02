@@ -97,7 +97,7 @@
   transform: rotate(180deg);
 }
 
-/* 工作目录输入框 + 浏览按钮组合行（与 md 32px Input/Button 严格等高） */
+/* 共享 DirectoryInput 工作目录输入框 + 浏览按钮组合行（与 md 32px / sm 28px Input/Button 严格等高） */
 .cwd-picker-row {
   display: flex;
   align-items: center;

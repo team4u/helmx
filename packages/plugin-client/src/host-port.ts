@@ -35,6 +35,7 @@ import type {
   HostNodesSlice,
   HostProfilesSlice,
   LocaleTranslator,
+  NodeDirectoryListing,
   PluginSlotContributionSpec,
   UsePluginsResult,
   WhenBusy,
@@ -209,6 +210,16 @@ export interface PluginClientNodesPort {
   getNodes?(): HostNodesSlice | undefined
   /** Subscribe to node list revisions (listener fired after getNodes() would return a new reference). */
   subscribeNodes?(listener: () => void): () => void
+  /**
+   * Optional cross-node directory listing (`GET /api/nodes/:id/dirs`).
+   * Kept on the browser human-authenticated host port (never exposed as a
+   * server-side `core:*` action so `Profile.restrictToCwd` guardrails stay intact).
+   * Absent method = host does not support directory browsing; UI disables browse honestly.
+   */
+  listNodeDirs?(
+    nodeId: string,
+    opts?: { path?: string; signal?: AbortSignal },
+  ): Promise<NodeDirectoryListing>
 }
 
 /** Profile catalog (optional capability; all members reference-stable across renders). */
