@@ -25,9 +25,9 @@ const reports = await pipeline(
 return { reports: reports.filter(report => report !== null) }
 ```
 
-`meta` must be a pure object literal. Variables, function calls, spreads, and template interpolation are rejected. Required fields are `name` and `description`; optional fields are `whenToUse`, `phases` (`title`, `detail`, and display-only `model`), and `inputSchema` (a `type: "object"` JSON Schema <= 64 KiB enforced at workflow entry and nested `workflow()`).
+`meta` must be a pure object literal. Variables, function calls, spreads, and template interpolation are rejected. Required fields are `name` and `description`; optional fields are `whenToUse`, `phases` (`title`, `detail`, and display-only `model`), and `inputSchema` (a `type: "object"` JSON Schema <= 64 KiB enforced at save time, workflow entry, and nested `workflow()`, including validation of declared `default` values).
 
-The runtime input is available as `args`. It may be an object, array, scalar, or `undefined` (omitted `args` coerces to `{}` when `meta.inputSchema` accepts `{}`). Tool-side JSON strings representing objects or arrays are normalized before entering the VM.
+The runtime input is available as `args`. It may be an object, array, scalar, or `undefined`. When `meta.inputSchema` is declared, omitted `args` coerces to `{}`, missing properties with `default` are filled recursively (only into provided objects or object properties that themselves declare `default`, never fabricating omitted optional sub-objects; skipped on `inPlaceResume` replay so journaled `args` stay deterministic), and the result is validated before entering the VM. Tool-side JSON strings representing objects or arrays are normalized before entering the VM. When authoring `meta.inputSchema`, Workflow Library also renders rich controls for `enum` (select), `type: "array"` with string `items.enum` (multi-select) or `items: { type: "string" }` (multiline list), `number`/`integer` bounds, and `type: "string"` with `format: "model" | "node" | "profile"`.
 
 ## Injected APIs
 

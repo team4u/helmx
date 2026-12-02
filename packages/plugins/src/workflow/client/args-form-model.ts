@@ -4,14 +4,35 @@
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import {
+  cleanStringListValues,
+  type SchemaFieldDraftValue,
+  type SchemaFieldSpec,
+} from '@helmx/plugin-client'
+import {
   formFieldJsonError,
+  formFieldMaxItemsError,
+  formFieldMinItemsError,
   formFieldNumberError,
+  formFieldRangeError,
   formFieldRequiredError,
   formValidationSummary,
 } from './copy.js'
 import { asPlainRecord } from './parsers.js'
 
-export type ArgsFormFieldKind = 'string' | 'number' | 'integer' | 'boolean' | 'enum' | 'json'
+export type ArgsFormFieldKind =
+  | 'string'
+  | 'number'
+  | 'integer'
+  | 'boolean'
+  | 'enum'
+  | 'multi-enum'
+  | 'string-list'
+  | 'model'
+  | 'node'
+  | 'profile'
+  | 'json'
+
+export type ArgsFormValue = SchemaFieldDraftValue
 
 export interface ArgsFormEnumOption {
   value: string
@@ -24,9 +45,14 @@ export interface ArgsFormFieldSpec {
   label: string
   description?: string
   required: boolean
+  hasDefault: boolean
   defaultValue?: unknown
   kind: ArgsFormFieldKind
   options?: ArgsFormEnumOption[]
+  minimum?: number
+  maximum?: number
+  minItems?: number
+  maxItems?: number
 }
 
 export interface ExtractedSchemaForm {
@@ -55,11 +81,98 @@ function classifyFieldKind(
     }
   }
   const typeVal = propSchema['type']
+  if (typeVal === 'array') {
+    const items = asPlainRecord(propSchema['items'])
+    if (items !== undefined && items['type'] === 'string') {
+      const itemEnum = items['enum']
+      if (Array.isArray(itemEnum) && itemEnum.length > 0 && itemEnum.every((v): v is string => typeof v === 'string')) {
+        return {
+          kind: 'multi-enum',
+          options: itemEnum.map((raw) => ({
+            value: raw,
+            raw,
+            label: raw === '' ? '""' : raw,
+          })),
+        }
+      }
+      if (!Object.hasOwn(items, 'enum')) {
+        return { kind: 'string-list' }
+      }
+    }
+    return { kind: 'json' }
+  }
   if (typeVal === 'boolean') return { kind: 'boolean' }
   if (typeVal === 'integer') return { kind: 'integer' }
   if (typeVal === 'number') return { kind: 'number' }
-  if (typeVal === 'string') return { kind: 'string' }
+  if (typeVal === 'string') {
+    const fmt = propSchema['format']
+    if (fmt === 'model') return { kind: 'model' }
+    if (fmt === 'node') return { kind: 'node' }
+    if (fmt === 'profile') return { kind: 'profile' }
+    return { kind: 'string' }
+  }
   return { kind: 'json' }
+}
+
+/** Whether a select/picker field may honestly offer an "(unset)" / clear choice. */
+export function allowsUnsetChoice(field: Pick<ArgsFormFieldSpec, 'required' | 'hasDefault' | 'defaultValue'>): boolean {
+  return !field.required && (!field.hasDefault || field.defaultValue === '')
+}
+
+/** Map a workflow field spec into the shared `<SchemaFieldControl />` spec. */
+export function toSchemaFieldSpec(field: ArgsFormFieldSpec, unsetLabel?: string): SchemaFieldSpec {
+  const allowUnset = allowsUnsetChoice(field)
+  switch (field.kind) {
+    case 'boolean':
+      return { kind: 'boolean', switchLabel: field.description ?? field.label }
+    case 'enum':
+      return {
+        kind: 'select',
+        options: (field.options ?? []).map((opt) => ({ value: opt.value, label: opt.label })),
+        allowUnset,
+        unsetValue: ENUM_UNSET_VALUE,
+        ...(unsetLabel !== undefined ? { unsetLabel } : {}),
+      }
+    case 'multi-enum':
+      return {
+        kind: 'multi-select',
+        options: (field.options ?? []).map((opt) => ({ value: opt.value, label: opt.label })),
+      }
+    case 'string-list':
+      return { kind: 'string-list', rows: 3 }
+    case 'number':
+      return {
+        kind: 'number',
+        ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
+        ...(field.maximum !== undefined ? { maximum: field.maximum } : {}),
+        integer: false,
+      }
+    case 'integer':
+      return {
+        kind: 'number',
+        ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
+        ...(field.maximum !== undefined ? { maximum: field.maximum } : {}),
+        integer: true,
+      }
+    case 'model':
+      return { kind: 'model', allowReset: allowUnset }
+    case 'node':
+      return {
+        kind: 'node',
+        allowUnset,
+        ...(unsetLabel !== undefined ? { unsetLabel } : {}),
+      }
+    case 'profile':
+      return {
+        kind: 'profile',
+        allowUnset,
+        ...(unsetLabel !== undefined ? { unsetLabel } : {}),
+      }
+    case 'json':
+      return { kind: 'text', mono: true }
+    case 'string':
+      return { kind: 'text', mono: false }
+  }
 }
 
 /** Extract top-level `properties` from a workflow `meta.inputSchema` into form field specs. */
@@ -82,16 +195,31 @@ export function extractSchemaFormFields(inputSchema: Record<string, unknown> | u
     const title = typeof prop['title'] === 'string' && prop['title'].trim() !== '' ? prop['title'].trim() : key
     const description =
       typeof prop['description'] === 'string' && prop['description'].trim() !== '' ? prop['description'].trim() : undefined
-    const hasDefault = Object.hasOwn(prop, 'default')
+    const hasDefault = Object.hasOwn(prop, 'default') && prop['default'] !== undefined
+    const minimum = typeof prop['minimum'] === 'number' && Number.isFinite(prop['minimum']) ? prop['minimum'] : undefined
+    const maximum = typeof prop['maximum'] === 'number' && Number.isFinite(prop['maximum']) ? prop['maximum'] : undefined
+    const minItems =
+      typeof prop['minItems'] === 'number' && Number.isInteger(prop['minItems']) && prop['minItems'] >= 0
+        ? prop['minItems']
+        : undefined
+    const maxItems =
+      typeof prop['maxItems'] === 'number' && Number.isInteger(prop['maxItems']) && prop['maxItems'] >= 0
+        ? prop['maxItems']
+        : undefined
     const { kind, options } = classifyFieldKind(prop)
     fields.push({
       key,
       label: title,
       ...(description !== undefined ? { description } : {}),
       required: requiredSet.has(key),
+      hasDefault,
       ...(hasDefault ? { defaultValue: prop['default'] } : {}),
       kind,
       ...(options !== undefined ? { options } : {}),
+      ...(minimum !== undefined ? { minimum } : {}),
+      ...(maximum !== undefined ? { maximum } : {}),
+      ...(minItems !== undefined ? { minItems } : {}),
+      ...(maxItems !== undefined ? { maxItems } : {}),
     })
   }
 
@@ -99,10 +227,10 @@ export function extractSchemaFormFields(inputSchema: Record<string, unknown> | u
 }
 
 export function buildInitialFormState(fields: ReadonlyArray<ArgsFormFieldSpec>): {
-  values: Record<string, string | boolean>
+  values: Record<string, ArgsFormValue>
   touched: Record<string, boolean>
 } {
-  const values: Record<string, string | boolean> = {}
+  const values: Record<string, ArgsFormValue> = {}
   const touched: Record<string, boolean> = {}
 
   for (const field of fields) {
@@ -118,10 +246,15 @@ export function buildInitialFormState(fields: ReadonlyArray<ArgsFormFieldSpec>):
     }
 
     if (field.kind === 'enum') {
-      if (field.defaultValue !== undefined) {
+      if (field.hasDefault) {
         const matched = field.options?.find((o) => o.raw === field.defaultValue)
         if (matched !== undefined) {
           values[field.key] = matched.value
+          touched[field.key] = true
+          continue
+        }
+        if (typeof field.defaultValue === 'string') {
+          values[field.key] = field.defaultValue
           touched[field.key] = true
           continue
         }
@@ -130,7 +263,17 @@ export function buildInitialFormState(fields: ReadonlyArray<ArgsFormFieldSpec>):
       continue
     }
 
-    if (field.defaultValue !== undefined) {
+    if (field.kind === 'multi-enum' || field.kind === 'string-list') {
+      if (Array.isArray(field.defaultValue)) {
+        values[field.key] = field.defaultValue.filter((entry): entry is string => typeof entry === 'string')
+        touched[field.key] = true
+      } else {
+        values[field.key] = []
+      }
+      continue
+    }
+
+    if (field.hasDefault) {
       values[field.key] =
         field.kind === 'json'
           ? JSON.stringify(field.defaultValue)
@@ -151,7 +294,7 @@ export type CompileFormArgsResult =
 /** Compile form control values into an `args` object matching schema types. */
 export function compileFormValuesToArgs(
   fields: ReadonlyArray<ArgsFormFieldSpec>,
-  values: Readonly<Record<string, string | boolean>>,
+  values: Readonly<Record<string, ArgsFormValue>>,
   touched: Readonly<Record<string, boolean>>,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): CompileFormArgsResult {
@@ -161,9 +304,38 @@ export function compileFormValuesToArgs(
   for (const field of fields) {
     const raw = values[field.key]
     if (field.kind === 'boolean') {
-      if (field.required || field.defaultValue !== undefined || touched[field.key] === true) {
+      if (field.required || field.hasDefault || touched[field.key] === true) {
         args[field.key] = Boolean(raw)
       }
+      continue
+    }
+
+    if (field.kind === 'multi-enum' || field.kind === 'string-list') {
+      const rawList = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []
+      const normalized = field.kind === 'string-list' ? cleanStringListValues(rawList) : [...rawList]
+      if (normalized.length === 0) {
+        if (field.required) {
+          fieldErrors[field.key] = formFieldRequiredError(field.label, locale)
+          continue
+        }
+        if (field.minItems !== undefined && field.minItems > 0 && (field.hasDefault || touched[field.key] === true)) {
+          fieldErrors[field.key] = formFieldMinItemsError(field.label, field.minItems, locale)
+          continue
+        }
+        if (field.hasDefault || touched[field.key] === true) {
+          args[field.key] = []
+        }
+        continue
+      }
+      if (field.minItems !== undefined && normalized.length < field.minItems) {
+        fieldErrors[field.key] = formFieldMinItemsError(field.label, field.minItems, locale)
+        continue
+      }
+      if (field.maxItems !== undefined && normalized.length > field.maxItems) {
+        fieldErrors[field.key] = formFieldMaxItemsError(field.label, field.maxItems, locale)
+        continue
+      }
+      args[field.key] = normalized
       continue
     }
 
@@ -174,14 +346,14 @@ export function compileFormValuesToArgs(
         continue
       }
       const opt = field.options?.find((o) => o.value === strVal)
-      if (opt !== undefined) args[field.key] = opt.raw
-      else if (field.required) fieldErrors[field.key] = formFieldRequiredError(field.label, locale)
+      args[field.key] = opt !== undefined ? opt.raw : strVal
       continue
     }
 
-    if (field.kind === 'string') {
+    if (field.kind === 'string' || field.kind === 'model' || field.kind === 'node' || field.kind === 'profile') {
       if (strVal === '') {
         if (field.required) fieldErrors[field.key] = formFieldRequiredError(field.label, locale)
+        else if (field.hasDefault && field.defaultValue === '') args[field.key] = ''
         continue
       }
       args[field.key] = strVal
@@ -198,6 +370,13 @@ export function compileFormValuesToArgs(
       const num = Number(trimmed)
       if (!Number.isFinite(num) || (field.kind === 'integer' && !Number.isInteger(num))) {
         fieldErrors[field.key] = formFieldNumberError(field.label, field.kind === 'integer', locale)
+        continue
+      }
+      if (
+        (field.minimum !== undefined && num < field.minimum) ||
+        (field.maximum !== undefined && num > field.maximum)
+      ) {
+        fieldErrors[field.key] = formFieldRangeError(field.label, field.minimum, field.maximum, locale)
         continue
       }
       args[field.key] = num
@@ -230,7 +409,7 @@ export function compileFormValuesToArgs(
 /** Serialize current form values into JSON string when switching Form -> JSON mode. */
 export function serializeFormValuesToJson(
   fields: ReadonlyArray<ArgsFormFieldSpec>,
-  values: Readonly<Record<string, string | boolean>>,
+  values: Readonly<Record<string, ArgsFormValue>>,
   touched: Readonly<Record<string, boolean>>,
 ): string {
   const compiled = compileFormValuesToArgs(fields, values, touched)
@@ -238,11 +417,21 @@ export function serializeFormValuesToJson(
   return Object.keys(compiled.args).length === 0 ? '' : JSON.stringify(compiled.args, null, 2)
 }
 
-/** Hydrate form values best-effort from a JSON draft string when switching JSON -> Form mode. */
+export type HydrateFormErrorReason =
+  | 'invalid_json'
+  | 'not_object'
+  | 'unknown_keys'
+  | 'incompatible_value'
+
+export type HydrateFormArgsResult =
+  | { ok: true; values: Record<string, ArgsFormValue>; touched: Record<string, boolean> }
+  | { ok: false; reason: HydrateFormErrorReason; detail?: string }
+
+/** Hydrate form values losslessly from a JSON draft string when switching JSON -> Form mode. */
 export function hydrateFormValuesFromJson(
   fields: ReadonlyArray<ArgsFormFieldSpec>,
   jsonText: string,
-): { ok: true; values: Record<string, string | boolean>; touched: Record<string, boolean> } | { ok: false } {
+): HydrateFormArgsResult {
   const trimmed = jsonText.trim()
   if (trimmed === '') {
     return { ok: true, ...buildInitialFormState(fields) }
@@ -251,20 +440,27 @@ export function hydrateFormValuesFromJson(
   try {
     parsed = JSON.parse(trimmed)
   } catch {
-    return { ok: false }
+    return { ok: false, reason: 'invalid_json' }
   }
   const rec = asPlainRecord(parsed)
-  if (rec === undefined) return { ok: false }
+  if (rec === undefined) return { ok: false, reason: 'not_object' }
+
+  const fieldByKey = new Map(fields.map((f) => [f.key, f]))
+  const unknownKeys = Object.keys(rec).filter((k) => !fieldByKey.has(k))
+  if (unknownKeys.length > 0) {
+    return { ok: false, reason: 'unknown_keys', detail: unknownKeys.join(', ') }
+  }
 
   const { values, touched } = buildInitialFormState(fields)
   for (const field of fields) {
     if (!Object.hasOwn(rec, field.key)) continue
     const val = rec[field.key]
     if (field.kind === 'boolean') {
-      if (typeof val === 'boolean') {
-        values[field.key] = val
-        touched[field.key] = true
+      if (typeof val !== 'boolean') {
+        return { ok: false, reason: 'incompatible_value', detail: field.label }
       }
+      values[field.key] = val
+      touched[field.key] = true
       continue
     }
     if (field.kind === 'enum') {
@@ -272,21 +468,46 @@ export function hydrateFormValuesFromJson(
       if (matched !== undefined) {
         values[field.key] = matched.value
         touched[field.key] = true
+        continue
       }
-      continue
-    }
-    if (field.kind === 'string') {
-      if (typeof val === 'string') {
+      if (
+        typeof val === 'string' &&
+        val !== '' &&
+        val !== ENUM_UNSET_VALUE &&
+        !(field.options?.some((o) => o.value === val) ?? false)
+      ) {
         values[field.key] = val
         touched[field.key] = true
+        continue
       }
+      return { ok: false, reason: 'incompatible_value', detail: field.label }
+    }
+    if (field.kind === 'multi-enum' || field.kind === 'string-list') {
+      if (!Array.isArray(val) || !val.every((entry): entry is string => typeof entry === 'string')) {
+        return { ok: false, reason: 'incompatible_value', detail: field.label }
+      }
+      values[field.key] = [...val]
+      touched[field.key] = true
+      continue
+    }
+    if (field.kind === 'string' || field.kind === 'model' || field.kind === 'node' || field.kind === 'profile') {
+      if (typeof val !== 'string') {
+        return { ok: false, reason: 'incompatible_value', detail: field.label }
+      }
+      values[field.key] = val
+      touched[field.key] = true
       continue
     }
     if (field.kind === 'number' || field.kind === 'integer') {
-      if (typeof val === 'number') {
-        values[field.key] = String(val)
-        touched[field.key] = true
+      if (
+        typeof val !== 'number' ||
+        !Number.isFinite(val) ||
+        (field.kind === 'integer' && !Number.isInteger(val))
+      ) {
+        return { ok: false, reason: 'incompatible_value', detail: field.label }
       }
+      values[field.key] = String(val)
+      touched[field.key] = true
       continue
     }
     values[field.key] = JSON.stringify(val)

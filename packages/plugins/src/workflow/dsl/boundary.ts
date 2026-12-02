@@ -34,6 +34,7 @@ export {
   validateWorkflowInputArgs,
   WorkflowRuntimeError,
   type SchemaCompilation,
+  type ValidateWorkflowInputArgsOptions,
 } from './boundary-safe.js'
 
 export const MAX_SCRIPT_LENGTH = 524_288

@@ -30,6 +30,7 @@ import {
   type WorkflowRunsSignalDocState,
 } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
+import { extractMeta, runWorkflow, type WorkflowHost } from '../src/workflow/dsl/index.js'
 import { MemoryDocStore, MemoryKvStore, deferred, makeConversationSummary } from './helpers/plugin-test-env.js'
 
 const timeout = { timeout: 60_000 } as const
@@ -561,6 +562,168 @@ test('meta.inputSchema：workflows.run 入口校验、省略 args 默认按 {} �
       wait: true,
     })) as { run: WorkflowRunSummary }
     assert.deepEqual(nestedRun.run.result, { childEmpty: 0, nestedRejected: true, childOk: 'web:0' })
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('meta.inputSchema default：入口与嵌套统一补齐、可选子对象不凭空实例化、深拷贝隔离、编译期拦非法 default 及 inPlaceResume 不覆写', timeout, async () => {
+  const host = await makeStartedHost()
+  try {
+    // 1. 编译/保存期拦截非法 default（含嵌套非法 default），但合法 $defs/$ref + default 通过
+    await assert.rejects(
+      () =>
+        host.invokeAction('builtin:workflow', 'save', {
+          script:
+            'export const meta = {\n' +
+            '  name: "bad-default-wf",\n' +
+            '  description: "bad default",\n' +
+            '  inputSchema: { type: "object", properties: { count: { type: "integer", minimum: 1, default: 0 } } },\n' +
+            '}\nreturn 1\n',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.status === 400,
+    )
+    await assert.rejects(
+      () =>
+        host.invokeAction('builtin:workflow', 'save', {
+          script:
+            'export const meta = {\n' +
+            '  name: "bad-nested-default-wf",\n' +
+            '  description: "bad nested default",\n' +
+            '  inputSchema: {\n' +
+            '    type: "object",\n' +
+            '    properties: {\n' +
+            '      cfg: { type: "object", default: {}, properties: { retries: { type: "integer", default: "oops" } } },\n' +
+            '    },\n' +
+            '  },\n' +
+            '}\nreturn 1\n',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.status === 400,
+    )
+
+    const validDefsMeta = extractMeta(
+      'export const meta = {\n' +
+        '  name: "defs-default-wf",\n' +
+        '  description: "defs default",\n' +
+        '  inputSchema: {\n' +
+        '    type: "object",\n' +
+        '    $defs: { Mode: { type: "string", enum: ["fast", "deep"] } },\n' +
+        '    properties: { mode: { $ref: "#/$defs/Mode", default: "fast" } },\n' +
+        '  },\n' +
+        '}\nreturn args.mode\n',
+    )
+    assert.equal(validDefsMeta.meta.name, 'defs-default-wf')
+
+    // 2. 顶层 default（含 required + default 省略补齐）、深拷贝隔离、嵌套对象递归规则
+    const defaultsScript =
+      'export const meta = {\n' +
+      '  name: "defaults-wf",\n' +
+      '  description: "defaults test",\n' +
+      '  inputSchema: {\n' +
+      '    type: "object",\n' +
+      '    required: ["mode"],\n' +
+      '    properties: {\n' +
+      '      mode: { type: "string", enum: ["fast", "deep"], default: "fast" },\n' +
+      '      tags: { type: "array", items: { type: "string" }, default: ["alpha"] },\n' +
+      '      webhook: {\n' +
+      '        type: "object",\n' +
+      '        required: ["url"],\n' +
+      '        properties: {\n' +
+      '          url: { type: "string" },\n' +
+      '          timeoutMs: { type: "integer", default: 5000 },\n' +
+      '        },\n' +
+      '      },\n' +
+      '      preset: {\n' +
+      '        type: "object",\n' +
+      '        default: {},\n' +
+      '        properties: {\n' +
+      '          retries: { type: "integer", default: 3 },\n' +
+      '        },\n' +
+      '      },\n' +
+      '    },\n' +
+      '    additionalProperties: false,\n' +
+      '  },\n' +
+      '}\n' +
+      'args.tags.push("mutated")\n' +
+      'return { mode: args.mode, tags: args.tags, hasWebhook: args.webhook !== undefined, webhook: args.webhook ?? null, preset: args.preset }\n'
+
+    await host.invokeAction('builtin:workflow', 'save', { script: defaultsScript })
+
+    // 2a. 省略全部 args：required+default 自动补齐，可选 webhook 不凭空实例化，preset(default:{}) 递归补 retries:3
+    const firstRun = (await host.invokeAction('builtin:workflow', 'run', {
+      name: 'defaults-wf',
+      wait: true,
+    })) as { run: WorkflowRunSummary }
+    assert.deepEqual(firstRun.run.result, {
+      mode: 'fast',
+      tags: ['alpha', 'mutated'],
+      hasWebhook: false,
+      webhook: null,
+      preset: { retries: 3 },
+    })
+
+    // 2b. 第二次运行验证 default 数组未被上一次 push 污染，且传入 webhook 时补齐其内部 timeoutMs
+    const secondRun = (await host.invokeAction('builtin:workflow', 'run', {
+      name: 'defaults-wf',
+      args: { webhook: { url: 'https://example.com/hook' } },
+      wait: true,
+    })) as { run: WorkflowRunSummary }
+    assert.deepEqual(secondRun.run.result, {
+      mode: 'fast',
+      tags: ['alpha', 'mutated'],
+      hasWebhook: true,
+      webhook: { url: 'https://example.com/hook', timeoutMs: 5000 },
+      preset: { retries: 3 },
+    })
+
+    // 2c. runs/<runId>.detail.json 落盘记录已补齐后的确定性 args（不含未实例化可选 webhook 前的幽灵键）
+    const detailPath = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${secondRun.run.id}.detail.json`)
+    const detail = JSON.parse(readFileSync(detailPath, 'utf8')) as { args?: unknown }
+    assert.deepEqual(detail.args, {
+      mode: 'fast',
+      tags: ['alpha'],
+      webhook: { url: 'https://example.com/hook', timeoutMs: 5000 },
+      preset: { retries: 3 },
+    })
+
+    // 3. 嵌套 workflow() 同样自动补齐默认值
+    const callerScript =
+      `${META('defaults-caller')}` +
+      'return await workflow("defaults-wf")\n'
+    const nested = (await host.invokeAction('builtin:workflow', 'run', {
+      script: callerScript,
+      wait: true,
+    })) as { run: WorkflowRunSummary }
+    assert.deepEqual(nested.run.result, {
+      mode: 'fast',
+      tags: ['alpha', 'mutated'],
+      hasWebhook: false,
+      webhook: null,
+      preset: { retries: 3 },
+    })
+
+    // 4. inPlaceResume: true 时保留原已入账 args，不二次填充新 default
+    const resumeScript =
+      'export const meta = {\n' +
+      '  name: "resume-keep-args",\n' +
+      '  description: "resume",\n' +
+      '  inputSchema: { type: "object", properties: { mode: { type: "string", default: "v2" } } },\n' +
+      '}\nreturn args.mode ?? "missing"\n'
+    const noopHost: WorkflowHost = {
+      async spawnAgent() { throw new Error('unused') },
+      abortAgent() {},
+      async runGate() { return { ok: true, output: '' } },
+      async invokeAction() { throw new Error('unused') },
+    }
+    const freshOut = await runWorkflow({ script: resumeScript, host: noopHost, args: {} })
+    assert.equal(freshOut.value, 'v2')
+    const resumedOut = await runWorkflow({
+      script: resumeScript,
+      host: noopHost,
+      args: {},
+      journal: { entries: [], inPlaceResume: true },
+    })
+    assert.equal(resumedOut.value, 'missing', 'inPlaceResume 恢复时不得用 default 改写已入账 args')
   } finally {
     await host.dispose()
   }

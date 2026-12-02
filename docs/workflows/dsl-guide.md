@@ -46,12 +46,12 @@ return { summary, aOk: a?.ok ?? false, bOk: b?.ok ?? false }
    - `description`（必填，非空字符串）：用途说明。
    - `whenToUse`（可选，字符串）：面向模型与操作者的选用指引。
    - `phases`（可选，`Array<{ title: string; detail?: string; model?: string }>`）：声明预期阶段列表，驱动时间线进度面板渲染。
-   - `inputSchema`（可选，纯字面量 JSON Schema 对象）：须声明 `type: 'object'` 且序列化体积不超过 `64 KiB`（保存与运行前预编译校验）。声明后，`workflows.run` 入口及嵌套 `workflow()` 会对传入的 `args` 做严格校验（若调用方省略 `args` 且 `{}` 满足 Schema，则自动传入 `{}`）；工作流库抽屉也会据此渲染结构化参数表单。
+   - `inputSchema`（可选，纯字面量 JSON Schema 对象）：须声明 `type: 'object'` 且序列化体积不超过 `64 KiB`（保存与运行前预编译校验，同时校验各属性 `default` 自身合法性）。声明后，`workflows.run` 入口及嵌套 `workflow()` 会对传入的 `args` 执行统一默认值补全与严格校验：若省略 `args` 则按 `{}` 处理；对象中缺失或为 `undefined` 的属性按声明的 `default` 深拷贝补全（仅对调用方已传入或自身声明 `default` 的嵌套对象递归，绝不凭空实例化可选子对象；进程重启 `inPlaceResume` 保留已入账 `args` 不二次覆盖）。工作流库抽屉会据此渲染结构化表单：`boolean`（开关）、`enum`（单选下拉）、`array(items: string + enum)`（多选下拉）、`array(items: string)`（多行列表）、`number`/`integer`（带 `minimum`/`maximum`）、以及 `string` + `format: 'model' | 'node' | 'profile'`（宿主模型 / 节点 / Profile 选择器）。
 
 ### 参数 `args` 传入与边界检查
 
 - `args` 可在运行发起时传任意可 JSON 序列化的值（如 CLI `--args '{"task":"..."}'`、`--args-file path/to/args.json`、`--args-file -` 从管道 stdin 读取，或嵌套 `workflow(ref, args)` 传参）。
-- 启动前由 `normalizeWorkflowArgs` 处理（若声明 `meta.inputSchema` 则同步完成预检与 `{}` 默认化）；进入沙盒后通过 `sandbox.args` 以纯对象形式注入。
+- 启动前由 `normalizeWorkflowArgs` 处理（若声明 `meta.inputSchema` 则同步完成 `default` 补全与校验）；进入沙盒后通过 `sandbox.args` 以纯对象形式注入。
 - 严格禁止传入不可 JSON 序列化值（如函数、`Symbol`、`BigInt`、`NaN`、`Infinity`、循环引用或带自定义原型的对象）；仅根级 `args` 在未声明 `meta.inputSchema` 时允许为 `undefined`。
 
 ---

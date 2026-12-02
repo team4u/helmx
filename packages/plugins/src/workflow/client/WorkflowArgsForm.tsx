@@ -1,21 +1,26 @@
 /**
  * Schema-driven / JSON workflow argument input component for builtin:workflow UI.
- * Zero `<select>` / `<textarea>` elements; exports only components & TS types (Fast Refresh compliant).
+ * Reuses shared `<SchemaFieldControl />` from `@helmx/plugin-client` (zero native
+ * `<select>` elements; exports only components & TS types for Fast Refresh compliance).
  */
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import {
   Callout,
   Field,
   Input,
   SegmentedControl,
-  Select,
-  Switch,
   resolveLocalizedText,
 } from '@helmx/ui'
-import { usePluginLocale } from '@helmx/plugin-client'
 import {
-  ENUM_UNSET_VALUE,
+  SchemaFieldControl,
+  resolveSchemaFieldCopy,
+  usePluginLocale,
+} from '@helmx/plugin-client'
+import {
+  allowsUnsetChoice,
+  toSchemaFieldSpec,
   type ArgsFormFieldSpec,
+  type ArgsFormValue,
 } from './args-form-model.js'
 import { COPY } from './copy.js'
 
@@ -27,11 +32,29 @@ export interface WorkflowArgsFormProps {
   onModeChange: (next: ArgsInputMode) => void
   jsonDraft: string
   onJsonDraftChange: (next: string) => void
-  formValues: Readonly<Record<string, string | boolean>>
-  onFieldChange: (key: string, value: string | boolean) => void
+  formValues: Readonly<Record<string, ArgsFormValue>>
+  onFieldChange: (key: string, value: ArgsFormValue) => void
   fieldErrors: Readonly<Record<string, string>>
   error?: string
   inline?: boolean
+  onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
+}
+
+function fieldPlaceholder(field: ArgsFormFieldSpec, unsetLabel: string): string | undefined {
+  if (field.kind === 'boolean' || field.kind === 'multi-enum' || field.kind === 'model') {
+    return undefined
+  }
+  if (field.kind === 'enum' || field.kind === 'node' || field.kind === 'profile') {
+    return allowsUnsetChoice(field) ? unsetLabel : undefined
+  }
+  if (field.hasDefault) {
+    if (field.kind === 'json') return JSON.stringify(field.defaultValue)
+    if (field.kind === 'string-list' && Array.isArray(field.defaultValue)) {
+      return field.defaultValue.join('\n')
+    }
+    return String(field.defaultValue)
+  }
+  return field.kind === 'json' ? 'JSON' : undefined
 }
 
 export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
@@ -46,9 +69,12 @@ export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
     fieldErrors,
     error,
     inline,
+    onNotice,
   } = props
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+  const fieldCopy = useMemo(() => resolveSchemaFieldCopy(locale), [locale])
+  const unsetLabel = t(COPY.libArgsEnumUnset)
 
   const hasFields = fields.length > 0
   const effectiveMode: ArgsInputMode = hasFields ? mode : 'json'
@@ -75,87 +101,28 @@ export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
         <div className="wf-args-form-fields">
           {fields.map((field) => {
             const fieldError = fieldErrors[field.key]
-            if (field.kind === 'boolean') {
-              return (
-                <Field
-                  key={field.key}
-                  label={field.label}
-                  required={field.required}
-                  error={fieldError}
-                  htmlFor={false}
-                >
-                  <Switch
-                    checked={Boolean(formValues[field.key])}
-                    label={field.description ?? field.label}
-                    onChange={(checked) => onFieldChange(field.key, checked)}
-                  />
-                </Field>
-              )
-            }
-
-            if (field.kind === 'enum') {
-              const selectOptions = [
-                ...(!field.required
-                  ? [{ value: ENUM_UNSET_VALUE, label: t(COPY.libArgsEnumUnset) }]
-                  : []),
-                ...(field.options ?? []).map((opt) => ({
-                  value: opt.value,
-                  label: opt.label,
-                })),
-              ]
-              const rawVal = String(formValues[field.key] ?? '')
-              return (
-                <Field
-                  key={field.key}
-                  label={field.label}
-                  hint={field.description}
-                  required={field.required}
-                  error={fieldError}
-                >
-                  <Select
-                    size="sm"
-                    inline={inline}
-                    value={rawVal}
-                    options={selectOptions}
-                    placeholder={t(COPY.libArgsEnumUnset)}
-                    onChange={(e) => onFieldChange(field.key, e.target.value)}
-                  />
-                </Field>
-              )
-            }
-
-            const strValue = String(formValues[field.key] ?? '')
-            const placeholder =
-              field.defaultValue !== undefined
-                ? field.kind === 'json'
-                  ? JSON.stringify(field.defaultValue)
-                  : String(field.defaultValue)
-                : field.kind === 'json'
-                  ? 'JSON'
-                  : undefined
-
+            const isBoolean = field.kind === 'boolean'
             return (
               <Field
                 key={field.key}
                 label={field.label}
-                hint={field.description}
+                hint={isBoolean ? undefined : field.description}
                 required={field.required}
                 error={fieldError}
+                htmlFor={isBoolean ? false : undefined}
               >
-                <Input
-                  type="text"
-                  mono={field.kind === 'json' || field.kind === 'number' || field.kind === 'integer'}
-                  inputMode={
-                    field.kind === 'integer'
-                      ? 'numeric'
-                      : field.kind === 'number'
-                        ? 'decimal'
-                        : undefined
-                  }
+                <SchemaFieldControl
+                  spec={toSchemaFieldSpec(field, unsetLabel)}
+                  value={formValues[field.key]}
+                  onChange={(next) => onFieldChange(field.key, next)}
+                  ariaLabel={field.label}
+                  placeholder={fieldPlaceholder(field, unsetLabel)}
+                  size="md"
                   invalid={fieldError !== undefined}
-                  placeholder={placeholder}
-                  value={strValue}
-                  onChange={(e) => onFieldChange(field.key, e.target.value)}
+                  inline={inline}
+                  locale={locale}
+                  copy={fieldCopy}
+                  onNotice={onNotice}
                 />
               </Field>
             )

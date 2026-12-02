@@ -5,7 +5,7 @@
  * app re-exports instead of keeping a private copy.
  */
 import { useEffect, useRef } from 'react'
-import { formatModelShortName, parseModelTierRef, type HostModelsSlice } from '@helmx/protocol/browser'
+import { formatModelShortName, parseModelTierRef, type HelmxLocale, type HostModelsSlice } from '@helmx/protocol/browser'
 
 export { formatModelShortName }
 
@@ -288,6 +288,41 @@ export const DEFAULT_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Objec
   catalogRefreshed: 'Model catalog refreshed',
   catalogRefreshFailed: 'Failed to refresh model catalog',
 })
+
+/** Simplified Chinese SDK defaults for ModelPickerControl (zero context reads). */
+export const ZH_CN_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Object.freeze({
+  buttonAria: '模型与思考档位：{model}{level}',
+  levelSuffix: ' · {level}',
+  defaultLabel: '默认模型',
+  defaultModeLabel: '会话',
+  nextTurnModeLabel: '临时',
+  nextTurnModeHint: '仅对下一条消息生效（回合结束后恢复基线）',
+  tempOverrideBadge: '临时',
+  clearNextTurnLabel: '清除单轮换模',
+  modeBarAria: '模型选择模式',
+  searchAria: '搜索模型',
+  searchPlaceholder: '搜索模型…',
+  refreshCatalog: '刷新动态模型目录',
+  tiersHeader: '模型档位',
+  tierRowTitle: '使用 {tier}（{model}）',
+  listHeader: '模型列表',
+  navHint: '↑↓ 选择 · Enter 确认',
+  emptyCatalog: '暂无可用模型；请先在「模型与凭据」配置供应商密钥',
+  openModelsCenter: '前往配置模型',
+  noMatches: '没有匹配的模型',
+  thinkingHeader: '思考档位',
+  rowDefaultTitle: '使用 {model}（思考档位跟随默认）',
+  levelChipTitle: '使用 {model} · 思考 {level}',
+  catalogUnavailable: '模型目录不可用',
+  catalogPartialFailure: '部分供应商目录刷新失败',
+  catalogRefreshed: '已刷新模型目录',
+  catalogRefreshFailed: '刷新模型目录失败',
+})
+
+/** Resolve built-in SDK copy for ModelPickerControl by locale (reads no React context). */
+export function resolveModelPickerCopy(locale: HelmxLocale): ModelPickerControlCopy {
+  return locale === 'zh-CN' ? ZH_CN_MODEL_PICKER_COPY : DEFAULT_MODEL_PICKER_COPY
+}
 
 /** Interpolate `{key}` placeholders in a copy string. */
 export function formatModelPickerCopy(text: string, params: Record<string, string | number>): string {

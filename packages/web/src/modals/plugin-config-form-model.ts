@@ -19,6 +19,14 @@ import type {
   PluginConfigFieldValue,
   Profile,
 } from '@helmx/protocol/browser'
+import {
+  buildEnumSelectOptions,
+  buildNodeSelectOptions,
+  buildProfileSelectOptions,
+  cleanStringListValues,
+  formatStringListDraft,
+  type SchemaFieldSpec,
+} from '@helmx/plugin-client'
 import type { SelectOption } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 
@@ -26,16 +34,48 @@ export type ConfigValue = PluginConfigFieldValue
 
 /** Parse multiline textarea text into trimmed non-empty string[] entries. */
 export function parseStringArrayInput(raw: string): string[] {
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
+  return cleanStringListValues(raw)
 }
 
 /** Format string[] entries for multiline textarea display (one item per line). */
 export function formatStringArrayInput(value: ConfigValue | undefined): string {
-  if (Array.isArray(value)) return value.join('\n')
-  return value === undefined ? '' : String(value)
+  return formatStringListDraft(value)
+}
+
+/** Convert a `PluginConfigFieldSchema` entry into the shared `<SchemaFieldControl />` spec. */
+export function pluginConfigFieldToSchemaSpec(schema: PluginConfigFieldSchema): SchemaFieldSpec {
+  if (schema.type === 'boolean') return { kind: 'boolean' }
+  if (schema.type === 'string[]' && schema.enum !== undefined) {
+    return {
+      kind: 'multi-select',
+      options: schema.enum.map((entry) => ({ value: String(entry), label: String(entry) })),
+    }
+  }
+  if (schema.type === 'string[]') {
+    return { kind: 'string-list', rows: 3 }
+  }
+  if (schema.enum !== undefined) {
+    return {
+      kind: 'select',
+      options: schema.enum.map((entry) => ({ value: String(entry), label: String(entry) })),
+    }
+  }
+  if (schema.type === 'number') {
+    return {
+      kind: 'number',
+      minimum: schema.minimum,
+      maximum: schema.maximum,
+      integer: schema.integer,
+    }
+  }
+  if (schema.format === 'model') return { kind: 'model' }
+  if (schema.format === 'node') return { kind: 'node' }
+  if (schema.format === 'profile') return { kind: 'profile' }
+  return {
+    kind: 'text',
+    secret: schema.secret === true,
+    mono: schema.secret === true,
+  }
 }
 
 /** Initial form values: secrets always empty; non-secrets echo the server value or the schema default. */
@@ -136,15 +176,11 @@ export function buildNodeConfigOptions(
   currentNode: string | undefined,
   t: WebMessageTranslator,
 ): SelectOption<string>[] {
-  const list: SelectOption<string>[] = [{ value: '', label: t('plugins.config.unsetOption') }]
-  for (const node of nodes) {
-    list.push({
-      value: node.id,
-      label: node.online ? node.id : t('plugins.config.nodeOffline', { node: node.id }),
-    })
-  }
-  appendMissingReference(list, currentNode, t)
-  return list
+  return buildNodeSelectOptions(nodes, currentNode, {
+    unsetOption: t('plugins.config.unsetOption'),
+    nodeOffline: t('plugins.config.nodeOffline'),
+    referenceNotFound: t('plugins.config.referenceNotFound'),
+  })
 }
 
 /**
@@ -157,15 +193,10 @@ export function buildProfileConfigOptions(
   currentProfile: string | undefined,
   t: WebMessageTranslator,
 ): SelectOption<string>[] {
-  const list: SelectOption<string>[] = [{ value: '', label: t('plugins.config.unsetOption') }]
-  for (const profile of profiles) {
-    list.push({
-      value: profile.id,
-      label: profile.name !== undefined && profile.name !== '' ? `${profile.name} (${profile.id})` : profile.id,
-    })
-  }
-  appendMissingReference(list, currentProfile, t)
-  return list
+  return buildProfileSelectOptions(profiles, currentProfile, {
+    unsetOption: t('plugins.config.unsetOption'),
+    referenceNotFound: t('plugins.config.referenceNotFound'),
+  })
 }
 
 /**
@@ -177,24 +208,12 @@ export function buildEnumConfigOptions(
   currentValues: readonly (string | number)[] = [],
   t: WebMessageTranslator,
 ): SelectOption<string>[] {
-  const list: SelectOption<string>[] = enumValues.map((entry) => {
-    const value = String(entry)
-    return { value, label: value }
-  })
-  for (const current of currentValues) {
-    appendMissingReference(list, String(current), t)
-  }
-  return list
-}
-
-/** Keep a configured-but-unlisted reference visible: honest fallback, never silently rewritten. */
-function appendMissingReference(
-  list: SelectOption<string>[],
-  current: string | undefined,
-  tt: WebMessageTranslator,
-): void {
-  const trimmed = current?.trim() ?? ''
-  if (trimmed !== '' && !list.some((o) => o.value === trimmed)) {
-    list.push({ value: trimmed, label: tt('plugins.config.referenceNotFound', { value: trimmed }) })
-  }
+  return buildEnumSelectOptions(
+    enumValues.map((entry) => ({ value: String(entry), label: String(entry) })),
+    currentValues.map((entry) => String(entry)),
+    {
+      unsetOption: t('plugins.config.unsetOption'),
+      referenceNotFound: t('plugins.config.referenceNotFound'),
+    },
+  )
 }

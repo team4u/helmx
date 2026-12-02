@@ -36,6 +36,7 @@ export {
   WORKFLOW_TIMELINE_CAP,
   WorkflowRuntimeError,
   type ApplyGateInput,
+  type ValidateWorkflowInputArgsOptions,
 } from './boundary.js'
 export {
   actionJournalKey,

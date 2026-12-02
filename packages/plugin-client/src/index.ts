@@ -136,6 +136,7 @@ export {
   initialModelActiveIndex,
   resolveDefaultChainThinkingLevel,
   resolveEffectiveThinkingLevel,
+  resolveModelPickerCopy,
   stepActiveIndex,
   usePanelShortcut,
 } from './ui/model-picker-model.js'
@@ -145,6 +146,28 @@ export type {
   HelmxShortcutEventDetail,
   ModelPickerControlCopy,
 } from './ui/model-picker-model.js'
+export { SchemaFieldControl } from './ui/SchemaFieldControl.js'
+export type { SchemaFieldControlProps } from './ui/SchemaFieldControl.js'
+export {
+  appendMissingSelectReference,
+  buildEnumSelectOptions,
+  buildNodeSelectOptions,
+  buildProfileSelectOptions,
+  cleanStringListValues,
+  formatStringListDraft,
+  mergeSchemaFieldCopy,
+  resolveSchemaFieldCopy,
+  splitStringListDraft,
+} from './ui/schema-field-model.js'
+export type {
+  BuildCatalogSelectOptionsConfig,
+  BuildEnumSelectOptionsConfig,
+  SchemaFieldControlCopy,
+  SchemaFieldControlCopyOverride,
+  SchemaFieldDraftValue,
+  SchemaFieldSelectOption,
+  SchemaFieldSpec,
+} from './ui/schema-field-model.js'
 export { MarkdownText } from './markdown.js'
 export type { MarkdownTextProps } from './markdown.js'
 export { MarkdownView, CodeBlockView } from './markdown-host.js'

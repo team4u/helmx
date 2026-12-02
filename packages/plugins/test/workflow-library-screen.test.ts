@@ -179,6 +179,86 @@ test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JS
     assert.equal(back.values['env'], 'opt:0')
     assert.equal(back.values['retries'], '4')
   }
+
+  // Rich schema fields: multi-enum, string-list, number bounds, model/node/profile, allowsUnsetChoice
+  const richSchema = {
+    type: 'object',
+    required: ['model'],
+    properties: {
+      scopes: { type: 'array', items: { type: 'string', enum: ['lint', 'test', 'build'] }, minItems: 1, default: ['test'] },
+      paths: { type: 'array', items: { type: 'string' }, default: ['src'] },
+      workers: { type: 'integer', minimum: 1, maximum: 8 },
+      model: { type: 'string', format: 'model' },
+      node: { type: 'string', format: 'node', default: 'local' },
+      profile: { type: 'string', format: 'profile' },
+      env: { type: 'string', enum: ['dev', 'prod'], default: 'dev' },
+    },
+  }
+  const rich = formModel.extractSchemaFormFields(richSchema)
+  assert.deepEqual(
+    rich.fields.map((f) => f.kind),
+    ['multi-enum', 'string-list', 'integer', 'model', 'node', 'profile', 'enum'],
+  )
+  // Defaulted non-empty fields do not allow fake "(unset)" option; optional without default allows unset
+  assert.equal(formModel.allowsUnsetChoice(rich.fields.find((f) => f.key === 'node')!), false)
+  assert.equal(formModel.allowsUnsetChoice(rich.fields.find((f) => f.key === 'env')!), false)
+  assert.equal(formModel.allowsUnsetChoice(rich.fields.find((f) => f.key === 'profile')!), true)
+
+  const richInit = formModel.buildInitialFormState(rich.fields)
+  assert.deepEqual(richInit.values['scopes'], ['test'])
+  assert.deepEqual(richInit.values['paths'], ['src'])
+
+  // Range & minItems validation
+  const outOfRange = formModel.compileFormValuesToArgs(
+    rich.fields,
+    { ...richInit.values, model: 'openai/gpt-5', workers: '99', scopes: [] },
+    { ...richInit.touched, model: true, workers: true, scopes: true },
+    'en',
+  )
+  assert.equal(outOfRange.ok, false)
+  if (!outOfRange.ok) {
+    assert.match(outOfRange.fieldErrors['workers'] ?? '', /between 1 and 8/)
+    assert.match(outOfRange.fieldErrors['scopes'] ?? '', /at least 1/)
+  }
+
+  // Valid compilation trims string-list blank lines & omits blank optional number
+  const richValid = formModel.compileFormValuesToArgs(
+    rich.fields,
+    { ...richInit.values, model: 'openai/gpt-5', paths: [' a ', '', '  b  '], profile: 'ops' },
+    { ...richInit.touched, model: true, paths: true, profile: true },
+    'en',
+  )
+  assert.equal(richValid.ok, true)
+  if (richValid.ok) {
+    assert.deepEqual(richValid.args, {
+      scopes: ['test'],
+      paths: ['a', 'b'],
+      model: 'openai/gpt-5',
+      node: 'local',
+      profile: 'ops',
+      env: 'dev',
+    })
+  }
+
+  // Honest hydrateFormValuesFromJson: rejects unknown keys and incompatible types; keeps unlisted string refs
+  const unknownHydrate = formModel.hydrateFormValuesFromJson(rich.fields, '{"extraField": 1}')
+  assert.equal(unknownHydrate.ok, false)
+  if (!unknownHydrate.ok) assert.equal(unknownHydrate.reason, 'unknown_keys')
+
+  const badTypeHydrate = formModel.hydrateFormValuesFromJson(rich.fields, '{"workers": "not-a-num"}')
+  assert.equal(badTypeHydrate.ok, false)
+  if (!badTypeHydrate.ok) assert.equal(badTypeHydrate.reason, 'incompatible_value')
+
+  const unlistedHydrate = formModel.hydrateFormValuesFromJson(
+    rich.fields,
+    '{"env": "canary", "node": "ghost-node", "scopes": ["test", "legacy"]}',
+  )
+  assert.equal(unlistedHydrate.ok, true)
+  if (unlistedHydrate.ok) {
+    assert.equal(unlistedHydrate.values['env'], 'canary')
+    assert.equal(unlistedHydrate.values['node'], 'ghost-node')
+    assert.deepEqual(unlistedHydrate.values['scopes'], ['test', 'legacy'])
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -699,6 +779,136 @@ test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > run
     assert.ok(runDrawer.querySelector('.wf-phases .wf-phase-head .badge') !== null, 'Drawer 使用共享阶段头展示 1/1 进度')
     assert.ok(runDrawer.querySelector('.wf-result-box .wf-result-actions button') !== null, 'Drawer 结果区渲染 CopyButton')
     assert.match(runDrawer.textContent ?? '', /已部署至生产环境/)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('工作流库表单：渲染 ModelPickerControl / MultiSelect / Textarea / 节点与 Profile Select，并拦截 JSON 未知字段切回 Form', { timeout: 60_000 }, async () => {
+  const richSchema = {
+    type: 'object',
+    properties: {
+      model: { type: 'string', format: 'model', title: '执行模型' },
+      targetNode: { type: 'string', format: 'node', title: '目标节点', default: 'local' },
+      targetProfile: { type: 'string', format: 'profile', title: '目标预设' },
+      scopes: { type: 'array', items: { type: 'string', enum: ['lint', 'test', 'build'] }, title: '检查范围', default: ['test'] },
+      paths: { type: 'array', items: { type: 'string' }, title: '目标路径', default: ['packages/plugins'] },
+      retries: { type: 'integer', minimum: 1, maximum: 5, title: '重试次数', default: 2 },
+    },
+  }
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [],
+    models: {
+      models: [
+        { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] },
+      ],
+    },
+    nodes: [
+      { id: 'local', kind: 'local', online: true },
+      { id: 'gpu-1', kind: 'byom', online: false },
+    ],
+    profiles: [
+      { id: 'ops', name: 'Ops Engineer' },
+    ],
+    locale: 'zh-CN',
+    onAction: (_pluginId, actionId) => {
+      if (actionId === 'list') {
+        return {
+          workflows: [
+            { name: 'rich-wf', description: '富控件测试', updatedAt: 100, size: 512, inputSchema: richSchema },
+          ],
+        }
+      }
+      if (actionId === 'get') {
+        return {
+          workflow: {
+            name: 'rich-wf',
+            description: '富控件测试',
+            updatedAt: 100,
+            size: 512,
+            inputSchema: richSchema,
+            script: 'export const meta = { name: "rich-wf", description: "富控件测试" }\nreturn args',
+          },
+        }
+      }
+      if (actionId === 'run') {
+        return {
+          run: { id: 'wf_rich_1', name: 'rich-wf', savedName: 'rich-wf', status: 'running', createdAt: 1, updatedAt: 1 },
+        }
+      }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps({ wf: 'rich-wf' })
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    await act(async () => {})
+    const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement | null
+    assert.ok(drawer !== null)
+
+    // 1. 验证各类共享控件全部正确挂载
+    const modelBtn = drawer.querySelector('button.helmx-model-picker-trigger[aria-label="执行模型"]') as HTMLButtonElement | null
+    assert.ok(modelBtn !== null, 'format="model" 应渲染共享 ModelPickerControl')
+
+    const scopesTrigger = drawer.querySelector('button[aria-label="检查范围"]') as HTMLButtonElement | null
+    assert.ok(scopesTrigger !== null, 'array(string+enum) 应渲染 MultiSelect 触发器')
+
+    const pathsArea = drawer.querySelector('textarea') as HTMLTextAreaElement | null
+    assert.ok(pathsArea !== null && pathsArea.value === 'packages/plugins', 'array(string) 应渲染 Textarea')
+
+    const retriesInput = drawer.querySelector('input[type="number"]') as HTMLInputElement | null
+    assert.ok(retriesInput !== null && retriesInput.value === '2', 'integer 应渲染 input[type="number"]')
+
+    const nodeTrigger = drawer.querySelector('button[aria-label="目标节点"]') as HTMLButtonElement | null
+    const profileTrigger = drawer.querySelector('button[aria-label="目标预设"]') as HTMLButtonElement | null
+    assert.ok(nodeTrigger !== null && profileTrigger !== null)
+
+    // 带非空 default 的目标节点下拉不应出现虚假的「（不指定）」选项
+    await act(async () => { nodeTrigger.click() })
+    const nodeOptionTexts = [...drawer.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? '')
+    assert.ok(!nodeOptionTexts.some((t) => t.includes('不指定')), '带非空 default 的 Select 不应渲染虚假未设置选项')
+    assert.ok(nodeOptionTexts.some((t) => t.includes('gpu-1') && t.includes('离线')), '节点下拉应如实标注离线节点')
+    const gpuOpt = [...drawer.querySelectorAll('[role="option"]')].find((el) => (el.textContent ?? '').includes('gpu-1')) as HTMLElement
+    await act(async () => { gpuOpt.click() })
+
+    // 选择模型
+    await act(async () => { modelBtn.click() })
+    const popover = document.body.querySelector('.composer-model-popover')
+    assert.ok(popover !== null)
+    const gptOpt = [...popover.querySelectorAll('button.composer-model-row-main')].find((el) => (el.textContent ?? '').includes('gpt-5')) as HTMLElement
+    await act(async () => { gptOpt.click() })
+
+    // 2. 切 JSON 写入未知字段 -> 切回 Form 时拦截并停留在 JSON 模式不丢数据
+    await act(async () => { buttonByText(drawer, 'JSON').click() })
+    const jsonInput = drawer.querySelector('.wf-lib-args-input') as HTMLInputElement | null
+    assert.ok(jsonInput !== null)
+    await act(async () => { setControlledValue(jsonInput, '{"targetNode":"gpu-1","undeclared":42}') })
+    await act(async () => { buttonByText(drawer, '表单').click() })
+    assert.ok(drawer.querySelector('.wf-lib-args-input') !== null, '含未知字段切 Form 必须停留在 JSON 模式不静默丢字段')
+    assert.match(drawer.textContent ?? '', /undeclared/)
+
+    // 移除未知字段并补上 unlisted 引用后再切回 Form -> 成功还原并保留状态，提交验证 args
+    await act(async () => { setControlledValue(jsonInput, '{"model":"openai/gpt-5","targetNode":"gpu-1","targetProfile":"ops","scopes":["test","build"],"paths":["packages/plugins","packages/web"],"retries":3}') })
+    await act(async () => { buttonByText(drawer, '表单').click() })
+    assert.ok(drawer.querySelector('.wf-lib-args-input') === null, '合法 JSON 应成功切回表单模式')
+
+    await act(async () => { submitRunButton(drawer).click() })
+    await act(async () => {})
+    const runCall = h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')
+    assert.deepEqual(runCall?.input, {
+      name: 'rich-wf',
+      args: {
+        model: 'openai/gpt-5',
+        targetNode: 'gpu-1',
+        targetProfile: 'ops',
+        scopes: ['test', 'build'],
+        paths: ['packages/plugins', 'packages/web'],
+        retries: 3,
+      },
+    })
   } finally {
     ui.unmount()
   }

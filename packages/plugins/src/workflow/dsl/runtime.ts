@@ -62,9 +62,12 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
   let normalizedArgs = normalizeWorkflowArgs(options.args)
   assertBoundarySafe(normalizedArgs, 'args', true)
 
+  const inPlaceResume = options.journal?.inPlaceResume === true
   const { meta, body } = validateScript(script)
   if (meta.inputSchema !== undefined) {
-    const checked = validateWorkflowInputArgs(meta.inputSchema, normalizedArgs)
+    const checked = validateWorkflowInputArgs(meta.inputSchema, normalizedArgs, {
+      applyDefaults: !inPlaceResume,
+    })
     if (!checked.ok) throw new WorkflowRuntimeError(checked.message)
     normalizedArgs = checked.args
   }
@@ -95,7 +98,6 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
 
   const journalEntries: readonly WorkflowJournalEntry[] = options.journal?.entries ?? []
   const inheritedEntries = options.journal?.inheritedEntries
-  const inPlaceResume = options.journal?.inPlaceResume === true
   const retryFailedCalls = options.journal?.retryFailedCalls === true
   const appendJournal = options.journal?.append
   const replay = new JournalReplay(journalEntries)

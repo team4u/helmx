@@ -1,15 +1,14 @@
 import React, { useMemo } from 'react'
 import type { HelmxLocale, PluginConfigFieldSchema } from '@helmx/protocol/browser'
-import { Input, MultiSelect, Select, Switch, Textarea } from '@helmx/ui'
-import { ModelPickerControl } from '@helmx/plugin-client'
+import {
+  SchemaFieldControl,
+  type SchemaFieldControlCopy,
+  type SchemaFieldDraftValue,
+} from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
-import { useOptionalNodes, useOptionalProfiles } from '../../lib/store-context.js'
 import { buildModelPickerControlCopy, useModelPickerControlAdapter } from '../../conversation/model-picker-adapter.js'
 import {
-  buildEnumConfigOptions,
-  buildNodeConfigOptions,
-  buildProfileConfigOptions,
-  formatStringArrayInput,
+  pluginConfigFieldToSchemaSpec,
   secretConfigured,
   type ConfigValue,
 } from '../../modals/plugin-config-form-model.js'
@@ -31,7 +30,7 @@ export interface PluginConfigFieldControlProps {
   onChange: (next: ConfigValue) => void
 }
 
-/** 按 schema 类型 / format 分派的单字段受控控件（DOM 与类名与拆分前一致）。 */
+/** 按 schema 类型 / format 分派的单字段受控控件，底层复用共享 `<SchemaFieldControl />`。 */
 export function PluginConfigFieldControl({
   fieldId,
   fieldTitle,
@@ -44,127 +43,66 @@ export function PluginConfigFieldControl({
   disabled,
   onChange,
 }: PluginConfigFieldControlProps): React.JSX.Element {
-  const nodes = useOptionalNodes() ?? []
-  const profiles = useOptionalProfiles() ?? []
   const { onNotice } = useModelPickerControlAdapter()
-  const pickerCopy = useMemo(() => buildModelPickerControlCopy(t), [t])
+  const spec = useMemo(() => pluginConfigFieldToSchemaSpec(schema), [schema])
   const description = resolveConfigFieldDescription(schema, locale)
 
-  if (schema.type === 'boolean') {
-    return (
-      <Switch
-        id={fieldId}
-        checked={value === true}
-        onChange={(checked) => onChange(checked)}
-        label={value === true ? t('plugins.config.switchOn') : t('plugins.config.switchOff')}
-      />
-    )
-  }
-  if (schema.type === 'string[]' && schema.enum !== undefined) {
-    const selected = Array.isArray(value) ? value : []
-    return (
-      <MultiSelect
-        inline={inline}
-        popoverClassName="helmx-select-popover-wide"
-        aria-label={fieldTitle}
-        value={selected}
-        options={buildEnumConfigOptions(schema.enum, selected, t)}
-        onValuesChange={(next) => onChange(next)}
-      />
-    )
-  }
-  if (schema.type === 'string[]') {
-    return (
-      <Textarea
-        rows={3}
-        placeholder={description}
-        value={formatStringArrayInput(value)}
-        onChange={(e) => {
-          const raw = e.target.value
-          onChange(raw === '' ? [] : raw.split(/\r?\n/))
-        }}
-      />
-    )
-  }
-  if (schema.enum !== undefined) {
-    return (
-      <Select
-        inline={inline}
-        popoverClassName="helmx-select-popover-wide"
-        aria-label={fieldTitle}
-        value={String(value ?? '')}
-        options={buildEnumConfigOptions(
-          schema.enum,
-          typeof value === 'string' || typeof value === 'number' ? [value] : [],
-          t,
-        )}
-        onChange={(event) => onChange(schema.type === 'number' ? Number(event.target.value) : event.target.value)}
-      />
-    )
-  }
-  if (schema.type === 'number') {
-    return (
-      <Input
-        type="number"
-        min={schema.minimum}
-        max={schema.maximum}
-        step={schema.integer === true ? 1 : 'any'}
-        value={String(value ?? '')}
-        onChange={(e) => onChange(Number(e.target.value))}
-      />
-    )
-  }
-  if (schema.format === 'model') {
-    return (
-      <ModelPickerControl
-        variant="field"
-        buttonId={fieldId}
-        buttonAriaLabel={fieldTitle}
-        buttonTitle={String(value ?? '') || t('plugins.config.modelUnset')}
-        placeholderLabel={t('plugins.config.modelUnset')}
-        effectiveModel={String(value ?? '') || undefined}
-        activeThinkingLevel=""
-        resetLabel={t('plugins.config.modelUnset')}
-        resetTitle={t('plugins.config.resetDefaultTitle')}
-        enableShortcut={false}
-        showThinkingLevels={false}
-        disabled={disabled}
-        copy={pickerCopy}
-        onNotice={onNotice}
-        onApply={(id) => onChange(id)}
-        onResetDefault={() => onChange('')}
-      />
-    )
-  }
-  if (schema.format === 'node' || schema.format === 'profile') {
-    return (
-      <Select
-        inline={inline}
-        popoverClassName="helmx-select-popover-wide"
-        aria-label={fieldTitle}
-        value={String(value ?? '')}
-        options={
-          schema.format === 'node'
-            ? buildNodeConfigOptions(nodes, String(value ?? ''), t)
-            : buildProfileConfigOptions(profiles, String(value ?? ''), t)
-        }
-        onChange={(event) => onChange(event.target.value)}
-      />
-    )
-  }
-  return (
-    <Input
-      mono={schema.secret === true}
-      type={schema.secret ? 'password' : 'text'}
-      placeholder={
-        schema.secret
-          ? secretConfigured(savedValue)
-            ? t('plugins.config.secretConfiguredPlaceholder')
-            : (description ?? '') || t('plugins.config.secretUnconfiguredPlaceholder')
-          : description
+  const copy = useMemo<SchemaFieldControlCopy>(
+    () => ({
+      switchOn: t('plugins.config.switchOn'),
+      switchOff: t('plugins.config.switchOff'),
+      unsetOption: t('plugins.config.unsetOption'),
+      modelUnset: t('plugins.config.modelUnset'),
+      modelResetTitle: t('plugins.config.resetDefaultTitle'),
+      nodeOffline: t('plugins.config.nodeOffline'),
+      referenceNotFound: t('plugins.config.referenceNotFound'),
+      modelPicker: buildModelPickerControlCopy(t),
+    }),
+    [t],
+  )
+
+  const placeholder =
+    schema.secret === true
+      ? secretConfigured(savedValue)
+        ? t('plugins.config.secretConfiguredPlaceholder')
+        : (description ?? '') || t('plugins.config.secretUnconfiguredPlaceholder')
+      : spec.kind === 'string-list' || spec.kind === 'text'
+        ? description
+        : undefined
+
+  const handleChange = (next: SchemaFieldDraftValue): void => {
+    if (schema.type === 'number') {
+      if (schema.enum !== undefined) {
+        onChange(Number(next))
+        return
       }
-      value={String(value ?? '')}
-      onChange={(e) => onChange(e.target.value)}
+      const raw = typeof next === 'string' ? next : String(next)
+      const trimmed = raw.trim()
+      if (trimmed === '') {
+        onChange('')
+        return
+      }
+      const parsed = Number(trimmed)
+      onChange(Number.isFinite(parsed) ? parsed : raw)
+      return
+    }
+    onChange(next as ConfigValue)
+  }
+
+  return (
+    <SchemaFieldControl
+      spec={spec}
+      value={value}
+      onChange={handleChange}
+      id={fieldId}
+      ariaLabel={fieldTitle}
+      placeholder={placeholder}
+      size="md"
+      disabled={disabled}
+      inline={inline}
+      locale={locale}
+      copy={copy}
+      onNotice={onNotice}
     />
   )
 }

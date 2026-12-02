@@ -60,6 +60,7 @@ import {
   extractSchemaFormFields,
   hydrateFormValuesFromJson,
   serializeFormValuesToJson,
+  type ArgsFormValue,
 } from './args-form-model.js'
 import { WorkflowArgsForm, type ArgsInputMode } from './WorkflowArgsForm.js'
 import { WorkflowRunDrawer } from './WorkflowRunDrawer.js'
@@ -67,6 +68,7 @@ import {
   COPY,
   SPIN_CLASS,
   actionFailedNotice,
+  formHydrateError,
   libDeleteConfirmDesc,
   libDeletedNotice,
   libDetailInvalid,
@@ -203,7 +205,7 @@ function WorkflowLibraryDrawer(props: {
 
   const [argsMode, setArgsMode] = useState<ArgsInputMode>('form')
   const [argsJsonDraft, setArgsJsonDraft] = useState('')
-  const [argsFormValues, setArgsFormValues] = useState<Record<string, string | boolean>>(() =>
+  const [argsFormValues, setArgsFormValues] = useState<Record<string, ArgsFormValue>>(() =>
     buildInitialFormState(extractSchemaFormFields(item.inputSchema).fields).values,
   )
   const [argsTouched, setArgsTouched] = useState<Record<string, boolean>>(() =>
@@ -352,17 +354,19 @@ function WorkflowLibraryDrawer(props: {
     }
     if (next === 'form' && argsMode === 'json') {
       const hydrated = hydrateFormValuesFromJson(extractedSchema.fields, argsJsonDraft)
-      if (hydrated.ok) {
-        setArgsFormValues(hydrated.values)
-        setArgsTouched(hydrated.touched)
+      if (!hydrated.ok) {
+        setArgsError(formHydrateError(hydrated.reason, hydrated.detail, locale))
+        return
       }
+      setArgsFormValues(hydrated.values)
+      setArgsTouched(hydrated.touched)
       setArgsMode('form')
       return
     }
     setArgsMode(next)
   }
 
-  const handleFieldChange = (key: string, value: string | boolean): void => {
+  const handleFieldChange = (key: string, value: ArgsFormValue): void => {
     setArgsFormValues((prev) => ({ ...prev, [key]: value }))
     setArgsTouched((prev) => ({ ...prev, [key]: true }))
     setArgsFieldErrors((prev) => {
@@ -626,6 +630,7 @@ function WorkflowLibraryDrawer(props: {
               fieldErrors={argsFieldErrors}
               error={argsError}
               inline={props.inline}
+              onNotice={(message, tone) => ctx.notify(message, tone)}
             />
           </div>
 

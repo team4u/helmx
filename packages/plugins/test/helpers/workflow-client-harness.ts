@@ -288,6 +288,7 @@ export interface WorkflowHostLog {
 export function createWorkflowHostHarness(init: {
   conversationId: number
   conversations?: ConversationSummary[]
+  models?: SDKTypes.HostModelsSlice
   nodes?: NodeInfo[]
   profiles?: Profile[]
   conversationDetails?: Record<number, ConversationDetail>
@@ -318,6 +319,7 @@ export function createWorkflowHostHarness(init: {
     activeToolCallIds,
   }
   let currentConversations = init.conversations ?? [makeConvSummary(init.conversationId, { ownedBy: 'human' })]
+  const currentModels = init.models
   const currentNodes = init.nodes
   const currentProfiles = init.profiles
   const emptyRuns: WorkflowRunSummary[] = []
@@ -377,6 +379,12 @@ export function createWorkflowHostHarness(init: {
     subscribePrefs: () => noopUnsub,
     getConversations: () => currentConversations,
     subscribeConversations: subscribeHost,
+    ...(currentModels !== undefined
+      ? {
+          getModels: () => currentModels,
+          subscribeModels: subscribeHost,
+        }
+      : {}),
     ...(currentNodes !== undefined
       ? {
           getNodes: () => currentNodes,

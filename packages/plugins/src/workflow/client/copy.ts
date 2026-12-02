@@ -433,6 +433,41 @@ export function formFieldNumberError(
   return zh(locale) ? `“${label}” 必须为有效数字` : `${label} must be a valid number`
 }
 
+export function formFieldRangeError(
+  label: string,
+  min: number | undefined,
+  max: number | undefined,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  if (min !== undefined && max !== undefined) {
+    return zh(locale) ? `“${label}” 必须介于 ${min} 和 ${max} 之间` : `${label} must be between ${min} and ${max}`
+  }
+  if (min !== undefined) {
+    return zh(locale) ? `“${label}” 不能小于 ${min}` : `${label} must be >= ${min}`
+  }
+  return zh(locale) ? `“${label}” 不能大于 ${max ?? ''}` : `${label} must be <= ${max ?? ''}`
+}
+
+export function formFieldMinItemsError(
+  label: string,
+  minItems: number,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  return zh(locale)
+    ? `“${label}” 至少需要 ${minItems} 项`
+    : `${label} requires at least ${minItems} item${minItems === 1 ? '' : 's'}`
+}
+
+export function formFieldMaxItemsError(
+  label: string,
+  maxItems: number,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  return zh(locale)
+    ? `“${label}” 最多允许 ${maxItems} 项`
+    : `${label} allows at most ${maxItems} item${maxItems === 1 ? '' : 's'}`
+}
+
 export function formFieldJsonError(
   label: string,
   message: string,
@@ -443,6 +478,31 @@ export function formFieldJsonError(
 
 export function formValidationSummary(count: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   return zh(locale) ? `有 ${count} 个参数字段校验未通过` : `${count} parameter field${count === 1 ? '' : 's'} invalid`
+}
+
+export function formHydrateError(
+  reason: 'invalid_json' | 'not_object' | 'unknown_keys' | 'incompatible_value',
+  detail: string | undefined,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  switch (reason) {
+    case 'invalid_json':
+      return zh(locale)
+        ? '无法切换到表单：JSON 语法无效，请先修正或清空后切换。'
+        : 'Cannot switch to Form: invalid JSON syntax. Fix or clear it first.'
+    case 'not_object':
+      return zh(locale)
+        ? '无法切换到表单：根级 JSON 必须是对象（{ ... }）。'
+        : 'Cannot switch to Form: root JSON value must be an object.'
+    case 'unknown_keys':
+      return zh(locale)
+        ? `无法切换到表单：包含 Schema 未定义的字段（${detail ?? ''}），请保留在 JSON 模式或移除后再切换。`
+        : `Cannot switch to Form: contains undeclared field(s) (${detail ?? ''}). Keep JSON mode or remove them first.`
+    case 'incompatible_value':
+      return zh(locale)
+        ? `无法切换到表单：字段“${detail ?? ''}”的值类型与表单控件不兼容，请修正或保留在 JSON 模式。`
+        : `Cannot switch to Form: value for "${detail ?? ''}" is incompatible with its form control.`
+  }
 }
 
 export function runDrawerPendingAskItem(

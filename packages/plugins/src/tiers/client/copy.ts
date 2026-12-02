@@ -1,5 +1,5 @@
 /** Display copy for builtin:tiers client (Fast Refresh friendly; zero Emoji). */
-import type { ModelPickerControlCopy } from '@helmx/plugin-client'
+import { resolveModelPickerCopy, type ModelPickerControlCopy } from '@helmx/plugin-client'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 
 export const TIERS_COPY = {
@@ -121,27 +121,10 @@ export const tiersActionFailed = (err: unknown, locale: HelmxLocale): string => 
   return locale === 'zh-CN' ? `操作失败：${detail}` : `Operation failed: ${detail}`
 }
 
-const ZH_PICKER_COPY: Partial<ModelPickerControlCopy> = {
-  buttonAria: '模型与思考档位：{model}{level}',
-  levelSuffix: ' · {level}',
-  defaultLabel: '选择模型与思考档位',
-  searchAria: '搜索模型',
-  searchPlaceholder: '搜索模型…',
-  refreshCatalog: '刷新动态模型目录',
-  tiersHeader: '模型档位',
-  tierRowTitle: '使用 {tier}（{model}）',
-  listHeader: '模型列表',
-  navHint: '↑↓ 选择 · Enter 确认',
-  emptyCatalog: '暂无可用模型；请先在「模型与凭据」配置供应商密钥',
-  noMatches: '没有匹配的模型',
-  thinkingHeader: '思考档位',
-  rowDefaultTitle: '使用 {model}（思考档位跟随默认）',
-  levelChipTitle: '使用 {model} · 思考 {level}',
-  catalogUnavailable: '模型目录不可用',
-  catalogPartialFailure: '部分供应商目录刷新失败',
-  catalogRefreshed: '已刷新模型目录',
-  catalogRefreshFailed: '刷新模型目录失败',
+export const buildTiersPickerCopy = (locale: HelmxLocale): Partial<ModelPickerControlCopy> => {
+  if (locale !== 'zh-CN') return {}
+  return {
+    ...resolveModelPickerCopy('zh-CN'),
+    defaultLabel: '选择模型与思考档位',
+  }
 }
-
-export const buildTiersPickerCopy = (locale: HelmxLocale): Partial<ModelPickerControlCopy> =>
-  locale === 'zh-CN' ? ZH_PICKER_COPY : {}
