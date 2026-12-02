@@ -106,6 +106,20 @@ export const composerMessages = {
   'composer.plusMenu.aria': { en: 'More actions and attachments', 'zh-CN': '更多操作与附件' },
   'composer.plusMenu.title': { en: 'Attachments and modes ({shortcut})', 'zh-CN': '附件与模式 ({shortcut})' },
   'composer.plusMenu.upload': { en: 'Upload attachment', 'zh-CN': '上传附件' },
+  'composer.plusMenu.startersHeading': { en: 'Prompt templates', 'zh-CN': '引导模板' },
+  'composer.starter.slotsCount': { en: '{count} slots', 'zh-CN': '{count} 个变量' },
+
+  // ---- Interactive template slot composer ----
+  'composer.template.badge': { en: 'Template', 'zh-CN': '模板填空' },
+  'composer.template.editAsText': { en: 'Edit as text', 'zh-CN': '自由编辑' },
+  'composer.template.editAsTextTitle': {
+    en: 'Switch to plain text editor and keep filled content',
+    'zh-CN': '切换为普通文本编辑并保留已填内容',
+  },
+  'composer.template.clear': { en: 'Clear template', 'zh-CN': '清除模板' },
+  'composer.template.optionalTag': { en: 'optional', 'zh-CN': '可选' },
+  'composer.template.requiredMissing': { en: 'Fill in "{name}" before sending', 'zh-CN': '请先填写「{name}」' },
+  'composer.template.regionAria': { en: 'Template slot editor', 'zh-CN': '模板变量填空编辑区' },
 
   // ---- Composer placeholder (pure model) ----
   'composer.placeholder.idleMobile': { en: 'Type a message…', 'zh-CN': '输入消息…' },

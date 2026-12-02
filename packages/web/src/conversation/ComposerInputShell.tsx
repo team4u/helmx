@@ -5,10 +5,13 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
+import type { ProfileStarterPrompt } from '@helmx/protocol/browser'
 import {
   Badge,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRoot,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -28,6 +31,7 @@ import { CompletionPopover } from './CompletionPopover.js'
 import type { MergedCompletionItem } from './composer-completion-model.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
+import { parsePromptTemplate } from './template-slots-model.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
@@ -80,6 +84,9 @@ export interface ComposerPlusMenuGroupProps {
   commands?: ReadonlyArray<QualifiedCommand>
   commandsDisabled?: boolean
   onRunCommand?: (cmd: QualifiedCommand) => void
+  starters?: ReadonlyArray<ProfileStarterPrompt>
+  startersDisabled?: boolean
+  onApplyStarter?: (prompt: string) => void
 }
 
 export interface ComposerCompletionGroupProps {
@@ -98,6 +105,8 @@ export interface ComposerCompletionGroupProps {
 export interface ComposerSlotsProps {
   aboveBox?: React.ReactNode
   boxBanner?: React.ReactNode
+  /** Interactive template slot editor replacing the plain textarea while a template session is active. */
+  templateEditor?: React.ReactNode
   modelPicker: React.ReactNode
   toolbar?: React.ReactNode
   sendControls: React.ReactNode
@@ -314,6 +323,11 @@ export function ComposerInputShell({
   }, [plusMenuOpen])
   const hasToolsSection =
     plusMenu.renderSlot !== undefined || (plusMenu.commands !== undefined && plusMenu.commands.length > 0)
+  const hasStartersSection =
+    plusMenu.starters !== undefined &&
+    plusMenu.starters.length > 0 &&
+    plusMenu.onApplyStarter !== undefined
+  const startersDisabled = plusMenu.startersDisabled ?? false
 
   return (
     <div className="composer-shell">
@@ -384,42 +398,48 @@ export function ComposerInputShell({
               ))}
             </div>
           ) : null}
-          <textarea
-            aria-label={draft.ariaLabel}
-            ref={textareaRef}
-            className="composer-textarea selectable"
-            data-composer-draft-managed="true"
-            value={draft.value}
-            rows={1}
-            readOnly={draft.readOnly ?? false}
-            placeholder={draft.placeholder}
-            onChange={(e) => draft.onTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-            onKeyUp={draft.onKeyUp}
-            onClick={draft.onClick}
-            onKeyDown={draft.onKeyDown}
-            onPaste={draft.onPaste}
-            enterKeyHint="send"
-            spellCheck={false}
-          />
-          {completions.slashOpen ? (
-            <CommandPopover
-              query={completions.popoverQuery}
-              slashItems={completions.slashMenuItems}
-              onPick={completions.onPickSlash}
-              onClose={completions.onCloseSlash}
-              anchorRef={composerBoxRef}
-              inputRef={textareaRef}
-            />
-          ) : null}
-          <CompletionPopover
-            open={completions.completionOpen}
-            trigger={completions.completionTrigger}
-            snapshot={completions.completionSnapshot}
-            onPick={completions.onPickCompletion}
-            onClose={completions.onCloseCompletion}
-            anchorRef={composerBoxRef}
-            inputRef={textareaRef}
-          />
+          {slots.templateEditor !== undefined ? (
+            slots.templateEditor
+          ) : (
+            <>
+              <textarea
+                aria-label={draft.ariaLabel}
+                ref={textareaRef}
+                className="composer-textarea selectable"
+                data-composer-draft-managed="true"
+                value={draft.value}
+                rows={1}
+                readOnly={draft.readOnly ?? false}
+                placeholder={draft.placeholder}
+                onChange={(e) => draft.onTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
+                onKeyUp={draft.onKeyUp}
+                onClick={draft.onClick}
+                onKeyDown={draft.onKeyDown}
+                onPaste={draft.onPaste}
+                enterKeyHint="send"
+                spellCheck={false}
+              />
+              {completions.slashOpen ? (
+                <CommandPopover
+                  query={completions.popoverQuery}
+                  slashItems={completions.slashMenuItems}
+                  onPick={completions.onPickSlash}
+                  onClose={completions.onCloseSlash}
+                  anchorRef={composerBoxRef}
+                  inputRef={textareaRef}
+                />
+              ) : null}
+              <CompletionPopover
+                open={completions.completionOpen}
+                trigger={completions.completionTrigger}
+                snapshot={completions.completionSnapshot}
+                onPick={completions.onPickCompletion}
+                onClose={completions.onCloseCompletion}
+                anchorRef={composerBoxRef}
+                inputRef={textareaRef}
+              />
+            </>
+          )}
           <div className="composer-toolbar">
             <div className="composer-toolbar-left">
               <DropdownMenuRoot
@@ -507,6 +527,35 @@ export function ComposerInputShell({
                         </DropdownMenuItem>
                       ))}
                     </div>
+                  ) : null}
+                  {hasStartersSection ? (
+                    <DropdownMenuGroup className="composer-plus-menu-starters">
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel>{t('composer.plusMenu.startersHeading')}</DropdownMenuLabel>
+                      {plusMenu.starters!.map((starter, index) => {
+                        const parsed = parsePromptTemplate(starter.prompt)
+                        return (
+                          <DropdownMenuItem
+                            key={`starter:${index}:${starter.label}`}
+                            icon={parsed.hasSlots ? 'sliders' : 'corner-down-right'}
+                            trailing={
+                              parsed.hasSlots ? (
+                                <Badge tone="neutral" className="composer-starter-slot-badge">
+                                  {t('composer.starter.slotsCount', { count: parsed.slots.length })}
+                                </Badge>
+                              ) : undefined
+                            }
+                            disabled={startersDisabled}
+                            onSelect={() => {
+                              plusMenuClosedByActionRef.current = true
+                              plusMenu.onApplyStarter?.(starter.prompt)
+                            }}
+                          >
+                            {starter.label}
+                          </DropdownMenuItem>
+                        )
+                      })}
+                    </DropdownMenuGroup>
                   ) : null}
                 </DropdownMenuContent>
               </DropdownMenuRoot>

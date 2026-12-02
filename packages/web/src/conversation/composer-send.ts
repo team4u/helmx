@@ -57,6 +57,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
 
   return {
     text: draft.text,
+    templateSession: draft.templateSession,
     attachments: draft.attachments,
     editingEntryId: draft.editingEntryId,
     sending,
@@ -69,6 +70,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     sendInFlight: sending || uploading > 0 || commands.runningCommand !== null,
     setDraftState: draft.setDraftState,
     insertTextState: draft.insertTextState,
+    applyStarter: draft.applyStarter,
+    updateTemplateSlot: draft.updateTemplateSlot,
+    exitTemplateToPlainText: draft.exitTemplateToPlainText,
+    clearTemplateSession: draft.clearTemplateSession,
     readLiveDraft: draft.readLiveDraft,
     cancelEdit: draft.cancelEdit,
     uploadFiles,

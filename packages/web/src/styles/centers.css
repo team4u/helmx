@@ -108,6 +108,7 @@
 .profile-starter-error { font-size: 11px; color: var(--err); }
 .profile-starter-remove { position: absolute; top: 6px; right: 4px; }
 .profile-starter-add { margin-top: 6px; }
+.profile-starters-syntax-hint { margin-top: 6px; }
 
 .profile-skills-scroll {
   max-height: 180px;

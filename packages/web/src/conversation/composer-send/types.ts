@@ -14,6 +14,7 @@ import type { QualifiedCommand } from '../../lib/commands-model.js'
 import type { NextTurnModelOverride, PendingAttachment, SessionEnvBlocker } from '../composer-model.js'
 import type { ConversationDirtySink } from '../conversation-window-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
+import type { TemplateSessionState } from '../template-slots-model.js'
 import type { RecoverableComposerDraft } from './recoverable-draft.js'
 
 /** Prefill request (timeline "edit and resend"); the incrementing tick makes
@@ -26,6 +27,8 @@ export interface ComposerPrefill {
   /** When true, prefill only if the draft is fully idle (no text/attachments/
    * edit anchor/in-flight operation); otherwise warn and refuse. */
   onlyIfEmpty?: boolean
+  /** When true (explicit starter click), activate interactive template slots if present. */
+  activateTemplate?: boolean
 }
 
 export interface ComposerSendInput {
@@ -66,6 +69,8 @@ export interface ComposerSendInput {
 
 export interface ComposerSendApi {
   text: string
+  /** Active interactive starter template session; whenever set, `text` is derived from `renderTemplateText`. */
+  templateSession: TemplateSessionState | undefined
   attachments: PendingAttachment[]
   editingEntryId: number | null
   sending: boolean
@@ -87,6 +92,14 @@ export interface ComposerSendApi {
   setDraftState: (text: string) => void
   /** Insert a fragment at the caret (focusWithCaret restores the caret). */
   insertTextState: (fragment: string) => void
+  /** Apply a starter prompt (activates interactive slot mode when valid slots exist; warns if draft is non-empty). */
+  applyStarter: (prompt: string) => void
+  /** Update one slot variable in the active template session and re-derive plain `text`. */
+  updateTemplateSlot: (name: string, value: string) => void
+  /** Exit template slot mode while preserving the derived plain `text` in the textarea. */
+  exitTemplateToPlainText: () => void
+  /** Exit template slot mode and clear the draft text. */
+  clearTemplateSession: () => void
   /** Live draft text (for render-time reads such as the controller). */
   readLiveDraft: () => string
   /** Exit history-edit mode and clear the draft. */

@@ -6,6 +6,7 @@ import { useCallback, type RefObject } from 'react'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { admitStandbyFiles, getStandbyDraft, updateStandbyDraft } from '../standby-model.js'
+import { createTemplateSession } from '../template-slots-model.js'
 
 export interface StandbyDraftActions {
   /** Admit pasted / dropped files into the draft (rejects with an explicit notice per file). */
@@ -39,13 +40,23 @@ export function useStandbyDraftActions(input: {
   const applyStarter = useCallback((prompt: string): void => {
     const record = getStandbyDraft(draftKey)
     if (record.sending) return
-    if (record.text.trim() !== '' || record.localFiles.length > 0 || record.uploaded.length > 0) {
+    if (
+      record.text.trim() !== '' ||
+      record.templateSession !== undefined ||
+      record.localFiles.length > 0 ||
+      record.uploaded.length > 0
+    ) {
       pushNotice({ type: 'notification', level: 'warning', title: t('composer.draft.handleBeforeStarter') })
       return
     }
-    updateStandbyDraft(draftKey, { text: prompt })
+    const templateInit = createTemplateSession(prompt)
+    if (templateInit !== null) {
+      updateStandbyDraft(draftKey, { templateSession: templateInit.session, text: templateInit.text })
+      return
+    }
+    updateStandbyDraft(draftKey, { text: prompt, templateSession: undefined })
     requestAnimationFrame(() => textareaRef.current?.focus())
-  }, [draftKey, pushNotice, t])
+  }, [draftKey, pushNotice, t, textareaRef])
 
   return { addFiles, applyStarter }
 }

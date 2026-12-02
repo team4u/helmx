@@ -25,13 +25,17 @@ import {
   type SessionEnvBlocker,
 } from '../composer-model.js'
 import type { ComposerDirtySnapshot } from '../composer-dirty.js'
+import type { TemplateSessionState } from '../template-slots-model.js'
 import type { ComposerSendInput } from './types.js'
 
 export interface ComposerSendCore {
   readonly conversationId: number
-  /** Draft triple (text / edit anchor / attachments). */
+  /** Draft triple (text / edit anchor / attachments) plus optional interactive template session. */
   readonly text: string
   readonly setText: Dispatch<SetStateAction<string>>
+  readonly templateSession: TemplateSessionState | undefined
+  readonly setTemplateSession: (next: TemplateSessionState | undefined) => void
+  readonly templateSessionRef: MutableRefObject<TemplateSessionState | undefined>
   readonly attachments: PendingAttachment[]
   readonly setAttachments: Dispatch<SetStateAction<PendingAttachment[]>>
   readonly editingEntryId: number | null
@@ -71,12 +75,18 @@ export interface ComposerSendCore {
 export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore {
   const { conversation, dirtySink } = input
   const [text, setText] = useState('')
+  const [templateSession, setTemplateSessionState] = useState<TemplateSessionState | undefined>(undefined)
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null)
   const [sending, setSending] = useState(false)
   const [uploading, setUploading] = useState(0)
   const [runningCommand, setRunningCommand] = useState<QualifiedCommand | null>(null)
   const [envBlocker, setEnvBlocker] = useState<SessionEnvBlocker>(ENV_BLOCKER_CLEAR)
+  const templateSessionRef = useRef<TemplateSessionState | undefined>(undefined)
+  const setTemplateSession = useCallback((next: TemplateSessionState | undefined): void => {
+    templateSessionRef.current = next
+    setTemplateSessionState(next)
+  }, [])
   const sendingRef = useRef(false)
   const uploadingRef = useRef(0)
   const envBlockedRef = useRef(false)
@@ -109,7 +119,7 @@ export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore 
     if (sink == null) return
     const live = liveDraftRef.current
     const snap: ComposerDirtySnapshot = {
-      hasDraftText: live.text.trim() !== '',
+      hasDraftText: live.text.trim() !== '' || templateSessionRef.current !== undefined,
       editingEntry: live.targetEntryId !== null,
       hasAttachments: live.attachments.length > 0,
       busy: sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current,
@@ -140,6 +150,9 @@ export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore 
     conversationId: conversation.id,
     text,
     setText,
+    templateSession,
+    setTemplateSession,
+    templateSessionRef,
     attachments,
     setAttachments,
     editingEntryId,

@@ -188,7 +188,10 @@ const ConversationListQuerySchema = Type.Object(
 const ProfileStarterSchema = Type.Object(
   {
     label: Type.String(),
-    prompt: Type.String(),
+    prompt: Type.String({
+      description:
+        'Starter prompt filled into the composer on click. Supports interactive template slots: {{name}} (required), {{name=default}} (default value), {{name:opt1|opt2}} (single-select enum, defaults to first option), and {{name?}} (optional).',
+    }),
   },
   { additionalProperties: false },
 )

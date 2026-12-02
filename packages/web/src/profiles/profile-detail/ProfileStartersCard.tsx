@@ -92,6 +92,9 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
           {t('profiles.drawer.starters.add')}
         </Button>
       </div>
+      <HelperText className="profile-starters-syntax-hint">
+        {t('profiles.drawer.starters.syntaxHint')}
+      </HelperText>
     </Card>
   )
 }

@@ -199,6 +199,10 @@ export const profilesMessages = {
     'zh-CN': '删除此条引导词',
   },
   'profiles.drawer.starters.add': { en: 'Add starter', 'zh-CN': '添加引导词' },
+  'profiles.drawer.starters.syntaxHint': {
+    en: 'Interactive slots: {{name}} required · {{name=default}} default · {{name:a|b}} select · {{name?}} optional (standalone line becomes multiline)',
+    'zh-CN': '支持交互填空变量：{{名称}} 必填 · {{名称=默认}} 默认值 · {{名称:选项A|选项B}} 单选 · {{名称?}} 可选（独占一行自动多行输入）',
+  },
   'profiles.drawer.skills.title': {
     en: 'Available skills allowlist',
     'zh-CN': '可用技能白名单',

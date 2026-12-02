@@ -65,6 +65,8 @@ export function useComposerSlashCommands(
   const {
     attachments,
     setText,
+    setTemplateSession,
+    templateSessionRef,
     liveDraftRef,
     syncLiveDraft,
     runningCommand,
@@ -89,6 +91,7 @@ export function useComposerSlashCommands(
       const gen = ++commandGenRef.current
       const el = textareaRef.current
       const before = liveDraftRef.current
+      const beforeTemplate = templateSessionRef.current
       const currentTarget = before.targetEntryId
       const caret = el?.selectionStart ?? before.text.length
       const resolved = mode === 'token' ? removeTokenBeforeCaret(before.text, caret) : { next: '', nextCaret: 0 }
@@ -109,6 +112,7 @@ export function useComposerSlashCommands(
           noticeTarget: { kind: 'conversation', conversationId: targetConversationId },
           applyDraftUpdate: () => {
             if (mode !== 'none' && isActiveMountedConversation(targetConversationId)) {
+              setTemplateSession(undefined)
               setText(resolved.next)
               syncLiveDraft(resolved.next, currentTarget, attachments)
               if (mode === 'token' && el !== null && el.isConnected) {
@@ -121,8 +125,10 @@ export function useComposerSlashCommands(
               mode !== 'none' &&
               isActiveMountedConversation(targetConversationId) &&
               gen === commandGenRef.current &&
+              templateSessionRef.current === undefined &&
               shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)
             ) {
+              setTemplateSession(beforeTemplate)
               setText(before.text)
               syncLiveDraft(before.text, currentTarget, attachments)
             }
@@ -180,10 +186,12 @@ export function useComposerSlashCommands(
     const targetConversationId = conversation.id
     const gen = ++commandGenRef.current
     const before = liveDraftRef.current
+    const beforeTemplate = templateSessionRef.current
     const currentTarget = before.targetEntryId
     const expectedAfterClear = draftVersionOf('', currentTarget, attachments)
     commandPendingRef.current = true
     if (isActiveMountedConversation(targetConversationId)) {
+      setTemplateSession(undefined)
       setText('')
       syncLiveDraft('', currentTarget, attachments)
       publishHiddenDirty()
@@ -203,8 +211,10 @@ export function useComposerSlashCommands(
       if (
         isActiveMountedConversation(targetConversationId) &&
         gen === commandGenRef.current &&
+        templateSessionRef.current === undefined &&
         shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)
       ) {
+        setTemplateSession(beforeTemplate)
         setText(before.text)
         syncLiveDraft(before.text, currentTarget, attachments)
       }
@@ -233,6 +243,7 @@ export function useComposerSlashCommands(
       // original one; when no callback is provided (a non-conversation host),
       // notify explicitly — never guess a target or harm the original
       // conversation.
+      setTemplateSession(undefined)
       setText('')
       syncLiveDraft('', liveDraftRef.current.targetEntryId, attachments)
       if (onNewThread !== undefined) {

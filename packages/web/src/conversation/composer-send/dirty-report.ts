@@ -9,7 +9,7 @@ import type { ComposerSendCore } from './core.js'
 import type { ComposerSendInput } from './types.js'
 
 export function useComposerDirtyReport(core: ComposerSendCore, input: ComposerSendInput): void {
-  const { text, attachments, editingEntryId, sending, uploading, runningCommand, conversationId } = core
+  const { text, templateSession, attachments, editingEntryId, sending, uploading, runningCommand, conversationId } = core
   const { dirtyKey, dirtySink } = input
 
   // The snapshot is derived during render and mirrored into the keep-alive window sink right
@@ -17,12 +17,12 @@ export function useComposerDirtyReport(core: ComposerSendCore, input: ComposerSe
   // owning window frame must be able to read the draft fact straight from render output.
   const dirtySnapshot = useMemo<ComposerDirtySnapshot>(
     () => ({
-      hasDraftText: text.trim() !== '',
+      hasDraftText: text.trim() !== '' || templateSession !== undefined,
       editingEntry: editingEntryId !== null,
       hasAttachments: attachments.length > 0,
       busy: sending || uploading > 0 || runningCommand !== null,
     }),
-    [text, editingEntryId, attachments, sending, uploading, runningCommand],
+    [text, templateSession, editingEntryId, attachments, sending, uploading, runningCommand],
   )
   if (dirtySink != null) dirtySink.current = dirtySnapshot
   // Sync the external bridge on change; clear on unmount by the instance key (the dep array

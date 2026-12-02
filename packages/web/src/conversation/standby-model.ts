@@ -30,6 +30,7 @@ import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen } from '../shell/shortcuts-model.js'
 import { isTextInputElement } from '../shell/version-watch-model.js'
 import { envDraftError, parseCompactSlashCommand, type EnvDraft } from './composer-model.js'
+import type { TemplateSessionState } from './template-slots-model.js'
 
 /** Attachments staged locally before sending (no conversation created, nothing uploaded). */
 export interface StandbyLocalFile {
@@ -53,6 +54,8 @@ export interface StandbyUploadedAttachment {
  * wholly replaced on each update). */
 export interface StandbyDraftState {
   text: string
+  /** Active interactive starter template session; whenever set, `text` is derived from `renderTemplateText`. */
+  templateSession?: TemplateSessionState
   localFiles: StandbyLocalFile[]
   uploaded: StandbyUploadedAttachment[]
   /** Explicit model selection; undefined = follow the Profile/global default
@@ -190,6 +193,7 @@ export function useStandbyFocusRequest(): StandbyFocusRequest | null {
 function isStandbyDraftDirtyRecord(draft: StandbyDraftState): boolean {
   return (
     draft.text.trim() !== '' ||
+    draft.templateSession !== undefined ||
     draft.localFiles.length > 0 ||
     draft.uploaded.length > 0 ||
     draft.sending
@@ -342,13 +346,19 @@ export function transferStandbyDraftOnProfileSwitch(
   if (from === undefined) return 'none'
   if (from.sending || from.conversationId !== undefined) return 'none'
   const hasTransferableMeta = from.inputMeta !== undefined && Object.keys(from.inputMeta).length > 0
-  if (from.text.trim() === '' && from.localFiles.length === 0 && !hasTransferableMeta) {
+  if (
+    from.text.trim() === '' &&
+    from.templateSession === undefined &&
+    from.localFiles.length === 0 &&
+    !hasTransferableMeta
+  ) {
     return 'none'
   }
   const target = drafts.get(toKey)
   if (
     target !== undefined &&
     (target.text.trim() !== '' ||
+      target.templateSession !== undefined ||
       target.localFiles.length > 0 ||
       target.uploaded.length > 0 ||
       target.sending ||
@@ -359,6 +369,7 @@ export function transferStandbyDraftOnProfileSwitch(
   drafts.set(toKey, {
     ...EMPTY_STANDBY_DRAFT,
     text: from.text,
+    ...(from.templateSession !== undefined ? { templateSession: from.templateSession } : {}),
     localFiles: from.localFiles,
     inputMeta: hasTransferableMeta ? from.inputMeta : undefined,
   })
