@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import { test } from 'node:test'
-import { join, posix } from 'node:path'
+import { basename, dirname, join, posix, resolve } from 'node:path'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
   checkLinuxLinger,
@@ -14,6 +15,7 @@ import {
   isLinuxUnitCrashed,
   readLinuxServiceLogs,
   readLinuxUnitState,
+  removeStaleControlEndpoint,
   renderServiceSpec,
   resolveStableNodePath,
   uninstallOsService,
@@ -21,30 +23,44 @@ import {
   type ServiceExec,
 } from '../src/index.js'
 
-test('controlEndpoint namespaces products and hashes dataDir+instanceId deterministically', { timeout: 60_000 }, () => {
+test('controlEndpoint namespaces products, normalizes dataDir, and fails fast past sun_path limit', { timeout: 60_000 }, () => {
   const hub = controlEndpoint('/data', 'abc', 'helmx-hub')
   const node = controlEndpoint('/data', 'abc', 'helmx-node')
-  // The endpoint form follows the HOST platform: Windows named pipe vs Unix domain socket.
-  const hubPattern = process.platform === 'win32'
-    ? /^\\\\\.\\pipe\\helmx-hub-[0-9a-f]{16}$/
-    : /^\/tmp\/helmx-hub-[0-9a-f]{16}\.sock$/
-  const nodePattern = process.platform === 'win32'
-    ? /^\\\\\.\\pipe\\helmx-node-[0-9a-f]{16}$/
-    : /^\/tmp\/helmx-node-[0-9a-f]{16}\.sock$/
-  assert.match(hub, hubPattern)
-  assert.match(node, nodePattern)
-  assert.notEqual(hub, node)
-  assert.equal(hub, controlEndpoint('/data', 'abc', 'helmx-hub'), 'endpoint derivation is deterministic')
-  assert.notEqual(hub, controlEndpoint('/other', 'abc', 'helmx-hub'))
   if (process.platform === 'win32') {
+    assert.match(hub, /^\\\\\.\\pipe\\helmx-hub-[0-9a-f]{16}$/)
+    assert.match(node, /^\\\\\.\\pipe\\helmx-node-[0-9a-f]{16}$/)
     assert.match(controlEndpoint('C:\\data', 'abc', 'helmx-hub'), /^\\\\\.\\pipe\\helmx-hub-[0-9a-f]{16}$/)
+  } else {
+    assert.equal(dirname(hub), resolve('/data'))
+    assert.equal(dirname(node), resolve('/data'))
+    assert.match(basename(hub), /^ctl-[0-9a-f]{12}\.sock$/)
+    assert.match(basename(node), /^ctl-[0-9a-f]{12}\.sock$/)
+    const rel = controlEndpoint('./rel-data', 'abc', 'helmx-hub')
+    assert.equal(rel, controlEndpoint(resolve('./rel-data'), 'abc', 'helmx-hub'), 'relative dataDir resolves deterministically')
+
+    const maxBytes = process.platform === 'darwin' ? 103 : 107
+    // Endpoint is `<dir>/ctl-<12hex>.sock` (`22` ASCII bytes appended to `<dir>`).
+    const maxDir = `/${'a'.repeat(maxBytes - 23)}`
+    const atLimit = controlEndpoint(maxDir, 'abc', 'helmx-node')
+    assert.equal(Buffer.byteLength(atLimit, 'utf8'), maxBytes)
+    const overAscii = `/${'a'.repeat(maxBytes - 22)}`
+    assert.throws(
+      () => controlEndpoint(overAscii, 'abc', 'helmx-node'),
+      /exceeding the (103|107)-byte Unix domain socket limit/,
+    )
+    const overCjk = join('/tmp', '中'.repeat(40))
+    assert.throws(
+      () => controlEndpoint(overCjk, 'abc', 'helmx-node'),
+      /exceeding the (103|107)-byte Unix domain socket limit/,
+    )
   }
+  assert.notEqual(hub, node)
+  assert.equal(hub, controlEndpoint('/data/', 'abc', 'helmx-hub'), 'endpoint derivation normalizes trailing slashes')
+  assert.notEqual(hub, controlEndpoint('/other', 'abc', 'helmx-hub'))
 })
 
 test('control roundtrip: status answers with product-owned state, mismatched instanceId is rejected', { timeout: 60_000 }, async (t) => {
-  const dir = useTempDir(t, 'helmx-envio-control-')
-  // Route the endpoint into the temp dir so the test never touches the shared /tmp namespace on
-  // platforms where the socket path is fixed; on Linux /tmp is fine but keep the pattern uniform.
+  const dir = useTempDir(t, 'hctl-')
   const dataDir = join(dir, 'data')
   const instanceId = 'a'.repeat(32)
   const endpoint = controlEndpoint(dataDir, instanceId, 'helmx-test')
@@ -79,7 +95,7 @@ test('control roundtrip: status answers with product-owned state, mismatched ins
 })
 
 test('control stop runs the handler, replies, and closes the server', { timeout: 60_000 }, async (t) => {
-  const dir = useTempDir(t, 'helmx-envio-control-stop-')
+  const dir = useTempDir(t, 'hctl-stop-')
   const dataDir = join(dir, 'data')
   const instanceId = 'c'.repeat(32)
   const endpoint = controlEndpoint(dataDir, instanceId, 'helmx-test')
@@ -104,7 +120,7 @@ test('control stop runs the handler, replies, and closes the server', { timeout:
 })
 
 test('control stop aligns response pid with onStatus().pid rather than process.pid', { timeout: 60_000 }, async (t) => {
-  const dir = useTempDir(t, 'helmx-envio-control-pid-')
+  const dir = useTempDir(t, 'hctl-pid-')
   const instanceId = '9'.repeat(32)
   const endpoint = controlEndpoint(join(dir, 'data'), instanceId, 'helmx-test')
   const reportedPid = process.pid + 12_345
@@ -129,7 +145,7 @@ test('control stop settles even when the client vanishes before the reply is wri
   // Named pipe on Windows / UDS elsewhere (controlEndpoint): the server writes its stop reply to a peer
   // that already destroyed itself. No error may escape the server and `close()` must still settle.
   const net = await import('node:net')
-  const dir = useTempDir(t, 'helmx-envio-control-vanish-')
+  const dir = useTempDir(t, 'hctl-vanish-')
   const instanceId = 'f'.repeat(32)
   const endpoint = controlEndpoint(join(dir, 'vanish'), instanceId, 'helmx-vanish')
   let signalStopStarted: () => void = () => undefined
@@ -173,8 +189,9 @@ test('control stop settles even when the client vanishes before the reply is wri
 
 test('controlRequest settles immediately on server disconnect and preserves split multi-byte UTF-8 payloads', { timeout: 60_000 }, async (t) => {
   const net = await import('node:net')
-  const dir = useTempDir(t, 'helmx-envio-control-utf8-')
+  const dir = useTempDir(t, 'hctl-utf8-')
   const disconnectEndpoint = controlEndpoint(join(dir, 'drop'), 'd'.repeat(32), 'helmx-drop')
+  if (process.platform !== 'win32') await fsp.mkdir(dirname(disconnectEndpoint), { recursive: true })
   const dropServer = net.createServer((socket) => {
     socket.destroy()
   })
@@ -247,6 +264,7 @@ test('controlRequest settles immediately on server disconnect and preserves spli
 
   // Split multi-byte UTF-8 response mid-codepoint on server -> client write and verify controlRequest StringDecoder
   const splitSrvEndpoint = controlEndpoint(join(dir, 'split-srv'), utf8Instance, 'helmx-split')
+  if (process.platform !== 'win32') await fsp.mkdir(dirname(splitSrvEndpoint), { recursive: true })
   const splitReplyBytes = Buffer.from(
     `${JSON.stringify({ ok: true, pid: process.pid, instanceId: utf8Instance, state: richText })}\n`,
     'utf8',
@@ -278,6 +296,119 @@ test('controlRequest settles immediately on server disconnect and preserves spli
   })
   assert.ok(clientRes !== null && clientRes.ok === true)
   assert.equal(clientRes.state, richText)
+})
+
+test('createControlServer creates parent dirs, sets 0600 on Unix, and never deletes foreign files on EADDRINUSE', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'hctl-perms-')
+  const dataDir = join(dir, 'nested', 'data')
+  const instanceId = '7'.repeat(32)
+  const endpoint = controlEndpoint(dataDir, instanceId, 'helmx-node')
+
+  const server = createControlServer({
+    endpoint,
+    instanceId,
+    onStatus: () => ({ pid: process.pid, state: 'serving' }),
+    onStop: async () => {},
+  })
+  await server.listening
+  t.after(() => server.close(), { timeout: 60_000 })
+
+  if (process.platform !== 'win32') {
+    const stat = await fsp.stat(endpoint)
+    assert.equal(stat.mode & 0o777, 0o600, 'Unix control socket must have 0600 permissions')
+  }
+
+  // Attempting to listen on the same endpoint fails with EADDRINUSE and close() must NOT unlink the live socket.
+  const duplicate = createControlServer({
+    endpoint,
+    instanceId,
+    onStatus: () => ({ pid: process.pid, state: 'duplicate' }),
+    onStop: async () => {},
+  })
+  await assert.rejects(duplicate.listening, /EADDRINUSE|already in use|listen/)
+  await duplicate.close()
+
+  const status = await controlRequest(endpoint, { type: 'status', instanceId }, CONTROL_TIMEOUT_MS, {
+    pid: process.pid,
+    instanceId,
+  })
+  assert.ok(status !== null && status.ok === true, 'original server and socket remain intact after duplicate EADDRINUSE close')
+  assert.equal(status.state, 'serving')
+
+  if (process.platform !== 'win32') {
+    const regFile = join(dir, 'not-a-socket.sock')
+    await fsp.writeFile(regFile, 'keep-me', 'utf8')
+    const blocked = createControlServer({
+      endpoint: regFile,
+      instanceId,
+      onStatus: () => ({ pid: process.pid, state: 'blocked' }),
+      onStop: async () => {},
+    })
+    await assert.rejects(blocked.listening)
+    await blocked.close()
+    assert.equal(await fsp.readFile(regFile, 'utf8'), 'keep-me', 'failed listen must not delete pre-existing regular file')
+  }
+})
+
+test('removeStaleControlEndpoint unlinks only real Unix sockets and ignores non-sockets/symlinks/missing paths', { timeout: 60_000 }, async (t) => {
+  if (process.platform === 'win32') {
+    await removeStaleControlEndpoint('\\\\.\\pipe\\helmx-nonexistent')
+    return
+  }
+  const dir = useTempDir(t, 'hctl-stale-')
+  await removeStaleControlEndpoint(join(dir, 'does-not-exist.sock'))
+  await removeStaleControlEndpoint('')
+
+  const regularFile = join(dir, 'node.json')
+  await fsp.writeFile(regularFile, '{"ok":true}', 'utf8')
+  await removeStaleControlEndpoint(regularFile)
+  assert.equal(await fsp.readFile(regularFile, 'utf8'), '{"ok":true}', 'must never delete regular files')
+
+  const subDir = join(dir, 'subdir')
+  await fsp.mkdir(subDir)
+  await removeStaleControlEndpoint(subDir)
+  assert.equal((await fsp.lstat(subDir)).isDirectory(), true, 'must never delete directories')
+
+  // Create a genuine leftover dead Unix socket by SIGKILLing a child bound to it.
+  const deadSock = controlEndpoint(dir, '1'.repeat(32), 'helmx-node')
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'const net = require("node:net"); const s = net.createServer(); s.listen(process.argv[1], () => { console.log("READY"); });',
+      deadSock,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  t.after(() => {
+    try { child.kill('SIGKILL') } catch {}
+  }, { timeout: 60_000 })
+  await new Promise<void>((resolve, reject) => {
+    let out = ''
+    child.stdout?.on('data', (chunk: Buffer) => {
+      out += chunk.toString('utf8')
+      if (out.includes('READY')) resolve()
+    })
+    child.once('error', reject)
+    child.once('exit', (code) => {
+      if (!out.includes('READY')) reject(new Error(`child exited before ready (code=${code})`))
+    })
+  })
+  child.kill('SIGKILL')
+  await new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) resolve()
+    else child.once('exit', () => resolve())
+  })
+  assert.equal((await fsp.lstat(deadSock)).isSocket(), true, 'SIGKILL leaves dead socket on disk')
+
+  const sockSymlink = join(dir, 'link.sock')
+  await fsp.symlink(deadSock, sockSymlink)
+  await removeStaleControlEndpoint(sockSymlink)
+  assert.equal((await fsp.lstat(sockSymlink)).isSymbolicLink(), true, 'must never unlink symlinks')
+  assert.equal((await fsp.lstat(deadSock)).isSocket(), true, 'must never follow symlink to target socket')
+
+  await removeStaleControlEndpoint(deadSock)
+  await assert.rejects(fsp.lstat(deadSock), { code: 'ENOENT' }, 'dead socket itself is removed')
 })
 
 test('os-service renderer is profile-driven (hub and node units differ only through the profile)', { timeout: 60_000 }, () => {

@@ -190,11 +190,25 @@ async function startHubFixture(options: { expectedToken: string }): Promise<HubF
  */
 const CANDIDATE_SCRIPT = `
 const http = require('node:http');
+const net = require('node:net');
 const WebSocket = require(process.env.HELMX_FIXTURE_WS_PATH);
 const mode = process.env.HELMX_FIXTURE_MODE ?? 'candidate';
 const instanceId = process.env.HELMX_NODE_INSTANCE_ID;
 const hubUrl = process.env.HELMX_HUB_URL_FIXTURE;
 const attempt = process.env.HELMX_NODE_UPGRADE_ATTEMPT;
+
+const controlReady = new Promise((resolve) => {
+  if (process.platform === 'win32' || process.env.HELMX_FIXTURE_BIND_CONTROL !== '1' || !process.env.HELMX_NODE_CONTROL_ENDPOINT) {
+    resolve();
+    return;
+  }
+  const ctl = net.createServer();
+  ctl.listen(process.env.HELMX_NODE_CONTROL_ENDPOINT, () => {
+    ctl.unref();
+    resolve();
+  });
+  ctl.on('error', () => resolve());
+});
 
 // Connect directly to Hub /ws/node to exercise protocol layer without running full daemon.
 // birpc v2 compact framing: request {t:'q',m:method,a:[args],i:id}, response {t:'s',i:id,r:result}.
@@ -208,20 +222,24 @@ ws.on('message', (raw) => {
   if (msg && msg.t === 's' && msg.i === 'r1') {
     const ok = msg.r && msg.r.ok === true;
     const state = ok ? 'registered' : 'starting';
-    try { process.send({ type: 'helmx-node.ready', pid: process.pid, instanceId, state }); } catch {}
-    if (mode === 'exit') { try { process.disconnect(); process.exit(0); } catch {} }
-    if (ok && mode === 'vanish') setTimeout(() => { try { process.disconnect(); } catch {} }, 30);
+    controlReady.then(() => {
+      try { process.send({ type: 'helmx-node.ready', pid: process.pid, instanceId, state }); } catch {}
+      if (mode === 'exit') { try { process.disconnect(); process.exit(0); } catch {} }
+      if (ok && mode === 'vanish') setTimeout(() => { try { process.disconnect(); } catch {} }, 30);
+    });
   }
 });
 ws.on('error', () => {
   if (mode === 'exit') { try { process.exit(0); } catch {} }
-  else { try { process.send({ type: 'helmx-node.ready', pid: process.pid, instanceId, state: 'starting' }); } catch {} }
+  else { controlReady.then(() => { try { process.send({ type: 'helmx-node.ready', pid: process.pid, instanceId, state: 'starting' }); } catch {} }); }
 });
 if (mode === 'starting' || mode === 'exit') {
   // Report starting immediately without registering.
   setTimeout(() => {
-    try { process.send({ type: 'helmx-node.ready', pid: process.pid, instanceId, state: 'starting' }); } catch {}
-    if (mode === 'exit') { process.exit(0); }
+    controlReady.then(() => {
+      try { process.send({ type: 'helmx-node.ready', pid: process.pid, instanceId, state: 'starting' }); } catch {}
+      if (mode === 'exit') { process.exit(0); }
+    });
   }, 30);
   if (mode === 'starting') {
     // Stay alive waiting for parent to reject 'starting' and terminate candidate.
@@ -295,6 +313,7 @@ async function prepareWithFixture(options: {
   oldRecord?: HandoffPidRecord;
   readyTimeoutMs?: number;
   activateAckTimeoutMs?: number;
+  bindControl?: boolean;
 }): Promise<{
   replacement: Awaited<ReturnType<typeof prepareNodeReplacement>> | undefined;
   store: ReturnType<typeof memoryPidStore>;
@@ -324,6 +343,7 @@ async function prepareWithFixture(options: {
           HELMX_FIXTURE_TOKEN: 'cand:s',
           HELMX_FIXTURE_WS_PATH: wsModulePath,
           HELMX_VERSION_OVERRIDE: '0.1.0',
+          ...(options.bindControl ? { HELMX_FIXTURE_BIND_CONTROL: '1' } : {}),
         },
         ...(options.readyTimeoutMs !== undefined ? { readyTimeoutMs: options.readyTimeoutMs } : {}),
         ...(options.activateAckTimeoutMs !== undefined ? { activateAckTimeoutMs: options.activateAckTimeoutMs } : {}),
@@ -437,9 +457,13 @@ it('prepareNodeReplacement rejects candidate reporting starting and keeps old pi
   }, { timeout: 60_000 });
   // Unreachable Hub: candidate truthfully reports starting (parent must reject unready candidate).
   const oldRecord: HandoffPidRecord = { pid: 424242, instanceId: 'b'.repeat(32), endpoint: '/tmp/old2.sock' };
-  const { replacement, error } = await prepareWithFixture({ dir, hubUrl: 'http://127.0.0.1:1', mode: 'starting', oldRecord });
+  const { replacement, error } = await prepareWithFixture({ dir, hubUrl: 'http://127.0.0.1:1', mode: 'starting', oldRecord, bindControl: true });
   assert.equal(replacement, undefined, 'starting candidate must not be accepted as ready');
   assert.match(error?.message ?? '', /starting|registered/);
+  if (process.platform !== 'win32') {
+    const leftoverSocks = (await fs.readdir(dir)).filter((name) => name.endsWith('.sock'));
+    assert.deepEqual(leftoverSocks, [], 'killed unready candidate must not leave an orphan control socket');
+  }
 });
 
 it('prepareNodeReplacement errors explicitly on immediate candidate exit', { timeout: 60_000 }, async (t) => {
@@ -550,13 +574,21 @@ it('prepareNodeReplacement: abort before activate kills candidate without touchi
   }, { timeout: 60_000 });
 
   const oldRecord: HandoffPidRecord = { pid: process.pid, instanceId: 'd'.repeat(32), endpoint: '/tmp/old4.sock' };
-  const { replacement, store, error } = await prepareWithFixture({ dir, hubUrl: hub.url, mode: 'candidate', oldRecord });
+  const { replacement, store, error } = await prepareWithFixture({ dir, hubUrl: hub.url, mode: 'candidate', oldRecord, bindControl: true });
   assert.ok(replacement !== undefined, `prepare failed: ${error?.message}`);
   assert.ok(realIsAlive(replacement.pid), 'candidate should be alive before abort');
+  if (process.platform !== 'win32') {
+    const activeSocks = (await fs.readdir(dir)).filter((name) => name.endsWith('.sock'));
+    assert.equal(activeSocks.length, 1, 'candidate should have bound its control socket inside dir');
+  }
 
   await replacement.abort();
 
   await waitFor(() => !realIsAlive(replacement.pid), 5_000, 'abort must kill owned candidate');
+  if (process.platform !== 'win32') {
+    const leftoverSocks = (await fs.readdir(dir)).filter((name) => name.endsWith('.sock'));
+    assert.deepEqual(leftoverSocks, [], 'abort must clean up aborted candidate control socket');
+  }
   // abort before activate (pidWritten=false): never touches pid record
   assert.equal(store.get()?.pid, process.pid, 'abort must not overwrite old pid record');
   assert.equal(store.get()?.instanceId, 'd'.repeat(32));
@@ -816,7 +848,7 @@ it('launcher SIGTERM stops the tracked daemon via the control channel before exi
   // launcher never runs its SIGTERM shutdown callback (the daemon stays stoppable via `stop`, see above).
   skip: process.platform === 'win32' ? 'POSIX SIGTERM delivery; Windows kill() terminates without a signal event' : false,
 }, async (t) => {
-  const dir = await tempDir('helmx-handoff-launcher-sigterm-');
+  const dir = await tempDir('helmx-ho-sigterm-');
   t.after(async () => {
     await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);

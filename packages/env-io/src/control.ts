@@ -2,7 +2,9 @@
  * Cross-process control channel shared by long-running Helmx processes (`@helmx/node` daemon and
  * the local Hub): deterministic endpoint naming, a single-shot client, and the server side.
  *
- * - Endpoint: short `sha256(dataDir + instanceId)` hash per product (`Unix UDS` / `Windows named pipe`).
+ * - Endpoint: short `sha256(product + dataDir + instanceId)` hash per product:
+ *   `<resolvedDataDir>/ctl-<12hex>.sock` on Unix (`0600`, inside the process's own data directory
+ *   so `/tmp` cleaners never sever live processes) and `\\.\pipe\<product>-<16hex>` on Windows.
  * - Protocol: newline-delimited JSON <= 64 KiB with request/idle timeouts; the server validates
  *   `instanceId` and accepts only `status`, `stop`, and `upgrade` (never signals unverified PIDs).
  * - Client returns `null` on connect failure, timeout, or invalid response, and validates `pid` /
@@ -29,15 +31,45 @@ export const CONTROL_UPGRADE_TIMEOUT_MS = 11 * 60 * 1000;
 /** Timeout waiting for the target process to exit after accepting `stop`. */
 export const STOP_EXIT_TIMEOUT_MS = 10_000;
 
+/** Conservative usable UTF-8 byte cap for `sockaddr_un.sun_path` (104 on macOS, 108 on Linux, minus NUL). */
+const MAX_UNIX_SOCKET_BYTES = process.platform === 'darwin' ? 103 : 107;
+
 /**
- * Derive the deterministic control endpoint from `sha256(dataDir + '\0' + instanceId)`.
- * Unix: `/tmp/<product>-<hash>.sock`; Windows: `\\.\pipe\<product>-<hash>`.
- * `product` namespaces sibling installations (e.g. `helmx-node`, `helmx-hub`).
+ * Derive the deterministic control endpoint from `sha256(product + '\0' + resolvedDataDir + '\0' + instanceId)`.
+ * Unix: `<resolvedDataDir>/ctl-<12hex>.sock` (fails fast if UTF-8 bytes exceed `sun_path`);
+ * Windows: `\\.\pipe\<product>-<16hex>`.
  */
 export function controlEndpoint(dataDir: string, instanceId: string, product: string): string {
-  const hash = createHash('sha256').update(`${dataDir}\0${instanceId}`).digest('hex').slice(0, 16);
+  const resolvedDataDir = path.resolve(dataDir);
   const safeProduct = product.replace(/[^A-Za-z0-9-]/g, '-');
-  return process.platform === 'win32' ? `\\\\.\\pipe\\${safeProduct}-${hash}` : `/tmp/${safeProduct}-${hash}.sock`;
+  const hash = createHash('sha256').update(`${safeProduct}\0${resolvedDataDir}\0${instanceId}`).digest('hex');
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\${safeProduct}-${hash.slice(0, 16)}`;
+  }
+  const endpoint = path.join(resolvedDataDir, `ctl-${hash.slice(0, 12)}.sock`);
+  const byteLength = Buffer.byteLength(endpoint, 'utf8');
+  if (byteLength > MAX_UNIX_SOCKET_BYTES) {
+    throw new Error(
+      `control endpoint path "${endpoint}" is ${byteLength} UTF-8 bytes, exceeding the ${MAX_UNIX_SOCKET_BYTES}-byte Unix domain socket limit; use a shorter data directory (HELMX_DATA_DIR / --data-dir)`,
+    );
+  }
+  return endpoint;
+}
+
+/**
+ * Safely remove a stale Unix control socket after confirming the owning process is dead.
+ * Uses `lstat` (never follows symlinks) and unlinks only when the target is an actual socket.
+ * Ignores missing/inaccessible paths so stale records from another host never block recovery.
+ */
+export async function removeStaleControlEndpoint(endpoint: string): Promise<void> {
+  if (process.platform === 'win32' || endpoint === '') return;
+  try {
+    const stat = await fsp.lstat(endpoint);
+    if (!stat.isSocket()) return;
+    await fsp.unlink(endpoint);
+  } catch {
+    // Ignore ENOENT, ENOTDIR, EACCES, etc.
+  }
 }
 
 /** Endpoint prefix namespacing Hub control sockets (distinct from `helmx-node`). */
@@ -190,22 +222,33 @@ export function createControlServer(options: {
   const sockets = new Set<net.Socket>();
   let stopping = false;
   let closed = false;
+  let ownsSocket = false;
+  let closePromise: Promise<void> | undefined;
   /** Tracks active stop handling (including response flush) so `close()` does not destroy the reply early. */
   let stopChain: Promise<void> | undefined;
   const socketFile = process.platform === 'win32' ? undefined : endpoint;
 
-  const closeSelf = async (): Promise<void> => {
-    if (closed) return;
-    closed = true;
-    stopping = true;
-    for (const socket of sockets) socket.destroy();
-    sockets.clear();
+  const closeNetServer = async (): Promise<void> => {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
       // `server.close` callback may be deferred if not listening; resolve immediately as fallback.
       if (!server.listening) resolve();
     });
-    if (socketFile !== undefined) await fsp.rm(socketFile, { force: true }).catch(() => undefined);
+  };
+
+  const closeSelf = (): Promise<void> => {
+    closed = true;
+    stopping = true;
+    for (const socket of sockets) socket.destroy();
+    sockets.clear();
+    closePromise ??= (async () => {
+      await listening.catch(() => undefined);
+      await closeNetServer();
+      if (socketFile !== undefined && ownsSocket) {
+        await removeStaleControlEndpoint(socketFile);
+      }
+    })();
+    return closePromise;
   };
 
   /** Execute stop callback and flush response to peer before closing the server. */
@@ -347,18 +390,45 @@ export function createControlServer(options: {
     });
   });
 
-  const listening = new Promise<void>((resolve, reject) => {
-    const onError = (error: Error): void => reject(error);
-    server.once('error', onError);
-    server.listen(endpoint, () => {
-      server.removeListener('error', onError);
-      resolve();
+  const listenSocket = (): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      const onError = (error: Error): void => reject(error);
+      server.once('error', onError);
+      server.listen(endpoint, () => {
+        server.removeListener('error', onError);
+        resolve();
+      });
     });
-  });
+
+  const listening = (async (): Promise<void> => {
+    if (socketFile === undefined) {
+      await listenSocket();
+      return;
+    }
+    await fsp.mkdir(path.dirname(socketFile), { recursive: true });
+    if (closed) throw new Error('control server closed before listening');
+    await listenSocket();
+    ownsSocket = true;
+    const abortListening = async (): Promise<never> => {
+      await closeNetServer();
+      await removeStaleControlEndpoint(socketFile);
+      throw new Error('control server closed before listening');
+    };
+    if (closed) await abortListening();
+    try {
+      await fsp.chmod(socketFile, 0o600);
+    } catch (error) {
+      await closeNetServer();
+      await removeStaleControlEndpoint(socketFile);
+      throw error;
+    }
+    if (closed) await abortListening();
+  })();
 
   return {
     listening,
     close: async (): Promise<void> => {
+      void listening.catch(() => undefined);
       if (stopChain !== undefined) await stopChain.catch(() => undefined);
       await closeSelf();
     },

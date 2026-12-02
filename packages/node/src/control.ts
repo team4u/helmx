@@ -3,12 +3,15 @@
  * shared with the local Hub); this module keeps the node-specific pieces — the daemon ready
  * states and the strict boundary validation for control-channel upgrade results.
  */
+import type { ChildProcess } from 'node:child_process';
+import { removeStaleControlEndpoint } from '@helmx/env-io';
 import { UsageError } from './cli-context.js';
 
 export {
   controlEndpoint,
   controlRequest,
   createControlServer,
+  removeStaleControlEndpoint,
   CONTROL_TIMEOUT_MS,
   CONTROL_STOP_TIMEOUT_MS,
   CONTROL_UPGRADE_TIMEOUT_MS,
@@ -18,6 +21,40 @@ export {
   type ControlResponse,
   type ControlServer,
 } from '@helmx/env-io';
+
+/** Force-kill a spawned child, wait briefly for exit so any in-flight `bind()` settles, and clean up its socket. */
+export async function killChildAndCleanEndpoint(
+  child: ChildProcess,
+  endpoint: string,
+  timeoutMs = 2_000,
+): Promise<void> {
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // Already exited.
+  }
+  try {
+    if (child.connected) child.disconnect();
+  } catch {
+    // Already disconnected.
+  }
+  if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        child.off('exit', done);
+        child.off('error', done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      timer.unref?.();
+      child.once('exit', done);
+      child.once('error', done);
+    });
+  }
+  child.unref();
+  await removeStaleControlEndpoint(endpoint);
+}
 
 /** Background daemon readiness state: `registered` (Hub registration succeeded) or `starting` (reconnecting). */
 export type DaemonReadyState = 'registered' | 'starting';

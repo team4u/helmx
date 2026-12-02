@@ -32,7 +32,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createBirpc } from 'birpc';
 import type { EnvExecOutputEvent } from '@helmx/protocol';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
-import { controlRequest } from '../src/control.js';
+import { controlEndpoint, controlRequest } from '../src/control.js';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
 import { getNodeVersion, writeCurrentRelease } from '../src/daemon/upgrader.js';
 import {
@@ -206,9 +206,49 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
 // ---------------------------------------------------------------------------
 
 describe('node-cli-review', { concurrency: 2, timeout: 60_000 }, () => {
-/** Control endpoint shape per platform: Unix domain socket file under `/tmp` (POSIX `0600`), Windows named pipe (no filesystem entry, no POSIX mode). */
-const CONTROL_ENDPOINT_PATTERN =
-  process.platform === 'win32' ? /^\\\\\.\\pipe\\helmx-node-[0-9a-f]{16}$/ : /^\/tmp\/helmx-node-[0-9a-f]{16}\.sock$/;
+/** Control endpoint shape per platform: `<resolvedDataDir>/ctl-<12hex>.sock` (`0600`) on Unix, Windows named pipe on win32. */
+const assertControlEndpointShape = async (endpoint: string, dataDir: string): Promise<void> => {
+  if (process.platform === 'win32') {
+    assert.match(endpoint, /^\\\\\.\\pipe\\helmx-node-[0-9a-f]{16}$/);
+    return;
+  }
+  assert.equal(path.dirname(endpoint), path.resolve(dataDir), 'Unix control socket must reside inside dataDir');
+  assert.match(path.basename(endpoint), /^ctl-[0-9a-f]{12}\.sock$/);
+  const sockStat = await fs.stat(endpoint);
+  assert.equal(sockStat.mode & 0o777, 0o600, 'Unix control socket must have 0600 permissions');
+};
+
+/** Spawn a tiny process to bind a Unix socket and SIGKILL it so a genuine dead socket remains on disk. */
+const createDeadUnixSocket = async (sockPath: string): Promise<number> => {
+  await fs.mkdir(path.dirname(sockPath), { recursive: true });
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'const net = require("node:net"); const s = net.createServer(); s.listen(process.argv[1], () => { console.log("READY"); });',
+      sockPath,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  await new Promise<void>((resolve, reject) => {
+    let out = '';
+    child.stdout?.on('data', (chunk: Buffer) => {
+      out += chunk.toString('utf8');
+      if (out.includes('READY')) resolve();
+    });
+    child.once('error', reject);
+    child.once('exit', (code) => {
+      if (!out.includes('READY')) reject(new Error(`dead-socket helper exited early (code=${code})`));
+    });
+  });
+  const pid = child.pid!;
+  child.kill('SIGKILL');
+  await new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) resolve();
+    else child.once('exit', () => resolve());
+  });
+  return pid;
+};
 
 /** The control endpoint must refuse connections once its daemon is gone (socket removed on Unix, pipe closed on Windows). */
 const controlEndpointClosed = (record: { endpoint: string; instanceId: string }): (() => Promise<boolean>) =>
@@ -269,17 +309,17 @@ test('three independent CLI child processes start -d / status / stop: registered
   };
   assert.equal(record.pid, payload.pid);
   assert.match(record.instanceId, /^[0-9a-f]{32}$/);
-  assert.match(record.endpoint, CONTROL_ENDPOINT_PATTERN);
   const pidStat = await fs.stat(path.join(dir, 'node.pid'));
   // Skip 0600 mode check on Windows (NTFS uses ACLs instead of POSIX modes).
   if (process.platform !== 'win32') assert.equal(pidStat.mode & 0o777, 0o600);
   assert.ok(realIsAlive(record.pid), 'daemon should genuinely be alive');
 
-  // Control endpoint exists: a socket file on Unix (Windows named pipes have no filesystem entry; the
+  // Control endpoint exists: a socket file inside dataDir on Unix (Windows named pipes have no filesystem entry; the
   // `status` round trip below proves the pipe is serving instead).
   if (process.platform !== 'win32') {
     await waitFor(() => fs.stat(record.endpoint).then(() => true, () => false), 5_000, 'control socket created');
   }
+  await assertControlEndpointShape(record.endpoint, dir);
 
   // CLI process 2: status reports actual live running state
   const status = await childCli(['status']);
@@ -1697,5 +1737,104 @@ test('launcher entrypoint delegates release commands, guards upgrade candidates,
   assert.equal(JSON.parse(svcOut.err.trim()).warning.code, 'corrupt_release');
   assert.ok('installed' in JSON.parse(svcOut.out));
   void getNodeVersion;
+});
+
+test('dead pid: stop and start -d clean recorded stale socket only (no globbing, no non-socket removal)', { timeout: 60_000 }, async (t) => {
+  const dir = await tempDir('helmx-rev-stale-sock-');
+  const hub = await startHubFixture({ expectedToken: 'rev-stale-sock:s' });
+  t.after(async () => {
+    await runCli(['stop', '--data-dir', dir, '--json']).catch(() => undefined);
+    await hub.close();
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }, { timeout: 60_000 });
+  await bindIdentityFromJoinToken(dir, 'rev-stale-sock:s', hub.url);
+
+  if (process.platform !== 'win32') {
+    const regularFile = path.join(dir, 'keep-regular.sock');
+    await fs.writeFile(regularFile, 'not-a-socket', 'utf8');
+    const siblingSock = path.join(dir, 'sibling.sock');
+    await createDeadUnixSocket(siblingSock);
+
+    // 1. stopDaemon stale branch never deletes a regular file masquerading as endpoint
+    const dead1 = await createDeadUnixSocket(controlEndpoint(dir, '1'.repeat(32), 'helmx-node'));
+    await fs.writeFile(
+      path.join(dir, 'node.pid'),
+      JSON.stringify({ pid: dead1, instanceId: '1'.repeat(32), endpoint: regularFile }) + '\n',
+      'utf8',
+    );
+    const stopReg = await runCli(['stop', '--data-dir', dir, '--json']);
+    assert.equal(stopReg.code, 0, stopReg.err);
+    assert.equal(await fs.readFile(regularFile, 'utf8'), 'not-a-socket', 'regular file must never be unlinked');
+
+    // 2. stopDaemon stale branch removes only the recorded dead socket, preserving siblings
+    const staleSock1 = controlEndpoint(dir, '2'.repeat(32), 'helmx-node');
+    const dead2 = await createDeadUnixSocket(staleSock1);
+    await fs.writeFile(
+      path.join(dir, 'node.pid'),
+      JSON.stringify({ pid: dead2, instanceId: '2'.repeat(32), endpoint: staleSock1 }) + '\n',
+      'utf8',
+    );
+    const stopStale = await runCli(['stop', '--data-dir', dir, '--json']);
+    assert.equal(stopStale.code, 0, stopStale.err);
+    assert.equal(JSON.parse(stopStale.out).outcome, 'stale');
+    await assert.rejects(fs.lstat(staleSock1), { code: 'ENOENT' }, 'stop must clean stale socket');
+    assert.equal((await fs.lstat(siblingSock)).isSocket(), true, 'stop must not glob sibling sockets');
+
+    // 3. start -d (assertNoLiveInstance) removes only the recorded stale socket and leaves siblings intact
+    const staleSock2 = controlEndpoint(dir, '3'.repeat(32), 'helmx-node');
+    const dead3 = await createDeadUnixSocket(staleSock2);
+    await fs.writeFile(
+      path.join(dir, 'node.pid'),
+      JSON.stringify({ pid: dead3, instanceId: '3'.repeat(32), endpoint: staleSock2 }) + '\n',
+      'utf8',
+    );
+    const start = await runCli(['start', '-d', '--data-dir', dir, '--json']);
+    assert.equal(start.code, 0, start.err);
+    await assert.rejects(fs.lstat(staleSock2), { code: 'ENOENT' }, 'start -d must clean stale socket before respawn');
+    assert.equal((await fs.lstat(siblingSock)).isSocket(), true, 'start -d must not glob sibling sockets');
+  } else {
+    const start = await runCli(['start', '-d', '--data-dir', dir, '--json']);
+    assert.equal(start.code, 0, start.err);
+  }
+  const stopFinal = await runCli(['stop', '--data-dir', dir, '--json']);
+  assert.equal(stopFinal.code, 0, stopFinal.err);
+});
+
+test('defaultSpawnDaemon failure removes child control socket after SIGKILL exit', { timeout: 60_000 }, async (t) => {
+  if (process.platform === 'win32') return;
+  const dir = await tempDir('helmx-rev-spawn-sock-');
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }, { timeout: 60_000 });
+  const instanceId = '4'.repeat(32);
+  const endpoint = controlEndpoint(dir, instanceId, 'helmx-node');
+  const script = [
+    'const net = require("node:net");',
+    'const srv = net.createServer();',
+    'srv.listen(process.env.HELMX_NODE_CONTROL_ENDPOINT, () => {',
+    '  process.send({ type: "helmx-node.ready", instanceId: process.env.HELMX_NODE_INSTANCE_ID, state: "rejected", reason: "bad_token" });',
+    '});',
+    'setInterval(() => {}, 60000);',
+  ].join(' ');
+
+  await assert.rejects(
+    () =>
+      defaultSpawnDaemon({
+        nodePath: process.execPath,
+        args: ['-e', script],
+        execArgv: [],
+        dataDir: dir,
+        env: {
+          ...sanitizedHostEnv(),
+          HELMX_NODE_INSTANCE_ID: instanceId,
+          HELMX_NODE_CONTROL_ENDPOINT: endpoint,
+        },
+        instanceId,
+        endpoint,
+        readyTimeoutMs: 5_000,
+      }),
+    /Hub rejected node registration: bad_token/,
+  );
+  await assert.rejects(fs.lstat(endpoint), { code: 'ENOENT' }, 'failed daemon spawn must clean up its control socket');
 });
 });

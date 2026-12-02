@@ -12,7 +12,7 @@
  *      and **never** kills the candidate or rolls back `node.pid`, since the candidate may already have committed.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { NODE_CONTROL_PRODUCT } from '../control.js';
+import { killChildAndCleanEndpoint, NODE_CONTROL_PRODUCT } from '../control.js';
 import fsp from 'node:fs/promises';
 import process from 'node:process';
 import { randomBytes } from 'node:crypto';
@@ -153,19 +153,7 @@ export async function prepareNodeReplacement(
     throw new Error(`failed to spawn candidate daemon: ${error instanceof Error ? error.message : String(error)}`);
   }
 
-  const killChild = (): void => {
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      // Already exited.
-    }
-    try {
-      if (child.connected) child.disconnect();
-    } catch {
-      // Already disconnected.
-    }
-    child.unref();
-  };
+  const killChild = (): Promise<void> => killChildAndCleanEndpoint(child, endpoint);
 
   type ReadyOutcome =
     | { kind: 'ready' }
@@ -200,7 +188,7 @@ export async function prepareNodeReplacement(
   });
 
   if (ready.kind !== 'ready') {
-    killChild();
+    await killChild();
     await logHandle.close().catch(() => undefined);
     const reason =
       ready.kind === 'starting'
@@ -214,7 +202,7 @@ export async function prepareNodeReplacement(
     throw new Error(`${reason}${tail !== '' ? `\n--- ${options.logPath} last 40 lines ---\n${tail}` : ''}`);
   }
   if (child.pid === undefined) {
-    killChild();
+    await killChild();
     await logHandle.close().catch(() => undefined);
     throw new Error('candidate pid unavailable after reporting ready (internal error)');
   }
@@ -339,7 +327,7 @@ export async function prepareNodeReplacement(
     if (activateSent && activateWritten !== false && phase !== 'rejected') {
       throw new Error('activate was sent without an explicit rejection: refusing abort (must not kill candidate or roll back pid)');
     }
-    killChild();
+    await killChild();
     if (pidWritten) {
       const current = await options.readPidRecord().catch(() => null);
       if (current !== null && current.instanceId === instanceId) {

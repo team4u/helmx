@@ -14,7 +14,18 @@
  * `shutdown('signal')` (which includes `control.close()`) on `SIGINT`/`SIGTERM`.
  */
 import { randomBytes } from 'node:crypto';
-import { atomicWriteJson, controlEndpoint, createControlServer, hubControlRecordPath, HUB_CONTROL_PRODUCT, type ControlServer, type HubControlRecord } from '@helmx/env-io';
+import {
+  atomicWriteJson,
+  controlEndpoint,
+  createControlServer,
+  hubControlRecordPath,
+  HUB_CONTROL_PRODUCT,
+  isProcessAlive,
+  readHubControlRecord,
+  removeStaleControlEndpoint,
+  type ControlServer,
+  type HubControlRecord,
+} from '@helmx/env-io';
 
 export { hubControlRecordPath, readHubControlRecord, HUB_CONTROL_PRODUCT, type HubControlRecord } from '@helmx/env-io';
 
@@ -40,6 +51,10 @@ export async function startHubControlServer(options: {
   port: number;
   requestStop: () => Promise<void>;
 }): Promise<HubControlHandle> {
+  const previous = await readHubControlRecord(options.dataDir).catch(() => null);
+  if (previous !== null && !isProcessAlive(previous.pid)) {
+    await removeStaleControlEndpoint(previous.endpoint);
+  }
   const instanceId = randomBytes(16).toString('hex');
   const endpoint = controlEndpoint(options.dataDir, instanceId, HUB_CONTROL_PRODUCT);
   const recordPath = hubControlRecordPath(options.dataDir);
@@ -59,7 +74,6 @@ export async function startHubControlServer(options: {
   try {
     await server.listening;
   } catch (error) {
-    await removeRecord();
     throw new Error(
       `cannot listen on the Hub control endpoint ${endpoint}: ${error instanceof Error ? error.message : String(error)}`,
     );

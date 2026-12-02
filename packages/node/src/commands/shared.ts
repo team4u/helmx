@@ -103,7 +103,7 @@ export async function statusDaemon(io: NodeCliIo, dataDir: string): Promise<{
  * unverified PIDs). Cleans up `node.pid` via CAS only after confirming process exit or stale death.
  */
 export async function stopDaemon(io: NodeCliIo, dataDir: string): Promise<{ outcome: 'stopped' | 'stale'; pid: number }> {
-  const { controlRequest, CONTROL_STOP_TIMEOUT_MS, STOP_EXIT_TIMEOUT_MS } = await import('../control.js');
+  const { controlRequest, CONTROL_STOP_TIMEOUT_MS, removeStaleControlEndpoint, STOP_EXIT_TIMEOUT_MS } = await import('../control.js');
   const { isAliveOf, pidPath, removePidFileIfMatch, waitForExit } = await import('../cli-context.js');
   const isAlive = isAliveOf(io);
   const record = await readPidRecord(dataDir);
@@ -125,7 +125,9 @@ export async function stopDaemon(io: NodeCliIo, dataDir: string): Promise<{ outc
       );
     }
     // Process is confirmed dead and `node.pid` was not taken over; clean up as stale via CAS.
-    await removePidFileIfMatch(dataDir, record);
+    if (await removePidFileIfMatch(dataDir, record)) {
+      await removeStaleControlEndpoint(record.endpoint);
+    }
     return { outcome: 'stale', pid: record.pid };
   }
   if (!(await waitForExit(record.pid, STOP_EXIT_TIMEOUT_MS, isAlive))) {
@@ -133,6 +135,8 @@ export async function stopDaemon(io: NodeCliIo, dataDir: string): Promise<{ outc
       `stop was accepted, but pid ${record.pid} did not exit within ${STOP_EXIT_TIMEOUT_MS}ms: preserving pid file (${pidPath(dataDir)}) for diagnostics`,
     );
   }
-  await removePidFileIfMatch(dataDir, record);
+  if (await removePidFileIfMatch(dataDir, record)) {
+    await removeStaleControlEndpoint(record.endpoint);
+  }
   return { outcome: 'stopped', pid: record.pid };
 }

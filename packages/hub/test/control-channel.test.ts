@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { rm } from 'node:fs/promises';
+import { lstat, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -14,9 +14,9 @@ import { useTempDir, waitFor } from '@helmx/test-kit/node';
 
 /** `useTempDir` alias so the React hooks lint rule does not misread it inside a plain helper. */
 const makeTempRoot = useTempDir;
-import { controlRequest, CONTROL_TIMEOUT_MS } from '@helmx/env-io';
+import { atomicWriteJson, controlEndpoint, controlRequest, CONTROL_TIMEOUT_MS, HUB_CONTROL_PRODUCT } from '@helmx/env-io';
 import { hubVersion } from '@helmx/kernel';
-import { hubControlRecordPath, readHubControlRecord, type HubControlRecord } from '../src/control.js';
+import { hubControlRecordPath, readHubControlRecord, startHubControlServer, type HubControlRecord } from '../src/control.js';
 import { createHubShutdownCoordinator, runSequentialShutdownSteps } from '../src/shutdown.js';
 
 // `fileURLToPath` (not `new URL(...).pathname`): on Windows the URL pathname is `/D:/...`, which
@@ -90,6 +90,13 @@ test('hub main writes hub-control.json and answers verified status/stop over the
   assert.equal(child.pid, record.pid, 'record describes the live hub process');
   assert.ok(record.version.match(/^\d+\.\d+\.\d+/), `version looks like SemVer (${record.version})`);
   assert.equal(record.version, hubVersion(), 'hub control version matches hubVersion()');
+  if (process.platform === 'win32') {
+    assert.match(record.endpoint, /^\\\\\.\\pipe\\helmx-hub-[0-9a-f]{16}$/);
+  } else {
+    assert.equal(path.dirname(record.endpoint), path.resolve(dataDir), 'Unix hub control socket must reside inside dataDir');
+    assert.match(path.basename(record.endpoint), /^ctl-[0-9a-f]{12}\.sock$/);
+    assert.equal((await stat(record.endpoint)).mode & 0o777, 0o600, 'Unix hub control socket must have 0600 permissions');
+  }
 
   const status = await controlRequest(record.endpoint, { type: 'status', instanceId: record.instanceId }, CONTROL_TIMEOUT_MS, {
     pid: record.pid,
@@ -114,6 +121,9 @@ test('hub main writes hub-control.json and answers verified status/stop over the
   assert.equal(code, 0, `graceful control-channel stop exits 0 (stderr tail: ${stderrOf(child).slice(-400)})`);
   const leftover = await readHubControlRecord(dataDir).catch(() => null);
   assert.equal(leftover, null, 'control record is removed on shutdown');
+  if (process.platform !== 'win32') {
+    await assert.rejects(lstat(record.endpoint), { code: 'ENOENT' }, 'Unix hub control socket is removed on shutdown');
+  }
 });
 
 test('hub main reflects HELMX_VERSION_OVERRIDE consistently across hub-control.json and control status (single hubVersion() source)', { timeout: 120_000 }, async (t) => {
@@ -213,4 +223,105 @@ test('shutdown coordinator executes all steps sequentially, skips closeControl o
     { name: 'second', run: () => { throw new Error('e2'); } },
   ]);
   assert.equal(errs.length, 2);
+});
+
+async function createDeadUnixSocket(sockPath: string): Promise<number> {
+  await mkdir(path.dirname(sockPath), { recursive: true });
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'const net = require("node:net"); const s = net.createServer(); s.listen(process.argv[1], () => { console.log("READY"); });',
+      sockPath,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  await new Promise<void>((resolve, reject) => {
+    let out = '';
+    child.stdout?.on('data', (chunk: Buffer) => {
+      out += chunk.toString('utf8');
+      if (out.includes('READY')) resolve();
+    });
+    child.once('error', reject);
+    child.once('exit', (code) => {
+      if (!out.includes('READY')) reject(new Error(`dead-socket helper exited early (code=${code})`));
+    });
+  });
+  const pid = child.pid!;
+  child.kill('SIGKILL');
+  await new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) resolve();
+    else child.once('exit', () => resolve());
+  });
+  return pid;
+}
+
+test('startHubControlServer removes stale dead previous socket, preserves live socket, and tolerates corrupt hub-control.json', { timeout: 60_000 }, async (t) => {
+  const root = useTempDir(t, 'hctl-hub-stale-');
+  const dataDir = path.join(root, 'data');
+  await mkdir(dataDir, { recursive: true });
+
+  // 1. Dead previous hub-control.json: startup cleans ONLY its recorded dead socket and preserves siblings.
+  if (process.platform !== 'win32') {
+    const deadSock = controlEndpoint(dataDir, '1'.repeat(32), HUB_CONTROL_PRODUCT);
+    const siblingSock = path.join(dataDir, 'keep-sibling.sock');
+    const deadPid = await createDeadUnixSocket(deadSock);
+    await createDeadUnixSocket(siblingSock);
+    await atomicWriteJson(
+      hubControlRecordPath(dataDir),
+      {
+        instanceId: '1'.repeat(32),
+        endpoint: deadSock,
+        pid: deadPid,
+        version: '0.1.0',
+        port: 3202,
+        startedAt: new Date().toISOString(),
+      },
+      { mode: 0o600 },
+    );
+
+    const h1 = await startHubControlServer({ dataDir, version: '0.2.0', port: 3202, requestStop: async () => {} });
+    t.after(() => h1.close(), { timeout: 60_000 });
+    await assert.rejects(lstat(deadSock), { code: 'ENOENT' }, 'dead previous Hub socket must be cleaned');
+    assert.equal((await lstat(siblingSock)).isSocket(), true, 'sibling socket must remain intact');
+    const rec1 = await readHubControlRecord(dataDir);
+    assert.equal(rec1?.endpoint, h1.endpoint);
+    await h1.close();
+
+    // 2. Live previous hub-control.json: must NOT remove the live socket.
+    const liveSock = controlEndpoint(dataDir, '2'.repeat(32), HUB_CONTROL_PRODUCT);
+    const liveServer = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      liveServer.once('error', reject);
+      liveServer.listen(liveSock, () => resolve());
+    });
+    t.after(async () => {
+      await new Promise<void>((resolve) => liveServer.close(() => resolve()));
+    }, { timeout: 60_000 });
+    await atomicWriteJson(
+      hubControlRecordPath(dataDir),
+      {
+        instanceId: '2'.repeat(32),
+        endpoint: liveSock,
+        pid: process.pid,
+        version: '0.1.0',
+        port: 3202,
+        startedAt: new Date().toISOString(),
+      },
+      { mode: 0o600 },
+    );
+    const h2 = await startHubControlServer({ dataDir, version: '0.2.0', port: 3202, requestStop: async () => {} });
+    t.after(() => h2.close(), { timeout: 60_000 });
+    assert.equal((await lstat(liveSock)).isSocket(), true, 'live previous Hub socket must never be unlinked');
+    await h2.close();
+  }
+
+  // 3. Corrupt hub-control.json does not block startup and is overwritten cleanly.
+  await writeFile(hubControlRecordPath(dataDir), '{corrupt', 'utf8');
+  const h3 = await startHubControlServer({ dataDir, version: '0.3.0', port: 3202, requestStop: async () => {} });
+  t.after(() => h3.close(), { timeout: 60_000 });
+  const rec3 = await readHubControlRecord(dataDir);
+  assert.equal(rec3?.version, '0.3.0');
+  assert.equal(rec3?.endpoint, h3.endpoint);
+  await h3.close();
 });

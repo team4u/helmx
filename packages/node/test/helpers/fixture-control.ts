@@ -1,13 +1,14 @@
 import fs from 'node:fs/promises';
 import net from 'node:net';
+import path from 'node:path';
 import process from 'node:process';
 import { controlEndpoint } from '../../src/control.js';
 
 /**
- * Fixture control endpoint: derived with the product's own per-platform naming (Unix socket file under
- * `/tmp`, Windows named pipe `\\.\pipe\<product>-<hash>`) under a fixture-only product prefix. A
- * filesystem path such as `<dir>/ctl-<id>.sock` is only a listenable endpoint on Unix; on Windows it
- * becomes an invalid pipe name (`listen EACCES`).
+ * Fixture control endpoint: derived with the product's own per-platform naming (Unix socket file
+ * `<resolvedDataDir>/ctl-<12hex>.sock`, Windows named pipe `\\.\pipe\<product>-<16hex>`) under a
+ * fixture-only product prefix. A filesystem path such as `<dir>/ctl-<id>.sock` is only a listenable
+ * endpoint on Unix; on Windows it becomes an invalid pipe name (`listen EACCES`).
  */
 export const fixtureEndpoint = (dataDir: string, instanceId: string): string =>
   controlEndpoint(dataDir, instanceId, 'helmx-node-fixture');
@@ -86,6 +87,9 @@ export async function startFixtureControl(options: {
     });
     socket.on('error', () => socket.destroy());
   });
+  if (process.platform !== 'win32') {
+    await fs.mkdir(path.dirname(endpoint), { recursive: true });
+  }
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(endpoint, () => {
@@ -101,7 +105,9 @@ export async function startFixtureControl(options: {
         server.close(() => resolve());
         if (!server.listening) resolve();
       });
-      await fs.rm(endpoint, { force: true }).catch(() => undefined);
+      if (process.platform !== 'win32') {
+        await fs.rm(endpoint, { force: true }).catch(() => undefined);
+      }
     },
   };
 }

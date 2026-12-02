@@ -16,7 +16,6 @@ import {
   logPathOf,
   pidPath,
   readPidRecord,
-  removePidFile,
   removePidFileIfMatch,
   startLockPath,
   waitForExit,
@@ -31,7 +30,9 @@ import {
   controlRequest,
   CONTROL_STOP_TIMEOUT_MS,
   CONTROL_TIMEOUT_MS,
+  killChildAndCleanEndpoint,
   READY_TIMEOUT_MS,
+  removeStaleControlEndpoint,
   STOP_EXIT_TIMEOUT_MS,
   NODE_CONTROL_PRODUCT,
   type DaemonReadyState,
@@ -94,7 +95,7 @@ export async function defaultSpawnDaemon(options: {
   endpoint: string;
   readyTimeoutMs?: number;
 }): Promise<{ pid: number; readyState: DaemonReadyState; logPath: string }> {
-  const { nodePath, args, execArgv, dataDir, env, instanceId } = options;
+  const { nodePath, args, execArgv, dataDir, env, instanceId, endpoint } = options;
   const readyTimeoutMs = options.readyTimeoutMs ?? READY_TIMEOUT_MS;
   await fsp.mkdir(dataDir, { recursive: true });
   const logFile = logPathOf(dataDir);
@@ -164,14 +165,8 @@ export async function defaultSpawnDaemon(options: {
     return { pid: child.pid, readyState: outcome.state, logPath: logFile };
   }
 
-  // Failure path: kill only the ChildProcess we own and preserve diagnostic logs.
-  try {
-    child.kill('SIGKILL');
-  } catch {
-    // Already exited.
-  }
-  detachChannel();
-  child.unref();
+  // Failure path: kill only the ChildProcess we own, wait briefly for exit, clean socket, and preserve logs.
+  await killChildAndCleanEndpoint(child, endpoint);
   await logHandle.close().catch(() => undefined);
   if (outcome.kind === 'rejected') {
     throw new UsageError(
@@ -262,7 +257,17 @@ async function assertNoLiveInstance(io: NodeCliIo, dataDir: string): Promise<voi
       'control_unreachable',
     );
   }
-  await removePidFile(dataDir);
+  if (await removePidFileIfMatch(dataDir, existing)) {
+    await removeStaleControlEndpoint(existing.endpoint);
+    return;
+  }
+  const replacement = await readPidRecord(dataDir);
+  if (replacement !== null) {
+    throw new UsageError(
+      `pid file changed concurrently while clearing stale pid ${existing.pid} (now pid ${replacement.pid}, ${pidPath(dataDir)}); retry or inspect with helmx-node status`,
+      'already_running',
+    );
+  }
 }
 
 /** Start the daemon detached under `withStartLock` and persist `node.pid`. */
@@ -305,6 +310,7 @@ export async function startDaemon(
         throw new AggregateError([error], `failed to write PID record and could not confirm background process ${pid} stopped; manual cleanup required`);
       }
       await removePidFileIfMatch(dataDir, { pid, instanceId, endpoint });
+      await removeStaleControlEndpoint(endpoint);
       throw error;
     }
     return { pid, logPath, readyState };
@@ -331,7 +337,9 @@ async function stopTrackedInstance(io: NodeCliIo, dataDir: string, record: PidRe
   if (!(await waitForExit(record.pid, STOP_EXIT_TIMEOUT_MS, isAliveOf(io)))) {
     return `pid ${record.pid} did not exit within ${STOP_EXIT_TIMEOUT_MS}ms; pid file retained for diagnostics`;
   }
-  await removePidFileIfMatch(dataDir, record);
+  if (await removePidFileIfMatch(dataDir, record)) {
+    await removeStaleControlEndpoint(record.endpoint);
+  }
   return undefined;
 }
 
