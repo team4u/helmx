@@ -22,8 +22,7 @@ import {
   type EnvExecResponse,
   type Profile,
 } from '@helmx/protocol'
-import { PluginHost } from '@helmx/kernel'
-import { PluginHostBackendFixtureBase } from '../../kernel/test/helpers/plugin-host-backend.js'
+import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   WORKFLOW_RUNS_SIGNAL_DOC,
@@ -35,8 +34,11 @@ import { MemoryDocStore, MemoryKvStore, deferred, makeConversationSummary } from
 
 const timeout = { timeout: 60_000 } as const
 const META = (name: string) => `export const meta = { name: ${JSON.stringify(name)}, description: "standalone test" }\n`
+const unsupported = (what: string): never => {
+  throw new HelmxError('unsupported', `test fixture does not implement host capability: ${what}`, 501)
+}
 
-class StandaloneFakeBackend extends PluginHostBackendFixtureBase {
+class StandaloneFakeBackend implements PluginHostBackend {
   conversations = new Map<number, ConversationSummary>()
   createdInputs: ConversationInit[] = []
   spawns: AgentSpawnRequest[] = []
@@ -51,9 +53,20 @@ class StandaloneFakeBackend extends PluginHostBackendFixtureBase {
     output: `ran:${Array.isArray(req.command) ? req.command.join(' ') : req.command}`,
     timedOut: false,
   })
+  profiles: PluginHostBackend['profiles']
+  skills: PluginHostBackend['skills'] = {
+    list: () => unsupported('skills.list'),
+    readFile: () => unsupported('skills.readFile'),
+    ensureSkill: async () => {},
+  }
+  secrets: PluginHostBackend['secrets'] = {
+    get: () => unsupported('secrets.get'),
+    set: () => unsupported('secrets.set'),
+    delete: () => unsupported('secrets.delete'),
+    addRedaction: () => unsupported('secrets.addRedaction'),
+  }
 
   constructor() {
-    super()
     this.conversations.set(1, makeConversationSummary({ id: 1, ownedBy: 'human', cwd: '/conv/1', nodeId: 'local' }))
     this.registeredProfiles.set('ops', { id: 'ops', name: 'Ops', cwd: '/profile/ops', nodeId: 'gpu-1' })
     this.profiles = {
@@ -69,6 +82,30 @@ class StandaloneFakeBackend extends PluginHostBackendFixtureBase {
     }
   }
 
+  isClosing(): boolean { return false }
+  redact(text: string): string { return text }
+  forkConversation(): Promise<never> { return unsupported('forkConversation') }
+  searchConversations(): Promise<never> { return unsupported('searchConversations') }
+  getConversationDetail(): Promise<never> { return unsupported('getConversationDetail') }
+  getConversationSubmission(): Promise<never> { return unsupported('getConversationSubmission') }
+  updateConversationGuarded(): Promise<never> { return unsupported('updateConversationGuarded') }
+  setConversationRuntimeModel(): Promise<never> { return unsupported('setConversationRuntimeModel') }
+  deleteConversationGuarded(): Promise<never> { return unsupported('deleteConversationGuarded') }
+  resetConversationGuarded(): Promise<never> { return unsupported('resetConversationGuarded') }
+  compactConversationGuarded(): Promise<never> { return unsupported('compactConversationGuarded') }
+  submitInputGuarded(): Promise<never> { return unsupported('submitInputGuarded') }
+  listArtifacts(): never { return unsupported('listArtifacts') }
+  createArtifact(): Promise<never> { return unsupported('createArtifact') }
+  readArtifact(): Promise<never> { return unsupported('readArtifact') }
+  completeText(): Promise<never> { return unsupported('completeText') }
+  executionEnv(): Promise<never> { return unsupported('executionEnv') }
+  withFileLock<T>(): Promise<T> { return unsupported('withFileLock') }
+  atomicWriteFile(): Promise<never> { return unsupported('atomicWriteFile') }
+  resolveSpawnTarget(): Promise<never> { return unsupported('resolveSpawnTarget') }
+  listActiveSpawnExecutions(): never[] { return [] }
+  inspectNodePathUsage(): { activeConversations: number; activeSpawns: number } { return { activeConversations: 0, activeSpawns: 0 } }
+  refreshModels(): Promise<never> { return unsupported('refreshModels') }
+  listModels(): never[] { return [] }
   dispatchTrigger(): Promise<void> { return Promise.resolve() }
   deliverAgentReport(): Promise<void> { return Promise.resolve() }
   createConversation(init: ConversationInit): Promise<ConversationSummary> {
