@@ -157,10 +157,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const hasLoadedIndexRef = useRef(false)
   const prevMetaRevRef = useRef<number | null>(null)
 
-  // Keep refs to editing/dirty state so background meta.rev refresh never clobbers unsaved drafts.
+  // Keep ref to full editing state so background meta.rev refresh and manual refresh never
+  // swap activeNote.sha256 under an open editor (protecting CAS conflict checks & drafts).
   const isDirty = editing && activeNote !== undefined && draftContent !== activeNote.content
-  const editingDirtyRef = useRef(false)
-  editingDirtyRef.current = editing && isDirty
+  const editingRef = useRef(false)
+  editingRef.current = editing
   const selectedPathRef = useRef(selectedPath)
   selectedPathRef.current = selectedPath
 
@@ -263,7 +264,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
     void fetchIndex({ silent: true })
     const currentPath = selectedPathRef.current
-    if (currentPath !== '' && !editingDirtyRef.current) {
+    if (currentPath !== '' && !editingRef.current) {
       void fetchNote(currentPath, { silent: true })
     }
   }, [metaRev, fetchIndex, fetchNote])
@@ -375,14 +376,19 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   const refresh = useCallback((): void => {
     void fetchIndex()
-    if (selectedPath !== '' && !editingDirtyRef.current) {
+    if (selectedPath !== '' && !editingRef.current) {
       void fetchNote(selectedPath)
     }
   }, [fetchIndex, fetchNote, selectedPath])
 
   const openAssistant = useCallback((): void => {
-    const hasNotesConversation = conversations.some((c) => c.profileId === NOTES_CLIENT_PROFILE_ID)
-    const target = hasNotesConversation
+    const hasTopLevelHumanNotesConversation = conversations.some(
+      (c) =>
+        c.profileId === NOTES_CLIENT_PROFILE_ID &&
+        c.parentConversationId === undefined &&
+        (c.ownedBy ?? 'human') === 'human',
+    )
+    const target = hasTopLevelHumanNotesConversation
       ? `conversation:profile:${NOTES_CLIENT_PROFILE_ID}`
       : `agent:${NOTES_CLIENT_PROFILE_ID}`
     if (isSplit) {

@@ -684,18 +684,45 @@ describe('notes-client-interactions', () => {
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'index').length, indexCountBefore + 1)
       assert.ok((host.textContent ?? '').includes('Updated silently after assistant turn.'))
 
-      // Live meta.rev increment while editing dirty draft MUST NOT clobber user's unsaved text
+      // Entering Edit mode (even BEFORE typing any changes) MUST skip meta.rev & manual Refresh
+      // note refetches so activeNote.sha256 is never silently swapped to bypass 409 CAS checks.
       await act(async () => {
         buttonByText(host, 'Edit').click()
       })
       const editor = host.querySelector('textarea') as HTMLTextAreaElement | null
       assert.ok(editor !== null)
+      const readCountBeforeCleanEditRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
+      serverOverviewBody = '# Vault Overview\n\nDisk changed while clean editor is open.'
+      setBuiltinClientStub({ docs: { meta: { rev: 3 } }, conversations: [notesConv] })
+      await mounted.rerender()
+      assert.equal(
+        harness.logs.actions.filter((a) => a.actionId === 'read').length,
+        readCountBeforeCleanEditRev,
+        'meta.rev must not refetch active note while editor is open (even when not dirty)',
+      )
+      await act(async () => {
+        buttonByText(host, 'Refresh').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(
+        harness.logs.actions.filter((a) => a.actionId === 'read').length,
+        readCountBeforeCleanEditRev,
+        'manual Refresh must not swap activeNote.sha256 while editor is open',
+      )
+      assert.equal(
+        buttonByText(host, 'Save').disabled,
+        true,
+        'clean editor must not falsely turn dirty after background disk updates',
+      )
+
+      // Live meta.rev increment while editing dirty draft MUST NOT clobber user's unsaved text
       await act(async () => {
         setTextareaValue(editor, 'My unsaved local draft text')
       })
       const readCountBeforeDirtyRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
       serverOverviewBody = '# Vault Overview\n\nDisk changed while editing.'
-      setBuiltinClientStub({ docs: { meta: { rev: 3 } }, conversations: [notesConv] })
+      setBuiltinClientStub({ docs: { meta: { rev: 4 } }, conversations: [notesConv] })
       await mounted.rerender()
       assert.equal(
         harness.logs.actions.filter((a) => a.actionId === 'read').length,
@@ -703,6 +730,51 @@ describe('notes-client-interactions', () => {
         'must not refetch active note while user has unsaved draft edits',
       )
       assert.equal(editor.value, 'My unsaved local draft text', 'unsaved draft must remain intact')
+
+      // Saving sends the original sha256 captured when the note was opened, never a silently-swapped digest
+      await act(async () => {
+        buttonByText(host, 'Save').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const saveCall = harness.logs.actions.find((a) => a.actionId === 'save')
+      assert.ok(saveCall !== undefined)
+      assert.equal(saveCall.input['expectedSha256'], 'sha-overview-1')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions, opening agent:notes standby page instead', TIMEOUT, async () => {
+    const derivedSubagentConv: ConversationSummary = {
+      ...makeNotesConv(11, 'notes'),
+      parentConversationId: 1,
+      ownedBy: 'helmx',
+    }
+    const automatedTopLevelConv: ConversationSummary = {
+      ...makeNotesConv(12, 'notes'),
+      ownedBy: 'helmx',
+    }
+    const nonHumanNotesConvs = [derivedSubagentConv, automatedTopLevelConv]
+    setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: nonHumanNotesConvs })
+
+    const harness = createHarness({
+      locale: 'en',
+      isSplit: false,
+      conversations: nonHumanNotesConvs,
+      onAction: (actionId) => (actionId === 'index' ? structuredClone(SAMPLE_INDEX) : {}),
+    })
+
+    const mounted = await harness.mount({})
+    try {
+      await act(async () => {
+        buttonByText(mounted.host, 'Open Notes Assistant').click()
+      })
+      assert.deepEqual(
+        harness.logs.splitScreens,
+        ['agent:notes'],
+        'CTA must open agent:notes standby page when only derived/helmx-owned notes sessions exist',
+      )
     } finally {
       mounted.unmount()
     }
