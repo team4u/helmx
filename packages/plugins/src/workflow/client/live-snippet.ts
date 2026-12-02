@@ -82,15 +82,22 @@ export function resolveLiveSnippet(
     if (input.runNode?.phaseTitle) return { text: input.runNode.phaseTitle }
     return { text: resolveLocalizedText(COPY.snippetStarting, locale) }
   }
-  if (input.status === 'error' || input.status === 'aborted') {
+  if (input.status === 'aborted') {
+    const reason = input.runNode?.error?.trim() || (input.run?.status === 'aborted' ? input.run.error?.trim() : '')
+    return {
+      text: reason ? firstLineOf(reason, 100) : resolveLocalizedText(COPY.snippetAborted, locale),
+      isError: false,
+    }
+  }
+  if (input.status === 'error') {
     const err =
       input.runNode?.error?.trim() ||
       input.run?.error?.trim() ||
       (input.runNode?.gate?.ok === false ? input.runNode.gate.output.trim() : '')
     if (err) return { tag: resolveLocalizedText(COPY.tagError, locale), text: firstLineOf(err, 100), isError: true }
     return {
-      text: resolveLocalizedText(input.status === 'aborted' ? COPY.snippetAborted : COPY.snippetExecFailed, locale),
-      isError: input.status === 'error',
+      text: resolveLocalizedText(COPY.snippetExecFailed, locale),
+      isError: true,
     }
   }
   if (input.status === 'done') {

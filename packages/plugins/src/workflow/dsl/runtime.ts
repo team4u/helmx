@@ -34,6 +34,7 @@ import { resolveAgentCallConfig } from './agent-call-config.js'
 import { replayCachedSuccess, replayFailedAttempts } from './agent-replay.js'
 import {
   errorMessageOf,
+  settleInflightNodes,
   type ActionJournalPayload,
   type CompletedChild,
   type RecordAgentAttempt,
@@ -74,6 +75,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
   const inflightActionWrites = new Set<Promise<void>>()
   const completedByLabel = new Map<string, CompletedChild>()
   const openLaunches = new Map<number, string>()
+  const nodeIndexByCallId = new Map<number, number>()
   const journalIoErrors: string[] = []
 
   let callIndex = 0
@@ -128,6 +130,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
   }
 
   const emitNode = (index: number, node: WorkflowNodeState): void => {
+    if (settled) return
     const snapshot = { ...node }
     nodesByIndex.set(index, snapshot)
     options.onEvent?.({ type: 'node', node: snapshot })
@@ -149,10 +152,26 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
   return await new Promise<WorkflowRunResult>((resolve) => {
     const respond = (callId: number, ok: boolean, value?: unknown, error?: string, fatal?: boolean): void => {
       openLaunches.delete(callId)
+      const boundNodeIndex = nodeIndexByCallId.get(callId)
+      nodeIndexByCallId.delete(callId)
       if (workerStopped) return
       const safeError = error === undefined ? undefined : redactText(error)
       if (fatal) {
-        finish({ status: 'failed', error: safeError ?? 'Fatal workflow error.' })
+        const fatalError = safeError ?? 'Fatal workflow error.'
+        if (boundNodeIndex !== undefined) {
+          const existing = nodesByIndex.get(boundNodeIndex)
+          if (existing !== undefined && (existing.status === 'running' || existing.status === 'pending')) {
+            const at = Date.now()
+            emitNode(boundNodeIndex, {
+              ...existing,
+              status: 'failed',
+              settledAt: at,
+              ...(existing.startedAt !== undefined ? { durationMs: Math.max(0, at - existing.startedAt) } : {}),
+              error: fatalError,
+            })
+          }
+        }
+        finish({ status: 'failed', error: fatalError })
         return
       }
       worker.postMessage({ type: 'response', callId, ok, value, error: safeError, fatal })
@@ -180,15 +199,25 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         if (isSuspended() && inflightActions.size > 0) {
           await Promise.allSettled([...inflightActions])
         }
-        if (inflightActionWrites.size > 0) {
+        while (inflightActionWrites.size > 0) {
           await Promise.allSettled([...inflightActionWrites])
         }
         settled = true
         await worker.terminate().catch(() => {})
+        const nodes =
+          !isSuspended() && finalizedResult.status !== 'completed'
+            ? settleInflightNodes(orderedNodes(), {
+                status: 'aborted',
+                settledAt: Date.now(),
+                ...(finalizedResult.status === 'killed' && finalizedResult.error !== undefined
+                  ? { error: finalizedResult.error }
+                  : {}),
+              })
+            : orderedNodes()
         resolve({
           ...finalizedResult,
           meta,
-          nodes: orderedNodes(),
+          nodes,
           timeline: timeline.snapshot(),
           agentCount,
           replayedCount,
@@ -229,6 +258,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       inflightActionWrites,
       completedByLabel,
       openLaunches,
+      nodeIndexByCallId,
       pendingNativeReattaches,
       isAborted: () => aborted,
       isWorkerStopped: () => workerStopped,
@@ -297,6 +327,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       const index = callIndex++
       actionCount++
       openLaunches.set(callId, opts.actionId)
+      nodeIndexByCallId.set(callId, index)
 
       const node: WorkflowNodeState = {
         id: `action-${index}`,
@@ -317,16 +348,6 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       }
 
       if (replayed.hit && replayed.entry?.type === 'action') {
-        replayedCount++
-        const at = Date.now()
-        node.status = 'done'
-        node.cached = true
-        node.startedAt = at
-        node.settledAt = at
-        node.durationMs = 0
-        if (replayed.entry.result !== undefined) node.output = replayed.entry.result
-        emitNode(index, node)
-
         const effectiveIdempotent = opts.idempotent ?? replayed.entry.idempotent === true
         if (!inPlaceResume || inheritedEntries?.has(replayed.entry) === true) {
           try {
@@ -344,6 +365,15 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
             return
           }
         }
+        replayedCount++
+        const at = Date.now()
+        node.status = 'done'
+        node.cached = true
+        node.startedAt = at
+        node.settledAt = at
+        node.durationMs = 0
+        if (replayed.entry.result !== undefined) node.output = replayed.entry.result
+        emitNode(index, node)
         replay.consumeAction(replayed.entry)
         respond(callId, true, replayed.entry.result ?? null)
         return

@@ -158,20 +158,15 @@ export function formatNodeStats(node: WorkflowNodeState): string[] {
   return parts
 }
 
-/** Trust backend authoritative `run.resumable` on failed runs; zero client error-code guessing. */
+/** Trust backend authoritative `run.resumable` on failed/aborted runs; zero client guessing. */
 export function canResumeWorkflowRun(run: WorkflowRunSummary): boolean {
   if (run.kind === 'subagent' || run.resumedByRunId !== undefined) return false
-  if (run.status === 'failed') return run.resumable === true
-  return run.status === 'aborted'
+  return (run.status === 'failed' || run.status === 'aborted') && run.resumable === true
 }
 
 export function canResumeSubagentRun(run: WorkflowRunSummary | undefined): boolean {
   if (run === undefined || run.kind !== 'subagent' || run.resumedByRunId !== undefined) return false
-  if (run.status === 'failed') return run.resumable === true
-  if (run.status === 'aborted') {
-    return (run.nodes ?? []).some((n) => n.conversationId !== undefined || (n.executionId !== undefined && n.executionId !== ''))
-  }
-  return false
+  return (run.status === 'failed' || run.status === 'aborted') && run.resumable === true
 }
 
 export function canReplayWorkflowRun(run: WorkflowRunSummary): boolean {

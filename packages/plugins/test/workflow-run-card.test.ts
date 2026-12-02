@@ -151,18 +151,23 @@ test('canResumeWorkflowRun / canResumeSubagentRun / canReplayWorkflowRun / listR
   assert.equal(m.canResumeWorkflowRun(run({ status: 'failed', resumable: true })), true)
   assert.equal(m.canResumeWorkflowRun(run({ status: 'failed', resumable: false })), false)
   assert.equal(m.canResumeWorkflowRun(run({ status: 'failed' })), false, '缺失 resumable=true 不猜测可恢复')
-  assert.equal(m.canResumeWorkflowRun(run({ status: 'aborted' })), true)
+  assert.equal(m.canResumeWorkflowRun(run({ status: 'aborted', resumable: true })), true)
+  assert.equal(m.canResumeWorkflowRun(run({ status: 'aborted', resumable: false })), false)
+  assert.equal(m.canResumeWorkflowRun(run({ status: 'aborted' })), false, 'aborted 缺失 resumable=true 同样不猜测可恢复')
   assert.equal(m.canResumeWorkflowRun(run({ status: 'failed', resumable: true, resumedByRunId: 'wf_next' })), false)
+  assert.equal(m.canResumeWorkflowRun(run({ status: 'aborted', resumable: true, resumedByRunId: 'wf_next' })), false)
   assert.equal(m.canResumeWorkflowRun(run({ status: 'failed', resumable: true, kind: 'subagent' })), false)
   assert.equal(m.canResumeWorkflowRun(run({ status: 'completed' })), false)
 
   assert.equal(m.canResumeSubagentRun(run({ kind: 'subagent', status: 'failed', resumable: true })), true)
   assert.equal(m.canResumeSubagentRun(run({ kind: 'subagent', status: 'failed', resumable: false })), false)
+  assert.equal(m.canResumeSubagentRun(run({ kind: 'subagent', status: 'aborted', resumable: true })), true)
+  assert.equal(m.canResumeSubagentRun(run({ kind: 'subagent', status: 'aborted', resumable: false })), false)
   assert.equal(
     m.canResumeSubagentRun(run({ kind: 'subagent', status: 'aborted', nodes: [node({ id: 's', conversationId: 11 })] })),
-    true,
+    false,
+    'subagent aborted 同样只信权威 run.resumable，不再按 nodes 猜测',
   )
-  assert.equal(m.canResumeSubagentRun(run({ kind: 'subagent', status: 'aborted', nodes: [node({ id: 's' })] })), false)
   assert.equal(m.canResumeSubagentRun(run({ kind: 'subagent', status: 'failed', resumable: true, resumedByRunId: 'wf_2' })), false)
 
   assert.equal(m.canReplayWorkflowRun(run({ status: 'completed', kind: 'workflow' })), true)
@@ -176,7 +181,7 @@ test('canResumeWorkflowRun / canResumeSubagentRun / canReplayWorkflowRun / listR
       run({ id: 'wf_no', conversationId: 1, status: 'failed', resumable: false }),
       run({ id: 'wf_taken', conversationId: 1, status: 'failed', resumable: true, resumedByRunId: 'wf_next' }),
       run({ id: 'wf_other', conversationId: 2, status: 'failed', resumable: true }),
-      run({ id: 'wf_aborted', conversationId: 1, status: 'aborted' }),
+      run({ id: 'wf_aborted', conversationId: 1, status: 'aborted', resumable: true }),
     ],
     1,
   )
@@ -279,6 +284,21 @@ test('resolveLiveSnippet：优先级 loadError > pendingAsk > live.tools > live.
   )
   assert.deepEqual(
     m.resolveLiveSnippet({ status: 'aborted', runNode: node({ id: 'x', status: 'aborted' }) }, 'en'),
+    { text: 'Aborted', isError: false },
+  )
+  assert.deepEqual(
+    m.resolveLiveSnippet({ status: 'aborted', runNode: node({ id: 'x', status: 'aborted', error: 'Workflow aborted.' }) }, 'en'),
+    { text: 'Workflow aborted.', isError: false },
+  )
+  assert.deepEqual(
+    m.resolveLiveSnippet(
+      {
+        status: 'aborted',
+        run: run({ status: 'failed', error: 'Sibling fatal' }),
+        runNode: node({ id: 'x', status: 'aborted' }),
+      },
+      'en',
+    ),
     { text: 'Aborted', isError: false },
   )
   assert.deepEqual(

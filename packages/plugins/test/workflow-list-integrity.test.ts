@@ -205,6 +205,8 @@ describe('WorkflowService listRuns integrity', () => {
       { name: 'bad updatedAt', key: 'wf_baduat000001', value: makeValidHeader({ id: 'wf_baduat000001', updatedAt: null }), wantProblem: 'updatedAt invalid' },
       { name: 'bad settledAt', key: 'wf_badsat000001', value: makeValidHeader({ id: 'wf_badsat000001', settledAt: -5 }), wantProblem: 'settledAt invalid' },
       { name: 'bad errorCode', key: 'wf_badec0000001', value: makeValidHeader({ id: 'wf_badec0000001', errorCode: 123 }), wantProblem: 'errorCode invalid' },
+      { name: 'bad resumable', key: 'wf_badres000001', value: makeValidHeader({ id: 'wf_badres000001', resumable: 'yes' }), wantProblem: 'resumable invalid' },
+      { name: 'bad nonResumableCode', key: 'wf_badnrc000001', value: makeValidHeader({ id: 'wf_badnrc000001', nonResumableCode: 'unknown_code' }), wantProblem: 'nonResumableCode invalid' },
     ]
     for (const c of cases) {
       const kv = createMemoryKvStore<RunHeader>()

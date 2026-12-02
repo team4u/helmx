@@ -32,6 +32,7 @@ import {
   COPY,
   actionFailedNotice,
   attemptBadge,
+  nonResumableReasonLabel,
   resumeInitiatedNotice,
   statusLabel,
   traceOpenChildLabel,
@@ -224,6 +225,8 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   const stats = useMemo(() => formatNodeStats(effectiveNode), [effectiveNode])
   const resolvedModel = useMemo(() => resolveNodeModel(effectiveNode, summary), [effectiveNode, summary])
   const resolvedModelShort = useMemo(() => formatModelShortName(resolvedModel), [resolvedModel])
+  const nonResumableCode =
+    standalone && run?.resumedByRunId === undefined && run?.resumable === false ? run.nonResumableCode : undefined
   const hasDetailContent =
     hasSlimmedOutput ||
     effectiveNode.agentType !== undefined ||
@@ -235,7 +238,8 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     effectiveNode.gate !== undefined ||
     effectiveNode.prompt !== undefined ||
     outputPretty !== undefined ||
-    effectiveNode.error !== undefined
+    effectiveNode.error !== undefined ||
+    nonResumableCode !== undefined
 
   const isRunning = status === 'working' || status === 'blocked'
   const startedAt = effectiveNode.startedAt ?? (standalone ? run?.createdAt : undefined)
@@ -262,8 +266,11 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     if (effectiveNode.tokens !== undefined && effectiveNode.tokens > 0) {
       items.push({ key: t(COPY.nodeKvTokens), value: <span className="tabular-nums">{effectiveNode.tokens.toLocaleString()}</span> })
     }
+    if (nonResumableCode !== undefined) {
+      items.push({ key: t(COPY.runKvResumability), value: nonResumableReasonLabel(nonResumableCode, locale) })
+    }
     return items
-  }, [effectiveNode, inspectNodeId, resolvedModel, settledMs, locale])
+  }, [effectiveNode, inspectNodeId, resolvedModel, settledMs, nonResumableCode, locale])
 
   const rowClass = [
     'wf-node-card',
@@ -487,7 +494,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
               </div>
             ) : null}
             {effectiveNode.error ? (
-              <Callout tone="err">{effectiveNode.error}</Callout>
+              <Callout tone={effectiveNode.status === 'aborted' ? 'warn' : 'err'}>{effectiveNode.error}</Callout>
             ) : null}
           </div>
         ) : null}

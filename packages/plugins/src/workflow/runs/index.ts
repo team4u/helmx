@@ -13,6 +13,7 @@ export {
 export { CancellationTracker } from './cancellation.js'
 export { SAFE_NAME, WorkflowLibrary } from './library-store.js'
 export {
+  applyTerminalResumability,
   classifyRunFailureCode,
   inspectRunResumability,
   MAX_CRASH_RECOVERIES,

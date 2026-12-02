@@ -2,6 +2,7 @@
  * runs/resumability.ts — Structured failure classification and single authoritative resumability evaluator.
  */
 import { HelmxError } from '@helmx/protocol'
+import { isWorkflowNonResumableCode } from '../../contracts.js'
 import {
   journalCoordKey,
   readJournal,
@@ -21,6 +22,7 @@ export const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'syntax_error',
   'crash_recovery_limit',
   'missing_subagent_spec',
+  'missing_execution_handle',
   'missing_script_source',
 ])
 
@@ -55,7 +57,7 @@ export interface ResumabilityContext {
 }
 
 export interface InspectResumabilityOptions {
-  mode?: 'failed' | 'startup_in_place' | 'explicit_resume'
+  mode?: 'terminal' | 'startup_in_place' | 'explicit_resume'
   hasExplicitScriptOverride?: boolean
 }
 
@@ -290,7 +292,7 @@ export function inspectRunResumability(
   ctx: ResumabilityContext = {},
   options: InspectResumabilityOptions = {},
 ): RunResumabilityVerdict {
-  const mode = options.mode ?? 'failed'
+  const mode = options.mode ?? 'terminal'
 
   if (mode === 'startup_in_place') {
     const projectedCrashes = header.phase === 'suspended' ? (header.crashRecoveries ?? 0) : (header.crashRecoveries ?? 0) + 1
@@ -372,11 +374,11 @@ export function inspectRunResumability(
     }
   }
 
-  // mode === 'failed'
-  if (header.status !== 'failed') {
-    return { resumable: false, code: 'not_failed', reason: `状态为 ${header.status}（非 failed）` }
+  // mode === 'terminal' (evaluates both failed and aborted terminal runs)
+  if (header.status !== 'failed' && header.status !== 'aborted') {
+    return { resumable: false, code: 'not_resumable_status', reason: `状态为 ${header.status}（仅 failed/aborted 支持续跑）` }
   }
-  if (header.errorCode !== undefined && NON_RETRYABLE_ERROR_CODES.has(header.errorCode)) {
+  if (header.status === 'failed' && header.errorCode !== undefined && NON_RETRYABLE_ERROR_CODES.has(header.errorCode)) {
     return {
       resumable: false,
       code: header.errorCode,
@@ -389,13 +391,20 @@ export function inspectRunResumability(
   }
 
   if (header.kind === 'subagent') {
-    const exec = header.execution ?? detail.subagentMeta?.execution
-    const hasHandle = exec?.conversationId !== undefined || exec?.executionId !== undefined
-    if (detail.subagentSpec === undefined || !hasHandle) {
+    if (detail.subagentSpec === undefined) {
       return {
         resumable: false,
         code: 'missing_subagent_spec',
-        reason: '缺少可续接执行句柄或持久化规格 subagentSpec',
+        reason: '缺少持久化规格 subagentSpec',
+      }
+    }
+    const exec = header.execution ?? detail.subagentMeta?.execution
+    const hasHandle = exec?.conversationId !== undefined || exec?.executionId !== undefined
+    if (!hasHandle) {
+      return {
+        resumable: false,
+        code: 'missing_execution_handle',
+        reason: '子会话尚未建立，无可执行续接句柄',
       }
     }
     return { resumable: true, kind: 'subagent', spec: detail.subagentSpec }
@@ -406,4 +415,27 @@ export function inspectRunResumability(
     return { resumable: false, code: 'missing_script_source', reason: '未持久化脚本源' }
   }
   return workflowResumableVerdict(header, scriptRes, ctx)
+}
+
+/**
+ * Evaluates and writes authoritative `resumable` and `nonResumableCode` onto a settled RunHeader.
+ * Non-interrupted (`running` / `completed`) headers have both fields cleared.
+ */
+export function applyTerminalResumability(
+  header: RunHeader,
+  detail: RunDetail,
+  ctx: ResumabilityContext,
+): void {
+  if (header.status !== 'failed' && header.status !== 'aborted') {
+    delete header.resumable
+    delete header.nonResumableCode
+    return
+  }
+  const verdict = inspectRunResumability(header, detail, ctx, { mode: 'terminal' })
+  header.resumable = verdict.resumable
+  if (!verdict.resumable && isWorkflowNonResumableCode(verdict.code)) {
+    header.nonResumableCode = verdict.code
+  } else {
+    delete header.nonResumableCode
+  }
 }
