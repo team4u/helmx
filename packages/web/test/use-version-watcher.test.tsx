@@ -79,7 +79,7 @@ function dispatchVisibility(visible: boolean): void {
 const CLEAN_COMPOSER: ComposerDirtySnapshot = { hasDraftText: false, editingEntry: false, hasAttachments: false, busy: false }
 
 interface Harness {
-  renderStore: (bootId: string | null, overrides?: { activeModal?: HelmxStoreValue['activeModal']; drawerStack?: HelmxStoreValue['drawerStack'] }) => void
+  renderStore: (bootId: string | null, overrides?: { activeModal?: HelmxStoreValue['activeModal']; rightStack?: HelmxStoreValue['rightStack'] }) => void
   store: () => HelmxExternalStore
   view: () => VersionWatcherView
   fetchCalls: Array<{ url: string; init: RequestInit }>
@@ -158,17 +158,23 @@ function mountWatcher(initialHtml = builtIndexHtml(CURRENT_ENTRY), nav: { locati
   // kernelBootId 经真实 setter 推进（auth 领域订阅通知）；其余覆写按用例一次性水合。
   const renderStore = (
     bootId: string | null,
-    overrides: { activeModal?: HelmxStoreValue['activeModal']; drawerStack?: HelmxStoreValue['drawerStack'] } = {},
+    overrides: { activeModal?: HelmxStoreValue['activeModal']; rightStack?: HelmxStoreValue['rightStack'] } = {},
   ): void => {
-    const { activeModal, drawerStack } = overrides
+    const { activeModal, rightStack } = overrides
     act(() => {
       store.setKernelBootId(bootId)
       if (activeModal !== undefined) store.actions.setActiveModal(activeModal)
-      if (drawerStack !== undefined) {
-        store.actions.closeAllDrawers()
-        for (const frame of drawerStack) {
-          if (frame.kind === 'conversation') store.actions.openConversationDrawer(frame.conversationId)
-          else store.actions.openWorkbenchDrawer({ tab: frame.tab, conversationId: frame.conversationId })
+      if (rightStack !== undefined) {
+        store.actions.closeRightStage()
+        for (const frame of rightStack) {
+          if (frame.kind === 'conversation') {
+            store.actions.openRightConversation(frame.conversationId)
+            if (frame.tab !== undefined) store.actions.setRightConversationTab(frame.tab)
+          } else if (frame.kind === 'workbench') {
+            store.actions.openRightWorkbench({ tab: frame.tab, conversationId: frame.conversationId })
+          } else {
+            store.actions.openTarget(frame, { split: true })
+          }
         }
       }
     })
@@ -651,18 +657,34 @@ describe("use-version-watcher", () => {
     await flush()
     assert.equal(h.view().deferReason, 'background-draft-and-modal', '后台草稿 + 打开窗口精确组合')
 
-    // 若在抽屉栈中打开了会话 9，则视为当前可见草稿
-    h.renderStore('boot-2', { activeModal: null, drawerStack: [{ kind: 'conversation', conversationId: 9 }] })
-    await flush()
-    assert.equal(h.view().deferReason, 'draft-and-modal', '抽屉内会话草稿属于当前可见现场')
+    const origMatchMedia = window.matchMedia
+    const mockWidth = (inline: boolean): void => {
+      window.matchMedia = ((query: string) => ({
+        matches: inline ? query === '(min-width: 1024px)' : false,
+        media: query,
+        onchange: null,
+        addEventListener() {},
+        removeEventListener() {},
+        addListener() {},
+        removeListener() {},
+        dispatchEvent() { return false },
+      })) as typeof window.matchMedia
+    }
+    try {
+      // 窄屏覆盖右舞台（< 1024px）中打开会话 #9 -> 可见草稿 + 覆盖 modal 阻塞
+      mockWidth(false)
+      h.renderStore('boot-2', { activeModal: null, rightStack: [{ kind: 'conversation', conversationId: 9 }] })
+      await flush()
+      assert.equal(h.view().deferReason, 'draft-and-modal', '窄屏右舞台内会话草稿属于当前可见现场且计为覆盖态')
 
-    // 关掉抽屉但分屏打开会话 9，仍属于当前可见草稿
-    act(() => {
-      h.store().actions.openTarget({ kind: 'conversation', conversationId: 9 }, { split: true })
-    })
-    h.renderStore('boot-2', { activeModal: null, drawerStack: [] })
-    await flush()
-    assert.equal(h.view().deferReason, 'draft', '分屏内会话草稿属于当前可见现场')
+      // 切到桌面内联流右舞台（>= 1024px）打开会话 #9 -> 无 modal 阻断，仅 draft
+      mockWidth(true)
+      h.renderStore('boot-2', { activeModal: null, rightStack: [{ kind: 'conversation', conversationId: 9 }] })
+      await flush()
+      assert.equal(h.view().deferReason, 'draft', '宽屏内联右舞台内会话草稿属于当前可见现场')
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
 
     act(() => {
       clearComposerDirty('watch-composer-instance')

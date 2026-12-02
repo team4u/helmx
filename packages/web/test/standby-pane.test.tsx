@@ -63,7 +63,7 @@ function makeStandbyStore(overrides: TestStoreOverrides = {}) {
       { id: 'remote-1', kind: 'byom', online: true },
     ],
     primaryTarget: { kind: 'agent', profileId: 'assistant' },
-    splitTarget: null,
+    rightTarget: null,
     focusedPanel: 'primary',
     ...overrides,
   })
@@ -124,7 +124,7 @@ describe('standby-pane UX', () => {
     // 1. Unfocused split pane (focusedPanel='primary', split pane mounts)
     const splitStore = makeStandbyStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: { kind: 'agent', profileId: 'coder' },
+      rightTarget: { kind: 'agent', profileId: 'coder' },
       focusedPanel: 'primary',
     })
     mounted = await mountDomRoot(
@@ -152,9 +152,9 @@ describe('standby-pane UX', () => {
     )
     cleanup()
 
-    // 3. Drawer stack open
+    // 3. Narrow overlay right stage open
     stubMatchMedia(() => false)
-    const drawerStore = makeStandbyStore({ drawerStack: [{ kind: 'workbench', tab: 'artifacts' }] })
+    const drawerStore = makeStandbyStore({ rightStack: [{ kind: 'workbench', tab: 'artifacts' }] })
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: drawerStore }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
@@ -244,7 +244,7 @@ describe('standby-pane UX', () => {
     oppositeInput.focus()
     const oppositeFocusStore = makeStandbyStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: { kind: 'agent', profileId: 'coder' },
+      rightTarget: { kind: 'agent', profileId: 'coder' },
       focusedPanel: 'split',
     })
     mounted = await mountDomRoot(
@@ -264,7 +264,7 @@ describe('standby-pane UX', () => {
     updateStandbyDraft(key, { text: 'keep my draft' })
     const store = makeStandbyStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: { kind: 'agent', profileId: 'coder' },
+      rightTarget: { kind: 'agent', profileId: 'coder' },
       focusedPanel: 'primary',
     })
     mounted = await mountDomRoot(
@@ -518,7 +518,7 @@ describe('standby-pane UX', () => {
     stubMatchMedia(() => false)
     const splitStore = makeStandbyStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: { kind: 'agent', profileId: 'assistant' },
+      rightTarget: { kind: 'agent', profileId: 'assistant' },
       focusedPanel: 'split',
     })
     mounted = await mountDomRoot(
@@ -646,7 +646,7 @@ describe('standby-pane UX', () => {
     updateStandbyDraft(splitAssistantKey, { text: 'split draft' })
     const splitStore = makeStandbyStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: { kind: 'agent', profileId: 'assistant' },
+      rightTarget: { kind: 'agent', profileId: 'assistant' },
       focusedPanel: 'split',
     })
     mounted = await mountDomRoot(
@@ -680,7 +680,7 @@ describe('standby-pane UX', () => {
       splitCoderItem.click()
     })
     await flushMacrotask(0)
-    assert.deepEqual(splitStore.getSplitTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual(splitStore.getRightTarget(), { kind: 'agent', profileId: 'coder' })
     assert.equal(splitStore.pendingHistoryMode, 'replace')
     assert.equal(getStandbyDraft(splitCoderKey).text, 'split draft')
     assert.equal(getStandbyDraft(splitAssistantKey).text, '')

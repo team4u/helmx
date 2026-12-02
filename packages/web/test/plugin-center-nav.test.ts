@@ -13,8 +13,7 @@ import { isSameResolvedTarget, resolveTargetString, type ResolvedTarget } from '
 
 const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
   primaryTarget: target,
-  splitTarget: null,
-  drawerStack: [],
+  rightStack: [],
   activeModal: null,
 })
 
@@ -67,11 +66,11 @@ test('serializeHash: 空或空白 pluginId 视为无选中插件，输出 #/sett
   )
 })
 
-test('serializeHash: 插件中心作为主屏时与分屏、抽屉栈、弹窗正交组合', { timeout: 60_000 }, () => {
+test('serializeHash: 插件中心作为主屏时与右舞台栈、弹窗正交组合', { timeout: 60_000 }, () => {
   const state: WorkspaceLocationState = {
     primaryTarget: { kind: 'plugins', pluginId: 'builtin:herdr' },
-    splitTarget: { kind: 'conversation', conversationId: 10 },
-    drawerStack: [
+    rightStack: [
+      { kind: 'conversation', conversationId: 10 },
       { kind: 'workbench', tab: 'artifacts' },
       { kind: 'conversation', conversationId: 11 },
     ],
@@ -80,8 +79,7 @@ test('serializeHash: 插件中心作为主屏时与分屏、抽屉栈、弹窗�
   const hash = formatLocationHash(state)
   const search = new URLSearchParams(hash.slice(hash.indexOf('?') + 1))
   assert.equal(hash.startsWith('#/settings/plugins/builtin:herdr?'), true)
-  assert.equal(search.get('split'), 'c/10')
-  assert.deepEqual(search.getAll('drawer'), ['wb/artifacts', 'c/11'])
+  assert.deepEqual(search.getAll('right'), ['c/10', 'wb/artifacts', 'c/11'])
   assert.equal(search.get('modal'), 'artifact')
   assert.equal(search.get('id'), 'a1')
 })
@@ -94,8 +92,7 @@ test('parseLocationHash: #/settings/plugins 正确还原为 plugins 目标', { t
   const parsed = parseLocationHash('#/settings/plugins')
   assert.deepEqual(parsed.primaryTarget, { kind: 'plugins' })
   assert.deepEqual(parsed.target, { kind: 'plugins' })
-  assert.equal(parsed.splitTarget, null)
-  assert.deepEqual(parsed.drawerStack, [])
+  assert.deepEqual(parsed.rightStack, [])
   assert.equal(parsed.activeModal, null)
 
   const parsedSlash = parseLocationHash('#/settings/plugins/')
@@ -119,8 +116,10 @@ test('roundtrip: plugins 目标双向编解码往返无损', { timeout: 60_000 }
     baseState({ kind: 'plugins', pluginId: 'custom-tool' }),
     {
       primaryTarget: { kind: 'plugins', pluginId: 'builtin:workflow' },
-      splitTarget: { kind: 'conversation', conversationId: 5 },
-      drawerStack: [{ kind: 'workbench', tab: 'artifacts' }],
+      rightStack: [
+        { kind: 'conversation', conversationId: 5 },
+        { kind: 'workbench', tab: 'artifacts' },
+      ],
       activeModal: null,
     },
   ]
@@ -215,13 +214,13 @@ test('shouldPushLocationHistory: 插件中心列表打开抽屉走 push，抽屉
   assert.equal(shouldPushLocationHistory(detailA, pluginsState), false)
 })
 
-test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台或分屏均正确走 push', { timeout: 60_000 }, () => {
+test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台或右舞台均正确走 push', { timeout: 60_000 }, () => {
   const pluginsState = baseState({ kind: 'plugins' })
   const drawerOpenState = baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })
 
-  // 1. 列表态下打开弹窗（activeModal）或子会话抽屉走 push
+  // 1. 列表态下打开弹窗（activeModal）或右舞台对话走 push
   assert.equal(
-    shouldPushLocationHistory(pluginsState, { ...pluginsState, drawerStack: [{ kind: 'conversation', conversationId: 1 }] }),
+    shouldPushLocationHistory(pluginsState, { ...pluginsState, rightStack: [{ kind: 'conversation', conversationId: 1 }] }),
     true,
   )
   assert.equal(
@@ -235,21 +234,21 @@ test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台�
     true,
   )
 
-  // 3. 插件中心下打开工作台抽屉走 push
+  // 3. 插件中心下打开右舞台工作台走 push
   assert.equal(
-    shouldPushLocationHistory(pluginsState, { ...pluginsState, drawerStack: [{ kind: 'workbench', tab: 'artifacts' }] }),
+    shouldPushLocationHistory(pluginsState, { ...pluginsState, rightStack: [{ kind: 'workbench', tab: 'artifacts' }] }),
     true,
   )
   assert.equal(
-    shouldPushLocationHistory(drawerOpenState, { ...drawerOpenState, drawerStack: [{ kind: 'workbench', tab: 'artifacts' }] }),
+    shouldPushLocationHistory(drawerOpenState, { ...drawerOpenState, rightStack: [{ kind: 'workbench', tab: 'artifacts' }] }),
     true,
   )
 
-  // 4. 插件中心下打开分屏（splitTarget）走 push
+  // 4. 插件中心下打开右舞台对话帧走 push
   assert.equal(
     shouldPushLocationHistory(pluginsState, {
       ...pluginsState,
-      splitTarget: { kind: 'conversation', conversationId: 10 },
+      rightStack: [{ kind: 'conversation', conversationId: 10 }],
     }),
     true,
   )
@@ -371,14 +370,14 @@ test('core tab Hash 编解码、resolveTargetString 与历史栈策略', { timeo
     coreOwner: 'core:plugins',
     coreAction: 'list',
   })
-  // split 内同样支持 core/owner/action
+  // right 内同样支持 core/owner/action
   assert.deepEqual(
-    parseLocationHash('#/c/1?split=settings%2Fplugins%2Fcore%2Fcore%3Ahost').splitTarget,
-    { kind: 'plugins', tab: 'core', coreOwner: 'core:host' },
+    parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2Fcore%3Ahost').rightStack,
+    [{ kind: 'plugins', tab: 'core', coreOwner: 'core:host' }],
   )
-  assert.equal(
-    parseLocationHash('#/c/1?split=settings%2Fplugins%2Fcore%2F').splitTarget,
-    null,
+  assert.deepEqual(
+    parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2F').rightStack,
+    [],
   )
   assert.deepEqual(
     parseLocationHash('#/settings/plugins/core/core:host/a/b').primaryTarget,

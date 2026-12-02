@@ -236,7 +236,7 @@ export default {
    - 多状态过滤带计数用 `Tabs(variant="pills", size="sm")` + `<TabCount>`；
    - 5+ 选项用 Radix `Select` / `MultiSelect`；**全仓严禁原生 `<select>` 与 `<input type="search">`**（搜索框一律用 `SearchBox`）。
 5. **单层 `<Screen toolbar>` 与右侧 `DetailDrawer`**：全屏视图使用唯一 `<Screen toolbar={<ScreenToolbar actions={<SearchBox variant="toolbar" size="sm" />}>}>`（左侧切换/过滤、右侧搜索，主动作放 `<Screen actions>`）；详情/创建打开右侧 `DetailDrawer`（520-560px，无左方框图标）并配 `useScreenDrawer` 同步 URL Hash；居中弹窗 `<ModalDialog>` 仅用于确认、短表单（<= 4 字段）或预览，绝不塞入管理目录。
-6. **5 种舞台原型**：`List` + `ListRow`（规则/触发器/窄面板列表）、`CardGrid` + `SelectCard`（目录网格，标签放 `children` 内用锐角 `<Badge>`）、`ScreenSection(collapsible)` + `BatchBar`（分组治理面板）、`DataTable`（窄面板 `< 560px` 内不超过 3 列）、`Screen(layout="full-bleed")` + `MasterDetail`（Diff/画布/双栏）。
+6. **5 种舞台原型与工作台自适应**：`List` + `ListRow`（规则/触发器/窄面板列表）、`CardGrid` + `SelectCard`（目录网格，标签放 `children` 内用锐角 `<Badge>`）、`ScreenSection(collapsible)` + `BatchBar`（分组治理面板）、`DataTable`（窄面板 `< 560px` 内不超过 3 列）、`Screen(layout="full-bleed")` + `MasterDetail`（Diff/画布/双栏）。右侧工作台 `workbenchPanel` 可按信息密度声明 `layout: 'padded' | 'full-bleed'` 与 `preferredWidth: 'compact' | 'wide'`（宽面板默认 50% 分栏，配合 `@container` 随容器宽度自适应布局，无需另建独立弹窗）。
 
 ### 完整微应用前端示例（`Screen` + `DetailDrawer`）
 

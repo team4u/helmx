@@ -30,21 +30,24 @@ import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationPane } from './conversation/ConversationPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
 import { standbyDraftKey } from './conversation/standby-model.js'
-import { DrawerStackShell } from './conversation/DrawerStackShell.js'
+import { RightStageShell } from './conversation/RightStageShell.js'
+import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
 import { useWebLocale } from './i18n/use-web-locale.js'
 import { isElementVisibleInDocument } from './lib/dom-visibility.js'
+import { topRightStageFrame } from './lib/right-stage-model.js'
 import { useSearchFocusAnchor } from './lib/use-search-focus-anchor.js'
 import { HelmxStoreProvider } from './lib/HelmxStoreProvider.js'
 import {
   useActiveModal,
   useAuthConnection,
-  useDrawerStack,
+  useGroupedUi,
   useHomeLandingPending,
   useLocationTargets,
+  useRightStack,
   useSidebarCollapsed,
   useStoreActions,
 } from './lib/store-context.js'
-import { WORKBENCH_DOCK_MIN_WIDTH, type ResolvedTarget } from './lib/types.js'
+import { RIGHT_STAGE_INLINE_MIN_WIDTH, type ResolvedTarget } from './lib/types.js'
 import { ScreenHost } from './screens/ScreenHost.js'
 import { AuthGate } from './shell/AuthGate.js'
 import { Sidebar } from './shell/Sidebar.js'
@@ -59,7 +62,12 @@ import { HubUpdateCard } from './shell/HubUpdateCard.js'
 import { HubUpgradedNotice } from './shell/HubUpgradedNotice.js'
 import { useMobileDrawerSwipe } from './shell/use-mobile-drawer-swipe.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from './lib/use-media-query.js'
-import { loadSplitRatio, saveSplitRatio } from './shell/split-ratio-model.js'
+import {
+  DEFAULT_SPLIT_RATIO,
+  hasStoredSplitRatio,
+  loadSplitRatio,
+  saveSplitRatio,
+} from './shell/split-ratio-model.js'
 import { loadModalDockRatio, saveModalDockRatio } from './shell/viewer-window-pool-model.js'
 import { ViewerWindowStage } from './shell/ViewerWindowStage.js'
 import { SplitResizeHandle } from './ui/SplitResizeHandle.js'
@@ -409,12 +417,13 @@ function HelmxShellInner({
   connectionBannerDelayMs?: number
 }) {
   const { authReady, authError, authenticated, sseConnected, connectionError } = useAuthConnection()
-  const { primaryTarget, splitTarget, focusedPanel } = useLocationTargets()
+  const { primaryTarget, rightOpen, rightMaximized, focusedPanel } = useLocationTargets()
   const homeLandingPending = useHomeLandingPending()
   const sidebarCollapsed = useSidebarCollapsed()
-  const drawerStack = useDrawerStack()
+  const rightStack = useRightStack()
+  const groupedUi = useGroupedUi()
   const activeModal = useActiveModal()
-  const { setActiveModal, setFocusedPanel, checkAuth, closeSplit, closeAllDrawers } = useStoreActions()
+  const { setActiveModal, setFocusedPanel, checkAuth, closeRightStage } = useStoreActions()
   const { t } = useWebLocale()
   const [modalWindowRegistry] = useState(
     () => new ModalWindowRegistry({ initialDockRatio: loadModalDockRatio() }),
@@ -439,19 +448,25 @@ function HelmxShellInner({
   const isMobileDrawerOpenRef = useRef(false)
   const skipDrawerFocusRestoreRef = useRef(false)
   const isDrawerViewport = useMaxWidthMediaQuery(MOBILE_DRAWER_MAX_WIDTH)
-  const isWideDesktop = useMinWidthMediaQuery(WORKBENCH_DOCK_MIN_WIDTH)
+  const isInlineRightStage = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
+  const showInlineRightStage = rightOpen && isInlineRightStage
+  const showOverlayRightStage = rightOpen && !isInlineRightStage
   const hasDockedModal = !isDrawerViewport && modalWindowSnap.dockedEntry !== null
-  const isDockablePrimaryTarget =
-    primaryTarget.kind === 'conversation' ||
-    primaryTarget.kind === 'agent' ||
-    primaryTarget.kind === 'overview'
-  const isDrawerDocked =
-    drawerStack.length > 0 && isWideDesktop && splitTarget === null && !hasDockedModal && isDockablePrimaryTarget
+  const rightOpenRef = useRef(rightOpen)
+  rightOpenRef.current = rightOpen
   const handleModalDockActivate = useCallback(() => {
-    if (drawerStack.length > 0 && isWideDesktop && splitTarget === null && isDockablePrimaryTarget) {
-      closeAllDrawers()
+    if (rightOpenRef.current) {
+      closeRightStage()
     }
-  }, [drawerStack.length, isWideDesktop, splitTarget, isDockablePrimaryTarget, closeAllDrawers])
+  }, [closeRightStage])
+  const prevShowInlineRightStageRef = useRef(showInlineRightStage)
+  useEffect(() => {
+    const wasInline = prevShowInlineRightStageRef.current
+    prevShowInlineRightStageRef.current = showInlineRightStage
+    if (!wasInline && showInlineRightStage && modalWindowSnap.dockedEntry !== null) {
+      modalWindowRegistry.setMode(modalWindowSnap.dockedEntry.id, 'minimized')
+    }
+  }, [showInlineRightStage, modalWindowSnap.dockedEntry, modalWindowRegistry])
   const handleModalDockRatioCommit = useCallback((ratio: number) => {
     saveModalDockRatio(ratio)
   }, [])
@@ -465,12 +480,30 @@ function HelmxShellInner({
   const toggleMobileSidebar = useCallback(() => setSidebarOpen((open) => !open), [])
   useMobileDrawerSwipe({
     containerRef: shellRef,
-    enabled: authReady && !authError && authenticated && isDrawerViewport && activeModal === null && drawerStack.length === 0,
+    enabled: authReady && !authError && authenticated && isDrawerViewport && activeModal === null && !showOverlayRightStage,
     sidebarOpen,
     onOpen: openMobileSidebar,
     onClose: closeMobileSidebar,
   })
-  const [splitRatio, setSplitRatio] = useState<number>(() => loadSplitRatio())
+  const [splitRatio, setSplitRatio] = useState<number>(() =>
+    hasStoredSplitRatio() ? loadSplitRatio() : resolveInitialRightStageRatio(rightStack, groupedUi),
+  )
+  const prevRightOpenForRatioRef = useRef(rightOpen)
+  const topRightFrame = topRightStageFrame(rightStack)
+  useEffect(() => {
+    const wasOpen = prevRightOpenForRatioRef.current
+    prevRightOpenForRatioRef.current = rightOpen
+    if (!rightOpen) return
+    if (hasStoredSplitRatio()) {
+      setSplitRatio(loadSplitRatio())
+      return
+    }
+    if (!wasOpen) {
+      setSplitRatio(resolveInitialRightStageRatio(rightStack, groupedUi))
+    } else if (shouldAutoWidenRightStage(topRightFrame, groupedUi)) {
+      setSplitRatio((prev) => Math.min(prev, DEFAULT_SPLIT_RATIO))
+    }
+  }, [rightOpen, topRightFrame, rightStack, groupedUi])
   const [resizingSplit, setResizingSplit] = useState(false)
   const handleCommitSplitRatio = useCallback((next: number) => {
     setSplitRatio(saveSplitRatio(next))
@@ -478,6 +511,17 @@ function HelmxShellInner({
   const closeModal = useCallback(() => setActiveModal(null), [setActiveModal])
   const focusPrimary = useCallback(() => setFocusedPanel?.('primary'), [setFocusedPanel])
   const focusSplit = useCallback(() => setFocusedPanel?.('split'), [setFocusedPanel])
+  const renderRightTargetPane = useCallback(
+    (
+      target: Exclude<ResolvedTarget, { kind: 'conversation' }>,
+      opts: { onCloseSplit: () => void },
+    ) => (
+      <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
+        {renderPaneTarget(target, { panel: 'split', onCloseSplit: opts.onCloseSplit })}
+      </Suspense>
+    ),
+    [t],
+  )
   useSearchFocusAnchor()
 
   useEffect(() => {
@@ -492,10 +536,10 @@ function HelmxShellInner({
   }, [authenticated, sseConnected, connectionBannerDelayMs])
 
   useEffect(() => {
-    if (activeModal !== null || drawerStack.length > 0) {
+    if (activeModal !== null || showOverlayRightStage) {
       setSidebarOpen(false)
     }
-  }, [activeModal, drawerStack.length])
+  }, [activeModal, showOverlayRightStage])
 
   useEffect(() => {
     if (!isDrawerViewport && sidebarOpen) {
@@ -509,7 +553,7 @@ function HelmxShellInner({
   // otherwise be lost (body) or still sits inside the closing dialog.
   const restoreMobileToggleFocusIfEligible = useCallback(() => {
     if (skipDrawerFocusRestoreRef.current) return
-    if (isMobileDrawerOpenRef.current || !isDrawerViewport || activeModal !== null || drawerStack.length > 0) return
+    if (isMobileDrawerOpenRef.current || !isDrawerViewport || activeModal !== null || showOverlayRightStage) return
     const active = document.activeElement
     const sidebar = sidebarRef.current
     const focusLostOrInsideSidebar =
@@ -519,7 +563,7 @@ function HelmxShellInner({
     if (focusLostOrInsideSidebar) {
       mobileNavToggleRef.current?.focus({ preventScroll: true })
     }
-  }, [isDrawerViewport, activeModal, drawerStack.length])
+  }, [isDrawerViewport, activeModal, showOverlayRightStage])
 
   const handleMobileDrawerCloseAutoFocus = useCallback((event: Event) => {
     event.preventDefault()
@@ -625,18 +669,8 @@ function HelmxShellInner({
 
   if (!authenticated) return <AuthGate />
 
-  const activeTarget =
-    focusedPanel === 'split' && splitTarget !== null
-      ? splitTarget
-      : primaryTarget
-  const fallbackTarget =
-    focusedPanel === 'split' ? primaryTarget : splitTarget
-  const activeConversationId =
-    activeTarget.kind === 'conversation'
-      ? activeTarget.conversationId
-      : fallbackTarget?.kind === 'conversation'
-        ? fallbackTarget.conversationId
-        : undefined
+  const primaryConversationId =
+    primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined
 
   return (
     <ModalWindowProvider
@@ -647,7 +681,7 @@ function HelmxShellInner({
     >
       <div
         ref={assignShellRef}
-        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${mobileQuickEntryVisible ? ' mq-quick-on' : ''}${isDrawerDocked ? ' drawer-docked' : ''}${hasDockedModal ? ' has-modal-dock' : ''}`}
+        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${mobileQuickEntryVisible ? ' mq-quick-on' : ''}${hasDockedModal ? ' has-modal-dock' : ''}`}
         onClick={(event) => {
           const target = event.target as HTMLElement
           if (target.closest('.nav-item')) {
@@ -691,9 +725,9 @@ function HelmxShellInner({
           <HubUpdateCard />
           <div
             ref={panesRef}
-            className={`helmx-panes${splitTarget !== null ? ' has-split' : ''}${splitTarget !== null && resizingSplit ? ' is-resizing' : ''}`}
+            className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}
             style={
-              splitTarget !== null
+              showInlineRightStage && !rightMaximized
                 ? ({ '--helmx-split-ratio': String(splitRatio) } as CSSProperties)
                 : undefined
             }
@@ -701,7 +735,9 @@ function HelmxShellInner({
             <div
               className="helmx-primary-pane"
               data-helmx-panel="primary"
-              data-helmx-panel-focused={splitTarget !== null && focusedPanel === 'primary' ? 'true' : undefined}
+              data-helmx-panel-focused={showInlineRightStage && !rightMaximized && focusedPanel === 'primary' ? 'true' : undefined}
+              aria-hidden={(showInlineRightStage && rightMaximized) || undefined}
+              inert={(showInlineRightStage && rightMaximized) || undefined}
               onPointerDownCapture={focusPrimary}
               onFocusCapture={focusPrimary}
             >
@@ -728,25 +764,29 @@ function HelmxShellInner({
               </Suspense>
             </div>
 
-            {splitTarget && (
+            {showInlineRightStage && (
               <>
-                <SplitResizeHandle
-                  ratio={splitRatio}
-                  containerRef={panesRef}
-                  onChange={setSplitRatio}
-                  onCommit={handleCommitSplitRatio}
-                  onDraggingChange={setResizingSplit}
-                />
+                {!rightMaximized ? (
+                  <SplitResizeHandle
+                    ratio={splitRatio}
+                    containerRef={panesRef}
+                    onChange={setSplitRatio}
+                    onCommit={handleCommitSplitRatio}
+                    onDraggingChange={setResizingSplit}
+                  />
+                ) : null}
                 <div
-                  className="helmx-split-pane"
+                  className="helmx-right-pane"
                   data-helmx-panel="split"
-                  data-helmx-panel-focused={focusedPanel === 'split' ? 'true' : undefined}
+                  data-helmx-panel-focused={!rightMaximized && focusedPanel === 'split' ? 'true' : undefined}
                   onPointerDownCapture={focusSplit}
                   onFocusCapture={focusSplit}
                 >
-                  <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
-                    {renderPaneTarget(splitTarget, { panel: 'split', onCloseSplit: closeSplit })}
-                  </Suspense>
+                  <RightStageShell
+                    inline
+                    activeConversationId={primaryConversationId}
+                    renderTargetPane={renderRightTargetPane}
+                  />
                 </div>
               </>
             )}
@@ -756,8 +796,12 @@ function HelmxShellInner({
 
         <ModalDockStageSlot />
 
-        {drawerStack.length > 0 && (
-          <DrawerStackShell activeConversationId={activeConversationId} docked={isDrawerDocked} />
+        {showOverlayRightStage && (
+          <RightStageShell
+            inline={false}
+            activeConversationId={primaryConversationId}
+            renderTargetPane={renderRightTargetPane}
+          />
         )}
 
         <ViewerWindowStage

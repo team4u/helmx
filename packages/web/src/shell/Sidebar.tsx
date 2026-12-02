@@ -419,7 +419,7 @@ export function Sidebar({
 }: SidebarProps = {}) {
   const { sseConnected } = useAuthConnection()
   const { theme, themePreference, locale, quietNotifyEnabled } = useThemePreferencesState()
-  const { primaryTarget, splitTarget, focusedPanel } = useLocationTargets()
+  const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
   const sidebarCollapsed = useSidebarCollapsed()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
@@ -439,7 +439,8 @@ export function Sidebar({
   const sidebarStore = useMemo<SidebarStoreView>(
     () => ({
       primaryTarget,
-      splitTarget,
+      rightTarget,
+      rightOpen,
       focusedPanel,
       conversations,
       profiles,
@@ -451,7 +452,8 @@ export function Sidebar({
     }),
     [
       primaryTarget,
-      splitTarget,
+      rightTarget,
+      rightOpen,
       focusedPanel,
       conversations,
       profiles,

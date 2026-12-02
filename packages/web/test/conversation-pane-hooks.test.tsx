@@ -245,7 +245,7 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
           onRename: () => setRenaming(true),
           onNewThread: () => {},
           onOpenWorkbench: () => {},
-          onOpenFullscreen: () => {},
+          onPromoteToPrimary: () => {},
           onRequestReset: () => {},
           onRequestDelete: () => {},
         }),

@@ -13,10 +13,10 @@ import {
   useAuthConnection,
   useConversationBackgroundSlice,
   useConversations,
-  useDrawerStack,
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
+  useRightStack,
   useStoreActions,
 } from '../lib/store-context.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
@@ -37,8 +37,8 @@ export interface GlobalAttentionValue {
 
 export function useGlobalAttention(): GlobalAttentionValue {
   const { authenticated } = useAuthConnection()
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const drawerStack = useDrawerStack()
+  const { primaryTarget, rightTarget } = useLocationTargets()
+  const rightStack = useRightStack()
   const activeModal = useActiveModal()
   const { badgeDocs, pendingBadgeDocs, snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const conversations = useConversations()
@@ -57,8 +57,8 @@ export function useGlobalAttention(): GlobalAttentionValue {
   }, [badgeDocs, pendingBadgeDocs, authenticated, ensurePluginDoc])
 
   const viewedConversationIds = useMemo(
-    () => collectViewedConversationIds({ primaryTarget, splitTarget, drawerStack, activeModal }),
-    [primaryTarget, splitTarget, drawerStack, activeModal],
+    () => collectViewedConversationIds({ primaryTarget, rightTarget, rightStack, activeModal }),
+    [primaryTarget, rightTarget, rightStack, activeModal],
   )
   const indicator = useMemo(
     () => buildAttentionModel({ conversations, background, profiles, plugins, viewedConversationIds }),

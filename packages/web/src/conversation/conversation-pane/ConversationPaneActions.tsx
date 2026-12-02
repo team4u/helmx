@@ -198,7 +198,6 @@ function ConversationMoreMenu({
 export interface ConversationPaneActionsProps {
   conversation: ConversationSummary
   isSplit?: boolean
-  isDrawer?: boolean
   isCompacting: boolean
   compactPending: boolean
   actionPending: string | null
@@ -206,12 +205,13 @@ export interface ConversationPaneActionsProps {
   archived: boolean
   canManageArchive: boolean
   outline: ConversationPaneOutline
+  showOutline?: boolean
   timelineHasItems: boolean
   workbench: {
     tabs: ReadonlyArray<WorkbenchTab>
     badge: WorkbenchSummaryBadge
     hasPanel: boolean
-    /** Workbench drawer open on this (non-drawer) pane: the button shows as active. */
+    /** Workbench open on this pane: the button shows as active. */
     active: boolean
     hasAnyArtifacts: boolean
   }
@@ -222,18 +222,15 @@ export interface ConversationPaneActionsProps {
   onRename: () => void
   onNewThread: () => void
   onOpenWorkbench: () => void
-  /** Drawer only: close the drawer and show the conversation on the main stage. */
-  onOpenFullscreen: () => void
+  onPromoteToPrimary?: () => void
   onRequestReset: () => void
   onRequestDelete: () => void
   onCloseSplit?: () => void
-  onCloseDrawer?: () => void
 }
 
 export function ConversationPaneActions({
   conversation,
   isSplit,
-  isDrawer,
   isCompacting,
   compactPending,
   actionPending,
@@ -241,6 +238,7 @@ export function ConversationPaneActions({
   archived,
   canManageArchive,
   outline,
+  showOutline = true,
   timelineHasItems,
   workbench,
   split,
@@ -250,35 +248,36 @@ export function ConversationPaneActions({
   onRename,
   onNewThread,
   onOpenWorkbench,
-  onOpenFullscreen,
+  onPromoteToPrimary,
   onRequestReset,
   onRequestDelete,
   onCloseSplit,
-  onCloseDrawer,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
   // 计数与色调由插件 public-doc badge 与内置产物共同决定。
   const workbenchCount = workbench.badge.totalCount
   const workbenchBadgeTone: BadgeTone = workbench.badge.tone === 'warn' ? 'warn' : workbench.badge.tone === 'accent' ? 'accent' : 'neutral'
-  const showWorkbench = workbenchCount > 0 || workbench.hasPanel || workbench.hasAnyArtifacts
+  const showWorkbench = !isSplit && (workbenchCount > 0 || workbench.hasPanel || workbench.hasAnyArtifacts)
   return (
     <div className="pane-actions">
-      <ConversationOutlinePopover
-        open={outline.open}
-        onOpenChange={outline.onOpenChange}
-        hasItems={timelineHasItems}
-        badgeCount={outline.badgeCount}
-        nodes={outline.nodes}
-        activeNodeKey={outline.activeNodeKey}
-        totalRunMs={conversation.runDurationMs}
-        liveTiming={conversation}
-        summaryTurnCount={conversation.completionSeq > 0 ? conversation.completionSeq : undefined}
-        hasEarlierHistory={outline.hasEarlierHistory}
-        loadingEarlierHistory={outline.loadingEarlierHistory}
-        onLoadEarlierHistory={outline.loadEarlierHistory}
-        onSelectTarget={outline.onSelectTarget}
-      />
-      {canCreateThread && !isDrawer ? (
+      {showOutline ? (
+        <ConversationOutlinePopover
+          open={outline.open}
+          onOpenChange={outline.onOpenChange}
+          hasItems={timelineHasItems}
+          badgeCount={outline.badgeCount}
+          nodes={outline.nodes}
+          activeNodeKey={outline.activeNodeKey}
+          totalRunMs={conversation.runDurationMs}
+          liveTiming={conversation}
+          summaryTurnCount={conversation.completionSeq > 0 ? conversation.completionSeq : undefined}
+          hasEarlierHistory={outline.hasEarlierHistory}
+          loadingEarlierHistory={outline.loadingEarlierHistory}
+          onLoadEarlierHistory={outline.loadEarlierHistory}
+          onSelectTarget={outline.onSelectTarget}
+        />
+      ) : null}
+      {canCreateThread && !isSplit ? (
         <Button
           size="sm"
           icon={<HelmxIcon name="plus" size={12} />}
@@ -307,25 +306,25 @@ export function ConversationPaneActions({
           )}
         </Button>
       ) : null}
-      {isDrawer && onCloseDrawer !== undefined ? (
-        <Button
-          size="sm"
-          variant="ghost"
-          icon={<HelmxIcon name="external-link" size={12} />}
-          className="conversation-drawer-primary-btn"
-          aria-label={t('conv.pane.openFullscreen')}
-          title={t('conv.pane.openFullscreenTitle')}
-          onClick={onOpenFullscreen}
-        >
-          <span className="pane-action-label">{t('conv.pane.fullscreen')}</span>
-        </Button>
-      ) : isSplit && onCloseSplit !== undefined ? (
-        <CloseSplitButton onCloseSplit={onCloseSplit} />
-      ) : (
+      {isSplit && onPromoteToPrimary !== undefined ? (
+        <Tooltip content={t('conv.rightStage.moveToPrimaryTitle')} side="bottom">
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<HelmxIcon name="external-link" size={12} />}
+            className="right-stage-promote-btn"
+            aria-label={t('conv.rightStage.moveToPrimary')}
+            onClick={onPromoteToPrimary}
+          >
+            <span className="pane-action-label">{t('conv.rightStage.moveToPrimary')}</span>
+          </Button>
+        </Tooltip>
+      ) : null}
+      {!isSplit ? (
         <span className={split.isSplitActive ? undefined : 'pane-split-btn'}>
           <SplitToggleButton isSplitActive={split.isSplitActive} onToggleSplit={split.toggleSplit} />
         </span>
-      )}
+      ) : null}
       <span className="pane-more-menu">
         <ConversationMoreMenu
           conversation={conversation}
@@ -342,19 +341,8 @@ export function ConversationPaneActions({
           onRequestDelete={onRequestDelete}
         />
       </span>
-      {isDrawer && onCloseDrawer !== undefined ? (
-        <Tooltip content={t('conv.pane.closeChildDrawer')} side="bottom">
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<HelmxIcon name="x" size={13} />}
-            className="conversation-drawer-close-btn"
-            aria-label={t('conv.pane.closeDrawerAria')}
-            onClick={onCloseDrawer}
-          >
-            <span className="pane-action-label">{t('common.close')}</span>
-          </Button>
-        </Tooltip>
+      {isSplit && onCloseSplit !== undefined ? (
+        <CloseSplitButton onCloseSplit={onCloseSplit} />
       ) : null}
     </div>
   )

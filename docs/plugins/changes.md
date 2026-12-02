@@ -1,10 +1,10 @@
 # 通用改动检视插件（`builtin:changes`）
 
-`builtin:changes` 在会话右侧工作台与独立分屏中提供跨普通工作区和受管工作树的统一只读 Git 彩色 Diff 检视，与 `builtin:worktree`、`builtin:workflow`、`builtin:swarm` 保持零静态依赖。
+`builtin:changes` 在会话右侧统一工作台与独立分屏中共用同一套自适应只读 Git 彩色 Diff 检视舞台，跨越普通工作区与受管工作树，并与 `builtin:worktree`、`builtin:workflow`、`builtin:swarm` 保持零静态依赖。
 
 ## 为什么好用 / 适用场景
 
-- **不用离开对话即可核对全部代码改动**：无论是助理在本地或远端节点主工作区做的修改，还是子代理与 Swarm 成员在隔离工作树分支里提交的改动，点开工作台「改动」页签就能按文件展开看彩色 Diff，左侧对话和输入全程保持可用。
+- **不用离开对话即可核对全部代码改动**：无论是助理在本地或远端节点主工作区做的修改，还是子代理与 Swarm 成员在隔离工作树分支里提交的改动，点开工作台「改动」页签即可获得 50% 基准宽度与共享 `<MasterDetail>` + `<DiffViewer>` 体验，左侧对话和输入全程保持可用，也可一键放大右侧舞台专注审阅。
 - **对大仓库和大文件友好**：采用「轻量概览 + 按需单文件」两段式探测，跳过整仓全量 `git diff` 避免触发 1 MiB 输出限制；二进制文件、超大补丁、指向仓库外的软链均给出明确诊断与复核命令，不会拖卡浏览器。
 - **纯只读边界**：只负责检视文件列表、提交与差异，不混入合入、提交或删除工作树等写操作。
 
@@ -12,9 +12,9 @@
 
 ### Web 入口
 
-1. **右侧工作台「改动」面板（主路径）**：在带 Git 工作目录的会话右侧展开工作台并切到「改动」（`workbenchPanel: changes`），直接点选文件行在行内展开彩色 Diff；当会话存在活跃受管工作树时，顶部自动出现下拉框可在「当前工作区」与各工作树分支间切换。
-2. **工作流 / Swarm 直达入口**：在「工作流与子代理」面板、子代理轨迹行或「Swarm 协同编组」面板中，点击工作树旁的「查看改动」/ Diff 图标，可直接跳转到工作台「改动」页签并自动选中对应工作树。
-3. **分屏 / 全屏检视台**：点击工作台右上角「分屏检视」图标按钮（会自动收起抽屉再开分屏，避免遮挡），或经 `⌘K` Omnibox 搜索「改动」进入 `screen:builtin:changes/inspector`。
+1. **右侧工作台「改动」面板（主路径）**：在带 Git 工作目录的会话（或右侧子代理会话的内联「改动」页签）点击「改动」（`workbenchPanel: changes`，声明 `layout: 'full-bleed'`、`preferredWidth: 'wide'`），宿主默认以 `50%` 宽度（且支持自动扩宽与右上角「放大/还原」）承载统一 `<ChangesInspectorStage>`；当会话存在活跃受管工作树时，顶部可直接在「当前工作区」与各工作树分支间切换。
+2. **工作流 / Swarm 直达入口**：在「工作流与子代理」面板、子代理轨迹行或「Swarm 协同编组」面板中，点击工作树旁的「查看改动」/ Diff 图标，可直接跳转到工作台「改动」页签并自动选中对应工作树；若已在右侧查看某子代理会话，则会直接在当前会话内联切换到「改动」页签，不另开嵌套抽屉。
+3. **独立 / 全屏检视台**：经 `⌘K` Omnibox 搜索「改动」或在无会话上下文的受管工作树动作处进入 `screen:builtin:changes/inspector`。
 
 ### CLI 速用示例
 
@@ -31,22 +31,21 @@ helmx changes file --current --file-path packages/plugins/src/changes.ts --conte
 
 ## 核心能力与工作机制
 
-### 1. 会话工作台面板（`ChangesWorkbenchPanel`）
+### 1. 统一自适应检视舞台（`ChangesInspectorStage`：工作台与独立屏共用）
 
 - **范围分段与目标切换**：
   - 顶栏左侧切换对比范围：**普通工作区**支持 `未提交`（`working`）/ `未推送`（`unpushed`）/ `提交`（`commit`；选中后出现提交选择器；若通过参数传入 `since` + `base` 则支持相对基线提交对比）；**受管工作树**支持 `全部`（`all`）/ `已提交`（`committed`）/ `未提交`（`uncommitted`）。
-  - 顶栏右侧提供「刷新」与「分屏检视」按钮；仅当 `builtin:worktree` 启用且本会话关联有活跃受管工作树（或经 `params.wt` 指定）时，展示仅限当前会话作用域的目标切换下拉框。
-- **行内手风琴彩色 Diff**：
-  - 点击任意文件行原地展开单列吸顶行号彩色 Diff（支持增删行的词级局部高亮 `computeWordDiffSegments`、顶部切换横向滚动或 `wrap-text` 自动换行、一键复制路径、超过 `350` 行自动折叠）；
-  - 当工作台列表超过 `100` 个文件或结果截断时给出提示，引导点「分屏检视」看完整清单；左侧会话回合一旦 settle，工作台会自动清理缓存并刷新最新状态。
+  - 顶栏按需提供「刷新」与工作树/工作区切换下拉框（仅当 `builtin:worktree` 启用且本会话关联有活跃受管工作树或经参数指定时展示），右侧舞台全屏放大与关闭统一由宿主顶栏控制，不在工作台内叠放第二套「分屏检视」按钮；左侧会话回合一旦 settle，工作台会自动清理缓存并刷新最新状态。
+- **单列 `<MasterDetail>` + 吸顶 `<DiffViewer>` 自适应容器**：
+  - 当文件数达到搜索阈值（`>= 8`，`SEARCH_VISIBILITY_THRESHOLD = 8`）时自动显示文件筛选框，支持文件列表 `ArrowUp` / `ArrowDown` 键盘切换与一键复制路径；
+  - 宽容器（`@container > 680px`）渲染左右双栏（左栏文件列表 + 右侧吸顶行号彩色 Diff，工作台模式默认 `240px`、独立屏模式 `300px`）；
+  - 窄容器（`@container <= 680px`）自动折叠为单栏视图：仅单文件改动时直接进入 Diff，顶部提供 `< i/n >` 快速翻页与「返回文件列表」按钮，同时 `screen` 模式将筛选与文件切换同步到 URL 参数 `?wt` / `?conv` / `?scope` / `?commit` / `?base` / `?file`。
+  - 支持增删行词级高亮（`computeWordDiffSegments`）、横向滚动 / `wrap-text` 自动换行切换，以及超过阈值时自动折叠保护。
 
-### 2. 分屏 / 全屏检视台（`screen:builtin:changes/inspector`）
+### 2. 入口模式差异（`workbench` vs `screen`）
 
-- **专注多文件审阅**：支持 URL 参数 `?wt=<worktreeId>`、`?conv=<conversationId>`、`?scope=<scope>`、`?commit=<sha>`、`?base=<sha>`、`?file=<path>` 驱动，不注册全局侧栏项，也不提供跨无关会话的全局目录。
-- **自适应双栏与窄屏交互**：
-  - 当文件数少于 `8` 个（`SEARCH_VISIBILITY_THRESHOLD = 8`）时自动隐藏搜索框；支持文件列表 `ArrowUp` / `ArrowDown` 键盘切换；
-  - 宽容器（`> 680px`）采用 `MasterDetail` 左右分栏独立滚动（左栏 `300px` 文件列表 + 右侧 Diff 视图）；
-  - 窄容器（`<= 680px`）按 URL `file` 参数驱动列表与单文件面板切换，仅单文件改动时直接打开 Diff，顶部提供 `< i/n >` 快速翻页与返回文件列表入口。
+- **`workbench`（`ChangesWorkbenchPanel`）**：面向会话与子代理伴随检视，声明 `layout: 'full-bleed'` 与 `preferredWidth: 'wide'`，使用组件局部文件选中态，配合宿主右侧舞台「放大/还原」即时聚焦全屏 Diff；
+- **`screen`（`screen:builtin:changes/inspector`）**：通过 `useScreenParams` 与 URL 深度链接协同（不注册全局侧栏项），适配跨会话工作树深链审阅或 Omnibox 直达。
 
 ### 3. 两段式只读 Git 探测与安全边界（`git-diff-probe.ts`）
 
@@ -95,7 +94,7 @@ flowchart LR
 | 插件入口与 UI 注册 | [`packages/plugins/src/changes.ts`](../../packages/plugins/src/changes.ts) |
 | 工作区只读动作 | [`packages/plugins/src/changes/actions.ts`](../../packages/plugins/src/changes/actions.ts) |
 | 共享只读 Git 探测引擎 | `packages/plugins/src/git-diff/`（`git-diff-probe.ts`、`git-diff-parser.ts`、`git-diff-schemas.ts`、`git-diff-types.ts`） |
-| 前端工作台、分屏、Diff 渲染与插槽 | `packages/plugins/src/changes/client/`（`workbench.tsx`、`screen.tsx`、`slots.tsx`、`DiffViewer.tsx`、`useChangesInspectorModel.ts`、`diff-model.ts`、`inspector-helpers.ts`、`copy.ts`、`styles.css`） |
+| 前端共享舞台、工作台、独立屏与插槽 | `packages/plugins/src/changes/client/`（`ChangesInspectorStage.tsx`、`workbench.tsx`、`screen.tsx`、`slots.tsx`、`DiffViewer.tsx`、`useChangesInspectorModel.ts`、`diff-model.ts`、`inspector-helpers.ts`、`copy.ts`、`styles.css`） |
 | 单测、集成与前端测试 | [`packages/plugins/test/git-diff.test.ts`](../../packages/plugins/test/git-diff.test.ts)、[`packages/hub/test/changes-inspect.integration.test.ts`](../../packages/hub/test/changes-inspect.integration.test.ts)、[`packages/web/test/changes-client-interactions.test.tsx`](../../packages/web/test/changes-client-interactions.test.tsx)、[`packages/web/test/changes-inspector-model.test.tsx`](../../packages/web/test/changes-inspector-model.test.tsx) |
 
 相关文档：
@@ -103,4 +102,4 @@ flowchart LR
 - [受管工作树插件（`builtin:worktree`）](worktree.md)
 - [工作流与子代理编排插件（`builtin:workflow`）](workflow.md)
 - [Swarm 对等协同插件（`builtin:swarm`）](swarm.md)
-- [导航、分屏与深链约定](../conventions/web-navigation.md)
+- [统一右侧舞台、分屏与深链约定](../conventions/web-navigation.md)

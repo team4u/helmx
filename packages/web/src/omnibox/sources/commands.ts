@@ -41,9 +41,9 @@ export interface BuildContextCommandsInput {
   plugins?: ReadonlyArray<PluginSummary>
   sidebarItems?: GroupedUiSpecs['sidebarItems']
   locale: HelmxLocale
-  splitTarget: ResolvedTarget | null
+  rightOpen: boolean
   setWorkbenchOpen: (open: boolean) => void
-  closeSplit: () => void
+  closeRightStage: () => void
   t: WebMessageTranslator
 }
 
@@ -57,9 +57,9 @@ export function buildContextCommandItems(input: BuildContextCommandsInput): Omni
     plugins,
     sidebarItems,
     locale,
-    splitTarget,
+    rightOpen,
     setWorkbenchOpen,
-    closeSplit,
+    closeRightStage,
     t,
   } = input
 
@@ -199,7 +199,7 @@ export function buildContextCommandItems(input: BuildContextCommandsInput): Omni
     intent: { type: 'navigate', target: newTopicTarget },
   })
 
-  if (splitTarget) {
+  if (rightOpen) {
     list.push({
       id: 'builtin:close-split',
       kind: 'command',
@@ -209,10 +209,10 @@ export function buildContextCommandItems(input: BuildContextCommandsInput): Omni
       icon: 'panel-right',
       emptyStateVisible: true,
       searchTerms: {
-        primary: dedupeStrings([t('modals.palette.cmd.closeSplit'), 'Close right split view', '关闭右侧分屏']),
-        aliases: ['split', 'close', '分屏', '关闭'],
+        primary: dedupeStrings([t('modals.palette.cmd.closeSplit'), 'Close right split view', 'Close right panel', '关闭右侧分屏', '关闭右侧面板']),
+        aliases: ['split', 'right', 'close', '分屏', '右侧', '关闭'],
       },
-      intent: { type: 'run', run: () => closeSplit() },
+      intent: { type: 'run', run: () => closeRightStage() },
     })
   }
 

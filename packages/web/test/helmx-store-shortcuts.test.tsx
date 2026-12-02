@@ -224,7 +224,7 @@ function ShortcutHarness(): React.ReactNode {
       >
         <input data-testid="primary-input" type="text" />
       </div>
-      {store.splitTarget !== null && (
+      {store.rightOpen && (
         <div
           data-helmx-panel="split"
           tabIndex={-1}
@@ -497,7 +497,7 @@ describe("helmx-store-shortcuts", () => {
       capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 }, { split: true })
     })
     await flushMicrotasks()
-    assert.deepEqual(capturedStore?.splitTarget, { kind: 'conversation', conversationId: 2 })
+    assert.deepEqual(capturedStore?.rightTarget, { kind: 'conversation', conversationId: 2 })
 
     const splitInput = document.querySelector<HTMLElement>('[data-testid="split-input"]')
     const primaryInput = document.querySelector<HTMLElement>('[data-testid="primary-input"]')
@@ -566,9 +566,9 @@ describe("helmx-store-shortcuts", () => {
       assert.equal(capturedStore?.focusedPanel, 'split')
 
       await act(async () => {
-        capturedStore?.closeSplit()
+        capturedStore?.closeRightStage()
       })
-      assert.equal(capturedStore?.splitTarget, null)
+      assert.equal(capturedStore?.rightTarget, null)
       assert.equal(capturedStore?.focusedPanel, 'primary')
 
       const evL2 = dispatchWindowKey({ key: 'l', ctrlKey: true })
@@ -619,24 +619,22 @@ describe("helmx-store-shortcuts", () => {
     dispatchWindowKey(modInit('j'))
     assert.equal(capturedStore?.workbenchOpen, false)
 
-    // Mod+J with a conversation drawer open: the drawer is a full conversation
-    // context, so the workbench toggle pushes/pops a workbench frame above it.
+    // Mod+J with a right conversation open: switches inline surface tab between Chat and Workbench
     await act(async () => {
-      capturedStore?.openConversationDrawer(2)
+      capturedStore?.openRightConversation(2)
     })
     await flushMicrotasks()
-    assert.deepEqual(capturedStore?.drawerStack, [{ kind: 'conversation', conversationId: 2 }])
+    assert.deepEqual(capturedStore?.rightStack, [{ kind: 'conversation', conversationId: 2 }])
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.workbenchOpen, true, '会话抽屉打开时 Mod+J 仍应开合工作台')
-    assert.deepEqual(capturedStore?.drawerStack, [
-      { kind: 'conversation', conversationId: 2 },
-      { kind: 'workbench', conversationId: 2, tab: 'artifacts' },
+    assert.equal(capturedStore?.workbenchOpen, true, '右舞台会话打开时 Mod+J 切换为工作台表面页签')
+    assert.deepEqual(capturedStore?.rightStack, [
+      { kind: 'conversation', conversationId: 2, tab: 'artifacts' },
     ])
     dispatchWindowKey(modInit('j'))
     assert.equal(capturedStore?.workbenchOpen, false)
-    assert.deepEqual(capturedStore?.drawerStack, [{ kind: 'conversation', conversationId: 2 }])
+    assert.deepEqual(capturedStore?.rightStack, [{ kind: 'conversation', conversationId: 2 }])
     await act(async () => {
-      capturedStore?.closeAllDrawers()
+      capturedStore?.closeRightStage()
     })
     await flushMicrotasks()
 
@@ -748,13 +746,13 @@ describe("helmx-store-shortcuts", () => {
     assert.equal(capturedStore?.pendingEscAbortConversationId, 2)
   })
 
-  test('App split containers with data-helmx-panel capture focus and coordinate the WorkbenchDrawer and sidebar-collapsed', { timeout: 60_000 }, async () => {
+  test('App right-stage containers with data-helmx-panel capture focus and coordinate workbench and sidebar-collapsed', { timeout: 60_000 }, async () => {
     window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1')
     await mountApp(
-      '#/c/1?split=c/2&drawer=wb/artifacts',
+      '#/c/1?right=wb/artifacts',
       () =>
         host?.querySelector('[data-helmx-panel="split"]') !== null &&
-        document.querySelector('.helmx-workbench') !== null &&
+        document.querySelector('.helmx-workbench-view') !== null &&
         artifactRequests.includes(1),
     )
 
@@ -783,29 +781,23 @@ describe("helmx-store-shortcuts", () => {
       'ConversationPane Workbench tooltip must include Mod+J',
     )
 
-    // The WorkbenchDrawer initially points at primary (#1)
-    const workbenchInitial = document.querySelector<HTMLElement>('.helmx-workbench')
-    assert.ok(workbenchInitial, 'with wb=artifacts the .helmx-workbench must be open')
-    assert.equal(artifactRequests.includes(1), true)
+    // Standalone workbench initially displays #1's artifacts
+    const workbenchInitial = document.querySelector<HTMLElement>('.helmx-workbench-view')
+    assert.ok(workbenchInitial, 'with right=wb/artifacts the .helmx-workbench-view must be open')
+    assert.match(workbenchInitial.textContent ?? '', /primary-artifact\.md/)
 
-    // Pointer/Focus entering the split container -> the WorkbenchDrawer switches to split conversation #2's artifacts
+    // Navigating right stage to conversation #2 with inline Artifacts surface displays #2's artifacts
+    window.history.replaceState(null, '', '#/c/1?right=c/2@artifacts')
     await act(async () => {
-      splitPane.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
     await waitForCondition(
       () =>
         artifactRequests.includes(2) &&
-        (document.querySelector('.helmx-workbench')?.textContent ?? '').includes('split-artifact.md'),
+        (document.querySelector('.helmx-workbench-view')?.textContent ?? '').includes('split-artifact.md'),
     )
-    assert.equal(artifactRequests.includes(2), true, 'after focusing split, the WorkbenchDrawer must switch to conversation #2')
-    assert.match(document.querySelector('.helmx-workbench')?.textContent ?? '', /split-artifact\.md/)
-
-    // Switch focus back to primary
-    await act(async () => {
-      primaryPane.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
-    })
-    await waitForCondition(() => (document.querySelector('.helmx-workbench')?.textContent ?? '').includes('primary-artifact.md'))
-    assert.match(document.querySelector('.helmx-workbench')?.textContent ?? '', /primary-artifact\.md/)
+    assert.equal(artifactRequests.includes(2), true, 'right conversation inline surface shows conversation #2 artifacts')
+    assert.match(document.querySelector('.helmx-workbench-view')?.textContent ?? '', /split-artifact\.md/)
   })
 
   test('Mod+/ toggles ShortcutsModal (including IME Slash fallback and open-shortcuts event), and Mod+Shift+O resolves new topic or focuses standby composer', { timeout: 60_000 }, async () => {

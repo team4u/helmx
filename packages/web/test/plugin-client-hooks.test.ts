@@ -235,35 +235,35 @@ test('useConversation：reload 调用 loadConversationDetail(id, true) 强制刷
 // openConversationDrawer：统一子会话抽屉入口（不改变工作台开关状态）
 // ---------------------------------------------------------------------------
 
-test('createPluginClientContext.openConversationDrawer：工作台打开时将子会话压入抽屉栈顶并保留底层工作台', { timeout: 60_000 }, () => {
+test('createPluginClientContext.openConversationDrawer：工作台打开时将子会话压入右舞台栈顶并保留底层工作台', { timeout: 60_000 }, () => {
   const store = makeStore({ workbenchOpen: true })
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', 1)
   ctx.openConversationDrawer(42)
-  assert.equal(store.getActiveModal(), null, '子会话抽屉与 activeModal 正交，不占据弹窗槽位')
+  assert.equal(store.getActiveModal(), null, '子会话与 activeModal 正交，不占据弹窗槽位')
   assert.deepEqual(
-    store.getDrawerStack(),
+    store.getRightStack(),
     [
       { kind: 'workbench', tab: 'artifacts' },
       { kind: 'conversation', conversationId: 42 },
     ],
-    '打开子会话抽屉应压在工作台之上，而非销毁工作台',
+    '打开子会话应压在工作台之上，而非销毁工作台',
   )
-  assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '栈顶为会话帧时 workbenchOpen 为 false')
-  store.actions.popDrawer()
-  assert.deepEqual(store.getDrawerStack(), [{ kind: 'workbench', tab: 'artifacts' }], '退一层后工作台完整恢复')
+  assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '栈顶为无表面页签会话帧时 workbenchOpen 为 false')
+  store.actions.popRightFrame()
+  assert.deepEqual(store.getRightStack(), [{ kind: 'workbench', tab: 'artifacts' }], '退一层后工作台完整恢复')
   assert.equal(store.getWorkbenchSlice().workbenchOpen, true)
 })
 
-test('createPluginClientContext.openConversationDrawer：工作台关闭时同样只开抽屉，不强制打开工作台', { timeout: 60_000 }, () => {
+test('createPluginClientContext.openConversationDrawer：工作台关闭时同样只开右舞台会话，不强制打开工作台', { timeout: 60_000 }, () => {
   const store = makeStore({ workbenchOpen: false })
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', undefined)
   ctx.openConversationDrawer(7)
   assert.equal(store.getActiveModal(), null)
-  assert.deepEqual(store.getDrawerStack(), [{ kind: 'conversation', conversationId: 7 }])
-  assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '抽屉入口不得强制展开工作台')
+  assert.deepEqual(store.getRightStack(), [{ kind: 'conversation', conversationId: 7 }])
+  assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '子会话入口不得强制展开工作台')
 })
 
-test('createPluginClientHostPort.openTarget：宽视口保留 split，窄视口 (<=860px) 且未分屏时退化为主屏打开以防 50% 挤压', { timeout: 60_000 }, () => {
+test('createPluginClientHostPort.openTarget：宽视口保留 split，窄视口 (<=860px) 且右舞台空闲时退化为主屏打开以防挤压', { timeout: 60_000 }, () => {
   type RecordedCall = { target: Parameters<HelmxStoreActions['openTarget']>[0]; split?: boolean }
   const installMatchMedia = (matches: boolean): (() => void) => {
     const prev = Object.getOwnPropertyDescriptor(window, 'matchMedia')
@@ -280,7 +280,7 @@ test('createPluginClientHostPort.openTarget：宽视口保留 split，窄视口 
 
   // 1. Desktop width -> retains split: true
   const desktopCalls: RecordedCall[] = []
-  const storeDesktop = makeStore({ splitTarget: null })
+  const storeDesktop = makeStore({ rightTarget: null })
   spyAction(storeDesktop, 'openTarget', (target, opts) => {
     desktopCalls.push({ target, ...(opts?.split !== undefined ? { split: opts.split } : {}) })
   })
@@ -292,15 +292,15 @@ test('createPluginClientHostPort.openTarget：宽视口保留 split，窄视口 
   }
   assert.deepEqual(desktopCalls, [{ target: 'screen:builtin:changes/inspector?conv=1', split: true }])
 
-  // 2. Narrow viewport (<= 860px) without active split -> omits split so primary navigation & drawer cleanup apply
+  // 2. Narrow viewport (<= 860px) without active right stage -> omits split so primary navigation applies
   const mobileNoSplitCalls: RecordedCall[] = []
   const mobileActiveSplitCalls: RecordedCall[] = []
-  const storeMobileNoSplit = makeStore({ splitTarget: null })
+  const storeMobileNoSplit = makeStore({ rightTarget: null })
   spyAction(storeMobileNoSplit, 'openTarget', (target, opts) => {
     mobileNoSplitCalls.push({ target, ...(opts?.split !== undefined ? { split: opts.split } : {}) })
   })
   const storeMobileActiveSplit = makeStore({
-    splitTarget: { kind: 'screen', pluginId: 'builtin:changes', screenId: 'inspector', params: {} },
+    rightTarget: { kind: 'screen', pluginId: 'builtin:changes', screenId: 'inspector', params: {} },
   })
   spyAction(storeMobileActiveSplit, 'openTarget', (target, opts) => {
     mobileActiveSplitCalls.push({ target, ...(opts?.split !== undefined ? { split: opts.split } : {}) })

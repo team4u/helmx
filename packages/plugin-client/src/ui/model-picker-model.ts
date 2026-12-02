@@ -28,8 +28,7 @@ export interface HelmxShortcutEventDetail {
     | 'toggle-plus-menu'
     | 'focus-composer'
     | string
-  panel: HelmxPanel | 'drawer'
-  drawerConversationId?: number
+  panel: HelmxPanel
   pluginId?: string
   commandId?: string
 }
@@ -177,9 +176,6 @@ export function isShortcutPanelMatch(
   fallback: HelmxPanel = 'primary',
 ): boolean {
   if (targetPanel !== 'primary' && targetPanel !== 'split') return false
-  if (el?.closest?.('.conversation-drawer') && !el?.closest?.('[data-helmx-panel]')) {
-    return false
-  }
   return resolveElementPanel(el, fallback) === targetPanel
 }
 

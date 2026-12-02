@@ -610,10 +610,10 @@ test('isConversationDeletable 正确判定会话是否允许人类删除', { tim
 // ---------------------------------------------------------------------------
 
 test('resolveSidebarTargetPresence / getConversationPresence 覆盖单屏、分屏双开、焦点切换与同目标双开', { timeout: 60_000 }, () => {
-  // 1) 单屏模式（splitTarget === null）
+  // 1) 单屏模式（rightTarget === null）
   const singleStore = {
     primaryTarget: { kind: 'conversation' as const, conversationId: 1 },
-    splitTarget: null,
+    rightTarget: null,
     focusedPanel: 'primary' as const,
   }
   assert.deepEqual(getConversationPresence(singleStore, 1), {
@@ -636,7 +636,7 @@ test('resolveSidebarTargetPresence / getConversationPresence 覆盖单屏、分�
   // 2) 分屏双开不同会话（focusedPanel 缺省兜底 primary -> 再切换至 split）
   const splitPrimaryFocus = {
     primaryTarget: { kind: 'conversation' as const, conversationId: 1 },
-    splitTarget: { kind: 'conversation' as const, conversationId: 10 },
+    rightTarget: { kind: 'conversation' as const, conversationId: 10 },
     focusedPanel: 'primary' as const,
   }
   assert.deepEqual(getConversationPresence(splitPrimaryFocus, 1), {
@@ -689,7 +689,7 @@ test('resolveSidebarTargetPresence / getConversationPresence 覆盖单屏、分�
   for (const focusedPanel of ['primary', 'split'] as const) {
     const sameConvStore = {
       primaryTarget: { kind: 'conversation' as const, conversationId: 10 },
-      splitTarget: { kind: 'conversation' as const, conversationId: 10 },
+      rightTarget: { kind: 'conversation' as const, conversationId: 10 },
       focusedPanel,
     }
     assert.deepEqual(getConversationPresence(sameConvStore, 10), {
@@ -705,7 +705,7 @@ test('resolveSidebarTargetPresence / getConversationPresence 覆盖单屏、分�
   // 4) 混合分屏：主屏会话 + 分屏待命页，自定义 matches 验证 resolveSidebarTargetPresence
   const mixedSplitStore = {
     primaryTarget: { kind: 'conversation' as const, conversationId: 1 },
-    splitTarget: { kind: 'agent' as const, profileId: 'coder' },
+    rightTarget: { kind: 'agent' as const, profileId: 'coder' },
     focusedPanel: 'split' as const,
   }
   assert.deepEqual(
@@ -734,18 +734,18 @@ test('resolveSidebarTargetPresence / getConversationPresence 覆盖单屏、分�
 
 test('activeConversationIdsOf 收集主分屏活跃会话 ID', { timeout: 60_000 }, () => {
   assert.deepEqual(
-    Array.from(activeConversationIdsOf({ primaryTarget: { kind: 'conversation', conversationId: 1 }, splitTarget: null })),
+    Array.from(activeConversationIdsOf({ primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: null })),
     [1],
   )
   assert.equal(
-    activeConversationIdsOf({ primaryTarget: { kind: 'models' }, splitTarget: null }).size,
+    activeConversationIdsOf({ primaryTarget: { kind: 'models' }, rightTarget: null }).size,
     0,
   )
   assert.deepEqual(
     Array.from(
       activeConversationIdsOf({
         primaryTarget: { kind: 'conversation', conversationId: 1 },
-        splitTarget: { kind: 'conversation', conversationId: 40 },
+        rightTarget: { kind: 'conversation', conversationId: 40 },
       }),
     ),
     [1, 40],
@@ -754,7 +754,7 @@ test('activeConversationIdsOf 收集主分屏活跃会话 ID', { timeout: 60_000
     Array.from(
       activeConversationIdsOf({
         primaryTarget: { kind: 'conversation', conversationId: 40 },
-        splitTarget: { kind: 'agent', profileId: 'assistant' },
+        rightTarget: { kind: 'agent', profileId: 'assistant' },
       }),
     ),
     [40],
@@ -980,7 +980,7 @@ test('Sidebar 分屏混开 SSR 回归：主屏会话 + 分屏待命且聚焦分�
       { id: 'coder', name: '编码专员' },
     ],
     primaryTarget: { kind: 'conversation', conversationId: 1 },
-    splitTarget: { kind: 'agent', profileId: 'coder' },
+    rightTarget: { kind: 'agent', profileId: 'coder' },
     focusedPanel: 'split',
   })
   const html = renderToString(e(HostStoreProviders, { value: store }, e(Sidebar)))

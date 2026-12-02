@@ -13,6 +13,8 @@ import { Type, type Static, type TObject } from 'typebox'
 import {
   COMPOSER_COMPLETER_DOC_KINDS,
   COMPOSER_COMPLETER_TRIGGERS,
+  WORKBENCH_PANEL_LAYOUTS,
+  WORKBENCH_PANEL_WIDTHS,
   type CommandSpec,
   type ComposerCompleterSpec,
   type ComposerCompletionSource,
@@ -143,6 +145,8 @@ const WorkbenchPanelBadgeSchema = Type.Object(
 )
 
 const WorkbenchPanelSpecSchema = Type.Object({
+  layout: Type.Optional(Type.Enum(WORKBENCH_PANEL_LAYOUTS)),
+  preferredWidth: Type.Optional(Type.Enum(WORKBENCH_PANEL_WIDTHS)),
   badge: Type.Optional(WorkbenchPanelBadgeSchema),
 })
 
@@ -198,7 +202,7 @@ const _uiSchemaParityLocks: [
   AssertExact<Static<typeof ComposerCompletionSourceSchema>, ComposerCompletionSource>,
   AssertExact<Static<typeof ComposerCompleterSpecSchema>, Pick<ComposerCompleterSpec, 'trigger' | 'source'>>,
   AssertExact<Static<typeof WorkbenchPanelBadgeSchema>, WorkbenchPanelBadgeSpec>,
-  AssertExact<Static<typeof WorkbenchPanelSpecSchema>, Pick<WorkbenchPanelSpec, 'badge'>>,
+  AssertExact<Static<typeof WorkbenchPanelSpecSchema>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'badge'>>,
   AssertExact<Static<typeof SidebarItemBadgeSchema>, SidebarItemBadgeSpec>,
   AssertExact<Static<typeof SidebarItemSpecSchema>, Pick<SidebarItemSpec, 'badge'>>,
 ] = [

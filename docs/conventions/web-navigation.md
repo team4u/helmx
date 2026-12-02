@@ -1,12 +1,12 @@
 # Web 导航与状态路由规范
 
 > **读者、解决的问题与核心速览**
-> - **适用读者**：Web 前端开发者、状态管理维护者与开发独立 Screen 或 Drawer 面板的插件作者。
-> - **解决的问题**：保证地址栏 Hash、浏览历史栈、双栏分屏、右侧工作台抽屉与深链弹窗之间始终单源同步，防止新建草稿产生脏会话、前后退错乱或抽屉在不同视图间串台。
+> - **适用读者**：Web 前端开发者、状态管理维护者与开发独立 Screen 或右侧工作台的插件作者。
+> - **解决的问题**：保证地址栏 Hash、浏览历史栈、统一右侧舞台（会话 / 工作台 / 分屏页面）与深链弹窗之间始终单源同步，防止新建草稿产生脏会话、前后退错乱或面板嵌套串台。
 > - **核心速览**：
 >   - **唯一 Hash 真相源**：所有导航态收口于 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 与 Store；禁止平行路由或直调 `window.history.*`。
->   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主屏与分屏参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
->   - **宽屏停靠三条件与会话记忆**：仅在 `>= 1280px`、无分屏且主视图为 `conversation | agent | overview` 时以非模态停靠 `DrawerStackShell`，并按会话粒度记忆面板栈。
+>   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主舞台与右侧舞台参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
+>   - **统一右侧舞台（`?right=` / `rightStack`）**：所有分屏视图、子代理会话与插件工作台统一收敛为单一有界栈 `rightStack`；`>= 1024px` 在 `.helmx-right-pane` 内联分栏展示，`< 1024px` 降级为单层全/窄屏叠加对话框（`.right-stage-overlay-dialog`），禁止抽屉套抽屉。
 
 ---
 
@@ -35,13 +35,17 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 | `#/settings/plugins[/<pluginId>\|/core[/<coreOwner>[/<coreAction>]]]` | 插件与核心能力中心 | **`core`** 为保留路径段，指向微内核核心能力视图 |
 | `#/views/<pluginId>/<screenId>` | 插件全屏页面 | `sp.*` 页面自有查询参数 |
 
-### 2.2 顶层多视图参数与 `sp.*` / `ssp.*` 命名空间隔离
+### 2.2 统一右侧舞台参数（`right=`）与 `sp.*` / `ssp.*` 命名空间隔离
 
-1. **分屏（`split=`）与抽屉（`drawer=` / `drawerStack`）**：支持在主视图右侧并排展示另一个 `splitTarget`，序列化在同一 Hash 顶层；
+1. **统一右侧舞台栈（`?right=`）**：主视图右侧的所有内容统一建模为有序栈 `rightStack: RightStageFrame[]`（上限 `MAX_RIGHT_STAGE_DEPTH = 5`），按 `|` 分隔序列化到单一查询参数 `?right=`，支持三类帧令牌：
+   - **会话帧（`c/<id>[@<tab>]`）**：右侧展示会话（如子代理或对照会话），可选携带 `@<tab>` 表示当前内联切换的工作台页签（默认对话正文），不额外弹嵌套抽屉；
+   - **工作台帧（`wb[@<convId>]/<tab>`）**：在当前或指定会话右侧直接展示插件工作台面板；
+   - **目标视图帧（`<target>`）**：在右侧打开任意主视图路由目标（如 `overview`、`views/<pluginId>/<screenId>`、`a/<profileId>`、`settings/...`；若携带草稿 env 参数则内嵌编码在 `right=` 令牌内）。
 2. **`sp.<k>=<v>` 与 `ssp.<k>=<v>` 严格隔离**：
    - `sp.*` 仅绑定到**主视图（`primaryTarget`）**的 `screen` 或 `overview`；
-   - `ssp.*` 仅绑定到**分屏视图（`splitTarget`）**的 `screen` 或 `overview`；
-   - 即使左右分屏同时打开同一个插件页面 `#/views/<pluginId>/<screenId>`，两者查询状态也互不覆盖、各自保真。
+   - `ssp.*` 仅绑定到**右侧舞台栈（`rightStack`）**当前的 `screen` 或 `overview`；
+   - 即使左右两侧同时打开同一个插件页面 `#/views/<pluginId>/<screenId>`，两者查询状态也互不覆盖、各自保真。
+3. **参数顺序锁定**：`formatLocationHash` 固定按 `primary env -> sp.* -> right -> ssp.* -> modal` 输出查询键。
 
 ### 2.3 三类弹窗在路由中的职责划分
 
@@ -85,16 +89,18 @@ flowchart LR
 
 ---
 
-## 5. 宽屏非模态停靠抽屉与会话记忆
+## 5. 统一右侧舞台（`RightStageShell`）、空间动作与伴随记忆
 
-[App.tsx](../../packages/web/src/App.tsx) 与 `nav-actions.ts` 对右侧工作台抽屉（[DrawerStackShell.tsx](../../packages/web/src/conversation/DrawerStackShell.tsx)）执行严格的上下文守门与记忆机制：
+[App.tsx](../../packages/web/src/App.tsx)、[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts) 与 [RightStageShell.tsx](../../packages/web/src/conversation/RightStageShell.tsx) 统一承载所有右侧内容，彻底消除分屏套抽屉的嵌套层次：
 
-1. **停靠准入三条件（`isDrawerDocked`）**：只有当以下三项同时满足时，抽屉才以非模态内联停靠形态（`modal={false}`）展开在主区域右侧：
-   - 视口宽度满足宽屏标准 **`>= 1280px`**（`isWideDesktopViewport()`）；
-   - 当前未开启分屏（**`splitTarget === null`**）；
-   - 当前主视图满足 `isDockablePrimaryTarget`，即属于 **`conversation` | `agent` | `overview`** 三类之一。
-2. **不满足时的降级与收敛**：一旦开启双栏分屏或缩窄窗口，非模态停靠自动转为覆盖模态抽屉（`modal={true}`）；当切入 `settings` 或 `screen` 等独立管理视图时，不以停靠形态抢占主操作面。
-3. **按会话粒度记忆 `drawerStack`**：在宽屏单栏工作流中，导航控制器按每个 `conversationId` 单独记忆最后打开的 `drawerStack`，在多个会话之间来回切换时自动恢复各自的对应工作台面板；而切换到 `agent`、`overview`、`settings`、`screen` 或离开停靠条件时清理临时停靠队列，防止上一会话的审阅/步骤抽屉错位残留到无关视图。
+1. **单一响应式视口切换（`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`）**：
+   - 桌面端 **`>= 1024px`**（`isInlineRightStageViewport()`）：右侧舞台以非模态内联分栏（`.helmx-right-pane`）与主舞台并排展示，附带可拖拽分割条与智能初始宽度（默认紧凑工作台 42% / 宽工作台、右侧会话、页面与设置中心 50%，并支持无收缩自动扩宽至 50%）；并与 `ModalDockStageSlot` 保持双向互斥；
+   - 窄屏 **`< 1024px`**：同一个 `RightStageShell` 无缝切换为单层 Radix 模态对话框（`.right-stage-overlay-dialog`），绝不出现双层浮层嵌套。
+2. **内联会话多表面切换 & 宿主空间动作**：
+   - 当栈顶为 `{ kind: 'conversation', conversationId, tab? }` 时，保留单一 46px `.pane-topbar` 并在其下渲染单条 36px `Tabs(variant="underline")` `.right-conv-surface-bar`（`[对话 | ...工作台页签]`），通过 React `<Activity>` 保活；在该会话内调用 `openWorkbench` 直接原地切换 `frame.tab`；
+   - 栈深超过 1 时提供返回上一层与面包屑路径（深度为 2 时统一在顶栏右侧展示单一 `Back` 按钮，深度 `>= 3` 在 `.right-stage-subbar` 统一呈现）；
+   - 右侧顶栏提供 **放大/还原（`rightMaximized`，占满 `.helmx-main-stage` 且支持 `Esc` 优先还原）** 与会话帧专属 **移到主视图（`promoteRightConversationToPrimary`，若当前已切在工作台页签则将该工作台保留在右侧）**。
+3. **伴随式右侧记忆（Companion Memory）**：导航控制器为每个主会话在有界 LRU 映射中单独记忆其**伴随型**右侧工作区（如该会话的工作台面板、或由其衍生的子代理树会话），在多个主会话间切换时自动恢复对应工作区；而独立的跨会话对照分屏（如无关根会话、独立 `screen`、`overview`、`settings`）不受主会话切换影响。
 
 ---
 

@@ -5,7 +5,7 @@ import * as ReactDomClient from 'react-dom/client'
 import * as ReactJsxRuntime from 'react/jsx-runtime'
 import * as HelmxPluginClient from '@helmx/plugin-client'
 import * as HelmxUi from '@helmx/ui'
-import { collectDrawerConversationIds } from './drawer-stack-model.js'
+import { collectRightStageConversationIds } from './right-stage-model.js'
 import { HelmxExternalStore, type StoreBootLocation } from './helmx-store.js'
 import { PluginClientHostBridge } from './plugin-host-bridge.js'
 import {
@@ -13,12 +13,12 @@ import {
   useActiveModal,
   useAuthenticated,
   useConversationDetail,
-  useDrawerStack,
   useHighlightedEntry,
   useLoadError,
   useLocationState,
   useLocationTargets,
   useProfilesSlice,
+  useRightStack,
   useSseConnected,
   useThemePreferencesState,
 } from './store-context.js'
@@ -98,8 +98,8 @@ function HighlightedEntryWatcher({ store }: { store: HelmxExternalStore }) {
 
 function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: StoreBootLocation }) {
   const authenticated = useAuthenticated()
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const drawerStack = useDrawerStack()
+  const { primaryTarget } = useLocationTargets()
+  const rightStack = useRightStack()
   const activeModal = useActiveModal()
   const locationState = useLocationState()
   const { locale, localePreference } = useThemePreferencesState()
@@ -130,20 +130,18 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
   useEffect(() => {
     const nextVisible = new Set<number>()
     if (primaryTarget.kind === 'conversation') nextVisible.add(primaryTarget.conversationId)
-    if (splitTarget?.kind === 'conversation') nextVisible.add(splitTarget.conversationId)
-    for (const id of collectDrawerConversationIds(drawerStack)) nextVisible.add(id)
+    for (const id of collectRightStageConversationIds(rightStack)) nextVisible.add(id)
     if (activeModal?.kind === 'artifact-preview' || activeModal?.kind === 'workspace-file') {
       if (activeModal.conversationId !== undefined) nextVisible.add(activeModal.conversationId)
     }
     store.requests.syncVisibleConversations(nextVisible)
-  }, [primaryTarget, splitTarget, drawerStack, activeModal, store])
+  }, [primaryTarget, rightStack, activeModal, store])
 
   const unreadSync = useUnreadSync({
     store,
     authenticated,
     primaryTarget,
-    splitTarget,
-    drawerStack,
+    rightStack,
     activeModal,
   })
   const { resetUnreadSync } = unreadSync

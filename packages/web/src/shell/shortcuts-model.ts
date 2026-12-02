@@ -41,8 +41,7 @@ export type HelmxShortcutAction =
 
 export interface HelmxShortcutDetail {
   action: HelmxShortcutAction
-  panel: FocusedPanel | 'drawer'
-  drawerConversationId?: number
+  panel: FocusedPanel
   pluginId?: string
   commandId?: string
 }
@@ -100,10 +99,10 @@ const OVERLAY_SELECTOR = [
 ].join(', ')
 
 const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]'
-// 统一抽屉栈是完整的会话/工作台视图（非阻断性弹窗）：对工作台快捷键视为会话上下文，
+// 窄屏统一右舞台覆盖弹窗在全屏下仅作为会话/工作台宿主容器，
 // 不计入「其他对话框打开」的阻断判定。
 const NON_WORKBENCH_DIALOG_SELECTOR =
-  '[role="alertdialog"], [role="dialog"]:not(.drawer-stack-dialog):not(.helmx-workbench):not(.conversation-drawer)'
+  '[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog)'
 const NON_MODEL_PICKER_DIALOG_SELECTOR = '[role="alertdialog"], [role="dialog"]:not(.composer-model-popover)'
 const NON_PROFILE_PICKER_DIALOG_SELECTOR = '[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)'
 const NON_PLUS_MENU_OVERLAY_SELECTOR = '[role="menu"]:not(.composer-plus-menu), [role="listbox"]'

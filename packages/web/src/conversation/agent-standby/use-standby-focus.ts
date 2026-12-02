@@ -8,7 +8,8 @@
  *   while a send is in flight. Each standby identity auto-focuses once.
  */
 import { useCallback, useEffect, useRef, type RefObject } from 'react'
-import { useActiveModal, useDrawerStack, useLocationTargets } from '../../lib/store-context.js'
+import { useActiveModal, useLocationTargets } from '../../lib/store-context.js'
+import { isInlineRightStageViewport } from '../../lib/types.js'
 import { useFocusComposerShortcut } from '../composer-controller.js'
 import { useIsMobile } from '../composer-model.js'
 import {
@@ -35,9 +36,9 @@ export interface StandbyFocusInput {
 
 export function useStandbyFocus(input: StandbyFocusInput): void {
   const { panel, profileId, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, sending, textareaRef, paneRef } = input
-  const { focusedPanel, splitTarget } = useLocationTargets()
+  const { focusedPanel, rightOpen, rightMaximized } = useLocationTargets()
   const activeModal = useActiveModal()
-  const drawerStack = useDrawerStack()
+  const rightOverlayOpen = rightOpen && !isInlineRightStageViewport()
   const isMobile = useIsMobile(680)
 
   useFocusComposerShortcut({ textareaRef, panel })
@@ -54,18 +55,20 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
   const autoFocusContextRef = useRef({
     panel,
     focusedPanel,
-    splitTarget,
+    rightOpen,
+    rightMaximized,
+    rightOverlayOpen,
     activeModal,
-    drawerStackLength: drawerStack.length,
     isMobile,
     sending,
   })
   autoFocusContextRef.current = {
     panel,
     focusedPanel,
-    splitTarget,
+    rightOpen,
+    rightMaximized,
+    rightOverlayOpen,
     activeModal,
-    drawerStackLength: drawerStack.length,
     isMobile,
     sending,
   }
@@ -81,9 +84,10 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
         !shouldAutoFocusStandbyTextarea({
           panel: ctx.panel,
           focusedPanel: ctx.focusedPanel,
-          splitTarget: ctx.splitTarget,
+          rightOpen: ctx.rightOpen,
+          rightMaximized: ctx.rightMaximized,
+          rightOverlayOpen: ctx.rightOverlayOpen,
           activeModal: ctx.activeModal,
-          drawerStackLength: ctx.drawerStackLength,
           isMobile: ctx.isMobile,
           explicitFocus: isExplicit,
           textarea: el,
@@ -121,7 +125,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     assetsLoaded,
     humanSelectable,
     activeModal,
-    drawerStack.length,
+    rightOverlayOpen,
     matchingFocusSeq,
     tryFocusTextarea,
   ])
@@ -155,7 +159,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     standbyIdentity,
     standbyReady,
     activeModal,
-    drawerStack.length,
+    rightOverlayOpen,
     matchingFocusSeq,
     panel,
     profileId,

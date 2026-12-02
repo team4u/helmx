@@ -519,12 +519,12 @@ export function presenceNavClassSuffix(presence: SidebarTargetPresence): string 
 
 /** 解析侧栏目标在主屏/分屏的在场、焦点与面板微标状态。 */
 export function resolveSidebarTargetPresence(
-  store: Pick<HelmxStoreValue, 'primaryTarget' | 'splitTarget' | 'focusedPanel'>,
+  store: Pick<HelmxStoreValue, 'primaryTarget' | 'rightTarget' | 'focusedPanel'> & { rightOpen?: boolean },
   matches: (target: ResolvedTarget) => boolean,
 ): SidebarTargetPresence {
   const inPrimary = matches(store.primaryTarget)
-  const inSplit = store.splitTarget !== null && matches(store.splitTarget)
-  if (store.splitTarget === null) {
+  const inSplit = store.rightTarget !== null && matches(store.rightTarget)
+  if (store.rightTarget === null) {
     return {
       inPrimary,
       inSplit: false,
@@ -534,7 +534,7 @@ export function resolveSidebarTargetPresence(
       paneTag: null,
     }
   }
-  const focusedPanel = resolveFocusedPanel(store.focusedPanel ?? 'primary', store.splitTarget)
+  const focusedPanel = resolveFocusedPanel(store.focusedPanel ?? 'primary', store.rightOpen ?? true)
   const focused = (focusedPanel === 'primary' && inPrimary) || (focusedPanel === 'split' && inSplit)
   const active = focused
   const splitSecondary = !focused && (inPrimary || inSplit)
@@ -551,7 +551,7 @@ export function resolveSidebarTargetPresence(
 
 /** 推导指定会话行在主屏/分屏中的在场与焦点状态。 */
 export function getConversationPresence(
-  store: Pick<HelmxStoreValue, 'primaryTarget' | 'splitTarget' | 'focusedPanel'>,
+  store: Pick<HelmxStoreValue, 'primaryTarget' | 'rightTarget' | 'focusedPanel'> & { rightOpen?: boolean },
   convId: number,
 ): SidebarTargetPresence {
   return resolveSidebarTargetPresence(
@@ -562,18 +562,19 @@ export function getConversationPresence(
 
 /** 收集主屏与分屏中正在查看的会话 ID 集合。 */
 export function activeConversationIdsOf(
-  store: Pick<HelmxStoreValue, 'primaryTarget' | 'splitTarget'>,
+  store: Pick<HelmxStoreValue, 'primaryTarget' | 'rightTarget'>,
 ): Set<number> {
   const ids = new Set<number>()
   if (store.primaryTarget.kind === 'conversation') ids.add(store.primaryTarget.conversationId)
-  if (store.splitTarget?.kind === 'conversation') ids.add(store.splitTarget.conversationId)
+  if (store.rightTarget?.kind === 'conversation') ids.add(store.rightTarget.conversationId)
   return ids
 }
 
 export type SidebarStoreView = Pick<
   HelmxStoreValue,
   | 'primaryTarget'
-  | 'splitTarget'
+  | 'rightTarget'
+  | 'rightOpen'
   | 'focusedPanel'
   | 'conversations'
   | 'profiles'

@@ -441,9 +441,21 @@ function validateWorkbenchPanelSpec(spec: Record<string, unknown>, id: string, c
   runCompiledUiSchema(WORKBENCH_PANEL_CHECKER, spec, id, ctx, (errors) => {
     const err = findErrorByPathPrefix(
       errors,
-      [...WORKBENCH_PANEL_BADGE_FIELDS.map((field) => `/badge/${field}`), '/badge'],
+      ['/layout', '/preferredWidth', ...WORKBENCH_PANEL_BADGE_FIELDS.map((field) => `/badge/${field}`), '/badge'],
     );
     const p = err?.instancePath ?? '';
+    if (p === '/layout') {
+      return {
+        message: `plugin ${pluginId} ui.workbenchPanel layout must be 'padded' | 'full-bleed'`,
+        details: { pluginId, id, layout: spec['layout'] },
+      };
+    }
+    if (p === '/preferredWidth') {
+      return {
+        message: `plugin ${pluginId} ui.workbenchPanel preferredWidth must be 'compact' | 'wide'`,
+        details: { pluginId, id, preferredWidth: spec['preferredWidth'] },
+      };
+    }
     if (p === '/badge/doc') {
       return {
         message: `plugin ${pluginId} ui.workbenchPanel  badge.doc must be non-empty string (subscribe this plugin public doc name)`,

@@ -390,7 +390,7 @@ export async function mountStandbyPane(
     { createRoot },
     { AgentStandbyPane },
     { HostStoreProviders },
-    { usePrimaryTarget, useSplitTarget },
+    { usePrimaryTarget, useRightTarget },
   ] = await Promise.all([
     import('react-dom/client'),
     import('../../src/conversation/AgentStandbyPane.js'),
@@ -422,7 +422,7 @@ export async function mountStandbyPane(
 
   function StandbyPaneTestHost(): React.ReactNode {
     const primary = usePrimaryTarget()
-    const split = useSplitTarget()
+    const right = useRightTarget()
     return e(
       'div',
       { className: 'helmx-shell' },
@@ -438,15 +438,15 @@ export async function mountStandbyPane(
             }),
           )
         : null,
-      split?.kind === 'agent'
+      right?.kind === 'agent'
         ? e(
             'div',
-            { className: 'helmx-split-pane', 'data-helmx-panel': 'split' },
+            { className: 'helmx-right-pane', 'data-helmx-panel': 'split' },
             e(AgentStandbyPane, {
-              key: standbyDraftKey({ panel: 'split', ...split }),
-              profileId: split.profileId,
-              nodeId: split.nodeId,
-              cwd: split.cwd,
+              key: standbyDraftKey({ panel: 'split', ...right }),
+              profileId: right.profileId,
+              nodeId: right.nodeId,
+              cwd: right.cwd,
               isSplit: true,
             }),
           )

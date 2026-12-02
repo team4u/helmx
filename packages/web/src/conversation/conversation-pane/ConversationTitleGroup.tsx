@@ -71,6 +71,7 @@ export interface ConversationTitleGroupProps {
   /** Escape: leaves rename mode without persisting. */
   onRenameCancel: () => void
   parentConversationId?: number
+  hideParentLink?: boolean
   parentTitle: string
   onOpenParent: () => void
 }
@@ -84,6 +85,7 @@ export function ConversationTitleGroup({
   onRenameCommit,
   onRenameCancel,
   parentConversationId,
+  hideParentLink = false,
   parentTitle,
   onOpenParent,
 }: ConversationTitleGroupProps) {
@@ -100,7 +102,7 @@ export function ConversationTitleGroup({
   const remoteNodeTag = envSubtitleCompact.text !== '' ? envSubtitleCompact.text : null
   return (
     <div className="pane-title-group">
-      {parentConversationId !== undefined ? (
+      {parentConversationId !== undefined && !hideParentLink ? (
         <button
           type="button"
           className="pane-parent-link"

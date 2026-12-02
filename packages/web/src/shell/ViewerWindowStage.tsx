@@ -24,13 +24,13 @@ import {
   type ModalWindowMode,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isSameDrawerStack } from '../lib/drawer-stack-model.js'
+import { isSameRightStageStack } from '../lib/right-stage-model.js'
 import {
   HelmxExternalStoreContext,
   useActiveModal,
   useConversations,
-  useDrawerStack,
   useLocationTargets,
+  useRightStack,
   useStoreActions,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget } from '../lib/types.js'
@@ -66,8 +66,8 @@ export function ViewerWindowStage({
   const externalStore = useContext(HelmxExternalStoreContext)
   const activeModal = useActiveModal()
   const conversations = useConversations()
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const drawerStack = useDrawerStack()
+  const { primaryTarget } = useLocationTargets()
+  const rightStack = useRightStack()
   const { setActiveModal } = useStoreActions()
   const registry = useModalWindowRegistry()
 
@@ -79,8 +79,7 @@ export function ViewerWindowStage({
   const [prevActiveModal, setPrevActiveModal] = useState(activeModal)
   const transientEntryStageRef = useRef<{
     primaryTarget: typeof primaryTarget
-    splitTarget: typeof splitTarget
-    drawerStack: typeof drawerStack
+    rightStack: typeof rightStack
   } | null>(null)
   const pendingActionRef = useRef<{
     matchedParkedKey: string | null
@@ -90,15 +89,14 @@ export function ViewerWindowStage({
 
   if (activeModal !== prevActiveModal) {
     if (!isTransientOverlayModal(prevActiveModal) && isTransientOverlayModal(activeModal)) {
-      transientEntryStageRef.current = { primaryTarget, splitTarget, drawerStack }
+      transientEntryStageRef.current = { primaryTarget, rightStack }
     }
     const entryStage = transientEntryStageRef.current
     const navigatedWhileTransient =
       isTransientOverlayModal(prevActiveModal) &&
       entryStage !== null &&
       (!isSameResolvedTarget(entryStage.primaryTarget, primaryTarget) ||
-        !isSameResolvedTarget(entryStage.splitTarget, splitTarget) ||
-        !isSameDrawerStack(entryStage.drawerStack, drawerStack))
+        !isSameRightStageStack(entryStage.rightStack, rightStack))
 
     if (!isTransientOverlayModal(activeModal)) {
       transientEntryStageRef.current = null

@@ -108,13 +108,13 @@ function Harness({ limit }: { limit?: number }) {
   return e(React.Fragment, null,
     e('div', { className: 'helmx-primary-pane' },
       e(ConversationWindowStage, { activeConversationId, ...(limit !== undefined ? { limit } : {}) })),
-    store.splitTarget !== null && store.splitTarget.kind === 'conversation'
+    store.rightTarget !== null && store.rightTarget.kind === 'conversation'
       ? e('div', { className: 'helmx-split-pane' },
           e(ConversationPane, {
-            key: `split-conv-${store.splitTarget.conversationId}`,
-            conversationId: store.splitTarget.conversationId,
+            key: `split-conv-${store.rightTarget.conversationId}`,
+            conversationId: store.rightTarget.conversationId,
             isSplit: true,
-            onCloseSplit: store.closeSplit,
+            onCloseSplit: store.closeRightStage,
           }))
       : null,
   )
@@ -605,7 +605,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(storeRef!.getConversationArtifacts(1) !== undefined)
 
     await act(async () => {
-      storeRef!.actions.closeSplit()
+      storeRef!.actions.closeRightStage()
     })
     await settle()
     assert.equal(storeRef!.getConversationDetail(1), undefined, '关闭分屏后不受保护的 #1 detail 应立即回收')

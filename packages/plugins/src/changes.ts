@@ -51,6 +51,8 @@ export function createChangesPlugin(): PluginDefinition {
         label,
         icon: 'file-diff',
         order: 25,
+        layout: 'full-bleed',
+        preferredWidth: 'wide',
         client: { module: 'workbench.tsx', export: 'ChangesWorkbenchPanel' },
       })
       ctx.ui.slot({

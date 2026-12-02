@@ -433,15 +433,15 @@ test('ConversationOverview protected card keeps the view-only menu actions (peek
       items[0]!.click()
     })
     assert.deepEqual(
-      store.getDrawerStack(),
+      store.getRightStack(),
       [{ kind: 'conversation', conversationId: 7 }],
       'drawer peek works on automated cards',
     )
 
     await act(async () => {
-      store.actions.popDrawer()
+      store.actions.popRightFrame()
     })
-    await waitForCondition(() => store.getDrawerStack().length === 0)
+    await waitForCondition(() => store.getRightStack().length === 0)
     await waitForCondition(() => document.querySelectorAll('.helmx-dropdown-content').length === 0)
     await flushMacrotask(0)
     const settledTrigger = cards[1]!.querySelector<HTMLButtonElement>('.overview-card-actions button[aria-haspopup="menu"]')
@@ -563,7 +563,7 @@ test('ConversationOverview archived tab & unified card menu: archived tab appear
       peekItem.click()
     })
     assert.equal(noArchivedStore.getPrimaryTarget().kind, 'overview', 'drawer peek keeps user on overview')
-    assert.deepEqual(noArchivedStore.getDrawerStack(), [{ kind: 'conversation', conversationId: 1 }])
+    assert.deepEqual(noArchivedStore.getRightStack(), [{ kind: 'conversation', conversationId: 1 }])
 
     await act(async () => {
       noArchivedStore.updateLive((prev) => ({

@@ -1,6 +1,6 @@
 /**
  * Shared `<Activity>` keep-alive frame lifecycle hook used by ConversationWindowStage
- * and DrawerStackShell:
+ * and RightStageShell:
  * - mirrors the hidden child's dirty-draft snapshot into the external dirty registry;
  * - silently refreshes the conversation detail once a hidden keep-alive frame wakes up.
  */

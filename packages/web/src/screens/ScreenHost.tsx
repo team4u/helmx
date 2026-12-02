@@ -35,17 +35,17 @@ export function ScreenHost({ pluginId, screenId, isSplit, onCloseSplit }: Screen
     () => ({ hosted: true, headerActionsSlot, toolbarSlot }),
     [headerActionsSlot, toolbarSlot],
   )
-  const { primaryTarget, splitTarget } = useLocationTargets()
+  const { primaryTarget, rightTarget } = useLocationTargets()
   const { setScreenParams } = useStoreActions()
   const { locale, t } = useWebLocale()
   const matched = groupedUi.screens.find(
     (s) => s.pluginId === pluginId && (s.spec as { id?: string }).id === screenId,
   )
 
-  // 参数取自当前屏（主/分屏各自独立），setParams 同样绑定到当前屏的 store 方法；
+  // 参数取自当前屏（主/右舞台各自独立），setParams 同样绑定到当前屏的 store 方法；
   // 单一派生同时供协议 ScreenProps（slotProps）与 useScreenParams 的
   // ScreenParamsContext（屏内嵌套组件免 prop-drilling），URL hash 仍是唯一真相。
-  const target: ResolvedTarget | null = isSplit ? splitTarget : primaryTarget
+  const target: ResolvedTarget | null = isSplit ? rightTarget : primaryTarget
   const screenScope = useMemo<ScreenParamsScope>(() => {
     const params =
       target !== null && target.kind === 'screen' && target.pluginId === pluginId && target.screenId === screenId

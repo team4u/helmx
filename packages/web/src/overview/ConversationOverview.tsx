@@ -396,13 +396,13 @@ const OverviewCardView = memo(function OverviewCardView({
 
 export function ConversationOverview({ isSplit = false, onCloseSplit }: ConversationOverviewProps): ReactNode {
   const { locale, t } = useWebLocale()
-  const { openTarget, openConversationDrawer, setScreenParams, pushNotice } = useStoreActions()
+  const { openTarget, openRightConversation, setScreenParams, pushNotice } = useStoreActions()
   const { background, viewedConversationIds } = useGlobalAttention()
   const conversations = useConversations()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const { profiles, assetsLoaded } = useProfilesSlice()
-  const { primaryTarget, splitTarget } = useLocationTargets()
+  const { primaryTarget, rightTarget } = useLocationTargets()
   const { sseConnected } = useAuthConnection()
   const [expandedCardIds, setExpandedCardIds] = useState<Set<number>>(new Set())
   const sectionIdPrefix = useId()
@@ -417,7 +417,7 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
   // 经 store.setScreenParams 写入——仅参数变化默认 replace 不污染后退栈，
   // 刷新/前进/后退/深链恢复全由地址栏唯一事实源驱动；切换主屏目标时
   // 命名空间参数随之丢弃（重新进入总览即回到默认态）。
-  const routeTarget = isSplit ? splitTarget : primaryTarget
+  const routeTarget = isSplit ? rightTarget : primaryTarget
   const overviewParams = routeTarget !== null && routeTarget.kind === 'overview' ? routeTarget.params : undefined
   const filter = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
   const bucketFilter = filter.bucket
@@ -615,9 +615,9 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
 
   const drawerPeek = useCallback(
     (conversationId: number): void => {
-      openConversationDrawer(conversationId)
+      openRightConversation(conversationId)
     },
-    [openConversationDrawer],
+    [openRightConversation],
   )
 
   const openSplit = useCallback(

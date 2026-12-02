@@ -1,11 +1,17 @@
 import { pathRulesForShape } from '@helmx/protocol/browser'
 import {
-  formatDrawerFrameToken,
-  isSameDrawerStack,
-  parseDrawerStackTokens,
-  shouldPushDrawerHistory,
-  type DrawerFrame,
-} from './drawer-stack-model.js'
+  CHAT_SURFACE_TAB,
+  isOpeningCenterDrawer,
+  isSameRightStageStack,
+  isSkillsScopeChanged,
+  isValidRightTabToken,
+  normalizeConversationSurfaceTab,
+  normalizeWorkbenchTab,
+  pushRightStageFrame,
+  shouldPushRightStageHistory,
+  topRightStageFrame,
+  type RightStageFrame,
+} from './right-stage-model.js'
 import { isSameResolvedTarget, isPrototypeParamKey, SCREEN_PARAM_KEY_PATTERN, type ActiveModal, type ResolvedTarget } from './types.js'
 
 export const DEFAULT_SYMMETRIC_BACK_FALLBACK_MS = 120
@@ -28,7 +34,7 @@ export function resetSymmetricBackFallbackMs(): void {
 
 /**
  * The workspace location expressed by the address-bar hash: primary target,
- * right split, ordered right-hand drawer stack, and top-level modal.
+ * ordered unified right-stage stack (`right=`), and top-level modal.
  * This module has zero React/DOM dependencies and only does pure encode /
  * decode / compare functions; the syntax contract lives in test/url-hash.test.ts.
  * Parse defaults (empty hash / invalid path -> profile center) stay unchanged;
@@ -51,8 +57,7 @@ export function resetSymmetricBackFallbackMs(): void {
 export interface WorkspaceLocationState {
   primaryTarget: ResolvedTarget
   target?: ResolvedTarget
-  splitTarget: ResolvedTarget | null
-  drawerStack: DrawerFrame[]
+  rightStack: RightStageFrame[]
   activeModal: ActiveModal
 }
 
@@ -382,35 +387,93 @@ function formatTargetValue(target: ResolvedTarget): string {
   return ''
 }
 
-/**
- * Parse a split value: shares the same canonical target paths as the primary
- * screen (including settings/views hierarchy and center sub-item segments);
- * agent targets may carry `?node=&cwd=` and skills targets `?node=` inside the
- * split value (center sub-items and tabs are already path segments, screen
- * params always live in the top-level ssp.* namespace — nothing else travels
- * via a split query).
- */
-function parseSplitTargetValue(raw: string): ResolvedTarget | null {
+function parseRightTargetValue(raw: string): Exclude<ResolvedTarget, { kind: 'conversation' }> | null {
   const queryIdx = raw.indexOf('?')
   const path = queryIdx === -1 ? raw : raw.slice(0, queryIdx)
   const baseTarget = parseTargetValue(path)
-  if (baseTarget === null) return null
+  if (baseTarget === null || baseTarget.kind === 'conversation') return null
   if (queryIdx === -1) return baseTarget
   if (baseTarget.kind === 'agent') {
-    return applyTargetEnv(baseTarget, extractTargetEnv(new URLSearchParams(raw.slice(queryIdx + 1))))
+    return applyTargetEnv(baseTarget, extractTargetEnv(new URLSearchParams(raw.slice(queryIdx + 1)))) as Exclude<ResolvedTarget, { kind: 'conversation' }>
   }
   if (baseTarget.kind === 'skills') {
-    return applyTargetEnv(baseTarget, extractSkillNodeEnv(new URLSearchParams(raw.slice(queryIdx + 1))))
+    return applyTargetEnv(baseTarget, extractSkillNodeEnv(new URLSearchParams(raw.slice(queryIdx + 1)))) as Exclude<ResolvedTarget, { kind: 'conversation' }>
   }
   return baseTarget
 }
 
-function formatSplitTarget(target: ResolvedTarget): string {
+function formatRightTargetValue(target: Exclude<ResolvedTarget, { kind: 'conversation' }>): string {
   const base = formatTargetValue(target)
   const envParams = formatTargetEnvParams(target)
   if (envParams.length === 0) return base
   const env = new URLSearchParams(envParams).toString()
   return `${base}?${env}`
+}
+
+export function formatRightFrameToken(frame: RightStageFrame): string {
+  if (frame.kind === 'conversation') {
+    const tab = normalizeConversationSurfaceTab(frame.tab)
+    return tab !== undefined ? `c/${frame.conversationId}@${tab}` : `c/${frame.conversationId}`
+  }
+  if (frame.kind === 'workbench') {
+    const tab = normalizeWorkbenchTab(frame.tab)
+    return frame.conversationId !== undefined ? `wb@${frame.conversationId}/${tab}` : `wb/${tab}`
+  }
+  return formatRightTargetValue(frame)
+}
+
+export function parseRightFrameToken(raw: string): RightStageFrame | null {
+  if (raw.startsWith('c/')) {
+    const rest = raw.slice(2)
+    const atIdx = rest.indexOf('@')
+    if (atIdx === -1) {
+      const conversationId = parsePositiveInt(rest)
+      return conversationId !== null ? { kind: 'conversation', conversationId } : null
+    }
+    const idPart = rest.slice(0, atIdx)
+    const tabPart = rest.slice(atIdx + 1)
+    const conversationId = parsePositiveInt(idPart)
+    if (conversationId === null || !isValidRightTabToken(tabPart) || tabPart === CHAT_SURFACE_TAB) {
+      return null
+    }
+    const tab = normalizeConversationSurfaceTab(tabPart)
+    return tab !== undefined ? { kind: 'conversation', conversationId, tab } : null
+  }
+  if (raw.startsWith('wb@')) {
+    const rest = raw.slice(3)
+    const slash = rest.indexOf('/')
+    if (slash <= 0) return null
+    const conversationId = parsePositiveInt(rest.slice(0, slash))
+    const tab = rest.slice(slash + 1)
+    if (conversationId === null || !isValidRightTabToken(tab) || tab === CHAT_SURFACE_TAB) return null
+    return { kind: 'workbench', conversationId, tab: normalizeWorkbenchTab(tab) }
+  }
+  if (raw.startsWith('wb/')) {
+    const tab = raw.slice(3)
+    if (!isValidRightTabToken(tab) || tab === CHAT_SURFACE_TAB) return null
+    return { kind: 'workbench', tab: normalizeWorkbenchTab(tab) }
+  }
+  return parseRightTargetValue(raw)
+}
+
+function parseRightStackTokens(
+  tokens: readonly string[],
+  sspParams: Record<string, string> | undefined,
+): RightStageFrame[] {
+  let stack: RightStageFrame[] = []
+  for (const token of tokens) {
+    const parsed = parseRightFrameToken(token)
+    if (parsed !== null) {
+      stack = pushRightStageFrame(stack, parsed)
+    }
+  }
+  if (stack.length > 0 && sspParams !== undefined) {
+    const top = stack[stack.length - 1]!
+    if (top.kind === 'screen' || top.kind === 'overview') {
+      stack = [...stack.slice(0, -1), { ...top, params: sspParams }]
+    }
+  }
+  return stack
 }
 
 function parseActiveModal(params: URLSearchParams): ActiveModal {
@@ -468,7 +531,7 @@ export function readBootLocation(): StoreBootLocation {
   const parsed = parseLocationHash(rawHash)
   return {
     location: parsed,
-    needsHomeLanding: !hashHasPrimaryTarget(rawHash) && parsed.activeModal === null && parsed.drawerStack.length === 0,
+    needsHomeLanding: !hashHasPrimaryTarget(rawHash) && parsed.activeModal === null && parsed.rightStack.length === 0,
   }
 }
 
@@ -479,7 +542,7 @@ export function hashHasPrimaryTarget(rawHash: string): boolean {
 /**
  * Parse a `#/path?searchParams` hash. Every invalid segment (including all
  * legacy path shapes) falls back to the defaults (profile center
- * `#/settings/profiles` / no split / workbench closed / no modal) — never
+ * `#/settings/profiles` / empty right stage / no modal) — never
  * throws and never produces NaN; the landing upgrade for "entries without an
  * explicit primary target" (replace to the conversation space once auth and
  * data are ready) belongs to HelmxStoreProvider; this function stays pure
@@ -487,28 +550,23 @@ export function hashHasPrimaryTarget(rawHash: string): boolean {
  */
 export function parseLocationHash(rawHash: string): WorkspaceLocationState {
   const { path, params } = splitHash(rawHash)
-  const splitRaw = params.get('split')
   let primaryTarget = parseTargetValue(path) ?? DEFAULT_PRIMARY
   // The draft env of an agent standby primary comes from top-level node/cwd
   // params; the node scope of a skills center primary comes from top-level node;
-  // env values of a split target are encoded inside the split value itself.
+  // env values of a right-stage target are encoded inside the `right` token itself.
   if (primaryTarget.kind === 'agent') {
     primaryTarget = applyTargetEnv(primaryTarget, extractTargetEnv(params))
   } else if (primaryTarget.kind === 'skills') {
     primaryTarget = applyTargetEnv(primaryTarget, extractSkillNodeEnv(params))
   }
-  const splitTarget = splitRaw === null || splitRaw === '' ? null : parseSplitTargetValue(splitRaw)
+  const sspParams = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
 
   const state: WorkspaceLocationState = {
     primaryTarget:
       primaryTarget.kind === 'screen' || primaryTarget.kind === 'overview'
         ? applyScreenParams(primaryTarget, extractScreenParams(params, PRIMARY_SCREEN_PARAM_PREFIX))
         : primaryTarget,
-    splitTarget:
-      splitTarget !== null && (splitTarget.kind === 'screen' || splitTarget.kind === 'overview')
-        ? applyScreenParams(splitTarget, extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX))
-        : splitTarget,
-    drawerStack: parseDrawerStackTokens(params.getAll('drawer')),
+    rightStack: parseRightStackTokens(params.getAll('right'), sspParams),
     activeModal: parseActiveModal(params),
   }
   Object.defineProperty(state, 'target', {
@@ -533,14 +591,16 @@ function applyScreenParams(
 /** Always return the canonical form starting with `#/`; the default state outputs `#/settings/profiles`; command-palette is never serialized. */
 export function formatLocationHash(state: WorkspaceLocationState): string {
   const query: Array<[string, string]> = []
-  // The env (node/cwd) of an agent standby target (draft env) or a skills center target (physical scope) serializes into the primary's top-level namespace; the split carries its own inside the split string.
+  // The env (node/cwd) of an agent standby target (draft env) or a skills center target (physical scope) serializes into the primary's top-level namespace; the right stage carries its own inside the `right` token.
   query.push(...formatTargetEnvParams(state.primaryTarget))
-  if (state.splitTarget !== null) query.push(['split', formatSplitTarget(state.splitTarget)])
-  // Primary/split screen params occupy the sp.* / ssp.* namespaces respectively: the same screen open twice never crosses params.
+  // Primary/right screen params occupy the sp.* / ssp.* namespaces respectively: the same screen open twice never crosses params.
   query.push(...formatScreenParams(state.primaryTarget, PRIMARY_SCREEN_PARAM_PREFIX))
-  if (state.splitTarget !== null) query.push(...formatScreenParams(state.splitTarget, SPLIT_SCREEN_PARAM_PREFIX))
-  for (const frame of state.drawerStack) {
-    query.push(['drawer', formatDrawerFrameToken(frame)])
+  for (const frame of state.rightStack) {
+    query.push(['right', formatRightFrameToken(frame)])
+  }
+  const topRight = topRightStageFrame(state.rightStack)
+  if (topRight !== undefined && (topRight.kind === 'screen' || topRight.kind === 'overview')) {
+    query.push(...formatScreenParams(topRight, SPLIT_SCREEN_PARAM_PREFIX))
   }
   const modal = state.activeModal
   // command-palette, shortcuts and hub-changelog are ephemeral UI: never serialized into the URL hash.
@@ -571,11 +631,10 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
 const normalizeModal = (modal: ActiveModal): PersistedModal | null =>
   modal === null || modal.kind === 'command-palette' || modal.kind === 'shortcuts' || modal.kind === 'hub-changelog' ? null : modal
 
-/** Compare location fields one by one (primary, split, drawerStack, persisted modal). */
+/** Compare location fields one by one (primary, rightStack, persisted modal). */
 export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocationState): boolean {
   if (!isSameResolvedTarget(a.primaryTarget, b.primaryTarget)) return false
-  if (!isSameResolvedTarget(a.splitTarget, b.splitTarget)) return false
-  if (!isSameDrawerStack(a.drawerStack, b.drawerStack)) return false
+  if (!isSameRightStageStack(a.rightStack, b.rightStack)) return false
   const modalA = normalizeModal(a.activeModal)
   const modalB = normalizeModal(b.activeModal)
   if ((modalA === null) !== (modalB === null)) return false
@@ -615,15 +674,6 @@ const isSameAgentSlot = (a: ResolvedTarget | null, b: ResolvedTarget | null): bo
   return a.profileId === b.profileId
 }
 
-/** Skills center node switch (nodeId change): a data-source
- * change, not a filter keystroke — push so browser back returns to the
- * previous node instead of leaving the center. Drawer-only skillId changes
- * keep the center-slot replace semantics below. */
-const isSkillsScopeChanged = (a: ResolvedTarget | null, b: ResolvedTarget | null): boolean => {
-  if (a === null || b === null || a.kind !== 'skills' || b.kind !== 'skills') return false
-  return (a.nodeId ?? undefined) !== (b.nodeId ?? undefined)
-}
-
 /** The same center coordinate (both kinds being that first-level full-screen center) is the same primary-stage slot; drawer switches or closes are not coordinate-level switches. */
 const isSamePrimaryCenterSlot = (a: ResolvedTarget | null, b: ResolvedTarget | null): boolean => {
   if (a === null || b === null) return a === b
@@ -635,13 +685,13 @@ const isSamePrimaryCenterSlot = (a: ResolvedTarget | null, b: ResolvedTarget | n
   return false
 }
 
-/** Whether the primary/split location changed at coordinate level (conversation id change, agent coordinate change, screen/overview coordinate change, view-type change, split open/close). */
+/** Whether the primary location changed at coordinate level (conversation id change, agent coordinate change, screen/overview coordinate change, view-type change). */
 const isTargetSlotChanged = (prev: ResolvedTarget | null, next: ResolvedTarget | null): boolean =>
   !isSameResolvedTarget(prev, next) && !isSameScreenSlot(prev, next) && !isSameOverviewSlot(prev, next) && !isSameAgentSlot(prev, next) && !isSamePrimaryCenterSlot(prev, next)
 
 /**
  * Decide whether a state transition deserves a history-stack entry (pushState):
- * - primary, split, workbench toggle, modal toggle or modal kind change ->
+ * - primary slot change, right-stage push/switch, modal toggle or modal kind change ->
  *   push (restorable via forward/back);
  * - the same screen target with only params changed, the same overview target
  *   with only filter params changed, or the same agent standby target with
@@ -651,50 +701,17 @@ const isTargetSlotChanged = (prev: ResolvedTarget | null, next: ResolvedTarget |
  * - artifact preview switching to a different artifactId -> push (every
  *   preview is an independently reachable view);
  * - switching sub-items within one list modal, or switching tabs while the
- *   workbench is already open -> replace (avoid needing 10 back presses to
- *   close a modal after picking 10 items inside it).
+ *   workbench / right-stage conversation is already open -> replace.
  */
 export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: WorkspaceLocationState): boolean {
-  const isOpeningDrawer = (prevT: ResolvedTarget, nextT: ResolvedTarget): boolean => {
-    if (prevT.kind === 'plugins' && nextT.kind === 'plugins') {
-      const prevHasDrawer =
-        (prevT.pluginId !== undefined && prevT.pluginId !== '') ||
-        (prevT.coreOwner !== undefined && prevT.coreOwner !== '')
-      const nextHasDrawer =
-        (nextT.pluginId !== undefined && nextT.pluginId !== '') ||
-        (nextT.coreOwner !== undefined && nextT.coreOwner !== '')
-      return !prevHasDrawer && nextHasDrawer
-    }
-    if (prevT.kind === 'profiles' && nextT.kind === 'profiles') {
-      return prevT.profileId === undefined && nextT.profileId !== undefined
-    }
-    if (prevT.kind === 'skills' && nextT.kind === 'skills') {
-      return prevT.skillId === undefined && nextT.skillId !== undefined
-    }
-    if (prevT.kind === 'nodes' && nextT.kind === 'nodes') {
-      return prevT.nodeId === undefined && nextT.nodeId !== undefined
-    }
-    if (prevT.kind === 'models' && nextT.kind === 'models') {
-      return prevT.providerId === undefined && nextT.providerId !== undefined
-    }
-    return false
-  }
-
   // Opening a center drawer from its list (no id -> id) pushes, so browser back closes the drawer
-  if (isOpeningDrawer(prev.primaryTarget, next.primaryTarget)) {
+  if (isOpeningCenterDrawer(prev.primaryTarget, next.primaryTarget)) {
     return true
   }
-  if (prev.splitTarget !== null && next.splitTarget !== null && isOpeningDrawer(prev.splitTarget, next.splitTarget)) {
-    return true
-  }
-  // Skills center scope switches (primary or split pane) are coordinate-level
-  // data-source changes -> push (back returns to the previous scope).
+  // Skills center scope switches are coordinate-level data-source changes -> push.
   if (isSkillsScopeChanged(prev.primaryTarget, next.primaryTarget)) return true
-  if (isSkillsScopeChanged(prev.splitTarget, next.splitTarget)) return true
-  // Params-only changes (screen coordinate unchanged) or switching/closing inside a center drawer -> replace, so filter keystrokes do not pollute the back stack; force a push explicitly at the call site (the setScreenParams push flag).
   if (isTargetSlotChanged(prev.primaryTarget, next.primaryTarget)) return true
-  if (isTargetSlotChanged(prev.splitTarget, next.splitTarget)) return true
-  if (shouldPushDrawerHistory(prev.drawerStack, next.drawerStack)) return true
+  if (shouldPushRightStageHistory(prev.rightStack, next.rightStack)) return true
   const prevModal = normalizeModal(prev.activeModal)
   const nextModal = normalizeModal(next.activeModal)
   if ((prevModal === null) !== (nextModal === null)) return true
@@ -715,8 +732,8 @@ export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: Wo
 
 export type HashSerializable =
   | WorkspaceLocationState
-  | { target: ResolvedTarget; splitTarget?: ResolvedTarget | null; drawerStack?: DrawerFrame[]; activeModal?: ActiveModal }
-  | { primaryTarget: ResolvedTarget; splitTarget?: ResolvedTarget | null; drawerStack?: DrawerFrame[]; activeModal?: ActiveModal }
+  | { target: ResolvedTarget; rightStack?: RightStageFrame[]; activeModal?: ActiveModal }
+  | { primaryTarget: ResolvedTarget; rightStack?: RightStageFrame[]; activeModal?: ActiveModal }
   | ResolvedTarget
 
 /**
@@ -738,8 +755,7 @@ export function serializeHash(input: HashSerializable): string {
   ) {
     return formatLocationHash({
       primaryTarget: input,
-      splitTarget: null,
-      drawerStack: [],
+      rightStack: [],
       activeModal: null,
     })
   }
@@ -752,8 +768,7 @@ export function serializeHash(input: HashSerializable): string {
 
   return formatLocationHash({
     primaryTarget,
-    splitTarget: input.splitTarget ?? null,
-    drawerStack: input.drawerStack ?? [],
+    rightStack: input.rightStack ?? [],
     activeModal: input.activeModal ?? null,
   })
 }

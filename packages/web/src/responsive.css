@@ -3,7 +3,7 @@
 .helmx-main-stage { flex-direction: column; position: relative; }
 .helmx-panes { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
 .helmx-primary-pane { width: 0; }
-.helmx-split-pane { width: 0; }
+.helmx-right-pane { width: 0; }
 .conversation-topbar .pane-actions .btn { flex-shrink: 0; }
 .pane-error, .connection-screen { display: flex; gap: 12px; flex-direction: column; align-items: center; justify-content: center; padding: 24px; }
 .connection-screen { height: 100dvh; }
@@ -119,8 +119,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .split-toggle-btn:not(.split-active),
   .sidebar-split-action,
   .sidebar-split-btn,
-  .pane-split-btn,
-  .drawer-stack-split-btn {
+  .pane-split-btn {
     display: none !important;
   }
   .desktop-sidebar-collapse-btn,
@@ -326,12 +325,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
     justify-content: center;
     border-radius: var(--radius-md);
   }
-  .helmx-panes { flex-direction: column; }
-  .helmx-primary-pane { width: 100%; height: 0; min-height: 0; }
-  .helmx-split-pane { width: 100%; height: 0; min-height: 0; border-left: 0; border-top: 1px solid var(--border-strong); }
   .helmx-split-resizer { display: none; }
-  .helmx-panes.has-split > .helmx-primary-pane,
-  .helmx-panes.has-split > .helmx-split-pane { flex: 1 1 0%; }
   .config-fields > div { grid-template-columns: minmax(0, 1fr) !important; }
 }
 /* 产物预览弹窗：移动端全屏时标题独占一行，操作按钮折到第二行 */
@@ -383,15 +377,12 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .palette-close-desktop { display: none !important; }
   .palette-close-mobile { display: inline-flex !important; }
   .palette-close-btn { min-height: 32px; padding: 0 8px; }
-  .drawer-stack-dialog:not(.is-docked),
-  .drawer-stack-dialog-narrow:not(.is-docked),
-  .drawer-stack-dialog-wide:not(.is-docked) { width: 100vw; max-width: 100vw; left: 0; right: 0; border-left: none; padding-bottom: env(safe-area-inset-bottom); box-sizing: border-box; }
-  .drawer-stack-header { padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); }
+  .right-stage-overlay-dialog { width: 100vw; max-width: 100vw; left: 0; right: 0; border-left: none; padding-bottom: env(safe-area-inset-bottom); box-sizing: border-box; }
+  .right-stage-wb-header { padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); }
   .workbench-footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
-  .drawer-stack-back-btn { min-height: 36px; }
-  .drawer-stack-close-btn { min-height: 44px; min-width: 44px; margin-left: auto; flex-shrink: 0; }
-  .drawer-stack-back-label { display: none; }
-  .conversation-drawer-close-btn { min-height: 44px; min-width: 44px; margin-left: auto; flex-shrink: 0; }
+  .right-stage-back-btn { min-height: 36px; }
+  .right-stage-close-btn { min-height: 44px; min-width: 44px; margin-left: auto; flex-shrink: 0; }
+  .right-stage-back-label { display: none; }
 }
 
 @media (pointer: coarse) {

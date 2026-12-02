@@ -3,6 +3,7 @@
  * artifact/loadError slices, and idle/excess eviction for HelmxExternalStore.
  */
 import type { ArtifactMetadata, ConversationDetail } from '@helmx/protocol/browser'
+import { collectRightStageConversationIds } from '../right-stage-model.js'
 import { DEFAULT_CONVERSATION_WINDOW_LIMIT } from '../../conversation/conversation-window-model.js'
 import { errorText } from '../error-text.js'
 import { evictConversationDetails, type LiveState } from '../live-state.js'
@@ -200,10 +201,9 @@ export class StoreCacheRetentionController {
     if (navState.primaryTarget.kind === 'conversation' && navState.primaryTarget.conversationId === id) {
       return true
     }
-    if (navState.splitTarget?.kind === 'conversation' && navState.splitTarget.conversationId === id) {
+    if (collectRightStageConversationIds(navState.rightStack).includes(id)) {
       return true
     }
-    if (navState.drawerStack.some((frame) => frame.conversationId === id)) return true
     const modal = navState.activeModal
     if (
       (modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file') &&

@@ -116,7 +116,7 @@ function mountNodes(options: Partial<NavOptions<'nodes', Item>> = {}, overrides:
 /** 在宿主 store 中切换分屏目标（经真实 openTarget，与组件同链路）。 */
 function setSplit(h: { store: HelmxExternalStore }, target: ResolvedTarget | null): void {
   act(() => {
-    if (target === null) h.store.navActions.closeSplit()
+    if (target === null) h.store.navActions.closeRightStage()
     else h.store.actions.openTarget(target, { split: true })
   })
 }
@@ -151,23 +151,23 @@ test('useCenterDrawerNavigation：主屏按 primaryTarget 解析选中项；未�
   assert.equal(h.nav().isDrawerOpen, false)
 })
 
-test('useCenterDrawerNavigation：分屏内读 splitTarget，select / close / navigate 携带 split: true 且不触碰主屏', { timeout: 60_000 }, () => {
+test('useCenterDrawerNavigation：分屏内读 rightTarget，select / close / navigate 携带 split: true 且不触碰主屏', { timeout: 60_000 }, () => {
   let closed = 0
   const h = mountNodes(
     { isSplit: true, onCloseSplit: () => { closed += 1 } },
     {
       primaryTarget: { kind: 'nodes', nodeId: 'a' },
-      splitTarget: { kind: 'nodes', nodeId: 'b' },
+      rightTarget: { kind: 'nodes', nodeId: 'b' },
     },
   )
-  assert.deepEqual(h.nav().target, { kind: 'nodes', nodeId: 'b' }, '分屏内选中项来自 splitTarget 而非主屏')
+  assert.deepEqual(h.nav().target, { kind: 'nodes', nodeId: 'b' }, '分屏内选中项来自 rightTarget 而非主屏')
   assert.equal(h.nav().selectedItem, ITEMS[1])
   assert.equal(h.nav().isDrawerOpen, true)
   assert.equal(h.nav().isSplitActive, true)
 
   act(() => h.nav().select('a'))
   assert.deepEqual(h.calls().at(-1), { target: { kind: 'nodes', nodeId: 'a' }, opts: { split: true } })
-  assert.deepEqual(h.store.getLocationTargetsSlice().splitTarget, { kind: 'nodes', nodeId: 'a' })
+  assert.deepEqual(h.store.getLocationTargetsSlice().rightTarget, { kind: 'nodes', nodeId: 'a' })
   assert.deepEqual(h.store.getLocationTargetsSlice().primaryTarget, { kind: 'nodes', nodeId: 'a' }, '主屏目标保持不变')
 
   act(() => h.nav().navigate(nodesTarget(), { history: 'replace' }))
@@ -234,12 +234,12 @@ test('useCenterDrawerNavigation：toggleSplit 镜像当前目标开分屏（含 
   // 镜像当前目标：defaults 页签随分屏保留（buildTarget 本身从不产出 tab）
   act(() => h.nav().toggleSplit())
   assert.deepEqual(h.calls().at(-1), { target: { kind: 'models', providerId: 'b', tab: 'defaults' }, opts: { split: true } })
-  assert.deepEqual(h.store.getLocationTargetsSlice().splitTarget, { kind: 'models', providerId: 'b', tab: 'defaults' })
+  assert.deepEqual(h.store.getLocationTargetsSlice().rightTarget, { kind: 'models', providerId: 'b', tab: 'defaults' })
   assert.equal(h.nav().isSplitActive, true)
 
   // 已有分屏：开关转为关闭分屏
   act(() => h.nav().toggleSplit())
-  assert.equal(h.store.getLocationTargetsSlice().splitTarget, null)
+  assert.equal(h.store.getLocationTargetsSlice().rightTarget, null)
   assert.equal(h.nav().isSplitActive, false)
 
   // 无选中：镜像裸列表目标（仅 defaults 页签）
@@ -250,8 +250,8 @@ test('useCenterDrawerNavigation：toggleSplit 镜像当前目标开分屏（含 
 
   // 异类主屏：回落 buildTarget() 的裸列表目标
   act(() => h.store.navActions.applyPrimaryTarget({ kind: 'conversation', conversationId: 1 }))
-  act(() => h.store.navActions.closeSplit())
+  act(() => h.store.navActions.closeRightStage())
   act(() => h.nav().toggleSplit())
   assert.deepEqual(h.calls().at(-1), { target: modelsTarget(), opts: { split: true } })
-  assert.deepEqual(h.store.getLocationTargetsSlice().splitTarget, { kind: 'models' })
+  assert.deepEqual(h.store.getLocationTargetsSlice().rightTarget, { kind: 'models' })
 })

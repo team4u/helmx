@@ -44,7 +44,7 @@ conversations: [conversation], conversationDetails: { 1: { ...conversation, entr
     authReady: true, authConfigured: true, authenticated: true, authError: null,
     connectionError: null, loadErrors: {}, sseConnected: true, theme: 'dark', themePreference: 'dark', locale: 'en', quietNotifyEnabled: false,
     profiles: [], profilesLoaded: true, assetsLoaded: true, models: [], providers: [], credentials: [], skills: [], actions: [],
-    primaryTarget: { kind: 'conversation', conversationId: 1 }, splitTarget: null,
+    primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: null,
     workbenchOpen: false, workbenchTab: 'artifacts', activeModal: null, highlightedEntry: null, notices: []
   })
   const editTargets: unknown[] = []

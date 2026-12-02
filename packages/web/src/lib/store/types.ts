@@ -13,7 +13,7 @@ import type {
   SkillSummary,
 } from '@helmx/protocol/browser'
 import type { ModelCatalogDefaults, ModelDescriptor } from '../api.js'
-import type { DrawerFrame } from '../drawer-stack-model.js'
+import type { RightStageFrame } from '../right-stage-model.js'
 import type {
   ActiveModal,
   FocusedPanel,
@@ -78,7 +78,9 @@ export interface PluginsUiSlice {
 
 export interface LocationTargetsSlice {
   primaryTarget: ResolvedTarget
-  splitTarget: ResolvedTarget | null
+  rightTarget: ResolvedTarget | null
+  rightOpen: boolean
+  rightMaximized: boolean
   focusedPanel: FocusedPanel
 }
 
@@ -96,11 +98,13 @@ export interface WorkbenchSlice {
 
 export interface NavSlice {
   primaryTarget: ResolvedTarget
-  splitTarget: ResolvedTarget | null
+  rightStack: RightStageFrame[]
+  rightTarget: ResolvedTarget | null
+  rightOpen: boolean
+  rightMaximized: boolean
   focusedPanel: FocusedPanel
   sidebarCollapsed: boolean
   pendingEscAbortConversationId: number | null
-  drawerStack: DrawerFrame[]
   workbenchOpen: boolean
   workbenchTab: string
   workbenchParams: WorkbenchParamsState | null
@@ -146,18 +150,21 @@ export type HelmxStoreActions = Pick<
   | 'getPluginSessionDoc'
   | 'retrySessionDoc'
   | 'openTarget'
-  | 'closeSplit'
   | 'setFocusedPanel'
   | 'setSidebarCollapsed'
   | 'toggleSidebarCollapsed'
   | 'setScreenParams'
   | 'setWorkbenchOpen'
   | 'setWorkbenchTab'
-  | 'openConversationDrawer'
-  | 'openWorkbenchDrawer'
-  | 'popDrawer'
-  | 'truncateDrawerStack'
-  | 'closeAllDrawers'
+  | 'openRightConversation'
+  | 'openRightWorkbench'
+  | 'setRightConversationTab'
+  | 'promoteRightConversationToPrimary'
+  | 'popRightFrame'
+  | 'truncateRightStack'
+  | 'closeRightStage'
+  | 'setRightMaximized'
+  | 'toggleRightMaximized'
   | 'openSpace'
   | 'setActiveModal'
   | 'focusSearchAnchor'
@@ -205,11 +212,12 @@ export type StoreDomainKey =
   | 'nav'
   | 'locationTargets'
   | 'primaryTarget'
-  | 'splitTarget'
+  | 'rightTarget'
   | 'focusedPanel'
   | 'sidebarCollapsed'
   | 'pendingEscAbort'
-  | 'drawerStack'
+  | 'rightStack'
+  | 'rightMaximized'
   | 'workbench'
   | 'activeModal'
   | 'locationState'

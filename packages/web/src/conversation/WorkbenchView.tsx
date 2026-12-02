@@ -22,6 +22,7 @@ import {
   useStoreActions,
   useWorkbenchState,
 } from '../lib/store-context.js'
+import type { WorkbenchParamsState } from '../lib/store/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { artifactsApi } from '../lib/api.js'
@@ -279,6 +280,7 @@ function WorkbenchPluginTabPane({
   conversation,
   params,
   isTabActive,
+  fullBleed,
   label,
 }: {
   tab: WorkbenchTab
@@ -286,6 +288,7 @@ function WorkbenchPluginTabPane({
   conversation: ConversationSummary | undefined
   params: Readonly<Record<string, unknown>> | undefined
   isTabActive: boolean
+  fullBleed: boolean
   label: string
 }) {
   const slotProps = useMemo(() => {
@@ -298,7 +301,7 @@ function WorkbenchPluginTabPane({
 
   return (
     <div
-      className="workbench-plugin-body"
+      className={`workbench-plugin-body${fullBleed ? ' is-full-bleed' : ''}`}
       hidden={!isTabActive}
       style={isTabActive ? undefined : { display: 'none' }}
     >
@@ -313,35 +316,36 @@ function WorkbenchPluginTabPane({
   )
 }
 
-/**
- * Embedded workbench surface rendered inside DrawerStackShell (and directly in
- * workbench unit tests): built-in Artifacts tab + plugin workbench.panel tabs.
- * Close / breadcrumb chrome belongs solely to DrawerStackShell.
- */
-export function WorkbenchView(props: WorkbenchViewProps) {
-  const { primaryTarget, splitTarget } = useLocationTargets()
-  const sseConnected = useSseConnected()
-  const { workbenchTab: storeWorkbenchTab, workbenchParams } = useWorkbenchState()
-  const { setWorkbenchTab } = useStoreActions()
-  const { t } = useWebLocale()
-  const active = props.active ?? true
-  const currentTab = props.tab ?? storeWorkbenchTab
-  const handleTabChange = props.onTabChange ?? setWorkbenchTab
+export interface WorkbenchSurfaceBodyProps {
+  conversationId: number | undefined
+  conversation: ConversationSummary | undefined
+  activeTab: string
+  tabs: ReadonlyArray<WorkbenchTab>
+  params?: WorkbenchParamsState | null
+  showFooter?: boolean
+  onResetInvalidTab?: (validTab: string) => void
+  active?: boolean
+}
 
-  const conversationId =
-    props.conversation?.id ??
-    props.conversationId ??
-    (primaryTarget.kind === 'conversation'
-      ? primaryTarget.conversationId
-      : splitTarget?.kind === 'conversation'
-        ? splitTarget.conversationId
-        : undefined)
-  const summary = useConversationSummary(props.conversation === undefined ? conversationId : undefined)
-  const detail = useConversationDetail(props.conversation === undefined ? conversationId : undefined)
-  const conversation = props.conversation ?? summary ?? detail
-  const tabs = useWorkbenchTabs(conversationId, conversation)
-  const activeTab = resolveActiveWorkbenchTab(currentTab, tabs)
-  const activePanel = tabs.find((tab) => tab.id === activeTab && tab.pluginId !== undefined)
+/**
+ * Reusable workbench tab body (Artifacts + keep-alive plugin panels) shared by
+ * standalone `WorkbenchView` and inline right-stage `ConversationPane` tabs.
+ */
+export function WorkbenchSurfaceBody({
+  conversationId,
+  conversation,
+  activeTab: currentTab,
+  tabs,
+  params = null,
+  showFooter = true,
+  onResetInvalidTab,
+  active = true,
+}: WorkbenchSurfaceBodyProps) {
+  const sseConnected = useSseConnected()
+  const { t } = useWebLocale()
+  const effectiveTab = resolveActiveWorkbenchTab(currentTab, tabs)
+  const activePanel = tabs.find((tab) => tab.id === effectiveTab && tab.pluginId !== undefined)
+  const activeLayout = activePanel?.spec?.layout ?? 'padded'
   const footerParts = buildWorkbenchFooter(tabs)
 
   // Keep visited plugin workbench tabs mounted per conversation so switching
@@ -384,11 +388,84 @@ export function WorkbenchView(props: WorkbenchViewProps) {
   useEffect(() => {
     // Preserve deep links until SSE UI contributions and conversation arrive;
     // normalize unavailable tabs only while this workbench frame is active on top.
-    if (active && sseConnected && conversation !== undefined && activeTab !== currentTab) {
-      handleTabChange(activeTab)
+    if (active && sseConnected && conversation !== undefined && effectiveTab !== currentTab) {
+      onResetInvalidTab?.(effectiveTab)
     }
-  }, [active, sseConnected, conversation, activeTab, currentTab, handleTabChange])
+  }, [active, sseConnected, conversation, effectiveTab, currentTab, onResetInvalidTab])
 
+  return (
+    <div className="workbench-surface-container">
+      <div className={`workbench-body${activeLayout === 'full-bleed' ? ' is-full-bleed' : ''}`}>
+        {conversationId === undefined ? (
+          <EmptyState compact title={t('conv.workbench.noActiveConversation')} />
+        ) : (
+          <>
+            {effectiveTab === 'artifacts' ? (
+              <ArtifactsTab key={conversationId} conversationId={conversationId} />
+            ) : activePanel === undefined ? (
+              <EmptyState compact title={t('conv.workbench.tabUnavailable')} />
+            ) : null}
+            {mountedPluginTabs.map((tab) => {
+              const isTabActive = tab.id === effectiveTab
+              const tabParams =
+                params !== null &&
+                params.tab === tab.id &&
+                (params.conversationId === undefined || params.conversationId === conversationId)
+                  ? params.params
+                  : undefined
+              return (
+                <WorkbenchPluginTabPane
+                  key={`${conversationId}:${tab.id}`}
+                  tab={tab}
+                  conversationId={conversationId}
+                  conversation={conversation}
+                  params={tabParams}
+                  isTabActive={isTabActive}
+                  fullBleed={tab.spec?.layout === 'full-bleed'}
+                  label={t('conv.workbench.panelLabel', { label: tab.label })}
+                />
+              )
+            })}
+          </>
+        )}
+      </div>
+      {showFooter && footerParts.length > 0 ? (
+        <div className="workbench-footer">
+          {footerParts.map((part) => (
+            <Badge key={part} tone="neutral">{part}</Badge>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * Embedded standalone workbench surface rendered inside RightStageShell (and
+ * directly in workbench unit tests): built-in Artifacts tab + plugin
+ * workbench.panel tabs. Close / breadcrumb chrome belongs to RightStageShell.
+ */
+export function WorkbenchView(props: WorkbenchViewProps) {
+  const { primaryTarget, rightTarget } = useLocationTargets()
+  const { workbenchTab: storeWorkbenchTab, workbenchParams } = useWorkbenchState()
+  const { setWorkbenchTab } = useStoreActions()
+  const active = props.active ?? true
+  const currentTab = props.tab ?? storeWorkbenchTab
+  const handleTabChange = props.onTabChange ?? setWorkbenchTab
+
+  const conversationId =
+    props.conversation?.id ??
+    props.conversationId ??
+    (primaryTarget.kind === 'conversation'
+      ? primaryTarget.conversationId
+      : rightTarget?.kind === 'conversation'
+        ? rightTarget.conversationId
+        : undefined)
+  const summary = useConversationSummary(props.conversation === undefined ? conversationId : undefined)
+  const detail = useConversationDetail(props.conversation === undefined ? conversationId : undefined)
+  const conversation = props.conversation ?? summary ?? detail
+  const tabs = useWorkbenchTabs(conversationId, conversation)
+  const activeTab = resolveActiveWorkbenchTab(currentTab, tabs)
   const tabsScrollRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -420,47 +497,16 @@ export function WorkbenchView(props: WorkbenchViewProps) {
             </TabsTrigger>
           ))}
         </TabsList>
-        <div className="workbench-body">
-          {conversationId === undefined ? (
-            <EmptyState compact title={t('conv.workbench.noActiveConversation')} />
-          ) : (
-            <>
-              {activeTab === 'artifacts' ? (
-                <ArtifactsTab key={conversationId} conversationId={conversationId} />
-              ) : activePanel === undefined ? (
-                <EmptyState compact title={t('conv.workbench.tabUnavailable')} />
-              ) : null}
-              {mountedPluginTabs.map((tab) => {
-                const isTabActive = tab.id === activeTab
-                const tabParams =
-                  workbenchParams !== null &&
-                  workbenchParams.tab === tab.id &&
-                  (workbenchParams.conversationId === undefined || workbenchParams.conversationId === conversationId)
-                    ? workbenchParams.params
-                    : undefined
-                return (
-                  <WorkbenchPluginTabPane
-                    key={`${conversationId}:${tab.id}`}
-                    tab={tab}
-                    conversationId={conversationId}
-                    conversation={conversation}
-                    params={tabParams}
-                    isTabActive={isTabActive}
-                    label={t('conv.workbench.panelLabel', { label: tab.label })}
-                  />
-                )
-              })}
-            </>
-          )}
-        </div>
+        <WorkbenchSurfaceBody
+          conversationId={conversationId}
+          conversation={conversation}
+          activeTab={currentTab}
+          tabs={tabs}
+          params={workbenchParams}
+          onResetInvalidTab={handleTabChange}
+          active={active}
+        />
       </Tabs>
-      {footerParts.length > 0 ? (
-        <div className="workbench-footer">
-          {footerParts.map((part) => (
-            <Badge key={part} tone="neutral">{part}</Badge>
-          ))}
-        </div>
-      ) : null}
     </div>
   )
 }

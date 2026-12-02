@@ -652,9 +652,10 @@ describe("standby-model", () => {
     const base = {
       panel: 'primary' as const,
       focusedPanel: 'primary' as const,
-      splitTarget: null,
+      rightOpen: false,
+      rightMaximized: false,
+      rightOverlayOpen: false,
       activeModal: null,
-      drawerStackLength: 0,
       isMobile: false,
       textarea: ownTextarea,
       paneEl,
@@ -665,39 +666,48 @@ describe("standby-model", () => {
 
     assert.equal(shouldAutoFocusStandbyTextarea(base), true, 'passes when all 4 guards hold')
 
-    // Guard 1: focused panel in split mode
-    const splitTarget = { kind: 'agent' as const, profileId: 'coder' }
+    // Guard 1: focused panel in right-stage mode (including maximized right stage)
     assert.equal(
-      shouldAutoFocusStandbyTextarea({ ...base, panel: 'split', focusedPanel: 'primary', splitTarget }),
+      shouldAutoFocusStandbyTextarea({ ...base, panel: 'split', focusedPanel: 'primary', rightOpen: true }),
       false,
       'blocks unfocused split pane',
     )
     assert.equal(
-      shouldAutoFocusStandbyTextarea({ ...base, panel: 'split', focusedPanel: 'split', splitTarget }),
+      shouldAutoFocusStandbyTextarea({ ...base, panel: 'split', focusedPanel: 'split', rightOpen: true }),
       true,
       'allows focused split pane',
     )
     assert.equal(
-      shouldAutoFocusStandbyTextarea({ ...base, panel: 'primary', focusedPanel: 'split', splitTarget }),
+      shouldAutoFocusStandbyTextarea({ ...base, panel: 'primary', focusedPanel: 'split', rightOpen: true }),
       false,
       'blocks unfocused primary pane when split is focused',
     )
     assert.equal(
-      shouldAutoFocusStandbyTextarea({ ...base, panel: 'split', focusedPanel: 'split', splitTarget: null }),
+      shouldAutoFocusStandbyTextarea({ ...base, panel: 'split', focusedPanel: 'split', rightOpen: false }),
       false,
-      'resolveFocusedPanel falls back to primary when splitTarget is null',
+      'resolveFocusedPanel falls back to primary when rightOpen is false',
+    )
+    assert.equal(
+      shouldAutoFocusStandbyTextarea({ ...base, panel: 'primary', focusedPanel: 'primary', rightOpen: true, rightMaximized: true }),
+      false,
+      'blocks primary pane while right stage is maximized',
+    )
+    assert.equal(
+      shouldAutoFocusStandbyTextarea({ ...base, panel: 'split', focusedPanel: 'primary', rightOpen: true, rightMaximized: true }),
+      true,
+      'allows split pane while right stage is maximized',
     )
 
-    // Guard 2: modals, drawers, DOM dialogs
+    // Guard 2: modals, right overlay, DOM dialogs
     assert.equal(
       shouldAutoFocusStandbyTextarea({ ...base, activeModal: { kind: 'command-palette' } }),
       false,
       'blocks when activeModal is open',
     )
     assert.equal(
-      shouldAutoFocusStandbyTextarea({ ...base, drawerStackLength: 1 }),
+      shouldAutoFocusStandbyTextarea({ ...base, rightOpen: true, rightOverlayOpen: true }),
       false,
-      'blocks when drawer stack is non-empty',
+      'blocks when narrow-viewport right overlay is open',
     )
     assert.equal(
       shouldAutoFocusStandbyTextarea({ ...base, hasOpenDialog: true }),
@@ -749,9 +759,9 @@ describe("standby-model", () => {
       'blocks when a contenteditable element inside this standby pane holds focus',
     )
     assert.equal(
-      shouldAutoFocusStandbyTextarea({ ...base, splitTarget, activeElement: oppositeSplitInput }),
+      shouldAutoFocusStandbyTextarea({ ...base, rightOpen: true, activeElement: oppositeSplitInput }),
       false,
-      'blocks when a visible editable input in the opposite split panel holds focus',
+      'blocks when a visible editable input in the opposite right panel holds focus',
     )
     assert.equal(
       shouldAutoFocusStandbyTextarea({ ...base, activeElement: externalSearchInput }),

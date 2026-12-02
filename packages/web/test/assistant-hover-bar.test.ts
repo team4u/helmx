@@ -591,27 +591,6 @@ test('HIG 尺码对齐：人类消息复制按钮、失败回合行与 Conversat
           e(ConversationPaneError, {
             conversationId: 1,
             detailError: 'network timeout',
-            isDrawer: true,
-            onCloseDrawer: () => {},
-            onRetry: () => {},
-          }),
-        ),
-      )
-    })
-    const drawerErrBtns = [...host.querySelectorAll<HTMLButtonElement>('.pane-error-actions button')]
-    assert.equal(drawerErrBtns.length, 2, '抽屉加载失败态包含重试与关闭按钮')
-    for (const btn of drawerErrBtns) {
-      assert.equal(btn.classList.contains('btn-sm'), true, 'ConversationPaneError 重试与抽屉关闭按钮均使用 btn-sm 对齐 28px')
-    }
-
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: makeMockStore({ conversations: [errConv] }) },
-          e(ConversationPaneError, {
-            conversationId: 1,
-            detailError: 'network timeout',
             isSplit: true,
             onCloseSplit: () => {},
             onRetry: () => {},

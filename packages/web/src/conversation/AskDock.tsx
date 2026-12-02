@@ -7,7 +7,7 @@ import { AskCard } from './ask-dock/AskCard.js'
 
 export interface AskDockProps {
   conversationId: number
-  shortcutPanel?: 'primary' | 'split' | 'drawer'
+  shortcutPanel?: 'primary' | 'split'
   shortcutActive?: boolean
   onFocusReturn?: () => void
 }
@@ -21,7 +21,7 @@ function AskDockActive({
 }: {
   conversationId: number
   pendingAsks: ReadonlyArray<AskSpec>
-  shortcutPanel: 'primary' | 'split' | 'drawer'
+  shortcutPanel: 'primary' | 'split'
   shortcutActive: boolean
   onFocusReturn?: () => void
 }) {

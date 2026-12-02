@@ -539,8 +539,7 @@ describe("helmx-store-rerender-isolation", () => {
   test('HelmxExternalStore 领域隔离、reportLoad 幂等空操作与缺 Provider 显式抛错契约', { timeout: 60_000 }, async () => {
     const store = new HelmxExternalStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: null,
-      drawerStack: [],
+      rightStack: [],
       activeModal: null,
     })
     let live1Notifications = 0
@@ -646,8 +645,7 @@ describe("helmx-store-rerender-isolation", () => {
 
     const store = new HelmxExternalStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: null,
-      drawerStack: [],
+      rightStack: [],
       activeModal: null,
     })
     store.requests.failedDocRetryCooldownMs = 40
@@ -698,8 +696,7 @@ describe("helmx-store-rerender-isolation", () => {
   test('PluginUiView 按 pluginId 精准订阅且 memoize PluginClientContext：无关插件更新零级联重渲染', { timeout: 60_000 }, async () => {
     const store = new HelmxExternalStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: null,
-      drawerStack: [],
+      rightStack: [],
       activeModal: null,
     })
     const snap = makeSnapshot()
@@ -833,8 +830,7 @@ describe("helmx-store-rerender-isolation", () => {
   test('useConversationLive(id, active=false) 在隐藏保活期间冻结快照零重渲染，恢复 active=true 后立即对齐最新流式帧', { timeout: 60_000 }, async () => {
     const store = new HelmxExternalStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: null,
-      drawerStack: [],
+      rightStack: [],
       activeModal: null,
     })
     store.updateLive((prev) => applySnapshot(prev, makeSnapshot()))

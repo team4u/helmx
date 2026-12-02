@@ -24,11 +24,17 @@ import {
   type HelmxShortcutDetail,
 } from '../shell/shortcuts-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from './panel-focus.js'
-import { topConversationDrawerId, topDrawerFrame } from './drawer-stack-model.js'
+import { CHAT_SURFACE_TAB, topRightConversationId, topRightStageFrame } from './right-stage-model.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isImeComposing } from './ime.js'
-import { isSameResolvedTarget, matchesUiScope, resolveTargetString } from './types.js'
+import {
+  isInlineRightStageViewport,
+  isSameResolvedTarget,
+  matchesUiScope,
+  resolveTargetString,
+  type FocusedPanel,
+} from './types.js'
 
 export function useGlobalShortcuts(store: HelmxExternalStore): void {
   useEffect(() => {
@@ -49,11 +55,15 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       const isModShift = (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey
       const isCtrlOnly = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
       const primaryTarget = store.getPrimaryTarget()
-      const splitTarget = store.getSplitTarget()
-      const panel = resolveFocusedPanel(store.getFocusedPanel(), splitTarget)
-      const activeTarget = activeTargetForPanel(primaryTarget, splitTarget, panel)
+      const rightTarget = store.getRightTarget()
+      const rightOpen = store.getRightOpen()
+      const rightMaximized = store.getRightMaximized()
+      const panel = resolveFocusedPanel(store.getFocusedPanel(), rightOpen)
+      const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, panel, rightOpen)
       const activeModal = store.getActiveModal()
-      const drawerStack = store.getDrawerStack()
+      const rightStack = store.getRightStack()
+      const isInlineRight = isInlineRightStageViewport()
+      const overlayRightOpen = rightOpen && !isInlineRight
 
       if (isMod && keyLower === 'k') {
         if (event.defaultPrevented || hasBlockingAlertDialog()) return
@@ -74,11 +84,32 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
         if (
           event.defaultPrevented ||
-          hasAnyOpenOverlay(activeModal, drawerStack.length > 0) ||
+          hasAnyOpenOverlay(activeModal, overlayRightOpen) ||
           isInlineInputEscapeTarget(event.target)
         ) {
           store.navActions.clearEscAbortPrompt()
           return
+        }
+        if (rightMaximized) {
+          event.preventDefault()
+          store.navActions.clearEscAbortPrompt()
+          store.actions.setRightMaximized(false)
+          return
+        }
+        const topRight = topRightStageFrame(rightStack)
+        if (panel === 'split') {
+          if (topRight?.kind === 'conversation' && topRight.tab !== undefined) {
+            event.preventDefault()
+            store.navActions.clearEscAbortPrompt()
+            store.actions.setRightConversationTab(CHAT_SURFACE_TAB)
+            return
+          }
+          if (topRight?.kind === 'workbench') {
+            event.preventDefault()
+            store.navActions.clearEscAbortPrompt()
+            store.actions.popRightFrame()
+            return
+          }
         }
         if (activeTarget.kind !== 'conversation') {
           store.navActions.clearEscAbortPrompt()
@@ -98,11 +129,13 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       if (event.defaultPrevented) return
 
       if (isMod && keyLower === 'j') {
-        // 抽屉栈内有会话帧时同样视作会话上下文：Mod+J 可在抽屉顶开合绑定该会话的工作台。
         if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
-        const top = topDrawerFrame(drawerStack)
-        const drawerConversationId = topConversationDrawerId(drawerStack)
-        if (top?.kind !== 'workbench' && activeTarget.kind !== 'conversation' && drawerConversationId === undefined) return
+        const workbenchOpen = store.getWorkbenchSlice().workbenchOpen
+        const topRight = topRightStageFrame(rightStack)
+        const rightConvId = topRightConversationId(rightStack)
+        if (!workbenchOpen && activeTarget.kind !== 'conversation' && rightConvId === undefined && topRight?.kind !== 'conversation') {
+          return
+        }
         event.preventDefault()
         store.navActions.clearEscAbortPrompt()
         store.navActions.setWorkbenchOpen((open) => !open)
@@ -111,71 +144,64 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isMod && keyLower === 'i') {
         if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
-        const top = topDrawerFrame(drawerStack)
-        if (top?.kind === 'conversation') {
-          event.preventDefault()
-          store.navActions.clearEscAbortPrompt()
-          const detail: HelmxShortcutDetail = {
-            action: 'focus-composer',
-            panel,
-            drawerConversationId: top.conversationId,
-          }
-          window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
-          return
+        const topRight = topRightStageFrame(rightStack)
+        let targetPanel: FocusedPanel | null = null
+        if (panel === 'split' && topRight?.kind === 'conversation' && topRight.tab === undefined) {
+          targetPanel = 'split'
+        } else if (panel === 'split' && topRight?.kind === 'agent') {
+          targetPanel = 'split'
+        } else if (overlayRightOpen && topRight?.kind === 'conversation' && topRight.tab === undefined) {
+          targetPanel = 'split'
+        } else if (
+          isInlineRight &&
+          !rightMaximized &&
+          (panel === 'primary' || topRight?.kind === 'workbench') &&
+          (primaryTarget.kind === 'conversation' || primaryTarget.kind === 'agent')
+        ) {
+          targetPanel = 'primary'
+        } else if (!rightOpen && (primaryTarget.kind === 'conversation' || primaryTarget.kind === 'agent')) {
+          targetPanel = 'primary'
         }
-        const isWorkbenchDocked =
-          top?.kind === 'workbench' &&
-          typeof document !== 'undefined' &&
-          document.querySelector('[data-drawer-docked="true"]') !== null
-        if ((drawerStack.length === 0 || isWorkbenchDocked) && (activeTarget.kind === 'conversation' || activeTarget.kind === 'agent')) {
-          event.preventDefault()
-          store.navActions.clearEscAbortPrompt()
-          const detail: HelmxShortcutDetail = { action: 'focus-composer', panel }
-          window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
-        }
+        if (targetPanel === null) return
+        event.preventDefault()
+        store.navActions.clearEscAbortPrompt()
+        const detail: HelmxShortcutDetail = { action: 'focus-composer', panel: targetPanel }
+        window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
         return
       }
 
       if (isMod && keyLower === 'b') {
-        if (
-          activeModal !== null ||
-          topConversationDrawerId(drawerStack) !== undefined ||
-          hasNonWorkbenchDialogOpen()
-        ) return
+        if (activeModal !== null || overlayRightOpen || hasNonWorkbenchDialogOpen()) return
         event.preventDefault()
         store.actions.toggleSidebarCollapsed()
         return
       }
 
       if (isCtrlOnly && isSemicolonShortcutKey(event)) {
-        if (activeModal !== null || hasNonPlusMenuOverlayOpen()) return
-        const top = topDrawerFrame(drawerStack)
-        if (top?.kind === 'conversation') {
-          if (hasNonWorkbenchDialogOpen()) return
-          event.preventDefault()
-          store.navActions.clearEscAbortPrompt()
-          const detail: HelmxShortcutDetail = {
-            action: 'toggle-plus-menu',
-            panel: 'drawer',
-            drawerConversationId: top.conversationId,
-          }
-          window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
-          return
-        }
-        if (
-          drawerStack.length === 0 &&
-          !hasDialogOpen() &&
-          (activeTarget.kind === 'conversation' || activeTarget.kind === 'agent')
-        ) {
-          event.preventDefault()
-          store.navActions.clearEscAbortPrompt()
-          const detail: HelmxShortcutDetail = { action: 'toggle-plus-menu', panel }
-          window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
-        }
+        if (activeModal !== null || hasNonPlusMenuOverlayOpen() || hasNonWorkbenchDialogOpen()) return
+        const topRight = topRightStageFrame(rightStack)
+        const targetPanel: FocusedPanel | null =
+          overlayRightOpen && topRight?.kind === 'conversation' && topRight.tab === undefined
+            ? 'split'
+            : activeTarget.kind === 'conversation' || activeTarget.kind === 'agent'
+              ? panel
+              : topRight?.kind === 'workbench' &&
+                  isInlineRight &&
+                  !rightMaximized &&
+                  (primaryTarget.kind === 'conversation' || primaryTarget.kind === 'agent')
+                ? 'primary'
+                : null
+        if (targetPanel === null) return
+        if (targetPanel === 'primary' && (overlayRightOpen || rightMaximized)) return
+        if (targetPanel === 'split' && topRight?.kind === 'conversation' && topRight.tab !== undefined) return
+        event.preventDefault()
+        store.navActions.clearEscAbortPrompt()
+        const detail: HelmxShortcutDetail = { action: 'toggle-plus-menu', panel: targetPanel }
+        window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
         return
       }
 
-      if (activeModal !== null || drawerStack.length > 0) return
+      if (activeModal !== null || overlayRightOpen) return
 
       if (isCtrlOnly && keyLower === 'l') {
         if (hasNonModelPickerDialogOpen()) return

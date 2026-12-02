@@ -117,7 +117,8 @@ interface SidebarWorkingSetTreeItemProps {
 function sameSidebarPresence(a: SidebarStoreView, b: SidebarStoreView): boolean {
   return (
     a.primaryTarget === b.primaryTarget &&
-    a.splitTarget === b.splitTarget &&
+    a.rightTarget === b.rightTarget &&
+    a.rightOpen === b.rightOpen &&
     a.focusedPanel === b.focusedPanel
   )
 }
@@ -514,7 +515,7 @@ export function SidebarConversationList({
   const { t } = useWebLocale()
   const { sseConnected } = useAuthConnection()
   const { assetsLoaded } = useProfilesSlice()
-  const { openConversationDrawer } = useStoreActions()
+  const { openRightConversation } = useStoreActions()
   const sectionIdPrefix = useId()
 
   const [search, setSearch] = useState('')
@@ -539,7 +540,7 @@ export function SidebarConversationList({
 
   const activeConversationIds = useMemo(
     () => activeConversationIdsOf(store),
-    [store.primaryTarget, store.splitTarget],
+    [store.primaryTarget, store.rightTarget],
   )
 
   const allCards = useMemo(
@@ -930,7 +931,7 @@ export function SidebarConversationList({
                           batchMode={batch.batchMode}
                           selected={batch.selectedIds.has(card.root.id)}
                           onOpenConversation={openConversation}
-                          onDrawerPeek={openConversationDrawer}
+                          onDrawerPeek={openRightConversation}
                           onOpenSplit={openSplit}
                           onToggleExpanded={toggleCardExpanded}
                           onToggleSelect={batch.toggleSelect}

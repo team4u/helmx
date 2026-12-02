@@ -248,7 +248,7 @@ describe("composer-keybindings", () => {
       conversations: [primaryConv, splitConv],
       models: makeModels(),
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      splitTarget: { kind: 'conversation', conversationId: 2 },
+      rightTarget: { kind: 'conversation', conversationId: 2 },
     })
 
     const primaryHost = mountTree(
