@@ -60,15 +60,15 @@ test('profiles starters：非法形状显式拒绝（不静默丢弃/截断）',
 
   const bad: Array<[unknown, RegExp]> = [
     [{ id: 'bad', starters: 'not-array' }, /starters must be/],
-    [{ id: 'bad', starters: [{ label: 'x', prompt: 'y', extra: 1 }] }, /only accept label and prompt field/],
-    [{ id: 'bad', starters: [['label', 'prompt']] }, /starters\[0\] must be \{ label, prompt \} object/],
+    [{ id: 'bad', starters: [{ label: 'x', prompt: 'y', extra: 1 }] }, /only accept label, prompt, pinToEmpty, model, and thinkingLevel fields/],
+    [{ id: 'bad', starters: [['label', 'prompt']] }, /starters\[0\] must be \{ label, prompt, pinToEmpty\?, model\?, thinkingLevel\? \} object/],
     [{ id: 'bad', starters: [{ label: '', prompt: 'y' }] }, /label cannot be empty after trimming/],
     [{ id: 'bad', starters: [{ label: '   ', prompt: 'y' }] }, /label cannot be empty after trimming/],
     [{ id: 'bad', starters: [{ label: 'x', prompt: '' }] }, /prompt cannot be pure whitespace/],
     [{ id: 'bad', starters: [{ label: 'x', prompt: ' \n\t ' }] }, /prompt cannot be pure whitespace/],
     [{ id: 'bad', starters: [{ label: 'x'.repeat(25), prompt: 'y' }] }, /label at most 24/],
     [{ id: 'bad', starters: [{ label: 'x', prompt: 'y'.repeat(4001) }] }, /prompt at most 4000/],
-    [{ id: 'bad', starters: Array.from({ length: PROFILE_STARTERS_MAX_ITEMS + 1 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })) }, /starters at most 6 items/],
+    [{ id: 'bad', starters: Array.from({ length: PROFILE_STARTERS_MAX_ITEMS + 1 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })) }, /starters at most 20 items/],
   ]
   for (const [input, pattern] of bad) {
     await assert.rejects(() => profiles.save(input), pattern)
@@ -168,7 +168,7 @@ test('profiles starters HTTP：POST/GET 回读、PUT [] 清空、非法 400 不�
     starters: Array.from({ length: PROFILE_STARTERS_MAX_ITEMS + 1 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })),
   })
   assert.equal(tooMany.status, 400)
-  assert.match(tooMany.json.error.message, /starters at most 6 items/)
+  assert.match(tooMany.json.error.message, /starters at most 20 items/)
 })
 
 test('profiles.ensureDefault：创建默认 assistant Profile 并声明 core:profiles 托管', { timeout: 60_000 }, async () => {
