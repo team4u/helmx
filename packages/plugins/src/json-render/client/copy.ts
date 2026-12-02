@@ -279,6 +279,20 @@ export const JSON_RENDER_SLOT_NO_HOST: LocalizedText = {
   'zh-CN': 'Slot 原语仅在插件视图内可用（聊天代码块无插件宿主）',
 }
 
+/** SchemaForm invalid declaration callout copy. */
+export const JSON_RENDER_SCHEMA_FORM_ERROR_TITLE: LocalizedText = {
+  en: 'Invalid SchemaForm declaration',
+  'zh-CN': 'SchemaForm 声明无效',
+}
+export const JSON_RENDER_SCHEMA_FORM_INVALID_SCHEMA: LocalizedText = {
+  en: 'SchemaForm requires a valid JSON Schema object with type: "object".',
+  'zh-CN': 'SchemaForm 需要合法的 JSON Schema 对象（type 必须为 "object"）。',
+}
+export const JSON_RENDER_SCHEMA_FORM_NO_FIELDS: LocalizedText = {
+  en: 'SchemaForm schema declares no supported fields in properties.',
+  'zh-CN': 'SchemaForm 的 schema 未在 properties 中声明任何受支持字段。',
+}
+
 /** Fallback title of a Steps item without a declared title/label. */
 export function jsonRenderStepFallbackTitle(index: number, locale: HelmxLocale): string {
   return resolveLocalizedText({ en: `Step ${index}`, 'zh-CN': `步骤 ${index}` }, locale)

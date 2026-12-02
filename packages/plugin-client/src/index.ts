@@ -168,6 +168,35 @@ export type {
   SchemaFieldSelectOption,
   SchemaFieldSpec,
 } from './ui/schema-field-model.js'
+export { SchemaForm } from './ui/SchemaForm.js'
+export type { SchemaFormProps } from './ui/SchemaForm.js'
+export {
+  DEFAULT_SCHEMA_FORM_COPY,
+  SCHEMA_FORM_ENUM_UNSET_VALUE,
+  ZH_CN_SCHEMA_FORM_COPY,
+  allowsUnsetChoice,
+  buildSchemaFormInitialState,
+  buildSchemaFormInitialValues,
+  extractSchemaFormFields,
+  hydrateSchemaFormValuesFromJson,
+  mergeSchemaFormCopy,
+  resolveSchemaFieldPlaceholder,
+  resolveSchemaFormCopy,
+  serializeSchemaFormValuesToJson,
+  toSchemaFieldSpec,
+  validateAndBuildSchemaFormPayload,
+} from './ui/schema-form-model.js'
+export type {
+  ExtractedSchemaForm,
+  HydrateSchemaFormErrorReason,
+  HydrateSchemaFormResult,
+  SchemaFormCopy,
+  SchemaFormEnumOption,
+  SchemaFormFieldKind,
+  SchemaFormFieldSpec,
+  ValidateSchemaFormOptions,
+  ValidateSchemaFormResult,
+} from './ui/schema-form-model.js'
 export { DirectoryPickerModal } from './ui/DirectoryPickerModal.js'
 export type { DirectoryPickerModalProps } from './ui/DirectoryPickerModal.js'
 export { DirectoryInput } from './ui/DirectoryInput.js'

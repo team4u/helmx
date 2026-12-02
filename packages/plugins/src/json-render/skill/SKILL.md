@@ -19,17 +19,17 @@ Emit a ```ui code block in the reply body whose content is a single JSON object;
 Tree shorthand (recommended): `{ "component": "Card", "title": "...", "children": [...] }`; the children array may contain nodes or strings (strings become Text body).
 Flat shape: `{ "root": "id", "elements": { "id": { "type": "Card", "props": {}, "children": ["childId"] } } }`; child nodes must be defined in elements.
 
-Chat UI blocks use a standalone spec with no owning plugin: they cannot subscribe to plugin docs and get no composer/screen control functions injected; the current protocol has no generic `$state` form store -- input components submit via their own action's `{$value}`; in-table `{$row}` works the same way.
+Chat UI blocks use a standalone spec with no owning plugin: they cannot subscribe to plugin docs and get no composer/screen control functions injected; the current protocol has no generic `$state` form store -- single-control inputs submit via their own action's `{$value}`, multi-field structured forms use `SchemaForm` and submit via `{$form.<field>}` (or whole-object `{$form}` / `{$value}`), and in-table `{$row}` works the same way.
 
-## Expression evaluation ($docs / $sessionDocs / $data / $row / $value)
+## Expression evaluation ($docs / $sessionDocs / $data / $row / $value / $form)
 
 - `{$docs.<docName>.<path>}` / `{$sessionDocs.<name>.<path>}` / `{$data.<path>}`: public global docs, the current conversation's public docs, and the data passed at call time.
 - When an entire attribute value is exactly one `{...}` expression, the raw JS type is preserved (number/boolean/array/object); embedded in longer text it becomes string interpolation.
-- `{$row.<field>}` is available only inside a Table's rowActions; `{$value}` is available inside a form component's action (the submitted value).
+- `{$row.<field>}` is available only inside a Table's rowActions; `{$value}` is available inside a form component's action (the submitted value); `{$form.<field>}` (and whole-object `{$form}` / `{$value}`) is available inside a `SchemaForm` submit action after client-side validation passes.
 
 ## Drill-down on demand
 
-- Full real Props contracts of all primitives (21): `load_skill({ skillId: "generative-ui", path: "references/primitives.md" })`
+- Full real Props contracts of all primitives (22): `load_skill({ skillId: "generative-ui", path: "references/primitives.md" })`
 - The three declarative action directives: `load_skill({ skillId: "generative-ui", path: "references/actions.md" })`
 
 ## Full example (tree shape, valid)

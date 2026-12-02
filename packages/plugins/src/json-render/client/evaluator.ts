@@ -19,6 +19,7 @@ export interface EvalScope {
   $data?: Record<string, unknown>
   $row?: Record<string, unknown>
   $value?: unknown
+  $form?: Record<string, unknown>
   [key: string]: unknown
 }
 

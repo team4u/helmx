@@ -1,27 +1,20 @@
 /**
  * Schema-driven / JSON workflow argument input component for builtin:workflow UI.
- * Reuses shared `<SchemaFieldControl />` from `@helmx/plugin-client` (zero native
+ * Reuses shared `<SchemaForm />` from `@helmx/plugin-client` (zero native
  * `<select>` elements; exports only components & TS types for Fast Refresh compliance).
  */
 import { useMemo, type ReactNode } from 'react'
 import {
   Callout,
-  Field,
   Input,
   SegmentedControl,
   resolveLocalizedText,
 } from '@helmx/ui'
 import {
-  SchemaFieldControl,
-  resolveSchemaFieldCopy,
+  SchemaForm,
   usePluginLocale,
 } from '@helmx/plugin-client'
-import {
-  allowsUnsetChoice,
-  toSchemaFieldSpec,
-  type ArgsFormFieldSpec,
-  type ArgsFormValue,
-} from './args-form-model.js'
+import type { ArgsFormFieldSpec, ArgsFormValue } from './args-form-model.js'
 import { COPY } from './copy.js'
 
 export type ArgsInputMode = 'form' | 'json'
@@ -41,23 +34,6 @@ export interface WorkflowArgsFormProps {
   onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
 }
 
-function fieldPlaceholder(field: ArgsFormFieldSpec, unsetLabel: string): string | undefined {
-  if (field.kind === 'boolean' || field.kind === 'multi-enum' || field.kind === 'model') {
-    return undefined
-  }
-  if (field.kind === 'enum' || field.kind === 'node' || field.kind === 'profile') {
-    return allowsUnsetChoice(field) ? unsetLabel : undefined
-  }
-  if (field.hasDefault) {
-    if (field.kind === 'json') return JSON.stringify(field.defaultValue)
-    if (field.kind === 'string-list' && Array.isArray(field.defaultValue)) {
-      return field.defaultValue.join('\n')
-    }
-    return String(field.defaultValue)
-  }
-  return field.kind === 'json' ? 'JSON' : undefined
-}
-
 export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
   const {
     fields,
@@ -75,8 +51,10 @@ export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
   } = props
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
-  const fieldCopy = useMemo(() => resolveSchemaFieldCopy(locale), [locale])
-  const unsetLabel = t(COPY.libArgsEnumUnset)
+  const formCopy = useMemo(
+    () => ({ unsetLabel: resolveLocalizedText(COPY.libArgsEnumUnset, locale) }),
+    [locale],
+  )
 
   const hasFields = fields.length > 0
   const effectiveMode: ArgsInputMode = hasFields ? mode : 'json'
@@ -100,37 +78,19 @@ export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
       </div>
 
       {effectiveMode === 'form' ? (
-        <div className="wf-args-form-fields">
-          {fields.map((field) => {
-            const fieldError = fieldErrors[field.key]
-            const isBoolean = field.kind === 'boolean'
-            return (
-              <Field
-                key={field.key}
-                label={field.label}
-                hint={isBoolean ? undefined : field.description}
-                required={field.required}
-                error={fieldError}
-                htmlFor={isBoolean ? false : undefined}
-              >
-                <SchemaFieldControl
-                  spec={toSchemaFieldSpec(field, unsetLabel, browseNodeId)}
-                  value={formValues[field.key]}
-                  onChange={(next) => onFieldChange(field.key, next)}
-                  ariaLabel={field.label}
-                  placeholder={fieldPlaceholder(field, unsetLabel)}
-                  size="md"
-                  invalid={fieldError !== undefined}
-                  inline={inline}
-                  browseNodeId={browseNodeId}
-                  locale={locale}
-                  copy={fieldCopy}
-                  onNotice={onNotice}
-                />
-              </Field>
-            )
-          })}
-        </div>
+        <SchemaForm
+          className="wf-args-form-fields"
+          fields={fields}
+          values={formValues}
+          onFieldChange={onFieldChange}
+          fieldErrors={fieldErrors}
+          size="md"
+          inline={inline}
+          browseNodeId={browseNodeId}
+          locale={locale}
+          copy={formCopy}
+          onNotice={onNotice}
+        />
       ) : (
         <div className="wf-args-json-wrap">
           {!hasFields ? <div className="wf-muted-note">{t(COPY.libArgsNoSchemaHint)}</div> : null}

@@ -318,6 +318,10 @@ test('args-form-model：format: file 分类、表单编译与 JSON 水合校验'
     assert.equal(hydrated.values['configFile'], '/srv/app/prod.json')
     assert.equal(hydrated.values['envFile'], '/srv/app/.env')
   }
+
+  // Non-object schemas are rejected honestly by the shared engine
+  assert.equal(formModel.extractSchemaFormFields({ type: 'string', properties: { a: { type: 'string' } } }).supported, false)
+  assert.equal(formModel.extractSchemaFormFields({ properties: { a: { type: 'string' } } }).supported, false)
 })
 
 // ---------------------------------------------------------------------------
