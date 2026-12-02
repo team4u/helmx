@@ -9,4 +9,4 @@ The value of an action field is one of the following three directive objects:
 ## Safety boundaries
 
 - Pure display components (Text/Markdown/Badge/Metric etc.) must not invoke actions automatically; actions trigger only on explicit user click/submit.
-- Form input values submit via `{$value}`; components execute no arbitrary JS; the evaluator only parses data paths, with no eval.
+- Single-control form inputs submit via `{$value}`; multi-field `SchemaForm` submits via `{$form.<field>}` (and whole-object `{$form}` / `{$value}`) in both `helmx:send` text templates and `helmx:action` `input` payloads (preserving raw JS types for whole-expression values). Components execute no arbitrary JS; the evaluator only parses data paths, with no eval.

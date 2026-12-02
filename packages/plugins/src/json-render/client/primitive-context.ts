@@ -7,12 +7,14 @@ import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
 
 export interface SpecRenderContext {
-  /** Property evaluation scope ($docs / $sessionDocs / $data / $row / $value). */
+  /** Property evaluation scope ($docs / $sessionDocs / $data / $row / $value / $form). */
   scope: EvalScope
   /** Active host UI locale for plugin chrome copy; spec-declared text passes through untranslated. */
   locale: HelmxLocale
   /** Current conversation context (`Slot` passes it to sub-slot contributions for scope filtering). */
   conversationId?: number
+  /** Optional default compute node ID for directory/file pickers inside `SchemaForm`. */
+  browseNodeId?: string
   /** Owning plugin of the current render view (`Slot` resolves short names into full slot names). */
   pluginId?: string
   /** Child-tree render entry (primitives compose with each other). */
@@ -23,6 +25,8 @@ export interface SpecRenderContext {
   isPending(pendingKey: string): boolean
   /** Whether the action for this pendingKey just succeeded (in-place confirmation state). */
   isSucceeded?(pendingKey: string): boolean
+  /** Optional host toast callback forwarded to interactive widgets (e.g. `SchemaForm`). */
+  notify?(message: string, tone: 'info' | 'warning' | 'error'): void
 }
 
 export function tr(ctx: SpecRenderContext, text: LocalizedText): string {

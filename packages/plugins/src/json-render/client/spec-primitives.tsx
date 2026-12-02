@@ -1,5 +1,5 @@
 /**
- * @json-render standard primitive dispatcher (21 built-in components, Fast Refresh compliant).
+ * @json-render standard primitive dispatcher (22 built-in components, Fast Refresh compliant).
  */
 import type { ComponentType, ReactNode } from 'react'
 import { Callout } from '@helmx/ui'
@@ -31,6 +31,7 @@ import {
   TabsImpl,
   TextInputImpl,
 } from './primitives-interactive.tsx'
+import { SchemaFormImpl } from './primitive-schema-form.tsx'
 
 export type { SpecRenderContext } from './primitive-context.ts'
 
@@ -66,6 +67,7 @@ const SPEC_IMPLS: Readonly<Record<string, ComponentType<SpecImplProps>>> = {
   ActionBar: ActionBarImpl,
   Tabs: TabsImpl,
   Slot: SlotImpl,
+  SchemaForm: SchemaFormImpl,
 }
 
 /** Render one normalized node with distinct per-component fibers so React hook counts remain stable. */

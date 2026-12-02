@@ -89,6 +89,38 @@
 ```
 ````
 
+### 示例 3：JSON Schema 表单（`SchemaForm`）收集结构化参数
+
+使用 `SchemaForm` 可直接从标准 JSON Schema（`type: "object"`）渲染多字段表单（复用 `@helmx/plugin-client` 共享控件：`enum`、`multi-enum`、`string-list`、`number`/`integer`、`boolean`、`model`、`node`、`profile`、`directory`、`file` 及 JSON 兜底），校验通过后把类型化结果注入 `{$form.<字段>}` 与 `{$value}`：
+
+````markdown
+```ui
+{
+  "component": "SchemaForm",
+  "title": "发起发布检查",
+  "description": "选择目标环境、仓库目录与评审模型，提交后自动继续执行",
+  "browseNodeId": "local",
+  "schema": {
+    "type": "object",
+    "required": ["env", "repoDir"],
+    "properties": {
+      "env": { "type": "string", "title": "环境", "enum": ["staging", "prod"], "default": "staging" },
+      "repoDir": { "type": "string", "format": "directory", "title": "仓库目录" },
+      "model": { "type": "string", "format": "model", "title": "评审模型" },
+      "retries": { "type": "integer", "title": "重试次数", "minimum": 1, "maximum": 5, "default": 2 },
+      "dryRun": { "type": "boolean", "title": "演练模式", "default": true }
+    }
+  },
+  "submitLabel": "开始检查",
+  "action": {
+    "type": "helmx:send",
+    "target": "current",
+    "text": "请对目录 {$form.repoDir} 的 {$form.env} 环境执行发布检查（retries={$form.retries}, dryRun={$form.dryRun}）"
+  }
+}
+```
+````
+
 ## 核心能力与工作机制
 
 本插件遵循**机制与策略分离**：内核仅提供 `markdown.codeBlock` 扩展点，所有 JSON Spec 规范化、安全求值与交互原语均由本插件负责，宿主核心零声明式 JSON 渲染轨道。
@@ -102,12 +134,12 @@
 
 所有 Spec 均受固定规模防线约束：`MAX_SPEC_DEPTH = 32`、单卡最多 `MAX_SPEC_NODES = 1000` 节点；聊天里的 `ui` 块是独立 Spec，不绑定所属插件，也不注入插件私有的文档订阅或表单 store。
 
-### 2. 21 个标准原语
+### 2. 22 个标准原语
 
 | 分类 | 原语清单 |
 | :--- | :--- |
 | 布局与展示（14 个） | `Stack`、`Card`、`Text`、`Badge`、`Markdown`、`MetricGrid`、`MetricCard`、`KeyValueList`、`Callout`、`Steps`、`BarList`、`Table`（支持 `rowActions` 注入 `{$row.field}`）、`Accordion`、`Slot`（插件视图专用子插槽） |
-| 表单与交互（7 个） | `TextInput`（支持 `secret` 密码样式）、`Select`、`Switch`、`CheckboxGroup`、`Button`、`ActionBar`、`Tabs` |
+| 表单与交互（8 个） | `TextInput`（支持 `secret` 密码样式）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`（基于标准 JSON Schema `type: "object"` 渲染多字段表单并校验，提交注入 `{$form.xxx}` / `{$value}`）、`Button`、`ActionBar`、`Tabs` |
 
 完整 Props 契约由受管技能随需展开：`load_skill({ skillId: "generative-ui", path: "references/primitives.md" })`。
 
@@ -116,14 +148,14 @@
 属性值支持数据绑定表达式，求值器是**纯路径解析器**——不使用 `eval`、`Function` 或任意 JS 执行：
 
 - **三种等价路径语法**：
-  1. 花括号点路径：`{$docs.index.items}`、`{$row.conversationId}`、`{$value}`；
+  1. 花括号点路径：`{$docs.index.items}`、`{$row.conversationId}`、`{$form.env}`、`{$value}`；
   2. 花括号方括号字符串键：`{$docs["cron-jobs"].items[0]}`；
   3. 斜杠 JSON Pointer：`/$docs/status/summaryText`。
-- **求值作用域与类型保留**：作用域限定 `$docs`（插件公开文档）、`$sessionDocs`、`$data`、`$row`、`$value`；仅读取对象自有属性，天然阻断 `__proto__`、`constructor`、`prototype` 等原型链逃逸。当整个属性值恰为单个表达式时保持原始 JS 类型（数字/布尔/数组/对象）；嵌入长字符串中则转为插值；花括号内不以 `$` 开头的内容原样保留为普通文本。
+- **求值作用域与类型保留**：作用域限定 `$docs`（插件公开文档）、`$sessionDocs`、`$data`、`$row`、`$value`、`$form`；仅读取对象自有属性，天然阻断 `__proto__`、`constructor`、`prototype` 等原型链逃逸。当整个属性值恰为单个表达式时保持原始 JS 类型（数字/布尔/数组/对象）；嵌入长字符串中则转为插值；花括号内不以 `$` 开头的内容原样保留为普通文本。
 
 ### 4. 三大声明式动作指令
 
-动作只在用户显式点击按钮或提交表单控件时触发（纯展示原语禁止自动触发），输入控件通过 `{$value}` 传值：
+动作只在用户显式点击按钮或提交表单控件时触发（纯展示原语禁止自动触发），单输入控件通过 `{$value}` 传值，`SchemaForm` 校验通过后同时通过 `{$form.<字段>}` 与 `{$value}` 传值：
 
 | 指令 | 结构 | 说明 |
 | :--- | :--- | :--- |
@@ -156,8 +188,8 @@
 | :--- | :--- |
 | 插件入口（代码块注册与技能自举） | `packages/plugins/src/json-render.ts` |
 | 受管技能与参考文档 | `packages/plugins/src/json-render/skill/`（`SKILL.md`、`references/primitives.md`、`references/actions.md`） |
-| 前端规范化、求值、动作解析与原语 | `packages/plugins/src/json-render/client/`（`index.tsx`、`spec-normalize.ts`、`evaluator.ts`、`spec-action.ts`、`primitives-display.tsx`、`primitives-interactive.tsx`） |
-| 测试 | `packages/plugins/test/json-render-dsl.test.ts`、`packages/plugins/test/json-render-evaluator.test.ts`、`packages/plugins/test/json-render-send-target.test.ts`、`packages/web/test/json-render-action-feedback.test.ts`、`packages/web/test/markdown-codeblock-plugins.test.ts` |
+| 前端规范化、求值、动作解析与原语 | `packages/plugins/src/json-render/client/`（`index.tsx`、`spec-normalize.ts`、`evaluator.ts`、`spec-action.ts`、`primitives-display.tsx`、`primitives-interactive.tsx`、`primitive-schema-form.tsx`） |
+| 测试 | `packages/plugins/test/json-render-dsl.test.ts`、`packages/plugins/test/json-render-evaluator.test.ts`、`packages/plugins/test/json-render-send-target.test.ts`、`packages/plugins/test/json-render-schema-form.test.ts`、`packages/web/test/json-render-action-feedback.test.ts`、`packages/web/test/markdown-codeblock-plugins.test.ts` |
 
 ## 相关文档
 

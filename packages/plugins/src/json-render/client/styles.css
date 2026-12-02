@@ -234,6 +234,20 @@
   padding: 12px 4px;
 }
 
+/* SchemaForm */
+.jr-schema-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.jr-schema-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 /* Inline card container inside chat code blocks (follows the host code-block spacing rhythm). */
 .jr-card-wrap {
   margin: 8px 0;

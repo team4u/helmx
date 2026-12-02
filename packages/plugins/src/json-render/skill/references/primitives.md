@@ -1,4 +1,4 @@
-# Primitive Props Contracts (21)
+# Primitive Props Contracts (22)
 
 ## Layout & display (14)
 
@@ -17,12 +17,13 @@
 - `Accordion`: `title`, `defaultOpen` (boolean, default true), `children`.
 - `Slot`: plugin-view only -- `name` (a short name resolves to the current plugin's `name`, or fully-qualified `owner/xxx`), `mode` (list|single, default list), children serve as fallback when there are no contributions. Renders contributions injected by other plugins via `ctx.ui.slot({ target })`, each with an independent error boundary.
 
-## Forms & interaction (7)
+## Forms & interaction (8)
 
 - `TextInput`: `label?`, `placeholder?`, `value?`, `secret?` (password style), `action?` (triggered by the submit button; `{$value}` is the input).
 - `Select`: `label?`, `value?`, `options: [{ label, value }]`, `action?` (fires on selection; `{$value}`).
 - `Switch`: `label?`, `value?` (boolean), `action` (fires on toggle; `{$value}` is the new boolean).
 - `CheckboxGroup`: `label?`, `value?` (array of selected values), `options: [{ label, value }]`, `action?` (`{$value}` is the selection array).
+- `SchemaForm`: `schema` (required standard JSON Schema object with `type: "object"` and non-empty `properties`; supports `string`, `number`, `integer` with `minimum`/`maximum`, `boolean`, `enum`, `array` with string `items.enum` or `items: { type: "string" }` and `minItems`/`maxItems`, `string` with `format: "model" | "node" | "profile" | "directory" | "file"`, and JSON fallback), `title?`, `description?`, `initialValues?` (supports expression bindings such as `{$docs...}`), `submitLabel?`, `browseNodeId?` (target node for `directory`/`file` pickers, defaults to `"local"`), `action` (runs only after client-side validation succeeds; injects `{$form.<key>}` and whole-object `{$form}` / `{$value}`). Invalid or empty-field schemas render an explicit error callout instead of failing silently.
 - `Button`: `label`, `icon?`, `variant?` (primary|danger|ghost), `action`.
 - `ActionBar`: `actions: [{ label, icon?, variant?, action }]` or `children` (horizontal button group).
 - `Tabs`: `tabs: [{ id, label, children }]` (children is an array of tree nodes).

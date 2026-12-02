@@ -244,6 +244,7 @@ function JsonCardView({ spec, conversationId }: { spec: Record<string, unknown>;
     runAction,
     isPending,
     isSucceeded,
+    notify: (message, tone) => ctx.notify(message, tone),
   }
 
   return (

@@ -63,6 +63,14 @@ const fixtures: Array<{ name: string; spec: Record<string, unknown> }> = [
   { name: 'ActionBar', spec: { component: 'ActionBar', actions: [{ label: '检查', action }] } },
   { name: 'Table rowAction', spec: { component: 'Table', rows: [{ name: '节点' }], rowActions: [{ label: '检查', action }] } },
   { name: 'TextInput', spec: { component: 'TextInput', label: '参数', value: '检查', action } },
+  {
+    name: 'SchemaForm',
+    spec: {
+      component: 'SchemaForm',
+      schema: { type: 'object', properties: { target: { type: 'string', default: 'api' } } },
+      action,
+    },
+  },
 ]
 
 for (const { name, spec } of fixtures) {
@@ -80,13 +88,15 @@ for (const { name, spec } of fixtures) {
     assert.match(html, /lucide-check/)
     assert.doesNotMatch(html, /disabled=""/)
     assert.doesNotMatch(html, /spin-slow/)
-    if (name === 'TextInput') assert.match(html, /Submitted/)
+    if (name === 'TextInput' || name === 'SchemaForm') assert.match(html, /Submitted/)
   })
 }
 
-test('zh-CN locale：TextInput 在途与成功按钮文案切为中文', { timeout: 60_000 }, () => {
-  const textInputSpec = fixtures.find((f) => f.name === 'TextInput')!.spec
-  assert.match(render(textInputSpec, true, true, 'zh-CN'), /提交中/)
-  assert.doesNotMatch(render(textInputSpec, true, true, 'zh-CN'), /已提交/)
-  assert.match(render(textInputSpec, false, true, 'zh-CN'), /已提交/)
+test('zh-CN locale：TextInput 与 SchemaForm 在途与成功按钮文案切为中文', { timeout: 60_000 }, () => {
+  for (const name of ['TextInput', 'SchemaForm']) {
+    const spec = fixtures.find((f) => f.name === name)!.spec
+    assert.match(render(spec, true, true, 'zh-CN'), /提交中/)
+    assert.doesNotMatch(render(spec, true, true, 'zh-CN'), /已提交/)
+    assert.match(render(spec, false, true, 'zh-CN'), /已提交/)
+  }
 })

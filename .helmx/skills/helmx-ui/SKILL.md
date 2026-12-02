@@ -10,7 +10,7 @@ description: Use when designing, implementing, or refactoring any Helmx Web UI�
 > **Diverse list and stage patterns by domain; single unified shell, atoms, and interaction grammar across core and plugins.**
 > （模式随业务多元，外壳与原子零件全站唯一。）
 
-Core `@helmx/web` views (Five System Centers, Conversation Overview, workbench, modals) and all plugins (built-in and external micro-apps) share **100% of the same `@helmx/ui` primitives, geometry tokens, and interaction grammar** (with plugin runtime hooks, slots, and host-coupled widgets such as `ModelPickerControl`, `DirectoryInput`, `DirectoryPickerModal`, and `SchemaFieldControl` provided by `@helmx/plugin-client`). Never create parallel page shells, legacy aliases, or per-page form/button restyles.
+Core `@helmx/web` views (Five System Centers, Conversation Overview, workbench, modals) and all plugins (built-in and external micro-apps) share **100% of the same `@helmx/ui` primitives, geometry tokens, and interaction grammar** (with plugin runtime hooks, slots, and host-coupled widgets such as `ModelPickerControl`, `DirectoryInput`, `DirectoryPickerModal`, `SchemaFieldControl`, and `SchemaForm` provided by `@helmx/plugin-client`). Never create parallel page shells, legacy aliases, or per-page form/button restyles.
 
 ## 1. Quiet Surface Visual Principles
 
@@ -57,7 +57,7 @@ The ambiguous `'default'` variant is **removed** from `Button`, `IconButton`, an
 - **`Input`**: Supports `size?: 'sm' | 'md'`, `prefix?: ReactNode` (e.g. `prefix="tier/"`), `suffix?: ReactNode` (e.g. `suffix="s"`), `inputClassName?: string`, `mono`, and `invalid`. The outer `.helmx-input-wrap` carries the border and `:focus-within` ring with full `FieldContext` wiring—never build ad-hoc prefix wrapper divs.
 - **`ModelPickerControl`**: Supports `variant?: 'composer' | 'field'` (default `'composer'`), `size?: 'sm' | 'md'` (default `'md'`), `invalid?: boolean`, and `className?: string`. Use `variant="field"` inside all forms and drawers (`32px`/`28px` bordered trigger matching `Select`, defaults `popoverSide="bottom"`, auto-connects to enclosing `<Field>`). Never restyle `.composer-model-button` locally.
 - **`DirectoryInput` & `DirectoryPickerModal`** (`@helmx/plugin-client`): Use `<DirectoryInput mode="directory|file" nodeId={...} size="md|sm" />` for working-directory or file-path form inputs (32/28px parity `<Input mono>` + browse `<Button>` + integrated `<DirectoryPickerModal />` with host node-status honesty), or `<DirectoryPickerModal mode="directory|file" />` directly when pairing a custom trigger button. Never hand-roll filesystem directory/file browsers or shell commands in UI.
-- **`SchemaFieldControl`** (`@helmx/plugin-client`): Shared schema-driven field renderer (`boolean | select | multi-select | string-list | number | model | node | profile | directory | file | text`); reuse it instead of duplicating form field switches.
+- **`SchemaFieldControl` & `SchemaForm`** (`@helmx/plugin-client`): Shared schema-driven field control (`boolean | select | multi-select | string-list | number | model | node | profile | directory | file | text`) and full JSON Schema `type: 'object'` form renderer + validator (`extractSchemaFormFields` / `buildSchemaFormInitialValues` / `validateAndBuildSchemaFormPayload`); reuse them instead of duplicating form field switches or JSON Schema validation.
 
 ### Selector & Physical-Location Tab Rules
 
