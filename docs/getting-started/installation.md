@@ -103,7 +103,7 @@ helmx env exec --node dev-win --cwd 'C:\Users\alice\repo' --stream -- git status
 
 ## 用 Docker 部署 Hub
 
-仓库自带的 [docker-compose.yml](../../docker-compose.yml) 以非 root `node` 用户运行容器，将宿主机的 `3333` 端口映射到容器内 `3202`，并使用命名卷 `helmx-hub-data` 持久化数据（与宿主机 `~/.helmx` 隔离，避免锁冲突）。当宿主机映射端口或反向代理改变外部访问地址时，请显式设置 `HELMX_PUBLIC_URL`（如 `http://<server-lan-ip>:3333`）使 `nodes issue` 优先生成外部可达的接入地址：
+仓库自带的 [docker-compose.yml](../../docker-compose.yml) 以非 root `node` 用户运行容器，将宿主机的 `3333` 端口映射到容器内 `3202`，并将宿主机 `~/.helmx-hub-docker` 挂载到容器内 `/data/.helmx` 持久化数据（与宿主机 `~/.helmx` 隔离，避免锁冲突；若宿主机已有历史目录且属主为 root，需先 `chown -R 1000:1000 ~/.helmx-hub-docker` 以匹配容器内 `node` 用户权限）。当宿主机映射端口或反向代理改变外部访问地址时，请显式设置 `HELMX_PUBLIC_URL`（如 `http://<server-lan-ip>:3333`）使 `nodes issue` 优先生成外部可达的接入地址：
 
 ```bash
 HELMX_PUBLIC_URL=http://<server-lan-ip>:3333 docker compose up -d --build
