@@ -323,19 +323,19 @@ test('fork/withdraw: optional entryId clean anchor; safe positive integer upper 
   const kernel = makeKernel(calls)
   const ok = await call(kernel, 'POST', '/api/conversations/1/fork', { entryId: 5, title: 'fork' })
   assert.equal(ok.status, 201)
-  assert.deepEqual(calls.forkConversation![0], [1, { entryId: 5, title: 'fork' }])
+  assert.deepEqual(calls.forkConversation![0], [1, { entryId: 5, title: 'fork', ownedBy: 'human' }])
 
   const okOmitted = await call(kernel, 'POST', '/api/conversations/1/fork', {})
   assert.equal(okOmitted.status, 201)
-  assert.deepEqual(calls.forkConversation![1], [1, {}])
+  assert.deepEqual(calls.forkConversation![1], [1, { ownedBy: 'human' }])
 
   const okTitleOnly = await call(kernel, 'POST', '/api/conversations/1/fork', { title: 'clean anchor fork' })
   assert.equal(okTitleOnly.status, 201)
-  assert.deepEqual(calls.forkConversation![2], [1, { title: 'clean anchor fork' }])
+  assert.deepEqual(calls.forkConversation![2], [1, { title: 'clean anchor fork', ownedBy: 'human' }])
 
   const okNoBody = await call(kernel, 'POST', '/api/conversations/1/fork')
   assert.equal(okNoBody.status, 201)
-  assert.deepEqual(calls.forkConversation![3], [1, {}])
+  assert.deepEqual(calls.forkConversation![3], [1, { ownedBy: 'human' }])
 
   for (const bad of [
     { entryId: 1.5 },

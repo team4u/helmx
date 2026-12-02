@@ -9,7 +9,11 @@
  * - reconcileAfter: [WORKFLOW_PLUGIN_ID] soft ordering for post-restart native lease cleanup.
  * Read-only change inspection UI is provided by `builtin:changes`; worktree mutations stay agent/CLI only.
  */
-import type { PluginDefinition } from '@helmx/protocol'
+import {
+  FORK_CWD_RESOLVER_CAPABILITY_ID,
+  type ForkCwdResolverCapability,
+  type PluginDefinition,
+} from '@helmx/protocol'
 import { loadManagedSkillAsset } from './asset-paths.js'
 import { WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID } from './contracts.js'
 import { asDeletedConversationId } from './shared-helpers.js'
@@ -128,6 +132,14 @@ export function createWorktreePlugin(): PluginDefinition {
               id: r.id,
               label: `worktree "${ctx.host.redact(r.path)}" held by ${r.hold!.pluginId} (${ctx.host.redact(r.hold!.label)})`,
             }))
+        },
+      })
+
+      ctx.provide<ForkCwdResolverCapability>(FORK_CWD_RESOLVER_CAPABILITY_ID, {
+        resolveForkCwd({ nodeId, cwd }) {
+          const record = isolation.allocator.findByLocation(nodeId, cwd)
+          const repoRoot = record?.repoRoot?.trim()
+          return repoRoot !== undefined && repoRoot !== '' ? repoRoot : undefined
         },
       })
 

@@ -30,7 +30,7 @@ export interface ConversationRecoveryHost {
 
 export async function recoverConversations(
   host: ConversationRecoveryHost,
-  onMissingMirror: (id: number, parentConversationId: number | undefined) => Promise<void>,
+  onMissingMirror: (id: number) => Promise<void>,
 ): Promise<{ deferredTierAlignment: boolean }> {
   const batchProfiles = new Map<string, Promise<Profile | undefined>>()
   let deferredTierAlignment = false
@@ -44,7 +44,7 @@ export async function recoverConversations(
       }
       if (host.store.isDeleted(id)) continue
       if (!host.store.getConv(id)) {
-        await onMissingMirror(id, record.parent?.conversationId)
+        await onMissingMirror(id)
       }
       try {
         const aligned = await host.alignConversationModel(id, false, batchProfiles, {

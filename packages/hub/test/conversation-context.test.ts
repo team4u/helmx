@@ -18,7 +18,7 @@ import { createBirpc } from 'birpc'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import WebSocket from 'ws'
-import type { HubConnectionLocal, NodeConnection } from '@helmx/kernel'
+import { FileNotFoundError, type HubConnectionLocal, type NodeConnection } from '@helmx/kernel'
 import {
   messageTextsOf,
   openHubHttpEnv,
@@ -649,20 +649,36 @@ test('spawnAgent 附件：前置授权拒绝不建子会话；合法派生注入
   assert.ok((childPrompt as string).includes('[Attached Files]') && (childPrompt as string).includes(`id=${artId}`))
 })
 
-test('peer fork：子会话分叉继承同父平级、删除源会话不级联删除分叉、多跳分叉单向继承附件授权', { timeout: 60_000 }, async () => {
-  // 1. Forking a child conversation inherits its parentConversationId (sibling of child, not grandchild)
+test('peer fork：子会话分叉独立顶层且清空标签/用户路由归属 human、删除源会话保留分叉附件并在末代删除后自动回收', { timeout: 60_000 }, async () => {
+  // 1. Forking a child conversation with runtime tags & ownedBy='helmx' yields an independent top-level conversation with tags=[];
+  //    HTTP user fork forces ownedBy='human' while direct kernel fork without parentConversationId also stays top-level.
   const rootConv = await env.kernel.conversations.createConversation({ title: 'fork root parent' })
   const childConv = await env.kernel.conversations.createConversation({
     title: 'child conv',
     parentConversationId: rootConv.id,
+    ownedBy: 'helmx',
+    tags: ['helmx:archived', 'trigger', 'trigger:isolated', 'swarm-coordinator'],
   })
   env.faux.setResponses([fauxAssistantMessage('child answer')])
   await env.kernel.conversations.submitInput(childConv.id, 'child question')
   await env.kernel.conversations.waitForIdle(childConv.id)
-  const childSiblingFork = await env.kernel.conversations.forkConversation(childConv.id, { title: 'child sibling fork' })
-  assert.equal(childSiblingFork.parentConversationId, rootConv.id)
 
-  // 2. Peer fork on top-level source: deleting source does NOT cascade-delete peer fork, and peer fork keeps working
+  const httpUserFork = await env.call<{
+    id: number
+    parentConversationId?: number
+    ownedBy?: string
+    tags: string[]
+  }>('POST', `/api/conversations/${childConv.id}/fork`, { title: 'human branch from child' })
+  assert.equal(httpUserFork.status, 201)
+  assert.equal(httpUserFork.body.parentConversationId, undefined)
+  assert.equal(httpUserFork.body.ownedBy, 'human')
+  assert.deepEqual(httpUserFork.body.tags, [])
+
+  const directForkFromChild = await env.kernel.conversations.forkConversation(childConv.id, { title: 'direct fork from child' })
+  assert.equal(directForkFromChild.parentConversationId, undefined)
+  assert.deepEqual(directForkFromChild.tags, [])
+
+  // 2. Peer fork on top-level source: multi-branch artifact retention & delayed reclamation
   const source = await env.kernel.conversations.createConversation({ title: 'peer source' })
   const sourceArt = await uploadArtifact(source.id, 'source.txt', new TextEncoder().encode('source-payload'))
   env.faux.setResponses([
@@ -676,6 +692,9 @@ test('peer fork：子会话分叉继承同父平级、删除源会话不级联�
   const fork1 = await env.kernel.conversations.forkConversation(source.id, { title: 'peer fork 1' })
   assert.equal(fork1.parentConversationId, undefined)
   const fork1Art = await uploadArtifact(fork1.id, 'fork1.txt', new TextEncoder().encode('fork1-payload'))
+
+  const fork1b = await env.kernel.conversations.forkConversation(source.id, { title: 'peer fork 1b' })
+  assert.equal(fork1b.parentConversationId, undefined)
 
   // Multi-hop fork-of-fork
   await env.kernel.conversations.submitInput(fork1.id, 'continue fork 1')
@@ -697,13 +716,6 @@ test('peer fork：子会话分叉继承同父平级、删除源会话不级联�
   assert.equal(env.kernel.conversations.isArtifactReadable(source.id, fork2.id), false)
   assert.equal(env.kernel.conversations.isArtifactReadable(fork1.id, fork2.id), false)
 
-  const readFromFork1 = await env.kernel.conversations.readAuthorizedArtifact(fork1.id, sourceArt)
-  assert.equal(Buffer.from(readFromFork1.bytes).toString('utf8'), 'source-payload')
-  const readFromFork2 = await env.kernel.conversations.readAuthorizedArtifact(fork2.id, sourceArt)
-  assert.equal(Buffer.from(readFromFork2.bytes).toString('utf8'), 'source-payload')
-  const attachedOnFork2 = await env.kernel.conversations.resolveAuthorizedAttachments(fork2.id, [sourceArt, fork1Art])
-  assert.equal(attachedOnFork2.length, 2)
-
   await assert.rejects(
     env.kernel.conversations.readAuthorizedArtifact(source.id, fork1Art),
     (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
@@ -717,11 +729,44 @@ test('peer fork：子会话分叉继承同父平级、删除源会话不级联�
     (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
   )
 
-  // 4. Deleting source does not delete fork1 or fork2, and fork2 continues working cleanly
+  // 4. Delete source: fork1, fork1b, and fork2 survive and continue reading/mounting sourceArt (and HTTP GET content returns 200)
   await env.kernel.conversations.deleteConversation(source.id)
   assert.equal(env.kernel.conversations.getConversation(fork1.id).id, fork1.id)
+  assert.equal(env.kernel.conversations.getConversation(fork1b.id).id, fork1b.id)
   assert.equal(env.kernel.conversations.getConversation(fork2.id).id, fork2.id)
+
+  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork1.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
+  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
+  assert.equal((await env.kernel.conversations.resolveAuthorizedAttachments(fork2.id, [sourceArt, fork1Art])).length, 2)
+  const contentResAfterSourceDelete = await env.call('GET', `/api/artifacts/${sourceArt}/content`)
+  assert.equal(contentResAfterSourceDelete.status, 200)
+  assert.equal(contentResAfterSourceDelete.raw, 'source-payload')
+
   await env.kernel.conversations.submitInput(fork2.id, 'after source deleted')
   await env.kernel.conversations.waitForIdle(fork2.id)
   assert.equal(await env.kernel.conversations.getLastAssistantText(fork2.id), 'fork-2 post-delete turn')
+
+  // 5. Delete fork1: fork2 still reads sourceArt & fork1Art; fork1b still reads sourceArt
+  await env.kernel.conversations.deleteConversation(fork1.id)
+  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
+  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, fork1Art)).bytes).toString('utf8'), 'fork1-payload')
+  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork1b.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
+
+  // 6. Delete fork1b: fork2 still keeps both sourceArt and fork1Art alive
+  await env.kernel.conversations.deleteConversation(fork1b.id)
+  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
+  assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, fork1Art)).bytes).toString('utf8'), 'fork1-payload')
+
+  // 7. Delete fork2 (last live descendant): sourceArt, fork1Art, and fork2Art are all reclaimed
+  await env.kernel.conversations.deleteConversation(fork2.id)
+  assert.equal((await env.call('GET', `/api/artifacts/${sourceArt}/content`)).status, 404)
+  for (const reclaimedId of [sourceArt, fork1Art, fork2Art]) {
+    await assert.rejects(
+      env.kernel.artifacts.get(reclaimedId),
+      (err: unknown) => err instanceof FileNotFoundError,
+    )
+  }
+  assert.deepEqual(await env.kernel.artifacts.listFiles(source.id), [])
+  assert.deepEqual(await env.kernel.artifacts.listFiles(fork1.id), [])
+  assert.deepEqual(await env.kernel.artifacts.listFiles(fork2.id), [])
 })

@@ -52,6 +52,7 @@ export interface ConversationLifecycleHost {
   readonly ownershipOf: (id: number) => ConversationOwnership
   readonly summaryWithOwnership: (id: number) => ConversationSummary
   readonly withOwnership: (summary: ConversationSummary) => ConversationSummary
+  readonly forkSourceOf?: (conversationId: number) => number | undefined
   readonly assertMutationGuard: (id: number, guard: GuardedMutationExpectation) => void
   readonly withMutationGate: <T>(id: number, op: () => Promise<T>) => Promise<T>
 }
@@ -670,6 +671,56 @@ export class ConversationLifecycleService {
     }
   }
 
+  private collectRetainedArtifactConversationIds(excludingId?: number): Set<number> {
+    const retained = new Set<number>()
+    const queue: Array<{ id: number; depth: number }> = []
+    for (const meta of this.host.store.listConvs()) {
+      if (meta.id === excludingId || retained.has(meta.id)) continue
+      retained.add(meta.id)
+      queue.push({ id: meta.id, depth: 0 })
+    }
+    for (let i = 0; i < queue.length; i += 1) {
+      const { id, depth } = queue[i]!
+      if (depth >= 32) continue
+      const parentId = this.host.store.getConv(id)?.parentConversationId
+      const forkSourceId = this.host.forkSourceOf?.(id)
+      for (const next of [parentId, forkSourceId]) {
+        if (next === undefined || retained.has(next)) continue
+        retained.add(next)
+        queue.push({ id: next, depth: depth + 1 })
+      }
+    }
+    return retained
+  }
+
+  private collectReclaimableTombstonedAncestors(
+    startId: number,
+    retained: ReadonlySet<number>,
+    initialDirectParentId?: number,
+  ): number[] {
+    const visited = new Set<number>([startId])
+    const queue: Array<{ id: number; depth: number }> = []
+    const reclaimable: number[] = []
+    for (const seed of [initialDirectParentId, this.host.forkSourceOf?.(startId)]) {
+      if (seed === undefined || visited.has(seed)) continue
+      visited.add(seed)
+      queue.push({ id: seed, depth: 1 })
+    }
+    for (let i = 0; i < queue.length; i += 1) {
+      const { id, depth } = queue[i]!
+      if (this.host.store.isDeleted(id) && !retained.has(id)) {
+        reclaimable.push(id)
+      }
+      if (depth >= 32) continue
+      const forkSourceId = this.host.forkSourceOf?.(id)
+      if (forkSourceId !== undefined && !visited.has(forkSourceId)) {
+        visited.add(forkSourceId)
+        queue.push({ id: forkSourceId, depth: depth + 1 })
+      }
+    }
+    return reclaimable
+  }
+
   private async deleteOneConversation(id: number, assertGuarded?: () => void): Promise<void> {
     requireConv(this.host.store, id)
     const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
@@ -678,14 +729,23 @@ export class ConversationLifecycleService {
     assertGuarded?.()
     await this.host.cancelAsksByConversation(id)
     assertGuarded?.()
-    await this.host.artifactsSvc.deleteConversation(id)
-    assertGuarded?.()
+    const directParentId = this.host.store.getConv(id)?.parentConversationId
+    const preserveOwnArtifacts = this.collectRetainedArtifactConversationIds(id).has(id)
+    if (!preserveOwnArtifacts) {
+      await this.host.artifactsSvc.deleteConversation(id)
+      assertGuarded?.()
+    }
     this.host.tracker.deleteConversation(id)
     this.host.onClearRuntimeModelOverride(id)
     this.host.setEffectiveModelRef?.(id, undefined)
-    this.host.store.deleteConv(id)
+    this.host.store.deleteConv(id, preserveOwnArtifacts ? { preserveArtifacts: true } : undefined)
     this.host.evictConversationBase(id)
     this.host.onConversationDeleted?.(id)
     this.host.events.publish('conversation.deleted', { conversationId: id })
+    const retainedAfter = this.collectRetainedArtifactConversationIds()
+    for (const ancestorId of this.collectReclaimableTombstonedAncestors(id, retainedAfter, directParentId)) {
+      if (this.collectRetainedArtifactConversationIds().has(ancestorId)) continue
+      await this.host.artifactsSvc.deleteConversation(ancestorId)
+    }
   }
 }

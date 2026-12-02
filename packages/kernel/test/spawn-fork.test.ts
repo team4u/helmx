@@ -1281,11 +1281,17 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
         parentConversationId: topTarget.id,
       })
       assert.equal(flattened.parentConversationId, topTarget.id)
-      // Forking a child conversation without explicit parentConversationId inherits its parent (peer/sibling under topTarget).
-      const peerOfFlattened = await pluginHost!.forkConversation(flattened.id, {
-        title: 'peer of flattened',
+      // Forking a child conversation without explicit parentConversationId produces an independent top-level conversation;
+      // explicit parentConversationId still attaches to the specified parent.
+      const independentFork = await pluginHost!.forkConversation(flattened.id, {
+        title: 'independent of flattened',
       })
-      assert.equal(peerOfFlattened.parentConversationId, topTarget.id)
+      assert.equal(independentFork.parentConversationId, undefined)
+      const explicitSiblingFork = await pluginHost!.forkConversation(flattened.id, {
+        title: 'explicit sibling of flattened',
+        parentConversationId: topTarget.id,
+      })
+      assert.equal(explicitSiblingFork.parentConversationId, topTarget.id)
       await assertRejectsCode(
         () => pluginHost!.forkConversation(capturedForkIds!.workerId, { parentConversationId: -1 }),
         'validation_error',

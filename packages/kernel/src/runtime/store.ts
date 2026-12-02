@@ -146,20 +146,25 @@ export class HelmxStore {
    * where rows are deleted without a tombstone, causing resurrection on restart). Synchronously cleans up in-memory
    * asks/artifacts/session-docs mirrors; settled Ask history is purged alongside the conversation so mirrors stay consistent.
    */
-  deleteConv(id: number): void {
+  deleteConv(id: number, opts?: { preserveArtifacts?: boolean }): void {
     this.queue.assertWritable()
+    const preserveArtifacts = opts?.preserveArtifacts === true
     this.convRepo.deleteInMemory(id)
     this.tombstoneRepo.markDeletedInMemory(id)
     this.ftsRepo.recordDeleteConvOverlay(id)
     this.askRepo.deleteByConversationInMemory(id)
-    this.artifactRepo.deleteByConversationInMemory(id)
+    if (!preserveArtifacts) {
+      this.artifactRepo.deleteByConversationInMemory(id)
+    }
     this.sessionDocRepo.deleteByConversationInMemory(id)
     this.queue.enqueue(() =>
       this.db.transaction(async (tx) => {
         await this.tombstoneRepo.insertInTx(tx, id, Date.now())
         await this.convRepo.deleteInTx(tx, id)
         await this.askRepo.deleteByConversationInTx(tx, id)
-        await this.artifactRepo.deleteByConversationInTx(tx, id)
+        if (!preserveArtifacts) {
+          await this.artifactRepo.deleteByConversationInTx(tx, id)
+        }
         await this.ftsRepo.deleteByConversationInTx(tx, id)
         await this.sessionDocRepo.deleteByConversationInTx(tx, id)
       }),

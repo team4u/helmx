@@ -414,18 +414,29 @@ export class WorktreeStore {
     return undefined
   }
 
-  /** Match the active managed worktree covering `(nodeId, cwd)` (exact path or subdirectory). */
-  findActiveByLocation(nodeId: string, cwd: string): ManagedWorktreeRecord | undefined {
+  /** Match the managed worktree covering `(nodeId, cwd)` (exact path or subdirectory; active preferred, optionally active-only). */
+  findByLocation(
+    nodeId: string,
+    cwd: string,
+    opts?: { activeOnly?: boolean },
+  ): ManagedWorktreeRecord | undefined {
     if (typeof cwd !== 'string' || cwd.trim() === '') return undefined
     const normalizedNode = nodeId.trim() || 'local'
+    const activeOnly = opts?.activeOnly === true
     const matches = this.records().filter(
-      (r) => r.status === 'active' && r.nodeId === normalizedNode && this.containsPath(r.path, cwd),
+      (r) => (!activeOnly || r.status === 'active') && r.nodeId === normalizedNode && this.containsPath(r.path, cwd),
     )
     if (matches.length === 0) return undefined
     return matches.reduce((best, cur) => {
       if (cur.path.length !== best.path.length) return cur.path.length > best.path.length ? cur : best
+      if ((cur.status === 'active') !== (best.status === 'active')) return cur.status === 'active' ? cur : best
       return cur.createdAt >= best.createdAt ? cur : best
     })
+  }
+
+  /** Match the active managed worktree covering `(nodeId, cwd)` (exact path or subdirectory). */
+  findActiveByLocation(nodeId: string, cwd: string): ManagedWorktreeRecord | undefined {
+    return this.findByLocation(nodeId, cwd, { activeOnly: true })
   }
 
   resolveRecord(input: WorktreeRecordSelector, mode: WorktreeResolveMode): ManagedWorktreeRecord {

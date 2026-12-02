@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
+import { FileNotFoundError } from '../src/services/index.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import type { HelmxEventFrame, HelmxSnapshot } from '@helmx/protocol'
@@ -791,33 +792,75 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
       const fork2 = await kernel1.conversations.forkConversation(fork1.id, { title: 'fork F2' })
       fork2Id = fork2.id
       assert.equal(fork2.parentConversationId, undefined)
+
+      // Delete both convS and fork1 while fork2 remains live: artifacts must stay retained across restart
+      await kernel1.conversations.deleteConversation(convS.id)
+      await kernel1.conversations.deleteConversation(fork1.id)
     } finally {
       await kernel1.close()
     }
 
     const kernel2 = await openRuntime(dir)
     try {
-      assert.equal(kernel2.conversations.getConversation(fork1Id).parentConversationId, undefined)
       assert.equal(kernel2.conversations.getConversation(fork2Id).parentConversationId, undefined)
 
-      const readF1 = await kernel2.conversations.readAuthorizedArtifact(fork1Id, artSId)
-      assert.equal(Buffer.from(readF1.bytes).toString('utf8'), 'from-source-S')
-      const readF2 = await kernel2.conversations.readAuthorizedArtifact(fork2Id, artSId)
-      assert.equal(Buffer.from(readF2.bytes).toString('utf8'), 'from-source-S')
+      const readArtS = await kernel2.conversations.readAuthorizedArtifact(fork2Id, artSId)
+      assert.equal(Buffer.from(readArtS.bytes).toString('utf8'), 'from-source-S')
+      const readArtF1 = await kernel2.conversations.readAuthorizedArtifact(fork2Id, artF1Id)
+      assert.equal(Buffer.from(readArtF1.bytes).toString('utf8'), 'from-fork-F1')
 
-      const attachF1 = await kernel2.conversations.resolveAuthorizedAttachments(fork1Id, [artSId])
-      assert.equal(attachF1.length, 1)
-      const attachF2 = await kernel2.conversations.resolveAuthorizedAttachments(fork2Id, [artSId])
-      assert.equal(attachF2.length, 1)
+      const attachedBoth = await kernel2.conversations.resolveAuthorizedAttachments(fork2Id, [artSId, artF1Id])
+      assert.equal(attachedBoth.length, 2)
 
+      // Deleting the last live descendant fork2 reclaims tombstoned ancestors' artifacts (artSId & artF1Id)
+      await kernel2.conversations.deleteConversation(fork2Id)
       await assert.rejects(
-        () => kernel2.conversations.readAuthorizedArtifact(convSId, artF1Id),
-        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'artifact_forbidden',
+        () => kernel2.artifacts.get(artSId),
+        (err: unknown) => err instanceof FileNotFoundError,
       )
       await assert.rejects(
-        () => kernel2.conversations.resolveAuthorizedAttachments(convSId, [artF1Id]),
-        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'artifact_forbidden',
+        () => kernel2.artifacts.get(artF1Id),
+        (err: unknown) => err instanceof FileNotFoundError,
       )
+      assert.deepEqual(await kernel2.artifacts.listFiles(convSId), [])
+      assert.deepEqual(await kernel2.artifacts.listFiles(fork1Id), [])
+    } finally {
+      await kernel2.close()
+      await cleanupDir(dir)
+    }
+  })
+
+  it('cold recovery of missing helmx_conversations rows does not degrade peer fork back into a child conversation', { timeout: 60_000 }, async () => {
+    const dir = await makeTempDir('helmx-runtime-fork-cold-recovery-')
+    let sourceId = 0
+    let peerForkId = 0
+
+    const kernel1 = await openRuntime(dir)
+    try {
+      const source = await kernel1.conversations.createConversation({ title: 'cold source' })
+      sourceId = source.id
+      kernel1.__faux.setResponses([fauxAssistantMessage('seed reply')])
+      await kernel1.conversations.submitInput(sourceId, 'seed question')
+      await kernel1.conversations.waitForIdle(sourceId)
+
+      const peerFork = await kernel1.conversations.forkConversation(sourceId, { title: 'cold peer fork' })
+      peerForkId = peerFork.id
+      assert.equal(peerFork.parentConversationId, undefined)
+    } finally {
+      await kernel1.close()
+    }
+
+    const rawDb = new DatabaseSync(join(dir, 'state.sqlite'))
+    try {
+      rawDb.exec('DELETE FROM helmx_conversations')
+    } finally {
+      rawDb.close()
+    }
+
+    const kernel2 = await openRuntime(dir)
+    try {
+      const recoveredFork = kernel2.conversations.getConversation(peerForkId)
+      assert.equal(recoveredFork.parentConversationId, undefined)
     } finally {
       await kernel2.close()
       await cleanupDir(dir)

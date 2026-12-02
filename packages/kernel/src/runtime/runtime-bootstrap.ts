@@ -367,7 +367,7 @@ export async function ensureInitialConversation(deps: {
 export async function recoverExistingConversations(deps: {
   conversations: {
     recover(
-      syncConv: (id: number, parentConversationId?: number) => Promise<void>,
+      syncConv: (id: number) => Promise<void>,
     ): Promise<{ deferredTierAlignment: boolean } | void>
   }
   harness: Harness
@@ -375,7 +375,7 @@ export async function recoverExistingConversations(deps: {
   defaultCwd: string
 }): Promise<{ recoveredCount: number; deferredTierAlignment: boolean }> {
   let recoveredCount = 0
-  const result = await deps.conversations.recover(async (id, parentConversationId) => {
+  const result = await deps.conversations.recover(async (id) => {
     recoveredCount += 1
     const now = Date.now()
     const conversation = await getSdkConversation(deps.harness, id, BACKGROUND_CONTEXT)
@@ -385,7 +385,7 @@ export async function recoverExistingConversations(deps: {
       title: `conversation ${id}`,
       profileId: DEFAULT_PROFILE_ID,
       tags: [],
-      parentConversationId,
+      parentConversationId: undefined,
       cwd: agent?.cwd ?? deps.defaultCwd,
       model:
         agent?.model !== undefined
