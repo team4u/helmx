@@ -131,7 +131,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     conversations, conversationDetails, conversationLives, pendingAsks,
     plugins, uiContributions, pluginDocs, nodes, nodesLoaded,
     conversationArtifacts, loadErrors,
-    profiles, profilesLoaded, assetsLoaded, models, modelDefaults, providers, credentials, skills, actions, pluginConfigCatalog,
+    profiles, profilesLoaded, assetsLoaded, models, modelDefaults, providers, credentials, skills, actions, pluginConfigCatalog, templates,
     primaryTarget, rightStack, rightTarget, rightMaximized, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
     workbenchOpen, workbenchTab, activeModal, highlightedEntry, searchFocusAnchor,
     notices,
@@ -180,6 +180,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     skills: skills ?? [],
     actions: actions ?? [],
     pluginConfigCatalog: pluginConfigCatalog ?? [],
+    templates: templates ?? [],
   })
   hydrate.patchNav({
     focusedPanel: focusedPanel ?? 'primary',

@@ -42,6 +42,7 @@ import {
   ProviderService,
   SecretStash,
   SkillService,
+  TemplateService,
 } from '../services/index.js'
 import { createEnvFabric, tokenAuthenticator, type EnvFabric } from '../env/index.js'
 import { AskService } from './asks.js'
@@ -95,6 +96,7 @@ export interface RuntimeServicesInit extends BootstrappedKernelContext {
 
 export interface AssembledRuntimeServices {
   profilesSvc: ProfileService
+  templatesSvc: TemplateService
   skillsSvc: SkillService
   scopedSkillsSvc: ScopedSkillService
   configSvc: ConfigService
@@ -201,6 +203,11 @@ export function assembleRuntimeServices(
   // ProfileService publishes `profile.changed` through the global EventHub after successful save/delete
   // (HTTP/CLI writes and plugin bootstraps), so connected Web clients refresh the profile catalog.
   const profilesSvc = new ProfileService(
+    init.dataDir,
+    { publish: (type, payload) => events.publish(type, payload) },
+    { assertWritable: options.assertWritable },
+  )
+  const templatesSvc = new TemplateService(
     init.dataDir,
     { publish: (type, payload) => events.publish(type, payload) },
     { assertWritable: options.assertWritable },
@@ -607,6 +614,7 @@ export function assembleRuntimeServices(
 
   return {
     profilesSvc,
+    templatesSvc,
     skillsSvc,
     scopedSkillsSvc,
     configSvc,

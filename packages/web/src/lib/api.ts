@@ -39,6 +39,7 @@ import type {
   PluginSummary,
   PluginUpdateResult,
   Profile,
+  PromptTemplate,
   ProviderConfig,
   PublicPluginDoc,
   PublicPluginSessionDoc,
@@ -636,6 +637,13 @@ export const assetsApi = {
     apiRequest<Profile>('PUT', `/api/profiles/${encodeURIComponent(id)}`, profile),
   deleteProfile: (id: string) =>
     apiRequest<{ ok: boolean }>('DELETE', `/api/profiles/${encodeURIComponent(id)}`),
+
+  listTemplates: (opts?: { signal?: AbortSignal }) =>
+    apiRequest<PromptTemplate[]>('GET', '/api/templates', undefined, opts?.signal),
+  saveTemplate: (id: string, template: Omit<PromptTemplate, 'id'> & { id?: string }) =>
+    apiRequest<PromptTemplate>('PUT', `/api/templates/${encodeURIComponent(id)}`, template),
+  deleteTemplate: (id: string) =>
+    apiRequest<{ ok: boolean }>('DELETE', `/api/templates/${encodeURIComponent(id)}`),
 
   listProviders: (opts?: { signal?: AbortSignal }) => apiRequest<ProviderConfig[]>('GET', '/api/providers', undefined, opts?.signal),
   saveProviders: (providers: ProviderConfig[]) =>

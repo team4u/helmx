@@ -123,15 +123,21 @@ export function buildProfileCategoryCounts(profiles: Profile[]): ProfileCategory
   }
 }
 
-/** Validate a new profile ID (letters, digits and hyphens, 1-64 chars; 'new' is a reserved route segment). */
+/** Validate a new profile ID (letters, digits and hyphens, 1-64 chars; 'new' and 'templates' are reserved route segments). */
 export function profileIdValid(id: string): boolean {
-  return id !== 'new' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id)
+  return id !== 'new' && id !== 'templates' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id)
 }
 
 /** A starter entry being edited in the form (not saved yet; transient blanks allowed). */
 export interface StarterDraft {
   label: string
   prompt: string
+  /** Whether shown in the empty standby/timeline chip strip (undefined / true = pinned). */
+  pinToEmpty?: boolean
+  /** Optional one-turn model preset. */
+  model?: string
+  /** Optional one-turn thinking-level preset. */
+  thinkingLevel?: string
 }
 
 /** Count Unicode code points (surrogate pairs count as 1; same as the service/HTTP boundary). */
@@ -169,7 +175,13 @@ export function validateStarterDrafts(
 
 /** Profile.starters -> form drafts (undefined becomes an empty list: saving empty clears). */
 export function startersToDrafts(starters: ProfileStarterPrompt[] | undefined): StarterDraft[] {
-  return (starters ?? []).map((s) => ({ label: s.label, prompt: s.prompt }))
+  return (starters ?? []).map((s) => ({
+    label: s.label,
+    prompt: s.prompt,
+    ...(s.pinToEmpty !== undefined ? { pinToEmpty: s.pinToEmpty } : {}),
+    ...(s.model !== undefined ? { model: s.model } : {}),
+    ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
+  }))
 }
 
 /** Whether the starter cap is reached (no further additions). */
@@ -429,7 +441,17 @@ export function buildProfileSavePayload(input: ProfileSaveInput): Profile {
 
   if (input.starters !== undefined) {
     if (input.starters.length > 0) {
-      payload.starters = input.starters.map((s) => ({ label: s.label.trim(), prompt: s.prompt }))
+      payload.starters = input.starters.map((s) => {
+        const model = s.model?.trim()
+        const thinkingLevel = s.thinkingLevel?.trim()
+        return {
+          label: s.label.trim(),
+          prompt: s.prompt,
+          ...(s.pinToEmpty === false ? { pinToEmpty: false } : {}),
+          ...(model ? { model } : {}),
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+        }
+      })
     } else if (!input.isNew) {
       // Editing existing profile: empty list explicitly clears starters (restores host default prompts).
       payload.starters = []

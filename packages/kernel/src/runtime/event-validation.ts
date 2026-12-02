@@ -27,6 +27,7 @@ import type {
   HelmxSnapshot,
   NodeInfo,
   Profile,
+  PromptTemplate,
   PublicPluginDoc,
   PublicPluginSessionDoc,
 } from '@helmx/protocol'
@@ -450,6 +451,19 @@ const PROFILE_CHANGED_CHECKER = Compile(
   }),
 )
 
+const TEMPLATES_CHANGED_CHECKER = Compile(
+  Type.Object({
+    template: Type.Object({
+      id: NonEmptyString,
+      label: NonEmptyString,
+      prompt: Type.String(),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.String()),
+    }),
+    removed: Type.Optional(Type.Boolean()),
+  }),
+)
+
 const NOTIFICATION_CHECKER = Compile(
   Type.Object({
     level: Type.Enum(['info', 'warning', 'error'] as const),
@@ -576,6 +590,18 @@ const CORE_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
     return {
       type: 'profile.changed',
       profile: parsed.profile as Profile,
+      ...(parsed.removed !== undefined ? { removed: parsed.removed } : {}),
+    }
+  },
+  'templates.changed': (source) => {
+    const parsed = parseEventShape(
+      TEMPLATES_CHANGED_CHECKER,
+      source,
+      "templates.changed requires { template: PromptTemplate (non-empty id/label); removed?: boolean }",
+    )
+    return {
+      type: 'templates.changed',
+      template: parsed.template as PromptTemplate,
       ...(parsed.removed !== undefined ? { removed: parsed.removed } : {}),
     }
   },

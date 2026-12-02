@@ -10,6 +10,7 @@ import { OMNIBOX_CORE_OPERATIONS } from './omnibox.js'
 import { PLUGIN_CORE_OPERATIONS } from './plugins.js'
 import { PROFILE_CORE_OPERATIONS } from './profiles.js'
 import { SKILL_CORE_OPERATIONS } from './skills.js'
+import { TEMPLATE_CORE_OPERATIONS } from './templates.js'
 import type { CoreOperationSpec } from './types.js'
 
 export type {
@@ -78,6 +79,11 @@ export {
   type SkillCoreOperation,
   type SkillCoreOperationKey,
 } from './skills.js'
+export {
+  TEMPLATE_CORE_OPERATIONS,
+  type TemplateCoreOperation,
+  type TemplateCoreOperationKey,
+} from './templates.js'
 
 export const CORE_OPERATIONS = [
   ...NODE_CORE_OPERATIONS,
@@ -91,6 +97,7 @@ export const CORE_OPERATIONS = [
   ...PLUGIN_CORE_OPERATIONS,
   ...SKILL_CORE_OPERATIONS,
   ...OMNIBOX_CORE_OPERATIONS,
+  ...TEMPLATE_CORE_OPERATIONS,
 ] as const satisfies readonly CoreOperationSpec[]
 
 export type AnyCoreOperation = (typeof CORE_OPERATIONS)[number]

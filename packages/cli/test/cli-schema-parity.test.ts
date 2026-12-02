@@ -221,6 +221,10 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
       managedByPlugin: 'Plugin-managed ownership marker set by plugin registration (also accepted via --input JSON).',
     },
   },
+  templateSave: {
+    command: ['templates', 'save'],
+    aliases: { thinkingLevel: 'thinking' },
+  },
   providersPut: {
     command: ['providers', 'set'],
     aliases: { providers: 'input' },

@@ -15,6 +15,8 @@ import {
   type HelmxLocale,
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
+import { formatTemplateModelBadge, type ResolvedPromptTemplate } from '../conversation/prompt-templates-model.js'
+import { parsePromptTemplate } from '../conversation/template-slots-model.js'
 import { matchesUiScope, type ToastNotice } from './types.js'
 import { summarizeSingleLine } from './format.js'
 
@@ -145,19 +147,88 @@ export function formatPluginCommandLabel(cmd: QualifiedCommand, locale: HelmxLoc
   return cmd.spec.slash !== undefined ? `/${cmd.spec.slash} · ${title}` : title
 }
 
-/** 斜杠菜单条目：apply 回填草稿（内置命令/技能）；run 直接执行（插件 action 命令，不回填）。 */
+/** 斜杠菜单条目：apply 回填草稿（内置命令/技能）；run 直接执行（插件 action 命令或引导模板，不回填死文本）。 */
 export interface SlashMenuItem {
   id: string
   label: string
   hint?: string
+  /** 可选紧凑来源标识（如引导模板的「角色」/「通用」）。 */
+  badge?: string
+  /** 可选图标名（HelmxIcon 渲染）。 */
+  icon?: string
+  /** 可选附加检索词（例如全局模板 id，用于 `/` 模糊检索）。 */
+  searchText?: string
+  /** 使用正文无衬线字体渲染标题（如人类可读的引导模板标题），省略时沿用等宽字体。 */
+  plainLabel?: boolean
   apply?: string
   run?: () => void
 }
 
+export interface BuildSlashMenuOptions {
+  templates?: ReadonlyArray<ResolvedPromptTemplate>
+  onSelectTemplate?: (template: ResolvedPromptTemplate) => void
+}
+
+function isSubsequenceMatch(haystack: string, needle: string): boolean {
+  if (needle === '') return true
+  let pos = 0
+  for (let i = 0; i < needle.length; i += 1) {
+    const found = haystack.indexOf(needle[i]!, pos)
+    if (found === -1) return false
+    pos = found + 1
+  }
+  return true
+}
+
+function scoreSlashMenuItem(item: SlashMenuItem, query: string): number {
+  const labelLower = item.label.toLowerCase()
+  const idLower = item.id.toLowerCase()
+  const labelClean = labelLower.startsWith('/') ? labelLower.slice(1) : labelLower
+  const idClean = idLower.startsWith('/') ? idLower.slice(1) : idLower
+  const searchLower = item.searchText?.toLowerCase() ?? ''
+
+  if (labelClean.startsWith(query) || idClean.startsWith(query) || labelLower.startsWith(query)) {
+    return 3
+  }
+  if (
+    labelLower.includes(query) ||
+    idLower.includes(query) ||
+    (searchLower !== '' && searchLower.includes(query))
+  ) {
+    return 2
+  }
+  if (
+    isSubsequenceMatch(labelClean, query) ||
+    (searchLower !== '' && isSubsequenceMatch(searchLower, query))
+  ) {
+    return 1
+  }
+  return 0
+}
+
 /**
- * 合并斜杠菜单条目：宿主内置管理命令 → 满足作用域的插件命令 → 可见技能。
- * 插件命令选中即执行（run），不把触发词回填草稿；hint 消费按 locale
- * 解析后的 description/title 显示文案。
+ * 过滤并按匹配紧密度排序斜杠菜单条目：
+ * 前缀匹配 > 子串匹配 > 按序字符模糊匹配（支持中英文模板标题与全球模板 id）。
+ */
+export function filterSlashMenuItems<T extends SlashMenuItem>(
+  items: ReadonlyArray<T>,
+  query: string,
+): T[] {
+  const normalized = query.trim().toLowerCase()
+  if (normalized === '') return [...items]
+  const scored: Array<{ item: T; score: number }> = []
+  for (const item of items) {
+    const score = scoreSlashMenuItem(item, normalized)
+    if (score > 0) scored.push({ item, score })
+  }
+  scored.sort((a, b) => b.score - a.score)
+  return scored.map((entry) => entry.item)
+}
+
+/**
+ * 合并斜杠菜单条目：宿主内置管理命令 → 满足作用域的插件命令 → 引导模板（角色优先，全局其次） → 可见技能。
+ * 插件命令与引导模板选中即走 run（不把触发词回填死文本）；hint 消费按 locale
+ * 解析后的 description/title 或模板单行预览文案。
  */
 export function buildSlashMenuItems(
   visibleSkills: ReadonlyArray<{ id: string; name: string; description?: string }>,
@@ -165,6 +236,7 @@ export function buildSlashMenuItems(
   runPluginCommand: (cmd: QualifiedCommand) => void,
   locale: HelmxLocale,
   t: WebMessageTranslator = createWebTranslator(locale),
+  options?: BuildSlashMenuOptions,
 ): SlashMenuItem[] {
   const builtin: SlashMenuItem[] = [
     { id: '/new', label: '/new', hint: t('composer.command.newHint'), apply: '/new' },
@@ -192,7 +264,35 @@ export function buildSlashMenuItems(
       run: () => runPluginCommand(cmd),
     }
   })
-  return [...builtin, ...plugins, ...skills]
+  const templates: SlashMenuItem[] =
+    options?.templates !== undefined && options.onSelectTemplate !== undefined
+      ? options.templates.map((tpl) => {
+          const parsed = parsePromptTemplate(tpl.prompt)
+          const modelBadge = formatTemplateModelBadge(tpl)
+          const promptHint = summarizeSingleLine(tpl.prompt)
+          const hint =
+            modelBadge !== undefined && promptHint !== ''
+              ? `${modelBadge} · ${promptHint}`
+              : modelBadge ?? (promptHint || undefined)
+          const searchParts = [tpl.label, tpl.templateId].filter(
+            (part): part is string => part !== undefined && part !== '',
+          )
+          return {
+            id: `template:${tpl.key}`,
+            label: tpl.label,
+            plainLabel: true,
+            icon: parsed.hasSlots ? 'sliders' : 'corner-down-right',
+            badge:
+              tpl.source === 'profile'
+                ? t('composer.command.templateProfileBadge')
+                : t('composer.command.templateGlobalBadge'),
+            ...(hint !== undefined ? { hint } : {}),
+            ...(searchParts.length > 0 ? { searchText: searchParts.join(' ') } : {}),
+            run: () => options.onSelectTemplate!(tpl),
+          }
+        })
+      : []
+  return [...builtin, ...plugins, ...templates, ...skills]
 }
 
 /** 在光标处插入文本片段；caret 越界时收敛到 [0, text.length]。 */
@@ -202,7 +302,7 @@ export function insertAtCaret(text: string, caret: number, fragment: string, sel
   return { next: text.slice(0, pos) + fragment + text.slice(end), nextCaret: pos + fragment.length }
 }
 
-const SLASH_REPLACE_RE = /(?:^|\s)(\/[a-zA-Z0-9:_-]*)$/
+const SLASH_REPLACE_RE = /(?:^|\s)(\/[^\s/]*)$/
 
 /** 用 apply 替换光标前最近的 '/' 触发 token（含 '/'），保留前后文本。 */
 export function replaceSlashToken(
@@ -265,8 +365,16 @@ export async function executePluginSlashAction(cmd: QualifiedCommand, deps: Plug
  */
 export function removeTokenBeforeCaret(text: string, caret: number): { next: string; nextCaret: number } {
   const pos = Math.max(0, Math.min(text.length, Math.trunc(caret) || 0))
-  const m = /(?:^|\s)([/@][a-zA-Z0-9:_.\-]*)$/.exec(text.slice(0, pos))
-  if (m === null) return { next: text, nextCaret: pos }
-  const start = pos - (m[1]?.length ?? 0)
-  return { next: text.slice(0, start) + text.slice(pos), nextCaret: start }
+  const before = text.slice(0, pos)
+  const slashMatch = /(?:^|\s)(\/[^\s/]*)$/.exec(before)
+  if (slashMatch !== null) {
+    const start = pos - (slashMatch[1]?.length ?? 0)
+    return { next: text.slice(0, start) + text.slice(pos), nextCaret: start }
+  }
+  const atMatch = /(?:^|\s)(@[^\s]*)$/.exec(before)
+  if (atMatch !== null) {
+    const start = pos - (atMatch[1]?.length ?? 0)
+    return { next: text.slice(0, start) + text.slice(pos), nextCaret: start }
+  }
+  return { next: text, nextCaret: pos }
 }

@@ -13,6 +13,7 @@ import type {
 import type { QualifiedCommand } from '../../lib/commands-model.js'
 import type { NextTurnModelOverride, PendingAttachment, SessionEnvBlocker } from '../composer-model.js'
 import type { ConversationDirtySink } from '../conversation-window-model.js'
+import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
 import type { TemplateSessionState } from '../template-slots-model.js'
 import type { RecoverableComposerDraft } from './recoverable-draft.js'
@@ -29,6 +30,10 @@ export interface ComposerPrefill {
   onlyIfEmpty?: boolean
   /** When true (explicit starter click), activate interactive template slots if present. */
   activateTemplate?: boolean
+  /** Optional one-turn model preset carried by a prompt template. */
+  model?: string
+  /** Optional one-turn thinking-level preset carried by a prompt template. */
+  thinkingLevel?: string
 }
 
 export interface ComposerSendInput {
@@ -63,6 +68,8 @@ export interface ComposerSendInput {
   commandRegistry?: ComposerCommandRegistry
   /** Optional staged one-turn model/thinking override for the next idle submission. */
   nextTurnOverride?: NextTurnModelOverride | null
+  /** Called when a picked prompt template carries an optional one-turn model preset. */
+  onApplyNextTurnOverride?: (preset: PromptTemplateModelPreset) => void
   /** Called only after `submitInput` resolves with the applied one-turn override. */
   onConsumeNextTurnOverride?: (consumed: NextTurnModelOverride) => void
 }
@@ -93,7 +100,9 @@ export interface ComposerSendApi {
   /** Insert a fragment at the caret (focusWithCaret restores the caret). */
   insertTextState: (fragment: string) => void
   /** Apply a starter prompt (activates interactive slot mode when valid slots exist; warns if draft is non-empty). */
-  applyStarter: (prompt: string) => void
+  applyStarter: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  /** Apply a prompt template selected from the `/` slash menu (strips only the triggering `/` token; warns if other draft text exists). */
+  applySlashTemplate: (prompt: string, preset?: PromptTemplateModelPreset) => void
   /** Update one slot variable in the active template session and re-derive plain `text`. */
   updateTemplateSlot: (name: string, value: string) => void
   /** Exit template slot mode while preserving the derived plain `text` in the textarea. */

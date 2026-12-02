@@ -18,6 +18,7 @@ import {
   useHelmxExternalStore,
   useProfilesSlice,
   useStoreActions,
+  useTemplates,
 } from '../lib/store-context.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
@@ -56,6 +57,12 @@ import {
   isPlainArrowUpEvent,
   latestHumanQueuedInput,
 } from './keybindings-model.js'
+import {
+  mergePromptTemplates,
+  presetOfTemplate,
+  type PromptTemplateModelPreset,
+  type ResolvedPromptTemplate,
+} from './prompt-templates-model.js'
 import { lastEditableHumanInput } from './timeline-model.js'
 import {
   TemplateSlotComposer,
@@ -121,6 +128,7 @@ export const Composer = memo(function Composer({
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
+  const globalTemplates = useTemplates()
   const { locale, t } = useWebLocale()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -174,6 +182,25 @@ export const Composer = memo(function Composer({
     },
     [conversation.id],
   )
+  const nextTurnAllowedRef = useRef(false)
+  const applyTemplateNextTurnOverride = useCallback(
+    (preset: PromptTemplateModelPreset) => {
+      const normalized = normalizeNextTurnOverride(preset)
+      if (normalized === undefined) return
+      if (!nextTurnAllowedRef.current) {
+        externalStore?.actions.pushNotice({
+          type: 'notification',
+          level: 'info',
+          title: t('composer.template.presetSkippedTitle'),
+          body: t('composer.template.presetSkippedBody'),
+          target: { kind: 'conversation', conversationId: conversation.id },
+        })
+        return
+      }
+      setNextTurnState({ conversationId: conversation.id, override: normalized })
+    },
+    [conversation.id, externalStore, t],
+  )
   const composerDirtyKey = useId()
   const dirtySink = useConversationDirtySink()
   const [commandRegistry] = useState(() => createComposerCommandRegistry())
@@ -193,6 +220,7 @@ export const Composer = memo(function Composer({
     setDraftState,
     insertTextState,
     applyStarter,
+    applySlashTemplate,
     updateTemplateSlot,
     exitTemplateToPlainText,
     clearTemplateSession,
@@ -223,6 +251,7 @@ export const Composer = memo(function Composer({
       commandRegistry,
       nextTurnOverride:
         composerEditable && !working && conversation.pendingAskCount === 0 ? rawNextTurnOverride : null,
+      onApplyNextTurnOverride: applyTemplateNextTurnOverride,
       onConsumeNextTurnOverride: consumeNextTurnOverride,
     },
     t,
@@ -230,6 +259,7 @@ export const Composer = memo(function Composer({
 
   const nextTurnAllowed =
     composerEditable && !working && conversation.pendingAskCount === 0 && editingEntryId === null
+  nextTurnAllowedRef.current = nextTurnAllowed
   useEffect(() => {
     onEditingEntryIdChange?.(editingEntryId)
   }, [editingEntryId, onEditingEntryIdChange])
@@ -283,6 +313,16 @@ export const Composer = memo(function Composer({
     conversationProfile?.starters !== undefined && conversationProfile.starters.length > 0
       ? conversationProfile.starters
       : undefined
+  const mergedTemplates = useMemo(
+    () => (composerEditable ? mergePromptTemplates(profileStarters, globalTemplates) : []),
+    [composerEditable, profileStarters, globalTemplates],
+  )
+  const handleSelectSlashTemplate = useCallback(
+    (tpl: ResolvedPromptTemplate) => {
+      applySlashTemplate(tpl.prompt, presetOfTemplate(tpl))
+    },
+    [applySlashTemplate],
+  )
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const sendWithTemplateValidation = useCallback(
     async (busyMode?: WhenBusy, strict?: boolean): Promise<void> => {
@@ -312,6 +352,8 @@ export const Composer = memo(function Composer({
     skillScope: conversationScope,
     slashPluginCommands,
     onRunPluginCommand: runPluginCommand,
+    templates: mergedTemplates,
+    onSelectTemplate: handleSelectSlashTemplate,
     locale,
     resetKey: conversation.id,
   })
@@ -466,9 +508,10 @@ export const Composer = memo(function Composer({
             commands: plusMenuCommands,
             commandsDisabled: runningCommand !== null,
             onRunCommand: runPluginCommandDirect,
-            ...(composerEditable && profileStarters !== undefined
+            ...(composerEditable && (profileStarters !== undefined || globalTemplates.length > 0)
               ? {
                   starters: profileStarters,
+                  globalTemplates: globalTemplates.length > 0 ? globalTemplates : undefined,
                   startersDisabled: sendInFlight,
                   onApplyStarter: applyStarter,
                 }
@@ -564,6 +607,7 @@ export const Composer = memo(function Composer({
                   handleRef={templateHandleRef}
                   session={templateSession}
                   disabled={sendInFlight || !composerEditable}
+                  browseNodeId={conversation.nodeId || 'local'}
                   onSlotChange={updateTemplateSlot}
                   onSubmit={(ev) => {
                     void sendWithTemplateValidation(working ? busyEnterMode(ev.metaKey || ev.ctrlKey) : 'followUp')

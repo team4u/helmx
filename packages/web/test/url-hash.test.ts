@@ -1018,3 +1018,47 @@ test('Hash 边界：screen/overview sp.* 与 ssp.* 参数不做二次解码，�
     assert.deepEqual(parseLocationHash(formatLocationHash(onceOverview)), overviewState, `overview double-roundtrip failed for ${val}`)
   }
 })
+
+test('parse/format: 角色中心 templates 页签（#/settings/profiles/templates[/<templateId>]）往返与历史策略', { timeout: 60_000 }, () => {
+  assert.deepEqual(parseLocationHash('#/settings/profiles/templates').primaryTarget, {
+    kind: 'profiles',
+    tab: 'templates',
+  })
+  assert.deepEqual(parseLocationHash('#/settings/profiles/templates/code-review').primaryTarget, {
+    kind: 'profiles',
+    tab: 'templates',
+    templateId: 'code-review',
+  })
+  assert.deepEqual(parseLocationHash('#/settings/profiles/templates/new').primaryTarget, {
+    kind: 'profiles',
+    tab: 'templates',
+    templateId: 'new',
+  })
+  assert.equal(serializeHash({ kind: 'profiles', tab: 'templates' }), '#/settings/profiles/templates')
+  assert.equal(
+    serializeHash({ kind: 'profiles', tab: 'templates', templateId: 'code-review' }),
+    '#/settings/profiles/templates/code-review',
+  )
+  // Extra path segment under templates is invalid and falls back to default
+  assert.deepEqual(parseLocationHash('#/settings/profiles/templates/a/b').primaryTarget, { kind: 'profiles' })
+  // Declarative target resolution
+  assert.deepEqual(resolveTargetString('profiles:templates', []), { kind: 'profiles', tab: 'templates' })
+  assert.deepEqual(resolveTargetString('profiles:templates/code-review', []), {
+    kind: 'profiles',
+    tab: 'templates',
+    templateId: 'code-review',
+  })
+  // Opening template drawer from templates list pushes history
+  const templatesList: WorkspaceLocationState = {
+    primaryTarget: { kind: 'profiles', tab: 'templates' },
+    rightStack: [],
+    activeModal: null,
+  }
+  const templatesDetail: WorkspaceLocationState = {
+    primaryTarget: { kind: 'profiles', tab: 'templates', templateId: 'code-review' },
+    rightStack: [],
+    activeModal: null,
+  }
+  assert.equal(shouldPushLocationHistory(templatesList, templatesDetail), true)
+  assert.equal(shouldPushLocationHistory(templatesDetail, templatesList), false)
+})

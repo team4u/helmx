@@ -18,15 +18,22 @@ import {
 } from 'react'
 import type * as React from 'react'
 import { Button, HelmxIcon, IconButton, Select } from '@helmx/ui'
+import {
+  SchemaFieldControl,
+  type SchemaFieldControlCopyOverride,
+  type SchemaFieldSpec,
+} from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { useIsomorphicLayoutEffect } from './agent-standby/use-isomorphic-layout-effect.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
+import { useModelPickerControlAdapter } from './model-picker-adapter.js'
 import {
   findFirstMissingRequiredSlot,
   isTemplateUntouched,
   parsePromptTemplate,
   type TemplateSessionState,
+  type TemplateSlotFormat,
 } from './template-slots-model.js'
 
 export interface TemplateSlotSubmitEvent {
@@ -44,12 +51,45 @@ export interface TemplateSlotComposerHandle {
 export interface TemplateSlotComposerProps {
   session: TemplateSessionState
   disabled?: boolean
+  /** Compute node ID forwarded to `<SchemaFieldControl />` for `@directory` / `@file` slot browsing. */
+  browseNodeId?: string
+  /** Render schema popovers/modals inline instead of portalled (useful for SSR/tests). */
+  inline?: boolean
   handleRef?: React.RefObject<TemplateSlotComposerHandle | null>
   onSlotChange: (name: string, value: string) => void
   onSubmit: (event: TemplateSlotSubmitEvent) => void
   onEditAsText: () => void
   onClear: () => void
   onPasteFiles?: (e: React.ClipboardEvent) => void
+}
+
+function buildSchemaSlotSpec(format: TemplateSlotFormat, placeholderText: string): SchemaFieldSpec {
+  switch (format) {
+    case 'directory':
+      return { kind: 'directory' }
+    case 'file':
+      return { kind: 'file' }
+    case 'model':
+      return { kind: 'model', allowReset: true, placeholderLabel: placeholderText }
+    case 'node':
+      return { kind: 'node', allowUnset: true, unsetLabel: placeholderText }
+    case 'profile':
+      return { kind: 'profile', allowUnset: true, unsetLabel: placeholderText }
+  }
+}
+
+function isInsideSchemaOverlay(target: EventTarget | null, wrapper: HTMLElement | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (wrapper !== null && !wrapper.contains(target)) return true
+  if (
+    target.closest('[role="dialog"], [role="listbox"], .helmx-popover-content, .helmx-select-popover') !== null
+  ) {
+    return true
+  }
+  if (target.getAttribute('aria-expanded') === 'true' || target.getAttribute('data-state') === 'open') {
+    return true
+  }
+  return false
 }
 
 function getSlotValue(
@@ -63,6 +103,8 @@ function getSlotValue(
 export function TemplateSlotComposer({
   session,
   disabled = false,
+  browseNodeId = 'local',
+  inline = false,
   handleRef,
   onSlotChange,
   onSubmit,
@@ -70,7 +112,12 @@ export function TemplateSlotComposer({
   onClear,
   onPasteFiles,
 }: TemplateSlotComposerProps): React.JSX.Element {
-  const { t } = useWebLocale()
+  const { locale, t } = useWebLocale()
+  const pickerAdapter = useModelPickerControlAdapter()
+  const schemaFieldCopy = useMemo<SchemaFieldControlCopyOverride>(
+    () => ({ modelPicker: pickerAdapter.copy }),
+    [pickerAdapter.copy],
+  )
   const parsed = useMemo(() => parsePromptTemplate(session.template), [session.template])
   const [promotedMultiline, setPromotedMultiline] = useState<ReadonlySet<string>>(() => new Set())
   const [invalidSlotName, setInvalidSlotName] = useState<string | null>(null)
@@ -86,7 +133,9 @@ export function TemplateSlotComposer({
     if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'BUTTON') {
       return node
     }
-    return node.querySelector<HTMLElement>('.helmx-select-trigger, [role="combobox"], button, input, textarea')
+    return node.querySelector<HTMLElement>(
+      'input:not([disabled]), .helmx-select-trigger:not([disabled]), [role="combobox"]:not([disabled]), button:not([disabled]), textarea:not([disabled])',
+    )
   }, [])
 
   const focusOccurrence = useCallback(
@@ -237,7 +286,7 @@ export function TemplateSlotComposer({
     const seg = parsed.segments[index]
     if (seg === undefined || seg.kind !== 'slot') return false
     const spec = parsed.slotByName[seg.name]
-    if (spec === undefined || spec.kind === 'enum') return false
+    if (spec === undefined || spec.kind === 'enum' || spec.format !== undefined) return false
     const value = getSlotValue(session.values, seg.name, spec.defaultValue)
     return seg.multiline || promotedMultiline.has(seg.name) || value.includes('\n')
   }
@@ -309,6 +358,59 @@ export function TemplateSlotComposer({
             spec.kind === 'optional'
               ? `${spec.name} (${t('composer.template.optionalTag')})`
               : spec.name
+
+          if (spec.format !== undefined) {
+            const schemaSpec = buildSchemaSlotSpec(spec.format, placeholderText)
+            return (
+              <span
+                key={`slot-${seg.occurrenceIndex}`}
+                className={`template-slot-schema template-slot-schema-${spec.format}${isInvalid ? ' is-invalid' : ''}${spec.kind === 'optional' ? ' is-optional' : ''}`}
+                data-slot-name={spec.name}
+                data-slot-kind={spec.kind}
+                data-slot-format={spec.format}
+                data-slot-occurrence={seg.occurrenceIndex}
+                ref={(node) => {
+                  if (node !== null) controlNodesRef.current.set(seg.occurrenceIndex, node)
+                  else controlNodesRef.current.delete(seg.occurrenceIndex)
+                }}
+                onKeyDown={(e) => {
+                  if (e.defaultPrevented || isImeComposing(e)) return
+                  if (isInsideSchemaOverlay(e.target, e.currentTarget)) return
+                  if (e.key === 'Escape') {
+                    handleEscape(e)
+                    return
+                  }
+                  if (handleTabCycle(e, seg.occurrenceIndex)) return
+                  if (
+                    isComposerSubmitEnterEvent(e) &&
+                    !(e.target instanceof HTMLButtonElement && e.target.classList.contains('cwd-picker-trigger'))
+                  ) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    handleSubmitAttempt({ metaKey: e.metaKey, ctrlKey: e.ctrlKey })
+                  }
+                }}
+              >
+                <SchemaFieldControl
+                  spec={schemaSpec}
+                  value={value}
+                  onChange={(next) =>
+                    handleSlotValueChange(spec.name, typeof next === 'string' ? next : String(next))
+                  }
+                  ariaLabel={spec.name}
+                  placeholder={placeholderText}
+                  size="sm"
+                  invalid={isInvalid}
+                  disabled={disabled}
+                  inline={inline}
+                  browseNodeId={browseNodeId}
+                  locale={locale}
+                  copy={schemaFieldCopy}
+                  onNotice={pickerAdapter.onNotice}
+                />
+              </span>
+            )
+          }
 
           if (spec.kind === 'enum' && spec.options !== undefined) {
             const isOpen = openEnumOccurrence === seg.occurrenceIndex

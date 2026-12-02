@@ -84,6 +84,9 @@ export const profilesMessages = {
   'profiles.notice.deletedTitle': { en: 'Profile deleted', 'zh-CN': '角色已删除' },
   'profiles.notice.deletedBody': { en: 'Profile {id} permanently deleted', 'zh-CN': '角色 {id} 已彻底删除' },
   'profiles.center.title': { en: 'Agent Profile Center', 'zh-CN': '智能体角色中心' },
+  'profiles.center.viewsAria': { en: 'Profile center views', 'zh-CN': '角色中心视图切换' },
+  'profiles.center.tabProfiles': { en: 'Profiles', 'zh-CN': '角色' },
+  'profiles.center.tabTemplates': { en: 'Global templates', 'zh-CN': '通用模板' },
   'profiles.center.newProfile': { en: 'New profile', 'zh-CN': '新建角色' },
   'profiles.center.searchPlaceholder': {
     en: 'Search profile name, ID, model, tags or skills…',
@@ -199,9 +202,78 @@ export const profilesMessages = {
     'zh-CN': '删除此条引导词',
   },
   'profiles.drawer.starters.add': { en: 'Add starter', 'zh-CN': '添加引导词' },
+  'profiles.drawer.starters.pinToEmpty': { en: 'Pin to empty page', 'zh-CN': '空白页置顶' },
+  'profiles.drawer.starters.pinToEmptyHint': {
+    en: 'Pinned items (first 6) appear as quick chips on the standby and empty conversation screen; all items remain available in + and / menus.',
+    'zh-CN': '勾选后前 6 条展示在待命页和空白会话快捷区；全部条目均可在 + 与 / 菜单中随时选用。',
+  },
+  'profiles.drawer.starters.modelLabel': { en: 'One-turn model preset', 'zh-CN': '单轮模型预设' },
+  'profiles.drawer.starters.modelDefault': { en: 'No model preset', 'zh-CN': '不预设模型' },
   'profiles.drawer.starters.syntaxHint': {
-    en: 'Interactive slots: {{name}} required · {{name=default}} default · {{name:a|b}} select · {{name?}} optional (standalone line becomes multiline)',
-    'zh-CN': '支持交互填空变量：{{名称}} 必填 · {{名称=默认}} 默认值 · {{名称:选项A|选项B}} 单选 · {{名称?}} 可选（独占一行自动多行输入）',
+    en: 'Interactive slots: {{name}} required · {{name=default}} default · {{name:a|b}} select · {{name?}} optional · {{name@directory|file|model|node|profile}} typed picker (standalone line becomes multiline). Empty pages show the first 6 pinned items; + and / menus show all.',
+    'zh-CN': '支持交互填空变量：{{名称}} 必填 · {{名称=默认}} 默认值 · {{名称:选项A|选项B}} 单选 · {{名称?}} 可选 · {{名称@directory|file|model|node|profile}} 语义控件（独占一行自动多行输入）。空白页仅展示前 6 条置顶项，+ 与 / 菜单展示全部。',
+  },
+
+  // Global prompt templates tab & drawer copy.
+  'profiles.templates.newTemplate': { en: 'New template', 'zh-CN': '新建模板' },
+  'profiles.templates.listAria': { en: 'Global prompt templates', 'zh-CN': '全局通用模板列表' },
+  'profiles.templates.searchPlaceholder': {
+    en: 'Search template title, ID, prompt or model…',
+    'zh-CN': '搜索模板标题、ID、提示词或模型…',
+  },
+  'profiles.templates.searchLabel': { en: 'Search global templates', 'zh-CN': '搜索通用模板' },
+  'profiles.templates.emptyTitle': { en: 'No global templates yet', 'zh-CN': '暂无全局通用模板' },
+  'profiles.templates.emptyHint': {
+    en: 'Create cross-profile templates available in every conversation’s + and / menus.',
+    'zh-CN': '创建跨角色复用的通用模板，可在所有会话与待命页的 + 和 / 菜单中随时选用。',
+  },
+  'profiles.templates.emptySearchTitle': { en: 'No matching templates', 'zh-CN': '未找到匹配的通用模板' },
+  'profiles.templates.emptySearchHint': {
+    en: 'Try adjusting your search keywords.',
+    'zh-CN': '请尝试调整搜索关键字。',
+  },
+  'profiles.templates.slotsBadge': { en: '{count} slots', 'zh-CN': '{count} 个变量' },
+  'profiles.templates.limitHint': { en: '{count}/{max}', 'zh-CN': '{count}/{max}' },
+  'profiles.templates.notice.savedTitle': { en: 'Template saved', 'zh-CN': '通用模板已保存' },
+  'profiles.templates.notice.savedBody': { en: '{label} is now available across all profiles', 'zh-CN': '「{label}」现已在所有角色中可用' },
+  'profiles.templates.notice.deletedTitle': { en: 'Template deleted', 'zh-CN': '通用模板已删除' },
+  'profiles.templates.notice.deletedBody': { en: 'Template {id} deleted', 'zh-CN': '通用模板 {id} 已删除' },
+  'profiles.templates.drawer.newTitle': { en: 'New global template', 'zh-CN': '新建全局通用模板' },
+  'profiles.templates.drawer.titleFallback': { en: 'Template details', 'zh-CN': '通用模板详情' },
+  'profiles.templates.drawer.field.id': { en: 'Template ID', 'zh-CN': '模板 ID' },
+  'profiles.templates.drawer.field.idPlaceholder': {
+    en: 'Lowercase letters, digits, hyphens or underscores, e.g. code-review',
+    'zh-CN': '小写字母、数字、连字符或下划线，例如 code-review',
+  },
+  'profiles.templates.drawer.field.label': { en: 'Title', 'zh-CN': '标题' },
+  'profiles.templates.drawer.field.labelPlaceholder': {
+    en: 'Short title shown in + and / menus (max 24 code points)',
+    'zh-CN': '显示在 + 与 / 菜单中的简短标题（≤24 码点）',
+  },
+  'profiles.templates.drawer.field.model': { en: 'One-turn model', 'zh-CN': '单轮模型预设' },
+  'profiles.templates.drawer.field.modelHint': {
+    en: 'Optional: pre-fills the composer one-turn temporary model override when selected; editable or clearable before sending.',
+    'zh-CN': '可选：选中该模板时自动预填输入框的单轮临时换模，发送前可随时修改或清除。',
+  },
+  'profiles.templates.drawer.field.prompt': { en: 'Prompt template', 'zh-CN': '模板内容' },
+  'profiles.templates.drawer.field.promptPlaceholder': {
+    en: 'Enter the prompt template (supports {{slot}} and {{slot@directory|file|model|node|profile}})',
+    'zh-CN': '输入模板正文（支持 {{变量}} 及 {{变量@directory|file|model|node|profile}}）',
+  },
+  'profiles.templates.drawer.syntaxHint': {
+    en: 'Slots: {{name}} required · {{name=default}} default · {{name:a|b}} select · {{name?}} optional · {{name@directory|file|model|node|profile}} typed picker (standalone line becomes multiline).',
+    'zh-CN': '支持变量填空：{{名称}} 必填 · {{名称=默认}} 默认值 · {{名称:选项A|选项B}} 单选 · {{名称?}} 可选 · {{名称@directory|file|model|node|profile}} 语义控件（独占一行自动多行输入）。',
+  },
+  'profiles.templates.drawer.error.idRequired': { en: 'Enter a template ID', 'zh-CN': '请输入模板 ID' },
+  'profiles.templates.drawer.error.idInvalid': {
+    en: 'Template ID must start with a lowercase letter or digit and use only a-z, 0-9, - or _ (cannot be "new")',
+    'zh-CN': '模板 ID 须以小写字母或数字开头，仅允许小写字母、数字、连字符或下划线（且不能为 new）',
+  },
+  'profiles.templates.drawer.delete': { en: 'Delete template', 'zh-CN': '删除模板' },
+  'profiles.templates.drawer.save': { en: 'Save template', 'zh-CN': '保存模板' },
+  'profiles.templates.drawer.deleteConfirm.body': {
+    en: 'Delete global template "{name}"? This action cannot be undone.',
+    'zh-CN': '确定删除全局通用模板「{name}」？此操作不可撤销。',
   },
   'profiles.drawer.skills.title': {
     en: 'Available skills allowlist',

@@ -39,6 +39,7 @@ const CORE_HOST_DELEGATED_DOMAINS = new Set<string>([
   'core:models',
   'core:plugins',
   'core:asks',
+  'core:templates',
 ])
 
 interface ExtractedToolResult {

@@ -1184,3 +1184,113 @@ test('ProfileDetailDrawer: same profile.id SSE refresh keeps edits, and typing d
     host.remove()
   }
 })
+
+test('ProfileCenter dual tabs (Profiles | Global templates) and TemplateDetailDrawer SSR render with zero emoji and zero native <select>', { timeout: 60_000 }, async () => {
+  const { TemplateDetailDrawer } = await import('../src/profiles/TemplateDetailDrawer.js')
+  const {
+    buildTemplateSavePayload,
+    filterTemplates,
+    templateIdValid,
+    validateTemplateForm,
+  } = await import('../src/profiles/template-form-model.js')
+
+  const sampleTemplates = [
+    {
+      id: 'code-review',
+      label: '深度代码评审',
+      prompt: '检查 {{目录@directory}}，重点关注 {{风险?}}',
+      model: 'openai/gpt-4o',
+      thinkingLevel: 'high',
+    },
+    {
+      id: 'daily-note',
+      label: '每日总结',
+      prompt: '汇总今日关键进展',
+    },
+  ]
+
+  // Pure model checks
+  assert.equal(templateIdValid('code-review'), true)
+  assert.equal(templateIdValid('new'), false, 'reserved create segment "new" must be rejected')
+  assert.equal(templateIdValid('Bad_ID'), false)
+  assert.equal(filterTemplates(sampleTemplates, 'gpt-4o').length, 1)
+  assert.equal(
+    validateTemplateForm({ id: '', label: 'T', prompt: 'P', model: '', thinkingLevel: '' }, true, enT) !== null,
+    true,
+  )
+  assert.deepEqual(
+    buildTemplateSavePayload({
+      id: ' quick_check ',
+      label: ' 快速检查 ',
+      prompt: '检查 {{文件@file}}',
+      model: 'openai/gpt-4o',
+      thinkingLevel: '',
+    }),
+    { id: 'quick_check', label: '快速检查', prompt: '检查 {{文件@file}}', model: 'openai/gpt-4o' },
+  )
+
+  // ProfileCenter rendered on Templates tab (zh-CN)
+  const templatesStore = makeTestStore({
+    locale: 'zh-CN',
+    profiles: mockProfiles,
+    templates: sampleTemplates,
+    models: mockModels,
+    primaryTarget: { kind: 'profiles', tab: 'templates' },
+  })
+  const centerHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: templatesStore },
+      e(ProfileCenter, { inlineDrawer: true }),
+    ),
+  )
+  assert.match(centerHtml, /角色/)
+  assert.match(centerHtml, /通用模板/)
+  assert.match(centerHtml, /新建模板/)
+  assert.match(centerHtml, /深度代码评审/)
+  assert.match(centerHtml, /code-review/)
+  assert.match(centerHtml, /2 个变量/)
+  assert.match(centerHtml, /每日总结/)
+  assert.doesNotMatch(centerHtml, /<select\b/i, 'zero native <select>')
+  assert.doesNotMatch(centerHtml, EMOJI_REGEX, 'zero emoji')
+
+  // TemplateDetailDrawer create & edit SSR
+  const drawerEditHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: templatesStore },
+      e(TemplateDetailDrawer, {
+        template: sampleTemplates[0]!,
+        isNew: false,
+        open: true,
+        inline: true,
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.match(drawerEditHtml, /深度代码评审/)
+  assert.match(drawerEditHtml, /删除模板/)
+  assert.match(drawerEditHtml, /保存模板/)
+  assert.match(drawerEditHtml, /@directory/)
+  assert.doesNotMatch(drawerEditHtml, /<select\b/i)
+  assert.doesNotMatch(drawerEditHtml, EMOJI_REGEX)
+
+  const drawerNewHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: makeTestStore({ locale: 'en', models: mockModels }) },
+      e(TemplateDetailDrawer, {
+        template: null,
+        isNew: true,
+        open: true,
+        inline: true,
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.match(drawerNewHtml, /New global template/)
+  assert.match(drawerNewHtml, /Save template/)
+  assert.doesNotMatch(drawerNewHtml, /Delete template/)
+  assert.doesNotMatch(drawerNewHtml, /<select\b/i)
+  assert.doesNotMatch(drawerNewHtml, EMOJI_REGEX)
+})

@@ -13,6 +13,7 @@ import type {
   ProfileService,
   SecretStash,
   SkillService,
+  TemplateService,
 } from '../services/index.js'
 import type { AskService } from './asks.js'
 import type { ConversationService } from './conversation-service.js'
@@ -48,6 +49,7 @@ export interface CoreActionsRuntimeHost {
   readonly profiles: ProfileService
   readonly skills: SkillService
   readonly scopedSkills: ScopedSkillService
+  readonly templates: TemplateService
   readonly stash: SecretStash
 }
 

@@ -48,7 +48,7 @@ export function resetSymmetricBackFallbackMs(): void {
  * - `a/<profileId>`                                              agent standby page
  * - `overview`                                                   conversation overview (may carry sp.* filter params)
  * - `views/<pluginId>/<screenId>`                                plugin full-screen view
- * - `settings/profiles[/<profileId>]`                            profile center
+ * - `settings/profiles[/<profileId>|/templates[/<templateId>]]`  profile center (templates is the reserved segment = global templates tab)
  * - `settings/models[/<providerId>|/defaults|/<providerId>/defaults]` model center (defaults is the reserved segment = global-default tab)
  * - `settings/skills[/<skillId>]`                                skill center (may carry node=<nodeId> param)
  * - `settings/nodes[/<nodeId>]`                                  node center
@@ -277,16 +277,40 @@ function parseTargetValue(raw: string): ResolvedTarget | null {
     const sub = rest.slice(slashIdx + 1)
     if (center === 'models') return parseModelsSubTarget(sub)
     if (center === 'plugins') return parsePluginsSubTarget(sub)
+    if (center === 'profiles') return parseProfilesSubTarget(sub)
     // Single-sub-item centers: exactly one path segment
     if (sub === '' || sub.includes('/')) return null
     const subId = decodeSegment(sub)
     if (subId === null) return null
-    if (center === 'profiles') return { kind: 'profiles', profileId: subId }
     if (center === 'skills') return { kind: 'skills', skillId: subId }
     if (center === 'nodes') return { kind: 'nodes', nodeId: subId }
     return null
   }
   return null
+}
+
+/**
+ * Parse the profiles center sub-path:
+ * - `templates` -> `{ kind: 'profiles', tab: 'templates' }`
+ * - `templates/<templateId>` -> `{ kind: 'profiles', tab: 'templates', templateId }`
+ * - `<profileId>` (non-'templates', single segment) -> `{ kind: 'profiles', profileId }`
+ * `templates` is a reserved segment (global templates tab) and is never treated as a profileId.
+ */
+function parseProfilesSubTarget(sub: string): ResolvedTarget | null {
+  if (sub === '') return null
+  const slashIdx = sub.indexOf('/')
+  const first = slashIdx === -1 ? sub : sub.slice(0, slashIdx)
+  if (first === '') return null
+  if (first === 'templates') {
+    if (slashIdx === -1) return { kind: 'profiles', tab: 'templates' }
+    const rest = sub.slice(slashIdx + 1)
+    if (rest === '' || rest.includes('/')) return null
+    const templateId = decodeSegment(rest)
+    return templateId === null ? null : { kind: 'profiles', tab: 'templates', templateId }
+  }
+  if (slashIdx !== -1) return null
+  const profileId = decodeSegment(first)
+  return profileId === null ? null : { kind: 'profiles', profileId }
 }
 
 /**
@@ -367,7 +391,14 @@ function formatTargetValue(target: ResolvedTarget): string {
       : `settings/plugins/${encodeSegment(target.pluginId)}`
   }
   if (target.kind === 'profiles') {
-    return target.profileId === undefined || target.profileId === '' ? 'settings/profiles' : `settings/profiles/${encodeSegment(target.profileId)}`
+    if (target.tab === 'templates' || (target.templateId !== undefined && target.templateId !== '')) {
+      return target.templateId !== undefined && target.templateId !== ''
+        ? `settings/profiles/templates/${encodeSegment(target.templateId)}`
+        : 'settings/profiles/templates'
+    }
+    return target.profileId === undefined || target.profileId === '' || target.profileId === 'templates'
+      ? 'settings/profiles'
+      : `settings/profiles/${encodeSegment(target.profileId)}`
   }
   if (target.kind === 'skills') {
     return target.skillId === undefined || target.skillId === '' ? 'settings/skills' : `settings/skills/${encodeSegment(target.skillId)}`

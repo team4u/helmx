@@ -11,7 +11,15 @@
  * - --input alone performs an explicit full replacement (without GET); combined with semantic flags it serves as a merge layer;
  * - create has no prior config to merge and constructs a new object from semantic flags / --input directly.
  */
-import { PROFILE_CORE_OPERATIONS, type Profile } from '@helmx/protocol'
+import {
+  MODEL_THINKING_LEVELS,
+  PROFILE_CORE_OPERATIONS,
+  PROFILE_STARTERS_MAX_ITEMS,
+  PROFILE_STARTER_LABEL_MAX_LENGTH,
+  PROFILE_STARTER_PROMPT_MAX_LENGTH,
+  REQUEST_SCHEMA_PATTERNS,
+  type Profile,
+} from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import type { HubClient } from '../hub-client.js'
@@ -50,7 +58,7 @@ const semanticFlags: FlagSpec[] = [
   { name: 'system-file', type: 'string', help: 'read SYSTEM.md from local file' },
   { name: 'skills', type: 'json', help: 'skill allowlist JSON string array (e.g. \'["git-commit"]\'; [] disables all skills; mutually exclusive with --all-skills)' },
   { name: 'all-skills', type: 'boolean', help: 'remove skills key to restore all available skills (mutually exclusive with --skills)' },
-  { name: 'starters', type: 'json', help: 'starter prompts JSON array (e.g. \'[{"label":"Weekly report","prompt":"Summarize {{range:7d|14d}} for {{topic=all}}"}]\'; supports {{name}}/{{name=default}}/{{name:a|b}}/{{name?}} slots, max 6 items; [] clears to defaults)' },
+  { name: 'starters', type: 'json', help: `prompt templates JSON array (e.g. '[{"label":"Weekly report","prompt":"Summarize {{range:7d|14d}} for {{dir@directory?}}","pinToEmpty":true,"model":"tier/reviewer"}]'; supports {{name}}/{{name=default}}/{{name:a|b}}/{{name?}} and @directory|@file|@model|@node|@profile slots, max ${PROFILE_STARTERS_MAX_ITEMS} items; [] clears)` },
   { name: 'restrict-to-cwd', type: 'boolean', help: 'restrict file tools (read/write/edit/register_artifact) and subagent cwd to the conversation working directory (guardrail, not an OS sandbox; --restrict-to-cwd=false disables)' },
 ]
 
@@ -97,8 +105,11 @@ function applySkillsFlags(flags: Map<string, unknown>, body: Record<string, unkn
   }
 }
 
-/** Local validation for --starters: array of { label, prompt } objects (reject before making HTTP calls).
- * Matches Hub boundary rules: trimmed label non-empty <=24 code points, non-whitespace prompt <=4000 code points, max 6 items. */
+const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'model', 'thinkingLevel'])
+const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
+
+/** Local validation for --starters: array of { label, prompt, pinToEmpty?, model?, thinkingLevel? } objects (reject before making HTTP calls).
+ * Matches Hub boundary rules: trimmed label non-empty <=24 code points, non-whitespace prompt <=4000 code points, max 20 items. */
 function validateStartersFlag(flags: Map<string, unknown>): void {
   if (!flags.has('starters')) return
   const raw = flags.get('starters')
@@ -113,22 +124,43 @@ function validateStartersFlag(flags: Map<string, unknown>): void {
   for (let i = 0; i < raw.length; i++) {
     const item = raw[i]
     if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      throw new CliError(`--starters[${i}] must be a { label, prompt } object`, 'invalid_flag_value')
+      throw new CliError(`--starters[${i}] must be a { label, prompt, pinToEmpty?, model?, thinkingLevel? } object`, 'invalid_flag_value')
     }
     for (const key of Object.keys(item)) {
-      if (key !== 'label' && key !== 'prompt') {
-        throw new CliError(`--starters[${i}] only accepts label and prompt fields (unknown field '${key}')`, 'invalid_flag_value')
+      if (!ALLOWED_STARTER_KEYS.has(key)) {
+        throw new CliError(`--starters[${i}] only accepts label, prompt, pinToEmpty, model, and thinkingLevel fields (unknown field '${key}')`, 'invalid_flag_value')
       }
     }
-    const { label, prompt } = item as Record<string, unknown>
+    const { label, prompt, pinToEmpty, model, thinkingLevel } = item as Record<string, unknown>
     if (typeof label !== 'string') throw new CliError(`--starters[${i}].label must be a string`, 'invalid_flag_value')
     if (typeof prompt !== 'string') throw new CliError(`--starters[${i}].prompt must be a string`, 'invalid_flag_value')
     if (label.trim() === '') throw new CliError(`--starters[${i}].label cannot be empty after trimming`, 'invalid_flag_value')
-    if (codePoints(label.trim()) > 24) throw new CliError(`--starters[${i}].label can have at most 24 Unicode code points`, 'invalid_flag_value')
+    if (codePoints(label.trim()) > PROFILE_STARTER_LABEL_MAX_LENGTH) {
+      throw new CliError(`--starters[${i}].label can have at most ${PROFILE_STARTER_LABEL_MAX_LENGTH} Unicode code points`, 'invalid_flag_value')
+    }
     if (prompt.trim() === '') throw new CliError(`--starters[${i}].prompt cannot be whitespace-only`, 'invalid_flag_value')
-    if (codePoints(prompt) > 4000) throw new CliError(`--starters[${i}].prompt can have at most 4000 Unicode code points`, 'invalid_flag_value')
+    if (codePoints(prompt) > PROFILE_STARTER_PROMPT_MAX_LENGTH) {
+      throw new CliError(`--starters[${i}].prompt can have at most ${PROFILE_STARTER_PROMPT_MAX_LENGTH} Unicode code points`, 'invalid_flag_value')
+    }
+    if (pinToEmpty !== undefined && typeof pinToEmpty !== 'boolean') {
+      throw new CliError(`--starters[${i}].pinToEmpty must be a boolean`, 'invalid_flag_value')
+    }
+    if (model !== undefined) {
+      if (typeof model !== 'string') throw new CliError(`--starters[${i}].model must be a string`, 'invalid_flag_value')
+      if (model !== '' && !REQUEST_SCHEMA_PATTERNS.modelRef.test(model)) {
+        throw new CliError(`--starters[${i}].model must be in provider/model format or an empty string`, 'invalid_flag_value')
+      }
+    }
+    if (thinkingLevel !== undefined) {
+      if (typeof thinkingLevel !== 'string') throw new CliError(`--starters[${i}].thinkingLevel must be a string`, 'invalid_flag_value')
+      if (thinkingLevel !== '' && !THINKING_LEVEL_SET.has(thinkingLevel)) {
+        throw new CliError(`--starters[${i}].thinkingLevel must be one of ${MODEL_THINKING_LEVELS.join(' | ')}`, 'invalid_flag_value')
+      }
+    }
   }
-  if (raw.length > 6) throw new CliError('--starters supports at most 6 items', 'invalid_flag_value')
+  if (raw.length > PROFILE_STARTERS_MAX_ITEMS) {
+    throw new CliError(`--starters supports at most ${PROFILE_STARTERS_MAX_ITEMS} items`, 'invalid_flag_value')
+  }
 }
 
 /** Apply --starters to body: write only when explicitly passed ([] writes empty array to clear and restore defaults). */

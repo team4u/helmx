@@ -5,7 +5,7 @@
  * act on a stale render snapshot.
  */
 import { useCallback, useEffect, useRef } from 'react'
-import { insertAtCaret } from '../../lib/commands-model.js'
+import { insertAtCaret, removeTokenBeforeCaret } from '../../lib/commands-model.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { focusWithCaret } from '../composer-controller.js'
@@ -16,6 +16,7 @@ import {
   sameDraftVersion,
   type PendingAttachment,
 } from '../composer-model.js'
+import { presetOfTemplate, type PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
 import {
   createTemplateSession,
@@ -46,7 +47,9 @@ export interface ComposerDraft {
   /** Insert a fragment at the caret (focusWithCaret restores the caret). */
   readonly insertTextState: (fragment: string) => void
   /** Apply a starter prompt (activates interactive slot mode if valid slots exist; warns when draft is non-empty). */
-  readonly applyStarter: (prompt: string) => void
+  readonly applyStarter: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  /** Apply a template selected from the `/` slash menu (strips only the triggering `/` token; warns if other draft content exists). */
+  readonly applySlashTemplate: (prompt: string, preset?: PromptTemplateModelPreset) => void
   /** Update one variable in the active template session and synchronously derive `text`. */
   readonly updateTemplateSlot: (name: string, value: string) => void
   /** Exit template slot mode while keeping the rendered text inside the plain textarea. */
@@ -70,7 +73,7 @@ export function useComposerDraft(
   t: WebMessageTranslator,
   pushNotice: HelmxStoreActions['pushNotice'],
 ): ComposerDraft {
-  const { conversation, prefill, textareaRef } = input
+  const { conversation, prefill, textareaRef, onApplyNextTurnOverride } = input
   const {
     text,
     templateSession,
@@ -169,7 +172,36 @@ export function useComposerDraft(
     syncLiveDraft(consumed.text, nextEditing, nextAttachments)
   }, [conversation.id])
 
-  const applyStarter = useCallback((prompt: string): void => {
+  const commitStarterPrompt = useCallback(
+    (prompt: string, preset?: PromptTemplateModelPreset): void => {
+      const templateInit = createTemplateSession(prompt)
+      if (templateInit !== null) {
+        setTemplateSession(templateInit.session)
+        setText(templateInit.text)
+        setEditingEntryId(null)
+        syncLiveDraft(templateInit.text, null, [])
+      } else {
+        setTemplateSession(undefined)
+        setText(prompt)
+        setEditingEntryId(null)
+        syncLiveDraft(prompt, null, [])
+        textareaRef.current?.focus()
+      }
+      if (preset !== undefined) {
+        onApplyNextTurnOverride?.(preset)
+      }
+    },
+    [
+      onApplyNextTurnOverride,
+      setEditingEntryId,
+      setTemplateSession,
+      setText,
+      syncLiveDraft,
+      textareaRef,
+    ],
+  )
+
+  const applyStarter = useCallback((prompt: string, preset?: PromptTemplateModelPreset): void => {
     const live = liveDraftRef.current
     if (
       live.text.trim() !== '' ||
@@ -188,29 +220,49 @@ export function useComposerDraft(
       })
       return
     }
-    const templateInit = createTemplateSession(prompt)
-    if (templateInit !== null) {
-      setTemplateSession(templateInit.session)
-      setText(templateInit.text)
-      setEditingEntryId(null)
-      syncLiveDraft(templateInit.text, null, [])
-      return
-    }
-    setTemplateSession(undefined)
-    setText(prompt)
-    setEditingEntryId(null)
-    syncLiveDraft(prompt, null, [])
-    textareaRef.current?.focus()
+    commitStarterPrompt(prompt, preset)
   }, [
     commandPendingRef,
+    commitStarterPrompt,
     conversation.id,
     liveDraftRef,
     pushNotice,
     sendingRef,
-    setEditingEntryId,
-    setTemplateSession,
-    setText,
-    syncLiveDraft,
+    t,
+    templateSessionRef,
+    uploadingRef,
+  ])
+
+  const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset): void => {
+    const live = liveDraftRef.current
+    const el = textareaRef.current
+    const caret = el?.selectionStart ?? live.text.length
+    const { next: remaining } = removeTokenBeforeCaret(live.text, caret)
+    if (
+      remaining.trim() !== '' ||
+      templateSessionRef.current !== undefined ||
+      live.attachments.length > 0 ||
+      live.targetEntryId !== null ||
+      sendingRef.current ||
+      uploadingRef.current > 0 ||
+      commandPendingRef.current
+    ) {
+      pushNotice({
+        type: 'notification',
+        level: 'warning',
+        title: t('composer.draft.handleBeforeStarter'),
+        target: { kind: 'conversation', conversationId: conversation.id },
+      })
+      return
+    }
+    commitStarterPrompt(prompt, preset)
+  }, [
+    commandPendingRef,
+    commitStarterPrompt,
+    conversation.id,
+    liveDraftRef,
+    pushNotice,
+    sendingRef,
     t,
     templateSessionRef,
     textareaRef,
@@ -227,7 +279,7 @@ export function useComposerDraft(
     lastPrefillRef.current = prefill
     lastPrefillTickRef.current = prefill.tick
     if (prefill.activateTemplate === true && prefill.onlyIfEmpty === true) {
-      applyStarter(prefill.text)
+      applyStarter(prefill.text, presetOfTemplate(prefill))
       return
     }
     // onlyIfEmpty: refuse prefill while the draft is non-empty/editing/in
@@ -381,6 +433,7 @@ export function useComposerDraft(
     setDraftState,
     insertTextState,
     applyStarter,
+    applySlashTemplate,
     updateTemplateSlot,
     exitTemplateToPlainText,
     clearTemplateSession,

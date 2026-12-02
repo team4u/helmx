@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Kbd } from '@helmx/ui'
+import { Badge, HelmxIcon, Kbd } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { filterSlashMenuItems } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
 import { ComposerPopoverShell } from './ComposerPopoverShell.js'
 
@@ -13,9 +14,13 @@ export interface PopoverItem {
   id: string
   label: string
   hint?: string
-  /** Trigger word written back into the draft (plugin commands run instead). */
+  badge?: string
+  icon?: string
+  searchText?: string
+  plainLabel?: boolean
+  /** Trigger word written back into the draft (plugin commands & templates run instead). */
   apply?: string
-  /** Plugin command: picked items execute immediately (no draft write-back). */
+  /** Plugin command or prompt template: picked items execute immediately (no dead-text write-back). */
   run?: () => void
 }
 /** Keyboard-visible candidate cap: ↑↓ cycling stays inside this list. */
@@ -45,16 +50,15 @@ export function CommandPopover({
   const [active, setActive] = useState(0)
 
   const items = useMemo<PopoverItem[]>(() => {
-    const q = query.toLowerCase()
     if (slashItems !== undefined) {
-      return slashItems.filter((i) => i.id.toLowerCase().includes(q) || i.label.toLowerCase().includes(q))
+      return filterSlashMenuItems(slashItems, query)
     }
     const builtin: PopoverItem[] = [
       { id: '/new', label: '/new', hint: t('composer.command.newHint'), apply: '/new' },
       { id: '/clear', label: '/clear', hint: t('composer.command.clearHint'), apply: '/clear' },
       { id: '/compact', label: '/compact', hint: t('composer.command.compactHint'), apply: '/compact' },
     ]
-    return builtin.filter((i) => i.id.toLowerCase().includes(q))
+    return filterSlashMenuItems(builtin, query)
   }, [query, slashItems, t])
 
   // Keyboard cycling is limited to the visible candidates, fixing the old bug
@@ -145,7 +149,17 @@ export function CommandPopover({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => commitItem(item)}
             >
-              <span className="mono">{item.label}</span>
+              <span className="popover-item-leading">
+                {item.icon !== undefined ? (
+                  <HelmxIcon name={item.icon} size={12} className="popover-item-icon" />
+                ) : null}
+                <span className={item.plainLabel ? 'popover-item-label' : 'mono'}>{item.label}</span>
+                {item.badge !== undefined ? (
+                  <Badge tone="neutral" className="popover-item-badge">
+                    {item.badge}
+                  </Badge>
+                ) : null}
+              </span>
               {item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : null}
             </button>
           ))}

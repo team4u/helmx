@@ -5,17 +5,47 @@
 
 import { isValidCoreOwnerId } from './namespace.js'
 
-/** Static starter prompt for an empty conversation; clicking only fills the draft, never submits directly. */
+/** Static starter prompt for a Profile; clicking only fills the draft, never submits directly. */
 export interface ProfileStarterPrompt {
   /** Display title; at most 24 Unicode code points after trimming. */
   label: string
   /** Kept verbatim; non-whitespace-only; at most 4000 Unicode code points. */
   prompt: string
+  /** Whether pinned to the empty-conversation / standby quick-chip bar (defaults to `true`). */
+  pinToEmpty?: boolean
+  /** Optional one-turn model preset (`provider/modelId` or `tier/<id>`). */
+  model?: string
+  /** Optional one-turn thinking level preset (`off|minimal|low|medium|high|xhigh|max`). */
+  thinkingLevel?: string
 }
 
-export const PROFILE_STARTERS_MAX_ITEMS = 6
+export const PROFILE_STARTERS_MAX_ITEMS = 20
+/** Maximum number of pinned starters (`pinToEmpty !== false`) rendered on empty standby/timeline chip bars. */
+export const PROFILE_STARTERS_EMPTY_PIN_LIMIT = 6
 export const PROFILE_STARTER_LABEL_MAX_LENGTH = 24
 export const PROFILE_STARTER_PROMPT_MAX_LENGTH = 4000
+
+/** Global cross-profile reusable prompt template stored in `<dataDir>/templates.json`. */
+export interface PromptTemplate {
+  /** Unique slug identifier (`^[a-z0-9][a-z0-9_-]{0,63}$`). */
+  id: string
+  /** Display title; at most 24 Unicode code points after trimming. */
+  label: string
+  /** Kept verbatim; non-whitespace-only; at most 4000 Unicode code points. */
+  prompt: string
+  /** Optional one-turn model preset (`provider/modelId` or `tier/<id>`). */
+  model?: string
+  /** Optional one-turn thinking level preset (`off|minimal|low|medium|high|xhigh|max`). */
+  thinkingLevel?: string
+}
+
+export const GLOBAL_TEMPLATES_MAX_ITEMS = 50
+export const TEMPLATE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
+
+/** Whether `id` is a valid global prompt template identifier. */
+export function isValidTemplateId(id: string): boolean {
+  return TEMPLATE_ID_PATTERN.test(id)
+}
 
 /**
  * Conversation Profile: `~/.helmx/profiles/<id>/profile.json` + SYSTEM.md.
@@ -46,7 +76,7 @@ export interface Profile {
    * deployment (bind the Profile to a dedicated node).
    */
   restrictToCwd?: boolean
-  /** At most six items; defaults or an empty array use the host's empty-conversation prompts. */
+  /** At most 20 items; empty standby/timeline chips show the first 6 with `pinToEmpty !== false`, while `+` and `/` menus show all. */
   starters?: ProfileStarterPrompt[]
   /** Full SYSTEM.md text (read/written by detail endpoints; never written into profile.json). */
   system?: string

@@ -4,15 +4,19 @@
  */
 import { useCallback, type RefObject } from 'react'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
+import { removeTokenBeforeCaret } from '../../lib/commands-model.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
+import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import { admitStandbyFiles, getStandbyDraft, updateStandbyDraft } from '../standby-model.js'
 import { createTemplateSession } from '../template-slots-model.js'
 
 export interface StandbyDraftActions {
   /** Admit pasted / dropped files into the draft (rejects with an explicit notice per file). */
   readonly addFiles: (files: ReadonlyArray<File>) => void
-  /** Starter prompt: fills an idle empty draft and focuses the textarea. */
-  readonly applyStarter: (prompt: string) => void
+  /** Starter prompt: fills an idle empty draft and focuses the textarea (plus optional one-turn model preset). */
+  readonly applyStarter: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  /** Slash-menu template selection: strips only the triggering `/` token; warns without overwriting if other draft content exists. */
+  readonly applySlashTemplate: (prompt: string, preset?: PromptTemplateModelPreset) => void
 }
 
 export function useStandbyDraftActions(input: {
@@ -37,7 +41,31 @@ export function useStandbyDraftActions(input: {
     }
   }, [draftKey, pushNotice, t])
 
-  const applyStarter = useCallback((prompt: string): void => {
+  const commitStarter = useCallback(
+    (prompt: string, preset: PromptTemplateModelPreset | undefined, conversationAnchored: boolean): void => {
+      const presetPatch =
+        preset !== undefined && !conversationAnchored
+          ? {
+              nextTurnModel: preset.model,
+              nextTurnThinkingLevel: preset.thinkingLevel,
+            }
+          : {}
+      const templateInit = createTemplateSession(prompt)
+      if (templateInit !== null) {
+        updateStandbyDraft(draftKey, {
+          templateSession: templateInit.session,
+          text: templateInit.text,
+          ...presetPatch,
+        })
+        return
+      }
+      updateStandbyDraft(draftKey, { text: prompt, templateSession: undefined, ...presetPatch })
+      requestAnimationFrame(() => textareaRef.current?.focus())
+    },
+    [draftKey, textareaRef],
+  )
+
+  const applyStarter = useCallback((prompt: string, preset?: PromptTemplateModelPreset): void => {
     const record = getStandbyDraft(draftKey)
     if (record.sending) return
     if (
@@ -49,14 +77,25 @@ export function useStandbyDraftActions(input: {
       pushNotice({ type: 'notification', level: 'warning', title: t('composer.draft.handleBeforeStarter') })
       return
     }
-    const templateInit = createTemplateSession(prompt)
-    if (templateInit !== null) {
-      updateStandbyDraft(draftKey, { templateSession: templateInit.session, text: templateInit.text })
+    commitStarter(prompt, preset, record.conversationId !== undefined)
+  }, [commitStarter, draftKey, pushNotice, t])
+
+  const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset): void => {
+    const record = getStandbyDraft(draftKey)
+    if (record.sending) return
+    const caret = textareaRef.current?.selectionStart ?? record.text.length
+    const { next: remaining } = removeTokenBeforeCaret(record.text, caret)
+    if (
+      remaining.trim() !== '' ||
+      record.templateSession !== undefined ||
+      record.localFiles.length > 0 ||
+      record.uploaded.length > 0
+    ) {
+      pushNotice({ type: 'notification', level: 'warning', title: t('composer.draft.handleBeforeStarter') })
       return
     }
-    updateStandbyDraft(draftKey, { text: prompt, templateSession: undefined })
-    requestAnimationFrame(() => textareaRef.current?.focus())
-  }, [draftKey, pushNotice, t, textareaRef])
+    commitStarter(prompt, preset, record.conversationId !== undefined)
+  }, [commitStarter, draftKey, pushNotice, t, textareaRef])
 
-  return { addFiles, applyStarter }
+  return { addFiles, applyStarter, applySlashTemplate }
 }

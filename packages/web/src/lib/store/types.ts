@@ -9,6 +9,7 @@ import type {
   PluginSummary,
   PluginUiContribution,
   Profile,
+  PromptTemplate,
   ProviderConfig,
   SkillSummary,
 } from '@helmx/protocol/browser'
@@ -68,6 +69,7 @@ export interface CatalogSlice {
   skills: SkillSummary[]
   actions: ActionManifest[]
   pluginConfigCatalog: PluginConfigCatalogEntry[]
+  templates: PromptTemplate[]
 }
 
 export interface PluginsUiSlice {
@@ -195,6 +197,7 @@ export type StoreDomainKey =
   | 'skills'
   | 'actions'
   | 'pluginConfigCatalog'
+  | 'templates'
   | 'conversations'
   | 'workspaceTopology'
   | 'conversationDetailsMap'

@@ -71,6 +71,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     setDraftState: draft.setDraftState,
     insertTextState: draft.insertTextState,
     applyStarter: draft.applyStarter,
+    applySlashTemplate: draft.applySlashTemplate,
     updateTemplateSlot: draft.updateTemplateSlot,
     exitTemplateToPlainText: draft.exitTemplateToPlainText,
     clearTemplateSession: draft.clearTemplateSession,

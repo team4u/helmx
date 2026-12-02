@@ -20,6 +20,7 @@ import type {
   PluginSlotContributionSpec,
   PluginUiContribution,
   Profile,
+  PromptTemplate,
   ProviderConfig,
   ScreenSpec,
   SettingsPanelSpec,
@@ -56,6 +57,7 @@ export const isPrototypeParamKey = (key: string): boolean => PROTOTYPE_PARAM_KEY
 
 export type ModelsCenterTab = 'providers' | 'defaults'
 export type PluginsCenterTab = 'plugins' | 'core'
+export type ProfilesCenterTab = 'profiles' | 'templates'
 
 export type ResolvedTarget =
   | { kind: 'conversation'; conversationId: number }
@@ -63,7 +65,7 @@ export type ResolvedTarget =
   | { kind: 'screen'; pluginId: string; screenId: string; params?: Record<string, string> }
   | { kind: 'overview'; params?: Record<string, string> }
   | { kind: 'plugins'; pluginId?: string; tab?: PluginsCenterTab; coreOwner?: string; coreAction?: string }
-  | { kind: 'profiles'; profileId?: string }
+  | { kind: 'profiles'; profileId?: string; tab?: ProfilesCenterTab; templateId?: string }
   | { kind: 'skills'; skillId?: string; nodeId?: string }
   | { kind: 'nodes'; nodeId?: string }
   | { kind: 'models'; providerId?: string; tab?: ModelsCenterTab }
@@ -231,8 +233,15 @@ export function resolveTargetString(
     return { kind: 'profiles' }
   }
   if (target.startsWith('profiles:')) {
-    const profileId = target.slice('profiles:'.length).trim()
-    return profileId === '' ? { kind: 'profiles' } : { kind: 'profiles', profileId }
+    const sub = target.slice('profiles:'.length).trim()
+    if (sub === '') return { kind: 'profiles' }
+    if (sub === 'templates') return { kind: 'profiles', tab: 'templates' }
+    if (sub.startsWith('templates/')) {
+      const templateId = sub.slice('templates/'.length)
+      if (templateId === '' || templateId.includes('/')) return null
+      return { kind: 'profiles', tab: 'templates', templateId }
+    }
+    return { kind: 'profiles', profileId: sub }
   }
   if (target === 'skills') {
     return { kind: 'skills' }
@@ -373,7 +382,11 @@ export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget
     )
   }
   if (a.kind === 'profiles' && b.kind === 'profiles') {
-    return a.profileId === b.profileId
+    const aTab: ProfilesCenterTab =
+      a.tab === 'templates' || (a.templateId !== undefined && a.templateId !== '') ? 'templates' : 'profiles'
+    const bTab: ProfilesCenterTab =
+      b.tab === 'templates' || (b.templateId !== undefined && b.templateId !== '') ? 'templates' : 'profiles'
+    return aTab === bTab && a.profileId === b.profileId && a.templateId === b.templateId
   }
   if (a.kind === 'skills' && b.kind === 'skills') {
     return a.skillId === b.skillId && (a.nodeId ?? undefined) === (b.nodeId ?? undefined)
@@ -491,6 +504,7 @@ export interface HelmxStoreValue {
   skills: SkillSummary[]
   actions: ActionManifest[]
   pluginConfigCatalog: PluginConfigCatalogEntry[]
+  templates: PromptTemplate[]
 
   // View routing & unified right-stage state
   primaryTarget: ResolvedTarget

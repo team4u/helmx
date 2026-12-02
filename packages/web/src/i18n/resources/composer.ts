@@ -107,6 +107,8 @@ export const composerMessages = {
   'composer.plusMenu.title': { en: 'Attachments and modes ({shortcut})', 'zh-CN': '附件与模式 ({shortcut})' },
   'composer.plusMenu.upload': { en: 'Upload attachment', 'zh-CN': '上传附件' },
   'composer.plusMenu.startersHeading': { en: 'Prompt templates', 'zh-CN': '引导模板' },
+  'composer.plusMenu.profileTemplatesHeading': { en: 'Profile templates', 'zh-CN': '角色模板' },
+  'composer.plusMenu.globalTemplatesHeading': { en: 'Global templates', 'zh-CN': '通用模板' },
   'composer.starter.slotsCount': { en: '{count} slots', 'zh-CN': '{count} 个变量' },
 
   // ---- Interactive template slot composer ----
@@ -120,6 +122,14 @@ export const composerMessages = {
   'composer.template.optionalTag': { en: 'optional', 'zh-CN': '可选' },
   'composer.template.requiredMissing': { en: 'Fill in "{name}" before sending', 'zh-CN': '请先填写「{name}」' },
   'composer.template.regionAria': { en: 'Template slot editor', 'zh-CN': '模板变量填空编辑区' },
+  'composer.template.presetSkippedTitle': {
+    en: 'Template one-turn model preset not applied',
+    'zh-CN': '未应用模板单轮模型预设',
+  },
+  'composer.template.presetSkippedBody': {
+    en: 'One-turn model override can only be staged while the conversation is idle',
+    'zh-CN': '单轮临时换模仅可在会话空闲时预填，请稍后再选择或手动切换模型',
+  },
 
   // ---- Composer placeholder (pure model) ----
   'composer.placeholder.idleMobile': { en: 'Type a message…', 'zh-CN': '输入消息…' },
@@ -332,8 +342,10 @@ export const composerMessages = {
   'composer.command.newHint': { en: 'Start new topic', 'zh-CN': '开始新话题' },
   'composer.command.clearHint': { en: 'Reset context', 'zh-CN': '重置上下文' },
   'composer.command.compactHint': { en: 'Compact context', 'zh-CN': '精简上下文' },
-  'composer.command.header': { en: 'Commands and skills', 'zh-CN': '命令与技能' },
-  'composer.command.noMatches': { en: 'No matching commands or skills', 'zh-CN': '没有匹配的命令或技能' },
+  'composer.command.header': { en: 'Commands, templates & skills', 'zh-CN': '命令、模板与技能' },
+  'composer.command.noMatches': { en: 'No matching commands, templates, or skills', 'zh-CN': '没有匹配的命令、模板或技能' },
+  'composer.command.templateProfileBadge': { en: 'Profile', 'zh-CN': '角色' },
+  'composer.command.templateGlobalBadge': { en: 'Global', 'zh-CN': '通用' },
   'composer.command.running': { en: 'Running {label}…', 'zh-CN': '正在执行 {label}…' },
   'composer.command.runningAria': { en: 'Running command', 'zh-CN': '命令执行中' },
   'composer.command.executed': { en: 'Command executed', 'zh-CN': '命令已执行' },

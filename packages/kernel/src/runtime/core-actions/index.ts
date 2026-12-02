@@ -42,6 +42,7 @@ import { registerNodeCoreActions } from './node.js'
 import { registerPluginCoreActions } from './plugin.js'
 import { registerProfileCoreActions } from './profile.js'
 import { registerSkillCoreActions } from './skill.js'
+import { registerTemplateCoreActions } from './template.js'
 import { registerCore, type CoreActionRegistrar } from './shared.js'
 
 /** Register all kernel-owned `core:*` actions onto `pluginHost`. */
@@ -57,4 +58,5 @@ export function registerCoreActions(runtime: CoreActionsRuntimeHost, pluginHost:
   registerPluginCoreActions(runtime, hostProxy, pluginHost)
   registerAskCoreActions(runtime, hostProxy)
   registerSkillCoreActions(runtime, hostProxy)
+  registerTemplateCoreActions(runtime, hostProxy)
 }
