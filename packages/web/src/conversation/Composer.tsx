@@ -57,6 +57,10 @@ import {
   latestHumanQueuedInput,
 } from './keybindings-model.js'
 import { lastEditableHumanInput } from './timeline-model.js'
+import {
+  TemplateSlotComposer,
+  type TemplateSlotComposerHandle,
+} from './TemplateSlotComposer.js'
 import { useComposerAttachments } from './use-composer-attachments.js'
 import { useComposerCompletions } from './use-composer-completions.js'
 
@@ -175,6 +179,7 @@ export const Composer = memo(function Composer({
   const [commandRegistry] = useState(() => createComposerCommandRegistry())
   const {
     text,
+    templateSession,
     attachments,
     editingEntryId,
     sending,
@@ -187,6 +192,10 @@ export const Composer = memo(function Composer({
     sendInFlight,
     setDraftState,
     insertTextState,
+    applyStarter,
+    updateTemplateSlot,
+    exitTemplateToPlainText,
+    clearTemplateSession,
     readLiveDraft,
     cancelEdit,
     uploadFiles,
@@ -269,6 +278,23 @@ export const Composer = memo(function Composer({
   const conversationProfile = useMemo(
     () => profiles.find((p) => p.id === conversation.profileId),
     [profiles, conversation.profileId],
+  )
+  const profileStarters =
+    conversationProfile?.starters !== undefined && conversationProfile.starters.length > 0
+      ? conversationProfile.starters
+      : undefined
+  const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
+  const sendWithTemplateValidation = useCallback(
+    async (busyMode?: WhenBusy, strict?: boolean): Promise<void> => {
+      if (templateSession !== undefined && templateHandleRef.current !== null) {
+        if (!templateHandleRef.current.validateAndFocusMissing()) {
+          if (strict) throw new Error(t('composer.send.busyOrEmpty'))
+          return
+        }
+      }
+      await send(busyMode, strict)
+    },
+    [send, t, templateSession],
   )
   const conversationScope = useMemo(
     () => conversationSkillScope(conversation),
@@ -440,6 +466,13 @@ export const Composer = memo(function Composer({
             commands: plusMenuCommands,
             commandsDisabled: runningCommand !== null,
             onRunCommand: runPluginCommandDirect,
+            ...(composerEditable && profileStarters !== undefined
+              ? {
+                  starters: profileStarters,
+                  startersDisabled: sendInFlight,
+                  onApplyStarter: applyStarter,
+                }
+              : {}),
           })}
           completions={buildComposerCompletionGroup(completions)}
           slots={{
@@ -525,6 +558,21 @@ export const Composer = memo(function Composer({
                   ) : null}
                 </>
               ) : undefined,
+            templateEditor:
+              templateSession !== undefined ? (
+                <TemplateSlotComposer
+                  handleRef={templateHandleRef}
+                  session={templateSession}
+                  disabled={sendInFlight || !composerEditable}
+                  onSlotChange={updateTemplateSlot}
+                  onSubmit={(ev) => {
+                    void sendWithTemplateValidation(working ? busyEnterMode(ev.metaKey || ev.ctrlKey) : 'followUp')
+                  }}
+                  onEditAsText={exitTemplateToPlainText}
+                  onClear={clearTemplateSession}
+                  onPasteFiles={fileHandlers.onPaste}
+                />
+              ) : undefined,
             modelPicker: (
               <ModelPicker
                 conversation={conversation}
@@ -552,7 +600,7 @@ export const Composer = memo(function Composer({
                 envBlocker={envBlocker}
                 text={text}
                 hasAttachments={attachments.length > 0}
-                send={send}
+                send={sendWithTemplateValidation}
                 abortTurn={abortTurn}
               />
             ),

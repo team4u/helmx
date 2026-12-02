@@ -14,6 +14,7 @@ import { useIsMobile } from '../composer-model.js'
 import { COMPOSER_SHORTCUTS } from '../keybindings-model.js'
 import { StandbyProfilePicker } from '../StandbyProfilePicker.js'
 import { isCoarseTouchViewport, type StandbyProfileOption } from '../standby-model.js'
+import { parsePromptTemplate } from '../template-slots-model.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 
@@ -113,19 +114,28 @@ export function StandbyIntro({
       ) : null}
       {profile.starters !== undefined && profile.starters.length > 0 ? (
         <div className="timeline-starters">
-          {profile.starters.map((starter, index) => (
-            <button
-              key={`starter-${index}-${starter.label}`}
-              type="button"
-              className="timeline-starter-btn"
-              title={starter.prompt}
-              disabled={sending}
-              onClick={() => onApplyStarter(starter.prompt)}
-            >
-              <HelmxIcon name="corner-down-right" size={11} />
-              <span className="timeline-starter-label">{starter.label}</span>
-            </button>
-          ))}
+          {profile.starters.map((starter, index) => {
+            const parsed = parsePromptTemplate(starter.prompt)
+            return (
+              <button
+                key={`starter-${index}-${starter.label}`}
+                type="button"
+                className={`timeline-starter-btn${parsed.hasSlots ? ' timeline-starter-btn-template' : ''}`}
+                title={starter.prompt}
+                disabled={sending}
+                data-template-slots={parsed.hasSlots ? parsed.slots.length : undefined}
+                onClick={() => onApplyStarter(starter.prompt)}
+              >
+                <HelmxIcon name={parsed.hasSlots ? 'sliders' : 'corner-down-right'} size={11} />
+                <span className="timeline-starter-label">{starter.label}</span>
+                {parsed.hasSlots ? (
+                  <span className="timeline-starter-slot-count mono tabular-nums" aria-hidden="true">
+                    {parsed.slots.length}
+                  </span>
+                ) : null}
+              </button>
+            )
+          })}
         </div>
       ) : null}
       {!showZeroModelCta ? (

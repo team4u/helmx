@@ -32,6 +32,7 @@ import {
   type ContainmentExclusions,
 } from './timeline-containment-model.js'
 import type { OutlineAnchor } from './outline-model.js'
+import { parsePromptTemplate } from './template-slots-model.js'
 import {
   buildActiveEntryIndex,
   buildAssistantModelBoundaries,
@@ -341,18 +342,27 @@ export function ConversationTimeline({
             ) : null}
             {startersVisible ? (
               <div className="timeline-starters">
-                {starters.map((starter, index) => (
-                  <button
-                    key={`starter-${index}-${starter.label}`}
-                    type="button"
-                    className="timeline-starter-btn"
-                    title={starter.prompt}
-                    onClick={() => onRequestStarter?.(starter.prompt)}
-                  >
-                    <HelmxIcon name="corner-down-right" size={11} />
-                    <span className="timeline-starter-label">{starter.label}</span>
-                  </button>
-                ))}
+                {starters.map((starter, index) => {
+                  const parsed = parsePromptTemplate(starter.prompt)
+                  return (
+                    <button
+                      key={`starter-${index}-${starter.label}`}
+                      type="button"
+                      className={`timeline-starter-btn${parsed.hasSlots ? ' timeline-starter-btn-template' : ''}`}
+                      title={starter.prompt}
+                      data-template-slots={parsed.hasSlots ? parsed.slots.length : undefined}
+                      onClick={() => onRequestStarter?.(starter.prompt)}
+                    >
+                      <HelmxIcon name={parsed.hasSlots ? 'sliders' : 'corner-down-right'} size={11} />
+                      <span className="timeline-starter-label">{starter.label}</span>
+                      {parsed.hasSlots ? (
+                        <span className="timeline-starter-slot-count mono tabular-nums" aria-hidden="true">
+                          {parsed.slots.length}
+                        </span>
+                      ) : null}
+                    </button>
+                  )
+                })}
               </div>
             ) : null}
           </div>

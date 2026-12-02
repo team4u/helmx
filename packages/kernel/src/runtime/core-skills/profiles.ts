@@ -12,7 +12,7 @@ export const PROFILES_SKILL_OWNER = 'core:profiles'
 
 const PROFILES_SKILL_TEMPLATE = `---
 name: {{SKILL_ID}}
-description: Use when inspecting, creating, configuring, or deleting Profiles (roles), SYSTEM.md personas, restrictToCwd guardrails, or skill allowlists via core:profiles.* actions.
+description: Use when inspecting, creating, configuring, or deleting Profiles (roles), SYSTEM.md personas, starter slot templates, restrictToCwd guardrails, or skill allowlists via core:profiles.* actions.
 managedByPlugin: {{MANAGED_BY}}
 ---
 
@@ -49,15 +49,44 @@ Manage roles (Profiles) via \`run_action({ actionId: "core:profiles.<id>", input
 - **Deletion Protection**: Default \`assistant\`, plugin-managed Profiles, and Profiles still bound to any conversation cannot be deleted.
 `
 
+/**
+ * Literal starter-slot syntax documentation appended after `renderSkillTemplate`.
+ * Kept separate because this section intentionally documents user-facing `{{...}}`
+ * interactive slot syntax that must remain verbatim in the emitted SKILL.md.
+ */
+const PROFILES_STARTER_SLOTS_SECTION = `
+## Starter Prompt Templates (Interactive Slot Syntax)
+
+Starter prompts (\`starters: [{ label, prompt }]\`, max 6 items; \`label\` <= 24 code points) support lightweight inline fill-in slots when clicked in the standby pane or active conversation \`+\` menu:
+
+- **\`{{name}}\`** — required text slot (blocks submit until filled).
+- **\`{{name=default}}\`** — text slot pre-filled with \`default\` (editable or clearable; does not block submit).
+- **\`{{name:opt1|opt2|opt3}}\`** — single-select enum slot (requires at least 2 distinct non-empty options; defaults to the first option).
+- **\`{{name?}}\`** — optional text slot (outputs an empty string when left blank; never blocks submit).
+
+### Layout, Synchronization & Restraint Rules
+
+- **Standalone multiline slots**: placing a slot alone on its own line (surrounded only by optional spaces/tabs) automatically renders it as an auto-growing multi-line textarea — ideal for pasted source material such as \`{{原文内容}}\` or \`{{source_text}}\`.
+- **Same-name synchronization**: repeating the same \`name\` inside one prompt shares a single value across every occurrence.
+- **No false positives**: keep braces tight with no outer whitespace inside \`{{...}}\` (patterns like \`{{ .Values }}\` and \`\${{ secrets.TOKEN }}\` are intentionally treated as plain text).
+- **Stay restrained**: limit each starter to 1–4 high-value variables. Never embed an optional \`{{opt?}}\` inside half-open punctuation or parentheses (e.g. avoid \`（备注：{{note?}}）\`, which leaves dangling \`（备注：）\` when blank); prefer a default such as \`{{出处=无}}\` or place optional text on a clean standalone line.
+
+### Examples
+
+- Clipping & summarizing source text (default inline slot + standalone multiline slot):
+  \`提炼以下内容要点存入 inbox（出处：{{出处=无}}）：\\n{{原文内容}}\`
+- Scoped review / digest (enum slot + default slot):
+  \`扫描最近 {{范围:7天|14天|30天}} 的记录，围绕 {{关注方向=全部主题}} 给出整理建议。\`
+`
+
 const profilesSkillVars: Record<string, string> = {
   SKILL_ID: PROFILES_SKILL_ID,
   MANAGED_BY: PROFILES_SKILL_OWNER,
 }
 
-export const PROFILES_SKILL_MD: string = renderSkillTemplate(
-  PROFILES_SKILL_TEMPLATE,
-  profilesSkillVars,
-)
+export const PROFILES_SKILL_MD: string =
+  renderSkillTemplate(PROFILES_SKILL_TEMPLATE, profilesSkillVars) +
+  PROFILES_STARTER_SLOTS_SECTION
 
 export const PROFILES_SKILL_ASSET: BuiltinSkillAsset = {
   id: PROFILES_SKILL_ID,

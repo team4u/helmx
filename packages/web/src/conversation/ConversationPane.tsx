@@ -54,6 +54,7 @@ interface PanePrefill {
   attachments?: ConversationAttachmentRef[]
   tick: number
   onlyIfEmpty?: boolean
+  activateTemplate?: boolean
 }
 
 export interface ConversationPaneProps {
@@ -164,7 +165,7 @@ export function ConversationPane({
   // 空白会话引导词：仅回填草稿（onlyIfEmpty 交 Composer 原子保护，非空草稿不覆盖）
   const requestStarter = useCallback((text: string): void => {
     prefillTickRef.current += 1
-    setPrefill({ text, tick: prefillTickRef.current, onlyIfEmpty: true })
+    setPrefill({ text, tick: prefillTickRef.current, onlyIfEmpty: true, activateTemplate: true })
   }, [])
 
   // 新话题：进入该智能体待命页并继承当前会话环境（远端节点/目录不回落本机）；

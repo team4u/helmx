@@ -4,7 +4,7 @@
  * toolbar / status slots, env bar, model picker and the send control. The draft itself lives
  * in `standby-model` (per standby key), not in component state.
  */
-import { useCallback, useMemo, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
 import {
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
@@ -39,6 +39,11 @@ import { isComposerSubmitEnterEvent } from '../keybindings-model.js'
 import { useComposerAttachments } from '../use-composer-attachments.js'
 import { useComposerCompletions } from '../use-composer-completions.js'
 import { useLocalFilePreviewUrls } from '../use-image-preview-urls.js'
+import {
+  TemplateSlotComposer,
+  type TemplateSlotComposerHandle,
+} from '../TemplateSlotComposer.js'
+import { updateTemplateSessionValue } from '../template-slots-model.js'
 import { buildStandbyAttachmentItems } from './standby-attachment-items.js'
 import { StandbyComposerAboveBox } from './StandbyComposerAboveBox.js'
 
@@ -114,11 +119,52 @@ export function StandbyComposer({
 
   const readLiveDraft = useCallback((): string => getStandbyDraft(draftKey).text, [draftKey])
   const setDraftState = useCallback((next: string): void => {
-    updateStandbyDraft(draftKey, { text: next })
+    updateStandbyDraft(draftKey, { text: next, templateSession: undefined })
   }, [draftKey])
   const setDraftMeta = useCallback((metaKey: string, value: unknown): void => {
     setStandbyDraftInputMeta(draftKey, metaKey, value)
   }, [draftKey])
+
+  const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
+  const pendingTextareaFocusRef = useRef<'end' | 'start' | null>(null)
+
+  useEffect(() => {
+    if (draft.templateSession !== undefined || pendingTextareaFocusRef.current === null) return
+    const mode = pendingTextareaFocusRef.current
+    pendingTextareaFocusRef.current = null
+    const el = textareaRef.current
+    if (el === null || !el.isConnected) return
+    el.focus({ preventScroll: true })
+    const pos = mode === 'end' ? el.value.length : 0
+    el.setSelectionRange(pos, pos)
+  }, [draft.templateSession, textareaRef])
+
+  const handleTemplateSlotChange = useCallback(
+    (name: string, value: string): void => {
+      const current = getStandbyDraft(draftKey).templateSession
+      if (current === undefined) return
+      const next = updateTemplateSessionValue(current, name, value)
+      updateStandbyDraft(draftKey, { templateSession: next.session, text: next.text })
+    },
+    [draftKey],
+  )
+
+  const handleExitTemplateToPlainText = useCallback((): void => {
+    pendingTextareaFocusRef.current = 'end'
+    updateStandbyDraft(draftKey, { templateSession: undefined })
+  }, [draftKey])
+
+  const handleClearTemplateSession = useCallback((): void => {
+    pendingTextareaFocusRef.current = 'start'
+    updateStandbyDraft(draftKey, { text: '', templateSession: undefined })
+  }, [draftKey])
+
+  const handleSend = useCallback((): void => {
+    if (getStandbyDraft(draftKey).templateSession !== undefined && templateHandleRef.current !== null) {
+      if (!templateHandleRef.current.validateAndFocusMissing()) return
+    }
+    if (!sendDisabled) onSend()
+  }, [draftKey, onSend, sendDisabled])
 
   const standbyScope = useMemo(
     () => standbySkillScope(draft, profile),
@@ -240,6 +286,19 @@ export function StandbyComposer({
           />
         ),
         boxBanner: runningCommand !== null ? <ComposerCommandBanner command={runningCommand} /> : undefined,
+        templateEditor:
+          draft.templateSession !== undefined ? (
+            <TemplateSlotComposer
+              handleRef={templateHandleRef}
+              session={draft.templateSession}
+              disabled={busy}
+              onSlotChange={handleTemplateSlotChange}
+              onSubmit={() => handleSend()}
+              onEditAsText={handleExitTemplateToPlainText}
+              onClear={handleClearTemplateSession}
+              onPasteFiles={fileHandlers.onPaste}
+            />
+          ) : undefined,
         modelPicker: (
           <StandbyModelPicker
             draftKey={draftKey}
@@ -277,7 +336,7 @@ export function StandbyComposer({
               disabled={sendDisabled}
               className="btn-send"
               icon={<HelmxIcon name="arrow-up" size={18} />}
-              onClick={onSend}
+              onClick={handleSend}
               title={envError !== null ? envError : t('composer.standby.sendTitle')}
               aria-label={busy ? t('composer.standby.sendingAria') : runningCommand !== null ? t('composer.command.runningAria') : t('composer.sendControls.send')}
             />

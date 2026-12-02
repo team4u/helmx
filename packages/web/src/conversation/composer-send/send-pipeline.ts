@@ -80,6 +80,8 @@ export function useComposerSendPipeline(
     liveDraftRef,
     syncLiveDraft,
     setText,
+    setTemplateSession,
+    templateSessionRef,
     setAttachments,
     setEditingEntryId,
     envBlockedRef,
@@ -107,7 +109,11 @@ export function useComposerSendPipeline(
       const activeAndMounted = isActiveMountedConversation(targetConversationId)
       const sameConversation = isActiveConversation(targetConversationId)
       const live = liveDraftRef.current
-      const draftModified = live.text !== '' || live.targetEntryId !== null || live.attachments.length > 0
+      const draftModified =
+        live.text !== '' ||
+        templateSessionRef.current !== undefined ||
+        live.targetEntryId !== null ||
+        live.attachments.length > 0
       if (res.status === 'withdrawn') {
         if (sameConversation && !draftModified) {
           applyHistoryEdit(baseTarget)
@@ -220,6 +226,7 @@ export function useComposerSendPipeline(
       if (slash) return
     }
     const targetEntryId = editingEntryId
+    const frozenTemplateSession = templateSessionRef.current
     const frozenAttachments = [...attachments]
     const sentAttachments = new Set(frozenAttachments.map((attachment) => attachment.artifactId))
     const canApplyOneTurn =
@@ -238,6 +245,7 @@ export function useComposerSendPipeline(
     setSending(true)
     onSendingChange?.(true)
     setText('')
+    setTemplateSession(undefined)
     // Optimistically exit edit mode; on failure roll back per the frozen version.
     setEditingEntryId(null)
     syncLiveDraft('', null, frozenAttachments)
@@ -246,8 +254,9 @@ export function useComposerSendPipeline(
     // picked another edit target, keep the present state — the old target
     // never flows back.
     const restoreDraftIfUntouched = (): void => {
-      if (!shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)) return
+      if (templateSessionRef.current !== undefined || !shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)) return
       setText(draft)
+      setTemplateSession(frozenTemplateSession)
       if (frozenDraft.targetEntryId !== null) setEditingEntryId(frozenDraft.targetEntryId)
       syncLiveDraft(draft, frozenDraft.targetEntryId, frozenAttachments)
     }
@@ -286,7 +295,9 @@ export function useComposerSendPipeline(
       const sameConversation = isActiveConversation(targetConversationId)
       const activeAndMounted = isActiveMountedConversation(targetConversationId)
       const canRestoreInline =
-        sameConversation && shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)
+        sameConversation &&
+        templateSessionRef.current === undefined &&
+        shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)
       if (canRestoreInline) {
         restoreDraftIfUntouched()
       }
@@ -294,6 +305,7 @@ export function useComposerSendPipeline(
         setRecoverableDraft({
           conversationId: targetConversationId,
           text: draft,
+          ...(frozenTemplateSession !== undefined ? { templateSession: frozenTemplateSession } : {}),
           ...(frozenDraft.targetEntryId !== null ? { entryId: frozenDraft.targetEntryId } : {}),
           attachments: frozenAttachments,
           kind: 'failed',

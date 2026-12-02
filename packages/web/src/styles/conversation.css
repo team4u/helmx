@@ -518,6 +518,20 @@
   }
 }
 .timeline-starter-btn .timeline-starter-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.timeline-starter-slot-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-muted);
+  color: var(--fg-muted);
+  font-size: 10.5px;
+  line-height: 1;
+  flex-shrink: 0;
+}
 
 @media (max-width: 680px) {
   .timeline-starters { gap: 6px; }

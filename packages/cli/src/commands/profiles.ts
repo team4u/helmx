@@ -50,7 +50,7 @@ const semanticFlags: FlagSpec[] = [
   { name: 'system-file', type: 'string', help: 'read SYSTEM.md from local file' },
   { name: 'skills', type: 'json', help: 'skill allowlist JSON string array (e.g. \'["git-commit"]\'; [] disables all skills; mutually exclusive with --all-skills)' },
   { name: 'all-skills', type: 'boolean', help: 'remove skills key to restore all available skills (mutually exclusive with --skills)' },
-  { name: 'starters', type: 'json', help: 'blank conversation starter prompts JSON array (e.g. \'[{"label":"Weekly report","prompt":"..."}]\', max 6 items; [] clears to defaults)' },
+  { name: 'starters', type: 'json', help: 'starter prompts JSON array (e.g. \'[{"label":"Weekly report","prompt":"Summarize {{range:7d|14d}} for {{topic=all}}"}]\'; supports {{name}}/{{name=default}}/{{name:a|b}}/{{name?}} slots, max 6 items; [] clears to defaults)' },
   { name: 'restrict-to-cwd', type: 'boolean', help: 'restrict file tools (read/write/edit/register_artifact) and subagent cwd to the conversation working directory (guardrail, not an OS sandbox; --restrict-to-cwd=false disables)' },
 ]
 

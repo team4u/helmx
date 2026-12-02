@@ -733,7 +733,9 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split plug
     assert.equal(fm.managedByPlugin, entry.owner)
     assert.ok(fm.description.length > 0, `${entry.asset.id} must have a non-empty description`)
     assert.ok(
-      !/\{\{[^}]*\}\}/.test(entry.asset.skillMd),
+      entry.asset.id === PROFILES_SKILL_ID
+        ? !/\{\{\s*[A-Z][A-Z0-9_]*\s*\}\}/.test(entry.asset.skillMd)
+        : !/\{\{[^}]*\}\}/.test(entry.asset.skillMd),
       `${entry.asset.id} SKILL.md must leave zero template placeholders`,
     )
     for (const [refName, refContent] of Object.entries(entry.asset.references)) {
@@ -786,6 +788,13 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split plug
   assert.ok(PROFILES_SKILL_MD.includes('core:profiles.update'))
   assert.ok(PROFILES_SKILL_MD.includes('core:profiles.delete'))
   assert.ok(PROFILES_SKILL_MD.includes('restrictToCwd'))
+  assert.ok(PROFILES_SKILL_MD.includes('starter slot templates'))
+  assert.ok(PROFILES_SKILL_MD.includes('## Starter Prompt Templates (Interactive Slot Syntax)'))
+  assert.ok(PROFILES_SKILL_MD.includes('{{name}}'))
+  assert.ok(PROFILES_SKILL_MD.includes('{{name=default}}'))
+  assert.ok(PROFILES_SKILL_MD.includes('{{name:opt1|opt2|opt3}}'))
+  assert.ok(PROFILES_SKILL_MD.includes('{{name?}}'))
+  assert.ok(PROFILES_SKILL_MD.includes('{{原文内容}}'))
   assert.ok(!PROFILES_SKILL_MD.includes('## Conversation Lifecycle Actions'))
 
   // nodes split out under core:nodes

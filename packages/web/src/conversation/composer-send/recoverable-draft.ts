@@ -8,10 +8,12 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { PendingAttachment } from '../composer-model.js'
+import type { TemplateSessionState } from '../template-slots-model.js'
 
 export interface RecoverableComposerDraft {
   conversationId: number
   text: string
+  templateSession?: TemplateSessionState
   entryId?: number
   attachments: PendingAttachment[]
   kind: 'failed' | 'withdrawn'
@@ -39,6 +41,9 @@ export function setRecoverableDraft(draft: RecoverableComposerDraft): void {
   recoverableDrafts.set(draft.conversationId, {
     conversationId: draft.conversationId,
     text: draft.text,
+    ...(draft.templateSession !== undefined
+      ? { templateSession: { template: draft.templateSession.template, values: { ...draft.templateSession.values } } }
+      : {}),
     ...(draft.entryId !== undefined ? { entryId: draft.entryId } : {}),
     attachments: [...draft.attachments],
     kind: draft.kind,
