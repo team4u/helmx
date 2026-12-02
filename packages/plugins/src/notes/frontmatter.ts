@@ -11,10 +11,13 @@
  *   optional `rawRecord` (no raw `<details>` HTML).
  */
 
+import type { NoteMetadataField } from './contracts.js'
+
 export interface ParsedNoteMarkdown {
   title: string
   tags: string[]
   capturedAt?: string
+  extraFields?: NoteMetadataField[]
   body: string
   rawRecord?: string
   excerpt: string
@@ -138,19 +141,55 @@ interface FrontmatterData {
   title?: string
   tags: string[]
   capturedAt?: string
+  extraFields: NoteMetadataField[]
   rest: string
+}
+
+function parseBlockScalarLines(
+  fmLines: readonly string[],
+  startIndex: number,
+  marker: string,
+): { value: string; lastIndex: number } {
+  const block: string[] = []
+  let indent = -1
+  let lastIndex = startIndex
+
+  for (let j = startIndex + 1; j < fmLines.length; j += 1) {
+    const raw = fmLines[j]!
+    if (raw.trim() === '') {
+      block.push('')
+      continue
+    }
+    const leading = raw.length - raw.trimStart().length
+    if (indent === -1) {
+      if (leading === 0) break
+      indent = leading
+    }
+    if (leading < indent) break
+    block.push(raw.slice(indent))
+    lastIndex = j
+  }
+
+  while (block.length > 0 && block[block.length - 1] === '') block.pop()
+  const value = marker.startsWith('>')
+    ? block
+        .map((l) => l.trim())
+        .filter((l) => l !== '')
+        .join(' ')
+    : block.join('\n')
+  return { value: value.trim(), lastIndex }
 }
 
 function extractFrontmatter(normalizedText: string): FrontmatterData {
   if (!normalizedText.startsWith('---')) {
-    return { tags: [], rest: normalizedText }
+    return { tags: [], extraFields: [], rest: normalizedText }
   }
   const firstNewline = normalizedText.indexOf('\n')
   if (firstNewline === -1) {
-    return { tags: [], rest: normalizedText }
+    return { tags: [], extraFields: [], rest: normalizedText }
   }
   if (normalizedText.slice(0, firstNewline).trim() !== '---') {
-    return { tags: [], rest: normalizedText }
+    return { tags: [], extraFields: [], rest: normalizedText }
   }
 
   const lines = normalizedText.slice(firstNewline + 1).split('\n')
@@ -163,7 +202,7 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
     }
   }
   if (closeLineIndex === -1) {
-    return { tags: [], rest: normalizedText }
+    return { tags: [], extraFields: [], rest: normalizedText }
   }
 
   const fmLines = lines.slice(0, closeLineIndex)
@@ -172,26 +211,47 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
   let title: string | undefined
   let capturedAt: string | undefined
   const tags: string[] = []
-  let activeListKey: string | undefined
+  const extraFields: NoteMetadataField[] = []
+  let activeListTarget: { kind: 'tags' } | { kind: 'extra'; field: NoteMetadataField } | undefined
 
-  for (const rawLine of fmLines) {
+  for (let i = 0; i < fmLines.length; i += 1) {
+    const rawLine = fmLines[i]!
     const trimmed = rawLine.trim()
     if (trimmed === '' || trimmed.startsWith('#')) continue
 
     const listMatch = /^\s*-\s+(.*)$/.exec(rawLine)
-    if (listMatch !== null && activeListKey !== undefined) {
-      if (activeListKey === 'tags') {
-        const val = parseScalar(listMatch[1]!)
+    if (listMatch !== null && activeListTarget !== undefined) {
+      const val = parseScalar(listMatch[1]!)
+      if (activeListTarget.kind === 'tags') {
         if (val !== '') tags.push(val)
+      } else if (val !== '') {
+        activeListTarget.field.items ??= []
+        activeListTarget.field.items.push(val)
       }
       continue
     }
 
-    activeListKey = undefined
-    const kvMatch = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(trimmed)
+    activeListTarget = undefined
+    const kvMatch = /^([A-Za-z0-9_.-]+)\s*:(.*)$/.exec(trimmed)
     if (kvMatch === null) continue
-    const key = kvMatch[1]!.toLowerCase()
+    const rawKey = kvMatch[1]!
+    const key = rawKey.toLowerCase()
     const rawValue = kvMatch[2]!.trim()
+
+    if (rawValue === '>' || rawValue === '>-' || rawValue === '|' || rawValue === '|-') {
+      const { value, lastIndex } = parseBlockScalarLines(fmLines, i, rawValue)
+      i = lastIndex
+      if (key === 'title') {
+        if (value !== '') title = value
+      } else if (key === 'captured_at' || key === 'capturedat' || key === 'date') {
+        if (value !== '' && (key !== 'date' || capturedAt === undefined)) {
+          capturedAt = value
+        }
+      } else {
+        extraFields.push({ key: rawKey, value })
+      }
+      continue
+    }
 
     if (key === 'title') {
       const parsed = parseScalar(rawValue)
@@ -203,10 +263,55 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
       }
     } else if (key === 'tags') {
       if (rawValue === '') {
-        activeListKey = 'tags'
+        activeListTarget = { kind: 'tags' }
       } else {
         tags.push(...parseInlineArray(rawValue))
       }
+    } else if (rawValue === '') {
+      const field: NoteMetadataField = { key: rawKey }
+      // Detect indented nested block if the next meaningful line is indented (not a `- ` list item).
+      let hasList = false
+      let nestedIndent = -1
+      const nestedLines: string[] = []
+      let nestedLast = i
+      for (let j = i + 1; j < fmLines.length; j += 1) {
+        const nextRaw = fmLines[j]!
+        const nextTrimmed = nextRaw.trim()
+        if (nextTrimmed === '' || nextTrimmed.startsWith('#')) {
+          if (nestedIndent !== -1) nestedLines.push('')
+          continue
+        }
+        if (/^\s*-\s+(.*)$/.test(nextRaw)) {
+          if (nestedIndent === -1) {
+            hasList = true
+          }
+          break
+        }
+        const leading = nextRaw.length - nextRaw.trimStart().length
+        if (leading === 0) break
+        if (nestedIndent === -1) nestedIndent = leading
+        nestedLines.push(nextRaw.slice(Math.min(leading, nestedIndent)))
+        nestedLast = j
+      }
+      if (hasList) {
+        field.items = []
+        extraFields.push(field)
+        activeListTarget = { kind: 'extra', field }
+      } else if (nestedLines.length > 0) {
+        while (nestedLines.length > 0 && nestedLines[nestedLines.length - 1]!.trim() === '') {
+          nestedLines.pop()
+        }
+        field.value = nestedLines.join('\n')
+        extraFields.push(field)
+        i = nestedLast
+      } else {
+        field.value = ''
+        extraFields.push(field)
+      }
+    } else if (rawValue.startsWith('[') && rawValue.endsWith(']')) {
+      extraFields.push({ key: rawKey, items: dedupeStrings(parseInlineArray(rawValue)) })
+    } else {
+      extraFields.push({ key: rawKey, value: parseScalar(rawValue) })
     }
   }
 
@@ -214,6 +319,7 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
     ...(title !== undefined ? { title } : {}),
     tags: dedupeStrings(tags),
     ...(capturedAt !== undefined ? { capturedAt } : {}),
+    extraFields,
     rest,
   }
 }
@@ -289,6 +395,7 @@ export function parseNoteMarkdown(rawContent: string, relPath: string): ParsedNo
     title,
     tags: fm.tags,
     ...(fm.capturedAt !== undefined ? { capturedAt: fm.capturedAt } : {}),
+    ...(fm.extraFields.length > 0 ? { extraFields: fm.extraFields } : {}),
     body,
     ...(rawRecord !== undefined ? { rawRecord } : {}),
     excerpt,

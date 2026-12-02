@@ -524,6 +524,7 @@ export async function readVaultNote(vaultDir: string, rawPath: string): Promise<
     ...(parsed.rawRecord !== undefined ? { rawRecord: parsed.rawRecord } : {}),
     tags: parsed.tags,
     ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
+    ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),
     modifiedAt: Math.round(info.mtimeMs),
     size: info.size,
     sha256: sha256Hex(rawBuffer),

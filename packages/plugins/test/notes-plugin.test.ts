@@ -115,6 +115,32 @@ test('frontmatter parser: parses double-quoted/unquoted colons, inline & multili
   const parsedPlain = parseNoteMarkdown(plainFile, 'inbox/2026-04/20260412-short-note.md')
   assert.equal(parsedPlain.title, '20260412-short-note')
   assert.equal(parsedPlain.body, '只有一句短笔记，没有标题。')
+  assert.equal(parsedPlain.extraFields, undefined)
+
+  // Custom extra frontmatter fields (source, author, array, block) are preserved in declaration order
+  const clippingNote = [
+    '---',
+    'title: "剪藏: 微内核设计"',
+    'source: "https://example.com/microkernel"',
+    'tags: ["架构"]',
+    'reviewers:',
+    '  - alice',
+    '  - bob',
+    'summary: |',
+    '  第一点',
+    '  第二点',
+    '---',
+    '',
+    '剪藏正文。',
+  ].join('\n')
+  const parsedClipping = parseNoteMarkdown(clippingNote, 'inbox/2026-04/clipping.md')
+  assert.equal(parsedClipping.title, '剪藏: 微内核设计')
+  assert.deepEqual(parsedClipping.tags, ['架构'])
+  assert.deepEqual(parsedClipping.extraFields, [
+    { key: 'source', value: 'https://example.com/microkernel' },
+    { key: 'reviewers', items: ['alice', 'bob'] },
+    { key: 'summary', value: '第一点\n第二点' },
+  ])
 })
 
 test('normalizeNoteRelPath & default assets: validates paths, starter labels <= 24 code points, and SYSTEM.md summary <= 100 code points', TIMEOUT, () => {

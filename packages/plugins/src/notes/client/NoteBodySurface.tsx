@@ -6,11 +6,14 @@
  */
 import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import {
+  Badge,
   Button,
   Callout,
+  Card,
   EmptyState,
   HelmxIcon,
   Kbd,
+  KvGrid,
   LoadingState,
   Stack,
   Textarea,
@@ -133,6 +136,37 @@ export function NoteBodySurface({
 
   return (
     <div className="notes-reader-wrap">
+      {note.extraFields !== undefined && note.extraFields.length > 0 ? (
+        <Card variant="subtle" className="notes-extra-meta-card">
+          <KvGrid
+            className="notes-extra-meta-grid"
+            items={note.extraFields.map((field) => ({
+              key: <span className="notes-extra-meta-key mono">{field.key}</span>,
+              value:
+                field.items !== undefined ? (
+                  field.items.length > 0 ? (
+                    <div className="notes-extra-meta-tags">
+                      {field.items.map((item, idx) => (
+                        <Badge key={`${field.key}:${idx}:${item}`} tone="neutral">
+                          {item}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="notes-extra-meta-empty">--</span>
+                  )
+                ) : field.value !== undefined && field.value.includes('\n') ? (
+                  <pre className="notes-extra-meta-block mono selectable">{field.value}</pre>
+                ) : field.value !== undefined && field.value !== '' ? (
+                  <span className="notes-extra-meta-scalar selectable">{field.value}</span>
+                ) : (
+                  <span className="notes-extra-meta-empty">--</span>
+                ),
+            }))}
+          />
+        </Card>
+      ) : null}
+
       {note.body !== '' ? (
         <MarkdownView
           text={note.body}

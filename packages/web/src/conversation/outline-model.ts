@@ -22,6 +22,7 @@
 
 import type { ConversationEntry, InputOrigin } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { extractMarkdownFrontmatter } from './markdown-frontmatter-model.js'
 import {
   parseHelmxInputData,
   toolSummaryText,
@@ -205,10 +206,18 @@ function scanHeadingsFromMarkdown(
   state: { activeFence: string | null },
   out: ExtractedHeading[],
   linesOut?: number[],
+  skipFrontmatter = false,
 ): void {
   if (typeof markdown !== 'string' || markdown === '') return
   const lines = markdown.split(/\r?\n/)
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+  let startLine = 0
+  if (skipFrontmatter && state.activeFence === null) {
+    const frontmatter = extractMarkdownFrontmatter(markdown)
+    if (frontmatter !== null) {
+      startLine = frontmatter.closeFenceLine + 1
+    }
+  }
+  for (let lineIdx = startLine; lineIdx < lines.length; lineIdx++) {
     const rawLine = lines[lineIdx]!
     const trimmedStart = rawLine.trimStart().replace(/^(?:>\s*)+/, '')
     const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmedStart)
@@ -240,7 +249,7 @@ function scanHeadingsFromMarkdown(
 
 export function extractMarkdownHeadings(markdown: string): ExtractedHeading[] {
   const headings: ExtractedHeading[] = []
-  scanHeadingsFromMarkdown(markdown, { activeFence: null }, headings)
+  scanHeadingsFromMarkdown(markdown, { activeFence: null }, headings, undefined, true)
   return headings
 }
 
@@ -248,7 +257,7 @@ export function extractMarkdownHeadings(markdown: string): ExtractedHeading[] {
 export function extractMarkdownHeadingLines(markdown: string): number[] {
   const headings: ExtractedHeading[] = []
   const lines: number[] = []
-  scanHeadingsFromMarkdown(markdown, { activeFence: null }, headings, lines)
+  scanHeadingsFromMarkdown(markdown, { activeFence: null }, headings, lines, true)
   return lines
 }
 

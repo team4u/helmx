@@ -16,6 +16,8 @@ import {
   type BadgeTone,
   type SelectOption,
 } from '@helmx/ui'
+import { extractMarkdownFrontmatter } from '../conversation/markdown-frontmatter-model.js'
+import { MarkdownFrontmatterCard } from '../conversation/MarkdownFrontmatterCard.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useOptionalStoreActions } from '../lib/store-context.js'
@@ -28,7 +30,6 @@ import {
 import {
   buildSkillFileList,
   isSkillMarkdownFile,
-  renderSkillDocMarkdown,
   skillFileLanguage,
 } from './skill-reader-model.js'
 import type { SkillScope } from './skill-scope-model.js'
@@ -185,7 +186,8 @@ export function SkillDetailDrawer({
     meta: f.meta,
   }))
 
-  const displayText = richText ? renderSkillDocMarkdown(content, t) : content
+  const frontmatter = richText && content !== '' ? extractMarkdownFrontmatter(content) : null
+  const richBodyText = frontmatter !== null ? frontmatter.body : content
   const sourceLanguage = skillFileLanguage(activePath)
   const lineCount = content === '' ? 0 : content.split('\n').length
 
@@ -364,7 +366,16 @@ export function SkillDetailDrawer({
                         />
                       ) : richText ? (
                         <div className="skill-reader-doc selectable">
-                          <MarkdownView text={displayText} />
+                          {frontmatter !== null && frontmatter.fields.length > 0 ? (
+                            <MarkdownFrontmatterCard
+                              fields={frontmatter.fields}
+                              title={t('skills.reader.metadataHeading')}
+                              variant="elevated"
+                            />
+                          ) : null}
+                          {richBodyText !== '' || frontmatter === null ? (
+                            <MarkdownView text={richBodyText} />
+                          ) : null}
                         </div>
                       ) : (
                         <div className="skill-reader-code">

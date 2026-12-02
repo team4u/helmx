@@ -97,11 +97,9 @@ export const skillsMessages = {
   'skills.drawer.readingContent': { en: 'Reading skill content…', 'zh-CN': '正在读取技能内容…' },
   'skills.drawer.fileEmpty': { en: 'The file is empty', 'zh-CN': '文件内容为空' },
 
-  // Compact file reader model copy (frontmatter metadata table).
+  // Compact file reader model copy (frontmatter metadata card).
   'skills.reader.metadataHeading': { en: 'Skill metadata', 'zh-CN': '技能元数据' },
   'skills.reader.mainFile': { en: 'Main file', 'zh-CN': '主规程' },
-  'skills.reader.fieldHeader': { en: 'Field', 'zh-CN': '字段' },
-  'skills.reader.valueHeader': { en: 'Value', 'zh-CN': '内容' },
 
   // Scoped node-skill API validation errors
   'skills.scopeApi.catalogInvalid': {

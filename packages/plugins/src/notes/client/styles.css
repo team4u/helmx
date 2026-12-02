@@ -367,6 +367,48 @@
   max-width: 780px;
 }
 
+.notes-extra-meta-card .helmx-card-body {
+  padding: 10px 12px;
+}
+
+.notes-extra-meta-grid {
+  gap: 6px 14px;
+}
+
+.notes-extra-meta-key {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.notes-extra-meta-scalar {
+  color: var(--fg);
+  line-height: 1.5;
+}
+
+.notes-extra-meta-empty {
+  color: var(--fg-muted);
+}
+
+.notes-extra-meta-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.notes-extra-meta-block {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .notes-markdown-body {
   font-size: 13.5px;
   line-height: 1.65;

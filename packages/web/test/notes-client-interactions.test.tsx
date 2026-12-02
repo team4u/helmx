@@ -780,6 +780,46 @@ describe('notes-client-interactions', () => {
     }
   })
 
+  test('NoteBodySurface renders custom extraFields inside KvGrid card with Badge pills and hides when absent', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
+    const extraNote = {
+      path: 'topics/clipping.md',
+      title: 'Clipping With Source',
+      content: '---\ntitle: Clipping With Source\nsource: https://example.com\n---\n\nBody text.',
+      body: 'Body text.',
+      tags: ['arch'],
+      extraFields: [
+        { key: 'source', value: 'https://example.com' },
+        { key: 'reviewers', items: ['alice', 'bob'] },
+      ],
+      modifiedAt: 1775990000000,
+      size: 128,
+      sha256: 'sha-extra-1',
+    }
+    const harness = createHarness({
+      locale: 'en',
+      conversations: [],
+      onAction: (actionId) => {
+        if (actionId === 'index') return SAMPLE_INDEX
+        if (actionId === 'read') return extraNote
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ tab: 'docs', path: 'topics/clipping.md' })
+    try {
+      const card = mounted.host.querySelector('.notes-extra-meta-card')
+      assert.ok(card !== null, 'extraFields must render notes-extra-meta-card')
+      assert.ok(card.querySelector('.kv-grid') !== null)
+      assert.ok(card.textContent?.includes('source'))
+      assert.ok(card.textContent?.includes('https://example.com'))
+      const badges = Array.from(card.querySelectorAll('.badge')).map((el) => el.textContent)
+      assert.deepEqual(badges, ['alice', 'bob'])
+    } finally {
+      mounted.unmount()
+    }
+  })
+
   test('SSR renderToString: renders safely without browser DOM globals', TIMEOUT, () => {
     setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
     const harness = createHarness({

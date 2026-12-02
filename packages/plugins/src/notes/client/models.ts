@@ -46,6 +46,12 @@ export interface NotesIndexResult {
   tags: NoteTagCount[]
 }
 
+export interface NoteMetadataField {
+  key: string
+  value?: string
+  items?: string[]
+}
+
 export interface NoteReadResult {
   path: string
   title: string
@@ -54,6 +60,7 @@ export interface NoteReadResult {
   rawRecord?: string
   tags: string[]
   capturedAt?: string
+  extraFields?: NoteMetadataField[]
   modifiedAt: number
   size: number
   sha256: string

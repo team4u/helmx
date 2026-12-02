@@ -31,8 +31,6 @@ import {
   buildSkillFileList,
   extractSkillFrontmatter,
   isSkillMarkdownFile,
-  renderSkillDocMarkdown,
-  renderSkillFrontmatterTable,
   skillFileBasename,
   skillFileLanguage,
 } from '../src/skills/skill-reader-model.js'
@@ -400,80 +398,6 @@ test('skill-reader-model: extractSkillFrontmatter parses fields and body (single
   assert.deepEqual(extractSkillFrontmatter('---\n---\n# 正文'), { fields: [], body: '# 正文' })
 })
 
-test('skill-reader-model: renderSkillFrontmatterTable converts fields in order into a metadata table with safe escaping', { timeout: 60_000 }, () => {
-  // Regular conversion: heading + header row + field rows, order preserved
-  assert.equal(
-    renderSkillFrontmatterTable([
-      { key: 'name', value: 'agent-browser' },
-      { key: 'description', value: 'Browser automation CLI' },
-      { key: 'managedByPlugin', value: 'builtin:workflow' },
-    ], enT),
-    [
-      '## Skill metadata',
-      '',
-      '| Field | Value |',
-      '| --- | --- |',
-      '| name | agent-browser |',
-      '| description | Browser automation CLI |',
-      '| managedByPlugin | builtin:workflow |',
-    ].join('\n'),
-  )
-
-  // An empty field sequence returns '' (nothing to render; no empty table injected)
-  assert.equal(renderSkillFrontmatterTable([], enT), '')
-
-  // Safe escaping: pipes / newlines / angle brackets / ampersands / backslashes never break the table column structure
-  const escaped = renderSkillFrontmatterTable([
-    { key: 'description', value: 'a | b\nsecond <hr> & "x" \\y' },
-  ], enT)
-  assert.ok(
-    escaped.includes('| description | a \\| b second &lt;hr> &amp; "x" \\\\y |'),
-    '竖线转义、换行折空格、< 转字符引用、& 转义、反斜杠加倍',
-  )
-  // Escaped cells stay single-line (newlines fold into spaces, preserving the GFM table row structure)
-  const cell = escaped.split('\n').find((l) => l.startsWith('| description |'))
-  assert.ok(cell !== undefined && !/\r|\n/.test(cell), 'metadata cells must stay single-line')
-})
-
-test('skill-reader-model: renderSkillDocMarkdown unified doc view (table + body in one flow, unclosed fallback)', { timeout: 60_000 }, () => {
-  // With frontmatter: the metadata table comes first, the body follows
-  assert.equal(
-    renderSkillDocMarkdown('---\nname: helmx-cli\ndescription: 手册\n---\n\n# 正文\n\n段落。', enT),
-    [
-      '## Skill metadata',
-      '',
-      '| Field | Value |',
-      '| --- | --- |',
-      '| name | helmx-cli |',
-      '| description | 手册 |',
-      '',
-      '# 正文',
-      '',
-      '段落。',
-    ].join('\n'),
-  )
-
-  // Without frontmatter: the body returns verbatim
-  assert.equal(renderSkillDocMarkdown('# 标题\n\n正文', enT), '# 标题\n\n正文')
-
-  // Unclosed frontmatter: fall back to the raw text, never truncate the body
-  const unclosed = '---\nname: x\n# 正文'
-  assert.equal(renderSkillDocMarkdown(unclosed, enT), unclosed)
-
-  // Starting with a non-fence divider: no false positives, raw text returned
-  const dashes = '----\nname: x\n----\n# 正文'
-  assert.equal(renderSkillDocMarkdown(dashes, enT), dashes)
-
-  // Frontmatter only: just the metadata table
-  assert.equal(
-    renderSkillDocMarkdown('---\nname: x\n---\n', enT),
-    '## Skill metadata\n\n| Field | Value |\n| --- | --- |\n| name | x |',
-  )
-
-  // Empty frontmatter (no fields): body verbatim, no empty table injected
-  assert.equal(renderSkillDocMarkdown('---\n---\n# 正文', enT), '# 正文')
-})
-
 test('skill-reader-model: skillFileLanguage derives the syntax language from the file suffix', { timeout: 60_000 }, () => {
   assert.equal(skillFileLanguage(''), 'markdown')
   assert.equal(skillFileLanguage('references/guide.md'), 'markdown')
@@ -724,7 +648,7 @@ test('SkillDetailDrawer: SSR renders the single-row file toolbar and rich reader
   assert.doesNotMatch(html, emojiRegex, 'SkillDetailDrawer output must contain no emoji')
 })
 
-test('SkillDetailDrawer: rich mode converts frontmatter into a metadata table flowing with the body; source mode keeps the raw text', { timeout: 60_000 }, async () => {
+test('SkillDetailDrawer: rich mode converts frontmatter into a KvGrid metadata card flowing with the body; source mode keeps the raw text', { timeout: 60_000 }, async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
@@ -747,26 +671,20 @@ test('SkillDetailDrawer: rich mode converts frontmatter into a metadata table fl
     )
   })
 
-  // Rich by default: .skill-reader-doc holds both the metadata table and the body in one content flow
+  // Rich by default: .skill-reader-doc holds both the metadata KvGrid card and the body in one content flow
   const readerBody = host.querySelector('.skill-reader-body') as HTMLElement
   assert.equal(readerBody.getAttribute('data-mode'), 'rich', 'Markdown files default to rich mode')
   const doc = host.querySelector('.skill-reader-doc') as HTMLElement
   assert.ok(doc, 'rich mode must render the MarkdownView reader area')
 
-  // Metadata table: heading + header row + field rows in original YAML order
-  assert.ok(doc.textContent?.includes('Skill metadata'), 'must render the skill metadata heading')
-  const table = doc.querySelector('table') as HTMLTableElement
-  assert.ok(table, 'frontmatter must convert into a rendered Markdown table')
-  const headerCells = Array.from(table.querySelectorAll('thead th')).map((c) => c.textContent)
-  assert.deepEqual(headerCells, ['Field', 'Value'], 'the header must be the field/value columns')
-  const rows = Array.from(table.querySelectorAll('tbody tr')).map(
-    (tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.textContent),
-  )
-  assert.deepEqual(rows, [
-    ['name', 'helmx-cli'],
-    ['description', '头部元信息'],
-    ['managedByPlugin', 'builtin:workflow'],
-  ], 'fields keep their original YAML order')
+  // Metadata card: heading + KvGrid key/value pairs in original YAML order
+  const card = doc.querySelector('.md-frontmatter-card') as HTMLElement
+  assert.ok(card, 'frontmatter must convert into a rendered MarkdownFrontmatterCard')
+  assert.ok(card.textContent?.includes('Skill metadata'), 'must render the skill metadata heading')
+  const kvKeys = Array.from(card.querySelectorAll('.kv-key')).map((el) => el.textContent)
+  const kvVals = Array.from(card.querySelectorAll('.kv-val')).map((el) => el.textContent)
+  assert.deepEqual(kvKeys, ['name', 'description', 'managedByPlugin'], 'fields keep their original YAML order')
+  assert.deepEqual(kvVals, ['helmx-cli', '头部元信息', 'builtin:workflow'])
 
   // The body follows in the same content flow; raw YAML key/value syntax never leaks
   assert.ok(doc.textContent?.includes('正文标题'), 'the body after the frontmatter must survive (zh fixture)')
@@ -791,7 +709,7 @@ test('SkillDetailDrawer: rich mode converts frontmatter into a metadata table fl
   assert.ok(codeWrap.textContent?.includes('name: helmx-cli'), 'source mode must keep the raw YAML frontmatter')
   assert.ok(codeWrap.textContent?.includes('# 正文标题'), 'source mode must keep the raw body (zh fixture)')
 
-  // Switch back to rich: table + body restored, still no raw YAML
+  // Switch back to rich: metadata card + body restored, still no raw YAML
   const richBtn = Array.from(host.querySelectorAll('button')).find(
     (b) => b.textContent?.includes('Rich text'),
   ) as HTMLButtonElement
@@ -799,7 +717,7 @@ test('SkillDetailDrawer: rich mode converts frontmatter into a metadata table fl
     richBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
   assert.equal(readerBody.getAttribute('data-mode'), 'rich', 'switching back to rich mode works')
-  assert.ok(host.querySelector('.skill-reader-doc table'), 'the rich reader area restores the metadata table')
+  assert.ok(host.querySelector('.skill-reader-doc .md-frontmatter-card'), 'the rich reader area restores the metadata card')
 
   await act(async () => {
     root.unmount()
@@ -1133,13 +1051,14 @@ test('SkillDetailDrawer: skill.description no longer renders as a standalone blo
   assert.ok(readerEl, 'the skill-reader must render')
   assert.ok(!readerEl.textContent?.includes(longDesc), 'the model description field must not enter the reader directly')
 
-  // Description info comes only from the frontmatter-converted metadata table, in the same content flow as the body
+  // Description info comes only from the frontmatter metadata card, in the same content flow as the body
   const doc = host.querySelector('.skill-reader-doc') as HTMLElement
   assert.ok(doc, 'the unified document content flow must render')
-  const cells = Array.from(doc.querySelectorAll('table td')).map((td) => td.textContent)
-  assert.ok(cells.includes('description'), 'the metadata table must include the description field row')
-  assert.ok(cells.includes('文件内描述'), 'the description value must come from the in-file frontmatter, not the model field (zh fixture)')
-  assert.ok(doc.textContent?.includes('规程正文'), 'the body renders in the same flow as the metadata table (zh fixture)')
+  const kvKeys = Array.from(doc.querySelectorAll('.md-frontmatter-card .kv-key')).map((el) => el.textContent)
+  const kvVals = Array.from(doc.querySelectorAll('.md-frontmatter-card .kv-val')).map((el) => el.textContent)
+  assert.ok(kvKeys.includes('description'), 'the metadata card must include the description field row')
+  assert.ok(kvVals.includes('文件内描述'), 'the description value must come from the in-file frontmatter, not the model field (zh fixture)')
+  assert.ok(doc.textContent?.includes('规程正文'), 'the body renders in the same flow as the metadata card (zh fixture)')
 
   await act(async () => {
     root.unmount()

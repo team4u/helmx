@@ -2,9 +2,9 @@
  * Pure-function model for the skill file reader.
  *
  * Provides the compact file reader of SkillDetailDrawer with file list
- * building, Markdown detection, YAML frontmatter parsing, Markdown metadata
- * table conversion and syntax language derivation. Follows the web Fast
- * Refresh rule: pure functions and constants live here, never in components.
+ * building, Markdown detection, YAML frontmatter parsing, and syntax
+ * language derivation. Follows the web Fast Refresh rule: pure functions
+ * and constants live here, never in components.
  */
 import { parseSkillFrontmatterLines, type SkillFrontmatterField } from '@helmx/protocol/browser'
 import { detectLanguage } from '../conversation/code-language.js'
@@ -87,54 +87,6 @@ export function extractSkillFrontmatter(text: string): SkillFrontmatterDoc | nul
   const rest = lines.slice(end + 1)
   while (rest.length > 0 && rest[0]!.trim() === '') rest.shift()
   return { fields, body: rest.join('\n') }
-}
-
-/** Escape a Markdown table cell safely: backslashes and pipes are escaped to
- * keep the column structure intact, & and < become character references so
- * react-markdown does not swallow the value as raw HTML, and newlines fold
- * into spaces so a cell stays single-line (GFM table cells carry no block
- * line breaks). */
-function escapeTableCellValue(value: string): string {
-  return value
-    .replace(/\\/g, '\\\\')
-    .replace(/\|/g, '\\|')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/\r\n?|\n/g, ' ')
-}
-
-/** Convert the frontmatter field sequence into a Markdown table (with the
- * "skill metadata" heading row). Fields keep their original YAML order; an
- * empty field sequence returns '' (nothing to render). */
-export function renderSkillFrontmatterTable(
-  fields: readonly SkillFrontmatterField[],
-  t: WebMessageTranslator,
-): string {
-  if (fields.length === 0) return ''
-  const rows = fields.map(
-    (f) => `| ${escapeTableCellValue(f.key)} | ${escapeTableCellValue(f.value)} |`,
-  )
-  return [
-    `## ${t('skills.reader.metadataHeading')}`,
-    '',
-    `| ${t('skills.reader.fieldHeader')} | ${t('skills.reader.valueHeader')} |`,
-    '| --- | --- |',
-    ...rows,
-  ].join('\n')
-}
-
-/** Unified document view for rich reading mode: converts the top YAML
- * frontmatter of SKILL.md into a Markdown metadata table with the body right
- * after it in the same content flow (desktop and mobile share the same DOM
- * and rendering logic). Without frontmatter the body returns verbatim; an
- * unclosed fence or a non-'---' first line falls back to the raw text — the
- * body is never truncated. Source mode bypasses this conversion. */
-export function renderSkillDocMarkdown(text: string, t: WebMessageTranslator): string {
-  const parsed = extractSkillFrontmatter(text)
-  if (parsed === null) return text
-  const table = renderSkillFrontmatterTable(parsed.fields, t)
-  if (table === '') return parsed.body
-  return parsed.body === '' ? table : `${table}\n\n${parsed.body}`
 }
 
 /**

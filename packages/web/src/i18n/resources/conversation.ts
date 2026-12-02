@@ -513,6 +513,7 @@ export const conversationMessages = {
   'conv.preview.zoomOut': { en: 'Zoom out', 'zh-CN': '缩小' },
   'conv.preview.zoomReset': { en: 'Reset', 'zh-CN': '重置' },
   'conv.preview.openOriginal': { en: 'Open original', 'zh-CN': '打开原图' },
+  'conv.preview.metadataHeading': { en: 'Metadata', 'zh-CN': '元数据' },
 
   // --- Workspace file preview modal ----------------------------------------------------------------------
   'conv.workspaceFile.previewAria': { en: 'Workspace file preview: {path}', 'zh-CN': '工作区文件预览：{path}' },

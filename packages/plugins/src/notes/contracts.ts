@@ -59,6 +59,12 @@ export interface NotesIndexResult {
   tags: NoteTagCount[]
 }
 
+export interface NoteMetadataField {
+  key: string
+  value?: string
+  items?: string[]
+}
+
 export interface NoteReadResult {
   path: string
   title: string
@@ -67,6 +73,7 @@ export interface NoteReadResult {
   rawRecord?: string
   tags: string[]
   capturedAt?: string
+  extraFields?: NoteMetadataField[]
   modifiedAt: number
   size: number
   sha256: string
@@ -174,6 +181,21 @@ export const READ_INPUT_SCHEMA = {
   },
 } as const
 
+export const NOTE_METADATA_FIELD_SCHEMA = {
+  type: 'object',
+  required: ['key'],
+  additionalProperties: false,
+  properties: {
+    key: { type: 'string', description: 'Frontmatter metadata field key' },
+    value: { type: 'string', description: 'Optional scalar or multiline string value' },
+    items: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional string array value for list fields',
+    },
+  },
+} as const
+
 export const READ_OUTPUT_SCHEMA = {
   type: 'object',
   required: ['path', 'title', 'content', 'body', 'tags', 'modifiedAt', 'size', 'sha256'],
@@ -186,6 +208,11 @@ export const READ_OUTPUT_SCHEMA = {
     rawRecord: { type: 'string', description: 'Optional preserved raw record section extracted from the trailing block' },
     tags: { type: 'array', items: { type: 'string' }, description: 'Normalized frontmatter tags' },
     capturedAt: { type: 'string', description: 'Optional ISO capture timestamp from frontmatter' },
+    extraFields: {
+      type: 'array',
+      items: NOTE_METADATA_FIELD_SCHEMA,
+      description: 'Optional custom frontmatter metadata fields beyond title, tags, and capturedAt',
+    },
     modifiedAt: { type: 'number', description: 'Last modified timestamp in epoch milliseconds' },
     size: { type: 'integer', description: 'File size in UTF-8 bytes' },
     sha256: { type: 'string', description: 'SHA-256 content digest for optimistic CAS saving' },
