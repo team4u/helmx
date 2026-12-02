@@ -908,39 +908,52 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('cold recovery of missing helmx_conversations rows does not degrade peer fork back into a child conversation', { timeout: 60_000 }, async () => {
+  it('cold restart preserves peer fork independence and fails closed if helmx_conversations rows are missing', { timeout: 60_000 }, async () => {
     const dir = await makeTempDir('helmx-runtime-fork-cold-recovery-')
     let sourceId = 0
     let peerForkId = 0
 
-    const kernel1 = await openRuntime(dir)
     try {
-      const source = await kernel1.conversations.createConversation({ title: 'cold source' })
-      sourceId = source.id
-      kernel1.__faux.setResponses([fauxAssistantMessage('seed reply')])
-      await kernel1.conversations.submitInput(sourceId, 'seed question')
-      await kernel1.conversations.waitForIdle(sourceId)
+      const kernel1 = await openRuntime(dir)
+      try {
+        const source = await kernel1.conversations.createConversation({ title: 'cold source' })
+        sourceId = source.id
+        kernel1.__faux.setResponses([fauxAssistantMessage('seed reply')])
+        await kernel1.conversations.submitInput(sourceId, 'seed question')
+        await kernel1.conversations.waitForIdle(sourceId)
 
-      const peerFork = await kernel1.conversations.forkConversation(sourceId, { title: 'cold peer fork' })
-      peerForkId = peerFork.id
-      assert.equal(peerFork.parentConversationId, undefined)
-    } finally {
-      await kernel1.close()
-    }
+        const peerFork = await kernel1.conversations.forkConversation(sourceId, { title: 'cold peer fork' })
+        peerForkId = peerFork.id
+        assert.equal(peerFork.parentConversationId, undefined)
 
-    const rawDb = new DatabaseSync(join(dir, 'state.sqlite'))
-    try {
-      rawDb.exec('DELETE FROM helmx_conversations')
-    } finally {
-      rawDb.close()
-    }
+        kernel1.__faux.setResponses([fauxAssistantMessage('fork own reply')])
+        await kernel1.conversations.submitInput(peerForkId, 'fork own turn')
+        await kernel1.conversations.waitForIdle(peerForkId)
+      } finally {
+        await kernel1.close()
+      }
 
-    const kernel2 = await openRuntime(dir)
-    try {
-      const recoveredFork = kernel2.conversations.getConversation(peerForkId)
-      assert.equal(recoveredFork.parentConversationId, undefined)
+      const kernel2 = await openRuntime(dir)
+      try {
+        const recoveredFork = kernel2.conversations.getConversation(peerForkId)
+        assert.equal(recoveredFork.parentConversationId, undefined)
+      } finally {
+        await kernel2.close()
+      }
+
+      const rawDb = new DatabaseSync(join(dir, 'state.sqlite'))
+      try {
+        rawDb.prepare('DELETE FROM helmx_conversations WHERE id = ?').run(peerForkId)
+      } finally {
+        rawDb.close()
+      }
+
+      await assert.rejects(
+        openRuntime(dir),
+        (err: unknown) => err instanceof HelmxError && err.code === 'store_data_corrupted',
+        'startup recovery must fail closed with store_data_corrupted when a non-empty peer fork loses its helmx_conversations row',
+      )
     } finally {
-      await kernel2.close()
       await cleanupDir(dir)
     }
   })
