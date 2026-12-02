@@ -946,6 +946,168 @@ test('skills: user-authored skills are unaffected by managed overrides (ensureSk
   assert.ok((await skills.readFile('user-skill', 'references/extra.md')).includes('user appended'))
 })
 
+test('skills: saveCustomSkill & deleteCustomSkill enforce frontmatter/managed/external/symlink boundaries and atomic reference sync', { timeout: 60_000 }, async () => {
+  const dataDir = await freshDataDir()
+  const extRoot = await freshDataDir()
+  await ensureDataDir(dataDir)
+  await mkdir(join(extRoot, 'shared-only'), { recursive: true })
+  await writeFile(
+    join(extRoot, 'shared-only', 'SKILL.md'),
+    '---\nname: shared-only\ndescription: External shared skill\n---\n\nExternal body.\n',
+  )
+  await mkdir(join(extRoot, 'shadowed-skill'), { recursive: true })
+  await writeFile(
+    join(extRoot, 'shadowed-skill', 'SKILL.md'),
+    '---\nname: shadowed-skill\ndescription: External baseline\n---\n\nExternal version.\n',
+  )
+
+  const skills = new SkillService(dataDir, { externalRoots: [extRoot] })
+  await skills.ensureSkill({
+    id: 'active-managed',
+    skillMd: '---\nname: active-managed\ndescription: Active managed\nmanagedByPlugin: core:host\n---\nmanaged\n',
+    references: {},
+  })
+
+  // Disabled plugin's managed skill sitting on disk (not in memory managedSkillIds)
+  await mkdir(join(dataDir, 'skills', 'disabled-managed'), { recursive: true })
+  await writeFile(
+    join(dataDir, 'skills', 'disabled-managed', 'SKILL.md'),
+    '---\nname: disabled-managed\ndescription: Disabled plugin skill\nmanagedByPlugin: builtin:notes\n---\nmanaged on disk\n',
+  )
+
+  // 1. Create custom skill with nested references
+  const saved = await skills.saveCustomSkill('deploy-runbook', {
+    skillMd: '---\nname: Deploy Runbook\ndescription: Standard deployment guide\n---\n\n# Deploy\n',
+    references: {
+      'references/rollback.md': '# Rollback\n',
+      'references/db/migrate.md': '# Migrate\n',
+    },
+  })
+  assert.equal(saved.id, 'deploy-runbook')
+  assert.equal(saved.name, 'Deploy Runbook')
+  assert.equal(saved.description, 'Standard deployment guide')
+  assert.equal(saved.managedByPlugin, undefined)
+  assert.deepEqual(saved.references, ['references/db/migrate.md', 'references/rollback.md'])
+  assert.equal(await skills.readFile('deploy-runbook', 'references/db/migrate.md'), '# Migrate\n')
+
+  // 2. Updating with omitted references preserves existing reference files
+  const updatedMdOnly = await skills.saveCustomSkill('deploy-runbook', {
+    skillMd: '---\nname: Deploy Runbook v2\ndescription: Updated guide\n---\n\n# Deploy v2\n',
+  })
+  assert.equal(updatedMdOnly.name, 'Deploy Runbook v2')
+  assert.deepEqual(updatedMdOnly.references, ['references/db/migrate.md', 'references/rollback.md'])
+
+  // 3. Updating with explicit references prunes retired reference files and empty subdirs
+  const pruned = await skills.saveCustomSkill('deploy-runbook', {
+    skillMd: '---\nname: Deploy Runbook v3\ndescription: Pruned guide\n---\n\n# Deploy v3\n',
+    references: {
+      'references/rollback.md': '# Rollback v2\n',
+    },
+  })
+  assert.deepEqual(pruned.references, ['references/rollback.md'])
+  assert.equal(existsSync(join(dataDir, 'skills', 'deploy-runbook', 'references', 'db')), false)
+
+  // 4. Rejects invalid ids, empty skillMd, malformed frontmatter, managedByPlugin spoofing, bad reference paths, oversized files
+  await assert.rejects(
+    () => skills.saveCustomSkill('../evil', { skillMd: '---\nname: x\n---\nhi\n' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+  await assert.rejects(
+    () => skills.saveCustomSkill('bad:colon', { skillMd: '---\nname: x\n---\nhi\n' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+  await assert.rejects(
+    () => skills.saveCustomSkill('deploy-runbook', { skillMd: '   \n' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+  await assert.rejects(
+    () => skills.saveCustomSkill('spoof-empty', { skillMd: '---\nname: x\nmanagedByPlugin:\n---\nhi\n' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+  await assert.rejects(
+    () => skills.saveCustomSkill('spoof-owner', { skillMd: '---\nname: x\nmanagedByPlugin: core:host\n---\nhi\n' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'managed_skill_readonly' && err.status === 403,
+  )
+  await assert.rejects(
+    () => skills.saveCustomSkill('active-managed', { skillMd: '---\nname: x\n---\ntamper\n' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'managed_skill_readonly' && err.status === 403,
+  )
+  await assert.rejects(
+    () => skills.saveCustomSkill('disabled-managed', { skillMd: '---\nname: x\n---\ntamper\n' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'managed_skill_readonly' && err.status === 403,
+  )
+  for (const badRef of ['SKILL.md', '../escape.md', '/abs.md', '.git/config', 'references/node_modules/a.js']) {
+    await assert.rejects(
+      () =>
+        skills.saveCustomSkill('deploy-runbook', {
+          skillMd: '---\nname: ok\n---\nok\n',
+          references: { [badRef]: 'x' },
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+      `expected validation_error for reference path "${badRef}"`,
+    )
+  }
+  await assert.rejects(
+    () => skills.saveCustomSkill('oversized-skill', { skillMd: 'x'.repeat(MAX_SKILL_FILE_BYTES + 1) }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_file_too_large' && err.status === 413,
+  )
+  await assert.rejects(
+    () =>
+      skills.saveCustomSkill('oversized-ref', {
+        skillMd: '---\nname: ok\n---\nok\n',
+        references: { 'references/big.md': 'x'.repeat(MAX_SKILL_FILE_BYTES + 1) },
+      }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_file_too_large' && err.status === 413,
+  )
+
+  // 5. Rejects symlinked skill directory on save & delete without touching outside target
+  const outsideTarget = await freshDataDir()
+  await symlink(outsideTarget, join(dataDir, 'skills', 'linked-custom'))
+  await assert.rejects(
+    () => skills.saveCustomSkill('linked-custom', { skillMd: '---\nname: x\n---\nhi\n' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_path_escape' && err.status === 403,
+  )
+  await assert.rejects(
+    () => skills.deleteCustomSkill('linked-custom'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_path_escape' && err.status === 403,
+  )
+  assert.equal(existsSync(outsideTarget), true)
+
+  // 6. Delete protections: active managed, disabled on-disk managed, external-only read-only, missing
+  await assert.rejects(
+    () => skills.deleteCustomSkill('active-managed'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'managed_skill_readonly' && err.status === 403,
+  )
+  await assert.rejects(
+    () => skills.deleteCustomSkill('disabled-managed'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'managed_skill_readonly' && err.status === 403,
+  )
+  await assert.rejects(
+    () => skills.deleteCustomSkill('shared-only'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'external_skill_readonly' && err.status === 403,
+  )
+  assert.equal(existsSync(join(extRoot, 'shared-only', 'SKILL.md')), true, 'external root must never be modified')
+  await assert.rejects(
+    () => skills.deleteCustomSkill('does-not-exist'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+  )
+
+  // 7. Local dataDir override of an external skill can be saved & deleted without touching external copy
+  await skills.saveCustomSkill('shadowed-skill', {
+    skillMd: '---\nname: shadowed-skill\ndescription: Local override\n---\n\nLocal version.\n',
+  })
+  assert.ok((await skills.readFile('shadowed-skill')).includes('Local version.'))
+  await skills.deleteCustomSkill('shadowed-skill')
+  assert.equal(existsSync(join(dataDir, 'skills', 'shadowed-skill')), false)
+  assert.equal(existsSync(join(extRoot, 'shadowed-skill', 'SKILL.md')), true)
+  assert.ok((await skills.readFile('shadowed-skill')).includes('External version.'))
+
+  // 8. Delete custom skill removes directory and clears cache cleanly
+  await skills.deleteCustomSkill('deploy-runbook')
+  assert.equal(existsSync(join(dataDir, 'skills', 'deploy-runbook')), false)
+  assert.equal(await skills.get('deploy-runbook'), undefined)
+})
+
 test('skills: ensureSkill rejects symlinked dirs and file/dir collisions without writing outside skills root', { timeout: 60_000 }, async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)

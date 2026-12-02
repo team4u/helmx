@@ -5,7 +5,7 @@
  * Request/Response use the base lib's DOM types, with no dependency on node builtins.
  */
 
-import type { ConversationOwnership, ConversationSummary } from './conversation.js'
+import type { ConversationOwnership, ConversationSummary, ModelThinkingLevel } from './conversation.js'
 import type { HelmxErrorDetail } from './error.js'
 
 export interface ApiErrorBody {
@@ -27,6 +27,30 @@ export interface AuthToken {
 export interface CredentialSummary {
   id: string
   configured: boolean
+}
+
+/** `PUT /api/conversations/:id/runtime-model` request body. */
+export interface ConversationRuntimeModelRequest {
+  /** Target concrete (`provider/model`) or tier (`tier/<id>`) model reference; mutually exclusive with `clear`. */
+  model?: string
+  /** Optional thinking level override (`''` clears thinking override on target model); requires `model`. */
+  thinkingLevel?: '' | ModelThinkingLevel
+  /** When true, automatically restore baseline model/thinking when the next run settles; requires `model`. */
+  resetOnRunEnd?: boolean
+  /** Pass `true` to clear any active transient runtime model override and restore baseline; mutually exclusive with `model`/`thinkingLevel`/`resetOnRunEnd`. */
+  clear?: boolean
+}
+
+/** `PUT /api/skills/:id` request body. */
+export interface SkillSaveRequest {
+  /** Full UTF-8 `SKILL.md` document (must parse cleanly and must not declare `managedByPlugin`). */
+  skillMd: string
+  /**
+   * Optional map of skill-directory-relative reference file paths (e.g. `references/guide.md`) to UTF-8 text.
+   * When omitted, existing reference files are preserved; when provided (including `{}`), declared files are
+   * written atomically and undeclared reference files in the bundle are pruned.
+   */
+  references?: Record<string, string>
 }
 
 /** `POST /api/conversations/:id/fork` request body. */
@@ -153,6 +177,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'conversations file',
   'conversations create',
   'conversations update',
+  'conversations runtime-model',
   'conversations delete',
   'conversations reset',
   'conversations compact',
@@ -212,6 +237,8 @@ export const CORE_CLI_COMMAND_PATHS = [
   'artifacts get',
   'skills list',
   'skills read',
+  'skills save',
+  'skills delete',
   'models list',
   'models default',
   'models providers',

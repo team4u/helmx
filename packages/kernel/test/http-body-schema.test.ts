@@ -35,6 +35,7 @@ function newCallLog(): CallLog {
   return {
     authSetup: [], authLogin: [], credentialSet: [], providersSave: [],
     pluginDisable: [], pluginConfig: [], actionInvoke: [], submitInput: [],
+    runtimeModel: [], skillSave: [], skillDelete: [],
     resetConversation: [], forkConversation: [], listAsks: [], answerAsk: [], withdrawQueuedInput: [], promoteQueuedInput: [],
     setDefaultModel: [], setModelThinkingDefault: [], setDisabledModels: [], issueNodeToken: [],
     upgradeNode: [], startNodeForward: [], execEnv: [],
@@ -66,7 +67,17 @@ function makeKernel(calls: CallLog = newCallLog()): CoreRoutesTarget {
       delete: async () => {},
       getSystem: async () => '',
     },
-    skills: { list: async () => [], readFile: async () => '' },
+    skills: {
+      list: async () => [],
+      readFile: async () => '',
+      saveCustomSkill: async (id: string, input: unknown) => {
+        calls.skillSave!.push([id, input])
+        return { id, name: id, references: [] }
+      },
+      deleteCustomSkill: async (id: string) => {
+        calls.skillDelete!.push(id)
+      },
+    },
     credentials: {
       list: async () => [],
       set: async (id: string, value: string) => {
@@ -117,6 +128,10 @@ function makeKernel(calls: CallLog = newCallLog()): CoreRoutesTarget {
       getConversationEntry: async (id: number, entryId: number) => { throw new HelmxError('not_found', `entry ${entryId} not found in conversation ${id}`, 404) },
       createConversation: async () => { throw new HelmxError('not_found', 'x', 404) },
       updateConversation: async () => { throw new HelmxError('not_found', 'x', 404) },
+      setConversationRuntimeModel: async (id: number, target: unknown) => {
+        calls.runtimeModel!.push([id, target])
+        return { id, runtimeModelOverride: target !== null ? true : undefined } as never
+      },
       deleteConversation: async () => { throw new HelmxError('not_found', 'x', 404) },
       submitInput: async (id: number, text: string, opts?: unknown) => {
         calls.submitInput!.push([id, text, opts])
@@ -1213,4 +1228,62 @@ test('plugins & skills router parity: unwired 501 not_supported, static routes, 
   assert.equal(skillTraversal.code, 'path_traversal')
   await expect400(kernel, 'GET', '/api/skills/demo-skill?path=')
   await expect400(kernel, 'GET', '/api/skills/.invalid')
+
+  // PUT /api/conversations/:id/runtime-model schema & mutual exclusion
+  const rtSet = await call(kernel, 'PUT', '/api/conversations/1/runtime-model', {
+    model: 'faux/alt',
+    thinkingLevel: 'high',
+    resetOnRunEnd: true,
+  })
+  assert.equal(rtSet.status, 200)
+  assert.deepEqual(calls.runtimeModel![0], [1, { model: 'faux/alt', thinkingLevel: 'high', resetOnRunEnd: true }])
+  const rtClear = await call(kernel, 'PUT', '/api/conversations/1/runtime-model', { clear: true })
+  assert.equal(rtClear.status, 200)
+  assert.deepEqual(calls.runtimeModel![1], [1, null])
+  for (const bad of [
+    {},
+    { clear: false },
+    { clear: true, model: 'faux/alt' },
+    { clear: true, thinkingLevel: 'high' },
+    { clear: true, resetOnRunEnd: true },
+    { clear: false, model: 'faux/alt' },
+    { thinkingLevel: 'high' },
+    { resetOnRunEnd: true },
+    { model: 'no-slash' },
+    { model: '' },
+    { model: 'faux/alt', extra: 1 },
+  ]) {
+    await expect400(kernel, 'PUT', '/api/conversations/1/runtime-model', bad)
+  }
+  const rtGet = await call(kernel, 'GET', '/api/conversations/1/runtime-model')
+  assert.equal(rtGet.status, 405)
+
+  // PUT / DELETE /api/skills/:id schema & method checks
+  const savedSkill = await call(kernel, 'PUT', '/api/skills/custom-1', {
+    skillMd: '---\nname: custom-1\n---\n# Body\n',
+    references: { 'references/a.md': 'alpha' },
+  })
+  assert.equal(savedSkill.status, 200)
+  assert.deepEqual(calls.skillSave![0], [
+    'custom-1',
+    { skillMd: '---\nname: custom-1\n---\n# Body\n', references: { 'references/a.md': 'alpha' } },
+  ])
+  const deletedSkill = await call(kernel, 'DELETE', '/api/skills/custom-1')
+  assert.equal(deletedSkill.status, 200)
+  assert.deepEqual(calls.skillDelete, ['custom-1'])
+  for (const bad of [
+    {},
+    { skillMd: '' },
+    { skillMd: '   ' },
+    { skillMd: 123 },
+    { skillMd: 'ok', references: [] },
+    { skillMd: 'ok', references: { 'references/a.md': 1 } },
+    { skillMd: 'ok', extra: true },
+  ]) {
+    await expect400(kernel, 'PUT', '/api/skills/custom-1', bad)
+  }
+  await expect400(kernel, 'PUT', '/api/skills/bad:colon', { skillMd: 'ok' })
+  await expect400(kernel, 'DELETE', '/api/skills/bad:colon')
+  const postSkill = await call(kernel, 'POST', '/api/skills/custom-1', {})
+  assert.equal(postSkill.status, 405)
 })

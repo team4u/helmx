@@ -34,6 +34,7 @@ import {
   parseConversationPatchWithGuard,
   parseConversationPromoteBody,
   parseConversationResetBody,
+  parseConversationRuntimeModelWithGuard,
   parseConversationWithdrawBody,
   parseGuardedStateSeqBody,
   parseIdParam,
@@ -70,6 +71,8 @@ export interface ConversationRoutesTarget {
         | 'withdrawQueuedInput'
         | 'promoteQueuedInput'
         | 'readConversationFile'
+        | 'setConversationRuntimeModel'
+        | 'setConversationRuntimeModelGuarded'
         | 'updateConversationGuarded'
         | 'deleteConversationGuarded'
         | 'deleteConversationsGuarded'
@@ -176,6 +179,27 @@ function dispatchConversationJsonRoutes(
         return kernel.conversations.updateConversationGuarded!(id, patch, processGuard(expectedStateSeq))
       }
       return kernel.conversations.updateConversation(id, patch)
+    },
+
+    'conversations.runtime_model': (input, ctx) => {
+      const id = input.conversationId as number
+      const { target, expectedStateSeq } = parseConversationRuntimeModelWithGuard(ctx.body)
+      if (ctx.route.authKind === 'process') {
+        assertGuardedPort(
+          kernel.conversations.setConversationRuntimeModelGuarded,
+          'setConversationRuntimeModelGuarded',
+        )
+        return kernel.conversations.setConversationRuntimeModelGuarded!(
+          id,
+          target,
+          processGuard(expectedStateSeq),
+        )
+      }
+      assertGuardedPort(
+        kernel.conversations.setConversationRuntimeModel,
+        'setConversationRuntimeModel',
+      )
+      return kernel.conversations.setConversationRuntimeModel!(id, target)
     },
 
     'conversations.delete': async (input, ctx) => {

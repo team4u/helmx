@@ -583,9 +583,10 @@ export class ConversationService {
   private async applyRuntimeModelOverride(
     id: number,
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
+    guard?: GuardedMutationExpectation,
   ): Promise<ConversationSummary> {
     return this.profileAlignment.withConversationChange(id, () =>
-      this.lifecycle.setConversationRuntimeModel(id, target),
+      this.lifecycle.setConversationRuntimeModel(id, target, guard),
     )
   }
 
@@ -595,6 +596,16 @@ export class ConversationService {
   ): Promise<ConversationSummary> {
     this.assertWritable()
     return this.withMutationGate(id, () => this.applyRuntimeModelOverride(id, target))
+  }
+
+  async setConversationRuntimeModelGuarded(
+    id: number,
+    target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
+    guard: GuardedMutationExpectation = {},
+  ): Promise<ConversationSummary> {
+    this.assertWritable()
+    this.assertGuardShape(guard)
+    return this.withMutationGate(id, () => this.applyRuntimeModelOverride(id, target, guard))
   }
 
   async resetRuntimeModelOnRunEnd(

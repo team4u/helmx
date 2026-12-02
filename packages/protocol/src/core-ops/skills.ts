@@ -3,11 +3,17 @@
  * Drives HTTP (`/api/skills*`), `core:skills.*` actions, and static `helmx skills *` CLI commands.
  */
 import type { JsonSchema } from '../plugin-contract-types.js'
+import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
+  CORE_HOST_GOVERNANCE_SCOPE,
   CORE_ID_SCHEMA,
   CORE_NO_CONVERSATION_SCOPE,
+  CORE_OK_OUTPUT_SCHEMA,
+  CORE_SKILL_ID_SCHEMA,
+  cloneProtocolJsonSchema,
+  extendCoreObjectSchema,
   type CoreOperationSpec,
 } from './types.js'
 
@@ -128,6 +134,72 @@ export const SKILL_CORE_OPERATIONS = [
     action: {
       idempotent: true,
       scope: CORE_NO_CONVERSATION_SCOPE,
+      exposeToPrompt: false,
+    },
+  },
+  {
+    key: 'skills.save',
+    domain: 'skills',
+    id: 'save',
+    description:
+      'Create or update a Hub custom skill (<dataDir>/skills/<id>/SKILL.md + optional references; rejects managed skills)',
+    inputSchema: extendCoreObjectSchema(
+      REQUEST_SCHEMAS.skillSave,
+      { id: CORE_SKILL_ID_SCHEMA },
+      ['id'],
+    ),
+    outputSchema: SKILL_SUMMARY_JSON_SCHEMA,
+    http: {
+      method: 'PUT',
+      path: '/api/skills/:id',
+      pathParams: { id: 'id' },
+      pathValidators: { id: 'id' },
+      bodyMode: 'required',
+      bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillSave),
+      methodNotAllowed: true,
+      processAuth: 'local-human-governance',
+    },
+    cli: {
+      command: ['skills', 'save'],
+      description:
+        'Create or update a Hub custom skill bundle (PUT /api/skills/:id; pass --skill-md/--skill-md-file and optional --references/--reference-file)',
+      positional: [{ field: 'id', required: true, label: 'id' }],
+    },
+    action: {
+      scope: CORE_HOST_GOVERNANCE_SCOPE,
+      exposeToPrompt: false,
+    },
+  },
+  {
+    key: 'skills.delete',
+    domain: 'skills',
+    id: 'delete',
+    description:
+      'Delete a Hub custom skill (<dataDir>/skills/<id>; rejects managed skills and read-only external/node skills)',
+    inputSchema: {
+      type: 'object',
+      properties: { id: CORE_SKILL_ID_SCHEMA },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    outputSchema: CORE_OK_OUTPUT_SCHEMA,
+    http: {
+      method: 'DELETE',
+      path: '/api/skills/:id',
+      pathParams: { id: 'id' },
+      pathValidators: { id: 'id' },
+      bodyMode: 'none',
+      methodNotAllowed: true,
+      processAuth: 'local-human-governance',
+    },
+    cli: {
+      command: ['skills', 'delete'],
+      description:
+        'Delete a Hub custom skill directory (DELETE /api/skills/:id; rejects managed and read-only external skills)',
+      positional: [{ field: 'id', required: true, label: 'id' }],
+    },
+    action: {
+      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },

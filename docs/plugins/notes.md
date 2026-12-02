@@ -6,7 +6,7 @@
 
 - **随手速记不扩写、长碎念保留原话**：内置防 AI 味速记规范——40 字以内的短句、灵感或纯代码片段原样轻润色落盘，绝不硬扩写成冗长模板；大段口语碎念提炼重组后，自动在文末保留纯 Markdown `### 原始记录` 区块，前端支持按需折叠展开。
 - **左看笔记库、右开助手分屏协同**：在「笔记库」页面按时间线浏览「速记流」（支持按标签筛选与右侧 `DetailDrawer` 阅览）或切换「文档库」（`<MasterDetail>` 目录树 + 相对 `.md` 链接页内跳转 + 轻量纠错编辑），点击顶栏「唤出笔记助手」一键在分屏侧边呼出助手，助手回合结束后页面自动静默刷新，不冲掉编辑中的草稿。
-- **零模型工具税与跨对话 `@notes` 召回**：笔记库视图所需的 `index` / `read` / `save` / `delete` 动作均声明为 `visibility: 'ui'`，不向模型注入多余直投工具；日常写作直接走通用文件工具，在其他仓库对话中也可直接 `@notes` 委派检索或速记。
+- **零模型工具税与三端平权可达**：`index` / `read` / `save` / `delete` 四个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes <index|read|save|delete>` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
 
 ## 快速上手
 
@@ -55,16 +55,16 @@
 
 ## 动作与界面扩展点速查
 
-### UI 专属动作（`visibility: 'ui'`）
+### 公开动作与动态 CLI（`visibility: 'public'`，`exposeToPrompt: false`）
 
-本插件不暴露模型工具，也不注册动态 CLI 命令；以下 4 个动作仅供「笔记库」前端视图通过 `ctx.callAction` 调用：
+本插件不暴露直投模型工具，以下 4 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
 
-| 动作 ID | 幂等 | 说明 |
-| :--- | :--- | :--- |
-| `index` | 是 | 扫描本地 Vault，返回 `{ vaultDir, captures, tree, recent, tags }`（`captures` 仅收 `inbox/` 下 `.md` 并按时间倒序，`tree` 覆盖其余可见目录） |
-| `read` | 是 | 读取单篇 `.md`，返回 `{ path, title, content, body, rawRecord?, tags, capturedAt?, modifiedAt, size, sha256 }` |
-| `save` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘并递增 `meta.rev` |
-| `delete` | 否 | 安全删除单篇 `.md` 文件并递增 `meta.rev` |
+| 动作 ID | 动态 CLI | 幂等 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `index` | `helmx notes index` | 是 | 扫描本地 Vault，返回 `{ vaultDir, captures, tree, recent, tags }`（`captures` 仅收 `inbox/` 下 `.md` 并按时间倒序，`tree` 覆盖其余可见目录） |
+| `read` | `helmx notes read <path>` | 是 | 读取单篇 `.md`，返回 `{ path, title, content, body, rawRecord?, tags, capturedAt?, modifiedAt, size, sha256 }` |
+| `save` | `helmx notes save <path> --content <md> [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘并递增 `meta.rev` |
+| `delete` | `helmx notes delete <path>` | 否 | 安全删除单篇 `.md` 文件并递增 `meta.rev` |
 
 ### 前端扩展点与全局搜索
 
@@ -99,7 +99,7 @@
 
 ## 相关文档
 
-- [插件系统设计与契约](overview.md)：17 个内置插件全景、`visibility: 'ui'` 与两段式停用守卫
+- [插件系统设计与契约](overview.md)：内置插件全景、`visibility` 契约与两段式停用守卫
 - [长期记忆插件（`builtin:memory`）](memory.md)：按角色维护的 `MEMORY.md` 长期偏好（与个人笔记库正交）
 - [角色点名插件（`builtin:mentions`）](mentions.md)：在其他仓库对话中通过 `@notes` 跨角色协作
 - [Web 导航与分屏约定](../conventions/web-navigation.md)：`sp.*` / `ssp.*` URL Hash 深链与分屏协同

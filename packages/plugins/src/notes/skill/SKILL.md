@@ -6,7 +6,14 @@ managedByPlugin: builtin:notes
 
 # Personal Notes & Quick Captures
 
-Manage the user's personal Markdown Vault directly using standard file tools (`glob`, `grep`, `read`, `write`, `edit`). No dedicated action tool is required.
+Inside a `notes` profile conversation (cwd bound to the Vault), manage Markdown files directly with standard file tools (`glob`, `grep`, `read`, `write`, `edit`). From any session, workflow, or terminal CLI (including conversations bound to other workspaces), you can also access the local Notes Vault via structured `builtin:notes.*` actions (`run_action`) or `helmx notes *`:
+
+- `builtin:notes.index` (`helmx notes index`): scan the local Vault and return `vaultDir`, `captures`, `tree`, `recent`, and `tags` (`idempotent: true`).
+- `builtin:notes.read` (`helmx notes read <path>`): read and parse a single Vault-relative `.md` note including `title`, `body`, `rawRecord`, `tags`, and `sha256` (`idempotent: true`).
+- `builtin:notes.save` (`helmx notes save <path> --content <md> [--expected-sha256 <sha>]`): atomically save a `.md` note with optional optimistic CAS (`expectedSha256`) and secret redaction.
+- `builtin:notes.delete` (`helmx notes delete <path>`): safely delete a single `.md` note inside the Vault.
+
+All actions enforce strict Vault-relative POSIX `.md` path validation, symlink escape blocking, and explicit `501 notes_remote_node_unsupported` if the `notes` profile is bound to a non-local node.
 
 ## Vault Layout
 

@@ -7,6 +7,7 @@ import {
   fauxToolCall,
   type FauxResponseStep,
 } from '@earendil-works/pi-ai/providers/faux'
+import { CORE_OPERATIONS, type CoreOperationSpec } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -39,7 +40,59 @@ const CORE_HOST_DELEGATED_DOMAINS = new Set<string>([
   'core:models',
   'core:plugins',
   'core:asks',
+  'core:skills',
 ])
+
+/**
+ * Frozen allowlist of `CORE_OPERATIONS` permitted to declare `action: false`.
+ * Every entry MUST carry an explicit security red-line or UI/view-helper rationale.
+ * Business capabilities (e.g. `conversations.bulk_delete`, `conversations.runtime_model`, `skills.{save,delete}`)
+ * must never be hidden behind `action: false`.
+ */
+const ALLOWED_NON_ACTION_CORE_OPERATIONS: Readonly<Record<string, string>> = {
+  'nodes.issue':
+    'Security red line: issues a one-time plaintext node JOIN token; human HTTP/CLI only.',
+  'nodes.dirs':
+    'Web/CLI directory-picker view helper; agents inspect filesystems via bash/read.',
+  'providers.list':
+    'Security red line: exposes raw upstream gateway configuration; agents use sanitized core:models.providers.',
+  'providers.set':
+    'Security red line: mutates upstream LLM gateway endpoints and routing; human HTTP/CLI only.',
+  'credentials.list':
+    'Security red line: enumerates encrypted server credential IDs; human HTTP/CLI only.',
+  'credentials.set':
+    'Security red line: writes secret API keys/tokens; secrets must never enter model/action context.',
+  'credentials.delete':
+    'Security red line: deletes encrypted server credentials; human HTTP/CLI only.',
+  'auth.status':
+    'Pre-auth bootstrap/session status probe for Web/CLI login flows; not an in-session capability.',
+  'auth.setup':
+    'Security red line: initializes admin password and issues plaintext auth token; human HTTP/CLI only.',
+  'auth.login':
+    'Security red line: exchanges admin password for plaintext auth token; human HTTP/CLI only.',
+  'plugins.install':
+    'Security red line: installs arbitrary trusted in-process Node plugin packages; human HTTP/CLI only.',
+  'plugins.update':
+    'Security red line: downloads and replaces trusted in-process plugin code; human HTTP/CLI only.',
+  'plugins.remove':
+    'Security red line: uninstalls and removes plugin packages from disk; human HTTP/CLI only.',
+  'omnibox.search':
+    'Web/CLI interactive Mod+K Omnibox aggregate view helper across UI screens/commands/resources.',
+}
+
+/**
+ * Frozen allowlist of built-in plugin actions permitted to declare `visibility: 'ui'`.
+ * New business actions default to `visibility: 'public'` (with `exposeToPrompt: false` when prompt-quiet);
+ * abusing `visibility: 'ui'` breaks CLI / `run_action` / Workflow parity and is hard-blocked here.
+ */
+const ALLOWED_BUILTIN_UI_ONLY_ACTIONS: Readonly<Record<string, string>> = {
+  'builtin:swarm.complete_board_members':
+    'Web composer @-mention completer helper bound via ctx.ui.composerCompleter; not a standalone CLI/workflow action.',
+  'builtin:steps.dismiss':
+    'Web live checklist banner UI dismiss state action; agents manage checklist steps via update_steps.',
+  'builtin:tiers.replace':
+    'Web Model Tiers Center atomic full-table form save; CLI/agents manage individual tiers via builtin:tiers.{set,remove,apply_template}.',
+}
 
 interface ExtractedToolResult {
   toolName: string
@@ -241,6 +294,86 @@ test('contract gate: every reachable hidden action is documented in same-owner S
         )
       }
     }
+  }
+})
+
+test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and builtin visibility:ui allowlist', TIMEOUT, () => {
+  const liveActions = env.kernel.plugins.listActions()
+  const liveActionByQualifiedId = new Map<string, (typeof liveActions)[number]>(
+    liveActions.map((manifest) => [`${manifest.pluginId}.${manifest.id}`, manifest] as const),
+  )
+
+  // 1) Freeze CORE_OPERATIONS `action: false` allowlist & verify every non-excluded core op is registered live.
+  const actualNonActionCoreOps: string[] = []
+  for (const op of CORE_OPERATIONS as readonly CoreOperationSpec[]) {
+    const qualified = `core:${op.domain}.${op.id}`
+    if (op.action === false) {
+      actualNonActionCoreOps.push(op.key)
+      assert.equal(
+        liveActionByQualifiedId.has(qualified),
+        false,
+        `CORE_OPERATIONS "${op.key}" declares action: false and must not be registered as ${qualified}`,
+      )
+    } else {
+      assert.ok(
+        liveActionByQualifiedId.has(qualified),
+        `Actionable CORE_OPERATIONS "${op.key}" must be registered live as ${qualified}`,
+      )
+    }
+  }
+
+  for (const [key, rationale] of Object.entries(ALLOWED_NON_ACTION_CORE_OPERATIONS)) {
+    assert.ok(
+      rationale.trim().length > 0,
+      `ALLOWED_NON_ACTION_CORE_OPERATIONS["${key}"] must provide a non-empty security/view rationale`,
+    )
+  }
+  assert.equal(
+    Object.hasOwn(ALLOWED_NON_ACTION_CORE_OPERATIONS, 'conversations.bulk_delete'),
+    false,
+    'conversations.bulk_delete must not be in the action: false allowlist',
+  )
+  assert.ok(
+    liveActionByQualifiedId.has('core:conversations.bulk_delete'),
+    'core:conversations.bulk_delete must be registered live',
+  )
+  assert.deepEqual(
+    actualNonActionCoreOps.sort(),
+    Object.keys(ALLOWED_NON_ACTION_CORE_OPERATIONS).sort(),
+    'CORE_OPERATIONS action: false set drifted from the frozen parity allowlist',
+  )
+
+  // 2) Freeze all built-in plugins `visibility: 'ui'` allowlist (builtin:notes/* must all be public with CLI metadata).
+  const actualBuiltinUiActions = liveActions
+    .filter((manifest) => manifest.pluginId.startsWith('builtin:') && manifest.visibility === 'ui')
+    .map((manifest) => `${manifest.pluginId}.${manifest.id}`)
+    .sort()
+
+  for (const [qualified, rationale] of Object.entries(ALLOWED_BUILTIN_UI_ONLY_ACTIONS)) {
+    assert.ok(
+      rationale.trim().length > 0,
+      `ALLOWED_BUILTIN_UI_ONLY_ACTIONS["${qualified}"] must provide a non-empty UI-only rationale`,
+    )
+    const manifest = liveActionByQualifiedId.get(qualified)
+    assert.ok(manifest !== undefined, `Stale ALLOWED_BUILTIN_UI_ONLY_ACTIONS entry: "${qualified}" is not registered`)
+    assert.equal(
+      manifest.visibility,
+      'ui',
+      `Stale ALLOWED_BUILTIN_UI_ONLY_ACTIONS entry: "${qualified}" has visibility "${manifest.visibility ?? 'public'}"`,
+    )
+  }
+  assert.deepEqual(
+    actualBuiltinUiActions,
+    Object.keys(ALLOWED_BUILTIN_UI_ONLY_ACTIONS).sort(),
+    'Built-in plugin visibility:"ui" actions drifted from the frozen parity allowlist',
+  )
+
+  for (const actionId of ['index', 'read', 'save', 'delete']) {
+    const manifest = liveActionByQualifiedId.get(`builtin:notes.${actionId}`)
+    assert.ok(manifest !== undefined, `builtin:notes.${actionId} must be registered live`)
+    assert.equal(manifest.visibility ?? 'public', 'public', `builtin:notes.${actionId} must be public`)
+    assert.equal(manifest.exposeToPrompt, false, `builtin:notes.${actionId} must keep exposeToPrompt: false`)
+    assert.deepEqual(manifest.cli?.command, ['notes', actionId], `builtin:notes.${actionId} must expose CLI path`)
   }
 })
 

@@ -213,23 +213,48 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
 })
 
 test('CORE_OPERATIONS enforces exact action exclusion and governance scope security invariants across all domains', { timeout: 60_000 }, () => {
-  const expectedNonActionKeys = new Set([
-    'nodes.issue',
-    'nodes.dirs',
-    'conversations.bulk_delete',
-    'providers.list',
-    'providers.set',
-    'credentials.list',
-    'credentials.set',
-    'credentials.delete',
-    'auth.status',
-    'auth.setup',
-    'auth.login',
-    'plugins.install',
-    'plugins.update',
-    'plugins.remove',
-    'omnibox.search',
-  ])
+  /**
+   * Frozen allowlist of Core Operations permitted to declare `action: false` (every entry requires an explicit
+   * security red-line or UI/view-helper rationale). Business mutations such as `conversations.bulk_delete` and
+   * `skills.{save,delete}` must remain actionable `core:*` operations.
+   */
+  const ALLOWED_NON_ACTION_CORE_OPERATIONS: Readonly<Record<string, string>> = {
+    'nodes.issue':
+      'Security red line: issues a one-time plaintext node JOIN token; must remain human HTTP/CLI only.',
+    'nodes.dirs':
+      'Web/CLI directory-picker view helper; agents inspect directories via bash/read.',
+    'providers.list':
+      'Security red line: exposes raw upstream gateway configuration; agents inspect sanitized summaries via core:models.providers.',
+    'providers.set':
+      'Security red line: mutates upstream LLM gateway endpoints and routing; must remain human HTTP/CLI only.',
+    'credentials.list':
+      'Security red line: enumerates encrypted server credential IDs; must remain human HTTP/CLI only.',
+    'credentials.set':
+      'Security red line: writes secret API keys/tokens; secrets must never enter model/action context.',
+    'credentials.delete':
+      'Security red line: deletes encrypted server credentials; must remain human HTTP/CLI only.',
+    'auth.status':
+      'Pre-auth bootstrap/session status probe for Web/CLI login flows; not an in-session capability.',
+    'auth.setup':
+      'Security red line: initializes admin password and issues plaintext auth token; human HTTP/CLI only.',
+    'auth.login':
+      'Security red line: exchanges admin password for plaintext auth token; human HTTP/CLI only.',
+    'plugins.install':
+      'Security red line: installs arbitrary trusted in-process Node plugin packages; human HTTP/CLI only.',
+    'plugins.update':
+      'Security red line: downloads and replaces trusted in-process plugin code; human HTTP/CLI only.',
+    'plugins.remove':
+      'Security red line: uninstalls and removes plugin packages from disk; human HTTP/CLI only.',
+    'omnibox.search':
+      'Web/CLI interactive Mod+K Omnibox aggregate view helper across UI screens/commands/resources; agents search via core:conversations.search and domain actions.',
+  }
+
+  const expectedNonActionKeys = new Set(Object.keys(ALLOWED_NON_ACTION_CORE_OPERATIONS))
+  assert.equal(
+    expectedNonActionKeys.has('conversations.bulk_delete'),
+    false,
+    'conversations.bulk_delete must be an actionable core:* operation, never excluded with action: false',
+  )
 
   const actualNonActionKeys = new Set<string>()
   const byKey = new Map<string, CoreOperationSpec>()
@@ -247,7 +272,8 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
     }
   }
 
-  for (const key of expectedNonActionKeys) {
+  for (const [key, rationale] of Object.entries(ALLOWED_NON_ACTION_CORE_OPERATIONS)) {
+    assert.ok(rationale.trim().length > 0, `non-action entry ${key} must document a non-empty rationale`)
     const op = byKey.get(key)
     assert.ok(op !== undefined, `missing expected security/non-action operation ${key}`)
     assert.equal(op.action, false, `SECURITY RED LINE: ${key} must keep action: false`)
@@ -255,7 +281,7 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
   assert.deepEqual(
     [...actualNonActionKeys].sort(),
     [...expectedNonActionKeys].sort(),
-    'non-action operation set must stay explicitly accounted for',
+    'non-action operation set must match the frozen ALLOWED_NON_ACTION_CORE_OPERATIONS allowlist',
   )
 
   // Verify models.default_get matches core:models action contract (`idempotent: true`, shared CLI command)
@@ -275,6 +301,8 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
     'plugins.disable',
     'plugins.reload',
     'plugins.rescan',
+    'skills.save',
+    'skills.delete',
   ]) {
     const op = byKey.get(key)
     assert.ok(op && op.action !== false, `missing actionable governance operation ${key}`)

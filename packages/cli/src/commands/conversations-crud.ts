@@ -9,6 +9,8 @@
 import {
   CONVERSATION_CORE_OPERATIONS,
   CONVERSATION_STATUSES,
+  MODEL_THINKING_LEVELS,
+  REQUEST_SCHEMA_PATTERNS,
   type ConversationBulkDeleteResponse,
   type ConversationSummary,
 } from '@helmx/protocol'
@@ -39,6 +41,7 @@ type ConversationCrudKey =
   | 'conversations.entry'
   | 'conversations.create'
   | 'conversations.update'
+  | 'conversations.runtime_model'
   | 'conversations.delete'
   | 'conversations.bulk_delete'
 
@@ -53,6 +56,7 @@ const CRUD_KEYS = new Set<ConversationCrudKey>([
   'conversations.entry',
   'conversations.create',
   'conversations.update',
+  'conversations.runtime_model',
   'conversations.delete',
   'conversations.bulk_delete',
 ])
@@ -63,6 +67,14 @@ const CONVERSATION_CRUD_OPERATIONS: readonly ConversationCrudOperation[] =
   )
 
 const CONVERSATION_OWNERSHIPS = ['human', 'helmx'] as const
+const RUNTIME_MODEL_THINKING_VALUES = ['', ...MODEL_THINKING_LEVELS] as const
+
+const RUNTIME_MODEL_FLAG_HELP: Readonly<Record<string, string>> = {
+  model: 'target concrete (provider/model) or tier (tier/<id>) model reference (mutually exclusive with --clear)',
+  thinking: `optional runtime thinking level (${MODEL_THINKING_LEVELS.join('|')} or empty string to clear; requires --model)`,
+  'reset-on-run-end': 'automatically restore baseline model/thinking when the next run ends (requires --model)',
+  clear: 'clear the active transient runtime model override and restore baseline (mutually exclusive with --model/--thinking/--reset-on-run-end)',
+}
 
 /** CLI-only help for the schema-derived `conversations list` flags (flag names/types stay protocol-driven). */
 const LIST_FLAG_HELP: Readonly<Record<string, string>> = {
@@ -210,13 +222,16 @@ export function conversationCrudCommands(): CommandSpec[] {
           help: 'replace conversation tags (JSON array or comma-separated; empty string or [] clears)',
         },
       ],
+      'conversations.runtime_model': convFlags,
     },
     flagHelp: {
       'conversations.list': LIST_FLAG_HELP,
+      'conversations.runtime_model': RUNTIME_MODEL_FLAG_HELP,
     },
     coercePositionals: {
       'conversations.get': { conversationId: coerceOptionalConversationId },
       'conversations.update': { conversationId: coerceOptionalConversationId },
+      'conversations.runtime_model': { conversationId: coerceOptionalConversationId },
     },
     validateInput: {
       'conversations.list': validateConversationListInput,
@@ -266,6 +281,49 @@ export function conversationCrudCommands(): CommandSpec[] {
         }
         return next
       },
+      'conversations.runtime_model': (input, ctx) => {
+        const conversationId = resolveOptionalConversationId(input, ctx)
+        const clear = input.clear
+        const model = input.model
+        const thinkingLevel = input.thinkingLevel
+        const resetOnRunEnd = input.resetOnRunEnd
+        if (clear === true) {
+          if (model !== undefined || thinkingLevel !== undefined || resetOnRunEnd !== undefined) {
+            throw new CliError(
+              '--clear cannot be combined with --model, --thinking, or --reset-on-run-end',
+              'conflicting_flags',
+            )
+          }
+          return { conversationId, clear: true }
+        }
+        if (clear !== undefined) {
+          throw new CliError(
+            '--clear only accepts true to clear the runtime model override; omit --clear when setting --model',
+            'invalid_flag_value',
+          )
+        }
+        if (typeof model !== 'string' || model.trim() === '') {
+          throw new CliError(
+            'either --model <provider/model|tier/<id>> or --clear is required',
+            'missing_required_flag',
+          )
+        }
+        const trimmedModel = model.trim()
+        if (!REQUEST_SCHEMA_PATTERNS.modelRef.test(trimmedModel)) {
+          throw new CliError(
+            `--model expects provider/model or tier/<id>, got "${model}"`,
+            'invalid_flag_value',
+          )
+        }
+        const next: Record<string, unknown> = { conversationId, model: trimmedModel }
+        if (thinkingLevel !== undefined) {
+          next.thinkingLevel = validateEnum(thinkingLevel, RUNTIME_MODEL_THINKING_VALUES, 'thinking')
+        }
+        if (resetOnRunEnd !== undefined) {
+          next.resetOnRunEnd = resetOnRunEnd
+        }
+        return next
+      },
     },
     formatHuman: {
       'conversations.list': printConversationListTable,
@@ -276,6 +334,9 @@ export function conversationCrudCommands(): CommandSpec[] {
         printConversationRecord(ctx, result)
       },
       'conversations.update': (ctx, result) => {
+        printConversationRecord(ctx, result)
+      },
+      'conversations.runtime_model': (ctx, result) => {
         printConversationRecord(ctx, result)
       },
     },

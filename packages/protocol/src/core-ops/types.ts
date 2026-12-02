@@ -158,6 +158,7 @@ export const CORE_OBJECT_OUTPUT_SCHEMA: JsonSchema = { type: 'object' }
 export const CORE_ARRAY_OUTPUT_SCHEMA: JsonSchema = { type: 'array', items: { type: 'object' } }
 
 export const CORE_ID_SCHEMA: JsonSchema = { type: 'string', pattern: REQUEST_SCHEMA_PATTERNS.id.source }
+export const CORE_SKILL_ID_SCHEMA: JsonSchema = { type: 'string', pattern: REQUEST_SCHEMA_PATTERNS.skillId.source }
 export const CORE_NODE_ID_SCHEMA: JsonSchema = { type: 'string', pattern: NODE_ID_PATTERN }
 export const CORE_FORWARD_ID_SCHEMA: JsonSchema = {
   type: 'string',
@@ -184,5 +185,9 @@ export function extendCoreObjectSchema(
     properties: { ...extraProperties, ...baseProps },
     ...(required.length > 0 ? { required } : {}),
     additionalProperties: false,
+    ...(cloned.oneOf !== undefined ? { oneOf: cloned.oneOf } : {}),
+    ...(cloned.anyOf !== undefined ? { anyOf: cloned.anyOf } : {}),
+    ...(cloned.allOf !== undefined ? { allOf: cloned.allOf } : {}),
+    ...(cloned.not !== undefined ? { not: cloned.not } : {}),
   }
 }

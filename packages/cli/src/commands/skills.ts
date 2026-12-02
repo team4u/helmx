@@ -13,17 +13,133 @@
  * and GET /api/skills/:id?nodeId=...&cwd=...); responses are boundary-validated here
  * (external input) and failures surface verbatim.
  */
-import { SKILL_CORE_OPERATIONS, type SkillSummary } from '@helmx/protocol'
+import { isPlainObject, SKILL_CORE_OPERATIONS, type SkillSummary } from '@helmx/protocol'
 import { CliError } from '../errors.js'
-import { flagValue } from '../args.js'
+import { flagValue, type FlagSpec } from '../args.js'
 import type { HubClient } from '../hub-client.js'
 import { commandsFromOperations } from './from-operations.js'
 import { schemaFlag } from './schema-flag-overrides.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { assertNoExtraPositionals, printPlainText, printResult, requirePositional, resolveConversationTarget } from './shared.js'
+import {
+  assertNoExtraPositionals,
+  coerceMetaFlag,
+  printPlainText,
+  printResult,
+  readTextFileFlag,
+  requirePositional,
+  resolveConversationTarget,
+} from './shared.js'
 import { printText } from '../output.js'
 
 const SKILL_READ_SPEC = SKILL_CORE_OPERATIONS.find((op) => op.key === 'skills.read')!
+const SKILL_SAVE_SPEC = SKILL_CORE_OPERATIONS.find((op) => op.key === 'skills.save')!
+
+const SKILL_SAVE_FLAGS: readonly FlagSpec[] = [
+  { name: 'input', type: 'json', help: 'Skill bundle JSON ({ skillMd, references? }); semantic flags merge on top' },
+  schemaFlag(SKILL_SAVE_SPEC, 'skill-md', {
+    required: false,
+    help: 'full UTF-8 SKILL.md document text (mutually exclusive with --skill-md-file)',
+  }),
+  {
+    name: 'skill-md-file',
+    type: 'string',
+    help: 'read SKILL.md text from a local UTF-8 file (mutually exclusive with --skill-md)',
+  },
+  schemaFlag(SKILL_SAVE_SPEC, 'references', {
+    help: 'JSON object mapping relative paths (e.g. references/guide.md) to UTF-8 text ({} clears existing references)',
+  }),
+  {
+    name: 'reference-file',
+    type: 'string',
+    repeated: true,
+    help: 'load a reference file from disk as <relPath>=<localPath> (repeatable; merges into references)',
+  },
+]
+
+function validateReferencesMap(raw: unknown, flagLabel: string): Record<string, string> {
+  if (!isPlainObject(raw)) {
+    throw new CliError(
+      `${flagLabel} must be a JSON object mapping relative paths to string contents`,
+      'invalid_flag_value',
+    )
+  }
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== 'string') {
+      throw new CliError(
+        `${flagLabel}["${key}"] must be a string`,
+        'invalid_flag_value',
+      )
+    }
+    out[key] = value
+  }
+  return out
+}
+
+async function runSkillsSave(ctx: CommandContext): Promise<void> {
+  const id = requirePositional(ctx.positionals, 0, 'id')
+  assertNoExtraPositionals(ctx.positionals, 1)
+
+  const skillMdInline = flagValue<string>(ctx.flags, 'skill-md')
+  const skillMdFile = flagValue<string>(ctx.flags, 'skill-md-file')
+  if (skillMdInline !== undefined && skillMdFile !== undefined) {
+    throw new CliError('--skill-md and --skill-md-file are mutually exclusive', 'conflicting_flags')
+  }
+
+  const body: Record<string, unknown> = ctx.flags.has('input')
+    ? coerceMetaFlag(ctx.flags.get('input'), 'input')
+    : {}
+
+  if (body['references'] !== undefined) {
+    body['references'] = validateReferencesMap(body['references'], '--input.references')
+  }
+
+  if (skillMdInline !== undefined) {
+    body['skillMd'] = skillMdInline
+  } else if (skillMdFile !== undefined) {
+    body['skillMd'] = await readTextFileFlag(skillMdFile, 'skill-md-file', ctx.cwd)
+  }
+
+  if (ctx.flags.has('references')) {
+    body['references'] = validateReferencesMap(ctx.flags.get('references'), '--references')
+  }
+
+  const refFiles = (ctx.flags.get('reference-file') as string[] | undefined) ?? []
+  if (refFiles.length > 0) {
+    const merged: Record<string, string> = {
+      ...((body['references'] as Record<string, string> | undefined) ?? {}),
+    }
+    for (const spec of refFiles) {
+      const eq = spec.indexOf('=')
+      if (eq <= 0 || eq === spec.length - 1) {
+        throw new CliError(
+          `--reference-file expects <relPath>=<localPath>, got "${spec}"`,
+          'invalid_flag_value',
+        )
+      }
+      const relPath = spec.slice(0, eq).trim()
+      const localPath = spec.slice(eq + 1).trim()
+      if (relPath === '' || localPath === '') {
+        throw new CliError(
+          `--reference-file expects non-empty <relPath>=<localPath>, got "${spec}"`,
+          'invalid_flag_value',
+        )
+      }
+      merged[relPath] = await readTextFileFlag(localPath, 'reference-file', ctx.cwd)
+    }
+    body['references'] = merged
+  }
+
+  if (typeof body['skillMd'] !== 'string' || body['skillMd'].trim() === '') {
+    throw new CliError(
+      'missing required SKILL.md content: pass --skill-md, --skill-md-file, or --input',
+      'missing_required_flag',
+    )
+  }
+
+  const hub = await ctx.hub()
+  printResult(ctx, await hub.put<SkillSummary>(`/api/skills/${encodeURIComponent(id)}`, body))
+}
 
 /** Skill scope flags shared by `skills list` and `skills read`. */
 const SKILL_SCOPE_FLAGS = [
@@ -197,6 +313,14 @@ export function skillsCommands(): CommandSpec[] {
           if (ctx.json) printResult(ctx, res)
           else printPlainText(ctx, res.text)
         },
+      },
+
+      'skills save': {
+        description:
+          'Create or update a Hub custom skill bundle (PUT /api/skills/:id; writes <dataDir>/skills/<id>/SKILL.md and optional relative reference files)',
+        flags: SKILL_SAVE_FLAGS,
+        positional: '<id>',
+        run: runSkillsSave,
       },
     },
   })

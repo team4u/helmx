@@ -41,11 +41,13 @@ export {
 export {
   SkillService,
   MAX_SKILL_FILE_BYTES,
+  MAX_CUSTOM_SKILL_REFERENCES,
   parseSkillFrontmatter,
   assertSkillId,
   defaultExternalSkillRoots,
   type SkillSummary,
   type BuiltinSkillAsset,
+  type CustomSkillSaveInput,
 } from './skill-service.js'
 
 export {

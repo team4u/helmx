@@ -11,6 +11,8 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
 import {
   makeCliEnv,
   parseCliError,
@@ -303,4 +305,91 @@ test('skills read stays on GET /api/skills/:id when no scope flags are passed', 
   assert.equal(r.code, 0, r.err)
   assert.ok(r.out.startsWith('hub skill'))
   assert.equal(hub.hits.filter((h) => h.path.includes('/api/actions/')).length, 0)
+})
+
+test('skills save & delete CLI: sends PUT/DELETE /api/skills/:id, loads local files relative to cwd, and rejects bad flags client-side', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-skills-crud-')
+  const workDir = useTempDir(t, 'helmx-cli-skills-cwd-')
+  await fsp.writeFile(path.join(workDir, 'SKILL.md'), '---\nname: local-skill\ndescription: from file\n---\n# Body\n', 'utf8')
+  await fsp.writeFile(path.join(workDir, 'guide.md'), '# Guide\n', 'utf8')
+
+  const hub = await startMockHub(
+    {
+      'PUT /api/skills/my-skill': (body) => ({
+        body: {
+          id: 'my-skill',
+          name: 'my-skill',
+          references: Object.keys(((body as { references?: Record<string, string> }).references) ?? {}).sort(),
+        },
+      }),
+      'DELETE /api/skills/my-skill': () => ({ body: { ok: true } }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  // 1. Inline --skill-md + --references JSON
+  const inlineRes = await runCliCaptured(
+    [
+      'skills',
+      'save',
+      'my-skill',
+      '--skill-md',
+      '---\nname: my-skill\n---\n# Inline\n',
+      '--references',
+      '{"references/a.md":"alpha"}',
+      '--json',
+    ],
+    env,
+    { cwd: workDir },
+  )
+  assert.equal(inlineRes.code, 0, inlineRes.err)
+  assert.deepEqual(hub.hits[0]?.body, {
+    skillMd: '---\nname: my-skill\n---\n# Inline\n',
+    references: { 'references/a.md': 'alpha' },
+  })
+
+  // 2. Local files via --skill-md-file + --reference-file resolved against ctx.cwd
+  const fileRes = await runCliCaptured(
+    [
+      'skills',
+      'save',
+      'my-skill',
+      '--skill-md-file',
+      'SKILL.md',
+      '--reference-file',
+      'references/guide.md=guide.md',
+      '--json',
+    ],
+    env,
+    { cwd: workDir },
+  )
+  assert.equal(fileRes.code, 0, fileRes.err)
+  assert.deepEqual(hub.hits[1]?.body, {
+    skillMd: '---\nname: local-skill\ndescription: from file\n---\n# Body\n',
+    references: { 'references/guide.md': '# Guide\n' },
+  })
+
+  // 3. DELETE /api/skills/my-skill
+  const delRes = await runCliCaptured(['skills', 'delete', 'my-skill', '--json'], env, { cwd: workDir })
+  assert.equal(delRes.code, 0, delRes.err)
+  assert.deepEqual(JSON.parse(delRes.out), { ok: true })
+  assert.equal(hub.hits[2]?.method, 'DELETE')
+  assert.equal(hub.hits[2]?.path, '/api/skills/my-skill')
+
+  // 4. Client-side validation rejects conflicting / missing / malformed flags without contacting Hub
+  const hitsBeforeBad = hub.hits.length
+  const badCases: Array<{ argv: string[]; code: string }> = [
+    { argv: ['skills', 'save', 'my-skill'], code: 'missing_required_flag' },
+    { argv: ['skills', 'save', 'my-skill', '--skill-md', '--references', '{}'], code: 'missing_value' },
+    { argv: ['skills', 'save', 'my-skill', '--skill-md', 'a', '--skill-md-file', 'SKILL.md'], code: 'conflicting_flags' },
+    { argv: ['skills', 'save', 'my-skill', '--skill-md', 'a', '--references', '["not-obj"]'], code: 'invalid_flag_value' },
+    { argv: ['skills', 'save', 'my-skill', '--skill-md', 'a', '--reference-file', 'no-equals-sign'], code: 'invalid_flag_value' },
+  ]
+  for (const tc of badCases) {
+    const res = await runCliCaptured([...tc.argv, '--json'], env, { cwd: workDir })
+    assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
+    assert.equal(parseCliError(res).code, tc.code)
+  }
+  assert.equal(hub.hits.length, hitsBeforeBad)
 })

@@ -41,6 +41,7 @@ const CONVERSATION_STATE_SEQ_BODY_KEYS = new Set([
   'conversations.reset',
   'conversations.compact',
   'conversations.update',
+  'conversations.runtime_model',
   'conversations.delete',
 ])
 
