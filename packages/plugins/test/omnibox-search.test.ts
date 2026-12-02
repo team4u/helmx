@@ -13,6 +13,8 @@
  *   `GET /api/omnibox/search` aggregation.
  */
 import assert from 'node:assert/strict'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { test } from 'node:test'
 import {
   HELMX_SEARCH_CAPABILITY_ID,
@@ -26,6 +28,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../hub/src/app.js'
 import { CHANGES_PLUGIN_ID, CHANGES_SCREEN_ID } from '../src/changes.js'
 import { MAGPIE_PLUGIN_ID } from '../src/magpie.js'
+import { NOTES_PLUGIN_ID, NOTES_SCREEN_ID } from '../src/notes.js'
 import { PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_SCREEN_ID } from '../src/port-forward.js'
 import { compactOneLine, rankSearchCandidates, scoreSearchFields } from '../src/search-utils.js'
 import { TIERS_PLUGIN_ID, TIERS_SCREEN_ID } from '../src/tiers.js'
@@ -321,6 +324,20 @@ test('enriched UI specs: screens, settingsPanels, and navigation commands pass P
     assertBilingualMetadata('workflow screen.description', wfScreen['description'])
     assert.ok(Array.isArray(wfScreen['keywords']) && (wfScreen['keywords'] as string[]).includes('workflow'))
     assertNoEmoji('workflow screen.keywords', wfScreen['keywords'])
+
+    // 7) builtin:notes
+    const notesScreen = findUi(NOTES_PLUGIN_ID, 'screen', NOTES_SCREEN_ID)
+    assert.ok(notesScreen, 'builtin:notes screen should register')
+    assertBilingualMetadata('notes screen.description', notesScreen['description'])
+    assert.ok(Array.isArray(notesScreen['keywords']) && (notesScreen['keywords'] as string[]).includes('vault'))
+    assertNoEmoji('notes screen.keywords', notesScreen['keywords'])
+
+    const notesCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'open-library')
+    assert.ok(notesCmd, 'builtin:notes open-library command should register')
+    assertBilingualMetadata('notes command.title', notesCmd['title'])
+    assertBilingualMetadata('notes command.description', notesCmd['description'])
+    assert.equal(notesCmd['target'], `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
+    assertNoEmoji('notes command.keywords', notesCmd['keywords'])
   } finally {
     await env.close()
   }
@@ -594,5 +611,77 @@ test('builtin:port-forward helmx.search: searches rules by name/node/ports with 
     assert.equal(afterDisable.pluginItems.some((i) => i.pluginId === PORT_FORWARD_PLUGIN_ID), false)
   } finally {
     await env.close()
+  }
+})
+
+test('builtin:notes helmx.search: searches Vault notes by title/tags/path/body, skips hidden & escaping symlinks, returns valid deep-link targets, respects limit/signal, and releases on disable', TIMEOUT, async () => {
+  const outsideDir = await makeTempDir('helmx-omnibox-notes-outside-')
+  const env = await openTestApp()
+  try {
+    const vaultDir = path.join(env.dataDir, 'notes')
+    await mkdir(path.join(vaultDir, 'inbox', '2026-04'), { recursive: true })
+    await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
+    await mkdir(path.join(vaultDir, '.git'), { recursive: true })
+
+    await writeFile(
+      path.join(vaultDir, 'inbox', '2026-04', '20260412-0930-k8s-tip.md'),
+      '---\ntitle: "Kubernetes 排障速记"\ntags: ["运维", "k8s"]\ncaptured_at: "2026-04-12T09:30:00Z"\n---\n\n使用 kubectl describe pod 定位 CrashLoopBackOff。\n',
+      'utf-8',
+    )
+    await writeFile(
+      path.join(vaultDir, 'topics', 'sqlite-wal.md'),
+      '---\ntitle: "SQLite WAL 性能调优"\ntags: ["数据库", "sqlite"]\n---\n\n开启 WAL 模式和 busy_timeout 可显著降低锁竞争。\n',
+      'utf-8',
+    )
+    await writeFile(path.join(vaultDir, '.git', 'hidden-note.md'), '# Kubernetes hidden\n', 'utf-8')
+    await writeFile(path.join(outsideDir, 'leak.md'), '# Kubernetes outside leak\n', 'utf-8')
+    await symlink(path.join(outsideDir, 'leak.md'), path.join(vaultDir, 'topics', 'leak-link.md'))
+
+    const provider = findProvider(env.app, NOTES_PLUGIN_ID)
+    assert.ok(provider, 'builtin:notes should provide helmx.search')
+
+    // Search capture by body keyword -> deep link includes tab=captures & path
+    const captureHits = await provider.search({ query: 'CrashLoopBackOff', limit: 8 }, new AbortController().signal)
+    assert.equal(captureHits.length, 1)
+    const captureHit = captureHits[0]!
+    assert.equal(captureHit.kind, 'resource')
+    assert.equal(captureHit.title, 'Kubernetes 排障速记')
+    assert.equal(captureHit.icon, 'notebook-pen')
+    const capParams = parseTargetQuery(captureHit.target, `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
+    assert.equal(capParams.get('tab'), 'captures')
+    assert.equal(capParams.get('path'), 'inbox/2026-04/20260412-0930-k8s-tip.md')
+
+    // Search doc by tag -> deep link points to path without forcing captures tab
+    const docHits = await provider.search({ query: 'sqlite', limit: 8 }, new AbortController().signal)
+    assert.equal(docHits.length, 1)
+    const docHit = docHits[0]!
+    assert.equal(docHit.title, 'SQLite WAL 性能调优')
+    assert.equal(docHit.icon, 'file-text')
+    const docParams = parseTargetQuery(docHit.target, `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
+    assert.equal(docParams.get('path'), 'topics/sqlite-wal.md')
+    assert.equal(docParams.get('tab'), null)
+
+    // Hidden files and symlinks escaping Vault must never appear
+    const k8sHits = await provider.search({ query: 'Kubernetes', limit: 10 }, new AbortController().signal)
+    assert.equal(k8sHits.length, 1)
+    assert.equal(k8sHits[0]!.id, 'note:inbox/2026-04/20260412-0930-k8s-tip.md')
+
+    // Limit & AbortSignal enforcement
+    const limited = await provider.search({ query: 'notes', limit: 1 }, new AbortController().signal)
+    assert.equal(limited.length, 1)
+    assert.deepEqual(await provider.search({ query: 'notes', limit: 8 }, AbortSignal.abort()), [])
+
+    // HTTP omnibox aggregation includes builtin:notes hit
+    const httpRes = await queryOmniboxHttp(env, 'CrashLoopBackOff')
+    assert.ok(httpRes.pluginItems.some((i) => i.pluginId === NOTES_PLUGIN_ID && i.target === captureHit.target))
+
+    // Disable releases capability cleanly
+    await env.app.kernel.plugins.disable(NOTES_PLUGIN_ID, { force: true })
+    assert.equal(findProvider(env.app, NOTES_PLUGIN_ID), undefined)
+    const afterDisable = await queryOmniboxHttp(env, 'CrashLoopBackOff')
+    assert.equal(afterDisable.pluginItems.some((i) => i.pluginId === NOTES_PLUGIN_ID), false)
+  } finally {
+    await env.close()
+    await cleanupDir(outsideDir)
   }
 })

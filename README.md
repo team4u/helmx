@@ -70,12 +70,13 @@ Nodes open outbound connections to the Hub—no inbound SSH required. Bind conve
 - **Profiles**: Bind system prompts (`SYSTEM.md`), default node and working directory, model or tier, skill allowlist, starter prompts, and optional cwd guardrails to reusable agent personas.
 - **Cross-node Skills & `@` mentions**: Merge skills across the Hub (`~/.helmx/skills`), machine shared roots (`~/.agents/skills`), and the active node workspace (`<cwd>/.helmx/skills`), plus cross-profile `@` mentions (`builtin:mentions`).
 - **Per-profile Memory & Dream**: Each profile maintains a bounded `MEMORY.md` updated explicitly via `update_memory` and consolidated daily during low-traffic **Dream** runs with secret redaction.
+- **Built-in Notes & Quick Captures**: Capture thoughts with the managed `notes` assistant (`@notes` recallable across repos), browse chronological captures and Markdown docs side-by-side in **Notes Library**, and jump to any note via `⌘K` / `Ctrl+K`. [Notes manual (Chinese)](docs/plugins/notes.md)
 
 [Profiles, Skills & Memory (Chinese)](docs/guides/profiles-skills-memory.md)
 
 ## Interactive cards, micro-apps, triggers, and chat channels
 
-- **Rich chat UI & micro-apps**: Agents emit declarative ` ```ui ` JSON cards (21 safe primitives) and `Mermaid` diagrams inline. Build custom backend routes, workbench panels, or full-stack micro-apps using the self-contained `plugin-dev` skill and manage all 16 modular built-in plugins (plus external packages) in **Plugin Center**.
+- **Rich chat UI & micro-apps**: Agents emit declarative ` ```ui ` JSON cards (21 safe primitives) and `Mermaid` diagrams inline. Build custom backend routes, workbench panels, or full-stack micro-apps using the self-contained `plugin-dev` skill and manage all 17 modular built-in plugins (plus external packages) in **Plugin Center**.
 - **Cron & Webhooks**: Run scheduled jobs and anti-replay signed webhooks (`x-helmx-timestamp` + `x-helmx-delivery-id`) in isolated or dedicated automated conversations.
 - **External chat channels (`ctx.humanChannel`)**: Connect WeChat, Feishu, Telegram, or Discord plugins as first-class human channels—messages enter your human-owned sessions with provenance badges and support `/new`, `/clear`, `/compact`, `/retry`, `/stop`, `/fork`, and `ask_user` replies.
 

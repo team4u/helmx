@@ -16,6 +16,7 @@ import { createTitlePlugin } from '@helmx/plugins/title';
 import { createPlanPlugin } from '@helmx/plugins/plan';
 import { createStepsPlugin } from '@helmx/plugins/steps';
 import { createPortForwardPlugin } from '@helmx/plugins/port-forward';
+import { createNotesPlugin } from '@helmx/plugins/notes';
 import {
   NodeAutoUpgradeCoordinator,
   resolveAutoUpgradeNodesEnabled,
@@ -108,7 +109,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
   };
   offClose = kernel.onClose(disposeAutoUpgrade);
   try {
-    // Default-enabled (16): mentions, workflow, worktree, changes, swarm, memory, json-render, mermaid, triggers, magpie, token-speed, tiers, title, plan, steps, port-forward.
+    // Default-enabled (17): mentions, workflow, worktree, changes, swarm, memory, json-render, mermaid, triggers, magpie, token-speed, tiers, title, plan, steps, port-forward, notes.
     // Post-startup recovery ordering (workflow child-session convergence before worktree crashed-lease
     // reclamation) is enforced by PluginHost.reconcile() topological order via service.reconcileAfter,
     // independent of plugin registration order here.
@@ -128,6 +129,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
     await kernel.plugins.register(createPlanPlugin());
     await kernel.plugins.register(createStepsPlugin());
     await kernel.plugins.register(createPortForwardPlugin());
+    await kernel.plugins.register(createNotesPlugin());
     await loadExternalPlugins(kernel.dataDir, kernel.plugins);
     // Run `prepare -> start` across all registered plugins before resuming the SDK scheduler.
     // Two-phase boot (autoStart: false) defers this to the entrypoint after the HTTP listener opens;

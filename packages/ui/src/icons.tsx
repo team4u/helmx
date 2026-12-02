@@ -11,6 +11,7 @@ import ArrowRight from 'lucide-react/icons/arrow-right'
 import ArrowUp from 'lucide-react/icons/arrow-up'
 import Bell from 'lucide-react/icons/bell'
 import BellOff from 'lucide-react/icons/bell-off'
+import BookOpen from 'lucide-react/icons/book-open'
 import Bot from 'lucide-react/icons/bot'
 import Boxes from 'lucide-react/icons/boxes'
 import Check from 'lucide-react/icons/check'
@@ -67,6 +68,7 @@ import Moon from 'lucide-react/icons/moon'
 import MoonStar from 'lucide-react/icons/moon-star'
 import MoreHorizontal from 'lucide-react/icons/more-horizontal'
 import Network from 'lucide-react/icons/network'
+import NotebookPen from 'lucide-react/icons/notebook-pen'
 import PanelRight from 'lucide-react/icons/panel-right'
 import PanelsTopLeft from 'lucide-react/icons/panels-top-left'
 import Paperclip from 'lucide-react/icons/paperclip'
@@ -209,6 +211,8 @@ export type HelmxIconName =
   | 'save'
   | 'gauge'
   | 'wrap-text'
+  | 'book-open'
+  | 'notebook-pen'
 
 const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   sparkles: Sparkles,
@@ -319,6 +323,8 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   save: Save,
   gauge: Gauge,
   'wrap-text': WrapText,
+  'book-open': BookOpen,
+  'notebook-pen': NotebookPen,
 }
 
 export interface HelmxIconProps {

@@ -363,14 +363,14 @@ test('协作3: CLI 动态命令 helmx mentions list_mentionable——--current/�
     assert.equal(explicitItems[0]!.id, 'reviewer')
     assert.equal(explicitItems[0]!.insertText, '@reviewer ')
 
-    // --- 空查询：完整目录排除规则（当前 Profile / 内部角色 / 停用插件托管角色）
+    // --- 空查询：完整目录排除规则（当前 Profile / 内部角色 / 停用插件托管角色；含默认启用的 builtin:notes 托管角色）
     const broad = await run([
       'mentions', 'list_mentionable', '--json',
       '--input', JSON.stringify({ query: '', conversationId: env.rootId }),
     ])
     assert.equal(broad.code, 0, broad.err)
     const ids = parseItems(broad.out).map((i) => i.id).sort()
-    assert.deepEqual(ids, ['reviewer', 'tester'], `点名目录应恰含可委派角色：${JSON.stringify(ids)}`)
+    assert.deepEqual(ids, ['notes', 'reviewer', 'tester'], `点名目录应恰含可委派角色：${JSON.stringify(ids)}`)
 
     // --- 无任何会话目标：显式非零（动作必须校验真实会话，不猜测缺省）
     const noTarget = await run(['mentions', 'list_mentionable', '--query', 'review', '--json'])

@@ -109,6 +109,14 @@
     "./port-forward/contracts": {
       "types": "./dist/port-forward/contracts.d.ts",
       "import": "./dist/port-forward/contracts.js"
+    },
+    "./notes": {
+      "types": "./dist/notes.d.ts",
+      "import": "./dist/notes.js"
+    },
+    "./notes/contracts": {
+      "types": "./dist/notes/contracts.d.ts",
+      "import": "./dist/notes/contracts.js"
     }
   },
   "scripts": {
