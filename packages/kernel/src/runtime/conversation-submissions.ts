@@ -2,9 +2,10 @@
  * Conversation submission inspection, completion wait, withdrawal, and abort operations.
  */
 import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
-import type { Harness } from '@earendil-works/pi-durable'
+import { InboxDoc, type Harness } from '@earendil-works/pi-durable'
 import type {
   ConversationInputResult,
+  ConversationPromoteQueuedResponse,
   ConversationSubmissionInfo,
   ConversationWithdrawResponse,
   GuardedMutationExpectation,
@@ -17,6 +18,7 @@ import { assistantTextOfModel, readEntryById, toConversationEntry } from './entr
 import {
   abortSdkSubmission,
   asConversationId,
+  asSubmissionId,
   getSdkConversation,
   getSdkSubmission,
   isSdkInputSubmissionFor,
@@ -147,14 +149,16 @@ export class ConversationSubmissionService {
     return { conversationId: id, submissionId, text, entry }
   }
 
-  async withdrawQueuedInputInternal(
+  private async requireOwnedQueuedSubmission(
     id: number,
-    opts: { submissionId: number },
+    raw: number,
+    actionLabel: string,
     guard?: GuardedMutationExpectation,
     assertBeforeCommit?: () => void,
-  ): Promise<ConversationWithdrawResponse> {
-    if (this.host.isClosed()) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting withdrawal', 503)
-    const raw = opts.submissionId
+  ) {
+    if (this.host.isClosed()) {
+      throw new HelmxError('runtime_closed', `kernel is closing; rejecting ${actionLabel}`, 503)
+    }
     if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) {
       throw new HelmxError('validation_error', `submissionId must be a positive safe integer (received ${String(raw)})`, 400, {
         conversationId: id,
@@ -174,6 +178,17 @@ export class ConversationSubmissionService {
     }
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     assertBeforeCommit?.()
+    return { sub, rec }
+  }
+
+  async withdrawQueuedInputInternal(
+    id: number,
+    opts: { submissionId: number },
+    guard?: GuardedMutationExpectation,
+    assertBeforeCommit?: () => void,
+  ): Promise<ConversationWithdrawResponse> {
+    const raw = opts.submissionId
+    const { sub, rec } = await this.requireOwnedQueuedSubmission(id, raw, 'withdrawal', guard, assertBeforeCommit)
     const outcome = await abortSdkSubmission(this.host.harness, raw, BACKGROUND_CONTEXT, id)
     if (outcome === 'not_found') {
       throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, {
@@ -191,6 +206,59 @@ export class ConversationSubmissionService {
       status: outcome,
       ...('entry' in latest && typeof latest.entry === 'number' ? { entryId: latest.entry } : {}),
     }
+  }
+
+  /** Promote a queued `followUp` submission to `steer` in-place so it injects at the next `postTools` boundary. */
+  async promoteQueuedInputInternal(
+    id: number,
+    opts: { submissionId: number },
+    guard?: GuardedMutationExpectation,
+    assertBeforeCommit?: () => void,
+  ): Promise<ConversationPromoteQueuedResponse> {
+    const raw = opts.submissionId
+    await this.requireOwnedQueuedSubmission(id, raw, 'promotion', guard, assertBeforeCommit)
+    const subId = asSubmissionId(raw)
+    const result = await this.host.harness.commit<ConversationPromoteQueuedResponse | { status: 'not_found' }>(
+      async (tx) => {
+        const record = await tx.submission(subId)
+        if (record === undefined || !isSdkInputSubmissionFor(record, id, raw)) {
+          return { status: 'not_found' as const }
+        }
+        if (record.status !== 'queued') {
+          const outcome = record.status === 'placed' ? 'already_placed' : 'settled'
+          return {
+            status: outcome,
+            ...('entry' in record && typeof record.entry === 'number' ? { entryId: record.entry } : {}),
+          }
+        }
+        if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+        assertBeforeCommit?.()
+        const inbox = await tx.doc(InboxDoc, asConversationId(id))
+        const item = inbox.items.find((entry) => entry.id === subId)
+        if (item === undefined) {
+          return { status: 'already_placed' as const }
+        }
+        if (item.mode === 'write') {
+          throw new HelmxError('validation_error', `submission ${raw} is an internal write and cannot be promoted`, 400, {
+            conversationId: id,
+            submissionId: raw,
+          })
+        }
+        if (item.mode === 'steer') {
+          return { status: 'already_steer' as const }
+        }
+        item.mode = 'steer'
+        return { status: 'promoted' as const }
+      },
+      BACKGROUND_CONTEXT,
+    )
+    if (result.status === 'not_found') {
+      throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, {
+        conversationId: id,
+        submissionId: raw,
+      })
+    }
+    return result
   }
 
   async abortConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<void> {

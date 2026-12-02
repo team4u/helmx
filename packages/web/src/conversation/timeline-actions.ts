@@ -28,6 +28,8 @@ export interface TimelineEntryActions {
   withdrawQueuedForEdit: (subId: string, target: EditRequestTarget) => Promise<void>
   /** 直接丢弃人类排队输入（不回填草稿、不弹编辑；失败或已执行时显式通知）。 */
   discardQueued: (subId: string) => Promise<void>
+  /** 将排队中的 `followUp`（如后台 agent 汇报）就地提升为 `steer`，在下一工具步骤边界立即注入。 */
+  promoteQueued: (subId: string) => Promise<void>
   /** 基于当前进度原地续跑（调用 /continue，不回滚历史、不新增用户消息；失败显式通知）。 */
   continueTurn: (errorTitle?: string) => Promise<void>
   /** 一键原地重发最近一条可编辑人类消息（覆盖该条及后续回复，复用附件；失败显式通知）。 */
@@ -181,6 +183,32 @@ export function useTimelineEntryActions(
     }
   })
 
+  const promoteQueued = useStableCallback(async (subId: string): Promise<void> => {
+    const targetConversationId = conversation.id
+    const numericId = Number(subId)
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+      pushNotice({
+        type: 'notification',
+        level: 'warning',
+        title: t('conv.queued.flushFailed'),
+        body: subId,
+        target: { kind: 'conversation', conversationId: targetConversationId },
+      })
+      return
+    }
+    try {
+      await conversationsApi.promote(targetConversationId, numericId)
+    } catch (err) {
+      pushNotice({
+        type: 'notification',
+        level: 'error',
+        title: t('conv.queued.flushFailed'),
+        body: err instanceof Error ? err.message : String(err),
+        target: { kind: 'conversation', conversationId: targetConversationId },
+      })
+    }
+  })
+
   const continueTurn = useStableCallback(async (errorTitle?: string): Promise<void> => {
     try {
       await conversationsApi.continue(conversation.id)
@@ -215,5 +243,5 @@ export function useTimelineEntryActions(
     }
   })
 
-  return { forkFromHere, withdrawQueuedForEdit, discardQueued, continueTurn, regenerateTurn }
+  return { forkFromHere, withdrawQueuedForEdit, discardQueued, promoteQueued, continueTurn, regenerateTurn }
 }

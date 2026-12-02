@@ -4,7 +4,7 @@
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, IconButton, resolveLocalizedText } from '@helmx/ui'
-import { MarkdownView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { MarkdownView, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import {
   isReceiptDefaultOpen,
   parseBoardReportMeta,
@@ -12,9 +12,10 @@ import {
   postDigestLine,
   postKindBadgeTone,
   selectReceiptLeadPost,
+  summarizeBoardReportHeader,
   type BoardReceiptPost,
 } from './board-model.ts'
-import { SWARM_WORKBENCH_PANEL_ID } from './models.ts'
+import { SWARM_WORKBENCH_PANEL_ID, type SwarmIndexDoc } from './models.ts'
 import * as C from './copy.ts'
 import { PostWakeBadge, PostWorktreeLine } from './SwarmPostFragments.tsx'
 
@@ -26,10 +27,24 @@ interface BoardReceiptCardProps {
   fromSeq?: number
   toSeq?: number
   postCount?: number
+  reportCount?: number
   truncatedPostsCount?: number
   groupId?: string
   workerName?: string
   activeWorkingMembers?: readonly string[]
+}
+
+interface BoardReceiptExpandedBodyProps {
+  audience: 'coordinator' | 'worker'
+  conversationId: number | undefined
+  groupId?: string
+  posts: readonly BoardReceiptPost[]
+  truncatedPostsCount?: number
+  activeWorkingMembers?: readonly string[]
+}
+
+function formatSpeakerLabel(speaker: string): string {
+  return speaker === 'coordinator' ? 'coordinator' : `@${speaker}`
 }
 
 function formatReceiptActor(
@@ -37,28 +52,114 @@ function formatReceiptActor(
   leadPost: BoardReceiptPost | undefined,
   workerName: string | undefined,
 ): string | undefined {
-  const fromLabel = leadPost
-    ? (leadPost.from === 'coordinator' ? 'coordinator' : `@${leadPost.from}`)
-    : undefined
+  const fromLabel = leadPost ? formatSpeakerLabel(leadPost.from) : undefined
   if (audience === 'coordinator') return fromLabel
   if (fromLabel !== undefined && workerName !== undefined) return `${fromLabel} -> @${workerName}`
   if (fromLabel !== undefined) return fromLabel
   return workerName !== undefined ? `@${workerName}` : undefined
 }
 
+function BoardReceiptExpandedBody(props: BoardReceiptExpandedBodyProps): ReactNode {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const { audience, conversationId, groupId, posts, truncatedPostsCount, activeWorkingMembers } = props
+  const index = usePluginDoc<SwarmIndexDoc>('index')
+
+  const memberConvByName = useMemo(() => {
+    const map = new Map<string, number>()
+    const workers = index?.workers
+    if (!Array.isArray(workers) || groupId === undefined) return map
+    for (const worker of workers) {
+      if (worker.groupId === groupId && typeof worker.conversationId === 'number') {
+        map.set(worker.name, worker.conversationId)
+      }
+    }
+    return map
+  }, [index, groupId])
+
+  return (
+    <div className="trace-expanded-body sw-receipt-expanded selectable">
+      {truncatedPostsCount !== undefined && truncatedPostsCount > 0 ? (
+        <div className="sw-receipt-note">{C.swReceiptTruncatedPosts(truncatedPostsCount, locale)}</div>
+      ) : null}
+      {posts.length === 0 ? (
+        <div className="sw-receipt-note">{resolveLocalizedText(C.SW_RECEIPT_EMPTY, locale)}</div>
+      ) : (
+        posts.map((post) => {
+          const fromText = formatSpeakerLabel(post.from)
+          const toText = C.panelPostTargets(post)
+          const memberConvId = post.from !== 'coordinator' ? memberConvByName.get(post.from) : undefined
+          return (
+            <div key={post.seq} className="sw-receipt-post">
+              <div className="sw-receipt-post-head">
+                <Badge tone={postKindBadgeTone(post.kind)}>{C.postKindLabel(post.kind, locale)}</Badge>
+                <PostWakeBadge post={post} locale={locale} />
+                <span className="sw-receipt-post-route mono">{`${fromText} -> ${toText}`}</span>
+                <span className="sw-receipt-post-meta">
+                  {post.refs.length > 0 ? (
+                    <span className="sw-receipt-post-refs mono tabular-nums">
+                      {post.refs.map((refSeq) => (
+                        <span key={refSeq} className="sw-receipt-post-ref">{`#${refSeq}`}</span>
+                      ))}
+                    </span>
+                  ) : null}
+                  {memberConvId !== undefined ? (
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      icon="message-square"
+                      className="sw-receipt-member-btn"
+                      label={C.panelRowOpenLabel(post.from, locale)}
+                      onClick={() => ctx.openConversationDrawer(memberConvId)}
+                    />
+                  ) : null}
+                  <span className="sw-receipt-post-seq mono tabular-nums">{`#${post.seq}`}</span>
+                </span>
+              </div>
+              <MarkdownView
+                className="sw-receipt-post-md"
+                text={post.body}
+                conversationId={conversationId}
+              />
+              {post.bodyTruncated === true ? (
+                <div className="sw-receipt-note">{resolveLocalizedText(C.SW_RECEIPT_BODY_TRUNCATED, locale)}</div>
+              ) : null}
+              <PostWorktreeLine snapshot={post.worktreeSnapshot} locale={locale} />
+            </div>
+          )
+        })
+      )}
+      {audience === 'coordinator' && activeWorkingMembers !== undefined && activeWorkingMembers.length > 0 ? (
+        <div className="sw-receipt-active-footer">
+          {C.swReceiptActiveWorkers(activeWorkingMembers, locale)}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const {
-    audience, conversationId, title, posts, fromSeq, toSeq, postCount,
+    audience, conversationId, title, posts, fromSeq, toSeq, postCount, reportCount,
     truncatedPostsCount, groupId, workerName, activeWorkingMembers,
   } = props
   const [open, setOpen] = useState(() => isReceiptDefaultOpen(posts))
   const bodyId = useId()
 
   const leadPost = useMemo(() => selectReceiptLeadPost(posts, audience), [posts, audience])
+  const headerSummary = useMemo(
+    () =>
+      audience === 'coordinator'
+        ? summarizeBoardReportHeader(posts, fromSeq, toSeq, reportCount)
+        : { isAggregated: false, speakers: [], kindCounts: [], seqRange: undefined },
+    [audience, posts, fromSeq, toSeq, reportCount],
+  )
   const hasError = posts.some((p) => p.kind === 'blocker')
-  const actorText = formatReceiptActor(audience, leadPost, workerName)
+  const actorText = headerSummary.isAggregated
+    ? headerSummary.speakers.map(formatSpeakerLabel).join(', ')
+    : formatReceiptActor(audience, leadPost, workerName)
   const digest = leadPost ? postDigestLine(leadPost.body, 120) : ''
   const displayPostCount = postCount ?? (posts.length > 0 ? posts.length : undefined)
   const focusSeq = leadPost?.seq ?? toSeq ?? fromSeq
@@ -70,6 +171,9 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
         }
       : undefined
   const toggleLabel = C.swReceiptToggleLabel(actorText ? `${title} · ${actorText}` : title, open, locale)
+  const visibleSpeakers = headerSummary.speakers.slice(0, 3)
+  const overflowSpeakers = headerSummary.speakers.length - visibleSpeakers.length
+  const visibleKindCounts = headerSummary.kindCounts.slice(0, 3)
 
   return (
     <div className={`trace-entry${hasError ? ' trace-entry-error' : ''}`}>
@@ -85,16 +189,49 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
           <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} className="trace-row-chevron" />
           <HelmxIcon name={audience === 'coordinator' ? 'network' : 'bell'} size={12} />
           <span className="trace-tool-name sw-receipt-title">{title}</span>
-          {leadPost ? (
-            <Badge tone={postKindBadgeTone(leadPost.kind)} className="sw-receipt-kind">
-              {C.postKindLabel(leadPost.kind, locale)}
-            </Badge>
-          ) : null}
-          {actorText ? <span className="sw-receipt-actor mono">{actorText}</span> : null}
+          {headerSummary.isAggregated ? (
+            <>
+              {visibleSpeakers.length > 0 ? (
+                <span className="sw-receipt-speakers">
+                  {visibleSpeakers.map((speaker) => (
+                    <Badge key={speaker} tone="neutral" className="sw-receipt-speaker-chip mono">
+                      {formatSpeakerLabel(speaker)}
+                    </Badge>
+                  ))}
+                  {overflowSpeakers > 0 ? (
+                    <Badge tone="neutral" className="sw-receipt-speaker-chip mono tabular-nums">
+                      {`+${overflowSpeakers}`}
+                    </Badge>
+                  ) : null}
+                </span>
+              ) : null}
+              {visibleKindCounts.length > 0 ? (
+                <span className="sw-receipt-kind-counts">
+                  {visibleKindCounts.map(({ kind, count }) => (
+                    <Badge key={kind} tone={postKindBadgeTone(kind)} className="sw-receipt-kind">
+                      {count > 1 ? `${C.postKindLabel(kind, locale)} ×${count}` : C.postKindLabel(kind, locale)}
+                    </Badge>
+                  ))}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {leadPost ? (
+                <Badge tone={postKindBadgeTone(leadPost.kind)} className="sw-receipt-kind">
+                  {C.postKindLabel(leadPost.kind, locale)}
+                </Badge>
+              ) : null}
+              {actorText ? <span className="sw-receipt-actor mono">{actorText}</span> : null}
+            </>
+          )}
           {digest !== '' ? <span className="trace-tool-summary" title={digest}>{digest}</span> : null}
         </button>
 
         <span className="trace-row-right sw-receipt-right">
+          {headerSummary.isAggregated && headerSummary.seqRange !== undefined ? (
+            <span className="sw-receipt-seq-range mono tabular-nums">{headerSummary.seqRange}</span>
+          ) : null}
           {displayPostCount !== undefined && displayPostCount > 1 ? (
             <span className="tabular-nums">{C.swReceiptCountCompact(displayPostCount, locale)}</span>
           ) : null}
@@ -111,52 +248,14 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
 
       <div id={bodyId} hidden={!open}>
         {open ? (
-          <div className="trace-expanded-body sw-receipt-expanded selectable">
-            {truncatedPostsCount !== undefined && truncatedPostsCount > 0 ? (
-              <div className="sw-receipt-note">{C.swReceiptTruncatedPosts(truncatedPostsCount, locale)}</div>
-            ) : null}
-            {posts.length === 0 ? (
-              <div className="sw-receipt-note">{resolveLocalizedText(C.SW_RECEIPT_EMPTY, locale)}</div>
-            ) : (
-              posts.map((post) => {
-                const fromText = post.from === 'coordinator' ? 'coordinator' : `@${post.from}`
-                const toText = C.panelPostTargets(post)
-                return (
-                  <div key={post.seq} className="sw-receipt-post">
-                    <div className="sw-receipt-post-head">
-                      <Badge tone={postKindBadgeTone(post.kind)}>{C.postKindLabel(post.kind, locale)}</Badge>
-                      <PostWakeBadge post={post} locale={locale} />
-                      <span className="sw-receipt-post-route mono">{`${fromText} -> ${toText}`}</span>
-                      <span className="sw-receipt-post-meta">
-                        {post.refs.length > 0 ? (
-                          <span className="sw-receipt-post-refs mono tabular-nums">
-                            {post.refs.map((refSeq) => (
-                              <span key={refSeq} className="sw-receipt-post-ref">{`#${refSeq}`}</span>
-                            ))}
-                          </span>
-                        ) : null}
-                        <span className="sw-receipt-post-seq mono tabular-nums">{`#${post.seq}`}</span>
-                      </span>
-                    </div>
-                    <MarkdownView
-                      className="sw-receipt-post-md"
-                      text={post.body}
-                      conversationId={conversationId}
-                    />
-                    {post.bodyTruncated === true ? (
-                      <div className="sw-receipt-note">{resolveLocalizedText(C.SW_RECEIPT_BODY_TRUNCATED, locale)}</div>
-                    ) : null}
-                    <PostWorktreeLine snapshot={post.worktreeSnapshot} locale={locale} />
-                  </div>
-                )
-              })
-            )}
-            {audience === 'coordinator' && activeWorkingMembers !== undefined && activeWorkingMembers.length > 0 ? (
-              <div className="sw-receipt-active-footer">
-                {C.swReceiptActiveWorkers(activeWorkingMembers, locale)}
-              </div>
-            ) : null}
-          </div>
+          <BoardReceiptExpandedBody
+            audience={audience}
+            conversationId={conversationId}
+            groupId={groupId}
+            posts={posts}
+            truncatedPostsCount={truncatedPostsCount}
+            activeWorkingMembers={activeWorkingMembers}
+          />
         ) : null}
       </div>
     </div>
@@ -177,6 +276,7 @@ export function SwarmBoardReportCard(props: TimelineRendererProps): ReactNode {
       fromSeq={meta.fromSeq}
       toSeq={meta.toSeq}
       postCount={meta.postCount}
+      reportCount={meta.reportCount}
       truncatedPostsCount={meta.truncatedPostsCount}
       groupId={meta.groupId}
       activeWorkingMembers={meta.activeWorkingMembers}

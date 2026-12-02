@@ -18,6 +18,8 @@ import {
   type ConversationForkOptions,
   type ConversationInit,
   type ConversationInputChannel,
+  type ConversationOwnership,
+  type ConversationSummary,
   type HumanChannelHandle,
   type HumanChannelSpec,
   type HumanChannelSubmitOptions,
@@ -29,7 +31,109 @@ import type { PluginHostHumanChannelBackend, PluginState } from './types.js';
 
 const CHANNEL_ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_CHANNEL_META_STRING_LEN = 256;
+const MAX_ASK_ANCESTRY_DEPTH = 32;
 const VALID_ASK_STATUSES: ReadonlySet<string> = new Set(['pending', 'answered', 'cancelled', 'superseded']);
+
+function resolveOwnershipSafe(
+  backend: Pick<HostApiDependencies['backend'], 'getConversationOwnership'>,
+  conversationId: number,
+): ConversationOwnership | undefined {
+  try {
+    return backend.getConversationOwnership(conversationId);
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'not_found') {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+function readParentConversationIdSafe(
+  backend: Pick<HostApiDependencies['backend'], 'getConversation'>,
+  conversationId: number,
+): number | undefined {
+  try {
+    const conv = backend.getConversation(conversationId);
+    const parentId = conv.parentConversationId;
+    return typeof parentId === 'number' && Number.isSafeInteger(parentId) && parentId > 0 ? parentId : undefined;
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'not_found') {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+/**
+ * BFS-collects `rootConversationId` and its cycle-safe `ownedBy === 'helmx'` descendant IDs
+ * up to `MAX_ASK_ANCESTRY_DEPTH` hops, never crossing intermediate `'human'` conversations.
+ */
+function collectAuthorizedAskConversationIds(
+  backend: Pick<HostApiDependencies['backend'], 'listConversations' | 'getConversationOwnership'>,
+  rootConversationId: number,
+): number[] {
+  const byParent = new Map<number, ConversationSummary[]>();
+  for (const conv of backend.listConversations()) {
+    const parentId = conv.parentConversationId;
+    if (typeof parentId !== 'number' || !Number.isSafeInteger(parentId) || parentId <= 0) continue;
+    let bucket = byParent.get(parentId);
+    if (bucket === undefined) {
+      bucket = [];
+      byParent.set(parentId, bucket);
+    }
+    bucket.push(conv);
+  }
+
+  const authorized: number[] = [rootConversationId];
+  const visited = new Set<number>([rootConversationId]);
+  let frontier: number[] = [rootConversationId];
+
+  for (let depth = 0; depth < MAX_ASK_ANCESTRY_DEPTH && frontier.length > 0; depth += 1) {
+    const nextFrontier: number[] = [];
+    for (const parentId of frontier) {
+      const children = byParent.get(parentId);
+      if (children === undefined) continue;
+      for (const child of children) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
+        const ownership = resolveOwnershipSafe(backend, child.id);
+        if (ownership !== 'helmx') continue;
+        authorized.push(child.id);
+        nextFrontier.push(child.id);
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  return authorized;
+}
+
+/**
+ * Walks parent pointers up from `targetConversationId` toward `rootConversationId` (up to `MAX_ASK_ANCESTRY_DEPTH` hops).
+ * Every intermediate node (including `targetConversationId` when !== root) must be `'helmx'`-owned.
+ */
+function isAuthorizedDescendantConversation(
+  backend: Pick<HostApiDependencies['backend'], 'getConversation' | 'getConversationOwnership'>,
+  rootConversationId: number,
+  targetConversationId: number,
+): boolean {
+  if (targetConversationId === rootConversationId) return true;
+  const visited = new Set<number>([targetConversationId]);
+  let cursorId = targetConversationId;
+
+  for (let depth = 1; depth <= MAX_ASK_ANCESTRY_DEPTH; depth += 1) {
+    const ownership = resolveOwnershipSafe(backend, cursorId);
+    if (ownership !== 'helmx') return false;
+    const parentId = readParentConversationIdSafe(backend, cursorId);
+    if (parentId === undefined) return false;
+    if (parentId === rootConversationId) return true;
+    if (visited.has(parentId)) return false;
+    visited.add(parentId);
+    cursorId = parentId;
+  }
+
+  return false;
+}
 
 function invalidChannelSpec(pluginId: string, message: string, field?: string): HelmxError {
   return new HelmxError(
@@ -390,7 +494,7 @@ export function createHumanChannelHandle(
       );
     },
 
-    listAsks: (conversationId, status) => {
+    listAsks: (conversationId, status, opts) => {
       const hc = requireChannelBackend('channel.listAsks', { conversationId });
       assertHumanConversation(conversationId);
       if (status !== undefined && (typeof status !== 'string' || !VALID_ASK_STATUSES.has(status))) {
@@ -401,7 +505,27 @@ export function createHumanChannelHandle(
           { status },
         );
       }
-      return structuredClone(hc.listAsks(conversationId, status)) as AskSpec[];
+      if (opts !== undefined && !isPlainObject(opts)) {
+        throw new HelmxError('validation_error', 'channel.listAsks opts must be a plain object', 400);
+      }
+      if (opts?.includeDescendants !== undefined && typeof opts.includeDescendants !== 'boolean') {
+        throw new HelmxError(
+          'validation_error',
+          'channel.listAsks includeDescendants must be a boolean',
+          400,
+          { includeDescendants: opts.includeDescendants },
+        );
+      }
+      if (!opts?.includeDescendants) {
+        return structuredClone(hc.listAsks(conversationId, status)) as AskSpec[];
+      }
+      const conversationIds = collectAuthorizedAskConversationIds(backend, conversationId);
+      const merged: AskSpec[] = [];
+      for (const cid of conversationIds) {
+        merged.push(...hc.listAsks(cid, status));
+      }
+      merged.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      return structuredClone(merged) as AskSpec[];
     },
 
     answerAsk: async (conversationId, askId, answers, opts) => {
@@ -431,10 +555,13 @@ export function createHumanChannelHandle(
         if (ask === undefined) {
           throw new HelmxError('not_found', `AskDoc not found: ${askId}`, 404, { askId, conversationId });
         }
-        if (ask.conversationId !== conversationId) {
+        if (
+          ask.conversationId !== conversationId &&
+          !isAuthorizedDescendantConversation(backend, conversationId, ask.conversationId)
+        ) {
           throw new HelmxError(
             'ask_conversation_mismatch',
-            `AskDoc ${askId} belongs to conversation ${ask.conversationId}, not ${conversationId}`,
+            `AskDoc ${askId} does not belong to conversation ${conversationId} or its authorized helmx descendants (owner: ${ask.conversationId})`,
             403,
             {
               askId,

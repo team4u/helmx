@@ -36,6 +36,7 @@ export function registerSwarmUi(ctx: HelmxPluginContext): void {
     id: 'swarm-board-report',
     title: { en: 'Swarm Board Message', 'zh-CN': '协同看板消息' },
     matchMeta: { renderer: BOARD_REPORT_RENDERER },
+    coalesceAdjacent: true,
     client: { module: 'conversation.tsx', export: 'SwarmBoardReportCard' },
   })
   ctx.ui.timelineRenderer({

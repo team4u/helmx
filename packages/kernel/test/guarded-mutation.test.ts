@@ -768,9 +768,82 @@ test('guarded withdraw: flipping ownership to human inside await window -> 409 o
       { expectedOwnership: 'helmx' },
     )
     assert.equal(withdrawRes.status, 'withdrawn')
+
     releaseTurn2()
     await kernel.conversations.waitForIdle(conv2.id)
     assert.equal(await kernel.conversations.getLastAssistantText(conv2.id), 'first2 done')
+  } finally {
+    releaseSubBarrier?.()
+    releaseTurn()
+    await kernel.close().catch(() => {})
+  }
+})
+
+test('guarded promote: flipping ownership to human inside submission barrier -> 409 ownership_conflict, then helmx promotes cleanly', { timeout: 60_000 }, async () => {
+  const dir = join(root, 't-guarded-promote-race')
+  const kernel = await openRuntime(dir)
+  let releaseTurn: () => void = () => {}
+  let releaseSubBarrier: (() => void) | undefined
+  try {
+    const turnGate = new Promise<void>((resolve) => {
+      releaseTurn = resolve
+    })
+    const conv = await kernel.conversations.createConversation({ title: 'promote race', ownedBy: 'helmx' })
+    kernel.__faux.setResponses([
+      (async () => {
+        await turnGate
+        return fauxAssistantMessage('first done')
+      }) as never,
+      fauxAssistantMessage('queued done'),
+    ])
+    await kernel.conversations.submitInput(conv.id, 'hold turn')
+    await waitFor(() => kernel.conversations.getConversation(conv.id).status === 'working')
+
+    const queued = await kernel.conversations.submitInput(conv.id, 'queued follow up', {
+      whenBusy: 'followUp',
+    })
+    const queuedSubId = Number(queued.submissionId)
+
+    type SubmissionFn = (id: never, ctx: unknown) => Promise<unknown>
+    const harness = (kernel as unknown as { harness: { submission: SubmissionFn } }).harness
+    const realSubmission = harness.submission.bind(harness) as SubmissionFn
+    const subGate = new Promise<void>((resolve) => {
+      releaseSubBarrier = resolve
+    })
+    let pausedOnce = false
+    harness.submission = ((id: never, ctx: unknown) => {
+      if (pausedOnce) return realSubmission(id, ctx)
+      pausedOnce = true
+      return new Promise((resolve, reject) => {
+        void subGate.then(() => {
+          void realSubmission(id, ctx).then(resolve, reject)
+        }, reject)
+      })
+    }) as SubmissionFn
+
+    const attempt = kernel.conversations.promoteQueuedInputGuarded(
+      conv.id,
+      { submissionId: queuedSubId },
+      { expectedOwnership: 'helmx' },
+    )
+    await flushToBarrier()
+    kernel.ownership.markOwnership(conv.id, 'human')
+    releaseSubBarrier!()
+
+    await assert.rejects(attempt, isHelmxError('ownership_conflict', 409))
+
+    // Restore helmx ownership and verify promote succeeds.
+    kernel.ownership.markOwnership(conv.id, 'helmx')
+    const ok = await kernel.conversations.promoteQueuedInputGuarded(
+      conv.id,
+      { submissionId: queuedSubId },
+      { expectedOwnership: 'helmx' },
+    )
+    assert.equal(ok.status, 'promoted')
+
+    releaseTurn()
+    await kernel.conversations.waitForIdle(conv.id)
+    assert.equal(await kernel.conversations.getLastAssistantText(conv.id), 'queued done')
   } finally {
     releaseSubBarrier?.()
     releaseTurn()

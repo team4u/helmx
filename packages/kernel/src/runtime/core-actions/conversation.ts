@@ -195,6 +195,25 @@ export function registerConversationCoreActions(
               }),
       ),
 
+    'conversations.promote': (input, context) =>
+      runConversationMutation(
+        runtime,
+        context,
+        input as { conversationId: number; expectedStateSeq?: number; submissionId: number },
+        'promote',
+        {},
+        ({ conversationId, rest }, access) =>
+          access.guarded
+            ? runtime.conversations.promoteQueuedInputGuarded(
+                conversationId,
+                { submissionId: rest.submissionId },
+                access.guard,
+              )
+            : runtime.conversations.promoteQueuedInput(conversationId, {
+                submissionId: rest.submissionId,
+              }),
+      ),
+
     'conversations.abort': (input, context) =>
       runConversationMutation(
         runtime,

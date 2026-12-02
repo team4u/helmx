@@ -184,6 +184,9 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   conversationWithdraw: {
     command: ['conversations', 'withdraw'],
   },
+  conversationPromote: {
+    command: ['conversations', 'promote'],
+  },
   conversationBulkDelete: {
     command: ['conversations', 'delete'],
     positionals: { ids: '[id...]' },

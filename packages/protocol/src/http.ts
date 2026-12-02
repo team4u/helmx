@@ -55,6 +55,19 @@ export interface ConversationWithdrawResponse {
   entryId?: number
 }
 
+/** `POST /api/conversations/:id/promote` request body. */
+export interface ConversationPromoteQueuedRequest {
+  /** Queued submission ID to promote from `followUp` to `steer` (positive integer). */
+  submissionId: number
+}
+
+/** `POST /api/conversations/:id/promote` response. */
+export interface ConversationPromoteQueuedResponse {
+  status: 'promoted' | 'already_steer' | 'already_placed' | 'settled'
+  /** Returned if the submission already left the queue (`already_placed` / `settled`) with an entry ID. */
+  entryId?: number
+}
+
 /** `POST /api/conversations/bulk-delete` request body. */
 export interface ConversationBulkDeleteRequest {
   /**
@@ -149,6 +162,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'send',
   'conversations continue',
   'conversations withdraw',
+  'conversations promote',
   'abort',
   'asks list',
   'asks answer',

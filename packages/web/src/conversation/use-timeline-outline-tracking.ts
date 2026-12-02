@@ -8,6 +8,7 @@ import { useStableCallback } from '../lib/use-stable-callback.js'
 import { sameOutlineAnchor, type OutlineAnchor } from './outline-model.js'
 import {
   OUTLINE_ACTIVE_LINE_PX,
+  matchesElementEntryId,
   resolveActiveAnchorIndex,
   resolveOutlineReadingBaseline,
 } from './timeline-containment-model.js'
@@ -256,7 +257,7 @@ export function useTimelineOutlineTracking({
 
     let targetWrapper: HTMLElement | null = null
     for (const el of container.querySelectorAll<HTMLElement>('[data-entry-id]')) {
-      if (el.dataset.entryId === outlineScrollRequest.entryId) {
+      if (matchesElementEntryId(el, outlineScrollRequest.entryId)) {
         targetWrapper = el
         break
       }

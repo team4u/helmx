@@ -35,7 +35,7 @@ function newCallLog(): CallLog {
   return {
     authSetup: [], authLogin: [], credentialSet: [], providersSave: [],
     pluginDisable: [], pluginConfig: [], actionInvoke: [], submitInput: [],
-    resetConversation: [], forkConversation: [], listAsks: [], answerAsk: [], withdrawQueuedInput: [],
+    resetConversation: [], forkConversation: [], listAsks: [], answerAsk: [], withdrawQueuedInput: [], promoteQueuedInput: [],
     setDefaultModel: [], setModelThinkingDefault: [], setDisabledModels: [], issueNodeToken: [],
     upgradeNode: [], startNodeForward: [], execEnv: [],
   }
@@ -125,6 +125,10 @@ function makeKernel(calls: CallLog = newCallLog()): CoreRoutesTarget {
       withdrawQueuedInput: async (id: number, opts: { submissionId: number }) => {
         calls.withdrawQueuedInput!.push([id, opts])
         return { status: 'withdrawn' } as never
+      },
+      promoteQueuedInput: async (id: number, opts: { submissionId: number }) => {
+        calls.promoteQueuedInput!.push([id, opts])
+        return { status: 'promoted' } as never
       },
       waitForInput: async () => { throw new HelmxError('not_found', 'x', 404) },
       abortConversation: async () => {},
@@ -351,6 +355,13 @@ test('fork/withdraw: optional entryId clean anchor; safe positive integer upper 
   assert.equal(w.status, 200)
   await expect400(kernel, 'POST', '/api/conversations/1/withdraw', { submissionId: 2 ** 60 })
   await expect400(kernel, 'POST', '/api/conversations/1/withdraw', {})
+
+  const p = await call(kernel, 'POST', '/api/conversations/1/promote', { submissionId: 10 })
+  assert.equal(p.status, 200)
+  assert.deepEqual(calls.promoteQueuedInput![0], [1, { submissionId: 10 }])
+  await expect400(kernel, 'POST', '/api/conversations/1/promote', { submissionId: 2 ** 60 })
+  await expect400(kernel, 'POST', '/api/conversations/1/promote', {})
+  await expect400(kernel, 'POST', '/api/conversations/1/promote', { submissionId: 1, extra: true })
 })
 
 test('reset body: empty handoff string allowed; unknown field rejected', { timeout: 60_000 }, async () => {
@@ -1118,12 +1129,16 @@ test('conversations/asks router parity: strict ?wait=1, bodySchema separation, n
   const bareKernel = makeKernel(calls)
   delete (bareKernel.conversations as { getConversationEntry?: unknown }).getConversationEntry
   delete (bareKernel.conversations as { withdrawQueuedInput?: unknown }).withdrawQueuedInput
+  delete (bareKernel.conversations as { promoteQueuedInput?: unknown }).promoteQueuedInput
   const entry501 = await call(bareKernel, 'GET', '/api/conversations/1/entries/1')
   assert.equal(entry501.status, 501)
   assert.equal(entry501.code, 'not_implemented')
   const withdraw501 = await call(bareKernel, 'POST', '/api/conversations/1/withdraw', { submissionId: 1 })
   assert.equal(withdraw501.status, 501)
   assert.equal(withdraw501.code, 'not_implemented')
+  const promote501 = await call(bareKernel, 'POST', '/api/conversations/1/promote', { submissionId: 1 })
+  assert.equal(promote501.status, 501)
+  assert.equal(promote501.code, 'not_implemented')
 })
 
 test('profiles PUT validates matching/optional body.id while rejecting mismatched body.id or unknown profileId', { timeout: 60_000 }, async () => {

@@ -123,6 +123,11 @@ const ConversationWithdrawSchema = Type.Object(
   { additionalProperties: false },
 )
 
+const ConversationPromoteQueuedSchema = Type.Object(
+  { submissionId: SafePositiveInt },
+  { additionalProperties: false },
+)
+
 const ConversationBulkDeleteSchema = Type.Object(
   { ids: Type.Array(SafePositiveInt, { minItems: 1, maxItems: 1000 }) },
   { additionalProperties: false },
@@ -401,6 +406,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationCompact: ConversationCompactSchema,
   conversationFork: ConversationForkSchema,
   conversationWithdraw: ConversationWithdrawSchema,
+  conversationPromote: ConversationPromoteQueuedSchema,
   conversationBulkDelete: ConversationBulkDeleteSchema,
   conversationSearchQuery: ConversationSearchQuerySchema,
   omniboxSearchQuery: OmniboxSearchQuerySchema,
@@ -439,6 +445,7 @@ const _requestSchemaParityLocks: [
   AssertExact<Static<typeof ConversationCompactSchema>, { instructions?: string }>,
   AssertExact<Static<typeof ConversationForkSchema>, { entryId?: number; title?: string }>,
   AssertExact<Static<typeof ConversationWithdrawSchema>, { submissionId: number }>,
+  AssertExact<Static<typeof ConversationPromoteQueuedSchema>, { submissionId: number }>,
   AssertExact<Static<typeof ConversationBulkDeleteSchema>, { ids: number[] }>,
   AssertExact<Static<typeof ConversationSearchQuerySchema>, { q: string } & ConversationSearchOptions>,
   AssertExact<Static<typeof OmniboxSearchQuerySchema>, OmniboxSearchQuery>,
@@ -452,6 +459,6 @@ const _requestSchemaParityLocks: [
   AssertExact<Static<typeof EnvExecSchema>['stream'], EnvExecRequest['stream']>,
   AssertExact<Static<typeof PluginConfigValueSchema>, PluginConfigFieldValue | null>,
 ] = [
-  true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+  true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
 ]
 void _requestSchemaParityLocks

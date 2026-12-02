@@ -40,6 +40,25 @@
   font-size: 10.5px;
   flex-shrink: 0;
 }
+.sw-receipt-speakers,
+.sw-receipt-kind-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.sw-receipt-speaker-chip {
+  height: 18px;
+  line-height: 16px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+.sw-receipt-seq-range {
+  font-size: 10.5px;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
 .sw-receipt-actor {
   flex: 0 4 auto;
   min-width: 0;
@@ -58,7 +77,8 @@
   white-space: nowrap;
   flex-shrink: 0;
 }
-.sw-receipt-open-btn { flex-shrink: 0; }
+.sw-receipt-open-btn,
+.sw-receipt-member-btn { flex-shrink: 0; }
 
 .sw-receipt-expanded {
   display: flex;

@@ -344,17 +344,36 @@ export function parseConversationForkBody(body: Record<string, unknown>): { entr
   }
 }
 
+function parseSubmissionMutationBody(
+  body: Record<string, unknown>,
+  schema: typeof REQUEST_SCHEMAS.conversationWithdraw | typeof REQUEST_SCHEMAS.conversationPromote,
+  label: string,
+): {
+  submissionId: number
+  expectedStateSeq?: number
+} {
+  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
+  const parsed = parseBodyWithSchema(schema, rest, label)
+  return {
+    submissionId: parsed.submissionId,
+    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
+  }
+}
+
 /** POST /api/conversations/:id/withdraw: submissionId is a required safe positive integer. */
 export function parseConversationWithdrawBody(body: Record<string, unknown>): {
   submissionId: number
   expectedStateSeq?: number
 } {
-  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationWithdraw, rest, 'withdraw body')
-  return {
-    submissionId: parsed.submissionId,
-    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
-  }
+  return parseSubmissionMutationBody(body, REQUEST_SCHEMAS.conversationWithdraw, 'withdraw body')
+}
+
+/** POST /api/conversations/:id/promote: submissionId is a required safe positive integer. */
+export function parseConversationPromoteBody(body: Record<string, unknown>): {
+  submissionId: number
+  expectedStateSeq?: number
+} {
+  return parseSubmissionMutationBody(body, REQUEST_SCHEMAS.conversationPromote, 'promote body')
 }
 
 // ---------------------------------------------------------------------------

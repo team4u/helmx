@@ -8,7 +8,7 @@ import type * as React from 'react'
 import type { ConversationEntry } from '@helmx/protocol/browser'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import type { OutlineAnchor } from './outline-model.js'
-import { OUTLINE_BOTTOM_ZONE_PX, resolveCharsPerLine } from './timeline-containment-model.js'
+import { OUTLINE_BOTTOM_ZONE_PX, matchesElementEntryId, resolveCharsPerLine } from './timeline-containment-model.js'
 import { captureTimelineScrollAnchor, restoreTimelineScrollAnchor, type TimelineScrollAnchor } from './timeline-scroll-anchor.js'
 import {
   calibrateAnchorAfterSmoothScroll,
@@ -243,7 +243,7 @@ export function useTimelineScroll({
   const highlightScrollRef = useCallback(
     (node: HTMLDivElement | null): void => {
       if (node === null || highlightedEntry?.conversationId !== conversationId) return
-      if (node.dataset.entryId !== highlightedEntry.entryId) return
+      if (!matchesElementEntryId(node, highlightedEntry.entryId)) return
       node.scrollIntoView({ behavior: 'smooth', block: 'center' })
       armScrollCalibration(node, 'center')
     },

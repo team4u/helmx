@@ -736,7 +736,19 @@ function appendPluginCard(
     const data = parseHelmxInputData(entry.data)
     if (data !== undefined) noteHumanInput(state, seenInputIds, data)
   }
+  const prevLen = items.length
   closeSettledTurn(state, items)
+  if (renderer.spec.coalesceAdjacent === true && items.length === prevLen) {
+    const prev = items[items.length - 1]
+    if (
+      prev?.kind === 'plugin-card' &&
+      prev.renderer.pluginId === renderer.pluginId &&
+      prev.renderer.spec.id === renderer.spec.id
+    ) {
+      prev.entries = prev.entries !== undefined ? [...prev.entries, entry] : [prev.entry, entry]
+      return
+    }
+  }
   items.push({ kind: 'plugin-card', key: `card:${entry.id}`, entryId: entry.id, entry, renderer })
 }
 

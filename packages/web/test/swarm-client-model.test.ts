@@ -19,9 +19,11 @@ import {
   mergeSwarmGroupOptions,
   parseBoardPost,
   parseBoardReadPosts,
+  parseBoardReportMeta,
   parseBoardView,
   parseListGroupsResponse,
   postDigestLine,
+  summarizeBoardReportHeader,
 } from '../../plugins/src/swarm/client/board-model.js'
 import { MAX_INDEX_CLOSED_GROUPS } from '../../plugins/src/swarm/contracts.js'
 import { linkifyPostRefs } from '../../plugins/src/swarm/client/model-post-nav.js'
@@ -669,5 +671,79 @@ describe('swarm-client-model', () => {
     assert.equal(full.recentPosts[0]?.seq, 1)
     assert.equal(full.recentPosts.at(-1)?.seq, 250)
     assert.ok(full.recentPosts.some((p) => p.seq === 12), '早期帖 #12 必须完整保留')
+  })
+
+  test('parseBoardReportMeta & summarizeBoardReportHeader: 合并相邻看板消息去重排序并按紧急度汇总', { timeout: 60_000 }, () => {
+    const e1 = {
+      id: 'rep-1',
+      kind: 'helmx.input',
+      data: {
+        origin: 'agent',
+        text: 'report 1',
+        meta: {
+          renderer: 'swarm:board-report',
+          groupId: 'grp-1',
+          fromSeq: 2,
+          toSeq: 3,
+          postCount: 2,
+          idleCatchup: true,
+          activeWorkingMembers: ['verifier'],
+          posts: [
+            { seq: 2, from: 'author', to: ['coordinator'], kind: 'done', wake: true, refs: [], body: 'slice A', createdAt: 100 },
+            { seq: 3, from: 'verifier', to: ['coordinator'], kind: 'review', wake: false, refs: [2], body: 'old review', createdAt: 110 },
+          ],
+        },
+      },
+    }
+    const e2 = {
+      id: 'rep-2',
+      kind: 'helmx.input',
+      data: {
+        origin: 'agent',
+        text: 'report 2',
+        meta: {
+          renderer: 'swarm:board-report',
+          groupId: 'grp-1',
+          fromSeq: 3,
+          toSeq: 5,
+          postCount: 3,
+          truncatedPostsCount: 1,
+          activeWorkingMembers: [],
+          posts: [
+            { seq: 3, from: 'verifier', to: ['coordinator'], kind: 'review', wake: true, refs: [2], body: 'updated review', createdAt: 110 },
+            { seq: 5, from: 'fast', to: ['coordinator'], kind: 'blocker', wake: true, refs: [], body: 'failed test', createdAt: 120 },
+          ],
+        },
+      },
+    }
+
+    const merged = parseBoardReportMeta({ conversationId: 50, entry: e1, entries: [e1, e2] })
+    assert.equal(merged.reportCount, 2)
+    assert.equal(merged.groupId, 'grp-1')
+    assert.equal(merged.fromSeq, 2)
+    assert.equal(merged.toSeq, 5)
+    assert.equal(merged.truncatedPostsCount, 1)
+    assert.equal(merged.idleCatchup, undefined, '任一条目非 idleCatchup 时整体不标 idleCatchup')
+    assert.deepEqual(merged.activeWorkingMembers, [])
+    assert.deepEqual(
+      merged.posts.map((p) => p.seq),
+      [2, 3, 5],
+    )
+    assert.equal(merged.posts[1]!.body, 'updated review', '重复 seq 保留最新记录')
+    assert.equal(merged.postCount, 4, '去重后 3 条内含帖子 + 1 条截断省略 = 4')
+
+    const summary = summarizeBoardReportHeader(merged.posts, merged.fromSeq, merged.toSeq, merged.reportCount)
+    assert.equal(summary.isAggregated, true)
+    assert.deepEqual(summary.speakers, ['author', 'verifier', 'fast'])
+    assert.deepEqual(
+      summary.kindCounts.map((k) => k.kind),
+      ['blocker', 'done', 'review'],
+      'blocker 必须排在首位防止被折叠截断',
+    )
+    assert.equal(summary.seqRange, '#2–#5')
+
+    const single = parseBoardReportMeta({ conversationId: 50, entry: e1 })
+    assert.equal(single.reportCount, 1)
+    assert.equal(single.idleCatchup, true)
   })
 })

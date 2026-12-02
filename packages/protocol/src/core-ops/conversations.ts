@@ -328,6 +328,34 @@ export const CONVERSATION_CORE_OPERATIONS = [
     },
   },
   {
+    key: 'conversations.promote',
+    domain: 'conversations',
+    id: 'promote',
+    description: 'Promote a queued followUp submission to steer so it injects at the next step boundary',
+    inputSchema: extendCoreObjectSchema(
+      REQUEST_SCHEMAS.conversationPromote,
+      { conversationId: SAFE_POSITIVE_INT },
+      ['conversationId'],
+    ),
+    outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
+    http: {
+      method: 'POST',
+      path: '/api/conversations/:id/promote',
+      pathParams: { id: 'conversationId' },
+      pathValidators: { id: 'positiveInt' },
+      bodyMode: 'required',
+      bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationPromote),
+    },
+    cli: {
+      command: ['conversations', 'promote'],
+      positional: [{ field: 'conversationId', required: false, label: 'id' }],
+    },
+    action: {
+      exposeToPrompt: false,
+      inputSchema: conversationMutationActionInputSchema(REQUEST_SCHEMAS.conversationPromote),
+    },
+  },
+  {
     key: 'conversations.abort',
     domain: 'conversations',
     id: 'abort',

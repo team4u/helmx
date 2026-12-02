@@ -927,3 +927,313 @@ test('non-builtin ctx.host and core:* action invokeAction restrictions, while HT
   assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/disable', userToken)).status, 200)
   assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/enable', userToken)).status, 200)
 })
+
+// ---------------------------------------------------------------------------
+// 4. Descendant ask authorization (32 hops, human boundary isolation, cycle-safe, CAS)
+// ---------------------------------------------------------------------------
+
+test(
+  'real KernelRuntime: HumanChannelHandle listAsks(includeDescendants) & descendant answerAsk boundary + CAS',
+  { timeout: 60_000 },
+  async (t) => {
+    const { kernel } = await openRuntimeWithCleanup(t, 'helmx-hc-desc-asks-')
+
+    let channel!: HumanChannelHandle
+    await kernel.plugins.register({
+      id: 'ext:wechat-desc',
+      definePlugin(ctx) {
+        channel = ctx.humanChannel({ label: 'WeChat' })
+      },
+    })
+
+    const rootHuman = await channel.createConversation({ title: 'Root Human' })
+
+    // Build 33 hops of helmx-owned descendants: rootHuman -> d1 -> ... -> d32 -> d33.
+    const chainIds: number[] = []
+    let parentId = rootHuman.id
+    for (let depth = 1; depth <= 33; depth += 1) {
+      const child = await kernel.conversations.createConversation({
+        title: `helmx-d${depth}`,
+        parentConversationId: parentId,
+        ownedBy: 'helmx',
+      })
+      chainIds.push(child.id)
+      parentId = child.id
+    }
+    const d1Id = chainIds[0]!
+    const d32Id = chainIds[31]!
+    const d33Id = chainIds[32]!
+
+    // Intermediate human conversation under rootHuman cuts off its own subtree from rootHuman.
+    const humanChild = await kernel.conversations.createConversation({
+      title: 'Intermediate Human',
+      parentConversationId: rootHuman.id,
+      ownedBy: 'human',
+    })
+    const helmxUnderHumanChild = await kernel.conversations.createConversation({
+      title: 'Helmx under Intermediate Human',
+      parentConversationId: humanChild.id,
+      ownedBy: 'helmx',
+    })
+    const unrelatedHelmx = await kernel.conversations.createConversation({
+      title: 'Unrelated Helmx',
+      ownedBy: 'helmx',
+    })
+
+    const askPromises = [
+      kernel.asks.createAsk({
+        id: 'ask-root',
+        conversationId: rootHuman.id,
+        ownerPluginId: 'ext:wechat-desc',
+        title: 'Root Ask',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+      }),
+      kernel.asks.createAsk({
+        id: 'ask-d1',
+        conversationId: d1Id,
+        ownerPluginId: 'ext:wechat-desc',
+        title: 'D1 Ask',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+      }),
+      kernel.asks.createAsk({
+        id: 'ask-d32',
+        conversationId: d32Id,
+        ownerPluginId: 'ext:wechat-desc',
+        title: 'D32 Ask',
+        expectedStateSeq: kernel.conversations.getConversation(d32Id).stateChangeSeq,
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+      }),
+      kernel.asks.createAsk({
+        id: 'ask-d33',
+        conversationId: d33Id,
+        ownerPluginId: 'ext:wechat-desc',
+        title: 'D33 Ask (too deep)',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+      }),
+      kernel.asks.createAsk({
+        id: 'ask-human-child',
+        conversationId: humanChild.id,
+        ownerPluginId: 'ext:wechat-desc',
+        title: 'Human child Ask',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+      }),
+      kernel.asks.createAsk({
+        id: 'ask-helmx-under-human',
+        conversationId: helmxUnderHumanChild.id,
+        ownerPluginId: 'ext:wechat-desc',
+        title: 'Helmx under human child Ask',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+      }),
+      kernel.asks.createAsk({
+        id: 'ask-unrelated',
+        conversationId: unrelatedHelmx.id,
+        ownerPluginId: 'ext:wechat-desc',
+        title: 'Unrelated Ask',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+      }),
+    ]
+
+    try {
+      await waitFor(() => channel.listAsks(rootHuman.id, 'pending', { includeDescendants: true }).length === 3, 5_000)
+
+      // Default listAsks stays strictly scoped to rootHuman.
+      assert.deepEqual(
+        channel.listAsks(rootHuman.id, 'pending').map((a) => a.id),
+        ['ask-root'],
+      )
+      assert.deepEqual(
+        channel.listAsks(rootHuman.id, 'pending', { includeDescendants: false }).map((a) => a.id),
+        ['ask-root'],
+      )
+
+      // includeDescendants collects root + helmx descendants up to 32 hops, skipping 33rd hop and intermediate human subtrees.
+      const descendantIds = channel
+        .listAsks(rootHuman.id, 'pending', { includeDescendants: true })
+        .map((a) => a.id)
+      assert.deepEqual(new Set(descendantIds), new Set(['ask-root', 'ask-d1', 'ask-d32']))
+
+      // Invalid listAsks options reject explicitly; helmx root still rejects 409 ownership_conflict.
+      assert.throws(() => channel.listAsks(rootHuman.id, 'pending', 'bad' as never), isHelmxErr('validation_error', 400))
+      assert.throws(
+        () => channel.listAsks(rootHuman.id, 'pending', { includeDescendants: 'yes' as never }),
+        isHelmxErr('validation_error', 400),
+      )
+      assert.throws(
+        () => channel.listAsks(d1Id, 'pending', { includeDescendants: true }),
+        isHelmxErr('ownership_conflict', 409),
+      )
+
+      // Out-of-scope descendants / intermediate human branches / unrelated conversations reject 403 ask_conversation_mismatch.
+      for (const blockedAskId of ['ask-d33', 'ask-human-child', 'ask-helmx-under-human', 'ask-unrelated']) {
+        await assertRejectsCode(
+          () => channel.answerAsk(rootHuman.id, blockedAskId, { ok: 'true' }),
+          'ask_conversation_mismatch',
+          403,
+        )
+      }
+
+      // 32-hop authorized descendant ask enforces CAS on ask.conversationId (d32Id) and succeeds with matching stateChangeSeq.
+      const d32Ask = channel.listAsks(rootHuman.id, 'pending', { includeDescendants: true }).find((a) => a.id === 'ask-d32')!
+      await assertRejectsCode(
+        () =>
+          channel.answerAsk(
+            rootHuman.id,
+            'ask-d32',
+            { ok: 'true' },
+            { expectedStateSeq: (d32Ask.expectedStateSeq ?? 0) + 99 },
+          ),
+        'ask_state_conflict',
+        409,
+      )
+      await channel.answerAsk(
+        rootHuman.id,
+        'ask-d32',
+        { ok: 'true' },
+        { expectedStateSeq: d32Ask.expectedStateSeq },
+      )
+      const resolvedD32 = await askPromises[2]!
+      assert.equal(resolvedD32.status, 'answered')
+      assert.deepEqual(resolvedD32.answers, { ok: 'true' })
+    } finally {
+      for (const pendingId of [
+        'ask-root',
+        'ask-d1',
+        'ask-d33',
+        'ask-human-child',
+        'ask-helmx-under-human',
+        'ask-unrelated',
+      ]) {
+        try {
+          await kernel.asks.cancelAsk(pendingId, 'cancelled')
+        } catch {
+          // ignore if already settled
+        }
+      }
+      await Promise.allSettled(askPromises)
+    }
+  },
+)
+
+test(
+  'HumanChannelHandle listAsks & answerAsk terminate cleanly on cyclic parentConversationId graphs',
+  { timeout: 60_000 },
+  async (t) => {
+    const dataDir = useTempDir(t, 'helmx-hc-cycle-')
+    const base = createPluginHostBackendFixture()
+    const makeSummary = (id: number, parentConversationId: number | undefined, ownedBy: 'human' | 'helmx') => ({
+      id,
+      title: `Conv ${id}`,
+      profileId: 'assistant',
+      tags: [],
+      ...(parentConversationId !== undefined ? { parentConversationId } : {}),
+      ownedBy,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      thinkingLevel: '',
+      status: 'idle' as const,
+      stateChangeSeq: 1,
+      completionSeq: 0,
+      unread: false,
+      pinned: false,
+      pendingAskCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const convs = [
+      // Cycle directly involving root 10: 10 <- 20 <- 21 <- 10
+      makeSummary(10, 21, 'human'),
+      makeSummary(20, 10, 'helmx'),
+      makeSummary(21, 20, 'helmx'),
+      // Cycle disconnected from root 10: 30 <-> 31
+      makeSummary(30, 31, 'helmx'),
+      makeSummary(31, 30, 'helmx'),
+    ]
+    const byId = new Map(convs.map((c) => [c.id, c]))
+    const asks = [
+      {
+        id: 'ask-10',
+        conversationId: 10,
+        ownerPluginId: 'ext:cycle',
+        title: 'Root',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' as const }],
+        status: 'pending' as const,
+        createdAt: 1,
+      },
+      {
+        id: 'ask-21',
+        conversationId: 21,
+        ownerPluginId: 'ext:cycle',
+        title: 'Reachable child',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' as const }],
+        status: 'pending' as const,
+        createdAt: 2,
+      },
+      {
+        id: 'ask-30',
+        conversationId: 30,
+        ownerPluginId: 'ext:cycle',
+        title: 'Cycle outside root',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' as const }],
+        status: 'pending' as const,
+        createdAt: 3,
+      },
+    ]
+
+    const host = new PluginHost({
+      dataDir,
+      buildProvider: createPluginBuildProvider(),
+      docs: new MemoryDocStore(),
+      host: {
+        ...base,
+        emitEvent: () => {},
+        listConversations: () => [...byId.values()],
+        getConversation: (id) => {
+          const found = byId.get(id)
+          if (!found) throw new HelmxError('not_found', `not found ${id}`, 404)
+          return found
+        },
+        getConversationOwnership: (id) => {
+          const found = byId.get(id)
+          if (!found) throw new HelmxError('not_found', `not found ${id}`, 404)
+          return found.ownedBy
+        },
+        humanChannel: {
+          submitInput: async () => ({ submissionId: '1' }),
+          waitForInput: async () => ({
+            conversationId: 10,
+            submissionId: '1',
+            text: '',
+            entry: { id: '1', kind: 'pi.assistant' },
+          }),
+          withdrawQueuedInput: async () => ({ status: 'withdrawn' }),
+          continueConversation: async () => ({ submissionId: '1' }),
+          abortConversation: async () => {},
+          resetConversation: async () => byId.get(10)!,
+          compactConversation: async () => ({ taskId: 1, conversation: byId.get(10)! }),
+          createConversation: async () => byId.get(10)!,
+          forkConversation: async () => byId.get(10)!,
+          updateConversation: async () => byId.get(10)!,
+          listAsks: (conversationId) => asks.filter((a) => a.conversationId === conversationId),
+          getAsk: (askId) => asks.find((a) => a.id === askId),
+          answerAsk: async () => {},
+        },
+      },
+    })
+    t.after(() => host.dispose(), { timeout: 60_000 })
+
+    let channel!: HumanChannelHandle
+    await host.register({
+      id: 'ext:cycle',
+      definePlugin(ctx) {
+        channel = ctx.humanChannel({ label: 'Cycle' })
+      },
+    })
+
+    const visible = channel.listAsks(10, 'pending', { includeDescendants: true })
+    assert.deepEqual(
+      visible.map((a) => a.id),
+      ['ask-10', 'ask-21'],
+    )
+    await assertRejectsCode(() => channel.answerAsk(10, 'ask-30', { ok: 'true' }), 'ask_conversation_mismatch', 403)
+  },
+)

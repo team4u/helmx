@@ -32,6 +32,7 @@ import {
   parseConversationForkBody,
   parseConversationInit,
   parseConversationPatchWithGuard,
+  parseConversationPromoteBody,
   parseConversationResetBody,
   parseConversationWithdrawBody,
   parseGuardedStateSeqBody,
@@ -66,6 +67,7 @@ export interface ConversationRoutesTarget {
         ConversationService,
         | 'getConversationEntry'
         | 'withdrawQueuedInput'
+        | 'promoteQueuedInput'
         | 'readConversationFile'
         | 'updateConversationGuarded'
         | 'deleteConversationGuarded'
@@ -73,6 +75,7 @@ export interface ConversationRoutesTarget {
         | 'submitInputGuarded'
         | 'continueConversationGuarded'
         | 'withdrawQueuedInputGuarded'
+        | 'promoteQueuedInputGuarded'
         | 'abortConversationGuarded'
         | 'resetConversationGuarded'
         | 'compactConversationGuarded'
@@ -280,6 +283,23 @@ function dispatchConversationJsonRoutes(
         )
       }
       return kernel.conversations.withdrawQueuedInput(id, { submissionId })
+    },
+
+    'conversations.promote': (input, ctx) => {
+      const id = input.conversationId as number
+      const { submissionId, expectedStateSeq } = parseConversationPromoteBody(ctx.body)
+      if (ctx.route.authKind === 'process') {
+        assertGuardedPort(kernel.conversations.promoteQueuedInputGuarded, 'promoteQueuedInputGuarded')
+        return kernel.conversations.promoteQueuedInputGuarded!(id, { submissionId }, processGuard(expectedStateSeq))
+      }
+      if (kernel.conversations.promoteQueuedInput === undefined) {
+        throw new HelmxError(
+          'not_implemented',
+          'current runtime does not support promoting queued input',
+          501,
+        )
+      }
+      return kernel.conversations.promoteQueuedInput(id, { submissionId })
     },
 
     'conversations.abort': async (input, ctx) => {

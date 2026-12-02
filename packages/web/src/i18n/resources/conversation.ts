@@ -39,6 +39,12 @@ export const conversationMessages = {
   'conv.queued.continueNow': { en: 'Send queued', 'zh-CN': '立即发送' },
   'conv.queued.continueTitle': { en: 'Send the queued messages now', 'zh-CN': '立即发送队列中的消息' },
   'conv.queued.continueFailedTitle': { en: 'Failed to send queued messages', 'zh-CN': '发送排队消息失败' },
+  'conv.queued.flushNow': { en: 'Flush now', 'zh-CN': '立即冲刷' },
+  'conv.queued.flushNowHint': {
+    en: 'Deliver this report at the next step boundary',
+    'zh-CN': '在下一工具步骤边界立即注入此汇报',
+  },
+  'conv.queued.flushFailed': { en: 'Failed to flush queued report', 'zh-CN': '立即冲刷失败' },
 
   // --- Human message row -----------------------------------------------------
   'conv.human.expandFullText': { en: 'Expand full text ({count} chars)', 'zh-CN': '展开全文（{count} 字符）' },

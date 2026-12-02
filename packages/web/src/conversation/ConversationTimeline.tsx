@@ -252,9 +252,13 @@ export function ConversationTimeline({
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
   }, [innerRef])
 
-  const highlightClass = (entryId: string): string => {
-    const matchedStore = highlightedEntry !== null && highlightedEntry.conversationId === conversation.id && highlightedEntry.entryId === entryId
-    const matchedLocal = localHighlightEntryId === entryId
+  const highlightClass = (entryId: string, entryIds?: ReadonlyArray<string>): string => {
+    const ids = entryIds !== undefined && entryIds.length > 0 ? entryIds : [entryId]
+    const matchedStore =
+      highlightedEntry !== null &&
+      highlightedEntry.conversationId === conversation.id &&
+      ids.includes(highlightedEntry.entryId)
+    const matchedLocal = localHighlightEntryId !== null && ids.includes(localHighlightEntryId)
     return matchedStore || matchedLocal ? ' entry-highlighted' : ''
   }
 
@@ -376,6 +380,7 @@ export function ConversationTimeline({
                       onForkFromHere={entryActions.forkFromHere}
                       onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit}
                       onDiscardQueued={entryActions.discardQueued}
+                      onPromoteQueued={entryActions.promoteQueued}
                     />
                   </div>
                 )
@@ -393,12 +398,14 @@ export function ConversationTimeline({
                 )
               }
               if (item.kind === 'plugin-card') {
+                const cardEntryIds = item.entries !== undefined && item.entries.length > 1 ? item.entries.map((e) => e.id) : undefined
                 return (
                   <div
                     key={item.key}
-                    className={`${highlightClass(item.entryId)}${cvClass !== '' ? ` ${cvClass}` : ''}`.trim()}
+                    className={`${highlightClass(item.entryId, cardEntryIds)}${cvClass !== '' ? ` ${cvClass}` : ''}`.trim()}
                     ref={highlightScrollRef}
                     data-entry-id={item.entryId}
+                    data-entry-ids={cardEntryIds?.join(',')}
                   >
                     <PluginCard item={item} conversationId={conversation.id} />
                   </div>

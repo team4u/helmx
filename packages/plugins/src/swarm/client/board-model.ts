@@ -22,10 +22,17 @@ export interface BoardReportReceiptMeta {
   fromSeq?: number
   toSeq?: number
   postCount?: number
+  reportCount?: number
   posts: BoardReceiptPost[]
   truncatedPostsCount?: number
   activeWorkingMembers: string[]
   idleCatchup?: boolean
+}
+export interface BoardReportHeaderSummary {
+  isAggregated: boolean
+  speakers: string[]
+  kindCounts: Array<{ kind: BoardPostKind; count: number }>
+  seqRange?: string
 }
 export interface BoardWakeupReceiptMeta {
   renderer?: string
@@ -244,7 +251,7 @@ export function mergeBoardViewWithRead(view: BoardViewDoc, readPosts: ReadonlyAr
   return { ...view, posts: [...bySeq.values()].sort((a, b) => a.seq - b.seq) }
 }
 
-function parseReceiptBaseMeta(props: TimelineRendererProps): {
+function parseReceiptBaseMetaFromData(entryData: unknown): {
   meta: Record<string, unknown> | undefined
   renderer?: string
   groupId?: string
@@ -254,7 +261,7 @@ function parseReceiptBaseMeta(props: TimelineRendererProps): {
   posts: BoardReceiptPost[]
   truncatedPostsCount?: number
 } {
-  const data = isPlainObject(props.entry.data) ? props.entry.data : undefined
+  const data = isPlainObject(entryData) ? entryData : undefined
   const meta = data && isPlainObject(data['meta']) ? data['meta'] : undefined
   const posts: BoardReceiptPost[] = []
   if (Array.isArray(meta?.['posts'])) {
@@ -282,24 +289,127 @@ function parseReceiptBaseMeta(props: TimelineRendererProps): {
 }
 
 export function parseBoardReportMeta(props: TimelineRendererProps): BoardReportReceiptMeta {
-  const { meta, ...base } = parseReceiptBaseMeta(props)
-  const activeWorkingMembers = Array.isArray(meta?.['activeWorkingMembers'])
-    ? meta['activeWorkingMembers'].filter(isNonEmptyStr)
-    : []
-  const idleCatchup = meta?.['idleCatchup'] === true ? true : undefined
+  const sourceEntries = props.entries !== undefined && props.entries.length > 0 ? props.entries : [props.entry]
+  if (sourceEntries.length === 1) {
+    const { meta, ...base } = parseReceiptBaseMetaFromData(sourceEntries[0]!.data)
+    const activeWorkingMembers = Array.isArray(meta?.['activeWorkingMembers'])
+      ? meta['activeWorkingMembers'].filter(isNonEmptyStr)
+      : []
+    const idleCatchup = meta?.['idleCatchup'] === true ? true : undefined
+    return {
+      ...base,
+      reportCount: 1,
+      activeWorkingMembers,
+      ...(idleCatchup ? { idleCatchup } : {}),
+    }
+  }
+
+  const parsedEntries = sourceEntries.map((entry) => parseReceiptBaseMetaFromData(entry.data))
+  const postsBySeq = new Map<number, BoardReceiptPost>()
+  let renderer: string | undefined
+  let groupId: string | undefined
+  let fromSeq: number | undefined
+  let toSeq: number | undefined
+  let omittedPostCount = 0
+  let truncatedPostsCount = 0
+  let sawPostCount = false
+  let activeWorkingMembers: string[] = []
+  let allIdleCatchup = true
+
+  for (const item of parsedEntries) {
+    if (item.renderer !== undefined) renderer = item.renderer
+    if (item.groupId !== undefined) groupId = item.groupId
+    if (item.fromSeq !== undefined) fromSeq = fromSeq === undefined ? item.fromSeq : Math.min(fromSeq, item.fromSeq)
+    if (item.toSeq !== undefined) toSeq = toSeq === undefined ? item.toSeq : Math.max(toSeq, item.toSeq)
+    if (item.postCount !== undefined) {
+      sawPostCount = true
+      if (item.postCount > item.posts.length) {
+        omittedPostCount += item.postCount - item.posts.length
+      }
+    }
+    if (item.truncatedPostsCount !== undefined) truncatedPostsCount += item.truncatedPostsCount
+    for (const post of item.posts) {
+      postsBySeq.set(post.seq, post)
+    }
+    if (Array.isArray(item.meta?.['activeWorkingMembers'])) {
+      activeWorkingMembers = item.meta['activeWorkingMembers'].filter(isNonEmptyStr)
+    }
+    if (item.meta?.['idleCatchup'] !== true) {
+      allIdleCatchup = false
+    }
+  }
+
+  const posts = [...postsBySeq.values()].sort((a, b) => a.seq - b.seq)
+  if (posts.length > 0) {
+    fromSeq = fromSeq === undefined ? posts[0]!.seq : Math.min(fromSeq, posts[0]!.seq)
+    toSeq = toSeq === undefined ? posts[posts.length - 1]!.seq : Math.max(toSeq, posts[posts.length - 1]!.seq)
+  }
+  const mergedPostCount = sawPostCount || posts.length > 0 ? posts.length + omittedPostCount : undefined
+
   return {
-    ...base,
+    ...(renderer !== undefined ? { renderer } : {}),
+    ...(groupId !== undefined ? { groupId } : {}),
+    ...(fromSeq !== undefined ? { fromSeq } : {}),
+    ...(toSeq !== undefined ? { toSeq } : {}),
+    ...(mergedPostCount !== undefined ? { postCount: mergedPostCount } : {}),
+    reportCount: sourceEntries.length,
+    posts,
+    ...(truncatedPostsCount > 0 ? { truncatedPostsCount } : {}),
     activeWorkingMembers,
-    ...(idleCatchup ? { idleCatchup } : {}),
+    ...(allIdleCatchup ? { idleCatchup: true } : {}),
   }
 }
 
 export function parseBoardWakeupMeta(props: TimelineRendererProps): BoardWakeupReceiptMeta {
-  const { meta, ...base } = parseReceiptBaseMeta(props)
+  const { meta, ...base } = parseReceiptBaseMetaFromData(props.entry.data)
   const workerName = isNonEmptyStr(meta?.['workerName']) ? meta['workerName'] : undefined
   return {
     ...base,
     ...(workerName !== undefined ? { workerName } : {}),
+  }
+}
+
+const AGGREGATED_KIND_ORDER: ReadonlyArray<BoardPostKind> = [
+  'blocker',
+  'stall',
+  'done',
+  'review',
+  'handoff',
+  'brief',
+  'comment',
+]
+
+export function summarizeBoardReportHeader(
+  posts: readonly BoardReceiptPost[],
+  fromSeq?: number,
+  toSeq?: number,
+  reportCount = 1,
+): BoardReportHeaderSummary {
+  const speakerSet = new Set<string>()
+  const countsByKind = new Map<BoardPostKind, number>()
+  for (const post of posts) {
+    if (post.from !== '') speakerSet.add(post.from)
+    countsByKind.set(post.kind, (countsByKind.get(post.kind) ?? 0) + 1)
+  }
+  const speakers = [...speakerSet]
+  const kindCounts: Array<{ kind: BoardPostKind; count: number }> = []
+  for (const kind of AGGREGATED_KIND_ORDER) {
+    const count = countsByKind.get(kind)
+    if (count !== undefined && count > 0) {
+      kindCounts.push({ kind, count })
+    }
+  }
+  const minSeq = fromSeq ?? posts[0]?.seq
+  const maxSeq = toSeq ?? posts[posts.length - 1]?.seq
+  const seqRange =
+    minSeq !== undefined && maxSeq !== undefined
+      ? (minSeq === maxSeq ? `#${minSeq}` : `#${minSeq}–#${maxSeq}`)
+      : undefined
+  return {
+    isAggregated: reportCount > 1 || speakers.length > 1,
+    speakers,
+    kindCounts,
+    ...(seqRange !== undefined ? { seqRange } : {}),
   }
 }
 

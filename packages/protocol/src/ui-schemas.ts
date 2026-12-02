@@ -95,6 +95,7 @@ const TimelineRendererMatchMetaSchema = Type.Object(
 
 const TimelineRendererSpecSchema = Type.Object({
   matchMeta: Type.Optional(TimelineRendererMatchMetaSchema),
+  coalesceAdjacent: Type.Optional(Type.Boolean()),
 })
 
 const MarkdownCodeBlockSpecSchema = Type.Object({
@@ -191,7 +192,7 @@ const _uiSchemaParityLocks: [
   AssertExact<Static<typeof SettingsPanelSpecSchema>, Pick<SettingsPanelSpec, 'keywords'>>,
   AssertExact<Static<typeof PluginSlotTargetSchema>, Pick<PluginSlotContributionSpec, 'target'>>,
   AssertExact<Static<typeof TimelineRendererMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
-  AssertExact<Static<typeof TimelineRendererSpecSchema>, Pick<TimelineRendererSpec, 'matchMeta'>>,
+  AssertExact<Static<typeof TimelineRendererSpecSchema>, Pick<TimelineRendererSpec, 'matchMeta' | 'coalesceAdjacent'>>,
   AssertExact<Static<typeof MarkdownCodeBlockSpecSchema>, Pick<MarkdownCodeBlockSpec, 'languages'>>,
   AssertExact<Static<typeof ToolViewSpecSchema>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'toolNames'>>,
   AssertExact<Static<typeof ComposerCompletionSourceSchema>, ComposerCompletionSource>,

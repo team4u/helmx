@@ -775,15 +775,20 @@ export interface HumanChannelHandle {
   ): Promise<ConversationSummary>
   /** Update human conversation settings (`model`, `thinkingLevel`, `title`, `cwd`, `nodeId`, `unread`, `pinned`, `tags`, `profileId`). */
   updateConversation(conversationId: number, patch: ConversationPatch): Promise<ConversationSummary>
-  /** List AskDocs scoped strictly to a human conversation. */
-  listAsks(conversationId: number, status?: AskStatus): AskSpec[]
-  /** Answer a pending AskDoc belonging to `conversationId` with optional CAS `expectedStateSeq`. */
+  /** List AskDocs scoped to a human conversation (or optionally including its `helmx`-owned descendants). */
+  listAsks(conversationId: number, status?: AskStatus, opts?: HumanChannelListAsksOptions): AskSpec[]
+  /** Answer a pending AskDoc belonging to `conversationId` or a `helmx`-owned descendant within 32 hops, with optional CAS `expectedStateSeq`. */
   answerAsk(
     conversationId: number,
     askId: string,
     answers: AskAnswers,
     opts?: { expectedStateSeq?: number },
   ): Promise<void>
+}
+
+export interface HumanChannelListAsksOptions {
+  /** Also include AskDocs from `helmx`-owned descendant conversations (up to 32 hops, stopping before intermediate `human` conversations). */
+  includeDescendants?: boolean
 }
 
 export interface HelmxHostConversationApi {

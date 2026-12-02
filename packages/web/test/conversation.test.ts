@@ -952,6 +952,10 @@ test('withdraw 与 submitInput(replaceFromEntryId)：请求体构造与非法 su
   await conversationsApi.withdraw(7, 12)
   assert.deepEqual(captured[1]!.body, { submissionId: 12 })
 
+  await conversationsApi.promote(7, '15')
+  assert.equal(captured[2]!.path, '/api/conversations/7/promote')
+  assert.deepEqual(captured[2]!.body, { submissionId: 15 })
+
   // 非法 ID：显式 400，不发请求
   for (const bad of ['abc', '0', '-3', '', '1.5', '1e2', ' 3', Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
     await assert.rejects(async () => conversationsApi.withdraw(7, bad as string), (err: unknown) => {
@@ -960,15 +964,21 @@ test('withdraw 与 submitInput(replaceFromEntryId)：请求体构造与非法 su
       assert.equal(err.status, 400)
       return true
     })
+    await assert.rejects(async () => conversationsApi.promote(7, bad as string), (err: unknown) => {
+      assert.ok(err instanceof ApiClientError)
+      assert.equal(err.code, 'validation_error')
+      assert.equal(err.status, 400)
+      return true
+    })
   }
-  assert.equal(captured.length, 2, '非法 submissionId 不得发出任何请求')
+  assert.equal(captured.length, 3, '非法 submissionId 不得发出任何请求')
 
   // submitInput 携带 replaceFromEntryId：原样透传；不带时省略
   await conversationsApi.submitInput(7, { text: '改写后', origin: 'human', replaceFromEntryId: 2 })
-  assert.equal(captured[2]!.path, '/api/conversations/7/input')
-  assert.deepEqual(captured[2]!.body, { text: '改写后', origin: 'human', replaceFromEntryId: 2 })
+  assert.equal(captured[3]!.path, '/api/conversations/7/input')
+  assert.deepEqual(captured[3]!.body, { text: '改写后', origin: 'human', replaceFromEntryId: 2 })
   await conversationsApi.submitInput(7, { text: '普通', origin: 'human' })
-  assert.deepEqual(captured[3]!.body, { text: '普通', origin: 'human' })
+  assert.deepEqual(captured[4]!.body, { text: '普通', origin: 'human' })
 })
 
 test('Web API 契约平权：conversationsApi.list(ownedBy/all/parent) / assetsApi.refreshModels(force)', { timeout: 60_000 }, async (t) => {

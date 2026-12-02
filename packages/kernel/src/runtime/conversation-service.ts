@@ -23,6 +23,7 @@ import type {
   ConversationListFilter,
   ConversationOwnership,
   ConversationPatch,
+  ConversationPromoteQueuedResponse,
   ConversationSearchOptions,
   ConversationSubmissionInfo,
   ConversationSummary,
@@ -764,6 +765,29 @@ export class ConversationService {
     this.assertWritable()
     this.assertGuardShape(guard)
     return this.withMutationGate(id, () => this.submissionOps.withdrawQueuedInputInternal(id, opts, guard))
+  }
+
+  async promoteQueuedInput(
+    id: number,
+    opts: { submissionId: number },
+    extra?: { assertBeforeCommit?: () => void },
+  ): Promise<ConversationPromoteQueuedResponse> {
+    this.assertWritable()
+    return extra?.assertBeforeCommit !== undefined
+      ? this.withMutationGate(id, () =>
+          this.submissionOps.promoteQueuedInputInternal(id, opts, undefined, extra.assertBeforeCommit),
+        )
+      : this.submissionOps.promoteQueuedInputInternal(id, opts)
+  }
+
+  async promoteQueuedInputGuarded(
+    id: number,
+    opts: { submissionId: number },
+    guard: GuardedMutationExpectation = {},
+  ): Promise<ConversationPromoteQueuedResponse> {
+    this.assertWritable()
+    this.assertGuardShape(guard)
+    return this.withMutationGate(id, () => this.submissionOps.promoteQueuedInputInternal(id, opts, guard))
   }
 
   async abortConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<void> {

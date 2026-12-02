@@ -138,6 +138,20 @@ export interface ContainmentExclusions {
   charsPerLine?: number
 }
 
+export function matchesElementEntryId(el: HTMLElement, targetId: string): boolean {
+  if (el.dataset.entryId === targetId) return true
+  const multi = el.dataset.entryIds
+  return multi !== undefined && multi !== '' && multi.split(',').includes(targetId)
+}
+
+function isTimelineItemReleased(item: TimelineItem, releasedEntryIds: ReadonlySet<string>): boolean {
+  if (releasedEntryIds.has(timelineAnchorId(item))) return true
+  if (item.kind === 'plugin-card' && item.entries !== undefined) {
+    return item.entries.some((entry) => releasedEntryIds.has(entry.id))
+  }
+  return false
+}
+
 /**
  * Decide whether a single timeline row may receive the render-containment class:
  * - unsupported or disabled (enabled=false) always renders normally;
@@ -158,7 +172,7 @@ export function resolveContainmentClass(
     if (item.live) return ''
     if (item.key === exclusions.latestAssistantKey) return ''
   }
-  if (exclusions.releasedEntryIds.has(timelineAnchorId(item))) return ''
+  if (isTimelineItemReleased(item, exclusions.releasedEntryIds)) return ''
   return containmentClassName(
     estimateContainmentBucket(item, {
       ...(exclusions.containerWidthPx !== undefined ? { containerWidthPx: exclusions.containerWidthPx } : {}),

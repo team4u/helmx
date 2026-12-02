@@ -36,6 +36,7 @@ const CONVERSATION_STATE_SEQ_BODY_KEYS = new Set([
   'conversations.abort',
   'conversations.continue',
   'conversations.withdraw',
+  'conversations.promote',
   'conversations.reset',
   'conversations.compact',
   'conversations.update',

@@ -121,6 +121,7 @@ const asks = new Map<string, AskSpec>()
 const submitted: Array<{ id: number; text: string; opts?: Record<string, unknown> }> = []
 const aborted: number[] = []
 const withdrawn: Array<{ id: number; submissionId: number }> = []
+const promoted: Array<{ id: number; submissionId: number }> = []
 let detailFixture: ConversationDetail | undefined
 const detailCalls: Array<{ id: number; opts?: { limit?: number; turns?: number; cursor?: string } }> = []
 const updateCalls: Array<{ id: number; patch: ConversationPatch }> = []
@@ -242,6 +243,11 @@ function makeKernel(): KernelHttpTarget {
         if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
         withdrawn.push({ id, submissionId: opts.submissionId })
         return { status: 'withdrawn' }
+      },
+      async promoteQueuedInput(id: number, opts: { submissionId: number }) {
+        if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+        promoted.push({ id, submissionId: opts.submissionId })
+        return { status: 'promoted' }
       },
       async waitForInput(id: number, submissionId: string) {
         waitForInputCalls.push({ id, submissionId })
@@ -1118,6 +1124,22 @@ test('POST /:id/withdraw validates submissionId and calls withdrawQueuedInput', 
     body: { submissionId: 1 },
   })
   assert.equal(extra.status, 404)
+})
+
+test('POST /:id/promote validates submissionId and calls promoteQueuedInput', { timeout: 60_000 }, async () => {
+  const { handler } = makeHandlers()
+  const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/promote`, {
+    body: { submissionId: 42 },
+  })
+  assert.equal(ok.status, 200)
+  assert.deepEqual(ok.body, { status: 'promoted' })
+  assert.deepEqual(promoted.at(-1), { id: ROOT_CONVERSATION_ID, submissionId: 42 })
+  for (const body of [{}, { submissionId: 0 }, { submissionId: 1.5 }, { submissionId: 1, extra: true }]) {
+    const bad = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/promote`, { body })
+    assert.equal(bad.status, 400)
+  }
+  const nf = await call(handler, 'POST', '/api/conversations/88888/promote', { body: { submissionId: 1 } })
+  assert.equal(nf.status, 404)
 })
 
 test('POST /:id/abort invokes abortConversation', { timeout: 60_000 }, async () => {

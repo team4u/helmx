@@ -134,6 +134,8 @@ export interface TimelineRendererSpec extends UiSpecBase {
   kinds?: string[]
   /** Take over entries whose entry.data.renderer equals this value (AND with kinds). */
   matchMeta?: { renderer: string }
+  /** When true, adjacent timeline entries matched by this same renderer merge into a single card receiving `entries`. */
+  coalesceAdjacent?: boolean
 }
 
 // 3.5 markdown.codeBlock (take over markdown code block rendering by fenced language)
@@ -668,9 +670,11 @@ export interface ScreenParamsScope {
   readonly isSplit: boolean
 }
 
-/** timeline.renderer: takes over rendering of a single timeline entry. */
+/** timeline.renderer: takes over rendering of a single timeline entry (or coalesced adjacent entries). */
 export interface TimelineRendererProps {
   entry: ConversationEntry
+  /** Present when the renderer spec enables `coalesceAdjacent` and 1+ entries were grouped into this card. */
+  entries?: ReadonlyArray<ConversationEntry>
   conversationId: number
 }
 

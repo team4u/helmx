@@ -38,7 +38,7 @@ export function asEntryId(id: number): EntryId {
   return id as EntryId
 }
 
-function asSubmissionId(id: number): SubmissionId {
+export function asSubmissionId(id: number): SubmissionId {
   return id as SubmissionId
 }
 

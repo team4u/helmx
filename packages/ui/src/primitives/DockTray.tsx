@@ -15,11 +15,20 @@
  *
  * Component & type exports only (Fast Refresh compliant).
  */
-import { useId } from 'react'
+import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { StatusLight } from './StatusLight.js'
+import {
+  DOCK_TRAY_UNFREEZE_DELAY_MS,
+  canHoverPointer,
+  extractKeyedTrayChildren,
+  reconcileFrozenTrayChildren,
+  type FrozenTrayEntry,
+} from './dock-tray-freeze.js'
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
 function withPrefix(base: string, prefix: string | undefined, suffix: string): string {
   return prefix !== undefined && prefix !== '' ? `${base} ${prefix}${suffix}` : base
@@ -54,8 +63,16 @@ export interface DockTrayProps {
   barAction?: ReactNode
   /** Optional plugin-specific CSS hook prefix emitted alongside `.dock-tray*`. */
   classPrefix?: string
+  /** Optional delay (ms) before unfreezing after pointer/focus leaves the tray (default 250ms). */
+  unfreezeDelayMs?: number
   /** Expanded list rows (`DockTrayRow`). */
   children?: ReactNode
+}
+
+function measureListHeight(listEl: HTMLDivElement | null): number {
+  if (listEl === null) return 0
+  const rectHeight = typeof listEl.getBoundingClientRect === 'function' ? listEl.getBoundingClientRect().height : 0
+  return Math.max(listEl.offsetHeight ?? 0, Number.isFinite(rectHeight) ? rectHeight : 0)
 }
 
 export function DockTray({
@@ -73,16 +90,129 @@ export function DockTray({
   elapsed,
   barAction,
   classPrefix,
+  unfreezeDelayMs = DOCK_TRAY_UNFREEZE_DELAY_MS,
   children,
 }: DockTrayProps): ReactNode {
   const listId = useId()
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const pointerHoveredRef = useRef(false)
+  const focusedRef = useRef(false)
+  const frozenRef = useRef(false)
+  const snapshotRef = useRef<FrozenTrayEntry[]>([])
+  const latestIncomingRef = useRef<FrozenTrayEntry[]>([])
+  const unfreezeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const [frozen, setFrozen] = useState(false)
+  const [lockedMinHeight, setLockedMinHeight] = useState<number | undefined>(undefined)
+
+  const clearUnfreezeTimer = useCallback(() => {
+    if (unfreezeTimerRef.current !== null) {
+      clearTimeout(unfreezeTimerRef.current)
+      unfreezeTimerRef.current = null
+    }
+  }, [])
+
+  const syncHeightLock = useCallback(() => {
+    if (!expanded) return
+    const measured = measureListHeight(listRef.current)
+    if (measured > 0) {
+      setLockedMinHeight((prev) => (prev !== undefined && prev >= measured ? prev : measured))
+    }
+  }, [expanded])
+
+  const engageFreeze = useCallback(() => {
+    clearUnfreezeTimer()
+    if (!frozenRef.current) {
+      frozenRef.current = true
+      snapshotRef.current = expanded ? latestIncomingRef.current : []
+      setFrozen(true)
+    }
+    syncHeightLock()
+  }, [clearUnfreezeTimer, expanded, syncHeightLock])
+
+  const scheduleUnfreezeIfReleased = useCallback(() => {
+    if (pointerHoveredRef.current || focusedRef.current) return
+    clearUnfreezeTimer()
+    if (!frozenRef.current) return
+    const reset = (): void => {
+      if (pointerHoveredRef.current || focusedRef.current) return
+      frozenRef.current = false
+      snapshotRef.current = []
+      setFrozen(false)
+      setLockedMinHeight(undefined)
+    }
+    if (unfreezeDelayMs <= 0) {
+      reset()
+      return
+    }
+    unfreezeTimerRef.current = setTimeout(() => {
+      unfreezeTimerRef.current = null
+      reset()
+    }, unfreezeDelayMs)
+  }, [clearUnfreezeTimer, unfreezeDelayMs])
+
+  useEffect(() => clearUnfreezeTimer, [clearUnfreezeTimer])
+
+  const incomingEntries = extractKeyedTrayChildren(children)
+  const nextFrozenEntries = frozen && expanded ? reconcileFrozenTrayChildren(snapshotRef.current, incomingEntries) : null
+
+  useIsomorphicLayoutEffect(() => {
+    latestIncomingRef.current = expanded ? incomingEntries : []
+    if (frozen && expanded && nextFrozenEntries !== null) {
+      snapshotRef.current = nextFrozenEntries
+      syncHeightLock()
+    } else if (!expanded) {
+      snapshotRef.current = []
+      if (lockedMinHeight !== undefined) {
+        setLockedMinHeight(undefined)
+      }
+    }
+  })
+
+  const renderedChildren =
+    nextFrozenEntries !== null
+      ? nextFrozenEntries.map((entry) =>
+          entry.element.key !== null ? entry.element : cloneElement(entry.element, { key: entry.key }),
+        )
+      : children
+
   const rootClass = joinClass(
     withPrefix('dock-tray', classPrefix, ''),
     warn ? withPrefix('dock-tray-warn', classPrefix, '-warn') : undefined,
   )
 
   return (
-    <div className={rootClass} role="region" aria-label={regionLabel}>
+    <div
+      ref={rootRef}
+      className={rootClass}
+      role="region"
+      aria-label={regionLabel}
+      data-frozen={frozen ? 'true' : undefined}
+      onPointerEnter={(event) => {
+        if (!canHoverPointer(event.pointerType)) return
+        pointerHoveredRef.current = true
+        engageFreeze()
+      }}
+      onPointerLeave={() => {
+        if (!pointerHoveredRef.current) return
+        pointerHoveredRef.current = false
+        scheduleUnfreezeIfReleased()
+      }}
+      onFocusCapture={() => {
+        focusedRef.current = true
+        engageFreeze()
+      }}
+      onBlurCapture={(event) => {
+        const rootEl = rootRef.current
+        const nextTarget = event.relatedTarget as Node | null
+        if (rootEl !== null && nextTarget !== null && rootEl.contains(nextTarget)) {
+          return
+        }
+        focusedRef.current = false
+        scheduleUnfreezeIfReleased()
+      }}
+    >
       <div className={withPrefix('dock-tray-bar', classPrefix, '-bar')}>
         <button
           type="button"
@@ -119,8 +249,13 @@ export function DockTray({
         {barAction}
       </div>
       {expanded ? (
-        <div id={listId} className={withPrefix('dock-tray-list', classPrefix, '-list')}>
-          {children}
+        <div
+          id={listId}
+          ref={listRef}
+          className={withPrefix('dock-tray-list', classPrefix, '-list')}
+          style={lockedMinHeight !== undefined ? { minHeight: `${lockedMinHeight}px` } : undefined}
+        >
+          {renderedChildren}
         </div>
       ) : null}
     </div>

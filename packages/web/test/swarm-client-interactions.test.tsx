@@ -1154,4 +1154,146 @@ describe('swarm-client-interactions', () => {
       wakeupMount.unmount()
     }
   })
+
+  test('SwarmBoardReportCard：多条目合并后默认折叠展示多成员徽章/类型计数/seq范围，展开可直达成员抽屉，含 blocker 则默认展开', { timeout: 60_000 }, async () => {
+    h.setStubState({ docs: { index: coordinatorIndexFixture() } })
+    const entry1 = {
+      id: 'e-rep-1',
+      kind: 'helmx.input',
+      data: {
+        meta: {
+          renderer: 'swarm:board-report',
+          groupId: 'grp-live',
+          fromSeq: 1,
+          toSeq: 2,
+          postCount: 2,
+          posts: [
+            {
+              seq: 1,
+              from: 'author',
+              to: ['coordinator'],
+              kind: 'done',
+              wake: true,
+              refs: [],
+              body: 'Implementation done.',
+              createdAt: 1_700_000_001_000,
+            },
+            {
+              seq: 2,
+              from: 'verifier',
+              to: ['coordinator'],
+              kind: 'review',
+              wake: false,
+              refs: [1],
+              body: 'Looks clean.',
+              createdAt: 1_700_000_002_000,
+            },
+          ],
+        },
+      },
+    }
+    const entry2 = {
+      id: 'e-rep-2',
+      kind: 'helmx.input',
+      data: {
+        meta: {
+          renderer: 'swarm:board-report',
+          groupId: 'grp-live',
+          fromSeq: 3,
+          toSeq: 3,
+          postCount: 1,
+          posts: [
+            {
+              seq: 3,
+              from: 'author',
+              to: ['coordinator'],
+              kind: 'done',
+              wake: true,
+              refs: [2],
+              body: 'Followup complete.',
+              createdAt: 1_700_000_003_000,
+            },
+          ],
+        },
+      },
+    }
+
+    const aggSpy = h.makeSpyCtx({ conversationId: 50 })
+    const aggMount = await h.mount(
+      aggSpy,
+      e(h.components.SwarmBoardReportCard, {
+        conversationId: 50,
+        entry: entry1,
+        entries: [entry1, entry2],
+      }),
+    )
+    try {
+      const toggle = aggMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!
+      assert.equal(toggle.getAttribute('aria-expanded'), 'false', '无 blocker/stall 时默认折叠')
+      const speakers = [...aggMount.host.querySelectorAll('.sw-receipt-speaker-chip')].map((el) => el.textContent ?? '')
+      assert.deepEqual(speakers, ['@author', '@verifier'])
+      assert.match(aggMount.host.querySelector('.sw-receipt-kind-counts')?.textContent ?? '', /Delivered ×2/)
+      assert.match(aggMount.host.querySelector('.sw-receipt-seq-range')?.textContent ?? '', /#1–#3/)
+      assert.match(aggMount.host.textContent ?? '', /3 posts/)
+
+      // 展开后每条非 coordinator 记录呈现成员会话跳转按钮（从 index doc 解析 conversationId）
+      await act(async () => {
+        toggle.click()
+      })
+      assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+      const memberBtns = [...aggMount.host.querySelectorAll<HTMLButtonElement>('.sw-receipt-member-btn')]
+      assert.equal(memberBtns.length, 3)
+      await act(async () => {
+        memberBtns[1]!.click()
+      })
+      assert.deepEqual(aggSpy.drawerCalls, [52])
+    } finally {
+      aggMount.unmount()
+    }
+
+    const blockerEntry = {
+      id: 'e-rep-block',
+      kind: 'helmx.input',
+      data: {
+        meta: {
+          renderer: 'swarm:board-report',
+          groupId: 'grp-live',
+          fromSeq: 4,
+          toSeq: 4,
+          postCount: 1,
+          posts: [
+            {
+              seq: 4,
+              from: 'verifier',
+              to: ['coordinator'],
+              kind: 'blocker',
+              wake: true,
+              refs: [3],
+              body: 'Tests failed.',
+              createdAt: 1_700_000_004_000,
+            },
+          ],
+        },
+      },
+    }
+    const blockerSpy = h.makeSpyCtx({ conversationId: 50, locale: 'zh-CN' })
+    const blockerMount = await h.mount(
+      blockerSpy,
+      e(h.components.SwarmBoardReportCard, {
+        conversationId: 50,
+        entry: entry1,
+        entries: [entry1, blockerEntry],
+      }),
+    )
+    try {
+      const toggle = blockerMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!
+      assert.equal(toggle.getAttribute('aria-expanded'), 'true', '合并包含 blocker 时默认展开')
+      assert.ok(blockerMount.host.querySelector('.trace-entry-error') !== null)
+      const firstKind = blockerMount.host.querySelector('.sw-receipt-kind-counts .sw-receipt-kind')
+      assert.equal(firstKind?.textContent, '受阻')
+    } finally {
+      blockerMount.unmount()
+      h.resetDefaultStubs()
+    }
+  })
 })

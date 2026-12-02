@@ -219,6 +219,42 @@ test('conversations withdraw: requires --submission-id in body; supports --curre
   }
 })
 
+test('conversations promote: requires --submission-id in body; supports --current; rejects invalid values', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-attach-')
+  const hub = await startMockHub(
+    {
+      'POST /api/conversations/6/promote': () => ({ body: { status: 'promoted' } }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+  const r = await runCliCaptured(['conversations', 'promote', '6', '--submission-id', '33', '--json'], env)
+  assert.equal(r.code, 0, r.err)
+  assert.equal(JSON.parse(r.out).status, 'promoted')
+  const hit = hub.recorded.hits.at(-1)!
+  assert.equal(hit.method, 'POST')
+  assert.equal(hit.path, '/api/conversations/6/promote')
+  assert.deepEqual(hit.body, { submissionId: 33 })
+
+  const r2 = await runCliCaptured(
+    ['conversations', 'promote', '--current', '--submission-id', '8', '--json'],
+    makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '6' }),
+  )
+  assert.equal(r2.code, 0, r2.err)
+  assert.equal(hub.recorded.hits.at(-1)!.path, '/api/conversations/6/promote')
+  assert.deepEqual(hub.recorded.hits.at(-1)!.body, { submissionId: 8 })
+
+  const r3 = await runCliCaptured(['conversations', 'promote', '6'], env)
+  assert.equal(r3.code, 1)
+  assert.ok(r3.err.includes('missing required option --submission-id'))
+
+  for (const bad of ['0', '1.5', '-2']) {
+    const r4 = await runCliCaptured(['conversations', 'promote', '6', '--submission-id', bad], env)
+    assert.equal(r4.code, 1, `--submission-id ${bad} should exit non-zero`)
+    assert.ok(r4.err.includes('--submission-id must be a positive integer'), `stderr should contain diagnostic: ${r4.err}`)
+  }
+})
+
 // ---------------------------------------------------------------------------
 // conversations reset / compact / fork
 // ---------------------------------------------------------------------------

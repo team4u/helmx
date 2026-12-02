@@ -549,7 +549,7 @@ export default {
 | :--- | :--- | :--- |
 | 消息收发与排队 | `submitInput`、`waitForInput`、`withdrawQueuedInput` | `submitInput` 支持 `whenBusy`、`whenPendingAsk`、`attachments`（配合 `ctx.host.createArtifact`）、`requestId` 幂等去重、单回合 `model` / `thinkingLevel`、`externalMessageId` / `externalThreadId` / `senderName`；宿主写入 `origin: 'human'` 与 `input.channel`（经 `SecretStash` 脱敏），`onInput` 钩子不得伪造或篡改 `input.channel`（违规抛 `500 invalid_hook_result`） |
 | 会话控制与命令 | `createConversation`（`/new`）、`forkConversation`（`/fork`）、`continueConversation`（`/retry`）、`abortConversation`（`/stop`）、`resetConversation`（`/clear`）、`compactConversation`（`/compact`）、`updateConversation` | 创建与分叉强制锁定 `ownedBy: 'human'`（拒绝传 `ownedBy`）；所有操作均在入口及提交点复核目标会话属于 `'human'`（操作 `'helmx'` 会话一律 `409 ownership_conflict`）；刻意不开放 `deleteConversation` 与 `replaceFromEntryId` |
-| 提问交互 | `listAsks`、`answerAsk` | 严格限制 `ask.conversationId === conversationId`（跨会话报 `403 ask_conversation_mismatch`），支持 `expectedStateSeq` 乐观锁防并发覆盖 |
+| 提问交互 | `listAsks`、`answerAsk` | `listAsks` 缺省仅返回目标 `'human'` 会话自身的 Ask；传 `{ includeDescendants: true }` 可递归聚合其名下 `'helmx'` 子孙会话的 Ask（最多 32 层且不跨越中间 `'human'` 会话）。`answerAsk` 同步校验归属范围（跨无关或跨人类分支报 `403 ask_conversation_mismatch`），并在提问所在会话维度上强制 `expectedStateSeq` 乐观锁 |
 | 生命周期隔离 | 启用授权 / 停用吊销 | 停用或重载后句柄立即失效（`409 plugin_context_expired`）；在途调用计入 `liveTasks` 硬阻断停用 |
 | 与 `ctx.host` 对比 | 非内置插件红线 | 后台自动化只能通过 `ctx.host.*Guarded` 操作 `'helmx'` 会话；非内置插件无法通过 `ctx.host` 新建/分叉/修改 `'human'` 会话、不能调 `deliverAgentReport` 或 `markConversationOwnership`，也不能通过 `ctx.host.invokeAction` 调用非幂等 `core:*` 动作（全部 `403` / `409`） |
 

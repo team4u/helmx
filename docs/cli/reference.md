@@ -94,6 +94,7 @@
 | `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>` |
 | `helmx conversations continue [id]` | `--current`、`--wait`。在不回退历史、不新增用户消息的前提下继续执行处于空闲状态（`idle`）的会话（传 `--wait` 等待本轮回复文本） |
 | `helmx conversations withdraw [id]` | `--current`、`--submission-id <n>`（必填）。撤回尚在队列中未执行的提交 |
+| `helmx conversations promote [id]` | `--current`、`--submission-id <n>`（必填）。将排队中的 `followUp` 提交就地提升为 `steer`，使其在下一工具步骤边界立即注入 |
 | `helmx conversations watch <id>` | `--timeout <ms>`（超时以退出码 `124` 退出）、`--quiet`。监听指定会话直至 `done` / `idle` / `error` 终态（**不支持 `--current`**，防止死锁） |
 
 ### 对话提交、中止与搜索

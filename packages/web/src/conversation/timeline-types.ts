@@ -133,6 +133,7 @@ export interface PluginCardItem {
   key: string
   entryId: string
   entry: ConversationEntry
+  entries?: ConversationEntry[]
   renderer: QualifiedRenderer
 }
 

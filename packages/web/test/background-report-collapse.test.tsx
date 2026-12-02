@@ -17,6 +17,8 @@ import type {
 } from '@helmx/protocol'
 import { groupUiContributions } from '../src/lib/types.js'
 import { buildTimelineItems, queuedAgentTextCollapse } from '../src/conversation/timeline-model.js'
+import { buildConversationOutline } from '../src/conversation/outline-model.js'
+import { resolveContainmentClass } from '../src/conversation/timeline-containment-model.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -324,6 +326,181 @@ test('ConversationTimeline: 暂停态点击丢弃仅调 withdraw 不进编辑；
   } finally {
     conversationsApi.withdraw = originalWithdraw
     conversationsApi.continue = originalContinue
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
+test('coalesceAdjacent: 相邻同类插件卡合并为一个卡片，不跨助手回合合并，并聚合大纲搜索文本与解除 containment', { timeout: 60_000 }, () => {
+  const sampleUi: PluginUiContribution[] = [
+    {
+      pluginId: 'ext:reports',
+      surface: 'timeline.renderer',
+      spec: {
+        id: 'coalesced-report',
+        matchMeta: { renderer: 'ext:coalesced-report' },
+        coalesceAdjacent: true,
+        client: { module: 'index.tsx', export: 'Card' },
+      },
+    },
+    {
+      pluginId: 'ext:reports',
+      surface: 'timeline.renderer',
+      spec: {
+        id: 'plain-report',
+        matchMeta: { renderer: 'ext:plain-report' },
+        client: { module: 'index.tsx', export: 'Card' },
+      },
+    },
+  ]
+  const grouped = groupUiContributions(sampleUi)
+  const makeReport = (id: string, renderer: string, text: string): ConversationEntry => ({
+    id,
+    kind: 'helmx.input',
+    data: { origin: 'agent', text, meta: { renderer } },
+  })
+  const entries: ConversationEntry[] = [
+    makeReport('e1', 'ext:coalesced-report', 'Alpha report'),
+    makeReport('e2', 'ext:coalesced-report', 'Beta report'),
+    {
+      id: 'a1',
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', content: [{ type: 'text', text: 'Coordinator reply' }] }],
+    },
+    makeReport('e3', 'ext:coalesced-report', 'Gamma report'),
+    makeReport('e4', 'ext:plain-report', 'Plain one'),
+    makeReport('e5', 'ext:plain-report', 'Plain two'),
+  ]
+
+  const items = buildTimelineItems(entries, { timelineRenderers: grouped.timelineRenderers })
+  assert.deepEqual(
+    items.map((it) => it.kind),
+    ['plugin-card', 'assistant', 'plugin-card', 'plugin-card', 'plugin-card'],
+  )
+  const firstCard = items[0]!
+  assert.equal(firstCard.kind, 'plugin-card')
+  assert.equal(firstCard.entries?.length, 2)
+  assert.deepEqual(
+    firstCard.entries?.map((e) => e.id),
+    ['e1', 'e2'],
+  )
+  const thirdCard = items[2]!
+  assert.equal(thirdCard.kind, 'plugin-card')
+  assert.equal(thirdCard.entries, undefined)
+
+  // 大纲聚合所有被合并条目的搜索文本，保持单主入口锚点。
+  const outline = buildConversationOutline(items, {}, (_key, vars) => String(vars?.text ?? ''))
+  const firstOutlineCard = outline.find((node) => node.kind === 'card' && node.entryId === 'e1')
+  assert.ok(firstOutlineCard !== undefined && firstOutlineCard.kind === 'card')
+  assert.ok(firstOutlineCard.searchText.includes('Alpha report'))
+  assert.ok(firstOutlineCard.searchText.includes('Beta report'))
+
+  // 定位/高亮命中任意被合并条目 ID（如第二条 e2）时，必须整卡解除 CSS containment。
+  const clsWhenSecondHighlighted = resolveContainmentClass(
+    firstCard,
+    { releasedEntryIds: new Set(['e2']), containerWidthPx: 800 },
+    true,
+  )
+  assert.equal(clsWhenSecondHighlighted, '')
+  const clsWhenReleasedEmpty = resolveContainmentClass(
+    firstCard,
+    { releasedEntryIds: new Set(), containerWidthPx: 800 },
+    true,
+  )
+  assert.notEqual(clsWhenReleasedEmpty, '')
+})
+
+test('HumanMessage & ConversationTimeline: 仅运行中 followUp 且 origin=agent 渲染立即冲刷按钮，调用 promote API 且不开放编辑/丢弃', { timeout: 60_000 }, async () => {
+  const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+  const { conversationsApi } = await import('../src/lib/api.js')
+  const originalPromote = conversationsApi.promote
+  const promotes: Array<{ id: number; submissionId: string | number }> = []
+  conversationsApi.promote = async (id, submissionId) => {
+    promotes.push({ id, submissionId })
+    return { status: 'promoted' }
+  }
+
+  const baseConv: ConversationSummary = {
+    id: 1,
+    title: '测试冲刷',
+    profileId: 'assistant',
+    tags: [],
+    cwd: '/tmp',
+    model: 'faux/faux-1',
+    thinkingLevel: 'off',
+    status: 'working',
+    stateChangeSeq: 1,
+    completionSeq: 0,
+    unread: false,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const live: ConversationLive = {
+    conversationId: 1,
+    text: '',
+    thinking: '',
+    tools: [],
+    updatedAt: 10,
+    queuedInputs: [
+      { id: 'q-fu-agent', submissionId: '51', text: 'agent 排队汇报', mode: 'followUp', origin: 'agent', createdAt: 5 },
+      { id: 'q-st-agent', submissionId: '52', text: 'agent 已 steer', mode: 'steer', origin: 'agent', createdAt: 6 },
+      { id: 'q-fu-human', submissionId: '53', text: 'human 排队消息', mode: 'followUp', origin: 'human', createdAt: 7 },
+    ],
+  }
+
+  const store = makeTestStore({
+    conversations: [baseConv],
+    conversationDetails: { 1: { ...baseConv, entries: [] } },
+  })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(ConversationTimeline, {
+            conversation: baseConv,
+            detailEntries: [],
+            live,
+            onRequestEdit: () => {},
+          }),
+        ),
+      )
+    })
+    await act(async () => {})
+
+    const flushBtns = host.querySelectorAll<HTMLButtonElement>('button.msg-queued-promote-btn')
+    assert.equal(flushBtns.length, 1, '仅运行中的 followUp + origin=agent 渲染立即冲刷按钮')
+    assert.equal(host.querySelectorAll('button[aria-label="Discard queued message"]').length, 1, '仅 human 排队渲染丢弃按钮，agent 绝不开放丢弃/编辑')
+    await act(async () => {
+      flushBtns[0]!.click()
+    })
+    assert.deepEqual(promotes, [{ id: 1, submissionId: 51 }])
+
+    // 暂停态（idle）不渲染立即冲刷按钮（暂停态已有顶部“立即发送”入口）。
+    const pausedConv: ConversationSummary = { ...baseConv, status: 'idle' }
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(ConversationTimeline, {
+            conversation: pausedConv,
+            detailEntries: [],
+            live,
+            onRequestEdit: () => {},
+          }),
+        ),
+      )
+    })
+    assert.equal(host.querySelectorAll('button.msg-queued-promote-btn').length, 0, '暂停态不应渲染立即冲刷按钮')
+  } finally {
+    conversationsApi.promote = originalPromote
     act(() => root.unmount())
     host.remove()
   }

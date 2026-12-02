@@ -291,6 +291,23 @@
 }
 
 /* Pending inputs share one muted surface regardless of origin or delivery mode. */
+.msg-queued-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.msg-queued-promote-btn {
+  color: var(--fg-muted);
+}
+
+@media (hover: hover) {
+  .msg-queued-promote-btn:hover:not(:disabled) {
+    color: var(--fg);
+  }
+}
+
 .msg-human-pill.msg-human-pill-queued {
   background: var(--bg-subtle);
   border: 1px solid var(--border);

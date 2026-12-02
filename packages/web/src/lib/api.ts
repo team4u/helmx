@@ -45,6 +45,8 @@ import type {
   ScopedSkillCatalog,
   SetModelFilterBody,
   SkillSummary,
+  ConversationPromoteQueuedRequest,
+  ConversationPromoteQueuedResponse,
   ConversationWithdrawRequest,
   ConversationWithdrawResponse,
   WhenBusy,
@@ -218,6 +220,21 @@ export interface ConversationListFilter {
   parent?: number
 }
 
+function parseSubmissionIdParam(submissionId: string | number): number {
+  // 契约 ConversationWithdrawRequest / ConversationPromoteQueuedRequest 要求 submissionId 为安全正整数。
+  const raw = String(submissionId)
+  const numericId = typeof submissionId === 'number' ? submissionId : /^[0-9]+$/.test(raw) ? Number(raw) : NaN
+  if (!Number.isInteger(numericId) || !Number.isSafeInteger(numericId) || numericId <= 0) {
+    throw new ApiClientError(
+      'validation_error',
+      `submissionId must be a safe positive integer (got ${String(submissionId)})`,
+      400,
+      { submissionId },
+    )
+  }
+  return numericId
+}
+
 export const conversationsApi = {
   list(filter?: ConversationListFilter, opts?: { signal?: AbortSignal }): Promise<ConversationSummary[]> {
     const params = new URLSearchParams()
@@ -331,19 +348,12 @@ export const conversationsApi = {
     return apiRequest<ConversationSummary>('POST', `/api/conversations/${id}/fork`, body)
   },
   withdraw(id: number, submissionId: string | number): Promise<ConversationWithdrawResponse> {
-    // 契约 ConversationWithdrawRequest 要求 submissionId 为安全正整数；严格整数字符串正则与 fork 一致。
-    const raw = String(submissionId)
-    const numericId = typeof submissionId === 'number' ? submissionId : /^[0-9]+$/.test(raw) ? Number(raw) : NaN
-    if (!Number.isInteger(numericId) || !Number.isSafeInteger(numericId) || numericId <= 0) {
-      throw new ApiClientError(
-        'validation_error',
-        `submissionId must be a safe positive integer (got ${String(submissionId)})`,
-        400,
-        { submissionId },
-      )
-    }
-    const body: ConversationWithdrawRequest = { submissionId: numericId }
+    const body: ConversationWithdrawRequest = { submissionId: parseSubmissionIdParam(submissionId) }
     return apiRequest<ConversationWithdrawResponse>('POST', `/api/conversations/${id}/withdraw`, body)
+  },
+  promote(id: number, submissionId: string | number): Promise<ConversationPromoteQueuedResponse> {
+    const body: ConversationPromoteQueuedRequest = { submissionId: parseSubmissionIdParam(submissionId) }
+    return apiRequest<ConversationPromoteQueuedResponse>('POST', `/api/conversations/${id}/promote`, body)
   },
   listArtifacts(id: number, opts?: { signal?: AbortSignal }): Promise<ArtifactMetadata[]> {
     return apiRequest<ArtifactMetadata[]>('GET', `/api/conversations/${id}/artifacts`, undefined, opts?.signal)

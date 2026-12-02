@@ -274,6 +274,9 @@ const TIMELINE_RENDERER_CHECKER = Compile(UI_SPEC_SCHEMAS['timeline.renderer']);
 
 function validateTimelineRendererSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
+  if (spec['coalesceAdjacent'] !== undefined && typeof spec['coalesceAdjacent'] !== 'boolean') {
+    throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.timelineRenderer  coalesceAdjacent must be a boolean`, 400);
+  }
   if (spec['matchMeta'] !== undefined && !isPlainObject(spec['matchMeta'])) {
     throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.timelineRenderer  matchMeta only allows { renderer: non-empty string }`, 400);
   }

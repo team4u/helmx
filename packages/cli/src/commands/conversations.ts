@@ -45,6 +45,7 @@ type ConversationTurnKey =
   | 'conversations.send'
   | 'conversations.continue'
   | 'conversations.withdraw'
+  | 'conversations.promote'
   | 'conversations.abort'
 
 type ConversationTurnOperation = Extract<
@@ -59,6 +60,7 @@ const TURN_KEYS = new Set<ConversationTurnKey>([
   'conversations.send',
   'conversations.continue',
   'conversations.withdraw',
+  'conversations.promote',
   'conversations.abort',
 ])
 
@@ -92,25 +94,33 @@ const SEND_FLAGS: readonly FlagSpec[] = [
   }),
 ]
 
+function validateQueuedSubmissionCommand(
+  input: Record<string, unknown>,
+  ctx: CommandContext,
+): Record<string, unknown> {
+  const conversationId = resolveOptionalConversationId(input, ctx)
+  const submissionId = input.submissionId as number | undefined
+  if (submissionId === undefined || !Number.isSafeInteger(submissionId) || submissionId <= 0) {
+    throw new CliError('--submission-id must be a positive integer', 'invalid_flag_value')
+  }
+  return { ...input, conversationId, submissionId }
+}
+
 export function conversationsCommands(): CommandSpec[] {
   return commandsFromOperations(CONVERSATION_TURN_OPERATIONS, {
     extraFlags: {
       'conversations.withdraw': convFlags,
+      'conversations.promote': convFlags,
       'conversations.abort': convFlags,
     },
     coercePositionals: {
       'conversations.withdraw': { conversationId: coerceOptionalConversationId },
+      'conversations.promote': { conversationId: coerceOptionalConversationId },
       'conversations.abort': { conversationId: coerceOptionalConversationId },
     },
     validateInput: {
-      'conversations.withdraw': (input, ctx) => {
-        const conversationId = resolveOptionalConversationId(input, ctx)
-        const submissionId = input.submissionId as number | undefined
-        if (submissionId === undefined || !Number.isSafeInteger(submissionId) || submissionId <= 0) {
-          throw new CliError('--submission-id must be a positive integer', 'invalid_flag_value')
-        }
-        return { ...input, conversationId, submissionId }
-      },
+      'conversations.withdraw': validateQueuedSubmissionCommand,
+      'conversations.promote': validateQueuedSubmissionCommand,
       'conversations.abort': (input, ctx) => ({
         ...input,
         conversationId: resolveOptionalConversationId(input, ctx),

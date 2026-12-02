@@ -3,7 +3,7 @@
  */
 import { memo, useEffect, useId, useState } from 'react'
 import { resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
-import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
+import { CopyButton, HelmxIcon, IconButton, Button } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
@@ -45,6 +45,7 @@ export interface TimelineHumanMessageProps {
   onForkFromHere: (entryId: string) => Promise<void>
   onWithdrawQueuedEdit: (subId: string, target: EditRequestTarget) => Promise<void>
   onDiscardQueued?: (subId: string) => Promise<void>
+  onPromoteQueued?: (subId: string) => Promise<void>
 }
 
 export const TimelineHumanMessage = memo(function TimelineHumanMessage({
@@ -56,6 +57,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onForkFromHere,
   onWithdrawQueuedEdit,
   onDiscardQueued,
+  onPromoteQueued,
 }: TimelineHumanMessageProps) {
   const { pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
@@ -63,6 +65,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const [forking, setForking] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
+  const [promoting, setPromoting] = useState(false)
 
   const channelMeta = item.origin === 'human' ? item.channel : undefined
   const channelPlugin = channelMeta !== undefined ? plugins?.find((p) => p.id === channelMeta.pluginId) : undefined
@@ -151,11 +154,27 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
     }
   }
 
+  const promoteRequest = async (): Promise<void> => {
+    if (item.origin !== 'agent' || item.queuedMode !== 'followUp' || onPromoteQueued === undefined) return
+    const subId = queuedSubmissionId(item.entryId)
+    setPromoting(true)
+    try {
+      await onPromoteQueued(subId)
+    } finally {
+      setPromoting(false)
+    }
+  }
+
   const isPausedQueue =
     item.queuedMode !== undefined &&
     conversation.status !== 'working' &&
     conversation.status !== 'blocked' &&
     conversation.contextUsage?.compacting !== true
+  const canPromoteQueued =
+    item.queuedMode === 'followUp' &&
+    item.origin === 'agent' &&
+    !isPausedQueue &&
+    onPromoteQueued !== undefined
 
   const forkFromHere = async (): Promise<void> => {
     setForking(true)
@@ -203,10 +222,25 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
         </span>
       ) : null}
       {item.queuedMode !== undefined ? (
-        <span className="msg-origin-tag" role="status">
-          <HelmxIcon name={isPausedQueue ? 'clock' : QUEUED_MODE_ICON[item.queuedMode]} size={11} />
-          {isPausedQueue ? t('conv.queued.paused') : queuedModeText(item.queuedMode, t)}
-        </span>
+        <div className="msg-queued-head">
+          <span className="msg-origin-tag" role="status">
+            <HelmxIcon name={isPausedQueue ? 'clock' : QUEUED_MODE_ICON[item.queuedMode]} size={11} />
+            {isPausedQueue ? t('conv.queued.paused') : queuedModeText(item.queuedMode, t)}
+          </span>
+          {canPromoteQueued ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              icon="corner-down-right"
+              className="msg-queued-promote-btn"
+              pending={promoting}
+              title={t('conv.queued.flushNowHint')}
+              onClick={() => void promoteRequest()}
+            >
+              {t('conv.queued.flushNow')}
+            </Button>
+          ) : null}
+        </div>
       ) : item.origin !== 'human' ? (
         <span className="msg-origin-tag">
           <HelmxIcon name={item.origin === 'trigger' ? 'webhook' : 'bot'} size={11} />

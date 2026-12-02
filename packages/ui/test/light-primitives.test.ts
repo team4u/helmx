@@ -36,6 +36,11 @@ const { UiScope } = await import('../src/UiScope.js')
 const { EmptyState } = await import('../src/primitives/EmptyState.js')
 const { Tabs, TabsList, TabsTrigger } = await import('../src/primitives/Tabs.js')
 const { DockTray, DockTrayRow } = await import('../src/primitives/DockTray.js')
+const {
+  canHoverPointer,
+  extractKeyedTrayChildren,
+  reconcileFrozenTrayChildren,
+} = await import('../src/primitives/dock-tray-freeze.js')
 const { ConfirmDialog } = await import('../src/primitives/AlertDialog.js')
 
 const e = React.createElement
@@ -477,6 +482,186 @@ test('DockTray SSR & DOM: renders shared .dock-tray vocabulary, optional classPr
     root.unmount()
   })
   container.remove()
+})
+
+test('dock-tray-freeze helpers: locks row order, updates in place, retains finished rows, appends new rows, and skips touch/no-hover', { timeout: 60_000 }, () => {
+  const initial = extractKeyedTrayChildren([
+    e(DockTrayRow, { key: 'a', status: 'running', statusLabel: 'Running', title: 'alpha' }),
+    e(DockTrayRow, { key: 'b', status: 'running', statusLabel: 'Running', title: 'beta' }),
+  ])
+  assert.deepEqual(
+    initial.map((x) => x.key),
+    ['k:a', 'k:b'],
+  )
+
+  const nextIncoming = extractKeyedTrayChildren([
+    e(DockTrayRow, { key: 'b', status: 'waiting', statusLabel: 'Waiting', title: 'beta' }),
+    e(DockTrayRow, { key: 'c', status: 'running', statusLabel: 'Running', title: 'gamma' }),
+  ])
+  const reconciled = reconcileFrozenTrayChildren(initial, nextIncoming)
+  assert.deepEqual(
+    reconciled.map((x) => x.key),
+    ['k:a', 'k:b', 'k:c'],
+  )
+  assert.equal((reconciled[0]!.element.props as { title: string }).title, 'alpha')
+  assert.equal((reconciled[1]!.element.props as { status: string }).status, 'waiting')
+  assert.equal((reconciled[2]!.element.props as { title: string }).title, 'gamma')
+
+  assert.equal(canHoverPointer('touch'), false)
+  assert.equal(canHoverPointer('mouse'), true)
+  const origMatchMedia = window.matchMedia
+  try {
+    window.matchMedia = ((q: string) => ({
+      matches: q === '(hover: none)',
+      media: q,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia
+    assert.equal(canHoverPointer('mouse'), false)
+  } finally {
+    window.matchMedia = origMatchMedia
+  }
+})
+
+test('DockTray freeze lock: stabilizes row order & height on hover/focus, cancels on re-enter, and converges after unfreezeDelayMs', { timeout: 60_000 }, async (t) => {
+  const container = document.createElement('div')
+  const outsideBtn = document.createElement('button')
+  document.body.appendChild(container)
+  document.body.appendChild(outsideBtn)
+  const root = createRoot(container)
+  t.after(
+    async () => {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+      outsideBtn.remove()
+    },
+    { timeout: 60_000 },
+  )
+
+  type RowSpec = { key: string; title: string; status: string }
+  let pushRows!: (rows: RowSpec[]) => void
+
+  function Harness(): React.ReactNode {
+    const [rows, setRows] = React.useState<RowSpec[]>([
+      { key: 'a', title: 'worker-a', status: 'running' },
+      { key: 'b', title: 'worker-b', status: 'running' },
+    ])
+    pushRows = setRows
+    return e(
+      DockTray,
+      {
+        regionLabel: 'Frozen dock test',
+        expanded: true,
+        onToggle: () => {},
+        toggleLabel: 'Toggle',
+        status: 'running',
+        statusLabel: 'Running',
+        unfreezeDelayMs: 50,
+      },
+      rows.map((r) =>
+        e(DockTrayRow, {
+          key: r.key,
+          status: r.status,
+          statusLabel: r.status,
+          title: r.title,
+          onOpen: () => {},
+          openAriaLabel: `Open ${r.title}`,
+        }),
+      ),
+    )
+  }
+
+  await act(async () => {
+    root.render(e(Harness))
+  })
+
+  const region = container.querySelector<HTMLElement>('.dock-tray')
+  const listEl = container.querySelector<HTMLDivElement>('.dock-tray-list')
+  assert.ok(region !== null && listEl !== null)
+  Object.defineProperty(listEl, 'offsetHeight', { configurable: true, value: 64 })
+
+  const rowTitles = (): string[] =>
+    [...container.querySelectorAll('.dock-tray-row-title')].map((el) => el.textContent ?? '')
+  assert.deepEqual(rowTitles(), ['worker-a', 'worker-b'])
+
+  // Touch pointer must not lock hover freeze.
+  await act(async () => {
+    region.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }))
+  })
+  assert.ok(region.getAttribute('data-frozen') === null)
+
+  // Mouse pointer locks freeze + list minHeight.
+  await act(async () => {
+    region.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+  })
+  const currentMinHeight = (): string => listEl.style.minHeight
+  assert.ok(region.getAttribute('data-frozen') === 'true')
+  assert.ok(currentMinHeight() === '64px')
+
+  // Background SSE reorders 'b' first, drops finished 'a', and adds new 'c'.
+  await act(async () => {
+    pushRows([
+      { key: 'b', title: 'worker-b (done soon)', status: 'waiting' },
+      { key: 'c', title: 'worker-c', status: 'running' },
+    ])
+  })
+  assert.deepEqual(rowTitles(), ['worker-a', 'worker-b (done soon)', 'worker-c'])
+
+  // Keyboard focus inside stays frozen even after pointer leaves; internal focus move keeps freeze.
+  const rowButtons = container.querySelectorAll<HTMLButtonElement>('button.dock-tray-row-main')
+  assert.ok(rowButtons.length >= 2)
+  await act(async () => {
+    rowButtons[0]!.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }))
+  })
+  await act(async () => {
+    region.dispatchEvent(new window.PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+  })
+  await new Promise((r) => setTimeout(r, 70))
+  assert.ok(region.getAttribute('data-frozen') === 'true', 'must stay frozen while focus remains inside tray')
+
+  // Moving focus between two internal controls does not unfreeze.
+  await act(async () => {
+    rowButtons[0]!.dispatchEvent(
+      new window.FocusEvent('focusout', { bubbles: true, relatedTarget: rowButtons[1]! }),
+    )
+    rowButtons[1]!.dispatchEvent(
+      new window.FocusEvent('focusin', { bubbles: true, relatedTarget: rowButtons[0]! }),
+    )
+  })
+  await new Promise((r) => setTimeout(r, 70))
+  assert.ok(region.getAttribute('data-frozen') === 'true')
+
+  // Leaving tray via focusout schedules unfreeze; re-entering before 50ms cancels timer.
+  await act(async () => {
+    rowButtons[1]!.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, relatedTarget: outsideBtn }))
+  })
+  assert.ok(region.getAttribute('data-frozen') === 'true')
+  await act(async () => {
+    region.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+  })
+  await new Promise((r) => setTimeout(r, 70))
+  assert.ok(region.getAttribute('data-frozen') === 'true', 're-enter before delay must cancel pending unfreeze')
+
+  // Final pointer exit -> unfreezes after unfreezeDelayMs and converges to live children [b, c].
+  await act(async () => {
+    region.dispatchEvent(new window.PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+  })
+  assert.ok(region.getAttribute('data-frozen') === 'true')
+  const deadline = Date.now() + 2000
+  while (region.getAttribute('data-frozen') !== null && Date.now() < deadline) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15))
+    })
+  }
+  assert.ok(region.getAttribute('data-frozen') === null)
+  assert.ok(currentMinHeight() === '')
+  assert.deepEqual(rowTitles(), ['worker-b (done soon)', 'worker-c'])
 })
 
 test('ConfirmDialog SSR: alertdialog semantics, locale-default buttons and the danger variant', { timeout: 60_000 }, () => {

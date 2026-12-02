@@ -64,7 +64,11 @@ export function PluginCard({ item, conversationId }: { item: PluginCardItem; con
         spec={item.renderer.spec}
         conversationId={conversationId}
         label={t('conv.timeline.cardsLabel')}
-        slotProps={{ entry: item.entry, conversationId }}
+        slotProps={{
+          entry: item.entry,
+          ...(item.entries !== undefined ? { entries: item.entries } : {}),
+          conversationId,
+        }}
       />
     </div>
   )

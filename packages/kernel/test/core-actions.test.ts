@@ -650,6 +650,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         ['send', { conversationId: humanTarget.id, text: 'inject' }],
         ['continue', { conversationId: humanTarget.id }],
         ['withdraw', { conversationId: humanTarget.id, submissionId: 1 }],
+        ['promote', { conversationId: humanTarget.id, submissionId: 1 }],
         ['abort', { conversationId: humanTarget.id }],
         ['reset', { conversationId: humanTarget.id }],
         ['compact', { conversationId: humanTarget.id }],
@@ -1982,7 +1983,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       const manifests = kernel.plugins.listActions().filter((m) => m.pluginId === 'core:conversations')
       assert.deepEqual(
         manifests.map((m) => m.id),
-        ['search', 'list', 'get', 'entry', 'create', 'update', 'send', 'continue', 'withdraw', 'abort', 'reset', 'compact', 'fork', 'delete', 'artifacts_list'],
+        ['search', 'list', 'get', 'entry', 'create', 'update', 'send', 'continue', 'withdraw', 'promote', 'abort', 'reset', 'compact', 'fork', 'delete', 'artifacts_list'],
       )
 
       const safePositiveInt: JsonSchema = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
@@ -2018,6 +2019,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         },
         withdraw: {
           cli: ['conversations', 'withdraw'],
+          outputSchema: objectOutput,
+          required: ['conversationId', 'submissionId'],
+          body: { submissionId: 1 },
+        },
+        promote: {
+          cli: ['conversations', 'promote'],
           outputSchema: objectOutput,
           required: ['conversationId', 'submissionId'],
           body: { submissionId: 1 },

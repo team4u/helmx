@@ -345,12 +345,16 @@ export function summarizePluginCardEntry(entry: ConversationEntry, t: WebMessage
 }
 
 function buildPluginCardNode(item: PluginCardItem, parentHumanKey: string | undefined, tt: WebMessageTranslator): OutlineCardNode {
-  const { label, searchText } = summarizePluginCardEntry(item.entry, tt)
+  const primary = summarizePluginCardEntry(item.entry, tt)
+  const searchText =
+    item.entries !== undefined && item.entries.length > 1
+      ? item.entries.map((entry) => summarizePluginCardEntry(entry, tt).searchText).filter(Boolean).join('\n')
+      : primary.searchText
   return {
     kind: 'card',
     key: `outline:card:${item.key}`,
     entryId: item.entryId,
-    label,
+    label: primary.label,
     searchText,
     ...(parentHumanKey !== undefined ? { parentHumanKey } : {}),
   }

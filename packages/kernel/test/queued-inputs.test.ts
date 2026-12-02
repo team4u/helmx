@@ -11,7 +11,7 @@ import { strict as assert } from 'node:assert'
 import { after, before, describe, it } from 'node:test'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { Harness } from '@earendil-works/pi-durable'
 import { createRegistry } from '@earendil-works/pi-durable'
 import type { ConversationLive } from '@helmx/protocol'
@@ -716,6 +716,104 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
       assert.equal(mirror?.submissionIndex.size ?? 0, 0)
     } finally {
       release()
+      await kernel.close()
+    }
+  })
+
+  it('promoteQueuedInput flips followUp -> steer in place, injects at postTools boundary, and reports already_steer / settled', { timeout: 60_000 }, async () => {
+    const dir = join(root, 'promote-queued')
+    const { models, faux } = makeFauxModels()
+    let releaseStep1!: () => void
+    let enteredStep1!: () => void
+    const step1Started = new Promise<void>((resolve) => { enteredStep1 = resolve })
+    const step1Gate = new Promise<void>((resolve) => { releaseStep1 = resolve })
+
+    const kernel = await KernelRuntime.open({
+      dataDir: dir,
+      cwd: dir,
+      model: 'faux/faux-1',
+      models,
+    })
+    try {
+      await kernel.plugins.register({
+        id: 'ext:hold-step',
+        definePlugin(ctx) {
+          ctx.tool({
+            name: 'hold_step',
+            description: 'waits until gate opens',
+            inputSchema: { type: 'object', additionalProperties: false },
+            execute: async () => {
+              enteredStep1()
+              await step1Gate
+              return 'step-ok'
+            },
+          })
+        },
+      })
+      kernel.refreshPluginTools()
+
+      faux.setResponses([
+        () => fauxAssistantMessage([fauxToolCall('hold_step', {})], { stopReason: 'toolUse' }),
+        () => fauxAssistantMessage('after steer postTools boundary'),
+      ])
+
+      const conv = await kernel.conversations.createConversation({ title: 'promote-test' })
+      const otherConv = await kernel.conversations.createConversation({ title: 'other-conv' })
+
+      await kernel.conversations.submitInput(conv.id, 'start multi-step turn')
+      await step1Started
+
+      const qFollow = await kernel.conversations.submitInput(conv.id, 'agent progress report', {
+        origin: 'agent',
+        whenBusy: 'followUp',
+        meta: { renderer: 'ext:custom-report', seq: 7 },
+      })
+      await waitFor(() => findLive(kernel, conv.id)?.queuedInputs?.[0]?.mode === 'followUp', 5_000)
+
+      // Wrong conversation rejects 404.
+      await assert.rejects(
+        () => kernel.conversations.promoteQueuedInput(otherConv.id, { submissionId: Number(qFollow.submissionId) }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+      )
+
+      // Promote followUp -> steer in-place without changing text/origin/meta.
+      const res1 = await kernel.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) })
+      assert.deepEqual(res1, { status: 'promoted' })
+      await waitFor(() => findLive(kernel, conv.id)?.queuedInputs?.[0]?.mode === 'steer', 5_000)
+
+      const liveAfter = findLive(kernel, conv.id)!.queuedInputs![0]!
+      assert.equal(liveAfter.mode, 'steer')
+      assert.equal(liveAfter.origin, 'agent')
+      assert.equal(liveAfter.text, 'agent progress report')
+
+      // Idempotent repeat promote reports already_steer.
+      const res2 = await kernel.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) })
+      assert.deepEqual(res2, { status: 'already_steer' })
+
+      // Release tool -> postTools boundary immediately injects promoted steer entry BEFORE the final assistant reply.
+      releaseStep1()
+      await kernel.conversations.waitForIdle(conv.id)
+
+      const detail = await kernel.conversations.getConversationDetail(conv.id, { limit: 30 })
+      const agentIdx = detail.entries.findIndex(
+        (e) => e.kind === 'helmx.input' && (e.data as { text?: string } | undefined)?.text === 'agent progress report',
+      )
+      const secondAssistantIdx = detail.entries.findIndex(
+        (e) =>
+          e.kind === 'pi.assistant' &&
+          JSON.stringify(e.model ?? []).includes('after steer postTools boundary'),
+      )
+      assert.ok(agentIdx >= 0 && secondAssistantIdx > agentIdx, 'promoted item must be placed at postTools boundary before assistant reply')
+      const agentData = detail.entries[agentIdx]!.data as Record<string, unknown>
+      assert.equal(agentData.origin, 'agent')
+      assert.deepEqual(agentData.meta, { renderer: 'ext:custom-report', seq: 7 })
+
+      // Promoting after placement/settlement honestly returns already_placed / settled with entryId.
+      const res3 = await kernel.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) })
+      assert.ok(res3.status === 'already_placed' || res3.status === 'settled')
+      assert.equal(typeof res3.entryId, 'number')
+    } finally {
+      releaseStep1()
       await kernel.close()
     }
   })
