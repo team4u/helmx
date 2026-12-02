@@ -67,6 +67,7 @@ const UI_RUNTIME_CSS_VAR_ALLOWLIST: Readonly<Record<string, string>> = {
   '--radix-select-trigger-width': 'Radix Select runtime CSS custom property',
   '--radix-select-content-available-width': 'Radix Select runtime CSS custom property',
   '--radix-select-content-available-height': 'Radix Select runtime CSS custom property',
+  '--radix-dropdown-menu-content-available-height': 'Radix DropdownMenu runtime CSS custom property',
 }
 
 function stripCssComments(css: string): string {

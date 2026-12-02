@@ -654,10 +654,108 @@ test('CSS 回归：Radix Popper wrapper 是 0×0 的 fixed 盒，命令/补全�
     assert.ok(completionStyle.maxWidth !== getComputedStyle(baseOnly).maxWidth, 'the completion popover must not inherit the base percentage max-width')
     assert.equal(getComputedStyle(model).position, 'static', 'the model picker reset still holds after generalizing the rule to the .composer-popover base class')
     assert.equal(getComputedStyle(standby).position, 'static', 'the standby profile popover reset still holds after generalizing the rule to the .composer-popover base class')
+
+    const dropdown = document.createElement('div')
+    dropdown.className = 'helmx-dropdown-content'
+    document.body.appendChild(dropdown)
+    try {
+      const dropdownStyle = getComputedStyle(dropdown)
+      assert.equal(dropdownStyle.overflowY, 'auto', '.helmx-dropdown-content clamps viewport overflow with overflow-y: auto')
+    } finally {
+      dropdown.remove()
+    }
   } finally {
     wrapper.remove()
     expectedMaxWidth.remove()
     style.remove()
+  }
+})
+
+test('CommandPopover renders >12 items (25) with keyboard nav past index 12 and caps at 100 with tooManyTitle', { timeout: 60_000 }, async () => {
+  const anchor = document.createElement('div')
+  document.body.appendChild(anchor)
+  const anchorRef = { current: anchor }
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const picked: string[] = []
+  let closed = 0
+
+  const makeSlashItems = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `item-${i}`,
+      label: `/cmd-${i}`,
+      apply: `/cmd-${i}`,
+    }))
+
+  try {
+    // 1. 25 items: all 25 render (not truncated at 12), and ArrowDown past index 12 selects index 15.
+    await act(async () => {
+      root.render(
+        React.createElement(
+          HostStoreProviders,
+          { value: makeTestStore({ locale: 'en' }) },
+          React.createElement(CommandPopover, {
+            query: '',
+            slashItems: makeSlashItems(25),
+            onPick: (apply) => picked.push(apply),
+            onClose: () => {
+              closed += 1
+            },
+            anchorRef,
+          }),
+        ),
+      )
+    })
+
+    const options25 = [...document.body.querySelectorAll<HTMLElement>('.composer-completion-popover [role="option"]')]
+    assert.equal(options25.length, 25, 'renders all 25 slash items without truncating at 12')
+    assert.ok(document.body.querySelector('.composer-completion-popover [role="status"]') === null, 'no truncation status for 25 items')
+
+    for (let i = 0; i < 15; i++) {
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      })
+    }
+    const activeAfter15 = document.body.querySelectorAll<HTMLElement>('.composer-completion-popover [role="option"]')[15]
+    assert.equal(activeAfter15?.getAttribute('aria-selected'), 'true', 'keyboard navigation advances past index 12 to index 15')
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(picked, ['/cmd-15'])
+
+    // 2. 105 items: caps visible list at 100 and displays tooManyTitle status.
+    await act(async () => {
+      root.render(
+        React.createElement(
+          HostStoreProviders,
+          { value: makeTestStore({ locale: 'en' }) },
+          React.createElement(CommandPopover, {
+            query: '',
+            slashItems: makeSlashItems(105),
+            onPick: (apply) => picked.push(apply),
+            onClose: () => {
+              closed += 1
+            },
+            anchorRef,
+          }),
+        ),
+      )
+    })
+
+    const options105 = [...document.body.querySelectorAll<HTMLElement>('.composer-completion-popover [role="option"]')]
+    assert.equal(options105.length, 100, 'caps visible slash items at 100')
+    const statusEl = document.body.querySelector<HTMLElement>('.composer-completion-popover [role="status"]')
+    assert.ok(statusEl !== null, 'renders tooManyTitle truncation status when > 100 items')
+    assert.match(statusEl.textContent ?? '', /showing the first 100/)
+    assert.equal(closed, 0)
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+    anchor.remove()
   }
 })
 

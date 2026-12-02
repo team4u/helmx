@@ -109,6 +109,11 @@ export const composerMessages = {
   'composer.plusMenu.startersHeading': { en: 'Prompt templates', 'zh-CN': '引导模板' },
   'composer.plusMenu.profileTemplatesHeading': { en: 'Profile templates', 'zh-CN': '角色模板' },
   'composer.plusMenu.globalTemplatesHeading': { en: 'Global templates', 'zh-CN': '通用模板' },
+  'composer.plusMenu.slashSearchHint': { en: '/ search', 'zh-CN': '/ 搜索' },
+  'composer.plusMenu.slashSearchTitle': {
+    en: 'Type / to search all templates and commands',
+    'zh-CN': '输入 / 搜索全部模板与命令',
+  },
   'composer.starter.slotsCount': { en: '{count} slots', 'zh-CN': '{count} 个变量' },
 
   // ---- Interactive template slot composer ----

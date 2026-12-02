@@ -931,4 +931,83 @@ describe('TemplateSlotComposer & starter integration', () => {
       conversationsApi.submitInput = origSubmit
     }
   })
+
+  test('Composer `+` menu wraps templates in .composer-plus-menu-templates-scroll and quick `/` trigger inserts `/` at caret 1 on empty draft', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const conv = makeConv(52, { status: 'idle' })
+    const globalTemplates: PromptTemplate[] = [
+      {
+        id: 'daily-summary',
+        label: '每日总结',
+        prompt: '总结今天的工作进展',
+      },
+    ]
+    const store = makeStore({
+      locale: 'en',
+      templates: globalTemplates,
+      conversations: [conv],
+      conversationDetails: { 52: { ...conv, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 52 },
+    })
+
+    mounted = await mountDomRoot(
+      e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
+    )
+    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    assert.ok(ta !== null)
+
+    // 1. Empty draft: open `+` menu -> scroll container holds both groups, label row shows clickable `/` trigger.
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+      )
+    })
+    const scrollBox = document.body.querySelector<HTMLElement>('.composer-plus-menu-templates-scroll')
+    assert.ok(scrollBox !== null, 'templates scroll wrapper is rendered')
+    assert.ok(scrollBox.querySelector('.composer-plus-menu-starters') !== null, 'profile starters group sits inside scroll wrapper')
+    assert.ok(scrollBox.querySelector('.composer-plus-menu-global-templates') !== null, 'global templates group sits inside scroll wrapper')
+    assert.equal(
+      scrollBox.querySelectorAll(':scope > [role="separator"]').length,
+      1,
+      'only one separator divides profile starters and global templates inside scroll wrapper',
+    )
+    const labelRows = [...scrollBox.querySelectorAll<HTMLElement>('.composer-plus-menu-label-row')]
+    assert.equal(labelRows.length, 1, 'only the first visible template group header carries the slash affordance row')
+
+    const slashTrigger = scrollBox.querySelector<HTMLButtonElement>('button.composer-plus-menu-slash-trigger')
+    assert.ok(slashTrigger !== null, 'empty draft exposes clickable .composer-plus-menu-slash-trigger')
+    assert.ok(scrollBox.querySelector('.composer-plus-menu-slash-hint') === null)
+
+    // Click `.composer-plus-menu-slash-trigger` -> closes `+` menu, inserts `/`, opens CommandPopover, sets caret to 1.
+    await act(async () => {
+      slashTrigger.click()
+    })
+    await flushMacrotask(0)
+    assert.ok(document.body.querySelector('.composer-plus-menu') === null, 'clicking slash trigger closes + menu')
+    assert.equal(ta.value, '/', 'clicking slash trigger inserts / into empty draft')
+    assert.equal(ta.selectionStart, 1, 'caret lands at 1 after /')
+    assert.equal(ta.selectionEnd, 1)
+    assert.ok(document.activeElement === ta, 'textarea receives focus after closing + menu via slash trigger')
+    assert.ok(document.body.querySelector('.composer-completion-popover') !== null, 'CommandPopover opens for /')
+
+    // Close CommandPopover, type non-empty draft, re-open `+` menu -> renders non-clickable `.composer-plus-menu-slash-hint`.
+    await act(async () => {
+      dispatchKey(ta, 'Escape')
+      typeIntoControl(ta, 'existing draft')
+    })
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+      )
+    })
+    const scrollBoxNonEmpty = document.body.querySelector<HTMLElement>('.composer-plus-menu-templates-scroll')!
+    assert.ok(scrollBoxNonEmpty !== null)
+    assert.ok(scrollBoxNonEmpty.querySelector('button.composer-plus-menu-slash-trigger') === null)
+    const slashHint = scrollBoxNonEmpty.querySelector<HTMLElement>('span.composer-plus-menu-slash-hint')
+    assert.ok(slashHint !== null, 'non-empty draft renders non-clickable .composer-plus-menu-slash-hint')
+    await act(async () => {
+      slashHint.click()
+    })
+    assert.equal(ta.value, 'existing draft', 'clicking non-clickable hint does not mutate draft')
+  })
 })

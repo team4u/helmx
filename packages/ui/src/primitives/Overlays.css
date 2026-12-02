@@ -41,6 +41,9 @@
 
 .helmx-dropdown-content {
   min-width: 180px;
+  max-height: min(70vh, var(--radix-dropdown-menu-content-available-height, 70vh));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--pop-bg);
   backdrop-filter: blur(20px) saturate(1.1);
   -webkit-backdrop-filter: blur(20px) saturate(1.1);

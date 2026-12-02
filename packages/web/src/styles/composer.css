@@ -834,6 +834,12 @@ button.attachment-chip:disabled {
   min-width: 224px;
 }
 
+.composer-plus-menu > .helmx-dropdown-item,
+.composer-plus-menu > .helmx-dropdown-separator,
+.composer-plus-menu-group > * {
+  flex-shrink: 0;
+}
+
 .composer-plus-menu-group {
   display: contents;
 }
@@ -841,6 +847,66 @@ button.attachment-chip:disabled {
 /* Slot items that return null (e.g. ineligible conversations) must not leave dangling separators. */
 .composer-plus-menu-group:not(:has([role='menuitem'])) {
   display: none;
+}
+
+.composer-plus-menu-templates-scroll {
+  display: flex;
+  flex-direction: column;
+  max-height: min(240px, 40vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+
+.composer-plus-menu-templates-scroll .helmx-dropdown-item,
+.composer-plus-menu-templates-scroll .helmx-dropdown-separator,
+.composer-plus-menu-templates-scroll .helmx-dropdown-label {
+  flex-shrink: 0;
+}
+
+.composer-plus-menu-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.composer-plus-menu-slash-hint {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.composer-plus-menu-slash-trigger {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 1px 5px;
+  margin: -1px -5px;
+  border-radius: var(--radius-xs);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--fg-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.composer-plus-menu-slash-trigger:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+@media (hover: hover) {
+  .composer-plus-menu-slash-trigger:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
 }
 
 .composer-toolbar-slot {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Badge, HelmxIcon, Kbd } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { filterSlashMenuItems } from '../lib/commands-model.js'
@@ -24,7 +24,7 @@ export interface PopoverItem {
   run?: () => void
 }
 /** Keyboard-visible candidate cap: ↑↓ cycling stays inside this list. */
-const SLASH_VISIBLE_LIMIT = 12
+const SLASH_VISIBLE_LIMIT = 100
 
 export interface CommandPopoverProps {
   query: string
@@ -48,6 +48,7 @@ export function CommandPopover({
 }: CommandPopoverProps) {
   const { t } = useWebLocale()
   const [active, setActive] = useState(0)
+  const listRef = useRef<HTMLDivElement | null>(null)
 
   const items = useMemo<PopoverItem[]>(() => {
     if (slashItems !== undefined) {
@@ -71,6 +72,13 @@ export function CommandPopover({
   useEffect(() => {
     setActive(0)
   }, [query, visibleKeys])
+
+  useEffect(() => {
+    const activeEl = listRef.current?.children[active] as HTMLElement | undefined
+    if (typeof activeEl?.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' })
+    }
+  }, [active, visibleKeys])
 
   const commitItem = (item: PopoverItem | undefined): void => {
     if (item === undefined) return
@@ -137,7 +145,7 @@ export function CommandPopover({
           {t('composer.command.header')}
           <Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>
         </div>
-        <div role="listbox" aria-label={t('composer.command.header')} className="composer-completion-list">
+        <div ref={listRef} role="listbox" aria-label={t('composer.command.header')} className="composer-completion-list">
           {visible.map((item, idx) => (
             <button
               key={item.id}
