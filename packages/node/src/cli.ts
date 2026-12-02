@@ -123,8 +123,17 @@ function parseCli(argv: readonly string[]): ParsedCli {
           i += 1;
         }
         flags.set(name, raw);
-      } else if ((BOOL_FLAGS as readonly string[]).includes(name)) {
-        flags.set(name, true);
+      } else if (name === 'help') {
+        throw new UsageError('--help does not take a value');
+      } else if ((BOOL_FLAGS as readonly string[]).includes(name) && name !== 'd') {
+        const inline = eq === -1 ? undefined : token.slice(eq + 1);
+        if (inline === undefined || inline === 'true') {
+          flags.set(name, true);
+        } else if (inline === 'false') {
+          flags.set(name, false);
+        } else {
+          throw new UsageError(`--${name} requires true/false, got "${inline}"`);
+        }
       } else {
         throw new UsageError(`unknown option --${name} (run helmx-node --help for usage)`);
       }

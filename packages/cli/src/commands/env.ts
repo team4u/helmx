@@ -7,7 +7,7 @@ import {
   type EnvExecStreamFrame,
 } from '@helmx/protocol'
 import { CliError } from '../errors.js'
-import { flagValue } from '../args.js'
+import { booleanPositionalHint, flagValue } from '../args.js'
 import { runWithSignalAbort } from '../stream.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { printResult, resolveConversationTarget } from './shared.js'
@@ -20,12 +20,28 @@ const ENV_EXEC_FLAGS = [
   { name: 'current', type: 'boolean', help: 'use HELMX_CONVERSATION_ID as the conversation context' },
 ] as const
 
-function commandFromPositionals(positionals: readonly string[]): string | string[] {
-  if (positionals.length === 0) {
+function commandFromEnvExecContext(ctx: CommandContext): string | string[] {
+  const { positionals, doubleDashIndex } = ctx
+  const before = doubleDashIndex === undefined ? positionals : positionals.slice(0, doubleDashIndex)
+  const after = doubleDashIndex === undefined ? undefined : positionals.slice(doubleDashIndex)
+  if (before.length > 0) {
+    const hint = booleanPositionalHint(before)
+    if (doubleDashIndex !== undefined) {
+      throw new CliError(
+        `unexpected argument(s) before "--": ${before.join(' ')}${hint || '; pass options before "--" and the remote command after "--"'}`,
+        'unexpected_positional',
+      )
+    }
+    throw new CliError(
+      `missing "--" separator before command (got: ${before.join(' ')})${hint}; usage: env exec [--node <id>] -- <command...>`,
+      'unexpected_positional',
+    )
+  }
+  if (after === undefined || after.length === 0) {
     throw new CliError('missing command to execute: env exec [--node <id>] -- <command...>', 'missing_command_target')
   }
-  if (positionals.length === 1 && /\s/.test(positionals[0]!)) return positionals[0]!
-  return [...positionals]
+  if (after.length === 1 && /\s/.test(after[0]!)) return after[0]!
+  return [...after]
 }
 
 function isValidExitCode(value: unknown): value is number | null {
@@ -84,7 +100,7 @@ export function envCommands(): CommandSpec[] {
     flags: [...ENV_EXEC_FLAGS],
     positional: '-- <command...>',
     async run(ctx: CommandContext) {
-      const body: EnvExecRequest = { command: commandFromPositionals(ctx.positionals) }
+      const body: EnvExecRequest = { command: commandFromEnvExecContext(ctx) }
       const nodeId = flagValue<string>(ctx.flags, 'node')
       const cwd = flagValue<string>(ctx.flags, 'cwd')
       const timeout = flagValue<number>(ctx.flags, 'timeout')

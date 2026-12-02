@@ -17,6 +17,8 @@ export interface FlagSpec {
 
 export interface ParsedArgs {
   positionals: string[]
+  /** Index in `positionals` where an explicit `--` option terminator appeared (`undefined` if no `--` was present). */
+  doubleDashIndex?: number
   /** Flag name (without `--`) -> value coerced per spec; bare boolean flags default to true; repeated flags produce string[]. */
   flags: Map<string, unknown>
 }
@@ -53,12 +55,13 @@ export function parseFlags(specs: readonly FlagSpec[], argv: readonly string[]):
   const byShort = new Map(specs.filter((s) => s.short !== undefined).map((s) => [s.short!, s] as const))
   const flags = new Map<string, unknown>()
   const positionals: string[] = []
+  let doubleDashIndex: number | undefined
   let i = 0
   const assignValue = (spec: FlagSpec, label: string, inline: string | undefined): void => {
     let raw = inline
     if (raw === undefined) {
       const next = argv[i + 1]
-      if (next === undefined || (next.startsWith('--') && next.length > 2)) {
+      if (next === undefined || next.startsWith('--')) {
         throw new CliError(`${label} is missing a value`, 'missing_value')
       }
       raw = next
@@ -75,6 +78,7 @@ export function parseFlags(specs: readonly FlagSpec[], argv: readonly string[]):
   while (i < argv.length) {
     const token = argv[i]!
     if (token === '--') {
+      doubleDashIndex = positionals.length
       positionals.push(...argv.slice(i + 1))
       break
     }
@@ -108,7 +112,14 @@ export function parseFlags(specs: readonly FlagSpec[], argv: readonly string[]):
       throw new CliError(`missing required option --${spec.name}`, 'missing_required_flag')
     }
   }
-  return { positionals, flags }
+  return { positionals, flags, ...(doubleDashIndex !== undefined ? { doubleDashIndex } : {}) }
+}
+
+/** Diagnostic hint appended when unexpected positionals contain bare `true`/`false` (likely mistaken for `--flag true`). */
+export function booleanPositionalHint(tokens: readonly string[]): string {
+  return tokens.some((t) => t === 'true' || t === 'false')
+    ? ' (boolean flags take no separate value; pass --flag or --flag=true|false)'
+    : ''
 }
 
 /** Read a typed flag value (type safety guaranteed by the flag spec table). */

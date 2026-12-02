@@ -10,7 +10,7 @@ import {
   REQUEST_SCHEMA_PATTERNS,
   type ConversationSummary,
 } from '@helmx/protocol'
-import { flagValue, type FlagSpec } from '../args.js'
+import { booleanPositionalHint, flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import {
   coerceOptionalConversationId,
@@ -194,8 +194,9 @@ export function conversationsCommands(): CommandSpec[] {
           const textIndex = useCurrent ? 0 : 1
           const text = requirePositional(ctx.positionals, textIndex, 'text', 'missing_text')
           if (ctx.positionals.length > textIndex + 1) {
+            const extra = ctx.positionals.slice(textIndex + 1)
             throw new CliError(
-              `unexpected positional argument: ${ctx.positionals.slice(textIndex + 1).join(' ')} (wrap text containing spaces in quotes)`,
+              `unexpected positional argument: ${extra.join(' ')} (wrap text containing spaces in quotes)${booleanPositionalHint(extra)}`,
               'unexpected_positional',
             )
           }

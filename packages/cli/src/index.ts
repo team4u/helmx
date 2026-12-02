@@ -168,7 +168,9 @@ function printCommandDetail(io: Io, cmd: CommandSpec): void {
   io.out(`${cmd.path.join(' ')}${cmd.positional ? ` ${cmd.positional}` : ''}\n  ${cmd.description}\n`)
   for (const flag of cmd.flags ?? []) {
     const req = flag.required ? ' (required)' : ''
-    io.out(`  --${flag.name} <${flag.type}>${req}${flag.help ? `  ${flag.help}` : ''}\n`)
+    const shortPrefix = flag.short ? `-${flag.short}, ` : ''
+    const valueHint = flag.type === 'boolean' ? '[=true|false]' : ` <${flag.type}>`
+    io.out(`  ${shortPrefix}--${flag.name}${valueHint}${req}${flag.help ? `  ${flag.help}` : ''}\n`)
   }
 }
 
@@ -285,6 +287,7 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
       const parsed = parseFlags(coreMatched.command.flags ?? [], ctx.args)
       ctx.flags = parsed.flags
       ctx.positionals = parsed.positionals
+      ctx.doubleDashIndex = parsed.doubleDashIndex
       return (await coreMatched.command.run(ctx)) ?? 0
     } catch (err) {
       return emitError(describeError(err))

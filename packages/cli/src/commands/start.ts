@@ -65,7 +65,7 @@ export const startCommands: CommandSpec[] = [
     path: ['start'],
     description: 'Start the local Helmx Hub (installs the payload first when nothing is committed yet)',
     flags: [
-      { name: 'detached', short: 'd', type: 'boolean', help: 'run in the background (-d; default: foreground with Ctrl+C to stop)' },
+      { name: 'detached', short: 'd', type: 'boolean', help: 'run in the background (default: foreground with Ctrl+C to stop)' },
       { name: 'channel', type: 'string', help: 'npm dist-tag used for the bootstrap install (default latest)' },
       { name: 'registry', type: 'string', help: 'override the npm registry' },
       ...LAUNCH_FLAGS,

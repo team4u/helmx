@@ -571,6 +571,36 @@ test('runNodeCli --help, unknown command/option, and error envelope', { timeout:
   const badService = await runCli(['service', 'bogus', '--json']);
   assert.equal(badService.code, 1);
   assert.match(JSON.parse(badService.err).error.message, /install\|uninstall\|status/);
+
+  const badBoolValue = await runCli(['upgrade', '--force=bogus', '--json']);
+  assert.equal(badBoolValue.code, 1);
+  assert.equal(JSON.parse(badBoolValue.err).error.code, 'usage_error');
+  assert.match(JSON.parse(badBoolValue.err).error.message, /--force requires true\/false/);
+
+  const checkTrueConflict = await runCli(['upgrade', '--check=true', '--force', '--json']);
+  assert.equal(checkTrueConflict.code, 1);
+  assert.equal(JSON.parse(checkTrueConflict.err).error.code, 'usage_error');
+  assert.match(JSON.parse(checkTrueConflict.err).error.message, /mutually exclusive/);
+
+  const helpWithValue = await runCli(['status', '--help=false', '--json']);
+  assert.equal(helpWithValue.code, 1);
+  assert.equal(JSON.parse(helpWithValue.err).error.code, 'usage_error');
+  assert.match(JSON.parse(helpWithValue.err).error.message, /--help does not take a value/);
+
+  const dir = await tempDir('helmx-node-cli-bool-');
+  try {
+    const checkFalse = await runCli(['upgrade', '--check=false', '--force', '--data-dir', dir, '--json']);
+    assert.equal(checkFalse.code, 1);
+    const checkFalseErr = JSON.parse(checkFalse.err).error as { code: string; message: string };
+    assert.notEqual(checkFalseErr.code, 'usage_error');
+    assert.doesNotMatch(checkFalseErr.message, /mutually exclusive/);
+    assert.ok(
+      checkFalseErr.code === 'source_mode' || checkFalseErr.code === 'not_running',
+      `expected offline non-usage error (source_mode|not_running), got ${checkFalseErr.code}: ${checkFalseErr.message}`,
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('runNodeCli status --json: unbound/bound/stale pid and zero secret leakage', { timeout: 60_000 }, async () => {

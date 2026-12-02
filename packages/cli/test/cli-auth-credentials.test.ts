@@ -554,7 +554,8 @@ test('helmx update/start help and flag validation work offline', { timeout: 60_0
   // start verbs are registered and validated offline too (unknown flags rejected, -d alias parsed).
   const startHelp = await runCliCaptured(['start', '--help'], env, options)
   assert.equal(startHelp.code, 0, startHelp.err)
-  assert.match(startHelp.out, /--detached/)
+  assert.match(startHelp.out, /-d, --detached\[=true\|false\]/)
+  assert.doesNotMatch(startHelp.out, /\(-d;/)
   const stopHelp = await runCliCaptured(['stop', '--help'], env, options)
   assert.equal(stopHelp.code, 0, stopHelp.err)
   const serviceHelp = await runCliCaptured(['service', '--help'], env, options)

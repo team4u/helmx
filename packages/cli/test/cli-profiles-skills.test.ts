@@ -197,13 +197,13 @@ test('--help and --json output: help shows --skills/--all-skills, --json echoes 
   const createHelp = await runCliCaptured(['profiles', 'create', '--help'], env)
   assert.equal(createHelp.code, 0)
   assert.match(createHelp.out, /--skills <json>/)
-  assert.match(createHelp.out, /--all-skills <boolean>/)
+  assert.match(createHelp.out, /--all-skills\[=true\|false\]/)
   assert.match(createHelp.out, /mutually exclusive/)
 
   const updateHelp = await runCliCaptured(['profiles', 'update', '--help'], env)
   assert.equal(updateHelp.code, 0)
   assert.match(updateHelp.out, /--skills <json>/)
-  assert.match(updateHelp.out, /--all-skills <boolean>/)
+  assert.match(updateHelp.out, /--all-skills\[=true\|false\]/)
 
   // --json outputs raw Hub response (including skills field)
   const r = await runCliCaptured(['profiles', 'create', 'bot', '--skills', '["git-commit","herdr"]', '--json'], env)

@@ -652,6 +652,100 @@ test('env exec --stream --json: emits one JSON line per frame including terminal
   assert.equal((hub.hits.find((h) => h.path === '/api/env/exec')?.body as { stream?: boolean }).stream, true)
 })
 
+test('env exec -- boundary, boolean help rendering, missing_value for --, and positional boolean grammar preservation', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-env-bool-')
+  const hub = await startMockHub(
+    {
+      'POST /api/env/exec': (body, _req, res) => {
+        if ((body as { stream?: boolean }).stream === true) {
+          res.writeHead(200, { 'content-type': 'application/x-ndjson' })
+          res.write(`${JSON.stringify({ type: 'output', stream: 'stdout', text: 'streamed\n' })}\n`)
+          res.end(`${JSON.stringify({ type: 'exit', ok: true, exitCode: 0, timedOut: false })}\n`)
+          return null
+        }
+        return { body: { ok: true, exitCode: 0, output: 'buffered\n', timedOut: false } }
+      },
+      'POST /api/conversations/7/input': (body) => ({ body: { ok: true, echo: body } }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' })
+
+  // 1. Help renders [=true|false] for booleans instead of misleading <boolean>
+  const help = await runCliCaptured(['env', 'exec', '--help'], env)
+  assert.equal(help.code, 0, help.err)
+  assert.match(help.out, /--stream\[=true\|false\]/)
+  assert.match(help.out, /--current\[=true\|false\]/)
+  assert.doesNotMatch(help.out, /<boolean>/)
+
+  // 2. CLI-boundary rejections never reach Hub
+  const hitsBeforeRejections = hub.hits.length
+  for (const argv of [
+    ['env', 'exec', '--json', '--stream', 'true', '--', 'echo', 'hi'],
+    ['env', 'exec', '--json', '--stream', 'false', '--', 'echo', 'hi'],
+  ]) {
+    const res = await runCliCaptured(argv, env)
+    assert.equal(res.code, 1, argv.join(' '))
+    const err = parseCliError(res)
+    assert.equal(err.code, 'unexpected_positional')
+    assert.match(err.message, /before "--"/)
+    assert.match(err.message, /--flag=true\|false/)
+  }
+
+  const strayBeforeDash = await runCliCaptured(['env', 'exec', '--json', 'gpu-1', '--', 'echo', 'hi'], env)
+  assert.equal(strayBeforeDash.code, 1)
+  assert.equal(parseCliError(strayBeforeDash).code, 'unexpected_positional')
+  assert.match(parseCliError(strayBeforeDash).message, /before "--"/)
+
+  for (const argv of [
+    ['env', 'exec', 'echo', 'hi'],
+    ['env', 'exec', '--stream', 'true'],
+  ]) {
+    const res = await runCliCaptured([...argv, '--json'], env)
+    assert.equal(res.code, 1, argv.join(' '))
+    const err = parseCliError(res)
+    assert.equal(err.code, 'unexpected_positional')
+    assert.match(err.message, /missing "--" separator/)
+  }
+
+  const emptyAfterDash = await runCliCaptured(['env', 'exec', '--stream', '--json', '--'], env)
+  assert.equal(emptyAfterDash.code, 1)
+  assert.equal(parseCliError(emptyAfterDash).code, 'missing_command_target')
+
+  const missingNodeVal = await runCliCaptured(['env', 'exec', '--json', '--node', '--', 'echo', 'hi'], env)
+  assert.equal(missingNodeVal.code, 1)
+  assert.equal(parseCliError(missingNodeVal).code, 'missing_value')
+  assert.match(parseCliError(missingNodeVal).message, /--node is missing a value/)
+
+  const listFalse = await runCliCaptured(['conversations', 'list', '--top-level', 'false', '--json'], env)
+  assert.equal(listFalse.code, 1)
+  assert.equal(parseCliError(listFalse).code, 'unexpected_positional')
+  assert.match(parseCliError(listFalse).message, /--flag=true\|false/)
+
+  assert.equal(hub.hits.length, hitsBeforeRejections, 'CLI boundary rejections must make zero Hub requests')
+
+  // 3. Inline --stream=true / --stream=false and literal --node=-- work cleanly
+  const streamed = await runCliCaptured(['env', 'exec', '--stream=true', '--', 'echo', 'hi'], env)
+  assert.equal(streamed.code, 0, streamed.err)
+  assert.equal(streamed.out, 'streamed\n')
+  assert.deepEqual(hub.hits.at(-1)?.body, { command: ['echo', 'hi'], stream: true })
+
+  const nonStreamed = await runCliCaptured(['env', 'exec', '--stream=false', '--', 'echo', 'hi'], env)
+  assert.equal(nonStreamed.code, 0, nonStreamed.err)
+  assert.equal(nonStreamed.out, 'buffered\n')
+  assert.deepEqual(hub.hits.at(-1)?.body, { command: ['echo', 'hi'] })
+
+  const literalNode = await runCliCaptured(['env', 'exec', '--node=--', '--', 'echo', 'hi'], env)
+  assert.equal(literalNode.code, 0, literalNode.err)
+  assert.deepEqual(hub.hits.at(-1)?.body, { command: ['echo', 'hi'], nodeId: '--' })
+
+  // 4. Boolean flags remain non-greedy in commands with positionals (e.g. `send --current true`)
+  const sendTrue = await runCliCaptured(['send', '--current', 'true', '--json'], env)
+  assert.equal(sendTrue.code, 0, sendTrue.err)
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7/input')
+  assert.deepEqual(hub.hits.at(-1)?.body, { text: 'true' })
+})
+
 // ---------------------------------------------------------------------------
 // 3. conversations create/update --node
 // ---------------------------------------------------------------------------

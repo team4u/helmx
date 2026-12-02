@@ -28,6 +28,7 @@ import {
   type PluginActionCliPositionalSpec,
 } from '@helmx/protocol'
 import path from 'node:path'
+import { booleanPositionalHint } from './args.js'
 import { CliError } from './errors.js'
 import type { HubClient } from './hub-client.js'
 import type { Io } from './options.js'
@@ -307,8 +308,9 @@ async function applyPositionals(binding: PositionalBinding): Promise<void> {
     input[resolved.field] = resolved.value
   }
   if (positionals.length > specs.length) {
+    const extra = positionals.slice(specs.length)
     throw new CliError(
-      `unexpected positional argument(s): ${positionals.slice(specs.length).join(' ')} (action ${manifest.pluginId}.${manifest.id} accepts at most ${specs.length})`,
+      `unexpected positional argument(s): ${extra.join(' ')} (action ${manifest.pluginId}.${manifest.id} accepts at most ${specs.length})${booleanPositionalHint(extra)}`,
       'unexpected_positional',
     )
   }
@@ -400,7 +402,7 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         // When using --input, reject any extra positionals (including tokens after `--`) instead of silently dropping them
         if (parsed.positionals.length > 0) {
           throw new CliError(
-            `unexpected positional argument(s): ${parsed.positionals.join(' ')} (this command takes no positionals when using --input)`,
+            `unexpected positional argument(s): ${parsed.positionals.join(' ')} (this command takes no positionals when using --input)${booleanPositionalHint(parsed.positionals)}`,
             'unexpected_positional',
           )
         }
@@ -413,7 +415,7 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         // When no positionals are declared, reject any positional arguments instead of silently dropping them
         if (positionals.length === 0 && parsed.positionals.length > 0) {
           throw new CliError(
-            `unexpected positional argument(s): ${parsed.positionals.join(' ')} (this action accepts no positionals; use --flag or --input)`,
+            `unexpected positional argument(s): ${parsed.positionals.join(' ')} (this action accepts no positionals; use --flag or --input)${booleanPositionalHint(parsed.positionals)}`,
             'unexpected_positional',
           )
         }

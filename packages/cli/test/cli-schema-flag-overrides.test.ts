@@ -177,7 +177,7 @@ test('composite command --help renders protocol-typed flags with CLI-local help 
   assert.equal(upgrade.err, '')
   assert.match(upgrade.out, /--version <string>\s+target version \(strict SemVer, optional v prefix; defaults to latest\)/)
   assert.match(upgrade.out, /--registry <string>\s+npm registry URL \(http\/https\)/)
-  assert.match(upgrade.out, /--force <boolean>\s+force upgrade \(ignore canary quarantine/)
+  assert.match(upgrade.out, /--force\[=true\|false\]\s+force upgrade \(ignore canary quarantine/)
 
   const fork = await runCliCaptured(['conversations', 'fork', '--help'], env)
   assert.equal(fork.code, 0, fork.err)
@@ -186,7 +186,7 @@ test('composite command --help renders protocol-typed flags with CLI-local help 
 
   const cont = await runCliCaptured(['conversations', 'continue', '--help'], env)
   assert.equal(cont.code, 0, cont.err)
-  assert.match(cont.out, /--wait <boolean>\s+wait for the continued reply/)
+  assert.match(cont.out, /--wait\[=true\|false\]\s+wait for the continued reply/)
 
   // `plugins config --input` is CLI-local (reserved alias) and optional: read mode works without it.
   const config = await runCliCaptured(['plugins', 'config', '--help'], env)

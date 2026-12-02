@@ -11,7 +11,7 @@ import type { HubClient } from '../hub-client.js'
 import type { Io } from '../options.js'
 import { printText, printValue } from '../output.js'
 import { credentialsPath, updateCliCredentials } from '../credentials.js'
-import { flagValue, type FlagSpec } from '../args.js'
+import { booleanPositionalHint, flagValue, type FlagSpec } from '../args.js'
 
 export interface CommandContext {
   io: Io
@@ -22,6 +22,8 @@ export interface CommandContext {
   flags: Map<string, unknown>
   /** Parsed positional arguments populated by the dispatcher (for static core commands). */
   positionals: string[]
+  /** Index in `positionals` where an explicit `--` option terminator appeared (`undefined` if no `--` was present). */
+  doubleDashIndex?: number
   dataDir: string
   /** CLI process working directory: sole base for resolving local relative paths (never silently switched by HELMX_CWD). */
   cwd: string
@@ -60,7 +62,8 @@ export function requirePositional(positionals: readonly string[], index: number,
 /** Ensure no extra positional arguments appear starting at fromIndex (never silently drop excess arguments). */
 export function assertNoExtraPositionals(positionals: readonly string[], fromIndex: number, what = 'positional argument(s)'): void {
   if (positionals.length > fromIndex) {
-    throw new CliError(`unexpected ${what}: ${positionals.slice(fromIndex).join(' ')}`, 'unexpected_positional')
+    const extra = positionals.slice(fromIndex)
+    throw new CliError(`unexpected ${what}: ${extra.join(' ')}${booleanPositionalHint(extra)}`, 'unexpected_positional')
   }
 }
 

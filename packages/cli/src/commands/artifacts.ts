@@ -6,7 +6,7 @@
  */
 import { CONVERSATION_CORE_OPERATIONS } from '@helmx/protocol'
 import path from 'node:path'
-import { flagValue } from '../args.js'
+import { booleanPositionalHint, flagValue } from '../args.js'
 import { CliError } from '../errors.js'
 import { printValue } from '../output.js'
 import { commandsFromOperations } from './from-operations.js'
@@ -49,7 +49,8 @@ const ARTIFACTS_PUT_COMMAND: CommandSpec = {
     const filePath = requirePositional(ctx.positionals, 0, 'filePath', 'missing_file_path')
     const id = resolveConversationTarget(ctx.flags, ctx.positionals[1], ctx.env)
     if (ctx.positionals.length > 2) {
-      throw new CliError(`unexpected positional argument: ${ctx.positionals.slice(2).join(' ')}`, 'unexpected_positional')
+      const extra = ctx.positionals.slice(2)
+      throw new CliError(`unexpected positional argument: ${extra.join(' ')}${booleanPositionalHint(extra)}`, 'unexpected_positional')
     }
     const fsp = await import('node:fs/promises')
     const { resolvedPath, sessionCwd } = resolveCallerPath(ctx, filePath)

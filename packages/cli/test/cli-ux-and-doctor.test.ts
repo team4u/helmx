@@ -223,10 +223,10 @@ test('help overhaul and human error diagnostics: offline group help, schema flag
   assert.match(listHelp.out, /^conversations list\n  List conversations \(.*\) \(GET \/api\/conversations\)\n/)
   assert.deepEqual(
     listHelp.out.trimEnd().split('\n').slice(2).map((line) => line.trim().split(/\s{2,}/)[0]),
-    ['--profile <string>', '--status <string>', '--tag <string>', '--owned-by <string>', '--parent <number>', '--top-level <boolean>', '--all <boolean>'],
+    ['--profile <string>', '--status <string>', '--tag <string>', '--owned-by <string>', '--parent <number>', '--top-level[=true|false]', '--all[=true|false]'],
   )
   assert.match(listHelp.out, /--owned-by <string>  filter by ownership \(human\|helmx; defaults to human unless --all, --parent, --tag, or --top-level=false is given\)/)
-  assert.match(listHelp.out, /--top-level <boolean>  filter top-level conversations only \(pass --top-level=false to include child conversations\)/)
+  assert.match(listHelp.out, /--top-level\[=true\|false\]  filter top-level conversations only \(pass --top-level=false to include child conversations\)/)
 
   // 2. Offline bare core group gives actionable missing-subcommand error instead of hub_unreachable.
   const bareGroup = await runCliCaptured(['conversations'], offlineEnv)
