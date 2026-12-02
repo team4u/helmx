@@ -402,7 +402,10 @@ export class ConversationLifecycleService {
   async setConversationRuntimeModel(
     id: number,
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
+    guard?: GuardedMutationExpectation,
   ): Promise<ConversationSummary> {
+    this.host.assertNotDeleting(id)
+    if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     if (target === null) {
       const meta = requireConv(this.host.store, id)
       const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
@@ -423,6 +426,8 @@ export class ConversationLifecycleService {
         ref,
         effectiveDetails?.tierThinkingLevel,
       )
+      this.host.assertNotDeleting(id)
+      if (guard !== undefined) this.host.assertMutationGuard(id, guard)
       await conversation.configure(
         {
           model: ref ?? null,
@@ -502,6 +507,8 @@ export class ConversationLifecycleService {
 
     const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
     if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+    this.host.assertNotDeleting(id)
+    if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     if (this.host.store.countAsksByConversation(id, 'pending') > 0) {
       throw new HelmxError(
         'ask_pending',

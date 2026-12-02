@@ -137,6 +137,7 @@ export function assembleRuntimeServices(
   // Scan machine-level shared skill roots alongside workspace skills; pass an empty array to isolate fully in tests.
   const skillsSvc = new SkillService(init.dataDir, {
     externalRoots: init.externalSkillRoots ?? defaultExternalSkillRoots(),
+    assertWritable: options.assertWritable,
   })
   const configSvc = new ConfigService(init.dataDir)
   const credentialsSvc = init.credentials

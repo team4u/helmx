@@ -232,6 +232,52 @@ export function parseConversationPatch(body: Record<string, unknown>): Conversat
   return parseConversationPatchWithGuard(body).patch
 }
 
+export type ConversationRuntimeModelTarget = {
+  model: string
+  thinkingLevel?: string
+  resetOnRunEnd?: boolean
+} | null
+
+export function parseConversationRuntimeModelWithGuard(body: Record<string, unknown>): {
+  target: ConversationRuntimeModelTarget
+  expectedStateSeq?: number
+} {
+  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
+  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationRuntimeModel, rest, 'runtime model body')
+  if (parsed.clear === true) {
+    return {
+      target: null,
+      ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
+    }
+  }
+  const target: NonNullable<ConversationRuntimeModelTarget> = {
+    model: parsed.model!,
+    ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
+    ...(parsed.resetOnRunEnd !== undefined ? { resetOnRunEnd: parsed.resetOnRunEnd } : {}),
+  }
+  return {
+    target,
+    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
+  }
+}
+
+export function parseConversationRuntimeModelBody(body: Record<string, unknown>): ConversationRuntimeModelTarget {
+  return parseConversationRuntimeModelWithGuard(body).target
+}
+
+export function parseSkillSaveBody(body: Record<string, unknown>): {
+  skillMd: string
+  references?: Record<string, string>
+} {
+  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.skillSave, body, 'skill save body')
+  return {
+    skillMd: parsed.skillMd,
+    ...(parsed.references !== undefined
+      ? { references: { ...(parsed.references as Record<string, string>) } }
+      : {}),
+  }
+}
+
 export function parseInputBody(body: Record<string, unknown>): {
   text: string
   whenBusy?: WhenBusy

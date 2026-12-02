@@ -214,6 +214,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(listedIds.has('core:skills.list'), false, 'core:skills.list must be hidden in any session')
       assert.equal(listedIds.has('core:skills.catalog'), false, 'core:skills.catalog must be hidden in any session')
       assert.equal(listedIds.has('core:skills.read'), false, 'core:skills.read must be hidden in any session')
+      assert.ok(listedIds.has('core:skills.save'), 'top-level human session should see host-governance core:skills.save')
+      assert.ok(listedIds.has('core:skills.delete'), 'top-level human session should see host-governance core:skills.delete')
+      assert.ok(listedIds.has('core:conversations.runtime_model'), 'core:conversations.runtime_model should be discoverable')
+      assert.ok(listedIds.has('core:conversations.bulk_delete'), 'core:conversations.bulk_delete should be discoverable')
 
       const searchMeta = items.find((i) => i.actionId === 'core:conversations.search')!
       assert.equal(searchMeta.idempotent, true)
@@ -259,6 +263,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(childIds.has('core:nodes.remove'), false)
       assert.equal(childIds.has('core:plugins.enable'), false)
       assert.equal(childIds.has('core:asks.cancel'), false)
+      assert.equal(childIds.has('core:skills.save'), false)
+      assert.equal(childIds.has('core:skills.delete'), false)
 
       // Zero prompt bloat: outgoing LLM <available_actions> section includes exposeToPrompt:true plugin actions
       // while completely excluding every core:* action (exposeToPrompt: false).
@@ -1983,7 +1989,26 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       const manifests = kernel.plugins.listActions().filter((m) => m.pluginId === 'core:conversations')
       assert.deepEqual(
         manifests.map((m) => m.id),
-        ['search', 'list', 'get', 'entry', 'create', 'update', 'send', 'continue', 'withdraw', 'promote', 'abort', 'reset', 'compact', 'fork', 'delete', 'artifacts_list'],
+        [
+          'search',
+          'list',
+          'get',
+          'entry',
+          'create',
+          'update',
+          'runtime_model',
+          'send',
+          'continue',
+          'withdraw',
+          'promote',
+          'abort',
+          'reset',
+          'compact',
+          'fork',
+          'delete',
+          'bulk_delete',
+          'artifacts_list',
+        ],
       )
 
       const safePositiveInt: JsonSchema = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
@@ -2004,6 +2029,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         }
       > = {
         update: { cli: ['conversations', 'update'], outputSchema: objectOutput, required: ['conversationId'] },
+        runtime_model: {
+          cli: ['conversations', 'runtime-model'],
+          outputSchema: objectOutput,
+          required: ['conversationId'],
+          body: { model: 'faux/faux-1' },
+        },
         send: {
           cli: ['send'],
           outputSchema: { type: 'object', properties: { submissionId: { type: 'string' } }, required: ['submissionId'] },
@@ -2103,10 +2134,287 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(manifestOp.inputSchema.required, undefined)
 
       const skillActions = kernel.plugins.listActions().filter((m) => m.pluginId === 'core:skills')
-      assert.deepEqual(skillActions.map((m) => m.id), ['list', 'catalog', 'read'])
+      assert.deepEqual(skillActions.map((m) => m.id), ['list', 'catalog', 'read', 'save', 'delete'])
       for (const action of skillActions) {
-        assert.deepEqual(action.scope, { conversationIds: [] })
+        if (action.id === 'save' || action.id === 'delete') {
+          assert.deepEqual(action.scope, { topLevelOnly: true, ownedBy: 'human' })
+        } else {
+          assert.deepEqual(action.scope, { conversationIds: [] })
+        }
       }
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  it('conversations.runtime_model & conversations.bulk_delete enforce ownership, self-delete, ask_pending, and guarded processAuth invariants', { timeout: 60_000 }, async () => {
+    const kernel = await openRuntime(join(root, 'runtime-model-and-bulk-delete'))
+    try {
+      const humanTarget = await kernel.conversations.createConversation({ title: 'human-target', ownedBy: 'human' })
+      const helmxCaller = await kernel.conversations.createConversation({ title: 'helmx-caller', ownedBy: 'helmx' })
+      const helmxTargetA = await kernel.conversations.createConversation({ title: 'helmx-target-a', ownedBy: 'helmx' })
+      const helmxTargetB = await kernel.conversations.createConversation({ title: 'helmx-target-b', ownedBy: 'helmx' })
+      const helmxParentWithHumanChild = await kernel.conversations.createConversation({
+        title: 'helmx-parent',
+        ownedBy: 'helmx',
+      })
+      await kernel.conversations.createConversation({
+        title: 'human-child',
+        parentConversationId: helmxParentWithHumanChild.id,
+        ownedBy: 'human',
+      })
+
+      // 1. PUT /api/conversations/:id/runtime-model sets & clears transient override without advancing stateChangeSeq
+      const seqBefore = kernel.conversations.getConversation(humanTarget.id).stateChangeSeq
+      const setHttp = await apiCall(kernel, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, {
+        model: 'faux/faux-1',
+        resetOnRunEnd: true,
+      })
+      assert.equal(setHttp.status, 200)
+      assert.equal(setHttp.body.runtimeModelOverride, true)
+      assert.equal(setHttp.body.stateChangeSeq, seqBefore)
+
+      const clearHttp = await apiCall(kernel, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, {
+        clear: true,
+      })
+      assert.equal(clearHttp.status, 200)
+      assert.equal(clearHttp.body.runtimeModelOverride, undefined)
+      assert.equal(clearHttp.body.stateChangeSeq, seqBefore)
+
+      // 2. Pending AskDoc rejects runtime_model set with 409 ask_pending
+      const askPromise = kernel.asks.createAsk({
+        id: 'ask-rt-model-1',
+        conversationId: humanTarget.id,
+        ownerPluginId: 'test:ask-owner',
+        title: 'Pending approval',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+        expectedStateSeq: seqBefore,
+      })
+      await waitFor(() => kernel.conversations.getConversation(humanTarget.id).status === 'blocked')
+      const whileAskHttp = await apiCall(kernel, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, {
+        model: 'faux/faux-1',
+      })
+      assert.equal(whileAskHttp.status, 409)
+      assert.equal(whileAskHttp.code, 'ask_pending')
+      const whileAskAction = await postCoreAction(kernel, 'conversations', 'runtime_model', {
+        conversationId: humanTarget.id,
+        model: 'faux/faux-1',
+      })
+      assert.equal(whileAskAction.status, 409)
+      assert.equal(whileAskAction.code, 'ask_pending')
+      await kernel.asks.cancelAsk('ask-rt-model-1', 'cancelled')
+      await askPromise
+
+      // 3. Watchdog ownership red line & process token guarded auth on runtime_model
+      const helmxToHuman = await postCoreAction(
+        kernel,
+        'conversations',
+        'runtime_model',
+        { conversationId: humanTarget.id, model: 'faux/faux-1' },
+        helmxCaller.id,
+      )
+      assert.equal(helmxToHuman.status, 403)
+      assert.equal(helmxToHuman.code, 'ownership_violation')
+
+      const procToHumanRes = await handleApi(
+        new Request(`http://hub/api/conversations/${humanTarget.id}/runtime-model`, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'faux/faux-1' }),
+        }),
+        kernel as never,
+        undefined,
+        { authKind: 'process', processScope: { nodeId: 'local', conversationId: helmxCaller.id } },
+      ).catch((err) => err)
+      assert.ok(procToHumanRes instanceof HelmxError && procToHumanRes.status === 409 && procToHumanRes.code === 'ownership_conflict')
+
+      const helmxToHelmx = await postCoreAction(
+        kernel,
+        'conversations',
+        'runtime_model',
+        {
+          conversationId: helmxTargetA.id,
+          model: 'faux/faux-1',
+          expectedStateSeq: kernel.conversations.getConversation(helmxTargetA.id).stateChangeSeq,
+        },
+        helmxCaller.id,
+      )
+      assert.equal(helmxToHelmx.status, 200)
+      assert.equal(helmxToHelmx.body.runtimeModelOverride, true)
+
+      const staleSeq = await postCoreAction(
+        kernel,
+        'conversations',
+        'runtime_model',
+        {
+          conversationId: helmxTargetA.id,
+          clear: true,
+          expectedStateSeq: 9999,
+        },
+        helmxCaller.id,
+      )
+      assert.equal(staleSeq.status, 409)
+      assert.equal(staleSeq.code, 'state_seq_conflict')
+
+      // 4. core:conversations.bulk_delete: self-delete guard & ownership red line abort BEFORE deleting any item
+      const selfBulk = await postCoreAction(
+        kernel,
+        'conversations',
+        'bulk_delete',
+        { ids: [helmxTargetA.id, 1] },
+        1,
+      )
+      assert.equal(selfBulk.status, 409)
+      assert.equal(selfBulk.code, 'self_mutation_forbidden')
+      assert.ok(kernel.conversations.getConversation(helmxTargetA.id), 'self-delete abort must not delete earlier batch items')
+
+      const helmxSelfBulk = await postCoreAction(
+        kernel,
+        'conversations',
+        'bulk_delete',
+        { ids: [helmxTargetA.id, helmxCaller.id] },
+        helmxCaller.id,
+      )
+      assert.equal(helmxSelfBulk.status, 409)
+      assert.equal(helmxSelfBulk.code, 'self_mutation_forbidden')
+      assert.ok(kernel.conversations.getConversation(helmxTargetA.id))
+
+      const helmxHitsHuman = await postCoreAction(
+        kernel,
+        'conversations',
+        'bulk_delete',
+        { ids: [helmxTargetA.id, humanTarget.id] },
+        helmxCaller.id,
+      )
+      assert.equal(helmxHitsHuman.status, 403)
+      assert.equal(helmxHitsHuman.code, 'ownership_violation')
+      assert.ok(kernel.conversations.getConversation(helmxTargetA.id), 'ownership violation must block entire batch')
+      assert.ok(kernel.conversations.getConversation(humanTarget.id))
+
+      const helmxHitsHumanDescendant = await postCoreAction(
+        kernel,
+        'conversations',
+        'bulk_delete',
+        { ids: [helmxTargetA.id, helmxParentWithHumanChild.id] },
+        helmxCaller.id,
+      )
+      assert.equal(helmxHitsHumanDescendant.status, 403)
+      assert.equal(helmxHitsHumanDescendant.code, 'ownership_violation')
+      assert.ok(kernel.conversations.getConversation(helmxTargetA.id))
+
+      // 5. helmx caller deleting helmx targets (+ a missing id reported per-item in failures) succeeds
+      const helmxBulkOk = await postCoreAction(
+        kernel,
+        'conversations',
+        'bulk_delete',
+        { ids: [helmxTargetA.id, helmxTargetB.id, 999999] },
+        helmxCaller.id,
+      )
+      assert.equal(helmxBulkOk.status, 200)
+      assert.deepEqual(helmxBulkOk.body.deleted, [helmxTargetA.id, helmxTargetB.id])
+      assert.equal(helmxBulkOk.body.failures.length, 1)
+      assert.equal(helmxBulkOk.body.failures[0].id, 999999)
+      assert.equal(helmxBulkOk.body.failures[0].code, 'not_found')
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  it('skills.save & skills.delete enforce local-human-governance auth, top-level human scope, and managed/external protections', { timeout: 60_000 }, async () => {
+    const kernel = await openRuntime(join(root, 'skills-crud-governance'))
+    try {
+      const childConv = await kernel.conversations.createConversation({
+        title: 'child-subagent',
+        parentConversationId: 1,
+        ownedBy: 'human',
+      })
+      const helmxConv = await kernel.conversations.createConversation({
+        title: 'helmx-top',
+        ownedBy: 'helmx',
+      })
+
+      const skillPayload = {
+        id: 'ops-playbook',
+        skillMd: '---\nname: Ops Playbook\ndescription: Custom ops runbook\n---\n\n# Ops\n',
+        references: { 'references/check.md': '# Check\n' },
+      }
+
+      // 1. Subagent & helmx sessions are blocked by scope: { topLevelOnly: true, ownedBy: 'human' }
+      for (const blockedConvId of [childConv.id, helmxConv.id]) {
+        const saveBlocked = await postCoreAction(kernel, 'skills', 'save', skillPayload, blockedConvId)
+        assert.equal(saveBlocked.status, 403)
+        assert.equal(saveBlocked.code, 'conversation_scope_violation')
+        const delBlocked = await postCoreAction(kernel, 'skills', 'delete', { id: 'ops-playbook' }, blockedConvId)
+        assert.equal(delBlocked.status, 403)
+        assert.equal(delBlocked.code, 'conversation_scope_violation')
+      }
+
+      // 2. Top-level human conversation #1 succeeds via run_action (core:skills.save)
+      const viaRunAction = await invokeRunActionTool(
+        kernel,
+        { actionId: 'core:skills.save', input: skillPayload },
+        1,
+      )
+      assert.equal(viaRunAction.isError, undefined, viaRunAction.text)
+      const savedSummary = JSON.parse(viaRunAction.text) as { id: string; name: string; references: string[] }
+      assert.equal(savedSummary.id, 'ops-playbook')
+      assert.equal(savedSummary.name, 'Ops Playbook')
+      assert.deepEqual(savedSummary.references, ['references/check.md'])
+
+      // 3. Managed skills & managedByPlugin spoofing are rejected on HTTP & Action
+      const spoofRes = await apiCall(kernel, 'PUT', '/api/skills/spoofed', {
+        skillMd: '---\nname: spoofed\nmanagedByPlugin: core:host\n---\nhi\n',
+      })
+      assert.equal(spoofRes.status, 403)
+      assert.equal(spoofRes.code, 'managed_skill_readonly')
+
+      const overwriteManaged = await apiCall(kernel, 'PUT', '/api/skills/helmx-cli', {
+        skillMd: '---\nname: helmx-cli\n---\ntamper\n',
+      })
+      assert.equal(overwriteManaged.status, 403)
+      assert.equal(overwriteManaged.code, 'managed_skill_readonly')
+
+      const deleteManaged = await apiCall(kernel, 'DELETE', '/api/skills/helmx-cli')
+      assert.equal(deleteManaged.status, 403)
+      assert.equal(deleteManaged.code, 'managed_skill_readonly')
+
+      // 4. HTTP processAuth: 'local-human-governance' allows local top-level human process token, rejects helmx/child/remote
+      for (const badScope of [
+        { nodeId: 'local', conversationId: childConv.id },
+        { nodeId: 'local', conversationId: helmxConv.id },
+        { nodeId: 'remote-1', conversationId: 1 },
+      ]) {
+        const rejected = await handleApi(
+          new Request('http://hub/api/skills/ops-playbook', { method: 'DELETE' }),
+          kernel as never,
+          undefined,
+          { authKind: 'process', processScope: badScope },
+        ).catch((err) => err)
+        assert.ok(rejected instanceof HelmxError && rejected.status === 403 && rejected.code === 'forbidden')
+      }
+
+      const okProcUpdate = await handleApi(
+        new Request('http://hub/api/skills/ops-playbook', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            skillMd: '---\nname: Ops Playbook v2\ndescription: Updated via local human process token\n---\n# v2\n',
+          }),
+        }),
+        kernel as never,
+        undefined,
+        { authKind: 'process', processScope: { nodeId: 'local', conversationId: 1 } },
+      )
+      assert.equal(okProcUpdate.status, 200)
+
+      // 5. Delete via core:skills.delete from top-level human session #1 succeeds
+      const delOk = await postCoreAction(kernel, 'skills', 'delete', { id: 'ops-playbook' }, 1)
+      assert.equal(delOk.status, 200)
+      assert.deepEqual(delOk.body, { ok: true })
+
+      const delMissing = await apiCall(kernel, 'DELETE', '/api/skills/ops-playbook')
+      assert.equal(delMissing.status, 404)
+      assert.equal(delMissing.code, 'not_found')
     } finally {
       await kernel.close()
     }

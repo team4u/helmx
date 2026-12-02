@@ -164,6 +164,10 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
     command: ['conversations', 'update'],
     aliases: { nodeId: 'node', thinkingLevel: 'thinking' },
   },
+  conversationRuntimeModel: {
+    command: ['conversations', 'runtime-model'],
+    aliases: { thinkingLevel: 'thinking' },
+  },
   conversationInput: {
     command: ['send'],
     aliases: { attachments: 'attach', replaceFromEntryId: 'replace-from', thinkingLevel: 'thinking' },
@@ -220,6 +224,9 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
     exempt: {
       managedByPlugin: 'Plugin-managed ownership marker set by plugin registration (also accepted via --input JSON).',
     },
+  },
+  skillSave: {
+    command: ['skills', 'save'],
   },
   providersPut: {
     command: ['providers', 'set'],
@@ -456,6 +463,7 @@ test('coerceTags invalid JSON, profiles --system-file cwd resolution, and extra 
     ['credentials', 'list', 'extra'],
     ['skills', 'list', 'extra'],
     ['skills', 'read', 'sk-1', 'extra'],
+    ['skills', 'delete', 'sk-1', 'extra'],
     ['status', 'extra'],
     ['doctor', 'extra'],
     ['events', 'watch', 'extra'],
@@ -544,4 +552,48 @@ test('plugins enable & plugins config optional --input parity', { timeout: 60_00
   assert.equal(cfgRead.code, 0, cfgRead.err)
   assert.deepEqual(JSON.parse(cfgRead.out), { values: { mode: 'fast' }, schema: {} })
   assert.equal(hub.recorded.hits[1]?.method, 'GET')
+})
+
+test('conversations runtime-model CLI: forwards set/clear payloads, supports --current, and rejects conflicting/missing flags client-side', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-runtime-model-')
+  const hub = await startMockHub(
+    {
+      'PUT /api/conversations/7/runtime-model': (body) => ({
+        body: { id: 7, model: (body as { model?: string }).model ?? 'faux/base', runtimeModelOverride: !(body as { clear?: boolean }).clear },
+      }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' })
+
+  const setRes = await runCliCaptured(
+    ['conversations', 'runtime-model', '7', '--model', 'tier/deep', '--thinking', 'high', '--reset-on-run-end', '--json'],
+    env,
+  )
+  assert.equal(setRes.code, 0, setRes.err)
+  assert.deepEqual(hub.recorded.hits[0]?.body, {
+    model: 'tier/deep',
+    thinkingLevel: 'high',
+    resetOnRunEnd: true,
+  })
+
+  const clearRes = await runCliCaptured(['conversations', 'runtime-model', '--current', '--clear', '--json'], env)
+  assert.equal(clearRes.code, 0, clearRes.err)
+  assert.deepEqual(hub.recorded.hits[1]?.body, { clear: true })
+
+  const hitsBeforeBad = hub.recorded.hits.length
+  const badCases: Array<{ argv: string[]; code: string }> = [
+    { argv: ['conversations', 'runtime-model', '7'], code: 'missing_required_flag' },
+    { argv: ['conversations', 'runtime-model', '7', '--clear', '--model', 'faux/alt'], code: 'conflicting_flags' },
+    { argv: ['conversations', 'runtime-model', '7', '--clear', '--thinking', 'high'], code: 'conflicting_flags' },
+    { argv: ['conversations', 'runtime-model', '7', '--clear', '--reset-on-run-end'], code: 'conflicting_flags' },
+    { argv: ['conversations', 'runtime-model', '7', '--model', 'invalid'], code: 'invalid_flag_value' },
+    { argv: ['conversations', 'runtime-model', '7', '--current', '--clear'], code: 'conflicting_flags' },
+  ]
+  for (const tc of badCases) {
+    const res = await runCliCaptured([...tc.argv, '--json'], env)
+    assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
+    assert.equal(parseCliError(res).code, tc.code, `wrong error code for ${tc.argv.join(' ')}`)
+  }
+  assert.equal(hub.recorded.hits.length, hitsBeforeBad)
 })

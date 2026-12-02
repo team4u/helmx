@@ -22,6 +22,7 @@ import {
   HelmxError,
   assertSkillId,
   assertSafeSkillRelativePath,
+  isJsonObject,
   parseSkillFrontmatter,
   type SkillSummary,
 } from '@helmx/protocol'
@@ -30,11 +31,21 @@ import {
   atomicWriteFile,
   atomicWriteFileSync,
 } from './atomic-file.js'
+import { withFileLock } from './file-lock.js'
 
 export type { SkillSummary }
 
-/** Hard upper bound (256 KiB) for reading a single skill file, matching `MAX_NODE_SKILL_FILE_BYTES`. */
+/** Hard upper bound (256 KiB) for reading or writing a single skill file, matching `MAX_NODE_SKILL_FILE_BYTES`. */
 export const MAX_SKILL_FILE_BYTES = 256 * 1024
+
+/** Hard upper bound for reference files accepted in a single custom skill save request. */
+export const MAX_CUSTOM_SKILL_REFERENCES = 100
+
+/** Input payload for creating or updating a user-authored custom skill bundle in `<dataDir>/skills/<id>/`. */
+export interface CustomSkillSaveInput {
+  skillMd: string
+  references?: Readonly<Record<string, string>>
+}
 
 // Re-export the shared skill contract so the kernel services entry keeps exposing it
 // (existing in-repo consumers import from '../services/index.js').
@@ -159,14 +170,18 @@ export class SkillService {
   /** External sources scanned and loaded read-only by SkillService and load_skill (ordered after dataDir). */
   private readonly externalRoots: readonly string[]
 
+  /** Optional runtime writability guard (injected by KernelRuntime assembly to block writes during shutdown). */
+  private readonly assertWritable?: () => void
+
   /** Stat-validated summary cache keyed by realpathed skill directory. */
   private readonly summaryCache = new Map<string, CachedSkillSummary>()
 
   /** External roots are omitted by default: this service deterministically scans the given directories,
    * and production kernel assembly injects machine-level shared roots via defaultExternalSkillRoots() (tests stay isolated). */
-  constructor(dataDir: string, options?: { externalRoots?: readonly string[] }) {
+  constructor(dataDir: string, options?: { externalRoots?: readonly string[]; assertWritable?: () => void }) {
     this.dataDir = dataDir
     this.externalRoots = options?.externalRoots ?? []
+    this.assertWritable = options?.assertWritable
   }
 
   /** All skill summaries (merged from dataDir root + external shared roots, injected into load_skill catalog).
@@ -404,6 +419,259 @@ export class SkillService {
   }
 
   /**
+   * Create or update a user-authored custom skill bundle in `<dataDir>/skills/<id>/`:
+   * - Validates `skillId`, `SKILL.md` frontmatter (forbidding `managedByPlugin` spoofing),
+   *   all relative reference paths, and per-file byte limits up front before touching disk;
+   * - Rejects overwriting any managed skill (both in-memory active `managedSkillIds` and
+   *   disabled plugins' on-disk `managedByPlugin` directories) with `403 managed_skill_readonly`;
+   * - Enforces lstat/realpath symlink escape protection on every directory and target file;
+   * - Writes `SKILL.md` and declared reference files atomically under a per-skill lock;
+   *   when `references` is omitted, existing reference files are preserved; when provided
+   *   (including `{}`), undeclared non-`SKILL.md` files in the bundle are pruned cleanly.
+   */
+  async saveCustomSkill(skillId: string, input: CustomSkillSaveInput): Promise<SkillSummary> {
+    this.assertWritable?.()
+    assertValidSkillIdOrThrow(skillId)
+    if (!isJsonObject(input)) {
+      throw new HelmxError('validation_error', 'skill save input must be a plain object', 400)
+    }
+    const { skillMd, references } = input
+    if (typeof skillMd !== 'string' || skillMd.trim() === '') {
+      throw new HelmxError('validation_error', 'skillMd must be a non-empty string', 400)
+    }
+    const skillMdBytes = Buffer.byteLength(skillMd, 'utf8')
+    if (skillMdBytes > MAX_SKILL_FILE_BYTES) {
+      throw new HelmxError(
+        'skill_file_too_large',
+        `SKILL.md for '${skillId}' is ${skillMdBytes} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`,
+        413,
+        { skillId, path: 'SKILL.md', size: skillMdBytes, maxBytes: MAX_SKILL_FILE_BYTES },
+      )
+    }
+    let parsedFrontmatter: ReturnType<typeof parseSkillFrontmatter>
+    try {
+      parsedFrontmatter = parseSkillFrontmatter(skillMd)
+    } catch (err) {
+      throw new HelmxError(
+        'validation_error',
+        `invalid SKILL.md frontmatter: ${err instanceof Error ? err.message : String(err)}`,
+        400,
+        { skillId },
+      )
+    }
+    if (parsedFrontmatter.managedByPlugin !== undefined) {
+      throw new HelmxError(
+        'managed_skill_readonly',
+        `custom skill '${skillId}' cannot declare 'managedByPlugin' in SKILL.md frontmatter`,
+        403,
+        { skillId, managedByPlugin: parsedFrontmatter.managedByPlugin },
+      )
+    }
+
+    let validatedRefs: Array<{ rel: string; content: string }> | undefined
+    if (references !== undefined) {
+      if (!isJsonObject(references)) {
+        throw new HelmxError('validation_error', 'references must be a plain object mapping relative paths to strings', 400)
+      }
+      const entries = Object.entries(references)
+      if (entries.length > MAX_CUSTOM_SKILL_REFERENCES) {
+        throw new HelmxError(
+          'validation_error',
+          `references may contain at most ${MAX_CUSTOM_SKILL_REFERENCES} files (got ${entries.length})`,
+          400,
+          { skillId, count: entries.length, maxCount: MAX_CUSTOM_SKILL_REFERENCES },
+        )
+      }
+      validatedRefs = []
+      const seenPaths = new Set<string>()
+      for (const [rawRel, content] of entries) {
+        if (typeof content !== 'string') {
+          throw new HelmxError(
+            'validation_error',
+            `reference '${rawRel}' content must be a string`,
+            400,
+            { skillId, path: rawRel },
+          )
+        }
+        const rel = assertValidCustomSkillReferencePath(skillId, rawRel)
+        if (seenPaths.has(rel)) {
+          throw new HelmxError('validation_error', `duplicate reference path '${rel}'`, 400, { skillId, path: rel })
+        }
+        seenPaths.add(rel)
+        const refBytes = Buffer.byteLength(content, 'utf8')
+        if (refBytes > MAX_SKILL_FILE_BYTES) {
+          throw new HelmxError(
+            'skill_file_too_large',
+            `skill reference '${skillId}/${rel}' is ${refBytes} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`,
+            413,
+            { skillId, path: rel, size: refBytes, maxBytes: MAX_SKILL_FILE_BYTES },
+          )
+        }
+        validatedRefs.push({ rel, content })
+      }
+      const sortedPaths = [...seenPaths].sort()
+      for (let idx = 1; idx < sortedPaths.length; idx += 1) {
+        const prev = sortedPaths[idx - 1]!
+        const curr = sortedPaths[idx]!
+        if (curr.startsWith(`${prev}/`)) {
+          throw new HelmxError(
+            'validation_error',
+            `conflicting reference paths '${prev}' and '${curr}' (file path cannot also be a parent directory)`,
+            400,
+            { skillId, path: curr, conflict: prev },
+          )
+        }
+      }
+    }
+
+    this.assertSkillMutable(skillId)
+    const rootReal = this.ensureSkillsRootReal()
+    const dir = join(rootReal, skillId)
+
+    return withFileLock(dir, async () => {
+      // Re-check inside per-skill lock to close concurrent bootstrap/rename races.
+      this.assertSkillMutable(skillId)
+
+      assertRealDirsAsHelmxError(rootReal, dir, skillId)
+      if (validatedRefs !== undefined) {
+        for (const { rel } of validatedRefs) {
+          assertRealDirsAsHelmxError(rootReal, dirname(join(dir, rel)), skillId)
+        }
+      }
+
+      // Check existing targets before mutating anything on disk (no partial writes on symlink/dir conflict).
+      assertTargetWritableRegularFileOrMissing(join(dir, 'SKILL.md'), skillId, 'SKILL.md')
+      if (validatedRefs !== undefined) {
+        for (const { rel } of validatedRefs) {
+          assertTargetWritableRegularFileOrMissing(join(dir, rel), skillId, rel)
+        }
+      }
+
+      mkdirSync(dir, { recursive: true })
+      if (validatedRefs !== undefined) {
+        for (const { rel } of validatedRefs) {
+          mkdirSync(dirname(join(dir, rel)), { recursive: true })
+        }
+      }
+
+      await atomicWriteFile(join(dir, 'SKILL.md'), skillMd)
+      if (validatedRefs !== undefined) {
+        for (const { rel, content } of validatedRefs) {
+          await atomicWriteFile(join(dir, rel), content)
+        }
+        pruneUndeclaredCustomSkillFiles(dir, new Set(validatedRefs.map((entry) => entry.rel)))
+      }
+
+      this.summaryCache.delete(dir)
+      const summary = this.summarizeInRoot(rootReal, skillId)
+      if (summary === undefined) {
+        throw new HelmxError(
+          'skill_save_failed',
+          `failed to read saved custom skill '${skillId}' after write`,
+          500,
+          { skillId },
+        )
+      }
+      return summary
+    })
+  }
+
+  /**
+   * Delete a user-authored custom skill directory from `<dataDir>/skills/<id>`:
+   * - Strictly rejects managed skills (both in-memory active and on-disk `managedByPlugin`) with `403 managed_skill_readonly`;
+   * - Refuses symlinked or escaping directories (`403 skill_path_escape`);
+   * - Never touches read-only external roots (`~/.agents/skills`) or remote node workspace skills:
+   *   if the skill exists only in an external root, throws `403 external_skill_readonly`;
+   *   if missing everywhere in Hub roots, throws `404 not_found`.
+   */
+  async deleteCustomSkill(skillId: string): Promise<void> {
+    this.assertWritable?.()
+    assertValidSkillIdOrThrow(skillId)
+    this.assertSkillMutable(skillId)
+
+    const skillsRoot = join(this.dataDir, 'skills')
+    let rootReal: string | undefined
+    try {
+      rootReal = realpathSync(skillsRoot)
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ENOENT') throw err
+    }
+
+    if (rootReal === undefined) {
+      if (this.existsInExternalRoots(skillId)) {
+        throw new HelmxError(
+          'external_skill_readonly',
+          `skill '${skillId}' exists only in a read-only external shared skill root (~/.agents/skills) and cannot be deleted via Helmx`,
+          403,
+          { skillId, source: 'agents' },
+        )
+      }
+      throw new HelmxError(
+        'not_found',
+        `custom skill not found in Hub data directory: ${skillId}`,
+        404,
+        { skillId },
+      )
+    }
+
+    const dir = join(rootReal, skillId)
+    await withFileLock(dir, async () => {
+      this.assertSkillMutable(skillId)
+      let st: Stats | undefined
+      try {
+        st = lstatSync(dir)
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'ENOENT') throw err
+      }
+      if (st !== undefined) {
+        if (st.isSymbolicLink()) {
+          throw new HelmxError(
+            'skill_path_escape',
+            `skill directory '${skillId}' is a symlink and cannot be deleted via Helmx`,
+            403,
+            { skillId },
+          )
+        }
+        if (!st.isDirectory()) {
+          throw new HelmxError(
+            'validation_error',
+            `skill target '${skillId}' is not a directory`,
+            400,
+            { skillId },
+          )
+        }
+        const dirReal = realpathSync(dir)
+        if (!isWithin(dirReal, rootReal)) {
+          throw new HelmxError(
+            'skill_path_escape',
+            `skill directory '${skillId}' escapes skills root`,
+            403,
+            { skillId },
+          )
+        }
+        rmSync(dir, { recursive: true, force: true })
+        this.summaryCache.delete(dir)
+        return
+      }
+
+      if (this.existsInExternalRoots(skillId)) {
+        throw new HelmxError(
+          'external_skill_readonly',
+          `skill '${skillId}' exists only in a read-only external shared skill root (~/.agents/skills) and cannot be deleted via Helmx`,
+          403,
+          { skillId, source: 'agents' },
+        )
+      }
+      throw new HelmxError(
+        'not_found',
+        `custom skill not found in Hub data directory: ${skillId}`,
+        404,
+        { skillId },
+      )
+    })
+  }
+
+  /**
    * Managed skill bootstrapper (used by kernel `core:*` skills and plugins): `skills/<id>/SKILL.md` and
    * `references/*` are managed system assets; on every startup they are overwritten file-by-file from the source
    * declarations (reverting stale files and manual disk edits back to source) and missing files are added. Files
@@ -504,8 +772,8 @@ export class SkillService {
   }
 
   /** Read-only guard for managed skills (403 managed_skill_readonly): source version at startup is the sole
-   * authority. Tracked in memory—rebuilt by ensureSkill on each startup without DB persistence
-   * (user-created skills do not go through ensureSkill and are unaffected). */
+   * authority. Checks both the in-memory `managedSkillIds` set (active bootstrapped skills) and the on-disk
+   * `<dataDir>/skills/<id>/SKILL.md` frontmatter (protecting disabled plugins' managed skills across restarts). */
   private assertSkillMutable(skillId: string): void {
     if (this.managedSkillIds.has(skillId)) {
       throw new HelmxError(
@@ -514,6 +782,81 @@ export class SkillService {
         403,
         { skillId },
       )
+    }
+    const onDiskOwner = this.readDataDirManagedOwner(skillId)
+    if (onDiskOwner !== undefined) {
+      throw new HelmxError(
+        'managed_skill_readonly',
+        `skill '${skillId}' is managed by '${onDiskOwner}' and cannot be written or deleted via normal APIs`,
+        403,
+        { skillId, managedByPlugin: onDiskOwner },
+      )
+    }
+  }
+
+  /** Inspect `<dataDir>/skills/<id>/SKILL.md` with lstat-only safety to detect persisted `managedByPlugin` ownership. */
+  private readDataDirManagedOwner(skillId: string): string | undefined {
+    const skillsRoot = join(this.dataDir, 'skills')
+    let rootReal: string
+    try {
+      rootReal = realpathSync(skillsRoot)
+    } catch {
+      return undefined
+    }
+    const dir = join(rootReal, skillId)
+    let dirStat: Stats
+    try {
+      dirStat = lstatSync(dir)
+    } catch {
+      return undefined
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined
+    const skillMdPath = join(dir, 'SKILL.md')
+    let mdStat: Stats
+    try {
+      mdStat = lstatSync(skillMdPath)
+    } catch {
+      return undefined
+    }
+    if (mdStat.isSymbolicLink() || !mdStat.isFile()) return undefined
+    try {
+      const text = readFileSync(skillMdPath, 'utf8')
+      return parseSkillFrontmatter(text).managedByPlugin
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Check whether `skillId` exists in any read-only external shared skill root (`~/.agents/skills`). */
+  private existsInExternalRoots(skillId: string): boolean {
+    for (const extRoot of this.externalRoots) {
+      let extRootReal: string
+      try {
+        extRootReal = realpathSync(extRoot)
+      } catch (err) {
+        if ((err as { code?: string }).code === 'ENOENT') continue
+        throw err
+      }
+      try {
+        const summary = this.summarizeInRoot(extRootReal, skillId, 'agents')
+        if (summary !== undefined) return true
+      } catch (err) {
+        if (isSkippableExternalEntryError(err)) continue
+        throw err
+      }
+    }
+    return false
+  }
+
+  /** Ensure `<dataDir>/skills` exists and return its realpath. */
+  private ensureSkillsRootReal(): string {
+    const skillsRoot = join(this.dataDir, 'skills')
+    try {
+      return realpathSync(skillsRoot)
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ENOENT') throw err
+      mkdirSync(skillsRoot, { recursive: true })
+      return realpathSync(skillsRoot)
     }
   }
 
@@ -633,6 +976,139 @@ export class SkillService {
     this.recordSummaryCache(dir, source, subDirs, summary)
     return { ...summary, references: [...references] }
   }
+}
+
+/** Validate a skill ID at the custom-skill API boundary, surfacing `400 validation_error`. */
+function assertValidSkillIdOrThrow(skillId: string): void {
+  try {
+    assertSkillId(skillId)
+  } catch (err) {
+    throw new HelmxError(
+      'validation_error',
+      err instanceof Error ? err.message : `illegal skill id: ${String(skillId)}`,
+      400,
+      { skillId },
+    )
+  }
+}
+
+/** Validate a custom-skill relative reference path (rejects traversal, SKILL.md, hidden segments, and build dirs). */
+function assertValidCustomSkillReferencePath(skillId: string, rawRel: string): string {
+  let rel: string
+  try {
+    rel = assertSafeSkillRelativePath(rawRel)
+  } catch (err) {
+    throw new HelmxError(
+      'validation_error',
+      err instanceof Error ? err.message : `illegal reference path: ${String(rawRel)}`,
+      400,
+      { skillId, path: rawRel },
+    )
+  }
+  if (rel === 'SKILL.md') {
+    throw new HelmxError(
+      'validation_error',
+      'references cannot target SKILL.md; pass skillMd instead',
+      400,
+      { skillId, path: rel },
+    )
+  }
+  for (const seg of rel.split('/')) {
+    if (seg.startsWith('.')) {
+      throw new HelmxError(
+        'validation_error',
+        `hidden path segment '${seg}' is not allowed in skill references: ${rel}`,
+        400,
+        { skillId, path: rel },
+      )
+    }
+    if (seg === 'node_modules' || seg === '__pycache__' || seg === 'dist') {
+      throw new HelmxError(
+        'validation_error',
+        `reserved directory '${seg}' is not allowed in skill references: ${rel}`,
+        400,
+        { skillId, path: rel },
+      )
+    }
+  }
+  return rel
+}
+
+/** Map `assertRealDirs` symlink/non-directory failures to structured HelmxError status codes (403/400). */
+function assertRealDirsAsHelmxError(ancestor: string, dir: string, skillId: string): void {
+  try {
+    assertRealDirs(ancestor, dir)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (message.includes('symlink')) {
+      throw new HelmxError('skill_path_escape', message, 403, { skillId })
+    }
+    throw new HelmxError('validation_error', message, 400, { skillId })
+  }
+}
+
+/** Verify an existing target path is a regular non-symlink file (or absent) before atomic write. */
+function assertTargetWritableRegularFileOrMissing(targetPath: string, skillId: string, rel: string): void {
+  let existing: Stats | undefined
+  try {
+    existing = lstatSync(targetPath)
+  } catch (err) {
+    if ((err as { code?: string }).code !== 'ENOENT') throw err
+  }
+  if (existing === undefined) return
+  if (existing.isSymbolicLink()) {
+    throw new HelmxError(
+      'skill_path_escape',
+      `refusing to overwrite symlink in skill '${skillId}': ${rel}`,
+      403,
+      { skillId, path: rel },
+    )
+  }
+  if (!existing.isFile()) {
+    throw new HelmxError(
+      'validation_error',
+      `target '${rel}' in skill '${skillId}' already exists and is not a regular file`,
+      400,
+      { skillId, path: rel },
+    )
+  }
+}
+
+/**
+ * Prune non-`SKILL.md` files under a custom skill's verified directory that are absent from `declared`.
+ * Dirents carry lstat semantics (symlinks are unlinked without following); empty subdirectories are removed bottom-up.
+ */
+function pruneUndeclaredCustomSkillFiles(skillDir: string, declared: ReadonlySet<string>): void {
+  const walk = (current: string, prefix: string): void => {
+    let entries
+    try {
+      entries = readdirSync(current, { withFileTypes: true })
+    } catch (err) {
+      if ((err as { code?: string }).code === 'ENOENT') return
+      throw err
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue
+      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (rel === 'SKILL.md') continue
+      const target = join(current, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name === '__pycache__' || entry.name === 'dist') continue
+        walk(target, rel)
+        try {
+          rmdirSync(target)
+        } catch (err) {
+          const code = (err as { code?: string }).code
+          if (code !== 'ENOTEMPTY' && code !== 'ENOENT') throw err
+        }
+        continue
+      }
+      if (!declared.has(rel)) {
+        rmSync(target, { force: true })
+      }
+    }
+  }
+  walk(skillDir, '')
 }
 
 /**

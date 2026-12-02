@@ -1,5 +1,6 @@
-/** `core:skills`: human HTTP/CLI skill listing, scoped catalog discovery, and bounded reference-file reading. */
+/** `core:skills`: skill listing/catalog/read (HTTP/CLI only) and host-governance custom skill save/delete. */
 import { SKILL_CORE_OPERATIONS } from '@helmx/protocol'
+import { parseSkillSaveBody } from '../../http/validate.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { readSkillForOperation } from '../scoped-skills.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'
@@ -22,5 +23,16 @@ export function registerSkillCoreActions(runtime: CoreActionsRuntimeHost, plugin
         ...(input.nodeId !== undefined ? { nodeId: input.nodeId as string } : {}),
         ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
       }),
+
+    'skills.save': (input) => {
+      const { id, ...body } = input as { id: string } & Record<string, unknown>
+      const parsed = parseSkillSaveBody(body)
+      return runtime.skills.saveCustomSkill(id, parsed)
+    },
+
+    'skills.delete': async (input) => {
+      await runtime.skills.deleteCustomSkill(input.id as string)
+      return { ok: true }
+    },
   })
 }

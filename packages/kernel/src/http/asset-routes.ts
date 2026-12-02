@@ -13,12 +13,13 @@ import { readSkillForOperation, type ScopedSkillService } from '../runtime/scope
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { buildContentDisposition, errorResponse, jsonOk, readBinaryBodyWithLimit, readJsonBody, type JsonRedactor } from './http-utils.js'
 import { decodeSegment } from './route-match.js'
-import { requireIdParam, ValidationError } from './validate.js'
+import { parseSkillSaveBody, requireIdParam, ValidationError } from './validate.js'
 import type { RouteContext } from './route-context.js'
 
 export interface AssetRoutesTarget {
   readonly artifacts: Pick<ArtifactService, 'get' | 'readBufferForMetadata' | 'writeUploaded'>
-  readonly skills: Pick<SkillService, 'list' | 'readFile'>
+  readonly skills: Pick<SkillService, 'list' | 'readFile'> &
+    Partial<Pick<SkillService, 'saveCustomSkill' | 'deleteCustomSkill'>>
   readonly scopedSkills?: Pick<ScopedSkillService, 'listCatalog' | 'readScoped'>
   readonly conversations: Pick<ConversationService, 'getConversationDetail'>
 }
@@ -209,6 +210,22 @@ function dispatchSkillJsonRoutes(
         ...(input.nodeId !== undefined ? { nodeId: input.nodeId as string } : {}),
         ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
       }),
+
+    'skills.save': (input, ctx) => {
+      if (kernel.skills.saveCustomSkill === undefined) {
+        throw new HelmxError('not_implemented', 'current runtime does not support saving custom skills', 501)
+      }
+      const parsed = parseSkillSaveBody(ctx.body)
+      return kernel.skills.saveCustomSkill(input.id as string, parsed)
+    },
+
+    'skills.delete': async (input) => {
+      if (kernel.skills.deleteCustomSkill === undefined) {
+        throw new HelmxError('not_implemented', 'current runtime does not support deleting custom skills', 501)
+      }
+      await kernel.skills.deleteCustomSkill(input.id as string)
+      return { ok: true }
+    },
   })
 }
 

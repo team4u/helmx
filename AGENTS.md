@@ -39,6 +39,7 @@ pnpm verify                    # 一键全量验收（build + typecheck:only + l
 - **跨包类型/导出**：先改所属包（通用 `@helmx/protocol`，插件业务 `@helmx/plugins`），`rg` 同步全仓；生产源码禁相对路径跨包或导他包 `src`；新增依赖须声明且无环。
 - **HTTP 接口**：同步 `helmx` CLI（`packages/cli/src/commands/`，含 `--json`/`--current`）、`@helmx/protocol` `CORE_CLI_COMMAND_PATHS` 与 `packages/kernel/src/runtime/core-skills/helmx-cli.ts`（`services.test.ts` 双向锁定）。
 - **插件业务能力**：用 `ctx.action({ id, inputSchema, outputSchema })` 单点声明获 HTTP / CLI / Tool / Workflow / Web 五端映射。
+- **能力平权与单真源**：服务端 Action `inputSchema`（含 `CORE_OPERATIONS`）为唯一能力真源，严禁在 CLI 或 Web 独占后端不具备的核心入参语义；新增业务动作默认 `visibility: 'public'`，滥用 `visibility: 'ui'` / `action: false` 由契约测试白名单硬拦截。
 - **门面与索引**：新增面向用户的头条能力（新插件、全局入口、编排形态等）须同步中英文 `README.md`（按任务写、短）与 `docs/README.md` 索引；新增内置插件补 `docs/plugins/<name>.md`、`plugins/overview.md` 表格与 CLI 参考的动态命令表。
 - **Web 与插件 `client.tsx`**（先读 [`.helmx/skills/helmx-ui/SKILL.md`](.helmx/skills/helmx-ui/SKILL.md)，工程约束见 `docs/conventions/web-frontend.md`、`web-navigation.md`）：① **零 Emoji**（统一 `lucide-react` `HelmxIcon` 或纯文本）；② **唯一 `<Screen toolbar>` + 右侧 `520~560px` `DetailDrawer`**，按业务选形态，禁把管理目录塞居中弹窗；③ **32/28/22px 三档高度**、5 变体 `Button`（默认 `secondary`），共享原语用 `@helmx/ui` Radix / `@helmx/plugin-client`（**全仓禁原生 `<select>`、禁 `<input type="search">` 与手写浮层**）；④ **唯一 Hash 导航**（`url-hash-model.ts` + `HelmxStoreProvider`，新建对话进待命页首发落库，禁平行路由或直调 `history.*`）；⑤ **Fast Refresh**（`.tsx` 只导组件与 TS 类型）。
 

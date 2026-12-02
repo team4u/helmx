@@ -10,7 +10,11 @@ import { NODE_ID_PATTERN, NODE_ID_REGEX } from './agent-exec.js'
 import type { ProfileStarterPrompt, ProviderConfig } from './assets.js'
 import { CONVERSATION_STATUSES, MODEL_THINKING_LEVELS, type ConversationListFilter } from './conversation.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
-import type { ConversationSearchOptions } from './http.js'
+import type {
+  ConversationRuntimeModelRequest,
+  ConversationSearchOptions,
+  SkillSaveRequest,
+} from './http.js'
 import { HELMX_LOCALES } from './locale.js'
 import type { PluginConfigFieldValue } from './plugin-dto.js'
 import type { OmniboxSearchQuery } from './search.js'
@@ -68,6 +72,51 @@ const ConversationPatchSchema = Type.Object(
     thinkingLevel: Type.Optional(ThinkingLevelSchema),
     unread: Type.Optional(Type.Boolean()),
     pinned: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+)
+
+const ConversationRuntimeModelSchema = Type.Object(
+  {
+    model: Type.Optional(Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.modelRef.source })),
+    thinkingLevel: Type.Optional(ThinkingLevelSchema),
+    resetOnRunEnd: Type.Optional(Type.Boolean()),
+    clear: Type.Optional(Type.Boolean()),
+  },
+  {
+    additionalProperties: false,
+    oneOf: [
+      {
+        required: ['model'],
+        not: { required: ['clear'] },
+      },
+      {
+        required: ['clear'],
+        properties: { clear: { const: true } },
+        not: {
+          anyOf: [
+            { required: ['model'] },
+            { required: ['thinkingLevel'] },
+            { required: ['resetOnRunEnd'] },
+          ],
+        },
+      },
+    ],
+  },
+)
+
+const SkillSaveSchema = Type.Object(
+  {
+    skillMd: NonWhitespaceString,
+    references: Type.Optional(
+      Type.Object(
+        {},
+        {
+          additionalProperties: Type.String(),
+          maxProperties: 100,
+        },
+      ),
+    ),
   },
   { additionalProperties: false },
 )
@@ -403,6 +452,7 @@ const EnvExecSchema = Type.Object(
 export const REQUEST_SCHEMAS = Object.freeze({
   conversationInit: ConversationInitSchema,
   conversationPatch: ConversationPatchSchema,
+  conversationRuntimeModel: ConversationRuntimeModelSchema,
   conversationInput: ConversationInputSchema,
   askAnswer: AskAnswerSchema,
   conversationReset: ConversationResetSchema,
@@ -417,6 +467,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   profileStarter: ProfileStarterSchema,
   profileCreate: ProfileCreateSchema,
   profileUpdate: ProfileUpdateSchema,
+  skillSave: SkillSaveSchema,
   providersPut: ProvidersPutSchema,
   credentialPut: CredentialPutSchema,
   actionInvoke: ActionInvokeSchema,
@@ -461,7 +512,11 @@ const _requestSchemaParityLocks: [
   AssertExact<Static<typeof EnvExecSchema>['timeoutMs'], EnvExecRequest['timeoutMs']>,
   AssertExact<Static<typeof EnvExecSchema>['stream'], EnvExecRequest['stream']>,
   AssertExact<Static<typeof PluginConfigValueSchema>, PluginConfigFieldValue | null>,
+  AssertExact<Static<typeof ConversationRuntimeModelSchema>, ConversationRuntimeModelRequest>,
+  AssertExact<Static<typeof SkillSaveSchema>['skillMd'], SkillSaveRequest['skillMd']>,
+  AssertExact<keyof Static<typeof SkillSaveSchema>, keyof SkillSaveRequest>,
 ] = [
   true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+  true, true, true,
 ]
 void _requestSchemaParityLocks

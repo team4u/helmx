@@ -9,7 +9,8 @@
  *   (label <= 24 code points), `SYSTEM.md` summary <= 100 code points, managed skill
  *   `notes` lifecycle, restart preservation of user edits, and anti-preemption guard
  *   for user-created `notes` profiles;
- * - UI-only visibility (`visibility: 'ui'`), atomic CAS `save` (`409 conflict`) +
+ * - Public visibility (`visibility: 'public'`, `exposeToPrompt: false`, `cli.command` mapping)
+ *   for HTTP / CLI / `run_action` / Web parity, atomic CAS `save` (`409 conflict`) +
  *   `SecretStash` redaction, honest remote-node rejection (`501 notes_remote_node_unsupported`);
  * - `onTurnSettled` live `meta.rev` bump strictly for `notes` profile turns;
  * - Two-phase disable guard (`liveTasks` working/blocked hard block `409 plugin_has_live_tasks`,
@@ -216,6 +217,9 @@ test('bootstrap & lifecycle: isolates default Vault in dataDir, registers manage
       assert.equal(parseSkillFrontmatter(skillMd).managedByPlugin, NOTES_PLUGIN_ID)
       assert.ok(skillMd.includes('### 原始记录'))
       assert.ok(skillMd.includes('register_artifact'))
+      for (const actionId of ['index', 'read', 'save', 'delete']) {
+        assert.ok(skillMd.includes(`builtin:notes.${actionId}`), `notes SKILL.md must document builtin:notes.${actionId}`)
+      }
 
       // User customizes managed notes profile (model, cwd, starters, SYSTEM.md)
       const customVaultDir = path.join(dataDir, 'my-custom-vault')
@@ -335,11 +339,35 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       'utf-8',
     )
 
-    // All 4 actions are visibility='ui' (zero model tools exposed)
+    // All 4 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
     const manifests = rt.kernel.plugins.listActions().filter((a) => a.pluginId === NOTES_PLUGIN_ID)
     assert.deepEqual(manifests.map((m) => m.id).sort(), ['delete', 'index', 'read', 'save'])
-    assert.ok(manifests.every((m) => m.visibility === 'ui'))
     assert.equal(rt.kernel.plugins.getManifest(NOTES_PLUGIN_ID).tools.length, 0)
+    const byId = new Map(manifests.map((m) => [m.id, m] as const))
+    for (const [id, expected] of [
+      ['index', { idempotent: true, command: ['notes', 'index'], positional: undefined }],
+      ['read', { idempotent: true, command: ['notes', 'read'], positional: [{ field: 'path', required: true }] }],
+      ['save', { idempotent: false, command: ['notes', 'save'], positional: [{ field: 'path', required: true }] }],
+      ['delete', { idempotent: false, command: ['notes', 'delete'], positional: [{ field: 'path', required: true }] }],
+    ] as const) {
+      const m = byId.get(id)!
+      assert.equal(m.visibility, 'public', `builtin:notes.${id} must be public`)
+      assert.equal(m.exposeToPrompt, false, `builtin:notes.${id} must stay exposeToPrompt: false`)
+      assert.equal(m.idempotent, expected.idempotent, `builtin:notes.${id} idempotent flag`)
+      assert.deepEqual(m.cli?.command, expected.command, `builtin:notes.${id} CLI command`)
+      assert.deepEqual(m.cli?.positional, expected.positional, `builtin:notes.${id} CLI positional`)
+    }
+
+    // Reachable on run_action surface (not blocked as UI-only)
+    const viaRunAction = (await rt.kernel.plugins.invokeAction(
+      NOTES_PLUGIN_ID,
+      'index',
+      {},
+      { conversationId: 1 },
+      { surface: 'run_action' },
+    )) as NotesIndexResult
+    assert.ok(sameRealPath(viaRunAction.vaultDir, vaultDir))
+    assert.equal(viaRunAction.captures.length, 2)
 
     // 1) index: newest capture first, hidden & escaping symlinks excluded, tree excludes inbox/
     const idx = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})) as NotesIndexResult

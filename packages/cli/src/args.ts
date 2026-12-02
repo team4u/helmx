@@ -24,6 +24,12 @@ export interface ParsedArgs {
 }
 
 const STRICT_DECIMAL_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/
+const LONG_FLAG_TOKEN_RE = /^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/
+
+/** True when a token is the `--` option terminator or a single-line `--flag[=val]` token (not Markdown `---` frontmatter). */
+function isFlagLikeToken(token: string): boolean {
+  return token === '--' || LONG_FLAG_TOKEN_RE.test(token)
+}
 
 function coerce(spec: FlagSpec, raw: string): unknown {
   switch (spec.type) {
@@ -67,7 +73,7 @@ export function parseFlags(specs: readonly FlagSpec[], argv: readonly string[]):
     let raw = inline
     if (raw === undefined) {
       const next = argv[i + 1]
-      if (next === undefined || next.startsWith('--')) {
+      if (next === undefined || isFlagLikeToken(next)) {
         throw new CliError(`${label} is missing a value`, 'missing_value')
       }
       raw = next

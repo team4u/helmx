@@ -1,7 +1,7 @@
 /**
  * `builtin:notes`: personal Notes & Quick Captures assistant, managed `notes`
- * profile and skill bootstrap, UI-only Vault browser/editor actions, live
- * `onTurnSettled` refresh signal, and `Mod+K` Omnibox note search.
+ * profile and skill bootstrap, public Vault browser/editor actions (HTTP / CLI / Action / Web),
+ * live `onTurnSettled` refresh signal, and `Mod+K` Omnibox note search.
  */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -325,10 +325,15 @@ export function createNotesPlugin(): PluginDefinition {
       ctx.action<Record<string, never>, NotesIndexResult>({
         id: 'index',
         description: 'Scan the local Notes Vault and return captures, document tree, recent notes, and tag counts',
-        visibility: 'ui',
+        visibility: 'public',
+        exposeToPrompt: false,
         idempotent: true,
         inputSchema: INDEX_INPUT_SCHEMA,
         outputSchema: INDEX_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'index'],
+          description: 'Scan the local Notes Vault (captures, document tree, recent notes, and tag counts)',
+        },
         async handler(_input, context) {
           const vaultDir = await resolveEffectiveVaultDir()
           const scanned = await scanVaultNotes(vaultDir, { signal: context.signal })
@@ -345,10 +350,16 @@ export function createNotesPlugin(): PluginDefinition {
       ctx.action<{ path: string }, NoteReadResult>({
         id: 'read',
         description: 'Read and parse a single Markdown note from the local Notes Vault',
-        visibility: 'ui',
+        visibility: 'public',
+        exposeToPrompt: false,
         idempotent: true,
         inputSchema: READ_INPUT_SCHEMA,
         outputSchema: READ_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'read'],
+          description: 'Read and parse a single Markdown note from the local Notes Vault',
+          positional: [{ field: 'path', required: true }],
+        },
         async handler(input) {
           const vaultDir = await resolveEffectiveVaultDir()
           return readVaultNote(vaultDir, input.path)
@@ -358,10 +369,16 @@ export function createNotesPlugin(): PluginDefinition {
       ctx.action<{ path: string; content: string; expectedSha256?: string }, NoteSaveResult>({
         id: 'save',
         description: 'Atomically save a Markdown note inside the local Notes Vault with optional CAS digest check',
-        visibility: 'ui',
+        visibility: 'public',
+        exposeToPrompt: false,
         idempotent: false,
         inputSchema: SAVE_INPUT_SCHEMA,
         outputSchema: SAVE_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'save'],
+          description: 'Atomically save a Markdown note inside the local Notes Vault with optional CAS digest check',
+          positional: [{ field: 'path', required: true }],
+        },
         async handler(input) {
           const vaultDir = await resolveEffectiveVaultDir()
           const result = await saveVaultNote(vaultDir, input, {
@@ -377,10 +394,16 @@ export function createNotesPlugin(): PluginDefinition {
       ctx.action<{ path: string }, NoteDeleteResult>({
         id: 'delete',
         description: 'Delete a single Markdown note from the local Notes Vault',
-        visibility: 'ui',
+        visibility: 'public',
+        exposeToPrompt: false,
         idempotent: false,
         inputSchema: DELETE_INPUT_SCHEMA,
         outputSchema: DELETE_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'delete'],
+          description: 'Delete a single Markdown note from the local Notes Vault',
+          positional: [{ field: 'path', required: true }],
+        },
         async handler(input) {
           const vaultDir = await resolveEffectiveVaultDir()
           const result = await deleteVaultNote(vaultDir, input.path, {

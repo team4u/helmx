@@ -5,6 +5,7 @@
  */
 import {
   CONVERSATION_CORE_OPERATIONS,
+  HelmxError,
   type ConversationOwnership,
   type MaybePromise,
   type PluginActionContext,
@@ -15,6 +16,7 @@ import {
   parseConversationInit,
   parseConversationPatch,
   parseConversationResetBody,
+  parseConversationRuntimeModelBody,
   parseInputBody,
 } from '../../http/validate.js'
 import {
@@ -116,6 +118,25 @@ export function registerConversationCoreActions(
           return access.guarded
             ? runtime.conversations.updateConversationGuarded(conversationId, patch, access.guard)
             : runtime.conversations.updateConversation(conversationId, patch)
+        },
+      ),
+
+    'conversations.runtime_model': (input, context) =>
+      runConversationMutation(
+        runtime,
+        context,
+        input as { conversationId: number; expectedStateSeq?: number } & Record<string, unknown>,
+        'runtime_model',
+        {},
+        ({ conversationId, rest }, access) => {
+          const target = parseConversationRuntimeModelBody(rest)
+          return access.guarded
+            ? runtime.conversations.setConversationRuntimeModelGuarded(
+                conversationId,
+                target,
+                access.guard,
+              )
+            : runtime.conversations.setConversationRuntimeModel(conversationId, target)
         },
       ),
 
@@ -290,6 +311,37 @@ export function registerConversationCoreActions(
           return { ok: true }
         },
       ),
+
+    'conversations.bulk_delete': (input, context) => {
+      const ids = [...new Set(input.ids as number[])]
+      let guarded = false
+      for (const conversationId of ids) {
+        assertNotSelfConversationMutation(context, conversationId, 'bulk_delete')
+        let access: ConversationMutationAccess
+        try {
+          access = resolveConversationMutationAccess(runtime, context, conversationId, {
+            checkSubtree: true,
+          })
+        } catch (err) {
+          // A missing target ID in a batch should be reported per-item in `failures` by
+          // `deleteConversationsGuarded` rather than failing the whole batch, unless it is the caller itself.
+          if (
+            err instanceof HelmxError &&
+            err.code === 'not_found' &&
+            (err.details as { conversationId?: unknown } | undefined)?.conversationId === conversationId &&
+            conversationId !== context.conversationId
+          ) {
+            guarded = true
+            continue
+          }
+          throw err
+        }
+        if (access.guarded) guarded = true
+      }
+      return guarded
+        ? runtime.conversations.deleteConversationsGuarded(ids, { expectedOwnership: 'helmx' })
+        : runtime.conversations.deleteConversations(ids)
+    },
 
     'conversations.artifacts_list': (input) =>
       runtime.artifacts.list(input.conversationId as number),

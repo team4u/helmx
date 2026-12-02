@@ -521,7 +521,11 @@ test('createHelmx 全部 17 个内置插件的只读契约投影完整暴露 pre
       notesManifest.actions.map((a) => a.id).sort(),
       ['delete', 'index', 'read', 'save'],
     )
-    assert.ok(notesManifest.actions.every((a) => a.visibility === 'ui'))
+    assert.ok(
+      notesManifest.actions.every(
+        (a) => a.visibility === 'public' && a.exposeToPrompt === false && a.cli?.command?.[0] === 'notes',
+      ),
+    )
     assert.equal(notesManifest.actions.find((a) => a.id === 'index')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'read')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'save')?.idempotent, false)

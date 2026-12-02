@@ -88,6 +88,7 @@
 | `helmx conversations file [id] <path>` | `--current`、`--output <path>`。读取会话绑定工作区文件（二进制文件未带 `--output` 会拒绝输出提示传 `--output`） |
 | `helmx conversations create` | `--title <t>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>` |
 | `helmx conversations update [id]` | `--current`、`--title <t>`、`--model <m>`、`--thinking <level\|''>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`（至少需提供一项更新字段） |
+| `helmx conversations runtime-model [id]` | `--current`、`--model <provider/model\|tier/<id>>`、`--thinking <level\|''>`、`--reset-on-run-end`、`--clear`（与 `--model`/`--thinking`/`--reset-on-run-end` 互斥）。设置或清除会话临时运行态模型覆写，不改写持久化覆写也不推进 `stateChangeSeq`（存在挂起审批时报 `409 ask_pending`） |
 | `helmx conversations delete [id...]` | `--current`（支持批量删除并级联清理衍生子会话；受 plugin 托管会话及自身受管进程 `self_delete_forbidden` 会被保护） |
 | `helmx conversations reset [id]` | `--current`、`--handoff <text>`（保留可选交接文本开启全新上下文） |
 | `helmx conversations compact [id]` | `--current`、`--instructions <text>`（触发上下文后台摘要压缩） |
@@ -163,6 +164,8 @@
 | `helmx artifacts get <id>` | `--output <path>`。下载产物文本内容，或写入本地文件（二进制产物必须传 `--output`） |
 | `helmx skills list` | 无作用域标志时读取 Hub 全局技能目录；传 `--current`（读取当前会话 `nodeId` 与绑定 `cwd`）或 `--node <nodeId> [--cwd <dir>]` 查看目标节点及工作区 `.helmx/skills`（`--current` 与 `--node`/`--cwd` 互斥，`--cwd` 须配 `--node`） |
 | `helmx skills read <id>` | `--path <rel>`（读取技能包内指定相对文件，默认 `SKILL.md`）、`--current`、`--node <nodeId>`、`--cwd <dir>` |
+| `helmx skills save <id>` | `--skill-md <text>` / `--skill-md-file <path>`（二选一）、`--references <json>`、`--reference-file <rel=localPath>`（可重复）、`--input <json>`。原子写入 Hub 自定义技能 `<dataDir>/skills/<id>`（禁止伪造或覆盖 `managedByPlugin` 托管技能） |
+| `helmx skills delete <id>` | 删除 Hub 自定义技能 `<dataDir>/skills/<id>`（拒绝托管技能且绝不触碰只读 `~/.agents/skills` 或远端节点工作区技能） |
 
 ---
 
@@ -235,6 +238,7 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 | `builtin:title` | `title generate [--conversation-id <n> \| --current]` |
 | `builtin:mentions` | `mentions list_mentionable [--query <q>] [--conversation-id <n> \| --profile-id <id> \| --current]` |
 | `builtin:magpie` | `magpie status` · `magpie refresh [--only-if-changed]` · `magpie quota [--model <m>]` |
+| `builtin:notes` | `notes index` · `notes read <path>` · `notes save <path> --content <md> [--expected-sha256 <sha>]` · `notes delete <path>` |
 
 > 提示：任意动态命令的完整选项列表与必填校验可通过 `helmx <组> <子命令> --help`（需 Hub 在线）实时查看。
 

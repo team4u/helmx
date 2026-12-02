@@ -70,6 +70,22 @@ type PluginToolApi = Pick<ToolExecutionApi, 'conversationId'> & {
   output?: (chunk: string) => void
 }
 
+const MAX_DISCOVER_DESCRIPTION_CHARS = 96
+
+/**
+ * Compact single-line description for `run_action({ discover: true })` so unfiltered discovery
+ * stays well under the 32 KiB spill threshold as public actions grow; full text stays in
+ * `describe: true` and `query` matching.
+ */
+function compactDiscoverDescription(description: string): string {
+  const normalized = description.replaceAll(/\s+/g, ' ').trim()
+  if (normalized.length <= MAX_DISCOVER_DESCRIPTION_CHARS) return normalized
+  const slice = normalized.slice(0, MAX_DISCOVER_DESCRIPTION_CHARS - 1)
+  const lastSpace = slice.lastIndexOf(' ')
+  const cut = lastSpace >= Math.floor(MAX_DISCOVER_DESCRIPTION_CHARS * 0.6) ? slice.slice(0, lastSpace) : slice
+  return `${cut.replace(/[.,;:\s]+$/, '')}…`
+}
+
 /** Kernel/plugin tool execution wrapper: ensures aborted calls always rethrow instead of returning masked errors. */
 export function wrapToolExecute<
   TArgs,
@@ -284,7 +300,7 @@ export class RuntimeToolRegistry {
           )
           .map((m) => ({
             actionId: `${m.pluginId}.${m.id}`,
-            description: m.description.replaceAll(/\s+/g, ' ').trim(),
+            description: compactDiscoverDescription(redact(m.description)),
             parameterSummary: compactActionSignature(m.inputSchema),
             ...(m.idempotent ? { idempotent: true as const } : {}),
             ...(m.exposeAsTool === true && m.toolName !== undefined ? { toolName: m.toolName } : {}),

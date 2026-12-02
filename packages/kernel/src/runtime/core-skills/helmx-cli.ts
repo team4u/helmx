@@ -44,16 +44,17 @@ managedByPlugin: {{MANAGED_BY}}
 - **Terminal CLI reference**:
   - \`helmx conversations list [--profile <id>] [--status <s>] [--tag <t>] [--owned-by human|helmx] [--top-level | --all | --parent <id>]\`
   - \`helmx conversations get [id] [--current] [--limit N | --turns N] [--cursor <c>] [--view full|compact]\` / \`helmx conversations entry [id] <entryId> [--current]\` / \`helmx conversations file [id] <path> [--current] [--output <path>]\` (CLI-only workspace file read)
-  - \`helmx conversations create [--title <t>] [--profile-id <id>] [--node <nodeId>] [--cwd <dir>] [--model <m>] [--tags <t>] [--parent-conversation-id <id>]\` / \`helmx conversations update <id> ...\`
+  - \`helmx conversations create [--title <t>] [--profile-id <id>] [--node <nodeId>] [--cwd <dir>] [--model <m>] [--tags <t>] [--parent-conversation-id <id>]\` / \`helmx conversations update <id> ...\` / \`helmx conversations runtime-model [id] [--current] [--model <m>] [--thinking <l>] [--reset-on-run-end] [--clear]\`
   - \`helmx conversations reset [id] [--current] [--handoff <text>]\` / \`helmx conversations compact [id] [--current] [--instructions <text>]\` / \`helmx conversations fork [id] [--current] [--entry-id <n>] [--title <t>]\` / \`helmx conversations delete [id...] [--current]\`
   - \`helmx send [id | --current] "<text>" [--wait] [--when-busy ...]\` / \`helmx ask "<text>"\` (CLI-only) / \`helmx conversations withdraw [id] [--current] --submission-id <n>\` / \`helmx conversations promote [id] [--current] --submission-id <n>\` / \`helmx conversations continue [id] [--current] [--wait]\` / \`helmx conversations watch <id> [--timeout <ms>] [--quiet]\` (CLI-only, never self) / \`helmx abort [id] [--current]\` / \`helmx events watch\` (CLI-only)
   - \`helmx search <query> [--profile <id>] [--owned-by human|helmx] [--top-level] [--limit <n>] [--max-per-conversation <1..20>]\` / \`helmx omnibox search <query> [--limit <n>] [--locale en|zh-CN] [--conversation <id> | --current]\` (CLI-only)
 
 ### Profiles and skills
-- **In-session (Action-first)**: load the \`profiles\` skill and call \`core:profiles.*\` via \`run_action\`. For skills, \`core:skills.*\` are scope-blocked in conversations — always use \`load_skill\`.
+- **In-session (Action-first)**: load the \`profiles\` skill and call \`core:profiles.*\` via \`run_action\`. For skills, read-only \`core:skills.{list,catalog,read}\` are scope-blocked in conversations — always use \`load_skill\`. Top-level \`ownedBy: "human"\` sessions may author or remove custom Hub skills via host-governance actions \`core:skills.save\` and \`core:skills.delete\` (rejects \`managedByPlugin\` spoofing, managed skills, and read-only external roots).
 - **Terminal CLI reference**:
   - \`helmx profiles list\` / \`helmx profiles get <id>\` / \`helmx profiles create [id] --name/--model/--thinking/--node/--cwd/--tags/--restrict-to-cwd/--system[-file]/--skills/--all-skills/--starters/--input <json>\` / \`helmx profiles update <id> ...\` / \`helmx profiles delete <id>\`
   - \`helmx skills list\` / \`helmx skills read <id> [--path references/xxx.md]\`: supports \`--current\` or \`--node <id> [--cwd <dir>]\` (mutually exclusive), merging with same-name priority Hub > ~/.agents/skills (Hub) > node ~/.helmx/skills > node ~/.agents/skills > workspace \`.helmx/skills\`. System-managed skills are overwritten on boot; create custom skills to extend.
+  - \`helmx skills save <id> [--skill-md <text> | --skill-md-file <path>] [--references <json>] [--reference-file <rel=path>] [--input <json>]\` / \`helmx skills delete <id>\`: manage Hub custom skills in \`<dataDir>/skills/<id>\` (rejects managed skills and never touches read-only \`~/.agents/skills\` or remote node skills).
 
 ### Models and gateways
 - **In-session \`run_action\` (\`core:models.*\`, Action-first)**: \`core:models.list\`, \`core:models.providers\` (sanitized summaries), \`core:models.refresh\`, \`core:models.default_get\`, \`core:models.default\`, \`core:models.filter\` (disable set).
@@ -134,6 +135,7 @@ Read the reference files first when a scenario matches:
 - The \`id\` directory name must match \`[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\`.
 - Paths inside \`references/\` forbid absolute paths, \`..\`, backslashes, and symlinks (strictly validated; max 256 KiB per file).
 - Custom skills must NOT declare \`managedByPlugin\` in frontmatter.
+- In a top-level \`ownedBy: "human"\` session, prefer \`run_action\` with \`core:skills.save\` (\`{ id, skillMd, references? }\`) and \`core:skills.delete\` (\`{ id }\`) to create/update/remove Hub global custom skills atomically (equivalent terminal CLI: \`helmx skills save <id> ...\` and \`helmx skills delete <id>\`).
 - The \`description\` decides triggering — write it concretely and scenario-specific; keep details out of \`SKILL.md\` and let the index point to \`references/*.md\`.
 - After writing, verify recognition with \`helmx skills list [--current]\` and readability with \`helmx skills read <id> [--current]\`.
 `

@@ -225,6 +225,40 @@ export const CONVERSATION_CORE_OPERATIONS = [
     },
   },
   {
+    key: 'conversations.runtime_model',
+    domain: 'conversations',
+    id: 'runtime_model',
+    description:
+      'Set or clear a transient runtime model/thinkingLevel override on a conversation (clear: true restores baseline; 409 ask_pending if blocked)',
+    inputSchema: extendCoreObjectSchema(
+      REQUEST_SCHEMAS.conversationRuntimeModel,
+      { conversationId: SAFE_POSITIVE_INT },
+      ['conversationId'],
+    ),
+    outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
+    http: {
+      method: 'PUT',
+      path: '/api/conversations/:id/runtime-model',
+      pathParams: { id: 'conversationId' },
+      pathValidators: { id: 'positiveInt' },
+      bodyMode: 'required',
+      bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationRuntimeModel),
+      methodNotAllowed: true,
+      processAuth: 'guarded',
+    },
+    cli: {
+      command: ['conversations', 'runtime-model'],
+      description:
+        'Set or clear a transient runtime model/thinkingLevel override on a conversation (PUT /api/conversations/:id/runtime-model)',
+      positional: [{ field: 'conversationId', required: false, label: 'id' }],
+      flagAliases: { thinkingLevel: 'thinking' },
+    },
+    action: {
+      exposeToPrompt: false,
+      inputSchema: conversationMutationActionInputSchema(REQUEST_SCHEMAS.conversationRuntimeModel),
+    },
+  },
+  {
     key: 'conversations.send',
     domain: 'conversations',
     id: 'send',
@@ -535,7 +569,9 @@ export const CONVERSATION_CORE_OPERATIONS = [
       positional: [{ field: 'ids', required: false, label: 'id...' }],
       sharedCommand: true,
     },
-    action: false,
+    action: {
+      exposeToPrompt: false,
+    },
   },
   {
     key: 'conversations.artifacts_list',
