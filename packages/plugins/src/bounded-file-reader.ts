@@ -2,7 +2,7 @@
  * Shared TOCTOU-safe bounded UTF-8 file reader for built-in plugins
  * (e.g. `builtin:worktree` / `builtin:changes` untracked files).
  */
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { targetPathShape } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
@@ -169,9 +169,10 @@ function verifyLocalOpenedContainment(
 export async function readFileBounded(
   env: ExecutionEnv,
   path: string,
-  options: { maxBytes: number; withinDir?: string; decoder?: TextDecoder; rejectBinary?: boolean },
+  options: { maxBytes: number; withinDir?: string; decoder?: TextDecoder; rejectBinary?: boolean; signal?: AbortSignal },
 ): Promise<BoundedFileReadResult> {
-  const canonical = await env.canonicalPath(path, BACKGROUND_CONTEXT)
+  const ctx = options.signal !== undefined ? withAbortSignal(options.signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
+  const canonical = await env.canonicalPath(path, ctx)
   if (!canonical.ok) {
     if (isAbsentFileError(canonical.error)) return { kind: 'absent' }
     return { kind: 'refused', failure: { stage: 'canonical', code: canonical.error.code, message: canonical.error.message } }
@@ -179,7 +180,7 @@ export async function readFileBounded(
   const realPath = canonical.value
   let canonicalRoot: string | undefined
   if (options.withinDir !== undefined) {
-    const rootCanon = await env.canonicalPath(options.withinDir, BACKGROUND_CONTEXT)
+    const rootCanon = await env.canonicalPath(options.withinDir, ctx)
     if (!rootCanon.ok) {
       if (isAbsentFileError(rootCanon.error)) return { kind: 'absent' }
       return { kind: 'refused', failure: { stage: 'canonical', code: rootCanon.error.code, message: rootCanon.error.message } }
@@ -190,14 +191,14 @@ export async function readFileBounded(
     }
   }
 
-  const openedR = await env.openBinaryReader(realPath, { noFollow: true }, BACKGROUND_CONTEXT)
+  const openedR = await env.openBinaryReader(realPath, { noFollow: true }, ctx)
   if (!openedR.ok) {
     if (isAbsentFileError(openedR.error)) return { kind: 'absent' }
     return { kind: 'refused', failure: { stage: 'open', code: openedR.error.code, message: openedR.error.message } }
   }
   const reader = openedR.value
   try {
-    const infoR = await reader.info(BACKGROUND_CONTEXT)
+    const infoR = await reader.info(ctx)
     if (!infoR.ok) {
       return { kind: 'refused', failure: { stage: 'info', code: infoR.error.code, message: infoR.error.message } }
     }
@@ -215,7 +216,7 @@ export async function readFileBounded(
       } else {
         // Remote node RPC currently exposes no handle-bound fstat/fd path inspection; re-checking canonicalPath
         // on the live target narrows intermediate-symlink swap windows without silent local fallback.
-        const postCanon = await env.canonicalPath(path, BACKGROUND_CONTEXT)
+        const postCanon = await env.canonicalPath(path, ctx)
         if (!postCanon.ok) {
           if (isAbsentFileError(postCanon.error)) return { kind: 'absent' }
           return { kind: 'refused', failure: { stage: 'canonical', code: postCanon.error.code, message: postCanon.error.message } }
@@ -226,7 +227,7 @@ export async function readFileBounded(
       }
     }
 
-    const readR = await reader.read(0, options.maxBytes + 1, BACKGROUND_CONTEXT)
+    const readR = await reader.read(0, options.maxBytes + 1, ctx)
     if (!readR.ok) {
       return { kind: 'refused', failure: { stage: 'read', code: readR.error.code, message: readR.error.message } }
     }
@@ -235,7 +236,7 @@ export async function readFileBounded(
       return { kind: 'refused', failure: { stage: 'read_exceeded', bytesRead: bytes.byteLength, maxBytes: options.maxBytes } }
     }
 
-    const afterR = await reader.info(BACKGROUND_CONTEXT)
+    const afterR = await reader.info(ctx)
     if (!afterR.ok) {
       return { kind: 'refused', failure: { stage: 'after_info', code: afterR.error.code, message: afterR.error.message } }
     }

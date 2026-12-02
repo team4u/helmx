@@ -28,7 +28,7 @@ interface WorkerOutcome {
   value?: unknown
   error?: string
   agentCalls: WorkerAgentCallPayload[]
-  workflowRefs: Array<{ name?: string; scriptPath?: string }>
+  workflowRefs: Array<{ name?: string; script?: string; scriptPath?: string; skill?: { skillId: string; path: string } }>
 }
 
 function runWorkerRaw(
@@ -38,6 +38,7 @@ function runWorkerRaw(
     nestedCap?: number
     onAgent?: (payload: WorkerAgentCallPayload) => unknown
     workflows?: Record<string, string>
+    onWorkflow?: (ref: { name?: string; script?: string; scriptPath?: string; skill?: { skillId: string; path: string } }) => { name: string; body: string } | undefined
   } = {},
 ): Promise<WorkerOutcome> {
   return new Promise((resolve, reject) => {
@@ -81,6 +82,15 @@ function runWorkerRaw(
       if (message.method === 'workflow') {
         const ref = message.payload?.ref
         outcome.workflowRefs.push(ref)
+        if (options.onWorkflow) {
+          const loaded = options.onWorkflow(ref)
+          if (loaded === undefined) {
+            worker.postMessage({ type: 'response', callId: message.callId, ok: false, error: `missing workflow ref` })
+            return
+          }
+          worker.postMessage({ type: 'response', callId: message.callId, ok: true, value: loaded })
+          return
+        }
         const source = ref?.name !== undefined ? options.workflows?.[ref.name] : undefined
         if (source === undefined) {
           worker.postMessage({ type: 'response', callId: message.callId, ok: false, error: `missing '${ref?.name}'` })
@@ -178,6 +188,45 @@ describe('thin worker RPC protocol & nesting', () => {
     })
     assert.equal(outcome.status, 'complete')
     assert.equal(outcome.value, true)
+  })
+
+  it('forwards { script } and { skill: { skillId, path } } nested workflow refs and rejects invalid/conflicting refs', timeout, async () => {
+    const seen: WorkerOutcome['workflowRefs'] = []
+    const okOutcome = await runWorkerRaw(
+      'const a = await workflow({ script: "export const meta = { name: \\"inline\\" }\\nreturn args.n + 1" }, { n: 2 });\n' +
+        'const b = await workflow({ skill: { skillId: "code-review", path: "workflows/check.js" } }, { ok: true });\n' +
+        'return { a, b }',
+      {
+        onWorkflow: (ref) => {
+          seen.push(ref)
+          if (ref.script !== undefined) return { name: 'inline', body: 'return args.n + 1' }
+          if (ref.skill !== undefined) return { name: `${ref.skill.skillId}/${ref.skill.path}`, body: 'return args.ok ? "checked" : "nope"' }
+          return undefined
+        },
+      },
+    )
+    assert.equal(okOutcome.status, 'complete', okOutcome.error)
+    assert.deepEqual(okOutcome.value, { a: 3, b: 'checked' })
+    assert.equal(seen.length, 2)
+    assert.ok(seen[0]?.script?.includes('inline'))
+    assert.deepEqual(seen[1], { skill: { skillId: 'code-review', path: 'workflows/check.js' } })
+
+    const invalidCases: Array<[string, RegExp]> = [
+      ['await workflow({})', /expects exactly one of `name`, `script`, `scriptPath`, or `skill`/],
+      ['await workflow({ name: "a", skill: { skillId: "s", path: "w.js" } })', /accepts only one of/],
+      ['await workflow({ script: "return 1", scriptPath: "./a.js" })', /accepts only one of/],
+      ['await workflow({ name: "a", extra: 1 })', /contains unknown key 'extra'/],
+      ['await workflow({ script: "   " })', /workflow\(\{ script \}\) expects a non-empty string/],
+      ['await workflow({ skill: "not-an-object" })', /workflow\(\{ skill \}\) expects a \{ skillId, path \} object/],
+      ['await workflow({ skill: { skillId: "s", path: "w.js", extra: 1 } })', /contains unknown key 'extra'/],
+      ['await workflow({ skill: { skillId: "", path: "w.js" } })', /expects non-empty string `skillId` and `path`/],
+      ['await workflow({ skill: { skillId: "s", path: "  " } })', /expects non-empty string `skillId` and `path`/],
+    ]
+    for (const [body, pattern] of invalidCases) {
+      const bad = await runWorkerRaw(body, { onWorkflow: () => ({ name: 'x', body: 'return 1' }) })
+      assert.equal(bad.status, 'error', `expected worker error for: ${body}`)
+      assert.match(bad.error ?? '', pattern, `unexpected error for ${body}: ${bad.error}`)
+    }
   })
 })
 

@@ -138,6 +138,9 @@ export function createWorkflowPlugin(): PluginDefinition {
             prepareAction: (pluginId, actionId, input, prepareContext) =>
               ctx.host.prepareAction(pluginId, actionId, input, prepareContext),
             execEnv: (req, opts) => ctx.host.execEnv(req, opts),
+            executionEnv: (nodeId, cwd) => ctx.host.executionEnv(nodeId, cwd),
+            isNodeOnline: (nodeId) => ctx.host.nodeIpc.isOnline(nodeId),
+            readSkillFile: (skillId, path, options) => ctx.host.skills.readFile(skillId, path, options),
             listActions: () => ctx.host.listActions(),
             getConversation: (id) => ctx.host.getConversation(id),
             createConversation: (init) => ctx.host.createConversation(init),

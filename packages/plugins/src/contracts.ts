@@ -32,6 +32,7 @@ import type {
   GitDiffFileEntry,
   GitDiffSummary,
   WorkflowRunSummary,
+  WorkflowSkillRef,
   WorktreeDiffScope,
   WorktreeExecutionDescriptor,
 } from './contracts-types.js'
@@ -51,6 +52,7 @@ export {
   type WorkflowRunStatus,
   type WorkflowRunSummary,
   type WorkflowRunsSignalDocState,
+  type WorkflowSkillRef,
   type WorktreeExecutionDescriptor,
 } from './contracts-types.js'
 
@@ -80,14 +82,22 @@ export interface SavedWorkflowDetail extends SavedWorkflowSummary {
   script: string
 }
 
-/** builtin:workflow/save 动作入参。 */
+/** builtin:workflow/save 动作入参（script / scriptPath / skill 三选一互斥）。 */
 export interface WorkflowSaveRequest {
-  /** 完整脚本源码。 */
-  script: string
+  /** 完整脚本源码（与 scriptPath、skill 三选一互斥）。 */
+  script?: string
+  /** 脚本文件路径（与 script、skill 三选一互斥；会话内按会话 nodeId+cwd 跨节点解析，独立调用支持 nodeId/cwd）。 */
+  scriptPath?: string
+  /** 技能包伴生脚本来源（与 script、scriptPath 三选一互斥）。 */
+  skill?: WorkflowSkillRef
   /** 保存名称；缺省用 meta.name，与 meta.name 不一致时显式拒绝。 */
   name?: string
   /** 覆盖同名定义（默认拒绝，显式 true 才覆盖）。 */
   overwrite?: boolean
+  /** 独立调用读取 scriptPath 或节点技能时的目标节点 ID（缺省 'local'；会话上下文禁止指定）。 */
+  nodeId?: string
+  /** 独立调用读取相对 scriptPath 或工作区技能时的工作目录（绝对路径；会话上下文禁止指定）。 */
+  cwd?: string
 }
 
 /** builtin:workflow/save 动作结果（保存后按真实 fs 重新构建的摘要）。 */
@@ -106,10 +116,11 @@ export interface WorkflowDeleteResult {
 
 /** 工作流引擎运行请求（经 builtin:workflow 动作或内核编排调用）。 */
 export interface WorkflowRunRequest {
-  /** 已保存工作流的名称。name、script、scriptPath 必须恰好提供一个。 */
+  /** 已保存工作流的名称。name、script、scriptPath、skill 必须恰好提供一个（或均省略并配合 resumeFromRunId）。 */
   name?: string
   script?: string
   scriptPath?: string
+  skill?: WorkflowSkillRef
   /** 可选展示名（显式覆盖脚本 meta.name / scriptPath 基名）。 */
   label?: string
   /** 原样传给脚本 args，不限于对象。 */

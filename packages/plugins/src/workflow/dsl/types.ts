@@ -5,6 +5,7 @@ import type { AgentExecutionInfo, AgentGateResult } from '@helmx/protocol'
 import type {
   WorkflowNodeState,
   WorkflowProgressEntry,
+  WorkflowSkillRef,
   WorktreeExecutionDescriptor,
 } from '../../contracts.js'
 
@@ -213,7 +214,9 @@ export interface ResumeAgentOptions {
 
 export interface WorkflowScriptRef {
   name?: string
+  script?: string
   scriptPath?: string
+  skill?: WorkflowSkillRef
 }
 
 export type WorkflowScriptSource =

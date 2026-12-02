@@ -2,6 +2,7 @@
  * runs/types.ts — Discriminated union RunHeader (compact KV row), RunDetail (lazy disk file),
  * explicit RunPhase state machine, and ActiveRun runtime handle.
  */
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type {
   ActionManifest,
   AgentExecutionInfo,
@@ -9,6 +10,7 @@ import type {
   ConversationSummary,
   EnvExecRequest,
   EnvExecResponse,
+  HostSkillReadOptions,
   JsonSchema,
 } from '@helmx/protocol'
 import type {
@@ -17,6 +19,7 @@ import type {
   WorkflowProgressEntry,
   WorkflowRunStatus,
   WorkflowRunSummary,
+  WorkflowSkillRef,
 } from '../../contracts.js'
 import type { JournalWriter, WorkflowPhaseMeta } from '../dsl/index.js'
 
@@ -37,6 +40,9 @@ export interface WorkflowServiceHost {
     context?: { conversationId?: number },
   ): { idempotent?: boolean }
   execEnv?(req: Omit<EnvExecRequest, 'stream'>, signal?: AbortSignal): Promise<EnvExecResponse>
+  executionEnv?(nodeId: string, cwd: string): ExecutionEnv
+  isNodeOnline?(nodeId: string): boolean
+  readSkillFile?(skillId: string, path?: string, options?: HostSkillReadOptions): Promise<string>
   listActions(): ActionManifest[]
   getConversation(id: number): ConversationSummary
   createConversation?(init: {
@@ -124,6 +130,7 @@ export interface DslWorkflowRunHeader extends RunHeaderBase {
   kind: 'workflow'
   journalPath: string
   savedName?: string
+  skillSource?: WorkflowSkillRef
   description?: string
   phases?: WorkflowPhaseMeta[]
   scriptPath?: string

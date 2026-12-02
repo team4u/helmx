@@ -1086,3 +1086,190 @@ test('readFileBounded canonicalizes uncanonical withinDir and blocks post-open i
   })
   assert.deepEqual(trapped, { kind: 'refused', failure: { stage: 'outside_dir' } })
 })
+
+// ---------------------------------------------------------------------------
+// ScopedSkillService.readForHost (`ctx.host.skills.readFile` plugin host port)
+// ---------------------------------------------------------------------------
+
+test('ScopedSkillService.readForHost: conversation scope enforces Profile.skills, active plugin ownership, Hub > ~/.agents > node priority, and validation', { timeout: 60_000 }, async (t) => {
+  const ws = mkdtempSync(join(tmpdir(), 'helmx-host-skill-ws-'))
+  const extAgentsRoot = mkdtempSync(join(tmpdir(), 'helmx-host-skill-agents-'))
+  t.after(() => {
+    rmSync(ws, { recursive: true, force: true })
+    rmSync(extAgentsRoot, { recursive: true, force: true })
+  }, { timeout: 60_000 })
+
+  const env = await makeEnv()
+  t.after(() => env.close(), { timeout: 60_000 })
+
+  // Rebind SkillService with an isolated external `~/.agents/skills` root to verify 3-tier priority: Hub > ~/.agents > node workspace.
+  const skillsWithExt = new SkillService(env.dataDir, { externalRoots: [extAgentsRoot] })
+  const scoped = new ScopedSkillService({
+    skills: skillsWithExt,
+    profiles: env.profiles,
+    getConversation: (id) => {
+      const c = env.conversations.get(id)
+      if (!c) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+      return c
+    },
+    executionEnv: (_nodeId, cwd) => withTestHome(new NodeExecutionEnv({ cwd }), env.homeDir),
+    redact: (s) => s,
+    isNodeOnline: () => true,
+    listPlugins: () => [...env.pluginsSnapshot, ...env.host.list()],
+  })
+
+  // 1. Hub > ~/.agents/skills > node workspace precedence
+  const hubPriorityDir = join(env.dataDir, 'skills', 'tier-hub')
+  mkdirSync(join(hubPriorityDir, 'workflows'), { recursive: true })
+  writeFileSync(join(hubPriorityDir, 'SKILL.md'), SKILL_MD('Hub Tier', 'from hub'))
+  writeFileSync(join(hubPriorityDir, 'workflows', 'run.js'), 'export const meta = { name: "hub" }\nreturn "hub"')
+
+  const agentsShadowDir = join(extAgentsRoot, 'tier-hub')
+  mkdirSync(join(agentsShadowDir, 'workflows'), { recursive: true })
+  writeFileSync(join(agentsShadowDir, 'SKILL.md'), SKILL_MD('Agents Shadowed', 'shadowed by hub'))
+  writeFileSync(join(agentsShadowDir, 'workflows', 'run.js'), 'return "agents-shadowed"')
+
+  const agentsTierDir = join(extAgentsRoot, 'tier-agents')
+  mkdirSync(join(agentsTierDir, 'workflows'), { recursive: true })
+  writeFileSync(join(agentsTierDir, 'SKILL.md'), SKILL_MD('Agents Tier', 'from ~/.agents/skills'))
+  writeFileSync(join(agentsTierDir, 'workflows', 'run.js'), 'return "agents"')
+
+  writeNodeSkill(ws, 'tier-agents', SKILL_MD('Workspace Shadowed', 'shadowed by agents'), {
+    'workflows/run.js': 'return "ws-shadowed"',
+  })
+  writeNodeSkill(ws, 'tier-node', SKILL_MD('Node Tier', 'from workspace'), {
+    'workflows/check.js': 'export const meta = { name: "node-check" }\nreturn "node"',
+  })
+
+  // 2. Managed skill owned by a disabled plugin must be denied (403)
+  const managedDir = join(env.dataDir, 'skills', 'plugin-owned')
+  mkdirSync(join(managedDir, 'workflows'), { recursive: true })
+  writeFileSync(
+    join(managedDir, 'SKILL.md'),
+    '---\nname: Plugin Owned\ndescription: managed\nmanagedByPlugin: builtin:disabled-mod\n---\nbody\n',
+  )
+  writeFileSync(join(managedDir, 'workflows', 'task.js'), 'return "secret"')
+  env.pluginsSnapshot.push({
+    id: 'builtin:disabled-mod',
+    name: 'Disabled Mod',
+    enabled: false,
+    status: 'disabled',
+    hooks: [],
+    actions: [],
+    tools: [],
+  })
+
+  const assistant = await env.profiles.get('assistant')
+  await env.profiles.save({ ...assistant!, skills: ['tier-hub', 'tier-agents', 'tier-node', 'plugin-owned'] })
+  await env.profiles.save({ id: 'restricted', name: 'Restricted', skills: ['tier-hub'] })
+
+  env.conversations.set(1, makeConversation(1, { cwd: ws, profileId: 'assistant' }))
+  env.conversations.set(2, makeConversation(2, { cwd: ws, profileId: 'restricted' }))
+
+  // Companion script reads obey Hub > ~/.agents/skills > node workspace
+  assert.match(await scoped.readForHost('tier-hub', 'workflows/run.js', { conversationId: 1 }), /return "hub"/)
+  assert.equal(await scoped.readForHost('tier-agents', 'workflows/run.js', { conversationId: 1 }), 'return "agents"')
+  assert.match(await scoped.readForHost('tier-node', 'workflows/check.js', { conversationId: 1 }), /return "node"/)
+
+  // Profile.skills whitelist denies non-whitelisted skill in conversation 2 (403)
+  await assert.rejects(
+    () => scoped.readForHost('tier-node', 'workflows/check.js', { conversationId: 2 }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_not_available' && err.status === 403,
+  )
+
+  // Disabled managing plugin denies even when whitelisted (403)
+  await assert.rejects(
+    () => scoped.readForHost('plugin-owned', 'workflows/task.js', { conversationId: 1 }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_not_available' && err.status === 403,
+  )
+
+  // Missing companion file inside existing Hub skill -> 404 not_found
+  await assert.rejects(
+    () => scoped.readForHost('tier-hub', 'workflows/missing.js', { conversationId: 1 }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+  )
+
+  // Validation: mutual exclusion (conversationId + nodeId/cwd/profileId), invalid skillId, path traversal
+  await assert.rejects(
+    () => scoped.readForHost('tier-hub', 'workflows/run.js', { conversationId: 1, nodeId: 'local' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+  await assert.rejects(
+    () => scoped.readForHost('../bad', 'workflows/run.js', { conversationId: 1 }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+  await assert.rejects(
+    () => scoped.readForHost('tier-hub', '../escape.js', { conversationId: 1 }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+})
+
+test('ScopedSkillService.readForHost: standalone scope supports (nodeId, cwd, profileId), rejects disabled plugins and offline remote nodes (409)', { timeout: 60_000 }, async (t) => {
+  const ws = mkdtempSync(join(tmpdir(), 'helmx-host-skill-standalone-'))
+  t.after(() => rmSync(ws, { recursive: true, force: true }), { timeout: 60_000 })
+  writeNodeSkill(ws, 'ws-wf', SKILL_MD('WS WF', 'workspace skill'), {
+    'workflows/build.js': 'export const meta = { name: "ws-build" }\nreturn "built"',
+  })
+
+  const env = await makeEnv()
+  t.after(() => env.close(), { timeout: 60_000 })
+  writeHubSkill(env.dataDir, 'hub-only', SKILL_MD('Hub Only', 'from hub'))
+  writeFileSync(join(env.dataDir, 'skills', 'hub-only', 'main.js'), 'return "hub-only"')
+
+  const disabledDir = join(env.dataDir, 'skills', 'off-plugin-skill')
+  mkdirSync(disabledDir, { recursive: true })
+  writeFileSync(
+    join(disabledDir, 'SKILL.md'),
+    '---\nname: Off\ndescription: off\nmanagedByPlugin: builtin:off\n---\nbody\n',
+  )
+  writeFileSync(join(disabledDir, 'w.js'), 'return 1')
+  env.pluginsSnapshot.push({
+    id: 'builtin:off',
+    name: 'Off',
+    enabled: false,
+    status: 'disabled',
+    hooks: [],
+    actions: [],
+    tools: [],
+  })
+
+  await env.profiles.save({ id: 'only-hub', name: 'Only Hub', skills: ['hub-only'] })
+
+  // Standalone Hub & workspace reads
+  assert.equal(await env.scopedSkills.readForHost('hub-only', 'main.js'), 'return "hub-only"')
+  assert.match(await env.scopedSkills.readForHost('ws-wf', 'workflows/build.js', { cwd: ws }), /return "built"/)
+
+  // Standalone profileId whitelist enforcement (403) and unknown profileId (404)
+  assert.equal(
+    await env.scopedSkills.readForHost('hub-only', 'main.js', { profileId: 'only-hub' }),
+    'return "hub-only"',
+  )
+  await assert.rejects(
+    () => env.scopedSkills.readForHost('ws-wf', 'workflows/build.js', { cwd: ws, profileId: 'only-hub' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_not_available' && err.status === 403,
+  )
+  await assert.rejects(
+    () => env.scopedSkills.readForHost('hub-only', 'main.js', { profileId: 'does-not-exist' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'profile_not_found' && err.status === 404,
+  )
+
+  // Standalone disabled plugin check (403)
+  await assert.rejects(
+    () => env.scopedSkills.readForHost('off-plugin-skill', 'w.js'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_not_available' && err.status === 403,
+  )
+
+  // Standalone relative cwd rejected (400)
+  await assert.rejects(
+    () => env.scopedSkills.readForHost('ws-wf', 'workflows/build.js', { cwd: 'relative/ws' }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  )
+
+  // Offline remote node -> 409 node_offline
+  const offlineEnv = await makeEnv({ online: () => false })
+  t.after(() => offlineEnv.close(), { timeout: 60_000 })
+  await assert.rejects(
+    () => offlineEnv.scopedSkills.readForHost('ws-wf', 'workflows/build.js', { nodeId: 'remote-1', cwd: ws }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+  )
+})

@@ -20,6 +20,7 @@ import {
 } from './active-runs.js'
 import { applyTerminalResumability, classifyRunFailureCode } from './resumability.js'
 import { errorMessage, formatResultPreview } from './run-repository.js'
+import { resolveWorkflowScriptSource } from './script-source.js'
 import { buildEngineHost } from './spawn-bridge.js'
 import type { ActiveRun, DslWorkflowRunHeader, RunDetail } from './types.js'
 
@@ -156,17 +157,30 @@ export class DslRunDriver {
             writeRedactedStderr(redact, `workflow ${r.runId}: child ${childId} persist failed`, e)
           }
         },
-        loadWorkflowRef: (ref) => {
+        loadWorkflowRef: async (ref) => {
           try {
-            if (ref.name !== undefined) {
-              const p = library.resolveSavedName(ref.name)
-              return { ok: true, script: library.readScriptFile(p), path: p }
+            const header = run.header as DslWorkflowRunHeader
+            const targetNodeId =
+              run.conversationId !== undefined ? (parent?.nodeId ?? 'local') : (header.nodeId ?? 'local')
+            const targetCwd = run.conversationId !== undefined ? parent?.cwd : header.cwd
+            const targetProfileId = run.conversationId === undefined ? header.profileId : undefined
+            const loaded = await resolveWorkflowScriptSource({
+              source: ref,
+              allowSavedName: true,
+              ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
+              nodeId: targetNodeId,
+              ...(targetCwd !== undefined ? { cwd: targetCwd } : {}),
+              ...(targetProfileId !== undefined ? { profileId: targetProfileId } : {}),
+              host,
+              library,
+              redact,
+              signal: run.abort.signal,
+            })
+            return {
+              ok: true,
+              script: loaded.script,
+              ...(loaded.scriptPath !== undefined ? { path: loaded.scriptPath } : {}),
             }
-            if (ref.scriptPath !== undefined) {
-              const p = library.resolveExplicitPath(ref.scriptPath)
-              return { ok: true, script: library.readScriptFile(p), path: p }
-            }
-            return { ok: false, message: 'workflow() reference requires name or scriptPath' }
           } catch (error) {
             return { ok: false, message: errorMessage(error) }
           }

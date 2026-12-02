@@ -4,8 +4,8 @@
  * - 运行观测与控制：runs / inspect / abort / run / steer / resume_failed
  */
 import { HelmxError, type HelmxPluginContext, type JsonSchema, type PluginActionCliPositionalSpec } from '@helmx/protocol'
-import type { WorkflowRunStatus, WorkflowRunSummary } from '../contracts.js'
-import type { WorkflowService } from './runs/index.js'
+import type { WorkflowRunStatus, WorkflowRunSummary, WorkflowSkillRef } from '../contracts.js'
+import { WORKFLOW_SKILL_SOURCE_SCHEMA, type WorkflowService } from './runs/index.js'
 import { steerBackgroundSubagent } from './steer.js'
 
 export const WORKFLOW_STEER_TOOL_NAME = 'workflow_steer' as const
@@ -117,16 +117,32 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   ctx.action({
     id: 'save',
-    description: 'Save a workflow definition as a cross-conversation asset from script source (the default name comes from meta.name; overwriting is refused unless overwrite: true)',
+    description:
+      'Save a workflow definition as a cross-conversation asset from exactly one of script (inline), scriptPath (cross-node file path), or skill ({ skillId, path }); default name comes from meta.name and overwriting is refused unless overwrite: true',
     exposeToPrompt: false,
     inputSchema: {
       type: 'object',
       properties: {
-        script: { type: 'string', minLength: 1, description: 'Full script source' },
+        script: { type: 'string', minLength: 1, description: 'Full inline script source (mutually exclusive with scriptPath and skill)' },
+        scriptPath: {
+          type: 'string',
+          minLength: 1,
+          description: 'Script file path to read on target node (relative paths resolve against conversation or explicit cwd; mutually exclusive with script and skill)',
+        },
+        skill: WORKFLOW_SKILL_SOURCE_SCHEMA,
         name: { type: 'string', description: 'Save name (optional; defaults to meta.name; rejected when it disagrees with meta.name)' },
         overwrite: { type: 'boolean', description: 'Overwrite a definition with the same name (refused by default)' },
+        nodeId: {
+          type: 'string',
+          minLength: 1,
+          description: 'Target compute node ID for standalone scriptPath or skill reads (defaults to local; forbidden in conversation context)',
+        },
+        cwd: {
+          type: 'string',
+          minLength: 1,
+          description: 'Absolute working directory for standalone scriptPath or workspace skill reads (forbidden in conversation context)',
+        },
       },
-      required: ['script'],
       additionalProperties: false,
     },
     outputSchema: {
@@ -140,16 +156,23 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
     cli: {
       command: ['workflows', 'save'],
-      description: 'Save a workflow definition (positional is a local script file or target name)',
+      description: 'Save a workflow definition (positional reads a local script file; also supports --script-path, --skill, --node-id, --cwd)',
       positional: [{ field: 'name', readFileInto: 'script' }],
     },
-    async handler(input) {
+    async handler(input, context) {
       const a = input as Record<string, unknown>
-      return workflows.save({
-        script: String(a['script']),
-        ...(a['name'] !== undefined ? { name: String(a['name']) } : {}),
-        ...(a['overwrite'] !== undefined ? { overwrite: a['overwrite'] === true } : {}),
-      })
+      return workflows.save(
+        {
+          ...(a['script'] !== undefined ? { script: a['script'] as string } : {}),
+          ...(a['scriptPath'] !== undefined ? { scriptPath: a['scriptPath'] as string } : {}),
+          ...(a['skill'] !== undefined ? { skill: a['skill'] as WorkflowSkillRef } : {}),
+          ...(a['name'] !== undefined ? { name: String(a['name']) } : {}),
+          ...(a['overwrite'] !== undefined ? { overwrite: a['overwrite'] === true } : {}),
+          ...(a['nodeId'] !== undefined ? { nodeId: String(a['nodeId']) } : {}),
+          ...(a['cwd'] !== undefined ? { cwd: String(a['cwd']) } : {}),
+        },
+        context.conversationId !== undefined ? { conversationId: context.conversationId } : undefined,
+      )
     },
   })
 
@@ -295,10 +318,14 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Saved workflow name (exactly one of name / script / scriptPath)' },
+        name: { type: 'string', description: 'Saved workflow name (exactly one of name / script / scriptPath / skill)' },
         script: { type: 'string', description: 'Orchestration script source (inline)' },
-        scriptPath: { type: 'string', description: 'Absolute path of the orchestration script file' },
-        label: { type: 'string', minLength: 1, description: 'Optional display label for this run (overrides meta.name / scriptPath basename)' },
+        scriptPath: {
+          type: 'string',
+          description: 'Script file path on target node (relative paths resolve against conversation or standalone cwd; read via EnvFabric)',
+        },
+        skill: WORKFLOW_SKILL_SOURCE_SCHEMA,
+        label: { type: 'string', minLength: 1, description: 'Optional display label for this run (overrides meta.name / skillId/path / scriptPath basename)' },
         args: { description: 'Arbitrary JSON args passed to the script as-is' },
         resumeFromRunId: { type: 'string', description: 'Existing runId to resume either a DSL workflow run from its last checkpoint or a failed/aborted background subagent run' },
         conversationId: { type: 'integer', minimum: 1, description: 'Target conversation (omit for standalone run; CLI uses --current; mutually exclusive with nodeId/cwd/profileId)' },

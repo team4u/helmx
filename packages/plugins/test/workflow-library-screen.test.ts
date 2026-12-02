@@ -123,8 +123,26 @@ test('parseWorkflowDetail / filterSavedWorkflows / buildWorkflowEditRequest / pa
 
   const runsRaw = {
     runs: [
-      { id: 'wf_r1', name: 'release', savedName: 'release', status: 'completed', createdAt: 100, updatedAt: 200, cwd: '/repo/a', result: { ok: true } },
-      { id: 'wf_r2', name: 'audit', conversationId: 5, status: 'failed', createdAt: 300, updatedAt: 400, error: 'boom' },
+      {
+        id: 'wf_r1',
+        name: 'release',
+        savedName: 'release',
+        status: 'completed',
+        createdAt: 100,
+        updatedAt: 200,
+        cwd: '/repo/a',
+        result: { ok: true },
+      },
+      {
+        id: 'wf_r2',
+        name: 'audit',
+        conversationId: 5,
+        status: 'failed',
+        createdAt: 300,
+        updatedAt: 400,
+        error: 'boom',
+        skillSource: { skillId: 'sec-audit', path: 'workflows/audit.js' },
+      },
     ],
   }
   const parsedRuns = p.parseWorkflowRunList(runsRaw)
@@ -132,6 +150,21 @@ test('parseWorkflowDetail / filterSavedWorkflows / buildWorkflowEditRequest / pa
   assert.equal(p.parseWorkflowRunList({ runs: [{ id: '', name: 'x', status: 'running', createdAt: 1, updatedAt: 1 }] }), undefined)
   assert.deepEqual(p.filterWorkflowRuns(parsedRuns, '/repo/a').map((r) => r.id), ['wf_r1'])
   assert.deepEqual(p.filterWorkflowRuns(parsedRuns, '#5').map((r) => r.id), ['wf_r2'])
+  assert.deepEqual(p.filterWorkflowRuns(parsedRuns, 'sec-audit/workflows/audit.js').map((r) => r.id), ['wf_r2'])
+
+  const parsedSave = p.parseWorkflowSaveResult({
+    created: true,
+    workflow: {
+      name: 'imported',
+      description: 'Imported flow',
+      updatedAt: 1_700_000_000_000,
+      size: 256,
+    },
+  })
+  assert.ok(parsedSave !== undefined)
+  assert.equal(parsedSave.created, true)
+  assert.equal(parsedSave.workflow.name, 'imported')
+  assert.equal(p.parseWorkflowSaveResult({ created: 'yes', workflow: {} }), undefined)
 
   const promptZh = p.buildDiscussRunPrompt(parsedRuns[0]!, 'zh-CN')
   assert.match(promptZh, /wf_r1/)
@@ -1256,6 +1289,184 @@ test('工作流库 Schema format="file"：按目标节点透传 includeFiles=tru
       nodeId: 'gpu-1',
       args: { configFile: '/srv/gpu-repo/config.yaml' },
     })
+  } finally {
+    ui.unmount()
+  }
+})
+
+function triggerFileInputChange(input: HTMLInputElement, file: { name: string; size: number; text: () => Promise<string> }): Promise<void> {
+  const key = Object.keys(input).find((k) => k.startsWith('__reactProps$'))
+  assert.ok(key !== undefined, '应存在 React props 挂钩')
+  const props = (input as unknown as Record<string, Record<string, unknown>>)[key]!
+  const onChange = props['onChange'] as (ev: { currentTarget: { files: unknown[]; value: string }; target: { files: unknown[]; value: string } }) => void
+  const fakeTarget = { files: [file], value: file.name }
+  onChange({ currentTarget: fakeTarget, target: fakeTarget })
+  return new Promise((resolve) => setTimeout(resolve, 20))
+}
+
+test('工作流库导入本地脚本：成功入库刷新并打开抽屉；冲突/非法脚本诚实展示错误且绝不静默 overwrite；空文件本地拦截', { timeout: 60_000 }, async () => {
+  const importedScript = 'export const meta = { name: "local-import", description: "本地导入" }\nreturn "ok"'
+  let workflowsList = [...LIST_RAW.workflows]
+  let saveCalls = 0
+
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [],
+    locale: 'en',
+    onAction: (_pluginId, actionId, input) => {
+      if (actionId === 'list') return { workflows: workflowsList }
+      if (actionId === 'get') {
+        const name = (input as { name?: string }).name
+        if (name === 'local-import') {
+          return {
+            workflow: {
+              name: 'local-import',
+              description: '本地导入',
+              updatedAt: 1_700_000_999_000,
+              size: importedScript.length,
+              script: importedScript,
+            },
+          }
+        }
+        return GET_RESULT
+      }
+      if (actionId === 'save') {
+        saveCalls += 1
+        const payload = input as { script?: string; overwrite?: boolean }
+        assert.equal(payload.overwrite, undefined, '导入绝不得静默设置 overwrite: true')
+        if (saveCalls === 1) {
+          throw new Error('workflow "release" already exists; pass overwrite: true to replace')
+        }
+        workflowsList = [
+          ...workflowsList,
+          {
+            name: 'local-import',
+            description: '本地导入',
+            updatedAt: 1_700_000_999_000,
+            size: importedScript.length,
+          },
+        ]
+        return {
+          created: true,
+          workflow: {
+            name: 'local-import',
+            description: '本地导入',
+            updatedAt: 1_700_000_999_000,
+            size: importedScript.length,
+          },
+        }
+      }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps()
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+
+    // 1. 顶栏应渲染「Import script」按钮与受限 accept 的隐藏文件输入（无 emoji）
+    const importBtn = buttonByText(ui.container, 'Import script')
+    assert.ok(importBtn !== undefined)
+    const fileInput = ui.container.querySelector('input[type="file"].sr-only') as HTMLInputElement | null
+    assert.ok(fileInput !== null, '应存在 .sr-only 文件选择 input')
+    assert.match(fileInput.accept, /\.js/)
+    assert.match(fileInput.accept, /\.mjs/)
+
+    let clickedInput = false
+    fileInput.click = () => {
+      clickedInput = true
+    }
+    await act(async () => {
+      importBtn.click()
+    })
+    assert.equal(clickedInput, true, '点击导入按钮应触发隐藏文件选择器')
+
+    // 2. 空文件本地拦截，不发 save 动作
+    await act(async () => {
+      await triggerFileInputChange(fileInput, {
+        name: 'empty.js',
+        size: 3,
+        text: async () => '   ',
+      })
+    })
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'save').length, 0)
+    assert.match(ui.container.textContent ?? '', /Selected file "empty\.js" is empty/)
+    assert.ok(h.log.notices.some((n) => n.tone === 'error' && n.message.includes('is empty')))
+
+    // 3. 冲突报错诚实展示 Callout 且保留错误消息，点击 Close 可关闭
+    await act(async () => {
+      await triggerFileInputChange(fileInput, {
+        name: 'release.js',
+        size: 64,
+        text: async () => 'export const meta = { name: "release", description: "dup" }\nreturn 1',
+      })
+    })
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'save').length, 1)
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'save')[0]?.input, {
+      script: 'export const meta = { name: "release", description: "dup" }\nreturn 1',
+    })
+    assert.match(ui.container.textContent ?? '', /already exists/)
+    const closeErrBtn = exactButton(ui.container, 'Close')
+    await act(async () => {
+      closeErrBtn.click()
+    })
+    assert.equal((ui.container.textContent ?? '').includes('already exists'), false)
+
+    // 4. 成功导入 .mjs 文件 -> 调 save({ script })、刷新列表、发成功通知并切入新条目抽屉
+    await act(async () => {
+      await triggerFileInputChange(fileInput, {
+        name: 'local-import.mjs',
+        size: importedScript.length,
+        text: async () => importedScript,
+      })
+    })
+    assert.equal(h.log.actions.filter((a) => a.actionId === 'save').length, 2)
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'save')[1]?.input, {
+      script: importedScript,
+    })
+    assert.ok(h.log.notices.some((n) => n.message.includes('Imported workflow local-import')))
+    assert.equal(props.params['wf'], 'local-import', '导入成功后应打开新工作流详情抽屉')
+    assert.equal(props.params['tab'], undefined)
+    assert.ok(h.log.actions.filter((a) => a.actionId === 'list').length >= 2, '导入成功后应重新拉取列表')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('WorkflowRunDetail 在 RunDrawer 中展示 skillSource 元信息与 Runs 列表描述', { timeout: 60_000 }, async () => {
+  const skillRun: WorkflowRunSummary = {
+    id: 'wf_skill_ui',
+    name: 'PR Review',
+    skillSource: { skillId: 'code-review', path: 'workflows/review.js' },
+    status: 'completed',
+    createdAt: 1000,
+    updatedAt: 1500,
+    hasResult: true,
+    result: 'LGTM',
+  }
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [],
+    locale: 'en',
+    onAction: (_pluginId, actionId) => {
+      if (actionId === 'list') return { workflows: [] }
+      if (actionId === 'runs') return { runs: [skillRun] }
+      if (actionId === 'inspect') return { run: skillRun }
+      return undefined
+    },
+  })
+  const props = makeScreenProps({ tab: 'runs', run: 'wf_skill_ui' })
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    await act(async () => {})
+    const rowText = ui.container.querySelector('.helmx-list-row[data-run-id="wf_skill_ui"]')?.textContent ?? ''
+    assert.match(rowText, /code-review\/workflows\/review\.js/)
+    const runDrawer = ui.container.querySelector('.wf-run-drawer')
+    assert.ok(runDrawer !== null)
+    assert.match(runDrawer.textContent ?? '', /Skill script/)
+    assert.match(runDrawer.textContent ?? '', /code-review\/workflows\/review\.js/)
   } finally {
     ui.unmount()
   }

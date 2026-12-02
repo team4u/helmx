@@ -13,9 +13,17 @@ import {
   type AgentSpawnRequest,
   type ConversationSummary,
   type HelmxHostApi,
+  type HostSkillReadOptions,
+  type MaybePromise,
 } from '@helmx/protocol'
 import { withWorkflowSpawnMeta, type WorkflowRunSummary } from '../../contracts.js'
-import type { WorkflowHost, WorkflowSpawnRequest, WorkflowSpawnResult } from '../dsl/index.js'
+import type {
+  WorkflowHost,
+  WorkflowScriptRef,
+  WorkflowScriptSource,
+  WorkflowSpawnRequest,
+  WorkflowSpawnResult,
+} from '../dsl/index.js'
 import type { RunsProjection } from '../projection.js'
 import { invokeEngineAction, prepareEngineAction } from './action-bridge.js'
 import { errorMessage } from './run-repository.js'
@@ -37,8 +45,10 @@ type EngineHostPorts = Pick<
   | 'runGate'
   | 'isClosing'
 > &
-  Partial<Pick<HelmxHostApi, 'createConversation'>> & {
+  Partial<Pick<HelmxHostApi, 'createConversation' | 'executionEnv'>> & {
     hasProfile?: (profileId: string) => boolean | Promise<boolean>
+    isNodeOnline?: (nodeId: string) => boolean
+    readSkillFile?: (skillId: string, path?: string, options?: HostSkillReadOptions) => Promise<string>
   }
 
 /** Shared readable title derivation from a subagent prompt (used by sync tool, background runner, and DSL). */
@@ -108,6 +118,11 @@ export function createWorkflowEngineHost(deps: {
     prepareAction: (pluginId, actionId, input, prepareContext) =>
       host.prepareAction(pluginId, actionId, input, prepareContext),
     execEnv: (req, signal) => host.execEnv(req, { signal }),
+    ...(host.executionEnv !== undefined ? { executionEnv: (nodeId, cwd) => host.executionEnv!(nodeId, cwd) } : {}),
+    ...(host.isNodeOnline !== undefined ? { isNodeOnline: (nodeId) => host.isNodeOnline!(nodeId) } : {}),
+    ...(host.readSkillFile !== undefined
+      ? { readSkillFile: (skillId, path, options) => host.readSkillFile!(skillId, path, options) }
+      : {}),
     listActions: () => host.listActions(),
     getConversation: (id) => host.getConversation(id),
     ...(host.createConversation !== undefined
@@ -203,9 +218,7 @@ export interface EngineHostBridgeDeps {
   isSuspending(run: ActiveRun): boolean
   ensureSpawnParentConversation(run: ActiveRun): Promise<number>
   persistChildConversationFact(run: ActiveRun, conversationId: number): void
-  loadWorkflowRef(
-    ref: { name?: string; scriptPath?: string },
-  ): { ok: true; script: string; path?: string } | { ok: false; message: string }
+  loadWorkflowRef(ref: WorkflowScriptRef): MaybePromise<WorkflowScriptSource>
 }
 
 /** Build the DSL `WorkflowHost` adapter for one active workflow run. */
