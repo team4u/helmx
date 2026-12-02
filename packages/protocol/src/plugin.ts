@@ -478,6 +478,21 @@ export interface ConversationActionGuardCapability {
   }): void
 }
 
+/**
+ * Well-known `'helmx.fork-cwd-resolver'` capability contract: allows workspace-isolation plugins
+ * (e.g. `builtin:worktree`) to map an ephemeral managed workspace `cwd` back to its durable base
+ * directory when an independent conversation is forked from it.
+ */
+export const FORK_CWD_RESOLVER_CAPABILITY_ID = 'helmx.fork-cwd-resolver' as const
+
+export interface ForkCwdResolverCapability {
+  resolveForkCwd(input: {
+    sourceConversationId: number
+    nodeId: string
+    cwd: string
+  }): string | undefined
+}
+
 /** Options for `ctx.kv(namespace).list(...)`. */
 export interface PluginKvListOptions {
   prefix?: string

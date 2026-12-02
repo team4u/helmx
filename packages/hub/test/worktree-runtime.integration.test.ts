@@ -31,6 +31,7 @@
  *
  * runner: tsx --test; each test explicit timeout: 60_000 guard against deadlock.
  */
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { AgentExecutionInfo, AgentSpawnRequest } from '@helmx/protocol'
@@ -54,6 +55,7 @@ import {
   shellQuotedFilePath,
 } from '@helmx/test-kit/node'
 import {
+  createFastTestUserToken,
   createGitTemplate,
   createHubTestApp,
   type FauxProviderHandle,
@@ -1050,5 +1052,92 @@ describe('createHelmx background subagent all chain (background + worktree + gat
     } finally {
       releaseChildHang?.()
     }
+  })
+
+  it('HTTP user fork from worktree-isolated subagent yields human top-level conversation mapped to repoRoot before and after worktree cleanup', { timeout: 60_000 }, async () => {
+    const { env, dir, repo } = await getSharedRuntime()
+    const userToken = await createFastTestUserToken(join(dir, 'data'))
+    const parentId = await createSharedParent(env, repo, 't-wt-fork-cwd')
+
+    env.faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall('subagent', { prompt: 'worktree task to fork', isolation: 'worktree', background: false }, { id: 'call-wt-fork-src' })],
+        { stopReason: 'toolUse' },
+      ),
+      fauxAssistantMessage('worktree child finished'),
+      fauxAssistantMessage('parent settled after child'),
+      fauxAssistantMessage('forked after cleanup turn reply'),
+    ])
+
+    await env.kernel.conversations.submitInput(parentId, 'spawn worktree child for fork')
+    await env.kernel.conversations.waitForIdle(parentId)
+
+    const child = env.kernel.conversations
+      .listConversations()
+      .find((c) => c.parentConversationId === parentId)
+    assert.ok(child, 'worktree child conversation should exist')
+    assert.equal(child.ownedBy, 'helmx')
+    assertSiblingWorktreeDir(dir, child.cwd)
+
+    // 1. Fork via HTTP user token BEFORE worktree cleanup -> top-level, human-owned, tags=[], cwd mapped to repoRoot
+    const forkBeforeRes = await env.handler(
+      new Request(`http://127.0.0.1:3202/api/conversations/${child.id}/fork`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ title: 'fork before wt cleanup' }),
+      }),
+    )
+    assert.equal(forkBeforeRes.status, 201)
+    const forkedBefore = JSON.parse(await forkBeforeRes.text()) as {
+      id: number
+      parentConversationId?: number
+      ownedBy?: string
+      tags: string[]
+      cwd: string
+    }
+    assert.equal(forkedBefore.parentConversationId, undefined)
+    assert.equal(forkedBefore.ownedBy, 'human')
+    assert.deepEqual(forkedBefore.tags, [])
+    assertSameDir(forkedBefore.cwd, repo)
+    const sdkForkedBefore = await (env.kernel as unknown as {
+      harness: { conversation(id: never, ctx: unknown): Promise<{ agent(ctx: unknown): Promise<{ cwd: string }> } | undefined> }
+    }).harness.conversation(forkedBefore.id as never, BACKGROUND_CONTEXT)
+    const sdkForkedAgent = await sdkForkedBefore?.agent(BACKGROUND_CONTEXT)
+    assert.ok(sdkForkedAgent)
+    assertSameDir(sdkForkedAgent.cwd, repo)
+
+    // 2. Clean up the subagent's managed worktree (removing directory from disk), then fork the historical subagent again
+    const cleanupInput = await cleanupFailClosedThenProceed(
+      (input) => env.invoke.cleanupWorktree(input),
+      { conversationId: child.id, deleteBranch: true },
+    )
+    const cleaned = await env.invoke.cleanupWorktree(cleanupInput)
+    assert.equal(cleaned.removed, true)
+    assert.ok(!existsSync(child.cwd))
+
+    const forkAfterRes = await env.handler(
+      new Request(`http://127.0.0.1:3202/api/conversations/${child.id}/fork`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ title: 'fork after wt cleanup' }),
+      }),
+    )
+    assert.equal(forkAfterRes.status, 201)
+    const forkedAfter = JSON.parse(await forkAfterRes.text()) as {
+      id: number
+      parentConversationId?: number
+      ownedBy?: string
+      tags: string[]
+      cwd: string
+    }
+    assert.equal(forkedAfter.parentConversationId, undefined)
+    assert.equal(forkedAfter.ownedBy, 'human')
+    assert.deepEqual(forkedAfter.tags, [])
+    assertSameDir(forkedAfter.cwd, repo)
+
+    // Forked conversation can run a turn cleanly in repoRoot without ENOENT
+    await env.kernel.conversations.submitInput(forkedAfter.id, 'continue in durable repoRoot')
+    await env.kernel.conversations.waitForIdle(forkedAfter.id)
+    assert.equal(await env.kernel.conversations.getLastAssistantText(forkedAfter.id), 'forked after cleanup turn reply')
   })
 })

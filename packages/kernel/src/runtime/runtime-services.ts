@@ -20,12 +20,18 @@ import type { Provider } from '@earendil-works/pi-ai'
 import type {
   ConversationInput,
   ConversationSummary,
+  ForkCwdResolverCapability,
   ModelsChangedEvent,
   PluginBuildProvider,
   PluginPackageManagerProvider,
   TurnSettledPayload,
 } from '@helmx/protocol'
-import { HelmxError, isPluginSummaryActive } from '@helmx/protocol'
+import {
+  FORK_CWD_RESOLVER_CAPABILITY_ID,
+  HelmxError,
+  isAbsoluteAgentPath,
+  isPluginSummaryActive,
+} from '@helmx/protocol'
 import {
   ArtifactService as SvcArtifactService,
   AuthService as SvcAuthService,
@@ -504,6 +510,35 @@ export function assembleRuntimeServices(
       resolveModelRef: (ref) => models.resolveModelRef(ref),
       assertModelEnabled: (provider, modelId) => models.assertModelEnabled(provider, modelId),
       trustedPlatformOf: trustedPlatformFromEnvFabric(envFabric),
+      resolveForkCwd: (input) => {
+        for (const entry of runtime.plugins.consumeCapability<ForkCwdResolverCapability>(FORK_CWD_RESOLVER_CAPABILITY_ID)) {
+          try {
+            const resolved = entry.impl.resolveForkCwd(input)
+            if (typeof resolved !== 'string') continue
+            const trimmed = resolved.trim()
+            if (trimmed === '') continue
+            if (!isAbsoluteAgentPath(trimmed)) {
+              init.emitDiagnostic({
+                level: 'warn',
+                source: `plugin:${entry.pluginId}`,
+                message: `resolveForkCwd returned non-absolute path (${options.stashService.redact(trimmed)}); ignoring`,
+                conversationId: input.sourceConversationId,
+              })
+              continue
+            }
+            return trimmed
+          } catch (err) {
+            init.emitDiagnostic({
+              level: 'warn',
+              source: `plugin:${entry.pluginId}`,
+              message: `resolveForkCwd failed: ${err instanceof Error ? err.message : String(err)}`,
+              error: err,
+              conversationId: input.sourceConversationId,
+            })
+          }
+        }
+        return undefined
+      },
     }),
   )
 

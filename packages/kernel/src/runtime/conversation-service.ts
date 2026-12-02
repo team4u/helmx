@@ -127,6 +127,12 @@ interface ConversationServiceOptions {
   readonly envFabric?: EnvFabric
   /** Disabled-model check (optional for standalone tests; defaults to false). */
   readonly isModelDisabled?: (providerId: string, modelId: string) => boolean
+  /** Optional fork cwd resolver (maps ephemeral managed worktree paths back to durable base directories). */
+  readonly resolveForkCwd?: (input: {
+    sourceConversationId: number
+    nodeId: string
+    cwd: string
+  }) => string | undefined
 }
 
 export type { ConversationFileContent, SubmitInputOptions }
@@ -279,6 +285,7 @@ export class ConversationService {
       recordForkSource: (conversationId, sourceConversationId) => {
         this.forkSources.set(conversationId, sourceConversationId)
       },
+      resolveForkCwd: this.o.resolveForkCwd,
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
       isDeleting: this.isDeleting,
       assertNotDeleting: this.assertNotDeleting,
@@ -331,6 +338,7 @@ export class ConversationService {
       ownershipOf: this.o.ownershipOf,
       summaryWithOwnership: (id) => this.summaryWithOwnership(id),
       withOwnership: (summary) => this.withOwnership(summary),
+      forkSourceOf: (id) => this.forkSources.get(id),
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
       withMutationGate: (id, op) => this.withMutationGate(id, op),
       withMutationGates: this.withMutationGates,

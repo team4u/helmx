@@ -315,6 +315,10 @@ export class WorktreeAllocator {
     return this.store.findActiveByLocation(nodeId, cwd)
   }
 
+  findByLocation(nodeId: string, cwd: string): ManagedWorktreeRecord | undefined {
+    return this.store.findByLocation(nodeId, cwd)
+  }
+
   async inspect(input: WorktreeInspectInput, signal?: AbortSignal): Promise<WorktreeInspectResult> {
     return inspectWorktree(this.deps, this.store, this.redact, input, signal)
   }

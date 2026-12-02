@@ -41,6 +41,11 @@ interface ConversationContextOpsHost {
   readonly clearRuntimeModelOverride?: (id: number) => void
   readonly withOwnership: (summary: ConversationSummary) => ConversationSummary
   readonly recordForkSource?: (conversationId: number, sourceConversationId: number) => void
+  readonly resolveForkCwd?: (input: {
+    sourceConversationId: number
+    nodeId: string
+    cwd: string
+  }) => string | undefined
   /**
    * Guarded-mutation synchronous re-check (ownership human red line + optional CAS watermark),
    * injected by ConversationService; invoked with zero await gap before the irreversible SDK call.
@@ -172,9 +177,10 @@ export class ConversationContextOps {
 
   /**
    * Fork a new conversation from a specified entry or latest clean anchor: calls SDK fork(entryId),
-   * registers helmx mirror (inheriting profile/tags/cwd/model/overrides/ownership and source's
-   * `parentConversationId` so forks remain peers/siblings of the source unless `opts.parentConversationId`
-   * is explicitly supplied), and aligns model. Explicit `opts.ownedBy` overrides inherited source ownership.
+   * registers helmx mirror (inheriting profile/cwd/model/overrides/ownership with fresh `tags: []` and
+   * `parentConversationId: undefined` by default unless `opts.parentConversationId` is explicitly supplied,
+   * while resolving ephemeral workspace `cwd` via `resolveForkCwd` when provided), and aligns model.
+   * Explicit `opts.ownedBy` overrides inherited source ownership.
    */
   async forkConversation(
     id: number,
@@ -214,16 +220,19 @@ export class ConversationContextOps {
       }
     }
     const { meta: sourceMeta, conversation: sourceConv } = await this.conversationForContextOp(id)
-    const inheritedParentId =
-      sourceMeta.parentConversationId !== undefined &&
-      !this.host.isDeleting(sourceMeta.parentConversationId) &&
-      this.host.store.getConv(sourceMeta.parentConversationId) !== undefined &&
-      !this.host.store.isDeleted(sourceMeta.parentConversationId)
-        ? sourceMeta.parentConversationId
-        : undefined
-    const effectiveParentId = explicitParentId ?? inheritedParentId
+    const effectiveParentId = explicitParentId
     const effectiveOwnedBy: ConversationOwnership =
       explicitOwnedBy ?? (sourceMeta.ownedBy === 'helmx' ? 'helmx' : 'human')
+    const sourceNodeId = sourceMeta.nodeId ?? 'local'
+    const resolvedForkCwd = this.host.resolveForkCwd?.({
+      sourceConversationId: id,
+      nodeId: sourceNodeId,
+      cwd: sourceMeta.cwd,
+    })
+    const effectiveCwd =
+      resolvedForkCwd !== undefined && resolvedForkCwd.trim() !== ''
+        ? resolvedForkCwd.trim()
+        : sourceMeta.cwd
     const rawForkedModelOverride = sourceMeta.modelOverride
     // Forks freeze symbolic `'tier/<id>'` overrides to the concrete source model to preserve prompt caches.
     const forkedModelOverride =
@@ -252,7 +261,10 @@ export class ConversationContextOps {
     }
     const forked = await sourceConv.fork(
       asEntryId(entryId),
-      { ownership: { kind: 'ownerless' } },
+      {
+        ownership: { kind: 'ownerless' },
+        ...(effectiveCwd !== sourceMeta.cwd ? { agent: { cwd: effectiveCwd } } : {}),
+      },
       BACKGROUND_CONTEXT,
     )
     const newId = forked.id as number
@@ -290,11 +302,11 @@ export class ConversationContextOps {
         id: newId,
         title,
         profileId: sourceMeta.profileId,
-        tags: [...sourceMeta.tags],
+        tags: [],
         parentConversationId: effectiveParentId,
         ownedBy: effectiveOwnedBy,
-        nodeId: sourceMeta.nodeId ?? 'local',
-        cwd: sourceMeta.cwd,
+        nodeId: sourceNodeId,
+        cwd: effectiveCwd,
         model: sourceMeta.model,
         thinkingLevel: sourceMeta.thinkingLevel,
         ...(forkedThinkingLevelOverride !== undefined && forkedThinkingLevelOverride !== ''

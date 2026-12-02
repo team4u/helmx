@@ -153,6 +153,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'DISPATCH_TOOLS_CAPABILITY_ID',
     'MODEL_TIERS_CAPABILITY_ID',
     'CONVERSATION_ACTION_GUARD_CAPABILITY_ID',
+    'FORK_CWD_RESOLVER_CAPABILITY_ID',
     'OMNIBOX_CORE_OPERATIONS',
     'CORE_OPERATIONS',
   ] as const

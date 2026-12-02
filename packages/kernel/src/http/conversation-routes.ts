@@ -338,14 +338,18 @@ function dispatchConversationJsonRoutes(
     },
 
     'conversations.fork': (input, ctx) => {
+      const authKind = ctx.route.authKind ?? 'user'
       const { rest, ownedBy: enforcedOwnedBy } = resolveHttpCreateForkOwnership(
         ctx.body,
-        ctx.route.authKind ?? 'user',
+        authKind,
       )
       const forkOpts = parseConversationForkBody(rest)
+      // Human HTTP/CLI forks (`authKind === 'user'`) always yield a human-owned independent conversation,
+      // even when branching from a `helmx`-owned subagent, Swarm worker, or trigger session.
+      const effectiveOwnedBy = enforcedOwnedBy ?? (authKind === 'user' ? 'human' : undefined)
       return kernel.conversations.forkConversation(
         input.conversationId as number,
-        enforcedOwnedBy !== undefined ? { ...forkOpts, ownedBy: enforcedOwnedBy } : forkOpts,
+        effectiveOwnedBy !== undefined ? { ...forkOpts, ownedBy: effectiveOwnedBy } : forkOpts,
       )
     },
 
