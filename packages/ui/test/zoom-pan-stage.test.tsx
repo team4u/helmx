@@ -266,3 +266,87 @@ test('ZoomPanStage crisp layout-sizing mode: scales width/height with pure 2D tr
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
   }
 })
+
+test('ZoomPanStage keyboard shortcuts ignore modifiers, defaultPrevented, hidden/inert stages, and external modal dialogs', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  try {
+    await act(async () => {
+      root.render(
+        e(ZoomPanStage, {
+          enableKeyboardShortcuts: true,
+          showControls: true,
+          wheelStep: 0.5,
+          children: e('div', { className: 'kbd-child' }, 'content'),
+        }),
+      )
+    })
+
+    const readScale = (): string =>
+      host.querySelector('.helmx-zoom-controls .tabular-nums')?.textContent ?? ''
+    assert.ok(readScale() === '100%')
+
+    // Modifier keys (+ Ctrl/Cmd/Alt) and defaultPrevented must be ignored so browser zoom & shortcuts work normally
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', ctrlKey: true, cancelable: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', metaKey: true, cancelable: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', altKey: true, cancelable: true }))
+      const prevented = new KeyboardEvent('keydown', { key: '+', cancelable: true })
+      prevented.preventDefault()
+      window.dispatchEvent(prevented)
+    })
+    assert.ok(readScale() === '100%')
+
+    // Plain '+' zooms when stage is visible and no external modal is open
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', cancelable: true }))
+    })
+    assert.ok(readScale() === '150%')
+
+    // Hidden / display:none / aria-hidden containers suppress shortcuts
+    host.style.display = 'none'
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', cancelable: true }))
+    })
+    assert.ok(readScale() === '150%')
+    host.style.display = ''
+
+    host.setAttribute('hidden', '')
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', cancelable: true }))
+    })
+    assert.ok(readScale() === '150%')
+    host.removeAttribute('hidden')
+
+    host.setAttribute('aria-hidden', 'true')
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', cancelable: true }))
+    })
+    assert.ok(readScale() === '150%')
+    host.removeAttribute('aria-hidden')
+
+    // Visible external modal dialog suppresses shortcuts while open, then allows '0' reset when closed/removed
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    document.body.appendChild(dialog)
+    try {
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', cancelable: true }))
+      })
+      assert.ok(readScale() === '150%')
+    } finally {
+      dialog.remove()
+    }
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', cancelable: true }))
+    })
+    assert.ok(readScale() === '100%')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})

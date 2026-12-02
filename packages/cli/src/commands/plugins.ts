@@ -196,13 +196,25 @@ export function pluginsCommands(): CommandSpec[] {
           }
           const setValues = parseKeyValues(sets, 'set')
           for (const key of unsets) {
-            if (key in setValues) {
+            if (Object.hasOwn(setValues, key)) {
               throw new CliError(`--set and --unset cannot target the same key: ${key}`, 'conflicting_flags')
             }
           }
-          const values: Record<string, unknown> = hasInput ? coerceMetaFlag(ctx.flags.get('input'), 'input') : {}
-          Object.assign(values, setValues)
-          for (const key of unsets) values[key] = null
+          const values: Record<string, unknown> = Object.create(null)
+          const defineEntry = (key: string, val: unknown): void => {
+            Object.defineProperty(values, key, {
+              value: val,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            })
+          }
+          if (hasInput) {
+            const base = coerceMetaFlag(ctx.flags.get('input'), 'input')
+            for (const key of Object.keys(base)) defineEntry(key, base[key])
+          }
+          for (const key of Object.keys(setValues)) defineEntry(key, setValues[key])
+          for (const key of unsets) defineEntry(key, null)
           printResult(ctx, await hub.put<unknown>(reqPath, { values }))
         },
       },

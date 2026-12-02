@@ -149,6 +149,7 @@ export class ConversationService {
   /** submitInput orchestration (validation, idempotency, hooks, guarded commit paths). */
   private readonly submit: ConversationSubmit
   private readonly mutationMutex = createKeyedMutex<number>()
+  private readonly deletingConversations = new Map<number, 'guarded' | 'unguarded'>()
   /** In-memory transient runtime model/thinking overrides (cleared on run end when `resetOnRunEnd`, config patch, reset, delete, or `null`). */
   private readonly runtimeModelOverrides = new Map<number, { resetOnRunEnd: boolean }>()
   /** Derived symbolic tier references (`'tier/<id>'`) for active conversations (never persisted in SQLite). */
@@ -158,6 +159,57 @@ export class ConversationService {
 
   private readonly withMutationGate = <T>(id: number, op: () => Promise<T>): Promise<T> =>
     this.mutationMutex.run(id, op)
+
+  private readonly withMutationGates = async <T>(
+    ids: readonly number[],
+    op: () => Promise<T>,
+  ): Promise<T> => {
+    const sorted = [...new Set(ids)].sort((a, b) => a - b)
+    const runAt = (index: number): Promise<T> =>
+      index >= sorted.length ? op() : this.mutationMutex.run(sorted[index]!, () => runAt(index + 1))
+    return runAt(0)
+  }
+
+  deletingModeOf(id: number): 'guarded' | 'unguarded' | undefined {
+    return this.deletingConversations.get(id)
+  }
+
+  async commitChildRegistration(
+    parentId: number,
+    childId: number,
+    onAdmitted: () => void,
+  ): Promise<void> {
+    await this.withMutationGate(parentId, async () => {
+      if (
+        this.deletingConversations.has(parentId) ||
+        this.store.getConv(parentId) === undefined ||
+        this.store.isDeleted(parentId)
+      ) {
+        this.store.deleteConv(childId)
+        await this.store.flushPublic()
+        throw new HelmxError('not_found', `Parent conversation ${parentId} not found`, 404, {
+          parentConversationId: parentId,
+        })
+      }
+      onAdmitted()
+    })
+  }
+
+  private readonly isDeleting = (id: number): boolean => this.deletingConversations.has(id)
+
+  private readonly assertNotDeleting = (id: number): void => {
+    if (this.deletingConversations.has(id)) {
+      throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
+    }
+  }
+
+  private readonly markDeleting = (ids: readonly number[], mode: 'guarded' | 'unguarded'): void => {
+    for (const id of ids) this.deletingConversations.set(id, mode)
+  }
+
+  private readonly unmarkDeleting = (ids: readonly number[]): void => {
+    for (const id of ids) this.deletingConversations.delete(id)
+  }
 
   private assertWritable(): void {
     this.o.assertWritable?.()
@@ -182,6 +234,8 @@ export class ConversationService {
       tracker,
       cancelPendingAsksForRewrite: this.o.cancelPendingAsksForRewrite,
       abortConversation: (id) => this.abortConversation(id),
+      assertNotDeleting: this.assertNotDeleting,
+      withMutationGate: this.withMutationGate,
     })
 
     this.profileAlignment = new ConversationProfileService({
@@ -201,6 +255,7 @@ export class ConversationService {
       setEffectiveModelRef: (id, rawRef) => this.setEffectiveModelRef(id, rawRef),
       // Context window and thresholds may change after model/Profile alignment: trigger context usage recalculation.
       scheduleContextUsageRefresh: (id) => this.tracker.scheduleContextUsageRefresh(id),
+      isDeleting: this.isDeleting,
     })
 
     this.contextOps = new ConversationContextOps({
@@ -225,6 +280,9 @@ export class ConversationService {
         this.forkSources.set(conversationId, sourceConversationId)
       },
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
+      isDeleting: this.isDeleting,
+      assertNotDeleting: this.assertNotDeleting,
+      withMutationGates: this.withMutationGates,
     })
 
     this.detailOps = new ConversationDetailService({
@@ -275,6 +333,11 @@ export class ConversationService {
       withOwnership: (summary) => this.withOwnership(summary),
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
       withMutationGate: (id, op) => this.withMutationGate(id, op),
+      withMutationGates: this.withMutationGates,
+      isDeleting: this.isDeleting,
+      assertNotDeleting: this.assertNotDeleting,
+      markDeleting: this.markDeleting,
+      unmarkDeleting: this.unmarkDeleting,
     })
 
     this.submissionOps = new ConversationSubmissionService({
@@ -286,6 +349,8 @@ export class ConversationService {
       isStarted: this.o.isStarted,
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
       withMutationGate: (id, op) => this.withMutationGate(id, op),
+      isDeleting: this.isDeleting,
+      assertNotDeleting: this.assertNotDeleting,
       hasAutoResetRuntimeModel: (id) => this.hasAutoResetRuntimeModel(id),
       resetRuntimeModelOnRunEnd: (id, gateOpts) => this.resetRuntimeModelOnRunEnd(id, gateOpts),
     })
@@ -316,6 +381,7 @@ export class ConversationService {
       assertOpen: () => this.contextOps.assertOpen(),
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
       withMutationGate: (id, op) => this.withMutationGate(id, op),
+      assertNotDeleting: this.assertNotDeleting,
       stageContinueInputs: (id, inputs) => this.tracker.stageContinueInputs(id, inputs),
       clearStagedContinueInputs: (id) => this.tracker.clearStagedContinueInputs(id),
       lastRunFailureFirst: (id) => this.tracker.lastRunFailureFirst(id),
@@ -667,7 +733,7 @@ export class ConversationService {
       )
     }
     const exists = (id: number): boolean =>
-      this.store.getConv(id) !== undefined && !this.store.isDeleted(id)
+      !this.deletingConversations.has(id) && this.store.getConv(id) !== undefined && !this.store.isDeleted(id)
     if (!exists(conversationId)) {
       throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404, {
         conversationId,
@@ -756,11 +822,9 @@ export class ConversationService {
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationWithdrawResponse> {
     this.assertWritable()
-    return extra?.assertBeforeCommit !== undefined
-      ? this.withMutationGate(id, () =>
-          this.submissionOps.withdrawQueuedInputInternal(id, opts, undefined, extra.assertBeforeCommit),
-        )
-      : this.submissionOps.withdrawQueuedInputInternal(id, opts)
+    return this.withMutationGate(id, () =>
+      this.submissionOps.withdrawQueuedInputInternal(id, opts, undefined, extra?.assertBeforeCommit),
+    )
   }
 
   async withdrawQueuedInputGuarded(
@@ -779,11 +843,9 @@ export class ConversationService {
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationPromoteQueuedResponse> {
     this.assertWritable()
-    return extra?.assertBeforeCommit !== undefined
-      ? this.withMutationGate(id, () =>
-          this.submissionOps.promoteQueuedInputInternal(id, opts, undefined, extra.assertBeforeCommit),
-        )
-      : this.submissionOps.promoteQueuedInputInternal(id, opts)
+    return this.withMutationGate(id, () =>
+      this.submissionOps.promoteQueuedInputInternal(id, opts, undefined, extra?.assertBeforeCommit),
+    )
   }
 
   async promoteQueuedInputGuarded(
@@ -811,11 +873,8 @@ export class ConversationService {
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationSummary> {
     this.assertWritable()
-    return extra?.assertBeforeCommit !== undefined
-      ? this.withMutationGate(id, () =>
-          this.contextOps.resetConversation(id, opts, undefined, extra.assertBeforeCommit),
-        )
-      : this.contextOps.resetConversation(id, opts)
+    const run = () => this.contextOps.resetConversation(id, opts, undefined, extra?.assertBeforeCommit)
+    return extra?.assertBeforeCommit !== undefined ? this.withMutationGate(id, run) : run()
   }
 
   async resetConversationGuarded(
@@ -834,11 +893,9 @@ export class ConversationService {
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<{ taskId: number; conversation: ConversationSummary }> {
     this.assertWritable()
-    return extra?.assertBeforeCommit !== undefined
-      ? this.withMutationGate(id, () =>
-          this.contextOps.compactConversation(id, opts, undefined, extra.assertBeforeCommit),
-        )
-      : this.contextOps.compactConversation(id, opts)
+    return this.withMutationGate(id, () =>
+      this.contextOps.compactConversation(id, opts, undefined, extra?.assertBeforeCommit),
+    )
   }
 
   async compactConversationGuarded(
@@ -927,7 +984,11 @@ export class ConversationService {
   }
 
   async recover(
-    onMissingMirror: (id: number, parentConversationId: number | undefined) => Promise<void>,
+    onMissingMirror: (
+      id: number,
+      parentConversationId: number | undefined,
+      parentAt?: number,
+    ) => Promise<void>,
   ): Promise<{ deferredTierAlignment: boolean }> {
     return recoverConversations(
       {

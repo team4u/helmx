@@ -8,8 +8,9 @@
  *   seconds within ±300s replay window), and `x-helmx-delivery-id` (`^[A-Za-z0-9._:-]{1,128}$`),
  *   signing `${timestamp}.${deliveryId}.${rawBody}` (Buffer-concatenated raw bytes) with timingSafeEqual;
  *   missing/malformed/expired headers or unknown id return uniform 401 unauthorized (no existence oracle,
- *   no secret read before header validation); bounded TTL dedup cache per `${webhookId}:${deliveryId}`
- *   returns idempotent 202 `{accepted:true}` without duplicate delivery;
+ *   no secret read before header validation); bounded TTL dedup cache per `${webhookId}:${rev}:${deliveryId}`
+ *   persisted in `ctx.kv('webhook-dedup')` returns idempotent 202 `{accepted:true}` without duplicate delivery
+ *   across disable/enable or restarts;
  * - The secret lands only in credentials.json pluginSecrets['builtin:triggers']['webhook:<id>']
  *   (0600, via ctx.host.secrets) plus global secrets.addRedaction; the doc stores metadata only;
  * - webhook_create rejects conversation contexts (403 webhook_secret_context_forbidden);
@@ -24,8 +25,9 @@ import {
   type HelmxPluginContext,
   type JsonSchema,
   type PluginActionContext,
+  type PluginKvHandle,
 } from '@helmx/protocol'
-import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
+import { createKeyedQueue, errorMessageOf, listAllKvEntries } from '../shared-helpers.js'
 import {
   MAX_DESCRIPTION,
   MAX_TRIGGER_KEEP_LAST,
@@ -194,19 +196,56 @@ class WebhookDeliveryDedupCache {
   constructor(
     private readonly ttlMs: number = WEBHOOK_DEDUP_TTL_MS,
     private readonly maxEntries: number = WEBHOOK_DEDUP_MAX_ENTRIES,
+    private readonly kv?: PluginKvHandle<number>,
   ) {}
+
+  private deleteKey(key: string): void {
+    this.seen.delete(key)
+    this.kv?.delete(key)
+  }
 
   private pruneExpired(now: number): void {
     for (const [key, expiresAt] of this.seen) {
-      if (expiresAt <= now) this.seen.delete(key)
+      if (expiresAt <= now) this.deleteKey(key)
+    }
+  }
+
+  hydrate(now: number): void {
+    this.seen.clear()
+    if (this.kv === undefined) return
+    const valid: Array<{ key: string; expiresAt: number }> = []
+    for (const entry of listAllKvEntries(this.kv)) {
+      if (typeof entry.value !== 'number' || !Number.isFinite(entry.value) || entry.value <= now) {
+        this.kv.delete(entry.key)
+        continue
+      }
+      valid.push({ key: entry.key, expiresAt: entry.value })
+    }
+    valid.sort((a, b) => a.expiresAt - b.expiresAt)
+    const overflow = Math.max(0, valid.length - this.maxEntries)
+    for (let i = 0; i < overflow; i++) {
+      this.kv.delete(valid[i]!.key)
+    }
+    for (let i = overflow; i < valid.length; i++) {
+      const entry = valid[i]!
+      this.seen.set(entry.key, entry.expiresAt)
     }
   }
 
   has(key: string, now: number): boolean {
-    const expiresAt = this.seen.get(key)
+    let expiresAt = this.seen.get(key)
+    if (expiresAt === undefined && this.kv !== undefined) {
+      const persisted = this.kv.get(key)
+      if (typeof persisted === 'number' && Number.isFinite(persisted) && persisted > now) {
+        this.seen.set(key, persisted)
+        expiresAt = persisted
+      } else if (persisted !== undefined) {
+        this.kv.delete(key)
+      }
+    }
     if (expiresAt === undefined) return false
     if (expiresAt <= now) {
-      this.seen.delete(key)
+      this.deleteKey(key)
       return false
     }
     return true
@@ -219,10 +258,12 @@ class WebhookDeliveryDedupCache {
       while (this.seen.size >= this.maxEntries) {
         const oldest = this.seen.keys().next().value
         if (oldest === undefined) break
-        this.seen.delete(oldest)
+        this.deleteKey(oldest)
       }
     }
-    this.seen.set(key, now + this.ttlMs)
+    const expiresAt = now + this.ttlMs
+    this.seen.set(key, expiresAt)
+    this.kv?.set(key, expiresAt)
   }
 
   getInflight(key: string): Promise<boolean> | undefined {
@@ -241,11 +282,34 @@ class WebhookDeliveryDedupCache {
     for (const key of this.seen.keys()) {
       if (key.startsWith(prefix)) this.seen.delete(key)
     }
+    if (this.kv === undefined) return
+    const keysToDelete: string[] = []
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    for (;;) {
+      const page = this.kv.list({ prefix, ...(cursor !== undefined ? { cursor } : {}) })
+      for (const item of page.items) {
+        if (item.key.startsWith(prefix)) keysToDelete.push(item.key)
+      }
+      const next = page.nextCursor
+      if (next === undefined || next === '' || next === cursor || seenCursors.has(next)) {
+        break
+      }
+      seenCursors.add(next)
+      cursor = next
+    }
+    for (const key of keysToDelete) {
+      this.kv.delete(key)
+    }
   }
 
-  clear(): void {
+  clearMemory(): void {
     this.seen.clear()
     this.inflight.clear()
+  }
+
+  flush(): Promise<void> {
+    return this.kv !== undefined ? this.kv.flush() : Promise.resolve()
   }
 }
 
@@ -419,7 +483,8 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
   }
 
   const secretRedactions = new Map<string, () => void>()
-  const dedup = new WebhookDeliveryDedupCache()
+  const dedupKv = ctx.kv<number>('webhook-dedup')
+  const dedup = new WebhookDeliveryDedupCache(WEBHOOK_DEDUP_TTL_MS, WEBHOOK_DEDUP_MAX_ENTRIES, dedupKv)
   let active = false
   const requestTracker = createWebhookRequestTracker(() => active)
 
@@ -463,6 +528,8 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
         const secret = await host.secrets.get(webhookSecretKey(meta.id))
         if (secret !== undefined) setSecretRedaction(meta.id, secret)
       }
+      dedup.hydrate(Date.now())
+      await dedup.flush()
       active = true
     },
 
@@ -476,7 +543,12 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
       }
       for (const release of secretRedactions.values()) release()
       secretRedactions.clear()
-      dedup.clear()
+      try {
+        await dedup.flush()
+      } catch (flushErr) {
+        console.error(`[triggers] webhook dedup KV flush on stop failed: ${errorMessageOf(flushErr)}`)
+      }
+      dedup.clearMemory()
       mutationQueue.clear()
     },
 
@@ -641,6 +713,7 @@ function createWebhookStore(ctx: HelmxPluginContext): WebhookStore {
         }
         releaseSecretRedaction(id)
         dedup.deletePrefix(`${id}:`)
+        await dedup.flush()
         return { deleted: true }
       })
     },
@@ -737,7 +810,7 @@ function createWebhookRequestHandler(
       return webhookError(409, 'webhook_changed', 'the webhook configuration changed; please resend with the current secret')
     }
 
-    const dedupKey = `${id}:${deliveryId}`
+    const dedupKey = `${id}:${metaAtDispatch.rev}:${deliveryId}`
     for (;;) {
       if (store.dedup.has(dedupKey, Date.now())) {
         return acceptedResponse()
@@ -762,6 +835,7 @@ function createWebhookRequestHandler(
       await dispatch(
         {
           id: `webhook:${id}:${deliveryId}`,
+          requestId: `trigger:webhook:${id}:${metaAtDispatch.rev}:${timestamp}:${deliveryId}`,
           source: `webhook:${id}`,
           text: redactedText,
           whenBusy: 'followUp',
@@ -784,6 +858,11 @@ function createWebhookRequestHandler(
         }),
       )
       store.dedup.record(dedupKey, Date.now())
+      try {
+        await store.dedup.flush()
+      } catch (flushErr) {
+        console.error(`[triggers] webhook dedup KV flush failed: ${safeRedactError(host, flushErr)}`)
+      }
       dispatched = true
     } catch (err) {
       if (err instanceof HelmxError && (err.code === 'runtime_closing' || err.code === 'not_found')) {

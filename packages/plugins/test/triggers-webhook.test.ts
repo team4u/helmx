@@ -33,7 +33,7 @@ import {
   WEBHOOK_REPLAY_WINDOW_SECONDS,
   createWebhookRequestTracker,
 } from '../src/triggers/webhook.js'
-import { MemoryDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
+import { MemoryDocStore, MemoryKvStore, makeConversationSummary } from './helpers/plugin-test-env.js'
 
 /** POSIX 0600 断言：Windows 无 POSIX mode（NTFS 走 ACL），跳过模式位校验。 */
 async function assertCredentialsMode0600(dataDir: string): Promise<void> {
@@ -241,6 +241,7 @@ interface Harness {
   host: PluginHost
   backend: FakeBackend
   docs: MemoryDocStore
+  kv: MemoryKvStore
   credentials: CredentialService
   stash: SecretStash
   dataDir: string
@@ -251,13 +252,14 @@ async function makeHarness(over: Partial<{ closing: boolean }> = {}): Promise<Ha
   const backend = new FakeBackend()
   backend.closing = over.closing ?? false
   const docs = new MemoryDocStore()
+  const kv = new MemoryKvStore()
   const credentials = new CredentialService(dataDir)
   const stash = new SecretStash()
   // 零参工厂：直接注册（secrets/profiles/isClosing/doc.flush 全走宿主端口）。
   // secrets 后端镜像写入真实 CredentialService 供落盘断言（0600 / 精确键 /
   // 跨重启）——生产链路由 runtime 后端直连 credentialsSvc（见 kernel-host）。
   const innerSecrets = backend.secrets
-  const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs })
+  const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs, kv })
   backend.redact = (text) => stash.redact(text)
   backend.redactText = (text) => stash.redact(text)
   backend.secrets = {
@@ -279,7 +281,7 @@ async function makeHarness(over: Partial<{ closing: boolean }> = {}): Promise<Ha
     },
   }
   await host.register(createTriggersPlugin())
-  return { host, backend, docs, credentials, stash, dataDir }
+  return { host, backend, docs, kv, credentials, stash, dataDir }
 }
 
 async function rejectsCode(promise: Promise<unknown>, code: string, status?: number): Promise<void> {
@@ -1763,6 +1765,89 @@ test('A6 脱敏：webhook_create/update 写前脱敏 description；入站文本�
     assert.equal(h.backend.dispatched.at(-1)!.text, 'payload [REDACTED] end')
   } finally {
     release()
+    await h.host.dispose()
+    rmSync(h.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('KV 持久化去重：停用启用与重启后在 TTL 窗口内仍拦截重放，过期或删建后放行并透传 requestId', { timeout: 60_000 }, async (t) => {
+  const h = await makeHarness()
+  const secret = 'whsec-kv-persist'
+  const baseMs = 1_750_000_000_000
+  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
+  let host2: PluginHost | undefined
+  try {
+    await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
+      id: 'hook-persist',
+      secret,
+      mode: 'dedicated',
+      description: 'kv persist dedup',
+    })
+
+    const ts1 = String(Math.floor(Date.now() / 1000))
+    const first = await callWebhookRoute(h.host, 'hook-persist', 'first-body', secret, {
+      timestamp: ts1,
+      deliveryId: 'dlv-persist-1',
+    })
+    assert.equal(first.status, 202)
+    assert.equal(h.backend.dispatched.length, 1)
+    assert.equal(h.backend.dispatched[0]!.id, 'webhook:hook-persist:dlv-persist-1')
+    assert.match(
+      h.backend.dispatched[0]!.requestId ?? '',
+      new RegExp(`^trigger:webhook:hook-persist:[^:]+:${ts1}:dlv-persist-1$`),
+    )
+
+    // 1. 插件 disable + enable 后，同一 deliveryId（签名时间戳仍在 ±300s 内）不得重复投递
+    await h.host.disable(TRIGGERS_PLUGIN_ID, { force: true })
+    await h.host.enable(TRIGGERS_PLUGIN_ID)
+    const afterToggle = await callWebhookRoute(h.host, 'hook-persist', 'replay-after-toggle', secret, {
+      timestamp: String(Number(ts1) + 5),
+      deliveryId: 'dlv-persist-1',
+    })
+    assert.equal(afterToggle.status, 202)
+    assert.deepEqual(await afterToggle.json(), { accepted: true })
+    assert.equal(h.backend.dispatched.length, 1, 'disable/enable 后 TTL 窗口内仍应幂等拦截')
+
+    // 2. 模拟整宿重启（新建 PluginHost 复用同一 docs / kv / dataDir）后仍拦截重放
+    await h.host.dispose()
+    host2 = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir: h.dataDir, host: h.backend, docs: h.docs, kv: h.kv })
+    await host2.register(createTriggersPlugin())
+
+    const afterRestart = await callWebhookRoute(host2, 'hook-persist', 'replay-after-restart', secret, {
+      timestamp: String(Number(ts1) + 15),
+      deliveryId: 'dlv-persist-1',
+    })
+    assert.equal(afterRestart.status, 202)
+    assert.deepEqual(await afterRestart.json(), { accepted: true })
+    assert.equal(h.backend.dispatched.length, 1, '重启恢复 KV 后 TTL 窗口内仍应幂等拦截')
+
+    // 3. TTL 过期后，携带新时间戳与相同 deliveryId 应重新放行
+    t.mock.timers.tick(WEBHOOK_DEDUP_TTL_MS + 1)
+    const ts2 = String(Math.floor(Date.now() / 1000))
+    const afterExpiry = await callWebhookRoute(host2, 'hook-persist', 'fresh-after-ttl', secret, {
+      timestamp: ts2,
+      deliveryId: 'dlv-persist-1',
+    })
+    assert.equal(afterExpiry.status, 202)
+    assert.equal(h.backend.dispatched.length, 2)
+
+    // 4. 删除再以同名重建后（rev 变更且旧前缀 KV 被清理），同 deliveryId 应立即可用
+    await host2.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_delete', { id: 'hook-persist' })
+    await host2.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
+      id: 'hook-persist',
+      secret,
+      mode: 'dedicated',
+      description: 'recreated',
+    })
+    const afterRecreate = await callWebhookRoute(host2, 'hook-persist', 'recreated-delivery', secret, {
+      timestamp: ts2,
+      deliveryId: 'dlv-persist-1',
+    })
+    assert.equal(afterRecreate.status, 202)
+    assert.equal(h.backend.dispatched.length, 3)
+  } finally {
+    t.mock.timers.reset()
+    await host2?.dispose()
     await h.host.dispose()
     rmSync(h.dataDir, { recursive: true, force: true })
   }

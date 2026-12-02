@@ -16,6 +16,22 @@ export type CoreOperationHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE
 
 export type CoreOperationBodyMode = 'required' | 'optional' | 'none'
 
+/**
+ * Authorization policy for ephemeral `process` tokens (`authKind === 'process'`) on Core HTTP endpoints:
+ * - `'allow'`: permitted for any valid process token (default for `GET`);
+ * - `'guarded'`: permitted only against `helmx`-owned targets via `*Guarded` / forced `ownedBy: 'helmx'`;
+ * - `'local-human-governance'`: permitted only for a scoped process token bound to `nodeId === 'local'`
+ *   and a live top-level `ownedBy === 'human'` conversation (passing `CONVERSATION_ACTION_GUARD_CAPABILITY_ID`);
+ * - `'forbid'`: unconditionally rejected with `403 forbidden` (default for non-`GET` methods).
+ */
+export type CoreOperationProcessAuth = 'allow' | 'guarded' | 'local-human-governance' | 'forbid'
+
+/** Execution coordinate scope cryptographically bound to a managed child-process Bearer token. */
+export interface ProcessTokenScope {
+  readonly nodeId: string
+  readonly conversationId?: number
+}
+
 /** Built-in boundary validator names enforced on URL `:param` segments before JSON Schema check. */
 export type CoreOperationParamValidator = 'id' | 'nodeId' | 'forwardId' | 'positiveInt' | 'nonEmpty'
 
@@ -30,6 +46,8 @@ export interface CoreOperationHttpSpec {
   readonly path: string
   /** HTTP success status code (defaults to `200`). */
   readonly status?: number
+  /** Process-token authorization policy (`GET` defaults to `'allow'`; all other methods default to `'forbid'`). */
+  readonly processAuth?: CoreOperationProcessAuth
   /** Maps `:paramName` URL segments to property names on the validated input object. */
   readonly pathParams?: Readonly<Record<string, string>>
   /** Per-path-param boundary validators applied before schema validation. */

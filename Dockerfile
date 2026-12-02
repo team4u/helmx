@@ -41,9 +41,14 @@ RUN node scripts/build.mjs --skip-payload
 
 # 3. Runtime environment configuration
 ENV NODE_ENV=production \
+    HOME=/home/node \
     HELMX_HOST=0.0.0.0 \
     HELMX_PORT=3202 \
     HELMX_DATA_DIR=/data/.helmx
+
+RUN mkdir -p /data/.helmx /home/node && chown -R node:node /data/.helmx /home/node
+
+USER node
 
 VOLUME ["/data/.helmx"]
 EXPOSE 3202

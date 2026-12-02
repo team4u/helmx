@@ -19,6 +19,7 @@ interface RuntimeOwnershipDeps {
   readonly store: HelmxStore
   readonly events: EventHub
   readonly assertWritable?: () => void
+  readonly isDeleting?: (conversationId: number) => 'guarded' | 'unguarded' | undefined
   readonly conversations: { summaryWithOwnership(id: number): ConversationSummary }
 }
 
@@ -64,6 +65,10 @@ export class RuntimeOwnershipManager {
         400,
         { conversationId, owner },
       )
+    }
+    const deletingMode = this.deps.isDeleting?.(conversationId)
+    if (deletingMode === 'unguarded' || (deletingMode === 'guarded' && owner !== 'human')) {
+      throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404, { conversationId })
     }
     if (!this.deps.store.setConvOwnership(conversationId, owner)) return
     this.deps.events.publish('conversation.upsert', this.deps.conversations.summaryWithOwnership(conversationId))

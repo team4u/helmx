@@ -804,3 +804,37 @@ test('models filter: lists disabled models / --disable full-replace / --clear re
   const mutex = await runCliCaptured(['models', 'filter', '--provider', 'faux', '--clear', '--disable', 'faux-1'], env)
   assert.notEqual(mutex.code, 0)
 })
+
+test('strict decimal numeric flags and command-aware --json/--help value preservation', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-flags-')
+  const hub = await startMockHub(
+    {
+      'POST /api/conversations': (body) => ({ body: { id: 42, ...(body as Record<string, unknown>) } }),
+      'GET /api/search?q=q&limit=25': () => ({ body: [] }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  // Empty, hex, scientific, leading-zero numeric literals must fail at CLI boundary
+  for (const rawLimit of ['', '   ', '0x10', ' 1e3 ', '010', '+5', 'Infinity']) {
+    const bad = await runCliCaptured(['search', 'q', `--limit=${rawLimit}`, '--json'], env)
+    assert.equal(bad.code, 1, `expected numeric flag rejection for "${rawLimit}"`)
+    assert.equal(parseCliError(bad).code, 'invalid_flag_value')
+  }
+  const okLimit = await runCliCaptured(['search', 'q', '--limit', '25', '--json'], env)
+  assert.equal(okLimit.code, 0, okLimit.err)
+
+  // Non-boolean option values (-h / --help / --json) are not swallowed as global flags
+  const titleShortHelp = await runCliCaptured(['conversations', 'create', '--title', '-h', '--json'], env)
+  assert.equal(titleShortHelp.code, 0, titleShortHelp.err)
+  assert.equal(JSON.parse(titleShortHelp.out).title, '-h')
+
+  const titleLongHelp = await runCliCaptured(['conversations', 'create', '--title', '--help'], env)
+  assert.equal(titleLongHelp.code, 1)
+  assert.match(titleLongHelp.err, /--title is missing a value/)
+
+  const titleJson = await runCliCaptured(['conversations', 'create', '--title', '--json', '--json'], env)
+  assert.equal(titleJson.code, 1)
+  assert.equal(parseCliError(titleJson).code, 'missing_value')
+})

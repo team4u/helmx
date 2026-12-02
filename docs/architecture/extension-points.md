@@ -39,7 +39,7 @@ flowchart LR
 
 | Hook 名称 | 执行时机 | 核心能力与限制 |
 | :--- | :--- | :--- |
-| **`input`** | 新输入校验通过、入队前 | **唯一可返回 `{ action: 'block', reason }` 拦截投递的 Hook**；可查看宿主已核验并盖章的 `channel`、`origin` 与归一化内容，供提及路由、指令解析使用。 |
+| **`input`** | 新输入校验通过、入队前 | **唯一可返回 `{ action: 'block', reason }` 拦截投递的 Hook**；可查看宿主已核验并盖章的 `channel`、`origin` 与 `id`（三者均不可由 `transform` 篡改，擅改 `origin` / `id` 立即抛 `500 invalid_hook_result`），供提及路由与指令解析使用。 |
 | **`before_turn`** | 每次推理回合构建上下文时 | 向本轮动态注入轻量 `systemBlocks` 或上下文提示（如当前记忆摘录、计划模式只读约束），不直接篡改已持久化历史。 |
 | **`agent_spawn`** | **Around 环绕拦截器**，包裹每次 `spawn` 派生调用 | 传入上下文与 `next()` 续体；可在调用 `next()` 前后拦截预算/深度限制（如 `CONVERSATION_DEPTH_CAPABILITY_ID`、`CONVERSATION_SPAWN_GUARD_CAPABILITY_ID`）或挂载隔离工作目录，并已拿到宿主演算验证后的目标节点与存在性目录。 |
 | **`turn_settled`** | 推理回合正常结束、失败或中止结算时 | 接收不可伪造的触发源 `origin`、最终状态与耗时统计；适用于自动标题总结、Token 速率打标、工作流下一步唤醒与结果汇报。 |
@@ -101,6 +101,7 @@ flowchart LR
    - 对 `text/*` 与 NDJSON 执行流式实时脱敏；
    - 对 `application/json` 与 `*+json` 在 **4 MiB** 阈值内优先执行保持结构完整性的 JSON 语义脱敏，超过 4 MiB 时无缝回落为流式脱敏；
    - 对带 `gzip` / `x-gzip` / `deflate` / `br` 编码的响应先在解压缓冲上限 **16 MiB** 内解压脱敏，超限返回 **`502 plugin_response_too_large`**，未声明的压缩格式返回 **`502 unsupported_plugin_response_encoding`**。
+3. **插件 401 响应标记（`X-Helmx-Plugin-Route: 1`）**：`dispatchPluginRoute` 对插件路由处理函数返回的响应统一附带响应头 **`X-Helmx-Plugin-Route: 1`**（并在 CORS `Access-Control-Expose-Headers` 中放行暴露），使 Web 客户端严格区分"插件自有业务鉴权/上游 401"与"Hub 会话 Token 失效"，避免误清全局登录态与未发送草稿。
 
 ---
 

@@ -117,6 +117,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       const res = await fetch(url, { ...init, headers })
       if (
         res.status === 401 &&
+        res.headers.get('x-helmx-plugin-route') !== '1' &&
         typeof window !== 'undefined' &&
         store.getAuthenticated() &&
         getStoredToken() === token

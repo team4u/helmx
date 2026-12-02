@@ -17,6 +17,7 @@ import {
   type CollabGroupRecord,
   type GroupMemberState,
 } from '../src/swarm/contracts.js'
+import { createBoardHandlers } from '../src/swarm/actions-board.js'
 import { createGroupHandlers, createSwarmDispatchGuard, type SwarmDispatchGuard } from '../src/swarm/actions-group.js'
 
 const GROUP_ID = 'grp_close_1'
@@ -269,4 +270,91 @@ test('closeGroup：abortRunning 先全员中止再并发等结算；结算后仍
   )
   assert.equal(stuck.group.status, 'active')
   assert.equal(stuck.dispatchGuard.isClosing(GROUP_ID), false)
+})
+
+test('boardPost：worktree 已停用/动作不可用/记录缺失时 done 与 handoff 仍落板且省略快照；node_offline 等真实故障继续抛出', { timeout: 60_000 }, async () => {
+  for (const errCode of ['plugin_disabled', 'unknown_action', 'not_found'] as const) {
+    const worker = makeMember({ name: 'w1', conversationId: 11, worktreeId: 'local:/repo/wt-w1' })
+    const group: CollabGroupRecord = {
+      id: GROUP_ID,
+      title: 'Worktree Tolerance',
+      coordinatorConversationId: 1,
+      status: 'active',
+      members: [worker],
+      headSeq: 0,
+      coordinatorNotifiedSeq: 0,
+      coordinatorPendingSeq: 0,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    }
+    const posts: Array<Record<string, unknown>> = []
+    const ctx = {
+      host: {
+        invokeAction: async () => {
+          throw new HelmxError(errCode, `simulated ${errCode}`, errCode === 'not_found' ? 404 : 409)
+        },
+      },
+    } as never
+    const coordinator = {
+      groups: {
+        findGroupByParticipant: (cid: number) =>
+          cid === 11 ? { group, role: 'worker' as const, member: worker } : undefined,
+        getGroup: (id: string) => (id === group.id ? group : undefined),
+        getPosts: () => posts as never[],
+        appendPost: async (_gid: string, post: Record<string, unknown>) => {
+          const saved = { seq: posts.length + 1, createdAt: 2_000, ...post }
+          posts.push(saved)
+          return saved
+        },
+      },
+    } as never
+    const { boardPost } = createBoardHandlers(ctx, coordinator)
+
+    const doneRes = await boardPost({ to: ['coordinator'], kind: 'done', body: 'finished' }, 11)
+    assert.equal(doneRes.post.kind, 'done')
+    assert.equal(doneRes.post.worktreeSnapshot, undefined)
+
+    const handoffRes = await boardPost({ to: ['coordinator'], kind: 'handoff', body: 'ready for review' }, 11)
+    assert.equal(handoffRes.post.kind, 'handoff')
+    assert.equal(handoffRes.post.worktreeSnapshot, undefined)
+    assert.equal(posts.length, 2)
+  }
+
+  // 非可忽略故障（如远端节点离线）不得静默吞掉
+  const worker = makeMember({ name: 'w1', conversationId: 11, worktreeId: 'remote:/repo/wt-w1' })
+  const group: CollabGroupRecord = {
+    id: GROUP_ID,
+    title: 'Offline Propagation',
+    coordinatorConversationId: 1,
+    status: 'active',
+    members: [worker],
+    headSeq: 0,
+    coordinatorNotifiedSeq: 0,
+    coordinatorPendingSeq: 0,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+  }
+  const { boardPost } = createBoardHandlers(
+    {
+      host: {
+        invokeAction: async () => {
+          throw new HelmxError('node_offline', 'remote node is offline', 409)
+        },
+      },
+    } as never,
+    {
+      groups: {
+        findGroupByParticipant: () => ({ group, role: 'worker' as const, member: worker }),
+        getGroup: () => group,
+        getPosts: () => [],
+        appendPost: async () => {
+          throw new Error('appendPost must not run when inspect_worktree fails with node_offline')
+        },
+      },
+    } as never,
+  )
+  await assert.rejects(
+    () => boardPost({ to: ['coordinator'], kind: 'done', body: 'blocked on inspect' }, 11),
+    (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+  )
 })

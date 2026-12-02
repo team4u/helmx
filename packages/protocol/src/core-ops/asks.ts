@@ -66,6 +66,7 @@ export const ASK_CORE_OPERATIONS = [
       pathParams: { askId: 'id' },
       pathValidators: { askId: 'id' },
       bodyMode: 'none',
+      processAuth: 'forbid',
     },
     cli: {
       command: ['asks', 'cancel'],
@@ -90,6 +91,7 @@ export const ASK_CORE_OPERATIONS = [
       pathValidators: { askId: 'id' },
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.askAnswer),
+      processAuth: 'forbid',
     },
     cli: {
       command: ['asks', 'answer'],

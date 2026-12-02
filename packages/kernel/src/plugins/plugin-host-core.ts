@@ -505,19 +505,28 @@ export class PluginHostCore {
         pluginId: string;
         actionId: string;
         idempotent: boolean;
-        surface: 'plugin';
-      }) => {
-        const guards = this.capabilityServiceRegistry.consume<ConversationActionGuardCapability>(
-          CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
-          new Set(getActiveEnabledPluginIds(this.plugins)),
-        );
-        for (const provider of guards) {
-          if (provider.impl && typeof provider.impl.assertActionAllowed === 'function') {
-            provider.impl.assertActionAllowed(input);
-          }
-        }
-      },
+        surface: 'run_action' | 'plugin';
+      }) => this.assertConversationActionGuard(input),
     };
+  }
+
+  assertConversationActionGuard(input: {
+    conversationId: number;
+    pluginId: string;
+    actionId: string;
+    idempotent: boolean;
+    surface: 'run_action' | 'plugin';
+  }): void {
+    this.assertNotDisposed();
+    const guards = this.capabilityServiceRegistry.consume<ConversationActionGuardCapability>(
+      CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+      new Set(getActiveEnabledPluginIds(this.plugins)),
+    );
+    for (const provider of guards) {
+      if (provider.impl && typeof provider.impl.assertActionAllowed === 'function') {
+        provider.impl.assertActionAllowed(input);
+      }
+    }
   }
 
   prepareAction(

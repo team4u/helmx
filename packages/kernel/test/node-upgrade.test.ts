@@ -723,20 +723,16 @@ async function openHubApp(
     kernel: kernel as never,
     port: 0,
   })
-  let token = kernel.processToken ?? ''
-  let disposeToken: (() => void) | undefined
-  if (kernel.started) {
-    const managed = kernel.auth.createProcessToken()
-    token = managed.token
-    disposeToken = () => managed.dispose()
-  }
+  const authStatus = await kernel.auth.status()
+  const { token } = authStatus.configured
+    ? await kernel.auth.login('node-upgrade-pass-12345')
+    : await kernel.auth.setup('node-upgrade-pass-12345')
   return {
     kernel,
     hub,
     token,
     faux,
     close: async () => {
-      disposeToken?.()
       await hub.close()
       await kernel.close()
     },

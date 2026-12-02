@@ -142,6 +142,7 @@ async function openStepsHarness(options: {
   deferServices?: boolean
   skipClientRoot?: boolean
   seedConversations?: ConversationSummary[]
+  getConversationDetail?: PluginHostBackend['getConversationDetail']
 } = {}): Promise<StepsHarness> {
   const dataDir = await makeTempDir('helmx-steps-unit-')
   const clientDir = options.skipClientRoot ? undefined : await makeTempDir('helmx-steps-client-')
@@ -177,6 +178,9 @@ async function openStepsHarness(options: {
       return structuredClone(conv)
     },
     getConversationDetail: async (id, opts) => {
+      if (options.getConversationDetail !== undefined) {
+        return await options.getConversationDetail(id, opts)
+      }
       const conv = conversations.get(id)
       if (!conv) throw new HelmxError('not_found', `Conversation ${id} not found`, 404, { conversationId: id })
       const pages = detailPages.get(id) ?? [[]]
@@ -676,5 +680,80 @@ test('KV hydrate ignores corrupt records and missing conversations', TIMEOUT, as
     assert.equal(h.readSessionDoc(1), null)
   } finally {
     await h.close()
+  }
+})
+
+test('helmx.rewind scans past 5 history pages without truncation and terminates on cyclic cursors', TIMEOUT, async () => {
+  const h = await openStepsHarness()
+  try {
+    await h.host.executeTool(
+      STEPS_TOOL_UPDATE,
+      { steps: [{ title: 'Stale newer step', status: 'in_progress' }] },
+      { conversationId: 1 },
+    )
+    const deepMeta = buildStepsPresentationMeta(
+      [
+        { title: 'Deep step 1', status: 'done' },
+        { title: 'Deep step 2', status: 'in_progress' },
+      ],
+      1,
+    )
+    h.detailPages.set(1, [
+      [{ id: '100', kind: 'helmx.rewind' }],
+      [{ id: '90', kind: 'pi.assistant' }],
+      [{ id: '80', kind: 'pi.assistant' }],
+      [{ id: '70', kind: 'pi.assistant' }],
+      [{ id: '60', kind: 'pi.assistant' }],
+      [{ id: '50', kind: 'pi.assistant' }],
+      [
+        {
+          id: '40',
+          kind: 'pi.tool-result',
+          model: [{ role: 'toolResult', toolName: STEPS_TOOL_UPDATE, isError: false, details: deepMeta }],
+        },
+      ],
+    ])
+    await h.dispatchEvent('conversation.entry', {
+      type: 'conversation.entry',
+      conversationId: 1,
+      entry: { id: '100', kind: 'helmx.rewind' },
+    })
+    const rewound = h.readSessionDoc(1)
+    assert.equal(rewound?.steps.length, 2)
+    assert.equal(rewound?.steps[1]?.title, 'Deep step 2')
+  } finally {
+    await h.close()
+  }
+
+  // Cyclic nextCursor must terminate safely without infinite pagination
+  let cycleCalls = 0
+  const conv1 = makeConversationSummary({ id: 1, stateChangeSeq: 1 })
+  const cyclic = await openStepsHarness({
+    seedConversations: [conv1],
+    getConversationDetail: async (_id, opts) => {
+      cycleCalls += 1
+      const nextCursor = opts?.cursor === undefined ? 'c1' : opts.cursor === 'c1' ? 'c2' : 'c1'
+      return {
+        ...structuredClone(conv1),
+        entries: [{ id: String(100 - cycleCalls), kind: 'pi.assistant' }],
+        nextCursor,
+      }
+    },
+  })
+  try {
+    await cyclic.host.executeTool(
+      STEPS_TOOL_UPDATE,
+      { steps: [{ title: 'Active step', status: 'in_progress' }] },
+      { conversationId: 1 },
+    )
+    await cyclic.dispatchEvent('conversation.entry', {
+      type: 'conversation.entry',
+      conversationId: 1,
+      entry: { id: '200', kind: 'helmx.rewind' },
+    })
+    assert.equal(cycleCalls, 3)
+    assert.equal(cyclic.readSessionDoc(1), null)
+  } finally {
+    await cyclic.close()
   }
 })

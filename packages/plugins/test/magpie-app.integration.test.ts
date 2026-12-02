@@ -164,7 +164,12 @@ test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→�
     hub = await startHub({ kernel: app.kernel, port: 0 })
     const credential = app.kernel.auth.createProcessToken()
     releaseCredential = credential.dispose
-    const env = { HELMX_HUB_URL: hub.url, HELMX_DATA_DIR: join(dataDir, 'cli'), HELMX_TOKEN: credential.token, HELMX_CONVERSATION_ID: '1' }
+    const env = {
+      HELMX_HUB_URL: hub.url,
+      HELMX_DATA_DIR: join(dataDir, 'cli'),
+      HELMX_TOKEN: credential.tokenForScope({ nodeId: 'local', conversationId: 1 }),
+      HELMX_CONVERSATION_ID: '1',
+    }
     async function cli(args: string[]) {
       let out = '', err = ''
       const code = await runCli([...args, '--json'], { env, stdout: (text) => { out += text }, stderr: (text) => { err += text } })

@@ -13,9 +13,10 @@
  * Outbound JSON is redacted when `kernel.stash` is present; plugin action results are returned
  * verbatim (`null` stays `null`, while `undefined` violates the output contract and returns 500).
  */
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type ProcessTokenScope } from '@helmx/protocol'
 import type { EventHub } from '../runtime/events.js'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
+import { assertProcessAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
 import type { RouteContext } from './route-context.js'
 import {
@@ -61,6 +62,7 @@ export type CoreRoutesTarget = AuthRoutesTarget &
 
 export interface HandleApiOptions {
   readonly authKind?: 'user' | 'process'
+  readonly processScope?: ProcessTokenScope
 }
 
 export async function handleApi(
@@ -73,13 +75,18 @@ export async function handleApi(
   const segments = url.pathname.split('/').filter((s) => s.length > 0)
   // Strip api prefix
   if (segments[0] === 'api') segments.shift()
+  const authKind = options?.authKind ?? 'user'
+  const processScope = options?.processScope
   // hub.ts path validation does not mutate Request; parse and decode path segments from the original URL here.
   const ctx: RouteContext = {
     request,
     method: request.method,
     segments: segments.map((s) => decodeSegment(s)),
     url,
-    authKind: options?.authKind ?? 'user',
+    authKind,
+    ...(processScope !== undefined ? { processScope } : {}),
+    assertProcessAuth: (policy, action) =>
+      assertProcessAuth({ authKind, processScope }, kernel, policy, action),
   }
 
   try {

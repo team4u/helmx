@@ -49,6 +49,8 @@ interface ConversationProfileHost {
   readonly setEffectiveModelRef?: (id: number, rawRef: string | undefined) => void
   /** Schedule context usage recalculation after model/thinking alignment (window/threshold may change); omitted skips. */
   readonly scheduleContextUsageRefresh?: (id: number) => void
+  /** Deleting barrier probe: prevents background profile alignment from configuring/upserting a deleting conversation. */
+  readonly isDeleting?: (id: number) => boolean
 }
 
 /** Resolved effective model details including the winning pre-dereference symbolic or concrete ref. */
@@ -164,6 +166,7 @@ export class ConversationProfileService {
   ): Promise<{ deferredProvider?: boolean }> {
     const batchProfiles = profileCache ?? new Map<string, Promise<Profile | undefined>>()
     return this.withConversationChange(id, async () => {
+      if (this.host.isDeleting?.(id) === true || this.host.store.isDeleted(id)) return {}
       if (this.host.hasRuntimeModelOverride?.(id) === true) return {}
       const meta = this.host.store.getConv(id)
       if (!meta) return {}
@@ -220,6 +223,7 @@ export class ConversationProfileService {
         this.host.setEffectiveModelRef?.(id, nextEffectiveModelRef)
       }
       if (metaChanged) {
+        if (this.host.isDeleting?.(id) === true || this.host.store.isDeleted(id)) return {}
         const latest = this.host.store.getConv(id)
         if (!latest) return {}
         // Preserve `latest.updatedAt`: model/thinking inheritance alignment is non-activity maintenance and must not
@@ -235,6 +239,7 @@ export class ConversationProfileService {
         // covers forks and profile cascade refreshes, while initial observe uses adoptInitial as backstop).
         this.host.scheduleContextUsageRefresh?.(id)
       }
+      if (this.host.isDeleting?.(id) === true || this.host.store.isDeleted(id)) return {}
       if (emitEvent) this.host.events.publish('conversation.upsert', this.host.summaryWithOwnership(id))
       return {}
     })

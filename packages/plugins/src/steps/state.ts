@@ -36,7 +36,6 @@ import {
 } from './contracts.js'
 
 const REWIND_SCAN_PAGE_LIMIT = 500
-const REWIND_SCAN_MAX_PAGES = 5
 
 export interface StepsStateManager {
   isStopping(): boolean
@@ -143,12 +142,15 @@ export function createStepsStateManager(deps: {
   const findLatestVisibleStepsBeforeRewind = async (
     conversationId: number,
   ): Promise<StepsToolPresentationMeta | undefined> => {
+    const seenCursors = new Set<string>()
     let cursor: string | undefined
-    for (let pageIndex = 0; pageIndex < REWIND_SCAN_MAX_PAGES; pageIndex++) {
+    for (;;) {
+      if (stopping) return undefined
       const detail = await ctx.host.getConversationDetail(conversationId, {
         limit: REWIND_SCAN_PAGE_LIMIT,
         ...(cursor !== undefined ? { cursor } : {}),
       })
+      if (stopping) return undefined
       for (let i = detail.entries.length - 1; i >= 0; i--) {
         const entry = detail.entries[i]!
         if (entry.kind === 'pi.reset') {
@@ -159,8 +161,10 @@ export function createStepsStateManager(deps: {
           return meta
         }
       }
-      if (detail.nextCursor === undefined || detail.nextCursor === '') break
-      cursor = detail.nextCursor
+      const next = detail.nextCursor
+      if (next === undefined || next === '' || next === cursor || seenCursors.has(next)) break
+      seenCursors.add(next)
+      cursor = next
     }
     return undefined
   }

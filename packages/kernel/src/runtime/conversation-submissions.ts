@@ -35,6 +35,8 @@ export interface ConversationSubmissionHost {
   readonly isStarted: () => boolean
   readonly assertMutationGuard: (id: number, guard: GuardedMutationExpectation) => void
   readonly withMutationGate: <T>(id: number, op: () => Promise<T>) => Promise<T>
+  readonly isDeleting: (id: number) => boolean
+  readonly assertNotDeleting: (id: number) => void
   readonly hasAutoResetRuntimeModel?: (id: number) => boolean
   readonly resetRuntimeModelOnRunEnd?: (id: number, opts?: { insideMutationGate?: boolean }) => Promise<void>
 }
@@ -167,6 +169,7 @@ export class ConversationSubmissionService {
     }
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     assertBeforeCommit?.()
+    this.host.assertNotDeleting(id)
     requireConv(this.host.store, id)
     const sub = await getSdkSubmission(this.host.harness, raw, BACKGROUND_CONTEXT)
     const rec = sub ? await sub.status(BACKGROUND_CONTEXT) : undefined
@@ -176,6 +179,7 @@ export class ConversationSubmissionService {
         submissionId: raw,
       })
     }
+    this.host.assertNotDeleting(id)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     assertBeforeCommit?.()
     return { sub, rec }
@@ -231,6 +235,7 @@ export class ConversationSubmissionService {
             ...('entry' in record && typeof record.entry === 'number' ? { entryId: record.entry } : {}),
           }
         }
+        this.host.assertNotDeleting(id)
         if (guard !== undefined) this.host.assertMutationGuard(id, guard)
         assertBeforeCommit?.()
         const inbox = await tx.doc(InboxDoc, asConversationId(id))
@@ -263,9 +268,11 @@ export class ConversationSubmissionService {
 
   async abortConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<void> {
     const run = async (): Promise<void> => {
+      if (this.host.isDeleting(id)) return
       opts?.assertBeforeCommit?.()
       const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
       if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+      if (this.host.isDeleting(id)) return
       opts?.assertBeforeCommit?.()
       const wasBusy = this.host.tracker.hasLiveWork(id)
       await conversation.abort(BACKGROUND_CONTEXT)
@@ -275,13 +282,17 @@ export class ConversationSubmissionService {
       if (wasBusy) this.host.tracker.settleAborted(id)
       else this.host.tracker.clearQueuedTracking(id)
     }
+    if (this.host.isDeleting(id)) return
     return opts?.assertBeforeCommit !== undefined ? this.host.withMutationGate(id, run) : run()
   }
 
   async abortConversationGuarded(id: number, guard: GuardedMutationExpectation): Promise<void> {
+    if (this.host.isDeleting(id)) return
     return this.host.withMutationGate(id, async () => {
+      if (this.host.isDeleting(id)) return
       if (!this.host.isStarted()) {
         const inspection = await this.host.harness.inspect(BACKGROUND_CONTEXT)
+        if (this.host.isDeleting(id)) return
         if (inspection.scheduling === 'paused') {
           let matched = false
           for (const task of inspection.tasks) {
@@ -298,6 +309,7 @@ export class ConversationSubmissionService {
       }
       const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
       if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+      if (this.host.isDeleting(id)) return
       this.host.assertMutationGuard(id, guard)
       const wasBusy = this.host.tracker.hasLiveWork(id)
       await conversation.abort(BACKGROUND_CONTEXT)

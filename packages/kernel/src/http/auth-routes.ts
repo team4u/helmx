@@ -11,7 +11,7 @@ import type { RouteContext } from './route-context.js'
 
 export interface AuthRoutesTarget {
   readonly auth: Pick<AuthService, 'status' | 'verifyToken' | 'setup' | 'login'> &
-    Partial<Pick<AuthService, 'verifyTokenKind'>>
+    Partial<Pick<AuthService, 'verifyTokenKind' | 'verifyTokenAuth'>>
 }
 
 function dispatchAuthRoutes(

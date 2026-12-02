@@ -103,10 +103,10 @@ helmx env exec --node dev-win --cwd 'C:\Users\alice\repo' --stream -- git status
 
 ## 用 Docker 部署 Hub
 
-仓库自带的 [docker-compose.yml](../../docker-compose.yml) 将宿主机的 `3333` 端口映射到容器内 `3202`，并将数据持久化到宿主机 `~/.helmx-hub-docker`（与宿主机 `~/.helmx` 隔离，避免锁冲突）。在仓库根目录执行：
+仓库自带的 [docker-compose.yml](../../docker-compose.yml) 以非 root `node` 用户运行容器，将宿主机的 `3333` 端口映射到容器内 `3202`，并使用命名卷 `helmx-hub-data` 持久化数据（与宿主机 `~/.helmx` 隔离，避免锁冲突）。当宿主机映射端口或反向代理改变外部访问地址时，请显式设置 `HELMX_PUBLIC_URL`（如 `http://<server-lan-ip>:3333`）使 `nodes issue` 优先生成外部可达的接入地址：
 
 ```bash
-docker compose up -d --build
+HELMX_PUBLIC_URL=http://<server-lan-ip>:3333 docker compose up -d --build
 ```
 
 在宿主机访问 <http://127.0.0.1:3333>（局域网内可信任网络下通过宿主机局域网 IP 访问 `3333`）。若需要容器里的 Hub 操作宿主机上的代码仓库，在宿主机另行安装并启动 `helmx-node` 接入容器内的 Hub，在会话中选中该节点并填写宿主机路径即可。
@@ -138,9 +138,10 @@ Hub 安装程序根目录默认位于 `~/.helmx-hub`，各组件运行数据默�
 | `HELMX_HUB_INSTALL_ROOT` | npm 模式下 Hub 版本与启动器根目录，默认 `~/.helmx-hub`。 |
 | `HELMX_DATA_DIR` | 组件的运行数据目录，默认 `~/.helmx`。 |
 | `HELMX_HOST` / `HELMX_PORT` | Hub 监听地址和端口，默认 `127.0.0.1:3202`。 |
+| `HELMX_PUBLIC_URL` | 端口映射或反向代理场景下对外通告的规范根 URL（如 `http://<host>:3333`），优先排在节点接入地址首位。 |
 | `HELMX_WEB_DIST_DIR` | Hub 托管的 Web 静态文件目录；设为 `false`、`0` 或空字符串可关闭托管。 |
 | `HELMX_HUB_URL` | CLI 或节点访问的 Hub 地址。 |
-| `HELMX_TOKEN` | CLI 显式使用的令牌，优先于已保存登录凭据。 |
+| `HELMX_TOKEN` | CLI 显式使用的令牌；若未显式提供 `HELMX_HUB_URL`，会沿用登录凭据记录的 `hubUrl`（在 `HELMX_ENV=1` 受管进程内缺少 `HELMX_HUB_URL` 时显式报错）。 |
 | `HELMX_CONVERSATION_ID` / `HELMX_NODE_ID` | 支持 `--current` 的 CLI 命令用它们定位当前会话或节点。 |
 | `HELMX_CWD` | Hub 默认工作目录；受管执行中表示会话工作目录。 |
 | `HELMX_MODEL` | 覆盖 Hub 启动时的默认模型。 |

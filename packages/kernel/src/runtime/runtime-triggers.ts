@@ -22,7 +22,7 @@ interface RuntimeTriggerDispatcherDeps {
   submitInput(
     id: number,
     text: string,
-    opts?: { origin?: 'human' | 'agent' | 'trigger'; whenBusy?: 'steer' | 'followUp' | 'reject' },
+    opts?: { origin?: 'human' | 'agent' | 'trigger'; whenBusy?: 'steer' | 'followUp' | 'reject'; requestId?: string },
   ): Promise<unknown>
 }
 
@@ -87,19 +87,24 @@ export class RuntimeTriggerDispatcher {
       )
     }
     const text = this.defang(envelope)
+    const submitOpts = {
+      origin: 'trigger' as const,
+      whenBusy,
+      ...(envelope.requestId !== undefined ? { requestId: envelope.requestId } : {}),
+    }
     if (envelope.targetConversationId !== undefined) {
       // Explicit target: deleted/invalid targets fail loudly with not_found (never masked by default re-routing).
       this.deps.getConversation(envelope.targetConversationId)
-      await this.deps.submitInput(envelope.targetConversationId, text, { origin: 'trigger', whenBusy })
+      await this.deps.submitInput(envelope.targetConversationId, text, submitOpts)
       return
     }
     const target = await this.resolveDefaultTriggerTarget()
     try {
-      await this.deps.submitInput(target, text, { origin: 'trigger', whenBusy })
+      await this.deps.submitInput(target, text, submitOpts)
     } catch (err) {
       if (!(err instanceof HelmxError && err.code === 'not_found')) throw err
       const resolved = await this.resolveDefaultTriggerTarget()
-      await this.deps.submitInput(resolved, text, { origin: 'trigger', whenBusy })
+      await this.deps.submitInput(resolved, text, submitOpts)
     }
   }
 }

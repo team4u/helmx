@@ -23,10 +23,12 @@ const hostname = process.env.HELMX_HOST ?? '127.0.0.1';
 // By default, probe ../../web/dist relative to this hub entrypoint (see web-dist.ts); the kernel performs no default probing
 // and does not guess paths from where @helmx/kernel is installed inside node_modules.
 const { webDistDir } = resolveWebDistOption(process.env.HELMX_WEB_DIST_DIR, dirname(fileURLToPath(import.meta.url)));
+const publicUrl = process.env.HELMX_PUBLIC_URL?.trim();
 const app = await createHelmx({
   dataDir: process.env.HELMX_DATA_DIR,
   cwd: process.env.HELMX_CWD ?? process.cwd(),
   model: process.env.HELMX_MODEL,
+  ...(publicUrl ? { publicUrl } : {}),
   // Two-phase boot: assemble + recover only. The HTTP listener (incl. `/ws/node`) opens below
   // BEFORE `kernel.start()` so remote nodes reconnect while the kernel is still pre-start; the
   // kernel's bounded node-join grace then waits for recovery-dependent registered nodes before

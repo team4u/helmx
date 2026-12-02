@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  collectDrawerConversationIds,
   getRememberedConversationDrawer,
   isDrawerFrameKeepAlive,
   MAX_DRAWER_STACK_DEPTH,
@@ -52,6 +53,17 @@ test('drawer-stack-model 纯函数契约：去重截断、深度上限 5、工�
     67,
   )
   assert.deepEqual(pruned, [{ kind: 'workbench', tab: 'artifacts' }])
+
+  assert.deepEqual(
+    collectDrawerConversationIds([
+      { kind: 'workbench', tab: 'artifacts' },
+      { kind: 'conversation', conversationId: 67 },
+      { kind: 'workbench', conversationId: 67, tab: 'artifacts' },
+      { kind: 'workbench', conversationId: 88, tab: 'changes' },
+    ]),
+    [67, 88],
+    '应同时收集 conversation 与携带 conversationId 的 workbench 帧并去重',
+  )
 })
 
 test('drawer-stack-model 按会话记忆纯函数契约：LRU 淘汰、浅拷贝隔离、空栈清理与删除级联裁剪', { timeout: 60_000 }, () => {

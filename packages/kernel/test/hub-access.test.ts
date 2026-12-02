@@ -14,7 +14,7 @@ import { useTempDir } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { NodeManager } from '../src/runtime/node-manager.js'
 import { SecretStash } from '../src/services/index.js'
-import { buildHubAccessInfo, isUsableFqdn, parseHostsFileForFqdn, resolveHostFqdn } from '../src/runtime/hub-access.js'
+import { buildHubAccessInfo, isUsableFqdn, normalizePublicHubUrl, parseHostsFileForFqdn, resolveHostFqdn } from '../src/runtime/hub-access.js'
 import { startHub } from '../src/http/index.js'
 import { makeFauxModels } from './helpers.js'
 
@@ -497,6 +497,102 @@ test('GET /api/nodes/endpoints and POST /api/nodes/issue: server connectGuide, e
     assert.equal(badIssueRes.status, 400)
     const badJson = (await badIssueRes.json()) as { error?: { code?: string } }
     assert.equal(badJson.error?.code, 'validation_error')
+  } finally {
+    await hub.close()
+    await kernel.close()
+  }
+})
+
+test('HELMX_PUBLIC_URL (publicUrl): prioritized ahead of container/LAN NICs, overrides loopbackOnly, deduplicates, and fails fast on invalid URL', { timeout: 60_000 }, async (t) => {
+  // 1. Container wildcard 0.0.0.0:3202 behind host port mapping 3333 places publicUrl first cleanly
+  const mapped = buildHubAccessInfo({
+    listen: { host: '0.0.0.0', port: 3202 },
+    publicUrl: 'http://hub.example.com:3333/',
+    interfaces: { eth0: [ipv4('172.17.0.2')] },
+    osHostname: 'container-abc',
+  })
+  assert.ok(mapped !== undefined)
+  assert.equal(mapped.loopbackOnly, false)
+  assert.deepEqual(mapped.endpoints[0], {
+    url: 'http://hub.example.com:3333',
+    host: 'hub.example.com',
+    kind: 'hostname',
+  })
+  assert.ok(mapped.endpoints.some((ep) => ep.url === 'http://172.17.0.2:3202'))
+
+  // 2. Deduplicates when publicUrl matches an existing NIC endpoint while preserving priority
+  const deduped = buildHubAccessInfo({
+    listen: { host: '0.0.0.0', port: 3202 },
+    publicUrl: 'http://172.17.0.2:3202',
+    interfaces: SAMPLE_INTERFACES,
+    osHostname: 'dev-box.local',
+  })
+  assert.ok(deduped !== undefined)
+  assert.equal(deduped.endpoints[0]!.url, 'http://172.17.0.2:3202')
+  assert.equal(deduped.endpoints.filter((ep) => ep.url === 'http://172.17.0.2:3202').length, 1)
+
+  // 3. Loopback listener with non-loopback publicUrl (reverse proxy) flips loopbackOnly to false; loopback publicUrl keeps true
+  const proxied = buildHubAccessInfo({
+    listen: { host: '127.0.0.1', port: 3202 },
+    publicUrl: 'https://hub.example.com:443',
+  })
+  assert.ok(proxied !== undefined)
+  assert.equal(proxied.loopbackOnly, false)
+  assert.equal(proxied.endpoints[0]!.url, 'https://hub.example.com')
+
+  const loopbackPublic = buildHubAccessInfo({
+    listen: { host: '127.0.0.1', port: 3202 },
+    publicUrl: 'http://127.0.0.1:3333',
+  })
+  assert.ok(loopbackPublic !== undefined)
+  assert.equal(loopbackPublic.loopbackOnly, true)
+  assert.equal(loopbackPublic.endpoints[0]!.url, 'http://127.0.0.1:3333')
+
+  // 4. Rejects malformed publicUrl inputs strictly
+  for (const invalid of [
+    'not a url',
+    'ftp://hub.example.com:3333',
+    'https://user:pass@hub.example.com:3333',
+    'https://hub.example.com/subpath',
+    'https://hub.example.com/?x=1',
+    'https://hub.example.com/#frag',
+  ]) {
+    assert.throws(
+      () => normalizePublicHubUrl(invalid),
+      (err: unknown) =>
+        err instanceof Error &&
+        (err as { code?: string; status?: number }).code === 'validation_error' &&
+        (err as { status?: number }).status === 400,
+    )
+  }
+
+  // 5. KernelRuntime.open propagates publicUrl into live Hub access info and fails fast on malformed publicUrl
+  const dir = useTempDir(t, 'helmx-public-url-')
+  await assert.rejects(
+    KernelRuntime.open({ dataDir: dir, model: 'faux/faux-1', models: makeFauxModels() as never, autoResume: false, publicUrl: 'ftp://bad.example', externalSkillRoots: [] }),
+    (err: unknown) =>
+      err instanceof Error &&
+      (err as { code?: string; status?: number }).code === 'validation_error' &&
+      (err as { status?: number }).status === 400,
+  )
+
+  const kernel = await KernelRuntime.open({
+    dataDir: dir,
+    cwd: dir,
+    model: 'faux/faux-1',
+    models: makeFauxModels() as never,
+    autoResume: false,
+    publicUrl: 'http://198.51.100.20:3333/',
+    externalSkillRoots: [],
+  })
+  const hub = await startHub({ kernel, port: 0, hostname: '127.0.0.1' })
+  try {
+    await kernel.start()
+    const access = kernel.nodes.getHubAccess()
+    assert.equal(access.loopbackOnly, false)
+    assert.equal(access.endpoints[0]!.url, 'http://198.51.100.20:3333')
+    const issued = await kernel.nodes.issueNodeToken('nat-node')
+    assert.equal(issued.connectGuide.hubUrl, 'http://198.51.100.20:3333')
   } finally {
     await hub.close()
     await kernel.close()

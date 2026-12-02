@@ -6,6 +6,7 @@
  * domain handler matches only segments at or below its own prefix: exact method + path segment matching,
  * exact segment count required, and extra segments always return domain-level 404 (never fall through).
  */
+import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
 import { errorResponse, readBinaryBodyWithLimit, type JsonRedactor } from './http-utils.js'
 import { ValidationError } from './validate.js'
 
@@ -17,6 +18,13 @@ export interface RouteContext {
   url: URL
   /** Authenticated credential classification stamped by Hub middleware (defaults to `'user'` on direct `handleApi`). */
   readonly authKind?: 'user' | 'process'
+  /** Cryptographically verified `(nodeId, conversationId)` scope attached to scoped process tokens. */
+  readonly processScope?: ProcessTokenScope
+  /** Host-wired process-token authorization guard shared across HTTP domain dispatchers. */
+  readonly assertProcessAuth?: (
+    policy: CoreOperationProcessAuth,
+    action: { pluginId: string; actionId: string; idempotent?: boolean },
+  ) => Promise<void>
 }
 
 export function methodNotAllowed(redactor: JsonRedactor | undefined, method: string): Response {

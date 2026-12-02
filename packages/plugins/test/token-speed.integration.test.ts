@@ -219,6 +219,10 @@ export function ConfigPanel() {
 
   // 验证 setConfig 经 HTTP API 变更配置后，publicConfig 更新且 secret 依旧不可见
   const handler = createHubHandler(env.app.kernel)
+  const authStatus = await env.app.kernel.auth.status()
+  const { token: userToken } = authStatus.configured
+    ? await env.app.kernel.auth.login('token-speed-pass-12345')
+    : await env.app.kernel.auth.setup('token-speed-pass-12345')
   const procToken = env.app.kernel.auth.createProcessToken()
   const changedEvents: PluginSummary[] = []
   const off = env.app.kernel.onEvent('plugin.changed', (payload) => {
@@ -232,7 +236,7 @@ export function ConfigPanel() {
       new Request('http://127.0.0.1:3202/api/plugins/test%3Apublic-config-client/config', {
         method: 'PUT',
         headers: {
-          authorization: `Bearer ${procToken.token}`,
+          authorization: `Bearer ${userToken}`,
           'content-type': 'application/json',
         },
         body: JSON.stringify({

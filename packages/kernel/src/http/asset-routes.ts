@@ -91,7 +91,19 @@ export async function postConversationArtifact(
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   // Verify conversation exists upfront (missing -> 404 immediately to avoid orphaned artifacts).
-  await kernel.conversations.getConversationDetail(id, { limit: 1 })
+  const detail = await kernel.conversations.getConversationDetail(id, { limit: 1 })
+  if (
+    ctx.authKind === 'process' &&
+    (detail.ownedBy ?? 'human') !== 'helmx' &&
+    ctx.processScope?.conversationId !== id
+  ) {
+    throw new HelmxError(
+      'forbidden',
+      `process token cannot upload artifacts to human-owned conversation #${id}`,
+      403,
+      { conversationId: id, authKind: 'process' },
+    )
+  }
   const contentType = (ctx.request.headers.get('content-type') ?? '').toLowerCase()
   let name: string
   let bytes: Uint8Array

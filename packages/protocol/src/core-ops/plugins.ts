@@ -195,6 +195,7 @@ export const PLUGIN_CORE_OPERATIONS = [
       method: 'POST',
       path: '/api/plugins/doctor',
       bodyMode: 'required',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'doctor'],
@@ -222,6 +223,7 @@ export const PLUGIN_CORE_OPERATIONS = [
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginConfigPut),
       methodNotAllowed: true,
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'config'],
@@ -252,6 +254,7 @@ export const PLUGIN_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'id' },
       bodyMode: 'none',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'enable'],
@@ -277,6 +280,7 @@ export const PLUGIN_CORE_OPERATIONS = [
       queryParams: ['force'],
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginDisable),
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'disable'],
@@ -305,6 +309,7 @@ export const PLUGIN_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'id' },
       bodyMode: 'none',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'reload'],
@@ -326,6 +331,7 @@ export const PLUGIN_CORE_OPERATIONS = [
       method: 'POST',
       path: '/api/plugins/rescan',
       bodyMode: 'none',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'rescan'],
@@ -346,6 +352,7 @@ export const PLUGIN_CORE_OPERATIONS = [
       method: 'POST',
       path: '/api/plugins/install',
       bodyMode: 'required',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'install'],
@@ -367,6 +374,7 @@ export const PLUGIN_CORE_OPERATIONS = [
       pathValidators: { id: 'id' },
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginUpdate),
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'update'],
@@ -393,6 +401,7 @@ export const PLUGIN_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'id' },
       bodyMode: 'none',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'remove'],

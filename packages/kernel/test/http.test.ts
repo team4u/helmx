@@ -405,6 +405,9 @@ async function registerRoutePlugin(host: PluginHost): Promise<void> {
         path: '/status',
         handler: (req) => {
           privateHandlerCalls.push(req)
+          if (new URL(req.url).searchParams.get('probe') === 'plugin-401') {
+            return Response.json({ error: { code: 'upstream_expired', message: 'plugin 401' } }, { status: 401 })
+          }
           return Response.json({ ok: true })
         },
       })
@@ -1997,6 +2000,28 @@ test('real PluginHost routes: encoded pluginId also matches (consistent across f
   const pub = await call(handler, 'POST', '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2', { auth: false, body: {} })
   assert.equal(pub.status, 200)
   assert.equal(pub.body.got, '/api/plugins/builtin%3Atriggers/routes/webhook/hook-2')
+})
+
+test('real PluginHost routes: plugin handler 401 sets X-Helmx-Plugin-Route & CORS expose header while Hub auth 401 does not', { timeout: 60_000 }, async () => {
+  const { handler } = makeHandlers()
+  const hubRejected = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status', {
+    auth: false,
+    origin: 'http://localhost:3201',
+  })
+  assert.equal(hubRejected.status, 401)
+  assert.equal(hubRejected.headers.get('x-helmx-plugin-route'), null)
+
+  const pluginReturned = await call(handler, 'GET', '/api/plugins/builtin:triggers/routes/status?probe=plugin-401', {
+    origin: 'http://localhost:3201',
+  })
+  assert.equal(pluginReturned.status, 401)
+  assert.equal(pluginReturned.headers.get('x-helmx-plugin-route'), '1')
+  assert.equal(pluginReturned.body.error.code, 'upstream_expired')
+  const exposed = pluginReturned.headers.get('access-control-expose-headers') ?? ''
+  assert.ok(
+    exposed.split(',').some((token) => token.trim().toLowerCase() === 'x-helmx-plugin-route'),
+    `expected X-Helmx-Plugin-Route in Access-Control-Expose-Headers, got: ${exposed}`,
+  )
 })
 
 test('plugins list; config PUT enforces { values } wrapper', { timeout: 60_000 }, async () => {

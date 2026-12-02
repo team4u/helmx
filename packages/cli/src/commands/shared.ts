@@ -235,7 +235,7 @@ export function repeatedValues(flags: Map<string, unknown>, name: string): strin
  * empty keys are rejected; later duplicate keys overwrite earlier ones.
  */
 export function parseKeyValues(rawItems: readonly string[], flagName: string): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
+  const out: Record<string, unknown> = Object.create(null)
   for (const item of rawItems) {
     const eq = item.indexOf('=')
     if (eq <= 0) {
@@ -243,7 +243,12 @@ export function parseKeyValues(rawItems: readonly string[], flagName: string): R
     }
     const key = item.slice(0, eq)
     const raw = item.slice(eq + 1)
-    out[key] = parseScalarValue(raw)
+    Object.defineProperty(out, key, {
+      value: parseScalarValue(raw),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
   }
   return out
 }

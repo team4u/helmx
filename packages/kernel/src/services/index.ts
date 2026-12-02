@@ -57,6 +57,8 @@ export {
   AuthAlreadyConfiguredError,
   InvalidCredentialsError,
   WeakPasswordError,
+  type ProcessTokenHandle,
+  type VerifiedTokenAuth,
 } from './auth.js'
 
 export {

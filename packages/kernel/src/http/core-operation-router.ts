@@ -15,6 +15,7 @@ import {
   type JsonSchema,
 } from '@helmx/protocol'
 import { errorResponse, jsonOk, readJsonBody, type JsonRedactor } from './http-utils.js'
+import { assertProcessRequestAuth } from './process-auth.js'
 import {
   methodNotAllowed,
   parseOptionalBooleanFlag,
@@ -397,6 +398,14 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
         }
         return errorResponse(redactor, 404, 'not_found', 'route not found')
       }
+
+      const processPolicy =
+        route.spec.http.processAuth ?? (route.spec.http.method === 'GET' ? 'allow' : 'forbid')
+      await assertProcessRequestAuth(ctx, processPolicy, {
+        pluginId: `core:${route.spec.domain}`,
+        actionId: route.spec.id,
+        idempotent: route.spec.action !== false && route.spec.action.idempotent === true,
+      })
 
       const pathObj = matchSegments(route.segments, ctx.segments)
       const bodyObj = CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ.has(route.spec.key)

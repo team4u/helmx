@@ -472,39 +472,46 @@ export class RuntimeAgentSpawn {
           (text) => this.deps.stashService.redact(text),
         )
         const parentToolCallId = finalRequest.parentToolCallId
-        this.deps.store.upsertConv({
-          id: childId,
-          title: normalizedTitle,
-          profileId,
-          tags,
-          parentConversationId: parentId,
-          ...(parentToolCallId !== undefined && parentToolCallId !== '' ? { parentToolCallId } : {}),
-          ownedBy: 'helmx',
-          nodeId: nodeId ?? resolveSpawnTargetNodeId(profile?.nodeId, parentMeta?.nodeId, forkSameProfile, finalRequest.nodeId),
-          cwd: childCwd,
-          model: modelMirror,
-          thinkingLevel: thinkingLevel ?? '',
-          // Clamped explicit override (native execution clamps against target model capability, or inherited on same-profile fork);
-          // when unspecified, preserves inheritance chain semantics without persisting an override.
-          ...(thinkingLevelOverride !== undefined ? { thinkingLevelOverride } : {}),
-          ...(inheritedModelOverride !== undefined && inheritedModelOverride !== ''
-            ? { modelOverride: inheritedModelOverride }
-            : {}),
-          unread: false,
-          pinned: false,
-          stateChangeSeq: 1,
-          completionSeq: 0,
-          runDurationMs: 0,
-          createdAt: now,
-          updatedAt: now,
+        await this.deps.conversations.commitChildRegistration(parentId, childId, () => {
+          this.deps.store.upsertConv({
+            id: childId,
+            title: normalizedTitle,
+            profileId,
+            tags,
+            parentConversationId: parentId,
+            ...(parentToolCallId !== undefined && parentToolCallId !== '' ? { parentToolCallId } : {}),
+            ownedBy: 'helmx',
+            nodeId: nodeId ?? resolveSpawnTargetNodeId(profile?.nodeId, parentMeta?.nodeId, forkSameProfile, finalRequest.nodeId),
+            cwd: childCwd,
+            model: modelMirror,
+            thinkingLevel: thinkingLevel ?? '',
+            // Clamped explicit override (native execution clamps against target model capability, or inherited on same-profile fork);
+            // when unspecified, preserves inheritance chain semantics without persisting an override.
+            ...(thinkingLevelOverride !== undefined ? { thinkingLevelOverride } : {}),
+            ...(inheritedModelOverride !== undefined && inheritedModelOverride !== ''
+              ? { modelOverride: inheritedModelOverride }
+              : {}),
+            unread: false,
+            pinned: false,
+            stateChangeSeq: 1,
+            completionSeq: 0,
+            runDurationMs: 0,
+            createdAt: now,
+            updatedAt: now,
+          })
         })
         const rawBaselineRef =
           inheritedModelOverride ??
           (profile?.model && profile.model !== '' ? profile.model : this.deps.models.defaultModel)
         this.deps.conversations.setEffectiveModelRef?.(childId, rawBaselineRef)
         await this.deps.store.flushPublic()
+        if (this.deps.conversations.deletingModeOf(childId) !== undefined || this.deps.store.isDeleted(childId)) return
         await this.deps.tracker.observe(childId)
-        if (this.deps.store.getConv(childId) !== undefined && !this.deps.store.isDeleted(childId)) {
+        if (
+          this.deps.conversations.deletingModeOf(childId) === undefined &&
+          this.deps.store.getConv(childId) !== undefined &&
+          !this.deps.store.isDeleted(childId)
+        ) {
           this.deps.events.publish('conversation.upsert', this.deps.conversations.withOwnership(this.deps.tracker.summaryOf(childId)))
         }
       },
@@ -513,6 +520,7 @@ export class RuntimeAgentSpawn {
           ? Promise.resolve(resolvedAnchor)
           : resolveCleanForkAnchor(this.deps.harness, parentId),
       bindChildToolCall: (childId, parentToolCallId) => {
+        if (this.deps.conversations.deletingModeOf(childId) !== undefined || this.deps.store.isDeleted(childId)) return
         const meta = this.deps.store.getConv(childId)
         if (meta === undefined || meta.parentToolCallId === parentToolCallId) return
         this.deps.store.upsertConv({ ...meta, parentToolCallId })
@@ -524,6 +532,9 @@ export class RuntimeAgentSpawn {
       // atomically via kernel abortConversationGuarded (always rejects human-owned — watchdog hard rule; stale facts
       // or disappeared targets reject deterministically, never falling back to unguarded abort).
       abortChildConversationGuarded: async (childId) => {
+        if (this.deps.conversations.deletingModeOf(childId) !== undefined || this.deps.store.isDeleted(childId)) {
+          return
+        }
         const summary = this.deps.conversations.summaryWithOwnership(childId)
         const ownedBy = summary.ownedBy ?? 'human'
         if (ownedBy === 'human') {

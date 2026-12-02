@@ -16,7 +16,7 @@ import {
   type WorktreeHandoffSnapshot,
 } from './contracts.js'
 import { resolveBoardTargets, resolveDefaultWake, type BoardCallerIdentity } from './board-router.js'
-import { inspectManagedWorktree, toWorktreeHandoffSnapshot } from './worktree-bridge.js'
+import { inspectManagedWorktree, isIgnorableWorktreeError, toWorktreeHandoffSnapshot } from './worktree-bridge.js'
 
 export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmCoordinator) {
   const { groups } = coordinator
@@ -109,8 +109,12 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
 
     let worktreeSnapshot: WorktreeHandoffSnapshot | undefined
     if (senderMember?.worktreeId !== undefined && (kind === 'handoff' || kind === 'done')) {
-      const inspected = await inspectManagedWorktree(ctx, senderMember.worktreeId, signal)
-      worktreeSnapshot = toWorktreeHandoffSnapshot(senderMember.worktreeId, inspected)
+      try {
+        const inspected = await inspectManagedWorktree(ctx, senderMember.worktreeId, signal)
+        worktreeSnapshot = toWorktreeHandoffSnapshot(senderMember.worktreeId, inspected)
+      } catch (err) {
+        if (!isIgnorableWorktreeError(err)) throw err
+      }
     }
 
     const post = await groups.appendPost(group.id, {

@@ -45,6 +45,7 @@ import {
   runGate,
   runShell,
 } from '../src/runtime/tools.js'
+import { buildManagedEnv } from '../src/runtime/tools/managed-env.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
@@ -294,6 +295,22 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     const absent = await runShell(depsPlain, 'echo "${HELMX_TOKEN:-UNSET}"', { conversationId: 1 })
     assert.equal(absent.ok, true)
     assert.ok(absent.output.includes('UNSET'), 'without provider when child process must not inherit HELMX_TOKEN')
+
+    // scoped processToken: buildManagedEnv forwards (nodeId, conversationId) and produces hxp~... whose tokenId segment is still redacted by SecretStash
+    const depsScoped: HelmxToolDeps = {
+      ...depsManaged,
+      processToken: (scope) => (scope ? managed.tokenForScope(scope) : managed.token),
+    }
+    const localScopedEnv = buildToolEnv(depsScoped, '/work', 9)
+    assert.match(localScopedEnv['HELMX_TOKEN'] ?? '', /^hxp~local~9~[0-9a-f]{64}~[0-9a-f]{64}$/)
+    const scopedEnv = buildManagedEnv(depsScoped, '/work', 9, 'remote-9')
+    assert.match(scopedEnv['HELMX_TOKEN'] ?? '', /^hxp~remote-9~9~[0-9a-f]{64}~[0-9a-f]{64}$/)
+    const scopedAuth = await new AuthService(join(rootDir, 'rs10')).verifyTokenAuth(scopedEnv['HELMX_TOKEN']!)
+    assert.deepEqual(scopedAuth, { kind: 'process', scope: { nodeId: 'remote-9', conversationId: 9 } })
+    const echoScoped = await runShell(depsScoped, 'printf %s "$HELMX_TOKEN" | dd bs=1 2>/dev/null', { conversationId: 1 })
+    assert.equal(echoScoped.ok, true)
+    assert.ok(!echoScoped.output.includes(managed.token), 'scoped token must not leak underlying tokenId in output')
+    assert.ok(echoScoped.output.includes('[REDACTED]'), 'scoped token output must redact tokenId segment')
 
     // dispose after managed token expires (process inside lifecycle)
     managed.dispose()

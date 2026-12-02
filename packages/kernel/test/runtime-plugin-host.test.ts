@@ -592,28 +592,63 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('input hook transform takes effect: final text/origin persisted; identity mutation rejected', { timeout: 60_000 }, async () => {
+  it('input hook transform takes effect while host-stamped origin and id are immutable (mutations reject with invalid_hook_result)', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 'p6'))
     try {
+      let mode: 'valid' | 'mutate-origin' | 'mutate-id' = 'mutate-origin'
       await kernel.plugins.register({
         id: 'test:rewrite',
         definePlugin(ctx) {
           ctx.hook.onInput((payload) => {
+            if (mode === 'mutate-origin') {
+              return {
+                action: 'transform',
+                value: {
+                  ...payload,
+                  input: { ...payload.input, origin: 'agent' },
+                },
+              }
+            }
+            if (mode === 'mutate-id') {
+              return {
+                action: 'transform',
+                value: {
+                  ...payload,
+                  input: { ...payload.input, id: 'forged-input-id' },
+                },
+              }
+            }
             return {
               action: 'transform',
               value: {
                 ...payload,
-                input: { ...payload.input, text: `${payload.input.text} (normalized)`, origin: 'agent' },
+                input: { ...payload.input, text: `${payload.input.text} (normalized)`, meta: { normalized: true }, whenBusy: 'followUp' },
               },
             }
           })
         },
       })
+
+      await assert.rejects(
+        kernel.conversations.submitInput(1, 'spoof origin', { origin: 'human' }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_hook_result' && err.status === 500,
+      )
+      mode = 'mutate-id'
+      await assert.rejects(
+        kernel.conversations.submitInput(1, 'spoof id', { origin: 'human' }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_hook_result' && err.status === 500,
+      )
+
+      mode = 'valid'
       kernel.__faux.setResponses([fauxAssistantMessage('received normalized input')])
       await kernel.conversations.submitInput(1, 'raw input', { origin: 'human' })
       await kernel.conversations.waitForIdle(1)
       assert.equal(await kernel.conversations.getLastAssistantText(1), 'received normalized input')
-      // FTS indexes the post-transform text.
+      // FTS indexes the post-transform text and host origin remains 'human'.
+      const detail = await kernel.conversations.getConversationDetail(1, { limit: 10 })
+      const entry = detail.entries.find((e) => e.kind === 'helmx.input')
+      assert.equal((entry?.data as { origin?: string; meta?: { normalized?: boolean } } | undefined)?.origin, 'human')
+      assert.equal((entry?.data as { origin?: string; meta?: { normalized?: boolean } } | undefined)?.meta?.normalized, true)
       const hits = await kernel.conversations.search('normalized')
       assert.ok(hits.length >= 1)
     } finally {

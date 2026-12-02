@@ -9,6 +9,7 @@ import type { NodeForwardService } from '../env/forward.js'
 import { redactJsonValue } from '../redact.js'
 import { isAbsoluteTargetPath } from '@helmx/protocol'
 import { jsonOk, errorResponse, readJsonBody, type JsonRedactor } from './http-utils.js'
+import { assertProcessRequestAuth } from './process-auth.js'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { decodeSegment } from './route-match.js'
 import { assertBodySchema, requireHttpUrl, requireUtf16LengthAtMost, ValidationError } from './validate.js'
@@ -173,6 +174,11 @@ export async function handleNodeDomain(
 
   // Foreground port forwarding: POST /:id/forward and NDJSON event stream GET /forward/:id/events
   if (second !== undefined && third === 'forward' && fourth === undefined && method === 'POST') {
+    await assertProcessRequestAuth(ctx, 'local-human-governance', {
+      pluginId: 'core:nodes',
+      actionId: 'forward',
+      idempotent: false,
+    })
     if (kernel.nodeForward?.start === undefined) {
       throw new HelmxError('not_implemented', 'current runtime does not support node port forwarding', 501)
     }
@@ -245,6 +251,11 @@ export async function handleEnvExecDomain(
   if (ctx.segments[1] !== 'exec' || ctx.method !== 'POST' || ctx.segments[2] !== undefined) {
     return errorResponse(redactor, 404, 'not_found', 'route not found')
   }
+  await assertProcessRequestAuth(ctx, 'local-human-governance', {
+    pluginId: 'core:env',
+    actionId: 'exec',
+    idempotent: false,
+  })
   const body = await readJsonBody(ctx.request)
   assertBodySchema(REQUEST_SCHEMAS.envExec, body, 'env exec body')
   // Cross-platform cwd absoluteness: POSIX / and Windows drive-absolute/UNC are valid;

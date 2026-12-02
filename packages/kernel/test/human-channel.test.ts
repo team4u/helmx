@@ -10,7 +10,9 @@ import { join } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
+  type ConversationActionGuardCapability,
   type HelmxHostApi,
   type HumanChannelHandle,
   type PluginDefinition,
@@ -717,7 +719,7 @@ test('onInput hooks cannot forge, strip, or mutate input.channel (continue or tr
   })
 })
 
-test('non-builtin ctx.host and core:* action invokeAction restrictions, while HTTP /api/plugins/* permits process tokens', { timeout: 60_000 }, async (t) => {
+test('non-builtin ctx.host, core:* action guards, and scoped vs unscoped HTTP process token governance', { timeout: 60_000 }, async (t) => {
   const { kernel, faux } = await openRuntimeWithCleanup(t, 'helmx-hc-security-')
 
   let extHost!: HelmxHostApi
@@ -872,11 +874,46 @@ test('non-builtin ctx.host and core:* action invokeAction restrictions, while HT
   assert.deepEqual(builtinCfgRes, { ok: true })
   assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'by-builtin')
 
-  // 2. HTTP /api/plugins/* write and read routes allow process tokens (enabling in-session agent plugin dev/management).
+  // 2. HTTP governance boundary for process tokens:
+  //    - unscoped / remote-node / child / helmx-owned / deleted / Plan-guarded process tokens get 403;
+  //    - local top-level human conversation scoped tokens pass 'local-human-governance' & own artifact upload;
+  //    - 'forbid' routes (asks.answer, asks.cancel, credentials.*) remain 403 for all process tokens.
   const { token: userToken } = await kernel.auth.setup('human-pass-12345')
-  const processToken = kernel.auth.createProcessToken().token
-  const handler = createHubHandler(kernel as never)
+  const processHandle = kernel.auth.createProcessToken()
+  t.after(() => processHandle.dispose(), { timeout: 60_000 })
+  const unscopedProcessToken = processHandle.token
+  const localHumanScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: humanConv.id })
+  const remoteScoped = processHandle.tokenForScope({ nodeId: 'remote-a', conversationId: humanConv.id })
+  const childHumanConv = await kernel.conversations.createConversation({
+    title: 'Child Human',
+    parentConversationId: humanConv.id,
+    ownedBy: 'human',
+  })
+  const childScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: childHumanConv.id })
+  const helmxScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: autoConv.id })
+  const deletedConv = await kernel.conversations.createConversation({ title: 'Temp Deleted', ownedBy: 'human' })
+  await kernel.conversations.deleteConversation(deletedConv.id)
+  const deletedScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: deletedConv.id })
+  const otherHumanConv = await kernel.conversations.createConversation({ title: 'Other Human', ownedBy: 'human' })
 
+  const askForCancel = kernel.asks.createAsk({
+    id: 'ask-guard-cancel',
+    conversationId: humanConv.id,
+    ownerPluginId: 'ext:untrusted-shape',
+    title: 'Approval Guard',
+    fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+  })
+  const askForAnswer = kernel.asks.createAsk({
+    id: 'ask-guard-answer',
+    conversationId: humanConv.id,
+    ownerPluginId: 'ext:untrusted-shape',
+    title: 'Approval Answer Guard',
+    fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+  })
+  askForCancel.catch(() => {})
+  askForAnswer.catch(() => {})
+
+  const handler = createHubHandler(kernel as never)
   const httpCall = async (method: string, path: string, token: string, body?: unknown) => {
     const res = await handler(
       new Request(`http://127.0.0.1:3202${path}`, {
@@ -892,40 +929,154 @@ test('non-builtin ctx.host and core:* action invokeAction restrictions, while HT
     return { status: res.status, body: parsed }
   }
 
-  assert.equal(
-    (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', processToken, { values: { label: 'v2' } }))
-      .status,
-    200,
-  )
-  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'v2')
-  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/disable', processToken)).status, 200)
-  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, false)
-  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/enable', processToken)).status, 200)
-  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, true)
-
+  // Unscoped process token is rejected with 403 across governance, credentials, asks, env/exec, actions, and foreign artifacts.
+  const artifactPayload = { name: 'note.txt', contentBase64: Buffer.from('hello').toString('base64') }
   for (const [method, path, body] of [
+    ['PUT', '/api/plugins/ext%3Auntrusted-shape/config', { values: { label: 'v2' } }],
+    ['POST', '/api/plugins/ext%3Auntrusted-shape/disable'],
+    ['POST', '/api/plugins/ext%3Auntrusted-shape/enable'],
     ['POST', '/api/plugins/ext%3Auntrusted-shape/reload'],
     ['POST', '/api/plugins/rescan'],
     ['POST', '/api/plugins/install', { source: '/tmp/no-install' }],
     ['POST', '/api/plugins/ext%3Auntrusted-shape/update'],
     ['POST', '/api/plugins/ext%3Auntrusted-shape/remove'],
+    ['PUT', '/api/providers', []],
+    ['PUT', '/api/credentials/faux', { apiKey: 'sk-hijack' }],
+    ['DELETE', '/api/credentials/faux'],
+    ['POST', '/api/models/refresh', {}],
+    ['PUT', '/api/models/default', {}],
+    ['PUT', '/api/models/filter', {}],
+    ['POST', '/api/profiles', { id: 'p2', name: 'P2' }],
+    ['POST', '/api/nodes/issue', { nodeId: 'remote-hijack' }],
+    ['DELETE', '/api/nodes/remote-a'],
+    ['POST', '/api/env/exec', { command: 'echo ok' }],
+    ['POST', '/api/asks/ask-guard-cancel/cancel'],
+    ['POST', '/api/asks/ask-guard-answer/answer', { answers: { ok: true } }],
+    ['POST', `/api/conversations/${humanConv.id}/artifacts`, artifactPayload],
+    ['POST', '/api/actions/core%3Amodels/refresh', { input: {}, conversationId: humanConv.id }],
+    ['POST', '/api/actions/core%3Aasks/cancel', { input: { id: 'ask-guard-cancel' }, conversationId: humanConv.id }],
   ] as const) {
-    const res = await httpCall(method, path, processToken, body)
-    assert.notEqual(res.status, 403, `${method} ${path} must not be rejected with 403 for process token`)
+    const res = await httpCall(method, path, unscopedProcessToken, body)
+    assert.equal(res.status, 403, `${method} ${path} must return 403 for unscoped process token`)
   }
 
-  // Read routes remain permitted with process token.
-  assert.equal((await httpCall('GET', '/api/plugins', processToken)).status, 200)
-  assert.equal((await httpCall('GET', '/api/plugins/ext%3Auntrusted-shape/manifest', processToken)).status, 200)
-  assert.equal((await httpCall('GET', '/api/plugins/ext%3Auntrusted-shape/config', processToken)).status, 200)
+  // Remote-node, child, helmx-owned, and deleted scoped tokens are rejected with 403 on local-human-governance routes.
+  for (const [label, scopedToken] of [
+    ['remoteScoped', remoteScoped],
+    ['childScoped', childScoped],
+    ['helmxScoped', helmxScoped],
+    ['deletedScoped', deletedScoped],
+  ] as const) {
+    assert.equal(
+      (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', scopedToken, { values: { label } })).status,
+      403,
+      `${label} must be forbidden on plugin config_set`,
+    )
+    assert.equal(
+      (await httpCall('POST', '/api/models/refresh', scopedToken, {})).status,
+      403,
+      `${label} must be forbidden on models.refresh`,
+    )
+    assert.equal(
+      (await httpCall('POST', '/api/nodes/issue', scopedToken, { nodeId: 'node-b' })).status,
+      403,
+      `${label} must be forbidden on nodes.issue`,
+    )
+    assert.equal(
+      (await httpCall('POST', '/api/env/exec', scopedToken, { command: 'echo ok' })).status,
+      403,
+      `${label} must be forbidden on POST /api/env/exec`,
+    )
+  }
 
-  // Human user token also succeeds on plugin writes.
+  // Tampered MAC or scope claims are rejected at authentication (401 unauthorized).
+  const scopeParts = localHumanScoped.split('~')
+  const lastHex = scopeParts[4]!.slice(-1)
+  const flippedHex = lastHex === '0' ? '1' : '0'
+  const tamperedMac = `${scopeParts.slice(0, 4).join('~')}~${scopeParts[4]!.slice(0, -1)}${flippedHex}`
+  const tamperedConv = `${scopeParts[0]}~${scopeParts[1]}~${otherHumanConv.id}~${scopeParts[3]}~${scopeParts[4]}`
+  for (const badToken of [tamperedMac, tamperedConv, 'hxp~local~1~bad~bad']) {
+    assert.equal((await httpCall('GET', '/api/plugins', badToken)).status, 401, 'tampered scoped token must return 401')
+  }
+
+  // Valid local top-level human scoped token succeeds on local-human-governance routes and self artifact uploads.
+  assert.equal(
+    (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', localHumanScoped, { values: { label: 'v2' } }))
+      .status,
+    200,
+  )
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'v2')
+  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/disable', localHumanScoped)).status, 200)
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, false)
+  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/enable', localHumanScoped)).status, 200)
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, true)
+  const refreshAllowed = await httpCall('POST', '/api/models/refresh', localHumanScoped, {})
+  assert.notEqual(refreshAllowed.status, 403, 'valid localHumanScoped must pass process auth on models.refresh')
+  assert.equal((await httpCall('PUT', '/api/models/default', localHumanScoped, { thinkingLevel: 'low' })).status, 200)
+  assert.equal((await httpCall('POST', '/api/nodes/issue', localHumanScoped, { nodeId: 'node-scoped-ok' })).status, 201)
+  assert.equal((await httpCall('POST', '/api/env/exec', localHumanScoped, { command: [process.execPath, '-e', 'process.stdout.write("hi")'] })).status, 200)
+  assert.equal(
+    (await httpCall('POST', `/api/conversations/${humanConv.id}/artifacts`, localHumanScoped, artifactPayload)).status,
+    201,
+  )
+
+  // Scoped process token still gets 403 on another human conversation's artifact upload and on all 'forbid' routes.
+  assert.equal(
+    (await httpCall('POST', `/api/conversations/${otherHumanConv.id}/artifacts`, localHumanScoped, artifactPayload)).status,
+    403,
+  )
+  for (const [method, path, body] of [
+    ['POST', '/api/asks/ask-guard-cancel/cancel'],
+    ['POST', '/api/asks/ask-guard-answer/answer', { answers: { ok: true } }],
+    ['PUT', '/api/credentials/faux', { apiKey: 'sk-nope' }],
+    ['DELETE', '/api/credentials/faux'],
+    ['POST', '/api/actions/core%3Aasks/cancel', { input: { id: 'ask-guard-cancel' }, conversationId: humanConv.id }],
+    ['POST', '/api/actions/core%3Aasks/answer', { input: { id: 'ask-guard-answer', answers: { ok: true } }, conversationId: humanConv.id }],
+  ] as const) {
+    assert.equal(
+      (await httpCall(method, path, localHumanScoped, body)).status,
+      403,
+      `${method} ${path} must remain 403 even for valid local human scoped process token`,
+    )
+  }
+
+  // Active CONVERSATION_ACTION_GUARD_CAPABILITY_ID (e.g. Plan mode) blocks local-human-governance HTTP mutations for scoped tokens.
+  await kernel.plugins.register({
+    id: 'test:plan-guard-sim',
+    definePlugin(ctx) {
+      ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
+        assertActionAllowed(input) {
+          if (input.conversationId === humanConv.id && !input.idempotent) {
+            throw new HelmxError('forbidden', 'blocked while conversation is in Plan mode', 403)
+          }
+        },
+      })
+    },
+  })
+  assert.equal(
+    (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', localHumanScoped, { values: { label: 'blocked' } }))
+      .status,
+    403,
+  )
+  assert.equal((await httpCall('POST', '/api/models/refresh', localHumanScoped, {})).status, 403)
+  assert.equal((await httpCall('POST', '/api/nodes/issue', localHumanScoped, { nodeId: 'node-blocked' })).status, 403)
+  assert.equal((await httpCall('POST', '/api/env/exec', localHumanScoped, { command: 'echo blocked' })).status, 403)
+  await kernel.plugins.disable('test:plan-guard-sim')
+
+  // Read routes remain permitted with both unscoped and scoped process tokens.
+  assert.equal((await httpCall('GET', '/api/plugins', unscopedProcessToken)).status, 200)
+  assert.equal((await httpCall('GET', '/api/plugins/ext%3Auntrusted-shape/manifest', localHumanScoped)).status, 200)
+  assert.equal((await httpCall('GET', '/api/plugins/ext%3Auntrusted-shape/config', localHumanScoped)).status, 200)
+
+  // Human user token succeeds across plugin governance, ask cancel, and credentials.
   assert.equal(
     (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', userToken, { values: { label: 'v3' } })).status,
     200,
   )
   assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/disable', userToken)).status, 200)
   assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/enable', userToken)).status, 200)
+  assert.equal((await httpCall('POST', '/api/asks/ask-guard-cancel/cancel', userToken)).status, 200)
+  await kernel.asks.cancelAsk('ask-guard-answer', 'cancelled')
 })
 
 // ---------------------------------------------------------------------------

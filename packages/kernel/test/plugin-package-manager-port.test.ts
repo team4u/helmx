@@ -145,7 +145,7 @@ test('KernelRuntime: unwired packageManagerProvider rejects API and HTTP install
     await assertRejectsCode(() => kernel.plugins.removePluginPackage('x'), 'unsupported_package_manager', 501)
 
     const handler = createHubHandler(kernel as never)
-    const token = kernel.auth.createProcessToken().token
+    const { token } = await kernel.auth.setup('plugin-mgr-pass-12345')
     const call = async (path: string, body?: unknown) => {
       const res = await handler(
         new Request(`http://127.0.0.1:3202${path}`, {

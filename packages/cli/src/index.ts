@@ -14,7 +14,7 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { parseFlags } from './args.js'
+import { parseFlags, type FlagSpec } from './args.js'
 import type { CommandContext, CommandSpec } from './commands/index.js'
 import { coreCommands } from './commands/index.js'
 import { describeSkippedAction, findSkippedInvocation, loadDynamicCommands, warnSkippedActions, type DynamicRegistry } from './actions.js'
@@ -119,10 +119,67 @@ function printGroupHelp(io: Io, prefix: readonly string[], members: readonly Com
 }
 
 /**
- * Strip global --json/-h/--help (allowed at any position); anything after `--` is kept verbatim
- * for command-level parsing (so `send 1 -- --json` sends `--json` as message text).
+ * Strip only leading global --json/-h/--help before command tokens so option values later in
+ * argv (like `--title -h` or `send 1 -- --json`) are never stripped before command matching.
  */
-function extractGlobals(argv: readonly string[]): { rest: string[]; json: boolean; help: boolean } {
+function extractLeadingGlobals(argv: readonly string[]): { rest: string[]; json: boolean; help: boolean } {
+  let json = false
+  let help = false
+  let i = 0
+  while (i < argv.length) {
+    const token = argv[i]!
+    if (token === '--json') json = true
+    else if (token === '--help' || token === '-h') help = true
+    else break
+    i += 1
+  }
+  return { rest: argv.slice(i), json, help }
+}
+
+/**
+ * Strip global --json/-h/--help from a matched command's remaining arguments without swallowing
+ * values passed to non-boolean flags (e.g. `--title -h`, `--title --help`, `--title --json`),
+ * and keeping everything at or after `--` verbatim.
+ */
+function extractCommandGlobals(
+  args: readonly string[],
+  specs: readonly FlagSpec[],
+): { rest: string[]; json: boolean; help: boolean } {
+  const valueByName = new Set(specs.filter((s) => s.type !== 'boolean').map((s) => s.name))
+  const valueByShort = new Set(
+    specs.filter((s) => s.type !== 'boolean' && s.short !== undefined).map((s) => s.short!),
+  )
+  const rest: string[] = []
+  let json = false
+  let help = false
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!
+    if (token === '--') {
+      rest.push(...args.slice(i))
+      break
+    }
+    if (token === '--json') {
+      json = true
+      continue
+    }
+    if (token === '--help' || token === '-h') {
+      help = true
+      continue
+    }
+    rest.push(token)
+    const takesNext =
+      (token.startsWith('--') && !token.includes('=') && valueByName.has(token.slice(2))) ||
+      (token.startsWith('-') && !token.startsWith('--') && token.length === 2 && valueByShort.has(token.slice(1)))
+    if (takesNext && i + 1 < args.length && args[i + 1] !== '--') {
+      rest.push(args[i + 1]!)
+      i += 1
+    }
+  }
+  return { rest, json, help }
+}
+
+/** Fallback scan used only when no exact command matched (group help / unknown command diagnostics). */
+function scanFallbackGlobals(argv: readonly string[]): { rest: string[]; json: boolean; help: boolean } {
   const rest: string[] = []
   let json = false
   let help = false
@@ -176,11 +233,23 @@ function printCommandDetail(io: Io, cmd: CommandSpec): void {
 
 /**
  * Load credentials and build a HubClient; throws on corrupt credentials rather than treating them as missing.
- * HELMX_TOKEN takes precedence: when explicitly set, short-circuit disk access without touching credential files.
+ * When both HELMX_TOKEN and HELMX_HUB_URL are set, short-circuit disk reads; if HELMX_TOKEN is set
+ * inside a managed process (HELMX_ENV=1) without HELMX_HUB_URL, fail loudly; otherwise load the
+ * credential file so a stored remote hubUrl stays aligned with the explicit token.
  */
 async function hubFromEnv(env: NodeJS.ProcessEnv, dataDir: string, io: Io): Promise<HubClient> {
   if (env['HELMX_TOKEN']) {
-    return new HubClient(resolveEndpoint(env, {}), io)
+    if ((env['HELMX_HUB_URL'] ?? '').trim() !== '') {
+      return new HubClient(resolveEndpoint(env, {}), io)
+    }
+    if (env['HELMX_ENV'] === '1') {
+      throw new CliError(
+        'HELMX_TOKEN is set inside a managed process (HELMX_ENV=1) without HELMX_HUB_URL',
+        'missing_hub_url',
+      )
+    }
+    const credential = await loadCliCredential(dataDir)
+    return new HubClient(resolveEndpoint(env, credential), io)
   }
   const credential = await loadCliCredential(dataDir)
   return new HubClient(resolveEndpoint(env, credential), io)
@@ -188,9 +257,9 @@ async function hubFromEnv(env: NodeJS.ProcessEnv, dataDir: string, io: Io): Prom
 
 export async function runCli(argv: readonly string[] = [], options: RunCliOptions = {}): Promise<number> {
   const io = buildIo(options)
-  const { rest, json, help } = extractGlobals(argv)
-  const emitError = (described: ReturnType<typeof describeError>): number => {
-    if (json) io.err(`${JSON.stringify(errorEnvelope(described))}\n`)
+  const leading = extractLeadingGlobals(argv)
+  const emitError = (described: ReturnType<typeof describeError>, useJson: boolean): number => {
+    if (useJson) io.err(`${JSON.stringify(errorEnvelope(described))}\n`)
     else io.err(formatHumanError(described))
     return described.exitCode
   }
@@ -200,7 +269,7 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
   const env = options.env ?? process.env
   const dataDir = dataDirFor(env)
 
-  const makeContext = (): CommandContext => {
+  const makeContext = (json: boolean): CommandContext => {
     const clientHolder: { client?: HubClient } = {}
     return {
       io,
@@ -218,71 +287,49 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
     }
   }
 
-  // Help for static commands and static command groups depends only on static declarations;
-  // Hub/plugin failures must not block management help.
-  if (help && rest.length > 0) {
-    const matched = matchCommand(core, rest)
-    if (matched && matched.consumed > 0) {
-      printCommandDetail(io, matched.command)
-      return 0
-    }
-    const nonOptionPrefix = rest.filter((t) => !isOptionLike(t))
-    const coreGroup = commandsUnderPrefix(core, nonOptionPrefix)
-    if (coreGroup.length > 0) {
-      printGroupHelp(io, nonOptionPrefix, coreGroup)
-      return 0
-    }
-  }
-
-  // Help / bare invocation: core help is always available; dynamic commands and credential diagnostics are fetched at most once.
-  if (rest.length === 0 || help) {
+  const fetchDynamicHelp = async (): Promise<{ dynamic: CommandSpec[]; diagnostics: string[] }> => {
     const diagnostics: string[] = []
     let dynamic: CommandSpec[] = []
-    let dynamicFetched = false
-    const loadDynamicOnce = async (): Promise<CommandSpec[]> => {
-      if (dynamicFetched) return dynamic
-      dynamicFetched = true
-      try {
-        const registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), corePaths)
-        dynamic = registry.commands.map((d) => d.spec)
-        // Skipped manifests never hide the valid plugin commands; each is listed as its own diagnostic line
-        for (const entry of registry.skipped) diagnostics.push(describeSkippedAction(entry))
-      } catch (err) {
-        // Help must never fail due to Hub/credential/manifest issues: fall back to core help + separate diagnostic line (stderr)
-        diagnostics.push(`dynamic plugin commands unavailable: ${describeError(err).message}`)
-      }
-      return dynamic
+    try {
+      const registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), corePaths)
+      dynamic = registry.commands.map((d) => d.spec)
+      for (const entry of registry.skipped) diagnostics.push(describeSkippedAction(entry))
+    } catch (err) {
+      diagnostics.push(`dynamic plugin commands unavailable: ${describeError(err).message}`)
     }
-    if (rest.length === 0) {
-      // Bare `helmx --json` is invalid (help is plain text; never fabricate JSON output)
-      if (json) return emitError(describeError(new CliError('missing command (run helmx --help for usage)', 'missing_command')))
-      await loadDynamicOnce()
+    return { dynamic, diagnostics }
+  }
+
+  // Bare invocation (`helmx`, `helmx --help`, `helmx --json`): root help / missing_command.
+  if (leading.rest.length === 0) {
+    if (leading.help) {
+      const { dynamic, diagnostics } = await fetchDynamicHelp()
       printHelp(io, core, dynamic, diagnostics)
       return 0
     }
-    const dyn = await loadDynamicOnce()
-    const dm = matchCommand(dyn, rest)
-    if (dm && dm.consumed > 0) {
-      printCommandDetail(io, dm.command)
-      return 0
+    if (leading.json) {
+      return emitError(describeError(new CliError('missing command (run helmx --help for usage)', 'missing_command')), true)
     }
-    const nonOptionPrefix = rest.filter((t) => !isOptionLike(t))
-    const dynGroup = commandsUnderPrefix(dyn, nonOptionPrefix)
-    if (dynGroup.length > 0) {
-      printGroupHelp(io, nonOptionPrefix, dynGroup)
-      return 0
-    }
+    const { dynamic, diagnostics } = await fetchDynamicHelp()
     printHelp(io, core, dynamic, diagnostics)
     return 0
   }
 
-  // Execute exact core command match immediately (management plane fault-isolated).
-  // Note: do not reject partial subcommand prefix matches here — if a broken plugin registers a parent path
-  // shadowing a core subcommand (e.g. dynamic ["asks"] shadowing `asks list`), we must detect and reject it after loading the manifest.
-  const coreMatched = matchCommand(core, rest)
+  // Exact core command match: strip globals using that command's FlagSpec table so non-boolean flag values
+  // (e.g. `--title -h` or `--title --help`) are never swallowed as global help/json flags.
+  const coreMatched = matchCommand(core, leading.rest)
   if (coreMatched !== undefined && coreMatched.consumed > 0) {
-    const ctx = makeContext()
-    ctx.args = rest.slice(coreMatched.consumed)
+    const cmdGlobals = extractCommandGlobals(
+      leading.rest.slice(coreMatched.consumed),
+      coreMatched.command.flags ?? [],
+    )
+    const effectiveJson = leading.json || cmdGlobals.json
+    if (leading.help || cmdGlobals.help) {
+      printCommandDetail(io, coreMatched.command)
+      return 0
+    }
+    const ctx = makeContext(effectiveJson)
+    ctx.args = cmdGlobals.rest
     try {
       const parsed = parseFlags(coreMatched.command.flags ?? [], ctx.args)
       ctx.flags = parsed.flags
@@ -290,17 +337,24 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
       ctx.doubleDashIndex = parsed.doubleDashIndex
       return (await coreMatched.command.run(ctx)) ?? 0
     } catch (err) {
-      return emitError(describeError(err))
+      return emitError(describeError(err), effectiveJson)
     }
+  }
+
+  // Core command group help (offline/fault-isolated for management groups like `helmx conversations --help`).
+  const fallback = scanFallbackGlobals(leading.rest)
+  const fallbackJson = leading.json || fallback.json
+  const fallbackHelp = leading.help || fallback.help
+  const nonOptionTokens = fallback.rest.filter((t) => !isOptionLike(t))
+  const coreGroupMembers = commandsUnderPrefix(core, nonOptionTokens)
+  if (fallbackHelp && coreGroupMembers.length > 0) {
+    printGroupHelp(io, nonOptionTokens, coreGroupMembers)
+    return 0
   }
 
   // No exact core match: resolve dynamic commands (/api/actions + conflict check; conflicts fail explicitly,
   // invalid manifests are skipped with a warning).
-  // Note: if a core prefix needing more subcommands exists (e.g. `asks` from `helmx asks list`),
-  // a dynamic parent-path declaration could shadow the core subcommand — reject before execution.
   const corePartial = coreMatched !== undefined && coreMatched.consumed < 0 ? coreMatched.command.path : undefined
-  const nonOptionTokens = rest.filter((t) => !isOptionLike(t))
-  const coreGroupMembers = commandsUnderPrefix(core, nonOptionTokens)
   const formatMissingSubcommand = (prefix: readonly string[], members: readonly CommandSpec[]): CliError => {
     const nextSegments = [...new Set(members.map((m) => m.path[prefix.length]).filter((s): s is string => s !== undefined))]
     return new CliError(
@@ -313,46 +367,81 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
   try {
     registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), corePaths)
   } catch (err) {
-    // If the user invoked a known core command group without a subcommand while offline/unauthenticated,
-    // surface the missing-subcommand guidance rather than an opaque Hub connection failure.
+    if (fallbackHelp) {
+      printHelp(io, core, [], [`dynamic plugin commands unavailable: ${describeError(err).message}`])
+      return 0
+    }
     if (coreGroupMembers.length > 0) {
-      return emitError(describeError(formatMissingSubcommand(nonOptionTokens, coreGroupMembers)))
+      return emitError(describeError(formatMissingSubcommand(nonOptionTokens, coreGroupMembers)), fallbackJson)
     }
-    return emitError(describeError(err))
+    return emitError(describeError(err), fallbackJson)
   }
+
   const dynamicSpecs = registry.commands.map((d) => d.spec)
+  const diagnostics = registry.skipped.map((entry) => describeSkippedAction(entry))
   const allCommands = [...core, ...dynamicSpecs]
-  const matched = matchCommand(allCommands, rest)
-  if (!matched || matched.consumed < 0) {
-    const groupMembers = commandsUnderPrefix(allCommands, nonOptionTokens)
-    // Invoking a skipped manifest's own path re-raises its boundary error verbatim (never degrades to unknown_command)
-    const skippedHit = groupMembers.length === 0 ? findSkippedInvocation(registry.skipped, nonOptionTokens) : undefined
-    if (skippedHit === undefined) warnSkippedActions(io, json, registry.skipped)
-    if (groupMembers.length > 0) {
-      return emitError(describeError(formatMissingSubcommand(nonOptionTokens, groupMembers)))
+  const matched = matchCommand(allCommands, leading.rest)
+  if (matched !== undefined && matched.consumed > 0) {
+    const cmdGlobals = extractCommandGlobals(
+      leading.rest.slice(matched.consumed),
+      matched.command.flags ?? [],
+    )
+    const effectiveJson = leading.json || cmdGlobals.json
+    const effectiveHelp = leading.help || cmdGlobals.help
+    // Skipped manifests never block the matched command; surface them as non-fatal warnings before running it
+    if (!effectiveHelp) warnSkippedActions(io, effectiveJson, registry.skipped)
+    // Dynamic command shadowing a core command (exact or prefix): reject explicitly rather than executing under an alias
+    const isDynamic = !core.some((c) => c === matched.command)
+    if (isDynamic && corePartial !== undefined) {
+      const joined = matched.command.path.join(' ')
+      return emitError(
+        describeError(
+          new CliError(
+            `plugin action command "helmx ${joined}" shadows core command path "helmx ${corePartial.join(' ')}": execution refused (check plugin cli.command declaration)`,
+            'command_conflict',
+          ),
+        ),
+        effectiveJson,
+      )
     }
-    if (skippedHit !== undefined) return emitError(describeError(skippedHit.error))
-    const head = nonOptionTokens.slice(0, 2).join(' ')
-    return emitError(describeError(new CliError(`unknown command: helmx ${head || '(empty)'} (run helmx --help for available commands)`, 'unknown_command')))
+    if (effectiveHelp) {
+      printCommandDetail(io, matched.command)
+      return 0
+    }
+    const ctx = makeContext(effectiveJson)
+    ctx.args = cmdGlobals.rest
+    try {
+      return (await matched.command.run(ctx)) ?? 0
+    } catch (err) {
+      return emitError(describeError(err), effectiveJson)
+    }
   }
-  // Skipped manifests never block the matched command; surface them as non-fatal warnings before running it
-  warnSkippedActions(io, json, registry.skipped)
-  // Dynamic command shadowing a core command (exact or prefix): reject explicitly rather than executing under an alias
-  const isDynamic = !core.some((c) => c === matched.command)
-  if (isDynamic && corePartial !== undefined) {
-    const joined = matched.command.path.join(' ')
-    return emitError(describeError(new CliError(
-      `plugin action command "helmx ${joined}" shadows core command path "helmx ${corePartial.join(' ')}": execution refused (check plugin cli.command declaration)`,
-      'command_conflict',
-    )))
+
+  if (fallbackHelp) {
+    const dynGroup = commandsUnderPrefix(dynamicSpecs, nonOptionTokens)
+    if (dynGroup.length > 0) {
+      printGroupHelp(io, nonOptionTokens, dynGroup)
+      return 0
+    }
+    printHelp(io, core, dynamicSpecs, diagnostics)
+    return 0
   }
-  const ctx = makeContext()
-  ctx.args = rest.slice(matched.consumed)
-  try {
-    return (await matched.command.run(ctx)) ?? 0
-  } catch (err) {
-    return emitError(describeError(err))
+
+  const groupMembers = commandsUnderPrefix(allCommands, nonOptionTokens)
+  // Invoking a skipped manifest's own path re-raises its boundary error verbatim (never degrades to unknown_command)
+  const skippedHit = groupMembers.length === 0 ? findSkippedInvocation(registry.skipped, nonOptionTokens) : undefined
+  if (skippedHit === undefined) warnSkippedActions(io, fallbackJson, registry.skipped)
+  if (groupMembers.length > 0) {
+    return emitError(describeError(formatMissingSubcommand(nonOptionTokens, groupMembers)), fallbackJson)
   }
+  if (skippedHit !== undefined) return emitError(describeError(skippedHit.error), fallbackJson)
+  const head = nonOptionTokens.slice(0, 2).join(' ')
+  return emitError(
+    describeError(
+      new CliError(`unknown command: helmx ${head || '(empty)'} (run helmx --help for available commands)`, 'unknown_command'),
+    ),
+    fallbackJson,
+  )
 }
 
 if (isDirectRun()) {

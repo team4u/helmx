@@ -3,7 +3,7 @@
  * `core-actions`). Extracting these interfaces into a leaf module eliminates type-only cycles against
  * `runtime.ts` without changing runtime behavior.
  */
-import type { MaybePromise, PluginSkillAsset, PluginSummary } from '@helmx/protocol'
+import type { MaybePromise, PluginSkillAsset, PluginSummary, ProcessTokenScope } from '@helmx/protocol'
 import type { EnvFabric } from '../env/index.js'
 import type { NodeForwardService } from '../env/forward.js'
 import type { PluginHost } from '../plugins/index.js'
@@ -31,6 +31,7 @@ export interface RuntimeServicesHost {
   readonly isClosing: boolean
   readonly started: boolean
   readonly processToken: string | undefined
+  processTokenForScope?(scope: ProcessTokenScope): string | undefined
   readonly plugins: PluginHost
   listPluginsSnapshot(): ReadonlyArray<PluginSummary>
 }

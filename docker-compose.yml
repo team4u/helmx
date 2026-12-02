@@ -13,6 +13,11 @@ services:
       - HELMX_HOST=0.0.0.0
       - HELMX_PORT=3202
       - HELMX_DATA_DIR=/data/.helmx
+      # Advertised external Hub URL (e.g. http://<server-lan-ip>:3333 when remapping container port 3202 -> host 3333)
+      - HELMX_PUBLIC_URL=${HELMX_PUBLIC_URL:-}
     volumes:
-      # Persist the Hub database, credentials and artifacts (independent of the host's ~/.helmx, avoiding lock contention with the host CLI / helmx-node)
-      - ~/.helmx-hub-docker:/data/.helmx
+      # Persist the Hub database, credentials and artifacts in a named volume owned by the container's node user
+      - helmx-hub-data:/data/.helmx
+
+volumes:
+  helmx-hub-data:

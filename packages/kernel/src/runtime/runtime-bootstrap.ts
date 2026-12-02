@@ -21,11 +21,12 @@ import {
   type KernelDiagnosticSink,
 } from './diagnostics.js'
 import { buildModels, wrapModelsForCompaction, type CompactionModelResolution } from './models.js'
+import { normalizePublicHubUrl } from './hub-access.js'
 import { wrapModelsForStreamObservation, type ModelStreamObserver } from './stream-observer.js'
 import { assertModelsStoreHealthyAtBoot, createFileModelsStore } from './models-store.js'
 import { openHelmxDatabase, type HelmxDatabase } from './sqlite.js'
 import type { ResolvedModelRef } from './model-registry.js'
-import { asSdkThinkingLevel, getSdkConversation } from './sdk-ids.js'
+import { asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
 import { HelmxStore } from './store.js'
 import type { ConversationTracker } from './conversations.js'
 
@@ -36,6 +37,8 @@ export interface KernelBootOptions {
   model?: string
   cwd?: string
   hubUrl?: string
+  /** Optional externally advertised public Hub URL (`HELMX_PUBLIC_URL`), prioritized in `HubAccessInfo.endpoints`. */
+  publicUrl?: string
   autoResume?: boolean
   /**
    * Startup node-join grace budget (ms), bounded wait before recovery for registered remote nodes the
@@ -72,6 +75,7 @@ export interface KernelBootOptions {
 
 export interface BootstrappedKernelContext {
   dataDir: string
+  publicUrl?: string
   database: HelmxDatabase
   store: HelmxStore
   harness: Harness
@@ -109,6 +113,7 @@ export async function bootstrapKernelRuntime(
       400,
     )
   }
+  const normalizedPublicUrl = normalizePublicHubUrl(options.publicUrl)?.url
   const dataDir = resolveDataDir(options.dataDir)
   await ensureDataDir(dataDir)
   const database = await openHelmxDatabase(dataDir)
@@ -242,6 +247,7 @@ export async function bootstrapKernelRuntime(
     completed = true
     return {
       dataDir,
+      ...(normalizedPublicUrl !== undefined ? { publicUrl: normalizedPublicUrl } : {}),
       database,
       store,
       harness,
@@ -356,6 +362,7 @@ export async function ensureInitialConversation(deps: {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     })
+    await deps.store.flushPublic()
   }
   await deps.tracker.observe(id)
   return deferredTierAlignment
@@ -367,40 +374,36 @@ export async function ensureInitialConversation(deps: {
 export async function recoverExistingConversations(deps: {
   conversations: {
     recover(
-      syncConv: (id: number, parentConversationId?: number) => Promise<void>,
+      syncConv: (id: number, parentConversationId?: number, parentAt?: number) => Promise<void>,
     ): Promise<{ deferredTierAlignment: boolean } | void>
   }
   harness: Harness
   store: HelmxStore
   defaultCwd: string
 }): Promise<{ recoveredCount: number; deferredTierAlignment: boolean }> {
-  let recoveredCount = 0
-  const result = await deps.conversations.recover(async (id, parentConversationId) => {
-    recoveredCount += 1
-    const now = Date.now()
+  const recoveredCount = 0
+  const result = await deps.conversations.recover(async (id, _parentConversationId, parentAt) => {
     const conversation = await getSdkConversation(deps.harness, id, BACKGROUND_CONTEXT)
-    const agent = conversation ? await conversation.agent(BACKGROUND_CONTEXT).catch(() => undefined) : undefined
-    deps.store.upsertConv({
-      id,
-      title: `conversation ${id}`,
-      profileId: DEFAULT_PROFILE_ID,
-      tags: [],
-      parentConversationId,
-      cwd: agent?.cwd ?? deps.defaultCwd,
-      model:
-        agent?.model !== undefined
-          ? `${agent.model.provider}/${agent.model.modelId}`
-          : '',
-      thinkingLevel: (agent as { thinkingLevel?: string } | undefined)?.thinkingLevel ?? '',
-      nodeId: 'local',
-      unread: false,
-      pinned: false,
-      stateChangeSeq: 1,
-      completionSeq: 0,
-      runDurationMs: 0,
-      createdAt: now,
-      updatedAt: now,
-    })
+    const ownEntries =
+      conversation === undefined
+        ? { items: [] }
+        : parentAt !== undefined
+          ? await scanSdkEntriesSince(conversation, parentAt + 1, 1, undefined, BACKGROUND_CONTEXT)
+          : await scanSdkEntries(conversation, 'ascending', 1, undefined, BACKGROUND_CONTEXT)
+    if (ownEntries.items.length === 0) {
+      deps.store.deleteConv(id)
+      await deps.store.flushPublic()
+      console.warn(
+        `[runtime] Tombstoned empty unmirrored conversation #${id} during startup recovery instead of fabricating human/local defaults`,
+      )
+      return
+    }
+    throw new HelmxError(
+      'store_data_corrupted',
+      `conversation #${id} exists in durable log with entries but its helmx_conversations metadata row is missing; refusing to fabricate human/local defaults`,
+      500,
+      { conversationId: id },
+    )
   })
   return {
     recoveredCount,

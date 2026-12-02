@@ -369,7 +369,9 @@ const NODE_FORWARD_COMMAND: CommandSpec = {
     const first = ctx.positionals[0]
     const explicitNodeId = useCurrent
       ? (ctx.positionals.length >= 3 ? first : undefined)
-      : (first === undefined || first.includes(':') || /^\d+$/.test(first) ? undefined : first)
+      : ctx.positionals.length >= 3
+        ? first
+        : (first === undefined || first.includes(':') || /^\d+$/.test(first) ? undefined : first)
     const nodeId = resolveNodeTarget(ctx.flags, explicitNodeId, ctx.env)
     const listenIndex = useCurrent ? 0 : 1
     const listenRaw = requirePositional(ctx.positionals, listenIndex, '[listenHost:]listenPort')

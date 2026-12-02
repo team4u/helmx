@@ -113,15 +113,15 @@ flowchart LR
 
 ### 5.3 子进程 `process` Token 强制隔离
 
-`KernelRuntime` 为会话内拉起的受控工具子进程签发作用域受限的 `process` Token（`authKind === 'process'`），在 HTTP 路由层与 `core:*` 动作层实行双重拦截：
+`KernelRuntime` 为会话内拉起的受控工具子进程签发作用域绑定到 `(nodeId, conversationId)` 的 HMAC `hxp~` 临时 `process` Token（`authKind === 'process'`），并在直连 HTTP 路由与 `POST /api/actions/core:*` 动作层实行双重拦截（`resolveProcessRequestAuth` + `assertProcessRequestAuth`）：
 
-1. **会话读写边界**：HTTP 对话写操作（`create`、`fork`、`update`、`send`、`continue`、`withdraw`、`abort`、`reset`、`compact`、`delete`、`bulk_delete`）在 `authKind === 'process'` 时强制走 `*Guarded` 并固定 **`expectedOwnership: 'helmx'`**；`create`/`fork` 显式传入 `'human'` 时直接拒绝返回 `403`；`send` 强制将 `origin` 锁定为 `'agent'`。
-2. **禁止自改与禁止自批**：会话内部子进程通过 `core:conversations.*` 修改当前会话本身会触发 **`403 ownership_violation`**；`POST /api/asks/:id/answer` 与 `POST /api/hub-update/apply` 对 `authKind === 'process'` 无条件返回 **`403 forbidden`**，防止代理自行批准高危交互门控或升级 Hub。
+1. **会话读写与产物边界**：HTTP 对话写操作（`create`、`fork`、`update`、`send`、`continue`、`withdraw`、`abort`、`reset`、`compact`、`delete`、`bulk_delete`）在 `authKind === 'process'` 时强制走 `*Guarded` 并固定 **`expectedOwnership: 'helmx'`**；`create`/`fork` 显式传入 `'human'` 时直接拒绝返回 `403`；`send` 强制将 `origin` 锁定为 `'agent'`。`POST /api/conversations/:id/artifacts` 同样核验目标会话非自身 `human` 会话且未跨权写入非归属对话。
+2. **禁止自改、自批与管理面治理（`forbid` / `local-human-governance`）**：会话内部子进程通过 `core:conversations.*` 修改当前会话本身触发 **`403 ownership_violation`**；`asks.answer/cancel`、`credentials.set/delete` 与 `hub-update/apply` 对 `authKind === 'process'` 执行 **`forbid`** 无条件拒绝（`403 forbidden`）；插件写路由（`/api/plugins/*`）、模型/供应商/Profile/节点写管理与 `/api/env/exec`（含对应的非幂等 `POST /api/actions/core:*`）实施 **`local-human-governance`** 守卫，仅放行本机人工/受管非自动权限范围内且目标非自我的合法操作，阻断远端节点子进程跨节点提升为宿主管理员。
 
-### 5.4 `#1` Tombstone 与受管保护
+### 5.4 `#1` Tombstone、失败封闭恢复与级联删树屏障
 
-- `#1` 主会话被删除后写入持久化 tombstone，Hub 重启或客户端刷新时**不会自动复活**。
-- 插件通过 `ctx.host.manageConversation` 声明托管的会话（如活跃工作流会话），受内核保护并在未解除托管前拒绝直接删除（`409 conversation_managed_by_plugin`）。
+- **`#1` Tombstone 与镜像一致性**：会话创建在 `upsertConv` 后立即调用 `flushPublic()` 同步镜像，缩减崩溃窗口；`#1` 主会话删除后写入持久化 tombstone，重启不会复活。启动恢复（`recoverExistingConversations`）若发现 SDK 会话缺失 `helmx_conversations` 镜像：若自身零自有条目，直接记录警告并写入 tombstone，若包含自有历史条目，显式报 **`store_data_corrupted` 失败封闭**，绝不伪造回退成 `'human'` / `'local'` / 默认 Profile。
+- **受管保护与级联删树互斥屏障**：插件通过 `ctx.host.manageConversation` 声明托管的会话未解除托管前拒绝删除（`409 conversation_managed_by_plugin`）。级联删除父子会话时，内核在零 `await` 排序互斥门内原子预留整棵子树并登记 `deletingConversations` 屏障再执行异步中止与清理，防止删除期间向子会话并发投递产生不可见僵尸回合，同时避免跨 `abort()` 持有锁导致与派生信号桥死锁。
 
 ---
 

@@ -363,6 +363,20 @@ export class ConversationInputPipeline {
       finalWhenBusy = finalInput.whenBusy ?? finalWhenBusy
       finalWhenPendingAsk = finalInput.whenPendingAsk ?? finalWhenPendingAsk
     }
+    if (finalInput.origin !== origin) {
+      throw new HelmxError(
+        'invalid_hook_result',
+        `input hook must not modify input.origin (${origin} -> ${String(finalInput.origin)})`,
+        500,
+      )
+    }
+    if (finalInput.id !== inputId) {
+      throw new HelmxError(
+        'invalid_hook_result',
+        `input hook must not modify input.id (${inputId} -> ${String(finalInput.id)})`,
+        500,
+      )
+    }
     if (!channelsEqual(safeChannel, finalInput.channel)) {
       throw new HelmxError(
         'invalid_hook_result',
@@ -380,6 +394,8 @@ export class ConversationInputPipeline {
     }
     finalInput = {
       ...cleanInput,
+      id: inputId,
+      origin,
       whenBusy: finalWhenBusy,
       ...(finalWhenPendingAsk !== undefined ? { whenPendingAsk: finalWhenPendingAsk } : {}),
       ...(safeChannel !== undefined ? { channel: safeChannel } : {}),

@@ -20,6 +20,7 @@ import {
   type MaybePromise,
   type PluginSkillAsset,
   type PluginSummary,
+  type ProcessTokenScope,
   type HubActivityCounts,
   type ConversationSummary,
 } from '@helmx/protocol'
@@ -96,7 +97,9 @@ export class KernelRuntime {
   readonly envFabric: EnvFabric
   /** Hub-side foreground port forwarding (listeners live only during commands; cleaned up on close). */
   readonly nodeForward: NodeForwardService
-  private processTokenHandle: { tokenOf(): string | undefined; dispose(): void } | undefined
+  private processTokenHandle:
+    | { tokenOf(): string | undefined; tokenForScope(scope: ProcessTokenScope): string | undefined; dispose(): void }
+    | undefined
   private hubUrlValue: string
   private hubListenInfoValue: HubListenInfo | undefined
   private pluginHost: PluginHost | undefined
@@ -150,6 +153,7 @@ export class KernelRuntime {
         defaultModel: options.model || process.env['HELMX_MODEL'] || undefined,
         cwd: options.cwd ?? process.cwd(),
         hubUrl: options.hubUrl,
+        ...(boot.publicUrl !== undefined ? { publicUrl: boot.publicUrl } : {}),
         seedKeyCache: boot.apiKeyCache,
         autoResume: options.autoResume !== false,
         nodeJoinGraceMs: options.nodeJoinGraceMs ?? resolveNodeJoinGraceMs(),
@@ -241,6 +245,14 @@ export class KernelRuntime {
     const managed = this.svc.authSvc.createProcessToken()
     this.processTokenHandle = {
       tokenOf: () => managed.token,
+      tokenForScope: (scope) => {
+        if (this.closed) return undefined
+        try {
+          return managed.tokenForScope(scope)
+        } catch {
+          return undefined
+        }
+      },
       dispose: () => managed.dispose(),
     }
     this.stashService.addRedaction(managed.token)
@@ -753,6 +765,9 @@ export class KernelRuntime {
   get hubUrl(): string { return this.hubUrlValue }
   get hubListenInfo(): HubListenInfo | undefined { return this.hubListenInfoValue }
   get processToken(): string | undefined { return this.processTokenHandle?.tokenOf() }
+  processTokenForScope(scope: ProcessTokenScope): string | undefined {
+    return this.processTokenHandle?.tokenForScope(scope)
+  }
   get pluginConfigStore(): HelmxPluginConfigStore { return this.svc.pluginConfig }
   get profiles(): ProfileService { return this.svc.profilesSvc }
   get skills(): SkillService { return this.svc.skillsSvc }

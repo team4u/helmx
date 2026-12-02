@@ -67,6 +67,8 @@ export interface ConversationSubmitHost {
   readonly assertMutationGuard: (id: number, guard: GuardedMutationExpectation) => void
   /** Per-conversation mutation gate shared with guarded abort / reset / compact / delete. */
   readonly withMutationGate: <T>(id: number, op: () => Promise<T>) => Promise<T>
+  /** Deleting barrier guard (rejects 404 once deletion subtree is reserved). */
+  readonly assertNotDeleting: (id: number) => void
   /** Stage original logical-turn inputs immediately before `continue` admission. */
   readonly stageContinueInputs: (id: number, inputs: ReadonlyArray<ConversationInput>) => void
   /** Clear staged `continue` inputs on failed/aborted commit attempt. */
@@ -122,9 +124,11 @@ export class ConversationSubmit {
     }
     const hasOneTurnOverride = trimmedOneTurnModel !== undefined || normalizedOneTurnThinking !== undefined
 
+    host.assertNotDeleting(id)
     const convMeta = requireConv(host.store, id)
     const conversation = await getSdkConversation(host.harness, id, BACKGROUND_CONTEXT)
     if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+    host.assertNotDeleting(id)
 
     if (opts?.requestId !== undefined) {
       if (typeof opts.requestId !== 'string' || opts.requestId.trim() === '') {
@@ -135,6 +139,7 @@ export class ConversationSubmit {
         (tx) => tx.submissionByRequest(asConversationId(id), reqId),
         BACKGROUND_CONTEXT,
       )
+      host.assertNotDeleting(id)
       if (previous !== undefined) return { submissionId: String(previous.id) }
     }
     if (opts?.attachments !== undefined) {
@@ -254,10 +259,15 @@ export class ConversationSubmit {
       const targetId = replaceFromEntryId
       const assertPendingAsk =
         prepared.finalWhenPendingAsk === 'reject' ? () => this.assertNoPendingAsks(id) : undefined
+      const assertRewindAllowed = (): void => {
+        host.assertNotDeleting(id)
+        assertPendingAsk?.()
+      }
+      assertRewindAllowed()
       return host.rewind.withHistoryEdit(id, async () => {
-        assertPendingAsk?.()
+        assertRewindAllowed()
         await host.rewind.assertTargetStillCurrent(conversation, id, targetId)
-        assertPendingAsk?.()
+        assertRewindAllowed()
         return dispatchWithOneTurnOverride(false, async () => {
           if (assertPendingAsk === undefined) {
             // Re-read metadata after prepareInput so mutations performed by onInput hooks (e.g. tags) are preserved.
@@ -273,7 +283,7 @@ export class ConversationSubmit {
               resolvedAttachments: prepared.resolvedAttachments,
               content,
             },
-            assertPendingAsk,
+            assertRewindAllowed,
           )
           if (assertPendingAsk !== undefined) {
             const latestMeta = host.store.getConv(id)
@@ -287,13 +297,13 @@ export class ConversationSubmit {
     }
     const assertPendingAsk =
       prepared.finalWhenPendingAsk === 'reject' ? () => this.assertNoPendingAsks(id) : undefined
-    const combinedAssertBeforeCommit =
+    const hasExplicitBeforeCommit =
       assertPendingAsk !== undefined || opts?.assertBeforeCommit !== undefined
-        ? () => {
-            opts?.assertBeforeCommit?.()
-            assertPendingAsk?.()
-          }
-        : undefined
+    const combinedAssertBeforeCommit = (): void => {
+      host.assertNotDeleting(id)
+      opts?.assertBeforeCommit?.()
+      assertPendingAsk?.()
+    }
     const freshSubmission = {
       finalInput: prepared.finalInput,
       finalWhenBusy: prepared.finalWhenBusy,
@@ -304,48 +314,55 @@ export class ConversationSubmit {
       ...(opts?.whenIdle !== undefined ? { whenIdle: opts.whenIdle } : {}),
       ...(opts?.onAbort !== undefined ? { onAbort: opts.onAbort } : {}),
       ...(opts?.mutationGuard !== undefined ? { mutationGuard: opts.mutationGuard } : {}),
-      ...(combinedAssertBeforeCommit !== undefined ? { assertBeforeCommit: combinedAssertBeforeCommit } : {}),
+      assertBeforeCommit: combinedAssertBeforeCommit,
     }
     if (opts?.mutationGuard !== undefined) {
-      return host.withMutationGate(id, () =>
-        dispatchWithOneTurnOverride(true, async () => {
+      return host.withMutationGate(id, () => {
+        host.assertNotDeleting(id)
+        return dispatchWithOneTurnOverride(true, async () => {
           const result = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
           const latestMeta = host.store.getConv(id)
           if (latestMeta !== undefined && !host.store.isDeleted(id)) {
             host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
           }
           return result
-        }),
-      )
+        })
+      })
     }
-    if (combinedAssertBeforeCommit !== undefined) {
+    if (hasExplicitBeforeCommit) {
       // Re-check before commit and again synchronously at commit point via assertBeforeCommit;
       // defer title derivation until after commit succeeds so 409 leaves zero side effects.
       combinedAssertBeforeCommit()
-      return dispatchWithOneTurnOverride(false, async () => {
+      return host.withMutationGate(id, () => {
+        combinedAssertBeforeCommit()
+        return dispatchWithOneTurnOverride(true, async () => {
+          const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
+          const latestMeta = host.store.getConv(id)
+          if (latestMeta !== undefined && !host.store.isDeleted(id)) {
+            host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
+          }
+          if (
+            assertPendingAsk === undefined &&
+            prepared.finalInput.origin === 'human' &&
+            prepared.finalWhenBusy !== 'reject'
+          ) {
+            await host.supersedePendingAsks?.(id)
+          }
+          return submitted
+        })
+      })
+    }
+    return host.withMutationGate(id, () => {
+      host.assertNotDeleting(id)
+      return dispatchWithOneTurnOverride(true, async () => {
+        // Re-read metadata after prepareInput so mutations performed by onInput hooks (e.g. tags) are preserved.
+        host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames)
         const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
-        const latestMeta = host.store.getConv(id)
-        if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-          host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
-        }
-        if (
-          assertPendingAsk === undefined &&
-          prepared.finalInput.origin === 'human' &&
-          prepared.finalWhenBusy !== 'reject'
-        ) {
+        if (prepared.finalInput.origin === 'human' && prepared.finalWhenBusy !== 'reject') {
           await host.supersedePendingAsks?.(id)
         }
         return submitted
       })
-    }
-    return dispatchWithOneTurnOverride(false, async () => {
-      // Re-read metadata after prepareInput so mutations performed by onInput hooks (e.g. tags) are preserved.
-      host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames)
-      const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
-      if (prepared.finalInput.origin === 'human' && prepared.finalWhenBusy !== 'reject') {
-        await host.supersedePendingAsks?.(id)
-      }
-      return submitted
     })
   }
 
@@ -369,11 +386,14 @@ export class ConversationSubmit {
         { conversationId: id },
       )
     }
+    host.assertNotDeleting(id)
     const convMeta = requireConv(host.store, id)
     const conversation = await getSdkConversation(host.harness, id, BACKGROUND_CONTEXT)
     if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+    host.assertNotDeleting(id)
 
     await this.resolveConfiguredModelForTurn(id, convMeta, true)
+    host.assertNotDeleting(id)
     if (opts?.mutationGuard !== undefined) {
       host.assertMutationGuard(id, opts.mutationGuard)
     }
@@ -386,6 +406,7 @@ export class ConversationSubmit {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         host.assertWritable()
         host.assertOpen()
+        host.assertNotDeleting(id)
         const preContext = await conversation.context(BACKGROUND_CONTEXT)
         const preLastNonSystem = preContext.messages.findLast((m) => m.role !== 'system')
         const preContinuable =
@@ -404,6 +425,7 @@ export class ConversationSubmit {
         let outcome: CommitOutcome
         try {
           outcome = await conversation.commit(async (tx) => {
+            host.assertNotDeleting(id)
             const live = await tx.doc(LiveDoc, convId)
             const inbox = await tx.doc(InboxDoc, convId)
             if (live.run !== undefined) {
@@ -461,6 +483,7 @@ export class ConversationSubmit {
             ) {
               host.stageContinueInputs(id, carriedInputs)
             }
+            host.assertNotDeleting(id)
             if (opts?.mutationGuard !== undefined) {
               host.assertMutationGuard(id, opts.mutationGuard)
             }

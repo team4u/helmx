@@ -23,12 +23,18 @@ export interface ParsedArgs {
   flags: Map<string, unknown>
 }
 
+const STRICT_DECIMAL_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/
+
 function coerce(spec: FlagSpec, raw: string): unknown {
   switch (spec.type) {
     case 'string':
       return raw
     case 'number': {
-      const n = Number(raw)
+      const trimmed = raw.trim()
+      if (!STRICT_DECIMAL_NUMBER_RE.test(trimmed)) {
+        throw new CliError(`--${spec.name} requires a number, got "${raw}"`, 'invalid_flag_value')
+      }
+      const n = Number(trimmed)
       if (!Number.isFinite(n)) {
         throw new CliError(`--${spec.name} requires a number, got "${raw}"`, 'invalid_flag_value')
       }

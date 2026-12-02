@@ -5,6 +5,7 @@
  * (`get`/`readContent`/`readBuffer` are all async): production passes the live service directly without wrapping
  * it in a synchronous fake shim.
  */
+import type { ProcessTokenScope } from '@helmx/protocol'
 import type { ArtifactService } from '../services/artifacts.js'
 import type { EnvFabric } from '../env/index.js'
 
@@ -17,8 +18,8 @@ export interface HelmxToolDeps {
   redact(text: string): string
   /** Streaming redactor preserving partial secrets split across arrival chunks. */
   createStreamingRedactor?: () => { push(text: string): string; flush(): string }
-  /** Managed process token (read on each call via getter; omits `HELMX_TOKEN` if unset or disposed). */
-  processToken?: () => string | undefined
+  /** Managed process token (read on each call via getter; optionally scoped to `(nodeId, conversationId)`). */
+  processToken?: (scope?: ProcessTokenScope) => string | undefined
   /** Artifact service (matches `services.ArtifactService`: async `get`/`readContent`/`readBuffer`). */
   artifacts: Pick<ArtifactService, 'spill' | 'get' | 'readContent' | 'readBuffer'> &
     Partial<Pick<ArtifactService, 'writeUploaded' | 'readSlice' | 'writeSpillArtifact'>>

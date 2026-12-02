@@ -203,6 +203,7 @@ export class CapabilityRegistry {
     if (caller.authKind === 'process') {
       if (
         entry.scope?.ownedBy === 'human' ||
+        (Array.isArray(entry.scope?.conversationIds) && entry.scope.conversationIds.length === 0) ||
         (pluginId === 'core:asks' && actionId === 'answer') ||
         (pluginId === 'core:plugins' && entry.idempotent !== true)
       ) {

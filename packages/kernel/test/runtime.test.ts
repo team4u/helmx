@@ -406,8 +406,10 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
 
     // 5. Missing FTS table + empty helmx_conversations + existing pi history: MUST mark needsFtsRebuild = true
-    // (never treat as a fresh empty DB), survive a crash before rebuild finishes, and rebuild on next startup.
+    // (never treat as a fresh empty DB), fail closed with store_data_corrupted when mirror is missing on non-empty
+    // conversations, and rebuild FTS once the mirror is intact.
     const piOnlyRaw = new DatabaseSync(dbPath)
+    const backupRows = piOnlyRaw.prepare('SELECT * FROM helmx_conversations').all() as Array<Record<string, unknown>>
     piOnlyRaw.exec('DROP TABLE helmx_conversation_fts')
     piOnlyRaw.exec('DELETE FROM helmx_conversations')
     piOnlyRaw.exec('DELETE FROM helmx_seq')
@@ -427,12 +429,88 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
       await preCrashDb.close()
     }
 
+    await assert.rejects(
+      openRuntime(dir),
+      (err: unknown) => err instanceof HelmxError && err.code === 'store_data_corrupted',
+      'startup recovery must fail closed with store_data_corrupted instead of fabricating human/local defaults for non-empty unmirrored SDK conversations',
+    )
+
+    // Restore helmx_conversations while helmx_conversation_fts & version marker remain absent; k4 must rebuild FTS cleanly.
+    const restoreDb = new DatabaseSync(dbPath)
+    try {
+      for (const row of backupRows) {
+        const cols = Object.keys(row)
+        const placeholders = cols.map(() => '?').join(', ')
+        restoreDb
+          .prepare(`INSERT OR REPLACE INTO helmx_conversations (${cols.join(', ')}) VALUES (${placeholders})`)
+          .run(...cols.map((c) => row[c] as never))
+      }
+    } finally {
+      restoreDb.close()
+    }
+
     const k4 = await openRuntime(dir)
     try {
       const recoveredHits = await k4.conversations.search('连接池')
       assert.ok(recoveredHits.some((h) => h.conversationId === convId), 'startup must rebuild FTS from existing pi history')
     } finally {
       await k4.close()
+    }
+  })
+
+  it('recoverExistingConversations tombstones 0-own-entry unmirrored orphan SDK conversations without fabricating human/local defaults', { timeout: 60_000 }, async () => {
+    const dir = join(root, 'recover-zero-entry-orphan')
+    const k1 = await openRuntime(dir)
+    let orphanId = 0
+    let forkOrphanId = 0
+    try {
+      const parent = await k1.conversations.createConversation({ title: 'Parent with turn', ownedBy: 'helmx' })
+      k1.__faux.setResponses([fauxAssistantMessage('parent turn ok')])
+      await k1.conversations.submitInput(parent.id, 'seed parent')
+      await k1.conversations.waitForIdle(parent.id)
+
+      const orphan = await k1.conversations.createConversation({
+        title: 'Remote Helmx Orphan',
+        nodeId: 'remote-orphan',
+        cwd: '/remote/work',
+        ownedBy: 'helmx',
+      })
+      orphanId = orphan.id
+
+      const forkedOrphan = await k1.conversations.forkConversation(parent.id, {
+        title: 'Forked Zero Own Entry Orphan',
+        ownedBy: 'helmx',
+      })
+      forkOrphanId = forkedOrphan.id
+    } finally {
+      await k1.close()
+    }
+
+    // Simulate crash window where SDK conversation persisted without its helmx_conversations row (0 own entries).
+    const raw = new DatabaseSync(join(dir, 'state.sqlite'))
+    raw.prepare('DELETE FROM helmx_conversations WHERE id IN (?, ?)').run(orphanId, forkOrphanId)
+    raw.close()
+
+    const k2 = await openRuntime(dir)
+    try {
+      const listedIds = k2.conversations.listConversations().map((c) => c.id)
+      assert.equal(listedIds.includes(orphanId), false, '0-entry orphan must be tombstoned, never restored as human/local')
+      assert.equal(listedIds.includes(forkOrphanId), false, '0-own-entry fork orphan must be tombstoned, never restored as human/local')
+    } finally {
+      await k2.close()
+    }
+
+    const inspectDb = new DatabaseSync(join(dir, 'state.sqlite'), { readOnly: true })
+    try {
+      const deletedRows = inspectDb
+        .prepare('SELECT id FROM helmx_tombstones WHERE id IN (?, ?)')
+        .all(orphanId, forkOrphanId) as Array<{ id: number }>
+      assert.deepEqual(
+        deletedRows.map((r) => r.id).sort((a, b) => a - b),
+        [orphanId, forkOrphanId].sort((a, b) => a - b),
+      )
+    } finally {
+      inspectDb.close()
     }
   })
 

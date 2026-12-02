@@ -328,13 +328,10 @@ async function openHubApp(
     kernel: helmxApp.kernel as never,
     port: 0,
   })
-  let token = helmxApp.kernel.processToken ?? ''
-  let disposeToken: (() => void) | undefined
-  if (helmxApp.kernel.started) {
-    const managed = helmxApp.kernel.auth.createProcessToken()
-    token = managed.token
-    disposeToken = () => managed.dispose()
-  }
+  const authStatus = await helmxApp.kernel.auth.status()
+  const { token } = authStatus.configured
+    ? await helmxApp.kernel.auth.login('node-auto-upgrade-pass-12345')
+    : await helmxApp.kernel.auth.setup('node-auto-upgrade-pass-12345')
   return {
     kernel: helmxApp.kernel,
     autoUpgrade: helmxApp.autoUpgrade,
@@ -342,7 +339,6 @@ async function openHubApp(
     token,
     faux,
     close: async () => {
-      disposeToken?.()
       await hub.close()
       await helmxApp.close()
     },

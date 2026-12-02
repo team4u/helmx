@@ -34,13 +34,14 @@ import { handleApi, type CoreRoutesTarget } from './routes.js'
 import { decodeSegments, findPluginRoute, PathDecodeError } from './route-match.js'
 import { createStaticServe, type StaticServe } from './static.js'
 import { acceptsGzip, gzipJsonResponse } from './gzip.js'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type ProcessTokenScope } from '@helmx/protocol'
 
 /**
  * Context forwarded by `createHubHandler` to `ProductRouteHandler` after Bearer authentication.
  */
 export interface ProductRouteContext {
   readonly authKind: 'user' | 'process'
+  readonly processScope?: ProcessTokenScope
   readonly redactor?: JsonRedactor
 }
 
@@ -197,7 +198,15 @@ export function createHubHandler(
         return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'missing Bearer token'), origin))
       }
       let authKind: 'user' | 'process' = 'user'
-      if (typeof kernel.auth.verifyTokenKind === 'function') {
+      let processScope: ProcessTokenScope | undefined
+      if (typeof kernel.auth.verifyTokenAuth === 'function') {
+        const verified = await kernel.auth.verifyTokenAuth(token)
+        if (verified === null) {
+          return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
+        }
+        authKind = verified.kind
+        processScope = verified.scope
+      } else if (typeof kernel.auth.verifyTokenKind === 'function') {
         const kind = await kernel.auth.verifyTokenKind(token)
         if (kind === null) {
           return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
@@ -212,13 +221,26 @@ export function createHubHandler(
 
       // Composition-root product routes: authenticated, ahead of core dispatch, never shadowed by it.
       if (productRoutes !== undefined) {
-        const handled = await productRoutes(request, { authKind, redactor })
+        const handled = await productRoutes(request, {
+          authKind,
+          ...(processScope !== undefined ? { processScope } : {}),
+          redactor,
+        })
         if (handled !== undefined) {
           return gzipJsonResponse(request, withCors(handled, origin))
         }
       }
 
-      return gzipJsonResponse(request, withCors(await handleApi(request, kernel, redactor, { authKind }), origin))
+      return gzipJsonResponse(
+        request,
+        withCors(
+          await handleApi(request, kernel, redactor, {
+            authKind,
+            ...(processScope !== undefined ? { processScope } : {}),
+          }),
+          origin,
+        ),
+      )
     } catch (error) {
       // Invalid path encoding (including during public route matching) must return structured 400 instead of 500.
       if (error instanceof PathDecodeError) {

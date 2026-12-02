@@ -265,7 +265,10 @@ export function assembleRuntimeServices(
     get hubUrl(): string { return runtime.hubUrl },
     redact: (t) => options.stashService.redact(t),
     createStreamingRedactor: () => options.stashService.createStreamingRedactor(),
-    processToken: () => runtime.processToken,
+    processToken: (scope) =>
+      scope !== undefined && runtime.processTokenForScope !== undefined
+        ? runtime.processTokenForScope(scope)
+        : runtime.processToken,
     artifacts: artifactsSvc,
     envFabric,
     nodeIdOf: (id) => options.store.getConv(id)?.nodeId ?? 'local',
@@ -307,6 +310,7 @@ export function assembleRuntimeServices(
       stash: options.stashService,
       toolDeps,
       hubListenInfo: () => runtime.hubListenInfo,
+      ...(init.publicUrl !== undefined ? { publicUrl: init.publicUrl } : {}),
       events,
       nodeUpgradeTimeoutMs: init.nodeUpgradeTimeoutMs,
       convOf: (id) => requireConv(options.store, id),
@@ -319,6 +323,7 @@ export function assembleRuntimeServices(
     store: options.store,
     events,
     assertWritable: options.assertWritable,
+    isDeleting: (id) => late.conversations.get().deletingModeOf(id),
     conversations: {
       summaryWithOwnership: (id) => late.conversations.get().summaryWithOwnership(id),
     },

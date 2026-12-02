@@ -68,6 +68,7 @@ export const MODEL_CORE_OPERATIONS = [
       method: 'POST',
       path: '/api/models/refresh',
       bodyMode: 'optional',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['models', 'refresh'],
@@ -109,6 +110,7 @@ export const MODEL_CORE_OPERATIONS = [
       method: 'PUT',
       path: '/api/models/default',
       bodyMode: 'optional',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['models', 'default'],
@@ -138,6 +140,7 @@ export const MODEL_CORE_OPERATIONS = [
       method: 'PUT',
       path: '/api/models/filter',
       bodyMode: 'optional',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['models', 'filter'],
@@ -183,6 +186,7 @@ export const PROVIDER_CORE_OPERATIONS = [
       path: '/api/providers',
       bodyMode: 'required',
       methodNotAllowed: true,
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['providers', 'set'],
@@ -227,6 +231,7 @@ export const CREDENTIAL_CORE_OPERATIONS = [
       pathValidators: { id: 'id' },
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.credentialPut),
+      processAuth: 'forbid',
     },
     cli: {
       command: ['credentials', 'set'],
@@ -254,6 +259,7 @@ export const CREDENTIAL_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'id' },
       bodyMode: 'none',
+      processAuth: 'forbid',
     },
     cli: {
       command: ['credentials', 'delete'],

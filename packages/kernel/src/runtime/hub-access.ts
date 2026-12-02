@@ -15,7 +15,7 @@ import { lookup as dnsLookup, lookupService as dnsLookupService } from 'node:dns
 import { readFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { hostname as getOsHostname, networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
-import type { HubAccessEndpoint, HubAccessInfo, HubEndpointKind } from '@helmx/protocol'
+import { HelmxError, type HubAccessEndpoint, type HubAccessInfo, type HubEndpointKind } from '@helmx/protocol'
 
 export interface HubListenInfo {
   host: string
@@ -348,15 +348,72 @@ function upsertEndpoint(map: Map<string, HubAccessEndpoint>, candidate: HubAcces
 export interface BuildHubAccessOptions {
   listen?: HubListenInfo
   hubUrl?: string
+  /** Optional explicit public Hub URL advertised ahead of NIC-discovered endpoints (e.g. HELMX_PUBLIC_URL behind port mapping/proxy). */
+  publicUrl?: string
   interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>
   osHostname?: string
   hostFqdn?: string
 }
 
 /**
+ * Validate and normalize an externally advertised public Hub URL (`http:`/`https:`, origin-only: no userinfo,
+ * non-root path, query, or fragment). Returns `undefined` when omitted or blank.
+ */
+export function normalizePublicHubUrl(raw: string | undefined): HubAccessEndpoint | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new HelmxError(
+      'validation_error',
+      `Invalid HELMX_PUBLIC_URL "${raw}": must be a valid http(s) origin URL`,
+      400,
+    )
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new HelmxError(
+      'validation_error',
+      `Invalid HELMX_PUBLIC_URL "${raw}": protocol must be http or https`,
+      400,
+    )
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new HelmxError(
+      'validation_error',
+      'Invalid HELMX_PUBLIC_URL: credentials (user:pass@) are not allowed',
+      400,
+    )
+  }
+  if (parsed.search !== '' || parsed.hash !== '' || (parsed.pathname !== '/' && parsed.pathname !== '')) {
+    throw new HelmxError(
+      'validation_error',
+      `Invalid HELMX_PUBLIC_URL "${raw}": must not contain path, query, or hash`,
+      400,
+    )
+  }
+  const host = stripBrackets(parsed.hostname)
+  if (host === '') {
+    throw new HelmxError('validation_error', `Invalid HELMX_PUBLIC_URL "${raw}": missing hostname`, 400)
+  }
+  const ipFamily = isIP(host)
+  const kind: HubEndpointKind = isLoopbackHost(host)
+    ? 'loopback'
+    : ipFamily === 4
+      ? (classifyIpv4(host) ?? 'public')
+      : ipFamily === 6
+        ? 'ipv6'
+        : 'hostname'
+  return { url: parsed.origin, host, kind }
+}
+
+/**
  * Compute sorted, deduplicated reachable Hub endpoints from socket binding + host network state.
  */
 export function buildHubAccessInfo(options: BuildHubAccessOptions): HubAccessInfo | undefined {
+  const publicEndpoint = normalizePublicHubUrl(options.publicUrl)
   const listen = options.listen ?? (options.hubUrl !== undefined ? parseListenInfoFromUrl(options.hubUrl) : undefined)
   if (listen === undefined || !Number.isInteger(listen.port) || listen.port < 1 || listen.port > 65535) {
     return undefined
@@ -370,6 +427,35 @@ export function buildHubAccessInfo(options: BuildHubAccessOptions): HubAccessInf
   const rawFqdn = normalizeHostname(options.hostFqdn ?? '')
   const hostName = isUsableFqdn(rawFqdn) ? rawFqdn : rawOsHostname
   const map = new Map<string, HubAccessEndpoint>()
+
+  const finalize = (
+    listenHostOut: string,
+    wildcard: boolean,
+    baseLoopbackOnly: boolean,
+  ): HubAccessInfo => {
+    const sorted = sortEndpoints([...map.values()])
+    if (publicEndpoint === undefined) {
+      return {
+        listenHost: listenHostOut,
+        listenPort: port,
+        wildcard,
+        loopbackOnly: baseLoopbackOnly,
+        endpoints: sorted,
+      }
+    }
+    const matchingExisting = sorted.find((ep) => ep.url === publicEndpoint.url)
+    const prioritized: HubAccessEndpoint =
+      matchingExisting?.interface !== undefined
+        ? { ...publicEndpoint, interface: matchingExisting.interface }
+        : publicEndpoint
+    return {
+      listenHost: listenHostOut,
+      listenPort: port,
+      wildcard,
+      loopbackOnly: publicEndpoint.kind === 'loopback' ? baseLoopbackOnly : false,
+      endpoints: [prioritized, ...sorted.filter((ep) => ep.url !== publicEndpoint.url)],
+    }
+  }
 
   const pushAddress = (host: string, kind: HubEndpointKind, ifaceName?: string): void => {
     upsertEndpoint(map, {
@@ -403,25 +489,13 @@ export function buildHubAccessInfo(options: BuildHubAccessOptions): HubAccessInf
     const hasIpv4 = [...map.values()].some((ep) => isIP(ep.host) === 4)
     const loopbackFallback = ipv4Only || hasIpv4 ? '127.0.0.1' : '::1'
     pushAddress(loopbackFallback, 'loopback')
-    return {
-      listenHost,
-      listenPort: port,
-      wildcard: true,
-      loopbackOnly: false,
-      endpoints: sortEndpoints([...map.values()]),
-    }
+    return finalize(listenHost, true, false)
   }
 
   if (isLoopbackHost(listenHost)) {
     const cleanHost = stripIpv6Zone(listenHost)
     pushAddress(cleanHost, 'loopback')
-    return {
-      listenHost: cleanHost,
-      listenPort: port,
-      wildcard: false,
-      loopbackOnly: true,
-      endpoints: sortEndpoints([...map.values()]),
-    }
+    return finalize(cleanHost, false, true)
   }
 
   const cleanListenHost = stripIpv6Zone(listenHost)
@@ -436,13 +510,7 @@ export function buildHubAccessInfo(options: BuildHubAccessOptions): HubAccessInf
     if (isUsableHostname(hostName) && hostName.toLowerCase() !== cleanListenHost.toLowerCase()) {
       pushAddress(hostName, 'hostname')
     }
-    return {
-      listenHost: cleanListenHost,
-      listenPort: port,
-      wildcard: false,
-      loopbackOnly: false,
-      endpoints: sortEndpoints([...map.values()]),
-    }
+    return finalize(cleanListenHost, false, false)
   }
 
   // Specific non-loopback hostname binding (e.g. HELMX_HOST=dev-box.local)
@@ -467,11 +535,5 @@ export function buildHubAccessInfo(options: BuildHubAccessOptions): HubAccessInf
   if (isUsableHostname(hostName) && hostName.toLowerCase() !== listenHost.toLowerCase()) {
     pushAddress(hostName, 'hostname')
   }
-  return {
-    listenHost,
-    listenPort: port,
-    wildcard: false,
-    loopbackOnly: false,
-    endpoints: sortEndpoints([...map.values()]),
-  }
+  return finalize(listenHost, false, false)
 }

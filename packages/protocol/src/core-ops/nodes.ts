@@ -103,6 +103,7 @@ export const NODE_CORE_OPERATIONS = [
       bodyMode: 'required',
       responseHeaders: { 'cache-control': 'no-store' },
       redactResponse: false,
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'issue'],
@@ -130,6 +131,7 @@ export const NODE_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'nodeId' },
       bodyMode: 'none',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'remove'],
@@ -185,6 +187,7 @@ export const NODE_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'nodeId' },
       bodyMode: 'optional',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'upgrade'],
@@ -215,6 +218,7 @@ export const NODE_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'nodeId' },
       bodyMode: 'none',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'retry-upgrade'],
@@ -291,6 +295,7 @@ export const NODE_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'forwardId' },
       bodyMode: 'none',
+      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'forward-stop'],

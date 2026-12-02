@@ -180,6 +180,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       status: 201,
       bodyMode: 'required',
       methodNotAllowed: true,
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'create'],
@@ -211,6 +212,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationPatch),
       methodNotAllowed: true,
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'update'],
@@ -247,6 +249,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       queryParams: ['wait'],
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationInput),
+      processAuth: 'guarded',
     },
     cli: {
       command: ['send'],
@@ -287,6 +290,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       queryParams: ['wait'],
       bodyMode: 'none',
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'continue'],
@@ -317,6 +321,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationWithdraw),
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'withdraw'],
@@ -345,6 +350,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationPromote),
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'promote'],
@@ -374,6 +380,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathParams: { id: 'conversationId' },
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'none',
+      processAuth: 'guarded',
     },
     cli: {
       command: ['abort'],
@@ -402,6 +409,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationReset),
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'reset'],
@@ -431,6 +439,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationCompact),
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'compact'],
@@ -461,6 +470,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationFork),
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'fork'],
@@ -494,6 +504,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'none',
       methodNotAllowed: true,
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'delete'],
@@ -517,6 +528,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       path: '/api/conversations/bulk-delete',
       bodyMode: 'required',
       methodNotAllowed: true,
+      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'delete'],

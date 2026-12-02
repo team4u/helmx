@@ -41,6 +41,8 @@ interface ConversationRewindHost {
   readonly tracker: RewindTrackerPort
   readonly cancelPendingAsksForRewrite: (id: number) => Promise<void>
   readonly abortConversation: (id: number) => Promise<void>
+  readonly assertNotDeleting?: (id: number) => void
+  readonly withMutationGate?: <T>(id: number, op: () => Promise<T>) => Promise<T>
 }
 
 interface RewindNewInput {
@@ -207,14 +209,21 @@ export class ConversationRewind {
     const createdAt = Date.now()
     // Return covered range from inside transaction so post-tx cleanup removes only old FTS keys and stale
     // lastAssistant caches without touching the newly submitted input/response.
-    const { submissionId, covered, ftsKeys } = await conversation.commit(
-      (tx) =>
-        this.rewriteTransaction({ conversation, tx, id, replaceFromEntryId, createdAt, newInput, assertBeforeRewrite }),
-      BACKGROUND_CONTEXT,
-    )
-    this.registerRewoundInput(id, newInput.finalInput, submissionId)
-    this.cleanupRewindSideEffects(id, covered, ftsKeys)
-    return { submissionId: String(submissionId) }
+    const commitAndCleanup = async (): Promise<{ submissionId: string }> => {
+      this.host.assertNotDeleting?.(id)
+      assertBeforeRewrite?.()
+      const { submissionId, covered, ftsKeys } = await conversation.commit(
+        (tx) =>
+          this.rewriteTransaction({ conversation, tx, id, replaceFromEntryId, createdAt, newInput, assertBeforeRewrite }),
+        BACKGROUND_CONTEXT,
+      )
+      this.registerRewoundInput(id, newInput.finalInput, submissionId)
+      this.cleanupRewindSideEffects(id, covered, ftsKeys)
+      return { submissionId: String(submissionId) }
+    }
+    return this.host.withMutationGate !== undefined
+      ? this.host.withMutationGate(id, commitAndCleanup)
+      : commitAndCleanup()
   }
 
   /**

@@ -96,6 +96,24 @@ test('nodes forward: bare listen port defaults listenHost to 127.0.0.1; bare tar
   assert.ok(hub.hits.some((h) => h.method === 'POST' && h.path === '/api/nodes/node-bare/forward'))
 })
 
+test('nodes forward: purely numeric 3-positional nodeId resolves as target node while 2-positional stays missing node target', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-forward-num-')
+  const hub = await startMockHub(
+    {
+      ...defaultForwardEventsRoute,
+      'POST /api/nodes/12345/forward': (body) => {
+        assert.deepEqual(body, { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 8080 })
+        return { status: 201, body: { ...SESSION, nodeId: '12345', listenHost: '127.0.0.1', listenPort: 18080, targetHost: '127.0.0.1', targetPort: 8080 } }
+      },
+      [`DELETE /api/nodes/forward/${SESSION.forwardId}`]: () => ({ status: 200, body: { ok: true } }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const ok = await runCliCaptured(['nodes', 'forward', '12345', '18080', '8080'], makeCliEnv(hub.url, dir))
+  assert.equal(ok.code, 0, ok.err)
+  assert.ok(hub.hits.some((h) => h.method === 'POST' && h.path === '/api/nodes/12345/forward'))
+})
+
 test('nodes forward: argument validation rejects missing positionals and bad ports', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })

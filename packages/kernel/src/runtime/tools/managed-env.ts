@@ -62,7 +62,10 @@ export function buildManagedEnv(
   conversationId?: number,
   nodeId: string = 'local',
 ): Record<string, string> {
-  const managedToken = deps.processToken?.()
+  const managedToken = deps.processToken?.({
+    nodeId,
+    ...(conversationId !== undefined ? { conversationId } : {}),
+  })
   // Guard remote callback URL: use only registered node's reported hubUrl, else omit (never fall back to local Hub URL).
   const nodeHubUrl = nodeId !== 'local' ? deps.envFabric?.getNodeHubUrl(nodeId) : undefined
   const hubUrl = nodeId === 'local' ? deps.hubUrl : nodeHubUrl

@@ -423,6 +423,16 @@ test('ctx.fetchRoute：401 派发统一 helmx:unauthorized（不重复通知、�
         headers: { 'Content-Type': 'application/json' },
       })
     }
+    if (url.endsWith('/plugin-upstream-401')) {
+      return new Response(JSON.stringify({ error: { code: 'upstream_expired', message: 'plugin 401' } }), {
+        status: 401,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Helmx-Plugin-Route': '1',
+          'X-Auth-Probe': 'plugin-401',
+        },
+      })
+    }
     return new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'expired' } }), {
       status: 401,
       headers: { 'Content-Type': 'application/json', 'X-Auth-Probe': 'raw-401' },
@@ -437,6 +447,14 @@ test('ctx.fetchRoute：401 派发统一 helmx:unauthorized（不重复通知、�
   assert.equal((await ctx.fetchRoute('/forbidden')).status, 403)
   assert.equal(unauthorizedCount, 0)
   assert.equal(store.getAuthenticated(), true)
+
+  // 1b. Plugin-owned route 401 (marked X-Helmx-Plugin-Route: 1) preserves raw 401 without logging out Hub
+  const plugin401 = await ctx.fetchRoute('/plugin-upstream-401')
+  assert.equal(plugin401.status, 401)
+  assert.equal(plugin401.headers.get('X-Auth-Probe'), 'plugin-401')
+  assert.deepEqual(await plugin401.json(), { error: { code: 'upstream_expired', message: 'plugin 401' } })
+  assert.equal(unauthorizedCount, 0, 'plugin route 401 must not dispatch helmx:unauthorized')
+  assert.equal(store.getAuthenticated(), true, 'plugin route 401 must keep Hub session authenticated')
 
   // 2. Single 401 dispatches helmx:unauthorized once and returns the raw 401 Response untouched
   const res401 = await ctx.fetchRoute('/protected')

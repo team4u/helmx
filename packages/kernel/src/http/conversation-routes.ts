@@ -65,6 +65,7 @@ export interface ConversationRoutesTarget {
     Partial<
       Pick<
         ConversationService,
+        | 'getConversation'
         | 'getConversationEntry'
         | 'withdrawQueuedInput'
         | 'promoteQueuedInput'

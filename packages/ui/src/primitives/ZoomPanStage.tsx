@@ -279,7 +279,27 @@ export function ZoomPanStage({
 
   useEffect(() => {
     if (!enableKeyboardShortcuts || typeof window === 'undefined') return
+    const isElementVisible = (node: HTMLElement): boolean => {
+      if (!node.isConnected) return false
+      if (node.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
+      let cur: HTMLElement | null = node
+      while (cur !== null) {
+        const style = window.getComputedStyle(cur)
+        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+          return false
+        }
+        cur = cur.parentElement
+      }
+      return true
+    }
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
+      const stage = stageRef.current
+      if (stage === null || !isElementVisible(stage)) return
+      const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')
+      for (const dialog of dialogs) {
+        if (!dialog.contains(stage) && isElementVisible(dialog)) return
+      }
       const target = e.target as HTMLElement | null
       if (
         target !== null &&

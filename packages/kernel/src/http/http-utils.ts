@@ -145,6 +145,18 @@ export function withCors(response: Response, origin: string | null): Response {
   for (const [k, v] of Object.entries(headers)) {
     if (k !== 'vary') response.headers.set(k, v)
   }
+  const expose = new Set(
+    (response.headers.get('access-control-expose-headers') ?? '')
+      .split(',')
+      .map((token) => token.trim())
+      .filter(Boolean),
+  )
+  if (![...expose].some((token) => token.toLowerCase() === '*')) {
+    if (![...expose].some((token) => token.toLowerCase() === 'x-helmx-plugin-route')) {
+      expose.add('X-Helmx-Plugin-Route')
+    }
+    response.headers.set('access-control-expose-headers', [...expose].join(', '))
+  }
   const vary = new Set((response.headers.get('vary') ?? '').split(',').map((token) => token.trim()).filter(Boolean))
   if (![...vary].some((token) => token.toLowerCase() === '*')) {
     if (![...vary].some((token) => token.toLowerCase() === 'origin')) vary.add('Origin')

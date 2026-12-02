@@ -33,6 +33,7 @@ interface Env {
   faux: ReturnType<typeof makeFauxModels>['faux']
   kernel: KernelRuntime
   managedToken: string
+  scopedManagedToken: string
   close(): Promise<void>
 }
 
@@ -40,15 +41,19 @@ async function makeEnv(prefix: string): Promise<Env> {
   const dataDir = await makeTempDir(prefix)
   const { models, faux } = makeFauxModels()
   const kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, model: 'faux/faux-1', models })
-  const managedToken = (kernel as unknown as {
-    toolDeps: { processToken(): string | undefined }
-  }).toolDeps.processToken()
+  const toolDeps = (kernel as unknown as {
+    toolDeps: { processToken(scope?: { nodeId: string; conversationId?: number }): string | undefined }
+  }).toolDeps
+  const managedToken = toolDeps.processToken()
+  const scopedManagedToken = toolDeps.processToken({ nodeId: 'local', conversationId: ROOT_CONVERSATION_ID })
   assert.ok(managedToken, 'runtime ctor should create a managed process token')
+  assert.match(scopedManagedToken ?? '', /^hxp~local~1~[0-9a-f]{64}~[0-9a-f]{64}$/, 'runtime should issue scoped hxp process token')
   return {
     dataDir,
     faux,
     kernel,
     managedToken,
+    scopedManagedToken: scopedManagedToken!,
     async close() {
       try {
         await kernel.close()
@@ -92,8 +97,8 @@ test('direct input with managed token and stash secret is redacted end-to-end ac
 
     await env.kernel.conversations.submitInput(
       conversation.id,
-      `credential is ${env.managedToken} and sk-secret-plain-value-9f3k, plus meta`,
-      { meta: { token: env.managedToken, key: 'sk-secret-plain-value-9f3k' } },
+      `credential is ${env.managedToken} and scoped ${env.scopedManagedToken} and sk-secret-plain-value-9f3k, plus meta`,
+      { meta: { token: env.managedToken, scoped: env.scopedManagedToken, key: 'sk-secret-plain-value-9f3k' } },
     )
     await env.kernel.conversations.waitForIdle(conversation.id)
 
@@ -118,8 +123,11 @@ test('direct input with managed token and stash secret is redacted end-to-end ac
     const input = detail.entries.find((entry) => entry.kind === 'helmx.input')?.data as
       { text: string; meta: Record<string, unknown> } | undefined
     assert.ok(input, 'conversation detail should persist redacted input entry')
-    assert.equal(input.text, `credential is [REDACTED] and ${placeholder}, plus meta`)
-    assert.deepEqual(input.meta, { token: '[REDACTED]', key: placeholder })
+    assert.ok(!input.text.includes(env.managedToken), 'persisted input entry must not contain tokenId from scoped or unscoped token')
+    assert.ok(input.text.includes(`credential is [REDACTED] and scoped hxp~local~1~[REDACTED]~`), 'scoped tokenId must be redacted')
+    assert.equal(input.meta.token, '[REDACTED]')
+    assert.ok(typeof input.meta.scoped === 'string' && !input.meta.scoped.includes(env.managedToken))
+    assert.equal(input.meta.key, placeholder)
 
     // 4) FTS searches redacted text rather than plaintext.
     const hits = await env.kernel.conversations.search('[REDACTED]')
@@ -146,7 +154,6 @@ test('input hook transform output containing secrets is redacted end-to-end whil
               input: {
                 ...payload.input,
                 text: `${payload.input.text} additional secret ${env.managedToken}`,
-                origin: 'agent',
                 meta: { injected: env.managedToken },
               },
             },

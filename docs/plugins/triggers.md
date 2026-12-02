@@ -87,7 +87,7 @@ Cron 与 Webhook 共享同一套投递层（`delivery.ts`），事件正文先�
 2. **端点存在性（防枚举）**：ID 格式非法或端点不存在返回完全一致的 `401 unauthorized`，不泄露端点是否存在，也不触发密钥读取。
 3. **256 KiB 体积上限与常时验签**：流式读取请求体（超过 `256 KiB` 报 `413 payload_too_large`），用原始字节拼接前像 `${timestamp}.${deliveryId}.${rawBody}` 计算 HMAC-SHA256 并经 `timingSafeEqual` 比对；失败返回同一 `401 unauthorized`。验签通过后再按严格 UTF-8 解码（非法字节报 `400 invalid_body`）。
 4. **并发一致性复核**：读包期间若端点被删返回 `404 not_found`，若经 `webhook_update` 换代 `rev` 或更换密钥返回 `409 webhook_changed`。
-5. **10 分钟幂等去重与脱敏投递**：进程内维护有界去重表（`${webhookId}:${deliveryId}`，TTL `10` 分钟、上限 `10,000` 条，并合并同 ID 在途并发请求），已投递过的请求直接返回 `202 { accepted: true }`；新请求先经 `host.redact(text)` 脱敏，以事件 ID `webhook:${id}:${deliveryId}` 投递（`202 { accepted: true }`；投递失败报 `500 webhook_dispatch_failed` 且不污染去重表）。
+5. **10 分钟持久化幂等去重与脱敏投递**：去重键 `${webhookId}:${rev}:${deliveryId}` 同时缓存在内存并持久化至 `ctx.kv<number>('webhook-dedup')`（TTL `10` 分钟、上限 `10,000` 条，并合并同键在途并发请求；`start()` 自动水合有效记录并清理过期项，删改端点按前缀清理与换代 `rev`）。在 ±300s 签名窗口内即使经历插件停用启用或 Hub 重启，重复投递仍幂等返回 `202 { accepted: true }` 不再重复触发；新请求先经 `host.redact(text)` 脱敏，并携带 `id: webhook:${id}:${deliveryId}` 与确定性 `requestId: trigger:webhook:${id}:${metaAtDispatch.rev}:${timestamp}:${deliveryId}` 投递（投递失败报 `500 webhook_dispatch_failed` 且不污染去重表）。
 
 ### 4. SecretStash 脱敏与持久化边界
 
@@ -119,7 +119,7 @@ Cron 与 Webhook 共享同一套投递层（`delivery.ts`），事件正文先�
 ## 配置、数据边界与停用语义
 
 - **配置与存储**：插件无 `ctx.configSchema` 配置项；任务与端点元数据存公共文档 `ctx.doc('crons')` 与 `ctx.doc('webhooks')`，密钥只存 `credentials.json`。若磁盘文档损坏，显式抛 `cron_doc_corrupt` / `triggers_doc_corrupt`，绝不静默重建清空。
-- **停用与在用预检**：存在已启用的 Cron 任务或已配置的 Webhook 端点时，`inUse()` 会阻止直接停用（`409 plugin_in_use` 并列出占用项），使用 `--force` 可知情强制停用（磁盘配置保留，重新启用后恢复）。停用期间在途 Cron tick 与 Webhook 请求会经 `liveTasks` 与 `STOP_REQUEST_WAIT_MS`（`10s`）排空收敛，并释放全局脱敏注册与去重缓存；动态命令、管理页、调度器、受管技能 `triggers` 与清理钩子即时下线。
+- **停用与在用预检**：存在已启用的 Cron 任务或已配置的 Webhook 端点时，`inUse()` 会阻止直接停用（`409 plugin_in_use` 并列出占用项），使用 `--force` 可知情强制停用（磁盘配置保留，重新启用后恢复）。停用期间在途 Cron tick 与 Webhook 请求会经 `liveTasks` 与 `STOP_REQUEST_WAIT_MS`（`10s`）排空收敛，刷盘并保留 `ctx.kv('webhook-dedup')` 去重持久化条目，仅清理内存缓存与全局脱敏注册；动态命令、管理页、调度器、受管技能 `triggers` 与清理钩子即时下线。
 
 ## 源码与测试入口
 

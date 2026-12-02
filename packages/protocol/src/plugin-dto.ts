@@ -34,6 +34,8 @@ export type MaybePromise<T> = T | Promise<T>
  */
 export interface ExternalTriggerEnvelope {
   id: string
+  /** Optional stable idempotency key forwarded to kernel durable input submission. */
+  readonly requestId?: string
   /** Event source identifier, e.g. 'cron', 'webhook:<id>'. */
   source: string
   /** Wrapped (defanged) payload text. */

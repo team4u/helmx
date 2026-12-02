@@ -475,6 +475,27 @@ test('corrupt cli-token errors explicitly; HELMX_TOKEN env var bypasses disk rea
   assert.equal(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8'), '{ broken !!')
 })
 
+test('HELMX_TOKEN without HELMX_HUB_URL fails inside HELMX_ENV=1 and otherwise respects stored remote hubUrl', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-env-endpoint-')
+  const hub = await startMockHub({ 'GET /api/conversations': () => ({ body: [] }) }, { autoRegisterCleanup: t })
+  await updateCliCredentials(dir, { hubUrl: hub.url, token: 'stored-tok' })
+
+  const managedMissingUrl = await runCliCaptured(
+    ['conversations', 'list', '--json'],
+    { HELMX_DATA_DIR: dir, HELMX_TOKEN: 'proc-tok', HELMX_ENV: '1' },
+  )
+  assert.equal(managedMissingUrl.code, 1)
+  assert.equal(parseCliError(managedMissingUrl).code, 'missing_hub_url')
+  assert.equal(hub.recorded.hits.length, 0)
+
+  const interactiveWithEnvToken = await runCliCaptured(
+    ['conversations', 'list', '--json'],
+    { HELMX_DATA_DIR: dir, HELMX_TOKEN: 'override-tok' },
+  )
+  assert.equal(interactiveWithEnvToken.code, 0, interactiveWithEnvToken.err)
+  assert.equal(hub.recorded.hits.at(-1)?.authorization, 'Bearer override-tok')
+})
+
 test('fails explicitly on permission error reading existing credential lock while preserving lock and token files', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-lock-error-')
   const lockPath = path.join(dir, 'cli-token.lock')

@@ -1122,3 +1122,107 @@ test('A1-Path 4: HTTP process token enforces helmx ownership, blocks human mutat
     await kernel.close().catch(() => {})
   }
 })
+
+// ---------------------------------------------------------------------------
+// 11. Cascade deletion admission barrier & active-child-abort deadlock immunity
+// ---------------------------------------------------------------------------
+
+test('cascade delete blocks concurrent child submitInput across deleteOneConversation await window (single & bulk)', { timeout: 60_000 }, async () => {
+  for (const mode of ['single', 'bulk'] as const) {
+    const dir = join(root, `t-cascade-delete-race-${mode}`)
+    const kernel = await openRuntime(dir)
+    let barrier: { release: () => void } | undefined
+    try {
+      const parent = await kernel.conversations.createConversation({ title: `parent-${mode}` })
+      const child = await kernel.conversations.createConversation({
+        title: `child-${mode}`,
+        parentConversationId: parent.id,
+      })
+
+      kernel.__faux.setResponses([fauxAssistantMessage('zombie reply must never run')])
+      barrier = barrierConversationHandle(kernel)
+      const deleting =
+        mode === 'single'
+          ? kernel.conversations.deleteConversation(parent.id)
+          : kernel.conversations.deleteConversations([parent.id]).then((res) => {
+              assert.deepEqual(res.deleted, [parent.id])
+              assert.deepEqual(res.failures, [])
+            })
+      await flushToBarrier()
+
+      const childSubmit = kernel.conversations.submitInput(child.id, 'late child turn during parent delete')
+      barrier.release()
+
+      await Promise.all([
+        deleting,
+        assert.rejects(childSubmit, isHelmxError('not_found', 404)),
+      ])
+
+      assert.equal(kernel.__faux.getPendingResponseCount(), 1, 'faux response must never be consumed by zombie child turn')
+      assert.deepEqual(
+        kernel.conversations.listConversations({ ownedBy: undefined }).filter((c) => c.id === parent.id || c.id === child.id),
+        [],
+      )
+    } finally {
+      barrier?.release()
+      await kernel.close().catch(() => {})
+    }
+  }
+})
+
+test('deleting active parent with live spawned child completes cleanly without deadlocking abortConversationGuarded', { timeout: 60_000 }, async () => {
+  const dir = join(root, 't-cascade-delete-active-spawn')
+  const kernel = await openRuntime(dir)
+  try {
+    await kernel.plugins.register({
+      id: 'test:delegate-child',
+      definePlugin(ctx) {
+        ctx.tool({
+          name: 'delegate_child',
+          description: 'Spawn a live child turn tied to parent abort signal',
+          inputSchema: { type: 'object', properties: {} },
+          async execute(_args, context) {
+            return await ctx.host.spawnAgent({
+              parentConversationId: context.conversationId!,
+              prompt: 'run long background command',
+              title: 'Active Spawned Child',
+              signal: context.signal,
+            })
+          },
+        })
+      },
+    })
+    kernel.refreshPluginTools()
+
+    const parent = await kernel.conversations.createConversation({ title: 'Parent with spawned child' })
+    kernel.__faux.setResponses([
+      fauxAssistantMessage([fauxToolCall('delegate_child', {})], { stopReason: 'toolUse' }),
+      // Response for the spawned child turn: runs a long shell sleep so child stays active during parent deletion.
+      fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 10 && echo never' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('should not complete'),
+    ])
+
+    const turnPromise = kernel.conversations.submitInput(parent.id, 'delegate to active child')
+    turnPromise.catch(() => {})
+
+    await waitFor(
+      () => kernel.conversations.listConversations({ parentConversationId: parent.id }).some((c) => c.status === 'working'),
+      10_000,
+    )
+    const child = kernel.conversations.listConversations({ parentConversationId: parent.id })[0]!
+    assert.equal(child.ownedBy, 'helmx')
+
+    await kernel.conversations.deleteConversation(parent.id)
+    assert.deepEqual(kernel.conversations.listConversations({ parentConversationId: parent.id }), [])
+    await assert.rejects(
+      Promise.resolve().then(() => kernel.conversations.getConversation(parent.id)),
+      isHelmxError('not_found', 404),
+    )
+    await assert.rejects(
+      Promise.resolve().then(() => kernel.conversations.getConversation(child.id)),
+      isHelmxError('not_found', 404),
+    )
+  } finally {
+    await kernel.close().catch(() => {})
+  }
+})

@@ -26,7 +26,7 @@
 
 并非所有 Agent 工具都强依赖目标节点的执行环境。`KernelRuntime` 通过 `setEnvResolver` 对节点解析做精确分工：
 
-- **节点绑定工具（`bash`、`read`、`write`、`edit`、`register_artifact`）**：必须经 `resolveToolTarget` / `acquireNodeFileEnv` 获取目标节点的活跃 `ExecutionEnv`。当目标节点未连接时，显式返回诊断错误 **`409 node_offline`**；节点处于维护排空态时返回 **`409 node_draining`**。**严禁在远端节点离线时回退到 Hub 本地文件系统。**
+- **节点绑定工具（`bash`、`read`、`write`、`edit`、`register_artifact`）**：必须经 `resolveToolTarget` / `acquireNodeFileEnv` 获取目标节点的活跃 `ExecutionEnv`。当目标节点未连接时，显式返回诊断错误 **`409 node_offline`**；节点处于维护排空态时，新命令执行、资源清理与 TCP 隧道开启显式返回 **`503 node_draining`**（已连接的纯文件读写 RPC 仍可完成收尾）。**严禁在远端节点离线或排空时回退到 Hub 本地文件系统。**
 - **Hub 侧节点无关工具（`ask_user`、`read_artifact`、`run_action`）**：解析器在节点离线时允许返回 `undefined` 而不阻断当前回合中Hub原生工具的执行。这意味着即便远端节点短暂掉线，模型仍可向人类提问、翻阅已转存的 Hub 产物或执行服务端动作。
 
 ---

@@ -200,7 +200,9 @@ export function topConversationDrawerId(stack: readonly DrawerFrame[]): number |
 export function collectDrawerConversationIds(stack: readonly DrawerFrame[]): number[] {
   const ids = new Set<number>()
   for (const frame of stack) {
-    if (frame.kind === 'conversation') ids.add(frame.conversationId)
+    if ((frame.kind === 'conversation' || frame.kind === 'workbench') && frame.conversationId !== undefined) {
+      ids.add(frame.conversationId)
+    }
   }
   return [...ids]
 }

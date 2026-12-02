@@ -51,6 +51,7 @@ interface NodeManagerOptions {
   readonly stash: SecretStash
   readonly toolDeps: HelmxToolDeps
   readonly hubListenInfo?: () => HubListenInfo | undefined
+  readonly publicUrl?: string
   readonly events: { publish(type: 'notification', payload: unknown): void; publish(type: 'node.changed', payload: unknown): void }
   /** Node upgrade confirmation timeout in milliseconds (default 120000). */
   readonly nodeUpgradeTimeoutMs: number
@@ -63,6 +64,7 @@ export class NodeManager {
   readonly envFabric: EnvFabric
   private readonly toolDeps: HelmxToolDeps
   private readonly hubListenInfo?: () => HubListenInfo | undefined
+  private readonly publicUrl?: string
   private readonly events: NodeManagerOptions['events']
   readonly NODE_UPGRADE_TIMEOUT_MS: number
   private readonly assertWritable: () => void
@@ -88,6 +90,7 @@ export class NodeManager {
     this.envFabric = options.envFabric
     this.toolDeps = options.toolDeps
     this.hubListenInfo = options.hubListenInfo
+    this.publicUrl = options.publicUrl
     this.events = options.events
     this.NODE_UPGRADE_TIMEOUT_MS = options.nodeUpgradeTimeoutMs
     this.assertWritable = options.assertWritable ?? (() => {})
@@ -202,6 +205,7 @@ export class NodeManager {
     return buildHubAccessInfo({
       listen: this.hubListenInfo?.(),
       hubUrl: this.toolDeps.hubUrl,
+      ...(this.publicUrl !== undefined ? { publicUrl: this.publicUrl } : {}),
       ...(hostFqdn !== undefined ? { hostFqdn } : {}),
     })
   }

@@ -7,7 +7,13 @@
  * and tracks handler execution in `liveTasks` (shared with actions/tools for disable blocking).
  */
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
-import { HelmxError, isPluginSummaryActive, PLUGIN_CORE_OPERATIONS } from '@helmx/protocol'
+import {
+  CORE_OPERATIONS,
+  HelmxError,
+  isPluginSummaryActive,
+  PLUGIN_CORE_OPERATIONS,
+  type CoreOperationSpec,
+} from '@helmx/protocol'
 import { redactJsonValue } from '../redact.js'
 import type { PluginHost } from '../plugins/index.js'
 import type { SecretStash } from '../services/index.js'
@@ -16,6 +22,7 @@ import { readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../runtime
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { compressGzip, markStreamingJsonBody } from './gzip.js'
 import { errorResponse, jsonOk, readJsonBody, type JsonRedactor } from './http-utils.js'
+import { assertProcessRequestAuth } from './process-auth.js'
 import { decodeSegment, findPluginRoute } from './route-match.js'
 import { snapshotDocOf } from './session-doc-routes.js'
 import { concatUint8Arrays, readBoundedChunks, stitchRemainingStream } from './stream-utils.js'
@@ -58,6 +65,7 @@ export type PluginRoutesHost = Pick<
       | 'installPluginPackage'
       | 'updatePluginPackage'
       | 'removePluginPackage'
+      | 'assertConversationActionGuard'
     >
   >
 
@@ -224,6 +232,10 @@ export async function handlePluginsDomain(
 // /api/actions
 // ---------------------------------------------------------------------------
 
+const CORE_OPERATION_BY_ACTION: ReadonlyMap<string, CoreOperationSpec> = new Map(
+  CORE_OPERATIONS.map((op) => [`core:${op.domain}:${op.id}`, op] as const),
+)
+
 export async function handleActionsDomain(
   ctx: RouteContext,
   kernel: Pick<PluginRoutesTarget, 'plugins'>,
@@ -243,6 +255,19 @@ export async function handleActionsDomain(
   const pluginId = requireIdParam(second ?? '', 'pluginId')
   const actionId = requireIdParam(third ?? '', 'actionId')
   if (method === 'POST' && fourth === undefined) {
+    if (ctx.authKind === 'process') {
+      const coreOp = CORE_OPERATION_BY_ACTION.get(`${pluginId}:${actionId}`)
+      if (coreOp !== undefined) {
+        const policy = coreOp.http.processAuth ?? (coreOp.http.method === 'GET' ? 'allow' : 'forbid')
+        if (policy === 'forbid' || policy === 'local-human-governance') {
+          await assertProcessRequestAuth(ctx, policy, {
+            pluginId,
+            actionId,
+            idempotent: coreOp.action !== false && coreOp.action.idempotent === true,
+          })
+        }
+      }
+    }
     const body = await readJsonBody(ctx.request)
     const { input, conversationId } = parseActionInvokeBody(body)
     const result = await kernel.plugins.invokeAction(
@@ -616,7 +641,15 @@ async function dispatchPluginRoute(
     }
     const finalResponse = await redactPluginRouteResponse(trackedResponse, kernel.stash)
     await task.waitIfEnded()
-    return finalResponse
+    // Mark responses emitted by a plugin route handler so Web clients distinguish
+    // plugin-level 401s (e.g. OAuth/webhook auth) from Hub token invalidation.
+    const headers = new Headers(finalResponse.headers)
+    headers.set('x-helmx-plugin-route', '1')
+    return new Response(finalResponse.body, {
+      status: finalResponse.status,
+      statusText: finalResponse.statusText,
+      headers,
+    })
   } catch (err) {
     task.end()
     await task.waitIfEnded()

@@ -54,6 +54,11 @@ export interface ConversationLifecycleHost {
   readonly withOwnership: (summary: ConversationSummary) => ConversationSummary
   readonly assertMutationGuard: (id: number, guard: GuardedMutationExpectation) => void
   readonly withMutationGate: <T>(id: number, op: () => Promise<T>) => Promise<T>
+  readonly withMutationGates: <T>(ids: readonly number[], op: () => Promise<T>) => Promise<T>
+  readonly isDeleting: (id: number) => boolean
+  readonly assertNotDeleting: (id: number) => void
+  readonly markDeleting: (ids: readonly number[], mode: 'guarded' | 'unguarded') => void
+  readonly unmarkDeleting: (ids: readonly number[]) => void
 }
 
 export class ConversationLifecycleService {
@@ -102,6 +107,7 @@ export class ConversationLifecycleService {
           { parentConversationId: init.parentConversationId },
         )
       }
+      this.host.assertNotDeleting(init.parentConversationId)
       parentMeta = this.host.store.getConv(init.parentConversationId)
       if (parentMeta === undefined || this.host.store.isDeleted(parentMeta.id)) {
         throw new HelmxError(
@@ -171,7 +177,7 @@ export class ConversationLifecycleService {
     )
     const id = Number(conv.id)
     const now = Date.now()
-    this.host.store.upsertConv({
+    const convMeta = {
       id,
       title: init.title ?? '',
       profileId,
@@ -193,7 +199,30 @@ export class ConversationLifecycleService {
       runDurationMs: 0,
       createdAt: now,
       updatedAt: now,
-    })
+    }
+    if (init.parentConversationId !== undefined) {
+      const parentId = init.parentConversationId
+      await this.host.withMutationGate(parentId, async () => {
+        if (
+          this.host.isDeleting(parentId) ||
+          this.host.store.getConv(parentId) === undefined ||
+          this.host.store.isDeleted(parentId)
+        ) {
+          this.host.store.deleteConv(id)
+          await this.host.store.flushPublic()
+          throw new HelmxError(
+            'not_found',
+            `Parent conversation ${parentId} not found`,
+            404,
+            { parentConversationId: parentId },
+          )
+        }
+        this.host.store.upsertConv(convMeta)
+      })
+    } else {
+      this.host.store.upsertConv(convMeta)
+    }
+    await this.host.store.flushPublic()
     this.host.setEffectiveModelRef?.(id, effectiveDetails?.rawRef)
     await this.host.tracker.observe(id)
     const summary = this.host.summaryWithOwnership(id)
@@ -235,6 +264,7 @@ export class ConversationLifecycleService {
     guard?: GuardedMutationExpectation,
     assertBeforeCommit?: () => void,
   ): Promise<ConversationSummary> {
+    this.host.assertNotDeleting(id)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     assertBeforeCommit?.()
     const meta = requireConv(this.host.store, id)
@@ -311,6 +341,7 @@ export class ConversationLifecycleService {
     }
     const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
     if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+    this.host.assertNotDeleting(id)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     assertBeforeCommit?.()
     await conversation.configure(configureChange, BACKGROUND_CONTEXT)
@@ -499,10 +530,81 @@ export class ConversationLifecycleService {
     return summary
   }
 
+  private async reserveDeletionSubtree(
+    id: number,
+    mode: 'guarded' | 'unguarded',
+    guarded?: { guard: GuardedMutationExpectation; allowActive: boolean },
+  ): Promise<number[]> {
+    for (;;) {
+      this.host.assertNotDeleting(id)
+      const candidate = this.collectDeletionSubtree(id)
+      const candidateSet = new Set(candidate)
+      // Zero-await barrier inside sorted gates: drain in-flight admissions, stabilize subtree membership,
+      // run all guards, and synchronously mark deleting before releasing mutexes (never hold across abort()).
+      const outcome = await this.host.withMutationGates(candidate, async () => {
+        this.host.assertNotDeleting(id)
+        const current = this.collectDeletionSubtree(id)
+        if (current.some((nodeId) => !candidateSet.has(nodeId))) {
+          return { retry: true as const }
+        }
+        for (const nodeId of current) {
+          this.host.assertNotDeleting(nodeId)
+        }
+        this.assertSubtreeUnmanaged(current, id)
+        if (guarded !== undefined) {
+          const { guard, allowActive } = guarded
+          this.host.assertMutationGuard(id, guard)
+          for (const nodeId of current) {
+            const ownedBy = this.host.ownershipOf(nodeId)
+            if (ownedBy === 'human' || (guard.expectedOwnership !== undefined && ownedBy !== guard.expectedOwnership)) {
+              throw new HelmxError(
+                'ownership_conflict',
+                `conversation ${id} cannot be deleted automatically: ${
+                  nodeId === id ? 'it' : `derived conversation ${nodeId}`
+                } is currently owned by ${ownedBy}; refusing automated mutation (human-ownership invariant)`,
+                409,
+                {
+                  conversationId: nodeId,
+                  currentOwnership: ownedBy,
+                  ...(nodeId !== id ? { requestedConversationId: id } : {}),
+                  ...(guard.expectedOwnership !== undefined ? { expectedOwnership: guard.expectedOwnership } : {}),
+                },
+              )
+            }
+            if (!allowActive) {
+              const summary = this.host.tracker.summaryOf(nodeId)
+              if (summary.status === 'working' || summary.status === 'blocked' || summary.pendingAskCount > 0) {
+                throw new HelmxError(
+                  'conversation_active',
+                  `conversation ${id} cannot be deleted automatically while ${
+                    nodeId === id ? 'it' : `derived conversation ${nodeId}`
+                  } is ${summary.status}${summary.pendingAskCount > 0 ? ` (${summary.pendingAskCount} pending asks)` : ''}`,
+                  409,
+                  {
+                    conversationId: nodeId,
+                    status: summary.status,
+                    pendingAskCount: summary.pendingAskCount,
+                    ...(nodeId !== id ? { requestedConversationId: id } : {}),
+                  },
+                )
+              }
+            }
+          }
+        }
+        this.host.markDeleting(current, mode)
+        return { retry: false as const, subtree: current }
+      })
+      if (!outcome.retry) return outcome.subtree
+    }
+  }
+
   async deleteConversation(id: number): Promise<void> {
-    const subtree = this.collectDeletionSubtree(id)
-    this.assertSubtreeUnmanaged(subtree, id)
-    for (const target of subtree) await this.deleteOneConversation(target)
+    const subtree = await this.reserveDeletionSubtree(id, 'unguarded')
+    try {
+      for (const target of subtree) await this.deleteOneConversation(target)
+    } finally {
+      this.host.unmarkDeleting(subtree)
+    }
   }
 
   async deleteConversationGuarded(
@@ -520,47 +622,11 @@ export class ConversationLifecycleService {
     requestedSet?: ReadonlySet<number>,
     settled?: Set<number>,
   ): Promise<void> {
-    return this.host.withMutationGate(id, async () => {
-      this.host.assertMutationGuard(id, guard)
-      const subtree = this.collectDeletionSubtree(id)
-      this.assertSubtreeUnmanaged(subtree, id)
-      const allowActive = opts.allowActive === true
-      for (const nodeId of subtree) {
-        const ownedBy = this.host.ownershipOf(nodeId)
-        if (ownedBy === 'human' || (guard.expectedOwnership !== undefined && ownedBy !== guard.expectedOwnership)) {
-          throw new HelmxError(
-            'ownership_conflict',
-            `conversation ${id} cannot be deleted automatically: ${
-              nodeId === id ? 'it' : `derived conversation ${nodeId}`
-            } is currently owned by ${ownedBy}; refusing automated mutation (human-ownership invariant)`,
-            409,
-            {
-              conversationId: nodeId,
-              currentOwnership: ownedBy,
-              ...(nodeId !== id ? { requestedConversationId: id } : {}),
-              ...(guard.expectedOwnership !== undefined ? { expectedOwnership: guard.expectedOwnership } : {}),
-            },
-          )
-        }
-        if (!allowActive) {
-          const summary = this.host.tracker.summaryOf(nodeId)
-          if (summary.status === 'working' || summary.status === 'blocked' || summary.pendingAskCount > 0) {
-            throw new HelmxError(
-              'conversation_active',
-              `conversation ${id} cannot be deleted automatically while ${
-                nodeId === id ? 'it' : `derived conversation ${nodeId}`
-              } is ${summary.status}${summary.pendingAskCount > 0 ? ` (${summary.pendingAskCount} pending asks)` : ''}`,
-              409,
-              {
-                conversationId: nodeId,
-                status: summary.status,
-                pendingAskCount: summary.pendingAskCount,
-                ...(nodeId !== id ? { requestedConversationId: id } : {}),
-              },
-            )
-          }
-        }
-      }
+    const subtree = await this.reserveDeletionSubtree(id, 'guarded', {
+      guard,
+      allowActive: opts.allowActive === true,
+    })
+    try {
       for (const target of subtree) {
         // Derived targets re-check ownership only; the CAS watermark applies to the requested conversation alone.
         // Shared primitive (single source of the red line): conversation-service/guarded-mutations.ts.
@@ -574,7 +640,9 @@ export class ConversationLifecycleService {
         await this.deleteOneConversation(target, assertTargetOwned)
         if (requestedSet?.has(target)) settled?.add(target)
       }
-    })
+    } finally {
+      this.host.unmarkDeleting(subtree)
+    }
   }
 
   async deleteConversationsGuarded(
@@ -618,11 +686,14 @@ export class ConversationLifecycleService {
         continue
       }
       try {
-        const subtree = this.collectDeletionSubtree(id)
-        this.assertSubtreeUnmanaged(subtree, id)
-        for (const target of subtree) {
-          await this.deleteOneConversation(target)
-          if (requestedSet.has(target)) settled.add(target)
+        const subtree = await this.reserveDeletionSubtree(id, 'unguarded')
+        try {
+          for (const target of subtree) {
+            await this.deleteOneConversation(target)
+            if (requestedSet.has(target)) settled.add(target)
+          }
+        } finally {
+          this.host.unmarkDeleting(subtree)
         }
         deleted.push(id)
       } catch (err) {
@@ -647,7 +718,10 @@ export class ConversationLifecycleService {
     }
     requireConv(this.host.store, id)
     const ordered: number[] = []
+    const visited = new Set<number>()
     const walk = (current: number): void => {
+      if (visited.has(current)) return
+      visited.add(current)
       for (const child of childrenOf.get(current) ?? []) walk(child)
       ordered.push(current)
     }
@@ -684,6 +758,7 @@ export class ConversationLifecycleService {
     this.host.onClearRuntimeModelOverride(id)
     this.host.setEffectiveModelRef?.(id, undefined)
     this.host.store.deleteConv(id)
+    await this.host.store.flushPublic()
     this.host.evictConversationBase(id)
     this.host.onConversationDeleted?.(id)
     this.host.events.publish('conversation.deleted', { conversationId: id })

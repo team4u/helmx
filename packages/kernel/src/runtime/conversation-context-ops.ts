@@ -46,6 +46,9 @@ interface ConversationContextOpsHost {
    * injected by ConversationService; invoked with zero await gap before the irreversible SDK call.
    */
   readonly assertMutationGuard: (id: number, guard: GuardedMutationExpectation) => void
+  readonly isDeleting: (id: number) => boolean
+  readonly assertNotDeleting: (id: number) => void
+  readonly withMutationGates: <T>(ids: readonly number[], op: () => Promise<T>) => Promise<T>
 }
 
 function assertPositiveConversationId(id: number): void {
@@ -82,10 +85,11 @@ export class ConversationContextOps {
     if (this.host.isClosed()) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting new input submission', 503)
   }
 
-  /** Fetch existing conversation metadata and SDK handle (throws 404 if missing). */
+  /** Fetch existing conversation metadata and SDK handle (throws 404 if missing or deleting). */
   async conversationForContextOp(
     id: number,
   ): Promise<{ meta: NonNullable<ReturnType<HelmxStore['getConv']>>; conversation: NonNullable<Awaited<ReturnType<Harness['conversation']>>> }> {
+    this.host.assertNotDeleting(id)
     const meta = requireConv(this.host.store, id)
     const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
     if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
@@ -108,6 +112,7 @@ export class ConversationContextOps {
     assertPositiveConversationId(id)
     const handoff = assertOptionalStringOption(opts, 'handoff')
     const { conversation } = await this.conversationForContextOp(id)
+    this.host.assertNotDeleting(id)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     assertBeforeCommit?.()
     const safeHandoff = handoff !== undefined && handoff !== '' ? this.host.stash.redact(handoff) : undefined
@@ -116,6 +121,7 @@ export class ConversationContextOps {
       this.host.clearRuntimeModelOverride?.(id)
       await this.host.alignConversationModel(id)
     }
+    this.host.assertNotDeleting(id)
     const latestMeta = this.host.store.getConv(id)
     if (latestMeta === undefined || this.host.store.isDeleted(id)) {
       throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
@@ -142,6 +148,7 @@ export class ConversationContextOps {
     assertPositiveConversationId(id)
     const instructions = assertOptionalStringOption(opts, 'instructions')
     const { conversation } = await this.conversationForContextOp(id)
+    this.host.assertNotDeleting(id)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
     assertBeforeCommit?.()
     const safeInstructions =
@@ -149,6 +156,7 @@ export class ConversationContextOps {
         ? this.host.stash.redact(instructions)
         : undefined
     const taskId = await conversation.compact(safeInstructions, BACKGROUND_CONTEXT)
+    this.host.assertNotDeleting(id)
     const latestMeta = this.host.store.getConv(id)
     if (latestMeta === undefined || this.host.store.isDeleted(id)) {
       throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
@@ -199,7 +207,7 @@ export class ConversationContextOps {
           { parentConversationId: explicitParentId },
         )
       }
-      if (this.host.store.getConv(explicitParentId) === undefined || this.host.store.isDeleted(explicitParentId)) {
+      if (this.host.isDeleting(explicitParentId) || this.host.store.getConv(explicitParentId) === undefined || this.host.store.isDeleted(explicitParentId)) {
         throw new HelmxError('not_found', `parent conversation not found: ${explicitParentId}`, 404, {
           parentConversationId: explicitParentId,
         })
@@ -208,6 +216,7 @@ export class ConversationContextOps {
     const { meta: sourceMeta, conversation: sourceConv } = await this.conversationForContextOp(id)
     const inheritedParentId =
       sourceMeta.parentConversationId !== undefined &&
+      !this.host.isDeleting(sourceMeta.parentConversationId) &&
       this.host.store.getConv(sourceMeta.parentConversationId) !== undefined &&
       !this.host.store.isDeleted(sourceMeta.parentConversationId)
         ? sourceMeta.parentConversationId
@@ -247,36 +256,61 @@ export class ConversationContextOps {
       BACKGROUND_CONTEXT,
     )
     const newId = forked.id as number
-    this.host.recordForkSource?.(newId, id)
     const now = Date.now()
     const baseTitle = sourceMeta.title !== '' ? sourceMeta.title : `conversation ${id}`
     const title =
       opts?.title !== undefined && opts.title.trim() !== ''
         ? this.host.stash.redact(opts.title.trim())
         : `${baseTitle} (fork)`
-    this.host.store.upsertConv({
-      id: newId,
-      title,
-      profileId: sourceMeta.profileId,
-      tags: [...sourceMeta.tags],
-      parentConversationId: effectiveParentId,
-      ownedBy: effectiveOwnedBy,
-      nodeId: sourceMeta.nodeId ?? 'local',
-      cwd: sourceMeta.cwd,
-      model: sourceMeta.model,
-      thinkingLevel: sourceMeta.thinkingLevel,
-      ...(forkedThinkingLevelOverride !== undefined && forkedThinkingLevelOverride !== ''
-        ? { thinkingLevelOverride: forkedThinkingLevelOverride }
-        : {}),
-      ...(forkedModelOverride !== undefined ? { modelOverride: forkedModelOverride } : {}),
-      unread: false,
-      pinned: false,
-      stateChangeSeq: 1,
-      completionSeq: 0,
-      runDurationMs: 0,
-      createdAt: now,
-      updatedAt: now,
+    const gateIds = effectiveParentId !== undefined ? [id, effectiveParentId] : [id]
+    await this.host.withMutationGates(gateIds, async () => {
+      if (
+        this.host.isDeleting(id) ||
+        this.host.store.getConv(id) === undefined ||
+        this.host.store.isDeleted(id)
+      ) {
+        this.host.store.deleteConv(newId)
+        await this.host.store.flushPublic()
+        throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
+      }
+      if (
+        effectiveParentId !== undefined &&
+        (this.host.isDeleting(effectiveParentId) ||
+          this.host.store.getConv(effectiveParentId) === undefined ||
+          this.host.store.isDeleted(effectiveParentId))
+      ) {
+        this.host.store.deleteConv(newId)
+        await this.host.store.flushPublic()
+        throw new HelmxError('not_found', `parent conversation not found: ${effectiveParentId}`, 404, {
+          parentConversationId: effectiveParentId,
+        })
+      }
+      this.host.recordForkSource?.(newId, id)
+      this.host.store.upsertConv({
+        id: newId,
+        title,
+        profileId: sourceMeta.profileId,
+        tags: [...sourceMeta.tags],
+        parentConversationId: effectiveParentId,
+        ownedBy: effectiveOwnedBy,
+        nodeId: sourceMeta.nodeId ?? 'local',
+        cwd: sourceMeta.cwd,
+        model: sourceMeta.model,
+        thinkingLevel: sourceMeta.thinkingLevel,
+        ...(forkedThinkingLevelOverride !== undefined && forkedThinkingLevelOverride !== ''
+          ? { thinkingLevelOverride: forkedThinkingLevelOverride }
+          : {}),
+        ...(forkedModelOverride !== undefined ? { modelOverride: forkedModelOverride } : {}),
+        unread: false,
+        pinned: false,
+        stateChangeSeq: 1,
+        completionSeq: 0,
+        runDurationMs: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
     })
+    await this.host.store.flushPublic()
     await this.host.alignConversationModel(newId)
     await this.host.tracker.observe(newId)
     const summary = this.host.withOwnership(this.host.tracker.summaryOf(newId))

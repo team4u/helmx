@@ -23,7 +23,9 @@ export type {
   CoreOperationKey,
   CoreOperationParamValidator,
   CoreOperationPositionalSpec,
+  CoreOperationProcessAuth,
   CoreOperationSpec,
+  ProcessTokenScope,
 } from './types.js'
 export {
   NODE_CORE_OPERATIONS,

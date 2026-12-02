@@ -151,6 +151,50 @@ test('plugins config: same key in --set and --unset rejects with conflicting_fla
   assert.equal(hub.hits.length, 0)
 })
 
+test('plugins config: prototype-chain & __proto__ keys can be set/unset safely without false conflicts', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-gov-')
+  const rawBodies: string[] = []
+  const hub = await startMockHub(
+    {
+      'PUT /api/plugins/builtin%3Aherdr/config': (body) => {
+        rawBodies.push(JSON.stringify(body))
+        return { body: { ok: true } }
+      },
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  // --unset constructor alone must not collide with Object.prototype.constructor
+  const unsetCtor = await runCliCaptured(
+    ['plugins', 'config', 'builtin:herdr', '--unset', 'constructor', '--json'],
+    env,
+  )
+  assert.equal(unsetCtor.code, 0, unsetCtor.err)
+  assert.equal(Object.hasOwn((hub.hits[0]!.body as { values: Record<string, unknown> }).values, 'constructor'), true)
+  assert.equal((hub.hits[0]!.body as { values: Record<string, unknown> }).values['constructor'], null)
+
+  // Explicit --set constructor + --unset constructor still reports conflicting_flags
+  const conflictCtor = await runCliCaptured(
+    ['plugins', 'config', 'builtin:herdr', '--set', 'constructor=ok', '--unset', 'constructor', '--json'],
+    env,
+  )
+  assert.equal(conflictCtor.code, 1)
+  assert.equal(parseCliError(conflictCtor).code, 'conflicting_flags')
+
+  // --set __proto__=safe & --unset toString serialize as own keys cleanly
+  const protoSet = await runCliCaptured(
+    ['plugins', 'config', 'builtin:herdr', '--set', '__proto__=safe', '--unset', 'toString', '--json'],
+    env,
+  )
+  assert.equal(protoSet.code, 0, protoSet.err)
+  const parsedValues = (hub.hits[1]!.body as { values: Record<string, unknown> }).values
+  assert.equal(Object.hasOwn(parsedValues, '__proto__'), true)
+  assert.equal(Object.getOwnPropertyDescriptor(parsedValues, '__proto__')?.value, 'safe')
+  assert.equal(Object.getOwnPropertyDescriptor(parsedValues, 'toString')?.value, null)
+  assert.match(rawBodies[1]!, /"__proto__":"safe"/)
+})
+
 test('plugins config --unset: rejects empty key or key containing = (invalid_flag_value)', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-gov-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
