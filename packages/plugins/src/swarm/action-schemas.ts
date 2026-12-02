@@ -203,7 +203,16 @@ export const boardStatusOutputSchema = S.obj(
   },
   ['group', 'headline', 'members', 'posts', 'activeWorkingMembers'],
 )
-export const abortWorkerOutputSchema = S.obj({ aborted: S.bool(), workerConversationId: S.num(), name: S.str() }, ['aborted', 'workerConversationId', 'name'])
+export const abortWorkerOutputSchema = S.obj(
+  {
+    aborted: S.bool(),
+    settled: S.bool(),
+    workerConversationId: S.num(),
+    name: S.str(),
+    pausedWakeupCount: S.int(1),
+  },
+  ['aborted', 'settled', 'workerConversationId', 'name'],
+)
 export const switchModelOutputSchema = S.obj(
   { workerConversationId: S.num(), model: S.str(), effort: S.str(), name: S.str(), postSeq: S.num() },
   ['workerConversationId', 'model', 'name'],

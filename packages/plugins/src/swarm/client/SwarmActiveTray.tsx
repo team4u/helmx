@@ -114,6 +114,11 @@ function SwarmCoordinatorTray(props: { conversationId: number; groupId: string }
     setBusyKey(key)
     void ctx
       .callAction('abort_worker', { groupId: board.group.id, name: memberName }, { conversationId })
+      .then((res) => {
+        if (res !== null && typeof res === 'object' && (res as { settled?: unknown }).settled === false) {
+          ctx.notify(C.trayAbortStillSettling(memberName, locale), 'warning')
+        }
+      })
       .catch((err: unknown) => ctx.notify(C.trayAbortFailed(err instanceof Error ? err.message : String(err), locale), 'error'))
       .finally(() => setBusyKey(undefined))
   }

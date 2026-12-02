@@ -699,12 +699,13 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
 
       await kernel.conversations.waitForIdle(workerId)
 
-      const aborted = await execSwarmDerived<{ aborted: boolean; workerConversationId: number; name: string }>(
+      const aborted = await execSwarmDerived<{ aborted: boolean; settled: boolean; workerConversationId: number; name: string }>(
         'swarm_abort_worker',
         { workerConversationId: workerId },
         { conversationId: coord.id },
       )
       assert.equal(aborted.structuredOutput.aborted, false)
+      assert.equal(aborted.structuredOutput.settled, true)
       validateOrThrow(swarmToolPresentationMetaSchema, aborted.presentationMeta, 'swarm_abort_worker meta')
       assert.deepEqual(aborted.presentationMeta, {
         workerConversationId: workerId,

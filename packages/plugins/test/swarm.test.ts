@@ -977,6 +977,31 @@ test('swarm-unit8: recovery metadata validation, authoritative classifyInflightI
     { kind: 'aborted' },
   )
 
+  // Matching wake input aborted mid-tool-call (trailing toolUse on settled idle conversation) -> aborted
+  assert.deepEqual(
+    classifyMemberDetailOutcome(
+      [
+        { id: '10', kind: 'helmx.input', data: { id: 'swarm-wakeup:grp_test_1:author:1-2' } },
+        {
+          id: '11',
+          kind: 'pi.assistant',
+          model: [
+            { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'tc_1', name: 'bash', arguments: {} }] },
+          ],
+        },
+        {
+          id: '12',
+          kind: 'pi.toolResult',
+          model: [{ role: 'toolResult', toolCallId: 'tc_1', isError: true, content: [{ type: 'text', text: 'aborted' }] }],
+        },
+      ],
+      { status: 'idle', completionSeq: 2 },
+      'grp_test_1',
+      member,
+    ),
+    { kind: 'aborted' },
+  )
+
   // Unrelated older input while completionSeq <= lastWakeCompletionSeq -> pending_queue (still in pi.inbox)
   assert.deepEqual(
     classifyMemberDetailOutcome(
@@ -3619,6 +3644,8 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
       },
       abortConversationGuarded: async (id: number, guard: { expectedOwnership?: string; expectedStateSeq?: number }) => {
         abortCalls.push({ id, guard })
+        const cur = convs.get(id)
+        if (cur) convs.set(id, { ...cur, status: 'idle' })
       },
       getConversationDetail: async () => ({ entries: [] }),
     },
@@ -3638,6 +3665,7 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
       findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
       getPosts: () => posts,
       hasInflightWakeup: () => false,
+      awaitInflightWakeup: async () => {},
       mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) =>
         fn(group, posts).result,
       afterMemberArchived: async () => {},
@@ -3770,8 +3798,285 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
   assert.equal(group.members[1]!.nudgeRecovery?.exhausted, undefined, 'CAS 冲突不得误标 nudgeRecovery 耗尽')
   assert.equal(posts.length, postsBefore, 'CAS 冲突不得误发恢复失败 blocker')
 
-  // 4) abortWorker forwards expectedStateSeq from worker summary
+  // 4) abortWorker forwards expectedStateSeq from worker summary and returns settled=true
   const workerHandlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
-  await workerHandlers.abortWorker({ groupId: 'grp_cas_23', name: 'w3' }, 1)
+  const abortOut = await workerHandlers.abortWorker({ groupId: 'grp_cas_23', name: 'w3' }, 1)
   assert.deepEqual(abortCalls, [{ id: 13, guard: { expectedOwnership: 'helmx', expectedStateSeq: 33 } }])
+  assert.deepEqual(abortOut, { aborted: true, settled: true, workerConversationId: 13, name: 'w3' })
+})
+
+test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without dropping unread posts, restore swept lastWakeTaskSeq, handle CAS abort boundaries, and format pausedWakeups', { timeout: 60_000 }, async () => {
+  const { createWakeDispatcher } = await import('../src/swarm/wake-dispatcher.js')
+  const { createMemberHealing } = await import('../src/swarm/member-healing.js')
+  const { registerSwarmActions } = await import('../src/swarm/actions.js')
+  const { abortWorkerOutputSchema } = await import('../src/swarm/action-schemas.js')
+
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { id: 1, title: 'Coord', profileId: 'assistant', status: 'idle', tags: [COORDINATOR_TAG], completionSeq: 1, stateChangeSeq: 1 }],
+    [11, { id: 11, title: 'W1', profileId: 'assistant', status: 'idle', tags: [WORKER_TAG], model: 'faux/faux-1', completionSeq: 1, stateChangeSeq: 5 }],
+    [12, { id: 12, title: 'W2', profileId: 'assistant', status: 'idle', tags: [WORKER_TAG], model: 'faux/faux-bad', completionSeq: 1, stateChangeSeq: 9 }],
+    [13, { id: 13, title: 'W3', profileId: 'assistant', status: 'working', tags: [WORKER_TAG], model: 'faux/faux-1', completionSeq: 2, stateChangeSeq: 20 }],
+  ])
+
+  const group = makeGroup({
+    id: 'grp_abort_u24',
+    coordinatorConversationId: 1,
+    headSeq: 4,
+    members: [
+      makeMember({
+        name: 'w1',
+        conversationId: 11,
+        readCursorSeq: 1,
+        pendingWakeupSeq: 3,
+        lastWakeTaskSeq: 3,
+        lastWakeCompletionSeq: 0,
+      }),
+      makeMember({
+        name: 'w2',
+        conversationId: 12,
+        readCursorSeq: 2,
+        pendingWakeupSeq: 4,
+        lastWakeTaskSeq: 4,
+        lastWakeCompletionSeq: 0,
+      }),
+      makeMember({
+        name: 'w3',
+        conversationId: 13,
+        readCursorSeq: 2,
+        pendingWakeupSeq: 2,
+      }),
+    ],
+  })
+  const posts: BoardPost[] = [
+    makePost(1, { groupId: 'grp_abort_u24', from: 'coordinator', to: ['w1'], resolvedTargets: ['w1'], kind: 'brief', wake: true, body: 'initial w1' }),
+    makePost(2, { groupId: 'grp_abort_u24', from: 'coordinator', to: ['w2'], resolvedTargets: ['w2'], kind: 'brief', wake: true, body: 'initial w2' }),
+    makePost(3, { groupId: 'grp_abort_u24', from: 'coordinator', to: ['w1'], resolvedTargets: ['w1'], kind: 'handoff', wake: true, body: 'pending handoff w1' }),
+    makePost(4, { groupId: 'grp_abort_u24', from: 'coordinator', to: ['w2'], resolvedTargets: ['w2'], kind: 'brief', wake: true, body: 'pending brief w2' }),
+  ]
+
+  const submittedWakeups: Array<{ id: number; text: string }> = []
+  let waitSettledResult = true
+  let abortBehavior: (id: number, guard: { expectedOwnership?: string; expectedStateSeq?: number }) => Promise<void> = async () => {}
+
+  const fakeCtx = {
+    host: {
+      redact: (t: string) => t,
+      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
+      submitInputGuarded: async (id: number, text: string) => {
+        submittedWakeups.push({ id, text })
+      },
+      deliverAgentReport: async () => {},
+      abortConversationGuarded: async (id: number, guard: { expectedOwnership?: string; expectedStateSeq?: number }) => {
+        await abortBehavior(id, guard)
+      },
+      getConversationDetail: async () => ({ entries: [] }),
+    },
+  } as never
+
+  const fakeCoordinator = {
+    isActive: () => true,
+    isShutdown: () => false,
+    getConfig: () => resolveSwarmConfig({}),
+    readConversationOrUndefined: (id: number) => convs.get(id),
+    settlingWorkers: new Set<number>(),
+    reportError: () => {},
+    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
+    track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
+    waitForWorkerSettled: async () => waitSettledResult,
+    groups: {
+      getGroup: (id: string) => (id === group.id ? group : undefined),
+      listGroups: () => [group],
+      findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? group : undefined),
+      findLatestGroupForConversation: (cid: number) => (cid === 1 ? group : undefined),
+      getPosts: () => posts,
+      hasInflightWakeup: () => false,
+      awaitInflightWakeup: async () => {},
+      mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) =>
+        fn(group, posts).result,
+      afterMemberArchived: async () => {},
+      syncCoordinatorProjection: () => {},
+    },
+  } as never
+
+  const dispatcher = createWakeDispatcher({
+    ctx: fakeCtx,
+    getCoordinator: () => fakeCoordinator,
+    isAlive: () => true,
+    getGroup: (id) => (id === group.id ? group : undefined),
+    getPosts: () => posts,
+    updateGroupMeta: async (_id, fn) => { fn(group) },
+    updateMember: async (_id, name, fn) => {
+      const m = group.members.find((i) => i.name === name)
+      if (m) fn(m)
+    },
+    reportLockPath: (id) => `lock-report-${id}`,
+    wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
+    resolveMemberLive: (id) => ({ liveState: (convs.get(id)?.['status'] as 'idle' | 'working') ?? 'idle' }),
+    getBusyActiveMemberNames: () => new Set<string>(),
+  })
+
+  const healing = createMemberHealing({
+    ctx: fakeCtx,
+    getCoordinator: () => fakeCoordinator,
+    isAlive: () => true,
+    store: {
+      getGroup: (id) => (id === group.id ? group : undefined),
+      getPosts: () => posts,
+      updateGroupMeta: async (_id, fn) => { fn(group) },
+      updateMember: async (_id, name, fn) => {
+        const m = group.members.find((i) => i.name === name)
+        if (m) fn(m)
+      },
+      appendPost: async (_id, draft) => {
+        const p = makePost(posts.length + 1, { ...draft, groupId: group.id })
+        posts.push(p)
+        group.headSeq = p.seq
+        return p
+      },
+      releaseManagedWorker: () => {},
+    },
+    logDiagnostic: () => {},
+    dispatcher,
+  })
+
+  // 1) Aborted w1 disarms pendingWakeupSeq without losing readCursorSeq=1; while w2 still has pendingWakeupSeq>readCursorSeq, watermark stays unset
+  convs.set(13, { ...convs.get(13)!, status: 'idle' })
+  await healing.onMemberTurnSettled({
+    groupId: group.id,
+    memberName: 'w1',
+    conversationId: 11,
+    completionSeq: 1,
+    outcome: 'aborted',
+    lastReplySummary: '',
+  })
+  assert.equal(submittedWakeups.length, 0, 'aborted turn must NOT auto-deliver pending wakeup')
+  assert.equal(group.members[0]!.readCursorSeq, 1, 'readCursorSeq stays at 1 so #3 is not lost')
+  assert.equal(group.members[0]!.pendingWakeupSeq, 1, 'pendingWakeupSeq disarms down to readCursorSeq')
+  assert.equal(group.members[0]!.lastWakeTaskSeq, undefined)
+  assert.equal(group.lastStallWatermark, undefined, 'must not stamp stall watermark while w2 still has pendingWakeupSeq>readCursorSeq')
+
+  // 2) Failed w2 disarms pendingWakeupSeq, does NOT auto-deliver, cites delivered #2 (not undelivered #4), and notes paused wakeup;
+  //    then aborting w3 when all active members are idle sets lastStallWatermark
+  await healing.onMemberTurnSettled({
+    groupId: group.id,
+    memberName: 'w2',
+    conversationId: 12,
+    completionSeq: 1,
+    outcome: 'failed',
+    error: '429 quota_exhausted',
+    lastReplySummary: '',
+  })
+  assert.equal(submittedWakeups.length, 0, 'failed turn must NOT auto-deliver pending wakeup')
+  assert.equal(group.members[1]!.readCursorSeq, 2)
+  assert.equal(group.members[1]!.pendingWakeupSeq, 2)
+  const failBlocker = posts.find((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@w2'))
+  assert.ok(failBlocker !== undefined)
+  assert.deepEqual(failBlocker!.refs, [2], 'blocker refs must cite delivered task #2 instead of undelivered #4')
+  assert.match(failBlocker!.body, /1 pending wakeup post paused/)
+
+  // Now all active members are idle with no pending wakeups -> aborting w3 stamps stall watermark
+  group.members[2]!.pendingWakeupSeq = group.members[2]!.readCursorSeq
+  await healing.onMemberTurnSettled({
+    groupId: group.id,
+    memberName: 'w3',
+    conversationId: 13,
+    completionSeq: 2,
+    outcome: 'aborted',
+    lastReplySummary: '',
+  })
+  assert.equal(group.lastStallWatermark, '5|w1:1,w2:1,w3:2', 'all-idle abort updates stall watermark')
+
+  // 3) Sweeping earlier actionable handoff (#3) together with a later wake=true comment (#6) restores lastWakeTaskSeq to #3
+  const passiveNote = makePost(posts.length + 1, {
+    groupId: group.id, from: 'coordinator', to: ['w1'], resolvedTargets: ['w1'], kind: 'comment', wake: false, body: 'ignored passive',
+  })
+  posts.push(passiveNote)
+  const commentWake = makePost(posts.length + 1, {
+    groupId: group.id, from: 'coordinator', to: ['w1'], resolvedTargets: ['w1'], kind: 'comment', wake: true, body: 'wake via comment',
+  })
+  posts.push(commentWake)
+  group.headSeq = commentWake.seq
+  group.members[0]!.pendingWakeupSeq = commentWake.seq
+  await dispatcher.deliverWorkerWakeup(group.id, 'w1')
+  assert.equal(submittedWakeups.length, 1)
+  assert.match(submittedWakeups[0]!.text, /pending handoff w1/)
+  assert.match(submittedWakeups[0]!.text, /wake via comment/)
+  assert.equal(group.members[0]!.readCursorSeq, commentWake.seq)
+  assert.equal(group.members[0]!.lastWakeTaskSeq, 3, 'swept actionable post #3 must restore lastWakeTaskSeq')
+
+  // 4) board_status formatOutput shows pausedWakeups=1 for idle w2 (ignoring passive wake=false comment)
+  const w2Passive = makePost(posts.length + 1, {
+    groupId: group.id, from: 'coordinator', to: ['w2'], resolvedTargets: ['w2'], kind: 'comment', wake: false, body: 'passive for w2',
+  })
+  posts.push(w2Passive)
+  group.headSeq = w2Passive.seq
+
+  const registeredActions: Array<{ id: string; exposeAsTool?: { formatOutput?: (i: unknown, o: unknown) => string } }> = []
+  registerSwarmActions(
+    {
+      action(spec: { id: string; exposeAsTool?: { formatOutput?: (i: unknown, o: unknown) => string } }) {
+        registeredActions.push(spec)
+      },
+    } as never,
+    fakeCoordinator,
+  )
+  const boardStatusSpec = registeredActions.find((a) => a.id === 'board_status')!
+  const abortWorkerSpec = registeredActions.find((a) => a.id === 'abort_worker')!
+  const boardView = synthesizeBoardView({
+    group,
+    posts,
+    previewLimit: 50,
+    resolveMemberLive: (id) => ({ liveState: (convs.get(id)?.['status'] as 'idle' | 'working') ?? 'idle' }),
+  }).view
+  const formattedStatus = boardStatusSpec.exposeAsTool!.formatOutput!({}, boardView)
+  assert.match(formattedStatus, /@w2 \([^)]*pausedWakeups=1/)
+  assert.doesNotMatch(formattedStatus, /@w1 \([^)]*pausedWakeups=/)
+
+  // 5) abortWorker CAS retry & boundary cases + schema/formatOutput verification
+  const workerHandlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
+
+  // 5a) Same-turn CAS retry succeeds when stateChangeSeq advances while completionSeq is unchanged
+  let casTry = 0
+  convs.set(13, { ...convs.get(13)!, status: 'working', completionSeq: 2, stateChangeSeq: 20 })
+  abortBehavior = async (_id, guard) => {
+    casTry += 1
+    if (casTry === 1) {
+      assert.equal(guard.expectedStateSeq, 20)
+      convs.set(13, { ...convs.get(13)!, stateChangeSeq: 21 })
+      throw new HelmxError('state_seq_conflict', 'tool changed', 409)
+    }
+    assert.equal(guard.expectedStateSeq, 21)
+    convs.set(13, { ...convs.get(13)!, status: 'idle', completionSeq: 3, stateChangeSeq: 22 })
+  }
+  const casSuccess = await workerHandlers.abortWorker({ groupId: group.id, name: 'w3' }, 1)
+  assert.deepEqual(casSuccess, { aborted: true, settled: true, workerConversationId: 13, name: 'w3' })
+  validateOrThrow(abortWorkerOutputSchema, casSuccess, 'casSuccess')
+
+  // 5b) Turn finished naturally before abort took effect -> aborted=false, settled=true
+  convs.set(13, { ...convs.get(13)!, status: 'working', completionSeq: 3, stateChangeSeq: 22 })
+  abortBehavior = async () => {
+    convs.set(13, { ...convs.get(13)!, status: 'idle', completionSeq: 4, stateChangeSeq: 23 })
+    throw new HelmxError('state_seq_conflict', 'already settled', 409)
+  }
+  const naturalEnd = await workerHandlers.abortWorker({ groupId: group.id, name: 'w3' }, 1)
+  assert.deepEqual(naturalEnd, { aborted: false, settled: true, workerConversationId: 13, name: 'w3' })
+  assert.match(abortWorkerSpec.exposeAsTool!.formatOutput!({}, naturalEnd), /was not running/)
+
+  // 5c) Newer turn started on CAS conflict (completionSeq > beforeCompletionSeq) -> must NOT kill newer turn; aborted=false, settled=false
+  convs.set(13, { ...convs.get(13)!, status: 'working', completionSeq: 4, stateChangeSeq: 23 })
+  abortBehavior = async () => {
+    convs.set(13, { ...convs.get(13)!, status: 'working', completionSeq: 5, stateChangeSeq: 24 })
+    throw new HelmxError('state_seq_conflict', 'newer turn running', 409)
+  }
+  const newerTurn = await workerHandlers.abortWorker({ groupId: group.id, name: 'w3' }, 1)
+  assert.deepEqual(newerTurn, { aborted: false, settled: false, workerConversationId: 13, name: 'w3' })
+  assert.match(abortWorkerSpec.exposeAsTool!.formatOutput!({}, newerTurn), /was not aborted.*new turn/)
+
+  // 5d) waitForWorkerSettled times out -> aborted=true, settled=false
+  waitSettledResult = false
+  convs.set(13, { ...convs.get(13)!, status: 'working', completionSeq: 5, stateChangeSeq: 24 })
+  abortBehavior = async () => {}
+  const timedOut = await workerHandlers.abortWorker({ groupId: group.id, name: 'w3' }, 1)
+  assert.deepEqual(timedOut, { aborted: true, settled: false, workerConversationId: 13, name: 'w3' })
+  assert.match(abortWorkerSpec.exposeAsTool!.formatOutput!({}, timedOut), /still settling or blocked/)
 })

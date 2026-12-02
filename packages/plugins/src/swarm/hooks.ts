@@ -206,42 +206,46 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
   }, { priority: 350 })
 
   ctx.hook.onTurnSettled(async (payload) => {
-    if (!isActive()) return
     const conv = payload.conversation
-    if (groups.findActiveGroupByCoordinator(conv.id) !== undefined) {
-      await groups.onCoordinatorTurnSettled(conv.id)
-    }
-
-    const participant = groups.findGroupByParticipant(conv.id)
-    if (participant?.role !== 'worker') return
-    if (!readConversationOrUndefined(conv.id)?.tags.includes(WORKER_TAG)) return
-
-    const { group, member } = participant
-    settlingWorkers.set(conv.id, (settlingWorkers.get(conv.id) ?? 0) + 1)
     try {
-      const lastReplySummary = await collectMemberLastReplySummary(ctx.host, conv.id)
-      const still = groups.findGroupByParticipant(conv.id)
-      if (
-        still?.role !== 'worker' ||
-        still.group.id !== group.id ||
-        still.member.name !== member.name ||
-        !readConversationOrUndefined(conv.id)?.tags.includes(WORKER_TAG)
-      ) {
-        return
+      if (!isActive()) return
+      if (groups.findActiveGroupByCoordinator(conv.id) !== undefined) {
+        await groups.onCoordinatorTurnSettled(conv.id)
       }
-      await groups.onMemberTurnSettled({
-        groupId: group.id,
-        memberName: member.name,
-        conversationId: conv.id,
-        completionSeq: conv.completionSeq,
-        outcome: payload.outcome,
-        ...(payload.error !== undefined ? { error: payload.error } : {}),
-        lastReplySummary,
-      })
+
+      const participant = groups.findGroupByParticipant(conv.id)
+      if (participant?.role !== 'worker') return
+      if (!readConversationOrUndefined(conv.id)?.tags.includes(WORKER_TAG)) return
+
+      const { group, member } = participant
+      settlingWorkers.set(conv.id, (settlingWorkers.get(conv.id) ?? 0) + 1)
+      try {
+        const lastReplySummary = payload.outcome === 'completed' ? await collectMemberLastReplySummary(ctx.host, conv.id) : ''
+        const still = groups.findGroupByParticipant(conv.id)
+        if (
+          still?.role !== 'worker' ||
+          still.group.id !== group.id ||
+          still.member.name !== member.name ||
+          !readConversationOrUndefined(conv.id)?.tags.includes(WORKER_TAG)
+        ) {
+          return
+        }
+        await groups.onMemberTurnSettled({
+          groupId: group.id,
+          memberName: member.name,
+          conversationId: conv.id,
+          completionSeq: conv.completionSeq,
+          outcome: payload.outcome,
+          ...(payload.error !== undefined ? { error: payload.error } : {}),
+          lastReplySummary,
+        })
+      } finally {
+        const remaining = (settlingWorkers.get(conv.id) ?? 1) - 1
+        if (remaining === 0) settlingWorkers.delete(conv.id)
+        else settlingWorkers.set(conv.id, remaining)
+      }
     } finally {
-      const remaining = (settlingWorkers.get(conv.id) ?? 1) - 1
-      if (remaining === 0) settlingWorkers.delete(conv.id)
-      else settlingWorkers.set(conv.id, remaining)
+      coordinator.noteTurnSettled?.(conv.id, conv.completionSeq)
     }
   })
 }

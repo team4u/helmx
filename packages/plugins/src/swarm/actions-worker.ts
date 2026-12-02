@@ -8,9 +8,11 @@ import {
   type CollabGroupRecord, type GroupMemberState, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo, type WorkerAccess, type WorkerIsolation,
 } from './contracts.js'
 import {
-  assertCoordinatorAuthority, createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
+  abortWorkerTurnWithCasRetry, assertCoordinatorAuthority, createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
   type DispatchWorkerResult, type SwarmDispatchGuard,
 } from './actions-group.js'
+import { countPausedUnreadWakeups } from './board-router.js'
+import { computeStallWatermark } from './board-stall.js'
 import {
   WORKTREE_PLUGIN_ID, checkMemberWorktree, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
 } from './worktree-bridge.js'
@@ -315,18 +317,58 @@ export function createWorkerHandlers(
   const abortWorker = async (
     input: { groupId?: string; name?: string; workerConversationId?: number },
     conversationId: number | undefined,
-  ): Promise<{ aborted: boolean; workerConversationId: number; name: string }> => {
+    signal?: AbortSignal,
+  ): Promise<{ aborted: boolean; settled: boolean; workerConversationId: number; name: string; pausedWakeupCount?: number }> => {
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId)
     assertCoordinatorAuthority(conversationId, group)
-    const summary = readConversationOrUndefined(workerConversationId)
-    if (!summary) throw new HelmxError('not_found', `会话 #${workerConversationId} 不存在`, 404, { workerConversationId })
-    if (summary.status !== 'working' && summary.status !== 'blocked') return { aborted: false, workerConversationId, name: member.name }
-    await ctx.host.abortConversationGuarded(workerConversationId, {
-      expectedOwnership: 'helmx',
-      ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),
-    })
+    const attempt = await abortWorkerTurnWithCasRetry(
+      ctx,
+      coordinator,
+      group.id,
+      member,
+      signal ? { signal } : undefined,
+    )
+
+    let settled: boolean
+    if (attempt.newerTurnStarted) {
+      settled = false
+    } else {
+      const afterSummary = readConversationOrUndefined(workerConversationId)
+      const minCompletionSeq =
+        afterSummary !== undefined && afterSummary.completionSeq > attempt.beforeCompletionSeq
+          ? afterSummary.completionSeq
+          : undefined
+      if (
+        coordinator.waitForWorkerSettled &&
+        (minCompletionSeq !== undefined ||
+          isWorkerBusy(coordinator, workerConversationId, afterSummary?.status, group.id, member.name))
+      ) {
+        settled = await coordinator.waitForWorkerSettled({
+          groupId: group.id,
+          memberName: member.name,
+          conversationId: workerConversationId,
+          ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
+          ...(signal ? { signal } : {}),
+        })
+      } else {
+        settled = !isWorkerBusy(coordinator, workerConversationId, afterSummary?.status, group.id, member.name)
+      }
+    }
+
+    const freshGroup = groups.getGroup(group.id)
+    const freshMember = freshGroup?.members.find((m) => m.name === member.name)
+    const pausedWakeupCount =
+      attempt.aborted && freshGroup && freshMember
+        ? countPausedUnreadWakeups(freshMember, groups.getPosts(freshGroup.id), freshGroup.headSeq)
+        : 0
     groups.syncCoordinatorProjection(group.coordinatorConversationId)
-    return { aborted: true, workerConversationId, name: member.name }
+    return {
+      aborted: attempt.aborted,
+      settled,
+      workerConversationId,
+      name: member.name,
+      ...(pausedWakeupCount > 0 ? { pausedWakeupCount } : {}),
+    }
   }
 
   const switchWorkerModel = async (
@@ -460,6 +502,17 @@ export function createWorkerHandlers(
       }
 
       await groups.mutateGroup(group.id, (draft) => {
+        const preActive = draft.members.filter((m) => m.lifecycle === 'active')
+        const matchedPreArchiveWatermark =
+          draft.lastStallWatermark !== undefined &&
+          draft.lastStallWatermark ===
+            computeStallWatermark(
+              draft.headSeq,
+              preActive.map((m) => ({
+                name: m.name,
+                completionSeq: readConversationOrUndefined(m.conversationId)?.completionSeq ?? 0,
+              })),
+            )
         const target = draft.members.find((m) => m.name === freshMember.name)
         const now = Date.now()
         if (target) {
@@ -479,6 +532,20 @@ export function createWorkerHandlers(
           delete target.inflightNudge
           delete target.wakeupRecovery
           delete target.nudgeRecovery
+        }
+        if (matchedPreArchiveWatermark) {
+          const remainingActive = draft.members.filter((m) => m.lifecycle === 'active')
+          if (remainingActive.length > 0) {
+            draft.lastStallWatermark = computeStallWatermark(
+              draft.headSeq,
+              remainingActive.map((m) => ({
+                name: m.name,
+                completionSeq: readConversationOrUndefined(m.conversationId)?.completionSeq ?? 0,
+              })),
+            )
+          } else {
+            delete draft.lastStallWatermark
+          }
         }
         if (retainedEntry) {
           draft.retainedWorktrees = [...(draft.retainedWorktrees ?? []).filter((i) => i.worktreeId !== retainedEntry.worktreeId), retainedEntry]

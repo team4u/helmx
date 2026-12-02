@@ -32,6 +32,10 @@ interface HarnessOptions {
   getGroup?: (active: CollabGroupRecord, call: number) => CollabGroupRecord | undefined
   /** 可选覆盖 abortConversationGuarded，用于模拟 CAS 冲突等故障。 */
   onAbortGuarded?: (id: number, opts: { expectedOwnership: string; expectedStateSeq?: number }) => Promise<void>
+  /** 中止后仍保持忙碌的会话 ID（模拟阻塞未退）。 */
+  keepBusyAfterAbort?: number[]
+  /** 可选注入 waitForWorkerSettled 钩子。 */
+  onWaitForWorkerSettled?: (input: { conversationId: number; memberName: string }) => Promise<boolean>
 }
 
 interface Harness {
@@ -105,6 +109,10 @@ function makeHarness(options: HarnessOptions = {}): Harness {
           await options.onAbortGuarded(id, opts)
         }
         calls.push(`abort:${id}:${opts.expectedOwnership}`)
+        if (!options.keepBusyAfterAbort?.includes(id)) {
+          const cur = convs.get(id)
+          if (cur) convs.set(id, { ...cur, status: 'idle' })
+        }
       },
       invokeAction: async (_pluginId: string, actionId: string) => {
         calls.push(`action:${actionId}`)
@@ -119,6 +127,14 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     reportError: () => {},
     enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
     track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
+    ...(options.onWaitForWorkerSettled
+      ? {
+          waitForWorkerSettled: async (input: { conversationId: number; memberName: string }) => {
+            calls.push(`wait:${input.conversationId}`)
+            return options.onWaitForWorkerSettled!(input)
+          },
+        }
+      : {}),
     groups: {
       getGroup: (id: string) => {
         if (id !== group.id) return undefined
@@ -129,6 +145,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
       findActiveGroupByCoordinator: () => undefined,
       findLatestGroupForConversation: () => undefined,
       hasInflightWakeup: (_groupId: string, name: string) => inflight.has(name),
+      awaitInflightWakeup: async () => {},
       mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, posts: never[]) => { group: CollabGroupRecord; result: T }) => {
         calls.push('mutate')
         return fn(group, []).result
@@ -226,4 +243,30 @@ test('closeGroup：abortConversationGuarded 遇 409 state_seq_conflict 时透传
   assert.deepEqual(h.abortGuards, [{ id: 11, expectedOwnership: 'helmx', expectedStateSeq: 42 }])
   assert.equal(h.group.status, 'active')
   assert.equal(h.dispatchGuard.isClosing(GROUP_ID), false)
+})
+
+test('closeGroup：abortRunning 先全员中止再并发等结算；结算后仍忙则诚实拒绝 409 swarm_worker_busy', { timeout: 60_000 }, async () => {
+  const twoPhase = makeHarness({
+    statusById: { 11: 'working', 12: 'blocked', 13: 'idle' },
+    onWaitForWorkerSettled: async () => true,
+  })
+  await twoPhase.handlers.closeGroup({ groupId: GROUP_ID, abortRunning: true }, 1)
+  const abort11At = twoPhase.calls.indexOf('abort:11:helmx')
+  const abort12At = twoPhase.calls.indexOf('abort:12:helmx')
+  const wait11At = twoPhase.calls.indexOf('wait:11')
+  const wait12At = twoPhase.calls.indexOf('wait:12')
+  assert.ok(abort11At >= 0 && abort12At > abort11At, twoPhase.calls.join(' | '))
+  assert.ok(wait11At > abort12At && wait12At > abort12At, 'all busy members must be aborted before Phase 2 wait')
+
+  const stuck = makeHarness({
+    statusById: { 11: 'blocked', 12: 'idle', 13: 'idle' },
+    keepBusyAfterAbort: [11],
+    onWaitForWorkerSettled: async () => false,
+  })
+  await assert.rejects(
+    () => stuck.handlers.closeGroup({ groupId: GROUP_ID, abortRunning: true }, 1),
+    (err: unknown) => isBusyError(err, 'w1'),
+  )
+  assert.equal(stuck.group.status, 'active')
+  assert.equal(stuck.dispatchGuard.isClosing(GROUP_ID), false)
 })

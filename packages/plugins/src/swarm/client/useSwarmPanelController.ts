@@ -305,6 +305,12 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
     setBusyAction(`abort:${memberName}`)
     void ctx
       .callAction('abort_worker', { groupId: effectiveBoard.group.id, name: memberName }, { conversationId: targetConvId })
+      .then((res) => {
+        if (!isGuardValid(targetConvId, epoch)) return
+        if (res !== null && typeof res === 'object' && (res as { settled?: unknown }).settled === false) {
+          ctx.notify(C.trayAbortStillSettling(memberName, locale), 'warning')
+        }
+      })
       .catch((err: unknown) => {
         if (!isGuardValid(targetConvId, epoch)) return
         ctx.notify(C.trayAbortFailed(errorText(err), locale), 'error')

@@ -22,6 +22,7 @@ import {
 } from './actions-group.js'
 import { createWorkerHandlers, type DispatchInput, type InspectWorkerResult } from './actions-worker.js'
 import { createBoardHandlers } from './actions-board.js'
+import { countPausedUnreadWakeups } from './board-router.js'
 
 export {
   checkCoordinatorEligibility,
@@ -58,7 +59,10 @@ function formatBoardStatusSummary(view: BoardViewDoc): string {
   if (view.members.length > 0) {
     lines.push(
       `Members (${view.members.length}): ${view.members
-        .map((m) => `@${m.name} (#${m.conversationId}, ${m.lifecycle}, ${m.liveState}${m.model !== undefined ? `, model=${m.model}` : ''}, cursor=${m.readCursorSeq}/${m.pendingWakeupSeq}${m.worktreeId !== undefined ? `, worktree=${m.worktreeId}` : ''})`)
+        .map((m) => {
+          const paused = m.lifecycle === 'active' && m.liveState === 'idle' ? countPausedUnreadWakeups(m, view.posts, view.group.headSeq) : 0
+          return `@${m.name} (#${m.conversationId}, ${m.lifecycle}, ${m.liveState}${m.model !== undefined ? `, model=${m.model}` : ''}, cursor=${m.readCursorSeq}/${m.pendingWakeupSeq}${paused > 0 ? `, pausedWakeups=${paused}` : ''}${m.worktreeId !== undefined ? `, worktree=${m.worktreeId}` : ''})`
+        })
         .join('; ')}`,
     )
   }
@@ -190,8 +194,22 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     id: 'abort_worker', cli: ['abort-worker', 'Abort an in-flight swarm worker turn in place'],
     description: 'Stop an in-flight swarm worker turn in place while preserving its conversation history and managed worktree hold for follow-up correction.',
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.workerIdInputSchema, outputSchema: Schemas.abortWorkerOutputSchema,
-    handler: (input: Parameters<typeof abortWorker>[0], c) => abortWorker(input, c.conversationId),
-    formatOutput: (_i, r) => (r.aborted ? `Aborted @${r.name} (#${r.workerConversationId}).` : `Member @${r.name} (#${r.workerConversationId}) was not running.`),
+    handler: (input: Parameters<typeof abortWorker>[0], c) => abortWorker(input, c.conversationId, c.signal),
+    formatOutput: (_i, r) => {
+      if (r.aborted && r.settled) {
+        const pausedCount = r.pausedWakeupCount ?? 0
+        return pausedCount > 0
+          ? `Aborted @${r.name} (#${r.workerConversationId}); worker is now idle (paused ${pausedCount} pending wakeup post${pausedCount === 1 ? '' : 's'} — will not auto-resume; send a new wake=true post to resume or call swarm_archive_worker to retire).`
+          : `Aborted @${r.name} (#${r.workerConversationId}); worker is now idle.`
+      }
+      if (r.aborted) {
+        return `Abort requested for @${r.name} (#${r.workerConversationId}), but worker is still settling or blocked; inspect via swarm_board_status before archiving.`
+      }
+      if (r.settled) {
+        return `Member @${r.name} (#${r.workerConversationId}) was not running.`
+      }
+      return `Member @${r.name} (#${r.workerConversationId}) was not aborted (finished previous turn or entered a new turn and is still busy); inspect via swarm_board_status or call swarm_abort_worker again.`
+    },
     projectPresentationMeta: (_i, r) => ({ workerConversationId: r.workerConversationId, memberName: r.name, aborted: r.aborted }),
   })
 

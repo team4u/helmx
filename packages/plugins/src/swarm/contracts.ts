@@ -142,7 +142,17 @@ export interface CollabGroupRuntime {
   onMemberTurnSettled(input: MemberTurnSettledInput): Promise<void>
   onCoordinatorTurnSettled(conversationId: number): Promise<void>
   hasInflightWakeup(groupId: string, memberName: string): boolean
+  awaitInflightWakeup(groupId: string, memberName: string): Promise<void>
   afterMemberArchived(groupId: string): Promise<void>
+}
+
+export interface WaitForWorkerSettledInput {
+  groupId: string
+  memberName: string
+  conversationId: number
+  minCompletionSeq?: number
+  timeoutMs?: number
+  signal?: AbortSignal
 }
 
 export interface SwarmCoordinator {
@@ -156,6 +166,8 @@ export interface SwarmCoordinator {
   reportError(title: string, detail: unknown): void
   enqueueDispatch<T>(key: string, task: () => Promise<T>): Promise<T>
   track<T>(label: string, task: () => MaybePromise<T>): Promise<T>
+  noteTurnSettled?: (conversationId: number, completionSeq: number) => void
+  waitForWorkerSettled?: (input: WaitForWorkerSettledInput) => Promise<boolean>
   groups: CollabGroupRuntime
   settlingWorkers: Map<number, number>
 }

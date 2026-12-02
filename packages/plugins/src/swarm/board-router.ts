@@ -4,7 +4,7 @@
 import { HelmxError, escapeXml, type LocalizedText } from '@helmx/protocol'
 import { truncate } from '../entry-text.js'
 import {
-  COORDINATOR_ESCALATION_KINDS, swarmError, toGroupSummary,
+  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, swarmError, toGroupSummary,
   type BoardBadgeEntry, type BoardPost, type BoardPostKind, type BoardReceiptPost, type BoardViewDoc, type BoardViewHeadline,
   type BoardViewMember, type CollabGroupRecord, type CollabGroupSummary, type GroupMemberState, type MemberLiveSnapshot,
   type WorktreeHandoffSnapshot,
@@ -80,6 +80,29 @@ function formatSinglePostBlock(post: BoardPost): string {
 
 export const selectPostsForMemberWakeup = (member: GroupMemberState, posts: readonly BoardPost[], fromSeq: number, toSeq: number): BoardPost[] =>
   posts.filter((p) => p.seq >= fromSeq && p.seq <= toSeq && p.from !== member.name && p.resolvedTargets.includes(member.name))
+
+/** Return the highest post seq among posts with an actionable wake kind (brief / handoff / review). */
+export function maxActionablePostSeq(posts: readonly BoardPost[]): number | undefined {
+  let maxSeq: number | undefined
+  for (const p of posts) {
+    if (ACTIONABLE_WAKE_KINDS.has(p.kind) && (maxSeq === undefined || p.seq > maxSeq)) {
+      maxSeq = p.seq
+    }
+  }
+  return maxSeq
+}
+
+/** Count unread wake=true posts awaiting manual resumption after abort/failure disarmed pendingWakeupSeq. */
+export function countPausedUnreadWakeups(
+  member: Pick<GroupMemberState, 'name' | 'lifecycle' | 'readCursorSeq' | 'pendingWakeupSeq'>,
+  posts: readonly BoardPost[],
+  headSeq: number,
+): number {
+  if (member.lifecycle !== 'active' || member.pendingWakeupSeq > member.readCursorSeq || headSeq <= member.readCursorSeq) {
+    return 0
+  }
+  return selectPostsForMemberWakeup(member as GroupMemberState, posts, member.readCursorSeq + 1, headSeq).filter((p) => p.wake).length
+}
 
 export const selectPostsForCoordinatorReport = (posts: readonly BoardPost[], fromSeq: number, toSeq: number): BoardPost[] =>
   posts.filter((p) => p.seq >= fromSeq && p.seq <= toSeq && p.from !== 'coordinator')
