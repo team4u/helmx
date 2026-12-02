@@ -147,6 +147,14 @@ test('resolveWorkflowRunForTool / resolveSubagentExecutionMeta / isBackgroundWor
     m.resolveWorkflowToolFallbackLabel({ resumeFromRunId: 'wf_1' }, 'en', { ok: true, runId: 'wf_2', label: 'wf_2' }),
     'Resume wf_1',
   )
+  assert.equal(
+    m.resolveWorkflowToolFallbackLabel({ skill: { skillId: 'code-review', path: 'workflows/review.js' } }, 'en'),
+    'code-review/workflows/review.js',
+  )
+  assert.equal(
+    m.resolveWorkflowToolFallbackLabel({ skill: { skillId: 'code-review', path: 'workflows/review.js' }, label: 'PR Review' }, 'en'),
+    'PR Review',
+  )
 
   const prefRun = workflowRun('wf_pref', 1, 'running', 3, 'call-p')
   prefRun.nodes = [{ id: 'n1', kind: 'agent', status: 'running', worktree: { path: '/wt/from-run', branch: 'helmx/from-run' } }]

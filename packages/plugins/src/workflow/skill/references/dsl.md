@@ -103,7 +103,13 @@ Use the host action catalog or `run_action({ actionId, describe: true })` to ins
 
 ### `workflow(ref, args?)`
 
-Runs a saved nested workflow by name, or a local reference such as `{ scriptPath: "/absolute/path/workflow.js" }`. Nested workflows share the root ledger and are checkpoint-replayable. The engine enforces a maximum nesting depth of 2 (`MAX_WORKFLOW_NESTING_DEPTH = 2`, root is depth 0) and a total nested-call cap of 256 (`WORKFLOW_NESTED_CAP = 256`).
+Runs a nested workflow from exactly one mutually exclusive source:
+- Saved workflow name: `workflow("saved-name", args)` or `workflow({ name: "saved-name" }, args)`
+- Inline script source: `workflow({ script: "export const meta = ...; ..." }, args)`
+- Target-node script file: `workflow({ scriptPath: "/path/to/sub.js" }, args)` (relative paths resolve against the parent run's `(nodeId, cwd)` and read cross-node via EnvFabric; offline remote nodes fail with `node_offline` and never fall back to local disk)
+- Skill companion script: `workflow({ skill: { skillId: "my-skill", path: "workflows/sub.js" } }, args)` (enforces `Profile.skills` whitelist, active plugin ownership, and `Hub > ~/.agents/skills > node/workspace` priority)
+
+Nested workflows validate `args` against their own `meta.inputSchema`, share the root ledger, and are checkpoint-replayable. The engine enforces a maximum nesting depth of 2 (`MAX_WORKFLOW_NESTING_DEPTH = 2`, root is depth 0) and a total nested-call cap of 256 (`WORKFLOW_NESTED_CAP = 256`).
 
 ### `phase(title)` and `log(message)`
 
@@ -119,6 +125,6 @@ Runs a saved nested workflow by name, or a local reference such as `{ scriptPath
 
 ## Running and replaying
 
-- Inside Agent turns, call `SubagentWorkflow` (or `run_action({ actionId: "builtin:workflow.run", input: ... })`) with exactly one of `script`, `scriptPath`, or `name`, passing `args` for runtime input — do not shell out to `helmx` via `bash`.
-- (CLI for terminals/scripts: `helmx workflows run <nameOrFile> --args <json>` or `--args-file <path|->`; runs standalone by default when `--current` / `--conversation-id` are omitted and `--wait --result-only` extracts `run.result` for shell pipelines.)
+- Inside Agent turns, call `SubagentWorkflow` (or `run_action({ actionId: "builtin:workflow.run", input: ... })`) with exactly one of `script`, `scriptPath`, `name`, or `skill: { skillId, path }`, passing `args` for runtime input — do not shell out to `helmx` via `bash`. When a Skill ships a companion workflow script, prefer `skill: { skillId, path }` over copying source into inline `script`.
+- (CLI for terminals/scripts: `helmx workflows run <nameOrFile> --args <json>`, `--script-path <path>`, `--skill '{"skillId":"...","path":"..."}'`, or `--args-file <path|->`; runs standalone by default when `--current` / `--conversation-id` are omitted and `--wait --result-only` extracts `run.result` for shell pipelines.)
 - Pass `resumeFromRunId` (CLI for terminals/scripts: `--resume-from-run-id`) to replay the ledger. Replay matches completed nodes by canonical v5 key hash within each scope prefix; changed inputs, options, or non-idempotent side effects may invalidate reuse.

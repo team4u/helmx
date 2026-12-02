@@ -251,20 +251,80 @@ function makeScope(name, depth, rootPath) {
       throw new Error("workflow() cannot be nested more than " + MAX_NESTING + " levels deep — you are already inside the workflow '" + scope.name + "'. Call the agents inline instead.");
     }
     let ref;
+    let label;
     if (typeof nameOrRef === "string") {
       if (nameOrRef.trim() === "") throw new Error("workflow(nameOrRef) expects a non-empty name.");
       ref = { name: nameOrRef };
+      label = nameOrRef;
     } else if (nameOrRef && typeof nameOrRef === "object" && !Array.isArray(nameOrRef)) {
-      const sp = nameOrRef.scriptPath !== undefined && nameOrRef.scriptPath !== null ? String(nameOrRef.scriptPath) : undefined;
-      const nm = nameOrRef.name !== undefined && nameOrRef.name !== null ? String(nameOrRef.name) : undefined;
-      if ((sp === undefined || sp.trim() === "") && (nm === undefined || nm.trim() === "")) {
-        throw new Error("workflow({ ... }) expects a \`name\` or a \`scriptPath\`.");
+      const proto = Object.getPrototypeOf(nameOrRef);
+      if (proto !== null && proto !== realmObjectPrototype && proto !== Object.prototype) {
+        throw boundaryError("a non-plain object", "workflow() ref");
       }
-      ref = { ...(nm !== undefined ? { name: nm } : {}), ...(sp !== undefined ? { scriptPath: sp } : {}) };
+      if (Object.getOwnPropertySymbols(nameOrRef).length > 0) {
+        throw boundaryError("an object with symbol keys", "workflow() ref");
+      }
+      const allowed = new Set(["name", "script", "scriptPath", "skill"]);
+      for (const k of Object.keys(nameOrRef)) {
+        if (!allowed.has(k)) {
+          throw new Error("workflow({ ... }) contains unknown key '" + k + "' (allowed: name, script, scriptPath, skill).");
+        }
+      }
+      const hasName = nameOrRef.name !== undefined;
+      const hasScript = nameOrRef.script !== undefined;
+      const hasScriptPath = nameOrRef.scriptPath !== undefined;
+      const hasSkill = nameOrRef.skill !== undefined;
+      const count = (hasName ? 1 : 0) + (hasScript ? 1 : 0) + (hasScriptPath ? 1 : 0) + (hasSkill ? 1 : 0);
+      if (count === 0) {
+        throw new Error("workflow({ ... }) expects exactly one of \`name\`, \`script\`, \`scriptPath\`, or \`skill\`.");
+      }
+      if (count > 1) {
+        throw new Error("workflow({ ... }) accepts only one of \`name\`, \`script\`, \`scriptPath\`, or \`skill\` (mutually exclusive).");
+      }
+      if (hasName) {
+        if (typeof nameOrRef.name !== "string" || nameOrRef.name.trim() === "") {
+          throw new Error("workflow({ name }) expects a non-empty string.");
+        }
+        ref = { name: nameOrRef.name };
+        label = nameOrRef.name;
+      } else if (hasScript) {
+        if (typeof nameOrRef.script !== "string" || nameOrRef.script.trim() === "") {
+          throw new Error("workflow({ script }) expects a non-empty string.");
+        }
+        ref = { script: nameOrRef.script };
+        label = "inline";
+      } else if (hasScriptPath) {
+        if (typeof nameOrRef.scriptPath !== "string" || nameOrRef.scriptPath.trim() === "") {
+          throw new Error("workflow({ scriptPath }) expects a non-empty string.");
+        }
+        ref = { scriptPath: nameOrRef.scriptPath };
+        label = nameOrRef.scriptPath;
+      } else {
+        const sk = nameOrRef.skill;
+        if (!sk || typeof sk !== "object" || Array.isArray(sk)) {
+          throw new Error("workflow({ skill }) expects a { skillId, path } object.");
+        }
+        const skProto = Object.getPrototypeOf(sk);
+        if (skProto !== null && skProto !== realmObjectPrototype && skProto !== Object.prototype) {
+          throw boundaryError("a non-plain object", "workflow() ref.skill");
+        }
+        if (Object.getOwnPropertySymbols(sk).length > 0) {
+          throw boundaryError("an object with symbol keys", "workflow() ref.skill");
+        }
+        for (const k of Object.keys(sk)) {
+          if (k !== "skillId" && k !== "path") {
+            throw new Error("workflow({ skill }) contains unknown key '" + k + "' (only skillId and path are allowed).");
+          }
+        }
+        if (typeof sk.skillId !== "string" || sk.skillId.trim() === "" || typeof sk.path !== "string" || sk.path.trim() === "") {
+          throw new Error("workflow({ skill }) expects non-empty string \`skillId\` and \`path\`.");
+        }
+        ref = { skill: { skillId: sk.skillId, path: sk.path } };
+        label = sk.skillId + "/" + sk.path;
+      }
     } else {
-      throw new Error("workflow(nameOrRef) expects a saved workflow name or { scriptPath }.");
+      throw new Error("workflow(nameOrRef) expects a saved workflow name or { name | script | scriptPath | skill }.");
     }
-    const label = ref.name !== undefined ? ref.name : ref.scriptPath;
     if (args !== undefined) checkBoundary(args, 'workflow("' + label + '") args', true);
     if (nestedCount >= workerData.nestedCap) {
       const err = new Error("Workflow exceeded its cap of " + workerData.nestedCap + " nested workflow() calls.");

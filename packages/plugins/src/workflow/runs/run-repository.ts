@@ -278,6 +278,20 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (r['kind'] === 'workflow' && (typeof r['journalPath'] !== 'string' || r['journalPath'] === '')) {
     throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header journalPath invalid`, 500, { runId: key })
   }
+  if (r['skillSource'] !== undefined) {
+    const s = r['skillSource']
+    if (
+      s === null ||
+      typeof s !== 'object' ||
+      Array.isArray(s) ||
+      typeof (s as Record<string, unknown>)['skillId'] !== 'string' ||
+      ((s as Record<string, unknown>)['skillId'] as string).trim() === '' ||
+      typeof (s as Record<string, unknown>)['path'] !== 'string' ||
+      ((s as Record<string, unknown>)['path'] as string).trim() === ''
+    ) {
+      throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header skillSource invalid`, 500, { runId: key })
+    }
+  }
   return value as RunHeader
 }
 
@@ -646,6 +660,7 @@ export class RunRepository {
       ...(header.conversationId !== undefined ? { conversationId: header.conversationId } : {}),
       kind: header.kind,
       ...(header.kind === 'workflow' && header.savedName !== undefined ? { savedName: header.savedName } : {}),
+      ...(header.kind === 'workflow' && header.skillSource !== undefined ? { skillSource: header.skillSource } : {}),
       ...(header.kind === 'workflow' && header.description !== undefined ? { description: header.description } : {}),
       ...(header.kind === 'workflow' && header.phases !== undefined ? { phases: header.phases } : {}),
       ...(header.kind === 'workflow' && header.carrierConversationId !== undefined

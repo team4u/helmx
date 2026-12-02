@@ -14,6 +14,12 @@ export type WorkflowRunStatus = 'running' | 'completed' | 'failed' | 'aborted'
 
 export type WorkflowNodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'aborted'
 
+/** Reference to a companion workflow script inside a Skill bundle (e.g. `{ skillId: 'code-review', path: 'workflows/review.js' }`). */
+export interface WorkflowSkillRef {
+  skillId: string
+  path: string
+}
+
 export const WORKFLOW_NON_RESUMABLE_CODES = [
   'workflow_action_uncertain',
   'journal_read_failed',
@@ -132,6 +138,8 @@ export interface WorkflowRunSummary {
   kind?: 'workflow' | 'subagent'
   /** 触发本次 run 的已保存工作流名（按保存定义重跑的稳定入口；内联脚本无此字段）。 */
   savedName?: string
+  /** 触发本次 run 的技能包伴生脚本来源（从 `skill: { skillId, path }` 启动时保留）。 */
+  skillSource?: WorkflowSkillRef
   /** 脚本 meta.description 描述。 */
   description?: string
   /** 脚本 meta.phases 声明的阶段蓝图。 */

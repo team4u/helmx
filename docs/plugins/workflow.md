@@ -14,16 +14,19 @@
 
 - **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动出现 `workflow_steer`。
 - **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）汇总本会话及后代发起的执行树、关联模型与运行结果；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度或中止。
-- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`）或按 `⌘K` Omnibox 搜索工作流名称，提供「工作流定义 / 运行记录」双视图，默认以**独立模式**（可选节点、`cwd` 与 Profile，无需先选会话）结合 `meta.inputSchema` 自动表单一键运行，并直入右侧运行详情抽屉实时查看步骤、`pendingAsk` 子会话一键审批、Abort/Resume/Replay 以及「带结果进对话」（新建人类会话并携带运行产出延续协作）。
+- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`）或按 `⌘K` Omnibox 搜索工作流名称，提供「工作流定义 / 运行记录」双视图，顶栏支持「导入脚本」直接读取本地 `.js` / `.mjs` 文件调用 `save` 入库（同名冲突或元数据错误诚实报错，绝不静默覆盖），默认以**独立模式**（可选节点、`cwd` 与 Profile，无需先选会话）结合 `meta.inputSchema` 自动表单一键运行，并直入右侧运行详情抽屉实时查看步骤、`pendingAsk` 子会话一键审批、Abort/Resume/Replay 以及「带结果进对话」（新建人类会话并携带运行产出延续协作）。
 
 ### CLI 速用示例
 
 ```bash
-# 1. 保存本地编排脚本为跨会话资产（默认取脚本内的 meta.name）
+# 1. 保存编排脚本为跨会话资产（支持本地文件位置参数、跨节点 --script-path 或 --skill；默认取脚本内的 meta.name）
 helmx workflows save ./code-review.workflow.js
+helmx workflows save --script-path /srv/repo/workflows/review.js --node-id gpu-1
+helmx workflows save --skill '{"skillId":"code-review","path":"workflows/review.js"}'
 
-# 2. 独立脚本无会话运行：自动注入本机 cwd，支持管道传入 --args-file - 与 --result-only 提取结果
+# 2. 独立脚本无会话运行：支持已保存名、本地文件、跨节点 --script-path 或 --skill，自动注入本机 cwd
 echo '{"branch":"main"}' | helmx workflows run code-review-pipeline --args-file - --wait --result-only
+helmx workflows run --skill '{"skillId":"code-review","path":"workflows/review.js"}' --args '{"branch":"main"}' --wait
 
 # 3. 绑定当前会话启动运行
 helmx workflows run code-review-pipeline --args '{"branch":"main"}' --current --wait --json
@@ -44,7 +47,7 @@ helmx workflows resume-failed --standalone
   - 支持 `agentType`（Profile ID 或插件外部运行时 `<namespace>:<kind>`，不得填 `tier/<id>` 或具体模型）、`model` / `effort`（支持 `tier/<id>` 或 `provider/model`）、`nodeId`（显式 `'local'` 切回 Hub 本机，远端节点需兼容 `cwd`，与 `resume` 互斥）、`cwd`、`fork`（从父会话上下文分叉，与 `resume` 互斥）、`isolation: 'worktree'`（经 `agent_spawn` 交 [`builtin:worktree`](worktree.md) 分配）、`schema`、`gate`（退出码非 0 判失败）、`attachments`（产物 ID 数组）、`maxSubagentDepth` 及 `resume`（凭 `runId`、`execution.conversationId` 或 `executionId` 续接已结束子代理；对仍运行中的子代理调用 `resume` 会被显式拒绝并提示等待自动汇报或改用 `workflow_steer`）。
   - **并发相同调用防护（`InflightSubagentRegistry`）**：同一父会话内若已存在语义完全相同的在途 `subagent` 调用或活跃后台子代理运行（`subagentCallSignature` 覆盖 `prompt`、`label`、`agentType`、`nodeId`、`cwd`、`isolation`、`fork`、`resume`、`model`、`effort`、`gate`、`maxSubagentDepth`、`schema`、`attachments`，排除 `callId`、`requestId`、`agentId` 与 `background`），第二次调用立即被拒绝（`duplicate_subagent_call`）。需要并行多份副本时，传入不同的 `label` 即可区分。
 - **`SubagentWorkflow`（确定性 JS DSL 编排）**：
-  - 每次必须且仅提供 `script`（内联）、`scriptPath`（绝对路径）或 `name`（已保存工作流）之一（或仅传 `resumeFromRunId` 续跑），可选 `label` 与 JSON `args`。在独立 Worker 线程与受限 `node:vm` 上下文内运行。
+  - 每次必须且仅提供四选一互斥脚本来源：`script`（内联）、`scriptPath`（按会话节点与 `cwd` 经 EnvFabric 跨节点读取，远端离线报 `409 node_offline` 绝不回退本机磁盘）、`name`（已保存工作流）或 `skill`（`{ skillId, path }`，经宿主 Skill 端口按 `Profile.skills` 白名单、插件启停与 `Hub > ~/.agents/skills > node/workspace` 优先级直接读取，Agent 无需复读脚本源码），或仅传 `resumeFromRunId` 续跑；可选 `label` 与 JSON `args`（按脚本 `meta.inputSchema` 校验）。从 `skill` 启动的 run 展示名优先取 `meta.name` 其次 `skillId/path`，并将源码快照落入 `RunDetail` 与 `skillSource` 元信息以完整支持断点续跑与重启恢复。在独立 Worker 线程与受限 `node:vm` 上下文内运行。
 - **后台策略与汇报投递（`deliverAgentReport`）**：
   - 默认策略严格按**当前会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（普通忙态用 `whenBusy: 'steer'`；若父会话在 `working` 且持有临时切模 `runtimeModelOverride: true`，改用 `whenBusy: 'followUp'` 排队送达以免打断临时模型回合；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
   - 同步 `subagent` 直走内核 `ctx.host.spawnAgent` 按 `(parentConversationId, parentToolCallId)` 幂等重连，不写 `WorkflowRun` 磁盘账本；后台 `subagent` 与 `SubagentWorkflow` 均由账本持久化跟踪。
@@ -107,9 +110,9 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | `list` | `helmx workflows list` | 列出已保存定义（携带 `updatedAt` / `size`；元数据非法条目保留并附 `metadataError`，`idempotent: true`） |
 | `get` | `helmx workflows get <name>` | 读取完整定义源码与元数据（只读，`idempotent: true`） |
-| `save` | `helmx workflows save <fileOrScript>` | 保存脚本为跨会话资产（位置参数支持读本地文件；缺省名取 `meta.name`；默认拒覆盖，需 `--overwrite`；保存前语法预检） |
+| `save` | `helmx workflows save [file]` | 保存脚本为跨会话资产（`script` / 跨节点 `scriptPath` / `skill: { skillId, path }` 三选一互斥；位置参数支持读本地文件，亦支持 `--script-path` / `--skill` / `--node-id` / `--cwd`；缺省名取 `meta.name`；默认拒覆盖，需 `--overwrite`；保存前语法预检） |
 | `delete` | `helmx workflows delete <name>` | 删除已保存定义文件（不影响历史运行记录） |
-| `run` | `helmx workflows run [nameOrFile]` | 启动运行（默认无会话独立运行，CLI 本机自动注入 `cwd`；支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、 `--args-file <path\|->`、`--wait --result-only` 及 `--resume-from-run-id`） |
+| `run` | `helmx workflows run [nameOrFile]` | 启动运行（`name` / `script` / 跨节点 `scriptPath` / `skill: { skillId, path }` 四选一互斥；默认无会话独立运行，CLI 本机自动注入 `cwd`；支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、`--args-file <path\|->`、`--wait --result-only` 及 `--resume-from-run-id`） |
 | `runs` | `helmx workflows runs` | 列出运行记录，支持 `--conversation-id <n>` / `--current`、`--standalone`、`--saved-name <name>`、`--status <status>` 与 `--limit <n>` 过滤（`idempotent: true`） |
 | `inspect` | `helmx workflows inspect <runId>` | 查询单个运行详情（节点状态与进度时间线，`idempotent: true`） |
 | `abort` | `helmx workflows abort <runId>` | 中止运行中的工作流或后台子代理 |

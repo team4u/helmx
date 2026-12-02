@@ -23,7 +23,6 @@ import type {
   SavedWorkflowDetail,
   SavedWorkflowSummary,
   WorkflowDeleteResult,
-  WorkflowSaveRequest,
   WorkflowSaveResult,
 } from '../../contracts.js'
 import {
@@ -118,11 +117,18 @@ export class WorkflowLibrary {
     return { ...summaryFromSource(name, path, source, fileStatsOf(path)), script: source }
   }
 
-  save(request: WorkflowSaveRequest): WorkflowSaveResult {
+  save(request: { script: string; name?: string; overwrite?: boolean }): WorkflowSaveResult {
     if (typeof request.script !== 'string' || request.script.trim().length === 0) {
       throw new HelmxError('validation_error', 'save requires a non-empty script string', 400)
     }
     const script = request.script
+    if (script.length > MAX_SCRIPT_LENGTH) {
+      throw new HelmxError(
+        'validation_error',
+        `workflow script is ${script.length} chars, over the cap of ${MAX_SCRIPT_LENGTH}`,
+        400,
+      )
+    }
     let meta: WorkflowMeta
     try {
       meta = precheckScriptSyntax(script).meta

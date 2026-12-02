@@ -9,7 +9,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { ChangeEvent, ReactNode } from 'react'
 import type { ConversationSummary, ScreenProps } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -72,6 +72,11 @@ import {
   libDeleteConfirmDesc,
   libDeletedNotice,
   libDetailInvalid,
+  libImportEmptyFile,
+  libImportInvalidResponse,
+  libImportReadFailed,
+  libImportSavedNotice,
+  libImportTooLarge,
   libMetadataErrorText,
   libNoMatch,
   libPhasesSummary,
@@ -108,6 +113,7 @@ import {
   parseWorkflowArgsInput,
   parseWorkflowDetail,
   parseWorkflowRunResult,
+  parseWorkflowSaveResult,
   type SavedWorkflowDetailView,
   type SavedWorkflowView,
 } from './parsers.js'
@@ -123,6 +129,8 @@ type RunsModeFilter = 'all' | 'standalone' | 'conversation'
 type RunsStatusFilter = 'all' | WorkflowRunStatus
 
 const PROFILE_DEFAULT_OPTION = '__default__'
+const MAX_IMPORT_SCRIPT_CHARS = 524_288
+const MAX_IMPORT_SCRIPT_BYTES = MAX_IMPORT_SCRIPT_CHARS * 4
 
 function runRowTrailingText(run: WorkflowRunSummary): string {
   const parts: string[] = []
@@ -153,6 +161,10 @@ function WorkflowRunListRow(props: {
     )
   const descParts: string[] = [run.id]
   if (run.savedName !== undefined && run.savedName !== title) descParts.push(run.savedName)
+  if (run.skillSource !== undefined) {
+    const skillLabel = `${run.skillSource.skillId}/${run.skillSource.path}`
+    if (skillLabel !== title) descParts.push(skillLabel)
+  }
   if (run.cwd !== undefined) descParts.push(run.cwd)
   if (run.error !== undefined && run.error.trim() !== '') descParts.push(firstLineOf(run.error, 80))
 
@@ -792,10 +804,89 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     refreshKey: signal?.rev ?? 0,
   })
 
+  const importInputRef = useRef<HTMLInputElement | null>(null)
+  const [localImportError, setLocalImportError] = useState<string | undefined>(undefined)
+
   const batchResumeCtl = usePluginAction({
     notifyError: true,
     formatError: (err) => actionFailedNotice(t(COPY.resume), err instanceof Error ? err.message : String(err), locale),
   })
+  const importCtl = usePluginAction({
+    notifyError: true,
+    formatError: (err) =>
+      actionFailedNotice(t(COPY.libImportScript), err instanceof Error ? err.message : String(err), locale),
+  })
+
+  const importError = localImportError ?? importCtl.error
+  const clearImportError = (): void => {
+    setLocalImportError(undefined)
+    importCtl.clearError()
+  }
+
+  const handleImportClick = (): void => {
+    clearImportError()
+    const inputEl = importInputRef.current
+    if (inputEl === null) return
+    inputEl.value = ''
+    inputEl.click()
+  }
+
+  const handleImportFileChange = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file === undefined) return
+    clearImportError()
+    if (file.size > MAX_IMPORT_SCRIPT_BYTES) {
+      const message = libImportTooLarge(file.name, locale)
+      setLocalImportError(message)
+      ctx.notify(message, 'error')
+      return
+    }
+    let script: string
+    try {
+      script = await file.text()
+    } catch (readErr) {
+      const message = libImportReadFailed(
+        file.name,
+        readErr instanceof Error ? readErr.message : String(readErr),
+        locale,
+      )
+      setLocalImportError(message)
+      ctx.notify(message, 'error')
+      return
+    }
+    if (script.trim() === '') {
+      const message = libImportEmptyFile(file.name, locale)
+      setLocalImportError(message)
+      ctx.notify(message, 'error')
+      return
+    }
+    if (script.length > MAX_IMPORT_SCRIPT_CHARS) {
+      const message = libImportTooLarge(file.name, locale)
+      setLocalImportError(message)
+      ctx.notify(message, 'error')
+      return
+    }
+    void importCtl.run(
+      'save',
+      { script },
+      {
+        onSuccess: (raw) => {
+          const parsed = parseWorkflowSaveResult(raw)
+          if (parsed === undefined) {
+            const message = libImportInvalidResponse(locale)
+            setLocalImportError(message)
+            ctx.notify(message, 'error')
+            void reload()
+            return
+          }
+          ctx.notify(libImportSavedNotice(parsed.workflow.name, locale))
+          void reload()
+          drawer.openItem(parsed.workflow.name, { tab: undefined, run: undefined })
+        },
+      },
+    )
+  }
 
   const filteredDefinitions = useMemo(
     () => (items === undefined ? undefined : filterSavedWorkflows(items, queryDraft)),
@@ -879,15 +970,41 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
       className="wf-lib-screen"
       title={t(COPY.libTitle)}
       actions={
-        <Button
-          variant="secondary"
-          size="sm"
-          icon={<HelmxIcon name="rotate-cw" size={12} className={isRefreshing ? SPIN_CLASS : undefined} />}
-          disabled={isRefreshing}
-          onClick={() => void (activeTab === 'runs' ? runsQuery.reload() : reload())}
-        >
-          <span className="pane-action-label">{t(COPY.refresh)}</span>
-        </Button>
+        <>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".js,.mjs,text/javascript,application/javascript"
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+            aria-label={t(COPY.libImportInputAria)}
+            onChange={(event) => void handleImportFileChange(event)}
+          />
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="upload"
+            pending={importCtl.pending}
+            onClick={handleImportClick}
+          >
+            <span className="pane-action-label">
+              {importCtl.pending ? t(COPY.libImporting) : t(COPY.libImportScript)}
+            </span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<HelmxIcon name="rotate-cw" size={12} className={isRefreshing ? SPIN_CLASS : undefined} />}
+            disabled={isRefreshing}
+            onClick={() => {
+              clearImportError()
+              void (activeTab === 'runs' ? runsQuery.reload() : reload())
+            }}
+          >
+            <span className="pane-action-label">{t(COPY.refresh)}</span>
+          </Button>
+        </>
       }
       toolbar={
         <ScreenToolbar
@@ -938,6 +1055,15 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         </ScreenToolbar>
       }
     >
+      {importError ? (
+        <Callout tone="err">
+          <div>{importError}</div>
+          <Button variant="ghost" size="xs" onClick={clearImportError}>
+            {t(COPY.close)}
+          </Button>
+        </Callout>
+      ) : null}
+
       {activeTab === 'definitions' ? (
         <>
           {loading && items === undefined ? <LoadingState label={t(COPY.loading)} /> : null}

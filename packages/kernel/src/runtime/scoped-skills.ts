@@ -7,18 +7,23 @@
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
   HelmxError,
+  assertSafeSkillRelativePath,
+  assertSkillId,
   isAbsoluteTargetPath,
   isPluginSummaryActive,
   isSkillAvailable,
+  isSkillOwnerActive,
+  isValidNodeId,
   pathRulesForShape,
   targetPathShape,
   type ConversationSummary,
+  type HostSkillReadOptions,
   type PluginSummary,
   type Profile,
   type ScopedSkillCatalog,
   type SkillSummary,
 } from '@helmx/protocol'
-import type { ProfileService, SkillService } from '../services/index.js'
+import { FileNotFoundError, type ProfileService, type SkillService } from '../services/index.js'
 import { isSafeRelativePath } from '../http/validate.js'
 import {
   invalidateNodeSkillsCache,
@@ -260,6 +265,193 @@ export class ScopedSkillService {
       params.path ?? 'SKILL.md',
       { includeReferences: isSkillMd && params.includeReferences === true },
     )
+  }
+
+  /**
+   * Plugin-host skill file reader (`ctx.host.skills.readFile`):
+   * - Validates `skillId` and relative `path` at the boundary (`400 validation_error`);
+   * - With `options.conversationId`: delegates to `loadSkillForConversation` (enforces `Profile.skills`
+   *   whitelist, active plugin ownership, and `Hub > ~/.agents/skills > node/workspace` priority);
+   * - Without `conversationId`: enforces active plugin ownership (plus `Profile.skills` whitelist when
+   *   `profileId` is given) and resolves across `Hub > ~/.agents/skills > node/workspace` for `(nodeId, cwd)`;
+   * - Normalizes local `FileNotFoundError` to `404 not_found` and symlink/non-regular-file errors to `400 validation_error`.
+   */
+  async readForHost(
+    skillId: string,
+    path?: string,
+    options?: HostSkillReadOptions,
+  ): Promise<string> {
+    if (typeof skillId !== 'string') {
+      throw new HelmxError('validation_error', 'skillId must be a non-empty string', 400)
+    }
+    try {
+      assertSkillId(skillId)
+    } catch (err) {
+      throw new HelmxError(
+        'validation_error',
+        `Invalid skill id: ${err instanceof Error ? err.message : String(err)}`,
+        400,
+        { skillId },
+      )
+    }
+    let normalizedPath: string | undefined
+    if (path !== undefined) {
+      if (typeof path !== 'string') {
+        throw new HelmxError('validation_error', 'skill file path must be a string', 400, { skillId })
+      }
+      try {
+        normalizedPath = assertSafeSkillRelativePath(path)
+      } catch (err) {
+        throw new HelmxError(
+          'validation_error',
+          `Invalid skill-relative path: ${err instanceof Error ? err.message : String(err)}`,
+          400,
+          { skillId, path },
+        )
+      }
+    }
+    if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options))) {
+      throw new HelmxError('validation_error', 'skill read options must be a plain object', 400)
+    }
+
+    const effectivePath = normalizedPath ?? 'SKILL.md'
+    const runRead = async (): Promise<string> => {
+      if (options?.conversationId !== undefined) {
+        if (options.nodeId !== undefined || options.cwd !== undefined || options.profileId !== undefined) {
+          throw new HelmxError(
+            'validation_error',
+            'conversationId is mutually exclusive with nodeId, cwd, and profileId',
+            400,
+            {
+              conversationId: options.conversationId,
+              nodeId: options.nodeId,
+              cwd: options.cwd,
+              profileId: options.profileId,
+            },
+          )
+        }
+        if (!Number.isSafeInteger(options.conversationId) || options.conversationId < 1) {
+          throw new HelmxError(
+            'validation_error',
+            `conversationId must be a positive integer (got ${String(options.conversationId)})`,
+            400,
+            { conversationId: options.conversationId },
+          )
+        }
+        const loaded = await this.loadSkillForConversation(options.conversationId, {
+          skillId,
+          ...(normalizedPath !== undefined ? { path: normalizedPath } : {}),
+        })
+        return loaded.text
+      }
+
+      let nodeId = 'local'
+      if (options?.nodeId !== undefined) {
+        if (!isValidNodeId(options.nodeId)) {
+          throw new HelmxError('validation_error', `Invalid nodeId: ${String(options.nodeId)}`, 400, {
+            nodeId: options.nodeId,
+          })
+        }
+        nodeId = options.nodeId
+      }
+
+      let cwd = ''
+      if (options?.cwd !== undefined) {
+        if (typeof options.cwd !== 'string' || !isAbsoluteTargetPath(options.cwd)) {
+          throw new HelmxError(
+            'validation_error',
+            `cwd must be an absolute path in the target node's own shape: ${String(options.cwd)}`,
+            400,
+            { nodeId, cwd: options.cwd },
+          )
+        }
+        const normalizedCwd = pathRulesForShape(targetPathShape(options.cwd)).normalize(options.cwd)
+        if (normalizedCwd.split(/[\\/]/).includes('..')) {
+          throw new HelmxError(
+            'validation_error',
+            `cwd must normalize without '..' escapes (got ${options.cwd} -> ${normalizedCwd})`,
+            400,
+            { nodeId, cwd: options.cwd },
+          )
+        }
+        cwd = options.cwd
+      }
+
+      let profile: Profile | undefined
+      if (options?.profileId !== undefined) {
+        if (typeof options.profileId !== 'string' || options.profileId.trim() === '') {
+          throw new HelmxError('validation_error', 'profileId must be a non-empty string', 400, {
+            profileId: options.profileId,
+          })
+        }
+        const trimmedProfileId = options.profileId.trim()
+        profile = await this.deps.profiles.get(trimmedProfileId)
+        if (profile === undefined) {
+          throw new HelmxError('profile_not_found', `profile '${trimmedProfileId}' does not exist`, 404, {
+            profileId: trimmedProfileId,
+          })
+        }
+      }
+
+      const activePluginIds = new Set(this.deps.listPlugins().filter(isPluginSummaryActive).map((p) => p.id))
+      const loaded = await this.readResolvedSkillFile({
+        skillId,
+        ...(normalizedPath !== undefined ? { path: normalizedPath } : {}),
+        nodeId,
+        cwd,
+        authorize: (skill) => {
+          if (profile !== undefined) {
+            if (isSkillAvailable(skill, profile, activePluginIds)) return
+            throw new HelmxError(
+              'skill_not_available',
+              `skill '${skillId}' is unavailable for profile '${profile.id}' (not whitelisted, or its managing plugin is disabled)`,
+              403,
+              {
+                skillId,
+                profileId: profile.id,
+                ...(skill.managedByPlugin !== undefined ? { managedByPlugin: skill.managedByPlugin } : {}),
+              },
+            )
+          }
+          if (isSkillOwnerActive(skill.managedByPlugin, activePluginIds)) return
+          throw new HelmxError(
+            'skill_not_available',
+            `skill '${skillId}' is unavailable because its managing plugin '${skill.managedByPlugin ?? 'unknown'}' is disabled`,
+            403,
+            {
+              skillId,
+              ...(skill.managedByPlugin !== undefined ? { managedByPlugin: skill.managedByPlugin } : {}),
+            },
+          )
+        },
+      })
+      return loaded.text
+    }
+
+    try {
+      return await runRead()
+    } catch (err) {
+      if (err instanceof HelmxError) throw err
+      if (err instanceof FileNotFoundError) {
+        throw new HelmxError('not_found', `skill file not found: ${skillId}/${effectivePath}`, 404, {
+          skillId,
+          path: effectivePath,
+        })
+      }
+      if (err instanceof Error) {
+        const errno = (err as NodeJS.ErrnoException).code
+        if (typeof errno === 'string' && errno !== '') {
+          throw new HelmxError(
+            'io_error',
+            `failed to read skill file ${skillId}/${effectivePath} (${errno}): ${err.message}`,
+            500,
+            { skillId, path: effectivePath, code: errno },
+          )
+        }
+        throw new HelmxError('validation_error', err.message, 400, { skillId, path: effectivePath })
+      }
+      throw err
+    }
   }
 }
 

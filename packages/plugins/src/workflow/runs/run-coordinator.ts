@@ -3,7 +3,6 @@
  * `RunCoordinatorCore`, `StartupRecoveryCoordinator`, `DslRunDriver`, and `SubagentRunDriver`.
  */
 import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync } from 'node:fs'
-import { basename } from 'node:path'
 import {
   HelmxError,
   isAbsoluteTargetPath,
@@ -21,6 +20,7 @@ import {
   type WorkflowRunSummary,
   type WorkflowSaveRequest,
   type WorkflowSaveResult,
+  type WorkflowSkillRef,
 } from '../../contracts.js'
 import {
   defaultWorkflowConcurrency,
@@ -51,6 +51,13 @@ import {
   RunRepository,
   type AnyWorkflowKvStore,
 } from './run-repository.js'
+import {
+  deriveScriptPathLabel,
+  isProfileRestrictedToCwd,
+  readNodeScriptFile,
+  readSkillScript,
+  resolveWorkflowScriptSource,
+} from './script-source.js'
 import { SubagentRunDriver } from './subagent-driver.js'
 import type {
   ActiveRun,
@@ -174,8 +181,100 @@ export class WorkflowService {
     return this.library.get(name)
   }
 
-  save(request: WorkflowSaveRequest): WorkflowSaveResult {
-    return this.library.save(request)
+  async save(
+    request: WorkflowSaveRequest,
+    context?: { conversationId?: number },
+  ): Promise<WorkflowSaveResult> {
+    const convId = context?.conversationId
+    if (convId !== undefined && (request.nodeId !== undefined || request.cwd !== undefined)) {
+      throw new HelmxError(
+        'validation_error',
+        '在会话上下文中不允许指定 nodeId/cwd（目标由会话决定）',
+        400,
+        { conversationId: convId, nodeId: request.nodeId, cwd: request.cwd },
+      )
+    }
+
+    const providedCount = [request.script, request.scriptPath, request.skill].filter((v) => v !== undefined).length
+    if (providedCount === 0) {
+      throw new HelmxError('validation_error', '必须提供 script、scriptPath 或 skill 之一', 400)
+    }
+    if (providedCount > 1) {
+      throw new HelmxError('validation_error', 'script、scriptPath 与 skill 三者互斥，请仅提供其一', 400, {
+        provided: providedCount,
+      })
+    }
+
+    if (request.script !== undefined) {
+      if (request.nodeId !== undefined || request.cwd !== undefined) {
+        throw new HelmxError('validation_error', '使用内联 script 保存时不允许指定 nodeId/cwd', 400)
+      }
+      return this.library.save({
+        script: request.script,
+        ...(request.name !== undefined ? { name: request.name } : {}),
+        ...(request.overwrite !== undefined ? { overwrite: request.overwrite } : {}),
+      })
+    }
+
+    let targetNodeId = 'local'
+    let targetCwd: string | undefined
+    let parentProfileId: string | undefined
+    if (convId !== undefined) {
+      let parent: ConversationSummary
+      try {
+        parent = this.host.getConversation(convId)
+      } catch {
+        throw new HelmxError('not_found', `会话 ${convId} 不存在，无法读取工作流脚本`, 404, {
+          conversationId: convId,
+        })
+      }
+      targetNodeId = parent.nodeId ?? 'local'
+      targetCwd = parent.cwd
+      parentProfileId = parent.profileId
+    } else {
+      if (request.nodeId !== undefined) {
+        if (!isValidNodeId(request.nodeId)) {
+          throw new HelmxError('validation_error', `nodeId 格式非法：${String(request.nodeId)}`, 400, {
+            nodeId: request.nodeId,
+          })
+        }
+        targetNodeId = request.nodeId
+      }
+      if (request.cwd !== undefined) {
+        if (typeof request.cwd !== 'string' || request.cwd.trim() === '' || !isAbsoluteTargetPath(request.cwd)) {
+          throw new HelmxError('validation_error', `cwd 必须是非空绝对路径（收到 ${String(request.cwd)}）`, 400, {
+            cwd: request.cwd,
+          })
+        }
+        targetCwd = request.cwd
+      }
+    }
+
+    const restrictToCwd =
+      request.scriptPath !== undefined
+        ? await isProfileRestrictedToCwd(this.host, parentProfileId)
+        : false
+
+    const resolved = await resolveWorkflowScriptSource({
+      source: {
+        ...(request.scriptPath !== undefined ? { scriptPath: request.scriptPath } : {}),
+        ...(request.skill !== undefined ? { skill: request.skill } : {}),
+      },
+      allowSavedName: false,
+      ...(convId !== undefined ? { conversationId: convId } : {}),
+      nodeId: targetNodeId,
+      ...(targetCwd !== undefined ? { cwd: targetCwd } : {}),
+      ...(restrictToCwd ? { restrictToCwd: true } : {}),
+      host: this.host,
+      library: this.library,
+      redact: this.redact,
+    })
+
+    return this.library.save({
+      script: resolved.script,
+      ...(request.name !== undefined ? { name: request.name } : {}),
+      ...(request.overwrite !== undefined ? { overwrite: request.overwrite } : {}),
+    })
   }
 
   delete(name: string): WorkflowDeleteResult {
@@ -435,11 +534,11 @@ export class WorkflowService {
       }
     }
 
-    const sources = [request.name, request.script, request.scriptPath].filter((v) => v !== undefined)
+    const sources = [request.name, request.script, request.scriptPath, request.skill].filter((v) => v !== undefined)
     if (sources.length > 1) {
       throw new HelmxError(
         'validation_error',
-        'exactly one of name, script, scriptPath must be provided (or omit all to reuse the old script with resumeFromRunId)',
+        'exactly one of name, script, scriptPath, or skill must be provided (or omit all to reuse the old script with resumeFromRunId)',
         400,
         { provided: sources.length },
       )
@@ -549,20 +648,50 @@ export class WorkflowService {
     let script = ''
     let scriptPath: string | undefined
     let savedName: string | undefined
+    let skillSource: WorkflowSkillRef | undefined
     let replayEntries: readonly WorkflowJournalEntry[] = []
     let resumeJournalIoErrors: string[] | undefined
 
+    const sourceNodeId = parent !== undefined ? (parent.nodeId ?? 'local') : (effectiveNodeId ?? 'local')
+    const sourceCwd = parent !== undefined ? parent.cwd : effectiveCwd
+    const sourceProfileId = parent === undefined ? effectiveProfileId : undefined
+
     if (request.script !== undefined) {
+      if (typeof request.script !== 'string') {
+        throw new HelmxError('validation_error', 'script 必须为字符串', 400)
+      }
       script = request.script
     } else if (request.name !== undefined) {
       savedName = request.name
       scriptPath = this.library.resolveSavedName(request.name)
       script = this.library.readScriptFile(scriptPath)
     } else if (request.scriptPath !== undefined) {
-      scriptPath = this.library.resolveExplicitPath(request.scriptPath)
-      script = this.library.readScriptFile(scriptPath)
+      const restrictProfileId = parent !== undefined ? parent.profileId : effectiveProfileId
+      const restrictToCwd = await isProfileRestrictedToCwd(this.host, restrictProfileId)
+      const loaded = await readNodeScriptFile({
+        rawPath: request.scriptPath,
+        nodeId: sourceNodeId,
+        ...(sourceCwd !== undefined ? { cwd: sourceCwd } : {}),
+        ...(restrictToCwd ? { restrictToCwd: true } : {}),
+        host: this.host,
+        library: this.library,
+        redact: this.redact,
+      })
+      scriptPath = loaded.resolvedPath
+      script = loaded.script
+    } else if (request.skill !== undefined) {
+      const loaded = await readSkillScript({
+        rawSkill: request.skill,
+        ...(conversationId !== undefined ? { conversationId } : {}),
+        nodeId: sourceNodeId,
+        ...(sourceCwd !== undefined ? { cwd: sourceCwd } : {}),
+        ...(sourceProfileId !== undefined ? { profileId: sourceProfileId } : {}),
+        host: this.host,
+      })
+      script = loaded.script
+      skillSource = loaded.skillSource
     } else if (replayHeader === undefined) {
-      throw new HelmxError('validation_error', '必须提供 name、script 或 scriptPath 之一', 400)
+      throw new HelmxError('validation_error', '必须提供 name、script、scriptPath 或 skill 之一', 400)
     }
 
     if (replayHeader !== undefined && replayDetail !== undefined) {
@@ -582,6 +711,7 @@ export class WorkflowService {
           script = verdict.script
           scriptPath = verdict.scriptPath
           savedName = verdict.savedName
+          skillSource = verdict.skillSource
         }
         replayEntries = verdict.journal.entries
         if (verdict.journal.ioErrors > 0) {
@@ -613,7 +743,8 @@ export class WorkflowService {
     const runId = newRunId()
     const createdAt = Date.now()
     const journalPath = this.repo.journalPathFor(runId)
-    const scriptBase = scriptPath !== undefined ? basename(scriptPath, '.js') : undefined
+    const scriptBase = scriptPath !== undefined ? deriveScriptPathLabel(scriptPath) : undefined
+    const skillDisplayName = skillSource !== undefined ? `${skillSource.skillId}/${skillSource.path}` : undefined
     const notifyParentOnSettle =
       conversationId !== undefined &&
       (context?.notifyParentOnSettle === true ||
@@ -622,7 +753,7 @@ export class WorkflowService {
     const header: DslWorkflowRunHeader = {
       id: runId,
       kind: 'workflow',
-      name: explicitLabel ?? meta?.name ?? replayHeader?.name ?? (scriptBase || runId),
+      name: explicitLabel ?? meta?.name ?? replayHeader?.name ?? skillDisplayName ?? (scriptBase || runId),
       ...(conversationId !== undefined ? { conversationId } : {}),
       ...(carrierConversationId !== undefined ? { carrierConversationId } : {}),
       ...(effectiveNodeId !== undefined ? { nodeId: effectiveNodeId } : {}),
@@ -641,11 +772,12 @@ export class WorkflowService {
         : {}),
       ...(scriptPath !== undefined ? { scriptPath } : {}),
       ...(savedName !== undefined ? { savedName } : {}),
+      ...(skillSource !== undefined ? { skillSource } : {}),
       ...(replayHeader !== undefined ? { replayedFrom: replayHeader.id } : {}),
     }
     const detail: RunDetail = {
       id: runId,
-      ...(scriptPath === undefined ? { script } : {}),
+      ...(savedName === undefined ? { script } : {}),
       ...(args !== undefined ? { args: redactJsonValue(args, this.redact) } : {}),
     }
 

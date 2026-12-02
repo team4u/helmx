@@ -57,6 +57,7 @@ export interface RuntimeHostBackendSource {
   readonly dataDir: string
   readonly profiles: ProfileService
   readonly skills: SkillService
+  readonly scopedSkills: ScopedSkillService
   readonly credentials: CredentialService
   readonly stash: SecretStash
   readonly envFabric: EnvFabric

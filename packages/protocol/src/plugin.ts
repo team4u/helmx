@@ -581,12 +581,38 @@ export interface HelmxHostProfilesPort {
   directory(id: string): Promise<string>
 }
 
+/** Scoped skill read options for `ctx.host.skills.readFile`. */
+export interface HostSkillReadOptions {
+  /**
+   * Read under a conversation's scope: enforces the conversation's `Profile.skills` whitelist,
+   * active plugin ownership, and `(nodeId, cwd)` resolution (`Hub > ~/.agents/skills > node/workspace`).
+   * Mutually exclusive with `nodeId`, `cwd`, and `profileId`.
+   */
+  conversationId?: number
+  /**
+   * Target compute node ID for standalone/non-conversation reads (defaults to `'local'`).
+   * Hub skills take precedence; remote node / workspace skills are read over EnvFabric when absent from Hub.
+   */
+  nodeId?: string
+  /** Optional absolute working directory on the target node for `<cwd>/.helmx/skills` resolution. */
+  cwd?: string
+  /**
+   * Optional Profile ID for standalone reads: enforces `Profile.skills` whitelist
+   * in addition to active plugin ownership.
+   */
+  profileId?: string
+}
+
 /** 插件可用的技能数据端口（读 + 受管自举）。 */
 export interface HelmxHostSkillsPort {
   /** 全部技能摘要（含 references 相对路径）。 */
   list(): Promise<SkillSummary[]>
-  /** 读取技能内相对路径文件（SKILL.md / references/...）；穿越/绝对路径/软链均拒绝。 */
-  readFile(skillId: string, path?: string): Promise<string>
+  /**
+   * 读取技能内相对路径文件（默认 `SKILL.md`；穿越/绝对路径/软链均拒绝）。
+   * - 传入 `options.conversationId` 时按会话权限读取（严守 `Profile.skills` 白名单、插件启停与 `Hub > ~/.agents/skills > node/workspace` 优先级）；
+   * - 未传 `conversationId` 时按独立作用域读取（严守受管插件启停状态，传入 `profileId` 时校验白名单，支持 `nodeId`/`cwd` 读取节点与工作区技能）。
+   */
+  readFile(skillId: string, path?: string, options?: HostSkillReadOptions): Promise<string>
   /**
    * 受管自举技能包：以声明版本为准逐文件覆盖，缺失补齐；登记受管后常规
    * 写入口统一 403。边界非法（id/相对路径）整体拒绝，不产生部分文件。

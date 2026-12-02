@@ -262,6 +262,12 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
           ),
       })
     }
+    if (run.skillSource !== undefined) {
+      items.push({
+        key: t(COPY.runKvSkillSource),
+        value: <span className="mono">{`${run.skillSource.skillId}/${run.skillSource.path}`}</span>,
+      })
+    }
     if (runModels.length > 0) {
       items.push({ key: t(COPY.nodeKvModel), value: <span className="mono">{runModels.join(', ')}</span> })
     }

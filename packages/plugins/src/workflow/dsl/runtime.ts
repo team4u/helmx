@@ -19,6 +19,7 @@ import {
   validateScript,
   validateWorkflowInputArgs,
   WorkflowRuntimeError,
+  MAX_SCRIPT_LENGTH,
   WORKFLOW_ACTION_CAP,
   WORKFLOW_AGENT_CAP,
   WORKFLOW_ITEM_CAP,
@@ -397,12 +398,46 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         respond(callId, false, undefined, 'This workflow host cannot run nested workflows.', true)
         return
       }
-      let source
-      try {
-        source = await loadWorkflow(payload.ref)
-      } catch (error) {
-        respond(callId, false, undefined, errorMessageOf(error), false)
+      const ref = payload.ref
+      const sourceCount =
+        (ref?.name !== undefined ? 1 : 0) +
+        (ref?.script !== undefined ? 1 : 0) +
+        (ref?.scriptPath !== undefined ? 1 : 0) +
+        (ref?.skill !== undefined ? 1 : 0)
+      if (sourceCount !== 1) {
+        respond(
+          callId,
+          false,
+          undefined,
+          'workflow() requires exactly one of name, script, scriptPath, or skill.',
+          false,
+        )
         return
+      }
+      let source
+      if (ref.script !== undefined) {
+        if (typeof ref.script !== 'string' || ref.script.trim() === '') {
+          respond(callId, false, undefined, 'workflow({ script }) requires a non-empty string.', false)
+          return
+        }
+        if (ref.script.length > MAX_SCRIPT_LENGTH) {
+          respond(
+            callId,
+            false,
+            undefined,
+            `workflow({ script }) is ${ref.script.length} chars, over the cap of ${MAX_SCRIPT_LENGTH}.`,
+            false,
+          )
+          return
+        }
+        source = { ok: true as const, script: ref.script }
+      } else {
+        try {
+          source = await loadWorkflow(ref)
+        } catch (error) {
+          respond(callId, false, undefined, errorMessageOf(error), false)
+          return
+        }
       }
       if (!source.ok) {
         respond(callId, false, undefined, source.message, false)

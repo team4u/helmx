@@ -2,7 +2,7 @@
  * runs/resumability.ts — Structured failure classification and single authoritative resumability evaluator.
  */
 import { HelmxError } from '@helmx/protocol'
-import { isWorkflowNonResumableCode } from '../../contracts.js'
+import { isWorkflowNonResumableCode, type WorkflowSkillRef } from '../../contracts.js'
 import {
   journalCoordKey,
   readJournal,
@@ -68,6 +68,7 @@ export type RunResumabilityVerdict =
       script?: string
       scriptPath?: string
       savedName?: string
+      skillSource?: WorkflowSkillRef
       journal: JournalReadResult
       inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
     }
@@ -88,8 +89,18 @@ function resolvePersistedScript(
   header: Extract<RunHeader, { kind: 'workflow' }>,
   detail: RunDetail,
   ctx: ResumabilityContext,
-): { ok: true; script: string; scriptPath?: string; savedName?: string } | { ok: false } {
-  if (detail.script !== undefined) return { ok: true, script: detail.script }
+):
+  | { ok: true; script: string; scriptPath?: string; savedName?: string; skillSource?: WorkflowSkillRef }
+  | { ok: false } {
+  if (detail.script !== undefined) {
+    return {
+      ok: true,
+      script: detail.script,
+      ...(header.scriptPath !== undefined ? { scriptPath: header.scriptPath } : {}),
+      ...(header.savedName !== undefined ? { savedName: header.savedName } : {}),
+      ...(header.skillSource !== undefined ? { skillSource: header.skillSource } : {}),
+    }
+  }
   if (header.scriptPath !== undefined) {
     if (ctx.readScriptFile === undefined) {
       return {
@@ -97,6 +108,7 @@ function resolvePersistedScript(
         script: '',
         scriptPath: header.scriptPath,
         ...(header.savedName !== undefined ? { savedName: header.savedName } : {}),
+        ...(header.skillSource !== undefined ? { skillSource: header.skillSource } : {}),
       }
     }
     try {
@@ -106,6 +118,7 @@ function resolvePersistedScript(
         script,
         scriptPath: header.scriptPath,
         ...(header.savedName !== undefined ? { savedName: header.savedName } : {}),
+        ...(header.skillSource !== undefined ? { skillSource: header.skillSource } : {}),
       }
     } catch {
       return { ok: false }
@@ -269,7 +282,7 @@ function resolveMergedWorkflowJournal(
 /** Positive verdict for a workflow run whose script source resolved: gated on its journal being healthy. */
 function workflowResumableVerdict(
   header: Extract<RunHeader, { kind: 'workflow' }>,
-  scriptRes: { ok: true; script: string; scriptPath?: string; savedName?: string },
+  scriptRes: { ok: true; script: string; scriptPath?: string; savedName?: string; skillSource?: WorkflowSkillRef },
   ctx: ResumabilityContext,
 ): RunResumabilityVerdict {
   const j = resolveMergedWorkflowJournal(header, ctx)
@@ -280,6 +293,7 @@ function workflowResumableVerdict(
     script: scriptRes.script,
     ...(scriptRes.scriptPath !== undefined ? { scriptPath: scriptRes.scriptPath } : {}),
     ...(scriptRes.savedName !== undefined ? { savedName: scriptRes.savedName } : {}),
+    ...(scriptRes.skillSource !== undefined ? { skillSource: scriptRes.skillSource } : {}),
     journal: j.journal,
     ...(j.inheritedEntries.size > 0 ? { inheritedEntries: j.inheritedEntries } : {}),
   }
@@ -348,18 +362,20 @@ export function inspectRunResumability(
     let script: string | undefined
     let scriptPath: string | undefined
     let savedName: string | undefined
+    let skillSource: WorkflowSkillRef | undefined
     if (!options.hasExplicitScriptOverride) {
       const scriptRes = resolvePersistedScript(header, detail, ctx)
       if (!scriptRes.ok) {
         return {
           resumable: false,
           code: 'validation_error',
-          reason: `工作流 ${header.id} 未持久化脚本源，无法 resume；请显式提供 script/scriptPath`,
+          reason: `工作流 ${header.id} 未持久化脚本源，无法 resume；请显式提供 script/scriptPath/skill`,
         }
       }
       script = scriptRes.script
       scriptPath = scriptRes.scriptPath
       savedName = scriptRes.savedName
+      skillSource = scriptRes.skillSource
     }
     const j = resolveMergedWorkflowJournal(header, ctx)
     if (!j.ok) return { resumable: false, code: j.code, reason: j.reason, journal: j.journal }
@@ -369,6 +385,7 @@ export function inspectRunResumability(
       ...(script !== undefined ? { script } : {}),
       ...(scriptPath !== undefined ? { scriptPath } : {}),
       ...(savedName !== undefined ? { savedName } : {}),
+      ...(skillSource !== undefined ? { skillSource } : {}),
       journal: j.journal,
       ...(j.inheritedEntries.size > 0 ? { inheritedEntries: j.inheritedEntries } : {}),
     }

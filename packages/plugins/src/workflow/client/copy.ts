@@ -122,6 +122,7 @@ export const COPY = {
   runKvCreatedAt: { en: 'Created', 'zh-CN': '创建时间' },
   runKvSettledAt: { en: 'Settled', 'zh-CN': '结束时间' },
   runKvSavedDef: { en: 'Definition', 'zh-CN': '定义名' },
+  runKvSkillSource: { en: 'Skill script', 'zh-CN': '技能脚本' },
   runKvSourceRun: { en: 'Replayed from', 'zh-CN': '重放来源' },
   runKvResumedBy: { en: 'Resumed by', 'zh-CN': '已被续跑' },
   runKvResumability: { en: 'Resumability', 'zh-CN': '续跑状态' },
@@ -149,12 +150,15 @@ export const COPY = {
 
   // Library screen
   libTitle: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+  libImportScript: { en: 'Import script', 'zh-CN': '导入脚本' },
+  libImporting: { en: 'Importing…', 'zh-CN': '导入中…' },
+  libImportInputAria: { en: 'Import local workflow script file (.js or .mjs)', 'zh-CN': '选择本地工作流脚本文件（.js 或 .mjs）' },
   libSearchPlaceholder: { en: 'Search workflows by name or description…', 'zh-CN': '按名称或描述检索工作流…' },
   libSearchAria: { en: 'Search workflow library', 'zh-CN': '检索工作流库' },
   libEmptyTitle: { en: 'No saved workflows', 'zh-CN': '暂无已保存工作流' },
   libEmptyHint: {
-    en: 'Ask the assistant to save reusable workflows via the workflow save action.',
-    'zh-CN': '可让助手保存可复用的工作流脚本，保存后将在此展示。',
+    en: 'Import a local .js/.mjs workflow script, or ask the assistant to save reusable workflows via the workflow save action.',
+    'zh-CN': '可点击顶栏「导入脚本」导入本地 .js/.mjs 文件，或让助手通过工作流保存动作入库。',
   },
   libNoDescription: { en: 'No description', 'zh-CN': '暂无描述' },
   libMetadataBadge: { en: 'Metadata issue', 'zh-CN': '元数据异常' },
@@ -517,6 +521,32 @@ export function runDrawerPendingAskItem(
 
 export function libDeletedNotice(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   return zh(locale) ? `已删除工作流 ${name}` : `Deleted workflow ${name}`
+}
+
+export function libImportSavedNotice(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? `已导入工作流 ${name}` : `Imported workflow ${name}`
+}
+
+export function libImportEmptyFile(fileName: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? `所选文件「${fileName}」内容为空` : `Selected file "${fileName}" is empty`
+}
+
+export function libImportTooLarge(fileName: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale)
+    ? `所选文件「${fileName}」超过工作流脚本大小上限（512 KiB）`
+    : `Selected file "${fileName}" exceeds the 512 KiB workflow script limit`
+}
+
+export function libImportReadFailed(
+  fileName: string,
+  message: string,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  return zh(locale) ? `读取文件「${fileName}」失败：${message}` : `Failed to read "${fileName}": ${message}`
+}
+
+export function libImportInvalidResponse(locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? '工作流保存返回格式无效' : 'Invalid workflow save response payload'
 }
 
 export function libDeleteConfirmDesc(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {

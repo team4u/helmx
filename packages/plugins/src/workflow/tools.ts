@@ -22,7 +22,12 @@ import {
 } from '../contracts.js'
 import type { BackgroundPolicy } from './background.js'
 import { EFFORT_LEVELS, normalizeWorkflowArgs } from './dsl/index.js'
-import { deriveSubagentNameFromPrompt, type RunHeader, type WorkflowService } from './runs/index.js'
+import {
+  WORKFLOW_SKILL_SOURCE_SCHEMA,
+  deriveSubagentNameFromPrompt,
+  type RunHeader,
+  type WorkflowService,
+} from './runs/index.js'
 import { InflightSubagentRegistry, subagentCallSignature } from './subagent-dedup.js'
 import { executionOf } from './tool-result.js'
 
@@ -737,13 +742,17 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
       'Omit background by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously and parallel calls in one turn already execute concurrently); never pass background: true, and reserve background: false strictly for seconds-long read-only queries in top-level human conversations.',
     ],
     description:
-      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront. Provide exactly one of script, scriptPath, or name (or only resumeFromRunId to replay). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true.',
+      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront. Provide exactly one of script, scriptPath, name, or skill ({ skillId, path }) (or only resumeFromRunId to replay). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true.',
     inputSchema: {
       type: 'object',
       properties: {
         script: { type: 'string', description: 'Inline DSL script source' },
-        scriptPath: { type: 'string', description: 'Absolute path to DSL script file' },
+        scriptPath: {
+          type: 'string',
+          description: 'Script file path on the conversation node (relative paths resolve against conversation cwd)',
+        },
         name: { type: 'string', description: 'Saved workflow name' },
+        skill: WORKFLOW_SKILL_SOURCE_SCHEMA,
         label: { type: 'string', description: 'Display label override' },
         args: { description: 'JSON input passed as args' },
         resumeFromRunId: { type: 'string', description: 'Existing runId to replay from checkpoint' },
@@ -814,6 +823,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
         if (a['script'] !== undefined) input['script'] = String(a['script'])
         if (a['scriptPath'] !== undefined) input['scriptPath'] = String(a['scriptPath'])
         if (a['name'] !== undefined) input['name'] = String(a['name'])
+        if (a['skill'] !== undefined) input['skill'] = a['skill']
         if (a['label'] !== undefined) input['label'] = (a['label'] as string).trim()
         if (a['args'] !== undefined) input['args'] = normalizeWorkflowArgs(a['args'])
         if (a['resumeFromRunId'] !== undefined) input['resumeFromRunId'] = String(a['resumeFromRunId'])

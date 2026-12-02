@@ -39,6 +39,17 @@ export {
 } from './run-repository.js'
 export { WorkflowService, type WorkflowServiceOptions } from './run-coordinator.js'
 export {
+  WORKFLOW_SKILL_SOURCE_SCHEMA,
+  deriveScriptPathLabel,
+  isProfileRestrictedToCwd,
+  readNodeScriptFile,
+  readSkillScript,
+  resolveWorkflowScriptSource,
+  validateWorkflowSkillRef,
+  type ResolvedWorkflowScriptSource,
+  type WorkflowScriptSourceInput,
+} from './script-source.js'
+export {
   abortChildConversation,
   buildEngineHost,
   createWorkflowEngineHost,

@@ -9,6 +9,7 @@
  */
 import {
   HELMX_SEARCH_CAPABILITY_ID,
+  HelmxError,
   type DispatchToolsCapability,
   type PluginDefinition,
   type PluginSearchItem,
@@ -138,10 +139,25 @@ export function createWorkflowPlugin(): PluginDefinition {
             prepareAction: (pluginId, actionId, input, prepareContext) =>
               ctx.host.prepareAction(pluginId, actionId, input, prepareContext),
             execEnv: (req, opts) => ctx.host.execEnv(req, opts),
+            executionEnv: (nodeId, cwd) => ctx.host.executionEnv(nodeId, cwd),
+            isNodeOnline: (nodeId) => ctx.host.nodeIpc.isOnline(nodeId),
+            readSkillFile: (skillId, path, options) => ctx.host.skills.readFile(skillId, path, options),
             listActions: () => ctx.host.listActions(),
             getConversation: (id) => ctx.host.getConversation(id),
             createConversation: (init) => ctx.host.createConversation(init),
             hasProfile: async (id) => (await ctx.host.profiles.get(id)) !== undefined,
+            isProfileRestrictedToCwd: async (profileId) => {
+              try {
+                return (await ctx.host.profiles.get(profileId))?.restrictToCwd === true
+              } catch (error) {
+                throw new HelmxError(
+                  'profile_read_failed',
+                  `cannot determine restrictToCwd for profile '${profileId}': ${error instanceof Error ? error.message : String(error)}`,
+                  500,
+                  { profileId },
+                )
+              }
+            },
             getConversationOwnership: (id) => ctx.host.getConversationOwnership(id),
             abortConversationGuarded: (id, guard) => ctx.host.abortConversationGuarded(id, guard),
             emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }) {

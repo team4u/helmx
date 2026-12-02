@@ -530,7 +530,8 @@ export function wrapHostApi(
     },
     skills: {
       list: () => tracked('host.skills.list', () => backend.skills.list()),
-      readFile: (skillId, path) => tracked('host.skills.readFile', () => backend.skills.readFile(skillId, path)),
+      readFile: (skillId, path, options) =>
+        tracked('host.skills.readFile', () => backend.skills.readFile(skillId, path, options)),
       ensureSkill: (asset) => tracked('host.skills.ensureSkill', () => backend.skills.ensureSkill(asset, pluginId)),
     },
     secrets: {

@@ -410,6 +410,16 @@ export function parseWorkflowDetail(raw: unknown): SavedWorkflowDetailView | und
   return { ...entry, script: wf['script'] }
 }
 
+export function parseWorkflowSaveResult(
+  raw: unknown,
+): { created: boolean; workflow: SavedWorkflowView } | undefined {
+  const rec = asPlainRecord(raw)
+  if (rec === undefined || typeof rec['created'] !== 'boolean') return undefined
+  const workflow = parseSavedWorkflowEntry(rec['workflow'])
+  if (workflow === undefined) return undefined
+  return { created: rec['created'], workflow }
+}
+
 export function parseWorkflowArgsInput(
   text: string,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
@@ -505,10 +515,13 @@ export function filterWorkflowRuns(runs: ReadonlyArray<WorkflowRunSummary>, quer
   if (q === '') return [...runs]
   return runs.filter((run) => {
     const convText = run.conversationId !== undefined ? `#${run.conversationId}` : ''
+    const skillText =
+      run.skillSource !== undefined ? `${run.skillSource.skillId}/${run.skillSource.path}`.toLowerCase() : ''
     return (
       run.id.toLowerCase().includes(q) ||
       run.name.toLowerCase().includes(q) ||
       (run.savedName ?? '').toLowerCase().includes(q) ||
+      skillText.includes(q) ||
       (run.cwd ?? '').toLowerCase().includes(q) ||
       (run.nodeId ?? '').toLowerCase().includes(q) ||
       (run.profileId ?? '').toLowerCase().includes(q) ||

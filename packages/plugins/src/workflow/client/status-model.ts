@@ -15,6 +15,7 @@ import {
   extractCleanPreviewLine,
   firstLineOf,
   inputString,
+  inspectString,
   isPlaceholderNodeLabel,
   isPlaceholderRunName,
   isPlaceholderSubagentTitle,
@@ -292,6 +293,11 @@ export function resolveWorkflowToolFallbackLabel(
   if (metaLabel !== '' && !isPlaceholderRunName(metaLabel, metaRunId)) return firstLineOf(metaLabel, 60)
   const scriptPath = inputString(input, 'scriptPath')
   if (scriptPath !== undefined) return firstLineOf(scriptPath, 60)
+  const rawInput = asPlainRecord(input)
+  const rawSkill = rawInput !== undefined ? asPlainRecord(rawInput['skill']) : undefined
+  const skillId = rawSkill !== undefined ? inspectString(rawSkill, 'skillId') : undefined
+  const skillPath = rawSkill !== undefined ? inspectString(rawSkill, 'path') : undefined
+  if (skillId !== undefined && skillPath !== undefined) return firstLineOf(`${skillId}/${skillPath}`, 60)
   const resumeId = inputString(input, 'resumeFromRunId')
   if (resumeId !== undefined) return traceResumeFallbackLabel(resumeId, locale)
   const script = inputString(input, 'script')

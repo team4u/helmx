@@ -148,7 +148,7 @@ function assetBackend(runtime: RuntimeHostBackendSource): PluginHostAssetBackend
     },
     skills: {
       list: () => runtime.skills.list(),
-      readFile: (skillId, path) => runtime.skills.readFile(skillId, path),
+      readFile: (skillId, path, options) => runtime.scopedSkills.readForHost(skillId, path, options),
       ensureSkill: (asset, pluginId) => runtime.ensurePluginSkill(asset, pluginId),
     },
     secrets: {
