@@ -465,10 +465,13 @@ export const nodesApi = {
       'POST',
       `/api/nodes/${encodeURIComponent(nodeId)}/auto-upgrade/retry`,
     ),
-  listDirs: (nodeId: string, opts?: { path?: string; signal?: AbortSignal }) => {
+  listDirs: (nodeId: string, opts?: { path?: string; includeFiles?: boolean; signal?: AbortSignal }) => {
     const params = new URLSearchParams()
     if (opts?.path !== undefined && opts.path.trim() !== '') {
       params.set('path', opts.path.trim())
+    }
+    if (opts?.includeFiles === true) {
+      params.set('includeFiles', 'true')
     }
     const qs = params.toString()
     return apiRequest<NodeDirectoryListing>(

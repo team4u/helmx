@@ -72,6 +72,11 @@ export type SchemaFieldSpec =
       nodeId?: string
     }
   | {
+      kind: 'file'
+      /** Target compute node to browse (defaults to `'local'` when omitted). */
+      nodeId?: string
+    }
+  | {
       kind: 'text'
       secret?: boolean
       mono?: boolean

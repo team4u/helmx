@@ -218,7 +218,7 @@ export interface PluginClientNodesPort {
    */
   listNodeDirs?(
     nodeId: string,
-    opts?: { path?: string; signal?: AbortSignal },
+    opts?: { path?: string; includeFiles?: boolean; signal?: AbortSignal },
   ): Promise<NodeDirectoryListing>
 }
 

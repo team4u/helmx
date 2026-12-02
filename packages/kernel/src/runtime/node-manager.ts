@@ -376,10 +376,10 @@ export class NodeManager {
     return this.remoteExec.resolveExecTarget(req)
   }
 
-  /** List immediate subdirectories on `nodeId` (read-only human HTTP/CLI directory picker support). */
+  /** List immediate subdirectories (and optionally regular files) on `nodeId` (read-only human HTTP/CLI picker support). */
   listNodeDirectories(
     nodeId: string,
-    opts: { path?: string; signal?: AbortSignal } = {},
+    opts: { path?: string; includeFiles?: boolean; signal?: AbortSignal } = {},
   ): Promise<NodeDirectoryListing> {
     return runListNodeDirectories(
       {

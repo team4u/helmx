@@ -39,18 +39,24 @@ import { usePluginLocale } from '../i18n.js'
 import {
   ancestorPathsOf,
   filterDirectoryEntries,
+  findMatchingFileEntry,
   formatDirectoryPickerCopy,
+  isFileDirectoryEntry,
   isMissingDirectoryError,
+  isNotDirectoryError,
   mergeDirectoryPickerCopy,
   resolveDirectoryPickerCopy,
   splitPathBreadcrumbs,
   type DirectoryPickerCopy,
+  type DirectoryPickerMode,
 } from './directory-picker-model.js'
 
 export interface DirectoryPickerModalProps {
   open: boolean
   nodeId: string
   initialPath?: string
+  /** Selection mode: `'directory'` (default) or `'file'` (lists files & dirs and picks a regular file). */
+  mode?: DirectoryPickerMode
   inline?: boolean
   locale?: HelmxLocale
   copy?: Partial<DirectoryPickerCopy>
@@ -114,6 +120,7 @@ export function DirectoryPickerModal({
   open,
   nodeId,
   initialPath,
+  mode = 'directory',
   inline = false,
   locale: localeProp,
   copy: copyOverride,
@@ -121,6 +128,7 @@ export function DirectoryPickerModal({
   onClose,
   onSelect,
 }: DirectoryPickerModalProps) {
+  const isFileMode = mode === 'file'
   const hostLocale = usePluginLocale()
   const hostPort = useContext(PluginClientHostContext)
   const effectiveLocale = localeProp ?? hostLocale
@@ -134,6 +142,7 @@ export function DirectoryPickerModal({
   const hasListDirs = effectiveListDirs !== undefined
 
   const [listing, setListing] = useState<NodeDirectoryListing | null>(null)
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null)
   const [pathInput, setPathInput] = useState('')
   const [query, setQuery] = useState('')
   const [showHidden, setShowHidden] = useState(false)
@@ -183,14 +192,50 @@ export function DirectoryPickerModal({
       try {
         const res = await listFn(effectiveNodeId, {
           ...(targetPath !== undefined && targetPath !== '' ? { path: targetPath } : {}),
+          ...(isFileMode ? { includeFiles: true } : {}),
           signal: controller.signal,
         })
         if (loadGenRef.current !== gen || controller.signal.aborted) return
         setListing(res)
+        setSelectedFilePath(null)
         setPathInput(res.path)
         setQuery('')
       } catch (err) {
         if (loadGenRef.current !== gen || isAbortError(err, controller.signal)) return
+        if (isFileMode && targetPath !== undefined && targetPath !== '' && isNotDirectoryError(err)) {
+          const parentDir = ancestorPathsOf(targetPath, undefined, 1)[0]
+          if (parentDir !== undefined) {
+            try {
+              const parentListing = await listFn(effectiveNodeId, {
+                path: parentDir,
+                includeFiles: true,
+                signal: controller.signal,
+              })
+              if (loadGenRef.current !== gen || controller.signal.aborted) return
+              setListing(parentListing)
+              setPathInput(parentListing.path)
+              setQuery('')
+              const matched = findMatchingFileEntry(parentListing.entries, targetPath, parentListing.platform)
+              if (matched !== undefined) {
+                setSelectedFilePath(matched.path)
+                if (matched.name.startsWith('.')) setShowHidden(true)
+              } else {
+                setSelectedFilePath(null)
+                setFallbackNotice(
+                  formatDirectoryPickerCopy(copyRef.current.fallbackNotice, {
+                    requested: targetPath,
+                    resolved: parentListing.path,
+                  }),
+                )
+              }
+              return
+            } catch (parentErr) {
+              if (loadGenRef.current !== gen || isAbortError(parentErr, controller.signal)) return
+              setError(parentErr instanceof Error ? parentErr.message : copyRef.current.loadFailed)
+              return
+            }
+          }
+        }
         setError(err instanceof Error ? err.message : copyRef.current.loadFailed)
       } finally {
         if (loadGenRef.current === gen) {
@@ -199,14 +244,16 @@ export function DirectoryPickerModal({
         }
       }
     },
-    [abortInFlight, effectiveNodeId],
+    [abortInFlight, effectiveNodeId, isFileMode],
   )
 
-  // Initial load on open / node change: probe parent directories + home if `initialPath` is missing.
+  // Initial load on open / node change: probe parent directories + home if `initialPath` is missing
+  // (or silently locate parent + highlight matching file when `mode === 'file'`).
   useEffect(() => {
     if (!open) {
       loadGenRef.current += 1
       abortInFlight()
+      setSelectedFilePath(null)
       setLoading(false)
       setError(null)
       setFallbackNotice(null)
@@ -219,6 +266,7 @@ export function DirectoryPickerModal({
     if (!hasListDirs || listFn === undefined) {
       loadGenRef.current += 1
       setListing(null)
+      setSelectedFilePath(null)
       setQuery('')
       setShowHidden(false)
       setFallbackNotice(null)
@@ -235,6 +283,7 @@ export function DirectoryPickerModal({
     const canTryInitial = rawInitial !== '' && isTildeOrAbsolute(rawInitial)
 
     setListing(null)
+    setSelectedFilePath(null)
     setPathInput(canTryInitial ? rawInitial : '')
     setQuery('')
     setShowHidden(false)
@@ -245,7 +294,10 @@ export function DirectoryPickerModal({
     void (async () => {
       try {
         if (!canTryInitial) {
-          const homeListing = await listFn(effectiveNodeId, { signal: controller.signal })
+          const homeListing = await listFn(effectiveNodeId, {
+            ...(isFileMode ? { includeFiles: true } : {}),
+            signal: controller.signal,
+          })
           if (loadGenRef.current !== gen || controller.signal.aborted) return
           setListing(homeListing)
           setPathInput(homeListing.path)
@@ -255,6 +307,7 @@ export function DirectoryPickerModal({
         try {
           const initialListing = await listFn(effectiveNodeId, {
             path: rawInitial,
+            ...(isFileMode ? { includeFiles: true } : {}),
             signal: controller.signal,
           })
           if (loadGenRef.current !== gen || controller.signal.aborted) return
@@ -268,11 +321,48 @@ export function DirectoryPickerModal({
             return
           }
 
-          const candidates: Array<string | undefined> = [...ancestorPathsOf(rawInitial), undefined]
-          for (const candidate of candidates) {
+          let fallbackCandidates: Array<string | undefined> = [...ancestorPathsOf(rawInitial), undefined]
+          if (isFileMode && isNotDirectoryError(initialErr)) {
+            const directParent = ancestorPathsOf(rawInitial, undefined, 1)[0]
+            if (directParent !== undefined) {
+              try {
+                const parentListing = await listFn(effectiveNodeId, {
+                  path: directParent,
+                  includeFiles: true,
+                  signal: controller.signal,
+                })
+                if (loadGenRef.current !== gen || controller.signal.aborted) return
+                setListing(parentListing)
+                setPathInput(parentListing.path)
+                const matched = findMatchingFileEntry(parentListing.entries, rawInitial, parentListing.platform)
+                if (matched !== undefined) {
+                  setSelectedFilePath(matched.path)
+                  if (matched.name.startsWith('.')) setShowHidden(true)
+                } else {
+                  setFallbackNotice(
+                    formatDirectoryPickerCopy(copyRef.current.fallbackNotice, {
+                      requested: rawInitial,
+                      resolved: parentListing.path,
+                    }),
+                  )
+                }
+                return
+              } catch (parentErr) {
+                if (loadGenRef.current !== gen || isAbortError(parentErr, controller.signal)) return
+                if (!isMissingDirectoryError(parentErr)) {
+                  setError(parentErr instanceof Error ? parentErr.message : copyRef.current.loadFailed)
+                  return
+                }
+                fallbackCandidates = fallbackCandidates.filter((c) => c !== directParent)
+              }
+            }
+          }
+
+          for (const candidate of fallbackCandidates) {
             try {
               const fallbackListing = await listFn(effectiveNodeId, {
                 ...(candidate !== undefined ? { path: candidate } : {}),
+                ...(isFileMode ? { includeFiles: true } : {}),
                 signal: controller.signal,
               })
               if (loadGenRef.current !== gen || controller.signal.aborted) return
@@ -309,7 +399,7 @@ export function DirectoryPickerModal({
       loadGenRef.current += 1
       controller.abort()
     }
-  }, [open, effectiveNodeId, hasListDirs, abortInFlight])
+  }, [open, effectiveNodeId, isFileMode, hasListDirs, abortInFlight])
 
   // Keep breadcrumb tail visible and reset vertical scroll when navigating between directories.
   useEffect(() => {
@@ -332,9 +422,12 @@ export function DirectoryPickerModal({
     enabled: open && !loading && filtered.visible.length > 0,
     onSelect: (index) => {
       const entry = filtered.visible[index]
-      if (entry !== undefined) {
-        void loadDir(entry.path)
+      if (entry === undefined) return
+      if (isFileMode && isFileDirectoryEntry(entry)) {
+        onSelect(entry.path)
+        return
       }
+      void loadDir(entry.path)
     },
   })
 
@@ -347,6 +440,8 @@ export function DirectoryPickerModal({
 
   const breadcrumbs = listing !== null ? splitPathBreadcrumbs(listing.path, listing.platform) : []
   const canGoUp = !loading && listing !== null && listing.parent !== null
+  const activeSelectionPath = isFileMode ? selectedFilePath : (listing?.path ?? null)
+  const canConfirm = !loading && activeSelectionPath !== null
 
   const submitJumpPath = () => {
     const trimmed = pathInput.trim()
@@ -369,10 +464,10 @@ export function DirectoryPickerModal({
   const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent?.isComposing || event.keyCode === 229) return
 
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && listing !== null && !loading) {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canConfirm && activeSelectionPath !== null) {
       event.preventDefault()
       event.stopPropagation()
-      onSelect(listing.path)
+      onSelect(activeSelectionPath)
       return
     }
 
@@ -399,8 +494,8 @@ export function DirectoryPickerModal({
       size="md"
       flushBody
       className="dir-picker-modal"
-      icon="folder-open"
-      title={copy.title}
+      icon={isFileMode ? 'file' : 'folder-open'}
+      title={isFileMode ? copy.titleFile : copy.title}
       titleExtra={
         <Badge mono icon={effectiveNodeId === 'local' ? 'laptop' : 'server'}>
           {effectiveNodeId}
@@ -417,8 +512,8 @@ export function DirectoryPickerModal({
       onEscapeKeyDown={handleEscapeKeyDown}
       footer={
         <div className="dir-picker-footer">
-          <div className="dir-picker-footer-path mono" title={listing?.path ?? ''}>
-            {listing?.path ?? '--'}
+          <div className="dir-picker-footer-path mono" title={activeSelectionPath ?? ''}>
+            {activeSelectionPath ?? '--'}
           </div>
           <div className="dir-picker-footer-actions">
             <Button size="sm" variant="ghost" onClick={onClose}>
@@ -428,12 +523,12 @@ export function DirectoryPickerModal({
               size="sm"
               variant="primary"
               icon="check"
-              disabled={loading || listing === null}
+              disabled={!canConfirm}
               onClick={() => {
-                if (listing !== null) onSelect(listing.path)
+                if (activeSelectionPath !== null) onSelect(activeSelectionPath)
               }}
             >
-              {copy.confirm}
+              {isFileMode ? copy.confirmFile : copy.confirm}
             </Button>
           </div>
         </div>
@@ -536,7 +631,7 @@ export function DirectoryPickerModal({
             className="dir-picker-search"
             inputRef={filterInputRef}
             ariaLabel={copy.filterAria}
-            placeholder={copy.filterPlaceholder}
+            placeholder={isFileMode ? copy.filterPlaceholderFile : copy.filterPlaceholder}
             value={query}
             onChange={setQuery}
             clearOnEscape={false}
@@ -551,8 +646,10 @@ export function DirectoryPickerModal({
             onClick={() => setShowHidden((prev) => !prev)}
           >
             {filtered.hiddenCount > 0
-              ? `${copy.hiddenToggle} (${filtered.hiddenCount})`
-              : copy.hiddenToggle}
+              ? `${isFileMode ? copy.hiddenToggleFile : copy.hiddenToggle} (${filtered.hiddenCount})`
+              : isFileMode
+                ? copy.hiddenToggleFile
+                : copy.hiddenToggle}
           </Button>
         </div>
 
@@ -565,7 +662,9 @@ export function DirectoryPickerModal({
           {listing?.truncated === true && (
             <Callout tone="warn">
               <span className="callout-text">
-                {formatDirectoryPickerCopy(copy.truncatedNotice, { count: listing.entries.length })}
+                {formatDirectoryPickerCopy(isFileMode ? copy.truncatedFileNotice : copy.truncatedNotice, {
+                  count: listing.entries.length,
+                })}
               </span>
             </Callout>
           )}
@@ -583,46 +682,73 @@ export function DirectoryPickerModal({
             </div>
           ) : listing !== null ? (
             filtered.visible.length > 0 ? (
-              <List density="compact" label={copy.listAria}>
-                {filtered.visible.map((entry, index) => (
-                  <ListRow
-                    key={entry.path}
-                    ref={nav.getItemRef(index)}
-                    selected={nav.activeIndex === index}
-                    leading={<HelmxIcon name="folder" size={14} className="dir-picker-folder-icon" />}
-                    title={
-                      <span className="dir-picker-row-title">
-                        <span className="mono dir-picker-row-name">{entry.name}</span>
-                        {entry.isSymlink ? <Badge>{copy.symlinkBadge}</Badge> : null}
-                      </span>
-                    }
-                    trailing={<HelmxIcon name="chevron-right" size={13} className="dir-picker-chevron" />}
-                    actions={
-                      <Button
-                        size="xs"
-                        variant="secondary"
-                        onClick={() => onSelect(entry.path)}
-                      >
-                        {copy.pickRow}
-                      </Button>
-                    }
-                    onSelect={() => void loadDir(entry.path)}
-                  />
-                ))}
+              <List density="compact" label={isFileMode ? copy.listAriaFile : copy.listAria}>
+                {filtered.visible.map((entry, index) => {
+                  const isFileEntry = isFileDirectoryEntry(entry)
+                  const isRowSelected =
+                    nav.activeIndex === index || (isFileMode && isFileEntry && selectedFilePath === entry.path)
+                  const showRowUseAction = !isFileMode || isFileEntry
+                  return (
+                    <ListRow
+                      key={entry.path}
+                      ref={nav.getItemRef(index)}
+                      selected={isRowSelected}
+                      leading={
+                        <HelmxIcon
+                          name={isFileEntry ? 'file' : 'folder'}
+                          size={14}
+                          className="dir-picker-folder-icon"
+                        />
+                      }
+                      title={
+                        <span className="dir-picker-row-title">
+                          <span className="mono dir-picker-row-name">{entry.name}</span>
+                          {entry.isSymlink ? <Badge>{copy.symlinkBadge}</Badge> : null}
+                        </span>
+                      }
+                      trailing={
+                        isFileEntry ? undefined : (
+                          <HelmxIcon name="chevron-right" size={13} className="dir-picker-chevron" />
+                        )
+                      }
+                      actions={
+                        showRowUseAction ? (
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => onSelect(entry.path)}
+                          >
+                            {copy.pickRow}
+                          </Button>
+                        ) : undefined
+                      }
+                      onSelect={() => {
+                        if (isFileEntry) {
+                          setSelectedFilePath(entry.path)
+                        } else {
+                          void loadDir(entry.path)
+                        }
+                      }}
+                    />
+                  )
+                })}
               </List>
             ) : query.trim() !== '' ? (
               <EmptyState
                 compact
                 icon="search"
-                title={copy.noMatchTitle}
+                title={isFileMode ? copy.noMatchFileTitle : copy.noMatchTitle}
                 hint={copy.noMatchDesc}
               />
             ) : filtered.hiddenCount > 0 ? (
               <EmptyState
                 compact
                 icon="eye-off"
-                title={copy.onlyHiddenTitle}
-                hint={formatDirectoryPickerCopy(copy.onlyHiddenDesc, { count: filtered.hiddenCount })}
+                title={isFileMode ? copy.onlyHiddenFileTitle : copy.onlyHiddenTitle}
+                hint={formatDirectoryPickerCopy(
+                  isFileMode ? copy.onlyHiddenFileDesc : copy.onlyHiddenDesc,
+                  { count: filtered.hiddenCount },
+                )}
                 action={
                   <Button
                     size="sm"
@@ -630,16 +756,16 @@ export function DirectoryPickerModal({
                     icon="eye"
                     onClick={() => setShowHidden(true)}
                   >
-                    {copy.showHidden}
+                    {isFileMode ? copy.showHiddenFile : copy.showHidden}
                   </Button>
                 }
               />
             ) : (
               <EmptyState
                 compact
-                icon="folder-open"
-                title={copy.emptyTitle}
-                hint={copy.emptyDesc}
+                icon={isFileMode ? 'file' : 'folder-open'}
+                title={isFileMode ? copy.emptyFileTitle : copy.emptyTitle}
+                hint={isFileMode ? copy.emptyFileDesc : copy.emptyDesc}
               />
             )
           ) : error !== null ? (

@@ -31,6 +31,7 @@ export type ArgsFormFieldKind =
   | 'node'
   | 'profile'
   | 'directory'
+  | 'file'
   | 'json'
 
 export type ArgsFormValue = SchemaFieldDraftValue
@@ -111,6 +112,7 @@ function classifyFieldKind(
     if (fmt === 'node') return { kind: 'node' }
     if (fmt === 'profile') return { kind: 'profile' }
     if (fmt === 'directory') return { kind: 'directory' }
+    if (fmt === 'file') return { kind: 'file' }
     return { kind: 'string' }
   }
   return { kind: 'json' }
@@ -177,6 +179,11 @@ export function toSchemaFieldSpec(
     case 'directory':
       return {
         kind: 'directory',
+        ...(browseNodeId !== undefined ? { nodeId: browseNodeId } : {}),
+      }
+    case 'file':
+      return {
+        kind: 'file',
         ...(browseNodeId !== undefined ? { nodeId: browseNodeId } : {}),
       }
     case 'json':
@@ -366,7 +373,8 @@ export function compileFormValuesToArgs(
       field.kind === 'model' ||
       field.kind === 'node' ||
       field.kind === 'profile' ||
-      field.kind === 'directory'
+      field.kind === 'directory' ||
+      field.kind === 'file'
     ) {
       if (strVal === '') {
         if (field.required) fieldErrors[field.key] = formFieldRequiredError(field.label, locale)
@@ -512,7 +520,8 @@ export function hydrateFormValuesFromJson(
       field.kind === 'model' ||
       field.kind === 'node' ||
       field.kind === 'profile' ||
-      field.kind === 'directory'
+      field.kind === 'directory' ||
+      field.kind === 'file'
     ) {
       if (typeof val !== 'string') {
         return { ok: false, reason: 'incompatible_value', detail: field.label }

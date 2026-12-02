@@ -107,7 +107,7 @@ export const PLUGIN_CONFIG_FIELD_TYPES = ['string', 'number', 'boolean', 'string
 export type PluginConfigFieldType = (typeof PLUGIN_CONFIG_FIELD_TYPES)[number]
 
 /** Closed set of host-rendered semantic picker formats for string config fields. */
-export const PLUGIN_CONFIG_FIELD_FORMATS = ['model', 'node', 'profile'] as const
+export const PLUGIN_CONFIG_FIELD_FORMATS = ['model', 'node', 'profile', 'directory', 'file'] as const
 export type PluginConfigFieldFormat = (typeof PLUGIN_CONFIG_FIELD_FORMATS)[number]
 
 /** Runtime value shape accepted for a plugin config field. */
@@ -128,8 +128,10 @@ export interface PluginConfigFieldSchema {
    * Optional host-rendered semantic control for string fields. Rendering rights
    * always stay with the host (no plugin-supplied form components): 'model'
    * picks from the host model catalog, 'node' from the registered compute
-   * nodes, 'profile' from the host Profiles. Stored values stay plain string
-   * ids; the control only changes how the host renders the field.
+   * nodes, 'profile' from the host Profiles, 'directory' from the Hub local
+   * filesystem directory picker, and 'file' from the Hub local filesystem file
+   * picker. Stored values stay plain string ids/paths; the control only changes
+   * how the host renders the field.
    */
   format?: PluginConfigFieldFormat
   /** Display copy for the config form field (resolved by the active UI locale). */

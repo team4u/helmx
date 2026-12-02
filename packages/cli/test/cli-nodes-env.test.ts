@@ -311,6 +311,51 @@ test('nodes dirs: GET /api/nodes/:id/dirs lists subdirectories in JSON and human
   assert.match(human.out, /link-dir\/ @/)
 })
 
+test('nodes dirs --include-files: forwards includeFiles=true and omits trailing slash for file entries', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-nodes-dirs-files-')
+  const listing = {
+    nodeId: 'local',
+    platform: 'posix' as const,
+    home: '/home/dev',
+    path: '/work',
+    parent: '/',
+    truncated: false,
+    entries: [
+      { name: 'repo', path: '/work/repo', kind: 'directory' as const },
+      { name: 'config.json', path: '/work/config.json', kind: 'file' as const },
+      { name: 'link.env', path: '/work/link.env', kind: 'file' as const, isSymlink: true },
+    ],
+  }
+  const hub = await startMockHub(
+    {
+      'GET /api/nodes/local/dirs?path=%2Fwork&includeFiles=true': () => ({ body: listing }),
+      'GET /api/nodes/local/dirs?path=%2Fempty&includeFiles=true': () => ({
+        body: { ...listing, path: '/empty', entries: [] },
+      }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  const json = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/work', '--include-files', '--json'], env)
+  assert.equal(json.code, 0, json.err)
+  assert.deepEqual(JSON.parse(json.out), listing)
+  assert.equal(hub.hits.at(-1)?.path, '/api/nodes/local/dirs?path=%2Fwork&includeFiles=true')
+
+  const human = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/work', '--include-files'], env)
+  assert.equal(human.code, 0, human.err)
+  assert.match(human.out, /local:\/work/)
+  assert.match(human.out, /repo\//)
+  assert.match(human.out, /\n  config\.json\n/)
+  assert.doesNotMatch(human.out, /config\.json\//)
+  assert.match(human.out, /link\.env @/)
+  assert.doesNotMatch(human.out, /link\.env\//)
+
+  const emptyHuman = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/empty', '--include-files'], env)
+  assert.equal(emptyHuman.code, 0, emptyHuman.err)
+  assert.match(emptyHuman.out, /\(empty\)/)
+})
+
 test('commandsFromOperations: deduplicates extraFlags overrides, applies help-only flagHelp, interpolates queryAliases, and supports coercePositionals', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-from-ops-')
   const ops = [

@@ -82,15 +82,16 @@ function printEndpointsOutput(io: Io, info: HubAccessInfo): void {
   ])
 }
 
-function printNodeDirsOutput(io: Io, listing: NodeDirectoryListing): void {
+function printNodeDirsOutput(io: Io, listing: NodeDirectoryListing, includeFiles = false): void {
   const header = `${listing.nodeId}:${listing.path}${listing.truncated ? ' (truncated)' : ''}`
   printText(io, header)
   if (listing.entries.length === 0) {
-    printText(io, '  (no subdirectories)')
+    printText(io, includeFiles ? '  (empty)' : '  (no subdirectories)')
     return
   }
   for (const entry of listing.entries) {
-    printText(io, `  ${entry.name}/${entry.isSymlink ? ' @' : ''}`)
+    const suffix = entry.kind === 'file' ? '' : '/'
+    printText(io, `  ${entry.name}${suffix}${entry.isSymlink ? ' @' : ''}`)
   }
 }
 
@@ -543,8 +544,8 @@ export function nodesCommands(): CommandSpec[] {
       'nodes.endpoints': (ctx, result) => {
         printEndpointsOutput(ctx.io, result as HubAccessInfo)
       },
-      'nodes.dirs': (ctx, result) => {
-        printNodeDirsOutput(ctx.io, result as NodeDirectoryListing)
+      'nodes.dirs': (ctx, result, input) => {
+        printNodeDirsOutput(ctx.io, result as NodeDirectoryListing, input.includeFiles === true)
       },
       'nodes.issue': (ctx, result) => {
         printIssuedToken(ctx.io, result as NodeIssuedToken)

@@ -272,6 +272,54 @@ test('args-form-model：schema 表单提取、必填/整数校验及 Form <-> JS
   }
 })
 
+test('args-form-model：format: file 分类、表单编译与 JSON 水合校验', { timeout: 60_000 }, () => {
+  const schema = {
+    type: 'object',
+    required: ['configFile'],
+    properties: {
+      configFile: { type: 'string', format: 'file', title: '配置文件', description: '/srv/app/config.json' },
+      envFile: { type: 'string', format: 'file' },
+    },
+  }
+  const extracted = formModel.extractSchemaFormFields(schema)
+  assert.equal(extracted.supported, true)
+  assert.equal(extracted.fields.length, 2)
+  assert.equal(extracted.fields[0]?.kind, 'file')
+  assert.equal(extracted.fields[1]?.kind, 'file')
+  assert.deepEqual(formModel.toSchemaFieldSpec(extracted.fields[0]!, 'en', 'gpu-1'), {
+    kind: 'file',
+    nodeId: 'gpu-1',
+  })
+
+  const state = formModel.buildInitialFormState(extracted.fields)
+  const missingReq = formModel.compileFormValuesToArgs(extracted.fields, state.values, state.touched, 'en')
+  assert.equal(missingReq.ok, false)
+
+  const compiled = formModel.compileFormValuesToArgs(
+    extracted.fields,
+    { configFile: '/srv/app/config.json', envFile: '' },
+    { configFile: true, envFile: false },
+    'en',
+  )
+  assert.equal(compiled.ok, true)
+  if (compiled.ok) {
+    assert.deepEqual(compiled.args, { configFile: '/srv/app/config.json' })
+  }
+
+  const badHydrate = formModel.hydrateFormValuesFromJson(extracted.fields, '{"configFile": 42}')
+  assert.equal(badHydrate.ok, false)
+
+  const hydrated = formModel.hydrateFormValuesFromJson(
+    extracted.fields,
+    '{"configFile": "/srv/app/prod.json", "envFile": "/srv/app/.env"}',
+  )
+  assert.equal(hydrated.ok, true)
+  if (hydrated.ok) {
+    assert.equal(hydrated.values['configFile'], '/srv/app/prod.json')
+    assert.equal(hydrated.values['envFile'], '/srv/app/.env')
+  }
+})
+
 // ---------------------------------------------------------------------------
 // DOM helpers
 // ---------------------------------------------------------------------------
@@ -1083,6 +1131,130 @@ test('工作流库 DirectoryInput：独立 targetCwd 与 schema format="director
       name: 'dir-wf',
       conversationId: 7,
       args: { repoDir: '/home/builder/project' },
+    })
+  } finally {
+    ui.unmount()
+  }
+})
+
+
+test('工作流库 Schema format="file"：按目标节点透传 includeFiles=true 选择文件并写入 args', { timeout: 60_000 }, async () => {
+  const fileSchema = {
+    type: 'object',
+    required: ['configFile'],
+    properties: {
+      configFile: { type: 'string', format: 'file', title: '配置文件', description: '/srv/gpu-repo/config.yaml' },
+    },
+  }
+  const dirCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [],
+    locale: 'zh-CN',
+    nodes: [
+      { id: 'local', kind: 'local', online: true },
+      { id: 'gpu-1', kind: 'byom', online: true },
+    ],
+    listNodeDirs: async (nodeId, opts) => {
+      dirCalls.push({ nodeId, path: opts?.path, includeFiles: opts?.includeFiles })
+      return {
+        nodeId,
+        platform: 'posix',
+        home: '/srv/gpu-repo',
+        path: opts?.path ?? '/srv/gpu-repo',
+        parent: '/srv',
+        entries: opts?.includeFiles
+          ? [
+              { name: 'scripts', path: '/srv/gpu-repo/scripts', kind: 'directory' },
+              { name: 'config.yaml', path: '/srv/gpu-repo/config.yaml', kind: 'file' },
+            ]
+          : [{ name: 'scripts', path: '/srv/gpu-repo/scripts', kind: 'directory' }],
+        truncated: false,
+      }
+    },
+    onAction: (_pluginId, actionId) => {
+      if (actionId === 'list') {
+        return {
+          workflows: [{ name: 'file-wf', description: '文件参数测试', updatedAt: 200, size: 512, inputSchema: fileSchema }],
+        }
+      }
+      if (actionId === 'get') {
+        return {
+          workflow: {
+            name: 'file-wf',
+            description: '文件参数测试',
+            updatedAt: 200,
+            size: 512,
+            inputSchema: fileSchema,
+            script: 'export const meta = { name: "file-wf", description: "文件参数测试" }\nreturn args',
+          },
+        }
+      }
+      if (actionId === 'run') {
+        return {
+          run: { id: 'wf_file_1', name: 'file-wf', savedName: 'file-wf', status: 'running', createdAt: 1, updatedAt: 1 },
+        }
+      }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps({ wf: 'file-wf' })
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    await act(async () => {})
+    const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement | null
+    assert.ok(drawer !== null)
+
+    const targetNodeSelect = drawer.querySelector('.wf-target-grid button[role="combobox"]') as HTMLButtonElement | null
+    assert.ok(targetNodeSelect !== null)
+    await act(async () => {
+      targetNodeSelect.click()
+    })
+    const gpuOpt = [...drawer.querySelectorAll('[role="option"]')].find((el) =>
+      (el.textContent ?? '').includes('gpu-1'),
+    ) as HTMLElement | undefined
+    assert.ok(gpuOpt !== undefined)
+    await act(async () => {
+      gpuOpt.click()
+    })
+
+    const fileInput = drawer.querySelector('.wf-args-form-fields input.cwd-picker-input') as HTMLInputElement | null
+    const schemaFileBrowse = drawer.querySelector('.wf-args-form-fields button.cwd-picker-trigger') as HTMLButtonElement | null
+    assert.ok(fileInput !== null && schemaFileBrowse !== null)
+    assert.ok(drawer.textContent?.includes('/srv/gpu-repo/config.yaml'))
+
+    await act(async () => {
+      schemaFileBrowse.click()
+    })
+    for (let i = 0; i < 50; i += 1) {
+      if (drawer.querySelector('.dir-picker-body')?.textContent?.includes('config.yaml') === true) break
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+    assert.deepEqual(dirCalls.at(-1), { nodeId: 'gpu-1', path: undefined, includeFiles: true })
+
+    const fileRow = [...drawer.querySelectorAll('.helmx-list-row')].find((r) =>
+      r.textContent?.includes('config.yaml'),
+    )
+    assert.ok(fileRow !== undefined)
+    const useBtn = fileRow.querySelector('.helmx-list-row-actions button') as HTMLButtonElement | null
+    assert.ok(useBtn !== null)
+    await act(async () => {
+      useBtn.click()
+    })
+    assert.equal(fileInput.value, '/srv/gpu-repo/config.yaml')
+
+    await act(async () => {
+      submitRunButton(drawer).click()
+    })
+    await act(async () => {})
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, {
+      name: 'file-wf',
+      nodeId: 'gpu-1',
+      args: { configFile: '/srv/gpu-repo/config.yaml' },
     })
   } finally {
     ui.unmount()

@@ -362,3 +362,137 @@ test('SchemaFieldControl: kind="directory" renders DirectoryInput targeting brow
     container.remove()
   }
 })
+
+test('SchemaFieldControl: { kind: "file", nodeId } SSR without provider + DOM file browse forwards includeFiles=true and updates value', { timeout: 60_000 }, async () => {
+  const ssrHtml = renderToString(
+    e(SchemaFieldControl, {
+      spec: { kind: 'file', nodeId: 'gpu-1' },
+      value: '/srv/work/config.json',
+      ariaLabel: 'config-file',
+      onChange: () => {},
+    }),
+  )
+  assert.match(ssrHtml, /config-file/)
+  assert.match(ssrHtml, /Browse file/)
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  const listCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
+  const stableNodes: HostNodesSlice = [
+    { id: 'local', kind: 'local', online: true },
+    { id: 'gpu-1', kind: 'byom', online: true },
+  ]
+  const noopUnsub = () => () => {}
+  const emptyConversations: [] = []
+  const emptyPlugins = { plugins: [], screens: [] }
+  const emptyAsks: [] = []
+  const port: PluginClientHostPort = {
+    getAuthenticated: () => true,
+    subscribeAuthenticated: noopUnsub,
+    getTheme: () => 'dark',
+    subscribePrefs: noopUnsub,
+    getLoadError: () => undefined,
+    subscribeLoadError: noopUnsub,
+    getConversations: () => emptyConversations,
+    subscribeConversations: noopUnsub,
+    getConversationSummary: () => undefined,
+    subscribeConversationSummary: noopUnsub,
+    getConversationDetail: () => undefined,
+    subscribeConversationDetail: noopUnsub,
+    getConversationLive: () => undefined,
+    subscribeConversationLive: noopUnsub,
+    getConversationPendingAsks: () => emptyAsks,
+    subscribeConversationPendingAsks: noopUnsub,
+    loadConversationDetail: () => undefined,
+    getPluginsSnapshot: () => emptyPlugins,
+    subscribePlugins: noopUnsub,
+    getNodes: () => stableNodes,
+    subscribeNodes: noopUnsub,
+    listNodeDirs: async (nodeId, opts) => {
+      listCalls.push({ nodeId, path: opts?.path, includeFiles: opts?.includeFiles })
+      return {
+        nodeId,
+        platform: 'posix',
+        home: '/srv/work',
+        path: opts?.path ?? '/srv/work',
+        parent: '/srv',
+        entries: [
+          { name: 'logs', path: '/srv/work/logs', kind: 'directory' },
+          { name: 'secret.key', path: '/srv/work/secret.key', kind: 'file' },
+        ],
+        truncated: false,
+      }
+    },
+    getPluginDocValue: () => undefined,
+    subscribePluginDoc: noopUnsub,
+    ensurePluginDoc: async () => undefined,
+    getPluginSessionDoc: async () => undefined,
+    subscribeSessionDoc: noopUnsub,
+    getSessionDocState: () => ({ hasValue: false, deleted: false, connected: false }),
+    invokePluginAction: async () => undefined,
+    submitConversationInput: async () => undefined,
+    openTarget: () => {},
+    openConversationDrawer: () => {},
+    openArtifactPreview: () => {},
+    setWorkbenchOpen: () => {},
+    setWorkbenchTab: () => {},
+    notify: () => {},
+    slots: { collectItems: () => [], renderItem: () => null },
+    markdown: {
+      view: ({ text }) => e('div', null, text),
+      codeBlock: ({ code }) => e('pre', null, code),
+    },
+  }
+
+  let latestVal: SchemaFieldDraftValue = ''
+
+  function Harness() {
+    const [val, setVal] = React.useState<SchemaFieldDraftValue>('')
+    return e(
+      PluginClientHostContext.Provider,
+      { value: port },
+      e(SchemaFieldControl, {
+        spec: { kind: 'file', nodeId: 'gpu-1' },
+        inline: true,
+        ariaLabel: 'secret-key-file',
+        value: val,
+        onChange: (next) => {
+          latestVal = next
+          setVal(next)
+        },
+      }),
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(e(Harness))
+    })
+    const browseBtn = container.querySelector('button.cwd-picker-trigger') as HTMLButtonElement | null
+    assert.ok(browseBtn !== null)
+    assert.equal(browseBtn.disabled, false)
+
+    await act(async () => {
+      browseBtn.click()
+    })
+    for (let i = 0; i < 40; i += 1) {
+      if (container.querySelector('.dir-picker-body')?.textContent?.includes('secret.key') === true) break
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+    assert.deepEqual(listCalls[0], { nodeId: 'gpu-1', path: undefined, includeFiles: true })
+    const useBtn = container.querySelector('.helmx-list-row-actions button') as HTMLButtonElement | null
+    assert.ok(useBtn !== null)
+    await act(async () => {
+      useBtn.click()
+    })
+    assert.equal(latestVal, '/srv/work/secret.key')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

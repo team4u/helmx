@@ -45,6 +45,7 @@ function dispatchNodeJsonRoutes(
       }
       return kernel.nodes.listNodeDirectories(input.id as string, {
         ...(typeof input.path === 'string' ? { path: input.path } : {}),
+        ...(input.includeFiles === true ? { includeFiles: true } : {}),
         signal: route.request.signal,
       })
     },

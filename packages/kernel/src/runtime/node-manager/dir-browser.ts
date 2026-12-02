@@ -37,6 +37,7 @@ export interface NodeDirBrowserDeps {
 
 export interface ListNodeDirectoriesOptions {
   readonly path?: string
+  readonly includeFiles?: boolean
   readonly signal?: AbortSignal
 }
 
@@ -158,6 +159,7 @@ export async function listNodeDirectories(
   opts: ListNodeDirectoriesOptions = {},
 ): Promise<NodeDirectoryListing> {
   const requestedPath = opts.path
+  const includeFiles = opts.includeFiles === true
   const signal = opts.signal
 
   if (signal?.aborted) {
@@ -263,8 +265,10 @@ export async function listNodeDirectories(
   const rules = pathRulesForShape(effectiveShape)
 
   const dirs: NodeDirectoryEntry[] = []
+  const files: NodeDirectoryEntry[] = []
   const symlinks: Array<{ name: string; path: string }> = []
   let truncated = false
+  let filesOverflowed = false
   let scannedCount = 0
 
   let reader: Awaited<ReturnType<typeof env.openDirReader>> | undefined
@@ -302,7 +306,18 @@ export async function listNodeDirectories(
             truncated = true
             break
           }
-          dirs.push({ name: entry.name, path: entryPath })
+          dirs.push({
+            name: entry.name,
+            path: entryPath,
+            ...(includeFiles ? { kind: 'directory' as const } : {}),
+          })
+        } else if (includeFiles && entry.kind === 'file') {
+          if (files.length >= MAX_DIR_ENTRIES) {
+            // Keep scanning so subdirectories appearing later are never crowded out by files.
+            filesOverflowed = true
+            continue
+          }
+          files.push({ name: entry.name, path: entryPath, kind: 'file' })
         } else if (entry.kind === 'symlink') {
           symlinks.push({ name: entry.name, path: entryPath })
         }
@@ -336,7 +351,20 @@ export async function listNodeDirectories(
           return undefined
         }
         if (info.value.kind === 'directory') {
-          return { name: sym.name, path: sym.path, isSymlink: true } satisfies NodeDirectoryEntry
+          return {
+            name: sym.name,
+            path: sym.path,
+            ...(includeFiles ? { kind: 'directory' as const } : {}),
+            isSymlink: true,
+          } satisfies NodeDirectoryEntry
+        }
+        if (includeFiles && info.value.kind === 'file') {
+          return {
+            name: sym.name,
+            path: sym.path,
+            kind: 'file',
+            isSymlink: true,
+          } satisfies NodeDirectoryEntry
         }
         return undefined
       } catch (error) {
@@ -347,19 +375,39 @@ export async function listNodeDirectories(
         return undefined
       }
     })
-    for (const symDir of resolvedSymlinks) {
-      if (symDir === undefined) continue
+    for (const symEntry of resolvedSymlinks) {
+      if (symEntry === undefined) continue
+      if (symEntry.kind === 'file') {
+        if (files.length >= MAX_DIR_ENTRIES) {
+          filesOverflowed = true
+        } else {
+          files.push(symEntry)
+        }
+        continue
+      }
       if (dirs.length >= MAX_DIR_ENTRIES) {
         truncated = true
-        break
+        continue
       }
-      dirs.push(symDir)
+      dirs.push(symEntry)
     }
   } else if (symlinks.length > 0 && dirs.length >= MAX_DIR_ENTRIES) {
     truncated = true
   }
 
   dirs.sort(compareDirectoryEntries)
+  let entries: NodeDirectoryEntry[]
+  if (!includeFiles) {
+    entries = dirs
+  } else {
+    files.sort(compareDirectoryEntries)
+    const remainingSlots = Math.max(0, MAX_DIR_ENTRIES - dirs.length)
+    const keptFiles = files.slice(0, remainingSlots)
+    if (filesOverflowed || keptFiles.length < files.length) {
+      truncated = true
+    }
+    entries = [...dirs, ...keptFiles]
+  }
 
   const rawParent = stripNonRootTrailingSep(rules.dirname(dirPath), effectiveShape)
   const parent = rawParent === dirPath ? null : rawParent
@@ -370,7 +418,7 @@ export async function listNodeDirectories(
     path: dirPath,
     parent,
     ...(home !== undefined ? { home } : {}),
-    entries: dirs,
+    entries,
     truncated,
   }
 }

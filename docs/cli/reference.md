@@ -192,7 +192,7 @@
 | --- | --- |
 | `helmx nodes list` | 列出全部受管节点、在线状态、版本、系统及 CPU/内存/磁盘健康指标 |
 | `helmx nodes endpoints` | 列出 Hub 监听地址及可接入节点注册地址列表 |
-| `helmx nodes dirs <nodeId>` | `[--path <dir>]`。列出计算节点指定目录下的一级子目录（省略 `--path` 默认列出节点家目录） |
+| `helmx nodes dirs <nodeId>` | `[--path <dir>] [--include-files]`。列出计算节点指定目录下的一级子目录（传 `--include-files` 一并列出常规文件；省略 `--path` 默认列出节点家目录） |
 | `helmx nodes issue <nodeId>` | `[--hub <hubUrl>]`。签发一次性节点 JOIN Token 并输出接入命令指引 |
 | `helmx nodes remove <nodeId>` | 移除已注册远端节点并立即断开连接 |
 | `helmx nodes upgrade [<nodeId>]` | 支持 `--current`（读 `HELMX_NODE_ID`）、`--check`（只读查询可用升级，与 `--version`/`--force` 互斥）、`--version <semver>`、`--registry <url>`、`--force` |

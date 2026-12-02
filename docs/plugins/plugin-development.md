@@ -579,7 +579,7 @@ ctx.service({
 
 ### 配置架构（`configSchema`）与机密管理（`secret: true` / `ctx.host.secrets`）
 
-- **`format` 标准选择器**：对 `type: 'string'` 字段声明 `format: 'model' | 'node' | 'profile'` 时，配置表单由宿主统一渲染模型目录、计算节点或 Profile 选择器（渲染权在宿主，底层存纯字符串 ID）。
+- **`format` 标准选择器**：对 `type: 'string'` 字段声明 `format: 'model' | 'node' | 'profile' | 'directory' | 'file'` 时，配置表单由宿主统一渲染模型目录、计算节点、Profile、目录或单文件选择器（`'directory'`/`'file'` 浏览 Hub `local` 节点；渲染权在宿主，底层存纯字符串 ID/路径）。
 - **`secret: true` 自动分离**：声明 `secret: true` 的配置字段会自动落盘到 `credentials.json` 的 `pluginSecrets.<pluginId>`（权限 `0600`）并注册到 `SecretStash` 脱敏词典，绝不出现在 `PluginSummary.publicConfig`、`usePluginConfig()` 或 `PluginManifestProjection` 中。
 - **管理面只写与动态状态分离**：插件配置只能由管理员经 Web 插件中心或 `helmx plugins config <id> [--set key=val] [--unset key]` 写入，`ctx.host` 不提供自写配置接口；运行期由命令或动作产生的人机绑定（如聊天线程绑定、用户偏好）应写入 `ctx.kv` / `ctx.doc` / `ctx.sessionDoc`，并以 `ctx.getConfig()` 作为静态默认值兜底。
 - **运行期动态凭据**：若需在动作执行期动态保存或刷新 OAuth Token，使用 `ctx.host.secrets.get / set / delete / addRedaction`（绑定插件私有命名空间）。

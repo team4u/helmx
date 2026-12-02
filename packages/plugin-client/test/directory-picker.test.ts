@@ -29,7 +29,10 @@ import {
   PluginClientHostContext,
   ancestorPathsOf,
   filterDirectoryEntries,
+  findMatchingFileEntry,
+  isFileDirectoryEntry,
   isMissingDirectoryError,
+  isNotDirectoryError,
   resolveBrowseNodeTarget,
   resolveBrowseNodeTooltip,
   resolveDirectoryPickerCopy,
@@ -412,6 +415,243 @@ test('DirectoryInput: isolates FieldContext across ModalDialog, matches size="sm
     })
     assert.equal(browseBtn.disabled, true)
     assert.match(browseBtn.title, /Loading target node gpu-1/)
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})
+
+function makeFilePickerHostPort(opts: {
+  nodes: HostNodesSlice
+  listNodeDirs: NonNullable<PluginClientHostPort['listNodeDirs']>
+}): PluginClientHostPort {
+  const noopUnsub = () => () => {}
+  const emptyConversations: [] = []
+  const emptyPlugins = { plugins: [], screens: [] }
+  const emptyAsks: [] = []
+  return {
+    getAuthenticated: () => true,
+    subscribeAuthenticated: noopUnsub,
+    getTheme: () => 'dark',
+    subscribePrefs: noopUnsub,
+    getLoadError: () => undefined,
+    subscribeLoadError: noopUnsub,
+    getConversations: () => emptyConversations,
+    subscribeConversations: noopUnsub,
+    getConversationSummary: () => undefined,
+    subscribeConversationSummary: noopUnsub,
+    getConversationDetail: () => undefined,
+    subscribeConversationDetail: noopUnsub,
+    getConversationLive: () => undefined,
+    subscribeConversationLive: noopUnsub,
+    getConversationPendingAsks: () => emptyAsks,
+    subscribeConversationPendingAsks: noopUnsub,
+    loadConversationDetail: () => undefined,
+    getPluginsSnapshot: () => emptyPlugins,
+    subscribePlugins: noopUnsub,
+    getNodes: () => opts.nodes,
+    subscribeNodes: noopUnsub,
+    listNodeDirs: opts.listNodeDirs,
+    getPluginDocValue: () => undefined,
+    subscribePluginDoc: noopUnsub,
+    ensurePluginDoc: async () => undefined,
+    getPluginSessionDoc: async () => undefined,
+    subscribeSessionDoc: noopUnsub,
+    getSessionDocState: () => ({ hasValue: false, deleted: false, connected: false }),
+    invokePluginAction: async () => undefined,
+    submitConversationInput: async () => undefined,
+    openTarget: () => {},
+    openConversationDrawer: () => {},
+    openArtifactPreview: () => {},
+    setWorkbenchOpen: () => {},
+    setWorkbenchTab: () => {},
+    notify: () => {},
+    slots: { collectItems: () => [], renderItem: () => null },
+    markdown: {
+      view: ({ text }) => e('div', null, text),
+      codeBlock: ({ code }) => e('pre', null, code),
+    },
+  }
+}
+
+test('directory-picker-model (file helpers): isFileDirectoryEntry, isNotDirectoryError, findMatchingFileEntry', { timeout: 60_000 }, () => {
+  assert.equal(isFileDirectoryEntry({ name: 'sub', path: '/w/sub' }), false)
+  assert.equal(isFileDirectoryEntry({ name: 'sub', path: '/w/sub', kind: 'directory' }), false)
+  assert.equal(isFileDirectoryEntry({ name: 'app.json', path: '/w/app.json', kind: 'file' }), true)
+
+  assert.equal(isNotDirectoryError(Object.assign(new Error('not dir'), { code: 'not_directory' })), true)
+  assert.equal(isNotDirectoryError(Object.assign(new Error('missing'), { code: 'not_found' })), false)
+  assert.equal(isNotDirectoryError({ code: 'not_directory' }), true)
+  assert.equal(isNotDirectoryError(null), false)
+
+  const posixEntries = [
+    { name: 'src', path: '/srv/src', kind: 'directory' as const },
+    { name: 'App.json', path: '/srv/App.json', kind: 'file' as const },
+    { name: '.env', path: '/srv/.env', kind: 'file' as const },
+  ]
+  assert.equal(findMatchingFileEntry(posixEntries, '/srv/App.json', 'posix')?.path, '/srv/App.json')
+  assert.equal(findMatchingFileEntry(posixEntries, '/srv/app.json', 'posix'), undefined)
+  assert.equal(findMatchingFileEntry(posixEntries, '/srv/src', 'posix'), undefined)
+  assert.equal(findMatchingFileEntry(posixEntries, '/srv/.env/')?.name, '.env')
+
+  const winEntries = [
+    { name: 'Repo', path: 'C:\\Work\\Repo', kind: 'directory' as const },
+    { name: 'Config.YAML', path: 'C:\\Work\\Config.YAML', kind: 'file' as const },
+  ]
+  assert.equal(findMatchingFileEntry(winEntries, 'c:\\work\\config.yaml', 'win32')?.path, 'C:\\Work\\Config.YAML')
+  assert.equal(findMatchingFileEntry(winEntries, 'c:\\work\\repo', 'win32'), undefined)
+})
+
+test('DirectoryPickerModal (mode="file"): silent parent fallback for existing files, folder navigation without Use, file selection, Cmd+Enter, and path jump', { timeout: 60_000 }, async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+
+  const listCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
+  const listings: Record<string, NodeDirectoryListing> = {
+    '/srv/work': {
+      nodeId: 'local',
+      platform: 'posix',
+      home: '/srv',
+      path: '/srv/work',
+      parent: '/srv',
+      entries: [
+        { name: 'nested', path: '/srv/work/nested', kind: 'directory' },
+        { name: 'config.json', path: '/srv/work/config.json', kind: 'file' },
+        { name: 'other.txt', path: '/srv/work/other.txt', kind: 'file' },
+        { name: '.env', path: '/srv/work/.env', kind: 'file' },
+      ],
+      truncated: false,
+    },
+    '/srv/work/nested': {
+      nodeId: 'local',
+      platform: 'posix',
+      home: '/srv',
+      path: '/srv/work/nested',
+      parent: '/srv/work',
+      entries: [{ name: 'deep.yaml', path: '/srv/work/nested/deep.yaml', kind: 'file' }],
+      truncated: false,
+    },
+  }
+
+  const stableNodes: HostNodesSlice = [{ id: 'local', kind: 'local', online: true }]
+  const port = makeFilePickerHostPort({
+    nodes: stableNodes,
+    listNodeDirs: async (nodeId, opts) => {
+      listCalls.push({ nodeId, path: opts?.path, includeFiles: opts?.includeFiles })
+      const p = opts?.path ?? '/srv/work'
+      if (p === '/srv/work/.env' || p === '/srv/work/other.txt') {
+        throw Object.assign(new Error('not directory'), { code: 'not_directory', status: 400 })
+      }
+      const hit = listings[p]
+      if (hit === undefined) {
+        throw Object.assign(new Error('not found'), { code: 'not_found', status: 404 })
+      }
+      return hit
+    },
+  })
+
+  const selected: string[] = []
+  const renderModal = (initialPath?: string) =>
+    e(
+      PluginClientHostContext.Provider,
+      { value: port },
+      e(DirectoryPickerModal, {
+        open: true,
+        inline: true,
+        mode: 'file',
+        nodeId: 'local',
+        initialPath,
+        onSelect: (p) => selected.push(p),
+        onClose: () => {},
+      }),
+    )
+
+  try {
+    // 1. Existing hidden file initialPath: silent fallback to parent, auto-reveals .env, no warning callout
+    await act(async () => {
+      root.render(renderModal('/srv/work/.env'))
+    })
+    await waitForCondition(() => container.querySelector('.dir-picker-body')?.textContent?.includes('.env') === true)
+    assert.deepEqual(listCalls[0], { nodeId: 'local', path: '/srv/work/.env', includeFiles: true })
+    assert.deepEqual(listCalls[1], { nodeId: 'local', path: '/srv/work', includeFiles: true })
+    assert.ok(container.querySelector('.callout-warn') === null, 'existing file path must not trigger missing-dir warning')
+    assert.equal(container.querySelector('.dir-picker-footer-path')?.textContent, '/srv/work/.env')
+    const primaryBtn = container.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement | null
+    assert.ok(primaryBtn !== null && primaryBtn.disabled === false)
+
+    // Folder row has NO Use button in file mode; file row has Use button
+    const nestedRow = [...container.querySelectorAll('.helmx-list-row')].find((r) => r.textContent?.includes('nested'))
+    assert.ok(nestedRow !== undefined)
+    assert.ok(nestedRow.querySelector('.helmx-list-row-actions button') === null, 'folder row must not have Use button in file mode')
+    const configRow = [...container.querySelectorAll('.helmx-list-row')].find((r) =>
+      r.textContent?.includes('config.json'),
+    )
+    assert.ok(configRow !== undefined)
+    assert.ok(configRow.querySelector('.helmx-list-row-actions button') !== null, 'file row keeps Use quick-pick')
+
+    // Click file row -> selects in footer without closing; Cmd+Enter confirms
+    const configTrigger = configRow.querySelector('.helmx-list-row-trigger') as HTMLButtonElement | null
+    assert.ok(configTrigger !== null)
+    await act(async () => {
+      configTrigger.click()
+    })
+    assert.equal(container.querySelector('.dir-picker-footer-path')?.textContent, '/srv/work/config.json')
+    assert.equal(selected.length, 0)
+
+    const filterInput = container.querySelector('.dir-picker-search input') as HTMLInputElement | null
+    assert.ok(filterInput !== null)
+    await act(async () => {
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(selected, ['/srv/work/config.json'])
+
+    // Click folder row -> navigates into nested folder; empty directory has disabled primary confirm
+    const nestedTrigger = nestedRow.querySelector('.helmx-list-row-trigger') as HTMLButtonElement | null
+    assert.ok(nestedTrigger !== null)
+    await act(async () => {
+      nestedTrigger.click()
+    })
+    await waitForCondition(() => container.querySelector('.dir-picker-body')?.textContent?.includes('deep.yaml') === true)
+    assert.equal(container.querySelector('.dir-picker-footer-path')?.textContent, '--')
+    assert.equal((container.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).disabled, true)
+
+    // Manual path jump to a file path silently lands on parent and selects that file
+    const pathInput = container.querySelector('.dir-picker-path-input') as HTMLInputElement | null
+    const goBtn = container.querySelector('.dir-picker-path-form button') as HTMLButtonElement | null
+    assert.ok(pathInput !== null && goBtn !== null)
+    await act(async () => {
+      setInputVal(pathInput, '/srv/work/other.txt')
+    })
+    await act(async () => {
+      goBtn.click()
+    })
+    await waitForCondition(() => container.querySelector('.dir-picker-footer-path')?.textContent === '/srv/work/other.txt')
+    assert.ok(container.querySelector('.callout-warn') === null)
+    const useOtherBtn = [...container.querySelectorAll('.helmx-list-row')].find((r) =>
+      r.textContent?.includes('other.txt'),
+    )?.querySelector('.helmx-list-row-actions button') as HTMLButtonElement | null
+    assert.ok(useOtherBtn !== null)
+    await act(async () => {
+      useOtherBtn.click()
+    })
+    assert.deepEqual(selected, ['/srv/work/config.json', '/srv/work/other.txt'])
+
+    // Standalone DirectoryInput with mode="file" SSR + browse ARIA label
+    const html = renderToString(
+      e(
+        PluginClientHostContext.Provider,
+        { value: port },
+        e(DirectoryInput, {
+          mode: 'file',
+          value: '/srv/work/config.json',
+          onChange: () => {},
+        }),
+      ),
+    )
+    assert.match(html, /Browse file/)
   } finally {
     await act(async () => {
       root.unmount()

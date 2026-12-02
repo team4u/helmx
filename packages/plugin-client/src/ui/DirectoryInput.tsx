@@ -30,6 +30,7 @@ import {
   resolveBrowseNodeTooltip,
   resolveDirectoryPickerCopy,
   type DirectoryPickerCopy,
+  type DirectoryPickerMode,
 } from './directory-picker-model.js'
 
 export interface DirectoryInputProps {
@@ -37,6 +38,8 @@ export interface DirectoryInputProps {
   onChange: (next: string) => void
   /** Target compute node to browse (blank/omitted resolves to `'local'`). */
   nodeId?: string
+  /** Selection mode: `'directory'` (default) or `'file'`. */
+  mode?: DirectoryPickerMode
   id?: string
   name?: string
   ariaLabel?: string
@@ -85,6 +88,7 @@ export function DirectoryInput({
   value,
   onChange,
   nodeId = 'local',
+  mode = 'directory',
   id,
   name,
   ariaLabel,
@@ -124,10 +128,11 @@ export function DirectoryInput({
     [nodeId, nodes, effectiveListDirs],
   )
 
+  const defaultBrowseAria = mode === 'file' ? copy.browseFileAria : copy.browseAria
   const canBrowseNow = !disabled && !readOnly && browseTarget.canBrowse
   const browseTitle = useMemo(
-    () => resolveBrowseNodeTooltip(browseTarget, copy, browseAriaLabel),
-    [browseTarget, copy, browseAriaLabel],
+    () => resolveBrowseNodeTooltip(browseTarget, copy, browseAriaLabel ?? defaultBrowseAria),
+    [browseTarget, copy, browseAriaLabel, defaultBrowseAria],
   )
 
   useEffect(() => {
@@ -159,11 +164,11 @@ export function DirectoryInput({
       <Button
         type="button"
         size={size}
-        icon="folder-open"
+        icon={mode === 'file' ? 'file' : 'folder-open'}
         className="cwd-picker-trigger"
         disabled={!canBrowseNow}
         title={browseTitle}
-        aria-label={browseAriaLabel ?? copy.browseAria}
+        aria-label={browseAriaLabel ?? defaultBrowseAria}
         onClick={() => setPickerOpen(true)}
       >
         {browseLabel ?? copy.browse}
@@ -171,6 +176,7 @@ export function DirectoryInput({
       <DirectoryPickerModal
         open={pickerOpen}
         inline={inline}
+        mode={mode}
         nodeId={browseTarget.nodeId}
         initialPath={value}
         locale={localeProp}

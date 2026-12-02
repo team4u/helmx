@@ -66,7 +66,7 @@ export function PluginConfigFieldControl({
       ? secretConfigured(savedValue)
         ? t('plugins.config.secretConfiguredPlaceholder')
         : (description ?? '') || t('plugins.config.secretUnconfiguredPlaceholder')
-      : spec.kind === 'string-list' || spec.kind === 'text'
+      : spec.kind === 'string-list' || spec.kind === 'text' || spec.kind === 'directory' || spec.kind === 'file'
         ? description
         : undefined
 
@@ -100,6 +100,7 @@ export function PluginConfigFieldControl({
       size="md"
       disabled={disabled}
       inline={inline}
+      browseNodeId="local"
       locale={locale}
       copy={copy}
       onNotice={onNotice}

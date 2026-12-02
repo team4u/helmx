@@ -71,6 +71,8 @@ export function pluginConfigFieldToSchemaSpec(schema: PluginConfigFieldSchema): 
   if (schema.format === 'model') return { kind: 'model' }
   if (schema.format === 'node') return { kind: 'node' }
   if (schema.format === 'profile') return { kind: 'profile' }
+  if (schema.format === 'directory') return { kind: 'directory' }
+  if (schema.format === 'file') return { kind: 'file' }
   return {
     kind: 'text',
     secret: schema.secret === true,

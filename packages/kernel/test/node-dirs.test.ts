@@ -326,8 +326,106 @@ test('listNodeDirectories (remote): unknown 404, offline 409 without local fallb
   assert.equal(truncatedRes.entries.length, 1000)
 })
 
+test('listNodeDirectories (includeFiles): lists directories before files, follows file/dir symlinks, skips broken symlinks, and preserves dirs across 1000+ files', { timeout: 60_000 }, async (t) => {
+  const root = await makeTempDir('helmx-node-files-')
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true })
+  }, { timeout: 60_000 })
+
+  const work = join(root, 'work')
+  const targetDir = join(root, 'target-dir')
+  await mkdir(join(work, 'sub-b'), { recursive: true })
+  await mkdir(join(work, 'sub-a'), { recursive: true })
+  await mkdir(targetDir, { recursive: true })
+
+  const realFile = join(root, 'external.json')
+  await writeFile(realFile, '{}', 'utf8')
+  await writeFile(join(work, 'alpha.txt'), 'a', 'utf8')
+  await writeFile(join(work, '.env'), 'SECRET=1', 'utf8')
+  await symlink(targetDir, join(work, 'link-dir'))
+  await symlink(realFile, join(work, 'link-file.json'))
+  await symlink(join(root, 'does-not-exist'), join(work, 'broken-link'))
+
+  const localEnv = createLocalExecutionEnv({ cwd: root })
+  const localFabric = makeStubEnvFabric({ env: localEnv })
+
+  // Without includeFiles: only directories returned
+  const dirsOnly = await listNodeDirectories(
+    { envFabric: localFabric, defaultCwd: root, hasNode: () => false },
+    'local',
+    { path: work },
+  )
+  assert.deepEqual(
+    dirsOnly.entries.map((e) => e.name),
+    ['link-dir', 'sub-a', 'sub-b'],
+  )
+
+  // With includeFiles: directories first (sorted), then regular files + resolved file symlinks; hidden entries sort after non-hidden; broken symlink excluded
+  const withFiles = await listNodeDirectories(
+    { envFabric: localFabric, defaultCwd: root, hasNode: () => false },
+    'local',
+    { path: work, includeFiles: true },
+  )
+  assert.equal(withFiles.truncated, false)
+  assert.deepEqual(
+    withFiles.entries.map((e) => ({ name: e.name, kind: e.kind, isSymlink: e.isSymlink ?? false })),
+    [
+      { name: 'link-dir', kind: 'directory', isSymlink: true },
+      { name: 'sub-a', kind: 'directory', isSymlink: false },
+      { name: 'sub-b', kind: 'directory', isSymlink: false },
+      { name: 'alpha.txt', kind: 'file', isSymlink: false },
+      { name: 'link-file.json', kind: 'file', isSymlink: true },
+      { name: '.env', kind: 'file', isSymlink: false },
+    ],
+  )
+
+  // Truncation priority: 1,200 files emitted BEFORE 3 subdirectories -> all 3 subdirectories still preserved at top
+  const truncEnv: Partial<ExecutionEnv> = {
+    absolutePath: async (p: string) => ok(p),
+    openDirReader: async (dirPath: string): Promise<Result<DirReader, FileError>> => {
+      if (dirPath !== '/heavy') return err(new FileError('not_found', 'missing', dirPath))
+      const entries: FileInfo[] = []
+      for (let i = 0; i < 1200; i += 1) {
+        const name = `file-${String(i).padStart(4, '0')}.log`
+        entries.push({ name, path: `/heavy/${name}`, kind: 'file', size: 1, mtimeMs: 0 })
+      }
+      for (const name of ['dir-c', 'dir-a', 'dir-b']) {
+        entries.push({ name, path: `/heavy/${name}`, kind: 'directory', size: 0, mtimeMs: 0 })
+      }
+      let emitted = false
+      return ok({
+        next: async () => {
+          if (emitted) return ok({ entries: [], done: true })
+          emitted = true
+          return ok({ entries, done: true })
+        },
+        close: async () => {},
+      })
+    },
+    canonicalPath: async (p: string) => err(new FileError('not_found', 'none', p)),
+    fileInfo: async (p: string) => err(new FileError('not_found', 'none', p)),
+  }
+  const truncFabric = makeStubEnvFabric({ online: true, platform: 'linux', env: truncEnv })
+  const heavyRes = await listNodeDirectories(
+    { envFabric: truncFabric, defaultCwd: '/hub', hasNode: () => true },
+    'linux-box',
+    { path: '/heavy', includeFiles: true },
+  )
+  assert.equal(heavyRes.truncated, true)
+  assert.equal(heavyRes.entries.length, 1000)
+  assert.deepEqual(
+    heavyRes.entries.slice(0, 4).map((e) => ({ name: e.name, kind: e.kind })),
+    [
+      { name: 'dir-a', kind: 'directory' },
+      { name: 'dir-b', kind: 'directory' },
+      { name: 'dir-c', kind: 'directory' },
+      { name: 'file-0000.log', kind: 'file' },
+    ],
+  )
+})
+
 test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns 501 when unimplemented', { timeout: 60_000 }, async () => {
-  const calls: Array<{ nodeId: string; path?: string }> = []
+  const calls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
   const makeStubKernel = (withHandler: boolean): CoreRoutesTarget =>
     ({
       auth: { status: async () => ({ configured: true }), verifyToken: async () => true },
@@ -348,8 +446,12 @@ test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns
         execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
         ...(withHandler
           ? {
-              listNodeDirectories: async (nodeId: string, opts?: { path?: string }) => {
-                calls.push({ nodeId, ...(opts?.path !== undefined ? { path: opts.path } : {}) })
+              listNodeDirectories: async (nodeId: string, opts?: { path?: string; includeFiles?: boolean }) => {
+                calls.push({
+                  nodeId,
+                  ...(opts?.path !== undefined ? { path: opts.path } : {}),
+                  ...(opts?.includeFiles !== undefined ? { includeFiles: opts.includeFiles } : {}),
+                })
                 return {
                   nodeId,
                   platform: 'posix' as const,
@@ -386,6 +488,17 @@ test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns
   assert.equal(json.nodeId, 'local')
   assert.equal(json.path, '/srv/app')
   assert.deepEqual(calls, [{ nodeId: 'local', path: '/srv/app' }])
+
+  const filesRes = await callApi(
+    'GET',
+    '/api/nodes/local/dirs?path=%2Fsrv%2Fapp&includeFiles=true',
+    makeStubKernel(true),
+  )
+  assert.equal(filesRes.status, 200)
+  assert.deepEqual(calls, [
+    { nodeId: 'local', path: '/srv/app' },
+    { nodeId: 'local', path: '/srv/app', includeFiles: true },
+  ])
 
   const badNode = await callApi('GET', '/api/nodes/-bad/dirs', makeStubKernel(true))
   assert.equal(badNode.status, 400)

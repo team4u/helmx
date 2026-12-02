@@ -426,7 +426,7 @@ export function SchemaFieldControl({
     )
   }
 
-  if (spec.kind === 'directory') {
+  if (spec.kind === 'directory' || spec.kind === 'file') {
     const strValue = typeof value === 'string' ? value : value === undefined ? '' : String(value)
     return (
       <DirectoryInput
@@ -435,6 +435,7 @@ export function SchemaFieldControl({
         invalid={invalid}
         disabled={disabled}
         inline={inline}
+        mode={spec.kind}
         ariaLabel={ariaLabel}
         placeholder={placeholder}
         nodeId={spec.nodeId ?? browseNodeId ?? 'local'}

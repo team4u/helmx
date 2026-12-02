@@ -62,12 +62,13 @@ export const NODE_CORE_OPERATIONS = [
     domain: 'nodes',
     id: 'dirs',
     description:
-      'List immediate subdirectories of a directory on a compute node (defaults to node home directory when path is omitted)',
+      'List immediate subdirectories (and optionally regular files) of a directory on a compute node (defaults to node home directory when path is omitted)',
     inputSchema: {
       type: 'object',
       properties: {
         id: CORE_NODE_ID_SCHEMA,
         path: { type: 'string', minLength: 1, maxLength: 4096 },
+        includeFiles: { type: 'boolean' },
       },
       required: ['id'],
       additionalProperties: false,
@@ -78,7 +79,7 @@ export const NODE_CORE_OPERATIONS = [
       path: '/api/nodes/:id/dirs',
       pathParams: { id: 'id' },
       pathValidators: { id: 'nodeId' },
-      queryParams: ['path'],
+      queryParams: ['path', 'includeFiles'],
       bodyMode: 'none',
     },
     cli: {

@@ -175,8 +175,11 @@ export type { DirectoryInputProps } from './ui/DirectoryInput.js'
 export {
   ancestorPathsOf,
   filterDirectoryEntries,
+  findMatchingFileEntry,
   formatDirectoryPickerCopy,
+  isFileDirectoryEntry,
   isMissingDirectoryError,
+  isNotDirectoryError,
   mergeDirectoryPickerCopy,
   resolveBrowseNodeTarget,
   resolveBrowseNodeTooltip,
@@ -188,6 +191,7 @@ export type {
   BrowseNodeTarget,
   DirectoryBreadcrumb,
   DirectoryPickerCopy,
+  DirectoryPickerMode,
   ResolveBrowseNodeTargetOptions,
 } from './ui/directory-picker-model.js'
 export { MarkdownText } from './markdown.js'

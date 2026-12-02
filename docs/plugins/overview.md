@@ -61,7 +61,7 @@ flowchart LR
 | 接口成员 | 职责 | 关键契约与约束 |
 | :--- | :--- | :--- |
 | `ctx.pluginId` / `ctx.dataDir` | 只读插件 ID 与专属目录 | `ctx.dataDir` 位于 `<dataDir>/plugins/<id>/`（不参与外部代码扫描） |
-| `ctx.configSchema(schema)` / `ctx.getConfig()` | 声明配置架构与读取生效值 | 支持 `type: 'string' \| 'number' \| 'boolean' \| 'string[]'`、`enum`、`format: 'model' \| 'node' \| 'profile'`、`minimum`/`maximum`/`integer`、`secret: true`（分离到 `credentials.json`）；`getConfig()` 在 `defining`、active 与 `stopWindow` 内可用，停用后抛 `409 plugin_context_closed` |
+| `ctx.configSchema(schema)` / `ctx.getConfig()` | 声明配置架构与读取生效值 | 支持 `type: 'string' \| 'number' \| 'boolean' \| 'string[]'`、`enum`、`format: 'model' \| 'node' \| 'profile' \| 'directory' \| 'file'`、`minimum`/`maximum`/`integer`、`secret: true`（分离到 `credentials.json`）；`getConfig()` 在 `defining`、active 与 `stopWindow` 内可用，停用后抛 `409 plugin_context_closed` |
 | `ctx.hook` | 注册 4 个后端生命周期钩子 | `onInput`、`onBeforeTurn`、`onAgentSpawn`、`onTurnSettled`，支持 `{ priority }`；仅 `input` 允许返回 `block`；`agent_spawn` 第二参数 `next(finalRequest)` 支持 around 包裹 |
 | `ctx.action(spec)` | 注册五端复用动作 | 必填 `id`（禁含 `.`）、`description`、`inputSchema`、`outputSchema`；支持 `visibility`、`cli`、`exposeAsTool`、`presentationMetaSchema` / `projectPresentationMeta`、`exposeToPrompt`、`idempotent`、`scope`、`promptSnippet` / `promptGuidelines`；工具名与 CLI 路径跨插件唯一校验（`409 duplicate_tool_name` / `409 duplicate_cli_command`） |
 | `ctx.tool(spec)` | 注册仅对模型可见的工具 | 支持 `structuredOutputSchema`、`presentationMetaSchema`、`scope`、`replay: 'safe' \| 'unsafe'`；`execute` 上下文提供 `conversationId`、`callId`、`signal`、`onUpdate`（全量累计快照脱敏转发）与 `setAbortFallback`；返回字符串或 `PluginToolResultEnvelope`（`presentationMeta` 上限 64 KiB UTF-8 / 深度 12 / 2000 节点） |

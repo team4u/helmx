@@ -17,6 +17,8 @@ export interface DirectoryBreadcrumb {
   path: string
 }
 
+export type DirectoryPickerMode = 'directory' | 'file'
+
 export type BrowseNodeStatus = 'ready' | 'unavailable' | 'loading' | 'offline' | 'unknown'
 
 export interface BrowseNodeTarget {
@@ -70,6 +72,19 @@ export interface DirectoryPickerCopy {
   nodeUnknownTooltip: string
   nodeLoadingTooltip: string
   nodeUnavailableTooltip: string
+  titleFile: string
+  confirmFile: string
+  browseFileAria: string
+  filterPlaceholderFile: string
+  hiddenToggleFile: string
+  showHiddenFile: string
+  listAriaFile: string
+  noMatchFileTitle: string
+  onlyHiddenFileTitle: string
+  onlyHiddenFileDesc: string
+  emptyFileTitle: string
+  emptyFileDesc: string
+  truncatedFileNotice: string
 }
 
 export const DEFAULT_DIRECTORY_PICKER_COPY: Readonly<DirectoryPickerCopy> = Object.freeze({
@@ -107,6 +122,19 @@ export const DEFAULT_DIRECTORY_PICKER_COPY: Readonly<DirectoryPickerCopy> = Obje
   nodeUnknownTooltip: 'Target node {nodeId} is unknown; enter the path manually',
   nodeLoadingTooltip: 'Loading target node {nodeId} status…',
   nodeUnavailableTooltip: 'Directory browsing is unavailable in this host; enter the path manually',
+  titleFile: 'Select file',
+  confirmFile: 'Select this file',
+  browseFileAria: 'Browse file',
+  filterPlaceholderFile: 'Filter files and folders…',
+  hiddenToggleFile: 'Hidden',
+  showHiddenFile: 'Show hidden items',
+  listAriaFile: 'Folders and files',
+  noMatchFileTitle: 'No matching files or folders',
+  onlyHiddenFileTitle: 'Only hidden items here',
+  onlyHiddenFileDesc: '{count} hidden item(s) are omitted. Toggle Hidden to inspect them.',
+  emptyFileTitle: 'No files or subdirectories',
+  emptyFileDesc: 'Navigate to another directory or enter a file path above.',
+  truncatedFileNotice: 'Listing truncated to the first {count} entries; enter a full path above to jump directly.',
 })
 
 export const ZH_CN_DIRECTORY_PICKER_COPY: Readonly<DirectoryPickerCopy> = Object.freeze({
@@ -144,6 +172,19 @@ export const ZH_CN_DIRECTORY_PICKER_COPY: Readonly<DirectoryPickerCopy> = Object
   nodeUnknownTooltip: '目标节点 {nodeId} 未登记，请直接输入路径',
   nodeLoadingTooltip: '正在加载目标节点 {nodeId} 状态…',
   nodeUnavailableTooltip: '当前环境暂不支持目录浏览，请直接输入路径',
+  titleFile: '选择文件',
+  confirmFile: '选择此文件',
+  browseFileAria: '浏览文件',
+  filterPlaceholderFile: '筛选当前目录中的文件与文件夹…',
+  hiddenToggleFile: '隐藏项',
+  showHiddenFile: '显示隐藏项',
+  listAriaFile: '目录与文件列表',
+  noMatchFileTitle: '没有匹配的文件或文件夹',
+  onlyHiddenFileTitle: '此目录下仅有隐藏项',
+  onlyHiddenFileDesc: '已隐藏 {count} 个以点开头的项，可开启「隐藏项」查看。',
+  emptyFileTitle: '暂无文件或子目录',
+  emptyFileDesc: '可切换到其他目录，或直接在上方输入文件路径。',
+  truncatedFileNotice: '目录条目过多，仅展示前 {count} 项；可在上方直接输入完整路径跳转。',
 })
 
 /** Resolve built-in SDK copy for directory picker controls by locale (reads no React context). */
@@ -277,11 +318,43 @@ export function filterDirectoryEntries(
   return { visible, hiddenCount }
 }
 
+/** True when a directory listing entry represents a regular file (or symlink to a file). */
+export function isFileDirectoryEntry(entry: Pick<NodeDirectoryEntry, 'kind'>): boolean {
+  return entry.kind === 'file'
+}
+
+/** True when a failed directory listing rejected specifically because the target path is not a directory. */
+export function isNotDirectoryError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  return (error as { code?: unknown }).code === 'not_directory'
+}
+
 /** True when a failed directory listing rejected because the path does not exist or is not a directory. */
 export function isMissingDirectoryError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
   const code = (error as { code?: unknown }).code
   return code === 'not_found' || code === 'not_directory'
+}
+
+/** Find an existing file entry inside `entries` matching `targetPath` after platform normalization. */
+export function findMatchingFileEntry(
+  entries: readonly NodeDirectoryEntry[],
+  targetPath: string,
+  platform?: TargetPlatform,
+): NodeDirectoryEntry | undefined {
+  const trimmed = targetPath.trim()
+  if (trimmed === '') return undefined
+  const shape = platform ?? targetPathShape(trimmed) ?? 'posix'
+  const rules = pathRulesForShape(shape)
+  const normalizedTarget = stripNonRootTrailingSep(rules.normalize(trimmed), shape)
+  const targetCmp = shape === 'win32' ? normalizedTarget.toLowerCase() : normalizedTarget
+  for (const entry of entries) {
+    if (!isFileDirectoryEntry(entry)) continue
+    const normalizedEntry = stripNonRootTrailingSep(rules.normalize(entry.path), shape)
+    const entryCmp = shape === 'win32' ? normalizedEntry.toLowerCase() : normalizedEntry
+    if (entryCmp === targetCmp) return entry
+  }
+  return undefined
 }
 
 /**

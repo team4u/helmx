@@ -56,7 +56,7 @@ Require a **top-level \`ownedBy: "human"\` conversation** (automatically rejecte
    - For **durable** Hub-managed port forwarding rules that survive Hub restarts, check \`<available_skills>\` for an installed persistent port forwarding skill instead of leaving foreground processes running. Both share the Hub host's listen ports and must not collide.
 3. **Direct cross-node command execution & directory browsing**:
    - \`helmx env exec [--node <id>] [--cwd <dir>] [--timeout <ms>] [--stream] [--current] -- <command...>\` executes directly on the target node (timeout is in milliseconds).
-   - \`helmx nodes dirs <nodeId> [--path <dir>]\` lists immediate subdirectories on the target node (CLI-only).
+   - \`helmx nodes dirs <nodeId> [--path <dir>] [--include-files]\` lists immediate subdirectories (and optionally regular files) on the target node (CLI-only).
 `
 
 const nodesSkillVars: Record<string, string> = {

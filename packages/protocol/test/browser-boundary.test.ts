@@ -318,6 +318,14 @@ test('validatePluginConfigFieldSchema and validatePluginConfigFieldValue enforce
     validatePluginConfigFieldSchema({ type: 'string[]', enum: ['cron', 'webhook', 'manual'], default: ['cron'] }, declOpts),
     undefined,
   )
+  assert.equal(
+    validatePluginConfigFieldSchema({ type: 'string', format: 'directory', description: '/srv/work' }, declOpts),
+    undefined,
+  )
+  assert.equal(
+    validatePluginConfigFieldSchema({ type: 'string', format: 'file', description: '/srv/work/config.json' }, declOpts),
+    undefined,
+  )
 
   // Invalid declarations
   const badSchemas: Array<[string, unknown]> = [
@@ -331,10 +339,14 @@ test('validatePluginConfigFieldSchema and validatePluginConfigFieldValue enforce
     ['boolean with enum', { type: 'boolean', enum: ['true'] }],
     ['secret with enum', { type: 'string', secret: true, enum: ['a'] }],
     ['secret with format', { type: 'string', secret: true, format: 'model' }],
+    ['secret with directory format', { type: 'string', secret: true, format: 'directory' }],
+    ['secret with file format', { type: 'string', secret: true, format: 'file' }],
     ['secret with string[]', { type: 'string[]', secret: true }],
     ['unknown schema key at declaration', { type: 'string', extraField: true }],
     ['manifest key property rejected at declaration', { key: 'apiKey', type: 'string' }],
     ['format with enum', { type: 'string', format: 'model', enum: ['m1'] }],
+    ['directory format with enum', { type: 'string', format: 'directory', enum: ['/tmp'] }],
+    ['file format on string[]', { type: 'string[]', format: 'file' }],
     ['format on string[]', { type: 'string[]', format: 'node' }],
     ['minimum > maximum', { type: 'number', minimum: 10, maximum: 5 }],
     ['string default not in enum', { type: 'string', enum: ['a', 'b'], default: 'c' }],
@@ -350,6 +362,14 @@ test('validatePluginConfigFieldSchema and validatePluginConfigFieldValue enforce
   }
   assert.equal(
     validatePluginConfigFieldSchema({ key: 'model', type: 'string', secret: false, required: true, format: 'model' }, { allowSecretDefault: false, requireBooleanFlags: true }),
+    undefined,
+  )
+  assert.equal(
+    validatePluginConfigFieldSchema({ key: 'workDir', type: 'string', secret: false, required: false, format: 'directory' }, { allowSecretDefault: false, requireBooleanFlags: true }),
+    undefined,
+  )
+  assert.equal(
+    validatePluginConfigFieldSchema({ key: 'configFile', type: 'string', secret: false, required: false, format: 'file' }, { allowSecretDefault: false, requireBooleanFlags: true }),
     undefined,
   )
   assert.ok(

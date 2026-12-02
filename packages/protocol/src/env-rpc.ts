@@ -538,13 +538,15 @@ export interface HubEnvStreamFunctions {
   onEnvExecOutput(event: EnvExecOutputEvent): void
 }
 
-/** Single subdirectory entry returned by `GET /api/nodes/:id/dirs`. */
+/** Single entry returned by `GET /api/nodes/:id/dirs`. */
 export interface NodeDirectoryEntry {
-  /** Directory entry name (basename). */
+  /** Directory or file entry name (basename). */
   name: string
   /** Normalized absolute path on the target node. */
   path: string
-  /** True when the entry is a symbolic link resolving to a directory. */
+  /** Entry kind when `includeFiles` is requested (defaults to `'directory'` when omitted). */
+  kind?: 'directory' | 'file'
+  /** True when the entry is a symbolic link resolving to a directory or regular file. */
   isSymlink?: boolean
 }
 
@@ -560,7 +562,7 @@ export interface NodeDirectoryListing {
   parent: string | null
   /** Resolved home directory (`~`) on this node, when available. */
   home?: string
-  /** Immediate subdirectories (sorted naturally, non-hidden first). */
+  /** Immediate subdirectories (and regular files when `includeFiles: true`; directories sorted before files, non-hidden first). */
   entries: NodeDirectoryEntry[]
   /** True when the scan hit the server-side safety cap and remaining entries were omitted. */
   truncated: boolean

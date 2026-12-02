@@ -5,7 +5,7 @@ import React, { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { PluginSummary } from '@helmx/protocol'
 import { ensureHappyDom, flushMicrotasks, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { ApiClientError, pluginsApi, type PluginConfigResponse } from '../src/lib/api.js'
+import { ApiClientError, nodesApi, pluginsApi, type PluginConfigResponse } from '../src/lib/api.js'
 import {
   buildResetFieldPayload,
   canResetConfigField,
@@ -1562,6 +1562,153 @@ test('PluginConfigForm：保存、重置与清除密钥均推送统一悬浮通�
     assert.equal(store.getNotices()[2]?.title, 'Secret cleared')
     assert.equal(store.getNotices()[2]?.body, 'Access token cleared')
   } finally {
+    pluginsApi.setConfig = originalSetConfig
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})
+
+test('PluginConfigForm：format: directory / file 渲染选择框、透传 placeholder 与 local browse，并提交纯字符串路径', { timeout: 60_000 }, async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+
+  const originalSetConfig = pluginsApi.setConfig
+  const originalListDirs = nodesApi.listDirs
+  const listCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
+  const savedBodies: Array<{ id: string; values: Record<string, unknown> }> = []
+
+  pluginsApi.setConfig = async (id, values) => {
+    savedBodies.push({ id, values })
+    return { ok: true }
+  }
+  nodesApi.listDirs = async (nodeId, opts) => {
+    listCalls.push({ nodeId, path: opts?.path, includeFiles: opts?.includeFiles })
+    if (opts?.path === '/srv/app.json') {
+      throw new ApiClientError('not_directory', 'Not a directory', 400)
+    }
+    return {
+      nodeId,
+      platform: 'posix',
+      path: opts?.path ?? '/srv',
+      parent: '/',
+      home: '/srv',
+      entries: opts?.includeFiles
+        ? [
+            { name: 'subdir', path: '/srv/subdir', kind: 'directory' },
+            { name: 'app.json', path: '/srv/app.json', kind: 'file' },
+            { name: 'other.json', path: '/srv/other.json', kind: 'file' },
+          ]
+        : [{ name: 'subdir', path: '/srv/subdir', kind: 'directory' }],
+      truncated: false,
+    }
+  }
+
+  const store = makeTestStore({
+    nodes: [{ id: 'local', kind: 'local', online: true }],
+  })
+
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(PluginConfigForm, {
+            pluginId: 'ext:paths',
+            pluginName: 'Path Plugin',
+            locale: 'en',
+            inline: true,
+            config: {
+              values: { workDir: '/srv', configFile: '/srv/app.json' },
+              sources: { workDir: 'configured', configFile: 'configured' },
+              schema: {
+                workDir: {
+                  type: 'string',
+                  label: 'Workspace directory',
+                  description: '/srv/workspace',
+                  format: 'directory',
+                },
+                configFile: {
+                  type: 'string',
+                  label: 'Config file',
+                  description: '/srv/app.json',
+                  format: 'file',
+                },
+              },
+            },
+            onSaved: () => {},
+          }),
+        ),
+      )
+    })
+
+    const inputs = [...container.querySelectorAll('input.cwd-picker-input')] as HTMLInputElement[]
+    const browseBtns = [...container.querySelectorAll('button.cwd-picker-trigger')] as HTMLButtonElement[]
+    assert.equal(inputs.length, 2)
+    assert.equal(browseBtns.length, 2)
+    assert.equal(inputs[0]?.placeholder, '/srv/workspace')
+    assert.equal(inputs[1]?.placeholder, '/srv/app.json')
+
+    // 1. Directory field browse: local node, includeFiles omitted/false, select subdir
+    await act(async () => {
+      browseBtns[0]!.click()
+    })
+    await waitForCondition(() => container.querySelector('.dir-picker-modal') !== null)
+    await waitForCondition(() => container.querySelector('.dir-picker-body')?.textContent?.includes('subdir') === true)
+    assert.deepEqual(listCalls[0], { nodeId: 'local', path: '/srv', includeFiles: undefined })
+    const useSubdirBtn = [...container.querySelectorAll('.helmx-list-row-actions button')]
+      .find((b) => b.textContent?.includes('Use')) as HTMLButtonElement | undefined
+    assert.ok(useSubdirBtn !== undefined)
+    await act(async () => {
+      useSubdirBtn.click()
+    })
+    await waitForCondition(() => container.querySelector('.dir-picker-modal') === null)
+    assert.equal(inputs[0]?.value, '/srv/subdir')
+
+    // 2. File field browse: local node, includeFiles=true, existing file triggers silent parent fallback + selection
+    await act(async () => {
+      browseBtns[1]!.click()
+    })
+    await waitForCondition(() => container.querySelector('.dir-picker-modal') !== null)
+    await waitForCondition(() => container.querySelector('.dir-picker-body')?.textContent?.includes('other.json') === true)
+    assert.equal(listCalls[1]?.nodeId, 'local')
+    assert.equal(listCalls[1]?.includeFiles, true)
+    assert.equal(listCalls[2]?.nodeId, 'local')
+    assert.equal(listCalls[2]?.path, '/srv')
+    assert.equal(listCalls[2]?.includeFiles, true)
+    assert.ok(container.querySelector('.callout-warn') === null, 'valid initial file path must not show fallback warning')
+
+    const otherFileRow = [...container.querySelectorAll('.helmx-list-row')].find((r) =>
+      r.textContent?.includes('other.json'),
+    )
+    assert.ok(otherFileRow !== undefined)
+    const useOtherBtn = otherFileRow.querySelector('.helmx-list-row-actions button') as HTMLButtonElement | null
+    assert.ok(useOtherBtn !== null)
+    await act(async () => {
+      useOtherBtn.click()
+    })
+    await waitForCondition(() => container.querySelector('.dir-picker-modal') === null)
+    assert.equal(inputs[1]?.value, '/srv/other.json')
+
+    // 3. Save configuration submits plain string paths
+    const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Save configuration'),
+    )
+    assert.ok(saveBtn !== undefined)
+    await act(async () => {
+      saveBtn.click()
+    })
+    assert.equal(savedBodies.length, 1)
+    assert.equal(savedBodies[0]?.id, 'ext:paths')
+    assert.deepEqual(savedBodies[0]?.values, {
+      workDir: '/srv/subdir',
+      configFile: '/srv/other.json',
+    })
+  } finally {
+    nodesApi.listDirs = originalListDirs
     pluginsApi.setConfig = originalSetConfig
     await act(async () => {
       root.unmount()
