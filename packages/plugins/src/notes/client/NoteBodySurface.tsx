@@ -1,7 +1,7 @@
 /**
- * Shared reading & lightweight editing surface for a single Vault Markdown note
- * (`NoteBodySurface`), reused by both the Captures `DetailDrawer` and the Docs
- * `MasterDetail` right pane.
+ * Shared reading & editing surface for a single Vault Markdown note (`NoteBodySurface`),
+ * mounted inside `NoteReaderPane` and structured for clean Stage 2 WYSIWYG drop-in.
+ * Preserves native text double-click selection in reading mode (zero double-click-to-edit).
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
