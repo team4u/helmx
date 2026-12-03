@@ -19,6 +19,8 @@ export interface RankSearchOptions<T, R> {
   items: Iterable<T>
   fields: (item: T) => SearchableTextFields
   tieBreaker: (item: T) => string
+  /** Optional additive score boost applied to matched candidates before sorting & slicing (clamped to 1..100). */
+  scoreBoost?: (item: T) => number
   toResult: (item: T, score: number) => R
 }
 
@@ -35,6 +37,11 @@ export function compactOneLine(text: string | undefined, maxLength = 140): strin
 export function normalizeSearchLimit(limit: number): number {
   if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return 0
   return Math.floor(limit)
+}
+
+/** Assign a deterministic descending suggestion score in `1..100` for an ordered candidate index. */
+export function descendingSuggestScore(index: number, base = 100): number {
+  return Math.max(1, Math.min(100, base - index))
 }
 
 function normalizeText(value: string): string {
@@ -146,7 +153,7 @@ export function scoreSearchFields(query: string, fields: SearchableTextFields): 
  * while honoring `AbortSignal` before and during iteration.
  */
 export function rankSearchCandidates<T, R>(options: RankSearchOptions<T, R>): R[] {
-  const { query, limit, signal, items, fields, tieBreaker, toResult } = options
+  const { query, limit, signal, items, fields, tieBreaker, scoreBoost, toResult } = options
   if (signal?.aborted) return []
   const maxResults = normalizeSearchLimit(limit)
   if (maxResults === 0) return []
@@ -156,8 +163,13 @@ export function rankSearchCandidates<T, R>(options: RankSearchOptions<T, R>): R[
   const matched: Array<{ item: T; score: number; key: string }> = []
   for (const item of items) {
     if (signal?.aborted) return []
-    const score = scoreSearchFields(q, fields(item))
-    if (score !== undefined) {
+    const baseScore = scoreSearchFields(q, fields(item))
+    if (baseScore !== undefined) {
+      const boost = scoreBoost !== undefined ? scoreBoost(item) : 0
+      const score =
+        Number.isFinite(boost) && boost !== 0
+          ? Math.min(100, Math.max(1, baseScore + boost))
+          : baseScore
       matched.push({ item, score, key: tieBreaker(item) })
     }
   }
