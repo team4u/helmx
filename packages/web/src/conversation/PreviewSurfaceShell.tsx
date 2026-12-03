@@ -1,0 +1,170 @@
+import type { ReactNode, RefObject } from 'react'
+import {
+  Badge,
+  Button,
+  Callout,
+  CopyButton,
+  HelmxIcon,
+  LoadingState,
+  SegmentedControl,
+} from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { formatBytes } from '../lib/format.js'
+import { MarkdownOutlinePopover } from './MarkdownOutlinePopover.js'
+import type { FilePreviewLoadState } from './use-file-preview.js'
+
+export interface PreviewMarkdownControlsProps {
+  markdown: boolean
+  view: 'rich' | 'source'
+  onViewChange: (view: 'rich' | 'source') => void
+  text: string | null
+  outlineCount: number
+  activeHeadingIndex: number | undefined
+  onSelectHeading: (headingIndex: number) => void
+}
+
+/**
+ * Shared Markdown view-mode segmented switch (`Rich` / `Source`) + outline popover
+ * reused across both embedded preview surfaces and preview modals.
+ */
+export function PreviewMarkdownControls({
+  markdown,
+  view,
+  onViewChange,
+  text,
+  outlineCount,
+  activeHeadingIndex,
+  onSelectHeading,
+}: PreviewMarkdownControlsProps): ReactNode {
+  const { t } = useWebLocale()
+  if (!markdown) return null
+  return (
+    <>
+      <SegmentedControl<'rich' | 'source'>
+        size="sm"
+        value={view}
+        onValueChange={(v) => onViewChange(v)}
+        aria-label={t('conv.artifact.viewModeAria')}
+        items={[
+          { value: 'rich', label: t('conv.artifact.viewRich') },
+          { value: 'source', label: t('conv.artifact.viewSource') },
+        ]}
+      />
+      {outlineCount > 0 ? (
+        <MarkdownOutlinePopover
+          text={text ?? ''}
+          activeHeadingIndex={activeHeadingIndex}
+          onSelectHeading={onSelectHeading}
+        />
+      ) : null}
+    </>
+  )
+}
+
+export interface PreviewSurfaceShellProps {
+  surfaceKind: 'file' | 'artifact'
+  title: string
+  state: FilePreviewLoadState
+  fallbackSize?: number
+  loadingLabel: string
+  errorLabel: string
+  copyText?: string | null
+  onDownload: () => void
+  onRetry?: () => void
+  retrying?: boolean
+  markdownControls: PreviewMarkdownControlsProps
+  headerBadges?: ReactNode
+  headerActions?: ReactNode
+  modalBodyRef: RefObject<HTMLDivElement | null>
+  children?: ReactNode
+}
+
+/**
+ * Shared modal-free right-stage preview shell for `WorkspaceFileSurface` and
+ * `ArtifactPreviewSurface`: `46px` `.pane-topbar` header, size/status badges,
+ * `size="sm"` toolbar controls, and scrollable `.preview-modal-body` stage.
+ */
+export function PreviewSurfaceShell({
+  surfaceKind,
+  title,
+  state,
+  fallbackSize,
+  loadingLabel,
+  errorLabel,
+  copyText,
+  onDownload,
+  onRetry,
+  retrying = false,
+  markdownControls,
+  headerBadges,
+  headerActions,
+  modalBodyRef,
+  children,
+}: PreviewSurfaceShellProps): ReactNode {
+  const { t } = useWebLocale()
+  const displaySize = state.phase === 'loaded' ? state.blob.size : fallbackSize
+
+  return (
+    <div className="helmx-pane preview-surface-pane" data-preview-surface={surfaceKind}>
+      <header className="pane-topbar preview-surface-topbar">
+        <div className="pane-title-group preview-surface-title-group">
+          <HelmxIcon name="file-text" size={14} className="preview-surface-icon" />
+          <span className="preview-surface-title" title={title}>
+            {title}
+          </span>
+          {displaySize !== undefined ? (
+            <Badge tone="neutral" mono className="tabular-nums">
+              {formatBytes(displaySize)}
+            </Badge>
+          ) : null}
+          {headerBadges}
+        </div>
+        <div className="pane-actions preview-surface-actions">
+          <PreviewMarkdownControls {...markdownControls} />
+          {headerActions}
+          {copyText !== undefined && copyText !== null ? (
+            <CopyButton
+              text={copyText}
+              label={t('conv.artifact.copy')}
+              className="btn btn-secondary btn-sm preview-surface-copy-btn"
+            />
+          ) : null}
+          <Button
+            size="sm"
+            icon={<HelmxIcon name="download" size={12} />}
+            className="preview-surface-download-btn"
+            onClick={onDownload}
+            title={t('common.download')}
+            aria-label={t('common.download')}
+          >
+            <span className="pane-action-label">{t('common.download')}</span>
+          </Button>
+        </div>
+      </header>
+      <div className="preview-modal-body preview-surface-body" ref={modalBodyRef}>
+        {state.phase === 'loading' ? (
+          <LoadingState label={loadingLabel} iconSize={14} className="preview-modal-loading" />
+        ) : null}
+        {state.phase === 'error' ? (
+          <Callout tone="err">
+            <div className="preview-modal-error-row">
+              <span className="callout-text">{errorLabel}</span>
+              {onRetry !== undefined ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="rotate-cw"
+                  pending={retrying}
+                  onClick={onRetry}
+                >
+                  {t('common.retry')}
+                </Button>
+              ) : null}
+            </div>
+          </Callout>
+        ) : null}
+        {children}
+      </div>
+    </div>
+  )
+}

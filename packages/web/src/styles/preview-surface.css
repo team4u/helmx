@@ -1,0 +1,85 @@
+/* ==========================================================================
+ * 嵌入式预览面板（WorkspaceFileSurface / ArtifactPreviewSurface）
+ * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
+ * 复用 @helmx/ui .helmx-pane / .pane-topbar 与 conversation.css .preview-modal-body。
+ * ========================================================================== */
+
+.preview-surface-pane {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.preview-surface-topbar {
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.preview-surface-title-group {
+  min-width: 0;
+}
+
+.preview-surface-title-group > .badge {
+  flex-shrink: 0;
+}
+
+.preview-surface-icon {
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+
+.preview-surface-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+  user-select: text;
+}
+
+.preview-surface-actions {
+  flex-shrink: 0;
+}
+
+.preview-surface-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+@media (min-width: 681px) {
+  .preview-surface-body {
+    padding: 20px 24px;
+    min-height: 0;
+  }
+}
+
+.preview-surface-body .preview-modal-image-stage {
+  min-height: 240px;
+}
+
+@container (max-width: 680px) {
+  .preview-surface-topbar {
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .preview-surface-body {
+    padding: 14px 16px;
+  }
+
+  .preview-surface-copy-btn,
+  .preview-surface-download-btn {
+    width: var(--control-h-sm);
+    padding: 0;
+  }
+
+  .preview-surface-copy-btn > span {
+    display: none;
+  }
+}

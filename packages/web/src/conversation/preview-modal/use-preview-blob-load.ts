@@ -46,6 +46,7 @@ export function useRefreshablePreviewBlobLoad(
 
   const generationRef = useRef(0)
   const activeUrlRef = useRef<string | null>(null)
+  const pendingUrlRef = useRef<string | null>(null)
   const loadedBytesRef = useRef<Uint8Array | null>(null)
   const loadedMimeRef = useRef<string>('')
   const revalidateControllerRef = useRef<AbortController | null>(null)
@@ -61,6 +62,9 @@ export function useRefreshablePreviewBlobLoad(
   // Revoke replaced ObjectURL only after React commits the updated blobUrl so media elements never flash broken.
   const currentBlobUrl = state.phase === 'loaded' ? state.blobUrl : null
   useEffect(() => {
+    if (pendingUrlRef.current === currentBlobUrl) {
+      pendingUrlRef.current = null
+    }
     const prev = activeUrlRef.current
     if (prev !== null && prev !== currentBlobUrl) {
       URL.revokeObjectURL(prev)
@@ -83,12 +87,16 @@ export function useRefreshablePreviewBlobLoad(
     void loadRef
       .current(controller.signal)
       .then((blob) => {
-        if (cancelled || generationRef.current !== gen) return
+        if (!mountedRef.current || cancelled || generationRef.current !== gen) return
         const objectUrl = URL.createObjectURL(blob)
+        if (pendingUrlRef.current !== null && pendingUrlRef.current !== activeUrlRef.current) {
+          URL.revokeObjectURL(pendingUrlRef.current)
+        }
+        pendingUrlRef.current = objectUrl
         setState({ phase: 'loaded', blob, blobUrl: objectUrl })
       })
       .catch((err: unknown) => {
-        if (!cancelled && generationRef.current === gen) {
+        if (mountedRef.current && !cancelled && generationRef.current === gen) {
           setState({ phase: 'error', message: err instanceof Error ? err.message : String(err) })
         }
       })
@@ -98,6 +106,10 @@ export function useRefreshablePreviewBlobLoad(
       controller.abort()
       revalidateControllerRef.current?.abort()
       revalidateControllerRef.current = null
+      if (pendingUrlRef.current !== null && pendingUrlRef.current !== activeUrlRef.current) {
+        URL.revokeObjectURL(pendingUrlRef.current)
+      }
+      pendingUrlRef.current = null
       if (activeUrlRef.current !== null) {
         URL.revokeObjectURL(activeUrlRef.current)
         activeUrlRef.current = null
@@ -149,6 +161,10 @@ export function useRefreshablePreviewBlobLoad(
       }
 
       const nextUrl = URL.createObjectURL(nextBlob)
+      if (pendingUrlRef.current !== null && pendingUrlRef.current !== activeUrlRef.current) {
+        URL.revokeObjectURL(pendingUrlRef.current)
+      }
+      pendingUrlRef.current = nextUrl
       loadedBytesRef.current = nextBytes
       loadedMimeRef.current = nextBlob.type
       setRefreshError((prev) => (prev === null ? prev : null))
