@@ -207,6 +207,32 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
     assert.equal(logOut, logSnippet)
     assert.equal(logOut.includes('\\'), false)
     assert.equal(logOut.includes('&#x20;'), false)
+
+    // Trailing &#x20; / &#x09; decoding outside fenced/inline code when promptSafe || hardBreakStyle === 'newline'.
+    assert.equal(
+      postProcessSerializedMarkdown('Ask @alice&#x20;', { hardBreakStyle: 'newline', preserveTrailingNewline: false }),
+      'Ask @alice ',
+    )
+    assert.equal(
+      postProcessSerializedMarkdown('Ask @alice &#x20;&#x09;', { promptSafe: true, preserveTrailingNewline: false }),
+      'Ask @alice  \t',
+    )
+    assert.equal(
+      postProcessSerializedMarkdown('Keep inline `@alice&#x20;` and literal \\&#x20;', {
+        promptSafe: true,
+        hardBreakStyle: 'newline',
+        preserveTrailingNewline: false,
+      }),
+      'Keep inline `@alice&#x20;` and literal \\&#x20;',
+    )
+    assert.equal(
+      postProcessSerializedMarkdown('```txt\nAsk @alice&#x20;\n```', {
+        promptSafe: true,
+        hardBreakStyle: 'newline',
+        preserveTrailingNewline: false,
+      }),
+      '```txt\nAsk @alice&#x20;\n```',
+    )
   })
 
   test('deduplicates concurrent runtime loads, preloads runtime, and extracts highlight.js spans cleanly', TIMEOUT, async () => {
@@ -457,6 +483,16 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     })
     assert.equal(readDraft(), 'First line\nSecond line expanded-command')
 
+    // Regression: completion replacement ending with a trailing space (`@alice `) must NOT leak `&#x20;`.
+    act(() => {
+      editorRef.current?.insertText(' @al')
+    })
+    act(() => {
+      editorRef.current?.replaceBeforeCursor(3, '@alice ')
+    })
+    assert.equal(readDraft(), 'First line\nSecond line expanded-command @alice ')
+    assert.equal(readDraft().includes('&#x20;'), false)
+
     // Multi-line plain-text paste in composer mode preserves single-line breaks without `\n\n` splitting.
     act(() => {
       const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
@@ -476,7 +512,10 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       })
       pm.dispatchEvent(pasteEvent)
     })
-    assert.equal(readDraft(), 'First line\nSecond line expanded-command\nlog line A\n  log line B')
+    assert.equal(
+      readDraft(),
+      'First line\nSecond line expanded-command @alice \nlog line A\n  log line B',
+    )
 
     // Inside a bullet list (`inStructuredBlock === true`), plain Enter is NOT intercepted as submit.
     const { host: listHost } = mount(

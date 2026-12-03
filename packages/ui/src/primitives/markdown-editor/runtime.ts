@@ -146,7 +146,8 @@ const ESCAPED_HTML_COMMENT_RE = /\\<!--([\s\S]*?)-->/g
 const ESCAPED_SLOT_CANDIDATE_RE = /\{\{(?:\\.|[^{}\r\n])+\}\}/g
 const SLOT_PUNCT_UNESCAPE_RE = /\\([@_*[\]:~|<&!?=().,/#+-])/g
 const ESCAPED_STANDALONE_BRACKET_RE = /\\\[([^\]\r\n]+)\\?\](?![([:])/g
-const LEADING_SPACE_ENTITIES_RE = /^((?:[ \t]*>[ \t]?)*)((?:&#x20;|&#x09;|&#x9;)+)/i
+const LEADING_SPACE_ENTITIES_RE = /^((?:[ \t]*>[ \t]?)*)((?:&#x20;|&#x0?9;)+)/i
+const TRAILING_SPACE_ENTITIES_RE = /(\\*)((?:&#x20;|&#x0?9;)+)$/i
 
 const STRUCTURED_BLOCK_NODE_NAMES: ReadonlySet<string> = new Set([
   'list_item',
@@ -398,8 +399,11 @@ function buildCodeBlockHighlightDecorations(doc: ProseNode): DecorationSet {
  * Applies `transform` only to substrings outside CommonMark inline backtick code spans
  * on a single line so literal `` `code` `` content is never altered.
  */
-function transformOutsideInlineCode(line: string, transform: (segment: string) => string): string {
-  if (!line.includes('`')) return transform(line)
+function transformOutsideInlineCode(
+  line: string,
+  transform: (segment: string, position: { isLineStart: boolean; isLineEnd: boolean }) => string,
+): string {
+  if (!line.includes('`')) return transform(line, { isLineStart: true, isLineEnd: true })
 
   let out = ''
   let cursor = 0
@@ -408,12 +412,18 @@ function transformOutsideInlineCode(line: string, transform: (segment: string) =
   while (cursor < len) {
     const tickStart = line.indexOf('`', cursor)
     if (tickStart === -1) {
-      out += transform(line.slice(cursor))
+      out += transform(line.slice(cursor), {
+        isLineStart: cursor === 0,
+        isLineEnd: true,
+      })
       break
     }
 
     if (tickStart > cursor) {
-      out += transform(line.slice(cursor, tickStart))
+      out += transform(line.slice(cursor, tickStart), {
+        isLineStart: cursor === 0,
+        isLineEnd: false,
+      })
     }
 
     let tickEnd = tickStart
@@ -444,6 +454,22 @@ function transformOutsideInlineCode(line: string, transform: (segment: string) =
   }
 
   return out
+}
+
+function decodeSpaceEntityRun(entities: string): string {
+  return entities.replace(/&#x20;/gi, ' ').replace(/&#x0?9;/gi, '\t')
+}
+
+function unescapeTrailingSpaceEntities(segment: string): string {
+  if (!segment.includes('&#x')) return segment
+  return segment.replace(
+    TRAILING_SPACE_ENTITIES_RE,
+    (fullMatch, backslashes: string, entities: string) => {
+      // Odd backslash count means remark escaped a literal `&#x20;` typed by the user (`\&#x20;`).
+      if (backslashes.length % 2 === 1) return fullMatch
+      return `${backslashes}${decodeSpaceEntityRun(entities)}`
+    },
+  )
 }
 
 function unescapeTemplateSlotsInSegment(segment: string): string {
@@ -647,7 +673,7 @@ export function postProcessSerializedMarkdown(
   const promptSafe = options.promptSafe === true
   const hardBreakStyle = options.hardBreakStyle ?? 'backslash'
   const preserveTrailingNewline = options.preserveTrailingNewline ?? true
-  const decodeLeadingSpaceEntity = promptSafe || hardBreakStyle === 'newline'
+  const decodeBoundarySpaceEntity = promptSafe || hardBreakStyle === 'newline'
 
   if (markdown === '') return ''
 
@@ -686,23 +712,24 @@ export function postProcessSerializedMarkdown(
       line = line.replace(GITHUB_ALERT_ESCAPED_RE, '$1[$2]$3')
     }
 
-    if (decodeLeadingSpaceEntity && line.includes('&#x')) {
+    if (decodeBoundarySpaceEntity && line.includes('&#x')) {
       line = line.replace(LEADING_SPACE_ENTITIES_RE, (_m, quotePrefix: string, entities: string) => {
-        const decoded = entities
-          .replace(/&#x20;/gi, ' ')
-          .replace(/&#x0?9;/gi, '\t')
-        return `${quotePrefix}${decoded}`
+        return `${quotePrefix}${decodeSpaceEntityRun(entities)}`
       })
     }
 
-    if (line.includes('{{') || (promptSafe && (line.includes('\\<') || line.includes('\\[')))) {
-      let seenFirstSegment = false
-      line = transformOutsideInlineCode(line, (segment) => {
-        const isStart = !seenFirstSegment
-        seenFirstSegment = true
+    if (
+      line.includes('{{') ||
+      (promptSafe && (line.includes('\\<') || line.includes('\\['))) ||
+      (decodeBoundarySpaceEntity && line.includes('&#x'))
+    ) {
+      line = transformOutsideInlineCode(line, (segment, { isLineStart, isLineEnd }) => {
         let s = unescapeTemplateSlotsInSegment(segment)
         if (promptSafe) {
-          s = unescapePromptSafeSegment(s, isStart)
+          s = unescapePromptSafeSegment(s, isLineStart)
+        }
+        if (decodeBoundarySpaceEntity && isLineEnd) {
+          s = unescapeTrailingSpaceEntities(s)
         }
         return s
       })
