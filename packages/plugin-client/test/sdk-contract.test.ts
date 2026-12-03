@@ -321,8 +321,13 @@ function createReactivePort(log: PortLog, init: PortStateInit = {}): ReactiveTes
       renderItem: slotRender,
     },
     markdown: {
-      view: ({ text, workspaceBaseDir, className, onLinkClick }) =>
-        e('div', { 'data-md': 'host', 'data-base-dir': workspaceBaseDir ?? '', className },
+      view: ({ text, workspaceBaseDir, className, onLinkClick, resolveImage }) =>
+        e('div', {
+          'data-md': 'host',
+          'data-base-dir': workspaceBaseDir ?? '',
+          'data-has-resolve-image': resolveImage !== undefined ? 'true' : 'false',
+          className,
+        },
           onLinkClick
             ? e('a', { href: '#custom-ref', onClick: (ev: React.MouseEvent<HTMLAnchorElement>) => onLinkClick('#custom-ref', ev) }, text)
             : text),
@@ -1270,10 +1275,16 @@ test('MarkdownView / CodeBlockView render the host-port injected implementations
   const html = renderToString(
     e(SDK.PluginClientHostContext.Provider, { value: port },
       e('div', null,
-        e(SDK.MarkdownView, { text: '# hi', workspaceBaseDir: 'docs/sub', className: 'custom-md-class' }),
+        e(SDK.MarkdownView, {
+          text: '# hi',
+          workspaceBaseDir: 'docs/sub',
+          className: 'custom-md-class',
+          resolveImage: async () => null,
+        }),
         e(SDK.CodeBlockView, { code: 'let x = 1', language: 'ts' }))))
   assert.match(html, /data-md="host"/, 'MarkdownView delegates to the host view')
   assert.match(html, /data-base-dir="docs\/sub"/, 'MarkdownView forwards workspaceBaseDir to host view')
+  assert.match(html, /data-has-resolve-image="true"/, 'MarkdownView forwards resolveImage to host view')
   assert.match(html, /custom-md-class/, 'MarkdownView forwards className to host view')
   assert.match(html, /# hi/)
   assert.match(html, /data-code="host"/, 'CodeBlockView delegates to the host codeBlock')
