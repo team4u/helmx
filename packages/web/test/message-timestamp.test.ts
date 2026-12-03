@@ -806,7 +806,7 @@ test('ConversationTimeline：含工具回合的底部 Tooltip 展示端到端总
   )
   assert.match(htmlEn, /Took 35\.0s/)
   assert.match(htmlEn, /Completed at 2026-11-10 14:28:35 · took 35\.0s/)
-  assert.match(htmlEn, /Model 5\.0s · Tools cumulative 28\.0s/)
+  assert.match(htmlEn, /Model 5\.0s · Tools 28\.0s/)
 
   const htmlZh = renderToString(
     e(
@@ -817,7 +817,201 @@ test('ConversationTimeline：含工具回合的底部 Tooltip 展示端到端总
   )
   assert.match(htmlZh, /耗时 35\.0s/)
   assert.match(htmlZh, /完成于 2026-11-10 14:28:35 · 耗时 35\.0s/)
-  assert.match(htmlZh, /模型 5\.0s · 工具累计 28\.0s/)
+  assert.match(htmlZh, /模型 5\.0s · 工具 28\.0s/)
+})
+
+test('ConversationTimeline：并行工具按并集墙钟结算并同时披露累计值；重试开销独立透出且单次失败不误标重试', { timeout: 60_000 }, () => {
+  const conv = makeSummary(1, 'idle')
+  const t0 = new Date(2026, 10, 10, 14, 30, 0).getTime()
+
+  // 1. 重试 2 次共 20s + 成功 2s + 4 个并发工具各 10s（区间完全重叠 -> 墙钟 10s，累计 40s）
+  const entries: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: '并发排查', origin: 'human', createdAt: t0 - 1000 } },
+    {
+      id: '2',
+      kind: 'pi.assistant',
+      model: [
+        {
+          role: 'assistant',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          timestamp: t0,
+          durationMs: 8_000,
+          stopReason: 'error',
+          errorMessage: 'HTTP 429 rate limited',
+          content: [{ type: 'text', text: 'partial 1' }],
+        },
+      ],
+    },
+    {
+      id: '3',
+      kind: 'pi.assistant',
+      model: [
+        {
+          role: 'assistant',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          timestamp: t0 + 8_000,
+          durationMs: 12_000,
+          stopReason: 'error',
+          errorMessage: 'request timeout',
+          content: [{ type: 'text', text: 'partial 2' }],
+        },
+      ],
+    },
+    {
+      id: '4',
+      kind: 'pi.assistant',
+      model: [
+        {
+          role: 'assistant',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          timestamp: t0 + 20_000,
+          durationMs: 1_500,
+          stopReason: 'toolUse',
+          content: [
+            { type: 'thinking', thinking: '同时跑 4 个命令' },
+            { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls 1' } },
+            { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'ls 2' } },
+            { type: 'toolCall', id: 'c3', name: 'bash', arguments: { command: 'ls 3' } },
+            { type: 'toolCall', id: 'c4', name: 'bash', arguments: { command: 'ls 4' } },
+          ],
+        },
+      ],
+    },
+    ...['c1', 'c2', 'c3', 'c4'].map((cid, i) => ({
+      id: String(5 + i),
+      kind: 'pi.tool-result',
+      createdAt: t0 + 31_500,
+      model: [
+        {
+          role: 'toolResult',
+          toolCallId: cid,
+          toolName: 'bash',
+          content: [{ type: 'text', text: 'ok' }],
+          isError: false,
+          timestamp: t0 + 31_500,
+          durationMs: 10_000,
+        },
+      ],
+    })),
+    {
+      id: '9',
+      kind: 'pi.assistant',
+      model: [
+        {
+          role: 'assistant',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          timestamp: t0 + 31_500,
+          durationMs: 500,
+          stopReason: 'stop',
+          content: [{ type: 'text', text: '完成并发检查。' }],
+        },
+      ],
+    },
+  ]
+
+  const turn = buildTimelineItems(entries).find((item): item is AssistantTurn => item.kind === 'assistant')!
+  assert.equal(turn.modelDurationMs, 2_000, 'modelDurationMs excludes superseded failed attempts')
+  assert.equal(turn.retryCount, 2)
+  assert.equal(turn.retryDurationMs, 20_000)
+  assert.equal(turn.lastRetryReason, 'request timeout')
+  assert.equal(turn.toolDurationMs, 40_000)
+  assert.equal(turn.toolWallDurationMs, 10_000)
+
+  const htmlZh = renderToString(
+    e(
+      HostStoreProviders,
+      { value: makeMockStore({ conversations: [conv], locale: 'zh-CN' }) },
+      e(ConversationTimeline, { conversation: conv, detailEntries: entries, onRequestEdit: () => {} }),
+    ),
+  )
+  // StepGroup 显示 11.5s（1.5s + 10s 并集），而非 41.5s
+  assert.match(htmlZh, /class="trace-group-meta tabular-nums">11\.5s</)
+  assert.match(htmlZh, /重试 2 次/)
+  assert.match(htmlZh, /模型 2\.0s · 重试 2 次 \(20\.0s\) · 工具 10\.0s（累计 40\.0s）/)
+
+  const htmlEn = renderToString(
+    e(
+      HostStoreProviders,
+      { value: makeMockStore({ conversations: [conv], locale: 'en' }) },
+      e(ConversationTimeline, { conversation: conv, detailEntries: entries, onRequestEdit: () => {} }),
+    ),
+  )
+  assert.match(htmlEn, /Retried 2x/)
+  assert.match(htmlEn, /Model 2\.0s · Retries 2x \(20\.0s\) · Tools 10\.0s \(cumulative 40\.0s\)/)
+
+  // 2. 单次未重试的失败/中止回合不误标 retryCount，保留自身模型耗时；遗留无时间戳工具回退 Tools cumulative
+  const singleAbortEntries: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: '中止请求', origin: 'human' } },
+    {
+      id: '2',
+      kind: 'pi.assistant',
+      model: [
+        { role: 'assistant', timestamp: t0, durationMs: 3_000, stopReason: 'aborted', content: [{ type: 'text', text: '半截输出' }] },
+      ],
+    },
+  ]
+  const abortedTurn = buildTimelineItems(singleAbortEntries).find(
+    (item): item is AssistantTurn => item.kind === 'assistant',
+  )!
+  assert.equal(abortedTurn.retryCount, undefined)
+  assert.equal(abortedTurn.modelDurationMs, 3_000)
+
+  // 连续两次失败：第 1 次被第 2 次重试取代（retryCount = 1），第 2 次作为未再重试的尾尝试留作 modelDurationMs
+  const doubleFailTurn = buildTimelineItems([
+    { id: '1', kind: 'helmx.input', data: { text: '连续失败', origin: 'human' } },
+    {
+      id: '2',
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', durationMs: 4_000, stopReason: 'deferred', content: [{ type: 'text', text: 'd1' }] }],
+    },
+    {
+      id: '3',
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', durationMs: 6_000, stopReason: 'error', content: [{ type: 'text', text: 'e2' }] }],
+    },
+  ]).find((item): item is AssistantTurn => item.kind === 'assistant')!
+  assert.equal(doubleFailTurn.retryCount, 1)
+  assert.equal(doubleFailTurn.retryDurationMs, 4_000)
+  assert.equal(doubleFailTurn.modelDurationMs, 6_000)
+
+  // 遗留无时间戳并行工具：省略 toolWallDurationMs 并回退「Tools cumulative」
+  const legacyParallelEntries: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: '旧工具', origin: 'human' } },
+    {
+      id: '2',
+      kind: 'pi.assistant',
+      model: [
+        {
+          role: 'assistant',
+          durationMs: 1_000,
+          content: [
+            { type: 'toolCall', id: 'l1', name: 'bash', arguments: {} },
+            { type: 'toolCall', id: 'l2', name: 'bash', arguments: {} },
+          ],
+        },
+      ],
+    },
+    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'l1', toolName: 'bash', content: 'ok', isError: false, durationMs: 5_000 }] },
+    { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'l2', toolName: 'bash', content: 'ok', isError: false, durationMs: 5_000 }] },
+    { id: '5', kind: 'pi.assistant', model: [{ role: 'assistant', durationMs: 500, stopReason: 'stop', content: [{ type: 'text', text: 'done' }] }] },
+  ]
+  const legacyTurn = buildTimelineItems(legacyParallelEntries).find(
+    (item): item is AssistantTurn => item.kind === 'assistant',
+  )!
+  assert.equal(legacyTurn.toolWallDurationMs, undefined)
+  assert.equal(legacyTurn.toolDurationMs, 10_000)
+  const htmlLegacy = renderToString(
+    e(
+      HostStoreProviders,
+      { value: makeMockStore({ conversations: [conv], locale: 'en' }) },
+      e(ConversationTimeline, { conversation: conv, detailEntries: legacyParallelEntries, onRequestEdit: () => {} }),
+    ),
+  )
+  assert.match(htmlLegacy, /Tools cumulative 10\.0s/)
 })
 
 test('ConversationTimeline：回合处于 busy（working/live）时不提前渲染时间与耗时', { timeout: 60_000 }, () => {

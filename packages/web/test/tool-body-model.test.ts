@@ -409,3 +409,32 @@ test('summarizeStepGroup：0 / 负值 / 非有限 / 缺失的模型响应耗时�
   assert.equal(partial.modelDurationMs, 1600)
   assert.equal('toolDurationMs' in partial, false)
 })
+
+test('summarizeStepGroup：按 endedAt 与 durationMs 计算并行工具精确区间并集 toolWallDurationMs，无时间戳混入时不伪造', { timeout: 60_000 }, () => {
+  // 1. 4 个并发工具同时跑 10s（区间高度重叠）：累计 40s，墙钟并集 10s
+  const parallel = summarizeStepGroup([
+    toolStep({ key: 't1', status: 'done', endedAt: 100_000, durationMs: 10_000 }),
+    toolStep({ key: 't2', status: 'done', endedAt: 100_200, durationMs: 10_000 }),
+    toolStep({ key: 't3', status: 'done', endedAt: 99_900, durationMs: 9_800 }),
+    toolStep({ key: 't4', status: 'done', endedAt: 100_100, durationMs: 9_900 }),
+  ])
+  // 最早起点 90_000 (100_000 - 10_000)，最晚终点 100_200 -> 并集 10_200ms
+  assert.equal(parallel.toolDurationMs, 39_700)
+  assert.equal(parallel.toolWallDurationMs, 10_200)
+
+  // 2. 两段互不重叠的串行工具（中间间隔 5s）：并集恰好等于之和 3_000ms
+  const sequential = summarizeStepGroup([
+    toolStep({ key: 's1', status: 'done', endedAt: 20_000, durationMs: 1_000 }),
+    toolStep({ key: 's2', status: 'done', endedAt: 27_000, durationMs: 2_000 }),
+  ])
+  assert.equal(sequential.toolDurationMs, 3_000)
+  assert.equal(sequential.toolWallDurationMs, 3_000)
+
+  // 3. 混入一个缺少 endedAt 的正耗时旧结果时，省略 toolWallDurationMs，保留累计 toolDurationMs
+  const mixed = summarizeStepGroup([
+    toolStep({ key: 'm1', status: 'done', endedAt: 50_000, durationMs: 3_000 }),
+    toolStep({ key: 'm2', status: 'done', durationMs: 2_000 }),
+  ])
+  assert.equal(mixed.toolDurationMs, 5_000)
+  assert.equal('toolWallDurationMs' in mixed, false)
+})

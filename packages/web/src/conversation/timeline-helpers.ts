@@ -542,3 +542,33 @@ export function findLatestProcessTurnKey(items: ReadonlyArray<TimelineItem>): st
   }
   return undefined
 }
+
+/**
+ * Compute the total length of the union of closed/half-open positive `[start, end]` intervals.
+ * Ignores non-finite or non-positive-span intervals; returns `undefined` when nothing valid remains.
+ */
+export function unionDurationMs(intervals: ReadonlyArray<readonly [number, number]>): number | undefined {
+  const valid: Array<readonly [number, number]> = []
+  for (const [start, end] of intervals) {
+    if (typeof start === 'number' && typeof end === 'number' && Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      valid.push([start, end])
+    }
+  }
+  if (valid.length === 0) return undefined
+  valid.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]))
+  let total = 0
+  let curStart = valid[0]![0]
+  let curEnd = valid[0]![1]
+  for (let i = 1; i < valid.length; i += 1) {
+    const [nextStart, nextEnd] = valid[i]!
+    if (nextStart <= curEnd) {
+      if (nextEnd > curEnd) curEnd = nextEnd
+    } else {
+      total += curEnd - curStart
+      curStart = nextStart
+      curEnd = nextEnd
+    }
+  }
+  total += curEnd - curStart
+  return total > 0 ? total : undefined
+}

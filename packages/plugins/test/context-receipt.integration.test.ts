@@ -117,6 +117,13 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
   assert.ok(doc1 !== null)
   assert.equal(doc1.latest.seq, 1)
   assert.equal(doc1.latest.model, 'faux/faux-1')
+  assert.equal(doc1.latest.outcome, 'ok')
+  assert.ok(doc1.latest.measuredUsage !== undefined, 'settled ok turn captures faux provider measuredUsage')
+  assert.ok(doc1.latest.measuredUsage.promptTokens > 0)
+  assert.ok(doc1.latest.measuredUsage.outputTokens > 0)
+  assert.ok(doc1.latest.measuredUsage.cacheHitRate >= 0 && doc1.latest.measuredUsage.cacheHitRate <= 1)
+  assert.equal(doc1.latest.estimatedTokensDelta, undefined)
+  assert.equal(doc1.latest.promptTokensDelta, undefined)
   assert.equal(doc1.latest.baselineStatus, 'reset')
   assert.equal(doc1.latest.resetReason, 'initial')
   assert.equal(doc1.latest.prefixChanged, false)
@@ -157,11 +164,15 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
     procToken.dispose()
   }
 
-  // 2. Second turn under same model & plugins -> stable
+  // 2. Second turn under same model & plugins -> stable + measured deltas
   await env.app.kernel.conversations.submitInput(conv.id, 'second prompt')
   await env.app.kernel.conversations.waitForIdle(conv.id)
   const doc2 = receiptDocOf(env, conv.id)!
   assert.equal(doc2.latest.seq, 2)
+  assert.equal(doc2.latest.outcome, 'ok')
+  assert.ok(doc2.latest.measuredUsage !== undefined)
+  assert.equal(typeof doc2.latest.estimatedTokensDelta, 'number')
+  assert.equal(typeof doc2.latest.promptTokensDelta, 'number')
   assert.equal(doc2.latest.baselineStatus, 'stable')
   assert.equal(doc2.latest.prefixChanged, false)
   assert.equal(doc2.latest.prefixSha256, doc1.latest.prefixSha256)
@@ -178,16 +189,19 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
   assert.ok(doc3.latest.changedReasons.includes('tools_changed'))
   assert.ok(doc3.latest.removedToolNames.includes('update_steps'))
 
-  // 4. Switch conversation model -> baseline reset, NO false drift alarm
+  // 4. Switch conversation model -> baseline reset, NO false drift alarm & no cross-model deltas
   await env.app.kernel.conversations.updateConversation(conv.id, { model: 'faux/faux-2' })
   await env.app.kernel.conversations.submitInput(conv.id, 'fourth prompt')
   await env.app.kernel.conversations.waitForIdle(conv.id)
   const doc4 = receiptDocOf(env, conv.id)!
   assert.equal(doc4.latest.seq, 4)
   assert.equal(doc4.latest.model, 'faux/faux-2')
+  assert.equal(doc4.latest.outcome, 'ok')
   assert.equal(doc4.latest.baselineStatus, 'reset')
   assert.equal(doc4.latest.resetReason, 'model_changed')
   assert.equal(doc4.latest.prefixChanged, false)
+  assert.equal(doc4.latest.estimatedTokensDelta, undefined)
+  assert.equal(doc4.latest.promptTokensDelta, undefined)
 
   // History action returns all 4 newest first
   const historyRes = (await env.app.kernel.plugins.invokeAction(
@@ -207,9 +221,12 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
   await env.app.kernel.conversations.waitForIdle(conv.id)
   const doc5 = receiptDocOf(env, conv.id)!
   assert.equal(doc5.latest.seq, 5)
+  assert.equal(doc5.latest.outcome, 'ok')
   assert.equal(doc5.latest.baselineStatus, 'reset')
   assert.equal(doc5.latest.resetReason, 'context_boundary')
   assert.equal(doc5.latest.prefixChanged, false)
+  assert.equal(doc5.latest.estimatedTokensDelta, undefined)
+  assert.equal(doc5.latest.promptTokensDelta, undefined)
 
   // 6. Disable & re-enable removes UI & doc, and restarts clean without stale memory
   await env.app.kernel.plugins.disable(CONTEXT_RECEIPT_PLUGIN_ID)

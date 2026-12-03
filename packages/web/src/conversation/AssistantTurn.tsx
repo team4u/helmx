@@ -192,16 +192,48 @@ function AssistantTurnContent({
   }
   const hasModelDuration = turn.modelDurationMs !== undefined && turn.modelDurationMs > 0
   const hasToolDuration = turn.toolDurationMs !== undefined && turn.toolDurationMs > 0
+  const retryCount = turn.retryCount !== undefined && turn.retryCount > 0 ? turn.retryCount : 0
+  const hasRetry = retryCount > 0
+  const hasRetryDuration = turn.retryDurationMs !== undefined && turn.retryDurationMs > 0
+  const effectiveToolMs = turn.toolWallDurationMs ?? turn.toolDurationMs
+  const hasEffectiveToolDuration = effectiveToolMs !== undefined && effectiveToolMs > 0
+  const hasToolOverlap =
+    turn.toolWallDurationMs !== undefined &&
+    turn.toolDurationMs !== undefined &&
+    turn.toolDurationMs > turn.toolWallDurationMs
+  const showRetryFooter = !isGenerating && hasRetry
   const showBreakdown =
-    hasToolDuration ||
+    hasEffectiveToolDuration ||
+    hasRetry ||
     (hasModelDuration && turn.durationMs !== undefined && turn.durationMs !== turn.modelDurationMs)
   const breakdownParts: string[] = []
   if (showBreakdown) {
     if (hasModelDuration) {
       breakdownParts.push(t('conv.turn.modelDuration', { duration: formatDurationMs(turn.modelDurationMs) }))
     }
-    if (hasToolDuration) {
-      breakdownParts.push(t('conv.turn.toolsDuration', { duration: formatDurationMs(turn.toolDurationMs) }))
+    if (hasRetry) {
+      breakdownParts.push(
+        hasRetryDuration
+          ? t('conv.turn.retryDuration', {
+              count: retryCount,
+              duration: formatDurationMs(turn.retryDurationMs),
+            })
+          : t('conv.turn.retriedBadge', { count: retryCount }),
+      )
+    }
+    if (hasEffectiveToolDuration) {
+      if (hasToolOverlap) {
+        breakdownParts.push(
+          t('conv.turn.toolsWallWithCumulative', {
+            wall: formatDurationMs(turn.toolWallDurationMs),
+            cumulative: formatDurationMs(turn.toolDurationMs),
+          }),
+        )
+      } else if (turn.toolWallDurationMs !== undefined) {
+        breakdownParts.push(t('conv.turn.toolsWallDuration', { duration: formatDurationMs(turn.toolWallDurationMs) }))
+      } else if (hasToolDuration) {
+        breakdownParts.push(t('conv.turn.toolsDuration', { duration: formatDurationMs(turn.toolDurationMs) }))
+      }
     }
   }
   const tooltipLines = [baseTooltipText, breakdownParts.join(' · ')].filter((line) => line !== '')
@@ -225,8 +257,34 @@ function AssistantTurnContent({
   if (showBreakdown && hasModelDuration) {
     metaPopoverItems.push({ key: t('conv.turn.metaModelTime'), value: formatDurationMs(turn.modelDurationMs) })
   }
-  if (showBreakdown && hasToolDuration) {
-    metaPopoverItems.push({ key: t('conv.turn.metaToolsTime'), value: formatDurationMs(turn.toolDurationMs) })
+  if (showBreakdown && hasRetry) {
+    metaPopoverItems.push({
+      key: t('conv.turn.metaRetryTime'),
+      value: hasRetryDuration
+        ? t('conv.turn.metaRetryValueWithDuration', {
+            duration: formatDurationMs(turn.retryDurationMs),
+            count: retryCount,
+          })
+        : t('conv.turn.metaRetryValueCountOnly', { count: retryCount }),
+    })
+    if (turn.lastRetryReason !== undefined && turn.lastRetryReason !== '') {
+      metaPopoverItems.push({ key: t('conv.turn.metaRetryReason'), value: turn.lastRetryReason })
+    }
+  }
+  if (showBreakdown && hasEffectiveToolDuration) {
+    if (turn.toolWallDurationMs !== undefined) {
+      metaPopoverItems.push({
+        key: t('conv.turn.metaToolsWallTime'),
+        value: hasToolOverlap
+          ? t('conv.turn.metaToolsWallValueWithCumulative', {
+              wall: formatDurationMs(turn.toolWallDurationMs),
+              cumulative: formatDurationMs(turn.toolDurationMs),
+            })
+          : formatDurationMs(turn.toolWallDurationMs),
+      })
+    } else if (hasToolDuration) {
+      metaPopoverItems.push({ key: t('conv.turn.metaToolsTime'), value: formatDurationMs(turn.toolDurationMs) })
+    }
   }
 
   return (
@@ -291,9 +349,9 @@ function AssistantTurnContent({
           ) : null}
         </span>
       ) : null}
-      {hasTimeInfo || showHoverBar || showModelTag ? (
+      {hasTimeInfo || showHoverBar || showModelTag || showRetryFooter ? (
         <div className="msg-ai-footer">
-          {showModelTag || hasTimeInfo ? (
+          {showModelTag || hasTimeInfo || showRetryFooter ? (
             <PopoverRoot>
               <PopoverTrigger asChild>
                 <button
@@ -307,11 +365,17 @@ function AssistantTurnContent({
                       <span className="mono">{modelShort}</span>
                     </span>
                   ) : null}
-                  {hasTimeInfo ? (
-                    <span className="msg-time-meta" title={tooltipText}>
+                  {hasTimeInfo || showRetryFooter ? (
+                    <span className="msg-time-meta" title={tooltipText || undefined}>
                       {displayTime !== '' ? <span>{displayTime}</span> : null}
                       {displayTime !== '' && durationText !== '' ? <span className="msg-time-sep">·</span> : null}
                       {durationText !== '' ? <span className="tabular-nums">{t('conv.turn.took', { duration: durationText })}</span> : null}
+                      {(displayTime !== '' || durationText !== '') && showRetryFooter ? (
+                        <span className="msg-time-sep">·</span>
+                      ) : null}
+                      {showRetryFooter ? (
+                        <span className="tabular-nums">{t('conv.turn.retriedBadge', { count: retryCount })}</span>
+                      ) : null}
                     </span>
                   ) : null}
                 </button>

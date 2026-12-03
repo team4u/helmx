@@ -33,6 +33,8 @@ export {
   type ContextReceiptChangeReason,
   type ContextReceiptGetResult,
   type ContextReceiptHistoryResult,
+  type ContextReceiptMeasuredUsage,
+  type ContextReceiptOutcome,
   type ContextReceiptPluginOptions,
   type ContextReceiptRecord,
   type ContextReceiptResetReason,

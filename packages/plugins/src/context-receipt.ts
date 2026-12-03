@@ -16,6 +16,7 @@ import {
   CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA,
   CONTEXT_RECEIPT_MAX_HISTORY,
   CONTEXT_RECEIPT_PLUGIN_ID,
+  asAssistantEntryFact,
   asConversationTurnContextEvent,
   type ContextReceiptGetResult,
   type ContextReceiptHistoryResult,
@@ -32,6 +33,8 @@ export {
   type ContextReceiptChangeReason,
   type ContextReceiptGetResult,
   type ContextReceiptHistoryResult,
+  type ContextReceiptMeasuredUsage,
+  type ContextReceiptOutcome,
   type ContextReceiptRecord,
   type ContextReceiptResetReason,
   type ContextReceiptSection,
@@ -88,14 +91,26 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
         if (!active) return
         const entry = asConversationEntryEvent(raw)
         if (!entry) return
-        if (!CONTEXT_INVALIDATION_ENTRY_KINDS.has(entry.kind)) return
-        const clearLatest = tracker.markContextBoundary(entry.conversationId, {
-          clearLatest: entry.kind === 'pi.reset',
-        })
-        if (clearLatest) {
-          ignoreConversationNotFound(() => {
-            receiptDoc.set(entry.conversationId, null)
+        if (CONTEXT_INVALIDATION_ENTRY_KINDS.has(entry.kind)) {
+          const clearLatest = tracker.markContextBoundary(entry.conversationId, {
+            clearLatest: entry.kind === 'pi.reset',
           })
+          if (clearLatest) {
+            ignoreConversationNotFound(() => {
+              receiptDoc.set(entry.conversationId, null)
+            })
+          }
+          return
+        }
+        if (entry.kind === 'pi.assistant') {
+          const fact = asAssistantEntryFact(raw, (text) => ctx.host.redact(text))
+          if (!fact) return
+          const doc = tracker.observeAssistantEntry(fact)
+          if (doc !== null) {
+            ignoreConversationNotFound(() => {
+              receiptDoc.set(fact.conversationId, doc)
+            })
+          }
         }
       })
 

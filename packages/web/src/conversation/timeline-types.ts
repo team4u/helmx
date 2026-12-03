@@ -52,6 +52,8 @@ export interface ToolTrace {
   resultEntryId?: string
   /** Time of the persisted entry holding the tool call; omitted while a streaming call has no record yet. */
   startedAt?: number
+  /** Settlement timestamp of the persisted `pi.tool-result` message (ms epoch); undefined on unanchored legacy rows. */
+  endedAt?: number
   durationMs?: number
   /** Artifact reference detected in the output (kernel Spill marker / art_ prefix), feeding the "open full artifact" button. */
   artifactRef?: string
@@ -101,6 +103,14 @@ export interface AssistantTurn {
   durationMs?: number
   modelDurationMs?: number
   toolDurationMs?: number
+  /** Exact wall-clock tool execution time (interval union over `[endedAt - durationMs, endedAt]`) when every positive tool has `endedAt`. */
+  toolWallDurationMs?: number
+  /** Count of superseded failed/aborted/deferred attempts before settling or current retry; omitted when 0. */
+  retryCount?: number
+  /** Total latency (ms) across superseded retry attempts; omitted when 0 or unavailable. */
+  retryDurationMs?: number
+  /** Bounded diagnostic/stopReason summary from the latest superseded attempt. */
+  lastRetryReason?: string
 }
 
 export interface HumanInputItem {

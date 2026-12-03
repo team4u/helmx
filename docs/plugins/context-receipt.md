@@ -1,22 +1,24 @@
 # 上下文回执（`builtin:context-receipt`）
 
-`builtin:context-receipt` 为每次模型请求生成一张轻量「上下文结构与 Prompt Cache 稳定性回执」，在聊天输入区状态行展示紧凑药丸（`#序号 · ~估算Tokens`），点击打开详情浮层即可查看基础系统词、各个 Prompt 分段、实际下发工具声明与历史消息的字符/Token 占用分布，以及同模型/同上下文基线下的前缀摘要（`prefixSha256`）漂移定位。
+`builtin:context-receipt` 为每次模型请求生成一张轻量「上下文结构、实测缓存命中与 Prompt Cache 稳定性回执」，在聊天输入区状态行展示紧凑药丸（结算前 `#序号 · ~估算Tokens`，拿到实测 usage 后升级为 `#序号 · 实测输入 · 缓存命中率%`），点击打开详情浮层即可对照「前缀为什么变（4 桶字符/Token 分布、分段与工具 diff）」与「缓存到底掉没掉（Provider 实测 `cacheRead` 命中率、相对基线的 `promptTokensDelta` / `estimatedTokensDelta` 与输出/耗时/重试结果）」。
 
 ## 为什么好用 / 适用场景
 
-- **直观拆解每轮上下文组成**：发送消息或工具多轮循环后，一键查看「基础系统词 / 提示分段 / 下发工具 / 历史消息」四桶估算占比，并按 `warn` 告警 → 发生变更的分段 → 字符长度倒序排列各个 Prompt 分段（如 `profile.system`、`profile.agents`、`profile.skills`、`memory.core`、`prompt.actions`），快速发现膨胀或缺失资产（`*.assets-missing` / `*-unavailable`）。
-- **定位 Prompt Cache 失效根因**：实时对比同模型同上下文边界内连续两次请求的 `prefixSha256`，一旦发生漂移即给出精确分类（`base_system`、`sections_changed`、`sections_added`、`sections_removed`、`sections_reordered`、`tools_changed`）及增删的工具/分段名。
-- **绝不制造假警报**：围绕 `(model, boundaryEpoch)` 锚点对比基线——切换模型、新起/重置对话（`pi.reset`）、上下文压缩（`pi.compaction`）或回溯（`helmx.rewind`）会自动重置对比基线，如实标注 `resetReason`，绝不把正常切换误报为缓存破坏。
+- **直观拆解每轮上下文组成与实测增量**：发送消息或工具多轮循环后，一键查看「基础系统词 / 提示分段 / 下发工具 / 历史消息」四桶估算占比，并结合结算后的 Provider 实测输入总量与相对上次请求的 Token 增量（`promptTokensDelta` / `estimatedTokensDelta`），迅速揪出某一步突然塞入大段内容的元凶；各分段按 `warn` 告警 → 发生变更的分段 → 字符长度倒序排列，快速发现缺失资产（`*.assets-missing` / `*-unavailable`）。
+- **因果打通 Prompt Cache 失效根因与命中率**：请求发出前对比同 `(model, boundaryEpoch)` 下的 `prefixSha256` 给出精确漂移原因（`base_system`、`sections_changed`、`sections_added`、`sections_removed`、`sections_reordered`、`tools_changed`）及增删明细；请求结算后同步关联同一 `(conversationId, taskId)` 下 Provider 返回的实测 `cacheRead / cacheWrite / input` 与 `cacheHitRate`，区分“前缀漂移打穿缓存”与“网关过期/无缓存能力”。
+- **绝不制造假警报与假 `0%`**：围绕 `(model, boundaryEpoch)` 锚点对比基线（切换模型、`pi.reset`、`pi.compaction`、`helmx.rewind` 重置基线且不计算虚假 `promptTokensDelta`/`estimatedTokensDelta`）；仅在请求正常结算且 `promptTokens > 0` 时展示 `measuredUsage` 与命中率——请求中（`pending`）、失败/中止/挂起（`error`/`aborted`/`deferred`）及未上报 `usage` 的兼容端点均诚实省略 `measuredUsage`，绝不伪造 `0%`。
 
 ## 核心机制与数据流
 
-本插件严格遵循**机制与策略分离**：内核仅在 `HookBridge.transformBeforeTurn` 收敛最终发往模型的请求消息后，旁路派发一次无内容、经过 `SecretStash` 脱敏的进程内瞬态事件 `conversation.turn_context`（不落库、不进全局 `HelmxEvent` / SSE / replay ring）；基线对比、近期环形缓存与状态展示全部由 `builtin:context-receipt` 负责。
+本插件严格遵循**机制与策略分离**：内核仅在 `HookBridge.transformBeforeTurn` 收敛最终发往模型的请求消息后，旁路派发一次无内容、经过 `SecretStash` 脱敏的进程内瞬态事件 `conversation.turn_context`（不落库、不进全局 `HelmxEvent` / SSE / replay ring）；`builtin:context-receipt` 同时监听持久化的 `conversation.entry`（`pi.assistant`），按 `(conversationId, taskId)` **FIFO 配对尚处于 `pending` 的最早一条回执**，原位回填 `outcome`、`durationMs`、`measuredUsage`、`promptTokensDelta` 与脱敏裁剪后的 `errorMessage`——保证同 `taskId` 多轮重试时每条尝试按顺序独立结算、互不覆盖，且延迟到达的回包不会在 `pi.reset` 之后复活旧胶囊。
 
 ```mermaid
 flowchart LR
   Hook["内核 HookBridge.transformBeforeTurn 收敛终态消息"] --> Builder["buildTurnContextEvent (无内容 SHA-256 与尺寸计量)"]
   Builder --> Transient["EventHub.dispatchTransientTurnContext (conversation.turn_context)"]
   Transient --> Tracker["纯状态机 ContextReceiptTracker (tracker.ts)"]
+  Entry["conversation.entry (pi.assistant)"] --> Fact["asAssistantEntryFact (usage/outcome/耗时 + redact)"]
+  Fact -->|"(conversationId, taskId) FIFO 回填"| Tracker
   Tracker -->|"每会话最多保留 10 条环形历史"| Memory["进程内历史缓冲 (get / history)"]
   Tracker --> SessionDoc["瞬态公共 sessionDoc (receipt, durable: false)"]
   SessionDoc -->|"专用 SSE 订阅"| Pill["输入区状态胶囊与详情浮层 (ContextReceiptPill)"]
@@ -27,8 +29,9 @@ flowchart LR
 
 - **仅计入真正发给模型的 SDK 工具**：工具字节数与 `toolsSha256` 严格取自收敛后 `finalMessages` 上通过 `getCurrentTools()` 解析出的 `{ name, description, parameters }`，与发送顺序一致，主动排除仅在内核内部校验使用的 `structuredOutputSchema` 与 `presentationMetaSchema`。
 - **与内核估算完全同源**：系统折叠与字符/Token 估算直接复用 `context-usage.ts` 的 `getCurrentSystemMessage`、`estimateMessageChars` 与 `estimateTokens`（图片块按 `4800` 字符折算），不平行维护第二套口径。
+- **实测命中率与未上报保护**：`promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens`、`cacheHitRate = clamp(cacheReadTokens / promptTokens, 0, 1)`；仅当 `outcome === 'ok'` 且 `promptTokens > 0` 时写入 `measuredUsage`，失败尝试（`error`/`aborted`/`deferred`）或未上报 `usage` 的后端永不伪造 `0%`；同基线 `promptTokensDelta` 自动跳过失败尝试，跨模型或边界重置时不跨基线作差。
 - **相对顺序感知重排**：插入或删除部分 Prompt 分段不会把未改相对顺序的保留分段误判为 `sections_reordered`；仅当共同分段相对先后顺序真实改变时才标记重排。
-- **零正文与先脱敏后哈希**：事件与回执只保留字符数、Token 估算值、分段/工具名称及 `SHA-256` 摘要，不携带任何提示词正文或 Tool JSON Schema 原文；计算摘要前先经过 `SecretStash.redact`。
+- **零正文与先脱敏后哈希**：事件与回执只保留字符数、Token 估算值、分段/工具名称及 `SHA-256` 摘要，不携带任何提示词正文或 Tool JSON Schema 原文；计算摘要前及提取失败 `errorMessage` 时均经过 `SecretStash.redact`。
 
 ## 动作、工具与 CLI 速查
 
@@ -36,14 +39,14 @@ flowchart LR
 
 | Action | CLI 命令 | 说明 |
 | :--- | :--- | :--- |
-| `get` | `helmx context-receipt get [--conversation-id <n> \| --current]` | 读取指定或当前会话的最新请求上下文回执（未观测过返回 `latest: null`）与内存保留条数 |
-| `history` | `helmx context-receipt history [--conversation-id <n> \| --current] [--limit <1-10>]` | 按时间倒序读取最近最多 10 次模型请求的上下文回执历史 |
+| `get` | `helmx context-receipt get [--conversation-id <n> \| --current]` | 读取指定或当前会话的最新请求上下文回执（含 `outcome`、`measuredUsage`、命中率与增量；未观测过返回 `latest: null`） |
+| `history` | `helmx context-receipt history [--conversation-id <n> \| --current] [--limit <1-10>]` | 按时间倒序读取最近最多 10 次模型请求的上下文回执历史（含失败重试尝试与各自实测结果） |
 
 ## 界面贡献与交互
 
 - **扩展插槽**：向 `COMPOSER_STATUS_SLOT` 注册 `ContextReceiptPill`（仅当存在有效回执时显示，无回执与新建待命态自动隐藏）。
-- **状态语法**：正常态呈中性 `22px` `.helmx-toolbar-pill`（`#seq · ~N`）；当同基线出现前缀漂移（`prefixChanged: true`）或存在缺失/不可用告警分段（`warnCount > 0`）时切换为 `.helmx-toolbar-pill--warn`。
-- **详情浮层**：点击胶囊弹出 Radix `Popover`，按需通过 `history` 动作拉取最近请求并支持切换比对不同 `#seq` 回执，展开查看工具名称与缺失分段详情。
+- **状态语法**：正常态呈中性 `22px` `.helmx-toolbar-pill`（未结算时 `#seq · ~N`，已获实测 usage 时 `#seq · N · X%`）；当同基线出现前缀漂移（`prefixChanged: true`）、存在缺失/不可用告警分段（`warnCount > 0`）或当前请求处于 `error`/`aborted`/`deferred` 失败态时切换为 `.helmx-toolbar-pill--warn`（命中率本身保持中性展示，不把不支持缓存的网关误判为告警）。
+- **详情浮层**：点击胶囊弹出 Radix `Popover`，在打开状态下若最新请求刚结算完成也会同步刷新 `history` 并叠加最新实测态；支持切换比对不同 `#seq` 历史回执（按钮附带命中率/失败与 `!` 漂移标记），查看「实测回执（缓存命中构成 + 输入/增量/输出）」、4 桶结构、排序分段与可折叠工具清单。
 
 ## 存储、隔离与停用语义
 

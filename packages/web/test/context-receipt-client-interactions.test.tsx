@@ -83,6 +83,7 @@ function makeReceipt(overrides: Partial<ContextReceiptRecord> = {}): ContextRece
     model: 'openai/gpt-5',
     boundaryEpoch: 0,
     at: 1_700_000_000_000,
+    outcome: 'ok',
     baseSystemChars: 400,
     baseSystemEstimatedTokens: 100,
     baseSystemSha256: hex('a'),
@@ -465,6 +466,136 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
       const alertBox = document.body.querySelector('.context-receipt-error[role="alert"]')
       assert.ok(alertBox !== null)
       assert.match(alertBox.textContent ?? '', /history backend offline/)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
+  test('renders measured cache hit rate & prompt delta in pill/popover, stays honest on pending/unreported/failed, and refreshes live open Popover on settlement', TIMEOUT, async () => {
+    const r1 = makeReceipt({
+      seq: 1,
+      outcome: 'ok',
+      durationMs: 1_800,
+      warnCount: 0,
+      measuredUsage: {
+        inputTokens: 1_000,
+        cacheReadTokens: 9_000,
+        cacheWriteTokens: 0,
+        promptTokens: 10_000,
+        outputTokens: 320,
+        cacheHitRate: 0.9,
+      },
+    })
+    const r2Pending = makeReceipt({
+      seq: 2,
+      outcome: 'pending',
+      warnCount: 0,
+      baselineStatus: 'drifted',
+      prefixChanged: true,
+      changedReasons: ['tools_changed'],
+      totalEstimatedTokens: 12_500,
+      estimatedTokensDelta: 2_500,
+    })
+    const r2Settled = makeReceipt({
+      seq: 2,
+      outcome: 'ok',
+      durationMs: 2_400,
+      warnCount: 0,
+      baselineStatus: 'drifted',
+      prefixChanged: true,
+      changedReasons: ['tools_changed'],
+      totalEstimatedTokens: 12_500,
+      estimatedTokensDelta: 2_500,
+      promptTokensDelta: 2_400,
+      measuredUsage: {
+        inputTokens: 10_900,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 1_000,
+        promptTokens: 12_400,
+        outputTokens: 450,
+        cacheHitRate: 0.0403,
+      },
+    })
+
+    let settled = false
+    const harness = createSessionDocHarness({ latest: r2Pending, historyCount: 2 })
+    const { ctx, calls } = makeCtx({
+      locale: 'zh-CN',
+      onHistory: async () => ({
+        conversationId: 10,
+        receipts: [settled ? r2Settled : r2Pending, r1],
+        totalStored: 2,
+      }),
+    })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            PluginClientHostContext.Provider,
+            { value: harness.hostPort },
+            e(PluginClientContext.Provider, { value: ctx }, e(ContextReceiptPill, { conversation: makeConv(10) })),
+          ),
+        )
+      })
+
+      // Pending drifted pill shows ~estimate + drifted tag, NEVER 0%
+      const pendingPill = container.querySelector('button.context-receipt-trigger')!
+      assert.match(pendingPill.textContent ?? '', /#2/)
+      assert.match(pendingPill.textContent ?? '', /~12\.5k/)
+      assert.equal((pendingPill.textContent ?? '').includes('%'), false)
+
+      // Open Popover while #2 is still pending -> shows In flight badge & estimated delta
+      await act(async () => {
+        pendingPill.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      const openPop = document.body.querySelector('.context-receipt-popover')!
+      assert.match(openPop.textContent ?? '', /请求中/)
+      assert.match(openPop.textContent ?? '', /\+2\.5k/)
+
+      // Live SSE settles #2 while Popover remains open -> history refreshes AND latest overlay updates UI immediately
+      settled = true
+      await act(async () => {
+        harness.setDoc(10, { latest: r2Settled, historyCount: 2 })
+      })
+      assert.ok(calls.length >= 2, 're-queries history when outcome settles while popover is open')
+      assert.match(pendingPill.textContent ?? '', /12\.4k/)
+      assert.match(pendingPill.textContent ?? '', /4%/)
+      assert.match(openPop.textContent ?? '', /2\.4s/)
+      assert.match(openPop.textContent ?? '', /4%/)
+      assert.match(openPop.textContent ?? '', /读 500 \/ 写 1k \/ 新输入 10\.9k/)
+      assert.match(openPop.textContent ?? '', /\+2\.4k/)
+
+      // Unreported ok receipt (no measuredUsage) never shows 0%
+      const unreported = makeReceipt({ seq: 3, outcome: 'ok', warnCount: 0 })
+      await act(async () => {
+        harness.setDoc(10, { latest: unreported, historyCount: 1 })
+      })
+      assert.equal((pendingPill.textContent ?? '').includes('%'), false)
+      assert.match(openPop.textContent ?? '', /供应商未上报实测用量/)
+
+      // Failed error receipt turns pill warn, shows failed tag + redacted error, and never fabricates 0%
+      const failed = makeReceipt({
+        seq: 4,
+        outcome: 'error',
+        durationMs: 5_200,
+        warnCount: 0,
+        errorMessage: 'upstream rate limit exceeded',
+      })
+      await act(async () => {
+        harness.setDoc(10, { latest: failed, historyCount: 1 })
+      })
+      assert.equal(pendingPill.classList.contains('helmx-toolbar-pill--warn'), true)
+      assert.match(pendingPill.textContent ?? '', /失败/)
+      assert.equal((pendingPill.textContent ?? '').includes('%'), false)
+      assert.match(openPop.textContent ?? '', /upstream rate limit exceeded/)
+      assert.equal(EMOJI_RE.test(openPop.textContent ?? ''), false)
     } finally {
       await act(async () => {
         root.unmount()

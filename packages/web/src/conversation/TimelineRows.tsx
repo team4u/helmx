@@ -364,17 +364,28 @@ function MultiStepGroup({
       ? t('conv.thinking.execActive', { count: steps.length })
       : t('conv.thinking.exec', { count: steps.length })
   const showErrorBadge = !open && summary.errorCount > 0
-  // Parallel tools contribute their own durations; the tooltip explains the cumulative total.
-  const durationMs = (summary.modelDurationMs ?? 0) + (summary.toolDurationMs ?? 0)
+  const effectiveToolMs = summary.toolWallDurationMs ?? summary.toolDurationMs
+  const durationMs = (summary.modelDurationMs ?? 0) + (effectiveToolMs ?? 0)
   const showTime = !active && durationMs > 0
+  const hasToolOverlap =
+    summary.toolWallDurationMs !== undefined &&
+    summary.toolDurationMs !== undefined &&
+    summary.toolDurationMs > summary.toolWallDurationMs
   const timeDetails = [
     summary.modelDurationMs !== undefined
       ? t('conv.thinking.modelTime', { duration: formatDurationMs(summary.modelDurationMs) })
       : undefined,
-    summary.toolDurationMs !== undefined
-      ? t('conv.thinking.toolsTime', { duration: formatDurationMs(summary.toolDurationMs) })
+    hasToolOverlap
+      ? t('conv.thinking.toolsWallWithCumulative', {
+          wall: formatDurationMs(summary.toolWallDurationMs),
+          cumulative: formatDurationMs(summary.toolDurationMs),
+        })
+      : effectiveToolMs !== undefined
+        ? t('conv.thinking.toolsTime', { duration: formatDurationMs(effectiveToolMs) })
+        : undefined,
+    summary.toolWallDurationMs === undefined && summary.toolDurationMs !== undefined
+      ? t('conv.thinking.totalTimeTitle')
       : undefined,
-    t('conv.thinking.totalTimeTitle'),
   ].filter(Boolean).join('\n')
 
   return (

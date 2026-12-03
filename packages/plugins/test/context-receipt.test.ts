@@ -18,11 +18,15 @@ import {
   type ContextReceiptGetResult,
   type ContextReceiptHistoryResult,
 } from '../src/context-receipt.js'
-import { asConversationTurnContextEvent } from '../src/context-receipt/contracts.js'
+import { asAssistantEntryFact, asConversationTurnContextEvent } from '../src/context-receipt/contracts.js'
 import { ContextReceiptTracker } from '../src/context-receipt/tracker.js'
 import {
+  formatCacheHitPercent,
   formatChars,
   formatCompactTokens,
+  formatReceiptDurationMs,
+  formatSignedTokenDelta,
+  parseMeasuredUsage,
   parseReceiptHistoryResult,
   parseReceiptSessionDoc,
   shortHash,
@@ -31,6 +35,7 @@ import {
 import {
   CHANGE_REASON_COPY,
   CONTEXT_RECEIPT_COPY,
+  OUTCOME_COPY,
   RESET_REASON_COPY,
   SECTION_DIFF_COPY,
 } from '../src/context-receipt/client/copy.js'
@@ -206,6 +211,233 @@ describe('ContextReceiptTracker state machine', TIMEOUT, () => {
     assert.equal(r7.resetReason, 'context_boundary')
     assert.equal(r7.prefixChanged, false)
   })
+
+  test('correlates settled pi.assistant entries in FIFO order, tracks prompt deltas across retries, and refuses reset resurrection', TIMEOUT, () => {
+    const tracker = new ContextReceiptTracker({ maxHistory: 6 })
+
+    // Req 1: initial baseline -> pending, no estimatedTokensDelta
+    const d1 = tracker.observe(makeEvent({ taskId: 10, attempt: 1, totalEstimatedTokens: 1000 }))
+    assert.equal(d1.latest.outcome, 'pending')
+    assert.equal(d1.latest.estimatedTokensDelta, undefined)
+
+    const s1 = tracker.observeAssistantEntry({
+      conversationId: 1,
+      taskId: 10,
+      outcome: 'ok',
+      durationMs: 1200,
+      measuredUsage: {
+        inputTokens: 800,
+        cacheReadTokens: 200,
+        cacheWriteTokens: 0,
+        promptTokens: 1000,
+        outputTokens: 120,
+        cacheHitRate: 0.2,
+      },
+    })
+    assert.equal(s1?.latest.outcome, 'ok')
+    assert.equal(s1?.latest.durationMs, 1200)
+    assert.equal(s1?.latest.measuredUsage?.cacheHitRate, 0.2)
+    assert.equal(s1?.latest.promptTokensDelta, undefined)
+
+    // Req 2 (same taskId retry pair): attempt 1 fails, attempt 2 succeeds (FIFO matching!)
+    const d2Attempt1 = tracker.observe(makeEvent({ taskId: 20, attempt: 1, totalEstimatedTokens: 1450 }))
+    assert.equal(d2Attempt1.latest.seq, 2)
+    assert.equal(d2Attempt1.latest.estimatedTokensDelta, 450)
+    const d2Retry = tracker.observe(makeEvent({ taskId: 20, attempt: 2, totalEstimatedTokens: 1450 }))
+    assert.equal(d2Retry.latest.seq, 3)
+    assert.equal(d2Retry.latest.estimatedTokensDelta, 0)
+
+    // First assistant settlement with taskId=20 fails -> settles seq=2 (earliest pending!), NOT seq=3!
+    const afterAttempt1Fail = tracker.observeAssistantEntry({
+      conversationId: 1,
+      taskId: 20,
+      outcome: 'error',
+      durationMs: 8500,
+      errorMessage: 'upstream 429',
+    })
+    assert.ok(afterAttempt1Fail !== null)
+    // latest is still seq=3 (pending)!
+    assert.equal(afterAttempt1Fail.latest.seq, 3)
+    assert.equal(afterAttempt1Fail.latest.outcome, 'pending')
+
+    const histMid = tracker.getHistory(1).receipts
+    const seq2Record = histMid.find((r) => r.seq === 2)!
+    assert.equal(seq2Record.outcome, 'error')
+    assert.equal(seq2Record.durationMs, 8500)
+    assert.equal(seq2Record.errorMessage, 'upstream 429')
+    assert.equal(seq2Record.measuredUsage, undefined)
+
+    // Second assistant settlement with taskId=20 succeeds -> settles seq=3, compares promptTokensDelta against seq=1 (skipping failed seq=2)
+    const afterAttempt2Ok = tracker.observeAssistantEntry({
+      conversationId: 1,
+      taskId: 20,
+      outcome: 'ok',
+      durationMs: 2100,
+      measuredUsage: {
+        inputTokens: 100,
+        cacheReadTokens: 1300,
+        cacheWriteTokens: 0,
+        promptTokens: 1400,
+        outputTokens: 80,
+        cacheHitRate: 0.9286,
+      },
+    })
+    assert.equal(afterAttempt2Ok?.latest.seq, 3)
+    assert.equal(afterAttempt2Ok?.latest.outcome, 'ok')
+    assert.equal(afterAttempt2Ok?.latest.durationMs, 2100)
+    assert.equal(afterAttempt2Ok?.latest.promptTokensDelta, 400, 'compares against last ok receipt seq=1 (1400 - 1000)')
+
+    // Model switch resets baseline: next settled ok receipt must NOT compare promptTokensDelta across models
+    tracker.observe(makeEvent({ taskId: 30, attempt: 1, model: 'faux/faux-2', totalEstimatedTokens: 1500 }))
+    const afterModelSwitch = tracker.observeAssistantEntry({
+      conversationId: 1,
+      taskId: 30,
+      outcome: 'ok',
+      measuredUsage: {
+        inputTokens: 1500,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        promptTokens: 1500,
+        outputTokens: 50,
+        cacheHitRate: 0,
+      },
+    })
+    assert.equal(afterModelSwitch?.latest.estimatedTokensDelta, undefined)
+    assert.equal(afterModelSwitch?.latest.promptTokensDelta, undefined)
+
+    // Context boundary without clearLatest still blocks cross-epoch promptTokensDelta
+    tracker.markContextBoundary(1, { clearLatest: false })
+    tracker.observe(makeEvent({ taskId: 40, attempt: 1, model: 'faux/faux-2', totalEstimatedTokens: 900 }))
+    const afterBoundary = tracker.observeAssistantEntry({
+      conversationId: 1,
+      taskId: 40,
+      outcome: 'ok',
+      measuredUsage: {
+        inputTokens: 900,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        promptTokens: 900,
+        outputTokens: 30,
+        cacheHitRate: 0,
+      },
+    })
+    assert.equal(afterBoundary?.latest.promptTokensDelta, undefined)
+
+    // Pending request followed by pi.reset (clearLatest: true): late assistant settlement settles history only and returns null (never resurrects doc)
+    tracker.observe(makeEvent({ taskId: 50, attempt: 1, model: 'faux/faux-2', totalEstimatedTokens: 950 }))
+    assert.equal(tracker.markContextBoundary(1, { clearLatest: true }), true)
+    const lateDoc = tracker.observeAssistantEntry({
+      conversationId: 1,
+      taskId: 50,
+      outcome: 'aborted',
+      durationMs: 400,
+    })
+    assert.equal(lateDoc, null)
+    assert.equal(tracker.getLatest(1).latest, null)
+  })
+})
+
+describe('asAssistantEntryFact boundary parser', TIMEOUT, () => {
+  const redactSecret = (text: string): string => text.replace(/sk-secret-[a-z0-9]+/g, '[REDACTED]')
+
+  test('extracts normalized usage, omits 0-prompt/failed usage, redacts errors, and requires taskId', TIMEOUT, () => {
+    const okPayload = {
+      type: 'conversation.entry',
+      conversationId: 5,
+      entry: {
+        id: '12',
+        kind: 'pi.assistant',
+        taskId: 88,
+        model: [
+          {
+            role: 'assistant',
+            stopReason: 'stop',
+            durationMs: 1540,
+            usage: { input: 200, cacheRead: 1600, cacheWrite: 200, output: 95 },
+          },
+        ],
+      },
+    }
+    const okFact = asAssistantEntryFact(okPayload, redactSecret)
+    assert.deepEqual(okFact, {
+      conversationId: 5,
+      taskId: 88,
+      outcome: 'ok',
+      durationMs: 1540,
+      measuredUsage: {
+        inputTokens: 200,
+        cacheReadTokens: 1600,
+        cacheWriteTokens: 200,
+        promptTokens: 2000,
+        outputTokens: 95,
+        cacheHitRate: 0.8,
+      },
+    })
+
+    // Missing cacheRead/cacheWrite default to 0 cleanly
+    const simpleUsage = asAssistantEntryFact({
+      ...okPayload,
+      entry: {
+        ...okPayload.entry,
+        model: [{ role: 'assistant', stopReason: 'stop', usage: { input: 500, output: 10 } }],
+      },
+    })
+    assert.equal(simpleUsage?.measuredUsage?.promptTokens, 500)
+    assert.equal(simpleUsage?.measuredUsage?.cacheHitRate, 0)
+
+    // promptTokens === 0 must NOT synthesize 0% measuredUsage
+    const zeroPrompt = asAssistantEntryFact({
+      ...okPayload,
+      entry: {
+        ...okPayload.entry,
+        model: [{ role: 'assistant', stopReason: 'stop', usage: { input: 0, output: 12 } }],
+      },
+    })
+    assert.equal(zeroPrompt?.outcome, 'ok')
+    assert.equal(zeroPrompt?.measuredUsage, undefined)
+
+    // Failed attempts drop measuredUsage and redact + collapse + bound errorMessage
+    const failedFact = asAssistantEntryFact(
+      {
+        ...okPayload,
+        entry: {
+          ...okPayload.entry,
+          model: [
+            {
+              role: 'assistant',
+              stopReason: 'error',
+              durationMs: 4200,
+              usage: { input: 0, cacheRead: 0, output: 0 },
+              errorMessage: `HTTP 401\nusing token sk-secret-abc123 ${'x'.repeat(260)}`,
+            },
+          ],
+        },
+      },
+      redactSecret,
+    )
+    assert.equal(failedFact?.outcome, 'error')
+    assert.equal(failedFact?.measuredUsage, undefined)
+    assert.equal(failedFact?.durationMs, 4200)
+    assert.ok(failedFact?.errorMessage?.includes('[REDACTED]'))
+    assert.equal(failedFact?.errorMessage?.includes('sk-secret-abc123'), false)
+    assert.ok((failedFact?.errorMessage?.length ?? 0) <= 240)
+
+    // Missing taskId or invalid kind rejected
+    assert.equal(
+      asAssistantEntryFact({
+        ...okPayload,
+        entry: { id: '12', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop' }] },
+      }),
+      undefined,
+    )
+    assert.equal(
+      asAssistantEntryFact({
+        ...okPayload,
+        entry: { id: '12', kind: 'pi.tool-result', taskId: 88, model: [{ role: 'assistant' }] },
+      }),
+      undefined,
+    )
+  })
 })
 
 describe('asConversationTurnContextEvent boundary parser', TIMEOUT, () => {
@@ -266,9 +498,34 @@ describe('client pure helpers and zero Emoji copy', TIMEOUT, () => {
     assert.equal(formatCompactTokens(14_200), '14.2k')
     assert.equal(formatCompactTokens(125_400), '125k')
     assert.equal(formatChars(2_000), '2k')
+    assert.equal(formatCacheHitPercent(0.924), '92%')
+    assert.equal(formatSignedTokenDelta(0), '0')
+    assert.equal(formatSignedTokenDelta(3_100), '+3.1k')
+    assert.equal(formatSignedTokenDelta(-1_200), '\u22121.2k')
+    assert.equal(formatReceiptDurationMs(450), '450ms')
+    assert.equal(formatReceiptDurationMs(2_420), '2.4s')
+    assert.equal(formatReceiptDurationMs(125_000), '2m 5s')
+    assert.equal(
+      parseMeasuredUsage({
+        inputTokens: 100,
+        cacheReadTokens: 900,
+        cacheWriteTokens: 0,
+        promptTokens: 1000,
+        outputTokens: 50,
+        cacheHitRate: 0.9,
+      })?.cacheHitRate,
+      0.9,
+    )
+    assert.equal(parseMeasuredUsage({ promptTokens: 0 }), null)
     assert.equal(shortHash(doc.latest.prefixSha256).length, 8)
 
-    for (const dict of [CONTEXT_RECEIPT_COPY, RESET_REASON_COPY, CHANGE_REASON_COPY, SECTION_DIFF_COPY]) {
+    for (const dict of [
+      CONTEXT_RECEIPT_COPY,
+      OUTCOME_COPY,
+      RESET_REASON_COPY,
+      CHANGE_REASON_COPY,
+      SECTION_DIFF_COPY,
+    ]) {
       for (const entry of Object.values(dict)) {
         if (typeof entry === 'string') {
           assert.equal(EMOJI_RE.test(entry), false)

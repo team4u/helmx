@@ -135,6 +135,10 @@ export const conversationMessages = {
   'conv.thinking.label': { en: 'Thinking', 'zh-CN': '思考过程' },
   'conv.thinking.modelTime': { en: 'Model {duration}', 'zh-CN': '模型 {duration}' },
   'conv.thinking.toolsTime': { en: 'Tools {duration}', 'zh-CN': '工具 {duration}' },
+  'conv.thinking.toolsWallWithCumulative': {
+    en: 'Tools {wall} (parallel cumulative {cumulative})',
+    'zh-CN': '工具 {wall}（并行累计 {cumulative}）',
+  },
   'conv.thinking.totalTimeTitle': {
     en: 'Recorded cumulative time, not elapsed time; parallel tools count separately.',
     'zh-CN': '已记录的累计耗时；并行工具分别计时，并非实际经过时间。',
@@ -152,6 +156,13 @@ export const conversationMessages = {
   'conv.turn.awaitingApproval': { en: 'Waiting for approval', 'zh-CN': '等待审批' },
   'conv.turn.modelDuration': { en: 'Model {duration}', 'zh-CN': '模型 {duration}' },
   'conv.turn.toolsDuration': { en: 'Tools cumulative {duration}', 'zh-CN': '工具累计 {duration}' },
+  'conv.turn.toolsWallDuration': { en: 'Tools {duration}', 'zh-CN': '工具 {duration}' },
+  'conv.turn.toolsWallWithCumulative': {
+    en: 'Tools {wall} (cumulative {cumulative})',
+    'zh-CN': '工具 {wall}（累计 {cumulative}）',
+  },
+  'conv.turn.retriedBadge': { en: 'Retried {count}x', 'zh-CN': '重试 {count} 次' },
+  'conv.turn.retryDuration': { en: 'Retries {count}x ({duration})', 'zh-CN': '重试 {count} 次 ({duration})' },
   'conv.turn.forkFromHere': { en: 'Fork a new conversation from here', 'zh-CN': '从此处分叉新会话' },
   'conv.turn.regenerate': { en: 'Regenerate response', 'zh-CN': '重新生成回复' },
   'conv.turn.copyFinalReply': { en: 'Copy final reply', 'zh-CN': '复制最终回复' },
@@ -163,6 +174,12 @@ export const conversationMessages = {
   'conv.turn.metaCompletedAt': { en: 'Completed', 'zh-CN': '完成时间' },
   'conv.turn.metaDuration': { en: 'Duration', 'zh-CN': '总耗时' },
   'conv.turn.metaModelTime': { en: 'Model time', 'zh-CN': '模型耗时' },
+  'conv.turn.metaRetryTime': { en: 'Retry overhead', 'zh-CN': '重试开销' },
+  'conv.turn.metaRetryValueWithDuration': { en: '{duration} ({count}x)', 'zh-CN': '{duration}（{count} 次）' },
+  'conv.turn.metaRetryValueCountOnly': { en: '{count}x', 'zh-CN': '{count} 次' },
+  'conv.turn.metaRetryReason': { en: 'Last retry reason', 'zh-CN': '上次重试原因' },
+  'conv.turn.metaToolsWallTime': { en: 'Tools time', 'zh-CN': '工具耗时' },
+  'conv.turn.metaToolsWallValueWithCumulative': { en: '{wall} (cumulative {cumulative})', 'zh-CN': '{wall}（累计 {cumulative}）' },
   'conv.turn.metaToolsTime': { en: 'Tools cumulative', 'zh-CN': '工具累计' },
 
   // --- Conversation pane header / errors ---------------------------------------------

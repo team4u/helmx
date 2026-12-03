@@ -8,6 +8,7 @@
 import type { ConversationTurnContextEvent } from '@helmx/protocol/browser'
 import {
   CONTEXT_RECEIPT_MAX_HISTORY,
+  type ContextReceiptAssistantEntryFact,
   type ContextReceiptBaselineStatus,
   type ContextReceiptChangeReason,
   type ContextReceiptGetResult,
@@ -163,6 +164,10 @@ export class ContextReceiptTracker {
 
     const changedReasons = REASON_ORDER.filter((reason) => reasonSet.has(reason))
     const warnCount = sections.reduce((count, section) => count + (section.tone === 'warn' ? 1 : 0), 0)
+    const estimatedTokensDelta =
+      baselineStatus !== 'reset' && prev !== undefined
+        ? event.totalEstimatedTokens - prev.totalEstimatedTokens
+        : undefined
 
     const record: ContextReceiptRecord = {
       seq,
@@ -172,6 +177,7 @@ export class ContextReceiptTracker {
       model: event.model,
       boundaryEpoch,
       at: event.at,
+      outcome: 'pending',
       baseSystemChars: event.baseSystemChars,
       baseSystemEstimatedTokens: estTokensOfChars(event.baseSystemChars),
       baseSystemSha256: event.baseSystemSha256,
@@ -189,6 +195,7 @@ export class ContextReceiptTracker {
       historyChars: event.historyChars,
       historyEstimatedTokens: event.historyEstimatedTokens,
       totalEstimatedTokens: event.totalEstimatedTokens,
+      ...(estimatedTokensDelta !== undefined ? { estimatedTokensDelta } : {}),
       baselineStatus,
       prefixChanged,
       ...(resetReason !== undefined ? { resetReason } : {}),
@@ -209,6 +216,57 @@ export class ContextReceiptTracker {
       latest: record,
       historyCount: state.history.length,
     }
+  }
+
+  /**
+   * Correlate a settled `pi.assistant` entry with the earliest still-pending receipt for the same
+   * `(conversationId, taskId)` (FIFO matching so multi-attempt retries settle in exact attempt order).
+   * Returns the updated `sessionDoc` snapshot when `state.last` exists, or `null` otherwise.
+   */
+  observeAssistantEntry(fact: ContextReceiptAssistantEntryFact): ContextReceiptSessionDoc | null {
+    const state = this.states.get(fact.conversationId)
+    if (!state) return null
+
+    const targetIndex = state.history.findIndex(
+      (record) => record.taskId === fact.taskId && record.outcome === 'pending',
+    )
+    if (targetIndex < 0) return null
+
+    const target = state.history[targetIndex]!
+    let promptTokensDelta: number | undefined
+    if (fact.outcome === 'ok' && fact.measuredUsage !== undefined) {
+      for (let i = targetIndex - 1; i >= 0; i -= 1) {
+        const prior = state.history[i]!
+        if (prior.boundaryEpoch !== target.boundaryEpoch || prior.model !== target.model) {
+          break
+        }
+        if (prior.outcome === 'ok' && prior.measuredUsage !== undefined) {
+          promptTokensDelta = fact.measuredUsage.promptTokens - prior.measuredUsage.promptTokens
+          break
+        }
+      }
+    }
+
+    const settled: ContextReceiptRecord = {
+      ...target,
+      outcome: fact.outcome,
+      ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}),
+      ...(fact.outcome === 'ok' && fact.measuredUsage !== undefined ? { measuredUsage: fact.measuredUsage } : {}),
+      ...(promptTokensDelta !== undefined ? { promptTokensDelta } : {}),
+      ...(fact.outcome !== 'ok' && fact.errorMessage !== undefined ? { errorMessage: fact.errorMessage } : {}),
+    }
+
+    state.history[targetIndex] = settled
+    if (state.last !== undefined && state.last.seq === settled.seq) {
+      state.last = settled
+    }
+
+    return state.last !== undefined
+      ? {
+          latest: state.last,
+          historyCount: state.history.length,
+        }
+      : null
   }
 
   /**

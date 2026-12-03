@@ -15,6 +15,7 @@
 import { isRecord, type ToolEditDiff } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { FoldableStep, ToolResultTruncation, ToolTrace } from './timeline-model.js'
+import { unionDurationMs } from './timeline-helpers.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
 
@@ -394,17 +395,24 @@ export interface StepGroupSummary {
    * cumulative. Omitted when no valid positive duration is known.
    */
   toolDurationMs?: number
+  /**
+   * Exact wall-clock tool execution time (ms) derived via interval union over `[endedAt - durationMs, endedAt]`
+   * when every positive-duration tool step carries a valid settlement timestamp `endedAt`; omitted when any
+   * positive tool lacks `endedAt`.
+   */
+  toolWallDurationMs?: number
 }
 
 /**
- * Aggregate thinking/tool counts, failure/running counts, and the two separately labeled
- * cumulative durations within a folded step group:
+ * Aggregate thinking/tool counts, failure/running counts, model-response duration, cumulative tool
+ * duration, and exact wall-clock tool interval union within a folded step group:
  * - `modelDurationMs` sums eligible model-response durations attached to thinking blocks
  *   (structural once-per-message allocation in timeline-model; invalid values are dropped here too);
- * - `toolDurationMs` sums valid positive tool execution durations (a labeled cumulative total —
- *   the backend's ToolResultMessage.timestamp is settlement time, not execution end, so true
- *   wall-clock intervals cannot be derived and are never faked).
- * Zeros, negatives, non-finite and missing durations are excluded from both sums.
+ * - `toolDurationMs` sums valid positive tool execution durations;
+ * - `toolWallDurationMs` takes the union of `[endedAt - durationMs, endedAt]` across all positive tool
+ *   steps when every positive tool carries a valid `endedAt` settlement timestamp (avoiding parallel
+ *   double-counting while refusing to fabricate wall intervals for unanchored legacy entries).
+ * Zeros, negatives, non-finite and missing durations are excluded from all aggregates.
  */
 export function summarizeStepGroup(steps: ReadonlyArray<FoldableStep>): StepGroupSummary {
   let thinkingCount = 0
@@ -413,6 +421,8 @@ export function summarizeStepGroup(steps: ReadonlyArray<FoldableStep>): StepGrou
   let runningCount = 0
   let modelDurationSum = 0
   let toolDurationSum = 0
+  const toolIntervals: Array<readonly [number, number]> = []
+  let hasUnanchoredToolDuration = false
 
   for (const step of steps) {
     if (step.kind === 'thinking') {
@@ -433,8 +443,16 @@ export function summarizeStepGroup(steps: ReadonlyArray<FoldableStep>): StepGrou
     const d = step.tool.durationMs
     if (typeof d === 'number' && Number.isFinite(d) && d > 0) {
       toolDurationSum += d
+      const endedAt = step.tool.endedAt
+      if (typeof endedAt === 'number' && Number.isFinite(endedAt) && endedAt > 0) {
+        toolIntervals.push([endedAt - d, endedAt])
+      } else {
+        hasUnanchoredToolDuration = true
+      }
     }
   }
+
+  const toolWallDurationMs = !hasUnanchoredToolDuration ? unionDurationMs(toolIntervals) : undefined
 
   return {
     stepCount: steps.length,
@@ -444,5 +462,6 @@ export function summarizeStepGroup(steps: ReadonlyArray<FoldableStep>): StepGrou
     runningCount,
     ...(modelDurationSum > 0 ? { modelDurationMs: modelDurationSum } : {}),
     ...(toolDurationSum > 0 ? { toolDurationMs: toolDurationSum } : {}),
+    ...(toolWallDurationMs !== undefined ? { toolWallDurationMs } : {}),
   }
 }

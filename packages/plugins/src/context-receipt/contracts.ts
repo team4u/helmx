@@ -26,6 +26,25 @@ export type ContextReceiptChangeReason =
 export type ContextReceiptResetReason = 'initial' | 'model_changed' | 'context_boundary'
 export type ContextReceiptBaselineStatus = 'reset' | 'stable' | 'drifted'
 export type ContextReceiptSectionDiff = 'unchanged' | 'added' | 'changed' | 'reordered'
+export type ContextReceiptOutcome = 'pending' | 'ok' | 'error' | 'aborted' | 'deferred'
+
+export interface ContextReceiptMeasuredUsage {
+  readonly inputTokens: number
+  readonly cacheReadTokens: number
+  readonly cacheWriteTokens: number
+  readonly promptTokens: number
+  readonly outputTokens: number
+  readonly cacheHitRate: number
+}
+
+export interface ContextReceiptAssistantEntryFact {
+  readonly conversationId: number
+  readonly taskId: number
+  readonly outcome: Exclude<ContextReceiptOutcome, 'pending'>
+  readonly durationMs?: number
+  readonly measuredUsage?: ContextReceiptMeasuredUsage
+  readonly errorMessage?: string
+}
 
 export interface ContextReceiptSection {
   readonly id: string
@@ -44,6 +63,8 @@ export interface ContextReceiptRecord {
   readonly model: string
   readonly boundaryEpoch: number
   readonly at: number
+  readonly outcome: ContextReceiptOutcome
+  readonly durationMs?: number
   readonly baseSystemChars: number
   readonly baseSystemEstimatedTokens: number
   readonly baseSystemSha256: string
@@ -61,6 +82,10 @@ export interface ContextReceiptRecord {
   readonly historyChars: number
   readonly historyEstimatedTokens: number
   readonly totalEstimatedTokens: number
+  readonly estimatedTokensDelta?: number
+  readonly measuredUsage?: ContextReceiptMeasuredUsage
+  readonly promptTokensDelta?: number
+  readonly errorMessage?: string
   readonly baselineStatus: ContextReceiptBaselineStatus
   readonly prefixChanged: boolean
   readonly resetReason?: ContextReceiptResetReason
@@ -112,6 +137,20 @@ const CONTEXT_RECEIPT_SECTION_SCHEMA: JsonSchema = {
   additionalProperties: false,
 }
 
+const CONTEXT_RECEIPT_MEASURED_USAGE_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: {
+    inputTokens: { type: 'integer', minimum: 0, description: 'Provider-reported non-cached input tokens' },
+    cacheReadTokens: { type: 'integer', minimum: 0, description: 'Provider-reported cache read tokens' },
+    cacheWriteTokens: { type: 'integer', minimum: 0, description: 'Provider-reported cache creation/write tokens' },
+    promptTokens: { type: 'integer', minimum: 1, description: 'Total provider prompt tokens (input + cacheRead + cacheWrite)' },
+    outputTokens: { type: 'integer', minimum: 0, description: 'Provider-reported output tokens' },
+    cacheHitRate: { type: 'number', minimum: 0, maximum: 1, description: 'Measured prompt cache hit rate (cacheReadTokens / promptTokens)' },
+  },
+  required: ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'promptTokens', 'outputTokens', 'cacheHitRate'],
+  additionalProperties: false,
+}
+
 const CONTEXT_RECEIPT_RECORD_SCHEMA: JsonSchema = {
   type: 'object',
   properties: {
@@ -122,6 +161,12 @@ const CONTEXT_RECEIPT_RECORD_SCHEMA: JsonSchema = {
     model: { type: 'string', description: 'Effective provider/model reference used for this request' },
     boundaryEpoch: { type: 'integer', minimum: 0, description: 'Context invalidation epoch (reset/compaction/rewind)' },
     at: { type: 'number', description: 'Timestamp in epoch milliseconds when request context converged' },
+    outcome: {
+      type: 'string',
+      enum: ['pending', 'ok', 'error', 'aborted', 'deferred'],
+      description: 'Settlement state of this request attempt (pending until pi.assistant settles)',
+    },
+    durationMs: { type: 'number', minimum: 0, description: 'Model request latency in milliseconds once settled' },
     baseSystemChars: { type: 'integer', minimum: 0, description: 'Base system message char count' },
     baseSystemEstimatedTokens: { type: 'integer', minimum: 0, description: 'Base system message estimated tokens' },
     baseSystemSha256: { type: 'string', description: 'SHA-256 digest of redacted base system content' },
@@ -139,6 +184,19 @@ const CONTEXT_RECEIPT_RECORD_SCHEMA: JsonSchema = {
     historyChars: { type: 'integer', minimum: 0, description: 'Non-system history char count (image = 4800 chars)' },
     historyEstimatedTokens: { type: 'integer', minimum: 0, description: 'Non-system history estimated tokens' },
     totalEstimatedTokens: { type: 'integer', minimum: 0, description: 'Total estimated context tokens for this request' },
+    estimatedTokensDelta: {
+      type: 'integer',
+      description: 'Signed estimated token change relative to previous request under the same baseline',
+    },
+    measuredUsage: CONTEXT_RECEIPT_MEASURED_USAGE_SCHEMA,
+    promptTokensDelta: {
+      type: 'integer',
+      description: 'Signed provider prompt token delta relative to the prior settled ok request under the same baseline',
+    },
+    errorMessage: {
+      type: 'string',
+      description: 'Redacted bounded error summary when outcome is error/aborted/deferred',
+    },
     baselineStatus: {
       type: 'string',
       enum: ['reset', 'stable', 'drifted'],
@@ -178,6 +236,7 @@ const CONTEXT_RECEIPT_RECORD_SCHEMA: JsonSchema = {
     'model',
     'boundaryEpoch',
     'at',
+    'outcome',
     'baseSystemChars',
     'baseSystemEstimatedTokens',
     'baseSystemSha256',
@@ -345,5 +404,121 @@ export function asConversationTurnContextEvent(payload: unknown): ConversationTu
     historyChars: payload['historyChars'],
     historyEstimatedTokens: payload['historyEstimatedTokens'],
     totalEstimatedTokens: payload['totalEstimatedTokens'],
+  }
+}
+
+const CONTEXT_RECEIPT_ERROR_MAX_CHARS = 240
+
+type SettledOutcome = Exclude<ContextReceiptOutcome, 'pending'>
+
+function parseTokenField(
+  usage: Record<string, unknown>,
+  key: string,
+): { present: boolean; value: number } | null {
+  if (!(key in usage) || usage[key] === undefined) {
+    return { present: false, value: 0 }
+  }
+  const raw = usage[key]
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return null
+  }
+  const rounded = Math.round(raw)
+  return Number.isSafeInteger(rounded) ? { present: true, value: rounded } : null
+}
+
+function parseAssistantUsage(rawUsage: unknown): ContextReceiptMeasuredUsage | undefined {
+  if (!isJsonObject(rawUsage)) return undefined
+  const inputField = parseTokenField(rawUsage, 'input')
+  const cacheReadField = parseTokenField(rawUsage, 'cacheRead')
+  const cacheWriteField = parseTokenField(rawUsage, 'cacheWrite')
+  const outputField = parseTokenField(rawUsage, 'output')
+  if (!inputField || !cacheReadField || !cacheWriteField || !outputField) return undefined
+  if (!inputField.present && !cacheReadField.present && !cacheWriteField.present) return undefined
+
+  const inputTokens = inputField.value
+  const cacheReadTokens = cacheReadField.value
+  const cacheWriteTokens = cacheWriteField.value
+  const outputTokens = outputField.value
+  const promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens
+  if (promptTokens <= 0 || !Number.isSafeInteger(promptTokens)) return undefined
+
+  const rawRate = Math.min(1, Math.max(0, cacheReadTokens / promptTokens))
+  const cacheHitRate = Math.round(rawRate * 10_000) / 10_000
+  return {
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    promptTokens,
+    outputTokens,
+    cacheHitRate,
+  }
+}
+
+function parseSettledOutcome(stopReason: unknown): SettledOutcome {
+  if (stopReason === 'error' || stopReason === 'aborted' || stopReason === 'deferred') {
+    return stopReason
+  }
+  return 'ok'
+}
+
+function formatBoundedErrorMessage(
+  rawError: unknown,
+  redact?: (text: string) => string,
+): string | undefined {
+  if (typeof rawError !== 'string') return undefined
+  const redacted = redact !== undefined ? redact(rawError) : rawError
+  const normalized = redacted.replace(/\s+/g, ' ').trim()
+  if (normalized.length === 0) return undefined
+  return normalized.slice(0, CONTEXT_RECEIPT_ERROR_MAX_CHARS)
+}
+
+/**
+ * Strictly parse a `conversation.entry` envelope for a settled `pi.assistant` entry.
+ * Returns `undefined` if `taskId` is absent, shape is invalid, or no assistant model message exists.
+ */
+export function asAssistantEntryFact(
+  payload: unknown,
+  redact?: (text: string) => string,
+): ContextReceiptAssistantEntryFact | undefined {
+  if (!isJsonObject(payload) || payload['type'] !== 'conversation.entry') return undefined
+  const conversationId = payload['conversationId']
+  if (!isPositiveInt(conversationId)) return undefined
+  const entry = payload['entry']
+  if (!isJsonObject(entry) || entry['kind'] !== 'pi.assistant') return undefined
+  const taskId = entry['taskId']
+  if (!isPositiveInt(taskId)) return undefined
+  const model = entry['model']
+  if (!Array.isArray(model) || model.length === 0) return undefined
+
+  let assistantMsg: Record<string, unknown> | undefined
+  for (let i = model.length - 1; i >= 0; i -= 1) {
+    const candidate = model[i]
+    if (isJsonObject(candidate) && candidate['role'] === 'assistant') {
+      assistantMsg = candidate
+      break
+    }
+  }
+  if (!assistantMsg) return undefined
+
+  const outcome = parseSettledOutcome(assistantMsg['stopReason'])
+  const durationMs = isNonNegativeFinite(assistantMsg['durationMs']) ? assistantMsg['durationMs'] : undefined
+  if (outcome !== 'ok') {
+    const errorMessage = formatBoundedErrorMessage(assistantMsg['errorMessage'], redact)
+    return {
+      conversationId,
+      taskId,
+      outcome,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(errorMessage !== undefined ? { errorMessage } : {}),
+    }
+  }
+
+  const measuredUsage = parseAssistantUsage(assistantMsg['usage'])
+  return {
+    conversationId,
+    taskId,
+    outcome: 'ok',
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(measuredUsage !== undefined ? { measuredUsage } : {}),
   }
 }

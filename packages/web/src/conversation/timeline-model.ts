@@ -45,6 +45,7 @@ import {
   sortByPriorityDescStable,
   toolStatusIcon,
   toolSummaryText,
+  unionDurationMs,
 } from './timeline-helpers.js'
 import type {
   AssistantModelIdentity,
@@ -131,6 +132,12 @@ function isQueuedTimelineItem(item: TimelineItem): boolean {
 // Turn accumulator & assembly
 // ---------------------------------------------------------------------------
 
+interface FailedAttemptTiming {
+  readonly durationMs?: number
+  readonly stopReason: string
+  readonly errorMessage?: string
+}
+
 interface TurnAcc {
   entryIds: string[]
   segments: RawSegment[]
@@ -145,6 +152,12 @@ interface TurnAcc {
   settledAt?: number
   modelDurationMs?: number
   toolDurationMs?: number
+  toolIntervals: Array<readonly [number, number]>
+  hasUnanchoredToolDuration?: boolean
+  pendingFailedAttempt?: FailedAttemptTiming
+  retryCount?: number
+  retryDurationMs?: number
+  lastRetryReason?: string
 }
 
 function advanceTurnSettledAt(acc: TurnAcc, timestamp: number | undefined): void {
@@ -153,7 +166,18 @@ function advanceTurnSettledAt(acc: TurnAcc, timestamp: number | undefined): void
 }
 
 function newTurn(): TurnAcc {
-  return { entryIds: [], segments: [], toolsByCallId: new Map() }
+  return { entryIds: [], segments: [], toolsByCallId: new Map(), toolIntervals: [] }
+}
+
+function supersedePendingFailedAttempt(acc: TurnAcc): void {
+  const pending = acc.pendingFailedAttempt
+  if (pending === undefined) return
+  acc.retryCount = (acc.retryCount ?? 0) + 1
+  if (pending.durationMs !== undefined && pending.durationMs > 0) {
+    acc.retryDurationMs = (acc.retryDurationMs ?? 0) + pending.durationMs
+  }
+  acc.lastRetryReason = pending.errorMessage ?? pending.stopReason
+  acc.pendingFailedAttempt = undefined
 }
 
 function registerTurnTool(acc: TurnAcc, tool: ToolTrace): void {
@@ -176,6 +200,7 @@ function makeToolTrace(
     resultEntryId?: string
     presentationMeta?: Readonly<Record<string, unknown>>
     startedAt?: number
+    endedAt?: number
     durationMs?: number
     toolViewByName?: ReadonlyMap<string, QualifiedToolView>
   },
@@ -195,6 +220,7 @@ function makeToolTrace(
     ...(opts.presentationMeta !== undefined ? { presentationMeta: opts.presentationMeta } : {}),
     ...(opts.durationMs !== undefined ? { durationMs: opts.durationMs } : {}),
     ...(opts.startedAt !== undefined ? { startedAt: opts.startedAt } : {}),
+    ...(opts.endedAt !== undefined ? { endedAt: opts.endedAt } : {}),
     ...(toolView !== undefined ? { toolView } : {}),
   }
 }
@@ -216,13 +242,24 @@ function flushTurn(
   const segments = foldTurnSegments(acc.segments, live)
   if (segments.length === 0) return
   const prevKey = items.length > 0 ? items[items.length - 1]!.key : fallbackPrevKey
+  // An un-retried trailing failed/aborted attempt on a settled turn belongs to modelDurationMs, not retryCount.
+  const remainingFailed = !live ? acc.pendingFailedAttempt : undefined
+  const effectiveModelDurationMs =
+    remainingFailed !== undefined && remainingFailed.durationMs !== undefined
+      ? (acc.modelDurationMs ?? 0) + remainingFailed.durationMs
+      : acc.modelDurationMs
+  const toolWallDurationMs =
+    acc.hasUnanchoredToolDuration !== true ? unionDurationMs(acc.toolIntervals) : undefined
+  const effectiveToolDurationMs = toolWallDurationMs ?? acc.toolDurationMs
   const spanDurationMs =
     acc.startedAt !== undefined && acc.settledAt !== undefined && acc.settledAt > acc.startedAt
       ? acc.settledAt - acc.startedAt
       : undefined
   const fallbackDurationMs =
-    acc.modelDurationMs !== undefined || acc.toolDurationMs !== undefined
-      ? (acc.modelDurationMs ?? 0) + (acc.toolDurationMs ?? 0)
+    effectiveModelDurationMs !== undefined ||
+    acc.retryDurationMs !== undefined ||
+    effectiveToolDurationMs !== undefined
+      ? (effectiveModelDurationMs ?? 0) + (acc.retryDurationMs ?? 0) + (effectiveToolDurationMs ?? 0)
       : undefined
   const durationMs = spanDurationMs ?? fallbackDurationMs
   const turnModel: AssistantModelIdentity | undefined =
@@ -245,8 +282,14 @@ function flushTurn(
     ...(acc.startedAt !== undefined ? { startedAt: acc.startedAt } : {}),
     ...(acc.settledAt !== undefined ? { settledAt: acc.settledAt } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
-    ...(acc.modelDurationMs !== undefined ? { modelDurationMs: acc.modelDurationMs } : {}),
+    ...(effectiveModelDurationMs !== undefined ? { modelDurationMs: effectiveModelDurationMs } : {}),
     ...(acc.toolDurationMs !== undefined ? { toolDurationMs: acc.toolDurationMs } : {}),
+    ...(toolWallDurationMs !== undefined ? { toolWallDurationMs } : {}),
+    ...(acc.retryCount !== undefined && acc.retryCount > 0 ? { retryCount: acc.retryCount } : {}),
+    ...(acc.retryDurationMs !== undefined && acc.retryDurationMs > 0
+      ? { retryDurationMs: acc.retryDurationMs }
+      : {}),
+    ...(acc.lastRetryReason !== undefined ? { lastRetryReason: acc.lastRetryReason } : {}),
   })
 }
 
@@ -309,9 +352,11 @@ interface AssistantBlockTiming {
 }
 
 const FAILED_ASSISTANT_STOP_REASONS: ReadonlySet<string> = new Set(['error', 'aborted', 'deferred'])
+const RETRY_REASON_MAX_CHARS = 160
 
 interface AssistantMessageShape {
   stopReason?: unknown
+  errorMessage?: unknown
   timestamp?: unknown
   durationMs?: unknown
   content?: unknown
@@ -319,6 +364,13 @@ interface AssistantMessageShape {
 
 function isFailedAssistantMessage(m: AssistantMessageShape): boolean {
   return typeof m.stopReason === 'string' && FAILED_ASSISTANT_STOP_REASONS.has(m.stopReason)
+}
+
+function readBoundedRetryError(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const normalized = raw.replace(/\s+/g, ' ').trim()
+  if (normalized === '') return undefined
+  return normalized.slice(0, RETRY_REASON_MAX_CHARS)
 }
 
 function hasNonFailedAssistantMessage(entry: ConversationEntry): boolean {
@@ -334,6 +386,7 @@ function hasNonFailedAssistantMessage(entry: ConversationEntry): boolean {
 }
 
 function pruneFailedAttemptSegments(acc: TurnAcc): void {
+  supersedePendingFailedAttempt(acc)
   const next = acc.segments.filter((seg) => seg.failedAttempt !== true)
   if (next.length !== acc.segments.length) {
     acc.segments = next
@@ -348,11 +401,13 @@ function pruneFailedAttemptSegments(acc: TurnAcc): void {
 }
 
 /** Folds one assistant message's timing into the turn span: its timestamp opens or extends
- * the span (settled at timestamp + latency) and its latency joins the model time. */
+ * the span (settled at timestamp + latency); non-failed latency joins `modelDurationMs`,
+ * while failed attempts wait in `pendingFailedAttempt` to distinguish retried overhead from final turns. */
 function applyAssistantMessageTiming(
   acc: TurnAcc,
   m: AssistantMessageShape,
   entry: ConversationEntry,
+  failedAttempt: boolean,
 ): AssistantBlockTiming {
   const timestamp = readPositiveTimestamp(m.timestamp) ?? readPositiveTimestamp(entry.createdAt)
   const durationMs = readNonNegativeMs(m.durationMs)
@@ -360,7 +415,16 @@ function applyAssistantMessageTiming(
     acc.startedAt = acc.startedAt !== undefined ? Math.min(acc.startedAt, timestamp) : timestamp
     advanceTurnSettledAt(acc, timestamp + (durationMs ?? 0))
   }
-  if (durationMs !== undefined) {
+  if (failedAttempt) {
+    supersedePendingFailedAttempt(acc)
+    const errorMessage = readBoundedRetryError(m.errorMessage)
+    const stopReason = typeof m.stopReason === 'string' && m.stopReason !== '' ? m.stopReason : 'error'
+    acc.pendingFailedAttempt = {
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      stopReason,
+      ...(errorMessage !== undefined ? { errorMessage } : {}),
+    }
+  } else if (durationMs !== undefined) {
     acc.modelDurationMs = (acc.modelDurationMs ?? 0) + durationMs
   }
   return {
@@ -493,7 +557,7 @@ function appendAssistantEntry(
       pruneFailedAttemptSegments(acc)
       acc.hasNonFailedAssistant = true
     }
-    const timing = applyAssistantMessageTiming(acc, m, entry)
+    const timing = applyAssistantMessageTiming(acc, m, entry, failedAttempt)
     if (!Array.isArray(m.content)) continue
     appendContentBlocks(acc, entry, mi, m.content, timing, toolViewByName, failedAttempt)
   }
@@ -505,6 +569,7 @@ interface ToolResultFields {
   toolName: string
   resultText: string
   isError: boolean
+  endedAt: number | undefined
   durationMs: number | undefined
   truncation: ToolResultTruncation | undefined
   presentationMeta: Readonly<Record<string, unknown>> | undefined
@@ -516,11 +581,12 @@ interface ToolResultMessageShape {
   toolName?: unknown
   content?: unknown
   isError?: unknown
+  timestamp?: unknown
   durationMs?: unknown
   details?: unknown
 }
 
-function readToolResultFields(m: ToolResultMessageShape): ToolResultFields | undefined {
+function readToolResultFields(m: ToolResultMessageShape, entry: ConversationEntry): ToolResultFields | undefined {
   if (m.role !== 'toolResult' && m.role !== 'tool') return undefined
   const details = m.details
   return {
@@ -528,6 +594,7 @@ function readToolResultFields(m: ToolResultMessageShape): ToolResultFields | und
     toolName: typeof m.toolName === 'string' ? m.toolName : '(unknown tool)',
     resultText: contentTextOf(m.content),
     isError: m.isError === true,
+    endedAt: readPositiveTimestamp(m.timestamp) ?? readPositiveTimestamp(entry.createdAt),
     durationMs: readNonNegativeMs(m.durationMs),
     truncation: readResultTruncation(m),
     presentationMeta: isPlainRecord(details)
@@ -547,6 +614,10 @@ function applyToolResultToTrace(
   trace.isError = fields.isError
   if (fields.resultText !== '') trace.resultText = fields.resultText
   if (fields.presentationMeta !== undefined) trace.presentationMeta = fields.presentationMeta
+  if (fields.endedAt !== undefined) {
+    trace.endedAt = fields.endedAt
+    advanceTurnSettledAt(acc, fields.endedAt)
+  }
   if (fields.durationMs !== undefined) {
     trace.durationMs = fields.durationMs
     if (trace.startedAt !== undefined) {
@@ -589,6 +660,7 @@ function appendToolResult(
   if (fields.callId !== undefined && pairToolResult(acc, entry.id, fields.callId, fields)) return
   // No awaiting trace in this turn (call filtered by rewind, already paired, or belonging to
   // an earlier turn): surface the result as its own trace instead of dropping it.
+  if (fields.endedAt !== undefined) advanceTurnSettledAt(acc, fields.endedAt)
   const key = `tool:${fields.callId ?? `${entry.id}:${mi}`}`
   const tool = makeToolTrace(key, fields.toolName, {
     callId: fields.callId,
@@ -597,6 +669,7 @@ function appendToolResult(
     ...(fields.resultText !== '' ? { resultText: fields.resultText } : {}),
     ...(fields.truncation !== undefined ? { resultTruncation: fields.truncation, resultEntryId: entry.id } : {}),
     ...(fields.presentationMeta !== undefined ? { presentationMeta: fields.presentationMeta } : {}),
+    ...(fields.endedAt !== undefined ? { endedAt: fields.endedAt } : {}),
     ...(fields.durationMs !== undefined ? { durationMs: fields.durationMs } : {}),
     toolViewByName,
   })
@@ -617,10 +690,17 @@ function appendToolResultEntry(
   for (let mi = 0; mi < model.length; mi++) {
     const msg = model[mi]
     if (msg === null || typeof msg !== 'object') continue
-    const fields = readToolResultFields(msg as ToolResultMessageShape)
+    const fields = readToolResultFields(msg as ToolResultMessageShape, entry)
     if (fields === undefined) continue
     if (fields.durationMs !== undefined) {
       acc.toolDurationMs = (acc.toolDurationMs ?? 0) + fields.durationMs
+      if (fields.durationMs > 0) {
+        if (fields.endedAt !== undefined) {
+          acc.toolIntervals.push([fields.endedAt - fields.durationMs, fields.endedAt])
+        } else {
+          acc.hasUnanchoredToolDuration = true
+        }
+      }
     }
     appendToolResult(acc, entry, mi, fields, toolViewByName)
   }

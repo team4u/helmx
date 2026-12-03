@@ -22,23 +22,27 @@ import {
   usePluginSessionDoc,
   usePluginTranslator,
 } from '@helmx/plugin-client'
-import type { ContextReceiptRecord, ContextReceiptSessionDoc } from '../contracts.js'
+import type { ContextReceiptOutcome, ContextReceiptRecord, ContextReceiptSessionDoc } from '../contracts.js'
 import {
   CHANGE_REASON_COPY,
   CONTEXT_RECEIPT_COPY,
+  OUTCOME_COPY,
   RESET_REASON_COPY,
   SECTION_DIFF_COPY,
   contextReceiptSubtitle,
   contextReceiptTriggerAriaLabel,
   historyMessagesMeta,
+  measuredBreakdownMeta,
   toolsToggleLabel,
   warnSectionCountBadge,
 } from './copy.ts'
 import {
   RECEIPT_DOC_NAME,
   errorTextOf,
+  formatCacheHitPercent,
   formatChars,
   formatCompactTokens,
+  formatSignedTokenDelta,
   parseReceiptHistoryResult,
   parseReceiptSessionDoc,
   shortHash,
@@ -83,6 +87,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
 
   const historyCount = doc?.historyCount ?? 0
   const latestSeq = doc?.latest.seq
+  const latestOutcome = doc?.latest.outcome
 
   useEffect(() => {
     if (!open || conversationId === undefined || historyCount <= 1) {
@@ -117,20 +122,50 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
     return () => {
       cancelled = true
     }
-  }, [open, conversationId, historyCount, latestSeq])
+  }, [open, conversationId, historyCount, latestSeq, latestOutcome])
+
+  const mergedReceipts = useMemo<ReadonlyArray<ContextReceiptRecord>>(() => {
+    if (doc === null) return []
+    const latest = doc.latest
+    if (historyReceipts === null || historyReceipts.length === 0) return [latest]
+    let matchedLatest = false
+    const merged = historyReceipts.map((item) => {
+      if (item.seq === latest.seq) {
+        matchedLatest = true
+        return latest
+      }
+      return item
+    })
+    return matchedLatest ? merged : [latest, ...merged]
+  }, [doc, historyReceipts])
 
   if (conversationId === undefined || doc === null) return null
 
   const latest = doc.latest
-  const receipts =
-    historyReceipts !== null && historyReceipts.length > 0 ? historyReceipts : [latest]
+  const receipts = mergedReceipts
   const active =
     (selectedSeq !== null ? receipts.find((r) => r.seq === selectedSeq) : undefined) ?? latest
 
-  const hasIssue = active.prefixChanged || active.warnCount > 0
-  const pillHasIssue = latest.prefixChanged || latest.warnCount > 0
+  const hasIssue =
+    active.prefixChanged || active.warnCount > 0 || (active.outcome !== 'pending' && active.outcome !== 'ok')
+  const pillFailed = latest.outcome !== 'pending' && latest.outcome !== 'ok'
+  const pillHasIssue = latest.prefixChanged || latest.warnCount > 0 || pillFailed
   const triggerCompactTokens = formatCompactTokens(latest.totalEstimatedTokens)
-  const triggerAria = t(contextReceiptTriggerAriaLabel(locale, latest.seq, triggerCompactTokens))
+  const latestMeasured = latest.measuredUsage
+  const triggerPrimary =
+    latestMeasured !== undefined ? formatCompactTokens(latestMeasured.promptTokens) : `~${triggerCompactTokens}`
+  const triggerCacheHit =
+    latestMeasured !== undefined ? formatCacheHitPercent(latestMeasured.cacheHitRate) : undefined
+  const triggerAria = t(
+    contextReceiptTriggerAriaLabel(
+      locale,
+      latest.seq,
+      triggerCompactTokens,
+      latestMeasured !== undefined
+        ? { promptTokens: triggerPrimary, cacheHitPercent: triggerCacheHit! }
+        : undefined,
+    ),
+  )
 
   const sortedSections = sortSectionsForDisplay(active.sections)
   const statusTone =
@@ -160,9 +195,19 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
           <span className="context-receipt-trigger-label mono tabular-nums">
             <span>#{latest.seq}</span>
             <span>·</span>
-            <span>~{triggerCompactTokens}</span>
+            <span>{triggerPrimary}</span>
+            {triggerCacheHit !== undefined ? (
+              <>
+                <span>·</span>
+                <span>{triggerCacheHit}</span>
+              </>
+            ) : null}
             {latest.prefixChanged ? (
               <span className="context-receipt-trigger-tag">{t(CONTEXT_RECEIPT_COPY.pillDriftedSuffix)}</span>
+            ) : pillFailed ? (
+              <span className="context-receipt-trigger-tag">
+                {t(OUTCOME_COPY[latest.outcome as Exclude<ContextReceiptOutcome, 'ok'>])}
+              </span>
             ) : null}
           </span>
         </button>
@@ -187,7 +232,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
           title={<span className="context-receipt-popover-title">{t(CONTEXT_RECEIPT_COPY.popoverTitle)}</span>}
           subtitle={
             <span className="context-receipt-popover-subtitle mono tabular-nums" title={active.model}>
-              {contextReceiptSubtitle(active.model, active.seq, active.attempt)}
+              {contextReceiptSubtitle(active.model, active.seq, active.attempt, active.durationMs)}
             </span>
           }
           trailing={
@@ -202,6 +247,13 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
             <span className="context-receipt-history-label">{t(CONTEXT_RECEIPT_COPY.historyHeading)}</span>
             {receipts.map((item) => {
               const isSelected = item.seq === active.seq
+              const driftMarker = item.prefixChanged ? ' !' : ''
+              const itemSuffix =
+                item.measuredUsage !== undefined
+                  ? ` ${formatCacheHitPercent(item.measuredUsage.cacheHitRate)}${driftMarker}`
+                  : item.outcome !== 'pending' && item.outcome !== 'ok'
+                    ? ` · ${t(OUTCOME_COPY[item.outcome])}${driftMarker}`
+                    : driftMarker
               return (
                 <Button
                   key={item.seq}
@@ -210,7 +262,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
                   aria-pressed={isSelected}
                   onClick={() => setSelectedSeq(item.seq)}
                 >
-                  <span className="mono tabular-nums">#{item.seq}</span>
+                  <span className="mono tabular-nums">#{item.seq}{itemSuffix}</span>
                 </Button>
               )
             })}
@@ -272,6 +324,60 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
           ) : null}
         </div>
 
+        <div className="context-receipt-measured">
+          <div className="context-receipt-measured-header">
+            <span className="context-receipt-section-heading">{t(CONTEXT_RECEIPT_COPY.measuredHeading)}</span>
+            {active.outcome === 'pending' ? (
+              <Badge tone="neutral">{t(OUTCOME_COPY.pending)}</Badge>
+            ) : active.outcome !== 'ok' ? (
+              <Badge tone={active.outcome === 'error' ? 'err' : 'warn'}>{t(OUTCOME_COPY[active.outcome])}</Badge>
+            ) : null}
+          </div>
+          {active.measuredUsage !== undefined ? (
+            <>
+              <div className="context-receipt-measured-row">
+                <span className="context-receipt-measured-label">{t(CONTEXT_RECEIPT_COPY.cacheHitLabel)}</span>
+                <span className="context-receipt-measured-right mono tabular-nums">
+                  <span className="context-receipt-measured-value">
+                    {formatCacheHitPercent(active.measuredUsage.cacheHitRate)}
+                  </span>
+                  <span className="context-receipt-measured-meta">
+                    ({t(
+                      measuredBreakdownMeta(
+                        active.measuredUsage.cacheReadTokens,
+                        active.measuredUsage.cacheWriteTokens,
+                        active.measuredUsage.inputTokens,
+                      ),
+                    )})
+                  </span>
+                </span>
+              </div>
+              <div className="context-receipt-measured-row">
+                <span className="context-receipt-measured-label">{t(CONTEXT_RECEIPT_COPY.measuredPromptLabel)}</span>
+                <span className="context-receipt-measured-right mono tabular-nums">
+                  <span className="context-receipt-measured-value">
+                    {formatCompactTokens(active.measuredUsage.promptTokens)} tok
+                  </span>
+                  {active.promptTokensDelta !== undefined ? (
+                    <span className="context-receipt-delta">
+                      ({formatSignedTokenDelta(active.promptTokensDelta)})
+                    </span>
+                  ) : null}
+                  <span className="context-receipt-measured-sep">·</span>
+                  <span className="context-receipt-measured-meta">
+                    {t(CONTEXT_RECEIPT_COPY.measuredOutputLabel)}{' '}
+                    {formatCompactTokens(active.measuredUsage.outputTokens)} tok
+                  </span>
+                </span>
+              </div>
+            </>
+          ) : active.outcome === 'ok' ? (
+            <div className="context-receipt-note">{t(CONTEXT_RECEIPT_COPY.usageUnreported)}</div>
+          ) : active.outcome !== 'pending' && active.errorMessage !== undefined ? (
+            <div className="context-receipt-error">{active.errorMessage}</div>
+          ) : null}
+        </div>
+
         <div className="context-receipt-buckets">
           <div className="context-receipt-bucket">
             <span className="context-receipt-bucket-label">{t(CONTEXT_RECEIPT_COPY.bucketBaseSystem)}</span>
@@ -321,6 +427,9 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
           <span className="context-receipt-summary-label">{t(CONTEXT_RECEIPT_COPY.totalEstimated)}</span>
           <span className="context-receipt-summary-value">
             ~{formatCompactTokens(active.totalEstimatedTokens)} tok
+            {active.measuredUsage === undefined && active.estimatedTokensDelta !== undefined ? (
+              <span className="context-receipt-delta"> ({formatSignedTokenDelta(active.estimatedTokensDelta)})</span>
+            ) : null}
           </span>
         </div>
 
