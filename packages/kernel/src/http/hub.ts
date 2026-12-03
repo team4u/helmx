@@ -4,7 +4,9 @@
  * Authentication policy:
  * - Public endpoints: /api/auth/setup, /api/auth/login, /api/auth/status,
  *   and plugin route({ public: true }) (signature verification handled by the plugin itself).
- * - Everything else requires a Bearer token verified via `kernel.auth.verifyToken` (no anonymous init loophole).
+ * - Everything else requires a Bearer token verified via `verifyBearerToken` (managed process tokens from the
+ *   kernel's `ProcessTokenAuthority`, persisted account tokens through the platform `AccountPort`; a host without
+ *   an account binding answers `501 platform_unavailable`) — no anonymous init loophole.
  *
  * Public plugin route exemption and `routes.ts` dispatch share the exact same full-path matcher
  * (`route-match.ts`) so semantics never drift; invalid percent-encoding in path segments always returns 400.
@@ -33,6 +35,7 @@ import {
   withCors,
   type JsonRedactor,
 } from './http-utils.js'
+import { verifyBearerToken } from './auth-routes.js'
 import { handleApi, type CoreRoutesTarget } from './routes.js'
 import { assertProcessAuth } from './process-auth.js'
 import { decodeSegments, findPluginRoute, PathDecodeError } from './route-match.js'
@@ -179,27 +182,14 @@ export function createHubHandler(
       if (token === undefined) {
         return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'missing Bearer token'), origin))
       }
-      let authKind: 'user' | 'process' = 'user'
-      let processScope: ProcessTokenScope | undefined
-      if (typeof kernel.auth.verifyTokenAuth === 'function') {
-        const verified = await kernel.auth.verifyTokenAuth(token)
-        if (verified === null) {
-          return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
-        }
-        authKind = verified.kind
-        processScope = verified.scope
-      } else if (typeof kernel.auth.verifyTokenKind === 'function') {
-        const kind = await kernel.auth.verifyTokenKind(token)
-        if (kind === null) {
-          return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
-        }
-        authKind = kind
-      } else {
-        const valid = await kernel.auth.verifyToken(token)
-        if (valid !== true) {
-          return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
-        }
+      // Two independent token classes, never mixed: managed process tokens (kernel `ProcessTokenAuthority`) and
+      // persisted account tokens (platform `AccountPort`); a managed-format token that fails never falls back.
+      const verified = await verifyBearerToken(kernel, token)
+      if (verified === null) {
+        return gzipJsonResponse(request, withCors(errorResponse(redactor, 401, 'unauthorized', 'invalid or expired token'), origin))
       }
+      const authKind: 'user' | 'process' = verified.kind
+      const processScope: ProcessTokenScope | undefined = verified.scope
 
       // Composition-root product routes: authenticated, ahead of core dispatch, never shadowed by it.
       if (productRoutes !== undefined) {

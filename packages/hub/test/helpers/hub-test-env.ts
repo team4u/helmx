@@ -184,8 +184,9 @@ export interface HttpCallOptions {
 }
 
 /**
- * Write a fast, scrypt-free `'user'` auth token directly into `config.json` via `ConfigService`
- * (invalidates AuthService caches immediately without paying scrypt setup cost).
+ * Write a fast, scrypt-free `'user'` auth token directly into `config.json.auth` via `ConfigService`
+ * (the runtime bridges every ConfigService write into the platform account snapshot, so the token is
+ * recognized immediately without paying scrypt setup cost).
  */
 export async function createFastTestUserToken(dataDir: string): Promise<string> {
   const token = randomBytes(32).toString('hex')

@@ -18,9 +18,9 @@ import assert from 'node:assert/strict'
 import { test, before, after } from 'node:test'
 import { join } from 'node:path'
 import { writeFile, mkdir, symlink, chmod, readFile, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import {
-  AuthService,
   SkillService,
   ArtifactService,
   InMemoryArtifactRepository,
@@ -34,9 +34,10 @@ import { HelmxError, type ConversationDetail, type ConversationEntry, type Conve
 import { startHub } from '@helmx/hub-http'
 import { createHubHandler } from '../src/http/index.js'
 import type { HttpEventHub, KernelHttpTarget } from '../src/http/index.js'
+import type { AccountPort } from '../src/platform-ports.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { FileNotFoundError } from '@helmx/env-io'
-import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
+import { AccountService, CredentialService, ProfileService, ProviderService } from '@helmx/platform'
 import { MemoryDocStore, cleanupDir, makeConversationSummary, makeTempDir } from './helpers.js'
 
 /** Initial conversation ID (SDK anchors #1 as default entry; normal conversation semantics, no special privileges). */
@@ -47,7 +48,8 @@ const ROOT_CONVERSATION_ID = 1 as const
 // ---------------------------------------------------------------------------
 
 let dataDir: string
-let auth: AuthService
+let auth: AccountService
+let processTokens: ProcessTokenAuthority
 let credentials: CredentialService
 let profiles: ProfileService
 let skills: SkillService
@@ -152,6 +154,7 @@ function makeKernel(): KernelHttpTarget {
   return {
     dataDir,
     auth,
+    processTokens,
     events: hub0,
     profiles,
     skills,
@@ -443,7 +446,8 @@ async function registerDocPlugin(host: PluginHost): Promise<void> {
 
 before(async () => {
   dataDir = await makeTempDir('helmx-http-test-')
-  auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
+  auth = new AccountService(dataDir)
+  processTokens = new ProcessTokenAuthority(dataDir)
   credentials = new CredentialService(dataDir)
   hub0 = new TestEventHub()
   // ProfileService is wired to the test EventHub the same way the runtime wires it (profile.changed on save/delete).
@@ -517,9 +521,9 @@ test('prevents cross-site pre-setup hijack: third-party Origin gets 403, non-JSO
   // Isolated dataDir: verify malicious cross-origin POST cannot hijack initial password setup
   const evilDir = await makeTempDir('helmx-http-evil-')
   try {
-    const evilAuth = new AuthService(evilDir, new ProcessTokenAuthority(evilDir))
+    const evilAuth = new AccountService(evilDir)
     const evilKernel = makeKernel()
-    ;(evilKernel as unknown as { auth: AuthService }).auth = evilAuth
+    ;(evilKernel as unknown as { auth?: AccountPort }).auth = evilAuth
     const handler = createHubHandler(evilKernel)
     // Third-party cross-site POST -> 403 origin_not_allowed (without Allow-Origin), never reaches setup
     const malicious = await call(handler, 'POST', '/api/auth/setup', {
@@ -592,7 +596,7 @@ test('POST /api/auth/login before setup returns 409 not_setup', { timeout: 60_00
   const freshDir = await makeTempDir('helmx-http-nosetup-')
   try {
     const freshKernel = makeKernel()
-    ;(freshKernel as unknown as { auth: AuthService }).auth = new AuthService(freshDir, new ProcessTokenAuthority(freshDir))
+    ;(freshKernel as unknown as { auth?: AccountPort }).auth = new AccountService(freshDir)
     const handler = createHubHandler(freshKernel)
     const res = await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: '{{SECRET_nsetup9q}}' } })
     assert.equal(res.status, 409)
@@ -611,6 +615,82 @@ test('POST /api/auth/login valid password returns 200 / wrong password returns 4
   const bad = await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'wrong-password-9' } })
   assert.equal(bad.status, 401)
   assert.equal(bad.body.error.code, 'invalid_credentials')
+})
+
+test('bearer gate: managed process tokens classify as process (+scope) before setup, tampered/disposed ones never fall back to account digests, account tokens are user, no account binding is 501', { timeout: 60_000 }, async () => {
+  const dir = await makeTempDir('helmx-http-tokenclasses-')
+  try {
+    const account = new AccountService(dir)
+    const authority = new ProcessTokenAuthority(dir)
+    const managed = authority.createProcessToken()
+    const seen: Array<{ authKind?: string; processScope?: unknown }> = []
+    const kernel = makeKernel()
+    const bound = kernel as unknown as { auth?: AccountPort; processTokens?: ProcessTokenAuthority }
+    bound.auth = account
+    bound.processTokens = authority
+    const handler = createHubHandler({
+      kernel,
+      productRoutes: async (_request, context) => {
+        seen.push({ authKind: context?.authKind, processScope: context?.processScope })
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      },
+    })
+    const gate = async (bearer: string): Promise<{ status: number; body: { error?: { code: string } } }> => {
+      const res = await handler(new Request('http://127.0.0.1:3202/api/product/gate', { headers: { authorization: `Bearer ${bearer}` } }))
+      return { status: res.status, body: (await res.json()) as { error?: { code: string } } }
+    }
+
+    // Managed process token works before any account setup and is classified `process` (plain token: no scope).
+    assert.deepEqual(await account.status(), { configured: false })
+    assert.equal((await gate(managed.token)).status, 200)
+    // Scoped managed token carries its verified scope into the authenticated context.
+    const scoped = managed.tokenForScope({ nodeId: 'local', conversationId: 7 })
+    assert.equal((await gate(scoped)).status, 200)
+    // Tampered managed-format token: rejected without falling back to the account digest table.
+    const tampered = `${scoped.slice(0, -1)}${scoped.endsWith('0') ? '1' : '0'}`
+    const rejected = await gate(tampered)
+    assert.equal(rejected.status, 401)
+    assert.equal(rejected.body.error?.code, 'unauthorized')
+    assert.deepEqual(seen, [
+      { authKind: 'process', processScope: undefined },
+      { authKind: 'process', processScope: { nodeId: 'local', conversationId: 7 } },
+    ])
+    // Managed tokens are in-memory only: nothing about them ever reaches config.json.
+    assert.equal(existsSync(join(dir, 'config.json')), false, 'no account state is written by process-token traffic')
+
+    // Persisted account token is classified `user` (the platform account port verifies it, the authority does not).
+    const { token: userToken } = await account.setup('token-class-pw-123456')
+    assert.equal((await gate(userToken)).status, 200)
+    assert.deepEqual(seen[2], { authKind: 'user', processScope: undefined })
+    assert.deepEqual(authority.verify(userToken), { kind: 'not_process' })
+    // Disposed managed token is rejected (the authority forgot it; it was never persisted).
+    managed.dispose()
+    assert.equal((await gate(managed.token)).status, 401)
+    assert.equal(seen.length, 3)
+    // Unknown account token is a plain 401.
+    assert.equal((await gate('f'.repeat(64))).status, 401)
+
+    // Without a platform account binding, a non-process token and every auth route answer an explicit 501
+    // (`platform_unavailable`): the kernel never constructs a local account service.
+    const unboundKernel = makeKernel()
+    ;(unboundKernel as unknown as { auth?: AccountPort }).auth = undefined
+    const unboundHandler = createHubHandler(unboundKernel)
+    const unbound = await unboundHandler(new Request('http://127.0.0.1:3202/api/conversations', { headers: { authorization: `Bearer ${userToken}` } }))
+    assert.equal(unbound.status, 501)
+    assert.equal(((await unbound.json()) as { error: { code: string } }).error.code, 'platform_unavailable')
+    for (const [method, path] of [['GET', '/api/auth/status'], ['POST', '/api/auth/login'], ['POST', '/api/auth/setup']] as const) {
+      const res = await unboundHandler(
+        new Request(`http://127.0.0.1:3202${path}`, {
+          method,
+          ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'unbound-password' }) } : {}),
+        }),
+      )
+      assert.equal(res.status, 501, `${method} ${path} without an account binding must be 501`)
+      assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'platform_unavailable')
+    }
+  } finally {
+    await cleanupDir(dir)
+  }
 })
 
 test('invalid token returns 401; valid token passes', { timeout: 60_000 }, async () => {
@@ -2381,7 +2461,7 @@ test('CORS: reflects allowed origins on Bearer APIs without Access-Control-Allow
   // /api/auth/setup rejects cross-site & 'null' Origin on both OPTIONS preflight and POST, while allowing loopback and same-host Origins.
   const freshDir = await makeTempDir('helmx-setup-cors-')
   try {
-    const freshAuth = new AuthService(freshDir, new ProcessTokenAuthority(freshDir))
+    const freshAuth = new AccountService(freshDir)
     const { handler: setupHandler } = makeHandlers({ ...makeKernel(), auth: freshAuth })
 
     const evilPreflight = await setupHandler(

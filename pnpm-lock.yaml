@@ -317,6 +317,10 @@ importers:
       '@helmx/protocol':
         specifier: workspace:*
         version: link:../protocol
+    devDependencies:
+      '@helmx/platform':
+        specifier: workspace:*
+        version: link:../platform
 
   packages/kernel:
     dependencies:

@@ -15,7 +15,7 @@ export {
   type StaticServePort,
 } from './hub.js'
 export type { CoreRoutesTarget, HttpEventHub } from './routes.js'
-export type { AuthRoutesTarget } from './auth-routes.js'
+export { verifyBearerToken, type AuthRoutesTarget, type VerifiedTokenAuth } from './auth-routes.js'
 export type { AssetRoutesTarget, ConversationArtifactUploadTarget } from './asset-routes.js'
 export type { ConversationRoutesTarget } from './conversation-routes.js'
 export type { ModelRoutesTarget } from './model-routes.js'

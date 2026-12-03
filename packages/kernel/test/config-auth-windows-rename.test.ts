@@ -1,12 +1,15 @@
 /**
- * Windows config.json rename EPERM protection and AuthService zero-read cache regression tests:
+ * Windows config.json rename EPERM protection and the platform AccountService zero-read snapshot cache regression tests
+ * (the account policy lives in `@helmx/platform`; the kernel bridges `ConfigService` invalidation into it, mirrored
+ * here with `onConfigInvalidated` exactly as `runtime-services.ts` wires it):
  * 1. atomicWriteFile / copyFilePrivate (delegating to the shared `@helmx/env-io` primitive) perform bounded
  *    backoff retries on transient EPERM/EACCES/EBUSY on every platform (merged unified semantics); when
  *    exhausted, they preserve the original errno code, attach retry count diagnostics, clean tmp files,
  *    and keep the old target intact; non-retryable codes fail immediately without retries.
  * 2. ConfigService.get and update share the in-process file lock without deadlocking (read/write mutual exclusion within the same process prevents rename collisions).
- * 3. AuthService shares an in-process cache and singleflight per canonical path: steady-state verifyToken/status do zero readFile calls,
- *    cross-instance and symlink caches sync invalidation, external edits take effect via invalidateCache, corrupt auth is not cached, and concurrent reads never backfill stale snapshots.
+ * 3. AccountService shares an in-process snapshot and singleflight per canonical path: steady-state verifyToken/status do zero readFile calls,
+ *    cross-instance and symlink caches sync invalidation, external edits take effect via the ConfigService invalidation bridge and the port's
+ *    invalidateCache, corrupt auth is not cached, and concurrent reads never backfill stale snapshots.
  * 4. Concurrency simulation: under simulated Windows handle contention, high-frequency verifyToken/status interleaved with setEnabled achieves zero failures.
  */
 import test from 'node:test'
@@ -15,15 +18,12 @@ import fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { atomicWriteFile, atomicWriteJson, copyFilePrivate } from '@helmx/env-io'
-import { CredentialService } from '@helmx/platform'
+import { AccountService, CredentialService } from '@helmx/platform'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/http/index.js'
 import { PluginHost } from '../src/plugins/index.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import {
-  AuthService,
-  ConfigService,
-} from '../src/services/index.js'
-import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+import { ConfigService } from '../src/services/index.js'
+import { onConfigInvalidated } from '../src/services/config.js'
 
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
 import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
@@ -51,6 +51,16 @@ async function assertNoTmpLeftovers(dir: string): Promise<void> {
   const entries = await fsp.readdir(dir)
   const tmps = entries.filter((name) => name.includes('.tmp'))
   assert.deepEqual(tmps, [], `must not leave temporary files behind: ${tmps.join(', ')}`)
+}
+
+/**
+ * Mirror the runtime wiring: every `ConfigService` write / invalidation drops the platform account snapshot
+ * (the kernel owns `config.json`; the account policy owns only the `auth` key). Returns the unsubscribe hook.
+ */
+function bridgeConfigInvalidation(accounts: AccountService): () => void {
+  return onConfigInvalidated(() => {
+    void accounts.invalidateCache()
+  })
 }
 
 /**
@@ -233,17 +243,19 @@ test('ConfigService.get and update share file lock without re-entrant deadlock, 
   }
 })
 
-test('AuthService in-process snapshot: steady-state zero readFile, cross-instance & symlink sync, invalidateCache works, corrupt not cached', { timeout: 60_000 }, async (t) => {
+test('AccountService in-process snapshot: steady-state zero readFile, cross-instance & symlink sync, ConfigService writes and invalidateCache drop it, corrupt not cached', { timeout: 60_000 }, async (t) => {
   await withTempDir('helmx-auth-cache-', async (root) => {
     const dataDir = join(root, 'data')
     const linkDir = join(root, 'data-link')
     await fsp.mkdir(dataDir, { recursive: true })
     await fsp.symlink(await fsp.realpath(dataDir), linkDir)
 
-    const authA = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
-    const authB = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
-    const authLink = new AuthService(linkDir, new ProcessTokenAuthority(linkDir))
+    const authA = new AccountService(dataDir)
+    const authB = new AccountService(dataDir)
+    const authLink = new AccountService(linkDir)
     const cfgSvc = new ConfigService(dataDir)
+    const releaseBridge = bridgeConfigInvalidation(authA)
+    t.after(releaseBridge, { timeout: 60_000 })
 
     const { token } = await authA.setup('strong-password-123')
 
@@ -267,9 +279,10 @@ test('AuthService in-process snapshot: steady-state zero readFile, cross-instanc
         assert.equal(await authB.verifyToken('invalid-token'), false)
         assert.deepEqual(await authLink.status(), { configured: true })
       }
-      assert.equal(configReadCount, 1, 'steady state across any AuthService instance must not re-read disk')
+      assert.equal(configReadCount, 1, 'steady state across any AccountService instance must not re-read disk')
 
-      // After another module updates config.json via ConfigService, cache automatically expires and triggers one re-read
+      // After another module updates config.json via ConfigService, the invalidation bridge drops the snapshot and
+      // the next verification triggers exactly one re-read
       await cfgSvc.update({ pluginEnabled: { magpie: true } })
       const readsBeforePostUpdate = configReadCount
       assert.equal(await authB.verifyToken(token), true)
@@ -282,12 +295,22 @@ test('AuthService in-process snapshot: steady-state zero readFile, cross-instanc
       assert.equal(await authLink.verifyToken(token2), true)
       assert.equal(await authB.verifyToken(token), true)
 
-      // External direct edit removing auth is invalidated via invalidateCache (simulating AssetReloader trigger)
+      // External direct edit removing auth is invalidated via ConfigService.invalidateCache (AssetReloader trigger),
+      // and equally via the port's own invalidateCache (sibling instances that never resolved a key are covered too)
       await fsp.writeFile(join(dataDir, 'config.json'), '{}\n', 'utf8')
       await cfgSvc.invalidateCache()
       assert.deepEqual(await authA.status(), { configured: false })
       assert.equal(await authB.verifyToken(token), false)
       assert.equal(await authLink.verifyToken(token2), false)
+
+      // Port-level invalidation alone (no ConfigService involved) also drops snapshots populated by sibling instances
+      await authA.setup('cache-second-setup-pw')
+      assert.equal(await authB.verifyToken(token2), false, 'the previous token table was replaced by the fresh setup')
+      const second = await authA.login('cache-second-setup-pw')
+      await fsp.writeFile(join(dataDir, 'config.json'), '{}\n', 'utf8')
+      await authLink.invalidateCache()
+      assert.deepEqual(await authB.status(), { configured: false })
+      assert.equal(await authA.verifyToken(second.token), false)
 
       // Corrupt auth field explicitly throws without being cached; recovers once fixed
       await fsp.writeFile(join(dataDir, 'config.json'), JSON.stringify({ auth: 'corrupt' }), 'utf8')
@@ -303,9 +326,9 @@ test('AuthService in-process snapshot: steady-state zero readFile, cross-instanc
   })
 })
 
-test('AuthService cold-read vs concurrent setup race (prevent ABA stale backfill): cache never preserves stale unconfigured state', { timeout: 60_000 }, async (t) => {
+test('AccountService cold-read vs concurrent setup race (prevent ABA stale backfill): cache never preserves stale unconfigured state', { timeout: 60_000 }, async (t) => {
   await withTempDir('helmx-auth-aba-', async (dir) => {
-    const auth = new AuthService(dir, new ProcessTokenAuthority(dir))
+    const auth = new AccountService(dir)
     const realReadFile = fsp.readFile.bind(fsp)
     let injectedSetup = false
     let setupPromise: Promise<{ token: string }> | undefined
@@ -358,8 +381,10 @@ test('Windows handle contention simulation: high-frequency verifyToken/status co
 
   try {
     await withTempDir('helmx-concurrent-win-', async (dir) => {
-      const auth = new AuthService(dir, new ProcessTokenAuthority(dir))
+      const auth = new AccountService(dir)
       const { token } = await auth.setup('win-concurrent-pw-123')
+      const releaseBridge = bridgeConfigInvalidation(auth)
+      t.after(releaseBridge, { timeout: 60_000 })
       const cfg = new ConfigService(dir)
       const cred = new CredentialService(dir)
       const store = new HelmxPluginConfigStore({ config: cfg, secrets: cred })
@@ -424,8 +449,10 @@ test('HTTP E2E reproduction: under Windows handle contention, concurrent GET /ap
 
   try {
     await withTempDir('helmx-http-win-toggle-', async (dir) => {
-      const auth = new AuthService(dir, new ProcessTokenAuthority(dir))
+      const auth = new AccountService(dir)
       const { token } = await auth.setup('http-e2e-password-123')
+      const releaseBridge = bridgeConfigInvalidation(auth)
+      t.after(releaseBridge, { timeout: 60_000 })
       const cfg = new ConfigService(dir)
       const cred = new CredentialService(dir)
       const configStore = new HelmxPluginConfigStore({ config: cfg, secrets: cred })
@@ -497,7 +524,7 @@ test('HTTP E2E reproduction: under Windows handle contention, concurrent GET /ap
           pluginEnabled?: Record<string, boolean>
         }
         assert.equal(persisted.pluginEnabled?.['builtin:magpie'], true)
-        // Verify AuthService cache drastically reduces disk reads (60 concurrent reads + 7 toggles << 67+ reads)
+        // Verify the account snapshot cache drastically reduces disk reads (60 concurrent reads + 7 toggles << 67+ reads)
         assert.ok(configReadCount - readsBeforeBurst < 25, `read count should drop sharply, got ${configReadCount - readsBeforeBurst}`)
         await assertNoTmpLeftovers(dir)
       } finally {

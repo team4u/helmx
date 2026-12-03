@@ -24,6 +24,7 @@ export { formatUrlHost, type HubListenInfo } from './runtime/index.js';
 export * from './plugins/index.js';
 export * from './services/index.js';
 export type {
+  AccountPort,
   ConfigStorePort,
   EnsureSkillOptions,
   ManagedSkillStore,

@@ -10,11 +10,13 @@
  */
 import type { ProfileChangedEvent, ProviderConfig, TemplatesChangedEvent } from '@helmx/protocol'
 import type { PlatformWriteOptions } from './write-guard.js'
+import { AccountService } from './account-service.js'
 import { CredentialService } from './credentials.js'
 import { ProfileService } from './profile-service.js'
 import { ProviderService } from './providers.js'
 import { TemplateService } from './template-service.js'
 
+export { AccountService } from './account-service.js'
 export {
   CredentialService,
   credentialsPath,
@@ -50,11 +52,14 @@ export interface PlatformModelSource {
 
 /** Assemble the default platform services bound to the kernel-owned data directory and host ports. */
 export function createPlatform(host: PlatformHost) {
-  // Every default platform write (catalog saves/deletes, provider keys, plugin secrets, default Profile
-  // bootstrap) passes through the same kernel writability guard before touching disk.
+  // Every default platform write (catalog saves/deletes, provider keys, plugin secrets, account setup/login,
+  // default Profile bootstrap) passes through the same kernel writability guard before touching disk.
   const writable: PlatformWriteOptions = { assertWritable: () => host.assertWritable() }
   const providers = new ProviderService(host.dataDir, writable)
   const credentials = new CredentialService(host.dataDir, writable)
+  // Single-user account policy over `config.json.auth` (persisted tokens only; managed process tokens stay
+  // with the kernel's ProcessTokenAuthority and never reach the platform).
+  const accounts = new AccountService(host.dataDir, writable)
   const modelSource: PlatformModelSource = {
     listProviderConfigs: () => providers.list(),
     getProviderConfig: (id) => providers.get(id),
@@ -66,6 +71,7 @@ export function createPlatform(host: PlatformHost) {
     gateways: providers,
     providerKeys: credentials,
     pluginSecrets: credentials,
+    accounts,
     modelSource,
   }
 }

@@ -6,8 +6,8 @@ import test, { beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { AuthService } from '../src/services/index.js'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+import { AccountService } from '@helmx/platform'
 
 import { createHubHandler, type KernelHttpTarget } from '../src/http/index.js'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
@@ -490,7 +490,8 @@ test('clientHashes: hot reload recompiles and emits updated clientHashes immedia
 });
 
 test('HTTP client.mjs main module ?hash=: immutable cache on match, 304 on ETag, 409 client_module_stale on mismatch, no-cache without hash', { timeout: 60_000 }, async (t) => {
-  const auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir));
+  const auth = new AccountService(dataDir);
+  const processTokens = new ProcessTokenAuthority(dataDir);
   const httpHost = makeHost();
   t.after(() => httpHost.dispose(), { timeout: 60_000 });
 
@@ -512,6 +513,7 @@ test('HTTP client.mjs main module ?hash=: immutable cache on match, 304 on ETag,
   const kernel = {
     dataDir,
     auth,
+    processTokens,
     events: { response: () => new Response(null, { status: 204 }) },
     plugins: httpHost,
   } as unknown as KernelHttpTarget;

@@ -26,6 +26,7 @@ import {
   type ConversationSummary,
 } from '@helmx/protocol'
 import type {
+  AccountPort,
   ProcessTokenHandle,
   ProfileCatalogPort,
   ProviderCatalogPort,
@@ -37,7 +38,6 @@ import type { Harness, Registry, ToolRegistration } from '@earendil-works/pi-dur
 import type { JsonValue } from '@earendil-works/chord/json'
 import {
   ArtifactService as SvcArtifactService,
-  AuthService as SvcAuthService,
   KitSyncService,
   SecretStash,
   SkillService,
@@ -801,6 +801,9 @@ export class KernelRuntime {
   get pluginConfigStore(): HelmxPluginConfigStore { return this.svc.pluginConfig }
   /** Kernel-owned in-process token authority (issues managed tokens for the kernel's own child processes). */
   get processTokens(): ProcessTokenAuthority { return this.svc.processTokens }
+  /** Platform single-user account policy (Hub-injected `@helmx/platform` default; persisted account tokens only —
+   * managed process tokens are verified by the HTTP gate through `processTokens`, never through this port). */
+  get auth(): AccountPort { return this.svc.accounts }
   /** Platform catalog adapters (default implementation assembled by the composition root) for the
    * kernel-hosted HTTP routes / `core:*` actions; the session runtime itself sees a `ProfileReader` only. */
   get profiles(): ProfileCatalogPort { return this.svc.profilesSvc }
@@ -809,7 +812,6 @@ export class KernelRuntime {
   get scopedSkills(): ScopedSkillService { return this.svc.scopedSkillsSvc }
   get kitSync(): KitSyncService { return this.svc.kitSyncSvc }
   get artifacts(): SvcArtifactService { return this.svc.artifactsSvc }
-  get auth(): SvcAuthService { return this.svc.authSvc }
   /** Provider API keys for `/api/credentials*` (ids only over HTTP; plaintext is in-process only). */
   get credentials(): ProviderKeyStore { return this.svc.providerKeysSvc }
   get providers(): ProviderCatalogPort { return this.svc.providersSvc }
@@ -824,7 +826,7 @@ export class KernelRuntime {
     templates: TemplateStorePort
     skills: SkillService
     artifacts: SvcArtifactService
-    auth: SvcAuthService
+    auth: AccountPort
     credentials: ProviderKeyStore
     providers: ProviderCatalogPort
     stash: SecretStash
@@ -834,7 +836,7 @@ export class KernelRuntime {
       templates: this.svc.templatesSvc,
       skills: this.svc.skillsSvc,
       artifacts: this.svc.artifactsSvc,
-      auth: this.svc.authSvc,
+      auth: this.svc.accounts,
       credentials: this.svc.providerKeysSvc,
       providers: this.svc.providersSvc,
       stash: this.stashService,
@@ -906,6 +908,7 @@ export class KernelRuntime {
       })
     } finally {
       clearRegistryToolAbortFallbacks(this.registry)
+      this.svc.accountSnapshotRelease()
       this.processTokenHandle = undefined
     }
   }

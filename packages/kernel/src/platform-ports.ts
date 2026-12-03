@@ -13,6 +13,8 @@
  *   `ProviderCatalogPort`, `ProviderKeyStore`) backs only the HTTP routes / `core:*` actions /
  *   plugin host asset port that the kernel still hosts pending the Hub-registration stage.
  *   Config stores, secret management, and Skill Kit sync never reach the session runtime.
+ *   The single-user account policy (`AccountPort`: public `auth.*` routes + HTTP bearer gate) is platform-owned
+ *   and knows persisted account tokens only; managed process tokens stay with the kernel's `ProcessTokenAuthority`.
  * - No method on a port is optional: a missing capability fails explicitly (`platform_unavailable`),
  *   never silently degrades.
  */
@@ -81,6 +83,24 @@ export interface ModelSource {
   getProviderConfig(id: string): Promise<ProviderConfig | undefined>
   /** All provider API keys in one read (plaintext; trusted in-process callers only). */
   listApiKeys(): Promise<Record<string, string>>
+}
+
+/**
+ * Single-user account policy (`config.json.auth`: scrypt password + SHA-256 token digests) behind the public
+ * `auth.status` / `auth.setup` / `auth.login` routes and the HTTP bearer gate. Persisted account tokens only;
+ * never mixed with managed process tokens (`ProcessTokenAuthority`, kernel-owned).
+ */
+export interface AccountPort {
+  /** Whether initial setup has been completed. */
+  status(): Promise<{ configured: boolean }>
+  /** Initial admin password setup and token issuance; rejects explicitly if already configured (never overwrites silently). */
+  setup(password: string): Promise<{ token: string }>
+  /** Password login: issues a new token after verification (retains older tokens for multi-client sessions). */
+  login(password: string): Promise<{ token: string }>
+  /** Verify a persisted account token by constant-time digest comparison (`false` when invalid or unconfigured). */
+  verifyToken(token: string): Promise<boolean>
+  /** Drop the in-process account snapshot after `config.json` was written or edited by another writer. */
+  invalidateCache(): Promise<void>
 }
 
 /** `config.json` model defaults (model / thinking level / compaction / per-model thinking / disabled models). */
@@ -240,6 +260,7 @@ export interface PlatformServices {
   readonly gateways: ProviderCatalogPort
   readonly providerKeys: ProviderKeyStore
   readonly pluginSecrets: PluginSecretStore
+  readonly accounts: AccountPort
   readonly modelSource: ModelSource
 }
 

@@ -1,8 +1,8 @@
 /**
  * @helmx/kernel service layer unified exports: durable storage helpers, config, secrets, skills,
  * skill kits, and conversation artifacts. Platform-owned catalogs (profiles, templates, model
- * gateways, credentials) live in `@helmx/platform` and reach the kernel through
- * `@helmx/protocol` platform ports.
+ * gateways, credentials) and the single-user account policy live in `@helmx/platform` and reach the
+ * kernel through its consumer-side platform ports (`platform-ports.ts`).
  */
 export {
   resolveDataDir,
@@ -42,14 +42,6 @@ export {
 export {
   AssetWatcher,
 } from './watcher.js'
-
-export {
-  AuthService,
-  AuthAlreadyConfiguredError,
-  InvalidCredentialsError,
-  WeakPasswordError,
-  type VerifiedTokenAuth,
-} from './auth.js'
 
 export {
   BINARY_MIME,

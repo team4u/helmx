@@ -21,5 +21,8 @@
     "@helmx/envfabric": "workspace:*",
     "@helmx/kernel": "workspace:*",
     "@helmx/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@helmx/platform": "workspace:*"
   }
 }

@@ -30,7 +30,6 @@ import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import {
   ArtifactService,
-  AuthService,
   InMemoryArtifactRepository,
   SecretStash,
   ensureDataDir,
@@ -279,8 +278,8 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
 
   it('runShell: child process hold managed HELMX_TOKEN and output redaction inside outside token; without provider when child process without HELMX_TOKEN', { timeout: 60_000 }, async () => {
     // has provider: child process visible managed token(honest boundary: can message code solid has permission), but output redaction
-    const auth = new AuthService(join(rootDir, 'rs10'), new ProcessTokenAuthority(join(rootDir, 'rs10')))
-    const managed = new ProcessTokenAuthority(join(rootDir, 'rs10')).createProcessToken()
+    const authority = new ProcessTokenAuthority(join(rootDir, 'rs10'))
+    const managed = authority.createProcessToken()
     const releaseRedaction = (() => {
       const stash = new SecretStash()
       return { stash, release: stash.addRedaction(managed.token) }
@@ -321,8 +320,9 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.match(localScopedEnv['HELMX_TOKEN'] ?? '', /^hxp~local~9~[0-9a-f]{64}~[0-9a-f]{64}$/)
     const scopedEnv = buildManagedEnv(depsScoped, '/work', 9, 'remote-9')
     assert.match(scopedEnv['HELMX_TOKEN'] ?? '', /^hxp~remote-9~9~[0-9a-f]{64}~[0-9a-f]{64}$/)
-    const scopedAuth = await new AuthService(join(rootDir, 'rs10'), new ProcessTokenAuthority(join(rootDir, 'rs10'))).verifyTokenAuth(scopedEnv['HELMX_TOKEN']!)
-    assert.deepEqual(scopedAuth, { kind: 'process', scope: { nodeId: 'remote-9', conversationId: 9 } })
+    // Scoped tokens verify through the kernel-owned authority (never through the platform account port).
+    assert.deepEqual(authority.verify(localScopedEnv['HELMX_TOKEN']!), { kind: 'process', scope: { nodeId: 'local', conversationId: 9 } })
+    assert.deepEqual(authority.verify(scopedEnv['HELMX_TOKEN']!), { kind: 'process', scope: { nodeId: 'remote-9', conversationId: 9 } })
     const echoScoped = await runShell(depsScoped, 'printf %s "$HELMX_TOKEN" | dd bs=1 2>/dev/null', { conversationId: 1 })
     assert.equal(echoScoped.ok, true)
     assert.ok(!echoScoped.output.includes(managed.token), 'scoped token must not leak underlying tokenId in output')
@@ -330,7 +330,8 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
 
     // dispose after managed token expires (process inside lifecycle)
     managed.dispose()
-    assert.equal(await new AuthService(join(rootDir, 'rs10'), new ProcessTokenAuthority(join(rootDir, 'rs10'))).verifyToken(managed.token), false)
+    assert.deepEqual(authority.verify(scopedEnv['HELMX_TOKEN']!), { kind: 'invalid' }, 'a disposed scoped managed token is rejected without fallback')
+    assert.deepEqual(authority.verify(managed.token), { kind: 'not_process' }, 'a disposed plain managed token is no longer recognized by the authority')
     releaseRedaction.release()
   })
 })

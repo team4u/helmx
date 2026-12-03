@@ -20,12 +20,13 @@ import { gunzipSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createHubHandler, type HttpEventHub, type KernelHttpTarget, AuthService, ProcessTokenAuthority } from '@helmx/kernel'
+import { createHubHandler, type HttpEventHub, type KernelHttpTarget, ProcessTokenAuthority } from '@helmx/kernel'
+import { AccountService } from '@helmx/platform'
 import { createStaticServe, startHub } from '../src/index.js'
 import { HelmxError } from '@helmx/protocol'
 
 // ---------------------------------------------------------------------------
-// Test fixture (minimal kernel shape + real AuthService)
+// Test fixture (minimal kernel shape + real platform AccountService)
 // ---------------------------------------------------------------------------
 
 class TestEventHub implements HttpEventHub {
@@ -37,7 +38,8 @@ class TestEventHub implements HttpEventHub {
 function makeKernel(dataDir: string): KernelHttpTarget {
   return {
     dataDir,
-    auth: new AuthService(dataDir, new ProcessTokenAuthority(dataDir)),
+    auth: new AccountService(dataDir),
+    processTokens: new ProcessTokenAuthority(dataDir),
     events: new TestEventHub(),
     profiles: undefined as never,
     skills: undefined as never,
@@ -127,8 +129,8 @@ before(async () => {
   await writeFile(join(webDist, 'favicon.ico'), Buffer.from([0, 0, 1, 0]))
   await writeFile(join(webDist, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
   handler = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(webDist) })
-  // Complete setup once (AuthService state is persisted in dataDir; repeating setup returns 409)
-  token = (await new AuthService(dataDir, new ProcessTokenAuthority(dataDir)).setup('static-test-password')).token
+  // Complete setup once (account state is persisted in dataDir; repeating setup returns 409)
+  token = (await new AccountService(dataDir).setup('static-test-password')).token
 }, { timeout: 60_000 })
 
 after(async () => {
