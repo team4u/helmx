@@ -99,8 +99,8 @@ flowchart LR
 | :--- | :--- |
 | `@helmx/protocol` | 全仓跨包 DTO、错误码、`UI_SURFACES`、`HOST_SLOT_CATALOG`、`CORE_CLI_COMMAND_PATHS` 与校验器；保持轻量、零运行时重依赖。 |
 | `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取（原子写、`FileNotFoundError`/`FileParseError` 安全读、路径键文件锁）、路径安全校验、命令执行与流压缩原语。 |
-| `@helmx/kernel` | 微内核引擎与 HTTP/WS 服务；**绝不**导入 `@helmx/plugins`、`@helmx/hub`、`@helmx/web` 或 `@helmx/platform`（平台目录只经 `@helmx/protocol` 端口接入，缺失注入即 `platform_unavailable`）。 |
-| `@helmx/platform` | `~/.helmx` 平台目录服务的默认实现（`profiles/`、`templates.json`、`providers.json`、`credentials.json`）；仅依赖 `@helmx/protocol` + `@helmx/env-io`，以 `createPlatform(host)` 工厂交给组合根注入 `KernelRuntimeOptions.platform`。 |
+| `@helmx/kernel` | 微内核引擎与 HTTP/WS 服务；**绝不**导入 `@helmx/plugins`、`@helmx/hub`、`@helmx/web` 或 `@helmx/platform`（平台目录只经内核消费侧窄端口接入，缺失注入即 `platform_unavailable`）。 |
+| `@helmx/platform` | `~/.helmx` 平台目录服务的默认实现（`profiles/`、`templates.json`、`providers.json`、`credentials.json`，并派生模型目录数据源 `modelSource`）；仅依赖 `@helmx/protocol` + `@helmx/env-io`，以 `createPlatform(host)` 工厂交给组合根注入 `KernelRuntimeOptions.platform`，结构对接在 Hub 处类型检查。 |
 | `@helmx/plugins` | 18 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
 | `@helmx/hub` | 唯一组合根；装配内核实例、挂载默认内置插件列表，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |
 | `@helmx/ui` | `tokens.css` 与 Radix UI 封装原语（导出 `Screen`、`ScreenToolbar`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 仅供宿主使用，不向插件导出），实现零业务依赖。 |
@@ -110,16 +110,18 @@ flowchart LR
 
 ### 3.1 平台服务端口（Platform Ports）
 
-内核运行时会话/turn/spawn/skills 只依赖 [`@helmx/protocol`](../../packages/protocol/src/platform-ports.ts) 中的结构化端口，绝不实例化平台服务类：
+内核按消费者定义窄端口（[`packages/kernel/src/platform-ports.ts`](../../packages/kernel/src/platform-ports.ts)，结构化类型，由 `@helmx/platform` 实现结构满足，Hub 组合根处做类型对接）；会话运行时只看到读取端，绝不实例化平台服务类，也不暴露运行时级 service locator：
 
-| 端口 | 消费方（内核） | 当前默认实现 |
+| 端口 | 消费方（内核） | 当前实现 |
 | :--- | :--- | :--- |
-| `ProfileStorePort` / `ProfileCatalogPort` | `ConversationProfileService` 继承链、`TurnContextAssembler`、`ScopedSkillService`、`toolDeps.restrictToCwdOf`、启动对齐 `mutationEpoch`、`core:profiles.*` 与 `/api/profiles*` | `@helmx/platform` `ProfileService` |
-| `TemplateStorePort` | `core:templates.*`、`/api/templates*`、Skill Kit 导入 | `@helmx/platform` `TemplateService` |
-| `ProviderCatalogPort` / `CredentialStorePort` | `ModelRegistry` 目录重建、运行时 Provider 冲突检查、启动 API Key 预热、插件配置/密钥存储、`/api/providers*` 与 `/api/credentials*` | `@helmx/platform` `ProviderService` / `CredentialService` |
-| `SkillStorePort` / `ConfigStorePort` | 受管技能同步、作用域技能读取、模型默认值与插件配置读写 | 暂留内核（`SkillService` / `ConfigService`），随下一阶段迁移到 `@helmx/platform` |
+| `ProfileReader`（get/getSystem/ensureDefault/mutationEpoch/invalidateCache）| `ConversationProfileService` 继承链、`TurnContextAssembler`、`ScopedSkillService`、`toolDeps.restrictToCwdOf`、`runtime.start` 启动对齐 | `@helmx/platform` ProfileService |
+| `SkillReader` / `ManagedSkillStore` | `ScopedSkillService`、`load_skill`、`bootstrapCoreSkills`、`runtime.ensurePluginSkill` | 暂留内核（`SkillService` 结构满足），随下一阶段迁入 `@helmx/platform` |
+| `ModelSource`（listProviderConfigs/getProviderConfig/listApiKeys）| 启动期 API Key 预热、`ModelRegistry` 目录重建、运行时 Provider 冲突检查；Harness 热切换、tier 解析、provider in-flight 与会话对齐留内核 | `@helmx/platform` `createPlatform().modelSource`（ProviderService + CredentialService 派生） |
+| `ModelDefaultsStore`（get/updateBy）| `ModelRegistry` 读写 `config.json` 模型默认值 | 暂留内核（`ConfigService` 结构满足） |
+| `ProcessTokenIssuer` / `ProcessTokenAuthority` | 内核自有子进程令牌签发（内存认证机制，`AuthService` 共享同一实例做校验，账户 setup/login 另属平台/Hub） | 内核 `shared/process-token-authority.ts` |
+| `ProfileCatalogPort` / `TemplateStorePort` / `ProviderCatalogPort` / `ProviderKeyStore` / `PluginSecretStore` | 仍由内核托管、待迁往 Hub 注册的适配器：`core:profiles.*`、`core:templates.*`、`/api/profiles*`、`/api/templates*`、`/api/providers*`、`/api/credentials*`、插件宿主 `ctx.host.secrets`、Skill Kit 导入、`HelmxPluginConfigStore` 密钥面 | `@helmx/platform` 对应服务 |
 
-组合根通过 `KernelRuntime.open({ platform: createPlatform })` 注入工厂；内核在启动期以自身的 `dataDir`、事件总线 `publish` 与可写性守卫调用一次工厂，平台服务发布的 `profile.changed` / `templates.changed` 经内核 `EventHub` 单点投递。未注入工厂时启动显式失败（`501 platform_unavailable`），不存在内核自建的回退实现。
+组合根通过 `KernelRuntime.open({ platform: createPlatform })` 注入工厂；内核在启动期以自身的 `dataDir`、事件总线 `publish` 与可写性守卫调用一次工厂，并在装配时把各端口交给具体消费者（`KernelRuntime` 不暴露 `platform` 聚合）。平台服务发布的 `profile.changed` / `templates.changed` 经内核 `EventHub` 单点投递。未注入工厂时启动显式失败（`501 platform_unavailable`），不存在内核自建的回退实现。
 
 ---
 

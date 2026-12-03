@@ -3,7 +3,8 @@
  * (thin HTTP adapter delegating to the single-source `ProfileCatalogPort` operations; `core:profiles.*` shares them).
  */
 import { PROFILE_CORE_OPERATIONS } from '@helmx/protocol'
-import type { Profile, ProfileCatalogPort, ProfileMutationHooks } from '@helmx/protocol'
+import type { Profile } from '@helmx/protocol'
+import type { ProfileCatalogPort, ProfileMutationHooks } from '../platform-ports.js'
 import type { ConversationService } from '../runtime/conversation-service.js'
 import type { ModelRegistry } from '../runtime/model-registry.js'
 import { createCoreOperationRouter } from './core-operation-router.js'

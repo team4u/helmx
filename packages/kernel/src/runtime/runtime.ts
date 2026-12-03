@@ -23,12 +23,14 @@ import {
   type ProcessTokenScope,
   type HubActivityCounts,
   type ConversationSummary,
-  type CredentialStorePort,
-  type PlatformPorts,
-  type ProfileCatalogPort,
-  type ProviderCatalogPort,
-  type TemplateStorePort,
 } from '@helmx/protocol'
+import type {
+  ProcessTokenHandle,
+  ProfileCatalogPort,
+  ProviderCatalogPort,
+  ProviderKeyStore,
+  TemplateStorePort,
+} from '../platform-ports.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Harness, Registry, ToolRegistration } from '@earendil-works/pi-durable'
 import type { JsonValue } from '@earendil-works/chord/json'
@@ -55,6 +57,7 @@ import type { RuntimeTriggerDispatcher } from './runtime-triggers.js'
 import type { NodeManager } from './node-manager.js'
 import type { ModelRegistry } from './model-registry.js'
 import type { ScopedSkillService } from './scoped-skills.js'
+import type { ProcessTokenAuthority } from '../shared/process-token-authority.js'
 import {
   createGlobalDocumentStore,
   createPluginHostBackend,
@@ -245,7 +248,7 @@ export class KernelRuntime {
     })
 
     // Managed process token
-    const managed = this.svc.authSvc.createProcessToken()
+    const managed: ProcessTokenHandle = this.svc.processTokens.createProcessToken()
     this.processTokenHandle = {
       tokenOf: () => managed.token,
       tokenForScope: (scope) => {
@@ -323,7 +326,7 @@ export class KernelRuntime {
         register: (provider, pluginId) => this.models.registerRuntimeProvider(provider, pluginId),
         assertIdle: (pluginId) => this.models.assertRuntimeProvidersIdle(pluginId),
       },
-      host: createPluginHostBackend(this),
+      host: createPluginHostBackend(this, this.svc.pluginSecrets),
       docs: this.documentStore,
       sessionDocs: createPluginSessionDocStore(this.store),
       kv: this.kvStore,
@@ -772,8 +775,10 @@ export class KernelRuntime {
     return this.processTokenHandle?.tokenForScope(scope)
   }
   get pluginConfigStore(): HelmxPluginConfigStore { return this.svc.pluginConfig }
-  /** Platform catalog ports (default implementation assembled by the composition root). */
-  get platform(): PlatformPorts { return this.svc.platform }
+  /** Kernel-owned in-process token authority (issues managed tokens for the kernel's own child processes). */
+  get processTokens(): ProcessTokenAuthority { return this.svc.processTokens }
+  /** Platform catalog adapters (default implementation assembled by the composition root) for the
+   * kernel-hosted HTTP routes / `core:*` actions; the session runtime itself sees a `ProfileReader` only. */
   get profiles(): ProfileCatalogPort { return this.svc.profilesSvc }
   get templates(): TemplateStorePort { return this.svc.templatesSvc }
   get skills(): SkillService { return this.svc.skillsSvc }
@@ -781,7 +786,8 @@ export class KernelRuntime {
   get kitSync(): KitSyncService { return this.svc.kitSyncSvc }
   get artifacts(): SvcArtifactService { return this.svc.artifactsSvc }
   get auth(): SvcAuthService { return this.svc.authSvc }
-  get credentials(): CredentialStorePort { return this.svc.credentialsSvc }
+  /** Provider API keys for `/api/credentials*` (ids only over HTTP; plaintext is in-process only). */
+  get credentials(): ProviderKeyStore { return this.svc.providerKeysSvc }
   get providers(): ProviderCatalogPort { return this.svc.providersSvc }
   get stash(): SecretStash { return this.stashService }
   /** @internal exposed for tests and internal coordinator access */
@@ -795,7 +801,7 @@ export class KernelRuntime {
     skills: SkillService
     artifacts: SvcArtifactService
     auth: SvcAuthService
-    credentials: CredentialStorePort
+    credentials: ProviderKeyStore
     providers: ProviderCatalogPort
     stash: SecretStash
   } {
@@ -805,7 +811,7 @@ export class KernelRuntime {
       skills: this.svc.skillsSvc,
       artifacts: this.svc.artifactsSvc,
       auth: this.svc.authSvc,
-      credentials: this.svc.credentialsSvc,
+      credentials: this.svc.providerKeysSvc,
       providers: this.svc.providersSvc,
       stash: this.stashService,
     }

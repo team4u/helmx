@@ -1,6 +1,6 @@
 /**
  * TemplateService (`@helmx/platform`): manages `<dataDir>/templates.json` for global cross-profile prompt templates.
- * Satisfies the kernel-facing `TemplateStorePort` contract (`@helmx/protocol`).
+ * Satisfies the kernel's `TemplateStorePort` contract structurally (the port lives on the kernel consumer side).
  *
  * Storage contract:
  * - Single JSON file `{ templates: PromptTemplate[] }` written atomically with serialized enqueue;
@@ -9,7 +9,7 @@
  */
 import { join } from 'node:path'
 import { GLOBAL_TEMPLATES_MAX_ITEMS, HelmxError, isJsonObject, isValidTemplateId, validatePromptTemplate } from '@helmx/protocol'
-import type { PromptTemplate, TemplateStorePort, TemplatesChangedEvent } from '@helmx/protocol'
+import type { PromptTemplate, TemplatesChangedEvent } from '@helmx/protocol'
 import { atomicWriteJson, readJsonFileOptional } from '@helmx/env-io'
 
 export type { PromptTemplate }
@@ -69,7 +69,7 @@ function normalizeTemplatesFile(raw: unknown): PromptTemplate[] {
   return result
 }
 
-export class TemplateService implements TemplateStorePort {
+export class TemplateService {
   private readonly path: string
   private queue: Promise<unknown> = Promise.resolve()
 

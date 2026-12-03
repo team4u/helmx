@@ -20,15 +20,10 @@ import type { Provider } from '@earendil-works/pi-ai'
 import type {
   ConversationInput,
   ConversationSummary,
-  CredentialStorePort,
   ForkCwdResolverCapability,
   ModelsChangedEvent,
-  PlatformPorts,
   PluginBuildProvider,
   PluginPackageManagerProvider,
-  ProfileCatalogPort,
-  ProviderCatalogPort,
-  TemplateStorePort,
   TurnSettledPayload,
 } from '@helmx/protocol'
 import {
@@ -47,6 +42,15 @@ import {
   SkillService,
 } from '../services/index.js'
 import { findSourceDirByPluginId } from '../plugins/index.js'
+import type {
+  ModelSource,
+  PluginSecretStore,
+  ProfileCatalogPort,
+  ProviderCatalogPort,
+  ProviderKeyStore,
+  TemplateStorePort,
+} from '../platform-ports.js'
+import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
 import { createEnvFabric, tokenAuthenticator, type EnvFabric } from '../env/index.js'
 import { AskService } from './asks.js'
 import { ConversationTracker } from './conversations.js'
@@ -98,16 +102,24 @@ export interface RuntimeServicesInit extends BootstrappedKernelContext {
 }
 
 export interface AssembledRuntimeServices {
-  /** Platform catalog ports (assembled by the injected factory; never constructed here). */
-  readonly platform: PlatformPorts
+  /**
+   * Platform capabilities from the injected factory, split by consumer (never constructed here, never exposed
+   * as a lookup surface): `profilesSvc` reaches the session runtime as a `ProfileReader` and the kernel-hosted
+   * HTTP/action adapters as a catalog; `modelSource` feeds the model catalog; `pluginSecrets` feeds only the
+   * plugin host config/secret ports; `providersSvc`/`providerKeysSvc` back `/api/providers*` and `/api/credentials*`.
+   */
   profilesSvc: ProfileCatalogPort
   templatesSvc: TemplateStorePort
   skillsSvc: SkillService
   scopedSkillsSvc: ScopedSkillService
   kitSyncSvc: KitSyncService
   configSvc: ConfigService
-  credentialsSvc: CredentialStorePort
   providersSvc: ProviderCatalogPort
+  providerKeysSvc: ProviderKeyStore
+  pluginSecrets: PluginSecretStore
+  modelSource: ModelSource
+  /** Kernel-owned in-process token authority (shared with the account service for verification). */
+  processTokens: ProcessTokenAuthority
   pluginConfig: HelmxPluginConfigStore
   artifactsSvc: SvcArtifactService
   authSvc: SvcAuthService
@@ -149,14 +161,18 @@ export function assembleRuntimeServices(
     assertWritable: options.assertWritable,
   })
   const configSvc = new ConfigService(init.dataDir)
-  // Platform catalogs (profiles / templates / model gateways / credentials) come exclusively from the
-  // injected factory; the kernel consumes them through ports and never instantiates a platform service.
-  const platform = init.platform
-  const profilesSvc = platform.profiles
-  const templatesSvc = platform.templates
-  const credentialsSvc = platform.credentials
-  const providersSvc = platform.providers
-  const pluginConfig = new HelmxPluginConfigStore({ config: configSvc, credentials: credentialsSvc })
+  // Kernel-owned process token authority: issued tokens gate the kernel's own child processes; the account
+  // service shares the instance so the HTTP bearer gate recognizes them before any account setup.
+  const processTokens = new ProcessTokenAuthority(init.dataDir)
+  // Platform capabilities come exclusively from the injected factory; the kernel consumes them through
+  // narrow ports and never instantiates a platform service.
+  const profilesSvc: ProfileCatalogPort = init.platform.profiles
+  const templatesSvc: TemplateStorePort = init.platform.templates
+  const providersSvc: ProviderCatalogPort = init.platform.gateways
+  const providerKeysSvc: ProviderKeyStore = init.platform.providerKeys
+  const pluginSecrets: PluginSecretStore = init.platform.pluginSecrets
+  const modelSource: ModelSource = init.platform.modelSource
+  const pluginConfig = new HelmxPluginConfigStore({ config: configSvc, secrets: pluginSecrets })
 
   const artifactRepo = {
     get: (id: string) => options.store.getArtifact(id),
@@ -167,7 +183,7 @@ export function assembleRuntimeServices(
   const artifactsSvc = new SvcArtifactService(init.dataDir, artifactRepo, options.stashService, {
     assertWritable: options.assertWritable,
   })
-  const authSvc = new SvcAuthService(init.dataDir)
+  const authSvc = new SvcAuthService(init.dataDir, processTokens)
 
   options.store.ftsRedact = (t) => options.stashService.redact(t)
 
@@ -236,10 +252,8 @@ export function assembleRuntimeServices(
   // ---- Model Registry ----
   const models = new ModelRegistry(
     {
-      dataDir: init.dataDir,
-      providersSvc,
-      credentialsSvc,
-      configSvc,
+      modelSource,
+      defaultsStore: configSvc,
       stash: options.stashService,
       modelsStore: init.modelsStore,
       setModels: init.setModels,
@@ -657,15 +671,17 @@ export function assembleRuntimeServices(
   })
 
   return {
-    platform,
     profilesSvc,
     templatesSvc,
     skillsSvc,
     scopedSkillsSvc,
     kitSyncSvc,
     configSvc,
-    credentialsSvc,
     providersSvc,
+    providerKeysSvc,
+    pluginSecrets,
+    modelSource,
+    processTokens,
     pluginConfig,
     artifactsSvc,
     authSvc,

@@ -21,6 +21,8 @@ import { createHubHandler, startHub, type HubHandlerOptions } from '../src/http/
 import { createHubHandler as createHandlerLegacy } from '../src/http/index.js'
 import type { HttpEventHub, KernelHttpTarget } from '../src/http/index.js'
 import { AuthService } from '../src/services/index.js'
+import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+
 import { HelmxError } from '@helmx/protocol'
 
 // ---------------------------------------------------------------------------
@@ -36,7 +38,7 @@ class TestEventHub implements HttpEventHub {
 function makeKernel(dataDir: string): KernelHttpTarget {
   return {
     dataDir,
-    auth: new AuthService(dataDir),
+    auth: new AuthService(dataDir, new ProcessTokenAuthority(dataDir)),
     events: new TestEventHub(),
     profiles: undefined as never,
     skills: undefined as never,
@@ -127,7 +129,7 @@ before(async () => {
   await writeFile(join(webDist, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
   handler = createHubHandler({ kernel: makeKernel(dataDir), webDistDir: webDist })
   // Complete setup once (AuthService state is persisted in dataDir; repeating setup returns 409)
-  token = (await new AuthService(dataDir).setup('static-test-password')).token
+  token = (await new AuthService(dataDir, new ProcessTokenAuthority(dataDir)).setup('static-test-password')).token
 }, { timeout: 60_000 })
 
 after(async () => {

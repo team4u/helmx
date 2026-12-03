@@ -1,7 +1,7 @@
 /**
- * @helmx/platform: default platform services (profiles, prompt templates, model gateway catalog,
- * credentials) consumed by `@helmx/kernel` through the structural ports in `@helmx/protocol`.
- * Assembled by the composition root (`@helmx/hub`) via `createPlatform`.
+ * `@helmx/platform`: default platform services (profiles, prompt templates, model gateway catalog,
+ * credentials) consumed by `@helmx/kernel` through its consumer-side platform ports (the structural fit is
+ * checked at the Hub composition root). Assembled by the composition root (`@helmx/hub`) via `createPlatform`.
  */
 export {
   createPlatform,
@@ -10,7 +10,11 @@ export {
   ProfileService,
   SYSTEM_DEFAULT,
   ProviderService,
+  type ProfileDeleteDeps,
+  type ProfileMutationHooks,
   TemplateService,
+  type PlatformHost,
+  type PlatformModelSource,
   type ProfileServiceEvents,
   type ProviderConfig,
   type TemplateSaveHooks,

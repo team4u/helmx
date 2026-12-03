@@ -17,6 +17,8 @@ import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { SessionDocEventHub } from '../src/runtime/events.js'
 import { AuthService } from '../src/services/index.js'
+import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+
 import { createHubHandler, startHub, type KernelHttpTarget } from '../src/http/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, cleanupDir, makeConversationSummary, makeTempDir, waitFor } from './helpers.js'
@@ -77,7 +79,7 @@ beforeEach(async () => {
   globalFrames = []
   metricsHandle = undefined
   memorySessionStore.clear()
-  const auth = new AuthService(dataDir)
+  const auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
   const setup = await auth.setup('test-password-123')
   token = setup.token
   pluginHost = new PluginHost({ buildProvider: createPluginBuildProvider(),

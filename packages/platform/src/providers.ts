@@ -1,11 +1,11 @@
 /**
  * ProviderService (`@helmx/platform`): manages providers.json (custom model gateway manifest).
- * Satisfies the kernel-facing `ProviderCatalogPort` contract (`@helmx/protocol`).
+ * Satisfies the kernel's `ProviderCatalogPort` / `ModelSource` contracts structurally (ports live on the kernel consumer side).
  * Iron rule: this file must never contain secret fields; API keys are stored exclusively in
  * credentials.json via CredentialService. Structural validation happens at the boundary, and secret fields are explicitly stripped/rejected.
  * ProviderConfig shape conforms to @helmx/protocol.
  */
-import { isJsonObject, MODEL_TIER_PREFIX, type ProviderCatalogPort, type ProviderConfig } from '@helmx/protocol'
+import { isJsonObject, MODEL_TIER_PREFIX, type ProviderConfig } from '@helmx/protocol'
 
 export type { ProviderConfig }
 import { join } from 'node:path'
@@ -79,7 +79,7 @@ function normalize(raw: unknown): ProviderConfig[] {
   return list.map((item) => validateProviderConfig(item))
 }
 
-export class ProviderService implements ProviderCatalogPort {
+export class ProviderService {
   private readonly path: string
   private queue: Promise<unknown> = Promise.resolve()
 

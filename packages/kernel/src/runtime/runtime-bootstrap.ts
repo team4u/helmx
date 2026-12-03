@@ -17,11 +17,10 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
   DEFAULT_PROFILE_ID,
   HelmxError,
-  type PlatformFactory,
-  type PlatformPorts,
   type PluginBuildProvider,
   type PluginPackageManagerProvider,
 } from '@helmx/protocol'
+import type { PlatformChangeEvent, PlatformFactory, PlatformServices } from '../platform-ports.js'
 import { ensureDataDir, resolveDataDir } from '../services/index.js'
 import {
   createDiagnosticEmitter,
@@ -88,7 +87,7 @@ export interface KernelBootOptions {
 }
 
 /** Platform change-event publish bound to the kernel EventHub once runtime assembly creates it. */
-export type PlatformPublish = (type: 'profile.changed' | 'templates.changed', payload: unknown) => unknown
+export type PlatformPublish = (type: PlatformChangeEvent['type'], payload: PlatformChangeEvent) => unknown
 
 export interface BootstrappedKernelContext {
   dataDir: string
@@ -97,8 +96,8 @@ export interface BootstrappedKernelContext {
   store: HelmxStore
   harness: Harness
   registry: Registry
-  /** Platform services assembled by the injected factory; consumed by the runtime through ports only. */
-  platform: PlatformPorts
+  /** Platform services assembled by the injected factory; destructured into narrow consumer ports at assembly. */
+  platform: PlatformServices
   modelsInstance: Models
   modelsStore: ModelsStore
   apiKeyCache: Record<string, string>
@@ -187,9 +186,9 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     // assembly; a publish before that binding is an ordering bug and fails loudly instead of being dropped.
     const publishSlot: { current: PlatformPublish | undefined } = { current: undefined }
     const assertWritableSlot: { current: () => void } = { current: () => {} }
-    const platform = options.platform({
+    const platform: PlatformServices = options.platform({
       dataDir,
-      publish: (type, payload) => {
+      publish: (type: PlatformChangeEvent['type'], payload: PlatformChangeEvent) => {
         if (publishSlot.current === undefined) {
           throw new HelmxError(
             'internal_error',
@@ -202,8 +201,8 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       assertWritable: () => assertWritableSlot.current(),
     })
 
-    const providerConfigs = await platform.providers.list()
-    const apiKeyCache: Record<string, string> = await platform.credentials.listAll()
+    const providerConfigs = await platform.modelSource.listProviderConfigs()
+    const apiKeyCache: Record<string, string> = await platform.modelSource.listApiKeys()
 
     const modelsExternal = options.models
     const modelsStore = createFileModelsStore(dataDir)

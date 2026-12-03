@@ -336,10 +336,12 @@ test('during provider unregister rebuild window: new stream acquisitions reject 
   const published: string[] = []
   const registry = new ModelRegistry(
     {
-      dataDir,
-      providersSvc: gatedProviders,
-      credentialsSvc,
-      configSvc,
+      modelSource: {
+        listProviderConfigs: () => gatedProviders.list(),
+        getProviderConfig: (id) => gatedProviders.get(id),
+        listApiKeys: () => credentialsSvc.listAll(),
+      },
+      defaultsStore: configSvc,
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dataDir),
       setModels: (m) => { current = m as typeof current },

@@ -7,6 +7,8 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AuthService } from '../src/services/index.js'
+import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+
 import { createHubHandler, type KernelHttpTarget } from '../src/http/index.js'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, type PluginConfigStore } from '../src/plugins/index.js'
@@ -486,7 +488,7 @@ test('clientHashes: reloadExternalPlugin recompiles and emits updated clientHash
 });
 
 test('HTTP client.mjs main module ?hash=: immutable cache on match, 304 on ETag, 409 client_module_stale on mismatch, no-cache without hash', { timeout: 60_000 }, async (t) => {
-  const auth = new AuthService(dataDir);
+  const auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir));
   const httpHost = makeHost();
   t.after(() => httpHost.dispose(), { timeout: 60_000 });
 

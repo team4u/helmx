@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { HelmxError, validatePromptTemplate, type PlatformChangeEvent, type PlatformPorts } from '@helmx/protocol'
+import { HelmxError, validatePromptTemplate, type ProfileChangedEvent, type TemplatesChangedEvent } from '@helmx/protocol'
 import { FileNotFoundError, isPrivateMode } from '@helmx/env-io'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import {
@@ -17,27 +17,33 @@ import {
   ProviderService,
   SYSTEM_DEFAULT,
   TemplateService,
+  type PlatformHost,
+  type PlatformModelSource,
 } from '../src/index.js'
 
+type PlatformChangeEvent = ProfileChangedEvent | TemplatesChangedEvent
+type Platform = ReturnType<typeof createPlatform>
+
 interface Harness {
-  platform: PlatformPorts
+  platform: Platform
   published: Array<{ type: string; payload: unknown }>
   writable: boolean
 }
 
 function harness(dataDir: string): Harness {
   const published: Array<{ type: string; payload: unknown }> = []
-  const state: Harness = { platform: undefined as unknown as PlatformPorts, published, writable: true }
-  state.platform = createPlatform({
+  const state: Harness = { platform: undefined as unknown as Platform, published, writable: true }
+  const host: PlatformHost = {
     dataDir,
-    publish: (type: PlatformChangeEvent['type'], payload: PlatformChangeEvent) => {
+    publish: (type, payload) => {
       published.push({ type, payload })
       return undefined
     },
     assertWritable: () => {
       if (!state.writable) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
     },
-  })
+  }
+  state.platform = createPlatform(host)
   return state
 }
 
@@ -47,8 +53,11 @@ test('createPlatform assembles one service per port, all bound to the kernel dat
   const { platform } = harness(dataDir)
   assert.ok(platform.profiles instanceof ProfileService)
   assert.ok(platform.templates instanceof TemplateService)
-  assert.ok(platform.providers instanceof ProviderService)
-  assert.ok(platform.credentials instanceof CredentialService)
+  assert.ok(platform.gateways instanceof ProviderService)
+  assert.ok(platform.providerKeys instanceof CredentialService)
+  assert.equal(platform.pluginSecrets, platform.providerKeys, 'plugin secrets and provider keys share one credential store instance')
+  const modelSource: PlatformModelSource = platform.modelSource
+  assert.ok(modelSource, 'the model catalog data source is derived from the gateway manifest and the credential store')
   // Every service writes under the kernel-resolved dataDir only (no probing of HELMX_DATA_DIR or ~/.helmx).
   const profile = await platform.profiles.ensureDefault()
   assert.equal(profile.id, 'assistant')
@@ -58,14 +67,16 @@ test('createPlatform assembles one service per port, all bound to the kernel dat
   const template = await platform.templates.save('summarize', { label: 'Summarize', prompt: 'Summarize the thread' })
   assert.equal(template.id, 'summarize')
   assert.deepEqual(await platform.templates.list(), [template])
-  const gateway = await platform.providers.save([
+  const gateway = await platform.gateways.save([
     { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true },
   ])
   assert.equal(gateway.length, 1)
-  assert.deepEqual(await platform.providers.get('gw'), gateway[0])
-  await platform.credentials.set('gw', 'sk-gw')
-  assert.deepEqual(await platform.credentials.listAll(), { gw: 'sk-gw' })
+  assert.deepEqual(await platform.gateways.get('gw'), gateway[0])
+  await platform.providerKeys.set('gw', 'sk-gw')
+  assert.deepEqual(await platform.providerKeys.listAll(), { gw: 'sk-gw' })
   assert.ok(await isPrivateMode(join(dataDir, 'credentials.json')), 'credentials.json must be written 0600')
+  assert.deepEqual(await modelSource.listProviderConfigs(), gateway)
+  assert.deepEqual(await modelSource.listApiKeys(), { gw: 'sk-gw' })
   assert.ok((await stat(join(dataDir, 'profiles', 'assistant', 'profile.json'))).isFile())
 })
 
@@ -113,7 +124,7 @@ test('guarded Profile and Template operations keep their honest failure modes be
   assert.equal(await platform.profiles.get('coder'), undefined)
   await assert.rejects(() => platform.profiles.getEnriched('missing'), (err: unknown) => err instanceof HelmxError && err.code === 'not_found')
   // Missing API keys and absent template deletions surface explicit not-found errors.
-  await assert.rejects(() => platform.credentials.delete('absent'), (err: unknown) => err instanceof FileNotFoundError)
+  await assert.rejects(() => platform.providerKeys.delete('absent'), (err: unknown) => err instanceof FileNotFoundError)
   await assert.rejects(() => platform.templates.delete('absent'), (err: unknown) => err instanceof HelmxError && err.code === 'not_found')
   // Template boundary validation is the shared protocol contract; corrupt stores fail loudly instead of resetting.
   assert.throws(() => validatePromptTemplate({ id: 'Bad Id', label: 'x', prompt: 'p' }), /illegal template id/)
@@ -125,15 +136,15 @@ test('credential store isolates plugin secrets from provider keys and snapshots 
   const dataDir = await makeTempDir('helmx-platform-secrets-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
   const { platform } = harness(dataDir)
-  await platform.credentials.setPluginSecret('test:plugin', 'token', 's3cret')
-  await platform.credentials.set('gw', 'sk-gw')
-  assert.equal(await platform.credentials.getPluginSecret('test:plugin', 'token'), 's3cret')
-  assert.deepEqual(await platform.credentials.list(), ['gw'])
-  const snapshot = await platform.credentials.listPluginSecrets()
+  await platform.pluginSecrets.setPluginSecret('test:plugin', 'token', 's3cret')
+  await platform.providerKeys.set('gw', 'sk-gw')
+  assert.equal(await platform.pluginSecrets.getPluginSecret('test:plugin', 'token'), 's3cret')
+  assert.deepEqual(await platform.providerKeys.list(), ['gw'])
+  const snapshot = await platform.pluginSecrets.listPluginSecrets()
   assert.deepEqual(snapshot, { 'test:plugin': { token: 's3cret' } })
   snapshot['test:plugin']!['token'] = 'mutated'
-  assert.equal(await platform.credentials.getPluginSecret('test:plugin', 'token'), 's3cret', 'snapshots are copies, never live store state')
-  await platform.credentials.deletePluginSecret('test:plugin', 'token')
-  assert.deepEqual(await platform.credentials.listPluginSecrets(), {})
-  assert.deepEqual(await platform.credentials.listAll(), { gw: 'sk-gw' }, 'provider keys are untouched by plugin secret operations')
+  assert.equal(await platform.pluginSecrets.getPluginSecret('test:plugin', 'token'), 's3cret', 'snapshots are copies, never live store state')
+  await platform.pluginSecrets.deletePluginSecret('test:plugin', 'token')
+  assert.deepEqual(await platform.pluginSecrets.listPluginSecrets(), {})
+  assert.deepEqual(await platform.providerKeys.listAll(), { gw: 'sk-gw' }, 'provider keys are untouched by plugin secret operations')
 })

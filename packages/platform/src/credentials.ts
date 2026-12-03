@@ -1,6 +1,7 @@
 /**
  * CredentialService (`@helmx/platform`): manages model API keys and plugin secrets in `credentials.json`
- * (always 0600). Satisfies the kernel-facing `CredentialStorePort` contract (`@helmx/protocol`).
+ * (always 0600). Satisfies the kernel's `ProviderKeyStore` / `PluginSecretStore` contracts structurally (ports
+ * live on the kernel consumer side).
  * `get()` is restricted to trusted in-process callers and must never be exposed over HTTP.
  * Read-modify-write operations serialize via two layers keyed by canonical `credentials.json` path:
  * in-process queue (`withFileLock`) + cross-process lock (`credentials.json.lock`, matching CLI protocol).
@@ -16,7 +17,7 @@ import {
   withFileLock,
   withProcessFileLock,
 } from '@helmx/env-io'
-import { isJsonObject, type CredentialStorePort } from '@helmx/protocol'
+import { isJsonObject } from '@helmx/protocol'
 
 interface StoredCredential {
   /** Value after SecretStash redaction or raw secret (model API keys are stored directly without stashing). */
@@ -117,7 +118,7 @@ function normalizeStore(raw: unknown, path: string): CredentialStore {
   return store
 }
 
-export class CredentialService implements CredentialStorePort {
+export class CredentialService {
   private readonly path: string
 
   constructor(private readonly dataDir: string) {

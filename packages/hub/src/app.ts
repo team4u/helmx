@@ -25,7 +25,9 @@ import {
   type NodeAutoUpgradeRetryPolicy,
 } from './node-auto-upgrade.js';
 
-export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume'> & {
+export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform'> & {
+  /** Platform service factory override (defaults to the product's `@helmx/platform` `createPlatform`). */
+  platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform'];
   /**
    * Two-phase boot switch (default `true` = createHelmx runs `kernel.start()` itself, unchanged for
    * all existing callers). When `false`, the returned kernel is assembled and recovered but NOT

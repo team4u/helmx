@@ -27,6 +27,8 @@ import {
   type KernelHttpTarget,
   type PluginHostBackend,
 } from '@helmx/kernel'
+import { ProcessTokenAuthority } from '@helmx/kernel'
+
 import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
 import { createMermaidPlugin } from '../src/mermaid.js'
 import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
@@ -193,10 +195,10 @@ before(async () => {
     pluginHost.getClientModule('builtin:mermaid', 'MermaidPreviewModal.tsx'),
   ])
 
-  const authService = new AuthService(dataDir)
+  const authService = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
   const kernel = makeKernel(authService)
   handler = createHubHandler(kernel)
-  const createdToken = authService.createProcessToken()
+  const createdToken = new ProcessTokenAuthority(dataDir).createProcessToken()
   procToken = createdToken
   token = createdToken.token
 }, { timeout: 60_000 })

@@ -63,7 +63,7 @@ import {
 } from '@helmx/protocol'
 import { FileNotFoundError, FileParseError, atomicWriteJson, readJsonFileOptional, withFileLock } from '@helmx/env-io'
 import { DEFAULT_PROFILE_ID, validateProfileInput, validatePromptTemplate } from '@helmx/protocol'
-import type { ProfileCatalogPort, TemplateStorePort } from '@helmx/protocol'
+import type { ProfileCatalogPort, TemplateStorePort } from '../platform-ports.js'
 import type { SecretStash } from './secret-stash.js'
 import { MAX_SKILL_FILE_BYTES, type SkillService } from './skill-service.js'
 

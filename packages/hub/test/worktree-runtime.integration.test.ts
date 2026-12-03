@@ -145,7 +145,7 @@ async function openRuntime(dataDir: string, cwd?: string): Promise<RuntimeEnv> {
     cwd: cwd ?? dataDir,
   })
   const handler = createHubHandler(kernel)
-  const { token } = kernel.auth.createProcessToken()
+  const { token } = kernel.processTokens.createProcessToken()
   return {
     app,
     kernel,

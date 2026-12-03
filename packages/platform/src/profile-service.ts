@@ -1,6 +1,7 @@
 /**
  * ProfileService (`@helmx/platform`): manages `profiles/<id>/` (profile.json + SYSTEM.md).
- * Satisfies the kernel-facing `ProfileCatalogPort` contract (`@helmx/protocol`); Profile schema validation
+ * Satisfies the kernel's `ProfileReader` / `ProfileCatalogPort` contracts structurally (ports live on the
+ * kernel consumer side); Profile schema validation
  * (`validateProfileInput`) is the shared contract in `@helmx/protocol`.
  * An empty or omitted model means unconfigured—runtime reports an explicit error rather than fabricating a default model in the service layer.
  * Long-term MEMORY.md is autonomously managed by the builtin:memory plugin and does not belong here.
@@ -8,14 +9,7 @@
 import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DEFAULT_PROFILE_ID, HelmxError, assertProfileId, isJsonObject, validateProfileInput } from '@helmx/protocol'
-import type {
-  Profile,
-  ProfileCatalogPort,
-  ProfileChangedEvent,
-  ProfileDeleteDeps,
-  ProfileMutationHooks,
-  ProfileStarterPrompt,
-} from '@helmx/protocol'
+import type { Profile, ProfileChangedEvent, ProfileStarterPrompt } from '@helmx/protocol'
 import { atomicWriteFile, atomicWriteJson, readJsonFileOptional, readTextFile, withFileLock } from '@helmx/env-io'
 
 export type { Profile }
@@ -53,7 +47,23 @@ export interface ProfileServiceEvents {
   publish(type: 'profile.changed', payload: ProfileChangedEvent): unknown
 }
 
-export class ProfileService implements ProfileCatalogPort {
+/** Binding re-check dependency before deletion: the host injects a conversation query so deletion closes the race
+ * window between a fast-path check, concurrent binding, and disk removal. */
+export interface ProfileDeleteDeps {
+  isProfileInUse(profileId: string): boolean | Promise<boolean>
+}
+
+/** Host-provided policy hooks for user/action Profile mutations (the kernel supplies model + conversation alignment). */
+export interface ProfileMutationHooks {
+  /** Reject disabled models before saving (`409 model_disabled`). */
+  readonly assertModelEnabled?: (providerId: string, modelId: string) => void
+  /** Re-align bound conversations after saving a Profile. */
+  readonly alignProfileConversations?: (profileId: string) => Promise<void> | void
+  /** Check whether any conversation still binds the Profile (`409 profile_in_use`). */
+  readonly isProfileInUse?: (profileId: string) => Promise<boolean> | boolean
+}
+
+export class ProfileService {
   private readonly cache = new Map<string, { mtimeMs: number; size: number; profile: Profile }>()
   private mutationEpochValue = 0
 
@@ -259,7 +269,7 @@ export class ProfileService implements ProfileCatalogPort {
 
 /** Attach `SYSTEM.md` text onto a persisted Profile DTO. */
 async function enrichProfileWithSystem(
-  store: Pick<ProfileCatalogPort, 'getSystem'>,
+  store: Pick<ProfileService, 'getSystem'>,
   profile: Profile,
 ): Promise<Profile> {
   const system = await store.getSystem(profile.id)
@@ -268,7 +278,7 @@ async function enrichProfileWithSystem(
 
 /** Fetch a Profile by ID with its `SYSTEM.md` body (`404 not_found` if absent). */
 async function getProfileWithSystem(
-  store: Pick<ProfileCatalogPort, 'get' | 'getSystem'>,
+  store: Pick<ProfileService, 'get' | 'getSystem'>,
   profileId: string,
 ): Promise<Profile> {
   const found = await store.get(profileId)
@@ -306,7 +316,7 @@ function assertStarterModelsEnabled(
  * - Persists, aligns bound conversations, and returns the system-enriched Profile.
  */
 async function createManagedGuardedProfile(
-  store: Pick<ProfileCatalogPort, 'get' | 'getSystem' | 'save'>,
+  store: Pick<ProfileService, 'get' | 'getSystem' | 'save'>,
   profile: Profile,
   hooks?: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>,
 ): Promise<Profile> {
@@ -342,7 +352,7 @@ async function createManagedGuardedProfile(
  * - Preflights disabled models, saves, aligns conversations, and returns the system-enriched Profile.
  */
 async function replaceManagedGuardedProfile(
-  store: Pick<ProfileCatalogPort, 'get' | 'getSystem' | 'save'>,
+  store: Pick<ProfileService, 'get' | 'getSystem' | 'save'>,
   profileId: string,
   profile: Profile,
   hooks?: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>,
@@ -377,7 +387,7 @@ async function replaceManagedGuardedProfile(
  * - Preflights disabled models, saves, aligns conversations, and returns the system-enriched Profile.
  */
 async function patchManagedGuardedProfile(
-  store: Pick<ProfileCatalogPort, 'get' | 'getSystem' | 'save'>,
+  store: Pick<ProfileService, 'get' | 'getSystem' | 'save'>,
   profileId: string,
   rawInput: Record<string, unknown>,
   parsedPatch: Profile,
@@ -442,7 +452,7 @@ async function patchManagedGuardedProfile(
  *   before removing files (preventing TOCTOU races) and enforces default-profile protection (`403`).
  */
 async function deleteManagedGuardedProfile(
-  store: Pick<ProfileCatalogPort, 'get' | 'delete'>,
+  store: Pick<ProfileService, 'get' | 'delete'>,
   profileId: string,
   hooks?: Pick<ProfileMutationHooks, 'isProfileInUse'>,
 ): Promise<void> {

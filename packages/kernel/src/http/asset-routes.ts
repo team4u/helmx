@@ -13,7 +13,7 @@ import {
   type SkillKitRecordInput,
 } from '@helmx/protocol'
 import { MAX_ARTIFACT_BYTES, type ArtifactService, type KitSyncService } from '../services/index.js'
-import type { SkillStorePort } from '@helmx/protocol'
+import type { SkillStorePort } from '../platform-ports.js'
 import type { ConversationService } from '../runtime/conversation-service.js'
 import { readSkillForOperation, type ScopedSkillService } from '../runtime/scoped-skills.js'
 import { createCoreOperationRouter } from './core-operation-router.js'

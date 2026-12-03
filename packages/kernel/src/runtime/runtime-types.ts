@@ -3,19 +3,16 @@
  * `core-actions`). Extracting these interfaces into a leaf module eliminates type-only cycles against
  * `runtime.ts` without changing runtime behavior.
  */
-import type {
-  CredentialStorePort,
-  MaybePromise,
-  PluginSkillAsset,
-  PluginSummary,
-  ProcessTokenScope,
-  ProfileCatalogPort,
-  SkillStorePort,
-  TemplateStorePort,
-} from '@helmx/protocol'
+import type { MaybePromise, PluginSkillAsset, PluginSummary, ProcessTokenScope } from '@helmx/protocol'
 import type { EnvFabric } from '../env/index.js'
 import type { NodeForwardService } from '../env/forward.js'
 import type { PluginHost } from '../plugins/index.js'
+import type {
+  ProfileCatalogPort,
+  SkillReader,
+  SkillStorePort,
+  TemplateStorePort,
+} from '../platform-ports.js'
 import type {
   ArtifactService as SvcArtifactService,
   KitSyncService,
@@ -61,14 +58,14 @@ export interface CoreActionsRuntimeHost {
   readonly stash: SecretStash
 }
 
-/** Structural runtime surface required by `createPluginHostBackend` (`runtime-host-backend.ts`). */
+/** Structural runtime surface required by `createPluginHostBackend` (`runtime-host-backend.ts`): platform
+ * catalogs reach the plugin host through narrow ports only. */
 export interface RuntimeHostBackendSource {
   readonly isClosing: boolean
   readonly dataDir: string
   readonly profiles: ProfileCatalogPort
-  readonly skills: SkillStorePort
+  readonly skills: Pick<SkillReader, 'list'>
   readonly scopedSkills: ScopedSkillService
-  readonly credentials: CredentialStorePort
   readonly stash: SecretStash
   readonly envFabric: EnvFabric
   readonly nodes: NodeManager

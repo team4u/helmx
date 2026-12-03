@@ -2,8 +2,8 @@
  * AuthService: single-user scrypt authentication.
  * - `setup` succeeds only once (rejects if already configured); `login` verifies password and issues a random token;
  * - Persists only SHA-256 token digests; plaintext tokens appear only once in return values;
- * - `createProcessToken` issues in-process managed tokens: only in-memory digests (shared per `dataDir`),
- *   recognized by `verifyToken`, immediately invalidated on `dispose`, never written to disk;
+ * - Managed in-process tokens are issued/verified by the kernel's `ProcessTokenAuthority` (shared instance,
+ *   never persisted); `verifyToken` recognizes them first so child-process auth works before setup;
  * - All digest comparisons use `timingSafeEqual`; password length >= 8.
  * Concurrent `config.json` updates are serialized via `ConfigService` to preserve keys owned by other modules.
  *
@@ -12,18 +12,14 @@
  * the `config.json` file lock via `ConfigService.update`. Lock ordering is always `auth -> config`, never
  * reversed, preventing deadlocks that would happen if `setup`/`login` reused the `config.json` lock directly.
  */
-import {
-  createHash,
-  createHmac,
-  randomBytes,
-  scrypt as scryptCallback,
-  timingSafeEqual,
-} from 'node:crypto'
+import { randomBytes, scrypt as scryptCallback } from 'node:crypto'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
-import { HelmxError, isValidNodeId, type ProcessTokenScope } from '@helmx/protocol'
+import { HelmxError, type ProcessTokenScope } from '@helmx/protocol'
 import { ConfigService, onConfigInvalidated } from './config.js'
 import { withFileLock } from '@helmx/env-io'
+import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
+import { safeEqualHex, sha256Hex } from '../shared/hex-crypto.js'
 
 const scrypt = promisify(scryptCallback) as (
   password: string | Buffer,
@@ -34,20 +30,10 @@ const scrypt = promisify(scryptCallback) as (
 const MIN_PASSWORD_LENGTH = 8
 const SCRYPT_KEYLEN = 64
 const TOKEN_BYTES = 32
-const SIGNING_KEY_BYTES = 32
-const SCOPED_PROCESS_TOKEN_PREFIX = 'hxp'
-const TOKEN_HEX_RE = /^[0-9a-f]{64}$/
-const NON_NEGATIVE_INT_RE = /^(?:0|[1-9]\d*)$/
 
 export type VerifiedTokenAuth =
   | { readonly kind: 'user'; readonly scope?: undefined }
   | { readonly kind: 'process'; readonly scope?: ProcessTokenScope }
-
-export interface ProcessTokenHandle {
-  readonly token: string
-  tokenForScope(scope: ProcessTokenScope): string
-  dispose(): void
-}
 
 /** Persisted format: password salt + hash and token digest map, never plaintext. */
 interface AuthPersistedState {
@@ -92,35 +78,6 @@ async function hashPassword(password: string, salt: Buffer): Promise<string> {
   const derived = await scrypt(password, salt, SCRYPT_KEYLEN)
   return derived.toString('hex')
 }
-
-function sha256Hex(input: string): string {
-  return createHash('sha256').update(input, 'utf8').digest('hex')
-}
-
-function hmacSha256Hex(key: Buffer, input: string): string {
-  return createHmac('sha256', key).update(input, 'utf8').digest('hex')
-}
-
-function safeEqualHex(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'hex')
-  const bufB = Buffer.from(b, 'hex')
-  if (bufA.length !== bufB.length || bufA.length === 0) return false
-  return timingSafeEqual(bufA, bufB)
-}
-
-interface ProcessTokenRegistryEntry {
-  readonly tokenIdDigest: string
-  readonly signingKey: Buffer
-}
-
-/**
- * Process-wide registry of managed tokens: `dataDir -> entry Set`. In-memory only (never persisted);
- * sharing by `dataDir` allows tokens issued by any instance in the same process to be recognized by
- * verifiers (HTTP hub), keeping cross-instance semantics consistent with persisted tokens.
- * Each handle keeps one `tokenIdDigest` (O(1) SecretStash redaction) and one in-process HMAC `signingKey`
- * (never placed in child env) to sign and verify scoped tokens (`hxp~<nodeId>~<convId>~<tokenId>~<mac>`).
- */
-const processTokenRegistry = new Map<string, Set<ProcessTokenRegistryEntry>>()
 
 interface AuthCacheEntry {
   generation: number
@@ -177,26 +134,17 @@ function parseAuthState(config: Record<string, unknown>): AuthPersistedState | u
   return { passwordSalt: salt, passwordHash: hash, tokens: tokenMap }
 }
 
-function processTokenEntries(dataDir: string): Set<ProcessTokenRegistryEntry> {
-  let entries = processTokenRegistry.get(dataDir)
-  if (entries === undefined) {
-    entries = new Set()
-    processTokenRegistry.set(dataDir, entries)
-  }
-  return entries
-}
-
 export class AuthService {
   private readonly config: ConfigService
   /** Auth operation lock key: shared per `dataDir` (mutually exclusive across all instances for the same `dataDir`). */
   private readonly lockPath: string
-  /** Registry key for in-process managed tokens (matches `dataDir` constructor argument). */
-  private readonly dataDir: string
+  /** Kernel-managed process token authority (shared instance; consulted before persisted account tokens). */
+  private readonly processTokens: ProcessTokenAuthority
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, processTokens: ProcessTokenAuthority) {
     this.config = new ConfigService(dataDir)
     this.lockPath = join(dataDir, 'auth')
-    this.dataDir = dataDir
+    this.processTokens = processTokens
   }
 
   private async readStateFromDisk(): Promise<AuthPersistedState | undefined> {
@@ -291,106 +239,19 @@ export class AuthService {
   }
 
   /**
-   * Issue an in-process managed token: stored only as an in-memory digest + HMAC signing key,
-   * recognized by `verifyToken` / `verifyTokenAuth`, and invalidated immediately upon `dispose` (idempotent).
-   * Never writes to `config.json`/SQLite and does not require prior setup—kernel-managed child-process auth
-   * is independent of the user password system.
-   * Empty or anonymous tokens are never accepted by `verifyToken`.
-   */
-  createProcessToken(): ProcessTokenHandle {
-    const token = randomBytes(TOKEN_BYTES).toString('hex')
-    const signingKey = randomBytes(SIGNING_KEY_BYTES)
-    const entry: ProcessTokenRegistryEntry = {
-      tokenIdDigest: sha256Hex(token),
-      signingKey,
-    }
-    processTokenEntries(this.dataDir).add(entry)
-    let disposed = false
-    return {
-      token,
-      tokenForScope: (scope: ProcessTokenScope): string => {
-        if (disposed) {
-          throw new HelmxError('unauthorized', 'process token has been disposed', 401)
-        }
-        if (typeof scope?.nodeId !== 'string' || !isValidNodeId(scope.nodeId)) {
-          throw new HelmxError(
-            'validation_error',
-            `process token scope nodeId must be a valid node ID, got ${String(scope?.nodeId)}`,
-            400,
-          )
-        }
-        if (
-          scope.conversationId !== undefined &&
-          (typeof scope.conversationId !== 'number' ||
-            !Number.isSafeInteger(scope.conversationId) ||
-            scope.conversationId <= 0)
-        ) {
-          throw new HelmxError(
-            'validation_error',
-            `process token scope conversationId must be a positive safe integer, got ${String(scope.conversationId)}`,
-            400,
-          )
-        }
-        const convId = scope.conversationId ?? 0
-        const mac = hmacSha256Hex(signingKey, `${scope.nodeId}~${convId}~${token}`)
-        return `${SCOPED_PROCESS_TOKEN_PREFIX}~${scope.nodeId}~${convId}~${token}~${mac}`
-      },
-      dispose: () => {
-        if (disposed) return
-        disposed = true
-        const entries = processTokenRegistry.get(this.dataDir)
-        entries?.delete(entry)
-        if (entries?.size === 0) processTokenRegistry.delete(this.dataDir)
-      },
-    }
-  }
-
-  /**
    * Verify a Bearer token and return its classification (`user` vs `process` + optional verified `scope`),
-   * or `null` when invalid/expired/missing. Uses constant-time digest and MAC comparisons without fallback.
+   * or `null` when invalid/expired/missing. Managed process tokens are resolved by the kernel authority
+   * (constant-time digest and MAC comparisons); everything else is matched against persisted digests.
+   * A token carrying the managed format that fails verification is rejected without fallback.
    */
   async verifyTokenAuth(token: string): Promise<VerifiedTokenAuth | null> {
     if (typeof token !== 'string' || token === '') return null
-    if (token.startsWith(`${SCOPED_PROCESS_TOKEN_PREFIX}~`)) {
-      const parts = token.split('~')
-      if (parts.length !== 5) return null
-      const [, nodeId, rawConvId, tokenId, mac] = parts
-      if (
-        nodeId === undefined ||
-        !isValidNodeId(nodeId) ||
-        rawConvId === undefined ||
-        !NON_NEGATIVE_INT_RE.test(rawConvId) ||
-        tokenId === undefined ||
-        !TOKEN_HEX_RE.test(tokenId) ||
-        mac === undefined ||
-        !TOKEN_HEX_RE.test(mac)
-      ) {
-        return null
-      }
-      const convId = Number(rawConvId)
-      if (!Number.isSafeInteger(convId)) return null
-      const tokenIdDigest = sha256Hex(tokenId)
-      const payload = `${nodeId}~${convId}~${tokenId}`
-      for (const entry of processTokenRegistry.get(this.dataDir) ?? []) {
-        if (!safeEqualHex(tokenIdDigest, entry.tokenIdDigest)) continue
-        const expectedMac = hmacSha256Hex(entry.signingKey, payload)
-        if (safeEqualHex(mac, expectedMac)) {
-          return {
-            kind: 'process',
-            scope: {
-              nodeId,
-              ...(convId > 0 ? { conversationId: convId } : {}),
-            },
-          }
-        }
-        return null
-      }
-      return null
+    const managed = this.processTokens.verify(token)
+    if (managed.kind === 'invalid') return null
+    if (managed.kind === 'process') {
+      return managed.scope === undefined ? { kind: 'process' } : { kind: 'process', scope: managed.scope }
     }
     const digest = sha256Hex(token)
-    for (const entry of processTokenRegistry.get(this.dataDir) ?? []) {
-      if (safeEqualHex(digest, entry.tokenIdDigest)) return { kind: 'process' }
-    }
     const state = await this.readStateCached()
     if (state === undefined) return null
     for (const record of Object.values(state.tokens)) {

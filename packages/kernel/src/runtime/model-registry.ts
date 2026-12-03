@@ -14,7 +14,7 @@ import type {
   ModelTierSpec,
 } from '@helmx/protocol'
 import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
-import type { ConfigStorePort, CredentialStorePort, ProviderCatalogPort } from '@helmx/protocol'
+import type { ModelDefaultsStore, ModelSource } from '../platform-ports.js'
 import type { SecretStash } from '../services/index.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from './diagnostics.js'
 import {
@@ -53,10 +53,10 @@ export {
 }
 
 export interface ModelRegistryOptions {
-  readonly dataDir: string
-  readonly providersSvc: ProviderCatalogPort
-  readonly credentialsSvc: CredentialStorePort
-  readonly configSvc: ConfigStorePort
+  /** Platform data source for catalog rebuilds (gateway manifest + API keys); hot-swap/tier/alignment stay here. */
+  readonly modelSource: ModelSource
+  /** `config.json` model defaults store. */
+  readonly defaultsStore: ModelDefaultsStore
   readonly stash: SecretStash
   readonly modelsStore: ModelsStore
   /** Hot-swap slot (`Harness` `models` getter reads the latest instance through this). */
@@ -77,9 +77,8 @@ export interface ModelRegistryOptions {
 }
 
 export class ModelRegistry {
-  private readonly providersSvc: ProviderCatalogPort
-  private readonly credentialsSvc: CredentialStorePort
-  private readonly configSvc: ConfigStorePort
+  private readonly modelSource: ModelSource
+  private readonly defaultsStore: ModelDefaultsStore
   private readonly stash: SecretStash
   private readonly modelsStore: ModelRegistryOptions['modelsStore']
   private readonly setModels: (m: Models) => void
@@ -113,9 +112,8 @@ export class ModelRegistry {
     initialModels: Models,
     defaults: { model?: string; thinkingLevel?: string; compactionModel?: string; compactionThinkingLevel?: string },
   ) {
-    this.providersSvc = options.providersSvc
-    this.credentialsSvc = options.credentialsSvc
-    this.configSvc = options.configSvc
+    this.modelSource = options.modelSource
+    this.defaultsStore = options.defaultsStore
     this.stash = options.stash
     this.modelsStore = options.modelsStore
     this.setModels = options.externalModels ? () => { /* external inject: hot reload must not replace caller model set */ } : options.setModels
@@ -126,7 +124,7 @@ export class ModelRegistry {
     this.assertWritable = options.assertWritable ?? (() => {})
     const emitDiagnostic = options.emitDiagnostic ?? createDiagnosticEmitter({ redact: (t) => options.stash.redact(t) })
     this.runtimeTracker = new RuntimeProviderTracker({
-      providersSvc: options.providersSvc,
+      modelSource: options.modelSource,
       assertOwnerAvailable: (ownerId) => options.pluginHost()?.assertProviderAvailable(ownerId),
     })
     this.tiersCoordinator = new ModelTiersCoordinator({
@@ -211,7 +209,7 @@ export class ModelRegistry {
 
   /** Read global default model and reasoning effort from `config.json` at startup (throws on invalid format). */
   async loadDefaultsFromConfig(): Promise<void> {
-    const raw: Record<string, unknown> = (await this.configSvc.get()) as Record<string, unknown>
+    const raw: Record<string, unknown> = await this.defaultsStore.get()
     if (this.defaultModel === undefined) {
       const configured = raw['model']
       if (configured !== undefined && configured !== '') {
@@ -294,7 +292,7 @@ export class ModelRegistry {
       : validateModelThinkingUpdate(modelThinkingUpdate, checkEnabled)
     const updatedModelThinkingLevels = nextModelThinkingLevels !== undefined || nextModelThinkingUpdate !== undefined
     let nextResolvedModelThinkingLevels: Record<string, string> | undefined
-    await this.configSvc.updateBy((current) => {
+    await this.defaultsStore.updateBy((current) => {
       const next = { ...current }
       if (trimmed === '') delete next.model
       else if (trimmed !== undefined) next.model = trimmed
@@ -375,7 +373,7 @@ export class ModelRegistry {
       assertInputThinkingLevel(trimmedLevel, 'thinking level')
       this.assertModelEnabled(ref.provider, ref.modelId)
     }
-    const next = await this.configSvc.updateBy((current) => {
+    const next = await this.defaultsStore.updateBy((current) => {
       const merged: Record<string, unknown> = { ...current }
       const existing = parseModelThinkingLevelsConfig(merged['modelThinkingLevels'])
       if (trimmedLevel === '') delete existing[trimmedModel]
@@ -436,7 +434,7 @@ export class ModelRegistry {
       }
       if (!unique.includes(id)) unique.push(id)
     }
-    const next = await this.configSvc.updateBy((current) => {
+    const next = await this.defaultsStore.updateBy((current) => {
       const merged: Record<string, unknown> = { ...current }
       if (provider === undefined || provider === '') {
         delete merged['disabledModels']
@@ -462,8 +460,8 @@ export class ModelRegistry {
 
   private async rebuildModelsLocked(): Promise<void> {
     if (this.externalModels) return
-    const providerConfigs = await this.providersSvc.list()
-    const nextKeys = await this.credentialsSvc.listAll()
+    const providerConfigs = await this.modelSource.listProviderConfigs()
+    const nextKeys = await this.modelSource.listApiKeys()
     const collision = providerConfigs.find((config) => this.runtimeTracker.has(config.id))
     if (collision) {
       throw new HelmxError('runtime_provider_conflict', `Gateway '${collision.id}' conflicts with a plugin-registered provider`, 409)

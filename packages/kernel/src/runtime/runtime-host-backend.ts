@@ -22,9 +22,10 @@ import type {
   PluginHostHumanChannelBackend,
   PluginHostTriggerBackend,
 } from '../plugins/types.js'
+import type { PluginSecretStore } from '../platform-ports.js'
 import type { HelmxStore } from './store.js'
-import { profileDirectoryHelper } from './target-cwd.js'
 import type { RuntimeHostBackendSource } from './runtime-types.js'
+import { profileDirectoryHelper } from './target-cwd.js'
 
 /** Boundary normalization for `profiles.get/directory`: invalid id -> `400 validation_error`; rethrows all other errors as-is. */
 function normalizeProfileBoundaryError(id: string, err: unknown): unknown {
@@ -125,7 +126,7 @@ function agentBackend(runtime: RuntimeHostBackendSource): PluginHostAgentBackend
 /**
  * Asset domain: Profile / skill / secret ports and conversation artifacts.
  */
-function assetBackend(runtime: RuntimeHostBackendSource): PluginHostAssetBackend {
+function assetBackend(runtime: RuntimeHostBackendSource, pluginSecrets: PluginSecretStore): PluginHostAssetBackend {
   return {
     profiles: {
       list: () => runtime.profiles.list(),
@@ -152,9 +153,9 @@ function assetBackend(runtime: RuntimeHostBackendSource): PluginHostAssetBackend
       ensureSkill: (asset, pluginId) => runtime.ensurePluginSkill(asset, pluginId),
     },
     secrets: {
-      get: (pluginId, key) => runtime.credentials.getPluginSecret(pluginId, key),
-      set: (pluginId, key, value) => runtime.credentials.setPluginSecret(pluginId, key, value),
-      delete: (pluginId, key) => runtime.credentials.deletePluginSecret(pluginId, key),
+      get: (pluginId, key) => pluginSecrets.getPluginSecret(pluginId, key),
+      set: (pluginId, key, value) => pluginSecrets.setPluginSecret(pluginId, key, value),
+      delete: (pluginId, key) => pluginSecrets.deletePluginSecret(pluginId, key),
       addRedaction: (value) => runtime.stash.addRedaction(value),
     },
     listArtifacts: (conversationId) => Promise.resolve(runtime.artifacts.list(conversationId)),
@@ -228,14 +229,18 @@ function humanChannelBackend(runtime: RuntimeHostBackendSource): PluginHostHuman
  * Construct the host backend interface required by `PluginHost` (`PluginHostBackend`): one adapter
  * per capability domain, composed into the flat backend shape.
  */
-export function createPluginHostBackend(runtime: RuntimeHostBackendSource): PluginHostBackend {
+/**
+ * Plugin-private secrets are handed in explicitly (never through the runtime facade) so no public surface
+ * exposes a plaintext-capable secret store.
+ */
+export function createPluginHostBackend(runtime: RuntimeHostBackendSource, pluginSecrets: PluginSecretStore): PluginHostBackend {
   return {
     ...coreBackend(runtime),
     ...triggerBackend(runtime),
     ...conversationBackend(runtime),
     ...askBackend(runtime),
     ...agentBackend(runtime),
-    ...assetBackend(runtime),
+    ...assetBackend(runtime, pluginSecrets),
     ...envBackend(runtime),
     humanChannel: humanChannelBackend(runtime),
   }

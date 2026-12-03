@@ -97,7 +97,7 @@ describe('managed process token', { timeout: 60_000 }, () => {
   it('global redaction for managed token: redacted everywhere; verifyToken rejects after disposal', { timeout: 60_000 }, async () => {
     const dir = join(root, 'tok1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
-    const managed = kernel.auth.createProcessToken()
+    const managed = kernel.processTokens.createProcessToken()
     kernel.stash.addRedaction(managed.token)
     try {
       // Covered by redaction.
