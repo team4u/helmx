@@ -7,7 +7,7 @@
  * 2. RunDetail 文件损坏（非 JSON / 非对象 / id 失配）→ getRun / inspect 显式 workflow_record_corrupt（500）；
  * 3. KV list() 抛错（IO 故障）→ 显式 workflow_index_corrupt（500），不吞；
  * 4. 正常路径不受影响：活跃 run 实时列出、终态 run 跨重启列出、活跃与历史去重、createdAt 倒序、getRun 404 保持；
- * 5. HTTP 层可见故障（createHubHandler + 真 AuthService）：runs / inspect 损坏返回 500；
+ * 5. HTTP 层可见故障（createHubHandler + 真平台 AccountService）：runs / inspect 损坏返回 500；
  * 6. CLI 层非零退出（真 createHelmx + port 0 Hub + tsx 子进程真 CLI）：helmx workflows runs 在损坏时 exitCode !== 0。
  */
 import { strict as assert } from 'node:assert'
@@ -28,8 +28,9 @@ import {
   type WorkflowKvStore,
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
-import { AuthService, PluginHost, type PluginHostBackend, type PluginSessionDocStore, ProcessTokenAuthority } from '@helmx/kernel'
+import { PluginHost, type PluginHostBackend, type PluginSessionDocStore, ProcessTokenAuthority } from '@helmx/kernel'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget, startHub } from '@helmx/hub-http'
+import { AccountService } from '@helmx/platform'
 import { createHelmx } from '../../hub/src/app.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
@@ -380,15 +381,16 @@ function makeBackend(): PluginHostBackend {
 
 describe('workflow listRuns failure visibility over HTTP (plugin actions)', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-http-int-'))
-  let auth: AuthService
+  let auth: AccountService
   let token: string
 
   before(async () => {
-    auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
+    auth = new AccountService(dataDir)
     const handler = createHubHandler(
       {
         dataDir,
         auth,
+        processTokens: new ProcessTokenAuthority(dataDir),
         events: new NoopEventHub(),
         plugins: new PluginHost({
           buildProvider: createPluginBuildProvider(),

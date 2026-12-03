@@ -11,8 +11,11 @@
  *   sees readers only (`ProfileReader`, `SkillReader`, `ManagedSkillStore`, `ModelSource`,
  *   `ModelDefaultsStore`, `ProcessTokenIssuer`); catalog CRUD (`ProfileCatalogPort`, `TemplateStorePort`,
  *   `ProviderCatalogPort`, `ProviderKeyStore`) backs only the HTTP routes / `core:*` actions /
- *   plugin host asset port that the kernel still hosts pending the Hub-registration stage.
+ *   plugin host asset port that the kernel still hosts pending the Hub-registration stage; the node control
+ *   plane consumes node join-token credentials through `NodeCredentialPort` only.
  *   Config stores, secret management, and Skill Kit sync never reach the session runtime.
+ *   The single-user account policy (`AccountPort`: public `auth.*` routes + HTTP bearer gate) is platform-owned
+ *   and knows persisted account tokens only; managed process tokens stay with the kernel's `ProcessTokenAuthority`.
  * - No method on a port is optional: a missing capability fails explicitly (`platform_unavailable`),
  *   never silently degrades.
  */
@@ -83,6 +86,24 @@ export interface ModelSource {
   listApiKeys(): Promise<Record<string, string>>
 }
 
+/**
+ * Single-user account policy (`config.json.auth`: scrypt password + SHA-256 token digests) behind the public
+ * `auth.status` / `auth.setup` / `auth.login` routes and the HTTP bearer gate. Persisted account tokens only;
+ * never mixed with managed process tokens (`ProcessTokenAuthority`, kernel-owned). The implementation shares the
+ * kernel's `config.json` through the `@helmx/env-io` `JsonConfigFile` mechanism (same locks, same write
+ * generation), so the kernel needs no invalidation bridge for it.
+ */
+export interface AccountPort {
+  /** Whether initial setup has been completed. */
+  status(): Promise<{ configured: boolean }>
+  /** Initial admin password setup and token issuance; rejects explicitly if already configured (never overwrites silently). */
+  setup(password: string): Promise<{ token: string }>
+  /** Password login: issues a new token after verification (retains older tokens for multi-client sessions). */
+  login(password: string): Promise<{ token: string }>
+  /** Verify a persisted account token by constant-time digest comparison (`false` when invalid or unconfigured). */
+  verifyToken(token: string): Promise<boolean>
+}
+
 /** `config.json` model defaults (model / thinking level / compaction / per-model thinking / disabled models). */
 export interface ModelDefaultsStore {
   get(): Promise<Json>
@@ -102,8 +123,8 @@ export interface ProcessTokenIssuer {
 }
 
 /**
- * `config.json` read-modify-write for kernel-internal consumers: the PluginHost config mirror, node tokens,
- * the external plugin management context (`PluginPackagesConfigPort`), and the asset reloader. Satisfied by
+ * `config.json` read-modify-write for kernel-internal consumers: the PluginHost config mirror, the external
+ * plugin management context (`PluginPackagesConfigPort`), the model defaults and the asset reloader. Satisfied by
  * `@helmx/env-io` `JsonConfigFile` bound to `<dataDir>/config.json` at assembly; consumers never see the mechanism.
  */
 export interface ConfigStorePort {
@@ -125,6 +146,39 @@ export interface PluginSecretStore {
   setPluginSecret(pluginId: string, key: string, value: string): Promise<void>
   deletePluginSecret(pluginId: string, key: string): Promise<void>
   deletePluginSecrets(pluginId: string): Promise<void>
+}
+
+// ---------------------------------------------------------------------------
+// Node control plane
+// ---------------------------------------------------------------------------
+
+/**
+ * Node credential table for the node control plane (`config.json.nodes`: nodeId -> sha256(token)) and the
+ * EnvFabric fail-closed authenticator. Issue / remove persist the candidate table before committing memory and
+ * run the caller's commit hooks inside the serialized mutation, so a token rotation severs the active connection
+ * in the same critical section that swaps the digest (an in-flight registration with the old token is then
+ * rejected as superseded). The kernel never generates secrets or touches `config.json.nodes` itself: the plaintext
+ * token is handed to the caller exactly once (connect guide) and the raw-secret lifecycle stays with the platform.
+ * Account tokens (`config.json.auth`) and process tokens are separate credential domains.
+ */
+export interface NodeCredentialPort {
+  /** Load the persisted table; a malformed `config.json.nodes` throws `config_corrupt` explicitly. */
+  load(): Promise<void>
+  has(nodeId: string): boolean
+  /** Digest of a registered node, `undefined` when unregistered (fail-closed authentication). */
+  digestOf(nodeId: string): string | undefined
+  nodeIds(): IterableIterator<string>
+  /** Validate writability and the nodeId constraints of an issuance (`cannot_issue_local` / `validation_error`). */
+  assertIssuableNodeId(nodeId: string): void
+  /** Issue or rotate a node token atomically; `afterCommit` runs inside the serialized mutation once the new digest is live. */
+  issueToken<T>(nodeId: string, afterCommit: (issued: { token: string; createdAt: number }) => T): Promise<T>
+  /** Remove a node credential atomically; hooks run inside the serialized mutation once the removal is live. */
+  removeToken(
+    nodeId: string,
+    hooks: { readonly beforeRelease: () => void; readonly afterRelease: () => void },
+  ): Promise<void>
+  /** Drain in-flight mutations and release the plaintext redaction registrations. */
+  dispose(): Promise<void>
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +288,8 @@ export interface PlatformHostPorts {
   publish(type: PlatformChangeEvent['type'], payload: PlatformChangeEvent): unknown
   /** Reject writes while the kernel is closing or in fatal storage state. */
   assertWritable(): void
+  /** Register a plaintext secret (node join tokens) in the kernel's global outbound redaction; returns its disposer. */
+  addRedaction(secret: string): () => void
 }
 
 /** Narrow platform capabilities the kernel consumes; assembled once by the composition root's factory and
@@ -244,7 +300,10 @@ export interface PlatformServices {
   readonly gateways: ProviderCatalogPort
   readonly providerKeys: ProviderKeyStore
   readonly pluginSecrets: PluginSecretStore
+  readonly accounts: AccountPort
   readonly modelSource: ModelSource
+  /** Node join-token credentials for the node control plane and the EnvFabric authenticator. */
+  readonly nodeCredentials: NodeCredentialPort
 }
 
 /**

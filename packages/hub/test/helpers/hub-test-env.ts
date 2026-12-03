@@ -183,8 +183,9 @@ export interface HttpCallOptions {
 }
 
 /**
- * Write a fast, scrypt-free `'user'` auth token directly into `config.json` via the shared
- * `@helmx/env-io` config file mechanism (invalidates AuthService caches immediately without paying scrypt cost).
+ * Write a fast, scrypt-free `'user'` auth token directly into `config.json.auth` via the shared
+ * `@helmx/env-io` `JsonConfigFile` mechanism: the write advances the process-wide write generation, so the
+ * platform account snapshot is dropped and the token is recognized immediately without paying scrypt cost.
  */
 export async function createFastTestUserToken(dataDir: string): Promise<string> {
   const token = randomBytes(32).toString('hex')

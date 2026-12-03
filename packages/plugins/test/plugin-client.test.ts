@@ -16,10 +16,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
-import { AuthService, createPluginDoctorHost, PluginHost, SkillService, type PluginHostBackend, ProcessTokenAuthority } from '@helmx/kernel'
+import { createPluginDoctorHost, PluginHost, SkillService, type PluginHostBackend, ProcessTokenAuthority } from '@helmx/kernel'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
 
-import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
+import { AccountService, CredentialService, ProfileService, ProviderService } from '@helmx/platform'
 import { doctorPluginDir, scanExternalPlugins, buildPluginClientBundleDir, clearClientCompilerMemoryCache, compilePluginClientModule, createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir, safeDirName, safeFileName } from '@helmx/plugin-build'
 import { createMermaidPlugin } from '../src/mermaid.js'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
@@ -74,10 +74,11 @@ function makeBackend(): PluginHostBackend {
   }
 }
 
-function makeKernel(auth: AuthService): KernelHttpTarget {
+function makeKernel(auth: AccountService, processTokens: ProcessTokenAuthority): KernelHttpTarget {
   const kernel: KernelHttpTarget = {
     dataDir,
     auth,
+    processTokens,
     events: new TestEventHub(),
     profiles: new ProfileService(join(dataDir, 'profiles.json')),
     skills: new SkillService(dataDir),
@@ -176,8 +177,8 @@ before(async () => {
     pluginHost.getClientModule('builtin:mermaid', 'MermaidPreviewModal.tsx'),
   ])
 
-  const authService = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
-  const kernel = makeKernel(authService)
+  const authService = new AccountService(dataDir)
+  const kernel = makeKernel(authService, new ProcessTokenAuthority(dataDir))
   handler = createHubHandler(kernel)
   const createdToken = new ProcessTokenAuthority(dataDir).createProcessToken()
   procToken = createdToken

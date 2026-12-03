@@ -1,7 +1,7 @@
 /**
- * Node management facade: delegates token/redaction atomicity, the Hub-installed CLI bin directory fact,
- * local telemetry + NodeInfo projection, upgrade state machine, and cross-node exec to
- * focused submodules under `./node-manager/`.
+ * Node management facade: delegates token/redaction atomicity to the platform node credential port, the
+ * Hub-installed CLI bin directory fact, local telemetry + NodeInfo projection, upgrade state machine, and
+ * cross-node exec to focused submodules under `./node-manager/`.
  */
 import {
   HelmxError,
@@ -22,8 +22,7 @@ import {
 import type { NodeControlPort, NodeMetadata } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import { requireHttpUrl } from '../shared/request-validation.js'
-import type { SecretStash } from '../services/index.js'
-import type { ConfigStorePort } from '../platform-ports.js'
+import type { NodeCredentialPort } from '../platform-ports.js'
 import { buildHubAccessInfo, type HubListenInfo } from './hub-access.js'
 import type { HelmxToolDeps } from './tool-deps.js'
 import type { CliBinDirectoryPort } from './runtime-bootstrap.js'
@@ -35,7 +34,6 @@ import {
 } from './node-manager/health-projection.js'
 import { NodeRemoteExec } from './node-manager/remote-exec.js'
 import { listNodeDirectories as runListNodeDirectories } from './node-manager/dir-browser.js'
-import { NodeTokenRegistry } from './node-manager/token-registry.js'
 import {
   checkNodeUpgrade as runCheckNodeUpgrade,
   upgradeNode as runUpgradeNode,
@@ -48,9 +46,8 @@ interface NodeManagerOptions {
   readonly envFabric: ExecutionTargetPort
   /** Node control port: the controlled connection-registry subset (never the registry itself). */
   readonly nodeControl: NodeControlPort
-  /** `config.json` store for the node token table (`configSvc.update({ nodes })`). */
-  readonly configSvc: ConfigStorePort
-  readonly stash: SecretStash
+  /** Platform node credential port: `config.json.nodes` digests, issue / remove atomicity, fail-closed authenticator source. */
+  readonly nodeCredentials: NodeCredentialPort
   readonly toolDeps: HelmxToolDeps
   readonly hubListenInfo?: () => HubListenInfo | undefined
   readonly publicUrl?: string
@@ -76,8 +73,8 @@ export class NodeManager {
   private readonly events: NodeManagerOptions['events']
   readonly NODE_UPGRADE_TIMEOUT_MS: number
   private readonly assertWritable: () => void
+  private readonly nodeCredentials: NodeCredentialPort
   private readonly cliBin: CliBinDirectoryPort | undefined
-  private readonly tokens: NodeTokenRegistry
   private readonly telemetry: LocalNodeTelemetry
   private readonly remoteExec: NodeRemoteExec
   private readonly upgradeHost: NodeUpgradeHost
@@ -104,12 +101,8 @@ export class NodeManager {
     this.events = options.events
     this.NODE_UPGRADE_TIMEOUT_MS = options.nodeUpgradeTimeoutMs
     this.assertWritable = options.assertWritable ?? (() => {})
+    this.nodeCredentials = options.nodeCredentials
     this.cliBin = options.cliBin
-    this.tokens = new NodeTokenRegistry({
-      configSvc: options.configSvc,
-      stash: options.stash,
-      assertWritable: this.assertWritable,
-    })
     this.telemetry = new LocalNodeTelemetry(options.dataDir)
     this.remoteExec = new NodeRemoteExec({
       envFabric: options.envFabric,
@@ -119,7 +112,7 @@ export class NodeManager {
     this.upgradeHost = {
       envFabric: options.envFabric,
       nodeControl: options.nodeControl,
-      hasNode: (nodeId) => this.tokens.has(nodeId),
+      hasNode: (nodeId) => this.nodeCredentials.has(nodeId),
       nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs,
       assertWritable: this.assertWritable,
     }
@@ -194,21 +187,21 @@ export class NodeManager {
   }
 
   // ------------------------------------------------------------------
-  // Token registry & Hub access
+  // Node credentials (platform port) & Hub access
   // ------------------------------------------------------------------
 
-  /** Load config.json nodes token table (nodeId -> sha256(token)); throws explicitly if corrupted. */
+  /** Load the persisted node credential table (nodeId -> sha256(token)); throws explicitly if corrupted. */
   loadNodeTokens(): Promise<void> {
-    return this.tokens.load()
+    return this.nodeCredentials.load()
   }
 
   hasNode(nodeId: string): boolean {
-    return this.tokens.has(nodeId)
+    return this.nodeCredentials.has(nodeId)
   }
 
   /** Read token digest directly (consumed by EnvFabric fail-closed authentication; nodeId -> sha256(token)). */
   nodeDigestOf(nodeId: string): string | undefined {
-    return this.tokens.digestOf(nodeId)
+    return this.nodeCredentials.digestOf(nodeId)
   }
 
   private hubAccessInfo(): HubAccessInfo | undefined {
@@ -235,12 +228,12 @@ export class NodeManager {
     nodeId: string,
     opts?: { hubUrl?: string },
   ): Promise<NodeIssuedToken & { connectGuide: NodeConnectGuide }> {
-    this.tokens.assertIssuableNodeId(nodeId)
+    this.nodeCredentials.assertIssuableNodeId(nodeId)
     const explicitHubUrl =
       opts?.hubUrl !== undefined
         ? requireHttpUrl(opts.hubUrl, 'hubUrl').trim().replace(/\/+$/, '')
         : undefined
-    return this.tokens.issueToken(nodeId, ({ token, createdAt }) => {
+    return this.nodeCredentials.issueToken(nodeId, ({ token, createdAt }) => {
       // Revoke any active connection authenticated with the previous token and bump the revocation epoch
       // so in-flight registrations using the old token are rejected as superseded.
       const wasOnline = this.envFabric.isOnline(nodeId)
@@ -269,7 +262,7 @@ export class NodeManager {
 
   /** Remove a node: persists removal before mutating memory, notifying listeners, or severing active connections. */
   async removeNode(nodeId: string): Promise<void> {
-    await this.tokens.removeToken(nodeId, {
+    await this.nodeCredentials.removeToken(nodeId, {
       beforeRelease: () => {
         for (const listener of [...this.nodeRemovedListeners]) {
           try {
@@ -345,7 +338,7 @@ export class NodeManager {
   /** Synchronous variant (used by SSE snapshot provider; shares the exact same data source as listNodes). */
   listNodesSync(): NodeInfo[] {
     const out: NodeInfo[] = [this.localNodeInfo()]
-    for (const nodeId of this.tokens.nodeIds()) {
+    for (const nodeId of this.nodeCredentials.nodeIds()) {
       out.push(this.byomNodeInfo(nodeId, this.nodeControl.get(nodeId)))
     }
     return out
@@ -449,7 +442,7 @@ export class NodeManager {
 
   /**
    * Initialize node substrate prerequisites:
-   * 1. Load config.json node token registry;
+   * 1. Load the persisted node credential table;
    * 2. Install the `helmx` CLI wrapper directory (Hub-injected installer; no-op on a bare kernel);
    * 3. Warm up local disk stats cache.
    */
@@ -459,14 +452,14 @@ export class NodeManager {
     await Promise.all([this.ensureLocalDiskStats(), this.telemetry.refreshHostFqdn()])
   }
 
-  /** Dispose: clear listeners/status provider, clear disk stats timer, await in-flight mutations/refresh, and release token redactions. */
+  /** Dispose: clear listeners/status provider, clear disk stats timer, await in-flight mutations/refresh, and release the credential port. */
   async dispose(): Promise<void> {
     this.connectionChangedListeners.clear()
     this.nodeRemovedListeners.clear()
     this.autoUpgradeStatusProvider = undefined
     this.autoUpgradeRetryHandler = undefined
     this.telemetry.stopRefreshTimer()
-    await this.tokens.dispose()
+    await this.nodeCredentials.dispose()
     await this.telemetry.dispose()
   }
 }

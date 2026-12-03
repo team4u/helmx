@@ -41,11 +41,13 @@ export {
 export * from './plugins/index.js';
 export * from './services/index.js';
 export type {
+  AccountPort,
   ConfigStorePort,
   EnsureSkillOptions,
   ManagedSkillStore,
   ModelDefaultsStore,
   ModelSource,
+  NodeCredentialPort,
   PlatformChangeEvent,
   PlatformFactory,
   PlatformHostPorts,

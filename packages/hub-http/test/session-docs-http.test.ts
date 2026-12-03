@@ -16,10 +16,10 @@ import {
 import {
   PluginHost,
   SessionDocEventHub,
-  AuthService,
   ProcessTokenAuthority,
   type PluginHostBackend,
 } from '@helmx/kernel'
+import { AccountService } from '@helmx/platform'
 import { startHub, createHubHandler, type KernelHttpTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
@@ -82,7 +82,8 @@ beforeEach(async () => {
   globalFrames = []
   metricsHandle = undefined
   memorySessionStore.clear()
-  const auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
+  const auth = new AccountService(dataDir)
+  const processTokens = new ProcessTokenAuthority(dataDir)
   const setup = await auth.setup('test-password-123')
   token = setup.token
   pluginHost = new PluginHost({ buildProvider: createPluginBuildProvider(),
@@ -114,6 +115,7 @@ beforeEach(async () => {
   const kernel = {
     dataDir,
     auth,
+    processTokens,
     events: { response: () => new Response('') },
     sessionDocEvents: sessionDocHub,
     profiles: new Proxy({}, { get: () => async () => [] }) as never,

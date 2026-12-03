@@ -318,6 +318,36 @@ test('config file mechanism lives only in @helmx/env-io and the kernel binds it 
   }
 })
 
+test('node token policy lives only in @helmx/platform and the kernel consumes it through NodeCredentialPort', { timeout: 60_000 }, () => {
+  const packages = workspacePackages()
+  const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
+  const platform = packages.find(({ manifest }) => manifest.name === '@helmx/platform')!
+  assert.ok(platform, 'missing standalone package @helmx/platform')
+  // The former `packages/kernel/src/runtime/node-manager/token-registry.ts` must not reappear: issuing, digesting
+  // and persisting node join tokens (`config.json.nodes`) is platform policy with exactly one home.
+  assert.ok(!existsSync(join(kernel.root, 'src/runtime/node-manager/token-registry.ts')), 'kernel must not carry the node token registry')
+  assert.ok(existsSync(join(platform.root, 'src/node-token-service.ts')), '@helmx/platform must own the node token service')
+  assert.ok('@helmx/env-io' in (platform.manifest.dependencies ?? {}), '@helmx/platform must declare @helmx/env-io (locked config.json mechanism behind config.json.nodes)')
+  const kernelSources = sourceFiles(join(kernel.root, 'src'))
+  for (const file of kernelSources) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    assert.ok(!/\bNodeTokenRegistry\b/.test(code), `${relative(packagesDir, file)} must not reference the removed kernel NodeTokenRegistry (consume NodeCredentialPort)`)
+    assert.ok(!/\bsha256hex\b/.test(code), `${relative(packagesDir, file)} must not digest node tokens itself (the platform owns sha256(nodeId:secret); envfabric's tokenAuthenticator compares)`)
+  }
+  // Consumer-side port: the node control plane and the EnvFabric authenticator only read digests; the kernel never
+  // generates secrets, touches `config.json.nodes`, or owns the plaintext redaction lifecycle.
+  const ports = readFileSync(join(kernel.root, 'src/platform-ports.ts'), 'utf8')
+  assert.match(ports, /export interface NodeCredentialPort\b/, 'the kernel defines the NodeCredentialPort it consumes')
+  const nodeManager = readFileSync(join(kernel.root, 'src/runtime/node-manager.ts'), 'utf8')
+  assert.match(nodeManager, /nodeCredentials: NodeCredentialPort/, 'NodeManager is wired with the platform node credential port')
+  assert.ok(!/addRedaction\(/.test(stripComments(nodeManager)), 'NodeManager must not manage plaintext redactions itself (the platform service does, through the host port)')
+  // Host binding: plaintext secrets minted by the platform join the kernel's global redaction through the factory
+  // host ports, bound at assembly together with the publish / writability guard.
+  const bootstrap = readFileSync(join(kernel.root, 'src/runtime/runtime-bootstrap.ts'), 'utf8')
+  assert.match(ports, /addRedaction\(secret: string\): \(\) => void/, 'PlatformHostPorts carries the redaction registration port')
+  assert.match(bootstrap, /addRedaction: \(secret: string\) => \{/, 'bootstrap binds the redaction port handed to the platform factory')
+})
+
 test('CLI wrapper installation is Hub product policy; the kernel carries only the CliBinDirectoryPort', { timeout: 60_000 }, () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!

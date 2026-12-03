@@ -118,6 +118,101 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     }
   })
 
+  it('beforeRename final-commit guard runs after every write await and right before the rename: throwing keeps the old target and removes the temp', { timeout: 60_000 }, async (t) => {
+    const realOpen = fsp.open.bind(fsp)
+    const events: string[] = []
+    // Flip the host into a non-writable state when the temp handle closes — the last await before the rename —
+    // so only a checkpoint at the rename itself can observe it.
+    let hostClosed = false
+    const openStub = t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+      const handle = await realOpen(...args)
+      const realClose = handle.close.bind(handle)
+      handle.close = async () => {
+        await realClose()
+        events.push('close')
+        hostClosed = true
+      }
+      return handle
+    })
+    const dir = makeTempDir()
+    try {
+      const target = join(dir, 'config.json')
+      await fsp.writeFile(target, '{"old":true}\n', 'utf8')
+      await assert.rejects(
+        atomicWriteFile(target, '{"new":true}\n', {
+          beforeRename: () => {
+            events.push('beforeRename')
+            if (hostClosed) throw new Error('host closed before commit')
+          },
+        }),
+        /host closed before commit/,
+      )
+      assert.deepEqual(events, ['close', 'beforeRename'], 'the guard runs after the temp handle closed, immediately before the rename')
+      assert.equal(await fsp.readFile(target, 'utf8'), '{"old":true}\n', 'the old target is untouched')
+      await assertNoTmpLeftovers(dir)
+    } finally {
+      openStub.mock.restore()
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('beforeRename is consulted before every transient-lock rename attempt; a late veto after a retried EPERM still commits nothing', { timeout: 60_000 }, async (t) => {
+    const realRename = fsp.rename.bind(fsp)
+    let attempts = 0
+    const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+      attempts += 1
+      if (attempts === 1) throw errnoError('EPERM')
+      return realRename(...args)
+    })
+    const dir = makeTempDir()
+    try {
+      const target = join(dir, 'config.json')
+      await fsp.writeFile(target, '{"old":true}\n', 'utf8')
+      let checks = 0
+      await atomicWriteFile(target, '{"new":true}\n', {
+        beforeRename: () => {
+          checks += 1
+        },
+      })
+      assert.equal(checks, 2, 'one guard consultation per rename attempt (initial + retry)')
+      assert.equal(await fsp.readFile(target, 'utf8'), '{"new":true}\n')
+
+      // Veto on the retry attempt: the first rename already failed transiently, so nothing was committed.
+      await fsp.writeFile(target, '{"first":true}\n', 'utf8')
+      attempts = 0
+      checks = 0
+      await assert.rejects(
+        atomicWriteFile(target, '{"second":true}\n', {
+          beforeRename: () => {
+            checks += 1
+            if (checks === 2) throw new Error('vetoed on retry')
+          },
+        }),
+        /vetoed on retry/,
+      )
+      assert.equal(checks, 2)
+      assert.equal(renameStub.mock.callCount(), 3, 'the vetoed retry attempt never reached fsp.rename')
+      assert.equal(await fsp.readFile(target, 'utf8'), '{"first":true}\n', 'a vetoed retry leaves the target untouched')
+      await assertNoTmpLeftovers(dir)
+    } finally {
+      renameStub.mock.restore()
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('atomicWriteFileSync honours beforeRename the same way: a throwing guard keeps the target and removes the temp', { timeout: 60_000 }, async () => {
+    const dir = makeTempDir()
+    try {
+      const target = join(dir, 'config.json')
+      await fsp.writeFile(target, 'old\n', 'utf8')
+      assert.throws(() => atomicWriteFileSync(target, 'new\n', { beforeRename: () => { throw new Error('sync veto') } }), /sync veto/)
+      assert.equal(await fsp.readFile(target, 'utf8'), 'old\n')
+      await assertNoTmpLeftovers(dir)
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
   it('atomicWriteFile bounded exhaustion on persistent EPERM: preserves code, attaches diagnostics, cleans tmp, keeps old value intact', { timeout: 60_000 }, async (t) => {
     assert.equal(RENAME_BUSY_TOTAL_MS, 1_500)
     assert.equal(RENAME_BUSY_INITIAL_POLL_MS, 5)

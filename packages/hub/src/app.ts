@@ -37,7 +37,7 @@ import {
 // wrapper directory installer (`<dataDir>/bin`) is Hub product policy too: the kernel only keeps the narrow
 // `CliBinDirectoryPort` and consumes the resulting directory, never an installer implementation.
 export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform' | 'execution'> & {
-  /** Platform service factory override (profiles / templates / model gateways / credentials); defaults to `createPlatform`. */
+  /** Platform service factory override (profiles / templates / model gateways / credentials / node credentials); defaults to `createPlatform`. */
   platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform'];
   /** EnvFabric factory override (cross-platform execution substrate); defaults to `createEnvFabric`. Exactly one fabric per Hub. */
   execution?: EnvFabricFactory;
@@ -74,8 +74,8 @@ export async function createHelmx(options: HelmxOptions = {}) {
     nodeAutoUpgradePolicy,
     ...kernelOptions
   } = options;
-  // Platform services (profiles, prompt templates, model gateways, credentials) default to the product's
-  // real implementation (`@helmx/platform`); the kernel only consumes them through protocol ports and
+  // Platform services (profiles, prompt templates, model gateways, credentials, node join-token credentials) default
+  // to the product's real implementation (`@helmx/platform`); the kernel only consumes them through protocol ports and
   // explicitly refuses to boot without a factory (`platform_unavailable`). The `helmx` CLI wrapper installer
   // is this package's own product policy (`<dataDir>/bin` shims); the kernel only holds the narrow port.
   const kernel = await KernelRuntime.open({

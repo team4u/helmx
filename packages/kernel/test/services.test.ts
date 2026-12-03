@@ -1,7 +1,7 @@
 /**
  * Helmx kernel service layer tests: real filesystem behavior without fake runtimes.
  * Covers: paths/atomic-file, profiles/skills (traversal & symlink rejection), watcher,
- * SecretStash isolation, AuthService scrypt/tokens, credentials 0600 without leaks,
+ * SecretStash isolation, credentials 0600 without leaks,
  * and ArtifactService spill thresholds & UTF-8 safety.
  */
 import { after, test } from 'node:test'
@@ -67,19 +67,16 @@ import { assert } from './helpers.js'
 import { waitFor } from './helpers.js'
 import {
   atomicWriteFile,
-  JsonConfigFile,
   atomicWriteJson,
   isPrivateMode,
   readJsonFile,
   readTextFile,
-  withFileLock,
   withProcessFileLock,
 } from '@helmx/env-io'
 import { CredentialService, ProfileService, ProviderService, type ProviderConfig } from '@helmx/platform'
 import {
   ArtifactService,
   AssetWatcher,
-  AuthService,
   InMemoryArtifactRepository,
   SecretStash,
   SkillService,
@@ -87,7 +84,6 @@ import {
   ensureDataDir,
   resolveDataDir,
 } from '../src/services/index.js'
-import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 
 
 const testDir = dirname(fileURLToPath(import.meta.url))
@@ -1577,106 +1573,6 @@ test('stash: idempotent markers and stale release handles stay isolated', { time
 })
 
 // ---------------------------------------------------------------------------
-// AuthService
-// ---------------------------------------------------------------------------
-test('auth: single setup, rejects weak passwords, login signs tokens, persists token digests without plaintext', { timeout: 60_000 }, async () => {
-  const dataDir = await freshDataDir()
-  const auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
-  assert.deepEqual(await auth.status(), { configured: false })
-
-  await assert.rejects(() => auth.setup('short'), /at least 8/)
-  await assert.rejects(() => auth.setup(''), /at least 8/)
-  assert.deepEqual(await auth.status(), { configured: false })
-
-  const { token } = await auth.setup('correct horse battery staple')
-  assert.ok(token.length >= 32)
-  assert.deepEqual(await auth.status(), { configured: true })
-
-  await assert.rejects(() => auth.setup('another password 99'), /already configured|duplicate|already setup/)
-
-  const configText = await readTextFile(join(dataDir, 'config.json'))
-  assert.ok(!configText.includes('correct horse'), 'plaintext password must never hit config')
-  assert.ok(!configText.includes(token), 'plaintext token must never hit config')
-
-  await assert.rejects(() => auth.login('wrong password!!'), /invalid password/)
-  const auth2 = new AuthService(await freshDataDir(), new ProcessTokenAuthority(await freshDataDir()))
-  await assert.rejects(() => auth2.login('some password'), /setup|initialize/)
-
-  const { token: token2 } = await auth.login('correct horse battery staple')
-  assert.notEqual(token, token2)
-  assert.equal(await auth.verifyToken(token), true)
-  assert.equal(await auth.verifyToken(token2), true)
-  assert.equal(await auth.verifyToken('f'.repeat(64)), false)
-  assert.equal(await auth.verifyToken(''), false)
-  const config = JSON.parse(configText) as { auth?: { tokens?: Record<string, { digest: string }> } }
-  const digests = Object.values(config.auth?.tokens ?? {})
-  assert.ok(digests.length >= 1)
-  assert.ok(digests.every((d) => /^[0-9a-f]{64}$/.test(d.digest)))
-})
-
-test('auth: managed process tokens are in-memory only — works unconfigured, invalidates on dispose, never persists, rejects anonymous', { timeout: 60_000 }, async () => {
-  const dataDir = await freshDataDir()
-  const processTokens = new ProcessTokenAuthority(dataDir)
-  const auth = new AuthService(dataDir, processTokens)
-  assert.deepEqual(await auth.status(), { configured: false })
-  const managed = processTokens.createProcessToken()
-  assert.ok(managed.token.length >= 32)
-  assert.equal(await auth.verifyToken(managed.token), true)
-
-  assert.equal(await new AuthService(dataDir, new ProcessTokenAuthority(dataDir)).verifyToken(managed.token), true)
-
-  const configText = await readTextFile(join(dataDir, 'config.json')).catch(() => '')
-  assert.ok(!configText.includes(managed.token), 'managed token plaintext must not hit disk')
-  assert.ok(!configText.includes(managed.token.slice(0, 16)), 'managed token must not appear on disk in any form')
-
-  const { token: persisted } = await auth.setup('process token pw 12345678')
-  assert.equal(await auth.verifyToken(persisted), true)
-  assert.equal(await auth.verifyTokenKind(managed.token), 'process')
-  assert.equal(await new AuthService(dataDir, new ProcessTokenAuthority(dataDir)).verifyTokenKind(managed.token), 'process')
-  assert.equal(await auth.verifyTokenKind(persisted), 'user')
-  assert.equal(await new AuthService(dataDir, new ProcessTokenAuthority(dataDir)).verifyTokenKind(persisted), 'user')
-  managed.dispose()
-  managed.dispose()
-  assert.equal(await auth.verifyToken(managed.token), false)
-  assert.equal(await auth.verifyTokenKind(managed.token), null)
-  assert.equal(await auth.verifyToken(persisted), true)
-  assert.equal(await auth.verifyTokenKind(persisted), 'user')
-
-  assert.equal(await auth.verifyToken(''), false)
-  assert.equal(await auth.verifyToken('anonymous'), false)
-  assert.equal(await auth.verifyToken('0'.repeat(64)), false)
-  assert.equal(await auth.verifyTokenKind(''), null)
-  assert.equal(await auth.verifyTokenKind('anonymous'), null)
-  assert.equal(await auth.verifyTokenKind('0'.repeat(64)), null)
-})
-
-test('auth: concurrent setups allow only one success; concurrent updates preserve unrelated config keys', { timeout: 60_000 }, async () => {
-  const dataDir = await freshDataDir()
-  const auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
-  const results = await Promise.allSettled(
-    Array.from({ length: 5 }, (_, i) => auth.setup(`password-number-${i}000000`)),
-  )
-  const fulfilled = results.filter((r) => r.status === 'fulfilled')
-  assert.equal(fulfilled.length, 1, 'exactly one concurrent setup should succeed')
-  for (const r of results) {
-    if (r.status === 'rejected') assert.match(String(r.reason), /already configured|duplicate/)
-  }
-
-  const config = new JsonConfigFile(join(dataDir, 'config.json'))
-  await Promise.all([
-    config.update({ theme: 'dark' }),
-    config.update({ locale: 'zh-CN' }),
-    config.update({ featureX: true }),
-  ])
-  const final = await config.get()
-  assert.deepEqual(
-    { theme: final['theme'], locale: final['locale'], featureX: final['featureX'] },
-    { theme: 'dark', locale: 'zh-CN', featureX: true },
-  )
-  assert.ok(final['auth'], 'concurrent updates must not drop auth key')
-})
-
-// ---------------------------------------------------------------------------
 // CredentialService & ProviderService
 // ---------------------------------------------------------------------------
 test('credentials: set/get/list/delete enforce 0600 and stay isolated from providers.json secrets', { timeout: 60_000 }, async () => {
@@ -1896,31 +1792,6 @@ test('artifacts: redacts text artifacts on register, preserves binary bytes, and
 // ---------------------------------------------------------------------------
 // Cross-instance in-process concurrency serialization
 // ---------------------------------------------------------------------------
-test('concurrency regression: separate AuthService instances permit exactly one setup', { timeout: 60_000 }, async () => {
-  const dataDir = await freshDataDir()
-  const results = await Promise.allSettled(
-    Array.from({ length: 6 }, (_, i) => new AuthService(dataDir, new ProcessTokenAuthority(dataDir)).setup(`instance-pw-${i}-12345678`)),
-  )
-  const fulfilled = results.filter((r) => r.status === 'fulfilled')
-  assert.equal(fulfilled.length, 1, 'only one concurrent AuthService setup should succeed')
-  for (const r of results) {
-    if (r.status === 'rejected') assert.match(String(r.reason), /already configured|duplicate/)
-  }
-  const ok = fulfilled[0] as PromiseFulfilledResult<{ token: string }>
-  assert.equal(await new AuthService(dataDir, new ProcessTokenAuthority(dataDir)).verifyToken(ok.value.token), true)
-
-  const dataDir2 = await freshDataDir()
-  await Promise.all([
-    new AuthService(dataDir2, new ProcessTokenAuthority(dataDir2)).setup('interleave-pw-12345678'),
-    new JsonConfigFile(join(dataDir2, 'config.json')).update({ theme: 'dark' }),
-    new JsonConfigFile(join(dataDir2, 'config.json')).update({ locale: 'zh-CN' }),
-  ])
-  const cfg = await new JsonConfigFile(join(dataDir2, 'config.json')).get()
-  assert.ok(cfg['auth'], 'interleaved updates must not overwrite auth')
-  assert.equal(cfg['theme'], 'dark')
-  assert.equal(cfg['locale'], 'zh-CN')
-})
-
 test('concurrency regression: separate CredentialService instances preserve all written credentials', { timeout: 60_000 }, async () => {
   const dataDir = await freshDataDir()
   const services = Array.from({ length: 5 }, () => new CredentialService(dataDir))

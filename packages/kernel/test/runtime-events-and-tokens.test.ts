@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildToolEnv } from '../src/runtime/tools.js'
+import { verifyBearerToken } from '@helmx/hub-http'
 import type { ConversationSummary, HelmxEventFrame, HelmxTransientLiveFrame } from '@helmx/protocol'
 import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
@@ -96,7 +97,7 @@ describe('managed process token', { timeout: 60_000 }, () => {
     assert.equal(withToken['HELMX_TOKEN'], 'managed-tok')
   })
 
-  it('global redaction for managed token: redacted everywhere; verifyToken rejects after disposal', { timeout: 60_000 }, async () => {
+  it('global redaction for managed token: redacted everywhere; the bearer gate verifies it via the kernel authority and rejects after disposal', { timeout: 60_000 }, async () => {
     const dir = join(root, 'tok1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     const managed = kernel.processTokens.createProcessToken()
@@ -104,7 +105,11 @@ describe('managed process token', { timeout: 60_000 }, () => {
     try {
       // Covered by redaction.
       assert.ok(!kernel.stash.redact(`leak: ${managed.token}`).includes(managed.token))
-      assert.equal(await kernel.auth.verifyToken(managed.token), true)
+      // Managed process tokens are verified by the HTTP bearer gate through the kernel authority, never the account port.
+      assert.deepEqual(await verifyBearerToken(kernel, managed.token), { kind: 'process' })
+      assert.equal(await kernel.auth.verifyToken(managed.token), false)
+      managed.dispose()
+      assert.equal(await verifyBearerToken(kernel, managed.token), null, 'a disposed managed token is rejected without fallback')
     } finally {
       await kernel.close()
     }
