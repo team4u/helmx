@@ -17,7 +17,7 @@ import {
   parseConversationResetBody,
   parseConversationRuntimeModelBody,
   parseInputBody,
-} from '../../http/validate.js'
+} from '../../shared/request-validation.js'
 import {
   assertNotSelfConversationMutation,
   normalizeConversationListFilter,

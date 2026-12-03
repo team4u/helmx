@@ -746,7 +746,7 @@ test('performance: tiers write actions reuse a single ModelCatalog fetch per set
 
 test('performance: tiers readState caches sanitized TiersStateDoc across getTiers/before_turn and invalidates on mutation', { timeout: 60_000 }, async () => {
   const { PluginHost } = await import('@helmx/kernel')
-  const { createPluginHostBackendFixture } = await import('../../kernel/test/helpers/plugin-host-backend.js')
+  const { createPluginHostBackendFixture } = await import('@helmx/kernel/testing')
   const docs = new MemoryDocStore()
   let docGetCalls = 0
   const origGet = docs.get.bind(docs)

@@ -28,7 +28,7 @@ import {
   type HelmxError,
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
-import { createHubHandler } from '@helmx/kernel'
+import { createHubHandler } from '@helmx/hub-http'
 import {
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,

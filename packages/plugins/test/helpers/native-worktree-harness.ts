@@ -24,7 +24,7 @@ import {
   type PluginKvStore,
 } from '@helmx/kernel'
 import { createEnvFabric } from '@helmx/envfabric'
-import { actionToolResult, runNativeSpawn, type NativeSpawnDeps } from '@helmx/kernel/testing'
+import { actionToolResult, runNativeSpawn, type NativeSpawnDeps, createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { WorktreeAllocator, type ManagedWorktreeRecord } from '../../src/worktree/worktree.js'
 import {
@@ -35,7 +35,6 @@ import {
 import { WorktreeIsolation, type WorktreeIsolationDeps } from '../../src/worktree/isolation.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
-import { createPluginHostBackendFixture } from '../../../kernel/test/helpers/plugin-host-backend.js'
 import {
   createMemoryWorktreeKv,
   makeConversationSummary,

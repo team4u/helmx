@@ -1,11 +1,10 @@
 /**
  * Test-only internal kernel exports (`@helmx/kernel/testing`).
  *
- * Exposes internal kernel primitives required by sibling package test suites (`hub`, `plugins`,
- * `cli`, `web`) so tests never reach across package boundaries into `../../kernel/src/`.
+ * Exposes internal kernel primitives and PluginHost test fixtures required by sibling package test suites
+ * (`hub`, `plugins`, `cli`, `web`, `hub-http`) so tests never reach across package boundaries into `../../kernel/src/`.
  * Production sources (`packages/<pkg>/src/**`) must never import `@helmx/kernel/testing`.
  */
-export { parseProfileBody } from './http/validate.js';
 export { debugBackendTsLoaderState } from '@helmx/env-io';
 export { EventHub } from './runtime/events.js';
 export { wrapModelsForCompaction } from './runtime/models.js';
@@ -73,3 +72,7 @@ export {
   runShell,
   type ArtifactReadHandle,
 } from './runtime/tools.js';
+// PluginHost test fixtures (shared with sibling package HTTP route suites, e.g. `@helmx/hub-http`).
+export { MemoryDocStore } from './testing/memory-doc-store.js';
+export { PluginHostBackendFixtureBase, createPluginHostBackendFixture } from './testing/plugin-host-backend.js';
+export { completeBackend, hostBackendStub } from './testing/host-backend-stub.js';

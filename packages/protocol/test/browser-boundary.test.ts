@@ -146,7 +146,6 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'SKILL_KITS_ACTION_STATUS',
     'SKILL_KITS_ACTION_RECORD',
     'SKILL_KITS_ACTION_EXPORT',
-    'SKILL_KITS_CLI_COMMANDS',
   ] as const
 
   /** Server-only contract validators and TypeBox UI/request schemas that must NOT bloat `@helmx/protocol/browser`. */
@@ -158,6 +157,10 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'CORE_SKILL_ID_SCHEMA',
     'cloneProtocolJsonSchema',
     'extendCoreObjectSchema',
+    'SKILL_KITS_OPERATIONS',
+    'SKILL_KITS_STATUS_OPERATION',
+    'SKILL_KITS_RECORD_OPERATION',
+    'SKILL_KITS_EXPORT_OPERATION',
     'REQUEST_SCHEMAS',
     'CONVERSATION_DTO_SCHEMAS',
     'assertBoundedPresentationMeta',
@@ -510,13 +513,55 @@ test('core-ops/plugins & skills: declarative specs stay structurally valid and s
     assert.equal(op.action.scope, undefined)
     assert.equal(op.http.processAuth, undefined)
   }
-  for (const retired of ['skills.kits_status', 'skills.kits_record', 'skills.kits_export', 'skills kits', 'skills kits-record', 'skills export-kit'] as const) {
-    assert.equal(
-      [...skillOps.map((item) => item.key), ...CORE_CLI_COMMAND_PATHS].includes(retired),
-      false,
-      `${retired} must stay out of core operations / static CLI paths (owned by builtin:skill-kits)`,
-    )
+  for (const delegatedKey of ['skills.kits_status', 'skills.kits_record', 'skills.kits_export'] as const) {
+    assert.equal(skillOps.some((item) => item.key === delegatedKey), false, `${delegatedKey} must not register a core action`)
+    assert.equal(ops.some((item) => item.key === delegatedKey), false, `${delegatedKey} must stay out of CORE_OPERATIONS (plugin policy)`)
   }
+})
+
+test('SKILL_KITS_OPERATIONS: companion kit HTTP/CLI contract is delegated to builtin:skill-kits without registering core actions', { timeout: 60_000 }, () => {
+  const {
+    CORE_CLI_COMMAND_PATHS,
+    CORE_OPERATIONS,
+    REQUEST_SCHEMAS,
+    SKILL_KITS_ACTION_EXPORT,
+    SKILL_KITS_ACTION_RECORD,
+    SKILL_KITS_ACTION_STATUS,
+    SKILL_KITS_OPERATIONS,
+    SKILL_KITS_PLUGIN_ID,
+    assertSchemaCompilable,
+  } = rootExports
+  const ops = SKILL_KITS_OPERATIONS as readonly CoreOperationSpec[]
+  assert.equal(ops.length, 3)
+  const byKey = new Map(ops.map((op) => [op.key, op]))
+  const status = byKey.get('skills.kits_status')!
+  const record = byKey.get('skills.kits_record')!
+  const exp = byKey.get('skills.kits_export')!
+  // Original HTTP contract preserved verbatim.
+  assert.deepEqual([status.http.method, status.http.path, status.http.queryParams, status.http.bodyMode, status.http.methodNotAllowed], ['GET', '/api/skills/kits', ['nodeId', 'cwd'], 'none', true])
+  assert.deepEqual([record.http.method, record.http.path, record.http.pathParams, record.http.pathValidators, record.http.bodyMode, record.http.methodNotAllowed], ['POST', '/api/skills/kits/:id/record', { id: 'id' }, { id: 'id' }, 'optional', true])
+  assert.deepEqual([exp.http.method, exp.http.path, exp.http.bodyMode, exp.http.methodNotAllowed], ['POST', '/api/skills/kits/export', 'required', true])
+  assert.deepEqual((exp.inputSchema as { properties: Record<string, unknown> }).properties['plugins'], (REQUEST_SCHEMAS.skillKitExport as { properties: Record<string, unknown> }).properties['plugins'])
+  assert.deepEqual(Object.keys((record.inputSchema as { properties: Record<string, unknown> }).properties).sort(), ['cwd', 'id', 'nodeId', 'plugins', 'profiles', 'remove', 'templates'])
+  assert.deepEqual((record.inputSchema as { required: string[] }).required, ['id'])
+  for (const op of ops) {
+    assertSchemaCompilable(op.inputSchema)
+    assertSchemaCompilable(op.outputSchema)
+    if (op.http.bodySchema !== undefined) assertSchemaCompilable(op.http.bodySchema)
+    // Delegation target is the plugin action; no core:* action is ever registered for these keys.
+    assert.deepEqual(op.delegate, { pluginId: SKILL_KITS_PLUGIN_ID, actionId: op.delegate?.actionId })
+    assert.equal(op.delegate?.pluginId, SKILL_KITS_PLUGIN_ID)
+    assert.equal(op.http.processAuth, undefined, `${op.key} must default processAuth to 'allow'`)
+    assert.ok(op.action !== false && op.action.scope === undefined, `${op.key} must not carry a conversation scope`)
+    assert.ok((CORE_CLI_COMMAND_PATHS as readonly string[]).includes(op.cli.command.join(' ')), `static CLI command ${op.cli.command.join(' ')} must stay declared`)
+  }
+  assert.equal(status.delegate?.actionId, SKILL_KITS_ACTION_STATUS)
+  assert.equal(record.delegate?.actionId, SKILL_KITS_ACTION_RECORD)
+  assert.equal(exp.delegate?.actionId, SKILL_KITS_ACTION_EXPORT)
+  const coreOps = CORE_OPERATIONS as readonly CoreOperationSpec[]
+  assert.equal(coreOps.some((op) => ops.some((k) => k.key === op.key)), false, 'delegated operations never join CORE_OPERATIONS')
+  // No core operation is delegated today; the mechanism exists exactly for plugin-owned HTTP/CLI entries.
+  assert.equal(coreOps.filter((op) => op.delegate !== undefined).length, 0)
 })
 
 test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single-chord grammar, reserved list, and IME code matching', { timeout: 60_000 }, () => {

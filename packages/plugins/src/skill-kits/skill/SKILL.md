@@ -1,6 +1,6 @@
 ---
 name: skill-kits
-description: "Use when installing, syncing, or updating companion skill kits (helmx/kit.json profiles, prompt templates, and plugins) via builtin:skill-kits.status and builtin:skill-kits.record, or exporting local profiles, templates, and plugins into a sanitized shareable Skill directory via builtin:skill-kits.export or helmx skill-kits export."
+description: "Use when installing, syncing, or updating companion skill kits (helmx/kit.json profiles, prompt templates, and plugins) via builtin:skill-kits.status and builtin:skill-kits.record, or exporting local profiles, templates, and plugins into a sanitized shareable Skill directory via builtin:skill-kits.export or helmx skills export-kit."
 managedByPlugin: builtin:skill-kits
 ---
 
@@ -8,14 +8,14 @@ managedByPlugin: builtin:skill-kits
 
 Companion kits live inside any skill directory at `helmx/kit.json` and bundle portable Profiles (`helmx/profiles/<id>/`), global Prompt Templates (`helmx/templates/templates.json`), and external Plugin dependencies (remote `source` or embedded `helmx/plugins/<id>/`).
 
-Prefer `run_action` over `bash` whenever an action exists (`builtin:skill-kits.status`, `builtin:skill-kits.record`, `builtin:skill-kits.export`); reserve `bash` for CLI-only operations (`npx skills update`, `helmx plugins install/update`, `helmx skill-kits export <outDir>`). These actions exist only while the `builtin:skill-kits` plugin is enabled (`helmx plugins list`); when it is disabled, report that honestly instead of improvising a replacement.
+Prefer `run_action` over `bash` whenever an action exists (`builtin:skill-kits.status`, `builtin:skill-kits.record`, `builtin:skill-kits.export`); reserve `bash` for CLI-only operations (`npx skills update`, `helmx plugins install/update`, `helmx skills export-kit <outDir>`). These actions, the `/api/skills/kits*` routes and the `helmx skills kits*` commands exist only while the `builtin:skill-kits` plugin is enabled (`helmx plugins list`); when it is disabled every entry rejects with `409 plugin_disabled` — report that honestly instead of improvising a replacement.
 
 ## 1. Install / Sync / Update Workflow
 
 Follow this exact sequence when the user asks to sync or update a skill's companion kit (or invokes `/skill:<id>` to install/update dependencies):
 
 1. **Refresh external skills (optional, local sessions only)**: if the user asked to pull upstream skill updates first, run `npx skills update` (or `npx skills add <package>`) via `bash`.
-2. **Inspect deterministic kit diff**: call `run_action({ actionId: "builtin:skill-kits.status", input: { nodeId?, cwd? } })` (include `nodeId` and `cwd` when inspecting workspace `.helmx/skills/`; terminal: `helmx skill-kits status [--node-id <id> --cwd <dir>] [--result-only]`).
+2. **Inspect deterministic kit diff**: call `run_action({ actionId: "builtin:skill-kits.status", input: { nodeId?, cwd? } })` (include `nodeId` and `cwd` when inspecting workspace `.helmx/skills/`).
    - If a kit reports `status: "invalid_manifest"`, report its `error` honestly and do not partially apply it.
 3. **Handle plugin dependencies (security red line)**:
    - `remote_plugin_path_unsupported`: report honestly that embedded `path` plugins on remote nodes cannot be installed directly on the Hub host (advise syncing the skill on the Hub host or switching the manifest to a remote `npm:` / `git:` `source`).
@@ -31,7 +31,7 @@ Follow this exact sequence when the user asks to sync or update a skill's compan
    - `clean_update`: silently fast-forward L1 portable fields via partial `core:profiles.update` / `core:templates.save`. Update L1.5 (`model`, `thinkingLevel`, `modelScope`) ONLY when `modelPresetSyncable === true` and `missingTier` is absent. **NEVER overwrite L2 local fields (`nodeId`, `cwd`, local concrete `provider/model`) or L3 `MEMORY.md`**.
    - `conflict`: inspect the returned `{ base, local, upstream }` triple, compose a three-way semantic merge preserving local user preferences alongside upstream improvements, and call `ask_user` (options: apply merged draft / keep local / adopt upstream) before writing.
    - `up_to_date` / `local_ahead`: no action needed.
-5. **Advance baseline watermark**: call `run_action({ actionId: "builtin:skill-kits.record", input: { id: "<skillId>", nodeId?, cwd? } })` so `<dataDir>/kits-state.json` records the synchronized upstream snapshot (pass `remove: true` only when the user asks to untrack a kit; terminal: `helmx skill-kits record <skillId> [--remove] [--profiles '["<id>",...]'] [--templates '[...]'] [--plugins '[...]']`).
+5. **Advance baseline watermark**: call `run_action({ actionId: "builtin:skill-kits.record", input: { id: "<skillId>", nodeId?, cwd? } })` so `<dataDir>/kits-state.json` records the synchronized upstream snapshot (pass `remove: true` only when the user asks to untrack a kit).
 
 ## 2. Export / Share Workflow
 
@@ -43,7 +43,7 @@ Follow this sequence when the user asks to package local profiles, prompt templa
    - `source`: clean source tree excluding `node_modules`, `.git`, `.helmx`, `dist`, and `dist-client` — recommended for lightweight zero-dependency plugins meant to be inspected and modified directly.
    - `reference`: writes only `{ id, source: "npm:..." | "git:..." }` into `helmx/kit.json` — recommended for published or large plugins (fails with `400 plugin_missing_remote_source` if no remote source is available).
 3. **Run sanitized export**:
-   - In a local terminal/session writing to a target folder: run `helmx skill-kits export <outDir> --skill-id <id> [--name <n>] [--description <d>] [--version <v>] [--profiles '["<id>",...]'] [--templates '["<id>",...]'] [--plugins '[{"id":"<id>","mode":"bundle|source|reference","source"?:"<npm:|git:>"}]'] [--include-referenced-skills] [--allow-suspected-secrets]` (the Hub returns a pure UTF-8 file map <= 4 MiB and the CLI writes files atomically on the caller's machine; `--skill-id` is required).
+   - In a local terminal/session writing to a target folder: run `helmx skills export-kit <outDir> [--skill-id <id>] [--name <n>] [--description <d>] [--version <v>] [--profile <id>] [--template <id>] [--plugin <id[:bundle|source|reference][=remoteSource]>] [--with-skills] [--allow-suspected-secrets]` (the Hub returns a pure UTF-8 file map <= 4 MiB and the CLI writes files atomically on the caller's machine; `--skill-id` defaults to the `<outDir>` directory name).
    - Programmatically via action: call `run_action({ actionId: "builtin:skill-kits.export", input })` and write the returned `files` map into the target workspace.
 4. **Respect the two-tier secret gate**:
    - `422 kit_export_secret_detected`: a live credential registered in `SecretStash` was matched. This red line **cannot be bypassed** — edit the asset to remove the secret and retry.

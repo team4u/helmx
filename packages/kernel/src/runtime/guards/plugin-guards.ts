@@ -1,7 +1,7 @@
 /**
  * Plugin domain guards and target resolvers:
  *
- * Single source of truth shared by HTTP routes (`http/plugin-routes.ts`) and `core:plugins.*`
+ * Single source of truth shared by HTTP routes (`@helmx/hub-http` `plugin-routes.ts`) and `core:plugins.*`
  * actions (`runtime/core-actions.ts`):
  * - Plugin config value redaction (`secret: true` fields masked to `'******'` / `''`, non-secret
  *   fields passed through `SecretStash` redaction when supplied);

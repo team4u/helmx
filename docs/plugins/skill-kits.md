@@ -1,12 +1,12 @@
 # 伴生技能套件（`builtin:skill-kits`）
 
-`builtin:skill-kits` 负责伴生技能套件（Skill 目录内的 `helmx/kit.json`，打包便携角色 `helmx/profiles/<id>/`、全局提示词模板 `helmx/templates/templates.json` 与外部插件依赖 `helmx/plugins/<id>/` 或远端 `source`）的全生命周期策略：发现与清单校验、`<dataDir>/kits-state.json` 基线对账、以及带两级密钥门禁的脱敏导出。它通过三个 `ctx.action`（`status` / `record` / `export`）把能力映射到 HTTP、CLI 动态命令、`run_action` 与受管技能 `skill-kits`，停用插件后这些贡献即时消失，内核不再持有任何伴生套件策略。
+`builtin:skill-kits` 负责伴生技能套件（Skill 目录内的 `helmx/kit.json`，打包便携角色 `helmx/profiles/<id>/`、全局提示词模板 `helmx/templates/templates.json` 与外部插件依赖 `helmx/plugins/<id>/` 或远端 `source`）的全生命周期策略：发现与清单校验、`<dataDir>/kits-state.json` 基线对账、以及带两级密钥门禁的脱敏导出。三个 `ctx.action`（`status` / `record` / `export`）是唯一实现：既有 HTTP 路由 `/api/skills/kits*` 与静态 CLI 命令 `helmx skills kits | kits-record | export-kit` 的路径、方法、schema、状态码与 flags 全部保持不变（protocol `SKILL_KITS_OPERATIONS`，`delegate` 指向这些动作），经通用动作调用转发；停用插件后每个入口显式 `409 plugin_disabled`，受管技能 `skill-kits` 同步消失，内核不再持有任何伴生套件策略。
 
 ## 为什么好用 / 适用场景
 
 - **团队分发角色 / 模板 / 插件依赖只需一个 Skill 目录**：`npx skills add/update` 拉取的技能自带 `helmx/kit.json`，接收方在会话里 `/skill:<id>` 即可让助手按确定性差异同步依赖，不覆盖本机路径、具体模型与 `MEMORY.md`。
 - **导出即净身**：本机 `nodeId`、`cwd`、具体 `provider/model`、`MEMORY.md` 永不进入导出包；已登记的 `SecretStash` 凭据命中即拒绝（不可绕过）。
-- **机制与策略分离**：内核只经 `ctx.host.kitSync` 暴露坐标与既有服务的窄代理，伴生套件规则（清单校验、五态对账、账本格式、脱敏导出）全部属于插件，可整体停用。
+- **机制与策略分离**：内核只经 `ctx.host.kitSync` 暴露坐标与既有服务的窄代理，伴生套件规则（清单校验、五态对账、账本格式、脱敏导出）全部属于插件，可整体停用；外部契约（HTTP 路径 / CLI 命令）不因实现归属变化而改变。
 
 ## 快速上手
 
@@ -19,23 +19,25 @@
 3. 角色 / 模板按状态处理：`owned_by_other_kit` 硬阻断、`deleted_locally` 默认跳过、`unmanaged_collision` 需确认、`clean_update` 静默快进 L1 字段、`conflict` 基于 `(base, local, upstream)` 三方拟定合并稿并经确认后写入；**绝不覆盖 L2 本机字段与 L3 `MEMORY.md`**。
 4. `run_action({ actionId: "builtin:skill-kits.record", input: { id } })` 推进基线水位；`remove: true` 取消跟踪。
 
-### 2. CLI 动态命令
+### 2. CLI 命令（原有静态命令表不变）
 
 ```bash
-# 列出可见套件与对账差异（--node-id/--cwd 作用域到节点 / 工作区；--result-only 以表格打印）
-helmx skill-kits status --result-only
+# 列出可见套件与对账差异（--current 或 --node <id> [--cwd <dir>] 作用域到会话 / 节点 / 工作区）
+helmx skills kits --current
+helmx skills kits --node gpu-01 --cwd /srv/app
 
-# 记录已同步基线（只记录指定资产可用 JSON 数组过滤）
-helmx skill-kits record review-kit --profiles '["code-reviewer"]'
+# 记录已同步基线（--remove 清除；--profile / --template / --plugin 可重复，只记录指定资产）
+helmx skills kits-record review-kit --profile code-reviewer --template diff-checklist
 
-# 脱敏导出并在本机原子落盘：<outDir> 是首个位置参数，--skill-id 必填
-helmx skill-kits export ./my-review-kit --skill-id review-kit \
-  --profiles '["code-reviewer"]' --templates '["diff-checklist"]' \
-  --plugins '[{"id":"review-panel","mode":"bundle"},{"id":"remote-tool","mode":"reference","source":"npm:remote-tool@1.0.0"}]' \
-  --include-referenced-skills
+# 脱敏导出并在本机原子落盘：<outDir> 为位置参数，--skill-id 默认取目录名
+helmx skills export-kit ./my-review-kit \
+  --plugin review-panel:bundle \
+  --plugin helper-plugin:source \
+  --plugin remote-tool:reference=npm:remote-tool@1.0.0 \
+  --with-skills
 ```
 
-这些命令由 `GET /api/actions` 清单动态生成（`cli.command` 元数据），`builtin:skill-kits` 停用后即时消失；动态命令不得嵌套在核心命令组前缀下（`helmx skills kits` 会被 CLI 判定为遮蔽 `helmx skills *` 而拒绝），因此插件使用独立的 `skill-kits` 顶层命令组。
+这些命令由 protocol `SKILL_KITS_OPERATIONS` 的 `cli` 元数据生成，解析与本地原子落盘仍由 CLI 负责，请求发往原有 `/api/skills/kits*` 路径；Hub 侧由 `delegate` 转发到本插件动作，插件停用时 Hub 显式返回 `409 plugin_disabled`，CLI 原样呈现（不伪造成功，也不留可用的幽灵入口）。插件的三个动作声明 `cli.hidden`，因此不会再派生第二套动态命令。
 
 ## 核心能力与工作机制
 
@@ -69,15 +71,17 @@ helmx skill-kits export ./my-review-kit --skill-id review-kit \
 
 宿主未接线该端口时每次调用显式 `501 not_supported`，绝不回退到其它端口。
 
-## 动作与 CLI 速查
+## 动作、HTTP 与 CLI 速查
 
-本插件不注册模型工具，共暴露 3 个 `ctx.action`（均设 `exposeToPrompt: false`，Agent 回合内按 `skill-kits` 技能指引经 `run_action` 调用）：
+本插件不注册模型工具，共暴露 3 个 `ctx.action`（均设 `exposeToPrompt: false`、`cli.hidden`，Agent 回合内按 `skill-kits` 技能指引经 `run_action` 调用）。每个动作同时是既有 HTTP 路由与静态 CLI 命令的实现（protocol `SKILL_KITS_OPERATIONS`，`delegate` 指向动作）：
 
-| 动作 | HTTP | CLI 命令 | 说明 |
+| 动作 | 原 HTTP 路由（经 `delegate` 转发） | 原 CLI 命令 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `status` | `POST /api/actions/builtin:skill-kits/status` | `helmx skill-kits status [--node-id <id> --cwd <dir>] [--result-only]` | 扫描可见技能的 `helmx/kit.json`，返回五态差异、插件状态与三方文本（`idempotent: true`；Web「技能中心」套件徽标同源） |
-| `record` | `POST /api/actions/builtin:skill-kits/record` | `helmx skill-kits record <id> [--remove] [--profiles/--templates/--plugins <jsonArray>]` | 校验磁盘状态并把已同步上游快照写入 `kits-state.json`，或清除跟踪 |
-| `export` | `POST /api/actions/builtin:skill-kits/export` | `helmx skill-kits export <outDir> --skill-id <id> [--profiles/--templates/--plugins <json>] [--include-referenced-skills] [--allow-suspected-secrets]` | 脱敏导出 UTF-8 文件映射（<= 4 MiB）；CLI 经 `cli.resultFiles` 在调用方机器原子落盘，`<outDir>` 永不发送到 Hub |
+| `status` | `GET /api/skills/kits[?nodeId&cwd]` | `helmx skills kits [--current \| --node <id> [--cwd <dir>]]` | 扫描可见技能的 `helmx/kit.json`，返回五态差异、插件状态与三方文本（`idempotent: true`；Web「技能中心」套件徽标同源） |
+| `record` | `POST /api/skills/kits/:id/record`（body 可选） | `helmx skills kits-record <id> [--remove] [--profile/--template/--plugin <id>] [--current \| --node/--cwd]` | 校验磁盘状态并把已同步上游快照写入 `kits-state.json`，或清除跟踪 |
+| `export` | `POST /api/skills/kits/export` | `helmx skills export-kit <outDir> [--skill-id <id>] [--profile/--template <id>] [--plugin <id[:mode][=source]>] [--with-skills] [--allow-suspected-secrets]` | 脱敏导出 UTF-8 文件映射（<= 4 MiB）；CLI 在调用方机器原子落盘，`<outDir>` 永不发送到 Hub |
+
+三条路由的 process token 策略仍为 `allow`、不附带会话上下文（不触发 Plan Mode 守卫），入参在路由层按同一 `inputSchema` 校验（`400 validation_error`），错误码（`404 not_found`、`409 kit_asset_owned_by_other`、`413 kit_export_too_large`、`422 kit_export_secret_detected` 等）原样透出。`POST /api/actions/builtin:skill-kits/{status\|record\|export}` 也可直接调用同一实现。
 
 ### 受管技能
 
@@ -85,4 +89,4 @@ helmx skill-kits export ./my-review-kit --skill-id review-kit \
 
 ## 停用行为
 
-停用 `builtin:skill-kits` 后：`status` / `record` / `export` 动作、`helmx skill-kits *` 动态命令、受管技能 `skill-kits` 与「技能中心」的套件徽标 / 同步入口同步消失（Web 端不再发起请求，也不显示诊断）；`<dataDir>/kits-state.json` 与技能目录内的 `helmx/` 资产原样保留，重新启用后立即恢复对账。
+停用 `builtin:skill-kits` 后：三个动作从 `/api/actions` 消失；`/api/skills/kits*` 路由与 `helmx skills kits*` 命令一律显式拒绝（`409 plugin_disabled`，CLI 原样呈现，不会伪造成功或留下可用入口）；受管技能 `skill-kits` 不可加载（`skill_not_available`）；「技能中心」不再发起套件请求、不显示套件徽标与诊断。`<dataDir>/kits-state.json` 与技能目录内的 `helmx/` 资产原样保留，重新启用后立即恢复对账。

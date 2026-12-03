@@ -19,13 +19,13 @@ export const SKILL_KIT_MANIFEST_PATH = 'helmx/kit.json' as const
 /** Required relative path prefix for all companion assets declared in `helmx/kit.json`. */
 export const SKILL_KIT_DIR_PREFIX = 'helmx/' as const
 
-/** Hard UTF-8 total payload cap for a single `builtin:skill-kits.export` response (4 MiB). */
+/** Hard UTF-8 total payload cap for a single companion kit export response (4 MiB). */
 export const SKILL_KIT_EXPORT_MAX_BYTES = 4 * 1024 * 1024
 
 /** Allowed external plugin identifier pattern (aligned with `PluginPackageManager` / standalone-bundle: alphanumeric start, `[A-Za-z0-9_-]`, max 128 chars, no `:` colons; also excludes reserved `builtin:` / `core:` namespaces). */
 export const SKILL_KIT_PLUGIN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 
-/** Supported plugin export modes for `builtin:skill-kits.export`. */
+/** Supported plugin export modes for companion kit export. */
 export const SKILL_KIT_PLUGIN_MODES = ['bundle', 'source', 'reference'] as const
 export type SkillKitPluginExportMode = (typeof SKILL_KIT_PLUGIN_MODES)[number]
 
@@ -39,21 +39,14 @@ export const SKILL_KITS_PLUGIN_ID = 'builtin:skill-kits' as const
 /** Managed skill (`helmx/kit.json` sync & export SOP) bootstrapped by the plugin; disappears with it. */
 export const SKILL_KITS_SKILL_ID = 'skill-kits' as const
 
-/** Action IDs exposed by `builtin:skill-kits` (HTTP `POST /api/actions/:pluginId/:actionId`, CLI, `run_action`). */
+/**
+ * Action IDs exposed by `builtin:skill-kits` (`run_action`, `POST /api/actions/:pluginId/:actionId`, and the
+ * delegation target of the static `/api/skills/kits*` routes + `helmx skills kits*` commands declared in
+ * `SKILL_KITS_OPERATIONS`; the actions carry `cli.hidden` so no duplicate dynamic command is derived).
+ */
 export const SKILL_KITS_ACTION_STATUS = 'status' as const
 export const SKILL_KITS_ACTION_RECORD = 'record' as const
 export const SKILL_KITS_ACTION_EXPORT = 'export' as const
-
-/**
- * Top-level CLI command paths declared via action `cli.command` metadata (dynamic commands; vanish on plugin
- * disable). Dynamic plugin commands may never nest under a core command group (the CLI rejects `skills kits`
- * as shadowing `helmx skills *`), so the plugin owns the dedicated `helmx skill-kits` group.
- */
-export const SKILL_KITS_CLI_COMMANDS = {
-  status: ['skill-kits', 'status'],
-  record: ['skill-kits', 'record'],
-  export: ['skill-kits', 'export'],
-} as const
 
 /**
  * Skill discovery scope shared by kit status / record: without `nodeId` the Hub catalog is scanned;
@@ -203,7 +196,7 @@ export interface KitsStateFile {
 }
 
 // ---------------------------------------------------------------------------
-// API request/response DTOs (`builtin:skill-kits.status` / `.record` / `.export`)
+// API request/response DTOs (`skills.kits_status` / `skills.kits_record` / `skills.kits_export`, delegated to `builtin:skill-kits`)
 // ---------------------------------------------------------------------------
 
 export interface SkillKitProfileStatusItem {

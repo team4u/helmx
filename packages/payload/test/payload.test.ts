@@ -70,7 +70,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PluginHost, type PluginDocStore, type PluginHostBackend } from '@helmx/kernel';
 import type { createMermaidPlugin } from '@helmx/plugins/mermaid';
 import type { createNotesPlugin } from '@helmx/plugins/notes';
-import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js';
+import { createPluginHostBackendFixture } from '@helmx/kernel/testing';
 
 const payloadPkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(payloadPkgRoot, '../..');
@@ -384,8 +384,8 @@ test('payload layout: nine tgz-only archives mirror the repo dist trees, assets 
     'hub.tgz must carry the hub composition-root entry dist/main.js',
   );
   assert.ok(
-    tgzMembers(path.join(stagingDir, 'kernel.tgz')).includes('package/dist/http/hub.js'),
-    'kernel.tgz must carry the kernel dist HTTP layer dist/http/hub.js',
+    tgzMembers(path.join(stagingDir, 'hub-http.tgz')).includes('package/dist/hub.js'),
+    'hub-http.tgz must carry the Web Standard HTTP handler dist/hub.js',
   );
 
   // Built-in plugin runtime assets (`skill/`, `assets/`, and prebuilt `dist-client/`) live inside

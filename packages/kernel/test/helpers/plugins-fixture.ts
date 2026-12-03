@@ -15,7 +15,7 @@ import {
   type PluginHostBackend,
 } from '../../src/plugins/index.js'
 import { MemoryDocStore, makeConversationSummary } from '../helpers.js'
-import { createPluginHostBackendFixture } from './plugin-host-backend.js'
+import { createPluginHostBackendFixture } from '../helpers.js'
 
 export function makeConversation(id: number) {
   return makeConversationSummary({ id, profileId: 'default' })

@@ -167,13 +167,4 @@ export {
   type WriteVaultAssetInput,
   type WriteVaultAssetResult,
 } from './notes.js';
-export {
-  createSkillKitsPlugin,
-  SKILL_KITS_ACTION_EXPORT,
-  SKILL_KITS_ACTION_RECORD,
-  SKILL_KITS_ACTION_STATUS,
-  SKILL_KITS_CLI_COMMANDS,
-  SKILL_KITS_PLUGIN_ID,
-  SKILL_KITS_SKILL_ID,
-  type SkillKitsStatusInput,
-} from './skill-kits.js';
+export { createSkillKitsPlugin, SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID } from './skill-kits.js';

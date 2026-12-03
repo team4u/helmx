@@ -87,28 +87,6 @@ export async function waitFor(
   return kitWaitFor(predicate, options)
 }
 
-/** In-memory implementation of PluginDocStore shared by plugin and host tests. */
-export class MemoryDocStore implements PluginDocStore {
-  readonly store = new Map<string, unknown>()
-
-  get<T>(key: string, initial: T): T {
-    return this.store.has(key) ? (structuredClone(this.store.get(key)) as T) : initial
-  }
-
-  set<T>(key: string, value: T): void {
-    this.store.set(key, structuredClone(value))
-  }
-
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}:`
-    for (const key of [...this.store.keys()]) {
-      if (key.startsWith(prefix) && !key.slice(prefix.length).includes(':')) this.store.delete(key)
-    }
-  }
-
-  async flush(): Promise<void> {}
-}
-
 /** In-memory implementation of PluginConfigStore shared by plugin and host tests (incremental patch + null delete, matching HelmxPluginConfigStore). */
 export class MemoryConfigStore implements PluginConfigStore {
   readonly store = new Map<string, Record<string, unknown>>()
@@ -127,6 +105,18 @@ export class MemoryConfigStore implements PluginConfigStore {
     else this.store.set(pluginId, next)
   }
 }
+
+/**
+ * PluginHost test fixtures exposed through `@helmx/kernel/testing` (shared with sibling package tests, e.g.
+ * `@helmx/hub-http` HTTP route suites); re-exported here so kernel tests keep a single helpers barrel.
+ */
+export {
+  MemoryDocStore,
+  PluginHostBackendFixtureBase,
+  completeBackend,
+  createPluginHostBackendFixture,
+  hostBackendStub,
+} from '../src/testing.js'
 
 /** Builds a Models instance with `fauxProvider` already registered and returns both instances. */
 export function makeFauxModels(options?: Parameters<typeof fauxProvider>[0]): {

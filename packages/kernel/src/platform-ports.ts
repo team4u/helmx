@@ -101,7 +101,11 @@ export interface ProcessTokenIssuer {
   createProcessToken(): ProcessTokenHandle
 }
 
-/** `config.json` read-modify-write for the PluginHost config mirror and the asset reloader (kernel-internal consumer). */
+/**
+ * `config.json` read-modify-write for kernel-internal consumers: the PluginHost config mirror, node tokens,
+ * the external plugin management context (`PluginPackagesConfigPort`), and the asset reloader. Satisfied by
+ * `@helmx/env-io` `JsonConfigFile` bound to `<dataDir>/config.json` at assembly; consumers never see the mechanism.
+ */
 export interface ConfigStorePort {
   /** Current config (`{}` when missing; corrupt JSON throws explicitly). */
   get(): Promise<Json>

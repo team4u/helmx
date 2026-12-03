@@ -5,9 +5,8 @@ import test from 'node:test'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, deferred, useTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, MemoryDocStore, deferred, useTempDir } from './helpers.js'
 
 function createHostBackend(): PluginHostBackend {
   const unused = (): never => { throw new Error('this test only verifies UI activation and must not execute host business operations') }

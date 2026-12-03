@@ -19,12 +19,12 @@ import {
   type TurnSettledPayload,
 } from '@helmx/protocol'
 import { registerClosableTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
-import { createHubHandler } from '../src/http/hub.js'
+import { createHubHandler } from '@helmx/hub-http'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import {
+  createPluginHostBackendFixture,
   doctorPluginDir,
   MemoryDocStore,
   assertRejectsCode,

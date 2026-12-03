@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { PluginPackageManager, PluginPackageManagerStore, createPluginBuildProvider } from '@helmx/plugin-build'
 import { PluginHost } from '../src/plugins/plugin-host.js'
-import { ConfigService } from '../src/services/config.js'
+import { JsonConfigFile } from '@helmx/env-io'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import {
@@ -27,8 +27,7 @@ import {
   createPluginKvStore,
   createPluginSessionDocStore,
 } from '../src/runtime/runtime-host-backend.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { cleanupDir, makeConversationSummary, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, cleanupDir, makeConversationSummary, makeTempDir } from './helpers.js'
 
 interface StoreHandle {
   store: HelmxStore
@@ -161,7 +160,7 @@ async function seedManagedInstall(
   mkdirSync(managed, { recursive: true })
   writeFileSync(join(managed, 'plugin.json'), JSON.stringify({ id: pluginId, version: '0.1.0', main: 'index.mjs' }))
   writeFileSync(join(managed, 'index.mjs'), `export default { id: '${pluginId}', version: '0.1.0', definePlugin() {} }\n`)
-  const pkgStore = new PluginPackageManagerStore(new ConfigService(base))
+  const pkgStore = new PluginPackageManagerStore(new JsonConfigFile(join(base, 'config.json')))
   await pkgStore.load()
   await pkgStore.save({
     pluginId,
@@ -253,7 +252,7 @@ test('purge DELETE failure: remove rejects explicitly keeping directory/record i
     assert.notEqual(reopened.store.getPluginDoc('__global', 'demo:records'), undefined, 'failed DELETE must not clear live data')
     // Retry remove in a fresh host chain: removeManagedPlugin idempotently tolerates already-unregistered instance.
     const retryHost = makeHost(reopened, join(base, 'plugins'))
-    const retryPkgStore = new PluginPackageManagerStore(new ConfigService(base))
+    const retryPkgStore = new PluginPackageManagerStore(new JsonConfigFile(join(base, 'config.json')))
     await retryPkgStore.load()
     assert.ok(retryPkgStore.getRecord('demo'), 'install record survives cleanly on reopen')
     const retryManager = new PluginPackageManager({

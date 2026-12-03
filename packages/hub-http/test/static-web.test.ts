@@ -1,6 +1,6 @@
 /**
  * Dedicated tests for helmx-hub production static hosting (packages/web/dist): `createStaticServe`
- * (`@helmx/hub-http`) injected into the kernel `createHubHandler` as its `StaticServePort`, plus the
+ * (`@helmx/hub-http`) injected into `createHubHandler` as its `StaticServePort`, plus the
  * `startHub({ webDistDir })` production listener wiring.
  *
  * Covers: path / and index.html, hashed /assets/* files (Content-Type and immutable cache),
@@ -20,8 +20,8 @@ import { gunzipSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createHubHandler, type HttpEventHub, type KernelHttpTarget, AuthService, ProcessTokenAuthority } from '@helmx/kernel'
-import { createStaticServe, startHub } from '../src/index.js'
+import { AuthService, ProcessTokenAuthority } from '@helmx/kernel'
+import { createHubHandler, type HttpEventHub, type KernelHttpTarget, createStaticServe, startHub } from '../src/index.js'
 import { HelmxError } from '@helmx/protocol'
 
 // ---------------------------------------------------------------------------

@@ -22,8 +22,7 @@ import {
   type PluginSearchQuery,
   type PluginSearchSuggestQuery,
 } from '@helmx/protocol'
-import { errorToResponse } from '../src/http/http-utils.js'
-import { handleApi } from '../src/http/routes.js'
+import { errorToResponse, handleApi } from '@helmx/hub-http'
 import {
   KernelRuntime,
   OMNIBOX_PRIMARY_PROVIDER_LIMIT,

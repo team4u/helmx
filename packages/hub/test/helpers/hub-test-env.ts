@@ -19,13 +19,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  ConfigService,
-  createHubHandler,
   type KernelRuntime,
   type PluginConfigStore,
   type PluginDocStore,
 } from '@helmx/kernel'
-import { startHub } from '@helmx/hub-http'
+import { JsonConfigFile } from '@helmx/env-io'
+import { createHubHandler, startHub } from '@helmx/hub-http'
 import { sha256hex } from '@helmx/envfabric'
 import type { PluginManagementPort } from '@helmx/protocol'
 import { createHelmx, type HelmxOptions } from '../../src/app.js'
@@ -184,12 +183,12 @@ export interface HttpCallOptions {
 }
 
 /**
- * Write a fast, scrypt-free `'user'` auth token directly into `config.json` via `ConfigService`
- * (invalidates AuthService caches immediately without paying scrypt setup cost).
+ * Write a fast, scrypt-free `'user'` auth token directly into `config.json` via the shared
+ * `@helmx/env-io` config file mechanism (invalidates AuthService caches immediately without paying scrypt cost).
  */
 export async function createFastTestUserToken(dataDir: string): Promise<string> {
   const token = randomBytes(32).toString('hex')
-  const config = new ConfigService(dataDir)
+  const config = new JsonConfigFile(join(dataDir, 'config.json'))
   const existing = (await config.get()) as Record<string, unknown>
   const existingAuth = existing['auth'] as
     | { passwordSalt?: string; passwordHash?: string; tokens?: Record<string, { digest: string; createdAt: string }> }

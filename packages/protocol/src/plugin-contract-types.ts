@@ -58,21 +58,6 @@ export interface PluginActionCliResultExtractSpec {
   requiresFlag?: string
 }
 
-/**
- * Materialize a file map returned by an action into a local directory on the CLI caller's machine
- * (mutually exclusive with `resultExtract`). The CLI adds a required leading positional `<outDirPositional>`
- * (resolved against the CLI cwd; never sent to the Hub), writes every `field` entry atomically after the
- * same relative-path / symlink guards as the Hub-side exporters, and reports the written file list.
- */
-export interface PluginActionCliResultFilesSpec {
-  /** Response property holding `Record<relativePath, UTF-8 text>` to write under the local target directory. */
-  field: string
-  /** Positional label naming the local target directory (e.g. `outDir` -> `helmx <cmd> <outDir>`). */
-  outDirPositional: string
-  /** Optional response property (string array) echoed back as warnings after the files are written. */
-  warningsField?: string
-}
-
 export interface PluginActionCliSpec {
   /** Top-level command path; defaults to [pluginId without the builtin: prefix, actionId]. */
   command?: string[]
@@ -90,8 +75,6 @@ export interface PluginActionCliSpec {
   jsonFileFields?: string[]
   /** Registers `--result-only` to extract and print a nested field from the action response. */
   resultExtract?: PluginActionCliResultExtractSpec
-  /** Writes a response file map into a local directory given by an extra required positional (not an action input). */
-  resultFiles?: PluginActionCliResultFilesSpec
 }
 
 /**

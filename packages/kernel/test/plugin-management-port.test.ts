@@ -21,13 +21,12 @@ import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
-import { createHubHandler } from '../src/http/hub.js'
+import { createHubHandler } from '@helmx/hub-http'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
-import { ConfigService } from '../src/services/config.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
+import { JsonConfigFile } from '@helmx/env-io'
+import { createPluginHostBackendFixture, MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
 let workDir: string
@@ -82,7 +81,7 @@ test('PluginHost + createPluginManagement: install, update, restart with managed
     const management = createPluginManagement({
       dataDir,
       cwd: srcRoot,
-      config: new ConfigService(dataDir),
+      config: new JsonConfigFile(join(dataDir, 'config.json')),
       host: host.managementHost(),
       buildProvider,
     })

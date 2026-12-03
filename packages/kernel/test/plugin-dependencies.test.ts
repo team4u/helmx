@@ -22,9 +22,8 @@ import {
   PluginHost,
   type PluginHostBackend,
 } from '../src/plugins/index.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
 
 // ---------------------------------------------------------------------------
 // Test fixture setup

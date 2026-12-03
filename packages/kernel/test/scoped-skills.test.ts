@@ -33,8 +33,7 @@ import {
   type Result,
 } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
-import { makeConversationSummary, MemoryDocStore } from './helpers.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
+import { createPluginHostBackendFixture, makeConversationSummary, MemoryDocStore } from './helpers.js'
 import { SkillService } from '../src/services/index.js'
 import { ProfileService } from '@helmx/platform'
 import {
@@ -51,8 +50,7 @@ import { ScopedSkillService } from '../src/runtime/scoped-skills.js'
 import { TurnContextAssembler } from '../src/runtime/turn-context.js'
 import { createLoadSkillTool } from '../src/runtime/tools/skill-tools.js'
 import { registerSkillCoreActions } from '../src/runtime/core-actions/skill.js'
-import { handleSkillsDomain } from '../src/http/asset-routes.js'
-import { decodeSegment } from '../src/http/route-match.js'
+import { handleSkillsDomain, decodeSegment } from '@helmx/hub-http'
 import { PluginHost } from '../src/plugins/index.js'
 
 const makeConversation = (id: number, over: Partial<ConversationSummary> = {}): ConversationSummary =>

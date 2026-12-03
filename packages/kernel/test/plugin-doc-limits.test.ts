@@ -21,9 +21,8 @@ import {
   type PluginSessionDocStore,
 } from '../src/plugins/index.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
 
 // ---------------------------------------------------------------------------
 // Test fixture setup

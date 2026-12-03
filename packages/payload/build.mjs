@@ -88,7 +88,7 @@ const inputs = [
   ['hub dist entry', path.join(repoRoot, 'packages/hub/dist/main.js')],
   ['hub package.json', path.join(repoRoot, 'packages/hub/package.json')],
   ['kernel dist entry', path.join(repoRoot, 'packages/kernel/dist/index.js')],
-  ['kernel dist HTTP layer', path.join(repoRoot, 'packages/kernel/dist/http/hub.js')],
+  ['hub-http dist HTTP handler', path.join(repoRoot, 'packages/hub-http/dist/hub.js')],
   ['kernel package.json', path.join(repoRoot, 'packages/kernel/package.json')],
   ['hub-http dist entry', path.join(repoRoot, 'packages/hub-http/dist/index.js')],
   ['hub-http package.json', path.join(repoRoot, 'packages/hub-http/package.json')],
@@ -438,8 +438,7 @@ const staleArtifacts = [
   ['kernel/dist/main.js', 'kernel composition-root entry (moved to @helmx/hub)'],
   ['kernel/dist/app.js', 'kernel composition root (moved to @helmx/hub)'],
   ['kernel/dist/builtin-plugins', 'kernel built-in plugins (moved to @helmx/plugins)'],
-  ['kernel/dist/http/node-server.js', 'kernel node:http listener / Web Request-Response adapter (moved to @helmx/hub-http)'],
-  ['kernel/dist/http/static.js', 'kernel static asset hosting (moved to @helmx/hub-http)'],
+  ['kernel/dist/http', 'kernel HTTP handler / node:http adapter / static hosting (moved to @helmx/hub-http)'],
 ];
 const stale = staleArtifacts.filter(([rel]) => existsSync(path.join(stagingDir, rel)));
 if (stale.length > 0) {

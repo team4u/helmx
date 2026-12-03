@@ -5,54 +5,29 @@
  *
  * Mechanism vs policy: the kernel only exposes `ctx.host.kitSync` (paths, skill directories, catalogs,
  * plugin management / build ports, tiers, `SecretStash` probe, writability guard); every rule about kits
- * lives in `KitSyncEngine` here. The three `ctx.action`s carry CLI metadata so `helmx skill-kits status`,
- * `skill-kits record`, and `skill-kits export` are dynamic commands that disappear with the plugin (dynamic
- * commands may not nest under the core `skills` group), and the managed `skill-kits` SOP is bootstrapped
- * through `ctx.host.skills.ensureSkill` for the same reason.
+ * lives in `KitSyncEngine` here. The three `ctx.action`s are the single implementation; the external
+ * HTTP (`/api/skills/kits*`) and static CLI (`helmx skills kits*`) contracts stay declared in protocol
+ * `SKILL_KITS_OPERATIONS` and forward to these actions, so disabling the plugin rejects every entry
+ * (`409 plugin_disabled`) without ghost routes or commands, and the managed `skill-kits` SOP vanishes with it.
  */
-import type { PluginDefinition } from '@helmx/protocol'
-import type {
-  SkillKitExportInput,
-  SkillKitExportResult,
-  SkillKitRecordInput,
-  SkillKitRecordResult,
-  SkillKitsStatusResponse,
+import type { PluginDefinition, KitSyncScope } from '@helmx/protocol'
+import {
+  SKILL_KITS_EXPORT_OPERATION,
+  SKILL_KITS_PLUGIN_ID,
+  SKILL_KITS_RECORD_OPERATION,
+  SKILL_KITS_SKILL_ID,
+  SKILL_KITS_STATUS_OPERATION,
+  type SkillKitExportInput,
+  type SkillKitExportResult,
+  type SkillKitRecordInput,
+  type SkillKitRecordResult,
+  type SkillKitsStatusResponse,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset } from './asset-paths.js'
 import { KitSyncEngine } from './skill-kits/engine.js'
-import {
-  SKILL_KITS_ACTION_EXPORT,
-  SKILL_KITS_ACTION_RECORD,
-  SKILL_KITS_ACTION_STATUS,
-  SKILL_KITS_CLI_COMMANDS,
-  SKILL_KITS_EXPORT_INPUT_SCHEMA,
-  SKILL_KITS_EXPORT_OUTPUT_SCHEMA,
-  SKILL_KITS_PLUGIN_ID,
-  SKILL_KITS_RECORD_INPUT_SCHEMA,
-  SKILL_KITS_RECORD_OUTPUT_SCHEMA,
-  SKILL_KITS_SKILL_ID,
-  SKILL_KITS_STATUS_INPUT_SCHEMA,
-  SKILL_KITS_STATUS_OUTPUT_SCHEMA,
-  type SkillKitsStatusInput,
-} from './skill-kits/contracts.js'
 
-export {
-  SKILL_KITS_ACTION_EXPORT,
-  SKILL_KITS_ACTION_RECORD,
-  SKILL_KITS_ACTION_STATUS,
-  SKILL_KITS_CLI_COMMANDS,
-  SKILL_KITS_PLUGIN_ID,
-  SKILL_KITS_SKILL_ID,
-  type SkillKitsStatusInput,
-}
+export { SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID }
 export { KitSyncEngine, KIT_FILE_MAX_BYTES, type KitSyncEngineDeps } from './skill-kits/engine.js'
-
-const SKILL_KITS_STATUS_DESCRIPTION =
-  'Scan visible skills for helmx/kit.json companion kits and return baseline reconciliation diffs, plugin status, and 3-way conflict payloads'
-const SKILL_KITS_RECORD_DESCRIPTION =
-  'Verify on-disk assets and record synchronized upstream companion kit baselines into kits-state.json (or pass remove: true to untrack)'
-const SKILL_KITS_EXPORT_DESCRIPTION =
-  'Sanitize local profiles, global templates, and plugins (bundle/source/reference) with two-tier secret scanning and return UTF-8 skill kit files'
 
 function readSkillKitsSkillAsset() {
   return loadManagedSkillAsset({
@@ -92,47 +67,39 @@ export function createSkillKitsPlugin(): PluginDefinition {
         stop() {},
       })
 
-      ctx.action<SkillKitsStatusInput, SkillKitsStatusResponse>({
-        id: SKILL_KITS_ACTION_STATUS,
-        description: SKILL_KITS_STATUS_DESCRIPTION,
-        exposeToPrompt: false,
-        idempotent: true,
-        inputSchema: SKILL_KITS_STATUS_INPUT_SCHEMA,
-        outputSchema: SKILL_KITS_STATUS_OUTPUT_SCHEMA,
-        cli: {
-          command: [...SKILL_KITS_CLI_COMMANDS.status],
-          description: `${SKILL_KITS_STATUS_DESCRIPTION} (--node <id> [--cwd <dir>] scopes to a node / workspace; --result-only prints the kit table)`,
-          resultExtract: { path: ['kits'] },
-        },
+      // The three actions are the single implementation of companion kit policy. Their schemas are the protocol
+      // `SKILL_KITS_OPERATIONS` specs, whose `delegate` points back here: the original `/api/skills/kits*`
+      // routes and static `helmx skills kits*` commands stay the HTTP/CLI contract and forward to these actions.
+      // `cli.hidden` keeps the CLI from deriving a second (dynamic) command for the same capability.
+      ctx.action<KitSyncScope, SkillKitsStatusResponse>({
+        id: SKILL_KITS_STATUS_OPERATION.delegate.actionId,
+        description: SKILL_KITS_STATUS_OPERATION.description,
+        exposeToPrompt: SKILL_KITS_STATUS_OPERATION.action.exposeToPrompt,
+        idempotent: SKILL_KITS_STATUS_OPERATION.action.idempotent,
+        inputSchema: SKILL_KITS_STATUS_OPERATION.inputSchema,
+        outputSchema: SKILL_KITS_STATUS_OPERATION.outputSchema,
+        cli: { hidden: true },
         handler: (input) => engine.listStatus(input),
       })
 
       ctx.action<SkillKitRecordInput, SkillKitRecordResult>({
-        id: SKILL_KITS_ACTION_RECORD,
-        description: SKILL_KITS_RECORD_DESCRIPTION,
-        exposeToPrompt: false,
-        inputSchema: SKILL_KITS_RECORD_INPUT_SCHEMA,
-        outputSchema: SKILL_KITS_RECORD_OUTPUT_SCHEMA,
-        cli: {
-          command: [...SKILL_KITS_CLI_COMMANDS.record],
-          description: `${SKILL_KITS_RECORD_DESCRIPTION} (--remove clears the kit; --profiles / --templates / --plugins record only the listed asset IDs)`,
-          positional: [{ field: 'id', required: true }],
-        },
+        id: SKILL_KITS_RECORD_OPERATION.delegate.actionId,
+        description: SKILL_KITS_RECORD_OPERATION.description,
+        exposeToPrompt: SKILL_KITS_RECORD_OPERATION.action.exposeToPrompt,
+        inputSchema: SKILL_KITS_RECORD_OPERATION.inputSchema,
+        outputSchema: SKILL_KITS_RECORD_OPERATION.outputSchema,
+        cli: { hidden: true },
         handler: (input) => engine.recordKit(input),
       })
 
       ctx.action<SkillKitExportInput, SkillKitExportResult>({
-        id: SKILL_KITS_ACTION_EXPORT,
-        description: SKILL_KITS_EXPORT_DESCRIPTION,
-        exposeToPrompt: false,
-        idempotent: true,
-        inputSchema: SKILL_KITS_EXPORT_INPUT_SCHEMA,
-        outputSchema: SKILL_KITS_EXPORT_OUTPUT_SCHEMA,
-        cli: {
-          command: [...SKILL_KITS_CLI_COMMANDS.export],
-          description: `${SKILL_KITS_EXPORT_DESCRIPTION}; the CLI writes the returned file map atomically into <outDir> on the caller's machine`,
-          resultFiles: { field: 'files', outDirPositional: 'outDir', warningsField: 'warnings' },
-        },
+        id: SKILL_KITS_EXPORT_OPERATION.delegate.actionId,
+        description: SKILL_KITS_EXPORT_OPERATION.description,
+        exposeToPrompt: SKILL_KITS_EXPORT_OPERATION.action.exposeToPrompt,
+        idempotent: SKILL_KITS_EXPORT_OPERATION.action.idempotent,
+        inputSchema: SKILL_KITS_EXPORT_OPERATION.inputSchema,
+        outputSchema: SKILL_KITS_EXPORT_OPERATION.outputSchema,
+        cli: { hidden: true },
         handler: (input) => engine.exportKit(input),
       })
     },

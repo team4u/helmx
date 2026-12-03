@@ -1,8 +1,9 @@
 /**
  * Generic `core:*` action registrar driven by `CoreOperationSpec[]`.
  *
- * Filters out operations where `spec.action === false`, preserves declared operation order,
- * binds `core:<domain>` ownership and `spec.action.inputSchema ?? spec.inputSchema`, and
+ * Filters out operations where `spec.action === false` and operations delegated to a plugin action
+ * (`spec.delegate`; plugins cannot own `core:*`, so those keys stay HTTP/CLI-only), preserves declared
+ * operation order, binds `core:<domain>` ownership and `spec.action.inputSchema ?? spec.inputSchema`, and
  * enforces compile-time mapped-type exhaustiveness over actionable operation keys.
  */
 import type {
@@ -31,7 +32,7 @@ export type CoreActionOperationHandlers<TOps extends readonly CoreOperationSpec[
 function isActionableSpec(
   spec: CoreOperationSpec,
 ): spec is CoreOperationSpec & { readonly action: CoreOperationActionSpec } {
-  return spec.action !== false
+  return spec.action !== false && spec.delegate === undefined
 }
 
 /** Register all actionable `CoreOperationSpec` entries onto `pluginHost` via `registerCoreAction`. */

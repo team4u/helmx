@@ -22,16 +22,9 @@ import { join } from 'node:path'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { PluginHost, SkillService, type PluginHostBackend } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
-import {
-  PRE_HOOK_PROFILE_SECTION_IDS,
-  ScopedSkillService,
-  TurnContextAssembler,
-  projectManagedSections,
-} from '@helmx/kernel/testing'
-import { hostBackendStub } from '../../kernel/test/helpers/host-backend-stub.js'
+import { PRE_HOOK_PROFILE_SECTION_IDS, ScopedSkillService, TurnContextAssembler, projectManagedSections, hostBackendStub, createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createMemoryPlugin, MAX_MEMORY_CHARS as MEM_MAX, MemoryStore } from '../src/memory.js'
 import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
-import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
 

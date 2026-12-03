@@ -4,29 +4,25 @@
  *    backoff retries on transient EPERM/EACCES/EBUSY on every platform (merged unified semantics); when
  *    exhausted, they preserve the original errno code, attach retry count diagnostics, clean tmp files,
  *    and keep the old target intact; non-retryable codes fail immediately without retries.
- * 2. ConfigService.get and update share the in-process file lock without deadlocking (read/write mutual exclusion within the same process prevents rename collisions).
- * 3. AuthService shares an in-process cache and singleflight per canonical path: steady-state verifyToken/status do zero readFile calls,
- *    cross-instance and symlink caches sync invalidation, external edits take effect via invalidateCache, corrupt auth is not cached, and concurrent reads never backfill stale snapshots.
- * 4. Concurrency simulation: under simulated Windows handle contention, high-frequency verifyToken/status interleaved with setEnabled achieves zero failures.
+ * 2. AuthService (over the shared `@helmx/env-io` `JsonConfigFile` mechanism) keeps an in-process cache and singleflight per canonical
+ *    path: steady-state verifyToken/status do zero readFile calls, cross-instance and symlink caches sync invalidation, external edits take
+ *    effect via invalidateCache, corrupt auth is not cached, and concurrent reads never backfill stale snapshots.
+ * 3. Concurrency simulation: under simulated Windows handle contention, high-frequency verifyToken/status interleaved with setEnabled achieves zero failures.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { atomicWriteFile, atomicWriteJson, copyFilePrivate } from '@helmx/env-io'
+import { JsonConfigFile, atomicWriteFile, atomicWriteJson, copyFilePrivate } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
-import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/http/index.js'
+import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
 import { PluginHost } from '../src/plugins/index.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import {
-  AuthService,
-  ConfigService,
-} from '../src/services/index.js'
+import { AuthService } from '../src/services/index.js'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
-import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
 
 function errnoError(code: string, message = `simulated system error (${code})`): NodeJS.ErrnoException {
   return Object.assign(new Error(message), { code, errno: -4048, syscall: 'rename' })
@@ -183,56 +179,6 @@ test('POSIX persistent EPERM (unified all-platform retry) still fails honestly a
   }
 })
 
-test('ConfigService.get and update share file lock without re-entrant deadlock, and in-process read/write strictly exclude rename collisions', { timeout: 60_000 }, async (t) => {
-  const realRename = fsp.rename.bind(fsp)
-  const realReadFile = fsp.readFile.bind(fsp)
-  let inRename = false
-  let overlapDetected = false
-  let notifyRenameEntered: (() => void) | undefined
-  const renameEntered = new Promise<void>((resolve) => {
-    notifyRenameEntered = resolve
-  })
-
-  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
-    if (String(args[1]).endsWith('config.json')) {
-      inRename = true
-      notifyRenameEntered?.()
-      await new Promise((r) => setTimeout(r, 40))
-      try {
-        return await realRename(...args)
-      } finally {
-        inRename = false
-      }
-    }
-    return realRename(...args)
-  })
-  const readStub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
-    if (String(args[0]).endsWith('config.json') && inRename) {
-      overlapDetected = true
-    }
-    return realReadFile(...args)
-  })
-
-  try {
-    await withTempDir('helmx-config-rw-lock-', async (dir) => {
-      const cfg = new ConfigService(dir)
-      const cfgOther = new ConfigService(dir)
-      const writePromise = cfg.update({ step: 1 })
-      // Deterministically wait until the write enters its rename window before launching a concurrent read,
-      // verifying the read queues until the write completes.
-      await renameEntered
-      const readPromise = cfgOther.get()
-      const [written, readAfter] = await Promise.all([writePromise, readPromise])
-      assert.equal(written['step'], 1)
-      assert.equal(readAfter['step'], 1, 'in-process read should queue behind write completion and observe latest value')
-      assert.equal(overlapDetected, false, 'in-process readFile and rename must never overlap concurrently')
-    })
-  } finally {
-    readStub.mock.restore()
-    renameStub.mock.restore()
-  }
-})
-
 test('AuthService in-process snapshot: steady-state zero readFile, cross-instance & symlink sync, invalidateCache works, corrupt not cached', { timeout: 60_000 }, async (t) => {
   await withTempDir('helmx-auth-cache-', async (root) => {
     const dataDir = join(root, 'data')
@@ -243,7 +189,7 @@ test('AuthService in-process snapshot: steady-state zero readFile, cross-instanc
     const authA = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
     const authB = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
     const authLink = new AuthService(linkDir, new ProcessTokenAuthority(linkDir))
-    const cfgSvc = new ConfigService(dataDir)
+    const cfgSvc = new JsonConfigFile(join(dataDir, 'config.json'))
 
     const { token } = await authA.setup('strong-password-123')
 
@@ -269,7 +215,7 @@ test('AuthService in-process snapshot: steady-state zero readFile, cross-instanc
       }
       assert.equal(configReadCount, 1, 'steady state across any AuthService instance must not re-read disk')
 
-      // After another module updates config.json via ConfigService, cache automatically expires and triggers one re-read
+      // After another module updates config.json through the shared config file mechanism, cache automatically expires and triggers one re-read
       await cfgSvc.update({ pluginEnabled: { magpie: true } })
       const readsBeforePostUpdate = configReadCount
       assert.equal(await authB.verifyToken(token), true)
@@ -360,7 +306,7 @@ test('Windows handle contention simulation: high-frequency verifyToken/status co
     await withTempDir('helmx-concurrent-win-', async (dir) => {
       const auth = new AuthService(dir, new ProcessTokenAuthority(dir))
       const { token } = await auth.setup('win-concurrent-pw-123')
-      const cfg = new ConfigService(dir)
+      const cfg = new JsonConfigFile(join(dir, 'config.json'))
       const cred = new CredentialService(dir)
       const store = new HelmxPluginConfigStore({ config: cfg, secrets: cred })
       await store.load()
@@ -426,7 +372,7 @@ test('HTTP E2E reproduction: under Windows handle contention, concurrent GET /ap
     await withTempDir('helmx-http-win-toggle-', async (dir) => {
       const auth = new AuthService(dir, new ProcessTokenAuthority(dir))
       const { token } = await auth.setup('http-e2e-password-123')
-      const cfg = new ConfigService(dir)
+      const cfg = new JsonConfigFile(join(dir, 'config.json'))
       const cred = new CredentialService(dir)
       const configStore = new HelmxPluginConfigStore({ config: cfg, secrets: cred })
       await configStore.load()

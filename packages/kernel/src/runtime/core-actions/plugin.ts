@@ -1,6 +1,6 @@
 /** `core:plugins`: read-only plugin inspection plus host-governance mutations on the live `PluginHost`. */
 import { PLUGIN_CORE_OPERATIONS } from '@helmx/protocol'
-import { parseDocNameParam } from '../../http/validate.js'
+import { parseDocNameParam } from '../../shared/request-validation.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
 import { readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../guards/index.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'

@@ -16,6 +16,7 @@
  * always find a binding.
  */
 
+import { join } from 'node:path'
 import type { Provider } from '@earendil-works/pi-ai'
 import type {
   ConversationInput,
@@ -35,12 +36,12 @@ import {
 import {
   ArtifactService as SvcArtifactService,
   AuthService as SvcAuthService,
-  ConfigService,
   SecretStash,
   SkillService,
   defaultExternalSkillRoots,
 } from '../services/index.js'
 import type {
+  ConfigStorePort,
   ModelSource,
   PluginSecretStore,
   ProfileCatalogPort,
@@ -49,6 +50,7 @@ import type {
   TemplateStorePort,
 } from '../platform-ports.js'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
+import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator, type NodeControlPort } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import { AskService } from './asks.js'
@@ -76,13 +78,15 @@ import { RuntimeOwnershipManager } from './runtime-ownership.js'
 import { ScopedSkillService } from './scoped-skills.js'
 import { TurnContextAssembler } from './turn-context.js'
 import type { RuntimeServicesHost } from './runtime-types.js'
-import type { BootstrappedKernelContext, EnvFabricFactory } from './runtime-bootstrap.js'
+import type { BootstrappedKernelContext, CliBinDirectoryPort, EnvFabricFactory } from './runtime-bootstrap.js'
 
 export interface RuntimeServicesInit extends BootstrappedKernelContext {
   /** Injected Hub platform fact (for tests; defaults to `process.platform`). */
   hubPlatform?: () => string | undefined
   /** EnvFabric factory (`KernelBootOptions.execution` passthrough; called exactly once at assembly). */
   execution: EnvFabricFactory
+  /** `helmx` CLI wrapper directory installer (`KernelBootOptions.cliBin` passthrough; Hub injects, called once by `NodeManager.initialize`). */
+  cliBin?: CliBinDirectoryPort
   defaultModel?: string
   cwd: string
   hubUrl?: string
@@ -113,7 +117,8 @@ export interface AssembledRuntimeServices {
   templatesSvc: TemplateStorePort
   skillsSvc: SkillService
   scopedSkillsSvc: ScopedSkillService
-  configSvc: ConfigService
+  /** `<dataDir>/config.json` store (`@helmx/env-io` mechanism bound at assembly); kernel consumers see only the port. */
+  configSvc: ConfigStorePort
   providersSvc: ProviderCatalogPort
   providerKeysSvc: ProviderKeyStore
   pluginSecrets: PluginSecretStore
@@ -165,7 +170,10 @@ export function assembleRuntimeServices(
     externalRoots: externalSkillRoots,
     assertWritable: options.assertWritable,
   })
-  const configSvc = new ConfigService(init.dataDir)
+  // The `config.json` file mechanism (lock, atomic write, write generations) is `@helmx/env-io`'s; the kernel only
+  // decides the file location and hands the narrow `ConfigStorePort` to its consumers (model defaults, plugin
+  // config mirror, node tokens, plugin management context, asset reloader).
+  const configSvc: ConfigStorePort = new JsonConfigFile(join(init.dataDir, 'config.json'))
   // Kernel-owned process token authority: issued tokens gate the kernel's own child processes; the account
   // service shares the instance so the HTTP bearer gate recognizes them before any account setup.
   const processTokens = new ProcessTokenAuthority(init.dataDir)
@@ -353,6 +361,7 @@ export function assembleRuntimeServices(
       configSvc,
       stash: options.stashService,
       toolDeps,
+      cliBin: init.cliBin,
       hubListenInfo: () => runtime.hubListenInfo,
       ...(init.publicUrl !== undefined ? { publicUrl: init.publicUrl } : {}),
       events,

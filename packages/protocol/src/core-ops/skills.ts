@@ -2,8 +2,9 @@
  * Declarative Core Operation specifications for the `skills` domain.
  * Drives HTTP (`/api/skills*`), `core:skills.*` actions, and static `helmx skills *` CLI commands.
  *
- * Companion Skill Kit sync / export (`helmx skill-kits status | record | export`) is plugin policy owned by
- * `builtin:skill-kits` (`ctx.action` with `cli.command` metadata), so it is deliberately absent here.
+ * Companion Skill Kit sync / export (`/api/skills/kits*`, `helmx skills kits | kits-record | export-kit`) is
+ * plugin policy owned by `builtin:skill-kits`: its HTTP/CLI contract lives in `SKILL_KITS_OPERATIONS` with
+ * `delegate` pointing at the plugin action, so it is deliberately absent from this core action list.
  */
 import type { JsonSchema } from '../plugin-contract-types.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'

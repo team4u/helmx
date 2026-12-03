@@ -20,7 +20,7 @@ import { test } from 'node:test'
 import { HelmxError, parseSkillFrontmatter, type PluginSkillAsset } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
+import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   PORT_FORWARD_PLUGIN_ID,
   PORT_FORWARD_RULES_DOC,

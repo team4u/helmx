@@ -30,7 +30,7 @@ import {
   type CronJob,
 } from '../src/triggers/cron.js'
 import type { TriggerDeliveryTarget, TriggerDispatchResult } from '../src/triggers/delivery.js'
-import { hostBackendStub } from '../../kernel/test/helpers/host-backend-stub.js'
+import { hostBackendStub } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, waitFor as baseWaitFor } from './helpers/plugin-test-env.js'
 

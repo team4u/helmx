@@ -22,7 +22,8 @@ import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway,
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { NodeManager } from '../src/runtime/node-manager.js'
-import { ConfigService, SecretStash } from '../src/services/index.js'
+import { SecretStash } from '../src/services/index.js'
+import { JsonConfigFile } from '@helmx/env-io'
 import { startHub } from '@helmx/hub-http'
 import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep as delay } from './helpers.js'
 import { testRegistryOf } from '@helmx/envfabric/testing'
@@ -613,7 +614,7 @@ async function connectNodeWithToken(
 
 test('NodeManager: configSvc.update failure rolls back nothing because issueNodeToken/removeNode persist before mutating memory, listeners, redactions, or active connections', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'token-atomic-'))
-  const configSvc = new ConfigService(dir)
+  const configSvc = new JsonConfigFile(join(dir, 'config.json'))
   const stash = new SecretStash()
   const published: Array<{ type: string; payload: unknown }> = []
   let nodes!: NodeManager
@@ -746,7 +747,7 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
 
 test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed without connectionChangedListeners, and stale health expires past heartbeatTimeoutMs', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'health-events-ttl-'))
-  const configSvc = new ConfigService(dir)
+  const configSvc = new JsonConfigFile(join(dir, 'config.json'))
   const stash = new SecretStash()
   const published: Array<{ type: string; payload: unknown }> = []
   const envFabric = createEnvFabric({

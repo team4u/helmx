@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { withTimeout } from '@helmx/test-kit'
-import { handleApi, type CoreRoutesTarget } from '../src/http/routes.js'
+import { handleApi, type CoreRoutesTarget } from '@helmx/hub-http'
 import { createEnvFabric, NodeForwardService, type NodeForwardEvent, type NodeForwardSession } from '@helmx/envfabric'
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))

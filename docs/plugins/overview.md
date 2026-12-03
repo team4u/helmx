@@ -53,7 +53,7 @@ flowchart LR
 | 界面渲染与过程 | `builtin:mermaid` | Mermaid 图表 | 接管 `mermaid` 代码围栏，将 Mermaid 文本渲染为可缩放矢量图表 | [mermaid](mermaid.md) |
 | 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |
-| 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `helmx/kit.json` 伴生套件的五态对账、`kits-state.json` 基线账本与两级密钥门禁脱敏导出（`status` / `record` / `export` 动作映射 `helmx skill-kits` 动态命令），经 `ctx.host.kitSync` 窄端口读取内核坐标与外部插件管理 / 构建能力；内核不再持有 `KitSyncService` | [skill-kits](skill-kits.md) |
+| 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `helmx/kit.json` 伴生套件的五态对账、`kits-state.json` 基线账本与两级密钥门禁脱敏导出（`status` / `record` / `export` 动作是唯一实现，既有 `/api/skills/kits*` 路由与 `helmx skills kits*` 静态命令经 protocol `SKILL_KITS_OPERATIONS.delegate` 转发到这些动作），经 `ctx.host.kitSync` 窄端口读取内核坐标与外部插件管理 / 构建能力；内核不再持有 `KitSyncService` | [skill-kits](skill-kits.md) |
 
 ## `definePlugin(ctx)` 完整契约与启动屏障
 
@@ -79,7 +79,7 @@ flowchart LR
 | `ctx.humanChannel(spec)` | 声明人类交互渠道并获取受控句柄 | 每插件至多声明一次；停用态仍在 `PluginSummary.humanChannel` / `PluginManifestProjection.humanChannel` 可见；启用期返回受 `epoch` 与 `ownedBy: 'human'` 约束的 `HumanChannelHandle`；停用立即失效（`409 plugin_context_expired`） |
 | `ctx.host` | 宿主运行时能力 | 8 个领域切片组合而成的 `HelmxHostApi`（见下文） |
 
-`ctx.route` 响应脱敏细则（`packages/kernel/src/http/plugin-routes.ts`）：当 `SecretStash` 启用时，未压缩的 `text/*`（含 `text/event-stream`）与 `application/x-ndjson` 直接经流式转换脱敏；`application/json` 与 `*+json` 在 **4 MiB** 以内做 JSON 感知逐值脱敏（`redactJsonValue`），超限无缝降级为流式脱敏；对预压缩的 `gzip` / `x-gzip` / `deflate` / `br` 文本/JSON 响应在 **16 MiB** 解压上限内先解压脱敏再返回（未知 `content-encoding` 显式报 `502 unsupported_plugin_response_encoding`）；二进制与非文本流零缓冲透传。
+`ctx.route` 响应脱敏细则（`packages/hub-http/src/plugin-routes.ts`）：当 `SecretStash` 启用时，未压缩的 `text/*`（含 `text/event-stream`）与 `application/x-ndjson` 直接经流式转换脱敏；`application/json` 与 `*+json` 在 **4 MiB** 以内做 JSON 感知逐值脱敏（`redactJsonValue`），超限无缝降级为流式脱敏；对预压缩的 `gzip` / `x-gzip` / `deflate` / `br` 文本/JSON 响应在 **16 MiB** 解压上限内先解压脱敏再返回（未知 `content-encoding` 显式报 `502 unsupported_plugin_response_encoding`）；二进制与非文本流零缓冲透传。
 
 ### 全局启动屏障与受控停止窗口
 
@@ -108,7 +108,7 @@ sequenceDiagram
 | 消费端 | 映射形态 | 边界与补充说明 |
 | :--- | :--- | :--- |
 | HTTP | `POST /api/actions/:pluginId/:actionId` | `pluginId` 含 `:` 时 URL 编码；入参出参均经 Schema 校验，出参经 `SecretStash` 脱敏 |
-| CLI | `helmx <plugin> <action>` | 自动剥离 `builtin:` 前缀，`cli.command` 可整体覆写路径（动态命令不得嵌套在核心命令组前缀之下，如 `skills kits` 会被判为遮蔽 `helmx skills *` 而拒绝）；支持 `cli.positional`（含 `readFileInto` 本地文件读取）、`cli.timeoutMs`（`0` 表示无超时）、`cli.resultExtract`（`--result-only` 抽取响应字段）与 `cli.resultFiles`（首个位置参数为本地目录，响应中的 `files` 文件映射在调用方机器原子落盘，目录永不发送到 Hub）；停用插件后对应动态命令即时消失 |
+| CLI | `helmx <plugin> <action>` | 自动剥离 `builtin:` 前缀，`cli.command` 可整体覆写路径；支持 `cli.positional`（含 `readFileInto` 本地文件读取）与 `cli.timeoutMs`（`0` 表示无超时）；停用插件后对应动态命令即时消失。需要保留既有核心路径 / 静态命令的插件能力（如伴生技能套件）改由 protocol `CoreOperationSpec.delegate` 声明：HTTP 路由与静态 CLI 命令契约不变，经通用动作调用转发到插件动作，不注册 `core:*`，插件停用时显式 `409 plugin_disabled` |
 | Agent Tool | 直投模型工具或 `run_action` 元工具 | `exposeAsTool: true \| { name?, description?, replay?, formatOutput? }` 直接注入工具列表；缺省经 `run_action({ actionId, input })` 调用、`run_action({ discover: true, query?, pluginId? })` 检索目录、`run_action({ actionId, describe: true })` 查看完整 Schema |
 | Workflow | 编排脚本 `action('pluginId.actionId', input, options)` | 在第一个 `.` 拆分 `pluginId` 与 `actionId` |
 | Web UI | `usePluginContext().callAction` / `usePluginAction` 或声明式 `helmx:action` Spec | 受 `visibility` 与运行时鉴权约束 |
@@ -198,7 +198,7 @@ sequenceDiagram
 | 内置插件实现与导出 | `packages/plugins/src/index.ts` 与各 `<name>.ts` / `<name>/` |
 | 编排与协作共享契约 | `packages/plugins/src/contracts.ts`、`packages/plugins/src/contracts-types.ts` |
 | 插件宿主、依赖、KV、doctor 与渠道实现 | `packages/kernel/src/plugins/` |
-| 路由与响应脱敏实现 | `packages/kernel/src/http/plugin-routes.ts` |
+| 路由与响应脱敏实现 | `packages/hub-http/src/plugin-routes.ts` |
 | 宿主能力切片、Hook 与 UI 契约 | `packages/protocol/src/plugin.ts`、`plugin-dto.ts`、`ui.ts`、`core-ops/plugins.ts` |
 | 产品组合根与默认注册列表 | `packages/hub/src/app.ts` |
 | 宿主与契约测试 | `packages/kernel/test/plugins-contract.test.ts`、`packages/kernel/test/plugins.test.ts`、`packages/kernel/test/plugin-*.test.ts`、`packages/plugins/test/contracts.test.ts` |

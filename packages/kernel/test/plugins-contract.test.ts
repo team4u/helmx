@@ -6,15 +6,15 @@ import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { HelmxError, type ConversationSummary, type EnvExecResponse, type PluginDefinition } from '@helmx/protocol';
 import { PluginHost } from '../src/plugins/index.js';
-import { PluginHostBackendFixtureBase } from './helpers/plugin-host-backend.js';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
 import {
+  PluginHostBackendFixtureBase,
   MemoryDocStore,
   assertRejectsCode,
   cleanupDir,
   makeConversationSummary,
   makeTempDir,
-} from './helpers.js';
+} from './helpers.js'
 
 // ---------------------------------------------------------------------------
 // Test infrastructure

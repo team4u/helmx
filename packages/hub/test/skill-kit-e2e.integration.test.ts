@@ -2,14 +2,15 @@
  * Cross-track end-to-end integration test through real `createHelmx()` + HTTP routes:
  * - Producer Hub (`createHelmx` + real `createPluginBuildProvider().buildPluginStandaloneBundle`):
  *   installs a local TS+client plugin with npm deps, configures a profile (with local nodeId/cwd/MEMORY.md)
- *   and template, and exports a companion Skill Kit (`POST /api/actions/builtin:skill-kits/export`) in `bundle` mode;
- * - Consumer Hub (`createHelmx` + `load_skill` + `builtin:skill-kits.status` + `PluginPackageManager`):
+ *   and template, and exports a companion Skill Kit (`POST /api/skills/kits/export`) in `bundle` mode;
+ * - Consumer Hub (`createHelmx` + `load_skill` + `GET /api/skills/kits` + `PluginPackageManager`):
  *   discovers the exported kit (`status: 'uninstalled'`), verifies `<skill_files>` collapses
  *   `helmx/plugins/<id>/` while `load_skill({ path })` expands it, installs the embedded standalone
  *   bundle (`POST /api/plugins/install`), creates the profile/template, records baseline
- *   (`builtin:skill-kits.record`), and verifies `builtin:skill-kits.status` converges to `up_to_date`.
+ *   (`POST /api/skills/kits/:id/record`), and verifies `GET /api/skills/kits` converges to `up_to_date`.
  *
- * Companion kit policy is owned by the `builtin:skill-kits` plugin (no `/api/skills/kits*` core routes).
+ * Companion kit policy is owned by the `builtin:skill-kits` plugin: these original routes are thin adapters
+ * (protocol `SKILL_KITS_OPERATIONS` delegate) over its `status` / `record` / `export` actions.
  */
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -20,11 +21,6 @@ import type { SkillKitExportResult, SkillKitsStatusResponse } from '@helmx/proto
 import { openHubHandlerEnv, useTempDir } from './helpers/hub-test-env.js'
 
 const TIMEOUT = { timeout: 60_000 } as const
-
-/** `builtin:skill-kits` action endpoints (plugin actions replace the retired `/api/skills/kits*` core routes). */
-const ACTION_STATUS = '/api/actions/builtin%3Askill-kits/status'
-const ACTION_RECORD = '/api/actions/builtin%3Askill-kits/record'
-const ACTION_EXPORT = '/api/actions/builtin%3Askill-kits/export'
 
 function writeTextSync(filePath: string, content: string): void {
   mkdirSync(dirname(filePath), { recursive: true })
@@ -160,8 +156,7 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
   })
   assert.equal(createTemplateRes.status, 200, `producer template save failed: ${createTemplateRes.raw}`)
 
-  const exportRes = await producer.call<SkillKitExportResult>('POST', ACTION_EXPORT, {
-    input: {
+  const exportRes = await producer.call<SkillKitExportResult>('POST', '/api/skills/kits/export', {
     skillId: 'reviewer-kit',
     name: 'Reviewer Kit',
     description: 'Cross-track exported companion skill kit',
@@ -169,9 +164,8 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
     profiles: ['kit-reviewer'],
     templates: ['kit-prompt'],
     plugins: [{ id: 'calc-kit-plug', mode: 'bundle' }],
-    },
   })
-  assert.equal(exportRes.status, 200, `export failed: ${exportRes.raw}`)
+  assert.equal(exportRes.status, 200, `export-kit failed: ${exportRes.raw}`)
 
   const exportedFiles = exportRes.body.files
   const exportedKeys = Object.keys(exportedFiles)
@@ -208,9 +202,9 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
     writeTextSync(join(consumerSkillDir, relPath), content)
   }
 
-  // 2a. builtin:skill-kits.status before sync
-  const kitsBefore = await consumer.call<SkillKitsStatusResponse>('POST', ACTION_STATUS, { input: {} })
-  assert.equal(kitsBefore.status, 200, `skill-kits status failed: ${kitsBefore.raw}`)
+  // 2a. GET /api/skills/kits before sync
+  const kitsBefore = await consumer.call<SkillKitsStatusResponse>('GET', '/api/skills/kits')
+  assert.equal(kitsBefore.status, 200, `GET /api/skills/kits failed: ${kitsBefore.raw}`)
   assert.equal(kitsBefore.body.kits.length, 1)
   const kitBefore = kitsBefore.body.kits[0]!
   assert.equal(kitBefore.skillId, 'reviewer-kit')
@@ -302,15 +296,15 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
 
   const recordRes = await consumer.call<{ ok: boolean; skillId: string }>(
     'POST',
-    ACTION_RECORD,
-    { input: { id: 'reviewer-kit' } },
+    '/api/skills/kits/reviewer-kit/record',
+    {},
   )
   assert.equal(recordRes.status, 200, `record kit failed: ${recordRes.raw}`)
   assert.equal(recordRes.body.ok, true)
   assert.equal(recordRes.body.skillId, 'reviewer-kit')
 
-  // 2d. builtin:skill-kits.status converges to up_to_date
-  const kitsAfter = await consumer.call<SkillKitsStatusResponse>('POST', ACTION_STATUS, { input: {} })
+  // 2d. GET /api/skills/kits converges to up_to_date
+  const kitsAfter = await consumer.call<SkillKitsStatusResponse>('GET', '/api/skills/kits')
   assert.equal(kitsAfter.status, 200)
   assert.equal(kitsAfter.body.kits.length, 1)
   const kitAfter = kitsAfter.body.kits[0]!

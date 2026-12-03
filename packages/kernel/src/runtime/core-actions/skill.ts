@@ -1,9 +1,11 @@
 /**
  * `core:skills`: skill listing/catalog/read (HTTP/CLI only) and host-governance custom skill save/delete.
- * Companion Skill Kit sync / export is `builtin:skill-kits` plugin policy and is intentionally not a core action.
+ * Companion Skill Kit sync / export (`skills.kits_*`) is `builtin:skill-kits` plugin policy: its HTTP / static
+ * CLI contract is declared in protocol `SKILL_KITS_OPERATIONS` with `delegate` pointing at the plugin action,
+ * so no `core:*` action is registered for those keys.
  */
 import { SKILL_CORE_OPERATIONS } from '@helmx/protocol'
-import { parseSkillSaveBody } from '../../http/validate.js'
+import { parseSkillSaveBody } from '../../shared/request-validation.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { readSkillForOperation } from '../scoped-skills.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'

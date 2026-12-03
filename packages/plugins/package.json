@@ -129,10 +129,6 @@
     "./skill-kits": {
       "types": "./dist/skill-kits.d.ts",
       "import": "./dist/skill-kits.js"
-    },
-    "./skill-kits/contracts": {
-      "types": "./dist/skill-kits/contracts.d.ts",
-      "import": "./dist/skill-kits/contracts.js"
     }
   },
   "scripts": {

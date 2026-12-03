@@ -25,7 +25,7 @@ import {
   type JsonSchema,
 } from '@helmx/protocol'
 import { createPluginManagement } from '@helmx/plugin-build'
-import { handleApi } from '../src/http/routes.js'
+import { handleApi } from '@helmx/hub-http'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { KernelRuntime } from '../src/runtime/index.js'

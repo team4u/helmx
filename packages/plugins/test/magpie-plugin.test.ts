@@ -42,7 +42,7 @@ import {
   type PluginHostBackend,
   type PluginProviderPort,
 } from '@helmx/kernel'
-import { hostBackendStub } from '../../kernel/test/helpers/host-backend-stub.js'
+import { hostBackendStub } from '@helmx/kernel/testing'
 import { createMagpiePlugin, MAGPIE_SKILL_ID } from '../src/magpie.js'
 import { compilePluginClientModule, createPluginBuildProvider } from '@helmx/plugin-build'
 import {

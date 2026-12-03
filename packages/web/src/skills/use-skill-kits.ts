@@ -3,8 +3,7 @@
  *
  * Kit status is a `builtin:skill-kits` plugin capability: when the plugin is not active the hook stays in
  * its empty state without touching the network, so kit badges and diagnostics vanish with the plugin.
- * While active it fetches `builtin:skill-kits.status` with generation-based race protection and
- * AbortController cleanup. Failures degrade non-blockingly so the skill catalog remains fully browsable
+ * While active it fetches `GET /api/skills/kits` with generation-based race protection and AbortController cleanup. Failures degrade non-blockingly so the skill catalog remains fully browsable
  * while exposing a restrained error.
  */
 import { useEffect, useRef, useState } from 'react'

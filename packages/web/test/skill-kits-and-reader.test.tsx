@@ -523,7 +523,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
     resetHappyDom()
   }, { timeout: 60_000 })
 
-  it('fetches builtin:skill-kits.status, renders semantic counts & kit badges, and prefills assistant standby draft without auto-sending', { timeout: 60_000 }, async () => {
+  it('fetches GET /api/skills/kits, renders semantic counts & kit badges, and prefills assistant standby draft without auto-sending', { timeout: 60_000 }, async () => {
     const outdatedSkill = makeLargeKitSkill('review-suite')
     const uninstalledSkill = makeSkill({
       id: 'release-kit',
@@ -558,7 +558,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
       const method = String(init?.method ?? 'GET').toUpperCase()
       fetchLog.push({ method, url })
       const parsed = new URL(url, 'http://localhost')
-      if (method === 'POST' && parsed.pathname === '/api/actions/builtin%3Askill-kits/status') {
+      if (method === 'GET' && parsed.pathname === '/api/skills/kits') {
         return new Response(
           JSON.stringify({
             kits: [
@@ -624,8 +624,8 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
         Boolean(host.querySelector('[data-skill-id="review-suite"] [data-kit-status="outdated"]')),
       )
 
-      // 1. Verify the plugin action was called and zero diagnostics banner shown on success
-      assert.ok(fetchLog.some((entry) => entry.method === 'POST' && entry.url === '/api/actions/builtin%3Askill-kits/status'))
+      // 1. Verify GET /api/skills/kits was called and zero diagnostics banner shown on success
+      assert.ok(fetchLog.some((entry) => entry.method === 'GET' && entry.url === '/api/skills/kits'))
       assert.ok(host.querySelector('.skill-kits-diagnostics') === null)
       assert.doesNotMatch(host.textContent ?? '', emojiRegex, 'SkillCenter must contain zero emoji')
 
@@ -713,9 +713,9 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
       assert.equal(draft.sending, false, 'must never auto-send standby draft')
       assert.equal(draft.conversationId, undefined, 'must never auto-create conversation')
       assert.equal(
-        fetchLog.filter((entry) => entry.method !== 'GET' && entry.url !== '/api/actions/builtin%3Askill-kits/status').length,
+        fetchLog.filter((entry) => entry.method !== 'GET').length,
         0,
-        'clicking sync must issue zero mutation requests (the read-only status action is the only POST)',
+        'clicking sync must issue zero POST/mutation requests',
       )
 
       // Verify AgentStandbyPane actually displays the prefilled draft in its composer textarea
@@ -738,7 +738,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
     }
   })
 
-  it('degrades non-blockingly when builtin:skill-kits.status fails and recovers on Retry', { timeout: 60_000 }, async () => {
+  it('degrades non-blockingly when GET /api/skills/kits fails and recovers on Retry', { timeout: 60_000 }, async () => {
     const kitSkill = makeLargeKitSkill('review-suite')
     let shouldFail = true
     const transport: SkillKitsTransport = {
@@ -793,7 +793,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
     assert.ok(syncedBadge !== null && syncedBadge.textContent?.includes('Kit · Sync pending'))
   })
 
-  it('forwards nodeId scope to builtin:skill-kits.status when viewing a remote node in SkillCenter', { timeout: 60_000 }, async () => {
+  it('forwards nodeId scope to GET /api/skills/kits when viewing a remote node in SkillCenter', { timeout: 60_000 }, async () => {
     const nodeSkill = makeSkill({
       id: 'remote-kit',
       name: 'Remote Kit',
@@ -801,8 +801,8 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
       references: ['helmx/kit.json', 'helmx/profiles/remote-reviewer/SYSTEM.md'],
     })
     const originalFetch = globalThis.fetch
-    const seenKitCalls: Array<{ url: string; body: unknown }> = []
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const seenKitUrls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input)
       const parsed = new URL(url, 'http://localhost')
       if (parsed.pathname === '/api/skills/scoped/catalog') {
@@ -811,8 +811,8 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
       }
-      if (parsed.pathname === '/api/actions/builtin%3Askill-kits/status') {
-        seenKitCalls.push({ url: `${parsed.pathname}${parsed.search}`, body: JSON.parse(String(init?.body ?? 'null')) })
+      if (parsed.pathname === '/api/skills/kits') {
+        seenKitUrls.push(`${parsed.pathname}${parsed.search}`)
         return new Response(
           JSON.stringify({
             kits: [
@@ -848,9 +848,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
       await waitForCondition(() =>
         Boolean(host.querySelector('[data-skill-id="remote-kit"] [data-kit-status="uninstalled"]')),
       )
-      assert.deepEqual(seenKitCalls, [
-        { url: '/api/actions/builtin%3Askill-kits/status', body: { input: { nodeId: 'code2' } } },
-      ])
+      assert.deepEqual(seenKitUrls, ['/api/skills/kits?nodeId=code2'])
       assert.ok(host.querySelector('[data-skill-id="remote-kit"]')?.textContent?.includes('Kit · Sync pending'))
     } finally {
       globalThis.fetch = originalFetch

@@ -43,7 +43,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHubHandler } from '@helmx/kernel'
+import { createHubHandler } from '@helmx/hub-http'
 import { extractWorktreeExecutionMeta } from '@helmx/plugins/contracts'
 import {
   PROCESS_SCAN_SUPPORTED,

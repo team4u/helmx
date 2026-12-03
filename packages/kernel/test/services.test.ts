@@ -63,6 +63,7 @@ import { assert } from './helpers.js'
 import { waitFor } from './helpers.js'
 import {
   atomicWriteFile,
+  JsonConfigFile,
   atomicWriteJson,
   isPrivateMode,
   readJsonFile,
@@ -75,7 +76,6 @@ import {
   ArtifactService,
   AssetWatcher,
   AuthService,
-  ConfigService,
   InMemoryArtifactRepository,
   SecretStash,
   SkillService,
@@ -1648,7 +1648,7 @@ test('auth: concurrent setups allow only one success; concurrent updates preserv
     if (r.status === 'rejected') assert.match(String(r.reason), /already configured|duplicate/)
   }
 
-  const config = new ConfigService(dataDir)
+  const config = new JsonConfigFile(join(dataDir, 'config.json'))
   await Promise.all([
     config.update({ theme: 'dark' }),
     config.update({ locale: 'zh-CN' }),
@@ -1882,36 +1882,6 @@ test('artifacts: redacts text artifacts on register, preserves binary bytes, and
 // ---------------------------------------------------------------------------
 // Cross-instance in-process concurrency serialization
 // ---------------------------------------------------------------------------
-test('concurrency regression: separate ConfigService instances in same dataDir preserve all updated keys', { timeout: 60_000 }, async () => {
-  const dataDir = await freshDataDir()
-  const services = Array.from({ length: 5 }, () => new ConfigService(dataDir))
-  await Promise.all(
-    services.map((svc, i) => svc.update({ [`key${i}`]: `value-${i}` })),
-  )
-  const final = await services[0]!.get()
-  for (let i = 0; i < 5; i++) {
-    assert.equal(final[`key${i}`], `value-${i}`, `concurrent update must preserve key${i}`)
-  }
-
-  const services2 = Array.from({ length: 8 }, () => new ConfigService(dataDir))
-  await Promise.all(
-    services2.map((svc, i) => svc.update({ [`wave2-${i}`]: i })),
-  )
-  const final2 = await services2[0]!.get()
-  for (let i = 0; i < 8; i++) assert.equal(final2[`wave2-${i}`], i)
-  for (let i = 0; i < 5; i++) assert.equal(final2[`key${i}`], `value-${i}`)
-
-  const linked = join(scratchRoot, `link-dir-${Date.now()}`)
-  await symlink(await realpath(dataDir), linked)
-  await Promise.all([
-    new ConfigService(dataDir).update({ viaReal: 1 }),
-    new ConfigService(linked).update({ viaLink: 1 }),
-  ])
-  const final3 = await new ConfigService(dataDir).get()
-  assert.equal(final3['viaReal'], 1)
-  assert.equal(final3['viaLink'], 1)
-})
-
 test('concurrency regression: separate AuthService instances permit exactly one setup', { timeout: 60_000 }, async () => {
   const dataDir = await freshDataDir()
   const results = await Promise.allSettled(
@@ -1928,10 +1898,10 @@ test('concurrency regression: separate AuthService instances permit exactly one 
   const dataDir2 = await freshDataDir()
   await Promise.all([
     new AuthService(dataDir2, new ProcessTokenAuthority(dataDir2)).setup('interleave-pw-12345678'),
-    new ConfigService(dataDir2).update({ theme: 'dark' }),
-    new ConfigService(dataDir2).update({ locale: 'zh-CN' }),
+    new JsonConfigFile(join(dataDir2, 'config.json')).update({ theme: 'dark' }),
+    new JsonConfigFile(join(dataDir2, 'config.json')).update({ locale: 'zh-CN' }),
   ])
-  const cfg = await new ConfigService(dataDir2).get()
+  const cfg = await new JsonConfigFile(join(dataDir2, 'config.json')).get()
   assert.ok(cfg['auth'], 'interleaved updates must not overwrite auth')
   assert.equal(cfg['theme'], 'dark')
   assert.equal(cfg['locale'], 'zh-CN')

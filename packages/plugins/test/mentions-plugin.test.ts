@@ -30,7 +30,7 @@ import {
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
 import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
-import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
+import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   MENTIONS_CATALOG_SECTION_ID,
   MENTIONS_COMPLETER_ID,

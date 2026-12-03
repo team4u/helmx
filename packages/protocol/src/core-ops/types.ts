@@ -94,6 +94,20 @@ export interface CoreOperationCliSpec {
   readonly sharedCommand?: boolean
 }
 
+/**
+ * Implementation delegation for an operation whose policy belongs to a plugin (`ctx.action`), while its HTTP
+ * route and static CLI command stay declared here as the single external contract:
+ * - the HTTP adapter forwards the validated input to `pluginId.actionId` (generic action invocation, no
+ *   per-plugin code) and returns the action output verbatim;
+ * - no `core:*` action is ever registered for the key (plugins cannot own `core:`), so the `action` field only
+ *   carries the metadata the owning plugin action declares;
+ * - a disabled plugin therefore rejects every entry with `409 plugin_disabled` — never a fallback or a ghost.
+ */
+export interface CoreOperationDelegate {
+  readonly pluginId: string
+  readonly actionId: string
+}
+
 export interface CoreOperationActionSpec {
   /** Whether the action is idempotent/read-only (default `false`). */
   readonly idempotent?: boolean
@@ -121,12 +135,15 @@ export interface CoreOperationSpec<
   readonly http: CoreOperationHttpSpec
   readonly cli: CoreOperationCliSpec
   readonly action: CoreOperationActionSpec | false
+  /** When set, the implementation is the owning plugin's action (see `CoreOperationDelegate`); never a `core:*` action. */
+  readonly delegate?: CoreOperationDelegate
 }
 
 export type CoreOperationKey<TOps extends readonly CoreOperationSpec[]> = TOps[number]['key']
 
+/** Actionable operations: declared `action` metadata and not delegated to a plugin (delegated keys never register `core:*`). */
 export type CoreActionOperations<TOps extends readonly CoreOperationSpec[]> = Extract<
-  TOps[number],
+  Exclude<TOps[number], { readonly delegate: CoreOperationDelegate }>,
   { readonly action: CoreOperationActionSpec }
 >
 
