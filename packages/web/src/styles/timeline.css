@@ -216,7 +216,8 @@
   font: inherit;
   font-size: 12px;
   font-weight: 500;
-  line-height: 1;
+  /* label 的 overflow:hidden 以行盒为裁切边界，line-height:1 会裁掉 g/j/p/q/y 的下伸部 */
+  line-height: normal;
   cursor: pointer;
   vertical-align: middle;
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
