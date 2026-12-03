@@ -39,7 +39,10 @@ export interface EventStreamHandle {
   readonly replay: readonly EventStreamFrame[]
   /**
    * Go live: flush buffered frames newer than the handshake watermark (the sink may reject them and close),
-   * then deliver live frames. `false` = the stream closed and nothing more will be delivered.
+   * then deliver live frames. `false` = the stream is closed and nothing more will be delivered.
+   * Idempotent while live: a second call returns `true` without re-attaching anything (every frame is still
+   * delivered exactly once). After `close()` — explicit, transport-initiated, caused by a rejected frame, or after
+   * the subscription stopped underneath (hub shutdown) — it returns `false` and never re-attaches.
    * Call it synchronously after the handle was opened (as the HTTP transport's stream `start` does): the handshake
    * snapshot carries the transient live baseline, and the transient senders join here, so no transient frame may be
    * published in between.

@@ -76,6 +76,8 @@ interface EventSubscription {
 
 /** Internal buffered subscription shared by `sseStream` and `openStream`: frames buffer until `goLive(watermark)` flushes the newer ones. */
 interface BufferedSubscription {
+  /** `false` once stopped (unsubscribe, hub.close, overflow or a rejected delivery). */
+  isActive(): boolean
   unsubscribe(): void
   goLive(watermark: number): boolean
 }
@@ -529,7 +531,13 @@ export class EventHub {
     }
   }
 
-  /** Wrap a live buffered subscription as the transport-facing handle: `goLive` releases buffered frames then attaches the transient sender. */
+  /**
+   * Wrap a live buffered subscription as the transport-facing handle. Per-handle state is explicit: `goLive` releases
+   * buffered frames then attaches exactly one transient sender (a second call is a no-op returning `true`); once the
+   * handle closed — explicitly, through the transport, because the sink rejected a frame, or because its subscription
+   * was stopped underneath (e.g. `hub.close()`) — `goLive` returns `false` and nothing is re-attached. Transient
+   * `conversation.live*` frames flow only after the handshake (the snapshot carries the live baseline).
+   */
   private liveStream(
     subscription: BufferedSubscription,
     sink: EventStreamSink,
@@ -538,22 +546,34 @@ export class EventHub {
     liveSeq: number,
   ): EventStreamHandle {
     let transient: ((frame: EventStreamFrame) => void) | undefined
+    let closed = false
+    let live = false
     const close = (): void => {
+      if (closed) return
+      closed = true
       if (transient !== undefined) {
         this.transientStreamSenders.delete(transient)
         transient = undefined
       }
       subscription.unsubscribe()
     }
+    const sendTransient = (frame: EventStreamFrame): void => {
+      if (!sink.send(frame)) close()
+    }
     return {
       handshake,
       replay,
       goLive: (): boolean => {
-        if (!subscription.goLive(liveSeq)) return false
-        // Transient `conversation.live*` frames flow only once the handshake is on the wire (snapshot carries the live baseline).
-        transient = (frame) => {
-          if (!sink.send(frame)) close()
+        if (closed) return false
+        // The subscription may have been stopped underneath the handle (hub.close / overflow) by a sink that did not
+        // call back into close(): treat the handle as closed rather than reporting a live stream.
+        if (!subscription.isActive() || !subscription.goLive(liveSeq)) {
+          close()
+          return false
         }
+        if (live) return true
+        live = true
+        transient = sendTransient
         this.transientStreamSenders.add(transient)
         return true
       },
@@ -632,6 +652,7 @@ export class EventHub {
     this.subscribers.add(push)
     this.streamClosers.add(stop)
     return {
+      isActive: (): boolean => !done,
       unsubscribe: stop,
       goLive(watermark: number): boolean {
         if (done) return false

@@ -18,10 +18,11 @@ export class RecordingEventSink implements EventStreamSink {
   readonly frames: RecordedFrame[] = []
   closed = false
   closeCount = 0
-  /** Deliveries attempted before `goLive()` (must be none: the handshake goes first). */
-  liveBeforeGoLive = 0
+  /** Every `send` call, including those on a closed sink (proves no delivery attempts after teardown). */
+  sendAttempts = 0
 
   send(frame: EventStreamFrame): boolean {
+    this.sendAttempts += 1
     if (this.closed) return false
     this.frames.push({ name: frame.name, data: JSON.parse(new TextDecoder().decode(frame.data)), bytes: frame.data })
     return true

@@ -236,6 +236,7 @@ export class SessionDocEventHub {
       replay: [],
       goLive: (): boolean => {
         if (closed) return false
+        if (streaming) return true
         streaming = true
         // Buffered frames with seq <= snapshot.seq are already reflected in the snapshot and skipped to avoid duplicates.
         for (const frame of pending) {
@@ -363,6 +364,7 @@ export class SessionDocEventHub {
       replay: [],
       goLive: (): boolean => {
         if (closed) return false
+        if (streaming) return true
         streaming = true
         for (const item of pending) {
           const snapSeq = snapshotSeqs.get(item.key) ?? -1

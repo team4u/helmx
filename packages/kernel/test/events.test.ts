@@ -119,6 +119,63 @@ describe('EventHub.openStream stream port', { timeout: 60_000 }, () => {
     assert.equal(hub.subscriberCount, 0)
   })
 
+  it('goLive() is idempotent while live: a second call attaches no second transient sender, so every transient frame is delivered once', { timeout: 60_000 }, () => {
+    const { hub } = makeFixture()
+    const senders = (hub as unknown as { transientStreamSenders: Set<unknown> }).transientStreamSenders
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
+    assert.equal(senders.size, 1)
+    assert.equal(handle.goLive(), true, 'second goLive is a no-op success')
+    assert.equal(senders.size, 1, 'exactly one transient sender per live handle')
+    hub.publishTransientLive({ conversationId: 7, text: 'a', tools: [], updatedAt: 1 })
+    hub.publishTransientLive({ conversationId: 7, text: 'ab', tools: [], updatedAt: 2 })
+    assert.deepEqual(sink.names(), ['snapshot', 'conversation.live', 'conversation.live.delta'], 'no duplicated transient frames')
+    handle.close()
+    assert.equal(senders.size, 0, 'close detaches the single sender')
+  })
+
+  it('a rejected transient frame closes the handle exactly once: no further delivery attempts, goLive never re-attaches', { timeout: 60_000 }, () => {
+    const { hub } = makeFixture()
+    const senders = (hub as unknown as { transientStreamSenders: Set<unknown> }).transientStreamSenders
+    const sink = new RecordingEventSink()
+    const accept = sink.send.bind(sink)
+    // Handshake and durable frames are accepted; the first transient frame is rejected like an over-budget transport.
+    sink.send = (frame) => (frame.name.startsWith('conversation.live') ? false : accept(frame))
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
+    hub.publishTransientLive({ conversationId: 7, text: 'streaming', tools: [], updatedAt: 1 })
+    assert.equal(sink.closed, true, 'rejected transient frame closes the stream')
+    assert.equal(sink.closeCount, 1, 'close runs exactly once')
+    assert.equal(hub.subscriberCount, 0)
+    assert.equal(senders.size, 0, 'sender detached by the close')
+    const attempts = sink.sendAttempts
+    hub.publishTransientLive({ conversationId: 7, text: 'more', tools: [], updatedAt: 2 })
+    hub.publish('notification', { level: 'info', title: 'durable after close' })
+    assert.equal(sink.sendAttempts, attempts, 'nothing is delivered after the handle closed')
+    assert.equal(handle.goLive(), false, 'closed handle never goes live again')
+    assert.equal(senders.size, 0, 'goLive after close re-attaches nothing')
+    handle.close()
+    assert.equal(sink.closeCount, 1, 'explicit close after a backpressure close is a no-op')
+  })
+
+  it('goLive() after close() returns false and re-attaches nothing', { timeout: 60_000 }, () => {
+    const { hub } = makeFixture()
+    const senders = (hub as unknown as { transientStreamSenders: Set<unknown> }).transientStreamSenders
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
+    assert.equal(senders.size, 1)
+    handle.close()
+    assert.equal(handle.goLive(), false)
+    assert.equal(senders.size, 0)
+    const attempts = sink.sendAttempts
+    hub.publishTransientLive({ conversationId: 1, text: 'late', tools: [], updatedAt: 1 })
+    hub.publish('notification', { level: 'info', title: 'late durable' })
+    assert.equal(sink.sendAttempts, attempts, 'closed handle delivers neither transient nor durable frames')
+    assert.equal(hub.subscriberCount, 0)
+  })
+
   it('sink rejecting a live frame (over budget) evicts the subscription and closes the sink', { timeout: 60_000 }, () => {
     const { hub } = makeFixture()
     const sink = new RejectingLiveSink()
