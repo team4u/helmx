@@ -13,6 +13,7 @@ import {
   assertSafeSkillRelativePath,
   assertSkillId,
   escapeXml,
+  expandSkillDirectoryPrefix,
   parseSkillFrontmatter,
   pathRulesForShape,
   targetPathShape,
@@ -203,6 +204,16 @@ async function readNodeFileBounded(
 }
 
 const IGNORED_TOP_LEVEL_NOISE_RE = /^(?:license|notice)(?:\.(?:txt|md))?$/i
+const IGNORED_BINARY_DERIVATIVE_RE = /\.gz$/i
+
+function isIgnoredSkillDirSegment(seg: string): boolean {
+  return seg.startsWith('.') || seg === 'node_modules' || seg === '__pycache__' || seg === 'dist'
+}
+
+/** Wrap a single-level expanded skill directory listing in `<skill_files prefix="...">`. */
+export function formatExpandedSkillDirectory(prefix: string, listing: string): string {
+  return `<skill_files prefix="${escapeXml(prefix)}">\n${listing}\n</skill_files>`
+}
 
 interface ReferenceScanState {
   count: number
@@ -238,6 +249,7 @@ async function collectNodeReferences(
       for (const item of nested) out.push(item)
     } else if (entry.kind === 'file' && entry.name !== 'SKILL.md') {
       if (rel === '' && IGNORED_TOP_LEVEL_NOISE_RE.test(entry.name)) continue
+      if (IGNORED_BINARY_DERIVATIVE_RE.test(entry.name)) continue
       try {
         out.push(assertSafeSkillRelativePath(relPath))
         state.count += 1
@@ -548,9 +560,11 @@ async function readNodeSkillFileInner(
   } catch (err) {
     throw new HelmxError('validation_error', `Invalid skill id: ${redact(errorMessageOf(err))}`, 400, { skillId: safeSkillId })
   }
+  const hasTrailingSlash = path.endsWith('/')
+  const normalizedPath = hasTrailingSlash ? path.slice(0, -1) : path
   let rel: string
   try {
-    rel = assertSafeSkillRelativePath(path)
+    rel = assertSafeSkillRelativePath(normalizedPath)
   } catch (err) {
     throw new HelmxError('validation_error', `Invalid skill-relative path: ${redact(errorMessageOf(err))}`, 400, { skillId: safeSkillId, path: safePath })
   }
@@ -657,7 +671,7 @@ async function readNodeSkillFileInner(
     } catch {
       continue
     }
-    if (rel === 'SKILL.md') {
+    if (!hasTrailingSlash && rel === 'SKILL.md') {
       if (options?.includeReferences === true) {
         let references: string[] = []
         try {
@@ -674,22 +688,116 @@ async function readNodeSkillFileInner(
       return { text: skillMdRead.text }
     }
 
-    const target = joinUnderCwd(skillReal, ...rel.split('/'))
-    const read = await readNodeFileBounded(env, target, redact, skillReal)
-    if (read.kind === 'absent') {
-      throw new HelmxError('not_found', `skill does not exist: ${safeSkillId}`, 404, { skillId: safeSkillId, path: safeRel })
+    if (hasTrailingSlash) {
+      const expanded = await expandNodeSkillDirectory(env, redact, nodeId, skillReal, safeSkillId, rel, safeRel)
+      if (expanded !== undefined) return expanded
+      throw new HelmxError('not_found', `skill directory not found: ${safeSkillId}/${safeRel}`, 404, {
+        skillId: safeSkillId,
+        path: safeRel,
+      })
     }
-    if (read.kind === 'refused') {
-      throw new HelmxError('node_skill_read_failed', `reading node skill '${safeSkillId}' (${safeRel}) on node '${nodeId}' failed: ${read.reason}`, 502, {
+
+    const target = joinUnderCwd(skillReal, ...rel.split('/'))
+    const read = await readFileBounded(env, target, {
+      maxBytes: MAX_NODE_SKILL_FILE_BYTES,
+      withinDir: skillReal,
+      decoder: NODE_SKILL_UTF8_DECODER,
+    })
+    if (read.kind === 'content') {
+      return { text: read.text }
+    }
+    const isDirectoryOpenRefusal =
+      read.kind === 'refused' && read.failure.stage === 'not_regular_file' && read.failure.fileKind === 'directory'
+    if (read.kind === 'refused' && !isDirectoryOpenRefusal) {
+      const reason = formatNodeFileFailure(redact(target), read.failure, redact)
+      throw new HelmxError('node_skill_read_failed', `reading node skill '${safeSkillId}' (${safeRel}) on node '${nodeId}' failed: ${reason}`, 502, {
         nodeId,
         skillId: safeSkillId,
         path: safeRel,
       })
     }
-    return { text: read.text }
+    const expanded = await expandNodeSkillDirectory(env, redact, nodeId, skillReal, safeSkillId, rel, safeRel)
+    if (expanded !== undefined) return expanded
+    if (read.kind === 'refused') {
+      const reason = formatNodeFileFailure(redact(target), read.failure, redact)
+      throw new HelmxError('node_skill_read_failed', `reading node skill '${safeSkillId}' (${safeRel}) on node '${nodeId}' failed: ${reason}`, 502, {
+        nodeId,
+        skillId: safeSkillId,
+        path: safeRel,
+      })
+    }
+    throw new HelmxError('not_found', `skill does not exist: ${safeSkillId}`, 404, { skillId: safeSkillId, path: safeRel })
   }
 
   throw new HelmxError('not_found', `skill does not exist: ${safeSkillId}`, 404, { skillId: safeSkillId, path: safeRel })
+}
+
+async function expandNodeSkillDirectory(
+  env: ExecutionEnv,
+  redact: (text: string) => string,
+  nodeId: string,
+  skillReal: string,
+  safeSkillId: string,
+  rel: string,
+  safeRel: string,
+): Promise<{ text: string } | undefined> {
+  const segments = rel.split('/')
+  if (segments.length > MAX_NODE_SKILL_REFERENCE_DEPTH) return undefined
+  if (segments.some(isIgnoredSkillDirSegment)) return undefined
+
+  let cur = skillReal
+  for (const seg of segments) {
+    cur = joinUnderCwd(cur, seg)
+    const infoR = await env.fileInfo(cur, BACKGROUND_CONTEXT)
+    if (!infoR.ok) {
+      if (isAbsentRootError(infoR.error)) return undefined
+      throw new HelmxError(
+        'node_skill_read_failed',
+        `inspecting node skill directory '${safeSkillId}' (${safeRel}) on node '${nodeId}' failed (${infoR.error.code}): ${redact(infoR.error.message)}`,
+        502,
+        { nodeId, skillId: safeSkillId, path: safeRel },
+      )
+    }
+    if (infoR.value.kind === 'symlink') {
+      throw new HelmxError(
+        'node_skill_read_failed',
+        `reading node skill '${safeSkillId}' (${safeRel}) on node '${nodeId}' failed: refusing to follow symlink directory`,
+        502,
+        { nodeId, skillId: safeSkillId, path: safeRel },
+      )
+    }
+    if (infoR.value.kind !== 'directory') {
+      return undefined
+    }
+  }
+
+  const targetRealR = await env.canonicalPath(cur, BACKGROUND_CONTEXT)
+  if (!targetRealR.ok) {
+    if (isAbsentRootError(targetRealR.error)) return undefined
+    throw new HelmxError(
+      'node_skill_read_failed',
+      `resolving node skill directory '${safeSkillId}' (${safeRel}) on node '${nodeId}' failed (${targetRealR.error.code}): ${redact(targetRealR.error.message)}`,
+      502,
+      { nodeId, skillId: safeSkillId, path: safeRel },
+    )
+  }
+  if (!isPathWithin(targetRealR.value, skillReal)) {
+    throw new HelmxError(
+      'node_skill_read_failed',
+      `reading node skill '${safeSkillId}' (${safeRel}) on node '${nodeId}' failed: directory resolves outside skill directory`,
+      502,
+      { nodeId, skillId: safeSkillId, path: safeRel },
+    )
+  }
+
+  const references = await collectNodeReferences(env, redact, skillReal, rel, segments.length)
+  references.sort()
+  const boundedRefs = references.slice(0, MAX_NODE_SKILL_REFERENCES)
+  const expanded = expandSkillDirectoryPrefix(boundedRefs, rel)
+  if (expanded === undefined) return undefined
+  return {
+    text: formatExpandedSkillDirectory(redact(expanded.prefix), redact(expanded.listing)),
+  }
 }
 
 export function nodeSkillsUnavailableSection(

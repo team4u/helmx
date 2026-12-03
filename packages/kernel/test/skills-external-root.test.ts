@@ -287,6 +287,36 @@ test('collectFiles: skips hidden entries and dependency/build dirs, collecting o
   }
 })
 
+test('collectFiles: skips *.gz binary derivatives while preserving helmx/plugins/** .ts/.tsx/.mjs/.json source and bundle files', { timeout: 60_000 }, async () => {
+  const dataDir = await freshDir('gz-data')
+  const ext = await freshDir('gz-ext')
+  const dir = join(ext, 'kit-with-plugin')
+  await mkdir(join(dir, 'helmx', 'plugins', 'review-panel', 'src'), { recursive: true })
+  await mkdir(join(dir, 'helmx', 'plugins', 'review-panel', 'dist-client'), { recursive: true })
+  await writeFile(join(dir, 'SKILL.md'), '---\nname: Kit With Plugin\ndescription: carries plugin files\n---\nbody\n')
+  await writeFile(join(dir, 'helmx', 'kit.json'), '{"schemaVersion":1}\n')
+  await writeFile(join(dir, 'helmx', 'plugins', 'review-panel', 'plugin.json'), '{"id":"review-panel"}\n')
+  await writeFile(join(dir, 'helmx', 'plugins', 'review-panel', 'index.mjs'), 'export default {}\n')
+  await writeFile(join(dir, 'helmx', 'plugins', 'review-panel', 'src', 'index.ts'), 'export const x = 1\n')
+  await writeFile(join(dir, 'helmx', 'plugins', 'review-panel', 'src', 'Panel.tsx'), 'export function Panel() { return null }\n')
+  await writeFile(join(dir, 'helmx', 'plugins', 'review-panel', 'dist-client', 'manifest.json'), '{}')
+  await writeFile(join(dir, 'helmx', 'plugins', 'review-panel', 'dist-client', 'client.mjs'), 'console.log(1)\n')
+  await writeFile(join(dir, 'helmx', 'plugins', 'review-panel', 'dist-client', 'client.mjs.gz'), Buffer.from([0x1f, 0x8b, 0x08, 0x00]))
+  await writeFile(join(dir, 'archive.tar.GZ'), Buffer.from([0x1f, 0x8b, 0x08, 0x00]))
+
+  const skills = new SkillService(dataDir, { externalRoots: [ext] })
+  const summary = (await skills.list()).find((s) => s.id === 'kit-with-plugin')!
+  assert.deepEqual(summary.references, [
+    'helmx/kit.json',
+    'helmx/plugins/review-panel/dist-client/client.mjs',
+    'helmx/plugins/review-panel/dist-client/manifest.json',
+    'helmx/plugins/review-panel/index.mjs',
+    'helmx/plugins/review-panel/plugin.json',
+    'helmx/plugins/review-panel/src/Panel.tsx',
+    'helmx/plugins/review-panel/src/index.ts',
+  ])
+})
+
 test('SkillService excludes external roots by default (deterministic isolation), and writeFile writes dataDir override', { timeout: 60_000 }, async () => {
   const dataDir = await freshDir('default-data')
   const ext = await freshDir('default-ext')
