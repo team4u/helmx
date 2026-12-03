@@ -329,6 +329,77 @@ export function backgroundReportPreview(view: BackgroundReportView, maxChars = 1
 }
 
 // ---------------------------------------------------------------------------
+// Subagent steer parser
+// ---------------------------------------------------------------------------
+
+export interface SubagentSteerView {
+  invalid: false
+  runId: string
+  guidance: string
+  parentConversationId?: number
+  callerConversationId?: number
+  createdAt?: number
+  rawText: string
+}
+
+export interface SubagentSteerInvalidView {
+  invalid: true
+  createdAt?: number
+  rawText: string
+}
+
+export type SubagentSteerParse = SubagentSteerView | SubagentSteerInvalidView
+
+function invalidSteer(entry: ConversationEntry): SubagentSteerInvalidView {
+  const rec = asPlainRecord(entry.data)
+  const text = typeof rec?.['text'] === 'string' ? rec['text'] : ''
+  const createdAt = extractEntryCreatedAt(entry, rec)
+  return {
+    invalid: true,
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    rawText: text,
+  }
+}
+
+export function parseSubagentSteerEntry(entry: ConversationEntry): SubagentSteerParse {
+  const d = asPlainRecord(entry.data)
+  if (d === undefined || typeof d['text'] !== 'string') return invalidSteer(entry)
+  const createdAt = extractEntryCreatedAt(entry, d)
+  const m = asPlainRecord(d['meta'])
+  if (m === undefined || m['kind'] !== 'subagent_steer') return invalidSteer(entry)
+  const runId = inspectString(m, 'runId')
+  const steer = asPlainRecord(m['steer'])
+  if (runId === undefined || steer === undefined || steer['runId'] !== runId) return invalidSteer(entry)
+  const guidance = inspectString(steer, 'guidance')
+  if (guidance === undefined) return invalidSteer(entry)
+
+  let parentConversationId: number | undefined
+  if (steer['parentConversationId'] !== undefined) {
+    if (!isSafePositiveInt(steer['parentConversationId'])) return invalidSteer(entry)
+    parentConversationId = steer['parentConversationId']
+  }
+  let callerConversationId: number | undefined
+  if (steer['callerConversationId'] !== undefined) {
+    if (!isSafePositiveInt(steer['callerConversationId'])) return invalidSteer(entry)
+    callerConversationId = steer['callerConversationId']
+  }
+
+  return {
+    invalid: false,
+    runId,
+    guidance,
+    ...(parentConversationId !== undefined ? { parentConversationId } : {}),
+    ...(callerConversationId !== undefined ? { callerConversationId } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    rawText: d['text'],
+  }
+}
+
+export function subagentSteerPreview(view: SubagentSteerView, maxChars = 120): string {
+  return extractCleanPreviewLine(view.guidance, maxChars)
+}
+
+// ---------------------------------------------------------------------------
 // Workflow library & resume_failed parsers
 // ---------------------------------------------------------------------------
 

@@ -20,6 +20,7 @@ export interface SwarmClientComponents {
   SwarmWorkbenchPanel: (p: { conversation?: ConversationSummary; params?: Readonly<Record<string, unknown>> }) => React.ReactElement
   SwarmBoardReportCard: (p: TimelineRendererProps) => React.ReactElement
   SwarmBoardWakeupCard: (p: TimelineRendererProps) => React.ReactElement
+  SwarmSilentExitNudgeCard: (p: TimelineRendererProps) => React.ReactElement
 }
 
 export interface ActionCallRecord {
@@ -253,6 +254,7 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
     SwarmWorkbenchPanel: rawModule['SwarmWorkbenchPanel'] as SwarmClientComponents['SwarmWorkbenchPanel'],
     SwarmBoardReportCard: rawModule['SwarmBoardReportCard'] as SwarmClientComponents['SwarmBoardReportCard'],
     SwarmBoardWakeupCard: rawModule['SwarmBoardWakeupCard'] as SwarmClientComponents['SwarmBoardWakeupCard'],
+    SwarmSilentExitNudgeCard: rawModule['SwarmSilentExitNudgeCard'] as SwarmClientComponents['SwarmSilentExitNudgeCard'],
   }
 
   let stubDocs: Record<string, unknown> = {}

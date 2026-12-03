@@ -193,7 +193,11 @@ describe('swarm-client-model', () => {
     const renderers = recorded
       .filter((r) => r.method === 'timelineRenderer')
       .map((r) => (r.spec['matchMeta'] as { renderer: string }).renderer)
-    assert.deepEqual(renderers, ['swarm:board-report', 'swarm:board-wakeup'], '后端仍写入的回执行保留极简渲染器')
+    assert.deepEqual(
+      renderers,
+      ['swarm:board-report', 'swarm:board-wakeup', 'swarm:silent-exit-nudge'],
+      '后端仍写入的回执行保留极简渲染器',
+    )
 
     const completers = recorded.filter((r) => r.method === 'composerCompleter').map((r) => ({
       id: r.spec['id'],
@@ -745,5 +749,32 @@ describe('swarm-client-model', () => {
     const single = parseBoardReportMeta({ conversationId: 50, entry: e1 })
     assert.equal(single.reportCount, 1)
     assert.equal(single.idleCatchup, true)
+  })
+
+  test('parseSilentExitNudgeMeta: 提取 groupId / workerName / taskSeq 并容忍缺失字段', { timeout: 60_000 }, async () => {
+    const { parseSilentExitNudgeMeta } = await import(
+      new URL('../../plugins/src/swarm/client/board-model.ts', import.meta.url).href
+    )
+    const entry = {
+      id: 'nudge-1',
+      kind: 'helmx.input',
+      data: {
+        text: '<swarm_silent_exit_nudge group="grp-1" worker="author" taskSeq="4">...</swarm_silent_exit_nudge>',
+        meta: {
+          renderer: 'swarm:silent-exit-nudge',
+          groupId: 'grp-1',
+          workerName: 'author',
+          taskSeq: 4,
+          attempt: 1,
+        },
+      },
+    }
+    const parsed = parseSilentExitNudgeMeta({ conversationId: 51, entry })
+    assert.equal(parsed.renderer, 'swarm:silent-exit-nudge')
+    assert.equal(parsed.groupId, 'grp-1')
+    assert.equal(parsed.workerName, 'author')
+    assert.equal(parsed.taskSeq, 4)
+    assert.equal(parsed.attempt, 1)
+    assert.match(parsed.rawText, /swarm_silent_exit_nudge/)
   })
 })

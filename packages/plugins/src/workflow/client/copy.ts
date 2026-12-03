@@ -99,6 +99,20 @@ export const COPY = {
   reportNoResult: { en: 'No result payload.', 'zh-CN': '无返回内容。' },
   reportOtherTasks: { en: 'Other running tasks', 'zh-CN': '其余运行中任务' },
 
+  // Subagent steer
+  steerCardTitle: { en: 'Parent Steer', 'zh-CN': '父会话插话引导' },
+  steerInvalidTitle: { en: 'Invalid Parent Steer', 'zh-CN': '无效父会话插话' },
+  steerInvalidBadge: { en: 'Corrupted', 'zh-CN': '数据损坏' },
+  steerInvalidPreview: { en: 'Unrecognized steer payload', 'zh-CN': '无法解析插话载荷' },
+  steerInvalidCallout: {
+    en: 'The steer metadata is incomplete or corrupted. Raw message content is shown below.',
+    'zh-CN': '父会话插话元数据缺失或损坏，以下保留原始消息内容。',
+  },
+  steerKvRunId: { en: 'Run ID', 'zh-CN': '运行 ID' },
+  steerKvParent: { en: 'From session', 'zh-CN': '来源会话' },
+  steerKvDeliveredAt: { en: 'Sent', 'zh-CN': '发送时间' },
+  steerGuidanceSection: { en: 'Guidance', 'zh-CN': '纠偏内容' },
+
   // Workbench & Run card
   workbenchTitle: { en: 'Workflows & Subagents', 'zh-CN': '工作流与子代理' },
   workbenchLibrary: { en: 'Library', 'zh-CN': '工作流库' },
@@ -245,6 +259,10 @@ export function fallbackConversationTitle(id: number, locale: HelmxLocale = DEFA
 
 export function traceOpenChildLabel(id: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   return zh(locale) ? `打开子会话 #${id}` : `Open subagent conversation #${id}`
+}
+
+export function traceOpenParentLabel(id: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale) ? `打开父会话 #${id}` : `Open parent conversation #${id}`
 }
 
 export function traceOpenWorkbenchRunLabel(runId: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {

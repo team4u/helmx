@@ -6,6 +6,7 @@ import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.j
 import {
   ACTIONABLE_WAKE_KINDS,
   MAX_UNANSWERED_RECOVERY_RETRIES,
+  SILENT_EXIT_NUDGE_RENDERER,
   hasPendingDeliverableWakeup,
   isIdleCatchupExhausted,
   isLifecycleTeardownError,
@@ -478,7 +479,18 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         await ports.ctx.host.submitInputGuarded(
           input.conversationId,
           prompt,
-          { origin: 'agent', whenBusy: 'followUp', requestId },
+          {
+            origin: 'agent',
+            whenBusy: 'followUp',
+            requestId,
+            meta: {
+              renderer: SILENT_EXIT_NUDGE_RENDERER,
+              groupId: input.groupId,
+              workerName: input.memberName,
+              taskSeq,
+              ...(attempt > 0 ? { attempt } : {}),
+            },
+          },
           {
             expectedOwnership: 'helmx',
             ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),

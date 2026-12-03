@@ -44,9 +44,10 @@ export function useConversationPaneTimeline(
         ...(live !== undefined ? { live } : {}),
         working: isWorking,
         compacting: isCompacting,
+        timelineRenderers: groupedUi.timelineRenderers,
         toolViews: groupedUi.toolViews,
       }),
-    [settledTimelinePrefix, live, isWorking, isCompacting, groupedUi.toolViews],
+    [settledTimelinePrefix, live, isWorking, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews],
   )
   const timelineItems = useMemo(
     () =>

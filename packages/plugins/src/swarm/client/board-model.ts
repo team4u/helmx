@@ -44,6 +44,14 @@ export interface BoardWakeupReceiptMeta {
   posts: BoardReceiptPost[]
   truncatedPostsCount?: number
 }
+export interface SilentExitNudgeReceiptMeta {
+  renderer?: string
+  groupId?: string
+  workerName?: string
+  taskSeq?: number
+  attempt?: number
+  rawText: string
+}
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
@@ -366,6 +374,25 @@ export function parseBoardWakeupMeta(props: TimelineRendererProps): BoardWakeupR
   return {
     ...base,
     ...(workerName !== undefined ? { workerName } : {}),
+  }
+}
+
+export function parseSilentExitNudgeMeta(props: TimelineRendererProps): SilentExitNudgeReceiptMeta {
+  const data = isPlainObject(props.entry.data) ? props.entry.data : undefined
+  const meta = data && isPlainObject(data['meta']) ? data['meta'] : undefined
+  const rawText = typeof data?.['text'] === 'string' ? data['text'] : ''
+  const renderer = isNonEmptyStr(meta?.['renderer']) ? meta['renderer'] : undefined
+  const groupId = isNonEmptyStr(meta?.['groupId']) ? meta['groupId'] : undefined
+  const workerName = isNonEmptyStr(meta?.['workerName']) ? meta['workerName'] : undefined
+  const taskSeq = isPosInt(meta?.['taskSeq']) ? meta['taskSeq'] : undefined
+  const attempt = isPosInt(meta?.['attempt']) ? meta['attempt'] : undefined
+  return {
+    ...(renderer !== undefined ? { renderer } : {}),
+    ...(groupId !== undefined ? { groupId } : {}),
+    ...(workerName !== undefined ? { workerName } : {}),
+    ...(taskSeq !== undefined ? { taskSeq } : {}),
+    ...(attempt !== undefined ? { attempt } : {}),
+    rawText,
   }
 }
 

@@ -135,6 +135,12 @@ export interface PluginCardItem {
   entry: ConversationEntry
   entries?: ConversationEntry[]
   renderer: QualifiedRenderer
+  /** Present while this card represents a queued pi.inbox submission not yet placed into entries. */
+  queuedMode?: 'steer' | 'followUp'
+  /** Input origin carried by a queued helmx.input submission (drives queued header / promote action). */
+  origin?: InputOrigin
+  /** Durable SDK submissionId of a queued plugin card (avoids parsing `queued:` prefixes). */
+  queuedSubmissionId?: string
 }
 
 export type TimelineItem = HumanInputItem | DividerItem | PluginCardItem | AssistantTurn

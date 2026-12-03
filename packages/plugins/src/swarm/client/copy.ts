@@ -236,6 +236,34 @@ export const panelPostTargets = (post: { to: string[] }): string =>
 export const SW_BOARD_MESSAGE_TITLE = L('Board message', '看板消息')
 export const SW_BOARD_IDLE_TITLE = L('All members idle', '全员空闲')
 export const SW_BOARD_WAKEUP_TITLE = L('Swarm wakeup', '协同唤醒')
+export const SW_NUDGE_TITLE = L('Board post reminder', '看板回帖提醒')
+export const SW_NUDGE_BADGE = L('Nudge', '续催')
+export const SW_NUDGE_KV_TASK = L('Task post', '关联任务')
+export const SW_NUDGE_KV_MEMBER = L('Member', '成员')
+export const SW_NUDGE_KV_GROUP = L('Group', '协同组')
+export const swNudgeSummary = (taskSeq: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  taskSeq !== undefined
+    ? T(locale, `Task #${taskSeq} finished without posting to the board`, `任务 #${taskSeq} 结束未发看板消息`)
+    : T(locale, 'Turn finished without posting to the board', '回合结束未发看板消息')
+export const swNudgeExplanation = (
+  taskSeq: number | undefined,
+  workerName: string | undefined,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string => {
+  const actor = workerName ? `@${workerName}` : T(locale, 'The member', '该成员')
+  if (taskSeq !== undefined) {
+    return T(
+      locale,
+      `${actor} finished the turn for board task #${taskSeq} without calling swarm_board_post. Reminded to publish the outcome with refs: [${taskSeq}].`,
+      `${actor} 在处理看板任务 #${taskSeq} 结束时未调用 swarm_board_post，已提醒其补充回帖（引用 #${taskSeq}）。`,
+    )
+  }
+  return T(
+    locale,
+    `${actor} finished the turn without calling swarm_board_post. Reminded to publish the outcome to the board.`,
+    `${actor} 在回合结束时未调用 swarm_board_post，已提醒其将结果发回看板。`,
+  )
+}
 export const SW_WAKE_OVERRIDE_SILENT = L('No wake', '未唤醒')
 export const SW_WAKE_OVERRIDE_WOKE = L('Woke', '已唤醒')
 export const SW_RECEIPT_BODY_TRUNCATED = L('Message truncated — open workbench for full text', '正文已截断，可打开工作台查看全文')

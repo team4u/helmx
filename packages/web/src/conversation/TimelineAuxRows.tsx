@@ -10,6 +10,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
+import { TimelineQueuedHead } from './TimelineQueuedHead.js'
 import type { DividerItem, EditRequestTarget, PluginCardItem } from './timeline-model.js'
 
 export function ContextDivider({ item, conversationId }: { item: DividerItem; conversationId?: number }) {
@@ -55,10 +56,33 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
   )
 }
 
-export function PluginCard({ item, conversationId }: { item: PluginCardItem; conversationId: number }) {
+export function PluginCard({
+  item,
+  conversationId,
+  conversation,
+  onPromoteQueued,
+}: {
+  item: PluginCardItem
+  conversationId: number
+  conversation?: ConversationSummary
+  onPromoteQueued?: (subId: string) => Promise<void>
+}) {
   const { t } = useWebLocale()
+  const isQueued = item.queuedMode !== undefined
+  const subId =
+    item.queuedSubmissionId ??
+    (item.entryId.startsWith('queued:') ? item.entryId.slice('queued:'.length) : item.entryId)
   return (
-    <div className="plugin-card">
+    <div className={`plugin-card timeline-plugin-card${isQueued ? ' timeline-plugin-card-queued' : ''}`}>
+      {isQueued && conversation !== undefined ? (
+        <TimelineQueuedHead
+          mode={item.queuedMode!}
+          origin={item.origin ?? 'agent'}
+          submissionId={subId}
+          conversation={conversation}
+          onPromoteQueued={onPromoteQueued}
+        />
+      ) : null}
       <PluginUiView
         pluginId={item.renderer.pluginId}
         spec={item.renderer.spec}

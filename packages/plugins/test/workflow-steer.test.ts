@@ -185,7 +185,17 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
       origin: 'agent',
       whenBusy: 'steer',
       whenIdle: 'reject',
-      meta: { kind: 'subagent_steer', runId: 'wf_run0000000001' },
+      meta: {
+        kind: 'subagent_steer',
+        runId: 'wf_run0000000001',
+        renderer: 'workflow:subagent-steer',
+        steer: {
+          runId: 'wf_run0000000001',
+          guidance: '请优先补测试',
+          parentConversationId: 1,
+          callerConversationId: 1,
+        },
+      },
     })
     assert.deepEqual(call.guard, { expectedOwnership: 'helmx', expectedStateSeq: 7 })
   })
@@ -632,7 +642,17 @@ describe('workflow 插件 steer 动作（端到端）', () => {
       origin: 'agent',
       whenBusy: 'steer',
       whenIdle: 'reject',
-      meta: { kind: 'subagent_steer', runId },
+      meta: {
+        kind: 'subagent_steer',
+        runId,
+        renderer: 'workflow:subagent-steer',
+        steer: {
+          runId,
+          guidance: '优先修复失败的测试',
+          parentConversationId: 1,
+          callerConversationId: 1,
+        },
+      },
     })
     assert.deepEqual(call.guard, { expectedOwnership: 'helmx', expectedStateSeq: 7 })
     await host.dispose()

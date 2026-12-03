@@ -18,7 +18,7 @@
  * (resolveOutlineReadingBaseline) so a short trailing section that can never cross 96px still activates.
  */
 
-import type { TimelineItem } from './timeline-model.js'
+import { isQueuedTimelineItem, type TimelineItem } from './timeline-model.js'
 
 // ---------------------------------------------------------------------------
 // Height-estimate buckets
@@ -167,7 +167,7 @@ export function resolveContainmentClass(
   enabled: boolean,
 ): string {
   if (!enabled) return ''
-  if (item.kind === 'human' && item.queuedMode !== undefined) return ''
+  if (isQueuedTimelineItem(item)) return ''
   if (item.kind === 'assistant') {
     if (item.live) return ''
     if (item.key === exclusions.latestAssistantKey) return ''

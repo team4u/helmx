@@ -1154,7 +1154,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     const workerConvId = 11
     const locks = new Map<string, Promise<unknown>>()
     const errors: Array<{ title: string; detail: unknown }> = []
-    const submitted: Array<{ conversationId: number; requestId: string; text: string }> = []
+    const submitted: Array<{ conversationId: number; requestId: string; text: string; opts?: Record<string, unknown> }> = []
     const submissions = new Map<string, { status: 'queued' | 'placed' | 'done' | 'unanswered' }>()
     const convs = new Map<number, { status: 'idle' | 'working' | 'error'; completionSeq: number }>([
       [10, { status: 'idle', completionSeq: 1 }],
@@ -1224,9 +1224,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
         deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string }) => {
           submitted.push({ conversationId: id, requestId: opts?.requestId ?? '', text })
         },
-        submitInputGuarded: async (id: number, text: string, opts?: { requestId?: string }) => {
+        submitInputGuarded: async (id: number, text: string, opts?: { requestId?: string; meta?: Record<string, unknown> }) => {
           const requestId = opts?.requestId ?? ''
-          submitted.push({ conversationId: id, requestId, text })
+          submitted.push({ conversationId: id, requestId, text, opts: opts as Record<string, unknown> })
           submissions.set(`${id}:${requestId}`, { status: 'done' })
           if (requestId.startsWith('swarm-wakeup:')) {
             // 内核语义：submitInputGuarded 接纳后即返回、回合异步结算；这里让回合先结算，再放行 dispatcher 的游标写入。
@@ -1294,6 +1294,13 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     // 2) 放行晚到的游标写入后仍续催一次（静默退场不再被吞），且晚到写入不破坏续催状态
     cursorGate.resolve()
     await waitFor(() => submitted.some((s) => s.requestId === `swarm-nudge:${groupId}:mute:1`) && memberNow().inflightNudge === undefined)
+    const nudgeSubmit = submitted.find((s) => s.requestId === `swarm-nudge:${groupId}:mute:1`)
+    assert.deepEqual(nudgeSubmit?.opts?.['meta'], {
+      renderer: 'swarm:silent-exit-nudge',
+      groupId,
+      workerName: 'mute',
+      taskSeq: 1,
+    })
     const nudged = memberNow()
     assert.equal(nudged.readCursorSeq, 1)
     assert.equal(nudged.lastWakeTaskSeq, 1)

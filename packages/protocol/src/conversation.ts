@@ -363,6 +363,8 @@ export interface QueuedConversationInput {
   attachments?: ConversationAttachmentRef[]
   /** Host-stamped provenance when submitted by a declared Human Channel plugin. */
   channel?: ConversationInputChannel
+  /** Validated, redacted input metadata carried on the queued `helmx.input` entry (e.g. `renderer` and card payloads). */
+  meta?: Record<string, unknown>
 }
 
 /** Conversation live incremental view (transient SSE `conversation.live` frame payload and snapshot/resumed `conversationLives`). */

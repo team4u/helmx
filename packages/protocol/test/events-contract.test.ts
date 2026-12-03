@@ -493,4 +493,39 @@ test('live-delta: diffConversationLive / applyConversationLiveDelta round-trip m
   assert.throws(() => applyConversationLiveDelta(undefined, delta), /mismatch/)
   assert.throws(() => applyConversationLiveDelta({ ...base, rev: 9 }, delta), /mismatch/)
   assert.throws(() => applyConversationLiveDelta(base, { ...delta, rev: 1 }), /metadata/)
+
+  // queuedInputs[].meta preserved through diff & apply (omitted when unchanged, updated when changed)
+  const withMeta: ConversationLive = {
+    ...base,
+    queuedInputs: [
+      {
+        id: 'q1',
+        submissionId: '1',
+        text: 'report',
+        mode: 'steer',
+        origin: 'agent',
+        createdAt: 100,
+        meta: { renderer: 'workflow:background-report', backgroundRunId: 'wf_1', report: { runId: 'wf_1', status: 'completed' } },
+      },
+    ],
+    rev: 10,
+  }
+  const sameMetaDelta = diffConversationLive(withMeta, { ...withMeta, text: 'Hello!', rev: 11 }, 10, 11)
+  assert.equal(sameMetaDelta.queuedInputs, undefined, 'unchanged queuedInputs with meta omitted from delta')
+  const appliedSameMeta = applyConversationLiveDelta(withMeta, sameMetaDelta)
+  assert.deepEqual(appliedSameMeta.queuedInputs, withMeta.queuedInputs)
+
+  const changedMeta: ConversationLive = {
+    ...withMeta,
+    queuedInputs: [
+      {
+        ...withMeta.queuedInputs![0]!,
+        meta: { renderer: 'workflow:background-report', backgroundRunId: 'wf_1', report: { runId: 'wf_1', status: 'failed' } },
+      },
+    ],
+    rev: 12,
+  }
+  const changedMetaDelta = diffConversationLive(withMeta, changedMeta, 10, 12)
+  assert.ok(changedMetaDelta.queuedInputs !== undefined)
+  assert.deepEqual(applyConversationLiveDelta(withMeta, changedMetaDelta), changedMeta)
 })

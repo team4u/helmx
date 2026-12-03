@@ -12,10 +12,10 @@
  *   observer end / stopObserving / close so no ghost frame follows deletion.
  */
 
-import type { ConversationLive } from '@helmx/protocol'
+import type { ConversationLive, QueuedConversationInput } from '@helmx/protocol'
 import { sameConversationLiveContent, sameQueuedInputs } from '@helmx/protocol'
-import { deriveConversationLive } from '../entries.js'
-import type { LiveStateShape } from '../conversation-mirror.js'
+import { deriveConversationLive, deriveQueuedInputs } from '../entries.js'
+import type { ConversationMirror, LiveStateShape } from '../conversation-mirror.js'
 import type { TrackerCore } from './tracker-core.js'
 
 /** Live throttling window (ms): 75ms inside 50-100ms range balances SSE frame rate against commit load. */
@@ -49,7 +49,8 @@ export class TrackerLive {
         }
         return
       }
-      const cleanup = deriveConversationLive(id, live, Date.now(), inboxItems)
+      const now = Date.now()
+      const cleanup = deriveConversationLive(id, live, now, inboxItems, this.queuedInputsOf(mirror, now))
       this.sendNow(id, cleanup)
       return
     }
@@ -66,7 +67,8 @@ export class TrackerLive {
         return
       }
     }
-    const snapshot = deriveConversationLive(id, live, Date.now(), inboxItems)
+    const now = Date.now()
+    const snapshot = deriveConversationLive(id, live, now, inboxItems, this.queuedInputsOf(mirror, now))
     const prevEmitted = mirror?.lastEmittedLive
     // Align previous-queue check: uninitialized counts as empty (so first empty queue never falsely bypasses throttle);
     // only actual queue changes bypass the 75ms throttle.
@@ -99,11 +101,13 @@ export class TrackerLive {
       mirror.liveDirty = false
     }
     if (this.core.events.onLiveChanged === undefined) return
+    const now = Date.now()
     const snapshot = deriveConversationLive(
       conversationId,
       mirror?.live,
-      Date.now(),
+      now,
       mirror?.inbox,
+      this.queuedInputsOf(mirror, now),
     )
     const prevEmitted = mirror?.lastEmittedLive
     if (
@@ -142,7 +146,8 @@ export class TrackerLive {
       const hasStream =
         live?.generation !== undefined || (live?.tools?.length ?? 0) > 0 || (live?.nestedTools?.length ?? 0) > 0
       if (!hasRun && !hasStream && (inboxItems?.length ?? 0) === 0) continue
-      const snapshot = deriveConversationLive(id, live, Date.now(), inboxItems)
+      const now = Date.now()
+      const snapshot = deriveConversationLive(id, live, now, inboxItems, this.queuedInputsOf(mirror, now))
       // On idle conversations, keep only when queued inputs exist (queue-only); never emit empty idle live views.
       if (!hasRun && !hasStream && (snapshot.queuedInputs?.length ?? 0) === 0) continue
       out.push(snapshot)
@@ -165,10 +170,11 @@ export class TrackerLive {
   private flushPending(id: number): void {
     const mirror = this.core.mirrors.get(id)
     if (mirror === undefined) return
+    const now = Date.now()
     const snapshot =
       mirror.pendingLive ??
       (mirror.liveDirty
-        ? deriveConversationLive(id, mirror.live, Date.now(), mirror.inbox)
+        ? deriveConversationLive(id, mirror.live, now, mirror.inbox, this.queuedInputsOf(mirror, now))
         : undefined)
     mirror.pendingLive = undefined
     mirror.liveDirty = false
@@ -177,5 +183,24 @@ export class TrackerLive {
     mirror.lastEmittedLive = snapshot
     mirror.lastEmittedInbox = mirror.inbox
     this.core.events.onLiveChanged?.(snapshot)
+  }
+
+  /** Reuse derived `QueuedConversationInput[]` while `mirror.inbox` holds the same array reference. */
+  private queuedInputsOf(mirror: ConversationMirror | undefined, fallbackCreatedAt: number): QueuedConversationInput[] {
+    const inbox = mirror?.inbox
+    if (inbox === undefined || inbox.length === 0) {
+      if (mirror !== undefined) {
+        mirror.cachedQueuedInbox = undefined
+        mirror.cachedQueuedInputs = undefined
+      }
+      return []
+    }
+    if (mirror!.cachedQueuedInbox === inbox && mirror!.cachedQueuedInputs !== undefined) {
+      return mirror!.cachedQueuedInputs
+    }
+    const derived = deriveQueuedInputs(inbox, fallbackCreatedAt)
+    mirror!.cachedQueuedInbox = inbox
+    mirror!.cachedQueuedInputs = derived
+    return derived
   }
 }

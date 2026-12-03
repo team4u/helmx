@@ -3,12 +3,13 @@
  */
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
-import { Badge, HelmxIcon, IconButton, resolveLocalizedText } from '@helmx/ui'
+import { Badge, HelmxIcon, IconButton, KvGrid, resolveLocalizedText } from '@helmx/ui'
 import { MarkdownView, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import {
   isReceiptDefaultOpen,
   parseBoardReportMeta,
   parseBoardWakeupMeta,
+  parseSilentExitNudgeMeta,
   postDigestLine,
   postKindBadgeTone,
   selectReceiptLeadPost,
@@ -302,5 +303,79 @@ export function SwarmBoardWakeupCard(props: TimelineRendererProps): ReactNode {
       groupId={meta.groupId}
       workerName={meta.workerName}
     />
+  )
+}
+
+export function SwarmSilentExitNudgeCard(props: TimelineRendererProps): ReactNode {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const meta = useMemo(() => parseSilentExitNudgeMeta(props), [props])
+  const [open, setOpen] = useState(false)
+  const bodyId = useId()
+
+  const title = resolveLocalizedText(C.SW_NUDGE_TITLE, locale)
+  const badgeText = resolveLocalizedText(C.SW_NUDGE_BADGE, locale)
+  const summary = C.swNudgeSummary(meta.taskSeq, locale)
+  const actorText = meta.workerName !== undefined ? `@${meta.workerName}` : undefined
+  const toggleLabel = C.swReceiptToggleLabel(actorText ? `${title} · ${actorText}` : title, open, locale)
+  const openParams: Record<string, unknown> | undefined =
+    meta.groupId !== undefined || meta.taskSeq !== undefined
+      ? {
+          ...(meta.groupId !== undefined ? { groupId: meta.groupId } : {}),
+          ...(meta.taskSeq !== undefined ? { postSeq: meta.taskSeq } : {}),
+        }
+      : undefined
+
+  const kvItems: Array<{ key: ReactNode; value: ReactNode }> = [
+    ...(actorText !== undefined ? [{ key: resolveLocalizedText(C.SW_NUDGE_KV_MEMBER, locale), value: <span className="mono">{actorText}</span> }] : []),
+    ...(meta.taskSeq !== undefined ? [{ key: resolveLocalizedText(C.SW_NUDGE_KV_TASK, locale), value: <span className="mono tabular-nums">{`#${meta.taskSeq}`}</span> }] : []),
+    ...(meta.groupId !== undefined ? [{ key: resolveLocalizedText(C.SW_NUDGE_KV_GROUP, locale), value: <span className="mono">{meta.groupId}</span> }] : []),
+  ]
+
+  return (
+    <div className="trace-entry">
+      <div className="trace-row sw-receipt-row">
+        <button
+          type="button"
+          className="trace-row-left sw-receipt-toggle"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          aria-label={toggleLabel}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} className="trace-row-chevron" />
+          <HelmxIcon name="bell" size={12} />
+          <span className="trace-tool-name sw-receipt-title">{title}</span>
+          <Badge tone="warn" className="sw-receipt-kind">{badgeText}</Badge>
+          {actorText !== undefined ? <span className="sw-receipt-actor mono">{actorText}</span> : null}
+          <span className="trace-tool-summary" title={summary}>{summary}</span>
+        </button>
+
+        <span className="trace-row-right sw-receipt-right">
+          {meta.taskSeq !== undefined ? (
+            <span className="sw-receipt-seq-range mono tabular-nums">{`#${meta.taskSeq}`}</span>
+          ) : null}
+          {openParams !== undefined ? (
+            <IconButton
+              variant="ghost"
+              size="xs"
+              icon="external-link"
+              className="sw-receipt-open-btn"
+              label={resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)}
+              onClick={() => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams)}
+            />
+          ) : null}
+        </span>
+      </div>
+
+      <div id={bodyId} hidden={!open}>
+        {open ? (
+          <div className="trace-expanded-body sw-receipt-expanded selectable">
+            {kvItems.length > 0 ? <KvGrid items={kvItems} /> : null}
+            <div className="sw-receipt-note">{C.swNudgeExplanation(meta.taskSeq, meta.workerName, locale)}</div>
+          </div>
+        ) : null}
+      </div>
+    </div>
   )
 }

@@ -16,6 +16,7 @@ import type {
   PluginUiContribution,
 } from '@helmx/protocol'
 import { groupUiContributions } from '../src/lib/types.js'
+import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { buildTimelineItems, queuedAgentTextCollapse } from '../src/conversation/timeline-model.js'
 import { buildConversationOutline } from '../src/conversation/outline-model.js'
 import { resolveContainmentClass } from '../src/conversation/timeline-containment-model.js'
@@ -501,6 +502,242 @@ test('HumanMessage & ConversationTimeline: 仅运行中 followUp 且 origin=agen
     assert.equal(host.querySelectorAll('button.msg-queued-promote-btn').length, 0, '暂停态不应渲染立即冲刷按钮')
   } finally {
     conversationsApi.promote = originalPromote
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
+test('queuedInputs 携带 meta.renderer 时渲染为插件卡：支持 steer/followUp、立即冲刷、暂停横幅、containment 豁免、无闪烁转正与不提前合并', { timeout: 60_000 }, async () => {
+  const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+  const { conversationsApi } = await import('../src/lib/api.js')
+  const originalPromote = conversationsApi.promote
+  const promotes: Array<{ id: number; submissionId: string | number }> = []
+  conversationsApi.promote = async (id, submissionId) => {
+    promotes.push({ id, submissionId })
+    return { status: 'promoted' }
+  }
+
+  const rendererUi: PluginUiContribution[] = [
+    {
+      pluginId: 'ext:reports',
+      surface: 'timeline.renderer',
+      spec: {
+        id: 'queued-report-card',
+        kinds: ['helmx.input'],
+        matchMeta: { renderer: 'ext:queued-report' },
+        coalesceAdjacent: true,
+        client: { module: 'index.tsx', export: 'QueuedReportCard' },
+      },
+    },
+  ]
+  const grouped = groupUiContributions(rendererUi)
+
+  function QueuedReportCard(props: { entry: ConversationEntry }) {
+    const data = props.entry.data as { text?: string; meta?: { title?: string } } | undefined
+    return e('div', { 'data-testid': 'queued-report-card' }, data?.meta?.title ?? data?.text ?? 'card')
+  }
+  seedPluginClientModule('ext:reports', 'index.tsx', { QueuedReportCard })
+
+  const settledEntry: ConversationEntry = {
+    id: '80',
+    kind: 'helmx.input',
+    data: {
+      id: 'req-settled',
+      text: 'settled report',
+      origin: 'agent',
+      createdAt: 1,
+      meta: { renderer: 'ext:queued-report', title: 'Settled Card' },
+    },
+  }
+  const qSteer: NonNullable<ConversationLive['queuedInputs']>[number] = {
+    id: 'req-steer',
+    submissionId: '91',
+    text: 'steer report raw',
+    mode: 'steer',
+    origin: 'agent',
+    createdAt: 2,
+    meta: { renderer: 'ext:queued-report', title: 'Steer Card' },
+  }
+  const qFollow1: NonNullable<ConversationLive['queuedInputs']>[number] = {
+    id: 'req-fu-1',
+    submissionId: '92',
+    text: 'followup report 1',
+    mode: 'followUp',
+    origin: 'agent',
+    createdAt: 3,
+    meta: { renderer: 'ext:queued-report', title: 'FollowUp Card 1' },
+  }
+  const qFollow2: NonNullable<ConversationLive['queuedInputs']>[number] = {
+    id: 'req-fu-2',
+    submissionId: '93',
+    text: 'followup report 2',
+    mode: 'followUp',
+    origin: 'agent',
+    createdAt: 4,
+    meta: { renderer: 'ext:queued-report', title: 'FollowUp Card 2' },
+  }
+
+  // 1) Pure model: queued items match renderer, preserve key across queued->settled, and never coalesce in queue.
+  const queuedItems = buildTimelineItems([settledEntry], {
+    live: {
+      conversationId: 1,
+      text: '',
+      tools: [],
+      updatedAt: 10,
+      queuedInputs: [qSteer, qFollow1, qFollow2],
+    },
+    timelineRenderers: grouped.timelineRenderers,
+  })
+  assert.deepEqual(
+    queuedItems.map((it) => it.kind),
+    ['plugin-card', 'plugin-card', 'plugin-card', 'plugin-card'],
+    'queued plugin cards must stay distinct and never coalesce with settled or sibling queued cards',
+  )
+  assert.equal(queuedItems[0]!.key, 'card:id:req-settled')
+  assert.equal(queuedItems[1]!.key, 'card:id:req-steer')
+  if (queuedItems[1]!.kind === 'plugin-card') {
+    assert.equal(queuedItems[1]!.queuedMode, 'steer')
+    assert.equal(queuedItems[1]!.origin, 'agent')
+    assert.equal(queuedItems[1]!.queuedSubmissionId, '91')
+  }
+  assert.equal(resolveContainmentClass(queuedItems[1]!, { releasedEntryIds: new Set() }, true), '', 'queued plugin-card must bypass CSS containment')
+
+  const settledAfter = buildTimelineItems(
+    [
+      settledEntry,
+      {
+        id: '81',
+        kind: 'helmx.input',
+        data: { id: 'req-steer', text: qSteer.text, origin: 'agent', createdAt: 2, meta: qSteer.meta },
+      },
+    ],
+    { timelineRenderers: grouped.timelineRenderers },
+  )
+  assert.equal(settledAfter.length, 1, 'settled adjacent coalescing works normally')
+  const singleSettled = buildTimelineItems(
+    [
+      {
+        id: '81',
+        kind: 'helmx.input',
+        data: { id: 'req-steer', text: qSteer.text, origin: 'agent', createdAt: 2, meta: qSteer.meta },
+      },
+    ],
+    { timelineRenderers: grouped.timelineRenderers },
+  )
+  assert.equal(singleSettled[0]!.key, queuedItems[1]!.key, 'stable card:id:<id> key prevents remount flicker on queued->settled transition')
+
+  // 2) DOM rendering: queued plugin cards render .timeline-plugin-card-queued + queued head + Flush now + paused notice, and fall back when plugin disabled.
+  const baseConv: ConversationSummary = {
+    id: 1,
+    title: '测试排队卡片',
+    profileId: 'assistant',
+    tags: [],
+    cwd: '/tmp',
+    model: 'faux/faux-1',
+    thinkingLevel: 'off',
+    status: 'working',
+    stateChangeSeq: 1,
+    completionSeq: 0,
+    unread: false,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const store = makeTestStore({
+    conversations: [baseConv],
+    conversationDetails: { 1: { ...baseConv, entries: [] } },
+    uiContributions: rendererUi,
+    plugins: [
+      {
+        id: 'ext:reports',
+        name: 'Reports',
+        version: '0.1.0',
+        enabled: true,
+        status: 'active',
+        hooks: [],
+        actions: [],
+        tools: [],
+        clientHashes: { 'index.tsx': 'seeded' },
+      },
+    ],
+  })
+  const live: ConversationLive = {
+    conversationId: 1,
+    text: '',
+    tools: [],
+    updatedAt: 10,
+    queuedInputs: [qSteer, qFollow1],
+  }
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(ConversationTimeline, {
+            conversation: baseConv,
+            detailEntries: [],
+            live,
+            onRequestEdit: () => {},
+          }),
+        ),
+      )
+    })
+    await act(async () => {})
+
+    assert.equal(host.querySelectorAll('.timeline-plugin-card-queued').length, 2)
+    assert.equal(host.querySelectorAll('[data-testid="queued-report-card"]').length, 2)
+    assert.equal(host.querySelectorAll('.msg-human-pill').length, 0, '命中插件卡的排队消息不得退回普通气泡')
+    assert.match(host.textContent ?? '', /Steer · injected at the next step boundary/)
+    assert.match(host.textContent ?? '', /Queued · sent after the current turn ends/)
+
+    const flushBtns = host.querySelectorAll<HTMLButtonElement>('button.msg-queued-promote-btn')
+    assert.equal(flushBtns.length, 1, '仅 followUp + origin=agent 排队卡片渲染立即冲刷按钮')
+    await act(async () => {
+      flushBtns[0]!.click()
+    })
+    assert.deepEqual(promotes, [{ id: 1, submissionId: 92 }])
+
+    // Paused (idle) state counts queued plugin cards in QueuedIdleNotice and hides Flush now.
+    const pausedConv: ConversationSummary = { ...baseConv, status: 'idle' }
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(ConversationTimeline, {
+            conversation: pausedConv,
+            detailEntries: [],
+            live,
+            onRequestEdit: () => {},
+          }),
+        ),
+      )
+    })
+    assert.match(host.textContent ?? '', /Paused with 2 queued message\(s\)\./)
+    assert.equal(host.querySelectorAll('button.msg-queued-promote-btn').length, 0)
+
+    // Disabling the plugin (removing its ui contribution) immediately falls back queued cards to TimelineHumanMessage.
+    act(() => {
+      store.updateLive((prev) => ({
+        ...prev,
+        plugins: prev.plugins.map((p) =>
+          p.id === 'ext:reports' ? { ...p, enabled: false, status: 'disabled' as const } : p,
+        ),
+        uiContributions: [],
+      }))
+    })
+    await act(async () => {})
+    assert.equal(host.querySelectorAll('[data-testid="queued-report-card"]').length, 0)
+    assert.equal(host.querySelectorAll('.msg-human-pill').length, 2)
+  } finally {
+    conversationsApi.promote = originalPromote
+    resetPluginClientCache()
     act(() => root.unmount())
     host.remove()
   }

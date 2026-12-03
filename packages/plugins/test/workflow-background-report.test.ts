@@ -22,11 +22,13 @@ mountSharedPluginNamespaces({ realHooks: true })
 
 let parsers: Awaited<ReturnType<typeof importWorkflowParsers>>
 let BackgroundReportCard: (props: TimelineRendererProps) => React.ReactElement
+let SubagentSteerCard: (props: TimelineRendererProps) => React.ReactElement
 
 before(async () => {
   parsers = await importWorkflowParsers()
   const client = await importWorkflowClientModule('index.tsx', undefined, { realHooks: true })
   BackgroundReportCard = client['BackgroundReportCard'] as typeof BackgroundReportCard
+  SubagentSteerCard = client['SubagentSteerCard'] as typeof SubagentSteerCard
 }, { timeout: 60_000 })
 
 interface ReportOverrides {
@@ -417,5 +419,91 @@ test('card: 字符串汇报通过 MarkdownView 渲染（含块级 Markdown 语�
     assert.ok(mdEl.classList.contains('wf-result-markdown'))
   } finally {
     wfUi.unmount()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 3. SubagentSteerCard（父会话插话纠偏）解析与 DOM 渲染
+// ---------------------------------------------------------------------------
+
+test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、展开显示来源/Markdown、复制纠偏正文、跳转父会话；损坏态默认展开）', { timeout: 60_000 }, async () => {
+  const validEntry: ConversationEntry = {
+    id: '91',
+    kind: 'helmx.input',
+    data: {
+      id: 'steer-1',
+      text: '父会话插话纠偏（后台运行 wf_steer_1）：\n先跑 `pnpm test:unit` 验证',
+      origin: 'agent',
+      createdAt: 1_700_000_000_000,
+      meta: {
+        kind: 'subagent_steer',
+        runId: 'wf_steer_1',
+        renderer: 'workflow:subagent-steer',
+        steer: {
+          runId: 'wf_steer_1',
+          guidance: '先跑 `pnpm test:unit` 验证',
+          parentConversationId: 12,
+          callerConversationId: 12,
+        },
+      },
+    },
+  }
+  const parsed = parsers.parseSubagentSteerEntry(validEntry)
+  assert.equal(parsed.invalid, false)
+  if (!parsed.invalid) {
+    assert.equal(parsed.runId, 'wf_steer_1')
+    assert.equal(parsed.guidance, '先跑 `pnpm test:unit` 验证')
+    assert.equal(parsed.parentConversationId, 12)
+  }
+
+  const h = createWorkflowHostHarness({ conversationId: 42, locale: 'zh-CN' })
+  const ui = h.mountNode(e(SubagentSteerCard, { entry: validEntry, conversationId: 42 }))
+  try {
+    const toggle = ui.container.querySelector<HTMLButtonElement>('button.wf-trace-toggle')
+    assert.ok(toggle !== null)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false', '有效 steer 卡片默认收起')
+    assert.match(ui.container.textContent ?? '', /父会话插话引导/)
+    assert.match(ui.container.textContent ?? '', /#12/)
+    assert.match(ui.container.textContent ?? '', /先跑 pnpm test:unit 验证/)
+
+    await withCapturedClipboard(async (copied) => {
+      const copyBtn = ui.container.querySelector<HTMLButtonElement>('button[aria-label*="Copy"], button[title*="Copy"], button[aria-label*="复制"], button[title*="复制"]')
+      assert.ok(copyBtn !== null, '应存在复制按钮')
+      await act(async () => {
+        copyBtn.click()
+      })
+      assert.deepEqual(copied, ['先跑 `pnpm test:unit` 验证'])
+    })
+
+    const openParentBtn = ui.container.querySelector<HTMLButtonElement>('button[aria-label="打开父会话 #12"]')
+    assert.ok(openParentBtn !== null)
+    act(() => openParentBtn.click())
+    assert.deepEqual(h.log.drawers, [12])
+
+    clickToggle(ui.container)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+    assert.match(ui.container.querySelector('.wf-report-expanded')?.textContent ?? '', /wf_steer_1/)
+    assert.ok(ui.container.querySelector('.wf-report-expanded [data-testid="markdown-view"].msg-ai-body') !== null)
+  } finally {
+    ui.unmount()
+  }
+
+  const invalidEntry: ConversationEntry = {
+    id: '92',
+    kind: 'helmx.input',
+    data: {
+      id: 'steer-bad',
+      text: 'raw steer fallback text',
+      origin: 'agent',
+      meta: { kind: 'subagent_steer', runId: 'wf_bad', renderer: 'workflow:subagent-steer' },
+    },
+  }
+  const badUi = h.mountNode(e(SubagentSteerCard, { entry: invalidEntry, conversationId: 42 }))
+  try {
+    assert.ok(badUi.container.querySelector('.trace-row.trace-row-error') !== null)
+    assert.equal(badUi.container.querySelector('button.wf-trace-toggle')?.getAttribute('aria-expanded'), 'true')
+    assert.match(badUi.container.querySelector('.wf-report-expanded')?.textContent ?? '', /raw steer fallback text/)
+  } finally {
+    badUi.unmount()
   }
 })

@@ -21,6 +21,7 @@ import type {
   ConversationInputChannel,
   ConversationLive,
   InputOrigin,
+  QueuedConversationInput,
   WhenBusy,
 } from '@helmx/protocol'
 import type { LiveCompactionFailureShape, LiveCompactionShape } from './context-usage.js'
@@ -110,6 +111,9 @@ export interface ConversationMirror {
   lastEmittedLive: ConversationLive | undefined
   /** Last inbox array reference observed at emit time (fast-paths queue-unchanged check while `liveTimer` is armed). */
   lastEmittedInbox: ReadonlyArray<InboxItemShape> | undefined
+  /** Memoized `QueuedConversationInput[]` keyed by `mirror.inbox` reference for O(1) `sameQueuedInputs` checks. */
+  cachedQueuedInbox: ReadonlyArray<InboxItemShape> | undefined
+  cachedQueuedInputs: QueuedConversationInput[] | undefined
   /** Semantic fingerprint of last emitted summary (status|doing|pendingAsk; suppresses duplicates). */
   lastSummaryKey: string | undefined
   /** Unique token per observe session; deleted along with mirror on stopObserving so stale async results cannot re-populate. */
@@ -150,6 +154,8 @@ export function createConversationMirror(): ConversationMirror {
     liveTimer: undefined,
     lastEmittedLive: undefined,
     lastEmittedInbox: undefined,
+    cachedQueuedInbox: undefined,
+    cachedQueuedInputs: undefined,
     lastSummaryKey: undefined,
     observeGeneration: undefined,
     lastAssistant: undefined,

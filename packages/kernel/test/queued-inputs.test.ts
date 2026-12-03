@@ -113,6 +113,46 @@ describe('deriveConversationLive queuedInputs', { timeout: 60_000 }, () => {
     const none = deriveConversationLive(1, undefined, 10, [])
     assert.equal(none.queuedInputs, undefined)
   })
+
+  it('preserves plain-object meta on queued inputs and drops non-plain meta shapes', { timeout: 60_000 }, () => {
+    const inbox: InboxItemLike[] = [
+      {
+        id: 21,
+        mode: 'steer',
+        entry: {
+          kind: 'helmx.input',
+          data: {
+            id: 'q-meta-ok',
+            text: 'report body',
+            origin: 'agent',
+            createdAt: 100,
+            meta: { renderer: 'workflow:background-report', backgroundRunId: 'wf_9', report: { runId: 'wf_9', status: 'completed' } },
+          },
+        },
+      },
+      {
+        id: 22,
+        mode: 'followUp',
+        entry: {
+          kind: 'helmx.input',
+          data: {
+            id: 'q-meta-arr',
+            text: 'bad meta array',
+            origin: 'agent',
+            createdAt: 101,
+            meta: ['not', 'plain'],
+          },
+        },
+      },
+    ]
+    const live = deriveConversationLive(1, undefined, 200, inbox)
+    assert.deepEqual(live.queuedInputs?.[0]?.meta, {
+      renderer: 'workflow:background-report',
+      backgroundRunId: 'wf_9',
+      report: { runId: 'wf_9', status: 'completed' },
+    })
+    assert.equal(live.queuedInputs?.[1]?.meta, undefined)
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -785,6 +825,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
       assert.equal(liveAfter.mode, 'steer')
       assert.equal(liveAfter.origin, 'agent')
       assert.equal(liveAfter.text, 'agent progress report')
+      assert.deepEqual(liveAfter.meta, { renderer: 'ext:custom-report', seq: 7 })
 
       // Idempotent repeat promote reports already_steer.
       const res2 = await kernel.conversations.promoteQueuedInput(conv.id, { submissionId: Number(qFollow.submissionId) })
@@ -815,6 +856,89 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
     } finally {
       releaseStep1()
       await kernel.close()
+    }
+  })
+
+  it('deliverAgentReport while busy preserves meta.renderer and meta.report in live.queuedInputs and reconnect snapshot', { timeout: 60_000 }, async () => {
+    const dir = await makeTempDir('helmx-queued-report-meta-')
+    const { models, faux } = makeFauxModels()
+    let releaseTurn1!: () => void
+    const turn1Started = new Promise<void>((resolve) => {
+      releaseTurn1 = resolve
+    })
+    let releaseStep1!: () => void
+    const step1Gate = new Promise<void>((resolve) => {
+      releaseStep1 = resolve
+    })
+
+    const kernel = await KernelRuntime.open({
+      dataDir: dir,
+      cwd: dir,
+      model: 'faux/faux-1',
+      models,
+    })
+    try {
+      await kernel.plugins.register({
+        id: 'ext:hold-report-gate',
+        definePlugin(ctx) {
+          ctx.tool({
+            name: 'hold_report_gate',
+            description: 'Hold turn 1 open',
+            inputSchema: { type: 'object', additionalProperties: false },
+            execute: async () => {
+              releaseTurn1()
+              await step1Gate
+              return 'step1 done'
+            },
+          })
+        },
+      })
+      kernel.refreshPluginTools()
+
+      faux.setResponses([
+        () => fauxAssistantMessage([fauxToolCall('hold_report_gate', {})], { stopReason: 'toolUse' }),
+        () => fauxAssistantMessage('after steered report'),
+      ])
+      const conv = await kernel.conversations.createConversation({ title: 'report-meta-queued' })
+      await kernel.conversations.submitInput(conv.id, 'run tool')
+      await turn1Started
+
+      const reportPayload = { runId: 'wf_queued_1', status: 'completed', result: 'all checks passed', otherRunningTasks: [] }
+      await kernel.conversations.deliverAgentReport(conv.id, '后台子代理任务已结算', {
+        whenBusy: 'steer',
+        requestId: 'helmx:subagent-report:wf_queued_1',
+        meta: {
+          renderer: 'workflow:background-report',
+          backgroundRunId: 'wf_queued_1',
+          kind: 'subagent_report',
+          report: reportPayload,
+        },
+      })
+
+      await waitFor(() => (findLive(kernel, conv.id)?.queuedInputs?.length ?? 0) >= 1, 5_000)
+      const queuedLive = findLive(kernel, conv.id)!.queuedInputs![0]!
+      assert.equal(queuedLive.id, 'helmx:subagent-report:wf_queued_1')
+      assert.equal(queuedLive.mode, 'steer')
+      assert.equal(queuedLive.origin, 'agent')
+      assert.deepEqual(queuedLive.meta, {
+        renderer: 'workflow:background-report',
+        backgroundRunId: 'wf_queued_1',
+        kind: 'subagent_report',
+        report: reportPayload,
+      })
+
+      // Snapshot also carries queuedInputs[].meta for SSE reconnects.
+      const snap = kernel.events.currentSnapshot()
+      const snapLive = snap.conversationLives?.find((l) => l.conversationId === conv.id)
+      assert.deepEqual(snapLive?.queuedInputs?.[0]?.meta, queuedLive.meta)
+
+      releaseStep1()
+      await kernel.conversations.waitForIdle(conv.id)
+    } finally {
+      releaseTurn1()
+      releaseStep1()
+      await kernel.close()
+      await cleanupDir(dir)
     }
   })
 })

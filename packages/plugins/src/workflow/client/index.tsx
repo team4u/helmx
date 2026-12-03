@@ -4,5 +4,5 @@
  */
 import './styles.css'
 
-export { BackgroundReportCard, SubagentToolView, WorkflowToolView } from './ToolTraceRows.js'
+export { BackgroundReportCard, SubagentSteerCard, SubagentToolView, WorkflowToolView } from './ToolTraceRows.js'
 export { WorkflowActiveTray } from './WorkflowActiveTray.js'

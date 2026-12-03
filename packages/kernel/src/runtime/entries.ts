@@ -16,6 +16,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Conversation, EntryId, EntryRecord } from '@earendil-works/pi-durable'
 import {
   HelmxError,
+  isPlainObject,
   type ConversationEntry,
   type ConversationLive,
   type ConversationLiveGeneration,
@@ -217,6 +218,7 @@ function queuedInputOf(item: InboxItemLike, fallbackCreatedAt: number): QueuedCo
     typeof d['createdAt'] === 'number' && Number.isFinite(d['createdAt']) ? d['createdAt'] : fallbackCreatedAt
   const attachments = Array.isArray(d['attachments']) && d['attachments'].length > 0 ? d['attachments'] : undefined
   const channel = normalizeInputChannel(d['channel'])
+  const meta = isPlainObject(d['meta']) ? d['meta'] : undefined
   return {
     id: d['id'],
     submissionId: String(item.id),
@@ -226,6 +228,7 @@ function queuedInputOf(item: InboxItemLike, fallbackCreatedAt: number): QueuedCo
     createdAt,
     ...(attachments !== undefined ? { attachments: attachments as QueuedConversationInput['attachments'] } : {}),
     ...(channel !== undefined ? { channel } : {}),
+    ...(meta !== undefined ? { meta } : {}),
   }
 }
 
@@ -233,6 +236,20 @@ function queuedInputOf(item: InboxItemLike, fallbackCreatedAt: number): QueuedCo
 function sortQueuedInputs(items: QueuedConversationInput[]): void {
   const rank = (mode: QueuedConversationInput['mode']): number => (mode === 'steer' ? 0 : 1)
   items.sort((a, b) => rank(a.mode) - rank(b.mode))
+}
+
+/** Derive sorted `QueuedConversationInput[]` from a `pi.inbox` items array (reused by `TrackerLive` O(1) cache). */
+export function deriveQueuedInputs(
+  inboxItems: ReadonlyArray<InboxItemLike> | undefined,
+  fallbackCreatedAt: number,
+): QueuedConversationInput[] {
+  const queuedInputs: QueuedConversationInput[] = []
+  for (const item of inboxItems ?? []) {
+    const queued = queuedInputOf(item, fallbackCreatedAt)
+    if (queued !== undefined) queuedInputs.push(queued)
+  }
+  sortQueuedInputs(queuedInputs)
+  return queuedInputs
 }
 
 /**
@@ -267,6 +284,7 @@ export function deriveConversationLive(
   } | undefined,
   updatedAt: number,
   inboxItems?: ReadonlyArray<InboxItemLike>,
+  precomputedQueuedInputs?: QueuedConversationInput[],
 ): ConversationLive {
   const source = live ?? {}
   const tools: LiveToolState[] = []
@@ -286,12 +304,7 @@ export function deriveConversationLive(
   collect(source.nestedTools)
   const thinking = streamedThinkingOf(source.generation?.message)
   const generation = liveGenerationOf(source.generation, source.run?.taskId)
-  const queuedInputs: QueuedConversationInput[] = []
-  for (const item of inboxItems ?? []) {
-    const queued = queuedInputOf(item, updatedAt)
-    if (queued !== undefined) queuedInputs.push(queued)
-  }
-  sortQueuedInputs(queuedInputs)
+  const queuedInputs = precomputedQueuedInputs ?? deriveQueuedInputs(inboxItems, updatedAt)
   return {
     conversationId,
     text: streamedTextOf(source.generation?.message),

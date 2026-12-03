@@ -45,6 +45,7 @@ import {
   buildSettledTimelinePrefix,
   collectToolCallsByName,
   findLatestProcessTurnKey,
+  isQueuedTimelineItem,
   lastEditableHumanInput,
   resolveAssistantAnchorEntry,
   type EditRequestTarget,
@@ -143,10 +144,11 @@ export function ConversationTimeline({
       ...(live !== undefined ? { live } : {}),
       working: isWorking,
       compacting: isCompacting,
+      timelineRenderers: groupedUi.timelineRenderers,
       toolViews: groupedUi.toolViews,
     })
     return tail.length === 0 ? prefix.items : [...prefix.items, ...tail]
-  }, [timelineItems, fallbackSettledPrefix, live, isWorking, isCompacting, groupedUi.toolViews])
+  }, [timelineItems, fallbackSettledPrefix, live, isWorking, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews])
 
   const activeEntriesById = useMemo(() => buildActiveEntryIndex(detailEntries), [detailEntries])
   const hasLiveTurn = items.some((item) => item.kind === 'assistant' && item.live)
@@ -168,7 +170,7 @@ export function ConversationTimeline({
   const trailingAssistantKey = useMemo(() => {
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i]!
-      if (item.kind === 'human' && item.queuedMode !== undefined) continue
+      if (isQueuedTimelineItem(item)) continue
       return item.kind === 'assistant' ? item.key : undefined
     }
     return undefined
@@ -307,7 +309,7 @@ export function ConversationTimeline({
     (live?.queuedInputs?.length ?? 0) === 0 &&
     items.length === 0
   const queuedCount = items.reduce(
-    (acc, item) => (item.kind === 'human' && item.queuedMode !== undefined ? acc + 1 : acc),
+    (acc, item) => (isQueuedTimelineItem(item) ? acc + 1 : acc),
     0,
   )
   const showQueuedIdleNotice =
@@ -422,7 +424,12 @@ export function ConversationTimeline({
                     data-entry-id={item.entryId}
                     data-entry-ids={cardEntryIds?.join(',')}
                   >
-                    <PluginCard item={item} conversationId={conversation.id} />
+                    <PluginCard
+                      item={item}
+                      conversationId={conversation.id}
+                      conversation={conversation}
+                      onPromoteQueued={entryActions.promoteQueued}
+                    />
                   </div>
                 )
               }

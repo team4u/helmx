@@ -107,6 +107,7 @@ export {
   humanItemEntryKind,
   isAssistantTurnBusy,
   isFoldableStep,
+  isQueuedTimelineItem,
   lastEditableHumanInput,
   lastHumanTextOf,
   matchTimelineRenderer,
@@ -120,6 +121,10 @@ export {
   sortByPriorityDescStable,
   toolStatusIcon,
   toolSummaryText,
+}
+
+function isQueuedTimelineItem(item: TimelineItem): boolean {
+  return (item.kind === 'human' || item.kind === 'plugin-card') && item.queuedMode !== undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -732,10 +737,8 @@ function appendPluginCard(
   entry: ConversationEntry,
   renderer: QualifiedRenderer,
 ): void {
-  if (entry.kind === 'helmx.input') {
-    const data = parseHelmxInputData(entry.data)
-    if (data !== undefined) noteHumanInput(state, seenInputIds, data)
-  }
+  const data = entry.kind === 'helmx.input' ? parseHelmxInputData(entry.data) : undefined
+  if (data !== undefined) noteHumanInput(state, seenInputIds, data)
   const prevLen = items.length
   closeSettledTurn(state, items)
   if (renderer.spec.coalesceAdjacent === true && items.length === prevLen) {
@@ -749,7 +752,8 @@ function appendPluginCard(
       return
     }
   }
-  items.push({ kind: 'plugin-card', key: `card:${entry.id}`, entryId: entry.id, entry, renderer })
+  const key = data?.id !== undefined ? `card:id:${data.id}` : `card:${entry.id}`
+  items.push({ kind: 'plugin-card', key, entryId: entry.id, entry, renderer })
 }
 
 function appendHelmxInput(
@@ -945,25 +949,68 @@ export function buildLiveTimelineTail(
 
   const queuedInputs = options.live?.queuedInputs
   if (queuedInputs !== undefined && queuedInputs.length > 0) {
+    const sortedRenderers =
+      options.timelineRenderers !== undefined && options.timelineRenderers.length > 0
+        ? sortByPriorityDescStable(options.timelineRenderers)
+        : undefined
     const tailSeenIds = new Set<string>()
     for (const q of queuedInputs) {
       if (typeof q?.id !== 'string' || q.id === '' || typeof q.text !== 'string') continue
       if (q.mode !== 'steer' && q.mode !== 'followUp') continue
       if (prefix.seenInputIds.has(q.id) || tailSeenIds.has(q.id)) continue
       tailSeenIds.add(q.id)
+      const origin = q.origin === 'agent' || q.origin === 'trigger' ? q.origin : 'human'
       const channel = parseInputChannel(q.channel)
+      const meta = isStringRecord(q.meta) ? q.meta : undefined
+      const attachments = Array.isArray(q.attachments) && q.attachments.length > 0 ? q.attachments : undefined
+      const createdAt =
+        typeof q.createdAt === 'number' && Number.isFinite(q.createdAt) && q.createdAt > 0
+          ? q.createdAt
+          : undefined
+      const entryId = `queued:${q.submissionId}`
+      if (sortedRenderers !== undefined) {
+        const syntheticEntry: ConversationEntry = {
+          id: entryId,
+          kind: 'helmx.input',
+          data: {
+            id: q.id,
+            text: q.text,
+            origin,
+            whenBusy: q.mode,
+            ...(createdAt !== undefined ? { createdAt } : {}),
+            ...(meta !== undefined ? { meta } : {}),
+            ...(attachments !== undefined ? { attachments } : {}),
+            ...(channel !== undefined ? { channel } : {}),
+          },
+          ...(createdAt !== undefined ? { createdAt } : {}),
+        }
+        const renderer = matchSortedTimelineRenderer(syntheticEntry, sortedRenderers)
+        if (renderer !== undefined) {
+          // Queued plugin cards stay distinct (never coalesced) so each followUp retains its own submissionId for promoteQueued.
+          tailItems.push({
+            kind: 'plugin-card',
+            key: `card:id:${q.id}`,
+            entryId,
+            entry: syntheticEntry,
+            renderer,
+            queuedMode: q.mode,
+            origin,
+            queuedSubmissionId: q.submissionId,
+          })
+          continue
+        }
+      }
       tailItems.push({
         kind: 'human',
         key: `human:id:${q.id}`,
-        entryId: `queued:${q.submissionId}`,
+        entryId,
         inputId: q.id,
         text: q.text,
-        origin: q.origin === 'agent' || q.origin === 'trigger' ? q.origin : 'human',
-        ...(Array.isArray(q.attachments) && q.attachments.length > 0 ? { attachments: q.attachments } : {}),
+        origin,
+        ...(meta !== undefined ? { meta } : {}),
+        ...(attachments !== undefined ? { attachments } : {}),
         ...(channel !== undefined ? { channel } : {}),
-        ...(typeof q.createdAt === 'number' && Number.isFinite(q.createdAt) && q.createdAt > 0
-          ? { createdAt: q.createdAt }
-          : {}),
+        ...(createdAt !== undefined ? { createdAt } : {}),
         fallback: false,
         queuedMode: q.mode,
       })

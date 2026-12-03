@@ -8,6 +8,7 @@
 import { COMPOSER_DOCK_SLOT, type HelmxPluginContext } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, WORKFLOW_RUN_BADGES_DOC } from '../contracts.js'
 import { BACKGROUND_REPORT_RENDERER } from './background.js'
+import { SUBAGENT_STEER_RENDERER } from './steer.js'
 import { SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME } from './tools.js'
 
 export function registerWorkflowUi(ctx: HelmxPluginContext): void {
@@ -16,6 +17,12 @@ export function registerWorkflowUi(ctx: HelmxPluginContext): void {
     kinds: ['helmx.input'],
     matchMeta: { renderer: BACKGROUND_REPORT_RENDERER },
     client: { module: 'index.tsx', export: 'BackgroundReportCard' },
+  })
+  ctx.ui.timelineRenderer({
+    id: 'subagent-steer',
+    kinds: ['helmx.input'],
+    matchMeta: { renderer: SUBAGENT_STEER_RENDERER },
+    client: { module: 'index.tsx', export: 'SubagentSteerCard' },
   })
   ctx.ui.toolView({
     id: 'subagent-card',

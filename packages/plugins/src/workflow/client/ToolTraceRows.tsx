@@ -39,6 +39,7 @@ import {
   runStatusLabel,
   statusLabel,
   traceOpenChildLabel,
+  traceOpenParentLabel,
   traceOpenWorkbenchRunLabel,
   worktreeBadgeTitle,
 } from './copy.js'
@@ -71,7 +72,9 @@ import {
   isPlaceholderRunName,
   parseBackgroundReportEntry,
   parseSubagentExecutionInfo,
+  parseSubagentSteerEntry,
   readToolPresentationMeta,
+  subagentSteerPreview,
   type BackgroundReportView,
 } from './parsers.js'
 
@@ -615,6 +618,115 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
                 conversationId={convId ?? props.conversationId ?? ctx.conversationId}
                 onOpenChild={convId !== undefined ? () => ctx.openConversationDrawer(convId) : undefined}
               />
+            )}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 4. SubagentSteerCard (`helmx.input` parent-to-subagent steering guidance)
+// ---------------------------------------------------------------------------
+
+export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+  const view = useMemo(() => parseSubagentSteerEntry(props.entry), [props.entry])
+  const [open, setOpen] = useState(() => view.invalid)
+  const bodyId = useId()
+
+  const parentConvId = view.invalid ? undefined : view.parentConversationId
+  const title = view.invalid ? t(COPY.steerInvalidTitle) : t(COPY.steerCardTitle)
+  const preview = view.invalid ? t(COPY.steerInvalidPreview) : subagentSteerPreview(view, 120)
+  const rowTitle = parentConvId !== undefined ? `${title} #${parentConvId}` : title
+
+  const kvItems: Array<{ key: ReactNode; value: ReactNode }> = view.invalid
+    ? []
+    : [
+        { key: t(COPY.steerKvRunId), value: <span className="mono">{view.runId}</span> },
+        ...(parentConvId !== undefined
+          ? [
+              {
+                key: t(COPY.steerKvParent),
+                value: (
+                  <Button variant="ghost" size="xs" onClick={() => ctx.openConversationDrawer(parentConvId)}>
+                    {`#${parentConvId}`}
+                  </Button>
+                ),
+              },
+            ]
+          : []),
+        ...(view.createdAt !== undefined
+          ? [{ key: t(COPY.steerKvDeliveredAt), value: <span className="tabular-nums">{formatCompactTimestamp(view.createdAt)}</span> }]
+          : []),
+      ]
+
+  return (
+    <div className="trace-entry">
+      <div className={`trace-row${view.invalid ? ' trace-row-error' : ''}`}>
+        <button
+          type="button"
+          className="trace-row-left wf-trace-toggle"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          aria-label={reportToggleLabel(rowTitle, open, locale)}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} />
+          <HelmxIcon name="corner-down-right" size={12} />
+          <span className="trace-tool-name wf-trace-name" title={rowTitle}>
+            {title}
+          </span>
+          {parentConvId !== undefined ? (
+            <span className="wf-trace-id tabular-nums">{`#${parentConvId}`}</span>
+          ) : null}
+          {preview ? (
+            <span className={`trace-tool-summary${view.invalid ? ' wf-trace-error' : ''}`} title={preview}>
+              {preview}
+            </span>
+          ) : null}
+        </button>
+
+        <span className="trace-row-right wf-trace-right">
+          {view.invalid ? <StatusLight status="failed" label={t(COPY.steerInvalidBadge)} /> : null}
+          <CopyButton text={view.invalid ? view.rawText : view.guidance} className="btn btn-ghost btn-xs" />
+          {parentConvId !== undefined ? (
+            <IconButton
+              variant="ghost"
+              size="xs"
+              icon="external-link"
+              label={traceOpenParentLabel(parentConvId, locale)}
+              onClick={() => ctx.openConversationDrawer(parentConvId)}
+            />
+          ) : null}
+        </span>
+      </div>
+
+      <div id={bodyId} hidden={!open}>
+        {open ? (
+          <div className="trace-expanded-body wf-report-expanded selectable">
+            {view.invalid ? (
+              <>
+                <Callout tone="err">{t(COPY.steerInvalidCallout)}</Callout>
+                <pre className="code-block-pre wf-pre selectable">
+                  <code>{view.rawText}</code>
+                </pre>
+              </>
+            ) : (
+              <>
+                <KvGrid items={kvItems} />
+                <div className="wf-detail-block">
+                  <div className="trace-section-label">{t(COPY.steerGuidanceSection)}</div>
+                  <MarkdownView
+                    text={view.guidance}
+                    conversationId={props.conversationId ?? ctx.conversationId}
+                    className="wf-result-markdown"
+                  />
+                </div>
+              </>
             )}
           </div>
         ) : null}

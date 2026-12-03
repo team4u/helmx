@@ -20,6 +20,9 @@ import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { type WorkflowRunSummary } from '../contracts.js'
 import { isAncestorOrSelf } from '../lineage.js'
 
+/** 后台子代理插话纠偏的 timeline.renderer 标记（meta.renderer 精确匹配，宿主零业务特判）。 */
+export const SUBAGENT_STEER_RENDERER = 'workflow:subagent-steer'
+
 /** steer 所需宿主端口（ctx.host 子集；注入确定性 fake 即可全覆盖测试）。 */
 interface SteerHostPorts {
   getConversation(id: number): ConversationSummary
@@ -232,7 +235,22 @@ export async function steerBackgroundSubagent(
   await ports.submitInputGuarded(
     childId,
     `父会话插话纠偏（后台运行 ${runId}）：\n${text}`,
-    { origin: 'agent', whenBusy: 'steer', whenIdle: 'reject', meta: { kind: 'subagent_steer', runId } },
+    {
+      origin: 'agent',
+      whenBusy: 'steer',
+      whenIdle: 'reject',
+      meta: {
+        kind: 'subagent_steer',
+        runId,
+        renderer: SUBAGENT_STEER_RENDERER,
+        steer: {
+          runId,
+          guidance: text,
+          parentConversationId: parentConvId,
+          ...(caller !== undefined ? { callerConversationId: caller } : {}),
+        },
+      },
+    },
     { expectedOwnership: ownership, expectedStateSeq },
   )
   return {

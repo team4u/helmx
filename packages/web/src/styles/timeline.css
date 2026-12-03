@@ -346,6 +346,13 @@
   flex-wrap: wrap;
 }
 
+.timeline-plugin-card-queued {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
 .msg-queued-promote-btn {
   color: var(--fg-muted);
 }

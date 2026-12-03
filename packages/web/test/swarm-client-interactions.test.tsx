@@ -1296,4 +1296,52 @@ describe('swarm-client-interactions', () => {
       h.resetDefaultStubs()
     }
   })
+
+  test('SwarmSilentExitNudgeCard：默认收起显示看板回帖提醒，展开显示清晰说明（不裸露 XML 标签）并可跳工作台', { timeout: 60_000 }, async () => {
+    const nudgeEntry = {
+      id: 'e-nudge-1',
+      kind: 'helmx.input',
+      data: {
+        id: 'swarm-nudge:grp-live:author:2',
+        origin: 'agent',
+        text: '<swarm_silent_exit_nudge group="grp-live" worker="author" taskSeq="2">\nYou finished...\n</swarm_silent_exit_nudge>',
+        meta: {
+          renderer: 'swarm:silent-exit-nudge',
+          groupId: 'grp-live',
+          workerName: 'author',
+          taskSeq: 2,
+        },
+      },
+    }
+    const spy = h.makeSpyCtx({ conversationId: 51, locale: 'zh-CN' })
+    const mounted = await h.mount(
+      spy,
+      e(h.components.SwarmSilentExitNudgeCard, { conversationId: 51, entry: nudgeEntry }),
+    )
+    try {
+      const toggle = mounted.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!
+      assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+      assert.match(mounted.host.textContent ?? '', /看板回帖提醒/)
+      assert.match(mounted.host.textContent ?? '', /@author/)
+      assert.match(mounted.host.textContent ?? '', /#2/)
+      assert.doesNotMatch(mounted.host.textContent ?? '', /<swarm_silent_exit_nudge/)
+
+      await act(async () => {
+        toggle.click()
+      })
+      assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+      assert.match(mounted.host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /swarm_board_post/)
+      assert.doesNotMatch(mounted.host.textContent ?? '', /<swarm_silent_exit_nudge/)
+
+      const openBtn = mounted.host.querySelector<HTMLButtonElement>('.sw-receipt-open-btn')!
+      await act(async () => {
+        openBtn.click()
+      })
+      assert.deepEqual(spy.workbenchCalls, ['groups'])
+      assert.deepEqual(spy.workbenchParamCalls, [{ groupId: 'grp-live', postSeq: 2 }])
+    } finally {
+      mounted.unmount()
+      h.resetDefaultStubs()
+    }
+  })
 })

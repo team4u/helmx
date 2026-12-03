@@ -5,6 +5,7 @@ import {
   COORDINATOR_SCOPE,
   HISTORY_PARTICIPANT_SCOPE,
   PARTICIPANT_SCOPE,
+  SILENT_EXIT_NUDGE_RENDERER,
   SWARM_TOOL_NAMES,
 } from './contracts.js'
 
@@ -44,6 +45,13 @@ export function registerSwarmUi(ctx: HelmxPluginContext): void {
     title: { en: 'Swarm Board Wakeup', 'zh-CN': '协同看板唤醒' },
     matchMeta: { renderer: BOARD_WAKEUP_RENDERER },
     client: { module: 'conversation.tsx', export: 'SwarmBoardWakeupCard' },
+  })
+  ctx.ui.timelineRenderer({
+    id: 'swarm-silent-exit-nudge',
+    title: { en: 'Swarm Silent-Exit Nudge', 'zh-CN': '协同静默退场续催' },
+    kinds: ['helmx.input'],
+    matchMeta: { renderer: SILENT_EXIT_NUDGE_RENDERER },
+    client: { module: 'conversation.tsx', export: 'SwarmSilentExitNudgeCard' },
   })
   ctx.ui.composerCompleter({
     id: 'swarm-board-members',
