@@ -39,8 +39,8 @@ export type {
 } from './ui-locale-context.js'
 export { UiLocaleProvider } from './UiLocaleProvider.js'
 export type { UiLocaleProviderProps } from './UiLocaleProvider.js'
-export { ScreenHostContext, useScreenHost } from './screen-host.js'
-export type { ScreenHostState } from './screen-host.js'
+export { ScreenHostContext, useScreenHost, useScreenSidebarHosted } from './screen-host.js'
+export type { ScreenHostState, ScreenSidebarHostedState } from './screen-host.js'
 export {
   FieldContext,
   useFieldContext,

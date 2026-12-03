@@ -850,8 +850,8 @@ export interface PluginClientContext {
  *      Button / IconButton / Badge / Kbd / Stack / Input / Textarea / Field /
  *      HelperText / ErrorText / Card / SelectCard / CardGrid / List / ListRow / MonoId /
  *      SearchBox / EmptyState / LoadingState;
- *    - layout shells: Screen / ScreenSection / ScreenToolbar / MasterDetail / BatchBar /
- *      DataTable / KvGrid / DetailDrawer / DockTray / DockTrayRow;
+ *    - layout shells: Screen / useScreenSidebarHosted / ScreenSection / ScreenToolbar /
+ *      MasterDetail / BatchBar / DataTable / KvGrid / DetailDrawer / DockTray / DockTrayRow;
  *    - clipboard, icons & formatting: CopyButton / copyToClipboard / HelmxIcon /
  *      formatTime / formatCompactTimestamp / formatDurationMs / formatStopwatchMs /
  *      formatOffsetMs / resolveConversationTiming / formatBytes.
@@ -1094,6 +1094,7 @@ export const UI_SHARED_EXPORTS = [
   'EmptyState',
   'LoadingState',
   'Screen',
+  'useScreenSidebarHosted',
   'ScreenSection',
   'ScreenToolbar',
   'MasterDetail',

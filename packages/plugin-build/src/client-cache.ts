@@ -29,7 +29,7 @@ import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.j
  * v11: add PopoverHeader, PopoverItem, useListKeyboardNav, MasterDetail, BatchBar to `UI_SHARED_EXPORTS`;
  * v12: build-time plugin CSS scoping under `@layer plugin-ui` and `:where([data-plugin-id="..."])`;
  * v13: add `ZoomPanStage` to `UI_SHARED_EXPORTS`;
- * v14: add `TabStrip` and `tab-strip-model` helpers to `UI_SHARED_EXPORTS`.
+ * v14: add `TabStrip`, `tab-strip-model` helpers, and `useScreenSidebarHosted` to `UI_SHARED_EXPORTS`.
  */
 export const DEPS_LIST_VERSION = 14;
 const MAX_MEMORY_COMPILED_CACHE = 128;
