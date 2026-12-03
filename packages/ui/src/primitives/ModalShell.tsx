@@ -26,10 +26,14 @@ export interface ModalShellProps {
   titleExtra?: ReactNode
   /** Optional muted subtitle under the title; callers wrap their own Radix description primitive with `.helmx-modal-desc`. */
   description?: ReactNode
-  /** Optional actions rendered on the right of the header before the close button. */
+  /** Optional actions rendered on the right of the header before window controls and close button. */
   headerActions?: ReactNode
+  /** Optional window-level controls (minimize, dock, fullscreen) rendered before the close button. */
+  windowControls?: ReactNode
   /** Optional close affordance at the end of the header actions; omit when the surface owns its own dismiss buttons (ConfirmDialog cancel / confirm). */
   close?: ReactNode
+  /** Optional secondary toolbar rendered directly below the header and above the body. */
+  toolbar?: ReactNode
   /** Remove default body padding/scroll so full-bleed viewers or custom lists control their own scroll region. */
   flushBody?: boolean
   /** Extra class name appended to `.helmx-modal-body`. */
@@ -50,7 +54,9 @@ export function ModalShell({
   titleExtra,
   description,
   headerActions,
+  windowControls,
   close,
+  toolbar,
   flushBody = false,
   bodyClassName,
   footer,
@@ -65,13 +71,22 @@ export function ModalShell({
         ? icon
         : null
   const hasDescription = hasRenderable(description)
-  const hasHeaderActions = hasRenderable(headerActions) || hasRenderable(close)
+  const hasHeaderTools = hasRenderable(headerActions)
+  const hasHeaderChrome = hasRenderable(windowControls) || hasRenderable(close)
+  const hasToolbar = hasRenderable(toolbar)
   const hasBody = hasRenderable(children)
   const hasFooter = hasRenderable(footer)
 
   return (
     <>
-      <div className="helmx-modal-header">
+      <div
+        className={joinClass(
+          'helmx-modal-header',
+          hasDescription ? 'helmx-modal-header-has-desc' : undefined,
+          hasHeaderTools ? 'helmx-modal-header-has-tools' : undefined,
+          hasHeaderChrome ? 'helmx-modal-header-has-actions' : undefined,
+        )}
+      >
         <div className="helmx-modal-header-main">
           {renderedIcon !== null && (
             <span className="helmx-modal-icon" aria-hidden="true">
@@ -86,13 +101,15 @@ export function ModalShell({
             {hasDescription && description}
           </div>
         </div>
-        {hasHeaderActions && (
+        {hasHeaderTools && <div className="helmx-modal-header-tools">{headerActions}</div>}
+        {hasHeaderChrome && (
           <div className="helmx-modal-header-actions">
-            {headerActions}
+            {windowControls}
             {close}
           </div>
         )}
       </div>
+      {hasToolbar && <div className="helmx-modal-toolbar">{toolbar}</div>}
       {hasBody && (
         <div className={joinClass('helmx-modal-body', flushBody ? 'helmx-modal-body-flush' : undefined, bodyClassName)}>
           {children}

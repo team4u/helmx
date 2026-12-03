@@ -318,3 +318,57 @@ test('ModalWindowRegistry single-docked contention: docking B parks A into minim
     host.remove()
   }
 })
+
+test('ModalDialog dockable separates headerActions (.helmx-modal-header-tools) from windowControls (.helmx-modal-header-actions) and renders optional toolbar slot', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const registry = new ModalWindowRegistry({ canDock: true })
+
+  try {
+    await act(async () => {
+      root.render(
+        <ModalWindowProvider registry={registry} canDock>
+          <ModalDockStageSlot />
+          <ModalDialog
+            open
+            dockable
+            windowId="win-split"
+            defaultWindowMode="docked"
+            title="very-long-spec-name.md"
+            headerActions={<button type="button" id="custom-header-tool">Action</button>}
+            toolbar={<div id="custom-modal-toolbar">Toolbar</div>}
+            onClose={() => {}}
+          >
+            <div>Body</div>
+          </ModalDialog>
+        </ModalWindowProvider>,
+      )
+    })
+
+    const header = document.querySelector<HTMLElement>('.helmx-modal-header')
+    const tools = document.querySelector<HTMLElement>('.helmx-modal-header-tools')
+    const actions = document.querySelector<HTMLElement>('.helmx-modal-header-actions')
+    const windowControls = document.querySelector<HTMLElement>('.helmx-modal-window-controls')
+    const toolbar = document.querySelector<HTMLElement>('.helmx-modal-toolbar')
+    const body = document.querySelector<HTMLElement>('.helmx-modal-body')
+    const customTool = document.getElementById('custom-header-tool')
+    const closeBtn = document.querySelector<HTMLButtonElement>('.helmx-modal-header-actions > button[aria-label="Close"], .helmx-modal-header-actions > button[aria-label="关闭"]')
+
+    assert.ok(header !== null && tools !== null && actions !== null && windowControls !== null && toolbar !== null && body !== null)
+    assert.ok(header.classList.contains('helmx-modal-header-has-tools'))
+    assert.ok(header.classList.contains('helmx-modal-header-has-actions'))
+    assert.ok(customTool !== null && tools.contains(customTool))
+    assert.ok(!actions.contains(customTool))
+    assert.ok(actions.contains(windowControls))
+    assert.ok(closeBtn !== null && actions.contains(closeBtn))
+    assert.ok(toolbar.contains(document.getElementById('custom-modal-toolbar')))
+    assert.ok((header.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+    assert.ok((toolbar.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+  }
+})

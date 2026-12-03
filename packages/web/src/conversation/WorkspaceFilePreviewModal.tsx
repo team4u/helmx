@@ -200,10 +200,13 @@ export function WorkspaceFilePreviewModal({
       inline={inline}
       onClose={onClose}
       onDownload={download}
+      onRetry={handleManualRefresh}
+      retrying={refreshing}
       state={state}
       loadingLabel={t('conv.workspaceFile.loading')}
       errorLabel={state.phase === 'error' ? t('conv.workspaceFile.loadFailed', { message: state.message }) : ''}
       copyText={text}
+      preferToolbar={isTextLike}
       modalBodyRef={modalBodyRef}
       headerBadges={
         lineBadge !== null || staleVisible ? (
@@ -219,38 +222,38 @@ export function WorkspaceFilePreviewModal({
           </>
         ) : undefined
       }
-      headerActions={
-        <>
-          {markdown ? (
-            <>
-              <SegmentedControl<'rich' | 'source'>
-                size="sm"
-                value={view}
-                onValueChange={(v) => setView(v)}
-                aria-label={t('conv.artifact.viewModeAria')}
-                items={[
-                  { value: 'rich', label: t('conv.artifact.viewRich') },
-                  { value: 'source', label: t('conv.artifact.viewSource') },
-                ]}
+      toolbarStart={
+        markdown ? (
+          <>
+            <SegmentedControl<'rich' | 'source'>
+              size="sm"
+              value={view}
+              onValueChange={(v) => setView(v)}
+              aria-label={t('conv.artifact.viewModeAria')}
+              items={[
+                { value: 'rich', label: t('conv.artifact.viewRich') },
+                { value: 'source', label: t('conv.artifact.viewSource') },
+              ]}
+            />
+            {markdownOutline.length > 0 ? (
+              <MarkdownOutlinePopover
+                text={text ?? ''}
+                activeHeadingIndex={activeMarkdownHeading}
+                onSelectHeading={jumpToMarkdownHeading}
               />
-              {markdownOutline.length > 0 ? (
-                <MarkdownOutlinePopover
-                  text={text ?? ''}
-                  activeHeadingIndex={activeMarkdownHeading}
-                  onSelectHeading={jumpToMarkdownHeading}
-                />
-              ) : null}
-            </>
-          ) : null}
-          <IconButton
-            variant="secondary"
-            size="sm"
-            icon="rotate-cw"
-            pending={refreshing}
-            label={t('conv.workspaceFile.refresh')}
-            onClick={handleManualRefresh}
-          />
-        </>
+            ) : null}
+          </>
+        ) : undefined
+      }
+      toolbarActions={
+        <IconButton
+          variant="secondary"
+          size="sm"
+          icon="rotate-cw"
+          pending={refreshing}
+          label={t('conv.workspaceFile.refresh')}
+          onClick={handleManualRefresh}
+        />
       }
     >
       {state.phase === 'loaded' ? (

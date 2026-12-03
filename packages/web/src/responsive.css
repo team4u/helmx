@@ -347,11 +347,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .helmx-split-resizer { display: none; }
   .config-fields > div { grid-template-columns: minmax(0, 1fr) !important; }
 }
-/* 产物预览弹窗：移动端全屏时标题独占一行，操作按钮折到第二行 */
 @media (max-width: 680px) {
-  .artifact-preview-header { flex-wrap: wrap; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); gap: 8px 6px; }
-  .artifact-preview-header > span:first-child { order: 1; flex: 1 1 100%; min-width: 0; }
-  .artifact-preview-header > span:last-child { order: 2; justify-content: flex-start; }
   /* 技能阅读器：移动端单行极致紧凑工具条（元数据表格与正文统一内容流，无移动端专属结构） */
   .skill-reader-toolbar { flex-wrap: nowrap; padding: 6px 8px; gap: 6px; }
   .skill-reader-file { flex: 1 1 auto; min-width: 0; }

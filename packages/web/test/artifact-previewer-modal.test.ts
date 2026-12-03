@@ -533,3 +533,111 @@ test('FilePreviewBody：textState="binary"（含文本类文件解码失败回�
     resetBody()
   }
 })
+
+test('PreviewModalShell 分流文档工具条与纯媒体顶栏、锁定标题单行省略链并支持失败重试', { timeout: 60_000 }, async () => {
+  installObjectUrlShim()
+  const md = makeArtifact(
+    'art-layout-md',
+    new TextEncoder().encode('# 标题一\n\n正文'),
+    'very-long-architecture-report-name-for-docked-preview.md',
+    'text/markdown',
+  )
+  const csv = makeArtifact(
+    'art-layout-csv',
+    new TextEncoder().encode('col1,col2\n1,2'),
+    'metrics.csv',
+    'text/csv',
+  )
+  installArtifactFetch([md, csv])
+  const store = buildStore({ artifacts: [md, csv] })
+
+  resetBody()
+  const styleEl = document.createElement('style')
+  styleEl.textContent = readHostStyles()
+  document.head.appendChild(styleEl)
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = mount(host, store, 'art-layout-md', 7)
+  await flush()
+
+  try {
+    const header = document.querySelector<HTMLElement>('.preview-modal .helmx-modal-header')
+    const toolbar = document.querySelector<HTMLElement>('.preview-modal .helmx-modal-toolbar')
+    const titleRow = document.querySelector<HTMLElement>('.preview-modal .helmx-modal-title-row')
+    const titleEl = document.querySelector<HTMLElement>('.preview-modal .preview-modal-title')
+    assert.ok(header !== null && toolbar !== null && titleRow !== null && titleEl !== null)
+    assert.ok(header.querySelector('.helmx-modal-header-tools') === null, 'Markdown 预览顶栏不应塞入额外工具按钮')
+    assert.ok(toolbar.querySelector('.helmx-tabs-segmented') !== null, '视图切换应位于次级工具条')
+    assert.ok(toolbar.querySelector('.conversation-outline-trigger') !== null, '大纲入口应位于次级工具条')
+    assert.ok(toolbar.querySelector('.preview-toolbar-action-btn') !== null, '复制/下载操作应位于次级工具条')
+
+    const titleStyle = getComputedStyle(titleEl)
+    const rowStyle = getComputedStyle(titleRow)
+    assert.equal(titleStyle.display, 'block')
+    assert.equal(titleStyle.overflow, 'hidden')
+    assert.equal(titleStyle.textOverflow, 'ellipsis')
+    assert.equal(titleStyle.whiteSpace, 'nowrap')
+    assert.equal(rowStyle.flexWrap, 'nowrap')
+
+    // 切换到非 Markdown 产物（metrics.csv）-> 不渲染工具条，下载按钮留在顶栏 .helmx-modal-header-tools
+    await rerender(root, store, 'art-layout-csv', 7)
+    await flush()
+    assert.ok(document.querySelector('.preview-modal .helmx-modal-toolbar') === null, '纯非文档产物不渲染冗余次级工具条')
+    const headerTools = document.querySelector<HTMLElement>('.preview-modal .helmx-modal-header-tools')
+    assert.ok(headerTools !== null && headerTools.querySelector('.preview-header-download-btn') !== null)
+  } finally {
+    act(() => { root.unmount() })
+    styleEl.remove()
+    resetBody()
+  }
+
+  // 加载失败时显示重试按钮，点击后重新拉取并渲染 Markdown
+  let attempt = 0
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const raw = String(input)
+    if (raw.includes('/api/artifacts/art-retry-md/content')) {
+      attempt += 1
+      if (attempt === 1) {
+        return new Response(JSON.stringify({ error: 'temporary upstream error' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(new Blob(['# 恢复成功\n\n已重载'], { type: 'text/markdown' }), { status: 200 })
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }) as typeof fetch
+
+  const retryMeta = artifactMeta(
+    makeArtifact('art-retry-md', new Uint8Array([1, 2, 3]), 'retry.md', 'text/markdown'),
+    7,
+  )
+  const retryStore = buildStore({ artifacts: [] })
+  retryStore.setConversationArtifacts({ 7: [retryMeta] })
+  const retryHost = document.createElement('div')
+  document.body.appendChild(retryHost)
+  const retryRoot = mount(retryHost, retryStore, 'art-retry-md', 7)
+  try {
+    await flush()
+    const errorRow = document.querySelector<HTMLElement>('.preview-modal-error-row')
+    assert.ok(errorRow !== null, '加载失败应渲染错误区')
+    const retryBtn = errorRow.querySelector<HTMLButtonElement>('button')
+    assert.ok(retryBtn !== null, '产物加载失败时应提供重试按钮')
+    assert.match(retryBtn.textContent ?? '', /Retry|重试/)
+
+    await act(async () => {
+      retryBtn.click()
+    })
+    await flush()
+
+    assert.equal(attempt, 2)
+    assert.ok(document.querySelector('.preview-modal-error-row') === null, '重试成功后错误区消失')
+    assert.match(document.querySelector('.artifact-markdown-preview')?.textContent ?? '', /恢复成功/)
+  } finally {
+    globalThis.fetch = origFetch
+    act(() => { retryRoot.unmount() })
+    resetBody()
+  }
+})

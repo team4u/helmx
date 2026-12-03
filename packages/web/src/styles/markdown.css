@@ -650,7 +650,27 @@ pre {
 }
 
 /* 文件/产物预览内容类（弹窗壳与 .preview-modal-body 留白在 conversation.css，由 ModalDialog 承载） */
+.preview-modal .helmx-modal-title-row,
+.skill-preview-modal .helmx-modal-title-row {
+  flex-wrap: nowrap;
+}
+
+.preview-modal .helmx-modal-title,
+.skill-preview-modal .helmx-modal-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.preview-modal .helmx-modal-title-row > .badge,
+.skill-preview-modal .helmx-modal-title-row > .badge {
+  flex-shrink: 0;
+}
+
 .preview-modal-title {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

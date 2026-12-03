@@ -91,8 +91,10 @@ export interface ModalDialogProps {
   onWindowModeChange?: (mode: ModalWindowMode) => void
   /** Remove default body padding/scroll so full-bleed viewers or custom lists control their own scroll region. */
   flushBody?: boolean
-  /** Optional actions rendered on the right of the header before the close button. */
+  /** Optional actions rendered on the right of the header before window controls and close button. */
   headerActions?: ReactNode
+  /** Optional secondary toolbar rendered directly below the header and above the body. */
+  toolbar?: ReactNode
   /** Optional footer action bar; omit to render no footer. */
   footer?: ReactNode
   /** Disable close button and block Escape / outside-click dismissal (e.g. while saving). */
@@ -215,6 +217,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     onWindowModeChange,
     flushBody = false,
     headerActions,
+    toolbar,
     footer,
     closeDisabled = false,
     closeLabel = t(uiCopy.close),
@@ -355,48 +358,42 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
       ? 'helmx-modal-fullscreen'
       : SIZE_CLASS[size]
 
-  const composedHeaderActions =
-    hasRenderable(headerActions) || showWindowControls ? (
-      <>
-        {headerActions}
-        {showWindowControls ? (
-          <span className="helmx-modal-window-controls">
-            {canMinimize ? (
-              <IconButton
-                icon="minus"
-                size="sm"
-                variant="ghost"
-                label={t(uiCopy.minimizeWindow)}
-                disabled={closeDisabled}
-                onClick={() => requestMode('minimized')}
-              />
-            ) : null}
-            {canDock ? (
-              <IconButton
-                icon="panel-right"
-                size="sm"
-                variant={isDocked ? 'secondary' : 'ghost'}
-                aria-pressed={isDocked}
-                label={isDocked ? t(uiCopy.undockToModal) : t(uiCopy.dockToSide)}
-                disabled={closeDisabled}
-                onClick={() => requestMode(isDocked ? 'modal' : 'docked')}
-              />
-            ) : null}
-            {showFullscreenToggle ? (
-              <IconButton
-                icon={effectiveMode === 'fullscreen' ? 'minimize-2' : 'maximize-2'}
-                size="sm"
-                variant={effectiveMode === 'fullscreen' ? 'secondary' : 'ghost'}
-                aria-pressed={effectiveMode === 'fullscreen'}
-                label={effectiveMode === 'fullscreen' ? t(uiCopy.exitFullscreen) : t(uiCopy.enterFullscreen)}
-                disabled={closeDisabled}
-                onClick={() => requestMode(effectiveMode === 'fullscreen' ? 'modal' : 'fullscreen')}
-              />
-            ) : null}
-          </span>
-        ) : null}
-      </>
-    ) : undefined
+  const windowControls = showWindowControls ? (
+    <span className="helmx-modal-window-controls">
+      {canMinimize ? (
+        <IconButton
+          icon="minus"
+          size="sm"
+          variant="ghost"
+          label={t(uiCopy.minimizeWindow)}
+          disabled={closeDisabled}
+          onClick={() => requestMode('minimized')}
+        />
+      ) : null}
+      {canDock ? (
+        <IconButton
+          icon="panel-right"
+          size="sm"
+          variant={isDocked ? 'secondary' : 'ghost'}
+          aria-pressed={isDocked}
+          label={isDocked ? t(uiCopy.undockToModal) : t(uiCopy.dockToSide)}
+          disabled={closeDisabled}
+          onClick={() => requestMode(isDocked ? 'modal' : 'docked')}
+        />
+      ) : null}
+      {showFullscreenToggle ? (
+        <IconButton
+          icon={effectiveMode === 'fullscreen' ? 'minimize-2' : 'maximize-2'}
+          size="sm"
+          variant={effectiveMode === 'fullscreen' ? 'secondary' : 'ghost'}
+          aria-pressed={effectiveMode === 'fullscreen'}
+          label={effectiveMode === 'fullscreen' ? t(uiCopy.exitFullscreen) : t(uiCopy.enterFullscreen)}
+          disabled={closeDisabled}
+          onClick={() => requestMode(effectiveMode === 'fullscreen' ? 'modal' : 'fullscreen')}
+        />
+      ) : null}
+    </span>
+  ) : undefined
 
   return (
     <Dialog
@@ -466,7 +463,9 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
                   <DialogDescription className="helmx-modal-desc">{description}</DialogDescription>
                 ) : undefined
               }
-              headerActions={composedHeaderActions}
+              headerActions={headerActions}
+              windowControls={windowControls}
+              toolbar={toolbar}
               close={
                 <IconButton
                   icon="x"
@@ -504,6 +503,7 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
     size = 'md',
     flushBody = false,
     headerActions,
+    toolbar,
     footer,
     closeDisabled = false,
     closeLabel = t(uiCopy.close),
@@ -573,6 +573,7 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
                 ) : undefined
               }
               headerActions={headerActions}
+              toolbar={toolbar}
               close={
                 <DialogClose asChild>
                   <IconButton icon="x" size="sm" label={closeLabel} disabled={closeDisabled} />

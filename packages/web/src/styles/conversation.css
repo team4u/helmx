@@ -427,10 +427,45 @@
   }
 }
 
-/* 文件/产物预览弹窗（ModalDialog flushBody + 独立滚动体与宽屏阅读留白） */
+/* 文件/产物预览弹窗（ModalDialog flushBody + 次级阅读工具条 + 独立滚动体与宽屏阅读留白） */
+.preview-modal {
+  container-type: inline-size;
+}
 .preview-modal:not(.helmx-modal-fullscreen):not(.helmx-modal-docked) {
   max-width: min(1280px, 94vw);
   max-height: 90vh;
+}
+.preview-modal-toolbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.preview-modal-toolbar-start,
+.preview-modal-toolbar-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.preview-modal-toolbar-start {
+  flex: 1 1 auto;
+}
+.preview-modal-toolbar-end {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.preview-modal-toolbar-inner .pane-action-label {
+  display: inline;
+}
+.preview-modal-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .preview-modal-body {
   flex: 1 1 auto;
@@ -453,23 +488,34 @@
     min-height: 0;
   }
 }
+@container (max-width: 499px) {
+  .preview-modal > .helmx-modal-toolbar {
+    padding: 5px 12px;
+  }
+  .preview-modal-toolbar-inner .pane-action-label,
+  .preview-modal-toolbar-inner .preview-toolbar-action-btn > span {
+    display: none;
+  }
+  .preview-modal-toolbar-inner .preview-toolbar-action-btn {
+    width: var(--control-h-sm);
+    padding: 0;
+  }
+}
+@container (max-width: 680px) {
+  .preview-modal .preview-header-download-btn {
+    width: var(--control-h-sm);
+    padding: 0;
+  }
+}
 @media (max-width: 680px) {
-  .preview-modal .helmx-modal-header {
-    flex-wrap: wrap;
-    padding: 10px 12px;
-    padding-top: max(10px, env(safe-area-inset-top));
-    gap: 8px 6px;
+  .preview-modal-toolbar-inner .pane-action-label,
+  .preview-modal-toolbar-inner .preview-toolbar-action-btn > span {
+    display: none;
   }
-  .preview-modal .helmx-modal-header-main {
-    flex: 1 1 100%;
-  }
-  .preview-modal .helmx-modal-header-actions {
-    width: 100%;
-    justify-content: flex-start;
-    flex-wrap: wrap;
-  }
-  .preview-modal .helmx-modal-header-actions > button:last-child {
-    margin-left: auto;
+  .preview-modal-toolbar-inner .preview-toolbar-action-btn,
+  .preview-modal .preview-header-download-btn {
+    width: var(--control-h-sm);
+    padding: 0;
   }
   .preview-modal .preview-modal-body {
     padding-bottom: max(16px, env(safe-area-inset-bottom));

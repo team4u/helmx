@@ -10,7 +10,7 @@ import { FilePreviewBody } from './FilePreviewBody.js'
 import { MarkdownOutlinePopover } from './MarkdownOutlinePopover.js'
 import { PreviewModalShell } from './PreviewModalShell.js'
 import { deriveFilePreviewKind } from './preview-modal/preview-kind-model.js'
-import { usePreviewBlobLoad } from './preview-modal/use-preview-blob-load.js'
+import { useRefreshablePreviewBlobLoad } from './preview-modal/use-preview-blob-load.js'
 import { useFilePreviewText, useMarkdownOutlineSync } from './use-file-preview.js'
 
 export interface ArtifactPreviewModalProps {
@@ -40,7 +40,10 @@ export function ArtifactPreviewModal({
   const { t } = useWebLocale()
   // 产物加载（含代数竞争保护与 ObjectURL 回收）；MIME 回退在渲染时响应式计算，
   // 深链元数据后到不触发重新拉取。
-  const state = usePreviewBlobLoad(artifactId, () => artifactsApi.fetchBlob(artifactId))
+  const { state, refreshing, revalidate } = useRefreshablePreviewBlobLoad(
+    artifactId,
+    (signal) => artifactsApi.fetchBlob(artifactId, true, signal),
+  )
   const [view, setView] = useState<'rich' | 'source'>('rich')
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
@@ -91,13 +94,16 @@ export function ArtifactPreviewModal({
       inline={inline}
       onClose={onClose}
       onDownload={download}
+      onRetry={() => { void revalidate() }}
+      retrying={refreshing}
       state={state}
       fallbackSize={meta?.size}
       loadingLabel={t('conv.artifact.loading')}
       errorLabel={state.phase === 'error' ? t('conv.artifact.loadFailed', { message: state.message }) : ''}
       copyText={markdown ? text : undefined}
+      preferToolbar={markdown}
       modalBodyRef={modalBodyRef}
-      headerActions={
+      toolbarStart={
         markdown ? (
           <>
             <SegmentedControl<'rich' | 'source'>
@@ -118,7 +124,7 @@ export function ArtifactPreviewModal({
               />
             ) : null}
           </>
-        ) : null
+        ) : undefined
       }
     >
       {state.phase === 'loaded' ? (

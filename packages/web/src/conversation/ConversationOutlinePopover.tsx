@@ -56,6 +56,8 @@ export interface ConversationOutlinePopoverProps {
   portalled?: boolean
   /** 是否强制挂载浮层内容；嵌套 Dialog 中可避免 Radix Presence 首次打开丢失内容。 */
   forceMount?: boolean
+  /** 浮层水平对齐方式（默认 `'end'`；工具条左侧入口可传 `'start'`）。 */
+  popoverAlign?: 'start' | 'center' | 'end'
   /** 会话累计运行耗时（ms）；大于 0 时在大纲顶栏附紧凑摘要（文档大纲不传）。 */
   totalRunMs?: number
   /** 可选会话实时计时输入（浮层打开且在途时同步累加本轮耗时；关闭时不挂载定时器）。 */
@@ -93,6 +95,7 @@ export function ConversationOutlinePopover({
   showModeToggle = true,
   portalled = true,
   forceMount,
+  popoverAlign = 'end',
   totalRunMs,
   liveTiming,
   summaryTurnCount,
@@ -262,7 +265,7 @@ export function ConversationOutlinePopover({
         tabIndex={-1}
         portalled={portalled}
         forceMount={forceMount ? true : undefined}
-        align="end"
+        align={popoverAlign}
         sideOffset={6}
         className="conversation-outline-popover"
         aria-label={effectiveAccessibilityLabel}

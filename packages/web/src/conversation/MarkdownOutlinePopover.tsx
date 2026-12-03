@@ -32,6 +32,7 @@ export function MarkdownOutlinePopover({
       showModeToggle={false}
       portalled={false}
       forceMount
+      popoverAlign="start"
       onSelectTarget={(target) => {
         if (target.headingIndex !== undefined) onSelectHeading(target.headingIndex)
       }}
