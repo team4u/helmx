@@ -949,3 +949,79 @@ test('skills: prune unlinks undeclared symlinks by name — a dangling link and 
   assert.deepEqual(await readdir(refsDir), ['guide.md'])
   assert.deepEqual(await readdir(outside), ['sub'])
 })
+
+test('skills: deleteCustomSkill honors the commit-recovery contract — from the crash state (live renamed aside, publication failed) it removes exactly the id\'s own copies, counts as deleted and touches no outside path', { timeout: 60_000 }, async (t) => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  const outside = await freshDataDir()
+  await mkdir(join(outside, 'sub'), { recursive: true })
+  await writeFile(join(outside, 'sub', 'o.md'), 'outside\n')
+  const dir = join(dataDir, 'skills', 'demo')
+  await seedSkill(dataDir, 'demo', ['references/keep.md'])
+  // An in-bundle link to outside content travels with the previous copy when the live bundle is renamed aside.
+  await symlink(outside, join(dir, 'outside-link'))
+
+  // Produce the exact crash state through the real save: publication fails and the rollback fails too.
+  const crash = failFsCalls(t, 'renameSync', (_src, dest) => dest === dir)
+  const err = await rejection(() => skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v2\n---\nv2\n', references: { 'references/a.md': '# a\n' } }))
+  assert.ok(err instanceof HelmxError && err.code === 'skill_save_rollback_failed', String(err))
+  crash.restore()
+  assert.equal(existsSync(dir), false)
+  assert.deepEqual((await readdir(join(dataDir, 'skills'))).map((entry) => RESIDUE_RE.test(entry)), [true, true])
+
+  // Lookalikes are not ours: a malformed token, another id's copy and a symlink carrying our naming stay untouched.
+  const uuid = '3b241101-e2bb-4255-8caf-4136c566a962'
+  const lookalikes = [`.demo.not-a-uuid.previous`, `.demox.${uuid}.previous`, `.demo.${uuid}.staging`]
+  await mkdir(join(dataDir, 'skills', lookalikes[0]!), { recursive: true })
+  await mkdir(join(dataDir, 'skills', lookalikes[1]!), { recursive: true })
+  await symlink(outside, join(dataDir, 'skills', lookalikes[2]!))
+
+  await skills.deleteCustomSkill('demo')
+
+  const remaining = (await readdir(join(dataDir, 'skills'))).sort()
+  assert.deepEqual(remaining.filter((entry) => RESIDUE_RE.test(entry)), [`.demo.${uuid}.staging`], "the id's own real copies (uuid-tokened .previous/.staging) are gone; the symlink carrying our naming is not ours and stays")
+  assert.deepEqual(remaining, [...lookalikes].sort(), 'unknown directories and other ids\' copies are left alone')
+  assert.equal(await readFile(join(outside, 'sub', 'o.md'), 'utf8'), 'outside\n', 'no external path is touched through the links')
+  assert.equal(await skills.get('demo'), undefined)
+  await assert.rejects(
+    () => skills.deleteCustomSkill('demo'),
+    (error: unknown) => error instanceof HelmxError && error.code === 'not_found' && error.status === 404,
+    'a skill that owns nothing under the skills root is 404 again',
+  )
+})
+
+test('skills: deleteCustomSkill removes the staging-only residue of an interrupted first create and counts as deleted; no live and no residue is 404', { timeout: 60_000 }, async () => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  await mkdir(join(dataDir, 'skills'), { recursive: true })
+  // A process killed while staging a brand-new skill leaves a partial hidden copy and no live directory.
+  const staging = join(dataDir, 'skills', '.fresh.3b241101-e2bb-4255-8caf-4136c566a962.staging')
+  await mkdir(join(staging, 'references'), { recursive: true })
+  await writeFile(join(staging, 'SKILL.md'), '---\nname: fresh\n---\npartial\n')
+
+  await skills.deleteCustomSkill('fresh')
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), [])
+  assert.equal(await skills.get('fresh'), undefined)
+  await assert.rejects(
+    () => skills.deleteCustomSkill('never-there'),
+    (error: unknown) => error instanceof HelmxError && error.code === 'not_found' && error.status === 404,
+  )
+  await assert.rejects(
+    () => skills.deleteCustomSkill('fresh'),
+    (error: unknown) => error instanceof HelmxError && error.code === 'not_found' && error.status === 404,
+  )
+})
+
+test('skills: deleteCustomSkill fails explicitly when residue cannot be inspected (EACCES is never "no residue") and removes nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  const previous = join(dataDir, 'skills', '.demo.3b241101-e2bb-4255-8caf-4136c566a962.previous')
+  await mkdir(join(previous, 'references'), { recursive: true })
+  await writeFile(join(previous, 'SKILL.md'), '---\nname: demo\n---\nold\n')
+  const before = await snapshotTree(dataDir)
+
+  const failing = failFsCalls(t, 'lstatSync', (src) => src === previous, 'EACCES')
+  await assert.rejects(() => skills.deleteCustomSkill('demo'), isErrno('EACCES'))
+  assert.equal(failing.injected(), 1)
+  assert.deepEqual(await snapshotTree(dataDir), before, 'nothing is removed when the residue cannot be confirmed')
+})

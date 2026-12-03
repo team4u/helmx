@@ -551,7 +551,10 @@ export class SkillService {
    * - Refuses symlinked or escaping directories (`403 skill_path_escape`);
    * - Never touches read-only external roots (`~/.agents/skills`) or remote node workspace skills:
    *   if the skill exists only in an external root, throws `403 external_skill_readonly`;
-   *   if missing everywhere in Hub roots, throws `404 not_found`.
+   *   if missing everywhere in Hub roots, throws `404 not_found`;
+   * - Honors the commit-recovery contract: when the live directory is missing but this id's own hidden commit copies
+   *   (`.<id>.<uuid>.previous` / `.staging`, see `commitCustomSkillBundle`) are there, deleting removes exactly
+   *   those and counts as deleted; a skill that owns nothing under the skills root is `404 not_found`.
    */
   async deleteCustomSkill(skillId: string): Promise<void> {
     this.guard.check()
@@ -574,10 +577,21 @@ export class SkillService {
       this.assertSkillMutable(skillId)
       const st = lstatOrNull(dir)
       if (st === undefined) {
-        if (this.existsInExternalRoots(skillId)) {
-          throw externalSkillReadonly(skillId)
+        // A process killed between the two commit renames leaves the previous bundle (and maybe the staged copy)
+        // beside a missing live directory; identifying and removing exactly that residue is the recovery this
+        // delete owes. Listing propagates I/O errors, so residue is never misreported as absent.
+        const residue = listOwnResidueDirs(rootReal, skillId)
+        if (residue.length === 0) {
+          if (this.existsInExternalRoots(skillId)) {
+            throw externalSkillReadonly(skillId)
+          }
+          throw customSkillNotFound(skillId)
         }
-        throw customSkillNotFound(skillId)
+        this.guard.runSync(() => {
+          removeResidueDirs(residue)
+          this.summaryCache.delete(dir)
+        })
+        return
       }
       if (st.isSymbolicLink()) {
         throw new HelmxError(
@@ -1078,8 +1092,9 @@ interface StagedCustomSkillBundle {
  *    is complete and visible; removing the previous copy is cleanup whose failure is reported, never swallowed.
  *
  * Every `fs` call here goes through the `node:fs` default export so each step stays failure-injectable in tests.
- * A process kill between the two renames leaves the live bundle missing with the previous copy beside it; the
- * caller sweeps that residue (`sweepCustomSkillResidue`) after every commit of the same id, under the same lock.
+ * A process kill between the two renames leaves the live bundle missing with the previous copy beside it; the next
+ * save of the same id sweeps that residue after its commit and the next delete removes it as the deletion itself
+ * (`listOwnResidueDirs`), both under the same per-skill lock.
  */
 function commitCustomSkillBundle(
   rootReal: string,
@@ -1184,21 +1199,42 @@ function cloneSkillTree(src: string, dst: string, st: Stats): void {
   fs.chmodSync(dst, st.mode & 0o7777)
 }
 
-/** Remove the hidden `.<id>.<uuid>.staging` / `.<id>.<uuid>.previous` copies a crashed commit left behind. They never
- * enter the catalog (invalid skill ids) but would otherwise accumulate; called after each commit of the same id,
- * under the same per-skill lock. */
-function sweepCustomSkillResidue(rootReal: string, skillId: string): void {
-  const prefix = `.${skillId}.`
+/** Canonical (lowercase hex) UUID as produced by `randomUUID`, the token inside every hidden commit copy name. */
+const UUID_RE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Real directories directly under the skills root that are `skillId`'s own hidden commit copies, identified by the
+ * exact `.<id>.<uuid>.staging` / `.<id>.<uuid>.previous` name `stageCustomSkillBundle` gives them (same directory,
+ * lstat only, never following a link): a symlink or any other entry carrying such a name is not ours and is left
+ * alone, as are other ids' copies. An entry that vanished since the listing is skipped; every other I/O error
+ * (EACCES, EIO, ELOOP, ...) propagates so residue is never misreported as absent.
+ */
+function listOwnResidueDirs(rootReal: string, skillId: string): string[] {
+  const isOwnName = new RegExp(`^\\.${escapeRegExp(skillId)}\\.${UUID_RE}\\.(?:staging|previous)$`)
+  const out: string[] = []
   for (const entry of readdirSync(rootReal)) {
-    if (!entry.startsWith(prefix)) continue
-    if (!entry.endsWith('.staging') && !entry.endsWith('.previous')) continue
+    if (!isOwnName.test(entry)) continue
     const path = join(rootReal, entry)
     const st = lstatOrNull(path)
-    if (st === undefined) continue
-    // `rmSync(force)` silently keeps a dangling link and follows a link to a directory; a link is unlinked by name.
-    if (st.isSymbolicLink()) fs.unlinkSync(path)
-    else fs.rmSync(path, { recursive: true, force: true })
+    if (st !== undefined && st.isDirectory()) out.push(path)
   }
+  return out
+}
+
+function removeResidueDirs(paths: readonly string[]): void {
+  // Recursive removal unlinks nested symlinks without following them (an in-bundle link to outside content stays untouched).
+  for (const path of paths) fs.rmSync(path, { recursive: true, force: true })
+}
+
+/** Remove the hidden commit copies an interrupted save of `skillId` left behind (see `listOwnResidueDirs`). They
+ * never enter the catalog (invalid skill ids) but would otherwise accumulate; called after each commit and by the
+ * residue-only delete of the same id, under the same per-skill lock. */
+function sweepCustomSkillResidue(rootReal: string, skillId: string): void {
+  removeResidueDirs(listOwnResidueDirs(rootReal, skillId))
 }
 
 /** Remove a hidden copy after a failed commit; a failed removal is reported together with the primary error. */
