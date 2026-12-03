@@ -32,8 +32,10 @@ const MAX_DUMP_VALUE_CHARS = 2_000;
 
 /**
  * One failed test from a `test:fail` event, formatted like the spec reporter's end-of-run
- * `failing tests` entry: the user error is the `cause` of a `testCodeFailure` wrapper, while a
- * `subtestsFailed` parent only aggregates children that are dumped on their own.
+ * `failing tests` entry: node:test wraps the user error (test body or hook) as the `cause` of a
+ * generic `ERR_TEST_FAILURE` (hook wrappers keep their `failed running <hook> hook` headline so the
+ * reader knows the body itself passed), while a `subtestsFailed` parent only aggregates children
+ * that are dumped on their own.
  */
 function formatFailureForDump(data) {
   const name = typeof data?.name === 'string' ? data.name : '(unnamed)';
@@ -41,12 +43,18 @@ function formatFailureForDump(data) {
   const head = `\u2716 ${name}${loc}`;
   const error = data?.details?.error;
   if (error == null) return head;
-  if (error.failureType === 'subtestsFailed') return `${head}: ${error.message ?? 'subtests failed'}`;
-  const userError = error.failureType === 'testCodeFailure' && error.cause != null ? error.cause : error;
+  const failureType = typeof error.failureType === 'string' ? error.failureType : '';
+  if (failureType === 'subtestsFailed') return `${head}: ${error.message ?? 'subtests failed'}`;
+  const prefix = failureType === 'hookFailed' && typeof error.message === 'string' ? `${error.message}: ` : '';
+  const userError = error.cause != null && typeof error.cause === 'object' ? error.cause : error;
+  return `${head}\n    ${prefix}${describeUserError(userError)}`;
+}
+
+function describeUserError(userError) {
   const body = typeof userError.stack === 'string' && userError.stack !== '' ? userError.stack : String(userError.message ?? userError);
   const valueLine = (label, value) =>
     value === undefined ? '' : `\n    ${label}: ${inspect(value, { depth: 4, maxArrayLength: 40 }).slice(0, MAX_DUMP_VALUE_CHARS)}`;
-  return `${head}\n    ${body.split('\n').join('\n    ')}${valueLine('actual', userError.actual)}${valueLine('expected', userError.expected)}`;
+  return `${body.split('\n').join('\n    ')}${valueLine('actual', userError.actual)}${valueLine('expected', userError.expected)}`;
 }
 
 function snapshotProcessEnv() {

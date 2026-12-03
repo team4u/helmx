@@ -411,9 +411,10 @@ test('shard-worker: a stalled file dumps its recorded failures once (the spec su
   try {
     writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}')
     const manifestPath = path.join(dir, 'manifest-stall-dump.json')
-    // F1 fails with a real assertion; the nested suite fails through its child; H1 stays silent
-    // past the stall window (three warnings) before its own timeout cancels it, letting the
-    // process drain so the parent test can read the complete stderr.
+    // F1 fails with a real assertion; the nested suite fails through its child; H2 passes its body
+    // but throws in its after hook; H1 stays silent past the stall window (three warnings) before
+    // its own timeout cancels it, letting the process drain so the parent test can read the
+    // complete stderr.
     writeFileSync(
       path.join(dir, 'stall-dump.test.ts'),
       `import test, { describe } from 'node:test'
@@ -421,6 +422,9 @@ import assert from 'node:assert/strict'
 test('F1 fails', { timeout: 60_000 }, async () => { assert.equal(await Promise.resolve(1), 2) })
 describe('nested suite', { timeout: 60_000 }, () => {
   test('inner fails', { timeout: 60_000 }, () => { throw new Error('inner boom') })
+})
+test('H2 after hook fails', { timeout: 60_000 }, (t) => {
+  t.after(() => { throw new Error('after hook boom') }, { timeout: 60_000 })
 })
 test('H1 silent', { timeout: 600 }, () => new Promise(() => {}))
 `,
@@ -439,10 +443,10 @@ test('H1 silent', { timeout: 600 }, () => new Promise(() => {}))
     assert.ok(warnings.length >= 2, `expected repeated stall warnings:\n${res.stderr}`)
 
     // One dump per failure batch, placed right after the first stall warning, never repeated.
-    const dumps = res.stderr.match(/\[shard-worker\] 3 failed test\(s\) recorded in file 1\/1 stall-dump\.test\.ts before the stall/g) ?? []
+    const dumps = res.stderr.match(/\[shard-worker\] 4 failed test\(s\) recorded in file 1\/1 stall-dump\.test\.ts before the stall/g) ?? []
     assert.equal(dumps.length, 1, `failure dump must be printed exactly once:\n${res.stderr}`)
     const firstWarning = res.stderr.indexOf('[shard-worker] stall:')
-    const dumpAt = res.stderr.indexOf('3 failed test(s) recorded')
+    const dumpAt = res.stderr.indexOf('4 failed test(s) recorded')
     const secondWarning = res.stderr.indexOf('[shard-worker] stall:', firstWarning + 1)
     assert.ok(firstWarning < dumpAt && dumpAt < secondWarning, `dump must sit between the first and second stall warning:\n${res.stderr}`)
 
@@ -457,6 +461,8 @@ test('H1 silent', { timeout: 600 }, () => new Promise(() => {}))
     assert.match(dumpBlock, /Error: inner boom\n\s+at TestContext\.<anonymous>/)
     // The subtestsFailed parent only aggregates children that are dumped on their own.
     assert.match(dumpBlock, /✖ nested suite \(.*\): 1 subtest failed/)
+    // A hook failure keeps its headline (the body itself passed) and shows the hook's own error.
+    assert.match(dumpBlock, /✖ H2 after hook fails \(.*\)\n\s+failed running after hook: Error: after hook boom\n\s+at /)
     assert.doesNotMatch(dumpBlock, /ERR_TEST_FAILURE/, 'the wrapper error must not replace the user error')
     // The spec summary still prints normally once the file drains: no duplicated failure list in stdout.
     assert.match(res.stdout, /✖ failing tests:/)
