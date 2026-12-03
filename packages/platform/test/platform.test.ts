@@ -316,7 +316,8 @@ test('final-write guard: every persist path re-checks the live guard after its a
   await expectFinalGuardRejection(dataDir, 'templates.save', 3, (o) => new TemplateService(dataDir, undefined, o).save('late', { label: 'L', prompt: 'p' }))
   await expectFinalGuardRejection(dataDir, 'templates.delete', 3, (o) => new TemplateService(dataDir, undefined, o).delete('t1'))
   await expectFinalGuardRejection(dataDir, 'profiles.save', 2, (o) => new ProfileService(dataDir, undefined, o).save({ id: 'late', name: 'Late' }))
-  await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 2, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
+  // updateSystem: pre-check (1) -> lock-turn check (2) -> WriteGuard.run final check (3); rejecting on #3 pins the final write.
+  await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 3, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
   await expectFinalGuardRejection(dataDir, 'profiles.delete', 2, (o) => new ProfileService(dataDir, undefined, o).delete('seeded'))
   // The seeded state is intact: no entry reached its write.
   assert.deepEqual(await new ProviderService(dataDir).list(), [gateway])
