@@ -92,7 +92,7 @@
 | `helmx conversations delete [id...]` | `--current`（支持批量删除并级联清理衍生子会话；受 plugin 托管会话被保护，受管进程内自删由 CLI `self_delete_forbidden` 与服务端 `409 self_mutation_forbidden` 双重拦截） |
 | `helmx conversations reset [id]` | `--current`、`--handoff <text>`（保留可选交接文本开启全新上下文；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations compact [id]` | `--current`、`--instructions <text>`（触发上下文后台摘要压缩） |
-| `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>`。默认继承源会话 `ownedBy` 并保持同级（`parentConversationId: undefined`），摘要记录只读 `forkedFrom: { conversationId, entryId? }` 分叉血缘 |
+| `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>`。保持同级（`parentConversationId: undefined`）且摘要记录只读 `forkedFrom: { conversationId, entryId? }` 分叉血缘；人类凭据（`authKind === 'user'`）缺省生成 `'human'` 会话，`process` Token 缺省继承源会话 `ownedBy`（均支持显式指定 `ownedBy`） |
 | `helmx conversations continue [id]` | `--current`、`--wait`。在不回退历史、不新增用户消息的前提下继续执行处于空闲状态（`idle`）的会话（传 `--wait` 等待本轮回复文本；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations withdraw [id]` | `--current`、`--submission-id <n>`（必填）。撤回尚在队列中未执行的提交 |
 | `helmx conversations promote [id]` | `--current`、`--submission-id <n>`（必填）。将排队中的 `followUp` 提交就地提升为 `steer`，使其在下一工具步骤边界立即注入 |

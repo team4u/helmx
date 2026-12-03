@@ -126,9 +126,9 @@ flowchart LR
 
 ### 5.4 分叉血缘（`forkedFrom`）与同级语义
 
-- **默认继承归属且保持同级**：`conversations.fork`（HTTP `POST /api/conversations/:id/fork`、`core:conversations.fork`、`ctx.host.forkConversation`）未显式传 `ownedBy` 时默认**继承源会话的 `ownedBy`**（允许显式覆写），并且始终保持同级会话关系（**`parentConversationId: undefined`**，不挂入子代理派生树）。
-- **只读正交血缘 `forkedFrom`**：`ConversationSummary` 提供只读可选字段 **`forkedFrom?: { conversationId: number; entryId?: number }`**，与 `parentConversationId` 严格正交。无论是常规 `forkConversation`、带 `fork: true` 的 `spawnAgent` 派生，还是冷重启后的 `recoverExistingConversations` 恢复（校验正整数 `entryId` 后投影），均在运行态与持久化恢复路径上保持一致输出。
-- **多跳分叉墓碑边保留**：内核 `ConversationService.forkSources` 维护 `Map<number, { conversationId: number; entryId?: number }>`，删除中间分叉会话时不清除 `forkSources` 中的边记录，保证 `collectReclaimableTombstonedAncestors` 在多跳分叉链上的产物垃圾回收能正确追踪存活后代、绝不误删被引用的祖先产物。
+- **同级语义与默认归属**：`conversations.fork` 始终保持同级会话关系（**`parentConversationId: undefined`**，不挂入子代理派生树），所有入口均支持显式传入 `ownedBy`。未传 `ownedBy` 时：`core:conversations.fork`、`ctx.host.forkConversation` 与 HTTP `POST /api/conversations/:id/fork`（`authKind === 'process'`）**继承源会话的 `ownedBy`**；而人类 HTTP / Web / CLI（`authKind === 'user'`）**缺省为 `'human'`**（便于人类从 `helmx` 子代理或自动化会话分叉出独立人类对话继续跟进）。
+- **只读正交血缘 `forkedFrom`**：`ConversationSummary` 提供只读可选字段 **`forkedFrom?: ConversationForkSource`**（`{ conversationId: number; entryId?: number }`），与 `parentConversationId` 严格正交。无论是常规 `forkConversation`、带 `fork: true` 的 `spawnAgent` 派生，还是冷重启后的 `recoverExistingConversations` 恢复（校验正整数 `entryId` 后投影），均在运行态与持久化恢复路径上保持一致输出。
+- **多跳分叉墓碑边保留**：内核 `ConversationService.forkSources` 维护 `Map<number, ConversationForkSource>`，删除中间分叉会话时不清除 `forkSources` 中的边记录，保证 `collectReclaimableTombstonedAncestors` 在多跳分叉链上的产物垃圾回收能正确追踪存活后代、绝不误删被引用的祖先产物。
 
 ### 5.5 `#1` Tombstone、失败封闭恢复与级联删树屏障
 
