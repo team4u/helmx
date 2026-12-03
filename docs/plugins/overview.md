@@ -39,7 +39,7 @@ flowchart LR
 | 协作与编排 | `builtin:workflow` | 工作流与子代理 | `subagent` / `SubagentWorkflow` 工具、确定性 JS DSL 引擎、持久化账本与跨重启恢复 | [workflow](workflow.md) |
 | 协作与编排 | `builtin:worktree` | 受管工作树 | 经 `agent_spawn` around 钩子分配隔离 Git Worktree、持久租约与持有锁（`ctx.kv`）、`cleanup_worktree` 工具与 `worktrees` CLI | [worktree](worktree.md) |
 | 协作与编排 | `builtin:mentions` | 角色点名 | 输入框 `@` 角色点名补全（`role-mentions`），并在存在派工工具时注入 `<available_profiles>` 协作目录 | [mentions](mentions.md) |
-| 助手与模型治理 | `builtin:memory` | 长期记忆 | 按 Profile 管理 `MEMORY.md` 注入与启停、`update_memory` 工具、Profile 详情插槽与每日 Dream 自动整理 | [memory](memory.md) |
+| 助手与模型治理 | `builtin:memory` | 长期记忆 | 按 Profile 管理两层长期记忆（L0 `MEMORY.md` + L1 `memory/<topic>.md`）、`update_memory` 工具、Profile 详情插槽与压缩/每日 Dream 整理 | [memory](memory.md) |
 | 助手与模型治理 | `builtin:notes` | 笔记与速记 | 受管 `notes` 角色与技能自举、防 AI 味速记规范、「笔记库」浏览/轻量编辑视图与 `Mod+K` 全库秒搜 | [notes](notes.md) |
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
 | 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断、供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`）与设置面板 | [magpie](magpie.md) |

@@ -213,4 +213,34 @@ test('reportPluginError redacts title and detail before notification emission an
       { title: 't', detail: 'sk-secret', log: false },
     ),
   )
+
+  const warnEmitted: Array<{ type: string; payload: unknown }> = []
+  const warnMsg = reportPluginError(
+    {
+      redact,
+      emitEvent: (type: string, payload: unknown) => {
+        warnEmitted.push({ type, payload })
+      },
+    },
+    {
+      logTag: 'test-plugin',
+      title: 'warn sk-secret',
+      detail: 'detail sk-secret',
+      bodyPrefix: '[test]',
+      level: 'warning',
+      log: false,
+    },
+  )
+  assert.equal(warnMsg, 'detail [REDACTED]')
+  assert.deepEqual(warnEmitted, [
+    {
+      type: 'notification',
+      payload: {
+        type: 'notification',
+        level: 'warning',
+        title: 'warn [REDACTED]',
+        body: '[test] warn [REDACTED]：detail [REDACTED]',
+      },
+    },
+  ])
 })

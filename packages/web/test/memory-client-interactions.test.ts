@@ -582,4 +582,113 @@ describe("memory-client-interactions", () => {
       assert.deepEqual(ui.notifications[1], { message: 'Daily auto-organize resumed.', tone: 'info' })
     } finally { ui.unmount() }
   })
+
+  test('分层主题记忆：切换目标保持各自未保存草稿、新建主题与 ConfirmDialog 删除主题', { timeout: 60_000 }, async () => {
+    const topicsStore = new Map<string, { description: string; content: string }>([
+      ['ports', { description: 'Service ports', content: '# Ports\n- Hub 3202' }],
+    ])
+    let coreText = '# Core\n- Base'
+    const action: ClientContext['callAction'] = async (name, input) => {
+      const payload = input as { profileId: string; topic?: string; description?: string; text?: string }
+      const id = String(payload.profileId)
+      const topicList = [...topicsStore.entries()].map(([topic, v]) => ({
+        topic,
+        description: v.description,
+        chars: v.content.length,
+        updatedAt: 1000,
+      }))
+      if (name === 'get') {
+        if (payload.topic) {
+          const hit = topicsStore.get(payload.topic)
+          if (!hit) throw new Error(`missing topic ${payload.topic}`)
+          return { profileId: id, enabled: true, initialized: true, content: hit.content, topic: payload.topic, description: hit.description, topics: topicList }
+        }
+        return { profileId: id, enabled: true, initialized: true, content: coreText, topics: topicList }
+      }
+      if (name === 'set') {
+        if (payload.topic) {
+          topicsStore.set(payload.topic, {
+            description: payload.description ?? topicsStore.get(payload.topic)?.description ?? '',
+            content: payload.text ?? '',
+          })
+          return { profileId: id, updated: true, length: (payload.text ?? '').length, topic: payload.topic, description: payload.description ?? '' }
+        }
+        coreText = payload.text ?? ''
+        return { profileId: id, updated: true, length: coreText.length }
+      }
+      if (name === 'delete' && payload.topic) {
+        topicsStore.delete(payload.topic)
+        return { profileId: id, deleted: true, topic: payload.topic }
+      }
+      if (name === 'dream_status') return dreamStatus(id)
+      return {}
+    }
+
+    const setInputValue = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+      await act(async () => {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+        Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value)
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+
+    const ui = await mount(action)
+    try {
+      // 1. 在 MEMORY.md 形成未保存草稿
+      await typeText(ui.host, '# Core\n- Unsaved core draft')
+      assert.equal(editor(ui.host).value, '# Core\n- Unsaved core draft')
+
+      // 2. 通过 Radix Select 切换到 memory/ports.md
+      const targetBtn = ui.host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Memory target"]')
+      assert.ok(targetBtn !== null, '应渲染主题切换下拉框')
+      await act(async () => { targetBtn.click() })
+      const portsOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('memory/ports.md'))
+      assert.ok(portsOpt !== undefined, '下拉列表中应有 memory/ports.md')
+      await act(async () => { portsOpt.click() })
+
+      const topicTextarea = ui.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Topic memory"]')
+      assert.ok(topicTextarea !== null, '切换后应展示主题编辑器')
+      assert.equal(topicTextarea.value, '# Ports\n- Hub 3202')
+      assert.match(ui.host.textContent!, /\/ 8000 chars/, '主题编辑器展示 8000 字数上限')
+
+      // 修改主题草稿并切回 MEMORY.md：双方脏草稿均独立保留
+      await setInputValue(topicTextarea, '# Ports\n- Hub 3202\n- Web 3201')
+      await act(async () => {
+        ui.host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Memory target"]')!.click()
+      })
+      const coreOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('MEMORY.md'))
+      assert.ok(coreOpt !== undefined)
+      await act(async () => { coreOpt.click() })
+      assert.equal(editor(ui.host).value, '# Core\n- Unsaved core draft', '切回主记忆时保留未保存的主记忆草稿')
+
+      // 3. 新建主题
+      const newBtn = [...ui.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('New topic'))
+      assert.ok(newBtn !== undefined)
+      await act(async () => { newBtn.click() })
+      const slugInput = ui.host.querySelector<HTMLInputElement>('input[aria-label="Topic slug"]')
+      const descInput = ui.host.querySelector<HTMLInputElement>('input[aria-label="Summary (shown in topic index)"]')
+      const newBody = ui.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Topic memory"]')
+      assert.ok(slugInput !== null && descInput !== null && newBody !== null)
+      await setInputValue(slugInput, 'ci-rules')
+      await setInputValue(descInput, 'CI commands')
+      await setInputValue(newBody, '# CI\n- Run pnpm verify')
+      const createBtn = [...ui.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Create topic'))
+      assert.ok(createBtn !== undefined)
+      await act(async () => { createBtn.click() })
+      assert.ok(topicsStore.has('ci-rules'), '新建主题已落盘')
+      assert.equal(ui.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Topic memory"]')?.value, '# CI\n- Run pnpm verify')
+
+      // 4. 删除主题 via ConfirmDialog
+      const deleteBtn = [...ui.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Delete topic'))
+      assert.ok(deleteBtn !== undefined)
+      await act(async () => { deleteBtn.click() })
+      const dialog = document.querySelector('[role="alertdialog"]')
+      assert.ok(dialog !== null, '删除主题必须弹出确认框')
+      const confirmDeleteBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Delete topic'))
+      assert.ok(confirmDeleteBtn !== undefined)
+      await act(async () => { confirmDeleteBtn.click() })
+      assert.equal(topicsStore.has('ci-rules'), false, '确认后删除主题')
+      assert.equal(editor(ui.host).value, '# Core\n- Unsaved core draft', '删除当前主题后切回主记忆且仍保留主记忆脏草稿')
+    } finally { ui.unmount() }
+  })
 })

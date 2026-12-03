@@ -28,21 +28,32 @@ import { PluginHost, ProfileService, withFileLock } from '@helmx/kernel'
 import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, makeConversationSummary, waitFor, type Deferred, deferred } from './helpers/plugin-test-env.js'
-import { MAX_MEMORY_CHARS, MemoryStore, MEMORY_DEFAULT } from '../src/memory/store.js'
+import { MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPICS_PER_PROFILE, MemoryStore, MEMORY_DEFAULT } from '../src/memory/store.js'
 import {
+  AUTO_TRIGGER_FAILURE_COOLDOWN_MS,
+  DREAM_AUTO_TRIGGER_CANDIDATES,
   DREAM_CANDIDATE_SEND_BUDGET_CHARS,
   DREAM_MAX_TOKENS,
   DREAM_TARGET_CHARS,
+  DREAM_TOPICS_READ_BUDGET_CHARS,
+  MAX_CANDIDATE_ASSISTANT_CHARS,
+  MAX_CANDIDATE_COMPACTION_CHARS,
   MAX_CANDIDATE_HUMAN_CHARS,
+  boundHeadTailExcerpt,
+  buildDreamCompactSystemPrompt,
+  buildDreamSystemPrompt,
   candidatePayloadChars,
   createDreamEngine,
   dreamBudgetChars,
+  extractCompactionSummaryText,
   looksLikeLowValueHumanInput,
   nextDailyRunAt,
   parseDreamModelOutput,
   selectCandidatesForDream,
+  selectTopicsForDreamPrompt,
   stripExcerptNoise,
   stripFencedCodeBlocks,
+  validateDreamModelOutput,
   type DreamCandidate,
   type DreamClock,
   type DreamDoc,
@@ -242,7 +253,7 @@ test('MemoryStore 梦境 CAS：成功、冲突、文件消失、4k 锁内拒绝'
 
   const { hash } = await store.readMemoryWithHash('assistant')
   // 成功写回
-  assert.deepEqual(await store.commitDreamMemory('assistant', hash, '# New'), { applied: true })
+  assert.deepEqual(await store.commitDreamMemory('assistant', hash, '# New'), { applied: true, writtenChars: 5 })
   assert.equal(await store.getMemory('assistant'), '# New')
 
   // 旧 hash 再写：内容已变，冲突放弃
@@ -277,7 +288,7 @@ test('MemoryStore 梦境 CAS：成功、冲突、文件消失、4k 锁内拒绝'
   assert.equal(await redactStore.getMemory('assistant'), MEMORY_DEFAULT)
   assert.deepEqual(
     await redactStore.commitDreamMemory('assistant', hash4, '# Dream\ntoken=sk-dream-secret'),
-    { applied: true },
+    { applied: true, writtenChars: '# Dream\ntoken=[REDACTED]'.length },
   )
   assert.equal(await redactStore.getMemory('assistant'), '# Dream\ntoken=[REDACTED]')
 })
@@ -342,18 +353,21 @@ interface DreamBackendFixture {
   conversations: Map<number, ConversationSummary>
   /** 可选注入：接管原子写（测试候选串行临界区窗口）。 */
   atomicWriteImpl?: (path: string, content: string) => Promise<void>
-  events: Array<{ title: string; body: string }>
+  events: Array<{ level?: string; title: string; body: string }>
+  dispatchEvent(type: string, payload: unknown): Promise<void>
 }
 
 function makeSettled(
   conversation: ConversationSummary,
   inputs: Array<{ text: string; origin: 'human' | 'agent' | 'trigger' }>,
   outcome: TurnSettledPayload['outcome'] = 'completed',
+  assistantText?: string,
 ): TurnSettledPayload {
   return {
     conversation,
     inputs: inputs.map((input, index) => ({ id: `s${index}`, text: input.text, origin: input.origin, createdAt: 1 })),
     outcome,
+    ...(assistantText !== undefined ? { assistantText } : {}),
     settledAt: 1,
   }
 }
@@ -366,11 +380,17 @@ async function makeHarness(t: test.TestContext, options: { startMs?: number } = 
   await profiles.ensureDefault()
   await profiles.save({ id: 'coder', name: 'coder', tags: [] })
 
+  const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
   const fixture: DreamBackendFixture = {
     completeTextCalls: [],
     completeTextImpl: async () => '{"memory":"# Memory"}',
     conversations: new Map(),
     events: [],
+    async dispatchEvent(type: string, payload: unknown) {
+      for (const listener of listeners.get(type) ?? []) {
+        await listener(payload)
+      }
+    },
   }
   const conversations = fixture.conversations
   const backend = {
@@ -392,9 +412,24 @@ async function makeHarness(t: test.TestContext, options: { startMs?: number } = 
           (filter?.profileId === undefined || c.profileId === filter.profileId) &&
           (!filter?.topLevelOnly || c.parentConversationId === undefined),
       ),
-    onEvent: () => () => {},
+    getConversation: (id: number) => {
+      const found = conversations.get(id)
+      if (!found) throw new HelmxError('not_found', `conversation ${id} not found`, 404, { conversationId: id })
+      return found
+    },
+    onEvent: (type: string, listener: (payload: unknown) => unknown) => {
+      let set = listeners.get(type)
+      if (!set) {
+        set = new Set()
+        listeners.set(type, set)
+      }
+      set.add(listener)
+      return () => {
+        set.delete(listener)
+      }
+    },
     emitEvent: (type: string, payload: unknown) => {
-      if (type === 'notification') fixture.events.push(payload as { title: string; body: string })
+      if (type === 'notification') fixture.events.push(payload as { level?: string; title: string; body: string })
     },
   }
 
@@ -746,10 +781,12 @@ test('dream 生命周期：在途 dream 经 liveTasks 拦截停用；stop abort 
       return '{"memory":"# Memory"}'
     },
     listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant' })],
+    getConversation: (id) => (id === 1 ? makeConversationSummary({ id: 1, profileId: 'assistant' }) : undefined),
     store,
     profiles: { list: async () => [{ id: 'assistant' }] },
     isMemoryEnabled: () => true,
     emitError: () => {},
+    emitWarning: () => {},
   }
   const clock = new FakeClock(Date.parse('2026-01-15T00:00:00Z'))
   const engine = createDreamEngine(ports, { clock: clock.api })
@@ -982,9 +1019,9 @@ interface EngineHarness {
   clock: FakeClock
   dir: string
   store: MemoryStore
-  calls: Array<{ conversationId: number; text: string; maxTokens?: number; signal?: AbortSignal }>
-  events: Array<{ title: string; detail: string }>
-  setCompleteText(impl: (input: { signal?: AbortSignal }) => Promise<string>): void
+  calls: Array<{ conversationId: number; systemPrompt: string; text: string; maxTokens?: number; signal?: AbortSignal }>
+  events: Array<{ level: 'error' | 'warning'; title: string; detail: string }>
+  setCompleteText(impl: (input: { conversationId: number; systemPrompt: string; text: string; signal?: AbortSignal }) => Promise<string>): void
   setMemoryEnabled(enabled: boolean): void
   setProfilesList(impl: () => Promise<Array<{ id: string }>>): void
 }
@@ -1021,7 +1058,7 @@ function makeEngineHarness(
   const docs = options.reuse?.docs ?? new MemoryDocStore()
   const clock = options.reuse?.clock ?? new FakeClock(options.startMs ?? Date.parse('2026-01-15T00:00:00Z'))
   let memoryEnabled = options.memoryEnabled ?? true
-  let completeTextImpl: (input: { signal?: AbortSignal }) => Promise<string> = async () => '{"memory":"# Memory"}'
+  let completeTextImpl: (input: { conversationId: number; systemPrompt: string; text: string; signal?: AbortSignal }) => Promise<string> = async () => '{"memory":"# Memory"}'
   let profilesListImpl: () => Promise<Array<{ id: string }>> = async () => [{ id: 'assistant' }]
   const calls: EngineHarness['calls'] = []
   const events: EngineHarness['events'] = []
@@ -1039,11 +1076,15 @@ function makeEngineHarness(
         return completeTextImpl(input)
       },
       listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant' })],
+      getConversation: (id) => (id === 1 ? makeConversationSummary({ id: 1, profileId: 'assistant' }) : undefined),
       store,
       profiles: { list: () => profilesListImpl() },
       isMemoryEnabled: () => memoryEnabled,
       emitError: (title, detail) => {
-        events.push({ title, detail: detail instanceof Error ? detail.message : String(detail) })
+        events.push({ level: 'error', title, detail: detail instanceof Error ? detail.message : String(detail) })
+      },
+      emitWarning: (title, detail) => {
+        events.push({ level: 'warning', title, detail: detail instanceof Error ? detail.message : String(detail) })
       },
     },
     { clock: clock.api, ...(options.modelTimeoutMs !== undefined ? { modelTimeoutMs: options.modelTimeoutMs } : {}) },
@@ -1456,10 +1497,12 @@ test('durable-scheduler 与 dream 并发收敛：在途运行期间 reschedule �
     },
     completeText: async () => '{"memory":"# Memory\\n- 合并完成"}',
     listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant' })],
+    getConversation: (id) => (id === 1 ? makeConversationSummary({ id: 1, profileId: 'assistant' }) : undefined),
     store,
     profiles: { list: async () => [{ id: 'assistant' }] },
     isMemoryEnabled: () => true,
     emitError: () => {},
+    emitWarning: () => {},
   }, { clock: clock.api })
 
   const c1 = engine.collectFromSettledTurn({
@@ -1480,4 +1523,360 @@ test('durable-scheduler 与 dream 并发收敛：在途运行期间 reschedule �
   await engine.settle()
   assert.deepEqual(engine.liveTasks(), [], '两次并发采集全部收敛后 liveTasks 清零')
   await engine.stop()
+})
+
+// ---------------------------------------------------------------------------
+// 预算透明化 / 诊断详情 / 脱敏后判长 / 压缩修复轮 / L1 分流 / compaction 联动 / 分级通知
+// ---------------------------------------------------------------------------
+
+test('dream 预算注入与诊断细节：buildDreamSystemPrompt + over_cap/over_budget details + 主题校验', { timeout: 60_000 }, () => {
+  assert.equal(dreamBudgetChars(3_090), 3_090)
+  const prompt3090 = buildDreamSystemPrompt(3_090)
+  assert.ok(prompt3090.includes('3090 chars'), '系统提示词必须明示当次硬上限')
+  assert.ok(prompt3090.includes('1500 chars'), '系统提示词包含软目标')
+
+  // over_cap 在 budget < MAX_MEMORY_CHARS 时带出 run budget 与完整 details
+  const overCap = validateDreamModelOutput(JSON.stringify({ memory: 'x'.repeat(4_214) }), 3_090)
+  assert.equal(overCap.ok, false)
+  if (!overCap.ok) {
+    assert.equal(overCap.error.code, 'dream_output_invalid')
+    assert.ok(overCap.error.message.includes('run budget 3090'))
+    assert.deepEqual(overCap.error.details, {
+      reason: 'over_cap',
+      target: 'MEMORY.md',
+      length: 4_214,
+      budget: 3_090,
+      cap: MAX_MEMORY_CHARS,
+    })
+    assert.ok(overCap.repairableDraft !== undefined)
+  }
+
+  // over_budget 带出完整 details
+  const overBudget = validateDreamModelOutput(JSON.stringify({ memory: 'x'.repeat(3_400) }), 3_090)
+  assert.equal(overBudget.ok, false)
+  if (!overBudget.ok) {
+    assert.deepEqual(overBudget.error.details, {
+      reason: 'over_budget',
+      target: 'MEMORY.md',
+      length: 3_400,
+      budget: 3_090,
+      cap: MAX_MEMORY_CHARS,
+    })
+    assert.ok(overBudget.repairableDraft !== undefined)
+  }
+
+  // redact 先于判长：脱敏膨胀后触发 over_budget，且 repairableDraft 为脱敏后版本
+  const redactedOver = validateDreamModelOutput(
+    JSON.stringify({ memory: `${'a'.repeat(3_050)}SECRET` }),
+    3_090,
+    { redact: (txt) => txt.replaceAll('SECRET', 'R'.repeat(100)) },
+  )
+  assert.equal(redactedOver.ok, false)
+  if (!redactedOver.ok) {
+    assert.equal((redactedOver.error.details as { reason?: string }).reason, 'over_budget')
+    assert.equal((redactedOver.error.details as { length?: number }).length, 3_150)
+    assert.ok(!redactedOver.repairableDraft!.memory.includes('SECRET'))
+  }
+
+  // 主题校验：over_topic_cap / too_many_topics / unseen_topic_mutation
+  const overTopic = validateDreamModelOutput(
+    JSON.stringify({
+      memory: '# Memory\nCore',
+      topics: [{ topic: 'big-topic', op: 'upsert', description: 'Big', content: 't'.repeat(MAX_TOPIC_CHARS + 1) }],
+    }),
+    3_000,
+  )
+  assert.equal(overTopic.ok, false)
+  if (!overTopic.ok) {
+    assert.equal((overTopic.error.details as { reason?: string }).reason, 'over_topic_cap')
+    assert.ok(overTopic.repairableDraft !== undefined)
+  }
+
+  const existing32 = new Set(Array.from({ length: MAX_TOPICS_PER_PROFILE }, (_, i) => `t-${i}`))
+  const tooMany = validateDreamModelOutput(
+    JSON.stringify({
+      memory: '# Memory\nCore',
+      topics: [{ topic: 'extra-topic', op: 'upsert', description: 'Extra', content: 'body' }],
+    }),
+    3_000,
+    { existingTopics: existing32 },
+  )
+  assert.equal(tooMany.ok, false)
+  if (!tooMany.ok) {
+    assert.equal((tooMany.error.details as { reason?: string }).reason, 'too_many_topics')
+    assert.ok(tooMany.repairableDraft !== undefined)
+  }
+
+  const unseen = validateDreamModelOutput(
+    JSON.stringify({
+      memory: '# Memory\nCore',
+      topics: [{ topic: 'hidden-topic', op: 'delete' }],
+    }),
+    3_000,
+    { existingTopics: new Set(['hidden-topic']), indexOnlyTopics: new Set(['hidden-topic']) },
+  )
+  assert.equal(unseen.ok, false)
+  if (!unseen.ok) {
+    assert.equal((unseen.error.details as { reason?: string }).reason, 'unseen_topic_mutation')
+    assert.equal(unseen.repairableDraft, undefined, '盲改未展示主题直接拒绝，不走修复轮')
+  }
+})
+
+test('dream 修复轮：首次 over_cap/over_budget 时发压缩提示词重试一次（带原记忆基线且不重发候选）；分流进主题', { timeout: 60_000 }, async (t) => {
+  const h = await makeHarness(t)
+  const baseline = `# Memory\n- Baseline rule\n${'k'.repeat(3_065)}`
+  assert.equal(baseline.length, 3_090)
+  await h.store.updateMemory('assistant', baseline, 'replace')
+  await seedCandidate(h, 'assistant', '新增部署端口约定：Hub 运行在 3202，Web 运行在 3201。', 5)
+
+  let round = 0
+  h.backend.completeTextImpl = async (input) => {
+    round += 1
+    if (round === 1) {
+      assert.ok(input.systemPrompt.includes('3090 chars'), '首轮系统提示词明示 3090 硬上限')
+      assert.ok(input.text.includes('strict limit: 3090 chars'), '首轮用户提示词明示 3090 硬上限')
+      return JSON.stringify({ memory: `# Memory\n${'m'.repeat(4_214)}` })
+    }
+    assert.ok(input.systemPrompt.includes('compacting an oversized memory consolidation draft'), '修复轮使用专用压缩系统提示词')
+    assert.ok(input.text.includes('Rejection diagnostic:'), '修复轮携带拒绝诊断')
+    assert.ok(input.text.includes('Baseline rule'), '修复轮携带原 MEMORY.md 基线')
+    assert.ok(!input.text.includes('Candidates (oldest first'), '修复轮不重发原始候选队列')
+    return JSON.stringify({
+      memory: '# Memory\n- Baseline rule (compacted)',
+      topics: [{ topic: 'ports', op: 'upsert', description: 'Hub and Web ports', content: '# Ports\n- Hub 3202\n- Web 3201' }],
+    })
+  }
+
+  const res = (await h.host.invokeAction('builtin:memory', 'dream', { profileId: 'assistant' })) as {
+    ran: boolean
+    applied: boolean
+    topicsUpserted?: number
+    topicCount?: number
+    afterChars?: number
+  }
+  assert.equal(round, 2, '首轮超限后触发一次修复轮')
+  assert.equal(res.ran, true)
+  assert.equal(res.applied, true)
+  assert.equal(res.topicsUpserted, 1)
+  assert.equal(res.topicCount, 1)
+  assert.equal(await h.store.getMemory('assistant'), '# Memory\n- Baseline rule (compacted)')
+  const topic = await h.store.getTopic('assistant', 'ports')
+  assert.ok(topic.content.includes('Hub 3202'))
+  assert.equal(readCandidates(h, 'assistant').length, 0)
+
+  // not_json 不触发修复轮
+  await seedCandidate(h, 'assistant', '另一条长期偏好', 5)
+  h.backend.completeTextCalls.length = 0
+  h.backend.completeTextImpl = async () => 'not json'
+  await assert.rejects(
+    () => h.host.invokeAction('builtin:memory', 'dream', { profileId: 'assistant' }),
+    (err: unknown) => err instanceof HelmxError && (err.details as { reason?: string }).reason === 'not_json',
+  )
+  assert.equal(h.backend.completeTextCalls.length, 1, 'not_json 不触发修复轮')
+  assert.ok(h.backend.events.some((e) => e.level === 'warning' && e.title.includes('skipped write-back')), '输出被拒按 warning 通知')
+  await h.host.dispose().catch(() => {})
+})
+
+test('dream 多文件 CAS 冲突与锁内脱敏膨胀兜底：锁内 memory_limit_exceeded 映射为 failRun warning', { timeout: 60_000 }, async (t) => {
+  const h = await makeHarness(t)
+  await h.store.updateMemory('assistant', '# Memory\nCore', 'replace')
+  await h.store.updateTopic('assistant', 'infra', { description: 'Infra', text: '# Infra\nOld line', mode: 'replace' })
+  await seedCandidate(h, 'assistant', '更新基础设施端口为 3202', 5)
+
+  // 1. 模型调用期间并发修改 topic 文件 -> 联合 CAS 冲突放弃写回，发 warning 保留候选
+  const gate = deferred()
+  h.backend.completeTextImpl = async () => {
+    await gate.promise
+    return JSON.stringify({
+      memory: '# Memory\nCore updated',
+      topics: [{ topic: 'infra', op: 'upsert', description: 'Infra', content: '# Infra\nDream line' }],
+    })
+  }
+  const pending = h.host.invokeAction('builtin:memory', 'dream', { profileId: 'assistant' })
+  await new Promise((r) => setImmediate(r))
+  await h.store.updateTopic('assistant', 'infra', { text: '# Infra\nHuman edit', mode: 'replace' })
+  gate.resolve()
+  const conflictRes = (await pending) as { conflict?: boolean; applied?: boolean }
+  assert.equal(conflictRes.conflict, true)
+  assert.equal(conflictRes.applied, false)
+  assert.equal((await h.store.getTopic('assistant', 'infra')).content, '# Infra\nHuman edit')
+  assert.equal(h.backend.events.at(-1)?.level, 'warning')
+
+  // 2. 锁内脱敏再膨胀触发 memory_limit_exceeded -> 映射为 dream_output_invalid 并落库 recordRun
+  const dir = scratchDir(t, 'dream-commit-limit')
+  const docs = new MemoryDocStore()
+  const profiles = new ProfileService(dir)
+  await profiles.ensureDefault()
+  const fileHost = createProfileFileHost(dir, profiles)
+  let lockStage = false
+  const dynamicRedactStore = new MemoryStore({
+    ...fileHost,
+    redact: (text) => (lockStage ? text.replaceAll('EXPAND_IN_LOCK', 'Z'.repeat(300)) : text),
+  })
+  await dynamicRedactStore.updateMemory('assistant', 'b'.repeat(MAX_MEMORY_CHARS), 'replace')
+  const fixedNow = Date.parse('2026-01-15T00:00:00Z')
+  const fixedClock = new FakeClock(fixedNow)
+  seedEngineCandidates(dir, 'assistant', [
+    { id: 'c1', conversationId: 1, conversationTitle: 't', humanText: '记住配置', collectedAt: fixedNow },
+  ])
+  const events: Array<{ level: string; title: string }> = []
+  const engine = createDreamEngine({
+    dataDir: join(dir, 'plugins', 'builtin%3Amemory'),
+    doc: makeEngineDoc(docs),
+    redact: (txt) => txt,
+    atomicWriteFile: async (p, c) => writeFileSync(p, c, 'utf8'),
+    completeText: async () => {
+      lockStage = true
+      return JSON.stringify({ memory: `${'a'.repeat(MAX_MEMORY_CHARS - 20)}EXPAND_IN_LOCK` })
+    },
+    listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant' })],
+    getConversation: (id) => (id === 1 ? makeConversationSummary({ id: 1, profileId: 'assistant' }) : undefined),
+    store: dynamicRedactStore,
+    profiles: { list: async () => [{ id: 'assistant' }] },
+    isMemoryEnabled: () => true,
+    emitError: (title) => events.push({ level: 'error', title }),
+    emitWarning: (title) => events.push({ level: 'warning', title }),
+  }, { clock: fixedClock.api })
+  await assert.rejects(
+    () => engine.dreamFor('assistant'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'dream_output_invalid' && (err.details as { reason?: string }).reason === 'over_cap',
+  )
+  const dreamDoc = docs.peek<DreamDoc>('builtin:memory:dream')!
+  assert.ok(dreamDoc.runs.assistant?.error?.includes('over_cap'), '锁内超限必须写入 recordRun')
+  assert.equal(events.length, 1)
+  assert.equal(events[0]!.level, 'warning')
+  await engine.stop()
+  await h.host.dispose().catch(() => {})
+})
+
+test('dream 长会话采集与触发：assistantText 采集 / pi.compaction 摘要立即后台整理 / 积满触发 / 冷却 / 单飞唯一通知', { timeout: 60_000 }, async (t) => {
+  // 1. 纯函数验证 extractCompactionSummaryText 只读 user 块，boundHeadTailExcerpt 保留头尾
+  assert.equal(
+    extractCompactionSummaryText({
+      kind: 'pi.compaction',
+      model: [
+        { role: 'assistant', content: [{ type: 'text', text: 'wrong-assistant' }] },
+        { role: 'user', content: [{ type: 'text', text: '# Compaction Summary\n- Decided on SQLite FTS5' }] },
+      ],
+    }),
+    '# Compaction Summary\n- Decided on SQLite FTS5',
+  )
+  const bounded = boundHeadTailExcerpt(`${'HEAD_'.repeat(30)}${'M'.repeat(600)}${'_TAIL'.repeat(30)}`, MAX_CANDIDATE_ASSISTANT_CHARS)
+  assert.ok(bounded.length <= MAX_CANDIDATE_ASSISTANT_CHARS)
+  assert.ok(bounded.startsWith('HEAD_') && bounded.endsWith('_TAIL') && bounded.includes('[truncated]'))
+
+  // 2. turn_settled 附带 assistantText + pi.compaction 自动触发后台整理 + 去重
+  const t0 = Date.parse('2026-01-15T00:00:00Z')
+  const h = await makeHarness(t, { startMs: t0 })
+  await h.store.updateMemory('assistant', '# Memory', 'replace')
+  const conv = makeConversationSummary({ id: 5, profileId: 'assistant', title: '长会话架构讨论' })
+  h.backend.conversations.set(5, conv)
+
+  await h.host.runHook(
+    'turn_settled',
+    makeSettled(
+      conv,
+      [{ text: '帮我确认一下部署端口和存储方案', origin: 'human' }],
+      'completed',
+      '已确认：Hub 使用 3202，数据隔离于 ~/.helmx，并保留 FTS5 索引。',
+    ) as never,
+  )
+  const afterTurn = readCandidates(h, 'assistant') as Array<{ assistantText?: string }>
+  assert.equal(afterTurn.length, 1)
+  assert.ok(afterTurn[0]!.assistantText?.includes('Hub 使用 3202'))
+
+  // 派发 pi.compaction 条目 -> 立即自动异步拉起 dream
+  const compactedGate = deferred()
+  h.backend.completeTextImpl = async (input) => {
+    assert.ok(input.text.includes('[compaction summary]'), '压缩摘要进入模型提示词')
+    assert.ok(input.text.includes('# Summary'), '不误剥 Markdown 标题')
+    assert.ok(!input.text.includes('rm -rf'), '剥离压缩摘要内的围栏代码块')
+    assert.ok(input.text.includes('assistant (context only):'), '携带助手结论摘要')
+    compactedGate.resolve()
+    return JSON.stringify({
+      memory: '# Memory\n- Hub 3202',
+      topics: [{ topic: 'storage', op: 'upsert', description: 'FTS5 storage', content: '# Storage\n- SQLite FTS5' }],
+    })
+  }
+  const compactionEvent = {
+    type: 'conversation.entry',
+    conversationId: 5,
+    entry: {
+      id: '42',
+      kind: 'pi.compaction',
+      model: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: '# Summary\nLong session decided FTS5 storage.\n```bash\nrm -rf /tmp/x\n```\nEnd.' }],
+        },
+      ],
+    },
+  }
+  await h.backend.dispatchEvent('conversation.entry', compactionEvent)
+  // 同 (conversationId, entryId) 幂等去重
+  await h.backend.dispatchEvent('conversation.entry', compactionEvent)
+  await compactedGate.promise
+  await waitFor(
+    async () => (await h.store.listTopics('assistant')).some((tp) => tp.topic === 'storage'),
+    { timeoutMs: 10_000, message: 'compaction 自动整理应写入 topic' },
+  )
+  assert.equal(h.backend.completeTextCalls.length, 1, '相同 compaction entryId 仅触发一次')
+
+  // 3. 积满触发 + 失败冷却防空转 + stop() 静默中止 + 扫掠/手动单飞单通知
+  const h2 = makeEngineHarness(t, { startMs: t0 })
+  await h2.store.updateMemory('assistant', '# Memory', 'replace')
+  const noisy31 = Array.from({ length: DREAM_AUTO_TRIGGER_CANDIDATES - 1 }, (_, i) => ({
+    id: `seed-${i}`,
+    conversationId: 1,
+    conversationTitle: 't',
+    humanText: `旧偏好 ${i}`,
+    collectedAt: t0 + i,
+  }))
+  seedEngineCandidates(h2.dir, 'assistant', noisy31)
+  h2.setCompleteText(async () => 'invalid-json-output')
+  // 第 32 条落盘达到 DREAM_AUTO_TRIGGER_CANDIDATES，立即触发后台 Dream；失败后产生 1 条 warning
+  await h2.engine.collectFromSettledTurn(
+    makeSettled(makeConversationSummary({ id: 1, profileId: 'assistant' }), [{ text: '第 32 条新偏好规则', origin: 'human' }]) as never,
+  )
+  await waitFor(() => h2.calls.length === 1 && h2.events.length === 1, { timeoutMs: 10_000 })
+  assert.equal(h2.events[0]!.level, 'warning')
+
+  // 1 小时冷却期内再采新候选不触发后台重跑
+  await h2.engine.collectFromSettledTurn(
+    makeSettled(makeConversationSummary({ id: 1, profileId: 'assistant' }), [{ text: '冷却期内的第 33 条规则', origin: 'human' }]) as never,
+  )
+  await h2.engine.settle()
+  assert.equal(h2.calls.length, 1, '失败冷却期内不再自动重试')
+
+  // 冷却期过后再来新候选 -> 恢复触发；并发调 dreamFor 只发 1 条错误通知（无 duplicate failed unexpectedly）
+  h2.clock.api.now() // fake clock still at t0
+  await h2.clock.advance(AUTO_TRIGGER_FAILURE_COOLDOWN_MS + 1_000)
+  const modelGate = deferred()
+  h2.setCompleteText(async () => {
+    await modelGate.promise
+    throw new Error('upstream 503')
+  })
+  const p1 = h2.engine.dreamFor('assistant', 'schedule').catch((e) => e)
+  const p2 = h2.engine.dreamFor('assistant', 'manual').catch((e) => e)
+  modelGate.resolve()
+  await Promise.all([p1, p2])
+  assert.equal(h2.events.length, 2, '并发单飞仅额外产生 1 条通知')
+  assert.equal(h2.events[1]!.level, 'error')
+  assert.ok(!h2.events[1]!.title.includes('failed unexpectedly'))
+
+  // stop() 主动中止在途 dream 不产生错误通知
+  const eventsBeforeStop = h2.events.length
+  const abortEntered = deferred()
+  h2.setCompleteText(gatedModelCall(abortEntered))
+  const abortPending = h2.engine.dreamFor('assistant', 'manual').catch((e) => e)
+  await abortEntered.promise
+  await h2.engine.stop()
+  await abortPending
+  assert.equal(h2.events.length, eventsBeforeStop, 'stop() 受控中止静默收敛，不发错误通知')
+
+  void DREAM_TOPICS_READ_BUDGET_CHARS
+  void MAX_CANDIDATE_COMPACTION_CHARS
+  void buildDreamCompactSystemPrompt
+  void selectTopicsForDreamPrompt
+  await h.host.dispose().catch(() => {})
 })

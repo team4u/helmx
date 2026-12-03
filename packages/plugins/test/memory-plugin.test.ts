@@ -10,14 +10,33 @@
  * - 显式失效目标（不存在的 Profile）显式 404，不静默改投。
  */
 import { test } from 'node:test'
-import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, ProfileService, type PluginDocStore, type PluginHostBackend } from '@helmx/kernel'
-import { MAX_MEMORY_CHARS, MEMORY_PLUGIN_ID, MEMORY_SKILL_ID, createMemoryPlugin, isMemorySessionEligible, isProfileMemoryEnabled, type MemoryPluginDoc } from '../src/memory.js'
-import { MAX_MEMORY_CHARS as CLIENT_MAX_MEMORY_CHARS } from '../src/memory/client/models.js'
+import {
+  MAX_MEMORY_CHARS,
+  MAX_TOPIC_CHARS,
+  MAX_TOPIC_DESCRIPTION_CHARS,
+  MAX_TOPICS_PER_PROFILE,
+  MEMORY_PLUGIN_ID,
+  MEMORY_SKILL_ID,
+  createMemoryPlugin,
+  isMemorySessionEligible,
+  isProfileMemoryEnabled,
+  isValidTopicId,
+  parseTopicMarkdown,
+  serializeTopicMarkdown,
+  type MemoryPluginDoc,
+} from '../src/memory.js'
+import {
+  MAX_MEMORY_CHARS as CLIENT_MAX_MEMORY_CHARS,
+  MAX_TOPIC_CHARS as CLIENT_MAX_TOPIC_CHARS,
+  MAX_TOPIC_DESCRIPTION_CHARS as CLIENT_MAX_TOPIC_DESCRIPTION_CHARS,
+  MAX_TOPICS_PER_PROFILE as CLIENT_MAX_TOPICS_PER_PROFILE,
+} from '../src/memory/client/models.js'
 import { MemoryStore } from '../src/memory/store.js'
 import { createMentionsPlugin } from '../src/mentions.js'
 import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
@@ -195,7 +214,7 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     assert.equal(await store.getMemory('assistant'), '# 显式优先')
     await host.invokeAction('builtin:memory', 'configure', { enabled: false }, { conversationId: 2 })
     const status = await host.invokeAction('builtin:memory', 'get', {}, { conversationId: 2 }) as { profileId: string; enabled: boolean }
-    assert.deepEqual(status, { profileId: 'coder', enabled: false, content: '# 当前会话', initialized: true })
+    assert.deepEqual(status, { profileId: 'coder', enabled: false, content: '# 当前会话', initialized: true, topics: [] })
 
     for (const [actionId, input] of [
       ['get', {}],
@@ -392,9 +411,15 @@ test('memory 插件行为', { timeout: 60_000 }, async (t) => {
     void profiles
   })
 
-  await t.test('MEMORY.md 上限常量导出为 4000 且与客户端镜像一致', { timeout: 60_000 }, () => {
+  await t.test('MEMORY.md 与主题上限常量与客户端镜像一致', { timeout: 60_000 }, () => {
     assert.equal(MAX_MEMORY_CHARS, 4_000)
     assert.equal(CLIENT_MAX_MEMORY_CHARS, MAX_MEMORY_CHARS)
+    assert.equal(MAX_TOPIC_CHARS, 8_000)
+    assert.equal(CLIENT_MAX_TOPIC_CHARS, MAX_TOPIC_CHARS)
+    assert.equal(MAX_TOPIC_DESCRIPTION_CHARS, 120)
+    assert.equal(CLIENT_MAX_TOPIC_DESCRIPTION_CHARS, MAX_TOPIC_DESCRIPTION_CHARS)
+    assert.equal(MAX_TOPICS_PER_PROFILE, 32)
+    assert.equal(CLIENT_MAX_TOPICS_PER_PROFILE, MAX_TOPICS_PER_PROFILE)
   })
 
   await t.test('4k 上限：replace/append 超限显式拒绝且不写半截（跨实例并发）', { timeout: 60_000 }, async () => {
@@ -591,7 +616,7 @@ test('memory 动作清单：get/set/configure/dream/dream_status/dream_configure
     const manifests = host.listActions().filter((a) => a.pluginId === 'builtin:memory')
     assert.deepEqual(
       manifests.map((a) => a.id).sort(),
-      ['configure', 'dream', 'dream_configure', 'dream_status', 'get', 'set'],
+      ['configure', 'delete', 'dream', 'dream_configure', 'dream_status', 'get', 'search', 'set'],
     )
     // 缺省自动挂载：无 cli.command 覆写时按 [stripBuiltin(pluginId), actionId] = memory <action>
     for (const m of manifests) {
@@ -646,7 +671,7 @@ test('memory 受管技能：启动自举、停用即时消失（零幻影提示�
 
     const skillMd = await kernel.skills.readFile(MEMORY_SKILL_ID)
     assert.ok(skillMd.includes('managedByPlugin: builtin:memory'))
-    for (const actionId of ['get', 'set', 'configure', 'dream', 'dream_status', 'dream_configure']) {
+    for (const actionId of ['get', 'set', 'delete', 'search', 'configure', 'dream', 'dream_status', 'dream_configure']) {
       assert.ok(skillMd.includes(`builtin:memory.${actionId}`), `memory SKILL.md 应涵盖 builtin:memory.${actionId}`)
     }
 
@@ -744,4 +769,186 @@ test('A6 脱敏：MemoryStore.updateMemory 在 replace/append 写入前经 host.
     (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded' && err.status === 400,
   )
   assert.equal(await store.getMemory('assistant'), beforeOverflow)
+})
+
+test('L1 主题记忆：parseTopicMarkdown / CRUD / search / 8k+32篇上限 / 符号链接防护 / before_turn <memory_topics>', { timeout: 60_000 }, async (t) => {
+  assert.equal(isValidTopicId('deploy-topology'), true)
+  assert.equal(isValidTopicId('../escape'), false)
+  assert.equal(isValidTopicId('UpperCase'), false)
+
+  const serialized = serializeTopicMarkdown('line1\n  line2', '# Topic\nBody')
+  const parsed = parseTopicMarkdown(serialized)
+  assert.equal(parsed.hasFrontmatter, true)
+  assert.equal(parsed.description, 'line1 line2')
+  assert.equal(parsed.body, '# Topic\nBody')
+
+  const plainParsed = parseTopicMarkdown('# Fallback Heading\nSome details')
+  assert.equal(plainParsed.hasFrontmatter, false)
+  assert.equal(plainParsed.description, 'Fallback Heading')
+
+  const dir = useTempDir(t, 'helmx-memory-topics-')
+  const { host, backend } = await setup(dir)
+  try {
+    // 1. 通过动作 set / get / search / delete 管理 L1 主题
+    const saved = (await host.invokeAction('builtin:memory', 'set', {
+      profileId: 'assistant',
+      topic: 'deploy-topology',
+      description: 'Hub 3202\n与 GPU 节点',
+      text: '# Deploy\n- Hub port 3202',
+    })) as { updated: boolean; topic: string; description: string; length: number }
+    assert.equal(saved.updated, true)
+    assert.equal(saved.topic, 'deploy-topology')
+    assert.equal(saved.description, 'Hub 3202 与 GPU 节点')
+    assert.equal(saved.length, '# Deploy\n- Hub port 3202'.length)
+
+    // 8,000 字符按纯正文口径计算（不含 frontmatter）
+    const exactMaxBody = 'b'.repeat(MAX_TOPIC_CHARS)
+    await host.invokeAction('builtin:memory', 'set', {
+      profileId: 'assistant',
+      topic: 'exact-max',
+      description: 'Full body cap',
+      text: exactMaxBody,
+    })
+    const gotMax = (await host.invokeAction('builtin:memory', 'get', {
+      profileId: 'assistant',
+      topic: 'exact-max',
+    })) as { content: string; description: string; topics: Array<{ topic: string; chars: number }> }
+    assert.equal(gotMax.content.length, MAX_TOPIC_CHARS)
+    assert.equal(gotMax.description, 'Full body cap')
+    assert.equal(gotMax.topics.length, 2)
+
+    await assert.rejects(
+      () =>
+        host.invokeAction('builtin:memory', 'set', {
+          profileId: 'assistant',
+          topic: 'exact-max',
+          text: 'b'.repeat(MAX_TOPIC_CHARS + 1),
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded' && err.status === 400,
+    )
+
+    // 120 字符摘要上限校验 & 非法 slug 拒绝 & missing 404
+    await assert.rejects(
+      () =>
+        host.invokeAction('builtin:memory', 'set', {
+          profileId: 'assistant',
+          topic: 'deploy-topology',
+          description: 'd'.repeat(MAX_TOPIC_DESCRIPTION_CHARS + 1),
+          text: 'ok',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      () => host.invokeAction('builtin:memory', 'get', { profileId: 'assistant', topic: 'missing-topic' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+    await assert.rejects(
+      () => host.invokeAction('builtin:memory', 'get', { profileId: 'assistant', topic: '../etc' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    // 2. 工具 update_memory 写/删主题（含 1 个工具单注册校验）
+    const memoryPluginSummary = host.list().find((p) => p.id === MEMORY_PLUGIN_ID)
+    assert.deepEqual(
+      memoryPluginSummary?.tools,
+      ['update_memory'],
+      '仅注册 update_memory 单个工具，不增加 read_memory 工具税',
+    )
+    const toolUpsert = (await host.executeTool(
+      'update_memory',
+      { target: 'ci-notes', description: 'CI conventions', text: '- Run pnpm verify', mode: 'replace' },
+      { conversationId: 1 },
+    )) as { updated: boolean; target: string }
+    assert.equal(toolUpsert.updated, true)
+    assert.equal(toolUpsert.target, 'ci-notes')
+
+    await host.executeTool(
+      'update_memory',
+      { target: 'ci-notes', text: '- Windows needs CRLF clean', mode: 'append' },
+      { conversationId: 1 },
+    )
+    const ciTopic = (await host.invokeAction('builtin:memory', 'get', { profileId: 'assistant', topic: 'ci-notes' })) as {
+      content: string
+      description: string
+    }
+    assert.equal(ciTopic.description, 'CI conventions')
+    assert.ok(ciTopic.content.includes('- Run pnpm verify\n- Windows needs CRLF clean'))
+
+    // search 动作跨 MEMORY.md 与主题检索
+    await host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: '# Memory\nPort 3202 in core too.' })
+    const searchRes = (await host.invokeAction('builtin:memory', 'search', {
+      profileId: 'assistant',
+      query: '3202',
+    })) as { results: Array<{ target: string; matches: Array<{ preview: string }> }> }
+    assert.deepEqual(
+      searchRes.results.map((r) => r.target),
+      ['MEMORY.md', 'deploy-topology'],
+    )
+
+    // 3. before_turn 注入 <memory_topics>（无字数抖动），且在空白/缺失 MEMORY.md 时同样注入
+    const turnWithCore = await host.runHook('before_turn', makeTurn('assistant') as never)
+    assert.equal(turnWithCore.action, 'transform')
+    if (turnWithCore.action === 'transform') {
+      const topicsSec = turnWithCore.value.sections.find((s: { id: string }) => s.id === 'memory.topics')
+      assert.ok(topicsSec !== undefined)
+      assert.ok(topicsSec.text.includes('- `deploy-topology`: Hub 3202 与 GPU 节点'))
+      assert.ok(!topicsSec.text.includes('chars'), '目录行不含动态字数，保护 Prompt Cache')
+    }
+
+    // 空白 MEMORY.md 仍注入 <memory_topics>
+    await host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: '' })
+    const turnBlankCore = await host.runHook('before_turn', makeTurn('assistant') as never)
+    assert.equal(turnBlankCore.action, 'transform')
+    if (turnBlankCore.action === 'transform') {
+      assert.ok(turnBlankCore.value.sections.some((s: { id: string }) => s.id === 'memory.guide'))
+      assert.ok(turnBlankCore.value.sections.some((s: { id: string }) => s.id === 'memory.topics'))
+    }
+
+    // 外部删除 MEMORY.md 时触发 memory.assets-missing 但仍保留 <memory_topics>
+    rmSync(join(dir, 'profiles', 'assistant', 'MEMORY.md'))
+    const turnMissingCore = await host.runHook('before_turn', makeTurn('assistant') as never)
+    assert.equal(turnMissingCore.action, 'transform')
+    if (turnMissingCore.action === 'transform') {
+      assert.ok(turnMissingCore.value.sections.some((s: { id: string }) => s.id === 'memory.assets-missing'))
+      assert.ok(turnMissingCore.value.sections.some((s: { id: string }) => s.id === 'memory.topics'))
+      assert.ok(backend.notifications.some((n) => n.title.includes('MEMORY.md')))
+    }
+
+    // 删除主题（via tool & action）
+    await host.executeTool('update_memory', { target: 'exact-max', mode: 'delete' }, { conversationId: 1 })
+    await host.invokeAction('builtin:memory', 'delete', { profileId: 'assistant', topic: 'ci-notes' })
+    await assert.rejects(
+      () => host.invokeAction('builtin:memory', 'delete', { profileId: 'assistant', topic: 'ci-notes' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+
+    // 4. 32 篇主题上限硬拒绝
+    for (let i = 1; i <= MAX_TOPICS_PER_PROFILE - 1; i += 1) {
+      await host.invokeAction('builtin:memory', 'set', {
+        profileId: 'assistant',
+        topic: `topic-${String(i).padStart(2, '0')}`,
+        text: `Body ${i}`,
+      })
+    }
+    await assert.rejects(
+      () =>
+        host.invokeAction('builtin:memory', 'set', {
+          profileId: 'assistant',
+          topic: 'overflow-topic',
+          text: 'overflow',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'memory_topic_limit_exceeded' && err.status === 400,
+    )
+
+    // 5. 符号链接逃逸拒绝（403 memory_path_escape）
+    const outsideFile = join(dir, 'outside.md')
+    writeFileSync(outsideFile, 'secret')
+    symlinkSync(outsideFile, join(dir, 'profiles', 'assistant', 'memory', 'evil-link.md'))
+    await assert.rejects(
+      () => host.invokeAction('builtin:memory', 'get', { profileId: 'assistant', topic: 'evil-link' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'memory_path_escape' && err.status === 403,
+    )
+  } finally {
+    await host.dispose().catch(() => {})
+  }
 })

@@ -1,4 +1,11 @@
 /* builtin:memory plugin-specific styles; card/field/stack/callout/loading layout uses host SDK primitives. */
+.memory-target-bar {
+  width: 100%;
+}
+.memory-target-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .memory-section-textarea {
   min-height: 220px;
   max-height: 520px;

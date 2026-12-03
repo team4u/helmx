@@ -221,12 +221,13 @@ export interface ReportPluginErrorOptions {
   title: string
   detail: unknown
   bodyPrefix?: string
+  level?: 'warning' | 'error'
   notify?: boolean
   log?: boolean
 }
 
 /**
- * Redact and report a plugin diagnostic error via host notification SSE and console.error.
+ * Redact and report a plugin diagnostic error/warning via host notification SSE and console.
  * Secondary notification emission errors are caught and logged (also redacted) without throwing.
  */
 export function reportPluginError(
@@ -236,13 +237,14 @@ export function reportPluginError(
   const safeTitle = host.redact(options.title)
   const safeMessage = host.redact(errorMessageOf(options.detail))
   const tag = options.logTag ?? 'plugin'
+  const level = options.level ?? 'error'
   const prefix = options.bodyPrefix !== undefined ? `${options.bodyPrefix} ` : ''
   const body = safeTitle === '' ? `${prefix}${safeMessage}` : `${prefix}${safeTitle}：${safeMessage}`
   if (options.notify !== false) {
     try {
       host.emitEvent('notification', {
         type: 'notification',
-        level: 'error',
+        level,
         title: safeTitle,
         body,
       })
@@ -252,7 +254,8 @@ export function reportPluginError(
     }
   }
   if (options.log !== false) {
-    console.error(`[${tag}] ${safeTitle}: ${safeMessage}`)
+    const logFn = level === 'warning' ? console.warn : console.error
+    logFn(`[${tag}] ${safeTitle}: ${safeMessage}`)
   }
   return safeMessage
 }

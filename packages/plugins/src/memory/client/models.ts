@@ -1,18 +1,31 @@
 /**
  * Pure data-model helpers for the builtin:memory client (no component exports —
  * Fast Refresh friendly; display copy lives in copy.ts).
- *
- * The host validates plugin action outputs against their outputSchema, but the
- * client still guards the boundary it consumes: a malformed dream status must
- * surface as an honest "status unavailable" state instead of crashing the whole
- * memory section.
  */
 
-/**
- * Client-side mirror of `MAX_MEMORY_CHARS` in `memory/store.ts` (client bundles
- * are self-contained and cannot import Node modules; parity is asserted in tests).
- */
+/** Client-side mirrors of caps in `memory/store.ts` (parity is asserted in tests). */
 export const MAX_MEMORY_CHARS = 4_000
+export const MAX_TOPIC_CHARS = 8_000
+export const MAX_TOPIC_DESCRIPTION_CHARS = 120
+export const MAX_TOPICS_PER_PROFILE = 32
+export const CORE_TARGET_VALUE = 'MEMORY.md' as const
+
+export interface MemoryTopicSummary {
+  topic: string
+  description: string
+  chars: number
+  updatedAt: number
+}
+
+export interface MemoryGetResult {
+  profileId: string
+  enabled: boolean
+  content: string
+  initialized: boolean
+  topics?: MemoryTopicSummary[]
+  topic?: string
+  description?: string
+}
 
 /** Read subset of the backend `dream_status` action output the UI consumes. */
 export interface DreamStatusResult {
@@ -25,6 +38,7 @@ export interface DreamStatusResult {
     enabled?: boolean
     candidateCount: number
     memoryChars: number | null
+    topicCount?: number
     lastRun?: {
       lastRunAt?: number
       ran: boolean
@@ -44,6 +58,9 @@ export interface DreamRunResult {
   applied?: boolean
   conflict?: boolean
   consumed?: number
+  topicsUpserted?: number
+  topicsDeleted?: number
+  topicCount?: number
 }
 
 /** Boundary shape check for the dream status payload before it reaches render. */

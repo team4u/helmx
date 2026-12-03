@@ -1,6 +1,7 @@
 /**
  * builtin:memory client component (Fast Refresh compliant: component exports only).
- * Renders per-Profile MEMORY.md editor, toggle switch, and Dream status/controls in the profile detail drawer.
+ * Renders per-Profile L0 MEMORY.md + L1 topic editor, toggle switch, and Dream status/controls
+ * in the profile detail drawer.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -9,19 +10,24 @@ import {
   Button,
   Callout,
   Card,
+  ConfirmDialog,
   ErrorText,
   Field,
   HelmxIcon,
   HelperText,
+  Input,
   LoadingState,
+  Select,
   Stack,
   Switch,
   Textarea,
+  type SelectOption,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
   MEMORY_COPY as C,
   memoryCharCount,
+  memoryConfirmDeleteTopicBody,
   memoryDreamCandidates,
   memoryDreamLastError,
   memoryDreamLastRun,
@@ -29,25 +35,49 @@ import {
   memoryDreamRunResult,
   memoryDreamSchedule,
   memoryLineCount,
+  memoryTopicCharCount,
+  memoryTopicCount,
 } from './copy.ts'
-import { isDreamStatusResult, type DreamRunResult, type DreamStatusResult } from './models.ts'
+import {
+  CORE_TARGET_VALUE,
+  MAX_TOPICS_PER_PROFILE,
+  isDreamStatusResult,
+  type DreamRunResult,
+  type DreamStatusResult,
+  type MemoryGetResult,
+  type MemoryTopicSummary,
+} from './models.ts'
 import './index.css'
 
-interface MemoryGetResult {
-  profileId: string
-  enabled: boolean
+type Operation = 'load' | 'toggle' | 'save' | 'topic-load' | 'topic-delete'
+type DreamOperation = 'status' | 'run' | 'auto' | 'refresh'
+
+interface TargetDraft {
   content: string
-  initialized: boolean
+  description?: string
 }
 
-type Operation = 'load' | 'toggle' | 'save'
-type DreamOperation = 'status' | 'run' | 'auto' | 'refresh'
+interface LoadedTopic {
+  content: string
+  description: string
+}
+
+interface CreatingTopic {
+  slug: string
+  description: string
+  content: string
+}
 
 interface PanelState {
   profileId: string
   generation: number
   memory: MemoryGetResult | null
-  draft: string | null
+  topics: MemoryTopicSummary[]
+  activeTarget: string
+  loadedTopics: Record<string, LoadedTopic>
+  drafts: Record<string, TargetDraft>
+  creating: CreatingTopic | null
+  confirmDeleteTopic: string | null
   error: string | null
   busy: Operation | null
   dreamStatus: DreamStatusResult | null
@@ -60,7 +90,12 @@ const emptyPanel = (profileId: string, generation: number, loading = false): Pan
   profileId,
   generation,
   memory: null,
-  draft: null,
+  topics: [],
+  activeTarget: CORE_TARGET_VALUE,
+  loadedTopics: {},
+  drafts: {},
+  creating: null,
+  confirmDeleteTopic: null,
   error: null,
   busy: loading ? 'load' : null,
   dreamStatus: null,
@@ -81,6 +116,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
   const [panel, setPanel] = useState<PanelState>(() => emptyPanel('', 0))
   const generation = useRef(0)
   const requestGen = useRef(0)
+  const topicReqGen = useRef(0)
   const dreamStatusReq = useRef(0)
   const mounted = useRef(false)
   const currentProfile = useRef(effectiveId)
@@ -99,51 +135,96 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
     [],
   )
 
-  const patchPanel = useCallback((targetId: string, token: number, patch: Partial<PanelState> | ((prev: PanelState) => Partial<PanelState>)) => {
-    setPanel((prev) => {
-      if (prev.profileId !== targetId || prev.generation !== token) return prev
-      const next = { ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) }
-      panelRef.current = next
-      return next
-    })
-  }, [])
+  const patchPanel = useCallback(
+    (targetId: string, token: number, patch: Partial<PanelState> | ((prev: PanelState) => Partial<PanelState>)) => {
+      setPanel((prev) => {
+        if (prev.profileId !== targetId || prev.generation !== token) return prev
+        const next = { ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) }
+        panelRef.current = next
+        return next
+      })
+    },
+    [],
+  )
 
-  const load = useCallback(async (targetId: string, token: number, existingReq?: number): Promise<void> => {
-    if (!isCurrent(targetId, token, existingReq)) return
-    const req = existingReq ?? ++requestGen.current
-    patchPanel(targetId, token, { busy: 'load', error: null })
-    try {
-      const result = (await callAction.current('get', { profileId: targetId })) as MemoryGetResult
-      if (!isCurrent(targetId, token, req)) return
-      patchPanel(targetId, token, (prev) => ({ memory: result, draft: prev.draft ?? result.content }))
-    } catch (err) {
-      if (!isCurrent(targetId, token, req)) return
-      patchPanel(targetId, token, { memory: null, error: errorMessage(err) })
-    } finally {
-      if (isCurrent(targetId, token, req)) patchPanel(targetId, token, { busy: null })
-    }
-  }, [isCurrent, patchPanel])
+  const load = useCallback(
+    async (targetId: string, token: number, existingReq?: number): Promise<void> => {
+      if (!isCurrent(targetId, token, existingReq)) return
+      const req = existingReq ?? ++requestGen.current
+      patchPanel(targetId, token, { busy: 'load', error: null })
+      try {
+        const result = (await callAction.current('get', { profileId: targetId })) as MemoryGetResult
+        if (!isCurrent(targetId, token, req)) return
+        patchPanel(targetId, token, (prev) => ({
+          memory: result,
+          topics: result.topics ?? [],
+          drafts:
+            prev.drafts[CORE_TARGET_VALUE] !== undefined
+              ? prev.drafts
+              : { ...prev.drafts, [CORE_TARGET_VALUE]: { content: result.content } },
+        }))
+      } catch (err) {
+        if (!isCurrent(targetId, token, req)) return
+        patchPanel(targetId, token, { memory: null, error: errorMessage(err) })
+      } finally {
+        if (isCurrent(targetId, token, req)) patchPanel(targetId, token, { busy: null })
+      }
+    },
+    [isCurrent, patchPanel],
+  )
 
-  const loadDreamStatus = useCallback(async (targetId: string, token: number): Promise<void> => {
-    if (!isCurrent(targetId, token)) return
-    const req = ++dreamStatusReq.current
-    try {
-      const result = (await callAction.current('dream_status', { profileId: targetId })) as unknown
-      if (!isCurrent(targetId, token) || dreamStatusReq.current !== req) return
-      if (!isDreamStatusResult(result)) {
-        patchPanel(targetId, token, { dreamStatus: null, dreamError: t(C.dreamMalformed) })
-        return
+  const loadTopic = useCallback(
+    async (targetId: string, token: number, topic: string): Promise<void> => {
+      if (!mounted.current || currentProfile.current !== targetId || generation.current !== token) return
+      const req = ++topicReqGen.current
+      patchPanel(targetId, token, { busy: 'topic-load', error: null })
+      try {
+        const result = (await callAction.current('get', { profileId: targetId, topic })) as MemoryGetResult
+        if (!mounted.current || currentProfile.current !== targetId || generation.current !== token || topicReqGen.current !== req) return
+        const loaded: LoadedTopic = { content: result.content, description: result.description ?? '' }
+        patchPanel(targetId, token, (prev) => ({
+          topics: result.topics ?? prev.topics,
+          loadedTopics: { ...prev.loadedTopics, [topic]: loaded },
+          drafts:
+            prev.drafts[topic] !== undefined
+              ? prev.drafts
+              : { ...prev.drafts, [topic]: { content: loaded.content, description: loaded.description } },
+        }))
+      } catch (err) {
+        if (!mounted.current || currentProfile.current !== targetId || generation.current !== token || topicReqGen.current !== req) return
+        patchPanel(targetId, token, { error: errorMessage(err) })
+      } finally {
+        if (mounted.current && currentProfile.current === targetId && generation.current === token && topicReqGen.current === req) {
+          patchPanel(targetId, token, (prev) => (prev.busy === 'topic-load' ? { busy: null } : {}))
+        }
       }
-      patchPanel(targetId, token, { dreamStatus: result, dreamError: null })
-    } catch (err) {
-      if (!isCurrent(targetId, token) || dreamStatusReq.current !== req) return
-      patchPanel(targetId, token, { dreamStatus: null, dreamError: errorMessage(err) })
-    } finally {
-      if (isCurrent(targetId, token) && dreamStatusReq.current === req) {
-        patchPanel(targetId, token, (prev) => (prev.dreamBusy === 'status' ? { dreamBusy: null } : {}))
+    },
+    [patchPanel],
+  )
+
+  const loadDreamStatus = useCallback(
+    async (targetId: string, token: number): Promise<void> => {
+      if (!isCurrent(targetId, token)) return
+      const req = ++dreamStatusReq.current
+      try {
+        const result = (await callAction.current('dream_status', { profileId: targetId })) as unknown
+        if (!isCurrent(targetId, token) || dreamStatusReq.current !== req) return
+        if (!isDreamStatusResult(result)) {
+          patchPanel(targetId, token, { dreamStatus: null, dreamError: t(C.dreamMalformed) })
+          return
+        }
+        patchPanel(targetId, token, { dreamStatus: result, dreamError: null })
+      } catch (err) {
+        if (!isCurrent(targetId, token) || dreamStatusReq.current !== req) return
+        patchPanel(targetId, token, { dreamStatus: null, dreamError: errorMessage(err) })
+      } finally {
+        if (isCurrent(targetId, token) && dreamStatusReq.current === req) {
+          patchPanel(targetId, token, (prev) => (prev.dreamBusy === 'status' ? { dreamBusy: null } : {}))
+        }
       }
-    }
-  }, [isCurrent, patchPanel, t])
+    },
+    [isCurrent, patchPanel, t],
+  )
 
   useEffect(() => {
     mounted.current = true
@@ -167,20 +248,76 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
     }
   }, [effectiveId, load, loadDreamStatus])
 
-  const refreshMemoryAfterDream = useCallback(async (targetId: string, token: number): Promise<'updated' | 'kept-dirty' | 'switched' | 'failed'> => {
-    try {
-      const fresh = (await callAction.current('get', { profileId: targetId })) as MemoryGetResult
-      if (!isCurrent(targetId, token)) return 'switched'
-      const cur = panelRef.current
-      const dirty = cur.profileId === targetId && cur.generation === token && cur.memory !== null && cur.draft !== null && cur.draft !== cur.memory.content
-      patchPanel(targetId, token, { memory: fresh, dreamRefreshFailed: false, ...(dirty ? {} : { draft: fresh.content }) })
-      return dirty ? 'kept-dirty' : 'updated'
-    } catch {
-      if (!isCurrent(targetId, token)) return 'switched'
-      patchPanel(targetId, token, { dreamRefreshFailed: true })
-      return 'failed'
-    }
-  }, [isCurrent, patchPanel])
+  const refreshMemoryAfterDream = useCallback(
+    async (targetId: string, token: number): Promise<'updated' | 'kept-dirty' | 'switched' | 'failed'> => {
+      try {
+        const fresh = (await callAction.current('get', { profileId: targetId })) as MemoryGetResult
+        if (!isCurrent(targetId, token)) return 'switched'
+        const cur = panelRef.current
+        const coreDirty =
+          cur.profileId === targetId &&
+          cur.generation === token &&
+          cur.memory !== null &&
+          cur.drafts[CORE_TARGET_VALUE] !== undefined &&
+          cur.drafts[CORE_TARGET_VALUE].content !== cur.memory.content
+
+        const nextTopics = fresh.topics ?? cur.topics
+        const active = cur.activeTarget
+        const activeTopicStillExists = active === CORE_TARGET_VALUE || nextTopics.some((tp) => tp.topic === active)
+
+        let reloadedActiveTopic: LoadedTopic | undefined
+        if (active !== CORE_TARGET_VALUE && activeTopicStillExists) {
+          try {
+            const topicRes = (await callAction.current('get', { profileId: targetId, topic: active })) as MemoryGetResult
+            if (!isCurrent(targetId, token)) return 'switched'
+            reloadedActiveTopic = { content: topicRes.content, description: topicRes.description ?? '' }
+          } catch {
+            // Keep existing loaded topic state if topic reload fails transiently.
+          }
+        }
+
+        const latest = panelRef.current
+        const latestActive = latest.activeTarget
+        const activeTopicDirty =
+          latestActive !== CORE_TARGET_VALUE &&
+          latest.loadedTopics[latestActive] !== undefined &&
+          latest.drafts[latestActive] !== undefined &&
+          (latest.drafts[latestActive].content !== latest.loadedTopics[latestActive].content ||
+            (latest.drafts[latestActive].description ?? latest.loadedTopics[latestActive].description) !==
+              latest.loadedTopics[latestActive].description)
+
+        patchPanel(targetId, token, (prev) => {
+          const nextDrafts = { ...prev.drafts }
+          if (!coreDirty) nextDrafts[CORE_TARGET_VALUE] = { content: fresh.content }
+          const nextLoadedTopics = { ...prev.loadedTopics }
+          if (reloadedActiveTopic !== undefined && active !== CORE_TARGET_VALUE) {
+            nextLoadedTopics[active] = reloadedActiveTopic
+            if (!activeTopicDirty) {
+              nextDrafts[active] = { content: reloadedActiveTopic.content, description: reloadedActiveTopic.description }
+            }
+          }
+          const nextTarget =
+            prev.activeTarget !== CORE_TARGET_VALUE && !nextTopics.some((tp) => tp.topic === prev.activeTarget) && !activeTopicDirty
+              ? CORE_TARGET_VALUE
+              : prev.activeTarget
+          return {
+            memory: fresh,
+            topics: nextTopics,
+            loadedTopics: nextLoadedTopics,
+            drafts: nextDrafts,
+            activeTarget: nextTarget,
+            dreamRefreshFailed: false,
+          }
+        })
+        return coreDirty || activeTopicDirty ? 'kept-dirty' : 'updated'
+      } catch {
+        if (!isCurrent(targetId, token)) return 'switched'
+        patchPanel(targetId, token, { dreamRefreshFailed: true })
+        return 'failed'
+      }
+    },
+    [isCurrent, patchPanel],
+  )
 
   const view = panel.profileId === effectiveId && panel.generation === generation.current ? panel : emptyPanel(effectiveId, generation.current)
 
@@ -258,11 +395,21 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
     }
   }
 
-  const handleSave = async () => {
+  const handleTargetChange = (nextTarget: string) => {
     const targetId = effectiveId
     const token = generation.current
-    const submittedText = view.draft
-    if (targetId === '' || submittedText === null || view.busy !== null || view.dreamBusy !== null) return
+    if (targetId === '' || view.busy !== null || view.dreamBusy === 'run' || view.dreamBusy === 'refresh') return
+    patchPanel(targetId, token, { activeTarget: nextTarget, creating: null, error: null })
+    if (nextTarget !== CORE_TARGET_VALUE && view.loadedTopics[nextTarget] === undefined) {
+      void loadTopic(targetId, token, nextTarget)
+    }
+  }
+
+  const handleSaveCore = async () => {
+    const targetId = effectiveId
+    const token = generation.current
+    const submittedText = view.drafts[CORE_TARGET_VALUE]?.content ?? view.memory?.content
+    if (targetId === '' || submittedText === undefined || view.busy !== null || view.dreamBusy !== null) return
     const req = ++requestGen.current
     patchPanel(targetId, token, { busy: 'save', error: null })
     try {
@@ -272,9 +419,127 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
       if (!isCurrent(targetId, token, req)) return
       patchPanel(targetId, token, (prev) => ({
         memory: fresh,
-        ...(prev.draft === submittedText ? { draft: fresh.content } : {}),
+        topics: fresh.topics ?? prev.topics,
+        drafts:
+          prev.drafts[CORE_TARGET_VALUE]?.content === submittedText
+            ? { ...prev.drafts, [CORE_TARGET_VALUE]: { content: fresh.content } }
+            : prev.drafts,
       }))
       notifyRef.current(t(C.savedNotice), 'info')
+    } catch (err) {
+      if (!isCurrent(targetId, token, req)) return
+      patchPanel(targetId, token, { error: errorMessage(err) })
+    } finally {
+      if (isCurrent(targetId, token, req)) patchPanel(targetId, token, { busy: null })
+    }
+  }
+
+  const handleSaveTopic = async (topic: string) => {
+    const targetId = effectiveId
+    const token = generation.current
+    const loaded = view.loadedTopics[topic]
+    const draft = view.drafts[topic]
+    const submittedText = draft?.content ?? loaded?.content
+    const submittedDesc = draft?.description ?? loaded?.description ?? ''
+    if (targetId === '' || submittedText === undefined || view.busy !== null || view.dreamBusy !== null) return
+    const req = ++requestGen.current
+    patchPanel(targetId, token, { busy: 'save', error: null })
+    try {
+      await callAction.current('set', {
+        profileId: targetId,
+        topic,
+        description: submittedDesc,
+        text: submittedText,
+        mode: 'replace',
+      })
+      if (!isCurrent(targetId, token, req)) return
+      const fresh = (await callAction.current('get', { profileId: targetId, topic })) as MemoryGetResult
+      if (!isCurrent(targetId, token, req)) return
+      const freshLoaded: LoadedTopic = { content: fresh.content, description: fresh.description ?? '' }
+      patchPanel(targetId, token, (prev) => {
+        const curDraft = prev.drafts[topic]
+        const stillSame = curDraft?.content === submittedText && (curDraft?.description ?? '') === submittedDesc
+        return {
+          topics: fresh.topics ?? prev.topics,
+          loadedTopics: { ...prev.loadedTopics, [topic]: freshLoaded },
+          drafts: stillSame
+            ? { ...prev.drafts, [topic]: { content: freshLoaded.content, description: freshLoaded.description } }
+            : prev.drafts,
+        }
+      })
+      notifyRef.current(t(C.topicSavedNotice), 'info')
+    } catch (err) {
+      if (!isCurrent(targetId, token, req)) return
+      patchPanel(targetId, token, { error: errorMessage(err) })
+    } finally {
+      if (isCurrent(targetId, token, req)) patchPanel(targetId, token, { busy: null })
+    }
+  }
+
+  const handleCreateTopic = async () => {
+    const targetId = effectiveId
+    const token = generation.current
+    const creating = view.creating
+    if (targetId === '' || creating === null || view.busy !== null || view.dreamBusy !== null) return
+    const slug = creating.slug.trim()
+    if (slug === '') return
+    const req = ++requestGen.current
+    patchPanel(targetId, token, { busy: 'save', error: null })
+    try {
+      const saved = (await callAction.current('set', {
+        profileId: targetId,
+        topic: slug,
+        ...(creating.description.trim() !== '' ? { description: creating.description } : {}),
+        text: creating.content,
+        mode: 'replace',
+      })) as { topic?: string; description?: string }
+      if (!isCurrent(targetId, token, req)) return
+      const createdSlug = saved.topic ?? slug
+      const fresh = (await callAction.current('get', { profileId: targetId, topic: createdSlug })) as MemoryGetResult
+      if (!isCurrent(targetId, token, req)) return
+      const freshLoaded: LoadedTopic = { content: fresh.content, description: fresh.description ?? saved.description ?? '' }
+      patchPanel(targetId, token, (prev) => ({
+        creating: null,
+        activeTarget: createdSlug,
+        topics: fresh.topics ?? prev.topics,
+        loadedTopics: { ...prev.loadedTopics, [createdSlug]: freshLoaded },
+        drafts: { ...prev.drafts, [createdSlug]: { content: freshLoaded.content, description: freshLoaded.description } },
+      }))
+      notifyRef.current(t(C.topicCreatedNotice), 'info')
+    } catch (err) {
+      if (!isCurrent(targetId, token, req)) return
+      patchPanel(targetId, token, { error: errorMessage(err) })
+    } finally {
+      if (isCurrent(targetId, token, req)) patchPanel(targetId, token, { busy: null })
+    }
+  }
+
+  const handleDeleteTopicConfirm = async () => {
+    const targetId = effectiveId
+    const token = generation.current
+    const topic = view.confirmDeleteTopic
+    if (targetId === '' || topic === null || view.busy !== null || view.dreamBusy !== null) return
+    const req = ++requestGen.current
+    patchPanel(targetId, token, { busy: 'topic-delete', confirmDeleteTopic: null, error: null })
+    try {
+      await callAction.current('delete', { profileId: targetId, topic })
+      if (!isCurrent(targetId, token, req)) return
+      const fresh = (await callAction.current('get', { profileId: targetId })) as MemoryGetResult
+      if (!isCurrent(targetId, token, req)) return
+      patchPanel(targetId, token, (prev) => {
+        const nextLoaded = { ...prev.loadedTopics }
+        delete nextLoaded[topic]
+        const nextDrafts = { ...prev.drafts }
+        delete nextDrafts[topic]
+        return {
+          memory: fresh,
+          topics: fresh.topics ?? [],
+          loadedTopics: nextLoaded,
+          drafts: nextDrafts,
+          activeTarget: prev.activeTarget === topic ? CORE_TARGET_VALUE : prev.activeTarget,
+        }
+      })
+      notifyRef.current(t(C.topicDeletedNotice), 'info')
     } catch (err) {
       if (!isCurrent(targetId, token, req)) return
       patchPanel(targetId, token, { error: errorMessage(err) })
@@ -294,8 +559,30 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
 
   const token = generation.current
   const dreamLocksContent = view.dreamBusy === 'run' || view.dreamBusy === 'refresh'
-  const effectiveDraft = view.draft ?? view.memory?.content ?? ''
-  const dirty = view.draft !== null && view.draft !== view.memory?.content
+  const isCore = view.activeTarget === CORE_TARGET_VALUE
+  const coreSaved = view.memory?.content ?? ''
+  const coreDraft = view.drafts[CORE_TARGET_VALUE]?.content ?? coreSaved
+  const coreDirty = view.drafts[CORE_TARGET_VALUE] !== undefined && view.drafts[CORE_TARGET_VALUE].content !== coreSaved
+
+  const activeLoadedTopic = !isCore ? view.loadedTopics[view.activeTarget] : undefined
+  const activeTopicDraft = !isCore ? view.drafts[view.activeTarget] : undefined
+  const topicContent = activeTopicDraft?.content ?? activeLoadedTopic?.content ?? ''
+  const topicDesc = activeTopicDraft?.description ?? activeLoadedTopic?.description ?? ''
+  const topicDirty =
+    !isCore &&
+    activeLoadedTopic !== undefined &&
+    activeTopicDraft !== undefined &&
+    (activeTopicDraft.content !== activeLoadedTopic.content ||
+      (activeTopicDraft.description ?? activeLoadedTopic.description) !== activeLoadedTopic.description)
+
+  const targetOptions: SelectOption<string>[] = [
+    { value: CORE_TARGET_VALUE, label: t(C.targetCore) },
+    ...view.topics.map((tp) => ({
+      value: tp.topic,
+      label: `memory/${tp.topic}.md`,
+      meta: <span className="mono tabular-nums text-subtle">{tp.chars}</span>,
+    })),
+  ]
 
   return (
     <Stack gap="md">
@@ -334,40 +621,245 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
           )
         ) : !view.memory.enabled ? (
           <HelperText>{t(C.disabledHint)}</HelperText>
-        ) : (
+        ) : view.creating !== null ? (
           <Stack gap="sm">
+            <Field label={t(C.topicSlugLabel)} hint={t(C.topicSlugHint)}>
+              <Input
+                size="sm"
+                mono
+                prefix="memory/"
+                suffix=".md"
+                aria-label={t(C.topicSlugLabel)}
+                placeholder={t(C.topicSlugPlaceholder)}
+                value={view.creating.slug}
+                disabled={disabled || view.busy !== null}
+                onChange={(e) =>
+                  patchPanel(effectiveId, token, (prev) => ({
+                    creating: prev.creating ? { ...prev.creating, slug: e.target.value } : null,
+                  }))
+                }
+              />
+            </Field>
+            <Field label={t(C.topicDescLabel)}>
+              <Input
+                size="sm"
+                aria-label={t(C.topicDescLabel)}
+                placeholder={t(C.topicDescPlaceholder)}
+                value={view.creating.description}
+                disabled={disabled || view.busy !== null}
+                onChange={(e) =>
+                  patchPanel(effectiveId, token, (prev) => ({
+                    creating: prev.creating ? { ...prev.creating, description: e.target.value } : null,
+                  }))
+                }
+              />
+            </Field>
             <Field
               label={
                 <span className="mono tabular-nums text-subtle">
-                  {memoryCharCount(effectiveDraft.length, locale)}
-                  {effectiveDraft ? memoryLineCount(effectiveDraft.split('\n').length, locale) : ''}
+                  {memoryTopicCharCount(view.creating.content.length, locale)}
+                  {view.creating.content ? memoryLineCount(view.creating.content.split('\n').length, locale) : ''}
                 </span>
               }
-              hint={dirty ? t(C.dirtyHint) : undefined}
             >
               <Textarea
                 mono
                 className="memory-section-textarea"
                 rows={8}
-                placeholder={t(C.placeholder)}
-                value={effectiveDraft}
+                placeholder={t(C.topicPlaceholder)}
+                value={view.creating.content}
                 disabled={disabled}
-                onChange={(e) => patchPanel(effectiveId, token, { draft: e.target.value })}
-                aria-label={t(C.textareaLabel)}
+                onChange={(e) =>
+                  patchPanel(effectiveId, token, (prev) => ({
+                    creating: prev.creating ? { ...prev.creating, content: e.target.value } : null,
+                  }))
+                }
+                aria-label={t(C.topicTextareaLabel)}
               />
             </Field>
             <Stack direction="horizontal" align="center" gap="sm" wrap>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={view.busy !== null}
+                onClick={() => patchPanel(effectiveId, token, { creating: null, error: null })}
+              >
+                {t(C.cancelNewTopic)}
+              </Button>
               <Button
                 variant="primary"
                 size="sm"
                 icon="save"
                 pending={view.busy === 'save'}
-                disabled={disabled || (view.busy !== null && view.busy !== 'save') || dreamLocksContent || !dirty}
-                onClick={() => void handleSave()}
+                disabled={disabled || view.busy !== null || dreamLocksContent || view.creating.slug.trim() === ''}
+                onClick={() => void handleCreateTopic()}
               >
-                {view.busy === 'save' ? t(C.saving) : t(C.save)}
+                {view.busy === 'save' ? t(C.creatingTopic) : t(C.createTopic)}
               </Button>
             </Stack>
+          </Stack>
+        ) : (
+          <Stack gap="sm">
+            <Stack direction="horizontal" align="center" gap="sm" className="memory-target-bar">
+              <div className="memory-target-select">
+                <Select
+                  size="sm"
+                  aria-label={t(C.targetSelectLabel)}
+                  value={view.activeTarget}
+                  options={targetOptions}
+                  disabled={disabled || view.busy !== null || dreamLocksContent}
+                  onChange={(ev) => handleTargetChange(ev.target.value)}
+                />
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="plus"
+                disabled={disabled || view.busy !== null || dreamLocksContent || view.topics.length >= MAX_TOPICS_PER_PROFILE}
+                onClick={() =>
+                  patchPanel(effectiveId, token, {
+                    creating: { slug: '', description: '', content: '' },
+                    error: null,
+                  })
+                }
+              >
+                {t(C.newTopic)}
+              </Button>
+            </Stack>
+
+            {isCore ? (
+              <>
+                <Field
+                  label={
+                    <span className="mono tabular-nums text-subtle">
+                      {memoryCharCount(coreDraft.length, locale)}
+                      {coreDraft ? memoryLineCount(coreDraft.split('\n').length, locale) : ''}
+                    </span>
+                  }
+                  hint={coreDirty ? t(C.dirtyHint) : undefined}
+                >
+                  <Textarea
+                    mono
+                    className="memory-section-textarea"
+                    rows={8}
+                    placeholder={t(C.placeholder)}
+                    value={coreDraft}
+                    disabled={disabled}
+                    onChange={(e) =>
+                      patchPanel(effectiveId, token, (prev) => ({
+                        drafts: { ...prev.drafts, [CORE_TARGET_VALUE]: { content: e.target.value } },
+                      }))
+                    }
+                    aria-label={t(C.textareaLabel)}
+                  />
+                </Field>
+                <Stack direction="horizontal" align="center" gap="sm" wrap>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="save"
+                    pending={view.busy === 'save'}
+                    disabled={disabled || (view.busy !== null && view.busy !== 'save') || dreamLocksContent || !coreDirty}
+                    onClick={() => void handleSaveCore()}
+                  >
+                    {view.busy === 'save' ? t(C.saving) : t(C.save)}
+                  </Button>
+                </Stack>
+              </>
+            ) : activeLoadedTopic === undefined ? (
+              view.busy === 'topic-load' ? (
+                <LoadingState label={t(C.topicLoading)} />
+              ) : (
+                <Stack direction="horizontal" align="center" gap="sm" wrap>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={view.busy !== null}
+                    onClick={() => void loadTopic(effectiveId, token, view.activeTarget)}
+                  >
+                    {t(C.retry)}
+                  </Button>
+                </Stack>
+              )
+            ) : (
+              <>
+                <Field label={t(C.topicDescLabel)}>
+                  <Input
+                    size="sm"
+                    aria-label={t(C.topicDescLabel)}
+                    placeholder={t(C.topicDescPlaceholder)}
+                    value={topicDesc}
+                    disabled={disabled}
+                    onChange={(e) => {
+                      const targetTopic = view.activeTarget
+                      patchPanel(effectiveId, token, (prev) => ({
+                        drafts: {
+                          ...prev.drafts,
+                          [targetTopic]: {
+                            content: prev.drafts[targetTopic]?.content ?? activeLoadedTopic.content,
+                            description: e.target.value,
+                          },
+                        },
+                      }))
+                    }}
+                  />
+                </Field>
+                <Field
+                  label={
+                    <span className="mono tabular-nums text-subtle">
+                      {memoryTopicCharCount(topicContent.length, locale)}
+                      {topicContent ? memoryLineCount(topicContent.split('\n').length, locale) : ''}
+                    </span>
+                  }
+                  hint={topicDirty ? t(C.dirtyHint) : undefined}
+                >
+                  <Textarea
+                    mono
+                    className="memory-section-textarea"
+                    rows={8}
+                    placeholder={t(C.topicPlaceholder)}
+                    value={topicContent}
+                    disabled={disabled}
+                    onChange={(e) => {
+                      const targetTopic = view.activeTarget
+                      patchPanel(effectiveId, token, (prev) => ({
+                        drafts: {
+                          ...prev.drafts,
+                          [targetTopic]: {
+                            content: e.target.value,
+                            description: prev.drafts[targetTopic]?.description ?? activeLoadedTopic.description,
+                          },
+                        },
+                      }))
+                    }}
+                    aria-label={t(C.topicTextareaLabel)}
+                  />
+                </Field>
+                <Stack direction="horizontal" align="center" gap="sm" wrap>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    icon="trash-2"
+                    pending={view.busy === 'topic-delete'}
+                    disabled={disabled || view.busy !== null || dreamLocksContent}
+                    onClick={() => patchPanel(effectiveId, token, { confirmDeleteTopic: view.activeTarget })}
+                  >
+                    {view.busy === 'topic-delete' ? t(C.deletingTopic) : t(C.deleteTopic)}
+                  </Button>
+                  <div className="flex-1" />
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="save"
+                    pending={view.busy === 'save'}
+                    disabled={disabled || (view.busy !== null && view.busy !== 'save') || dreamLocksContent || !topicDirty}
+                    onClick={() => void handleSaveTopic(view.activeTarget)}
+                  >
+                    {view.busy === 'save' ? t(C.saving) : t(C.save)}
+                  </Button>
+                </Stack>
+              </>
+            )}
           </Stack>
         )}
       </Card>
@@ -376,6 +868,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
           targetId={effectiveId}
           disabled={disabled}
           status={view.dreamStatus}
+          topicCount={view.topics.length}
           error={view.dreamError}
           busy={view.dreamBusy}
           refreshFailed={view.dreamRefreshFailed}
@@ -385,6 +878,21 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
           onRefreshRetry={() => void handleDreamRefreshRetry()}
         />
       ) : null}
+      <ConfirmDialog
+        open={view.confirmDeleteTopic !== null}
+        onOpenChange={(open) => {
+          if (!open) patchPanel(effectiveId, token, { confirmDeleteTopic: null })
+        }}
+        title={t(C.confirmDeleteTopicTitle)}
+        description={
+          view.confirmDeleteTopic !== null ? memoryConfirmDeleteTopicBody(view.confirmDeleteTopic, locale) : ''
+        }
+        confirmText={t(C.deleteTopic)}
+        cancelText={t(C.cancelNewTopic)}
+        danger
+        onConfirm={() => void handleDeleteTopicConfirm()}
+        onCancel={() => patchPanel(effectiveId, token, { confirmDeleteTopic: null })}
+      />
     </Stack>
   )
 }
@@ -393,6 +901,7 @@ interface MemoryDreamBlockProps {
   targetId: string
   disabled: boolean
   status: DreamStatusResult | null
+  topicCount: number
   error: string | null
   busy: DreamOperation | null
   refreshFailed: boolean
@@ -410,6 +919,7 @@ function MemoryDreamBlock(props: MemoryDreamBlockProps): ReactNode {
   const autoConfig = status?.config ?? null
   const statusLoading = status === null && error === null
   const lastError = row?.lastRun?.error
+  const displayedTopicCount = row?.topicCount ?? props.topicCount
   return (
     <Card
       variant="subtle"
@@ -447,6 +957,7 @@ function MemoryDreamBlock(props: MemoryDreamBlockProps): ReactNode {
           {autoConfig.enabled && status?.nextRunAt !== undefined && (
             <span className="text-subtle tabular-nums">{memoryDreamNextRun(status.nextRunAt, locale)}</span>
           )}
+          <span className="text-subtle tabular-nums">{memoryTopicCount(displayedTopicCount, locale)}</span>
           {row !== undefined && (
             <span className="text-subtle tabular-nums">{memoryDreamCandidates(row.candidateCount, locale)}</span>
           )}

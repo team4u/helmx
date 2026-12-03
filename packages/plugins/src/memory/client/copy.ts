@@ -1,6 +1,6 @@
 /** Display copy for the builtin:memory profile section (Fast Refresh friendly). */
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
-import { MAX_MEMORY_CHARS } from './models.js'
+import { MAX_MEMORY_CHARS, MAX_TOPIC_CHARS } from './models.js'
 
 export const MEMORY_COPY = {
   sectionTitle: { en: 'Long-term memory (MEMORY.md)', 'zh-CN': '长期记忆 (MEMORY.md)' },
@@ -10,6 +10,7 @@ export const MEMORY_COPY = {
   },
   switchLabel: { en: 'Enable long-term memory', 'zh-CN': '启用长期记忆' },
   loading: { en: 'Loading memory…', 'zh-CN': '加载记忆中…' },
+  topicLoading: { en: 'Loading topic…', 'zh-CN': '加载主题中…' },
   notLoaded: { en: 'Memory state not loaded', 'zh-CN': '尚未加载记忆状态' },
   loadFailed: {
     en: 'Cannot read the memory state; the enable state of this profile was left unchanged.',
@@ -17,9 +18,31 @@ export const MEMORY_COPY = {
   },
   retry: { en: 'Retry', 'zh-CN': '重试' },
   disabledHint: {
-    en: 'Long-term memory is disabled for this profile: MEMORY.md is not injected into conversations and the update_memory tool is not provided. The switch takes effect immediately; saved memory content stays on disk.',
-    'zh-CN': '已为此角色关闭长期记忆：对话中不会注入 MEMORY.md，也不会提供 update_memory 工具。开关即时生效，已保存的记忆内容保留在磁盘上。',
+    en: 'Long-term memory is disabled for this profile: MEMORY.md and topic memories are not injected into conversations and the update_memory tool is not provided. The switch takes effect immediately; saved content stays on disk.',
+    'zh-CN': '已为此角色关闭长期记忆：对话中不会注入 MEMORY.md 与主题记忆，也不会提供 update_memory 工具。开关即时生效，已保存的记忆内容保留在磁盘上。',
   },
+  targetSelectLabel: { en: 'Memory target', 'zh-CN': '记忆文件' },
+  targetCore: { en: 'MEMORY.md (Core)', 'zh-CN': 'MEMORY.md（主记忆）' },
+  newTopic: { en: 'New topic', 'zh-CN': '新建主题' },
+  cancelNewTopic: { en: 'Cancel', 'zh-CN': '取消' },
+  createTopic: { en: 'Create topic', 'zh-CN': '创建主题' },
+  creatingTopic: { en: 'Creating…', 'zh-CN': '创建中…' },
+  topicSlugLabel: { en: 'Topic slug', 'zh-CN': '主题标识' },
+  topicSlugPlaceholder: { en: 'deploy-topology', 'zh-CN': 'deploy-topology' },
+  topicSlugHint: {
+    en: 'Lowercase letters, numbers, and hyphens only (e.g. deploy-topology).',
+    'zh-CN': '仅限小写字母、数字与连字符（如 deploy-topology）。',
+  },
+  topicDescLabel: { en: 'Summary (shown in topic index)', 'zh-CN': '一句话摘要（用于目录索引）' },
+  topicDescPlaceholder: { en: 'Short one-line description (<= 120 chars)…', 'zh-CN': '简短单行摘要（<= 120 字符）…' },
+  topicTextareaLabel: { en: 'Topic memory', 'zh-CN': '主题记忆' },
+  topicPlaceholder: { en: 'Domain or project memory details (Markdown supported)…', 'zh-CN': '领域或项目记忆正文（支持 Markdown）…' },
+  topicSavedNotice: { en: 'Topic memory saved.', 'zh-CN': '主题记忆已保存。' },
+  topicCreatedNotice: { en: 'Topic memory created.', 'zh-CN': '主题记忆已创建。' },
+  deleteTopic: { en: 'Delete topic', 'zh-CN': '删除主题' },
+  deletingTopic: { en: 'Deleting…', 'zh-CN': '删除中…' },
+  topicDeletedNotice: { en: 'Topic memory deleted.', 'zh-CN': '主题记忆已删除。' },
+  confirmDeleteTopicTitle: { en: 'Delete topic memory', 'zh-CN': '删除主题记忆' },
   placeholder: { en: 'Full long-term memory of this profile (Markdown supported)…', 'zh-CN': '该角色的长期记忆全文（支持 Markdown）…' },
   textareaLabel: { en: 'Long-term memory', 'zh-CN': '长期记忆' },
   saving: { en: 'Saving…', 'zh-CN': '保存中…' },
@@ -58,6 +81,19 @@ const formatDreamTime = (ms: number, locale: HelmxLocale): string => (Number.isF
 
 export const memoryCharCount = (chars: number, locale: HelmxLocale): string =>
   loc(`${chars} / ${MAX_MEMORY_CHARS} chars`, `${chars} / ${MAX_MEMORY_CHARS} 字符`, locale)
+
+export const memoryTopicCharCount = (chars: number, locale: HelmxLocale): string =>
+  loc(`${chars} / ${MAX_TOPIC_CHARS} chars`, `${chars} / ${MAX_TOPIC_CHARS} 字符`, locale)
+
+export const memoryTopicCount = (count: number, locale: HelmxLocale): string =>
+  loc(`${count} topic${count === 1 ? '' : 's'}`, `${count} 篇主题`, locale)
+
+export const memoryConfirmDeleteTopicBody = (topic: string, locale: HelmxLocale): string =>
+  loc(
+    `Delete topic "${topic}" (memory/${topic}.md)? This cannot be undone.`,
+    `确认删除主题 "${topic}"（memory/${topic}.md）？此操作不可撤销。`,
+    locale,
+  )
 
 export const memoryLineCount = (lines: number, locale: HelmxLocale): string => loc(` · ${lines} lines`, ` · ${lines} 行`, locale)
 
@@ -98,7 +134,15 @@ export function memoryDreamLastRun(
 }
 
 export function memoryDreamRunResult(
-  result: { ran: boolean; applied?: boolean; conflict?: boolean; reason?: string; consumed?: number },
+  result: {
+    ran: boolean
+    applied?: boolean
+    conflict?: boolean
+    reason?: string
+    consumed?: number
+    topicsUpserted?: number
+    topicsDeleted?: number
+  },
   locale: HelmxLocale,
 ): string {
   if (!result.ran) {
@@ -114,6 +158,15 @@ export function memoryDreamRunResult(
   }
   if (result.applied) {
     const n = result.consumed ?? 0
+    const up = result.topicsUpserted ?? 0
+    const del = result.topicsDeleted ?? 0
+    if (up > 0 || del > 0) {
+      return loc(
+        `Dream applied (${n} candidate${n === 1 ? '' : 's'} merged, ${up} topic${up === 1 ? '' : 's'} updated, ${del} deleted).`,
+        `整理完成（合并 ${n} 条候选，更新 ${up} 篇主题，删除 ${del} 篇）。`,
+        locale,
+      )
+    }
     return loc(`Dream applied (${n} candidate${n === 1 ? '' : 's'} merged).`, `整理完成（合并 ${n} 条候选）。`, locale)
   }
   return loc('Dream ran but nothing was applied.', '整理已运行但未应用改动。', locale)
