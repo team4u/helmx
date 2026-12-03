@@ -134,9 +134,9 @@
     "test": "node ../../scripts/test-suites.mjs --package plugins"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
     "@helmx/protocol": "workspace:*",
     "cron-parser": "^5.10.4",
     "typebox": "^1.0.0"

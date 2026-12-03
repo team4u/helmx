@@ -8,8 +8,8 @@
     "test": "node ../../scripts/test-suites.mjs --package payload"
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
     "@helmx/cli": "workspace:*",
     "@helmx/hub": "workspace:*",
     "@helmx/kernel": "workspace:*",

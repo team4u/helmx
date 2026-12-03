@@ -5,7 +5,7 @@
  * Covers:
  * 1. NodeRegistry + attachNodeWsGateway + RemoteExecutionEnv + ScopedExecutionEnv:
  *    auth approval/rejection (4003), fail-closed without auth callback, registration timeout (4001),
- *    remote file I/O (including real envFlushFile forwarding), streaming command output,
+ *    remote file I/O (including real envFlushFile / envFlushDir forwarding), streaming command output,
  *    cancellation killing remote process trees, mid-command disconnect returning unknown (no retry, no local fallback),
  *    multi-conversation ScopedExecutionEnv isolation on same node (per-call env cannot spoof bound vars),
  *    revocation hard barrier (delayed auth disconnect prevents old connection from ever registering),
@@ -163,7 +163,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     }
   })
 
-  it('remote file I/O + real envFlushFile forwarding + streaming exec + abort propagation', { timeout: 60_000 }, async () => {
+  it('remote file I/O + real envFlushFile/envFlushDir forwarding + streaming exec + abort propagation', { timeout: 60_000 }, async () => {
     const nodeData = await mkdtemp(join(rootDir, 'rw-node-'))
     const workDir = await mkdtemp(join(rootDir, 'rw-work-'))
     const TOKEN = 'node-rw:secret'
@@ -179,6 +179,9 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
       assert.ok(w.ok, JSON.stringify(w))
       const f = await env.flushFile('hello.txt', bg)
       assert.ok(f.ok, `envFlushFile should forward and succeed: ${JSON.stringify(f)}`)
+      // Directory flush (pi-durable 1.8 `flushDir`): real RPC forwarding to the node-side fsync, never faked locally.
+      const fd = await env.flushDir(workDir, bg)
+      assert.ok(fd.ok, `envFlushDir should forward and succeed: ${JSON.stringify(fd)}`)
       const r = await env.readTextFile('hello.txt', bg)
       assert.ok(r.ok && r.value === '你好 helmx')
 

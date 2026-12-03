@@ -375,6 +375,12 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     return result.ok ? voidOk : result
   }
 
+  async flushDir(path: string, context: Context): Promise<Result<void, FileError>> {
+    // Forwards directly to node-side `envFlushDir`: the directory fsync runs on the node (never faked as success).
+    const result = await this.#call((rpc) => rpc.envFlushDir({ path, cwd: this.cwd }), context, path)
+    return result.ok ? voidOk : result
+  }
+
   async renameFile(sourcePath: string, destinationPath: string, context: Context): Promise<Result<void, FileError>> {
     const result = await this.#call(
       (rpc) => rpc.envRenameFile({ sourcePath, destinationPath, cwd: this.cwd }),

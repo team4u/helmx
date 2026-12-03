@@ -470,6 +470,7 @@ export interface NodeEnvRpcFunctions {
   envWriteFile(input: { path: string; content: string; encoding?: 'utf8' | 'base64'; cwd?: string }): Promise<RpcResult<null>>
   envAppendFile(input: { path: string; content: string; encoding?: 'utf8' | 'base64'; cwd?: string }): Promise<RpcResult<null>>
   envFlushFile(input: { path: string; cwd?: string }): Promise<RpcResult<null>>
+  envFlushDir(input: { path: string; cwd?: string }): Promise<RpcResult<null>>
   envTruncateFile(input: { path: string; size: number; cwd?: string }): Promise<RpcResult<null>>
   envRenameFile(input: { sourcePath: string; destinationPath: string; cwd?: string }): Promise<RpcResult<null>>
 

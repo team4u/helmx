@@ -458,6 +458,10 @@ export class LocalExecutionEnv {
     return this.#withResolvedPath(path, (resolved) => this.#inner.flushFile(resolved, toContext(signal)));
   }
 
+  async flushDir(path: string, signal?: AbortSignal): Promise<Result<void>> {
+    return this.#withResolvedPath(path, (resolved) => this.#inner.flushDir(resolved, toContext(signal)));
+  }
+
   async renameFile(sourcePath: string, destinationPath: string, signal?: AbortSignal): Promise<Result<void>> {
     const src = this.#resolvePath(sourcePath);
     if (!src.ok) return src;

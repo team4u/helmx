@@ -87,6 +87,7 @@ export type FileAndReaderRpcMethods = Required<
     | 'envWriteFile'
     | 'envAppendFile'
     | 'envFlushFile'
+    | 'envFlushDir'
     | 'envTruncateFile'
     | 'envRenameFile'
     | 'envFileInfo'
@@ -183,6 +184,9 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
     },
     async envFlushFile({ path: target, cwd }) {
       return unwrap(envFor(cwd).flushFile(target));
+    },
+    async envFlushDir({ path: target, cwd }) {
+      return unwrap(envFor(cwd).flushDir(target));
     },
     async envTruncateFile({ path: target, size, cwd }) {
       return unwrap(envFor(cwd).truncateFile(target, size));

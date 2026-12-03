@@ -220,6 +220,7 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
     envWriteFile: guardRpc(files.envWriteFile),
     envAppendFile: guardRpc(files.envAppendFile),
     envFlushFile: guardRpc(files.envFlushFile),
+    envFlushDir: guardRpc(files.envFlushDir),
     envTruncateFile: guardRpc(files.envTruncateFile),
     envRenameFile: guardRpc(files.envRenameFile),
     envFileInfo: guardRpc(files.envFileInfo),

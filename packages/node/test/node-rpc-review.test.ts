@@ -52,6 +52,39 @@ test('envFlushFile returns ok for real file, not_found when missing, and aborted
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+// ---------------------------------------------------------------------------
+// 1b. envFlushDir (pi-durable 1.8 `ExecutionEnv.flushDir` primitive): real dir / file / missing / post-dispose
+// ---------------------------------------------------------------------------
+
+test('envFlushDir returns ok for real directory, not_directory for a file, not_found when missing, and aborted after dispose', { timeout: 60_000 }, async () => {
+  const dir = await tempDir('flushdir-');
+  const server = createNodeEnvRpcServer({ defaultCwd: dir });
+  try {
+    await fs.mkdir(path.join(dir, 'd'));
+    const ok = await server.envFlushDir({ path: 'd' });
+    assert.equal(ok.ok, true);
+
+    // A regular file is refused with not_directory (never flushed as if it were a directory; POSIX ENOTDIR / win32 stat check)
+    await fs.writeFile(path.join(dir, 'f.txt'), 'data');
+    const isFile = await server.envFlushDir({ path: 'f.txt' });
+    assert.equal(isFile.ok, false);
+    assert.equal(!isFile.ok && isFile.error.code, 'not_directory');
+
+    // Missing path returns not_found instead of pretending success
+    const missing = await server.envFlushDir({ path: 'no-such' });
+    assert.equal(missing.ok, false);
+    assert.equal(!missing.ok && missing.error.code, 'not_found');
+  } finally {
+    await server.dispose();
+  }
+
+  // Post-dispose wrapper returns structured aborted error envelope without throwing raw errors
+  const after = await server.envFlushDir({ path: 'd' });
+  assert.equal(after.ok, false);
+  assert.equal(!after.ok && after.error.code, 'aborted');
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
 test('dispose is terminal: file RPCs return structured aborted without recreating env or readers', { timeout: 60_000 }, async () => {
   const dir = await tempDir('dispose-final-');
   await fs.writeFile(path.join(dir, 'a.txt'), 'x');

@@ -156,6 +156,7 @@ export function createScopedExecutionEnv(
     appendFile: (p, c, ctx) => base.appendFile(p, c, ctx),
     truncateFile: (p, s, ctx) => base.truncateFile(p, s, ctx),
     flushFile: (p, ctx) => base.flushFile(p, ctx),
+    flushDir: (p, ctx) => base.flushDir(p, ctx),
     renameFile: (s, d, ctx) => base.renameFile(s, d, ctx),
     fileInfo: (p, ctx) => base.fileInfo(p, ctx),
     listDir: (p, ctx) => base.listDir(p, ctx),
