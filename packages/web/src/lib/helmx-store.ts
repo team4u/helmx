@@ -116,6 +116,12 @@ export class HelmxExternalStore {
   sseCursor: SseCursor | null = null
   lastSyncedLocation: WorkspaceLocationState
   pendingHistoryMode: 'push' | 'replace' | null = null
+  /**
+   * Display order of the sidebar working set (root conversation ids), published by
+   * `SidebarConversationList` for the Alt+ArrowUp / ArrowDown prev/next conversation
+   * shortcuts. Deliberately non-reactive: it is only read at keydown time.
+   */
+  private sidebarWorkingSetIds: readonly number[] = []
 
   private fullSnapshotCache: HelmxStoreValue | null = null
   private batchDepth = 0
@@ -276,6 +282,7 @@ export class HelmxExternalStore {
       toggleRightMaximized: this.navActions.toggleRightMaximized,
       openSpace: this.navActions.openSpace,
       setActiveModal: this.navActions.setActiveModal,
+      setSidebarWorkingSet: this.setSidebarWorkingSet,
       focusSearchAnchor: this.navActions.focusSearchAnchor,
       clearSearchFocusAnchor: this.navActions.clearSearchFocusAnchor,
       dismissNotice: this.dismissNotice,
@@ -389,6 +396,10 @@ export class HelmxExternalStore {
   getNavSlice = (): NavSlice => this.nav.getNavSlice()
   getLocationTargetsSlice = (): LocationTargetsSlice => this.nav.getLocationTargetsSlice()
   getPrimaryTarget = (): ResolvedTarget => this.nav.getPrimaryTarget()
+  setSidebarWorkingSet = (ids: readonly number[]): void => {
+    this.sidebarWorkingSetIds = ids
+  }
+  getSidebarWorkingSet = (): readonly number[] => this.sidebarWorkingSetIds
   getRightStack = (): RightStageFrame[] => this.nav.getRightStack()
   getRightTarget = (): ResolvedTarget | null => this.nav.getRightTarget()
   getRightOpen = (): boolean => this.nav.getRightOpen()
@@ -627,6 +638,7 @@ export class HelmxExternalStore {
     setStoredToken(null)
     this.lastSyncedLocation = parseLocationHash('#/settings/profiles')
     this.pendingHistoryMode = null
+    this.sidebarWorkingSetIds = []
   }
 
   /** Clears all reactive store slices in one atomic batch on logout. */

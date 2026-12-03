@@ -11,7 +11,8 @@ import {
   makeShortcutConversation,
   modInit,
 } from './helpers/shortcuts-harness.js'
-import type { HelmxShortcutDetail } from '../src/shell/shortcuts-model.js'
+import { isElementVisibleInDocument } from '../src/lib/dom-visibility.js'
+import { isApplePlatform, type HelmxShortcutDetail } from '../src/shell/shortcuts-model.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -307,6 +308,12 @@ describe('helmx-store-shortcuts-e2e', () => {
       await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
       dispatchWindowKey({ ...modInit('Process'), code: 'Slash', keyCode: 229, isComposing: false })
       await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
+      // Radix returns focus to the previously focused element on the next macrotask after unmount;
+      // let it settle so the later New Topic menu is not dismissed by that deferred focus hand-off.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      assert.ok(document.activeElement === overviewSearch, 'closing the shortcuts modal must return focus to the search input')
       const beforeDot = seenShortcuts.length
       const evImeCtrlDot = dispatchWindowKey({ key: 'Process', code: 'Period', keyCode: 229, ctrlKey: true, isComposing: false }, overviewSearch)
       assert.equal(evImeCtrlDot.defaultPrevented, true)
@@ -378,5 +385,114 @@ describe('helmx-store-shortcuts-e2e', () => {
       const ta = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea')
       return ta !== null && document.activeElement === ta
     })
+  })
+
+  test('App end-to-end: Alt+ArrowDown / Alt+ArrowUp walk the sidebar working set into the composer, rows rove with arrows and Mod+Enter opens the split', { timeout: 60_000 }, async () => {
+    await harness.mountApp(
+      '#/c/2',
+      () =>
+        harness.getHost()?.querySelectorAll('.sidebar-overview-sections .nav-open').length === 3 &&
+        harness.getHost()?.querySelector('[data-helmx-panel="primary"] textarea.composer-textarea') !== null,
+      {
+        conversations: [
+          makeShortcutConversation(1, { title: 'First topic', updatedAt: 1 }),
+          makeShortcutConversation(2, { title: 'Second topic', updatedAt: 2 }),
+          makeShortcutConversation(3, { title: 'Third topic', updatedAt: 3 }),
+        ],
+      },
+    )
+
+    const host = harness.getHost()!
+    // Conversation panes are kept alive per conversation (<Activity>), so the hidden previous composer stays in the
+    // DOM: always address the visible composer of the primary panel (or the one that currently owns focus).
+    const visibleComposer = (): HTMLTextAreaElement | null =>
+      Array.from(host.querySelectorAll<HTMLTextAreaElement>('[data-helmx-panel="primary"] textarea.composer-textarea')).find(
+        (el) => isElementVisibleInDocument(el),
+      ) ?? null
+    const activeComposer = (): HTMLTextAreaElement => {
+      const el = document.activeElement
+      assert.ok(el instanceof HTMLTextAreaElement && el.classList.contains('composer-textarea'), `focus must sit in a visible composer (got ${el?.className})`)
+      return el
+    }
+    const rows = (): HTMLButtonElement[] => Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-overview-sections .nav-open'))
+    // Fresh reads per call so `assert.ok` narrowing never pins a stale literal on later assertions.
+    const hash = (): string => window.location.hash
+    const tabIndexOf = (el: HTMLElement): number => el.tabIndex
+
+    // Working-set display order is updatedAt-descending: the active #2 walks to #1 (down) and #3 (up) without wrap-around.
+    await act(async () => {
+      visibleComposer()?.focus()
+    })
+    assert.ok(document.activeElement === visibleComposer())
+    const evDown = dispatchWindowKey({ key: 'ArrowDown', altKey: true }, activeComposer())
+    assert.ok(evDown.defaultPrevented === true)
+    await waitForCondition(() => hash() === '#/c/1' && document.activeElement === visibleComposer())
+    assert.ok(hash() === '#/c/1')
+    assert.ok(document.activeElement === visibleComposer(), 'switching with Alt+ArrowDown hands focus to the new composer')
+
+    const evEnd = dispatchWindowKey({ key: 'ArrowDown', altKey: true }, activeComposer())
+    assert.ok(evEnd.defaultPrevented === false)
+    assert.ok(hash() === '#/c/1', 'no wrap past the last conversation')
+
+    dispatchWindowKey({ key: 'ArrowUp', altKey: true }, activeComposer())
+    await waitForCondition(() => hash() === '#/c/2' && document.activeElement === visibleComposer())
+    dispatchWindowKey({ key: 'ArrowUp', altKey: true }, activeComposer())
+    await waitForCondition(() => hash() === '#/c/3' && document.activeElement === visibleComposer())
+    const evTop = dispatchWindowKey({ key: 'ArrowUp', altKey: true }, activeComposer())
+    assert.ok(evTop.defaultPrevented === false)
+    assert.ok(hash() === '#/c/3', 'no wrap before the first conversation')
+
+    // Roving: the active row (#3, first in display order) is the single Tab stop of the working set.
+    const [third, second, first] = rows() as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
+    assert.ok(third.textContent?.includes('Third topic') && third.getAttribute('aria-current') === 'page')
+    assert.ok(tabIndexOf(third) === 0)
+    assert.ok(tabIndexOf(second) === -1 && tabIndexOf(first) === -1)
+    assert.ok(
+      Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-overview-sections button')).filter((button) => button.tabIndex === 0).length === 1,
+      'exactly one Tab entry inside the working set (the ... triggers are reached with ArrowRight)',
+    )
+
+    // ArrowDown moves focus (and the Tab stop) to the next row; Enter opens it.
+    await act(async () => {
+      third.focus()
+    })
+    await act(async () => {
+      third.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === second)
+    assert.ok(tabIndexOf(second) === 0 && tabIndexOf(third) === -1, 'the Tab stop follows the roved row')
+    // Enter on a native <button> activates it (happy-dom only does this for real key presses, so drive the click).
+    const evEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    await act(async () => {
+      second.dispatchEvent(evEnter)
+      assert.ok(evEnter.defaultPrevented === false, 'plain Enter is left to the native button activation')
+      second.click()
+    })
+    await waitForCondition(() => hash() === '#/c/2')
+    assert.ok(hash() === '#/c/2', 'Enter on a roved row opens the conversation')
+
+    // ArrowRight reaches the row actions trigger (tabIndex -1), ArrowLeft returns to the row.
+    await act(async () => {
+      second.focus()
+    })
+    await act(async () => {
+      second.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    const trigger = second.closest('.nav-item')?.querySelector<HTMLButtonElement>('.nav-item-row-actions button') ?? null
+    assert.ok(trigger !== null && tabIndexOf(trigger) === -1)
+    assert.ok(document.activeElement === trigger)
+    await act(async () => {
+      trigger!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === second)
+
+    // Mod+Enter on a row opens that conversation in the right split.
+    await act(async () => {
+      first.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...(isApplePlatform() ? { metaKey: true } : { ctrlKey: true }) }),
+      )
+    })
+    await waitForCondition(() => hash().startsWith('#/c/2?right=c%2F1'))
+    assert.ok(hash().startsWith('#/c/2?right=c%2F1'), `Mod+Enter opens #1 in the right split (got ${hash()})`)
   })
 })

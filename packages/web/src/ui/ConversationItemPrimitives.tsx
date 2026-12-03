@@ -46,11 +46,14 @@ export function ConversationViewActionsMenu({
   targetConversationId,
   onDrawerPeek,
   onOpenSplit,
+  triggerTabIndex,
 }: {
   conversation: ConversationSummary
   targetConversationId: number
   onDrawerPeek: (conversationId: number) => void
   onOpenSplit: (conversationId: number) => void
+  /** Roving-list owners take the trigger out of the Tab order (`-1`); it is reached with ArrowRight. */
+  triggerTabIndex?: number
 }): ReactNode {
   const { t } = useWebLocale()
   const prependItems: RowMenuPrependItem[] = [
@@ -67,7 +70,14 @@ export function ConversationViewActionsMenu({
       onSelect: () => onOpenSplit(targetConversationId),
     },
   ]
-  return <ConversationRowActionsMenu conversation={conversation} enableDelete prependItems={prependItems} />
+  return (
+    <ConversationRowActionsMenu
+      conversation={conversation}
+      enableDelete
+      prependItems={prependItems}
+      triggerTabIndex={triggerTabIndex}
+    />
+  )
 }
 
 /**

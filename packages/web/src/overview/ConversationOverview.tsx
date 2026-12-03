@@ -54,7 +54,9 @@ import {
   Select,
   TabCount,
   Tooltip,
+  useArrowItemNavigation,
 } from '@helmx/ui'
+import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { PluginSlot } from '@helmx/plugin-client'
 import { OVERVIEW_CARD_META_SLOT } from '@helmx/protocol/browser'
 import {
@@ -275,6 +277,12 @@ const OverviewCardView = memo(function OverviewCardView({
           onClick={(e) => {
             e.stopPropagation()
             activateCard()
+          }}
+          onKeyDown={(e) => {
+            if (batchMode || !isModEnter(e)) return
+            e.preventDefault()
+            e.stopPropagation()
+            onOpenSplit(card.targetConversationId)
           }}
         >
           <span className="overview-card-id mono tabular-nums">#{card.root.id}</span>
@@ -627,6 +635,12 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
     [openTarget],
   )
 
+  // 卡片网格方向键漫游：↑↓←→ 在卡片主按钮间移动焦点（Tab 顺序保持不变）。
+  const { onKeyDown: onCardArrowKeyDown } = useArrowItemNavigation({
+    itemSelector: '.overview-card-open',
+    orientation: 'grid',
+  })
+
   // 顶栏「新话题」候选：与侧栏总览模式共用 buildNewTopicCandidates，仅人类可选
   // 且可见的角色可开新聊；最近活跃根会话所属角色置顶，其余按站位序。
   const newTopicCandidates = useMemo(
@@ -896,7 +910,7 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
                 titleClassName={group.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
                 count={group.cards.length}
               >
-                <div className="overview-grid">
+                <div className="overview-grid" onKeyDown={onCardArrowKeyDown}>
                   {group.cards.map((card) => (
                     <OverviewCardView
                       key={card.root.id}
@@ -918,7 +932,7 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
           })}
         </div>
       ) : (
-        <div className="overview-grid">
+        <div className="overview-grid" onKeyDown={onCardArrowKeyDown}>
           {visibleCards.map((card) => (
             <OverviewCardView
               key={card.root.id}

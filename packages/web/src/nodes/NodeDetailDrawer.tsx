@@ -429,6 +429,7 @@ export function NodeDetailDrawer({
       metaClassName="text-subtle break-word"
       aria-label={displayName}
       closeLabel={t('common.close')}
+      initialFocus={isNew ? 'first-field' : 'container'}
       footer={
         <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
           <div>

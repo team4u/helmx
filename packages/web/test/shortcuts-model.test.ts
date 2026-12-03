@@ -13,11 +13,13 @@ import {
   formatModShortcut,
   hasAnyOpenOverlay,
   hasMultipleNewTopicProfiles,
+  isAltArrowConversationKey,
   isApplePlatform,
   isConversationAbortable,
   isEditableShortcutTarget,
   isSemicolonShortcutKey,
   isSlashShortcutKey,
+  resolveAdjacentConversationId,
   resolveNewTopicTarget,
   resolveShortcutKeyLower,
   SIDEBAR_COLLAPSED_STORAGE_KEY,
@@ -199,18 +201,42 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
     ],
     locale: 'en',
   })
-  assert.deepEqual(catalogWithPlugin.map((s) => s.key), ['navigation', 'conversation', 'composer'])
+  assert.deepEqual(catalogWithPlugin.map((s) => s.key), ['navigation', 'conversation', 'composer', 'lists'])
   const navItemsEn = catalogWithPlugin.find((s) => s.key === 'navigation')?.items ?? []
   assert.deepEqual(
     navItemsEn.map((item) => item.id),
-    ['nav:command-palette', 'nav:new-topic', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
+    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
   )
+  assert.equal(navItemsEn[1]?.keys, 'Alt+↑ / Alt+↓')
   const catalogZh = buildShortcutCatalog({ pluginCommands: [], locale: 'zh-CN' })
   const navItemsZh = catalogZh.find((s) => s.key === 'navigation')?.items ?? []
   assert.deepEqual(
     navItemsZh.map((item) => item.id),
-    ['nav:command-palette', 'nav:new-topic', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
+    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
   )
+  assert.equal(navItemsZh[1]?.label, '下一条 / 上一条会话')
+  const listItemsZh = catalogZh.find((s) => s.key === 'lists')?.items ?? []
+  assert.deepEqual(
+    listItemsZh.map((item) => item.id),
+    ['lists:skip-to-main', 'lists:arrow-roving', 'lists:row-actions', 'lists:open-split', 'lists:timeline-scroll'],
+  )
+  assert.equal(listItemsZh[0]?.label, '跳到主内容（首个 Tab 停靠点）')
+
+  // Alt+Arrow prev/next conversation: display-order walk without wrap-around; entering from outside
+  // the working set lands on the first (ArrowDown) or last (ArrowUp) conversation.
+  assert.equal(resolveAdjacentConversationId([], 7, 1), null)
+  assert.equal(resolveAdjacentConversationId([49, 43, 37], 43, 1), 37)
+  assert.equal(resolveAdjacentConversationId([49, 43, 37], 43, -1), 49)
+  assert.equal(resolveAdjacentConversationId([49, 43, 37], 49, -1), null)
+  assert.equal(resolveAdjacentConversationId([49, 43, 37], 37, 1), null)
+  assert.equal(resolveAdjacentConversationId([49, 43, 37], undefined, 1), 49)
+  assert.equal(resolveAdjacentConversationId([49, 43, 37], 999, -1), 37)
+  assert.equal(isAltArrowConversationKey({ key: 'ArrowDown', altKey: true }), 'ArrowDown')
+  assert.equal(isAltArrowConversationKey({ key: 'ArrowUp', altKey: true, shiftKey: false }), 'ArrowUp')
+  assert.equal(isAltArrowConversationKey({ key: 'ArrowUp', altKey: true, ctrlKey: true }), null, 'other modifiers disqualify the chord')
+  assert.equal(isAltArrowConversationKey({ key: 'ArrowUp', altKey: true, isComposing: true }), null, 'IME composition never switches conversations')
+  assert.equal(isAltArrowConversationKey({ key: 'ArrowUp' }), null)
+  assert.equal(isAltArrowConversationKey({ key: 'ArrowLeft', altKey: true }), null)
   const convItems = catalogWithPlugin.find((s) => s.key === 'conversation')?.items ?? []
   const switchModelIdx = convItems.findIndex((item) => item.id === 'conv:switch-model')
   const togglePlusIdx = convItems.findIndex((item) => item.id === 'conv:toggle-plus-menu')

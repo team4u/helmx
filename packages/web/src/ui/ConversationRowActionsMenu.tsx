@@ -52,8 +52,11 @@ export function ConversationRowActionsMenu({
   conversation,
   enableDelete = false,
   prependItems,
+  triggerTabIndex,
 }: {
   conversation: ConversationSummary
+  /** Roving-list owners take the trigger out of the Tab order (`-1`); it is reached with ArrowRight. */
+  triggerTabIndex?: number
   /** 额外提供「删除会话」项（带确认弹窗；仅对可人类删除的会话渲染）。
    * 侧栏会话行保持默认 false（删除走会话面板），总览卡等大操作面开启。 */
   enableDelete?: boolean
@@ -120,6 +123,7 @@ export function ConversationRowActionsMenu({
         <IconButton
           variant="ghost"
           size="xs"
+          tabIndex={triggerTabIndex}
           icon={<HelmxIcon name="more" size={13} />}
           label={menuLabel}
           aria-label={t('conv.row.menuAria', { id: conversation.id, label: menuLabel })}

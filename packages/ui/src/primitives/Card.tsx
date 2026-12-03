@@ -12,6 +12,7 @@
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
+import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
 import { shouldTriggerSurfaceClick } from './interactive-surface.js'
 
 export type CardVariant = 'elevated' | 'subtle'
@@ -66,7 +67,11 @@ export interface CardGridProps extends React.ComponentPropsWithoutRef<'div'> {
   minWidth?: CardGridMinWidth
   /** Grid gap tier mapped to `--space-*` tokens (default `'md'`: 12px). */
   gap?: CardGridGap
+  /** Disable the built-in arrow-key focus roving between `SelectCard` main triggers (default enabled). */
+  arrowNavigation?: boolean
 }
+
+const SELECT_CARD_TRIGGER_SELECTOR = '.helmx-select-card-trigger'
 
 const CARD_VARIANT_CLASS: Record<CardVariant, string> = {
   elevated: 'helmx-card',
@@ -254,9 +259,14 @@ export const SelectCard = React.forwardRef<HTMLElement, SelectCardProps>(functio
 })
 
 export const CardGrid = React.forwardRef<HTMLDivElement, CardGridProps>(function CardGrid(
-  { minWidth = 'md', gap = 'md', className, children, ...rest },
+  { minWidth = 'md', gap = 'md', className, children, arrowNavigation = true, onKeyDown, ...rest },
   ref,
 ) {
+  const { onKeyDown: onArrowKeyDown } = useArrowItemNavigation({
+    itemSelector: SELECT_CARD_TRIGGER_SELECTOR,
+    orientation: 'grid',
+    enabled: arrowNavigation,
+  })
   return (
     <div
       ref={ref}
@@ -266,6 +276,10 @@ export const CardGrid = React.forwardRef<HTMLDivElement, CardGridProps>(function
         CARD_GRID_GAP_CLASS[gap],
         className,
       )}
+      onKeyDown={(event) => {
+        onKeyDown?.(event)
+        onArrowKeyDown(event)
+      }}
       {...rest}
     >
       {children}

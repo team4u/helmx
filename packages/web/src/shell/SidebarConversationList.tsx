@@ -36,9 +36,11 @@ import {
   LoadingState,
   SearchBox,
   Tooltip,
+  useArrowItemNavigation,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { useAuthConnection, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
   ConversationBatchCheckbox,
@@ -80,6 +82,7 @@ import {
   shouldSkipNavRowClick,
   type SidebarStoreView,
 } from './sidebar-model.js'
+import { SIDEBAR_WORKING_SET_ROVING_SELECTOR, handleSidebarNavKeys } from './sidebar-keyboard.js'
 import { SidebarPaneTag } from './SidebarPrimitives.js'
 
 export interface SidebarConversationListProps {
@@ -278,6 +281,12 @@ const SidebarWorkingSetTreeItem = memo(
               aria-label={batchMode ? batchToggleLabel(titleText, t) : undefined}
               disabled={batchMode && !selectable}
               title={titleText}
+              onKeyDown={(e) => {
+                if (batchMode || !isModEnter(e)) return
+                e.preventDefault()
+                e.stopPropagation()
+                onOpenSplit(primaryTargetId)
+              }}
             >
               <span className="nav-item-label">{titleText}</span>
             </button>
@@ -295,6 +304,7 @@ const SidebarWorkingSetTreeItem = memo(
                     targetConversationId={card.targetConversationId}
                     onDrawerPeek={onDrawerPeek}
                     onOpenSplit={onOpenSplit}
+                    triggerTabIndex={-1}
                   />
                 )
               }
@@ -364,6 +374,7 @@ const SidebarWorkingSetTreeItem = memo(
                 selectable={selectable}
                 rootConversationId={card.root.id}
                 onOpenConversation={onOpenConversation}
+                onOpenSplit={onOpenSplit}
                 onToggleSelect={onToggleSelect}
               />
             ))}
@@ -397,6 +408,7 @@ interface SidebarWorkingSetDescendantRowProps {
   selectable: boolean
   rootConversationId: number
   onOpenConversation: (conversationId: number) => void
+  onOpenSplit: (conversationId: number) => void
   onToggleSelect: (conversationId: number) => void
 }
 
@@ -410,6 +422,7 @@ const SidebarWorkingSetDescendantRow = memo(
     selectable,
     rootConversationId,
     onOpenConversation,
+    onOpenSplit,
     onToggleSelect,
   }: SidebarWorkingSetDescendantRowProps): ReactNode {
     const { t } = useWebLocale()
@@ -466,6 +479,12 @@ const SidebarWorkingSetDescendantRow = memo(
           type="button"
           className="nav-item-main nav-open"
           onClick={handleActivate}
+          onKeyDown={(e) => {
+            if (batchMode || !isModEnter(e)) return
+            e.preventDefault()
+            e.stopPropagation()
+            onOpenSplit(descendant.conv.id)
+          }}
           aria-current={!batchMode && presence.active ? 'page' : undefined}
           disabled={batchMode && !selectable}
           title={titleText}
@@ -503,6 +522,7 @@ const SidebarWorkingSetDescendantRow = memo(
     prev.selectable === next.selectable &&
     prev.rootConversationId === next.rootConversationId &&
     prev.onOpenConversation === next.onOpenConversation &&
+    prev.onOpenSplit === next.onOpenSplit &&
     prev.onToggleSelect === next.onToggleSelect,
 )
 
@@ -515,8 +535,21 @@ export function SidebarConversationList({
   const { t } = useWebLocale()
   const { sseConnected } = useAuthConnection()
   const { assetsLoaded } = useProfilesSlice()
-  const { openRightConversation } = useStoreActions()
+  const { openRightConversation, setSidebarWorkingSet } = useStoreActions()
   const sectionIdPrefix = useId()
+
+  // Roving tabindex: the whole working set is a single Tab entry (the active row),
+  // ArrowUp / ArrowDown walk group headers and rows, ArrowRight reaches the row
+  // actions trigger, and Tab leaves the list right after the active row.
+  const {
+    containerRef: rovingContainerRef,
+    onKeyDown: onArrowKeyDown,
+    onFocusCapture: onRovingFocusCapture,
+  } = useArrowItemNavigation({
+    itemSelector: SIDEBAR_WORKING_SET_ROVING_SELECTOR,
+    orientation: 'vertical',
+    roving: true,
+  })
 
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
@@ -610,6 +643,11 @@ export function SidebarConversationList({
   )
 
   const renderedRoots = useMemo(() => renderedCards.map((card) => card.root), [renderedCards])
+  // Display order of the visible root cards feeds the Alt+ArrowUp / ArrowDown prev/next
+  // conversation shortcuts (read at key time, so a non-reactive store field suffices).
+  useEffect(() => {
+    setSidebarWorkingSet(renderedCards.map((card) => card.targetConversationId))
+  }, [renderedCards, setSidebarWorkingSet])
   const batch = useBulkArchive({
     renderedRoots,
     targetArchived: true,
@@ -835,7 +873,15 @@ export function SidebarConversationList({
       ) : cardGroups.length === 0 ? (
         <EmptyState compact className="sidebar-search-empty" title={t('shell.overview.emptyFiltered')} />
       ) : (
-          <div className="sidebar-overview-sections">
+          <div
+            ref={rovingContainerRef}
+            className="sidebar-overview-sections"
+            onFocusCapture={onRovingFocusCapture}
+            onKeyDown={(event) => {
+              handleSidebarNavKeys(event)
+              onArrowKeyDown(event)
+            }}
+          >
             {cardGroups.map((group) => {
               if (
                 group.kind === 'profile' &&

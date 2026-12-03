@@ -234,3 +234,56 @@ test('DetailDrawer DOM interaction: onEscapeKeyDown is passed through verbatim; 
   })
   container.remove()
 })
+
+test('DetailDrawer initialFocus="first-field": create drawers start on the first form control (falling back to the container)', { timeout: 60_000 }, async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const body = e(
+    'div',
+    null,
+    e('div', null, e('span', null, 'read-only meta')),
+    e('input', { type: 'hidden', name: 'ignore' }),
+    e('input', { type: 'text', disabled: true, name: 'disabled-first' }),
+    e('textarea', { name: 'prompt' }),
+  )
+  try {
+    await act(async () => {
+      root.render(
+        e(DetailDrawer, {
+          open: true,
+          inline: true,
+          onClose: () => {},
+          title: 'New entity',
+          initialFocus: 'first-field',
+          children: body,
+        }),
+      )
+    })
+    const content = container.querySelector<HTMLElement>('.primary-drawer-content')
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]')
+    assert.ok(content !== null && textarea !== null)
+    assert.ok(document.activeElement === textarea, 'first enabled form control in the body receives focus (hidden input and disabled field skipped)')
+
+    await act(async () => {
+      root.render(
+        e(DetailDrawer, {
+          open: true,
+          inline: true,
+          onClose: () => {},
+          title: 'Read only',
+          initialFocus: 'first-field',
+          children: e('p', null, 'no controls here'),
+        }),
+      )
+    })
+    const reopened = container.querySelector<HTMLElement>('.primary-drawer-content')
+    assert.ok(reopened !== null)
+    assert.ok(document.activeElement === reopened, 'without form controls the container keeps the focus')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

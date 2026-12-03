@@ -157,6 +157,7 @@ export function ProfileBasicFieldsCard({
           layout="horizontal"
         >
           <Switch
+            id="profile-form-restrict-cwd"
             checked={form.restrictToCwd}
             onChange={(val) => onChange({ restrictToCwd: val })}
           />

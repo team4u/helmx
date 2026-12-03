@@ -26,6 +26,13 @@ import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
 import { Dialog, DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogTitle } from './Dialog.js'
 
+const FIRST_FIELD_SELECTOR = [
+  'input:not([type="hidden"]):not([disabled])',
+  'textarea:not([disabled])',
+  'select:not([disabled])',
+  '[role="combobox"]:not([disabled])',
+].join(', ')
+
 export interface DetailDrawerProps {
   /** Whether the drawer is open (fully controlled; onClose fires on Escape / outside click / close button). */
   open: boolean
@@ -49,6 +56,12 @@ export interface DetailDrawerProps {
   'aria-label'?: string
   /** Accessible name of the header close button (defaults to the shared UI locale). */
   closeLabel?: string
+  /**
+   * Initial focus target: `'container'` (default) focuses the drawer frame so screen
+   * readers announce the title; `'first-field'` focuses the first form control in
+   * the body so create / edit drawers start ready for typing.
+   */
+  initialFocus?: 'container' | 'first-field'
   /** Sticky footer action row (.primary-drawer-footer); omit to render no footer. */
   footer?: ReactNode
   /** Extra classes appended to .primary-drawer-content (screen-specific layout tweaks). */
@@ -89,6 +102,7 @@ export interface DetailDrawerProps {
 export function DetailDrawer(props: DetailDrawerProps): ReactNode {
   const t = useUiTranslator()
   const contentRef = useRef<HTMLDivElement | null>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
   const {
     open,
     onClose,
@@ -101,6 +115,7 @@ export function DetailDrawer(props: DetailDrawerProps): ReactNode {
     metaClassName,
     'aria-label': ariaLabel,
     closeLabel = t(uiCopy.close),
+    initialFocus = 'container',
     footer,
     className,
     overlayClassName,
@@ -129,7 +144,11 @@ export function DetailDrawer(props: DetailDrawerProps): ReactNode {
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
             event.preventDefault()
-            contentRef.current?.focus({ preventScroll: true })
+            const firstField =
+              initialFocus === 'first-field'
+                ? bodyRef.current?.querySelector<HTMLElement>(FIRST_FIELD_SELECTOR)
+                : null
+            ;(firstField ?? contentRef.current)?.focus({ preventScroll: true })
           }}
           onEscapeKeyDown={onEscapeKeyDown}
         >
@@ -158,7 +177,7 @@ export function DetailDrawer(props: DetailDrawerProps): ReactNode {
               </button>
             </DialogClose>
           </div>
-          <div className={joinClass('primary-drawer-body', bodyClassName)}>{children}</div>
+          <div ref={bodyRef} className={joinClass('primary-drawer-body', bodyClassName)}>{children}</div>
           {footer !== undefined && <div className="primary-drawer-footer">{footer}</div>}
         </DialogContent>
       </DialogPortal>

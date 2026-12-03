@@ -329,7 +329,9 @@ export function ConversationTimeline({
         detailEntries={detailEntries}
         onBeforeEntriesCommit={captureBeforeEntriesCommit}
       />
-      <div ref={scrollRef} className="timeline-scroll">
+      {/* Keyboard-scrollable log region: a real Tab stop so PageUp / PageDown / arrow keys can read
+          long timelines without the mouse (its own keydown listener stops bottom-following). */}
+      <div ref={scrollRef} className="timeline-scroll" tabIndex={0} role="region" aria-label={t('conv.timeline.regionLabel')}>
         {hasLeadingCenterSlot ? (
           <div className="timeline-center-slot">
             {hasOlderCursor ? (

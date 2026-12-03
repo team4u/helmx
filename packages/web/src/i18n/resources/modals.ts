@@ -197,7 +197,24 @@ export const modalsMessages = {
   'modals.shortcuts.section.navigation': { en: 'Navigation', 'zh-CN': '全局导航' },
   'modals.shortcuts.section.conversation': { en: 'Conversation', 'zh-CN': '会话操作' },
   'modals.shortcuts.section.composer': { en: 'Composer', 'zh-CN': '输入框' },
+  'modals.shortcuts.section.lists': { en: 'Lists & navigation', 'zh-CN': '列表与导航' },
   'modals.shortcuts.item.commandPalette': { en: 'Command palette & search', 'zh-CN': '命令面板与全局搜索' },
+  'modals.shortcuts.item.adjacentConversation': { en: 'Next / previous conversation', 'zh-CN': '下一条 / 上一条会话' },
+  'modals.shortcuts.item.adjacentConversationDesc': {
+    en: 'Walk the sidebar working set in display order (grouping and filter aware); works while typing in the composer',
+    'zh-CN': '按侧栏工作集的显示顺序切换会话（遵循当前分组与筛选）；在输入框中打字时同样可用',
+  },
+  'modals.shortcuts.item.skipToMain': { en: 'Skip to main content (first Tab stop)', 'zh-CN': '跳到主内容（首个 Tab 停靠点）' },
+  'modals.shortcuts.item.arrowRoving': {
+    en: 'Move focus in the conversation list and card grids',
+    'zh-CN': '在侧栏会话列表与卡片网格中移动焦点',
+  },
+  'modals.shortcuts.item.rowActions': { en: 'Open the row actions menu (← goes back)', 'zh-CN': '聚焦会话行的操作菜单（← 返回）' },
+  'modals.shortcuts.item.openInSplit': { en: 'Open the focused conversation in the right split', 'zh-CN': '在右侧分屏打开聚焦的会话' },
+  'modals.shortcuts.item.timelineScroll': {
+    en: 'Read the timeline once it is focused (Tab stop above the composer)',
+    'zh-CN': '聚焦时间线后翻页阅读（输入框上方 Tab 停靠点）',
+  },
   'modals.shortcuts.item.newTopic': { en: 'New topic', 'zh-CN': '新建话题' },
   'modals.shortcuts.item.newTopicDesc': {
     en: 'Start a new topic; press again on the new topic page to switch profile',

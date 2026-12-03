@@ -51,6 +51,10 @@ export interface ShortcutKeyEventShape {
   code?: string
   isComposing?: boolean
   keyCode?: number
+  altKey?: boolean
+  ctrlKey?: boolean
+  metaKey?: boolean
+  shiftKey?: boolean
 }
 
 export interface ResolveNewTopicTargetInput {
@@ -62,7 +66,7 @@ export interface ResolveNewTopicTargetInput {
   locale?: HelmxLocale
 }
 
-export type ShortcutCatalogSectionKey = 'navigation' | 'conversation' | 'composer'
+export type ShortcutCatalogSectionKey = 'navigation' | 'conversation' | 'composer' | 'lists'
 
 export interface ShortcutCatalogItem {
   id: string
@@ -317,6 +321,30 @@ export function resolveNewTopicTarget(input: ResolveNewTopicTargetInput): Resolv
   return first !== undefined ? { kind: 'agent', profileId: first.profileId } : { kind: 'profiles' }
 }
 
+/** Whether the event is the bare Alt+ArrowUp / Alt+ArrowDown prev-next conversation chord (IME-safe, no other modifiers). */
+export function isAltArrowConversationKey(event: ShortcutKeyEventShape): 'ArrowUp' | 'ArrowDown' | null {
+  if (isImeComposing(event, false)) return null
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null
+  return event.key === 'ArrowDown' || event.key === 'ArrowUp' ? event.key : null
+}
+
+/**
+ * Resolve the neighbour of `activeConversationId` inside the sidebar working-set
+ * display order. When the active conversation is not part of the visible set
+ * (settings screen, filtered-out or child conversation), ArrowDown enters at the
+ * first item and ArrowUp at the last. No wrap-around at the boundaries.
+ */
+export function resolveAdjacentConversationId(
+  sequence: ReadonlyArray<number>,
+  activeConversationId: number | undefined,
+  direction: 1 | -1,
+): number | null {
+  if (sequence.length === 0) return null
+  const index = activeConversationId === undefined ? -1 : sequence.indexOf(activeConversationId)
+  if (index === -1) return direction === 1 ? (sequence[0] ?? null) : (sequence[sequence.length - 1] ?? null)
+  return sequence[index + direction] ?? null
+}
+
 /**
  * Single-source grouped shortcut catalog for ShortcutsModal.
  * Plugin-declared shortcuts are pulled generically from enabled `groupedUi.commands`
@@ -331,6 +359,12 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
       id: 'nav:command-palette',
       keys: formatModShortcut('K'),
       label: t('modals.shortcuts.item.commandPalette'),
+    },
+    {
+      id: 'nav:adjacent-conversation',
+      keys: 'Alt+↑ / Alt+↓',
+      label: t('modals.shortcuts.item.adjacentConversation'),
+      description: t('modals.shortcuts.item.adjacentConversationDesc'),
     },
     {
       id: 'nav:new-topic',
@@ -459,6 +493,37 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
       key: 'composer',
       title: t('modals.shortcuts.section.composer'),
       items: composerItems,
+    },
+    {
+      key: 'lists',
+      title: t('modals.shortcuts.section.lists'),
+      items: [
+        {
+          id: 'lists:skip-to-main',
+          keys: 'Tab',
+          label: t('modals.shortcuts.item.skipToMain'),
+        },
+        {
+          id: 'lists:arrow-roving',
+          keys: '↑ ↓ ← →',
+          label: t('modals.shortcuts.item.arrowRoving'),
+        },
+        {
+          id: 'lists:row-actions',
+          keys: '→',
+          label: t('modals.shortcuts.item.rowActions'),
+        },
+        {
+          id: 'lists:open-split',
+          keys: formatModShortcut('Enter'),
+          label: t('modals.shortcuts.item.openInSplit'),
+        },
+        {
+          id: 'lists:timeline-scroll',
+          keys: 'PageUp / PageDown',
+          label: t('modals.shortcuts.item.timelineScroll'),
+        },
+      ],
     },
   ]
 }

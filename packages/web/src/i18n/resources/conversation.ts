@@ -106,6 +106,10 @@ export const conversationMessages = {
   'conv.timeline.generatingShort': { en: 'Generating…', 'zh-CN': '生成中…' },
   'conv.timeline.newUpdates': { en: 'New updates', 'zh-CN': '有新消息' },
   'conv.timeline.backToBottom': { en: 'Back to bottom', 'zh-CN': '回到底部' },
+  'conv.timeline.regionLabel': {
+    en: 'Conversation messages (PageUp / PageDown to scroll)',
+    'zh-CN': '会话消息（PageUp / PageDown 翻页阅读）',
+  },
   'conv.timeline.cardsLabel': { en: 'Timeline cards', 'zh-CN': '时间线卡片' },
 
   // --- Tool trace rows ----------------------------------------------------------

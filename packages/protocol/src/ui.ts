@@ -1032,6 +1032,7 @@ export const UI_SHARED_EXPORTS = [
   'PopoverHeader',
   'PopoverItem',
   'useListKeyboardNav',
+  'useArrowItemNavigation',
   'Tooltip',
   'TooltipProvider',
   'TooltipRoot',

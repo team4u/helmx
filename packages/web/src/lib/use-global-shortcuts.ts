@@ -4,6 +4,7 @@
  * Display copy is not produced here, so no locale seam is needed.
  */
 import { useEffect } from 'react'
+import { flushSync } from 'react-dom'
 import { matchesPluginCommandShortcut } from '@helmx/protocol/browser'
 import {
   hasAnyOpenOverlay,
@@ -14,11 +15,13 @@ import {
   hasNonPlusMenuOverlayOpen,
   hasNonProfilePickerDialogOpen,
   hasNonWorkbenchDialogOpen,
+  isAltArrowConversationKey,
   isConversationAbortable,
   isEditableShortcutTarget,
   isInlineInputEscapeTarget,
   isSemicolonShortcutKey,
   isSlashShortcutKey,
+  resolveAdjacentConversationId,
   resolveNewTopicTarget,
   resolveShortcutKeyLower,
   type HelmxShortcutDetail,
@@ -35,6 +38,28 @@ import {
   resolveTargetString,
   type FocusedPanel,
 } from './types.js'
+
+/**
+ * Hand focus to the conversation opened by a navigation shortcut: dispatch the
+ * composer focus ticket inside the user gesture, then again on the next frame /
+ * after a short grace window so an asynchronously mounted composer still receives
+ * it (retries stop as soon as any editable owns focus).
+ */
+function focusComposerAfterNavigation(panel: FocusedPanel): void {
+  const dispatch = (): void => {
+    window.dispatchEvent(
+      new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'focus-composer', panel } }),
+    )
+  }
+  const editableHasFocus = (): boolean => isEditableShortcutTarget(document.activeElement)
+  dispatch()
+  requestAnimationFrame(() => {
+    if (!editableHasFocus()) dispatch()
+  })
+  window.setTimeout(() => {
+    if (!editableHasFocus()) dispatch()
+  }, 250)
+}
 
 export function useGlobalShortcuts(store: HelmxExternalStore): void {
   useEffect(() => {
@@ -254,6 +279,27 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         event.preventDefault()
         const detail: HelmxShortcutDetail = { action: 'toggle-process-groups', panel }
         window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
+        return
+      }
+
+      // Alt+ArrowDown / Alt+ArrowUp: next / previous conversation in the sidebar working-set
+      // display order (grouping and filter aware). Works from the composer so switching
+      // topics never needs the mouse; opens in the focused panel (split included).
+      const altArrow = isAltArrowConversationKey(event)
+      if (altArrow !== null) {
+        const nextConversationId = resolveAdjacentConversationId(
+          store.getSidebarWorkingSet(),
+          activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined,
+          altArrow === 'ArrowDown' ? 1 : -1,
+        )
+        if (nextConversationId === null) return
+        event.preventDefault()
+        store.navActions.clearEscAbortPrompt()
+        const split = panel === 'split'
+        flushSync(() => {
+          store.actions.openTarget({ kind: 'conversation', conversationId: nextConversationId }, split ? { split: true } : undefined)
+        })
+        focusComposerAfterNavigation(panel)
         return
       }
 
