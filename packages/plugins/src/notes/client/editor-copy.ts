@@ -33,6 +33,9 @@ export const NOTES_EDITOR_COPY = {
   linkApply: { en: 'Apply', 'zh-CN': '应用' },
   linkRemove: { en: 'Remove', 'zh-CN': '移除' },
   table: { en: 'Insert table', 'zh-CN': '插入表格' },
+  attachFile: { en: 'Upload attachment', 'zh-CN': '上传附件' },
+  uploadingAttachment: { en: 'Uploading attachment...', 'zh-CN': '正在上传附件...' },
+  dropFilesHint: { en: 'Drop files to upload to assets/', 'zh-CN': '松开以上传附件到 assets/' },
   undo: { en: 'Undo', 'zh-CN': '撤销' },
   redo: { en: 'Redo', 'zh-CN': '重做' },
   unclosedFrontmatterTitle: {

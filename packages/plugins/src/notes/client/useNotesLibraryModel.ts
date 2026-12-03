@@ -2,21 +2,40 @@
  * Stateful view-model hook for `NotesLibraryScreen` (`builtin:notes`).
  *
  * Responsibilities:
- * - Bidirectional URL hash sync (`folder`, `tag`, `path`) via `useScreenParams()`;
- * - Initial + manual Vault `index` and on-demand `read` with stale-request guards;
- * - Silent auto-refresh driven by `usePluginDoc('meta').rev` without clobbering
- *   open editor state (`!editingRef.current`);
- * - Dirty-draft confirmation guard (`pendingNavigation`) blocking navigation away
- *   until confirmed;
- * - Auto-return to stream when typing a search query while reading (`!editing`);
- * - Cross-folder search rescue count when current folder yields 0 matches;
- * - Transient narrow-screen `mobileNavOpen` state (default `false`);
- * - CAS `save` with explicit `409 conflict` recovery and `<ConfirmDialog danger>`
- *   gated `delete`;
- * - Relative `.md` link interception and split/main "Open Notes Assistant" routing.
+ * - Bidirectional URL hash sync (`folder`, `tag`, `path`) via `useScreenParams()`,
+ *   strictly keeping ONLY the active view in URL Hash (never background open tabs);
+ * - Multi-note `<TabStrip>` state via `@helmx/ui` `tab-strip-model` (fixed `__list__`
+ *   tab + dynamic preview/pinned note tabs, primary-only `localStorage` persistence
+ *   of pinned paths, pruning deleted notes while protecting dirty tabs);
+ * - Per-note session state map (`note`, `loading`, `error`, `editing`, `draftContent`,
+ *   `saveConflict`, `saveError`) + bounded `<Activity>` keep-alive
+ *   (`computeKeptAliveKeys` with `cleanMruLimit: 3` + editing/dirty protection) so
+ *   switching tabs NEVER loses unsaved drafts or Milkdown Undo/Redo history and
+ *   NEVER interrupts with a confirm dialog;
+ * - Dirty close `<ConfirmDialog danger>` gating single/bulk tab closes that hit
+ *   dirty tabs + `beforeunload` browser guard whenever any tab is dirty;
+ * - Silent `meta.rev` auto-refresh updating index + clean kept-alive notes while
+ *   strictly preserving every tab where `editing === true`;
+ * - Authenticated `VaultAssetBlobCache` for reading/WYSIWYG image preview, relative
+ *   `assets/...` link download interception, and raw `application/octet-stream`
+ *   attachment upload.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import type { HelmxLocale, ScreenProps } from '@helmx/protocol/browser'
+import {
+  activateTab,
+  closeAllClosableTabs,
+  closeOtherTabs,
+  closeTab,
+  closeTabsToRight,
+  computeKeptAliveKeys,
+  openTab,
+  pinTab,
+  pruneTabs,
+  updateTabMeta,
+  type TabStripItem,
+  type TabStripState,
+} from '@helmx/ui'
 import {
   useConversations,
   usePluginAction,
@@ -24,30 +43,50 @@ import {
   usePluginDoc,
   usePluginLocale,
   useScreenParams,
+  type MarkdownViewProps,
 } from '@helmx/plugin-client'
 import {
   NOTES_CLIENT_META_DOC,
   NOTES_CLIENT_PROFILE_ID,
+  NOTES_LIST_TAB_KEY,
   collectAllDirPaths,
   collectAncestorDirPaths,
   computeScopedTagCounts,
   filterNoteTree,
   filterNotesByFolder,
   filterScopedNotes,
+  getNoteBasenameTitle,
   isConflictError,
   isNoteInFolder,
+  loadPersistedPinnedNoteTabs,
   matchesSearchQuery,
   normalizeFolderParam,
   readMetaRev,
   resolveRelativeNotePath,
+  savePersistedPinnedNoteTabs,
   type NoteReadResult,
   type NotesIndexResult,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
 } from './models.ts'
+import {
+  VaultAssetBlobCache,
+  downloadVaultAsset,
+  resolveRelativeAssetPath,
+  uploadVaultAssetFile,
+  type UploadedVaultAsset,
+} from './asset-cache.ts'
 import type { NoteWysiwygLoader } from './editor-loader.ts'
-import { notesActionFailed, notesDeletedNotice, notesSavedNotice } from './copy.ts'
+import {
+  NOTES_COPY,
+  notesActionFailed,
+  notesAssetDownloadFailed,
+  notesAssetUploadFailed,
+  notesDeletedNotice,
+  notesSavedNotice,
+} from './copy.ts'
+import { resolveLocalizedText } from '@helmx/ui'
 
 export type NotesLibraryScreenProps = Partial<ScreenProps> & {
   inlineDrawer?: boolean
@@ -59,8 +98,98 @@ export interface PendingDeleteTarget {
   title: string
 }
 
-interface PendingNavigationAction {
-  run: () => void
+export interface NoteTabSession {
+  path: string
+  note: NoteReadResult | undefined
+  loading: boolean
+  error: string | undefined
+  editing: boolean
+  draftContent: string
+  saveConflict: boolean
+  saveError: string | undefined
+}
+
+export type PendingTabCloseRequest =
+  | { kind: 'single'; key: string; dirtyCount: number }
+  | { kind: 'others'; keepKey: string; dirtyCount: number }
+  | { kind: 'right'; pivotKey: string; dirtyCount: number }
+  | { kind: 'all'; dirtyCount: number }
+
+export function isNoteSessionDirty(session: NoteTabSession | undefined): boolean {
+  return (
+    session !== undefined &&
+    session.editing &&
+    session.note !== undefined &&
+    session.draftContent !== session.note.content
+  )
+}
+
+function createEmptySession(notePath: string): NoteTabSession {
+  return {
+    path: notePath,
+    note: undefined,
+    loading: false,
+    error: undefined,
+    editing: false,
+    draftContent: '',
+    saveConflict: false,
+    saveError: undefined,
+  }
+}
+
+function buildInitialTabState(
+  initialPath: string,
+  listLabel: string,
+  isSplit: boolean,
+): TabStripState {
+  const fixedTab: TabStripItem = {
+    key: NOTES_LIST_TAB_KEY,
+    label: listLabel,
+    icon: 'book-open',
+    fixed: true,
+    preview: false,
+  }
+  let state: TabStripState = {
+    tabs: [fixedTab],
+    activeKey: NOTES_LIST_TAB_KEY,
+    mru: [],
+  }
+
+  if (!isSplit) {
+    const persisted = loadPersistedPinnedNoteTabs()
+    for (const notePath of persisted) {
+      state = openTab(
+        state,
+        {
+          key: notePath,
+          label: getNoteBasenameTitle(notePath),
+          icon: 'file-text',
+          title: notePath,
+        },
+        { mode: 'pinned', insertAfterActive: false },
+      )
+    }
+    state = activateTab(state, NOTES_LIST_TAB_KEY)
+  }
+
+  if (initialPath !== '') {
+    if (state.tabs.some((t) => t.key === initialPath)) {
+      state = activateTab(state, initialPath)
+    } else {
+      state = openTab(
+        state,
+        {
+          key: initialPath,
+          label: getNoteBasenameTitle(initialPath),
+          icon: 'file-text',
+          title: initialPath,
+        },
+        { mode: 'preview' },
+      )
+    }
+  }
+
+  return state
 }
 
 export interface NotesLibraryModel {
@@ -70,7 +199,13 @@ export interface NotesLibraryModel {
   tagFilter: string
   query: string
   selectedPath: string
-  mobileNavOpen: boolean
+  activeTabKey: string
+  tabItems: ReadonlyArray<TabStripItem>
+  keptAliveNotePaths: ReadonlyArray<string>
+  sessionsByPath: Readonly<Record<string, NoteTabSession>>
+  activeSession: NoteTabSession | undefined
+  activeIsDirty: boolean
+  hasAnyDirtyTab: boolean
   initialLoading: boolean
   refreshing: boolean
   indexError: string | undefined
@@ -82,40 +217,45 @@ export interface NotesLibraryModel {
   globalSearchMatchCount: number
   filteredTree: NoteTreeNode[]
   collapsedDirs: ReadonlySet<string>
-  noteLoading: boolean
-  noteError: string | undefined
-  activeNote: NoteReadResult | undefined
-  editing: boolean
-  draftContent: string
-  isDirty: boolean
-  saving: boolean
-  saveConflict: boolean
-  saveError: string | undefined
+  savingPath: string | null
   deleting: boolean
   pendingDelete: PendingDeleteTarget | null
-  hasPendingNavigation: boolean
+  pendingClose: PendingTabCloseRequest | null
   setTagFilter: (tag: string) => void
   setQuery: (query: string) => void
   resetFilters: () => void
   rescueSearchInAllNotes: () => void
-  toggleMobileNav: () => void
   toggleDir: (dirPath: string) => void
   selectAllNotes: () => void
   selectFolder: (dirPath: string) => void
   selectNote: (notePath: string) => void
-  closeSelectedNote: () => void
+  openNotePinned: (notePath: string) => void
+  activateTabByKey: (key: string) => void
+  pinTabByKey: (key: string) => void
+  requestCloseTab: (key: string) => void
+  requestCloseOtherTabs: (keepKey: string) => void
+  requestCloseTabsToRight: (pivotKey: string) => void
+  requestCloseAllTabs: () => void
+  confirmPendingClose: () => void
+  cancelPendingClose: () => void
   refresh: () => void
   openAssistant: () => void
-  startEdit: () => void
-  cancelEdit: () => void
-  setDraftContent: (value: string) => void
-  saveEdit: () => Promise<void>
-  reloadActiveNote: () => void
+  startEdit: (notePath: string) => void
+  cancelEdit: (notePath: string) => void
+  setDraftContent: (notePath: string, value: string) => void
+  saveEdit: (notePath: string) => Promise<void>
+  reloadNote: (notePath: string) => void
   requestDelete: (target: PendingDeleteTarget | null) => void
   confirmDelete: () => void
-  confirmPendingNavigation: () => void
-  cancelPendingNavigation: () => void
-  handleMarkdownLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  handleMarkdownLinkClick: (
+    notePath: string,
+    href: string,
+    event: MouseEvent<HTMLAnchorElement>,
+  ) => void
+  getResolveImageForNote: (notePath: string) => NonNullable<MarkdownViewProps['resolveImage']>
+  downloadAsset: (assetPath: string, filename?: string) => Promise<void>
+  uploadAssetForNote: (notePath: string, file: File) => Promise<UploadedVaultAsset>
+  getRegisterEditorCleanup: (notePath: string) => (cleanup: (() => void) | null) => void
 }
 
 export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibraryModel {
@@ -126,7 +266,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const rawMetaDoc = usePluginDoc(NOTES_CLIENT_META_DOC)
   const metaRev = readMetaRev(rawMetaDoc)
 
-  const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({ ...(props.params ?? {}) }))
+  const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({
+    ...(props.params ?? {}),
+  }))
   const params = screenScope?.params ?? props.params ?? localParams
   const setParamsFn = screenScope?.setParams ?? props.setParams
   const isSplit = screenScope?.isSplit ?? props.isSplit ?? false
@@ -153,8 +295,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const tagFilter = params['tag'] ?? ''
   const selectedPath = params['path'] ?? ''
 
+  const listTabLabel =
+    folder !== '' ? folder : resolveLocalizedText(NOTES_COPY.allNotes, locale)
+
   const [query, setQueryState] = useState('')
-  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set())
 
   const [index, setIndex] = useState<NotesIndexResult | undefined>(undefined)
@@ -162,36 +306,292 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const [refreshing, setRefreshing] = useState(false)
   const [indexError, setIndexError] = useState<string | undefined>(undefined)
 
-  const [activeNote, setActiveNote] = useState<NoteReadResult | undefined>(undefined)
-  const [noteLoading, setNoteLoading] = useState(false)
-  const [noteError, setNoteError] = useState<string | undefined>(undefined)
-
-  const [editing, setEditing] = useState(false)
-  const [draftContent, setDraftContent] = useState('')
-  const [saveConflict, setSaveConflict] = useState(false)
-  const [saveError, setSaveError] = useState<string | undefined>(undefined)
+  const [tabState, setTabState] = useState<TabStripState>(() =>
+    buildInitialTabState(selectedPath, listTabLabel, isSplit),
+  )
+  const [sessionsByPath, setSessionsByPath] = useState<Record<string, NoteTabSession>>({})
+  const [savingPath, setSavingPath] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<PendingDeleteTarget | null>(null)
-  const [pendingNavigation, setPendingNavigation] = useState<PendingNavigationAction | null>(null)
+  const [pendingClose, setPendingClose] = useState<PendingTabCloseRequest | null>(null)
 
   const mutationActions = usePluginAction({
     notifyError: false,
     formatError: (err) => notesActionFailed(err, locale),
   })
 
+  // Authenticated Vault attachment blob cache (ref-counted, bounded LRU, disposed on unmount).
+  const assetCache = useMemo(
+    () => new VaultAssetBlobCache((routePath, init) => ctx.fetchRoute(routePath, init)),
+    [ctx],
+  )
+  useEffect(() => {
+    return () => {
+      assetCache.disposeAll()
+    }
+  }, [assetCache])
+
+  // Per-note Milkdown editor cleanup registry so `<Activity mode="hidden">` preserves live
+  // Milkdown Undo/Redo history while tab close / edit exit / eviction / unmount always destroy cleanly.
+  const editorCleanupsRef = useRef<Map<string, () => void>>(new Map())
+
+  const destroyEditorForPath = useCallback((notePath: string): void => {
+    const fn = editorCleanupsRef.current.get(notePath)
+    if (fn !== undefined) {
+      editorCleanupsRef.current.delete(notePath)
+      try {
+        fn()
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  }, [])
+
+  const destroyAllEditors = useCallback((): void => {
+    const cleanups = [...editorCleanupsRef.current.values()]
+    editorCleanupsRef.current.clear()
+    for (const fn of cleanups) {
+      try {
+        fn()
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      destroyAllEditors()
+    }
+  }, [destroyAllEditors])
+
+  const registerCleanupFnCacheRef = useRef<
+    Map<string, (cleanup: (() => void) | null) => void>
+  >(new Map())
+
+  const getRegisterEditorCleanup = useCallback(
+    (notePath: string): ((cleanup: (() => void) | null) => void) => {
+      let cached = registerCleanupFnCacheRef.current.get(notePath)
+      if (cached === undefined) {
+        cached = (cleanup: (() => void) | null) => {
+          if (cleanup === null) {
+            editorCleanupsRef.current.delete(notePath)
+          } else {
+            editorCleanupsRef.current.set(notePath, cleanup)
+          }
+        }
+        registerCleanupFnCacheRef.current.set(notePath, cached)
+      }
+      return cached
+    },
+    [],
+  )
+
   const indexReqSeqRef = useRef(0)
-  const readReqSeqRef = useRef(0)
+  const readReqSeqByPathRef = useRef<Map<string, number>>(new Map())
   const hasLoadedIndexRef = useRef(false)
   const prevMetaRevRef = useRef<number | null>(null)
+  const lastSyncedPathRef = useRef<string>(selectedPath)
 
-  // Keep refs to live editing/dirty/path state so background meta.rev refresh,
-  // manual refresh, and dirty-draft navigation guards always observe current state.
-  const isDirty = editing && activeNote !== undefined && draftContent !== activeNote.content
-  const editingRef = useRef(false)
-  editingRef.current = editing
-  const isDirtyRef = useRef(false)
-  isDirtyRef.current = isDirty
-  const selectedPathRef = useRef(selectedPath)
-  selectedPathRef.current = selectedPath
+  const tabStateRef = useRef(tabState)
+  tabStateRef.current = tabState
+  const sessionsRef = useRef(sessionsByPath)
+  sessionsRef.current = sessionsByPath
+
+  const allNotes = useMemo(() => index?.notes ?? [], [index])
+
+  const summaryByPath = useMemo(() => {
+    const map = new Map<string, NoteSummary>()
+    for (const item of allNotes) map.set(item.path, item)
+    return map
+  }, [allNotes])
+  const summaryByPathRef = useRef(summaryByPath)
+  summaryByPathRef.current = summaryByPath
+
+  const resolveNoteLabel = useCallback((notePath: string): string => {
+    const sessionTitle = sessionsRef.current[notePath]?.note?.title
+    if (sessionTitle !== undefined && sessionTitle !== '') return sessionTitle
+    const summaryTitle = summaryByPathRef.current.get(notePath)?.title
+    if (summaryTitle !== undefined && summaryTitle !== '') return summaryTitle
+    return getNoteBasenameTitle(notePath)
+  }, [])
+
+  // Keep fixed list tab label synchronized with active folder & locale.
+  useEffect(() => {
+    setTabState((prev) => updateTabMeta(prev, NOTES_LIST_TAB_KEY, { label: listTabLabel }))
+  }, [listTabLabel])
+
+  // Persist ONLY pinned note tab paths in localStorage for primary screens (!isSplit).
+  useEffect(() => {
+    if (isSplit) return
+    const pinnedPaths = tabState.tabs
+      .filter((t) => t.fixed !== true && t.preview !== true)
+      .map((t) => t.key)
+    savePersistedPinnedNoteTabs(pinnedPaths)
+  }, [isSplit, tabState.tabs])
+
+  // Protected keys for bounded `<Activity>` keep-alive: all tabs currently editing or dirty.
+  const protectedKeepAliveKeys = useMemo<ReadonlySet<string>>(() => {
+    const set = new Set<string>()
+    for (const tab of tabState.tabs) {
+      if (tab.fixed === true) continue
+      const session = sessionsByPath[tab.key]
+      if (session !== undefined && (session.editing || isNoteSessionDirty(session))) {
+        set.add(tab.key)
+      }
+    }
+    return set
+  }, [tabState.tabs, sessionsByPath])
+
+  const keptAliveKeys = useMemo(
+    () =>
+      computeKeptAliveKeys(tabState, {
+        protectedKeys: protectedKeepAliveKeys,
+        cleanMruLimit: 3,
+      }),
+    [tabState, protectedKeepAliveKeys],
+  )
+  const keptAliveKeysRef = useRef(keptAliveKeys)
+  keptAliveKeysRef.current = keptAliveKeys
+
+  const keptAliveNotePaths = useMemo(
+    () =>
+      tabState.tabs
+        .filter((t) => t.fixed !== true && keptAliveKeys.has(t.key))
+        .map((t) => t.key),
+    [tabState.tabs, keptAliveKeys],
+  )
+
+  // Clean up Milkdown editor instances & stale sessions when tabs are closed or evicted.
+  useEffect(() => {
+    const openKeys = new Set(tabState.tabs.map((t) => t.key))
+    for (const editorPath of [...editorCleanupsRef.current.keys()]) {
+      const session = sessionsRef.current[editorPath]
+      if (!keptAliveKeys.has(editorPath) || session?.editing !== true) {
+        destroyEditorForPath(editorPath)
+      }
+    }
+    setSessionsByPath((prev) => {
+      let changed = false
+      const next: Record<string, NoteTabSession> = {}
+      for (const [p, sess] of Object.entries(prev)) {
+        if (openKeys.has(p)) {
+          next[p] = sess
+        } else {
+          changed = true
+          readReqSeqByPathRef.current.delete(p)
+          registerCleanupFnCacheRef.current.delete(p)
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [tabState.tabs, keptAliveKeys, destroyEditorForPath])
+
+  // Browser `beforeunload` protection whenever ANY open tab has unsaved edits.
+  const hasAnyDirtyTab = useMemo(
+    () =>
+      tabState.tabs.some(
+        (t) => t.fixed !== true && isNoteSessionDirty(sessionsByPath[t.key]),
+      ),
+    [tabState.tabs, sessionsByPath],
+  )
+
+  useEffect(() => {
+    if (!hasAnyDirtyTab || typeof window === 'undefined') return
+    const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }, [hasAnyDirtyTab])
+
+  const fetchNote = useCallback(
+    async (
+      notePath: string,
+      opts: { silent?: boolean; forceResetDraft?: boolean } = {},
+    ): Promise<void> => {
+      if (notePath === '' || notePath === NOTES_LIST_TAB_KEY) return
+      const reqId = (readReqSeqByPathRef.current.get(notePath) ?? 0) + 1
+      readReqSeqByPathRef.current.set(notePath, reqId)
+
+      setSessionsByPath((prev) => {
+        const existing = prev[notePath] ?? createEmptySession(notePath)
+        return {
+          ...prev,
+          [notePath]: {
+            ...existing,
+            loading: opts.silent === true ? existing.loading : true,
+            error: undefined,
+          },
+        }
+      })
+
+      try {
+        const res = (await ctx.callAction('read', { path: notePath })) as NoteReadResult
+        if (readReqSeqByPathRef.current.get(notePath) !== reqId) return
+        if (!tabStateRef.current.tabs.some((t) => t.key === notePath)) return
+
+        setSessionsByPath((prev) => {
+          const existing = prev[notePath] ?? createEmptySession(notePath)
+          // Never overwrite an active editor unless user explicitly requested reload from disk.
+          if (existing.editing && opts.forceResetDraft !== true) {
+            return prev
+          }
+          return {
+            ...prev,
+            [notePath]: {
+              ...existing,
+              note: res,
+              loading: false,
+              error: undefined,
+              ...(opts.forceResetDraft === true
+                ? {
+                    draftContent: res.content,
+                    saveConflict: false,
+                    saveError: undefined,
+                  }
+                : {}),
+            },
+          }
+        })
+        setTabState((prev) =>
+          updateTabMeta(prev, notePath, {
+            label: res.title || getNoteBasenameTitle(notePath),
+            ...(opts.forceResetDraft === true ? { dirty: false } : {}),
+          }),
+        )
+      } catch (err) {
+        if (readReqSeqByPathRef.current.get(notePath) !== reqId) return
+        if (!tabStateRef.current.tabs.some((t) => t.key === notePath)) return
+        const msg = err instanceof Error ? err.message : String(err)
+        setSessionsByPath((prev) => {
+          const existing = prev[notePath] ?? createEmptySession(notePath)
+          return {
+            ...prev,
+            [notePath]: {
+              ...existing,
+              loading: false,
+              error: msg,
+              ...(opts.silent === true ? {} : { note: undefined }),
+            },
+          }
+        })
+      }
+    },
+    [ctx],
+  )
+
+  const syncUrlPath = useCallback(
+    (nextPath: string, options?: { push?: boolean }): void => {
+      lastSyncedPathRef.current = nextPath
+      updateParams({ path: nextPath === '' ? undefined : nextPath }, options)
+    },
+    [updateParams],
+  )
+  const syncUrlPathRef = useRef(syncUrlPath)
+  syncUrlPathRef.current = syncUrlPath
 
   const fetchIndex = useCallback(
     async (opts: { silent?: boolean } = {}): Promise<void> => {
@@ -208,6 +608,29 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         setIndex(res)
         setIndexError(undefined)
         hasLoadedIndexRef.current = true
+
+        // Prune tabs whose underlying notes were deleted on disk (protecting dirty tabs),
+        // and sync display titles for surviving clean tabs.
+        const validKeys = new Set(res.notes.map((n) => n.path))
+        const titleMap = new Map(res.notes.map((n) => [n.path, n.title] as const))
+        const prevTabs = tabStateRef.current
+        let nextTabs = pruneTabs(prevTabs, validKeys, { keepDirty: true })
+        for (const tab of nextTabs.tabs) {
+          if (tab.fixed === true) continue
+          const freshTitle = titleMap.get(tab.key)
+          if (freshTitle !== undefined && freshTitle !== '' && freshTitle !== tab.label) {
+            nextTabs = updateTabMeta(nextTabs, tab.key, { label: freshTitle })
+          }
+        }
+        if (nextTabs !== prevTabs) {
+          tabStateRef.current = nextTabs
+          setTabState(nextTabs)
+          if (nextTabs.activeKey !== prevTabs.activeKey) {
+            const reconciledPath =
+              nextTabs.activeKey === NOTES_LIST_TAB_KEY ? '' : nextTabs.activeKey
+            syncUrlPathRef.current(reconciledPath)
+          }
+        }
       } catch (err) {
         if (reqId !== indexReqSeqRef.current) return
         const msg = err instanceof Error ? err.message : String(err)
@@ -222,67 +645,64 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [ctx],
   )
 
-  const fetchNote = useCallback(
-    async (notePath: string, opts: { silent?: boolean; forceResetDraft?: boolean } = {}): Promise<void> => {
-      const reqId = (readReqSeqRef.current += 1)
-      if (notePath === '') {
-        setActiveNote(undefined)
-        setNoteError(undefined)
-        setNoteLoading(false)
-        return
-      }
-      if (opts.silent !== true) {
-        setNoteLoading(true)
-      }
-      setNoteError(undefined)
-      try {
-        const res = (await ctx.callAction('read', { path: notePath })) as NoteReadResult
-        if (reqId !== readReqSeqRef.current || selectedPathRef.current !== notePath) return
-        setActiveNote(res)
-        setNoteError(undefined)
-        if (opts.forceResetDraft === true) {
-          setDraftContent(res.content)
-          setSaveConflict(false)
-          setSaveError(undefined)
-        }
-      } catch (err) {
-        if (reqId !== readReqSeqRef.current || selectedPathRef.current !== notePath) return
-        const msg = err instanceof Error ? err.message : String(err)
-        setNoteError(msg)
-        if (opts.silent !== true) {
-          setActiveNote(undefined)
-        }
-      } finally {
-        if (reqId === readReqSeqRef.current) {
-          setNoteLoading(false)
-        }
-      }
-    },
-    [ctx],
-  )
-
-  // Initial Vault index load
+  // Initial Vault index load + initial deep-linked note fetch.
   useEffect(() => {
     void fetchIndex()
   }, [fetchIndex])
 
-  // Load selected note whenever URL `path` changes
+  // Sync external URL `path` changes (initial mount deep link, browser Back/Forward, Mod+K).
   useEffect(() => {
-    setEditing(false)
-    setSaveConflict(false)
-    setSaveError(undefined)
-    setPendingNavigation(null)
-    if (selectedPath === '') {
-      readReqSeqRef.current += 1
-      setActiveNote(undefined)
-      setNoteError(undefined)
-      setNoteLoading(false)
+    if (selectedPath === lastSyncedPathRef.current) {
+      // On initial mount with a `?path=...`, ensure the active note is loaded once.
+      if (selectedPath !== '') {
+        const sess = sessionsRef.current[selectedPath]
+        if (sess === undefined || (sess.note === undefined && !sess.loading && sess.error === undefined)) {
+          void fetchNote(selectedPath)
+        }
+      }
       return
     }
-    void fetchNote(selectedPath)
-  }, [selectedPath, fetchNote])
 
-  // Silent auto-refresh when `meta.rev` increments (e.g. after Notes assistant settles a turn)
+    lastSyncedPathRef.current = selectedPath
+    if (selectedPath === '') {
+      setTabState((prev) => activateTab(prev, NOTES_LIST_TAB_KEY))
+      return
+    }
+
+    setTabState((prev) => {
+      if (prev.tabs.some((t) => t.key === selectedPath)) {
+        return activateTab(prev, selectedPath)
+      }
+      return openTab(
+        prev,
+        {
+          key: selectedPath,
+          label: resolveNoteLabel(selectedPath),
+          icon: 'file-text',
+          title: selectedPath,
+        },
+        { mode: 'preview' },
+      )
+    })
+
+    const existing = sessionsRef.current[selectedPath]
+    if (existing === undefined || (existing.note === undefined && !existing.loading)) {
+      void fetchNote(selectedPath)
+    }
+  }, [selectedPath, fetchNote, resolveNoteLabel])
+
+  // Ensure the active note tab has loaded content (e.g. restored pinned tab from localStorage).
+  useEffect(() => {
+    const activeKey = tabState.activeKey
+    if (activeKey === '' || activeKey === NOTES_LIST_TAB_KEY) return
+    const sess = sessionsRef.current[activeKey]
+    if (sess === undefined || (sess.note === undefined && !sess.loading && sess.error === undefined)) {
+      void fetchNote(activeKey)
+    }
+  }, [tabState.activeKey, fetchNote])
+
+  // Silent auto-refresh when `meta.rev` increments: refreshes index + all clean kept-alive notes,
+  // while strictly preserving EVERY tab where `editing === true`.
   useEffect(() => {
     if (prevMetaRevRef.current === null) {
       prevMetaRevRef.current = metaRev
@@ -292,19 +712,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     prevMetaRevRef.current = metaRev
 
     void fetchIndex({ silent: true })
-    const currentPath = selectedPathRef.current
-    if (currentPath !== '' && !editingRef.current) {
-      void fetchNote(currentPath, { silent: true })
+    for (const notePath of keptAliveKeysRef.current) {
+      if (notePath === NOTES_LIST_TAB_KEY) continue
+      const sess = sessionsRef.current[notePath]
+      if (sess?.editing === true) continue
+      if (sess?.note !== undefined || tabStateRef.current.activeKey === notePath) {
+        void fetchNote(notePath, { silent: true })
+      }
     }
   }, [metaRev, fetchIndex, fetchNote])
-
-  const allNotes = useMemo(() => index?.notes ?? [], [index])
-
-  const summaryByPath = useMemo(() => {
-    const map = new Map<string, NoteSummary>()
-    for (const item of allNotes) map.set(item.path, item)
-    return map
-  }, [allNotes])
 
   const scopedNotes = useMemo(
     () => filterNotesByFolder(allNotes, folder),
@@ -325,7 +741,8 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     if (folder === '' || query.trim() === '' || filteredNotes.length > 0) return 0
     const activeTag = tagFilter.trim()
     return allNotes.filter(
-      (item) => (activeTag === '' || item.tags.includes(activeTag)) && matchesSearchQuery(item, query),
+      (item) =>
+        (activeTag === '' || item.tags.includes(activeTag)) && matchesSearchQuery(item, query),
     ).length
   }, [allNotes, folder, tagFilter, query, filteredNotes.length])
 
@@ -341,13 +758,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [index, query, summaryByPath],
   )
 
-  // Auto-expand filtered tree directories while searching so matches are immediately visible
+  // Auto-expand filtered tree directories while searching so matches are immediately visible.
   const effectiveCollapsedDirs = useMemo<ReadonlySet<string>>(() => {
     if (query.trim() !== '') return new Set()
     return collapsedDirs
   }, [collapsedDirs, query])
 
-  // Prune stale collapsed directory keys when tree changes
+  // Prune stale collapsed directory keys when tree changes.
   useEffect(() => {
     if (index === undefined) return
     const valid = new Set(collectAllDirPaths(index.tree))
@@ -375,28 +792,187 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     })
   }, [])
 
-  const guardNavigation = useCallback((run: () => void): void => {
-    if (isDirtyRef.current) {
-      setPendingNavigation({ run })
-      return
-    }
-    run()
+  const applyTabStateAndSyncUrl = useCallback(
+    (next: TabStripState, options?: { push?: boolean }): void => {
+      tabStateRef.current = next
+      setTabState(next)
+      const nextPath = next.activeKey === NOTES_LIST_TAB_KEY ? '' : next.activeKey
+      if (nextPath !== lastSyncedPathRef.current) {
+        syncUrlPath(nextPath, options)
+      }
+    },
+    [syncUrlPath],
+  )
+
+  const openNoteInternal = useCallback(
+    (notePath: string, mode: 'preview' | 'pinned', options?: { push?: boolean }): void => {
+      if (notePath === '' || notePath === NOTES_LIST_TAB_KEY) return
+      const prev = tabStateRef.current
+      const shouldPush = options?.push ?? prev.activeKey === NOTES_LIST_TAB_KEY
+      const next = openTab(
+        prev,
+        {
+          key: notePath,
+          label: resolveNoteLabel(notePath),
+          icon: 'file-text',
+          title: notePath,
+        },
+        { mode },
+      )
+      applyTabStateAndSyncUrl(next, shouldPush ? { push: true } : undefined)
+      const existing = sessionsRef.current[notePath]
+      if (existing === undefined || (existing.note === undefined && !existing.loading)) {
+        void fetchNote(notePath)
+      }
+    },
+    [applyTabStateAndSyncUrl, fetchNote, resolveNoteLabel],
+  )
+
+  const selectNote = useCallback(
+    (notePath: string): void => {
+      openNoteInternal(notePath, 'preview')
+    },
+    [openNoteInternal],
+  )
+
+  const openNotePinned = useCallback(
+    (notePath: string): void => {
+      openNoteInternal(notePath, 'pinned')
+    },
+    [openNoteInternal],
+  )
+
+  const activateTabByKey = useCallback(
+    (key: string): void => {
+      const prev = tabStateRef.current
+      if (!prev.tabs.some((t) => t.key === key)) return
+      const next = activateTab(prev, key)
+      applyTabStateAndSyncUrl(next)
+      if (key !== NOTES_LIST_TAB_KEY) {
+        const existing = sessionsRef.current[key]
+        if (existing === undefined || (existing.note === undefined && !existing.loading)) {
+          void fetchNote(key)
+        }
+      }
+    },
+    [applyTabStateAndSyncUrl, fetchNote],
+  )
+
+  const pinTabByKey = useCallback((key: string): void => {
+    setTabState((prev) => {
+      const next = pinTab(prev, key)
+      tabStateRef.current = next
+      return next
+    })
   }, [])
 
-  const confirmPendingNavigation = useCallback((): void => {
-    const pending = pendingNavigation
-    setPendingNavigation(null)
-    if (pending === null) return
-    editingRef.current = false
-    isDirtyRef.current = false
-    setEditing(false)
-    setSaveConflict(false)
-    setSaveError(undefined)
-    pending.run()
-  }, [pendingNavigation])
+  const executeTabClose = useCallback(
+    (req: PendingTabCloseRequest): void => {
+      const prev = tabStateRef.current
+      let next: TabStripState
+      switch (req.kind) {
+        case 'single':
+          next = closeTab(prev, req.key)
+          break
+        case 'others':
+          next = closeOtherTabs(prev, req.keepKey, { skipDirty: false })
+          break
+        case 'right':
+          next = closeTabsToRight(prev, req.pivotKey, { skipDirty: false })
+          break
+        case 'all':
+          next = closeAllClosableTabs(prev, { skipDirty: false })
+          break
+      }
+      const surviving = new Set(next.tabs.map((t) => t.key))
+      for (const tab of prev.tabs) {
+        if (!surviving.has(tab.key)) {
+          destroyEditorForPath(tab.key)
+        }
+      }
+      applyTabStateAndSyncUrl(next)
+    },
+    [applyTabStateAndSyncUrl, destroyEditorForPath],
+  )
 
-  const cancelPendingNavigation = useCallback((): void => {
-    setPendingNavigation(null)
+  const requestCloseTab = useCallback(
+    (key: string): void => {
+      const tab = tabStateRef.current.tabs.find((t) => t.key === key)
+      if (tab === undefined || tab.fixed === true) return
+      const dirty = isNoteSessionDirty(sessionsRef.current[key]) || tab.dirty === true
+      const req: PendingTabCloseRequest = { kind: 'single', key, dirtyCount: dirty ? 1 : 0 }
+      if (dirty) {
+        setPendingClose(req)
+        return
+      }
+      executeTabClose(req)
+    },
+    [executeTabClose],
+  )
+
+  const requestCloseOtherTabs = useCallback(
+    (keepKey: string): void => {
+      const targets = tabStateRef.current.tabs.filter(
+        (t) => t.fixed !== true && t.key !== keepKey,
+      )
+      if (targets.length === 0) return
+      const dirtyCount = targets.filter(
+        (t) => isNoteSessionDirty(sessionsRef.current[t.key]) || t.dirty === true,
+      ).length
+      const req: PendingTabCloseRequest = { kind: 'others', keepKey, dirtyCount }
+      if (dirtyCount > 0) {
+        setPendingClose(req)
+        return
+      }
+      executeTabClose(req)
+    },
+    [executeTabClose],
+  )
+
+  const requestCloseTabsToRight = useCallback(
+    (pivotKey: string): void => {
+      const idx = tabStateRef.current.tabs.findIndex((t) => t.key === pivotKey)
+      if (idx === -1) return
+      const targets = tabStateRef.current.tabs.filter(
+        (t, i) => i > idx && t.fixed !== true,
+      )
+      if (targets.length === 0) return
+      const dirtyCount = targets.filter(
+        (t) => isNoteSessionDirty(sessionsRef.current[t.key]) || t.dirty === true,
+      ).length
+      const req: PendingTabCloseRequest = { kind: 'right', pivotKey, dirtyCount }
+      if (dirtyCount > 0) {
+        setPendingClose(req)
+        return
+      }
+      executeTabClose(req)
+    },
+    [executeTabClose],
+  )
+
+  const requestCloseAllTabs = useCallback((): void => {
+    const targets = tabStateRef.current.tabs.filter((t) => t.fixed !== true)
+    if (targets.length === 0) return
+    const dirtyCount = targets.filter(
+      (t) => isNoteSessionDirty(sessionsRef.current[t.key]) || t.dirty === true,
+    ).length
+    const req: PendingTabCloseRequest = { kind: 'all', dirtyCount }
+    if (dirtyCount > 0) {
+      setPendingClose(req)
+      return
+    }
+    executeTabClose(req)
+  }, [executeTabClose])
+
+  const confirmPendingClose = useCallback((): void => {
+    const req = pendingClose
+    setPendingClose(null)
+    if (req === null) return
+    executeTabClose(req)
+  }, [pendingClose, executeTabClose])
+
+  const cancelPendingClose = useCallback((): void => {
+    setPendingClose(null)
   }, [])
 
   const setTagFilter = useCallback(
@@ -409,12 +985,14 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const setQuery = useCallback(
     (nextQuery: string): void => {
       setQueryState(nextQuery)
-      if (nextQuery.trim() !== '' && selectedPathRef.current !== '' && !editingRef.current) {
-        setMobileNavOpen(false)
-        updateParams({ path: undefined })
+      const activeKey = tabStateRef.current.activeKey
+      const activeSess = activeKey !== NOTES_LIST_TAB_KEY ? sessionsRef.current[activeKey] : undefined
+      if (nextQuery.trim() !== '' && activeKey !== NOTES_LIST_TAB_KEY && activeSess?.editing !== true) {
+        const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+        applyTabStateAndSyncUrl(nextTabs)
       }
     },
-    [updateParams],
+    [applyTabStateAndSyncUrl],
   )
 
   const resetFilters = useCallback((): void => {
@@ -425,17 +1003,16 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [tagFilter, updateParams])
 
   const rescueSearchInAllNotes = useCallback((): void => {
-    setMobileNavOpen(false)
+    const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+    tabStateRef.current = nextTabs
+    setTabState(nextTabs)
+    lastSyncedPathRef.current = ''
     if (tagFilter !== '' && globalMatchesKeepingTag === 0) {
       updateParams({ folder: undefined, tag: undefined, path: undefined })
     } else {
       updateParams({ folder: undefined, path: undefined })
     }
   }, [tagFilter, globalMatchesKeepingTag, updateParams])
-
-  const toggleMobileNav = useCallback((): void => {
-    setMobileNavOpen((open) => !open)
-  }, [])
 
   const toggleDir = useCallback((dirPath: string): void => {
     setCollapsedDirs((prev) => {
@@ -447,18 +1024,16 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [])
 
   const selectAllNotes = useCallback((): void => {
-    if (folder === '' && selectedPath === '') {
-      setMobileNavOpen(false)
-      return
-    }
-    guardNavigation(() => {
-      setMobileNavOpen(false)
-      updateParams({
-        folder: undefined,
-        path: undefined,
-      })
+    const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+    tabStateRef.current = nextTabs
+    setTabState(nextTabs)
+    lastSyncedPathRef.current = ''
+    if (folder === '' && selectedPath === '') return
+    updateParams({
+      folder: undefined,
+      path: undefined,
     })
-  }, [folder, selectedPath, guardNavigation, updateParams])
+  }, [folder, selectedPath, updateParams])
 
   const selectFolder = useCallback(
     (dirPath: string): void => {
@@ -467,60 +1042,37 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         selectAllNotes()
         return
       }
+      expandDirAndAncestors(normalized)
+      const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+      tabStateRef.current = nextTabs
+      setTabState(nextTabs)
+      lastSyncedPathRef.current = ''
       if (normalized === folder && selectedPath === '') {
-        expandDirAndAncestors(normalized)
-        setMobileNavOpen(false)
         return
       }
-      guardNavigation(() => {
-        setMobileNavOpen(false)
-        expandDirAndAncestors(normalized)
-        const keepTag =
-          tagFilter !== '' &&
-          allNotes.some((n) => isNoteInFolder(n, normalized) && n.tags.includes(tagFilter))
-        updateParams({
-          folder: normalized,
-          tag: keepTag ? tagFilter : undefined,
-          path: undefined,
-        })
+      const keepTag =
+        tagFilter !== '' &&
+        allNotes.some((n) => isNoteInFolder(n, normalized) && n.tags.includes(tagFilter))
+      updateParams({
+        folder: normalized,
+        tag: keepTag ? tagFilter : undefined,
+        path: undefined,
       })
     },
-    [folder, selectedPath, tagFilter, allNotes, selectAllNotes, expandDirAndAncestors, guardNavigation, updateParams],
+    [folder, selectedPath, tagFilter, allNotes, selectAllNotes, expandDirAndAncestors, updateParams],
   )
-
-  const selectNote = useCallback(
-    (notePath: string): void => {
-      if (notePath === selectedPath) {
-        setMobileNavOpen(false)
-        return
-      }
-      guardNavigation(() => {
-        setMobileNavOpen(false)
-        updateParams(
-          { path: notePath },
-          selectedPathRef.current === '' ? { push: true } : undefined,
-        )
-      })
-    },
-    [selectedPath, guardNavigation, updateParams],
-  )
-
-  const closeSelectedNote = useCallback((): void => {
-    if (selectedPath === '') return
-    guardNavigation(() => {
-      setEditing(false)
-      setSaveConflict(false)
-      setSaveError(undefined)
-      updateParams({ path: undefined })
-    })
-  }, [selectedPath, guardNavigation, updateParams])
 
   const refresh = useCallback((): void => {
     void fetchIndex()
-    if (selectedPath !== '' && !editingRef.current) {
-      void fetchNote(selectedPath)
+    for (const notePath of keptAliveKeysRef.current) {
+      if (notePath === NOTES_LIST_TAB_KEY) continue
+      const sess = sessionsRef.current[notePath]
+      if (sess?.editing === true) continue
+      if (sess?.note !== undefined || tabStateRef.current.activeKey === notePath) {
+        void fetchNote(notePath, { silent: notePath !== tabStateRef.current.activeKey })
+      }
     }
-  }, [fetchIndex, fetchNote, selectedPath])
+  }, [fetchIndex, fetchNote])
 
   const openAssistant = useCallback((): void => {
     const hasTopLevelHumanNotesConversation = conversations.some(
@@ -539,57 +1091,163 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     }
   }, [conversations, isSplit, ctx])
 
-  const startEdit = useCallback((): void => {
-    if (activeNote === undefined) return
-    setDraftContent(activeNote.content)
-    setSaveConflict(false)
-    setSaveError(undefined)
-    setEditing(true)
-  }, [activeNote])
-
-  const cancelEdit = useCallback((): void => {
-    setEditing(false)
-    setSaveConflict(false)
-    setSaveError(undefined)
+  const startEdit = useCallback((notePath: string): void => {
+    const sess = sessionsRef.current[notePath]
+    if (sess?.note === undefined) return
+    const baseContent = sess.note.content
+    const nextSessions: Record<string, NoteTabSession> = {
+      ...sessionsRef.current,
+      [notePath]: {
+        ...sess,
+        editing: true,
+        draftContent: baseContent,
+        saveConflict: false,
+        saveError: undefined,
+      },
+    }
+    sessionsRef.current = nextSessions
+    setSessionsByPath(nextSessions)
+    // Entering Edit mode automatically pins a preview tab.
+    setTabState((prev) => {
+      const next = pinTab(prev, notePath)
+      tabStateRef.current = next
+      return next
+    })
   }, [])
 
-  const reloadActiveNote = useCallback((): void => {
-    if (selectedPath === '') return
-    void fetchNote(selectedPath, { forceResetDraft: true })
-  }, [selectedPath, fetchNote])
+  const cancelEdit = useCallback(
+    (notePath: string): void => {
+      destroyEditorForPath(notePath)
+      const cur = sessionsRef.current[notePath]
+      if (cur !== undefined) {
+        const nextSessions: Record<string, NoteTabSession> = {
+          ...sessionsRef.current,
+          [notePath]: {
+            ...cur,
+            editing: false,
+            draftContent: cur.note?.content ?? '',
+            saveConflict: false,
+            saveError: undefined,
+          },
+        }
+        sessionsRef.current = nextSessions
+        setSessionsByPath(nextSessions)
+      }
+      setTabState((prev) => {
+        const next = updateTabMeta(prev, notePath, { dirty: false })
+        tabStateRef.current = next
+        return next
+      })
+    },
+    [destroyEditorForPath],
+  )
 
-  const saveEdit = useCallback(async (): Promise<void> => {
-    if (activeNote === undefined || !editing) return
-    setSaveConflict(false)
-    setSaveError(undefined)
-    const targetPath = activeNote.path
-    const targetTitle = activeNote.title
-    const res = await mutationActions.run(
-      'save',
-      {
-        path: targetPath,
-        content: draftContent,
-        expectedSha256: activeNote.sha256,
-      },
-      {
-        key: 'save',
-        onError: (message, err) => {
-          if (isConflictError(err)) {
-            setSaveConflict(true)
-            setSaveError(undefined)
-          } else {
-            setSaveError(message)
+  const setDraftContent = useCallback((notePath: string, value: string): void => {
+    const cur = sessionsRef.current[notePath]
+    if (cur === undefined) return
+    const nextSession: NoteTabSession = {
+      ...cur,
+      draftContent: value,
+    }
+    const nextSessions: Record<string, NoteTabSession> = {
+      ...sessionsRef.current,
+      [notePath]: nextSession,
+    }
+    sessionsRef.current = nextSessions
+    setSessionsByPath(nextSessions)
+
+    const computedDirty = isNoteSessionDirty(nextSession)
+    setTabState((prev) => {
+      const next = updateTabMeta(prev, notePath, { dirty: computedDirty })
+      tabStateRef.current = next
+      return next
+    })
+  }, [])
+
+  const reloadNote = useCallback(
+    (notePath: string): void => {
+      if (notePath === '' || notePath === NOTES_LIST_TAB_KEY) return
+      void fetchNote(notePath, { forceResetDraft: true })
+    },
+    [fetchNote],
+  )
+
+  const saveEdit = useCallback(
+    async (notePath: string): Promise<void> => {
+      const cur = sessionsRef.current[notePath]
+      if (cur?.note === undefined || !cur.editing) return
+      const targetNote = cur.note
+      const draft = cur.draftContent
+
+      setSavingPath(notePath)
+      setSessionsByPath((prev) => {
+        const existing = prev[notePath]
+        if (existing === undefined) return prev
+        return {
+          ...prev,
+          [notePath]: {
+            ...existing,
+            saveConflict: false,
+            saveError: undefined,
+          },
+        }
+      })
+
+      try {
+        const res = await mutationActions.run(
+          'save',
+          {
+            path: targetNote.path,
+            content: draft,
+            expectedSha256: targetNote.sha256,
+          },
+          {
+            key: `save:${notePath}`,
+            onError: (message, err) => {
+              setSessionsByPath((prev) => {
+                const existing = prev[notePath]
+                if (existing === undefined) return prev
+                return {
+                  ...prev,
+                  [notePath]: {
+                    ...existing,
+                    saveConflict: isConflictError(err),
+                    saveError: isConflictError(err) ? undefined : message,
+                  },
+                }
+              })
+            },
+          },
+        )
+        if (res === undefined) return
+
+        destroyEditorForPath(notePath)
+        setSessionsByPath((prev) => {
+          const existing = prev[notePath]
+          if (existing === undefined) return prev
+          return {
+            ...prev,
+            [notePath]: {
+              ...existing,
+              editing: false,
+              saveConflict: false,
+              saveError: undefined,
+            },
           }
-        },
-      },
-    )
-    if (res === undefined) return
-    setEditing(false)
-    setSaveConflict(false)
-    setSaveError(undefined)
-    ctx.notify(notesSavedNotice(targetTitle, locale), 'info')
-    await Promise.all([fetchNote(targetPath, { silent: true }), fetchIndex({ silent: true })])
-  }, [activeNote, editing, draftContent, mutationActions, locale, ctx, fetchNote, fetchIndex])
+        })
+        setTabState((prev) => {
+          const next = updateTabMeta(prev, notePath, { dirty: false })
+          tabStateRef.current = next
+          return next
+        })
+        ctx.notify(notesSavedNotice(targetNote.title, locale), 'info')
+        await Promise.all([fetchNote(notePath, { silent: true }), fetchIndex({ silent: true })])
+      } finally {
+        setSavingPath((prev) => (prev === notePath ? null : prev))
+      }
+    },
+    [mutationActions, destroyEditorForPath, ctx, locale, fetchNote, fetchIndex],
+  )
 
   const confirmDelete = useCallback((): void => {
     const target = pendingDelete
@@ -602,13 +1260,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         key: 'delete',
         onSuccess: () => {
           ctx.notify(notesDeletedNotice(target.title, locale), 'info')
-          if (selectedPathRef.current === target.path) {
-            setEditing(false)
-            setSaveConflict(false)
-            setSaveError(undefined)
-            setActiveNote(undefined)
-            updateParams({ path: undefined })
-          }
+          destroyEditorForPath(target.path)
+          const nextTabs = closeTab(tabStateRef.current, target.path)
+          applyTabStateAndSyncUrl(nextTabs)
           void fetchIndex({ silent: true })
         },
         onError: (message) => {
@@ -616,21 +1270,93 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         },
       },
     )
-  }, [pendingDelete, mutationActions, ctx, locale, updateParams, fetchIndex])
+  }, [pendingDelete, mutationActions, ctx, locale, destroyEditorForPath, applyTabStateAndSyncUrl, fetchIndex])
+
+  const downloadAsset = useCallback(
+    async (assetPath: string, filename?: string): Promise<void> => {
+      try {
+        await downloadVaultAsset(
+          (routePath, init) => ctx.fetchRoute(routePath, init),
+          assetPath,
+          filename,
+        )
+      } catch (err) {
+        ctx.notify(notesAssetDownloadFailed(err, locale), 'error')
+      }
+    },
+    [ctx, locale],
+  )
+
+  const uploadAssetForNote = useCallback(
+    async (notePath: string, file: File): Promise<UploadedVaultAsset> => {
+      try {
+        return await uploadVaultAssetFile(
+          (routePath, init) => ctx.fetchRoute(routePath, init),
+          file,
+          notePath,
+        )
+      } catch (err) {
+        ctx.notify(notesAssetUploadFailed(err, locale), 'error')
+        throw err
+      }
+    },
+    [ctx, locale],
+  )
+
+  const resolveImageFnCacheRef = useRef<
+    Map<string, NonNullable<MarkdownViewProps['resolveImage']>>
+  >(new Map())
+
+  // Clear cached per-note image resolver closures if assetCache instance changes.
+  useEffect(() => {
+    resolveImageFnCacheRef.current.clear()
+  }, [assetCache])
+
+  const getResolveImageForNote = useCallback(
+    (notePath: string): NonNullable<MarkdownViewProps['resolveImage']> => {
+      let cached = resolveImageFnCacheRef.current.get(notePath)
+      if (cached === undefined) {
+        cached = async (src: string, signal: AbortSignal) => {
+          const assetPath = resolveRelativeAssetPath(notePath, src)
+          if (assetPath === null) return null
+          const acquired = await assetCache.acquire(assetPath, signal)
+          if (acquired === null) return null
+          return {
+            url: acquired.url,
+            mime: acquired.mime,
+            dispose: acquired.release,
+          }
+        }
+        resolveImageFnCacheRef.current.set(notePath, cached)
+      }
+      return cached
+    },
+    [assetCache],
+  )
 
   const handleMarkdownLinkClick = useCallback(
-    (href: string, event: MouseEvent<HTMLAnchorElement>): void => {
-      if (activeNote === undefined) return
-      const resolved = resolveRelativeNotePath(activeNote.path, href)
-      if (resolved === null) return
-      event.preventDefault()
-      if (resolved === selectedPathRef.current) return
-      guardNavigation(() => {
-        updateParams({ path: resolved }, { push: true })
-      })
+    (notePath: string, href: string, event: MouseEvent<HTMLAnchorElement>): void => {
+      const resolvedNote = resolveRelativeNotePath(notePath, href)
+      if (resolvedNote !== null) {
+        event.preventDefault()
+        if (resolvedNote === notePath) return
+        openNoteInternal(resolvedNote, 'preview', { push: true })
+        return
+      }
+
+      const resolvedAsset = resolveRelativeAssetPath(notePath, href)
+      if (resolvedAsset !== null) {
+        event.preventDefault()
+        void downloadAsset(resolvedAsset)
+      }
     },
-    [activeNote, guardNavigation, updateParams],
+    [openNoteInternal, downloadAsset],
   )
+
+  const activeTabKey = tabState.activeKey
+  const activeNotePath = activeTabKey === NOTES_LIST_TAB_KEY ? '' : activeTabKey
+  const activeSession = activeNotePath !== '' ? sessionsByPath[activeNotePath] : undefined
+  const activeIsDirty = isNoteSessionDirty(activeSession)
 
   return {
     locale,
@@ -638,8 +1364,14 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     folder,
     tagFilter,
     query,
-    selectedPath,
-    mobileNavOpen,
+    selectedPath: activeNotePath,
+    activeTabKey,
+    tabItems: tabState.tabs,
+    keptAliveNotePaths,
+    sessionsByPath,
+    activeSession,
+    activeIsDirty,
+    hasAnyDirtyTab,
     initialLoading,
     refreshing,
     indexError,
@@ -651,39 +1383,40 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     globalSearchMatchCount,
     filteredTree,
     collapsedDirs: effectiveCollapsedDirs,
-    noteLoading,
-    noteError,
-    activeNote,
-    editing,
-    draftContent,
-    isDirty,
-    saving: mutationActions.pending && mutationActions.pendingKey === 'save',
-    saveConflict,
-    saveError,
+    savingPath,
     deleting: mutationActions.pending && mutationActions.pendingKey === 'delete',
     pendingDelete,
-    hasPendingNavigation: pendingNavigation !== null,
+    pendingClose,
     setTagFilter,
     setQuery,
     resetFilters,
     rescueSearchInAllNotes,
-    toggleMobileNav,
     toggleDir,
     selectAllNotes,
     selectFolder,
     selectNote,
-    closeSelectedNote,
+    openNotePinned,
+    activateTabByKey,
+    pinTabByKey,
+    requestCloseTab,
+    requestCloseOtherTabs,
+    requestCloseTabsToRight,
+    requestCloseAllTabs,
+    confirmPendingClose,
+    cancelPendingClose,
     refresh,
     openAssistant,
     startEdit,
     cancelEdit,
     setDraftContent,
     saveEdit,
-    reloadActiveNote,
+    reloadNote,
     requestDelete: setPendingDelete,
     confirmDelete,
-    confirmPendingNavigation,
-    cancelPendingNavigation,
     handleMarkdownLinkClick,
+    getResolveImageForNote,
+    downloadAsset,
+    uploadAssetForNote,
+    getRegisterEditorCleanup,
   }
 }

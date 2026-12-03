@@ -191,6 +191,26 @@ test('Screen: ScreenHostContext(hosted=true) omits duplicate title and collapses
   assert.equal(win.document.body.querySelector('.custom-hosted-header')?.textContent, 'Custom')
   assert.equal(win.document.body.querySelector('.screen-container')?.getAttribute('data-screen-layout'), 'full-bleed')
 
+  let ssrSidebarHosted: { hosted: boolean; closeMobileSidebar?: () => void } | undefined
+  function SsrSidebarProbe(): React.ReactNode {
+    ssrSidebarHosted = HelmxUi.useScreenSidebarHosted()
+    return e('div', { className: 'ssr-probe' }, String(ssrSidebarHosted.hosted))
+  }
+  const ssrSidebar = renderToString(
+    e(
+      ScreenHostContext.Provider,
+      { value: { hosted: true, sidebarSlot: null } },
+      e(
+        Screen,
+        { title: 'Notes', sidebarTitle: 'Notes Tree', sidebar: e('nav', null, 'Tree') },
+        e(SsrSidebarProbe),
+      ),
+    ),
+  )
+  assert.deepEqual(ssrSidebarHosted, { hosted: false })
+  assert.doesNotMatch(ssrSidebar, /helmx-screen-sidebar-portal/, 'SSR without sidebarSlot never touches portal markup')
+  assert.match(ssrSidebar, /ssr-probe/, 'SSR body renders normally alongside sidebar prop')
+
   void win.close()
 })
 

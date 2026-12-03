@@ -1,16 +1,21 @@
 /**
  * Unified Vault navigation sidebar (`NotesSidebar`):
+ * - Top subtle `<SearchBox surface="subtle" size="sm" />` filtering both tree and stream;
  * - Fixed top entry: "All Notes" with total note count (`tabular-nums`);
- * - Unified "Folders" tree covering all visible folders (`inbox/`, `topics/`, `projects/`, etc.);
+ * - Unified "Folders" tree covering all visible folders (`inbox/`, `topics/`, `projects/`, etc.)
+ *   with compact `10px/level` indentation tuned for the `236px` host left sidebar;
  * - Tree click ergonomics: every directory renders TWO sibling `<button>` controls
- *   (independent 24x24px chevron expand/collapse button + directory label select+auto-expand
- *   button — never nested `<button>`).
+ *   (independent 24x24px chevron expand/collapse button — NEVER marked with
+ *   `data-sidebar-nav-close="true"` so mobile drawers stay open when expanding folders —
+ *   plus directory label select+auto-expand button marked `data-sidebar-nav-close="true"`).
+ * - File rows support single-click preview (`onSelectNote`) and double-click pin
+ *   (`onOpenNotePinned`), marked `data-sidebar-nav-close="true"`;
  * - Roving `ArrowUp`/`ArrowDown`/`Home`/`End` navigation via `@helmx/ui` `useArrowItemNavigation`,
  *   plus `ArrowLeft`/`ArrowRight` collapse/expand on directory rows.
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import type { KeyboardEvent, ReactNode } from 'react'
-import { Button, EmptyState, HelmxIcon, useArrowItemNavigation } from '@helmx/ui'
+import { Button, EmptyState, HelmxIcon, SearchBox, useArrowItemNavigation } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import type { NoteTreeNode } from './models.ts'
@@ -24,11 +29,15 @@ export interface NotesSidebarProps {
   selectedPath: string
   query: string
   collapsedDirs: ReadonlySet<string>
+  onQueryChange: (query: string) => void
   onSelectAllNotes: () => void
   onToggleDir: (dirPath: string) => void
   onSelectFolder: (dirPath: string) => void
   onSelectNote: (notePath: string) => void
+  onOpenNotePinned: (notePath: string) => void
   onResetFilters: () => void
+  /** Optional callback fired only after navigation clicks (All Notes / folder / file), never on chevron toggle. */
+  onNavigate?: () => void
 }
 
 function renderTreeNodes(
@@ -41,9 +50,11 @@ function renderTreeNodes(
   onToggleDir: (dirPath: string) => void,
   onSelectFolder: (dirPath: string) => void,
   onSelectNote: (notePath: string) => void,
+  onOpenNotePinned: (notePath: string) => void,
+  onNavigate?: () => void,
 ): ReactNode {
   return nodes.map((node) => {
-    const indentPx = 4 + depth * 14
+    const indentPx = 2 + depth * 10
     if (node.kind === 'dir') {
       const expanded = !collapsedDirs.has(node.path)
       const dirSelected = activeFolder === node.path && selectedPath === ''
@@ -75,9 +86,13 @@ function renderTreeNodes(
             <button
               type="button"
               className="notes-tree-row notes-nav-item notes-tree-dir-btn"
+              data-sidebar-nav-close="true"
               aria-current={dirSelected ? 'page' : undefined}
               title={node.path}
-              onClick={() => onSelectFolder(node.path)}
+              onClick={() => {
+                onSelectFolder(node.path)
+                onNavigate?.()
+              }}
               onKeyDown={handleDirKeyDown}
             >
               <HelmxIcon name={expanded ? 'folder-open' : 'folder'} size={13} />
@@ -98,6 +113,8 @@ function renderTreeNodes(
                 onToggleDir,
                 onSelectFolder,
                 onSelectNote,
+                onOpenNotePinned,
+                onNavigate,
               )
             : null}
         </div>
@@ -110,10 +127,18 @@ function renderTreeNodes(
         key={node.path}
         type="button"
         className={`notes-tree-row notes-nav-item notes-tree-file${fileSelected ? ' is-selected' : ''}`}
+        data-sidebar-nav-close="true"
         aria-current={fileSelected ? 'page' : undefined}
         style={{ paddingLeft: `${indentPx + 24}px` }}
         title={node.path}
-        onClick={() => onSelectNote(node.path)}
+        onClick={() => {
+          onSelectNote(node.path)
+          onNavigate?.()
+        }}
+        onDoubleClick={() => {
+          onOpenNotePinned(node.path)
+          onNavigate?.()
+        }}
       >
         <HelmxIcon name="file-text" size={13} />
         <span className="notes-tree-label">{node.title ?? node.name}</span>
@@ -130,11 +155,14 @@ export function NotesSidebar({
   selectedPath,
   query,
   collapsedDirs,
+  onQueryChange,
   onSelectAllNotes,
   onToggleDir,
   onSelectFolder,
   onSelectNote,
+  onOpenNotePinned,
   onResetFilters,
+  onNavigate,
 }: NotesSidebarProps): ReactNode {
   const t = usePluginTranslator()
   const allNotesSelected = folder === '' && selectedPath === ''
@@ -145,63 +173,82 @@ export function NotesSidebar({
   })
 
   return (
-    <div
-      ref={nav.containerRef}
-      className="notes-sidebar-scroll"
-      role="navigation"
-      aria-label={t(NOTES_COPY.masterLabel)}
-      onKeyDown={nav.onKeyDown}
-      onFocusCapture={nav.onFocusCapture}
-    >
-      <div className="notes-sidebar-top">
-        <button
-          type="button"
-          className={`notes-tree-row notes-nav-item notes-all-notes-btn${allNotesSelected ? ' is-selected' : ''}`}
-          aria-current={allNotesSelected ? 'page' : undefined}
-          onClick={onSelectAllNotes}
-        >
-          <HelmxIcon name="book-open" size={13} />
-          <span className="notes-tree-label">{t(NOTES_COPY.allNotes)}</span>
-          <span className="notes-tree-count tabular-nums">{totalNoteCount}</span>
-        </button>
+    <div className="notes-sidebar-inner">
+      <div className="notes-sidebar-search">
+        <SearchBox
+          surface="subtle"
+          size="sm"
+          value={query}
+          onChange={onQueryChange}
+          placeholder={t(NOTES_COPY.searchPlaceholder)}
+          ariaLabel={t(NOTES_COPY.searchPlaceholder)}
+        />
       </div>
 
-      {totalNoteCount === 0 ? (
-        <EmptyState
-          compact
-          icon="book-open"
-          title={t(NOTES_COPY.emptyVaultTitle)}
-          hint={t(NOTES_COPY.emptyVaultHint)}
-        />
-      ) : tree.length === 0 ? (
-        <EmptyState
-          compact
-          icon="search"
-          title={t(NOTES_COPY.emptyFilterTitle)}
-          action={
-            query.trim() !== '' ? (
-              <Button variant="secondary" size="xs" onClick={onResetFilters}>
-                {t(NOTES_COPY.resetFilters)}
-              </Button>
-            ) : undefined
-          }
-        />
-      ) : (
-        <div className="notes-sidebar-group">
-          <div className="notes-sidebar-heading">{t(NOTES_COPY.sectionFolders)}</div>
-          {renderTreeNodes(
-            tree,
-            0,
-            locale,
-            collapsedDirs,
-            folder,
-            selectedPath,
-            onToggleDir,
-            onSelectFolder,
-            onSelectNote,
-          )}
+      <div
+        ref={nav.containerRef}
+        className="notes-sidebar-scroll"
+        role="navigation"
+        aria-label={t(NOTES_COPY.masterLabel)}
+        onKeyDown={nav.onKeyDown}
+        onFocusCapture={nav.onFocusCapture}
+      >
+        <div className="notes-sidebar-top">
+          <button
+            type="button"
+            className={`notes-tree-row notes-nav-item notes-all-notes-btn${allNotesSelected ? ' is-selected' : ''}`}
+            data-sidebar-nav-close="true"
+            aria-current={allNotesSelected ? 'page' : undefined}
+            onClick={() => {
+              onSelectAllNotes()
+              onNavigate?.()
+            }}
+          >
+            <HelmxIcon name="book-open" size={13} />
+            <span className="notes-tree-label">{t(NOTES_COPY.allNotes)}</span>
+            <span className="notes-tree-count tabular-nums">{totalNoteCount}</span>
+          </button>
         </div>
-      )}
+
+        {totalNoteCount === 0 ? (
+          <EmptyState
+            compact
+            icon="book-open"
+            title={t(NOTES_COPY.emptyVaultTitle)}
+            hint={t(NOTES_COPY.emptyVaultHint)}
+          />
+        ) : tree.length === 0 ? (
+          <EmptyState
+            compact
+            icon="search"
+            title={t(NOTES_COPY.emptyFilterTitle)}
+            action={
+              query.trim() !== '' ? (
+                <Button variant="secondary" size="xs" onClick={onResetFilters}>
+                  {t(NOTES_COPY.resetFilters)}
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="notes-sidebar-group">
+            <div className="notes-sidebar-heading">{t(NOTES_COPY.sectionFolders)}</div>
+            {renderTreeNodes(
+              tree,
+              0,
+              locale,
+              collapsedDirs,
+              folder,
+              selectedPath,
+              onToggleDir,
+              onSelectFolder,
+              onSelectNote,
+              onOpenNotePinned,
+              onNavigate,
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

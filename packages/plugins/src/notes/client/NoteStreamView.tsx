@@ -1,8 +1,14 @@
 /**
  * Unified Note Card Stream (`NoteStreamView`):
+ * - Hairline Quiet Surface paper canvas (`max-width: 760px`) with crisp `1px`
+ *   bottom dividers instead of heavy grey full-border card boxes;
+ * - Optional folder-scope breadcrumb when browsing a subfolder so users can jump
+ *   up to any parent folder or All Notes in one click;
  * - Single-row scrollable tag filter bar (`Tabs(variant="pills", size="sm")` +
  *   `<TabsList scrollable>` + `<TabCount>`) scoped to the active folder;
  * - Cards ordered by `modifiedAt` descending, displaying `modifiedAt` on each card;
+ *   single-click opens/reuses preview tab (`onSelectNote`), double-click opens and
+ *   pins tab (`onOpenNotePinned`);
  * - Sibling-slot card a11y (`<article className="notes-card">` with `<button className="notes-card-main">`
  *   and sibling `<div className="notes-card-meta">` containing a clickable folder badge `<button>`
  *   and neutral `<Badge>` tags — zero nested `<button>`);
@@ -28,6 +34,7 @@ import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
   NOTES_STREAM_BATCH_SIZE,
   formatModifiedTimestamp,
+  splitFolderSegments,
   type NoteSummary,
   type NoteTagCount,
 } from './models.ts'
@@ -51,6 +58,7 @@ export interface NoteStreamViewProps {
   onSelectFolder: (folder: string) => void
   onSelectAllNotes: () => void
   onSelectNote: (notePath: string) => void
+  onOpenNotePinned: (notePath: string) => void
   onResetFilters: () => void
   onRescueSearchInAllNotes: () => void
   onOpenAssistant: () => void
@@ -72,6 +80,7 @@ export function NoteStreamView({
   onSelectFolder,
   onSelectAllNotes,
   onSelectNote,
+  onOpenNotePinned,
   onResetFilters,
   onRescueSearchInAllNotes,
   onOpenAssistant,
@@ -83,6 +92,7 @@ export function NoteStreamView({
     setVisibleCount(NOTES_STREAM_BATCH_SIZE)
   }, [folder, tagFilter, query])
 
+  const folderSegments = splitFolderSegments(folder)
   const hasFilters = tagFilter !== '' || query.trim() !== ''
   const showCrossFolderRescue =
     notes.length === 0 && folder !== '' && query.trim() !== '' && globalSearchMatchCount > 0
@@ -98,6 +108,40 @@ export function NoteStreamView({
   return (
     <div className="notes-stream-stage">
       <div className="notes-stream-inner">
+        {folderSegments.length > 0 ? (
+          <nav
+            className="notes-breadcrumb notes-stream-breadcrumb"
+            aria-label={t(NOTES_COPY.scopeBreadcrumbLabel)}
+          >
+            <button
+              type="button"
+              className="notes-breadcrumb-btn"
+              onClick={onSelectAllNotes}
+            >
+              {t(NOTES_COPY.allNotes)}
+            </button>
+            {folderSegments.map((seg, idx) => {
+              const isLast = idx === folderSegments.length - 1
+              return (
+                <span key={seg.path} className="notes-breadcrumb-seg">
+                  <span className="notes-breadcrumb-sep" aria-hidden="true">
+                    /
+                  </span>
+                  <button
+                    type="button"
+                    className={`notes-breadcrumb-btn${isLast ? ' is-current' : ''}`}
+                    aria-current={isLast ? 'location' : undefined}
+                    onClick={() => onSelectFolder(seg.path)}
+                  >
+                    {seg.label}
+                  </button>
+                </span>
+              )
+            })}
+            <span className="notes-scope-count tabular-nums">{notes.length}</span>
+          </nav>
+        ) : null}
+
         {tagItems.length > 0 ? (
           <div className="notes-tag-bar">
             <Tabs
@@ -193,6 +237,7 @@ export function NoteStreamView({
                       type="button"
                       className="notes-card-main"
                       onClick={() => onSelectNote(item.path)}
+                      onDoubleClick={() => onOpenNotePinned(item.path)}
                     >
                       <div className="notes-card-head">
                         <span className="notes-card-title">{item.title}</span>

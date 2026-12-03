@@ -9,6 +9,9 @@ export const NOTES_CLIENT_PLUGIN_ID = 'builtin:notes' as const
 export const NOTES_CLIENT_PROFILE_ID = 'notes' as const
 export const NOTES_CLIENT_META_DOC = 'meta' as const
 export const NOTES_STREAM_BATCH_SIZE = 80
+export const NOTES_LIST_TAB_KEY = '__list__' as const
+export const NOTES_TABS_STORAGE_KEY = 'helmx:notes-tabs:v1' as const
+const MAX_PERSISTED_NOTE_TABS = 24
 
 export interface NoteSummary {
   path: string
@@ -216,6 +219,52 @@ export function splitFolderSegments(folder: string): FolderSegment[] {
 export function getParentFolder(notePath: string): string {
   const idx = notePath.lastIndexOf('/')
   return idx > 0 ? notePath.slice(0, idx) : ''
+}
+
+export function getNoteBasenameTitle(notePath: string): string {
+  const base = notePath.split('/').at(-1) ?? notePath
+  return base.replace(/\.md$/i, '') || notePath
+}
+
+export function loadPersistedPinnedNoteTabs(): string[] {
+  if (typeof window === 'undefined') return []
+  try {
+    const raw = window.localStorage.getItem(NOTES_TABS_STORAGE_KEY)
+    if (raw === null || raw.trim() === '') return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue
+      const trimmed = item.trim()
+      if (trimmed === '' || trimmed === NOTES_LIST_TAB_KEY || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      out.push(trimmed)
+      if (out.length >= MAX_PERSISTED_NOTE_TABS) break
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+export function savePersistedPinnedNoteTabs(paths: readonly string[]): void {
+  if (typeof window === 'undefined') return
+  try {
+    const clean: string[] = []
+    const seen = new Set<string>()
+    for (const p of paths) {
+      const trimmed = p.trim()
+      if (trimmed === '' || trimmed === NOTES_LIST_TAB_KEY || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      clean.push(trimmed)
+      if (clean.length >= MAX_PERSISTED_NOTE_TABS) break
+    }
+    window.localStorage.setItem(NOTES_TABS_STORAGE_KEY, JSON.stringify(clean))
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
 }
 
 export function collectAncestorDirPaths(folderPath: string): string[] {

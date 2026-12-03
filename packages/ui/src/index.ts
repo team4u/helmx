@@ -39,8 +39,8 @@ export type {
 } from './ui-locale-context.js'
 export { UiLocaleProvider } from './UiLocaleProvider.js'
 export type { UiLocaleProviderProps } from './UiLocaleProvider.js'
-export { ScreenHostContext, useScreenHost } from './screen-host.js'
-export type { ScreenHostState } from './screen-host.js'
+export { ScreenHostContext, useScreenHost, useScreenSidebarHosted } from './screen-host.js'
+export type { ScreenHostState, ScreenSidebarHostedState } from './screen-host.js'
 export {
   FieldContext,
   useFieldContext,
@@ -80,6 +80,34 @@ export type {
   SegmentedControlItem,
   SegmentedControlProps,
 } from './primitives/Tabs.js'
+export { TabStrip } from './primitives/TabStrip.js'
+export type {
+  TabStripProps,
+  TabStripVariant,
+  TabStripLabels,
+} from './primitives/TabStrip.js'
+export {
+  openTab,
+  pinTab,
+  activateTab,
+  closeTab,
+  closeOtherTabs,
+  closeTabsToRight,
+  closeAllClosableTabs,
+  pruneTabs,
+  updateTabMeta,
+  computeKeptAliveKeys,
+} from './primitives/tab-strip-model.js'
+export type {
+  TabStripTone,
+  TabStripItem,
+  TabStripState,
+  OpenTabOptions,
+  CloseTabsOptions,
+  PruneTabsOptions,
+  TabStripItemMetaPatch,
+  KeepAliveOptions,
+} from './primitives/tab-strip-model.js'
 export {
   Dialog,
   DialogPortal,

@@ -1,0 +1,494 @@
+/* ==========================================================================
+ * TabStrip 通用动态多页签条原语（Quiet Surface：workspace 32px / panel 36px）
+ * ========================================================================== */
+
+.helmx-tab-strip {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  container-type: inline-size;
+}
+
+.helmx-tab-strip-workspace {
+  height: 32px;
+  padding: 0 6px;
+  background: var(--bg-subtle);
+}
+
+.helmx-tab-strip-panel {
+  height: 36px;
+  padding: 0 4px;
+  background: transparent;
+}
+
+.helmx-tab-strip-list {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.helmx-tab-strip-list::-webkit-scrollbar {
+  display: none;
+}
+
+.helmx-tab-strip-list[data-overflow-left='true']:not([data-overflow-right='true']) {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, black 18px, black 100%);
+  mask-image: linear-gradient(to right, transparent 0, black 18px, black 100%);
+}
+
+.helmx-tab-strip-list[data-overflow-right='true']:not([data-overflow-left='true']) {
+  -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, black 0, black calc(100% - 18px), transparent 100%);
+}
+
+.helmx-tab-strip-list[data-overflow-left='true'][data-overflow-right='true'] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 18px,
+    black calc(100% - 18px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 18px,
+    black calc(100% - 18px),
+    transparent 100%
+  );
+}
+
+.helmx-tab-strip-item {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  max-width: 220px;
+  min-width: 0;
+  color: var(--fg-muted);
+  border-bottom: 2px solid transparent;
+  box-sizing: border-box;
+  transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease;
+}
+
+.helmx-tab-strip-item.is-fixed {
+  max-width: 160px;
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-item {
+  margin-top: 3px;
+  border-top-left-radius: var(--radius-xs);
+  border-top-right-radius: var(--radius-xs);
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active {
+  background: var(--bg-elevated);
+  color: var(--fg);
+  border-bottom-color: var(--fg);
+}
+
+.helmx-tab-strip-panel .helmx-tab-strip-item.is-active {
+  color: var(--fg);
+  border-bottom-color: var(--fg);
+}
+
+.helmx-tab-strip-item.is-active .helmx-tab-strip-trigger {
+  font-weight: 500;
+}
+
+.helmx-tab-strip-trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--control-font-sm);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.helmx-tab-strip-panel .helmx-tab-strip-trigger {
+  font-size: var(--control-font-md);
+}
+
+.helmx-tab-strip-item.is-closable .helmx-tab-strip-trigger {
+  padding-right: 4px;
+}
+
+.helmx-tab-strip-trigger:focus-visible {
+  outline: none;
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+  border-radius: var(--radius-xs);
+}
+
+.helmx-tab-strip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+
+.helmx-tab-strip-item.is-active .helmx-tab-strip-icon {
+  color: var(--fg-secondary);
+}
+
+.helmx-tab-strip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-tab-strip-item.is-preview .helmx-tab-strip-label {
+  font-style: italic;
+}
+
+/* Status indicator dot */
+.helmx-tab-strip-status {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.helmx-tab-strip-status-neutral {
+  background: var(--fg-muted);
+}
+
+.helmx-tab-strip-status-accent {
+  background: var(--accent);
+}
+
+.helmx-tab-strip-status-ok {
+  background: var(--ok);
+}
+
+.helmx-tab-strip-status-warn {
+  background: var(--warn);
+}
+
+.helmx-tab-strip-status-err {
+  background: var(--err);
+}
+
+.helmx-tab-strip-status.is-pulsing {
+  animation: helmx-tab-strip-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes helmx-tab-strip-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+/* Dirty indicator dot */
+.helmx-tab-strip-dirty {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+/* Sibling close button (touch-safe default: always visible, dirty dot sits alongside X) */
+.helmx-tab-strip-close {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  gap: 3px;
+  min-width: 20px;
+  height: 20px;
+  margin: 0 4px 0 0;
+  padding: 0 3px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  opacity: 0.85;
+  transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease,
+    color var(--dur-fast) ease;
+}
+
+.helmx-tab-strip-close-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.helmx-tab-strip-close:focus-visible {
+  outline: none;
+  opacity: 1;
+  color: var(--fg);
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+}
+
+.helmx-tab-strip-close:active {
+  background: var(--bg-active);
+  color: var(--fg);
+}
+
+/* End controls cluster: overflow popover + strip menu + trailing slot */
+.helmx-tab-strip-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: 6px;
+}
+
+.helmx-tab-strip-overflow {
+  display: none;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.helmx-tab-strip[data-overflowing='true'] .helmx-tab-strip-overflow {
+  display: inline-flex;
+}
+
+.helmx-tab-strip-overflow-btn,
+.helmx-tab-strip-menu-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--control-font-xs);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.helmx-tab-strip-menu-btn {
+  width: 24px;
+  padding: 0;
+}
+
+.helmx-tab-strip-overflow-btn:focus-visible,
+.helmx-tab-strip-menu-btn:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+}
+
+.helmx-tab-strip-overflow-btn[data-state='open'],
+.helmx-tab-strip-menu-btn[data-state='open'] {
+  background: var(--bg-active);
+  color: var(--fg);
+}
+
+.helmx-tab-strip-overflow-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.helmx-tab-strip-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+/* Invisible pointer anchor for right-click DropdownMenu */
+.helmx-tab-strip-context-anchor {
+  position: fixed;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+/* "All open tabs" Popover */
+.helmx-tab-strip-popover {
+  min-width: 220px;
+  max-width: 320px;
+}
+
+.helmx-tab-strip-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 300px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.helmx-tab-strip-popover-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.helmx-tab-strip-popover-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.helmx-tab-strip-popover-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.helmx-tab-strip-popover-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-tab-strip-popover-label.is-preview {
+  font-style: italic;
+}
+
+.helmx-tab-strip-popover-close {
+  flex-shrink: 0;
+}
+
+/* Desktop hover interactions (strictly gated inside @media (hover: hover)) */
+@media (hover: hover) {
+  .helmx-tab-strip-item:hover:not(.is-active) {
+    color: var(--fg);
+  }
+
+  .helmx-tab-strip-workspace .helmx-tab-strip-item:hover:not(.is-active) {
+    background: var(--bg-hover);
+  }
+
+  .helmx-tab-strip-close {
+    width: 18px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0;
+    opacity: 0;
+  }
+
+  .helmx-tab-strip-item.is-active .helmx-tab-strip-close {
+    opacity: 0.65;
+  }
+
+  .helmx-tab-strip-item:hover .helmx-tab-strip-close,
+  .helmx-tab-strip-item:focus-within .helmx-tab-strip-close {
+    opacity: 1;
+  }
+
+  .helmx-tab-strip-close:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  /* Dirty closable tab: show ● dot by default, transition cleanly to × on hover or focus-within */
+  .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close {
+    opacity: 1;
+  }
+
+  .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close .helmx-tab-strip-dirty,
+  .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+    position: absolute;
+    transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out);
+  }
+
+  .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close .helmx-tab-strip-dirty {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+
+  .helmx-tab-strip-item.is-dirty:hover .helmx-tab-strip-close .helmx-tab-strip-dirty,
+  .helmx-tab-strip-item.is-dirty:focus-within .helmx-tab-strip-close .helmx-tab-strip-dirty {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+
+  .helmx-tab-strip-item.is-dirty:hover .helmx-tab-strip-close .helmx-tab-strip-close-icon,
+  .helmx-tab-strip-item.is-dirty:focus-within .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .helmx-tab-strip-overflow-btn:hover,
+  .helmx-tab-strip-menu-btn:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+}
+
+/* Narrow panes & mobile viewports: keep "All open tabs" reachable when 2+ tabs exist */
+@container (max-width: 680px) {
+  .helmx-tab-strip[data-multi-tabs='true'] .helmx-tab-strip-overflow {
+    display: inline-flex;
+  }
+
+  .helmx-tab-strip-item {
+    max-width: 160px;
+  }
+}
+
+@media (max-width: 680px) {
+  .helmx-tab-strip[data-multi-tabs='true'] .helmx-tab-strip-overflow {
+    display: inline-flex;
+  }
+
+  .helmx-tab-strip-item {
+    max-width: 160px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-tab-strip-status.is-pulsing {
+    animation: none;
+  }
+}

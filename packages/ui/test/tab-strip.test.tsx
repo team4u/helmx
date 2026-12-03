@@ -1,0 +1,617 @@
+/**
+ * `<TabStrip>` & `tab-strip-model` tests:
+ * - `UI_SHARED_EXPORTS` registration parity;
+ * - Pure state machine transitions (preview replacement, dirty preview promotion,
+ *   fixed-tab boundaries, close neighbor reconciliation, batch close with `skipDirty`,
+ *   `pruneTabs`, `updateTabMeta` auto-pin & field clearing, `computeKeptAliveKeys`);
+ * - SSR `renderToString` safety (`workspace` & `panel` variants);
+ * - DOM interactions & a11y (zero nested `<button>`, roving `ArrowLeft`/`ArrowRight`/`Home`/`End`,
+ *   non-interception of `Mod+W`/`Ctrl+W`, double-click pin, close button & middle-click close,
+ *   auto-scroll active tab into view, right-click context menu, overflow "All open tabs" popover,
+ *   and localized labels).
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import React from 'react'
+import { UI_SHARED_EXPORTS } from '@helmx/protocol'
+
+const { act } = await import('react')
+const { createRoot } = await import('react-dom/client')
+const { renderToString } = await import('react-dom/server')
+const {
+  TabStrip,
+  openTab,
+  pinTab,
+  activateTab,
+  closeTab,
+  closeOtherTabs,
+  closeTabsToRight,
+  closeAllClosableTabs,
+  pruneTabs,
+  updateTabMeta,
+  computeKeptAliveKeys,
+} = await import('../src/index.js')
+import type { TabStripItem, TabStripState } from '../src/index.js'
+
+const e = React.createElement
+;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+test('TabStrip and tab-strip-model helpers are registered in UI_SHARED_EXPORTS', { timeout: 60_000 }, () => {
+  const shared = UI_SHARED_EXPORTS as readonly string[]
+  for (const symbol of [
+    'TabStrip',
+    'openTab',
+    'pinTab',
+    'activateTab',
+    'closeTab',
+    'closeOtherTabs',
+    'closeTabsToRight',
+    'closeAllClosableTabs',
+    'pruneTabs',
+    'updateTabMeta',
+    'computeKeptAliveKeys',
+  ]) {
+    assert.ok(shared.includes(symbol), `UI_SHARED_EXPORTS must include ${symbol}`)
+  }
+})
+
+test('tab-strip-model: openTab preview slot replacement, dirty preview promotion, and fixed-tab boundary', { timeout: 60_000 }, () => {
+  const initial: TabStripState = {
+    tabs: [
+      { key: 'recent', label: 'Recent', fixed: true },
+      { key: 'inbox', label: 'Inbox', fixed: true },
+    ],
+    activeKey: 'recent',
+    mru: [],
+  }
+
+  // Opening a preview tab while the first fixed tab is active still inserts AFTER all fixed tabs.
+  const s1 = openTab(initial, { key: 'a', label: 'Note A', icon: 'file-text' }, { mode: 'preview' })
+  assert.deepEqual(
+    s1.tabs.map((t) => [t.key, Boolean(t.fixed), Boolean(t.preview)]),
+    [
+      ['recent', true, false],
+      ['inbox', true, false],
+      ['a', false, true],
+    ],
+  )
+  assert.equal(s1.activeKey, 'a')
+  assert.deepEqual(s1.mru, ['a'])
+
+  // Opening another preview tab replaces the clean preview slot in-place and updates MRU cleanly.
+  const s2 = openTab(s1, { key: 'b', label: 'Note B' }, { mode: 'preview' })
+  assert.deepEqual(
+    s2.tabs.map((t) => [t.key, Boolean(t.preview)]),
+    [
+      ['recent', false],
+      ['inbox', false],
+      ['b', true],
+    ],
+  )
+  assert.equal(s2.activeKey, 'b')
+  assert.deepEqual(s2.mru, ['b'])
+
+  // Opening a pinned tab inserts after active tab (never before fixed tabs).
+  const s3 = openTab(s2, { key: 'c', label: 'Note C' }, { mode: 'pinned' })
+  assert.deepEqual(
+    s3.tabs.map((t) => [t.key, Boolean(t.preview)]),
+    [
+      ['recent', false],
+      ['inbox', false],
+      ['b', true],
+      ['c', false],
+    ],
+  )
+  assert.equal(s3.activeKey, 'c')
+  assert.deepEqual(s3.mru, ['c', 'b'])
+
+  // Re-opening an already-pinned tab in preview mode focuses it without demoting it back to preview.
+  const s3b = openTab(s3, { key: 'c', label: 'Note C (updated)', statusTone: 'ok' }, { mode: 'preview' })
+  assert.equal(s3b.tabs.find((t) => t.key === 'c')?.preview, false)
+  assert.equal(s3b.tabs.find((t) => t.key === 'c')?.label, 'Note C (updated)')
+  assert.equal(s3b.tabs.find((t) => t.key === 'c')?.statusTone, 'ok')
+
+  // Re-opening an existing preview tab in pinned mode promotes it to pinned (`preview: false`).
+  const s4 = openTab(s3, { key: 'b', label: 'Note B' }, { mode: 'pinned' })
+  assert.equal(s4.tabs.find((t) => t.key === 'b')?.preview, false)
+  assert.equal(s4.activeKey, 'b')
+  assert.deepEqual(s4.mru, ['b', 'c'])
+
+  // If an existing preview tab is manually marked dirty, opening a new preview tab promotes the dirty preview tab to pinned AND opens a fresh preview slot.
+  const dirtyPreviewState: TabStripState = {
+    tabs: [
+      { key: 'recent', label: 'Recent', fixed: true },
+      { key: 'draft', label: 'Draft', preview: true, dirty: true },
+      { key: 'c', label: 'Note C', preview: false },
+    ],
+    activeKey: 'draft',
+    mru: ['draft', 'c'],
+  }
+  const s5 = openTab(dirtyPreviewState, { key: 'd', label: 'Note D' }, { mode: 'preview' })
+  assert.deepEqual(
+    s5.tabs.map((t) => [t.key, Boolean(t.preview), Boolean(t.dirty)]),
+    [
+      ['recent', false, false],
+      ['draft', false, true],
+      ['d', true, false],
+      ['c', false, false],
+    ],
+  )
+  assert.equal(s5.activeKey, 'd')
+  assert.deepEqual(s5.mru, ['d', 'draft', 'c'])
+
+  // `insertAfterActive: false` appends at the end.
+  const s6 = openTab(s5, { key: 'e', label: 'Note E' }, { mode: 'pinned', insertAfterActive: false })
+  assert.deepEqual(
+    s6.tabs.map((t) => t.key),
+    ['recent', 'draft', 'd', 'c', 'e'],
+  )
+})
+
+test('tab-strip-model: pinTab, activateTab, closeTab neighbor reconciliation, batch close, and pruneTabs', { timeout: 60_000 }, () => {
+  const base: TabStripState = {
+    tabs: [
+      { key: 'recent', label: 'Recent', fixed: true },
+      { key: 'a', label: 'A', preview: true },
+      { key: 'b', label: 'B', dirty: true },
+      { key: 'c', label: 'C' },
+      { key: 'd', label: 'D' },
+    ],
+    activeKey: 'c',
+    mru: ['c', 'b', 'a', 'd'],
+  }
+
+  // pinTab promotes preview -> false; no-op when already pinned or missing.
+  const pinned = pinTab(base, 'a')
+  assert.equal(pinned.tabs.find((t) => t.key === 'a')?.preview, false)
+  assert.equal(pinTab(pinned, 'a'), pinned)
+  assert.equal(pinTab(pinned, 'missing'), pinned)
+
+  // activateTab updates activeKey + MRU (fixed tab never enters MRU; missing is no-op).
+  const activated = activateTab(pinned, 'd')
+  assert.equal(activated.activeKey, 'd')
+  assert.deepEqual(activated.mru, ['d', 'c', 'b', 'a'])
+  assert.equal(activateTab(activated, 'missing'), activated)
+  const activatedFixed = activateTab(activated, 'recent')
+  assert.equal(activatedFixed.activeKey, 'recent')
+  assert.deepEqual(activatedFixed.mru, ['d', 'c', 'b', 'a'])
+
+  // closeTab ignores fixed tabs & missing keys.
+  assert.equal(closeTab(pinned, 'recent'), pinned)
+  assert.equal(closeTab(pinned, 'missing'), pinned)
+
+  // Closing active middle tab activates right neighbor (`c` -> `d`).
+  const closedMiddle = closeTab(pinned, 'c')
+  assert.equal(closedMiddle.activeKey, 'd')
+  assert.deepEqual(closedMiddle.tabs.map((t) => t.key), ['recent', 'a', 'b', 'd'])
+  assert.equal(closedMiddle.mru[0], 'd')
+
+  // Closing active rightmost tab activates left neighbor (`d` -> `b`).
+  const closedRightmost = closeTab(closedMiddle, 'd')
+  assert.equal(closedRightmost.activeKey, 'b')
+  assert.deepEqual(closedRightmost.tabs.map((t) => t.key), ['recent', 'a', 'b'])
+
+  // Closing inactive tab keeps current activeKey.
+  const closedInactive = closeTab(closedRightmost, 'a')
+  assert.equal(closedInactive.activeKey, 'b')
+  assert.deepEqual(closedInactive.tabs.map((t) => t.key), ['recent', 'b'])
+
+  // closeOtherTabs skips dirty tabs by default and activates keepKey if active was closed.
+  const othersDefault = closeOtherTabs(pinned, 'a')
+  assert.deepEqual(othersDefault.tabs.map((t) => t.key), ['recent', 'a', 'b'])
+  assert.equal(othersDefault.activeKey, 'a')
+  const othersForce = closeOtherTabs(pinned, 'a', { skipDirty: false })
+  assert.deepEqual(othersForce.tabs.map((t) => t.key), ['recent', 'a'])
+  assert.equal(othersForce.activeKey, 'a')
+
+  // closeTabsToRight skips dirty tabs by default and activates pivotKey when active was closed.
+  const rightDefault = closeTabsToRight(pinned, 'a')
+  assert.deepEqual(rightDefault.tabs.map((t) => t.key), ['recent', 'a', 'b'])
+  assert.equal(rightDefault.activeKey, 'a')
+  const rightForce = closeTabsToRight(pinned, 'a', { skipDirty: false })
+  assert.deepEqual(rightForce.tabs.map((t) => t.key), ['recent', 'a'])
+
+  // closeAllClosableTabs preserves fixed + dirty by default, or fixed-only when skipDirty=false.
+  const allDefault = closeAllClosableTabs(pinned)
+  assert.deepEqual(allDefault.tabs.map((t) => t.key), ['recent', 'b'])
+  assert.equal(allDefault.activeKey, 'b')
+  const allForce = closeAllClosableTabs(pinned, { skipDirty: false })
+  assert.deepEqual(allForce.tabs.map((t) => t.key), ['recent'])
+  assert.equal(allForce.activeKey, 'recent')
+
+  // pruneTabs drops keys outside validKeys while preserving fixed + dirty (unless keepDirty=false).
+  const prunedDefault = pruneTabs(pinned, new Set(['a', 'd']))
+  assert.deepEqual(prunedDefault.tabs.map((t) => t.key), ['recent', 'a', 'b', 'd'])
+  assert.equal(prunedDefault.activeKey, 'd', 'reconciles pruned activeKey c to right neighbor d')
+  const prunedStrict = pruneTabs(pinned, new Set(['a']), { keepDirty: false })
+  assert.deepEqual(prunedStrict.tabs.map((t) => t.key), ['recent', 'a'])
+  assert.equal(prunedStrict.activeKey, 'a')
+})
+
+test('tab-strip-model: updateTabMeta auto-promotes dirty preview and computeKeptAliveKeys bounds clean MRU', { timeout: 60_000 }, () => {
+  const initial: TabStripState = {
+    tabs: [
+      { key: 'recent', label: 'Recent', fixed: true },
+      { key: 'a', label: 'Draft', preview: true, statusTone: 'accent', statusPulse: true },
+      { key: 'b', label: 'Clean 1' },
+      { key: 'c', label: 'Clean 2' },
+      { key: 'd', label: 'Clean 3' },
+      { key: 'e', label: 'Protected' },
+    ],
+    activeKey: 'b',
+    mru: ['b', 'c', 'd', 'e', 'a'],
+  }
+
+  // Setting dirty: true auto-promotes preview -> false.
+  const dirtied = updateTabMeta(initial, 'a', { dirty: true, label: 'Draft *' })
+  const tabA = dirtied.tabs.find((t) => t.key === 'a')!
+  assert.equal(tabA.dirty, true)
+  assert.equal(tabA.preview, false)
+  assert.equal(tabA.label, 'Draft *')
+
+  // Clearing optional metadata with explicit undefined works cleanly.
+  const cleared = updateTabMeta(dirtied, 'a', { statusTone: undefined, statusPulse: false })
+  const clearedA = cleared.tabs.find((t) => t.key === 'a')!
+  assert.equal(clearedA.statusTone, undefined)
+  assert.equal(clearedA.statusPulse, false)
+  assert.equal(updateTabMeta(cleared, 'a', { statusTone: undefined }), cleared)
+
+  // computeKeptAliveKeys keeps fixed (recent) + active (b) + dirty (a) + open protectedKeys (e) + top 1 clean from mru (c); evicts d and ignores closed protected key.
+  const kept = computeKeptAliveKeys(cleared, {
+    protectedKeys: new Set(['e', 'already-closed']),
+    cleanMruLimit: 1,
+  })
+  assert.deepEqual([...kept].sort(), ['a', 'b', 'c', 'e', 'recent'])
+
+  // cleanMruLimit: 0 keeps only fixed + active + dirty + protectedKeys.
+  const keptZero = computeKeptAliveKeys(cleared, {
+    protectedKeys: new Set(['e']),
+    cleanMruLimit: 0,
+  })
+  assert.deepEqual([...keptZero].sort(), ['a', 'b', 'e', 'recent'])
+})
+
+test('TabStrip SSR renderToString renders both workspace and panel variants cleanly', { timeout: 60_000 }, () => {
+  const items: TabStripItem[] = [
+    { key: 'recent', label: 'Recent', icon: 'clock', fixed: true },
+    { key: 'n1', label: 'Architecture', icon: 'file-text', preview: true },
+    { key: 'n2', label: 'Sprint Plan', icon: 'message-square', dirty: true, statusTone: 'accent', statusPulse: true },
+  ]
+
+  const workspaceHtml = renderToString(
+    e(TabStrip, {
+      items,
+      activeKey: 'n2',
+      variant: 'workspace',
+      ariaLabel: 'Workspace tabs',
+      onActivate: () => {},
+      onClose: () => {},
+      trailing: e('span', { className: 'test-trailing' }, '+'),
+    }),
+  )
+
+  assert.match(workspaceHtml, /helmx-tab-strip-workspace/)
+  assert.match(workspaceHtml, /role="tablist"/)
+  assert.match(workspaceHtml, /aria-label="Workspace tabs"/)
+  assert.match(workspaceHtml, /aria-selected="true"/)
+  assert.match(workspaceHtml, /is-preview/)
+  assert.match(workspaceHtml, /helmx-tab-strip-dirty/)
+  assert.match(workspaceHtml, /helmx-tab-strip-status-accent/)
+  assert.match(workspaceHtml, /is-pulsing/)
+  assert.match(workspaceHtml, /helmx-tab-strip-trailing/)
+  assert.doesNotMatch(workspaceHtml, /Close Recent/, 'fixed tab must not render a close button')
+
+  const panelHtml = renderToString(
+    e(TabStrip, {
+      items,
+      activeKey: 'recent',
+      variant: 'panel',
+      ariaLabel: 'Notes tabs',
+      onActivate: () => {},
+    }),
+  )
+  assert.match(panelHtml, /helmx-tab-strip-panel/)
+  assert.match(panelHtml, /data-variant="panel"/)
+})
+
+test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, click/dblclick/close/middle-click, and auto-scroll', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const activated: string[] = []
+  const pinned: string[] = []
+  const closed: string[] = []
+  const scrolledKeys: string[] = []
+
+  const items: TabStripItem[] = [
+    { key: 'recent', label: 'Recent', fixed: true },
+    { key: 'preview-1', label: 'Preview Note', preview: true },
+    { key: 'dirty-1', label: 'Editing Note', dirty: true, statusTone: 'warn' },
+  ]
+
+  const origScrollIntoView = Element.prototype.scrollIntoView
+  Element.prototype.scrollIntoView = function (this: Element) {
+    const k = this.getAttribute('data-tab-key')
+    if (k) scrolledKeys.push(k)
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'preview-1',
+          variant: 'workspace',
+          ariaLabel: 'Open workspace tabs',
+          onActivate: (k) => activated.push(k),
+          onPin: (k) => pinned.push(k),
+          onClose: (k) => closed.push(k),
+        }),
+      )
+    })
+
+    // Zero nested <button> anywhere in the rendered tree.
+    const buttons = Array.from(host.querySelectorAll('button'))
+    assert.ok(buttons.length >= 5, 'expected tab buttons + close buttons + overflow button')
+    for (const btn of buttons) {
+      assert.ok(btn.querySelector('button') === null, 'must never render nested <button>')
+    }
+
+    // Active tab was auto-scrolled into view.
+    assert.deepEqual(scrolledKeys, ['preview-1'])
+
+    const tabButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    assert.equal(tabButtons.length, 3)
+    assert.equal(tabButtons[0]!.tabIndex, -1)
+    assert.equal(tabButtons[1]!.tabIndex, 0)
+    assert.equal(tabButtons[2]!.tabIndex, -1)
+    assert.equal(tabButtons[1]!.getAttribute('aria-selected'), 'true')
+
+    // Roving keyboard navigation: ArrowRight -> dirty-1, ArrowRight wraps -> recent, End -> dirty-1, Home -> recent, ArrowLeft wraps -> dirty-1.
+    await act(async () => {
+      tabButtons[1]!.focus()
+      tabButtons[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === tabButtons[2])
+    assert.equal(tabButtons[2]!.tabIndex, 0)
+    assert.equal(tabButtons[1]!.tabIndex, -1)
+
+    await act(async () => {
+      tabButtons[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === tabButtons[0], 'ArrowRight wraps to first tab')
+
+    await act(async () => {
+      tabButtons[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === tabButtons[2], 'ArrowLeft wraps to last tab')
+
+    await act(async () => {
+      tabButtons[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === tabButtons[0], 'Home jumps to first tab')
+
+    await act(async () => {
+      tabButtons[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === tabButtons[2], 'End jumps to last tab')
+
+    // Browser-reserved Ctrl+W / Meta+W and Alt+ArrowLeft are never intercepted.
+    const ctrlW = new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true, cancelable: true })
+    const metaW = new KeyboardEvent('keydown', { key: 'w', metaKey: true, bubbles: true, cancelable: true })
+    const altLeft = new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true })
+    await act(async () => {
+      tabButtons[2]!.dispatchEvent(ctrlW)
+      tabButtons[2]!.dispatchEvent(metaW)
+      tabButtons[2]!.dispatchEvent(altLeft)
+    })
+    assert.equal(ctrlW.defaultPrevented, false)
+    assert.equal(metaW.defaultPrevented, false)
+    assert.equal(altLeft.defaultPrevented, false)
+    assert.equal(closed.length, 0)
+
+    // Click activates tab; double-click pins preview tab only.
+    await act(async () => {
+      tabButtons[0]!.click()
+      tabButtons[0]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      tabButtons[1]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      tabButtons[2]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    assert.deepEqual(activated, ['recent'])
+    assert.deepEqual(pinned, ['preview-1'])
+
+    // Close button calls onClose without activating; fixed tab has no close button.
+    const closePreviewBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close Preview Note"]')!
+    assert.ok(closePreviewBtn !== null)
+    assert.ok(host.querySelector('button[aria-label="Close Recent"]') === null)
+    await act(async () => {
+      closePreviewBtn.click()
+    })
+    assert.deepEqual(closed, ['preview-1'])
+    assert.deepEqual(activated, ['recent'], 'clicking close must not fire onActivate')
+
+    // Middle-click (button === 1): suppresses autoscroll via mousedown preventDefault and closes non-fixed tab on auxclick; ignores fixed tab.
+    const dirtyItemEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="dirty-1"]')!
+    const fixedItemEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="recent"]')!
+    const middleDown = new MouseEvent('mousedown', { button: 1, bubbles: true, cancelable: true })
+    const middleAux = new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true })
+    const fixedAux = new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true })
+    await act(async () => {
+      dirtyItemEl.dispatchEvent(middleDown)
+      dirtyItemEl.dispatchEvent(middleAux)
+      fixedItemEl.dispatchEvent(fixedAux)
+    })
+    assert.equal(middleDown.defaultPrevented, true)
+    assert.deepEqual(closed, ['preview-1', 'dirty-1'])
+
+    // Active tab change triggers scrollIntoView and stays safe when scrollIntoView is absent.
+    scrolledKeys.length = 0
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'dirty-1',
+          variant: 'workspace',
+          ariaLabel: 'Open workspace tabs',
+          onActivate: (k) => activated.push(k),
+          onClose: (k) => closed.push(k),
+        }),
+      )
+    })
+    assert.deepEqual(scrolledKeys, ['dirty-1'])
+
+    ;(Element.prototype as { scrollIntoView?: unknown }).scrollIntoView = undefined
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'recent',
+          variant: 'workspace',
+          ariaLabel: 'Open workspace tabs',
+          onActivate: (k) => activated.push(k),
+          onClose: (k) => closed.push(k),
+        }),
+      )
+    })
+    assert.deepEqual(scrolledKeys, ['dirty-1'])
+  } finally {
+    Element.prototype.scrollIntoView = origScrollIntoView
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
+test('TabStrip DOM: right-click context menu and overflow "All open tabs" popover with custom labels', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const events: string[] = []
+  const items: TabStripItem[] = [
+    { key: 'recent', label: 'Recent', fixed: true },
+    { key: 't1', label: 'Alpha', preview: true },
+    { key: 't2', label: 'Beta', dirty: true, statusTone: 'ok' },
+    { key: 't3', label: 'Gamma' },
+  ]
+
+  const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+  const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth')
+  Object.defineProperties(HTMLElement.prototype, {
+    clientWidth: { configurable: true, get: () => 200 },
+    scrollWidth: { configurable: true, get: () => 480 },
+  })
+
+  try {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 't1',
+          variant: 'panel',
+          ariaLabel: 'Notes tabs',
+          onActivate: (k) => events.push(`activate:${k}`),
+          onPin: (k) => events.push(`pin:${k}`),
+          onClose: (k) => events.push(`close:${k}`),
+          onCloseOthers: (k) => events.push(`closeOthers:${k}`),
+          onCloseToRight: (k) => events.push(`closeToRight:${k}`),
+          onCloseAll: () => events.push('closeAll'),
+          labels: {
+            close: '关闭',
+            closeOthers: '关闭其他',
+            closeToRight: '关闭右侧',
+            closeAll: '全部关闭',
+            pin: '固定页签',
+            allTabs: '全部已打开页签',
+            openTabsCount: (count) => `共 ${count} 个页签`,
+          },
+        }),
+      )
+    })
+
+    const stripRoot = host.querySelector<HTMLDivElement>('.helmx-tab-strip')!
+    assert.equal(stripRoot.getAttribute('data-overflowing'), 'true')
+    assert.equal(stripRoot.getAttribute('data-multi-tabs'), 'true')
+
+    // 1. Right-click on preview tab `t1` opens Radix DropdownMenu with Pin, Close, Close Others, Close to Right, Close All.
+    const t1Item = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="t1"]')!
+    const ctxEv = new MouseEvent('contextmenu', { clientX: 120, clientY: 20, bubbles: true, cancelable: true })
+    await act(async () => {
+      t1Item.dispatchEvent(ctxEv)
+    })
+    assert.equal(ctxEv.defaultPrevented, true)
+
+    const menuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    const menuLabels = menuItems.map((el) => el.textContent?.trim())
+    assert.deepEqual(menuLabels, ['固定页签', '关闭', '关闭其他', '关闭右侧', '全部关闭'])
+
+    // Click "固定页签" -> fires onPin('t1') and closes menu.
+    await act(async () => {
+      menuItems[0]!.click()
+    })
+    assert.deepEqual(events, ['pin:t1'])
+
+    // Right-click fixed tab `recent` -> hides Pin and Close, keeps batch actions.
+    const recentItem = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="recent"]')!
+    await act(async () => {
+      recentItem.dispatchEvent(new MouseEvent('contextmenu', { clientX: 20, clientY: 20, bubbles: true, cancelable: true }))
+    })
+    const fixedMenuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    assert.deepEqual(
+      fixedMenuItems.map((el) => el.textContent?.trim()),
+      ['关闭其他', '关闭右侧', '全部关闭'],
+    )
+    await act(async () => {
+      fixedMenuItems[1]!.click()
+    })
+    assert.deepEqual(events, ['pin:t1', 'closeToRight:recent'])
+
+    // 1b. Strip overflow actions trigger (`...`) exists for keyboard/touch users when batch actions apply.
+    const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
+    assert.ok(stripMenuBtn !== null)
+    assert.equal(stripMenuBtn.getAttribute('aria-haspopup'), 'menu')
+
+    // 2. Click overflow "All open tabs" button -> opens Popover listing all open tabs with status/dirty/close buttons.
+    const overflowBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-overflow-btn')!
+    assert.equal(overflowBtn.getAttribute('aria-label'), '全部已打开页签')
+    await act(async () => {
+      overflowBtn.click()
+    })
+
+    const popover = document.body.querySelector<HTMLElement>('.helmx-tab-strip-popover')!
+    assert.ok(popover !== null, 'overflow popover should open')
+    assert.ok(popover.textContent?.includes('共 4 个页签'))
+    assert.ok(popover.querySelector('.helmx-tab-strip-status-ok') !== null)
+    assert.ok(popover.querySelector('.helmx-tab-strip-dirty') !== null)
+
+    // Ensure zero nested <button> inside the popover too.
+    for (const btn of Array.from(popover.querySelectorAll('button'))) {
+      assert.ok(btn.querySelector('button') === null, 'popover must have zero nested <button>')
+    }
+
+    // Close button inside popover fires onClose without activating.
+    const popoverCloseBeta = popover.querySelector<HTMLButtonElement>('button[aria-label="关闭 Beta"]')!
+    assert.ok(popoverCloseBeta !== null)
+    await act(async () => {
+      popoverCloseBeta.click()
+    })
+    assert.deepEqual(events, ['pin:t1', 'closeToRight:recent', 'close:t2'])
+
+    // Clicking a tab row inside popover activates it and closes the popover.
+    const popoverItems = Array.from(popover.querySelectorAll<HTMLButtonElement>('.helmx-tab-strip-popover-item'))
+    const gammaBtn = popoverItems.find((b) => b.textContent?.includes('Gamma'))!
+    await act(async () => {
+      gammaBtn.click()
+    })
+    assert.deepEqual(events, ['pin:t1', 'closeToRight:recent', 'close:t2', 'activate:t3'])
+    assert.ok(document.body.querySelector('.helmx-tab-strip-popover') === null, 'popover closes after activating a tab')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    if (origClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth)
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
+    if (origScrollWidth) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origScrollWidth)
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth
+  }
+})

@@ -63,18 +63,59 @@ import {
 } from './notes/editor-npm-deps.js'
 import {
   deleteVaultNote,
+  normalizeNoteRelPath,
   readVaultNote,
   saveVaultNote,
   scanVaultNotes,
   type ScannedNoteRecord,
 } from './notes/vault.js'
+import {
+  DELETE_ASSET_INPUT_SCHEMA,
+  DELETE_ASSET_OUTPUT_SCHEMA,
+  IMPORT_ASSET_INPUT_SCHEMA,
+  IMPORT_ASSET_OUTPUT_SCHEMA,
+  LIST_ASSETS_INPUT_SCHEMA,
+  LIST_ASSETS_OUTPUT_SCHEMA,
+  NOTES_ASSET_DIR,
+  NOTES_MAX_ASSET_BYTES,
+  NOTES_MAX_SCAN_ASSETS,
+  buildAssetContentDisposition,
+  buildAssetDownloadResponse,
+  buildRelativeAssetMarkdownLink,
+  computeRelativeAssetPath,
+  deleteVaultAsset,
+  importVaultAsset,
+  isInlineSafeMime,
+  listVaultAssets,
+  normalizeAssetRelPath,
+  readAssetUploadStreamWithLimit,
+  readVaultAsset,
+  sanitizeAssetFilename,
+  sniffAssetMime,
+  writeVaultAsset,
+  type DeleteVaultAssetResult,
+  type ImportVaultAssetInput,
+  type NoteAssetSummary,
+  type ReadVaultAssetResult,
+  type SniffedAssetMime,
+  type WriteVaultAssetInput,
+  type WriteVaultAssetResult,
+} from './notes/assets.js'
+
+export interface NotesListAssetsResult {
+  vaultDir: string
+  assets: NoteAssetSummary[]
+}
 
 export {
   DEFAULT_NOTES_PROFILE_NAME,
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
+  NOTES_ASSET_DIR,
   NOTES_EDITOR_NPM_SPECIFIERS,
+  NOTES_MAX_ASSET_BYTES,
   NOTES_MAX_FILE_BYTES,
+  NOTES_MAX_SCAN_ASSETS,
   NOTES_MAX_SCAN_FILES,
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
@@ -82,7 +123,18 @@ export {
   NOTES_SCREEN_ID,
   NOTES_SKILL_ID,
   NOTES_VAULT_SUBDIRS,
+  buildAssetContentDisposition,
+  buildAssetDownloadResponse,
+  buildRelativeAssetMarkdownLink,
+  computeRelativeAssetPath,
+  isInlineSafeMime,
+  normalizeAssetRelPath,
   resolveNotesEditorNpmDependencies,
+  sanitizeAssetFilename,
+  sniffAssetMime,
+  type DeleteVaultAssetResult,
+  type ImportVaultAssetInput,
+  type NoteAssetSummary,
   type NoteDeleteResult,
   type NoteMetadataField,
   type NoteReadResult,
@@ -93,9 +145,13 @@ export {
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
+  type ReadVaultAssetResult,
+  type SniffedAssetMime,
+  type WriteVaultAssetInput,
+  type WriteVaultAssetResult,
 }
 export { parseNoteMarkdown, type ParsedNoteMarkdown } from './notes/frontmatter.js'
-export { normalizeNoteRelPath } from './notes/vault.js'
+export { normalizeNoteRelPath }
 
 const execFileAsync = promisify(execFile)
 
@@ -418,6 +474,142 @@ export function createNotesPlugin(): PluginDefinition {
           })
           bumpMetaRev()
           return result
+        },
+      })
+
+      ctx.action<Record<string, never>, NotesListAssetsResult>({
+        id: 'list_assets',
+        description: 'List visible binary assets stored under assets/ in the local Notes Vault',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: true,
+        inputSchema: LIST_ASSETS_INPUT_SCHEMA,
+        outputSchema: LIST_ASSETS_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'assets'],
+          description: 'List binary assets stored under assets/ in the local Notes Vault',
+        },
+        async handler(_input, context) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const assets = await listVaultAssets(vaultDir, { signal: context.signal })
+          return { vaultDir, assets }
+        },
+      })
+
+      ctx.action<ImportVaultAssetInput, WriteVaultAssetResult>({
+        id: 'import_asset',
+        description: 'Import a local file into assets/ inside the local Notes Vault',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        inputSchema: IMPORT_ASSET_INPUT_SCHEMA,
+        outputSchema: IMPORT_ASSET_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'import-asset'],
+          description: 'Import a local file into assets/ inside the local Notes Vault',
+          positional: [{ field: 'sourcePath', required: true }],
+        },
+        async handler(input) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const result = await importVaultAsset(vaultDir, input, {
+            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+          })
+          bumpMetaRev()
+          return result
+        },
+      })
+
+      ctx.action<{ path: string }, DeleteVaultAssetResult>({
+        id: 'delete_asset',
+        description: 'Delete a single binary asset stored under assets/ in the local Notes Vault',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        inputSchema: DELETE_ASSET_INPUT_SCHEMA,
+        outputSchema: DELETE_ASSET_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'delete-asset'],
+          description: 'Delete a single binary asset stored under assets/ in the local Notes Vault',
+          positional: [{ field: 'path', required: true }],
+        },
+        async handler(input) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const result = await deleteVaultAsset(vaultDir, input.path, {
+            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+          })
+          bumpMetaRev()
+          return result
+        },
+      })
+
+      ctx.route({
+        method: 'POST',
+        path: '/assets',
+        async handler(req) {
+          const url = new URL(req.url, 'http://localhost')
+          const rawName = url.searchParams.get('name')
+          if (rawName === null || rawName.trim() === '') {
+            throw new HelmxError(
+              'validation_error',
+              'Query parameter "name" is required for asset upload',
+              400,
+            )
+          }
+          const rawNotePath = url.searchParams.get('notePath')
+          const notePath =
+            rawNotePath !== null && rawNotePath.trim() !== '' ? rawNotePath.trim() : undefined
+
+          // Fail fast on remote-node profiles or invalid parameters before reading the stream.
+          const vaultDir = await resolveEffectiveVaultDir()
+          sanitizeAssetFilename(rawName)
+          if (notePath !== undefined) {
+            normalizeNoteRelPath(notePath)
+          }
+
+          const bytes = await readAssetUploadStreamWithLimit(req, NOTES_MAX_ASSET_BYTES)
+          const result = await writeVaultAsset(
+            vaultDir,
+            {
+              filename: rawName,
+              bytes,
+              ...(notePath !== undefined ? { notePath } : {}),
+            },
+            {
+              withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+            },
+          )
+          bumpMetaRev()
+          return new Response(JSON.stringify(result), {
+            status: 201,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+            },
+          })
+        },
+      })
+
+      ctx.route({
+        method: 'GET',
+        path: '/assets',
+        async handler(req) {
+          const url = new URL(req.url, 'http://localhost')
+          const rawPath = url.searchParams.get('path')
+          if (rawPath === null || rawPath.trim() === '') {
+            throw new HelmxError(
+              'validation_error',
+              'Query parameter "path" is required to read an asset',
+              400,
+            )
+          }
+          const downloadParam = url.searchParams.get('download')
+          const download = downloadParam === '1' || downloadParam === 'true'
+          const vaultDir = await resolveEffectiveVaultDir()
+          const asset = await readVaultAsset(vaultDir, rawPath)
+          return buildAssetDownloadResponse(asset, {
+            download,
+            ifNoneMatch: req.headers.get('if-none-match'),
+          })
         },
       })
 

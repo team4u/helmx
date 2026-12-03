@@ -19,6 +19,8 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -46,7 +48,9 @@ import {
   type NoteWysiwygLoader,
   type WysiwygActiveState,
   type WysiwygEditorInstance,
+  type WysiwygResolvedImage,
 } from './editor-loader.ts'
+import type { UploadedVaultAsset } from './asset-cache.ts'
 import {
   joinNoteSegments,
   splitNoteSegments,
@@ -63,6 +67,15 @@ export interface NoteWysiwygEditorProps {
   onDraftChange: (nextFullContent: string) => void
   onSave: () => void
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<WysiwygResolvedImage | null>
+  onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
+  /**
+   * Optional screen-level teardown hook for React `<Activity>` keep-alive:
+   * when provided, hiding the editor via `<Activity mode="hidden">` preserves
+   * the live Milkdown instance & Undo/Redo history while the parent guarantees
+   * `destroy()` on tab close, edit exit, eviction, or screen unmount.
+   */
+  registerEditorCleanup?: (cleanup: (() => void) | null) => void
   loader?: NoteWysiwygLoader
 }
 
@@ -143,6 +156,9 @@ export function NoteWysiwygEditor({
   onDraftChange,
   onSave,
   onLinkClick,
+  resolveImageSrc,
+  onUploadAsset,
+  registerEditorCleanup,
   loader,
 }: NoteWysiwygEditorProps): ReactNode {
   const locale = usePluginLocale()
@@ -169,11 +185,23 @@ export function NoteWysiwygEditor({
   const [linkDraft, setLinkDraft] = useState<string>('')
   const [mountKey, setMountKey] = useState<number>(0)
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
+  const [uploadingCount, setUploadingCount] = useState<number>(0)
+  const [isDragOver, setIsDragOver] = useState<boolean>(false)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const sourceTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const dragDepthRef = useRef<number>(0)
   const editorRef = useRef<WysiwygEditorInstance | null>(null)
+  const mountedHostRef = useRef<HTMLDivElement | null>(null)
+  const mountedKeyRef = useRef<number>(-1)
+  const mountedLoaderRef = useRef<NoteWysiwygLoader | null>(null)
   const segmentsRef = useRef(segments)
   segmentsRef.current = segments
+  const draftContentRef = useRef(draftContent)
+  draftContentRef.current = draftContent
+  const modeRef = useRef(mode)
+  modeRef.current = mode
 
   const originalTrailingNewlineRef = useRef<boolean>(
     splitNoteSegments(originalContent).body.endsWith('\n'),
@@ -192,6 +220,24 @@ export function NoteWysiwygEditor({
   onSaveRef.current = onSave
   const onLinkClickRef = useRef(onLinkClick)
   onLinkClickRef.current = onLinkClick
+  const resolveImageSrcRef = useRef(resolveImageSrc)
+  resolveImageSrcRef.current = resolveImageSrc
+  const onUploadAssetRef = useRef(onUploadAsset)
+  onUploadAssetRef.current = onUploadAsset
+  const registerEditorCleanupRef = useRef(registerEditorCleanup)
+  registerEditorCleanupRef.current = registerEditorCleanup
+
+  const destroyLiveEditor = useCallback((): void => {
+    const inst = editorRef.current
+    editorRef.current = null
+    mountedHostRef.current = null
+    mountedKeyRef.current = -1
+    mountedLoaderRef.current = null
+    registerEditorCleanupRef.current?.(null)
+    if (inst !== null) {
+      inst.destroy()
+    }
+  }, [])
 
   // Reset editor state cleanly when parent reloads from disk or switches to a different note.
   useEffect(() => {
@@ -235,8 +281,7 @@ export function NoteWysiwygEditor({
   // Lazy-load and mount Headless Milkdown whenever WYSIWYG mode is active.
   useEffect(() => {
     if (mode !== 'wysiwyg') {
-      editorRef.current?.destroy()
-      editorRef.current = null
+      destroyLiveEditor()
       setEditorLoading(false)
       setActiveState(INITIAL_ACTIVE_STATE)
       return
@@ -247,18 +292,41 @@ export function NoteWysiwygEditor({
 
     const currentSegments = segmentsRef.current
     if (currentSegments.hasUnclosedFrontmatter) {
+      destroyLiveEditor()
       setUnclosedWarning(true)
       setMode('source')
       return
     }
+
+    const activeLoader = loader ?? defaultNoteWysiwygLoader
+
+    // Returning from `<Activity mode="hidden">` with an intact live Milkdown instance:
+    // keep the exact ProseMirror EditorView + Undo/Redo history without re-creating.
+    if (
+      editorRef.current !== null &&
+      mountedHostRef.current === container &&
+      mountedKeyRef.current === mountKey &&
+      mountedLoaderRef.current === activeLoader
+    ) {
+      editorRef.current.setEditable(!savingRef.current)
+      setActiveState(editorRef.current.getActiveState())
+      setEditorLoading(false)
+      registerEditorCleanupRef.current?.(destroyLiveEditor)
+      return () => {
+        if (registerEditorCleanupRef.current === undefined) {
+          destroyLiveEditor()
+        }
+      }
+    }
+
+    // Tear down any stale instance (e.g. mountKey bumped or loader changed) before remounting.
+    destroyLiveEditor()
 
     const abortController = new AbortController()
     let localInstance: WysiwygEditorInstance | null = null
     const initialBody = currentSegments.body
     mountedBodyRef.current = initialBody
     setEditorLoading(true)
-
-    const activeLoader = loader ?? defaultNoteWysiwygLoader
 
     void (async () => {
       try {
@@ -303,6 +371,14 @@ export function NoteWysiwygEditor({
           onLinkClick: (href, nativeEvent) => {
             onLinkClickRef.current?.(href, nativeEvent as unknown as MouseEvent<HTMLAnchorElement>)
           },
+          ...(resolveImageSrcRef.current !== undefined
+            ? {
+                resolveImageSrc: (src: string, sig: AbortSignal) =>
+                  resolveImageSrcRef.current !== undefined
+                    ? resolveImageSrcRef.current(src, sig)
+                    : Promise.resolve(null),
+              }
+            : {}),
         })
 
         if (abortController.signal.aborted) {
@@ -312,6 +388,10 @@ export function NoteWysiwygEditor({
 
         localInstance = instance
         editorRef.current = instance
+        mountedHostRef.current = container
+        mountedKeyRef.current = mountKey
+        mountedLoaderRef.current = activeLoader
+        registerEditorCleanupRef.current?.(destroyLiveEditor)
         setActiveState(instance.getActiveState())
         setEditorLoading(false)
       } catch (err: unknown) {
@@ -324,16 +404,25 @@ export function NoteWysiwygEditor({
     })()
 
     return () => {
-      abortController.abort()
-      if (localInstance !== null) {
+      // If still loading asynchronously, abort so a hidden/unmounted effect never races.
+      if (localInstance === null) {
+        abortController.abort()
+        return
+      }
+      // Without keep-alive parent teardown management, destroy eagerly on unmount/cleanup.
+      if (registerEditorCleanupRef.current === undefined) {
+        abortController.abort()
         if (editorRef.current === localInstance) {
           editorRef.current = null
+          mountedHostRef.current = null
+          mountedKeyRef.current = -1
+          mountedLoaderRef.current = null
         }
         localInstance.destroy()
         localInstance = null
       }
     }
-  }, [mode, mountKey, loader])
+  }, [mode, mountKey, loader, destroyLiveEditor])
 
   const triggerSaveShortcut = useCallback((): void => {
     if (isDirtyRef.current && !savingRef.current) {
@@ -430,7 +519,163 @@ export function NoteWysiwygEditor({
     event.preventDefault()
   }, [])
 
+  const insertUploadedAsset = useCallback((uploaded: UploadedVaultAsset, originalName: string): void => {
+    const href = uploaded.relativePath ?? uploaded.path
+    const label = originalName.trim() !== '' ? originalName.trim() : uploaded.name
+    const isSafeInlineImage = uploaded.inlineSafe && uploaded.mime.startsWith('image/')
+    const markdownSnippet =
+      uploaded.markdownLink ?? (isSafeInlineImage ? `![${label}](${href})` : `[${label}](${href})`)
+
+    if (modeRef.current === 'wysiwyg' && editorRef.current !== null) {
+      if (isSafeInlineImage) {
+        editorRef.current.insertImage({ src: href, alt: label })
+      } else {
+        editorRef.current.insertLink({ href, text: label })
+      }
+      return
+    }
+
+    // Source mode (or fallback if WYSIWYG instance is not yet ready): insert at Textarea caret.
+    const textarea = sourceTextareaRef.current
+    const currentText = draftContentRef.current
+    const rawStart = textarea !== null ? textarea.selectionStart : currentText.length
+    const rawEnd = textarea !== null ? textarea.selectionEnd : rawStart
+    const start = Math.max(0, Math.min(rawStart, currentText.length))
+    const end = Math.max(start, Math.min(rawEnd, currentText.length))
+    const nextValue = `${currentText.slice(0, start)}${markdownSnippet}${currentText.slice(end)}`
+    draftContentRef.current = nextValue
+    lastEmittedDraftRef.current = nextValue
+    onDraftChangeRef.current(nextValue)
+    if (textarea !== null) {
+      const nextCursor = start + markdownSnippet.length
+      queueMicrotask(() => {
+        try {
+          textarea.focus()
+          textarea.setSelectionRange(nextCursor, nextCursor)
+        } catch {
+          // Ignore focus/selection errors in non-interactive DOM environments.
+        }
+      })
+    }
+  }, [])
+
+  const uploadFiles = useCallback(
+    async (files: readonly File[]): Promise<void> => {
+      const uploader = onUploadAssetRef.current
+      if (uploader === undefined || savingRef.current || files.length === 0) return
+      setUploadingCount((c) => c + files.length)
+      try {
+        for (const file of files) {
+          try {
+            const uploaded = await uploader(file)
+            insertUploadedAsset(uploaded, file.name || uploaded.name)
+          } catch {
+            // Caller notifies via ctx.notify; never insert broken links on upload failure.
+          } finally {
+            setUploadingCount((c) => Math.max(0, c - 1))
+          }
+        }
+      } catch {
+        setUploadingCount(0)
+      }
+    },
+    [insertUploadedAsset],
+  )
+
+  const handleFileInputChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>): void => {
+      const files = Array.from(event.target.files ?? [])
+      event.target.value = ''
+      if (files.length > 0) {
+        void uploadFiles(files)
+      }
+    },
+    [uploadFiles],
+  )
+
+  const handleTriggerFileUpload = useCallback((): void => {
+    if (savingRef.current || onUploadAssetRef.current === undefined) return
+    fileInputRef.current?.click()
+  }, [])
+
+  const handlePaste = useCallback(
+    (event: ClipboardEvent<HTMLElement>): void => {
+      if (savingRef.current || onUploadAssetRef.current === undefined) return
+      const dt = event.clipboardData
+      if (!dt) return
+      const imageFiles: File[] = []
+      const directFiles = Array.from(dt.files ?? [])
+      for (const f of directFiles) {
+        if (f.type.startsWith('image/')) {
+          imageFiles.push(f)
+        }
+      }
+      if (imageFiles.length === 0 && dt.items) {
+        for (const item of Array.from(dt.items)) {
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const file = item.getAsFile()
+            if (file !== null) imageFiles.push(file)
+          }
+        }
+      }
+      if (imageFiles.length === 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      void uploadFiles(imageFiles)
+    },
+    [uploadFiles],
+  )
+
+  const hasDraggedFiles = (dt: DataTransfer | null): boolean => {
+    if (!dt) return false
+    if (dt.files && dt.files.length > 0) return true
+    if (dt.types && Array.from(dt.types).includes('Files')) return true
+    return false
+  }
+
+  const handleDragEnter = useCallback((event: DragEvent<HTMLDivElement>): void => {
+    if (savingRef.current || onUploadAssetRef.current === undefined) return
+    if (!hasDraggedFiles(event.dataTransfer)) return
+    event.preventDefault()
+    dragDepthRef.current += 1
+    setIsDragOver(true)
+  }, [])
+
+  const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>): void => {
+    if (savingRef.current || onUploadAssetRef.current === undefined) return
+    if (!hasDraggedFiles(event.dataTransfer)) return
+    event.preventDefault()
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'copy'
+    }
+    setIsDragOver(true)
+  }, [])
+
+  const handleDragLeave = useCallback((event: DragEvent<HTMLDivElement>): void => {
+    if (onUploadAssetRef.current === undefined) return
+    if (!hasDraggedFiles(event.dataTransfer)) return
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false)
+    }
+  }, [])
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>): void => {
+      dragDepthRef.current = 0
+      setIsDragOver(false)
+      if (savingRef.current || onUploadAssetRef.current === undefined) return
+      const files = Array.from(event.dataTransfer?.files ?? [])
+      if (files.length === 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      void uploadFiles(files)
+    },
+    [uploadFiles],
+  )
+
   const toolbarDisabled = saving || editorLoading
+  const uploading = uploadingCount > 0
 
   const modeItems = useMemo(
     () => [
@@ -441,7 +686,27 @@ export function NoteWysiwygEditor({
   )
 
   return (
-    <div ref={setPortalContainer} className="notes-wysiwyg-root" onKeyDown={handleRootKeyDown}>
+    <div
+      ref={setPortalContainer}
+      className={`notes-wysiwyg-root${isDragOver ? ' is-drag-over' : ''}`}
+      onKeyDown={handleRootKeyDown}
+      onPaste={handlePaste}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {onUploadAsset !== undefined ? (
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="notes-wysiwyg-file-input"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={handleFileInputChange}
+        />
+      ) : null}
       <div className="notes-wysiwyg-toolbar" role="toolbar" aria-label={t(NOTES_EDITOR_COPY.toolbarLabel)}>
         <div className="notes-wysiwyg-toolbar-controls">
           {mode === 'wysiwyg' ? (
@@ -638,6 +903,18 @@ export function NoteWysiwygEditor({
                   onMouseDown={preventFocusLoss}
                   onClick={() => editorRef.current?.insertTable()}
                 />
+                {onUploadAsset !== undefined ? (
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    label={t(NOTES_EDITOR_COPY.attachFile)}
+                    disabled={toolbarDisabled || uploading}
+                    pending={uploading}
+                    icon="paperclip"
+                    onMouseDown={preventFocusLoss}
+                    onClick={handleTriggerFileUpload}
+                  />
+                ) : null}
               </div>
 
               <span className="notes-wysiwyg-toolbar-sep" aria-hidden="true" />
@@ -664,7 +941,20 @@ export function NoteWysiwygEditor({
               </div>
             </>
           ) : (
-            <span className="notes-wysiwyg-source-label">{t(NOTES_EDITOR_COPY.sourceBadge)}</span>
+            <div className="notes-wysiwyg-toolbar-group">
+              <span className="notes-wysiwyg-source-label">{t(NOTES_EDITOR_COPY.sourceBadge)}</span>
+              {onUploadAsset !== undefined ? (
+                <IconButton
+                  variant="ghost"
+                  size="xs"
+                  label={t(NOTES_EDITOR_COPY.attachFile)}
+                  disabled={saving || uploading}
+                  pending={uploading}
+                  icon="paperclip"
+                  onClick={handleTriggerFileUpload}
+                />
+              ) : null}
+            </div>
           )}
         </div>
 
@@ -745,6 +1035,7 @@ export function NoteWysiwygEditor({
                     text={segments.rawRecord}
                     className="notes-wysiwyg-raw-markdown"
                     onLinkClick={onLinkClick}
+                    resolveImage={resolveImageSrc}
                   />
                 </div>
               ) : null}
@@ -753,6 +1044,7 @@ export function NoteWysiwygEditor({
         </>
       ) : (
         <Textarea
+          ref={sourceTextareaRef}
           mono
           className="notes-wysiwyg-source-textarea"
           aria-label={t(NOTES_EDITOR_COPY.sourceTextareaLabel)}
@@ -767,6 +1059,11 @@ export function NoteWysiwygEditor({
         <span>{t(NOTES_EDITOR_COPY.shortcutSaveHint)}</span>
         {mode === 'wysiwyg' ? (
           <span className="notes-wysiwyg-link-hint">{t(NOTES_EDITOR_COPY.modClickLinkHint)}</span>
+        ) : null}
+        {uploading ? (
+          <span className="notes-wysiwyg-uploading">{t(NOTES_EDITOR_COPY.uploadingAttachment)}</span>
+        ) : isDragOver ? (
+          <span className="notes-wysiwyg-uploading">{t(NOTES_EDITOR_COPY.dropFilesHint)}</span>
         ) : null}
         {isDirty ? (
           <span className="notes-wysiwyg-dirty">{t(NOTES_EDITOR_COPY.unsavedChanges)}</span>

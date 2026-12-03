@@ -78,6 +78,11 @@ export interface MarkdownViewProps {
   className?: string
   /** Optional click interceptor for non-workspace / non-artifact links (call event.preventDefault() to handle in-app). */
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  /** Optional authenticated/custom image resolver for relative or domain-specific image srcs (caller owns any created object URLs via returned `dispose` or cache). */
+  resolveImage?: (
+    src: string,
+    signal: AbortSignal,
+  ) => Promise<{ url: string; mime?: string; dispose?: () => void } | null>
 }
 
 /** SDK CodeBlockViewProps (host syntax-highlighted code block props contract). */

@@ -6,13 +6,14 @@
  * 本组件只负责路由、插件匹配、slot 落点与分屏控制。
  */
 import * as React from 'react'
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HelmxIcon, ScreenFrame, ScreenHostContext, type ScreenHostState } from '@helmx/ui'
 import { ScreenParamsContext } from '@helmx/plugin-client'
 import { resolveLocalizedText, type ScreenParamsScope, type ScreenSpec } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, useLocationTargets, useStoreActions } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
+import { useScreenSidebarSlot } from '../shell/screen-sidebar-slot-context.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
 import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
@@ -31,15 +32,79 @@ export function ScreenHost({ pluginId, screenId, isSplit, onCloseSplit }: Screen
   // （与五大中心共享同一套页面壳结构），无贡献的槽为空不占位。
   const [headerActionsSlot, setHeaderActionsSlot] = useState<HTMLDivElement | null>(null)
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null)
-  const screenHostState = useMemo<ScreenHostState>(
-    () => ({ hosted: true, headerActionsSlot, toolbarSlot }),
-    [headerActionsSlot, toolbarSlot],
-  )
+  const sidebarSlotCtx = useScreenSidebarSlot()
+  const sidebarOwnerRef = useRef<symbol | null>(null)
+  if (sidebarOwnerRef.current === null) {
+    sidebarOwnerRef.current = Symbol('screen-sidebar-owner')
+  }
+  const sidebarOwner = sidebarOwnerRef.current
   const { primaryTarget, rightTarget } = useLocationTargets()
   const { setScreenParams } = useStoreActions()
   const { locale, t } = useWebLocale()
   const matched = groupedUi.screens.find(
     (s) => s.pluginId === pluginId && (s.spec as { id?: string }).id === screenId,
+  )
+
+  const canHostSidebar = isSplit !== true && sidebarSlotCtx !== null && matched !== undefined
+  const setOwnedClaim = sidebarSlotCtx?.setOwnedClaim
+  const fallbackSidebarTitle =
+    matched !== undefined
+      ? resolveLocalizedText((matched.spec as ScreenSpec).label, locale) || `${pluginId}/${screenId}`
+      : undefined
+
+  const handleSidebarClaimChange = useCallback(
+    (claimed: boolean, label?: string) => {
+      if (!canHostSidebar || setOwnedClaim === undefined) return
+      if (!claimed) {
+        setOwnedClaim(sidebarOwner, null)
+        return
+      }
+      const trimmed = label?.trim()
+      const title = trimmed && trimmed.length > 0 ? trimmed : fallbackSidebarTitle
+      setOwnedClaim(sidebarOwner, { pluginId, ...(title !== undefined ? { title } : {}) })
+    },
+    [canHostSidebar, setOwnedClaim, sidebarOwner, pluginId, fallbackSidebarTitle],
+  )
+
+  // Release any sidebar claim immediately when this host unmounts, switches to split,
+  // changes screen identity, or its plugin disappears/disables.
+  useEffect(() => {
+    if (setOwnedClaim === undefined) return
+    if (!canHostSidebar) {
+      setOwnedClaim(sidebarOwner, null)
+      return
+    }
+    return () => {
+      setOwnedClaim(sidebarOwner, null)
+    }
+  }, [canHostSidebar, setOwnedClaim, sidebarOwner, pluginId, screenId])
+
+  // 主屏（!isSplit）接入全局侧栏 portal 槽；右分屏（isSplit === true）显式传 null，绝不抢占左栏。
+  const sidebarSlot = canHostSidebar ? sidebarSlotCtx.slotElement : null
+  const closeMobileSidebar = canHostSidebar ? sidebarSlotCtx.closeMobileSidebar : undefined
+  const screenHostState = useMemo<ScreenHostState>(
+    () => ({
+      hosted: true,
+      headerActionsSlot,
+      toolbarSlot,
+      sidebarSlot,
+      ...(canHostSidebar
+        ? {
+            sidebarPluginId: pluginId,
+            onSidebarClaimChange: handleSidebarClaimChange,
+            closeMobileSidebar,
+          }
+        : {}),
+    }),
+    [
+      headerActionsSlot,
+      toolbarSlot,
+      sidebarSlot,
+      canHostSidebar,
+      pluginId,
+      handleSidebarClaimChange,
+      closeMobileSidebar,
+    ],
   )
 
   // 参数取自当前屏（主/右舞台各自独立），setParams 同样绑定到当前屏的 store 方法；

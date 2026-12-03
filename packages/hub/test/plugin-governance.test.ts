@@ -519,7 +519,7 @@ test('createHelmx 全部 17 个内置插件的只读契约投影完整暴露 pre
     assert.equal(notesManifest.tools.length, 0)
     assert.deepEqual(
       notesManifest.actions.map((a) => a.id).sort(),
-      ['delete', 'index', 'read', 'save'],
+      ['delete', 'delete_asset', 'import_asset', 'index', 'list_assets', 'read', 'save'],
     )
     assert.ok(
       notesManifest.actions.every(
@@ -528,8 +528,11 @@ test('createHelmx 全部 17 个内置插件的只读契约投影完整暴露 pre
     )
     assert.equal(notesManifest.actions.find((a) => a.id === 'index')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'read')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'list_assets')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'save')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete')?.idempotent, false)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'import_asset')?.idempotent, false)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'delete_asset')?.idempotent, false)
     assert.equal(notesManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'library')
     assert.equal(notesManifest.ui.filter((u) => u.surface === 'sidebar.item').length, 2)
     assert.deepEqual(

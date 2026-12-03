@@ -1,5 +1,5 @@
 import { Children, createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
@@ -297,6 +297,191 @@ function WorkspaceInlineMedia({ conversationId, fileRef, alt, title }: Workspace
   )
 }
 
+const EXPLICIT_IMAGE_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/
+
+function isCustomResolvableImageSrc(raw: string | undefined): raw is string {
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim()
+  if (trimmed === '') return false
+  if (trimmed.startsWith('#') || trimmed.startsWith('//')) return false
+  if (EXPLICIT_IMAGE_SCHEME_RE.test(trimmed)) return false
+  if (isDisallowedFileUrl(trimmed)) return false
+  return true
+}
+
+function isSafeResolvedMediaUrl(url: string): boolean {
+  const trimmed = url.trim()
+  if (trimmed === '') return false
+  const lower = trimmed.toLowerCase()
+  return (
+    lower.startsWith('blob:') ||
+    lower.startsWith('data:image/') ||
+    lower.startsWith('data:audio/') ||
+    lower.startsWith('data:video/') ||
+    lower.startsWith('https://') ||
+    lower.startsWith('http://')
+  )
+}
+
+interface ResolvedMarkdownImageProps {
+  src: string
+  alt?: string
+  title?: string
+  resolveImageRef: RefObject<MarkdownViewProps['resolveImage']>
+}
+
+function ResolvedMarkdownImage({
+  src,
+  alt,
+  title,
+  resolveImageRef,
+}: ResolvedMarkdownImageProps): ReactNode {
+  const { t } = useWebLocale()
+  const defer = useContext(DeferWorkspaceMediaContext)
+  const insideLink = useContext(InsideMarkdownLinkContext)
+  const [resolved, setResolved] = useState<{ url: string; mime?: string } | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [imgError, setImgError] = useState(false)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+
+  const rawBase = src.split('/').pop() ?? ''
+  let decodedBase = rawBase
+  try {
+    decodedBase = decodeURIComponent(rawBase)
+  } catch {
+    decodedBase = rawBase
+  }
+  const label = alt || title || decodedBase || t('conv.workbench.formatImage')
+
+  useEffect(() => {
+    if (defer) {
+      setLoading(true)
+      setResolved(null)
+      setImgError(false)
+      return
+    }
+    const resolver = resolveImageRef.current
+    if (resolver === undefined) {
+      setResolved(null)
+      setLoading(false)
+      return
+    }
+
+    let cancelled = false
+    let activeDispose: (() => void) | undefined
+    const controller = new AbortController()
+    setLoading(true)
+    setResolved(null)
+    setImgError(false)
+    setLightboxOpen(false)
+
+    void Promise.resolve()
+      .then(() => resolver(src, controller.signal))
+      .then((result) => {
+        if (cancelled || controller.signal.aborted) {
+          result?.dispose?.()
+          return
+        }
+        if (result === null || !isSafeResolvedMediaUrl(result.url)) {
+          result?.dispose?.()
+          setResolved(null)
+          setLoading(false)
+          return
+        }
+        activeDispose = result.dispose
+        setResolved({ url: result.url, ...(result.mime !== undefined ? { mime: result.mime } : {}) })
+        setLoading(false)
+      })
+      .catch(() => {
+        if (cancelled || controller.signal.aborted) return
+        setResolved(null)
+        setLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+      controller.abort()
+      const dispose = activeDispose
+      activeDispose = undefined
+      dispose?.()
+    }
+  }, [src, defer, resolveImageRef])
+
+  if (defer || loading) {
+    return (
+      <span className="attachment-chip">
+        <HelmxIcon name="loader" size={11} />
+        <span>{label}</span>
+      </span>
+    )
+  }
+
+  if (resolved !== null && !imgError) {
+    const mimeBase = resolved.mime?.split(';')[0]?.trim().toLowerCase()
+    if (mimeBase !== undefined && mimeBase !== '') {
+      if (mimeBase.startsWith('audio/')) {
+        return <audio controls src={resolved.url} className="markdown-media-audio" />
+      }
+      if (mimeBase.startsWith('video/')) {
+        return <video controls src={resolved.url} className="markdown-media-video" />
+      }
+      if (!mimeBase.startsWith('image/')) {
+        return (
+          <span className="attachment-chip">
+            <HelmxIcon name="file-text" size={11} />
+            <span>{label}</span>
+          </span>
+        )
+      }
+    }
+
+    if (insideLink) {
+      return (
+        <img
+          src={resolved.url}
+          alt={alt ?? ''}
+          title={title}
+          loading="lazy"
+          onError={() => setImgError(true)}
+        />
+      )
+    }
+
+    return (
+      <>
+        <button
+          type="button"
+          className="msg-md-img-btn"
+          title={t('conv.attachment.clickToEnlarge', { name: label })}
+          onClick={() => setLightboxOpen(true)}
+        >
+          <img
+            src={resolved.url}
+            alt={alt ?? ''}
+            title={title}
+            loading="lazy"
+            onError={() => setImgError(true)}
+          />
+        </button>
+        {lightboxOpen ? (
+          <ImageLightboxModal
+            src={resolved.url}
+            alt={label}
+            onClose={() => setLightboxOpen(false)}
+          />
+        ) : null}
+      </>
+    )
+  }
+
+  return (
+    <span className="attachment-chip">
+      <HelmxIcon name="file-text" size={11} />
+      <span>{label}</span>
+    </span>
+  )
+}
+
 function ExternalMarkdownImage({ src, alt, title }: { src: string; alt?: string; title?: string }): ReactNode {
   const { t } = useWebLocale()
   const insideLink = useContext(InsideMarkdownLinkContext)
@@ -455,6 +640,7 @@ export const MarkdownView = memo(function MarkdownView({
   workspaceBaseDir,
   className,
   onLinkClick,
+  resolveImage,
 }: MarkdownViewProps): ReactNode {
   const { setActiveModal } = useStoreActions()
   const summary = useConversationSummary(conversationId)
@@ -463,6 +649,9 @@ export const MarkdownView = memo(function MarkdownView({
   const conversationCwd = summary?.cwd
   const onLinkClickRef = useRef(onLinkClick)
   onLinkClickRef.current = onLinkClick
+  const resolveImageRef = useRef(resolveImage)
+  resolveImageRef.current = resolveImage
+  const hasResolveImage = resolveImage !== undefined
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
   // 渲染器函数身份必须稳定，否则每次流式文本更新都会重挂载既有代码块。
@@ -637,6 +826,16 @@ export const MarkdownView = memo(function MarkdownView({
           )
         }
       }
+      if (hasResolveImage && isCustomResolvableImageSrc(src)) {
+        return (
+          <ResolvedMarkdownImage
+            src={src.trim()}
+            alt={alt}
+            title={title}
+            resolveImageRef={resolveImageRef}
+          />
+        )
+      }
       if (isDisallowedFileUrl(src)) {
         const label = alt || title || t('conv.attachment.disallowedFileLabel')
         return (
@@ -659,7 +858,7 @@ export const MarkdownView = memo(function MarkdownView({
       }
       return <ExternalMarkdownImage src={safeSrc} alt={alt} title={title} />
     },
-  }), [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, setActiveModal, t])
+  }), [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, setActiveModal, t, hasResolveImage])
 
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, number> | null>(null)
