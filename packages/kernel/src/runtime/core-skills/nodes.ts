@@ -5,7 +5,7 @@
  * enrollment, upgrades, one-shot foreground forwarding, and cross-node execution
  * guidance stays aligned with core operations.
  */
-import type { BuiltinSkillAsset } from '../../services/skill-service.js'
+import type { SkillBundleAsset } from '@helmx/protocol'
 import { renderSkillTemplate } from './template.js'
 
 export const NODES_SKILL_ID = 'nodes'
@@ -67,7 +67,7 @@ export const NODES_SKILL_MD: string = renderSkillTemplate(
   nodesSkillVars,
 )
 
-export const NODES_SKILL_ASSET: BuiltinSkillAsset = {
+export const NODES_SKILL_ASSET: SkillBundleAsset = {
   id: NODES_SKILL_ID,
   skillMd: NODES_SKILL_MD,
   references: {},

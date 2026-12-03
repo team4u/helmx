@@ -33,8 +33,7 @@ import {
 } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { makeConversationSummary } from './helpers.js'
-import { SkillService } from '../src/services/index.js'
-import { ProfileService } from '@helmx/platform'
+import { ProfileService, SkillService } from '@helmx/platform'
 import {
   AGENTS_MD_FILENAME,
   MAX_AGENTS_MD_BYTES,
@@ -80,7 +79,7 @@ async function makeEnv(workspace: string, opts: EnvOptions = {}): Promise<Env> {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-kernel-agents-'))
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
-  const skills = new SkillService(dataDir, { externalRoots: [] })
+  const skills = new SkillService(dataDir, [])
   const envCalls: EnvCall[] = []
   const notifications: Array<{ title: string; body: string }> = []
   const executionEnv = (nodeId: string, cwd: string): ExecutionEnv => {

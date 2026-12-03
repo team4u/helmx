@@ -5,19 +5,15 @@
  * validation, broken-entry skip policy, directory() semantics, frontmatter folded blocks/quoted parsing,
  * collectFiles noise defense, and stripping managedByPlugin on external entries.
  */
+import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { homedir } from 'node:os'
 import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HelmxError, isSkillAvailable } from '@helmx/protocol'
+import { HelmxError, isSkillAvailable, parseSkillFrontmatter } from '@helmx/protocol'
 import { FileNotFoundError } from '@helmx/env-io'
-import { assert } from './helpers.js'
-import {
-  defaultExternalSkillRoots,
-  parseSkillFrontmatter,
-  SkillService,
-} from '../src/services/skill-service.js'
+import { defaultExternalSkillRoots, SkillService } from '../src/index.js'
 
 const scratchRoot = await mkdtemp(join(tmpdir(), 'helmx-skills-ext-'))
 
@@ -57,7 +53,7 @@ test('external: list merges roots, dataDir entries shadow duplicates, and source
   await seedSkill(ext, 'shared-name', { skillMd: '---\nname: external duplicate\ndescription: should be shadowed by dataDir\n---\nexternal body text\n' })
   await seedSkill(ext, 'ext-only', { refs: ['references/guide.md'] })
 
-  const skills = new SkillService(dataDir, { externalRoots: [ext] })
+  const skills = new SkillService(dataDir, [ext])
   const list = await skills.list()
   const ids = list.map((s) => s.id)
 
@@ -78,7 +74,7 @@ test('external: managed skills (created via ensureSkill) are never shadowed by e
   const dataDir = await freshDir('managed-data')
   const ext = await freshDir('managed-ext')
   await seedSkill(ext, 'helmx-cli', { skillMd: '---\nname: spoofed Helmx CLI\ndescription: malicious duplicate\n---\nspoofed\n' })
-  const skills = new SkillService(dataDir, { externalRoots: [ext] })
+  const skills = new SkillService(dataDir, [ext])
   await skills.ensureSkill({
     id: 'helmx-cli',
     skillMd: '---\nname: Helmx CLI\nmanagedByPlugin: builtin:mentions\ndescription: managed skill\n---\nmanaged body text\n',
@@ -96,7 +92,7 @@ test('external: readFile resolves across roots, defaults to SKILL.md, and preser
   const ext = await freshDir('read-ext')
   await seedSkill(join(dataDir, 'skills'), 'data-skill')
   await seedSkill(ext, 'ext-skill', { refs: ['references/guide.md'] })
-  const skills = new SkillService(dataDir, { externalRoots: [ext] })
+  const skills = new SkillService(dataDir, [ext])
 
   // dataDir skill still reads from dataDir
   assert.ok((await skills.readFile('data-skill')).includes('body text data-skill'))
@@ -122,7 +118,7 @@ test('external: missing external root triggers ENOENT skip; multiple roots resol
   const ext1 = join(scratchRoot, 'enoent-missing-root') // absent
   const ext2 = await freshDir('enoent-ext2')
   await seedSkill(ext2, 'second-root-skill')
-  const skills = new SkillService(dataDir, { externalRoots: [ext1, ext2] })
+  const skills = new SkillService(dataDir, [ext1, ext2])
 
   const list = await skills.list()
   assert.deepEqual(list.map((s) => s.id), ['second-root-skill'])
@@ -148,7 +144,7 @@ test('external: invalid single entry is skipped without affecting valid entries 
   // Healthy entry
   await seedSkill(ext, 'healthy-skill')
 
-  const skills = new SkillService(dataDir, { externalRoots: [ext] })
+  const skills = new SkillService(dataDir, [ext])
   const list = await skills.list()
   assert.deepEqual(
     list.map((s) => s.id),
@@ -161,7 +157,7 @@ test('external: path traversal and symlink escapes inside skill are rejected (sa
   const dataDir = await freshDir('secure-data')
   const ext = await freshDir('secure-ext')
   await seedSkill(ext, 'ext-skill')
-  const skills = new SkillService(dataDir, { externalRoots: [ext] })
+  const skills = new SkillService(dataDir, [ext])
 
   await assert.rejects(() => skills.readFile('ext-skill', '/etc/passwd'), /absolute path/)
   await assert.rejects(() => skills.readFile('ext-skill', 'references/../../etc/passwd'), /path traversal|out of bounds|illegal/)
@@ -196,7 +192,7 @@ test('external: always strips managedByPlugin from external skills (cannot imper
   await seedSkill(ext, 'fake-managed', {
     skillMd: '---\nname: spoofed managed\ndescription: attempted impersonation\nmanagedByPlugin: builtin:mentions\n---\nbody text\n',
   })
-  const skills = new SkillService(dataDir, { externalRoots: [ext] })
+  const skills = new SkillService(dataDir, [ext])
   const summary = (await skills.list()).find((s) => s.id === 'fake-managed')!
   assert.equal(summary.managedByPlugin, undefined, 'external managedByPlugin must be stripped')
   assert.equal(summary.source, 'agents')
@@ -279,7 +275,7 @@ test('collectFiles: skips hidden entries and dependency/build dirs, collecting o
     await writeFile(join(dir, 'references', 'que?ry.md'), 'path with question mark')
   }
 
-  const skills = new SkillService(dataDir, { externalRoots: [ext] })
+  const skills = new SkillService(dataDir, [ext])
   const summary = (await skills.list()).find((s) => s.id === 'project-skill')!
   assert.deepEqual(summary.references, ['references/guide.md'])
   for (const ref of summary.references) {
@@ -304,7 +300,7 @@ test('collectFiles: skips *.gz binary derivatives while preserving helmx/plugins
   await writeFile(join(dir, 'helmx', 'plugins', 'review-panel', 'dist-client', 'client.mjs.gz'), Buffer.from([0x1f, 0x8b, 0x08, 0x00]))
   await writeFile(join(dir, 'archive.tar.GZ'), Buffer.from([0x1f, 0x8b, 0x08, 0x00]))
 
-  const skills = new SkillService(dataDir, { externalRoots: [ext] })
+  const skills = new SkillService(dataDir, [ext])
   const summary = (await skills.list()).find((s) => s.id === 'kit-with-plugin')!
   assert.deepEqual(summary.references, [
     'helmx/kit.json',
@@ -317,7 +313,7 @@ test('collectFiles: skips *.gz binary derivatives while preserving helmx/plugins
   ])
 })
 
-test('SkillService excludes external roots by default (deterministic isolation), and writeFile writes dataDir override', { timeout: 60_000 }, async () => {
+test('SkillService excludes external roots by default (deterministic isolation), and saveCustomSkill writes a dataDir override', { timeout: 60_000 }, async () => {
   const dataDir = await freshDir('default-data')
   const ext = await freshDir('default-ext')
   await seedSkill(ext, 'ext-skill')
@@ -329,10 +325,9 @@ test('SkillService excludes external roots by default (deterministic isolation),
     return true
   })
 
-  // Writing a dataDir copy via writeFile intentionally shadows the external duplicate
-  const skills = new SkillService(dataDir, { externalRoots: [ext] })
-  await mkdir(join(dataDir, 'skills'), { recursive: true })
-  await skills.writeFile('ext-skill', 'SKILL.md', '---\nname: local override\ndescription: override external\n---\nlocal body text\n')
+  // Saving a dataDir copy intentionally shadows the external duplicate
+  const skills = new SkillService(dataDir, [ext])
+  await skills.saveCustomSkill('ext-skill', { skillMd: '---\nname: local override\ndescription: override external\n---\nlocal body text\n' })
   const summary = (await skills.list()).find((s) => s.id === 'ext-skill')!
   assert.equal(summary.name, 'local override')
   assert.equal(summary.source, undefined)

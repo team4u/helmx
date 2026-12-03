@@ -4,7 +4,7 @@
  * Lives under the `core:conversations` kernel domain so conversation recall
  * and lifecycle guidance stays aligned with its actions.
  */
-import type { BuiltinSkillAsset } from '../../services/skill-service.js'
+import type { SkillBundleAsset } from '@helmx/protocol'
 import { renderSkillTemplate } from './template.js'
 
 export const CONVERSATIONS_SKILL_ID = 'conversations'
@@ -83,7 +83,7 @@ export const CONVERSATIONS_SKILL_MD: string = renderSkillTemplate(
   conversationsSkillVars,
 )
 
-export const CONVERSATIONS_SKILL_ASSET: BuiltinSkillAsset = {
+export const CONVERSATIONS_SKILL_ASSET: SkillBundleAsset = {
   id: CONVERSATIONS_SKILL_ID,
   skillMd: CONVERSATIONS_SKILL_MD,
   references: {},

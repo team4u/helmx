@@ -1,6 +1,6 @@
 import { hubVersion, KernelRuntime, type CliBinDirectoryPort, type EnvFabricFactory } from '@helmx/kernel';
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build';
-import { createPlatform } from '@helmx/platform';
+import { createPlatform, defaultExternalSkillRoots } from '@helmx/platform';
 import { createEnvFabric } from '@helmx/envfabric';
 import { HelmxError, type PluginManagementProvider } from '@helmx/protocol';
 import { installCliBinDir } from './cli-bin-installer.js';
@@ -37,8 +37,13 @@ import {
 // wrapper directory installer (`<dataDir>/bin`) is Hub product policy too: the kernel only keeps the narrow
 // `CliBinDirectoryPort` and consumes the resulting directory, never an installer implementation.
 export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform' | 'execution'> & {
-  /** Platform service factory override (profiles / templates / model gateways / credentials / node credentials); defaults to `createPlatform`. */
+  /** Platform service factory override (profiles / templates / skills / model gateways / credentials / account / node credentials); defaults to `createPlatform`. */
   platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform'];
+  /**
+   * Machine-level shared skill roots scanned read-only by the platform skill store (product default:
+   * `~/.agents/skills`); pass `[]` to isolate the Hub to its own data directory.
+   */
+  externalSkillRoots?: readonly string[];
   /** EnvFabric factory override (cross-platform execution substrate); defaults to `createEnvFabric`. Exactly one fabric per Hub. */
   execution?: EnvFabricFactory;
   /** `helmx` CLI wrapper directory installer override (`CliBinDirectoryPort`); defaults to the Hub's `installCliBinDir` (`<dataDir>/bin` shims). */
@@ -72,14 +77,14 @@ export async function createHelmx(options: HelmxOptions = {}) {
     autoStart = true,
     autoUpgradeNodes,
     nodeAutoUpgradePolicy,
+    externalSkillRoots = defaultExternalSkillRoots(),
     ...kernelOptions
   } = options;
-  // Platform services (profiles, prompt templates, model gateways, credentials, node join-token credentials) default
-  // to the product's real implementation (`@helmx/platform`); the kernel only consumes them through protocol ports and
-  // explicitly refuses to boot without a factory (`platform_unavailable`). The `helmx` CLI wrapper installer
-  // is this package's own product policy (`<dataDir>/bin` shims); the kernel only holds the narrow port.
+  // The Hub chooses the product defaults for machine-level shared skills and the CLI wrapper installer.
+  // The kernel receives the resolved roots and consumes the installer only through its narrow port.
   const kernel = await KernelRuntime.open({
     ...kernelOptions,
+    externalSkillRoots,
     platform: options.platform ?? createPlatform,
     execution: options.execution ?? createEnvFabric,
     cliBin: options.cliBin ?? installCliBinDir,

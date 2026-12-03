@@ -417,12 +417,11 @@ test('byte budgets & zero-spill runtime: managed skills and individual reference
   const expectedLargeRef = `# Oversized Zero-Spill Reference Fixture\n\n${'Line of detailed documentation exceeding 32 KiB threshold.\n'.repeat(700)}`
   assert.ok(Buffer.byteLength(expectedLargeRef, 'utf8') > 32 * 1024, 'precondition: fixture large.md exceeds 32 KiB spill threshold')
 
-  await env.kernel.skills.writeFile(
-    fixtureSkillId,
-    'SKILL.md',
-    '---\nname: oversized-zero-spill-fixture\ndescription: Temporary oversized reference fixture for zero-spill load_skill verification.\n---\n\nSee references/large.md.\n',
-  )
-  await env.kernel.skills.writeFile(fixtureSkillId, 'references/large.md', expectedLargeRef)
+  await env.kernel.skills.saveCustomSkill(fixtureSkillId, {
+    skillMd:
+      '---\nname: oversized-zero-spill-fixture\ndescription: Temporary oversized reference fixture for zero-spill load_skill verification.\n---\n\nSee references/large.md.\n',
+    references: { 'references/large.md': expectedLargeRef },
+  })
 
   try {
     const conv = await env.kernel.conversations.createConversation({ title: 'zero-spill-discovery' })

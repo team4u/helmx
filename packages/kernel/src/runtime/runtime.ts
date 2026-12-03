@@ -31,6 +31,7 @@ import type {
   ProfileCatalogPort,
   ProviderCatalogPort,
   ProviderKeyStore,
+  SkillStorePort,
   TemplateStorePort,
 } from '../platform-ports.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -40,7 +41,6 @@ import {
   ArtifactService as SvcArtifactService,
   KitSyncService,
   SecretStash,
-  SkillService,
 } from '../services/index.js'
 import { PluginHost } from '../plugins/index.js'
 import type { NodeControlPort } from '@helmx/envfabric'
@@ -173,7 +173,6 @@ export class KernelRuntime {
         nodeJoinGraceMs: options.nodeJoinGraceMs ?? resolveNodeJoinGraceMs(),
         externalModels: options.models,
         providers: options.providers,
-        externalSkillRoots: options.externalSkillRoots,
         buildProvider: options.buildProvider,
         pluginManagementProvider: options.pluginManagementProvider,
         nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 120_000,
@@ -583,6 +582,13 @@ export class KernelRuntime {
     return this.#started
   }
 
+  /**
+   * Boot convergence (plugin start, managed-skill owner reconcile, conversation alignment, scheduler resume,
+   * plugin reconcile). A `close()` requested while this is in flight turns the kernel closed, so the next
+   * guarded platform write (e.g. the managed-skill reconcile) rejects and `start()` fails with
+   * `runtime_closed` — it never reports a closing kernel as started; `close()` still awaits the in-flight
+   * plugin start before tearing services down.
+   */
   async start(): Promise<void> {
     this.assertWritable()
     if (this.#started) return
@@ -809,7 +815,9 @@ export class KernelRuntime {
    * kernel-hosted HTTP routes / `core:*` actions; the session runtime itself sees a `ProfileReader` only. */
   get profiles(): ProfileCatalogPort { return this.svc.profilesSvc }
   get templates(): TemplateStorePort { return this.svc.templatesSvc }
-  get skills(): SkillService { return this.svc.skillsSvc }
+  /** Platform skill store (default implementation assembled by the composition root) for the kernel-hosted
+   * `core:skills.*` actions, `/api/skills*` routes, core/plugin managed-skill bootstrap and KitSync. */
+  get skills(): SkillStorePort { return this.svc.skillsSvc }
   get scopedSkills(): ScopedSkillService { return this.svc.scopedSkillsSvc }
   get kitSync(): KitSyncService { return this.svc.kitSyncSvc }
   get artifacts(): SvcArtifactService { return this.svc.artifactsSvc }
@@ -825,7 +833,7 @@ export class KernelRuntime {
   get services(): {
     profiles: ProfileCatalogPort
     templates: TemplateStorePort
-    skills: SkillService
+    skills: SkillStorePort
     artifacts: SvcArtifactService
     auth: AccountPort
     credentials: ProviderKeyStore

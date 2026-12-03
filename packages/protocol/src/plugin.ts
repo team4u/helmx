@@ -542,7 +542,7 @@ export interface PluginRouteSpec {
   handler(req: Request, ctx: PluginRouteContext): MaybePromise<Response>
 }
 
-/** 插件自举受管技能资产（ctx.host.skills.ensureSkill 入参；形状与内核 BuiltinSkillAsset 同构）。 */
+/** 插件自举受管技能资产（`ctx.host.skills.ensureSkill` 入参；与 `SkillBundleAsset` 同构，内核 `core:*` 受管技能自举共用同一形状）。 */
 export interface PluginSkillAsset {
   /** 技能 ID（skills/<id>/ 目录名）。 */
   id: string

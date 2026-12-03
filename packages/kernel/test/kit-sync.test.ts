@@ -30,16 +30,14 @@ import {
 } from '@helmx/protocol'
 import { handleApi } from '@helmx/hub-http'
 import { KernelRuntime } from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
 import {
   KitSyncService,
   SecretStash,
-  SkillService,
   type KitScopedSkillsPort,
   type StandalonePluginBundleOptions,
   type StandalonePluginBundleResult,
 } from '../src/services/index.js'
-import { ProfileService, TemplateService } from '@helmx/platform'
+import { createPlatform, ProfileService, SkillService, TemplateService } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
@@ -107,7 +105,7 @@ describe('KitSyncService manifest boundaries, symlink escape defense, and isolat
     await writeText(join(outsideDir, 'SYSTEM.md'), '# Escaped\n')
     await writeText(join(outsideDir, 'secret.txt'), 'outside-secret\n')
 
-    const skills = new SkillService(dataDir, { externalRoots: [extRoot] })
+    const skills = new SkillService(dataDir, [extRoot])
     const profiles = new ProfileService(dataDir)
     const templates = new TemplateService(dataDir)
     const stash = new SecretStash()
@@ -358,7 +356,7 @@ describe('KitSyncService 5-state reconciliation, L2/L3 protection, and cross-kit
   it('handles full sync lifecycle, L2/L3 preservation, zero Web false conflicts, deleted_locally anti-resurrection, conflicts, and owned_by_other_kit', { timeout: 60_000 }, async () => {
     const dataDir = join(root, 'reconcile')
     const extRoot = join(root, 'reconcile-agents')
-    const skills = new SkillService(dataDir, { externalRoots: [extRoot] })
+    const skills = new SkillService(dataDir, [extRoot])
     const profiles = new ProfileService(dataDir)
     const templates = new TemplateService(dataDir)
     const stash = new SecretStash()

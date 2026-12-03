@@ -1,10 +1,10 @@
 /**
- * @helmx/kernel service layer unified exports: durable storage helpers, secrets, skills,
- * skill kits, and conversation artifacts. The `config.json` file mechanism (lock, atomic write,
+ * @helmx/kernel service layer unified exports: durable storage helpers, secrets, skill kits,
+ * and conversation artifacts. The `config.json` file mechanism (lock, atomic write,
  * write generations) lives in `@helmx/env-io` (`JsonConfigFile`) and reaches kernel consumers
  * through the `ConfigStorePort` / `ModelDefaultsStore` ports. Platform-owned catalogs (profiles,
- * templates, model gateways, credentials) and the single-user account policy live in `@helmx/platform`
- * and reach the kernel through its consumer-side platform ports (`platform-ports.ts`).
+ * templates, skills, model gateways, credentials), the single-user account and node credentials live in
+ * `@helmx/platform` and reach the kernel through its consumer-side platform ports (`platform-ports.ts`).
  */
 export {
   resolveDataDir,
@@ -15,18 +15,6 @@ export {
   SecretStash,
   REDACTED_MARKER,
 } from './secret-stash.js'
-
-export {
-  SkillService,
-  MAX_SKILL_FILE_BYTES,
-  MAX_CUSTOM_SKILL_REFERENCES,
-  parseSkillFrontmatter,
-  assertSkillId,
-  defaultExternalSkillRoots,
-  type SkillSummary,
-  type BuiltinSkillAsset,
-  type CustomSkillSaveInput,
-} from './skill-service.js'
 
 export {
   KitSyncService,

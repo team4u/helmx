@@ -34,8 +34,7 @@ import {
 } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { createPluginHostBackendFixture, makeConversationSummary, MemoryDocStore } from './helpers.js'
-import { SkillService } from '../src/services/index.js'
-import { ProfileService } from '@helmx/platform'
+import { ProfileService, SkillService } from '@helmx/platform'
 import {
   MAX_NODE_SKILL_FILE_BYTES,
   MAX_NODE_SKILL_REFERENCES,
@@ -128,7 +127,7 @@ async function makeEnv(opts: EnvOptions = {}): Promise<TestEnv> {
   const ownsHome = opts.homeDir === undefined
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
-  const skills = new SkillService(dataDir, { externalRoots: [] })
+  const skills = new SkillService(dataDir)
   const conversations = new Map<number, ConversationSummary>()
   const envCalls: EnvCall[] = []
   const pluginsSnapshot: PluginSummary[] = []
@@ -1115,7 +1114,7 @@ test('ScopedSkillService.readForHost: conversation scope enforces Profile.skills
   t.after(() => env.close(), { timeout: 60_000 })
 
   // Rebind SkillService with an isolated external `~/.agents/skills` root to verify 3-tier priority: Hub > ~/.agents > node workspace.
-  const skillsWithExt = new SkillService(env.dataDir, { externalRoots: [extAgentsRoot] })
+  const skillsWithExt = new SkillService(env.dataDir, [extAgentsRoot])
   const scoped = new ScopedSkillService({
     skills: skillsWithExt,
     profiles: env.profiles,

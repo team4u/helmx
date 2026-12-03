@@ -1,8 +1,8 @@
 /**
  * Coordinate-scoped skill discovery and live reading (`Hub` + `node` + optional workspace `cwd`).
  *
- * Keeps `services/skill-service.ts` pure local filesystem IO while composing `SkillService` with
- * `EnvFabric` here in `runtime/`.
+ * Keeps the platform skill store (`@helmx/platform` SkillService, reached through the `SkillReader` port)
+ * pure local filesystem IO while composing it with `EnvFabric` here in `runtime/`.
  */
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {

@@ -35,10 +35,8 @@ import {
 } from '@helmx/protocol'
 import {
   ArtifactService as SvcArtifactService,
-  defaultExternalSkillRoots,
   KitSyncService,
   SecretStash,
-  SkillService,
 } from '../services/index.js'
 import type {
   AccountPort,
@@ -49,6 +47,7 @@ import type {
   ProfileCatalogPort,
   ProviderCatalogPort,
   ProviderKeyStore,
+  SkillStorePort,
   TemplateStorePort,
 } from '../platform-ports.js'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
@@ -99,8 +98,6 @@ export interface RuntimeServicesInit extends BootstrappedKernelContext {
   externalModels?: unknown
   /** Initial runtime providers passed through `KernelRuntimeOptions.providers`. */
   providers?: ReadonlyArray<Provider>
-  /** Machine-level shared skill roots scanned together (defaults to `defaultExternalSkillRoots()`). */
-  externalSkillRoots?: readonly string[]
   /** Plugin build port (`KernelBootOptions.buildProvider` passthrough; Hub injects default implementation). */
   buildProvider?: PluginBuildProvider
   /** External plugin management provider (`KernelBootOptions.pluginManagementProvider` passthrough; Hub injects default). */
@@ -112,12 +109,14 @@ export interface AssembledRuntimeServices {
   /**
    * Platform capabilities from the injected factory, split by consumer (never constructed here, never exposed
    * as a lookup surface): `profilesSvc` reaches the session runtime as a `ProfileReader` and the kernel-hosted
-   * HTTP/action adapters as a catalog; `modelSource` feeds the model catalog; `pluginSecrets` feeds only the
-   * plugin host config/secret ports; `providersSvc`/`providerKeysSvc` back `/api/providers*` and `/api/credentials*`.
+   * HTTP/action adapters as a catalog; `skillsSvc` reaches `ScopedSkillService` as a `SkillReader` and the
+   * core/plugin managed-skill bootstrap plus `/api/skills*` as a `SkillStorePort`; `modelSource` feeds the model
+   * catalog; `pluginSecrets` feeds only the plugin host config/secret ports; `providersSvc`/`providerKeysSvc` back
+   * `/api/providers*` and `/api/credentials*`.
    */
   profilesSvc: ProfileCatalogPort
   templatesSvc: TemplateStorePort
-  skillsSvc: SkillService
+  skillsSvc: SkillStorePort
   scopedSkillsSvc: ScopedSkillService
   kitSyncSvc: KitSyncService
   /** `<dataDir>/config.json` store (`@helmx/env-io` mechanism bound at assembly); kernel consumers see only the port. */
@@ -170,12 +169,6 @@ export function assembleRuntimeServices(
   },
 ): AssembledRuntimeServices {
   // ---- Phase 1: leaf services (no dependency on the cyclic core) ----
-  // Scan machine-level shared skill roots alongside workspace skills; pass an empty array to isolate fully in tests.
-  const externalSkillRoots = init.externalSkillRoots ?? defaultExternalSkillRoots()
-  const skillsSvc = new SkillService(init.dataDir, {
-    externalRoots: externalSkillRoots,
-    assertWritable: options.assertWritable,
-  })
   // Node authentication is fail-closed by construction: an unbound credential port is a composition error reported
   // before anything else is assembled (never a local token table or an accept-all stub).
   const nodeCredentials: NodeCredentialPort = init.platform.nodeCredentials
@@ -194,9 +187,11 @@ export function assembleRuntimeServices(
   // gate verifies them itself and never routes them through the platform account port.
   const processTokens = new ProcessTokenAuthority(init.dataDir)
   // Platform capabilities come exclusively from the injected factory; the kernel consumes them through
-  // narrow ports and never instantiates a platform service.
+  // narrow ports and never instantiates a platform service. The skill store already scans the resolved
+  // machine-level shared roots (`init.externalSkillRoots`, the same list KitSync resolves against).
   const profilesSvc: ProfileCatalogPort = init.platform.profiles
   const templatesSvc: TemplateStorePort = init.platform.templates
+  const skillsSvc: SkillStorePort = init.platform.skills
   const providersSvc: ProviderCatalogPort = init.platform.gateways
   const providerKeysSvc: ProviderKeyStore = init.platform.providerKeys
   const pluginSecrets: PluginSecretStore = init.platform.pluginSecrets
@@ -698,7 +693,7 @@ export function assembleRuntimeServices(
   // ---- Companion Skill Kit baseline sync & sanitized export ----
   const kitSyncSvc = new KitSyncService({
     dataDir: init.dataDir,
-    externalSkillRoots,
+    externalSkillRoots: init.externalSkillRoots,
     skills: skillsSvc,
     scopedSkills: scopedSkillsSvc,
     profiles: profilesSvc,

@@ -14,8 +14,8 @@ import {
   PLUGIN_HOOK_NAMES,
   PLUGIN_UI_METHOD_NAMES,
   RESERVED_SLASH_COMMANDS,
+  type SkillBundleAsset,
 } from '@helmx/protocol'
-import type { BuiltinSkillAsset } from '../../services/skill-service.js'
 import { renderSkillTemplate } from './template.js'
 import { HELMX_UI_HIG_BODY_MD, HELMX_UI_HIG_PATTERNS_MD } from './ui-hig.js'
 
@@ -615,7 +615,7 @@ export const PLUGIN_DEV_CODE_SPLITTING_MD: string = renderSkillTemplate(
   pluginDevSkillVars,
 )
 
-export const PLUGIN_DEV_SKILL_ASSET: BuiltinSkillAsset = {
+export const PLUGIN_DEV_SKILL_ASSET: SkillBundleAsset = {
   id: PLUGIN_DEV_SKILL_ID,
   skillMd: PLUGIN_DEV_SKILL_MD,
   references: {

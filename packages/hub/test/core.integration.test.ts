@@ -1136,11 +1136,15 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
     )
     assert.ok(!existsSync(join(dataDir, 'skills', 'mentions-legacy')), '重启后 builtin:mentions 遗留的零技能旧目录应退役清除')
     await assert.rejects(
-      () => second.kernel.skills.writeFile('helmx-cli', 'SKILL.md', 'tamper'),
+      () => second.kernel.skills.saveCustomSkill('helmx-cli', { skillMd: '---\nname: tamper\n---\ntamper\n' }),
       (err: unknown) => err instanceof HelmxError && err.code === 'managed_skill_readonly' && err.status === 403,
     )
     assert.ok(readFileSync(join(dataDir, 'skills', 'user-skill', 'SKILL.md'), 'utf8').includes('user self create'))
-    await second.kernel.skills.writeFile('user-skill', 'references/extra.md', '# user extra\n')
+    await second.kernel.skills.saveCustomSkill('user-skill', {
+      skillMd: readFileSync(join(dataDir, 'skills', 'user-skill', 'SKILL.md'), 'utf8'),
+      references: { 'references/extra.md': '# user extra\n' },
+    })
+    assert.equal(readFileSync(join(dataDir, 'skills', 'user-skill', 'references', 'extra.md'), 'utf8'), '# user extra\n')
 
     // 2. 会话历史、SSE seq 与 completionSeq 保持
     assert.ok(second.kernel.events.seq >= seqAfterFirst)
