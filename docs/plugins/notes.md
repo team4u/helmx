@@ -5,7 +5,7 @@
 ## 为什么好用 / 适用场景
 
 - **随手速记不扩写、长碎念保留原话**：内置防 AI 味速记规范——40 字以内的短句、灵感或纯代码片段原样轻润色落盘，绝不硬扩写成冗长模板；大段口语碎念提炼重组后，自动在文末保留纯 Markdown `### 原始记录` 区块，前端支持按需折叠展开。
-- **左看统一笔记库、多标签页无缝切换、右开助手分屏协同**：在「笔记库」主视图中，左侧目录树与库内筛选框直接通过 `<Screen sidebar>` 托管至宿主侧栏，彻底消除双侧栏挤压；主舞台顶部以 `36px` `<TabStrip variant="panel">` 管理固定列表页与多篇动态笔记标签（单击预览、双击/编辑固定、`<Activity>` 有界保活草稿与 Milkdown Undo/Redo 历史），配合 Hairline 纸感排版与相对 `.md` 链接跳转；在分屏模式下自动退避为轻量化目录浮层，不抢占主屏侧栏；助手回合结束后静默刷新列表与干净标签页，绝不覆盖编辑中的草稿。
+- **左看统一笔记库、多标签页无缝切换、右开助手分屏协同**：在「笔记库」主视图中，左侧目录树与库内筛选框直接通过 `<Screen sidebar>` 托管至宿主侧栏，彻底消除双侧栏挤压；主舞台顶部以 `36px` `<TabStrip variant="panel">` 管理固定列表页与多篇动态笔记标签（单击预览、双击/编辑固定、`<Activity>` 有界保活草稿与基于 `@helmx/ui` `<MarkdownEditor />` 的 Undo/Redo 历史），配合 Hairline 纸感排版与相对 `.md` 链接跳转；在分屏模式下自动退避为轻量化目录浮层，不抢占主屏侧栏；助手回合结束后静默刷新列表与干净标签页，绝不覆盖编辑中的草稿。
 - **附件闭环与 `assets/` 边界**：支持阅读态相对图片认证预览 + Lightbox、非 `.md` 附件拦截下载与文末附件条，以及编辑态工具栏选择 / 剪贴板粘贴 / 拖拽上传（自动落盘至 `assets/YYYY-MM/` 并插入相对 Markdown 链接）；底层强制魔数嗅探 MIME 与 `assets/` 沙箱 containment，SVG/HTML 等非安全类型强制 `application/octet-stream` + `attachment` 下载。
 - **零模型工具税与三端平权可达**：`index` / `read` / `save` / `delete` / `list_assets` / `import_asset` / `delete_asset` 七个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes *` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
 
@@ -104,7 +104,7 @@
 | 安全 Vault 扫描、读写、CAS 保存与删除 | [`packages/plugins/src/notes/vault.ts`](../../packages/plugins/src/notes/vault.ts) |
 | 安全附件存储、魔数 MIME 嗅探与流式上传下载 | [`packages/plugins/src/notes/assets.ts`](../../packages/plugins/src/notes/assets.ts) |
 | 受管技能资产 | [`packages/plugins/src/notes/skill/SKILL.md`](../../packages/plugins/src/notes/skill/SKILL.md) |
-| 前端「笔记库」全屏视图与双模式编辑器 | `packages/plugins/src/notes/client/`（`screen.tsx`、`useNotesLibraryModel.ts`、`NotesSidebar.tsx`、`NoteStreamView.tsx`、`NoteReaderPane.tsx`、`NoteBodySurface.tsx`、`NoteWysiwygEditor.tsx`、`markdown-wysiwyg-runtime.ts`、`asset-cache.ts`、`note-segments.ts`、`editor-loader.ts`、`models.ts`、`copy.ts`、`editor-copy.ts`、`styles.css`、`editor.css`） |
+| 前端「笔记库」全屏视图与双模式编辑器 | `packages/plugins/src/notes/client/`（`screen.tsx`、`useNotesLibraryModel.ts`、`NotesSidebar.tsx`、`NoteStreamView.tsx`、`NoteReaderPane.tsx`、`NoteBodySurface.tsx`、`NoteWysiwygEditor.tsx`（封装 `@helmx/ui` `<MarkdownEditor />`）、`asset-cache.ts`、`note-segments.ts`、`models.ts`、`copy.ts`、`editor-copy.ts`、`styles.css`、`editor.css`） |
 | 后端、附件、Omnibox、无损往返与前端 DOM 测试 | [`packages/plugins/test/notes-plugin.test.ts`](../../packages/plugins/test/notes-plugin.test.ts)、[`packages/plugins/test/notes-assets.test.ts`](../../packages/plugins/test/notes-assets.test.ts)、[`packages/plugins/test/omnibox-search.test.ts`](../../packages/plugins/test/omnibox-search.test.ts)、[`packages/plugins/test/notes-wysiwyg-roundtrip.test.ts`](../../packages/plugins/test/notes-wysiwyg-roundtrip.test.ts)、[`packages/web/test/notes-client-interactions.test.tsx`](../../packages/web/test/notes-client-interactions.test.tsx) |
 
 ## 相关文档

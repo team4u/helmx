@@ -31,6 +31,12 @@ export const JSON_RENDER_INVALID_SPEC_TITLE: LocalizedText = {
 /** Fallback when a degraded node carries no readable reason. */
 export const JSON_RENDER_UNKNOWN_REASON: LocalizedText = { en: 'unknown reason', 'zh-CN': '未知原因' }
 
+/** Toast shown when an interactive control inside a read-only editor preview is clicked. */
+export const JSON_RENDER_PREVIEW_READONLY_NOTIFY: LocalizedText = {
+  en: 'Preview only: interactive actions are disabled while editing.',
+  'zh-CN': '仅预览模式：编辑文档期间已禁用真实动作提交。',
+}
+
 /** Toast prefix when a declared action fails validation. */
 export function jsonRenderInvalidActionNotify(message: string, locale: HelmxLocale): string {
   return resolveLocalizedText(

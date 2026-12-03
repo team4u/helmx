@@ -255,8 +255,8 @@ test('payload publish package contract: the dist root package.json is a standalo
   assert.equal(distPkg.dependencies['@helmx/plugin-build'], 'file:./plugin-build.tgz');
   assert.equal(distPkg.dependencies['@helmx/env-io'], 'file:./env-io.tgz');
   assert.equal(distPkg.dependencies['@helmx/hub'], 'file:./hub.tgz');
-  // Browser-only SDK and UI/AJV/mermaid trees must never leak into the server payload production closure.
-  for (const excluded of ['@helmx/ui', '@helmx/plugin-client', 'lucide-react', 'react', 'react-dom', 'react-markdown', 'remark-gfm', 'ajv', 'mermaid']) {
+  // Browser-only SDK and UI/AJV/mermaid/editor trees must never leak into the server payload production closure.
+  for (const excluded of ['@helmx/ui', '@helmx/plugin-client', 'lucide-react', 'react', 'react-dom', 'react-markdown', 'remark-gfm', 'ajv', 'mermaid', 'highlight.js']) {
     assert.equal(distPkg.dependencies[excluded], undefined, `server payload must not pull ${excluded} into production dependencies`);
   }
   // The staged (archive-internal) plugins package.json must not declare browser-tree runtime deps.
@@ -409,6 +409,9 @@ test('payload layout: six tgz-only archives mirror the repo dist trees, assets p
   );
   assertMirrored(path.join(repoRoot, 'packages/web/dist'), path.join(stagingDir, 'web/dist'));
   assert.ok(existsSync(path.join(stagingDir, 'web/dist/index.html')), 'web dist is missing index.html');
+  const webAssets = readdirSync(path.join(stagingDir, 'web/dist/assets'));
+  assert.ok(webAssets.some((f) => /^vendor-milkdown-.*\.js$/.test(f)), `web dist assets must bundle vendor-milkdown chunk: ${webAssets.join(', ')}`);
+  assert.ok(webAssets.some((f) => /^vendor-markdown-.*\.js$/.test(f)), `web dist assets must bundle vendor-markdown chunk: ${webAssets.join(', ')}`);
 
   // stale-layout guard (mirrors build.mjs): after the package split, the kernel archive must never
   // carry product composition-root or built-in-plugin remnants.
@@ -1136,15 +1139,14 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
       await host.register(notesDef, { enabled: true });
       const notesBundle = await host.getClientModule('builtin:notes', 'screen.tsx');
       assert.match(notesBundle.code, /NotesLibraryScreen/);
-      const editorChunkName = Object.keys(notesBundle.chunks ?? {}).find((k) =>
-        k.includes('markdown-wysiwyg-runtime'),
+      assert.match(notesBundle.code, /__helmx_shared_ui/);
+      assert.match(notesBundle.code, /MarkdownEditor/);
+      assert.equal(
+        Object.keys(notesBundle.chunks ?? {}).length,
+        0,
+        'prebuilt notes screen.tsx must consume shared @helmx/ui MarkdownEditor without emitting private Milkdown chunks',
       );
-      assert.ok(editorChunkName, 'expected markdown-wysiwyg-runtime async chunk in prebuilt notes bundle');
-      const editorChunk = await host.getClientModule('builtin:notes', 'screen.tsx', {
-        chunk: editorChunkName,
-        hash: notesBundle.contentHash,
-      });
-      assert.ok(editorChunk.code.length > 0);
+      assert.doesNotMatch(notesBundle.code, /@milkdown\//, 'prebuilt notes bundle must not embed @milkdown packages');
     } finally {
       await host.dispose();
     }

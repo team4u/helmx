@@ -5,7 +5,7 @@
  * latest approved artifact metadata, and mode toggle.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
@@ -21,10 +21,10 @@ import {
   Input,
   KvGrid,
   LoadingState,
+  MarkdownEditor,
   MonoId,
   SegmentedControl,
   Stack,
-  Textarea,
   formatCompactTimestamp,
   resolveLocalizedText,
 } from '@helmx/ui'
@@ -63,6 +63,7 @@ interface EditingDraftState {
 function PlanWorkbenchPanelInner({ conversationId }: { conversationId: number }): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
+  const markdownFieldId = useId()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
 
   const docState = usePluginSessionDocState<unknown>(PLAN_SESSION_DOC, { conversationId })
@@ -349,13 +350,19 @@ function PlanWorkbenchPanelInner({ conversationId }: { conversationId: number })
                       }
                     />
                   </Field>
-                  <Field label={t(PLAN_COPY.editMarkdownLabel)} required>
-                    <Textarea
-                      className="plan-editor-textarea"
+                  <Field label={t(PLAN_COPY.editMarkdownLabel)} required htmlFor={markdownFieldId}>
+                    <MarkdownEditor
+                      id={markdownFieldId}
+                      variant="document"
+                      promptSafe
+                      className="plan-editor-markdown"
+                      aria-label={t(PLAN_COPY.editMarkdownLabel)}
                       value={editing.markdown}
                       disabled={saveDraftAction.pending}
-                      onChange={(e) =>
-                        setEditing((prev) => (prev ? { ...prev, markdown: e.target.value } : null))
+                      minRows={10}
+                      onSave={handleSaveDraft}
+                      onChange={(nextMarkdown) =>
+                        setEditing((prev) => (prev ? { ...prev, markdown: nextMarkdown } : null))
                       }
                     />
                   </Field>

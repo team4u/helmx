@@ -15,9 +15,9 @@ import {
   KvGrid,
   LoadingState,
   Stack,
+  type MarkdownEditorLoader,
 } from '@helmx/ui'
 import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
-import type { NoteWysiwygLoader } from './editor-loader.ts'
 import type { NoteReadResult } from './models.ts'
 import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
@@ -42,7 +42,7 @@ export interface NoteBodySurfaceProps {
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
   registerEditorCleanup?: (cleanup: (() => void) | null) => void
-  editorLoader?: NoteWysiwygLoader
+  editorLoader?: MarkdownEditorLoader
 }
 
 export function NoteBodySurface({

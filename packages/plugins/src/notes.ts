@@ -58,10 +58,6 @@ import {
   DEFAULT_NOTES_SYSTEM_MD,
 } from './notes/defaults.js'
 import {
-  NOTES_EDITOR_NPM_SPECIFIERS,
-  resolveNotesEditorNpmDependencies,
-} from './notes/editor-npm-deps.js'
-import {
   deleteVaultNote,
   normalizeNoteRelPath,
   readVaultNote,
@@ -112,7 +108,6 @@ export {
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
   NOTES_ASSET_DIR,
-  NOTES_EDITOR_NPM_SPECIFIERS,
   NOTES_MAX_ASSET_BYTES,
   NOTES_MAX_FILE_BYTES,
   NOTES_MAX_SCAN_ASSETS,
@@ -129,7 +124,6 @@ export {
   computeRelativeAssetPath,
   isInlineSafeMime,
   normalizeAssetRelPath,
-  resolveNotesEditorNpmDependencies,
   sanitizeAssetFilename,
   sniffAssetMime,
   type DeleteVaultAssetResult,
@@ -251,8 +245,6 @@ export function createNotesPlugin(): PluginDefinition {
     icon: 'notebook-pen',
     version: '0.1.0',
     ...assets,
-    // Prebuilt dist-client bundles Milkdown into static async chunks; runtime npmDependencies is only needed in source-compile mode.
-    ...resolveNotesEditorNpmDependencies(assets.prebuiltClientDir),
     definePlugin(ctx) {
       ctx.configSchema({
         vaultDir: {

@@ -122,12 +122,35 @@
   gap: var(--space-2);
 }
 
-.plan-editor-textarea {
-  min-height: 240px;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.55;
-  resize: vertical;
+.plan-editor-markdown.helmx-md-root--document {
+  gap: 6px;
+  min-height: 220px;
+}
+
+.plan-editor-markdown .helmx-md-toolbar {
+  position: static;
+  min-height: 32px;
+  padding: 3px 6px;
+}
+
+.plan-editor-markdown .helmx-md-surface {
+  min-height: 200px;
+  max-height: 460px;
+}
+
+.plan-editor-markdown .helmx-md-host {
+  min-height: 180px;
+  padding: 10px 12px;
+}
+
+.plan-editor-markdown .helmx-md-prosemirror {
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.plan-editor-markdown .helmx-md-source-textarea {
+  min-height: 220px;
+  max-height: 460px;
 }
 
 /* ---- Workbench draft revision diff switcher & line diff ---- */

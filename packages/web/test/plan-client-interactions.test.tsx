@@ -1196,9 +1196,31 @@ describe('plan-client-interactions', () => {
         loadLatestBtn.click()
       })
       const titleInput = editorForm.querySelector<HTMLInputElement>('input')
-      const mdTextarea = editorForm.querySelector<HTMLTextAreaElement>('textarea.plan-editor-textarea')
       assert.equal(titleInput?.value, 'Refactor Session State v5')
-      assert.equal(mdTextarea?.value, '# Latest v5 body')
+
+      const pmDeadline = Date.now() + 5_000
+      let pm: HTMLElement | null = null
+      while (Date.now() < pmDeadline) {
+        pm = editorForm.querySelector<HTMLElement>('.plan-editor-markdown .helmx-md-prosemirror')
+        if (pm !== null && (pm.textContent ?? '').includes('Latest v5 body')) break
+        await new Promise<void>((resolve) => setTimeout(resolve, 15))
+      }
+      assert.ok(pm !== null && (pm.textContent ?? '').includes('Latest v5 body'), 'expected WYSIWYG view of Latest v5 body')
+
+      const modeWrap = editorForm.querySelector('.plan-editor-markdown .helmx-md-toolbar-mode')
+      assert.ok(modeWrap !== null, 'expected .helmx-md-toolbar-mode')
+      const sourceBtn = Array.from(modeWrap.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        (b.textContent ?? '').includes('Source'),
+      )
+      assert.ok(sourceBtn !== undefined, 'expected Source mode button in Plan editor')
+      await act(async () => {
+        sourceBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        sourceBtn.click()
+      })
+
+      const mdTextarea = editorForm.querySelector<HTMLTextAreaElement>('.plan-editor-markdown textarea.helmx-md-source-textarea')
+      assert.ok(mdTextarea !== null, 'expected Source textarea inside .plan-editor-markdown')
+      assert.equal(mdTextarea.value, '# Latest v5 body')
 
       await act(async () => {
         if (titleInput) {
@@ -1206,11 +1228,9 @@ describe('plan-client-interactions', () => {
           setter?.call(titleInput, 'Human Edited Title')
           titleInput.dispatchEvent(new Event('input', { bubbles: true }))
         }
-        if (mdTextarea) {
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
-          setter?.call(mdTextarea, '# Edited by human')
-          mdTextarea.dispatchEvent(new Event('input', { bubbles: true }))
-        }
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
+        setter?.call(mdTextarea, '# Edited by human')
+        mdTextarea.dispatchEvent(new Event('input', { bubbles: true }))
       })
       const saveBtn = editorForm.querySelector<HTMLButtonElement>('button[type="submit"]')
       assert.ok(saveBtn !== null && !saveBtn.disabled)

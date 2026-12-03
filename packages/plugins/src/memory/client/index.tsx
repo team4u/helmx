@@ -17,10 +17,10 @@ import {
   HelperText,
   Input,
   LoadingState,
+  MarkdownEditor,
   Select,
   Stack,
   Switch,
-  Textarea,
   type SelectOption,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -662,16 +662,19 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
                 </span>
               }
             >
-              <Textarea
-                mono
-                className="memory-section-textarea"
-                rows={8}
+              <MarkdownEditor
+                key={`create:${effectiveId}`}
+                variant="field"
+                promptSafe
+                className="memory-section-editor"
+                minRows={8}
+                maxHeight={520}
                 placeholder={t(C.topicPlaceholder)}
                 value={view.creating.content}
                 disabled={disabled}
-                onChange={(e) =>
+                onChange={(nextValue) =>
                   patchPanel(effectiveId, token, (prev) => ({
-                    creating: prev.creating ? { ...prev.creating, content: e.target.value } : null,
+                    creating: prev.creating ? { ...prev.creating, content: nextValue } : null,
                   }))
                 }
                 aria-label={t(C.topicTextareaLabel)}
@@ -738,16 +741,24 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
                   }
                   hint={coreDirty ? t(C.dirtyHint) : undefined}
                 >
-                  <Textarea
-                    mono
-                    className="memory-section-textarea"
-                    rows={8}
+                  <MarkdownEditor
+                    key={`core:${effectiveId}`}
+                    variant="field"
+                    promptSafe
+                    className="memory-section-editor"
+                    minRows={8}
+                    maxHeight={520}
                     placeholder={t(C.placeholder)}
                     value={coreDraft}
                     disabled={disabled}
-                    onChange={(e) =>
+                    onSave={() => {
+                      if (!disabled && coreDirty) {
+                        void handleSaveCore()
+                      }
+                    }}
+                    onChange={(nextValue) =>
                       patchPanel(effectiveId, token, (prev) => ({
-                        drafts: { ...prev.drafts, [CORE_TARGET_VALUE]: { content: e.target.value } },
+                        drafts: { ...prev.drafts, [CORE_TARGET_VALUE]: { content: nextValue } },
                       }))
                     }
                     aria-label={t(C.textareaLabel)}
@@ -813,20 +824,28 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
                   }
                   hint={topicDirty ? t(C.dirtyHint) : undefined}
                 >
-                  <Textarea
-                    mono
-                    className="memory-section-textarea"
-                    rows={8}
+                  <MarkdownEditor
+                    key={`topic:${effectiveId}:${view.activeTarget}`}
+                    variant="field"
+                    promptSafe
+                    className="memory-section-editor"
+                    minRows={8}
+                    maxHeight={520}
                     placeholder={t(C.topicPlaceholder)}
                     value={topicContent}
                     disabled={disabled}
-                    onChange={(e) => {
+                    onSave={() => {
+                      if (!disabled && topicDirty) {
+                        void handleSaveTopic(view.activeTarget)
+                      }
+                    }}
+                    onChange={(nextValue) => {
                       const targetTopic = view.activeTarget
                       patchPanel(effectiveId, token, (prev) => ({
                         drafts: {
                           ...prev.drafts,
                           [targetTopic]: {
-                            content: e.target.value,
+                            content: nextValue,
                             description: prev.drafts[targetTopic]?.description ?? activeLoadedTopic.description,
                           },
                         },
