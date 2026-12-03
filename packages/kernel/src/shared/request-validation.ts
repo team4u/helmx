@@ -1,8 +1,10 @@
 /**
- * Boundary field validation: mechanical type/shape/unknown-field rules consume the shared
- * TypeBox schemas in `@helmx/protocol` (`REQUEST_SCHEMAS`) compiled via `validateOrThrow`;
- * complex cross-field semantics, UTF-16 code-unit caps, trim rules, and path absoluteness remain
- * hand-written. Invalid input always fails with 400 validation_error.
+ * Boundary field validation shared by every transport (`core:*` actions here, HTTP routes in
+ * `@helmx/hub-http`): one source of truth so CLI / Action / HTTP inputs accept exactly the same bodies.
+ *
+ * Mechanical type/shape/unknown-field rules consume the shared TypeBox schemas in `@helmx/protocol`
+ * (`REQUEST_SCHEMAS`) compiled via `validateOrThrow`; complex cross-field semantics, UTF-16 code-unit caps,
+ * trim rules, and path absoluteness remain hand-written. Invalid input always fails with 400 validation_error.
  *
  * Never use `as` assertions as validation—type narrowing happens only after schema validation.
  */

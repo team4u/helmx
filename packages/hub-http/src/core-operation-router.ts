@@ -30,7 +30,7 @@ import {
   requireIdParam,
   resolveHttpCreateForkOwnership,
   ValidationError,
-} from './validate.js'
+} from '@helmx/kernel'
 
 const CONVERSATION_STATE_SEQ_BODY_KEYS = new Set([
   'conversations.send',

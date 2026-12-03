@@ -23,7 +23,7 @@ import {
   type PluginSessionDocHandle,
 } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
-import { PluginHostBackendFixtureBase } from '../../kernel/test/helpers/plugin-host-backend.js'
+import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   type ConversationDepthCapability,

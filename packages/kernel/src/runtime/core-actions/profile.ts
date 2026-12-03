@@ -1,7 +1,7 @@
 /** `core:profiles`: Profile CRUD with model-enabled and in-use hooks backed by the runtime. */
 import { PROFILE_CORE_OPERATIONS } from '@helmx/protocol'
 import type { ProfileMutationHooks } from '../../platform-ports.js'
-import { parseProfileBody } from '../../http/validate.js'
+import { parseProfileBody } from '../../shared/request-validation.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'
 import type { CoreActionRegistrar } from './shared.js'

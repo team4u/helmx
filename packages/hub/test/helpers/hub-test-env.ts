@@ -20,12 +20,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   ConfigService,
-  createHubHandler,
   type KernelRuntime,
   type PluginConfigStore,
   type PluginDocStore,
 } from '@helmx/kernel'
-import { startHub } from '@helmx/hub-http'
+import { createHubHandler, startHub } from '@helmx/hub-http'
 import { sha256hex } from '@helmx/envfabric'
 import type { PluginManagementPort } from '@helmx/protocol'
 import { createHelmx, type HelmxOptions } from '../../src/app.js'

@@ -6,8 +6,8 @@
  * (`setHubUrl` / `setHubListenInfo`), bearer-gate pass-through, and in-flight request abortion
  * on both client disconnect and `close()` (SSE subscriptions are released with zero leaks).
  *
- * The kernel handler itself (auth, routing, redaction through the real listener) is covered by
- * `packages/kernel/test/http.test.ts`; static hosting by `static-web.test.ts`.
+ * The Web Standard handler itself (auth, routing, redaction through the real listener) is covered by
+ * `http.test.ts` in this package; static hosting by `static-web.test.ts`.
  *
  * Runner: tsx --test; every case has explicit timeout: 60_000 against deadlocks.
  */
@@ -15,8 +15,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import type http from 'node:http'
-import type { HubListenInfo, HttpEventHub } from '@helmx/kernel'
-import { startHub, writeWebResponse, type NodeServerKernelTarget } from '../src/index.js'
+import type { HubListenInfo } from '@helmx/kernel'
+import { startHub, writeWebResponse, type HttpEventHub, type NodeServerKernelTarget } from '../src/index.js'
 
 // ---------------------------------------------------------------------------
 // writeWebResponse: mock `ServerResponse` objects

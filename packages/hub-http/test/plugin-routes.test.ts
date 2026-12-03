@@ -11,12 +11,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { brotliCompressSync, deflateSync, gunzipSync, gzipSync } from 'node:zlib'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
-import { createHubHandler, type KernelHttpTarget } from '../src/http/hub.js'
-import { PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES } from '../src/http/plugin-routes.js'
-import { PluginHost } from '../src/plugins/index.js'
-import { SecretStash } from '../src/services/index.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
+import { createHubHandler, type KernelHttpTarget, PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES } from '../src/index.js'
+import { PluginHost, SecretStash } from '@helmx/kernel'
+import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 
 async function makeRouteHarness(plugins: PluginDefinition[], stash: SecretStash | undefined = new SecretStash()) {
   const dataDir = await makeTempDir('helmx-routes-upgrade-')

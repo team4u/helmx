@@ -1,6 +1,6 @@
 /**
- * HTTP/SSE transport layer tests: real temporary directory + real services (auth/credentials/
- * profiles/skills/providers/artifacts/SecretStash) + real PluginHost route registration
+ * HTTP/SSE transport layer tests (`@helmx/hub-http`): real temporary directory + real kernel services (auth/
+ * credentials/profiles/skills/providers/artifacts/SecretStash) + real PluginHost route registration
  * (ctx.route full path declaration) + simulated runtime conversation layer.
  *
  * Covers: auth boundaries (status faithfully reflects token), setup/login, initial conversation deletion,
@@ -11,8 +11,8 @@
  * profile delete 409, fake artifact metadata / symlink escape rejection & raw bytes,
  * skills traversal, body size caps, SSE initial snapshot & disconnect cleanup, graceful shutdown with zero leaks.
  *
- * The node:http listener / Web Request-Response adapter and static hosting are tested in `@helmx/hub-http`
- * (node-server.test.ts / static-web.test.ts); here `startHub` is only used as the real transport fixture.
+ * The node:http adapter and static hosting are covered by node-server.test.ts / static-web.test.ts in this
+ * package; here `startHub` is only used as the real transport fixture.
  */
 import assert from 'node:assert/strict'
 import { test, before, after } from 'node:test'
@@ -25,19 +25,31 @@ import {
   ArtifactService,
   InMemoryArtifactRepository,
   SecretStash,
-} from '../src/services/index.js'
-import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+  ProcessTokenAuthority,
+  PluginHost,
+  type PluginHostBackend,
+} from '@helmx/kernel'
 
-import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { HelmxError, type ConversationDetail, type ConversationEntry, type ConversationInputResult, type ConversationPatch, type ConversationSearchOptions, type ConversationSummary, type AskSpec, type PluginManifestProjection, type PluginSummary, type HelmxPluginContext } from '@helmx/protocol'
-import { startHub } from '@helmx/hub-http'
-import { createHubHandler } from '../src/http/index.js'
-import type { HttpEventHub, KernelHttpTarget } from '../src/http/index.js'
+import {
+  HelmxError,
+  type ConversationDetail,
+  type ConversationEntry,
+  type ConversationInputResult,
+  type ConversationPatch,
+  type ConversationSearchOptions,
+  type ConversationSummary,
+  type AskSpec,
+  type PluginManifestProjection,
+  type PluginSummary,
+  type HelmxPluginContext,
+} from '@helmx/protocol'
+import { startHub, createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { FileNotFoundError } from '@helmx/env-io'
 import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
-import { MemoryDocStore, cleanupDir, makeConversationSummary, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
+import { makeConversationSummary } from '@helmx/test-kit'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 
 /** Initial conversation ID (SDK anchors #1 as default entry; normal conversation semantics, no special privileges). */
 const ROOT_CONVERSATION_ID = 1 as const
@@ -2478,7 +2490,7 @@ test('jsonOk redaction allows shared-reference acyclic DAGs with undefined prope
     kernel,
     productRoutes: async (request) => {
       if (new URL(request.url).pathname === '/api/product/shared-dag') {
-        const { jsonOk, makeJsonRedactor } = await import('../src/http/http-utils.js')
+        const { jsonOk, makeJsonRedactor } = await import('../src/http-utils.js')
         return jsonOk(makeJsonRedactor((s) => stash.redact(s)), { left: sharedLeaf, right: sharedLeaf })
       }
       return undefined

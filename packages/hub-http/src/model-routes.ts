@@ -12,18 +12,20 @@ import {
   PROVIDER_CORE_OPERATIONS,
   type ProviderConfig,
 } from '@helmx/protocol'
-import type { ProviderCatalogPort, ProviderKeyStore } from '../platform-ports.js'
 import {
   getModelDefaults,
   normalizeModelRefreshInput,
   updateModelDefaults,
+  parseCredentialBody,
+  parseProvidersBody,
+  type ProviderCatalogPort,
+  type ProviderKeyStore,
   type ModelDefaultsPatch,
   type ModelRegistry,
-} from '../runtime/model-registry.js'
+} from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
 import type { RouteContext } from './route-context.js'
-import { parseCredentialBody, parseProvidersBody } from './validate.js'
 
 export interface ModelRoutesTarget {
   readonly models: Pick<ModelRegistry, 'listModels' | 'listModelProviders'> &

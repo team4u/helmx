@@ -13,7 +13,7 @@
  *   subclass overrides (including narrower return types) remain compatible without manual narrowing.
  */
 import { HelmxError, type PluginSkillAsset } from '@helmx/protocol'
-import type { PluginHostBackend } from '../../src/plugins/index.js'
+import type { PluginHostBackend } from '../plugins/index.js'
 
 function unsupported(what: string): never {
   throw new HelmxError('unsupported', `test fixture does not implement host capability: ${what} (override in concrete fixture)`, 501)

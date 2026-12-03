@@ -27,8 +27,7 @@ import {
   createPluginKvStore,
   createPluginSessionDocStore,
 } from '../src/runtime/runtime-host-backend.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { cleanupDir, makeConversationSummary, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, cleanupDir, makeConversationSummary, makeTempDir } from './helpers.js'
 
 interface StoreHandle {
   store: HelmxStore

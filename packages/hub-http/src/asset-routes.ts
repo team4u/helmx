@@ -12,15 +12,22 @@ import {
   type SkillKitExportInput,
   type SkillKitRecordInput,
 } from '@helmx/protocol'
-import { MAX_ARTIFACT_BYTES, type ArtifactService, type KitSyncService } from '../services/index.js'
-import type { SkillStorePort } from '../platform-ports.js'
-import type { ConversationService } from '../runtime/conversation-service.js'
-import { readSkillForOperation, type ScopedSkillService } from '../runtime/scoped-skills.js'
+import {
+  MAX_ARTIFACT_BYTES,
+  readSkillForOperation,
+  parseSkillSaveBody,
+  requireIdParam,
+  ValidationError,
+  type ArtifactService,
+  type KitSyncService,
+  type SkillStorePort,
+  type ConversationService,
+  type ScopedSkillService,
+} from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { buildContentDisposition, errorResponse, jsonOk, readBinaryBodyWithLimit, readJsonBody, type JsonRedactor } from './http-utils.js'
 import { assertProcessRequestAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
-import { parseSkillSaveBody, requireIdParam, ValidationError } from './validate.js'
 import type { RouteContext } from './route-context.js'
 
 export interface AssetRoutesTarget {

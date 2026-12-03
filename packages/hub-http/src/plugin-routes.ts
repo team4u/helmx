@@ -13,14 +13,21 @@ import {
   HelmxError,
   isPluginSummaryActive,
   PLUGIN_CORE_OPERATIONS,
+  redactJsonValue,
   type CoreOperationSpec,
   type PluginManagementPort,
 } from '@helmx/protocol'
-import { redactJsonValue } from '../redact.js'
-import type { PluginHost } from '../plugins/index.js'
-import type { SecretStash } from '../services/index.js'
-import type { SessionDocEventHub } from '../runtime/events.js'
-import { readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../runtime/guards/plugin-guards.js'
+import {
+  readSanitizedPluginConfig,
+  resolvePluginDoctorTarget,
+  parseActionInvokeBody,
+  parseDocNameParam,
+  requireIdParam,
+  ValidationError,
+  type PluginHost,
+  type SecretStash,
+  type SessionDocEventHub,
+} from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { compressGzip, markStreamingJsonBody } from './gzip.js'
 import { errorResponse, jsonOk, readJsonBody, type JsonRedactor } from './http-utils.js'
@@ -28,12 +35,6 @@ import { assertProcessRequestAuth } from './process-auth.js'
 import { decodeSegment, findPluginRoute } from './route-match.js'
 import { snapshotDocOf } from './session-doc-routes.js'
 import { concatUint8Arrays, readBoundedChunks, stitchRemainingStream } from './stream-utils.js'
-import {
-  parseActionInvokeBody,
-  parseDocNameParam,
-  requireIdParam,
-  ValidationError,
-} from './validate.js'
 import type { RouteContext } from './route-context.js'
 
 export type PluginRoutesHost = Pick<

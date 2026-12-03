@@ -1,6 +1,6 @@
 /** `core:nodes`: node listing, Hub endpoints, remote upgrade, and TCP port-forwarding session management. */
 import { HelmxError, NODE_CORE_OPERATIONS } from '@helmx/protocol'
-import { ValidationError, requireHttpUrl } from '../../http/validate.js'
+import { ValidationError, requireHttpUrl } from '../../shared/request-validation.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'
 import { requireStrictSemverField, type CoreActionRegistrar } from './shared.js'

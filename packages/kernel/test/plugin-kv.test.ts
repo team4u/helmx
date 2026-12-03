@@ -19,8 +19,7 @@ import { SecretStash } from '../src/services/index.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { createGlobalDocumentStore, createPluginKvStore } from '../src/runtime/runtime-host-backend.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { cleanupDir, doctorPluginDir, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, cleanupDir, doctorPluginDir, makeTempDir } from './helpers.js'
 
 async function openKvEnv(
   dir: string,

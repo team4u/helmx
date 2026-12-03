@@ -11,20 +11,15 @@
  *   never depends on downstream `kernel.events.close()` so `server.close` never hangs.
  *
  * Static hosting policy lives here too: an explicit `webDistDir` is validated eagerly at startup
- * (fail fast `web_dist_invalid`) and the resulting `StaticServe` is injected into the kernel handler
- * as a port; the kernel itself never probes or resolves directories.
+ * (fail fast `web_dist_invalid`) and the resulting `StaticServe` is injected into the Web Standard
+ * `createHubHandler` as a port; the kernel itself never probes or resolves directories.
  */
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
 import { HelmxError } from '@helmx/protocol'
-import {
-  createHubHandler,
-  formatUrlHost,
-  type HubListenInfo,
-  type KernelHttpTarget,
-  type ProductRouteHandler,
-} from '@helmx/kernel'
+import { formatUrlHost, type HubListenInfo } from '@helmx/kernel'
+import { createHubHandler, type KernelHttpTarget, type ProductRouteHandler } from './hub.js'
 import type { NodeControlPort, NodeGatewayHandle } from '@helmx/envfabric'
 import { createStaticServe } from './static.js'
 

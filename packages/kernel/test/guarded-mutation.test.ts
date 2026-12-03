@@ -30,7 +30,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
-import { createHubHandler, type KernelHttpTarget } from '../src/http/index.js'
+import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { createEnvFabric } from '@helmx/envfabric'

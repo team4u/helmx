@@ -64,7 +64,7 @@ flowchart LR
   UI["@helmx/ui (Quiet Surface 设计原语)"]
   PluginClient["@helmx/plugin-client (插件前端 SDK)"]
   Hub["@helmx/hub (组合根与自升级协调器)"]
-  HubHTTP["@helmx/hub-http (node:http 传输适配与静态托管)"]
+  HubHTTP["@helmx/hub-http (HTTP/SSE 传输边界 + node:http 适配与静态托管)"]
   Web["@helmx/web (Web 控制台)"]
   CLI["@helmx/cli (命令行工具)"]
   NodePkg["@helmx/node (远端节点守护进程)"]
@@ -90,6 +90,7 @@ flowchart LR
 
   Kernel --> HubHTTP
   EnvFabric --> HubHTTP
+  EnvIO --> HubHTTP
   Protocol --> HubHTTP
   Kernel --> Hub
   Platform --> Hub
@@ -111,8 +112,8 @@ flowchart LR
 | `@helmx/protocol` | 全仓跨包 DTO、错误码、`UI_SURFACES`、`HOST_SLOT_CATALOG`、`CORE_CLI_COMMAND_PATHS` 与校验器；保持轻量、零运行时重依赖。 |
 | `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取（原子写、`FileNotFoundError`/`FileParseError` 安全读、路径键文件锁）、路径安全校验、命令执行与流压缩原语；并承载内核宿主与插件管理两侧共用的后端 TS 模块钩子（`registerPluginTsRoot`，进程内唯一实例）与预编译 `dist-client/` 读取器。 |
 | `@helmx/envfabric` | EnvFabric 纯机制：节点连接注册表（`/ws/node` WS+birpc 网关）、本地/远端 `ExecutionEnv`、作用域环境变量组装、TCP 透传隧道、文件修改串行队列与升级等待器；`createEnvFabric` 只暴露 `execution`（运行时执行端口）与 `control`（受控连接/健康/升级/tunnel/output-sink + `attach(server)` 挂载节点网关）两个结构端口，`registry` 为实现内部（测试经 `@helmx/envfabric/testing` 钩子访问）；仅依赖 `@helmx/protocol` 与 `@helmx/env-io`，不含 NodeManager/HTTP 路由等策略。 |
-| `@helmx/kernel` | 微内核引擎与 Web 标准 HTTP 处理器 `createHubHandler`（鉴权、CORS、核心与插件路由、JSON gzip）；通用 `PluginHost` 只保留注册 / 生命周期 / Hook / Capability / Action / Tool / Route / UI / liveTasks 机制，并经 `PluginManagementHost` 端口（`managementHost()`）被外部插件管理驱动；跨节点执行只持消费侧窄端口 `ExecutionTargetPort`（`packages/kernel/src/runtime/execution-ports.ts`）与 `NodeControlPort`，fabric 由必填 `KernelRuntimeOptions.execution` factory 创建且 kernel 绝不 import `createEnvFabric`；**绝不**导入 `@helmx/plugins`、`@helmx/plugin-build`、`@helmx/hub`、`@helmx/hub-http`、`@helmx/web` 或 `@helmx/platform`（平台目录只经内核消费侧窄端口 `packages/kernel/src/platform-ports.ts` 接入，会话运行时仅读取端、禁 service locator，缺失注入即 `platform_unavailable`）。 |
-| `@helmx/hub-http` | node:http 监听与 Web Request/Response 适配（`startHub`，默认 3202）、生产静态托管（`createStaticServe`，`webDistDir` 显式校验失败即 `web_dist_invalid`），并在内核暴露 `nodeControl` 时经 `NodeControlPort.attach(server)` 挂载 `/ws/node` 与隧道网关（不触碰 registry）；零业务逻辑，依赖 `@helmx/kernel` 与 `@helmx/envfabric`。 |
+| `@helmx/kernel` | 微内核引擎：会话运行时、事件总线（`EventHub` / `SessionDocEventHub` 的 seq、快照+订阅/replay/goLive 原子窗口全部留内核）、与传输无关的请求校验（`packages/kernel/src/shared/request-validation.ts`，`core:*` 动作与 HTTP 路由同源）；通用 `PluginHost` 只保留注册 / 生命周期 / Hook / Capability / Action / Tool / Route / UI / liveTasks 机制，并经 `PluginManagementHost` 端口（`managementHost()`）被外部插件管理驱动；跨节点执行只持消费侧窄端口 `ExecutionTargetPort`（`packages/kernel/src/runtime/execution-ports.ts`）与 `NodeControlPort`，fabric 由必填 `KernelRuntimeOptions.execution` factory 创建且 kernel 绝不 import `createEnvFabric`；`KernelRuntime` 结构满足 `@helmx/hub-http` 的 `CoreRoutesTarget` 等路由端口；**绝不**导入 `@helmx/plugins`、`@helmx/plugin-build`、`@helmx/hub`、`@helmx/hub-http`、`@helmx/web` 或 `@helmx/platform`（平台目录只经内核消费侧窄端口 `packages/kernel/src/platform-ports.ts` 接入，会话运行时仅读取端、禁 service locator，缺失注入即 `platform_unavailable`）。 |
+| `@helmx/hub-http` | HTTP/SSE 传输边界：Web 标准 `createHubHandler`（Bearer 门禁、CORS、`503 hub_starting`、核心/插件/产品路由静态分发表、JSON gzip、process-token 授权与 Plan guard 下传）、node:http 监听与 Web Request/Response 适配（`startHub`，默认 3202）、生产静态托管（`createStaticServe`，`webDistDir` 显式校验失败即 `web_dist_invalid`），并在内核暴露 `nodeControl` 时经 `NodeControlPort.attach(server)` 挂载 `/ws/node` 与隧道网关（不触碰 registry）；只经 `CoreRoutesTarget` 等结构端口与内核公开入口消费内核，零业务状态，依赖 `@helmx/kernel`、`@helmx/envfabric`、`@helmx/env-io` 与 `@helmx/protocol`。 |
 | `@helmx/platform` | `~/.helmx` 平台目录服务的默认实现（`profiles/`、`templates.json`、`providers.json`、`credentials.json`，并派生模型目录数据源 `modelSource`）；仅依赖 `@helmx/protocol` + `@helmx/env-io`，以 `createPlatform(host)` 工厂交给组合根注入 `KernelRuntimeOptions.platform`，结构对接在 Hub 处类型检查。 |
 | `@helmx/plugins` | 18 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
 | `@helmx/hub` | 唯一组合根；装配内核实例（注入 `createPlatform` / `createEnvFabric` / `createPluginManagement` 三默认实现，均可覆盖；每 Hub 恰一份 EnvFabric，同一 `control` 端口同时供内核与 `startHub` 节点网关使用）、挂载默认内置插件列表，经 `@helmx/hub-http` 的 `startHub` 监听端口，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |

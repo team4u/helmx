@@ -7,13 +7,8 @@
  * - Outbound JSON is redacted value-by-value through redactJsonValue (preserving stash markers and
  *   preventing secrets with quotes/newlines from escaping via serialization) before stringifying.
  */
-import { HelmxError } from '@helmx/protocol'
-import { redactJsonValue } from '../redact.js'
-
-// BodyError/readBody are consolidated in @helmx/protocol (single shared implementation for kernel and plugins);
-// imported here for internal kernel use and re-exported to keep existing relative imports stable.
-import { BodyError, readBody } from '@helmx/protocol'
-import { stripUndefinedProperties } from '../shared/json.js'
+import { HelmxError, redactJsonValue, BodyError, readBody } from '@helmx/protocol'
+import { stripUndefinedProperties } from '@helmx/kernel'
 import { concatUint8Arrays, readBoundedChunks } from './stream-utils.js'
 
 export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024 // 1 MiB
@@ -229,5 +224,3 @@ export function buildContentDisposition(name: string, inline: boolean): string {
   const encodedName = encodeURIComponent(name).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
   return `${disposition}; filename="${fallbackName}"; filename*=UTF-8''${encodedName}`
 }
-
-export { BodyError, readBody }

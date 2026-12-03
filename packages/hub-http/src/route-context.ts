@@ -8,7 +8,7 @@
  */
 import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
 import { errorResponse, readBinaryBodyWithLimit, type JsonRedactor } from './http-utils.js'
-import { ValidationError } from './validate.js'
+import { ValidationError } from '@helmx/kernel'
 
 export interface RouteContext {
   request: Request

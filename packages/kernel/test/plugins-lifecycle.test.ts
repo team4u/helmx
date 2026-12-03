@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { SecretStash, AuthService } from '../src/services/index.js'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 
-import { createHubHandler, type KernelHttpTarget } from '../src/http/index.js'
+import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import { KernelRuntime, createDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'

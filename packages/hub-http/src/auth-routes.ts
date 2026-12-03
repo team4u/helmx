@@ -4,7 +4,7 @@
  * and pre-allowed in hub.ts; all other auth subpaths return 404).
  */
 import { AUTH_CORE_OPERATIONS, HelmxError } from '@helmx/protocol'
-import type { AuthService } from '../services/index.js'
+import type { AuthService } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { bearerToken, errorResponse, isSetupOriginAllowed, type JsonRedactor } from './http-utils.js'
 import type { RouteContext } from './route-context.js'

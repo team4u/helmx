@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { createHubHandler } from '@helmx/kernel'
+import { createHubHandler } from '@helmx/hub-http'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { COMPOSER_STATUS_SLOT, HelmxError } from '@helmx/protocol'

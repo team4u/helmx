@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { AuthService } from '../src/services/index.js'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 
-import { createHubHandler, type KernelHttpTarget } from '../src/http/index.js'
+import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, type PluginConfigStore } from '../src/plugins/index.js'
 import type { PluginBuildProvider } from '@helmx/protocol'

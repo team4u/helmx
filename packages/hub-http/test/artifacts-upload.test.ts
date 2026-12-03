@@ -22,16 +22,18 @@ import {
   MAX_ARTIFACT_BYTES,
   sanitizeUploadFilename,
   ensureDataDir,
-} from '../src/services/index.js'
-import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+  ProcessTokenAuthority,
+  PluginHost,
+  type PluginHostBackend,
+} from '@helmx/kernel'
 
 import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
-import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
-import { createHubHandler } from '../src/http/index.js'
-import type { HttpEventHub, KernelHttpTarget } from '../src/http/index.js'
+import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/index.js'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, cleanupDir, deferred, makeConversationSummary, makeTempDir } from './helpers.js'
+import { MemoryDocStore } from '@helmx/kernel/testing'
+import { deferred, makeConversationSummary } from '@helmx/test-kit'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 
 // ---------------------------------------------------------------------------
 // Test harness

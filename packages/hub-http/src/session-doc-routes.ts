@@ -6,13 +6,15 @@
  * checks plugin/session-doc service availability (`501 not_implemented` when missing),
  * and delegates to `kernel.sessionDocEvents.multiplexResponse(...)` without modifying `plugin-routes.ts`.
  */
-import { HelmxError, parseSessionDocSubParam } from '@helmx/protocol'
-import type { PublicPluginSessionDoc, SessionDocSubscription } from '@helmx/protocol'
-import type { PluginHost } from '../plugins/index.js'
-import type { SessionDocEventHub } from '../runtime/events.js'
+import {
+  HelmxError,
+  parseSessionDocSubParam,
+  type PublicPluginSessionDoc,
+  type SessionDocSubscription,
+} from '@helmx/protocol'
+import { type PluginHost, type SessionDocEventHub, ValidationError } from '@helmx/kernel'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
 import type { RouteContext } from './route-context.js'
-import { ValidationError } from './validate.js'
 
 export interface SessionDocRoutesTarget {
   readonly plugins?: Pick<PluginHost, 'getPublicSessionDoc'>

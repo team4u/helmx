@@ -26,7 +26,7 @@ import {
   type PluginSearchItem,
   type PluginSearchProvider,
 } from '@helmx/protocol'
-import { createHubHandler } from '@helmx/kernel'
+import { createHubHandler } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../hub/src/app.js'
 import { CHANGES_PLUGIN_ID, CHANGES_SCREEN_ID } from '../src/changes.js'

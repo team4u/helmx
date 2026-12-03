@@ -26,15 +26,15 @@ import {
   type PluginConfigStore,
   type PluginHostBackend,
 } from '../src/plugins/index.js';
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
 import {
+  createPluginHostBackendFixture,
   MemoryDocStore,
   assertRejectsCode,
   cleanupDir,
   makeConversationSummary,
   makeTempDir,
-} from './helpers.js';
+} from './helpers.js'
 
 // ---------------------------------------------------------------------------
 // Test infrastructure

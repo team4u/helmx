@@ -16,8 +16,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { HelmxError, type CoreOperationSpec } from '@helmx/protocol'
-import { createCoreOperationRouter } from '../src/http/core-operation-router.js'
-import { handleApi } from '../src/http/routes.js'
+import { createCoreOperationRouter, handleApi, type CoreRoutesTarget } from '../src/index.js'
 import {
   parseConversationCompactBody,
   parseConversationInit,
@@ -26,10 +25,9 @@ import {
   parseInputBody,
   parseProfileBody,
   ValidationError,
-} from '../src/http/validate.js'
-import type { CoreRoutesTarget } from '../src/http/routes.js'
+} from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
-import { cleanupDir, makeTempDir } from './helpers.js'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 
 type CallLog = Record<string, unknown[]>
 

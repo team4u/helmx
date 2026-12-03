@@ -2,17 +2,31 @@
  * Node domain routes: /api/nodes (list/issue/remove/upgrade/port-forwarding) and
  * POST /api/env/exec (cross-node command execution, NDJSON streaming or single JSON response).
  */
-import { HelmxError, NODE_CORE_OPERATIONS, isStrictSemver, isValidNodeId, REQUEST_SCHEMAS, stripSemverVPrefix, type EnvExecStreamFrame, type NodeIssuedToken } from '@helmx/protocol'
-import type { SecretStash } from '../services/index.js'
-import type { NodeManager } from '../runtime/node-manager.js'
+import {
+  HelmxError,
+  NODE_CORE_OPERATIONS,
+  isStrictSemver,
+  isValidNodeId,
+  REQUEST_SCHEMAS,
+  stripSemverVPrefix,
+  redactJsonValue,
+  isAbsoluteTargetPath,
+  type EnvExecStreamFrame,
+  type NodeIssuedToken,
+} from '@helmx/protocol'
+import {
+  assertBodySchema,
+  requireHttpUrl,
+  requireUtf16LengthAtMost,
+  ValidationError,
+  type SecretStash,
+  type NodeManager,
+} from '@helmx/kernel'
 import type { NodeForwardService } from '@helmx/envfabric'
-import { redactJsonValue } from '../redact.js'
-import { isAbsoluteTargetPath } from '@helmx/protocol'
 import { jsonOk, errorResponse, readJsonBody, type JsonRedactor } from './http-utils.js'
 import { assertProcessRequestAuth } from './process-auth.js'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { decodeSegment } from './route-match.js'
-import { assertBodySchema, requireHttpUrl, requireUtf16LengthAtMost, ValidationError } from './validate.js'
 import type { RouteContext } from './route-context.js'
 import { parseOptionalJsonObjectBody } from './route-context.js'
 

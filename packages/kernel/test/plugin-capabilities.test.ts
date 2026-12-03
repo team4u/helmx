@@ -9,8 +9,7 @@ import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ModelTiersCapability, type ModelTierSpec } from '@helmx/protocol'
 import { PluginHost } from '../src/plugins/index.js'
 import { KernelRuntime } from '../src/runtime/runtime.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
 function makeHost(dataDir: string): PluginHost {

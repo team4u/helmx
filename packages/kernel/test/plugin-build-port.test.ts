@@ -26,8 +26,7 @@ import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { MemoryDocStore, cleanupDir, doctorPluginDir, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, MemoryDocStore, cleanupDir, doctorPluginDir, makeTempDir } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
 let dataDir: string

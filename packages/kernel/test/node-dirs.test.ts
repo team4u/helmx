@@ -18,7 +18,7 @@ import { FileError, err, ok } from '@earendil-works/pi-durable/env'
 import { HelmxError } from '@helmx/protocol'
 import { createEnvFabric, createLocalExecutionEnv } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
-import { handleApi, type CoreRoutesTarget } from '../src/http/routes.js'
+import { handleApi, type CoreRoutesTarget } from '@helmx/hub-http'
 import { listNodeDirectories } from '../src/runtime/node-manager/dir-browser.js'
 
 async function makeTempDir(prefix: string): Promise<string> {

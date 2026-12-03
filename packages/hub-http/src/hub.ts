@@ -20,8 +20,12 @@
  * or compress it (gzip only applies to `application/json`, see `gzip.ts`); disconnect (`signal` abort) cancels
  * subscriptions inside the events implementation.
  *
- * Static hosting: non-`/api` GET/HEAD requests are dispatched to the injected `StaticServePort` (built by the
- * composition root, see `@helmx/hub-http`); the kernel never resolves or probes directories itself.
+ * Static hosting: non-`/api` GET/HEAD requests are dispatched to the injected `StaticServePort` (built by
+ * `startHub({ webDistDir })` in `node-server.ts`); neither the handler nor the kernel resolves or probes directories.
+ *
+ * Boundary: `kernel` is a structural port (`KernelHttpTarget` = `CoreRoutesTarget`) satisfied by `KernelRuntime`;
+ * the event bus (snapshot/replay/goLive windows), request validation and every domain service stay in
+ * `@helmx/kernel` — this package only authenticates, dispatches, encodes and compresses.
  */
 import {
   bearerToken,

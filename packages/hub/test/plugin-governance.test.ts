@@ -17,8 +17,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { ConfigService, PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { CredentialService } from '@helmx/platform'
-import { HelmxPluginConfigStore } from '@helmx/kernel/testing'
-import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
+import { HelmxPluginConfigStore, createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   createHubTestApp,
   managementOf,

@@ -1,16 +1,72 @@
 /**
- * `@helmx/hub-http`: Hub HTTP transport adapter and production static asset hosting.
+ * `@helmx/hub-http`: Hub HTTP transport boundary (Web Standard `Request` -> `Response`) and node adapter.
  *
- * - `startHub(options)`: node:http listener (defaults to 3202 / 127.0.0.1; tests should pass `port: 0`)
- *   wrapping the kernel's Web Standard `createHubHandler`; attaches the `/ws/node` and node tunnel
- *   gateways through the kernel's EnvFabric `control` port (`nodeControl.attach`) when the kernel exposes one,
- *   and hosts `webDistDir` static
- *   assets when configured.
+ * - `createHubHandler(kernel | options)`: Bearer gate + CORS + `503 hub_starting` + core/plugin/product routing
+ *   (domain routes under `routes.ts`, shared matcher/validation/auth/process-auth primitives); static assets are
+ *   served through an injected `StaticServePort`.
+ * - `startHub(options)`: node:http listener (defaults to 3202 / 127.0.0.1; tests should pass `port: 0`) wrapping
+ *   `createHubHandler`; attaches the `/ws/node` and node tunnel gateways through the kernel's EnvFabric
+ *   `control` port (`nodeControl.attach`) when the kernel exposes one, and hosts `webDistDir` static assets.
  * - `createStaticServe(dir)`: path-contained static file server (SPA fallback + on-demand cached gzip).
  *
- * API routing, authentication, CORS and JSON gzip stay in `@helmx/kernel` (`createHubHandler`); this
- * package only converts between node:http and Web Request/Response and serves files (zero business logic).
+ * The kernel runtime structurally satisfies the `*RoutesTarget` ports below; this package is its only
+ * consumer of those ports and never reaches into kernel state beyond the public `@helmx/kernel` API
+ * (event bus state, snapshot/replay windows and validation stay in the kernel).
  */
+export {
+  createHubHandler,
+  type HubHandlerOptions,
+  type KernelHttpTarget,
+  type ProductRouteContext,
+  type ProductRouteHandler,
+  type StaticServePort,
+} from './hub.js'
+export { handleApi, type CoreRoutesTarget, type HandleApiOptions, type HttpEventHub } from './routes.js'
+export type { AuthRoutesTarget } from './auth-routes.js'
+export {
+  handleArtifactsDomain,
+  handleSkillsDomain,
+  type AssetRoutesTarget,
+  type ConversationArtifactUploadTarget,
+} from './asset-routes.js'
+export {
+  handleAsksDomain,
+  handleConversationsDomain,
+  handleSearchDomain,
+  type ConversationRoutesTarget,
+} from './conversation-routes.js'
+export { createCoreOperationRouter, type CoreOperationHttpHandlerContext } from './core-operation-router.js'
+export {
+  handleCredentialsDomain,
+  handleModelsDomain,
+  handleProvidersDomain,
+  type ModelRoutesTarget,
+} from './model-routes.js'
+export { handleEnvExecDomain, handleNodeDomain, type NodeRoutesTarget } from './node-routes.js'
+export { handleOmniboxDomain, type OmniboxRoutesTarget } from './omnibox-routes.js'
+export {
+  handleActionsDomain,
+  handlePluginsDomain,
+  PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES,
+  type PluginRoutesHost,
+  type PluginRoutesTarget,
+  type PluginRoutesStash,
+} from './plugin-routes.js'
+export { handleProfilesDomain, type ProfileRoutesTarget } from './profile-routes.js'
+export { handleTemplatesDomain, type TemplateRoutesTarget } from './template-routes.js'
+export { handleSessionDocsDomain, type SessionDocRoutesTarget } from './session-doc-routes.js'
+export {
+  DEFAULT_MAX_BODY_BYTES,
+  jsonOk,
+  errorResponse,
+  errorToResponse,
+  makeJsonRedactor,
+  readBinaryBodyWithLimit,
+  readJsonBody,
+  readJsonValue,
+  type JsonRedactor,
+} from './http-utils.js'
+export { decodeSegment, decodeSegments, PathDecodeError } from './route-match.js'
 export {
   startHub,
   writeWebResponse,

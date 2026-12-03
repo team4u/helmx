@@ -29,12 +29,12 @@ import {
   type PluginSessionDocStore,
 } from '../src/plugins/index.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { SessionDocEventHub } from '../src/runtime/events.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
+  createPluginHostBackendFixture,
   MemoryDocStore,
   cleanupDir,
   makeConversationSummary,
