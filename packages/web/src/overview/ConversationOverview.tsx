@@ -550,7 +550,8 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
   const profileOptions = useMemo(() => overviewProfileOptions(allKnownCards), [allKnownCards])
   const nodeOptions = useMemo(() => overviewNodeOptions(allKnownCards), [allKnownCards])
   // 来源筛选仅在非已归档视图且存在自动化会话（或已选非默认 human，防深链困住）时展示。
-  const hasAutomatedCards = useMemo(() => cards.some((card) => card.automated), [cards])
+  const automatedCount = useMemo(() => cards.filter((card) => card.automated).length, [cards])
+  const hasAutomatedCards = automatedCount > 0
   const automatedNeedsAttentionCount = useMemo(
     () => cards.filter((card) => card.automated && card.bucket === 'needs_attention').length,
     [cards],
@@ -558,9 +559,9 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
   const sourcePoolTotal = useMemo(() => {
     if (isArchivedView) return archivedCards.length
     if (sourceFilter === 'human') return cards.filter((card) => !card.automated).length
-    if (sourceFilter === 'automated') return cards.filter((card) => card.automated).length
+    if (sourceFilter === 'automated') return automatedCount
     return cards.length
-  }, [isArchivedView, archivedCards.length, cards, sourceFilter])
+  }, [isArchivedView, archivedCards.length, cards, sourceFilter, automatedCount])
   const showSourceFilter = !isArchivedView && (sourceFilter !== 'human' || hasAutomatedCards)
   const anySubFilterActive =
     profileFilter !== '' ||
@@ -782,7 +783,13 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
                 aria-label={t('shell.overview.sourceFilterLabel')}
                 options={[
                   { value: 'human', label: t('shell.overview.sourceHuman') },
-                  { value: 'automated', label: t('shell.overview.sourceAutomated') },
+                  {
+                    value: 'automated',
+                    label:
+                      automatedCount > 0
+                        ? t('shell.overview.sourceAutomatedWithCount', { count: automatedCount })
+                        : t('shell.overview.sourceAutomated'),
+                  },
                   { value: 'all', label: t('shell.overview.sourceFilter') },
                 ]}
                 value={sourceFilter}

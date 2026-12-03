@@ -311,12 +311,33 @@ test('ConversationTimeline: 暂停态点击丢弃仅调 withdraw 不进编辑；
     await act(async () => {})
 
     const discardBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Discard queued message"]')
-    assert.equal(discardBtns.length, 1, '仅人类排队胶囊渲染丢弃按钮')
+    assert.equal(discardBtns.length, 2, 'human 与 agent 排队胶囊均渲染丢弃按钮')
     await act(async () => {
       discardBtns[0]!.click()
     })
     assert.deepEqual(withdraws, [{ id: 1, submissionId: 31 }])
     assert.equal(editCalls.length, 0, '丢弃操作不得触发编辑回填')
+
+    await act(async () => {
+      discardBtns[1]!.click()
+    })
+    assert.deepEqual(withdraws, [
+      { id: 1, submissionId: 31 },
+      { id: 1, submissionId: 32 },
+    ], 'agent 排队胶囊也支持直接丢弃')
+    assert.equal(editCalls.length, 0, 'agent 丢弃操作同样不得触发编辑回填')
+
+    const editBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Withdraw queue and edit"]')
+    assert.equal(editBtns.length, 2, 'human 与 agent 排队胶囊均渲染撤回并编辑按钮')
+    await act(async () => {
+      editBtns[1]!.click()
+    })
+    assert.deepEqual(withdraws, [
+      { id: 1, submissionId: 31 },
+      { id: 1, submissionId: 32 },
+      { id: 1, submissionId: '32' },
+    ])
+    assert.deepEqual(editCalls, [{ text: '子代理汇报' }], 'agent 排队胶囊点击编辑应撤回并回填文本')
 
     const sendQueuedBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Send the queued messages now"]')
     assert.ok(sendQueuedBtn, '空闲排队横幅应渲染立即发送按钮')
@@ -411,7 +432,7 @@ test('coalesceAdjacent: 相邻同类插件卡合并为一个卡片，不跨助�
   assert.notEqual(clsWhenReleasedEmpty, '')
 })
 
-test('HumanMessage & ConversationTimeline: 仅运行中 followUp 且 origin=agent 渲染立即冲刷按钮，调用 promote API 且不开放编辑/丢弃', { timeout: 60_000 }, async () => {
+test('HumanMessage & ConversationTimeline: 运行中 followUp + origin=agent 渲染立即冲刷按钮，且 human/agent 排队均支持编辑与丢弃', { timeout: 60_000 }, async () => {
   const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
   const { conversationsApi } = await import('../src/lib/api.js')
   const originalPromote = conversationsApi.promote
@@ -477,7 +498,8 @@ test('HumanMessage & ConversationTimeline: 仅运行中 followUp 且 origin=agen
 
     const flushBtns = host.querySelectorAll<HTMLButtonElement>('button.msg-queued-promote-btn')
     assert.equal(flushBtns.length, 1, '仅运行中的 followUp + origin=agent 渲染立即冲刷按钮')
-    assert.equal(host.querySelectorAll('button[aria-label="Discard queued message"]').length, 1, '仅 human 排队渲染丢弃按钮，agent 绝不开放丢弃/编辑')
+    assert.equal(host.querySelectorAll('button[aria-label="Discard queued message"]').length, 3, 'human 与 agent 排队胶囊均渲染丢弃按钮')
+    assert.equal(host.querySelectorAll('button[aria-label="Withdraw queue and edit"]').length, 3, 'human 与 agent 排队胶囊均渲染撤回并编辑按钮')
     await act(async () => {
       flushBtns[0]!.click()
     })

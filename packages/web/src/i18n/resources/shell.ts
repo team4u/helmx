@@ -243,7 +243,8 @@ export const shellMessages = {
   'shell.overview.sourceFilter': { en: 'All sources', 'zh-CN': '全部来源' },
   'shell.overview.sourceFilterLabel': { en: 'Filter by source', 'zh-CN': '按来源筛选' },
   'shell.overview.sourceHuman': { en: 'Conversations', 'zh-CN': '人类对话' },
-  'shell.overview.sourceAutomated': { en: 'Automated', 'zh-CN': '自动化任务' },
+  'shell.overview.sourceAutomated': { en: 'Automated', 'zh-CN': '自动化会话' },
+  'shell.overview.sourceAutomatedWithCount': { en: 'Automated ({count})', 'zh-CN': '自动化会话 ({count})' },
   'shell.overview.automatedNeedsAttention': {
     en: '{count} automated task(s) need attention',
     'zh-CN': '有 {count} 个自动化任务需要处理',

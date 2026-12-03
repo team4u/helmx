@@ -42,7 +42,7 @@ import {
   isCaretAtFirstLine,
   isComposerSubmitEnterEvent,
   isPlainArrowUpEvent,
-  latestHumanQueuedInput,
+  latestRecallableQueuedInput,
 } from '../src/conversation/keybindings-model.js'
 import { resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, resetStandbyDrafts } from '../src/conversation/standby-model.js'
 
@@ -98,28 +98,38 @@ describe("composer-keybindings", () => {
     assert.equal(canRecallOnArrowUp('\nsecond', 1), false)
   })
 
-  test('keybindings-model: latestHumanQueuedInput ignores agent/trigger and takes the newest human queued input', { timeout: 60_000 }, () => {
+  test('keybindings-model: latestRecallableQueuedInput skips trigger and takes the newest human or agent queued input', { timeout: 60_000 }, () => {
     const q = (id: string, sub: string, origin: QueuedConversationInput['origin'], createdAt: number): QueuedConversationInput => ({
       id, submissionId: sub, text: `msg-${id}`, mode: 'followUp', origin, createdAt,
     })
-    assert.equal(latestHumanQueuedInput(undefined), undefined)
-    assert.equal(latestHumanQueuedInput([]), undefined)
-    assert.equal(latestHumanQueuedInput([q('a1', '1', 'agent', 10), q('t1', '2', 'trigger', 20)]), undefined)
+    assert.equal(latestRecallableQueuedInput(undefined), undefined)
+    assert.equal(latestRecallableQueuedInput([]), undefined)
+    assert.equal(latestRecallableQueuedInput([q('t1', '2', 'trigger', 20)]), undefined)
 
-    // Different times: take the human input with the greatest createdAt, ignoring newer agent items
-    const picked = latestHumanQueuedInput([
+    // Agent queued inputs are recallable while triggers are skipped
+    assert.equal(latestRecallableQueuedInput([q('a1', '1', 'agent', 10), q('t1', '2', 'trigger', 20)])?.id, 'a1')
+
+    // Different times: take the human/agent input with the greatest createdAt
+    const pickedAgent = latestRecallableQueuedInput([
       q('h1', '10', 'human', 100),
       q('h2', '11', 'human', 200),
       q('a1', '12', 'agent', 300),
+      q('t1', '13', 'trigger', 400),
     ])
-    assert.equal(picked?.id, 'h2')
+    assert.equal(pickedAgent?.id, 'a1')
+
+    const pickedHuman = latestRecallableQueuedInput([
+      q('a1', '12', 'agent', 150),
+      q('h2', '11', 'human', 200),
+    ])
+    assert.equal(pickedHuman?.id, 'h2')
 
     // Equal createdAt: take the queue-tail item
-    const tiePicked = latestHumanQueuedInput([
+    const tiePicked = latestRecallableQueuedInput([
       q('h1', '10', 'human', 50),
-      q('h2', '11', 'human', 50),
+      q('a2', '11', 'agent', 50),
     ])
-    assert.equal(tiePicked?.id, 'h2')
+    assert.equal(tiePicked?.id, 'a2')
   })
 
   test('keybindings-model: an unsupported thinking level clamps to the nearest supported level like the kernel', { timeout: 60_000 }, () => {
@@ -441,10 +451,10 @@ describe("composer-keybindings", () => {
   })
 
   // ---------------------------------------------------------------------------
-  // 4. ↑ prefers withdrawing the newest human queued input -> falls back to history editing when the queue is empty
+  // 4. ↑ prefers withdrawing the newest recallable (human/agent) queued input -> falls back to history editing
   // ---------------------------------------------------------------------------
 
-  test('↑ (empty draft, first line): withdraws the newest human queued input and prefills, without the history-rollback banner', { timeout: 60_000 }, async () => {
+  test('↑ (empty draft, first line): withdraws the newest human or agent queued input and prefills, without the history-rollback banner', { timeout: 60_000 }, async () => {
     const withdrawCalls: Array<{ id: number; subId: string | number }> = []
     conversationsApi.withdraw = (async (id, subId) => {
       withdrawCalls.push({ id, subId })
@@ -474,7 +484,7 @@ describe("composer-keybindings", () => {
           createdAt: 20,
           attachments: [{ id: 'art-9', name: 'spec.md', mimeType: 'text/markdown', size: 128 }],
         },
-        { id: 'q-3', submissionId: '23', text: 'agent 后台汇报', mode: 'followUp', origin: 'agent', createdAt: 30 },
+        { id: 'q-t', submissionId: '24', text: '定时触发', mode: 'followUp', origin: 'trigger', createdAt: 30 },
       ],
     }
 
@@ -502,7 +512,7 @@ describe("composer-keybindings", () => {
     })
     assert.equal(withdrawCalls.length, 0, '↑ withdraws nothing from the queue on a non-empty draft')
 
-    // With the draft cleared, plain ↑ withdraws the newest human queued item q-2 (submissionId='22')
+    // With the draft cleared, plain ↑ withdraws the newest recallable queued item q-2 (submissionId='22'), skipping trigger q-t
     await act(async () => {
       typeInto(ta, '')
     })
@@ -515,9 +525,44 @@ describe("composer-keybindings", () => {
     assert.equal(ta.value, '最新人类插话', 'the queued message text is prefilled')
     assert.ok(host.textContent?.includes('spec.md'), 'the queued attachments prefill too')
     assert.ok(host.querySelector('.composer-edit-banner') === null, 'a queued withdrawal never triggers the history-rollback banner')
+
+    // When a newer agent queued input is present on a clean draft, ↑ withdraws and prefills it too
+    const removeAttachmentBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Remove attachment spec.md"]')
+    assert.ok(removeAttachmentBtn !== null)
+    await act(async () => {
+      removeAttachmentBtn.click()
+    })
+    const agentLive: ConversationLive = {
+      conversationId: 7,
+      text: '正在输出',
+      tools: [],
+      updatedAt: 101,
+      queuedInputs: [
+        { id: 'q-2', submissionId: '22', text: '最新人类插话', mode: 'steer', origin: 'human', createdAt: 20 },
+        { id: 'q-3', submissionId: '23', text: 'agent 后台指令', mode: 'followUp', origin: 'agent', createdAt: 35 },
+      ],
+    }
+    act(() => {
+      store.updateLive((prev) => ({
+        ...prev,
+        conversationLives: { ...prev.conversationLives, 7: agentLive },
+      }))
+    })
+    await act(async () => {
+      typeInto(ta, '')
+    })
+    await act(async () => {
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    })
+    await act(async () => {})
+    assert.deepEqual(withdrawCalls, [
+      { id: 7, subId: '22' },
+      { id: 7, subId: '23' },
+    ])
+    assert.equal(ta.value, 'agent 后台指令', 'queued agent input is withdrawn and prefilled on ↑')
   })
 
-  test('↑ (no human queued input): falls back to editing the previous historical human message', { timeout: 60_000 }, async () => {
+  test('↑ (no recallable queued input): falls back to editing the previous historical human message', { timeout: 60_000 }, async () => {
     const conv = makeConv({ id: 8, status: 'idle' })
     const detail: ConversationDetail = {
       ...conv,

@@ -265,8 +265,7 @@ export function ConversationPane({
   const profileStarters = pinnedStarters.length > 0 ? pinnedStarters : undefined
   const enabledPluginIds = collectEnabledPluginIds(plugins)
   const canCreateThread = profile !== undefined &&
-    isHumanSelectableProfile(profile, enabledPluginIds) &&
-    (conversation.ownedBy ?? 'human') === 'human'
+    isHumanSelectableProfile(profile, enabledPluginIds)
   const archived = isConversationArchived(conversation)
   const canManageArchive = isConversationArchivable(conversation)
   const commitTitle = (): void => {

@@ -1585,4 +1585,80 @@ describe('TemplateSlotComposer & starter integration', () => {
     await flushMacrotask(0)
     assert.deepEqual(opened[2], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
   })
+
+  test('Composer on ownedBy=helmx conversation enables + menu templates, manage entry, / templates, enabled TemplateSlotComposer, and one-turn preset submit', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
+    const origSubmit = conversationsApi.submitInput
+    conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => {
+      submits.push({ id, payload })
+      return { submissionId: 's-helmx-tpl' }
+    }) as unknown as typeof conversationsApi.submitInput
+
+    try {
+      const conv = makeConv(88, { ownedBy: 'helmx', status: 'idle' })
+      const globalTemplates: PromptTemplate[] = [
+        {
+          id: 'subagent-check',
+          label: '子代理核验',
+          prompt: '请核验 {{目标}} 的结果',
+          model: 'openai/gpt-5',
+          thinkingLevel: 'high',
+        },
+      ]
+      const store = makeStore({
+        locale: 'zh-CN',
+        templates: globalTemplates,
+        conversations: [conv],
+        conversationDetails: { 88: { ...conv, entries: [] } },
+        primaryTarget: { kind: 'conversation', conversationId: 88 },
+      })
+
+      mounted = await mountDomRoot(
+        e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
+      )
+
+      // 1. `+` menu exposes profile starters, global templates, and manage templates on ownedBy=helmx
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+        )
+      })
+      assert.ok(document.body.querySelector('.composer-plus-menu-starters') !== null, 'helmx conversation exposes profile starters')
+      const globalGroup = document.body.querySelector<HTMLElement>('.composer-plus-menu-global-templates')
+      assert.ok(globalGroup !== null, 'helmx conversation exposes global templates')
+      assert.ok(document.body.querySelector('button.composer-plus-menu-manage-trigger') !== null, 'helmx conversation exposes manage templates trigger')
+
+      const item = globalGroup.querySelector<HTMLElement>('[role="menuitem"]')!
+      assert.ok(item !== null)
+      await act(async () => {
+        item.click()
+      })
+
+      // 2. TemplateSlotComposer is enabled (not disabled) and one-turn preset is staged & submitted
+      const editor = mounted.host.querySelector<HTMLElement>('[data-template-slot-composer]')!
+      assert.ok(editor !== null, 'TemplateSlotComposer opens on ownedBy=helmx')
+      const slotInput = editor.querySelector<HTMLInputElement>('input[data-slot-name="目标"]')!
+      assert.ok(slotInput !== null && !slotInput.disabled, 'TemplateSlotComposer input is enabled on ownedBy=helmx')
+      assert.match(mounted.host.textContent ?? '', /临时/, 'one-turn preset staged on ownedBy=helmx')
+
+      await act(async () => {
+        typeIntoControl(slotInput, '构建产物')
+      })
+      await act(async () => {
+        dispatchKey(slotInput, 'Enter')
+      })
+      await flushMacrotask(10)
+      assert.equal(submits.length, 1)
+      assert.deepEqual(submits[0]!.payload, {
+        text: '请核验 构建产物 的结果',
+        origin: 'human',
+        model: 'openai/gpt-5',
+        thinkingLevel: 'high',
+        modelScope: 'nextTurn',
+      })
+    } finally {
+      conversationsApi.submitInput = origSubmit
+    }
+  })
 })

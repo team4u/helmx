@@ -242,7 +242,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('disables and clears staged nextTurnMode when busy, blocked, compacting, pendingAsk, editing, or ownedBy=helmx', { timeout: 60_000 }, async () => {
+  test('disables and clears staged nextTurnMode when busy, blocked, compacting, pendingAsk, or editing; allows ownedBy=helmx', { timeout: 60_000 }, async () => {
     const api = stubComposerApis()
     const h = mountComposerApp(makeConv(1))
     try {
@@ -311,12 +311,25 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
         )
       })
 
-      // 4) Non-human conversation disables Temp tab
+      // 4) Non-human conversation (ownedBy=helmx) enables Temp tab and forwards one-turn override on send
       h.rerender(makeConv(1, { ownedBy: 'helmx' }))
       const managedPop = openModelPopover(h.host)
       const managedTab = Array.from(managedPop.querySelectorAll<HTMLButtonElement>('[role="radio"], button'))
         .find((btn) => btn.textContent?.trim() === 'Temp')
-      assert.ok(managedTab !== undefined && managedTab.disabled, 'ownedBy=helmx disables Temp tab')
+      assert.ok(managedTab !== undefined && !managedTab.disabled, 'ownedBy=helmx enables Temp tab')
+      act(() => { managedTab.click() })
+      await act(async () => { findLevelChip(findRow(managedPop, 'anthropic/claude-opus-4-6'), 'max').click() })
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null, 'ownedBy=helmx stages one-turn badge')
+      act(() => { typeIntoControl(h.ta(), '介入子代理') })
+      await act(async () => {
+        h.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      assert.deepEqual(api.submits[2]?.body, {
+        text: '介入子代理',
+        origin: 'human',
+        model: 'anthropic/claude-opus-4-6',
+        thinkingLevel: 'max',
+      })
     } finally {
       api.restore()
       h.unmount()
