@@ -26,7 +26,10 @@ import type {
 import type { PluginManifestProjection } from './plugin-manifest.js'
 import type { PluginDefinition } from './plugin.js'
 
-/** Minimal config read/write port required by the install record store (structurally satisfied by `ConfigService`). */
+/**
+ * Minimal config read/write port required by the install record store (`config.json` `pluginPackages`).
+ * Structurally satisfied by the `@helmx/env-io` `JsonConfigFile` mechanism the kernel binds at assembly.
+ */
 export interface PluginPackagesConfigPort {
   get(): Promise<Record<string, unknown>>
   updateBy(mutate: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Record<string, unknown>>

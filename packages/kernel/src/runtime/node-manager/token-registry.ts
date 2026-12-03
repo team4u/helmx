@@ -8,10 +8,11 @@
 import { randomBytes } from 'node:crypto'
 import { HelmxError, isValidNodeId } from '@helmx/protocol'
 import { sha256hex } from '@helmx/envfabric'
-import type { ConfigService, SecretStash } from '../../services/index.js'
+import type { SecretStash } from '../../services/index.js'
+import type { ConfigStorePort } from '../../platform-ports.js'
 
 export interface NodeTokenRegistryDeps {
-  readonly configSvc: ConfigService
+  readonly configSvc: ConfigStorePort
   readonly stash: SecretStash
   readonly assertWritable: () => void
 }
@@ -23,7 +24,7 @@ export class NodeTokenRegistry {
   private tokenMutationQueue: Promise<void> = Promise.resolve()
   /** Disposers for plaintext token redaction entries registered per nodeId. */
   private readonly tokenRedactionDisposers = new Map<string, Array<() => void>>()
-  private readonly configSvc: ConfigService
+  private readonly configSvc: ConfigStorePort
   private readonly stash: SecretStash
   private readonly assertWritable: () => void
 

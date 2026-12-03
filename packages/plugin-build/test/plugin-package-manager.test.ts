@@ -25,9 +25,9 @@ import {
   type PluginDoctorHost,
   type PluginManagementHost,
   type PluginPackageRecord,
-  type PluginPackagesConfigPort,
   type PluginSummary,
 } from '@helmx/protocol'
+import { createJsonConfigPort } from './helpers/management-host-stub.js'
 import {
   createPackageRunner,
   createPluginManagement,
@@ -53,41 +53,6 @@ async function assertRejectsCode(
   })
   return caught
 }
-
-function createJsonConfigPort(dataDir: string): PluginPackagesConfigPort {
-  const filePath = join(dataDir, 'config.json')
-  let chain: Promise<unknown> = Promise.resolve()
-  const serialized = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn, fn)
-    chain = next.catch(() => undefined)
-    return next
-  }
-  const readCfg = async (): Promise<Record<string, unknown>> => {
-    try {
-      const raw = readFileSync(filePath, 'utf8')
-      const parsed: unknown = JSON.parse(raw)
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        throw new Error(`invalid config.json structure (expected object): ${filePath}`)
-      }
-      return parsed as Record<string, unknown>
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}
-      throw err
-    }
-  }
-  return {
-    get: () => serialized(readCfg),
-    updateBy: (mutate) =>
-      serialized(async () => {
-        const current = await readCfg()
-        const next = mutate(current)
-        mkdirSync(dataDir, { recursive: true })
-        writeFileSync(filePath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
-        return next
-      }),
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Source parser & tailLines
 // ---------------------------------------------------------------------------

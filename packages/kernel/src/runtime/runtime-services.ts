@@ -16,6 +16,7 @@
  * always find a binding.
  */
 
+import { join } from 'node:path'
 import type { Provider } from '@earendil-works/pi-ai'
 import type {
   ConversationInput,
@@ -35,13 +36,13 @@ import {
 import {
   ArtifactService as SvcArtifactService,
   AuthService as SvcAuthService,
-  ConfigService,
   defaultExternalSkillRoots,
   KitSyncService,
   SecretStash,
   SkillService,
 } from '../services/index.js'
 import type {
+  ConfigStorePort,
   ModelSource,
   PluginSecretStore,
   ProfileCatalogPort,
@@ -50,6 +51,7 @@ import type {
   TemplateStorePort,
 } from '../platform-ports.js'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
+import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator, type NodeControlPort } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import { AskService } from './asks.js'
@@ -115,7 +117,8 @@ export interface AssembledRuntimeServices {
   skillsSvc: SkillService
   scopedSkillsSvc: ScopedSkillService
   kitSyncSvc: KitSyncService
-  configSvc: ConfigService
+  /** `<dataDir>/config.json` store (`@helmx/env-io` mechanism bound at assembly); kernel consumers see only the port. */
+  configSvc: ConfigStorePort
   providersSvc: ProviderCatalogPort
   providerKeysSvc: ProviderKeyStore
   pluginSecrets: PluginSecretStore
@@ -167,7 +170,10 @@ export function assembleRuntimeServices(
     externalRoots: externalSkillRoots,
     assertWritable: options.assertWritable,
   })
-  const configSvc = new ConfigService(init.dataDir)
+  // The `config.json` file mechanism (lock, atomic write, write generations) is `@helmx/env-io`'s; the kernel only
+  // decides the file location and hands the narrow `ConfigStorePort` to its consumers (model defaults, plugin
+  // config mirror, node tokens, plugin management context, asset reloader).
+  const configSvc: ConfigStorePort = new JsonConfigFile(join(init.dataDir, 'config.json'))
   // Kernel-owned process token authority: issued tokens gate the kernel's own child processes; the account
   // service shares the instance so the HTTP bearer gate recognizes them before any account setup.
   const processTokens = new ProcessTokenAuthority(init.dataDir)

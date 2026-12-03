@@ -24,7 +24,8 @@ import {
 import type { NodeControlPort, NodeMetadata } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import { requireHttpUrl } from '../http/validate.js'
-import type { ConfigService, SecretStash } from '../services/index.js'
+import type { SecretStash } from '../services/index.js'
+import type { ConfigStorePort } from '../platform-ports.js'
 import { buildHubAccessInfo, type HubListenInfo } from './hub-access.js'
 import type { HelmxToolDeps } from './tool-deps.js'
 import { installCliBinDir } from './node-manager/cli-bin-installer.js'
@@ -51,7 +52,8 @@ interface NodeManagerOptions {
   readonly envFabric: ExecutionTargetPort
   /** Node control port: the controlled connection-registry subset (never the registry itself). */
   readonly nodeControl: NodeControlPort
-  readonly configSvc: ConfigService
+  /** `config.json` store for the node token table (`configSvc.update({ nodes })`). */
+  readonly configSvc: ConfigStorePort
   readonly stash: SecretStash
   readonly toolDeps: HelmxToolDeps
   readonly hubListenInfo?: () => HubListenInfo | undefined
