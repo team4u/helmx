@@ -6,7 +6,7 @@
  * - Hosts conversation frames (`c:<id>`), flattened per-panel workbenches (`wb:<conv|primary>:<tab>`),
  *   file/artifact preview frames (`file:` / `artifact:`), and secondary center/screen targets.
  */
-import { Activity, useMemo, type ReactNode } from 'react'
+import { Activity, useCallback, useMemo, type ReactNode } from 'react'
 import {
   Badge,
   Dialog,
@@ -52,7 +52,9 @@ import {
 import type { ResolvedTarget } from '../lib/types.js'
 import { MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { RightStageContext, type RightStageContextValue } from '../ui/right-stage-context.js'
+import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
 import { ConversationPane } from './ConversationPane.js'
+import { WorkspaceFileSurface } from './WorkspaceFileSurface.js'
 import { WorkbenchSurfaceBody } from './WorkbenchView.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
 import {
@@ -86,6 +88,7 @@ function RightStageTabBar({
   onCloseToRight,
   onCloseAll,
   onOpenWorkbenchTab,
+  onPromoteToPrimary,
   onToggleMaximize,
 }: {
   rightStage: RightStageState
@@ -100,6 +103,7 @@ function RightStageTabBar({
   onCloseToRight: (pivotKey: string) => void
   onCloseAll: () => void
   onOpenWorkbenchTab: (tab: string) => void
+  onPromoteToPrimary: (key: string) => void
   onToggleMaximize: () => void
 }) {
   const { t } = useWebLocale()
@@ -171,9 +175,32 @@ function RightStageTabBar({
     </div>
   )
 
-  // Exported helper marker: integrator-w3 will pass `renderContextMenuItems` using
-  // `canPromoteRightFrame(frame)` -> `promoteRightTargetToPrimary(key)` once primary-tabbar merges.
-  void canPromoteRightFrame
+  const frameByKey = useMemo(() => {
+    const map = new Map<string, RightStageFrame>()
+    for (const frame of rightStage.tabs) {
+      map.set(rightStageFrameKey(frame), frame)
+    }
+    return map
+  }, [rightStage.tabs])
+
+  const renderContextMenuItems = useCallback(
+    (item: TabStripItem, closeMenu: () => void): ReactNode => {
+      const frame = frameByKey.get(item.key)
+      if (frame === undefined || !canPromoteRightFrame(frame)) return null
+      return (
+        <DropdownMenuItem
+          icon="external-link"
+          onSelect={() => {
+            closeMenu()
+            onPromoteToPrimary(item.key)
+          }}
+        >
+          {t('conv.rightStage.moveToPrimary')}
+        </DropdownMenuItem>
+      )
+    },
+    [frameByKey, onPromoteToPrimary, t],
+  )
 
   return (
     <div className="right-stage-tabstrip-host" data-right-stage-tabstrip="">
@@ -189,6 +216,7 @@ function RightStageTabBar({
         onCloseOthers={onCloseOthers}
         onCloseToRight={onCloseToRight}
         onCloseAll={onCloseAll}
+        renderContextMenuItems={renderContextMenuItems}
         trailing={trailing}
         labels={labels}
       />
@@ -363,38 +391,33 @@ export function RightStageShell({
                 />
               ) : frame.kind === 'file' ? (
                 <div
-                  className="helmx-pane preview-surface-pane"
+                  className="right-stage-target-frame"
                   data-right-frame-kind="file"
                   data-conversation-id={frame.conversationId}
                   data-file-path={frame.path}
                   data-start-line={frame.startLine}
                   data-end-line={frame.endLine}
                 >
-                  {/* TODO(integrator-w3): wire WorkspaceFileSurface */}
-                  <div className="preview-surface-placeholder">
-                    <HelmxIcon name="file-text" size={16} />
-                    <span className="preview-surface-placeholder-path mono">{frame.path}</span>
-                    {frame.startLine !== undefined ? (
-                      <span className="preview-surface-placeholder-meta mono tabular-nums">
-                        {frame.endLine !== undefined && frame.endLine > frame.startLine
-                          ? `L${frame.startLine}-${frame.endLine}`
-                          : `L${frame.startLine}`}
-                      </span>
-                    ) : null}
-                  </div>
+                  <WorkspaceFileSurface
+                    conversationId={frame.conversationId}
+                    path={frame.path}
+                    startLine={frame.startLine}
+                    endLine={frame.endLine}
+                    active={isActive}
+                  />
                 </div>
               ) : frame.kind === 'artifact' ? (
                 <div
-                  className="helmx-pane preview-surface-pane"
+                  className="right-stage-target-frame"
                   data-right-frame-kind="artifact"
                   data-artifact-id={frame.artifactId}
                   data-conversation-id={frame.conversationId}
                 >
-                  {/* TODO(integrator-w3): wire ArtifactPreviewSurface */}
-                  <div className="preview-surface-placeholder">
-                    <HelmxIcon name="paperclip" size={16} />
-                    <span className="preview-surface-placeholder-path mono">{frame.artifactId}</span>
-                  </div>
+                  <ArtifactPreviewSurface
+                    artifactId={frame.artifactId}
+                    conversationId={frame.conversationId}
+                    active={isActive}
+                  />
                 </div>
               ) : (
                 <div className="right-stage-target-frame">
@@ -425,6 +448,7 @@ export function RightStageShell({
         onOpenWorkbenchTab={(tab) =>
           openRightWorkbench({ tab, conversationId: workbenchScopeConvId })
         }
+        onPromoteToPrimary={promoteRightTargetToPrimary}
         onToggleMaximize={toggleRightMaximized}
       />
       {framesBody}

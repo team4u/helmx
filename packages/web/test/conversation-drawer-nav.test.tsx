@@ -29,6 +29,7 @@ import {
  */
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { createRoot } = await import('react-dom/client')
+const { TooltipProvider } = await import('@helmx/ui')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
@@ -80,8 +81,9 @@ let sendSseEvent: ((chunk: Uint8Array) => void) | undefined
 
 interface FetchFixture {
   list?: ConversationSummary[]
-  detailMap?: Record<number, ConversationSummary>
+  detailMap?: Record<number, ConversationSummary & { entries?: unknown[] }>
   ui?: unknown[]
+  onFetch?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined
 }
 
 function mockViewportWidth(minWidthInline: boolean): void {
@@ -105,6 +107,8 @@ function installFetch(fixture: FetchFixture = {}): void {
   const ui = fixture.ui ?? []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    const handled = await fixture.onFetch?.(url, init)
+    if (handled !== undefined) return handled
     if (url === '/api/auth/status') {
       return new Response(JSON.stringify({ configured: true, authenticated: true }), { status: 200 })
     }
@@ -144,7 +148,7 @@ function installFetch(fixture: FetchFixture = {}): void {
     if (detailMatch && (init?.method ?? 'GET') === 'GET') {
       const id = Number(detailMatch[1])
       const found = detailMap[id] ?? list.find((item) => item.id === id)
-      return new Response(JSON.stringify({ ...(found ?? summary(id)), entries: [] }), { status: 200 })
+      return new Response(JSON.stringify({ entries: [], ...(found ?? summary(id)) }), { status: 200 })
     }
     if ((init?.method ?? 'GET') === 'GET') return new Response(JSON.stringify([]), { status: 200 })
     return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
@@ -187,24 +191,32 @@ function NavigationShell({ stubPanes }: { stubPanes: boolean }): React.ReactNode
             e(RightStageShell, {
               inline: true,
               activeConversationId,
-              renderTargetPane: () => null,
+              renderTargetPane: (target) =>
+                e('div', {
+                  className: 'helmx-pane right-stage-stub-target',
+                  'data-stub-target': target.kind,
+                }),
             }),
           )
         : e(RightStageShell, {
             inline: false,
             activeConversationId,
-            renderTargetPane: () => null,
+            renderTargetPane: (target) =>
+              e('div', {
+                className: 'helmx-pane right-stage-stub-target',
+                'data-stub-target': target.kind,
+              }),
           })
       : null,
   )
 }
 
 function App(): React.ReactNode {
-  return e(NavigationShell, { stubPanes: false })
+  return e(TooltipProvider, null, e(NavigationShell, { stubPanes: false }))
 }
 
 function MemoryApp(): React.ReactNode {
-  return e(NavigationShell, { stubPanes: true })
+  return e(TooltipProvider, null, e(NavigationShell, { stubPanes: true }))
 }
 
 async function settle(): Promise<void> {
@@ -238,6 +250,9 @@ async function mountWithRootComponent(
     if (active?.kind === 'file' || active?.kind === 'artifact') {
       return document.querySelector(`.right-stage-frame[data-right-frame-visible="true"] [data-right-frame-kind="${active.kind}"]`) !== null
     }
+    if (active !== undefined && active.kind !== 'conversation') {
+      return document.querySelector('.right-stage-frame[data-right-frame-visible="true"] .right-stage-target-frame') !== null
+    }
     return document.querySelector('.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame') !== null
   })
 }
@@ -250,7 +265,11 @@ async function mountMemory(hash: string, fixture?: FetchFixture): Promise<void> 
   return mountWithRootComponent(MemoryApp, hash, fixture)
 }
 
-async function mountReal(hash: string, fixture?: FetchFixture): Promise<void> {
+async function mountReal(
+  hash: string,
+  fixture?: FetchFixture,
+  opts: { waitForRightStage?: boolean } = {},
+): Promise<void> {
   if (root !== undefined) reset()
   window.history.replaceState(null, '', hash)
   host = document.createElement('div')
@@ -260,10 +279,12 @@ async function mountReal(hash: string, fixture?: FetchFixture): Promise<void> {
     root = createRoot(host!)
     root.render(e(RealApp))
   })
+  const waitForRightStage = opts.waitForRightStage !== false
   await waitForCondition(
     () =>
       host?.querySelector('.helmx-shell') !== null &&
-      document.querySelector('.right-stage-shell.is-inline, .right-stage-overlay-dialog') !== null,
+      (!waitForRightStage ||
+        document.querySelector('.right-stage-shell.is-inline, .right-stage-overlay-dialog') !== null),
   )
 }
 
@@ -1003,6 +1024,385 @@ describe('conversation-right-stage-nav', () => {
       })
       await settle()
       assert.deepEqual(observed?.rightStage.tabs, [], '窄屏切走再切回不得自动弹出模态右舞台')
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  test('端到端集成：桌面文件/产物点击挂载真实 PreviewSurface、预览槽复用与双击固定、active 保活切换及窄屏弹窗/深链回退', { timeout: 60_000 }, async () => {
+    const origCreateObjectUrl = URL.createObjectURL
+    const origRevokeObjectUrl = URL.revokeObjectURL
+    let urlSeq = 0
+    const liveUrls = new Set<string>()
+    URL.createObjectURL = (() => {
+      urlSeq += 1
+      const url = `blob:e2e-preview-${urlSeq}`
+      liveUrls.add(url)
+      return url
+    }) as typeof URL.createObjectURL
+    URL.revokeObjectURL = ((url: string) => {
+      liveUrls.delete(url)
+    }) as typeof URL.revokeObjectURL
+
+    const fileFetches = new Map<string, number>()
+    let secondFileBody = '# Second File v1\n\nInitial content'
+    const artifactBody = '# Artifact Report\n\nDelivered output'
+    const artifactMeta = {
+      id: 'art-e2e-1',
+      conversationId: 1,
+      kind: 'upload',
+      name: 'report.md',
+      path: 'artifacts/1/report.md',
+      mimeType: 'text/markdown',
+      size: artifactBody.length,
+      createdAt: 1767225600000,
+    }
+    const conv1Detail = {
+      ...summary(1, undefined, 'E2E Preview Topic'),
+      cwd: '/repo',
+      entries: [
+        {
+          id: '10',
+          kind: 'helmx.input',
+          data: {
+            id: 'in-10',
+            text: 'Check workspace previews',
+            origin: 'human',
+            attachments: [artifactMeta],
+          },
+          createdAt: 1000,
+        },
+        {
+          id: '11',
+          kind: 'pi.assistant',
+          model: [
+            {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'text',
+                  text: 'Inspect [first.ts](src/first.ts#L3) and [second.ts](src/second.ts) plus [report](artifact:art-e2e-1).',
+                },
+              ],
+            },
+          ],
+          createdAt: 2000,
+        },
+      ],
+    }
+
+    try {
+      mockViewportWidth(true)
+      await mountReal(
+        '#/c/1',
+        {
+          list: [summary(1, undefined, 'E2E Preview Topic'), summary(11, 1, 'Child Topic')],
+          detailMap: { 1: conv1Detail },
+          onFetch: (url) => {
+            if (url === '/api/conversations/1/artifacts') {
+              return new Response(JSON.stringify([artifactMeta]), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              })
+            }
+            if (url.includes('/api/artifacts/art-e2e-1/content')) {
+              return new Response(new Blob([artifactBody], { type: 'text/markdown' }), { status: 200 })
+            }
+            if (url.includes('/api/conversations/1/files/content')) {
+              const parsed = new URL(url, 'http://localhost')
+              const filePath = parsed.searchParams.get('path') ?? ''
+              fileFetches.set(filePath, (fileFetches.get(filePath) ?? 0) + 1)
+              if (filePath === 'src/first.ts') {
+                return new Response(
+                  new Blob(['const a = 1\nconst b = 2\nconst target = 3\n'], { type: 'text/plain' }),
+                  { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } },
+                )
+              }
+              if (filePath === 'src/second.ts') {
+                return new Response(new Blob([secondFileBody], { type: 'text/markdown' }), {
+                  status: 200,
+                  headers: { 'content-type': 'text/markdown; charset=utf-8' },
+                })
+              }
+            }
+            return undefined
+          },
+        },
+        { waitForRightStage: false },
+      )
+
+      await waitForCondition(
+        () => host!.querySelectorAll('.msg-ai-body button.attachment-chip').length >= 2,
+      )
+
+      // 1. 桌面端点击 Markdown 工作区文件链接 -> 打开真实 <WorkspaceFileSurface> 且标签为斜体预览槽
+      const firstChip = [...host!.querySelectorAll<HTMLButtonElement>('.msg-ai-body button.attachment-chip')].find(
+        (btn) => btn.textContent?.includes('first.ts'),
+      )
+      assert.ok(firstChip !== undefined, '应渲染 first.ts 文件链接按钮')
+      await act(async () => {
+        firstChip.click()
+      })
+
+      await waitForCondition(
+        () =>
+          host!.querySelector(
+            '.helmx-right-pane [data-preview-surface="file"] .preview-modal-code .code-line[data-line="3"]',
+          ) !== null,
+      )
+      const tabStrip = host!.querySelector<HTMLElement>('[data-right-stage-tabstrip]')!
+      assert.ok(tabStrip !== null, '右舞台应挂载 TabStrip')
+      assert.ok(host!.querySelector('.helmx-primary-pane > .workspace-tab-bar') !== null, '主栏应挂载 WorkspaceTabBar')
+      assert.ok(
+        host!.querySelector('.helmx-right-pane [data-preview-surface="file"] header.pane-topbar.preview-surface-topbar') !== null,
+        '右侧文件表面应渲染 46px .pane-topbar',
+      )
+      const firstTabItem = tabStrip.querySelector<HTMLElement>('[data-tab-key="file:1:src/first.ts"]')
+      assert.ok(firstTabItem !== null && firstTabItem.getAttribute('data-preview') === 'true', '首次点击文件应为斜体预览标签')
+      assert.ok(firstTabItem.classList.contains('is-preview'))
+      assert.equal(
+        host!.querySelector('.helmx-right-pane .code-line[data-line="3"]')?.getAttribute('data-highlighted'),
+        'true',
+        '文件预览表面应高亮 #L3 目标行',
+      )
+
+      // 2. 点击第二个文件 -> 原地复用单一预览槽位并切换真实 <WorkspaceFileSurface> 内容
+      const secondChip = [...host!.querySelectorAll<HTMLButtonElement>('.msg-ai-body button.attachment-chip')].find(
+        (btn) => btn.textContent?.includes('second.ts'),
+      )
+      assert.ok(secondChip !== undefined)
+      await act(async () => {
+        secondChip.click()
+      })
+      await waitForCondition(
+        () =>
+          (host!.querySelector('.helmx-right-pane [data-preview-surface="file"] .artifact-markdown-preview')?.textContent ?? '').includes(
+            'Second File v1',
+          ),
+      )
+      assert.equal(tabStrip.querySelectorAll('[role="tab"]').length, 1, '再次预览文件应原地复用预览槽位')
+      assert.ok(tabStrip.querySelector('[data-tab-key="file:1:src/first.ts"]') === null)
+      const secondTabItem = tabStrip.querySelector<HTMLElement>('[data-tab-key="file:1:src/second.ts"]')!
+      assert.ok(secondTabItem !== null && secondTabItem.getAttribute('data-preview') === 'true')
+
+      // 3. 双击预览标签将其固定（退出斜体预览态）
+      const secondTabTrigger = secondTabItem.querySelector<HTMLButtonElement>('[role="tab"]')!
+      await act(async () => {
+        secondTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+      })
+      await waitForCondition(() => secondTabItem.getAttribute('data-preview') === null)
+      assert.equal(secondTabItem.classList.contains('is-preview'), false, '双击后应固定标签页')
+
+      // 4. 点击产物链接 -> 新增斜体预览标签并挂载真实 <ArtifactPreviewSurface>；隐藏的 file 表面 active=false 不触发 focus 刷新
+      const artifactChip = [...host!.querySelectorAll<HTMLButtonElement>('.msg-ai-body button.attachment-chip')].find(
+        (btn) => btn.textContent?.includes('report'),
+      )
+      assert.ok(artifactChip !== undefined)
+      await act(async () => {
+        artifactChip.click()
+      })
+      await waitForCondition(
+        () =>
+          (host!.querySelector('.helmx-right-pane [data-preview-surface="artifact"] .artifact-markdown-preview')?.textContent ?? '').includes(
+            'Artifact Report',
+          ),
+      )
+      assert.equal(tabStrip.querySelectorAll('[role="tab"]').length, 2, '已固定文件标签旁应新增产物预览标签')
+      const artifactTabItem = tabStrip.querySelector<HTMLElement>('[data-tab-key="artifact:art-e2e-1"]')!
+      assert.ok(artifactTabItem.getAttribute('data-preview') === 'true')
+
+      const secondFetchCountBeforeHiddenFocus = fileFetches.get('src/second.ts') ?? 0
+      secondFileBody = '# Second File v2\n\nRevalidated on activate'
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      await flushMacrotask(10)
+      assert.equal(
+        fileFetches.get('src/second.ts'),
+        secondFetchCountBeforeHiddenFocus,
+        '隐藏中的 WorkspaceFileSurface (active=false) 不得响应 focus 后台重验',
+      )
+
+      // 5. 切回 src/second.ts 标签 -> active 翻转为 true 并触发重验刷新正文
+      await act(async () => {
+        secondTabTrigger.click()
+      })
+      await waitForCondition(
+        () =>
+          (fileFetches.get('src/second.ts') ?? 0) > secondFetchCountBeforeHiddenFocus &&
+          (
+            host!.querySelector(
+              '.right-stage-frame[data-right-frame-visible="true"] [data-preview-surface="file"] .artifact-markdown-preview',
+            )?.textContent ?? ''
+          ).includes('Second File v2'),
+      )
+
+      // 6. 窄屏 (< 1024px) 下点击文件/产物打开 activeModal；?modal=file 与 ?modal=artifact 深链仍渲染弹窗
+      const closeAllRight = host!.querySelector<HTMLButtonElement>('.right-stage-close-btn')!
+      await act(async () => {
+        closeAllRight.click()
+      })
+      await waitForCondition(() => host!.querySelector('.helmx-right-pane') === null)
+
+      mockViewportWidth(false)
+      await act(async () => {
+        firstChip.click()
+      })
+      await waitForCondition(
+        () =>
+          document.querySelector('[role="dialog"].preview-modal .code-line[data-line="3"]') !== null,
+      )
+      assert.ok(document.querySelector('.right-stage-overlay-dialog') === null, '窄屏点击文件不得打开右舞台')
+      assert.match(document.querySelector('[role="dialog"].preview-modal')?.textContent ?? '', /L3/)
+      const closeFileModalBtn = document.querySelector<HTMLButtonElement>(
+        '[role="dialog"].preview-modal button[aria-label="Close preview"]',
+      )!
+      await act(async () => {
+        closeFileModalBtn.click()
+      })
+      await waitForCondition(() => document.querySelector('[role="dialog"].preview-modal') === null)
+
+      await act(async () => {
+        artifactChip.click()
+      })
+      await waitForCondition(
+        () =>
+          (document.querySelector('[role="dialog"].preview-modal .artifact-markdown-preview')?.textContent ?? '').includes(
+            'Artifact Report',
+          ),
+      )
+      const closeArtModalBtn = document.querySelector<HTMLButtonElement>(
+        '[role="dialog"].preview-modal button[aria-label="Close preview"]',
+      )!
+      await act(async () => {
+        closeArtModalBtn.click()
+      })
+      await waitForCondition(() => document.querySelector('[role="dialog"].preview-modal') === null)
+
+      // 深链 ?modal=file 与 ?modal=artifact
+      window.history.replaceState(null, '', '#/c/1?modal=file&conv=1&path=src%2Ffirst.ts&line=2')
+      await act(async () => {
+        window.dispatchEvent(new HashChangeEvent('hashchange'))
+      })
+      await waitForCondition(
+        () =>
+          document.querySelector('[role="dialog"].preview-modal .code-line[data-line="2"]')?.getAttribute('data-highlighted') === 'true',
+      )
+
+      window.history.replaceState(null, '', '#/c/1?modal=artifact&conv=1&id=art-e2e-1')
+      await act(async () => {
+        window.dispatchEvent(new HashChangeEvent('hashchange'))
+      })
+      await waitForCondition(
+        () =>
+          (document.querySelector('[role="dialog"].preview-modal .artifact-markdown-preview')?.textContent ?? '').includes(
+            'Artifact Report',
+          ),
+      )
+    } finally {
+      reset()
+      URL.createObjectURL = origCreateObjectUrl
+      URL.revokeObjectURL = origRevokeObjectUrl
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  test('右舞台 TabStrip 右键菜单：screen/conversation 显示 Move to main 并晋升为主视图，workbench/file/artifact 不显示 Move to main', { timeout: 60_000 }, async () => {
+    const screenUi = {
+      pluginId: 'sample',
+      surface: 'screen',
+      spec: {
+        id: 'board',
+        label: 'Sample Board',
+        title: 'Sample Board',
+      },
+    }
+    mockViewportWidth(true)
+    try {
+      await mount('#/c/1?right=wb/artifacts', {
+        list: conversations,
+        ui: [screenUi],
+      })
+      await act(async () => {
+        storeHandle!.openFilePreview({ conversationId: 1, path: 'src/app.ts' })
+      })
+      await act(async () => {
+        storeHandle!.pinRightTab('file:1:src/app.ts')
+        storeHandle!.openArtifactPreview({ artifactId: 'art-ctx-1', conversationId: 1 })
+      })
+      await act(async () => {
+        storeHandle!.openTarget({ kind: 'screen', pluginId: 'sample', screenId: 'board' }, { split: true })
+        storeHandle!.openRightConversation(11)
+      })
+      await settle()
+
+      const openContextMenuForTab = async (tabKey: string): Promise<HTMLElement[]> => {
+        const tabItem = document.querySelector<HTMLElement>(
+          `[data-right-stage-tabstrip] .helmx-tab-strip-item[data-tab-key="${tabKey}"]`,
+        )
+        assert.ok(tabItem !== null, `应存在右舞台页签 ${tabKey}`)
+        await act(async () => {
+          tabItem.dispatchEvent(
+            new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 64, clientY: 16 }),
+          )
+        })
+        await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
+        return [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
+      }
+
+      const dismissContextMenu = async (): Promise<void> => {
+        const menu = document.body.querySelector<HTMLElement>('[role="menu"]')
+        if (menu === null) return
+        await act(async () => {
+          menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        })
+        await waitForCondition(() => document.body.querySelector('[role="menu"]') === null)
+        // Flush Radix FocusScope deferred onCloseAutoFocus timer before opening the next non-modal menu.
+        await flushMacrotask(0)
+      }
+
+      // 1. workbench / file / artifact 页签右键菜单不得包含 Move to main
+      for (const nonPromotableKey of ['wb:primary:artifacts', 'file:1:src/app.ts', 'artifact:art-ctx-1']) {
+        const items = await openContextMenuForTab(nonPromotableKey)
+        assert.ok(items.length > 0, `${nonPromotableKey} 应渲染内置页签菜单项`)
+        assert.equal(
+          items.some((el) => el.textContent?.trim() === 'Move to main'),
+          false,
+          `${nonPromotableKey} 不得显示 Move to main`,
+        )
+        await dismissContextMenu()
+      }
+
+      // 2. screen 页签右键显示 Move to main，点击后晋升为主视图并从右舞台移除
+      const screenItems = await openContextMenuForTab('views:sample/board')
+      const promoteScreenItem = screenItems.find((el) => el.textContent?.trim() === 'Move to main')
+      assert.ok(promoteScreenItem !== undefined, 'screen 页签右键菜单应显示 Move to main')
+      await act(async () => {
+        promoteScreenItem.click()
+      })
+      await waitForCondition(() => observed?.primary.kind === 'screen')
+      await flushMacrotask(0)
+      assert.deepEqual(observed?.primary, { kind: 'screen', pluginId: 'sample', screenId: 'board' })
+      assert.equal(
+        observed?.rightStage.tabs.some((frame) => frame.kind === 'screen'),
+        false,
+        '移至主屏后该 screen 页签应从右舞台移除',
+      )
+
+      // 3. conversation 页签右键显示 Move to main，点击后晋升为主视图并从右舞台移除
+      const convItems = await openContextMenuForTab('c:11')
+      const promoteConvItem = convItems.find((el) => el.textContent?.trim() === 'Move to main')
+      assert.ok(promoteConvItem !== undefined, 'conversation 页签右键菜单应显示 Move to main')
+      await act(async () => {
+        promoteConvItem.click()
+      })
+      await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 11)
+      assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 11 })
+      assert.equal(
+        observed?.rightStage.tabs.some((frame) => frame.kind === 'conversation' && frame.conversationId === 11),
+        false,
+        '移至主屏后该会话页签应从右舞台移除',
+      )
     } finally {
       window.matchMedia = originalMatchMedia
     }

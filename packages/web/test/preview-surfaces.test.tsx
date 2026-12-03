@@ -572,4 +572,56 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, (
       globalThis.fetch = origFetch
     }
   })
+
+  test('ArtifactPreviewSurface supports explicit retry when initial blob fetch fails', { timeout: 60_000 }, async () => {
+    const origFetch = globalThis.fetch
+    const shim = installObjectUrlShim()
+    let attempt = 0
+    globalThis.fetch = (async () => {
+      attempt += 1
+      if (attempt === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Temporary fetch failure' } }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(new Blob(['# Recovered Artifact\n\nLoaded on retry'], { type: 'text/markdown' }), {
+        status: 200,
+        headers: { 'Content-Type': 'text/markdown' },
+      })
+    }) as typeof fetch
+
+    const store = makeTestStore({
+      conversations: [conv(22, '/repo')],
+      conversationArtifacts: {
+        22: [artifactMeta('art-retry', 22, 'retry.md', 'text/markdown', 38)],
+      },
+    })
+    const mounted = mount(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(ArtifactPreviewSurface, { artifactId: 'art-retry', conversationId: 22 }),
+      ),
+    )
+
+    try {
+      await flush()
+      const errRow = mounted.host.querySelector<HTMLElement>('.preview-modal-error-row')
+      assert.ok(errRow !== null, 'error row renders when artifact fetch fails')
+      const retryBtn = errRow.querySelector<HTMLButtonElement>('button')
+      assert.ok(retryBtn !== null, 'retry button renders in artifact surface error callout')
+      await act(async () => {
+        retryBtn.click()
+      })
+      await flush()
+      assert.equal(attempt, 2)
+      assert.ok(mounted.host.querySelector('.preview-modal-error-row') === null)
+      assert.match(mounted.host.querySelector('.artifact-markdown-preview')?.textContent ?? '', /Recovered Artifact/)
+    } finally {
+      mounted.unmount()
+      shim.restore()
+      globalThis.fetch = origFetch
+    }
+  })
 })

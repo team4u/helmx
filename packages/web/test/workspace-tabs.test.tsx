@@ -963,7 +963,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await act(async () => {
         splitRightItem!.click()
       })
-      assert.deepEqual(store.getRightStack(), [{ kind: 'agent', profileId: 'coder' }])
+      assert.deepEqual(store.getRightStage().tabs, [{ kind: 'agent', profileId: 'coder' }])
 
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
@@ -991,7 +991,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await act(async () => {
         ctxSplitRight!.click()
       })
-      assert.deepEqual(store.getRightStack(), [
+      assert.deepEqual(store.getRightStage().tabs, [
+        { kind: 'agent', profileId: 'coder' },
         {
           kind: 'screen',
           pluginId: 'builtin:notes',
@@ -999,6 +1000,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
           params: { note: 'roadmap.md' },
         },
       ])
+      assert.equal(store.getRightStage().activeKey, 'views:builtin:notes/library')
 
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
