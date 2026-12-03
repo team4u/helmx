@@ -19,6 +19,7 @@ import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ConversationEntry } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
@@ -30,6 +31,7 @@ async function openRuntime(
 ): Promise<RuntimeWithFaux> {
   const { models, faux } = makeFauxModels({ models: (opts.ids ?? ['faux-1']).map((id) => ({ id })) })
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     ...(opts.model !== undefined ? { model: opts.model } : {}),

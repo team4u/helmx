@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '../../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { makeFauxModels } from '../helpers.js'
 
 export type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
@@ -25,6 +26,7 @@ export async function openRuntime(
 ): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: opts.model !== undefined ? opts.model : 'faux/faux-1',

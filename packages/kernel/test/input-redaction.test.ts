@@ -21,6 +21,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
 import assert from 'node:assert/strict'
@@ -40,7 +41,7 @@ interface Env {
 async function makeEnv(prefix: string): Promise<Env> {
   const dataDir = await makeTempDir(prefix)
   const { models, faux } = makeFauxModels()
-  const kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, model: 'faux/faux-1', models })
+  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models })
   const toolDeps = (kernel as unknown as {
     toolDeps: { processToken(scope?: { nodeId: string; conversationId?: number }): string | undefined }
   }).toolDeps

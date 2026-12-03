@@ -31,6 +31,7 @@ import {
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import { createWorkflowPlugin } from '@helmx/plugins/workflow'
 import { withWorkflowSpawnMeta } from '@helmx/plugins/contracts'
 import { DatabaseSync } from 'node:sqlite'
@@ -149,6 +150,7 @@ async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 10
 /** Opens minimal 1-plugin runtime (`workflow`) for corrupt-KV persistence tests. */
 async function openMinimalDepthRuntime(dataDir: string, provider: ReturnType<typeof makeFauxProvider>['provider']): Promise<KernelRuntime> {
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
     cwd: dataDir,

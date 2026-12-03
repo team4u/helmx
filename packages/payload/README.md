@@ -4,8 +4,8 @@ Hub npm payload 组装器：把 Hub 组合根、kernel、官方插件、共享�
 
 ## 职责
 
-- `build.mjs` 组装 `dist/` 发布包：以 hub/kernel/plugins/plugin-build/env-io/protocol/cli 的构建产物为输入，外部依赖取仓库已安装 pnpm 精确版本锁定，六个 `@helmx` 运行时包（hub/kernel/plugins/plugin-build/env-io/protocol）**只以 npm 归档形式随包**（`file:./<pkg>.tgz`，各携自身 `dist/` 与 `package.json`；解包 staging 目录仅是打包输入，归档产出后即删）；CLI bundle 与 `web/dist` 直接位于 payload 根；
-- 产出 `start.mjs`（零依赖启动入口）与 `manifest.json`（`formatVersion=1` / `name` / `version` / `builtAt` / `nodeEngines` / `entries` / `entryChecksums`）：六个运行时包条目指向消费侧 npm install 后的 `node_modules/@helmx/<pkg>/...` 布局，校验和**钉归档内打包字节**（npm 按 `file:` tarball 逐字节物化，装后 `checkLayout` 即证明安装树与发行字节一致）；`*Archive` 条目对归档字节本身做 sha256（装配稳定的运输完整性，与安装状态无关）；
+- `build.mjs` 组装 `dist/` 发布包：以 hub/kernel/platform/plugins/plugin-build/env-io/protocol/cli 的构建产物为输入，外部依赖取仓库已安装 pnpm 精确版本锁定，七个 `@helmx` 运行时包（hub/kernel/platform/plugins/plugin-build/env-io/protocol）**只以 npm 归档形式随包**（`file:./<pkg>.tgz`，各携自身 `dist/` 与 `package.json`；解包 staging 目录仅是打包输入，归档产出后即删）；CLI bundle 与 `web/dist` 直接位于 payload 根；
+- 产出 `start.mjs`（零依赖启动入口）与 `manifest.json`（`formatVersion=1` / `name` / `version` / `builtAt` / `nodeEngines` / `entries` / `entryChecksums`）：七个运行时包条目指向消费侧 npm install 后的 `node_modules/@helmx/<pkg>/...` 布局，校验和**钉归档内打包字节**（npm 按 `file:` tarball 逐字节物化，装后 `checkLayout` 即证明安装树与发行字节一致）；`*Archive` 条目对归档字节本身做 sha256（装配稳定的运输完整性，与安装状态无关）；
 - 自动扫描依赖闭包 peer 冲突生成 npm `overrides`（`.npmrc` 无法随 tarball 分发）；
 - 归档内的 hub `package.json` **不携带 bin**（payload 内 hub 是经 `start.mjs` 启动的 `file:` 依赖，`start.mjs` 拥有环境契约；安装出的 bin 链接只会落向已废弃的旧布局）：payload 的唯一进程入口是 `start.mjs`；
 - 组装 `dist-cli/` CLI 发布包（`src/assemble-cli.mjs`）：esbuild 把 `packages/cli/dist/index.js`（完整控制 CLI：核心命令表、经 HTTP 的动态插件命令、经 `packages/cli/src/launcher/` 实现的 `helmx update` 生命周期面）连同 `@helmx/env-io`（含共享更新引擎）→ `@helmx/protocol` → `typebox`、`tar` 闭包内联为单文件 ESM（保留 shebang），manifest 零 `dependencies`、bin `helmx`（单一来源 `packages/cli/package.json`）、版本与 payload 同源。组装期以 esbuild metafile 为权威硬校验 bundle 不得残留任何外部 `@helmx/*` import（本仓库不发布 `@helmx/*` 源码包，残留即全局安装必坏）；
@@ -26,13 +26,13 @@ pnpm --filter @helmx/payload run build   # 单独组装（要求 kernel/web/cli/
 
 ```text
 dist/
-  package.json        # 可直接 npm pack/publish 的独立包：六个 @helmx/* file:./<pkg>.tgz 条目 +
-                      # 显式 files 白名单 12 项（六归档 + cli + web + start.mjs + manifest.json +
+  package.json        # 可直接 npm pack/publish 的独立包：七个 @helmx/* file:./<pkg>.tgz 条目 +
+                      # 显式 files 白名单 13 项（七归档 + cli + web + start.mjs + manifest.json +
                       # LICENSE + THIRD_PARTY_NOTICES.md），不含任何解包组件目录
   manifest.json       # 契约（entries 相对 payload 根、POSIX 分隔；entryChecksums 为 sha256）
   start.mjs           # 零依赖启动入口（check | start）
-  hub.tgz kernel.tgz plugins.tgz plugin-build.tgz env-io.tgz protocol.tgz
-                      # 六个 @helmx 运行时包的 npm 归档（各携 package.json 与 dist/；
+  hub.tgz kernel.tgz platform.tgz plugins.tgz plugin-build.tgz env-io.tgz protocol.tgz
+                      # 七个 @helmx 运行时包的 npm 归档（各携 package.json 与 dist/；
                       # 内置插件运行时资产打在 plugins.tgz 内；解包 staging 目录是临时打包
                       # 输入，归档产出后即删，payload 根不携带解包副本）
   cli/                # 自包含 CLI bundle（cli/dist/index.js 与 dist-cli/index.js 同字节；
@@ -66,7 +66,7 @@ node start.mjs start   # 依赖可解析时拉起 Hub 组合根（node_modules/@
 
 ## 依赖补齐契约
 
-- 消费侧：解包 tgz 后在包根执行 `npm install --omit=dev --ignore-scripts`——六个 `file:./<pkg>.tgz` 归档被 npm **逐字节物化**到 `node_modules/@helmx/*`（esbuild 平台包经 optionalDependencies 按目标平台自动安装），随后 `node start.mjs check` 验收安装树与发行字节一致；
+- 消费侧：解包 tgz 后在包根执行 `npm install --omit=dev --ignore-scripts`——七个 `file:./<pkg>.tgz` 归档被 npm **逐字节物化**到 `node_modules/@helmx/*`（esbuild 平台包经 optionalDependencies 按目标平台自动安装），随后 `node start.mjs check` 验收安装树与发行字节一致；
 - 诚实边界：tarball 本身**不携带 node_modules**（跨平台平台二进制决定 vendoring 须按平台多包发布，未做）。
 
 ## 测试

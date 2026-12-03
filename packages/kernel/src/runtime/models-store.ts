@@ -17,8 +17,7 @@ import type { Models, ModelsStore, ModelsStoreEntry } from '@earendil-works/pi-a
 import { HelmxError } from '@helmx/protocol'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { atomicWriteJson } from '../services/atomic-file.js'
-import { withFileLock } from '../services/file-lock.js'
+import { atomicWriteJson, withFileLock } from '@helmx/env-io'
 
 /** Top-level shape: `providerId` -> persisted catalog entry. */
 type StoreShape = Record<string, ModelsStoreEntry>

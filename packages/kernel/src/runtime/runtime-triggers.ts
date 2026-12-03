@@ -7,9 +7,8 @@
  * - Resolve the default delivery target when no explicit target is specified (deduplicating concurrent resolution via `resolveDefaultTriggerTarget`).
  */
 
-import { HelmxError, escapeXml } from '@helmx/protocol'
+import { DEFAULT_PROFILE_ID, HelmxError, escapeXml } from '@helmx/protocol'
 import type { ConversationInit, ConversationOwnership, ConversationSummary, ExternalTriggerEnvelope } from '@helmx/protocol'
-import { DEFAULT_PROFILE_ID } from '../services/profile-service.js'
 import type { HelmxStore } from './store.js'
 
 interface RuntimeTriggerDispatcherDeps {

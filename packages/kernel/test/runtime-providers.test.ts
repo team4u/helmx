@@ -7,9 +7,9 @@ import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { createModels, type Provider } from '@earendil-works/pi-ai'
 import { fauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { KernelRuntime, ModelRegistry } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { createFileModelsStore } from '../src/runtime/models-store.js'
-import { CredentialService } from '../src/services/credentials.js'
-import { ProviderService } from '../src/services/providers.js'
+import { CredentialService, ProviderService } from '@helmx/platform'
 import { ConfigService, SecretStash, ensureDataDir } from '../src/services/index.js'
 import { HelmxError } from '@helmx/protocol'
 import { deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
@@ -20,7 +20,7 @@ test('externally injected model catalog retains caller ownership across reloads'
   models.setProvider(fauxProvider({ models: [{ id: 'fixture-external' }] }).provider)
   let kernel: KernelRuntime | undefined
   try {
-    kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, models, autoResume: false })
+    kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, models, autoResume: false })
     const initial = (await kernel.models.listModels()).models
     await kernel.credentials.set('deepseek', 'fixture-unused')
     await kernel.models.reloadModels()
@@ -40,7 +40,7 @@ test('full provider startup load, hot reload on key add/remove, and read failure
   await credentials.set('deepseek', 'fixture-deepseek-startup')
   let kernel: KernelRuntime | undefined
   try {
-    kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, autoResume: false })
+    kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
     assert.equal(kernel.models.listModelProviders().length, builtinProviders().length)
     const entries = () => kernel!.models.listModels().then((catalog) => catalog.models.filter((entry) => entry.provider === 'deepseek'))
     const initial = await entries()
@@ -74,7 +74,7 @@ test('runtime provider registration: catalog/ownership/conflict rejection/idempo
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-register-'))
   let kernel: KernelRuntime | undefined
   try {
-    kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, autoResume: false })
+    kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
     const events: Array<{ type: string; payload: unknown }> = []
     kernel.events.subscribe((frame) => {
       const event = frame.event as { type: string; payload?: unknown }
@@ -137,7 +137,7 @@ test('runtime provider in-flight stream counter and teardown preflight (409 when
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-busy-'))
   let kernel: KernelRuntime | undefined
   try {
-    kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, autoResume: false })
+    kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
     const faux = fauxProvider({ provider: 'plugin-busy', models: [{ id: 'busy-model' }] })
     const unregister = await kernel.models.registerRuntimeProvider(faux.provider, 'builtin:busy')
     kernel.models.assertRuntimeProvidersIdle('builtin:busy')
@@ -174,7 +174,7 @@ test('runtime provider in-flight stream counter and teardown preflight (409 when
 
 test('disabling plugin rejects new model refreshes once service stop starts, avoiding post-preflight unload race', { timeout: 60_000 }, async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-provider-stop-'))
-  const kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, autoResume: false })
+  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
   let stopEntered!: () => void
   let finishStop!: () => void
   const stopping = new Promise<void>((resolve) => { stopEntered = resolve })
@@ -210,7 +210,7 @@ test('refreshModels: target filtering, error sanitization, models.changed event,
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-refresh-'))
   let kernel: KernelRuntime | undefined
   try {
-    kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, autoResume: false })
+    kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
     const events: Array<Record<string, unknown>> = []
     kernel.events.subscribe((frame) => {
       const event = frame.event as { type: string; payload?: unknown }
@@ -253,7 +253,7 @@ test('corrupted models-store.json causes reloadModels and startup to fail explic
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-corrupt-store-'))
   let kernel: KernelRuntime | undefined
   try {
-    kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, autoResume: false })
+    kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
     const path = join(dataDir, 'models-store.json')
     await writeFile(path, '{invalid-json')
     await assert.rejects(
@@ -264,7 +264,7 @@ test('corrupted models-store.json causes reloadModels and startup to fail explic
     await kernel.close()
     kernel = undefined
     await assert.rejects(
-      () => KernelRuntime.open({ dataDir, cwd: dataDir, autoResume: false }),
+      () => KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false }),
       (err: unknown) => err instanceof HelmxError && err.code === 'models_store_corrupted',
     )
   } finally {
@@ -275,7 +275,7 @@ test('corrupted models-store.json causes reloadModels and startup to fail explic
 
 test('provider unregister preserves registration and ownership when rebuild fails; retries cleanly once store is repaired', { timeout: 60_000 }, async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-unregister-retry-'))
-  const kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, autoResume: false })
+  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
   try {
     const faux = fauxProvider({ provider: 'plugin-retry', models: [{ id: 'retry-model' }] })
     const unregister = await kernel.models.registerRuntimeProvider(faux.provider, 'test:retry')
@@ -297,7 +297,7 @@ test('externally injected model catalog rejects runtime registration and refresh
   models.setProvider(fauxProvider({ models: [{ id: 'fixture-external' }] }).provider)
   let kernel: KernelRuntime | undefined
   try {
-    kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, models, autoResume: false })
+    kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, models, autoResume: false })
     const faux = fauxProvider({ provider: 'plugin-x', models: [{ id: 'x' }] })
     await assert.rejects(
       () => kernel!.models.registerRuntimeProvider(faux.provider),

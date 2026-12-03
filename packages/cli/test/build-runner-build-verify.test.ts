@@ -51,7 +51,7 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
   assert.throws(() => parseBuildArgs(['--bogus'], {}), BuildArgError)
 
   const fullPlan = planBuildStages({ repoRoot, execPath: '/node', tscBin: '/tsc.js', mode: 'full', force: true })
-  assert.deepEqual(fullPlan.cleanPackages, ['protocol', 'env-io', 'node', 'plugin-build', 'kernel', 'plugins', 'hub', 'cli'])
+  assert.deepEqual(fullPlan.cleanPackages, ['protocol', 'env-io', 'node', 'platform', 'plugin-build', 'kernel', 'plugins', 'hub', 'cli'])
   assert.deepEqual(fullPlan.tscCommand.args, ['/tsc.js', '-b', 'tsconfig.build.json', '--force'])
   assert.ok(fullPlan.webCommand && fullPlan.webCommand.args.includes('--force'))
   assert.deepEqual(fullPlan.postTscCommands.map((c) => c.label), ['copy-plugin-clients', 'generate-sdk-types'])
@@ -63,7 +63,7 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
   assert.deepEqual(skipPayloadPlan.postTscCommands.map((c) => c.label), ['copy-plugin-clients', 'generate-sdk-types'])
 
   const typecheckPlan = planBuildStages({ repoRoot, execPath: '/node', tscBin: '/tsc.js', mode: 'for-typecheck' })
-  assert.deepEqual(typecheckPlan.cleanPackages, ['protocol', 'env-io', 'node', 'plugin-build', 'kernel', 'plugins', 'hub'])
+  assert.deepEqual(typecheckPlan.cleanPackages, ['protocol', 'env-io', 'node', 'platform', 'plugin-build', 'kernel', 'plugins', 'hub'])
   assert.equal(typecheckPlan.cleanPackages.includes('cli'), false, 'for-typecheck must not touch cli/dist/sdk-types-snapshot.js')
   assert.deepEqual(typecheckPlan.tscCommand.args, ['/tsc.js', '-b', 'packages/hub', 'packages/node'])
   assert.equal(typecheckPlan.webCommand, null)
@@ -71,8 +71,8 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
   assert.equal(typecheckPlan.payloadCommand, null)
 
   const unitPlan = planBuildStages({ repoRoot, execPath: '/node', tscBin: '/tsc.js', mode: 'unit-deps' })
-  assert.deepEqual(unitPlan.cleanPackages, ['protocol', 'env-io', 'plugin-build', 'kernel'])
-  assert.deepEqual(unitPlan.tscCommand.args, ['/tsc.js', '-b', 'packages/plugin-build', 'packages/kernel'])
+  assert.deepEqual(unitPlan.cleanPackages, ['protocol', 'env-io', 'platform', 'plugin-build', 'kernel'])
+  assert.deepEqual(unitPlan.tscCommand.args, ['/tsc.js', '-b', 'packages/platform', 'packages/plugin-build', 'packages/kernel'])
   assert.equal(unitPlan.webCommand, null)
   assert.equal(unitPlan.postTscCommands.length, 0)
   assert.equal(unitPlan.payloadCommand, null)

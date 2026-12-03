@@ -32,11 +32,13 @@ import type {
   HubActivityCounts,
   SearchHit,
   HelmxAgentReportOptions,
+  Profile,
+  ProfileStorePort,
 } from '@helmx/protocol'
 import { HelmxError, parseModelTierRef } from '@helmx/protocol'
 import { normalizeAgentReportOptions } from '../plugins/host-api.js'
 import type { EnvFabric } from '../env/index.js'
-import type { ArtifactService as SvcArtifactService, Profile, ProfileService, SecretStash } from '../services/index.js'
+import type { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
 import { createKeyedMutex } from '../shared/keyed-mutex.js'
 import { completeConversationTextHelper } from './conversation-text.js'
 import { readWorkspaceFile, type ConversationFileContent } from './workspace-files.js'
@@ -71,7 +73,7 @@ interface ConversationServiceOptions {
   readonly store: HelmxStore
   readonly tracker: ConversationTracker
   readonly events: EventHub
-  readonly profilesSvc: ProfileService
+  readonly profiles: ProfileStorePort
   readonly artifactsSvc: SvcArtifactService
   readonly stash: SecretStash
   readonly toolDeps: {
@@ -260,7 +262,7 @@ export class ConversationService {
       harness,
       store,
       events,
-      profilesSvc: options.profilesSvc,
+      profiles: options.profiles,
       models: this.o.models,
       defaultModel: this.o.defaultModel,
       defaultThinkingLevel: this.o.defaultThinkingLevel,

@@ -15,10 +15,7 @@ import { join, resolve } from 'node:path'
 import fsp, { realpath, stat, symlink, writeFile } from 'node:fs/promises'
 import {
   ArtifactService,
-  CredentialService,
   InMemoryArtifactRepository,
-  ProfileService,
-  ProviderService,
   SecretStash,
   SkillService,
   AuthService,
@@ -26,6 +23,7 @@ import {
   sanitizeUploadFilename,
   ensureDataDir,
 } from '../src/services/index.js'
+import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
 import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
 import { createHubHandler } from '../src/http/index.js'
 import type { HttpEventHub, KernelHttpTarget } from '../src/http/index.js'
@@ -517,7 +515,7 @@ test('HTTP GET /api/artifacts/:id/content: returns private immutable cache heade
 })
 
 test('artifact write/delete enforce 3-layer symlink isolation, read enforces O_NOFOLLOW, copyFilePrivate sets 0600 before rename, and MIME/UTF-8 redaction guards binary vs text', { timeout: 60_000 }, async () => {
-  const { copyFilePrivate } = await import('../src/services/atomic-file.js')
+  const { copyFilePrivate } = await import('@helmx/env-io')
   const { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync, chmodSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
 

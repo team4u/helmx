@@ -1,16 +1,15 @@
 /**
- * Atomic file writes and safe reads with contextual error messages.
- * Write path delegates to the shared `@helmx/env-io` primitive (`atomicWriteFile` / `atomicWriteJson`):
- * hidden temp file (random UUID + 0600, forced against umask) -> fsync -> rename with bounded
- * transient-lock retry, so crashes never half-truncate and credentials never leak permissions
- * via temp files.
+ * Safe file reads with contextual errors, private copies, and permission probes.
+ *
+ * Shared by the Hub host services (`@helmx/kernel`, `@helmx/platform`) so every reader of
+ * user data files reports the same honest failures: missing files throw `FileNotFoundError`
+ * with the path (never an empty string), corrupt JSON throws `FileParseError` (never a
+ * silent reset), and optional reads return `undefined` only for genuinely absent files.
  */
 import fsp from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { renameAtomically, type AtomicWriteOptions } from '@helmx/env-io'
-
-export { atomicWriteFile, atomicWriteFileSync, atomicWriteJson, type AtomicWriteOptions } from '@helmx/env-io'
+import { renameAtomically, type AtomicWriteOptions } from './atomic-write.js'
 
 export class FileNotFoundError extends Error {
   constructor(path: string) {

@@ -22,8 +22,8 @@ import {
   type ProviderConfig,
   type WhenBusy,
   type WhenPendingAsk,
+  validateProfileStarters,
 } from '@helmx/protocol'
-import { validateProfileStarters } from '../services/profile-service.js'
 
 export class ValidationError extends HelmxError {
   constructor(message: string, details?: unknown) {

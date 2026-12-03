@@ -35,6 +35,7 @@
   },
   "devDependencies": {
     "@helmx/node": "workspace:*",
+    "@helmx/platform": "workspace:*",
     "@helmx/plugin-build": "workspace:*",
     "@helmx/test-kit": "workspace:*",
     "@types/ws": "^8.18.0"

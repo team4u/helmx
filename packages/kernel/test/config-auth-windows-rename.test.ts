@@ -14,16 +14,14 @@ import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { atomicWriteFile, atomicWriteJson, copyFilePrivate } from '@helmx/env-io'
+import { CredentialService } from '@helmx/platform'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/http/index.js'
 import { PluginHost } from '../src/plugins/index.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import {
   AuthService,
   ConfigService,
-  CredentialService,
-  atomicWriteFile,
-  atomicWriteJson,
-  copyFilePrivate,
 } from '../src/services/index.js'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
 import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'

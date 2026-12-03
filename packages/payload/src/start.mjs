@@ -6,8 +6,8 @@
  *   node start.mjs check   Validate the install state first (every node_modules/@helmx/* manifest
  *                          entry must exist — otherwise exit 3 with the npm install completion
  *                          instruction), then validate manifest/entries/checksums (strictly relative
- *                          paths), resolve all dependencies from dist/package.json across the 7
- *                          runtime entry points (hub/kernel/plugins/plugin-build/env-io/protocol
+ *                          paths), resolve all dependencies from dist/package.json across the 8
+ *                          runtime entry points (hub/kernel/platform/plugins/plugin-build/env-io/protocol
  *                          under node_modules + the cli bundle at the payload root) via
  *                          createRequire — matching Hub runtime Node resolution (import.meta.resolve's
  *                          parent parameter is ignored by default in current Node, so it cannot be
@@ -21,7 +21,7 @@
  *                          package's sibling probe cannot find the payload web/dist, so start
  *                          declares it explicitly rather than silently disabling static hosting).
  *
- * Layout contract (tgz-only): the six @helmx runtime packages ship as file:./<pkg>.tgz archives and
+ * Layout contract (tgz-only): the seven @helmx runtime packages ship as file:./<pkg>.tgz archives and
  * exist unpacked only under consumer-side node_modules after `npm install --omit=dev
  * --ignore-scripts`; the payload root carries the archives, the cli bundle, web/dist and the contract
  * files. Manifest entries pointing under node_modules/ are checksummed against the exact bytes packed
@@ -130,8 +130,8 @@ function checkLayout(entries, checksums, version) {
 }
 
 /**
- * Dependency resolution: resolve every dependency in dist/package.json from all 7 runtime entry
- * points (hub / kernel / plugins / plugin-build / env-io / protocol under node_modules + the cli
+ * Dependency resolution: resolve every dependency in dist/package.json from all 8 runtime entry
+ * points (hub / kernel / platform / plugins / plugin-build / env-io / protocol under node_modules + the cli
  * bundle at the payload root) using createRequire(entry).resolve, matching Hub runtime Node
  * resolution (import.meta.resolve ignores its second parent argument in current Node, which
  * previously caused false positives).
@@ -147,6 +147,7 @@ function resolveProdDeps(entries) {
   const bases = {
     hub: path.resolve(payloadRoot, entries.hub ?? 'node_modules/@helmx/hub/dist/main.js'),
     kernel: path.resolve(payloadRoot, entries.kernel ?? 'node_modules/@helmx/kernel/dist/index.js'),
+    platform: path.resolve(payloadRoot, entries.platform ?? 'node_modules/@helmx/platform/dist/index.js'),
     plugins: path.resolve(payloadRoot, entries.plugins ?? 'node_modules/@helmx/plugins/dist/index.js'),
     pluginBuild: path.resolve(payloadRoot, entries.pluginBuild ?? 'node_modules/@helmx/plugin-build/dist/index.js'),
     envIo: path.resolve(payloadRoot, entries.envIo ?? 'node_modules/@helmx/env-io/dist/index.js'),
@@ -216,7 +217,7 @@ async function probeRuntimeCapabilities(entries) {
 
 function reportDeps(result) {
   if (result.missing.length === 0) {
-    console.log(`[payload] all production dependencies resolved (${result.total}/${result.total} across 7 entry points: hub/kernel/plugins/plugin-build/env-io/protocol from node_modules + the cli bundle)`);
+    console.log(`[payload] all production dependencies resolved (${result.total}/${result.total} across 8 entry points: hub/kernel/platform/plugins/plugin-build/env-io/protocol from node_modules + the cli bundle)`);
     return;
   }
   console.error(`[payload] missing runtime dependencies (${result.missing.length}): ${result.missing.join(', ')}`);

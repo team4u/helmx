@@ -108,9 +108,10 @@ function imports(file: string, needTypeOnly = false): Array<{ specifier: string;
 }
 
 const forbidden: Record<string, readonly string[]> = {
-  '@helmx/protocol': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io'],
-  '@helmx/env-io': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build'],
-  '@helmx/kernel': ['@helmx/plugins', '@helmx/hub', '@helmx/web', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build'],
+  '@helmx/protocol': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io', '@helmx/platform'],
+  '@helmx/env-io': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/platform'],
+  '@helmx/platform': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build'],
+  '@helmx/kernel': ['@helmx/plugins', '@helmx/hub', '@helmx/web', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/platform'],
   '@helmx/plugins': ['@helmx/kernel', '@helmx/hub', '@helmx/web'],
   '@helmx/plugin-build': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/ui', '@helmx/plugin-client', '@helmx/node'],
   '@helmx/ui': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/plugin-client', '@helmx/node', '@helmx/plugin-build', '@helmx/cli', '@helmx/env-io'],
@@ -142,7 +143,7 @@ function hasPublicExport(manifest: PackageManifest, specifier: string): boolean 
 test('production packages maintain one-way dependencies and cross boundaries only via declared public exports', { timeout: 60_000 }, () => {
   const packages = workspacePackages()
   const names = new Set(packages.map(({ manifest }) => manifest.name))
-  for (const name of ['@helmx/kernel', '@helmx/plugins', '@helmx/hub', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io']) {
+  for (const name of ['@helmx/kernel', '@helmx/platform', '@helmx/plugins', '@helmx/hub', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io']) {
     assert.ok(names.has(name), `missing standalone package ${name}`)
   }
   const violations: string[] = []

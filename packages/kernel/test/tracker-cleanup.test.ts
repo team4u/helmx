@@ -36,6 +36,7 @@ import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ConversationInput, TurnSettledPayload } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
 import type { TrackerSettlement } from '../src/runtime/tracker/tracker-settlement.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
@@ -99,6 +100,7 @@ after(async () => {
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

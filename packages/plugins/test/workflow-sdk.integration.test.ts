@@ -14,6 +14,7 @@ import { HelmxError } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { waitFor } from '@helmx/test-kit'
 import { KernelRuntime } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import { createHelmx } from '../../hub/src/app.js'
 import { createMemoryKvStore, WorkflowService } from '../src/workflow/runs/index.js'
 import { makeFauxProvider } from './helpers/plugin-test-env.js'
@@ -36,6 +37,7 @@ describe('workflow real-SDK integration (faux provider)', () => {
     const faux = makeFauxProvider()
 
     const runtime = await KernelRuntime.open({
+      platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
       cwd: dataDir,
@@ -157,6 +159,7 @@ describe('workflow real-SDK integration (faux provider)', () => {
     const faux = makeFauxProvider()
 
     const runtime = await KernelRuntime.open({
+      platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
       cwd: dataDir,

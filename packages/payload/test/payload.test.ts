@@ -241,16 +241,17 @@ test('payload publish package contract: the dist root package.json is a standalo
   assert.equal(distPkg.repository.url, 'git+https://github.com/team4u/helmx.git');
   assert.equal(distPkg.license, 'MIT');
   // files explicit whitelist: the root gitignore dist/ rule must not let npm pack strip the archives
-  // or the cli/web trees; the six @helmx runtime packages ride as archives only — no unpacked
+  // or the cli/web trees; the seven @helmx runtime packages ride as archives only — no unpacked
   // component directories ship.
   assert.deepEqual(
     (distPkg.files as string[]).slice().sort(),
-    ['CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'cli', 'env-io.tgz', 'hub.tgz', 'kernel.tgz', 'manifest.json', 'plugin-build.tgz', 'plugins.tgz', 'protocol.tgz', 'start.mjs', 'update-handoff.mjs', 'web'].sort(),
+    ['CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'cli', 'env-io.tgz', 'hub.tgz', 'kernel.tgz', 'manifest.json', 'platform.tgz', 'plugin-build.tgz', 'plugins.tgz', 'protocol.tgz', 'start.mjs', 'update-handoff.mjs', 'web'].sort(),
   );
-  // @helmx runtime packages install from archives (all six, hub included); direct external
+  // @helmx runtime packages install from archives (all seven, hub included); direct external
   // dependencies use exact versions (no ^/~/>= floating).
   assert.equal(distPkg.dependencies['@helmx/protocol'], 'file:./protocol.tgz');
   assert.equal(distPkg.dependencies['@helmx/kernel'], 'file:./kernel.tgz');
+  assert.equal(distPkg.dependencies['@helmx/platform'], 'file:./platform.tgz');
   assert.equal(distPkg.dependencies['@helmx/plugins'], 'file:./plugins.tgz');
   assert.equal(distPkg.dependencies['@helmx/plugin-build'], 'file:./plugin-build.tgz');
   assert.equal(distPkg.dependencies['@helmx/env-io'], 'file:./env-io.tgz');
@@ -272,7 +273,7 @@ test('payload publish package contract: the dist root package.json is a standalo
     Object.keys(distPkg.dependencies).every((name) => !name.startsWith('@radix-ui/') && !name.startsWith('@milkdown/')),
     'server payload must not pull @radix-ui/* or @milkdown/* packages into production dependencies',
   );
-  const RUNTIME_DIRS = ['kernel', 'plugins', 'hub', 'plugin-build', 'env-io', 'protocol'];
+  const RUNTIME_DIRS = ['kernel', 'platform', 'plugins', 'hub', 'plugin-build', 'env-io', 'protocol'];
   const runtimeDeps = Object.fromEntries(
     RUNTIME_DIRS.map((dir) => {
       const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'packages', dir, 'package.json'), 'utf-8'));
@@ -329,6 +330,7 @@ test('payload manifest contract: formatVersion/version/entries/checksums all hol
     [
       'cli', 'cliPackageJson', 'envIo', 'envIoArchive', 'envIoPackageJson', 'hub', 'hubArchive', 'hubPackageJson',
       'kernel', 'kernelArchive', 'kernelPackageJson', 'launcher',
+      'platform', 'platformArchive', 'platformPackageJson',
       'pluginBuild', 'pluginBuildArchive', 'pluginBuildPackageJson',
       'plugins', 'pluginsArchive', 'pluginsPackageJson', 'protocol',
       'changelog', 'protocolArchive', 'protocolPackageJson', 'rootPackageJson', 'updateHandoff', 'webIndex',
@@ -336,10 +338,10 @@ test('payload manifest contract: formatVersion/version/entries/checksums all hol
   );
 });
 
-test('payload layout: six tgz-only archives mirror the repo dist trees, assets packed, cli/web at root, no node_modules', { timeout: 60_000 }, () => {
+test('payload layout: seven tgz-only archives mirror the repo dist trees, assets packed, cli/web at root, no node_modules', { timeout: 60_000 }, () => {
   // tgz-only contract: the payload root carries each @helmx runtime package exactly once, as an
   // archive; the pre-change unpacked duplicate directories must not exist.
-  const ARCHIVED_PKGS = ['hub', 'kernel', 'plugins', 'plugin-build', 'env-io', 'protocol'];
+  const ARCHIVED_PKGS = ['hub', 'kernel', 'platform', 'plugins', 'plugin-build', 'env-io', 'protocol'];
   for (const dir of ARCHIVED_PKGS) {
     assert.ok(existsSync(path.join(stagingDir, `${dir}.tgz`)), `the payload root must ship ${dir}.tgz`);
     assert.ok(!existsSync(path.join(stagingDir, dir)), `the payload root must NOT carry the unpacked ${dir}/ directory (tgz-only layout)`);
@@ -450,7 +452,7 @@ test('start.mjs check: tampered checksum or manifest path escape exits explicitl
   try {
     // Materialize the archives under node_modules exactly like a consumer-side npm install (the
     // checksum verification only runs past the install-state gate).
-    for (const dir of ['hub', 'kernel', 'plugins', 'plugin-build', 'env-io', 'protocol']) {
+    for (const dir of ['hub', 'kernel', 'platform', 'plugins', 'plugin-build', 'env-io', 'protocol']) {
       const dest = path.join(broken, 'node_modules', '@helmx', dir);
       mkdirSync(dest, { recursive: true });
       runCommand('tar', ['-xzf', path.join(broken, `${dir}.tgz`), '-C', dest, '--strip-components=1'], broken, 30_000);
@@ -872,14 +874,14 @@ test('end-to-end: npm pack → isolated npm install → check → start really l
       assert.ok(member.startsWith('package/'), `tarball member escapes the package/ prefix: ${member}`);
       assert.ok(!member.split('/').includes('..'), `tarball member contains ..: ${member}`);
     }
-    for (const must of ['package/manifest.json', 'package/start.mjs', 'package/package.json', 'package/hub.tgz', 'package/kernel.tgz', 'package/plugins.tgz', 'package/plugin-build.tgz', 'package/env-io.tgz', 'package/protocol.tgz', 'package/cli/dist/index.js', 'package/web/dist/index.html']) {
+    for (const must of ['package/manifest.json', 'package/start.mjs', 'package/package.json', 'package/hub.tgz', 'package/kernel.tgz', 'package/platform.tgz', 'package/plugins.tgz', 'package/plugin-build.tgz', 'package/env-io.tgz', 'package/protocol.tgz', 'package/cli/dist/index.js', 'package/web/dist/index.html']) {
       assert.ok(list.includes(must), `tarball is missing ${must} (manifest/start must sit at the package root, not a dist/ subdirectory)`);
     }
     runCommand('tar', ['-xzf', tgz, '-C', extractDir, '--strip-components=1'], outsideRoot, 60_000);
 
     // 3. local file: dependencies are copy-installed; after the promotion rename it must still launch.
     runCommand('npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], extractDir, 300_000);
-    for (const helmxPkg of ['protocol', 'kernel', 'plugins', 'plugin-build', 'env-io', 'hub']) {
+    for (const helmxPkg of ['protocol', 'kernel', 'platform', 'plugins', 'plugin-build', 'env-io', 'hub']) {
       assert.equal(lstatSync(path.join(extractDir, 'node_modules', '@helmx', helmxPkg)).isSymbolicLink(), false, `@helmx/${helmxPkg} must be a real archive-installed directory`);
     }
     const promoted = path.join(outsideRoot, 'release');
@@ -887,6 +889,7 @@ test('end-to-end: npm pack → isolated npm install → check → start really l
     extractDir = promoted;
     assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'protocol', 'dist', 'index.js')), 'protocol dependency broke after promotion');
     assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'kernel', 'dist', 'index.js')), 'kernel dependency broke after promotion');
+    assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'platform', 'dist', 'index.js')), 'platform dependency broke after promotion');
     assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'plugins', 'dist', 'index.js')), 'plugins dependency broke after promotion');
     assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'plugin-build', 'dist', 'index.js')), 'plugin-build dependency broke after promotion');
     assert.ok(existsSync(path.join(extractDir, 'node_modules', '@helmx', 'env-io', 'dist', 'index.js')), 'env-io dependency broke after promotion');

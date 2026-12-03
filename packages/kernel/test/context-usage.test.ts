@@ -36,6 +36,7 @@ import {
 import { buildModels } from '../src/runtime/models.js'
 import { EventHub } from '../src/runtime/events.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 
 // ---------------------------------------------------------------------------
 // Test builders: pure ContextView / Message shapes
@@ -486,6 +487,7 @@ after(async () => {
 async function openRuntime(name: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: join(root, name),
     cwd: join(root, name),
     model: 'faux/faux-1',
@@ -560,6 +562,7 @@ describe('integration: summary carries contextUsage and publishes events', { tim
       enabled: true,
     }
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: join(root, 'compat-window'),
       cwd: join(root, 'compat-window'),
       model: 'gw-static/static-model',

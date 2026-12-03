@@ -21,6 +21,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError, type AgentSpawnRequest } from '@helmx/protocol'
 import { KernelRuntime, startHub } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import { registerClosableTempDir } from '@helmx/test-kit/node'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
@@ -395,6 +396,7 @@ test('安全红线：crashRecoveries > 3 熔断、配置校验与 HELMX_AUTO_REC
   })
   const fauxCfg = makeFauxProvider()
   kCfg = await KernelRuntime.open({
+    platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir: cfgDir,
     cwd: cfgDir,

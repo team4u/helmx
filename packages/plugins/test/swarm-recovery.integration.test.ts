@@ -13,6 +13,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { KernelRuntime } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createSwarmPlugin } from '../src/swarm.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
@@ -1093,6 +1094,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
     const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
     faux2.setResponses([])
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: env1.dataDir,
       cwd: env1.repoDir,

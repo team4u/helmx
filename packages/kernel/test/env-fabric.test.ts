@@ -36,6 +36,7 @@ import {
   RemoteExecutionEnv,
 } from '../src/env/index.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { startHub } from '../src/http/index.js'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import {
@@ -474,6 +475,7 @@ describe('node management and env/exec HTTP routes', { timeout: 60_000 }, () => 
   async function openApp(dir: string): Promise<TestApp> {
     const { models } = makeFauxModels()
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -727,6 +729,7 @@ describe('node management and env/exec HTTP routes', { timeout: 60_000 }, () => 
     const workDir = await mkdtemp(join(rootDir, 'conv-work-'))
     const { models, faux } = makeFauxModels()
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: hubDir,
       cwd: hubDir,
       model: 'faux/faux-1',

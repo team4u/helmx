@@ -2,21 +2,20 @@
  * Global prompt template domain routes: `/api/templates*` driven by `TEMPLATE_CORE_OPERATIONS`
  * via `createCoreOperationRouter`.
  */
-import { HelmxError, TEMPLATE_CORE_OPERATIONS } from '@helmx/protocol'
-import type { TemplateService } from '../services/index.js'
+import { HelmxError, TEMPLATE_CORE_OPERATIONS, type TemplateStorePort } from '@helmx/protocol'
 import type { ModelRegistry } from '../runtime/model-registry.js'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
 import type { RouteContext } from './route-context.js'
 
 export interface TemplateRoutesTarget {
-  readonly templates?: Pick<TemplateService, 'list' | 'save' | 'delete'>
+  readonly templates?: Pick<TemplateStorePort, 'list' | 'save' | 'delete'>
   readonly models?: Partial<Pick<ModelRegistry, 'assertModelEnabled'>>
 }
 
 function requireTemplatesService(
   kernel: TemplateRoutesTarget,
-): Pick<TemplateService, 'list' | 'save' | 'delete'> {
+): Pick<TemplateStorePort, 'list' | 'save' | 'delete'> {
   if (kernel.templates === undefined) {
     throw new HelmxError('not_supported', 'template service is not configured on this host', 501)
   }

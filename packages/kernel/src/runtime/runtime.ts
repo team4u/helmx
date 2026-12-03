@@ -23,6 +23,11 @@ import {
   type ProcessTokenScope,
   type HubActivityCounts,
   type ConversationSummary,
+  type CredentialStorePort,
+  type PlatformPorts,
+  type ProfileCatalogPort,
+  type ProviderCatalogPort,
+  type TemplateStorePort,
 } from '@helmx/protocol'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Harness, Registry, ToolRegistration } from '@earendil-works/pi-durable'
@@ -30,13 +35,9 @@ import type { JsonValue } from '@earendil-works/chord/json'
 import {
   ArtifactService as SvcArtifactService,
   AuthService as SvcAuthService,
-  CredentialService,
   KitSyncService,
-  ProfileService,
-  ProviderService,
   SecretStash,
   SkillService,
-  TemplateService,
 } from '../services/index.js'
 import { PluginHost } from '../plugins/index.js'
 import type { EnvFabric } from '../env/index.js'
@@ -138,7 +139,7 @@ export class KernelRuntime {
   }
   readonly kvStore: ReturnType<typeof createPluginKvStore>
 
-  static async open(options: KernelRuntimeOptions = {}): Promise<KernelRuntime> {
+  static async open(options: KernelRuntimeOptions): Promise<KernelRuntime> {
     if (options.models !== undefined && options.providers !== undefined) {
       throw new HelmxError(
         'validation_error',
@@ -771,15 +772,17 @@ export class KernelRuntime {
     return this.processTokenHandle?.tokenForScope(scope)
   }
   get pluginConfigStore(): HelmxPluginConfigStore { return this.svc.pluginConfig }
-  get profiles(): ProfileService { return this.svc.profilesSvc }
-  get templates(): TemplateService { return this.svc.templatesSvc }
+  /** Platform catalog ports (default implementation assembled by the composition root). */
+  get platform(): PlatformPorts { return this.svc.platform }
+  get profiles(): ProfileCatalogPort { return this.svc.profilesSvc }
+  get templates(): TemplateStorePort { return this.svc.templatesSvc }
   get skills(): SkillService { return this.svc.skillsSvc }
   get scopedSkills(): ScopedSkillService { return this.svc.scopedSkillsSvc }
   get kitSync(): KitSyncService { return this.svc.kitSyncSvc }
   get artifacts(): SvcArtifactService { return this.svc.artifactsSvc }
   get auth(): SvcAuthService { return this.svc.authSvc }
-  get credentials(): CredentialService { return this.svc.credentialsSvc }
-  get providers(): ProviderService { return this.svc.providersSvc }
+  get credentials(): CredentialStorePort { return this.svc.credentialsSvc }
+  get providers(): ProviderCatalogPort { return this.svc.providersSvc }
   get stash(): SecretStash { return this.stashService }
   /** @internal exposed for tests and internal coordinator access */
   private get tracker() { return this.svc.tracker }
@@ -787,13 +790,13 @@ export class KernelRuntime {
   private get toolDeps() { return this.svc.toolDeps }
 
   get services(): {
-    profiles: ProfileService
-    templates: TemplateService
+    profiles: ProfileCatalogPort
+    templates: TemplateStorePort
     skills: SkillService
     artifacts: SvcArtifactService
     auth: SvcAuthService
-    credentials: CredentialService
-    providers: ProviderService
+    credentials: CredentialStorePort
+    providers: ProviderCatalogPort
     stash: SecretStash
   } {
     return {

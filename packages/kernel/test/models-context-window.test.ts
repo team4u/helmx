@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import type { Model, Provider } from '@earendil-works/pi-ai'
 import type { ConversationSummary } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { startHub } from '../src/http/index.js'
 import { makeFauxModels, useTempDir, waitFor } from './helpers.js'
 
@@ -55,7 +56,7 @@ test('catalog contextWindow projection and models.changed backfill: unknown -> k
   let hub: Awaited<ReturnType<typeof startHub>> | undefined
   let kernel: KernelRuntime | undefined
   try {
-    kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, autoResume: false })
+    kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
     const upserts: ConversationSummary[] = []
     kernel.events.subscribe((frame) => {
       const event = frame.event as { type?: string; conversation?: ConversationSummary }

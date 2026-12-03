@@ -19,6 +19,7 @@ import { dirname, join, posix } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { KernelRuntime } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { removeDirSync } from '@helmx/test-kit/node'
 import { HelmxError } from '@helmx/protocol'
@@ -319,6 +320,7 @@ async function openTestKernel(t: TestContext, prefix: string, options: { cwdDirN
   }, timeout)
   const open = (provider: ReturnType<typeof makeFauxProvider>['provider']) =>
     KernelRuntime.open({
+      platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
       cwd,

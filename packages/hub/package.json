@@ -23,6 +23,7 @@
   "dependencies": {
     "@helmx/env-io": "workspace:*",
     "@helmx/kernel": "workspace:*",
+    "@helmx/platform": "workspace:*",
     "@helmx/plugin-build": "workspace:*",
     "@helmx/plugins": "workspace:*",
     "@helmx/protocol": "workspace:*"

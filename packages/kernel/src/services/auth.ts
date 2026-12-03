@@ -23,7 +23,7 @@ import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { HelmxError, isValidNodeId, type ProcessTokenScope } from '@helmx/protocol'
 import { ConfigService, onConfigInvalidated } from './config.js'
-import { withFileLock } from './file-lock.js'
+import { withFileLock } from '@helmx/env-io'
 
 const scrypt = promisify(scryptCallback) as (
   password: string | Buffer,

@@ -7,6 +7,7 @@ import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createHelmx } from '../../hub/src/app.js'
 import { KernelRuntime } from '@helmx/kernel'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
+import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 
 async function verifyShutdownPersistence(options: { autoRecover: boolean }): Promise<void> {
@@ -30,7 +31,7 @@ async function verifyShutdownPersistence(options: { autoRecover: boolean }): Pro
     app = undefined
 
     // 不注册 workflow，直接校验持久层 KV RunHeader 与 detail 文件。
-    reopened = await KernelRuntime.open({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, autoResume: false })
+    reopened = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, autoResume: false })
     assert.equal(reopened.plugins.list().some((plugin) => plugin.id === 'builtin:workflow'), false)
     const kvRow = reopened.kvStore.get('builtin:workflow', 'runs', run.id)
     assert.ok(kvRow !== undefined, `runs KV 必须从 SQLite 读回该 run（runId=${run.id}）`)

@@ -19,17 +19,15 @@ import { gunzipSync } from 'node:zlib'
 import {
   AuthService,
   createHubHandler,
-  CredentialService,
   doctorPluginDir,
   loadExternalPlugins,
   PluginHost,
-  ProfileService,
-  ProviderService,
   SkillService,
   type HttpEventHub,
   type KernelHttpTarget,
   type PluginHostBackend,
 } from '@helmx/kernel'
+import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
 import { createMermaidPlugin } from '../src/mermaid.js'
 import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
 import {

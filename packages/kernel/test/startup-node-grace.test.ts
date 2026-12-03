@@ -29,6 +29,7 @@ import {
 } from '@helmx/node'
 import { isForcedKillExit } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { startHub } from '../src/http/index.js'
 import { waitForNodesOnline } from '../src/runtime/node-join-grace.js'
 import { resolveNodeJoinGraceMs } from '../src/runtime/runtime-bootstrap.js'
@@ -45,6 +46,7 @@ const PI_AI_FAUX_URL = pathToFileURL(
   join(KERNEL_DIR, 'node_modules/@earendil-works/pi-ai/dist/providers/faux.js'),
 ).href
 const KERNEL_SRC = pathToFileURL(join(KERNEL_DIR, SEEDER_USE_DIST ? 'dist/index.js' : 'src/runtime/index.ts')).href
+const PLATFORM_SRC = pathToFileURL(join(KERNEL_DIR, '..', 'platform', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts')).href
 
 let cachedTsxLoaderArgs: readonly string[] | undefined
 function tsxDirectArgs(): readonly string[] {
@@ -194,6 +196,7 @@ describe('startup node-join grace (restart integration)', { timeout: 60_000 }, (
     const dataDir = join(rootDir, 'http-gate')
     const { models } = makeFauxModels()
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir,
       cwd: dataDir,
       model: 'faux/faux-1',
@@ -235,11 +238,12 @@ describe('startup node-join grace (restart integration)', { timeout: 60_000 }, (
 import { setTimeout as delay } from 'node:timers/promises'
 import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(PI_AI_FAUX_URL)}
 import { KernelRuntime } from ${JSON.stringify(KERNEL_SRC)}
+import { createPlatform } from ${JSON.stringify(PLATFORM_SRC)}
 
 const dataDir = process.env.HELMX_DATA_DIR
 const faux = fauxProvider({ tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } })
 faux.setResponses([fauxAssistantMessage('这是一段极慢速流式回复用于在流式中途触发真实SIGKILL强杀现场验证启动节点回连等待屏障')])
-const kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
+const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
 const issued = await kernel.nodes.issueNodeToken('grace-node')
 const conv = await kernel.conversations.createConversation({ nodeId: 'grace-node', cwd: process.env.HELMX_WORK_DIR, title: 'remote-bound' })
 await kernel.start()
@@ -265,6 +269,7 @@ process.kill(process.pid, 'SIGKILL')
     const fauxFast = fauxProvider()
     fauxFast.setResponses([fauxAssistantMessage('GRACE_RECOVERED_OK')])
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir,
       cwd: dataDir,
       model: 'faux/faux-1',

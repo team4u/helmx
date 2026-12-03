@@ -143,7 +143,9 @@
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",
+    "@helmx/env-io": "workspace:*",
     "@helmx/kernel": "workspace:*",
+    "@helmx/platform": "workspace:*",
     "@helmx/plugin-build": "workspace:*",
     "@helmx/plugin-client": "workspace:*",
     "@helmx/test-kit": "workspace:*",

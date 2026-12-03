@@ -28,6 +28,7 @@ import { createNodeDaemon } from '@helmx/node'
 import { HelmxError, type HelmxHostApi } from '@helmx/protocol'
 import { startHub } from '../src/http/index.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { selectCleanForkAnchorEntryId } from '../src/runtime/spawn-fork.js'
 import { assertRejectsCode, makeFauxModels } from './helpers.js'
 
@@ -286,6 +287,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     faux.setResponses(Array.from({ length: 16 }, () => step))
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       models,
@@ -357,6 +359,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     faux.setResponses(Array.from({ length: 12 }, () => fauxAssistantMessage('OK')))
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       models,
@@ -472,6 +475,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     faux.setResponses(Array.from({ length: 8 }, () => fauxAssistantMessage('OK')))
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       models,
@@ -677,6 +681,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     faux.setResponses(Array.from({ length: 24 }, () => step))
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       models,
@@ -828,6 +833,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     faux.setResponses(Array.from({ length: 6 }, () => fauxAssistantMessage('remote reply')))
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       models,
@@ -995,6 +1001,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     faux.setResponses(Array.from({ length: 8 }, () => step))
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       models,
@@ -1041,6 +1048,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', { tim
     faux.setResponses([fauxAssistantMessage('establish valid parent history')])
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       models,
@@ -1199,6 +1207,7 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
     faux.setResponses(Array.from({ length: 16 }, () => step))
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       models,
@@ -1311,6 +1320,7 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
     const dir = mkdtempSync(join(tmpRoot, 'child-ownership-'))
     const { models, faux } = makeFauxModels()
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -1371,6 +1381,7 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
     const open = () => {
       const { models, faux } = makeFauxModels()
       return KernelRuntime.open({
+        platform: createPlatform,
         dataDir: dir,
         cwd: dir,
         model: 'faux/faux-1',

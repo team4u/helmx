@@ -470,7 +470,7 @@ const NODE_CHANGED_CHECKER = Compile(
 )
 
 /**
- * profile.changed shape: the profile payload itself is normalized by ProfileService before publishing
+ * profile.changed shape: the profile payload itself is normalized by the platform Profile store before publishing
  * (same discipline as plugin.changed's loose plugin object); the checker pins the identity field and
  * the optional scalar/array fields that clients rely on ("may be omitted, must never be wrong").
  */

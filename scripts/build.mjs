@@ -26,9 +26,9 @@ const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 const require = createRequire(import.meta.url);
 const defaultTscBin = require.resolve('typescript/bin/tsc');
 
-const ALL_BACKEND_PACKAGES = ['protocol', 'env-io', 'node', 'plugin-build', 'kernel', 'plugins', 'hub', 'cli'];
-const TYPECHECK_BACKEND_PACKAGES = ['protocol', 'env-io', 'node', 'plugin-build', 'kernel', 'plugins', 'hub'];
-const UNIT_DEPS_PACKAGES = ['protocol', 'env-io', 'plugin-build', 'kernel'];
+const ALL_BACKEND_PACKAGES = ['protocol', 'env-io', 'node', 'platform', 'plugin-build', 'kernel', 'plugins', 'hub', 'cli'];
+const TYPECHECK_BACKEND_PACKAGES = ['protocol', 'env-io', 'node', 'platform', 'plugin-build', 'kernel', 'plugins', 'hub'];
+const UNIT_DEPS_PACKAGES = ['protocol', 'env-io', 'platform', 'plugin-build', 'kernel'];
 const BUILD_MODES = new Set(['full', 'skip-payload', 'for-typecheck', 'unit-deps']);
 
 export function buildUsageText() {
@@ -105,8 +105,8 @@ export function planBuildStages(options = {}) {
       cleanPackages: [...UNIT_DEPS_PACKAGES],
       tscCommand: {
         cmd: execPath,
-        args: [tscBin, '-b', 'packages/plugin-build', 'packages/kernel', ...forceArgs],
-        label: 'tsc -b packages/plugin-build packages/kernel',
+        args: [tscBin, '-b', 'packages/platform', 'packages/plugin-build', 'packages/kernel', ...forceArgs],
+        label: 'tsc -b packages/platform packages/plugin-build packages/kernel',
       },
       webCommand: null,
       postTscCommands: [],

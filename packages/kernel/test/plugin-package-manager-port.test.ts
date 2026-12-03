@@ -25,6 +25,7 @@ import { createPluginBuildProvider, createPluginPackageManager } from '@helmx/pl
 import { createHubHandler } from '../src/http/hub.js'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
 
@@ -132,6 +133,7 @@ test('KernelRuntime: unwired packageManagerProvider rejects API and HTTP install
   const models = createModels()
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux/faux-1',
@@ -183,6 +185,7 @@ test('KernelRuntime: wired packageManagerProvider warms store on boot (rejecting
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
 
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: workDir,
     model: 'faux/faux-1',
@@ -205,6 +208,7 @@ test('KernelRuntime: wired packageManagerProvider warms store on boot (rejecting
   writeFileSync(join(corruptDir, 'config.json'), JSON.stringify({ pluginPackages: 'corrupt' }))
   await assert.rejects(
     KernelRuntime.open({
+      platform: createPlatform,
       dataDir: corruptDir,
       cwd: corruptDir,
       model: 'faux/faux-1',

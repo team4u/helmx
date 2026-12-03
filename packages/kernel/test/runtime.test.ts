@@ -9,9 +9,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { FileNotFoundError } from '../src/services/index.js'
+import { FileNotFoundError } from '@helmx/env-io'
 import { HelmxStore } from '../src/runtime/store.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import type { HelmxEventFrame, HelmxSnapshot } from '@helmx/protocol'
 import {
   cleanupDir,
@@ -264,7 +265,7 @@ describe('SSE snapshot + seq race', { timeout: 60_000 }, () => {
 describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () => {
   it('start() clears single-flight promise on failure so retries start a fresh attempt rather than rethrowing stale error', { timeout: 60_000 }, async () => {
     const dir = join(root, 'start-retry')
-    const kernel = await KernelRuntime.open({ dataDir: dir, cwd: dir, autoResume: false })
+    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, autoResume: false })
     try {
       let startCalls = 0
       // PluginHost.start holds its own single-flight state; wrap method to inject first failure while letting retry start cleanly.
@@ -286,7 +287,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
 
   it('close() awaits in-flight start() convergence: services stop only after start finishes, preventing teardown races', { timeout: 60_000 }, async () => {
     const dir = join(root, 'close-waits-start')
-    const kernel = await KernelRuntime.open({ dataDir: dir, cwd: dir, autoResume: false })
+    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, autoResume: false })
     try {
       const order: string[] = []
       const startEntered = deferred()
@@ -594,6 +595,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     const dir = await makeTempDir('helmx-rt-reconcile-retry-')
     const { models } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',

@@ -19,6 +19,7 @@ import { describe, test } from 'node:test'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { KernelRuntime } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { readJournal } from '../src/workflow/dsl/index.js'
@@ -31,6 +32,7 @@ import {
 } from '../src/workflow/runs/index.js'
 import {
   KERNEL_URL,
+  PLATFORM_URL,
   PI_AI_FAUX_URL,
   PLUGIN_BUILD_URL,
   WORKFLOW_URL,
@@ -99,6 +101,7 @@ test('T2-A: DSL 多阶段混合并发工作流经 close() 后按原 runId 原位
   let k2: KernelRuntime | undefined
   try {
     k1 = await KernelRuntime.open({
+      platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
       cwd: dataDir,
@@ -150,6 +153,7 @@ return { s1, count: act.count, pa, pb, s3 }
     ])
 
     k2 = await KernelRuntime.open({
+      platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
       cwd: dataDir,
@@ -207,6 +211,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(PI_AI_FAUX_URL)}
 import { KernelRuntime } from ${JSON.stringify(KERNEL_URL)}
+import { createPlatform } from ${JSON.stringify(PLATFORM_URL)}
 import { createPluginBuildProvider } from ${JSON.stringify(PLUGIN_BUILD_URL)}
 import { createWorkflowPlugin } from ${JSON.stringify(WORKFLOW_URL)}
 
@@ -221,7 +226,7 @@ faux.setResponses([
     return fauxAssistantMessage('NEVER')
   },
 ])
-const kernel = await KernelRuntime.open({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
+const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
 await kernel.plugins.register(createWorkflowPlugin())
 await kernel.start()
 const script = 'export const meta = { name: "t2-kill", description: "sigkill" }\\nconst a = await agent("s1")\\nconst b = await agent("s2:" + a)\\nreturn a + "|" + b'
@@ -258,6 +263,7 @@ process.kill(process.pid, 'SIGKILL')
   const f2 = makeFauxProvider()
   f2.setResponses([fauxAssistantMessage('RECOVERED_STAGE_2')])
   const k2 = await KernelRuntime.open({
+    platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
     cwd: dataDir,
@@ -370,6 +376,7 @@ test('T3: 同步 subagent 与同步 SubagentWorkflow 在父回合 ToolTask 执�
     let k2: KernelRuntime | undefined
     try {
       k1 = await KernelRuntime.open({
+        platform: createPlatform,
         buildProvider: createPluginBuildProvider(),
         dataDir,
         cwd: dataDir,
@@ -429,6 +436,7 @@ test('T3: 同步 subagent 与同步 SubagentWorkflow 在父回合 ToolTask 执�
       ])
 
       k2 = await KernelRuntime.open({
+        platform: createPlatform,
         buildProvider: createPluginBuildProvider(),
         dataDir,
         cwd: dataDir,

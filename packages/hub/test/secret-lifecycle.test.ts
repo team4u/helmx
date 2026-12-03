@@ -5,7 +5,8 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createHubHandler, CredentialService, SecretStash } from '@helmx/kernel'
+import { createHubHandler, SecretStash } from '@helmx/kernel'
+import { CredentialService } from '@helmx/platform'
 import { createHubTestApp, useTempDir } from './helpers/hub-test-env.js'
 
 test('SecretStash 全局脱敏：支持直接脱敏、跨 chunk 流式脱敏与 clear 释放', { timeout: 60_000 }, () => {

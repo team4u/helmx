@@ -28,6 +28,7 @@ import { handleApi } from '../src/http/routes.js'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
@@ -35,6 +36,7 @@ type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

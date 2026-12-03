@@ -22,7 +22,7 @@ interface AssetReloaderOptions {
   readonly reloadModels: () => Promise<void>
   /** Trigger plugin config mirror refresh (e.g., `pluginConfig.load()`). */
   readonly reloadPluginConfig: () => Promise<void>
-  /** Optional callback to invalidate `ProfileService` in-memory cache when `profiles/**` changes on disk. */
+  /** Optional callback to invalidate the platform Profile store cache when `profiles/**` changes on disk. */
   readonly invalidateProfiles?: () => void
   /** Error notification publisher (e.g., emitted as an event `'notification'`). */
   readonly notifyError: (title: string, error: unknown) => void

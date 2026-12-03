@@ -33,7 +33,8 @@ import {
 } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { makeConversationSummary } from './helpers.js'
-import { ProfileService, SkillService } from '../src/services/index.js'
+import { SkillService } from '../src/services/index.js'
+import { ProfileService } from '@helmx/platform'
 import {
   AGENTS_MD_FILENAME,
   MAX_AGENTS_MD_BYTES,

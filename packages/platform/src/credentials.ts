@@ -1,5 +1,6 @@
 /**
- * CredentialService: manages model API keys and plugin secrets in `credentials.json` (always 0600).
+ * CredentialService (`@helmx/platform`): manages model API keys and plugin secrets in `credentials.json`
+ * (always 0600). Satisfies the kernel-facing `CredentialStorePort` contract (`@helmx/protocol`).
  * `get()` is restricted to trusted in-process callers and must never be exposed over HTTP.
  * Read-modify-write operations serialize via two layers keyed by canonical `credentials.json` path:
  * in-process queue (`withFileLock`) + cross-process lock (`credentials.json.lock`, matching CLI protocol).
@@ -12,9 +13,10 @@ import {
   atomicWriteJson,
   isPrivateMode,
   readJsonFileOptional,
-} from './atomic-file.js'
-import { withFileLock, withProcessFileLock } from './file-lock.js'
-import { isJsonObject } from '@helmx/protocol'
+  withFileLock,
+  withProcessFileLock,
+} from '@helmx/env-io'
+import { isJsonObject, type CredentialStorePort } from '@helmx/protocol'
 
 interface StoredCredential {
   /** Value after SecretStash redaction or raw secret (model API keys are stored directly without stashing). */
@@ -115,7 +117,7 @@ function normalizeStore(raw: unknown, path: string): CredentialStore {
   return store
 }
 
-export class CredentialService {
+export class CredentialService implements CredentialStorePort {
   private readonly path: string
 
   constructor(private readonly dataDir: string) {
@@ -240,6 +242,16 @@ export class CredentialService {
       }
     }
     return store
+  }
+
+  /** Snapshot of every plugin's secret bucket (`pluginId -> key -> value`); plaintext, in-process callers only. */
+  async listPluginSecrets(): Promise<Record<string, Record<string, string>>> {
+    const store = await this.readStore()
+    const out: Record<string, Record<string, string>> = {}
+    for (const id of Object.keys(store.pluginSecrets)) {
+      out[id] = { ...store.pluginSecrets[id] }
+    }
+    return out
   }
 
   private async persist(store: CredentialStore): Promise<void> {

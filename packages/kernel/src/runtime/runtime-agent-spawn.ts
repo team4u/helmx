@@ -56,7 +56,8 @@ import { validateJsonSchema, type StructuredOutputSession } from './structured-o
 import type { HelmxStore } from './store.js'
 import type { HelmxToolDeps } from './tool-deps.js'
 import { runGate } from './tools.js'
-import type { Profile, SecretStash } from '../services/index.js'
+import type { SecretStash } from '../services/index.js'
+import type { Profile } from '@helmx/protocol'
 
 /** Trim a raw `Profile` down to the core fields consumed by native spawn execution. */
 function toResolvedProfile(profile: Profile): ResolvedProfile {

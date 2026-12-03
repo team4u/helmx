@@ -1,45 +1,28 @@
 /**
- * ProfileService: manages `profiles/<id>/` (profile.json + SYSTEM.md).
- * Profile schema conforms to @helmx/protocol (id required; name/model/tags optional).
+ * ProfileService (`@helmx/platform`): manages `profiles/<id>/` (profile.json + SYSTEM.md).
+ * Satisfies the kernel-facing `ProfileCatalogPort` contract (`@helmx/protocol`); Profile schema validation
+ * (`validateProfileInput`) is the shared contract in `@helmx/protocol`.
  * An empty or omitted model means unconfigured—runtime reports an explicit error rather than fabricating a default model in the service layer.
  * Long-term MEMORY.md is autonomously managed by the builtin:memory plugin and does not belong here.
  */
 import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import {
-  HelmxError,
-  PROFILE_STARTERS_MAX_ITEMS,
-  PROFILE_STARTER_LABEL_MAX_LENGTH,
-  PROFILE_STARTER_PROMPT_MAX_LENGTH,
-  PROMPT_MODEL_SCOPES,
-  REQUEST_SCHEMA_PATTERNS,
-  assertProfileId,
-  assertSkillId,
-  isJsonObject,
-  isValidProfileId,
-  type Profile,
-  type ProfileChangedEvent,
-  type ProfileStarterPrompt,
-  type PromptModelScope,
+import { DEFAULT_PROFILE_ID, HelmxError, assertProfileId, isJsonObject, validateProfileInput } from '@helmx/protocol'
+import type {
+  Profile,
+  ProfileCatalogPort,
+  ProfileChangedEvent,
+  ProfileDeleteDeps,
+  ProfileMutationHooks,
+  ProfileStarterPrompt,
 } from '@helmx/protocol'
-import {
-  atomicWriteFile,
-  atomicWriteJson,
-  readJsonFileOptional,
-  readTextFile,
-} from './atomic-file.js'
-import { withFileLock } from './file-lock.js'
+import { atomicWriteFile, atomicWriteJson, readJsonFileOptional, readTextFile, withFileLock } from '@helmx/env-io'
 
 export type { Profile }
 
-export const DEFAULT_PROFILE_ID = 'assistant'
 const DEFAULT_PROFILE_NAME = 'Personal Assistant'
-/** Valid thinking level enum values (aligned with pi-ai ModelThinkingLevel; single source shared with HTTP validation). */
-const PROFILE_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
-const THINKING_LEVELS = new Set<string>(PROFILE_THINKING_LEVELS)
-
 /**
- * Default resident system prompt (kernel-only, zero hardcoded plugin/skill/worktree copy).
+ * Default resident system prompt written for a newly created Profile (zero hardcoded plugin/skill/worktree copy).
  * Enabled plugins dynamically inject their own capabilities (skills, memory, etc.) via hooks.
  */
 export const SYSTEM_DEFAULT = [
@@ -55,226 +38,10 @@ function profileDir(dataDir: string, id: string): string {
   return join(dataDir, 'profiles', id)
 }
 
-export interface ProfileValidationOptions {
-  /** Optional subject prefix (e.g. `profile 'foo' `) prepended to error messages. */
-  prefix?: string
-  /** Error sink; defaults to throwing a plain `Error` (HTTP boundary supplies `ValidationError`). */
-  fail?: (message: string) => never
-}
-
-const defaultFail = (message: string): never => {
-  throw new Error(message)
-}
-
-/** Unicode code-point length (surrogate pairs count as 1, matching visual display width; canonical across contract). */
-function codePointLength(text: string): number {
-  let count = 0
-  for (const _ of text) count += 1
-  return count
-}
-
-const MODEL_SCOPE_SET = new Set<string>(PROMPT_MODEL_SCOPES)
-const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'model', 'thinkingLevel', 'modelScope'])
-
-/** Validate a single starter prompt at the boundary: label is normalized by trimming, prompt preserves original text;
- * unknown fields are rejected (starters are user-editable data; silently dropping fields causes data loss in UI saves). */
-function validateProfileStarter(item: unknown, at: string, fail: (message: string) => never): ProfileStarterPrompt {
-  if (!isJsonObject(item)) fail(`${at} must be { label, prompt, pinToEmpty?, model?, thinkingLevel?, modelScope? } object`)
-  const obj = item as Record<string, unknown>
-  const label = obj['label']
-  const prompt = obj['prompt']
-  if (Object.keys(obj).some((key) => !ALLOWED_STARTER_KEYS.has(key))) {
-    fail(`${at} may only accept label, prompt, pinToEmpty, model, thinkingLevel, and modelScope fields`)
-  }
-  if (typeof label !== 'string') fail(`${at}.label must be a string`)
-  const normalizedLabel = (label as string).trim()
-  if (codePointLength(normalizedLabel) === 0) fail(`${at}.label cannot be empty after trimming`)
-  if (codePointLength(normalizedLabel) > PROFILE_STARTER_LABEL_MAX_LENGTH) {
-    fail(`${at}.label at most ${PROFILE_STARTER_LABEL_MAX_LENGTH} Unicode code points`)
-  }
-  if (typeof prompt !== 'string') fail(`${at}.prompt must be a string`)
-  const promptText = prompt as string
-  if (promptText.trim() === '') fail(`${at}.prompt cannot be pure whitespace`)
-  if (codePointLength(promptText) > PROFILE_STARTER_PROMPT_MAX_LENGTH) {
-    fail(`${at}.prompt at most ${PROFILE_STARTER_PROMPT_MAX_LENGTH} Unicode code points (preserves original text without truncation)`)
-  }
-  const starter: ProfileStarterPrompt = { label: normalizedLabel, prompt: promptText }
-  const pinToEmpty = obj['pinToEmpty']
-  if (pinToEmpty !== undefined) {
-    if (typeof pinToEmpty !== 'boolean') fail(`${at}.pinToEmpty must be a boolean`)
-    starter.pinToEmpty = pinToEmpty
-  }
-  const model = obj['model']
-  if (model !== undefined) {
-    if (typeof model !== 'string') fail(`${at}.model must be a string`)
-    const modelStr = model as string
-    if (modelStr !== '') {
-      if (!REQUEST_SCHEMA_PATTERNS.modelRef.test(modelStr)) {
-        fail(`${at}.model must be in provider/model format or an empty string`)
-      }
-      starter.model = modelStr
-    }
-  }
-  const thinkingLevel = obj['thinkingLevel']
-  if (thinkingLevel !== undefined) {
-    if (typeof thinkingLevel !== 'string') fail(`${at}.thinkingLevel must be a string`)
-    const levelStr = thinkingLevel as string
-    if (levelStr !== '') {
-      if (!THINKING_LEVELS.has(levelStr)) {
-        fail(`${at}.thinkingLevel is invalid (valid values: ${[...THINKING_LEVELS].join(' | ')})`)
-      }
-      starter.thinkingLevel = levelStr
-    }
-  }
-  const modelScope = obj['modelScope']
-  if (modelScope !== undefined) {
-    if (typeof modelScope !== 'string') fail(`${at}.modelScope must be a string`)
-    const scopeStr = modelScope as string
-    if (scopeStr !== '') {
-      if (!MODEL_SCOPE_SET.has(scopeStr)) {
-        fail(`${at}.modelScope is invalid (valid values: ${PROMPT_MODEL_SCOPES.join(' | ')})`)
-      }
-      if (starter.model === undefined && starter.thinkingLevel === undefined) {
-        fail(`${at}.modelScope requires model or thinkingLevel`)
-      }
-      starter.modelScope = scopeStr as PromptModelScope
-    }
-  }
-  return starter
-}
-
-/** Shared Profile starters validation (used by both ProfileService and HTTP parseProfileBody). */
-export function validateProfileStarters(raw: unknown, opts: ProfileValidationOptions = {}): ProfileStarterPrompt[] {
-  const prefix = opts.prefix ?? ''
-  const fail = opts.fail ?? defaultFail
-  if (!Array.isArray(raw)) {
-    fail(`${prefix}starters must be an array of { label, prompt } objects`)
-  }
-  const items = raw as unknown[]
-  if (items.length > PROFILE_STARTERS_MAX_ITEMS) {
-    fail(`${prefix}starters at most ${PROFILE_STARTERS_MAX_ITEMS} items`)
-  }
-  return items.map((item, index) => validateProfileStarter(item, `${prefix}starters[${index}]`, fail))
-}
-
-const ALLOWED_PROFILE_KEYS = new Set([
-  'id',
-  'name',
-  'model',
-  'thinkingLevel',
-  'nodeId',
-  'cwd',
-  'tags',
-  'skills',
-  'starters',
-  'managedByPlugin',
-  'restrictToCwd',
-  'system',
-])
-
-/** Validate Profile input at the boundary (shared by create/update); returns the normalized persistable shape. */
-export function validateProfileInput(input: unknown): Profile {
-  if (!isJsonObject(input)) throw new Error('profile must be an object')
-  const id = input['id']
-  if (typeof id !== 'string' || !isValidProfileId(id)) {
-    throw new Error(`illegal profile id: ${String(id)} (only allows a-z 0-9 and hyphen)`)
-  }
-  const prefix = `profile '${id}' `
-  for (const key of Object.keys(input)) {
-    if (!ALLOWED_PROFILE_KEYS.has(key)) {
-      throw new Error(`${prefix}contains unknown field '${key}'`)
-    }
-  }
-  const profile: Profile = { id }
-  const name = input['name']
-  if (name !== undefined) {
-    if (typeof name !== 'string' || name.trim() === '') {
-      throw new Error(`${prefix}name cannot be empty`)
-    }
-    profile.name = name
-  }
-  const model = input['model']
-  if (model !== undefined) {
-    if (typeof model !== 'string') throw new Error(`${prefix}model must be a string`)
-    profile.model = model
-  }
-  const thinkingLevel = input['thinkingLevel']
-  if (thinkingLevel !== undefined) {
-    if (typeof thinkingLevel !== 'string' || !THINKING_LEVELS.has(thinkingLevel)) {
-      throw new Error(`${prefix}thinkingLevel is invalid (valid values: ${[...THINKING_LEVELS].join(' | ')})`)
-    }
-    profile.thinkingLevel = thinkingLevel
-  }
-  const nodeId = input['nodeId']
-  if (nodeId !== undefined) {
-    if (typeof nodeId !== 'string' || nodeId === '') {
-      throw new Error(`${prefix}nodeId must be a non-empty string when present (compute node ID)`)
-    }
-    profile.nodeId = nodeId
-  }
-  const cwd = input['cwd']
-  if (cwd !== undefined) {
-    if (typeof cwd !== 'string' || cwd === '') {
-      throw new Error(`${prefix}cwd must be a non-empty string when present (target platform absolute path)`)
-    }
-    profile.cwd = cwd
-  }
-  const tags = input['tags']
-  if (tags !== undefined) {
-    if (!Array.isArray(tags) || tags.some((t) => typeof t !== 'string')) {
-      throw new Error(`${prefix}tags must be a string array`)
-    }
-    profile.tags = [...tags] as string[]
-  }
-  // Skill allowlist: elements must be valid skill IDs; duplicates are deduplicated before persisting ([] is preserved
-  // to disable all skills). Saving not-yet-installed IDs is permitted since skill directories are runtime state;
-  // runtime checks availability uniformly via isSkillAvailable.
-  const skills = input['skills']
-  if (skills !== undefined) {
-    if (!Array.isArray(skills) || skills.some((s) => typeof s !== 'string')) {
-      throw new Error(`${prefix}skills must be a string array (skill ID allowlist; defaults to all enabled, empty array disables all)`)
-    }
-    const deduped: string[] = []
-    for (const skillId of skills) {
-      assertSkillId(skillId)
-      if (!deduped.includes(skillId)) deduped.push(skillId)
-    }
-    profile.skills = deduped
-  }
-  // Profile prompt templates (starters): up to 20 items; label is trimmed, non-empty, and <=24 code points (persisted trimmed);
-  // prompt must not be pure whitespace and preserves original text (<=4000 code points, never truncated).
-  // An empty array [] is explicitly persisted (meaning "cleared custom starters"); omitted leaves field unset.
-  const starters = input['starters']
-  if (starters !== undefined) {
-    profile.starters = validateProfileStarters(starters, { prefix })
-  }
-  const managedByPlugin = input['managedByPlugin']
-  if (managedByPlugin !== undefined) {
-    if (typeof managedByPlugin !== 'string' || managedByPlugin.trim() === '') {
-      throw new Error(`${prefix}managedByPlugin must be a non-empty string when present (owning plugin ID)`)
-    }
-    profile.managedByPlugin = managedByPlugin
-  }
-  const restrictToCwd = input['restrictToCwd']
-  if (restrictToCwd !== undefined) {
-    if (typeof restrictToCwd !== 'boolean') {
-      throw new Error(`${prefix}restrictToCwd must be a boolean when present (cwd guardrail for file tools, defaults to false)`)
-    }
-    profile.restrictToCwd = restrictToCwd
-  }
-  return profile
-}
-
 /** Validate file asset against the current contract without guessing legacy formats or ignoring unknown execution fields. */
 function normalizeProfile(value: unknown, id: string): Profile {
   if (!isJsonObject(value)) throw new Error(`profile.json has invalid structure: ${id}`)
   return validateProfileInput({ ...value, id })
-}
-
-/** Binding re-check dependency before deletion: HTTP layer injects conversation query so the service layer closes
- * the race window between route fast-path check, concurrent create/PATCH binding, and disk deletion. */
-interface ProfileDeleteDeps {
-  isProfileInUse(profileId: string): boolean | Promise<boolean>
 }
 
 /**
@@ -283,10 +50,10 @@ interface ProfileDeleteDeps {
  * Web/CLI clients re-read the profile catalog. Omitted in pure-service tests.
  */
 export interface ProfileServiceEvents {
-  publish(type: 'profile.changed', payload: unknown): unknown
+  publish(type: 'profile.changed', payload: ProfileChangedEvent): unknown
 }
 
-export class ProfileService {
+export class ProfileService implements ProfileCatalogPort {
   private readonly cache = new Map<string, { mtimeMs: number; size: number; profile: Profile }>()
   private mutationEpochValue = 0
 
@@ -486,28 +253,13 @@ export class ProfileService {
 }
 
 // ---------------------------------------------------------------------------
-// Single-source Profile CRUD domain operations (shared by HTTP routes & core:profiles.*)
+// Single-source Profile CRUD domain operations: HTTP routes and `core:profiles.*` both reach them
+// through the `ProfileCatalogPort` methods below.
 // ---------------------------------------------------------------------------
-
-export interface ProfileStorePort {
-  get(id: string): Promise<Profile | undefined>
-  getSystem(id: string): Promise<string>
-  save(input: unknown): Promise<Profile>
-  delete(id: string, deps?: ProfileDeleteDeps): Promise<void>
-}
-
-export interface ProfileMutationHooks {
-  /** Reject disabled models before saving (`409 model_disabled`). */
-  readonly assertModelEnabled?: (providerId: string, modelId: string) => void
-  /** Re-align bound conversations after saving a Profile. */
-  readonly alignProfileConversations?: (profileId: string) => Promise<void> | void
-  /** Check whether any conversation still binds the Profile (`409 profile_in_use`). */
-  readonly isProfileInUse?: (profileId: string) => Promise<boolean> | boolean
-}
 
 /** Attach `SYSTEM.md` text onto a persisted Profile DTO. */
 async function enrichProfileWithSystem(
-  store: Pick<ProfileStorePort, 'getSystem'>,
+  store: Pick<ProfileCatalogPort, 'getSystem'>,
   profile: Profile,
 ): Promise<Profile> {
   const system = await store.getSystem(profile.id)
@@ -515,8 +267,8 @@ async function enrichProfileWithSystem(
 }
 
 /** Fetch a Profile by ID with its `SYSTEM.md` body (`404 not_found` if absent). */
-export async function getProfileWithSystem(
-  store: Pick<ProfileStorePort, 'get' | 'getSystem'>,
+async function getProfileWithSystem(
+  store: Pick<ProfileCatalogPort, 'get' | 'getSystem'>,
   profileId: string,
 ): Promise<Profile> {
   const found = await store.get(profileId)
@@ -553,8 +305,8 @@ function assertStarterModelsEnabled(
  * - Preflights disabled model bindings before writing (`409 model_disabled`);
  * - Persists, aligns bound conversations, and returns the system-enriched Profile.
  */
-export async function createManagedGuardedProfile(
-  store: Pick<ProfileStorePort, 'get' | 'getSystem' | 'save'>,
+async function createManagedGuardedProfile(
+  store: Pick<ProfileCatalogPort, 'get' | 'getSystem' | 'save'>,
   profile: Profile,
   hooks?: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>,
 ): Promise<Profile> {
@@ -589,8 +341,8 @@ export async function createManagedGuardedProfile(
  * - Keeps `managedByPlugin` immutable (omission counts as stripping under full-replacement PUT -> `403`);
  * - Preflights disabled models, saves, aligns conversations, and returns the system-enriched Profile.
  */
-export async function replaceManagedGuardedProfile(
-  store: Pick<ProfileStorePort, 'get' | 'getSystem' | 'save'>,
+async function replaceManagedGuardedProfile(
+  store: Pick<ProfileCatalogPort, 'get' | 'getSystem' | 'save'>,
   profileId: string,
   profile: Profile,
   hooks?: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>,
@@ -625,7 +377,7 @@ export async function replaceManagedGuardedProfile(
  * - Preflights disabled models, saves, aligns conversations, and returns the system-enriched Profile.
  */
 async function patchManagedGuardedProfile(
-  store: Pick<ProfileStorePort, 'get' | 'getSystem' | 'save'>,
+  store: Pick<ProfileCatalogPort, 'get' | 'getSystem' | 'save'>,
   profileId: string,
   rawInput: Record<string, unknown>,
   parsedPatch: Profile,
@@ -689,8 +441,8 @@ async function patchManagedGuardedProfile(
  * - Delegates to `store.delete(profileId, { isProfileInUse })` which re-checks bindings right
  *   before removing files (preventing TOCTOU races) and enforces default-profile protection (`403`).
  */
-export async function deleteManagedGuardedProfile(
-  store: Pick<ProfileStorePort, 'get' | 'delete'>,
+async function deleteManagedGuardedProfile(
+  store: Pick<ProfileCatalogPort, 'get' | 'delete'>,
   profileId: string,
   hooks?: Pick<ProfileMutationHooks, 'isProfileInUse'>,
 ): Promise<void> {

@@ -30,16 +30,16 @@ import {
 } from '@helmx/protocol'
 import { handleApi } from '../src/http/routes.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import {
   KitSyncService,
-  ProfileService,
   SecretStash,
   SkillService,
-  TemplateService,
   type KitScopedSkillsPort,
   type StandalonePluginBundleOptions,
   type StandalonePluginBundleResult,
 } from '../src/services/index.js'
+import { ProfileService, TemplateService } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
 async function writeText(filePath: string, content: string): Promise<void> {
@@ -1110,6 +1110,7 @@ describe('KernelRuntime HTTP + core:skills.kits_* integration & processAuth pari
 
     const { models } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',

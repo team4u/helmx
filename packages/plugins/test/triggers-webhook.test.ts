@@ -18,7 +18,8 @@ import process from 'node:process'
 import { HelmxError, type ConversationSummary, type MaybePromise, type PluginDefinition, type ExternalTriggerEnvelope } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { CredentialService, credentialsPath, PluginHost, SecretStash, type PluginHostBackend } from '@helmx/kernel'
+import { PluginHost, SecretStash, type PluginHostBackend } from '@helmx/kernel'
+import { CredentialService, credentialsPath } from '@helmx/platform'
 import { createTriggersPlugin } from '../src/triggers.js'
 import {
   TRIGGERS_PLUGIN_ID,

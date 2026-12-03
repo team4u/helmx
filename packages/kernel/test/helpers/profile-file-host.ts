@@ -1,8 +1,7 @@
 import { join } from 'node:path'
 import { HelmxError, assertProfileId, type HelmxHostApi } from '@helmx/protocol'
-import { atomicWriteFile, FileNotFoundError } from '../../src/services/atomic-file.js'
-import { withFileLock } from '../../src/services/file-lock.js'
-import { ProfileService } from '../../src/services/profile-service.js'
+import { atomicWriteFile, FileNotFoundError, withFileLock } from '@helmx/env-io'
+import { ProfileService } from '@helmx/platform'
 import { SkillService } from '../../src/services/skill-service.js'
 
 function validateId(id: string): void {

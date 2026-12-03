@@ -11,7 +11,7 @@ import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HelmxError, isSkillAvailable } from '@helmx/protocol'
-import { FileNotFoundError } from '../src/services/atomic-file.js'
+import { FileNotFoundError } from '@helmx/env-io'
 import { assert } from './helpers.js'
 import {
   defaultExternalSkillRoots,

@@ -14,6 +14,7 @@
     { "path": "../protocol" },
     { "path": "../env-io" },
     { "path": "../plugin-build" },
+    { "path": "../platform" },
     { "path": "../kernel" },
     { "path": "../plugins" }
   ]

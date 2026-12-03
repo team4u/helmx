@@ -35,7 +35,8 @@ import {
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { makeConversationSummary, MemoryDocStore } from './helpers.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { ProfileService, SkillService } from '../src/services/index.js'
+import { SkillService } from '../src/services/index.js'
+import { ProfileService } from '@helmx/platform'
 import {
   MAX_NODE_SKILL_FILE_BYTES,
   MAX_NODE_SKILL_REFERENCES,

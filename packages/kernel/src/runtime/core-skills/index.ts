@@ -12,7 +12,8 @@
  * directories already carry `core:*` ownership on disk before active plugin owner reconciliation runs.
  */
 import { HelmxError, isValidCoreOwnerId, parseSkillFrontmatter } from '@helmx/protocol'
-import type { BuiltinSkillAsset, SkillService } from '../../services/skill-service.js'
+import type { SkillStorePort } from '@helmx/protocol'
+import type { BuiltinSkillAsset } from '../../services/skill-service.js'
 import {
   CONVERSATIONS_SKILL_ASSET,
   CONVERSATIONS_SKILL_ID,
@@ -126,7 +127,7 @@ const CORE_SKILL_OWNERS: readonly string[] = [
  * Sync all kernel-owned core managed skills into `skills/<id>/` and reconcile retired `core:*`
  * skill directories in a single pass.
  */
-export async function bootstrapCoreSkills(skills: SkillService): Promise<void> {
+export async function bootstrapCoreSkills(skills: SkillStorePort): Promise<void> {
   for (const entry of CORE_MANAGED_SKILLS) {
     if (!isValidCoreOwnerId(entry.owner)) {
       throw new HelmxError(

@@ -12,6 +12,7 @@ import type { NetworkInterfaceInfo } from 'node:os'
 import { test } from 'node:test'
 import { useTempDir } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { NodeManager } from '../src/runtime/node-manager.js'
 import { SecretStash } from '../src/services/index.js'
 import { buildHubAccessInfo, isUsableFqdn, normalizePublicHubUrl, parseHostsFileForFqdn, resolveHostFqdn } from '../src/runtime/hub-access.js'
@@ -171,6 +172,7 @@ test('startHub integration: GET /api/nodes local.hubAccess and POST /api/nodes/i
   // 1. Loopback listener
   const dir1 = useTempDir(t, 'helmx-hub-access-lo-')
   const kernel1 = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir1,
     cwd: dir1,
     model: 'faux/faux-1',
@@ -223,6 +225,7 @@ test('startHub integration: GET /api/nodes local.hubAccess and POST /api/nodes/i
   // 2. Wildcard 0.0.0.0 listener
   const dir2 = useTempDir(t, 'helmx-hub-access-any-')
   const kernel2 = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir2,
     cwd: dir2,
     model: 'faux/faux-1',
@@ -413,6 +416,7 @@ test('GET /api/nodes/endpoints and POST /api/nodes/issue: server connectGuide, e
 
   const models = makeFauxModels()
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',
@@ -569,7 +573,7 @@ test('HELMX_PUBLIC_URL (publicUrl): prioritized ahead of container/LAN NICs, ove
   // 5. KernelRuntime.open propagates publicUrl into live Hub access info and fails fast on malformed publicUrl
   const dir = useTempDir(t, 'helmx-public-url-')
   await assert.rejects(
-    KernelRuntime.open({ dataDir: dir, model: 'faux/faux-1', models: makeFauxModels() as never, autoResume: false, publicUrl: 'ftp://bad.example', externalSkillRoots: [] }),
+    KernelRuntime.open({ platform: createPlatform, dataDir: dir, model: 'faux/faux-1', models: makeFauxModels() as never, autoResume: false, publicUrl: 'ftp://bad.example', externalSkillRoots: [] }),
     (err: unknown) =>
       err instanceof Error &&
       (err as { code?: string; status?: number }).code === 'validation_error' &&
@@ -577,6 +581,7 @@ test('HELMX_PUBLIC_URL (publicUrl): prioritized ahead of container/LAN NICs, ove
   )
 
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

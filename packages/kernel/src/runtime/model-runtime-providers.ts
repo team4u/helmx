@@ -6,8 +6,7 @@
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { Provider } from '@earendil-works/pi-ai/models'
-import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
-import type { ProviderService } from '../services/index.js'
+import { HelmxError, MODEL_TIER_PREFIX, type ProviderCatalogPort } from '@helmx/protocol'
 
 const builtinProviderIds = new Set(builtinProviders().map((p) => p.id))
 
@@ -19,7 +18,7 @@ export class RuntimeProviderTracker {
 
   constructor(
     private readonly deps: {
-      readonly providersSvc: ProviderService
+      readonly providersSvc: ProviderCatalogPort
       readonly assertOwnerAvailable: (ownerId: string) => void
     },
   ) {}

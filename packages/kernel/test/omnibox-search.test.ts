@@ -31,6 +31,7 @@ import {
   runOmniboxSearch,
   runOmniboxSuggest,
 } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { makeFauxModels, waitFor } from './helpers.js'
 import { registerClosableTempDir } from '@helmx/test-kit/node'
 
@@ -47,6 +48,7 @@ async function openRuntime(t: TestContext, prefix: string) {
   })
   const dataDir = join(dir, 'data')
   runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux/faux-1',

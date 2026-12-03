@@ -14,7 +14,8 @@ import type {
   ModelTierSpec,
 } from '@helmx/protocol'
 import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
-import type { ConfigService, CredentialService, ProviderService, SecretStash } from '../services/index.js'
+import type { ConfigStorePort, CredentialStorePort, ProviderCatalogPort } from '@helmx/protocol'
+import type { SecretStash } from '../services/index.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from './diagnostics.js'
 import {
   assertConfigThinkingLevel,
@@ -53,9 +54,9 @@ export {
 
 export interface ModelRegistryOptions {
   readonly dataDir: string
-  readonly providersSvc: ProviderService
-  readonly credentialsSvc: CredentialService
-  readonly configSvc: ConfigService
+  readonly providersSvc: ProviderCatalogPort
+  readonly credentialsSvc: CredentialStorePort
+  readonly configSvc: ConfigStorePort
   readonly stash: SecretStash
   readonly modelsStore: ModelsStore
   /** Hot-swap slot (`Harness` `models` getter reads the latest instance through this). */
@@ -76,9 +77,9 @@ export interface ModelRegistryOptions {
 }
 
 export class ModelRegistry {
-  private readonly providersSvc: ProviderService
-  private readonly credentialsSvc: CredentialService
-  private readonly configSvc: ConfigService
+  private readonly providersSvc: ProviderCatalogPort
+  private readonly credentialsSvc: CredentialStorePort
+  private readonly configSvc: ConfigStorePort
   private readonly stash: SecretStash
   private readonly modelsStore: ModelRegistryOptions['modelsStore']
   private readonly setModels: (m: Models) => void

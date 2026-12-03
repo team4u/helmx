@@ -1,16 +1,9 @@
 /**
  * Profile domain routes: /api/profiles CRUD driven by `PROFILE_CORE_OPERATIONS` via `createCoreOperationRouter`
- * (thin HTTP adapter delegating to single-source domain operations in `services/profile-service.ts`).
+ * (thin HTTP adapter delegating to the single-source `ProfileCatalogPort` operations; `core:profiles.*` shares them).
  */
-import { PROFILE_CORE_OPERATIONS, type Profile } from '@helmx/protocol'
-import type { ProfileService } from '../services/index.js'
-import {
-  createManagedGuardedProfile,
-  deleteManagedGuardedProfile,
-  getProfileWithSystem,
-  replaceManagedGuardedProfile,
-  type ProfileMutationHooks,
-} from '../services/profile-service.js'
+import { PROFILE_CORE_OPERATIONS } from '@helmx/protocol'
+import type { Profile, ProfileCatalogPort, ProfileMutationHooks } from '@helmx/protocol'
 import type { ConversationService } from '../runtime/conversation-service.js'
 import type { ModelRegistry } from '../runtime/model-registry.js'
 import { createCoreOperationRouter } from './core-operation-router.js'
@@ -19,7 +12,7 @@ import type { RouteContext } from './route-context.js'
 import { parseProfileBody } from './validate.js'
 
 export interface ProfileRoutesTarget {
-  readonly profiles: Pick<ProfileService, 'list' | 'get' | 'getSystem' | 'save' | 'delete'>
+  readonly profiles: ProfileCatalogPort
   readonly conversations: Pick<ConversationService, 'listConversations'> &
     Partial<Pick<ConversationService, 'alignProfileConversations'>>
   readonly models?: Partial<Pick<ModelRegistry, 'assertModelEnabled'>>
@@ -44,16 +37,12 @@ function dispatchProfileRoutes(
   return createCoreOperationRouter(PROFILE_CORE_OPERATIONS, {
     'profiles.list': () => kernel.profiles.list(),
 
-    'profiles.get': (input) => getProfileWithSystem(kernel.profiles, input.id as string),
+    'profiles.get': (input) => kernel.profiles.getEnriched(input.id as string),
 
     'profiles.create': {
       validate: (input) => ({ profile: parseProfileBody(input, { requireId: true }) }),
       handle: (input) =>
-        createManagedGuardedProfile(
-          kernel.profiles,
-          input.profile as Profile,
-          buildProfileMutationHooks(kernel),
-        ),
+        kernel.profiles.createProfile(input.profile as Profile, buildProfileMutationHooks(kernel)),
     },
 
     'profiles.update': {
@@ -62,8 +51,7 @@ function dispatchProfileRoutes(
         profile: parseProfileBody(ctx.body, { requireId: false }),
       }),
       handle: (input) =>
-        replaceManagedGuardedProfile(
-          kernel.profiles,
+        kernel.profiles.replaceProfile(
           input.profileId as string,
           input.profile as Profile,
           buildProfileMutationHooks(kernel),
@@ -71,11 +59,7 @@ function dispatchProfileRoutes(
     },
 
     'profiles.delete': async (input) => {
-      await deleteManagedGuardedProfile(
-        kernel.profiles,
-        input.id as string,
-        buildProfileMutationHooks(kernel),
-      )
+      await kernel.profiles.deleteProfile(input.id as string, buildProfileMutationHooks(kernel))
       return { ok: true }
     },
   })

@@ -17,6 +17,7 @@
  *   (production injects a default via hub composition root; kernel supplies no built-in default).
  */
 import test, { beforeEach, afterEach } from 'node:test'
+import { createPlatform } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -178,7 +179,7 @@ test('KernelRuntime: registering client-referenced plugin without buildProvider 
   const { createModels } = await import('@earendil-works/pi-ai/models')
   const models = createModels()
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
-  const kernel = await KernelRuntime.open({ dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: false })
+  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: false })
   try {
     const clientRoot = join(dataDir, 'client-src')
     mkdirSync(clientRoot, { recursive: true })

@@ -11,12 +11,7 @@ import { lstat, mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:
 import { join, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, isArtifactKind, type ArtifactKind, type ArtifactMetadata } from '@helmx/protocol'
-import {
-  FileNotFoundError,
-  atomicWriteFile,
-  copyFilePrivate,
-  readTextFile,
-} from './atomic-file.js'
+import { FileNotFoundError, atomicWriteFile, copyFilePrivate, readTextFile } from '@helmx/env-io'
 import { BINARY_MIME, detectMimeByExtension, detectWorkspaceFileMime, isTextMime } from './file-mime.js'
 
 /** Metadata repository contract: implemented by the durable layer (`state.sqlite` artifacts table). */

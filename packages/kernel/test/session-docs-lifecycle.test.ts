@@ -10,6 +10,7 @@
  * - `kernel.close()` closes all dedicated sessionDoc streams and releases lifecycle subscriptions.
  */
 import test from 'node:test'
+import { createPlatform } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,6 +34,7 @@ async function openApp(): Promise<App> {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-sd-lifecycle-'))
   const models = createModels()
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux/faux-1',
