@@ -247,5 +247,33 @@ describe('omnibox-selection', () => {
     })
     assert.equal(latest?.implicitAnchorId, null)
     assert.equal(latest?.selectedIdx, 0)
+
+    // 6) If an anchored row vanishes while STILL pending, anchor re-captures the visible sync `rows[0]`
+    //    so late async above-insertion still cannot hijack blind Enter!
+    await act(async () => {
+      root.render(
+        <Harness rows={[makeRow('stale:alpha', true)]} query="beta" scope="all" contextOnly={false} isSearchPending={true} />,
+      )
+    })
+    assert.equal(latest?.implicitAnchorId, 'stale:alpha')
+    await act(async () => {
+      root.render(
+        <Harness rows={[makeRow('sync:beta')]} query="beta" scope="all" contextOnly={false} isSearchPending={true} />,
+      )
+    })
+    assert.equal(latest?.implicitAnchorId, 'sync:beta', 'missing anchor while pending must re-capture visible sync row')
+    await act(async () => {
+      root.render(
+        <Harness
+          rows={[makeRow('ctx:beta-async', true), makeRow('sync:beta')]}
+          query="beta"
+          scope="all"
+          contextOnly={false}
+          isSearchPending={false}
+        />,
+      )
+    })
+    assert.equal(latest?.selectedId, 'sync:beta')
+    assert.equal(latest?.selectedIdx, 1)
   })
 })

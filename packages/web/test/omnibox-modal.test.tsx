@@ -710,6 +710,317 @@ describe('omnibox-modal', () => {
     assert.ok(notice.textContent?.includes('Contextual suggestions are temporarily unavailable'))
   })
 
+  test('regressions: non-prefix edit First-Paint Anchor, plugin-disable SWR invalidation, partial-failure SWR retry, and zero surface-switch flash', { timeout: 60_000 }, async () => {
+    let fakeNow = 20_000
+    let pendingSearchResolve: ((res: Response) => void) | undefined
+    let pendingSuggestResolve: ((res: Response) => void) | undefined
+    let deferNextSuggest = false
+    let tiersSuggestCalls = 0
+    let partialSuggestCalls = 0
+    let tiersEnabledOnServer = true
+
+    globalThis.fetch = ((url: string | URL | Request) => {
+      const urlStr = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url
+      if (urlStr.includes('/api/omnibox/suggest')) {
+        if (urlStr.includes('surface=models')) {
+          tiersSuggestCalls += 1
+          const payload: OmniboxSuggestResponse = {
+            surface: { kind: 'models' },
+            items: tiersEnabledOnServer
+              ? [
+                  {
+                    id: 'builtin:tiers/fast',
+                    pluginId: 'builtin:tiers',
+                    itemId: 'fast',
+                    kind: 'resource',
+                    title: 'Fast Tier',
+                    target: 'models',
+                    score: 90,
+                    contextMatch: 'domain',
+                  },
+                ]
+              : [],
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } }),
+          )
+        }
+        if (urlStr.includes('pluginId=ext%3Aother')) {
+          const makeOther = () =>
+            new Response(
+              JSON.stringify({
+                surface: { kind: 'screen', pluginId: 'ext:other', screenId: 'board' },
+                items: [
+                  {
+                    id: 'ext:other/board-1',
+                    pluginId: 'ext:other',
+                    itemId: 'board-1',
+                    kind: 'resource',
+                    title: 'Other Board Item',
+                    target: 'screen:ext:other/board',
+                    score: 90,
+                    contextMatch: 'primary',
+                  },
+                ],
+              } satisfies OmniboxSuggestResponse),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          if (deferNextSuggest) {
+            deferNextSuggest = false
+            return new Promise<Response>((resolve) => {
+              pendingSuggestResolve = () => resolve(makeOther())
+            })
+          }
+          return Promise.resolve(makeOther())
+        }
+        // ext:notes screen: 1st call returns partial failure, 2nd call recovers cleanly
+        partialSuggestCalls += 1
+        const payload: OmniboxSuggestResponse =
+          partialSuggestCalls === 1
+            ? {
+                surface: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
+                items: [
+                  {
+                    id: 'ext:notes/partial-1',
+                    pluginId: 'ext:notes',
+                    itemId: 'partial-1',
+                    kind: 'resource',
+                    title: 'Partial Note',
+                    target: 'screen:ext:notes/library',
+                    score: 80,
+                    contextMatch: 'primary',
+                  },
+                ],
+                failedPlugins: ['ext:slow'],
+              }
+            : {
+                surface: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
+                items: [
+                  {
+                    id: 'ext:notes/recovered-2',
+                    pluginId: 'ext:notes',
+                    itemId: 'recovered-2',
+                    kind: 'resource',
+                    title: 'Recovered Note',
+                    target: 'screen:ext:notes/library',
+                    score: 95,
+                    contextMatch: 'primary',
+                  },
+                ],
+              }
+        return Promise.resolve(
+          new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } }),
+        )
+      }
+      if (urlStr.includes('/api/omnibox/search')) {
+        return new Promise<Response>((resolve) => {
+          pendingSearchResolve = resolve
+        })
+      }
+      return Promise.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    }) as typeof fetch
+
+    // (1) Non-prefix query edit (`"alpha"` settled -> replace with `"beta"`) must NOT flash stale `"alpha"` note
+    //     and MUST still protect `"beta"`'s First-Paint Anchor when `"beta"`'s primary note arrives above `skill:beta-skill`!
+    const notesStore = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
+      plugins: [makePlugin('ext:notes', 'Notes'), makePlugin('ext:other', 'Other')],
+      uiContributions: [
+        { pluginId: 'ext:notes', surface: 'screen', spec: { id: 'library', label: 'Notes Library' } },
+        { pluginId: 'ext:other', surface: 'screen', spec: { id: 'board', label: 'Other Board' } },
+      ],
+      skills: [
+        { id: 'alpha-skill', name: 'Alpha Skill', description: 'Alpha helper', source: 'data', references: [] },
+        { id: 'beta-skill', name: 'Beta Skill', description: 'Beta helper', source: 'data', references: [] },
+      ],
+    })
+
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={notesStore}>
+          <OmniboxModal onClose={() => {}} searchDebounceMs={20} suggestNow={() => fakeNow} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+
+    // Partial failure suggest from call 1 rendered AND will NOT stay frozen for 30s on reopen
+    assert.equal(partialSuggestCalls, 1)
+    assert.ok(getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:ext:notes/partial-1'))
+
+    const input = getInput()
+    // Settle search for "alpha"
+    await act(async () => {
+      typeIntoControl(input, 'alpha')
+    })
+    await settle(35)
+    assert.ok(pendingSearchResolve !== undefined)
+    await act(async () => {
+      pendingSearchResolve!(
+        new Response(
+          JSON.stringify({
+            query: 'alpha',
+            messages: [],
+            pluginItems: [
+              {
+                id: 'ext:notes/note-alpha',
+                pluginId: 'ext:notes',
+                itemId: 'note-alpha',
+                kind: 'resource',
+                title: 'Alpha Note',
+                target: 'screen:ext:notes/library?note=alpha',
+                score: 95,
+                contextMatch: 'primary',
+              },
+            ],
+          } satisfies OmniboxSearchResponse),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      await Promise.resolve()
+    })
+    await settle()
+    assert.equal(getRows()[0]?.dataset.omniboxId, 'plugin-hit:ext:notes/note-alpha')
+
+    // Non-prefix edit to "beta": synchronous render gating drops stale `note-alpha` immediately
+    // and First-Paint Anchor pins `skill:beta-skill`!
+    pendingSearchResolve = undefined
+    await act(async () => {
+      typeIntoControl(input, 'beta')
+    })
+    assert.equal(
+      getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:ext:notes/note-alpha'),
+      false,
+      'stale alpha async item must not flash on non-prefix edit to beta',
+    )
+    assert.equal(getRows()[0]?.dataset.omniboxId, 'skill:beta-skill')
+    assert.equal(
+      document.querySelector<HTMLElement>('.palette-listbox [aria-selected="true"]')?.dataset.omniboxId,
+      'skill:beta-skill',
+    )
+
+    await settle(35)
+    assert.ok(pendingSearchResolve !== undefined)
+    await act(async () => {
+      pendingSearchResolve!(
+        new Response(
+          JSON.stringify({
+            query: 'beta',
+            messages: [],
+            pluginItems: [
+              {
+                id: 'ext:notes/note-beta',
+                pluginId: 'ext:notes',
+                itemId: 'note-beta',
+                kind: 'resource',
+                title: 'Beta Note',
+                target: 'screen:ext:notes/library?note=beta',
+                score: 96,
+                contextMatch: 'primary',
+              },
+            ],
+          } satisfies OmniboxSearchResponse),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      await Promise.resolve()
+    })
+    await settle()
+
+    // `note-beta` inserted at rows[0] above `skill:beta-skill`, yet selection stays anchored on `skill:beta-skill`!
+    assert.equal(getRows()[0]?.dataset.omniboxId, 'plugin-hit:ext:notes/note-beta')
+    assert.equal(getRows()[1]?.dataset.omniboxId, 'skill:beta-skill')
+    assert.equal(
+      document.querySelector<HTMLElement>('.palette-listbox [aria-selected="true"]')?.dataset.omniboxId,
+      'skill:beta-skill',
+      'First-Paint Anchor must remain pinned on beta-skill after non-prefix edit',
+    )
+
+    // (2) Re-open `ext:notes/library` within 30s -> partial failure cache entry MUST revalidate immediately (not frozen!)
+    fakeNow += 1_000
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(host)
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={notesStore}>
+          <OmniboxModal onClose={() => {}} searchDebounceMs={20} suggestNow={() => fakeNow} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+    assert.equal(partialSuggestCalls, 2, 'cached partial-failure suggest must revalidate on reopen')
+    assert.ok(getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:ext:notes/recovered-2'))
+
+    // (3) Switching surface to `ext:other/board` while suggest is pending must NOT flash `ext:notes`'s item!
+    deferNextSuggest = true
+    await act(async () => {
+      notesStore.navActions.applyPrimaryTarget({ kind: 'screen', pluginId: 'ext:other', screenId: 'board' })
+    })
+    assert.equal(
+      getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:ext:notes/recovered-2'),
+      false,
+      'switching surface must never flash the previous surface suggestions',
+    )
+    assert.ok(pendingSuggestResolve !== undefined)
+    await act(async () => {
+      pendingSuggestResolve!(new Response('{}'))
+      await Promise.resolve()
+    })
+    await settle()
+    assert.ok(getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:ext:other/board-1'))
+
+    // (4) Plugin-disable invalidates SWR suggest cache immediately (zero ghost suggestions from disabled plugin)
+    const modelsStoreEnabled = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'models' },
+      plugins: [makePlugin('builtin:tiers', 'Model Tiers', true)],
+    })
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(host)
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={modelsStoreEnabled}>
+          <OmniboxModal onClose={() => {}} searchDebounceMs={20} suggestNow={() => fakeNow} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+    assert.equal(tiersSuggestCalls, 1)
+    assert.ok(getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:builtin:tiers/fast'))
+
+    // Disable `builtin:tiers` and reopen within 30s TTL -> must invalidate SWR cache and drop disabled plugin hits
+    fakeNow += 5_000
+    tiersEnabledOnServer = false
+    const modelsStoreDisabled = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'models' },
+      plugins: [makePlugin('builtin:tiers', 'Model Tiers', false)],
+    })
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(host)
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={modelsStoreDisabled}>
+          <OmniboxModal onClose={() => {}} searchDebounceMs={20} suggestNow={() => fakeNow} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+    assert.equal(tiersSuggestCalls, 2, 'disabling a plugin must invalidate cached SWR suggestions immediately')
+    assert.equal(
+      getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:builtin:tiers/fast'),
+      false,
+      'disabled plugin ghost items must never appear',
+    )
+  })
+
   test('IME guard, layered Esc (IME -> preview -> query -> scope -> close), and plugin command preview / target', { timeout: 60_000 }, async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ query: 'x', messages: [], pluginItems: [] } satisfies OmniboxSearchResponse), {

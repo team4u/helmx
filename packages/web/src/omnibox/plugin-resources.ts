@@ -26,6 +26,9 @@ export function buildAsyncPluginResourceItems(
 
   for (const hit of hits) {
     if (seen.has(hit.id)) continue
+    const plugin = pluginById.get(hit.pluginId)
+    // Plugin Iron Rule #1: never surface ghost hits from a plugin known to be disabled.
+    if (plugin !== undefined && !plugin.enabled) continue
     const resolvedTarget = resolveTargetString(hit.target, [...conversations])
     if (resolvedTarget === null) continue
     seen.add(hit.id)
@@ -34,7 +37,6 @@ export function buildAsyncPluginResourceItems(
     if (title === '') continue
     const subtitle = resolveOptionalLocalizedText(hit.subtitle, locale)
     const badgeLabel = resolveOptionalLocalizedText(hit.badge, locale)
-    const plugin = pluginById.get(hit.pluginId)
     const pluginName =
       plugin !== undefined ? resolveLocalizedText(plugin.name, locale) || hit.pluginId : hit.pluginId
     const breadcrumb =

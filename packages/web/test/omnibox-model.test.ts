@@ -299,6 +299,38 @@ describe('omnibox-model', () => {
       resolveOmniboxSurfaceContext({ kind: 'models', providerId: 'anthropic', tab: 'providers' }),
       { kind: 'models', entityId: 'anthropic', params: { tab: 'providers' } },
     )
+    // Control chars & oversized crafted hash fields must be sanitized out so kernel never 400s
+    assert.deepEqual(
+      resolveOmniboxSurfaceContext({
+        kind: 'screen',
+        pluginId: 'bad\nplugin',
+        screenId: 'x'.repeat(257),
+        params: {
+          ok: 'clean',
+          'bad\tkey': 'val',
+          badVal: 'line1\r\nline2',
+          ctrlVal: 'nul\x00byte',
+        },
+      }),
+      {
+        kind: 'screen',
+        params: { ok: 'clean' },
+      },
+    )
+    assert.deepEqual(
+      resolveOmniboxSurfaceContext({
+        kind: 'models',
+        providerId: 'bad\x7fprovider',
+      }),
+      { kind: 'models' },
+    )
+    assert.deepEqual(
+      resolveOmniboxSurfaceContext({
+        kind: 'agent',
+        profileId: 'p'.repeat(129),
+      }),
+      { kind: 'agent' },
+    )
     assert.equal(isSurfaceSuggestEligible({ kind: 'models' }), true)
     assert.equal(isSurfaceSuggestEligible({ kind: 'nodes' }), true)
     assert.equal(isSurfaceSuggestEligible({ kind: 'plugins' }), true)
@@ -1399,5 +1431,88 @@ describe('omnibox-model', () => {
       type: 'navigate',
       target: { kind: 'profiles', tab: 'templates', templateId: 'new' },
     })
+
+    // 6) `screenIds`-scoped commands (without explicit `surfaces`) must NOT leak into global empty-state Quick Actions
+    const notesPlugin: PluginSummary = {
+      id: 'builtin:notes',
+      name: { en: 'Notes', 'zh-CN': '笔记' },
+      version: '1.0.0',
+      enabled: true,
+      hooks: [],
+      actions: [],
+      tools: [],
+    }
+    const screenOnlyCmd: CommandSpec = {
+      id: 'view-captures',
+      title: { en: 'View Captures', 'zh-CN': '查看速记' },
+      screenIds: ['library'],
+      target: 'screen:builtin:notes/library?tab=captures',
+    }
+    const unrelatedOverviewCtx = makeDomainCtx({
+      activeTarget: { kind: 'overview' },
+      plugins: [notesPlugin],
+      groupedUi: { commands: [{ pluginId: 'builtin:notes', spec: screenOnlyCmd }] },
+    })
+    const unrelatedCatalog = collectOmniboxDomainCatalog(unrelatedOverviewCtx)
+    const unrelatedEmpty = buildOmniboxView({
+      query: '',
+      scope: 'all',
+      activeSurface: unrelatedOverviewCtx.activeSurface,
+      activeSurfaceSpec: unrelatedCatalog.activeSurfaceSpec,
+      contextItems: unrelatedCatalog.contextItems,
+      recentConversationItems: unrelatedCatalog.recentConversationItems,
+      pageItems: unrelatedCatalog.pageItems,
+      commandItems: unrelatedCatalog.commandItems,
+      conversationItems: unrelatedCatalog.conversationItems,
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.equal(
+      unrelatedEmpty.rows.some((r) => r.id === 'plugin:builtin:notes/view-captures'),
+      false,
+      'screenIds-scoped command must not leak into empty-state Quick Actions on unrelated surfaces',
+    )
+    // Still searchable at 0ms globally and promoted to `context` on its own screen
+    const globalSearch = buildOmniboxView({
+      query: 'captures',
+      scope: 'all',
+      activeSurface: unrelatedOverviewCtx.activeSurface,
+      activeSurfaceSpec: unrelatedCatalog.activeSurfaceSpec,
+      contextItems: unrelatedCatalog.contextItems,
+      recentConversationItems: [],
+      pageItems: unrelatedCatalog.pageItems,
+      commandItems: unrelatedCatalog.commandItems,
+      conversationItems: [],
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.ok(globalSearch.rows.some((r) => r.id === 'plugin:builtin:notes/view-captures'))
+    const notesScreenCatalog = collectOmniboxDomainCatalog(
+      makeDomainCtx({
+        activeTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
+        plugins: [notesPlugin],
+        groupedUi: { commands: [{ pluginId: 'builtin:notes', spec: screenOnlyCmd }] },
+      }),
+    )
+    assert.ok(notesScreenCatalog.contextItems.some((i) => i.id === 'plugin:builtin:notes/view-captures'))
+
+    // 7) `buildAsyncPluginResourceItems` drops hits from plugins known to be disabled
+    const disabledPlugin: PluginSummary = { ...notesPlugin, enabled: false }
+    const filteredHits = buildAsyncPluginResourceItems(
+      [
+        {
+          id: 'builtin:notes/ghost',
+          pluginId: 'builtin:notes',
+          itemId: 'ghost',
+          title: 'Ghost Note',
+          target: 'screen:builtin:notes/library',
+          score: 90,
+        },
+      ],
+      [],
+      [disabledPlugin],
+      'en',
+    )
+    assert.deepEqual(filteredHits, [])
   })
 })

@@ -70,9 +70,9 @@ export function useOmniboxSelection(
     })
   } else if (
     userSelectedId === null &&
-    implicitAnchorId === null &&
     canCaptureAnchor &&
-    rows.length > 0
+    rows.length > 0 &&
+    (implicitAnchorId === null || !rows.some((r) => r.id === implicitAnchorId))
   ) {
     const captured = rows[0]!.id
     implicitAnchorId = captured

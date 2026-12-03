@@ -101,6 +101,8 @@ function buildPluginCommandItem(
   }
 
   const hasExplicitSurfaces = spec.surfaces !== undefined && spec.surfaces.length > 0
+  const hasExplicitScreenIds = spec.screenIds !== undefined && spec.screenIds.length > 0
+  const hasSurfaceScope = hasExplicitSurfaces || hasExplicitScreenIds
   const matchesSurface = pluginCommandMatchesActiveSurface(cmd, ctx.activeSurface)
 
   return {
@@ -112,7 +114,7 @@ function buildPluginCommandItem(
     subtitle: hint,
     ...(shortcut !== '' ? { shortcut } : {}),
     icon: spec.icon ?? 'zap',
-    emptyStateVisible: asContext || !hasExplicitSurfaces || matchesSurface,
+    emptyStateVisible: asContext || !hasSurfaceScope || matchesSurface,
     affinity: buildPluginCommandAffinity(cmd),
     searchTerms: {
       primary: dedupeStrings([title, ...extractLocalizedStrings(spec.title)]),

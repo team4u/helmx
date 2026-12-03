@@ -12,7 +12,7 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
-import { useConversations, useLocationTargets } from '../lib/store-context.js'
+import { useConversations, useLocationTargets, usePlugins } from '../lib/store-context.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
 import { stripOmniboxPrefix } from './omnibox-labels.js'
@@ -51,6 +51,7 @@ export function OmniboxModal({
   const { locale, t } = useWebLocale()
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
   const conversations = useConversations()
+  const plugins = usePlugins()
   const [scope, setScope] = useState<OmniboxScope>('all')
   const [contextOnly, setContextOnly] = useState(false)
   const [inputEl, setInputEl] = useState<HTMLInputElement | null>(null)
@@ -101,6 +102,16 @@ export function OmniboxModal({
     }
   }, [focusedPanel, primaryTarget, rightTarget, rightOpen, conversations])
 
+  const enabledPluginsKey = useMemo(
+    () =>
+      plugins
+        .filter((p) => p.enabled)
+        .map((p) => p.id)
+        .sort()
+        .join(','),
+    [plugins],
+  )
+
   const search = useOmniboxSearch({
     inputEl,
     searchDebounceMs,
@@ -108,6 +119,7 @@ export function OmniboxModal({
     conversationId: activeConversationId,
     surface: activeSurface,
     contextOnly,
+    enabledPluginsKey,
     ...(suggestCacheTtlMs !== undefined ? { suggestCacheTtlMs } : {}),
     ...(suggestNow !== undefined ? { suggestNow } : {}),
   })
@@ -141,14 +153,8 @@ export function OmniboxModal({
   const remoteQuery = parsed.exactConversationId !== null ? '' : parsed.searchText
   const isSearchPending =
     remoteQuery !== '' &&
-    (search.isComposing ||
-      search.searching ||
-      search.settledQuery !== remoteQuery ||
-      search.settledContextOnly !== effectiveContextOnly)
-  const settledCurrentQuery =
-    remoteQuery !== '' &&
-    search.settledQuery === remoteQuery &&
-    search.settledContextOnly === effectiveContextOnly
+    (search.isComposing || search.searching || !search.settledForCurrentSearch)
+  const settledCurrentQuery = remoteQuery !== '' && search.settledForCurrentSearch
 
   const selection = useOmniboxSelection(rows, {
     query: parsed.searchText,
