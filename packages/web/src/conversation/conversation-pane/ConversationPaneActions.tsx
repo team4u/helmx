@@ -25,7 +25,6 @@ import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { patchConversationArchived } from '../../shell/archive-ops.js'
 import { isConversationDeletable } from '../../shell/sidebar-model.js'
 import { formatModShiftShortcut, formatModShortcut } from '../../shell/shortcuts-model.js'
-import { CloseSplitButton, SplitToggleButton } from '../../ui/SplitControls.js'
 import { ConversationOutlinePopover } from '../ConversationOutlinePopover.js'
 import type { WorkbenchSummaryBadge, WorkbenchTab } from '../workbench-model.js'
 import type { ConversationPaneActions as ConversationPaneActionsApi } from './use-conversation-pane-actions.js'
@@ -214,8 +213,9 @@ export interface ConversationPaneActionsProps {
     /** Workbench open on this pane: the button shows as active. */
     active: boolean
     hasAnyArtifacts: boolean
+    /** Whether the right stage has preserved tabs while collapsed. */
+    hasRightTabs?: boolean
   }
-  split: { isSplitActive: boolean; toggleSplit: () => void }
   moreOpen: boolean
   onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']
@@ -225,7 +225,6 @@ export interface ConversationPaneActionsProps {
   onPromoteToPrimary?: () => void
   onRequestReset: () => void
   onRequestDelete: () => void
-  onCloseSplit?: () => void
 }
 
 export function ConversationPaneActions({
@@ -241,7 +240,6 @@ export function ConversationPaneActions({
   showOutline = true,
   timelineHasItems,
   workbench,
-  split,
   moreOpen,
   onMoreOpenChange,
   runAction,
@@ -251,13 +249,12 @@ export function ConversationPaneActions({
   onPromoteToPrimary,
   onRequestReset,
   onRequestDelete,
-  onCloseSplit,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
   // 计数与色调由插件 public-doc badge 与内置产物共同决定。
   const workbenchCount = workbench.badge.totalCount
   const workbenchBadgeTone: BadgeTone = workbench.badge.tone === 'warn' ? 'warn' : workbench.badge.tone === 'accent' ? 'accent' : 'neutral'
-  const showWorkbench = !isSplit && (workbenchCount > 0 || workbench.hasPanel || workbench.hasAnyArtifacts)
+  const showWorkbench = !isSplit && (workbenchCount > 0 || workbench.hasPanel || workbench.hasAnyArtifacts || workbench.hasRightTabs === true)
   return (
     <div className="pane-actions">
       {showOutline ? (
@@ -320,11 +317,6 @@ export function ConversationPaneActions({
           </Button>
         </Tooltip>
       ) : null}
-      {!isSplit ? (
-        <span className={split.isSplitActive ? undefined : 'pane-split-btn'}>
-          <SplitToggleButton isSplitActive={split.isSplitActive} onToggleSplit={split.toggleSplit} />
-        </span>
-      ) : null}
       <span className="pane-more-menu">
         <ConversationMoreMenu
           conversation={conversation}
@@ -341,9 +333,6 @@ export function ConversationPaneActions({
           onRequestDelete={onRequestDelete}
         />
       </span>
-      {isSplit && onCloseSplit !== undefined ? (
-        <CloseSplitButton onCloseSplit={onCloseSplit} />
-      ) : null}
     </div>
   )
 }

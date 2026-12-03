@@ -574,7 +574,6 @@ test('ProfileCenter: empty-state rendering', { timeout: 60_000 }, () => {
       { value: store },
       e(ProfileCenter, {
         isSplit: true,
-        onCloseSplit: () => {},
         inlineDrawer: true,
       }),
     ),

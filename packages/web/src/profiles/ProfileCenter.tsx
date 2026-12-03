@@ -25,7 +25,6 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { summarizeSingleLine } from '../lib/format.js'
 import { useModelDefaults, useProfilesSlice, useStoreActions, useTemplates } from '../lib/store-context.js'
 import type { ProfilesCenterTab } from '../lib/types.js'
-import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { ProfileCard } from './ProfileCard.js'
 import { ProfileDetailDrawer } from './ProfileDetailDrawer.js'
@@ -41,7 +40,6 @@ import { filterTemplates, templatesAtLimit } from './template-form-model.js'
 
 export interface ProfileCenterProps {
   isSplit?: boolean
-  onCloseSplit?: () => void
   /** Render the detail drawer inline explicitly (for tests and unified SSR assertions). */
   inlineDrawer?: boolean
 }
@@ -55,7 +53,6 @@ export interface ProfileCenterProps {
  */
 export function ProfileCenter({
   isSplit = false,
-  onCloseSplit,
   inlineDrawer = false,
 }: ProfileCenterProps): React.JSX.Element {
   const { profiles } = useProfilesSlice()
@@ -65,7 +62,6 @@ export function ProfileCenter({
   const nav = useCenterDrawerNavigation({
     kind: 'profiles',
     isSplit,
-    onCloseSplit,
     items: profiles,
     createId: 'new',
     readSelectedId: (target) => (target.tab === 'templates' ? undefined : target.profileId),
@@ -74,7 +70,6 @@ export function ProfileCenter({
   const templateNav = useCenterDrawerNavigation({
     kind: 'profiles',
     isSplit,
-    onCloseSplit,
     items: templates,
     createId: 'new',
     readSelectedId: (target) => (target.tab === 'templates' ? target.templateId : undefined),
@@ -197,13 +192,6 @@ export function ProfileCenter({
           <Button variant="primary" size="sm" icon="plus" onClick={nav.openCreate}>
             <span className="pane-action-label">{t('profiles.center.newProfile')}</span>
           </Button>
-        )
-      }
-      topbarEnd={
-        isSplit ? (
-          <CloseSplitButton onCloseSplit={onCloseSplit} />
-        ) : (
-          <SplitToggleButton isSplitActive={nav.isSplitActive} onToggleSplit={nav.toggleSplit} />
         )
       }
       toolbar={

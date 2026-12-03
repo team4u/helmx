@@ -169,7 +169,6 @@ function mountWatcher(initialHtml = builtIndexHtml(CURRENT_ENTRY), nav: { locati
         for (const frame of rightStage.tabs) {
           if (frame.kind === 'conversation') {
             store.actions.openRightConversation(frame.conversationId)
-            if (frame.tab !== undefined) store.actions.setRightConversationTab(frame.tab)
           } else if (frame.kind === 'workbench') {
             store.actions.openRightWorkbench({ tab: frame.tab, conversationId: frame.conversationId })
           } else if (frame.kind === 'file') {

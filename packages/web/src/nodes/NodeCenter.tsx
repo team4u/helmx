@@ -15,7 +15,6 @@ import {
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useStoreActions } from '../lib/store-context.js'
-import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { NodeCard } from './NodeCard.js'
 import { NodeDetailDrawer } from './NodeDetailDrawer.js'
@@ -28,7 +27,6 @@ import {
 
 export interface NodeCenterProps {
   isSplit?: boolean
-  onCloseSplit?: () => void
   /** Render the detail drawer inline (uniform assertions for tests and SSR). */
   inlineDrawer?: boolean
 }
@@ -46,7 +44,6 @@ const CATEGORY_TABS: ReadonlyArray<{ key: NodeCategoryTab; labelKey: WebMessageK
  */
 export function NodeCenter({
   isSplit = false,
-  onCloseSplit,
   inlineDrawer = false,
 }: NodeCenterProps): React.JSX.Element {
   const nodes = (useNodes() as NodeInfo[]) ?? []
@@ -54,7 +51,6 @@ export function NodeCenter({
   const nav = useCenterDrawerNavigation({
     kind: 'nodes',
     isSplit,
-    onCloseSplit,
     items: nodes,
     createId: 'new',
     readSelectedId: (target) => target.nodeId,
@@ -100,13 +96,6 @@ export function NodeCenter({
         >
           <span className="pane-action-label">{t('nodes.connect')}</span>
         </Button>
-      }
-      topbarEnd={
-        isSplit ? (
-          <CloseSplitButton onCloseSplit={onCloseSplit} />
-        ) : (
-          <SplitToggleButton isSplitActive={nav.isSplitActive} onToggleSplit={nav.toggleSplit} />
-        )
       }
       toolbar={
         <ScreenToolbar

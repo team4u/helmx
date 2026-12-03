@@ -238,7 +238,6 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
             active: false,
             hasAnyArtifacts: false,
           },
-          split: { isSplitActive: false, toggleSplit: () => {} },
           moreOpen,
           onMoreOpenChange: setMoreOpen,
           runAction: async () => {},

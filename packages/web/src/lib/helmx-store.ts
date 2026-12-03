@@ -32,7 +32,7 @@ import { resetRecoverableDrafts } from '../conversation/composer-send/recoverabl
 import type { WorkspaceConversationNode } from '../conversation/workspace-file-url.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import { setStoredToken, type ModelCatalogDefaults, type ModelDescriptor } from './api.js'
-import { isCompanionRightStage, type RightStageState } from './right-stage-model.js'
+import type { RightStageState } from './right-stage-model.js'
 import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
 import { StoreRequestManager } from './request-manager.js'
@@ -229,16 +229,12 @@ export class HelmxExternalStore {
     if (
       bootLocation.primaryTarget.kind === 'conversation' &&
       bootRightStage.tabs.length > 0 &&
-      isInlineRightStageViewport() &&
-      isCompanionRightStage(
-        bootRightStage,
-        bootLocation.primaryTarget.conversationId,
-        this.live.getConversations(),
-      )
+      isInlineRightStageViewport()
     ) {
       this.navActions.rememberConversationRightStage(
         bootLocation.primaryTarget.conversationId,
         bootRightStage,
+        false,
       )
     }
 
@@ -274,7 +270,8 @@ export class HelmxExternalStore {
       setWorkbenchTab: this.navActions.setWorkbenchTab,
       openRightConversation: this.navActions.openRightConversation,
       openRightWorkbench: this.navActions.openRightWorkbench,
-      setRightConversationTab: this.navActions.setRightConversationTab,
+      collapseRightStage: this.navActions.collapseRightStage,
+      expandRightStage: this.navActions.expandRightStage,
       activateRightTab: this.navActions.activateRightTab,
       pinRightTab: this.navActions.pinRightTab,
       closeRightTab: this.navActions.closeRightTab,

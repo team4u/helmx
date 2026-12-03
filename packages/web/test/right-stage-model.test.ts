@@ -7,7 +7,6 @@ import {
   activeRightStageFrame,
   activeRightWorkbenchTab,
   canPromoteRightFrame,
-  CHAT_SURFACE_TAB,
   closeAllRightStageTabs,
   closeOtherRightStageTabs,
   closeRightStageTab,
@@ -18,7 +17,6 @@ import {
   EMPTY_RIGHT_STAGE,
   getRememberedConversationRightStage,
   isActiveRightWorkbench,
-  isCompanionRightStage,
   isOpeningCenterDrawer,
   isSkillsScopeChanged,
   MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
@@ -35,7 +33,7 @@ import {
   rightStageFrameKey,
   setRememberedConversationRightStage,
   shouldPushRightStageFrameHistory,
-  updateActiveRightConversationTab,
+  type RememberedConversationRightStage,
   type RightStageState,
 } from '../src/lib/right-stage-model.js'
 import type { RightStageFrame } from '../src/lib/types.js'
@@ -128,11 +126,19 @@ test('right-stage-model 非重排页签打开/预览复用/固定/激活与关�
   )
   assert.equal(stage.previewKey, undefined)
 
-  // 5. 关闭当前激活页签优先落到右侧邻居，再回退左侧邻居
+  // 5. 关闭当前激活页签优先按 MRU 回到来源页签，无可用 MRU 时再回退左/右邻居
+  // 上一步从 artifact:art-1 切到 c:2 又切到 artifact:art-1（实际刚打开时 activeKey 为 art-1、前一激活为 c:2）
   stage = activateRightStageTab(stage, 'artifact:art-1')
   stage = closeRightStageTab(stage, 'artifact:art-1')
-  assert.equal(stage.activeKey, 'wb:1:changes')
+  assert.equal(stage.activeKey, 'c:2')
   assert.deepEqual(stage.tabs.map(rightStageFrameKey), ['wb:1:artifacts', 'wb:1:changes', 'c:2'])
+
+  // 再从 wb:1:changes 打开新页签并关闭，验证 MRU 直接回到触发它的 wb:1:changes，而不是右邻 c:2
+  stage = activateRightStageTab(stage, 'wb:1:changes')
+  stage = openRightStageTab(stage, { kind: 'conversation', conversationId: 9 })
+  assert.equal(stage.activeKey, 'c:9')
+  stage = closeRightStageTab(stage, 'c:9')
+  assert.equal(stage.activeKey, 'wb:1:changes')
 
   // 6. 关闭右侧 & 关闭其他 & 全部关闭
   stage = closeRightStageTabsToRight(stage, 'wb:1:changes')
@@ -157,19 +163,16 @@ test('right-stage-model 容量上限 MAX_RIGHT_STAGE_TABS 淘汰最久未用页�
   assert.equal(stage.tabs.some((t) => rightStageFrameKey(t) === 'c:3'), true)
 })
 
-test('right-stage-model 原地更新（对话表面tab、工作台面板、参数替换）与投影/保活/移除', TIMEOUT, () => {
+test('right-stage-model 原地更新（工作台面板、参数替换）与投影/保活/移除', TIMEOUT, () => {
   let stage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 5 })
-  stage = updateActiveRightConversationTab(stage, 'changes')
-  assert.deepEqual(activeRightStageFrame(stage), { kind: 'conversation', conversationId: 5, tab: 'changes' })
-  assert.equal(activeRightWorkbenchTab(stage), 'changes')
-  assert.equal(isActiveRightWorkbench(stage), true)
-  stage = updateActiveRightConversationTab(stage, CHAT_SURFACE_TAB)
   assert.deepEqual(activeRightStageFrame(stage), { kind: 'conversation', conversationId: 5 })
   assert.equal(activeRightWorkbenchTab(stage), undefined)
   assert.equal(isActiveRightWorkbench(stage), false)
 
   // 工作台原地切面板与切向已存在的同行页签
   stage = openRightStageTab(stage, { kind: 'workbench', conversationId: 5, tab: 'artifacts' })
+  assert.equal(activeRightWorkbenchTab(stage), 'artifacts')
+  assert.equal(isActiveRightWorkbench(stage), true)
   stage = openRightStageTab(stage, { kind: 'workbench', conversationId: 5, tab: 'notes' })
   assert.equal(stage.tabs.length, 3)
   stage = replaceActiveRightWorkbenchTab(stage, 'files')
@@ -228,9 +231,9 @@ test('right-stage-model 原地更新（对话表面tab、工作台面板、参�
   assert.deepEqual(pruned, EMPTY_RIGHT_STAGE)
 })
 
-test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与伴随判定/记忆', TIMEOUT, () => {
+test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会话记忆/折叠态', TIMEOUT, () => {
   const c1: RightStageFrame = { kind: 'conversation', conversationId: 1 }
-  const c1Changes: RightStageFrame = { kind: 'conversation', conversationId: 1, tab: 'changes' }
+  const c2: RightStageFrame = { kind: 'conversation', conversationId: 2 }
   const wbArtifacts: RightStageFrame = { kind: 'workbench', tab: 'artifacts' }
   const fileLine1: RightStageFrame = { kind: 'file', conversationId: 1, path: 'a.ts', startLine: 1 }
   const fileLine20: RightStageFrame = { kind: 'file', conversationId: 1, path: 'a.ts', startLine: 20 }
@@ -242,48 +245,44 @@ test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与伴
   assert.equal(shouldPushRightStageFrameHistory(null, c1), true)
   assert.equal(shouldPushRightStageFrameHistory(c1, null), false)
   assert.equal(shouldPushRightStageFrameHistory(c1, wbArtifacts), true)
-  assert.equal(shouldPushRightStageFrameHistory(c1, c1Changes), false)
+  assert.equal(shouldPushRightStageFrameHistory(c1, c2), true)
   assert.equal(shouldPushRightStageFrameHistory(fileLine1, fileLine20), false)
   assert.equal(shouldPushRightStageFrameHistory(pluginsList, pluginItem), true)
   assert.equal(isOpeningCenterDrawer(pluginsList, pluginItem), true)
   assert.equal(isSkillsScopeChanged(skillsNodeA, skillsNodeB), true)
   assert.equal(shouldPushRightStageFrameHistory(skillsNodeA, skillsNodeB), true)
 
-  const convs = [
-    { id: 1, parentConversationId: undefined },
-    { id: 2, parentConversationId: 1 },
-    { id: 3, parentConversationId: undefined },
-  ]
-  let companionStage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 1, tab: 'artifacts' })
-  companionStage = openRightStageTab(companionStage, { kind: 'conversation', conversationId: 2 })
-  companionStage = openRightStageTab(companionStage, { kind: 'file', conversationId: 1, path: 'README.md' }, { mode: 'preview' })
-  assert.equal(isCompanionRightStage(companionStage, 1, convs), true)
+  let rememberedStage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 1, tab: 'artifacts' })
+  rememberedStage = openRightStageTab(rememberedStage, { kind: 'conversation', conversationId: 2 })
+  rememberedStage = openRightStageTab(rememberedStage, { kind: 'file', conversationId: 1, path: 'README.md' }, { mode: 'preview' })
 
-  // 混入独立中心或无关根会话即不再视为纯伴随组
-  const mixedWithOverview = openRightStageTab(companionStage, { kind: 'overview' })
-  assert.equal(isCompanionRightStage(mixedWithOverview, 1, convs), false)
-  const mixedWithRootConv = openRightStageTab(companionStage, { kind: 'conversation', conversationId: 3 })
-  assert.equal(isCompanionRightStage(mixedWithRootConv, 1, convs), false)
-
-  // 会话伴随记忆 LRU（存完整 RightStageState，浅拷贝隔离，删会话联动裁剪）
-  const memory = new Map<number, RightStageState>()
-  setRememberedConversationRightStage(memory, 1, companionStage, 2)
+  // 每会话独立记忆 LRU（存 { stage, collapsed }，浅拷贝隔离，删会话联动裁剪）
+  const memory = new Map<number, RememberedConversationRightStage>()
+  setRememberedConversationRightStage(memory, 1, rememberedStage, true, 2)
   const conv3Stage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 22 })
-  setRememberedConversationRightStage(memory, 3, conv3Stage, 2)
+  setRememberedConversationRightStage(memory, 3, conv3Stage, false, 2)
 
   const restored1 = getRememberedConversationRightStage(memory, 1)
-  assert.equal(restored1?.tabs.length, 3)
-  assert.equal(restored1?.previewKey, 'file:1:README.md')
+  assert.equal(restored1?.collapsed, true)
+  assert.equal(restored1?.stage.tabs.length, 3)
+  assert.equal(restored1?.stage.previewKey, 'file:1:README.md')
 
   // 写入第 3 条会淘汰最旧的 #3（因为刚才读过 #1 刷新了 LRU）
-  setRememberedConversationRightStage(memory, 4, openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 4, tab: 'files' }), 2)
+  setRememberedConversationRightStage(
+    memory,
+    4,
+    openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 4, tab: 'files' }),
+    false,
+    2,
+  )
   assert.equal(getRememberedConversationRightStage(memory, 3), undefined)
   assert.notEqual(getRememberedConversationRightStage(memory, 1), undefined)
 
-  // 删子会话 #2 仅裁剪 #1 中的 c:2，保留其工作台与文件标签
+  // 删子会话 #2 仅裁剪 #1 中的 c:2，保留其工作台与文件标签及折叠标志
   pruneConversationFromRightStageMemory(memory, 2)
   const afterPrune = getRememberedConversationRightStage(memory, 1)
-  assert.deepEqual(afterPrune?.tabs.map(rightStageFrameKey), ['wb:1:artifacts', 'file:1:README.md'])
-  setRememberedConversationRightStage(memory, 1, EMPTY_RIGHT_STAGE, 2)
+  assert.equal(afterPrune?.collapsed, true)
+  assert.deepEqual(afterPrune?.stage.tabs.map(rightStageFrameKey), ['wb:1:artifacts', 'file:1:README.md'])
+  setRememberedConversationRightStage(memory, 1, EMPTY_RIGHT_STAGE, false, 2)
   assert.equal(getRememberedConversationRightStage(memory, 1), undefined)
 })

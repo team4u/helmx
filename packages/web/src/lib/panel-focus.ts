@@ -17,7 +17,7 @@ function isComposerTargetKind(kind: ResolvedTarget['kind'] | undefined): boolean
 }
 
 function isRightComposerFrame(frame: RightStageFrame | undefined): boolean {
-  return frame?.kind === 'agent' || (frame?.kind === 'conversation' && frame.tab === undefined)
+  return frame?.kind === 'agent' || frame?.kind === 'conversation'
 }
 
 function isNonComposerInlineRightFrame(frame: RightStageFrame | undefined): boolean {

@@ -316,20 +316,23 @@ export function resolveWorkspaceTabTarget(
 // Live Status Dots, Labels & Auto-Pin Predicates
 // ---------------------------------------------------------------------------
 
-/** Derive live status indicator dot props for a conversation tab. */
+/** Derive live status indicator dot props for a conversation tab (`error > blocked > working > unread`). */
 export function resolveConversationTabStatus(
   conv: Pick<ConversationSummary, 'status' | 'pendingAskCount' | 'unread'> | undefined,
   isActive: boolean,
 ): ConversationTabStatus {
   if (conv === undefined) return {}
+  if (conv.status === 'error') {
+    return { statusTone: 'err' }
+  }
   if (conv.status === 'blocked' || conv.pendingAskCount > 0) {
     return { statusTone: 'warn' }
   }
   if (conv.status === 'working') {
-    return { statusTone: 'ok', statusPulse: true }
+    return { statusTone: 'accent', statusPulse: true }
   }
   if (conv.unread === true && !isActive) {
-    return { statusTone: 'accent' }
+    return { statusTone: 'ok' }
   }
   return {}
 }
@@ -1007,7 +1010,7 @@ export function syncWorkspacePrimaryTarget(
  * Reconcile open tabs against live `conversations`, `plugins`, `groupedUi`, `profiles`, and `locale`:
  * - prunes deleted conversations (once `conversationsLoaded` is true) and disabled plugin screens;
  * - promotes preview conversation tabs to pinned when `working`, `blocked`, or `completionSeq`/`updatedAt` advances;
- * - updates labels, icons, and live conversation status dots (`warn`, pulsing `ok`, inactive `accent` unread).
+ * - updates labels, icons, and live conversation status dots (`err`, `warn`, pulsing `accent` working, inactive `ok` unread).
  */
 export function reconcileWorkspaceTabsCatalog(
   state: WorkspaceTabsControllerState,

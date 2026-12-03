@@ -219,15 +219,16 @@ describe('helmx-store-shortcuts-e2e', () => {
       dispatchWindowKey({ key: ';', ctrlKey: true }, document.activeElement ?? window)
       await waitPlusMenuClosed(drawerTa)
 
-      // Mod+J switches #3 in-place to inline workbench surface -> Ctrl+; is suppressed
+      // Mod+J losslessly collapses the right stage without wiping #3, and re-pressing expands it back
       dispatchWindowKey(modInit('j'))
-      await waitForCondition(() => rightPane3.querySelector('.right-conv-wb-surface:not([hidden])') !== null)
-      const countBeforeWb = seenDrawerEvents.length
-      const evBlockedByWb = dispatchWindowKey({ key: ';', ctrlKey: true })
-      assert.equal(evBlockedByWb.defaultPrevented, false)
-      assert.equal(seenDrawerEvents.length, countBeforeWb)
+      await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]') === null)
+      const countBeforeCollapse = seenDrawerEvents.length
       dispatchWindowKey(modInit('j'))
-      await waitForCondition(() => rightPane3.querySelector('.right-conv-wb-surface:not([hidden])') === null)
+      await waitForCondition(() =>
+        host.querySelector('[data-helmx-panel="split"]') !== null &&
+        host.querySelector('.right-stage-conv-frame textarea.composer-textarea') !== null,
+      )
+      assert.equal(seenDrawerEvents.length, countBeforeCollapse)
     } finally {
       window.removeEventListener('helmx:shortcut', onDrawerShortcut)
     }

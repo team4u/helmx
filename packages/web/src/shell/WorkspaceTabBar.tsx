@@ -350,7 +350,9 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const renderContextMenuItems = useCallback(
     (item: TabStripItem, closeMenu: () => void): ReactNode => {
       const target = resolveWorkspaceTabTarget(stateRef.current, item.key)
-      if (target === null) return null
+      if (target === null || (target.kind !== 'conversation' && target.kind !== 'screen')) {
+        return null
+      }
       return (
         <DropdownMenuItem
           icon="columns"

@@ -82,6 +82,7 @@ export interface LocationTargetsSlice {
   primaryTarget: ResolvedTarget
   rightTarget: ResolvedTarget | null
   rightOpen: boolean
+  rightCollapsed: boolean
   rightMaximized: boolean
   focusedPanel: FocusedPanel
 }
@@ -103,6 +104,7 @@ export interface NavSlice {
   rightStage: RightStageState
   rightTarget: ResolvedTarget | null
   rightOpen: boolean
+  rightCollapsed: boolean
   rightMaximized: boolean
   focusedPanel: FocusedPanel
   sidebarCollapsed: boolean
@@ -161,7 +163,8 @@ export type HelmxStoreActions = Pick<
   | 'setWorkbenchTab'
   | 'openRightConversation'
   | 'openRightWorkbench'
-  | 'setRightConversationTab'
+  | 'collapseRightStage'
+  | 'expandRightStage'
   | 'activateRightTab'
   | 'pinRightTab'
   | 'closeRightTab'

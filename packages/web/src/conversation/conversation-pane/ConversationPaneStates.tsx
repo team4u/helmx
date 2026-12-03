@@ -1,15 +1,12 @@
 /**
- * Non-content states of the conversation pane: detail load failure (retry + close affordances)
+ * Non-content states of the conversation pane: detail load failure (retry affordance)
  * and the first detail read still pending.
  */
 import { Button, LoadingState } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
-import { CloseSplitButton } from '../../ui/SplitControls.js'
 
 interface PaneStateProps {
   conversationId: number
-  isSplit?: boolean
-  onCloseSplit?: () => void
 }
 
 export interface ConversationPaneErrorProps extends PaneStateProps {
@@ -17,7 +14,7 @@ export interface ConversationPaneErrorProps extends PaneStateProps {
   onRetry: () => void
 }
 
-export function ConversationPaneError({ conversationId, detailError, isSplit, onCloseSplit, onRetry }: ConversationPaneErrorProps) {
+export function ConversationPaneError({ conversationId, detailError, onRetry }: ConversationPaneErrorProps) {
   const { t } = useWebLocale()
   return (
     <div className="helmx-pane pane-error" role="alert">
@@ -25,23 +22,17 @@ export function ConversationPaneError({ conversationId, detailError, isSplit, on
         <p>{t('conv.pane.loadFailed', { id: conversationId, error: detailError })}</p>
         <span className="pane-error-actions">
           <Button size="sm" onClick={onRetry}>{t('common.retry')}</Button>
-          {isSplit && onCloseSplit !== undefined ? <CloseSplitButton onCloseSplit={onCloseSplit} /> : null}
         </span>
       </div>
     </div>
   )
 }
 
-export function ConversationPaneLoading({ conversationId, isSplit, onCloseSplit }: PaneStateProps) {
+export function ConversationPaneLoading({ conversationId }: PaneStateProps) {
   const { t } = useWebLocale()
   return (
     <div className="helmx-pane pane-loading">
       <LoadingState label={t('conv.pane.loading', { id: conversationId })} iconSize={13} />
-      {isSplit && onCloseSplit !== undefined ? (
-        <span className="pane-loading-split-close">
-          <CloseSplitButton onCloseSplit={onCloseSplit} />
-        </span>
-      ) : null}
     </div>
   )
 }

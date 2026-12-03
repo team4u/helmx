@@ -473,29 +473,24 @@ test('NodeCenter: SSR renders top bar, search toolbar, category pills, grid flow
   assert.doesNotMatch(html, EMOJI_REGEX)
 })
 
-test('NodeCenter: split mode supports isSplit and onCloseSplit', { timeout: 60_000 }, () => {
+test('NodeCenter: split mode supports isSplit', { timeout: 60_000 }, () => {
   const store = makeTestStore({
     nodes: mockNodes() as any,
     primaryTarget: { kind: 'nodes' },
   })
 
-  let closed = false
   const html = renderToStaticMarkup(
     e(
       HostStoreProviders,
       { value: store },
       e(NodeCenter, {
         isSplit: true,
-        onCloseSplit: () => {
-          closed = true
-        },
         inlineDrawer: true,
       }),
     ),
   )
 
   assert.match(html, /is-split/)
-  assert.match(html, /Close split view/)
 })
 
 test('NodeCenter: selecting a node opens the drawer details via primaryTarget', { timeout: 60_000 }, () => {

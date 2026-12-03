@@ -29,7 +29,6 @@ import {
 } from '../lib/store-context.js'
 import type { ModelsCenterTab } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
-import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { GlobalDefaultsPanel, type DefaultModelInfo } from './GlobalDefaultsPanel.js'
 import { ModelCard } from './ModelCard.js'
@@ -48,7 +47,6 @@ import {
 
 export interface ModelCenterProps {
   isSplit?: boolean
-  onCloseSplit?: () => void
   inlineDrawer?: boolean
   providers?: ProviderItem[]
   onSaveProvider?: (
@@ -68,7 +66,6 @@ export interface ModelCenterProps {
  */
 export function ModelCenter({
   isSplit = false,
-  onCloseSplit,
   inlineDrawer = false,
   providers: customProviders,
   onSaveProvider,
@@ -180,7 +177,6 @@ export function ModelCenter({
   const nav = useCenterDrawerNavigation({
     kind: 'models',
     isSplit,
-    onCloseSplit,
     items: providers,
     createId: 'new',
     readSelectedId: (target) => target.providerId,
@@ -355,13 +351,6 @@ export function ModelCenter({
             <span className="pane-action-label">{t('models.addCustomGateway')}</span>
           </Button>
         </>
-      }
-      topbarEnd={
-        isSplit ? (
-          <CloseSplitButton onCloseSplit={onCloseSplit} />
-        ) : (
-          <SplitToggleButton isSplitActive={nav.isSplitActive} onToggleSplit={nav.toggleSplit} />
-        )
       }
       toolbar={
         <ScreenToolbar

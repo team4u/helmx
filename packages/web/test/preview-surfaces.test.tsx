@@ -178,9 +178,10 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, (
         '.helmx-pane.preview-surface-pane[data-preview-surface="file"]',
       )
       assert.ok(pane !== null, 'root preview-surface-pane rendered')
-      const topbar = pane.querySelector<HTMLElement>('header.pane-topbar.preview-surface-topbar')
-      assert.ok(topbar !== null, '46px pane-topbar rendered')
-      const titleEl = topbar.querySelector<HTMLElement>('.preview-surface-title')
+      assert.ok(pane.querySelector('header.pane-topbar.preview-surface-topbar') === null, 'no duplicate 46px .pane-topbar rendered')
+      const topbar = pane.querySelector<HTMLElement>('.preview-surface-toolbar')
+      assert.ok(topbar !== null, 'compact .preview-surface-toolbar rendered')
+      const titleEl = topbar.querySelector<HTMLElement>('.preview-surface-path')
       assert.ok(titleEl !== null && titleEl.getAttribute('title') === 'docs/guide.md')
       assert.ok(
         pane.querySelector('.preview-modal-body.preview-surface-body .preview-modal-loading') !== null,
@@ -521,8 +522,12 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, (
       )
       assert.ok(pane !== null)
       assert.ok(
-        pane.querySelector('.preview-surface-title')?.getAttribute('title') === 'report.md',
-        'title uses resolved artifact metadata name',
+        pane.querySelector('.preview-surface-toolbar')?.getAttribute('aria-label') === 'report.md',
+        'toolbar aria-label uses resolved artifact metadata name',
+      )
+      assert.ok(
+        pane.querySelector('.preview-surface-path') === null,
+        'artifact surface omits redundant path text rendered in tab label',
       )
       assert.ok(pane.querySelector('.artifact-markdown-preview') !== null, 'renders Markdown rich preview')
       assert.ok(pane.querySelector('button[aria-label="Copy"]') !== null)

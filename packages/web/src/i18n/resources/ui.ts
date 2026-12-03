@@ -9,11 +9,7 @@
 import type { MessageTable } from '../messages.js'
 
 export const uiMessages = {
-  // Reference migration (SplitControls), kept as the canonical wiring example.
-  'ui.split.closeView': { en: 'Close split view', 'zh-CN': '关闭分屏' },
-  'ui.split.closeThisView': { en: 'Close this split view', 'zh-CN': '关闭本分屏' },
-  'ui.split.sideBySide': { en: 'Side-by-side split', 'zh-CN': '并排分屏' },
-  'ui.split.toggleTitle': { en: 'Open / close the split view on the right', 'zh-CN': '在右屏并排打开 / 关闭分屏' },
+  // Right stage width expansion controls (`SplitControls`).
   'ui.split.maximizeRight': { en: 'Expand right panel', 'zh-CN': '最大化右侧面板' },
   'ui.split.restoreRight': { en: 'Restore split view', 'zh-CN': '还原分栏宽度' },
 

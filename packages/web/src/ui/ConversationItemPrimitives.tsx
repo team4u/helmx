@@ -37,20 +37,17 @@ export function ConversationStatusLight({
 }
 
 /**
- * 行尾动作菜单：以「抽屉速览」「右分屏打开」为通用前置视图动作（指向卡片直达
- * 目标会话），其后沿用宿主归档 / 恢复与可删除时的删除项；托管 / 受保护会话
- * 也至少保留这两个只读视图动作。
+ * 行尾动作菜单：以「在右侧打开」为通用前置视图动作（指向卡片直达目标会话），
+ * 其后沿用宿主归档 / 恢复与可删除时的删除项；托管 / 受保护会话也至少保留该只读视图动作。
  */
 export function ConversationViewActionsMenu({
   conversation,
   targetConversationId,
-  onDrawerPeek,
   onOpenSplit,
   triggerTabIndex,
 }: {
   conversation: ConversationSummary
   targetConversationId: number
-  onDrawerPeek: (conversationId: number) => void
   onOpenSplit: (conversationId: number) => void
   /** Roving-list owners take the trigger out of the Tab order (`-1`); it is reached with ArrowRight. */
   triggerTabIndex?: number
@@ -58,14 +55,8 @@ export function ConversationViewActionsMenu({
   const { t } = useWebLocale()
   const prependItems: RowMenuPrependItem[] = [
     {
-      key: 'drawer-peek',
-      icon: 'panel-right',
-      label: t('shell.overview.drawerPeek'),
-      onSelect: () => onDrawerPeek(targetConversationId),
-    },
-    {
       key: 'open-split',
-      icon: 'columns',
+      icon: 'panel-right',
       label: t('shell.sidebar.openInRightSplit'),
       onSelect: () => onOpenSplit(targetConversationId),
     },
