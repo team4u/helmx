@@ -1,9 +1,10 @@
 /**
- * Title group of the conversation top bar: parent-conversation link, inline rename input or
- * the title button with its metadata popover (id / agent / node / cwd / ownership / model /
- * timing), and the environment subtitle (full + compact remote tag).
+ * Title group of the conversation top bar: parent-conversation link, read-only fork-source
+ * back-link/label, inline rename input or the title button with its metadata popover
+ * (id / forked-from / agent / node / cwd / ownership / model / timing), and the environment
+ * subtitle (full + compact remote tag).
  */
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import type { ConversationForkSource, ConversationSummary } from '@helmx/protocol/browser'
 import { HelmxIcon, Input, Popover, PopoverContent, PopoverTrigger } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs, resolveConversationTiming } from '../../lib/format.js'
@@ -74,6 +75,11 @@ export interface ConversationTitleGroupProps {
   hideParentLink?: boolean
   parentTitle: string
   onOpenParent: () => void
+  forkedFrom?: ConversationForkSource
+  hideForkLink?: boolean
+  /** Defined when the fork source conversation still exists; undefined when deleted. */
+  forkSourceTitle?: string
+  onOpenForkSource?: () => void
 }
 
 export function ConversationTitleGroup({
@@ -88,6 +94,10 @@ export function ConversationTitleGroup({
   hideParentLink = false,
   parentTitle,
   onOpenParent,
+  forkedFrom,
+  hideForkLink = false,
+  forkSourceTitle,
+  onOpenForkSource,
 }: ConversationTitleGroupProps) {
   const { t } = useWebLocale()
   const titleText = conversation.title === '' ? t('conv.pane.titleFallback', { id: conversation.id }) : conversation.title
@@ -100,6 +110,25 @@ export function ConversationTitleGroup({
     t,
   )
   const remoteNodeTag = envSubtitleCompact.text !== '' ? envSubtitleCompact.text : null
+  const resolvedForkedFrom = forkedFrom ?? conversation.forkedFrom
+  const showForkChip = parentConversationId === undefined && resolvedForkedFrom !== undefined && !hideForkLink
+  const forkSourceExists = forkSourceTitle !== undefined
+  const forkMetaText =
+    resolvedForkedFrom === undefined
+      ? null
+      : resolvedForkedFrom.entryId !== undefined
+        ? forkSourceExists
+          ? t('conv.pane.metaForkedFromEntry', {
+              id: resolvedForkedFrom.conversationId,
+              entryId: resolvedForkedFrom.entryId,
+            })
+          : t('conv.pane.metaForkedFromEntryDeleted', {
+              id: resolvedForkedFrom.conversationId,
+              entryId: resolvedForkedFrom.entryId,
+            })
+        : forkSourceExists
+          ? `#${resolvedForkedFrom.conversationId}`
+          : t('conv.pane.metaForkedFromDeleted', { id: resolvedForkedFrom.conversationId })
   return (
     <div className="pane-title-group">
       {parentConversationId !== undefined && !hideParentLink ? (
@@ -113,6 +142,28 @@ export function ConversationTitleGroup({
           <HelmxIcon name="arrow-left" size={11} />
           <span>{parentTitle}</span>
         </button>
+      ) : null}
+      {showForkChip && resolvedForkedFrom !== undefined ? (
+        forkSourceTitle !== undefined ? (
+          <button
+            type="button"
+            className="pane-fork-link"
+            title={t('conv.pane.openForkSource', { title: forkSourceTitle })}
+            aria-label={t('conv.pane.openForkSource', { title: forkSourceTitle })}
+            onClick={onOpenForkSource}
+          >
+            <HelmxIcon name="git-fork" size={11} />
+            <span>{t('conv.pane.forkedFromLabel', { title: forkSourceTitle })}</span>
+          </button>
+        ) : (
+          <span
+            className="pane-fork-deleted"
+            title={t('conv.pane.forkedFromDeleted', { id: resolvedForkedFrom.conversationId })}
+          >
+            <HelmxIcon name="git-fork" size={11} />
+            <span>{t('conv.pane.forkedFromDeleted', { id: resolvedForkedFrom.conversationId })}</span>
+          </span>
+        )
       ) : null}
       {renaming ? (
         <Input
@@ -153,6 +204,12 @@ export function ConversationTitleGroup({
             <div className="kv-grid pane-title-popover-meta">
               <span className="kv-key">{t('conv.pane.metaConversationId')}</span>
               <span className="kv-val mono">#{conversation.id}</span>
+              {forkMetaText !== null ? (
+                <>
+                  <span className="kv-key">{t('conv.pane.metaForkedFrom')}</span>
+                  <span className="kv-val mono">{forkMetaText}</span>
+                </>
+              ) : null}
               <span className="kv-key">{t('conv.pane.metaAgents')}</span>
               <span className="kv-val">{conversation.profileId}</span>
               <span className="kv-key">{t('conv.pane.metaNode')}</span>

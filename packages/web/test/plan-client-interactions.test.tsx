@@ -2,7 +2,7 @@
  * builtin:plan client module (compiled TSX via @helmx/plugin-build) interactive DOM & contract tests (T9):
  * - Fast Refresh & strict clientRoot containment invariants (compiled bundle exports only PascalCase components + CSS);
  * - PlanToolbarButton: standby pre-arm toggle via draftMeta/setDraftMeta with zero subscriptions;
- *   null on standby without setDraftMeta / subagent / non-human conversations;
+ *   null on standby without setDraftMeta / subagent conversations (top-level human & helmx conversations are eligible);
  *   clickable toggle between normal / planning / awaitingApproval states on persisted conversations;
  * - PlanActiveTray: null (0px) in normal mode and when planning with no draft & not awaitingApproval;
  *   compact DockTray + expandable DockTrayRow when draft exists or awaitingApproval;
@@ -339,8 +339,9 @@ describe('plan-client-interactions', () => {
     assert.equal(isPlanEligibleConversation(undefined), false)
     assert.equal(isPlanEligibleConversation(makeConv(1)), true)
     assert.equal(isPlanEligibleConversation(makeConv(2, { ownedBy: 'human' })), true)
-    assert.equal(isPlanEligibleConversation(makeConv(3, { ownedBy: 'helmx' })), false)
+    assert.equal(isPlanEligibleConversation(makeConv(3, { ownedBy: 'helmx' })), true)
     assert.equal(isPlanEligibleConversation(makeConv(4, { parentConversationId: 1 })), false)
+    assert.equal(isPlanEligibleConversation(makeConv(5, { ownedBy: 'helmx', parentConversationId: 1 })), false)
 
     assert.equal(parsePlanSessionView(null), undefined)
     assert.equal(parsePlanSessionView({ mode: 'invalid' }), undefined)
@@ -500,11 +501,11 @@ describe('plan-client-interactions', () => {
       await standbyMount.unmount()
     }
 
-    // 2. Subagent conversation (parentConversationId !== undefined)
+    // 2. Subagent conversation (parentConversationId !== undefined) — ineligible regardless of ownedBy
     const subHarness = createSessionDocHarness()
     const subMount = await mountWithSessionHost(
       spy,
-      e(components.PlanToolbarButton, { conversation: makeConv(11, { parentConversationId: 10 }) }),
+      e(components.PlanToolbarButton, { conversation: makeConv(11, { ownedBy: 'helmx', parentConversationId: 10 }) }),
       subHarness,
     )
     try {
@@ -514,16 +515,25 @@ describe('plan-client-interactions', () => {
       await subMount.unmount()
     }
 
-    // 3. Non-human conversation (ownedBy === 'helmx')
-    const helmxHarness = createSessionDocHarness()
+    // 3. Top-level automated conversation (ownedBy === 'helmx') IS eligible ({ topLevelOnly: true })
+    const helmxHarness = createSessionDocHarness({
+      [`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/12`]: {
+        hasValue: true,
+        deleted: false,
+        connected: true,
+        value: { mode: 'planning', awaitingApproval: false },
+      },
+    })
     const helmxMount = await mountWithSessionHost(
       spy,
       e(components.PlanToolbarButton, { conversation: makeConv(12, { ownedBy: 'helmx' }) }),
       helmxHarness,
     )
     try {
-      assert.equal(helmxMount.host.textContent ?? '', '')
-      assert.equal(helmxHarness.subscribedKeys.length, 0, 'helmx-owned conversation must not open sessionDoc subscription')
+      assert.equal(helmxHarness.subscribedKeys.length, 1, 'top-level helmx conversation must subscribe to plan sessionDoc')
+      const helmxBtn = helmxMount.host.querySelector<HTMLButtonElement>('button.plan-toolbar-btn')
+      assert.ok(helmxBtn !== null, 'top-level helmx conversation in planning mode must render active pill')
+      assert.equal(helmxBtn.getAttribute('data-plan-mode'), 'planning')
     } finally {
       await helmxMount.unmount()
     }
@@ -701,7 +711,7 @@ describe('plan-client-interactions', () => {
     }
     assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), false)
 
-    // 3. Subagent & helmx-owned conversations never register a command handler
+    // 3. Subagents never register a command handler, whereas top-level helmx conversations DO ({ topLevelOnly: true })
     const subMount = await mountWithRegistry(
       e(components.PlanToolbarButton, { conversation: makeConv(11, { parentConversationId: 10 }) }),
     )
@@ -711,24 +721,41 @@ describe('plan-client-interactions', () => {
       await subMount.unmount()
     }
 
-    const helmxMount = await mountWithRegistry(
-      e(components.PlanToolbarButton, { conversation: makeConv(12, { ownedBy: 'helmx' }) }),
+    const helmxSubMount = await mountWithRegistry(
+      e(components.PlanToolbarButton, { conversation: makeConv(13, { ownedBy: 'helmx', parentConversationId: 10 }) }),
     )
     try {
       assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), false)
     } finally {
+      await helmxSubMount.unmount()
+    }
+
+    const helmxMount = await mountWithRegistry(
+      e(components.PlanToolbarButton, { conversation: makeConv(12, { ownedBy: 'helmx' }) }),
+    )
+    try {
+      assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), true)
+      const helmxRes = registry.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID)
+      assert.equal(helmxRes.handled, true)
+      assert.deepEqual(spy.actionCalls[1], {
+        actionId: 'toggle',
+        input: { conversationId: 12 },
+        options: { conversationId: 12 },
+      })
+    } finally {
       await helmxMount.unmount()
     }
+    assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), false)
   })
 
   test('PlanMenuItem: toggles standby inputMeta & persisted conversation cleanly inside Radix DropdownMenu and returns null on ineligible targets', { timeout: 60_000 }, async () => {
     const spy = makeSpyCtx({ conversationId: 10 })
 
-    // 1. Read-only standby / subagent / helmx-owned return null with zero subscriptions
+    // 1. Read-only standby / subagents (human or helmx) return null with zero subscriptions
     for (const [label, menuProps] of [
       ['read-only standby', { effectiveModel: 'openai/gpt-5', profileId: 'assistant' }],
       ['subagent', { conversation: makeConv(11, { parentConversationId: 10 }) }],
-      ['helmx-owned', { conversation: makeConv(12, { ownedBy: 'helmx' }) }],
+      ['helmx subagent', { conversation: makeConv(12, { ownedBy: 'helmx', parentConversationId: 10 }) }],
     ] as Array<[string, ComposerMenuSlotProps]>) {
       const h = createSessionDocHarness()
       const m = await mountWithSessionHost(
@@ -808,13 +835,19 @@ describe('plan-client-interactions', () => {
       await standbyMount.unmount()
     }
 
-    // 3. Persisted top-level human conversation: calls toggle and shows checkmark in planning mode
+    // 3. Persisted top-level human & helmx conversations: call toggle and show checkmark in planning mode
     const liveHarness = createSessionDocHarness({
       [`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/10`]: {
         hasValue: true,
         deleted: false,
         connected: true,
         value: { mode: 'planning', awaitingApproval: false },
+      },
+      [`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/12`]: {
+        hasValue: true,
+        deleted: false,
+        connected: true,
+        value: { mode: 'normal', awaitingApproval: false },
       },
     })
     const liveMount = await mountWithSessionHost(
@@ -845,6 +878,35 @@ describe('plan-client-interactions', () => {
       })
     } finally {
       await liveMount.unmount()
+    }
+
+    const helmxMenuMount = await mountWithSessionHost(
+      spy,
+      e(
+        DropdownMenuRoot,
+        { open: true },
+        e(
+          DropdownMenuContent,
+          { inline: true },
+          e(components.PlanMenuItem, { conversation: makeConv(12, { ownedBy: 'helmx' }) }),
+        ),
+      ),
+      liveHarness,
+    )
+    try {
+      const item = helmxMenuMount.host.querySelector<HTMLElement>('.plan-menu-item')
+      assert.ok(item !== null, 'top-level helmx conversation must render PlanMenuItem')
+      await act(async () => {
+        item.click()
+      })
+      assert.equal(spy.actionCalls.length, 2)
+      assert.deepEqual(spy.actionCalls[1], {
+        actionId: 'toggle',
+        input: { conversationId: 12 },
+        options: { conversationId: 12 },
+      })
+    } finally {
+      await helmxMenuMount.unmount()
     }
   })
 

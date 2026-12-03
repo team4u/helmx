@@ -2,8 +2,8 @@
  * builtin:steps compiled client TSX interactive DOM & contract tests:
  * - Fast Refresh & strict clientRoot containment invariants (exports only PascalCase React components + CSS);
  * - StepsActiveTray:
- *   - hidden (null) on standby (`conversationId === undefined`), ineligible (`helmx`-owned / subagent),
- *     absent/empty steps, or dismissed state;
+ *   - hidden (null) on standby (`conversationId === undefined`), ineligible (subagent with `parentConversationId`),
+ *     absent/empty steps, or dismissed state (top-level `human` & `helmx` conversations are eligible);
  *   - desktop (`innerWidth > 680`) defaults expanded when in progress, auto-collapses when transitioning
  *     to `allTerminal`, and auto-expands on fresh in-progress list after completed list;
  *   - mobile (`innerWidth <= 680`) defaults collapsed to the 32px summary bar;
@@ -274,8 +274,9 @@ describe('steps-client-interactions', () => {
 
     assert.equal(isStepsEligibleConversation(undefined), false)
     assert.equal(isStepsEligibleConversation(makeConv(1)), true)
-    assert.equal(isStepsEligibleConversation(makeConv(2, { ownedBy: 'helmx' })), false)
+    assert.equal(isStepsEligibleConversation(makeConv(2, { ownedBy: 'helmx' })), true)
     assert.equal(isStepsEligibleConversation(makeConv(3, { parentConversationId: 1 })), false)
+    assert.equal(isStepsEligibleConversation(makeConv(4, { ownedBy: 'helmx', parentConversationId: 1 })), false)
 
     assert.equal(parseStepsSessionView(null), undefined)
     assert.equal(
@@ -331,10 +332,10 @@ describe('steps-client-interactions', () => {
       allTerminal: false,
     } satisfies StepsSessionView)
 
-    // Ineligible (helmx-owned) stays null even if sessionDoc exists
+    // Ineligible subagent (with parentConversationId, even if helmx-owned) stays null even if sessionDoc exists
     const mIneligible = await mountWithHost(
       convCtx,
-      e(components.StepsActiveTray, { conversation: makeConv(10, { ownedBy: 'helmx' }) }),
+      e(components.StepsActiveTray, { conversation: makeConv(10, { ownedBy: 'helmx', parentConversationId: 1 }) }),
       harness,
     )
     try {
@@ -342,6 +343,21 @@ describe('steps-client-interactions', () => {
     } finally {
       await mIneligible.unmount()
     }
+
+    // Top-level helmx-owned conversation IS eligible ({ topLevelOnly: true }) and renders StepsActiveTray
+    await withWindowWidth(1280, async () => {
+      const mHelmx = await mountWithHost(
+        convCtx,
+        e(components.StepsActiveTray, { conversation: makeConv(10, { ownedBy: 'helmx', status: 'working' }) }),
+        harness,
+      )
+      try {
+        assert.ok(mHelmx.host.querySelector('.dock-tray-list') !== null, 'Top-level helmx conversation must render expanded StepsActiveTray on desktop')
+        assert.ok(mHelmx.host.textContent?.includes('实现核心逻辑'))
+      } finally {
+        await mHelmx.unmount()
+      }
+    })
 
     // Desktop (> 680px) defaults expanded while in progress, then auto-collapses when allTerminal becomes true
     await withWindowWidth(1280, async () => {

@@ -8,7 +8,9 @@
  * 4. 会话顶栏（Topbar）专有元素与对话主画布（基础 .pane-topbar / .pane-title* / .pane-actions 已归位 @helmx/ui）
  * ========================================================================== */
 
-.pane-parent-link {
+.pane-parent-link,
+.pane-fork-link,
+.pane-fork-deleted {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -23,16 +25,46 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.pane-fork-link,
+.pane-fork-deleted {
+  max-width: 220px;
+}
+
+.pane-parent-link,
+.pane-fork-link {
   cursor: pointer;
 }
 
-.pane-parent-link:focus-visible {
+.pane-fork-deleted {
+  cursor: default;
+  opacity: 0.8;
+}
+
+.pane-parent-link svg,
+.pane-fork-link svg,
+.pane-fork-deleted svg {
+  flex-shrink: 0;
+}
+
+.pane-parent-link > span,
+.pane-fork-link > span,
+.pane-fork-deleted > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-parent-link:focus-visible,
+.pane-fork-link:focus-visible {
   outline: none;
   color: var(--fg);
   box-shadow: none;
 }
 @media (hover: hover) {
-  .pane-parent-link:hover {
+  .pane-parent-link:hover,
+  .pane-fork-link:hover {
     outline: none;
     color: var(--fg);
     box-shadow: none;
