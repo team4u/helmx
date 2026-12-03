@@ -1,6 +1,6 @@
 import { hubVersion, KernelRuntime, type EnvFabricFactory } from '@helmx/kernel';
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build';
-import { createPlatform } from '@helmx/platform';
+import { createPlatform, defaultExternalSkillRoots } from '@helmx/platform';
 import { createEnvFabric } from '@helmx/envfabric';
 import { HelmxError, type PluginManagementProvider } from '@helmx/protocol';
 import { createMentionsPlugin } from '@helmx/plugins/mentions';
@@ -34,8 +34,13 @@ import {
 // explicit assembly point. The single fabric created through `execution` backs both the kernel's execution port
 // and the `/ws/node` + `/ws/node-tunnel` gateways that `main.ts` attaches to the listener.
 export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform' | 'execution'> & {
-  /** Platform service factory override (profiles / templates / model gateways / credentials); defaults to `createPlatform`. */
+  /** Platform service factory override (profiles / templates / skills / model gateways / credentials); defaults to `createPlatform`. */
   platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform'];
+  /**
+   * Machine-level shared skill roots scanned read-only by the platform skill store (product default:
+   * `~/.agents/skills`); pass `[]` to isolate the Hub to its own data directory.
+   */
+  externalSkillRoots?: readonly string[];
   /** EnvFabric factory override (cross-platform execution substrate); defaults to `createEnvFabric`. Exactly one fabric per Hub. */
   execution?: EnvFabricFactory;
   /** External plugin management provider override (installed-plugin scan / doctor / reload / install / update / remove); defaults to `createPluginManagement`. */
@@ -67,13 +72,16 @@ export async function createHelmx(options: HelmxOptions = {}) {
     autoStart = true,
     autoUpgradeNodes,
     nodeAutoUpgradePolicy,
+    externalSkillRoots = defaultExternalSkillRoots(),
     ...kernelOptions
   } = options;
-  // Platform services (profiles, prompt templates, model gateways, credentials) default to the product's
-  // real implementation (`@helmx/platform`); the kernel only consumes them through protocol ports and
-  // explicitly refuses to boot without a factory (`platform_unavailable`).
+  // Platform services (profiles, prompt templates, skills, model gateways, credentials) default to the product's
+  // real implementation (`@helmx/platform`); the kernel only consumes them through its consumer-side ports and
+  // explicitly refuses to boot without a factory (`platform_unavailable`). The `~/.agents/skills` shared root is a
+  // Hub-level policy resolved here and handed to the kernel, which carries no machine-level skill policy of its own.
   const kernel = await KernelRuntime.open({
     ...kernelOptions,
+    externalSkillRoots,
     platform: options.platform ?? createPlatform,
     execution: options.execution ?? createEnvFabric,
     buildProvider: options.buildProvider ?? createPluginBuildProvider(),

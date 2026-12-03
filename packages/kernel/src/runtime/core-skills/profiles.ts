@@ -4,7 +4,7 @@
  * Lives under the `core:profiles` kernel domain so Profile (role)
  * CRUD, persona, and guardrail guidance stays aligned with core actions.
  */
-import type { BuiltinSkillAsset } from '../../services/skill-service.js'
+import type { SkillBundleAsset } from '@helmx/protocol'
 import { renderSkillTemplate } from './template.js'
 
 export const PROFILES_SKILL_ID = 'profiles'
@@ -101,7 +101,7 @@ export const PROFILES_SKILL_MD: string =
   renderSkillTemplate(PROFILES_SKILL_TEMPLATE, profilesSkillVars) +
   PROFILES_STARTER_SLOTS_SECTION
 
-export const PROFILES_SKILL_ASSET: BuiltinSkillAsset = {
+export const PROFILES_SKILL_ASSET: SkillBundleAsset = {
   id: PROFILES_SKILL_ID,
   skillMd: PROFILES_SKILL_MD,
   references: {},

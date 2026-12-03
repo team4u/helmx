@@ -18,6 +18,7 @@ import {
   CredentialService,
   ProfileService,
   ProviderService,
+  SkillService,
   SYSTEM_DEFAULT,
   TemplateService,
   type PlatformHost,
@@ -38,6 +39,7 @@ function harness(dataDir: string): Harness {
   const published: Array<{ type: string; payload: unknown }> = []
   const host: PlatformHost = {
     dataDir,
+    externalSkillRoots: [],
     publish: (type, payload) => {
       published.push({ type, payload })
       return undefined
@@ -55,6 +57,7 @@ test('createPlatform assembles one service per port, all bound to the kernel dat
   assert.ok(platform.templates instanceof TemplateService)
   assert.ok(platform.gateways instanceof ProviderService)
   assert.ok(platform.providerKeys instanceof CredentialService)
+  assert.ok(platform.skills instanceof SkillService)
   assert.equal(platform.pluginSecrets, platform.providerKeys, 'plugin secrets and provider keys share one credential store instance')
   const modelSource: PlatformModelSource = platform.modelSource
   assert.ok(modelSource, 'the model catalog data source is derived from the gateway manifest and the credential store')
@@ -77,6 +80,10 @@ test('createPlatform assembles one service per port, all bound to the kernel dat
   assert.ok(await isPrivateMode(join(dataDir, 'credentials.json')), 'credentials.json must be written 0600')
   assert.deepEqual(await modelSource.listProviderConfigs(), gateway)
   assert.deepEqual(await modelSource.listApiKeys(), { gw: 'sk-gw' })
+  const skill = await platform.skills.saveCustomSkill('platform-skill', { skillMd: '---\nname: Platform Skill\ndescription: d\n---\nbody\n' })
+  assert.equal(skill.id, 'platform-skill')
+  assert.equal(await platform.skills.readFile('platform-skill', 'SKILL.md'), '---\nname: Platform Skill\ndescription: d\n---\nbody\n')
+  assert.deepEqual(await platform.skills.list(), [skill])
   assert.ok((await stat(join(dataDir, 'profiles', 'assistant', 'profile.json'))).isFile())
 })
 
@@ -110,6 +117,16 @@ function writeEntries(platform: Platform): Array<[string, () => Promise<unknown>
     ['profiles.ensureDefault', () => platform.profiles.ensureDefault()],
     ['profiles.save', () => platform.profiles.save({ id: 'late', name: 'Late' })],
     ['templates.save', () => platform.templates.save('late', { label: 'Late', prompt: 'p' })],
+    ['skills.saveCustomSkill', () => platform.skills.saveCustomSkill('late-skill', { skillMd: '---\nname: late\n---\nbody\n' })],
+    ['skills.deleteCustomSkill', () => platform.skills.deleteCustomSkill('late-skill')],
+    ['skills.ensureSkill', () =>
+      platform.skills.ensureSkill({
+        id: 'late-managed',
+        skillMd: '---\nname: late-managed\nmanagedByPlugin: test:plugin\n---\nbody\n',
+        references: { 'guide.md': '# guide\n' },
+      })],
+    ['skills.reconcileManagedOwners', () => platform.skills.reconcileManagedOwners(['test:plugin'])],
+    ['skills.writeFile', () => platform.skills.writeFile('late-skill', 'SKILL.md', '---\nname: late\n---\nbody\n')],
   ]
 }
 
@@ -123,6 +140,7 @@ test('every default platform write entry consults the host guard exactly once an
   let guardCalls = 0
   const platform = createPlatform({
     dataDir,
+    externalSkillRoots: [],
     publish: () => undefined,
     assertWritable: () => {
       guardCalls += 1

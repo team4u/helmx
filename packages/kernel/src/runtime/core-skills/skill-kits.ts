@@ -4,7 +4,7 @@
  * Guides agents through deterministic companion Skill Kit (`helmx/kit.json`) synchronization,
  * three-way semantic conflict resolution, explicit plugin approval, and sanitized three-mode export.
  */
-import type { BuiltinSkillAsset } from '../../services/skill-service.js'
+import type { SkillBundleAsset } from '@helmx/protocol'
 import { renderSkillTemplate } from './template.js'
 
 export const SKILL_KITS_SKILL_ID = 'skill-kits'
@@ -73,7 +73,7 @@ export const SKILL_KITS_SKILL_MD: string = renderSkillTemplate(
   skillKitsVars,
 )
 
-export const SKILL_KITS_SKILL_ASSET: BuiltinSkillAsset = {
+export const SKILL_KITS_SKILL_ASSET: SkillBundleAsset = {
   id: SKILL_KITS_SKILL_ID,
   skillMd: SKILL_KITS_SKILL_MD,
   references: {},

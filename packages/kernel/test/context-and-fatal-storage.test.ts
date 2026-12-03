@@ -85,6 +85,15 @@ function platformWriteEntries(
     ['profiles.ensureDefault', () => kernel.profiles.ensureDefault()],
     ['profiles.save', () => kernel.profiles.save({ id: 'late-role', name: 'Late' })],
     ['templates.save', () => kernel.templates.save('late', { label: 'Late', prompt: 'p' })],
+    ['skills.saveCustomSkill', () => kernel.skills.saveCustomSkill('late-skill', { skillMd: '---\nname: late\n---\nbody\n' })],
+    ['skills.deleteCustomSkill', () => kernel.skills.deleteCustomSkill('late-skill')],
+    ['skills.ensureSkill', () =>
+      kernel.skills.ensureSkill({
+        id: 'late-managed',
+        skillMd: '---\nname: late-managed\nmanagedByPlugin: test:plugin\n---\nbody\n',
+        references: { 'guide.md': '# guide\n' },
+      })],
+    ['skills.reconcileManagedOwners', () => kernel.skills.reconcileManagedOwners(['test:plugin'])],
   ]
 }
 

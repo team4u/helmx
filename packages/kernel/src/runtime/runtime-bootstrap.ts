@@ -97,8 +97,9 @@ export interface KernelBootOptions {
    */
   providers?: ReadonlyArray<Provider>
   nodeUpgradeTimeoutMs?: number
-  /** Machine-level shared skill roots scanned together (defaults to `defaultExternalSkillRoots()`, i.e.
-   * `~/.agents/skills`; pass `[]` for full test isolation). */
+  /** Machine-level shared skill roots the platform skill store scans read-only. The kernel carries no
+   * `~/.agents/skills` policy of its own: omitted means `[]` (full isolation), and the Hub composition root
+   * injects the product default (`@helmx/platform` `defaultExternalSkillRoots()`). */
   externalSkillRoots?: readonly string[]
   /**
    * Plugin build port (`client.tsx` bundling + external plugin TS transpilation): injected with default
@@ -130,6 +131,8 @@ export interface BootstrappedKernelContext {
   registry: Registry
   /** Platform services assembled by the injected factory; destructured into narrow consumer ports at assembly. */
   platform: PlatformServices
+  /** Resolved machine-level shared skill roots (`KernelBootOptions.externalSkillRoots ?? []`), handed to the factory and KitSync alike. */
+  externalSkillRoots: readonly string[]
   modelsInstance: Models
   modelsStore: ModelsStore
   apiKeyCache: Record<string, string>
@@ -240,9 +243,12 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       },
     }
     // The factory is awaited before anything else is assembled: it may be async, and nothing binds the
-    // guard or publishes events until it resolves (deterministic unbound window).
+    // guard or publishes events until it resolves (deterministic unbound window). The shared skill roots are
+    // resolved once here so the platform skill store and the kernel's KitSync adapter see the same list.
+    const externalSkillRoots = options.externalSkillRoots ?? []
     const platform: PlatformServices = await options.platform({
       dataDir,
+      externalSkillRoots,
       publish: (type: PlatformChangeEvent['type'], payload: PlatformChangeEvent) => {
         if (publishSlot.current === undefined) {
           throw new HelmxError(
@@ -351,6 +357,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       harness,
       registry,
       platform,
+      externalSkillRoots,
       modelsInstance,
       modelsStore,
       apiKeyCache,

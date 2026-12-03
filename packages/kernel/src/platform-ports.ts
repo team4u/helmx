@@ -10,7 +10,7 @@
  * - One narrow port per consumer: the session runtime (conversation / turn / skills / model catalog)
  *   sees readers only (`ProfileReader`, `SkillReader`, `ManagedSkillStore`, `ModelSource`,
  *   `ModelDefaultsStore`, `ProcessTokenIssuer`); catalog CRUD (`ProfileCatalogPort`, `TemplateStorePort`,
- *   `ProviderCatalogPort`, `ProviderKeyStore`) backs only the HTTP routes / `core:*` actions /
+ *   `SkillStorePort`, `ProviderCatalogPort`, `ProviderKeyStore`) backs only the HTTP routes / `core:*` actions /
  *   plugin host asset port that the kernel still hosts pending the Hub-registration stage.
  *   Config stores, secret management, and Skill Kit sync never reach the session runtime.
  * - No method on a port is optional: a missing capability fails explicitly (`platform_unavailable`),
@@ -18,6 +18,7 @@
  */
 import type {
   CustomSkillSaveInput,
+  EnsureSkillOptions,
   MaybePromise,
   ProcessTokenScope,
   Profile,
@@ -28,6 +29,8 @@ import type {
   SkillSummary,
   TemplatesChangedEvent,
 } from '@helmx/protocol'
+
+export type { EnsureSkillOptions }
 
 type Json = Record<string, unknown>
 
@@ -55,15 +58,6 @@ export interface SkillReader {
   get(skillId: string): Promise<SkillSummary | undefined>
   /** Read one file inside a skill bundle (default `SKILL.md`; traversal and symlink escapes are rejected). */
   readFile(skillId: string, path?: string): Promise<string>
-}
-
-export interface EnsureSkillOptions {
-  /**
-   * When true, defer sweeping retired same-owner skill directories until the caller invokes
-   * `reconcileManagedOwners(...)` after a batch bootstrap finishes (prevents delete+recreate
-   * churn when one owner registers multiple skills in sequence).
-   */
-  deferOwnerReconcile?: boolean
 }
 
 /** Managed (plugin-owned / `core:*`) skill bundle synchronization for the runtime and plugin bootstrap. */
@@ -129,7 +123,8 @@ export interface PluginSecretStore {
 
 // ---------------------------------------------------------------------------
 // Catalog adapters hosted by the kernel pending the Hub-registration stage
-// (HTTP routes, `core:*` actions, plugin host asset port, Skill Kit import)
+// (HTTP routes, `core:*` actions, plugin host asset port, Skill Kit import). Every port below is satisfied
+// by `@helmx/platform`; the kernel never holds a concrete platform service class.
 // ---------------------------------------------------------------------------
 
 /** Binding re-check dependency before deletion: the host injects a conversation query so deletion
@@ -174,7 +169,8 @@ export interface ProfileCatalogPort extends ProfileReader {
   deleteProfile(profileId: string, hooks?: Pick<ProfileMutationHooks, 'isProfileInUse'>): Promise<void>
 }
 
-/** Skill store as seen by `core:skills.*` and `/api/skills*`: reads plus host-governed custom skill authoring. */
+/** Skill store as seen by `core:skills.*` and `/api/skills*`: reads, managed bundle sync, and host-governed
+ * custom skill authoring (`@helmx/platform` SkillService satisfies it structurally). */
 export interface SkillStorePort extends SkillReader, ManagedSkillStore {
   /** Create or replace a user-authored custom skill bundle (managed `core:*` bundles are protected). */
   saveCustomSkill(skillId: string, input: CustomSkillSaveInput): Promise<SkillSummary>
@@ -230,6 +226,9 @@ export type PlatformChangeEvent = ProfileChangedEvent | TemplatesChangedEvent
 export interface PlatformHostPorts {
   /** Resolved data directory (single source: the kernel owns storage location resolution). */
   readonly dataDir: string
+  /** Machine-level shared skill roots the platform skill store scans read-only (`KernelRuntimeOptions.externalSkillRoots`;
+   * `[]` when the caller declared none — the kernel carries no `~/.agents/skills` policy of its own). */
+  readonly externalSkillRoots: readonly string[]
   /** Publish a platform catalog change (`profile.changed` / `templates.changed`) on the kernel event bus. */
   publish(type: PlatformChangeEvent['type'], payload: PlatformChangeEvent): unknown
   /** Reject writes while the kernel is closing or in fatal storage state. */
@@ -241,6 +240,7 @@ export interface PlatformHostPorts {
 export interface PlatformServices {
   readonly profiles: ProfileCatalogPort
   readonly templates: TemplateStorePort
+  readonly skills: SkillStorePort
   readonly gateways: ProviderCatalogPort
   readonly providerKeys: ProviderKeyStore
   readonly pluginSecrets: PluginSecretStore

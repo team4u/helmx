@@ -8,7 +8,7 @@
  * Stored as compiled TypeScript modules inside `@helmx/kernel` so `tsc -b`, incremental
  * `pruneDist`, and `@helmx/payload` (`kernel.tgz`) ship the assets uniformly across dev and dist.
  */
-import type { BuiltinSkillAsset } from '../../services/skill-service.js'
+import type { SkillBundleAsset } from '@helmx/protocol'
 import { renderSkillTemplate } from './template.js'
 
 export const HELMX_CLI_SKILL_ID = 'helmx-cli'
@@ -166,7 +166,7 @@ export const HELMX_CLI_SKILL_AUTHORING_MD: string = renderSkillTemplate(
   helmxCliSkillVars,
 )
 
-export const HELMX_CLI_SKILL_ASSET: BuiltinSkillAsset = {
+export const HELMX_CLI_SKILL_ASSET: SkillBundleAsset = {
   id: HELMX_CLI_SKILL_ID,
   skillMd: HELMX_CLI_SKILL_MD,
   references: {

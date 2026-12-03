@@ -62,10 +62,9 @@ import {
   type SyncedKitTemplateRecord,
 } from '@helmx/protocol'
 import { FileNotFoundError, FileParseError, atomicWriteJson, readJsonFileOptional, withFileLock } from '@helmx/env-io'
-import { DEFAULT_PROFILE_ID, validateProfileInput, validatePromptTemplate } from '@helmx/protocol'
-import type { ProfileCatalogPort, TemplateStorePort } from '../platform-ports.js'
+import { DEFAULT_PROFILE_ID, MAX_SKILL_FILE_BYTES, validateProfileInput, validatePromptTemplate } from '@helmx/protocol'
+import type { ProfileCatalogPort, SkillReader, TemplateStorePort } from '../platform-ports.js'
 import type { SecretStash } from './secret-stash.js'
-import { MAX_SKILL_FILE_BYTES, type SkillService } from './skill-service.js'
 
 /** Structural options for `PluginBuildProvider.buildPluginStandaloneBundle` (wired by `@helmx/plugin-build`). */
 export interface StandalonePluginBundleOptions {
@@ -99,7 +98,8 @@ export interface KitScopedSkillsPort {
 export interface KitSyncServiceDeps {
   readonly dataDir: string
   readonly externalSkillRoots?: readonly string[]
-  readonly skills: Pick<SkillService, 'list' | 'readFile'> & Partial<Pick<SkillService, 'get'>>
+  /** Platform skill store (reader slice): the kernel never holds a concrete skill service class. */
+  readonly skills: Pick<SkillReader, 'list' | 'readFile'> & Partial<Pick<SkillReader, 'get'>>
   readonly scopedSkills?: KitScopedSkillsPort
   readonly profiles: Pick<ProfileCatalogPort, 'list' | 'get' | 'getSystem'>
   readonly templates: Pick<TemplateStorePort, 'list'>

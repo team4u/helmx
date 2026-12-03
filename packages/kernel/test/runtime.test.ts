@@ -313,7 +313,16 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
       // Begin closing while start() is still blocked inside service.start().
       const closing = kernel.close()
       startGate.resolve()
-      await Promise.all([starting, closing])
+      // close() flipped the kernel to closed before the service finished starting: the remaining startup
+      // convergence is refused at its first guarded platform write (managed-skill owner reconcile), so start()
+      // reports `runtime_closed` instead of resuming a scheduler that is being torn down, while close() still
+      // waits for the in-flight plugin start to settle before stopping services.
+      await assert.rejects(
+        starting,
+        (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed' && err.status === 503,
+      )
+      await closing
+      assert.equal(kernel.started, false, 'a start() that raced close() must never report the kernel as started')
       assert.deepEqual(order, ['start-begin', 'start-end', 'stop'], 'teardown must wait for start to finish before stopping services')
     } finally {
       await kernel.close().catch(() => {})

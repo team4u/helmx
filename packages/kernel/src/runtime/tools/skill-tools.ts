@@ -5,8 +5,7 @@
 import type { Context } from '@earendil-works/chord/context'
 import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable'
 import { obj, opt, str } from '@earendil-works/pi-schema'
-import { HelmxError, formatSkillFilesIndex } from '@helmx/protocol'
-import { MAX_SKILL_FILE_BYTES } from '../../services/index.js'
+import { HelmxError, MAX_SKILL_FILE_BYTES, formatSkillFilesIndex } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 
 export const LOAD_SKILL_TOOL_NAME = 'load_skill' as const

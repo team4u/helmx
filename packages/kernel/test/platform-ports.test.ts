@@ -1,12 +1,12 @@
 /**
- * Platform port boundary: the kernel consumes platform catalogs (profiles / templates / model gateways /
- * credentials) exclusively through consumer-side narrow ports (`src/platform-ports.ts`), requires an
+ * Platform port boundary: the kernel consumes platform catalogs (profiles / templates / skills / model
+ * gateways / credentials) exclusively through consumer-side narrow ports (`src/platform-ports.ts`), requires an
  * injected factory (explicit `platform_unavailable`, never a kernel-constructed default), binds the
  * factory's event publish + writability guard to the assembled runtime core, and keeps managed process
  * tokens with the kernel-owned authority. No runtime-wide platform lookup surface is exposed.
  *
  * Write guard matrix (every real platform write entry: gateway save/delete, provider key set/delete,
- * plugin secret set/delete, default Profile bootstrap, catalog saves): closed -> `503 runtime_closed`,
+ * plugin secret set/delete, default Profile bootstrap, catalog saves, custom / managed skill sync): closed -> `503 runtime_closed`,
  * fatal storage -> the recorded fatal error (see context-and-fatal-storage.test.ts), unbound (a host write
  * before the kernel bound its guard: assembly ordering error) -> `500 internal_error` (a missing factory is
  * the distinct `501 platform_unavailable`). Each entry is proven on its own with a before/after byte snapshot
@@ -48,6 +48,10 @@ const PLATFORM_WRITE_ENTRY_NAMES = [
   'profiles.ensureDefault',
   'profiles.save',
   'templates.save',
+  'skills.saveCustomSkill',
+  'skills.deleteCustomSkill',
+  'skills.ensureSkill',
+  'skills.reconcileManagedOwners',
 ] as const
 
 /** Kernel facade view over factory-built services (the runtime exposes gateways/providerKeys as providers/credentials). */
@@ -72,6 +76,15 @@ function platformWriteEntries(
     ['profiles.ensureDefault', () => facade.profiles.ensureDefault()],
     ['profiles.save', () => facade.profiles.save({ id: 'late-role', name: 'Late' })],
     ['templates.save', () => facade.templates.save('late', { label: 'Late', prompt: 'p' })],
+    ['skills.saveCustomSkill', () => facade.skills.saveCustomSkill('late-skill', { skillMd: '---\nname: late\n---\nbody\n' })],
+    ['skills.deleteCustomSkill', () => facade.skills.deleteCustomSkill('late-skill')],
+    ['skills.ensureSkill', () =>
+      facade.skills.ensureSkill({
+        id: 'late-managed',
+        skillMd: '---\nname: late-managed\nmanagedByPlugin: test:plugin\n---\nbody\n',
+        references: { 'guide.md': '# guide\n' },
+      })],
+    ['skills.reconcileManagedOwners', () => facade.skills.reconcileManagedOwners(['test:plugin'])],
   ]
 }
 
@@ -131,11 +144,21 @@ describe('platform ports', { timeout: 60_000 }, () => {
     try {
       assert.equal(hosts.length, 1, 'the factory is invoked exactly once per boot')
       assert.equal(hosts[0]!.dataDir, dataDir, 'the kernel hands its resolved data directory to the platform factory')
+      assert.deepEqual(
+        [...hosts[0]!.externalSkillRoots],
+        [],
+        'an omitted externalSkillRoots reaches the factory as [] (the kernel carries no ~/.agents/skills policy)',
+      )
       assert.equal('platform' in kernel, false, 'no runtime-wide platform lookup surface is exposed')
       // The kernel-hosted adapters (HTTP routes / core:* actions) see the catalog ports; the session runtime
-      // consumers are typed as ProfileReader / ModelSource only.
+      // consumers are typed as ProfileReader / SkillReader / ModelSource only.
       assert.equal(kernel.profiles, built[0]!.profiles)
       assert.equal(kernel.templates, built[0]!.templates)
+      assert.equal(kernel.skills, built[0]!.skills, 'core:* managed skills bootstrap through the factory-built skill store')
+      assert.ok(
+        (await kernel.skills.list()).some((skill) => skill.id === 'helmx-cli' && skill.managedByPlugin === 'core:host'),
+        'startup bootstraps the core:* manuals through the injected skill store',
+      )
       assert.equal(kernel.credentials, built[0]!.providerKeys)
       assert.equal(kernel.providers, built[0]!.gateways)
 
@@ -217,7 +240,9 @@ describe('platform ports', { timeout: 60_000 }, () => {
         assert.deepEqual(after, before, `${entry}: unbound write must leave the data directory byte-identical`)
         // Only kernel boot artifacts (SQLite) exist at this point; no platform catalog file may be present.
         assert.ok(
-          Object.keys(after).every((file) => !/^(providers|credentials|templates)\.json$/.test(file) && !file.startsWith('profiles/')),
+          Object.keys(after).every(
+            (file) => !/^(providers|credentials|templates)\.json$/.test(file) && !file.startsWith('profiles/') && !file.startsWith('skills/'),
+          ),
           `${entry}: no platform catalog file may exist while unbound (found ${Object.keys(after).join(', ')})`,
         )
       }
@@ -226,7 +251,9 @@ describe('platform ports', { timeout: 60_000 }, () => {
       const files = Object.keys(await snapshotFiles(dataDir))
       assert.ok(!files.includes('providers.json') && !files.includes('credentials.json') && !files.includes('templates.json'), 'unbound writes must not create catalog files')
       assert.ok(!files.includes('profiles/late-role/profile.json'), 'unbound catalog save must not create the profile')
+      assert.ok(!files.includes('skills/late-skill/SKILL.md') && !files.includes('skills/late-managed/SKILL.md'), 'unbound skill writes must not create skill bundles')
       assert.ok(files.includes('profiles/assistant/profile.json'), 'the post-bind default Profile bootstrap runs')
+      assert.ok(files.includes('skills/helmx-cli/SKILL.md'), 'the post-bind core:* managed skill bootstrap runs')
     } finally {
       await kernel.close()
       await cleanupDir(root)

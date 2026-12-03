@@ -21,7 +21,6 @@ import { writeFile, mkdir, symlink, chmod, readFile, rm } from 'node:fs/promises
 import { gunzipSync } from 'node:zlib'
 import {
   AuthService,
-  SkillService,
   ArtifactService,
   InMemoryArtifactRepository,
   SecretStash,
@@ -46,7 +45,7 @@ import {
 import { startHub, createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { FileNotFoundError } from '@helmx/env-io'
-import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
+import { CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
 import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
 import { makeConversationSummary } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'

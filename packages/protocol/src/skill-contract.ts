@@ -4,8 +4,9 @@
  * The same SKILL.md frontmatter / skill id / in-bundle relative-path validity rules must hold for every
  * discovery source — the Hub dataDir root, the machine-level shared root (~/.agents/skills), and the
  * per-node workspace root (<cwd>/.helmx/skills) — so a skill listed by any catalog is guaranteed readable
- * by load_skill with the exact same vocabulary. Pure dependency-free functions only; extracted from the
- * kernel SkillService so @helmx/plugins can reuse them without depending on @helmx/kernel.
+ * by load_skill with the exact same vocabulary. Pure dependency-free functions only; shared by the platform
+ * skill store (`@helmx/platform` SkillService), the kernel (`load_skill` / node skills) and `@helmx/plugins`
+ * without any of them depending on the others.
  */
 
 /** Skill id pattern: 1-64 chars of [A-Za-z0-9._-] starting alphanumerically. */
@@ -20,12 +21,27 @@ export type LeadingSkillInvocationParseResult =
   | { readonly kind: 'invalid'; readonly rawToken: string; readonly reason: string }
   | { readonly kind: 'match'; readonly skillId: string; readonly remainder: string }
 
+/** Hard upper bound (256 KiB) for reading or writing a single skill file, matching the kernel's `MAX_NODE_SKILL_FILE_BYTES`. */
+export const MAX_SKILL_FILE_BYTES = 256 * 1024
+
+/** Hard upper bound for reference files accepted in a single custom skill save request. */
+export const MAX_CUSTOM_SKILL_REFERENCES = 100
+
 /** Managed skill bundle asset (SKILL.md + reference files) bootstrapped by the kernel (`core:*`) or a plugin. */
 export interface SkillBundleAsset {
   id: string
   skillMd: string
   /** Reference relative path -> content. */
   references: Record<string, string>
+}
+
+export interface EnsureSkillOptions {
+  /**
+   * When true, defer sweeping retired same-owner skill directories until the caller invokes
+   * `reconcileManagedOwners(...)` after a batch bootstrap finishes (prevents delete+recreate
+   * churn when one owner registers multiple skills in sequence).
+   */
+  deferOwnerReconcile?: boolean
 }
 
 /** Input payload for creating or updating a user-authored custom skill bundle in `<dataDir>/skills/<id>/`. */

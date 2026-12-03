@@ -17,7 +17,6 @@ import {
   ArtifactService,
   InMemoryArtifactRepository,
   SecretStash,
-  SkillService,
   AuthService,
   MAX_ARTIFACT_BYTES,
   sanitizeUploadFilename,
@@ -27,7 +26,7 @@ import {
   type PluginHostBackend,
 } from '@helmx/kernel'
 
-import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
+import { CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/index.js'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'

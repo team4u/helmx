@@ -11,8 +11,7 @@
  * Bootstrapped during `KernelRuntime.initialize()` before plugin activation so kernel-owned skill
  * directories already carry `core:*` ownership on disk before active plugin owner reconciliation runs.
  */
-import { HelmxError, isValidCoreOwnerId, parseSkillFrontmatter } from '@helmx/protocol'
-import type { BuiltinSkillAsset } from '../../services/skill-service.js'
+import { HelmxError, isValidCoreOwnerId, parseSkillFrontmatter, type SkillBundleAsset } from '@helmx/protocol'
 import type { ManagedSkillStore } from '../../platform-ports.js'
 import {
   CONVERSATIONS_SKILL_ASSET,
@@ -95,7 +94,7 @@ export {
 
 export interface CoreManagedSkillEntry {
   readonly owner: string
-  readonly asset: BuiltinSkillAsset
+  readonly asset: SkillBundleAsset
 }
 
 export const CORE_MANAGED_SKILLS: readonly CoreManagedSkillEntry[] = [

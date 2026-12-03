@@ -1,11 +1,19 @@
 /**
- * SkillService: manages `skills/<id>/` bundles and read-only machine-level shared skill roots (`~/.agents/skills`),
- * enforcing traversal/symlink escape defense and managed built-in plugin skill asset synchronization.
+ * SkillService (`@helmx/platform`): manages `<dataDir>/skills/<id>/` bundles and read-only machine-level shared
+ * skill roots (`~/.agents/skills`), enforcing traversal/symlink escape defense, host-governed custom skill
+ * authoring, and managed built-in plugin skill asset synchronization. Satisfies the kernel's `SkillStorePort`
+ * contract structurally (the port lives on the kernel consumer side; the kernel never instantiates this class).
+ *
+ * Storage contract:
+ * - Reads are strict at the dataDir root (broken frontmatter throws) and skip malformed third-party entries in
+ *   external shared roots, which are never written to (read-only source);
+ * - Every write entry (custom save/delete, managed bootstrap, owner reconcile, programmatic file write) passes
+ *   the host writability guard at entry and funnels its final atomic write / removal through `WriteGuard`
+ *   (`run()` / `runSync()`), so a closing or fatal host never lands bytes on disk;
+ * - Skill id / in-bundle path / frontmatter validity rules and the size limits are the cross-package contract
+ *   in `@helmx/protocol` skill-contract.ts (single source of truth, shared with the kernel's node skills and
+ *   `@helmx/plugins`).
  */
-
-// Skill id / in-bundle path / frontmatter validity rules are the cross-package contract in
-// @helmx/protocol skill-contract.ts (single source of truth, shared with @helmx/plugins node skills).
-
 import {
   lstatSync,
   mkdirSync,
@@ -20,52 +28,26 @@ import { homedir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import {
   HelmxError,
+  MAX_CUSTOM_SKILL_REFERENCES,
+  MAX_SKILL_FILE_BYTES,
   assertSkillId,
   assertSafeSkillRelativePath,
   isJsonObject,
   parseSkillFrontmatter,
+  type CustomSkillSaveInput,
+  type EnsureSkillOptions,
+  type SkillBundleAsset,
   type SkillSummary,
 } from '@helmx/protocol'
 import { FileNotFoundError, atomicWriteFile, atomicWriteFileSync, withFileLock } from '@helmx/env-io'
+import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
-export type { SkillSummary }
-
-/** Hard upper bound (256 KiB) for reading or writing a single skill file, matching `MAX_NODE_SKILL_FILE_BYTES`. */
-export const MAX_SKILL_FILE_BYTES = 256 * 1024
-
-/** Hard upper bound for reference files accepted in a single custom skill save request. */
-export const MAX_CUSTOM_SKILL_REFERENCES = 100
-
-/** Input payload for creating or updating a user-authored custom skill bundle in `<dataDir>/skills/<id>/`. */
-export interface CustomSkillSaveInput {
-  skillMd: string
-  references?: Readonly<Record<string, string>>
-}
-
-// Re-export the shared skill contract so the kernel services entry keeps exposing it
-// (existing in-repo consumers import from '../services/index.js').
-export { assertSkillId, assertSafeSkillRelativePath, parseSkillFrontmatter } from '@helmx/protocol'
+export type { CustomSkillSaveInput, EnsureSkillOptions, SkillBundleAsset, SkillSummary }
 
 /** Real-path containment check: child === parent or child sits underneath parent (both must already be realpathed). */
 function isWithin(child: string, parent: string): boolean {
   if (child === parent) return true
   return child.startsWith(parent + sep)
-}
-
-/** Managed skill bundle asset bootstrapped by the kernel (`core:*`) or a plugin: SKILL.md + references files. */
-export interface BuiltinSkillAsset {
-  id: string
-  skillMd: string
-  references: Record<string, string>
-}
-
-export interface EnsureSkillOptions {
-  /**
-   * When true, defer sweeping retired same-owner skill directories until the caller invokes
-   * `reconcileManagedOwners(...)` after a batch bootstrap finishes (prevents delete+recreate
-   * churn when one owner registers multiple skills in sequence).
-   */
-  deferOwnerReconcile?: boolean
 }
 
 interface CachedDirStamp {
@@ -134,10 +116,11 @@ function collectFiles(root: string, rel = '', subDirs?: CachedDirStamp[]): strin
 }
 
 /**
- * Machine-level shared skills root (pi ecosystem skill library, `~/.agents/skills`): SkillService scans and loads
+ * Machine-level shared skills root (pi ecosystem skill library, `~/.agents/skills`): the skill store scans and loads
  * it read-only as an external source and never writes to it via writeFile/ensureSkill.
  * This is not a filesystem permission or tool sandbox; bash/read/write/edit still follow OS permissions.
- * Independent of HELMX_DATA_DIR; injected by production kernel assembly, excluded from SkillService by default.
+ * Independent of HELMX_DATA_DIR; a Hub-level product policy handed to `createPlatform` by the composition root
+ * (`KernelRuntimeOptions.externalSkillRoots`), so the kernel and the store stay test-isolated by default.
  */
 export function defaultExternalSkillRoots(): string[] {
   return [join(homedir(), '.agents', 'skills')]
@@ -165,21 +148,21 @@ export class SkillService {
 
   private readonly dataDir: string
 
-  /** External sources scanned and loaded read-only by SkillService and load_skill (ordered after dataDir). */
+  /** External sources scanned and loaded read-only (ordered after dataDir); `[]` isolates the store fully. */
   private readonly externalRoots: readonly string[]
 
-  /** Optional runtime writability guard (injected by KernelRuntime assembly to block writes during shutdown). */
-  private readonly assertWritable?: () => void
+  /** Host writability guard (kernel closing / fatal storage state): every write entry is gated fail-closed. */
+  private readonly guard: WriteGuard
 
   /** Stat-validated summary cache keyed by realpathed skill directory. */
   private readonly summaryCache = new Map<string, CachedSkillSummary>()
 
-  /** External roots are omitted by default: this service deterministically scans the given directories,
-   * and production kernel assembly injects machine-level shared roots via defaultExternalSkillRoots() (tests stay isolated). */
-  constructor(dataDir: string, options?: { externalRoots?: readonly string[]; assertWritable?: () => void }) {
+  /** External roots are omitted by default so the service deterministically scans the given directories only;
+   * the composition root injects the machine-level shared roots (`defaultExternalSkillRoots()`). */
+  constructor(dataDir: string, externalRoots: readonly string[] = [], options: PlatformWriteOptions = {}) {
     this.dataDir = dataDir
-    this.externalRoots = options?.externalRoots ?? []
-    this.assertWritable = options?.assertWritable
+    this.externalRoots = externalRoots
+    this.guard = new WriteGuard(options)
   }
 
   /** All skill summaries (merged from dataDir root + external shared roots, injected into load_skill catalog).
@@ -388,6 +371,7 @@ export class SkillService {
    * that shadows the external entry as a local override. This is not a filesystem write permission boundary;
    * generic tools such as bash/write/edit can still write arbitrary paths per OS permissions. */
   async writeFile(skillId: string, path: string, content: string): Promise<void> {
+    this.guard.check()
     assertSkillId(skillId)
     this.assertSkillMutable(skillId)
     const rel = assertSafeSkillRelativePath(path)
@@ -412,7 +396,8 @@ export class SkillService {
     if (existing !== undefined && existing.isSymbolicLink()) {
       throw new Error(`refusing to overwrite symlink: ${rel}`)
     }
-    await atomicWriteFile(target, content)
+    // Final write through the guard after the symlink checks.
+    await this.guard.run(() => atomicWriteFile(target, content))
     this.summaryCache.delete(join(skillsRoot, skillId))
   }
 
@@ -423,12 +408,12 @@ export class SkillService {
    * - Rejects overwriting any managed skill (both in-memory active `managedSkillIds` and
    *   disabled plugins' on-disk `managedByPlugin` directories) with `403 managed_skill_readonly`;
    * - Enforces lstat/realpath symlink escape protection on every directory and target file;
-   * - Writes `SKILL.md` and declared reference files atomically under a per-skill lock;
-   *   when `references` is omitted, existing reference files are preserved; when provided
+   * - Writes `SKILL.md` and declared reference files atomically under a per-skill lock as one guarded
+   *   transaction; when `references` is omitted, existing reference files are preserved; when provided
    *   (including `{}`), undeclared non-`SKILL.md` files in the bundle are pruned cleanly.
    */
   async saveCustomSkill(skillId: string, input: CustomSkillSaveInput): Promise<SkillSummary> {
-    this.assertWritable?.()
+    this.guard.check()
     assertValidSkillIdOrThrow(skillId)
     if (!isJsonObject(input)) {
       throw new HelmxError('validation_error', 'skill save input must be a plain object', 400)
@@ -523,11 +508,14 @@ export class SkillService {
     }
 
     this.assertSkillMutable(skillId)
-    const rootReal = this.ensureSkillsRootReal()
+    // Root creation is the first mutation of the save: the live guard wraps it (same synchronous turn as the entry check).
+    const rootReal = this.guard.runSync(() => this.ensureSkillsRootReal())
     const dir = join(rootReal, skillId)
 
     return withFileLock(dir, async () => {
-      // Re-check inside per-skill lock to close concurrent bootstrap/rename races.
+      // Re-check inside per-skill lock to close concurrent bootstrap/rename races, then commit the whole bundle
+      // (directory creation, atomic file writes, pruning) as one guarded transaction.
+      this.guard.check()
       this.assertSkillMutable(skillId)
 
       assertRealDirsAsHelmxError(rootReal, dir, skillId)
@@ -545,32 +533,34 @@ export class SkillService {
         }
       }
 
-      mkdirSync(dir, { recursive: true })
-      if (validatedRefs !== undefined) {
-        for (const { rel } of validatedRefs) {
-          mkdirSync(dirname(join(dir, rel)), { recursive: true })
+      return this.guard.run(async () => {
+        mkdirSync(dir, { recursive: true })
+        if (validatedRefs !== undefined) {
+          for (const { rel } of validatedRefs) {
+            mkdirSync(dirname(join(dir, rel)), { recursive: true })
+          }
         }
-      }
 
-      await atomicWriteFile(join(dir, 'SKILL.md'), skillMd)
-      if (validatedRefs !== undefined) {
-        for (const { rel, content } of validatedRefs) {
-          await atomicWriteFile(join(dir, rel), content)
+        await atomicWriteFile(join(dir, 'SKILL.md'), skillMd)
+        if (validatedRefs !== undefined) {
+          for (const { rel, content } of validatedRefs) {
+            await atomicWriteFile(join(dir, rel), content)
+          }
+          pruneUndeclaredCustomSkillFiles(dir, new Set(validatedRefs.map((entry) => entry.rel)))
         }
-        pruneUndeclaredCustomSkillFiles(dir, new Set(validatedRefs.map((entry) => entry.rel)))
-      }
 
-      this.summaryCache.delete(dir)
-      const summary = this.summarizeInRoot(rootReal, skillId)
-      if (summary === undefined) {
-        throw new HelmxError(
-          'skill_save_failed',
-          `failed to read saved custom skill '${skillId}' after write`,
-          500,
-          { skillId },
-        )
-      }
-      return summary
+        this.summaryCache.delete(dir)
+        const summary = this.summarizeInRoot(rootReal, skillId)
+        if (summary === undefined) {
+          throw new HelmxError(
+            'skill_save_failed',
+            `failed to read saved custom skill '${skillId}' after write`,
+            500,
+            { skillId },
+          )
+        }
+        return summary
+      })
     })
   }
 
@@ -583,7 +573,7 @@ export class SkillService {
    *   if missing everywhere in Hub roots, throws `404 not_found`.
    */
   async deleteCustomSkill(skillId: string): Promise<void> {
-    this.assertWritable?.()
+    this.guard.check()
     assertValidSkillIdOrThrow(skillId)
     this.assertSkillMutable(skillId)
 
@@ -597,23 +587,15 @@ export class SkillService {
 
     if (rootReal === undefined) {
       if (this.existsInExternalRoots(skillId)) {
-        throw new HelmxError(
-          'external_skill_readonly',
-          `skill '${skillId}' exists only in a read-only external shared skill root (~/.agents/skills) and cannot be deleted via Helmx`,
-          403,
-          { skillId, source: 'agents' },
-        )
+        throw externalSkillReadonly(skillId)
       }
-      throw new HelmxError(
-        'not_found',
-        `custom skill not found in Hub data directory: ${skillId}`,
-        404,
-        { skillId },
-      )
+      throw customSkillNotFound(skillId)
     }
 
     const dir = join(rootReal, skillId)
     await withFileLock(dir, async () => {
+      // Lock-turn checkpoint: a host that turned closed/fatal while waiting for the lock removes nothing.
+      this.guard.check()
       this.assertSkillMutable(skillId)
       let st: Stats | undefined
       try {
@@ -621,51 +603,42 @@ export class SkillService {
       } catch (err) {
         if ((err as { code?: string }).code !== 'ENOENT') throw err
       }
-      if (st !== undefined) {
-        if (st.isSymbolicLink()) {
-          throw new HelmxError(
-            'skill_path_escape',
-            `skill directory '${skillId}' is a symlink and cannot be deleted via Helmx`,
-            403,
-            { skillId },
-          )
+      if (st === undefined) {
+        if (this.existsInExternalRoots(skillId)) {
+          throw externalSkillReadonly(skillId)
         }
-        if (!st.isDirectory()) {
-          throw new HelmxError(
-            'validation_error',
-            `skill target '${skillId}' is not a directory`,
-            400,
-            { skillId },
-          )
-        }
-        const dirReal = realpathSync(dir)
-        if (!isWithin(dirReal, rootReal)) {
-          throw new HelmxError(
-            'skill_path_escape',
-            `skill directory '${skillId}' escapes skills root`,
-            403,
-            { skillId },
-          )
-        }
-        rmSync(dir, { recursive: true, force: true })
-        this.summaryCache.delete(dir)
-        return
+        throw customSkillNotFound(skillId)
       }
-
-      if (this.existsInExternalRoots(skillId)) {
+      if (st.isSymbolicLink()) {
         throw new HelmxError(
-          'external_skill_readonly',
-          `skill '${skillId}' exists only in a read-only external shared skill root (~/.agents/skills) and cannot be deleted via Helmx`,
+          'skill_path_escape',
+          `skill directory '${skillId}' is a symlink and cannot be deleted via Helmx`,
           403,
-          { skillId, source: 'agents' },
+          { skillId },
         )
       }
-      throw new HelmxError(
-        'not_found',
-        `custom skill not found in Hub data directory: ${skillId}`,
-        404,
-        { skillId },
-      )
+      if (!st.isDirectory()) {
+        throw new HelmxError(
+          'validation_error',
+          `skill target '${skillId}' is not a directory`,
+          400,
+          { skillId },
+        )
+      }
+      const dirReal = realpathSync(dir)
+      if (!isWithin(dirReal, rootReal!)) {
+        throw new HelmxError(
+          'skill_path_escape',
+          `skill directory '${skillId}' escapes skills root`,
+          403,
+          { skillId },
+        )
+      }
+      // Final removal through the guard after the lstat/realpath checks.
+      this.guard.runSync(() => {
+        rmSync(dir, { recursive: true, force: true })
+        this.summaryCache.delete(dir)
+      })
     })
   }
 
@@ -688,9 +661,11 @@ export class SkillService {
    * symlink, resolving the skills root via realpath just like readFile; existing targets must be regular files
    * (rejecting symlinks/directories); errors other than ENOENT are rethrown. Deletions walk with lstat semantics only
    * (symlinks are unlinked, never followed) and are confined to the verified skill dir / skills root by construction.
-   * Once added to managedSkillIds, normal write endpoints reject with 403.
+   * The whole mutation block runs under one live guard checkpoint; once added to managedSkillIds, normal write
+   * endpoints reject with 403.
    */
-  async ensureSkill(asset: BuiltinSkillAsset, options?: EnsureSkillOptions): Promise<void> {
+  async ensureSkill(asset: SkillBundleAsset, options?: EnsureSkillOptions): Promise<void> {
+    this.guard.check()
     assertSkillId(asset.id)
     // Validate frontmatter and references up front before creating directories or writing files.
     const owner = parseSkillFrontmatter(asset.skillMd).managedByPlugin
@@ -698,46 +673,48 @@ export class SkillService {
       rel: assertSafeSkillRelativePath(`references/${name}`),
       content,
     }))
-    const skillsRoot = join(this.dataDir, 'skills')
-    // Create skills root if missing (initial bootstrap); if it is a dangling symlink, realpath throws ENOENT
-    // and mkdir fails with EEXIST, which propagates honestly without silently bypassing.
-    let rootReal: string
-    try {
-      rootReal = realpathSync(skillsRoot)
-    } catch (err) {
-      if ((err as { code?: string }).code !== 'ENOENT') throw err
-      mkdirSync(skillsRoot, { recursive: true })
-      rootReal = realpathSync(skillsRoot)
-    }
-    const dir = join(rootReal, asset.id)
-    // Verify before mkdir that skills/<id>, references, and nested subdirectories contain no symlinks (prevents writing
-    // outside skills root); a missing segment implies nothing exists underneath it yet.
-    assertRealDirs(rootReal, join(dir, 'references'))
-    for (const { rel } of references) {
-      assertRealDirs(rootReal, dirname(join(dir, rel)))
-    }
-    mkdirSync(join(dir, 'references'), { recursive: true })
-    for (const { rel } of references) {
-      mkdirSync(dirname(join(dir, rel)), { recursive: true })
-    }
-    writeManagedFile(join(dir, 'SKILL.md'), asset.skillMd)
-    for (const { rel, content } of references) {
-      writeManagedFile(join(dir, rel), content)
-    }
-    // Reconcile to the declared asset (see method JSDoc): prune retired references, sweep retired same-owner dirs.
-    pruneUndeclaredReferenceFiles(join(dir, 'references'), new Set(references.map((r) => r.rel)))
-    this.summaryCache.delete(dir)
-    if (owner !== undefined) {
-      const declared = this.managedIdsByOwner.get(owner) ?? new Set<string>()
-      declared.add(asset.id)
-      this.managedIdsByOwner.set(owner, declared)
-      if (!options?.deferOwnerReconcile) {
-        removeRetiredManagedSkillDirsForOwners(rootReal, new Set([owner]), this.managedIdsByOwner, (removedDir) => {
-          this.summaryCache.delete(removedDir)
-        })
+    this.guard.runSync(() => {
+      const skillsRoot = join(this.dataDir, 'skills')
+      // Create skills root if missing (initial bootstrap); if it is a dangling symlink, realpath throws ENOENT
+      // and mkdir fails with EEXIST, which propagates honestly without silently bypassing.
+      let rootReal: string
+      try {
+        rootReal = realpathSync(skillsRoot)
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'ENOENT') throw err
+        mkdirSync(skillsRoot, { recursive: true })
+        rootReal = realpathSync(skillsRoot)
       }
-    }
-    this.managedSkillIds.add(asset.id)
+      const dir = join(rootReal, asset.id)
+      // Verify before mkdir that skills/<id>, references, and nested subdirectories contain no symlinks (prevents writing
+      // outside skills root); a missing segment implies nothing exists underneath it yet.
+      assertRealDirs(rootReal, join(dir, 'references'))
+      for (const { rel } of references) {
+        assertRealDirs(rootReal, dirname(join(dir, rel)))
+      }
+      mkdirSync(join(dir, 'references'), { recursive: true })
+      for (const { rel } of references) {
+        mkdirSync(dirname(join(dir, rel)), { recursive: true })
+      }
+      writeManagedFile(join(dir, 'SKILL.md'), asset.skillMd)
+      for (const { rel, content } of references) {
+        writeManagedFile(join(dir, rel), content)
+      }
+      // Reconcile to the declared asset (see method JSDoc): prune retired references, sweep retired same-owner dirs.
+      pruneUndeclaredReferenceFiles(join(dir, 'references'), new Set(references.map((r) => r.rel)))
+      this.summaryCache.delete(dir)
+      if (owner !== undefined) {
+        const declared = this.managedIdsByOwner.get(owner) ?? new Set<string>()
+        declared.add(asset.id)
+        this.managedIdsByOwner.set(owner, declared)
+        if (!options?.deferOwnerReconcile) {
+          removeRetiredManagedSkillDirsForOwners(rootReal, new Set([owner]), this.managedIdsByOwner, (removedDir) => {
+            this.summaryCache.delete(removedDir)
+          })
+        }
+      }
+      this.managedSkillIds.add(asset.id)
+    })
   }
 
   /**
@@ -749,6 +726,7 @@ export class SkillService {
    * `managedByPlugin`, symlinked directories/SKILL.md files, and unparseable frontmatter are left untouched.
    */
   async reconcileManagedOwners(activeOwners: Iterable<string>): Promise<void> {
+    this.guard.check()
     const owners = new Set<string>()
     for (const owner of activeOwners) {
       if (typeof owner === 'string' && owner.trim() !== '') {
@@ -756,16 +734,18 @@ export class SkillService {
       }
     }
     if (owners.size === 0) return
-    const skillsRoot = join(this.dataDir, 'skills')
-    let rootReal: string | undefined
-    try {
-      rootReal = realpathSync(skillsRoot)
-    } catch (err) {
-      if ((err as { code?: string }).code !== 'ENOENT') throw err
-    }
-    if (rootReal === undefined) return
-    removeRetiredManagedSkillDirsForOwners(rootReal, owners, this.managedIdsByOwner, (removedDir) => {
-      this.summaryCache.delete(removedDir)
+    this.guard.runSync(() => {
+      const skillsRoot = join(this.dataDir, 'skills')
+      let rootReal: string | undefined
+      try {
+        rootReal = realpathSync(skillsRoot)
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'ENOENT') throw err
+      }
+      if (rootReal === undefined) return
+      removeRetiredManagedSkillDirsForOwners(rootReal, owners, this.managedIdsByOwner, (removedDir) => {
+        this.summaryCache.delete(removedDir)
+      })
     })
   }
 
@@ -974,6 +954,24 @@ export class SkillService {
     this.recordSummaryCache(dir, source, subDirs, summary)
     return { ...summary, references: [...references] }
   }
+}
+
+function externalSkillReadonly(skillId: string): HelmxError {
+  return new HelmxError(
+    'external_skill_readonly',
+    `skill '${skillId}' exists only in a read-only external shared skill root (~/.agents/skills) and cannot be deleted via Helmx`,
+    403,
+    { skillId, source: 'agents' },
+  )
+}
+
+function customSkillNotFound(skillId: string): HelmxError {
+  return new HelmxError(
+    'not_found',
+    `custom skill not found in Hub data directory: ${skillId}`,
+    404,
+    { skillId },
+  )
 }
 
 /** Validate a skill ID at the custom-skill API boundary, surfacing `400 validation_error`. */
