@@ -80,6 +80,34 @@ export type {
   SegmentedControlItem,
   SegmentedControlProps,
 } from './primitives/Tabs.js'
+export { TabStrip } from './primitives/TabStrip.js'
+export type {
+  TabStripProps,
+  TabStripVariant,
+  TabStripLabels,
+} from './primitives/TabStrip.js'
+export {
+  openTab,
+  pinTab,
+  activateTab,
+  closeTab,
+  closeOtherTabs,
+  closeTabsToRight,
+  closeAllClosableTabs,
+  pruneTabs,
+  updateTabMeta,
+  computeKeptAliveKeys,
+} from './primitives/tab-strip-model.js'
+export type {
+  TabStripTone,
+  TabStripItem,
+  TabStripState,
+  OpenTabOptions,
+  CloseTabsOptions,
+  PruneTabsOptions,
+  TabStripItemMetaPatch,
+  KeepAliveOptions,
+} from './primitives/tab-strip-model.js'
 export {
   Dialog,
   DialogPortal,
