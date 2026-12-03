@@ -10,16 +10,18 @@ import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { HelmxError, validatePromptTemplate, type ProfileChangedEvent, type ProviderConfig, type TemplatesChangedEvent } from '@helmx/protocol'
-import { FileNotFoundError, isPrivateMode, withFileLock } from '@helmx/env-io'
+import { FileNotFoundError, isPrivateMode, JsonConfigFile, withFileLock } from '@helmx/env-io'
 import { assertRejectedWriteLeavesDirUnchanged, cleanupDir, makeTempDir, snapshotFiles } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
 import {
   createPlatform,
   CredentialService,
+  NodeTokenService,
   ProfileService,
   ProviderService,
   SYSTEM_DEFAULT,
   TemplateService,
+  type NodeTokenConfigPort,
   type PlatformHost,
   type PlatformModelSource,
   type PlatformWriteOptions,
@@ -43,6 +45,7 @@ function harness(dataDir: string): Harness {
       return undefined
     },
     assertWritable: () => undefined,
+    addRedaction: () => () => {},
   }
   return { platform: createPlatform(host), published }
 }
@@ -58,6 +61,8 @@ test('createPlatform assembles one service per port, all bound to the kernel dat
   assert.equal(platform.pluginSecrets, platform.providerKeys, 'plugin secrets and provider keys share one credential store instance')
   const modelSource: PlatformModelSource = platform.modelSource
   assert.ok(modelSource, 'the model catalog data source is derived from the gateway manifest and the credential store')
+  assert.ok(platform.nodeCredentials instanceof NodeTokenService, 'node join-token credentials are a platform service')
+  assert.equal(platform.nodeCredentials.nodeIds().next().done, true, 'the node credential table starts empty')
   // Every service writes under the kernel-resolved dataDir only (no probing of HELMX_DATA_DIR or ~/.helmx).
   const profile = await platform.profiles.ensureDefault()
   assert.equal(profile.id, 'assistant')
@@ -110,6 +115,8 @@ function writeEntries(platform: Platform): Array<[string, () => Promise<unknown>
     ['profiles.ensureDefault', () => platform.profiles.ensureDefault()],
     ['profiles.save', () => platform.profiles.save({ id: 'late', name: 'Late' })],
     ['templates.save', () => platform.templates.save('late', { label: 'Late', prompt: 'p' })],
+    ['nodeCredentials.issueToken', () => platform.nodeCredentials.issueToken('late-node', () => undefined)],
+    ['nodeCredentials.removeToken', () => platform.nodeCredentials.removeToken('late-node', { beforeRelease: () => undefined, afterRelease: () => undefined })],
   ]
 }
 
@@ -128,6 +135,7 @@ test('every default platform write entry consults the host guard exactly once an
       guardCalls += 1
       throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
     },
+    addRedaction: () => () => {},
   })
   const entries = writeEntries(platform)
   for (const [entry, write] of entries) {
@@ -220,6 +228,53 @@ test('queued-write race on instance queues (providers/templates): locking the ho
   assert.deepEqual(await snapshotFiles(dataDir), {}, 'no queued write may land after the host locked')
 })
 
+test('queued-write race on the node token mutation queue: locking the host after the pre-check rejects on the queue turn and changes nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-node-token-queue-race-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const guard = flipGuard()
+  const live = new Set<string>()
+  const tokens = new NodeTokenService(
+    new JsonConfigFile(join(dataDir, 'config.json')),
+    {
+      addRedaction: (secret) => {
+        live.add(secret)
+        return () => {
+          live.delete(secret)
+        }
+      },
+    },
+    guard.options,
+  )
+  await tokens.issueToken('seeded-node', () => undefined)
+  const digestBefore = tokens.digestOf('seeded-node')
+  assert.equal(live.size, 2, 'the seeded token and its secret are registered for redaction')
+  // Both attempts pass the entry pre-check while writable and then wait for the queue turn.
+  const pending = [
+    tokens.issueToken('late-node', () => new Error('late-node commit hook must not run')).then(
+      () => new Error('node token issue landed after the host locked'),
+      (error: unknown) => error,
+    ),
+    tokens
+      .removeToken('seeded-node', {
+        beforeRelease: () => new Error('beforeRelease must not run'),
+        afterRelease: () => new Error('afterRelease must not run'),
+      })
+      .then(
+        () => new Error('node token removal landed after the host locked'),
+        (error: unknown) => error,
+      ),
+  ]
+  guard.lock()
+  const before = await snapshotFiles(dataDir)
+  for (const outcome of pending) {
+    assert.ok(isRuntimeClosed(await outcome), 'the queue-turn re-check must reject the queued node token mutation')
+  }
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'queued node token mutations must not land after the host locked')
+  assert.equal(tokens.has('late-node'), false, 'a rejected issue must not register the node in memory')
+  assert.equal(tokens.digestOf('seeded-node'), digestBefore, 'a rejected removal must keep the registered digest')
+  assert.equal(live.size, 2, 'a rejected removal must keep the seeded redactions registered')
+})
+
 test('queued-write race on file locks (provider keys, plugin secrets, default Profile): locking the host while the write waits for the lock rejects under the lock and writes nothing', { timeout: 60_000 }, async (t) => {
   const dataDir = await makeTempDir('helmx-platform-lock-race-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
@@ -306,6 +361,7 @@ test('final-write guard: every persist path re-checks the live guard after its a
   await new CredentialService(dataDir).set('gw', 'sk-gw')
   await new TemplateService(dataDir).save('t1', { label: 'T1', prompt: 'p' })
   await new ProfileService(dataDir).save({ id: 'seeded', name: 'Seeded' })
+  await new NodeTokenService(new JsonConfigFile(join(dataDir, 'config.json')), { addRedaction: () => () => {} }).issueToken('seeded-node', () => undefined)
 
   // Guard sequence per entry: pre-check -> (queue/lock entry) -> [reads/awaits] -> final check.
   await expectFinalGuardRejection(dataDir, 'providers.save', 3, (o) => new ProviderService(dataDir, o).save([{ ...gateway, label: 'late' }]))
@@ -318,6 +374,14 @@ test('final-write guard: every persist path re-checks the live guard after its a
   await expectFinalGuardRejection(dataDir, 'profiles.save', 2, (o) => new ProfileService(dataDir, undefined, o).save({ id: 'late', name: 'Late' }))
   // updateSystem: pre-check (1) -> lock-turn check (2) -> WriteGuard.run final check (3); rejecting on #3 pins the final write.
   await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 3, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
+  // Node tokens: pre-check (1) -> queue-turn check (2) -> WriteGuard.run final check (3) around the config.json update.
+  const nodeTokens = (o: PlatformWriteOptions) => new NodeTokenService(new JsonConfigFile(join(dataDir, 'config.json')), { addRedaction: () => () => {} }, o)
+  await expectFinalGuardRejection(dataDir, 'nodeCredentials.issueToken', 3, (o) => nodeTokens(o).issueToken('late-node', () => undefined))
+  await expectFinalGuardRejection(dataDir, 'nodeCredentials.removeToken', 3, async (o) => {
+    const tokens = nodeTokens(o)
+    await tokens.load()
+    return tokens.removeToken('seeded-node', { beforeRelease: () => undefined, afterRelease: () => undefined })
+  })
   await expectFinalGuardRejection(dataDir, 'profiles.delete', 2, (o) => new ProfileService(dataDir, undefined, o).delete('seeded'))
   // The seeded state is intact: no entry reached its write.
   assert.deepEqual(await new ProviderService(dataDir).list(), [gateway])

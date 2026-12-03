@@ -14,7 +14,6 @@ import { useTempDir } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { NodeManager } from '../src/runtime/node-manager.js'
-import { SecretStash } from '../src/services/index.js'
 import { buildHubAccessInfo, isUsableFqdn, normalizePublicHubUrl, parseHostsFileForFqdn, resolveHostFqdn } from '../src/runtime/hub-access.js'
 import { startHub } from '@helmx/hub-http'
 import { makeFauxModels } from './helpers.js'
@@ -405,8 +404,7 @@ test('GET /api/nodes/endpoints and POST /api/nodes/issue: server connectGuide, e
     dataDir: dir,
     envFabric: {} as never,
     nodeControl: {} as never,
-    configSvc: {} as never,
-    stash: new SecretStash(),
+    nodeCredentials: {} as never,
     toolDeps: {} as never,
     hubListenInfo: () => undefined,
     events: { publish() {} },

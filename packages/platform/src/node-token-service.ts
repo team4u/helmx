@@ -1,37 +1,54 @@
 /**
- * Serialized BYOM node token table (`config.json.nodes`) and outbound plaintext redaction registry.
+ * NodeTokenService (`@helmx/platform`): BYOM node credential table behind the node control plane. Issues
+ * `nodeId:secret` join tokens, persists only `sha256(token)` under `config.json.nodes` (nodeId -> hex digest)
+ * and answers the EnvFabric fail-closed authenticator with those digests. Satisfies the kernel's
+ * `NodeCredentialPort` structurally (the port lives on the kernel consumer side).
  *
- * Persistence invariant (B2): all token mutations serialize through a single promise chain and
- * persist the candidate snapshot via `configSvc.update({ nodes })` BEFORE committing to memory,
- * updating redactions, firing listeners, or evicting active connections.
+ * Persistence invariant: every mutation serializes through one promise chain and persists the candidate table
+ * BEFORE committing memory, swapping redactions, or running the caller's commit hooks, so a failed write leaves
+ * memory, listeners, redactions and active connections untouched. The plaintext token exists only inside
+ * `issueToken`: it is returned once to the caller (connect guide) and registered for outbound redaction through
+ * the host port until rotation / removal / disposal; it is never written to disk.
+ *
+ * Account tokens (`config.json.auth`) are a different credential domain and never touch this table.
  */
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { HelmxError, isValidNodeId } from '@helmx/protocol'
-import { sha256hex } from '@helmx/envfabric'
-import type { SecretStash } from '../../services/index.js'
-import type { ConfigStorePort } from '../../platform-ports.js'
+import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
-export interface NodeTokenRegistryDeps {
-  readonly configSvc: ConfigStorePort
-  readonly stash: SecretStash
-  readonly assertWritable: () => void
+/**
+ * Minimal `config.json` access the node token table needs. `@helmx/env-io` `JsonConfigFile` bound to
+ * `<dataDir>/config.json` satisfies it (locked read + shallow-merge atomic write that keeps every other key).
+ */
+export interface NodeTokenConfigPort {
+  get(): Promise<Record<string, unknown>>
+  update(patch: Record<string, unknown>): Promise<Record<string, unknown>>
 }
 
-export class NodeTokenRegistry {
+export interface NodeTokenServiceOptions {
+  /** Registers a plaintext secret for the host's global outbound redaction; returns its disposer. */
+  readonly addRedaction: (secret: string) => () => void
+}
+
+function sha256hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+export class NodeTokenService {
   /** Node token index registered in config.json (nodeId -> sha256(token)). */
   private readonly nodeTokenIndex = new Map<string, string>()
   /** Serializes token-table mutations so concurrent issue/remove calls never clobber disk snapshots. */
   private tokenMutationQueue: Promise<void> = Promise.resolve()
   /** Disposers for plaintext token redaction entries registered per nodeId. */
   private readonly tokenRedactionDisposers = new Map<string, Array<() => void>>()
-  private readonly configSvc: ConfigStorePort
-  private readonly stash: SecretStash
-  private readonly assertWritable: () => void
+  private readonly guard: WriteGuard
 
-  constructor(deps: NodeTokenRegistryDeps) {
-    this.configSvc = deps.configSvc
-    this.stash = deps.stash
-    this.assertWritable = deps.assertWritable
+  constructor(
+    private readonly config: NodeTokenConfigPort,
+    private readonly options: NodeTokenServiceOptions,
+    writeOptions: PlatformWriteOptions = {},
+  ) {
+    this.guard = new WriteGuard(writeOptions)
   }
 
   private runTokenMutation<T>(fn: () => Promise<T>): Promise<T> {
@@ -43,11 +60,11 @@ export class NodeTokenRegistry {
     return next
   }
 
-  /** Persist a candidate token table snapshot to config.json.nodes. */
+  /** Persist a candidate token table snapshot to config.json.nodes (final live guard + atomic write in one turn). */
   private async persistNodeTokens(table: ReadonlyMap<string, string>): Promise<void> {
     const nodes: Record<string, string> = {}
     for (const [nodeId, digest] of table) nodes[nodeId] = digest
-    await this.configSvc.update({ nodes })
+    await this.guard.run(() => this.config.update({ nodes }))
   }
 
   private releaseTokenRedactions(nodeId: string): void {
@@ -60,7 +77,7 @@ export class NodeTokenRegistry {
   /** Load config.json nodes token table (nodeId -> sha256(token)); throws explicitly if corrupted. */
   async load(): Promise<void> {
     return this.runTokenMutation(async () => {
-      const config = await this.configSvc.get()
+      const config = await this.config.get()
       const nodes = config['nodes']
       this.nodeTokenIndex.clear()
       if (nodes === undefined) return
@@ -91,7 +108,7 @@ export class NodeTokenRegistry {
 
   /** Validate writability and nodeId constraints before issuing a token. */
   assertIssuableNodeId(nodeId: string): void {
-    this.assertWritable()
+    this.guard.check()
     if (nodeId === 'local') {
       throw new HelmxError('cannot_issue_local', 'local is a built-in node and does not need an access token', 400, { nodeId })
     }
@@ -116,7 +133,7 @@ export class NodeTokenRegistry {
   ): Promise<T> {
     this.assertIssuableNodeId(nodeId)
     return this.runTokenMutation(async () => {
-      this.assertWritable()
+      this.guard.check()
       const secret = randomBytes(24).toString('base64url')
       const token = `${nodeId}:${secret}`
       const digest = sha256hex(token)
@@ -125,10 +142,10 @@ export class NodeTokenRegistry {
       await this.persistNodeTokens(candidate)
       this.nodeTokenIndex.set(nodeId, digest)
       this.releaseTokenRedactions(nodeId)
-      // Outbound secret redaction for plaintext token (never written to DB, injected into model context, or logged).
+      // Outbound secret redaction for plaintext token (never written to disk, injected into model context, or logged).
       this.tokenRedactionDisposers.set(nodeId, [
-        this.stash.addRedaction(token),
-        this.stash.addRedaction(secret),
+        this.options.addRedaction(token),
+        this.options.addRedaction(secret),
       ])
       return afterCommit({ token, createdAt: Date.now() })
     })
@@ -145,12 +162,12 @@ export class NodeTokenRegistry {
       readonly afterRelease: () => void
     },
   ): Promise<void> {
-    this.assertWritable()
+    this.guard.check()
     if (nodeId === 'local') {
       throw new HelmxError('cannot_remove_local_node', 'local is a built-in node and cannot be removed', 400, { nodeId })
     }
     return this.runTokenMutation(async () => {
-      this.assertWritable()
+      this.guard.check()
       if (!this.nodeTokenIndex.has(nodeId)) {
         throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
       }

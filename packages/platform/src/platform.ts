@@ -3,14 +3,17 @@
  * platform ports (`@helmx/kernel` `platform-ports.ts`). The composition root (`@helmx/hub`) passes
  * `createPlatform` to `KernelRuntime.open({ platform })`; TypeScript checks the structural fit at that
  * join, and the kernel invokes the factory once during boot with its own mechanism facts (data directory,
- * event bus publish, writability guard).
+ * event bus publish, writability guard, secret redaction registry).
  *
  * Every service writes only under the kernel-resolved `dataDir` and never imports kernel code:
  * the dependency direction is `@helmx/protocol` + `@helmx/env-io` <- `@helmx/platform`.
  */
+import { join } from 'node:path'
 import type { ProfileChangedEvent, ProviderConfig, TemplatesChangedEvent } from '@helmx/protocol'
+import { JsonConfigFile } from '@helmx/env-io'
 import type { PlatformWriteOptions } from './write-guard.js'
 import { CredentialService } from './credentials.js'
+import { NodeTokenService } from './node-token-service.js'
 import { ProfileService } from './profile-service.js'
 import { ProviderService } from './providers.js'
 import { TemplateService } from './template-service.js'
@@ -33,12 +36,15 @@ export {
   type TemplateSaveHooks,
   type TemplateServiceEvents,
 } from './template-service.js'
+export { NodeTokenService, type NodeTokenConfigPort, type NodeTokenServiceOptions } from './node-token-service.js'
 
 /** Kernel-owned mechanism facts handed to the factory at boot (structurally the kernel's `PlatformHostPorts`). */
 export interface PlatformHost {
   readonly dataDir: string
   publish(type: ProfileChangedEvent['type'] | TemplatesChangedEvent['type'], payload: ProfileChangedEvent | TemplatesChangedEvent): unknown
   assertWritable(): void
+  /** Register a plaintext secret in the host's global outbound redaction; returns its disposer. */
+  addRedaction(secret: string): () => void
 }
 
 /** Model catalog data source over the gateway manifest (`providers.json`) and provider API keys (`credentials.json`). */
@@ -51,7 +57,7 @@ export interface PlatformModelSource {
 /** Assemble the default platform services bound to the kernel-owned data directory and host ports. */
 export function createPlatform(host: PlatformHost) {
   // Every default platform write (catalog saves/deletes, provider keys, plugin secrets, default Profile
-  // bootstrap) passes through the same kernel writability guard before touching disk.
+  // bootstrap, node token issue/remove) passes through the same kernel writability guard before touching disk.
   const writable: PlatformWriteOptions = { assertWritable: () => host.assertWritable() }
   const providers = new ProviderService(host.dataDir, writable)
   const credentials = new CredentialService(host.dataDir, writable)
@@ -67,5 +73,13 @@ export function createPlatform(host: PlatformHost) {
     providerKeys: credentials,
     pluginSecrets: credentials,
     modelSource,
+    // Node join-token digests live in the shared `config.json` (`nodes` key); the env-io locked config mechanism
+    // (same file lock / atomic write / generations as every other config.json consumer) is bound here, and the
+    // plaintext tokens are redacted through the kernel's stash via the host port.
+    nodeCredentials: new NodeTokenService(
+      new JsonConfigFile(join(host.dataDir, 'config.json')),
+      { addRedaction: (secret) => host.addRedaction(secret) },
+      writable,
+    ),
   }
 }

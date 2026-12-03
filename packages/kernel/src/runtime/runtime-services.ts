@@ -44,6 +44,7 @@ import {
 import type {
   ConfigStorePort,
   ModelSource,
+  NodeCredentialPort,
   PluginSecretStore,
   ProfileCatalogPort,
   ProviderCatalogPort,
@@ -123,6 +124,8 @@ export interface AssembledRuntimeServices {
   providerKeysSvc: ProviderKeyStore
   pluginSecrets: PluginSecretStore
   modelSource: ModelSource
+  /** Platform node join-token credentials (digest table + fail-closed authenticator source) for the node control plane. */
+  nodeCredentials: NodeCredentialPort
   /** Kernel-owned in-process token authority (shared with the account service for verification). */
   processTokens: ProcessTokenAuthority
   pluginConfig: HelmxPluginConfigStore
@@ -170,9 +173,19 @@ export function assembleRuntimeServices(
     externalRoots: externalSkillRoots,
     assertWritable: options.assertWritable,
   })
+  // Node authentication is fail-closed by construction: an unbound credential port is a composition error reported
+  // before anything else is assembled (never a local token table or an accept-all stub).
+  const nodeCredentials: NodeCredentialPort = init.platform.nodeCredentials
+  if (typeof nodeCredentials?.digestOf !== 'function') {
+    throw new HelmxError(
+      'platform_unavailable',
+      'KernelRuntime requires a platform node credential port (PlatformServices.nodeCredentials); inject the default implementation from @helmx/platform (createPlatform)',
+      501,
+    )
+  }
   // The `config.json` file mechanism (lock, atomic write, write generations) is `@helmx/env-io`'s; the kernel only
   // decides the file location and hands the narrow `ConfigStorePort` to its consumers (model defaults, plugin
-  // config mirror, node tokens, plugin management context, asset reloader).
+  // config mirror, plugin management context, asset reloader).
   const configSvc: ConfigStorePort = new JsonConfigFile(join(init.dataDir, 'config.json'))
   // Kernel-owned process token authority: issued tokens gate the kernel's own child processes; the account
   // service shares the instance so the HTTP bearer gate recognizes them before any account setup.
@@ -208,7 +221,7 @@ export function assembleRuntimeServices(
   // fail-loud read never trips in practice; it exists to make an ordering mistake explicit instead of masking it.
   //   events.snapshot                     -> conversations, asks, tracker, nodes
   //   models.alignAllConversations        -> conversations
-  //   envFabric.authenticate / cliBinDir  -> nodes ; envFabric.envOptions -> toolDeps
+  //   envFabric.authenticate -> platform nodeCredentials (direct) ; envFabric.cliBinDir -> nodes ; envFabric.envOptions -> toolDeps
   //   toolDeps.cliBinDir                  -> nodes
   //   ownership / scopedSkillsSvc         -> conversations
   //   tracker (model override, upsert)    -> conversations
@@ -243,8 +256,13 @@ export function assembleRuntimeServices(
   events.redactFn = (t) => options.stashService.redact(t)
   // Platform services publish `profile.changed` / `templates.changed` through the global EventHub after
   // successful save/delete (HTTP/CLI writes and plugin bootstraps) so connected Web clients refresh catalogs,
-  // and reject writes through the kernel's writability guard (fatal storage fault / closing).
-  init.bindPlatformHost((type, payload) => events.publish(type, payload), options.assertWritable)
+  // and reject writes through the kernel's writability guard (fatal storage fault / closing); plaintext secrets
+  // they mint (node join tokens) join the kernel's global outbound redaction.
+  init.bindPlatformHost(
+    (type, payload) => events.publish(type, payload),
+    options.assertWritable,
+    (secret) => options.stashService.addRedaction(secret),
+  )
 
   const sessionDocLifecycleRelease = events.subscribe((frame) => {
     const event = frame.event
@@ -285,13 +303,14 @@ export function assembleRuntimeServices(
 
   // ---- Cross-platform node substrate (EnvFabric via the injected factory) ----
   // Exactly one fabric per kernel, created by the Hub-injected factory with kernel-owned ports: node token
-  // authentication reads the kernel's token digest table (fail-closed), managed env options are composed from
-  // the kernel's tool deps / SecretStash, and the CLI wrapper dir comes from the node control plane. The kernel
-  // keeps only the `execution` / `control` ports; the Hub HTTP listener attaches its node gateways to the same
-  // `control` port, so authentication, tunnels and upgrade waiters share one registry.
+  // authentication reads the platform node credential port's digest table (fail-closed: an unknown nodeId never
+  // authenticates), managed env options are composed from the kernel's tool deps / SecretStash, and the CLI
+  // wrapper dir comes from the node control plane. The kernel keeps only the `execution` / `control` ports; the
+  // Hub HTTP listener attaches its node gateways to the same `control` port, so authentication, tunnels and
+  // upgrade waiters share one registry.
   const fabric = init.execution({
     hubPlatform: () => init.hubPlatform?.(),
-    authenticate: tokenAuthenticator((nodeId) => late.nodes.get().nodeDigestOf(nodeId)),
+    authenticate: tokenAuthenticator((nodeId) => nodeCredentials.digestOf(nodeId)),
     cliBinDir: () => late.nodes.get().cliBinDir,
     envOptions: ({ conversationId, cwd, nodeId }) =>
       buildManagedEnv(late.toolDeps.get(), cwd, conversationId, nodeId),
@@ -358,8 +377,7 @@ export function assembleRuntimeServices(
       dataDir: init.dataDir,
       envFabric,
       nodeControl,
-      configSvc,
-      stash: options.stashService,
+      nodeCredentials,
       toolDeps,
       hubListenInfo: () => runtime.hubListenInfo,
       ...(init.publicUrl !== undefined ? { publicUrl: init.publicUrl } : {}),
@@ -703,6 +721,7 @@ export function assembleRuntimeServices(
   return {
     profilesSvc,
     templatesSvc,
+    nodeCredentials,
     skillsSvc,
     scopedSkillsSvc,
     kitSyncSvc,

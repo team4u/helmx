@@ -4,7 +4,7 @@
  * Responsibilities:
  * - Resolve and ensure the data directory (`dataDir`);
  * - Open the SQLite database (`HelmxDatabase`) and load global metadata (`HelmxStore`);
- * - Invoke the injected platform factory (profiles / templates / model gateways / credentials)
+ * - Invoke the injected platform factory (profiles / templates / model gateways / credentials / node credentials)
  *   and warm the API key cache from the platform credential store;
  * - Construct the dynamic model catalog (`Models`) and cache store (`ModelsStore`);
  * - Open the underlying durable execution `Harness` and wire dynamic `models`/`redact` slots.
@@ -40,11 +40,11 @@ import type { ConversationTracker } from './conversations.js'
 
 /**
  * Kernel-owned ports handed to the EnvFabric factory (all required — no optional fallback, no late binding).
- * The closures keep the kernel's caller / cwd / secret semantics (`buildManagedEnv`, node token digests, CLI
- * wrapper dir) inside the kernel; the fabric itself never holds secrets or token tables.
+ * The closures route the kernel's caller / cwd / secret semantics (`buildManagedEnv`, the platform node credential
+ * digest lookup, CLI wrapper dir) through the kernel; the fabric itself never holds secrets or token tables.
  */
 export interface EnvFabricFactoryPorts {
-  /** Node token authenticator: fail-closed, reads the kernel's node token digest table (sha256 per node). */
+  /** Node token authenticator: fail-closed, reads the platform node credential port's digest table (sha256 per node). */
   authenticate: (nodeId: string, token: string) => boolean | Promise<boolean>
   /** Directory prepended to `PATH` for local exec (helmx CLI wrapper dir; `undefined` until installed). */
   cliBinDir: () => string | undefined
@@ -62,7 +62,7 @@ export type EnvFabricFactory = (ports: EnvFabricFactoryPorts) => EnvFabric
 
 export interface KernelBootOptions {
   /**
-   * Platform service factory (profiles, templates, model gateways, credentials). The kernel never
+   * Platform service factory (profiles, templates, model gateways, credentials, node join-token credentials). The kernel never
    * constructs platform services itself: the composition root injects the default implementation
    * (`@helmx/platform` `createPlatform`) and tests inject the same real implementation. Required.
    */
@@ -142,8 +142,8 @@ export interface BootstrappedKernelContext {
     fn: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>,
   ): void
   redactReport(fn: (text: string) => string): void
-  /** Bind the platform factory's event publish and writability guard to the assembled kernel core. */
-  bindPlatformHost(publish: PlatformPublish, assertWritable: () => void): void
+  /** Bind the platform factory's event publish, writability guard and secret redaction registry to the assembled kernel core. */
+  bindPlatformHost(publish: PlatformPublish, assertWritable: () => void, addRedaction: (secret: string) => () => void): void
   setFatalStorageHandler(
     fn: (source: 'harness' | 'store', error: unknown) => void,
     isClosing: () => boolean,
@@ -239,6 +239,9 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
         )
       },
     }
+    // Plaintext secrets the platform mints (node join tokens) are redacted through the kernel's global stash;
+    // it is bound together with the guard, so a registration before assembly is the same ordering error.
+    const redactionSlot: { current: ((secret: string) => () => void) | undefined } = { current: undefined }
     // The factory is awaited before anything else is assembled: it may be async, and nothing binds the
     // guard or publishes events until it resolves (deterministic unbound window).
     const platform: PlatformServices = await options.platform({
@@ -254,6 +257,16 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
         return publishSlot.current(type, payload)
       },
       assertWritable: () => assertWritableSlot.current(),
+      addRedaction: (secret: string) => {
+        if (redactionSlot.current === undefined) {
+          throw new HelmxError(
+            'internal_error',
+            'platform secret redaction requested before the kernel secret stash was bound (host write before runtime assembly)',
+            500,
+          )
+        }
+        return redactionSlot.current(secret)
+      },
     })
 
     const providerConfigs = await platform.modelSource.listProviderConfigs()
@@ -371,9 +384,10 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       redactReport: (fn: (text: string) => string) => {
         redactSlot.current = fn
       },
-      bindPlatformHost: (publish: PlatformPublish, assertWritable: () => void) => {
+      bindPlatformHost: (publish: PlatformPublish, assertWritable: () => void, addRedaction: (secret: string) => () => void) => {
         publishSlot.current = publish
         assertWritableSlot.current = assertWritable
+        redactionSlot.current = addRedaction
       },
       setFatalStorageHandler: (fn, isClosing) => {
         fatalHandlerSlot.current = fn

@@ -34,7 +34,7 @@ import {
 // explicit assembly point. The single fabric created through `execution` backs both the kernel's execution port
 // and the `/ws/node` + `/ws/node-tunnel` gateways that `main.ts` attaches to the listener.
 export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform' | 'execution'> & {
-  /** Platform service factory override (profiles / templates / model gateways / credentials); defaults to `createPlatform`. */
+  /** Platform service factory override (profiles / templates / model gateways / credentials / node credentials); defaults to `createPlatform`. */
   platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform'];
   /** EnvFabric factory override (cross-platform execution substrate); defaults to `createEnvFabric`. Exactly one fabric per Hub. */
   execution?: EnvFabricFactory;
@@ -69,8 +69,8 @@ export async function createHelmx(options: HelmxOptions = {}) {
     nodeAutoUpgradePolicy,
     ...kernelOptions
   } = options;
-  // Platform services (profiles, prompt templates, model gateways, credentials) default to the product's
-  // real implementation (`@helmx/platform`); the kernel only consumes them through protocol ports and
+  // Platform services (profiles, prompt templates, model gateways, credentials, node join-token credentials) default to
+  // the product's real implementation (`@helmx/platform`); the kernel only consumes them through protocol ports and
   // explicitly refuses to boot without a factory (`platform_unavailable`).
   const kernel = await KernelRuntime.open({
     ...kernelOptions,

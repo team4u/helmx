@@ -18,9 +18,9 @@ import { join } from 'node:path'
 import { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
 import { HelmxError, type NodeHealthSnapshot, type NodeHeartbeatInput, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
-import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway, type HubConnectionLocal } from '@helmx/envfabric'
+import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway, tokenAuthenticator, type HubConnectionLocal } from '@helmx/envfabric'
 import { KernelRuntime } from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
+import { createPlatform, NodeTokenService, type NodeTokenConfigPort } from '@helmx/platform'
 import { NodeManager } from '../src/runtime/node-manager.js'
 import { SecretStash } from '../src/services/index.js'
 import { JsonConfigFile } from '@helmx/env-io'
@@ -612,10 +612,17 @@ async function connectNodeWithToken(
 // 5. NodeManager token persistence atomicity & serialization (B2)
 // ---------------------------------------------------------------------------
 
-test('NodeManager: configSvc.update failure rolls back nothing because issueNodeToken/removeNode persist before mutating memory, listeners, redactions, or active connections', { timeout: 60_000 }, async () => {
+test('NodeManager: a failed config.json.nodes write rolls back nothing because issueNodeToken/removeNode persist before mutating memory, listeners, redactions, or active connections', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'token-atomic-'))
-  const configSvc = new JsonConfigFile(join(dir, 'config.json'))
+  const configFile = new JsonConfigFile(join(dir, 'config.json'))
+  // Narrow config port consumed by the platform node credential service (the real locked/atomic mechanism stays
+  // env-io's JsonConfigFile); individual writes are failed from the test to prove persist-before-commit ordering.
+  const configPort: NodeTokenConfigPort = {
+    get: () => configFile.get(),
+    update: (patch) => configFile.update(patch),
+  }
   const stash = new SecretStash()
+  const nodeCredentials = new NodeTokenService(configPort, { addRedaction: (secret) => stash.addRedaction(secret) })
   const published: Array<{ type: string; payload: unknown }> = []
   let nodes!: NodeManager
   const envFabric = createEnvFabric({
@@ -625,8 +632,7 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
     dataDir: dir,
     envFabric: envFabric.execution,
     nodeControl: envFabric.control,
-    configSvc,
-    stash,
+    nodeCredentials,
     toolDeps: {
       envFabric: envFabric.execution,
       dataDir: dir,
@@ -650,9 +656,9 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
   nodes.onNodeRemoved((id) => removedIds.push(id))
   nodes.onNodeConnectionChanged((nodeId, online) => connTransitions.push({ nodeId, online }))
 
-  const origUpdate = configSvc.update.bind(configSvc)
+  const origUpdate = configPort.update
   let failNextUpdate: Error | undefined
-  configSvc.update = async (patch) => {
+  configPort.update = async (patch) => {
     if (failNextUpdate !== undefined) {
       const err = failNextUpdate
       failNextUpdate = undefined
@@ -703,7 +709,7 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
     assert.equal(envFabric.execution.isOnline('rotate-target'), false)
     assert.equal(published.length, 1)
     assert.equal((published[0]!.payload as { removed?: boolean }).removed, true)
-    const persistedAfterRemove = (await configSvc.get())['nodes'] as Record<string, string>
+    const persistedAfterRemove = (await configFile.get())['nodes'] as Record<string, string>
     assert.equal('rotate-target' in persistedAfterRemove, false)
 
     // Subsequent removeNode now returns 404 not_found.
@@ -716,7 +722,7 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
     const firstWriteEntered = deferred<void>()
     const releaseFirstWrite = deferred<void>()
     let writeCount = 0
-    configSvc.update = async (patch) => {
+    configPort.update = async (patch) => {
       writeCount += 1
       if (writeCount === 1) {
         firstWriteEntered.resolve()
@@ -734,11 +740,79 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
 
     assert.equal(nodes.hasNode('conc-a'), true)
     assert.equal(nodes.hasNode('conc-b'), true)
-    const persistedConcurrent = (await configSvc.get())['nodes'] as Record<string, string>
+    const persistedConcurrent = (await configFile.get())['nodes'] as Record<string, string>
     assert.equal(persistedConcurrent['conc-a'], nodes.nodeDigestOf('conc-a'))
     assert.equal(persistedConcurrent['conc-b'], nodes.nodeDigestOf('conc-b'))
   } finally {
-    configSvc.update = origUpdate
+    configPort.update = origUpdate
+    await nodes.dispose()
+    await envFabric.dispose()
+    await cleanupDir(dir).catch(() => undefined)
+  }
+})
+
+test('NodeManager-issued tokens authenticate the real registry through the platform digest table (fail-closed: unknown node, wrong token, rotated and removed credentials all reject)', { timeout: 60_000 }, async () => {
+  const dir = await mkdtemp(join(rootDir, 'token-auth-'))
+  const stash = new SecretStash()
+  const nodeCredentials = new NodeTokenService(new JsonConfigFile(join(dir, 'config.json')), { addRedaction: (secret) => stash.addRedaction(secret) })
+  const envFabric = createEnvFabric({
+    // The same binding the kernel assembles: EnvFabric's timing-safe authenticator reading the platform digest table.
+    authenticate: tokenAuthenticator((nodeId) => nodeCredentials.digestOf(nodeId)),
+    heartbeatTimeoutMs: 60_000,
+  })
+  const registry = testRegistryOf(envFabric)
+  const nodes = new NodeManager({
+    dataDir: dir,
+    envFabric: envFabric.execution,
+    nodeControl: envFabric.control,
+    nodeCredentials,
+    toolDeps: {} as never,
+    events: { publish() {} },
+    nodeUpgradeTimeoutMs: 10_000,
+    convOf: () => ({ cwd: dir }),
+  })
+  nodes.bindEvents()
+  const registerWith = (token: string) =>
+    registry.register(
+      new RegistrySocket() as unknown as import('ws').WebSocket,
+      { nodeId: 'gpu-box', token, hostname: 'probe', platform: 'test' },
+      () => ({ $close() {} }) as never,
+    )
+  try {
+    // Nothing issued yet: the digest table has no entry, so every credential fails closed.
+    const unknownNode = await registerWith('gpu-box:secret')
+    assert.equal(unknownNode.accepted, false)
+    assert.equal(unknownNode.reason, 'invalid token')
+
+    const issued = await nodes.issueNodeToken('gpu-box')
+    const wrongSecret = await registerWith('gpu-box:' + 'x'.repeat(32))
+    assert.equal(wrongSecret.accepted, false, 'a well-formed but wrong secret is rejected')
+    assert.equal(wrongSecret.reason, 'invalid token')
+    const accepted = await registerWith(issued.token)
+    assert.equal(accepted.accepted, true, 'the exact issued token registers')
+    assert.equal(envFabric.execution.isOnline('gpu-box'), true)
+
+    // Rotation severs the active connection inside the serialized mutation and the old token stops authenticating.
+    const rotated = await nodes.issueNodeToken('gpu-box')
+    assert.equal(envFabric.execution.isOnline('gpu-box'), false, 'rotation revokes the connection authenticated with the previous token')
+    const stale = await registerWith(issued.token)
+    assert.equal(stale.accepted, false, 'the rotated-out token is rejected')
+    assert.equal(stale.reason, 'invalid token')
+    assert.equal((await registerWith(rotated.token)).accepted, true, 'the rotated token registers')
+
+    // Plaintext minted by the platform is redacted through the kernel stash bound at assembly; the rotated-out
+    // token's registration was released with its digest.
+    assert.equal(stash.redact(`leak ${rotated.token}`), 'leak [REDACTED]')
+    assert.equal(stash.redact(`leak ${rotated.token.slice('gpu-box:'.length)}`), 'leak [REDACTED]')
+    assert.equal(stash.redact(`leak ${issued.token}`), `leak ${issued.token}`)
+
+    // Removal deletes the digest: the last token is rejected too, and its plaintext redaction is released.
+    await nodes.removeNode('gpu-box')
+    const removed = await registerWith(rotated.token)
+    assert.equal(removed.accepted, false, 'a removed node credential never authenticates')
+    assert.equal(removed.reason, 'invalid token')
+    assert.equal(stash.redact(`leak ${rotated.token}`), `leak ${rotated.token}`)
+  } finally {
     await nodes.dispose()
     await envFabric.dispose()
     await cleanupDir(dir).catch(() => undefined)
@@ -747,8 +821,7 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
 
 test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed without connectionChangedListeners, and stale health expires past heartbeatTimeoutMs', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'health-events-ttl-'))
-  const configSvc = new JsonConfigFile(join(dir, 'config.json'))
-  const stash = new SecretStash()
+  const nodeCredentials = new NodeTokenService(new JsonConfigFile(join(dir, 'config.json')), { addRedaction: () => () => {} })
   const published: Array<{ type: string; payload: unknown }> = []
   const envFabric = createEnvFabric({
     authenticate: () => true,
@@ -758,14 +831,13 @@ test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed wi
     dataDir: dir,
     envFabric: envFabric.execution,
     nodeControl: envFabric.control,
-    configSvc,
-    stash,
+    nodeCredentials,
     toolDeps: {
       envFabric: envFabric.execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
-      redact: (t) => stash.redact(t),
+      redact: (t) => t,
       artifacts: {} as never,
     },
     events: {

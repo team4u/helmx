@@ -580,8 +580,7 @@ describe('resolveExecTarget: platform-aware cwd normalization (HTTP exec target)
       envFabric: fabric,
       // resolveExecTarget only consults online/platform facts; no node control operations run here.
       nodeControl: {} as never,
-      configSvc: {} as never,
-      stash: {} as never,
+      nodeCredentials: {} as never,
       toolDeps: { defaultCwd: '/hub/cwd' } as never,
       events: { publish: () => undefined } as never,
       nodeUpgradeTimeoutMs: 5_000,

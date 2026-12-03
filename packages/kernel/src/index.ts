@@ -44,6 +44,7 @@ export type {
   ManagedSkillStore,
   ModelDefaultsStore,
   ModelSource,
+  NodeCredentialPort,
   PlatformChangeEvent,
   PlatformFactory,
   PlatformHostPorts,

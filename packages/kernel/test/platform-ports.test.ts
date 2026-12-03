@@ -6,7 +6,7 @@
  * tokens with the kernel-owned authority. No runtime-wide platform lookup surface is exposed.
  *
  * Write guard matrix (every real platform write entry: gateway save/delete, provider key set/delete,
- * plugin secret set/delete, default Profile bootstrap, catalog saves): closed -> `503 runtime_closed`,
+ * plugin secret set/delete, default Profile bootstrap, catalog saves, node token issue/remove): closed -> `503 runtime_closed`,
  * fatal storage -> the recorded fatal error (see context-and-fatal-storage.test.ts), unbound (a host write
  * before the kernel bound its guard: assembly ordering error) -> `500 internal_error` (a missing factory is
  * the distinct `501 platform_unavailable`). Each entry is proven on its own with a before/after byte snapshot
@@ -32,7 +32,7 @@ import type { PlatformHostPorts, PlatformServices } from '../src/platform-ports.
 import { makeTempDir, cleanupDir } from './helpers.js'
 import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
-import { withFileLock } from '@helmx/env-io'
+import { JsonConfigFile, withFileLock } from '@helmx/env-io'
 import { createEnvFabric } from '@helmx/envfabric'
 
 const GATEWAY: ProviderConfig = { id: 'gw-fixture', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
@@ -48,6 +48,8 @@ const PLATFORM_WRITE_ENTRY_NAMES = [
   'profiles.ensureDefault',
   'profiles.save',
   'templates.save',
+  'nodeCredentials.issueToken',
+  'nodeCredentials.removeToken',
 ] as const
 
 /** Kernel facade view over factory-built services (the runtime exposes gateways/providerKeys as providers/credentials). */
@@ -58,7 +60,7 @@ function facadeOf(services: PlatformServices) {
 /** Every real platform write entry in `PLATFORM_WRITE_ENTRY_NAMES` order. */
 function platformWriteEntries(
   facade: ReturnType<typeof facadeOf>,
-  services: Pick<PlatformServices, 'pluginSecrets'>,
+  services: Pick<PlatformServices, 'pluginSecrets' | 'nodeCredentials'>,
 ): Array<(typeof PLATFORM_WRITE_ENTRY_NAMES)[number] extends infer N ? [N, () => Promise<unknown>] : never> {
   const lateGateway: ProviderConfig = { ...GATEWAY, id: 'late-gw' }
   return [
@@ -72,6 +74,8 @@ function platformWriteEntries(
     ['profiles.ensureDefault', () => facade.profiles.ensureDefault()],
     ['profiles.save', () => facade.profiles.save({ id: 'late-role', name: 'Late' })],
     ['templates.save', () => facade.templates.save('late', { label: 'Late', prompt: 'p' })],
+    ['nodeCredentials.issueToken', () => services.nodeCredentials.issueToken('late-node', () => undefined)],
+    ['nodeCredentials.removeToken', () => services.nodeCredentials.removeToken('late-node', { beforeRelease: () => undefined, afterRelease: () => undefined })],
   ]
 }
 
@@ -111,6 +115,27 @@ describe('platform ports', { timeout: 60_000 }, () => {
         isHelmx('env_fabric_unavailable', 501),
       )
       assert.equal(existsSync(dataDir), false, 'the missing-factory rejection must happen before any storage is created')
+    } finally {
+      await cleanupDir(root)
+    }
+  })
+
+  it('a factory result without a node credential port fails the boot explicitly with platform_unavailable (node authentication never falls back to a local token table or an accept-all stub)', { timeout: 60_000 }, async () => {
+    const root = await makeTempDir('helmx-platform-node-credentials-missing-')
+    const dataDir = join(root, 'data')
+    try {
+      // Simulate a caller without compile-time checking: the digest table behind the EnvFabric authenticator is mandatory at runtime too.
+      await assert.rejects(
+        () =>
+          KernelRuntime.open({
+            execution: createEnvFabric,
+            platform: (host) => ({ ...createPlatform(host), nodeCredentials: undefined as never }),
+            dataDir,
+            cwd: root,
+            autoResume: false,
+          }),
+        isHelmx('platform_unavailable', 501),
+      )
     } finally {
       await cleanupDir(root)
     }
@@ -184,8 +209,9 @@ describe('platform ports', { timeout: 60_000 }, () => {
     // happens synchronously-ordered inside the provably unbound window (no fire-and-forget, no timing).
     const report: {
       directGuardError: unknown
+      directRedactionError: unknown
       entries: Array<{ entry: string; error: unknown; before: Record<string, string>; after: Record<string, string> }>
-    } = { directGuardError: undefined, entries: [] }
+    } = { directGuardError: undefined, directRedactionError: undefined, entries: [] }
     const kernel = await KernelRuntime.open({
       execution: createEnvFabric,
       platform: async (host) => {
@@ -194,6 +220,13 @@ describe('platform ports', { timeout: 60_000 }, () => {
           host.assertWritable()
         } catch (error) {
           report.directGuardError = error
+        }
+        // Plaintext redaction registration is bound together with the guard: an unbound request is the same
+        // assembly ordering error (never silently skipped, which would leak a minted secret into outputs).
+        try {
+          host.addRedaction('unbound-probe-secret')
+        } catch (error) {
+          report.directRedactionError = error
         }
         for (const [entry, write] of platformWriteEntries(facadeOf(services), services)) {
           const before = await snapshotFiles(host.dataDir)
@@ -211,16 +244,28 @@ describe('platform ports', { timeout: 60_000 }, () => {
     })
     try {
       assert.ok(isHelmx('internal_error', 500)(report.directGuardError), `direct host.assertWritable() before binding: ${String(report.directGuardError)}`)
+      assert.ok(isHelmx('internal_error', 500)(report.directRedactionError), `direct host.addRedaction() before binding: ${String(report.directRedactionError)}`)
       assert.deepEqual(report.entries.map((e) => e.entry), PLATFORM_WRITE_ENTRY_NAMES, 'every write entry ran inside the unbound window')
       for (const { entry, error, before, after } of report.entries) {
         assert.ok(isHelmx('internal_error', 500)(error), `${entry}: expected 500 internal_error while unbound, got ${String(error)}`)
         assert.deepEqual(after, before, `${entry}: unbound write must leave the data directory byte-identical`)
-        // Only kernel boot artifacts (SQLite) exist at this point; no platform catalog file may be present.
+        // Only kernel boot artifacts (SQLite) exist at this point; no platform catalog file may be present
+        // (config.json included: the node credential table must not be created while unbound).
         assert.ok(
-          Object.keys(after).every((file) => !/^(providers|credentials|templates)\.json$/.test(file) && !file.startsWith('profiles/')),
+          Object.keys(after).every((file) => !/^(providers|credentials|templates|config)\.json$/.test(file) && !file.startsWith('profiles/')),
           `${entry}: no platform catalog file may exist while unbound (found ${Object.keys(after).join(', ')})`,
         )
       }
+      // After binding, the platform mints node join tokens through the real port and the plaintext reaches the
+      // kernel's global redaction (the kernel itself never generates or persists node credentials).
+      const issued = await kernel.nodes.issueNodeToken('port-node')
+      assert.match(issued.token, /^port-node:[A-Za-z0-9_-]{32}$/)
+      assert.equal(kernel.stash.redact(`leak ${issued.token}`), 'leak [REDACTED]', 'minted node token plaintext must be redacted by the kernel stash')
+      assert.equal(kernel.stash.redact(`leak ${issued.token.slice('port-node:'.length)}`), 'leak [REDACTED]', 'minted node secret must be redacted by the kernel stash')
+      const persisted = (await new JsonConfigFile(join(dataDir, 'config.json')).get())['nodes'] as Record<string, string>
+      assert.deepEqual(Object.keys(persisted), ['port-node'], 'only the registered node lands in config.json.nodes')
+      assert.match(persisted['port-node']!, /^[0-9a-f]{64}$/, 'config.json.nodes persists the sha256 digest, never the plaintext token')
+      assert.ok(!JSON.stringify(persisted).includes(issued.token), 'plaintext token must never be persisted')
       // After the barrier the kernel bound the real guard and bootstrapped normally: none of the unbound
       // attempts left a trace, while the post-bind default Profile bootstrap did land.
       const files = Object.keys(await snapshotFiles(dataDir))
@@ -299,10 +344,14 @@ describe('platform ports', { timeout: 60_000 }, () => {
     try {
       const services = boot.platform
       let guardCalls = 0
-      boot.bindPlatformHost(() => undefined, () => {
-        guardCalls += 1
-        throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
-      })
+      boot.bindPlatformHost(
+        () => undefined,
+        () => {
+          guardCalls += 1
+          throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+        },
+        () => () => {},
+      )
       const before = await snapshotFiles(dataDir)
       const entries = platformWriteEntries(facadeOf(services), services)
       for (const [entry, write] of entries) {

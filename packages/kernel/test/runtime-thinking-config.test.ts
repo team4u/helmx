@@ -433,7 +433,7 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   let failAlign = false
   const registry = new ModelRegistry(
     {
-      modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {} }).modelSource,
+      modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {}, addRedaction: () => () => {} }).modelSource,
       defaultsStore: new JsonConfigFile(join(dir, 'config.json')),
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dir),
@@ -496,7 +496,7 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ compactionThinkingLevel: 'bogus' }))
   const regCompaction = new ModelRegistry(
     {
-      modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {} }).modelSource,
+      modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {}, addRedaction: () => () => {} }).modelSource,
       defaultsStore: new JsonConfigFile(join(dir, 'config.json')),
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dir),
@@ -516,7 +516,7 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ modelThinkingLevels: { 'faux/faux-1': 'bogus' } }))
   const regPerModel = new ModelRegistry(
     {
-      modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {} }).modelSource,
+      modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {}, addRedaction: () => () => {} }).modelSource,
       defaultsStore: new JsonConfigFile(join(dir, 'config.json')),
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dir),
