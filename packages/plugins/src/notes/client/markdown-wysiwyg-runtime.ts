@@ -30,6 +30,7 @@ import {
   bulletListSchema,
   commonmark,
   createCodeBlockCommand,
+  imageSchema,
   insertHrCommand,
   linkSchema,
   listItemSchema,
@@ -70,6 +71,12 @@ export interface WysiwygActiveState {
   linkHref: string | null
 }
 
+export interface WysiwygResolvedImage {
+  url: string
+  mime?: string
+  dispose?: () => void
+}
+
 export interface WysiwygEditorOptions {
   container: HTMLElement
   initialMarkdown: string
@@ -79,6 +86,7 @@ export interface WysiwygEditorOptions {
   onSelectionChange?: (state: WysiwygActiveState) => void
   onSave?: () => void
   onLinkClick?: (href: string, event: MouseEvent) => void
+  resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<WysiwygResolvedImage | null>
 }
 
 export interface WysiwygEditorInstance {
@@ -94,6 +102,8 @@ export interface WysiwygEditorInstance {
   toggleBlockquote: () => void
   insertHr: () => void
   setLink: (href: string) => void
+  insertImage: (attrs: { src: string; alt?: string; title?: string }) => void
+  insertLink: (attrs: { href: string; text: string }) => void
   insertTable: (rows?: number, cols?: number) => void
   undo: () => void
   redo: () => void
@@ -311,6 +321,8 @@ function createNoopDestroyedInstance(initialMarkdown: string): WysiwygEditorInst
     toggleBlockquote: noop,
     insertHr: noop,
     setLink: noop,
+    insertImage: noop,
+    insertLink: noop,
     insertTable: noop,
     undo: noop,
     redo: noop,
@@ -323,6 +335,176 @@ function createNoopDestroyedInstance(initialMarkdown: string): WysiwygEditorInst
 }
 
 const INTERACTION_PLUGIN_KEY = new PluginKey('helmx-notes-wysiwyg-interaction')
+
+function isDirectExternalImageSrc(src: string): boolean {
+  const trimmed = src.trim()
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('//')
+  )
+}
+
+function isSafeResolvedImageUrl(url: string): boolean {
+  const trimmed = url.trim()
+  return (
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('data:image/')
+  )
+}
+
+function createResolvedImageNodeView(
+  initialNode: ProseNode,
+  ownerDocument: Document,
+  resolveImageSrc: (src: string, signal: AbortSignal) => Promise<WysiwygResolvedImage | null>,
+  onRegisterCleanup?: (cleanup: () => void) => () => void,
+) {
+  const wrap = ownerDocument.createElement('span')
+  wrap.className = 'notes-wysiwyg-image-wrap'
+
+  let currentNode = initialNode
+  let currentSrc = typeof initialNode.attrs.src === 'string' ? initialNode.attrs.src : ''
+  let nodeDestroyed = false
+  let activeAbort: AbortController | null = null
+  let activeDispose: (() => void) | null = null
+  let loadSeq = 0
+  let unregisterCleanup: (() => void) | null = null
+
+  const releaseActive = (): void => {
+    activeAbort?.abort()
+    activeAbort = null
+    if (activeDispose !== null) {
+      const fn = activeDispose
+      activeDispose = null
+      try {
+        fn()
+      } catch {
+        // Ignore teardown errors from image cache release.
+      }
+    }
+  }
+
+  const destroyNodeView = (): void => {
+    if (nodeDestroyed) return
+    nodeDestroyed = true
+    loadSeq += 1
+    unregisterCleanup?.()
+    unregisterCleanup = null
+    releaseActive()
+  }
+
+  if (onRegisterCleanup !== undefined) {
+    unregisterCleanup = onRegisterCleanup(destroyNodeView)
+  }
+
+  const renderPlaceholder = (altText: string, rawSrc: string): void => {
+    const chip = ownerDocument.createElement('span')
+    chip.className = 'notes-wysiwyg-image-placeholder'
+    chip.textContent = altText || rawSrc || 'image'
+    chip.setAttribute('data-raw-src', rawSrc)
+    wrap.replaceChildren(chip)
+  }
+
+  const renderImg = (resolvedUrl: string, rawSrc: string, altText: string, titleText: string): void => {
+    const img = ownerDocument.createElement('img')
+    img.className = 'notes-wysiwyg-image'
+    img.src = resolvedUrl
+    img.alt = altText
+    if (titleText !== '') img.title = titleText
+    img.setAttribute('data-raw-src', rawSrc)
+    img.addEventListener('error', () => {
+      if (!nodeDestroyed) {
+        renderPlaceholder(altText, rawSrc)
+      }
+    })
+    wrap.replaceChildren(img)
+  }
+
+  const loadSrc = (node: ProseNode): void => {
+    releaseActive()
+    loadSeq += 1
+    const seq = loadSeq
+    const rawSrc = typeof node.attrs.src === 'string' ? node.attrs.src : ''
+    const altText = typeof node.attrs.alt === 'string' ? node.attrs.alt : ''
+    const titleText = typeof node.attrs.title === 'string' ? node.attrs.title : ''
+    currentSrc = rawSrc
+
+    if (rawSrc.trim() === '') {
+      renderPlaceholder(altText, rawSrc)
+      return
+    }
+    if (isDirectExternalImageSrc(rawSrc)) {
+      renderImg(rawSrc, rawSrc, altText, titleText)
+      return
+    }
+    if (/^file:/i.test(rawSrc.trim())) {
+      renderPlaceholder(altText, rawSrc)
+      return
+    }
+
+    renderPlaceholder(altText, rawSrc)
+    const controller = new AbortController()
+    activeAbort = controller
+
+    void resolveImageSrc(rawSrc, controller.signal)
+      .then((resolved) => {
+        if (nodeDestroyed || controller.signal.aborted || seq !== loadSeq) {
+          resolved?.dispose?.()
+          return
+        }
+        if (resolved === null || !isSafeResolvedImageUrl(resolved.url)) {
+          resolved?.dispose?.()
+          renderPlaceholder(altText, rawSrc)
+          return
+        }
+        activeDispose = resolved.dispose ?? null
+        const latestAlt = typeof currentNode.attrs.alt === 'string' ? currentNode.attrs.alt : altText
+        const latestTitle = typeof currentNode.attrs.title === 'string' ? currentNode.attrs.title : titleText
+        renderImg(resolved.url, rawSrc, latestAlt, latestTitle)
+      })
+      .catch(() => {
+        if (!nodeDestroyed && seq === loadSeq) {
+          renderPlaceholder(altText, rawSrc)
+        }
+      })
+  }
+
+  loadSrc(initialNode)
+
+  return {
+    dom: wrap,
+    update(updatedNode: ProseNode): boolean {
+      if (updatedNode.type !== currentNode.type) return false
+      currentNode = updatedNode
+      const nextSrc = typeof updatedNode.attrs.src === 'string' ? updatedNode.attrs.src : ''
+      const nextAlt = typeof updatedNode.attrs.alt === 'string' ? updatedNode.attrs.alt : ''
+      const nextTitle = typeof updatedNode.attrs.title === 'string' ? updatedNode.attrs.title : ''
+      if (nextSrc !== currentSrc) {
+        loadSrc(updatedNode)
+        return true
+      }
+      const img = wrap.querySelector('img')
+      if (img !== null) {
+        img.alt = nextAlt
+        if (nextTitle !== '') img.title = nextTitle
+        else img.removeAttribute('title')
+      } else {
+        const chip = wrap.querySelector('.notes-wysiwyg-image-placeholder')
+        if (chip !== null) {
+          chip.textContent = nextAlt || nextSrc || 'image'
+        }
+      }
+      return true
+    },
+    destroy(): void {
+      destroyNodeView()
+    },
+  }
+}
 
 /**
  * Creates a Headless Milkdown editor mounted into `options.container`.
@@ -345,6 +527,24 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
   options.signal?.addEventListener('abort', onAbort, { once: true })
 
   let editor: Editor | null = null
+  const activeNodeViewCleanups = new Set<() => void>()
+  const registerNodeViewCleanup = (cleanup: () => void): (() => void) => {
+    activeNodeViewCleanups.add(cleanup)
+    return () => {
+      activeNodeViewCleanups.delete(cleanup)
+    }
+  }
+  const flushNodeViewCleanups = (): void => {
+    const fns = [...activeNodeViewCleanups]
+    activeNodeViewCleanups.clear()
+    for (const fn of fns) {
+      try {
+        fn()
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  }
   const mountEl = options.container.ownerDocument.createElement('div')
   mountEl.className = 'notes-wysiwyg-mount'
   options.container.appendChild(mountEl)
@@ -375,6 +575,19 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
           },
         }),
         props: {
+          ...(options.resolveImageSrc !== undefined
+            ? {
+                nodeViews: {
+                  image: (node: ProseNode) =>
+                    createResolvedImageNodeView(
+                      node,
+                      options.container.ownerDocument,
+                      options.resolveImageSrc!,
+                      registerNodeViewCleanup,
+                    ),
+                },
+              }
+            : {}),
           handleKeyDown: (_view, event) => {
             if (destroyed) return false
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
@@ -466,6 +679,7 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
     if (destroyed || options.signal?.aborted) {
       destroyed = true
       options.signal?.removeEventListener('abort', onAbort)
+      flushNodeViewCleanups()
       await candidate.destroy(true)
       mountEl.remove()
       return createNoopDestroyedInstance(options.initialMarkdown)
@@ -692,6 +906,44 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
         })
         emitActiveState()
       },
+      insertImage(attrs) {
+        if (destroyed || editor === null) return
+        const src = attrs.src.trim()
+        if (src === '') return
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          view.focus()
+          const imgType = imageSchema.type(ctx)
+          const imgNode = imgType.create({
+            src,
+            alt: attrs.alt ?? '',
+            title: attrs.title ?? '',
+          })
+          const tr = view.state.tr.replaceSelectionWith(imgNode, false)
+          view.dispatch(tr.scrollIntoView())
+        })
+        emitActiveState()
+      },
+      insertLink(attrs) {
+        if (destroyed || editor === null) return
+        const href = attrs.href.trim()
+        if (href === '') return
+        const label = attrs.text.trim() || href
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          view.focus()
+          const linkType = linkSchema.type(ctx)
+          const { state } = view
+          const from = state.selection.from
+          const mark = linkType.create({ href })
+          const textNode = state.schema.text(label, [mark])
+          let tr = state.tr.replaceSelectionWith(textNode, false)
+          tr = tr.setSelection(TextSelection.create(tr.doc, from + label.length))
+          tr = tr.setStoredMarks([])
+          view.dispatch(tr.scrollIntoView())
+        })
+        emitActiveState()
+      },
       insertTable(rows = 3, cols = 3) {
         runMilkdownCommand(insertTableCommand.key, { row: rows, col: cols })
       },
@@ -724,6 +976,7 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
         if (destroyed) return
         destroyed = true
         options.signal?.removeEventListener('abort', onAbort)
+        flushNodeViewCleanups()
         mountEl.remove()
         const target = editor
         editor = null
@@ -746,6 +999,7 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
   } catch (err) {
     destroyed = true
     options.signal?.removeEventListener('abort', onAbort)
+    flushNodeViewCleanups()
     mountEl.remove()
     if (editor !== null) {
       void editor

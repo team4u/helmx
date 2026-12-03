@@ -14,7 +14,7 @@ export const NOTES_COPY = {
   toggleSidebar: { en: 'Toggle folders', 'zh-CN': '切换目录导航' },
   scopeBreadcrumbLabel: { en: 'Current folder scope', 'zh-CN': '当前目录范围' },
   noteParentFolderLabel: { en: 'Note folder', 'zh-CN': '所属目录' },
-  searchPlaceholder: { en: 'Filter notes, tags, or paths...', 'zh-CN': '搜索标题、标签或路径...' },
+  searchPlaceholder: { en: 'Filter this vault...', 'zh-CN': '筛选当前笔记库...' },
   loadingIndex: { en: 'Loading Notes Library...', 'zh-CN': '正在加载笔记库...' },
   loadingNote: { en: 'Loading note...', 'zh-CN': '正在读取笔记...' },
   retry: { en: 'Retry', 'zh-CN': '重试' },
@@ -68,6 +68,16 @@ export const NOTES_COPY = {
   detailLabel: { en: 'Notes workspace', 'zh-CN': '笔记主舞台' },
   editorLabel: { en: 'Markdown note editor', 'zh-CN': 'Markdown 笔记编辑器' },
   emptyBody: { en: 'This note has no body content yet.', 'zh-CN': '这篇笔记暂无正文内容。' },
+  tabStripLabel: { en: 'Open note tabs', 'zh-CN': '已打开笔记标签页' },
+  tabClose: { en: 'Close', 'zh-CN': '关闭' },
+  tabCloseOthers: { en: 'Close Others', 'zh-CN': '关闭其他标签页' },
+  tabCloseToRight: { en: 'Close Tabs to the Right', 'zh-CN': '关闭右侧标签页' },
+  tabCloseAll: { en: 'Close All', 'zh-CN': '关闭全部标签页' },
+  tabKeepOpen: { en: 'Keep Open', 'zh-CN': '固定标签页' },
+  tabAllTabs: { en: 'All open tabs', 'zh-CN': '全部已打开标签页' },
+  tabActions: { en: 'Tab actions', 'zh-CN': '标签页操作' },
+  attachmentsHeading: { en: 'Attachments', 'zh-CN': '附件' },
+  downloadAttachment: { en: 'Download', 'zh-CN': '下载' },
 } as const satisfies Record<string, LocalizedText>
 
 export function notesConfirmDeleteBody(title: string, notePath: string, locale: HelmxLocale): string {
@@ -136,6 +146,54 @@ export function notesToggleFolderLabel(name: string, expanded: boolean, locale: 
     {
       en: `${expanded ? 'Collapse' : 'Expand'} folder ${name}`,
       'zh-CN': `${expanded ? '收起' : '展开'}目录 ${name}`,
+    },
+    locale,
+  )
+}
+
+export function notesOpenTabsCountLabel(count: number, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: count === 1 ? '1 open tab' : `${count} open tabs`,
+      'zh-CN': `已打开 ${count} 个标签页`,
+    },
+    locale,
+  )
+}
+
+export function notesDiscardCloseTabsBody(dirtyCount: number, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en:
+        dirtyCount > 1
+          ? `${dirtyCount} tabs have unsaved edits. Closing them will discard those changes.`
+          : 'This tab has unsaved edits. Closing it will discard those changes.',
+      'zh-CN':
+        dirtyCount > 1
+          ? `有 ${dirtyCount} 个标签页包含未保存的编辑内容，关闭将放弃这些修改。`
+          : '该标签页有未保存的编辑内容，关闭将放弃这些修改。',
+    },
+    locale,
+  )
+}
+
+export function notesAssetUploadFailed(err: unknown, locale: HelmxLocale): string {
+  const detail = err instanceof Error ? err.message : String(err)
+  return resolveLocalizedText(
+    {
+      en: `Failed to upload attachment: ${detail}`,
+      'zh-CN': `附件上传失败：${detail}`,
+    },
+    locale,
+  )
+}
+
+export function notesAssetDownloadFailed(err: unknown, locale: HelmxLocale): string {
+  const detail = err instanceof Error ? err.message : String(err)
+  return resolveLocalizedText(
+    {
+      en: `Failed to download attachment: ${detail}`,
+      'zh-CN': `附件下载失败：${detail}`,
     },
     locale,
   )

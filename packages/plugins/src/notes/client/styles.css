@@ -1,8 +1,9 @@
 /**
- * `builtin:notes` Notes Library domain styles.
+ * `builtin:notes` Notes Library domain styles (Hairline Quiet Surface).
  *
- * Uses only host Quiet Surface semantic CSS tokens. Every `:hover` rule sits
- * strictly inside `@media (hover: hover)` to comply with CSS hygiene rules.
+ * Uses only host Quiet Surface semantic CSS tokens (zero hardcoded hex colors).
+ * Every `:hover` rule sits strictly inside `@media (hover: hover)` to comply
+ * with CSS hygiene rules.
  */
 .notes-screen {
   display: flex;
@@ -12,10 +13,21 @@
   min-height: 0;
   overflow: hidden;
   gap: 0;
+  background: var(--bg);
+}
+
+.notes-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg);
 }
 
 .notes-stage-state {
-  padding: 20px;
+  padding: 24px 20px;
 }
 
 .notes-inline-banner {
@@ -23,112 +35,76 @@
   flex-shrink: 0;
 }
 
-/* ---- Toolbar left: narrow nav toggle + scope breadcrumb ---- */
-.notes-toolbar-left {
+.notes-stage-body {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.notes-mobile-nav-toggle {
-  display: none;
-  flex-shrink: 0;
-}
-
-.notes-breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.notes-breadcrumb::-webkit-scrollbar {
-  display: none;
-}
-
-.notes-breadcrumb-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  flex-shrink: 0;
-}
-
-.notes-breadcrumb-sep {
-  color: var(--fg-muted);
-  font-size: 11.5px;
-  padding: 0 2px;
-  user-select: none;
-}
-
-.notes-breadcrumb-btn {
-  display: inline-flex;
-  align-items: center;
-  height: var(--control-h-xs);
-  padding: 0 6px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--fg-secondary);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.notes-breadcrumb-btn.is-current {
-  color: var(--fg);
-  font-weight: 600;
-}
-
-.notes-breadcrumb-btn:focus-visible {
-  outline: none;
-  background: var(--bg-hover);
-  color: var(--fg);
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
-}
-
-@media (hover: hover) {
-  .notes-breadcrumb-btn:hover {
-    background: var(--bg-hover);
-    color: var(--fg);
-  }
-}
-
-.notes-scope-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  margin-left: 4px;
-  padding: 0 6px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-muted);
-  color: var(--fg-muted);
-  font-size: 11px;
-  font-weight: 500;
-  flex-shrink: 0;
-}
-
-/* ---- Master-Detail shell ---- */
-.helmx-master-detail.notes-master-detail {
+  flex-direction: column;
   flex: 1 1 0%;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
-  grid-template-rows: minmax(0, 1fr);
+  background: var(--bg);
 }
 
-.helmx-master-detail-master.notes-sidebar {
-  min-height: 0;
+/* ---- Top 36px Multi-Note TabStrip bar + Split-Pane Folders Popover ---- */
+.notes-tabstrip-row {
+  display: flex;
+  align-items: stretch;
+  height: 36px;
+  min-width: 0;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.notes-folders-popover-slot {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-right: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.notes-folders-popover-trigger {
+  flex-shrink: 0;
+}
+
+.notes-folders-popover {
+  width: 264px;
+  max-height: min(68vh, 480px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
-  background: var(--bg-subtle);
+}
+
+.notes-tabstrip-row > .helmx-tab-strip.notes-tabstrip {
+  flex: 1 1 0%;
+  width: auto;
+  height: 100%;
+  border-bottom: none;
+}
+
+.notes-tabstrip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+
+/* ---- Portalled & Popover Notes Sidebar (compact 236px host sidebar) ---- */
+.notes-sidebar-inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.notes-sidebar-search {
+  padding: 8px 8px 6px;
+  flex-shrink: 0;
 }
 
 .notes-sidebar-scroll {
@@ -137,7 +113,7 @@
   flex: 1 1 0%;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 6px 16px;
+  padding: 4px 6px 16px;
   gap: 10px;
   outline: none;
 }
@@ -282,27 +258,101 @@
   flex-shrink: 0;
 }
 
-/* ---- Right Detail Pane (Stream Mode A + Reader Mode B) ---- */
-.helmx-master-detail-detail.notes-detail-pane {
+/* ---- Breadcrumb (shared by Stream subfolder scope & Reader parent folder) ---- */
+.notes-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--bg);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-/* ---- Mode A: Unified Card Stream ---- */
+.notes-breadcrumb::-webkit-scrollbar {
+  display: none;
+}
+
+.notes-breadcrumb-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.notes-breadcrumb-sep {
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  padding: 0 2px;
+  user-select: none;
+}
+
+.notes-breadcrumb-btn {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-h-xs);
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.notes-breadcrumb-btn.is-current {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.notes-breadcrumb-btn:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+}
+
+@media (hover: hover) {
+  .notes-breadcrumb-btn:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+}
+
+.notes-scope-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+/* ---- Mode A: Hairline Quiet Surface Card Stream (max-width 760px) ---- */
 .notes-stream-stage {
   display: flex;
   flex-direction: column;
   flex: 1 1 0%;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 20px 28px;
+  padding: 18px 24px 36px;
+  background: var(--bg);
 }
 
 .notes-stream-inner {
   width: 100%;
-  max-width: 820px;
+  max-width: 760px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -310,11 +360,16 @@
   min-width: 0;
 }
 
+.notes-stream-breadcrumb {
+  padding-bottom: 2px;
+}
+
 .notes-tag-bar {
   display: flex;
   align-items: center;
   width: 100%;
   min-width: 0;
+  padding-bottom: 4px;
 }
 
 .notes-tag-bar > .helmx-tabs-pills {
@@ -325,23 +380,21 @@
 .notes-card-stream {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
 }
 
 .notes-card {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  overflow: hidden;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  background: transparent;
+  transition: background-color 120ms ease;
 }
 
 @media (hover: hover) {
   .notes-card:hover {
     background: var(--bg-hover);
-    border-color: var(--line-2, var(--border));
   }
 }
 
@@ -350,8 +403,9 @@
   flex-direction: column;
   gap: 5px;
   width: 100%;
-  padding: 11px 14px 8px;
+  padding: 12px 10px 8px;
   border: none;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg);
   font: inherit;
@@ -360,7 +414,7 @@
 }
 
 .notes-card-main:last-child {
-  padding-bottom: 11px;
+  padding-bottom: 12px;
 }
 
 .notes-card-main:focus-visible {
@@ -372,13 +426,14 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
 }
 
 .notes-card-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -395,8 +450,8 @@
 
 .notes-card-excerpt {
   margin: 0;
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--fg-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -409,7 +464,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  padding: 0 14px 10px;
+  padding: 0 10px 12px;
 }
 
 .notes-card-folder {
@@ -453,73 +508,61 @@
 .notes-stream-more {
   display: flex;
   justify-content: center;
-  padding-top: 4px;
+  padding-top: 8px;
 }
 
-/* ---- Mode B: Unified Reader & Editor ---- */
+/* ---- Mode B: Quiet Surface Centered Paper Reader & Editor (max-width 740px) ---- */
 .notes-reader-surface {
   display: flex;
   flex-direction: column;
   flex: 1 1 0%;
   min-height: 0;
   overflow: hidden;
+  background: var(--bg);
 }
 
-.notes-reader-head {
+.notes-reader-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px 48px;
+}
+
+.notes-reader-paper {
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-elevated);
-  flex-shrink: 0;
-}
-
-.notes-reader-head-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 18px;
   min-width: 0;
 }
 
-.notes-reader-head-left {
+.notes-doc-header {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
   min-width: 0;
-  flex: 1 1 auto;
 }
 
-.notes-reader-back {
-  display: inline-flex;
-  flex-shrink: 0;
-}
-
-.notes-reader-title {
-  font-size: 14.5px;
+.notes-doc-title {
+  margin: 0;
+  font-size: 22px;
   font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
   color: var(--fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.notes-reader-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
+  word-break: break-word;
 }
 
 .notes-reader-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 10px;
-  font-size: 11.5px;
+  gap: 6px 12px;
+  font-size: 12px;
   color: var(--fg-muted);
   min-width: 0;
 }
@@ -547,16 +590,8 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 8px 16px 0;
-  flex-shrink: 0;
-}
-
-.notes-reader-body {
-  flex: 1 1 0%;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px 20px 28px;
+  gap: 5px;
+  padding-top: 2px;
 }
 
 /* ---- Shared note reader / editor surface ---- */
@@ -567,8 +602,9 @@
 .notes-reader-wrap {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 780px;
+  gap: 18px;
+  width: 100%;
+  min-width: 0;
 }
 
 .notes-extra-meta-card .helmx-card-body {
@@ -614,13 +650,13 @@
 }
 
 .notes-markdown-body {
-  font-size: 13.5px;
-  line-height: 1.65;
+  font-size: 14.5px;
+  line-height: 1.75;
 }
 
 .notes-raw-record {
   border-top: 1px solid var(--border);
-  padding-top: 10px;
+  padding-top: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -662,49 +698,93 @@
   background: var(--bg-subtle);
 }
 
+/* ---- Compact Reader Attachments Strip ---- */
+.notes-attachments-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.notes-attachments-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
+}
+
+.notes-attachments-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  color: var(--fg-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.notes-attachments-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg-subtle);
+}
+
+.notes-attachment-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.notes-attachment-item:last-child {
+  border-bottom: none;
+}
+
+.notes-attachment-name {
+  font-size: 12px;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
 .notes-editor-wrap {
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-height: 100%;
-  max-width: 780px;
+  width: 100%;
+  min-width: 0;
 }
 
 /* ---- Narrow / 50% split-screen (<= 680px) ---- */
 @container (max-width: 680px) {
-  .notes-mobile-nav-toggle {
-    display: inline-flex;
-  }
-
-  /* Keep a single bounded scroll container per active pane instead of letting
-   * MasterDetail expand overflow:visible into an overflow:hidden parent. */
-  .helmx-master-detail.notes-master-detail {
-    flex: 1 1 0%;
-    min-height: 0;
-    overflow: hidden;
-    grid-template-rows: minmax(0, 1fr);
-  }
-
-  .helmx-master-detail-master.notes-sidebar,
-  .helmx-master-detail-detail.notes-detail-pane {
-    min-height: 0;
-    overflow: hidden;
-  }
-
   .notes-stream-stage {
-    padding: 12px 12px 24px;
-  }
-
-  .notes-reader-head {
-    padding: 8px 12px;
-  }
-
-  .notes-reader-tags {
-    padding: 8px 12px 0;
+    padding: 14px 14px 28px;
   }
 
   .notes-reader-body {
-    padding: 12px 12px 24px;
+    padding: 16px 14px 32px;
+  }
+
+  .notes-doc-title {
+    font-size: 19px;
   }
 
   .notes-tree-row {

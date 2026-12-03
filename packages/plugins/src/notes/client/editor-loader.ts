@@ -10,9 +10,15 @@ import type {
   WysiwygActiveState,
   WysiwygEditorInstance,
   WysiwygEditorOptions,
+  WysiwygResolvedImage,
 } from './markdown-wysiwyg-runtime.ts'
 
-export type { WysiwygActiveState, WysiwygEditorInstance, WysiwygEditorOptions }
+export type {
+  WysiwygActiveState,
+  WysiwygEditorInstance,
+  WysiwygEditorOptions,
+  WysiwygResolvedImage,
+}
 
 export interface NoteWysiwygRuntime {
   createWysiwygEditor: (options: WysiwygEditorOptions) => Promise<WysiwygEditorInstance>

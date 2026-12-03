@@ -13,6 +13,17 @@
   min-width: 0;
 }
 
+.notes-wysiwyg-file-input {
+  display: none;
+}
+
+.notes-wysiwyg-root.is-drag-over .notes-wysiwyg-surface-wrap,
+.notes-wysiwyg-root.is-drag-over .notes-wysiwyg-source-textarea {
+  border-color: var(--accent);
+  background: var(--accent-bg, var(--bg-subtle));
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+
 .notes-wysiwyg-toolbar {
   position: sticky;
   top: 0;
@@ -189,8 +200,8 @@
   min-height: 220px;
   color: var(--prose-fg, var(--fg));
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.68;
+  font-size: 14.5px;
+  line-height: 1.75;
   word-break: break-word;
 }
 
@@ -404,6 +415,37 @@
   outline-offset: 2px;
 }
 
+.notes-wysiwyg-image-wrap {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.notes-wysiwyg-image {
+  display: block;
+  max-width: 100%;
+  max-height: 460px;
+  height: auto;
+  margin: 6px 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.notes-wysiwyg-image-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .notes-wysiwyg-source-textarea {
   flex: 1 1 auto;
   min-height: 300px;
@@ -483,6 +525,11 @@
 .notes-wysiwyg-link-hint {
   margin-left: 6px;
   color: var(--fg-muted);
+}
+
+.notes-wysiwyg-uploading {
+  color: var(--accent);
+  font-weight: 500;
 }
 
 .notes-wysiwyg-dirty {

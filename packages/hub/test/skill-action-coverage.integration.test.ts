@@ -369,12 +369,21 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
     'Built-in plugin visibility:"ui" actions drifted from the frozen parity allowlist',
   )
 
-  for (const actionId of ['index', 'read', 'save', 'delete']) {
+  const expectedNotesCliCommands: ReadonlyArray<readonly [string, readonly string[]]> = [
+    ['index', ['notes', 'index']],
+    ['read', ['notes', 'read']],
+    ['save', ['notes', 'save']],
+    ['delete', ['notes', 'delete']],
+    ['list_assets', ['notes', 'assets']],
+    ['import_asset', ['notes', 'import-asset']],
+    ['delete_asset', ['notes', 'delete-asset']],
+  ]
+  for (const [actionId, expectedCli] of expectedNotesCliCommands) {
     const manifest = liveActionByQualifiedId.get(`builtin:notes.${actionId}`)
     assert.ok(manifest !== undefined, `builtin:notes.${actionId} must be registered live`)
     assert.equal(manifest.visibility ?? 'public', 'public', `builtin:notes.${actionId} must be public`)
     assert.equal(manifest.exposeToPrompt, false, `builtin:notes.${actionId} must keep exposeToPrompt: false`)
-    assert.deepEqual(manifest.cli?.command, ['notes', actionId], `builtin:notes.${actionId} must expose CLI path`)
+    assert.deepEqual(manifest.cli?.command, expectedCli, `builtin:notes.${actionId} must expose CLI path`)
   }
 })
 
