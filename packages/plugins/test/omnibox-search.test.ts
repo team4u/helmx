@@ -640,26 +640,44 @@ test('builtin:notes helmx.search: searches Vault notes by title/tags/path/body, 
     const provider = findProvider(env.app, NOTES_PLUGIN_ID)
     assert.ok(provider, 'builtin:notes should provide helmx.search')
 
-    // Search capture by body keyword -> deep link includes tab=captures & path
+    // Search inbox note by body keyword -> unified deep link (?path=), icon, and badge
     const captureHits = await provider.search({ query: 'CrashLoopBackOff', limit: 8 }, new AbortController().signal)
     assert.equal(captureHits.length, 1)
     const captureHit = captureHits[0]!
     assert.equal(captureHit.kind, 'resource')
     assert.equal(captureHit.title, 'Kubernetes 排障速记')
-    assert.equal(captureHit.icon, 'notebook-pen')
+    assert.equal(captureHit.icon, 'file-text')
+    assert.deepEqual(captureHit.badge, { en: 'Note', 'zh-CN': '笔记' })
+    assert.ok(typeof captureHit.subtitle === 'string' && captureHit.subtitle.includes('inbox/2026-04/20260412-0930-k8s-tip.md'))
+    assert.ok(captureHit.subtitle.includes('#运维'))
+    assert.equal(
+      captureHit.target,
+      `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent('inbox/2026-04/20260412-0930-k8s-tip.md')}`,
+    )
     const capParams = parseTargetQuery(captureHit.target, `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
-    assert.equal(capParams.get('tab'), 'captures')
+    assert.deepEqual([...capParams.keys()], ['path'])
     assert.equal(capParams.get('path'), 'inbox/2026-04/20260412-0930-k8s-tip.md')
 
-    // Search doc by tag -> deep link points to path without forcing captures tab
+    // Search topics note by tag -> unified deep link (?path=), icon, and badge
     const docHits = await provider.search({ query: 'sqlite', limit: 8 }, new AbortController().signal)
     assert.equal(docHits.length, 1)
     const docHit = docHits[0]!
     assert.equal(docHit.title, 'SQLite WAL 性能调优')
     assert.equal(docHit.icon, 'file-text')
+    assert.deepEqual(docHit.badge, { en: 'Note', 'zh-CN': '笔记' })
+    assert.ok(typeof docHit.subtitle === 'string' && docHit.subtitle.includes('topics/sqlite-wal.md'))
+    assert.ok(docHit.subtitle.includes('#sqlite'))
+    assert.equal(
+      docHit.target,
+      `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent('topics/sqlite-wal.md')}`,
+    )
     const docParams = parseTargetQuery(docHit.target, `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
+    assert.deepEqual([...docParams.keys()], ['path'])
     assert.equal(docParams.get('path'), 'topics/sqlite-wal.md')
-    assert.equal(docParams.get('tab'), null)
+
+    // Unified search keywords match across all Vault folders
+    const captureKeywordHits = await provider.search({ query: '速记', limit: 10 }, new AbortController().signal)
+    assert.equal(captureKeywordHits.length, 2)
 
     // Hidden files and symlinks escaping Vault must never appear
     const k8sHits = await provider.search({ query: 'Kubernetes', limit: 10 }, new AbortController().signal)
