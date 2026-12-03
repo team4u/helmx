@@ -774,7 +774,7 @@ describe('conversation-right-stage-nav', () => {
               b.closest('[style*="display: none"]') === null,
           ).length
     assert.equal(countNewTopic(freshRightPane), 0, '右舞台会话不得渲染新话题按钮')
-    assert.equal(countNewTopic(primaryPane), 1, '主屏保留新话题入口')
+    assert.equal(countNewTopic(primaryPane.querySelector('.conversation-window-stage')), 1, '主屏保留新话题入口')
   })
 
   test('桌面端 (>= 1024px) 按会话独立记忆与恢复伴随右舞台栈；< 1024px 窄屏切走保持收起不误弹窗', { timeout: 60_000 }, async () => {

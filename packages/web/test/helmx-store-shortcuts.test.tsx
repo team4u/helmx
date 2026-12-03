@@ -770,7 +770,7 @@ describe("helmx-store-shortcuts", () => {
     assert.ok(splitPane, 'the split pane must carry data-helmx-panel="split"')
 
     // ConversationPane New Topic and Workbench buttons carry platform shortcut tooltips
-    const convNewTopicBtn = primaryPane.querySelector<HTMLButtonElement>('button[aria-label="New topic"]')
+    const convNewTopicBtn = primaryPane.querySelector<HTMLButtonElement>('.conversation-topbar button[aria-label="New topic"]')
     assert.ok(
       convNewTopicBtn?.getAttribute('title')?.includes(formatModShiftShortcut('O')),
       'ConversationPane New Topic tooltip must include Mod+Shift+O',

@@ -54,7 +54,7 @@ import {
   type GroupedUiSpecs,
   type ResolvedTarget,
 } from '../lib/types.js'
-import { collectEnabledPluginIds, isProfileVisible } from './conversation-status-model.js'
+import { collectEnabledPluginIds, isHumanSelectableProfile, isProfileVisible } from './conversation-status-model.js'
 
 export const WORKSPACE_TABS_STORAGE_KEY = 'helmx:workspace-tabs:v1'
 export const MAX_PERSISTED_WORKSPACE_TABS = 64
@@ -133,6 +133,48 @@ export interface WorkspaceTabsControllerState {
 export interface ConversationTabStatus {
   statusTone?: TabStripTone
   statusPulse?: boolean
+}
+
+export interface ResolvePrimaryNewTopicProfileInput {
+  primaryTarget: ResolvedTarget
+  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'profileId'>>
+  profiles: ReadonlyArray<Profile>
+  plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
+}
+
+/**
+ * Resolve the default human-selectable profile for the workspace tab bar `[+]` button
+ * and last-tab-closed standby fallback:
+ * - prefer the active `primaryTarget` conversation/agent profile when human-selectable;
+ * - otherwise pick the first human-selectable profile;
+ * - return `null` only when no human-selectable profile exists.
+ */
+export function resolvePrimaryNewTopicProfileId(
+  input: ResolvePrimaryNewTopicProfileInput,
+): string | null {
+  const enabledPluginIds = collectEnabledPluginIds(input.plugins)
+  const humanSelectable = input.profiles.filter((profile) =>
+    isHumanSelectableProfile(profile, enabledPluginIds),
+  )
+  if (humanSelectable.length === 0) return null
+
+  let preferredProfileId: string | undefined
+  if (input.primaryTarget.kind === 'agent') {
+    preferredProfileId = input.primaryTarget.profileId
+  } else if (input.primaryTarget.kind === 'conversation') {
+    const activeConversationId = input.primaryTarget.conversationId
+    preferredProfileId = input.conversations.find(
+      (conv) => conv.id === activeConversationId,
+    )?.profileId
+  }
+
+  if (
+    preferredProfileId !== undefined &&
+    humanSelectable.some((profile) => profile.id === preferredProfileId)
+  ) {
+    return preferredProfileId
+  }
+  return humanSelectable[0]!.id
 }
 
 // ---------------------------------------------------------------------------
@@ -568,11 +610,12 @@ export function loadWorkspaceTabs(
     }
     const item: TabStripItem =
       catalog !== undefined
-        ? { ...buildWorkspaceTabItem(entry.key, catalog, false, entry.label), preview: false }
+        ? { ...buildWorkspaceTabItem(entry.key, catalog, false, entry.label), fixed: false, preview: false }
         : {
             key: entry.key,
             label: entry.label || entry.key,
             title: entry.label || entry.key,
+            fixed: false,
             preview: false,
           }
     stripTabs.push(item)
@@ -693,6 +736,31 @@ function sameBaselinesMap(
   return true
 }
 
+function normalizeSoleStandbyFixed(strip: TabStripState): TabStripState {
+  if (strip.tabs.length === 0) return strip
+  const isSoleStandby = strip.tabs.length === 1 && strip.tabs[0]!.key.startsWith('agent:')
+  let changed = false
+  const nextTabs = strip.tabs.map((tab) => {
+    const nextFixed = isSoleStandby
+    const nextPreview = isSoleStandby ? false : tab.preview
+    if (tab.fixed === nextFixed && tab.preview === nextPreview) {
+      return tab
+    }
+    changed = true
+    return {
+      ...tab,
+      fixed: nextFixed,
+      ...(nextPreview !== undefined ? { preview: nextPreview } : {}),
+    }
+  })
+  if (!changed) return strip
+  return {
+    tabs: nextTabs,
+    activeKey: strip.activeKey,
+    mru: isSoleStandby ? [] : strip.mru,
+  }
+}
+
 function finalizeControllerState(
   prev: WorkspaceTabsControllerState,
   nextStrip: TabStripState,
@@ -701,7 +769,8 @@ function finalizeControllerState(
   rawBaselines: Readonly<Record<number, ConversationActivityBaseline>>,
   rawSuppressed: ReadonlyArray<string>,
 ): WorkspaceTabsControllerState {
-  const openKeys = new Set(nextStrip.tabs.map((t) => t.key))
+  const normalizedStrip = normalizeSoleStandbyFixed(nextStrip)
+  const openKeys = new Set(normalizedStrip.tabs.map((t) => t.key))
   const openConvIds = new Set<number>()
   for (const key of openKeys) {
     if (key.startsWith('c/')) {
@@ -714,7 +783,7 @@ function finalizeControllerState(
   for (const [key, target] of Object.entries(rawTargets)) {
     if (openKeys.has(key)) nextTargets[key] = target
   }
-  for (const tab of nextStrip.tabs) {
+  for (const tab of normalizedStrip.tabs) {
     if (!Object.hasOwn(nextTargets, tab.key)) {
       const parsed = parseWorkspaceTabKeyToTarget(tab.key)
       if (parsed !== null) nextTargets[tab.key] = parsed
@@ -733,7 +802,7 @@ function finalizeControllerState(
   }
 
   const nextSuppressed = rawSuppressed.filter((key) => {
-    const tab = nextStrip.tabs.find((t) => t.key === key)
+    const tab = normalizedStrip.tabs.find((t) => t.key === key)
     return tab !== undefined && tab.preview === true
   })
 
@@ -749,7 +818,7 @@ function finalizeControllerState(
     : nextSuppressed
 
   if (
-    prev.strip === nextStrip &&
+    prev.strip === normalizedStrip &&
     resolvedTargets === prev.targetByKey &&
     resolvedLabels === prev.persistedLabels &&
     resolvedBaselines === prev.conversationBaselines &&
@@ -759,7 +828,7 @@ function finalizeControllerState(
   }
 
   return {
-    strip: nextStrip,
+    strip: normalizedStrip,
     targetByKey: resolvedTargets,
     persistedLabels: resolvedLabels,
     conversationBaselines: resolvedBaselines,
@@ -953,6 +1022,14 @@ export function reconcileWorkspaceTabsCatalog(
     }
   }
 
+  if (
+    state.strip.tabs.length === 1 &&
+    state.strip.tabs[0]!.fixed === true &&
+    !validKeys.has(state.strip.tabs[0]!.key)
+  ) {
+    return createEmptyWorkspaceTabsState()
+  }
+
   let nextStrip = pruneTabs(state.strip, validKeys, { keepDirty: false })
   if (nextStrip.tabs.length === 0) {
     return createEmptyWorkspaceTabsState()
@@ -1142,9 +1219,11 @@ export function seedSinglePreviewWorkspaceTab(
   catalog: WorkspaceTabsCatalog,
 ): WorkspaceTabsControllerState {
   const key = targetToWorkspaceTabKey(target)
+  const isSoleStandby = key.startsWith('agent:')
   const item: TabStripItem = {
     ...buildWorkspaceTabItem(key, catalog, true),
-    preview: true,
+    preview: !isSoleStandby,
+    fixed: isSoleStandby,
   }
   const conversationBaselines: Record<number, ConversationActivityBaseline> = {}
   if (target.kind === 'conversation') {
@@ -1160,29 +1239,26 @@ export function seedSinglePreviewWorkspaceTab(
     strip: {
       tabs: [item],
       activeKey: key,
-      mru: [key],
+      mru: isSoleStandby ? [] : [key],
     },
     targetByKey: { [key]: target },
     persistedLabels: {},
     conversationBaselines,
-    suppressedAutoPinKeys: [key],
+    suppressedAutoPinKeys: isSoleStandby ? [] : [key],
   }
 }
 
 /**
- * Whether `<WorkspaceTabBar>` should render visibly in `<main className="helmx-main-stage">`:
+ * Whether `<WorkspaceTabBar>` should render visibly in `.helmx-primary-pane`:
  * - hidden during initial home-landing resolution or when empty;
- * - hidden on cold boot with just 1 unpinned preview tab and an expanded sidebar (0px overhead);
- * - shown immediately once 2+ tabs are open, any tab is pinned, or the desktop sidebar is collapsed.
+ * - on desktop (`!options.isMobileViewport`), always visible (zero layout shift, 100% discoverability);
+ * - on mobile (`options.isMobileViewport`), shown once 2+ tabs are open.
  */
 export function shouldShowWorkspaceTabBar(
   state: WorkspaceTabsControllerState,
-  options: { sidebarCollapsed: boolean; homeLandingPending: boolean },
+  options: { isMobileViewport: boolean; homeLandingPending: boolean },
 ): boolean {
   if (options.homeLandingPending || state.strip.tabs.length === 0) return false
-  return (
-    state.strip.tabs.length >= 2 ||
-    options.sidebarCollapsed ||
-    state.strip.tabs.some((tab) => tab.preview !== true)
-  )
+  if (!options.isMobileViewport) return true
+  return state.strip.tabs.length >= 2
 }

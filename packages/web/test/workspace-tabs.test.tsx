@@ -7,7 +7,7 @@
  * - `localStorage` persistence under `helmx:workspace-tabs:v1` (pinned existing tabs only, strict schema validation,
  *   corrupt JSON & storage-throw resilience, zero URL-hash leakage of background tabs);
  * - Automatic pruning on conversation deletion (after catalog load) and plugin disable;
- * - Placement inside `<main className="helmx-main-stage">` directly above `.helmx-panes` (preserving 46px split baseline),
+ * - Placement inside `.helmx-primary-pane` directly above primary pane content (independent of right-stage),
  *   SSR `renderToString` safety, close neighbor navigation without deleting conversations, and `en` / `zh-CN` i18n.
  */
 import './helpers/register-happy-dom.js'
@@ -37,8 +37,10 @@ import {
   recordStandbyTabCommit,
   resetStandbyTabCommit,
   resolveConversationTabStatus,
+  resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabTarget,
   saveWorkspaceTabs,
+  seedSinglePreviewWorkspaceTab,
   serializeWorkspaceTabs,
   shouldShowWorkspaceTabBar,
   syncWorkspacePrimaryTarget,
@@ -440,7 +442,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     })
   })
 
-  test('pruning & visibility: guards cold-boot catalogs, prunes deleted convs & disabled plugins, batch close', { timeout: 60_000 }, () => {
+  test('pruning & visibility: guards cold-boot catalogs, prunes deleted convs & disabled plugins, batch close, sole standby fixed', { timeout: 60_000 }, () => {
     const bootCatalog = makeCatalog({
       conversations: [],
       conversationsLoaded: false,
@@ -450,31 +452,42 @@ describe('workspace-tabs-model (pure controller)', () => {
     })
 
     let state = createEmptyWorkspaceTabsState()
+    assert.equal(
+      shouldShowWorkspaceTabBar(state, { isMobileViewport: false, homeLandingPending: false }),
+      false,
+      'empty tab strip stays hidden on desktop',
+    )
+
     state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 1 }, bootCatalog)
     assert.equal(
-      shouldShowWorkspaceTabBar(state, { sidebarCollapsed: false, homeLandingPending: false }),
-      false,
-      'single unpinned preview tab with expanded sidebar hides tab bar (0px overhead)',
+      shouldShowWorkspaceTabBar(state, { isMobileViewport: false, homeLandingPending: false }),
+      true,
+      'desktop always shows tab bar even for 1 unpinned preview tab',
     )
     assert.equal(
-      shouldShowWorkspaceTabBar(state, { sidebarCollapsed: true, homeLandingPending: false }),
-      true,
-      'collapsed sidebar shows tab bar even with 1 preview tab',
+      shouldShowWorkspaceTabBar(state, { isMobileViewport: true, homeLandingPending: false }),
+      false,
+      'mobile hides tab bar with only 1 tab',
     )
 
     state = pinWorkspaceTab(state, 'c/1')
     assert.equal(
-      shouldShowWorkspaceTabBar(state, { sidebarCollapsed: false, homeLandingPending: false }),
-      true,
-      'pinning a tab makes tab bar visible immediately',
+      shouldShowWorkspaceTabBar(state, { isMobileViewport: true, homeLandingPending: false }),
+      false,
+      'mobile keeps tab bar hidden with 1 pinned tab until 2+ tabs exist',
     )
     assert.equal(
-      shouldShowWorkspaceTabBar(state, { sidebarCollapsed: true, homeLandingPending: true }),
+      shouldShowWorkspaceTabBar(state, { isMobileViewport: false, homeLandingPending: true }),
       false,
-      'homeLandingPending suppresses tab bar',
+      'homeLandingPending suppresses tab bar on desktop',
     )
 
     state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 2 }, bootCatalog)
+    assert.equal(
+      shouldShowWorkspaceTabBar(state, { isMobileViewport: true, homeLandingPending: false }),
+      true,
+      'mobile shows tab bar once 2+ tabs are open',
+    )
     state = pinWorkspaceTab(state, 'c/2')
     state = syncWorkspacePrimaryTarget(
       state,
@@ -525,38 +538,137 @@ describe('workspace-tabs-model (pure controller)', () => {
     const closedOthers = closeOtherWorkspaceTabs(state, 'c/1', afterPluginDisable)
     assert.deepEqual(closedOthers.strip.tabs.map((t) => t.key), ['c/1'])
     assert.equal(closedOthers.strip.activeKey, 'c/1')
+    assert.equal(closedOthers.strip.tabs[0]!.fixed, false, 'sole non-standby tab remains closable')
 
     const closedAll = closeAllWorkspaceTabs(state, afterPluginDisable)
     assert.equal(closedAll.strip.tabs.length, 0)
+
+    // Sole standby tab invariant: fixed: true & preview: false when alone; fixed: false once 2+ tabs exist.
+    let standbyOnly = syncWorkspacePrimaryTarget(
+      createEmptyWorkspaceTabsState(),
+      { kind: 'agent', profileId: 'assistant' },
+      afterPluginDisable,
+    )
+    assert.equal(standbyOnly.strip.tabs.length, 1)
+    assert.equal(standbyOnly.strip.tabs[0]!.fixed, true)
+    assert.equal(standbyOnly.strip.tabs[0]!.preview, false)
+    assert.equal(closeWorkspaceTab(standbyOnly, 'agent:assistant', afterPluginDisable), standbyOnly)
+
+    const withSecondTab = syncWorkspacePrimaryTarget(
+      standbyOnly,
+      { kind: 'conversation', conversationId: 1 },
+      afterPluginDisable,
+    )
+    assert.equal(withSecondTab.strip.tabs.length, 2)
+    assert.equal(withSecondTab.strip.tabs[0]!.fixed, false)
+    assert.equal(withSecondTab.strip.tabs[1]!.fixed, false)
+
+    const backToSoleStandby = closeWorkspaceTab(withSecondTab, 'c/1', afterPluginDisable)
+    assert.equal(backToSoleStandby.strip.tabs.length, 1)
+    assert.equal(backToSoleStandby.strip.tabs[0]!.key, 'agent:assistant')
+    assert.equal(backToSoleStandby.strip.tabs[0]!.fixed, true)
+    assert.equal(backToSoleStandby.strip.tabs[0]!.preview, false)
+
+    const seededStandby = seedSinglePreviewWorkspaceTab({ kind: 'agent', profileId: 'assistant' }, afterPluginDisable)
+    assert.equal(seededStandby.strip.tabs[0]!.fixed, true)
+    assert.equal(seededStandby.strip.tabs[0]!.preview, false)
+    const seededConv = seedSinglePreviewWorkspaceTab({ kind: 'conversation', conversationId: 1 }, afterPluginDisable)
+    assert.equal(seededConv.strip.tabs[0]!.fixed, false)
+    assert.equal(seededConv.strip.tabs[0]!.preview, true)
+  })
+
+  test('resolvePrimaryNewTopicProfileId prefers active human-selectable profile and falls back cleanly', { timeout: 60_000 }, () => {
+    const profiles: Profile[] = [
+      { id: 'assistant', name: 'Personal Assistant', description: '', skills: [] },
+      { id: 'coder', name: 'Coder', description: '', skills: [] },
+      { id: 'plugin-bot', name: 'Plugin Bot', description: '', skills: [], managedByPlugin: 'builtin:bot' },
+    ]
+    const activePlugins = [makePlugin('builtin:bot', { enabled: true, status: 'active' })]
+    const disabledPlugins = [makePlugin('builtin:bot', { enabled: false, status: 'disabled' })]
+    const conversations = [
+      makeConv(1, { profileId: 'coder' }),
+      makeConv(2, { profileId: 'plugin-bot' }),
+    ]
+
+    assert.equal(
+      resolvePrimaryNewTopicProfileId({
+        primaryTarget: { kind: 'conversation', conversationId: 1 },
+        conversations,
+        profiles,
+        plugins: activePlugins,
+      }),
+      'coder',
+    )
+    assert.equal(
+      resolvePrimaryNewTopicProfileId({
+        primaryTarget: { kind: 'agent', profileId: 'plugin-bot' },
+        conversations,
+        profiles,
+        plugins: activePlugins,
+      }),
+      'plugin-bot',
+    )
+    assert.equal(
+      resolvePrimaryNewTopicProfileId({
+        primaryTarget: { kind: 'conversation', conversationId: 2 },
+        conversations,
+        profiles,
+        plugins: disabledPlugins,
+      }),
+      'assistant',
+      'falls back to first human-selectable profile when current profile plugin is disabled',
+    )
+    assert.equal(
+      resolvePrimaryNewTopicProfileId({
+        primaryTarget: { kind: 'overview' },
+        conversations,
+        profiles,
+        plugins: disabledPlugins,
+      }),
+      'assistant',
+    )
+    assert.equal(
+      resolvePrimaryNewTopicProfileId({
+        primaryTarget: { kind: 'overview' },
+        conversations,
+        profiles: [profiles[2]!],
+        plugins: disabledPlugins,
+      }),
+      null,
+      'returns null when no human-selectable profile exists',
+    )
   })
 })
 
 describe('<WorkspaceTabBar /> & App Stage Integration', () => {
-  test('SSR renderToString safety in both single-preview hidden and multi-tab visible states', { timeout: 60_000 }, () => {
-    const singleStore = makeTestStore({
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      conversations: [makeConv(1)],
-      sidebarCollapsed: false,
-    })
-    const hiddenHtml = renderToString(
-      e(HelmxExternalStoreContext.Provider, { value: singleStore }, e(WorkspaceTabBar)),
-    )
-    assert.equal(hiddenHtml, '')
-
-    const collapsedStore = makeTestStore({
+  test('SSR renderToString safety for desktop single-preview and sole standby states', { timeout: 60_000 }, () => {
+    const singleConvStore = makeTestStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
       conversations: [makeConv(1, { title: 'SSR Active Topic' })],
-      sidebarCollapsed: true,
+      profiles: DEFAULT_PROFILES,
     })
-    const visibleHtml = renderToString(
-      e(HelmxExternalStoreContext.Provider, { value: collapsedStore }, e(WorkspaceTabBar)),
+    const convHtml = renderToString(
+      e(HelmxExternalStoreContext.Provider, { value: singleConvStore }, e(WorkspaceTabBar)),
     )
-    assert.match(visibleHtml, /workspace-tab-bar/)
-    assert.match(visibleHtml, /role="tablist"/)
-    assert.match(visibleHtml, /SSR Active Topic/)
+    assert.match(convHtml, /workspace-tab-bar/)
+    assert.match(convHtml, /role="tablist"/)
+    assert.match(convHtml, /SSR Active Topic/)
+    assert.match(convHtml, /workspace-tab-add-btn/)
+
+    const soleStandbyStore = makeTestStore({
+      primaryTarget: { kind: 'agent', profileId: 'assistant' },
+      conversations: [],
+      profiles: DEFAULT_PROFILES,
+    })
+    const standbyHtml = renderToString(
+      e(HelmxExternalStoreContext.Provider, { value: soleStandbyStore }, e(WorkspaceTabBar)),
+    )
+    assert.match(standbyHtml, /workspace-tab-bar/)
+    assert.match(standbyHtml, /data-fixed="true"/)
+    assert.doesNotMatch(standbyHtml, /helmx-tab-strip-close/, 'sole standby tab omits close button')
   })
 
-  test('DOM interactions: double-click pin, sp.* param restore, close neighbor nav (never deletes conv), i18n, and pruning', { timeout: 60_000 }, async () => {
+  test('DOM interactions: desktop always-visible vs mobile >=2, double-click pin, sp.* param restore, close neighbor nav, i18n, and pruning', { timeout: 60_000 }, async () => {
     const deleteCalls: number[] = []
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -565,6 +677,31 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       }
       return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
     }) as typeof fetch
+
+    const origMatchMedia = window.matchMedia
+    let mobileViewport = false
+    const mediaListeners = new Set<() => void>()
+    window.matchMedia = ((query: string): MediaQueryList => {
+      const matches = query.includes('max-width: 860px') ? mobileViewport : false
+      return {
+        matches,
+        media: query,
+        onchange: null,
+        addListener: (cb: () => void) => {
+          mediaListeners.add(cb)
+        },
+        removeListener: (cb: () => void) => {
+          mediaListeners.delete(cb)
+        },
+        addEventListener: (_type: string, cb: () => void) => {
+          mediaListeners.add(cb)
+        },
+        removeEventListener: (_type: string, cb: () => void) => {
+          mediaListeners.delete(cb)
+        },
+        dispatchEvent: () => false,
+      } as unknown as MediaQueryList
+    }) as typeof window.matchMedia
 
     const conv1 = makeConv(1, { title: 'Alpha Session' })
     const conv2 = makeConv(2, { title: 'Beta Session', unread: true, status: 'done' })
@@ -595,12 +732,20 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         )
       })
 
-      // 1. Cold boot with 1 idle preview tab and expanded sidebar -> hidden.
-      assert.ok(host.querySelector('.workspace-tab-bar') === null)
+      // 1. Desktop cold boot with 1 idle preview tab and expanded sidebar -> ALWAYS visible!
+      assert.ok(host.querySelector('.workspace-tab-bar') !== null, 'desktop shows tab bar even for 1 unpinned preview tab')
+      assert.ok(host.querySelector('.workspace-tab-add-btn') !== null, 'desktop renders trailing [+] button')
 
-      // 2. Collapse sidebar -> bar appears with 1 preview tab; double-click pins it!
+      // Mobile viewport with 1 tab -> hidden; switching back to desktop shows it again; double-click pins it.
+      mobileViewport = true
       await act(async () => {
-        store.actions.setSidebarCollapsed(true)
+        for (const listener of mediaListeners) listener()
+      })
+      assert.ok(host.querySelector('.workspace-tab-bar') === null, 'mobile hides tab bar when only 1 tab is open')
+
+      mobileViewport = false
+      await act(async () => {
+        for (const listener of mediaListeners) listener()
       })
       const firstTabItem = host.querySelector<HTMLElement>('[data-tab-key="c/1"]')
       assert.ok(firstTabItem !== null)
@@ -611,11 +756,6 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         firstTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       })
       assert.equal(firstTabItem.getAttribute('data-preview'), null, 'double-click pins preview tab')
-
-      // Re-expanding sidebar keeps bar visible because c/1 is now pinned!
-      await act(async () => {
-        store.actions.setSidebarCollapsed(false)
-      })
       assert.ok(host.querySelector('.workspace-tab-bar') !== null)
 
       // 3. Navigate to Notes Library with sp.note=one.md, pin it, update to sp.note=two.md -> stays 1 tab!
@@ -694,10 +834,19 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       await flushMicrotasks()
       const menuText = document.body.textContent ?? ''
+      assert.ok(menuText.includes('在右侧分屏打开'), 'zh-CN context menu renders 在右侧分屏打开')
       assert.ok(menuText.includes('固定标签页'), 'zh-CN context menu renders 固定标签页')
       assert.ok(menuText.includes('关闭其他标签页'), 'zh-CN context menu renders 关闭其他标签页')
       assert.ok(menuText.includes('关闭右侧标签页'), 'zh-CN context menu renders 关闭右侧标签页')
       assert.ok(menuText.includes('全部关闭'), 'zh-CN context menu renders 全部关闭')
+
+      // Close open context menu and flush Radix close macrotask before continuing.
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
 
       await act(async () => {
         store.setLocale('en')
@@ -746,6 +895,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.ok(host.querySelector('[data-tab-key="screen:builtin:notes/library"]') === null)
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
     } finally {
+      window.matchMedia = origMatchMedia
       await act(async () => {
         root.unmount()
       })
@@ -753,7 +903,213 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('App.tsx placement: mounts <WorkspaceTabBar /> inside main.helmx-main-stage directly ABOVE .helmx-panes.has-right', { timeout: 60_000 }, async () => {
+  test('DOM interactions: trailing [+] opens #/a/<profile>, sole standby fixed: true, closing sole conv lands on #/a/<profile>, Split right menu', { timeout: 60_000 }, async () => {
+    const profiles: Profile[] = [
+      { id: 'assistant', name: 'Personal Assistant', description: '', skills: [] },
+      { id: 'coder', name: 'Coder', description: '', skills: [] },
+    ]
+    const conv1 = makeConv(1, { title: 'Coding Thread', profileId: 'coder', status: 'idle' })
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [conv1],
+      profiles,
+      plugins: [makePlugin('builtin:notes')],
+      uiContributions: NOTES_UI,
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            TooltipProvider,
+            null,
+            e(HelmxExternalStoreContext.Provider, { value: store }, e(WorkspaceTabBar)),
+          ),
+        )
+      })
+
+      // 1. Sole conversation tab renders close button; clicking close lands on active profile standby #/a/coder with fixed: true (no close button).
+      const soleConvClose = host.querySelector<HTMLButtonElement>('[data-tab-key="c/1"] .helmx-tab-strip-close')
+      assert.ok(soleConvClose !== null, 'sole conversation tab exposes close button')
+      await act(async () => {
+        soleConvClose!.click()
+      })
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+      assert.equal(formatLocationHash(store.getLocationState()), '#/a/coder')
+
+      const standbyTab = host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')
+      assert.ok(standbyTab !== null)
+      assert.equal(standbyTab.getAttribute('data-fixed'), 'true', 'sole standby tab is fixed')
+      assert.ok(
+        standbyTab.querySelector('.helmx-tab-strip-close') === null,
+        'sole standby tab omits close button',
+      )
+
+      // 2. Context menu "Split right" on sole standby tab via active-tab `...` menu calls openTarget(target, { split: true }).
+      const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')
+      assert.ok(stripMenuBtn !== null, 'active-tab menu button stays openable on sole standby tab')
+      await act(async () => {
+        stripMenuBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      })
+      const splitRightItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (el) => el.textContent?.trim() === 'Split right',
+      )
+      assert.ok(splitRightItem !== undefined, 'active-tab menu includes Split right')
+      await act(async () => {
+        splitRightItem!.click()
+      })
+      assert.deepEqual(store.getRightStack(), [{ kind: 'agent', profileId: 'coder' }])
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
+      // 3. Open Notes Library with sp.* params and pin it -> right-click "Split right" splits exact target with params!
+      await act(async () => {
+        store.actions.openTarget({
+          kind: 'screen',
+          pluginId: 'builtin:notes',
+          screenId: 'library',
+          params: { note: 'roadmap.md' },
+        })
+      })
+      const notesTab = host.querySelector<HTMLElement>('[data-tab-key="screen:builtin:notes/library"]')!
+      assert.ok(notesTab !== null)
+      await act(async () => {
+        notesTab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 20 }))
+      })
+      await flushMicrotasks()
+      const ctxSplitRight = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (el) => el.textContent?.trim() === 'Split right',
+      )
+      assert.ok(ctxSplitRight !== undefined)
+      await act(async () => {
+        ctxSplitRight!.click()
+      })
+      assert.deepEqual(store.getRightStack(), [
+        {
+          kind: 'screen',
+          pluginId: 'builtin:notes',
+          screenId: 'library',
+          params: { note: 'roadmap.md' },
+        },
+      ])
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
+      // 4. Clicking trailing [+] opens #/a/<profile> (preferred profile when conversation is active, else first human-selectable).
+      await act(async () => {
+        store.actions.closeRightStage()
+        store.actions.openTarget({ kind: 'overview' })
+      })
+      const addBtn = host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')
+      assert.ok(addBtn !== null)
+      assert.equal(addBtn.getAttribute('aria-label'), 'New topic')
+      await act(async () => {
+        addBtn.click()
+      })
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
+      assert.equal(formatLocationHash(store.getLocationState()), '#/a/assistant')
+
+      // 5. Removing all human-selectable profiles omits the trailing [+] button cleanly.
+      await act(async () => {
+        store.updateLive((s) => ({ ...s }))
+        const catalogOnly = makeTestStore({
+          primaryTarget: { kind: 'overview' },
+          profiles: [],
+        })
+        root.render(
+          e(
+            TooltipProvider,
+            null,
+            e(HelmxExternalStoreContext.Provider, { value: catalogOnly }, e(WorkspaceTabBar)),
+          ),
+        )
+      })
+      assert.ok(host.querySelector('.workspace-tab-add-btn') === null, '[+] omitted when no human-selectable profile exists')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+
+  test('DOM interactions: Close All from [c/1, agent:coder (active)] settles on sole fixed agent:coder without falling back to c/1 profile', { timeout: 60_000 }, async () => {
+    const profiles: Profile[] = [
+      { id: 'assistant', name: 'Personal Assistant', description: '', skills: [] },
+      { id: 'coder', name: 'Coder', description: '', skills: [] },
+    ]
+    const conv1 = makeConv(1, { title: 'Assistant Working', profileId: 'assistant', status: 'working' })
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [conv1],
+      profiles,
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            TooltipProvider,
+            null,
+            e(HelmxExternalStoreContext.Provider, { value: store }, e(WorkspaceTabBar)),
+          ),
+        )
+      })
+
+      await act(async () => {
+        store.actions.openTarget({ kind: 'agent', profileId: 'coder' })
+      })
+
+      assert.equal(host.querySelectorAll('[role="tab"]').length, 2)
+      assert.ok(host.querySelector('[data-tab-key="c/1"]') !== null)
+      const coderTabBefore = host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')
+      assert.ok(coderTabBefore !== null)
+      assert.equal(coderTabBefore.getAttribute('data-fixed'), null)
+
+      const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
+      assert.ok(stripMenuBtn !== null)
+      await act(async () => {
+        stripMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      })
+      const closeAllItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (el) => el.textContent?.trim() === 'Close all',
+      )
+      assert.ok(closeAllItem !== undefined, 'active-tab menu includes Close all')
+      await act(async () => {
+        closeAllItem!.click()
+      })
+
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+      assert.equal(formatLocationHash(store.getLocationState()), '#/a/coder')
+      assert.equal(host.querySelectorAll('[role="tab"]').length, 1)
+      assert.ok(host.querySelector('[data-tab-key="c/1"]') === null)
+      const coderTabAfter = host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')
+      assert.ok(coderTabAfter !== null)
+      assert.equal(coderTabAfter.getAttribute('data-fixed'), 'true')
+      assert.ok(coderTabAfter.querySelector('.helmx-tab-strip-close') === null)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+
+  test('App.tsx placement: mounts <WorkspaceTabBar /> inside .helmx-primary-pane directly above primary pane content', { timeout: 60_000 }, async () => {
     const origMatchMedia = window.matchMedia
     window.matchMedia = ((query: string): MediaQueryList => {
       const matches = query.includes('min-width: 1024px')
@@ -824,18 +1180,19 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       await waitForCondition(
         () =>
-          host.querySelector('main.helmx-main-stage > .workspace-tab-bar') !== null &&
+          host.querySelector('.helmx-primary-pane > .workspace-tab-bar') !== null &&
           host.querySelector('.helmx-panes.has-right > .helmx-right-pane') !== null,
       )
 
       const mainStage = host.querySelector<HTMLElement>('main.helmx-main-stage')!
-      const tabBar = mainStage.querySelector<HTMLElement>(':scope > .workspace-tab-bar')!
       const panes = mainStage.querySelector<HTMLElement>(':scope > .helmx-panes.has-right')!
       const primaryPane = panes.querySelector<HTMLElement>(':scope > .helmx-primary-pane')!
       const rightPane = panes.querySelector<HTMLElement>(':scope > .helmx-right-pane')!
+      const tabBar = primaryPane.querySelector<HTMLElement>(':scope > .workspace-tab-bar')!
 
-      assert.ok(tabBar.nextElementSibling === panes, 'WorkspaceTabBar sits immediately above .helmx-panes')
-      assert.ok(primaryPane.querySelector('.workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount inside .helmx-primary-pane')
+      assert.ok(tabBar !== null, 'WorkspaceTabBar mounts as first child inside .helmx-primary-pane')
+      assert.ok(primaryPane.firstElementChild === tabBar, 'WorkspaceTabBar is the first element child of .helmx-primary-pane')
+      assert.ok(mainStage.querySelector(':scope > .workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount directly under main.helmx-main-stage')
       assert.ok(rightPane.querySelector('.workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount inside .helmx-right-pane')
       assert.ok(primaryPane.querySelector('.pane-topbar') !== null, 'primary pane retains its 46px .pane-topbar')
       assert.ok(rightPane.querySelector('.right-stage-wb-header') !== null, 'right pane retains its aligned 46px header')

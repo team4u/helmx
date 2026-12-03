@@ -1,18 +1,27 @@
 /**
  * Host workspace multi-tab bar (`@helmx/web`).
  *
- * Mounted inside `<main className="helmx-main-stage">` directly above `.helmx-panes`
- * so `.helmx-primary-pane` and `.helmx-right-pane` keep their `46px` `.pane-topbar`
- * headers horizontally aligned on the exact same baseline.
+ * Mounted inside `.helmx-primary-pane` directly above the primary pane content
+ * (always visible on desktop for zero layout shift & 100% discoverability;
+ * shown on mobile `<= 860px` once 2+ tabs are open).
  *
  * URL hash (`location.hash`) remains the single source of truth for the active
  * `primaryTarget`; background tabs are never serialized into the hash, and closing
  * a tab never deletes the underlying conversation.
  */
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
-import { TabStrip, type TabStripLabels } from '@helmx/ui'
+import {
+  DropdownMenuItem,
+  HelmxIcon,
+  IconButton,
+  TabStrip,
+  Tooltip,
+  type TabStripItem,
+  type TabStripLabels,
+} from '@helmx/ui'
 import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
 import { useIsomorphicLayoutEffect } from '../conversation/agent-standby/use-isomorphic-layout-effect.js'
+import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { defaultSpaceTarget } from '../lib/space-navigation.js'
 import {
@@ -23,10 +32,10 @@ import {
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
-  useSidebarCollapsed,
   useStoreActions,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import {
   activateWorkspaceTab,
   closeAllWorkspaceTabs,
@@ -38,6 +47,7 @@ import {
   loadWorkspaceTabs,
   pinWorkspaceTab,
   reconcileWorkspaceTabsCatalog,
+  resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabTarget,
   saveWorkspaceTabs,
   seedSinglePreviewWorkspaceTab,
@@ -55,7 +65,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const { kernelBootId } = useAuthConnection()
   const { primaryTarget } = useLocationTargets()
   const homeLandingPending = useHomeLandingPending()
-  const sidebarCollapsed = useSidebarCollapsed()
+  const isMobileViewport = useMaxWidthMediaQuery(860)
   const conversations = useConversations()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
@@ -199,6 +209,26 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       }
 
       saveWorkspaceTabs(next)
+      const standbyProfileId = resolvePrimaryNewTopicProfileId({
+        primaryTarget: primaryTargetRef.current,
+        conversations: catalogRef.current.conversations,
+        profiles: catalogRef.current.profiles,
+        plugins: catalogRef.current.plugins,
+      })
+      if (standbyProfileId !== null) {
+        const standbyFallback: ResolvedTarget = { kind: 'agent', profileId: standbyProfileId }
+        if (isSameResolvedTarget(standbyFallback, primaryTargetRef.current)) {
+          const seeded = seedSinglePreviewWorkspaceTab(primaryTargetRef.current, catalogRef.current)
+          stateRef.current = seeded
+          setState(seeded)
+          return
+        }
+        stateRef.current = next
+        setState(next)
+        openTarget(standbyFallback, { history: 'replace' })
+        return
+      }
+
       const fallback = defaultSpaceTarget('conversations', {
         conversations: catalogRef.current.conversations as ConversationSummary[],
         profiles: catalogRef.current.profiles as Profile[],
@@ -282,6 +312,61 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     commitAfterClose(prevActiveKey, next)
   }, [commitAfterClose])
 
+  const newTopicProfileId = useMemo(
+    () =>
+      resolvePrimaryNewTopicProfileId({
+        primaryTarget,
+        conversations,
+        profiles,
+        plugins,
+      }),
+    [primaryTarget, conversations, profiles, plugins],
+  )
+
+  const handleNewTopic = useCallback(() => {
+    if (newTopicProfileId === null) return
+    openStandbyWithFocus({ panel: 'primary', profileId: newTopicProfileId }, () => {
+      openTarget({ kind: 'agent', profileId: newTopicProfileId }, { history: 'push' })
+    })
+  }, [newTopicProfileId, openTarget])
+
+  const trailing = useMemo(
+    () =>
+      newTopicProfileId !== null ? (
+        <Tooltip content={t('shell.tabs.newTopic')} side="bottom">
+          <IconButton
+            variant="ghost"
+            size="sm"
+            icon={<HelmxIcon name="plus" size={13} />}
+            className="workspace-tab-add-btn"
+            aria-label={t('shell.tabs.newTopic')}
+            onClick={handleNewTopic}
+          />
+        </Tooltip>
+      ) : undefined,
+    [handleNewTopic, newTopicProfileId, t],
+  )
+
+  const renderContextMenuItems = useCallback(
+    (item: TabStripItem, closeMenu: () => void): ReactNode => {
+      const target = resolveWorkspaceTabTarget(stateRef.current, item.key)
+      if (target === null) return null
+      return (
+        <DropdownMenuItem
+          icon="columns"
+          onSelect={() => {
+            closeMenu()
+            const latestTarget = resolveWorkspaceTabTarget(stateRef.current, item.key) ?? target
+            openTarget(latestTarget, { split: true })
+          }}
+        >
+          {t('shell.tabs.splitRight')}
+        </DropdownMenuItem>
+      )
+    },
+    [openTarget, t],
+  )
+
   const labels = useMemo<TabStripLabels>(
     () => ({
       close: t('shell.tabs.close'),
@@ -297,7 +382,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     [t],
   )
 
-  if (!shouldShowWorkspaceTabBar(state, { sidebarCollapsed, homeLandingPending })) {
+  if (!shouldShowWorkspaceTabBar(state, { isMobileViewport, homeLandingPending })) {
     return null
   }
 
@@ -314,6 +399,8 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       onCloseOthers={handleCloseOthers}
       onCloseToRight={handleCloseToRight}
       onCloseAll={handleCloseAll}
+      renderContextMenuItems={renderContextMenuItems}
+      trailing={trailing}
       labels={labels}
     />
   )
