@@ -11,10 +11,12 @@
  *   entry, re-checks it after its await (file lock) and commits through one `WriteGuard.runSync()` block of
  *   synchronous `fs` primitives: the live check and every final mutation (atomic temp+fsync+rename, prune, removal)
  *   share one JS turn with no `await` in between, so a closing or fatal host never lands bytes on disk;
- * - A custom skill save is all-or-nothing for readers: a SKILL.md-only update is one atomic file replacement, and a
- *   bundle with references is built completely in a hidden staging copy before a directory-rename swap publishes
- *   it (failed staging changes nothing; a failed swap restores the previous bundle), so the visible bundle is always
- *   either the previous or the complete new one;
+ * - A custom skill save never exposes a half-updated bundle. A SKILL.md-only update is one atomic file replacement;
+ *   a bundle with references (or a new skill) is built completely in a hidden staging copy on the same filesystem
+ *   and published by a directory-rename swap inside the caller's synchronous turn, so an in-process reader only ever
+ *   sees the previous or the complete new bundle. An external filesystem reader may observe the instant between the
+ *   two renames as a missing directory (never a mixed one); a process killed in that instant leaves the previous
+ *   copy beside the missing bundle, swept by the next save/delete of the same id;
  * - Path and byte validation (id, in-bundle path, frontmatter, per-file byte budget, every directory segment
  *   between the skills root and each target being a real directory) completes before the commit block; the atomic
  *   primitives would otherwise follow an intermediate symlinked directory, so the verified chain and the write
@@ -34,7 +36,6 @@ import fs, {
   rmdirSync,
   rmSync,
   symlinkSync,
-  unlinkSync,
   type Stats,
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -391,10 +392,11 @@ export class SkillService {
    * - Rejects overwriting any managed skill (both in-memory active `managedSkillIds` and
    *   disabled plugins' on-disk `managedByPlugin` directories) with `403 managed_skill_readonly`;
    * - Enforces lstat/realpath symlink escape protection on every directory and target file;
-   * - Publishes the new bundle all-or-nothing under a per-skill lock as one guarded synchronous commit (no `await`
-   *   between the live guard check and the last rename/unlink): readers see either the previous or the complete new
-   *   bundle, never a half-updated mix. When `references` is omitted, existing reference files are preserved; when
-   *   provided (including `{}`), undeclared non-`SKILL.md` files in the bundle are pruned cleanly.
+   * - Never exposes a half-updated bundle: the new bundle is published under a per-skill lock as one guarded
+   *   synchronous commit (no `await` between the live guard check and the last rename/unlink), so in-process readers
+   *   see either the previous or the complete new bundle (see `commitCustomSkillBundle` for the external-reader
+   *   caveat). When `references` is omitted, existing reference files are preserved; when provided (including `{}`),
+   *   undeclared non-`SKILL.md` files in the bundle are pruned cleanly.
    */
   async saveCustomSkill(skillId: string, input: CustomSkillSaveInput): Promise<SkillSummary> {
     this.guard.check()
@@ -508,11 +510,12 @@ export class SkillService {
         }
       }
 
-      // One guarded synchronous commit, all-or-nothing for readers: a SKILL.md-only update of an existing bundle is
-      // a single atomic file replacement; otherwise (new skill, or references declared) the complete new bundle is
-      // built in a hidden staging copy and published by a directory-rename swap. Staging, swap and the live guard
-      // check share this JS turn, so a host that closes or turns fatal after the check can no longer interleave —
-      // a closed host before the check changes nothing, and a failure inside the block leaves the previous bundle.
+      // One guarded synchronous commit that never exposes a half-updated bundle: a SKILL.md-only update of an
+      // existing bundle is a single atomic file replacement; otherwise (new skill, or references declared) the
+      // complete new bundle is built in a hidden staging copy and published by a directory-rename swap. Staging,
+      // swap and the live guard check share this JS turn, so a host that closes or turns fatal after the check can
+      // no longer interleave — a closed host before the check changes nothing, and a failure inside the block
+      // leaves the previous bundle in place.
       this.guard.runSync(() => {
         if (validatedRefs === undefined && lstatOrNull(dir) !== undefined) {
           atomicWriteFileSync(join(dir, 'SKILL.md'), skillMd)
@@ -1049,7 +1052,7 @@ function pruneUndeclaredCustomSkillFiles(skillDir: string, declared: ReadonlySet
  * removal already pruned it; every other error propagates. */
 function unlinkPrunedEntry(target: string): void {
   try {
-    unlinkSync(target)
+    fs.unlinkSync(target)
   } catch (err) {
     if (!isErrno(err, 'ENOENT')) throw err
   }
@@ -1062,8 +1065,9 @@ interface StagedCustomSkillBundle {
 }
 
 /**
- * Publish a complete new custom skill bundle all-or-nothing: readers see either the previous bundle or the new
- * one, never a half-updated mix. Runs inside the caller's guarded synchronous turn.
+ * Publish a complete new custom skill bundle without ever exposing a half-updated one. Runs inside the caller's
+ * guarded synchronous turn: in-process readers only ever see the previous or the complete new bundle, while an
+ * external filesystem reader may briefly see the directory missing between the two renames (see the crash note).
  *
  * 1. Staging (hidden, nothing visible changes): the current bundle is cloned verbatim (or an empty directory is
  *    created for a new skill) and the declared files are written and pruned inside the copy. Any failure here
@@ -1192,7 +1196,7 @@ function sweepCustomSkillResidue(rootReal: string, skillId: string): void {
     const st = lstatOrNull(path)
     if (st === undefined) continue
     // `rmSync(force)` silently keeps a dangling link and follows a link to a directory; a link is unlinked by name.
-    if (st.isSymbolicLink()) unlinkSync(path)
+    if (st.isSymbolicLink()) fs.unlinkSync(path)
     else fs.rmSync(path, { recursive: true, force: true })
   }
 }

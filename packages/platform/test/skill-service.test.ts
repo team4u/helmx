@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { after, test, type TestContext } from 'node:test'
 import fs, { existsSync } from 'node:fs'
 import fsp from 'node:fs/promises'
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { HelmxError, MAX_SKILL_FILE_BYTES } from '@helmx/protocol'
@@ -678,7 +678,7 @@ test('skills: saveCustomSkill commits the whole bundle in one synchronous turn �
  * every other call passes through. Returns the mock plus the number of injected failures. */
 function failFsCalls(
   t: TestContext,
-  name: 'renameSync' | 'rmSync' | 'lstatSync',
+  name: 'renameSync' | 'rmSync' | 'lstatSync' | 'unlinkSync',
   match: (src: string, dest?: string) => boolean,
   code = 'EIO',
 ): { injected: () => number; restore: () => void } {
@@ -702,7 +702,6 @@ async function rejection(run: () => Promise<unknown>): Promise<unknown> {
     (error: unknown) => error,
   )
 }
-const isHelmx = (code: string, status: number) => (err: unknown) => err instanceof HelmxError && err.code === code && err.status === status
 const RESIDUE_RE = /^\.demo\.[0-9a-f-]+\.(?:staging|previous)$/
 
 /** Seed a custom bundle with content every save must preserve verbatim: a hidden entry and a build directory. */
@@ -714,35 +713,66 @@ async function seedPreservedContent(dataDir: string): Promise<void> {
   await writeFile(join(dir, 'node_modules', 'dep', 'index.js'), '// build\n')
 }
 
-test('skills: saveCustomSkill with references is all-or-nothing — a failed staging write leaves the previous bundle byte-identical and no residue', { timeout: 60_000 }, async (t) => {
+/** Byte-exact snapshot with metadata (type, mode, size, mtime) of every entry under `root`: proves a failed save
+ * leaves the previous bundle's bytes, references and metadata untouched. */
+async function snapshotTree(root: string): Promise<string[]> {
+  const out: string[] = []
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    for (const entry of (await readdir(dir)).sort()) {
+      const full = join(dir, entry)
+      const rel = prefix + entry
+      const st = await lstat(full)
+      if (st.isSymbolicLink()) out.push(`link ${rel} -> ${await readlink(full)}`)
+      else if (st.isDirectory()) {
+        out.push(`dir ${rel} ${st.mode & 0o7777}`)
+        await walk(full, `${rel}/`)
+      } else out.push(`file ${rel} ${st.mode & 0o7777} ${st.size} ${st.mtimeMs} ${(await readFile(full)).toString('base64')}`)
+    }
+  }
+  await walk(root, '')
+  return out
+}
+
+test('skills: saveCustomSkill never exposes a half-updated bundle — a failed staging write or prune leaves the previous bundle byte-for-byte and metadata identical, no residue', { timeout: 60_000 }, async (t) => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
-  await seedSkill(dataDir, 'demo', ['references/keep.md'])
+  await seedSkill(dataDir, 'demo', ['references/keep.md', 'references/retired.md'])
   await seedPreservedContent(dataDir)
-  const before = await snapshotFiles(dataDir)
-  // The second declared reference fails to commit inside the hidden staging copy (SKILL.md and the first one landed there).
-  const failing = failFsCalls(t, 'renameSync', (_src, dest) => /[\\/]\.demo\.[0-9a-f-]+\.staging[\\/]references[\\/]b\.md$/.test(dest ?? ''))
+  const before = await snapshotTree(dataDir)
+  const next = {
+    skillMd: '---\nname: demo v2\ndescription: must not land\n---\nv2\n',
+    references: { 'references/a.md': '# a\n', 'references/b.md': '# b\n' },
+  }
 
-  await assert.rejects(
-    () =>
-      skills.saveCustomSkill('demo', {
-        skillMd: '---\nname: demo v2\ndescription: must not land\n---\nv2\n',
-        references: { 'references/a.md': '# a\n', 'references/b.md': '# b\n' },
-      }),
-    isErrno('EIO'),
-  )
-  assert.equal(failing.injected(), 1)
-  assert.deepEqual(await snapshotFiles(dataDir), before, 'the previous bundle must stay byte-identical (no new SKILL.md, no partial reference)')
-  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'the staging copy is removed')
+  // The second declared reference fails to commit inside the hidden staging copy (SKILL.md and the first one landed there).
+  const write = failFsCalls(t, 'renameSync', (_src, dest) => /[\\/]\.demo\.[0-9a-f-]+\.staging[\\/]references[\\/]b\.md$/.test(dest ?? ''))
+  await assert.rejects(() => skills.saveCustomSkill('demo', next), isErrno('EIO'))
+  assert.equal(write.injected(), 1, 'the failure happens after SKILL.md and the first reference were already written in staging')
+  write.restore()
+
+  // The prune of an undeclared reference inside the staging copy fails (every file of the new bundle was written already).
+  const prune = failFsCalls(t, 'unlinkSync', (src) => /[\\/]\.demo\.[0-9a-f-]+\.staging[\\/]references[\\/]retired\.md$/.test(src), 'EACCES')
+  await assert.rejects(() => skills.saveCustomSkill('demo', next), isErrno('EACCES'))
+  assert.equal(prune.injected(), 1)
+  prune.restore()
+
+  assert.deepEqual(await snapshotTree(dataDir), before, 'the previous bundle keeps its bytes, references and metadata (no new SKILL.md, no partial reference, nothing pruned)')
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'the staging copy is removed after every failure')
   assert.equal(await skills.readFile('demo'), await readFile(join(dataDir, 'skills', 'demo', 'SKILL.md'), 'utf8'))
+
+  // A brand-new skill whose second reference fails is never published: no directory, no residue.
+  const freshWrite = failFsCalls(t, 'renameSync', (_src, dest) => /[\\/]\.fresh\.[0-9a-f-]+\.staging[\\/]references[\\/]b\.md$/.test(dest ?? ''))
+  await assert.rejects(() => skills.saveCustomSkill('fresh', next), isErrno('EIO'))
+  assert.equal(existsSync(join(dataDir, 'skills', 'fresh')), false, 'no half-built bundle is left behind')
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'])
 })
 
-test('skills: saveCustomSkill — a failed swap restores the previous bundle and leaves no residue', { timeout: 60_000 }, async (t) => {
+test('skills: saveCustomSkill — a failed swap restores the previous bundle (bytes, references and metadata) and leaves no residue', { timeout: 60_000 }, async (t) => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
-  await seedSkill(dataDir, 'demo', ['references/keep.md'])
+  await seedSkill(dataDir, 'demo', ['references/keep.md', 'references/retired.md'])
   await seedPreservedContent(dataDir)
-  const before = await snapshotFiles(dataDir)
+  const before = await snapshotTree(dataDir)
   const dir = join(dataDir, 'skills', 'demo')
   // The live bundle moved aside, but publishing the staged copy fails; the previous bundle must be renamed back.
   const failing = failFsCalls(t, 'renameSync', (src, dest) => /[\\/]\.demo\.[0-9a-f-]+\.staging$/.test(src) && dest === dir)
@@ -752,7 +782,7 @@ test('skills: saveCustomSkill — a failed swap restores the previous bundle and
     isErrno('EIO'),
   )
   assert.equal(failing.injected(), 1)
-  assert.deepEqual(await snapshotFiles(dataDir), before, 'the restored previous bundle is byte-identical')
+  assert.deepEqual(await snapshotTree(dataDir), before, 'the restored previous bundle is byte-for-byte and metadata identical (undeclared references included)')
   assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'neither the staging nor the previous copy remains')
   failing.restore()
 
@@ -760,7 +790,7 @@ test('skills: saveCustomSkill — a failed swap restores the previous bundle and
   const aside = failFsCalls(t, 'renameSync', (src, dest) => src === dir && /[\\/]\.demo\.[0-9a-f-]+\.previous$/.test(dest ?? ''))
   assert.ok(isErrno('EIO')(await rejection(() => skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v2\n---\nv2\n', references: {} }))))
   assert.equal(aside.injected(), 1)
-  assert.deepEqual(await snapshotFiles(dataDir), before)
+  assert.deepEqual(await snapshotTree(dataDir), before)
   assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'the staged copy is discarded when the live bundle cannot move aside')
   aside.restore()
 
