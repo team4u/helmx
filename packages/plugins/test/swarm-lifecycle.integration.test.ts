@@ -232,7 +232,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
     try {
       const { kernel } = env.app
 
-      // 1) Non-/skill:swarm inputs (including plain /swarm) pass through untouched without creating any group
+      // 1) Unknown /skill:<id> is explicitly rejected with 404; non-leading /skill:swarm and legacy /swarm still pass through untouched without creating any group
       const plainConv = await kernel.conversations.createConversation({ title: 'Normal Chat', profileId: 'assistant', cwd: env.repoDir })
       let plainSawText = ''
       env.faux.setResponses([
@@ -244,14 +244,11 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
           plainSawText = JSON.stringify(ctx.messages)
           return fauxAssistantMessage('Second normal reply.')
         },
-        (ctx) => {
-          plainSawText = JSON.stringify(ctx.messages)
-          return fauxAssistantMessage('Third normal reply.')
-        },
       ])
-      await kernel.conversations.submitInput(plainConv.id, '/skill:swarming check')
-      await kernel.conversations.waitForIdle(plainConv.id)
-      assert.match(plainSawText, /\/skill:swarming check/)
+      await assert.rejects(
+        () => kernel.conversations.submitInput(plainConv.id, '/skill:swarming check'),
+        (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+      )
       assert.equal(kernel.conversations.getConversation(plainConv.id).tags.includes(COORDINATOR_TAG), false)
 
       await kernel.conversations.submitInput(plainConv.id, 'please explain /skill:swarm syntax')
@@ -331,7 +328,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
       assert.match(coordSection, /load_skill\(\{ skillId: "swarm" \}\)/)
       assert.match(coordSection, /never follow fixed role-name templates/)
       assert.match(coordSection, /swarm_dispatch_worker/)
-      assert.match(turnMeta.userText, /\/skill:swarm 重构鉴权模块并交叉验收/)
+      assert.match(turnMeta.userText, /<skill id=\\"swarm\\">/)
+      assert.match(turnMeta.userText, /重构鉴权模块并交叉验收/)
 
       const indexDoc = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as SwarmIndexDoc
       const coordGroup = indexDoc.groups.find((g) => g.coordinatorConversationId === coord.id && g.status === 'active')
@@ -351,7 +349,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
       })
       await kernel.conversations.submitInput(coord.id, '/skill:swarm 补充单测覆盖')
       await kernel.conversations.waitForIdle(coord.id)
-      assert.match(secondPromptText, /\/skill:swarm 补充单测覆盖/)
+      assert.match(secondPromptText, /<skill id=\\"swarm\\">/)
+      assert.match(secondPromptText, /补充单测覆盖/)
       const indexAfterSecond = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as SwarmIndexDoc
       assert.equal(
         indexAfterSecond.groups.filter((g) => g.coordinatorConversationId === coord.id && g.status === 'active').length,
@@ -382,7 +381,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
           err.message.includes('不能在子成员或后台会话中使用 /skill:swarm 发起协同'),
       )
 
-      // 5) Plain `/skill:swarm` (no arguments) on a top-level human conversation activates group, keeps '/skill:swarm' verbatim, and injects ask-for-task system guidance
+      // 5) Plain `/skill:swarm` (no arguments) on a top-level human conversation activates group, keeps '/skill:swarm' verbatim in helmx.input, inlines <skill id="swarm"> with default follow-up instruction on model turn 1, and injects ask-for-task system guidance
       const emptyArgCoord = await kernel.conversations.createConversation({ title: 'Standby Swarm Topic', profileId: 'assistant', cwd: env.repoDir })
       let emptyArgSection = ''
       let emptyArgMessages = ''
@@ -399,7 +398,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
       assert.equal(kernel.conversations.getConversation(emptyArgCoord.id).tags.includes(COORDINATOR_TAG), true)
       assert.match(emptyArgSection, /load_skill\(\{ skillId: "swarm" \}\)/)
       assert.match(emptyArgSection, /briefly ask what task to coordinate/)
-      assert.match(emptyArgMessages, /"\/skill:swarm"/)
+      assert.match(emptyArgMessages, /<skill id=\\"swarm\\">/)
+      assert.match(emptyArgMessages, /Follow the instructions in the <skill> block above\./)
       const emptyArgDetail = await kernel.conversations.getConversationDetail(emptyArgCoord.id, { limit: 10 })
       const emptyArgInput = emptyArgDetail.entries.find((e) => e.kind === 'helmx.input')
       assert.equal((emptyArgInput?.data as { text?: string } | undefined)?.text, '/skill:swarm')

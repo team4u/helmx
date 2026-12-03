@@ -60,8 +60,8 @@ test('profiles starters：非法形状显式拒绝（不静默丢弃/截断）',
 
   const bad: Array<[unknown, RegExp]> = [
     [{ id: 'bad', starters: 'not-array' }, /starters must be/],
-    [{ id: 'bad', starters: [{ label: 'x', prompt: 'y', extra: 1 }] }, /only accept label, prompt, pinToEmpty, model, and thinkingLevel fields/],
-    [{ id: 'bad', starters: [['label', 'prompt']] }, /starters\[0\] must be \{ label, prompt, pinToEmpty\?, model\?, thinkingLevel\? \} object/],
+    [{ id: 'bad', starters: [{ label: 'x', prompt: 'y', extra: 1 }] }, /only accept label, prompt, pinToEmpty, model, thinkingLevel, and modelScope fields/],
+    [{ id: 'bad', starters: [['label', 'prompt']] }, /starters\[0\] must be \{ label, prompt, pinToEmpty\?, model\?, thinkingLevel\?, modelScope\? \} object/],
     [{ id: 'bad', starters: [{ label: '', prompt: 'y' }] }, /label cannot be empty after trimming/],
     [{ id: 'bad', starters: [{ label: '   ', prompt: 'y' }] }, /label cannot be empty after trimming/],
     [{ id: 'bad', starters: [{ label: 'x', prompt: '' }] }, /prompt cannot be pure whitespace/],
