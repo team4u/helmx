@@ -209,6 +209,7 @@ interface CacheEntry {
   mime: string
   refCount: number
   lastReleasedSeq: number
+  generation: number
 }
 
 interface InflightFetch {
@@ -225,7 +226,7 @@ export class VaultAssetBlobCache {
   private readonly entries = new Map<string, CacheEntry>()
   private readonly inflight = new Map<string, InflightFetch>()
   private releaseSeq = 0
-  private disposed = false
+  private generation = 0
 
   constructor(fetchRoute: PluginRouteFetcher, options: VaultAssetBlobCacheOptions = {}) {
     this.fetchRoute = fetchRoute
@@ -236,7 +237,6 @@ export class VaultAssetBlobCache {
 
   /** Increment ref-count on an already cached entry (returns false if absent). */
   retain(assetPath: string): boolean {
-    if (this.disposed) return false
     const entry = this.entries.get(assetPath)
     if (entry === undefined) return false
     entry.refCount += 1
@@ -263,7 +263,8 @@ export class VaultAssetBlobCache {
    * idempotent `release()` handle, and rejects non-inline-safe responses.
    */
   async acquire(assetPath: string, signal?: AbortSignal): Promise<AcquiredAssetBlob | null> {
-    if (this.disposed || signal?.aborted) return null
+    if (signal?.aborted) return null
+    const epoch = this.generation
 
     const existing = this.entries.get(assetPath)
     if (existing !== undefined) {
@@ -271,14 +272,16 @@ export class VaultAssetBlobCache {
     }
 
     let flight = this.inflight.get(assetPath)
-    if (flight === undefined) {
+    if (flight === undefined || flight.controller.signal.aborted) {
       const controller = new AbortController()
-      const promise = this.loadEntry(assetPath, controller.signal).finally(() => {
-        if (this.inflight.get(assetPath) === flight) {
+      let createdFlight: InflightFetch | undefined
+      const promise = this.loadEntry(assetPath, controller.signal, epoch).finally(() => {
+        if (createdFlight !== undefined && this.inflight.get(assetPath) === createdFlight) {
           this.inflight.delete(assetPath)
         }
       })
-      flight = { controller, waiters: 0, promise }
+      createdFlight = { controller, waiters: 0, promise }
+      flight = createdFlight
       this.inflight.set(assetPath, flight)
     }
 
@@ -291,6 +294,9 @@ export class VaultAssetBlobCache {
       waiterDetached = true
       activeFlight.waiters -= 1
       if (activeFlight.waiters <= 0) {
+        if (this.inflight.get(assetPath) === activeFlight) {
+          this.inflight.delete(assetPath)
+        }
         activeFlight.controller.abort()
       }
     }
@@ -305,8 +311,8 @@ export class VaultAssetBlobCache {
 
     try {
       const loaded = await activeFlight.promise
-      if (this.disposed || signal?.aborted || loaded === null) {
-        if (loaded !== null && loaded.refCount === 0) {
+      if (this.generation !== epoch || signal?.aborted || loaded === null) {
+        if (loaded !== null && loaded.generation === this.generation && loaded.refCount === 0) {
           this.evictIdleIfNeeded()
         }
         return null
@@ -323,10 +329,14 @@ export class VaultAssetBlobCache {
     }
   }
 
-  /** Revoke all cached `blob:` URLs and abort any in-flight fetches (call on screen unmount). */
+  /**
+   * Revoke all currently cached `blob:` URLs and abort any in-flight fetches.
+   * Advances `generation` rather than permanently disabling future `acquire()` calls so a
+   * `useMemo`-backed cache stays healthy across React `<StrictMode>` effect replay and
+   * `<Activity>` hide -> show transitions.
+   */
   disposeAll(): void {
-    if (this.disposed) return
-    this.disposed = true
+    this.generation += 1
     for (const flight of this.inflight.values()) {
       flight.controller.abort()
     }
@@ -348,6 +358,7 @@ export class VaultAssetBlobCache {
 
   private checkoutEntry(entry: CacheEntry): AcquiredAssetBlob {
     entry.refCount += 1
+    const entryGeneration = entry.generation
     let released = false
     return {
       url: entry.url,
@@ -355,28 +366,33 @@ export class VaultAssetBlobCache {
       release: () => {
         if (released) return
         released = true
+        if (this.generation !== entryGeneration) return
         this.release(entry.assetPath)
       },
     }
   }
 
-  private async loadEntry(assetPath: string, signal: AbortSignal): Promise<CacheEntry | null> {
-    if (this.disposed || signal.aborted) return null
+  private async loadEntry(
+    assetPath: string,
+    signal: AbortSignal,
+    epoch: number,
+  ): Promise<CacheEntry | null> {
+    if (this.generation !== epoch || signal.aborted) return null
     const res = await this.fetchRoute(`/assets?path=${encodeURIComponent(assetPath)}`, {
       method: 'GET',
       signal,
     })
-    if (!res.ok) return null
+    if (!res.ok || this.generation !== epoch || signal.aborted) return null
     const rawContentType = res.headers.get('content-type')
     const disposition = res.headers.get('content-disposition') ?? ''
     if (disposition.toLowerCase().startsWith('attachment') || !isPreviewableImageContentType(rawContentType)) {
       return null
     }
     const blob = await res.blob()
-    if (this.disposed || signal.aborted) return null
+    if (this.generation !== epoch || signal.aborted) return null
     const mime = rawContentType?.split(';')[0]?.trim().toLowerCase() || blob.type || 'image/png'
     const url = this.createUrl(blob)
-    if (this.disposed) {
+    if (this.generation !== epoch || signal.aborted) {
       try {
         this.revokeUrl(url)
       } catch {
@@ -390,6 +406,7 @@ export class VaultAssetBlobCache {
       mime,
       refCount: 0,
       lastReleasedSeq: ++this.releaseSeq,
+      generation: epoch,
     }
     this.entries.set(assetPath, entry)
     return entry

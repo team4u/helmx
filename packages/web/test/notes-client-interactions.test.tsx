@@ -658,6 +658,7 @@ describe('notes-client-interactions', () => {
     locale?: HelmxLocale
     isSplit?: boolean
     hostedSidebar?: boolean
+    strictMode?: boolean
     conversations?: ConversationSummary[]
     editorLoader?: TestEditorLoader
     onAction: (actionId: string, input: Record<string, unknown>) => unknown
@@ -856,7 +857,7 @@ describe('notes-client-interactions', () => {
       }
 
       await act(async () => {
-        root.render(e(Wrapper))
+        root.render(options.strictMode === true ? e(React.StrictMode, null, e(Wrapper)) : e(Wrapper))
       })
       await flushMacrotask()
       await act(async () => {})
@@ -2493,6 +2494,103 @@ describe('notes-client-interactions', () => {
       assert.equal(container.querySelectorAll('.notes-wysiwyg-mount').length, 0)
     } finally {
       container.remove()
+    }
+  })
+
+  test('StrictMode VaultAssetBlobCache regression: inline image previews resolve in both Reader and WYSIWYG after StrictMode disposeAll() replay and revoke all blob URLs on unmount', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+
+    const createdUrls: string[] = []
+    const revokedUrls: string[] = []
+    let urlSeq = 0
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = () => {
+      urlSeq += 1
+      const url = `blob:strict-asset-${urlSeq}`
+      createdUrls.push(url)
+      return url
+    }
+    URL.revokeObjectURL = (url: string) => {
+      revokedUrls.push(url)
+    }
+
+    const notePath = 'inbox/2026-04/20260412-1030-idea.md'
+    const strictNote = {
+      ...SAMPLE_NOTES[notePath]!,
+      title: 'StrictMode Image Note',
+      content: '---\ntitle: "StrictMode Image Note"\n---\n\n![系统架构图](../../assets/2026-04/arch-demo.png)',
+      body: '![系统架构图](../../assets/2026-04/arch-demo.png)',
+    }
+
+    try {
+      const harness = createHarness({
+        locale: 'zh-CN',
+        hostedSidebar: true,
+        strictMode: true,
+        onAction: (actionId, input) => {
+          if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+          if (actionId === 'read') {
+            if (String(input['path'] ?? '') === notePath) return structuredClone(strictNote)
+            return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+          }
+          return {}
+        },
+        onFetchRoute: async (routePath, init) => {
+          const method = (init?.method ?? 'GET').toUpperCase()
+          if (method === 'GET' && routePath.startsWith('/assets?')) {
+            const url = new URL(routePath, 'http://localhost')
+            if (url.searchParams.get('path') === 'assets/2026-04/arch-demo.png') {
+              return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+                status: 200,
+                headers: {
+                  'content-type': 'image/png',
+                  'content-disposition': 'inline; filename="arch-demo.png"',
+                },
+              })
+            }
+          }
+          return new Response('{}', { status: 404 })
+        },
+      })
+
+      const mounted = await harness.mount({ path: notePath })
+      try {
+        const { stageHost } = mounted
+        await flushMacrotask()
+        await act(async () => {})
+
+        // Reader mode under <React.StrictMode>: child ResolvedMarkdownImage effect replays BEFORE
+        // parent useNotesLibraryModel effect after StrictMode's synthetic disposeAll(), yet still resolves!
+        const readerImg = stageHost.querySelector('img.test-resolved-md-img') as HTMLImageElement | null
+        assert.ok(readerImg !== null, 'StrictMode reader must render resolved <img> instead of fallback chip')
+        assert.match(readerImg.getAttribute('src') ?? '', /^blob:strict-asset-/)
+        const activeBlobUrl = readerImg.getAttribute('src')!
+        assert.equal(revokedUrls.includes(activeBlobUrl), false, 'active StrictMode blob URL must remain live')
+
+        // Enter WYSIWYG mode under <React.StrictMode>: image preview also resolves to the cached blob URL
+        await act(async () => {
+          buttonByText(stageHost, '编辑').click()
+        })
+        await waitForProseMirror(stageHost)
+        await flushMacrotask()
+        await act(async () => {})
+
+        const wysiwygImg = stageHost.querySelector('img.notes-wysiwyg-image') as HTMLImageElement | null
+        assert.ok(wysiwygImg !== null, 'StrictMode WYSIWYG must render resolved <img>')
+        assert.equal(wysiwygImg.getAttribute('src'), activeBlobUrl)
+      } finally {
+        mounted.unmount()
+      }
+
+      // Every created blob URL across StrictMode mount/replay/unmount must be revoked (zero leaks)!
+      assert.ok(createdUrls.length >= 1, 'at least one blob URL must have been created')
+      for (const url of createdUrls) {
+        assert.ok(revokedUrls.includes(url), `expected blob URL ${url} to be revoked on unmount`)
+      }
+    } finally {
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
     }
   })
 })
