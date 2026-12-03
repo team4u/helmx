@@ -17,7 +17,6 @@ import { HelmxError } from '@helmx/protocol'
 import {
   NOTES_MAX_FILE_BYTES,
   NOTES_MAX_SCAN_FILES,
-  NOTES_RECENT_LIMIT,
   type NoteDeleteResult,
   type NoteReadResult,
   type NoteSaveResult,
@@ -257,15 +256,7 @@ async function resolveWritableVaultFile(
   return { relPath, absPath: cursor, vaultReal }
 }
 
-function captureSortTimestamp(note: NoteSummary): number {
-  if (note.capturedAt !== undefined) {
-    const parsed = Date.parse(note.capturedAt)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return note.modifiedAt
-}
-
-function buildDocTree(docNotes: readonly NoteSummary[]): NoteTreeNode[] {
+function buildVaultTree(notes: readonly NoteSummary[]): NoteTreeNode[] {
   interface MutableDir {
     name: string
     path: string
@@ -275,7 +266,7 @@ function buildDocTree(docNotes: readonly NoteSummary[]): NoteTreeNode[] {
 
   const root: MutableDir = { name: '', path: '', dirs: new Map(), files: [] }
 
-  for (const note of docNotes) {
+  for (const note of notes) {
     const segments = note.path.split('/')
     let current = root
     for (let i = 0; i < segments.length - 1; i += 1) {
@@ -335,9 +326,8 @@ export async function scanVaultNotes(
   const { signal, includeBody = false, maxSearchBodyChars = 16_384 } = options
   const empty: ScannedVaultResult = {
     vaultDir,
-    captures: [],
+    notes: [],
     tree: [],
-    recent: [],
     tags: [],
     allNotes: [],
   }
@@ -419,7 +409,6 @@ export async function scanVaultNotes(
       }
 
       const parsed = parseNoteMarkdown(rawText, entryRel)
-      const isCapture = entryRel.startsWith('inbox/')
       const slashIdx = entryRel.lastIndexOf('/')
       const folder = slashIdx === -1 ? '' : entryRel.slice(0, slashIdx)
 
@@ -431,7 +420,6 @@ export async function scanVaultNotes(
         ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
         modifiedAt: Math.round(info.mtimeMs),
         size: info.size,
-        isCapture,
         folder,
         ...(includeBody
           ? {
@@ -456,30 +444,17 @@ export async function scanVaultNotes(
     ...(item.capturedAt !== undefined ? { capturedAt: item.capturedAt } : {}),
     modifiedAt: item.modifiedAt,
     size: item.size,
-    isCapture: item.isCapture,
     folder: item.folder,
   })
 
-  const captures = allNotes
-    .filter((item) => item.isCapture)
-    .map(toSummary)
-    .sort((a, b) => {
-      const tsDiff = captureSortTimestamp(b) - captureSortTimestamp(a)
-      if (tsDiff !== 0) return tsDiff
-      if (b.modifiedAt !== a.modifiedAt) return b.modifiedAt - a.modifiedAt
-      return b.path.localeCompare(a.path)
-    })
-
-  const docNotes = allNotes.filter((item) => !item.isCapture).map(toSummary)
-  const tree = buildDocTree(docNotes)
-
-  const recent = allNotes
+  const notes = allNotes
     .map(toSummary)
     .sort((a, b) => {
       if (b.modifiedAt !== a.modifiedAt) return b.modifiedAt - a.modifiedAt
       return a.path.localeCompare(b.path)
     })
-    .slice(0, NOTES_RECENT_LIMIT)
+
+  const tree = buildVaultTree(notes)
 
   const tagCounts = new Map<string, number>()
   for (const note of allNotes) {
@@ -493,9 +468,8 @@ export async function scanVaultNotes(
 
   return {
     vaultDir,
-    captures,
+    notes,
     tree,
-    recent,
     tags,
     allNotes,
   }

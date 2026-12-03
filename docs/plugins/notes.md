@@ -5,7 +5,7 @@
 ## 为什么好用 / 适用场景
 
 - **随手速记不扩写、长碎念保留原话**：内置防 AI 味速记规范——40 字以内的短句、灵感或纯代码片段原样轻润色落盘，绝不硬扩写成冗长模板；大段口语碎念提炼重组后，自动在文末保留纯 Markdown `### 原始记录` 区块，前端支持按需折叠展开。
-- **左看笔记库、右开助手分屏协同**：在「笔记库」页面按时间线浏览「速记流」（支持按标签筛选与右侧 `DetailDrawer` 阅览）或切换「文档库」（`<MasterDetail>` 目录树 + 相对 `.md` 链接页内跳转 + 轻量纠错编辑），点击顶栏「唤出笔记助手」一键在分屏侧边呼出助手，助手回合结束后页面自动静默刷新，不冲掉编辑中的草稿。
+- **左看统一笔记库、右开助手分屏协同**：在「笔记库」页面以统一 `<MasterDetail>` 视图浏览全部 Vault 目录树（`inbox/` 作为普通目录与 `topics/`、`projects/` 并列展示）与按 `modifiedAt` 倒序排列的统一最近笔记卡片流，支持按目录与标签筛选、页内阅读与「所见即所得 / 源码」双模式无损编辑、相对 `.md` 链接跳转及未保存草稿保护；点击顶栏「唤出笔记助手」一键在分屏侧边呼出助手，助手回合结束后页面自动静默刷新，不冲掉编辑中的草稿。
 - **零模型工具税与三端平权可达**：`index` / `read` / `save` / `delete` 四个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes <index|read|save|delete>` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
 
 ## 快速上手
@@ -22,7 +22,7 @@
 ### 2. 浏览笔记库与 `Mod+K` 秒搜
 
 - 点击左侧栏或快捷入口的「**笔记库**」（`#/views/builtin:notes/library`），或按 `Mod+K` 执行「**打开笔记库**」。
-- 在 `Mod+K` 输入笔记标题、标签、路径或正文关键词，直接命中 Vault 内可见 `.md` 文件并深链直达对应速记抽屉或文档阅读区。
+- 在 `Mod+K` 输入笔记标题、标签、路径或正文关键词，直接命中 Vault 内可见 `.md` 文件并统一深链直达笔记阅读视图（`?path=<encoded>`）。
 
 ## 核心能力与工作机制
 
@@ -61,7 +61,7 @@
 
 | 动作 ID | 动态 CLI | 幂等 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `index` | `helmx notes index` | 是 | 扫描本地 Vault，返回 `{ vaultDir, captures, tree, recent, tags }`（`captures` 仅收 `inbox/` 下 `.md` 并按时间倒序，`tree` 覆盖其余可见目录） |
+| `index` | `helmx notes index` | 是 | 扫描本地 Vault，返回 `{ vaultDir, notes, tree, tags }`（`notes` 收录全部可见 `.md` 并按 `modifiedAt` 倒序，`tree` 覆盖包含 `inbox/` 在内的全部非空可见目录，`tags` 按出现次数倒序汇总） |
 | `read` | `helmx notes read <path>` | 是 | 读取单篇 `.md`，返回 `{ path, title, content, body, rawRecord?, tags, capturedAt?, modifiedAt, size, sha256 }` |
 | `save` | `helmx notes save <path> --content <md> [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘并递增 `meta.rev` |
 | `delete` | `helmx notes delete <path>` | 否 | 安全删除单篇 `.md` 文件并递增 `meta.rev` |
@@ -69,9 +69,9 @@
 ### 前端扩展点与全局搜索
 
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
-- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，支持 `tab`、`tag`、`path` URL Hash 双向同步与分屏）。
+- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，统一 Vault 目录树与最近笔记卡片流，支持 `folder`、`tag`、`path` URL Hash 双向同步与分屏，`inbox/` 作为普通目录与其他文件夹统一展示）。
 - **命令面板**：`open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`）。
-- **全局搜索**：提供 `helmx.search` 能力，按标题、标签、路径与正文匹配 Vault 笔记，命中直达 `screen:builtin:notes/library?path=<encoded>`（`inbox/` 速记附带 `tab=captures`），停用即时释放。
+- **全局搜索**：提供 `helmx.search` 能力，按标题、标签、路径与正文匹配 Vault 笔记，命中统一深链直达 `screen:builtin:notes/library?path=<encoded>`，停用即时释放。
 
 ## 配置、数据边界与停用语义
 
@@ -94,8 +94,8 @@
 | 零依赖 Frontmatter 与原始记录解析器 | [`packages/plugins/src/notes/frontmatter.ts`](../../packages/plugins/src/notes/frontmatter.ts) |
 | 安全 Vault 扫描、读写、CAS 保存与删除 | [`packages/plugins/src/notes/vault.ts`](../../packages/plugins/src/notes/vault.ts) |
 | 受管技能资产 | [`packages/plugins/src/notes/skill/SKILL.md`](../../packages/plugins/src/notes/skill/SKILL.md) |
-| 前端「笔记库」全屏视图 | `packages/plugins/src/notes/client/`（`screen.tsx`、`useNotesLibraryModel.ts`、`CapturesView.tsx`、`DocsView.tsx`、`NoteBodySurface.tsx`、`models.ts`、`copy.ts`、`styles.css`） |
-| 后端、Omnibox 与前端 DOM 测试 | [`packages/plugins/test/notes-plugin.test.ts`](../../packages/plugins/test/notes-plugin.test.ts)、[`packages/plugins/test/omnibox-search.test.ts`](../../packages/plugins/test/omnibox-search.test.ts)、[`packages/web/test/notes-client-interactions.test.tsx`](../../packages/web/test/notes-client-interactions.test.tsx) |
+| 前端「笔记库」全屏视图与双模式编辑器 | `packages/plugins/src/notes/client/`（`screen.tsx`、`useNotesLibraryModel.ts`、`NotesSidebar.tsx`、`NoteStreamView.tsx`、`NoteReaderPane.tsx`、`NoteBodySurface.tsx`、`NoteWysiwygEditor.tsx`、`markdown-wysiwyg-runtime.ts`、`note-segments.ts`、`editor-loader.ts`、`models.ts`、`copy.ts`、`editor-copy.ts`、`styles.css`、`editor.css`） |
+| 后端、Omnibox、无损往返与前端 DOM 测试 | [`packages/plugins/test/notes-plugin.test.ts`](../../packages/plugins/test/notes-plugin.test.ts)、[`packages/plugins/test/omnibox-search.test.ts`](../../packages/plugins/test/omnibox-search.test.ts)、[`packages/plugins/test/notes-wysiwyg-roundtrip.test.ts`](../../packages/plugins/test/notes-wysiwyg-roundtrip.test.ts)、[`packages/web/test/notes-client-interactions.test.tsx`](../../packages/web/test/notes-client-interactions.test.tsx) |
 
 ## 相关文档
 

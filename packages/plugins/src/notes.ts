@@ -29,7 +29,6 @@ import {
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
-  NOTES_RECENT_LIMIT,
   NOTES_SCREEN_ID,
   NOTES_SKILL_ID,
   NOTES_VAULT_SUBDIRS,
@@ -54,6 +53,10 @@ import {
   DEFAULT_NOTES_SYSTEM_MD,
 } from './notes/defaults.js'
 import {
+  NOTES_EDITOR_NPM_SPECIFIERS,
+  resolveNotesEditorNpmDependencies,
+} from './notes/editor-npm-deps.js'
+import {
   deleteVaultNote,
   readVaultNote,
   saveVaultNote,
@@ -65,15 +68,16 @@ export {
   DEFAULT_NOTES_PROFILE_NAME,
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
+  NOTES_EDITOR_NPM_SPECIFIERS,
   NOTES_MAX_FILE_BYTES,
   NOTES_MAX_SCAN_FILES,
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
-  NOTES_RECENT_LIMIT,
   NOTES_SCREEN_ID,
   NOTES_SKILL_ID,
   NOTES_VAULT_SUBDIRS,
+  resolveNotesEditorNpmDependencies,
   type NoteDeleteResult,
   type NoteMetadataField,
   type NoteReadResult,
@@ -170,15 +174,12 @@ function buildSearchSubtitle(
   return compactOneLine(redact(parts.join(' · ')), 160)
 }
 
-function buildNoteDeepLinkTarget(note: Pick<NoteSummary, 'path' | 'isCapture'>): string {
-  const encodedPath = encodeURIComponent(note.path)
-  if (note.isCapture) {
-    return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?tab=captures&path=${encodedPath}`
-  }
-  return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodedPath}`
+function buildNoteDeepLinkTarget(note: Pick<NoteSummary, 'path'>): string {
+  return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent(note.path)}`
 }
 
 export function createNotesPlugin(): PluginDefinition {
+  const assets = resolvePluginClientAssets(NOTES_PLUGIN_ID, 'notes', 'notes_plugin_client_missing')
   return {
     id: NOTES_PLUGIN_ID,
     name: { en: 'Notes', 'zh-CN': '笔记与速记' },
@@ -188,7 +189,9 @@ export function createNotesPlugin(): PluginDefinition {
     },
     icon: 'notebook-pen',
     version: '0.1.0',
-    ...resolvePluginClientAssets(NOTES_PLUGIN_ID, 'notes', 'notes_plugin_client_missing'),
+    ...assets,
+    // Prebuilt dist-client bundles Milkdown into static async chunks; runtime npmDependencies is only needed in source-compile mode.
+    ...resolveNotesEditorNpmDependencies(assets.prebuiltClientDir),
     definePlugin(ctx) {
       ctx.configSchema({
         vaultDir: {
@@ -324,7 +327,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<Record<string, never>, NotesIndexResult>({
         id: 'index',
-        description: 'Scan the local Notes Vault and return captures, document tree, recent notes, and tag counts',
+        description: 'Scan the local Notes Vault and return all visible notes, directory tree, and tag counts',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -332,16 +335,15 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: INDEX_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'index'],
-          description: 'Scan the local Notes Vault (captures, document tree, recent notes, and tag counts)',
+          description: 'Scan the local Notes Vault (all visible notes, directory tree, and tag counts)',
         },
         async handler(_input, context) {
           const vaultDir = await resolveEffectiveVaultDir()
           const scanned = await scanVaultNotes(vaultDir, { signal: context.signal })
           return {
             vaultDir: scanned.vaultDir,
-            captures: scanned.captures,
+            notes: scanned.notes,
             tree: scanned.tree,
-            recent: scanned.recent,
             tags: scanned.tags,
           }
         },
@@ -438,9 +440,11 @@ export function createNotesPlugin(): PluginDefinition {
                 'notes',
                 'vault',
                 'markdown',
+                'capture',
+                'inbox',
                 '笔记',
+                '速记',
                 '笔记库',
-                ...(note.isCapture ? ['capture', 'inbox', '速记'] : ['doc', 'document', '文档']),
               ],
             }),
             tieBreaker: (note) => `${String(Number.MAX_SAFE_INTEGER - note.modifiedAt).padStart(16, '0')}:${note.path}`,
@@ -453,10 +457,8 @@ export function createNotesPlugin(): PluginDefinition {
                 title,
                 ...(subtitle !== undefined ? { subtitle } : {}),
                 breadcrumb: [{ en: 'Notes Library', 'zh-CN': '笔记库' }],
-                icon: note.isCapture ? 'notebook-pen' : 'file-text',
-                badge: note.isCapture
-                  ? { en: 'Capture', 'zh-CN': '速记' }
-                  : { en: 'Doc', 'zh-CN': '文档' },
+                icon: 'file-text',
+                badge: { en: 'Note', 'zh-CN': '笔记' },
                 target: buildNoteDeepLinkTarget(note),
                 score,
               }
@@ -485,8 +487,8 @@ export function createNotesPlugin(): PluginDefinition {
         label: { en: 'Notes Library', 'zh-CN': '笔记库' },
         icon: 'book-open',
         description: {
-          en: 'Browse chronological quick captures, filter by tags, and read or edit Markdown notes in your Vault.',
-          'zh-CN': '浏览时间线速记流、按标签筛选，并阅读或轻量编辑个人笔记库中的 Markdown 文档。',
+          en: 'Browse all Vault notes in a unified directory tree and recent card stream, filter by folder or tags, and read or edit Markdown notes.',
+          'zh-CN': '在统一目录树与最近笔记流中浏览全部 Vault 笔记，按目录或标签筛选，并阅读或编辑 Markdown 文档。',
         },
         keywords: ['notes', 'vault', 'capture', 'inbox', '笔记', '速记', '知识库'],
         client: { module: 'screen.tsx', export: 'NotesLibraryScreen' },
@@ -495,8 +497,8 @@ export function createNotesPlugin(): PluginDefinition {
         id: 'open-library',
         title: { en: 'Open Notes Library', 'zh-CN': '打开笔记库' },
         description: {
-          en: 'Open the personal Notes Library view to browse captures and documents.',
-          'zh-CN': '打开个人笔记库视图，浏览速记流与结构化文档。',
+          en: 'Open the personal Notes Library view to browse and edit Vault notes.',
+          'zh-CN': '打开个人笔记库视图，浏览与编辑 Vault 中的笔记。',
         },
         icon: 'book-open',
         target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`,

@@ -18,7 +18,7 @@
  */
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -315,29 +315,40 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     const secretValue = 'sk-notes-super-secret-token-987654'
     rt.kernel.stash.addRedaction(secretValue)
 
-    // Write visible captures, docs, hidden files, and an escaping symlink
+    // Write visible notes across inbox/ & topics/, a non-md asset, hidden files, and an escaping symlink
     await mkdir(path.join(vaultDir, 'inbox', '2026-04'), { recursive: true })
     await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
+    await mkdir(path.join(vaultDir, 'assets'), { recursive: true })
     await mkdir(path.join(vaultDir, '.obsidian'), { recursive: true })
+    await writeFile(path.join(vaultDir, 'assets', 'diagram.png'), 'not-markdown', 'utf-8')
     await writeFile(path.join(vaultDir, '.obsidian', 'secret.md'), '# Hidden\n', 'utf-8')
     await writeFile(path.join(outsideDir, 'outside.md'), '# Outside Secret\n', 'utf-8')
     await symlink(path.join(outsideDir, 'outside.md'), path.join(vaultDir, 'topics', 'escape.md'))
 
+    const olderPath = path.join(vaultDir, 'inbox', '2026-04', '20260410-0900-older.md')
+    const newerPath = path.join(vaultDir, 'inbox', '2026-04', '20260412-1100-newer.md')
+    const designPath = path.join(vaultDir, 'topics', 'design.md')
+
     await writeFile(
-      path.join(vaultDir, 'inbox', '2026-04', '20260410-0900-older.md'),
+      olderPath,
       '---\ntitle: "旧速记"\ntags: ["想法"]\ncaptured_at: "2026-04-10T09:00:00Z"\n---\n\n早期灵感。\n',
       'utf-8',
     )
     await writeFile(
-      path.join(vaultDir, 'inbox', '2026-04', '20260412-1100-newer.md'),
+      newerPath,
       '---\ntitle: "新速记: 重要"\ntags: ["想法", "产品"]\ncaptured_at: "2026-04-12T11:00:00Z"\n---\n\n核心想法。\n\n---\n\n### 原始记录\n\n口述原始记录。\n',
       'utf-8',
     )
     await writeFile(
-      path.join(vaultDir, 'topics', 'design.md'),
-      '---\ntitle: "设计原则"\ntags: ["产品"]\n---\n\n# 设计原则\n\n保持极简。\n',
+      designPath,
+      '---\ntitle: "设计原则"\ntags: ["产品", "架构"]\n---\n\n# 设计原则\n\n保持极简。\n',
       'utf-8',
     )
+    const tiedMtime = new Date('2026-04-12T10:00:00Z')
+    const newestMtime = new Date('2026-04-12T12:00:00Z')
+    await utimes(olderPath, tiedMtime, tiedMtime)
+    await utimes(newerPath, tiedMtime, tiedMtime)
+    await utimes(designPath, newestMtime, newestMtime)
 
     // All 4 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
     const manifests = rt.kernel.plugins.listActions().filter((a) => a.pluginId === NOTES_PLUGIN_ID)
@@ -367,27 +378,58 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       { surface: 'run_action' },
     )) as NotesIndexResult
     assert.ok(sameRealPath(viaRunAction.vaultDir, vaultDir))
-    assert.equal(viaRunAction.captures.length, 2)
+    assert.equal(viaRunAction.notes.length, 3)
 
-    // 1) index: newest capture first, hidden & escaping symlinks excluded, tree excludes inbox/
+    // 1) index: unified notes sorted by modifiedAt desc (tie-breaker: path asc),
+    //    tree includes inbox/ alongside topics/ while omitting empty projects/ and non-md assets/,
+    //    hidden files & escaping symlinks excluded
     const idx = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})) as NotesIndexResult
     assert.ok(sameRealPath(idx.vaultDir, vaultDir))
+    assert.deepEqual(Object.keys(idx).sort(), ['notes', 'tags', 'tree', 'vaultDir'])
     assert.deepEqual(
-      idx.captures.map((c) => c.path),
-      ['inbox/2026-04/20260412-1100-newer.md', 'inbox/2026-04/20260410-0900-older.md'],
+      idx.notes.map((n) => n.path),
+      [
+        'topics/design.md',
+        'inbox/2026-04/20260410-0900-older.md',
+        'inbox/2026-04/20260412-1100-newer.md',
+      ],
     )
+    assert.deepEqual(
+      idx.notes.map((n) => n.folder),
+      ['topics', 'inbox/2026-04', 'inbox/2026-04'],
+    )
+    for (const note of idx.notes) {
+      const expectedKeys =
+        note.capturedAt !== undefined
+          ? ['capturedAt', 'excerpt', 'folder', 'modifiedAt', 'path', 'size', 'tags', 'title']
+          : ['excerpt', 'folder', 'modifiedAt', 'path', 'size', 'tags', 'title']
+      assert.deepEqual(Object.keys(note).sort(), expectedKeys)
+    }
     assert.equal(
-      idx.recent.some((n) => n.path.includes('.obsidian') || n.path.includes('escape.md')),
+      idx.notes.some((n) => n.path.includes('.obsidian') || n.path.includes('escape.md')),
       false,
       'index must never expose hidden files or symlinks escaping Vault',
     )
-    assert.equal(idx.tree.length, 1)
-    assert.equal(idx.tree[0]!.name, 'topics')
+    assert.deepEqual(
+      idx.tree.map((node) => ({ name: node.name, path: node.path, count: node.count })),
+      [
+        { name: 'inbox', path: 'inbox', count: 2 },
+        { name: 'topics', path: 'topics', count: 1 },
+      ],
+    )
     assert.equal(idx.tree[0]!.children?.length, 1)
-    assert.equal(idx.tree[0]!.children?.[0]?.path, 'topics/design.md')
+    assert.equal(idx.tree[0]!.children?.[0]?.path, 'inbox/2026-04')
+    assert.equal(idx.tree[0]!.children?.[0]?.count, 2)
+    assert.deepEqual(
+      idx.tree[0]!.children?.[0]?.children?.map((c) => c.path),
+      ['inbox/2026-04/20260410-0900-older.md', 'inbox/2026-04/20260412-1100-newer.md'],
+    )
+    assert.equal(idx.tree[1]!.children?.length, 1)
+    assert.equal(idx.tree[1]!.children?.[0]?.path, 'topics/design.md')
     assert.deepEqual(idx.tags, [
       { tag: '产品', count: 2 },
       { tag: '想法', count: 2 },
+      { tag: '架构', count: 1 },
     ])
 
     // 2) read: parses body, rawRecord, tags, sha256; rejects traversal, hidden & escaping symlink
@@ -476,7 +518,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     await rt.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: configVaultDir })
     const cfgIndex = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})) as NotesIndexResult
     assert.ok(sameRealPath(cfgIndex.vaultDir, configVaultDir))
-    assert.ok(cfgIndex.recent.some((n) => n.path === 'topics/cfg.md'))
+    assert.ok(cfgIndex.notes.some((n) => n.path === 'topics/cfg.md'))
 
     // 6) Remote node honesty: profile bound to non-local node MUST fail explicitly (never silently read local)
     const profile = (await rt.kernel.profiles.get(NOTES_PROFILE_ID))!

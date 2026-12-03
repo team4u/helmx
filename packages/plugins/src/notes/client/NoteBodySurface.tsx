@@ -1,10 +1,10 @@
 /**
- * Shared reading & lightweight editing surface for a single Vault Markdown note
- * (`NoteBodySurface`), reused by both the Captures `DetailDrawer` and the Docs
- * `MasterDetail` right pane.
+ * Shared reading & editing surface for a single Vault Markdown note (`NoteBodySurface`),
+ * mounted inside `NoteReaderPane` with dual-mode Headless Milkdown WYSIWYG + Source editing.
+ * Preserves native text double-click selection in reading mode (zero double-click-to-edit).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -12,14 +12,14 @@ import {
   Card,
   EmptyState,
   HelmxIcon,
-  Kbd,
   KvGrid,
   LoadingState,
   Stack,
-  Textarea,
 } from '@helmx/ui'
 import { MarkdownView, usePluginTranslator } from '@helmx/plugin-client'
+import type { NoteWysiwygLoader } from './editor-loader.ts'
 import type { NoteReadResult } from './models.ts'
+import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
 import { NOTES_COPY } from './copy.ts'
 
 export interface NoteBodySurfaceProps {
@@ -37,6 +37,7 @@ export interface NoteBodySurfaceProps {
   onRetryRead: () => void
   onReloadFromDisk: () => void
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  editorLoader?: NoteWysiwygLoader
 }
 
 export function NoteBodySurface({
@@ -54,6 +55,7 @@ export function NoteBodySurface({
   onRetryRead,
   onReloadFromDisk,
   onLinkClick,
+  editorLoader,
 }: NoteBodySurfaceProps): ReactNode {
   const t = usePluginTranslator()
   const [rawOpen, setRawOpen] = useState(false)
@@ -90,15 +92,6 @@ export function NoteBodySurface({
   }
 
   if (editing) {
-    const handleEditorKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault()
-        if (isDirty && !saving) {
-          onSave()
-        }
-      }
-    }
-
     return (
       <div className="notes-editor-wrap">
         {saveConflict ? (
@@ -116,20 +109,17 @@ export function NoteBodySurface({
             <span className="break-word">{saveError}</span>
           </Callout>
         ) : null}
-        <Textarea
-          mono
-          className="notes-editor-textarea"
-          aria-label={t(NOTES_COPY.editorLabel)}
-          value={draftContent}
-          disabled={saving}
-          onChange={(e) => onDraftChange(e.target.value)}
-          onKeyDown={handleEditorKeyDown}
+        <NoteWysiwygEditor
+          key={note.path}
+          originalContent={note.content}
+          draftContent={draftContent}
+          saving={saving}
+          isDirty={isDirty}
+          onDraftChange={onDraftChange}
+          onSave={onSave}
+          onLinkClick={onLinkClick}
+          loader={editorLoader}
         />
-        <div className="notes-editor-hint">
-          <Kbd size="sm">Cmd/Ctrl+S</Kbd>
-          <span>{t(NOTES_COPY.shortcutSaveHint)}</span>
-          {isDirty ? <span className="notes-dirty-indicator">{t(NOTES_COPY.unsavedChanges)}</span> : null}
-        </div>
       </div>
     )
   }

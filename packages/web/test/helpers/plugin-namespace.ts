@@ -9,7 +9,7 @@ import * as ReactDomClient from 'react-dom/client'
 import * as HelmxUi from '@helmx/ui'
 import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { compilePluginClientModule } from '@helmx/plugin-build'
+import { compilePluginClientModule, type ClientNpmRoot } from '@helmx/plugin-build'
 
 export const PLUGIN_CLIENT_CACHE_DIR = fileURLToPath(
   new URL('../../../../node_modules/.cache/helmx-test-plugin-clients', import.meta.url),
@@ -66,8 +66,9 @@ export async function importCompiledPluginClient(
   root: string,
   moduleRef = 'index.tsx',
   cacheDir = PLUGIN_CLIENT_CACHE_DIR,
+  options?: { npmRoots?: ReadonlyArray<ClientNpmRoot> },
 ): Promise<Record<string, unknown>> {
-  const { code } = await compilePluginClientModule(pluginId, root, moduleRef, cacheDir)
+  const { code } = await compilePluginClientModule(pluginId, root, moduleRef, cacheDir, options)
   if (code.includes('__helmx_shared_lucide_react')) {
     const g = globalThis as Record<string, unknown>
     if (g.__helmx_shared_lucide_react === undefined) {
