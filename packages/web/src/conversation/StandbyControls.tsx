@@ -152,6 +152,7 @@ export function StandbyModelPicker({
             nextTurnModel: nextModel !== undefined && nextModel !== '' ? nextModel : undefined,
             nextTurnThinkingLevel:
               nextThinking !== undefined && nextThinking !== '' ? nextThinking : undefined,
+            templateModelRollback: undefined,
           })
         },
       }}
@@ -167,10 +168,18 @@ export function StandbyModelPicker({
       onNotice={onNotice}
       onReturnFocus={onReturnFocus}
       onApply={(model, level) => {
-        updateStandbyDraft(draftKey, { model, thinkingLevel: level ?? undefined })
+        updateStandbyDraft(draftKey, {
+          model,
+          thinkingLevel: level ?? undefined,
+          templateModelRollback: undefined,
+        })
       }}
       onResetDefault={() => {
-        updateStandbyDraft(draftKey, { model: undefined, thinkingLevel: undefined })
+        updateStandbyDraft(draftKey, {
+          model: undefined,
+          thinkingLevel: undefined,
+          templateModelRollback: undefined,
+        })
       }}
     />
   )

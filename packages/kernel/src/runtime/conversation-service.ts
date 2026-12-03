@@ -383,6 +383,12 @@ export class ConversationService {
         gateOpts?.insideMutationGate
           ? this.applyRuntimeModelOverride(id, target)
           : this.setConversationRuntimeModel(id, target),
+      applySessionModelPatch: (id, patch, gateOpts) =>
+        gateOpts?.insideMutationGate === true
+          ? this.profileAlignment.withConversationChange(id, () =>
+              this.lifecycle.updateConversationConfiguration(id, patch),
+            )
+          : this.updateConversation(id, patch),
       supersedePendingAsks: this.o.supersedePendingAsks,
       listPendingAskIds: this.o.listPendingAskIds,
       assertWritable: () => this.assertWritable(),

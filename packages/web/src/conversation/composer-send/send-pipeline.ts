@@ -279,6 +279,7 @@ export function useComposerSendPipeline(
         ...(targetEntryId !== null ? { replaceFromEntryId: targetEntryId } : working ? { whenBusy: busyMode } : {}),
         ...(stagedOneTurn?.model !== undefined ? { model: stagedOneTurn.model } : {}),
         ...(stagedOneTurn?.thinkingLevel !== undefined ? { thinkingLevel: stagedOneTurn.thinkingLevel } : {}),
+        ...(stagedOneTurn?.modelScope !== undefined ? { modelScope: stagedOneTurn.modelScope } : {}),
         ...(frozenAttachments.length > 0 ? { attachments: frozenAttachments.map((a) => a.artifactId) } : {}),
       })
       if (isActiveConversation(targetConversationId)) {

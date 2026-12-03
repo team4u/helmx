@@ -128,12 +128,12 @@ export const composerMessages = {
   'composer.template.requiredMissing': { en: 'Fill in "{name}" before sending', 'zh-CN': '请先填写「{name}」' },
   'composer.template.regionAria': { en: 'Template slot editor', 'zh-CN': '模板变量填空编辑区' },
   'composer.template.presetSkippedTitle': {
-    en: 'Template one-turn model preset not applied',
-    'zh-CN': '未应用模板单轮模型预设',
+    en: 'Template model preset not applied',
+    'zh-CN': '未应用模板模型预设',
   },
   'composer.template.presetSkippedBody': {
-    en: 'One-turn model override can only be staged while the conversation is idle',
-    'zh-CN': '单轮临时换模仅可在会话空闲时预填，请稍后再选择或手动切换模型',
+    en: 'Template model presets can only be staged while the conversation is idle',
+    'zh-CN': '模板模型预设仅可在会话空闲时预填，请稍后再选择或手动切换模型',
   },
 
   // ---- Composer placeholder (pure model) ----
@@ -182,11 +182,24 @@ export const composerMessages = {
     en: 'Applies to the next message only (restores baseline after turn ends)',
     'zh-CN': '仅对下一条消息生效（回合结束后恢复原模型）',
   },
+  'composer.model.sessionModeHint': {
+    en: 'Switches the conversation model for subsequent turns',
+    'zh-CN': '切换会话模型，后续多轮持续生效',
+  },
   'composer.model.tempOverrideBadge': { en: 'Temp', 'zh-CN': '临时' },
+  'composer.model.sessionPresetBadge': { en: 'Session', 'zh-CN': '会话' },
   'composer.model.clearNextTurnLabel': { en: 'Clear one-turn override', 'zh-CN': '清除单轮换模' },
+  'composer.model.clearStagedSessionLabel': {
+    en: 'Clear staged session model switch',
+    'zh-CN': '取消待切换会话模型',
+  },
   'composer.model.nextTurnTitle': {
     en: 'Next turn only: {model}{thinking} (baseline: {baseline}) ({shortcut})',
     'zh-CN': '仅下轮生效：{model}{thinking}（基线：{baseline}）({shortcut})',
+  },
+  'composer.model.stagedSessionTitle': {
+    en: 'Switch session model on send: {model}{thinking} (baseline: {baseline}) ({shortcut})',
+    'zh-CN': '发送时切换会话模型：{model}{thinking}（基线：{baseline}）({shortcut})',
   },
   'composer.model.baselineDefault': { en: 'default', 'zh-CN': '默认' },
   'composer.model.runtimeOverrideTitle': {

@@ -56,8 +56,8 @@ test('starters pure functions: validation edges and shape conversion', { timeout
 
   assert.deepEqual(startersToDrafts([{ label: 'L', prompt: 'P' }]), [{ label: 'L', prompt: 'P' }])
   assert.deepEqual(
-    startersToDrafts([{ label: 'L', prompt: 'P', pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high' }]),
-    [{ label: 'L', prompt: 'P', pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high' }],
+    startersToDrafts([{ label: 'L', prompt: 'P', pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' }]),
+    [{ label: 'L', prompt: 'P', pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' }],
   )
   assert.deepEqual(startersToDrafts(undefined), [])
   assert.equal(startersAtLimit(Array.from({ length: 19 }, (_, i) => ({ label: `s${i}`, prompt: 'p' }))), false)
@@ -74,11 +74,11 @@ const profileWithStarters: Profile = {
   tags: [],
   starters: [
     { label: '写日报', prompt: '请生成今日工作日报' },
-    { label: '清空收件箱', prompt: '整理我的收件箱并汇总' },
+    { label: '清空收件箱', prompt: '整理我的收件箱并汇总', model: 'openai/gpt-5', modelScope: 'session' },
   ],
 }
 
-test('ProfileDetailDrawer: the starters editor renders existing entries and the count (zero emoji)', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: the starters editor renders compact collapsible entries and auto-expands invalid entries (zero emoji)', { timeout: 60_000 }, () => {
   const store = makeTestStore({ profiles: [profileWithStarters], models: [] })
   const html = renderToStaticMarkup(
     e(
@@ -95,12 +95,35 @@ test('ProfileDetailDrawer: the starters editor renders existing entries and the 
   )
   assert.match(html, /Empty-conversation starters/)
   assert.match(html, /写日报/)
-  assert.match(html, /请生成今日工作日报/)
   assert.match(html, /清空收件箱/)
+  assert.match(html, /gpt-5 · Session/)
+  assert.match(html, /Pinned/)
   assert.match(html, /2\/20/, 'the count renders 2/20')
-  assert.match(html, /Pin to empty page/)
   assert.match(html, /Add starter/)
   assert.doesNotMatch(html, EMOJI_REGEX)
+
+  // Invalid starter auto-expands in SSR showing prompt textarea + Pin to empty page + Model preset
+  const invalidProfile: Profile = {
+    ...profileWithStarters,
+    starters: [{ label: '', prompt: '请生成今日工作日报' }],
+  }
+  const expandedHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: makeTestStore({ profiles: [invalidProfile], models: [] }) },
+      e(ProfileDetailDrawer, {
+        profile: invalidProfile,
+        isNew: false,
+        open: true,
+        inline: true,
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.match(expandedHtml, /请生成今日工作日报/)
+  assert.match(expandedHtml, /Pin to empty page/)
+  assert.match(expandedHtml, /Model preset/)
+  assert.doesNotMatch(expandedHtml, EMOJI_REGEX)
 })
 
 test('ConversationTimeline empty-page chips only display first 6 starters with pinToEmpty !== false', { timeout: 60_000 }, () => {

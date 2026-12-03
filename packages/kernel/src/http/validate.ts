@@ -288,6 +288,7 @@ export function parseInputBody(body: Record<string, unknown>): {
   replaceFromEntryId?: number
   model?: string
   thinkingLevel?: string
+  modelScope?: 'nextTurn' | 'session'
   expectedStateSeq?: number
 } {
   // Mechanical shape (text type, enums, attachment ID pattern, unknown fields) uses schema;
@@ -295,6 +296,9 @@ export function parseInputBody(body: Record<string, unknown>): {
   // semantics are original business rules kept hand-written.
   const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
   const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationInput, rest, 'input body')
+  if (parsed.modelScope !== undefined && parsed.model === undefined && parsed.thinkingLevel === undefined) {
+    throw new ValidationError('modelScope requires model or thinkingLevel')
+  }
   requireUtf16LengthAtMost('text', parsed.text, 512 * 1024)
   const meta = parseMetaObject(parsed.meta)
   const attachments = parseAttachmentIds(parsed.attachments)
@@ -308,6 +312,7 @@ export function parseInputBody(body: Record<string, unknown>): {
     ...(parsed.replaceFromEntryId !== undefined ? { replaceFromEntryId: parsed.replaceFromEntryId } : {}),
     ...(parsed.model !== undefined ? { model: parsed.model } : {}),
     ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
+    ...(parsed.modelScope !== undefined ? { modelScope: parsed.modelScope } : {}),
     ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
   }
 }

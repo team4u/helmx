@@ -99,10 +99,12 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
       ['profiles', 'create', 'w', '--starters', JSON.stringify(Array.from({ length: 21 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })))],
       /--starters supports at most 20 items/,
     ],
-    [['profiles', 'update', 'w', '--starters', '[{"label":"x","prompt":"y","extra":1}]'], /only accepts label, prompt, pinToEmpty, model, and thinkingLevel fields/],
+    [['profiles', 'update', 'w', '--starters', '[{"label":"x","prompt":"y","extra":1}]'], /only accepts label, prompt, pinToEmpty, model, thinkingLevel, and modelScope fields/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","pinToEmpty":"yes"}]'], /pinToEmpty must be a boolean/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":123}]'], /model must be a string/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","thinkingLevel":123}]'], /thinkingLevel must be a string/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":"tier/fast","modelScope":"forever"}]'], /modelScope must be one of nextTurn \| session/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","modelScope":"session"}]'], /modelScope requires model or thinkingLevel/],
   ]
   for (const [argv, pattern] of bad) {
     const r = await runCliCaptured(argv, env)
@@ -113,10 +115,12 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
   assert.equal(hub.hits.length, 0, `validation should run before HTTP, got ${JSON.stringify(hub.hits)}`)
 })
 
-test('profiles create --starters supports pinToEmpty, model, thinkingLevel and up to 20 items; helmx templates list/save/delete work end-to-end', { timeout: 60_000 }, async (t) => {
+test('profiles create --starters supports pinToEmpty, model, thinkingLevel, modelScope and up to 20 items; helmx templates list/save/delete work end-to-end', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-templates-')
   const savedTemplates = [
-    { id: 'code-review', label: 'Code Review', prompt: 'Review {{目录@directory}}', model: 'tier/reviewer', thinkingLevel: 'high' },
+    { id: 'code-review', label: 'Code Review', prompt: 'Review {{目录@directory}}', model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' },
+    { id: 'quick-temp', label: 'Quick Temp', prompt: 'Check once', model: 'openai/gpt-4o' },
+    { id: 'plain-tpl', label: 'Plain', prompt: 'No model preset' },
   ]
   const hub = await startMockHub(
     {
@@ -129,11 +133,11 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel and u
   )
   const env = makeCliEnv(hub.url, dir)
 
-  // Up to 20 starters with optional pinToEmpty / model / thinkingLevel accepted
+  // Up to 20 starters with optional pinToEmpty / model / thinkingLevel / modelScope accepted
   const starters20 = Array.from({ length: 20 }, (_, i) => ({
     label: `Template ${i + 1}`,
     prompt: `Run task ${i + 1}`,
-    ...(i === 0 ? { pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high' } : {}),
+    ...(i === 0 ? { pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' } : {}),
   }))
   const created = await runCliCaptured(
     ['profiles', 'create', 'helper20', '--starters', JSON.stringify(starters20), '--json'],
@@ -148,9 +152,10 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel and u
     pinToEmpty: false,
     model: 'tier/reviewer',
     thinkingLevel: 'high',
+    modelScope: 'session',
   })
 
-  // helmx templates list (JSON & human)
+  // helmx templates list (JSON & human table with scope column)
   const listed = await runCliCaptured(['templates', 'list', '--json'], env)
   assert.equal(listed.code, 0, listed.err)
   assert.deepEqual(JSON.parse(listed.out), savedTemplates)
@@ -159,8 +164,11 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel and u
   assert.equal(listedHuman.code, 0, listedHuman.err)
   assert.match(listedHuman.out, /code-review/)
   assert.match(listedHuman.out, /Code Review/)
+  assert.match(listedHuman.out, /\bscope\b/)
+  assert.match(listedHuman.out, /\bsession\b/)
+  assert.match(listedHuman.out, /\bnextTurn\b/)
 
-  // helmx templates save
+  // helmx templates save with --model-scope session
   const saved = await runCliCaptured(
     [
       'templates', 'save', 'code-review',
@@ -168,6 +176,7 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel and u
       '--prompt', 'Review {{目录@directory}}',
       '--model', 'tier/reviewer',
       '--thinking', 'high',
+      '--model-scope', 'session',
       '--json',
     ],
     env,
@@ -180,6 +189,7 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel and u
     prompt: 'Review {{目录@directory}}',
     model: 'tier/reviewer',
     thinkingLevel: 'high',
+    modelScope: 'session',
   })
 
   // helmx templates delete

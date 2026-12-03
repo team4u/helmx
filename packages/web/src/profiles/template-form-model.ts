@@ -6,6 +6,7 @@
 import {
   GLOBAL_TEMPLATES_MAX_ITEMS,
   isValidTemplateId,
+  type PromptModelScope,
   type PromptTemplate,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -18,6 +19,7 @@ export interface TemplateFormState {
   prompt: string
   model: string
   thinkingLevel: string
+  modelScope: PromptModelScope
 }
 
 /** Validate a global template ID (same regex as protocol; `'new'` is reserved for create route). */
@@ -36,6 +38,7 @@ export function createInitialTemplateForm(
       prompt: '',
       model: '',
       thinkingLevel: '',
+      modelScope: 'nextTurn',
     }
   }
   return {
@@ -44,6 +47,7 @@ export function createInitialTemplateForm(
     prompt: template.prompt,
     model: template.model ?? '',
     thinkingLevel: template.thinkingLevel ?? '',
+    modelScope: template.modelScope ?? 'nextTurn',
   }
 }
 
@@ -71,7 +75,8 @@ export function isTemplateFormDirty(
       form.label.trim() !== '' ||
       form.prompt.trim() !== '' ||
       form.model.trim() !== '' ||
-      form.thinkingLevel.trim() !== ''
+      form.thinkingLevel.trim() !== '' ||
+      form.modelScope !== 'nextTurn'
     )
   }
   return (
@@ -79,19 +84,22 @@ export function isTemplateFormDirty(
     form.label !== baseline.label ||
     form.prompt !== baseline.prompt ||
     form.model !== baseline.model ||
-    form.thinkingLevel !== baseline.thinkingLevel
+    form.thinkingLevel !== baseline.thinkingLevel ||
+    form.modelScope !== baseline.modelScope
   )
 }
 
 export function buildTemplateSavePayload(form: TemplateFormState): PromptTemplate {
   const model = form.model.trim()
   const thinkingLevel = form.thinkingLevel.trim()
+  const hasModelOrThinking = model !== '' || thinkingLevel !== ''
   return {
     id: form.id.trim(),
     label: form.label.trim(),
     prompt: form.prompt,
     ...(model !== '' ? { model } : {}),
     ...(thinkingLevel !== '' ? { thinkingLevel } : {}),
+    ...(hasModelOrThinking ? { modelScope: form.modelScope } : {}),
   }
 }
 

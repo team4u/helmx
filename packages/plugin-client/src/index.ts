@@ -128,6 +128,7 @@ export type {
   ModelPickerControlProps,
   ModelPickerInitialMode,
   ModelPickerNextTurnMode,
+  ModelPickerPresetScopeMode,
   ModelPickerSize,
   ModelPickerVariant,
 } from './ui/ModelPicker.js'

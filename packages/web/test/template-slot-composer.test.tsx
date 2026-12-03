@@ -29,21 +29,24 @@ import {
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
-import { conversationsApi } from '../src/lib/api.js'
+import { conversationsApi, assetsApi } from '../src/lib/api.js'
 import {
   getStandbyDraft,
   resetStandbyDrafts,
   standbyDraftKey,
+  updateStandbyDraft,
 } from '../src/conversation/standby-model.js'
 import { resetRecoverableDrafts } from '../src/conversation/composer-send/recoverable-draft.js'
 
 ensureHappyDom()
 
+const { ModelPickerControl } = await import('@helmx/plugin-client')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
 const { ProfileDetailDrawer } = await import('../src/profiles/ProfileDetailDrawer.js')
+const { TemplateDetailDrawer } = await import('../src/profiles/TemplateDetailDrawer.js')
 
 const e = React.createElement
 const EMOJI_REGEX = /[\u{1F300}-\u{1F9FF}][\u{2600}-\u{26FF}]?[\u{2700}-\u{27BF}]?/u
@@ -1009,5 +1012,468 @@ describe('TemplateSlotComposer & starter integration', () => {
       slashHint.click()
     })
     assert.equal(ta.value, 'existing draft', 'clicking non-clickable hint does not mutate draft')
+  })
+
+  test('ModelPickerControl presetScopeMode switches [会话 | 临时] immediately without re-picking model and keeps reset button on both tabs', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const twoModels = [
+      ...defaultModels,
+      { id: 'anthropic/claude-sonnet-4', provider: 'anthropic', modelId: 'claude-sonnet-4', available: true, thinkingLevels: ['off', 'high'] },
+    ]
+    const store = makeStore({ locale: 'zh-CN', models: twoModels })
+
+    let applied: Array<[string, string | null]> = []
+    let resetCount = 0
+    function Harness() {
+      const [scope, setScope] = React.useState<'nextTurn' | 'session'>('nextTurn')
+      const [model, setModel] = React.useState('openai/gpt-5')
+      return e(ModelPickerControl, {
+        variant: 'field',
+        effectiveModel: model,
+        activeThinkingLevel: 'high',
+        presetScopeMode: { scope, onScopeChange: setScope },
+        resetLabel: '不预设模型',
+        copy: {
+          defaultModeLabel: '会话',
+          nextTurnModeLabel: '临时',
+          tempOverrideBadge: '临时',
+          sessionPresetBadge: '会话',
+          nextTurnModeHint: '仅对下一条消息生效',
+          sessionModeHint: '切换会话模型，后续多轮持续生效',
+        },
+        onApply: (m, level) => {
+          applied.push([m, level])
+          setModel(m)
+        },
+        onResetDefault: () => {
+          resetCount += 1
+          setModel('')
+        },
+      })
+    }
+
+    mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(Harness)))
+    const trigger = mounted.host.querySelector<HTMLButtonElement>('button[role="combobox"]')!
+    assert.ok(trigger !== null)
+    assert.match(trigger.textContent ?? '', /gpt-5/)
+    assert.match(trigger.textContent ?? '', /临时/)
+    assert.ok(mounted.host.querySelector('.composer-model-next-turn-clear') === null, 'field variant never renders sibling × clear button')
+
+    // Open popover -> shows [会话 | 临时] and reset button on 临时 tab
+    await act(async () => {
+      trigger.click()
+    })
+    const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
+    assert.ok(popover !== null)
+    assert.ok(popover.querySelector('.composer-model-reset') !== null, 'reset button visible on nextTurn tab')
+    assert.match(popover.textContent ?? '', /仅对下一条消息生效/)
+
+    // Click 会话 tab -> updates badge immediately without re-picking model, and reset stays visible
+    const sessionTab = [...popover.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find(
+      (btn) => btn.textContent?.trim() === '会话',
+    )!
+    assert.ok(sessionTab !== undefined)
+    await act(async () => {
+      sessionTab.click()
+    })
+    assert.match(trigger.textContent ?? '', /会话/)
+    assert.equal(applied.length, 0, 'switching presetScopeMode tab must not require re-picking model')
+    assert.ok(popover.querySelector('.composer-model-reset') !== null, 'reset button stays visible on session tab')
+    assert.match(popover.textContent ?? '', /切换会话模型/)
+
+    await act(async () => {
+      popover.querySelector<HTMLButtonElement>('.composer-model-reset')!.click()
+    })
+    assert.equal(resetCount, 1)
+  })
+
+  test('Standby session-scoped template sets draft.model/thinkingLevel, clears nextTurnModel, passes session model on create, and restores prior draft model on template clear', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const twoModels = [
+      ...defaultModels,
+      { id: 'anthropic/claude-sonnet-4', provider: 'anthropic', modelId: 'claude-sonnet-4', available: true, thinkingLevels: ['off', 'high'] },
+    ]
+    const createdInits: Array<Record<string, unknown>> = []
+    const patched: Array<{ id: number; body: Record<string, unknown> }> = []
+    const submitted: Array<{ id: number; payload: Record<string, unknown> }> = []
+    const origCreate = conversationsApi.create
+    const origPatch = conversationsApi.patch
+    const origSubmit = conversationsApi.submitInput
+    conversationsApi.create = (async (init: Record<string, unknown>) => {
+      createdInits.push(init)
+      return makeConv(101, { model: String(init.model ?? 'openai/gpt-5') })
+    }) as unknown as typeof conversationsApi.create
+    conversationsApi.patch = (async (id: number, body: Record<string, unknown>) => {
+      patched.push({ id, body })
+      return makeConv(id)
+    }) as unknown as typeof conversationsApi.patch
+    conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => {
+      submitted.push({ id, payload })
+      return { submissionId: 's-standby-session' }
+    }) as unknown as typeof conversationsApi.submitInput
+
+    try {
+      const globalTemplates: PromptTemplate[] = [
+        {
+          id: 'session-arch',
+          label: '架构会话模板',
+          prompt: '设计 {{模块}} 方案',
+          model: 'anthropic/claude-sonnet-4',
+          thinkingLevel: 'high',
+          modelScope: 'session',
+        },
+      ]
+      const store = makeStore({ locale: 'zh-CN', models: twoModels, templates: globalTemplates })
+      const key = standbyDraftKey({ panel: 'primary', profileId: 'notes' })
+      // Pre-set a prior standby draft model + nextTurnModel to verify rollback & clearing
+      updateStandbyDraft(key, {
+        model: 'openai/gpt-5',
+        thinkingLevel: 'off',
+        nextTurnModel: 'openai/gpt-5',
+        nextTurnThinkingLevel: 'high',
+      })
+
+      mounted = await mountDomRoot(
+        e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'notes' })),
+      )
+
+      // Pick session-scoped template from `+` menu
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+        )
+      })
+      const globalItem = document.body.querySelector<HTMLElement>('.composer-plus-menu-global-templates [role="menuitem"]')!
+      assert.ok(globalItem !== null)
+      assert.match(globalItem.textContent ?? '', /claude-sonnet-4 · high · 会话/)
+      await act(async () => {
+        globalItem.click()
+      })
+
+      const afterPick = getStandbyDraft(key)
+      assert.equal(afterPick.model, 'anthropic/claude-sonnet-4')
+      assert.equal(afterPick.thinkingLevel, 'high')
+      assert.equal(afterPick.nextTurnModel, undefined)
+      assert.equal(afterPick.nextTurnThinkingLevel, undefined)
+
+      // Clear template via `×` -> restores prior model/thinking/nextTurnModel
+      const clearBtn = mounted.host.querySelector<HTMLButtonElement>('.template-slot-clear-btn')!
+      assert.ok(clearBtn !== null)
+      await act(async () => {
+        clearBtn.click()
+      })
+      const afterClear = getStandbyDraft(key)
+      assert.equal(afterClear.model, 'openai/gpt-5')
+      assert.equal(afterClear.thinkingLevel, 'off')
+      assert.equal(afterClear.nextTurnModel, 'openai/gpt-5')
+      assert.equal(afterClear.nextTurnThinkingLevel, 'high')
+      assert.equal(afterClear.templateModelRollback, undefined)
+
+      // Pick session template again, fill slot, and send -> create uses anthropic/claude-sonnet-4 & patch sets thinkingLevel
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+        )
+      })
+      await act(async () => {
+        document.body.querySelector<HTMLElement>('.composer-plus-menu-global-templates [role="menuitem"]')!.click()
+      })
+      const modInput = mounted.host.querySelector<HTMLInputElement>('input[data-slot-name="模块"]')!
+      await act(async () => {
+        typeIntoControl(modInput, 'gateway')
+      })
+      await act(async () => {
+        dispatchKey(modInput, 'Enter')
+      })
+      await flushMacrotask(10)
+      assert.equal(createdInits.length, 1)
+      assert.equal(createdInits[0]!.model, 'anthropic/claude-sonnet-4')
+      assert.equal(patched.length, 1)
+      assert.deepEqual(patched[0]!.body, { thinkingLevel: 'high' })
+      assert.equal(submitted.length, 1)
+      assert.equal(submitted[0]!.payload.model, undefined)
+    } finally {
+      conversationsApi.create = origCreate
+      conversationsApi.patch = origPatch
+      conversationsApi.submitInput = origSubmit
+    }
+  })
+
+  test('Composer session-scoped template makes zero network calls on pick, sends modelScope: session, and rolls back only fromTemplate presets on clear', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const twoModels = [
+      ...defaultModels,
+      { id: 'anthropic/claude-sonnet-4', provider: 'anthropic', modelId: 'claude-sonnet-4', available: true, thinkingLevels: ['off', 'high'] },
+    ]
+    const patches: Array<{ id: number; body: Record<string, unknown> }> = []
+    const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
+    const origPatch = conversationsApi.patch
+    const origSubmit = conversationsApi.submitInput
+    conversationsApi.patch = (async (id: number, body: Record<string, unknown>) => {
+      patches.push({ id, body })
+      return makeConv(id)
+    }) as unknown as typeof conversationsApi.patch
+    conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => {
+      submits.push({ id, payload })
+      return { submissionId: 's-composer-session' }
+    }) as unknown as typeof conversationsApi.submitInput
+
+    try {
+      const conv = makeConv(77, { status: 'idle', model: 'openai/gpt-5' })
+      const globalTemplates: PromptTemplate[] = [
+        {
+          id: 'session-tpl',
+          label: '长程会话预设',
+          prompt: '分析 {{主题}} 的长期方案',
+          model: 'anthropic/claude-sonnet-4',
+          thinkingLevel: 'high',
+          modelScope: 'session',
+        },
+      ]
+      const store = makeStore({
+        locale: 'zh-CN',
+        models: twoModels,
+        templates: globalTemplates,
+        conversations: [conv],
+        conversationDetails: { 77: { ...conv, entries: [] } },
+        primaryTarget: { kind: 'conversation', conversationId: 77 },
+      })
+
+      mounted = await mountDomRoot(
+        e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
+      )
+      const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+
+      // 1. Select session template via `/` -> zero network calls, shows 会话 badge
+      await act(async () => {
+        typeIntoControl(ta, '/长程')
+        ta.setSelectionRange(ta.value.length, ta.value.length)
+      })
+      const match1 = [...document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')].find(
+        (el) => (el.textContent ?? '').includes('长程会话预设'),
+      )!
+      assert.ok(match1 !== undefined)
+      await act(async () => {
+        match1.click()
+      })
+      assert.equal(patches.length, 0, 'picking session template makes zero patch calls before send')
+      assert.equal(submits.length, 0)
+      assert.match(mounted.host.querySelector('.composer-model-temp-badge')?.textContent ?? '', /会话/)
+
+      // Clear template via `×` -> rolls back fromTemplate preset!
+      const clearTplBtn = mounted.host.querySelector<HTMLButtonElement>('.template-slot-clear-btn')!
+      await act(async () => {
+        clearTplBtn.click()
+      })
+      assert.ok(mounted.host.querySelector('.composer-model-temp-badge') === null, 'clearing template rolls back fromTemplate preset')
+
+      // 2. Pick template again, manually stage a Temp override via ModelPicker (`fromTemplate: false`), then clear template -> manual override stays!
+      const host = mounted.host
+      const ta2 = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+      await act(async () => {
+        typeIntoControl(ta2, '/长程')
+        ta2.setSelectionRange(ta2.value.length, ta2.value.length)
+      })
+      await act(async () => {
+        document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')[0]!.click()
+      })
+      // Open ModelPicker, switch to 临时 tab, pick openai/gpt-5 (manual override)
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('button.composer-model-button')!.click()
+      })
+      const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
+      const tempTab = [...popover.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find(
+        (b) => b.textContent?.trim() === '临时',
+      )!
+      await act(async () => {
+        tempTab.click()
+      })
+      const gptRow = [...popover.querySelectorAll<HTMLElement>('[data-model-id="openai/gpt-5"] button, button')].find(
+        (b) => (b.textContent ?? '').includes('gpt-5'),
+      )!
+      await act(async () => {
+        gptRow.click()
+      })
+      assert.match(host.querySelector('.composer-model-temp-badge')?.textContent ?? '', /临时/)
+      // Clear template now -> manual override must NOT be rolled back
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('.template-slot-clear-btn')!.click()
+      })
+      assert.match(host.querySelector('.composer-model-temp-badge')?.textContent ?? '', /临时/, 'manual override survives template clear')
+      // Clear manual override
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('.composer-model-next-turn-clear')!.click()
+      })
+
+      // 3. Pick session template again, fill slot, and submit -> sends { model, thinkingLevel, modelScope: 'session' }
+      const ta3 = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+      await act(async () => {
+        typeIntoControl(ta3, '/长程')
+        ta3.setSelectionRange(ta3.value.length, ta3.value.length)
+      })
+      await act(async () => {
+        document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')[0]!.click()
+      })
+      const topicInput = mounted.host.querySelector<HTMLInputElement>('input[data-slot-name="主题"]')!
+      await act(async () => {
+        typeIntoControl(topicInput, '权限边界')
+      })
+      await act(async () => {
+        dispatchKey(topicInput, 'Enter')
+      })
+      await flushMacrotask(10)
+      assert.equal(submits.length, 1)
+      assert.deepEqual(submits[0]!.payload, {
+        text: '分析 权限边界 的长期方案',
+        origin: 'human',
+        model: 'anthropic/claude-sonnet-4',
+        thinkingLevel: 'high',
+        modelScope: 'session',
+      })
+    } finally {
+      conversationsApi.patch = origPatch
+      conversationsApi.submitInput = origSubmit
+    }
+  })
+
+  test('ProfileStartersCard renders compact collapsible rows with [会话 | 临时] model scope, and TemplateDetailDrawer saves modelScope', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const twoModels = [
+      ...defaultModels,
+      { id: 'anthropic/claude-sonnet-4', provider: 'anthropic', modelId: 'claude-sonnet-4', available: true, thinkingLevels: ['off', 'high'] },
+    ]
+    const profileWithScopedStarter: Profile = {
+      id: 'architect',
+      name: 'Architect',
+      tags: [],
+      starters: [
+        {
+          label: '系统架构评审',
+          prompt: '评审 {{服务名}}',
+          model: 'anthropic/claude-sonnet-4',
+          thinkingLevel: 'high',
+          modelScope: 'session',
+        },
+      ],
+    }
+    const store = makeStore({
+      locale: 'zh-CN',
+      models: twoModels,
+      profiles: [profileWithScopedStarter],
+    })
+
+    // 1. ProfileStartersCard collapsible behavior + [会话 | 临时] editing
+    mounted = await mountDomRoot(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(ProfileDetailDrawer, {
+          profile: profileWithScopedStarter,
+          isNew: false,
+          open: true,
+          inline: true,
+          onClose: () => {},
+        }),
+      ),
+    )
+
+    const toggleBtn = mounted.host.querySelector<HTMLButtonElement>('.profile-starter-toggle')!
+    assert.ok(toggleBtn !== null)
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false', 'existing valid starter starts collapsed')
+    assert.match(toggleBtn.textContent ?? '', /系统架构评审/)
+    assert.match(toggleBtn.textContent ?? '', /置顶/)
+    assert.match(toggleBtn.textContent ?? '', /claude-sonnet-4 · high · 会话/)
+    assert.match(toggleBtn.textContent ?? '', /1 个变量/)
+    assert.ok(mounted.host.querySelector('.profile-starter-fields') === null, 'collapsed starter hides fields')
+
+    // Click toggle -> expands row and exposes labeled ModelPickerControl with 会话 badge
+    await act(async () => {
+      toggleBtn.click()
+    })
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
+    const fields = mounted.host.querySelector<HTMLElement>('.profile-starter-fields')!
+    assert.ok(fields !== null)
+    assert.match(fields.textContent ?? '', /模型预设/)
+    assert.match(fields.querySelector('.helmx-model-picker-trigger')?.textContent ?? '', /会话/)
+
+    // Click Add starter -> new blank row is auto-expanded (issue !== null)
+    const profileHost = mounted.host
+    await act(async () => {
+      profileHost.querySelector<HTMLButtonElement>('.profile-starter-add')!.click()
+    })
+    const items = [...mounted.host.querySelectorAll<HTMLElement>('.profile-starter-item')]
+    assert.equal(items.length, 2)
+    assert.equal(items[1]!.getAttribute('data-expanded'), 'true', 'newly added blank starter auto-expands')
+
+    mounted.unmount()
+
+    // 2. TemplateDetailDrawer saves modelScope: 'session' via assetsApi.saveTemplate
+    const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
+    const origSaveTemplate = assetsApi.saveTemplate
+    assetsApi.saveTemplate = (async (id: string, body: Record<string, unknown>) => {
+      savedCalls.push({ id, body })
+      return { id, ...body } as PromptTemplate
+    }) as unknown as typeof assetsApi.saveTemplate
+
+    try {
+      const tpl: PromptTemplate = {
+        id: 'arch-tpl',
+        label: '架构模版',
+        prompt: '评审方案',
+        model: 'anthropic/claude-sonnet-4',
+        thinkingLevel: 'high',
+        modelScope: 'nextTurn',
+      }
+      mounted = await mountDomRoot(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(TemplateDetailDrawer, {
+            template: tpl,
+            isNew: false,
+            open: true,
+            inline: true,
+            onClose: () => {},
+          }),
+        ),
+      )
+
+      const tplPickerTrigger = mounted.host.querySelector<HTMLButtonElement>('#template-form-model')!
+      assert.match(tplPickerTrigger.textContent ?? '', /临时/)
+      await act(async () => {
+        tplPickerTrigger.click()
+      })
+      const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
+      const sessionTab = [...popover.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find(
+        (b) => b.textContent?.trim() === '会话',
+      )!
+      await act(async () => {
+        sessionTab.click()
+      })
+      assert.match(tplPickerTrigger.textContent ?? '', /会话/)
+
+      // Save template
+      const saveBtn = [...mounted.host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        (b.textContent ?? '').includes('保存模板'),
+      )!
+      assert.ok(saveBtn !== undefined)
+      await act(async () => {
+        saveBtn.click()
+      })
+      await flushMacrotask(10)
+      assert.equal(savedCalls.length, 1)
+      assert.deepEqual(savedCalls[0], {
+        id: 'arch-tpl',
+        body: {
+          label: '架构模版',
+          prompt: '评审方案',
+          model: 'anthropic/claude-sonnet-4',
+          thinkingLevel: 'high',
+          modelScope: 'session',
+        },
+      })
+    } finally {
+      assetsApi.saveTemplate = origSaveTemplate
+    }
   })
 })

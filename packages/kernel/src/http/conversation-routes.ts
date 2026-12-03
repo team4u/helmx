@@ -239,6 +239,7 @@ function dispatchConversationJsonRoutes(
           replaceFromEntryId,
           model,
           thinkingLevel,
+          modelScope,
           expectedStateSeq,
         } = parseInputBody(ctx.body)
         if (ctx.route.authKind === 'process') {
@@ -255,6 +256,7 @@ function dispatchConversationJsonRoutes(
               ...(replaceFromEntryId !== undefined ? { replaceFromEntryId } : {}),
               ...(model !== undefined ? { model } : {}),
               ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+              ...(modelScope !== undefined ? { modelScope } : {}),
             },
             processGuard(expectedStateSeq),
           )
@@ -269,6 +271,7 @@ function dispatchConversationJsonRoutes(
           ...(replaceFromEntryId !== undefined ? { replaceFromEntryId } : {}),
           ...(model !== undefined ? { model } : {}),
           ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+          ...(modelScope !== undefined ? { modelScope } : {}),
         })
         return respondSubmissionOrWait(kernel, id, submissionId, wait, ctx.route.request.signal)
       },

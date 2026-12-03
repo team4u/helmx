@@ -7,7 +7,12 @@ import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { removeTokenBeforeCaret } from '../../lib/commands-model.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
-import { admitStandbyFiles, getStandbyDraft, updateStandbyDraft } from '../standby-model.js'
+import {
+  admitStandbyFiles,
+  getStandbyDraft,
+  updateStandbyDraft,
+  type StandbyDraftState,
+} from '../standby-model.js'
 import { createTemplateSession } from '../template-slots-model.js'
 
 export interface StandbyDraftActions {
@@ -43,13 +48,31 @@ export function useStandbyDraftActions(input: {
 
   const commitStarter = useCallback(
     (prompt: string, preset: PromptTemplateModelPreset | undefined, conversationAnchored: boolean): void => {
-      const presetPatch =
-        preset !== undefined && !conversationAnchored
-          ? {
-              nextTurnModel: preset.model,
-              nextTurnThinkingLevel: preset.thinkingLevel,
-            }
-          : {}
+      let presetPatch: Partial<StandbyDraftState> = {}
+      if (preset !== undefined && !conversationAnchored) {
+        const current = getStandbyDraft(draftKey)
+        const rollback = current.templateModelRollback ?? {
+          model: current.model,
+          thinkingLevel: current.thinkingLevel,
+          nextTurnModel: current.nextTurnModel,
+          nextTurnThinkingLevel: current.nextTurnThinkingLevel,
+        }
+        if (preset.modelScope === 'session') {
+          presetPatch = {
+            model: preset.model,
+            thinkingLevel: preset.thinkingLevel,
+            nextTurnModel: undefined,
+            nextTurnThinkingLevel: undefined,
+            templateModelRollback: rollback,
+          }
+        } else {
+          presetPatch = {
+            nextTurnModel: preset.model,
+            nextTurnThinkingLevel: preset.thinkingLevel,
+            templateModelRollback: rollback,
+          }
+        }
+      }
       const templateInit = createTemplateSession(prompt)
       if (templateInit !== null) {
         updateStandbyDraft(draftKey, {

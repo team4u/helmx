@@ -163,6 +163,7 @@ export function registerConversationCoreActions(
               : {}),
             ...(parsed.model !== undefined ? { model: parsed.model } : {}),
             ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
+            ...(parsed.modelScope !== undefined ? { modelScope: parsed.modelScope } : {}),
           }
           const { submissionId } = access.guarded
             ? await runtime.conversations.submitInputGuarded(

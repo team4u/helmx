@@ -215,6 +215,25 @@ test('conversations create/send/abort/update/delete paths, bodies, and --current
     thinkingLevel: 'high',
   })
 
+  const sentWithSessionScope = await runCliCaptured(
+    ['send', '7', 'switch session', '--model', 'tier/deep', '--model-scope', 'session', '--json'],
+    env,
+  )
+  assert.equal(sentWithSessionScope.code, 0, sentWithSessionScope.err)
+  assert.deepEqual(hub.recorded.hits.at(-1)?.body, {
+    text: 'switch session',
+    model: 'tier/deep',
+    modelScope: 'session',
+  })
+
+  const badSendModelScopeNoModel = await runCliCaptured(['send', '7', 'x', '--model-scope', 'session', '--json'], env)
+  assert.equal(badSendModelScopeNoModel.code, 1)
+  assert.equal(parseCliError(badSendModelScopeNoModel).code, 'invalid_flag_value')
+
+  const badSendModelScopeValue = await runCliCaptured(['send', '7', 'x', '--model', 'tier/deep', '--model-scope', 'forever', '--json'], env)
+  assert.equal(badSendModelScopeValue.code, 1)
+  assert.equal(parseCliError(badSendModelScopeValue).code, 'invalid_flag_value')
+
   const badSendModel = await runCliCaptured(['send', '7', 'x', '--model', 'noslash', '--json'], env)
   assert.equal(badSendModel.code, 1)
   assert.equal(parseCliError(badSendModel).code, 'invalid_flag_value')

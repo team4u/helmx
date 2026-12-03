@@ -17,8 +17,8 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Models } from '@earendil-works/pi-ai'
 import { InboxDoc, LiveDoc, type EntryId, type Harness } from '@earendil-works/pi-durable'
-import type { ConversationInput, ConversationSummary, GuardedMutationExpectation } from '@helmx/protocol'
-import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
+import type { ConversationInput, ConversationSummary, GuardedMutationExpectation, PromptModelScope } from '@helmx/protocol'
+import { HelmxError, MODEL_TIER_PREFIX, PROMPT_MODEL_SCOPES } from '@helmx/protocol'
 import { THINKING_LEVELS, type ResolvedModelRef } from '../models.js'
 import type { ConversationAttachments } from '../conversation-attachments.js'
 import type { ConversationInputPipeline } from '../conversation-input.js'
@@ -53,6 +53,12 @@ export interface ConversationSubmitHost {
   readonly setConversationRuntimeModel: (
     id: number,
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
+    opts?: { insideMutationGate?: boolean },
+  ) => Promise<ConversationSummary>
+  /** Persistent session model/thinking switcher for `modelScope: 'session'`. */
+  readonly applySessionModelPatch: (
+    id: number,
+    patch: { model?: string; thinkingLevel?: string },
     opts?: { insideMutationGate?: boolean },
   ) => Promise<ConversationSummary>
   /** Supersede pending asks when direct human input arrives (host injects idempotent ask settlement). */
@@ -122,7 +128,26 @@ export class ConversationSubmit {
       }
       normalizedOneTurnThinking = trimmedLevel
     }
-    const hasOneTurnOverride = trimmedOneTurnModel !== undefined || normalizedOneTurnThinking !== undefined
+    let normalizedModelScope: PromptModelScope | undefined
+    if (opts?.modelScope !== undefined) {
+      if (typeof opts.modelScope !== 'string' || !(PROMPT_MODEL_SCOPES as readonly string[]).includes(opts.modelScope)) {
+        throw new HelmxError(
+          'validation_error',
+          `invalid modelScope: expected 'nextTurn' | 'session', got ${String(opts.modelScope)}`,
+          400,
+        )
+      }
+      normalizedModelScope = opts.modelScope
+    }
+    const hasModelOverride = trimmedOneTurnModel !== undefined || normalizedOneTurnThinking !== undefined
+    if (normalizedModelScope !== undefined && !hasModelOverride) {
+      throw new HelmxError(
+        'validation_error',
+        'modelScope requires model or thinkingLevel',
+        400,
+      )
+    }
+    const effectiveModelScope: PromptModelScope = normalizedModelScope ?? 'nextTurn'
 
     host.assertNotDeleting(id)
     const convMeta = requireConv(host.store, id)
@@ -156,7 +181,7 @@ export class ConversationSubmit {
       }
     }
 
-    if (hasOneTurnOverride) {
+    if (hasModelOverride) {
       this.assertIdleForOneTurnOverride(id)
     }
 
@@ -167,7 +192,8 @@ export class ConversationSubmit {
     )
 
     let oneTurnTarget: { model: string; thinkingLevel?: string; resetOnRunEnd: true } | undefined
-    if (hasOneTurnOverride) {
+    let sessionPatch: { model?: string; thinkingLevel?: string } | undefined
+    if (hasModelOverride) {
       if (trimmedOneTurnModel !== undefined) {
         const resolvedOneTurn: ResolvedModelRef =
           host.resolveModelRef !== undefined
@@ -189,10 +215,12 @@ export class ConversationSubmit {
         } else {
           host.assertModelEnabled(resolvedOneTurn.provider, resolvedOneTurn.modelId)
         }
-        oneTurnTarget = {
-          model: trimmedOneTurnModel,
-          ...(normalizedOneTurnThinking !== undefined ? { thinkingLevel: normalizedOneTurnThinking } : {}),
-          resetOnRunEnd: true,
+        if (effectiveModelScope === 'nextTurn') {
+          oneTurnTarget = {
+            model: trimmedOneTurnModel,
+            ...(normalizedOneTurnThinking !== undefined ? { thinkingLevel: normalizedOneTurnThinking } : {}),
+            resetOnRunEnd: true,
+          }
         }
       } else if (effectiveDetails !== undefined) {
         if (!host.models().getModel(effectiveDetails.provider, effectiveDetails.modelId)) {
@@ -203,10 +231,18 @@ export class ConversationSubmit {
             { model: effectiveDetails.canonicalRef },
           )
         }
-        oneTurnTarget = {
-          model: effectiveDetails.canonicalRef,
-          thinkingLevel: normalizedOneTurnThinking,
-          resetOnRunEnd: true,
+        if (effectiveModelScope === 'nextTurn') {
+          oneTurnTarget = {
+            model: effectiveDetails.canonicalRef,
+            thinkingLevel: normalizedOneTurnThinking,
+            resetOnRunEnd: true,
+          }
+        }
+      }
+      if (effectiveModelScope === 'session') {
+        sessionPatch = {
+          ...(trimmedOneTurnModel !== undefined ? { model: trimmedOneTurnModel } : {}),
+          ...(normalizedOneTurnThinking !== undefined ? { thinkingLevel: normalizedOneTurnThinking } : {}),
         }
       }
     }
@@ -238,19 +274,56 @@ export class ConversationSubmit {
         ? await host.buildAttachmentContent(prepared.effectiveText, prepared.resolvedAttachments)
         : prepared.effectiveText
 
-    const dispatchWithOneTurnOverride = async <T>(
+    const dispatchWithModelOverride = async <T>(
       insideMutationGate: boolean,
-      dispatch: () => Promise<T>,
+      dispatch: (effectiveMutationGuard?: GuardedMutationExpectation) => Promise<T>,
     ): Promise<T> => {
-      if (oneTurnTarget === undefined) return dispatch()
-      this.assertIdleForOneTurnOverride(id)
-      await host.setConversationRuntimeModel(id, oneTurnTarget, { insideMutationGate })
-      try {
-        return await dispatch()
-      } catch (err) {
-        await host.setConversationRuntimeModel(id, null, { insideMutationGate }).catch(() => {})
-        throw err
+      if (sessionPatch !== undefined) {
+        this.assertIdleForOneTurnOverride(id)
+        if (opts?.mutationGuard !== undefined) {
+          host.assertMutationGuard(id, opts.mutationGuard)
+        }
+        opts?.assertBeforeCommit?.()
+        const prevMeta = requireConv(host.store, id)
+        const prevModelOverride = prevMeta.modelOverride
+        const prevThinkingOverride = prevMeta.thinkingLevelOverride
+        const updated = await host.applySessionModelPatch(id, sessionPatch, { insideMutationGate })
+        const effectiveMutationGuard: GuardedMutationExpectation | undefined =
+          opts?.mutationGuard !== undefined
+            ? {
+                ...opts.mutationGuard,
+                ...(opts.mutationGuard.expectedStateSeq !== undefined
+                  ? { expectedStateSeq: updated.stateChangeSeq }
+                  : {}),
+              }
+            : undefined
+        try {
+          return await dispatch(effectiveMutationGuard)
+        } catch (err) {
+          await host
+            .applySessionModelPatch(
+              id,
+              {
+                model: prevModelOverride ?? '',
+                thinkingLevel: prevThinkingOverride ?? '',
+              },
+              { insideMutationGate },
+            )
+            .catch(() => {})
+          throw err
+        }
       }
+      if (oneTurnTarget !== undefined) {
+        this.assertIdleForOneTurnOverride(id)
+        await host.setConversationRuntimeModel(id, oneTurnTarget, { insideMutationGate })
+        try {
+          return await dispatch(opts?.mutationGuard)
+        } catch (err) {
+          await host.setConversationRuntimeModel(id, null, { insideMutationGate }).catch(() => {})
+          throw err
+        }
+      }
+      return dispatch(opts?.mutationGuard)
     }
 
     const attachmentNames = prepared.resolvedAttachments?.map((r) => r.ref.name)
@@ -268,7 +341,7 @@ export class ConversationSubmit {
         assertRewindAllowed()
         await host.rewind.assertTargetStillCurrent(conversation, id, targetId)
         assertRewindAllowed()
-        return dispatchWithOneTurnOverride(false, async () => {
+        return dispatchWithModelOverride(false, async () => {
           if (assertPendingAsk === undefined) {
             // Re-read metadata after prepareInput so mutations performed by onInput hooks (e.g. tags) are preserved.
             host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames)
@@ -319,8 +392,12 @@ export class ConversationSubmit {
     if (opts?.mutationGuard !== undefined) {
       return host.withMutationGate(id, () => {
         host.assertNotDeleting(id)
-        return dispatchWithOneTurnOverride(true, async () => {
-          const result = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
+        return dispatchWithModelOverride(true, async (effectiveMutationGuard) => {
+          const submissionPayload =
+            effectiveMutationGuard !== undefined
+              ? { ...freshSubmission, mutationGuard: effectiveMutationGuard }
+              : freshSubmission
+          const result = await host.inputPipeline.submitFreshInput(conversation, id, submissionPayload)
           const latestMeta = host.store.getConv(id)
           if (latestMeta !== undefined && !host.store.isDeleted(id)) {
             host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
@@ -335,7 +412,7 @@ export class ConversationSubmit {
       combinedAssertBeforeCommit()
       return host.withMutationGate(id, () => {
         combinedAssertBeforeCommit()
-        return dispatchWithOneTurnOverride(true, async () => {
+        return dispatchWithModelOverride(true, async () => {
           const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
           const latestMeta = host.store.getConv(id)
           if (latestMeta !== undefined && !host.store.isDeleted(id)) {
@@ -354,7 +431,7 @@ export class ConversationSubmit {
     }
     return host.withMutationGate(id, () => {
       host.assertNotDeleting(id)
-      return dispatchWithOneTurnOverride(true, async () => {
+      return dispatchWithModelOverride(true, async () => {
         // Re-read metadata after prepareInput so mutations performed by onInput hooks (e.g. tags) are preserved.
         host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames)
         const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)

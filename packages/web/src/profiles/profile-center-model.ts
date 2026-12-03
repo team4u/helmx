@@ -3,6 +3,7 @@ import type {
   HostModelsSlice,
   PluginSummary,
   ProfileStarterPrompt,
+  PromptModelScope,
 } from '@helmx/protocol/browser'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import {
@@ -134,10 +135,12 @@ export interface StarterDraft {
   prompt: string
   /** Whether shown in the empty standby/timeline chip strip (undefined / true = pinned). */
   pinToEmpty?: boolean
-  /** Optional one-turn model preset. */
+  /** Optional model preset. */
   model?: string
-  /** Optional one-turn thinking-level preset. */
+  /** Optional thinking-level preset. */
   thinkingLevel?: string
+  /** Optional model preset scope ('nextTurn' default or 'session'). */
+  modelScope?: PromptModelScope
 }
 
 /** Count Unicode code points (surrogate pairs count as 1; same as the service/HTTP boundary). */
@@ -181,6 +184,7 @@ export function startersToDrafts(starters: ProfileStarterPrompt[] | undefined): 
     ...(s.pinToEmpty !== undefined ? { pinToEmpty: s.pinToEmpty } : {}),
     ...(s.model !== undefined ? { model: s.model } : {}),
     ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
+    ...(s.modelScope !== undefined ? { modelScope: s.modelScope } : {}),
   }))
 }
 
@@ -444,12 +448,14 @@ export function buildProfileSavePayload(input: ProfileSaveInput): Profile {
       payload.starters = input.starters.map((s) => {
         const model = s.model?.trim()
         const thinkingLevel = s.thinkingLevel?.trim()
+        const hasModelOrThinking = Boolean(model || thinkingLevel)
         return {
           label: s.label.trim(),
           prompt: s.prompt,
           ...(s.pinToEmpty === false ? { pinToEmpty: false } : {}),
           ...(model ? { model } : {}),
           ...(thinkingLevel ? { thinkingLevel } : {}),
+          ...(hasModelOrThinking && s.modelScope !== undefined ? { modelScope: s.modelScope } : {}),
         }
       })
     } else if (!input.isNew) {

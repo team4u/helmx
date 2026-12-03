@@ -116,6 +116,7 @@ export function TemplateDetailDrawer({
         prompt: payload.prompt,
         ...(payload.model !== undefined ? { model: payload.model } : {}),
         ...(payload.thinkingLevel !== undefined ? { thinkingLevel: payload.thinkingLevel } : {}),
+        ...(payload.modelScope !== undefined ? { modelScope: payload.modelScope } : {}),
       })
       if (!mountedRef.current) return
       const savedForm = createInitialTemplateForm(saved, false)
@@ -304,6 +305,10 @@ export function TemplateDetailDrawer({
               placeholderLabel={t('profiles.drawer.starters.modelDefault')}
               effectiveModel={form.model}
               activeThinkingLevel={resolveDefaultChainThinkingLevel(hostModels, form.model, form.thinkingLevel)}
+              presetScopeMode={{
+                scope: form.modelScope,
+                onScopeChange: (scope) => setForm((prev) => ({ ...prev, modelScope: scope })),
+              }}
               resetLabel={t('profiles.drawer.starters.modelDefault')}
               resetTitle={t('profiles.drawer.starters.modelDefault')}
               enableShortcut={false}
@@ -313,7 +318,7 @@ export function TemplateDetailDrawer({
                 setForm((prev) => ({ ...prev, model, thinkingLevel: level ?? '' }))
               }
               onResetDefault={() =>
-                setForm((prev) => ({ ...prev, model: '', thinkingLevel: '' }))
+                setForm((prev) => ({ ...prev, model: '', thinkingLevel: '', modelScope: 'nextTurn' }))
               }
             />
           </Field>

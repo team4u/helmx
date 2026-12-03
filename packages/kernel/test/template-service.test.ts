@@ -82,6 +82,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
         prompt: '审查目录 {{目录@directory}}，参考 {{模型@model=tier/reviewer}}',
         model: 'faux/faux-1',
         thinkingLevel: 'high',
+        modelScope: 'session',
       },
       { assertModelEnabled },
     )
@@ -91,6 +92,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
       prompt: '审查目录 {{目录@directory}}，参考 {{模型@model=tier/reviewer}}',
       model: 'faux/faux-1',
       thinkingLevel: 'high',
+      modelScope: 'session',
     })
     assert.equal(events.length, 1)
     assert.equal(events[0]?.type, 'templates.changed')
@@ -123,6 +125,14 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
     await assert.rejects(
       () => svc.save('t-bad', { label: 'x', prompt: 'y', thinkingLevel: 'invalid-level' }),
       /thinkingLevel/,
+    )
+    await assert.rejects(
+      () => svc.save('t-bad', { label: 'x', prompt: 'y', model: 'faux/faux-1', modelScope: 'forever' as never }),
+      /modelScope/,
+    )
+    await assert.rejects(
+      () => svc.save('t-bad', { label: 'x', prompt: 'y', modelScope: 'session' }),
+      /modelScope requires model or thinkingLevel/,
     )
     await assert.rejects(
       () => svc.save('t-bad', { label: 'x', prompt: 'y', extra: 1 } as never),
@@ -179,7 +189,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
     const starters20 = Array.from({ length: PROFILE_STARTERS_MAX_ITEMS }, (_, i) => ({
       label: `模板 ${i + 1}`,
       prompt: `执行任务 ${i + 1}`,
-      ...(i === 0 ? { pinToEmpty: false, model: 'faux/faux-1', thinkingLevel: 'high' } : {}),
+      ...(i === 0 ? { pinToEmpty: false, model: 'faux/faux-1', thinkingLevel: 'high', modelScope: 'session' as const } : {}),
     }))
 
     const created = await createManagedGuardedProfile(
@@ -194,6 +204,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
       pinToEmpty: false,
       model: 'faux/faux-1',
       thinkingLevel: 'high',
+      modelScope: 'session',
     })
 
     const loaded = await profiles.get('coder')
@@ -237,6 +248,26 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
         ),
       (err: unknown) => err instanceof HelmxError && err.code === 'model_disabled',
     )
+    await assert.rejects(
+      () =>
+        replaceManagedGuardedProfile(
+          profiles,
+          'coder',
+          { id: 'coder', starters: [{ label: 'x', prompt: 'y', model: 'faux/faux-1', modelScope: 'invalid' as never }] },
+          hooks,
+        ),
+      /modelScope is invalid/,
+    )
+    await assert.rejects(
+      () =>
+        replaceManagedGuardedProfile(
+          profiles,
+          'coder',
+          { id: 'coder', starters: [{ label: 'x', prompt: 'y', modelScope: 'session' }] },
+          hooks,
+        ),
+      /modelScope requires model or thinkingLevel/,
+    )
   })
 
   it('HTTP /api/templates* and core:templates.* actions enforce four-end parity and host governance scope', { timeout: 60_000 }, async (t) => {
@@ -262,6 +293,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
       prompt: '审查目录 {{目录@directory}}',
       model: 'faux/faux-1',
       thinkingLevel: 'medium',
+      modelScope: 'session',
     })
     assert.equal(putRes.status, 200)
     assert.deepEqual(putRes.body, {
@@ -270,6 +302,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
       prompt: '审查目录 {{目录@directory}}',
       model: 'faux/faux-1',
       thinkingLevel: 'medium',
+      modelScope: 'session',
     })
 
     const listAfterPut = await apiCall(kernel, 'GET', '/api/templates')

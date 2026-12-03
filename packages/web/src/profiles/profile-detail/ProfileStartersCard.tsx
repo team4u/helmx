@@ -1,9 +1,11 @@
-import React from 'react'
+import React, { useState } from 'react'
 import { PROFILE_STARTERS_MAX_ITEMS } from '@helmx/protocol/browser'
-import { Button, Card, Checkbox, ErrorText, HelperText, IconButton, Input, Textarea } from '@helmx/ui'
+import { Badge, Button, Card, Checkbox, ErrorText, HelperText, HelmxIcon, IconButton, Input, Textarea } from '@helmx/ui'
 import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { useModelPickerControlAdapter } from '../../conversation/model-picker-adapter.js'
+import { formatTemplateModelBadge } from '../../conversation/prompt-templates-model.js'
+import { parsePromptTemplate } from '../../conversation/template-slots-model.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { startersAtLimit, validateStarterDraft, type StarterDraft } from '../profile-center-model.js'
 import type { StarterFormItem } from './profile-form-model.js'
@@ -17,13 +19,26 @@ export interface ProfileStartersCardProps {
   onAdd: () => void
 }
 
-/** 角色引导模板（上限 PROFILE_STARTERS_MAX_ITEMS）：支持置顶空白页与可选单轮模型预设。 */
+/** 角色引导模板（上限 PROFILE_STARTERS_MAX_ITEMS）：紧凑折叠行，支持置顶空白页与会话/临时模型预设。 */
 export function ProfileStartersCard({ starters, disabled, onStartersChange, onAdd }: ProfileStartersCardProps): React.JSX.Element {
   const { t } = useWebLocale()
   const hostModels = useHostModels()
   const pickerAdapter = useModelPickerControlAdapter()
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set())
   const patchStarter = (key: string, patch: Partial<StarterDraft>) => {
     onStartersChange(starters.map((item) => (item.key === key ? { ...item, ...patch } : item)))
+  }
+  const toggleExpand = (key: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  const scopeLabels = {
+    session: t('composer.model.defaultModeLabel'),
+    nextTurn: t('composer.model.nextTurnModeLabel'),
   }
 
   return (
@@ -44,85 +59,134 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
         ) : (
           starters.map((starter, index) => {
             const issue = validateStarterDraft(starter, t)
+            const isExpanded = issue !== null || expandedKeys.has(starter.key)
             const modelValue = starter.model ?? ''
+            const parsed = parsePromptTemplate(starter.prompt)
+            const modelBadge = formatTemplateModelBadge(starter, scopeLabels)
+            const headerLabel =
+              starter.label.trim() !== ''
+                ? starter.label.trim()
+                : t('profiles.drawer.starters.untitled', { index: index + 1 })
             return (
-              <div key={starter.key} className="profile-starter-item">
-                <div className="profile-starter-fields">
-                  <Input
-                    className="profile-starter-label"
-                    placeholder={t('profiles.drawer.starters.labelPlaceholder')}
-                    value={starter.label}
-                    invalid={issue !== null}
-                    aria-label={t('profiles.drawer.starters.labelAria', { index: index + 1 })}
-                    onChange={(e) => patchStarter(starter.key, { label: e.target.value })}
+              <div key={starter.key} className="profile-starter-item" data-expanded={isExpanded ? 'true' : 'false'}>
+                <div className="profile-starter-header">
+                  <button
+                    type="button"
+                    className="profile-starter-toggle"
+                    aria-expanded={isExpanded}
+                    aria-label={t('profiles.drawer.starters.toggleExpand', { label: headerLabel })}
+                    onClick={() => {
+                      if (issue === null) toggleExpand(starter.key)
+                    }}
+                  >
+                    <HelmxIcon name={isExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
+                    <span className="profile-starter-header-title">{headerLabel}</span>
+                    {starter.pinToEmpty !== false ? (
+                      <Badge tone="neutral">{t('profiles.drawer.starters.pinnedBadge')}</Badge>
+                    ) : null}
+                    {modelBadge !== undefined ? (
+                      <Badge tone="neutral" className="mono">
+                        {modelBadge}
+                      </Badge>
+                    ) : null}
+                    {parsed.hasSlots ? (
+                      <Badge tone="neutral">
+                        {t('profiles.templates.slotsBadge', { count: parsed.slots.length })}
+                      </Badge>
+                    ) : null}
+                  </button>
+                  <IconButton
+                    icon="trash-2"
+                    variant="ghost"
+                    size="sm"
+                    className="profile-starter-remove"
+                    label={t('profiles.drawer.starters.deleteAria', { index: index + 1 })}
+                    title={t('profiles.drawer.starters.deleteTitle')}
+                    disabled={disabled}
+                    onClick={() => onStartersChange(starters.filter((item) => item.key !== starter.key))}
                   />
-                  <Textarea
-                    className="profile-starter-prompt"
-                    rows={2}
-                    placeholder={t('profiles.drawer.starters.promptPlaceholder')}
-                    value={starter.prompt}
-                    invalid={issue !== null}
-                    aria-label={t('profiles.drawer.starters.promptAria', { index: index + 1 })}
-                    onChange={(e) => patchStarter(starter.key, { prompt: e.target.value })}
-                  />
-                  <div className="profile-starter-options">
-                    <Checkbox
-                      checked={starter.pinToEmpty !== false}
-                      disabled={disabled}
-                      label={t('profiles.drawer.starters.pinToEmpty')}
-                      title={t('profiles.drawer.starters.pinToEmptyHint')}
-                      onChange={(checked) =>
-                        patchStarter(starter.key, { pinToEmpty: checked ? undefined : false })
-                      }
+                </div>
+                {isExpanded ? (
+                  <div className="profile-starter-fields">
+                    <Input
+                      className="profile-starter-label"
+                      placeholder={t('profiles.drawer.starters.labelPlaceholder')}
+                      value={starter.label}
+                      invalid={issue !== null}
+                      aria-label={t('profiles.drawer.starters.labelAria', { index: index + 1 })}
+                      onChange={(e) => patchStarter(starter.key, { label: e.target.value })}
                     />
-                    <div className="profile-starter-model">
-                      <ModelPickerControl
-                        variant="field"
-                        buttonAriaLabel={t('profiles.drawer.starters.modelLabel')}
-                        buttonTitle={modelValue || t('profiles.drawer.starters.modelDefault')}
-                        placeholderLabel={t('profiles.drawer.starters.modelDefault')}
-                        effectiveModel={modelValue}
-                        activeThinkingLevel={resolveDefaultChainThinkingLevel(
-                          hostModels,
-                          modelValue,
-                          starter.thinkingLevel,
-                        )}
-                        resetLabel={t('profiles.drawer.starters.modelDefault')}
-                        resetTitle={t('profiles.drawer.starters.modelDefault')}
-                        enableShortcut={false}
+                    <Textarea
+                      className="profile-starter-prompt"
+                      rows={2}
+                      placeholder={t('profiles.drawer.starters.promptPlaceholder')}
+                      value={starter.prompt}
+                      invalid={issue !== null}
+                      aria-label={t('profiles.drawer.starters.promptAria', { index: index + 1 })}
+                      onChange={(e) => patchStarter(starter.key, { prompt: e.target.value })}
+                    />
+                    <div className="profile-starter-options">
+                      <Checkbox
+                        checked={starter.pinToEmpty !== false}
                         disabled={disabled}
-                        {...pickerAdapter}
-                        onApply={(model, level) =>
-                          patchStarter(starter.key, {
-                            model,
-                            thinkingLevel: level ?? undefined,
-                          })
-                        }
-                        onResetDefault={() =>
-                          patchStarter(starter.key, {
-                            model: undefined,
-                            thinkingLevel: undefined,
-                          })
+                        label={t('profiles.drawer.starters.pinToEmpty')}
+                        title={t('profiles.drawer.starters.pinToEmptyHint')}
+                        onChange={(checked) =>
+                          patchStarter(starter.key, { pinToEmpty: checked ? undefined : false })
                         }
                       />
+                      <div className="profile-starter-model">
+                        <label
+                          className="profile-starter-model-label"
+                          htmlFor={`starter-model-${starter.key}`}
+                        >
+                          {t('profiles.drawer.starters.modelLabel')}
+                        </label>
+                        <ModelPickerControl
+                          variant="field"
+                          size="sm"
+                          buttonId={`starter-model-${starter.key}`}
+                          buttonAriaLabel={t('profiles.drawer.starters.modelLabel')}
+                          buttonTitle={modelValue || t('profiles.drawer.starters.modelDefault')}
+                          placeholderLabel={t('profiles.drawer.starters.modelDefault')}
+                          effectiveModel={modelValue}
+                          activeThinkingLevel={resolveDefaultChainThinkingLevel(
+                            hostModels,
+                            modelValue,
+                            starter.thinkingLevel,
+                          )}
+                          presetScopeMode={{
+                            scope: starter.modelScope ?? 'nextTurn',
+                            onScopeChange: (scope) => patchStarter(starter.key, { modelScope: scope }),
+                          }}
+                          resetLabel={t('profiles.drawer.starters.modelDefault')}
+                          resetTitle={t('profiles.drawer.starters.modelDefault')}
+                          enableShortcut={false}
+                          disabled={disabled}
+                          {...pickerAdapter}
+                          onApply={(model, level) =>
+                            patchStarter(starter.key, {
+                              model,
+                              thinkingLevel: level ?? undefined,
+                            })
+                          }
+                          onResetDefault={() =>
+                            patchStarter(starter.key, {
+                              model: undefined,
+                              thinkingLevel: undefined,
+                              modelScope: undefined,
+                            })
+                          }
+                        />
+                      </div>
                     </div>
+                    {issue !== null ? (
+                      <ErrorText live className="profile-starter-error">
+                        {issue}
+                      </ErrorText>
+                    ) : null}
                   </div>
-                </div>
-                {issue !== null ? (
-                  <ErrorText live className="profile-starter-error">
-                    {issue}
-                  </ErrorText>
                 ) : null}
-                <IconButton
-                  icon="trash-2"
-                  variant="ghost"
-                  size="sm"
-                  className="profile-starter-remove"
-                  label={t('profiles.drawer.starters.deleteAria', { index: index + 1 })}
-                  title={t('profiles.drawer.starters.deleteTitle')}
-                  disabled={disabled}
-                  onClick={() => onStartersChange(starters.filter((item) => item.key !== starter.key))}
-                />
               </div>
             )
           })

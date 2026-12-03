@@ -1,4 +1,4 @@
-import type { ConversationStatus } from '@helmx/protocol/browser'
+import type { ConversationStatus, PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import type { EditRequestTarget } from '../conversation/timeline-model.js'
@@ -124,13 +124,15 @@ export function busyEnterMode(modifier: boolean): 'steer' | 'followUp' {
   return modifier ? 'followUp' : BUSY_ENTER_DEFAULT
 }
 
-/** Staged one-turn model/thinking override for the next idle submission (`POST /api/conversations/:id/input`). */
+/** Staged model/thinking override for the next idle submission (`POST /api/conversations/:id/input`). */
 export interface NextTurnModelOverride {
   model?: string
   thinkingLevel?: string
+  modelScope?: PromptModelScope
+  fromTemplate?: boolean
 }
 
-/** Normalize a staged one-turn override; returns undefined when neither model nor thinkingLevel is set. */
+/** Normalize a staged override; returns undefined when neither model nor thinkingLevel is set. */
 export function normalizeNextTurnOverride(
   override: NextTurnModelOverride | null | undefined,
 ): NextTurnModelOverride | undefined {
@@ -143,6 +145,8 @@ export function normalizeNextTurnOverride(
   return {
     ...(hasModel ? { model } : {}),
     ...(hasThinking ? { thinkingLevel } : {}),
+    ...(override.modelScope !== undefined ? { modelScope: override.modelScope } : {}),
+    ...(override.fromTemplate === true ? { fromTemplate: true } : {}),
   }
 }
 
@@ -152,7 +156,11 @@ export function sameNextTurnOverride(
 ): boolean {
   const na = normalizeNextTurnOverride(a)
   const nb = normalizeNextTurnOverride(b)
-  return na?.model === nb?.model && na?.thinkingLevel === nb?.thinkingLevel
+  return (
+    na?.model === nb?.model &&
+    na?.thinkingLevel === nb?.thinkingLevel &&
+    (na?.modelScope ?? 'nextTurn') === (nb?.modelScope ?? 'nextTurn')
+  )
 }
 
 /** Substantive conversational entry kinds that count as "the chat has

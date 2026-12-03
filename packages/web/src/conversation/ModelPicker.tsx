@@ -77,6 +77,7 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
     setPending(true)
     try {
       await conversationsApi.patch(conversation.id, body)
+      nextTurnMode?.onChange(null)
     } catch (err) {
       pushNotice({
         type: 'notification',
@@ -94,6 +95,7 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
     setPending(true)
     try {
       await conversationsApi.patch(conversation.id, { model: '', thinkingLevel: '' })
+      nextTurnMode?.onChange(null)
     } catch (err) {
       pushNotice({
         type: 'notification',
@@ -148,7 +150,11 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
     const baselineLabel =
       configuredBaseline ??
       (conversation.model !== '' ? conversation.model : t('composer.model.baselineDefault'))
-    buttonTitle = t('composer.model.nextTurnTitle', {
+    const titleKey =
+      nextTurnMode?.scope === 'session'
+        ? 'composer.model.stagedSessionTitle'
+        : 'composer.model.nextTurnTitle'
+    buttonTitle = t(titleKey, {
       model: stagedTargetModel,
       thinking: stagedThinkingSuffix,
       baseline: baselineLabel,

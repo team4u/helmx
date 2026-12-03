@@ -1,18 +1,25 @@
 import type { ReactNode } from 'react'
-import type { HostModelEntry, ModelTierCatalogEntry } from '@helmx/protocol/browser'
+import type { HostModelEntry, ModelTierCatalogEntry, PromptModelScope } from '@helmx/protocol/browser'
 import type { HelmxPanel, ModelPickerControlCopy } from '../model-picker-model.js'
 
 export interface ModelPickerNextTurnMode {
-  /** Staged one-turn model (`'provider/modelId'` or `'tier/<id>'`), when set. */
+  /** Staged model (`'provider/modelId'` or `'tier/<id>'`), when set. */
   model?: string
-  /** Staged one-turn thinking level, when set. */
+  /** Staged thinking level, when set. */
   thinkingLevel?: string
-  /** Disable staging a one-turn override. */
+  /** Scope for the staged override (`'nextTurn'` default, or `'session'` for staged multi-turn switch). */
+  scope?: PromptModelScope
+  /** Disable staging an override. */
   disabled?: boolean
-  /** Disable staging a one-turn override while conversation is actively working/blocked. */
+  /** Disable staging an override while conversation is actively working/blocked. */
   busy?: boolean
   /** Called when user stages `{ model?, thinkingLevel? }` or clears (`null`). */
   onChange: (override: { model?: string; thinkingLevel?: string } | null) => void
+}
+
+export interface ModelPickerPresetScopeMode {
+  scope: PromptModelScope
+  onScopeChange: (scope: PromptModelScope) => void
 }
 
 export interface ModelPickerInitialMode {
@@ -81,6 +88,8 @@ export interface ModelPickerControlProps {
   enableShortcut?: boolean
   /** Built-in one-turn local draft mode (`Temp` toggle inside the popover and indicator on trigger). */
   nextTurnMode?: ModelPickerNextTurnMode
+  /** Single-layer preset scope switcher (`[Session | Temp]` header toggle for starter/template editors). */
+  presetScopeMode?: ModelPickerPresetScopeMode
   /**
    * Marks an active server-side transient runtime model override.
    * Renders the unified inline temporary badge inside the trigger button (no

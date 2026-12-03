@@ -14,9 +14,11 @@ import {
   MODEL_THINKING_LEVELS,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   PROFILE_STARTER_PROMPT_MAX_LENGTH,
+  PROMPT_MODEL_SCOPES,
   REQUEST_SCHEMA_PATTERNS,
   isJsonObject,
   isValidTemplateId,
+  type PromptModelScope,
   type PromptTemplate,
   type TemplatesChangedEvent,
 } from '@helmx/protocol'
@@ -25,12 +27,14 @@ import { atomicWriteJson, readJsonFileOptional } from './atomic-file.js'
 export type { PromptTemplate }
 
 const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
+const MODEL_SCOPE_SET: ReadonlySet<string> = new Set(PROMPT_MODEL_SCOPES)
 const ALLOWED_TEMPLATE_KEYS: ReadonlySet<string> = new Set([
   'id',
   'label',
   'prompt',
   'model',
   'thinkingLevel',
+  'modelScope',
 ])
 
 function codePointLength(text: string): number {
@@ -130,6 +134,23 @@ export function validatePromptTemplate(
         )
       }
       out.thinkingLevel = levelStr
+    }
+  }
+
+  const rawScope = obj['modelScope']
+  if (rawScope !== undefined) {
+    if (typeof rawScope !== 'string') fail(`template '${id}' modelScope must be a string`)
+    const scopeStr = rawScope as string
+    if (scopeStr !== '') {
+      if (!MODEL_SCOPE_SET.has(scopeStr)) {
+        fail(
+          `template '${id}' modelScope is invalid (valid values: ${PROMPT_MODEL_SCOPES.join(' | ')})`,
+        )
+      }
+      if (out.model === undefined && out.thinkingLevel === undefined) {
+        fail(`template '${id}' modelScope requires model or thinkingLevel`)
+      }
+      out.modelScope = scopeStr as PromptModelScope
     }
   }
 

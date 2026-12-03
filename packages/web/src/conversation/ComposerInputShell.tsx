@@ -372,12 +372,16 @@ export function ComposerInputShell({
     </span>
   )
 
+  const templateScopeLabels = {
+    session: t('composer.model.defaultModeLabel'),
+    nextTurn: t('composer.model.nextTurnModeLabel'),
+  }
   const renderTemplateMenuItem = (
     itemKey: string,
     template: ProfileStarterPrompt | PromptTemplate,
   ): React.JSX.Element => {
     const parsed = parsePromptTemplate(template.prompt)
-    const modelBadge = formatTemplateModelBadge(template)
+    const modelBadge = formatTemplateModelBadge(template, templateScopeLabels)
     return (
       <DropdownMenuItem
         key={itemKey}

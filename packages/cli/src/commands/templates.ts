@@ -20,6 +20,13 @@ export function templatesCommands(): CommandSpec[] {
           { label: 'label', value: (item) => item.label },
           { label: 'model', value: (item) => item.model ?? '' },
           { label: 'thinking', value: (item) => item.thinkingLevel ?? '' },
+          {
+            label: 'scope',
+            value: (item) =>
+              item.model !== undefined || item.thinkingLevel !== undefined
+                ? (item.modelScope ?? 'nextTurn')
+                : '',
+          },
         ])
       },
     },

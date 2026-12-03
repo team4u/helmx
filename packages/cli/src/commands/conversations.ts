@@ -7,6 +7,7 @@
 import {
   CONVERSATION_CORE_OPERATIONS,
   MODEL_THINKING_LEVELS,
+  PROMPT_MODEL_SCOPES,
   REQUEST_SCHEMA_PATTERNS,
   type ConversationSummary,
 } from '@helmx/protocol'
@@ -77,9 +78,12 @@ const CONTINUE_SPEC = CONVERSATION_TURN_OPERATIONS.find((op) => op.key === 'conv
 
 const SEND_FLAGS: readonly FlagSpec[] = [
   ...convFlags,
-  schemaFlag(SEND_SPEC, 'model', { help: 'one-turn runtime model override (provider/model or tier/<id>; requires idle conversation)' }),
+  schemaFlag(SEND_SPEC, 'model', { help: 'runtime model override (provider/model or tier/<id>; requires idle conversation)' }),
   schemaFlag(SEND_SPEC, 'thinking', {
-    help: `one-turn runtime thinking level override (${MODEL_THINKING_LEVELS.join('|')}; requires idle conversation)`,
+    help: `runtime thinking level override (${MODEL_THINKING_LEVELS.join('|')}; requires idle conversation)`,
+  }),
+  schemaFlag(SEND_SPEC, 'model-scope', {
+    help: 'scope for --model/--thinking: nextTurn (default, one-turn temp override) or session (persist on conversation)',
   }),
   enumFlag('when-busy', WHEN_BUSY, 'policy when conversation is busy, defaults to steer'),
   enumFlag('when-pending-ask', WHEN_PENDING_ASK, 'policy when conversation has a pending AskDoc, defaults to supersede'),
@@ -213,6 +217,7 @@ export function conversationsCommands(): CommandSpec[] {
           const body: Record<string, unknown> = { text }
           const model = flagValue<string>(ctx.flags, 'model')
           const thinking = flagValue<string>(ctx.flags, 'thinking')
+          const modelScope = flagValue<string>(ctx.flags, 'model-scope')
           const whenBusy = flagValue<string>(ctx.flags, 'when-busy')
           const whenPendingAsk = flagValue<string>(ctx.flags, 'when-pending-ask')
           const origin = flagValue<string>(ctx.flags, 'origin')
@@ -225,6 +230,13 @@ export function conversationsCommands(): CommandSpec[] {
           }
           if (thinking !== undefined) {
             body.thinkingLevel = validateEnum(thinking, THINKING_INPUT_VALUES, 'thinking')
+          }
+          if (modelScope !== undefined) {
+            const validatedScope = validateEnum(modelScope, PROMPT_MODEL_SCOPES, 'model-scope')
+            if (body.model === undefined && body.thinkingLevel === undefined) {
+              throw new CliError('--model-scope requires --model or --thinking', 'invalid_flag_value')
+            }
+            body.modelScope = validatedScope
           }
           if (whenBusy !== undefined) body.whenBusy = validateEnum(whenBusy, WHEN_BUSY, 'when-busy')
           if (whenPendingAsk !== undefined) {

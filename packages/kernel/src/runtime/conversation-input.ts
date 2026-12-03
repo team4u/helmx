@@ -19,6 +19,7 @@ import type {
   ConversationInputChannel,
   GuardedMutationExpectation,
   InputOrigin,
+  PromptModelScope,
   WhenBusy,
   WhenPendingAsk,
 } from '@helmx/protocol'
@@ -42,10 +43,12 @@ export interface SubmitInputOptions {
   meta?: Record<string, unknown>
   attachments?: string[]
   replaceFromEntryId?: number
-  /** One-turn runtime model override (`'provider/modelId'` or `'tier/<id>'`); auto-resets to baseline when this run ends. */
+  /** Model override (`'provider/modelId'` or `'tier/<id>'`); defaults to one-turn (`modelScope: 'nextTurn'`). */
   model?: string
-  /** One-turn runtime thinking level override; auto-resets to baseline when this run ends. */
+  /** Thinking level override; defaults to one-turn (`modelScope: 'nextTurn'`). */
   thinkingLevel?: string
+  /** Override application scope: `'nextTurn'` (default, auto-resets on run end) or `'session'` (persists on conversation). */
+  modelScope?: PromptModelScope
   /** Internal durable idempotency key for completion callbacks; never exposed on HTTP input. */
   requestId?: string
   /**

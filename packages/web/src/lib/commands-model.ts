@@ -264,11 +264,15 @@ export function buildSlashMenuItems(
       run: () => runPluginCommand(cmd),
     }
   })
+  const templateScopeLabels = {
+    session: t('composer.model.defaultModeLabel'),
+    nextTurn: t('composer.model.nextTurnModeLabel'),
+  }
   const templates: SlashMenuItem[] =
     options?.templates !== undefined && options.onSelectTemplate !== undefined
       ? options.templates.map((tpl) => {
           const parsed = parsePromptTemplate(tpl.prompt)
-          const modelBadge = formatTemplateModelBadge(tpl)
+          const modelBadge = formatTemplateModelBadge(tpl, templateScopeLabels)
           const promptHint = summarizeSingleLine(tpl.prompt)
           const hint =
             modelBadge !== undefined && promptHint !== ''

@@ -58,6 +58,7 @@ interface PanePrefill {
   activateTemplate?: boolean
   model?: string
   thinkingLevel?: string
+  modelScope?: 'nextTurn' | 'session'
 }
 
 export interface ConversationPaneProps {
@@ -175,6 +176,7 @@ export function ConversationPane({
       activateTemplate: true,
       ...(preset?.model !== undefined ? { model: preset.model } : {}),
       ...(preset?.thinkingLevel !== undefined ? { thinkingLevel: preset.thinkingLevel } : {}),
+      ...(preset?.modelScope !== undefined ? { modelScope: preset.modelScope } : {}),
     })
   }, [])
 

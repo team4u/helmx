@@ -11,6 +11,7 @@ import type {
   ModelPickerControlProps,
   ModelPickerInitialMode,
   ModelPickerNextTurnMode,
+  ModelPickerPresetScopeMode,
   ModelPickerSize,
   ModelPickerVariant,
 } from './model-picker/types.js'
@@ -20,6 +21,7 @@ export type {
   ModelPickerControlProps,
   ModelPickerInitialMode,
   ModelPickerNextTurnMode,
+  ModelPickerPresetScopeMode,
   ModelPickerSize,
   ModelPickerVariant,
 }
@@ -55,6 +57,7 @@ export function ModelPickerControl({
   renderTrigger,
   enableShortcut = true,
   nextTurnMode,
+  presetScopeMode,
   runtimeOverride = false,
   initialMode,
   showThinkingLevels = true,
@@ -109,25 +112,40 @@ export function ModelPickerControl({
     ? (state.stagedNextTurnThinking ?? (state.stagedNextTurnModel !== undefined ? '' : activeThinkingLevel))
     : activeThinkingLevel
   const canRefresh = host.refreshModels !== undefined
-  const hasNextTurnMode = nextTurnMode !== undefined
-  const shouldShowReset = state.activeNextTurnTab
-    ? state.hasStagedNextTurn
-    : showResetDefault && onResetDefault !== undefined
-  const activeModeHint = state.activeNextTurnTab
-    ? (copy.nextTurnModeHint ?? DEFAULT_MODEL_PICKER_COPY.nextTurnModeHint ?? '')
-    : ''
-  const effectiveResetLabel = state.activeNextTurnTab
-    ? (copy.clearNextTurnLabel ?? DEFAULT_MODEL_PICKER_COPY.clearNextTurnLabel)
-    : resetLabel
-  const effectiveResetTitle = state.activeNextTurnTab
-    ? (copy.clearNextTurnLabel ?? DEFAULT_MODEL_PICKER_COPY.clearNextTurnLabel)
-    : resetTitle
-  const listEffectiveModel = state.activeNextTurnTab
-    ? (state.stagedNextTurnModel ?? resolvedEffectiveModel)
-    : resolvedEffectiveModel
-  const listActiveThinkingLevel = state.activeNextTurnTab
-    ? (state.stagedNextTurnThinking ?? (state.stagedNextTurnModel !== undefined ? '' : activeThinkingLevel))
-    : activeThinkingLevel
+  const isPresetScope = presetScopeMode !== undefined
+  const hasScopeSwitcher = nextTurnMode !== undefined || isPresetScope
+  const isHeaderNextTurnMode = isPresetScope
+    ? presetScopeMode.scope === 'nextTurn'
+    : state.activeNextTurnTab
+  const headerNextTurnDisabled = isPresetScope ? disabled : state.isNextTurnDisabled
+  const shouldShowReset = isPresetScope
+    ? showResetDefault && onResetDefault !== undefined
+    : state.activeNextTurnTab
+      ? state.hasStagedNextTurn
+      : showResetDefault && onResetDefault !== undefined
+  const activeModeHint = isPresetScope
+    ? presetScopeMode.scope === 'nextTurn'
+      ? (copy.nextTurnModeHint ?? DEFAULT_MODEL_PICKER_COPY.nextTurnModeHint ?? '')
+      : (copy.sessionModeHint ?? DEFAULT_MODEL_PICKER_COPY.sessionModeHint ?? '')
+    : state.activeNextTurnTab
+      ? (copy.nextTurnModeHint ?? DEFAULT_MODEL_PICKER_COPY.nextTurnModeHint ?? '')
+      : ''
+  const effectiveResetLabel =
+    !isPresetScope && state.activeNextTurnTab
+      ? (copy.clearNextTurnLabel ?? DEFAULT_MODEL_PICKER_COPY.clearNextTurnLabel)
+      : resetLabel
+  const effectiveResetTitle =
+    !isPresetScope && state.activeNextTurnTab
+      ? (copy.clearNextTurnLabel ?? DEFAULT_MODEL_PICKER_COPY.clearNextTurnLabel)
+      : resetTitle
+  const listEffectiveModel =
+    !isPresetScope && state.activeNextTurnTab
+      ? (state.stagedNextTurnModel ?? resolvedEffectiveModel)
+      : resolvedEffectiveModel
+  const listActiveThinkingLevel =
+    !isPresetScope && state.activeNextTurnTab
+      ? (state.stagedNextTurnThinking ?? (state.stagedNextTurnModel !== undefined ? '' : activeThinkingLevel))
+      : activeThinkingLevel
 
   const isFieldVariant = variant === 'field'
   const hasStagedNextTurnInComposer = !isFieldVariant && state.hasStagedNextTurn
@@ -172,6 +190,7 @@ export function ModelPickerControl({
           hasRuntimeOverride={hasRuntimeOverride}
           isNextTurnDisabled={state.isNextTurnDisabled}
           nextTurnMode={nextTurnMode}
+          presetScopeMode={presetScopeMode}
           copy={copy}
           renderTrigger={renderTrigger}
         />
@@ -184,7 +203,7 @@ export function ModelPickerControl({
             align="start"
             sideOffset={8}
             collisionPadding={12}
-            data-mode={state.activeNextTurnTab ? 'next-turn' : 'default'}
+            data-mode={isHeaderNextTurnMode ? 'next-turn' : 'default'}
             className="composer-popover composer-model-popover"
             onOpenAutoFocus={(event) => {
               event.preventDefault()
@@ -228,10 +247,14 @@ export function ModelPickerControl({
               onSearchKeyDown={state.handleSearchKeyDown}
               searchInputRef={state.searchInputRef}
               copy={copy}
-              hasNextTurnMode={hasNextTurnMode}
-              isNextTurnMode={state.activeNextTurnTab}
-              nextTurnDisabled={state.isNextTurnDisabled}
+              hasNextTurnMode={hasScopeSwitcher}
+              isNextTurnMode={isHeaderNextTurnMode}
+              nextTurnDisabled={headerNextTurnDisabled}
               onSelectNextTurnMode={(next) => {
+                if (isPresetScope) {
+                  presetScopeMode.onScopeChange(next ? 'nextTurn' : 'session')
+                  return
+                }
                 state.setPickerScope(next ? 'nextTurn' : 'default')
               }}
               canRefresh={canRefresh}

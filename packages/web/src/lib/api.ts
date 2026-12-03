@@ -43,6 +43,7 @@ import type {
   ProviderConfig,
   PublicPluginDoc,
   PublicPluginSessionDoc,
+  PromptModelScope,
   ScopedSkillCatalog,
   SetModelFilterBody,
   SkillSummary,
@@ -63,10 +64,12 @@ export interface SubmitInputPayload {
   attachments?: string[]
   /** 历史编辑重发：覆盖该 entry 及其后全部条目（服务端执行 rewind 重放）。 */
   replaceFromEntryId?: number
-  /** 单轮临时换模：仅作用于本次提交启动的回合，回合结束恢复会话基线。 */
+  /** 模型覆写（默认单轮临时生效；传入 modelScope: 'session' 则持久切换会话模型）。 */
   model?: string
-  /** 单轮临时思考档位：仅作用于本次提交启动的回合，回合结束恢复会话基线。 */
+  /** 思考档位覆写（默认单轮临时生效；传入 modelScope: 'session' 则持久切换会话档位）。 */
   thinkingLevel?: string
+  /** 模型覆写生效范围（'nextTurn' 默认单轮，'session' 会话持久）。 */
+  modelScope?: PromptModelScope
 }
 
 const TOKEN_STORAGE_KEY = 'helmx:token'

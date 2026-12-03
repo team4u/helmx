@@ -8,7 +8,7 @@
 import { Type, type Static } from 'typebox'
 import { NODE_ID_PATTERN, NODE_ID_REGEX } from './agent-exec.js'
 import type { ProfileStarterPrompt, PromptTemplate, ProviderConfig } from './assets.js'
-import { TEMPLATE_ID_PATTERN } from './assets.js'
+import { PROMPT_MODEL_SCOPES, TEMPLATE_ID_PATTERN } from './assets.js'
 import { CONVERSATION_STATUSES, MODEL_THINKING_LEVELS, type ConversationListFilter } from './conversation.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
 import type {
@@ -47,6 +47,7 @@ const NonWhitespaceString = Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.nonWh
 const SafePositiveInt = Type.Integer({ minimum: 1, maximum: MAX_SAFE_INTEGER })
 const SafeNonNegativeInt = Type.Integer({ minimum: 0, maximum: MAX_SAFE_INTEGER })
 const ThinkingLevelSchema = Type.Enum(['', ...MODEL_THINKING_LEVELS] as const)
+const PromptModelScopeSchema = Type.Enum(PROMPT_MODEL_SCOPES)
 const HostString = Type.String({ minLength: 1, pattern: REQUEST_SCHEMA_PATTERNS.host.source })
 const PortInt = Type.Integer({ minimum: 1, maximum: 65535 })
 
@@ -134,6 +135,7 @@ const ConversationInputSchema = Type.Object(
     replaceFromEntryId: Type.Optional(SafePositiveInt),
     model: Type.Optional(Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.modelRef.source })),
     thinkingLevel: Type.Optional(ThinkingLevelSchema),
+    modelScope: Type.Optional(PromptModelScopeSchema),
   },
   { additionalProperties: false },
 )
@@ -246,6 +248,7 @@ const ProfileStarterSchema = Type.Object(
     pinToEmpty: Type.Optional(Type.Boolean()),
     model: Type.Optional(Type.String()),
     thinkingLevel: Type.Optional(Type.String()),
+    modelScope: Type.Optional(PromptModelScopeSchema),
   },
   { additionalProperties: false },
 )
@@ -259,6 +262,7 @@ const TemplateSaveSchema = Type.Object(
     }),
     model: Type.Optional(Type.String()),
     thinkingLevel: Type.Optional(ThinkingLevelSchema),
+    modelScope: Type.Optional(PromptModelScopeSchema),
   },
   { additionalProperties: false },
 )

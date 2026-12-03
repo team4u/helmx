@@ -919,4 +919,145 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     const settledAsk = await kernel2.asks.answerAsk('ask-across-provider-boot', { confirm: 'true' }, declaredSeq)
     assert.equal(settledAsk.status, 'answered', 'pending AskDoc must remain answerable instead of falsely superseded')
   })
+
+  it('submitInput with modelScope: session persists override, clears runtime override, preserves CAS, and rolls back on failure', { timeout: 60_000 }, async (t) => {
+    const { kernel, core } = await openFixture(t)
+    const observedModels: string[] = []
+    let blockNextInput = false
+
+    await kernel.plugins.register({
+      id: 'test:session-scope-probe',
+      definePlugin(ctx) {
+        ctx.hook.onInput(() => {
+          if (blockNextInput) return { action: 'block', reason: 'blocked by probe' }
+          return { action: 'continue' }
+        })
+        ctx.hook.onBeforeTurn((payload) => {
+          observedModels.push(`${payload.conversation.model}@${payload.conversation.thinkingLevel}`)
+          return { action: 'continue' }
+        })
+      },
+    })
+
+    const conv = await kernel.conversations.createConversation({ title: 'session-scope' })
+    assert.equal(conv.model, 'faux/base')
+    assert.equal(conv.thinkingLevel, 'low')
+
+    // 1. Validation rejects modelScope without model/thinkingLevel and invalid modelScope values
+    await assert.rejects(
+      () => kernel.conversations.submitInput(conv.id, 'no model', { modelScope: 'session' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      () => kernel.conversations.submitInput(conv.id, 'bad scope', { model: 'faux/alt', modelScope: 'forever' as never }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    const httpBadRes = await apiCall(kernel, 'POST', `/api/conversations/${conv.id}/input`, {
+      text: 'missing model',
+      modelScope: 'session',
+    })
+    assert.equal(httpBadRes.status, 400)
+
+    // 2. Apply a sticky transient runtime override first, then submit with modelScope: 'session'
+    await kernel.conversations.setConversationRuntimeModel(conv.id, { model: 'faux/base', thinkingLevel: 'medium' })
+    assert.equal(kernel.conversations.getConversation(conv.id).runtimeModelOverride, true)
+
+    core.setResponses([fauxAssistantMessage('turn 1 ok'), fauxAssistantMessage('turn 2 ok')])
+    await kernel.conversations.submitInput(conv.id, 'switch to alt persistently', {
+      model: 'faux/alt',
+      thinkingLevel: 'high',
+      modelScope: 'session',
+    })
+    await kernel.conversations.waitForIdle(conv.id)
+
+    const afterTurn1 = kernel.conversations.getConversation(conv.id)
+    assert.equal(afterTurn1.model, 'faux/alt')
+    assert.equal(afterTurn1.thinkingLevel, 'high')
+    assert.equal(afterTurn1.modelOverride, 'faux/alt')
+    assert.equal(afterTurn1.thinkingLevelOverride, 'high')
+    assert.equal(afterTurn1.runtimeModelOverride, undefined, 'session scope clears prior transient runtime override')
+
+    // Subsequent normal turn inherits the persisted session model without passing model/modelScope
+    await kernel.conversations.submitInput(conv.id, 'follow-up turn')
+    await kernel.conversations.waitForIdle(conv.id)
+    assert.deepEqual(observedModels, ['faux/alt@high', 'faux/alt@high'])
+
+    // 3. Dispatch failure (invalid replaceFromEntryId) rolls back session override to previous baseline
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(conv.id, 'bad rewind', {
+          model: 'faux/base',
+          thinkingLevel: 'low',
+          modelScope: 'session',
+          replaceFromEntryId: 999999,
+        }),
+      (err: unknown) => err instanceof HelmxError,
+    )
+    const afterRewindFail = kernel.conversations.getConversation(conv.id)
+    assert.equal(afterRewindFail.model, 'faux/alt')
+    assert.equal(afterRewindFail.thinkingLevel, 'high')
+    assert.equal(afterRewindFail.modelOverride, 'faux/alt')
+
+    // Blocked input hook rejects before patching
+    blockNextInput = true
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(conv.id, 'blocked', {
+          model: 'faux/base',
+          thinkingLevel: 'low',
+          modelScope: 'session',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'input_blocked',
+    )
+    blockNextInput = false
+    assert.equal(kernel.conversations.getConversation(conv.id).model, 'faux/alt')
+
+    // 4. Busy guard rejects 409 conversation_busy when ask pending
+    const pendingAsk = kernel.asks.createAsk({
+      id: 'ask-session-scope-busy',
+      conversationId: conv.id,
+      ownerPluginId: 'test:session-scope-probe',
+      title: 'Confirm',
+      fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+      expectedStateSeq: kernel.conversations.getConversation(conv.id).stateChangeSeq,
+    })
+    await waitFor(() => kernel.conversations.getConversation(conv.id).status === 'blocked')
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(conv.id, 'while ask pending', {
+          model: 'faux/base',
+          modelScope: 'session',
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'conversation_busy' && err.status === 409,
+    )
+    await kernel.asks.cancelAsk('ask-session-scope-busy', 'cancelled')
+    await pendingAsk
+
+    // 5. Guarded submission (helmx-owned) with expectedStateSeq CAS succeeds despite internal seq bump, and stale seq still fails 409
+    const helmxConv = await kernel.conversations.createConversation({ title: 'guarded-session', ownedBy: 'helmx' })
+    const initialSeq = kernel.conversations.getConversation(helmxConv.id).stateChangeSeq
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInputGuarded(
+          helmxConv.id,
+          'stale cas',
+          { origin: 'agent', model: 'faux/alt', modelScope: 'session' },
+          { expectedStateSeq: initialSeq + 99 },
+        ),
+      (err: unknown) => err instanceof HelmxError && err.status === 409,
+    )
+
+    core.setResponses([fauxAssistantMessage('guarded session ok')])
+    await kernel.conversations.submitInputGuarded(
+      helmxConv.id,
+      'apply session via guarded',
+      { origin: 'agent', model: 'tier/deep', modelScope: 'session' },
+      { expectedStateSeq: initialSeq },
+    )
+    await kernel.conversations.waitForIdle(helmxConv.id)
+    const guardedAfter = kernel.conversations.getConversation(helmxConv.id)
+    assert.equal(guardedAfter.model, 'faux/alt')
+    assert.equal(guardedAfter.thinkingLevel, 'max')
+    assert.ok(guardedAfter.stateChangeSeq > initialSeq)
+  })
 })

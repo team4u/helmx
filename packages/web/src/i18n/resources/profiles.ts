@@ -207,8 +207,14 @@ export const profilesMessages = {
     en: 'Pinned items (first 6) appear as quick chips on the standby and empty conversation screen; all items remain available in + and / menus.',
     'zh-CN': '勾选后前 6 条展示在待命页和空白会话快捷区；全部条目均可在 + 与 / 菜单中随时选用。',
   },
-  'profiles.drawer.starters.modelLabel': { en: 'One-turn model preset', 'zh-CN': '单轮模型预设' },
+  'profiles.drawer.starters.modelLabel': { en: 'Model preset', 'zh-CN': '模型预设' },
   'profiles.drawer.starters.modelDefault': { en: 'No model preset', 'zh-CN': '不预设模型' },
+  'profiles.drawer.starters.pinnedBadge': { en: 'Pinned', 'zh-CN': '置顶' },
+  'profiles.drawer.starters.untitled': { en: 'Starter {index}', 'zh-CN': '引导词 {index}' },
+  'profiles.drawer.starters.toggleExpand': {
+    en: 'Expand or collapse starter {label}',
+    'zh-CN': '展开或折叠引导词「{label}」',
+  },
   'profiles.drawer.starters.syntaxHint': {
     en: 'Interactive slots: {{name}} required · {{name=default}} default · {{name:a|b}} select · {{name?}} optional · {{name@directory|file|model|node|profile}} typed picker (standalone line becomes multiline). Empty pages show the first 6 pinned items; + and / menus show all.',
     'zh-CN': '支持交互填空变量：{{名称}} 必填 · {{名称=默认}} 默认值 · {{名称:选项A|选项B}} 单选 · {{名称?}} 可选 · {{名称@directory|file|model|node|profile}} 语义控件（独占一行自动多行输入）。空白页仅展示前 6 条置顶项，+ 与 / 菜单展示全部。',
@@ -250,10 +256,10 @@ export const profilesMessages = {
     en: 'Short title shown in + and / menus (max 24 code points)',
     'zh-CN': '显示在 + 与 / 菜单中的简短标题（≤24 码点）',
   },
-  'profiles.templates.drawer.field.model': { en: 'One-turn model', 'zh-CN': '单轮模型预设' },
+  'profiles.templates.drawer.field.model': { en: 'Model preset', 'zh-CN': '模型预设' },
   'profiles.templates.drawer.field.modelHint': {
-    en: 'Optional: pre-fills the composer one-turn temporary model override when selected; editable or clearable before sending.',
-    'zh-CN': '可选：选中该模板时自动预填输入框的单轮临时换模，发送前可随时修改或清除。',
+    en: 'Optional: pre-fills the composer model preset when selected; choose Session (multi-turn) or Temp (next turn only) in the picker.',
+    'zh-CN': '可选：选中该模板时自动预填模型预设；可在选择器顶部切换「会话」（多轮持续生效）或「临时」（仅下轮生效）。',
   },
   'profiles.templates.drawer.field.prompt': { en: 'Prompt template', 'zh-CN': '模板内容' },
   'profiles.templates.drawer.field.promptPlaceholder': {

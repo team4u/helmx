@@ -15,7 +15,7 @@ import {
   resolveEffectiveThinkingLevel,
   type ModelPickerControlCopy,
 } from '../model-picker-model.js'
-import type { ModelPickerNextTurnMode } from './types.js'
+import type { ModelPickerNextTurnMode, ModelPickerPresetScopeMode } from './types.js'
 
 export interface ModelPickerTriggerProps {
   open: boolean
@@ -37,6 +37,7 @@ export interface ModelPickerTriggerProps {
   hasRuntimeOverride: boolean
   isNextTurnDisabled: boolean
   nextTurnMode?: ModelPickerNextTurnMode
+  presetScopeMode?: ModelPickerPresetScopeMode
   copy: ModelPickerControlCopy
   renderTrigger?: (state: { open: boolean; disabled: boolean; pending: boolean }) => ReactNode
 }
@@ -61,6 +62,7 @@ export function ModelPickerTrigger({
   hasRuntimeOverride,
   isNextTurnDisabled,
   nextTurnMode,
+  presetScopeMode,
   copy,
   renderTrigger,
 }: ModelPickerTriggerProps): ReactNode {
@@ -113,16 +115,37 @@ export function ModelPickerTrigger({
       level: showLevel ? formatModelPickerCopy(copy.levelSuffix, { level: effectiveLevel }) : '',
     })
 
-  const showTempBadge = !isFieldVariant && (hasStagedNextTurn || hasRuntimeOverride)
+  const stagedScope = nextTurnMode?.scope ?? 'nextTurn'
+  const badgeText = isFieldVariant
+    ? presetScopeMode !== undefined && rawShortName !== ''
+      ? presetScopeMode.scope === 'nextTurn'
+        ? (copy.tempOverrideBadge ?? DEFAULT_MODEL_PICKER_COPY.tempOverrideBadge)
+        : (copy.sessionPresetBadge ?? DEFAULT_MODEL_PICKER_COPY.sessionPresetBadge)
+      : undefined
+    : hasStagedNextTurn
+      ? stagedScope === 'session'
+        ? (copy.sessionPresetBadge ?? DEFAULT_MODEL_PICKER_COPY.sessionPresetBadge)
+        : (copy.tempOverrideBadge ?? DEFAULT_MODEL_PICKER_COPY.tempOverrideBadge)
+      : hasRuntimeOverride
+        ? (copy.tempOverrideBadge ?? DEFAULT_MODEL_PICKER_COPY.tempOverrideBadge)
+        : undefined
+  const clearStagedLabel =
+    stagedScope === 'session'
+      ? (copy.clearStagedSessionLabel ??
+        DEFAULT_MODEL_PICKER_COPY.clearStagedSessionLabel ??
+        'Clear staged session model switch')
+      : (copy.clearNextTurnLabel ??
+        DEFAULT_MODEL_PICKER_COPY.clearNextTurnLabel ??
+        'Clear one-turn override')
 
   const triggerBody = (
     <>
       {pending ? <HelmxIcon name="loader" size={12} className="spin-slow" /> : null}
       <span className={labelClassName}>{shortName}</span>
       {showLevel ? <span className="composer-model-level">· {effectiveLevel}</span> : null}
-      {showTempBadge ? (
+      {badgeText !== undefined ? (
         <Badge tone="neutral" className="composer-model-temp-badge">
-          {copy.tempOverrideBadge ?? DEFAULT_MODEL_PICKER_COPY.tempOverrideBadge}
+          {badgeText}
         </Badge>
       ) : null}
       <HelmxIcon
@@ -180,15 +203,15 @@ export function ModelPickerTrigger({
           </button>
         </PopoverTrigger>
       )}
-      {renderTrigger === undefined && hasStagedNextTurn && !isNextTurnDisabled ? (
+      {!isFieldVariant && renderTrigger === undefined && hasStagedNextTurn && !isNextTurnDisabled ? (
         <IconButton
           icon={<HelmxIcon name="x" size={12} />}
           variant="ghost"
           size="xs"
           className="composer-model-next-turn-clear"
           disabled={disabled || pending}
-          label={copy.clearNextTurnLabel ?? DEFAULT_MODEL_PICKER_COPY.clearNextTurnLabel ?? 'Clear one-turn override'}
-          title={copy.clearNextTurnLabel ?? DEFAULT_MODEL_PICKER_COPY.clearNextTurnLabel ?? 'Clear one-turn override'}
+          label={clearStagedLabel}
+          title={clearStagedLabel}
           onClick={() => nextTurnMode?.onChange(null)}
         />
       ) : null}

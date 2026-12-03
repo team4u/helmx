@@ -17,6 +17,7 @@ import {
   PROFILE_STARTERS_MAX_ITEMS,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   PROFILE_STARTER_PROMPT_MAX_LENGTH,
+  PROMPT_MODEL_SCOPES,
   REQUEST_SCHEMA_PATTERNS,
   type Profile,
 } from '@helmx/protocol'
@@ -58,7 +59,7 @@ const semanticFlags: FlagSpec[] = [
   { name: 'system-file', type: 'string', help: 'read SYSTEM.md from local file' },
   { name: 'skills', type: 'json', help: 'skill allowlist JSON string array (e.g. \'["git-commit"]\'; [] disables all skills; mutually exclusive with --all-skills)' },
   { name: 'all-skills', type: 'boolean', help: 'remove skills key to restore all available skills (mutually exclusive with --skills)' },
-  { name: 'starters', type: 'json', help: `prompt templates JSON array (e.g. '[{"label":"Weekly report","prompt":"Summarize {{range:7d|14d}} for {{dir@directory?}}","pinToEmpty":true,"model":"tier/reviewer"}]'; supports {{name}}/{{name=default}}/{{name:a|b}}/{{name?}} and @directory|@file|@model|@node|@profile slots, max ${PROFILE_STARTERS_MAX_ITEMS} items; [] clears)` },
+  { name: 'starters', type: 'json', help: `prompt templates JSON array (e.g. '[{"label":"Weekly report","prompt":"Summarize {{range:7d|14d}} for {{dir@directory?}}","pinToEmpty":true,"model":"tier/reviewer","modelScope":"nextTurn"}]'; supports {{name}}/{{name=default}}/{{name:a|b}}/{{name?}}, @directory|@file|@model|@node|@profile slots, and modelScope (nextTurn|session), max ${PROFILE_STARTERS_MAX_ITEMS} items; [] clears)` },
   { name: 'restrict-to-cwd', type: 'boolean', help: 'restrict file tools (read/write/edit/register_artifact) and subagent cwd to the conversation working directory (guardrail, not an OS sandbox; --restrict-to-cwd=false disables)' },
 ]
 
@@ -105,10 +106,11 @@ function applySkillsFlags(flags: Map<string, unknown>, body: Record<string, unkn
   }
 }
 
-const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'model', 'thinkingLevel'])
+const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'model', 'thinkingLevel', 'modelScope'])
 const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
+const MODEL_SCOPE_SET: ReadonlySet<string> = new Set(PROMPT_MODEL_SCOPES)
 
-/** Local validation for --starters: array of { label, prompt, pinToEmpty?, model?, thinkingLevel? } objects (reject before making HTTP calls).
+/** Local validation for --starters: array of { label, prompt, pinToEmpty?, model?, thinkingLevel?, modelScope? } objects (reject before making HTTP calls).
  * Matches Hub boundary rules: trimmed label non-empty <=24 code points, non-whitespace prompt <=4000 code points, max 20 items. */
 function validateStartersFlag(flags: Map<string, unknown>): void {
   if (!flags.has('starters')) return
@@ -124,14 +126,14 @@ function validateStartersFlag(flags: Map<string, unknown>): void {
   for (let i = 0; i < raw.length; i++) {
     const item = raw[i]
     if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      throw new CliError(`--starters[${i}] must be a { label, prompt, pinToEmpty?, model?, thinkingLevel? } object`, 'invalid_flag_value')
+      throw new CliError(`--starters[${i}] must be a { label, prompt, pinToEmpty?, model?, thinkingLevel?, modelScope? } object`, 'invalid_flag_value')
     }
     for (const key of Object.keys(item)) {
       if (!ALLOWED_STARTER_KEYS.has(key)) {
-        throw new CliError(`--starters[${i}] only accepts label, prompt, pinToEmpty, model, and thinkingLevel fields (unknown field '${key}')`, 'invalid_flag_value')
+        throw new CliError(`--starters[${i}] only accepts label, prompt, pinToEmpty, model, thinkingLevel, and modelScope fields (unknown field '${key}')`, 'invalid_flag_value')
       }
     }
-    const { label, prompt, pinToEmpty, model, thinkingLevel } = item as Record<string, unknown>
+    const { label, prompt, pinToEmpty, model, thinkingLevel, modelScope } = item as Record<string, unknown>
     if (typeof label !== 'string') throw new CliError(`--starters[${i}].label must be a string`, 'invalid_flag_value')
     if (typeof prompt !== 'string') throw new CliError(`--starters[${i}].prompt must be a string`, 'invalid_flag_value')
     if (label.trim() === '') throw new CliError(`--starters[${i}].label cannot be empty after trimming`, 'invalid_flag_value')
@@ -155,6 +157,19 @@ function validateStartersFlag(flags: Map<string, unknown>): void {
       if (typeof thinkingLevel !== 'string') throw new CliError(`--starters[${i}].thinkingLevel must be a string`, 'invalid_flag_value')
       if (thinkingLevel !== '' && !THINKING_LEVEL_SET.has(thinkingLevel)) {
         throw new CliError(`--starters[${i}].thinkingLevel must be one of ${MODEL_THINKING_LEVELS.join(' | ')}`, 'invalid_flag_value')
+      }
+    }
+    if (modelScope !== undefined) {
+      if (typeof modelScope !== 'string') throw new CliError(`--starters[${i}].modelScope must be a string`, 'invalid_flag_value')
+      if (modelScope !== '') {
+        if (!MODEL_SCOPE_SET.has(modelScope)) {
+          throw new CliError(`--starters[${i}].modelScope must be one of ${PROMPT_MODEL_SCOPES.join(' | ')}`, 'invalid_flag_value')
+        }
+        const hasModel = typeof model === 'string' && model !== ''
+        const hasThinking = typeof thinkingLevel === 'string' && thinkingLevel !== ''
+        if (!hasModel && !hasThinking) {
+          throw new CliError(`--starters[${i}].modelScope requires model or thinkingLevel`, 'invalid_flag_value')
+        }
       }
     }
   }

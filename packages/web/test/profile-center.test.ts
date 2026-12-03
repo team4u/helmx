@@ -1215,7 +1215,7 @@ test('ProfileCenter dual tabs (Profiles | Global templates) and TemplateDetailDr
   assert.equal(templateIdValid('Bad_ID'), false)
   assert.equal(filterTemplates(sampleTemplates, 'gpt-4o').length, 1)
   assert.equal(
-    validateTemplateForm({ id: '', label: 'T', prompt: 'P', model: '', thinkingLevel: '' }, true, enT) !== null,
+    validateTemplateForm({ id: '', label: 'T', prompt: 'P', model: '', thinkingLevel: '', modelScope: 'nextTurn' }, true, enT) !== null,
     true,
   )
   assert.deepEqual(
@@ -1225,8 +1225,20 @@ test('ProfileCenter dual tabs (Profiles | Global templates) and TemplateDetailDr
       prompt: '检查 {{文件@file}}',
       model: 'openai/gpt-4o',
       thinkingLevel: '',
+      modelScope: 'nextTurn',
     }),
-    { id: 'quick_check', label: '快速检查', prompt: '检查 {{文件@file}}', model: 'openai/gpt-4o' },
+    { id: 'quick_check', label: '快速检查', prompt: '检查 {{文件@file}}', model: 'openai/gpt-4o', modelScope: 'nextTurn' },
+  )
+  assert.deepEqual(
+    buildTemplateSavePayload({
+      id: 'no-model',
+      label: '无模型',
+      prompt: '纯提示词',
+      model: '',
+      thinkingLevel: '',
+      modelScope: 'session',
+    }),
+    { id: 'no-model', label: '无模型', prompt: '纯提示词' },
   )
 
   // ProfileCenter rendered on Templates tab (zh-CN)

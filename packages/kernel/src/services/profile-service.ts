@@ -11,6 +11,7 @@ import {
   PROFILE_STARTERS_MAX_ITEMS,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   PROFILE_STARTER_PROMPT_MAX_LENGTH,
+  PROMPT_MODEL_SCOPES,
   REQUEST_SCHEMA_PATTERNS,
   assertProfileId,
   assertSkillId,
@@ -19,6 +20,7 @@ import {
   type Profile,
   type ProfileChangedEvent,
   type ProfileStarterPrompt,
+  type PromptModelScope,
 } from '@helmx/protocol'
 import {
   atomicWriteFile,
@@ -71,17 +73,18 @@ function codePointLength(text: string): number {
   return count
 }
 
-const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'model', 'thinkingLevel'])
+const MODEL_SCOPE_SET = new Set<string>(PROMPT_MODEL_SCOPES)
+const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'model', 'thinkingLevel', 'modelScope'])
 
 /** Validate a single starter prompt at the boundary: label is normalized by trimming, prompt preserves original text;
  * unknown fields are rejected (starters are user-editable data; silently dropping fields causes data loss in UI saves). */
 function validateProfileStarter(item: unknown, at: string, fail: (message: string) => never): ProfileStarterPrompt {
-  if (!isJsonObject(item)) fail(`${at} must be { label, prompt, pinToEmpty?, model?, thinkingLevel? } object`)
+  if (!isJsonObject(item)) fail(`${at} must be { label, prompt, pinToEmpty?, model?, thinkingLevel?, modelScope? } object`)
   const obj = item as Record<string, unknown>
   const label = obj['label']
   const prompt = obj['prompt']
   if (Object.keys(obj).some((key) => !ALLOWED_STARTER_KEYS.has(key))) {
-    fail(`${at} may only accept label, prompt, pinToEmpty, model, and thinkingLevel fields`)
+    fail(`${at} may only accept label, prompt, pinToEmpty, model, thinkingLevel, and modelScope fields`)
   }
   if (typeof label !== 'string') fail(`${at}.label must be a string`)
   const normalizedLabel = (label as string).trim()
@@ -121,6 +124,20 @@ function validateProfileStarter(item: unknown, at: string, fail: (message: strin
         fail(`${at}.thinkingLevel is invalid (valid values: ${[...THINKING_LEVELS].join(' | ')})`)
       }
       starter.thinkingLevel = levelStr
+    }
+  }
+  const modelScope = obj['modelScope']
+  if (modelScope !== undefined) {
+    if (typeof modelScope !== 'string') fail(`${at}.modelScope must be a string`)
+    const scopeStr = modelScope as string
+    if (scopeStr !== '') {
+      if (!MODEL_SCOPE_SET.has(scopeStr)) {
+        fail(`${at}.modelScope is invalid (valid values: ${PROMPT_MODEL_SCOPES.join(' | ')})`)
+      }
+      if (starter.model === undefined && starter.thinkingLevel === undefined) {
+        fail(`${at}.modelScope requires model or thinkingLevel`)
+      }
+      starter.modelScope = scopeStr as PromptModelScope
     }
   }
   return starter

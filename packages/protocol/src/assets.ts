@@ -5,6 +5,10 @@
 
 import { isValidCoreOwnerId } from './namespace.js'
 
+/** Scope for a prompt/starter model preset or input submission model override. */
+export const PROMPT_MODEL_SCOPES = ['nextTurn', 'session'] as const
+export type PromptModelScope = (typeof PROMPT_MODEL_SCOPES)[number]
+
 /** Static starter prompt for a Profile; clicking only fills the draft, never submits directly. */
 export interface ProfileStarterPrompt {
   /** Display title; at most 24 Unicode code points after trimming. */
@@ -13,10 +17,12 @@ export interface ProfileStarterPrompt {
   prompt: string
   /** Whether pinned to the empty-conversation / standby quick-chip bar (defaults to `true`). */
   pinToEmpty?: boolean
-  /** Optional one-turn model preset (`provider/modelId` or `tier/<id>`). */
+  /** Optional model preset (`provider/modelId` or `tier/<id>`). */
   model?: string
-  /** Optional one-turn thinking level preset (`off|minimal|low|medium|high|xhigh|max`). */
+  /** Optional thinking level preset (`off|minimal|low|medium|high|xhigh|max`). */
   thinkingLevel?: string
+  /** Preset application scope (`'nextTurn'` one-turn override [default] or `'session'` multi-turn switch). */
+  modelScope?: PromptModelScope
 }
 
 export const PROFILE_STARTERS_MAX_ITEMS = 20
@@ -33,10 +39,12 @@ export interface PromptTemplate {
   label: string
   /** Kept verbatim; non-whitespace-only; at most 4000 Unicode code points. */
   prompt: string
-  /** Optional one-turn model preset (`provider/modelId` or `tier/<id>`). */
+  /** Optional model preset (`provider/modelId` or `tier/<id>`). */
   model?: string
-  /** Optional one-turn thinking level preset (`off|minimal|low|medium|high|xhigh|max`). */
+  /** Optional thinking level preset (`off|minimal|low|medium|high|xhigh|max`). */
   thinkingLevel?: string
+  /** Preset application scope (`'nextTurn'` one-turn override [default] or `'session'` multi-turn switch). */
+  modelScope?: PromptModelScope
 }
 
 export const GLOBAL_TEMPLATES_MAX_ITEMS = 50

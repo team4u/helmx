@@ -73,7 +73,7 @@ export function useComposerDraft(
   t: WebMessageTranslator,
   pushNotice: HelmxStoreActions['pushNotice'],
 ): ComposerDraft {
-  const { conversation, prefill, textareaRef, onApplyNextTurnOverride } = input
+  const { conversation, prefill, textareaRef, onApplyNextTurnOverride, onClearTemplatePreset } = input
   const {
     text,
     templateSession,
@@ -357,7 +357,8 @@ export function useComposerDraft(
       ...liveDraftRef.current,
       text: '',
     }
-  }, [liveDraftRef, setTemplateSession, setText])
+    onClearTemplatePreset?.()
+  }, [liveDraftRef, onClearTemplatePreset, setTemplateSession, setText])
 
   const insertTextState = useCallback((fragment: string): void => {
     if (templateSessionRef.current !== undefined) {

@@ -7,12 +7,14 @@ import {
   PROFILE_STARTERS_EMPTY_PIN_LIMIT,
   formatModelShortName,
   type ProfileStarterPrompt,
+  type PromptModelScope,
   type PromptTemplate,
 } from '@helmx/protocol/browser'
 
 export interface PromptTemplateModelPreset {
   model?: string
   thinkingLevel?: string
+  modelScope?: PromptModelScope
 }
 
 export interface ResolvedPromptTemplate {
@@ -24,11 +26,12 @@ export interface ResolvedPromptTemplate {
   prompt: string
   model?: string
   thinkingLevel?: string
+  modelScope?: PromptModelScope
 }
 
-/** Extract a normalized one-turn model preset from a profile starter or global template. */
+/** Extract a normalized model preset from a profile starter or global template. */
 export function presetOfTemplate(
-  item: Pick<ProfileStarterPrompt, 'model' | 'thinkingLevel'>,
+  item: Pick<ProfileStarterPrompt, 'model' | 'thinkingLevel' | 'modelScope'>,
 ): PromptTemplateModelPreset | undefined {
   const model = item.model?.trim() || undefined
   const thinkingLevel = item.thinkingLevel?.trim() || undefined
@@ -36,6 +39,7 @@ export function presetOfTemplate(
   return {
     ...(model !== undefined ? { model } : {}),
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    modelScope: item.modelScope === 'session' ? 'session' : 'nextTurn',
   }
 }
 
@@ -72,6 +76,7 @@ export function mergePromptTemplates(
         prompt: s.prompt,
         ...(s.model !== undefined ? { model: s.model } : {}),
         ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
+        ...(s.modelScope !== undefined ? { modelScope: s.modelScope } : {}),
       })
     }
   }
@@ -85,23 +90,31 @@ export function mergePromptTemplates(
         prompt: tpl.prompt,
         ...(tpl.model !== undefined ? { model: tpl.model } : {}),
         ...(tpl.thinkingLevel !== undefined ? { thinkingLevel: tpl.thinkingLevel } : {}),
+        ...(tpl.modelScope !== undefined ? { modelScope: tpl.modelScope } : {}),
       })
     }
   }
   return out
 }
 
-/** Compact display label for a template's optional one-turn model preset (e.g. `claude-sonnet-4 · high`). */
+/** Compact display label for a template's optional model preset (e.g. `claude-sonnet-4 · high` or `claude-sonnet-4 · high · 会话`). */
 export function formatTemplateModelBadge(
-  item: Pick<ProfileStarterPrompt, 'model' | 'thinkingLevel'>,
+  item: Pick<ProfileStarterPrompt, 'model' | 'thinkingLevel' | 'modelScope'>,
+  scopeLabels?: { session: string; nextTurn: string },
 ): string | undefined {
   const model = item.model?.trim()
   const thinking = item.thinkingLevel?.trim()
   const shortModel = model !== undefined && model !== '' ? formatModelShortName(model) : ''
-  if (shortModel !== '' && thinking !== undefined && thinking !== '') {
-    return `${shortModel} · ${thinking}`
-  }
-  if (shortModel !== '') return shortModel
-  if (thinking !== undefined && thinking !== '') return thinking
-  return undefined
+  const base =
+    shortModel !== '' && thinking !== undefined && thinking !== ''
+      ? `${shortModel} · ${thinking}`
+      : shortModel !== ''
+        ? shortModel
+        : thinking !== undefined && thinking !== ''
+          ? thinking
+          : undefined
+  if (base === undefined) return undefined
+  if (scopeLabels === undefined) return base
+  const scopeLabel = item.modelScope === 'session' ? scopeLabels.session : scopeLabels.nextTurn
+  return `${base} · ${scopeLabel}`
 }

@@ -197,10 +197,24 @@ export const Composer = memo(function Composer({
         })
         return
       }
-      setNextTurnState({ conversationId: conversation.id, override: normalized })
+      setNextTurnState({
+        conversationId: conversation.id,
+        override: {
+          ...normalized,
+          modelScope: preset.modelScope ?? 'nextTurn',
+          fromTemplate: true,
+        },
+      })
     },
     [conversation.id, externalStore, t],
   )
+  const handleClearTemplatePreset = useCallback(() => {
+    setNextTurnState((current) =>
+      current?.conversationId === conversation.id && current.override.fromTemplate === true
+        ? null
+        : current,
+    )
+  }, [conversation.id])
   const composerDirtyKey = useId()
   const dirtySink = useConversationDirtySink()
   const [commandRegistry] = useState(() => createComposerCommandRegistry())
@@ -252,6 +266,7 @@ export const Composer = memo(function Composer({
       nextTurnOverride:
         composerEditable && !working && conversation.pendingAskCount === 0 ? rawNextTurnOverride : null,
       onApplyNextTurnOverride: applyTemplateNextTurnOverride,
+      onClearTemplatePreset: handleClearTemplatePreset,
       onConsumeNextTurnOverride: consumeNextTurnOverride,
     },
     t,
@@ -280,7 +295,12 @@ export const Composer = memo(function Composer({
     (override: { model?: string; thinkingLevel?: string } | null) => {
       const normalized = normalizeNextTurnOverride(override)
       setNextTurnState(
-        normalized === undefined ? null : { conversationId: conversation.id, override: normalized },
+        normalized === undefined
+          ? null
+          : {
+              conversationId: conversation.id,
+              override: { ...normalized, fromTemplate: false },
+            },
       )
     },
     [conversation.id],
@@ -289,6 +309,7 @@ export const Composer = memo(function Composer({
     () => ({
       model: nextTurnOverride?.model,
       thinkingLevel: nextTurnOverride?.thinkingLevel,
+      scope: nextTurnOverride?.modelScope,
       disabled: !composerEditable,
       busy: working || conversation.pendingAskCount > 0 || editingEntryId !== null || sending,
       onChange: handleNextTurnChange,
@@ -296,6 +317,7 @@ export const Composer = memo(function Composer({
     [
       nextTurnOverride?.model,
       nextTurnOverride?.thinkingLevel,
+      nextTurnOverride?.modelScope,
       composerEditable,
       working,
       conversation.pendingAskCount,

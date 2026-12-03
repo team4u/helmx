@@ -344,9 +344,28 @@ describe('template-slots-model', () => {
       pinned.map((s) => s.label),
       ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'],
     )
-    assert.deepEqual(presetOfTemplate(starters[2]!), { model: 'openai/gpt-5', thinkingLevel: 'high' })
+    assert.deepEqual(presetOfTemplate(starters[2]!), {
+      model: 'openai/gpt-5',
+      thinkingLevel: 'high',
+      modelScope: 'nextTurn',
+    })
+    assert.deepEqual(
+      presetOfTemplate({ model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'session' }),
+      { model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'session' },
+    )
     assert.equal(presetOfTemplate(starters[0]!), undefined)
     assert.equal(formatTemplateModelBadge(starters[2]!), 'gpt-5 · high')
+    assert.equal(
+      formatTemplateModelBadge(starters[2]!, { session: '会话', nextTurn: '临时' }),
+      'gpt-5 · high · 临时',
+    )
+    assert.equal(
+      formatTemplateModelBadge(
+        { model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'session' },
+        { session: '会话', nextTurn: '临时' },
+      ),
+      'gpt-5 · high · 会话',
+    )
 
     const merged = mergePromptTemplates(
       [{ label: '角色代码审查', prompt: '审查 {{目录@directory}}', model: 'tier/reviewer' }],

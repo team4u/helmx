@@ -42,7 +42,7 @@ Manage roles (Profiles) via \`run_action({ actionId: "core:profiles.<id>", input
 Manage cross-profile reusable prompt templates (\`<dataDir>/templates.json\`, max 50 items) via \`run_action({ actionId: "core:templates.<id>", input })\`:
 
 - **\`core:templates.list\`**: \`{}\` — list all global reusable prompt templates (public idempotent read).
-- **\`core:templates.save\`**: \`{ id, label, prompt, model?, thinkingLevel? }\` — create or replace a global template by slug ID (\`^[a-z0-9][a-z0-9_-]{0,63}$\`; host governance scope: top-level \`ownedBy: "human"\` only).
+- **\`core:templates.save\`**: \`{ id, label, prompt, model?, thinkingLevel?, modelScope? }\` — create or replace a global template by slug ID (\`^[a-z0-9][a-z0-9_-]{0,63}$\`; \`modelScope\`: \`"nextTurn"\` [default] or \`"session"\`, requires \`model\` or \`thinkingLevel\`; host governance scope: top-level \`ownedBy: "human"\` only).
 - **\`core:templates.delete\`**: \`{ id }\` — delete a global template by ID (host governance scope).
 
 ## Guardrails & Invariants (Enforced by the Kernel)
@@ -65,7 +65,7 @@ Manage cross-profile reusable prompt templates (\`<dataDir>/templates.json\`, ma
 const PROFILES_STARTER_SLOTS_SECTION = `
 ## Starter Prompt Templates (Interactive Slot Syntax)
 
-Both Profile starters (\`starters: [{ label, prompt, pinToEmpty?, model?, thinkingLevel? }]\`, max 20 items; \`label\` <= 24 code points) and global templates (\`core:templates.*\`, max 50 items) appear in the standby and active-conversation \`+\` menu and \`/\` slash menu. Empty standby/timeline chip bars display at most the first 6 Profile starters with \`pinToEmpty !== false\`. When a template declares optional \`model\` / \`thinkingLevel\`, picking it pre-fills the Composer one-turn override (editable or clearable before send).
+Both Profile starters (\`starters: [{ label, prompt, pinToEmpty?, model?, thinkingLevel?, modelScope? }]\`, max 20 items; \`label\` <= 24 code points) and global templates (\`core:templates.*\`, max 50 items) appear in the standby and active-conversation \`+\` menu and \`/\` slash menu. Empty standby/timeline chip bars display at most the first 6 Profile starters with \`pinToEmpty !== false\`. When a template declares optional \`model\` / \`thinkingLevel\`, \`modelScope\` defaults to \`"nextTurn"\` (pre-filling the Composer one-turn override, editable or clearable before send) or can be set to \`"session"\` to switch the conversation's model/thinking level persistently for subsequent turns.
 
 Supported compact slot syntax:
 

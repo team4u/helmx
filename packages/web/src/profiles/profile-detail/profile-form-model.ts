@@ -110,7 +110,8 @@ function sameStartersDraft(a: StarterDraft[], b: StarterDraft[]): boolean {
         item.prompt === b[idx]?.prompt &&
         (item.pinToEmpty !== false) === (b[idx]?.pinToEmpty !== false) &&
         (item.model ?? '') === (b[idx]?.model ?? '') &&
-        (item.thinkingLevel ?? '') === (b[idx]?.thinkingLevel ?? ''),
+        (item.thinkingLevel ?? '') === (b[idx]?.thinkingLevel ?? '') &&
+        (item.modelScope ?? 'nextTurn') === (b[idx]?.modelScope ?? 'nextTurn'),
     )
   )
 }

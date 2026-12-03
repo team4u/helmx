@@ -67,6 +67,13 @@ export interface StandbyDraftState {
   nextTurnModel: string | undefined
   /** Optional staged one-turn thinking-level override carried only on the first `submitInput`. */
   nextTurnThinkingLevel: string | undefined
+  /** Prior model/thinking snapshot before applying a starter/template preset (restored if template cleared). */
+  templateModelRollback?: {
+    model?: string
+    thinkingLevel?: string
+    nextTurnModel?: string
+    nextTurnThinkingLevel?: string
+  }
   /** Whether the environment was explicitly customized (URL inheritance or
    * user edit); false means create carries no nodeId/cwd. */
   envCustomized: boolean

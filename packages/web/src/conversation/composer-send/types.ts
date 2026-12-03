@@ -7,6 +7,7 @@ import type { ComposerCommandRegistry } from '@helmx/plugin-client'
 import type {
   ConversationAttachmentRef,
   ConversationSummary,
+  PromptModelScope,
   QueuedConversationInput,
   WhenBusy,
 } from '@helmx/protocol/browser'
@@ -30,10 +31,12 @@ export interface ComposerPrefill {
   onlyIfEmpty?: boolean
   /** When true (explicit starter click), activate interactive template slots if present. */
   activateTemplate?: boolean
-  /** Optional one-turn model preset carried by a prompt template. */
+  /** Optional model preset carried by a prompt template. */
   model?: string
-  /** Optional one-turn thinking-level preset carried by a prompt template. */
+  /** Optional thinking-level preset carried by a prompt template. */
   thinkingLevel?: string
+  /** Optional model preset scope carried by a prompt template. */
+  modelScope?: PromptModelScope
 }
 
 export interface ComposerSendInput {
@@ -68,9 +71,11 @@ export interface ComposerSendInput {
   commandRegistry?: ComposerCommandRegistry
   /** Optional staged one-turn model/thinking override for the next idle submission. */
   nextTurnOverride?: NextTurnModelOverride | null
-  /** Called when a picked prompt template carries an optional one-turn model preset. */
+  /** Called when a picked prompt template carries an optional model preset. */
   onApplyNextTurnOverride?: (preset: PromptTemplateModelPreset) => void
-  /** Called only after `submitInput` resolves with the applied one-turn override. */
+  /** Called when the active template slot session is cleared via `clearTemplateSession`. */
+  onClearTemplatePreset?: () => void
+  /** Called only after `submitInput` resolves with the applied override. */
   onConsumeNextTurnOverride?: (consumed: NextTurnModelOverride) => void
 }
 

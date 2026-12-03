@@ -167,7 +167,20 @@ export function StandbyComposer({
 
   const handleClearTemplateSession = useCallback((): void => {
     pendingTextareaFocusRef.current = 'start'
-    updateStandbyDraft(draftKey, { text: '', templateSession: undefined })
+    const rollback = getStandbyDraft(draftKey).templateModelRollback
+    updateStandbyDraft(draftKey, {
+      text: '',
+      templateSession: undefined,
+      ...(rollback !== undefined
+        ? {
+            model: rollback.model,
+            thinkingLevel: rollback.thinkingLevel,
+            nextTurnModel: rollback.nextTurnModel,
+            nextTurnThinkingLevel: rollback.nextTurnThinkingLevel,
+            templateModelRollback: undefined,
+          }
+        : {}),
+    })
   }, [draftKey])
 
   const handleSend = useCallback((): void => {

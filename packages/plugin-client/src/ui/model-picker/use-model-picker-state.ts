@@ -144,6 +144,7 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     nextTurnMode?.thinkingLevel !== undefined && nextTurnMode.thinkingLevel !== ''
       ? nextTurnMode.thinkingLevel
       : undefined
+  const stagedNextTurnScope = nextTurnMode?.scope ?? 'nextTurn'
   const hasStagedNextTurn =
     nextTurnMode !== undefined &&
     (stagedNextTurnModel !== undefined || stagedNextTurnThinking !== undefined)
@@ -152,6 +153,8 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [pickerScope, setPickerScope] = useState<'default' | 'nextTurn'>('default')
   const activeNextTurnTab = nextTurnMode !== undefined && !isNextTurnDisabled && pickerScope === 'nextTurn'
+  const defaultOpenScope: 'default' | 'nextTurn' =
+    hasStagedNextTurn && !isNextTurnDisabled && stagedNextTurnScope !== 'session' ? 'nextTurn' : 'default'
   const isControlled = openProp !== undefined
   const open = isControlled ? openProp : uncontrolledOpen
   const openRef = useRef(open)
@@ -174,13 +177,13 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
   const handlePopoverOpenChange = useCallback(
     (nextOpen: boolean): void => {
       if (nextOpen) {
-        setPickerScope(hasStagedNextTurn && !isNextTurnDisabled ? 'nextTurn' : 'default')
+        setPickerScope(defaultOpenScope)
       } else {
         setPickerScope('default')
       }
       setOpen(nextOpen)
     },
-    [hasStagedNextTurn, isNextTurnDisabled, setOpen],
+    [defaultOpenScope, setOpen],
   )
 
   const [refreshing, setRefreshing] = useState(false)
@@ -211,7 +214,7 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
         setOpen(false)
         return
       }
-      setPickerScope(!openRef.current && hasStagedNextTurn && !isNextTurnDisabled ? 'nextTurn' : 'default')
+      setPickerScope(!openRef.current ? defaultOpenScope : 'default')
       setOpen((prev) => !prev)
     },
     fallbackPanel,

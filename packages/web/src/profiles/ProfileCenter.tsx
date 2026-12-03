@@ -308,7 +308,10 @@ export function ProfileCenter({
           <List label={t('profiles.templates.listAria')}>
             {filteredTemplates.map((tpl) => {
               const parsed = parsePromptTemplate(tpl.prompt)
-              const modelBadge = formatTemplateModelBadge(tpl)
+              const modelBadge = formatTemplateModelBadge(tpl, {
+                session: t('composer.model.defaultModeLabel'),
+                nextTurn: t('composer.model.nextTurnModeLabel'),
+              })
               return (
                 <ListRow
                   key={tpl.id}
