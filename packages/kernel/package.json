@@ -34,6 +34,7 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@helmx/hub-http": "workspace:*",
     "@helmx/node": "workspace:*",
     "@helmx/plugin-build": "workspace:*",
     "@helmx/test-kit": "workspace:*",

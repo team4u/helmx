@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { KernelRuntime } from '../src/runtime/runtime.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { startHub } from '../src/http/index.js'
+import { startHub } from '@helmx/hub-http'
 import type { PluginSessionDocHandle } from '@helmx/protocol'
 import type { KernelRuntime as KernelRuntimeType } from '../src/runtime/runtime.js'
 

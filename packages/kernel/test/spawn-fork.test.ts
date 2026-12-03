@@ -26,7 +26,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux'
 import { createNodeDaemon } from '@helmx/node'
 import { HelmxError, type HelmxHostApi } from '@helmx/protocol'
-import { startHub } from '../src/http/index.js'
+import { startHub } from '@helmx/hub-http'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { selectCleanForkAnchorEntryId } from '../src/runtime/spawn-fork.js'
 import { assertRejectsCode, makeFauxModels } from './helpers.js'

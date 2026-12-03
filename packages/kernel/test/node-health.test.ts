@@ -22,7 +22,7 @@ import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway,
 import { KernelRuntime } from '../src/runtime/index.js'
 import { NodeManager } from '../src/runtime/node-manager.js'
 import { ConfigService, SecretStash } from '../src/services/index.js'
-import { startHub } from '../src/http/index.js'
+import { startHub } from '@helmx/hub-http'
 import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep as delay } from './helpers.js'
 
 // ---------------------------------------------------------------------------

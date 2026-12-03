@@ -15,6 +15,7 @@
     { "path": "../env-io" },
     { "path": "../plugin-build" },
     { "path": "../kernel" },
+    { "path": "../hub-http" },
     { "path": "../plugins" }
   ]
 }

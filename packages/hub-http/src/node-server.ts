@@ -9,16 +9,35 @@
  * - `hub.close()`: actively aborts all in-flight request signals (including SSE), destroys all
  *   connections (`closeAllConnections`/`closeIdleConnections`), then awaits `server.close()`;
  *   never depends on downstream `kernel.events.close()` so `server.close` never hangs.
+ *
+ * Static hosting policy lives here too: an explicit `webDistDir` is validated eagerly at startup
+ * (fail fast `web_dist_invalid`) and the resulting `StaticServe` is injected into the kernel handler
+ * as a port; the kernel itself never probes or resolves directories.
  */
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
-import { createHubHandler, type KernelHttpTarget, type ProductRouteHandler } from './hub.js'
-import { describeError } from './http-utils.js'
-import { createStaticServe } from './static.js'
 import { HelmxError } from '@helmx/protocol'
-import { attachNodeWsGateway, attachNodeTunnelGateway, type EnvFabric, type NodeWsGateway } from '../env/index.js'
-import { formatUrlHost, type HubListenInfo } from '../runtime/hub-access.js'
+import {
+  attachNodeTunnelGateway,
+  attachNodeWsGateway,
+  createHubHandler,
+  formatUrlHost,
+  type EnvFabric,
+  type HubListenInfo,
+  type KernelHttpTarget,
+  type NodeWsGateway,
+  type ProductRouteHandler,
+} from '@helmx/kernel'
+import { createStaticServe } from './static.js'
+
+/** Printable error summary: name + message + stack for Error instances, String() otherwise (private to the adapter log). */
+function describeError(error: unknown): string {
+  if (error instanceof Error) {
+    return `${error.name}: ${error.message}\n${error.stack ?? ''}`
+  }
+  return String(error)
+}
 
 export type NodeServerKernelTarget = KernelHttpTarget & {
   readonly envFabric?: Pick<EnvFabric, 'registry'>
@@ -32,9 +51,12 @@ export interface StartHubOptions {
   port?: number
   /** Defaults to `127.0.0.1`. */
   hostname?: string
-  /** Production static hosting directory (`packages/web/dist`); see `HubHandlerOptions.webDistDir`. */
+  /**
+   * Production static hosting directory (`packages/web/dist`): string = explicit directory, validated
+   * eagerly (invalid -> `web_dist_invalid`, never silently disabled); `false` / omitted = API-only mode.
+   */
   webDistDir?: string | false
-  /** Composition-root product routes; see `HubHandlerOptions.productRoutes`. */
+  /** Composition-root product routes (consulted after auth, before core dispatch; see `HubHandlerOptions.productRoutes`). */
   productRoutes?: ProductRouteHandler
 }
 
@@ -155,8 +177,8 @@ interface NodeHubHandle extends HubHandle {
 
 export async function startHub(options: StartHubOptions): Promise<NodeHubHandle> {
   const { kernel, webDistDir } = options
-  // Validate explicit static directory eagerly at startup (fail fast) and reuse the resulting StaticServe
-  // in `createHubHandler` instead of creating a second instance on first request.
+  // Validate explicit static directory eagerly at startup (fail fast) and inject the resulting StaticServe
+  // into `createHubHandler` as its static serving port (no lazy resolution on the request path).
   let staticServe: Awaited<ReturnType<typeof createStaticServe>> | undefined
   if (typeof webDistDir === 'string') {
     try {
@@ -173,7 +195,6 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
   }
   const handler = createHubHandler({
     kernel,
-    ...(webDistDir !== undefined ? { webDistDir } : {}),
     ...(staticServe !== undefined ? { staticServe } : {}),
     ...(options.productRoutes !== undefined ? { productRoutes: options.productRoutes } : {}),
   })

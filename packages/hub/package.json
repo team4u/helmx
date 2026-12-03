@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@helmx/env-io": "workspace:*",
+    "@helmx/hub-http": "workspace:*",
     "@helmx/kernel": "workspace:*",
     "@helmx/plugin-build": "workspace:*",
     "@helmx/plugins": "workspace:*",

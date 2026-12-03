@@ -10,7 +10,7 @@ import { join } from 'node:path'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 
-import { startHub } from '@helmx/kernel'
+import { startHub } from '@helmx/hub-http'
 import { HelmxError } from '@helmx/protocol'
 import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'

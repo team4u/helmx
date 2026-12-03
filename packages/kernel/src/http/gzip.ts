@@ -3,7 +3,7 @@
  *
  * Policy:
  * - Only compress application/json responses (SSE text/event-stream, NDJSON streams, binary artifacts,
- *   and static assets are excluded here; static assets are compressed on demand by static.ts);
+ *   and static assets are excluded here; static assets are compressed on demand by `@helmx/hub-http`);
  * - Compress only when the client Accept-Encoding includes gzip (q>0); HEAD requests, bodyless responses,
  *   and responses that already carry content-encoding are returned verbatim;
  * - Skip compression at or below GZIP_MIN_BYTES or when compressed output is not smaller than raw bytes;
@@ -142,7 +142,7 @@ export async function gzipJsonResponse(request: Request, response: Response): Pr
   headers.set('content-length', String(compressed.byteLength))
   headers.set('content-encoding', 'gzip')
   mergeVaryAcceptEncoding(headers)
-  // Wrap in `new Uint8Array(...)` to normalize BodyInit typing (matches static.ts).
+  // Wrap in `new Uint8Array(...)` to normalize BodyInit typing (Buffer vs. Uint8Array).
   return new Response(new Uint8Array(compressed), {
     status: response.status,
     statusText: response.statusText,

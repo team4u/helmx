@@ -26,7 +26,18 @@
 import { constants as fsConstants } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { compressGzip } from './gzip.js';
+import { promisify } from 'node:util';
+import { gzip as gzipCallback, gzipSync } from 'node:zlib';
+
+const gzipAsync = promisify(gzipCallback);
+
+/** Payloads at or above 32 KiB offload compression to async zlib so large assets do not stall the event loop, while smaller payloads stay synchronous. */
+const ASYNC_GZIP_THRESHOLD_BYTES = 32 * 1024;
+
+/** Private to static hosting: compress a whole file body (output is identical either way; only the sync/async strategy differs by size). */
+async function compressGzip(input: Uint8Array): Promise<Buffer> {
+  return input.byteLength < ASYNC_GZIP_THRESHOLD_BYTES ? gzipSync(input) : gzipAsync(input);
+}
 
 /** Extension -> Content-Type (with UTF-8 charset for text types). */
 const CONTENT_TYPES: Record<string, string> = {
@@ -244,6 +255,7 @@ export class StaticServe {
         if (method === 'HEAD') {
           return new Response(null, { status: 200, headers });
         }
+        // Copy out of the cache so the Response never shares the cached buffer.
         return new Response(new Uint8Array(cachedGz), { status: 200, headers });
       }
     } else if (method === 'HEAD') {
@@ -286,6 +298,7 @@ export class StaticServe {
     if (method === 'HEAD') {
       return new Response(null, { status: 200, headers });
     }
+    // `new Uint8Array(...)` copies into an `ArrayBuffer`-backed view (BodyInit typing; Buffer views are ArrayBufferLike).
     return new Response(gz !== undefined ? new Uint8Array(gz) : new Uint8Array(body), { status: 200, headers });
   }
 }

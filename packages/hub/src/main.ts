@@ -2,7 +2,8 @@
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHelmx } from './app.js';
-import { hubVersion, startHub } from '@helmx/kernel';
+import { hubVersion } from '@helmx/kernel';
+import { startHub } from '@helmx/hub-http';
 import { hubActivityFilePath, startActivityHeartbeat } from './activity-heartbeat.js';
 import { resolveWebDistOption } from './web-dist.js';
 import { startHubControlServer, type HubControlHandle } from './control.js';

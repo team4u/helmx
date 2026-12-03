@@ -1,8 +1,8 @@
 /**
  * Web static asset directory resolution policy for the Hub product layer.
  *
- * Why a standalone module: `createHubHandler` / `startHub` in the kernel only accept an explicit
- * `webDistDir` (API-only by default, never hardcoding the Web package location). Where the default
+ * Why a standalone module: `startHub` (`@helmx/hub-http`) only accepts an explicit `webDistDir`
+ * (API-only by default, never hardcoding the Web package location). Where the default
  * directory lives is a Hub product policy relative to the Hub entrypoint, isolated here for testability.
  *
  * Layout convention (isomorphic under `src` and `dist`, stepping two levels up to sibling packages):

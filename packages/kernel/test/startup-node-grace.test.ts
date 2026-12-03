@@ -29,7 +29,7 @@ import {
 } from '@helmx/node'
 import { isForcedKillExit } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
-import { startHub } from '../src/http/index.js'
+import { startHub } from '@helmx/hub-http'
 import { waitForNodesOnline } from '../src/runtime/node-join-grace.js'
 import { resolveNodeJoinGraceMs } from '../src/runtime/runtime-bootstrap.js'
 import { cleanupDir, makeFauxModels, sleep } from './helpers.js'

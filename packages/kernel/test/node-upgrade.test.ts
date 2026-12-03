@@ -48,7 +48,7 @@ import { attachNodeWsGateway, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeT
 import http from 'node:http'
 import { KernelRuntime } from '../src/runtime/runtime.js'
 import { hubVersion, normalizeExplicitVersion, compareStrictSemVer } from '../src/runtime/semver.js'
-import { startHub } from '../src/http/index.js'
+import { startHub } from '@helmx/hub-http'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 

@@ -33,7 +33,8 @@ import type {
   NodeUpgradeRpcInput,
   RpcResult,
 } from '@helmx/protocol'
-import { hubVersion, startHub } from '@helmx/kernel'
+import { hubVersion } from '@helmx/kernel'
+import { startHub } from '@helmx/hub-http'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { createHelmx } from '../src/app.js'
 import {

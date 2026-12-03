@@ -3,6 +3,9 @@
  */
 
 export { KernelRuntime, type KernelRuntimeOptions } from './runtime.js'
+// Hub listen endpoint discovery: the transport layer reports the real socket binding back through `HubListenInfo`
+// (`KernelRuntime.setHubListenInfo`) and formats listener URLs with the same host rule as `buildHubAccessInfo`.
+export { formatUrlHost, type HubListenInfo } from './hub-access.js'
 export { readWorkspaceFile, type ConversationFileContent } from './workspace-files.js'
 export {
   isStrictSemVer,

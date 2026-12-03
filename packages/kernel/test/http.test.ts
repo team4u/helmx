@@ -10,6 +10,9 @@
  * multiline secrets), raw array on providers PUT, plugin config { values },
  * profile delete 409, fake artifact metadata / symlink escape rejection & raw bytes,
  * skills traversal, body size caps, SSE initial snapshot & disconnect cleanup, graceful shutdown with zero leaks.
+ *
+ * The node:http listener / Web Request-Response adapter and static hosting are tested in `@helmx/hub-http`
+ * (node-server.test.ts / static-web.test.ts); here `startHub` is only used as the real transport fixture.
  */
 import assert from 'node:assert/strict'
 import { test, before, after } from 'node:test'
@@ -30,10 +33,9 @@ import {
 import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { HelmxError, type ConversationDetail, type ConversationEntry, type ConversationInputResult, type ConversationPatch, type ConversationSearchOptions, type ConversationSummary, type AskSpec, type PluginManifestProjection, type PluginSummary, type HelmxPluginContext } from '@helmx/protocol'
-import { createHubHandler, startHub, writeWebResponse } from '../src/http/index.js'
+import { startHub } from '@helmx/hub-http'
+import { createHubHandler } from '../src/http/index.js'
 import type { HttpEventHub, KernelHttpTarget } from '../src/http/index.js'
-import { EventEmitter } from 'node:events'
-import http from 'node:http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, cleanupDir, makeConversationSummary, makeTempDir } from './helpers.js'
 
@@ -2259,9 +2261,9 @@ test('unknown route 404; unsupported method 405', { timeout: 60_000 }, async () 
   assert.equal(mna.status, 405)
 })
 
-test('non-/api prefix returns 404 (with webDistDir:false pure API mode; static hosting covered in static-web.test.ts)', { timeout: 60_000 }, async () => {
+test('non-/api prefix returns 404 in pure API mode (no staticServe port; static hosting covered in @helmx/hub-http static-web.test.ts)', { timeout: 60_000 }, async () => {
   const kernel = makeKernel()
-  const handler = createHubHandler({ kernel, webDistDir: false })
+  const handler = createHubHandler({ kernel })
   const res = await call(handler, 'GET', '/favicon.ico')
   assert.equal(res.status, 404)
 })
@@ -2564,7 +2566,7 @@ test('POST /api/env/exec stream=true: isolates stdout/stderr streaming redactors
   assert.equal(frames2[frames2.length - 1]?.type, 'exit')
 })
 
-test('startHub redacts kernel secrets before console.error and writeWebResponse rejects on res error events', { timeout: 60_000 }, async () => {
+test('startHub redacts kernel secrets before console.error (adapter diagnostics never expose registered secrets)', { timeout: 60_000 }, async () => {
   const localStash = new SecretStash()
   localStash.addRedaction('sk-NODE-ADAPTER-LEAK-42')
   const base = makeKernel()
@@ -2599,63 +2601,4 @@ test('startHub redacts kernel secrets before console.error and writeWebResponse 
     console.error = origConsoleError
     await hub.close()
   }
-
-  // Null-body response error propagation
-  class MockServerResponse extends EventEmitter {
-    writableEnded = false
-    headersSent = false
-    writeHead(): this {
-      this.headersSent = true
-      return this
-    }
-    end(): this {
-      queueMicrotask(() => {
-        this.emit('error', new Error('mock write fail'))
-      })
-      return this
-    }
-  }
-  await assert.rejects(
-    writeWebResponse(new Response(null, { status: 204 }), new MockServerResponse() as unknown as http.ServerResponse),
-    /mock write fail/,
-  )
-
-  // Streaming response error propagation + source stream cancellation
-  let streamCancelled = false
-  const streamBody = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      controller.enqueue(new TextEncoder().encode('chunk'))
-    },
-    cancel() {
-      streamCancelled = true
-    },
-  })
-  class MockStreamResponse extends EventEmitter {
-    writable = true
-    writableEnded = false
-    writeHead(): this {
-      return this
-    }
-    write(): boolean {
-      queueMicrotask(() => {
-        this.emit('error', new Error('stream socket reset'))
-      })
-      return true
-    }
-    end(): this {
-      this.writableEnded = true
-      return this
-    }
-    destroy(): this {
-      return this
-    }
-  }
-  await assert.rejects(
-    writeWebResponse(
-      new Response(streamBody, { status: 200 }),
-      new MockStreamResponse() as unknown as http.ServerResponse,
-    ),
-    /stream socket reset/,
-  )
-  assert.equal(streamCancelled, true, 'source ReadableStream should be destroyed on response error')
 })

@@ -19,6 +19,9 @@
  * SSE: `kernel.events.response()` is provided by the runtime; the HTTP layer does not buffer, transform,
  * or compress it (gzip only applies to `application/json`, see `gzip.ts`); disconnect (`signal` abort) cancels
  * subscriptions inside the events implementation.
+ *
+ * Static hosting: non-`/api` GET/HEAD requests are dispatched to the injected `StaticServePort` (built by the
+ * composition root, see `@helmx/hub-http`); the kernel never resolves or probes directories itself.
  */
 import {
   bearerToken,
@@ -33,9 +36,8 @@ import {
 import { handleApi, type CoreRoutesTarget } from './routes.js'
 import { assertProcessAuth } from './process-auth.js'
 import { decodeSegments, findPluginRoute, PathDecodeError } from './route-match.js'
-import { createStaticServe, type StaticServe } from './static.js'
 import { acceptsGzip, gzipJsonResponse } from './gzip.js'
-import { HelmxError, type CoreOperationProcessAuth, type ProcessTokenScope } from '@helmx/protocol'
+import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
 
 /**
  * Context forwarded by `createHubHandler` to `ProductRouteHandler` after Bearer authentication.
@@ -65,28 +67,29 @@ export type KernelHttpTarget = CoreRoutesTarget & {
   readonly started?: boolean
 }
 
+/**
+ * Static asset serving port: the composition root (`startHub({ webDistDir })` in `@helmx/hub-http`)
+ * builds and validates the server eagerly and injects it here. The kernel only dispatches non-`/api`
+ * GET/HEAD requests to it; directory probing, validation and caching policy stay outside the kernel.
+ */
+export interface StaticServePort {
+  serve(method: string, pathname: string, options?: { acceptGzip?: boolean }): Promise<Response>
+}
+
 export interface HubHandlerOptions {
   kernel: KernelHttpTarget
   /**
-   * Production static hosting directory (built by the product/composer layer):
-   * - string: explicit directory; fails with `web_dist_invalid` if invalid rather than silently disabling;
-   * - false / omitted: static hosting disabled (non-`/api` requests return JSON 404, pure API mode).
-   * The kernel performs no default directory probing (never hardcodes the Web package path so embedded
-   * Kernel HTTP behavior does not vary based on adjacent `web/dist` files).
+   * Static asset server for non-`/api` GET/HEAD requests (e.g. hosting `packages/web/dist`).
+   * Omitted = pure API mode: every non-`/api` request returns JSON 404. The kernel performs no default
+   * directory probing (never hardcodes the Web package path so embedded Kernel HTTP behavior does not
+   * vary based on adjacent `web/dist` files).
    */
-  webDistDir?: string | false
-  /** Optional pre-validated StaticServe instance created eagerly by `startHub`. */
-  staticServe?: StaticServe
+  staticServe?: StaticServePort
   /** Composition-root product routes (see `ProductRouteHandler`); consulted after auth, before core dispatch. */
   productRoutes?: ProductRouteHandler
 }
 
 const PUBLIC_PATHS = new Set(['/api/auth/setup', '/api/auth/login', '/api/auth/status'])
-
-interface StaticCacheEntry {
-  dir: string
-  serve: StaticServe
-}
 
 export function createHubHandler(
   kernelOrOptions: KernelHttpTarget | HubHandlerOptions,
@@ -97,34 +100,8 @@ export function createHubHandler(
       : { kernel: kernelOrOptions as KernelHttpTarget }
   const { kernel } = options
   const redactor: JsonRedactor | undefined = makeRedactor(kernel)
-  const webDistDir = options.webDistDir
+  const staticServe = options.staticServe
   const productRoutes = options.productRoutes
-  // Directory resolution cache (per handler instance, caches successful resolutions only): dir -> StaticServe
-  let staticServeCache: StaticCacheEntry | null =
-    options.staticServe !== undefined && typeof webDistDir === 'string'
-      ? { dir: webDistDir, serve: options.staticServe }
-      : null
-  const resolveStaticServe = async (): Promise<StaticServe | undefined> => {
-    if (webDistDir === false || webDistDir === undefined) return undefined
-    const dir = webDistDir
-    if (staticServeCache !== null && staticServeCache.dir === dir) {
-      return staticServeCache.serve
-    }
-    let serve: StaticServe
-    try {
-      serve = await createStaticServe(dir)
-    } catch (err) {
-      // Explicit invalid directory: throw structured diagnostic rather than silently disabling (honest discipline)
-      throw new HelmxError(
-        'web_dist_invalid',
-        `static hosting directory unavailable: ${dir} (${err instanceof Error ? err.message : String(err)})`,
-        500,
-        { dir },
-      )
-    }
-    staticServeCache = { dir, serve }
-    return serve
-  }
   return async (request: Request): Promise<Response> => {
     const origin = request.headers.get('origin')
     try {
@@ -169,12 +146,12 @@ export function createHubHandler(
       }
 
       if (!url.pathname.startsWith('/api/') && url.pathname !== '/api') {
-        // Production static hosting: non-`/api` GET/HEAD served via `webDistDir` (returns JSON 404 when disabled)
-        if (request.method === 'GET' || request.method === 'HEAD') {
-          const serve = await resolveStaticServe()
-          if (serve !== undefined) {
-            return gzipJsonResponse(request, withCors(await serve.serve(request.method, url.pathname, { acceptGzip: acceptsGzip(request) }), origin))
-          }
+        // Static hosting port: non-`/api` GET/HEAD served by the injected server (JSON 404 when absent)
+        if (staticServe !== undefined && (request.method === 'GET' || request.method === 'HEAD')) {
+          return gzipJsonResponse(
+            request,
+            withCors(await staticServe.serve(request.method, url.pathname, { acceptGzip: acceptsGzip(request) }), origin),
+          )
         }
         return gzipJsonResponse(request, withCors(errorResponse(redactor, 404, 'not_found', 'route not found'), origin))
       }
