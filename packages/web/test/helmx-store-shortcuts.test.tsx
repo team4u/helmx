@@ -17,11 +17,13 @@ import {
   formatModShiftShortcut,
   formatModShortcut,
   getStoredSidebarCollapsed,
+  hasAnyOpenOverlay,
   hasBlockingAlertDialog,
   hasDialogOpen,
   hasNonModelPickerDialogOpen,
   hasNonPlusMenuOverlayOpen,
   hasNonProfilePickerDialogOpen,
+  hasNonWorkbenchDialogOpen,
   isEditableShortcutTarget,
   isInlineInputEscapeTarget,
   persistSidebarCollapsed,
@@ -345,8 +347,100 @@ describe("helmx-store-shortcuts", () => {
     otherListbox.setAttribute('role', 'listbox')
     document.body.appendChild(otherListbox)
     assert.equal(hasNonPlusMenuOverlayOpen(), true, 'open [role="listbox"] must block Ctrl+;')
+    assert.equal(hasAnyOpenOverlay(null, false), true, 'open top-level [role="listbox"] must count as open overlay')
     otherListbox.remove()
     plusWrapper.remove()
+
+    // In-flow [role="listbox"] inside workbench/pane (e.g. builtin:changes file list) is NOT a blocking overlay
+    const wbHost = document.createElement('div')
+    wbHost.className = 'helmx-workbench-view'
+    const wbInFlowListbox = document.createElement('div')
+    wbInFlowListbox.className = 'chg-files-list'
+    wbInFlowListbox.setAttribute('role', 'listbox')
+    wbHost.appendChild(wbInFlowListbox)
+    document.body.appendChild(wbHost)
+    assert.equal(hasNonPlusMenuOverlayOpen(), false, 'in-flow .helmx-workbench-view [role="listbox"] must not block Ctrl+;')
+    assert.equal(hasAnyOpenOverlay(null, false), false, 'in-flow .helmx-workbench-view [role="listbox"] must not block Escape')
+
+    // Popup listbox inside workbench (e.g. Select/Popover) DOES still count as an open overlay
+    const wbPopover = document.createElement('div')
+    wbPopover.className = 'helmx-select-popover'
+    const wbPopupListbox = document.createElement('div')
+    wbPopupListbox.setAttribute('role', 'listbox')
+    wbPopover.appendChild(wbPopupListbox)
+    wbHost.appendChild(wbPopover)
+    assert.equal(hasNonPlusMenuOverlayOpen(), true, 'popup .helmx-select-popover [role="listbox"] inside workbench must block Ctrl+;')
+    assert.equal(hasAnyOpenOverlay(null, false), true, 'popup .helmx-select-popover [role="listbox"] inside workbench must block Escape')
+    wbHost.remove()
+
+    const paneHost = document.createElement('div')
+    paneHost.className = 'helmx-pane'
+    const paneInFlowListbox = document.createElement('div')
+    paneInFlowListbox.setAttribute('role', 'listbox')
+    paneHost.appendChild(paneInFlowListbox)
+    document.body.appendChild(paneHost)
+    assert.equal(hasNonPlusMenuOverlayOpen(), false, 'in-flow .helmx-pane [role="listbox"] must not block Ctrl+;')
+    assert.equal(hasAnyOpenOverlay(null, false), false, 'in-flow .helmx-pane [role="listbox"] must not block Escape')
+
+    const panePopover = document.createElement('div')
+    panePopover.className = 'composer-popover'
+    const panePopupListbox = document.createElement('div')
+    panePopupListbox.setAttribute('role', 'listbox')
+    panePopover.appendChild(panePopupListbox)
+    paneHost.appendChild(panePopover)
+    assert.equal(hasNonPlusMenuOverlayOpen(), true, '.composer-popover [role="listbox"] inside .helmx-pane must block Ctrl+;')
+    assert.equal(hasAnyOpenOverlay(null, false), true, '.composer-popover [role="listbox"] inside .helmx-pane must block Escape')
+    paneHost.remove()
+
+    // Narrow-viewport right-stage overlay dialog does not misclassify an inner in-flow workbench listbox as a popup
+    const narrowStageDialog = document.createElement('div')
+    narrowStageDialog.setAttribute('role', 'dialog')
+    narrowStageDialog.className = 'right-stage-overlay-dialog'
+    const narrowWb = document.createElement('div')
+    narrowWb.className = 'helmx-workbench-view'
+    const narrowListbox = document.createElement('div')
+    narrowListbox.setAttribute('role', 'listbox')
+    narrowWb.appendChild(narrowListbox)
+    narrowStageDialog.appendChild(narrowWb)
+    document.body.appendChild(narrowStageDialog)
+    assert.equal(hasNonPlusMenuOverlayOpen(), false, 'in-flow workbench [role="listbox"] inside .right-stage-overlay-dialog must not block Ctrl+;')
+    assert.equal(hasNonWorkbenchDialogOpen(), false, '.right-stage-overlay-dialog itself is excluded from non-workbench dialog guard')
+    assert.equal(hasAnyOpenOverlay(null, false), true, 'open narrow .right-stage-overlay-dialog counts as an open dialog for Escape')
+    narrowStageDialog.remove()
+
+    // Hidden / display:none / inert overlays (including <Activity mode="hidden"> subtrees) must not block shortcuts
+    const hiddenFrame = document.createElement('div')
+    hiddenFrame.className = 'right-stage-frame'
+    hiddenFrame.hidden = true
+    hiddenFrame.innerHTML =
+      '<div role="dialog">Hidden dialog</div>' +
+      '<div role="alertdialog">Hidden alert</div>' +
+      '<div role="menu">Hidden menu</div>' +
+      '<div class="helmx-popover-content"><div role="listbox">Hidden listbox</div></div>' +
+      '<details class="composer-extras" open><summary>More</summary></details>'
+    document.body.appendChild(hiddenFrame)
+    assert.equal(hasAnyOpenOverlay(null, false), false, 'hidden [hidden] container must ignore inner overlays')
+    assert.equal(hasDialogOpen(), false, 'hidden [hidden] container must ignore inner [role="dialog"]')
+    assert.equal(hasBlockingAlertDialog(), false, 'hidden [hidden] container must ignore inner [role="alertdialog"]')
+    assert.equal(hasNonPlusMenuOverlayOpen(), false, 'hidden [hidden] container must ignore inner menus/listboxes')
+    assert.equal(hasNonModelPickerDialogOpen(), false)
+    assert.equal(hasNonProfilePickerDialogOpen(), false)
+    hiddenFrame.remove()
+
+    const inertDialog = document.createElement('div')
+    inertDialog.setAttribute('inert', '')
+    inertDialog.setAttribute('role', 'dialog')
+    document.body.appendChild(inertDialog)
+    assert.equal(hasAnyOpenOverlay(null, false), false, 'inert [role="dialog"] must not block Escape')
+    assert.equal(hasDialogOpen(), false, 'inert [role="dialog"] must not block dialog guard')
+    inertDialog.remove()
+
+    const displayNonePopover = document.createElement('div')
+    displayNonePopover.className = 'helmx-popover-content'
+    displayNonePopover.style.display = 'none'
+    document.body.appendChild(displayNonePopover)
+    assert.equal(hasAnyOpenOverlay(null, false), false, 'display:none popover must not block Escape')
+    displayNonePopover.remove()
 
     const editableScope = document.createElement('div')
     const editableInput = document.createElement('input')
@@ -1083,5 +1177,95 @@ describe("helmx-store-shortcuts", () => {
     assert.ok(modalTextNoPlan.includes('Keyboard shortcuts'))
     assert.equal(modalTextNoPlan.includes('Ctrl+.'), false, 'ShortcutsModal must omit Ctrl+. when builtin:plan is disabled')
     assert.equal(modalTextNoPlan.includes('Toggle Plan mode'), false)
+  })
+
+  test('in-flow workbench [role="listbox"] and hidden <Activity> frames do not block Escape un-maximize or Ctrl+;', { timeout: 60_000 }, async () => {
+    await mountApp(
+      '#/c/1?right=wb/artifacts',
+      () =>
+        host?.querySelector('[data-helmx-panel="split"]') !== null &&
+        document.querySelector('.helmx-workbench-view') !== null &&
+        artifactRequests.includes(1),
+    )
+
+    const panesEl = host!.querySelector<HTMLElement>('.helmx-panes')
+    const primaryPane = host!.querySelector<HTMLElement>('[data-helmx-panel="primary"]')
+    const rightPane = host!.querySelector<HTMLElement>('[data-helmx-panel="split"]')
+    assert.ok(panesEl && primaryPane && rightPane, 'split layout containers must mount')
+
+    const wbView = rightPane.querySelector<HTMLElement>('.helmx-workbench-view')
+    assert.ok(wbView, 'workbench view must mount inside right stage')
+    const inFlowListbox = document.createElement('div')
+    inFlowListbox.className = 'chg-files-list'
+    inFlowListbox.setAttribute('role', 'listbox')
+    wbView.appendChild(inFlowListbox)
+
+    // Maximize right stage while in-flow workbench [role="listbox"] is visible, then Esc must restore split
+    const maxBtn = rightPane.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')
+    assert.ok(maxBtn, 'right-stage maximize button must exist')
+    await act(async () => {
+      maxBtn.click()
+    })
+    await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
+
+    const escRestoreEv = dispatchWindowKey({ key: 'Escape' })
+    assert.equal(escRestoreEv.defaultPrevented, true, 'Escape must restore maximized right stage despite in-flow workbench [role="listbox"]')
+    await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
+
+    // Focus primary pane and verify Ctrl+; still dispatches toggle-plus-menu while right workbench has [role="listbox"]
+    const primaryTextarea = primaryPane.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')
+    assert.ok(primaryTextarea, 'primary composer textarea must exist')
+    await act(async () => {
+      primaryTextarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    })
+
+    const fired: HelmxShortcutDetail[] = []
+    const onShortcut = (ev: Event) => {
+      fired.push((ev as CustomEvent<HelmxShortcutDetail>).detail)
+    }
+    window.addEventListener('helmx:shortcut', onShortcut)
+
+    try {
+      const semiWithVisibleListbox = dispatchWindowKey({ key: ';', ctrlKey: true })
+      assert.equal(semiWithVisibleListbox.defaultPrevented, true, 'Ctrl+; must dispatch with visible in-flow workbench [role="listbox"]')
+      assert.deepEqual(fired, [{ action: 'toggle-plus-menu', panel: 'primary' }])
+
+      // Wait for ComposerInputShell's plus menu to open, then toggle it closed with Ctrl+;
+      await waitForCondition(() => document.querySelector('.composer-plus-menu') !== null)
+      const closeSemiWithVisibleListbox = dispatchWindowKey({ key: ';', ctrlKey: true })
+      assert.equal(closeSemiWithVisibleListbox.defaultPrevented, true, 're-pressing Ctrl+; toggles plus menu closed')
+      await waitForCondition(() => document.querySelector('.composer-plus-menu') === null)
+
+      // Switch right stage tab so the workbench frame moves into React <Activity mode="hidden"> ([hidden])
+      window.history.replaceState(null, '', '#/c/1?right=c/2@artifacts')
+      await act(async () => {
+        window.dispatchEvent(new HashChangeEvent('hashchange'))
+      })
+      await waitForCondition(() => {
+        const hiddenWorkbench = rightPane.querySelector<HTMLElement>('.right-stage-frame[hidden] .chg-files-list[role="listbox"]')
+        const activeSplitConv = rightPane.querySelector<HTMLElement>('.right-stage-frame[data-right-frame-visible="true"] .helmx-workbench-view')
+        return hiddenWorkbench !== null && activeSplitConv !== null
+      })
+
+      // Maximize again with the hidden [hidden] <Activity> workbench listbox still in DOM, then press Escape & Ctrl+;
+      await act(async () => {
+        rightPane.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')!.click()
+      })
+      await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
+
+      const escAfterSwitchEv = dispatchWindowKey({ key: 'Escape' })
+      assert.equal(escAfterSwitchEv.defaultPrevented, true, 'Escape must restore maximized right stage even with hidden <Activity> listbox in DOM')
+      await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
+
+      await act(async () => {
+        primaryTextarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+      })
+      const countBeforeSecondSemi = fired.length
+      const semiAfterSwitchEv = dispatchWindowKey({ key: ';', ctrlKey: true })
+      assert.equal(semiAfterSwitchEv.defaultPrevented, true, 'Ctrl+; must still dispatch when <Activity mode="hidden"> retains a [role="listbox"]')
+      assert.deepEqual(fired.slice(countBeforeSecondSemi), [{ action: 'toggle-plus-menu', panel: 'primary' }])
+    } finally {
+      window.removeEventListener('helmx:shortcut', onShortcut)
+    }
   })
 })

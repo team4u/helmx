@@ -108,9 +108,23 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
       '<div role="menu">Menu</div>',
       '<div role="listbox">Select</div>',
       '<div data-radix-popper-content-wrapper=""><div>Popover</div></div>',
+      '<div class="helmx-workbench-view"><div class="helmx-select-popover"><div role="listbox">Select</div></div></div>',
+      '<div class="right-stage-overlay-dialog" role="dialog"><div class="helmx-workbench-view"><div role="listbox">File</div></div></div>',
     ]) {
       host.innerHTML = html
       assert.equal(hasBlockingOverlay(document), true, `overlay must block swipe: ${html}`)
+    }
+
+    // 流内工作台/面板 listbox 与 hidden/display:none/<Activity mode="hidden"> 子树均不阻塞滑动
+    for (const html of [
+      '<div class="helmx-workbench-view"><div class="chg-files-list" role="listbox">File</div></div>',
+      '<div class="helmx-pane"><div role="listbox">In-flow list</div></div>',
+      '<div hidden><div role="dialog">Hidden dialog</div></div>',
+      '<div style="display: none"><div role="dialog">Display none dialog</div></div>',
+      '<div hidden><div data-radix-popper-content-wrapper=""><div>Hidden popover</div></div></div>',
+    ]) {
+      host.innerHTML = html
+      assert.equal(hasBlockingOverlay(document), false, `in-flow or hidden element must not block swipe: ${html}`)
     }
     host.innerHTML = ''
 

@@ -16,7 +16,7 @@ import {
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
+import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import { readStorageItem, writeStorageItem } from '../lib/storage.js'
 import type { ActiveModal, FocusedPanel, QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
@@ -133,35 +133,35 @@ export function isConversationAbortable(
 
 export function hasBlockingAlertDialog(): boolean {
   if (typeof document === 'undefined') return false
-  return document.querySelector('[role="alertdialog"]') !== null
+  return hasVisibleOverlayElement(document, '[role="alertdialog"]')
 }
 
 export function hasDialogOpen(): boolean {
   if (typeof document === 'undefined') return false
-  return document.querySelector(DIALOG_SELECTOR) !== null
+  return hasVisibleOverlayElement(document, DIALOG_SELECTOR)
 }
 
 export function hasNonWorkbenchDialogOpen(): boolean {
   if (typeof document === 'undefined') return false
-  return document.querySelector(NON_WORKBENCH_DIALOG_SELECTOR) !== null
+  return hasVisibleOverlayElement(document, NON_WORKBENCH_DIALOG_SELECTOR)
 }
 
 /** Detect blocking dialogs other than the ModelPicker popover (so a second Ctrl+L can toggle the open picker closed). */
 export function hasNonModelPickerDialogOpen(): boolean {
   if (typeof document === 'undefined') return false
-  return document.querySelector(NON_MODEL_PICKER_DIALOG_SELECTOR) !== null
+  return hasVisibleOverlayElement(document, NON_MODEL_PICKER_DIALOG_SELECTOR)
 }
 
 /** Detect blocking dialogs other than the StandbyProfilePicker popover (so a second Mod+Shift+O can toggle the open picker closed). */
 export function hasNonProfilePickerDialogOpen(): boolean {
   if (typeof document === 'undefined') return false
-  return document.querySelector(NON_PROFILE_PICKER_DIALOG_SELECTOR) !== null
+  return hasVisibleOverlayElement(document, NON_PROFILE_PICKER_DIALOG_SELECTOR)
 }
 
 /** Detect non-plus-menu menu/listbox overlays (keeps `.composer-plus-menu` toggleable by Ctrl+;). */
 export function hasNonPlusMenuOverlayOpen(): boolean {
   if (typeof document === 'undefined') return false
-  return document.querySelector(NON_PLUS_MENU_OVERLAY_SELECTOR) !== null
+  return hasVisibleOverlayElement(document, NON_PLUS_MENU_OVERLAY_SELECTOR)
 }
 
 /** Whether at least two human-selectable profiles are available for switching on the standby page. */
@@ -183,7 +183,7 @@ export function hasMultipleNewTopicProfiles(
 export function hasAnyOpenOverlay(activeModal: ActiveModal, drawerOpen: boolean): boolean {
   if (activeModal !== null || drawerOpen) return true
   if (typeof document === 'undefined') return false
-  return document.querySelector(OVERLAY_SELECTOR) !== null
+  return hasVisibleOverlayElement(document, OVERLAY_SELECTOR)
 }
 
 export function isInlineInputEscapeTarget(target: EventTarget | null): boolean {

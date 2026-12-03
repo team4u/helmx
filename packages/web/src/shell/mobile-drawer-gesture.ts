@@ -8,6 +8,8 @@
  *   或触摸起点落在代码块/表格/输入框/横向滚动容器/touch-action:none/data-swipe-ignore 内时放行。
  */
 
+import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
+
 /** 左右系统边缘让位宽度（避开 iOS 左边缘返回与 Android 双侧全面屏返回）。 */
 export const SWIPE_EDGE_GUARD_PX = 28
 /** 首段方向锁定距离阈值（达到即裁决水平锁定或永久取消）。 */
@@ -133,14 +135,24 @@ export function endDrawerSwipe(
   return null
 }
 
-/** 检测页面当前是否挂载了交互浮层（Radix Dialog/AlertDialog/Menu/Listbox/Popover，忽略 Tooltip 与侧栏抽屉自身）。 */
+/** 检测页面当前是否挂载了交互浮层（Radix Dialog/AlertDialog/Menu/Listbox/Popover，忽略 Tooltip、隐藏/inert 节点、舞台内流式 listbox 与侧栏抽屉自身）。 */
 export function hasBlockingOverlay(doc: Document): boolean {
-  if (doc.querySelector('[role="dialog"]:not(.helmx-sidebar), [role="alertdialog"], [role="menu"], [role="listbox"]') !== null) {
+  if (
+    hasVisibleOverlayElement(
+      doc,
+      '[role="dialog"]:not(.helmx-sidebar), [role="alertdialog"], [role="menu"], [role="listbox"]',
+    )
+  ) {
     return true
   }
   const poppers = doc.querySelectorAll('[data-radix-popper-content-wrapper]')
   for (const popper of poppers) {
-    if (popper.querySelector('[role="tooltip"]') === null) return true
+    if (
+      isElementVisibleInDocument(popper, { checkInert: true, checkVisibilityStyle: true }) &&
+      popper.querySelector('[role="tooltip"]') === null
+    ) {
+      return true
+    }
   }
   return false
 }
