@@ -13,7 +13,7 @@ import { isSameResolvedTarget, resolveTargetString, type ResolvedTarget } from '
 
 const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
   primaryTarget: target,
-  rightStack: [],
+  rightFrame: null,
   activeModal: null,
 })
 
@@ -66,20 +66,16 @@ test('serializeHash: 空或空白 pluginId 视为无选中插件，输出 #/sett
   )
 })
 
-test('serializeHash: 插件中心作为主屏时与右舞台栈、弹窗正交组合', { timeout: 60_000 }, () => {
+test('serializeHash: 插件中心作为主屏时与右舞台激活帧、弹窗正交组合', { timeout: 60_000 }, () => {
   const state: WorkspaceLocationState = {
     primaryTarget: { kind: 'plugins', pluginId: 'builtin:herdr' },
-    rightStack: [
-      { kind: 'conversation', conversationId: 10 },
-      { kind: 'workbench', tab: 'artifacts' },
-      { kind: 'conversation', conversationId: 11 },
-    ],
+    rightFrame: { kind: 'conversation', conversationId: 11 },
     activeModal: { kind: 'artifact-preview', artifactId: 'a1' },
   }
   const hash = formatLocationHash(state)
   const search = new URLSearchParams(hash.slice(hash.indexOf('?') + 1))
   assert.equal(hash.startsWith('#/settings/plugins/builtin:herdr?'), true)
-  assert.deepEqual(search.getAll('right'), ['c/10', 'wb/artifacts', 'c/11'])
+  assert.deepEqual(search.getAll('right'), ['c/11'])
   assert.equal(search.get('modal'), 'artifact')
   assert.equal(search.get('id'), 'a1')
 })
@@ -92,7 +88,7 @@ test('parseLocationHash: #/settings/plugins 正确还原为 plugins 目标', { t
   const parsed = parseLocationHash('#/settings/plugins')
   assert.deepEqual(parsed.primaryTarget, { kind: 'plugins' })
   assert.deepEqual(parsed.target, { kind: 'plugins' })
-  assert.deepEqual(parsed.rightStack, [])
+  assert.equal(parsed.rightFrame, null)
   assert.equal(parsed.activeModal, null)
 
   const parsedSlash = parseLocationHash('#/settings/plugins/')
@@ -116,10 +112,12 @@ test('roundtrip: plugins 目标双向编解码往返无损', { timeout: 60_000 }
     baseState({ kind: 'plugins', pluginId: 'custom-tool' }),
     {
       primaryTarget: { kind: 'plugins', pluginId: 'builtin:workflow' },
-      rightStack: [
-        { kind: 'conversation', conversationId: 5 },
-        { kind: 'workbench', tab: 'artifacts' },
-      ],
+      rightFrame: { kind: 'conversation', conversationId: 5 },
+      activeModal: null,
+    },
+    {
+      primaryTarget: { kind: 'plugins', pluginId: 'builtin:workflow' },
+      rightFrame: { kind: 'workbench', tab: 'artifacts' },
       activeModal: null,
     },
   ]
@@ -220,7 +218,7 @@ test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台�
 
   // 1. 列表态下打开弹窗（activeModal）或右舞台对话走 push
   assert.equal(
-    shouldPushLocationHistory(pluginsState, { ...pluginsState, rightStack: [{ kind: 'conversation', conversationId: 1 }] }),
+    shouldPushLocationHistory(pluginsState, { ...pluginsState, rightFrame: { kind: 'conversation', conversationId: 1 } }),
     true,
   )
   assert.equal(
@@ -236,11 +234,11 @@ test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台�
 
   // 3. 插件中心下打开右舞台工作台走 push
   assert.equal(
-    shouldPushLocationHistory(pluginsState, { ...pluginsState, rightStack: [{ kind: 'workbench', tab: 'artifacts' }] }),
+    shouldPushLocationHistory(pluginsState, { ...pluginsState, rightFrame: { kind: 'workbench', tab: 'artifacts' } }),
     true,
   )
   assert.equal(
-    shouldPushLocationHistory(drawerOpenState, { ...drawerOpenState, rightStack: [{ kind: 'workbench', tab: 'artifacts' }] }),
+    shouldPushLocationHistory(drawerOpenState, { ...drawerOpenState, rightFrame: { kind: 'workbench', tab: 'artifacts' } }),
     true,
   )
 
@@ -248,7 +246,7 @@ test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台�
   assert.equal(
     shouldPushLocationHistory(pluginsState, {
       ...pluginsState,
-      rightStack: [{ kind: 'conversation', conversationId: 10 }],
+      rightFrame: { kind: 'conversation', conversationId: 10 },
     }),
     true,
   )
@@ -372,12 +370,12 @@ test('core tab Hash 编解码、resolveTargetString 与历史栈策略', { timeo
   })
   // right 内同样支持 core/owner/action
   assert.deepEqual(
-    parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2Fcore%3Ahost').rightStack,
-    [{ kind: 'plugins', tab: 'core', coreOwner: 'core:host' }],
+    parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2Fcore%3Ahost').rightFrame,
+    { kind: 'plugins', tab: 'core', coreOwner: 'core:host' },
   )
-  assert.deepEqual(
-    parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2F').rightStack,
-    [],
+  assert.equal(
+    parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2F').rightFrame,
+    null,
   )
   assert.deepEqual(
     parseLocationHash('#/settings/plugins/core/core:host/a/b').primaryTarget,

@@ -23,8 +23,8 @@
 
 import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { topRightStageFrame } from '../lib/right-stage-model.js'
-import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageFrame } from '../lib/types.js'
+import { activeRightStageFrame } from '../lib/right-stage-model.js'
+import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageState } from '../lib/types.js'
 import { resolveStandingStatusIndicator } from './background-activity-model.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
@@ -308,16 +308,16 @@ export function composeHonestTreeSummary(input: {
 export function collectViewedConversationIds(input: {
   primaryTarget: ResolvedTarget | null
   rightTarget?: ResolvedTarget | null
-  rightStack?: readonly RightStageFrame[]
+  rightStage?: RightStageState
   activeModal?: ActiveModal
 }): Set<number> {
   const viewed = new Set<number>()
   for (const target of [input.primaryTarget, input.rightTarget ?? null]) {
     if (target?.kind === 'conversation') viewed.add(target.conversationId)
   }
-  const topRight = input.rightStack !== undefined ? topRightStageFrame(input.rightStack) : undefined
-  if (topRight?.kind === 'conversation') {
-    viewed.add(topRight.conversationId)
+  const activeRight = input.rightStage !== undefined ? activeRightStageFrame(input.rightStage) : undefined
+  if (activeRight?.kind === 'conversation') {
+    viewed.add(activeRight.conversationId)
   }
   const modalConvId = input.activeModal !== undefined ? modalConversationId(input.activeModal) : undefined
   if (modalConvId !== undefined) viewed.add(modalConvId)

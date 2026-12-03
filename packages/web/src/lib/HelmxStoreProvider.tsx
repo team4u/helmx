@@ -18,7 +18,7 @@ import {
   useLocationState,
   useLocationTargets,
   useProfilesSlice,
-  useRightStack,
+  useRightStage,
   useSseConnected,
   useThemePreferencesState,
 } from './store-context.js'
@@ -100,7 +100,7 @@ function HighlightedEntryWatcher({ store }: { store: HelmxExternalStore }) {
 function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: StoreBootLocation }) {
   const authenticated = useAuthenticated()
   const { primaryTarget } = useLocationTargets()
-  const rightStack = useRightStack()
+  const rightStage = useRightStage()
   const activeModal = useActiveModal()
   const locationState = useLocationState()
   const { locale, localePreference } = useThemePreferencesState()
@@ -131,17 +131,17 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
   useEffect(() => {
     const nextVisible = new Set<number>()
     if (primaryTarget.kind === 'conversation') nextVisible.add(primaryTarget.conversationId)
-    for (const id of collectRightStageConversationIds(rightStack)) nextVisible.add(id)
+    for (const id of collectRightStageConversationIds(rightStage)) nextVisible.add(id)
     const modalConvId = modalConversationId(activeModal)
     if (modalConvId !== undefined) nextVisible.add(modalConvId)
     store.requests.syncVisibleConversations(nextVisible)
-  }, [primaryTarget, rightStack, activeModal, store])
+  }, [primaryTarget, rightStage, activeModal, store])
 
   const unreadSync = useUnreadSync({
     store,
     authenticated,
     primaryTarget,
-    rightStack,
+    rightStage,
     activeModal,
   })
   const { resetUnreadSync } = unreadSync

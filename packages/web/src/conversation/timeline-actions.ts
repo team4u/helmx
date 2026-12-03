@@ -8,7 +8,7 @@
  * 本模块只导出 hook 与纯类型（无组件），保持 .ts Fast Refresh 约定。
  */
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { useRightStack, useStoreActions } from '../lib/store-context.js'
+import { useRightStage, useStoreActions } from '../lib/store-context.js'
 import { isNarrowViewportForSplit } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -40,7 +40,7 @@ export function useTimelineEntryActions(
   conversation: ConversationSummary,
   onRequestEdit: (target: EditRequestTarget) => void,
 ): TimelineEntryActions {
-  const rightStack = useRightStack()
+  const rightStage = useRightStage()
   const { openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const mountedRef = useRef(true)
@@ -60,7 +60,7 @@ export function useTimelineEntryActions(
       const forked = await conversationsApi.fork(conversation.id, entryId)
       openTarget(
         { kind: 'conversation', conversationId: forked.id },
-        { split: rightStack.length === 0 && !isNarrowViewportForSplit() },
+        { split: rightStage.tabs.length === 0 && !isNarrowViewportForSplit() },
       )
       pushNotice({
         type: 'notification',

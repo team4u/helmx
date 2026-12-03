@@ -7,17 +7,17 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from './api.js'
 import { isPageActive } from './browser-notification.js'
-import { topRightStageFrame } from './right-stage-model.js'
+import { activeRightStageFrame } from './right-stage-model.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isArtifactsWatermarkCurrent } from './sync-watermarks.js'
-import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageFrame } from './types.js'
+import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageState } from './types.js'
 
 export interface UseUnreadSyncOptions {
   store: HelmxExternalStore
   authenticated: boolean
   primaryTarget: ResolvedTarget
-  rightStack: RightStageFrame[]
+  rightStage: RightStageState
   activeModal: ActiveModal
 }
 
@@ -33,7 +33,7 @@ export function useUnreadSync({
   store,
   authenticated,
   primaryTarget,
-  rightStack,
+  rightStage,
   activeModal,
 }: UseUnreadSyncOptions): UseUnreadSyncResult {
   const unreadClearInFlight = useRef(new Set<number>())
@@ -43,9 +43,9 @@ export function useUnreadSync({
     const ids = new Set<number>()
     const primary = store.getPrimaryTarget()
     if (primary.kind === 'conversation') ids.add(primary.conversationId)
-    const topRight = topRightStageFrame(store.getRightStack())
-    if (topRight?.kind === 'conversation') {
-      ids.add(topRight.conversationId)
+    const activeRight = activeRightStageFrame(store.getRightStage())
+    if (activeRight?.kind === 'conversation') {
+      ids.add(activeRight.conversationId)
     }
     const modalConvId = modalConversationId(store.getActiveModal())
     if (modalConvId !== undefined) ids.add(modalConvId)
@@ -144,7 +144,7 @@ export function useUnreadSync({
   }, [
     authenticated,
     primaryTarget,
-    rightStack,
+    rightStage,
     activeModal,
     store,
     visibleConversationIds,

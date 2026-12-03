@@ -86,7 +86,7 @@ export function useModelPickerControlAdapter(
               primaryKind === 'conversation' ||
               primaryKind === 'agent'
             const split = inConversationOrStandby
-              ? shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
+              ? shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStage().tabs.length ?? 0)
               : false
             actions.openTarget({ kind: 'models' }, split ? { split: true } : undefined)
           }

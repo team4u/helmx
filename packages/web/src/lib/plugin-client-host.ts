@@ -139,14 +139,13 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       const preferSplit = options?.split === true
       const narrowViewport =
         preferSplit &&
-        store.getRightStack().length === 0 &&
+        store.getRightStage().tabs.length === 0 &&
         isNarrowViewportForSplit()
       return store.actions.openTarget(target, preferSplit && !narrowViewport ? { split: true } : undefined)
     },
     openConversationDrawer: (conversationId) => store.actions.openRightConversation(conversationId),
     openArtifactPreview: (artifactId, conversationId) =>
-      store.actions.setActiveModal({
-        kind: 'artifact-preview',
+      store.actions.openArtifactPreview({
         artifactId,
         ...(conversationId !== undefined ? { conversationId } : {}),
       }),

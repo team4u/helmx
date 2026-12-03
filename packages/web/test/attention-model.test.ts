@@ -218,17 +218,21 @@ test('representative and target selection are deterministic on recency ties', { 
 // 纯函数：indicator（微标聚合）与摘要
 // ---------------------------------------------------------------------------
 
-test('collectViewedConversationIds: collects primary, rightStack top frame, and conversation-scoped modal ids', { timeout: 60_000 }, () => {
+test('collectViewedConversationIds: collects primary, active rightStage frame, and conversation-scoped modal ids', { timeout: 60_000 }, () => {
   const viewed = collectViewedConversationIds({
     primaryTarget: { kind: 'conversation', conversationId: 11 },
     rightTarget: { kind: 'conversation', conversationId: 2 },
-    rightStack: [
-      { kind: 'conversation', conversationId: 99 },
-      { kind: 'conversation', conversationId: 33 },
-    ],
+    rightStage: {
+      tabs: [
+        { kind: 'conversation', conversationId: 99 },
+        { kind: 'conversation', conversationId: 33 },
+      ],
+      activeKey: 'c:33',
+      mru: ['c:33', 'c:99'],
+    },
     activeModal: { kind: 'workspace-file', conversationId: 44, path: 'README.md' },
   })
-  assert.deepEqual([...viewed].sort((a, b) => a - b), [2, 11, 33, 44], 'only primary, rightTarget, top rightStack frame, and modal conversation ids are marked viewed')
+  assert.deepEqual([...viewed].sort((a, b) => a - b), [2, 11, 33, 44], 'only primary, rightTarget, active rightStage frame, and modal conversation ids are marked viewed')
   const nonConversation = collectViewedConversationIds({
     primaryTarget: { kind: 'agent', profileId: 'assistant' },
     rightTarget: null,

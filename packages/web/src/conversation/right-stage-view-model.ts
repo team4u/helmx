@@ -1,8 +1,10 @@
 /**
- * Pure display & sizing derivation helpers for RightStageShell and App:
- * resolves human labels, workbench panel metadata (`layout` / `preferredWidth`),
- * and non-shrinking initial split ratios for desktop inline right stages.
+ * Pure presentation/layout helpers for `RightStageShell` & `App`:
+ * - panel metadata & split ratio policy;
+ * - localized tab/frame labels, tooltips, icons, and accessibility labels;
+ * - TabStrip item projection for the right-stage peer tab bar.
  */
+
 import {
   resolveLocalizedText,
   type ConversationSummary,
@@ -11,8 +13,15 @@ import {
   type WorkbenchPanelSpec,
   type WorkbenchPanelWidth,
 } from '@helmx/protocol/browser'
+import type { HelmxIconName, TabStripItem } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { topRightStageFrame } from '../lib/right-stage-model.js'
+import {
+  activeRightStageFrame,
+  DEFAULT_WORKBENCH_TAB,
+  normalizeWorkbenchTab,
+  rightStageFrameKey,
+  type RightStageState,
+} from '../lib/right-stage-model.js'
 import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
 import { COMPACT_WORKBENCH_SPLIT_RATIO, DEFAULT_SPLIT_RATIO } from '../shell/split-ratio-model.js'
 
@@ -52,37 +61,37 @@ export function resolveRightWorkbenchTabMeta(
  * Compute initial primary-pane share ratio when opening the desktop inline right stage
  * without a user-saved split ratio:
  * - Compact standalone workbench -> 0.58 (42% right)
- * - Wide workbench, conversation, screen, overview, agent, or center -> 0.5 (50/50)
+ * - Wide workbench, file/artifact preview, conversation, screen, overview, agent, or center -> 0.5 (50/50)
  */
 export function resolveInitialRightStageRatio(
-  stack: readonly RightStageFrame[],
+  stage: RightStageState,
   groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'>,
 ): number {
-  const top = topRightStageFrame(stack)
-  if (top === undefined) return DEFAULT_SPLIT_RATIO
-  if (top.kind === 'workbench') {
-    const meta = resolveRightWorkbenchTabMeta(top.tab, groupedUi)
+  const active = activeRightStageFrame(stage)
+  if (active === undefined) return DEFAULT_SPLIT_RATIO
+  if (active.kind === 'workbench') {
+    const meta = resolveRightWorkbenchTabMeta(active.tab, groupedUi)
     return meta.preferredWidth === 'wide' ? DEFAULT_SPLIT_RATIO : COMPACT_WORKBENCH_SPLIT_RATIO
   }
   return DEFAULT_SPLIT_RATIO
 }
 
 /**
- * Whether transitioning onto `top` while already open should auto-widen the right
+ * Whether transitioning onto `active` while already open should auto-widen the right
  * stage to at least 50% (`0.5` primary share) when the user has not saved a manual ratio.
  * Never shrinks an already wide split during a session.
  */
 export function shouldAutoWidenRightStage(
-  top: RightStageFrame | undefined,
+  active: RightStageFrame | undefined,
   groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'>,
 ): boolean {
-  if (top === undefined) return false
-  if (top.kind === 'workbench') {
-    return resolveRightWorkbenchTabMeta(top.tab, groupedUi).preferredWidth === 'wide'
+  if (active === undefined) return false
+  if (active.kind === 'workbench') {
+    return resolveRightWorkbenchTabMeta(active.tab, groupedUi).preferredWidth === 'wide'
   }
-  if (top.kind === 'conversation') {
-    if (top.tab === undefined) return true
-    return resolveRightWorkbenchTabMeta(top.tab, groupedUi).preferredWidth === 'wide'
+  if (active.kind === 'conversation') {
+    if (active.tab === undefined) return true
+    return resolveRightWorkbenchTabMeta(active.tab, groupedUi).preferredWidth === 'wide'
   }
   return true
 }
@@ -97,29 +106,85 @@ function meaningfulConversationTitle(title: string | undefined): string | undefi
   return trimmed
 }
 
+export function resolveRightWorkbenchPanelIcon(tabId: string): HelmxIconName {
+  return normalizeWorkbenchTab(tabId) === DEFAULT_WORKBENCH_TAB ? 'paperclip' : 'layers'
+}
+
+export function resolveRightFrameIcon(frame: RightStageFrame): HelmxIconName {
+  switch (frame.kind) {
+    case 'conversation':
+      return 'message-square'
+    case 'workbench':
+      return resolveRightWorkbenchPanelIcon(frame.tab)
+    case 'file':
+      return 'file-text'
+    case 'artifact':
+      return 'paperclip'
+    case 'agent':
+      return 'bot'
+    case 'screen':
+      return 'layout'
+    case 'overview':
+      return 'layout-grid'
+    case 'profiles':
+      return 'bot'
+    case 'models':
+      return 'key'
+    case 'skills':
+      return 'sparkles'
+    case 'nodes':
+      return 'network'
+    case 'plugins':
+      return 'puzzle'
+  }
+}
+
+function formatLineRangeSuffix(startLine: number | undefined, endLine: number | undefined): string {
+  if (startLine === undefined || !Number.isSafeInteger(startLine) || startLine <= 0) return ''
+  if (endLine !== undefined && Number.isSafeInteger(endLine) && endLine > startLine) {
+    return `:${startLine}-${endLine}`
+  }
+  return `:${startLine}`
+}
+
 export function resolveRightFrameLabel(input: {
   frame: RightStageFrame
   conversations: ReadonlyArray<ConversationSummary>
-  topConversationDetailTitle?: string
+  activeConversationDetailTitle?: string
+  artifactNames?: ReadonlyMap<string, string>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>
   locale: HelmxLocale
   t: WebMessageTranslator
 }): string {
-  const { frame, conversations, topConversationDetailTitle, groupedUi, locale, t } = input
+  const { frame, conversations, activeConversationDetailTitle, artifactNames, groupedUi, locale, t } = input
   switch (frame.kind) {
     case 'conversation': {
       const conv = conversations.find((c) => c.id === frame.conversationId)
-      const title = meaningfulConversationTitle(conv?.title) ?? meaningfulConversationTitle(topConversationDetailTitle)
+      const title = meaningfulConversationTitle(conv?.title) ?? meaningfulConversationTitle(activeConversationDetailTitle)
       return title !== undefined
         ? t('conv.rightStage.convLabelWithName', { id: frame.conversationId, title })
         : t('conv.rightStage.convLabel', { id: frame.conversationId })
     }
     case 'workbench': {
-      const meta = resolveRightWorkbenchTabMeta(frame.tab, groupedUi)
+      const normalized = normalizeWorkbenchTab(frame.tab)
+      const meta = resolveRightWorkbenchTabMeta(normalized, groupedUi)
       if (meta.spec !== undefined) {
         return resolveLocalizedText(meta.spec.label, locale)
       }
+      if (normalized === DEFAULT_WORKBENCH_TAB) {
+        return t('conv.workbench.artifactsTab')
+      }
       return t('conv.rightStage.workbenchLabel')
+    }
+    case 'file': {
+      const cleanPath = frame.path.trim()
+      const segments = cleanPath.split('/')
+      return segments[segments.length - 1] || cleanPath
+    }
+    case 'artifact': {
+      const name = artifactNames?.get(frame.artifactId)
+      if (name !== undefined && name.trim() !== '') return name.trim()
+      return t('conv.rightStage.artifactLabel', { id: frame.artifactId })
     }
     case 'agent':
       return `@${frame.profileId}`
@@ -146,24 +211,85 @@ export function resolveRightFrameLabel(input: {
   }
 }
 
-export function resolveRightStageAriaLabel(input: {
-  topFrame: RightStageFrame
+export function resolveRightFrameTitle(input: {
+  frame: RightStageFrame
+  label: string
+}): string {
+  const { frame, label } = input
+  if (frame.kind === 'file') {
+    return `${frame.path.trim()}${formatLineRangeSuffix(frame.startLine, frame.endLine)}`
+  }
+  if (frame.kind === 'artifact') {
+    return frame.artifactId
+  }
+  return label
+}
+
+export function buildRightStageTabStripItems(input: {
+  rightStage: RightStageState
   conversations: ReadonlyArray<ConversationSummary>
-  topConversationDetailTitle?: string
+  activeConversationDetailTitle?: string
+  artifactNames?: ReadonlyMap<string, string>
+  groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>
+  locale: HelmxLocale
+  t: WebMessageTranslator
+}): TabStripItem[] {
+  const { rightStage, conversations, activeConversationDetailTitle, artifactNames, groupedUi, locale, t } = input
+  return rightStage.tabs.map((frame) => {
+    const key = rightStageFrameKey(frame)
+    const isActive = key === rightStage.activeKey
+    const label = resolveRightFrameLabel({
+      frame,
+      conversations,
+      activeConversationDetailTitle: isActive ? activeConversationDetailTitle : undefined,
+      artifactNames,
+      groupedUi,
+      locale,
+      t,
+    })
+    return {
+      key,
+      label,
+      icon: resolveRightFrameIcon(frame),
+      preview: rightStage.previewKey === key,
+      title: resolveRightFrameTitle({ frame, label }),
+    }
+  })
+}
+
+export function resolveRightStageAriaLabel(input: {
+  activeFrame: RightStageFrame
+  conversations: ReadonlyArray<ConversationSummary>
+  activeConversationDetailTitle?: string
+  artifactNames?: ReadonlyMap<string, string>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>
   locale: HelmxLocale
   t: WebMessageTranslator
 }): string {
-  const { topFrame, conversations, topConversationDetailTitle, groupedUi, locale, t } = input
-  if (topFrame.kind === 'conversation') {
-    const conv = conversations.find((c) => c.id === topFrame.conversationId)
-    const title = meaningfulConversationTitle(conv?.title) ?? meaningfulConversationTitle(topConversationDetailTitle)
+  const { activeFrame, conversations, activeConversationDetailTitle, artifactNames, groupedUi, locale, t } = input
+  if (activeFrame.kind === 'conversation') {
+    const conv = conversations.find((c) => c.id === activeFrame.conversationId)
+    const title = meaningfulConversationTitle(conv?.title) ?? meaningfulConversationTitle(activeConversationDetailTitle)
     return title !== undefined
-      ? t('conv.rightStage.convAriaWithName', { id: topFrame.conversationId, title })
-      : t('conv.rightStage.convAria', { id: topFrame.conversationId })
+      ? t('conv.rightStage.convAriaWithName', { id: activeFrame.conversationId, title })
+      : t('conv.rightStage.convAria', { id: activeFrame.conversationId })
   }
-  if (topFrame.kind === 'workbench') {
+  if (activeFrame.kind === 'workbench') {
     return t('conv.rightStage.workbenchAria')
   }
-  return resolveRightFrameLabel({ frame: topFrame, conversations, groupedUi, locale, t })
+  if (activeFrame.kind === 'file') {
+    return t('conv.rightStage.fileAria', { path: activeFrame.path.trim() })
+  }
+  if (activeFrame.kind === 'artifact') {
+    return t('conv.rightStage.artifactAria', { id: activeFrame.artifactId })
+  }
+  return resolveRightFrameLabel({
+    frame: activeFrame,
+    conversations,
+    activeConversationDetailTitle,
+    artifactNames,
+    groupedUi,
+    locale,
+    t,
+  })
 }

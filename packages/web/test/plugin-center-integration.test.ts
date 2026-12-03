@@ -717,12 +717,12 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与
 
     const coreJumpHash = formatLocationHash({
       primaryTarget: afterCoreJump.primaryTarget,
-      rightStack: store.getRightStack(),
+      rightFrame: afterCoreJump.rightTarget,
       activeModal: null,
     })
     const parsedCoreJump = parseLocationHash(coreJumpHash)
     assert.deepEqual(parsedCoreJump.primaryTarget, primary)
-    assert.deepEqual(parsedCoreJump.rightStack, [{ kind: 'skills', skillId: 'plugin-dev' }])
+    assert.deepEqual(parsedCoreJump.rightFrame, { kind: 'skills', skillId: 'plugin-dev' })
 
     // 2. 分屏切换到普通插件抽屉 PluginDetailDrawer -> 点击受管技能同样仅替换 rightTarget
     await act(async () => {
@@ -745,12 +745,12 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与
 
     const pluginJumpHash = formatLocationHash({
       primaryTarget: afterPluginJump.primaryTarget,
-      rightStack: store.getRightStack(),
+      rightFrame: afterPluginJump.rightTarget,
       activeModal: null,
     })
     const parsedPluginJump = parseLocationHash(pluginJumpHash)
     assert.deepEqual(parsedPluginJump.primaryTarget, primary)
-    assert.deepEqual(parsedPluginJump.rightStack, [{ kind: 'skills', skillId: 'workflow-guide' }])
+    assert.deepEqual(parsedPluginJump.rightFrame, { kind: 'skills', skillId: 'workflow-guide' })
 
     // 3. 对照：非分屏 PluginCenter 跳转技能不携带 split 选项，更新 primaryTarget 且不污染 rightTarget
     const primaryStore = makeTestStore({

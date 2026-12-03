@@ -202,7 +202,7 @@ export class StoreCacheRetentionController {
     if (navState.primaryTarget.kind === 'conversation' && navState.primaryTarget.conversationId === id) {
       return true
     }
-    if (collectRightStageConversationIds(navState.rightStack).includes(id)) {
+    if (collectRightStageConversationIds(navState.rightStage).includes(id)) {
       return true
     }
     if (modalConversationId(navState.activeModal) === id) {

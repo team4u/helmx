@@ -34,7 +34,7 @@ import { RightStageShell } from './conversation/RightStageShell.js'
 import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
 import { useWebLocale } from './i18n/use-web-locale.js'
 import { isElementVisibleInDocument } from './lib/dom-visibility.js'
-import { topRightStageFrame } from './lib/right-stage-model.js'
+import { activeRightStageFrame } from './lib/right-stage-model.js'
 import { useSearchFocusAnchor } from './lib/use-search-focus-anchor.js'
 import { HelmxStoreProvider } from './lib/HelmxStoreProvider.js'
 import {
@@ -43,7 +43,7 @@ import {
   useGroupedUi,
   useHomeLandingPending,
   useLocationTargets,
-  useRightStack,
+  useRightStage,
   useSidebarCollapsed,
   useStoreActions,
 } from './lib/store-context.js'
@@ -426,7 +426,7 @@ function HelmxShellInner({
   const { primaryTarget, rightOpen, rightMaximized, focusedPanel } = useLocationTargets()
   const homeLandingPending = useHomeLandingPending()
   const sidebarCollapsed = useSidebarCollapsed()
-  const rightStack = useRightStack()
+  const rightStage = useRightStage()
   const groupedUi = useGroupedUi()
   const activeModal = useActiveModal()
   const { setActiveModal, setFocusedPanel, checkAuth, closeRightStage } = useStoreActions()
@@ -493,10 +493,10 @@ function HelmxShellInner({
     onClose: closeMobileSidebar,
   })
   const [splitRatio, setSplitRatio] = useState<number>(() =>
-    hasStoredSplitRatio() ? loadSplitRatio() : resolveInitialRightStageRatio(rightStack, groupedUi),
+    hasStoredSplitRatio() ? loadSplitRatio() : resolveInitialRightStageRatio(rightStage, groupedUi),
   )
   const prevRightOpenForRatioRef = useRef(rightOpen)
-  const topRightFrame = topRightStageFrame(rightStack)
+  const activeRightFrame = activeRightStageFrame(rightStage)
   useEffect(() => {
     const wasOpen = prevRightOpenForRatioRef.current
     prevRightOpenForRatioRef.current = rightOpen
@@ -506,11 +506,11 @@ function HelmxShellInner({
       return
     }
     if (!wasOpen) {
-      setSplitRatio(resolveInitialRightStageRatio(rightStack, groupedUi))
-    } else if (shouldAutoWidenRightStage(topRightFrame, groupedUi)) {
+      setSplitRatio(resolveInitialRightStageRatio(rightStage, groupedUi))
+    } else if (shouldAutoWidenRightStage(activeRightFrame, groupedUi)) {
       setSplitRatio((prev) => Math.min(prev, DEFAULT_SPLIT_RATIO))
     }
-  }, [rightOpen, topRightFrame, rightStack, groupedUi])
+  }, [rightOpen, activeRightFrame, rightStage, groupedUi])
   const [resizingSplit, setResizingSplit] = useState(false)
   const handleCommitSplitRatio = useCallback((next: number) => {
     setSplitRatio(saveSplitRatio(next))

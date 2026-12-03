@@ -165,7 +165,7 @@ function ArtifactCard({
 
 function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const rawArtifacts = useConversationArtifacts(conversationId)
-  const { setActiveModal, pushNotice } = useStoreActions()
+  const { openArtifactPreview, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const artifacts = useMemo(() => (Array.isArray(rawArtifacts) ? rawArtifacts : []), [rawArtifacts])
   const { deliverables, spills } = useMemo(() => partitionArtifactsByKind(artifacts), [artifacts])
@@ -174,7 +174,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const spillPanelId = useId()
 
   const handlePreview = (artifact: ArtifactMetadata) => {
-    setActiveModal({ kind: 'artifact-preview', artifactId: artifact.id, conversationId })
+    openArtifactPreview({ artifactId: artifact.id, conversationId })
   }
 
   const handleDownload = (artifact: ArtifactMetadata) => {

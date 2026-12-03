@@ -76,6 +76,12 @@ const modalCalls: Array<{ kind: string; artifactId?: string }> = []
 ;(store.actions as unknown as { setActiveModal: (modal: { kind: string; artifactId?: string }) => void }).setActiveModal = (modal) => {
   modalCalls.push({ kind: modal.kind, artifactId: modal.artifactId })
 }
+;(store.actions as unknown as { openArtifactPreview: (opts: { artifactId: string }) => void }).openArtifactPreview = (opts) => {
+  modalCalls.push({ kind: 'artifact-preview', artifactId: opts.artifactId })
+}
+;(store.actions as unknown as { openFilePreview: () => void }).openFilePreview = () => {
+  modalCalls.push({ kind: 'workspace-file' })
+}
 
 function bodyUi(tool: ToolTrace): React.ReactElement {
   return e(HostStoreProviders, { value: store }, e(ToolExpandedBody, { tool, conversationId: 1 }))

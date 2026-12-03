@@ -684,7 +684,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
       const nextTarget = store.getPrimaryTarget()
       assert.deepEqual(nextTarget, { kind: 'agent', profileId: 'assistant' })
       assert.equal(
-        formatLocationHash({ primaryTarget: nextTarget, rightStack: [], activeModal: null }),
+        formatLocationHash({ primaryTarget: nextTarget, rightFrame: null, activeModal: null }),
         '#/a/assistant',
       )
 

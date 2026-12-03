@@ -13,7 +13,7 @@ import { LazyMount } from '../ui/LazyMount.js'
 function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentRef; conversationId: number }) {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
-  const { setActiveModal } = useStoreActions()
+  const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
 
   useEffect(() => {
@@ -62,7 +62,7 @@ function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentR
       className="attachment-image-thumb"
       title={t('conv.attachment.clickToEnlarge', { name: att.name })}
       onClick={() =>
-        setActiveModal({ kind: 'artifact-preview', artifactId: att.id, conversationId })
+        openArtifactPreview({ artifactId: att.id, conversationId })
       }
     >
       <img src={url} alt={att.name} loading="lazy" />
@@ -77,7 +77,7 @@ export function AttachmentChips({
   attachments: ConversationAttachmentRef[]
   conversationId: number
 }) {
-  const { setActiveModal } = useStoreActions()
+  const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
   return (
     <span className="msg-attachments-wrap">
@@ -103,7 +103,7 @@ export function AttachmentChips({
             className="attachment-chip"
             title={t('conv.attachment.previewName', { name: att.name })}
             onClick={() =>
-              setActiveModal({ kind: 'artifact-preview', artifactId: att.id, conversationId })
+              openArtifactPreview({ artifactId: att.id, conversationId })
             }
           >
             <HelmxIcon name="file-text" size={11} />

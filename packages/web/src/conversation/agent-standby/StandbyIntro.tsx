@@ -116,7 +116,7 @@ export function StandbyIntro({
                 onClick={() =>
                   openTarget(
                     { kind: 'models' },
-                    shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
+                    shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStage().tabs.length ?? 0)
                       ? { split: true }
                       : undefined,
                   )

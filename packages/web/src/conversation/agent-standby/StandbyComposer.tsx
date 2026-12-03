@@ -317,7 +317,7 @@ export function StandbyComposer({
         onManageTemplates: () =>
           openTarget(
             { kind: 'profiles', tab: 'templates' },
-            shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
+            shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStage().tabs.length ?? 0)
               ? { split: true }
               : undefined,
           ),

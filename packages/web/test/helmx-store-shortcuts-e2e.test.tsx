@@ -187,8 +187,9 @@ describe('helmx-store-shortcuts-e2e', () => {
       return pane3?.textContent?.includes('Drawer conv') === true && pane3.querySelector('textarea.composer-textarea') !== null
     })
     const rightPane3 = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
-    const drawerTa = rightPane3.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    const drawerTrigger = rightPane3.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!
+    const rightFrame3 = rightPane3.querySelector<HTMLElement>('.right-stage-frame[data-right-frame-visible="true"]')!
+    const drawerTa = rightFrame3.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const drawerTrigger = rightFrame3.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!
     await act(async () => {
       rightPane3.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
     })

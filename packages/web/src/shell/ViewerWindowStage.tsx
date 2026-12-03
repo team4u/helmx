@@ -24,13 +24,13 @@ import {
   type ModalWindowMode,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isSameRightStageStack } from '../lib/right-stage-model.js'
+import { isSameRightStageState } from '../lib/right-stage-model.js'
 import {
   HelmxExternalStoreContext,
   useActiveModal,
   useConversations,
   useLocationTargets,
-  useRightStack,
+  useRightStage,
   useStoreActions,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget } from '../lib/types.js'
@@ -70,7 +70,7 @@ export function ViewerWindowStage({
   const activeModal = useActiveModal()
   const conversations = useConversations()
   const { primaryTarget } = useLocationTargets()
-  const rightStack = useRightStack()
+  const rightStage = useRightStage()
   const { setActiveModal } = useStoreActions()
   const registry = useModalWindowRegistry()
 
@@ -82,7 +82,7 @@ export function ViewerWindowStage({
   const [prevActiveModal, setPrevActiveModal] = useState(activeModal)
   const transientEntryStageRef = useRef<{
     primaryTarget: typeof primaryTarget
-    rightStack: typeof rightStack
+    rightStage: typeof rightStage
   } | null>(null)
   const pendingActionRef = useRef<{
     matchedParkedKey: string | null
@@ -92,14 +92,14 @@ export function ViewerWindowStage({
 
   if (activeModal !== prevActiveModal) {
     if (!isTransientOverlayModal(prevActiveModal) && isTransientOverlayModal(activeModal)) {
-      transientEntryStageRef.current = { primaryTarget, rightStack }
+      transientEntryStageRef.current = { primaryTarget, rightStage }
     }
     const entryStage = transientEntryStageRef.current
     const navigatedWhileTransient =
       isTransientOverlayModal(prevActiveModal) &&
       entryStage !== null &&
       (!isSameResolvedTarget(entryStage.primaryTarget, primaryTarget) ||
-        !isSameRightStageStack(entryStage.rightStack, rightStack))
+        !isSameRightStageState(entryStage.rightStage, rightStage))
 
     if (!isTransientOverlayModal(activeModal)) {
       transientEntryStageRef.current = null

@@ -125,7 +125,7 @@ export const Composer = memo(function Composer({
   staged = true,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
-  const { openTarget, setActiveModal } = useStoreActions()
+  const { openTarget, openArtifactPreview } = useStoreActions()
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
@@ -475,14 +475,13 @@ export const Composer = memo(function Composer({
         icon: 'paperclip',
         previewUrl: imagePreviewUrls.get(att.artifactId),
         onPreview: () =>
-          setActiveModal({
-            kind: 'artifact-preview',
+          openArtifactPreview({
             artifactId: att.artifactId,
             conversationId: conversation.id,
           }),
         onRemove: () => removeAttachment(att.artifactId),
       })),
-    [attachments, imagePreviewUrls, removeAttachment, setActiveModal, conversation.id],
+    [attachments, imagePreviewUrls, removeAttachment, openArtifactPreview, conversation.id],
   )
 
   return (
@@ -531,7 +530,7 @@ export const Composer = memo(function Composer({
             onManageTemplates: () =>
               openTarget(
                 { kind: 'profiles', tab: 'templates' },
-                shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
+                shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStage().tabs.length ?? 0)
                   ? { split: true }
                   : undefined,
               ),

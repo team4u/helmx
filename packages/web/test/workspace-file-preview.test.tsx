@@ -104,12 +104,25 @@ function mount(element: React.ReactElement): { host: HTMLElement; root: Root; un
   }
 }
 
-/** 记录真实 setActiveModal 调用序列（委托真实动作）。 */
+/** 记录真实 setActiveModal 与桌面预览动作调用序列（委托真实动作）。 */
 function spyActiveModal(store: HelmxExternalStore, opened: ActiveModal[]): void {
   const real = store.actions.setActiveModal
   ;(store.actions as unknown as { setActiveModal: (modal: ActiveModal) => void }).setActiveModal = (modal) => {
     opened.push(modal)
     real(modal)
+  }
+  const realOpenFilePreview = store.actions.openFilePreview
+  ;(store.actions as unknown as { openFilePreview: typeof realOpenFilePreview }).openFilePreview = (opts) => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      opened.push({
+        kind: 'workspace-file',
+        conversationId: opts.conversationId,
+        path: opts.path,
+        ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}),
+        ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}),
+      })
+    }
+    realOpenFilePreview(opts)
   }
 }
 

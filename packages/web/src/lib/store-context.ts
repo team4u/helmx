@@ -37,7 +37,7 @@ import type {
   GroupedUiSpecs,
   HelmxStoreValue,
   ResolvedTarget,
-  RightStageFrame,
+  RightStageState,
   SearchFocusAnchor,
   ToastNotice,
 } from './types.js'
@@ -385,8 +385,8 @@ export function useSidebarCollapsed(): boolean {
   return useDomainSlice('sidebarCollapsed', (s) => s.getSidebarCollapsed())
 }
 
-export function useRightStack(): RightStageFrame[] {
-  return useDomainSlice('rightStack', (s) => s.getRightStack())
+export function useRightStage(): RightStageState {
+  return useDomainSlice('rightStage', (s) => s.getRightStage())
 }
 
 export function useRightMaximized(): boolean {

@@ -1,47 +1,65 @@
 /**
- * Unified right stage shell:
- * - Renders `rightStack` inside an inline side-by-side container on desktop
- *   (`inline={true}`, `>= 1024px`) or inside a single Radix modal Dialog on
- *   narrower viewports (`inline={false}`, `< 1024px`);
- * - Keeps up to `MAX_RIGHT_STAGE_KEEPALIVE_FRAMES` top frames mounted under
- *   React 19 `<Activity>`;
- * - Hosts conversation frames with inline multi-surface tabs, standalone
- *   workbench frames (single 46px header + breadcrumbs), and secondary targets
- *   with zero duplicate headers.
+ * Unified right-stage host container (`RightStageShell`):
+ * - Always mounts a peer `<RightStageTabBar>` (`TabStrip variant="workspace"`) at `y = 0`
+ *   in both inline desktop (`>= 1024px`) and narrow modal overlay (`< 1024px`) modes.
+ * - Keeps up to `MAX_RIGHT_STAGE_KEEPALIVE_FRAMES` MRU frames mounted under React 19 `<Activity>`.
+ * - Hosts conversation frames (`c:<id>`), flattened per-panel workbenches (`wb:<conv|primary>:<tab>`),
+ *   file/artifact preview frames (`file:` / `artifact:`), and secondary center/screen targets.
  */
 import { Activity, useMemo, type ReactNode } from 'react'
 import {
-  Button,
+  Badge,
   Dialog,
   DialogContent,
   DialogOverlay,
   DialogPortal,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuPortal,
+  DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  TabStrip,
   Tooltip,
+  type TabStripItem,
+  type TabStripLabels,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
-  isRightStageFrameKeepAlive,
+  activeRightStageFrame,
+  canPromoteRightFrame,
+  CHAT_SURFACE_TAB,
+  computeRightStageKeptAliveKeys,
   resolveRightWorkbenchConversationId,
   rightStageFrameKey,
-  topRightStageFrame,
+  type RightStageFrame,
+  type RightStageState,
 } from '../lib/right-stage-model.js'
 import {
+  useConversationArtifacts,
   useConversationDetail,
   useConversations,
+  useConversationSummary,
   useGroupedUi,
   useRightMaximized,
-  useRightStack,
+  useRightStage,
   useStoreActions,
+  useWorkbenchState,
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { RightStageContext, type RightStageContextValue } from '../ui/right-stage-context.js'
 import { ConversationPane } from './ConversationPane.js'
-import { WorkbenchView } from './WorkbenchView.js'
-import { resolveRightFrameLabel, resolveRightStageAriaLabel } from './right-stage-view-model.js'
+import { WorkbenchSurfaceBody } from './WorkbenchView.js'
+import { useWorkbenchTabs } from './workbench-hooks.js'
+import {
+  buildRightStageTabStripItems,
+  resolveRightStageAriaLabel,
+  resolveRightWorkbenchPanelIcon,
+} from './right-stage-view-model.js'
 
 export interface RightStageShellProps {
   /** True when mounted inline inside `.helmx-right-pane` (>= 1024px); false renders a modal overlay dialog. */
@@ -55,62 +73,160 @@ export interface RightStageShellProps {
   disablePortal?: boolean
 }
 
-function RightStageBreadcrumbNav({
-  rightStack,
-  frameLabels,
-  prevLabel,
-  onBack,
-  onTruncate,
+function RightStageTabBar({
+  rightStage,
+  tabItems,
+  inline,
+  rightMaximized,
+  workbenchScopeConvId,
+  onActivate,
+  onPin,
+  onClose,
+  onCloseOthers,
+  onCloseToRight,
+  onCloseAll,
+  onOpenWorkbenchTab,
+  onToggleMaximize,
 }: {
-  rightStack: ReturnType<typeof useRightStack>
-  frameLabels: ReadonlyArray<string>
-  prevLabel: string | undefined
-  onBack: () => void
-  onTruncate: (index: number) => void
+  rightStage: RightStageState
+  tabItems: ReadonlyArray<TabStripItem>
+  inline: boolean
+  rightMaximized: boolean
+  workbenchScopeConvId: number | undefined
+  onActivate: (key: string) => void
+  onPin: (key: string) => void
+  onClose: (key: string) => void
+  onCloseOthers: (keepKey: string) => void
+  onCloseToRight: (pivotKey: string) => void
+  onCloseAll: () => void
+  onOpenWorkbenchTab: (tab: string) => void
+  onToggleMaximize: () => void
 }) {
   const { t } = useWebLocale()
-  return (
-    <div className="right-stage-nav">
-      {rightStack.length > 1 && prevLabel !== undefined ? (
-        <Tooltip content={t('conv.rightStage.backAria', { label: prevLabel })} side="bottom">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="right-stage-back-btn"
-            icon={<HelmxIcon name="arrow-left" size={13} />}
-            aria-label={t('conv.rightStage.backAria', { label: prevLabel })}
-            onClick={onBack}
-          >
-            <span className="right-stage-back-label">{t('conv.rightStage.backLabel')}</span>
-          </Button>
-        </Tooltip>
-      ) : null}
-      <nav className="right-stage-crumbs" aria-label={t('conv.rightStage.breadcrumbAria')}>
-        {rightStack.map((frame, index) => {
-          const key = rightStageFrameKey(frame)
-          const label = frameLabels[index] ?? key
-          const isLast = index === rightStack.length - 1
-          return (
-            <span key={key} className="right-stage-crumb-item">
-              {index > 0 ? <HelmxIcon name="chevron-right" size={11} className="right-stage-crumb-sep" /> : null}
-              {isLast ? (
-                <span className="right-stage-crumb-current" aria-current="page" title={label}>
-                  {label}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="right-stage-crumb-btn"
-                  title={label}
-                  onClick={() => onTruncate(index)}
+  const scopedSummary = useConversationSummary(workbenchScopeConvId)
+  const scopedDetail = useConversationDetail(workbenchScopeConvId)
+  const scopedConversation = scopedSummary ?? scopedDetail
+  const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, scopedConversation)
+
+  const labels = useMemo<TabStripLabels>(
+    () => ({
+      pin: t('shell.tabs.pin'),
+      close: t('shell.tabs.close'),
+      closeOthers: t('shell.tabs.closeOthers'),
+      closeToRight: t('shell.tabs.closeToRight'),
+      closeAll: t('shell.tabs.closeAll'),
+      allTabs: t('shell.tabs.allTabs'),
+      tabActions: t('shell.tabs.tabActions'),
+      openTabsCount: (count: number) =>
+        count === 1 ? t('shell.tabs.openTabsOne') : t('shell.tabs.openTabsCount', { count }),
+    }),
+    [t],
+  )
+
+  const trailing = (
+    <div className="right-stage-tab-trailing">
+      {workbenchScopeConvId !== undefined && availableWorkbenchTabs.length > 0 ? (
+        <DropdownMenu>
+          <Tooltip content={t('conv.rightStage.openWorkbenchPanel')} side="bottom">
+            <DropdownMenuTrigger asChild>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="right-stage-wb-picker-btn"
+                icon={<HelmxIcon name="plus" size={13} />}
+                aria-label={t('conv.rightStage.openWorkbenchPanel')}
+              />
+            </DropdownMenuTrigger>
+          </Tooltip>
+          <DropdownMenuPortal>
+            <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
+              <DropdownMenuLabel>{t('conv.rightStage.workbenchLabel')}</DropdownMenuLabel>
+              {availableWorkbenchTabs.map((panel) => (
+                <DropdownMenuItem
+                  key={panel.id}
+                  icon={resolveRightWorkbenchPanelIcon(panel.id)}
+                  trailing={panel.count > 0 ? <Badge tone={panel.tone}>{panel.count}</Badge> : undefined}
+                  onSelect={() => onOpenWorkbenchTab(panel.id)}
                 >
-                  {label}
-                </button>
-              )}
-            </span>
-          )
-        })}
-      </nav>
+                  {panel.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenu>
+      ) : null}
+      {inline ? (
+        <MaximizeRightStageButton maximized={rightMaximized} onToggle={onToggleMaximize} />
+      ) : null}
+      <Tooltip content={t('conv.rightStage.close')} side="bottom">
+        <IconButton
+          variant="ghost"
+          size="sm"
+          className="right-stage-close-btn"
+          icon={<HelmxIcon name="x" size={13} />}
+          aria-label={t('conv.rightStage.close')}
+          onClick={onCloseAll}
+        />
+      </Tooltip>
+    </div>
+  )
+
+  // Exported helper marker: integrator-w3 will pass `renderContextMenuItems` using
+  // `canPromoteRightFrame(frame)` -> `promoteRightTargetToPrimary(key)` once primary-tabbar merges.
+  void canPromoteRightFrame
+
+  return (
+    <div className="right-stage-tabstrip-host" data-right-stage-tabstrip="">
+      <TabStrip
+        variant="workspace"
+        className="right-stage-tab-bar"
+        items={tabItems}
+        activeKey={rightStage.activeKey}
+        ariaLabel={t('conv.rightStage.tabStripAria')}
+        onActivate={onActivate}
+        onPin={onPin}
+        onClose={onClose}
+        onCloseOthers={onCloseOthers}
+        onCloseToRight={onCloseToRight}
+        onCloseAll={onCloseAll}
+        trailing={trailing}
+        labels={labels}
+      />
+    </div>
+  )
+}
+
+function FlattenedWorkbenchFrame({
+  frame,
+  primaryConversationId,
+  isActive,
+  onResetInvalidTab,
+}: {
+  frame: Extract<RightStageFrame, { kind: 'workbench' }>
+  primaryConversationId: number | undefined
+  isActive: boolean
+  onResetInvalidTab: (tab: string) => void
+}) {
+  const convId = resolveRightWorkbenchConversationId(frame, primaryConversationId)
+  const summary = useConversationSummary(convId)
+  const detail = useConversationDetail(convId)
+  const conversation = summary ?? detail
+  const tabs = useWorkbenchTabs(convId, conversation)
+  const { workbenchParams } = useWorkbenchState()
+
+  return (
+    <div className="right-stage-wb-frame">
+      <div className="helmx-workbench-view" data-workbench-panel={frame.tab}>
+        <WorkbenchSurfaceBody
+          conversationId={convId}
+          conversation={conversation}
+          activeTab={frame.tab}
+          tabs={tabs}
+          params={workbenchParams}
+          onResetInvalidTab={onResetInvalidTab}
+          active={isActive}
+        />
+      </div>
     </div>
   )
 }
@@ -121,164 +237,168 @@ export function RightStageShell({
   renderTargetPane,
   disablePortal = false,
 }: RightStageShellProps): ReactNode {
-  const rightStack = useRightStack()
+  const rightStage = useRightStage()
   const rightMaximized = useRightMaximized()
   const conversations = useConversations()
   const groupedUi = useGroupedUi()
   const { locale, t } = useWebLocale()
   const {
+    activateRightTab,
+    pinRightTab,
+    closeRightTab,
+    closeOtherRightTabs,
+    closeRightTabsToRight,
+    closeRightStage,
+    openRightWorkbench,
     setWorkbenchTab,
     setRightConversationTab,
-    promoteRightConversationToPrimary,
-    popRightFrame,
-    truncateRightStack,
-    closeRightStage,
+    promoteRightTargetToPrimary,
     toggleRightMaximized,
   } = useStoreActions()
 
-  const topFrame = topRightStageFrame(rightStack)
-  const topConvDetail = useConversationDetail(topFrame?.kind === 'conversation' ? topFrame.conversationId : undefined)
-  const frameLabels = useMemo(
+  const activeFrame = activeRightStageFrame(rightStage)
+  const activeConvId = activeFrame?.kind === 'conversation' ? activeFrame.conversationId : undefined
+  const activeConvDetail = useConversationDetail(activeConvId)
+  const workbenchScopeConvId = useMemo(
     () =>
-      rightStack.map((frame, idx) =>
-        resolveRightFrameLabel({
-          frame,
-          conversations,
-          ...(idx === rightStack.length - 1 && topConvDetail !== undefined
-            ? { topConversationDetailTitle: topConvDetail.title }
-            : {}),
-          groupedUi,
-          locale,
-          t,
-        }),
-      ),
-    [rightStack, conversations, topConvDetail, groupedUi, locale, t],
+      activeFrame !== undefined
+        ? resolveRightWorkbenchConversationId(activeFrame, activeConversationId)
+        : activeConversationId,
+    [activeFrame, activeConversationId],
   )
-  const prevLabel = rightStack.length > 1 ? frameLabels[rightStack.length - 2] : undefined
-  const topAriaLabel = useMemo(
+  const scopedArtifacts = useConversationArtifacts(workbenchScopeConvId)
+  const primaryArtifacts = useConversationArtifacts(
+    activeConversationId !== undefined && activeConversationId !== workbenchScopeConvId
+      ? activeConversationId
+      : undefined,
+  )
+  const artifactNames = useMemo(() => {
+    const names = new Map<string, string>()
+    for (const list of [scopedArtifacts, primaryArtifacts]) {
+      if (!Array.isArray(list)) continue
+      for (const item of list) {
+        names.set(item.id, item.name)
+      }
+    }
+    return names
+  }, [scopedArtifacts, primaryArtifacts])
+
+  const tabItems = useMemo(
     () =>
-      topFrame !== undefined
+      buildRightStageTabStripItems({
+        rightStage,
+        conversations,
+        activeConversationDetailTitle: activeConvDetail?.title,
+        artifactNames,
+        groupedUi,
+        locale,
+        t,
+      }),
+    [rightStage, conversations, activeConvDetail, artifactNames, groupedUi, locale, t],
+  )
+
+  const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage), [rightStage])
+
+  const activeAriaLabel = useMemo(
+    () =>
+      activeFrame !== undefined
         ? resolveRightStageAriaLabel({
-            topFrame,
+            activeFrame,
             conversations,
-            ...(topConvDetail !== undefined ? { topConversationDetailTitle: topConvDetail.title } : {}),
+            activeConversationDetailTitle: activeConvDetail?.title,
+            artifactNames,
             groupedUi,
             locale,
             t,
           })
         : t('conv.rightStage.stageAria'),
-    [topFrame, conversations, topConvDetail, groupedUi, locale, t],
+    [activeFrame, conversations, activeConvDetail, artifactNames, groupedUi, locale, t],
   )
 
   const stageContextValue = useMemo<RightStageContextValue>(
     () => ({
       inline,
       maximized: inline && rightMaximized,
-      stackDepth: rightStack.length,
-      ...(prevLabel !== undefined ? { prevLabel, onBack: popRightFrame } : {}),
-      ...(inline ? { onToggleMaximize: toggleRightMaximized } : {}),
+      tabCount: rightStage.tabs.length,
+      onToggleMaximize: inline ? toggleRightMaximized : undefined,
       onClose: closeRightStage,
     }),
-    [inline, rightMaximized, rightStack.length, prevLabel, popRightFrame, toggleRightMaximized, closeRightStage],
+    [inline, rightMaximized, rightStage.tabs.length, toggleRightMaximized, closeRightStage],
   )
 
-  if (rightStack.length === 0 || topFrame === undefined) return null
+  if (rightStage.tabs.length === 0 || activeFrame === undefined) return null
 
   const framesBody = (
     <div className="right-stage-body">
-      {rightStack.map((frame, index) => {
-        if (!isRightStageFrameKeepAlive(rightStack.length, index)) return null
+      {rightStage.tabs.map((frame) => {
         const key = rightStageFrameKey(frame)
-        const isTop = index === rightStack.length - 1
+        if (!keptAliveKeys.has(key)) return null
+        const isActive = key === rightStage.activeKey
         return (
-          <Activity key={key} mode={isTop ? 'visible' : 'hidden'}>
+          <Activity key={key} mode={isActive ? 'visible' : 'hidden'}>
             <div
               className="right-stage-frame"
-              data-right-frame-visible={isTop ? 'true' : 'false'}
-              hidden={!isTop}
+              data-right-frame-visible={isActive ? 'true' : 'false'}
+              hidden={!isActive}
+              aria-hidden={!isActive || undefined}
             >
               {frame.kind === 'conversation' ? (
                 <div className="right-stage-conv-frame">
-                  {rightStack.length > 2 ? (
-                    <div className="right-stage-subbar">
-                      <RightStageBreadcrumbNav
-                        rightStack={rightStack}
-                        frameLabels={frameLabels}
-                        prevLabel={prevLabel}
-                        onBack={popRightFrame}
-                        onTruncate={truncateRightStack}
-                      />
-                    </div>
-                  ) : null}
                   <ConversationPane
                     conversationId={frame.conversationId}
                     isSplit
                     activeSurfaceTab={frame.tab}
                     onSurfaceTabChange={setRightConversationTab}
-                    onPromoteToPrimary={promoteRightConversationToPrimary}
-                    rightStageBack={rightStack.length === 2 && prevLabel !== undefined ? { label: prevLabel, onBack: popRightFrame } : undefined}
-                    onCloseSplit={closeRightStage}
-                    staged={isTop}
+                    onPromoteToPrimary={() => promoteRightTargetToPrimary(key)}
+                    onCloseSplit={() => closeRightTab(key)}
+                    staged={isActive}
                   />
                 </div>
               ) : frame.kind === 'workbench' ? (
-                <div className="right-stage-wb-frame">
-                  <header className="pane-topbar right-stage-wb-header">
-                    {rightStack.length > 1 ? (
-                      <RightStageBreadcrumbNav
-                        rightStack={rightStack}
-                        frameLabels={frameLabels}
-                        prevLabel={prevLabel}
-                        onBack={popRightFrame}
-                        onTruncate={truncateRightStack}
-                      />
-                    ) : (
-                      <div className="right-stage-nav">
-                        <span className="right-stage-single-title" title={frameLabels[index]}>
-                          {frameLabels[index]}
-                        </span>
-                      </div>
-                    )}
-                    <div className="pane-actions right-stage-actions">
-                      {inline ? (
-                        <MaximizeRightStageButton
-                          maximized={rightMaximized}
-                          onToggle={toggleRightMaximized}
-                        />
-                      ) : null}
-                      <Tooltip content={t('conv.rightStage.close')} side="bottom">
-                        <IconButton
-                          icon={<HelmxIcon name="x" size={14} />}
-                          variant="ghost"
-                          size="sm"
-                          className="right-stage-close-btn split-close-btn"
-                          aria-label={t('conv.rightStage.close')}
-                          onClick={closeRightStage}
-                        />
-                      </Tooltip>
-                    </div>
-                  </header>
-                  <WorkbenchView
-                    conversationId={resolveRightWorkbenchConversationId(rightStack, index, activeConversationId)}
-                    tab={frame.tab}
-                    onTabChange={setWorkbenchTab}
-                    active={isTop}
-                  />
+                <FlattenedWorkbenchFrame
+                  frame={frame}
+                  primaryConversationId={activeConversationId}
+                  isActive={isActive}
+                  onResetInvalidTab={setWorkbenchTab}
+                />
+              ) : frame.kind === 'file' ? (
+                <div
+                  className="helmx-pane preview-surface-pane"
+                  data-right-frame-kind="file"
+                  data-conversation-id={frame.conversationId}
+                  data-file-path={frame.path}
+                  data-start-line={frame.startLine}
+                  data-end-line={frame.endLine}
+                >
+                  {/* TODO(integrator-w3): wire WorkspaceFileSurface */}
+                  <div className="preview-surface-placeholder">
+                    <HelmxIcon name="file-text" size={16} />
+                    <span className="preview-surface-placeholder-path mono">{frame.path}</span>
+                    {frame.startLine !== undefined ? (
+                      <span className="preview-surface-placeholder-meta mono tabular-nums">
+                        {frame.endLine !== undefined && frame.endLine > frame.startLine
+                          ? `L${frame.startLine}-${frame.endLine}`
+                          : `L${frame.startLine}`}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              ) : frame.kind === 'artifact' ? (
+                <div
+                  className="helmx-pane preview-surface-pane"
+                  data-right-frame-kind="artifact"
+                  data-artifact-id={frame.artifactId}
+                  data-conversation-id={frame.conversationId}
+                >
+                  {/* TODO(integrator-w3): wire ArtifactPreviewSurface */}
+                  <div className="preview-surface-placeholder">
+                    <HelmxIcon name="paperclip" size={16} />
+                    <span className="preview-surface-placeholder-path mono">{frame.artifactId}</span>
+                  </div>
                 </div>
               ) : (
                 <div className="right-stage-target-frame">
-                  {rightStack.length > 1 ? (
-                    <div className="right-stage-subbar">
-                      <RightStageBreadcrumbNav
-                        rightStack={rightStack}
-                        frameLabels={frameLabels}
-                        prevLabel={prevLabel}
-                        onBack={popRightFrame}
-                        onTruncate={truncateRightStack}
-                      />
-                    </div>
-                  ) : null}
-                  {renderTargetPane(frame, { onCloseSplit: closeRightStage })}
+                  {renderTargetPane(frame, { onCloseSplit: () => closeRightTab(key) })}
                 </div>
               )}
             </div>
@@ -288,16 +408,39 @@ export function RightStageShell({
     </div>
   )
 
+  const stageContent = (
+    <>
+      <RightStageTabBar
+        rightStage={rightStage}
+        tabItems={tabItems}
+        inline={inline}
+        rightMaximized={rightMaximized}
+        workbenchScopeConvId={workbenchScopeConvId}
+        onActivate={activateRightTab}
+        onPin={pinRightTab}
+        onClose={closeRightTab}
+        onCloseOthers={closeOtherRightTabs}
+        onCloseToRight={closeRightTabsToRight}
+        onCloseAll={closeRightStage}
+        onOpenWorkbenchTab={(tab) =>
+          openRightWorkbench({ tab, conversationId: workbenchScopeConvId })
+        }
+        onToggleMaximize={toggleRightMaximized}
+      />
+      {framesBody}
+    </>
+  )
+
   if (inline) {
     return (
       <RightStageContext.Provider value={stageContextValue}>
         <div
           className="right-stage-shell is-inline"
           data-right-mode="inline"
-          data-right-depth={rightStack.length}
-          aria-label={topAriaLabel}
+          data-right-tab-count={rightStage.tabs.length}
+          aria-label={activeAriaLabel}
         >
-          {framesBody}
+          {stageContent}
         </div>
       </RightStageContext.Provider>
     )
@@ -318,18 +461,29 @@ export function RightStageShell({
           className="right-stage-overlay-dialog"
           data-helmx-panel="split"
           data-right-mode="overlay"
-          data-right-depth={rightStack.length}
-          aria-label={topAriaLabel}
+          data-right-tab-count={rightStage.tabs.length}
+          aria-label={activeAriaLabel}
           aria-describedby={undefined}
           /* Relies on DialogContent's container auto-focus so opening never focuses the top-right close button or triggers its Tooltip. */
           onEscapeKeyDown={(event) => {
             event.preventDefault()
-            popRightFrame()
+            if (activeFrame.kind === 'conversation' && activeFrame.tab !== undefined) {
+              setRightConversationTab(CHAT_SURFACE_TAB)
+              return
+            }
+            if (
+              rightStage.tabs.length > 1 &&
+              rightStage.previewKey === rightStage.activeKey
+            ) {
+              closeRightTab(rightStage.activeKey)
+              return
+            }
+            closeRightStage()
           }}
         >
-          <DialogTitle className="sr-only">{topAriaLabel}</DialogTitle>
+          <DialogTitle className="sr-only">{activeAriaLabel}</DialogTitle>
           <RightStageContext.Provider value={stageContextValue}>
-            {framesBody}
+            {stageContent}
           </RightStageContext.Provider>
         </DialogContent>
       </DialogPortal>

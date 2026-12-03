@@ -1195,7 +1195,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.ok(mainStage.querySelector(':scope > .workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount directly under main.helmx-main-stage')
       assert.ok(rightPane.querySelector('.workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount inside .helmx-right-pane')
       assert.ok(primaryPane.querySelector('.pane-topbar') !== null, 'primary pane retains its 46px .pane-topbar')
-      assert.ok(rightPane.querySelector('.right-stage-wb-header') !== null, 'right pane retains its aligned 46px header')
+      assert.ok(rightPane.querySelector('[data-right-stage-tabstrip] .right-stage-tab-bar') !== null, 'right pane renders aligned right-stage tab bar header')
     } finally {
       window.matchMedia = origMatchMedia
       window.history.replaceState(null, '', '#/')

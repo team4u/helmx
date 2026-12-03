@@ -47,7 +47,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useHasOpenOverlay } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { collectRightStageConversationIds } from '../lib/right-stage-model.js'
-import { useActiveModal, useAuthConnection, useLocationTargets, useRightStack, useStoreActions } from '../lib/store-context.js'
+import { useActiveModal, useAuthConnection, useLocationTargets, useRightStage, useStoreActions } from '../lib/store-context.js'
 import { isInlineRightStageViewport } from '../lib/types.js'
 import {
   EMPTY_COMPOSER_DIRTY_SUMMARY,
@@ -119,7 +119,7 @@ export interface VersionWatcherView {
 export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionWatcherView {
   const { kernelBootId } = useAuthConnection()
   const { primaryTarget, rightTarget } = useLocationTargets()
-  const rightStack = useRightStack()
+  const rightStage = useRightStage()
   const activeModal = useActiveModal()
   const { pushNotice } = useStoreActions()
   // 本地未提交草稿现场（外部 store 聚合快照；getSnapshot 引用稳定）。
@@ -136,9 +136,9 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
   const visibleConversationIds = useMemo(() => {
     const ids = new Set<number>()
     if (primaryTarget.kind === 'conversation') ids.add(primaryTarget.conversationId)
-    for (const id of collectRightStageConversationIds(rightStack)) ids.add(id)
+    for (const id of collectRightStageConversationIds(rightStage)) ids.add(id)
     return ids
-  }, [primaryTarget, rightStack])
+  }, [primaryTarget, rightStage])
   const visibleStandbyKeys = useMemo(() => {
     const keys = new Set<string>()
     if (primaryTarget.kind === 'agent') keys.add(standbyDraftKey({ panel: 'primary', ...primaryTarget }))
@@ -155,7 +155,7 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
   tRef.current = t
   const draftDirty = composerSummary.anyDirty || standbyDirtyKeys.length > 0
   // 弹窗/窄屏覆盖右舞台现场：任意 activeModal、非内联右舞台弹窗或 @helmx/ui 浮层都挂起自动刷新。
-  const modalOpen = activeModal !== null || (rightStack.length > 0 && !isInlineRightStageViewport()) || hasOpenOverlay
+  const modalOpen = activeModal !== null || (rightStage.tabs.length > 0 && !isInlineRightStageViewport()) || hasOpenOverlay
   // 焦点输入保护：仅当聚焦在可见、非托管的可编辑文本框内且相对聚焦初值确实发生了修改
   // （或正处于 IME 组合输入态）时才置脏；卸载/隐藏时自动自愈，空框聚焦不误拦。
   const focusBaselineRef = useRef<WeakMap<Element, string>>(new WeakMap())
