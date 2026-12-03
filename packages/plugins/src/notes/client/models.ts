@@ -1,6 +1,6 @@
 /**
- * Pure client-side data models, filtering, relative Markdown link resolution,
- * and formatting helpers for `builtin:notes` (`NotesLibraryScreen`).
+ * Pure client-side data models, folder/tag/search filtering, relative Markdown
+ * link resolution, and formatting helpers for `builtin:notes` (`NotesLibraryScreen`).
  * Zero React/DOM dependencies; Fast Refresh friendly.
  */
 import type { HelmxLocale } from '@helmx/protocol/browser'
@@ -8,8 +8,7 @@ import type { HelmxLocale } from '@helmx/protocol/browser'
 export const NOTES_CLIENT_PLUGIN_ID = 'builtin:notes' as const
 export const NOTES_CLIENT_PROFILE_ID = 'notes' as const
 export const NOTES_CLIENT_META_DOC = 'meta' as const
-
-export type NotesLibraryTab = 'captures' | 'docs'
+export const NOTES_STREAM_BATCH_SIZE = 80
 
 export interface NoteSummary {
   path: string
@@ -19,7 +18,6 @@ export interface NoteSummary {
   capturedAt?: string
   modifiedAt: number
   size: number
-  isCapture: boolean
   folder: string
 }
 
@@ -40,9 +38,8 @@ export interface NoteTagCount {
 
 export interface NotesIndexResult {
   vaultDir: string
-  captures: NoteSummary[]
+  notes: NoteSummary[]
   tree: NoteTreeNode[]
-  recent: NoteSummary[]
   tags: NoteTagCount[]
 }
 
@@ -77,27 +74,43 @@ export interface NotesMetaDoc {
   rev?: number
 }
 
+export interface FolderSegment {
+  label: string
+  path: string
+}
+
 export function readMetaRev(doc: unknown): number {
   if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return 0
   const rev = (doc as NotesMetaDoc).rev
   return typeof rev === 'number' && Number.isFinite(rev) ? rev : 0
 }
 
-export function resolveInitialTab(
-  tabParam: string | undefined,
-  pathParam: string | undefined,
-): NotesLibraryTab {
-  if (tabParam === 'captures') return 'captures'
-  if (tabParam === 'docs') return 'docs'
-  if (pathParam !== undefined && pathParam !== '' && !pathParam.startsWith('inbox/')) {
-    return 'docs'
-  }
-  return 'captures'
+export function normalizeFolderParam(raw: string | undefined): string {
+  if (raw === undefined) return ''
+  return raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\/{2,}/g, '/')
 }
 
-export function computeCaptureTagCounts(captures: readonly NoteSummary[]): NoteTagCount[] {
+export function isNoteInFolder(note: NoteSummary, folder: string): boolean {
+  if (folder === '') return true
+  return note.folder === folder || note.folder.startsWith(`${folder}/`)
+}
+
+export function sortNotesByModifiedDesc(notes: readonly NoteSummary[]): NoteSummary[] {
+  return [...notes].sort((a, b) => b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path))
+}
+
+export function filterNotesByFolder(notes: readonly NoteSummary[], folder: string): NoteSummary[] {
+  if (folder === '') return sortNotesByModifiedDesc(notes)
+  return sortNotesByModifiedDesc(notes.filter((note) => isNoteInFolder(note, folder)))
+}
+
+export function computeScopedTagCounts(notes: readonly NoteSummary[]): NoteTagCount[] {
   const map = new Map<string, number>()
-  for (const item of captures) {
+  for (const item of notes) {
     for (const tag of item.tags) {
       map.set(tag, (map.get(tag) ?? 0) + 1)
     }
@@ -115,23 +128,17 @@ export function matchesSearchQuery(note: NoteSummary, rawQuery: string): boolean
   return tokens.every((tok) => haystack.includes(tok))
 }
 
-export function filterCaptures(
-  captures: readonly NoteSummary[],
-  options: { tag: string; query: string },
+export function filterScopedNotes(
+  notes: readonly NoteSummary[],
+  options: { folder: string; tag: string; query: string },
 ): NoteSummary[] {
   const activeTag = options.tag.trim()
-  return captures.filter((item) => {
+  const filtered = notes.filter((item) => {
+    if (!isNoteInFolder(item, options.folder)) return false
     if (activeTag !== '' && !item.tags.includes(activeTag)) return false
     return matchesSearchQuery(item, options.query)
   })
-}
-
-export function filterRecentNotes(
-  recent: readonly NoteSummary[],
-  query: string,
-): NoteSummary[] {
-  if (query.trim() === '') return [...recent]
-  return recent.filter((item) => matchesSearchQuery(item, query))
+  return sortNotesByModifiedDesc(filtered)
 }
 
 export function filterNoteTree(
@@ -193,21 +200,26 @@ export function collectAllDirPaths(nodes: readonly NoteTreeNode[]): string[] {
   return out
 }
 
-export function collectVisibleFilePaths(
-  nodes: readonly NoteTreeNode[],
-  collapsedDirs: ReadonlySet<string>,
-): string[] {
-  const out: string[] = []
-  for (const node of nodes) {
-    if (node.kind === 'file') {
-      out.push(node.path)
-      continue
-    }
-    if (!collapsedDirs.has(node.path) && node.children !== undefined) {
-      out.push(...collectVisibleFilePaths(node.children, collapsedDirs))
-    }
+export function splitFolderSegments(folder: string): FolderSegment[] {
+  const normalized = normalizeFolderParam(folder)
+  if (normalized === '') return []
+  const parts = normalized.split('/')
+  const segments: FolderSegment[] = []
+  let acc = ''
+  for (const part of parts) {
+    acc = acc === '' ? part : `${acc}/${part}`
+    segments.push({ label: part, path: acc })
   }
-  return out
+  return segments
+}
+
+export function getParentFolder(notePath: string): string {
+  const idx = notePath.lastIndexOf('/')
+  return idx > 0 ? notePath.slice(0, idx) : ''
+}
+
+export function collectAncestorDirPaths(folderPath: string): string[] {
+  return splitFolderSegments(folderPath).map((seg) => seg.path)
 }
 
 /**
@@ -253,13 +265,7 @@ export function resolveRelativeNotePath(currentNotePath: string, rawHref: string
   return finalPath
 }
 
-export function formatNoteTimestamp(
-  capturedAt: string | undefined,
-  modifiedAt: number,
-  locale: HelmxLocale,
-): string {
-  const parsed = capturedAt !== undefined ? Date.parse(capturedAt) : NaN
-  const ms = Number.isFinite(parsed) ? parsed : modifiedAt
+function formatEpochMs(ms: number, _locale: HelmxLocale): string {
   if (!Number.isFinite(ms) || ms <= 0) return ''
   const date = new Date(ms)
   const pad = (n: number): string => String(n).padStart(2, '0')
@@ -268,7 +274,20 @@ export function formatNoteTimestamp(
   const d = pad(date.getDate())
   const hh = pad(date.getHours())
   const mm = pad(date.getMinutes())
-  return locale === 'zh-CN' ? `${y}-${m}-${d} ${hh}:${mm}` : `${y}-${m}-${d} ${hh}:${mm}`
+  return `${y}-${m}-${d} ${hh}:${mm}`
+}
+
+export function formatModifiedTimestamp(modifiedAt: number, locale: HelmxLocale): string {
+  return formatEpochMs(modifiedAt, locale)
+}
+
+export function formatCapturedTimestamp(
+  capturedAt: string | undefined,
+  locale: HelmxLocale,
+): string {
+  if (capturedAt === undefined) return ''
+  const parsed = Date.parse(capturedAt)
+  return Number.isFinite(parsed) ? formatEpochMs(parsed, locale) : ''
 }
 
 export function isConflictError(err: unknown): boolean {

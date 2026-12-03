@@ -2,10 +2,15 @@
  * Stateful view-model hook for `NotesLibraryScreen` (`builtin:notes`).
  *
  * Responsibilities:
- * - Bidirectional URL hash sync (`tab`, `tag`, `path`) via `useScreenParams()`;
+ * - Bidirectional URL hash sync (`folder`, `tag`, `path`) via `useScreenParams()`;
  * - Initial + manual Vault `index` and on-demand `read` with stale-request guards;
  * - Silent auto-refresh driven by `usePluginDoc('meta').rev` without clobbering
- *   unsaved editor drafts;
+ *   open editor state (`!editingRef.current`);
+ * - Dirty-draft confirmation guard (`pendingNavigation`) blocking navigation away
+ *   until confirmed;
+ * - Auto-return to stream when typing a search query while reading (`!editing`);
+ * - Cross-folder search rescue count when current folder yields 0 matches;
+ * - Transient narrow-screen `mobileNavOpen` state (default `false`);
  * - CAS `save` with explicit `409 conflict` recovery and `<ConfirmDialog danger>`
  *   gated `delete`;
  * - Relative `.md` link interception and split/main "Open Notes Assistant" routing.
@@ -24,17 +29,19 @@ import {
   NOTES_CLIENT_META_DOC,
   NOTES_CLIENT_PROFILE_ID,
   collectAllDirPaths,
-  computeCaptureTagCounts,
-  filterCaptures,
+  collectAncestorDirPaths,
+  computeScopedTagCounts,
   filterNoteTree,
-  filterRecentNotes,
+  filterNotesByFolder,
+  filterScopedNotes,
   isConflictError,
+  isNoteInFolder,
+  matchesSearchQuery,
+  normalizeFolderParam,
   readMetaRev,
-  resolveInitialTab,
   resolveRelativeNotePath,
   type NoteReadResult,
   type NotesIndexResult,
-  type NotesLibraryTab,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
@@ -48,21 +55,28 @@ export interface PendingDeleteTarget {
   title: string
 }
 
+interface PendingNavigationAction {
+  run: () => void
+}
+
 export interface NotesLibraryModel {
   locale: HelmxLocale
   isSplit: boolean
-  tab: NotesLibraryTab
+  folder: string
   tagFilter: string
   query: string
   selectedPath: string
+  mobileNavOpen: boolean
   initialLoading: boolean
   refreshing: boolean
   indexError: string | undefined
   index: NotesIndexResult | undefined
-  captureTags: NoteTagCount[]
-  filteredCaptures: NoteSummary[]
+  totalNoteCount: number
+  scopedNoteCount: number
+  scopedTags: NoteTagCount[]
+  filteredNotes: NoteSummary[]
+  globalSearchMatchCount: number
   filteredTree: NoteTreeNode[]
-  filteredRecent: NoteSummary[]
   collapsedDirs: ReadonlySet<string>
   noteLoading: boolean
   noteError: string | undefined
@@ -75,11 +89,15 @@ export interface NotesLibraryModel {
   saveError: string | undefined
   deleting: boolean
   pendingDelete: PendingDeleteTarget | null
-  setTab: (tab: NotesLibraryTab) => void
+  hasPendingNavigation: boolean
   setTagFilter: (tag: string) => void
   setQuery: (query: string) => void
   resetFilters: () => void
+  rescueSearchInAllNotes: () => void
+  toggleMobileNav: () => void
   toggleDir: (dirPath: string) => void
+  selectAllNotes: () => void
+  selectFolder: (dirPath: string) => void
   selectNote: (notePath: string) => void
   closeSelectedNote: () => void
   refresh: () => void
@@ -91,6 +109,8 @@ export interface NotesLibraryModel {
   reloadActiveNote: () => void
   requestDelete: (target: PendingDeleteTarget | null) => void
   confirmDelete: () => void
+  confirmPendingNavigation: () => void
+  cancelPendingNavigation: () => void
   handleMarkdownLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
 }
 
@@ -125,11 +145,12 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [setParamsFn],
   )
 
-  const selectedPath = params['path'] ?? ''
-  const tab = resolveInitialTab(params['tab'], selectedPath)
+  const folder = normalizeFolderParam(params['folder'])
   const tagFilter = params['tag'] ?? ''
+  const selectedPath = params['path'] ?? ''
 
-  const [query, setQuery] = useState('')
+  const [query, setQueryState] = useState('')
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set())
 
   const [index, setIndex] = useState<NotesIndexResult | undefined>(undefined)
@@ -146,6 +167,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const [saveConflict, setSaveConflict] = useState(false)
   const [saveError, setSaveError] = useState<string | undefined>(undefined)
   const [pendingDelete, setPendingDelete] = useState<PendingDeleteTarget | null>(null)
+  const [pendingNavigation, setPendingNavigation] = useState<PendingNavigationAction | null>(null)
 
   const mutationActions = usePluginAction({
     notifyError: false,
@@ -157,11 +179,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const hasLoadedIndexRef = useRef(false)
   const prevMetaRevRef = useRef<number | null>(null)
 
-  // Keep ref to full editing state so background meta.rev refresh and manual refresh never
-  // swap activeNote.sha256 under an open editor (protecting CAS conflict checks & drafts).
+  // Keep refs to live editing/dirty/path state so background meta.rev refresh,
+  // manual refresh, and dirty-draft navigation guards always observe current state.
   const isDirty = editing && activeNote !== undefined && draftContent !== activeNote.content
   const editingRef = useRef(false)
   editingRef.current = editing
+  const isDirtyRef = useRef(false)
+  isDirtyRef.current = isDirty
   const selectedPathRef = useRef(selectedPath)
   selectedPathRef.current = selectedPath
 
@@ -243,6 +267,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     setEditing(false)
     setSaveConflict(false)
     setSaveError(undefined)
+    setPendingNavigation(null)
     if (selectedPath === '') {
       readReqSeqRef.current += 1
       setActiveNote(undefined)
@@ -269,32 +294,47 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     }
   }, [metaRev, fetchIndex, fetchNote])
 
+  const allNotes = useMemo(() => index?.notes ?? [], [index])
+
   const summaryByPath = useMemo(() => {
     const map = new Map<string, NoteSummary>()
-    if (index === undefined) return map
-    for (const item of index.captures) map.set(item.path, item)
-    for (const item of index.recent) map.set(item.path, item)
+    for (const item of allNotes) map.set(item.path, item)
     return map
-  }, [index])
+  }, [allNotes])
 
-  const captureTags = useMemo(
-    () => computeCaptureTagCounts(index?.captures ?? []),
-    [index],
+  const scopedNotes = useMemo(
+    () => filterNotesByFolder(allNotes, folder),
+    [allNotes, folder],
   )
 
-  const filteredCaptures = useMemo(
-    () => filterCaptures(index?.captures ?? [], { tag: tagFilter, query }),
-    [index, tagFilter, query],
+  const scopedTags = useMemo(
+    () => computeScopedTagCounts(scopedNotes),
+    [scopedNotes],
   )
+
+  const filteredNotes = useMemo(
+    () => filterScopedNotes(allNotes, { folder, tag: tagFilter, query }),
+    [allNotes, folder, tagFilter, query],
+  )
+
+  const globalMatchesKeepingTag = useMemo(() => {
+    if (folder === '' || query.trim() === '' || filteredNotes.length > 0) return 0
+    const activeTag = tagFilter.trim()
+    return allNotes.filter(
+      (item) => (activeTag === '' || item.tags.includes(activeTag)) && matchesSearchQuery(item, query),
+    ).length
+  }, [allNotes, folder, tagFilter, query, filteredNotes.length])
+
+  const globalSearchMatchCount = useMemo(() => {
+    if (folder === '' || query.trim() === '' || filteredNotes.length > 0) return 0
+    if (globalMatchesKeepingTag > 0) return globalMatchesKeepingTag
+    if (tagFilter.trim() === '') return 0
+    return allNotes.filter((item) => matchesSearchQuery(item, query)).length
+  }, [allNotes, folder, tagFilter, query, filteredNotes.length, globalMatchesKeepingTag])
 
   const filteredTree = useMemo(
     () => filterNoteTree(index?.tree ?? [], query, summaryByPath),
     [index, query, summaryByPath],
-  )
-
-  const filteredRecent = useMemo(
-    () => filterRecentNotes(index?.recent ?? [], query),
-    [index, query],
   )
 
   // Auto-expand filtered tree directories while searching so matches are immediately visible
@@ -318,20 +358,42 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     })
   }, [index])
 
-  const setTab = useCallback(
-    (nextTab: NotesLibraryTab): void => {
-      if (nextTab === tab) return
-      const keepPath =
-        selectedPath !== '' &&
-        (nextTab === 'captures' ? selectedPath.startsWith('inbox/') : !selectedPath.startsWith('inbox/'))
-      updateParams({
-        tab: nextTab,
-        tag: nextTab === 'docs' ? undefined : tagFilter || undefined,
-        path: keepPath ? selectedPath : undefined,
-      })
-    },
-    [tab, selectedPath, tagFilter, updateParams],
-  )
+  const expandDirAndAncestors = useCallback((dirPath: string): void => {
+    const ancestors = collectAncestorDirPaths(dirPath)
+    if (ancestors.length === 0) return
+    setCollapsedDirs((prev) => {
+      let changed = false
+      const next = new Set(prev)
+      for (const ancestor of ancestors) {
+        if (next.delete(ancestor)) changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [])
+
+  const guardNavigation = useCallback((run: () => void): void => {
+    if (isDirtyRef.current) {
+      setPendingNavigation({ run })
+      return
+    }
+    run()
+  }, [])
+
+  const confirmPendingNavigation = useCallback((): void => {
+    const pending = pendingNavigation
+    setPendingNavigation(null)
+    if (pending === null) return
+    editingRef.current = false
+    isDirtyRef.current = false
+    setEditing(false)
+    setSaveConflict(false)
+    setSaveError(undefined)
+    pending.run()
+  }, [pendingNavigation])
+
+  const cancelPendingNavigation = useCallback((): void => {
+    setPendingNavigation(null)
+  }, [])
 
   const setTagFilter = useCallback(
     (nextTag: string): void => {
@@ -340,12 +402,36 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [updateParams],
   )
 
+  const setQuery = useCallback(
+    (nextQuery: string): void => {
+      setQueryState(nextQuery)
+      if (nextQuery.trim() !== '' && selectedPathRef.current !== '' && !editingRef.current) {
+        setMobileNavOpen(false)
+        updateParams({ path: undefined })
+      }
+    },
+    [updateParams],
+  )
+
   const resetFilters = useCallback((): void => {
-    setQuery('')
+    setQueryState('')
     if (tagFilter !== '') {
       updateParams({ tag: undefined })
     }
   }, [tagFilter, updateParams])
+
+  const rescueSearchInAllNotes = useCallback((): void => {
+    setMobileNavOpen(false)
+    if (tagFilter !== '' && globalMatchesKeepingTag === 0) {
+      updateParams({ folder: undefined, tag: undefined, path: undefined })
+    } else {
+      updateParams({ folder: undefined, path: undefined })
+    }
+  }, [tagFilter, globalMatchesKeepingTag, updateParams])
+
+  const toggleMobileNav = useCallback((): void => {
+    setMobileNavOpen((open) => !open)
+  }, [])
 
   const toggleDir = useCallback((dirPath: string): void => {
     setCollapsedDirs((prev) => {
@@ -356,23 +442,74 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     })
   }, [])
 
+  const selectAllNotes = useCallback((): void => {
+    if (folder === '' && selectedPath === '') {
+      setMobileNavOpen(false)
+      return
+    }
+    guardNavigation(() => {
+      setMobileNavOpen(false)
+      updateParams({
+        folder: undefined,
+        path: undefined,
+      })
+    })
+  }, [folder, selectedPath, guardNavigation, updateParams])
+
+  const selectFolder = useCallback(
+    (dirPath: string): void => {
+      const normalized = normalizeFolderParam(dirPath)
+      if (normalized === '') {
+        selectAllNotes()
+        return
+      }
+      if (normalized === folder && selectedPath === '') {
+        expandDirAndAncestors(normalized)
+        setMobileNavOpen(false)
+        return
+      }
+      guardNavigation(() => {
+        setMobileNavOpen(false)
+        expandDirAndAncestors(normalized)
+        const keepTag =
+          tagFilter !== '' &&
+          allNotes.some((n) => isNoteInFolder(n, normalized) && n.tags.includes(tagFilter))
+        updateParams({
+          folder: normalized,
+          tag: keepTag ? tagFilter : undefined,
+          path: undefined,
+        })
+      })
+    },
+    [folder, selectedPath, tagFilter, allNotes, selectAllNotes, expandDirAndAncestors, guardNavigation, updateParams],
+  )
+
   const selectNote = useCallback(
     (notePath: string): void => {
-      if (notePath === selectedPath) return
-      updateParams(
-        { path: notePath },
-        selectedPath === '' ? { push: true } : undefined,
-      )
+      if (notePath === selectedPath) {
+        setMobileNavOpen(false)
+        return
+      }
+      guardNavigation(() => {
+        setMobileNavOpen(false)
+        updateParams(
+          { path: notePath },
+          selectedPathRef.current === '' ? { push: true } : undefined,
+        )
+      })
     },
-    [selectedPath, updateParams],
+    [selectedPath, guardNavigation, updateParams],
   )
 
   const closeSelectedNote = useCallback((): void => {
-    setEditing(false)
-    setSaveConflict(false)
-    setSaveError(undefined)
-    updateParams({ path: undefined })
-  }, [updateParams])
+    if (selectedPath === '') return
+    guardNavigation(() => {
+      setEditing(false)
+      setSaveConflict(false)
+      setSaveError(undefined)
+      updateParams({ path: undefined })
+    })
+  }, [selectedPath, guardNavigation, updateParams])
 
   const refresh = useCallback((): void => {
     void fetchIndex()
@@ -483,26 +620,32 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       const resolved = resolveRelativeNotePath(activeNote.path, href)
       if (resolved === null) return
       event.preventDefault()
-      updateParams({ path: resolved }, { push: true })
+      if (resolved === selectedPathRef.current) return
+      guardNavigation(() => {
+        updateParams({ path: resolved }, { push: true })
+      })
     },
-    [activeNote, updateParams],
+    [activeNote, guardNavigation, updateParams],
   )
 
   return {
     locale,
     isSplit,
-    tab,
+    folder,
     tagFilter,
     query,
     selectedPath,
+    mobileNavOpen,
     initialLoading,
     refreshing,
     indexError,
     index,
-    captureTags,
-    filteredCaptures,
+    totalNoteCount: allNotes.length,
+    scopedNoteCount: scopedNotes.length,
+    scopedTags,
+    filteredNotes,
+    globalSearchMatchCount,
     filteredTree,
-    filteredRecent,
     collapsedDirs: effectiveCollapsedDirs,
     noteLoading,
     noteError,
@@ -515,11 +658,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     saveError,
     deleting: mutationActions.pending && mutationActions.pendingKey === 'delete',
     pendingDelete,
-    setTab,
+    hasPendingNavigation: pendingNavigation !== null,
     setTagFilter,
     setQuery,
     resetFilters,
+    rescueSearchInAllNotes,
+    toggleMobileNav,
     toggleDir,
+    selectAllNotes,
+    selectFolder,
     selectNote,
     closeSelectedNote,
     refresh,
@@ -531,6 +678,8 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     reloadActiveNote,
     requestDelete: setPendingDelete,
     confirmDelete,
+    confirmPendingNavigation,
+    cancelPendingNavigation,
     handleMarkdownLinkClick,
   }
 }

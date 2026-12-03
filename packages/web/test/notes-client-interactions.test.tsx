@@ -1,18 +1,23 @@
 /**
  * `builtin:notes` compiled client TSX interactive DOM tests (`NotesLibraryScreen`):
- * - Zero Emoji, zero native `<select>`, zero `<input type="search">` across all views;
- * - Topbar Refresh + Open Notes Assistant CTA (routes to `openSplitScreen('agent:notes')`
- *   when no notes conversation exists, `openSplitScreen('conversation:profile:notes')` when
- *   one exists, and `openScreen(...)` when already mounted in split pane);
- * - Captures view: pill tag tabs (`Tabs variant="pills"` + `TabCount`) syncing URL `tag`,
- *   `SearchBox` live filtering, capture card click opening right-side `DetailDrawer`,
- *   collapsible `Original record` (`### 原始记录`), lightweight Edit + `Cmd/Ctrl+S` CAS save,
- *   `409 conflict` warning + Reload latest, and `<ConfirmDialog danger>` delete;
- * - Docs view: `SegmentedControl` view switch, `<MasterDetail>` folder tree expand/collapse
- *   + recent list, `MarkdownView` `onLinkClick` intercepting relative `.md` links in-page;
- * - Live `meta.rev` auto-refresh silently refreshes list & open reader while strictly
- *   preserving unsaved editor drafts;
- * - SSR `renderToString` safety check.
+ * - Zero Emoji, zero native `<select>`, zero `<input type="search">`, zero nested `<button>`,
+ *   and SSR `renderToString` safety;
+ * - Unified All Notes card stream (mixed `inbox/` + `topics/` ordered by `modifiedAt`,
+ *   card timestamps strictly showing `modifiedAt` rather than stale `capturedAt`),
+ *   sibling folder badge drill-down, dynamically folder-scoped pill tag tabs, and
+ *   incremental "Show more" pagination for >80 items;
+ * - Unified sidebar tree including `inbox/`, independent 24x24px chevron expand/collapse
+ *   (never interrupting editing or changing right pane) vs directory label select+auto-expand,
+ *   and keyboard `ArrowUp`/`ArrowDown` roving navigation;
+ * - Unified Reader & Editor pane: always-visible back button, clickable parent folder
+ *   breadcrumb, separate `modifiedAt` and `capturedAt`, relative `.md` link push navigation,
+ *   no double-click-to-edit, collapsible `Original record`, `extraFields` `KvGrid`,
+ *   Edit + `Cmd/Ctrl+S` CAS save + `409 conflict` + `ConfirmDialog danger` delete;
+ * - Dirty-draft `<ConfirmDialog danger>` blocking navigation away until confirmed;
+ * - Auto-return to stream on typing search while reading (skipped while editing),
+ *   and cross-folder search rescue button preserving `query`;
+ * - Narrow/split `mobileNavOpen` default `detail`, toggle button, and auto-close on selection;
+ * - Live `meta.rev` auto-refresh preserving open editor state & original `sha256`.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -99,6 +104,12 @@ function setInputValue(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+function formatExpectedLocalMinute(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 /**
  * Lightweight test MarkdownView that parses inline `[label](href)` links into real `<a>`
  * elements wired to `onLinkClick`, so DOM tests exercise true relative `.md` link clicks.
@@ -136,65 +147,22 @@ function TestMarkdownView({ text, className, onLinkClick }: MarkdownViewProps): 
   return e('div', { className: className ?? 'msg-ai-body' }, ...parts)
 }
 
+const MODIFIED_OVERVIEW_MS = Date.parse('2026-04-15T14:20:00Z')
+const MODIFIED_IDEA_MS = Date.parse('2026-04-14T09:45:00Z')
+const CAPTURED_IDEA_ISO = '2026-03-01T08:15:00Z'
+const MODIFIED_LINKED_MS = Date.parse('2026-04-13T11:10:00Z')
+const MODIFIED_BOOK_MS = Date.parse('2026-04-11T08:00:00Z')
+
 const SAMPLE_INDEX = {
   vaultDir: '/tmp-vault/notes',
-  captures: [
-    {
-      path: 'inbox/2026-04/20260412-1030-idea.md',
-      title: 'Quick Architecture Idea',
-      excerpt: 'Separate mechanism from policy cleanly.',
-      tags: ['arch', 'helmx'],
-      capturedAt: '2026-04-12T10:30:00Z',
-      modifiedAt: 1775990000000,
-      size: 240,
-      isCapture: true,
-      folder: 'inbox/2026-04',
-    },
-    {
-      path: 'inbox/2026-04/20260411-0800-book.md',
-      title: 'Reading Clipping',
-      excerpt: 'Short quote worth revisiting later.',
-      tags: ['reading'],
-      capturedAt: '2026-04-11T08:00:00Z',
-      modifiedAt: 1775890000000,
-      size: 120,
-      isCapture: true,
-      folder: 'inbox/2026-04',
-    },
-  ],
-  tree: [
-    {
-      name: 'topics',
-      path: 'topics',
-      kind: 'dir',
-      count: 2,
-      children: [
-        {
-          name: 'overview.md',
-          path: 'topics/overview.md',
-          kind: 'file',
-          title: 'Vault Overview',
-          modifiedAt: 1775995000000,
-        },
-        {
-          name: 'linked.md',
-          path: 'topics/linked.md',
-          kind: 'file',
-          title: 'Linked Guide',
-          modifiedAt: 1775994000000,
-        },
-      ],
-    },
-  ],
-  recent: [
+  notes: [
     {
       path: 'topics/overview.md',
       title: 'Vault Overview',
       excerpt: 'Read the linked guide for details.',
       tags: ['guide'],
-      modifiedAt: 1775995000000,
+      modifiedAt: MODIFIED_OVERVIEW_MS,
       size: 180,
-      isCapture: false,
       folder: 'topics',
     },
     {
@@ -202,16 +170,88 @@ const SAMPLE_INDEX = {
       title: 'Quick Architecture Idea',
       excerpt: 'Separate mechanism from policy cleanly.',
       tags: ['arch', 'helmx'],
-      capturedAt: '2026-04-12T10:30:00Z',
-      modifiedAt: 1775990000000,
+      capturedAt: CAPTURED_IDEA_ISO,
+      modifiedAt: MODIFIED_IDEA_MS,
       size: 240,
-      isCapture: true,
+      folder: 'inbox/2026-04',
+    },
+    {
+      path: 'topics/linked.md',
+      title: 'Linked Guide',
+      excerpt: 'Arrived via relative Markdown link.',
+      tags: ['guide'],
+      modifiedAt: MODIFIED_LINKED_MS,
+      size: 90,
+      folder: 'topics',
+    },
+    {
+      path: 'inbox/2026-04/20260411-0800-book.md',
+      title: 'Reading Clipping',
+      excerpt: 'Short quote worth revisiting later.',
+      tags: ['reading'],
+      capturedAt: '2026-04-11T08:00:00Z',
+      modifiedAt: MODIFIED_BOOK_MS,
+      size: 120,
       folder: 'inbox/2026-04',
     },
   ],
+  tree: [
+    {
+      name: 'inbox',
+      path: 'inbox',
+      kind: 'dir',
+      count: 2,
+      children: [
+        {
+          name: '2026-04',
+          path: 'inbox/2026-04',
+          kind: 'dir',
+          count: 2,
+          children: [
+            {
+              name: '20260411-0800-book.md',
+              path: 'inbox/2026-04/20260411-0800-book.md',
+              kind: 'file',
+              title: 'Reading Clipping',
+              modifiedAt: MODIFIED_BOOK_MS,
+            },
+            {
+              name: '20260412-1030-idea.md',
+              path: 'inbox/2026-04/20260412-1030-idea.md',
+              kind: 'file',
+              title: 'Quick Architecture Idea',
+              modifiedAt: MODIFIED_IDEA_MS,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'topics',
+      path: 'topics',
+      kind: 'dir',
+      count: 2,
+      children: [
+        {
+          name: 'linked.md',
+          path: 'topics/linked.md',
+          kind: 'file',
+          title: 'Linked Guide',
+          modifiedAt: MODIFIED_LINKED_MS,
+        },
+        {
+          name: 'overview.md',
+          path: 'topics/overview.md',
+          kind: 'file',
+          title: 'Vault Overview',
+          modifiedAt: MODIFIED_OVERVIEW_MS,
+        },
+      ],
+    },
+  ],
   tags: [
+    { tag: 'guide', count: 2 },
     { tag: 'arch', count: 1 },
-    { tag: 'guide', count: 1 },
     { tag: 'helmx', count: 1 },
     { tag: 'reading', count: 1 },
   ],
@@ -225,6 +265,7 @@ const SAMPLE_NOTES: Record<string, {
   rawRecord?: string
   tags: string[]
   capturedAt?: string
+  extraFields?: Array<{ key: string; value?: string; items?: string[] }>
   modifiedAt: number
   size: number
   sha256: string
@@ -236,10 +277,21 @@ const SAMPLE_NOTES: Record<string, {
     body: 'Separate mechanism from policy cleanly.',
     rawRecord: 'Original spoken ramble verbatim.',
     tags: ['arch', 'helmx'],
-    capturedAt: '2026-04-12T10:30:00Z',
-    modifiedAt: 1775990000000,
+    capturedAt: CAPTURED_IDEA_ISO,
+    modifiedAt: MODIFIED_IDEA_MS,
     size: 240,
     sha256: 'sha-idea-1',
+  },
+  'inbox/2026-04/20260411-0800-book.md': {
+    path: 'inbox/2026-04/20260411-0800-book.md',
+    title: 'Reading Clipping',
+    content: '# Reading Clipping\n\nShort quote worth revisiting later.',
+    body: '# Reading Clipping\n\nShort quote worth revisiting later.',
+    tags: ['reading'],
+    capturedAt: '2026-04-11T08:00:00Z',
+    modifiedAt: MODIFIED_BOOK_MS,
+    size: 120,
+    sha256: 'sha-book-1',
   },
   'topics/overview.md': {
     path: 'topics/overview.md',
@@ -247,7 +299,7 @@ const SAMPLE_NOTES: Record<string, {
     content: '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).',
     body: '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).',
     tags: ['guide'],
-    modifiedAt: 1775995000000,
+    modifiedAt: MODIFIED_OVERVIEW_MS,
     size: 180,
     sha256: 'sha-overview-1',
   },
@@ -257,7 +309,7 @@ const SAMPLE_NOTES: Record<string, {
     content: '# Linked Guide\n\nArrived via relative Markdown link.',
     body: '# Linked Guide\n\nArrived via relative Markdown link.',
     tags: ['guide'],
-    modifiedAt: 1775994000000,
+    modifiedAt: MODIFIED_LINKED_MS,
     size: 90,
     sha256: 'sha-linked-1',
   },
@@ -448,15 +500,240 @@ describe('notes-client-interactions', () => {
     return { logs, port, ctx, mount }
   }
 
-  test('Captures view: zero Emoji/native controls, tag pills + search filtering, DetailDrawer + collapsible raw record, CAS conflict & Cmd+S save, ConfirmDialog delete', TIMEOUT, async () => {
+  test('Unified stream: zero Emoji/native controls/nested buttons, mixed inbox+topics sorted by modifiedAt, sibling folder badge drill-down, scoped tag pills', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      conversations: [],
+      onAction: (actionId) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({})
+    try {
+      const { host } = mounted
+      assert.equal(EMOJI_RE.test(host.textContent ?? ''), false, 'must render zero Emoji')
+      assert.equal(host.querySelectorAll('select').length, 0, 'must render zero native <select>')
+      assert.equal(host.querySelectorAll('input[type="search"]').length, 0, 'must render zero <input type="search">')
+      assert.equal(host.querySelectorAll('button button').length, 0, 'must render zero nested <button>')
+      assert.equal(host.querySelectorAll('.segmented-control').length, 0, 'topbar must not render legacy Captures/Documents SegmentedControl')
+
+      // Topbar CTA opens agent:notes in split pane when no notes conversation exists yet
+      await act(async () => {
+        buttonByText(host, 'Open Notes Assistant').click()
+      })
+      assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
+
+      // All Notes stream shows mixed inbox/ + topics/ cards ordered by modifiedAt desc
+      const titles = [...host.querySelectorAll('.notes-card-title')].map((el) => el.textContent)
+      assert.deepEqual(titles, [
+        'Vault Overview',
+        'Quick Architecture Idea',
+        'Linked Guide',
+        'Reading Clipping',
+      ])
+
+      // Card timestamp displays modifiedAt (NOT older capturedAt)
+      const ideaCard = [...host.querySelectorAll('.notes-card')].find((el) =>
+        (el.textContent ?? '').includes('Quick Architecture Idea'),
+      )
+      assert.ok(ideaCard !== undefined)
+      const ideaCardTime = ideaCard.querySelector('.notes-card-time')?.textContent ?? ''
+      assert.equal(ideaCardTime, formatExpectedLocalMinute(MODIFIED_IDEA_MS))
+      assert.notEqual(ideaCardTime, formatExpectedLocalMinute(Date.parse(CAPTURED_IDEA_ISO)))
+
+      // Sibling folder badge click drills into inbox/2026-04 (replace, no push: true)
+      const folderBadge = ideaCard.querySelector('.notes-card-folder') as HTMLButtonElement | null
+      assert.ok(folderBadge !== null, 'card must expose sibling folder badge button')
+      assert.equal(folderBadge.textContent?.trim(), 'inbox/2026-04')
+      await act(async () => {
+        folderBadge.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['folder'], 'inbox/2026-04')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, undefined, 'folder update must use replace')
+
+      // Tag pills are dynamically scoped to inbox/2026-04 (arch, helmx, reading; NO guide!)
+      const tabLabels = [...host.querySelectorAll('[role="tab"]')].map((el) => el.textContent ?? '')
+      assert.ok(tabLabels.some((label) => label.includes('arch')))
+      assert.ok(tabLabels.some((label) => label.includes('reading')))
+      assert.equal(
+        tabLabels.some((label) => label.includes('guide')),
+        false,
+        'tag pills must be scoped to active folder only',
+      )
+
+      // Clicking a tag pill updates URL `tag` via replace and filters cards
+      const readingTab = [...host.querySelectorAll('[role="tab"]')].find((el) =>
+        (el.textContent ?? '').includes('reading'),
+      ) as HTMLElement | undefined
+      assert.ok(readingTab !== undefined)
+      await act(async () => {
+        readingTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        readingTab.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['tag'], 'reading')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, undefined, 'tag update must use replace')
+      assert.equal(host.querySelectorAll('.notes-card').length, 1)
+
+      // Clicking All Notes in breadcrumb resets folder
+      const breadcrumbAllBtn = host.querySelector('.notes-breadcrumb .notes-breadcrumb-btn') as HTMLButtonElement | null
+      assert.ok(breadcrumbAllBtn !== null)
+      await act(async () => {
+        breadcrumbAllBtn.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['folder'], undefined)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Incremental rendering: renders 80 cards initially and loads remaining batch on Show more', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const manyNotes = Array.from({ length: 95 }, (_, idx) => ({
+      path: `inbox/2026-04/note-${String(idx + 1).padStart(3, '0')}.md`,
+      title: `Bulk Note ${idx + 1}`,
+      excerpt: `Excerpt for bulk note ${idx + 1}`,
+      tags: ['bulk'],
+      modifiedAt: 1776000000000 - idx * 60_000,
+      size: 64,
+      folder: 'inbox/2026-04',
+    }))
+    const bigIndex = {
+      vaultDir: '/tmp-vault/notes',
+      notes: manyNotes,
+      tree: [
+        {
+          name: 'inbox',
+          path: 'inbox',
+          kind: 'dir',
+          count: 95,
+          children: [
+            {
+              name: '2026-04',
+              path: 'inbox/2026-04',
+              kind: 'dir',
+              count: 95,
+              children: manyNotes.map((n) => ({
+                name: n.path.split('/').at(-1)!,
+                path: n.path,
+                kind: 'file',
+                title: n.title,
+                modifiedAt: n.modifiedAt,
+              })),
+            },
+          ],
+        },
+      ],
+      tags: [{ tag: 'bulk', count: 95 }],
+    }
+
+    const harness = createHarness({
+      locale: 'zh-CN',
+      onAction: (actionId) => (actionId === 'index' ? bigIndex : {}),
+    })
+    const mounted = await harness.mount({})
+    try {
+      const { host } = mounted
+      assert.equal(host.querySelectorAll('.notes-card').length, 80, 'should render initial batch of 80 cards')
+      const moreBtn = buttonByText(host, '显示更多 (剩余 15 条)')
+      await act(async () => {
+        moreBtn.click()
+      })
+      assert.equal(host.querySelectorAll('.notes-card').length, 95, 'clicking Show more should render all 95 cards')
+      assert.ok(host.querySelector('.notes-stream-more') === null, 'Show more button disappears when all cards shown')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Sidebar tree ergonomics: inbox included, independent chevron toggle vs folder-name select+auto-expand, ArrowUp/ArrowDown navigation', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      onAction: (actionId) => (actionId === 'index' ? structuredClone(SAMPLE_INDEX) : {}),
+    })
+
+    const mounted = await harness.mount({})
+    try {
+      const { host } = mounted
+      assert.equal(host.querySelectorAll('button button').length, 0, 'sidebar must have zero nested <button>')
+
+      // Top fixed All Notes entry highlighted initially with total count 4
+      const allNotesBtn = host.querySelector('.notes-all-notes-btn') as HTMLButtonElement | null
+      assert.ok(allNotesBtn !== null)
+      assert.equal(allNotesBtn.getAttribute('aria-current'), 'page')
+      assert.ok((allNotesBtn.textContent ?? '').includes('4'))
+
+      // Unified tree includes both `inbox` and `topics`
+      const dirLabels = [...host.querySelectorAll('.notes-tree-dir-btn .notes-tree-label')].map(
+        (el) => el.textContent,
+      )
+      assert.ok(dirLabels.includes('inbox'), 'sidebar tree must include inbox/')
+      assert.ok(dirLabels.includes('topics'), 'sidebar tree must include topics/')
+
+      // Chevron toggle ONLY collapses topics without changing right pane (`folder` stays '')
+      const topicsRow = [...host.querySelectorAll('.notes-tree-dir-row')].find((row) =>
+        (row.querySelector('.notes-tree-label')?.textContent ?? '') === 'topics',
+      )
+      assert.ok(topicsRow !== undefined)
+      const topicsChevron = topicsRow.querySelector('.notes-tree-chevron') as HTMLButtonElement | null
+      const topicsLabelBtn = topicsRow.querySelector('.notes-tree-dir-btn') as HTMLButtonElement | null
+      assert.ok(topicsChevron !== null && topicsLabelBtn !== null)
+      assert.equal(topicsChevron.getAttribute('aria-expanded'), 'true')
+
+      await act(async () => {
+        topicsChevron.click()
+      })
+      assert.equal(topicsChevron.getAttribute('aria-expanded'), 'false')
+      assert.equal(mounted.getParams()['folder'], undefined, 'chevron toggle must NOT change folder scope')
+      assert.equal(
+        [...host.querySelectorAll('.notes-tree-file')].some((el) => (el.textContent ?? '').includes('Vault Overview')),
+        false,
+        'collapsing topics hides its child files',
+      )
+
+      // Clicking collapsed directory label selects folder AND auto-expands it!
+      await act(async () => {
+        topicsLabelBtn.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['folder'], 'topics')
+      assert.equal(topicsChevron.getAttribute('aria-expanded'), 'true', 'selecting collapsed folder must auto-expand it')
+      assert.equal(
+        [...host.querySelectorAll('.notes-tree-file')].some((el) => (el.textContent ?? '').includes('Vault Overview')),
+        true,
+      )
+
+      // Keyboard ArrowDown / ArrowUp roves focus across visible nav items
+      const navItems = [...host.querySelectorAll('.notes-nav-item')] as HTMLElement[]
+      assert.ok(navItems.length >= 3)
+      await act(async () => {
+        navItems[0]!.focus()
+        navItems[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      })
+      assert.ok(document.activeElement === navItems[1], 'ArrowDown moves focus to next visible sidebar item')
+      await act(async () => {
+        navItems[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+      })
+      assert.ok(document.activeElement === navItems[0], 'ArrowUp moves focus back to previous visible sidebar item')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Reader & Editor: always-visible back button, relative .md push navigation, no dblclick-to-edit, collapsible raw record, Cmd+S CAS save, 409 conflict & delete', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     let failConflictOnce = true
-    let noteStore = structuredClone(SAMPLE_NOTES)
+    const noteStore = structuredClone(SAMPLE_NOTES)
     let indexData = structuredClone(SAMPLE_INDEX)
 
     const harness = createHarness({
       locale: 'en',
-      conversations: [],
       onAction: (actionId, input) => {
         if (actionId === 'index') return structuredClone(indexData)
         if (actionId === 'read') {
@@ -468,8 +745,7 @@ describe('notes-client-interactions', () => {
         if (actionId === 'save') {
           if (failConflictOnce) {
             failConflictOnce = false
-            const conflictErr = Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
-            throw conflictErr
+            throw Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
           }
           const p = String(input['path'] ?? '')
           const content = String(input['content'] ?? '')
@@ -486,8 +762,7 @@ describe('notes-client-interactions', () => {
           delete noteStore[p]
           indexData = {
             ...indexData,
-            captures: indexData.captures.filter((c) => c.path !== p),
-            recent: indexData.recent.filter((c) => c.path !== p),
+            notes: indexData.notes.filter((n) => n.path !== p),
           }
           return { path: p, deleted: true }
         }
@@ -498,75 +773,74 @@ describe('notes-client-interactions', () => {
     const mounted = await harness.mount({})
     try {
       const { host } = mounted
-      assert.equal(EMOJI_RE.test(host.textContent ?? ''), false, 'must render zero Emoji')
-      assert.equal(host.querySelectorAll('select').length, 0, 'must render zero native <select>')
-      assert.equal(host.querySelectorAll('input[type="search"]').length, 0, 'must render zero <input type="search">')
 
-      // Topbar CTA opens agent:notes in split pane when no notes conversation exists yet
+      // Open note from card stream -> pushes URL `path`
+      const overviewCardMain = [...host.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(overviewCardMain !== undefined)
       await act(async () => {
-        buttonByText(host, 'Open Notes Assistant').click()
+        overviewCardMain.click()
       })
-      assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, true, 'opening note from stream must push history')
 
-      // Tag pill filter updates URL `tag` param and filters capture cards
-      const readingTab = [...host.querySelectorAll('[role="tab"]')].find((el) =>
-        (el.textContent ?? '').includes('reading'),
-      ) as HTMLElement | undefined
-      assert.ok(readingTab !== undefined, 'should render reading tag pill tab')
+      // Always-visible back button present in reader header
+      const backBtn = host.querySelector('.notes-reader-back') as HTMLButtonElement | null
+      assert.ok(backBtn !== null && (backBtn.textContent ?? '').includes('All Notes'))
+
+      // Double-clicking on reading body must NOT enter edit mode
+      const mdBody = host.querySelector('.notes-markdown-body') as HTMLElement | null
+      assert.ok(mdBody !== null)
       await act(async () => {
-        readingTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-        readingTab.click()
+        mdBody.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      assert.ok(host.querySelector('textarea') === null, 'double-click on reading body must preserve text selection and not enter edit mode')
+
+      // Clicking relative `.md` link pushes `topics/linked.md`
+      const relLink = [...host.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
+      assert.ok(relLink !== undefined)
+      await act(async () => {
+        relLink.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], 'topics/linked.md')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, true, 'relative .md link navigation must push history')
+      assert.ok((host.textContent ?? '').includes('Arrived via relative Markdown link.'))
+
+      // Back button returns to stream
+      await act(async () => {
+        (host.querySelector('.notes-reader-back') as HTMLButtonElement).click()
       })
       await act(async () => {})
-      assert.equal(mounted.getParams()['tag'], 'reading')
-      assert.equal(host.querySelectorAll('.notes-capture-item').length, 1)
+      assert.equal(mounted.getParams()['path'], undefined)
+      assert.equal(host.querySelectorAll('.notes-card').length, 4)
 
-      // Reset back to All tag
-      const allTab = [...host.querySelectorAll('[role="tab"]')].find((el) =>
-        (el.textContent ?? '').includes('All'),
-      ) as HTMLElement | undefined
-      assert.ok(allTab !== undefined)
-      await act(async () => {
-        allTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-        allTab.click()
-      })
-      await act(async () => {})
-      assert.equal(host.querySelectorAll('.notes-capture-item').length, 2)
-
-      // SearchBox filters live
-      const searchInput = host.querySelector('input[type="text"]') as HTMLInputElement | null
-      assert.ok(searchInput !== null)
-      await act(async () => {
-        setInputValue(searchInput, 'Architecture')
-      })
-      assert.equal(host.querySelectorAll('.notes-capture-item').length, 1)
-      await act(async () => {
-        setInputValue(searchInput, '')
-      })
-      assert.equal(host.querySelectorAll('.notes-capture-item').length, 2)
-
-      // Click capture card -> opens DetailDrawer & loads note
-      const ideaCard = [...host.querySelectorAll('.notes-capture-item')].find((el) =>
+      // Open inbox idea note to check separate modifiedAt + capturedAt + collapsible raw record + CAS save + delete
+      const ideaCardMain = [...host.querySelectorAll('.notes-card-main')].find((el) =>
         (el.textContent ?? '').includes('Quick Architecture Idea'),
       ) as HTMLButtonElement | undefined
-      assert.ok(ideaCard !== undefined)
+      assert.ok(ideaCardMain !== undefined)
       await act(async () => {
-        ideaCard.click()
+        ideaCardMain.click()
       })
       await flushMacrotask()
       await act(async () => {})
 
-      assert.equal(mounted.getParams()['path'], 'inbox/2026-04/20260412-1030-idea.md')
-      assert.ok((host.textContent ?? '').includes('Separate mechanism from policy cleanly.'))
+      const readerMetaText = host.querySelector('.notes-reader-meta')?.textContent ?? ''
+      assert.ok(readerMetaText.includes(formatExpectedLocalMinute(MODIFIED_IDEA_MS)), 'reader shows modifiedAt')
+      assert.ok(readerMetaText.includes(formatExpectedLocalMinute(Date.parse(CAPTURED_IDEA_ISO))), 'reader shows capturedAt separately when present')
       assert.equal((host.textContent ?? '').includes('Original spoken ramble verbatim.'), false, 'raw record starts collapsed')
 
-      // Expand collapsible Original record block
       await act(async () => {
         buttonByText(host, 'Original record').click()
       })
       assert.ok((host.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
-      // Enter Edit mode -> modify text -> Cmd+S triggers 409 conflict callout
+      // Edit + Cmd/Ctrl+S -> 409 conflict -> Save retry succeeds with expectedSha256
       await act(async () => {
         buttonByText(host, 'Edit').click()
       })
@@ -580,9 +854,8 @@ describe('notes-client-interactions', () => {
       })
       await flushMacrotask()
       await act(async () => {})
-      assert.ok((host.textContent ?? '').includes('Modified on disk'), '409 conflict should show warning callout')
+      assert.ok((host.textContent ?? '').includes('Modified on disk'), '409 conflict shows warning callout')
 
-      // Save again succeeds (second attempt) with expectedSha256
       await act(async () => {
         buttonByText(host, 'Save').click()
       })
@@ -592,7 +865,7 @@ describe('notes-client-interactions', () => {
       assert.equal(saveCalls.length, 2)
       assert.equal(saveCalls[1]!.input['expectedSha256'], 'sha-idea-1')
 
-      // Delete triggers ConfirmDialog danger -> confirming deletes note and closes drawer
+      // Delete triggers ConfirmDialog danger -> confirming deletes note and returns to stream
       await act(async () => {
         buttonByText(host, 'Delete').click()
       })
@@ -612,11 +885,225 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Docs view & live meta.rev refresh: MasterDetail tree navigation, relative .md onLinkClick, split CTA routing, and unsaved draft preservation', TIMEOUT, async () => {
+  test('Dirty-draft guard: ConfirmDialog blocks navigation (note/folder/back) until confirmed while chevron toggle never interrupts editing', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { host } = mounted
+      await act(async () => {
+        buttonByText(host, 'Edit').click()
+      })
+      const editor = host.querySelector('textarea') as HTMLTextAreaElement | null
+      assert.ok(editor !== null)
+      await act(async () => {
+        setTextareaValue(editor, '# Unsaved dirty draft')
+      })
+
+      // 1. Clicking sidebar chevron MUST collapse folder without opening ConfirmDialog or interrupting edit
+      const inboxChevron = [...host.querySelectorAll('.notes-tree-dir-row')]
+        .find((row) => (row.querySelector('.notes-tree-label')?.textContent ?? '') === 'inbox')
+        ?.querySelector('.notes-tree-chevron') as HTMLButtonElement | null
+      assert.ok(inboxChevron !== null)
+      await act(async () => {
+        inboxChevron.click()
+      })
+      assert.equal((host.textContent ?? '').includes('Discard unsaved changes?'), false)
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
+      assert.equal(editor.value, '# Unsaved dirty draft')
+
+      // 2. Clicking another note in sidebar opens dirty-draft ConfirmDialog; cancelling preserves draft
+      const linkedRow = [...host.querySelectorAll('.notes-tree-file')].find((el) =>
+        (el.textContent ?? '').includes('Linked Guide'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(linkedRow !== undefined)
+      await act(async () => {
+        linkedRow.click()
+      })
+      await act(async () => {})
+      assert.ok((host.textContent ?? '').includes('Discard unsaved changes?'))
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md', 'navigation must be blocked before confirmation')
+
+      await act(async () => {
+        buttonByText(host, 'Keep editing').click()
+      })
+      await act(async () => {})
+      assert.equal((host.textContent ?? '').includes('Discard unsaved changes?'), false)
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
+      assert.equal((host.querySelector('textarea') as HTMLTextAreaElement).value, '# Unsaved dirty draft')
+
+      // 3. Clicking a folder label also triggers ConfirmDialog
+      const topicsDirBtn = [...host.querySelectorAll('.notes-tree-dir-btn')].find((el) =>
+        (el.textContent ?? '').includes('topics'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(topicsDirBtn !== undefined)
+      await act(async () => {
+        topicsDirBtn.click()
+      })
+      await act(async () => {})
+      assert.ok((host.textContent ?? '').includes('Discard unsaved changes?'))
+      await act(async () => {
+        buttonByText(host, 'Keep editing').click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
+
+      // 4. Clicking Back triggers ConfirmDialog; confirming discards edits and returns to stream
+      await act(async () => {
+        (host.querySelector('.notes-reader-back') as HTMLButtonElement).click()
+      })
+      await act(async () => {})
+      assert.ok((host.textContent ?? '').includes('Discard unsaved changes?'))
+      await act(async () => {
+        buttonByText(host, 'Discard changes').click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], undefined, 'confirming discard completes pending back navigation')
+      assert.equal(host.querySelectorAll('.notes-card').length, 4)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Auto-search return & cross-folder search rescue', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'zh-CN',
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ folder: 'topics', path: 'topics/overview.md' })
+    try {
+      const { host } = mounted
+      const searchInput = host.querySelector('input[type="text"]') as HTMLInputElement | null
+      assert.ok(searchInput !== null)
+
+      // While editing, typing search MUST NOT clear selectedPath
+      await act(async () => {
+        buttonByText(host, '编辑').click()
+      })
+      await act(async () => {
+        setInputValue(searchInput, 'Architecture')
+      })
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md', 'search input must not close active editor')
+
+      // Exit edit, clear query, then type search while reading -> auto-clears path to stream!
+      await act(async () => {
+        buttonByText(host, '取消').click()
+      })
+      await act(async () => {
+        setInputValue(searchInput, '')
+      })
+      await act(async () => {
+        setInputValue(searchInput, 'Architecture')
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], undefined, 'typing search while reading must return to card stream')
+
+      // Currently scoped to `topics` (0 matches for Architecture), while All Notes has 1 match!
+      assert.equal(host.querySelectorAll('.notes-card').length, 0)
+      const rescueBtn = buttonByText(host, '在全部笔记中查看 1 条匹配')
+      await act(async () => {
+        rescueBtn.click()
+      })
+      await act(async () => {})
+
+      // Rescue clears `folder` while preserving `query` -> shows the matching card immediately!
+      assert.equal(mounted.getParams()['folder'], undefined)
+      assert.equal(searchInput.value, 'Architecture')
+      assert.equal(host.querySelectorAll('.notes-card').length, 1)
+      assert.ok((host.querySelector('.notes-card-title')?.textContent ?? '').includes('Quick Architecture Idea'))
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Narrow mobileNavOpen: defaults to detail, toggles to master, auto-closes on selection', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'zh-CN',
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({})
+    try {
+      const { host } = mounted
+      const md = host.querySelector('.helmx-master-detail') as HTMLElement | null
+      assert.ok(md !== null)
+      assert.equal(md.getAttribute('data-mobile-pane'), 'detail', 'narrow viewport must open directly on detail stream')
+
+      // Click narrow Folders toggle -> opens master sidebar
+      const toggleBtn = host.querySelector('.notes-mobile-nav-toggle') as HTMLButtonElement | null
+      assert.ok(toggleBtn !== null)
+      await act(async () => {
+        toggleBtn.click()
+      })
+      assert.equal(md.getAttribute('data-mobile-pane'), 'master')
+      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true')
+
+      // Chevron toggle inside sidebar must NOT close mobileNavOpen
+      const topicsChevron = [...host.querySelectorAll('.notes-tree-dir-row')]
+        .find((row) => (row.querySelector('.notes-tree-label')?.textContent ?? '') === 'topics')
+        ?.querySelector('.notes-tree-chevron') as HTMLButtonElement | null
+      assert.ok(topicsChevron !== null)
+      await act(async () => {
+        topicsChevron.click()
+      })
+      assert.equal(md.getAttribute('data-mobile-pane'), 'master', 'chevron toggle must keep mobile sidebar open')
+
+      // Selecting a folder closes mobileNavOpen back to detail
+      const topicsBtn = [...host.querySelectorAll('.notes-tree-dir-btn')].find((el) =>
+        (el.textContent ?? '').includes('topics'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(topicsBtn !== undefined)
+      await act(async () => {
+        topicsBtn.click()
+      })
+      await act(async () => {})
+      assert.equal(md.getAttribute('data-mobile-pane'), 'detail', 'selecting a folder must close mobile sidebar')
+
+      // Re-open sidebar and select a file -> also auto-closes to detail
+      await act(async () => {
+        toggleBtn.click()
+      })
+      assert.equal(md.getAttribute('data-mobile-pane'), 'master')
+      const overviewRow = [...host.querySelectorAll('.notes-tree-file')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(overviewRow !== undefined)
+      await act(async () => {
+        overviewRow.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(md.getAttribute('data-mobile-pane'), 'detail', 'selecting a file must close mobile sidebar')
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Live meta.rev auto-refresh & split CTA routing: refreshes reader silently while preserving open editor & original sha256', TIMEOUT, async () => {
     const notesConv = makeNotesConv(7, 'notes')
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [notesConv] })
 
-    let serverOverviewBody = '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).'
+    let serverOverviewBody = '# Vault Overview\n\nInitial server body.'
     const harness = createHarness({
       locale: 'en',
       isSplit: true,
@@ -638,43 +1125,16 @@ describe('notes-client-interactions', () => {
       },
     })
 
-    const mounted = await harness.mount({ tab: 'docs', path: 'topics/overview.md' })
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
     try {
       const { host } = mounted
 
-      // When mounted in split pane with an existing notes conversation, CTA calls openScreen('conversation:profile:notes')
+      // Split CTA routes to existing top-level human notes conversation via openScreen
       await act(async () => {
         buttonByText(host, 'Open Notes Assistant').click()
       })
       assert.deepEqual(harness.logs.screens, ['conversation:profile:notes'])
       assert.equal(harness.logs.splitScreens.length, 0)
-
-      // MasterDetail renders folder tree and loaded overview doc
-      assert.ok(host.querySelector('.helmx-master-detail') !== null)
-      assert.ok((host.textContent ?? '').includes('Vault Overview'))
-
-      // Clicking relative `.md` link intercepts in-page and navigates to `topics/linked.md`
-      const relLink = [...host.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
-      assert.ok(relLink !== undefined, 'should render relative markdown link')
-      await act(async () => {
-        relLink.click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
-      assert.equal(mounted.getParams()['path'], 'topics/linked.md')
-      assert.ok((host.textContent ?? '').includes('Arrived via relative Markdown link.'))
-
-      // Navigate back to overview via tree row click
-      const overviewRow = [...host.querySelectorAll('.notes-tree-file')].find((el) =>
-        (el.textContent ?? '').includes('Vault Overview'),
-      ) as HTMLButtonElement | undefined
-      assert.ok(overviewRow !== undefined)
-      await act(async () => {
-        overviewRow.click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
-      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
 
       // Live meta.rev increment while reading silently refreshes index & open note
       const indexCountBefore = harness.logs.actions.filter((a) => a.actionId === 'index').length
@@ -684,8 +1144,7 @@ describe('notes-client-interactions', () => {
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'index').length, indexCountBefore + 1)
       assert.ok((host.textContent ?? '').includes('Updated silently after assistant turn.'))
 
-      // Entering Edit mode (even BEFORE typing any changes) MUST skip meta.rev & manual Refresh
-      // note refetches so activeNote.sha256 is never silently swapped to bypass 409 CAS checks.
+      // Entering Edit mode (clean or dirty) MUST skip meta.rev & manual Refresh note refetches
       await act(async () => {
         buttonByText(host, 'Edit').click()
       })
@@ -695,43 +1154,24 @@ describe('notes-client-interactions', () => {
       serverOverviewBody = '# Vault Overview\n\nDisk changed while clean editor is open.'
       setBuiltinClientStub({ docs: { meta: { rev: 3 } }, conversations: [notesConv] })
       await mounted.rerender()
-      assert.equal(
-        harness.logs.actions.filter((a) => a.actionId === 'read').length,
-        readCountBeforeCleanEditRev,
-        'meta.rev must not refetch active note while editor is open (even when not dirty)',
-      )
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read').length, readCountBeforeCleanEditRev)
+
       await act(async () => {
         buttonByText(host, 'Refresh').click()
       })
       await flushMacrotask()
       await act(async () => {})
-      assert.equal(
-        harness.logs.actions.filter((a) => a.actionId === 'read').length,
-        readCountBeforeCleanEditRev,
-        'manual Refresh must not swap activeNote.sha256 while editor is open',
-      )
-      assert.equal(
-        buttonByText(host, 'Save').disabled,
-        true,
-        'clean editor must not falsely turn dirty after background disk updates',
-      )
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read').length, readCountBeforeCleanEditRev)
+      assert.equal(buttonByText(host, 'Save').disabled, true)
 
-      // Live meta.rev increment while editing dirty draft MUST NOT clobber user's unsaved text
+      // Dirty draft preserved across meta.rev increment & saves with original sha256
       await act(async () => {
         setTextareaValue(editor, 'My unsaved local draft text')
       })
-      const readCountBeforeDirtyRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
-      serverOverviewBody = '# Vault Overview\n\nDisk changed while editing.'
       setBuiltinClientStub({ docs: { meta: { rev: 4 } }, conversations: [notesConv] })
       await mounted.rerender()
-      assert.equal(
-        harness.logs.actions.filter((a) => a.actionId === 'read').length,
-        readCountBeforeDirtyRev,
-        'must not refetch active note while user has unsaved draft edits',
-      )
-      assert.equal(editor.value, 'My unsaved local draft text', 'unsaved draft must remain intact')
+      assert.equal(editor.value, 'My unsaved local draft text')
 
-      // Saving sends the original sha256 captured when the note was opened, never a silently-swapped digest
       await act(async () => {
         buttonByText(host, 'Save').click()
       })
@@ -745,7 +1185,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions, opening agent:notes standby page instead', TIMEOUT, async () => {
+  test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions', TIMEOUT, async () => {
     const derivedSubagentConv: ConversationSummary = {
       ...makeNotesConv(11, 'notes'),
       parentConversationId: 1,
@@ -770,17 +1210,13 @@ describe('notes-client-interactions', () => {
       await act(async () => {
         buttonByText(mounted.host, 'Open Notes Assistant').click()
       })
-      assert.deepEqual(
-        harness.logs.splitScreens,
-        ['agent:notes'],
-        'CTA must open agent:notes standby page when only derived/helmx-owned notes sessions exist',
-      )
+      assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
     } finally {
       mounted.unmount()
     }
   })
 
-  test('NoteBodySurface renders custom extraFields inside KvGrid card with Badge pills and hides when absent', TIMEOUT, async () => {
+  test('NoteBodySurface renders custom extraFields inside KvGrid card with Badge pills', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
     const extraNote = {
       path: 'topics/clipping.md',
@@ -792,7 +1228,7 @@ describe('notes-client-interactions', () => {
         { key: 'source', value: 'https://example.com' },
         { key: 'reviewers', items: ['alice', 'bob'] },
       ],
-      modifiedAt: 1775990000000,
+      modifiedAt: MODIFIED_OVERVIEW_MS,
       size: 128,
       sha256: 'sha-extra-1',
     }
@@ -806,7 +1242,7 @@ describe('notes-client-interactions', () => {
       },
     })
 
-    const mounted = await harness.mount({ tab: 'docs', path: 'topics/clipping.md' })
+    const mounted = await harness.mount({ path: 'topics/clipping.md' })
     try {
       const card = mounted.host.querySelector('.notes-extra-meta-card')
       assert.ok(card !== null, 'extraFields must render notes-extra-meta-card')
@@ -845,6 +1281,7 @@ describe('notes-client-interactions', () => {
       ),
     )
     assert.ok(html.includes('笔记库'))
+    assert.ok(html.includes('全部笔记'))
     assert.equal(EMOJI_RE.test(html), false)
   })
 })
