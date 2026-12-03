@@ -21,6 +21,7 @@ const { createRoot } = await import('react-dom/client')
 const { renderToString } = await import('react-dom/server')
 const {
   TabStrip,
+  DropdownMenuItem,
   openTab,
   pinTab,
   activateTab,
@@ -628,5 +629,151 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
     if (origScrollWidth) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origScrollWidth)
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth
+  }
+})
+
+test('TabStrip DOM: renderContextMenuItems renders custom items in right-click and active-tab menus with separator semantics', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const events: string[] = []
+  const itemsOnlyStandby: TabStripItem[] = [
+    { key: 'agent:assistant', label: 'New topic · Assistant', fixed: true },
+  ]
+
+  try {
+    // 1. Sole fixed tab with built-in batch callbacks (all disabled) + custom renderContextMenuItems:
+    //    both right-click menu AND active-tab `...` menu must remain openable, render custom items first,
+    //    and separate custom items from built-in items with a separator.
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items: itemsOnlyStandby,
+          activeKey: 'agent:assistant',
+          variant: 'workspace',
+          ariaLabel: 'Workspace tabs',
+          onActivate: (k) => events.push(`activate:${k}`),
+          onCloseOthers: (k) => events.push(`closeOthers:${k}`),
+          onCloseToRight: (k) => events.push(`closeToRight:${k}`),
+          onCloseAll: () => events.push('closeAll'),
+          renderContextMenuItems: (item, closeMenu) =>
+            e(
+              DropdownMenuItem,
+              {
+                icon: 'columns',
+                onSelect: () => {
+                  closeMenu()
+                  events.push(`split:${item.key}`)
+                },
+              },
+              'Split right',
+            ),
+        }),
+      )
+    })
+
+    // Active-tab menu (`...`) button renders even when only 1 fixed tab exists because renderContextMenuItems supplies an item.
+    const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
+    assert.ok(stripMenuBtn !== null, 'active-tab menu button renders when renderContextMenuItems supplies items')
+    await act(async () => {
+      stripMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    const activeMenuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    assert.deepEqual(
+      activeMenuItems.map((el) => el.textContent?.trim()),
+      ['Split right', 'Close Others', 'Close Tabs to the Right', 'Close All'],
+    )
+    assert.equal(document.body.querySelectorAll('[role="separator"]').length, 1, 'separator divides custom and built-in sections')
+    await act(async () => {
+      activeMenuItems[0]!.click()
+    })
+    assert.deepEqual(events, ['split:agent:assistant'])
+    assert.equal(document.body.querySelectorAll('[role="menuitem"]').length, 0, 'closeMenu closes active-tab dropdown')
+
+    // Flush Radix DropdownMenu close-state macrotask cleanup (onCloseAutoFocus) before opening the right-click menu.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    // Right-click context menu on the sole fixed tab renders the same custom item before built-in items.
+    const standbyItemEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="agent:assistant"]')!
+    const ctxEv = new MouseEvent('contextmenu', { clientX: 40, clientY: 20, bubbles: true, cancelable: true })
+    await act(async () => {
+      standbyItemEl.dispatchEvent(ctxEv)
+    })
+    assert.equal(ctxEv.defaultPrevented, true)
+    const ctxMenuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    assert.deepEqual(
+      ctxMenuItems.map((el) => el.textContent?.trim()),
+      ['Split right', 'Close Others', 'Close Tabs to the Right', 'Close All'],
+    )
+    assert.equal(document.body.querySelectorAll('[role="separator"]').length, 1)
+    await act(async () => {
+      ctxMenuItems[0]!.click()
+    })
+    assert.deepEqual(events, ['split:agent:assistant', 'split:agent:assistant'])
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    // 2. Strip with NO built-in close/pin/batch callbacks: custom items render without any trailing separator,
+    //    and tabs for which renderContextMenuItems returns null do not open an empty menu.
+    const multiItems: TabStripItem[] = [
+      { key: 'a', label: 'Alpha' },
+      { key: 'b', label: 'Beta' },
+    ]
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items: multiItems,
+          activeKey: 'a',
+          variant: 'workspace',
+          ariaLabel: 'Workspace tabs',
+          onActivate: () => {},
+          renderContextMenuItems: (item, closeMenu) =>
+            item.key === 'a'
+              ? e(
+                  DropdownMenuItem,
+                  {
+                    onSelect: () => {
+                      closeMenu()
+                      events.push(`custom:${item.key}`)
+                    },
+                  },
+                  'Custom Action',
+                )
+              : null,
+        }),
+      )
+    })
+
+    const stripBtn2 = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
+    assert.ok(stripBtn2 !== null)
+    await act(async () => {
+      stripBtn2.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(
+      Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((el) => el.textContent?.trim()),
+      ['Custom Action'],
+    )
+    assert.equal(document.body.querySelectorAll('[role="separator"]').length, 0, 'no separator when built-in items are absent')
+    await act(async () => {
+      document.body.querySelector<HTMLElement>('[role="menuitem"]')!.click()
+    })
+    assert.deepEqual(events, ['split:agent:assistant', 'split:agent:assistant', 'custom:a'])
+
+    // Right-clicking tab `b` (where callback returns null and no built-in items exist) leaves menu closed & event unprevented.
+    const bItemEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="b"]')!
+    const bCtx = new MouseEvent('contextmenu', { clientX: 80, clientY: 20, bubbles: true, cancelable: true })
+    await act(async () => {
+      bItemEl.dispatchEvent(bCtx)
+    })
+    assert.equal(bCtx.defaultPrevented, false)
+    assert.equal(document.body.querySelectorAll('[role="menuitem"]').length, 0)
+  } finally {
+    act(() => root.unmount())
+    host.remove()
   }
 })

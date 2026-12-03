@@ -15,6 +15,8 @@
  * - SSR `renderToString` safe and Fast Refresh compliant (exports components + TS types only).
  */
 import {
+  Fragment,
+  isValidElement,
   useCallback,
   useEffect,
   useMemo,
@@ -73,6 +75,8 @@ export interface TabStripProps {
   onCloseOthers?: (key: string) => void
   onCloseToRight?: (key: string) => void
   onCloseAll?: () => void
+  /** Optional custom menu items rendered before built-in Pin/Close/batch items in per-tab right-click & active-tab menus. */
+  renderContextMenuItems?: (item: TabStripItem, closeMenu: () => void) => ReactNode
   /** Right-aligned compact actions slot (e.g. Edit/Save/Delete or `+`). */
   trailing?: ReactNode
   /** Localized labels (defaults in English). */
@@ -167,6 +171,18 @@ function computeTabMenu(
   }
 }
 
+function hasRenderableMenuItems(node: ReactNode): boolean {
+  if (node === undefined || node === null || typeof node === 'boolean') return false
+  if (typeof node === 'string') return node.trim() !== ''
+  if (Array.isArray(node)) {
+    return node.some((child) => hasRenderableMenuItems(child))
+  }
+  if (isValidElement<{ children?: ReactNode }>(node) && node.type === Fragment) {
+    return hasRenderableMenuItems(node.props.children)
+  }
+  return true
+}
+
 function renderTabMenuItems(
   menu: ComputedTabMenu,
   labels: ResolvedTabStripLabels,
@@ -249,6 +265,7 @@ export function TabStrip({
   onCloseOthers,
   onCloseToRight,
   onCloseAll,
+  renderContextMenuItems,
   trailing,
   labels,
   className,
@@ -277,6 +294,7 @@ export function TabStrip({
   })
   const [rovingKey, setRovingKey] = useState<string | null>(null)
   const [overflowOpen, setOverflowOpen] = useState(false)
+  const [stripMenuOpen, setStripMenuOpen] = useState(false)
   const [contextMenu, setContextMenu] = useState<{ key: string; x: number; y: number } | null>(null)
   const lastContextKeyRef = useRef<string | null>(null)
 
@@ -421,38 +439,89 @@ export function TabStrip({
     [onPin, onClose, onCloseOthers, onCloseToRight, onCloseAll],
   )
 
-  const contextMenuState = useMemo(
-    () => (contextMenu !== null ? computeTabMenu(items, contextMenu.key, menuCallbacks) : null),
-    [contextMenu, items, menuCallbacks],
-  )
+  const closeStripMenu = useCallback(() => setStripMenuOpen(false), [])
+  const closeContextMenu = useCallback(() => setContextMenu(null), [])
+
+  const contextMenuData = useMemo(() => {
+    if (contextMenu === null) return null
+    const target = items.find((item) => item.key === contextMenu.key)
+    if (target === undefined) return null
+    const builtIn = computeTabMenu(items, contextMenu.key, menuCallbacks)
+    const custom = renderContextMenuItems ? renderContextMenuItems(target, closeContextMenu) : null
+    const hasCustom = hasRenderableMenuItems(custom)
+    if (builtIn === null && !hasCustom) return null
+    return {
+      target,
+      builtIn,
+      custom,
+      hasCustom,
+    }
+  }, [contextMenu, items, menuCallbacks, renderContextMenuItems, closeContextMenu])
 
   const hasStripBatchActions = Boolean(onCloseOthers || onCloseToRight || onCloseAll)
-  const stripMenuState = useMemo(() => {
-    if (!hasStripBatchActions || defaultStopKey === '') return null
-    const computed = computeTabMenu(items, defaultStopKey, menuCallbacks)
-    if (computed === null) return null
-    const hasActionable =
-      computed.canPin ||
-      computed.showClose ||
-      computed.canCloseOthers ||
-      computed.canCloseToRight ||
-      computed.canCloseAll
-    return hasActionable ? computed : null
-  }, [hasStripBatchActions, items, defaultStopKey, menuCallbacks])
+  const activeStripItem = useMemo(
+    () => (defaultStopKey !== '' ? (items.find((item) => item.key === defaultStopKey) ?? null) : null),
+    [items, defaultStopKey],
+  )
+  const stripMenuData = useMemo(() => {
+    if (activeStripItem === null) return null
+    const builtIn = computeTabMenu(items, activeStripItem.key, menuCallbacks)
+    const custom = renderContextMenuItems ? renderContextMenuItems(activeStripItem, closeStripMenu) : null
+    const hasCustom = hasRenderableMenuItems(custom)
+    const hasActionableBuiltIn =
+      builtIn !== null &&
+      hasStripBatchActions &&
+      (builtIn.canPin ||
+        builtIn.showClose ||
+        builtIn.canCloseOthers ||
+        builtIn.canCloseToRight ||
+        builtIn.canCloseAll)
+    if (!hasCustom && !hasActionableBuiltIn) return null
+    return {
+      target: activeStripItem,
+      builtIn,
+      custom,
+      hasCustom,
+    }
+  }, [
+    activeStripItem,
+    items,
+    menuCallbacks,
+    renderContextMenuItems,
+    closeStripMenu,
+    hasStripBatchActions,
+    stripMenuOpen,
+  ])
+
+  useEffect(() => {
+    if (stripMenuData === null && stripMenuOpen) {
+      setStripMenuOpen(false)
+    }
+  }, [stripMenuData, stripMenuOpen])
+
+  useEffect(() => {
+    if (contextMenu !== null && contextMenuData === null) {
+      setContextMenu(null)
+    }
+  }, [contextMenu, contextMenuData])
 
   const handleTabContextMenu = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>, key: string) => {
-      if (computeTabMenu(items, key, menuCallbacks) === null) return
+      const target = items.find((item) => item.key === key)
+      if (target === undefined) return
+      const builtIn = computeTabMenu(items, key, menuCallbacks)
+      const custom = renderContextMenuItems ? renderContextMenuItems(target, closeContextMenu) : null
+      if (builtIn === null && !hasRenderableMenuItems(custom)) return
       event.preventDefault()
       lastContextKeyRef.current = key
       setContextMenu({ key, x: event.clientX, y: event.clientY })
     },
-    [items, menuCallbacks],
+    [items, menuCallbacks, renderContextMenuItems, closeContextMenu],
   )
 
   const showOverflowTrigger = isOverflowing || hasMultipleTabs
   const hasTrailing = trailing !== undefined && trailing !== null && trailing !== false
-  const hasEndCluster = showOverflowTrigger || stripMenuState !== null || hasTrailing
+  const hasEndCluster = showOverflowTrigger || stripMenuData !== null || hasTrailing
 
   return (
     <div
@@ -678,8 +747,8 @@ export function TabStrip({
             </div>
           )}
 
-          {stripMenuState !== null && (
-            <DropdownMenu>
+          {stripMenuData !== null && (
+            <DropdownMenu open={stripMenuOpen} onOpenChange={setStripMenuOpen}>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
@@ -691,7 +760,10 @@ export function TabStrip({
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent portalled align="end" sideOffset={4}>
-                {renderTabMenuItems(stripMenuState, resolvedLabels, menuCallbacks)}
+                {stripMenuData.hasCustom && stripMenuData.custom}
+                {stripMenuData.hasCustom && stripMenuData.builtIn !== null && <DropdownMenuSeparator />}
+                {stripMenuData.builtIn !== null &&
+                  renderTabMenuItems(stripMenuData.builtIn, resolvedLabels, menuCallbacks, closeStripMenu)}
               </DropdownMenuContent>
             </DropdownMenu>
           )}
@@ -700,7 +772,7 @@ export function TabStrip({
         </div>
       )}
 
-      {contextMenuState !== null && contextMenu !== null && (
+      {contextMenuData !== null && contextMenu !== null && (
         <DropdownMenu
           open
           onOpenChange={(open) => {
@@ -728,9 +800,15 @@ export function TabStrip({
               }
             }}
           >
-            {renderTabMenuItems(contextMenuState, resolvedLabels, menuCallbacks, () =>
-              setContextMenu(null),
-            )}
+            {contextMenuData.hasCustom && contextMenuData.custom}
+            {contextMenuData.hasCustom && contextMenuData.builtIn !== null && <DropdownMenuSeparator />}
+            {contextMenuData.builtIn !== null &&
+              renderTabMenuItems(
+                contextMenuData.builtIn,
+                resolvedLabels,
+                menuCallbacks,
+                closeContextMenu,
+              )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}

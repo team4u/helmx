@@ -750,7 +750,6 @@ function HelmxShellInner({
           <VersionBannerSlot />
           <HubUpgradedNotice />
           <HubUpdateCard />
-          <WorkspaceTabBar />
           <div
             ref={panesRef}
             className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}
@@ -769,6 +768,7 @@ function HelmxShellInner({
               onPointerDownCapture={focusPrimary}
               onFocusCapture={focusPrimary}
             >
+              <WorkspaceTabBar />
               <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
                 {homeLandingPending ? (
                   <div className="home-landing-skeleton" role="status" aria-label={t('conv.shell.loadingWorkspace')}>

@@ -31,7 +31,9 @@ export const shellMessages = {
   'shell.tabs.openTabsOne': { en: '1 open tab', 'zh-CN': '1 个已打开标签页' },
   'shell.tabs.openTabsCount': { en: '{count} open tabs', 'zh-CN': '{count} 个已打开标签页' },
   'shell.tabs.tabActions': { en: 'Tab actions', 'zh-CN': '标签页操作' },
+  'shell.tabs.newTopic': { en: 'New topic', 'zh-CN': '新建话题' },
   'shell.tabs.newTopicWithProfile': { en: 'New topic · {profile}', 'zh-CN': '新话题 · {profile}' },
+  'shell.tabs.splitRight': { en: 'Split right', 'zh-CN': '在右侧分屏打开' },
   'shell.split.resizeAria': { en: 'Resize split panes', 'zh-CN': '调整分屏宽度' },
   'shell.split.resizeHint': {
     en: 'Drag to resize split panes (double-click to reset)',
