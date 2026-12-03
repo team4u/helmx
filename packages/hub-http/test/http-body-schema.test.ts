@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { HelmxError, type CoreOperationSpec } from '@helmx/protocol'
-import { createCoreOperationRouter, handleApi, type CoreRoutesTarget } from '../src/index.js'
+import { createCoreOperationRouter, handleApi, DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, type CoreRoutesTarget } from '../src/index.js'
 import {
   parseConversationCompactBody,
   parseConversationInit,
@@ -786,7 +786,7 @@ test('core-operation-router: supports per-route pathParams/validators, query ali
     })
     const segments = url.pathname.split('/').filter(Boolean)
     if (segments[0] === 'api') segments.shift()
-    return (await dispatch({ request: req, method, segments, url }, undefined))!
+    return (await dispatch({ request: req, method, segments, url, sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS } }, undefined))!
   }
 
   // GET uses positiveInt validator -> rejects 'abc' with 400

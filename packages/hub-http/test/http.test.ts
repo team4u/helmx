@@ -44,7 +44,19 @@ import {
   type PluginSummary,
   type HelmxPluginContext,
 } from '@helmx/protocol'
-import { startHub, createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/index.js'
+import {
+  startHub,
+  createHubHandler,
+  parseEventResumeQuery,
+  type HttpEventHub,
+  type KernelHttpTarget,
+} from '../src/index.js'
+import {
+  EventHub,
+  serializeEventFrame,
+  type EventStreamHandle,
+  type EventStreamSink,
+} from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { FileNotFoundError } from '@helmx/env-io'
 import { AccountService, CredentialService, ProfileService, ProviderService } from '@helmx/platform'
@@ -72,7 +84,7 @@ let pluginHost: PluginHost
 let handler0: ReturnType<typeof createHubHandler>
 let token: string | undefined
 
-/** Simulated EventHub: real subscription semantics + SSE response (initial snapshot frame + deltas). */
+/** Simulated EventHub over the kernel stream port: snapshot handshake + live deltas (framing belongs to the transport). */
 class TestEventHub implements HttpEventHub {
   seq = 0
   private listeners = new Set<(event: { type: string; payload: unknown }) => void>()
@@ -87,40 +99,28 @@ class TestEventHub implements HttpEventHub {
     this.seq += 1
     for (const listener of this.listeners) listener({ type, payload })
   }
-  response(request: Request): Response {
+  openStream(sink: EventStreamSink): EventStreamHandle {
     let unsubscribe: (() => void) | undefined
-    let closed = false
-    const encoder = new TextEncoder()
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        const send = (event: string, data: unknown): void => {
-          if (closed) return
-          try {
-            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
-          } catch {
-            closed = true
-          }
-        }
-        send('snapshot', { seq: 0, conversations: [], pendingAsks: [], plugins: [] })
-        unsubscribe = hub0.subscribe((e) => send(e.type, { seq: ++hub0.seq, event: e }))
-        request.signal.addEventListener('abort', () => {
-          closed = true
-          unsubscribe?.()
-          try {
-            controller.close()
-          } catch {
-            /* already closed */
-          }
+    let open = true
+    const close = (): void => {
+      if (!open) return
+      open = false
+      unsubscribe?.()
+      unsubscribe = undefined
+      sink.close()
+    }
+    return {
+      handshake: [serializeEventFrame('snapshot', { seq: 0, conversations: [], pendingAsks: [], plugins: [] })],
+      replay: [],
+      goLive: (): boolean => {
+        if (!open) return false
+        unsubscribe = this.subscribe((e) => {
+          if (!sink.send(serializeEventFrame(e.type, { seq: this.seq, event: e }))) close()
         })
+        return true
       },
-      cancel() {
-        closed = true
-        unsubscribe?.()
-      },
-    })
-    return new Response(stream, {
-      headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
-    })
+      close,
+    }
   }
 }
 

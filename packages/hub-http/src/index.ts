@@ -9,6 +9,10 @@
  *   `control` port (`nodeControl.attach`) when the kernel exposes one, and hosts `webDistDir` static assets.
  * - `createStaticServe(dir)`: path-contained static file server (SPA fallback + on-demand cached gzip).
  *
+ * - SSE event streams: the kernel's `EventHub` / `SessionDocEventHub` expose transport-neutral stream ports
+ *   (`openStream(sink, resume?)`); `sse.ts` is the only place that frames SSE bytes, sets response headers, runs the idle
+ *   keepalive, binds `Request.signal` abort and enforces stream byte budgets (`HubHandlerOptions.sse` tunes the budgets).
+ *
  * The kernel runtime structurally satisfies the `*RoutesTarget` ports below; this package is its only
  * consumer of those ports and never reaches into kernel state beyond the public `@helmx/kernel` API
  * (event bus state, snapshot/replay windows and validation stay in the kernel).
@@ -21,7 +25,7 @@ export {
   type ProductRouteHandler,
   type StaticServePort,
 } from './hub.js'
-export { handleApi, type CoreRoutesTarget, type HandleApiOptions, type HttpEventHub } from './routes.js'
+export { handleApi, parseEventResumeQuery, type CoreRoutesTarget, type HandleApiOptions, type HttpEventHub } from './routes.js'
 export { verifyBearerToken, type AuthRoutesTarget, type VerifiedTokenAuth } from './auth-routes.js'
 export {
   handleArtifactsDomain,
@@ -53,6 +57,14 @@ export {
   type PluginRoutesStash,
 } from './plugin-routes.js'
 export { handleProfilesDomain, type ProfileRoutesTarget } from './profile-routes.js'
+export {
+  DEFAULT_KEEPALIVE_MS,
+  DEFAULT_MAX_PENDING_BYTES,
+  SseStreamController,
+  encodeSseFrame,
+  eventStreamResponse,
+  type SseTransportOptions,
+} from './sse.js'
 export { handleTemplatesDomain, type TemplateRoutesTarget } from './template-routes.js'
 export { handleSessionDocsDomain, type SessionDocRoutesTarget } from './session-doc-routes.js'
 export {

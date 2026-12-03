@@ -1,17 +1,18 @@
 /**
- * EventHub real HTTP integration tests using actual Response.body readers + AbortController.
- *
- * Covers: SSE initial snapshot / incremental frame protocol, abort & reader.cancel unsubscription, close() cleanup,
- * slow-consumer byte backpressure stream closing, race-free snapshot/subscribe ordering, snapshot redaction,
- * monotonic sequence assignment, dual envelope/unwrapped event shapes, CustomHelmxEvent passthrough,
- * strict rejection of invalid payloads, and field-level validation of conversation.upsert / ask.upsert / notification
- * using in-memory fixtures (no fake models/stores; persistSeq captured via callback).
+ * EventHub stream port contract tests (`openStream(sink, resume?)` driven by a recording sink the way the HTTP
+ * transport drives it): handshake / buffered / live frame ordering, subscribe-before-snapshot atomic window, sink-driven
+ * teardown, close() lifecycle, snapshot failure cleanup, overflow + rejected-sink eviction, snapshot and event redaction,
+ * monotonic sequence assignment, dual envelope/unwrapped event shapes, CustomHelmxEvent passthrough, strict rejection of
+ * invalid payloads, field-level validation of conversation.upsert / ask.upsert / notification, the transient
+ * `conversation.live(.delta)` protocol and internal-only dispatch — all with in-memory fixtures (no fake models/stores;
+ * persistSeq captured via callback). Wire framing, keepalive and byte budgets are covered by `@helmx/hub-http` tests.
  */
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'node:test'
 import type { ConversationSummary, HelmxEventFrame, HelmxSnapshot } from '@helmx/protocol'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/diagnostics.js'
 import { EventHub, type SseFrame, type SnapshotProvider } from '../src/runtime/events.js'
+import { RecordingEventSink, RejectingLiveSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
 import { makeConversationSummary, waitFor } from './helpers.js'
 
 // ---------------------------------------------------------------------------
@@ -34,9 +35,7 @@ function summary(id: number, title: string, doing?: string): ConversationSummary
 }
 
 function makeFixture(opts?: {
-  maxPendingBytes?: number
   initialSeq?: number
-  keepaliveMs?: number
   emitDiagnostic?: KernelDiagnosticEmitter
 }): Fixture {
   const persistedSeqs: number[] = []
@@ -51,257 +50,152 @@ function makeFixture(opts?: {
     snapshot: () => fixture.snapshotValue,
     persistSeq: (seq) => persistedSeqs.push(seq),
     ...(opts?.emitDiagnostic !== undefined ? { emitDiagnostic: opts.emitDiagnostic } : {}),
-    ...(opts?.maxPendingBytes !== undefined ? { maxPendingBytes: opts.maxPendingBytes } : {}),
-    ...(opts?.keepaliveMs !== undefined ? { keepaliveMs: opts.keepaliveMs } : {}),
   })
   return fixture
 }
 
-/** Parse SSE text chunks into { event, data } frames. */
-function parseSse(text: string): Array<{ event: string; data: unknown }> {
-  const frames: Array<{ event: string; data: unknown }> = []
-  for (const block of text.split('\n\n')) {
-    if (block.trim() === '') continue
-    let event = 'message'
-    let data = ''
-    for (const line of block.split('\n')) {
-      if (line.startsWith('event: ')) event = line.slice('event: '.length)
-      else if (line.startsWith('data: ')) data += line.slice('data: '.length)
-    }
-    frames.push({ event, data: data === '' ? null : (JSON.parse(data) as unknown) })
-  }
-  return frames
-}
-
-/** Drain response stream until EOF; invokes optional callback per chunk. */
-async function readAll(
-  response: Response,
-  onChunk?: (text: string) => void,
-): Promise<string> {
-  assert.ok(response.body !== null, 'SSE response must have a body stream')
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let all = ''
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    const text = decoder.decode(value, { stream: true })
-    all += text
-    onChunk?.(text)
-  }
-  return all
-}
-
-/** Bounded single read with deadline so missed heartbeats fail promptly instead of stalling tests. */
-async function readWithDeadline(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  ms = 2000,
-): Promise<ReadableStreamReadResult<Uint8Array>> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      reader.read(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`read timed out (${ms}ms): heartbeat did not arrive`)), ms)
-      }),
-    ])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
-}
-
 // ---------------------------------------------------------------------------
-// response(): real HTTP SSE semantics
+// openStream(): transport-neutral stream protocol
 // ---------------------------------------------------------------------------
 
-describe('EventHub.response SSE protocol', { timeout: 60_000 }, () => {
-  it('emits event:snapshot carrying HelmxSnapshot first, then incremental event:<type> carrying {seq, event}', { timeout: 60_000 }, async () => {
+describe('EventHub.openStream stream port', { timeout: 60_000 }, () => {
+  it('handshake is `snapshot` carrying HelmxSnapshot; goLive releases buffered frames then live {seq, event} deltas', { timeout: 60_000 }, () => {
     const { hub, snapshotValue } = makeFixture()
     snapshotValue.conversations = [summary(1, 'person assist')]
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    assert.equal(response.status, 200)
-    assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream/)
-    assert.equal(response.headers.get('cache-control'), 'no-cache')
-
-    const frames: Array<{ event: string; data: unknown }> = []
-    const reading = readAll(response, (text) => {
-      for (const f of parseSse(text)) frames.push(f)
-    })
-    await waitFor(() => frames.length >= 1)
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(hub.subscriberCount, 1, 'subscription is live before the transport starts the stream')
+    assert.equal(sink.frames.length, 0, 'nothing is delivered before the handshake is written')
+    // Frames published between openStream and goLive buffer inside the kernel instead of racing the handshake.
     hub.publish('notification', { level: 'info', title: '你好' })
-    await waitFor(() => frames.some((f) => f.event === 'notification'))
-    controller.abort()
-    await reading
-
-    const first = frames[0]
-    assert.ok(first && first.event === 'snapshot', 'first frame must be snapshot')
-    const snap = first.data as HelmxSnapshot
+    assert.equal(sink.frames.length, 0)
+    assert.equal(startStream(handle, sink), true)
+    assert.deepEqual(sink.names(), ['snapshot', 'notification'])
+    const snap = sink.frames[0]!.data as HelmxSnapshot
     assert.equal(snap.seq, 0)
     assert.equal(snap.conversations.length, 1)
     assert.equal(snap.conversations[0]?.title, 'person assist')
     assert.deepEqual(snap.pendingAsks, [])
     assert.deepEqual(snap.plugins, [])
-
-    const second = frames[1]
-    assert.ok(second && second.event === 'notification')
-    assert.deepEqual(second.data, {
-      seq: 1,
-      event: { type: 'notification', level: 'info', title: '你好' },
+    assert.equal(snap.bootId, hub.bootId)
+    assert.equal(typeof (sink.frames[0]!.data as HelmxSnapshot).serverTime, 'number')
+    hub.publish('notification', { level: 'info', title: 'live' })
+    assert.deepEqual(sink.frames[2], {
+      name: 'notification',
+      data: { seq: 2, event: { type: 'notification', level: 'info', title: 'live' } },
+      bytes: sink.frames[2]!.bytes,
     })
-  })
-
-  it('Request.signal abort unsubscribes and closes stream; reconnect aligns via new snapshot', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture()
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    assert.equal(hub.subscriberCount, 1)
-    controller.abort()
-    assert.equal(hub.subscriberCount, 0, 'abort must unsubscribe immediately')
-    const text = await readAll(response, () => {})
-    assert.match(text, /event: snapshot/, 'initial frame written before close remains readable')
-    // Events published after abort must not reach closed stream.
-    hub.publish('notification', { level: 'info', title: 'after' })
+    assert.equal(new TextDecoder().decode(sink.frames[2]!.bytes), JSON.stringify({ seq: 2, event: { type: 'notification', level: 'info', title: 'live' } }))
+    handle.close()
     assert.equal(hub.subscriberCount, 0)
+    assert.equal(sink.closed, true, 'kernel-initiated close closes the transport sink')
   })
 
-  it('ReadableStream.cancel unsubscribes identically on client disconnect', { timeout: 60_000 }, async () => {
+  it('close() is idempotent from either side: transport abort (sink closed, then handle.close) and repeated handle.close', { timeout: 60_000 }, () => {
     const { hub } = makeFixture()
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    const first = await reader.read()
-    assert.ok(first.done !== true)
-    assert.equal(hub.subscriberCount, 1)
-    await reader.cancel()
-    assert.equal(hub.subscriberCount, 0, 'cancel must unsubscribe immediately')
-    hub.publish('notification', { level: 'info', title: 'after cancel' })
-    assert.equal(hub.subscriberCount, 0)
-  })
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
+    hub.publish('notification', { level: 'info', title: 'before' })
+    assert.equal(sink.frames.length, 2)
+    // Transport side tears down first (abort / cancel), then calls back into the handle.
+    sink.close()
+    handle.close()
+    handle.close()
+    assert.equal(hub.subscriberCount, 0, 'transport-initiated close unsubscribes')
+    hub.publish('notification', { level: 'info', title: 'after close' })
+    assert.equal(sink.frames.length, 2, 'closed stream delivers nothing further')
+    assert.equal(sink.closed, true, 'sink close stays idempotent from both sides')
 
-  it('close() clears all active subscribers on kernel shutdown', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture()
-    const c1 = new AbortController()
-    const c2 = new AbortController()
-    hub.response(new Request('http://x', { signal: c1.signal }))
-    hub.response(new Request('http://x', { signal: c2.signal }))
-    hub.subscribe(() => {})
-    assert.equal(hub.subscriberCount, 3)
+    const second = new RecordingEventSink()
+    const liveHandle = hub.openStream(second)
+    assert.equal(startStream(liveHandle, second), true)
+    assert.equal(liveHandle.goLive(), true, 'goLive is idempotent while open')
     hub.close()
+    assert.equal(second.closed, true, 'hub.close() closes connected sinks')
+    assert.equal(second.closeCount, 1)
+    assert.equal(liveHandle.goLive(), false, 'closed handle never goes live again')
+    liveHandle.close()
     assert.equal(hub.subscriberCount, 0)
-    c1.abort()
-    c2.abort()
   })
 
-  it('keeps stream open when idle without falling back to JSON/204, delivering late incremental events', { timeout: 60_000 }, async () => {
+  it('goLive() is idempotent while live: a second call attaches no second transient sender, so every transient frame is delivered once', { timeout: 60_000 }, () => {
     const { hub } = makeFixture()
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x', { signal: controller.signal }))
-    let resolveFrame: () => void = () => {}
-    const frameCame = new Promise<void>((r) => {
-      resolveFrame = r
-    })
-    const reading = readAll(response, (text) => {
-      if (text.includes('conversation.upsert')) resolveFrame()
-    })
-    // Simulate delayed event arrival after idle connection.
-    setTimeout(() => hub.publish('conversation.upsert', summary(2, 'delayed conversation')), 30)
-    await frameCame
-    controller.abort()
-    await reading
+    const senders = (hub as unknown as { transientStreamSenders: Set<unknown> }).transientStreamSenders
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
+    assert.equal(senders.size, 1)
+    assert.equal(handle.goLive(), true, 'second goLive is a no-op success')
+    assert.equal(senders.size, 1, 'exactly one transient sender per live handle')
+    hub.publishTransientLive({ conversationId: 7, text: 'a', tools: [], updatedAt: 1 })
+    hub.publishTransientLive({ conversationId: 7, text: 'ab', tools: [], updatedAt: 2 })
+    assert.deepEqual(sink.names(), ['snapshot', 'conversation.live', 'conversation.live.delta'], 'no duplicated transient frames')
+    handle.close()
+    assert.equal(senders.size, 0, 'close detaches the single sender')
+  })
+
+  it('a rejected transient frame closes the handle exactly once: no further delivery attempts, goLive never re-attaches', { timeout: 60_000 }, () => {
+    const { hub } = makeFixture()
+    const senders = (hub as unknown as { transientStreamSenders: Set<unknown> }).transientStreamSenders
+    const sink = new RecordingEventSink()
+    const accept = sink.send.bind(sink)
+    // Handshake and durable frames are accepted; the first transient frame is rejected like an over-budget transport.
+    sink.send = (frame) => (frame.name.startsWith('conversation.live') ? false : accept(frame))
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
+    hub.publishTransientLive({ conversationId: 7, text: 'streaming', tools: [], updatedAt: 1 })
+    assert.equal(sink.closed, true, 'rejected transient frame closes the stream')
+    assert.equal(sink.closeCount, 1, 'close runs exactly once')
+    assert.equal(hub.subscriberCount, 0)
+    assert.equal(senders.size, 0, 'sender detached by the close')
+    const attempts = sink.sendAttempts
+    hub.publishTransientLive({ conversationId: 7, text: 'more', tools: [], updatedAt: 2 })
+    hub.publish('notification', { level: 'info', title: 'durable after close' })
+    assert.equal(sink.sendAttempts, attempts, 'nothing is delivered after the handle closed')
+    assert.equal(handle.goLive(), false, 'closed handle never goes live again')
+    assert.equal(senders.size, 0, 'goLive after close re-attaches nothing')
+    handle.close()
+    assert.equal(sink.closeCount, 1, 'explicit close after a backpressure close is a no-op')
+  })
+
+  it('goLive() after close() returns false and re-attaches nothing', { timeout: 60_000 }, () => {
+    const { hub } = makeFixture()
+    const senders = (hub as unknown as { transientStreamSenders: Set<unknown> }).transientStreamSenders
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
+    assert.equal(senders.size, 1)
+    handle.close()
+    assert.equal(handle.goLive(), false)
+    assert.equal(senders.size, 0)
+    const attempts = sink.sendAttempts
+    hub.publishTransientLive({ conversationId: 1, text: 'late', tools: [], updatedAt: 1 })
+    hub.publish('notification', { level: 'info', title: 'late durable' })
+    assert.equal(sink.sendAttempts, attempts, 'closed handle delivers neither transient nor durable frames')
+    assert.equal(hub.subscriberCount, 0)
+  })
+
+  it('sink rejecting a live frame (over budget) evicts the subscription and closes the sink', { timeout: 60_000 }, () => {
+    const { hub } = makeFixture()
+    const sink = new RejectingLiveSink()
+    const handle = hub.openStream(sink)
+    hub.publish('notification', { level: 'info', title: 'buffered' })
+    assert.equal(startStream(handle, sink), false, 'goLive reports closure when the sink rejects a buffered frame')
+    assert.equal(hub.subscriberCount, 0, 'rejected delivery unsubscribes')
+    assert.equal(sink.closed, true)
+    assert.deepEqual(sink.names(), ['snapshot'], 'only the handshake reached the sink')
+    hub.publish('notification', { level: 'info', title: 'dropped' })
+    assert.equal(sink.liveSends, 1, 'no further delivery attempts after eviction')
   })
 })
 
 // ---------------------------------------------------------------------------
-// Backpressure: slow consumer
+// Slow consumer during the buffered phase (frame-count cap)
 // ---------------------------------------------------------------------------
 
-describe('EventHub slow-consumer backpressure', { timeout: 60_000 }, () => {
-  it('exceeding buffered bytes during streaming explicitly closes stream rather than dropping frames silently', { timeout: 60_000 }, async () => {
-    // 1 KiB cap: single frame ~100+ bytes, triggers within a few unread frames.
-    const { hub } = makeFixture({ maxPendingBytes: 1024 })
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x', { signal: controller.signal }))
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let text = ''
-    // Read only the initial snapshot chunk, then stall reads to build backpressure.
-    const first = await reader.read()
-    assert.ok(first.value)
-    text += decoder.decode(first.value, { stream: true })
-    assert.match(text, /event: snapshot/)
-
-    for (let i = 0; i < 64; i++) {
-      hub.publish('notification', { level: 'info', title: `n${i}`, body: 'x'.repeat(64) })
-      if (hub.subscriberCount === 0) break
-    }
-    assert.equal(hub.subscriberCount, 0, 'subscriber should be evicted once pending bytes exceed limit')
-    // Stream closed server-side; buffered chunks drain to EOF and no subsequent events arrive.
-    let done = false
-    while (!done) {
-      const next = await reader.read()
-      done = next.done === true
-    }
-    hub.publish('notification', { level: 'info', title: 'must not arrive after stream close' })
-    const after = await reader.read()
-    assert.ok(after.done, 'closed stream must not deliver further frames')
-    controller.abort()
-  })
-
-  it('normal consumer reading chunk by chunk never trips backpressure', { timeout: 60_000 }, async () => {
-    // 16 KiB budget easily covers individual frames, though synchronous bursts queue before async reads;
-    // interleaving publish/wait verifies normal consumers stay subscribed.
-    const { hub } = makeFixture({ maxPendingBytes: 16 * 1024 })
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x', { signal: controller.signal }))
-    const chunks: string[] = []
-    const reading = readAll(response, (t) => chunks.push(t))
-    await waitFor(() => chunks.length >= 1)
-    for (let i = 0; i < 50 && hub.subscriberCount > 0; i++) {
-      hub.publish('notification', { level: 'info', title: `event${i}` })
-      await waitFor(() => chunks.join('').includes(`event${i}`))
-    }
-    assert.equal(hub.subscriberCount, 1, 'consumer reading chunk by chunk stays subscribed')
-    controller.abort()
-    await reading
-  })
-})
-
-// ---------------------------------------------------------------------------
-// Snapshot race: subscribe before taking snapshot so no frames are lost
-// ---------------------------------------------------------------------------
-
-describe('EventHub snapshot race', { timeout: 60_000 }, () => {
-  it('events published right after taking snapshot (higher seq) arrive without loss or duplication', { timeout: 60_000 }, async () => {
-    // initialSeq matches snapshot.seq=5; subsequent seq=6 event must arrive in stream.
-    const { hub, snapshotValue } = makeFixture({ initialSeq: 5 })
-    snapshotValue.conversations = [summary(1, 'race baseline')]
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x', { signal: controller.signal }))
-    const frames: Array<{ event: string; data: unknown }> = []
-    const reading = readAll(response, (text) => {
-      for (const f of parseSse(text)) frames.push(f)
-    })
-    await waitFor(() => frames.length >= 1 && frames[0]?.event === 'snapshot')
-    hub.publish('notification', { level: 'warning', title: 'race event' })
-    await waitFor(() => frames.some((f) => f.event === 'notification'))
-    controller.abort()
-    await reading
-
-    const snap = frames[0]?.data as HelmxSnapshot
-    assert.equal(snap.seq, 5)
-    const eventFrames = frames.filter((f) => f.event !== 'snapshot') as Array<{
-      event: string
-      data: HelmxEventFrame
-    }>
-    assert.equal(eventFrames.length, 1)
-    assert.equal(eventFrames[0]?.data.seq, 6)
-    assert.equal((eventFrames[0]?.data.event as { title?: string }).title, 'race event')
-  })
-
-  it('re-entrant publishing during snapshot() overflowing buffer closes stream explicitly', { timeout: 60_000 }, async () => {
+describe('EventHub buffered-phase overflow', { timeout: 60_000 }, () => {
+  it('re-entrant publishing during snapshot() overflowing the frame buffer closes the stream before any frame', { timeout: 60_000 }, () => {
     // Provider publishes 600 events synchronously during first call (>512 buffer cap).
     let reentrant = false
     const persisted: number[] = []
@@ -317,21 +211,35 @@ describe('EventHub snapshot race', { timeout: 60_000 }, () => {
       },
       persistSeq: (s) => persisted.push(s),
     })
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x', { signal: controller.signal }))
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    // Read to EOF: overflow before snapshot return closes stream cleanly (client fetches fresh snapshot).
-    const decoder = new TextDecoder()
-    let text = ''
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      text += decoder.decode(value, { stream: true })
-    }
-    assert.ok(!text.includes('r599'), 'must never silently truncate buffer and masquerade as complete stream')
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(sink.closed, true, 'overflow closes the sink synchronously (client fetches a fresh snapshot)')
     assert.equal(hub.subscriberCount, 0, 'subscriber evicted after buffer overflow')
-    controller.abort()
+    assert.equal(startStream(handle, sink), false)
+    assert.deepEqual(sink.frames, [], 'must never silently truncate the buffer and masquerade as a complete stream')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Atomic window: subscribe before taking the snapshot so no frames are lost
+// ---------------------------------------------------------------------------
+
+describe('EventHub atomic subscribe -> snapshot window', { timeout: 60_000 }, () => {
+  it('events published during the window (higher seq) are buffered and delivered after the snapshot without loss or duplication', { timeout: 60_000 }, () => {
+    // initialSeq matches snapshot.seq=5; a seq=6 event published before goLive must follow the snapshot exactly once.
+    const { hub, snapshotValue } = makeFixture({ initialSeq: 5 })
+    snapshotValue.conversations = [summary(1, 'race baseline')]
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    hub.publish('notification', { level: 'warning', title: 'race event' })
+    assert.equal(startStream(handle, sink), true)
+    const snap = sink.frames[0]!.data as HelmxSnapshot
+    assert.equal(snap.seq, 5)
+    const eventFrames = sink.frames.slice(1)
+    assert.equal(eventFrames.length, 1)
+    assert.equal((eventFrames[0]!.data as HelmxEventFrame).seq, 6)
+    assert.equal(((eventFrames[0]!.data as HelmxEventFrame).event as { title?: string }).title, 'race event')
+    handle.close()
   })
 })
 
@@ -340,59 +248,44 @@ describe('EventHub snapshot race', { timeout: 60_000 }, () => {
 // ---------------------------------------------------------------------------
 
 describe('EventHub redaction', { timeout: 60_000 }, () => {
-  it('recursively redacts initial snapshot fields: secret plaintext never appears', { timeout: 60_000 }, async () => {
+  it('recursively redacts handshake snapshot fields: secret plaintext never appears', { timeout: 60_000 }, () => {
     const { hub, snapshotValue } = makeFixture()
     hub.redactFn = (t) => t.replaceAll('sk-secret', '[REDACTED]')
-    snapshotValue.conversations = [
-      { ...summary(1, 'secret conversation'), doing: 'uploading sk-secret-token' },
-    ]
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x', { signal: controller.signal }))
-    // Read single initial snapshot chunk instead of readAll (unclosed SSE stream keeps readAll pending).
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    const { value } = await reader.read()
-    const text = new TextDecoder().decode(value ?? new Uint8Array())
-    controller.abort()
-    await reader.cancel().catch(() => {})
+    snapshotValue.conversations = [{ ...summary(1, 'secret conversation'), doing: 'uploading sk-secret-token' }]
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
+    const text = new TextDecoder().decode(sink.frames[0]!.bytes)
     assert.ok(!text.includes('sk-secret'), 'plaintext secret in snapshot must be redacted')
     assert.ok(text.includes('[REDACTED]'))
+    handle.close()
   })
 
-  it('recursively redacts published event string payloads before JSON serialization (safe with quotes/newlines)', { timeout: 60_000 }, async () => {
+  it('recursively redacts published event payloads before serialization (safe with quotes/newlines)', { timeout: 60_000 }, () => {
     const { hub } = makeFixture()
     hub.redactFn = (t) => t.replaceAll('leak-me', '[REDACTED]')
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x', { signal: controller.signal }))
-    const frames: Array<{ event: string; data: unknown }> = []
-    let resolveDone: () => void = () => {}
-    const done = new Promise<void>((r) => {
-      resolveDone = r
-    })
-    const reading = readAll(response, (text) => {
-      for (const f of parseSse(text)) frames.push(f)
-      if (frames.length >= 2) resolveDone()
-    })
-    await waitFor(() => frames.length >= 1)
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
     hub.publish('custom.progress', {
       note: 'value with "quotes" and leak-me',
       multi: 'line1\nleak-me\nline3',
       nested: { deep: { key_leak_me: 'x' } },
     })
-    await done
-    controller.abort()
-    await reading
-    const frame = frames[1]?.data as { event: { type: string; payload: Record<string, unknown> } }
+    const frame = sink.frames[1]!.data as { event: { type: string; payload: Record<string, unknown> } }
     assert.equal(frame.event.type, 'custom.progress')
-    assert.ok(!JSON.stringify(frame).includes('leak-me'), 'event payload must not leak plaintext secrets')
+    assert.ok(!new TextDecoder().decode(sink.frames[1]!.bytes).includes('leak-me'), 'event payload must not leak plaintext secrets')
+    handle.close()
   })
 
-  it('snapshot containing non-JSON value (Date) throws HelmxError explicitly in currentSnapshot', { timeout: 60_000 }, () => {
+  it('snapshot containing non-JSON value (Date) throws HelmxError explicitly in currentSnapshot and from openStream without leaking the subscription', { timeout: 60_000 }, () => {
     const { hub, snapshotValue } = makeFixture()
-    snapshotValue.conversations = [
-      { ...summary(1, 'x'), createdAt: new Date(0) as unknown as number },
-    ]
+    snapshotValue.conversations = [{ ...summary(1, 'x'), createdAt: new Date(0) as unknown as number }]
     assert.throws(() => hub.currentSnapshot(), /non-JSON objects/)
+    const sink = new RecordingEventSink()
+    assert.throws(() => hub.openStream(sink), /non-JSON objects/)
+    assert.equal(hub.subscriberCount, 0, 'snapshot failure must unsubscribe')
+    assert.equal(sink.closed, true, 'snapshot failure closes the sink so the transport never writes a stream')
   })
 })
 
@@ -1013,166 +906,9 @@ describe('EventHub.sseStream programmatic consumer', { timeout: 60_000 }, () => 
   })
 })
 
-// ---------------------------------------------------------------------------
-// Idle heartbeat (keepalive)
-// ---------------------------------------------------------------------------
-
-describe('EventHub SSE idle heartbeat', { timeout: 60_000 }, () => {
-  it('emits periodic : keepalive comment lines without event/data, business events, or advancing seq', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture({ keepaliveMs: 20 })
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    const first = await reader.read()
-    assert.match(decoder.decode(first.value ?? new Uint8Array()), /event: snapshot/)
-
-    // Next chunk is a heartbeat comment line (`:` prefix, no event:/data:, parses with null data).
-    const beat = await readWithDeadline(reader)
-    const beatText = decoder.decode(beat.value ?? new Uint8Array())
-    assert.ok(beatText.startsWith(':'), `heartbeat must be an SSE comment line, got: ${beatText}`)
-    assert.ok(!beatText.includes('event:') && !beatText.includes('data:'), 'heartbeat must not fabricate business events')
-    assert.ok(parseSse(beatText).every((frame) => frame.data === null), 'heartbeat must emit zero data frames')
-    assert.equal(hub.seq, 0, 'heartbeat must not advance event sequence')
-
-    // Heartbeat does not disrupt real events.
-    hub.publish('notification', { level: 'info', title: 'post-heartbeat event' })
-    const eventChunk = await readWithDeadline(reader)
-    assert.match(decoder.decode(eventChunk.value ?? new Uint8Array()), /event: notification/)
-    controller.abort()
-    await reader.cancel().catch(() => {})
-  })
-
-  it('clears heartbeat timer on abort: unsubscribes, closes stream, stops writing, avoids dangling timers', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture({ keepaliveMs: 20 })
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    await reader.read() // snapshot
-    controller.abort()
-    assert.equal(hub.subscriberCount, 0, 'abort unsubscribes immediately')
-
-    let done = false
-    while (!done) {
-      const next = await reader.read()
-      done = next.done === true
-    }
-    await new Promise((r) => setTimeout(r, 100))
-    const after = await reader.read()
-    assert.ok(after.done, 'no heartbeat bytes arrive after stream closes')
-  })
-
-  it('ReadableStream.cancel cleans up heartbeat timer on client disconnect', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture({ keepaliveMs: 20 })
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    await reader.read() // snapshot
-    await reader.cancel()
-    assert.equal(hub.subscriberCount, 0, 'cancel unsubscribes immediately')
-    await new Promise((r) => setTimeout(r, 100))
-    assert.equal(hub.subscriberCount, 0)
-    controller.abort()
-  })
-
-  it('heartbeat accumulation obeys byte backpressure cap and closes slow unread consumers', { timeout: 60_000 }, async () => {
-    // 320B budget allows initial ~150B snapshot; ~14B heartbeats trip limit within ~20 ticks.
-    const { hub } = makeFixture({ keepaliveMs: 5, maxPendingBytes: 320 })
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    const first = await reader.read()
-    assert.match(new TextDecoder().decode(first.value ?? new Uint8Array()), /event: snapshot/)
-    await waitFor(() => hub.subscriberCount === 0)
-    let done = false
-    while (!done) {
-      const next = await reader.read()
-      done = next.done === true
-    }
-    controller.abort()
-  })
-
-  it('non-positive keepaliveMs disables heartbeats: idle stream emits zero extra bytes', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture({ keepaliveMs: 0 })
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    await reader.read() // snapshot
-    await new Promise((r) => setTimeout(r, 60))
-    const pending = reader.read()
-    const won = await Promise.race([pending.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 80))])
-    assert.equal(won, false, 'idle stream with keepalive disabled must emit zero bytes')
-    controller.abort()
-    await reader.cancel().catch(() => {})
-  })
-
-  it('pre-aborted request signal closes immediately without subscribing or starting keepalive timer', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture({ keepaliveMs: 10 })
-    const controller = new AbortController()
-    controller.abort()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    assert.ok(response.body)
-    assert.equal(hub.subscriberCount, 0, 'pre-aborted request must clean up subscription synchronously in start')
-    const reader = response.body.getReader()
-    const first = await reader.read()
-    assert.equal(first.done, true, 'pre-aborted stream must end immediately without emitting frames')
-    await new Promise((r) => setTimeout(r, 40))
-    assert.equal(hub.subscriberCount, 0)
-  })
-
-  it('resumed stream starts idle keepalive after pull-paced replay drains and still enforces byte backpressure', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture({ keepaliveMs: 10, maxPendingBytes: 360 })
-    hub.publish('notification', { level: 'info', title: 'first' })
-    const seq1 = hub.seq
-    hub.publish('notification', { level: 'info', title: 'second' })
-    hub.publish('notification', { level: 'info', title: 'third' })
-
-    const controller = new AbortController()
-    const url = `http://x/api/events?afterSeq=${seq1}&bootId=${encodeURIComponent(hub.bootId)}`
-    const response = hub.response(new Request(url, { signal: controller.signal }))
-    assert.equal(response.status, 200)
-    assert.ok(response.body)
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-
-    // Pull resumed handshake + 2 replayed frames + first post-drain keepalive.
-    const seen: string[] = []
-    let sawKeepalive = false
-    const deadline = Date.now() + 3_000
-    while (!sawKeepalive) {
-      assert.ok(Date.now() < deadline, 'timed out waiting for post-replay keepalive')
-      const chunk = await reader.read()
-      assert.equal(chunk.done, false)
-      const text = decoder.decode(chunk.value!)
-      if (text === ': keepalive\n\n') {
-        sawKeepalive = true
-      } else {
-        seen.push(text)
-      }
-    }
-    const joined = seen.join('')
-    assert.match(joined, /event: resumed/)
-    assert.match(joined, /"title":"second"/)
-    assert.match(joined, /"title":"third"/)
-
-    // Stop reading: keepalive accumulation must hit maxPendingBytes and close the slow consumer cleanly.
-    await waitFor(() => hub.subscriberCount === 0)
-    let done = false
-    while (!done) {
-      done = (await reader.read()).done === true
-    }
-    controller.abort()
-  })
-})
-
 describe('EventHub transient conversation.live.delta protocol', { timeout: 60_000 }, () => {
-  it('emits full conversation.live on baseline then compact LCP conversation.live.delta, resetting after terminal upsert/delete/inactive', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture({ keepaliveMs: 0 })
+  it('emits full conversation.live on baseline then compact LCP conversation.live.delta, resetting after terminal upsert/delete/inactive', { timeout: 60_000 }, () => {
+    const { hub } = makeFixture()
     const inProcessFrames: Array<{ live: { text: string; rev?: number } }> = []
     const hostDispatched: Array<{ type: string; live?: { text: string; rev?: number } }> = []
     hub.subscribeTransientLive((f) => inProcessFrames.push(f))
@@ -1180,13 +916,10 @@ describe('EventHub transient conversation.live.delta protocol', { timeout: 60_00
       hostDispatched.push(ev as { type: string; live?: { text: string; rev?: number } })
     })
 
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    const frames: Array<{ event: string; data: unknown }> = []
-    const reading = readAll(response, (text) => {
-      for (const f of parseSse(text)) frames.push(f)
-    })
-    await waitFor(() => frames.length >= 1)
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
+    const frames = (): RecordedFrame[] => sink.frames.slice(1) // skip the snapshot handshake
 
     const longPrefix = 'A'.repeat(2000)
     // 1. First transient live -> full `conversation.live` with rev: 1
@@ -1213,19 +946,18 @@ describe('EventHub transient conversation.live.delta protocol', { timeout: 60_00
       },
       updatedAt: 1100,
     })
-    await waitFor(() => frames.length >= 3)
 
-    assert.equal(frames[1]?.event, 'conversation.live')
-    const f1 = frames[1]?.data as { live: { text: string; rev?: number } }
+    assert.equal(frames()[0]?.name, 'conversation.live')
+    const f1 = frames()[0]!.data as { live: { text: string; rev?: number } }
     assert.equal(f1.live.rev, 1)
     assert.equal(f1.live.text.length, 2000)
 
-    assert.equal(frames[2]?.event, 'conversation.live.delta')
-    const f2 = frames[2]?.data as { delta: { baseRev: number; rev: number; text?: [number, string] } }
+    assert.equal(frames()[1]?.name, 'conversation.live.delta')
+    const f2 = frames()[1]!.data as { delta: { baseRev: number; rev: number; text?: [number, string] } }
     assert.equal(f2.delta.baseRev, 1)
     assert.equal(f2.delta.rev, 2)
     assert.deepEqual(f2.delta.text, [2000, ' world'])
-    assert.ok(JSON.stringify(f2).length < 400, 'delta frame must stay compact instead of resending 2KB prefix')
+    assert.ok(frames()[1]!.bytes.byteLength < 400, 'delta frame must stay compact instead of resending 2KB prefix')
 
     // In-process listeners & host dispatcher still receive un-stamped full ConversationLive (no `rev`)
     assert.equal(inProcessFrames.length, 2)
@@ -1242,32 +974,55 @@ describe('EventHub transient conversation.live.delta protocol', { timeout: 60_00
     // 3. Terminal conversation.upsert clears delta baseline -> next live emits full `conversation.live` (rev: 3)
     hub.publish('conversation.upsert', { ...summary(7, 'done'), status: 'idle' })
     hub.publishTransientLive({ conversationId: 7, text: 'new turn', tools: [], updatedAt: 1200 })
-    await waitFor(() => frames.length >= 5)
-    assert.equal(frames[4]?.event, 'conversation.live')
-    assert.equal((frames[4]?.data as { live: { rev?: number; text: string } }).live.rev, 3)
-    assert.equal((frames[4]?.data as { live: { rev?: number; text: string } }).live.text, 'new turn')
+    assert.equal(frames()[2]?.name, 'conversation.upsert', 'durable frames keep flowing on the same stream')
+    assert.equal(frames()[3]?.name, 'conversation.live')
+    assert.equal((frames()[3]!.data as { live: { rev?: number; text: string } }).live.rev, 3)
+    assert.equal((frames()[3]!.data as { live: { rev?: number; text: string } }).live.text, 'new turn')
 
     // 4. Inactive live clears delta baseline -> subsequent active live emits full `conversation.live`
     hub.publishTransientLive({ conversationId: 7, text: '', tools: [], updatedAt: 1300 })
     hub.publishTransientLive({ conversationId: 7, text: 'after idle', tools: [], updatedAt: 1400 })
-    await waitFor(() => frames.length >= 7)
-    assert.equal(frames[5]?.event, 'conversation.live.delta')
-    assert.equal(frames[6]?.event, 'conversation.live')
-    assert.equal((frames[6]?.data as { live: { text: string } }).live.text, 'after idle')
+    assert.equal(frames()[4]?.name, 'conversation.live.delta')
+    assert.equal(frames()[5]?.name, 'conversation.live')
+    assert.equal((frames()[5]!.data as { live: { text: string } }).live.text, 'after idle')
 
     // 5. conversation.deleted clears rev and baseline completely
     hub.publish('conversation.deleted', { conversationId: 7 })
     assert.equal(hub.currentSnapshot().conversationLives, undefined)
 
-    controller.abort()
-    await reading
+    handle.close()
     hub.close()
+  })
+
+  it('transient senders attach on goLive and detach on close; the handshake carries the live baseline for later deltas', { timeout: 60_000 }, () => {
+    const { hub } = makeFixture()
+    // Live before subscribing: the snapshot handshake must carry the exact rev baseline ...
+    hub.publishTransientLive({ conversationId: 1, text: 'streaming', tools: [], updatedAt: 1 })
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(sink.frames.length, 0, 'nothing is delivered before the handshake is written')
+    // (Transport contract: goLive() runs synchronously after openStream, so no transient baseline can drift in between.)
+    assert.equal(startStream(handle, sink), true)
+    assert.equal(((sink.frames[0]!.data as HelmxSnapshot).conversationLives?.[0] as { rev?: number } | undefined)?.rev, 1)
+    // ... so the next transient frame is a compact delta against baseRev 1 instead of a full re-send.
+    hub.publishTransientLive({ conversationId: 1, text: 'streaming more', tools: [], updatedAt: 2 })
+    assert.deepEqual(sink.names(), ['snapshot', 'conversation.live.delta'])
+    assert.equal(((sink.frames[1]!.data as { delta: { baseRev: number } }).delta).baseRev, 1)
+    handle.close()
+    const delivered = sink.frames.length
+    hub.publishTransientLive({ conversationId: 1, text: 'after close', tools: [], updatedAt: 3 })
+    assert.equal(sink.frames.length, delivered, 'closed stream receives no transient frames')
+    const resumed = hub.openStream(new RecordingEventSink(), { afterSeq: 0, bootId: hub.bootId })
+    assert.equal(resumed.replay.length, 0, 'transient frames never occupy ring slots')
+    resumed.close()
+    hub.close()
+    assert.equal(hub.subscriberCount, 0)
   })
 })
 
 describe('EventHub internalPayload & dispatchInternalOnly', { timeout: 60_000 }, () => {
   it('dispatchInternalOnly validates & redacts and invokes hostDispatcher without advancing seq, ring, or SSE subscribers', { timeout: 60_000 }, () => {
-    const { hub, persistedSeqs } = makeFixture({ initialSeq: 10, keepaliveMs: 0 })
+    const { hub, persistedSeqs } = makeFixture({ initialSeq: 10 })
     hub.redactFn = (t) => t.replaceAll('SECRET_VAL', '[REDACTED]')
     const sseFrames: HelmxEventFrame[] = []
     const hostEvents: unknown[] = []
@@ -1292,28 +1047,23 @@ describe('EventHub internalPayload & dispatchInternalOnly', { timeout: 60_000 },
     hub.close()
   })
 
-  it('publish with internalPayload sends payload to SSE/ring and redacted internalPayload to hostDispatcher atomically', { timeout: 60_000 }, async () => {
-    const { hub, persistedSeqs } = makeFixture({ initialSeq: 5, keepaliveMs: 0 })
+  it('publish with internalPayload sends payload to streams/ring and redacted internalPayload to hostDispatcher atomically', { timeout: 60_000 }, () => {
+    const { hub, persistedSeqs } = makeFixture({ initialSeq: 5 })
     hub.redactFn = (t) => t.replaceAll('RAW_SECRET', '[REDACTED]')
     const sseFrames: HelmxEventFrame[] = []
     const hostEvents: unknown[] = []
     hub.subscribe((frame) => sseFrames.push(frame))
     hub.setHostDispatcher((ev) => { hostEvents.push(ev) })
 
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    const receivedSse: Array<{ event: string; data: unknown }> = []
-    const reading = readAll(response, (text) => {
-      for (const f of parseSse(text)) receivedSse.push(f)
-    })
-    await waitFor(() => receivedSse.length >= 1)
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
 
     hub.publish(
       'conversation.entry',
       { conversationId: 2, entry: { id: '12', kind: 'pi.tool-result', data: { preview: 'short RAW_SECRET' } } },
       { internalPayload: { conversationId: 2, entry: { id: '12', kind: 'pi.tool-result', data: { full: 'full RAW_SECRET' } } } },
     )
-    await waitFor(() => receivedSse.length >= 2)
 
     assert.equal(hub.seq, 6)
     assert.deepEqual(persistedSeqs, [6])
@@ -1323,7 +1073,7 @@ describe('EventHub internalPayload & dispatchInternalOnly', { timeout: 60_000 },
       { preview: 'short [REDACTED]' },
     )
     assert.deepEqual(
-      ((receivedSse[1]?.data as HelmxEventFrame).event as { entry?: { data?: unknown } }).entry?.data,
+      ((sink.frames[1]!.data as HelmxEventFrame).event as { entry?: { data?: unknown } }).entry?.data,
       { preview: 'short [REDACTED]' },
     )
     assert.equal(hostEvents.length, 1)
@@ -1345,41 +1095,34 @@ describe('EventHub internalPayload & dispatchInternalOnly', { timeout: 60_000 },
     assert.equal(hub.seq, 6, 'atomic validation failure on internalPayload must not advance seq')
     assert.deepEqual(persistedSeqs, [6], 'atomic validation failure must not persist seq')
     assert.equal(sseFrames.length, 1, 'atomic validation failure must not broadcast SSE')
+    assert.equal(sink.frames.length, 2)
     assert.equal(hostEvents.length, 1)
 
-    // Replay ring serves projected SSE payload on resume.
-    controller.abort()
-    await reading
-    const resumeController = new AbortController()
-    const resumeResp = hub.response(
-      new Request(`http://x/api/events?afterSeq=5&bootId=${encodeURIComponent(hub.bootId)}`, {
-        signal: resumeController.signal,
-      }),
-    )
-    const replayed: Array<{ event: string; data: unknown }> = []
-    const readingResume = readAll(resumeResp, (text) => {
-      for (const f of parseSse(text)) replayed.push(f)
-    })
-    await waitFor(() => replayed.length >= 2)
+    // Replay ring serves projected payload on resume.
+    handle.close()
+    const replaySink = new RecordingEventSink()
+    const resumed = hub.openStream(replaySink, { afterSeq: 5, bootId: hub.bootId })
+    assert.deepEqual(resumed.handshake.map((f) => f.name), ['resumed'])
+    assert.deepEqual(resumed.replay.map((f) => f.name), ['conversation.entry'])
+    assert.equal(startStream(resumed, replaySink), true)
     assert.deepEqual(
-      ((replayed[1]?.data as HelmxEventFrame).event as { entry?: { data?: unknown } }).entry?.data,
+      ((replaySink.frames[1]!.data as HelmxEventFrame).event as { entry?: { data?: unknown } }).entry?.data,
       { preview: 'short [REDACTED]' },
     )
-    resumeController.abort()
-    await readingResume
+    resumed.close()
     hub.close()
   })
 })
 
 describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_000 }, () => {
-  it('emits diagnostics for throwing subscribers, transient streams/listeners, and sseStream consumers while preserving fault isolation', { timeout: 60_000 }, async () => {
+  it('emits diagnostics for throwing subscribers, transient streams/listeners, and sseStream consumers while preserving fault isolation', { timeout: 60_000 }, () => {
     const diagnostics: KernelDiagnosticEvent[] = []
     const secret = 'sk-events-diag-secret'
     const emitDiagnostic = createDiagnosticEmitter({
       sink: (event) => diagnostics.push(event),
       redact: (text) => text.replaceAll(secret, '[REDACTED]'),
     })
-    const { hub } = makeFixture({ keepaliveMs: 0, emitDiagnostic })
+    const { hub } = makeFixture({ emitDiagnostic })
 
     // 1. publish(): throwing subscriber is isolated while healthy peer receives frame.
     const healthySubFrames: HelmxEventFrame[] = []
@@ -1399,15 +1142,11 @@ describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_0
     offBadSub()
 
     // 2. publishTransientLive(): throwing transient stream sender & listener both isolate and emit diagnostics.
-    const controller = new AbortController()
-    const response = hub.response(new Request('http://x/api/events', { signal: controller.signal }))
-    const sseFrames: Array<{ event: string; data: unknown }> = []
-    const reading = readAll(response, (text) => {
-      for (const f of parseSse(text)) sseFrames.push(f)
-    })
-    await waitFor(() => sseFrames.length >= 1)
+    const sink = new RecordingEventSink()
+    const handle = hub.openStream(sink)
+    assert.equal(startStream(handle, sink), true)
 
-    const internals = hub as unknown as { transientStreamSenders: Set<(chunk: Uint8Array) => void> }
+    const internals = hub as unknown as { transientStreamSenders: Set<(frame: unknown) => void> }
     const brokenSender = (): void => {
       throw new Error('transient sender exploded')
     }
@@ -1427,7 +1166,7 @@ describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_0
         updatedAt: 2_000,
       }),
     )
-    await waitFor(() => sseFrames.some((f) => f.event === 'conversation.live'))
+    assert.ok(sink.names().includes('conversation.live'))
     assert.deepEqual(healthyTransient, [7], 'healthy transient listener must still receive frame')
 
     const transientStreamDiag = diagnostics.find((d) => d.source === 'events.transient_stream')
@@ -1443,8 +1182,7 @@ describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_0
     internals.transientStreamSenders.delete(brokenSender)
     offBadTransient()
     offGoodTransient()
-    controller.abort()
-    await reading
+    handle.close()
 
     // 3. sseStream(): initial snapshot consume throw unsubscribes cleanly and emits events.stream_consumer.
     const countBeforeSnap = diagnostics.length
@@ -1459,7 +1197,7 @@ describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_0
     assert.match(diagnostics[countBeforeSnap]!.message, /snapshot/)
     assert.match(diagnostics[countBeforeSnap]!.error ?? '', /snapshot consumer exploded/)
 
-    // 4. openStream()/sseStream(): incremental frame consume throw unsubscribes and emits events.stream_consumer (not duplicate events.subscriber).
+    // 4. openBufferedSubscription()/sseStream(): incremental frame consume throw unsubscribes and emits events.stream_consumer (not duplicate events.subscriber).
     let seenSnap = false
     hub.sseStream(() => {
       if (!seenSnap) {
@@ -1478,6 +1216,23 @@ describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_0
     assert.match(diagnostics[countBeforeLive]!.message, /conversation\.upsert/)
     assert.equal(diagnostics[countBeforeLive]!.conversationId, 11)
     assert.match(diagnostics[countBeforeLive]!.error ?? '', /live consumer exploded/)
+
+    // 5. A sink whose send() throws is isolated the same way (diagnostic + eviction), never escaping publish().
+    const throwingSink: RecordingEventSink = Object.assign(new RecordingEventSink(), {
+      send: (): never => {
+        throw new Error('sink exploded')
+      },
+    })
+    const sinkHandle = hub.openStream(throwingSink)
+    hub.publish('conversation.upsert', summary(12, 'sink diag')) // buffered until goLive
+    assert.equal(hub.subscriberCount, 2)
+    const countBeforeSink = diagnostics.length
+    assert.equal(sinkHandle.goLive(), false, 'sink throwing during the buffered flush closes the stream')
+    assert.equal(hub.subscriberCount, 1, 'throwing sink must be evicted')
+    assert.equal(diagnostics[countBeforeSink]!.source, 'events.stream_consumer')
+    assert.equal(diagnostics[countBeforeSink]!.conversationId, 12)
+    assert.match(diagnostics[countBeforeSink]!.error ?? '', /sink exploded/)
+    assert.equal(throwingSink.closed, true)
 
     offGoodSub()
     hub.close()

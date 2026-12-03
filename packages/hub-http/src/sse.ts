@@ -1,21 +1,29 @@
 /**
- * Shared internal SSE stream lifecycle controller and primitives (reused by `EventHub.response`,
- * `SessionDocEventHub.response`, and `SessionDocEventHub.multiplexResponse`).
+ * SSE transport adapter for the kernel's event stream ports (`EventStreamSink` / `EventStreamHandle`).
  *
- * - `encodeSseChunk`: unified encoder along the publish/subscribe path (exact same bytes enter the ring and all subscribers);
- * - `SseStreamController`: single internal SSE lifecycle controller owning byte-bounded backpressure (`hwm=0`,
- *   `desiredSize = -queuedBytes`), optional pull-paced replay flushing (replay entries carry `liveBytes = 0` so ring memory
- *   is not double-counted while mid-flush live frames stay byte-bounded), idle `: keepalive` heartbeat timer (started once
- *   flush drains and routed through the unified byte budget), `Request.signal` abort binding, `ReadableStream.cancel`, and
- *   idempotent shutdown/cleanup.
+ * Owns everything wire-level: framing (`event: <name>\ndata: <json>\n\n`), response headers, byte-bounded
+ * backpressure (`hwm=0`, `desiredSize = -queuedBytes`), pull-paced replay flushing (replay entries carry
+ * `liveBytes = 0` so ring memory is not double-counted while mid-flush live frames stay byte-bounded),
+ * idle `: keepalive` heartbeat (started once replay drains and routed through the unified byte budget),
+ * `Request.signal` abort binding, `ReadableStream.cancel` and idempotent shutdown. Event semantics — seq/epoch,
+ * snapshot + replay windows, redaction, validation and the atomic subscribe -> snapshot -> goLive window — stay in
+ * `@helmx/kernel`; this module never inspects frame payloads.
  */
+import type { EventStreamFrame, EventStreamHandle, EventStreamSink } from '@helmx/kernel'
 
-/** SSE chunk encoder (single instance; publish, ring, replay, and all subscribers share the exact same bytes). */
-const SSE_ENCODER = new TextEncoder()
+/** Max unread bytes during the streaming phase (default 1 MiB; slow clients are closed explicitly rather than queued unboundedly). */
+export const DEFAULT_MAX_PENDING_BYTES = 1024 * 1024
 
-export function encodeSseChunk(name: string, data: unknown): Uint8Array {
-  return SSE_ENCODER.encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`)
+/** SSE idle heartbeat interval in ms (default 15s; comment lines go through the unified byte backpressure; <= 0 disables). */
+export const DEFAULT_KEEPALIVE_MS = 15_000
+
+export interface SseTransportOptions {
+  readonly maxPendingBytes: number
+  readonly keepaliveMs: number
 }
+
+const SSE_ENCODER = new TextEncoder()
+const SSE_DATA_SUFFIX: Uint8Array = SSE_ENCODER.encode('\n\n')
 
 /** Idle keepalive comment line (pre-encoded shared buffer; ignored by SSE parsers and never fabricates business events). */
 const KEEPALIVE_CHUNK: Uint8Array = SSE_ENCODER.encode(': keepalive\n\n')
@@ -28,30 +36,39 @@ const SSE_RESPONSE_HEADERS: Record<string, string> = {
   'x-accel-buffering': 'no',
 }
 
+/** Frame one kernel event (`name` + JSON bytes) as an SSE block; the single place the wire format is defined. */
+export function encodeSseFrame(frame: EventStreamFrame): Uint8Array {
+  const prefix = SSE_ENCODER.encode(`event: ${frame.name}\ndata: `)
+  const out = new Uint8Array(prefix.byteLength + frame.data.byteLength + SSE_DATA_SUFFIX.byteLength)
+  out.set(prefix, 0)
+  out.set(frame.data, prefix.byteLength)
+  out.set(SSE_DATA_SUFFIX, prefix.byteLength + frame.data.byteLength)
+  return out
+}
+
 /** Flush queue item: either a replay reference (`liveBytes = 0`) or a live frame arriving mid-flush (`liveBytes = byteLength`). */
 interface OutboundEntry {
   chunk: Uint8Array
   liveBytes: number
 }
 
-export interface SseStreamControllerOptions {
+export interface SseStreamControllerOptions extends SseTransportOptions {
   /**
    * Originating HTTP Request (retained until `close()`): in Node/undici, `request.signal` is linked to
    * its upstream `AbortSignal` through the `Request` wrapper, so holding only `request.signal` allows GC
    * of a temporary `Request` to sever upstream abort propagation.
    */
   readonly request: Request
-  readonly maxPendingBytes: number
-  readonly keepaliveMs: number
   /** Cleanup callback invoked at most once on stream shutdown (before closing the ReadableStream controller). */
   readonly onClose: () => void
 }
 
 /**
- * Unified internal SSE stream lifecycle controller shared across global `/api/events` and dedicated/multiplexed
- * session-doc SSE streams.
+ * Unified SSE stream lifecycle controller shared across the global `/api/events` stream and dedicated /
+ * multiplexed session-doc streams. Implements the kernel's `EventStreamSink`; live frames arrive as
+ * `EventStreamFrame` and are framed here.
  */
-export class SseStreamController {
+export class SseStreamController implements EventStreamSink {
   private request: Request | undefined
   private readonly signal: AbortSignal
   private readonly maxPendingBytes: number
@@ -85,6 +102,34 @@ export class SseStreamController {
     return this.isFlushing
   }
 
+  /** `EventStreamSink`: frame and deliver a live kernel event (see `sendChunk`). */
+  send(frame: EventStreamFrame): boolean {
+    return this.sendChunk(encodeSseFrame(frame))
+  }
+
+  /** `EventStreamSink`: idempotently stop the heartbeat, detach abort, invoke `onClose` (kernel unsubscribes) and close the stream. */
+  close(): void {
+    if (this.isClosed) return
+    this.isClosed = true
+    this.isFlushing = false
+    this.outbound = []
+    this.outboundHead = 0
+    this.outboundLiveBytes = 0
+    if (this.keepaliveTimer !== undefined) {
+      clearInterval(this.keepaliveTimer)
+      this.keepaliveTimer = undefined
+    }
+    this.signal.removeEventListener('abort', this.onAbort)
+    this.request = undefined
+    try {
+      this.onClose()
+    } finally {
+      const controller = this.controller
+      this.controller = undefined
+      closeControllerQuietly(controller)
+    }
+  }
+
   /**
    * Byte-bounded direct write onto the underlying ReadableStream controller:
    * returns `false` when closed/unattached, when `queuedBytes + chunk.byteLength > maxPendingBytes`
@@ -107,7 +152,7 @@ export class SseStreamController {
    * Deliver a live chunk: tails onto the pull-paced flush queue while replaying (charging `maxPendingBytes`),
    * otherwise writes directly with byte backpressure. Returns `false` on closed stream or slow-consumer overflow.
    */
-  send(chunk: Uint8Array): boolean {
+  private sendChunk(chunk: Uint8Array): boolean {
     if (this.isClosed) return false
     if (this.isFlushing) {
       if (this.outboundLiveBytes + chunk.byteLength > this.maxPendingBytes) return false
@@ -134,29 +179,6 @@ export class SseStreamController {
       if (!this.write(KEEPALIVE_CHUNK)) this.close()
     }, this.keepaliveMs)
     this.keepaliveTimer.unref?.()
-  }
-
-  /** Idempotently stop keepalive timer, detach abort listener, invoke `onClose`, and close the stream controller. */
-  close(): void {
-    if (this.isClosed) return
-    this.isClosed = true
-    this.isFlushing = false
-    this.outbound = []
-    this.outboundHead = 0
-    this.outboundLiveBytes = 0
-    if (this.keepaliveTimer !== undefined) {
-      clearInterval(this.keepaliveTimer)
-      this.keepaliveTimer = undefined
-    }
-    this.signal.removeEventListener('abort', this.onAbort)
-    this.request = undefined
-    try {
-      this.onClose()
-    } finally {
-      const controller = this.controller
-      this.controller = undefined
-      closeControllerQuietly(controller)
-    }
   }
 
   /** Build the SSE `Response` (`hwm=0` + `byteLength` sizing + standard SSE headers). */
@@ -218,4 +240,33 @@ function closeControllerQuietly(controller: ReadableStreamDefaultController<Uint
   } catch {
     // Already closed: idempotent.
   }
+}
+
+/**
+ * Open one kernel event stream as an SSE `Response`: the controller is the kernel's sink, so `open` subscribes and samples
+ * the handshake synchronously before the stream exists (no frame lost between subscription and snapshot). `open` failures
+ * propagate to the caller after the kernel unsubscribed; the stream `start` then writes the handshake, stages replay for
+ * pull-paced draining and calls `goLive()`, which releases buffered newer frames and joins the transient senders.
+ * Keepalive starts once replay drains (or immediately when there is nothing to replay). Request abort, `cancel`, runtime
+ * shutdown and `closeFor*` all converge on the same idempotent teardown from either side.
+ */
+export function eventStreamResponse(
+  open: (sink: EventStreamSink) => EventStreamHandle,
+  options: { readonly request: Request } & SseTransportOptions,
+): Response {
+  let handle: EventStreamHandle | undefined
+  const stream = new SseStreamController({ ...options, onClose: () => handle?.close() })
+  const opened = open(stream)
+  handle = opened
+  return stream.toResponse(() => {
+    for (const frame of opened.handshake) {
+      if (!stream.write(encodeSseFrame(frame))) {
+        stream.close()
+        return
+      }
+    }
+    stream.beginReplayFlush(opened.replay.map(encodeSseFrame))
+    if (!opened.goLive()) return
+    if (!stream.flushing) stream.startKeepalive()
+  })
 }

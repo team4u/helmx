@@ -1,10 +1,4 @@
-/** Backpressure and heartbeat defaults shared by `EventHub` and `SessionDocEventHub` (both stream through `../sse-stream.js`). */
+/** Frame-count cap shared by `EventHub` and `SessionDocEventHub` (transport byte budgets and heartbeats live in `@helmx/hub-http`). */
 
-/** Max pending frames buffered between subscription setup and snapshot flush (overflow flags slow client and closes stream to reconnect). */
+/** Max pending frames buffered between subscription setup and goLive (overflow flags a slow consumer and closes the stream to reconnect). */
 export const MAX_PENDING_EVENTS = 512
-
-/** Max unread bytes during streaming phase (default 1 MiB, overridable via maxPendingBytes, e.g. small values in tests). */
-export const DEFAULT_MAX_PENDING_BYTES = 1024 * 1024
-
-/** SSE idle heartbeat interval (default 15s; comment lines go through unified byte backpressure; overridable via keepaliveMs in tests). */
-export const DEFAULT_KEEPALIVE_MS = 15_000

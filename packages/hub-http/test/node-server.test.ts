@@ -17,6 +17,7 @@ import { EventEmitter } from 'node:events'
 import type http from 'node:http'
 import type { HubListenInfo } from '@helmx/kernel'
 import { startHub, writeWebResponse, type HttpEventHub, type NodeServerKernelTarget } from '../src/index.js'
+import { serializeEventFrame, type EventStreamHandle, type EventStreamSink } from '@helmx/kernel'
 
 // ---------------------------------------------------------------------------
 // writeWebResponse: mock `ServerResponse` objects
@@ -123,34 +124,24 @@ test('writeWebResponse: streaming response rejects on res error and destroys (ca
 // startHub: real listener with a minimal kernel stub
 // ---------------------------------------------------------------------------
 
-/** Minimal kernel: bearer gate only (`verifyToken` configurable) plus an SSE event hub counting live subscriptions. */
+/** Minimal kernel: bearer gate only (`verifyToken` configurable) plus an event hub counting live stream handles. */
 class CountingEventHub implements HttpEventHub {
   live = 0
-  response(request: Request): Response {
+  openStream(sink: EventStreamSink): EventStreamHandle {
     this.live += 1
-    const encoder = new TextEncoder()
-    let closed = false
-    const stream = new ReadableStream<Uint8Array>({
-      start: (controller) => {
-        controller.enqueue(encoder.encode('event: snapshot\ndata: {"seq":0}\n\n'))
-        request.signal.addEventListener('abort', () => {
-          if (closed) return
-          closed = true
-          this.live -= 1
-          try {
-            controller.close()
-          } catch {
-            /* already closed */
-          }
-        })
-      },
-      cancel: () => {
-        if (closed) return
-        closed = true
-        this.live -= 1
-      },
-    })
-    return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } })
+    let open = true
+    const close = (): void => {
+      if (!open) return
+      open = false
+      this.live -= 1
+      sink.close()
+    }
+    return {
+      handshake: [serializeEventFrame('snapshot', { seq: 0 })],
+      replay: [],
+      goLive: (): boolean => open,
+      close,
+    }
   }
 }
 

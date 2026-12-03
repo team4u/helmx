@@ -15,8 +15,9 @@
  * verbatim (`null` stays `null`, while `undefined` violates the output contract and returns 500).
  */
 import { HelmxError, type ProcessTokenScope } from '@helmx/protocol'
-import type { EventHub } from '@helmx/kernel'
+import type { EventHub, EventResumeCredentials } from '@helmx/kernel'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
+import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, eventStreamResponse, type SseTransportOptions } from './sse.js'
 import { assertProcessAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
 import type { RouteContext } from './route-context.js'
@@ -42,7 +43,8 @@ import { handlePluginsDomain, handleActionsDomain, type PluginRoutesTarget } fro
 import { handleArtifactsDomain, handleSkillsDomain, type AssetRoutesTarget } from './asset-routes.js'
 import { handleSessionDocsDomain, type SessionDocRoutesTarget } from './session-doc-routes.js'
 
-export type HttpEventHub = Pick<EventHub, 'response'>
+/** Global event stream port: the kernel owns subscribe/snapshot/replay/goLive; this package frames SSE (see `sse.ts`). */
+export type HttpEventHub = Pick<EventHub, 'openStream'>
 
 export type CoreRoutesTarget = AuthRoutesTarget &
   ConversationRoutesTarget &
@@ -60,6 +62,15 @@ export type CoreRoutesTarget = AuthRoutesTarget &
 export interface HandleApiOptions {
   readonly authKind?: 'user' | 'process'
   readonly processScope?: ProcessTokenScope
+  /** SSE transport budgets (byte backpressure cap / idle heartbeat); defaults suit production, tests tighten them. */
+  readonly sse?: Partial<SseTransportOptions>
+}
+
+export function resolveSseTransportOptions(sse?: Partial<SseTransportOptions>): SseTransportOptions {
+  return {
+    maxPendingBytes: sse?.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES,
+    keepaliveMs: sse?.keepaliveMs ?? DEFAULT_KEEPALIVE_MS,
+  }
 }
 
 export async function handleApi(
@@ -81,6 +92,7 @@ export async function handleApi(
     segments: segments.map((s) => decodeSegment(s)),
     url,
     authKind,
+    sse: resolveSseTransportOptions(options?.sse),
     ...(processScope !== undefined ? { processScope } : {}),
     assertProcessAuth: (policy, action) =>
       assertProcessAuth({ authKind, processScope }, kernel, policy, action),
@@ -129,7 +141,7 @@ async function dispatch(
   // ---- events: global SSE (the only top-level endpoint outside a domain module) --------------------------
   if (head === 'events') {
     if (ctx.method === 'GET' && ctx.segments[1] === undefined) {
-      return kernel.events.response(ctx.request)
+      return eventsResponse(kernel.events, ctx)
     }
     return errorResponse(redactor, 404, 'not_found', 'route not found')
   }
@@ -137,6 +149,48 @@ async function dispatch(
   const handler = Object.hasOwn(DOMAIN_HANDLERS, head) ? DOMAIN_HANDLERS[head] : undefined
   if (handler === undefined) return errorResponse(redactor, 404, 'not_found', 'route not found')
   return handler(ctx, kernel, redactor)
+}
+
+/**
+ * `GET /api/events[?afterSeq=N&bootId=...]`: resume credentials are an HTTP concern and validated here; the kernel
+ * decides eligibility (same epoch + contiguous ring coverage) and falls back to a snapshot by itself.
+ */
+function eventsResponse(port: HttpEventHub, ctx: RouteContext): Response {
+  const resume = parseEventResumeQuery(ctx.request)
+  return eventStreamResponse((sink) => port.openStream(sink, resume), { request: ctx.request, ...ctx.sse })
+}
+
+/**
+ * Parse `?afterSeq`/`?bootId` resume parameters: omitted means normal connection; when present, both must be paired,
+ * unique, and well-formed (non-negative safe integer / 1..64 non-empty string). Malformed or duplicated params fail with
+ * `400 invalid_input` rather than partially resuming (URLSearchParams.get would silently ignore duplicate params, so reject
+ * explicitly via getAll).
+ */
+export function parseEventResumeQuery(request: Request): EventResumeCredentials | undefined {
+  let params: URLSearchParams
+  try {
+    params = new URL(request.url).searchParams
+  } catch {
+    throw new HelmxError('invalid_input', 'cannot parse request URL query parameters', 400)
+  }
+  const afterSeqAll = params.getAll('afterSeq')
+  const bootIdAll = params.getAll('bootId')
+  if (afterSeqAll.length > 1 || bootIdAll.length > 1) {
+    throw new HelmxError('invalid_input', '?afterSeq and ?bootId must not be specified multiple times', 400)
+  }
+  if (afterSeqAll.length === 0 && bootIdAll.length === 0) return undefined
+  if (afterSeqAll.length === 0 || bootIdAll.length === 0) {
+    throw new HelmxError('invalid_input', '?afterSeq and ?bootId must be provided together to resume', 400)
+  }
+  const afterSeqRaw = afterSeqAll[0]!
+  const bootIdRaw = bootIdAll[0]!
+  if (!/^\d{1,16}$/.test(afterSeqRaw) || !Number.isSafeInteger(Number(afterSeqRaw))) {
+    throw new HelmxError('invalid_input', 'afterSeq must be a non-negative safe integer', 400)
+  }
+  if (bootIdRaw.length === 0 || bootIdRaw.length > 64) {
+    throw new HelmxError('invalid_input', 'bootId must be a non-empty string of length 1..64', 400)
+  }
+  return { afterSeq: Number(afterSeqRaw), bootId: bootIdRaw }
 }
 
 /**

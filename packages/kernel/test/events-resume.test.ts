@@ -1,14 +1,13 @@
 /**
- * EventHub short-disconnect resume (?afterSeq+?bootId / ring buffer / resumed control frame) tests.
+ * EventHub short-disconnect resume (?afterSeq+?bootId / ring buffer / resumed control frame) port contract tests.
  *
  * Covers:
  * - Zero-event same-process resume (afterSeq == headSeq, including non-zero initialSeq) and gapless 5-frame catch-up
- *   (including frames published after response() creation before stream reads drain);
+ *   (including frames published after the stream was opened before goLive drains them);
  * - Cross-instance equal seq forces snapshot (different bootId never resumes even if new ring happens to match);
  * - Ring eviction by count/bytes and oversized single-frame budget (clearing ring prevents skipping missed frames while letting later frames resume);
- * - Future seq falls back to snapshot; malformed query params return explicit 400;
- * - Step-by-step pull-based replay backpressure (replays exceeding maxPendingBytes still succeed for active readers, while unread stalled streams close cleanly);
- * - Abort/cancel cleans up subscriptions with zero leaks; snapshot injects current bootId.
+ * - Future seq falls back to snapshot (malformed credentials are rejected by the HTTP transport, covered in `@helmx/hub-http`);
+ * - Abort/close cleans up subscriptions with zero leaks; snapshot injects current bootId.
  */
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'node:test'
@@ -19,7 +18,8 @@ import {
   type HelmxResumedFrame,
   type HelmxSnapshot,
 } from '@helmx/protocol'
-import { EventHub, type HostDispatchedEvent } from '../src/runtime/events.js'
+import { EventHub, type EventResumeCredentials, type EventStreamHandle, type HostDispatchedEvent } from '../src/runtime/events.js'
+import { RecordingEventSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
 import { waitFor } from './helpers.js'
 
 interface HubFixture {
@@ -30,10 +30,8 @@ interface HubFixture {
 function makeHub(opts?: {
   bootId?: string
   initialSeq?: number
-  maxPendingBytes?: number
   ringMaxFrames?: number
   ringMaxBytes?: number
-  keepaliveMs?: number
   /** Override persistSeq (e.g., inject throw); defaults to appending to fixture.persisted. */
   persistSeq?: (seq: number) => void
 }): HubFixture {
@@ -43,62 +41,31 @@ function makeHub(opts?: {
     bootId: opts?.bootId,
     snapshot: () => ({ seq: opts?.initialSeq ?? 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }),
     persistSeq: opts?.persistSeq ?? ((seq) => persisted.push(seq)),
-    ...(opts?.maxPendingBytes !== undefined ? { maxPendingBytes: opts.maxPendingBytes } : {}),
     ...(opts?.ringMaxFrames !== undefined ? { ringMaxFrames: opts.ringMaxFrames } : {}),
     ...(opts?.ringMaxBytes !== undefined ? { ringMaxBytes: opts.ringMaxBytes } : {}),
-    ...(opts?.keepaliveMs !== undefined ? { keepaliveMs: opts.keepaliveMs } : {}),
   })
   return { hub, persisted }
 }
 
-function eventsUrl(afterSeq: number, bootId: string): string {
-  return `http://x/api/events?afterSeq=${afterSeq}&bootId=${encodeURIComponent(bootId)}`
+function eventsUrl(afterSeq: number, bootId: string): EventResumeCredentials {
+  return { afterSeq, bootId }
 }
 
-/** Parse SSE payload chunks into { event, data } frames (skipping comment keepalive lines). */
-function parseSse(text: string): Array<{ event: string; data: unknown }> {
-  const frames: Array<{ event: string; data: unknown }> = []
-  for (const block of text.split('\n\n')) {
-    if (block.trim() === '' || block.trimStart().startsWith(':')) continue
-    let event = 'message'
-    let data = ''
-    for (const line of block.split('\n')) {
-      if (line.startsWith('event: ')) event = line.slice('event: '.length)
-      else if (line.startsWith('data: ')) data += line.slice('data: '.length)
-    }
-    frames.push({ event, data: data === '' ? null : (JSON.parse(data) as unknown) })
-  }
-  return frames
-}
-
-/** Open SSE stream and accumulate parsed frames; await reading termination on abort(). */
-function connect(hub: EventHub, url: string): {
-  response: Response
-  frames: Array<{ event: string; data: unknown }>
-  abort: () => Promise<void>
+/** Open a stream and drive it like the HTTP transport (handshake -> replay -> goLive); frames accumulate parsed frames. */
+function connect(hub: EventHub, resume?: EventResumeCredentials): {
+  handle: EventStreamHandle
+  sink: RecordingEventSink
+  frames: RecordedFrame[]
+  abort: () => void
 } {
-  const controller = new AbortController()
-  const response = hub.response(new Request(url, { signal: controller.signal }))
-  const frames: Array<{ event: string; data: unknown }> = []
-  const reading = (async () => {
-    const reader = response.body!.getReader()
-    const decoder = new TextDecoder()
-    let all = ''
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      all += decoder.decode(value, { stream: true })
-      frames.length = 0
-      for (const frame of parseSse(all)) frames.push(frame)
-    }
-  })()
+  const sink = new RecordingEventSink()
+  const handle = hub.openStream(sink, resume)
+  startStream(handle, sink)
   return {
-    response,
-    frames,
-    abort: async () => {
-      controller.abort()
-      await reading.catch(() => {})
-    },
+    handle,
+    sink,
+    frames: sink.frames,
+    abort: () => handle.close(),
   }
 }
 
@@ -121,7 +88,7 @@ describe('EventHub resume: same-process catch-up', { timeout: 60_000 }, () => {
   it('zero-event resume: afterSeq == headSeq starts with resumed frame, followed by normal live frames', { timeout: 60_000 }, async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     const beforeSnap = Date.now()
-    const first = connect(hub, 'http://x/api/events')
+    const first = connect(hub)
     await waitFor(() => first.frames.length >= 1)
     const afterSnap = Date.now()
     const snap = first.frames[0]?.data as HelmxSnapshot
@@ -134,14 +101,14 @@ describe('EventHub resume: same-process catch-up', { timeout: 60_000 }, () => {
         snap.serverTime <= afterSnap,
       `snapshot must carry recent serverTime in [${beforeSnap}, ${afterSnap}], got ${String(snap.serverTime)}`,
     )
-    await first.abort()
+    first.abort()
 
     const beforeResume = Date.now()
     const resumed = connect(hub, eventsUrl(0, 'b1'))
     await waitFor(() => resumed.frames.length >= 1)
     const afterResume = Date.now()
     const resumedData = resumed.frames[0]?.data as HelmxResumedFrame
-    assert.equal(resumed.frames[0]?.event, 'resumed')
+    assert.equal(resumed.frames[0]?.name, 'resumed')
     assert.ok(
       typeof resumedData.serverTime === 'number' &&
         Number.isSafeInteger(resumedData.serverTime) &&
@@ -156,10 +123,10 @@ describe('EventHub resume: same-process catch-up', { timeout: 60_000 }, () => {
       'zero-catch-up resume must start with resumed {bootId, seq, headSeq, conversationLives, serverTime}',
     )
     hub.publish('notification', { level: 'info', title: 'live after zero catch-up' })
-    await waitFor(() => resumed.frames.some((f) => f.event === 'notification'))
+    await waitFor(() => resumed.frames.some((f) => f.name === 'notification'))
     assert.deepEqual((resumed.frames[1]?.data as HelmxEventFrame).event, { type: 'notification', level: 'info', title: 'live after zero catch-up' })
     assert.equal(hub.subscriberCount, 1)
-    await resumed.abort()
+    resumed.abort()
     assert.equal(hub.subscriberCount, 0)
   })
 
@@ -171,7 +138,7 @@ describe('EventHub resume: same-process catch-up', { timeout: 60_000 }, () => {
     assert.equal(typeof data.serverTime, 'number')
     const { serverTime: _st, ...rest } = data
     assert.deepEqual(rest, { bootId: 'b1', seq: 7, headSeq: 7, conversationLives: [] })
-    await resumed.abort()
+    resumed.abort()
   })
 
   it('catches up 5 buffered frames without gaps or duplicates, including overlapping live publishes', { timeout: 60_000 }, async () => {
@@ -181,17 +148,17 @@ describe('EventHub resume: same-process catch-up', { timeout: 60_000 }, () => {
     // Publish 2 live frames right after opening stream response: subscriber queue bridges smoothly past replay.
     const resumed = connect(hub, eventsUrl(0, 'b1'))
     publishNotes(hub, 2, { startTitle: 6 })
-    await waitFor(() => resumed.frames.filter((f) => f.event === 'notification').length >= 7)
-    await resumed.abort()
+    await waitFor(() => resumed.frames.filter((f) => f.name === 'notification').length >= 7)
+    resumed.abort()
 
     const data = resumed.frames[0]?.data as HelmxResumedFrame
     assert.equal(typeof data.serverTime, 'number')
     const { serverTime: _st, ...rest } = data
     assert.deepEqual(rest, { bootId: 'b1', seq: 0, headSeq: 5, conversationLives: [] })
-    const notes = resumed.frames.filter((f) => f.event === 'notification').map((f) => (f.data as HelmxEventFrame).seq)
+    const notes = resumed.frames.filter((f) => f.name === 'notification').map((f) => (f.data as HelmxEventFrame).seq)
     assert.deepEqual(notes, [1, 2, 3, 4, 5, 6, 7], 'buffered 6..7 seamlessly join replayed 1..5 in exact sequence')
     const titles = resumed.frames
-      .filter((f) => f.event === 'notification')
+      .filter((f) => f.name === 'notification')
       .map((f) => ((f.data as HelmxEventFrame).event as { title?: string }).title)
     assert.deepEqual(titles, ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7'])
   })
@@ -211,8 +178,8 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
 
     const resumed = connect(hub2, eventsUrl(5, 'b1'))
     await waitFor(() => resumed.frames.length >= 1)
-    await resumed.abort()
-    assert.equal(resumed.frames[0]?.event, 'snapshot', 'different process must never resume incrementally: emit snapshot')
+    resumed.abort()
+    assert.equal(resumed.frames[0]?.name, 'snapshot', 'different process must never resume incrementally: emit snapshot')
     const snap = resumed.frames[0]?.data as HelmxSnapshot
     assert.equal(snap.bootId, 'b2', 'snapshot conveys new bootId for client credential update')
     assert.equal(snap.seq, 7)
@@ -224,19 +191,19 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
     // afterSeq=1 needs 2..5, 2 was evicted -> snapshot.
     const missed = connect(hub, eventsUrl(1, 'b1'))
     await waitFor(() => missed.frames.length >= 1)
-    await missed.abort()
-    assert.equal(missed.frames[0]?.event, 'snapshot', 'cache miss must never resume past evicted gap')
+    missed.abort()
+    assert.equal(missed.frames[0]?.name, 'snapshot', 'cache miss must never resume past evicted gap')
 
     // afterSeq=2 is covered by ring (needs 3..5) -> resumed.
     const covered = connect(hub, eventsUrl(2, 'b1'))
-    await waitFor(() => covered.frames.filter((f) => f.event === 'notification').length >= 3)
-    await covered.abort()
+    await waitFor(() => covered.frames.filter((f) => f.name === 'notification').length >= 3)
+    covered.abort()
     const coveredData = covered.frames[0]?.data as HelmxResumedFrame
     assert.equal(typeof coveredData.serverTime, 'number')
     const { serverTime: _coveredSt, ...coveredRest } = coveredData
     assert.deepEqual(coveredRest, { bootId: 'b1', seq: 2, headSeq: 5, conversationLives: [] })
     assert.deepEqual(
-      covered.frames.filter((f) => f.event === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
+      covered.frames.filter((f) => f.name === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
       [3, 4, 5],
     )
   })
@@ -247,14 +214,14 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
     publishNotes(hub, 3, { bodyLength: 950 }) // ring retains only [3]
     const missed = connect(hub, eventsUrl(1, 'b1'))
     await waitFor(() => missed.frames.length >= 1)
-    await missed.abort()
-    assert.equal(missed.frames[0]?.event, 'snapshot', 'needs 2..3 while 2 was evicted by byte budget')
+    missed.abort()
+    assert.equal(missed.frames[0]?.name, 'snapshot', 'needs 2..3 while 2 was evicted by byte budget')
 
     const covered = connect(hub, eventsUrl(2, 'b1'))
-    await waitFor(() => covered.frames.filter((f) => f.event === 'notification').length >= 1)
-    await covered.abort()
+    await waitFor(() => covered.frames.filter((f) => f.name === 'notification').length >= 1)
+    covered.abort()
     assert.deepEqual(
-      covered.frames.filter((f) => f.event === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
+      covered.frames.filter((f) => f.name === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
       [3],
     )
   })
@@ -269,15 +236,15 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
     // afterSeq=2 needs 3..5: unbuffered large frame 3 prevents catch-up -> snapshot (never falsely skips 3).
     const missed = connect(hub, eventsUrl(2, 'b1'))
     await waitFor(() => missed.frames.length >= 1)
-    await missed.abort()
-    assert.equal(missed.frames[0]?.event, 'snapshot', 'oversized frame must not be skipped on resume')
+    missed.abort()
+    assert.equal(missed.frames[0]?.name, 'snapshot', 'oversized frame must not be skipped on resume')
 
     // afterSeq=3 only needs 4..5: resumes cleanly (clearing ring earlier does not poison later range).
     const after = connect(hub, eventsUrl(3, 'b1'))
-    await waitFor(() => after.frames.filter((f) => f.event === 'notification').length >= 2)
-    await after.abort()
+    await waitFor(() => after.frames.filter((f) => f.name === 'notification').length >= 2)
+    after.abort()
     assert.deepEqual(
-      after.frames.filter((f) => f.event === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
+      after.frames.filter((f) => f.name === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
       [4, 5],
     )
   })
@@ -287,103 +254,23 @@ describe('EventHub resume: cross-process and gap snapshot fallback', { timeout: 
     publishNotes(hub, 3)
     const future = connect(hub, eventsUrl(4, 'b1'))
     await waitFor(() => future.frames.length >= 1)
-    await future.abort()
-    assert.equal(future.frames[0]?.event, 'snapshot')
+    future.abort()
+    assert.equal(future.frames[0]?.name, 'snapshot')
   })
 })
 
 // ---------------------------------------------------------------------------
-// Malformed resume credentials -> explicit 400
+// Unknown epoch credential
 // ---------------------------------------------------------------------------
 
-describe('EventHub resume: malformed credentials return explicit 400', { timeout: 60_000 }, () => {
-  const badCases: Array<{ url: string; label: string }> = [
-    { url: 'http://x/api/events?afterSeq=-1&bootId=b1', label: 'negative integer' },
-    { url: 'http://x/api/events?afterSeq=1.5&bootId=b1', label: 'decimal' },
-    { url: 'http://x/api/events?afterSeq=abc&bootId=b1', label: 'non-numeric' },
-    { url: 'http://x/api/events?afterSeq=1e3&bootId=b1', label: 'scientific notation' },
-    { url: 'http://x/api/events?afterSeq=0x1&bootId=b1', label: 'hexadecimal' },
-    { url: 'http://x/api/events?afterSeq=&bootId=b1', label: 'empty afterSeq' },
-    { url: 'http://x/api/events?afterSeq=99999999999999999&bootId=b1', label: '17-digit overflow' },
-    { url: 'http://x/api/events?afterSeq=9999999999999999&bootId=b1', label: 'exceeds MAX_SAFE_INTEGER' },
-    { url: 'http://x/api/events?afterSeq=1&bootId=', label: 'empty bootId' },
-    { url: `http://x/api/events?afterSeq=1&bootId=${'b'.repeat(65)}`, label: 'bootId > 64 chars' },
-    { url: 'http://x/api/events?afterSeq=1&bootId=b1&bootId=b2', label: 'duplicate bootId' },
-    { url: 'http://x/api/events?afterSeq=1&afterSeq=2&bootId=b1', label: 'duplicate afterSeq' },
-    { url: 'http://x/api/events?afterSeq=1', label: 'missing bootId' },
-    { url: 'http://x/api/events?bootId=b1', label: 'missing afterSeq' },
-  ]
-  for (const { url, label } of badCases) {
-    it(`${label} -> 400 invalid_input`, { timeout: 60_000 }, async () => {
-      const { hub } = makeHub({ bootId: 'b1' })
-      const response = hub.response(new Request(url))
-      assert.equal(response.status, 400, `${label} must return explicit 400`)
-      const body = (await response.json()) as { error?: { code?: string; message?: string } }
-      assert.equal(body.error?.code, 'invalid_input')
-      assert.ok(typeof body.error?.message === 'string' && body.error.message.length > 0)
-      assert.equal(hub.subscriberCount, 0, '400 path must not register subscriber')
-    })
-  }
-
-  it('unknown but well-formed bootId falls back to snapshot (cross-instance semantics)', { timeout: 60_000 }, async () => {
+describe('EventHub resume: unknown bootId', { timeout: 60_000 }, () => {
+  it('well-formed but unknown bootId falls back to snapshot (cross-instance semantics)', { timeout: 60_000 }, async () => {
     const { hub } = makeHub({ bootId: 'b1' })
     const t = connect(hub, eventsUrl(0, 'other-boot'))
-    assert.equal(t.response.status, 200)
-    assert.match(t.response.headers.get('content-type') ?? '', /^text\/event-stream/)
+    assert.deepEqual(t.handle.handshake.map((f) => f.name), ['snapshot'], 'resumed handshake only for the matching epoch')
     await waitFor(() => t.frames.length >= 1)
-    await t.abort()
-    assert.equal(t.frames[0]?.event, 'snapshot')
-  })
-})
-
-// ---------------------------------------------------------------------------
-// Backpressure & pull-paced replay
-// ---------------------------------------------------------------------------
-
-describe('EventHub resume: pull pacing and backpressure', { timeout: 60_000 }, () => {
-  it('total replay exceeding maxPendingBytes delivers reliably to fast consumers via pull pacing', { timeout: 60_000 }, async () => {
-    // ~44KB replay with 4KB buffer limit: bulk-enqueuing up front would trip limit; pull pacing delivers everything.
-    const { hub } = makeHub({ bootId: 'b1', maxPendingBytes: 4096, ringMaxBytes: 256 * 1024, keepaliveMs: 0 })
-    publishNotes(hub, 40, { bodyLength: 1000 })
-    const resumed = connect(hub, eventsUrl(0, 'b1'))
-    await waitFor(() => resumed.frames.filter((f) => f.event === 'notification').length >= 40, 10_000)
-    assert.equal(hub.subscriberCount, 1, 'fast consumer stays subscribed throughout large replay')
-    const seqs = resumed.frames.filter((f) => f.event === 'notification').map((f) => (f.data as HelmxEventFrame).seq)
-    assert.deepEqual(seqs, Array.from({ length: 40 }, (_, i) => i + 1), 'replayed sequences stay strictly contiguous')
-    await resumed.abort()
-    assert.equal(hub.subscriberCount, 0)
-  })
-
-  it('unreading consumer with live frames overflowing budget during catch-up closes stream cleanly without leaks', { timeout: 60_000 }, async () => {
-    const { hub } = makeHub({ bootId: 'b1', maxPendingBytes: 4096, ringMaxBytes: 256 * 1024, keepaliveMs: 0 })
-    publishNotes(hub, 20, { bodyLength: 1000 }) // ~22KB replay awaiting pull
-    const controller = new AbortController()
-    const response = hub.response(new Request(eventsUrl(0, 'b1'), { signal: controller.signal }))
-    // Unread stream: replay stalls while live publishes exceed 4KiB limit -> closes stream.
-    publishNotes(hub, 30, { bodyLength: 900, startTitle: 21 })
-    await waitFor(() => hub.subscriberCount === 0, 5000)
-    const reader = response.body!.getReader()
-    const decoder = new TextDecoder()
-    let text = ''
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      text += decoder.decode(value, { stream: true })
-    }
-    assert.match(text, /event: resumed/)
-    assert.ok(!text.includes('n21'), 'live frames must not enter closed stream')
-    controller.abort()
-  })
-
-  it('ReadableStream.cancel unsubscribes resumed streams with zero leaks', { timeout: 60_000 }, async () => {
-    const { hub } = makeHub({ bootId: 'b1' })
-    publishNotes(hub, 2)
-    const response = hub.response(new Request(eventsUrl(0, 'b1')))
-    const reader = response.body!.getReader()
-    await reader.read()
-    assert.equal(hub.subscriberCount, 1)
-    await reader.cancel()
-    assert.equal(hub.subscriberCount, 0, 'cancel unsubscribes immediately')
+    t.abort()
+    assert.equal(t.frames[0]?.name, 'snapshot')
   })
 })
 
@@ -426,14 +313,14 @@ describe('EventHub publish persistence ordering and ring contiguity', { timeout:
     assert.deepEqual(frames.map((f) => f.seq), [1, 2])
 
     const resumed = connect(hub, eventsUrl(0, 'b1'))
-    await waitFor(() => resumed.frames.filter((f) => f.event === 'notification').length >= 2)
-    await resumed.abort()
+    await waitFor(() => resumed.frames.filter((f) => f.name === 'notification').length >= 2)
+    resumed.abort()
     const resumedHead = resumed.frames[0]?.data as HelmxResumedFrame
     assert.equal(typeof resumedHead.serverTime, 'number')
     const { serverTime: _resumedSt, ...resumedHeadRest } = resumedHead
     assert.deepEqual(resumedHeadRest, { bootId: 'b1', seq: 0, headSeq: 2, conversationLives: [] })
     assert.deepEqual(
-      resumed.frames.filter((f) => f.event === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
+      resumed.frames.filter((f) => f.name === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
       [1, 2],
       'replay remains strictly contiguous after failed publish',
     )
@@ -445,8 +332,8 @@ describe('EventHub publish persistence ordering and ring contiguity', { timeout:
     ringOf(hub).splice(1, 1) // simulate middle corruption: [1,3,4]
     const conn = connect(hub, eventsUrl(1, 'b1')) // needs 2..4, 2 missing
     await waitFor(() => conn.frames.length >= 1)
-    await conn.abort()
-    assert.equal(conn.frames[0]?.event, 'snapshot', 'canResume contiguity check must reject ring gaps')
+    conn.abort()
+    assert.equal(conn.frames[0]?.name, 'snapshot', 'canResume contiguity check must reject ring gaps')
   })
 
   it('missing tail frame in ring falls back to snapshot so client does not stall below headSeq', { timeout: 60_000 }, async () => {
@@ -455,8 +342,8 @@ describe('EventHub publish persistence ordering and ring contiguity', { timeout:
     ringOf(hub).pop() // simulate dropped tail: headSeq=3 while ring ends at 2
     const conn = connect(hub, eventsUrl(0, 'b1'))
     await waitFor(() => conn.frames.length >= 1)
-    await conn.abort()
-    assert.equal(conn.frames[0]?.event, 'snapshot', 'ring tail != headSeq must never resume')
+    conn.abort()
+    assert.equal(conn.frames[0]?.name, 'snapshot', 'ring tail != headSeq must never resume')
   })
 
   it('non-contiguous append resets ring cleanly rather than spanning a gap', { timeout: 60_000 }, async () => {
@@ -469,19 +356,19 @@ describe('EventHub publish persistence ordering and ring contiguity', { timeout:
     // afterSeq=1 needs 2..3 -> snapshot.
     const missed = connect(hub, eventsUrl(1, 'b1'))
     await waitFor(() => missed.frames.length >= 1)
-    await missed.abort()
-    assert.equal(missed.frames[0]?.event, 'snapshot')
+    missed.abort()
+    assert.equal(missed.frames[0]?.name, 'snapshot')
 
     // afterSeq=2 needs only 3 -> resumes normally from rebuilt ring.
     const covered = connect(hub, eventsUrl(2, 'b1'))
-    await waitFor(() => covered.frames.filter((f) => f.event === 'notification').length >= 1)
-    await covered.abort()
+    await waitFor(() => covered.frames.filter((f) => f.name === 'notification').length >= 1)
+    covered.abort()
     const coveredHead = covered.frames[0]?.data as HelmxResumedFrame
     assert.equal(typeof coveredHead.serverTime, 'number')
     const { serverTime: _coveredHeadSt, ...coveredHeadRest } = coveredHead
     assert.deepEqual(coveredHeadRest, { bootId: 'b1', seq: 2, headSeq: 3, conversationLives: [] })
     assert.deepEqual(
-      covered.frames.filter((f) => f.event === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
+      covered.frames.filter((f) => f.name === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
       [3],
     )
   })
@@ -502,10 +389,10 @@ describe('EventHub bootId', { timeout: 60_000 }, () => {
 
   it('fresh connections without resume params start normally with snapshot carrying bootId', { timeout: 60_000 }, async () => {
     const { hub } = makeHub({ bootId: 'b1' })
-    const plain = connect(hub, 'http://x/api/events')
+    const plain = connect(hub)
     await waitFor(() => plain.frames.length >= 1)
-    await plain.abort()
-    assert.equal(plain.frames[0]?.event, 'snapshot')
+    plain.abort()
+    assert.equal(plain.frames[0]?.name, 'snapshot')
     assert.equal((plain.frames[0]?.data as HelmxSnapshot).bootId, 'b1')
   })
 })
@@ -569,19 +456,19 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
       // Replay from afterSeq=0 still hits ring [1,2,3] — transient frames never evict durable ring slots.
       const resumed = connect(hub, eventsUrl(0, 'b1'))
       try {
-        await waitFor(() => resumed.frames.filter((f) => f.event === 'notification').length >= 3)
-        assert.equal(resumed.frames[0]?.event, 'resumed')
+        await waitFor(() => resumed.frames.filter((f) => f.name === 'notification').length >= 3)
+        assert.equal(resumed.frames[0]?.name, 'resumed')
         const frameData = resumed.frames[0]?.data as HelmxResumedFrame
         assert.equal(frameData.seq, 0)
         assert.equal(frameData.headSeq, 3)
         assert.equal(frameData.conversationLives?.length, 1)
         assert.equal(frameData.conversationLives?.[0]?.text, 'delta-1499')
         assert.deepEqual(
-          resumed.frames.filter((f) => f.event === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
+          resumed.frames.filter((f) => f.name === 'notification').map((f) => (f.data as HelmxEventFrame).seq),
           [1, 2, 3],
         )
       } finally {
-        await resumed.abort()
+        resumed.abort()
       }
     } finally {
       hub.close()
@@ -596,7 +483,7 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
       dispatched.push(evt)
     })
 
-    const conn = connect(hub, 'http://x/api/events')
+    const conn = connect(hub)
     try {
       await waitFor(() => conn.frames.length >= 1)
       hub.publishTransientLive({
@@ -606,8 +493,8 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
         tools: [],
         updatedAt: 1000,
       })
-      await waitFor(() => conn.frames.some((f) => f.event === 'conversation.live'))
-      const liveFrame = conn.frames.find((f) => f.event === 'conversation.live')
+      await waitFor(() => conn.frames.some((f) => f.name === 'conversation.live'))
+      const liveFrame = conn.frames.find((f) => f.name === 'conversation.live')
       assert.deepEqual(liveFrame?.data, {
         live: {
           conversationId: 42,
@@ -631,7 +518,7 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
         },
       })
     } finally {
-      await conn.abort()
+      conn.abort()
       hub.close()
     }
   })
@@ -657,7 +544,7 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
 
       const resumed = connect(hub, eventsUrl(0, 'b1'))
       try {
-        await waitFor(() => resumed.frames.some((f) => f.event === 'resumed'))
+        await waitFor(() => resumed.frames.some((f) => f.name === 'resumed'))
         const frame = resumed.frames[0]?.data as HelmxResumedFrame
         assert.deepEqual(frame.conversationLives, [
           {
@@ -669,7 +556,7 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
           },
         ])
       } finally {
-        await resumed.abort()
+        resumed.abort()
       }
     } finally {
       hub.close()
@@ -683,13 +570,13 @@ describe('EventHub transient conversation.live separation and ring defaults', { 
       assert.equal(hub.seq, 300)
       const resumed = connect(hub, eventsUrl(0, 'b1'))
       try {
-        await waitFor(() => resumed.frames.filter((f) => f.event === 'notification').length >= 300)
-        assert.equal(resumed.frames[0]?.event, 'resumed', 'default 1024-frame ring covers 300 frames without falling back to snapshot')
+        await waitFor(() => resumed.frames.filter((f) => f.name === 'notification').length >= 300)
+        assert.equal(resumed.frames[0]?.name, 'resumed', 'default 1024-frame ring covers 300 frames without falling back to snapshot')
         const head = resumed.frames[0]?.data as HelmxResumedFrame
         assert.equal(head.seq, 0)
         assert.equal(head.headSeq, 300)
       } finally {
-        await resumed.abort()
+        resumed.abort()
       }
     } finally {
       hub.close()

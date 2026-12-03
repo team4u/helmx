@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
+import { handleApi } from '@helmx/hub-http'
 
 let fixture: HubTestEnv
 
@@ -109,7 +110,8 @@ test('真实组合：关闭时停止释放插件服务并结束仍连接的 SSE 
       ctx.service({ id: 'service', start() {}, stop() { stopped = true } })
     },
   })
-  const response = fixture.kernel.events.response(new Request('http://localhost/api/events'))
+  // Real HTTP dispatcher (SSE framing lives in @helmx/hub-http): the stream must end with the kernel.
+  const response = await handleApi(new Request('http://localhost/api/events'), fixture.kernel)
   const reader = response.body!.getReader()
   assert.equal((await reader.read()).done, false)
   await fixture.app.close()

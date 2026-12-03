@@ -20,7 +20,18 @@ export {
   compareStrictSemVer,
   hubVersion,
 } from './semver.js'
-export { EventHub, SessionDocEventHub, type SnapshotProvider } from './events.js'
+export {
+  EventHub,
+  SessionDocEventHub,
+  serializeEventFrame,
+  type EventResumeCredentials,
+  type EventStreamFrame,
+  type EventStreamHandle,
+  type EventStreamSink,
+  type SessionDocSnapshot,
+  type SessionDocTarget,
+  type SnapshotProvider,
+} from './events.js'
 export { AskService } from './asks.js'
 export { RuntimeAgentSpawn } from './runtime-agent-spawn.js'
 export { RuntimeOwnershipManager } from './runtime-ownership.js'

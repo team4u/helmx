@@ -43,8 +43,8 @@ let token: string | undefined
 let procToken: { token: string; dispose(): void } | undefined
 
 class TestEventHub implements HttpEventHub {
-  response(): Response {
-    return new Response(null, { status: 204 })
+  openStream(): never {
+    throw new HelmxError('not_implemented', 'global event stream is not wired in this test kernel', 501)
   }
 }
 

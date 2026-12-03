@@ -50,7 +50,7 @@ import { ScopedSkillService } from '../src/runtime/scoped-skills.js'
 import { TurnContextAssembler } from '../src/runtime/turn-context.js'
 import { createLoadSkillTool } from '../src/runtime/tools/skill-tools.js'
 import { registerSkillCoreActions } from '../src/runtime/core-actions/skill.js'
-import { handleSkillsDomain, decodeSegment } from '@helmx/hub-http'
+import { handleSkillsDomain, decodeSegment, DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES } from '@helmx/hub-http'
 import { PluginHost } from '../src/plugins/index.js'
 
 const makeConversation = (id: number, over: Partial<ConversationSummary> = {}): ConversationSummary =>
@@ -720,6 +720,7 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
       request: new Request(`http://hub/api/skills/scoped/catalog?nodeId=local&cwd=${encodeURIComponent(wsA)}`),
       method: 'GET',
       segments: ['skills', 'scoped', 'catalog'].map(decodeSegment),
+      sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS },
       url: new URL(`http://hub/api/skills/scoped/catalog?nodeId=local&cwd=${encodeURIComponent(wsA)}`),
     },
     { skills: env.skills, scopedSkills: env.scopedSkills },
@@ -734,6 +735,7 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
       request: new Request(`http://hub/api/skills/node-only?path=${encodeURIComponent('references/guide.md')}&nodeId=local&cwd=${encodeURIComponent(wsA)}`),
       method: 'GET',
       segments: ['skills', 'node-only'].map(decodeSegment),
+      sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS },
       url: new URL(`http://hub/api/skills/node-only?path=${encodeURIComponent('references/guide.md')}&nodeId=local&cwd=${encodeURIComponent(wsA)}`),
     },
     { skills: env.skills, scopedSkills: env.scopedSkills },

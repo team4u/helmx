@@ -34,6 +34,7 @@ import { errorResponse, jsonOk, readJsonBody, type JsonRedactor } from './http-u
 import { assertProcessRequestAuth } from './process-auth.js'
 import { decodeSegment, findPluginRoute } from './route-match.js'
 import { snapshotDocOf } from './session-doc-routes.js'
+import { eventStreamResponse } from './sse.js'
 import { concatUint8Arrays, readBoundedChunks, stitchRemainingStream } from './stream-utils.js'
 import type { RouteContext } from './route-context.js'
 
@@ -73,7 +74,7 @@ export interface PluginRoutesTarget {
   readonly plugins: PluginRoutesHost
   /** External plugin management port (`undefined` in kernels assembled without a provider). */
   readonly pluginManagement?: PluginManagementPort
-  readonly sessionDocEvents?: Pick<SessionDocEventHub, 'seq' | 'response'>
+  readonly sessionDocEvents?: Pick<SessionDocEventHub, 'seq' | 'openStream'>
   readonly stash?: PluginRoutesStash
 }
 
@@ -296,7 +297,8 @@ function parseConversationIdQuery(url: URL): number | undefined {
  * - Auth shares hub middleware; returns structured JSON 401 when unauthorized;
  * - Sync snapshot provider runs after registering the buffered subscription to prevent missed frames;
  * - Stream closes cleanly on `plugin.changed` (`enabled=false`) or `conversation.deleted` events;
- * - Returns 501 if `sessionDocEvents` port is unavailable (no polling/in-memory fallback).
+ * - Returns 501 if `sessionDocEvents` port is unavailable (no polling/in-memory fallback); SSE framing,
+ *   keepalive and byte budgets come from the shared transport adapter (`sse.ts`).
  */
 async function sessionDocEventsResponse(
   ctx: RouteContext,
@@ -323,7 +325,10 @@ async function sessionDocEventsResponse(
     const doc = snapshotDocOf(kernel.plugins, pluginId, name, conversationId)
     return { seq: port.seq, doc }
   }
-  return port.response(ctx.request, { snapshot, target })
+  if (ctx.request.signal.aborted) {
+    throw new HelmxError('aborted', 'request aborted before subscription was established', 499)
+  }
+  return eventStreamResponse((sink) => port.openStream(sink, { snapshot, target }), { request: ctx.request, ...ctx.sse })
 }
 
 /** GET/HEAD `/api/plugins/:id/client.mjs`: validates module/chunk/hash params and handles ETag/304 + gzip. */

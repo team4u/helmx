@@ -116,7 +116,11 @@ beforeEach(async () => {
     dataDir,
     auth,
     processTokens,
-    events: { response: () => new Response('') },
+    events: {
+      openStream: (): never => {
+        throw new HelmxError('not_implemented', 'global event stream is not wired in this fixture', 501)
+      },
+    },
     sessionDocEvents: sessionDocHub,
     profiles: new Proxy({}, { get: () => async () => [] }) as never,
     skills: new Proxy({}, { get: () => async () => [] }) as never,
@@ -436,5 +440,90 @@ test('GET /api/session-docs/events multiplexes snapshots, incremental updates/de
     ctrl.abort()
     await reader.cancel().catch(() => {})
     await reading.catch(() => {})
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Session-doc SSE transport: keepalive, byte budgets and pre-aborted requests (shared `sse.ts` adapter)
+// ---------------------------------------------------------------------------
+
+/** Read until the stream yields a complete frame block (or a keepalive comment); returns the accumulated text. */
+async function readBlock(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder()
+  let out = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    assert.equal(done, false, 'stream ended unexpectedly')
+    out += decoder.decode(value, { stream: true })
+    if (out.endsWith('\n\n')) return out
+  }
+}
+
+test('dedicated and multiplexed session-doc SSE emit `: keepalive` when idle, never advancing seq, and clean up on abort', { timeout: 60_000 }, async () => {
+  const kaHub = await startHub({ kernel: testKernel, port: 0, sse: { keepaliveMs: 20 } })
+  try {
+    const ctrl = new AbortController()
+    const dedicated = await fetch(`${kaHub.url}/api/plugins/p%3Asd/docs/metrics/events?conversationId=1`, {
+      ...authInit(),
+      signal: ctrl.signal,
+      headers: { ...authInit().headers, accept: 'text/event-stream' },
+    })
+    const reader = dedicated.body!.getReader()
+    assert.match(await readBlock(reader), /event: snapshot/)
+    assert.equal(await readBlock(reader), ': keepalive\n\n')
+    assert.equal(sessionDocHub.seq, 0, 'keepalive must not increment SessionDocEventHub.seq')
+    ctrl.abort()
+    await waitFor(() => sessionDocHub.subscriberCount === 0, { message: 'dedicated stream released after abort' })
+
+    const muxCtrl = new AbortController()
+    const mux = await fetch(`${kaHub.url}/api/session-docs/events?sub=${encodeURIComponent('p:sd/metrics/1')}`, {
+      ...authInit(),
+      signal: muxCtrl.signal,
+      headers: { ...authInit().headers, accept: 'text/event-stream' },
+    })
+    const muxReader = mux.body!.getReader()
+    assert.match(await readBlock(muxReader), /event: session_doc/)
+    assert.equal(await readBlock(muxReader), ': keepalive\n\n')
+    muxCtrl.abort()
+    await waitFor(() => sessionDocHub.subscriberCount === 0, { message: 'multiplexed stream released after abort' })
+  } finally {
+    await kaHub.close()
+  }
+})
+
+test('session-doc SSE slow consumers exceeding the pending byte budget are closed explicitly and unsubscribed', { timeout: 60_000 }, async () => {
+  const bpHub = await startHub({ kernel: testKernel, port: 0, sse: { keepaliveMs: 0, maxPendingBytes: 1024 } })
+  try {
+    const ctrl = new AbortController()
+    const res = await fetch(`${bpHub.url}/api/plugins/p%3Asd/docs/metrics/events?conversationId=1`, {
+      ...authInit(),
+      signal: ctrl.signal,
+      headers: { ...authInit().headers, accept: 'text/event-stream' },
+    })
+    const reader = res.body!.getReader()
+    assert.match(await readBlock(reader), /event: snapshot/)
+    // Stop reading while large updates pile up: the 1 KiB cap evicts the slow consumer instead of queuing unboundedly.
+    for (let i = 0; i < 64; i++) {
+      metricsHandle!.set(1, { n: i, bulk: 'x'.repeat(128) } as never)
+      if (sessionDocHub.subscriberCount === 0) break
+    }
+    assert.equal(sessionDocHub.subscriberCount, 0, 'subscription evicted once queued bytes exceed the cap')
+    let done = false
+    while (!done) done = (await reader.read()).done === true
+    ctrl.abort()
+  } finally {
+    await bpHub.close()
+  }
+})
+
+test('session-doc SSE with a pre-aborted request never subscribes and reports 499 aborted', { timeout: 60_000 }, async () => {
+  const handler = createHubHandler(testKernel)
+  const aborted = new AbortController()
+  aborted.abort()
+  for (const path of ['/api/plugins/p%3Asd/docs/metrics/events?conversationId=1', '/api/session-docs/events?sub=p%3Asd/metrics/1']) {
+    const res = await handler(new Request(`http://localhost${path}`, { headers: { authorization: `Bearer ${token}` }, signal: aborted.signal }))
+    assert.equal(res.status, 499)
+    assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'aborted')
+    assert.equal(sessionDocHub.subscriberCount, 0)
   }
 })
