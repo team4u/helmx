@@ -395,8 +395,8 @@ test('skills save & delete CLI: sends PUT/DELETE /api/skills/:id, loads local fi
 })
 
 test('skills kits / kits-record / export-kit CLI: queries kits, records baselines, writes exported UTF-8 files atomically, and enforces client-side guards', { timeout: 60_000 }, async (t) => {
-  // These commands keep their original paths/flags/output; the Hub side is the `builtin:skill-kits` plugin
-  // (protocol `SKILL_KITS_OPERATIONS` delegate), so the mocked `/api/skills/kits*` endpoints stand in for it.
+  // The CLI still calls `/api/skills/kits*`; the Hub routes delegate through `core:skills.kits_*`.
+  // These HTTP fixtures exercise the CLI contract independently of the plugin implementation.
   const dir = useTempDir(t, 'helmx-cli-kits-')
   const workDir = useTempDir(t, 'helmx-cli-kits-out-')
   const exportedFiles: Record<string, string> = {

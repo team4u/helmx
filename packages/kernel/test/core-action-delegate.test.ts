@@ -10,6 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, type PluginActionContext } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { ActionRegistry } from '../src/plugins/capability-registry/action-registry.js'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { createPluginHostBackendFixture, MemoryDocStore, useTempDir } from './helpers.js'
 
@@ -146,7 +147,7 @@ test('delegated core actions: identity stays core, execution is the plugin actio
   assert.deepEqual(await host.invokeAction('core:demo', 'echo', { value: 5 }, {}, { surface: 'http' }), { value: 5, by: 'plugin' })
 })
 
-test('delegated core actions: in-flight delegation is the plugin\'s live task and blocks disabling it; registration rejects invalid delegates', TIMEOUT, async (t) => {
+test('delegated core actions: in-flight delegation is the plugin\'s live task and blocks disabling it; registration rejects core targets', TIMEOUT, async (t) => {
   const dataDir = useTempDir(t, 'helmx-core-delegate-live-')
   let release!: () => void
   const gate = new Promise<void>((resolve) => {
@@ -192,21 +193,33 @@ test('delegated core actions: in-flight delegation is the plugin\'s live task an
   await host.disable('test:slow')
   assert.equal(host.activeTaskCount('test:slow'), 0)
 
-  // Registration boundary: delegates must be non-core plugins, and a handler + delegate combination is ambiguous.
+  // A core action cannot delegate to another core action.
   assert.throws(
     () => host.registerCoreAction('core:demo', coreEchoSpec('bad1'), { delegate: { pluginId: 'core:other', actionId: 'x' } }),
     (err: unknown) => err instanceof HelmxError && err.code === 'invalid_action_spec' && err.status === 400,
   )
+})
+
+test('ActionRegistry rejects a handler plus a delegate without registering either implementation', TIMEOUT, () => {
+  const registry = new ActionRegistry()
+  const spec = coreEchoSpec('echo')
+  const delegate = { pluginId: 'test:impl', actionId: 'echo' }
+  const siblingTools = new Map<string, unknown>()
   assert.throws(
-    () =>
-      host.registerCoreAction(
-        'core:demo',
-        { ...coreEchoSpec('bad2'), handler: () => ({ value: 0, by: 'kernel' }) },
-        { delegate: { pluginId: 'test:slow', actionId: 'wait' } },
-      ),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_action_spec' && err.status === 400,
+    () => registry.register('core:demo', { ...spec, handler: () => ({ value: 0, by: 'kernel' }) }, siblingTools, delegate),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'invalid_action_spec')
+      assert.equal(err.status, 400)
+      assert.match(err.message, /cannot declare both a handler and a delegate/)
+      return true
+    },
   )
-  // A delegated registration without a handler is complete on its own (no "missing handler" rejection).
-  host.registerCoreAction('core:demo', coreEchoSpec('bad3'), { delegate: { pluginId: 'test:slow', actionId: 'wait' } })
-  assert.ok(host.listActions().some((m) => m.pluginId === 'core:demo' && m.id === 'bad3') === false, 'disabled delegate plugin keeps the identity hidden')
+  assert.equal(registry.get('core:demo', 'echo'), undefined)
+
+  registry.register('core:demo', spec, siblingTools, delegate)
+  const entry = registry.get('core:demo', 'echo')
+  assert.ok(entry)
+  assert.deepEqual(entry.delegate, delegate)
+  assert.equal(entry.handler, undefined)
 })

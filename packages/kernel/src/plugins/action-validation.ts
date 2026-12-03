@@ -138,6 +138,14 @@ export function validateActionBasics<TIn, TOut>(
     throw new HelmxError('invalid_action_spec', `Plugin ${pluginId} action ${spec.id} is missing handler`, 400);
   }
   if (delegate !== undefined) {
+    if (spec.handler !== undefined) {
+      throw new HelmxError(
+        'invalid_action_spec',
+        `Action ${pluginId}.${spec.id} cannot declare both a handler and a delegate`,
+        400,
+        { pluginId, actionId: spec.id },
+      );
+    }
     assertValidId('action', delegate.actionId);
     if (typeof delegate.pluginId !== 'string' || delegate.pluginId.trim().length === 0 || isCoreNamespace(delegate.pluginId)) {
       throw new HelmxError(

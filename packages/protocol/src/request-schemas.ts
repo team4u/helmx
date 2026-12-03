@@ -135,7 +135,7 @@ const SkillSaveSchema = Type.Object(
   { additionalProperties: false },
 )
 
-/** Body of `builtin:skill-kits.record` without the path/positional `id` (the plugin extends it with `id`). */
+/** Record route body; `SKILL_CORE_OPERATIONS` adds the path `id` to the `core:skills.kits_record` action input. */
 const SkillKitRecordSchema = Type.Object(
   {
     nodeId: Type.Optional(NodeIdString),
@@ -157,7 +157,7 @@ const SkillKitExportPluginSchema = Type.Object(
   { additionalProperties: false },
 )
 
-/** Input of `builtin:skill-kits.export` (used verbatim as the action input schema). */
+/** Export route body, also used as the `core:skills.kits_export` action input. */
 const SkillKitExportSchema = Type.Object(
   {
     skillId: Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.skillId.source }),

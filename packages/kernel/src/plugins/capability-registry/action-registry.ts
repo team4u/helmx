@@ -225,14 +225,6 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     delegate?: ActionDelegate,
   ): void {
     validateActionBasics(pluginId, spec, delegate);
-    if (delegate !== undefined && spec.handler !== undefined) {
-      throw new HelmxError(
-        'invalid_action_spec',
-        `Action ${pluginId}.${spec.id} cannot declare both a handler and a delegate`,
-        400,
-        { pluginId, actionId: spec.id },
-      );
-    }
     validateActionCliConfig(pluginId, spec);
     const tool = parseExposeAsToolSpec(pluginId, spec);
     const { visibility, prompt } = validateActionVisibilityAndMeta(pluginId, spec, tool.enabled);

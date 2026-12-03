@@ -14,10 +14,10 @@
 
 在顶层人类会话输入 `/skill:<技能ID> 请同步该套件`（或在「技能中心 -> 技能详情抽屉」点击**「交由助手同步」**，会预填指令草稿等待你确认），助理加载受管技能 **`skill-kits`** 后按 SOP 执行：
 
-1. `run_action({ actionId: "builtin:skill-kits.status", input: { nodeId?, cwd? } })` 读取五态差异；`invalid_manifest` 如实报告，绝不部分应用。
+1. `run_action({ actionId: "core:skills.kits_status", input: { nodeId?, cwd? } })` 读取五态差异；`invalid_manifest` 如实报告，绝不部分应用。
 2. 插件依赖 `missing` / `source_changed` **必须先 `ask_user`** 再执行 `helmx plugins install/update`（插件在 Hub 进程内以受信 Node/UI 代码运行，无沙箱）；远端节点上的内嵌 `path` 插件如实报告 `remote_plugin_path_unsupported`。
 3. 角色 / 模板按状态处理：`owned_by_other_kit` 硬阻断、`deleted_locally` 默认跳过、`unmanaged_collision` 需确认、`clean_update` 静默快进 L1 字段、`conflict` 基于 `(base, local, upstream)` 三方拟定合并稿并经确认后写入；**绝不覆盖 L2 本机字段与 L3 `MEMORY.md`**。
-4. `run_action({ actionId: "builtin:skill-kits.record", input: { id } })` 推进基线水位；`remove: true` 取消跟踪。
+4. `run_action({ actionId: "core:skills.kits_record", input: { id } })` 推进基线水位；`remove: true` 取消跟踪。
 
 ### 2. CLI 命令（原有静态命令表不变）
 
@@ -91,4 +91,4 @@ helmx skills export-kit ./my-review-kit \
 
 ## 停用行为
 
-停用 `builtin:skill-kits` 后：`core:skills.kits_*` 三个身份从 `/api/actions`、`run_action({ discover: true })` 与 Workflow 的 `listActions` / `prepareAction` 中即时消失（委托目标未启用）；`/api/skills/kits*` 路由、`POST /api/actions/core:skills/kits_*` 与 `helmx skills kits*` 命令一律显式拒绝（`409 plugin_disabled`，CLI 原样呈现，不会伪造成功或留下可用入口）；受管技能 `skill-kits` 不可加载（`skill_not_available`）；「技能中心」不再发起套件请求、不显示套件徽标与诊断。`<dataDir>/kits-state.json` 与技能目录内的 `helmx/` 资产原样保留，重新启用后立即恢复对账。
+停用 `builtin:skill-kits` 后：`core:skills.kits_*` 三个身份从 `/api/actions`、`run_action({ discover: true })` 与 Workflow 的 `listActions` 中即时消失，Workflow 的 `prepareAction` 显式返回 `409 plugin_disabled`；`/api/skills/kits*` 路由、`POST /api/actions/core:skills/kits_*` 与 `helmx skills kits*` 命令一律显式拒绝（`409 plugin_disabled`，CLI 原样呈现，不会伪造成功或留下可用入口）；受管技能 `skill-kits` 不可加载（`skill_not_available`）；「技能中心」不再发起套件请求、不显示套件徽标与诊断。`<dataDir>/kits-state.json` 与技能目录内的 `helmx/` 资产原样保留，重新启用后立即恢复对账。

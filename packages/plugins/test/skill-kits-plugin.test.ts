@@ -13,6 +13,7 @@ import {
   SKILL_KITS_PLUGIN_ID,
   SKILL_KITS_SKILL_ID,
   type CoreOperationSpec,
+  type HelmxPluginContext,
   type JsonSchema,
   type PluginActionSpec,
   type PluginDefinition,
@@ -36,51 +37,42 @@ test('builtin:skill-kits registers three internal implementation actions bound t
   assert.equal(definition.id, SKILL_KITS_PLUGIN_ID)
   const actions: RecordedAction[] = []
   const ensured: string[] = []
-  let started = false
-  const ctx = new Proxy(
-    {
-      pluginId: definition.id,
-      dataDir: '/data/plugins/skill-kits',
-      getConfig: () => ({}),
-      action: (spec: PluginActionSpec<unknown, unknown>) => {
-        actions.push({
-          id: spec.id,
-          visibility: spec.visibility,
-          idempotent: spec.idempotent,
-          exposeToPrompt: spec.exposeToPrompt,
-          cli: spec.cli,
-          inputSchema: spec.inputSchema,
-          outputSchema: spec.outputSchema,
-        })
-      },
-      service: (spec: { start: () => Promise<void> }) => {
-        serviceStart = spec.start
-      },
-      host: {
-        kitSync: new Proxy({}, { get: () => () => { throw new Error('not used at definition time') } }),
-        profiles: {},
-        skills: {
-          list: async () => [],
-          readFile: async () => '',
-          ensureSkill: async (asset: { id: string }) => {
-            ensured.push(asset.id)
-          },
-        },
-        listPlugins: () => [],
-        redact: (text: string) => text,
-        withFileLock: async (_path: string, fn: () => Promise<unknown>) => fn(),
-        atomicWriteFile: async () => {},
-      },
-    } as unknown as Record<string, unknown>,
-    {
-      get(target, prop: string | symbol) {
-        if (typeof prop === 'string' && prop in target) return target[prop]
-        return () => {}
-      },
-    },
-  )
   let serviceStart: (() => Promise<void>) | undefined
-  await definition.definePlugin(ctx as never)
+  const ctx = {
+    pluginId: definition.id,
+    dataDir: '/data/plugins/skill-kits',
+    getConfig: () => ({}),
+    action: (spec: PluginActionSpec<unknown, unknown>) => {
+      actions.push({
+        id: spec.id,
+        visibility: spec.visibility,
+        idempotent: spec.idempotent,
+        exposeToPrompt: spec.exposeToPrompt,
+        cli: spec.cli,
+        inputSchema: spec.inputSchema,
+        outputSchema: spec.outputSchema,
+      })
+    },
+    service: (spec: { start: () => Promise<void> }) => {
+      serviceStart = spec.start
+    },
+    host: {
+      kitSync: new Proxy({}, { get: () => () => { throw new Error('not used at definition time') } }),
+      profiles: {},
+      skills: {
+        list: async () => [],
+        readFile: async () => '',
+        ensureSkill: async (asset: { id: string }) => {
+          ensured.push(asset.id)
+        },
+      },
+      listPlugins: () => [],
+      redact: (text: string) => text,
+      withFileLock: async (_path: string, fn: () => Promise<unknown>) => fn(),
+      atomicWriteFile: async () => {},
+    },
+  }
+  await definition.definePlugin(ctx as unknown as HelmxPluginContext)
   assert.ok(serviceStart, 'plugin declares the SOP bootstrap service')
   await serviceStart()
   assert.deepEqual(ensured, [SKILL_KITS_SKILL_ID])
