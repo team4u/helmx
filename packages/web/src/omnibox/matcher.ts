@@ -5,7 +5,7 @@
  *
  * Single matching engine: domain modules NEVER write custom matchers.
  */
-import type { OmniboxContextMatch, OmniboxSurfaceContext } from './surface-protocol.js'
+import type { OmniboxContextMatch, OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import {
   OMNIBOX_SCOPES,
   type HighlightSegment,

@@ -1,63 +1,17 @@
 /**
- * Temporary protocol mirror for Wave 1 parallel development with `backend-core`.
+ * Web-side Omnibox surface context derivation, param sanitization, suggest
+ * eligibility gating, and SWR cache-key helpers.
  *
- * Keep this file strictly isolated: during Wave 2 integration, replace the local
- * mirror declarations with re-exports from `@helmx/protocol/browser` (a 5-line edit)
- * while keeping the Web-only `resolveOmniboxSurfaceContext` and cache-key helpers.
+ * All wire/protocol contracts (`OmniboxSurfaceContext`, `OmniboxSurfaceKind`,
+ * `OmniboxContextMatch`, `OmniboxPluginHit`, `OmniboxSuggestResponse`, `CommandSpec`)
+ * are imported directly from `@helmx/protocol/browser`.
  */
 import type {
-  CommandSpec as ProtocolCommandSpec,
   ConversationSummary,
   HelmxLocale,
-  OmniboxPluginHit as ProtocolOmniboxPluginHit,
-  OmniboxSearchResponse as ProtocolOmniboxSearchResponse,
+  OmniboxSurfaceContext,
 } from '@helmx/protocol/browser'
 import { isPrototypeParamKey, type ResolvedTarget } from '../lib/types.js'
-
-export const OMNIBOX_SURFACE_KINDS = [
-  'conversation',
-  'agent',
-  'overview',
-  'screen',
-  'profiles',
-  'models',
-  'skills',
-  'nodes',
-  'plugins',
-] as const
-
-export type OmniboxSurfaceKind = (typeof OMNIBOX_SURFACE_KINDS)[number]
-
-export interface OmniboxSurfaceContext {
-  kind: OmniboxSurfaceKind
-  conversationId?: number
-  profileId?: string
-  pluginId?: string
-  screenId?: string
-  entityId?: string
-  params?: Record<string, string>
-}
-
-export type OmniboxContextMatch = 'primary' | 'domain'
-
-export type OmniboxPluginHit = ProtocolOmniboxPluginHit & {
-  contextMatch?: OmniboxContextMatch
-}
-
-export type OmniboxSearchResponse = Omit<ProtocolOmniboxSearchResponse, 'pluginItems'> & {
-  pluginItems: OmniboxPluginHit[]
-}
-
-export interface OmniboxSuggestResponse {
-  surface: OmniboxSurfaceContext
-  items: OmniboxPluginHit[]
-  failedPlugins?: string[]
-}
-
-export type CommandSpecWithSurfaces = ProtocolCommandSpec & {
-  surfaces?: OmniboxSurfaceKind[]
-  screenIds?: string[]
-}
 
 const MAX_SURFACE_PARAM_KEYS = 8
 const MAX_SURFACE_PARAM_LEN = 128

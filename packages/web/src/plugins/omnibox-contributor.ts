@@ -12,12 +12,11 @@
  * - Plugin `ctx.ui.command` contributions respecting `surfaces`, `screenIds`, and `pluginId`
  * - Generic active-surface spec for BOTH `plugins` center AND ANY plugin `screen` target
  */
-import { resolveLocalizedText } from '@helmx/protocol/browser'
+import { resolveLocalizedText, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { commandHint, type QualifiedCommand } from '../lib/commands-model.js'
 import { resolveTargetString } from '../lib/types.js'
 import type { OmniboxActiveSurfaceSpec, OmniboxDomainBuildContext, OmniboxDomainModule } from '../omnibox/domain-module.js'
 import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from '../omnibox/item-helpers.js'
-import type { CommandSpecWithSurfaces, OmniboxSurfaceContext } from '../omnibox/surface-protocol.js'
 import type { OmniboxIntent, OmniboxItem, OmniboxItemAffinity } from '../omnibox/types.js'
 import { buildCoreCapabilityOwners, formatCoreCliCommand } from './core-capability-model.js'
 
@@ -27,7 +26,7 @@ function pluginCommandMatchesActiveSurface(
   cmd: QualifiedCommand,
   activeSurface: OmniboxSurfaceContext,
 ): boolean {
-  const spec = cmd.spec as CommandSpecWithSurfaces
+  const { spec } = cmd
   const surfaces = spec.surfaces
   const screenIds = spec.screenIds
 
@@ -58,7 +57,7 @@ function pluginCommandMatchesActiveSurface(
 }
 
 function buildPluginCommandAffinity(cmd: QualifiedCommand): OmniboxItemAffinity {
-  const spec = cmd.spec as CommandSpecWithSurfaces
+  const { spec } = cmd
   const surfaces = spec.surfaces
   const screenIds = spec.screenIds
   const hasExplicitSurfaces = surfaces !== undefined && surfaces.length > 0
@@ -83,7 +82,7 @@ function buildPluginCommandItem(
   asContext: boolean,
 ): OmniboxItem {
   const { conversations, locale, onInvokePluginCommand, openTargetRaw } = ctx
-  const spec = cmd.spec as CommandSpecWithSurfaces
+  const { spec } = cmd
   const shortcut = typeof spec.shortcut === 'string' ? spec.shortcut.trim() : ''
   const title = resolveLocalizedText(spec.title, locale) || spec.id
   const hint = commandHint(spec, cmd.pluginId, locale)

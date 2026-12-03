@@ -16,11 +16,12 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type {
   ConversationSummary,
+  OmniboxSearchResponse,
+  OmniboxSuggestResponse,
   PluginConfigCatalogEntry,
   PluginSummary,
   PluginUiContribution,
 } from '@helmx/protocol/browser'
-import type { OmniboxSearchResponse, OmniboxSuggestResponse } from '../src/omnibox/surface-protocol.js'
 import { ensureHappyDom, resetHappyDom, typeIntoControl } from './helpers/dom-harness.js'
 import { makeTestStore } from './helpers/store.js'
 

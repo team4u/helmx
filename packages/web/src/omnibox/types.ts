@@ -4,9 +4,13 @@
  * OmniboxItem model carrying weighted search terms, context affinity metadata,
  * typed intents, optional secondary actions, and sync/async zone metadata.
  */
-import type { CommandSpec, ConversationSummary } from '@helmx/protocol/browser'
+import type {
+  CommandSpec,
+  ConversationSummary,
+  OmniboxContextMatch,
+  OmniboxSurfaceKind,
+} from '@helmx/protocol/browser'
 import type { FocusedPanel, ResolvedTarget } from '../lib/types.js'
-import type { OmniboxContextMatch, OmniboxSurfaceKind } from './surface-protocol.js'
 
 export const OMNIBOX_SCOPES = ['all', 'pages', 'commands', 'conversations'] as const
 export type OmniboxScope = (typeof OMNIBOX_SCOPES)[number]

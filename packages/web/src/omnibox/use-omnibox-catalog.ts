@@ -7,7 +7,11 @@
  * high-frequency `conversation.live` updates cause zero re-renders of the modal.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { resolveLocalizedText } from '@helmx/protocol/browser'
+import {
+  resolveLocalizedText,
+  type OmniboxPluginHit,
+  type OmniboxSurfaceContext,
+} from '@helmx/protocol/browser'
 import {
   buildAsyncMessageItems,
   type OmniboxMessageHit,
@@ -48,11 +52,7 @@ import { collectOmniboxDomainCatalog } from './domain-registry.js'
 import { loadFrecencyEntries, recordFrecencyUse, type FrecencyEntry } from './frecency.js'
 import { buildAsyncPluginResourceItems } from './plugin-resources.js'
 import { buildOmniboxView } from './ranker.js'
-import {
-  resolveOmniboxSurfaceContext,
-  type OmniboxPluginHit,
-  type OmniboxSurfaceContext,
-} from './surface-protocol.js'
+import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
 import {
   resolveIntentNavigation,
   type OmniboxItem,

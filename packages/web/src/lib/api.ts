@@ -1,10 +1,4 @@
 import { readStorageItem, setOrRemoveStorageItem } from './storage.js'
-import type {
-  OmniboxSearchResponse,
-  OmniboxSuggestResponse,
-  OmniboxSurfaceContext,
-  OmniboxSurfaceKind,
-} from '../omnibox/surface-protocol.js'
 
 import type {
   ActionManifest,
@@ -36,6 +30,10 @@ import type {
   NodeInfo,
   NodeIssuedToken,
   NodeUpgradeCheckResult,
+  OmniboxSearchResponse,
+  OmniboxSuggestResponse,
+  OmniboxSurfaceContext,
+  OmniboxSurfaceKind,
   PluginConfigCatalogEntry,
   PluginConfigFieldSchema,
   PluginConfigFieldSource,

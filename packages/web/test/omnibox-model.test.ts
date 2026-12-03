@@ -12,10 +12,12 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import type {
   ActionManifest,
+  CommandSpec,
   ConversationSummary,
   CredentialSummary,
   HelmxLocale,
   NodeInfo,
+  OmniboxPluginHit,
   PluginConfigCatalogEntry,
   PluginSummary,
   Profile,
@@ -63,8 +65,6 @@ import {
 import {
   isSurfaceSuggestEligible,
   resolveOmniboxSurfaceContext,
-  type CommandSpecWithSurfaces,
-  type OmniboxPluginHit,
 } from '../src/omnibox/surface-protocol.js'
 import type { OmniboxItem } from '../src/omnibox/types.js'
 
@@ -877,21 +877,21 @@ describe('omnibox-model', () => {
         tools: [],
       },
     ]
-    const noteCmd: CommandSpecWithSurfaces = {
+    const noteCmd: CommandSpec = {
       id: 'new-deploy-note',
       title: { en: 'Create deploy note', 'zh-CN': '新建部署笔记' },
       surfaces: ['screen'],
       screenIds: ['library'],
       actionId: 'createNote',
     }
-    const otherScreenCmd: CommandSpecWithSurfaces = {
+    const otherScreenCmd: CommandSpec = {
       id: 'settings-only-cmd',
       title: { en: 'Deploy archive cleanup', 'zh-CN': '清理部署归档' },
       surfaces: ['screen'],
       screenIds: ['archive'],
       actionId: 'cleanup',
     }
-    const modelsCmd: CommandSpecWithSurfaces = {
+    const modelsCmd: CommandSpec = {
       id: 'tiers-deploy',
       title: { en: 'Configure deploy tier', 'zh-CN': '配置部署档位' },
       surfaces: ['models'],

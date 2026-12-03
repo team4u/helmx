@@ -14,7 +14,7 @@ import {
   scoreOmniboxItem,
   type OmniboxAffinityLevel,
 } from './matcher.js'
-import type { OmniboxSurfaceContext } from './surface-protocol.js'
+import type { OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import type {
   OmniboxItem,
   OmniboxScope,

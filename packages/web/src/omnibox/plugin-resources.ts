@@ -7,11 +7,11 @@ import {
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
+  type OmniboxPluginHit,
   type PluginSummary,
 } from '@helmx/protocol/browser'
 import { resolveTargetString } from '../lib/types.js'
 import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from './item-helpers.js'
-import type { OmniboxPluginHit } from './surface-protocol.js'
 import type { DedicatedOmniboxScope, OmniboxItem, OmniboxKind } from './types.js'
 
 export function buildAsyncPluginResourceItems(

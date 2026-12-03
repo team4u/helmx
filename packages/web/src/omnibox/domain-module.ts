@@ -13,6 +13,7 @@ import type {
   CredentialSummary,
   HelmxLocale,
   NodeInfo,
+  OmniboxSurfaceContext,
   PluginConfigCatalogEntry,
   PluginSummary,
   Profile,
@@ -31,7 +32,6 @@ import type {
   ThemePreference,
 } from '../lib/types.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
-import type { OmniboxSurfaceContext } from './surface-protocol.js'
 import type { OmniboxItem, OmniboxItemAffinity, OmniboxSectionOrderKey } from './types.js'
 
 export type { OmniboxItemAffinity }

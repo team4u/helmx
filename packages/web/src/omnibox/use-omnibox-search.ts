@@ -9,7 +9,11 @@
  *   `suggestFailed`, `suggestFailedPlugins`)
  */
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import type { HelmxLocale } from '@helmx/protocol/browser'
+import type {
+  HelmxLocale,
+  OmniboxPluginHit,
+  OmniboxSurfaceContext,
+} from '@helmx/protocol/browser'
 import type { OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { omniboxApi } from '../lib/api.js'
 import { isAbortError } from '../lib/request-manager.js'
@@ -17,8 +21,6 @@ import { parseOmniboxQuery } from './matcher.js'
 import {
   isSurfaceSuggestEligible,
   serializeSurfaceCacheKey,
-  type OmniboxPluginHit,
-  type OmniboxSurfaceContext,
 } from './surface-protocol.js'
 
 export const OMNIBOX_SUGGEST_CACHE_TTL_MS = 30_000
