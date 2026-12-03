@@ -368,6 +368,24 @@ describe('conversation-right-stage-nav', () => {
     assert.equal(observed?.rightStage.activeKey, 'wb:primary:artifacts')
     assert.equal(observed?.rightStage.tabs.length, 3, '点击标签切换不得关闭或重排同行标签')
 
+    // 溢出「全部标签」浮层在 zh-CN 下使用本地化 openTabsCount 文案
+    await act(async () => {
+      storeHandle!.setLocale('zh-CN')
+    })
+    await settle()
+    const overflowBtn = document.querySelector<HTMLButtonElement>('[data-right-stage-tabstrip] .helmx-tab-strip-overflow-btn')
+    assert.ok(overflowBtn !== null, '多标签右舞台应渲染溢出标签按钮')
+    await act(async () => {
+      overflowBtn!.click()
+    })
+    await waitForCondition(() => document.querySelector('.helmx-tab-strip-popover') !== null)
+    assert.match(document.querySelector('.helmx-tab-strip-popover')?.textContent ?? '', /3 个已打开标签页/)
+    await act(async () => {
+      overflowBtn!.click()
+      storeHandle!.setLocale('en')
+    })
+    await settle()
+
     // closeOtherRightTabs / closeRightTabsToRight 契约
     await act(async () => {
       storeHandle!.closeRightTabsToRight('c:11')

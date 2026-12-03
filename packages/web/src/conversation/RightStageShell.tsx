@@ -117,7 +117,7 @@ function RightStageTabBar({
       closeAll: t('shell.tabs.closeAll'),
       allTabs: t('shell.tabs.allTabs'),
       tabActions: t('shell.tabs.tabActions'),
-      openTabsLabel: (count: number) =>
+      openTabsCount: (count: number) =>
         count === 1 ? t('shell.tabs.openTabsOne') : t('shell.tabs.openTabsCount', { count }),
     }),
     [t],
@@ -144,11 +144,11 @@ function RightStageTabBar({
               {availableWorkbenchTabs.map((panel) => (
                 <DropdownMenuItem
                   key={panel.id}
+                  icon={resolveRightWorkbenchPanelIcon(panel.id)}
+                  trailing={panel.count > 0 ? <Badge tone={panel.tone}>{panel.count}</Badge> : undefined}
                   onSelect={() => onOpenWorkbenchTab(panel.id)}
                 >
-                  <HelmxIcon name={resolveRightWorkbenchPanelIcon(panel.id)} size={13} />
-                  <span>{panel.label}</span>
-                  {panel.count > 0 ? <Badge tone={panel.tone}>{panel.count}</Badge> : null}
+                  {panel.label}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>

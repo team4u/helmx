@@ -534,10 +534,6 @@
   width: 100%;
 }
 
-.right-stage-tab-bar {
-  background: var(--bg-elevated);
-}
-
 .right-stage-tab-trailing {
   display: inline-flex;
   align-items: center;

@@ -700,8 +700,22 @@ describe("timeline-workbench-ux", () => {
     // 关闭按钮统一归属右舞台标签栏尾部，工作台不再重复渲染关闭按钮
     const closeBtn = ui.host.querySelector('.right-stage-tab-trailing .right-stage-close-btn')
     assert.ok(closeBtn, '关闭按钮 [×] 应位于右侧标签栏尾部')
-    assert.ok(ui.host.querySelector('.right-stage-tab-trailing .right-stage-wb-picker-btn') !== null, '尾部应包含 [+] 工作台面板选择器')
+    const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-wb-picker-btn')
+    assert.ok(pickerBtn !== null, '尾部应包含 [+] 工作台面板选择器')
     assert.ok(ui.host.querySelector('.workbench-tabs-scroll .workbench-close-btn') === null)
+    await act(async () => {
+      pickerBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
+    const pickerItems = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
+    const artifactsPickerItem = pickerItems.find((el) => el.textContent?.includes('Artifacts'))
+    assert.ok(artifactsPickerItem !== undefined, '[+] 选择器应列出 Artifacts 面板')
+    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-icon') !== null, '[+] 选择器菜单项应使用 DropdownMenuItem icon 槽')
+    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-trailing .badge') !== null, '[+] 选择器计数角标应放入 trailing 槽')
+    await act(async () => {
+      artifactsPickerItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') === null)
 
     // 正式产物区可见注册产物与上传附件，不含 spill 文件名
     const deliverablesSection = ui.host.querySelector('[aria-label="Registered artifacts"]')!
