@@ -1,12 +1,13 @@
 /**
  * Platform port boundary: the kernel consumes platform catalogs (profiles / templates / model gateways /
- * credentials) exclusively through consumer-side narrow ports (`src/platform-ports.ts`), requires an
- * injected factory (explicit `platform_unavailable`, never a kernel-constructed default), binds the
- * factory's event publish + writability guard to the assembled runtime core, and keeps managed process
- * tokens with the kernel-owned authority. No runtime-wide platform lookup surface is exposed.
+ * credentials) and the single-user account policy exclusively through consumer-side narrow ports
+ * (`src/platform-ports.ts`), requires an injected factory (explicit `platform_unavailable`, never a
+ * kernel-constructed default), binds the factory's event publish + writability guard to the assembled runtime
+ * core, and keeps managed process tokens with the kernel-owned authority (never aggregated into the account
+ * port; the HTTP bearer gate classifies them itself). No runtime-wide platform lookup surface is exposed.
  *
  * Write guard matrix (every real platform write entry: gateway save/delete, provider key set/delete,
- * plugin secret set/delete, default Profile bootstrap, catalog saves): closed -> `503 runtime_closed`,
+ * plugin secret set/delete, default Profile bootstrap, catalog saves, account setup/login): closed -> `503 runtime_closed`,
  * fatal storage -> the recorded fatal error (see context-and-fatal-storage.test.ts), unbound (a host write
  * before the kernel bound its guard: assembly ordering error) -> `500 internal_error` (a missing factory is
  * the distinct `501 platform_unavailable`). Each entry is proven on its own with a before/after byte snapshot
@@ -20,12 +21,15 @@
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomBytes, createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { HelmxError, type ProviderConfig } from '@helmx/protocol'
 import { createPlatform } from '@helmx/platform'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { JsonConfigFile } from '@helmx/env-io'
+import { verifyBearerToken } from '@helmx/hub-http'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 import { bootstrapKernelRuntime } from '../src/runtime/runtime-bootstrap.js'
 import type { PlatformHostPorts, PlatformServices } from '../src/platform-ports.js'
@@ -48,6 +52,8 @@ const PLATFORM_WRITE_ENTRY_NAMES = [
   'profiles.ensureDefault',
   'profiles.save',
   'templates.save',
+  'accounts.setup',
+  'accounts.login',
 ] as const
 
 /** Kernel facade view over factory-built services (the runtime exposes gateways/providerKeys as providers/credentials). */
@@ -72,6 +78,8 @@ function platformWriteEntries(
     ['profiles.ensureDefault', () => facade.profiles.ensureDefault()],
     ['profiles.save', () => facade.profiles.save({ id: 'late-role', name: 'Late' })],
     ['templates.save', () => facade.templates.save('late', { label: 'Late', prompt: 'p' })],
+    ['accounts.setup', () => facade.accounts.setup('late-account-pw')],
+    ['accounts.login', () => facade.accounts.login('late-account-pw')],
   ]
 }
 
@@ -162,6 +170,29 @@ describe('platform ports', { timeout: 60_000 }, () => {
       // Managed process tokens come from the kernel-owned authority, never from a platform service.
       assert.ok(kernel.processTokens instanceof ProcessTokenAuthority)
       assert.match(kernel.processToken ?? '', /^[0-9a-f]{64}$/)
+
+      // The single-user account policy is the platform service (never a kernel-constructed one), reached through
+      // the HTTP bearer gate and the public auth routes as a narrow port; `config.json` is shared with the kernel's
+      // JsonConfigFile writers, whose writes drop the account snapshot through the runtime-wired invalidation bridge.
+      assert.equal(kernel.auth, built[0]!.accounts)
+      const { token: userToken } = await kernel.auth.setup('ports-account-pw')
+      assert.deepEqual(await verifyBearerToken(kernel, userToken), { kind: 'user' })
+      assert.equal(await kernel.auth.verifyToken(kernel.processToken ?? ''), false, 'managed process tokens never verify through the account port')
+      assert.deepEqual(await verifyBearerToken(kernel, kernel.processToken ?? ''), { kind: 'process' })
+
+      // A foreign `JsonConfigFile` write of the shared `auth` key (CLI / test helper path) is observed on the very
+      // next bearer check without any explicit port call: the runtime subscribes the platform account snapshot to
+      // config invalidation, and the bridge is released on close (no listener leak across kernels).
+      assert.deepEqual(await kernel.auth.status(), { configured: true })
+      const fastToken = randomBytes(32).toString('hex')
+      const config = new JsonConfigFile(join(dataDir, 'config.json'))
+      const current = await config.get()
+      const auth = current['auth'] as { passwordSalt: string; passwordHash: string; tokens: Record<string, { digest: string; createdAt: string }> }
+      await config.update({
+        auth: { ...auth, tokens: { ...auth.tokens, 't-fast': { digest: createHash('sha256').update(fastToken, 'utf8').digest('hex'), createdAt: new Date().toISOString() } } },
+      })
+      assert.equal(await kernel.auth.verifyToken(fastToken), true, 'a token written through JsonConfigFile is recognized immediately (snapshot dropped by the bridge)')
+      assert.deepEqual(await verifyBearerToken(kernel, fastToken), { kind: 'user' })
     } finally {
       await kernel.close()
     }

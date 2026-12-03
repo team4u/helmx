@@ -3,8 +3,8 @@
  * skill kits, and conversation artifacts. The `config.json` file mechanism (lock, atomic write,
  * write generations) lives in `@helmx/env-io` (`JsonConfigFile`) and reaches kernel consumers
  * through the `ConfigStorePort` / `ModelDefaultsStore` ports. Platform-owned catalogs (profiles,
- * templates, model gateways, credentials) live in `@helmx/platform` and reach the kernel through
- * `@helmx/protocol` platform ports.
+ * templates, model gateways, credentials) and the single-user account policy live in `@helmx/platform`
+ * and reach the kernel through its consumer-side platform ports (`platform-ports.ts`).
  */
 export {
   resolveDataDir,
@@ -42,14 +42,6 @@ export {
 export {
   AssetWatcher,
 } from './watcher.js'
-
-export {
-  AuthService,
-  AuthAlreadyConfiguredError,
-  InvalidCredentialsError,
-  WeakPasswordError,
-  type VerifiedTokenAuth,
-} from './auth.js'
 
 export {
   BINARY_MIME,

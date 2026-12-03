@@ -35,13 +35,13 @@ import {
 } from '@helmx/protocol'
 import {
   ArtifactService as SvcArtifactService,
-  AuthService as SvcAuthService,
   defaultExternalSkillRoots,
   KitSyncService,
   SecretStash,
   SkillService,
 } from '../services/index.js'
 import type {
+  AccountPort,
   ConfigStorePort,
   ModelSource,
   PluginSecretStore,
@@ -51,7 +51,7 @@ import type {
   TemplateStorePort,
 } from '../platform-ports.js'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
-import { JsonConfigFile } from '@helmx/env-io'
+import { JsonConfigFile, onJsonConfigInvalidated } from '@helmx/env-io'
 import { tokenAuthenticator, type NodeControlPort } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import { AskService } from './asks.js'
@@ -124,12 +124,13 @@ export interface AssembledRuntimeServices {
   providersSvc: ProviderCatalogPort
   providerKeysSvc: ProviderKeyStore
   pluginSecrets: PluginSecretStore
+  /** Platform single-user account policy (`auth.*` routes + HTTP bearer gate; persisted account tokens only). */
+  accounts: AccountPort
   modelSource: ModelSource
-  /** Kernel-owned in-process token authority (shared with the account service for verification). */
+  /** Kernel-owned in-process token authority (managed process tokens; never aggregated into the account port). */
   processTokens: ProcessTokenAuthority
   pluginConfig: HelmxPluginConfigStore
   artifactsSvc: SvcArtifactService
-  authSvc: SvcAuthService
   models: ModelRegistry
   /** Narrow runtime execution port (`EnvFabric.execution`); the connection registry never leaves the fabric. */
   envFabric: ExecutionTargetPort
@@ -144,6 +145,8 @@ export interface AssembledRuntimeServices {
   events: EventHub
   sessionDocStreams: SessionDocEventHub
   sessionDocLifecycleRelease: () => void
+  /** Unsubscribe the `config.json` -> account snapshot invalidation bridge (teardown). */
+  accountSnapshotRelease: () => void
   asks: AskService
   tracker: ConversationTracker
   conversations: ConversationService
@@ -176,8 +179,8 @@ export function assembleRuntimeServices(
   // decides the file location and hands the narrow `ConfigStorePort` to its consumers (model defaults, plugin
   // config mirror, node tokens, plugin management context, asset reloader).
   const configSvc: ConfigStorePort = new JsonConfigFile(join(init.dataDir, 'config.json'))
-  // Kernel-owned process token authority: issued tokens gate the kernel's own child processes; the account
-  // service shares the instance so the HTTP bearer gate recognizes them before any account setup.
+  // Kernel-owned process token authority: issued tokens gate the kernel's own child processes; the HTTP bearer
+  // gate verifies them itself and never routes them through the platform account port.
   const processTokens = new ProcessTokenAuthority(init.dataDir)
   // Platform capabilities come exclusively from the injected factory; the kernel consumes them through
   // narrow ports and never instantiates a platform service.
@@ -186,8 +189,23 @@ export function assembleRuntimeServices(
   const providersSvc: ProviderCatalogPort = init.platform.gateways
   const providerKeysSvc: ProviderKeyStore = init.platform.providerKeys
   const pluginSecrets: PluginSecretStore = init.platform.pluginSecrets
+  const accounts: AccountPort = init.platform.accounts
   const modelSource: ModelSource = init.platform.modelSource
   const pluginConfig = new HelmxPluginConfigStore({ config: configSvc, secrets: pluginSecrets })
+  // `config.json` is shared: the account policy owns the `auth` key while the kernel's writers own the plugin
+  // config mirror / model defaults, and the asset reloader reports external edits through the same mechanism.
+  // Every write or invalidation therefore drops the platform account snapshot (same synchronous turn, so a
+  // bearer check right after the write never serves a stale token table).
+  const accountSnapshotRelease = onJsonConfigInvalidated(() => {
+    accounts.invalidateCache().catch((error: unknown) => {
+      init.emitDiagnostic({
+        level: 'warn',
+        source: 'platform.accounts',
+        message: 'Failed to invalidate the account snapshot after a config.json change',
+        error,
+      })
+    })
+  })
 
   const artifactRepo = {
     get: (id: string) => options.store.getArtifact(id),
@@ -198,8 +216,6 @@ export function assembleRuntimeServices(
   const artifactsSvc = new SvcArtifactService(init.dataDir, artifactRepo, options.stashService, {
     assertWritable: options.assertWritable,
   })
-  const authSvc = new SvcAuthService(init.dataDir, processTokens)
-
   options.store.ftsRedact = (t) => options.stashService.redact(t)
 
   const sessionDocStreams = new SessionDocEventHub()
@@ -659,7 +675,8 @@ export function assembleRuntimeServices(
     reloadModels: () => models.reloadModels(),
     invalidateProfiles: () => profilesSvc.invalidateCache(),
     reloadPluginConfig: async () => {
-      // Invalidate in-memory snapshots (e.g. AuthService) when `config.json` is edited/cleared externally, then reload plugin config mirror.
+      // Invalidate in-memory derived snapshots when `config.json` is edited/cleared externally (the config
+      // invalidation bridge drops the platform account snapshot), then reload plugin config mirror.
       await configSvc.invalidateCache()
       await pluginConfig.load()
     },
@@ -713,11 +730,11 @@ export function assembleRuntimeServices(
     providersSvc,
     providerKeysSvc,
     pluginSecrets,
+    accounts,
     modelSource,
     processTokens,
     pluginConfig,
     artifactsSvc,
-    authSvc,
     models,
     envFabric,
     nodeControl,
@@ -729,6 +746,7 @@ export function assembleRuntimeServices(
     events,
     sessionDocStreams,
     sessionDocLifecycleRelease,
+    accountSnapshotRelease,
     asks,
     tracker,
     conversations,

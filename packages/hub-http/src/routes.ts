@@ -15,12 +15,7 @@
  * verbatim (`null` stays `null`, while `undefined` violates the output contract and returns 500).
  */
 import { HelmxError, type ProcessTokenScope } from '@helmx/protocol'
-import {
-  AuthAlreadyConfiguredError,
-  InvalidCredentialsError,
-  WeakPasswordError,
-  type EventHub,
-} from '@helmx/kernel'
+import type { EventHub } from '@helmx/kernel'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
 import { assertProcessAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
@@ -145,20 +140,12 @@ async function dispatch(
 }
 
 /**
- * Map service-layer custom Errors to structured HTTP errors (never let them fall through as 500).
- * - Auth: AuthAlreadyConfiguredError 409 / InvalidCredentialsError 401 / WeakPasswordError 400.
+ * Map service-layer errors without an HTTP status to structured HTTP errors (never let them fall through as 500).
+ * - Auth: the platform account policy raises `HelmxError`s (`already_setup` 409 / `invalid_credentials` 401 /
+ *   `weak_password` 400 reach `errorToResponse` directly); `auth_not_setup` is reported as `409 not_setup`.
  * - File assets: FileNotFoundError 404; other validation errors 400.
  */
 function mapServiceError(redactor: JsonRedactor | undefined, error: unknown): Response | undefined {
-  if (error instanceof AuthAlreadyConfiguredError) {
-    return errorResponse(redactor, 409, 'already_setup', error.message)
-  }
-  if (error instanceof InvalidCredentialsError) {
-    return errorResponse(redactor, 401, 'invalid_credentials', error.message)
-  }
-  if (error instanceof WeakPasswordError) {
-    return errorResponse(redactor, 400, 'weak_password', error.message)
-  }
   if (error instanceof FileNotFoundError) {
     return errorResponse(redactor, 404, 'not_found', error.message)
   }

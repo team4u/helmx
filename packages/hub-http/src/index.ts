@@ -22,7 +22,7 @@ export {
   type StaticServePort,
 } from './hub.js'
 export { handleApi, type CoreRoutesTarget, type HandleApiOptions, type HttpEventHub } from './routes.js'
-export type { AuthRoutesTarget } from './auth-routes.js'
+export { verifyBearerToken, type AuthRoutesTarget, type VerifiedTokenAuth } from './auth-routes.js'
 export {
   handleArtifactsDomain,
   handleSkillsDomain,

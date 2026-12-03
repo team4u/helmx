@@ -14,6 +14,7 @@ import { FileNotFoundError, isPrivateMode, withFileLock } from '@helmx/env-io'
 import { assertRejectedWriteLeavesDirUnchanged, cleanupDir, makeTempDir, snapshotFiles } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
 import {
+  AccountService,
   createPlatform,
   CredentialService,
   ProfileService,
@@ -56,6 +57,8 @@ test('createPlatform assembles one service per port, all bound to the kernel dat
   assert.ok(platform.gateways instanceof ProviderService)
   assert.ok(platform.providerKeys instanceof CredentialService)
   assert.equal(platform.pluginSecrets, platform.providerKeys, 'plugin secrets and provider keys share one credential store instance')
+  assert.ok(platform.accounts instanceof AccountService, 'the single-user account policy is a platform service (kernel AccountPort)')
+  assert.deepEqual(await platform.accounts.status(), { configured: false })
   const modelSource: PlatformModelSource = platform.modelSource
   assert.ok(modelSource, 'the model catalog data source is derived from the gateway manifest and the credential store')
   // Every service writes under the kernel-resolved dataDir only (no probing of HELMX_DATA_DIR or ~/.helmx).
@@ -110,6 +113,8 @@ function writeEntries(platform: Platform): Array<[string, () => Promise<unknown>
     ['profiles.ensureDefault', () => platform.profiles.ensureDefault()],
     ['profiles.save', () => platform.profiles.save({ id: 'late', name: 'Late' })],
     ['templates.save', () => platform.templates.save('late', { label: 'Late', prompt: 'p' })],
+    ['accounts.setup', () => platform.accounts.setup('late-account-pw')],
+    ['accounts.login', () => platform.accounts.login('late-account-pw')],
   ]
 }
 
@@ -319,13 +324,25 @@ test('final-write guard: every persist path re-checks the live guard after its a
   // updateSystem: pre-check (1) -> lock-turn check (2) -> WriteGuard.run final check (3); rejecting on #3 pins the final write.
   await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 3, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
   await expectFinalGuardRejection(dataDir, 'profiles.delete', 2, (o) => new ProfileService(dataDir, undefined, o).delete('seeded'))
+  // Account setup/login: pre-check (1) -> auth-lock entry (2) -> WriteGuard.run final check (3) after the scrypt awaits.
+  const accountDir = join(dataDir, 'accounts')
+  await mkdir(accountDir)
+  await expectFinalGuardRejection(dataDir, 'accounts.setup', 3, (o) => new AccountService(accountDir, o).setup('seed-account-pw'))
+  await new AccountService(accountDir).setup('seed-account-pw')
+  await expectFinalGuardRejection(dataDir, 'accounts.login', 3, (o) => new AccountService(accountDir, o).login('seed-account-pw'))
   // The seeded state is intact: no entry reached its write.
   assert.deepEqual(await new ProviderService(dataDir).list(), [gateway])
   assert.deepEqual(await new CredentialService(dataDir).listAll(), { gw: 'sk-gw' })
   assert.deepEqual(await new TemplateService(dataDir).list(), [(await new TemplateService(dataDir).list())[0]])
   assert.ok(await new ProfileService(dataDir).get('seeded'))
   assert.equal(await new ProfileService(dataDir).get('late'), undefined)
+  assert.deepEqual(Object.keys(await readAccountTokens(accountDir)), ['t1'], 'the rejected login appended no token')
 })
+
+async function readAccountTokens(accountDir: string): Promise<Record<string, unknown>> {
+  const config = JSON.parse(await readFile(join(accountDir, 'config.json'), 'utf8')) as { auth: { tokens: Record<string, unknown> } }
+  return config.auth.tokens
+}
 
 test('queued-write race on the SYSTEM.md lock (profiles.updateSystem): locking the host while the write waits for the lock rejects under the lock and writes nothing', { timeout: 60_000 }, async (t) => {
   const dataDir = await makeTempDir('helmx-platform-system-lock-race-')

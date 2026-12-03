@@ -11,11 +11,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
-import { AuthService } from '@helmx/kernel'
 import { ProcessTokenAuthority } from '@helmx/kernel'
 import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 
-import { ProfileService } from '@helmx/platform'
+import { AccountService, ProfileService } from '@helmx/platform'
 import { PROFILE_STARTERS_MAX_ITEMS } from '@helmx/protocol'
 import { makeTempDir } from './helpers/plugin-test-env.js'
 
@@ -94,7 +93,7 @@ test('profiles starters：非法形状显式拒绝（不静默丢弃/截断）',
 
 async function makeApiEnv(): Promise<{ handler: (req: Request) => Promise<Response>; token: string }> {
   const dataDir = await freshDir()
-  const auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
+  const auth = new AccountService(dataDir)
   const { token } = await auth.setup('{{SECRET_qz8w4v2n}}')
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()

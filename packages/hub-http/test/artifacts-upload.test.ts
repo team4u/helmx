@@ -18,7 +18,6 @@ import {
   InMemoryArtifactRepository,
   SecretStash,
   SkillService,
-  AuthService,
   MAX_ARTIFACT_BYTES,
   sanitizeUploadFilename,
   ensureDataDir,
@@ -27,7 +26,7 @@ import {
   type PluginHostBackend,
 } from '@helmx/kernel'
 
-import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
+import { AccountService, CredentialService, ProfileService, ProviderService } from '@helmx/platform'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/index.js'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -60,7 +59,8 @@ function summary(id: number, title: string): ConversationSummary {
 function makeKernel(): KernelHttpTarget {
   return {
     dataDir,
-    auth: new AuthService(dataDir, new ProcessTokenAuthority(dataDir)),
+    auth: new AccountService(dataDir),
+    processTokens: new ProcessTokenAuthority(dataDir),
     events: new NoopEventHub(),
     profiles: new ProfileService(dataDir),
     skills: new SkillService(dataDir),
