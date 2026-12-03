@@ -9,7 +9,9 @@
  * - `compileClientModule`: compiles `client.tsx` into browser ESM (shared dependency shims, CSS
  *   bundling + build-time scoping, controlled npm dependencies, code splitting, content-hash disk/memory cache, pre-gzip);
  * - `buildPluginClientBundleDir`: compiles client entry modules into a static `dist-client/` directory
- *   with `manifest.json`, `.mjs`/`.js` bundles, and `.gz` artifacts;
+ *   with `manifest.json`, `.mjs`/`.js` bundles, and optional `.gz` artifacts;
+ * - `buildPluginStandaloneBundle`: bundles a plugin's backend (`index.mjs`), optional plaintext
+ *   `dist-client/`, and slim `plugin.json` into a zero-dependency standalone directory;
  * - `scopePluginCss`: scopes plugin stylesheets under `@layer plugin-ui` and `:where([data-plugin-id="..."])`;
  * - `transformBackendTs`: synchronously transpiles external plugin backend TypeScript to ESM.
  */
@@ -19,6 +21,7 @@ import {
   compilePluginClientModule,
   resolveProviderCacheDir,
 } from './client-compiler.js';
+import { buildPluginStandaloneBundle } from './standalone-bundle.js';
 
 export { transformBackendTs } from './backend-ts-transform.js';
 export {
@@ -34,6 +37,10 @@ export {
   type ClientNpmRoot,
 } from './client-compiler.js';
 export { buildPluginClientBundleDir } from './prebuilt-client.js';
+export {
+  buildPluginStandaloneBundle,
+  STANDALONE_BUNDLE_SIZE_WARNING_BYTES,
+} from './standalone-bundle.js';
 export {
   PLUGIN_CSS_SCOPE_ATTR,
   PLUGIN_LAYER_NAME,
@@ -90,5 +97,6 @@ export function createPluginBuildProvider(options?: CreatePluginBuildProviderOpt
       });
     },
     transformBackendTs,
+    buildPluginStandaloneBundle,
   };
 }

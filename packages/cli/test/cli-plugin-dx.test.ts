@@ -1351,3 +1351,197 @@ test('SDK types snapshot reuse is content-verified: a built dist snapshot is tru
   await fsp.writeFile(cacheFile, '{ not json', 'utf8')
   assert.equal(verifyBuiltSdkTypesSnapshot(locations), null)
 })
+
+test('plugins build --bundle: compiles standalone plugin, runs 4-stage doctor, enforces mutual exclusion and error codes', { timeout: 60_000 }, async (t) => {
+  const dataDir = useTempDir(t, 'helmx-cli-standalone-bundle-')
+  const env = makeCliEnv('http://127.0.0.1:1', dataDir)
+
+  // 1. Scaffold a full plugin with clientRoot: './client', add a pure-JS backend dep + frontend dep.
+  const initRes = await runCliCaptured(['plugins', 'init', 'bundle-demo', '--dir', dataDir, '--json'], env)
+  assert.equal(initRes.code, 0, initRes.err)
+  const { dir: pluginDir } = JSON.parse(initRes.out) as { dir: string }
+
+  const backDepDir = path.join(pluginDir, 'node_modules', 'tiny-back-helper')
+  const uiDepDir = path.join(pluginDir, 'node_modules', 'tiny-ui-helper')
+  await fsp.mkdir(backDepDir, { recursive: true })
+  await fsp.mkdir(uiDepDir, { recursive: true })
+  await fsp.writeFile(
+    path.join(backDepDir, 'package.json'),
+    JSON.stringify({ name: 'tiny-back-helper', type: 'module', main: 'index.js' }),
+  )
+  await fsp.writeFile(
+    path.join(backDepDir, 'index.js'),
+    'export const formatTag = (v) => `standalone:${v}`\n',
+  )
+  await fsp.writeFile(
+    path.join(uiDepDir, 'package.json'),
+    JSON.stringify({ name: 'tiny-ui-helper', type: 'module', main: 'index.js' }),
+  )
+  await fsp.writeFile(
+    path.join(uiDepDir, 'index.js'),
+    'export const uiMarker = "standalone-ui-marker"\n',
+  )
+  await fsp.writeFile(
+    path.join(pluginDir, 'plugin.json'),
+    JSON.stringify(
+      {
+        id: 'bundle-demo',
+        name: 'Bundle Demo',
+        version: '0.3.0',
+        main: 'index.ts',
+        clientRoot: './client',
+        clientDependencies: ['tiny-ui-helper'],
+      },
+      null,
+      2,
+    ),
+  )
+  await fsp.writeFile(
+    path.join(pluginDir, 'package.json'),
+    JSON.stringify({
+      name: 'bundle-demo',
+      version: '0.3.0',
+      dependencies: { 'tiny-back-helper': '^1.0.0', 'tiny-ui-helper': '^1.0.0' },
+    }),
+  )
+  await fsp.writeFile(
+    path.join(pluginDir, 'index.ts'),
+    [
+      "import type { PluginDefinition } from '@helmx/protocol'",
+      "import { formatTag } from 'tiny-back-helper'",
+      'export default {',
+      "  id: 'bundle-demo',",
+      "  name: 'Bundle Demo',",
+      "  version: '0.3.0',",
+      "  clientRoot: './client',",
+      '  definePlugin(ctx) {',
+      '    ctx.action({',
+      "      id: 'tag',",
+      "      description: 'Format tag',",
+      '      inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false },',
+      '      outputSchema: { type: "object", properties: { tagged: { type: "string" } }, required: ["tagged"], additionalProperties: false },',
+      '      idempotent: true,',
+      '      handler: (input: { text: string }) => ({ tagged: formatTag(input.text) }),',
+      '    })',
+      '    ctx.ui.workbenchPanel({',
+      "      id: 'demo-panel',",
+      "      label: 'Demo Panel',",
+      "      client: { module: 'index.tsx', export: 'DemoPanel' },",
+      '    })',
+      '  },',
+      '} satisfies PluginDefinition',
+    ].join('\n'),
+  )
+  await fsp.writeFile(
+    path.join(pluginDir, 'client', 'index.tsx'),
+    [
+      "import { uiMarker } from 'tiny-ui-helper'",
+      'export function DemoPanel() { return uiMarker }',
+    ].join('\n'),
+  )
+
+  // 2. Mutual exclusion checks: --bundle with --out or --module must reject cleanly.
+  const bundleOut = path.join(dataDir, 'bundle-out')
+  const conflictOut = await runCliCaptured(['plugins', 'build', pluginDir, '--bundle', bundleOut, '--out', path.join(dataDir, 'x'), '--json'], env)
+  assert.notEqual(conflictOut.code, 0)
+  assert.equal(parseCliError(conflictOut).code, 'conflicting_flags')
+
+  const conflictMod = await runCliCaptured(['plugins', 'build', pluginDir, '--bundle', bundleOut, '--module', 'index.tsx', '--json'], env)
+  assert.notEqual(conflictMod.code, 0)
+  assert.equal(parseCliError(conflictMod).code, 'conflicting_flags')
+
+  // 3. Build standalone bundle via CLI (--json) -> passes 4-stage doctor, zero .gz, no package.json.
+  const bundleRes = await runCliCaptured(['plugins', 'build', pluginDir, '--bundle', bundleOut, '--json'], env)
+  assert.equal(bundleRes.code, 0, bundleRes.err)
+  const body = JSON.parse(bundleRes.out) as {
+    pluginId: string
+    outDir: string
+    files: string[]
+    totalBytes: number
+    hasClient: boolean
+    sizeWarning?: string
+  }
+  assert.equal(body.pluginId, 'bundle-demo')
+  assert.equal(body.outDir, bundleOut)
+  assert.equal(body.hasClient, true)
+  assert.equal(body.sizeWarning, undefined)
+  assert.equal(body.files.some((f) => f.endsWith('.gz')), false)
+  assert.equal(existsSync(path.join(bundleOut, 'package.json')), false)
+  assert.equal(existsSync(path.join(bundleOut, 'index.mjs')), true)
+  assert.equal(existsSync(path.join(bundleOut, 'plugin.json')), true)
+  assert.equal(existsSync(path.join(bundleOut, 'dist-client', 'manifest.json')), true)
+
+  // 4. Human output also succeeds cleanly when rebuilding over existing bundle dir.
+  const humanRes = await runCliCaptured(['plugins', 'build', pluginDir, '--bundle', bundleOut], env)
+  assert.equal(humanRes.code, 0, humanRes.err)
+  assert.match(humanRes.out, /Bundled standalone plugin bundle-demo/)
+  assert.match(humanRes.out, /4-stage doctor passed/)
+
+  // 5. Default build without --bundle preserves existing dist-client + .gz behavior.
+  const defaultBuild = await runCliCaptured(['plugins', 'build', pluginDir, '--json'], env)
+  assert.equal(defaultBuild.code, 0, defaultBuild.err)
+  const defaultBody = JSON.parse(defaultBuild.out) as {
+    outDir: string
+    manifest: { modules: Record<string, { entryFile: string }> }
+  }
+  const defaultEntry = defaultBody.manifest.modules['index.tsx']!.entryFile
+  assert.equal(existsSync(path.join(defaultBody.outDir, `${defaultEntry}.gz`)), true)
+
+  // 6. Dangling client export must fail 4-stage doctor with plugin_bundle_doctor_failed and leave outDir absent.
+  const brokenDir = path.join(dataDir, 'broken-export-pl')
+  await fsp.mkdir(path.join(brokenDir, 'client'), { recursive: true })
+  await fsp.writeFile(
+    path.join(brokenDir, 'plugin.json'),
+    JSON.stringify({ id: 'broken-export-pl', main: 'index.ts', clientRoot: './client' }),
+  )
+  await fsp.writeFile(
+    path.join(brokenDir, 'index.ts'),
+    [
+      'export default {',
+      "  id: 'broken-export-pl',",
+      '  definePlugin(ctx: any) {',
+      "    ctx.ui.workbenchPanel({ id: 'p', label: 'P', client: { module: 'index.tsx', export: 'MissingExport' } })",
+      '  },',
+      '}',
+    ].join('\n'),
+  )
+  await fsp.writeFile(path.join(brokenDir, 'client', 'index.tsx'), 'export function WrongName() { return null }\n')
+  const brokenOut = path.join(dataDir, 'broken-out')
+  const brokenRes = await runCliCaptured(['plugins', 'build', brokenDir, '--bundle', brokenOut, '--json'], env)
+  assert.notEqual(brokenRes.code, 0)
+  assert.equal(parseCliError(brokenRes).code, 'plugin_bundle_doctor_failed')
+  assert.equal(existsSync(brokenOut), false, 'doctor failure must not write outDir')
+
+  // 7. Native .node import fails with plugin_bundle_unsupported.
+  const nativeDir = path.join(dataDir, 'native-cli-pl')
+  await fsp.mkdir(nativeDir, { recursive: true })
+  await fsp.writeFile(path.join(nativeDir, 'plugin.json'), JSON.stringify({ id: 'native-cli-pl', main: 'index.ts' }))
+  await fsp.writeFile(path.join(nativeDir, 'addon.node'), 'fake')
+  await fsp.writeFile(
+    path.join(nativeDir, 'index.ts'),
+    'import addon from "./addon.node"\nexport default { id: "native-cli-pl", definePlugin() { void addon } }\n',
+  )
+  const nativeRes = await runCliCaptured(['plugins', 'build', nativeDir, '--bundle', path.join(dataDir, 'native-out'), '--json'], env)
+  assert.notEqual(nativeRes.code, 0)
+  assert.equal(parseCliError(nativeRes).code, 'plugin_bundle_unsupported')
+
+  // 8. Large bundle (> 512 KiB) surfaces sizeWarning in JSON and Warning: on stderr in human mode.
+  const largeDir = path.join(dataDir, 'large-cli-pl')
+  const largeOut = path.join(dataDir, 'large-cli-out')
+  await fsp.mkdir(largeDir, { recursive: true })
+  await fsp.writeFile(path.join(largeDir, 'plugin.json'), JSON.stringify({ id: 'large-cli-pl', main: 'index.ts' }))
+  const bigStr = 'Z'.repeat(540 * 1024)
+  await fsp.writeFile(
+    path.join(largeDir, 'index.ts'),
+    `const BIG = ${JSON.stringify(bigStr)};\nexport default { id: "large-cli-pl", definePlugin(ctx: any) { ctx.action({ id: "len", description: "len", inputSchema: { type: "object", additionalProperties: false }, outputSchema: { type: "object", properties: { len: { type: "number" } }, required: ["len"], additionalProperties: false }, idempotent: true, handler: () => ({ len: BIG.length }) }) } }\n`,
+  )
+  const largeJson = await runCliCaptured(['plugins', 'build', largeDir, '--bundle', largeOut, '--json'], env)
+  assert.equal(largeJson.code, 0, largeJson.err)
+  const largeBody = JSON.parse(largeJson.out) as { totalBytes: number; sizeWarning?: string }
+  assert.ok(largeBody.totalBytes > 512 * 1024)
+  assert.ok(typeof largeBody.sizeWarning === 'string' && largeBody.sizeWarning.includes('512 KiB'))
+
+  const largeHuman = await runCliCaptured(['plugins', 'build', largeDir, '--bundle', largeOut], env)
+  assert.equal(largeHuman.code, 0, largeHuman.err)
+  assert.match(largeHuman.err, /Warning:.*512 KiB/)
+})
