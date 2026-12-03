@@ -376,6 +376,7 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
             if (destroyed) return false
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
               event.preventDefault()
+              event.stopPropagation()
               options.onSave?.()
               return true
             }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import { test } from 'node:test'
-import { basename, dirname, join, posix, resolve } from 'node:path'
+import { basename, dirname, join, posix, relative, resolve } from 'node:path'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
   checkLinuxLinger,
@@ -35,8 +35,9 @@ test('controlEndpoint namespaces products, normalizes dataDir, and fails fast pa
     assert.equal(dirname(node), resolve('/data'))
     assert.match(basename(hub), /^ctl-[0-9a-f]{12}\.sock$/)
     assert.match(basename(node), /^ctl-[0-9a-f]{12}\.sock$/)
-    const rel = controlEndpoint('./rel-data', 'abc', 'helmx-hub')
-    assert.equal(rel, controlEndpoint(resolve('./rel-data'), 'abc', 'helmx-hub'), 'relative dataDir resolves deterministically')
+    const relInput = relative(process.cwd(), '/data') || '.'
+    const rel = controlEndpoint(relInput, 'abc', 'helmx-hub')
+    assert.equal(rel, controlEndpoint(resolve(relInput), 'abc', 'helmx-hub'), 'relative dataDir resolves deterministically')
 
     const maxBytes = process.platform === 'darwin' ? 103 : 107
     // Endpoint is `<dir>/ctl-<12hex>.sock` (`22` ASCII bytes appended to `<dir>`).

@@ -53,11 +53,186 @@ const e = React.createElement
 const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
+interface TestWysiwygActiveState {
+  headingLevel: 0 | 1 | 2 | 3 | 4 | 5 | 6
+  bold: boolean
+  italic: boolean
+  strike: boolean
+  inlineCode: boolean
+  codeBlock: boolean
+  bulletList: boolean
+  orderedList: boolean
+  taskList: boolean
+  blockquote: boolean
+  linkHref: string | null
+}
+
+interface TestWysiwygOptions {
+  container: HTMLElement
+  initialMarkdown: string
+  editable?: boolean
+  signal?: AbortSignal
+  onUserMarkdownChange: (markdown: string) => void
+  onSelectionChange?: (state: TestWysiwygActiveState) => void
+  onSave?: () => void
+  onLinkClick?: (href: string, event: MouseEvent) => void
+}
+
+interface TestEditorLoader {
+  load: () => Promise<{ createWysiwygEditor: (opts: TestWysiwygOptions) => Promise<unknown> }>
+  reset: () => void
+}
+
 interface NotesClientComponents {
-  NotesLibraryScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean }) => React.ReactElement
+  NotesLibraryScreen: (
+    p: Partial<ScreenProps> & { inlineDrawer?: boolean; editorLoader?: TestEditorLoader },
+  ) => React.ReactElement
 }
 
 let components: NotesClientComponents
+
+/**
+ * Deterministic `happy-dom` WYSIWYG runtime fixture (avoids ProseMirror `SelectionReader`
+ * background DOM polling intervals that keep Node's event loop open in `happy-dom`, while
+ * exercising `NoteWysiwygEditor`'s full lifecycle, toolbar commands, link clicks, and `Mod+S`).
+ */
+function createDomWysiwygLoader(): TestEditorLoader {
+  const emptyState: TestWysiwygActiveState = {
+    headingLevel: 0,
+    bold: false,
+    italic: false,
+    strike: false,
+    inlineCode: false,
+    codeBlock: false,
+    bulletList: false,
+    orderedList: false,
+    taskList: false,
+    blockquote: false,
+    linkHref: null,
+  }
+
+  return {
+    reset: () => {},
+    load: async () => ({
+      createWysiwygEditor: async (opts: TestWysiwygOptions) => {
+        let destroyed = false
+        let currentMd = opts.initialMarkdown
+        let currentState: TestWysiwygActiveState = { ...emptyState }
+
+        const pm = document.createElement('div')
+        pm.className = 'ProseMirror notes-wysiwyg-prosemirror'
+        pm.setAttribute('contenteditable', String(opts.editable !== false))
+
+        const renderDomFromMarkdown = (md: string): void => {
+          pm.replaceChildren()
+          const p = document.createElement('p')
+          const linkRe = /\[([^\]]+)\]\(([^)]+)\)/g
+          let lastIdx = 0
+          let match: RegExpExecArray | null
+          while ((match = linkRe.exec(md)) !== null) {
+            if (match.index > lastIdx) {
+              p.appendChild(document.createTextNode(md.slice(lastIdx, match.index)))
+            }
+            const a = document.createElement('a')
+            a.setAttribute('href', match[2]!)
+            a.textContent = match[1]!
+            p.appendChild(a)
+            lastIdx = match.index + match[0].length
+          }
+          if (lastIdx < md.length) {
+            p.appendChild(document.createTextNode(md.slice(lastIdx)))
+          }
+          pm.appendChild(p)
+        }
+
+        renderDomFromMarkdown(currentMd)
+
+        const onKeyDown = (ev: KeyboardEvent): void => {
+          if (destroyed) return
+          if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
+            ev.preventDefault()
+            ev.stopPropagation()
+            opts.onSave?.()
+          }
+        }
+
+        const onClick = (ev: MouseEvent): void => {
+          if (destroyed) return
+          const target = ev.target
+          if (!(target instanceof Element)) return
+          const anchor = target.closest('a[href]')
+          if (anchor instanceof HTMLAnchorElement) {
+            const href = anchor.getAttribute('href')
+            if (href !== null && href !== '') {
+              ev.preventDefault()
+              if (ev.metaKey || ev.ctrlKey) {
+                opts.onLinkClick?.(href, ev)
+              }
+            }
+          }
+        }
+
+        pm.addEventListener('keydown', onKeyDown)
+        pm.addEventListener('click', onClick)
+        opts.container.replaceChildren(pm)
+
+        const mutate = (nextMd: string, patchState?: Partial<TestWysiwygActiveState>): void => {
+          if (destroyed) return
+          currentMd = nextMd
+          if (patchState) {
+            currentState = { ...currentState, ...patchState }
+          }
+          renderDomFromMarkdown(currentMd)
+          opts.onSelectionChange?.(currentState)
+          opts.onUserMarkdownChange(currentMd)
+        }
+
+        const noop = (): void => {}
+        return {
+          toggleHeading: (level: 1 | 2 | 3) => {
+            const prefix = `${'#'.repeat(level)} `
+            mutate(`${prefix}${currentMd.replace(/^#{1,6}\s+/, '')}`, { headingLevel: level })
+          },
+          toggleBold: () => {
+            const nextBold = !currentState.bold
+            mutate(nextBold ? `**${currentMd}**` : currentMd.replace(/^\*\*|\*\*$/g, ''), { bold: nextBold })
+          },
+          toggleItalic: noop,
+          toggleStrike: noop,
+          toggleInlineCode: noop,
+          insertCodeBlock: noop,
+          toggleBulletList: noop,
+          toggleOrderedList: noop,
+          toggleTaskList: noop,
+          toggleBlockquote: noop,
+          insertHr: noop,
+          setLink: (href: string) => {
+            const trimmed = href.trim()
+            mutate(
+              trimmed === '' ? currentMd : `${currentMd} [${trimmed}](${trimmed})`,
+              { linkHref: trimmed === '' ? null : trimmed },
+            )
+          },
+          insertTable: noop,
+          undo: noop,
+          redo: noop,
+          setEditable: (nextEditable: boolean) => {
+            pm.setAttribute('contenteditable', String(nextEditable))
+          },
+          focus: () => pm.focus(),
+          getActiveState: () => currentState,
+          getMarkdown: () => currentMd,
+          destroy: () => {
+            destroyed = true
+            pm.removeEventListener('keydown', onKeyDown)
+            pm.removeEventListener('click', onClick)
+            pm.remove()
+          },
+        }
+      },
+    }),
+  }
+}
 
 function makeNotesConv(id: number, profileId = 'notes'): ConversationSummary {
   return {
@@ -108,6 +283,28 @@ function formatExpectedLocalMinute(ms: number): string {
   const d = new Date(ms)
   const pad = (n: number): string => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function waitForProseMirror(host: ParentNode): Promise<HTMLElement> {
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
+    const pm = host.querySelector('.notes-wysiwyg-host .ProseMirror') as HTMLElement | null
+    if (pm !== null) return pm
+    await flushMacrotask()
+    await act(async () => {})
+  }
+  assert.fail('Timed out waiting for Headless Milkdown .ProseMirror to mount')
+}
+
+async function switchEditorMode(host: ParentNode, modeLabel: string): Promise<void> {
+  const modeWrap = host.querySelector('.notes-wysiwyg-toolbar-mode')
+  assert.ok(modeWrap !== null, 'expected .notes-wysiwyg-toolbar-mode')
+  const btn = buttonByText(modeWrap, modeLabel)
+  await act(async () => {
+    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    btn.click()
+  })
+  await act(async () => {})
 }
 
 /**
@@ -328,6 +525,7 @@ describe('notes-client-interactions', () => {
     locale?: HelmxLocale
     isSplit?: boolean
     conversations?: ConversationSummary[]
+    editorLoader?: TestEditorLoader
     onAction: (actionId: string, input: Record<string, unknown>) => unknown
   }) {
     const logs = {
@@ -429,12 +627,15 @@ describe('notes-client-interactions', () => {
       translate: (text) => resolveLocalizedText(text, locale),
     }
 
+    const activeEditorLoader = options.editorLoader ?? createDomWysiwygLoader()
+
     const mount = async (initialParams: Record<string, string> = {}) => {
       const host = document.createElement('div')
       document.body.appendChild(host)
       const root = createRoot(host)
       let currentParams = { ...initialParams }
       let rerenderExternal: (() => void) | null = null
+      let unmounted = false
 
       function Wrapper() {
         const [params, setParamsState] = useState<Record<string, string>>(initialParams)
@@ -468,6 +669,7 @@ describe('notes-client-interactions', () => {
                 params,
                 setParams,
                 inlineDrawer: true,
+                editorLoader: activeEditorLoader,
               }),
             ),
           ),
@@ -491,6 +693,8 @@ describe('notes-client-interactions', () => {
           await act(async () => {})
         },
         unmount: () => {
+          if (unmounted) return
+          unmounted = true
           act(() => root.unmount())
           host.remove()
         },
@@ -840,11 +1044,16 @@ describe('notes-client-interactions', () => {
       })
       assert.ok((host.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
-      // Edit + Cmd/Ctrl+S -> 409 conflict -> Save retry succeeds with expectedSha256
+      // Edit -> starts in WYSIWYG mode, switch to Source mode (zero false-dirty) -> Cmd/Ctrl+S -> 409 conflict -> Save retry succeeds with expectedSha256
       await act(async () => {
         buttonByText(host, 'Edit').click()
       })
-      const editor = host.querySelector('textarea') as HTMLTextAreaElement | null
+      await waitForProseMirror(host)
+      assert.equal(buttonByText(host, 'Save').disabled, true, 'WYSIWYG hydration must not mark draft dirty')
+      await switchEditorMode(host, 'Source')
+      assert.equal(buttonByText(host, 'Save').disabled, true, 'switching WYSIWYG -> Source before edits must not mark draft dirty')
+
+      const editor = host.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement | null
       assert.ok(editor !== null)
       await act(async () => {
         setTextareaValue(editor, '# Updated Architecture Idea\n\nEdited body.')
@@ -902,7 +1111,9 @@ describe('notes-client-interactions', () => {
       await act(async () => {
         buttonByText(host, 'Edit').click()
       })
-      const editor = host.querySelector('textarea') as HTMLTextAreaElement | null
+      await waitForProseMirror(host)
+      await switchEditorMode(host, 'Source')
+      const editor = host.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement | null
       assert.ok(editor !== null)
       await act(async () => {
         setTextareaValue(editor, '# Unsaved dirty draft')
@@ -1148,7 +1359,9 @@ describe('notes-client-interactions', () => {
       await act(async () => {
         buttonByText(host, 'Edit').click()
       })
-      const editor = host.querySelector('textarea') as HTMLTextAreaElement | null
+      await waitForProseMirror(host)
+      await switchEditorMode(host, 'Source')
+      const editor = host.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement | null
       assert.ok(editor !== null)
       const readCountBeforeCleanEditRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
       serverOverviewBody = '# Vault Overview\n\nDisk changed while clean editor is open.'
@@ -1283,5 +1496,260 @@ describe('notes-client-interactions', () => {
     assert.ok(html.includes('笔记库'))
     assert.ok(html.includes('全部笔记'))
     assert.equal(EMOJI_RE.test(html), false)
+  })
+
+  test('WYSIWYG editor integration: inline frontmatter title Input, single rawRecord preview, Mod+S single-fire save preserving extraFields & rawRecord, and unclosed YAML guard', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const richContent = [
+      '---',
+      'title: "Quick Architecture Idea"',
+      'tags: ["arch", "helmx"]',
+      'source: "https://helmx.dev/design"',
+      '---',
+      '',
+      'Separate mechanism from policy cleanly.',
+      '',
+      '---',
+      '',
+      '### 原始记录',
+      '',
+      'Original spoken ramble verbatim.',
+    ].join('\n')
+    const noteStore: Record<string, typeof SAMPLE_NOTES[string]> = {
+      ...structuredClone(SAMPLE_NOTES),
+      'inbox/2026-04/20260412-1030-idea.md': {
+        ...SAMPLE_NOTES['inbox/2026-04/20260412-1030-idea.md']!,
+        content: richContent,
+        extraFields: [{ key: 'source', value: 'https://helmx.dev/design' }],
+      },
+    }
+
+    const harness = createHarness({
+      locale: 'en',
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') {
+          const p = String(input['path'] ?? '')
+          return structuredClone(noteStore[p])
+        }
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          noteStore[p] = {
+            ...noteStore[p]!,
+            content,
+            title: 'Refined Architecture Idea',
+            sha256: 'sha-idea-saved',
+          }
+          return { path: p, sha256: 'sha-idea-saved', modifiedAt: MODIFIED_IDEA_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'inbox/2026-04/20260412-1030-idea.md' })
+    try {
+      const { host } = mounted
+      await act(async () => {
+        buttonByText(host, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(host)
+      assert.equal(EMOJI_RE.test(host.textContent ?? ''), false, 'WYSIWYG editor must render zero Emoji')
+      assert.equal(buttonByText(host, 'Save').disabled, true, 'initial WYSIWYG mount must not be dirty')
+
+      // `### 原始记录` must be rendered ONLY ONCE (by NoteWysiwygEditor, never duplicated by NoteBodySurface)
+      assert.equal(host.querySelectorAll('.notes-raw-record-toggle').length, 0, 'reading rawRecord toggle must not mount while editing')
+      assert.equal(host.querySelectorAll('.notes-wysiwyg-raw-toggle').length, 1, 'WYSIWYG rawRecord toggle must mount once')
+      assert.equal((host.textContent ?? '').includes('Original spoken ramble verbatim.'), false, 'rawRecord preview starts collapsed')
+      await act(async () => {
+        ;(host.querySelector('.notes-wysiwyg-raw-toggle') as HTMLButtonElement).click()
+      })
+      assert.ok((host.textContent ?? '').includes('Original spoken ramble verbatim.'))
+
+      // Switching WYSIWYG -> Source -> WYSIWYG before any edit preserves exact original content with zero false-dirty
+      await switchEditorMode(host, 'Source')
+      const sourceTextarea = host.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement | null
+      assert.ok(sourceTextarea !== null)
+      assert.equal(sourceTextarea.value, richContent)
+      assert.equal(buttonByText(host, 'Save').disabled, true, 'zero-edit mode switch must keep isDirty false')
+
+      // Unclosed YAML frontmatter in Source mode blocks switching back to WYSIWYG with warning Callout
+      await act(async () => {
+        setTextareaValue(sourceTextarea, '---\ntitle: "Broken YAML\n\nBody text')
+      })
+      await switchEditorMode(host, 'WYSIWYG')
+      assert.ok(host.querySelector('textarea.notes-wysiwyg-source-textarea') !== null, 'unclosed YAML must stay in Source mode')
+      assert.ok((host.textContent ?? '').includes('Unclosed YAML frontmatter'), 'unclosed YAML must render warning Callout')
+
+      // Restoring valid content clears warning and allows switching back to WYSIWYG cleanly
+      await act(async () => {
+        setTextareaValue(sourceTextarea, richContent)
+      })
+      assert.equal((host.textContent ?? '').includes('Unclosed YAML frontmatter'), false, 'closing YAML clears warning Callout')
+      await switchEditorMode(host, 'WYSIWYG')
+      const pmRestored = await waitForProseMirror(host)
+      assert.equal(buttonByText(host, 'Save').disabled, true)
+
+      // Formatting toolbar Bold button mutates body in WYSIWYG mode & highlights active state
+      const boldBtn = host.querySelector('button[aria-label="Bold"]') as HTMLButtonElement | null
+      assert.ok(boldBtn !== null, 'WYSIWYG toolbar must render Bold IconButton')
+      await act(async () => {
+        boldBtn.click()
+      })
+      assert.equal(boldBtn.getAttribute('aria-pressed'), 'true', 'Bold button reflects active selection state')
+      assert.equal(buttonByText(host, 'Save').disabled, false, 'toolbar formatting marks draft dirty')
+
+      // Inline frontmatter title <Input> updates saved title while preserving custom extraFields & ### 原始记录
+      const titleInput = host.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement | null
+      assert.ok(titleInput !== null, 'note with frontmatter title must render inline title Input')
+      assert.equal(titleInput.value, 'Quick Architecture Idea')
+      await act(async () => {
+        setInputValue(titleInput, 'Refined Architecture Idea')
+      })
+      assert.equal(buttonByText(host, 'Save').disabled, false, 'editing inline title Input marks note dirty')
+
+      // Defense-in-depth: a bubbling Mod+S event already handled (defaultPrevented) by child must NOT trigger root save
+      await act(async () => {
+        const preHandled = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true })
+        preHandled.preventDefault()
+        titleInput.dispatchEvent(preHandled)
+      })
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save').length, 0)
+
+      // Mod+S inside ProseMirror must invoke `save` ONCE (no duplicate bubbling call)
+      await act(async () => {
+        pmRestored.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
+      assert.equal(saveCalls.length, 1, 'Mod+S inside ProseMirror must trigger save exactly once')
+      const savedContent = String(saveCalls[0]!.input['content'] ?? '')
+      assert.ok(savedContent.includes('title: "Refined Architecture Idea"'), 'frontmatter title must be updated')
+      assert.ok(savedContent.includes('source: "https://helmx.dev/design"'), 'custom extraFields must be preserved verbatim')
+      assert.ok(savedContent.includes('tags: ["arch", "helmx"]'), 'tags line must be preserved verbatim')
+      assert.ok(savedContent.includes('**Separate mechanism from policy cleanly.**'), 'toolbar bold mutation must be saved in body')
+      assert.ok(savedContent.endsWith('---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.'), 'trailing rawRecord must be preserved verbatim')
+      assert.ok(pm !== null)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('WYSIWYG Mod+Click link navigation: plain click edits text without navigating, Mod+Click navigates and respects dirty-draft ConfirmDialog', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { host } = mounted
+      await act(async () => {
+        buttonByText(host, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(host)
+      const linkInPm = [...pm.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
+      assert.ok(linkInPm !== undefined, 'ProseMirror must render relative link ./linked.md')
+
+      // 1. Plain click without Mod key must NOT navigate away from editor
+      await act(async () => {
+        linkInPm.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md', 'plain click inside WYSIWYG link must not navigate')
+
+      // 2. Make draft dirty via toolbar Bold command or Source edit, then Mod+Click -> guarded by ConfirmDialog!
+      await switchEditorMode(host, 'Source')
+      const textarea = host.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(textarea, '# Vault Overview\n\nModified draft with [Linked Guide](./linked.md).')
+      })
+      await switchEditorMode(host, 'WYSIWYG')
+      const pmDirty = await waitForProseMirror(host)
+      const dirtyLink = [...pmDirty.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
+      assert.ok(dirtyLink !== undefined)
+
+      await act(async () => {
+        dirtyLink.dispatchEvent(new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await act(async () => {})
+      assert.ok((host.textContent ?? '').includes('Discard unsaved changes?'), 'Mod+Click while dirty must open ConfirmDialog')
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md', 'dirty navigation blocked until confirmed')
+
+      await act(async () => {
+        buttonByText(host, 'Discard changes').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], 'topics/linked.md', 'confirming discard navigates to linked note')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, true, 'Mod+Click relative .md link pushes history')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('WYSIWYG graceful fallback: loader failure displays warning Callout and falls back to working Source Textarea', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const failingLoader: TestEditorLoader = {
+      load: async () => {
+        throw new Error('Milkdown chunk load failed')
+      },
+      reset: () => {},
+    }
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    const harness = createHarness({
+      locale: 'en',
+      editorLoader: failingLoader,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          noteStore[p] = { ...noteStore[p]!, content, body: content, sha256: 'sha-fallback-2' }
+          return { path: p, sha256: 'sha-fallback-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { host } = mounted
+      await act(async () => {
+        buttonByText(host, 'Edit').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.ok((host.textContent ?? '').includes('Switched to Source mode'), 'loader failure must render fallback warning Callout')
+      assert.ok((host.textContent ?? '').includes('Milkdown chunk load failed'), 'fallback Callout must display diagnostic message')
+
+      const fallbackTextarea = host.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement | null
+      assert.ok(fallbackTextarea !== null, 'must automatically fall back to Source Textarea')
+      assert.equal(fallbackTextarea.value, SAMPLE_NOTES['topics/overview.md']!.content)
+
+      await act(async () => {
+        setTextareaValue(fallbackTextarea, '# Fallback Edited Overview\n\nSaved cleanly from fallback source mode.')
+      })
+      await act(async () => {
+        fallbackTextarea.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
+      assert.equal(saveCalls.length, 1, 'Cmd/Ctrl+S in fallback Source mode must save cleanly')
+      assert.equal(saveCalls[0]!.input['content'], '# Fallback Edited Overview\n\nSaved cleanly from fallback source mode.')
+    } finally {
+      mounted.unmount()
+    }
   })
 })

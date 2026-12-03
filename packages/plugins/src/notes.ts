@@ -53,6 +53,10 @@ import {
   DEFAULT_NOTES_SYSTEM_MD,
 } from './notes/defaults.js'
 import {
+  NOTES_EDITOR_NPM_SPECIFIERS,
+  resolveNotesEditorNpmDependencies,
+} from './notes/editor-npm-deps.js'
+import {
   deleteVaultNote,
   readVaultNote,
   saveVaultNote,
@@ -64,6 +68,7 @@ export {
   DEFAULT_NOTES_PROFILE_NAME,
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
+  NOTES_EDITOR_NPM_SPECIFIERS,
   NOTES_MAX_FILE_BYTES,
   NOTES_MAX_SCAN_FILES,
   NOTES_META_DOC,
@@ -72,6 +77,7 @@ export {
   NOTES_SCREEN_ID,
   NOTES_SKILL_ID,
   NOTES_VAULT_SUBDIRS,
+  resolveNotesEditorNpmDependencies,
   type NoteDeleteResult,
   type NoteMetadataField,
   type NoteReadResult,
@@ -173,6 +179,7 @@ function buildNoteDeepLinkTarget(note: Pick<NoteSummary, 'path'>): string {
 }
 
 export function createNotesPlugin(): PluginDefinition {
+  const assets = resolvePluginClientAssets(NOTES_PLUGIN_ID, 'notes', 'notes_plugin_client_missing')
   return {
     id: NOTES_PLUGIN_ID,
     name: { en: 'Notes', 'zh-CN': '笔记与速记' },
@@ -182,7 +189,9 @@ export function createNotesPlugin(): PluginDefinition {
     },
     icon: 'notebook-pen',
     version: '0.1.0',
-    ...resolvePluginClientAssets(NOTES_PLUGIN_ID, 'notes', 'notes_plugin_client_missing'),
+    ...assets,
+    // Prebuilt dist-client bundles Milkdown into static async chunks; runtime npmDependencies is only needed in source-compile mode.
+    ...resolveNotesEditorNpmDependencies(assets.prebuiltClientDir),
     definePlugin(ctx) {
       ctx.configSchema({
         vaultDir: {

@@ -126,6 +126,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             onReloadFromDisk={model.reloadActiveNote}
             onRequestDelete={model.requestDelete}
             onLinkClick={model.handleMarkdownLinkClick}
+            editorLoader={props.editorLoader}
           />
         )
       }

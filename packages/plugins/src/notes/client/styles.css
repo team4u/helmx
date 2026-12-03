@@ -670,31 +670,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  height: 100%;
-  min-height: 320px;
-}
-
-.notes-editor-textarea {
-  flex: 1 1 auto;
-  min-height: 320px;
-  width: 100%;
-  resize: vertical;
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
-.notes-editor-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--fg-muted);
-}
-
-.notes-dirty-indicator {
-  margin-left: auto;
-  color: var(--warn);
-  font-weight: 500;
+  min-height: 100%;
+  max-width: 780px;
 }
 
 /* ---- Narrow / 50% split-screen (<= 680px) ---- */

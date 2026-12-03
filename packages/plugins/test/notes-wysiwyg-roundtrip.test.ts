@@ -29,11 +29,6 @@ import {
   resolveNotesEditorNpmDependencies,
 } from '../src/notes/editor-npm-deps.js'
 import { parseNoteMarkdown } from '../src/notes/frontmatter.js'
-import { createNoteWysiwygLoader, type NoteWysiwygRuntime } from '../src/notes/client/editor-loader.ts'
-import {
-  postProcessSerializedMarkdown,
-  roundTripMarkdownForTest,
-} from '../src/notes/client/markdown-wysiwyg-runtime.ts'
 import {
   joinNoteSegments,
   splitNoteSegments,
@@ -43,6 +38,29 @@ import {
 const TIMEOUT = { timeout: 60_000 } as const
 const here = dirname(fileURLToPath(import.meta.url))
 const notesClientRoot = resolve(here, '../src/notes/client')
+
+interface LoadedRuntimeModule {
+  postProcessSerializedMarkdown: (markdown: string) => string
+  roundTripMarkdownForTest: (markdown: string) => Promise<string>
+}
+
+interface NoteWysiwygRuntime {
+  createWysiwygEditor: (options: unknown) => Promise<unknown>
+}
+
+interface LoadedEditorLoaderModule {
+  createNoteWysiwygLoader: (
+    importer?: () => Promise<NoteWysiwygRuntime>,
+  ) => { load: () => Promise<NoteWysiwygRuntime>; reset: () => void }
+}
+
+const runtimeModPromise = import(
+  pathToFileURL(join(notesClientRoot, 'markdown-wysiwyg-runtime.ts')).href,
+) as Promise<LoadedRuntimeModule>
+
+const loaderModPromise = import(
+  pathToFileURL(join(notesClientRoot, 'editor-loader.ts')).href,
+) as Promise<LoadedEditorLoaderModule>
 
 test('note-segments: lossless split and join across BOM, CRLF/LF, comments, custom fields, multiple ---, unclosed YAML, and raw record', TIMEOUT, () => {
   const fixtures: ReadonlyArray<{ name: string; raw: string; expectedTitle?: string; unclosed?: boolean; hasRaw?: boolean }> = [
@@ -214,6 +232,7 @@ test('note-segments: updateFrontmatterTitle updates top-level title in-place wit
 })
 
 test('milkdown runtime: pure Node round-trip preserves GitHub Alerts, mermaid blocks, GFM tables, task lists, relative .md links, and CommonMark', TIMEOUT, async () => {
+  const { postProcessSerializedMarkdown, roundTripMarkdownForTest } = await runtimeModPromise
   const markdown = [
     '# Heading 1',
     '',
@@ -322,6 +341,7 @@ test('milkdown runtime: pure Node round-trip preserves GitHub Alerts, mermaid bl
 })
 
 test('editor-loader: deduplicates concurrent loads and recovers cleanly after a transient failure', TIMEOUT, async () => {
+  const { createNoteWysiwygLoader } = await loaderModPromise
   let calls = 0
   let shouldFail = true
   const fakeRuntime: NoteWysiwygRuntime = {

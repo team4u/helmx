@@ -19,6 +19,7 @@ import {
   splitFolderSegments,
   type NoteReadResult,
 } from './models.ts'
+import type { NoteWysiwygLoader } from './editor-loader.ts'
 import type { PendingDeleteTarget } from './useNotesLibraryModel.ts'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
 import { NOTES_COPY } from './copy.ts'
@@ -47,6 +48,7 @@ export interface NoteReaderPaneProps {
   onReloadFromDisk: () => void
   onRequestDelete: (target: PendingDeleteTarget) => void
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  editorLoader?: NoteWysiwygLoader
 }
 
 export function NoteReaderPane({
@@ -73,6 +75,7 @@ export function NoteReaderPane({
   onReloadFromDisk,
   onRequestDelete,
   onLinkClick,
+  editorLoader,
 }: NoteReaderPaneProps): ReactNode {
   const t = usePluginTranslator()
   const backLabel = activeFolder !== '' ? activeFolder : t(NOTES_COPY.allNotes)
@@ -206,6 +209,7 @@ export function NoteReaderPane({
           onRetryRead={onRetryRead}
           onReloadFromDisk={onReloadFromDisk}
           onLinkClick={onLinkClick}
+          editorLoader={editorLoader}
         />
       </div>
     </div>

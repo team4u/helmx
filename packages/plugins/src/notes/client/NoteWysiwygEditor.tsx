@@ -347,6 +347,7 @@ export function NoteWysiwygEditor({
 
   const handleRootKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>): void => {
+      if (event.defaultPrevented) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault()
         triggerSaveShortcut()

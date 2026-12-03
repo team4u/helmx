@@ -46,9 +46,13 @@ import {
   type NoteTagCount,
   type NoteTreeNode,
 } from './models.ts'
+import type { NoteWysiwygLoader } from './editor-loader.ts'
 import { notesActionFailed, notesDeletedNotice, notesSavedNotice } from './copy.ts'
 
-export type NotesLibraryScreenProps = Partial<ScreenProps> & { inlineDrawer?: boolean }
+export type NotesLibraryScreenProps = Partial<ScreenProps> & {
+  inlineDrawer?: boolean
+  editorLoader?: NoteWysiwygLoader
+}
 
 export interface PendingDeleteTarget {
   path: string

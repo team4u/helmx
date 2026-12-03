@@ -69,6 +69,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PluginHost, type PluginDocStore, type PluginHostBackend } from '@helmx/kernel';
 import type { createMermaidPlugin } from '@helmx/plugins/mermaid';
+import type { createNotesPlugin } from '@helmx/plugins/notes';
 import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js';
 
 const payloadPkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -264,8 +265,12 @@ test('payload publish package contract: the dist root package.json is a standalo
   assert.equal(pluginsStagedPkg.dependencies?.['@helmx/ui'], undefined, 'staged plugins/package.json must not declare @helmx/ui runtime dependency');
   assert.equal(pluginsStagedPkg.dependencies?.['@helmx/plugin-client'], undefined, 'staged plugins/package.json must not declare @helmx/plugin-client runtime dependency');
   assert.ok(
-    Object.keys(distPkg.dependencies).every((name) => !name.startsWith('@radix-ui/')),
-    'server payload must not pull @radix-ui/* packages into production dependencies',
+    Object.keys(pluginsStagedPkg.dependencies ?? {}).every((name) => !name.startsWith('@milkdown/')),
+    'staged plugins/package.json must not declare @milkdown/* runtime dependencies',
+  );
+  assert.ok(
+    Object.keys(distPkg.dependencies).every((name) => !name.startsWith('@radix-ui/') && !name.startsWith('@milkdown/')),
+    'server payload must not pull @radix-ui/* or @milkdown/* packages into production dependencies',
   );
   const RUNTIME_DIRS = ['kernel', 'plugins', 'hub', 'plugin-build', 'env-io', 'protocol'];
   const runtimeDeps = Object.fromEntries(
@@ -1072,6 +1077,7 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
     runCommand('tar', ['-xzf', path.join(stagingDir, 'plugins.tgz'), '-C', isoPlugins, '--strip-components=1'], outsideRoot, 30_000);
     runCommand('tar', ['-xzf', path.join(stagingDir, 'protocol.tgz'), '-C', isoProtocol, '--strip-components=1'], outsideRoot, 30_000);
     assert.ok(existsSync(path.join(isoPlugins, 'dist/mermaid/dist-client/manifest.json')), 'plugins.tgz must carry mermaid dist-client');
+    assert.ok(existsSync(path.join(isoPlugins, 'dist/notes/dist-client/manifest.json')), 'plugins.tgz must carry notes dist-client');
     // Supply protocol's lightweight runtime dep `typebox` only if imported; note mermaid imports only @helmx/protocol (`HelmxError`).
     const typeboxReal = realpathSync(path.join(repoRoot, 'packages/protocol/node_modules/typebox'));
     cpSync(typeboxReal, isoTypebox, { recursive: true });
@@ -1082,6 +1088,13 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
     const def = mod.createMermaidPlugin();
     assert.equal(def.npmDependencies, undefined, 'prebuilt payload mermaid must not declare runtime npmDependencies');
     assert.ok(def.prebuiltClientDir?.endsWith('dist-client'));
+
+    const notesMod = (await import(pathToFileURL(path.join(isoPlugins, 'dist/notes.js')).href)) as {
+      createNotesPlugin: typeof createNotesPlugin;
+    };
+    const notesDef = notesMod.createNotesPlugin();
+    assert.equal(notesDef.npmDependencies, undefined, 'prebuilt payload notes must not declare runtime npmDependencies');
+    assert.ok(notesDef.prebuiltClientDir?.endsWith('dist-client'));
 
     const docMap = new Map<string, unknown>();
     const docs: PluginDocStore = {
@@ -1096,8 +1109,15 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
       },
       flush: async (): Promise<void> => {},
     };
+    const baseFixture = createPluginHostBackendFixture();
     const backend: PluginHostBackend = {
-      ...createPluginHostBackendFixture(),
+      ...baseFixture,
+      profiles: {
+        ...baseFixture.profiles,
+        get: async () => undefined,
+        save: async (profile) => profile,
+      },
+      listConversations: () => [],
       emitEvent: () => {},
     };
     const host = new PluginHost({ dataDir, docs, host: backend }); // Intentionally NO buildProvider!
@@ -1112,6 +1132,19 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
         hash: bundle.contentHash,
       });
       assert.ok(chunk.code.length > 0);
+
+      await host.register(notesDef, { enabled: true });
+      const notesBundle = await host.getClientModule('builtin:notes', 'screen.tsx');
+      assert.match(notesBundle.code, /NotesLibraryScreen/);
+      const editorChunkName = Object.keys(notesBundle.chunks ?? {}).find((k) =>
+        k.includes('markdown-wysiwyg-runtime'),
+      );
+      assert.ok(editorChunkName, 'expected markdown-wysiwyg-runtime async chunk in prebuilt notes bundle');
+      const editorChunk = await host.getClientModule('builtin:notes', 'screen.tsx', {
+        chunk: editorChunkName,
+        hash: notesBundle.contentHash,
+      });
+      assert.ok(editorChunk.code.length > 0);
     } finally {
       await host.dispose();
     }
