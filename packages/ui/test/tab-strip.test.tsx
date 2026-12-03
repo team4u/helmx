@@ -37,6 +37,19 @@ import type { TabStripItem, TabStripState } from '../src/index.js'
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 
+/**
+ * Why: after a context menu item closes the menu, Radix `FocusScope` returns focus to the tab
+ * button (`onCloseAutoFocus`) from a deferred `setTimeout(0)`. The menu is non-modal, so a focus
+ * landing outside it dismisses it; if that stale focus return fires after the NEXT menu has
+ * mounted, the next menu closes at once (seen as an empty menu on slow CI). Advancing one
+ * macrotask inside `act` pins the ordering before the next interaction.
+ */
+async function settleContextMenuClose(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => window.setTimeout(resolve, 0))
+  })
+}
+
 test('TabStrip and tab-strip-model helpers are registered in UI_SHARED_EXPORTS', { timeout: 60_000 }, () => {
   const shared = UI_SHARED_EXPORTS as readonly string[]
   for (const symbol of [
@@ -566,6 +579,7 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
       menuItems[0]!.click()
     })
     assert.deepEqual(events, ['pin:t1'])
+    await settleContextMenuClose()
 
     // Right-click fixed tab `recent` -> hides Pin and Close, keeps batch actions.
     const recentItem = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="recent"]')!
@@ -581,6 +595,7 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
       fixedMenuItems[1]!.click()
     })
     assert.deepEqual(events, ['pin:t1', 'closeToRight:recent'])
+    await settleContextMenuClose()
 
     // 1b. Strip overflow actions trigger (`...`) exists for keyboard/touch users when batch actions apply.
     const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
