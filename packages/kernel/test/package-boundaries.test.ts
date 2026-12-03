@@ -211,6 +211,15 @@ test('kernel contains no builtin-plugin sources and no plugin-only dependencies'
   }
 })
 
+/** Code-only view of a source file: comments and string literals never create a dependency (diagnostics may name a mechanism). */
+const stripComments = (text: string): string =>
+  text
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1')
+    .replace(/'(?:\\.|[^'\\])*'/g, "''")
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/`(?:\\.|[^`\\])*`/g, '``')
+
 test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as a plain dependency', { timeout: 60_000 }, () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
@@ -234,14 +243,6 @@ test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as
   // the required `KernelRuntimeOptions.execution` factory) and never touches the connection registry — it holds only
   // the narrow `ExecutionTargetPort` / `NodeControlPort` and consumes envfabric for mechanism types/helpers.
   // Code only (comments may describe the mechanism's internals without creating a dependency).
-  // Code only: comments and string literals (e.g. diagnostics naming the factory) never create a dependency.
-  const stripComments = (text: string): string =>
-    text
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/(^|[^:])\/\/.*$/gm, '$1')
-      .replace(/'(?:\\.|[^'\\])*'/g, "''")
-      .replace(/"(?:\\.|[^"\\])*"/g, '""')
-      .replace(/`(?:\\.|[^`\\])*`/g, '``')
   const kernelSources = sourceFiles(join(kernel.root, 'src'))
   for (const file of kernelSources) {
     const code = stripComments(readFileSync(file, 'utf8'))
@@ -268,6 +269,29 @@ test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as
     assert.ok(!/attachNodeWsGateway|attachNodeTunnelGateway/.test(code), `${relative(packagesDir, file)} must attach node gateways via NodeControlPort.attach`)
     assert.ok(!/\.registry\b/.test(code), `${relative(packagesDir, file)} must not reach into the envfabric registry`)
   }
+})
+
+test('CLI wrapper installation is Hub product policy; the kernel carries only the CliBinDirectoryPort', { timeout: 60_000 }, () => {
+  const packages = workspacePackages()
+  const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
+  const hub = packages.find(({ manifest }) => manifest.name === '@helmx/hub')!
+  // The installer (entrypoint resolution + file IO) and the pure shim formatting have exactly one home: the
+  // Hub composition root. The former kernel modules must not reappear.
+  assert.ok(!existsSync(join(kernel.root, 'src/runtime/node-manager/cli-bin-installer.ts')), 'kernel must not carry the CLI bin installer')
+  assert.ok(!existsSync(join(kernel.root, 'src/runtime/cli-shim.ts')), 'kernel must not carry CLI shim formatting')
+  assert.ok(existsSync(join(hub.root, 'src/cli-bin-installer.ts')), 'hub owns the CLI bin installer')
+  // Kernel sources never resolve the packaged CLI entrypoint nor format shims; they only run the injected
+  // `CliBinDirectoryPort` (KernelRuntimeOptions.cliBin) and consume the returned directory. Raw text scan:
+  // `HELMX_CLI_ENTRY` would hide inside a string literal that the comment stripper removes.
+  for (const file of sourceFiles(join(kernel.root, 'src'))) {
+    const raw = readFileSync(file, 'utf8')
+    const code = stripComments(raw)
+    assert.ok(!/\b(?:installCliBinDir|buildPosixHostShim|buildWindowsPosixShim|buildWindowsCmdWrapper|shQuote)\b/.test(code), `${relative(packagesDir, file)} must not implement CLI wrapper installation (inject it through KernelRuntimeOptions.cliBin)`)
+    assert.ok(!/HELMX_CLI_ENTRY/.test(raw), `${relative(packagesDir, file)} must not resolve the packaged CLI entrypoint (Hub product policy)`)
+  }
+  // The Hub composition root is the single default injection point for the product's installer.
+  const app = stripComments(readFileSync(join(hub.root, 'src/app.ts'), 'utf8'))
+  assert.ok(/cliBin:\s*options\.cliBin\s*\?\?\s*installCliBinDir/.test(app), 'createHelmx must inject installCliBinDir as the default cliBin port')
 })
 
 test('workspace production dependency graph is acyclic', { timeout: 60_000 }, () => {

@@ -77,13 +77,15 @@ import { RuntimeOwnershipManager } from './runtime-ownership.js'
 import { ScopedSkillService } from './scoped-skills.js'
 import { TurnContextAssembler } from './turn-context.js'
 import type { RuntimeServicesHost } from './runtime-types.js'
-import type { BootstrappedKernelContext, EnvFabricFactory } from './runtime-bootstrap.js'
+import type { BootstrappedKernelContext, CliBinDirectoryPort, EnvFabricFactory } from './runtime-bootstrap.js'
 
 export interface RuntimeServicesInit extends BootstrappedKernelContext {
   /** Injected Hub platform fact (for tests; defaults to `process.platform`). */
   hubPlatform?: () => string | undefined
   /** EnvFabric factory (`KernelBootOptions.execution` passthrough; called exactly once at assembly). */
   execution: EnvFabricFactory
+  /** `helmx` CLI wrapper directory installer (`KernelBootOptions.cliBin` passthrough; Hub injects, called once by `NodeManager.initialize`). */
+  cliBin?: CliBinDirectoryPort
   defaultModel?: string
   cwd: string
   hubUrl?: string
@@ -355,6 +357,7 @@ export function assembleRuntimeServices(
       configSvc,
       stash: options.stashService,
       toolDeps,
+      cliBin: init.cliBin,
       hubListenInfo: () => runtime.hubListenInfo,
       ...(init.publicUrl !== undefined ? { publicUrl: init.publicUrl } : {}),
       events,

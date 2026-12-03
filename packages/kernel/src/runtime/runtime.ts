@@ -163,6 +163,7 @@ export class KernelRuntime {
         ...boot,
         hubPlatform: options.hubPlatform,
         execution: options.execution,
+        cliBin: options.cliBin,
         defaultModel: options.model || process.env['HELMX_MODEL'] || undefined,
         cwd: options.cwd ?? process.cwd(),
         hubUrl: options.hubUrl,

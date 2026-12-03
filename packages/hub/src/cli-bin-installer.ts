@@ -1,30 +1,36 @@
 /**
- * `<dataDir>/bin` CLI wrapper installation for managed child processes.
+ * `<dataDir>/bin` CLI wrapper installation for managed child processes (Hub product policy).
  *
- * Pure shim formatting lives in `../cli-shim.ts`; this module resolves the host CLI entrypoint
- * (explicit payload env vs repo compiled/source layout) and performs idempotent file installation.
+ * The composition root owns how the `helmx` CLI wrapper is laid out and resolved: the explicit packaged
+ * payload entry (`HELMX_CLI_ENTRY`) vs the repository compiled/source layout, the per-platform shim formats
+ * (pure formatting lives in `./cli-shim.ts`) and the idempotent file installation. The kernel carries none
+ * of this: it only consumes the resulting directory through `CliBinDirectoryPort` (prepended to `PATH` for
+ * local exec by the EnvFabric scoped env and the managed tool env).
  */
 import { access, chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { CliBinDirectoryHost } from '@helmx/kernel'
 import {
   buildPosixHostShim,
   buildWindowsCmdWrapper,
   buildWindowsPosixShim,
   type CliShimPlan,
-} from '../cli-shim.js'
+} from './cli-shim.js'
 
-export interface InstallCliBinDirOptions {
-  readonly dataDir: string
-  /** Absolute directory of `packages/kernel/{src|dist}/runtime`. */
-  readonly runtimeDir: string
+/** Directory of this module (`packages/hub/{src|dist}`): anchors the repository layout resolution. */
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
+
+export interface InstallCliBinDirOptions extends CliBinDirectoryHost {
+  /** Host platform override (defaults to `process.platform`; tests inject it to lock every shim dialect). */
   readonly platform?: NodeJS.Platform
+  /** Node executable override (defaults to `process.execPath`). */
   readonly execPath?: string
-  readonly onWarning: (title: string, body: string) => void
 }
 
-/** Infer repository root from kernel runtime directory (`packages/kernel/{src|dist}/runtime` -> up 4 levels). */
-function resolveRepoRoot(runtimeDir: string): string {
-  return dirname(dirname(dirname(dirname(runtimeDir))))
+/** Infer repository root from this module's directory (`packages/hub/{src|dist}` -> up 3 levels). */
+function resolveRepoRoot(moduleDir: string): string {
+  return dirname(dirname(dirname(moduleDir)))
 }
 
 /**
@@ -46,13 +52,14 @@ export async function installCliBinDir(options: InstallCliBinDirOptions): Promis
   if (explicitEntry) {
     plan = { execPath, entryArgs: [explicitEntry] }
   } else {
-    // Dev tsx CLI and repo CLI entry: inferred from current module location (works identically in src and dist runs).
-    const repoRoot = resolveRepoRoot(options.runtimeDir)
+    // Dev tsx CLI and repo CLI entry: inferred from this module's location (works identically in src and dist runs).
+    const repoRoot = resolveRepoRoot(MODULE_DIR)
     const compiledCli = join(repoRoot, 'packages', 'cli', 'dist', 'index.js')
     const sourceCli = join(repoRoot, 'packages', 'cli', 'src', 'index.ts')
     const compiled = await access(compiledCli).then(() => true, () => false)
-    // Source kernel must pair with source CLI so stale dist command tables never mix with newer protocol contracts.
-    const useCompiled = basename(dirname(options.runtimeDir)) !== 'src' && compiled
+    // A source-tree Hub run (tsx) must pair with the source CLI so stale dist command tables never mix with
+    // newer protocol contracts.
+    const useCompiled = basename(MODULE_DIR) !== 'src' && compiled
     plan = {
       execPath,
       entryArgs: useCompiled
