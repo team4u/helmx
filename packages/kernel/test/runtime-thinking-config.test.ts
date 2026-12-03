@@ -421,7 +421,6 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   const { ModelRegistry } = await import('../src/runtime/model-registry.js')
   const { createFileModelsStore } = await import('../src/runtime/models-store.js')
   const { ConfigService, SecretStash } = await import('../src/services/index.js')
-  const { CredentialService, ProviderService } = await import('@helmx/platform')
 
   const dir = await makeTempDir('helmx-model-reg-fixes-')
   t.after(async () => { await cleanupDir(dir) }, { timeout: 60_000 })
@@ -431,10 +430,8 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   let failAlign = false
   const registry = new ModelRegistry(
     {
-      dataDir: dir,
-      providersSvc: new ProviderService(dir),
-      credentialsSvc: new CredentialService(dir),
-      configSvc: new ConfigService(dir),
+      modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {} }).modelSource,
+      defaultsStore: new ConfigService(dir),
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dir),
       setModels: () => {},
@@ -496,10 +493,8 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ compactionThinkingLevel: 'bogus' }))
   const regCompaction = new ModelRegistry(
     {
-      dataDir: dir,
-      providersSvc: new ProviderService(dir),
-      credentialsSvc: new CredentialService(dir),
-      configSvc: new ConfigService(dir),
+      modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {} }).modelSource,
+      defaultsStore: new ConfigService(dir),
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dir),
       setModels: () => {},
@@ -518,10 +513,8 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ modelThinkingLevels: { 'faux/faux-1': 'bogus' } }))
   const regPerModel = new ModelRegistry(
     {
-      dataDir: dir,
-      providersSvc: new ProviderService(dir),
-      credentialsSvc: new CredentialService(dir),
-      configSvc: new ConfigService(dir),
+      modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {} }).modelSource,
+      defaultsStore: new ConfigService(dir),
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dir),
       setModels: () => {},

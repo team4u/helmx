@@ -653,7 +653,7 @@ test('triggers10: 重启后签名仍生效（secret 从 credentials.json 恢复�
 
     // 配置命名空间泄漏回归：动态写入的 pluginSecrets['builtin:triggers'][...]
     // 不得混入 GET /api/plugins/:id/config 的 values 输出（secret 也不得出现）。
-    const cred = rt2.kernel.auth.createProcessToken()
+    const cred = rt2.kernel.processTokens.createProcessToken()
     const handler2 = createHubHandler(rt2.kernel)
     try {
       const cfgRes = await handler2(
@@ -728,7 +728,7 @@ test('triggers11: disable 后路由撤下、动作拒绝；doc 404', { timeout: 
   // 路由撤下后匿名请求回到 Hub 鉴权；携带有效 Token 才观察到路由 404。
   const anonymous = await postRaw(env, `${WEBHOOK_BASE}/bye`, 'x', { 'x-helmx-signature': 'sha256=deadbeef' })
   assert.equal(anonymous.status, 401)
-  const credential = env.app.kernel.auth.createProcessToken()
+  const credential = env.app.kernel.processTokens.createProcessToken()
   try {
     const res = await postRaw(env, `${WEBHOOK_BASE}/bye`, 'x', { authorization: `Bearer ${credential.token}` })
     assert.equal(res.status, 404)

@@ -1,22 +1,19 @@
 /**
  * ProfileService (`@helmx/platform`): manages `profiles/<id>/` (profile.json + SYSTEM.md).
- * Satisfies the kernel-facing `ProfileCatalogPort` contract (`@helmx/protocol`); Profile schema validation
+ * Satisfies the kernel's `ProfileReader` / `ProfileCatalogPort` contracts structurally (ports live on the
+ * kernel consumer side); Profile schema validation
  * (`validateProfileInput`) is the shared contract in `@helmx/protocol`.
  * An empty or omitted model means unconfigured—runtime reports an explicit error rather than fabricating a default model in the service layer.
  * Long-term MEMORY.md is autonomously managed by the builtin:memory plugin and does not belong here.
  */
 import { readdir, rm, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { DEFAULT_PROFILE_ID, HelmxError, assertProfileId, isJsonObject, validateProfileInput } from '@helmx/protocol'
-import type {
-  Profile,
-  ProfileCatalogPort,
-  ProfileChangedEvent,
-  ProfileDeleteDeps,
-  ProfileMutationHooks,
-  ProfileStarterPrompt,
-} from '@helmx/protocol'
-import { atomicWriteFile, atomicWriteJson, readJsonFileOptional, readTextFile, withFileLock } from '@helmx/env-io'
+import type { Profile, ProfileChangedEvent, ProfileStarterPrompt } from '@helmx/protocol'
+import { readFile } from 'node:fs/promises'
+import { atomicWriteFile, atomicWriteJson, readJsonFileOptional, readTextFile, renameAtomically, withFileLock } from '@helmx/env-io'
+import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { Profile }
 
@@ -53,15 +50,34 @@ export interface ProfileServiceEvents {
   publish(type: 'profile.changed', payload: ProfileChangedEvent): unknown
 }
 
-export class ProfileService implements ProfileCatalogPort {
+/** Binding re-check dependency before deletion: the host injects a conversation query so deletion closes the race
+ * window between a fast-path check, concurrent binding, and disk removal. */
+export interface ProfileDeleteDeps {
+  isProfileInUse(profileId: string): boolean | Promise<boolean>
+}
+
+/** Host-provided policy hooks for user/action Profile mutations (the kernel supplies model + conversation alignment). */
+export interface ProfileMutationHooks {
+  /** Reject disabled models before saving (`409 model_disabled`). */
+  readonly assertModelEnabled?: (providerId: string, modelId: string) => void
+  /** Re-align bound conversations after saving a Profile. */
+  readonly alignProfileConversations?: (profileId: string) => Promise<void> | void
+  /** Check whether any conversation still binds the Profile (`409 profile_in_use`). */
+  readonly isProfileInUse?: (profileId: string) => Promise<boolean> | boolean
+}
+
+export class ProfileService {
   private readonly cache = new Map<string, { mtimeMs: number; size: number; profile: Profile }>()
   private mutationEpochValue = 0
+  private readonly guard: WriteGuard
 
   constructor(
     private readonly dataDir: string,
     private readonly events?: ProfileServiceEvents,
-    private readonly options?: { assertWritable?: () => void },
-  ) {}
+    options: PlatformWriteOptions = {},
+  ) {
+    this.guard = new WriteGuard(options)
+  }
 
   get mutationEpoch(): number {
     return this.mutationEpochValue
@@ -74,22 +90,67 @@ export class ProfileService implements ProfileCatalogPort {
     else this.cache.clear()
   }
 
-  /** Bootstrap the default assistant profile on first startup (returns existing profile unchanged without overwriting user edits). */
+  /**
+   * Bootstrap the default assistant profile on first startup (returns existing profile unchanged without
+   * overwriting user edits). Runs under the `profile.json` write lock so concurrent bootstrap attempts never
+   * race into duplicate writes.
+   *
+   * Two-file commit: both targets are snapshotted, their new contents are fully staged (fsynced temp files),
+   * the live host guard is consulted at the final decision point, and the two renames are the commit (the
+   * guard is consulted again between them). If the second guard rejects or any step after the first rename
+   * fails, both targets are restored to the pre-commit snapshot; a rollback that itself fails is reported
+   * explicitly (`profile_bootstrap_rollback_failed`) instead of being swallowed. A rejected or failed
+   * bootstrap therefore never leaves a half-written Profile behind.
+   */
   async ensureDefault(): Promise<Profile> {
-    const existing = await this.get(DEFAULT_PROFILE_ID)
-    if (existing !== undefined) return existing
-    const profile: Profile = {
-      id: DEFAULT_PROFILE_ID,
-      name: DEFAULT_PROFILE_NAME,
-      tags: [DEFAULT_PROFILE_ID],
-      managedByPlugin: 'core:profiles',
-    }
-    const dir = profileDir(this.dataDir, profile.id)
+    this.guard.check()
+    const dir = profileDir(this.dataDir, DEFAULT_PROFILE_ID)
     const filePath = join(dir, 'profile.json')
-    await atomicWriteJson(filePath, profile)
-    await atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT)
-    this.cache.delete(profile.id)
-    return profile
+    const systemPath = join(dir, 'SYSTEM.md')
+    return withFileLock(filePath, async () => {
+      const existing = await this.get(DEFAULT_PROFILE_ID)
+      if (existing !== undefined) return existing
+      const profile: Profile = {
+        id: DEFAULT_PROFILE_ID,
+        name: DEFAULT_PROFILE_NAME,
+        tags: [DEFAULT_PROFILE_ID],
+        managedByPlugin: 'core:profiles',
+      }
+      const before = await snapshotBootstrapTargets(filePath, systemPath)
+      // Decision point: no staging work starts once the host is closed/fatal.
+      this.guard.check()
+      const stagedProfile = join(dir, `.profile.json.stage-${randomUUID()}`)
+      const stagedSystem = join(dir, `.SYSTEM.md.stage-${randomUUID()}`)
+      let primaryError: unknown
+      let cleanupErrors: string[] = []
+      try {
+        await atomicWriteJson(stagedProfile, profile)
+        await atomicWriteFile(stagedSystem, SYSTEM_DEFAULT)
+        // Pre-commit window: both stages are complete (each write awaited); the live guard runs immediately
+        // before the first rename so a host that turned closed/fatal during staging commits nothing.
+        this.guard.check()
+        await renameAtomically(stagedProfile, filePath)
+        try {
+          // Second-file window: a host that turned closed/fatal here must not keep a half-written Profile.
+          this.guard.check()
+          await renameAtomically(stagedSystem, systemPath)
+        } catch (error) {
+          await rollbackBootstrap(error, before, filePath, systemPath)
+          throw error
+        }
+      } catch (error) {
+        primaryError = error
+      } finally {
+        const cleanup = await Promise.allSettled([rm(stagedProfile, { force: true }), rm(stagedSystem, { force: true })])
+        cleanupErrors = cleanup.flatMap((result) => (result.status === 'rejected' ? [String(result.reason)] : []))
+      }
+      // Stage cleanup failures are never swallowed: reported together with the primary failure when the commit
+      // failed, or on their own when the commit succeeded (explicit, never a silent leftover temp file).
+      if (cleanupErrors.length > 0) throw bootstrapCleanupError(primaryError, cleanupErrors)
+      if (primaryError !== undefined) throw primaryError
+      this.cache.delete(profile.id)
+      return profile
+    })
   }
 
   async list(): Promise<Profile[]> {
@@ -139,7 +200,7 @@ export class ProfileService implements ProfileCatalogPort {
 
   /** Create or replace a profile (if system is provided, atomically syncs to SYSTEM.md without writing it into profile.json). */
   async save(input: unknown): Promise<Profile> {
-    this.options?.assertWritable?.()
+    this.guard.check()
     if (!isJsonObject(input)) throw new Error('profile must be an object')
     const rawSystem = input['system']
     if (rawSystem !== undefined && typeof rawSystem !== 'string') {
@@ -148,12 +209,14 @@ export class ProfileService implements ProfileCatalogPort {
     const profile = validateProfileInput(input)
     const dir = profileDir(this.dataDir, profile.id)
     const existing = await this.get(profile.id)
-    await atomicWriteJson(join(dir, 'profile.json'), profile)
+    // Final write through the guard after the existence read.
+    await this.guard.run(() => atomicWriteJson(join(dir, 'profile.json'), profile))
     this.invalidateCache(profile.id)
     if (rawSystem !== undefined) {
       await this.updateSystem(profile.id, rawSystem)
     } else if (existing === undefined) {
-      await atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT)
+      // Second file of a new Profile: its own final write through the guard.
+      await this.guard.run(() => atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT))
     }
     // Emit only after all writes succeed: validateProfileInput already strips `system` (detail endpoints attach it on demand).
     this.events?.publish('profile.changed', { type: 'profile.changed', profile } satisfies ProfileChangedEvent)
@@ -167,7 +230,7 @@ export class ProfileService implements ProfileCatalogPort {
    * when omitted, only the default profile protection applies (caller is responsible for checking bindings).
    */
   async delete(id: string, deps?: ProfileDeleteDeps): Promise<void> {
-    this.options?.assertWritable?.()
+    this.guard.check()
     assertProfileId(id)
     if (id === DEFAULT_PROFILE_ID) {
       throw new HelmxError(
@@ -183,7 +246,8 @@ export class ProfileService implements ProfileCatalogPort {
       })
     }
     const existing = await this.get(id)
-    await rm(profileDir(this.dataDir, id), { recursive: true, force: true })
+    // Final removal through the guard after the in-use/existence reads.
+    await this.guard.run(() => rm(profileDir(this.dataDir, id), { recursive: true, force: true }))
     this.invalidateCache(id)
     // Notify only for a profile that actually existed (delete on a missing id is an idempotent no-op and must not fabricate a removal event).
     if (existing !== undefined) {
@@ -201,13 +265,17 @@ export class ProfileService implements ProfileCatalogPort {
   }
 
   async updateSystem(id: string, text: string): Promise<string> {
-    this.options?.assertWritable?.()
+    this.guard.check()
     assertProfileId(id)
     if (typeof text !== 'string') throw new Error('system text must be a string')
     const path = join(profileDir(this.dataDir, id), 'SYSTEM.md')
     return withFileLock(path, async () => {
-      await atomicWriteFile(path, text)
-      return text
+      // Lock-turn checkpoint, then the final write through the guard.
+      this.guard.check()
+      return this.guard.run(async () => {
+        await atomicWriteFile(path, text)
+        return text
+      })
     })
   }
 
@@ -252,6 +320,79 @@ export class ProfileService implements ProfileCatalogPort {
   }
 }
 
+/** Byte snapshot of the two bootstrap targets: `null` = absent, `'directory'` = a directory occupies the path. */
+type BootstrapTargetSnapshot = string | null | 'directory'
+
+async function snapshotBootstrapTarget(path: string): Promise<BootstrapTargetSnapshot> {
+  try {
+    return await readFile(path, 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return null
+    if (code === 'EISDIR' || code === 'ENOTDIR') return 'directory'
+    throw error
+  }
+}
+
+async function snapshotBootstrapTargets(
+  filePath: string,
+  systemPath: string,
+): Promise<{ profile: BootstrapTargetSnapshot; system: BootstrapTargetSnapshot }> {
+  return { profile: await snapshotBootstrapTarget(filePath), system: await snapshotBootstrapTarget(systemPath) }
+}
+
+async function restoreBootstrapTarget(path: string, snapshot: BootstrapTargetSnapshot): Promise<void> {
+  if (snapshot === 'directory') return // Never replaced (the rename onto a directory fails); nothing to restore.
+  if (snapshot === null) await rm(path, { force: true })
+  else await atomicWriteFile(path, snapshot)
+}
+
+/**
+ * Stage cleanup failure: reported together with the primary failure when the commit failed, or on its own
+ * when the commit succeeded (a leftover temp file is never silently accepted).
+ */
+/** Human-readable primary failure for combined error reports (HelmxError keeps its code, e.g. `runtime_closed: ...`). */
+function describeBootstrapFailure(error: unknown): string | undefined {
+  if (error === undefined) return undefined
+  if (error instanceof HelmxError) return `${error.code}: ${error.message}`
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function bootstrapCleanupError(primaryError: unknown, cleanupErrors: string[]): HelmxError {
+  const primary = describeBootstrapFailure(primaryError)
+  return new HelmxError(
+    'profile_bootstrap_cleanup_failed',
+    primary === undefined
+      ? `default profile bootstrap committed but staging cleanup failed: ${cleanupErrors.join('; ')}`
+      : `default profile bootstrap failed (${primary}) and staging cleanup also failed: ${cleanupErrors.join('; ')}`,
+    500,
+    { ...(primary === undefined ? {} : { cause: primary }), cleanupErrors },
+  )
+}
+
+/**
+ * Restore both bootstrap targets to their pre-commit snapshot after a failed commit. A rollback that itself
+ * fails is reported explicitly with both errors attached — never silently leaves a partial state behind.
+ */
+async function rollbackBootstrap(
+  cause: unknown,
+  before: { profile: BootstrapTargetSnapshot; system: BootstrapTargetSnapshot },
+  filePath: string,
+  systemPath: string,
+): Promise<void> {
+  try {
+    await restoreBootstrapTarget(filePath, before.profile)
+    await restoreBootstrapTarget(systemPath, before.system)
+  } catch (rollbackError) {
+    throw new HelmxError(
+      'profile_bootstrap_rollback_failed',
+      `default profile bootstrap failed (${describeBootstrapFailure(cause)}) and the rollback to the pre-commit snapshot failed too: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
+      500,
+      { cause: String(cause), rollbackError: String(rollbackError) },
+    )
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Single-source Profile CRUD domain operations: HTTP routes and `core:profiles.*` both reach them
 // through the `ProfileCatalogPort` methods below.
@@ -259,7 +400,7 @@ export class ProfileService implements ProfileCatalogPort {
 
 /** Attach `SYSTEM.md` text onto a persisted Profile DTO. */
 async function enrichProfileWithSystem(
-  store: Pick<ProfileCatalogPort, 'getSystem'>,
+  store: Pick<ProfileService, 'getSystem'>,
   profile: Profile,
 ): Promise<Profile> {
   const system = await store.getSystem(profile.id)
@@ -268,7 +409,7 @@ async function enrichProfileWithSystem(
 
 /** Fetch a Profile by ID with its `SYSTEM.md` body (`404 not_found` if absent). */
 async function getProfileWithSystem(
-  store: Pick<ProfileCatalogPort, 'get' | 'getSystem'>,
+  store: Pick<ProfileService, 'get' | 'getSystem'>,
   profileId: string,
 ): Promise<Profile> {
   const found = await store.get(profileId)
@@ -306,7 +447,7 @@ function assertStarterModelsEnabled(
  * - Persists, aligns bound conversations, and returns the system-enriched Profile.
  */
 async function createManagedGuardedProfile(
-  store: Pick<ProfileCatalogPort, 'get' | 'getSystem' | 'save'>,
+  store: Pick<ProfileService, 'get' | 'getSystem' | 'save'>,
   profile: Profile,
   hooks?: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>,
 ): Promise<Profile> {
@@ -342,7 +483,7 @@ async function createManagedGuardedProfile(
  * - Preflights disabled models, saves, aligns conversations, and returns the system-enriched Profile.
  */
 async function replaceManagedGuardedProfile(
-  store: Pick<ProfileCatalogPort, 'get' | 'getSystem' | 'save'>,
+  store: Pick<ProfileService, 'get' | 'getSystem' | 'save'>,
   profileId: string,
   profile: Profile,
   hooks?: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>,
@@ -377,7 +518,7 @@ async function replaceManagedGuardedProfile(
  * - Preflights disabled models, saves, aligns conversations, and returns the system-enriched Profile.
  */
 async function patchManagedGuardedProfile(
-  store: Pick<ProfileCatalogPort, 'get' | 'getSystem' | 'save'>,
+  store: Pick<ProfileService, 'get' | 'getSystem' | 'save'>,
   profileId: string,
   rawInput: Record<string, unknown>,
   parsedPatch: Profile,
@@ -442,7 +583,7 @@ async function patchManagedGuardedProfile(
  *   before removing files (preventing TOCTOU races) and enforces default-profile protection (`403`).
  */
 async function deleteManagedGuardedProfile(
-  store: Pick<ProfileCatalogPort, 'get' | 'delete'>,
+  store: Pick<ProfileService, 'get' | 'delete'>,
   profileId: string,
   hooks?: Pick<ProfileMutationHooks, 'isProfileInUse'>,
 ): Promise<void> {

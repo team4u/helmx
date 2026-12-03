@@ -10,10 +10,9 @@ import {
   HelmxError,
   MODEL_CORE_OPERATIONS,
   PROVIDER_CORE_OPERATIONS,
-  type CredentialStorePort,
-  type ProviderCatalogPort,
   type ProviderConfig,
 } from '@helmx/protocol'
+import type { ProviderCatalogPort, ProviderKeyStore } from '../platform-ports.js'
 import {
   getModelDefaults,
   normalizeModelRefreshInput,
@@ -35,7 +34,7 @@ export interface ModelRoutesTarget {
       >
     >
   readonly providers: Pick<ProviderCatalogPort, 'list' | 'save'>
-  readonly credentials: Pick<CredentialStorePort, 'list' | 'set' | 'delete'>
+  readonly credentials: Pick<ProviderKeyStore, 'list' | 'set' | 'delete'>
 }
 
 // ---------------------------------------------------------------------------

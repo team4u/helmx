@@ -6,7 +6,8 @@
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { Provider } from '@earendil-works/pi-ai/models'
-import { HelmxError, MODEL_TIER_PREFIX, type ProviderCatalogPort } from '@helmx/protocol'
+import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
+import type { ModelSource } from '../platform-ports.js'
 
 const builtinProviderIds = new Set(builtinProviders().map((p) => p.id))
 
@@ -18,7 +19,7 @@ export class RuntimeProviderTracker {
 
   constructor(
     private readonly deps: {
-      readonly providersSvc: ProviderCatalogPort
+      readonly modelSource: Pick<ModelSource, 'getProviderConfig'>
       readonly assertOwnerAvailable: (ownerId: string) => void
     },
   ) {}
@@ -72,7 +73,7 @@ export class RuntimeProviderTracker {
       const owner = this.owners.get(providerId)
       return `Provider ID '${providerId}' is already registered at runtime${owner !== undefined ? ` (plugin ${owner})` : ''}; cannot override`
     }
-    const config = await this.deps.providersSvc.get(providerId)
+    const config = await this.deps.modelSource.getProviderConfig(providerId)
     if (config !== undefined) {
       return `Provider ID '${providerId}' conflicts with a custom gateway in providers.json (enabled: ${String(config.enabled)})`
     }

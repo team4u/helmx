@@ -17,11 +17,10 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
   DEFAULT_PROFILE_ID,
   HelmxError,
-  type PlatformFactory,
-  type PlatformPorts,
   type PluginBuildProvider,
   type PluginManagementProvider,
 } from '@helmx/protocol'
+import type { PlatformChangeEvent, PlatformFactory, PlatformServices } from '../platform-ports.js'
 import { ensureDataDir, resolveDataDir } from '../services/index.js'
 import {
   createDiagnosticEmitter,
@@ -90,7 +89,7 @@ export interface KernelBootOptions {
 }
 
 /** Platform change-event publish bound to the kernel EventHub once runtime assembly creates it. */
-export type PlatformPublish = (type: 'profile.changed' | 'templates.changed', payload: unknown) => unknown
+export type PlatformPublish = (type: PlatformChangeEvent['type'], payload: PlatformChangeEvent) => unknown
 
 export interface BootstrappedKernelContext {
   dataDir: string
@@ -99,8 +98,8 @@ export interface BootstrappedKernelContext {
   store: HelmxStore
   harness: Harness
   registry: Registry
-  /** Platform services assembled by the injected factory; consumed by the runtime through ports only. */
-  platform: PlatformPorts
+  /** Platform services assembled by the injected factory; destructured into narrow consumer ports at assembly. */
+  platform: PlatformServices
   modelsInstance: Models
   modelsStore: ModelsStore
   apiKeyCache: Record<string, string>
@@ -185,13 +184,27 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
 
     // Platform services are assembled after the data directory exists and before the model catalog:
     // the catalog is built from the gateway manifest and the credential store. Change events published by
-    // platform services are forwarded to the kernel EventHub, which is created later during runtime
-    // assembly; a publish before that binding is an ordering bug and fails loudly instead of being dropped.
+    // platform services are forwarded to the kernel EventHub, and writes to the runtime writability guard —
+    // both created later during runtime assembly. A publish or write before that binding is an ordering bug
+    // and fails loudly instead of being dropped or silently permitted (no pre-bind writes exist by design:
+    // boot only reads the model source and the default Profile bootstrap runs after binding).
     const publishSlot: { current: PlatformPublish | undefined } = { current: undefined }
-    const assertWritableSlot: { current: () => void } = { current: () => {} }
-    const platform = options.platform({
+    // Contract: a missing factory is `platform_unavailable` (composition error), but a host write attempted
+    // before the guard is bound is a kernel assembly ordering error -> `internal_error`, fail-closed.
+    const assertWritableSlot: { current: () => void } = {
+      current: () => {
+        throw new HelmxError(
+          'internal_error',
+          'platform write rejected: the kernel writability guard is not bound yet (host write before runtime assembly)',
+          500,
+        )
+      },
+    }
+    // The factory is awaited before anything else is assembled: it may be async, and nothing binds the
+    // guard or publishes events until it resolves (deterministic unbound window).
+    const platform: PlatformServices = await options.platform({
       dataDir,
-      publish: (type, payload) => {
+      publish: (type: PlatformChangeEvent['type'], payload: PlatformChangeEvent) => {
         if (publishSlot.current === undefined) {
           throw new HelmxError(
             'internal_error',
@@ -204,8 +217,8 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       assertWritable: () => assertWritableSlot.current(),
     })
 
-    const providerConfigs = await platform.providers.list()
-    const apiKeyCache: Record<string, string> = await platform.credentials.listAll()
+    const providerConfigs = await platform.modelSource.listProviderConfigs()
+    const apiKeyCache: Record<string, string> = await platform.modelSource.listApiKeys()
 
     const modelsExternal = options.models
     const modelsStore = createFileModelsStore(dataDir)

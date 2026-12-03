@@ -1,5 +1,6 @@
 /** `core:templates`: Global reusable prompt template CRUD over the platform `TemplateStorePort`. */
-import { TEMPLATE_CORE_OPERATIONS, type TemplateSaveHooks } from '@helmx/protocol'
+import { TEMPLATE_CORE_OPERATIONS } from '@helmx/protocol'
+import type { TemplateSaveHooks } from '../../platform-ports.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'
 import type { CoreActionRegistrar } from './shared.js'

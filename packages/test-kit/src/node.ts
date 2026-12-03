@@ -6,9 +6,9 @@
 
 import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import process from 'node:process'
 
 export { waitFor, waitFor as waitForCondition } from './index.js'
@@ -371,4 +371,47 @@ export async function assertRejectsCode(
     `expected rejection with error code ${code}`,
   )
   return caught
+}
+
+/**
+ * Byte-exact snapshot of every file under a directory (relative POSIX path -> base64 bytes), used to prove
+ * rejected writes never touched disk. Missing directories snapshot as `{}`; comparison is a deepEqual away.
+ */
+export async function snapshotFiles(root: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {}
+  const walk = async (dir: string): Promise<void> => {
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) await walk(full)
+      else if (entry.isFile()) {
+        out[relative(root, full).split(sep).join('/')] = (await readFile(full)).toString('base64')
+      }
+    }
+  }
+  await walk(root)
+  return out
+}
+
+/**
+ * Run one rejected write and prove it never touched disk: the data directory snapshot taken immediately
+ * before the attempt must be byte-identical afterwards (per-entry, so each write path is proven on its own).
+ */
+export async function assertRejectedWriteLeavesDirUnchanged(
+  dir: string,
+  run: () => Promise<unknown>,
+  expect: (err: unknown) => boolean,
+  label: string,
+): Promise<void> {
+  const before = await snapshotFiles(dir)
+  await assert.rejects(run, (err: unknown) => {
+    assert.ok(expect(err), `${label}: unexpected error ${String(err)}`)
+    return true
+  })
+  assert.deepEqual(await snapshotFiles(dir), before, `${label}: rejected write must leave the directory byte-identical`)
 }

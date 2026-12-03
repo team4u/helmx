@@ -1,7 +1,7 @@
 import { hubVersion, KernelRuntime } from '@helmx/kernel';
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build';
 import { createPlatform } from '@helmx/platform';
-import { HelmxError, type PlatformFactory, type PluginManagementProvider } from '@helmx/protocol';
+import { HelmxError, type PluginManagementProvider } from '@helmx/protocol';
 import { createMentionsPlugin } from '@helmx/plugins/mentions';
 import { createWorkflowPlugin } from '@helmx/plugins/workflow';
 import { createWorktreePlugin } from '@helmx/plugins/worktree';
@@ -32,7 +32,7 @@ import {
 // (`createPluginManagement`) is chosen here and only here, so both capabilities have exactly one explicit assembly point.
 export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform'> & {
   /** Platform service factory override (profiles / templates / model gateways / credentials); defaults to `createPlatform`. */
-  platform?: PlatformFactory;
+  platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform'];
   /** External plugin management provider override (installed-plugin scan / doctor / reload / install / update / remove); defaults to `createPluginManagement`. */
   pluginManagementProvider?: PluginManagementProvider;
   /**

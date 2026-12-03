@@ -375,7 +375,7 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   mkdirSync(credentialsDir, { recursive: true })
   const store = new HelmxPluginConfigStore({
     config: new ConfigService(dataDir),
-    credentials: new CredentialService(credentialsDir),
+    secrets: new CredentialService(credentialsDir),
   })
   await store.load()
   const base = makeHostFixture(dataDir)

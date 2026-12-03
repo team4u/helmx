@@ -4,7 +4,7 @@
  * - Non-secret fields -> `config.json` `plugins.<pluginId>` (`ConfigStorePort` atomic write,
  *   updating only this plugin's key while preserving other plugins and top-level keys);
  * - Secret fields (schema `secret: true`) -> `credentials.json` `pluginSecrets`
- *   (`CredentialStorePort`, always `0600`, never written to `config.json`);
+ *   (`PluginSecretStore`, always `0600`, never written to `config.json`);
  * - Plugin enable/disable state -> `config.json` `pluginEnabled` map (kept separate from `plugins` config
  *   and credentials; missing means never persisted, so `PluginHost` falls back to manifest declaration);
  * - `get` synchronously returns merged effective config (in-memory mirror warmed on `load()`, kept in sync on writes);
@@ -20,7 +20,7 @@ import {
   validatePluginConfigFieldValue,
   type PluginConfigFieldSchema,
 } from '@helmx/protocol'
-import type { ConfigStorePort, CredentialStorePort } from '@helmx/protocol'
+import type { ConfigStorePort, PluginSecretStore } from '../platform-ports.js'
 import type { PluginConfigStore } from '../plugins/index.js'
 
 function clonePlainBucket(bucket: Record<string, unknown>): Record<string, unknown> {
@@ -53,14 +53,14 @@ interface Mirror {
 
 export class HelmxPluginConfigStore implements PluginConfigStore {
   private readonly configService: ConfigStorePort
-  private readonly credentialService: CredentialStorePort
+  private readonly secrets: PluginSecretStore
   private readonly mirror: Mirror = { plain: new Map(), secrets: new Map(), enabled: new Map() }
   /** In-process write serialization; file-level locking is also enforced individually by the config/credential stores. */
   private writeChain: Promise<unknown> = Promise.resolve()
 
-  constructor(options: { config: ConfigStorePort; credentials: CredentialStorePort }) {
+  constructor(options: { config: ConfigStorePort; secrets: PluginSecretStore }) {
     this.configService = options.config
-    this.credentialService = options.credentials
+    this.secrets = options.secrets
   }
 
   /**
@@ -98,7 +98,7 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
         this.mirror.enabled.set(id, value)
       }
     }
-    const pluginSecrets = await this.credentialService.listPluginSecrets()
+    const pluginSecrets = await this.secrets.listPluginSecrets()
     for (const [id, secrets] of Object.entries(pluginSecrets)) {
       this.mirror.secrets.set(id, { ...secrets })
     }
@@ -206,11 +206,11 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
       if (secret === null) continue
       const field = schema[key]
       if (field?.secret === true && typeof secret === 'string') {
-        await this.credentialService.setPluginSecret(pluginId, key, secret)
+        await this.secrets.setPluginSecret(pluginId, key, secret)
       }
     }
     for (const key of removeSecrets) {
-      await this.credentialService.deletePluginSecret(pluginId, key)
+      await this.secrets.deletePluginSecret(pluginId, key)
     }
 
     // Sync in-memory mirror to match committed disk state (write merges + null deletes; empty buckets removed).

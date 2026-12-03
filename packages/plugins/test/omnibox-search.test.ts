@@ -89,7 +89,7 @@ async function openTestApp() {
     providers: [faux.provider],
   })
   const handler = createHubHandler(app.kernel)
-  const credential = app.kernel.auth.createProcessToken()
+  const credential = app.kernel.processTokens.createProcessToken()
   return {
     dataDir,
     app,

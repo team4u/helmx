@@ -1,6 +1,7 @@
 /**
  * CredentialService (`@helmx/platform`): manages model API keys and plugin secrets in `credentials.json`
- * (always 0600). Satisfies the kernel-facing `CredentialStorePort` contract (`@helmx/protocol`).
+ * (always 0600). Satisfies the kernel's `ProviderKeyStore` / `PluginSecretStore` contracts structurally (ports
+ * live on the kernel consumer side).
  * `get()` is restricted to trusted in-process callers and must never be exposed over HTTP.
  * Read-modify-write operations serialize via two layers keyed by canonical `credentials.json` path:
  * in-process queue (`withFileLock`) + cross-process lock (`credentials.json.lock`, matching CLI protocol).
@@ -16,7 +17,8 @@ import {
   withFileLock,
   withProcessFileLock,
 } from '@helmx/env-io'
-import { isJsonObject, type CredentialStorePort } from '@helmx/protocol'
+import { isJsonObject } from '@helmx/protocol'
+import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 interface StoredCredential {
   /** Value after SecretStash redaction or raw secret (model API keys are stored directly without stashing). */
@@ -117,11 +119,13 @@ function normalizeStore(raw: unknown, path: string): CredentialStore {
   return store
 }
 
-export class CredentialService implements CredentialStorePort {
+export class CredentialService {
   private readonly path: string
+  private readonly guard: WriteGuard
 
-  constructor(private readonly dataDir: string) {
+  constructor(private readonly dataDir: string, options: PlatformWriteOptions = {}) {
     this.path = join(dataDir, 'credentials.json')
+    this.guard = new WriteGuard(options)
   }
 
   /** List configured `providerId`s (IDs only, never secret values). */
@@ -152,11 +156,15 @@ export class CredentialService implements CredentialStorePort {
 
   /** Set a provider API key (atomic write with mode 0600; never returns plaintext value). */
   async set(providerId: string, value: string): Promise<void> {
+    this.guard.check()
     assertId('providerId', providerId)
     if (typeof value !== 'string' || value === '') {
       throw new Error('credential value cannot be empty')
     }
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.guard.check()
       const store = await this.readStore()
       const existing = store.providers[providerId]
       const now = new Date().toISOString()
@@ -170,8 +178,12 @@ export class CredentialService implements CredentialStorePort {
   }
 
   async delete(providerId: string): Promise<void> {
+    this.guard.check()
     assertId('providerId', providerId)
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.guard.check()
       const store = await this.readStore()
       if (store.providers[providerId] === undefined) {
         throw new FileNotFoundError(providerId)
@@ -191,10 +203,14 @@ export class CredentialService implements CredentialStorePort {
 
   /** Write a plugin secret (`secret: true` fields in configSchema route here automatically). */
   async setPluginSecret(pluginId: string, key: string, value: string): Promise<void> {
+    this.guard.check()
     assertId('pluginId', pluginId)
     if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
     if (typeof value !== 'string' || value === '') throw new Error('secret value cannot be empty')
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.guard.check()
       const store = await this.readStore()
       const bucket = store.pluginSecrets[pluginId] ?? {}
       bucket[key] = value
@@ -204,8 +220,12 @@ export class CredentialService implements CredentialStorePort {
   }
 
   async deletePluginSecrets(pluginId: string): Promise<void> {
+    this.guard.check()
     assertId('pluginId', pluginId)
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.guard.check()
       const store = await this.readStore()
       delete store.pluginSecrets[pluginId]
       await this.persist(store)
@@ -217,9 +237,13 @@ export class CredentialService implements CredentialStorePort {
    * Remaining keys and other plugins' secrets are unaffected.
    */
   async deletePluginSecret(pluginId: string, key: string): Promise<void> {
+    this.guard.check()
     assertId('pluginId', pluginId)
     if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.guard.check()
       const store = await this.readStore()
       const bucket = store.pluginSecrets[pluginId]
       if (bucket === undefined || bucket[key] === undefined) return
@@ -234,6 +258,7 @@ export class CredentialService implements CredentialStorePort {
     const raw = await readJsonFileOptional(this.path)
     const store = normalizeStore(raw, this.path)
     // Enforce 0600 on read too: repair overly permissive existing files immediately rather than waiting for next write.
+    // Reads (and this permission repair) stay allowed after close/fatal — only catalog mutations are guarded.
     // Throw explicitly if repair fails rather than returning insecurely.
     if (raw !== undefined && !(await isPrivateMode(this.path))) {
       await chmod(this.path, 0o600)
@@ -255,8 +280,9 @@ export class CredentialService implements CredentialStorePort {
   }
 
   private async persist(store: CredentialStore): Promise<void> {
-    // Always 0600: hard permission invariant for secret files.
-    await atomicWriteJson(this.path, store, { mode: 0o600 })
+    // Every mutation funnels its final write through here: the live guard runs after the in-lock store read
+    // and the atomic write starts in the same synchronous turn. Always 0600: hard permission invariant.
+    await this.guard.run(() => atomicWriteJson(this.path, store, { mode: 0o600 }))
   }
 
   /** Two-layer serialization keyed by real path: in-process queue + cross-process file lock (shared with CLI). */

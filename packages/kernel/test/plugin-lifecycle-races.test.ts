@@ -357,7 +357,7 @@ class InterposingConfigService extends ConfigService {
 }
 
 function makeRealStore(config: ConfigService, credentials: CredentialService): HelmxPluginConfigStore {
-  return new HelmxPluginConfigStore({ config, credentials });
+  return new HelmxPluginConfigStore({ config, secrets: credentials });
 }
 
 test('ConfigService callback form reads latest in-lock value while preserving object-patch semantics', { timeout: 60_000 }, async () => {

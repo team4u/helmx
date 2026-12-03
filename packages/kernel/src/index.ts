@@ -20,3 +20,31 @@ export {
 export { formatUrlHost, type HubListenInfo } from './runtime/index.js';
 export * from './plugins/index.js';
 export * from './services/index.js';
+export type {
+  ConfigStorePort,
+  EnsureSkillOptions,
+  ManagedSkillStore,
+  ModelDefaultsStore,
+  ModelSource,
+  PlatformChangeEvent,
+  PlatformFactory,
+  PlatformHostPorts,
+  PlatformServices,
+  PluginSecretStore,
+  ProcessTokenHandle,
+  ProcessTokenIssuer,
+  ProfileCatalogPort,
+  ProfileDeleteDeps,
+  ProfileMutationHooks,
+  ProfileReader,
+  ProviderCatalogPort,
+  ProviderKeyStore,
+  SkillReader,
+  SkillStorePort,
+  TemplateSaveHooks,
+  TemplateStorePort,
+} from './platform-ports.js';
+export {
+  ProcessTokenAuthority,
+  type ProcessTokenVerification,
+} from './shared/process-token-authority.js';

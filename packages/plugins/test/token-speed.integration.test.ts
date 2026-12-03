@@ -223,7 +223,7 @@ export function ConfigPanel() {
   const { token: userToken } = authStatus.configured
     ? await env.app.kernel.auth.login('token-speed-pass-12345')
     : await env.app.kernel.auth.setup('token-speed-pass-12345')
-  const procToken = env.app.kernel.auth.createProcessToken()
+  const procToken = env.app.kernel.processTokens.createProcessToken()
   const changedEvents: PluginSummary[] = []
   const off = env.app.kernel.onEvent('plugin.changed', (payload) => {
     const event = payload as { plugin?: PluginSummary }
@@ -303,7 +303,7 @@ test('token-speed 集成：默认启用 UI 就绪 → 全链路流式测量与�
   assert.ok(settled!.decodeMs > 0, '真实流式时长在观测粒度内可测')
 
   const handler = createHubHandler(env.app.kernel)
-  const procToken = env.app.kernel.auth.createProcessToken()
+  const procToken = env.app.kernel.processTokens.createProcessToken()
   try {
     const docGet = await handler(
       new Request(`http://127.0.0.1:3202/api/plugins/${encodeURIComponent(TOKEN_SPEED_PLUGIN_ID)}/docs/${TOKEN_SPEED_DOC}?conversationId=${conv.id}`, {

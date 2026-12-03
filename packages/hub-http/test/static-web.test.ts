@@ -20,7 +20,7 @@ import { gunzipSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createHubHandler, type HttpEventHub, type KernelHttpTarget, AuthService } from '@helmx/kernel'
+import { createHubHandler, type HttpEventHub, type KernelHttpTarget, AuthService, ProcessTokenAuthority } from '@helmx/kernel'
 import { createStaticServe, startHub } from '../src/index.js'
 import { HelmxError } from '@helmx/protocol'
 
@@ -37,7 +37,7 @@ class TestEventHub implements HttpEventHub {
 function makeKernel(dataDir: string): KernelHttpTarget {
   return {
     dataDir,
-    auth: new AuthService(dataDir),
+    auth: new AuthService(dataDir, new ProcessTokenAuthority(dataDir)),
     events: new TestEventHub(),
     profiles: undefined as never,
     skills: undefined as never,
@@ -128,7 +128,7 @@ before(async () => {
   await writeFile(join(webDist, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
   handler = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(webDist) })
   // Complete setup once (AuthService state is persisted in dataDir; repeating setup returns 409)
-  token = (await new AuthService(dataDir).setup('static-test-password')).token
+  token = (await new AuthService(dataDir, new ProcessTokenAuthority(dataDir)).setup('static-test-password')).token
 }, { timeout: 60_000 })
 
 after(async () => {

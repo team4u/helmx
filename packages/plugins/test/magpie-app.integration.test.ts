@@ -162,7 +162,7 @@ test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→�
     }
 
     hub = await startHub({ kernel: app.kernel, port: 0 })
-    const credential = app.kernel.auth.createProcessToken()
+    const credential = app.kernel.processTokens.createProcessToken()
     releaseCredential = credential.dispose
     const env = {
       HELMX_HUB_URL: hub.url,

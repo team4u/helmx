@@ -1,15 +1,16 @@
 /**
  * ProviderService (`@helmx/platform`): manages providers.json (custom model gateway manifest).
- * Satisfies the kernel-facing `ProviderCatalogPort` contract (`@helmx/protocol`).
+ * Satisfies the kernel's `ProviderCatalogPort` / `ModelSource` contracts structurally (ports live on the kernel consumer side).
  * Iron rule: this file must never contain secret fields; API keys are stored exclusively in
  * credentials.json via CredentialService. Structural validation happens at the boundary, and secret fields are explicitly stripped/rejected.
  * ProviderConfig shape conforms to @helmx/protocol.
  */
-import { isJsonObject, MODEL_TIER_PREFIX, type ProviderCatalogPort, type ProviderConfig } from '@helmx/protocol'
+import { isJsonObject, MODEL_TIER_PREFIX, type ProviderConfig } from '@helmx/protocol'
 
-export type { ProviderConfig }
+export type { PlatformWriteOptions, ProviderConfig }
 import { join } from 'node:path'
 import { atomicWriteJson, readJsonFileOptional } from '@helmx/env-io'
+import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
@@ -79,12 +80,14 @@ function normalize(raw: unknown): ProviderConfig[] {
   return list.map((item) => validateProviderConfig(item))
 }
 
-export class ProviderService implements ProviderCatalogPort {
+export class ProviderService {
   private readonly path: string
   private queue: Promise<unknown> = Promise.resolve()
+  private readonly guard: WriteGuard
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options: PlatformWriteOptions = {}) {
     this.path = join(dataDir, 'providers.json')
+    this.guard = new WriteGuard(options)
   }
 
   async list(): Promise<ProviderConfig[]> {
@@ -98,6 +101,7 @@ export class ProviderService implements ProviderCatalogPort {
 
   /** Full save (matches HTTP PUT save(array) semantics: validate every item before writing atomically). */
   async save(providers: ProviderConfig[]): Promise<ProviderConfig[]> {
+    this.guard.check()
     if (!Array.isArray(providers)) throw new Error('providers must be an array')
     const validated = providers.map((p) => validateProviderConfig(p))
     const ids = new Set<string>()
@@ -106,21 +110,26 @@ export class ProviderService implements ProviderCatalogPort {
       ids.add(p.id)
     }
     await this.enqueue(async () => {
-      await atomicWriteJson(this.path, { providers: validated })
+      // Queue-turn checkpoint, then the final write through the guard (nothing awaits in between).
+      this.guard.check()
+      await this.guard.run(() => atomicWriteJson(this.path, { providers: validated }))
     })
     return validated
   }
 
   /** Delete a single provider; throws if not found (never succeeds silently). */
   async delete(id: string): Promise<void> {
+    this.guard.check()
     assertProviderId(id)
     await this.enqueue(async () => {
+      this.guard.check()
       const current = normalize(await readJsonFileOptional(this.path))
       const next = current.filter((p) => p.id !== id)
       if (next.length === current.length) {
         throw new Error(`provider not found: ${id}`)
       }
-      await atomicWriteJson(this.path, { providers: next })
+      // Final write through the guard after the read.
+      await this.guard.run(() => atomicWriteJson(this.path, { providers: next }))
     })
   }
 

@@ -12,7 +12,8 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { AgentChange, Harness } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel, Models } from '@earendil-works/pi-ai'
-import type { ConversationSummary, Profile, ProfileStorePort } from '@helmx/protocol'
+import type { ConversationSummary, Profile } from '@helmx/protocol'
+import type { ProfileReader } from '../platform-ports.js'
 import { HelmxError, MODEL_TIER_PREFIX, assertProfileId, parseModelTierRef } from '@helmx/protocol'
 import {
   clampThinkingLevelForModel,
@@ -30,7 +31,8 @@ interface ConversationProfileHost {
   readonly store: HelmxStore
   readonly events: EventHub
   /** Platform Profile read port (inheritance chain reads Profile files live on each lookup). */
-  readonly profiles: ProfileStorePort
+  /** Platform Profile read port (inheritance chain reads Profile files live on each lookup). */
+  readonly profiles: ProfileReader
   /** Current Models collection (for capability clamping; reads latest collection after hot reload). */
   readonly models: () => Models
   readonly defaultModel: () => string | undefined

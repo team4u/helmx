@@ -37,6 +37,7 @@ import {
   type PluginHostBackend,
   type PluginSessionDocStore,
 } from '@helmx/kernel'
+import { ProcessTokenAuthority } from '@helmx/kernel'
 import { startHub } from '@helmx/hub-http'
 import { createHelmx } from '../../hub/src/app.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
@@ -392,7 +393,7 @@ describe('workflow listRuns failure visibility over HTTP (plugin actions)', () =
   let token: string
 
   before(async () => {
-    auth = new AuthService(dataDir)
+    auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
     const handler = createHubHandler(
       {
         dataDir,
@@ -560,7 +561,7 @@ test('CLI: helmx workflows inspect 在 detail 损坏时非零退出并显示错�
 
     app2 = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
     hub = await startHub({ kernel: app2.kernel as never, port: 0 })
-    procToken = app2.kernel.auth.createProcessToken()
+    procToken = app2.kernel.processTokens.createProcessToken()
     const userToken = procToken.token
 
     const healthy = await runCliChild(['workflows', 'runs', '--json'], {

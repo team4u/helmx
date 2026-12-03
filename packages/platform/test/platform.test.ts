@@ -4,12 +4,15 @@
  * change events flow through the host publish port, and the host writability guard gates writes.
  */
 import assert from 'node:assert/strict'
-import { stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { HelmxError, validatePromptTemplate, type PlatformChangeEvent, type PlatformPorts } from '@helmx/protocol'
-import { FileNotFoundError, isPrivateMode } from '@helmx/env-io'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { HelmxError, validatePromptTemplate, type ProfileChangedEvent, type ProviderConfig, type TemplatesChangedEvent } from '@helmx/protocol'
+import { FileNotFoundError, isPrivateMode, withFileLock } from '@helmx/env-io'
+import { assertRejectedWriteLeavesDirUnchanged, cleanupDir, makeTempDir, snapshotFiles } from '@helmx/test-kit/node'
+import { deferred } from '@helmx/test-kit'
 import {
   createPlatform,
   CredentialService,
@@ -17,28 +20,31 @@ import {
   ProviderService,
   SYSTEM_DEFAULT,
   TemplateService,
+  type PlatformHost,
+  type PlatformModelSource,
+  type PlatformWriteOptions,
 } from '../src/index.js'
+import { bootstrapCleanupError } from '../src/profile-service.js'
+
+type PlatformChangeEvent = ProfileChangedEvent | TemplatesChangedEvent
+type Platform = ReturnType<typeof createPlatform>
 
 interface Harness {
-  platform: PlatformPorts
+  platform: Platform
   published: Array<{ type: string; payload: unknown }>
-  writable: boolean
 }
 
 function harness(dataDir: string): Harness {
   const published: Array<{ type: string; payload: unknown }> = []
-  const state: Harness = { platform: undefined as unknown as PlatformPorts, published, writable: true }
-  state.platform = createPlatform({
+  const host: PlatformHost = {
     dataDir,
-    publish: (type: PlatformChangeEvent['type'], payload: PlatformChangeEvent) => {
+    publish: (type, payload) => {
       published.push({ type, payload })
       return undefined
     },
-    assertWritable: () => {
-      if (!state.writable) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
-    },
-  })
-  return state
+    assertWritable: () => undefined,
+  }
+  return { platform: createPlatform(host), published }
 }
 
 test('createPlatform assembles one service per port, all bound to the kernel data directory', { timeout: 60_000 }, async (t) => {
@@ -47,8 +53,11 @@ test('createPlatform assembles one service per port, all bound to the kernel dat
   const { platform } = harness(dataDir)
   assert.ok(platform.profiles instanceof ProfileService)
   assert.ok(platform.templates instanceof TemplateService)
-  assert.ok(platform.providers instanceof ProviderService)
-  assert.ok(platform.credentials instanceof CredentialService)
+  assert.ok(platform.gateways instanceof ProviderService)
+  assert.ok(platform.providerKeys instanceof CredentialService)
+  assert.equal(platform.pluginSecrets, platform.providerKeys, 'plugin secrets and provider keys share one credential store instance')
+  const modelSource: PlatformModelSource = platform.modelSource
+  assert.ok(modelSource, 'the model catalog data source is derived from the gateway manifest and the credential store')
   // Every service writes under the kernel-resolved dataDir only (no probing of HELMX_DATA_DIR or ~/.helmx).
   const profile = await platform.profiles.ensureDefault()
   assert.equal(profile.id, 'assistant')
@@ -58,18 +67,20 @@ test('createPlatform assembles one service per port, all bound to the kernel dat
   const template = await platform.templates.save('summarize', { label: 'Summarize', prompt: 'Summarize the thread' })
   assert.equal(template.id, 'summarize')
   assert.deepEqual(await platform.templates.list(), [template])
-  const gateway = await platform.providers.save([
+  const gateway = await platform.gateways.save([
     { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true },
   ])
   assert.equal(gateway.length, 1)
-  assert.deepEqual(await platform.providers.get('gw'), gateway[0])
-  await platform.credentials.set('gw', 'sk-gw')
-  assert.deepEqual(await platform.credentials.listAll(), { gw: 'sk-gw' })
+  assert.deepEqual(await platform.gateways.get('gw'), gateway[0])
+  await platform.providerKeys.set('gw', 'sk-gw')
+  assert.deepEqual(await platform.providerKeys.listAll(), { gw: 'sk-gw' })
   assert.ok(await isPrivateMode(join(dataDir, 'credentials.json')), 'credentials.json must be written 0600')
+  assert.deepEqual(await modelSource.listProviderConfigs(), gateway)
+  assert.deepEqual(await modelSource.listApiKeys(), { gw: 'sk-gw' })
   assert.ok((await stat(join(dataDir, 'profiles', 'assistant', 'profile.json'))).isFile())
 })
 
-test('catalog mutations publish change events through the host port and honor the host writability guard', { timeout: 60_000 }, async (t) => {
+test('catalog mutations publish change events through the host port exactly once per successful write', { timeout: 60_000 }, async (t) => {
   const dataDir = await makeTempDir('helmx-platform-events-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
   const h = harness(dataDir)
@@ -83,11 +94,407 @@ test('catalog mutations publish change events through the host port and honor th
   )
   assert.deepEqual((h.published[0]!.payload as { profile: { id: string } }).profile.id, saved.id)
   assert.deepEqual((h.published[1]!.payload as { template: { id: string } }).template.id, template.id)
+})
 
-  h.writable = false
-  await assert.rejects(() => h.platform.profiles.save({ id: 'late', name: 'Late' }), (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed')
-  await assert.rejects(() => h.platform.templates.delete('t1'), (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed')
-  assert.equal(h.published.length, 2, 'rejected writes never publish')
+/** Every real platform write entry, in a fixed order, through the factory-built services. */
+function writeEntries(platform: Platform): Array<[string, () => Promise<unknown>]> {
+  const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
+  return [
+    ['gateways.save', () => platform.gateways.save([gateway])],
+    ['gateways.delete', () => platform.gateways.delete('missing')],
+    ['providerKeys.set', () => platform.providerKeys.set('gw', 'sk-gw')],
+    ['providerKeys.delete', () => platform.providerKeys.delete('missing')],
+    ['pluginSecrets.setPluginSecret', () => platform.pluginSecrets.setPluginSecret('test:plugin', 'k', 'v')],
+    ['pluginSecrets.deletePluginSecret', () => platform.pluginSecrets.deletePluginSecret('test:plugin', 'k')],
+    ['pluginSecrets.deletePluginSecrets', () => platform.pluginSecrets.deletePluginSecrets('test:plugin')],
+    ['profiles.ensureDefault', () => platform.profiles.ensureDefault()],
+    ['profiles.save', () => platform.profiles.save({ id: 'late', name: 'Late' })],
+    ['templates.save', () => platform.templates.save('late', { label: 'Late', prompt: 'p' })],
+  ]
+}
+
+const isRuntimeClosed = (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed' && err.status === 503
+
+test('every default platform write entry consults the host guard exactly once and rejects before touching disk (per-entry snapshot)', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-guard-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // The host guard rejects from the very first call: nothing can be seeded, so every write entry is proven
+  // against an empty directory and must leave it byte-identical.
+  let guardCalls = 0
+  const platform = createPlatform({
+    dataDir,
+    publish: () => undefined,
+    assertWritable: () => {
+      guardCalls += 1
+      throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+    },
+  })
+  const entries = writeEntries(platform)
+  for (const [entry, write] of entries) {
+    const callsBefore = guardCalls
+    await assertRejectedWriteLeavesDirUnchanged(dataDir, write, isRuntimeClosed, entry)
+    assert.equal(guardCalls, callsBefore + 1, `${entry}: the guard must be consulted exactly once, before any enqueue/file lock/write`)
+  }
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'no write entry may create or change any file while the guard rejects')
+})
+
+test('ensureDefault: concurrent bootstrap under the real profile.json lock writes exactly once and consults the guard right before writing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  let guardCalls = 0
+  const profiles = new ProfileService(dataDir, undefined, {
+    assertWritable: () => {
+      guardCalls += 1
+    },
+  })
+  const lockPath = join(dataDir, 'profiles', 'assistant', 'profile.json')
+
+  // Hold the profile.json write lock from the test so both bootstrap attempts queue on it deterministically:
+  // the first attempt must perform the write, the second must observe the existing profile and write nothing.
+  const lockHeld = deferred<void>()
+  const release = deferred<void>()
+  const holding = withFileLock(lockPath, async () => {
+    lockHeld.resolve()
+    await release.promise
+  })
+  await lockHeld.promise
+  const first = profiles.ensureDefault()
+  const second = profiles.ensureDefault()
+  // Both attempts passed the pre-lock guard synchronously (2 calls) and are now queued behind the held lock.
+  assert.equal(guardCalls, 2, 'each attempt consults the guard before acquiring the lock')
+  assert.equal(await profiles.get('assistant'), undefined, 'nothing is written while the lock is held')
+  release.resolve()
+  await holding
+  const [a, b] = await Promise.all([first, second])
+  assert.deepEqual(a, b)
+  assert.equal(a.id, 'assistant')
+  // Only the writing attempt reaches the in-lock guards (decision point, pre-commit window, second-file window):
+  // 3 more calls in total; the attempt that found the existing profile consulted nothing further and wrote nothing.
+  assert.equal(guardCalls, 5, 'exactly one attempt performs the three in-lock guard checks that bracket the commit')
+  assert.equal((await readFile(join(dataDir, 'profiles', 'assistant', 'SYSTEM.md'), 'utf8')), SYSTEM_DEFAULT)
+  assert.ok((await stat(lockPath)).isFile())
+})
+
+/**
+ * Queued-write races: every write re-checks the host guard under its queue / file lock, right before the
+ * atomic write, so a host that turns closed/fatal *after* the pre-check but *before* the lock is acquired
+ * never lands on disk. Barriers are deterministic (microtask-ordered instance queues, real file locks, deferreds).
+ */
+function flipGuard(): { options: PlatformWriteOptions; lock: () => void } {
+  let writable = true
+  return {
+    options: {
+      assertWritable: () => {
+        if (!writable) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+      },
+    },
+    lock: () => {
+      writable = false
+    },
+  }
+}
+
+test('queued-write race on instance queues (providers/templates): locking the host after the pre-check rejects under the queue and writes nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-queue-race-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
+  for (const [entry, start] of [
+    ['gateways.save', (guard: PlatformWriteOptions) => new ProviderService(dataDir, guard).save([gateway])],
+    ['gateways.delete', (guard: PlatformWriteOptions) => new ProviderService(dataDir, guard).delete('missing')],
+    ['templates.save', (guard: PlatformWriteOptions) => new TemplateService(dataDir, undefined, guard).save('t', { label: 'T', prompt: 'p' })],
+    ['templates.delete', (guard: PlatformWriteOptions) => new TemplateService(dataDir, undefined, guard).delete('missing')],
+  ] as const) {
+    const guard = flipGuard()
+    // The pre-check passes synchronously; the queued callback runs in a later microtask, after the flip below.
+    // The outcome is captured synchronously so the rejection is never left unhandled.
+    const pending = start(guard.options)
+    guard.lock()
+    const outcome = pending.then(
+      () => new Error(`${entry}: write landed after the host locked`),
+      (error: unknown) => error,
+    )
+    const before = await snapshotFiles(dataDir)
+    assert.ok(isRuntimeClosed(await outcome), `${entry}: the under-queue re-check must reject the queued write`)
+    assert.deepEqual(await snapshotFiles(dataDir), before, `${entry}: a queued write must not land after the host locked`)
+  }
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'no queued write may land after the host locked')
+})
+
+test('queued-write race on file locks (provider keys, plugin secrets, default Profile): locking the host while the write waits for the lock rejects under the lock and writes nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-lock-race-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const lockHeld = deferred<void>()
+  const release = deferred<void>()
+  // Hold the credentials.json lock (provider keys + plugin secrets) and the profile.json lock (default bootstrap).
+  const holdingCredentials = withFileLock(join(dataDir, 'credentials.json'), async () => {
+    lockHeld.resolve()
+    await release.promise
+  })
+  const holdingProfile = withFileLock(join(dataDir, 'profiles', 'assistant', 'profile.json'), async () => {
+    await release.promise
+  })
+  await lockHeld.promise
+  const guard = flipGuard()
+  const credentials = new CredentialService(dataDir, guard.options)
+  const profiles = new ProfileService(dataDir, undefined, guard.options)
+  const pending = [
+    credentials.set('gw', 'sk-gw'),
+    credentials.setPluginSecret('test:plugin', 'k', 'v'),
+    profiles.ensureDefault(),
+  ]
+  // Every attempt passed the pre-check while the host was writable and is now waiting for the lock; outcomes
+  // are captured synchronously so no rejection is left unhandled while the snapshots are taken.
+  guard.lock()
+  const outcomes = pending.map((write, index) =>
+    write.then(
+      () => new Error(`write #${index} landed after the host locked`),
+      (error: unknown) => error,
+    ),
+  )
+  const before = await snapshotFiles(dataDir)
+  assert.deepEqual(before, {}, 'nothing existed on disk while the writes were queued')
+  release.resolve()
+  await Promise.all([holdingCredentials, holdingProfile])
+  for (const [index, outcome] of outcomes.entries()) {
+    assert.ok(isRuntimeClosed(await outcome), `write #${index}: the under-lock re-check must reject the queued write`)
+  }
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'no write queued before the host locked may land on disk')
+})
+
+/**
+ * Final-write guard: every persist path consults the live guard again after its awaits (queue turn, lock
+ * acquisition, store read) and immediately before the atomic write/removal. A guard that starts rejecting on
+ * its Nth call pins the exact guard sequence of each entry and proves the final check is the one that stops
+ * the write with nothing on disk changed.
+ */
+function guardRejectingOnCall(rejectAt: number): { options: PlatformWriteOptions; calls: () => number } {
+  let calls = 0
+  return {
+    calls: () => calls,
+    options: {
+      assertWritable: () => {
+        calls += 1
+        if (calls >= rejectAt) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+      },
+    },
+  }
+}
+
+async function expectFinalGuardRejection(
+  dataDir: string,
+  label: string,
+  rejectAt: number,
+  op: (options: PlatformWriteOptions) => Promise<unknown>,
+): Promise<void> {
+  const guard = guardRejectingOnCall(rejectAt)
+  const before = await snapshotFiles(dataDir)
+  const outcome = op(guard.options).then(
+    () => new Error(`${label}: write landed`),
+    (error: unknown) => error,
+  )
+  assert.ok(isRuntimeClosed(await outcome), `${label}: expected 503 runtime_closed from guard call #${rejectAt}`)
+  assert.equal(guard.calls(), rejectAt, `${label}: the rejection must come from the final guard (call #${rejectAt}) with no further consultation`)
+  assert.deepEqual(await snapshotFiles(dataDir), before, `${label}: a write stopped by the final guard must leave the directory byte-identical`)
+}
+
+test('final-write guard: every persist path re-checks the live guard after its awaits and right before the atomic write/removal', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-final-guard-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
+  // Seed through permissive stores so delete paths reach their final guard instead of failing on a missing record.
+  await new ProviderService(dataDir).save([gateway])
+  await new CredentialService(dataDir).set('gw', 'sk-gw')
+  await new TemplateService(dataDir).save('t1', { label: 'T1', prompt: 'p' })
+  await new ProfileService(dataDir).save({ id: 'seeded', name: 'Seeded' })
+
+  // Guard sequence per entry: pre-check -> (queue/lock entry) -> [reads/awaits] -> final check.
+  await expectFinalGuardRejection(dataDir, 'providers.save', 3, (o) => new ProviderService(dataDir, o).save([{ ...gateway, label: 'late' }]))
+  await expectFinalGuardRejection(dataDir, 'providers.delete', 3, (o) => new ProviderService(dataDir, o).delete('gw'))
+  await expectFinalGuardRejection(dataDir, 'providerKeys.set', 3, (o) => new CredentialService(dataDir, o).set('late', 'sk-late'))
+  await expectFinalGuardRejection(dataDir, 'providerKeys.delete', 3, (o) => new CredentialService(dataDir, o).delete('gw'))
+  await expectFinalGuardRejection(dataDir, 'pluginSecrets.setPluginSecret', 3, (o) => new CredentialService(dataDir, o).setPluginSecret('test:plugin', 'k', 'v'))
+  await expectFinalGuardRejection(dataDir, 'templates.save', 3, (o) => new TemplateService(dataDir, undefined, o).save('late', { label: 'L', prompt: 'p' }))
+  await expectFinalGuardRejection(dataDir, 'templates.delete', 3, (o) => new TemplateService(dataDir, undefined, o).delete('t1'))
+  await expectFinalGuardRejection(dataDir, 'profiles.save', 2, (o) => new ProfileService(dataDir, undefined, o).save({ id: 'late', name: 'Late' }))
+  // updateSystem: pre-check (1) -> lock-turn check (2) -> WriteGuard.run final check (3); rejecting on #3 pins the final write.
+  await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 3, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
+  await expectFinalGuardRejection(dataDir, 'profiles.delete', 2, (o) => new ProfileService(dataDir, undefined, o).delete('seeded'))
+  // The seeded state is intact: no entry reached its write.
+  assert.deepEqual(await new ProviderService(dataDir).list(), [gateway])
+  assert.deepEqual(await new CredentialService(dataDir).listAll(), { gw: 'sk-gw' })
+  assert.deepEqual(await new TemplateService(dataDir).list(), [(await new TemplateService(dataDir).list())[0]])
+  assert.ok(await new ProfileService(dataDir).get('seeded'))
+  assert.equal(await new ProfileService(dataDir).get('late'), undefined)
+})
+
+test('queued-write race on the SYSTEM.md lock (profiles.updateSystem): locking the host while the write waits for the lock rejects under the lock and writes nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-system-lock-race-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  await new ProfileService(dataDir).save({ id: 'writer', name: 'Writer' })
+  const systemPath = join(dataDir, 'profiles', 'writer', 'SYSTEM.md')
+  const lockHeld = deferred<void>()
+  const release = deferred<void>()
+  const holding = withFileLock(systemPath, async () => {
+    lockHeld.resolve()
+    await release.promise
+  })
+  await lockHeld.promise
+  const guard = flipGuard()
+  const pending = new ProfileService(dataDir, undefined, guard.options).updateSystem('writer', 'late system')
+  // The pre-check passed while writable; the write is now waiting for the lock. Lock the host, then release.
+  guard.lock()
+  const outcome = pending.then(
+    () => new Error('updateSystem landed after the host locked'),
+    (error: unknown) => error,
+  )
+  const before = await snapshotFiles(dataDir)
+  release.resolve()
+  await holding
+  assert.ok(isRuntimeClosed(await outcome), 'the under-lock re-check must reject the queued write')
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'a write queued before the host locked must not land on disk')
+})
+
+test('ensureDefault first-commit window: a host that turns closed while the stages are being written commits nothing and cleans the stages', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-precommit-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // Guard sequence for a writing bootstrap: pre-lock (1) -> decision point (2) -> pre-commit window after both
+  // stages are complete (3) -> second-file window (4). Rejecting on #3 pins the window right before the first
+  // rename: at that call both stage files exist and no target has been committed yet (asserted inside the guard,
+  // so a missing pre-commit guard would surface as the second-file window seeing profile.json already renamed).
+  const dir = join(dataDir, 'profiles', 'assistant')
+  let calls = 0
+  const profiles = new ProfileService(dataDir, undefined, {
+    assertWritable: () => {
+      calls += 1
+      if (calls < 3) return
+      const entries = readdirSync(dir)
+      assert.equal(entries.filter((entry) => entry.includes('.stage-')).length, 2, 'both stage files exist at the pre-commit guard')
+      assert.ok(!entries.includes('profile.json'), 'no target has been committed before the pre-commit guard')
+      throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+    },
+  })
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'precondition: nothing exists before the bootstrap')
+  await assert.rejects(() => profiles.ensureDefault(), isRuntimeClosed)
+  assert.equal(calls, 3, 'the rejection must come from the pre-commit guard that follows the staged writes')
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'no target may be committed and no staged temp may remain')
+  assert.deepEqual(await readdir(join(dataDir, 'profiles', 'assistant')), [], 'the profile directory holds neither targets nor stage files')
+  assert.equal(await profiles.get('assistant'), undefined)
+})
+
+test('ensureDefault second-file window: a host that turns closed between the two commits aborts and rolls back to the pre-call snapshot', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-window-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // Guard sequence for a writing bootstrap: pre-lock (1) -> decision point (2) -> pre-commit window (3) -> second-file window (4).
+  const guard = guardRejectingOnCall(4)
+  const profiles = new ProfileService(dataDir, undefined, guard.options)
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'precondition: nothing exists before the bootstrap')
+  await assert.rejects(() => profiles.ensureDefault(), isRuntimeClosed)
+  assert.equal(guard.calls(), 4, 'the rejection must come from the second-file window guard')
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'the committed profile.json must be rolled back and no staged temp may remain')
+  assert.equal(await profiles.get('assistant'), undefined)
+  // The next attempt (writable again) bootstraps cleanly: the rollback left no residue behind.
+  const fresh = new ProfileService(dataDir)
+  assert.equal((await fresh.ensureDefault()).id, 'assistant')
+  assert.equal(await fresh.getSystem('assistant'), SYSTEM_DEFAULT)
+})
+
+test('ensureDefault second-file window, fatal state: a fatal guard between the two commits rolls back and propagates the fatal error with the directory byte-identical', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-window-fatal-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const fatal = new HelmxError('storage_failed', 'Fatal storage fault (harness): simulated', 500)
+  // Guard sequence for a writing bootstrap: pre-lock (1) -> decision point (2) -> pre-commit window (3) -> second-file window (4).
+  let calls = 0
+  const profiles = new ProfileService(dataDir, undefined, {
+    assertWritable: () => {
+      calls += 1
+      if (calls >= 4) throw fatal
+    },
+  })
+  const before = await snapshotFiles(dataDir)
+  const outcome = profiles.ensureDefault().then(
+    () => new Error('bootstrap landed after the fatal fault'),
+    (error: unknown) => error,
+  )
+  assert.equal(await outcome, fatal, 'the fatal error object must propagate unchanged from the second-file window')
+  assert.equal(calls, 4)
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'both targets must equal their pre-commit snapshot after the rollback')
+  assert.equal(await profiles.get('assistant'), undefined)
+})
+
+test('ensureDefault rollback restores a pre-existing SYSTEM.md and never leaves profile.json behind', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-prior-system-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // A leftover SYSTEM.md without profile.json is the pre-call snapshot that must survive a rejected commit.
+  const systemPath = join(dataDir, 'profiles', 'assistant', 'SYSTEM.md')
+  await mkdir(dirname(systemPath), { recursive: true })
+  await writeFile(systemPath, 'prior system prompt that must survive\n')
+  const guard = guardRejectingOnCall(4)
+  const before = await snapshotFiles(dataDir)
+  await assert.rejects(() => new ProfileService(dataDir, undefined, guard.options).ensureDefault(), isRuntimeClosed)
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'pre-existing SYSTEM.md restored byte-exact and no profile.json left behind')
+  assert.equal(await readFile(systemPath, 'utf8'), 'prior system prompt that must survive\n')
+})
+
+test('ensureDefault stage cleanup failure is reported, never swallowed: a failed commit plus a failed cleanup surfaces both errors', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-cleanup-')
+  const dir = join(dataDir, 'profiles', 'assistant')
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true })
+    await cleanupDir(dataDir)
+  }, { timeout: 60_000 })
+  // At the pre-commit guard (call #3) both stage files exist: replace them with non-empty directories so the
+  // non-recursive cleanup rm fails (ERR_FS_EISDIR, root-independent), then reject the commit.
+  let calls = 0
+  await assert.rejects(
+    () =>
+      new ProfileService(dataDir, undefined, {
+        assertWritable: () => {
+          calls += 1
+          if (calls < 3) return
+          // Synchronous fs surgery on the stage files (both exist at this point), then reject.
+          for (const entry of readdirSync(dir)) {
+            if (!entry.includes('.stage-')) continue
+            rmSync(join(dir, entry), { force: true })
+            mkdirSync(join(dir, entry, 'occupant'), { recursive: true })
+          }
+          throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+        },
+      }).ensureDefault(),
+    (err: unknown) => {
+      if (!(err instanceof HelmxError) || err.code !== 'profile_bootstrap_cleanup_failed') return false
+      const details = err.details as { cause?: string; cleanupErrors?: string[] }
+      return typeof details.cause === 'string' && details.cause.includes('runtime_closed') && details.cleanupErrors?.length === 2
+    },
+  )
+  assert.equal(existsSync(join(dir, 'profile.json')), false, 'a rejected pre-commit window must not commit any target')
+  assert.equal(existsSync(join(dir, 'SYSTEM.md')), false)
+})
+
+test('bootstrapCleanupError reports a cleanup failure after a successful commit on its own (no swallowed cause)', { timeout: 60_000 }, () => {
+  const onlyCleanup = bootstrapCleanupError(undefined, ['EIO: stage-a'])
+  assert.equal(onlyCleanup.code, 'profile_bootstrap_cleanup_failed')
+  assert.match(onlyCleanup.message, /committed but staging cleanup failed: EIO: stage-a/)
+  const onlyDetails = onlyCleanup.details as { cause?: string; cleanupErrors?: string[] }
+  assert.equal(onlyDetails.cause, undefined)
+  const combined = bootstrapCleanupError(new HelmxError('runtime_closed', 'closed', 503), ['EISDIR: stage-a', 'EIO: stage-b'])
+  assert.match(combined.message, /bootstrap failed \(runtime_closed: closed\) and staging cleanup also failed: EISDIR: stage-a; EIO: stage-b/)
+  const details = combined.details as { cause?: string; cleanupErrors?: string[] }
+  assert.equal(details.cause, 'runtime_closed: closed')
+  assert.deepEqual(details.cleanupErrors, ['EISDIR: stage-a', 'EIO: stage-b'])
+})
+
+test('ensureDefault commit failure after the first rename rolls back profile.json so the directory equals its pre-call snapshot', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-commit-fail-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // Make the SYSTEM.md commit fail deterministically: a directory sits where the file must be renamed to.
+  const systemDir = join(dataDir, 'profiles', 'assistant', 'SYSTEM.md')
+  await mkdir(systemDir, { recursive: true })
+  const before = await snapshotFiles(dataDir)
+  const profiles = new ProfileService(dataDir)
+  await assert.rejects(() => profiles.ensureDefault())
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'the first commit (profile.json) must be rolled back when the second commit fails')
+  assert.equal(existsSync(join(dataDir, 'profiles', 'assistant', 'profile.json')), false)
+  assert.deepEqual((await readdir(join(dataDir, 'profiles', 'assistant'))).sort(), ['SYSTEM.md'], 'no staged temp file may remain')
 })
 
 test('guarded Profile and Template operations keep their honest failure modes behind the ports', { timeout: 60_000 }, async (t) => {
@@ -113,7 +520,7 @@ test('guarded Profile and Template operations keep their honest failure modes be
   assert.equal(await platform.profiles.get('coder'), undefined)
   await assert.rejects(() => platform.profiles.getEnriched('missing'), (err: unknown) => err instanceof HelmxError && err.code === 'not_found')
   // Missing API keys and absent template deletions surface explicit not-found errors.
-  await assert.rejects(() => platform.credentials.delete('absent'), (err: unknown) => err instanceof FileNotFoundError)
+  await assert.rejects(() => platform.providerKeys.delete('absent'), (err: unknown) => err instanceof FileNotFoundError)
   await assert.rejects(() => platform.templates.delete('absent'), (err: unknown) => err instanceof HelmxError && err.code === 'not_found')
   // Template boundary validation is the shared protocol contract; corrupt stores fail loudly instead of resetting.
   assert.throws(() => validatePromptTemplate({ id: 'Bad Id', label: 'x', prompt: 'p' }), /illegal template id/)
@@ -125,15 +532,15 @@ test('credential store isolates plugin secrets from provider keys and snapshots 
   const dataDir = await makeTempDir('helmx-platform-secrets-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
   const { platform } = harness(dataDir)
-  await platform.credentials.setPluginSecret('test:plugin', 'token', 's3cret')
-  await platform.credentials.set('gw', 'sk-gw')
-  assert.equal(await platform.credentials.getPluginSecret('test:plugin', 'token'), 's3cret')
-  assert.deepEqual(await platform.credentials.list(), ['gw'])
-  const snapshot = await platform.credentials.listPluginSecrets()
+  await platform.pluginSecrets.setPluginSecret('test:plugin', 'token', 's3cret')
+  await platform.providerKeys.set('gw', 'sk-gw')
+  assert.equal(await platform.pluginSecrets.getPluginSecret('test:plugin', 'token'), 's3cret')
+  assert.deepEqual(await platform.providerKeys.list(), ['gw'])
+  const snapshot = await platform.pluginSecrets.listPluginSecrets()
   assert.deepEqual(snapshot, { 'test:plugin': { token: 's3cret' } })
   snapshot['test:plugin']!['token'] = 'mutated'
-  assert.equal(await platform.credentials.getPluginSecret('test:plugin', 'token'), 's3cret', 'snapshots are copies, never live store state')
-  await platform.credentials.deletePluginSecret('test:plugin', 'token')
-  assert.deepEqual(await platform.credentials.listPluginSecrets(), {})
-  assert.deepEqual(await platform.credentials.listAll(), { gw: 'sk-gw' }, 'provider keys are untouched by plugin secret operations')
+  assert.equal(await platform.pluginSecrets.getPluginSecret('test:plugin', 'token'), 's3cret', 'snapshots are copies, never live store state')
+  await platform.pluginSecrets.deletePluginSecret('test:plugin', 'token')
+  assert.deepEqual(await platform.pluginSecrets.listPluginSecrets(), {})
+  assert.deepEqual(await platform.providerKeys.listAll(), { gw: 'sk-gw' }, 'provider keys are untouched by plugin secret operations')
 })

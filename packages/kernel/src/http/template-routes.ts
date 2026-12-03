@@ -2,7 +2,8 @@
  * Global prompt template domain routes: `/api/templates*` driven by `TEMPLATE_CORE_OPERATIONS`
  * via `createCoreOperationRouter`.
  */
-import { HelmxError, TEMPLATE_CORE_OPERATIONS, type TemplateStorePort } from '@helmx/protocol'
+import { HelmxError, TEMPLATE_CORE_OPERATIONS } from '@helmx/protocol'
+import type { TemplateStorePort } from '../platform-ports.js'
 import type { ModelRegistry } from '../runtime/model-registry.js'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { errorResponse, type JsonRedactor } from './http-utils.js'

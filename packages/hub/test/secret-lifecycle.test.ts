@@ -43,7 +43,7 @@ test('插件配置 HTTP 在重启与停用时均隐藏动态机密并保持已�
           })
         },
       }, { enabled: false })
-      const credential = app.kernel.auth.createProcessToken()
+      const credential = app.kernel.processTokens.createProcessToken()
       try {
         const handler = createHubHandler(app.kernel)
         const response = await handler(new Request(`http://localhost/api/plugins/${encodeURIComponent(pluginId)}/config`, {

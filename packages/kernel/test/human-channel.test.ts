@@ -830,7 +830,7 @@ test('ctx.host parity, core:* action parity, HTTP process token parity, self-app
   //    - self-approval on own conversation's pending ask fails 409 self_mutation_forbidden (both /api/asks and /api/actions);
   //    - active Plan Mode (CONVERSATION_ACTION_GUARD_CAPABILITY_ID) blocks non-idempotent HTTP & action mutations for scoped tokens.
   const { token: userToken } = await kernel.auth.setup('human-pass-12345')
-  const processHandle = kernel.auth.createProcessToken()
+  const processHandle = kernel.processTokens.createProcessToken()
   t.after(() => processHandle.dispose(), { timeout: 60_000 })
   const unscopedProcessToken = processHandle.token
   const localHumanScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: humanConv.id })

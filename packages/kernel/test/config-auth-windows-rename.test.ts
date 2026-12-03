@@ -23,6 +23,8 @@ import {
   AuthService,
   ConfigService,
 } from '../src/services/index.js'
+import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
 import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
 
@@ -238,9 +240,9 @@ test('AuthService in-process snapshot: steady-state zero readFile, cross-instanc
     await fsp.mkdir(dataDir, { recursive: true })
     await fsp.symlink(await fsp.realpath(dataDir), linkDir)
 
-    const authA = new AuthService(dataDir)
-    const authB = new AuthService(dataDir)
-    const authLink = new AuthService(linkDir)
+    const authA = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
+    const authB = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
+    const authLink = new AuthService(linkDir, new ProcessTokenAuthority(linkDir))
     const cfgSvc = new ConfigService(dataDir)
 
     const { token } = await authA.setup('strong-password-123')
@@ -303,7 +305,7 @@ test('AuthService in-process snapshot: steady-state zero readFile, cross-instanc
 
 test('AuthService cold-read vs concurrent setup race (prevent ABA stale backfill): cache never preserves stale unconfigured state', { timeout: 60_000 }, async (t) => {
   await withTempDir('helmx-auth-aba-', async (dir) => {
-    const auth = new AuthService(dir)
+    const auth = new AuthService(dir, new ProcessTokenAuthority(dir))
     const realReadFile = fsp.readFile.bind(fsp)
     let injectedSetup = false
     let setupPromise: Promise<{ token: string }> | undefined
@@ -356,11 +358,11 @@ test('Windows handle contention simulation: high-frequency verifyToken/status co
 
   try {
     await withTempDir('helmx-concurrent-win-', async (dir) => {
-      const auth = new AuthService(dir)
+      const auth = new AuthService(dir, new ProcessTokenAuthority(dir))
       const { token } = await auth.setup('win-concurrent-pw-123')
       const cfg = new ConfigService(dir)
       const cred = new CredentialService(dir)
-      const store = new HelmxPluginConfigStore({ config: cfg, credentials: cred })
+      const store = new HelmxPluginConfigStore({ config: cfg, secrets: cred })
       await store.load()
 
       const toggles = Array.from({ length: 15 }, (_, i) =>
@@ -422,11 +424,11 @@ test('HTTP E2E reproduction: under Windows handle contention, concurrent GET /ap
 
   try {
     await withTempDir('helmx-http-win-toggle-', async (dir) => {
-      const auth = new AuthService(dir)
+      const auth = new AuthService(dir, new ProcessTokenAuthority(dir))
       const { token } = await auth.setup('http-e2e-password-123')
       const cfg = new ConfigService(dir)
       const cred = new CredentialService(dir)
-      const configStore = new HelmxPluginConfigStore({ config: cfg, credentials: cred })
+      const configStore = new HelmxPluginConfigStore({ config: cfg, secrets: cred })
       await configStore.load()
 
       const fixture = createPluginHostBackendFixture()

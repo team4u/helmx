@@ -26,6 +26,8 @@ import {
   InMemoryArtifactRepository,
   SecretStash,
 } from '../src/services/index.js'
+import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+
 import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { HelmxError, type ConversationDetail, type ConversationEntry, type ConversationInputResult, type ConversationPatch, type ConversationSearchOptions, type ConversationSummary, type AskSpec, type PluginManifestProjection, type PluginSummary, type HelmxPluginContext } from '@helmx/protocol'
@@ -441,7 +443,7 @@ async function registerDocPlugin(host: PluginHost): Promise<void> {
 
 before(async () => {
   dataDir = await makeTempDir('helmx-http-test-')
-  auth = new AuthService(dataDir)
+  auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir))
   credentials = new CredentialService(dataDir)
   hub0 = new TestEventHub()
   // ProfileService is wired to the test EventHub the same way the runtime wires it (profile.changed on save/delete).
@@ -515,7 +517,7 @@ test('prevents cross-site pre-setup hijack: third-party Origin gets 403, non-JSO
   // Isolated dataDir: verify malicious cross-origin POST cannot hijack initial password setup
   const evilDir = await makeTempDir('helmx-http-evil-')
   try {
-    const evilAuth = new AuthService(evilDir)
+    const evilAuth = new AuthService(evilDir, new ProcessTokenAuthority(evilDir))
     const evilKernel = makeKernel()
     ;(evilKernel as unknown as { auth: AuthService }).auth = evilAuth
     const handler = createHubHandler(evilKernel)
@@ -590,7 +592,7 @@ test('POST /api/auth/login before setup returns 409 not_setup', { timeout: 60_00
   const freshDir = await makeTempDir('helmx-http-nosetup-')
   try {
     const freshKernel = makeKernel()
-    ;(freshKernel as unknown as { auth: AuthService }).auth = new AuthService(freshDir)
+    ;(freshKernel as unknown as { auth: AuthService }).auth = new AuthService(freshDir, new ProcessTokenAuthority(freshDir))
     const handler = createHubHandler(freshKernel)
     const res = await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: '{{SECRET_nsetup9q}}' } })
     assert.equal(res.status, 409)
@@ -2379,7 +2381,7 @@ test('CORS: reflects allowed origins on Bearer APIs without Access-Control-Allow
   // /api/auth/setup rejects cross-site & 'null' Origin on both OPTIONS preflight and POST, while allowing loopback and same-host Origins.
   const freshDir = await makeTempDir('helmx-setup-cors-')
   try {
-    const freshAuth = new AuthService(freshDir)
+    const freshAuth = new AuthService(freshDir, new ProcessTokenAuthority(freshDir))
     const { handler: setupHandler } = makeHandlers({ ...makeKernel(), auth: freshAuth })
 
     const evilPreflight = await setupHandler(

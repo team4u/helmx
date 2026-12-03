@@ -12,9 +12,9 @@ import {
 } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ToolExecutionApi } from '@earendil-works/pi-durable'
-import { HelmxError, type HelmxEventFrame } from '@helmx/protocol'
+import { HelmxError, type HelmxEventFrame, type ProviderConfig } from '@helmx/protocol'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -25,6 +25,10 @@ import {
   type KernelDiagnosticEvent,
 } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
+import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles } from '@helmx/test-kit/node'
+import { deferred } from '@helmx/test-kit'
+import { withFileLock } from '@helmx/env-io'
+import type { PlatformServices, PluginSecretStore } from '../src/platform-ports.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
@@ -53,13 +57,48 @@ after(async () => {
   await cleanupDir(root)
 }, { timeout: 60_000 })
 
+/** Platform services built by the runtime's factory (captured for tests that exercise the plugin secret store). */
+let platformServices: PlatformServices | undefined
+
+/** Platform catalog files only (SQLite WAL/checkpoint churn is irrelevant to the platform write guard). */
+async function snapshotPlatformFiles(dir: string): Promise<Record<string, string>> {
+  const all = await snapshotFiles(dir)
+  return Object.fromEntries(
+    Object.entries(all).filter(([file]) => /^(providers|credentials|templates)\.json$/.test(file) || file.startsWith('profiles/')),
+  )
+}
+
+/** Every real platform write entry reachable from the kernel facade plus the factory-built plugin secret store. */
+function platformWriteEntries(
+  kernel: KernelRuntime,
+  secrets: PluginSecretStore,
+): Array<[string, () => Promise<unknown>]> {
+  const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m'], enabled: true }
+  return [
+    ['providers.save', () => kernel.providers.save([{ ...gateway, id: 'late-gw' }])],
+    ['providers.delete', () => kernel.providers.delete('missing-gw')],
+    ['credentials.set', () => kernel.credentials.set('late-provider', 'sk-late')],
+    ['credentials.delete', () => kernel.credentials.delete('missing-provider')],
+    ['pluginSecrets.setPluginSecret', () => secrets.setPluginSecret('test:plugin', 'k', 'v')],
+    ['pluginSecrets.deletePluginSecret', () => secrets.deletePluginSecret('test:plugin', 'k')],
+    ['pluginSecrets.deletePluginSecrets', () => secrets.deletePluginSecrets('test:plugin')],
+    ['profiles.ensureDefault', () => kernel.profiles.ensureDefault()],
+    ['profiles.save', () => kernel.profiles.save({ id: 'late-role', name: 'Late' })],
+    ['templates.save', () => kernel.templates.save('late', { label: 'Late', prompt: 'p' })],
+  ]
+}
+
 async function openTestRuntime(
   dir: string,
   options: { onDiagnostic?: (event: KernelDiagnosticEvent) => void; autoResume?: boolean } = {},
 ) {
   const { models, faux } = makeFauxModels()
+  platformServices = undefined
   const runtime = await KernelRuntime.open({
-    platform: createPlatform,
+    platform: (host) => {
+      platformServices = createPlatform(host)
+      return platformServices
+    },
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',
@@ -325,6 +364,9 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     await assert.rejects(() => kernel.models.reloadModels(), isClosedErr)
     await assert.rejects(() => kernel.profiles.save({ id: 'closed-role', name: 'closed' }), isClosedErr)
     await assert.rejects(() => kernel.profiles.delete('closed-role'), isClosedErr)
+    for (const [entry, write] of platformWriteEntries(kernel, platformServices!.pluginSecrets)) {
+      await assertRejectedWriteLeavesDirUnchanged(dir, write, isClosedErr, `closed ${entry}`)
+    }
     await assert.rejects(() => kernel.artifacts.ensureConversationDir(1), isClosedErr)
     await assert.rejects(() => kernel.artifacts.deleteConversation(1), isClosedErr)
   })
@@ -399,7 +441,49 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
       await assert.rejects(() => kernel.models.setDefaultModel('faux/m'), isFatalErr)
       await assert.rejects(() => kernel.models.setDisabledModels('faux', ['m']), isFatalErr)
       await assert.rejects(() => kernel.profiles.save({ id: 'fatal-role', name: 'fatal' }), isFatalErr)
+      // Platform catalog/gateway/credential/plugin-secret/default-bootstrap writes share the same fatal
+      // guard; each entry is proven on its own with a before/after byte snapshot of the data directory.
+      const secrets = platformServices!.pluginSecrets
+      for (const [entry, write] of platformWriteEntries(kernel, secrets)) {
+        await assertRejectedWriteLeavesDirUnchanged(dir, write, isFatalErr, `fatal ${entry}`)
+      }
       await assert.rejects(() => kernel.artifacts.ensureConversationDir(1), isFatalErr)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  it('fatal race: a platform write that passed the pre-check while queued behind the file lock re-checks the guard under the lock and never lands after a fatal storage fault', { timeout: 60_000 }, async () => {
+    const dir = join(root, 'harness-fatal-race')
+    const kernel = await openTestRuntime(dir, {})
+    try {
+      // Hold the credentials.json in-process lock from the test: the queued write cannot reach disk until released.
+      const lockHeld = deferred<void>()
+      const release = deferred<void>()
+      const holding = withFileLock(join(dir, 'credentials.json'), async () => {
+        lockHeld.resolve()
+        await release.promise
+      })
+      await lockHeld.promise
+      const pending = kernel.credentials.set('raced-provider', 'sk-raced')
+      // Turn the kernel fatal while the write is still waiting for the lock (same harness storage fault as above).
+      const internals = kernel as unknown as {
+        database: { storage: { commit: (...args: unknown[]) => Promise<unknown> } }
+      }
+      internals.database.storage.commit = async () => {
+        throw new Error('sqlite write failed (fatal race)')
+      }
+      await assert.rejects(() => kernel.conversations.createConversation({}))
+      for (let i = 0; i < 40 && kernel.fatalError === undefined; i += 1) {
+        await new Promise((r) => setTimeout(r, 15))
+      }
+      assert.ok(kernel.fatalError instanceof HelmxError, 'kernel must be in the fatal state before the lock is released')
+      const before = await snapshotPlatformFiles(dir)
+      release.resolve()
+      await holding
+      await assert.rejects(pending, (err: unknown) => err === kernel.fatalError, 'the under-lock re-check must surface the fatal error')
+      assert.deepEqual(await snapshotPlatformFiles(dir), before, 'a write queued before the fatal fault must not land on disk')
+      assert.equal(existsSync(join(dir, 'credentials.json')), false)
     } finally {
       await kernel.close()
     }

@@ -133,7 +133,7 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
 
   // Verify HTTP doc + action parity
   const handler = createHubHandler(env.app.kernel)
-  const procToken = env.app.kernel.auth.createProcessToken()
+  const procToken = env.app.kernel.processTokens.createProcessToken()
   try {
     const docRes = await handler(
       new Request(

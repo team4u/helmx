@@ -23,6 +23,8 @@ import {
   sanitizeUploadFilename,
   ensureDataDir,
 } from '../src/services/index.js'
+import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+
 import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
 import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
 import { createHubHandler } from '../src/http/index.js'
@@ -56,7 +58,7 @@ function summary(id: number, title: string): ConversationSummary {
 function makeKernel(): KernelHttpTarget {
   return {
     dataDir,
-    auth: new AuthService(dataDir),
+    auth: new AuthService(dataDir, new ProcessTokenAuthority(dataDir)),
     events: new NoopEventHub(),
     profiles: new ProfileService(dataDir),
     skills: new SkillService(dataDir),

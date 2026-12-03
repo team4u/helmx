@@ -1014,7 +1014,7 @@ test('createConversation validates parentConversationId (400 invalid, 404 missin
 test('A1-Path 4: HTTP process token has full human/helmx parity, locks send origin to agent, enforces CAS, and blocks self-mutation/self-approval', { timeout: 60_000 }, async () => {
   const dir = join(root, 't-http-process-token-guard')
   const kernel = await openRuntime(dir)
-  const proc = kernel.auth.createProcessToken()
+  const proc = kernel.processTokens.createProcessToken()
   try {
     const { token: userToken } = await kernel.auth.setup('user-password-123456')
     const handler = createHubHandler(kernel as unknown as KernelHttpTarget)
