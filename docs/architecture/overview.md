@@ -29,7 +29,7 @@ Helmx 是一个极简持久微内核个人助理与多智能体确定性编排�
 | **Pi Durable 会话引擎** | 单写者状态机、双水位入队控制、`JSONL` 真相存储、可重建 `state.sqlite` 派生索引、FTS5 全文与单条条目检索、断线增量 SSE | [pi-durable.md](./pi-durable.md) |
 | **EnvFabric 执行环境** | 统一本地与远端节点的 `ExecutionEnv`、反向 WS 隧道、Join Token、节点在线/排空守卫、目录浏览、文件并发锁与自升级控制面 | [envfabric.md](./envfabric.md) |
 | **PluginHost 扩展宿主** | 4 个后端 Hook、`ctx.action` 五端映射、`ctx.kv` 持久键值、`ctx.provide`/`ctx.consume` 能力总线、`ctx.humanChannel`、`ctx.doc`/`ctx.sessionDoc`、10 种 `ctx.ui` 表面、8 个宿主保留插槽与插件 `client.tsx` 静态分发 | [extension-points.md](./extension-points.md) |
-| **核心治理与安全闭环** | `human` / `helmx` 会话归属权隔离、`*Guarded` 原子复核、`process` Token 鉴权边界、`AskDoc` CAS 乐观锁、`SecretStash` 出站与流式脱敏 | [ask-doc-channels.md](./ask-doc-channels.md) |
+| **核心治理与安全闭环** | `human` / `helmx` 前后台分类与后台 GC `*Guarded` 核验、`self_mutation_forbidden` 防自毁自批、Plan Mode 守卫、`AskDoc` CAS 乐观锁、`SecretStash` 出站与流式脱敏 | [ask-doc-channels.md](./ask-doc-channels.md) |
 
 ### 显式排除出内核的职责
 
@@ -45,7 +45,7 @@ Helmx 是一个极简持久微内核个人助理与多智能体确定性编排�
 内核中**不存在**任何硬编码角色枚举类型或基于固定角色名的分发分支：
 
 - 静态身份配置统一通过 **`profileId`**（Profile 的模型、System Prompt 模板与允许工具/插件范围）表达；
-- 运行时协作标识统一通过自由标签 **`tags: string[]`** 与会话归属 **`ownedBy`** 表达；
+- 运行时协作标识统一通过自由标签 **`tags: string[]`** 与前后台分类标记 **`ownedBy`** 表达；
 - 插件通过 Hooks、Capabilities 与宿主插槽按标签与上下文动态挂载策略，而非要求内核感知特定代理身份。
 
 ---
@@ -158,11 +158,10 @@ flowchart TB
 微内核与 Hub 在入口处强制实施以下不变量，任何插件或客户端均不可绕过：
 
 1. **边界强校验与零静默降级**：所有 HTTP、RPC 与工具入参都在入口经过 Schema 严格校验；当目标节点离线（`409 node_offline`）、处于排空拒新态（`node_draining`）或能力不支持时，系统必须返回带诊断上下文的明确错误，**绝不悄悄回退到本机执行或编造 mock 结果**。
-2. **会话归属权红线（`ownedBy: 'human' | 'helmx'`）**：
-   - 人类对话（`ownedBy === 'human'`）与自动化派生会话（`ownedBy === 'helmx'`）严格隔离；
-   - 服务端异步协作回传统一收口至 `deliverAgentReport`，非内置插件不得对人类会话发起写操作、创建/分叉人类会话或调用非幂等 `core:*` 动作；
-   - 交互式第三方 IM / Web 渠道必须通过 `ctx.humanChannel(spec)` 声明注册，并由宿主同步盖章不可伪造的 `input.channel` 元数据；
-   - 下发给子进程的受管 `process` Token 在 HTTP 接口与核心动作层均受 `*Guarded`（`expectedOwnership: 'helmx'`）强制拦截，无法修改、继续、中止、删除或审批人类会话。
+2. **全平权协作与诚实边界（`ownedBy: 'human' | 'helmx'`）**：
+   - `ownedBy: 'human' | 'helmx'` 仅承担 Web 前后台降噪分类与内部后台 GC 例程（`triggers` / `workflow` / `swarm` / `spawn` 等 `*Guarded` 端口）的防误删核验，**不构成 Agent 与人类之间的通信或写权限墙**；
+   - Agent（`run_action`）、`process` Token（`helmx` CLI / HTTP）与插件（内置与外部）均可自由操作 `human` 与 `helmx` 会话、宿主治理接口及跨会话 `asks.answer` / `asks.cancel`，人类亦可在 Web 端无缝介入任意 `helmx` / 子代理会话；`conversations.fork` 保持同级（`parentConversationId: undefined`）并暴露只读 `forkedFrom`（`ConversationForkSource`）分叉血缘（`core:conversations.fork` / `ctx.host` / `process` Token 缺省继承源会话 `ownedBy`，人类 HTTP 缺省 `'human'`，均支持显式传入 `ownedBy`）；
+   - **内核强制的真实边界**：① 来源诚实——Agent / `process` Token 的 `send` 锁定 `origin: 'agent'`，外部人类聊天终端经 `ctx.humanChannel(spec)` 投递 `origin: 'human'` 并由宿主盖章不可伪造的 `input.channel`；② 防自毁自批——`run_action` 与 HTTP `process` Token 对当前自身会话的破坏性操作（`continue`/`abort`/`reset`/`delete`/`bulk_delete`）与自批自身 `AskDoc`（`asks.answer`）一律返回 **`409 self_mutation_forbidden`**；③ 只读 Plan Mode 守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）照常拦截非幂等写动作；④ `credentials.*` 保持 `action: false` 防止明文密钥进入 LLM 工具上下文。
 3. **CAS 乐观锁与凭据边界**：`AskDoc` 审批携带会话 `expectedStateSeq` 执行 CAS 提交，状态序号推进后迟到审批自动转为 `superseded` 或返回 `409 ask_state_conflict`；`SecretStash` 保证已登记凭据与受管令牌不落盘、不进入模型上下文、SSE 流与插件 HTTP 响应体。
 
 ---

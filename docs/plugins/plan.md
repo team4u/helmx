@@ -1,6 +1,6 @@
 # 计划模式插件（`builtin:plan`）
 
-`builtin:plan` 为顶层人类直连会话提供受控的只读调研、结构化澄清与实施计划审批闭环：在动手改代码前先把约束和改动范围对齐清楚，再按需切入干净上下文或指定执行模型落地。
+`builtin:plan` 为顶层会话（`parentConversationId === undefined`，涵盖 `human` 与 `helmx` 会话）提供受控的只读调研、结构化澄清与实施计划审批闭环：在动手改代码前先把约束和改动范围对齐清楚，再按需切入干净上下文或指定执行模型落地。
 
 ## 为什么好用 / 适用场景
 
@@ -55,10 +55,10 @@ flowchart TD
 
 ### 2. 会话作用域约束
 
-计划模式仅面向**顶层人类直连会话**（`parentConversationId === undefined && (ownedBy ?? 'human') === 'human'`）：
+计划模式面向**顶层会话**（`parentConversationId === undefined`，涵盖 `human` 与 `helmx` 会话）：
 
-- 子代理会话与 `ownedBy: 'helmx'` 后台会话调用 `toggle` / `set_mode` / `update_draft` 会被显式拒绝（`400 plan_unsupported_conversation`）；`get` 返回空默认视图 `{ mode: 'normal', awaitingApproval: false }`；
-- `input` 与 `before_turn` 钩子自动忽略非顶层、非人类或 `origin !== 'human'` 的输入，不向其注入计划模式提示词或工具。
+- 子代理会话调用 `toggle` / `set_mode` / `update_draft` 会被显式拒绝（`400 plan_unsupported_conversation`）；`get` 返回空默认视图 `{ mode: 'normal', awaitingApproval: false }`；
+- `before_turn` 钩子自动忽略非顶层子会话，不向其注入计划模式提示词或工具；`input` 钩子仅在顶层会话且输入为 `origin === 'human'` 时处理 `/plan` 斜杠与草稿预武装（其他来源可通过动作或 CLI 显式切换模式）。
 
 ### 3. `before_turn` 工具白名单与 `run_action` 只读守卫
 
@@ -98,7 +98,7 @@ flowchart TD
 
 | 工具名 | 必填参数 | 约束与说明 |
 | :--- | :--- | :--- |
-| `plan_save` | `title`, `markdown` | 仅顶层人类会话 `planning` 模式可用；`title` 1..120 字符、`markdown` 1..98,304 UTF-8 字节；同内容幂等跳过版本递增 |
+| `plan_save` | `title`, `markdown` | 仅顶层会话 `planning` 模式可用；`title` 1..120 字符、`markdown` 1..98,304 UTF-8 字节；同内容幂等跳过版本递增 |
 | `plan_propose` | `summary` | 要求已有草稿且无并发挂起审批；`summary` 1..300 字符纯文本（拒绝代码围栏）；提交后挂起等待人类审批 |
 
 注：计划模式下同时保留只读与澄清工具 `read`、`read_artifact`、`load_skill`、`ask_user`、`bash`、`run_action`（受只读幂等守卫约束）。
