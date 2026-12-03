@@ -21,14 +21,17 @@ import {
 import { asAssistantEntryFact, asConversationTurnContextEvent } from '../src/context-receipt/contracts.js'
 import { ContextReceiptTracker } from '../src/context-receipt/tracker.js'
 import {
+  computeBucketShares,
   formatCacheHitPercent,
   formatChars,
   formatCompactTokens,
+  formatContextTokens,
   formatReceiptDurationMs,
   formatSignedTokenDelta,
   parseMeasuredUsage,
   parseReceiptHistoryResult,
   parseReceiptSessionDoc,
+  resolveContextUsageDisplay,
   shortHash,
   sortSectionsForDisplay,
 } from '../src/context-receipt/client/models.js'
@@ -537,6 +540,81 @@ describe('client pure helpers and zero Emoji copy', TIMEOUT, () => {
         }
       }
     }
+  })
+
+  test('formats pi-tier context tokens, resolves usage/compacting/first-turn fallbacks, and computes 100%-summed bucket shares', TIMEOUT, () => {
+    assert.equal(formatContextTokens(0), '0')
+    assert.equal(formatContextTokens(999), '999')
+    assert.equal(formatContextTokens(1_000), '1.0k')
+    assert.equal(formatContextTokens(9_999), '10.0k')
+    assert.equal(formatContextTokens(10_000), '10k')
+    assert.equal(formatContextTokens(999_999), '1000k')
+    assert.equal(formatContextTokens(1_000_000), '1.0M')
+    assert.equal(formatContextTokens(10_000_000), '10M')
+
+    // Empty usage + no doc -> null
+    assert.equal(resolveContextUsageDisplay(undefined, null, 'Compacting…'), null)
+    assert.equal(resolveContextUsageDisplay({ tokens: 0, contextWindow: 128_000 }, null, 'Compacting…'), null)
+
+    // Strict >70 / >90 boundaries
+    assert.equal(resolveContextUsageDisplay({ tokens: 70_000, contextWindow: 100_000 }, null, 'Compacting…')?.tone, 'default')
+    const warn = resolveContextUsageDisplay({ tokens: 70_001, contextWindow: 100_000 }, null, 'Compacting…')
+    assert.equal(warn?.text, '70.0%/100k')
+    assert.equal(warn?.tone, 'warn')
+    assert.equal(resolveContextUsageDisplay({ tokens: 90_000, contextWindow: 100_000 }, null, 'Compacting…')?.tone, 'warn')
+    const high = resolveContextUsageDisplay({ tokens: 90_001, contextWindow: 100_000 }, null, 'Compacting…')
+    assert.equal(high?.tone, 'high')
+    assert.equal(high?.windowLabel, '100k')
+
+    // tokens=null after compaction & unknown window
+    assert.equal(resolveContextUsageDisplay({ tokens: null, contextWindow: 200_000 }, null, 'Compacting…')?.text, '?/200k')
+    assert.equal(resolveContextUsageDisplay({ tokens: null }, null, 'Compacting…')?.text, '?')
+    const noWin = resolveContextUsageDisplay({ tokens: 12_345 }, null, 'Compacting…')
+    assert.equal(noWin?.text, '12k')
+    assert.equal(noWin?.tone, 'default')
+
+    // Compacting takes precedence over all counts and clears alert tone
+    const compacting = resolveContextUsageDisplay({ tokens: 95_000, contextWindow: 100_000, compacting: true }, null, '精简中…')
+    assert.equal(compacting?.text, '精简中…')
+    assert.equal(compacting?.isCompacting, true)
+    assert.equal(compacting?.tone, 'default')
+
+    // First-turn in-flight fallback when usage is undefined or tokens=0 but receipt doc exists
+    const tracker = new ContextReceiptTracker()
+    const pendingDoc = tracker.observe(
+      makeEvent({
+        baseSystemChars: 400,
+        sectionsChars: 1200,
+        toolsChars: 800,
+        historyChars: 1600,
+        historyEstimatedTokens: 400,
+        totalEstimatedTokens: 8_400,
+      }),
+    ).latest
+    const firstTurnKnownWin = resolveContextUsageDisplay({ tokens: 0, contextWindow: 200_000 }, pendingDoc, 'Compacting…')
+    assert.equal(firstTurnKnownWin?.text, '~4.2%/200k')
+    assert.equal(firstTurnKnownWin?.isEstimatedFallback, true)
+    assert.equal(firstTurnKnownWin?.tone, 'default')
+    const firstTurnNoWin = resolveContextUsageDisplay(undefined, pendingDoc, 'Compacting…')
+    assert.equal(firstTurnNoWin?.text, '~8.4k')
+    assert.equal(firstTurnNoWin?.isEstimatedFallback, true)
+
+    // Largest-remainder bucket share percentages sum to exactly 100%
+    const shares = computeBucketShares({
+      ...pendingDoc,
+      baseSystemEstimatedTokens: 1,
+      sectionsEstimatedTokens: 33,
+      toolsEstimatedTokens: 33,
+      historyEstimatedTokens: 33,
+    })
+    assert.equal(shares.baseSystem + shares.sections + shares.tools + shares.history, 100)
+    assert.deepEqual(computeBucketShares({
+      ...pendingDoc,
+      baseSystemEstimatedTokens: 0,
+      sectionsEstimatedTokens: 0,
+      toolsEstimatedTokens: 0,
+      historyEstimatedTokens: 0,
+    }), { baseSystem: 0, sections: 0, tools: 0, history: 0 })
   })
 })
 

@@ -1,16 +1,11 @@
 /**
- * DOM regression for the Composer context-usage read-only status text (real mount).
+ * DOM regression for the host Composer status row (`COMPOSER_STATUS_SLOT` &
+ * `.composer-duration-status`), slot layout, CSS stacking, standby/toolbar slots,
+ * and horizontal overflow scrolling.
  *
- * Contract (mirroring the pi footer display rules):
- * - a read-only span: no button / no Popover / no gauge icon; clicks open nothing;
- * - known window shows `${percent.toFixed(1)}%/${formatTokens(window)}` (e.g. 37.5%/200k);
- *   >90 red (composer-context-status-high), >70 yellow (-warn), else default gray;
- * - tokens=null (no valid usage yet after compaction) shows `?/window`; unknown window
- *   shows the compact estimate;
- * - tokens=0（空会话/刚 reset）不渲染；压缩中显示「精简中…」；
- * - 无 contextUsage（内核尚未刷新）不渲染；
- * - rate metrics are not rendered built-in by the host (policy belongs to the optional
- *   builtin:token-speed plugin, contributed via the COMPOSER_STATUS_SLOT).
+ * Context occupancy (`9.1%/200k`, `?/window`, `Compacting…`) is now owned by the
+ * default-enabled `builtin:context-receipt` plugin via `COMPOSER_STATUS_SLOT`
+ * and tested in `context-receipt-client-interactions.test.tsx`.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -90,114 +85,61 @@ async function mountComposer(conversation: ConversationSummary): Promise<{ host:
   return { host, unmount: () => { act(() => root.unmount()); host.remove() } }
 }
 
-function statusSpan(host: HTMLElement): HTMLElement | null {
-  return host.querySelector<HTMLElement>('.composer-context-status')
-}
-
-/** Assert read-only: no button, no gauge icon, no popover on click. */
-function assertReadOnly(host: HTMLElement): void {
-  const span = statusSpan(host)
-  assert.ok(span, 'the status text must render')
-  assert.ok(span.querySelector('button') === null, 'no nested button')
-  assert.ok(span.querySelector('svg') === null, 'no gauge or other icons')
-  assert.ok(host.querySelector('button.composer-context-status') === null, 'the status text must not be a button')
-  act(() => { span.click() })
-  assert.ok(document.body.querySelector('.composer-context-popover') === null, 'clicks must not open any popover')
-  assert.ok(document.body.querySelector('[data-radix-popper-content-wrapper]') === null)
-}
-
-test('context usage status renders threshold tones, missing/zero/null/compacting states across rerenders (single mount)', { timeout: 60_000 }, async () => {
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = createRoot(host)
-  const renderUsage = async (usage: ConversationSummary['contextUsage']) => {
-    const conversation = conv(usage)
-    const store = storeOf(conversation)
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(Composer, { conversation, prefill: null })))
-    })
-  }
-  try {
-    await renderUsage(undefined)
-    assert.ok(statusSpan(host) === null)
-
-    await renderUsage({ tokens: 0 })
-    assert.ok(statusSpan(host) === null, 'an empty conversation or fresh reset (tokens=0) shows no status text')
-
-    await renderUsage({ tokens: 75_000, contextWindow: 200_000 })
-    const known = statusSpan(host)
-    assert.equal(known?.textContent, '37.5%/200k')
-    assert.equal(known?.classList.contains('composer-context-status-high'), false)
-    assert.equal(known?.classList.contains('composer-context-status-warn'), false)
-    assertReadOnly(host)
-
-    await renderUsage({ tokens: 75_100, contextWindow: 100_000 })
-    const warn = statusSpan(host)
-    assert.equal(warn?.textContent, '75.1%/100k')
-    assert.equal(warn?.classList.contains('composer-context-status-warn'), true)
-    assert.equal(warn?.classList.contains('composer-context-status-high'), false)
-
-    await renderUsage({ tokens: 92_000, contextWindow: 100_000 })
-    assert.equal(statusSpan(host)?.textContent, '92.0%/100k')
-    assert.equal(statusSpan(host)?.classList.contains('composer-context-status-high'), true)
-
-    await renderUsage({ tokens: null, contextWindow: 200_000 })
-    assert.equal(statusSpan(host)?.textContent, '?/200k')
-    assert.equal(statusSpan(host)?.classList.contains('composer-context-status-warn'), false)
-    assert.equal(statusSpan(host)?.classList.contains('composer-context-status-high'), false)
-
-    await renderUsage({ tokens: 12_345 })
-    assert.equal(statusSpan(host)?.textContent, '12k')
-    assert.ok(!statusSpan(host)!.textContent.includes('%'))
-
-    await renderUsage({ tokens: null, contextWindow: 100_000, compacting: true })
-    assert.equal(statusSpan(host)?.textContent, 'Compacting…')
-    assertReadOnly(host)
-  } finally {
-    act(() => root.unmount())
-    host.remove()
-  }
-})
-
-test('first open of an idle conversation after restart: the merged list summary carries contextUsage and the status text renders', { timeout: 60_000 }, async () => {
+test('first open of an idle conversation after restart: merged list summary preserves contextUsage for status-slot plugins', { timeout: 60_000 }, async () => {
   // The kernel fills the usage cache silently without an SSE frame: the snapshot summary
   // has no usage; only the HTTP detail carries it
+  let receivedUsage: ConversationSummary['contextUsage']
+  function UsageProbe(props: ComposerScopeProps) {
+    receivedUsage = props.conversation.contextUsage
+    return e('span', { className: 'usage-probe' }, `${props.conversation.contextUsage?.tokens ?? 0}`)
+  }
+  seedPluginClientModule('builtin:usage-probe', 'index.tsx', { UsageProbe })
   const base = conv(undefined)
   let state = applySnapshot(emptyLiveState(), { bootId: 'test-boot', seq: 3, conversations: [base], pendingAsks: [], plugins: [], ui: [] })
   state = mergeConversationDetail(state, { ...base, entries: [], contextUsage: { tokens: 25_000, contextWindow: 100_000 } })
-  // ConversationPane passes summary ?? detail to the Composer: the status text data source is the merged list summary
-  const merged = state.conversations.find((c) => c.id === 1)
-  assert.ok(merged?.contextUsage, 'the merged list summary must carry contextUsage')
-  const { host, unmount } = await mountComposer(merged)
+  // ConversationPane passes summary ?? detail to the Composer: the plugin slot receives merged contextUsage
+  const merged = state.conversations.find((c) => c.id === 1)!
+  assert.ok(merged.contextUsage, 'the merged list summary must carry contextUsage')
+  const store = makeTestStore({
+    conversations: [merged],
+    plugins: [
+      {
+        id: 'builtin:usage-probe',
+        name: 'usage-probe',
+        version: '1.0.0',
+        enabled: true,
+        status: 'active',
+        hooks: [],
+        actions: [],
+        tools: [],
+        clientHashes: { 'index.tsx': 'seeded' },
+      },
+    ],
+    uiContributions: [
+      {
+        pluginId: 'builtin:usage-probe',
+        surface: 'plugin.slot',
+        spec: {
+          id: 'usage-probe',
+          target: COMPOSER_STATUS_SLOT,
+          client: { module: 'index.tsx', export: 'UsageProbe' },
+        },
+      },
+    ],
+  })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
   try {
-    assert.equal(statusSpan(host)?.textContent, '25.0%/100k')
+    await act(async () => {
+      root.render(e(HostStoreProviders, { value: store }, e(Composer, { conversation: merged, prefill: null })))
+    })
+    assert.deepEqual(receivedUsage, { tokens: 25_000, contextWindow: 100_000 })
+    assert.equal(host.querySelector('.usage-probe')?.textContent, '25000')
   } finally {
-    unmount()
-  }
-})
-
-test('CSS specificity regression: load the real composer.css and verify tone classes truly override the default gray', { timeout: 60_000 }, () => {
-  // Regression background: the base rule `.composer-status-row .composer-context-status` (0,2,0)
-  // must never outrank `.composer-status-row .composer-context-status-warn/-high` (0,2,0, declared later),
-  // otherwise yellow/red never apply. DOM class assertions cannot catch that bug: verify with computedStyle from the real stylesheet.
-  const removeStyle = mountComposerCss(true)
-  const row = document.createElement('div')
-  row.className = 'composer-status-row'
-  const base = document.createElement('span')
-  base.className = 'composer-context-status'
-  const warn = document.createElement('span')
-  warn.className = 'composer-context-status composer-context-status-warn'
-  const high = document.createElement('span')
-  high.className = 'composer-context-status composer-context-status-high'
-  row.append(base, warn, high)
-  document.body.appendChild(row)
-  try {
-    assert.equal(getComputedStyle(base).color, 'rgb(11, 12, 13)')
-    assert.equal(getComputedStyle(warn).color, 'rgb(21, 22, 23)', 'the warn tone must override the default gray (specificity must not fall below the base rule)')
-    assert.equal(getComputedStyle(high).color, 'rgb(31, 32, 33)', 'the high tone must override the default gray')
-  } finally {
-    row.remove()
-    removeStyle()
+    resetPluginClientCache()
+    act(() => root.unmount())
+    host.remove()
   }
 })
 
@@ -279,13 +221,12 @@ test('composer/status host slot: PluginSlot mounts in the status area; contribut
   const boxAt = html.indexOf('composer-box')
   const toolbarAt = html.indexOf('composer-toolbar')
   const rowAt = html.indexOf('composer-status-row')
-  const statusAt = html.indexOf('composer-context-status')
   const slotAt = html.indexOf('composer-status-slot')
   const extrasAt = html.indexOf('composer-extras')
   assert.ok(boxAt >= 0 && toolbarAt > boxAt && rowAt > toolbarAt, 'the status row sits below .composer-box and outside .composer-toolbar')
-  assert.ok(statusAt > rowAt && slotAt > statusAt, 'the slot sits inside .composer-status-row right after ContextUsageStatus')
+  assert.ok(slotAt > rowAt, 'the slot sits inside .composer-status-row')
   assert.ok(extrasAt < 0 || extrasAt < rowAt, 'the status row is never inside the more-menu container')
-  assert.ok(html.includes('probe-composer-status'), 'slot contributions render in the same telemetry row as the context status')
+  assert.ok(html.includes('probe-composer-status'), 'slot contributions render inside the composer status row')
 })
 
 test('composer/status DOM placement & empty collapse: telemetry row sits below .composer-box and collapses when empty', { timeout: 60_000 }, async () => {
@@ -333,28 +274,33 @@ test('composer/status DOM placement & empty collapse: telemetry row sits below .
     const row = host.querySelector<HTMLElement>('.composer-status-row')
     assert.ok(row !== null)
     assert.ok(row.previousElementSibling?.classList.contains('composer-box') === true, 'telemetry row is the sibling right below .composer-box')
-    assert.ok(host.querySelector('.composer-toolbar .composer-context-status') === null)
     assert.ok(host.querySelector('.composer-toolbar .composer-status-slot') === null)
-    assert.equal(getComputedStyle(row).display, 'none', 'empty telemetry row (no contextUsage and null slot output) collapses to display:none')
+    assert.equal(getComputedStyle(row).display, 'none', 'empty telemetry row (no pending-ask stopwatch and null slot output) collapses to display:none')
 
-    const populated = conv({ tokens: 75_000, contextWindow: 200_000 })
-    const populatedStore = makeTestStore({ conversations: [populated] })
+    const blockedConv: ConversationSummary = {
+      ...conv(undefined),
+      status: 'blocked',
+      pendingAskCount: 1,
+      pendingAskSince: Date.now() - 5_000,
+    }
+    const blockedStore = makeTestStore({ conversations: [blockedConv] })
     await act(async () => {
-      root.render(e(HostStoreProviders, { value: populatedStore }, e(Composer, { conversation: populated, prefill: null })))
+      root.render(e(HostStoreProviders, { value: blockedStore }, e(Composer, { conversation: blockedConv, prefill: null })))
     })
-    const rowWithUsage = host.querySelector<HTMLElement>('.composer-status-row')
-    assert.ok(rowWithUsage !== null)
-    assert.equal(getComputedStyle(rowWithUsage).display, 'flex', 'telemetry row is visible when contextUsage renders')
+    const rowWithDuration = host.querySelector<HTMLElement>('.composer-status-row')
+    const durationEl = host.querySelector<HTMLElement>('.composer-duration-status')
+    assert.ok(rowWithDuration !== null && durationEl !== null)
+    assert.equal(getComputedStyle(rowWithDuration).display, 'flex', 'telemetry row is visible when waiting-approval duration renders')
+    assert.equal(getComputedStyle(durationEl).order, '-1', 'waiting-approval stopwatch stays positioned right after the leftmost context pill')
 
     // Multi-contribution flat wrapping regression: .composer-status-slot must use display:contents so
-    // short badges (e.g. token-speed) stay on the first line beside ContextUsageStatus instead of
-    // wrapping as one nested flex block with a wider quota trigger onto line 2.
+    // short badges (e.g. token-speed) stay on the first line instead of wrapping as one nested flex block.
     const flatSlot = document.createElement('div')
     flatSlot.className = 'composer-status-slot'
     const child = document.createElement('span')
     child.textContent = '127 tok/s'
     flatSlot.appendChild(child)
-    rowWithUsage.appendChild(flatSlot)
+    rowWithDuration.appendChild(flatSlot)
     try {
       assert.equal(getComputedStyle(flatSlot).display, 'contents', 'status slot flattens into the parent flex row for per-item wrapping')
     } finally {
@@ -377,7 +323,7 @@ test('composer/status renders no container without contributions (zero noise in 
   }
 })
 
-test('Composer localizes input aria, upload button, placeholder and compacting status in zh-CN', { timeout: 60_000 }, async () => {
+test('Composer localizes input aria, upload button and placeholder in zh-CN', { timeout: 60_000 }, async () => {
   const conversation = conv({ tokens: null, contextWindow: 100_000, compacting: true })
   const storeZh = makeTestStore({ locale: 'zh-CN', conversations: [conversation] })
   const host = document.createElement('div')
@@ -389,7 +335,6 @@ test('Composer localizes input aria, upload button, placeholder and compacting s
     })
     assert.ok(host.querySelector('textarea[aria-label="输入消息"]') !== null)
     assert.ok(host.querySelector('button[aria-label="更多操作与附件"]') !== null)
-    assert.equal(statusSpan(host)?.textContent, '精简中…')
 
     await act(async () => {
       storeZh.setLocale('en')
@@ -397,7 +342,6 @@ test('Composer localizes input aria, upload button, placeholder and compacting s
     })
     assert.ok(host.querySelector('textarea[aria-label="Type a message"]') !== null)
     assert.ok(host.querySelector('button[aria-label="More actions and attachments"]') !== null)
-    assert.equal(statusSpan(host)?.textContent, 'Compacting…')
   } finally {
     localStorage.removeItem('helmx:locale')
     act(() => root.unmount())
@@ -1383,13 +1327,13 @@ test('composer/status single-line layout CSS: nowrap, overflow-x auto, non-shrin
       root.render(e(HostStoreProviders, { value: store }, e(Composer, { conversation: populated, prefill: null })))
     })
     const row = host.querySelector<HTMLElement>('.composer-status-row')
-    const contextEl = host.querySelector<HTMLElement>('.composer-context-status')
+    const probeEl = host.querySelector<HTMLElement>('.demo-status-probe')
     const slotEl = host.querySelector<HTMLElement>('.composer-status-slot')
-    assert.ok(row !== null && contextEl !== null && slotEl !== null)
+    assert.ok(row !== null && probeEl !== null && slotEl !== null)
     const rowStyle = getComputedStyle(row)
     assert.equal(rowStyle.flexWrap, 'nowrap')
     assert.equal(rowStyle.overflowX, 'auto')
-    assert.equal(getComputedStyle(contextEl).flexShrink, '0')
+    assert.equal(getComputedStyle(probeEl).flexShrink, '0')
     assert.equal(getComputedStyle(slotEl).display, 'contents')
 
     const emptyStore = makeTestStore({ conversations: [empty] })

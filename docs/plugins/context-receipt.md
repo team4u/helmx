@@ -1,6 +1,6 @@
 # 上下文回执（`builtin:context-receipt`）
 
-`builtin:context-receipt` 为每次模型请求生成一张轻量「上下文结构、实测缓存命中与 Prompt Cache 稳定性回执」，在聊天输入区状态行展示紧凑药丸（结算前 `#序号 · ~估算Tokens`，拿到实测 usage 后升级为 `#序号 · 实测输入 · 缓存命中率%`），点击打开详情浮层即可对照「前缀为什么变（4 桶字符/Token 分布、分段与工具 diff）」与「缓存到底掉没掉（Provider 实测 `cacheRead` 命中率、相对基线的 `promptTokensDelta` / `estimatedTokensDelta` 与输出/耗时/重试结果）」。
+`builtin:context-receipt` 统一承接输入区上下文水位展示（如 `9.1%/200k`、`?/200k`、`精简中…`）与每次模型请求的「上下文结构、实测缓存命中与 Prompt Cache 稳定性回执」。在聊天输入区状态行最左侧渲染单一紧凑胶囊（点击打开三层详情浮层），即可同时查看当前窗口水位、本轮实测输入/缓存命中率、四桶占比进度条，以及精简可折叠的前缀漂移与分段明细。
 
 ## 为什么好用 / 适用场景
 
@@ -44,9 +44,15 @@ flowchart LR
 
 ## 界面贡献与交互
 
-- **扩展插槽**：向 `COMPOSER_STATUS_SLOT` 注册 `ContextReceiptPill`（仅当存在有效回执时显示，无回执与新建待命态自动隐藏）。
-- **状态语法**：正常态呈中性 `22px` `.helmx-toolbar-pill`（未结算时 `#seq · ~N`，已获实测 usage 时 `#seq · N · X%`）；当同基线出现前缀漂移（`prefixChanged: true`）、存在缺失/不可用告警分段（`warnCount > 0`）或当前请求处于 `error`/`aborted`/`deferred` 失败态时切换为 `.helmx-toolbar-pill--warn`（命中率本身保持中性展示，不把不支持缓存的网关误判为告警）。
-- **详情浮层**：点击胶囊弹出 Radix `Popover`，在打开状态下若最新请求刚结算完成也会同步刷新 `history` 并叠加最新实测态；支持切换比对不同 `#seq` 历史回执（按钮附带命中率/失败与 `!` 漂移标记），查看「实测回执（缓存命中构成 + 输入/增量/输出）」、4 桶结构、排序分段与可折叠工具清单。
+- **扩展插槽**：向 `COMPOSER_STATUS_SLOT` 注册 `ContextReceiptPill`（`order: 5`，配合 CSS `order: -2` 稳居 `.composer-status-row` 最左侧；新建待命态及既无 `contextUsage` 又无回执 `receipt` 时返回 `null` 自动隐藏）。
+- **状态语法与解耦配色**：统一复用 `22px` `.helmx-toolbar-pill` 纯文本触发器（无边框图标零 `<svg>`）：
+  - **外显读数**：直接采用内核 `conversation.contextUsage`（`9.1%/200k`、`?/200k`、`12k`、`精简中…`/`Compacting…`）；新会话首轮请求尚未结算正 `tokens` 但已有 `receipt` 时兜底显示估算水位（`~4.2%/200k` 或 `~8.4k`）。
+  - **容量色独占胶囊**：`<=70%` 中性 `.helmx-toolbar-pill`、`>70%` `.helmx-toolbar-pill--warn`、`>90%` `.helmx-toolbar-pill--err`。
+  - **漂移/告警指示点**：同基线前缀漂移（`prefixChanged: true`）、存在告警分段（`warnCount > 0`）或请求处于失败态（`error`/`aborted`/`deferred`）时在胶囊右侧亮起一颗 `5px` 黄色指示点（不抢占容量阈值色；`compacting: true` 时抑制旧圆点），并将原因同步拼入 `aria-label` 与 `title`。
+- **三层详情浮层**：点击胶囊弹出 Radix `Popover`：
+  1. **第一层（当前窗口）**：展示 `conversation.contextUsage` 当前窗口占用进度条，以及精简中 / 精简后未知 / 窗口未知提示；
+  2. **第二层（实测账单与构成占比）**：冷打开历史会话尚无内存回执时以紧凑 `<EmptyState compact>` 提示「新发一轮请求后记录」；已有回执时展示前缀基线状态（完整 `SHA-256` 放在状态徽标悬停 `title`）、实测 `promptTokens` / 增量 / `outputTokens` 与缓存命中读/写/新输入明细，并以一条 Stacked 占比条配合 `系统 % · 分段 % · 工具 % · 历史 %` 展示四桶占比（单桶预估 `~tok` 退入悬停 `title`）；
+  3. **第三层（异常置顶、单折叠明细与紧凑历史）**：告警（`warn`）或发生变更（`added`/`changed`/`reordered`）的分段默认置顶可见；全部排序分段与下发工具芯片统一收在单个「查看明细」折叠切换按钮内；`historyCount > 1` 时打开及结算后同步刷新并支持切换最近回执。
 
 ## 存储、隔离与停用语义
 

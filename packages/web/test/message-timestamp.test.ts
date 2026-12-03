@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
-import { formatFullTimestamp, formatMessageTime } from '../src/lib/format.js'
+import { formatFullTimestamp, formatMessageTime, formatTokens } from '../src/lib/format.js'
 import { createServerClock } from '../src/lib/server-clock.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import type { AssistantTurn, FoldableStep, HumanInputItem } from '../src/conversation/timeline-model.js'
@@ -60,6 +60,22 @@ test('formatFullTimestamp：返回 YYYY-MM-DD HH:mm:ss 完整时间戳，非法�
   assert.equal(formatFullTimestamp(0), '')
   assert.equal(formatFullTimestamp(-100), '')
   assert.equal(formatFullTimestamp(Number.NaN), '')
+})
+
+test('formatTokens：pi footer 分档（<1000 原值；<10000 一位小数 k；<1M 取整 k；<10M 一位小数 M）', { timeout: 60_000 }, () => {
+  assert.equal(formatTokens(0), '0')
+  assert.equal(formatTokens(999), '999')
+  assert.equal(formatTokens(1_000), '1.0k')
+  assert.equal(formatTokens(1_234), '1.2k')
+  assert.equal(formatTokens(9_999), '10.0k')
+  assert.equal(formatTokens(10_000), '10k')
+  assert.equal(formatTokens(12_400), '12k')
+  assert.equal(formatTokens(123_456), '123k')
+  assert.equal(formatTokens(999_999), '1000k')
+  assert.equal(formatTokens(1_000_000), '1.0M')
+  assert.equal(formatTokens(1_500_000), '1.5M')
+  assert.equal(formatTokens(10_000_000), '10M')
+  assert.equal(formatTokens(12_345_678), '12M')
 })
 
 // ---------------------------------------------------------------------------

@@ -46,7 +46,6 @@ import {
   type NextTurnModelOverride,
 } from './composer-model.js'
 import { useComposerSend, type ComposerPrefill } from './composer-send.js'
-import { contextUsageLabel } from './context-usage-model.js'
 import {
   conversationDurationLabel,
   conversationDurationNeedsLiveClock,
@@ -84,22 +83,6 @@ export interface ComposerProps {
   onNewThread?: (opts?: { flush?: boolean }) => void
   isSplit?: boolean
   staged?: boolean
-}
-
-function ContextUsageStatus({ conversation }: { conversation: ConversationSummary }) {
-  const { t } = useWebLocale()
-  const usage = conversation.contextUsage
-  if (usage === undefined) return null
-  const label = contextUsageLabel(usage, t)
-  if (label === null) return null
-  return (
-    <span
-      className={`composer-context-status${label.tone === 'high' ? ' composer-context-status-high' : label.tone === 'warn' ? ' composer-context-status-warn' : ''}`}
-      title={label.title}
-    >
-      <span className="mono tabular-nums">{label.text}</span>
-    </span>
-  )
 }
 
 function ConversationDurationStatus({ conversation }: { conversation: ConversationSummary }) {
@@ -677,7 +660,6 @@ export const Composer = memo(function Composer({
             ),
             statusRow: (
               <>
-                <ContextUsageStatus conversation={conversation} />
                 <ConversationDurationStatus conversation={conversation} />
                 <PluginSlot
                   ownerPluginId="builtin:composer"

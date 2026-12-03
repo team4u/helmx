@@ -276,10 +276,10 @@ describe("compaction-ui", () => {
   })
 
   // ---------------------------------------------------------------------------
-  // 3. Composer: compacting=true switches to busy controls, placeholder and the read-only compacting status
+  // 3. Composer: compacting=true switches to busy controls and placeholder (context readout moved to builtin:context-receipt)
   // ---------------------------------------------------------------------------
 
-  test('Composer: status=idle && compacting=true switches to busy/stop/queue controls while keeping the svg-free compacting status', { timeout: 60_000 }, async () => {
+  test('Composer: status=idle && compacting=true switches to busy/stop/queue controls', { timeout: 60_000 }, async () => {
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = NoopResizeObserver
     const captured: CapturedRequest[] = []
     installApiStub(captured)
@@ -298,12 +298,6 @@ describe("compaction-ui", () => {
     await act(async () => {
       root.render(e(HostStoreProviders, { value: store }, e(Composer, { conversation, prefill: null })))
     })
-
-    // .composer-context-status stays free of <svg> with exact copy
-    const statusEl = host.querySelector<HTMLElement>('.composer-context-status')
-    assert.ok(statusEl !== null)
-    assert.equal(statusEl.textContent, 'Compacting…')
-    assert.ok(statusEl.querySelector('svg') === null)
 
     // Placeholder switches to the busy variant
     const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
