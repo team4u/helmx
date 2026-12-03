@@ -447,4 +447,9 @@ export const composerMessages = {
   'composer.ask.terminalSnapshot': { en: 'Terminal snapshot (last 40 lines)', 'zh-CN': '终端快照（最后 40 行）' },
   'composer.ask.modelKeepCurrent': { en: 'Keep current model', 'zh-CN': '沿用当前模型' },
   'composer.ask.modelResetTitle': { en: 'Clear override and keep the conversation model', 'zh-CN': '清除覆盖并沿用会话当前模型' },
+
+  // ---- Composer Markdown editor controls ----
+  'composer.editor.toggleFormatBar': { en: 'Toggle formatting toolbar', 'zh-CN': '切换格式工具栏' },
+  'composer.editor.switchToSource': { en: 'Switch to Markdown source', 'zh-CN': '切换到 Markdown 源码' },
+  'composer.editor.switchToWysiwyg': { en: 'Switch to visual editor', 'zh-CN': '切换到可视化编辑' },
 } satisfies MessageTable

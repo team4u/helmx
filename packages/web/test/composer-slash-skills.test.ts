@@ -25,6 +25,7 @@ const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 import type { ConversationSummary, PluginSummary, Profile, SkillSummary } from '@helmx/protocol'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { slashMenuSkills, slashMenuSkillsWithScope } from '../src/conversation/slash-menu-skills.js'
 
 /** Real user typing path: native setter assignment + value tracker reset + input dispatch. */
@@ -167,6 +168,7 @@ async function mountComposer(
   conversation: ConversationSummary,
   opts: MountOptions,
 ): Promise<{ host: HTMLElement; unmount: () => Promise<void>; typeSlash: (text: string) => Promise<HTMLElement | null> }> {
+  setComposerEditorMode('source')
   const store = makeStore(conversation, opts)
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -182,7 +184,7 @@ async function mountComposer(
     )
   })
   const typeSlash = async (text: string): Promise<HTMLElement | null> => {
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
     await act(async () => {
       typeInto(ta, text)
     })
@@ -196,6 +198,7 @@ async function mountComposer(
         root?.unmount()
       })
       host.remove()
+      setComposerEditorMode('wysiwyg')
     },
     typeSlash,
   }

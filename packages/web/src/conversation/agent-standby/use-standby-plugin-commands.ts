@@ -11,7 +11,11 @@ import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
-import { focusWithCaret } from '../composer-controller.js'
+import {
+  countRemovableTriggerChars,
+  focusComposerInputWithCaret,
+  getRegisteredComposerInputHandle,
+} from '../composer-controller.js'
 import { dispatchPluginSlashCommand } from '../plugin-command-exec.js'
 import {
   currentStandbyDraftEpoch,
@@ -70,26 +74,34 @@ export function useStandbyPluginCommands(input: {
     const record = getStandbyDraft(draftKey)
     if (commandPendingRef.current || record.sending) return
     const gen = ++commandGenRef.current
-    const el = textareaRef.current
+    const handle = getRegisteredComposerInputHandle(textareaRef)
+    const el = handle?.getEditableElement() ?? textareaRef.current
     const epoch = currentStandbyDraftEpoch()
     const beforeText = record.text
-    const caret = el?.selectionStart ?? beforeText.length
+    const caret = el instanceof HTMLTextAreaElement ? (el.selectionStart ?? beforeText.length) : beforeText.length
     const resolved = mode === 'token' ? removeTokenBeforeCaret(beforeText, caret) : { next: '', nextCaret: 0 }
+    let expectedAfterClearText = resolved.next
     const restoreDraftIfUntouched = (): void => {
       if (
         mode !== 'none' &&
         mountedRef.current &&
         epoch === currentStandbyDraftEpoch() &&
         gen === commandGenRef.current &&
-        getStandbyDraft(draftKey).text === resolved.next
+        getStandbyDraft(draftKey).text === expectedAfterClearText
       ) {
         updateStandbyDraft(draftKey, { text: beforeText })
       }
     }
     const applyDraftUpdate = (): void => {
       if (mode === 'none') return
+      if (mode === 'token' && handle !== null) {
+        const deleteChars = countRemovableTriggerChars(handle.getCursorContext().textBeforeCursor)
+        handle.replaceBeforeCursor(deleteChars, '')
+        expectedAfterClearText = getStandbyDraft(draftKey).text
+        return
+      }
       updateStandbyDraft(draftKey, { text: resolved.next })
-      if (mode === 'token' && el !== null && el.isConnected) focusWithCaret(el, resolved.nextCaret)
+      if (mode === 'token') focusComposerInputWithCaret(textareaRef, resolved.nextCaret)
     }
 
     void dispatchPluginSlashCommand({

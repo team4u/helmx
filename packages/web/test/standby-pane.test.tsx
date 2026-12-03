@@ -34,6 +34,7 @@ import {
   standbyDraftKey,
   updateStandbyDraft,
 } from '../src/conversation/standby-model.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 
 ensureHappyDom()
 
@@ -99,8 +100,16 @@ function cleanup(): void {
   while (createdStores.length > 0) {
     createdStores.pop()!.dispose()
   }
+  setComposerEditorMode('wysiwyg')
   resetStandbyDrafts()
   resetHappyDom()
+}
+
+async function waitForManagedEditable(host: HTMLElement, selector = '.helmx-md-prosemirror[data-composer-draft-managed="true"]'): Promise<HTMLElement> {
+  await waitForCondition(() => host.querySelector(selector) !== null)
+  const el = host.querySelector<HTMLElement>(selector)
+  assert.ok(el !== null)
+  return el
 }
 
 describe('standby-pane UX', () => {
@@ -112,10 +121,9 @@ describe('standby-pane UX', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
-    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    assert.ok(ta !== null)
-    await waitForCondition(() => document.activeElement === ta)
-    assert.ok(document.activeElement === ta, 'focused primary standby pane auto-focuses its textarea')
+    const pm = await waitForManagedEditable(mounted.host)
+    await waitForCondition(() => document.activeElement === pm)
+    assert.ok(document.activeElement === pm, 'focused primary standby pane auto-focuses its WYSIWYG editor')
   })
 
   test('4-guard auto-focus: blocks unfocused split pane, open modal/drawer/dialog, mobile/coarse pointer, and other focused input', { timeout: 60_000 }, async () => {
@@ -134,9 +142,9 @@ describe('standby-pane UX', () => {
         e(HostStoreProviders, { value: splitStore }, e(AgentStandbyPane, { profileId: 'coder', isSplit: true })),
       ),
     )
+    const splitPm = await waitForManagedEditable(mounted.host)
     await flushAnimationFrames()
-    const splitTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    assert.ok(document.activeElement !== splitTa, 'unfocused split pane must never steal focus')
+    assert.ok(document.activeElement !== splitPm, 'unfocused split pane must never steal focus')
     cleanup()
 
     // 2. Active modal open
@@ -145,9 +153,10 @@ describe('standby-pane UX', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: modalStore }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
+    await waitForManagedEditable(mounted.host)
     await flushAnimationFrames()
     assert.ok(
-      document.activeElement !== mounted.host.querySelector('textarea.composer-textarea'),
+      document.activeElement !== mounted.host.querySelector('[data-composer-draft-managed="true"]'),
       'open activeModal blocks auto-focus',
     )
     cleanup()
@@ -164,9 +173,10 @@ describe('standby-pane UX', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: drawerStore }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
+    await waitForManagedEditable(mounted.host)
     await flushAnimationFrames()
     assert.ok(
-      document.activeElement !== mounted.host.querySelector('textarea.composer-textarea'),
+      document.activeElement !== mounted.host.querySelector('[data-composer-draft-managed="true"]'),
       'open drawer stack blocks auto-focus',
     )
     cleanup()
@@ -179,9 +189,10 @@ describe('standby-pane UX', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
+    await waitForManagedEditable(mounted.host)
     await flushAnimationFrames()
     assert.ok(
-      document.activeElement !== mounted.host.querySelector('textarea.composer-textarea'),
+      document.activeElement !== mounted.host.querySelector('[data-composer-draft-managed="true"]'),
       'open DOM dialog blocks auto-focus',
     )
     cleanup()
@@ -191,21 +202,36 @@ describe('standby-pane UX', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
+    await waitForManagedEditable(mounted.host)
     await flushAnimationFrames()
     assert.ok(
-      document.activeElement !== mounted.host.querySelector('textarea.composer-textarea'),
+      document.activeElement !== mounted.host.querySelector('[data-composer-draft-managed="true"]'),
       'passive coarse touch mount blocks auto-focus',
     )
+    cleanup()
+
+    setComposerEditorMode('source')
+    requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
+    mounted = await mountDomRoot(
+      e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
+    )
+    const explicitMobileTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    assert.ok(
+      document.activeElement === explicitMobileTa,
+      'explicit focus ticket synchronously focuses standby textarea on coarse-touch mount',
+    )
+    assert.equal(getStandbyFocusRequest(), null, 'consumed explicit focus ticket is cleared')
     cleanup()
 
     requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
-    const explicitMobileTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const explicitMobilePm = await waitForManagedEditable(mounted.host)
+    await waitForCondition(() => document.activeElement === explicitMobilePm)
     assert.ok(
-      document.activeElement === explicitMobileTa,
-      'explicit focus ticket synchronously focuses standby textarea on coarse-touch mount',
+      document.activeElement === explicitMobilePm,
+      'explicit focus ticket focuses WYSIWYG standby editor on coarse-touch mount once ready',
     )
     assert.equal(getStandbyFocusRequest(), null, 'consumed explicit focus ticket is cleared')
     cleanup()
@@ -220,9 +246,9 @@ describe('standby-pane UX', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
-    const primaryTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    await waitForCondition(() => document.activeElement === primaryTa)
-    assert.ok(document.activeElement === primaryTa, 'external search input outside standby does not block auto-focus')
+    const primaryPm = await waitForManagedEditable(mounted.host)
+    await waitForCondition(() => document.activeElement === primaryPm)
+    assert.ok(document.activeElement === primaryPm, 'external search input outside standby does not block auto-focus')
     cleanup()
 
     stubMatchMedia(() => false)
@@ -235,9 +261,9 @@ describe('standby-pane UX', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
-    const taAfterHidden = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    await waitForCondition(() => document.activeElement === taAfterHidden)
-    assert.ok(document.activeElement === taAfterHidden, 'hidden <Activity> textarea does not block auto-focus')
+    const pmAfterHidden = await waitForManagedEditable(mounted.host)
+    await waitForCondition(() => document.activeElement === pmAfterHidden)
+    assert.ok(document.activeElement === pmAfterHidden, 'hidden <Activity> textarea does not block auto-focus')
     cleanup()
 
     stubMatchMedia(() => false)
@@ -280,22 +306,22 @@ describe('standby-pane UX', () => {
         e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'coder', isSplit: true })),
       ),
     )
+    const pm = await waitForManagedEditable(mounted.host)
     await flushAnimationFrames()
-    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    assert.ok(document.activeElement !== ta)
+    assert.ok(document.activeElement !== pm)
 
     // Primary panel event is ignored by split standby pane
     await act(async () => {
       window.dispatchEvent(new CustomEvent(HELMX_SHORTCUT_EVENT, { detail: { action: 'focus-composer', panel: 'primary' } }))
     })
-    assert.ok(document.activeElement !== ta, 'primary focus-composer event ignores split pane')
+    assert.ok(document.activeElement !== pm, 'primary focus-composer event ignores split pane')
 
-    // Split panel event focuses split standby textarea without touching draft
+    // Split panel event focuses split standby editor without touching draft
     await act(async () => {
       window.dispatchEvent(new CustomEvent(HELMX_SHORTCUT_EVENT, { detail: { action: 'focus-composer', panel: 'split' } }))
     })
-    assert.ok(document.activeElement === ta, 'matching panel focus-composer focuses textarea')
-    assert.equal(ta.value, 'keep my draft', 'focus-composer preserves existing draft text')
+    assert.ok(document.activeElement === pm, 'matching panel focus-composer focuses editor')
+    assert.equal(pm.textContent?.trim(), 'keep my draft', 'focus-composer preserves existing draft text')
   })
 
   test('central StandbyProfilePicker: static label for single profile or configLocked; switches with history replace and migrates/preserves draft', { timeout: 60_000 }, async () => {
@@ -373,9 +399,9 @@ describe('standby-pane UX', () => {
     assert.deepEqual(getStandbyDraft(coderKey).inputMeta, { 'builtin:plan': { mode: 'planning' } })
     assert.equal(getStandbyDraft(coderKey).model, undefined, 'model does not carry across profiles')
     assert.equal(multiStore.getNotices().length, 0, 'no warning toast when target was empty')
-    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    await waitForCondition(() => document.activeElement === ta)
-    assert.ok(document.activeElement === ta, 'selecting profile returns focus to textarea on desktop')
+    const pm = await waitForManagedEditable(mounted.host)
+    await waitForCondition(() => document.activeElement === pm)
+    assert.ok(document.activeElement === pm, 'selecting profile returns focus to editor on desktop')
     cleanup()
 
     // Target occupied -> preserves both drafts and pushes warning toast
@@ -419,7 +445,7 @@ describe('standby-pane UX', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
-    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const pm = await waitForManagedEditable(mounted.host)
     const trigger = mounted.host.querySelector<HTMLButtonElement>('button.agent-standby-profile-trigger')!
 
     await act(async () => {
@@ -450,8 +476,8 @@ describe('standby-pane UX', () => {
       searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => document.querySelector('.agent-standby-profile-popover') === null)
-    await waitForCondition(() => document.activeElement === ta)
-    assert.ok(document.activeElement === ta, 'Escape closes popover and restores focus to textarea')
+    await waitForCondition(() => document.activeElement === pm)
+    assert.ok(document.activeElement === pm, 'Escape closes popover and restores focus to editor')
 
     // Reopen, filter by tag/model/node, and pick with ArrowDown + Enter
     await act(async () => {
@@ -491,7 +517,7 @@ describe('standby-pane UX', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: touchStore }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
-    const touchTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const touchPm = await waitForManagedEditable(mounted.host)
     const touchTrigger = mounted.host.querySelector<HTMLButtonElement>('button.agent-standby-profile-trigger')!
     await act(async () => {
       touchTrigger.click()
@@ -505,7 +531,7 @@ describe('standby-pane UX', () => {
       touchSearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
     await flushAnimationFrames()
-    assert.ok(document.activeElement !== touchTa, 'canceling picker on coarse touch does not force-focus textarea')
+    assert.ok(document.activeElement !== touchPm, 'canceling picker on coarse touch does not force-focus editor')
 
     await act(async () => {
       touchTrigger.click()
@@ -517,7 +543,9 @@ describe('standby-pane UX', () => {
     })
     await flushAnimationFrames()
     assert.deepEqual(touchStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
-    assert.ok(document.activeElement === mounted.host.querySelector('textarea.composer-textarea'), 'explicitly picking profile on coarse touch focuses standby textarea')
+    const nextTouchPm = await waitForManagedEditable(mounted.host)
+    await waitForCondition(() => document.activeElement === nextTouchPm)
+    assert.ok(document.activeElement === nextTouchPm, 'explicitly picking profile on coarse touch focuses standby editor')
   })
 
   test('toggle-profile-picker shortcut opens/toggles popover in matching panel, ignores other panel, and falls back to composer when locked', { timeout: 60_000 }, async () => {
@@ -534,8 +562,8 @@ describe('standby-pane UX', () => {
         e(HostStoreProviders, { value: splitStore }, e(AgentStandbyPane, { profileId: 'assistant', isSplit: true })),
       ),
     )
+    const splitPm = await waitForManagedEditable(mounted.host)
     await flushAnimationFrames()
-    const splitTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
 
     // Primary shortcut ignored by split standby pane
     await act(async () => {
@@ -550,29 +578,29 @@ describe('standby-pane UX', () => {
     await flushMacrotask(0)
     assert.ok(document.querySelector('.agent-standby-profile-popover') !== null, 'matching panel opens profile picker')
 
-    // Second split shortcut closes popover and returns focus to split textarea
+    // Second split shortcut closes popover and returns focus to split editor
     await act(async () => {
       window.dispatchEvent(new CustomEvent(HELMX_SHORTCUT_EVENT, { detail: { action: 'toggle-profile-picker', panel: 'split' } }))
     })
     await waitForCondition(() => document.querySelector('.agent-standby-profile-popover') === null)
-    await waitForCondition(() => document.activeElement === splitTa)
-    assert.ok(document.activeElement === splitTa, 'toggling closed returns focus to textarea')
+    await waitForCondition(() => document.activeElement === splitPm)
+    assert.ok(document.activeElement === splitPm, 'toggling closed returns focus to editor')
     cleanup()
 
-    // configLocked -> toggle-profile-picker falls back to focusing textarea without opening popover
+    // configLocked -> toggle-profile-picker falls back to focusing editor without opening popover
     stubMatchMedia(() => false)
     const lockedKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     updateStandbyDraft(lockedKey, { text: 'locked draft', conversationId: 99 })
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
-    const lockedTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    lockedTa.blur()
+    const lockedPm = await waitForManagedEditable(mounted.host)
+    lockedPm.blur()
     await act(async () => {
       window.dispatchEvent(new CustomEvent(HELMX_SHORTCUT_EVENT, { detail: { action: 'toggle-profile-picker', panel: 'primary' } }))
     })
     assert.ok(document.querySelector('.agent-standby-profile-popover') === null)
-    assert.ok(document.activeElement === lockedTa, 'locked standby falls back to focusing textarea')
+    assert.ok(document.activeElement === lockedPm, 'locked standby falls back to focusing editor')
   })
 
   test('shortcut hints strip: shows Switch profile hint when switchable, 3 hints for single profile, localizes in zh-CN, and hides on zero-model CTA', { timeout: 60_000 }, async () => {

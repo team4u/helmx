@@ -34,8 +34,10 @@ export interface CommandPopoverProps {
   onClose: () => void
   /** Host anchor (.composer-box); required for Radix Popover anchoring. */
   anchorRef: { current: HTMLElement | null }
-  /** Owner composer input (<textarea>): interactions/focus returning to it never dismiss the popover. */
+  /** Owner composer input (<textarea>); interactions/focus returning to it never dismiss the popover. */
   inputRef?: { current: HTMLElement | null }
+  /** Owner editor host container (covers both WYSIWYG ProseMirror and Source textarea). */
+  editorRootRef?: { current: HTMLElement | null }
 }
 
 export function CommandPopover({
@@ -45,6 +47,7 @@ export function CommandPopover({
   onClose,
   anchorRef,
   inputRef,
+  editorRootRef,
 }: CommandPopoverProps) {
   const { t } = useWebLocale()
   const [active, setActive] = useState(0)
@@ -186,7 +189,7 @@ export function CommandPopover({
     <ComposerPopoverShell
       open
       anchor={anchor}
-      inputRef={inputRef}
+      inputRef={editorRootRef ?? inputRef}
       ariaLabel={t('composer.command.header')}
       onClose={onClose}
     >

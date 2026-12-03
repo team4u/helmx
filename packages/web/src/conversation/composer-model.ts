@@ -1,5 +1,7 @@
+import { useSyncExternalStore } from 'react'
 import type { ConversationStatus, PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { tryReadStorageItem, writeStorageItem } from '../lib/storage.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import type { EditRequestTarget } from '../conversation/timeline-model.js'
 
@@ -311,4 +313,54 @@ export function envDraftError(draft: EnvDraft, t: WebMessageTranslator): string 
 /** Track whether the viewport width is within the mobile threshold (default <= 680px). */
 export function useIsMobile(maxWidth = 680): boolean {
   return useMaxWidthMediaQuery(maxWidth)
+}
+
+// ---------------------------------------------------------------------------
+// Composer editor mode persistence ('wysiwyg' default <-> 'source' markdown)
+// ---------------------------------------------------------------------------
+
+export type ComposerEditorMode = 'wysiwyg' | 'source'
+
+export const COMPOSER_EDITOR_MODE_STORAGE_KEY = 'helmx:composer-editor-mode' as const
+
+let fallbackEditorMode: ComposerEditorMode = 'wysiwyg'
+const editorModeListeners = new Set<() => void>()
+
+export function getComposerEditorMode(): ComposerEditorMode {
+  const result = tryReadStorageItem(COMPOSER_EDITOR_MODE_STORAGE_KEY)
+  if (result.ok) {
+    return result.value === 'source' ? 'source' : 'wysiwyg'
+  }
+  return fallbackEditorMode
+}
+
+export function setComposerEditorMode(next: ComposerEditorMode): void {
+  const prev = getComposerEditorMode()
+  fallbackEditorMode = next
+  writeStorageItem(COMPOSER_EDITOR_MODE_STORAGE_KEY, next)
+  if (prev !== next) {
+    for (const listener of editorModeListeners) {
+      listener()
+    }
+  }
+}
+
+function subscribeComposerEditorMode(listener: () => void): () => void {
+  editorModeListeners.add(listener)
+  return () => {
+    editorModeListeners.delete(listener)
+  }
+}
+
+function getServerComposerEditorMode(): ComposerEditorMode {
+  return 'wysiwyg'
+}
+
+/** Persistent global composer editor mode (`wysiwyg` default, `source` plain textarea). */
+export function useComposerEditorMode(): ComposerEditorMode {
+  return useSyncExternalStore(
+    subscribeComposerEditorMode,
+    getComposerEditorMode,
+    getServerComposerEditorMode,
+  )
 }

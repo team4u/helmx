@@ -27,6 +27,7 @@ import type { ArtifactMetadata, ConversationSummary } from '@helmx/protocol'
 import { conversationsApi } from '../src/lib/api.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { ToastNotice } from '../src/lib/types.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 
 const { Composer } = await import('../src/conversation/Composer.js')
 
@@ -61,6 +62,7 @@ interface Harness {
 }
 
 function mountComposer(store: HelmxExternalStore, onSendingChange?: (sending: boolean) => void): Harness {
+  setComposerEditorMode('source')
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -83,12 +85,13 @@ function mountComposer(store: HelmxExternalStore, onSendingChange?: (sending: bo
   return {
     host,
     show,
-    ta: () => host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!,
+    ta: () => host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!,
     chips: () => Array.from(host.querySelectorAll('.attachment-chip')),
     slashPopover: () => host.querySelector('.composer-popover'),
     unmount: () => {
       act(() => root.unmount())
       host.remove()
+      setComposerEditorMode('wysiwyg')
     },
   }
 }
