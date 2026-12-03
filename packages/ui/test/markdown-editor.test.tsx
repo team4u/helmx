@@ -349,13 +349,40 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.deepEqual(emitted, [])
     assert.equal(editorRef.current?.getMarkdown(), 'Recalled history line')
 
+    // Regression: user edit -> "" clear -> rollback/recall to exact same text `X` must re-sync ProseMirror!
+    act(() => {
+      editorRef.current?.setMode('wysiwyg')
+    })
+    act(() => {
+      root.render(<Harness val="" />)
+    })
+    act(() => {
+      editorRef.current?.insertText('Draft X')
+    })
+    assert.equal(emitted[emitted.length - 1], 'Draft X')
+    const emittedBeforeClear = emitted.length
+    await act(async () => {
+      root.render(<Harness val="Draft X" />)
+    })
+    await act(async () => {
+      root.render(<Harness val="" />)
+    })
+    assert.equal(editorRef.current?.getMarkdown(), '')
+    assert.equal(pm.textContent?.trim(), '')
+    await act(async () => {
+      root.render(<Harness val="Draft X" />)
+    })
+    assert.equal(emitted.length, emittedBeforeClear, 'rollback/recall must not emit false user onChange')
+    assert.equal(editorRef.current?.getMarkdown(), 'Draft X')
+    assert.ok(pm.textContent?.includes('Draft X'), 'ProseMirror DOM must restore rolled-back text Draft X')
+
     // Mode switch to Source and back preserves content.
     act(() => {
       editorRef.current?.setMode('source')
     })
     const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
     assert.ok(ta !== null)
-    assert.equal(ta.value, 'Recalled history line')
+    assert.equal(ta.value, 'Draft X')
     assert.equal(ta.getAttribute('id'), label.htmlFor)
   })
 

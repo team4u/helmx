@@ -397,6 +397,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       mountedHostRef.current = null
       mountedConfigKeyRef.current = ''
       mountedLoaderRef.current = null
+      lastEmittedValueRef.current = null
       setCodePreviewSlots([])
       registerEditorCleanupRef.current?.(null)
       if (inst !== null) {
@@ -707,13 +708,17 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       })
     }, [resolvedControlId, resolvedAriaLabel, resolvedDescribedBy, resolvedInvalid, resolvedRequired])
 
-    // Controlled `value` synchronization into live ProseMirror doc (e.g. Composer send -> "", starter prefill, recall).
+    // Controlled `value` synchronization into live ProseMirror doc (e.g. Composer send -> "", starter prefill, rollback, recall).
     useEffect(() => {
       if (effectiveMode !== 'wysiwyg') {
         lastEmittedValueRef.current = null
         return
       }
-      if (value === lastEmittedValueRef.current) return
+      if (value === lastEmittedValueRef.current) {
+        lastEmittedValueRef.current = null
+        return
+      }
+      lastEmittedValueRef.current = null
       const inst = editorRef.current
       if (inst === null) return
       if (value !== inst.getMarkdown()) {
@@ -747,6 +752,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       ) {
         editorRef.current.setEditable(canEditRef.current)
         if (valueRef.current !== editorRef.current.getMarkdown()) {
+          lastEmittedValueRef.current = null
           editorRef.current.setMarkdown(valueRef.current)
         }
         setActiveState(editorRef.current.getActiveState())
@@ -851,6 +857,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
           // Catch up if controlled `value` changed while the async chunk was loading.
           if (valueRef.current !== initialMarkdown) {
+            lastEmittedValueRef.current = null
             instance.setMarkdown(valueRef.current)
           }
 
