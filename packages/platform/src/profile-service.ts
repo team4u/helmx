@@ -85,23 +85,31 @@ export class ProfileService {
     else this.cache.clear()
   }
 
-  /** Bootstrap the default assistant profile on first startup (returns existing profile unchanged without overwriting user edits). */
+  /**
+   * Bootstrap the default assistant profile on first startup (returns existing profile unchanged without
+   * overwriting user edits). The existence check and both writes run under the `profile.json` write lock so
+   * concurrent bootstrap attempts never race into duplicate writes; the host writability guard is evaluated
+   * before the lock and again inside it, right before the first byte lands.
+   */
   async ensureDefault(): Promise<Profile> {
     this.options?.assertWritable?.()
-    const existing = await this.get(DEFAULT_PROFILE_ID)
-    if (existing !== undefined) return existing
-    const profile: Profile = {
-      id: DEFAULT_PROFILE_ID,
-      name: DEFAULT_PROFILE_NAME,
-      tags: [DEFAULT_PROFILE_ID],
-      managedByPlugin: 'core:profiles',
-    }
-    const dir = profileDir(this.dataDir, profile.id)
+    const dir = profileDir(this.dataDir, DEFAULT_PROFILE_ID)
     const filePath = join(dir, 'profile.json')
-    await atomicWriteJson(filePath, profile)
-    await atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT)
-    this.cache.delete(profile.id)
-    return profile
+    return withFileLock(filePath, async () => {
+      const existing = await this.get(DEFAULT_PROFILE_ID)
+      if (existing !== undefined) return existing
+      this.options?.assertWritable?.()
+      const profile: Profile = {
+        id: DEFAULT_PROFILE_ID,
+        name: DEFAULT_PROFILE_NAME,
+        tags: [DEFAULT_PROFILE_ID],
+        managedByPlugin: 'core:profiles',
+      }
+      await atomicWriteJson(filePath, profile)
+      await atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT)
+      this.cache.delete(profile.id)
+      return profile
+    })
   }
 
   async list(): Promise<Profile[]> {

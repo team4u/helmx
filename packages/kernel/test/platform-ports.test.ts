@@ -4,20 +4,69 @@
  * injected factory (explicit `platform_unavailable`, never a kernel-constructed default), binds the
  * factory's event publish + writability guard to the assembled runtime core, and keeps managed process
  * tokens with the kernel-owned authority. No runtime-wide platform lookup surface is exposed.
+ *
+ * Write guard matrix (every real platform write entry: gateway save/delete, provider key set/delete,
+ * plugin secret set/delete, default Profile bootstrap, catalog saves): closed -> `503 runtime_closed`,
+ * fatal storage -> the recorded fatal error (see context-and-fatal-storage.test.ts), unbound (factory
+ * wrote before the kernel bound its guard) -> `501 platform_unavailable`; in every state the data
+ * directory stays byte-identical.
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { HelmxError, type ProviderConfig } from '@helmx/protocol'
 import { createPlatform } from '@helmx/platform'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
-import type { PlatformHostPorts, PlatformServices } from '../src/platform-ports.js'
 import { bootstrapKernelRuntime } from '../src/runtime/runtime-bootstrap.js'
+import type { PlatformHostPorts, PlatformServices } from '../src/platform-ports.js'
 import { makeTempDir, cleanupDir } from './helpers.js'
+import { snapshotFiles } from '@helmx/test-kit/node'
 
 const GATEWAY: ProviderConfig = { id: 'gw-fixture', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
+
+const PLATFORM_WRITE_ENTRY_NAMES = [
+  'providers.save',
+  'providers.delete',
+  'credentials.set',
+  'credentials.delete',
+  'pluginSecrets.setPluginSecret',
+  'pluginSecrets.deletePluginSecret',
+  'pluginSecrets.deletePluginSecrets',
+  'profiles.ensureDefault',
+  'profiles.save',
+  'templates.save',
+] as const
+
+/** Kernel facade view over factory-built services (the runtime exposes gateways/providerKeys as providers/credentials). */
+function facadeOf(services: PlatformServices) {
+  return { ...services, providers: services.gateways, credentials: services.providerKeys }
+}
+
+/** Every real platform write entry in `PLATFORM_WRITE_ENTRY_NAMES` order. */
+function platformWriteEntries(
+  facade: ReturnType<typeof facadeOf>,
+  services: Pick<PlatformServices, 'pluginSecrets'>,
+): Array<(typeof PLATFORM_WRITE_ENTRY_NAMES)[number] extends infer N ? [N, () => Promise<unknown>] : never> {
+  const lateGateway: ProviderConfig = { ...GATEWAY, id: 'late-gw' }
+  return [
+    ['providers.save', () => facade.providers.save([lateGateway])],
+    ['providers.delete', () => facade.providers.delete(GATEWAY.id)],
+    ['credentials.set', () => facade.credentials.set('late-provider', 'sk-late')],
+    ['credentials.delete', () => facade.credentials.delete(GATEWAY.id)],
+    ['pluginSecrets.setPluginSecret', () => services.pluginSecrets.setPluginSecret('test:plugin', 'k', 'v')],
+    ['pluginSecrets.deletePluginSecret', () => services.pluginSecrets.deletePluginSecret('test:plugin', 'k')],
+    ['pluginSecrets.deletePluginSecrets', () => services.pluginSecrets.deletePluginSecrets('test:plugin')],
+    ['profiles.ensureDefault', () => facade.profiles.ensureDefault()],
+    ['profiles.save', () => facade.profiles.save({ id: 'late-role', name: 'Late' })],
+    ['templates.save', () => facade.templates.save('late', { label: 'Late', prompt: 'p' })],
+  ]
+}
+
+const isHelmx = (code: string, status: number) => (err: unknown) =>
+  err instanceof HelmxError && err.code === code && err.status === status
 
 describe('platform ports', { timeout: 60_000 }, () => {
   it('open() without a platform factory fails explicitly with platform_unavailable and touches no storage', { timeout: 60_000 }, async () => {
@@ -28,17 +77,14 @@ describe('platform ports', { timeout: 60_000 }, () => {
       const openWithoutPlatform = KernelRuntime.open as unknown as (
         options: Omit<Parameters<typeof KernelRuntime.open>[0], 'platform'>,
       ) => Promise<KernelRuntime>
-      await assert.rejects(
-        () => openWithoutPlatform({ dataDir, cwd: root, autoResume: false }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'platform_unavailable' && err.status === 501,
-      )
+      await assert.rejects(() => openWithoutPlatform({ dataDir, cwd: root, autoResume: false }), isHelmx('platform_unavailable', 501))
       assert.equal(existsSync(dataDir), false, 'the missing-factory rejection must happen before any storage is created')
     } finally {
       await cleanupDir(root)
     }
   })
 
-  it('factory-built services reach the runtime as narrow consumer ports (no lookup surface) and share the kernel event bus + writability guard', { timeout: 60_000 }, async () => {
+  it('factory-built services reach the runtime as narrow consumer ports (no lookup surface); closed state rejects every write entry with 503 and leaves disk byte-identical', { timeout: 60_000 }, async () => {
     const root = await makeTempDir('helmx-platform-ports-')
     const dataDir = join(root, 'data')
     const hosts: PlatformHostPorts[] = []
@@ -84,47 +130,93 @@ describe('platform ports', { timeout: 60_000 }, () => {
       // Managed process tokens come from the kernel-owned authority, never from a platform service.
       assert.ok(kernel.processTokens instanceof ProcessTokenAuthority)
       assert.match(kernel.processToken ?? '', /^[0-9a-f]{64}$/)
-
-      // Every platform write entry shares the kernel writability guard: closing the kernel rejects
-      // catalog, gateway, provider key, plugin secret, and default-bootstrap writes alike.
+    } finally {
       await kernel.close()
-      const rejectsClosed = (fn: () => Promise<unknown>) =>
-        assert.rejects(fn, (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed')
-      await rejectsClosed(() => kernel.profiles.save({ id: 'late-role', name: 'Late' }))
-      await rejectsClosed(() => kernel.templates.save('late', { label: 'Late', prompt: 'p' }))
-      await rejectsClosed(() => kernel.providers.save([{ ...GATEWAY, label: 'late' }]))
-      await rejectsClosed(() => kernel.providers.delete(GATEWAY.id))
-      await rejectsClosed(() => kernel.credentials.set('late-provider', 'sk-late'))
-      await rejectsClosed(() => kernel.credentials.delete(GATEWAY.id))
-      await rejectsClosed(() => built[0]!.pluginSecrets.setPluginSecret('test:plugin', 'k', 'v'))
-      await rejectsClosed(() => built[0]!.pluginSecrets.deletePluginSecrets('test:plugin'))
-      await rejectsClosed(() => kernel.profiles.ensureDefault())
-      // The rejected writes never reached disk.
-      assert.deepEqual(await kernel.credentials.listAll(), { [GATEWAY.id]: 'sk-gw-fixture' })
+    }
+    // Closed state: every platform write entry rejects before touching disk; the data directory is byte-identical.
+    const before = await snapshotFiles(dataDir)
+    const entries = platformWriteEntries(facadeOf(built[0]!), built[0]!)
+    assert.deepEqual(entries.map(([name]) => name), PLATFORM_WRITE_ENTRY_NAMES)
+    for (const [entry, write] of entries) {
+      await assert.rejects(write, isHelmx('runtime_closed', 503), `${entry}: expected 503 runtime_closed after close`)
+    }
+    assert.deepEqual(await snapshotFiles(dataDir), before, 'rejected writes must leave every file byte-identical')
+    // Reads stay available while closed; only mutations are gated.
+    assert.deepEqual(await kernel.credentials.listAll(), { [GATEWAY.id]: 'sk-gw-fixture' })
+    await cleanupDir(root)
+  })
+
+  it('unbound state: platform writes attempted by the factory before the kernel binds its guard fail closed with 501 platform_unavailable and never reach disk', { timeout: 60_000 }, async () => {
+    const root = await makeTempDir('helmx-platform-prebind-')
+    const dataDir = join(root, 'data')
+    const unbound: Array<[string, unknown]> = []
+    let attempted = 0
+    const kernel = await KernelRuntime.open({
+      // Misbehaving factory: drives every real platform write entry during assembly, before the runtime
+      // binds its writability guard, recording each outcome instead of throwing.
+      platform: (host) => {
+        const services = createPlatform(host)
+        void (async () => {
+          for (const [entry, write] of platformWriteEntries(facadeOf(services), services)) {
+            attempted += 1
+            try {
+              await write()
+              unbound.push([entry, new Error('write succeeded while unbound')])
+            } catch (error) {
+              unbound.push([entry, error])
+            }
+          }
+        })()
+        return services
+      },
+      dataDir,
+      cwd: root,
+      autoResume: false,
+    })
+    try {
+      for (let i = 0; i < 500 && unbound.length < PLATFORM_WRITE_ENTRY_NAMES.length; i += 1) {
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      assert.equal(attempted, PLATFORM_WRITE_ENTRY_NAMES.length, 'every write entry must have been attempted while unbound')
+      assert.deepEqual(unbound.map(([name]) => name), PLATFORM_WRITE_ENTRY_NAMES)
+      for (const [entry, error] of unbound) {
+        assert.ok(isHelmx('platform_unavailable', 501)(error), `${entry}: expected 501 platform_unavailable while unbound, got ${String(error)}`)
+      }
+      // None of the unbound writes materialized: only the post-bind default Profile bootstrap exists on disk.
+      const files = Object.keys(await snapshotFiles(dataDir))
+      assert.ok(!files.includes('providers.json'), 'unbound gateway write must not create providers.json')
+      assert.ok(!files.includes('credentials.json'), 'unbound credential/plugin-secret writes must not create credentials.json')
+      assert.ok(!files.includes('templates.json'), 'unbound template write must not create templates.json')
+      assert.ok(files.includes('profiles/assistant/profile.json'), 'the post-bind default Profile bootstrap still runs')
+      assert.ok(!files.includes('profiles/late-role/profile.json'), 'unbound catalog save must not create the profile')
     } finally {
       await kernel.close()
       await cleanupDir(root)
     }
   })
 
-  it('a platform write attempted before the kernel binds its writability guard fails loudly instead of being permitted', { timeout: 60_000 }, async () => {
-    const root = await makeTempDir('helmx-platform-prebind-')
+  it('the bound host guard is consulted exactly once by every default store write entry before anything lands on disk', { timeout: 60_000 }, async () => {
+    const root = await makeTempDir('helmx-platform-bootstrap-')
     const dataDir = join(root, 'data')
+    const boot = await bootstrapKernelRuntime({ platform: createPlatform, dataDir, cwd: root })
     try {
-      // A misbehaving factory that writes during assembly (before the runtime binds the guard) must not succeed silently.
-      await assert.rejects(
-        () =>
-          bootstrapKernelRuntime({
-            platform: (host) => {
-              host.assertWritable()
-              return createPlatform(host)
-            },
-            dataDir,
-            cwd: root,
-          }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'internal_error' && /writability guard was bound/.test(err.message),
-      )
+      const services = boot.platform
+      let guardCalls = 0
+      boot.bindPlatformHost(() => undefined, () => {
+        guardCalls += 1
+        throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+      })
+      const before = await snapshotFiles(dataDir)
+      const entries = platformWriteEntries(facadeOf(services), services)
+      for (const [entry, write] of entries) {
+        await assert.rejects(write, isHelmx('runtime_closed', 503), `${entry}: must consult the bound guard`)
+      }
+      assert.equal(guardCalls, entries.length, 'each write entry consults the guard exactly once and aborts before any file change')
+      assert.deepEqual(await snapshotFiles(dataDir), before, 'no store wrote anything while the guard rejected')
     } finally {
+      await boot.harness.close(BACKGROUND_CONTEXT)
+      await boot.store.close()
+      await boot.database.close()
       await cleanupDir(root)
     }
   })

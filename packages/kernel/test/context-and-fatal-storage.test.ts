@@ -25,6 +25,8 @@ import {
   type KernelDiagnosticEvent,
 } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
+import { snapshotFiles } from '@helmx/test-kit/node'
+import type { PlatformServices } from '../src/platform-ports.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
@@ -53,13 +55,20 @@ after(async () => {
   await cleanupDir(root)
 }, { timeout: 60_000 })
 
+/** Platform services built by the runtime's factory (captured for tests that exercise the plugin secret store). */
+let platformServices: PlatformServices | undefined
+
 async function openTestRuntime(
   dir: string,
   options: { onDiagnostic?: (event: KernelDiagnosticEvent) => void; autoResume?: boolean } = {},
 ) {
   const { models, faux } = makeFauxModels()
+  platformServices = undefined
   const runtime = await KernelRuntime.open({
-    platform: createPlatform,
+    platform: (host) => {
+      platformServices = createPlatform(host)
+      return platformServices
+    },
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',
@@ -325,8 +334,16 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     await assert.rejects(() => kernel.models.reloadModels(), isClosedErr)
     await assert.rejects(() => kernel.profiles.save({ id: 'closed-role', name: 'closed' }), isClosedErr)
     await assert.rejects(() => kernel.profiles.delete('closed-role'), isClosedErr)
+    const closedBefore = await snapshotFiles(dir)
+    const secrets = platformServices!.pluginSecrets
     await assert.rejects(() => kernel.providers.save([{ id: 'closed-gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m'], enabled: true }]), isClosedErr)
+    await assert.rejects(() => kernel.providers.delete('missing-gw'), isClosedErr)
     await assert.rejects(() => kernel.credentials.set('closed-provider', 'sk-closed'), isClosedErr)
+    await assert.rejects(() => kernel.credentials.delete('missing-provider'), isClosedErr)
+    await assert.rejects(() => secrets.setPluginSecret('test:plugin', 'k', 'v'), isClosedErr)
+    await assert.rejects(() => secrets.deletePluginSecrets('test:plugin'), isClosedErr)
+    await assert.rejects(() => kernel.profiles.ensureDefault(), isClosedErr)
+    assert.deepEqual(await snapshotFiles(dir), closedBefore, 'closed-state platform writes must leave every file byte-identical')
     await assert.rejects(() => kernel.artifacts.ensureConversationDir(1), isClosedErr)
     await assert.rejects(() => kernel.artifacts.deleteConversation(1), isClosedErr)
   })
@@ -401,10 +418,19 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
       await assert.rejects(() => kernel.models.setDefaultModel('faux/m'), isFatalErr)
       await assert.rejects(() => kernel.models.setDisabledModels('faux', ['m']), isFatalErr)
       await assert.rejects(() => kernel.profiles.save({ id: 'fatal-role', name: 'fatal' }), isFatalErr)
-      // Platform catalog/gateway/credential/plugin-secret/default-bootstrap writes share the same fatal guard.
+      // Platform catalog/gateway/credential/plugin-secret/default-bootstrap writes share the same fatal
+      // guard and leave every file byte-identical.
+      const fatalBefore = await snapshotFiles(dir)
+      const secrets = platformServices!.pluginSecrets
       await assert.rejects(() => kernel.providers.save([{ id: 'fatal-gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m'], enabled: true }]), isFatalErr)
+      await assert.rejects(() => kernel.providers.delete('missing-gw'), isFatalErr)
       await assert.rejects(() => kernel.credentials.set('fatal-provider', 'sk-fatal'), isFatalErr)
+      await assert.rejects(() => kernel.credentials.delete('missing-provider'), isFatalErr)
+      await assert.rejects(() => secrets.setPluginSecret('test:plugin', 'k', 'v'), isFatalErr)
+      await assert.rejects(() => secrets.deletePluginSecret('test:plugin', 'k'), isFatalErr)
+      await assert.rejects(() => secrets.deletePluginSecrets('test:plugin'), isFatalErr)
       await assert.rejects(() => kernel.profiles.ensureDefault(), isFatalErr)
+      assert.deepEqual(await snapshotFiles(dir), fatalBefore, 'fatal-state platform writes must leave every file byte-identical')
       await assert.rejects(() => kernel.artifacts.ensureConversationDir(1), isFatalErr)
     } finally {
       await kernel.close()

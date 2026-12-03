@@ -190,9 +190,9 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     const assertWritableSlot: { current: () => void } = {
       current: () => {
         throw new HelmxError(
-          'internal_error',
-          'platform write attempted before the kernel writability guard was bound',
-          500,
+          'platform_unavailable',
+          'platform write rejected: the kernel writability guard is not bound yet (platform factory wrote before runtime assembly)',
+          501,
         )
       },
     }

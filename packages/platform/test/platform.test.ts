@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { HelmxError, validatePromptTemplate, type ProfileChangedEvent, type ProviderConfig, type TemplatesChangedEvent } from '@helmx/protocol'
 import { FileNotFoundError, isPrivateMode } from '@helmx/env-io'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { cleanupDir, makeTempDir, snapshotFiles } from '@helmx/test-kit/node'
 import {
   createPlatform,
   CredentialService,
@@ -113,6 +113,7 @@ test('every default platform write entry honors the host writability guard befor
   await h.platform.providerKeys.set('gw', 'sk-gw')
   await h.platform.pluginSecrets.setPluginSecret('test:plugin', 'token', 's3cret')
   h.writable = false
+  const lockedSnapshot = await snapshotFiles(dataDir)
   const rejectsClosed = (fn: () => Promise<unknown>) => assert.rejects(fn, isClosed)
   await rejectsClosed(() => h.platform.gateways.save([{ ...gateway, label: 'renamed' }]))
   await rejectsClosed(() => h.platform.gateways.delete('gw'))
@@ -131,6 +132,7 @@ test('every default platform write entry honors the host writability guard befor
   assert.deepEqual(await h.platform.pluginSecrets.listPluginSecrets(), { 'test:plugin': { token: 's3cret' } })
   // Reads stay available while locked (only mutations are gated).
   assert.deepEqual(await h.platform.modelSource.listApiKeys(), { gw: 'sk-gw' })
+  assert.deepEqual(await snapshotFiles(dataDir), lockedSnapshot, 'every rejected write must leave the data directory byte-identical')
 
   // Unlocking restores writes (the guard is evaluated per call, never latched).
   h.writable = true
