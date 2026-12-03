@@ -76,7 +76,7 @@ Helmx 默认启用 17 个模块化内置插件，全部支持在「扩展插件�
 
 - [微内核架构总览](architecture/overview.md)：单向包依赖、机制与策略分离及进程边界。
 - [EnvFabric 跨节点执行](architecture/envfabric.md)：出站连接、命令执行、节点自动升级策略与 TCP 隧道。
-- [持久会话状态机与安全边界](architecture/pi-durable.md)：会话归属权红线（`human` / `helmx`）、CAS 乐观锁、`SecretStash` 机密隔离与审批流程。
+- [持久会话状态机与安全边界](architecture/pi-durable.md)：全平权协作边界（`human` / `helmx` 分类、`self_mutation_forbidden`）、分叉血缘（`forkedFrom`）、CAS 乐观锁、`SecretStash` 机密隔离与审批流程。
 - [生命周期 Hook 与全界面扩展点](architecture/extension-points.md)：后端 4 个 Hook 与前端 `ctx.ui` 10 种扩展点（含 8 个宿主插槽）。
 - [AskDoc 文本通道接入](architecture/ask-doc-channels.md)：文本通道如何通过结构化问答推进审批流。
 - [Web 前端组件与样式约定](conventions/web-frontend.md) · [Web 导航与分屏约定](conventions/web-navigation.md)：设计系统、零 Emoji、Hash 唯一路由与分屏规则。

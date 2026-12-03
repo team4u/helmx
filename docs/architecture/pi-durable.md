@@ -2,11 +2,11 @@
 
 > **读者、解决的问题与核心速览**
 > - **适用读者**：微内核运行时开发者、CLI/HTTP 接口维护者与需要理解会话状态机及安全边界的插件作者。
-> - **解决的问题**：保证多轮推理、并发插话、失败原地续跑、人机审批与 Hub 重启后的会话状态始终一致且可追溯，同时在底层锁死自动化进程对人类对话的越权篡改。
+> - **解决的问题**：保证多轮推理、并发插话、失败原地续跑、分叉血缘、人机审批与 Hub 重启后的会话状态始终一致且可追溯，并在人机全平权协作下守住来源诚实、防自毁自批与 CAS 并发边界。
 > - **核心速览**：
 >   - **单写者状态机 + 双水位**：每个会话由串行互斥锁保护，`appendWatermark` 与 `dispatchWatermark` 分离落盘真相与队列调度，支持 `steer | followUp | reject` 与失败回合原地 `continue`。
 >   - **可重建整数索引**：`JSONL` 为事实真源，`state.sqlite`（`FTS_SCHEMA_VERSION = 4`）提供正整数 `entryId` 的 FTS5 搜索与单条直查，并支持 `view=compact` 紧凑审计视图。
->   - **严格归属权闭环**：`human` 与 `helmx` 会话通过 `*Guarded` 原子复核、`process` Token 拦截、`deliverAgentReport` 与 `ctx.humanChannel` 实现全链路防伪隔离。
+>   - **全平权协作与诚实边界**：`ownedBy`（`human` / `helmx`）负责 Web 前后台降噪分类与内部后台 GC `*Guarded` 核验，而非人机写权限墙；Agent、`process` Token 与插件全平权协作，内核强制来源诚实（`origin: 'agent'` / `ctx.humanChannel`）、防自毁自批（`409 self_mutation_forbidden`）、Plan Mode 只读守卫与只读 `forkedFrom` 血缘。
 
 ---
 
@@ -85,40 +85,52 @@ flowchart LR
 
 ---
 
-## 5. 归属权红线、交互渠道闭环与 `process` Token 边界
+## 5. 全平权协作边界、分叉血缘与安全不变量
 
-会话在创建时由 `helmx_conversations.owned_by` 持久化归属权 **`ownedBy: 'human' | 'helmx'`**（未指定时默认 `'human'`），并在微内核层锁死以下不可绕过的安全边界：
+会话在创建时由 `helmx_conversations.owned_by` 持久化分类标记 **`ownedBy: 'human' | 'helmx'`**（未指定时默认 `'human'`）。该标记的职责是 **Web 前台/后台降噪分类** 与 **内部后台 GC 例程的防误删核验**，**绝不是阻断 Agent 与人类互通的写权限墙**：
 
-### 5.1 `*Guarded` 原子复核与 `ownedBy` 分流
+- **人机全平权协作**：Agent（`run_action`）、`process` Token（`helmx` CLI / HTTP）与插件（内置及外部）均可自由操作 `human` 与 `helmx` 会话（含 `create`、`fork`、`update`、`runtime_model`、`send`、`continue`、`withdraw`、`promote`、`abort`、`reset`、`compact`、`delete`、`bulk_delete`、产物上传、宿主治理写接口以及跨会话 `asks.answer` / `asks.cancel`）；人类亦可在 Web 端无缝介入任意 `helmx` / 子代理会话。
 
-所有可能跨边界发起的会话写操作（提交输入、续跑、中止、更新元数据、重置、压缩、删除）在内核互斥锁内部强制走受保护通道：
+### 5.1 内部后台 GC `*Guarded` 核验与可选 CAS 乐观锁
+
+常规跨会话写操作经 `core:conversations.*`、HTTP 路由（`authKind === 'user' | 'process'`）及 `ctx.host` 开放给 `human` 与 `helmx` 两类会话，同时在调用方传入可选 **`expectedStateSeq`** 时仍执行 CAS 乐观锁核验。
+
+面向内部后台自动化回路（如 `triggers` `keepLast` 保留清理、`workflow` 恢复与级联中止、`swarm` 成员唤醒与清理、`spawn` 中止桥等），内核保留受保护的 `*Guarded` 端口：
 
 - `submitInputGuarded` / `submitDurableInput(assertMutationGuard)`
 - `continueConversationGuarded`
 - `abortConversationGuarded`
 - `updateConversationGuarded`
-- `deleteConversationsGuarded`
+- `deleteConversationsGuarded` / `deleteConversationGuarded`
+- `resetConversationGuarded`
+- `compactConversationGuarded`
 
-在落盘或改变运行时状态前的最后一刻，守卫同步复核 **`expectedOwnership`** 与 **`expectedStateSeq`**，彻底消除锁等待期间归属变更或状态跃迁带来的竞态漏洞。
+在落盘或改变运行时状态前的最后一刻，`*Guarded` 守卫在会话互斥锁内同步复核 **`expectedOwnership`（要求目标仍为 `'helmx'`，绝不误删人类对话）** 与 **`expectedStateSeq`**，消除锁等待期间归属变更或状态跃迁带来的后台清理竞态。
 
-### 5.2 插件写权与 `ctx.humanChannel` / `deliverAgentReport`
+### 5.2 来源诚实、`ctx.humanChannel` 与插件调用面
 
-| 调用方 | 允许的操作与渠道边界 | 严禁的越权行为 |
+| 调用方 | 全平权协作范围 | 内核强制的诚实与安全边界 |
 | :--- | :--- | :--- |
-| **非内置插件** | 仅可创建或管理自身 `ownedBy === 'helmx'` 受管会话，以及通过插件 Tool / Action / KV 协作 | 调用 **`ctx.host.deliverAgentReport`（仅限 `builtin:*` 内置插件，非内置调用直接 `403 forbidden`）**；对 `human` 会话输入/续跑/中止/重置/压缩、创建或分叉 `human` 会话，或经 `invokeAction` 调用非幂等 `core:*` 动作 |
-| **内置插件（`builtin:*`）** | 可通过 `host.updateConversation` 修补 `human` 会话的 `title` 与 `tags`，并通过 `deliverAgentReport` 递交结构化汇报 | 通过 `host` 创建或分叉 `human` 会话、私自越权篡改 `human` 对话输入 |
-| **人类交互渠道插件**（声明 `ctx.humanChannel(spec)`） | 经专属 `HumanChannelHandle` 向 `ownedBy === 'human'` 会话投递 **`origin: 'human'`** 输入、创建新的 `human` 会话、原地续跑或中止当前人类会话 | 操作 `ownedBy === 'helmx'` 会话；自行伪造消息渠道标签 |
+| **Agent（`run_action`）与 `process` Token（`helmx` CLI / HTTP）** | 可对任意其他 `human` / `helmx` 会话执行读写与控制，可调用全部宿主治理写接口（模型、供应商、Profile、节点、插件、技能、模板、Hub 更新）及跨会话 `asks.answer` / `asks.cancel` | `send` 强制写入诚实来源 **`origin: 'agent'`**；破坏性自操作与自批自身 `AskDoc` 报 **`409 self_mutation_forbidden`**；受当前会话 Plan Mode 守卫约束（`403 action_read_only_violation`）；`credentials.*` 维持 `action: false` 以免明文密钥进入 LLM 工具上下文（CLI / `process` Token 可正常调用） |
+| **插件（内置 `builtin:*` 与外部插件）`ctx.host` / `invokeAction`** | 可通过 `ctx.host` 操作 `human` 与 `helmx` 会话（`createConversation` 默认 `'human'`、`forkConversation` 默认继承源 `ownedBy`、`updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport`、`markConversationOwnership`）及经 `invokeAction` 调用 `core:*` 动作 | `deliverAgentReport` 保持结构化汇报契约（锁定 `origin: 'agent'`、必填 `requestId` 与 `meta.renderer`、仅支持 `'followUp' \| 'steer'`，禁附件与历史截断）；`invokeAction` 受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 约束；后台自动化插件（`triggers`/`workflow`/`swarm`）按策略显式以 `ownedBy: 'helmx'` 创建后台会话 |
+| **人类交互渠道插件**（声明 `ctx.humanChannel(spec)`） | 经专属 `HumanChannelHandle` 将外部真实人类聊天终端（微信、飞书、Telegram、Discord 等）桥接至 `ownedBy === 'human'` 会话，支持投递、新建、分叉、续跑、中止、重置、压缩与答复 `AskDoc` | 入口与 `assertBeforeCommit` 均复核目标会话为 `ownedBy === 'human'`（操作 `'helmx'` 会话报 `409 ownership_conflict`）；强制盖章 **`origin: 'human'`** 与不可伪造的 **`input.channel`**；停用或重载立即吊销（`409 plugin_context_expired`） |
 
-**不可伪造的 `input.channel` 盖章**：通过 `ctx.humanChannel(spec)` 注册的渠道插件在调用 `handle.submitInput()` 时，内核通过 `assertBeforeCommit` 再次确认目标会话为 `ownedBy === 'human'`，并由宿主按该句柄绑定身份直接盖章 `input.channel`（真实字段定义在 [conversation.ts](../../packages/protocol/src/conversation.ts)：**`pluginId`、`externalMessageId?`、`externalThreadId?`、`senderName?`**），任何外部调用方提交的伪造 `channel` 都会被覆盖或拒绝。
+**不可伪造的 `input.channel` 盖章**：通过 `ctx.humanChannel(spec)` 注册的渠道插件在调用 `handle.submitInput()` 时，内核通过 `assertBeforeCommit` 再次确认目标会话为 `ownedBy === 'human'`，并由宿主按该句柄绑定身份直接盖章 `input.channel`（真实字段定义在 [conversation.ts](../../packages/protocol/src/conversation.ts)：**`pluginId`、`externalMessageId?`、`externalThreadId?`、`senderName?`**），任何 `onInput` 钩子或外部调用方提交的伪造 `channel` 都会被拒绝或覆盖（`500 invalid_hook_result`）。
 
-### 5.3 子进程 `process` Token 强制隔离
+### 5.3 防自毁、防自批（`self_mutation_forbidden`）与 Plan Mode 守卫
 
-`KernelRuntime` 为会话内拉起的受控工具子进程签发作用域绑定到 `(nodeId, conversationId)` 的 HMAC `hxp~` 临时 `process` Token（`authKind === 'process'`），并在直连 HTTP 路由与 `POST /api/actions/core:*` 动作层实行双重拦截（`resolveProcessRequestAuth` + `assertProcessRequestAuth`）：
+`KernelRuntime` 为会话内拉起的受控工具子进程签发作用域绑定到 `(nodeId, conversationId)` 的 HMAC `hxp~` 临时 `process` Token（`authKind === 'process'`）。该 Token 与人工用户及会话内 `run_action` 享有同等跨会话与宿主管理能力，同时服从以下两条核心运行态护栏：
 
-1. **会话读写与产物边界**：HTTP 对话写操作（`create`、`fork`、`update`、`send`、`continue`、`withdraw`、`abort`、`reset`、`compact`、`delete`、`bulk_delete`）在 `authKind === 'process'` 时强制走 `*Guarded` 并固定 **`expectedOwnership: 'helmx'`**；`create`/`fork` 显式传入 `'human'` 时直接拒绝返回 `403`；`send` 强制将 `origin` 锁定为 `'agent'`。`POST /api/conversations/:id/artifacts` 同样核验目标会话非自身 `human` 会话且未跨权写入非归属对话。
-2. **禁止自改、自批与管理面治理（`forbid` / `local-human-governance`）**：会话内部子进程通过 `core:conversations.*` 修改当前会话本身触发 **`403 ownership_violation`**；`asks.answer/cancel`、`credentials.set/delete` 与 `hub-update/apply` 对 `authKind === 'process'` 执行 **`forbid`** 无条件拒绝（`403 forbidden`）；插件写路由（`/api/plugins/*`）、模型/供应商/Profile/节点写管理与 `/api/env/exec`（含对应的非幂等 `POST /api/actions/core:*`）实施 **`local-human-governance`** 守卫，仅放行本机人工/受管非自动权限范围内且目标非自我的合法操作，阻断远端节点子进程跨节点提升为宿主管理员。
+1. **防自毁与防自批（`409 self_mutation_forbidden`）**：无论通过 `run_action` 还是通过携带 `processScope.conversationId` 的 HTTP `process` Token，对**自身会话**调用破坏性控制操作（`continue`、`abort`、`reset`、`delete`、含自身的 `bulk_delete`）或试图审批**自身会话**挂起的 `AskDoc`（`asks.answer` 且 `callerConversationId === ask.conversationId`），内核均统一拦截返回 **`409 self_mutation_forbidden`**。对**其他会话**执行上述操作（包括跨会话答复或取消 `AskDoc`）则正常放行并尊重可选 `expectedStateSeq` CAS 校验。
+2. **用户可控的 Plan Mode 只读守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：当用户主动为会话开启 `builtin:plan` 规划模式时，无论是该会话内的 `run_action` / `invokeAction` 还是其子进程携带 `process` Token 发起的非幂等 HTTP 写请求，均由 `assertConversationActionGuard` 统一拦截并返回 **`403 action_read_only_violation`**。
 
-### 5.4 `#1` Tombstone、失败封闭恢复与级联删树屏障
+### 5.4 分叉血缘（`forkedFrom`）与同级语义
+
+- **默认继承归属且保持同级**：`conversations.fork`（HTTP `POST /api/conversations/:id/fork`、`core:conversations.fork`、`ctx.host.forkConversation`）未显式传 `ownedBy` 时默认**继承源会话的 `ownedBy`**（允许显式覆写），并且始终保持同级会话关系（**`parentConversationId: undefined`**，不挂入子代理派生树）。
+- **只读正交血缘 `forkedFrom`**：`ConversationSummary` 提供只读可选字段 **`forkedFrom?: { conversationId: number; entryId?: number }`**，与 `parentConversationId` 严格正交。无论是常规 `forkConversation`、带 `fork: true` 的 `spawnAgent` 派生，还是冷重启后的 `recoverExistingConversations` 恢复（校验正整数 `entryId` 后投影），均在运行态与持久化恢复路径上保持一致输出。
+- **多跳分叉墓碑边保留**：内核 `ConversationService.forkSources` 维护 `Map<number, { conversationId: number; entryId?: number }>`，删除中间分叉会话时不清除 `forkSources` 中的边记录，保证 `collectReclaimableTombstonedAncestors` 在多跳分叉链上的产物垃圾回收能正确追踪存活后代、绝不误删被引用的祖先产物。
+
+### 5.5 `#1` Tombstone、失败封闭恢复与级联删树屏障
 
 - **`#1` Tombstone 与镜像一致性**：会话创建在 `upsertConv` 后立即调用 `flushPublic()` 同步镜像，缩减崩溃窗口；`#1` 主会话删除后写入持久化 tombstone，重启不会复活。启动恢复（`recoverExistingConversations`）若发现 SDK 会话缺失 `helmx_conversations` 镜像：若自身零自有条目，直接记录警告并写入 tombstone，若包含自有历史条目，显式报 **`store_data_corrupted` 失败封闭**，绝不伪造回退成 `'human'` / `'local'` / 默认 Profile。
 - **受管保护与级联删树互斥屏障**：插件通过 `ctx.host.manageConversation` 声明托管的会话未解除托管前拒绝删除（`409 conversation_managed_by_plugin`）。级联删除父子会话时，内核在零 `await` 排序互斥门内原子预留整棵子树并登记 `deletingConversations` 屏障再执行异步中止与清理，防止删除期间向子会话并发投递产生不可见僵尸回合，同时避免跨 `abort()` 持有锁导致与派生信号桥死锁。
@@ -158,4 +170,4 @@ flowchart LR
 
 ## 9. `AskDoc` 门控与 CAS 乐观锁集成
 
-`ask_user` 工具（作用域锁定为 `topLevelOnly: true` 且 `ownedBy === 'human'`）与插件交互审批统一在内存挂起 `AskDoc`，将状态置为 `blocked`，并附带当前会话 `expectedStateSeq`。提交答复时通过 CAS 复核序列号，若会话状态已在外部推进则直接拒绝并返回 `409 ask_state_conflict` 或转为 `superseded`。完整交互协议与渠道适配见 [ask-doc-channels.md](./ask-doc-channels.md)。
+`ask_user` 工具（作用域锁定为 `topLevelOnly: true` 且 `ownedBy === 'human'`）与插件交互审批统一在内存挂起 `AskDoc`，将状态置为 `blocked`，并附带当前会话 `expectedStateSeq`。人类、其他会话的 Agent（`run_action`）与 `process` Token 均可跨会话答复或取消待决 `AskDoc`，但对自身会话的 `asks.answer` 自批一律拒绝返回 **`409 self_mutation_forbidden`**；提交答复时通过 CAS 复核序列号，若会话状态已在外部推进则直接拒绝并返回 `409 ask_state_conflict` 或转为 `superseded`。完整交互协议与渠道适配见 [ask-doc-channels.md](./ask-doc-channels.md)。

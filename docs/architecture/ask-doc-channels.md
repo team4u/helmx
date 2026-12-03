@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **机制与策略分离**：内核定义 `AskDoc` 挂起对象、`whenPendingAsk` 并发门控与 `expectedStateSeq` CAS 校验；前端与插件负责卡片渲染或文本降级转化。
 >   - **5 种字段 + `LocalizedText` 9 字段**：支持 `confirm`、`choice`（单选/多选）、`select`、`text`（单行/多行）与 `model` 控件，全部展现文案遵循双语协议且不改写执行提示词。
->   - **全链路权限防伪**：会话内调用 `core:asks.answer` 与 `process` Token 调 HTTP 审批一律返回 `403`；外部交互渠道通过 `ctx.humanChannel` 受权接入并由宿主加盖不可伪造的 `input.channel`。
+>   - **跨会话审批、防自批与 CAS 并发闭环**：人类、其他会话的 Agent（`run_action`）与 `process` Token 均可跨会话答复或取消 `AskDoc`，内核强制拦截自批自身会话（`409 self_mutation_forbidden`）与过期提交（`409 ask_state_conflict`）；外部人类聊天终端通过 `ctx.humanChannel` 受权接入并由宿主加盖不可伪造的 `input.channel`。
 
 ---
 
@@ -122,17 +122,17 @@ const spec: Omit<AskSpec, 'id' | 'conversationId' | 'expectedStateSeq' | 'status
 
 ---
 
-## 4. 安全边界：审批隔离与 `ctx.humanChannel`
+## 4. 安全边界：防自批、CAS 并发与 `ctx.humanChannel`
 
-### 4.1 审批越权三重阻断
+### 4.1 跨会话审批、防自批与 CAS 并发守卫
 
-1. **禁止会话内直接调用 `core:asks.answer`**：受管运行时将 `core:asks.answer` 屏蔽/拦截于对话作用域之外，防止模型尝试直接调用核心动作替用户审批自己提出的请求。
-2. **禁止 `process` Token 调用 HTTP 审批接口**：`POST /api/asks/:id/answer` 检测 `authKind === 'process'` 时立即返回 **`403 forbidden`**，审批请求只能来自真实人类用户会话认证（`authKind === 'user'`）。
-3. **CAS 状态序列校验**：任意回答均须附带挂起时刻的 `expectedStateSeq`；若期间会话已重置、继续或被人类消息推翻，原子校验失败并返回 **`409 ask_state_conflict`**。
+1. **允许跨会话答复与取消，严格禁止自批（`409 self_mutation_forbidden`）**：`core:asks.answer`、`core:asks.cancel` 与 HTTP `POST /api/asks/:id/{answer,cancel}` 对人类用户、其他会话的 Agent（`run_action`）及 `process` Token 均开放，支持多智能体与自动化脚本跨会话协同决策；当调用方绑定的 `callerConversationId === ask.conversationId` 时（无论是会话内 `run_action` 还是该会话子进程携带的 `process` Token），内核一律拒绝替自身会话审批并返回 **`409 self_mutation_forbidden`**。
+2. **Plan Mode 只读守卫**：若调用会话处于 `builtin:plan` 规划模式，非幂等审批写动作受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 拦截并返回 **`403 action_read_only_violation`**。
+3. **CAS 状态序列校验**：任意回答均须附带挂起时刻的 `expectedStateSeq`；若期间会话已重置、继续或被新消息推翻，原子校验失败并返回 **`409 ask_state_conflict`**（或原提问已转为 `superseded`）。
 
 ### 4.2 外部交互渠道接入规范（`ctx.humanChannel`）
 
-外部 IM 机器人或独立渠道插件必须通过 `ctx.humanChannel(spec)`（详情参见 [pi-durable.md](./pi-durable.md)）声明交互通道，而不应绕过宿主直接操作底层会话：
+外部 IM 机器人或独立人类聊天终端插件应通过 `ctx.humanChannel(spec)`（详情参见 [pi-durable.md](./pi-durable.md)）声明交互通道，以获得宿主盖章的真实人类来源身份：
 
 | 职责 | 约束细则 |
 | :--- | :--- |

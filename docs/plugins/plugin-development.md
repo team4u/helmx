@@ -551,7 +551,7 @@ export default {
 | 会话控制与命令 | `createConversation`（`/new`）、`forkConversation`（`/fork`）、`continueConversation`（`/retry`）、`abortConversation`（`/stop`）、`resetConversation`（`/clear`）、`compactConversation`（`/compact`）、`updateConversation` | 创建与分叉强制锁定 `ownedBy: 'human'`（拒绝传 `ownedBy`）；所有操作均在入口及提交点复核目标会话属于 `'human'`（操作 `'helmx'` 会话一律 `409 ownership_conflict`）；刻意不开放 `deleteConversation` 与 `replaceFromEntryId` |
 | 提问交互 | `listAsks`、`answerAsk` | `listAsks` 缺省仅返回目标 `'human'` 会话自身的 Ask；传 `{ includeDescendants: true }` 可递归聚合其名下 `'helmx'` 子孙会话的 Ask（最多 32 层且不跨越中间 `'human'` 会话）。`answerAsk` 同步校验归属范围（跨无关或跨人类分支报 `403 ask_conversation_mismatch`），并在提问所在会话维度上强制 `expectedStateSeq` 乐观锁 |
 | 生命周期隔离 | 启用授权 / 停用吊销 | 停用或重载后句柄立即失效（`409 plugin_context_expired`）；在途调用计入 `liveTasks` 硬阻断停用 |
-| 与 `ctx.host` 对比 | 非内置插件红线 | 后台自动化只能通过 `ctx.host.*Guarded` 操作 `'helmx'` 会话；非内置插件无法通过 `ctx.host` 新建/分叉/修改 `'human'` 会话、不能调 `deliverAgentReport` 或 `markConversationOwnership`，也不能通过 `ctx.host.invokeAction` 调用非幂等 `core:*` 动作（全部 `403` / `409`） |
+| 与 `ctx.host` 对比 | 定位分工 | `ctx.humanChannel` 专用于外部真实人类聊天终端，由宿主盖章不可伪造的 `origin: 'human'` 与 `input.channel`；常规插件协作、汇报与自动化可直接通过 `ctx.host` 操作 `'human'` 与 `'helmx'` 会话（含 `createConversation`、`forkConversation`、`updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport`、`markConversationOwnership`）及通过 `ctx.host.invokeAction` 调用 `core:*` 动作；后台 GC 清理例程建议使用 `*Guarded` 端口附加 `expectedOwnership: 'helmx'` 避免误删人类对话 |
 
 ## 自举受管技能与配置 / 凭据管理
 
@@ -666,7 +666,7 @@ helmx plugins build ~/code/my-plugin --bundle ~/dist/my-plugin-bundle
 | `plugin_client_ui_hygiene_failed` | 使用了 `<select>`、`<input type="search">`、Emoji、废弃类名（如 `.btn` / `.modal-*` / `.card`）或未包裹在 `@media (hover: hover)` 内的 `:hover` | 改用 `@helmx/ui` 原语、`HelmxIcon`，并将 `:hover` 放入 `@media (hover: hover)` |
 | `409 plugin_has_live_tasks` | 存在执行中的动作/工具/子代理、开放的 `openTunnel` / SSE 流式响应，或 `service.liveTasks()` 非空 | 等待在途任务结束或主动关闭流式连接后再停用/重载（不可 `--force`） |
 | `409 plugin_in_use` | 存在活跃依赖插件、持久 Cron/Webhook 规则或 Profile/会话模型引用 | 先停用占用资源或依赖方，或使用 `helmx plugins disable <id> --force` |
-| `409 ownership_conflict` / `403 forbidden` | 外部插件试图通过 `ctx.host` 修改 `'human'` 会话或通过 `invokeAction` 调用非幂等 `core:*` 动作 | 自动化业务限定操作 `'helmx'` 会话；人类终端交互迁移至 `ctx.humanChannel(spec)` |
+| `409 ownership_conflict` / `409 self_mutation_forbidden` | `ctx.humanChannel` 句柄误操作 `'helmx'` 会话、`*Guarded` 端口核验 `expectedOwnership` 失配，或会话内尝试破坏性自操作/自批自身 `AskDoc` | 确保 `HumanChannelHandle` 仅面向 `'human'` 会话、`*Guarded` 目标归属与 CAS 水位一致，且不对自身会话调用 `continue`/`abort`/`reset`/`delete` 或自批 `asks.answer` |
 | `413 plugin_doc_too_large` / `plugin_kv_too_large` | 单文档超过 2 MiB 或单条 KV 超过 256 KiB | 拆分大状态为 `ctx.kv` 分条存储或 `ctx.sessionDoc`，二进制与大文本写入产物/文件资产 |
 | `outDir already exists and contains non-prebuilt entry` | `helmx plugins build` 目标目录内混入了非构建产物的自定义文件或子目录 | 清理或更换 `--out` 指向干净输出目录，避免覆盖自有文件 |
 | `409 plugin_package_already_installed` | 从不同来源路径安装了已存在 ID 的插件 | 原路径热更新请使用同一规范本地路径；切换来源请用 `helmx plugins update <id> --source <src>` |

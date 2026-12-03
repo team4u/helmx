@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **后端四 Hook + 三类核心存储**：`input`、`before_turn`、`agent_spawn`（around）、`turn_settled` 覆盖完整推理周期；状态与数据按高频会话（`ctx.sessionDoc`）、低频全局（`ctx.doc` <= 2 MiB）与键值对（`ctx.kv` <= 256 KiB）分层。
 >   - **10 种 `ctx.ui` 表面 + 8 个宿主保留插槽**：前端统一收口于 `client.tsx` 单轨 ESM 构建；待命态（Standby）与已落库会话共享斜杠命令、快捷键与输入区扩展插槽。
->   - **能力总线与出站护栏**：`ctx.provide` / `ctx.consume` 实现插件解耦协作；`ctx.humanChannel` 与 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 守住权限边界；流式动态路由纳入 `liveTasks` 并全链路脱敏。
+>   - **能力总线与出站护栏**：`ctx.provide` / `ctx.consume` 实现插件解耦协作；`ctx.humanChannel` 与 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 守住人类渠道来源诚实与只读规划边界；流式动态路由纳入 `liveTasks` 并全链路脱敏。
 
 ---
 
@@ -51,7 +51,7 @@ flowchart LR
 插件通过 `ctx.action({ id, inputSchema, outputSchema, idempotent?, ... })` 声明的动作自动同步映射到 HTTP、CLI、`run_action`、Workflow 与 Web 五端（拓扑图见 [overview.md](./overview.md)）。
 
 - **模型侧动态发现与自省**：工具 `run_action` 支持 **`{ discover: true, pluginId?, query? }`** 按插件或关键词列出当前可用动作，支持 **`{ describe: true, actionId }`** 拉取精确参数 Schema，再通过默认调用形态执行业务操作。
-- **跨插件动作守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：能力 ID `helmx.conversation-action-guard` 允许策略插件（如 `builtin:plan` 只读规划模式）拦截会话内通过 `run_action` 或委托 `invokeAction` 发起的非幂等操作，违规时返回 **`403 action_read_only_violation`**。
+- **跨插件动作守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：能力 ID `helmx.conversation-action-guard` 允许策略插件（如 `builtin:plan` 只读规划模式）拦截会话内通过 `run_action`、委托 `invokeAction` 或该会话子进程携带 `process` Token 发起的非幂等写操作，违规时返回 **`403 action_read_only_violation`**。
 
 ---
 
@@ -74,9 +74,9 @@ flowchart LR
 
 ### 4.3 交互渠道闭环（`ctx.humanChannel`）
 
-外部聊天软件桥接器或自定义人类终端插件通过 `ctx.humanChannel(spec)` 注册受权 `HumanChannelHandle`：
+外部聊天软件桥接器或自定义人类终端插件通过 `ctx.humanChannel(spec)` 注册受权 `HumanChannelHandle`（专用于代表真实人类投递消息；常规插件协作与自动化可直接经 `ctx.host` / `ctx.action` 操作 `human` 与 `helmx` 会话）：
 
-- 创建出的会话锁定 `ownedBy: 'human'`，所有投递锁定 `origin: 'human'`；
+- 创建与分叉出的会话锁定 `ownedBy: 'human'`，所有投递锁定 `origin: 'human'`；
 - 宿主依据渠道定义与会话绑定关系同步核验 `ownedBy === 'human'` 并加盖不可伪造的 **`input.channel`** 元数据（详细规则见 [ask-doc-channels.md](./ask-doc-channels.md)）。
 
 ---
